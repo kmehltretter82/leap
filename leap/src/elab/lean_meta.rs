@@ -7357,7 +7357,7 @@ fn initialized_at_start_with_names(
     seen
 }
 
-const META_EXT: &str = "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt";
+pub(super) const META_EXT: &str = "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProgramInitPhase {
@@ -8567,7 +8567,15 @@ impl<C: Core> Elab<C> {
                 && self.command.held_realizations.contains_key(&n)
                 && !self.branch_realized.contains(&n);
         }
-        if self.is_imported_const(n) || !Meta::<C>::loaded() {
+        // A realization adopted from an imported module's hidden copy keeps that module in
+        // `module_of`, so `is_imported_const` stays true even though this module bound it locally.
+        // Read the active engine's `modules` (not `installed_modules()`), since forked engines
+        // (`isolated_scope`, `with_command_context`) record adoptions in their own clone.
+        let adopted = {
+            let m = &*self.m.engine();
+            m.modules.as_ref().is_some_and(|ms| m.loaded_copy(n).is_some_and(|i| ms.has_adopted(i)))
+        };
+        if (self.is_imported_const(n) && !adopted) || !Meta::<C>::loaded() {
             return false;
         }
         let Some(meta) = Meta::enter(self) else { return false };
