@@ -10,8 +10,8 @@ X.Y.Z become the release TAG X.Y-VERSION. Nothing is public before all of it is 
 1. Checked: this checkout's release scripts, lists and CHANGELOG are origin/main's; exactly the maintained Lean versions
    have builds, each of a commit that is on the version's line and pins it, by the records inside its tarball; no TAG
    names another commit; the CHANGELOG has a section whose heading lists each TAG; and the lists of releases (step 5) can be made.
-2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.gz, whose directory and metadata.json now carry TAG;
-   leap-TAG-PLATFORM.debug and leap-kit-TAG-PATCH-PLATFORM.tar.zst per patch, with SHA256SUMS for each platform; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
+2. Each TAG's files are made: each platform's tarball leap-TAG-PLATFORM.tar.zst, whose directory and metadata.json now carry TAG;
+   leap-unpack-TAG-PLATFORM, leap-TAG-PLATFORM.debug and leap-kit-TAG-PATCH-PLATFORM.tar.zst per patch, with SHA256SUMS for each platform; each platform's metadata.json and build.json, linux-x86_64's under these names, another's as
    metadata-PLATFORM.json and build-PLATFORM.json. A tarball is the same bytes in every publication of the build under TAG.
 3. Each TAG's GitHub Release is uploaded as a draft, at its commit, with its files and its CHANGELOG section as notes.
 4. The drafts are made public, one right after the other. When one cannot be, those of this run become drafts again.
@@ -80,7 +80,7 @@ class Release:
 
     def downloads(self, platform: str) -> list[str]:
         name = f"{self.tag}-{platform}"
-        return [f"leap-{name}.tar.gz", f"leap-{name}.debug", *self.kits(self.tag, platform)]
+        return [f"leap-{name}.tar.zst", f"leap-unpack-{name}", f"leap-{name}.debug", *self.kits(self.tag, platform)]
 
     def files(self, platform: str) -> list[str]:
         return [*(f"{kind}{self.suffix(platform)}.json" for kind in ("metadata", "build")), *self.downloads(platform)]
@@ -184,23 +184,31 @@ def check(release: Release) -> None:
         kits = json.loads((build / "metadata.json").read_text()).get("executableKits", {})
         if set(kits) != set(release.patches):
             raise Refused(f"{build}'s compiler kits do not match {release.patches}")
+        listed = git("ls-tree", "-r", "--full-tree", "--name-only", release.revision).splitlines()
+
+        def digests(texts: dict[str, str]) -> dict[str, str]:
+            """The SHA-256 by place of TEXTS, files of the release's commit."""
+            return {place: hashlib.sha256(subprocess.run(["git", "-C", str(HERE), "cat-file", "blob", f"{release.revision}:{f}"], stdout=subprocess.PIPE,
+                                                         check=True).stdout).hexdigest() for place, f in texts.items()}
         for patch, kit in zip(release.patches, names, strict=True):
             if sha256(build / kit) != kits[patch].get("sha256") or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", "")):
                 raise Refused(f"{build}'s metadata.json does not match {kit}")
+            if lacks := licenses.kit_wrong(build / kit, digests(licenses.kit_pinned(listed))):
+                raise Refused(f"{build / kit} lacks license texts, or has others than its commit: {', '.join(lacks)}")
         with tarfile.open(archive) as tar:
             inside = tar.extractfile(f"{name}/metadata.json")
             if inside is None or json.loads(inside.read()) != json.loads((build / "metadata.json").read_text()):
                 raise Refused(f"{build}'s metadata.json is not its tarball's")
             record = json.loads((build / "build.json").read_text())
             recorded = record["binaries"]
-            for binary in ("leap-elab", "leap-launch"):
-                packed = tar.extractfile(f"{name}/bin/{binary}")
+            for binary in ("leap-elab", "leap-launch", "leap-unpack"):
+                member = tar.getmember(f"{name}/bin/{binary}")
+                if not member.isfile() or not member.mode & 0o100:
+                    raise Refused(f"{build}'s {binary} is not a regular executable")
+                packed = tar.extractfile(member)
                 if packed is None or hashlib.sha256(packed.read()).hexdigest() != recorded.get(binary, {}).get("sha256"):
                     raise Refused(f"{build}'s build.json is not of its tarball's {binary}")
-            texts = licenses.pinned(git("ls-tree", "-r", "--full-tree", "--name-only", release.revision).splitlines())
-            commit = {place: hashlib.sha256(subprocess.run(["git", "-C", str(HERE), "cat-file", "blob", f"{release.revision}:{f}"], stdout=subprocess.PIPE,
-                                                           check=True).stdout).hexdigest() for place, f in texts.items()}
-            if lacks := licenses.wrong(tar, name, record.get("licenses", {}), commit):
+            if lacks := licenses.wrong(tar, name, record.get("licenses", {}), digests(licenses.pinned(listed))):
                 raise Refused(f"{archive} lacks license texts, or has others than its build's record and commit: {', '.join(lacks)}")
         info = record.get("debug", {})
         if (info.get("sha256") != digest or info.get("size") != debug.stat().st_size or
@@ -222,14 +230,17 @@ def make(release: Release, out: Path) -> None:
             (Path(tmp) / source).rename(Path(tmp) / name)
             metadata = Path(tmp) / name / "metadata.json"
             metadata.write_text(json.dumps({"tag": release.tag, **json.loads(metadata.read_text())}, indent=1) + "\n")
-            # Its entries sorted, owned by root, at the commit's time (the build's SOURCE_DATE_EPOCH), and gzip's header without one.
+            # Publish the same executable we checked inside the build. Keep it in the tar as well.
+            shutil.copyfile(Path(tmp) / name / "bin/leap-unpack", out / f"leap-unpack-{release.tag}-{platform}")
+            # One sorted tar stream, owned by root, at the commit's time.
             epoch = json.loads((build / "build.json").read_text())["environment"]["SOURCE_DATE_EPOCH"]
-            with open(out / f"{name}.tar.gz", "wb") as f:
-                tar = subprocess.Popen(["tar", "-C", tmp, "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0",
-                                        "--numeric-owner", "-cf", "-", name], stdout=subprocess.PIPE)
-                subprocess.run(["gzip", "-n"], stdin=tar.stdout, stdout=f, check=True)
-                if tar.wait():
-                    raise Refused(f"packing {name} failed")
+            with open(out / f"{name}.tar.zst", "wb") as f, subprocess.Popen(
+                ["tar", "-C", tmp, "--sort=name", f"--mtime=@{epoch}", "--owner=0", "--group=0",
+                 "--numeric-owner", "-cf", "-", name], stdout=subprocess.PIPE,
+            ) as tar:
+                subprocess.run(["zstd", "-q", "-T4", "-15", "--long=27", "-c"], stdin=tar.stdout, stdout=f, check=True)
+            if tar.returncode:
+                raise Refused(f"packing {name} failed")
             shutil.copyfile(build / f"{source}.debug", out / f"{name}.debug")
             suffix = release.suffix(platform)
             for src, dst in zip(release.kits(release.revision[:10], platform), release.kits(release.tag, platform), strict=True):

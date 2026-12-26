@@ -10,9 +10,10 @@ kernel's own notice, and README.md, which says what is from where.
 
 A crate without a license text ends it, and so does one whose license is not in ACCEPTED: someone has to read that license
 first. So does a binary that names a crate which is not among those collected (`embedded`), and a leantar of another version.
-`wrong` holds an archive against the inventory."""
+`wrong` holds an archive against the inventory, and `kit_wrong` the kit of native executables, whose texts are kit-licenses/."""
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 import hashlib
 import json
 import posixpath
@@ -149,28 +150,64 @@ def collect(checkout: Path, stock: Path, root: Path, arch: str) -> dict[str, str
     return {f: hashlib.sha256((root / f).read_bytes()).hexdigest() for f in files}
 
 
+def kept(archive: tarfile.TarFile, name: str, files: set[str]) -> Iterator[tuple[str, bytes]]:
+    """What ARCHIVE has at the places FILES of its directory NAME and under third-party/, in its own order, as a compressed one cannot be read
+    otherwise in reasonable time: each place, as extracting takes its path, with nothing for what is no file."""
+    for member in archive:
+        path = posixpath.normpath(member.name)
+        place = path.removeprefix(f"{name}/")
+        if place != path and (place in files or place.startswith("third-party/") and not member.isdir()):
+            packed = archive.extractfile(member) if member.isfile() else None
+            yield place, packed.read() if packed is not None else b""
+
+
+def digests(texts: Iterable[tuple[str, bytes]]) -> dict[str, str]:
+    """The SHA-256 of TEXTS by place, "" for one that is empty or there twice: extracting keeps the last."""
+    found: dict[str, str] = {}
+    for place, data in texts:
+        found[place] = hashlib.sha256(data).hexdigest() if data and place not in found else ""
+    return found
+
+
 def wrong(archive: tarfile.TarFile, name: str, inventory: dict[str, str], commit: dict[str, str]) -> list[str]:
     """What the license files of the release directory NAME of ARCHIVE lack, or have twice or with other bytes, against the build's INVENTORY,
     which itself is to have the texts of its COMMIT (their SHA-256 by place: `pinned`), stock's, Rust's, and one of every crate that the archive's
-    binaries name. The archive is read once, in its own order: a compressed one cannot be read otherwise in reasonable time."""
-    files = {*inventory, *commit, *BINARIES}
-    found: dict[str, str] = {}  # by place, "" for one that is empty, no file, or there twice: extracting keeps the last
+    binaries name."""
     named: set[str] = set()
-    for member in archive:
-        path = posixpath.normpath(member.name)  # where extracting puts it
-        place = path.removeprefix(f"{name}/")
-        if place == path or (member.isdir() and place not in files) or not (place in ("LICENSE", "NOTICE", "LICENSES", *BINARIES) or place.startswith("third-party/")):
-            continue
-        packed = archive.extractfile(member) if member.isfile() else None
-        data = packed.read() if packed is not None else b""
-        named |= embedded(data) if place in BINARIES else set()
-        found[place] = hashlib.sha256(data).hexdigest() if data and place not in found else ""
+
+    def read() -> Iterator[tuple[str, bytes]]:
+        for place, data in kept(archive, name, {*inventory, *commit, *BINARIES, "LICENSE", "NOTICE", "LICENSES"}):
+            named.update(embedded(data) if place in BINARIES else ())
+            yield place, data
+    found = digests(read())
     lacks = {f for f in BINARIES if not found.pop(f, "")}
     want = {"LICENSES", "third-party/README.md", "third-party/rust/COPYRIGHT.html", "third-party/rust/COPYRIGHT-library.html"}
     lacks |= {f for f in want if f not in inventory} | {f for f, d in commit.items() if inventory.get(f) != d}
     lacks |= {f for f in found.keys() | inventory.keys() if found.get(f) != inventory.get(f)}
     have = {f.split("/")[2] for f in inventory if f.startswith("third-party/crates/")}
     return sorted(lacks | {f"third-party/crates/{c}" for c in named - have})
+
+
+def kit_pinned(paths: list[str]) -> dict[str, str]:
+    """`pinned` for the kit of native executables (executable-kit.sh)."""
+    roots = {"release/kit-licenses/": "third-party/", "release/third-party/libuv/": "third-party/libuv/"}
+    return {place + p.removeprefix(root): p for p in paths for root, place in roots.items() if p.startswith(root)}
+
+
+def kit_wrong(kit: Path, commit: dict[str, str]) -> list[str]:
+    """What the archive KIT of native executables lacks of stock's two license files and the texts of its COMMIT (`kit_pinned`), or has otherwise."""
+    with subprocess.Popen(["zstd", "-dcq", str(kit)], stdout=subprocess.PIPE) as unpacked:
+        assert unpacked.stdout is not None
+        try:
+            with tarfile.open(fileobj=unpacked.stdout, mode="r|") as archive:
+                found = digests(kept(archive, "kit", {"LICENSE", "LICENSES", *commit}))
+        except tarfile.TarError:
+            found = {}
+        unpacked.stdout.read()
+    if unpacked.returncode or not found:
+        return [f"all, as {kit.name} is no whole archive"]
+    stock = {f for f in ("LICENSE", "LICENSES") if not found.pop(f, "")}
+    return sorted(stock | {f for f in found.keys() | commit.keys() if found.get(f) != commit.get(f)})
 
 
 def main(argv: list[str]) -> int:

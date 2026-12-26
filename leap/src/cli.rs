@@ -2653,6 +2653,7 @@ fn file_module(name: &str, file: &Path, is_module: bool, imports: Vec<crate::bui
         cli_defines: Vec::new(),
         raw_lean: false,
         by_src_owner: false,
+        native: None,
     }
 }
 
@@ -3841,7 +3842,7 @@ impl Workspace {
             leap,
             &self.dir,
             &self.prefix,
-            &[String::from("__workspace_catalog_v4")],
+            &[String::from("__workspace_catalog_v5")],
         ))
     }
 
@@ -15939,6 +15940,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let mut plan = super::Plan {
             root: Some("foo".into()),
@@ -15975,6 +15977,7 @@ package dep
         let exe = crate::build::plan::Exe {
             root: "Main".into(),
             file: std::path::PathBuf::from(".lake/build/bin/cli-test"),
+            link: None,
         };
         let plan = super::Plan {
             root: Some("cli-test".into()),
@@ -16038,6 +16041,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         super::write_kept_dependencies(&path, &[&dep]);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Dep.Basic\n");
@@ -16120,6 +16124,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let mk_entry = |name: &str, id: u8, path_dependent: bool| (
             name.to_string(),
@@ -16248,6 +16253,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let lake_settings = r#"[{"name":"weak.maxHeartbeats","value":20000,"frontend":true}]"#;
         let dep_base = mk_mod("Dep.Base", "dep", &[], lake_settings);
@@ -16365,6 +16371,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let target_mod = crate::build::plan::Module {
             name: "Pkg.Target".into(),
@@ -16389,6 +16396,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let all = [&dep_mod, &target_mod];
 
@@ -16435,6 +16443,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let plan = crate::build::plan::Plan {
             root: Some("pkg".into()),
@@ -16511,6 +16520,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let strict_settings = r#"[{"name":"maxHeartbeats","value":20000,"frontend":true},{"name":"warningAsError","value":true,"frontend":true}]"#;
 
@@ -16660,6 +16670,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let plan = super::Plan {
             root: Some("app".into()),
@@ -16925,6 +16936,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: true,
+            native: None,
         };
         let mut plan = super::Plan {
             root: Some("app".into()),
@@ -16932,7 +16944,7 @@ package dep
                 crate::build::plan::Target {
                     target: "myexe".into(),
                     modules: vec!["A".into()],
-                    exe: Some(crate::build::plan::Exe { root: "A".into(), file: "/tmp/myexe".into() }),
+                    exe: Some(crate::build::plan::Exe { root: "A".into(), file: "/tmp/myexe".into(), link: None }),
                 },
                 crate::build::plan::Target {
                     target: "auditModules".into(),
@@ -17038,6 +17050,7 @@ package dep
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner,
+                native: None,
             }],
             env: Vec::new(),
             natives: Vec::new(),
@@ -17235,6 +17248,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let m_a = mk_mod("Ws.A", &[]);
         let m_b = mk_mod("Ws.B", &["Ws.A"]);
@@ -17335,6 +17349,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
 
         let h_a = make_art("Mathlib.A", b"a");
@@ -17750,6 +17765,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let mk_entry = |artifact: crate::artifact::Hash, stand_in: Option<bool>| crate::build::user_cache::Entry {
             artifact,
@@ -17939,6 +17955,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let mk_entry = |artifact: crate::artifact::Hash| crate::build::user_cache::Entry {
             artifact,
@@ -18189,6 +18206,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let mut plan = super::Plan {
             root: Some("ws".into()),
@@ -18270,6 +18288,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            native: None,
         };
         let mk_entry = |artifact: crate::artifact::Hash, stand_in: Option<bool>, messages: &str| {
             crate::build::user_cache::Entry {
@@ -18402,6 +18421,7 @@ package dep
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 by_src_owner: false,
+                native: None,
             }],
             env: Vec::new(),
             natives: Vec::new(),
@@ -18638,6 +18658,7 @@ package dep
             raw_lean: false,
             precompile: false,
             by_src_owner: true,
+            native: None,
         };
         let mut planned: rustc_hash::FxHashMap<&str, &crate::build::plan::Module> = Default::default();
         planned.insert("App.Mid", &mid_mod);
@@ -18771,6 +18792,7 @@ package dep
                 raw_lean: false,
                 precompile: false,
                 by_src_owner: true,
+                native: None,
             }
         };
         let postpone_json = r#"[{"name":"compiler.postponeCompile","value":true,"frontend":false}]"#;
