@@ -3,6 +3,8 @@ import json, os, re, statistics as st, subprocess, sys, time, glob
 C=os.environ.get('SPLIT_ROOT','/home/leap/work/proof-pool/cold'); V=os.environ.get('V','split'); H=os.path.expanduser('~'); sys.argv[0]='x'; cores,rounds,ns,ms=sys.argv[1],int(sys.argv[2]),sys.argv[3].split(','),float(sys.argv[4])
 EDIT={'Clean':'Clean/Gadgets/Addition8/Theorems.lean','Strata':'Strata/Languages/Core/Logic/TraceInterpUsingDenote.lean','CompPoly':'CompPoly/Data/Classes/DCast.lean'}
 SMALL={'Clean':'Clean/Examples/Add32Explicit.lean','Strata':'Strata/Languages/Core/Counterexample/RunTargetSound.lean','CompPoly':'CompPoly/Univariate/EvalFastFields.lean'}
+if cores=='auto':
+    allowed=sorted(os.sched_getaffinity(0)); assert len(allowed)==8,allowed; cores=','.join(map(str,allowed))
 base=dict(ELAN_HOME=H+'/.elan',PATH=H+'/.elan/bin:/usr/local/bin:/usr/bin:/bin',LANG='C.UTF-8',LAKE_NO_CACHE='1',**({'LEAP_TEST_PROOF_DEBUG':'1'} if 'DEBUG' in os.environ else {}),HOME=f'{C}/{V}/home'); j=0; FORK='FORK' in os.environ
 for part in cores.split(','): a,b=(part.split('-')*2)[:2]; j+=int(b)-int(a)+1
 def run(p,what,extra):
