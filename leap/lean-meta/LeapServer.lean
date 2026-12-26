@@ -84,9 +84,13 @@ structure SnapInput where
   endPos : Nat
   env : Environment
   infoTrees : Array Elab.InfoTree
+  messages : Array Message := #[]
+  reportMessages : Array Message := #[]
 
-def mkSnapInput (stx : Syntax) (endPos : Nat) (env : Environment) (infoTrees : Array Elab.InfoTree) : SnapInput :=
-  { stx, endPos, env, infoTrees }
+def mkSnapInput (stx : Syntax) (endPos : Nat) (env : Environment)
+    (infoTrees : Array Elab.InfoTree) (messages : Array Message)
+    (reportMessages : Array Message) : SnapInput :=
+  { stx, endPos, env, infoTrees, messages, reportMessages }
 
 def mkFileMap (src : String) : FileMap :=
   src.toFileMap
@@ -122,15 +126,22 @@ private def combineInfoTrees (fileMap : FileMap) (env : Environment) (stx : Synt
       (trees.foldl (init := .empty) (·.push ·))
     Elab.InfoTree.context (.commandCtx cc) inner
 
-private def mkCmdState (env : Environment) (tree : Elab.InfoTree) : Elab.Command.State :=
-  { Elab.Command.mkState env with
+private def mkCmdState (env : Environment) (tree : Elab.InfoTree) (messages : MessageLog := {}) : Elab.Command.State :=
+  { Elab.Command.mkState env messages with
     infoState := { enabled := true, trees := PersistentArray.empty.push tree } }
 
-private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
-    (next? : Option (Language.SnapshotTask Language.Lean.CommandParsedSnapshot)) :
-    Language.Lean.CommandParsedSnapshot :=
+/-- Prebuilt per-command snapshot payload reused across incremental `buildDocument` calls. -/
+structure PreparedCmdSnap where
+  stx : Syntax
+  endPos : Nat
+  env : Environment
+  elabSnap : Language.Lean.CommandElaboratingSnapshot
+
+def prepareCmdSnap (fileMap : FileMap) (s : SnapInput) : IO PreparedCmdSnap := do
   let tree := combineInfoTrees fileMap s.env s.stx s.infoTrees
-  let cmdState := mkCmdState s.env tree
+  let msgLog := s.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let cmdState := mkCmdState s.env tree msgLog
+  let diagnostics ← Language.Snapshot.Diagnostics.ofMessageLog msgLog
   let leaf : Language.SnapshotLeaf := {
     desc := "command infoTree"
     diagnostics := .empty
@@ -138,25 +149,35 @@ private def mkCmdParsedSnap (fileMap : FileMap) (s : SnapInput)
   }
   let resSnap : Language.Lean.CommandResultSnapshot := {
     desc := "command result"
-    diagnostics := .empty
+    diagnostics
     cmdState
   }
+  let reportChildren ←
+    if s.reportMessages.isEmpty then pure #[]
+    else do
+      let reportMsgLog := s.reportMessages.foldl (init := MessageLog.empty) (·.add ·)
+      let reportDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog reportMsgLog
+      pure #[.finished none { element := { desc := "command report", diagnostics := reportDiagnostics }, children := #[] }]
   let elabSnap : Language.Lean.CommandElaboratingSnapshot := {
     desc := "command elab"
     diagnostics := .empty
     elabSnap := .finished none (Language.DynamicSnapshot.ofTyped (default : Language.SnapshotLeaf))
     resultSnap := .finished (some s.stx) resSnap
     infoTreeSnap := .finished (some s.stx) leaf
-    reportSnap := .finished none { element := default, children := #[] }
+    reportSnap := .finished none { element := default, children := reportChildren }
   }
-  {
-    desc := "command parsed"
-    diagnostics := .empty
-    stx := s.stx
-    parserState := { pos := ⟨s.endPos⟩, recovering := false }
-    elabSnap
-    nextCmdSnap? := next?
-  }
+  return { stx := s.stx, endPos := s.endPos, env := s.env, elabSnap }
+
+private def linkCmdSnap (p : PreparedCmdSnap)
+    (next? : Option (Language.SnapshotTask Language.Lean.CommandParsedSnapshot)) :
+    Language.Lean.CommandParsedSnapshot := {
+  desc := "command parsed"
+  diagnostics := .empty
+  stx := p.stx
+  parserState := { pos := ⟨p.endPos⟩, recovering := false }
+  elabSnap := p.elabSnap
+  nextCmdSnap? := next?
+}
 
 def buildDocument
     (uri : String)
@@ -164,9 +185,10 @@ def buildDocument
     (version : Nat)
     (text : FileMap)
     (header : SnapInput)
-    (snaps : Array SnapInput)
+    (snaps : Array PreparedCmdSnap)
     (diags : Array InteractiveDiagnostic)
-    (stickyDiags : Array InteractiveDiagnostic) : IO EditableDocument := do
+    (stickyDiags : Array InteractiveDiagnostic)
+    (isComplete : Bool) : IO EditableDocument := do
   let docMeta : DocumentMeta := {
     uri
     mod
@@ -175,17 +197,35 @@ def buildDocument
     dependencyBuildMode := .never
   }
   let headerTree := combineInfoTrees text header.env header.stx header.infoTrees
-  let headerCmdState := mkCmdState header.env headerTree
-  let terminalSnap : Language.Lean.CommandParsedSnapshot :=
-    mkCmdParsedSnap text {
-      stx := mkNode ``Parser.Command.eoi #[mkAtom ""]
-      endPos := text.source.rawEndPos.byteIdx
-      env := (snaps.back?.map (·.env)).getD header.env
-      infoTrees := #[]
-    } none
-  let firstCmd : Language.Lean.CommandParsedSnapshot :=
-    snaps.foldr (init := terminalSnap) fun s next =>
-      mkCmdParsedSnap text s (some (.finished (some next.stx) next))
+  let headerMsgLog := header.messages.foldl (init := MessageLog.empty) (·.add ·)
+  let headerCmdState := mkCmdState header.env headerTree headerMsgLog
+  let headerDiagnostics ← Language.Snapshot.Diagnostics.ofMessageLog headerMsgLog
+  let firstCmd ←
+    if isComplete then do
+      let terminalSnap ← prepareCmdSnap text {
+        stx := mkNode ``Parser.Command.eoi #[mkAtom ""]
+        endPos := text.source.rawEndPos.byteIdx
+        env := (snaps.back?.map (·.env)).getD header.env
+        infoTrees := #[]
+        messages := #[]
+        reportMessages := #[]
+      }
+      pure <| snaps.foldr (init := linkCmdSnap terminalSnap none) fun p next =>
+        linkCmdSnap p (some (.finished (some next.stx) next))
+    else if h : snaps.size > 0 then
+      let last := snaps[snaps.size - 1]
+      pure <| snaps.pop.foldr (init := linkCmdSnap last none) fun p next =>
+        linkCmdSnap p (some (.finished (some next.stx) next))
+    else do
+      let emptySnap ← prepareCmdSnap text {
+        stx := .missing
+        endPos := header.endPos
+        env := header.env
+        infoTrees := #[]
+        messages := #[]
+        reportMessages := #[]
+      }
+      pure <| linkCmdSnap emptySnap none
   let headerMetaLeaf : Language.SnapshotLeaf := {
     desc := "header meta"
     diagnostics := .empty
@@ -193,7 +233,7 @@ def buildDocument
   }
   let headerProcessed : Language.Lean.HeaderProcessedSnapshot := {
     desc := "header processed"
-    diagnostics := .empty
+    diagnostics := headerDiagnostics
     metaSnap := .finished (some header.stx) headerMetaLeaf
     result? := some {
       cmdState := headerCmdState
@@ -220,9 +260,62 @@ def buildDocument
     isIncremental := false
     publishedDiagsAmount := diags.size
   }
+  if !isComplete && snaps.isEmpty then
+    -- Keep `cmdSnaps` at length 1 (header only) until the first command finishes so stateful
+    -- `InlayHintState.oldFinishedSnaps` stays monotonic as commands complete.
+    let headerSnap : Snapshots.Snapshot := {
+      stx := header.stx
+      mpState := { pos := ⟨header.endPos⟩, recovering := false }
+      cmdState := headerCmdState
+    }
+    return {
+      «meta» := docMeta
+      initSnap
+      cmdSnaps := .cons headerSnap .nil
+      diagnosticsMutex
+      reporter := .pure ()
+    }
   return {
     «meta» := docMeta
     initSnap
+    diagnosticsMutex
+    reporter := .pure ()
+  }
+
+/-- Minimal metadata-only `EditableDocument` (no header or command snapshots) for handlers that
+only read `doc.meta` (such as `FileWorker.handleInlayHintsDidChange`). -/
+private def buildMetaDocument
+    (uri : String) (mod : Name) (version : Nat) (text : FileMap) : IO EditableDocument := do
+  let docMeta : DocumentMeta := { uri, mod, version, text, dependencyBuildMode := .never }
+  let emptyLeaf : Language.SnapshotLeaf := { desc := "", diagnostics := .empty, infoTree? := none }
+  let headerProcessed : Language.Lean.HeaderProcessedSnapshot := {
+    desc := "header processed"
+    diagnostics := .empty
+    metaSnap := .finished none emptyLeaf
+    result? := none
+  }
+  let initSnap : Language.Lean.InitialSnapshot := {
+    desc := "header parsed"
+    diagnostics := .empty
+    metaSnap := .finished none emptyLeaf
+    ictx := docMeta.mkInputContext
+    stx := .missing
+    result? := some {
+      parserState := { pos := ⟨0⟩, recovering := false }
+      processedSnap := .finished none headerProcessed
+    }
+  }
+  let stickyDiagsRef ← IO.mkRef PersistentArray.empty
+  let diagnosticsMutex ← Std.Mutex.new {
+    stickyDiagsRef
+    diags := PersistentArray.empty
+    isIncremental := false
+    publishedDiagsAmount := 0
+  }
+  return {
+    «meta» := docMeta
+    initSnap
+    cmdSnaps := .nil
     diagnosticsMutex
     reporter := .pure ()
   }
@@ -253,6 +346,9 @@ private def mkRequestContext (doc : EditableDocument) (initParams : InitializePa
 
 private def encodeOk (j : Json) : String :=
   (Json.mkObj [("ok", j)]).compress
+
+private def encodeOkPartial (j : Json) (isComplete : Bool) : String :=
+  (Json.mkObj [("ok", j), ("isComplete", toJson isComplete)]).compress
 
 private def encodeErr (code : JsonRpc.ErrorCode) (message : String) : String :=
   (Json.mkObj [("error", Json.mkObj [("code", toJson code), ("message", toJson message)])]).compress
@@ -796,34 +892,244 @@ def handleSignatureHelp (doc : EditableDocument) (initParams : InitializeParams)
   | .error e => return encodeErr e.code e.message
   | .ok p => runRequestJson doc initParams (FileWorker.handleSignatureHelp p)
 
-def handleSemanticTokensFull (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
-  match parseJsonParam (α := SemanticTokensParams) paramsJson with
-  | .error e => return encodeErr e.code e.message
-  | .ok p => runDirectJson doc initParams do
-    let (resp, _) ← FileWorker.handleSemanticTokensFull p ⟨⟩
-    return resp.response
+def collectSyntaxSemanticTokens (text : FileMap) (stx : Syntax) : Array Nat := Id.run do
+  let toks := FileWorker.collectSyntaxBasedSemanticTokens text stx
+  let mut out : Array Nat := Array.mkEmpty (toks.size * 5)
+  for tok in toks do
+    out := out
+      |>.push tok.range.start.byteIdx
+      |>.push tok.range.stop.byteIdx
+      |>.push tok.type.toNat
+      |>.push tok.priority
+      |>.push tok.modifiers.toBits
+  return out
 
-def handleSemanticTokensRange (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
-  match parseJsonParam (α := SemanticTokensRangeParams) paramsJson with
-  | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (FileWorker.handleSemanticTokensRange p)
+def initInlayHintState (firstAfterEdit : Bool) : IO FileWorker.InlayHintState :=
+  pure { FileWorker.InlayHintState.init with isFirstRequestAfterEdit := firstAfterEdit }
 
-def handleInlayHints (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
+def handleInlayHintsDidChange (uri : String) (mod : Name) (version : Nat)
+    (text : FileMap) (initParams : InitializeParams)
+    (state : FileWorker.InlayHintState) (paramsJson : String) :
+    IO (FileWorker.InlayHintState × Bool) := do
+  match parseJsonParam (α := DidChangeTextDocumentParams) paramsJson with
+  | .error _ => return ({ FileWorker.InlayHintState.init with isFirstRequestAfterEdit := true }, false)
+  | .ok p =>
+    let doc ← buildMetaDocument uri mod version text
+    let rc ← mkRequestContext doc initParams
+    match ← ((FileWorker.handleInlayHintsDidChange p).run state |>.run rc).toBaseIO with
+    | .error _ => return ({ FileWorker.InlayHintState.init with isFirstRequestAfterEdit := true }, false)
+    | .ok ((), state') => return (state', state'.lastEditTimestamp?.isNone)
+
+def handleInlayHintsCancelled (text : FileMap)
+    (state : FileWorker.InlayHintState) : IO String := do
+  let lspInlayHints ← state.oldInlayHints.mapM (·.toLspInlayHint text)
+  return encodeOkPartial (toJson lspInlayHints) false
+
+def handleInlayHints (doc : EditableDocument) (initParams : InitializeParams)
+    (state : FileWorker.InlayHintState) (paramsJson : String) (isComplete : Bool) :
+    IO (String × FileWorker.InlayHintState) := do
   match parseJsonParam (α := InlayHintParams) paramsJson with
-  | .error e => return encodeErr e.code e.message
-  | .ok p => runDirectJson doc initParams do
-    let (resp, _) ← FileWorker.handleInlayHints p FileWorker.InlayHintState.init
-    return resp.response
+  | .error e => return (encodeErr e.code e.message, state)
+  | .ok p =>
+    let rc ← mkRequestContext doc initParams
+    let runState := { state with lastEditTimestamp? := none }
+    match ← (FileWorker.handleInlayHints p runState |>.run rc).toBaseIO with
+    | .error e => return (encodeErr e.code e.message, state)
+    | .ok (resp, state') =>
+      let state' := { state' with lastEditTimestamp? := state.lastEditTimestamp? }
+      return (encodeOkPartial (toJson resp.response) (resp.isComplete && isComplete), state')
+
+private def mkImportText (ctx : Elab.ContextInfo) (mod : Name) : String := Id.run do
+  let mut text := s!"import {mod}\n"
+  if let some parentDecl := ctx.parentDecl? then
+    if isMarkedMeta ctx.env parentDecl then
+      text := s!"meta {text}"
+      if !isPrivateName parentDecl then
+        text := s!"public {text}"
+    else if ctx.env.isExporting then
+      text := s!"public {text}"
+  text
+
+private def headerImportInsertionRange (doc : EditableDocument) : Lsp.Range :=
+  let text := doc.meta.text
+  let pos : Lsp.Position :=
+    match doc.initSnap.stx.getTailPos? with
+    | some headerTailPos => {
+        line := (text.utf8PosToLspPos headerTailPos |>.line) + 1
+        character := 0
+      }
+    | none => { line := 0, character := 0 }
+  ⟨pos, pos⟩
+
+private structure FinishCodeActionParams where
+  params : CodeActionParams
+  version : Nat
+  kind : String
+  base : Array CodeAction
+  queryResults : Array LeanQueriedModule
+  deriving FromJson
+
+private structure FinishCodeActionResolveParams where
+  action : CodeAction
+  version : Nat
+  queryResults : Array LeanQueriedModule
+  deriving FromJson
 
 def handleCodeAction (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CodeActionParams) paramsJson with
   | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (Server.handleCodeAction p)
+  | .ok p =>
+    runDirectJson doc initParams do
+      let baseTask ← Server.handleCodeAction p
+      let base ← match baseTask.get with
+        | .ok acts => pure acts
+        | .error e => throw e
+      let isSourceAction := p.context.only?.any fun only =>
+        only.contains "source" || only.contains "source.organizeImports"
+      if isSourceAction then
+        let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+        if unknownIdentifierRanges.isEmpty then
+          return toJson base
+        return toJson <| base.push <| FileWorker.importAllUnknownIdentifiersCodeAction p "source.organizeImports"
+      let requestedRange := doc.meta.text.lspRangeToUtf8Range p.range
+      let (unknownIdentifierRanges, isAnyUnknownIdentifierMessage) ←
+        FileWorker.waitUnknownIdentifierRanges doc requestedRange
+      if unknownIdentifierRanges.isEmpty then
+        return toJson base
+      let queries ← FileWorker.computeQueries doc requestedRange.stop
+      if queries.isEmpty then
+        return toJson base
+      let kind := if isAnyUnknownIdentifierMessage then "quickfix" else "refactor"
+      return Json.mkObj [
+        ("__leapQueryModule", Json.mkObj [
+          ("phase", toJson "codeAction"),
+          ("version", toJson doc.meta.version),
+          ("kind", toJson kind),
+          ("base", toJson base),
+          ("queries", toJson (queries.map (·.toLeanModuleQuery)))
+        ])
+      ]
+
+def finishCodeAction (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
+  match parseJsonParam (α := FinishCodeActionParams) paramsJson with
+  | .error e => return encodeErr e.code e.message
+  | .ok fp =>
+    runDirectJson doc initParams do
+      if doc.meta.version != fp.version then
+        throw (RequestError.mk .contentModified "Document changed while computing unknown identifier code actions")
+      let requestedRange := doc.meta.text.lspRangeToUtf8Range fp.params.range
+      let queries ← FileWorker.computeQueries doc requestedRange.stop
+      if queries.isEmpty || fp.queryResults.isEmpty then
+        return toJson fp.base
+      let importInsertionRange := headerImportInsertionRange doc
+      let mut unknownIdentifierCodeActions : Array CodeAction := #[]
+      let mut hasUnambiguousImportCodeAction := false
+      for query in queries, result in fp.queryResults do
+        for ⟨mod, decl, isExactMatch⟩ in result do
+          let isDeclInEnv := query.ctx.env.contains decl
+          if !isDeclInEnv && mod == query.ctx.env.mainModule then
+            continue
+          let insertion := query.determineInsertion decl
+          if !isDeclInEnv then
+            unknownIdentifierCodeActions := unknownIdentifierCodeActions.push {
+              title := s!"Import {insertion.fullName} from {mod}"
+              kind? := fp.kind
+              edit? := WorkspaceEdit.ofTextDocumentEdit {
+                textDocument := doc.versionedIdentifier
+                edits := #[
+                  {
+                    range := importInsertionRange
+                    newText := mkImportText query.ctx mod
+                  },
+                  insertion.edit
+                ]
+              }
+              data? := some <| toJson <| FileWorker.mkUnknownIdentifierCodeActionData fp.params
+            }
+            if isExactMatch then
+              hasUnambiguousImportCodeAction := true
+          else
+            unknownIdentifierCodeActions := unknownIdentifierCodeActions.push {
+              title := s!"Change to {insertion.fullName}"
+              kind? := fp.kind
+              edit? := WorkspaceEdit.ofTextDocumentEdit {
+                textDocument := doc.versionedIdentifier
+                edits := #[insertion.edit]
+              }
+              data? := some <| toJson <| FileWorker.mkUnknownIdentifierCodeActionData fp.params
+            }
+      if hasUnambiguousImportCodeAction then
+        unknownIdentifierCodeActions := unknownIdentifierCodeActions.push <|
+          FileWorker.importAllUnknownIdentifiersCodeAction fp.params "quickfix"
+      return toJson (fp.base ++ unknownIdentifierCodeActions)
 
 def handleCodeActionResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
   match parseJsonParam (α := CodeAction) paramsJson with
   | .error e => return encodeErr e.code e.message
-  | .ok p => runRequestJson doc initParams (Server.handleCodeActionResolve p)
+  | .ok p =>
+    runDirectJson doc initParams do
+      let some dataJson := p.data?
+        | throw (RequestError.invalidParams "Expected a data field on CodeAction.")
+      let data ← match Server.parseRequestParams CodeActionResolveData dataJson with
+        | .ok d => pure d
+        | .error e => throw e
+      if data.providerName == FileWorker.importUnknownIdentifiersProvider then
+        return toJson p
+      if data.providerName == FileWorker.importAllUnknownIdentifiersProvider then
+        let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+        if unknownIdentifierRanges.isEmpty then
+          return toJson p
+        let queries ← unknownIdentifierRanges.flatMapM fun r => FileWorker.computeQueries doc r.stop
+        if queries.isEmpty then
+          return toJson p
+        return Json.mkObj [
+          ("__leapQueryModule", Json.mkObj [
+            ("phase", toJson "resolveImportAll"),
+            ("version", toJson doc.meta.version),
+            ("queries", toJson (queries.map (·.toLeanModuleQuery)))
+          ])
+        ]
+      let task ← Server.handleCodeActionResolve p
+      match task.get with
+      | .ok resolved => return toJson resolved
+      | .error e => throw e
+
+def finishCodeActionResolve (doc : EditableDocument) (initParams : InitializeParams) (paramsJson : String) : IO String := do
+  match parseJsonParam (α := FinishCodeActionResolveParams) paramsJson with
+  | .error e => return encodeErr e.code e.message
+  | .ok fp =>
+    runDirectJson doc initParams do
+      if doc.meta.version != fp.version then
+        throw (RequestError.mk .contentModified "Document changed while resolving unknown identifier code actions")
+      let unknownIdentifierRanges ← FileWorker.waitAllUnknownIdentifierMessageRanges doc
+      if unknownIdentifierRanges.isEmpty then
+        return toJson fp.action
+      let queries ← unknownIdentifierRanges.flatMapM fun r => FileWorker.computeQueries doc r.stop
+      if queries.isEmpty then
+        return toJson fp.action
+      let importInsertionRange := headerImportInsertionRange doc
+      let mut edits : Array TextEdit := #[]
+      let mut imports : Std.HashSet Name := ∅
+      for q in queries, result in fp.queryResults do
+        let some ⟨mod, decl, _⟩ := result.find? fun id =>
+            id.isExactMatch && !q.ctx.env.contains id.decl
+          | continue
+        if mod == q.ctx.env.mainModule then
+          continue
+        let insertion := q.determineInsertion decl
+        if !imports.contains mod then
+          edits := edits.push {
+            range := importInsertionRange
+            newText := mkImportText q.ctx mod
+          }
+        edits := edits.push insertion.edit
+        imports := imports.insert mod
+      return toJson { fp.action with
+        edit? := WorkspaceEdit.ofTextDocumentEdit {
+          textDocument := doc.versionedIdentifier
+          edits
+        }
+      }
 
 private def serializeRefLoc (loc : Lsp.RefInfo.Location) : Json :=
   Json.mkObj [
