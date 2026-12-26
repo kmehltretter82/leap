@@ -11,7 +11,7 @@ def run(p,what,extra):
     log=q.stdout+q.stderr
     for g in glob.glob(f'{root}/.lake/leap/build/**/*.log',recursive=True): log+='\n'+open(g,errors='replace').read()
     if q.returncode: print(p,what,extra,'exit',q.returncode,(q.stdout+q.stderr)[-600:],flush=True)
-    rows=[json.loads(l) for l in open(f'{root}/.lake/leap/build/status.jsonl')]; return t,sum(1 for r in rows if r.get('artifact') and not r.get('cached')),sorted(set(l for l in log.splitlines() if l.startswith(('split ','wait ','helper '))))
+    rows=[json.loads(l) for l in open(f'{root}/.lake/leap/build/status.jsonl')]; return t,sum(1 for r in rows if r.get('artifact') and not r.get('cached')),sorted(set(l for l in log.splitlines() if l.startswith(('split ','wait ','helper ','finish '))))
 for x in sys.argv[5:]:
     p,what=x.split(':'); rec=f'{C}/{V}/{p}-{what}.rec'; plan=f'{C}/{V}/{p}-{what}-{ms:g}.json'
     if not os.path.exists(rec): run(p,what,{}); run(p,what,{'LEAP_TEST_PROOF_RECORD' if FORK else 'LEAP_SPLIT_RECORD':rec})
