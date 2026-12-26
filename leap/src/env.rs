@@ -16,7 +16,7 @@ pub enum NestedRecursors {
     Kernel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Hints {
     Opaque,
     Abbrev,
@@ -58,7 +58,14 @@ pub enum LazyExpr {
 /// A proof is relative to the store prefix at its signature. Completion
 /// never publishes an expression ID allocated after that prefix.
 #[derive(Clone, Default)]
-pub(crate) struct Proof(Arc<OnceLock<Attempt>>);
+pub(crate) struct Proof(Arc<ProofCell>);
+
+#[derive(Default)]
+struct ProofCell {
+    attempt: OnceLock<Attempt>,
+    /// Waits for the process that elaborates the proof, when another one does. `Err` asks the owner for it.
+    source: Option<Box<dyn Fn() -> Result<Option<ProofValue>, ()> + Send + Sync>>,
+}
 
 pub(crate) struct ProofValue {
     pub(crate) value: crate::branch_terms::BranchTerms,
@@ -82,7 +89,25 @@ impl Proof {
     }
 
     fn attempt(&self) -> &Attempt {
-        self.0.get().unwrap_or_else(|| lean_rt::interp::wait_for_command(|| self.0.wait()))
+        if let Some(source) = &self.0.source {
+            return self.0.attempt.get_or_init(|| match source() {
+                Ok(value) => Attempt::Complete(value),
+                Err(()) => Attempt::Owner(OnceLock::new()),
+            });
+        }
+        self.0.attempt.get().unwrap_or_else(|| lean_rt::interp::wait_for_command(|| self.0.attempt.wait()))
+    }
+
+    /// The proof that another process elaborates.
+    pub(crate) fn remote(source: impl Fn() -> Result<Option<ProofValue>, ()> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(ProofCell { attempt: OnceLock::new(), source: Some(Box::new(source)) }))
+    }
+
+    /// The proof that this process elaborates next.
+    pub(crate) fn here() -> Self {
+        let (proof, writer) = Self::channel();
+        writer.request_owner();
+        proof
     }
 
     pub(crate) fn needs_owner(&self) -> bool {
@@ -106,7 +131,7 @@ impl Proof {
     }
 
     fn abandoned(&self) -> bool {
-        match self.0.get() {
+        match self.0.attempt.get() {
             Some(Attempt::Complete(value)) => value.is_none(),
             Some(Attempt::Owner(cell)) => cell.get().is_some_and(Option::is_none),
             None => false,
@@ -116,18 +141,18 @@ impl Proof {
 
 impl ProofWriter {
     pub(crate) fn finish(self, value: Option<ProofValue>) {
-        assert!(self.0.0.set(Attempt::Complete(value)).is_ok(), "one completion per proof");
+        assert!(self.0.0.attempt.set(Attempt::Complete(value)).is_ok(), "one completion per proof");
     }
 
     pub(crate) fn request_owner(self) {
-        assert!(self.0.0.set(Attempt::Owner(OnceLock::new())).is_ok(), "one attempt per proof");
+        assert!(self.0.0.attempt.set(Attempt::Owner(OnceLock::new())).is_ok(), "one attempt per proof");
     }
 }
 
 impl Drop for ProofWriter {
     fn drop(&mut self) {
         // Cancellation and a disconnected worker release every waiter.
-        let _ = self.0.0.set(Attempt::Complete(None));
+        let _ = self.0.0.attempt.set(Attempt::Complete(None));
     }
 }
 

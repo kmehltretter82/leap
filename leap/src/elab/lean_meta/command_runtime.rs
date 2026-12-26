@@ -134,7 +134,7 @@ impl Source {
 
 /// Effects recorded outside the elaborator. Each worker returns the
 /// operations it observed, including from tasks forced by the reader.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Observations {
     io: Option<Box<lean_rt::prims::io::Observed>>,
     file_name: bool,
@@ -328,6 +328,15 @@ impl<T> Reply<T> {
 }
 
 impl Lane {
+    /// For proofs in child processes: the module's cells, whose writes wait for them.
+    pub(crate) fn forks(e: &mut Elab<NativeMeta>) -> Result<Self, Decline> {
+        let shared_refs = CommandRuntime::capture(e).map_err(Decline::Capture)?.shared_refs().forked();
+        let file = Arc::new(File::capture(e));
+        let mut layer = Meta::<NativeMeta>::enter(e).ok_or("no command runtime")?;
+        layer.rt.set_shared_refs(Arc::clone(&shared_refs), lean_rt::interp::SharedRefRole::Owner);
+        Ok(Self { verify: false, workers: Vec::new(), file, shared_refs, owner: std::marker::PhantomData })
+    }
+
     pub(crate) fn retired(&self) -> bool { self.shared_refs.retired() }
 
     pub(crate) fn start(e: &mut Elab<NativeMeta>) -> Result<Self, Decline> {

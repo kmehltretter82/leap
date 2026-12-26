@@ -304,6 +304,10 @@ pub trait Core: 'static {
     /// Check a closed, safe, standalone `decide +kernel` auxiliary theorem and keep it in an owned pending
     /// layer until identical publication consumes it or an intervening operation/scope exit retracts it.
     fn check_pending_decide(&mut self, c: &Const) -> R<()>;
+    /// In a child process: go on without the module's kernel, which is the owner's.
+    fn leave_kernel(&mut self);
+    /// Whether something needed the kernel since.
+    fn missed_kernel(&self) -> bool;
     /// Retract owned pending `decide +kernel` layers whose names are in `names`.
     fn retract_pending_decide(&mut self, names: &[Name]);
     /// Retract all unconsumed owned pending `decide +kernel` layers.
@@ -1407,6 +1411,12 @@ impl Core for Meta {
         });
         res
     }
+    fn leave_kernel(&mut self) {
+        std::mem::forget(self.kernel.take());
+        self.kernel_missed = false;
+    }
+    fn missed_kernel(&self) -> bool { self.kernel_missed }
+
     fn check_pending_decide(&mut self, c: &Const) -> R<()> {
         self.clear_kernel_report();
         self.select_kernel_branch();

@@ -67,7 +67,7 @@ pub(crate) fn max_errors_message(limit: usize) -> String {
 }
 
 /// One entry in a module's message stream (`M.messages`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct ModuleEntry {
     /// Formatted line (`line:col[-end]: severity[(name)]: text`, or raw console output); `None` for a silent error,
     /// which prints nothing while still counting toward `maxErrors` (`Lean/Language/Basic.lean:423-439`).
@@ -299,6 +299,7 @@ struct Entries {
 
 /// Diagnostics rendered at the command boundary. Their positions in the
 /// module are assigned in order, independently of the executing runtime.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct RenderedLog {
     entries: Vec<ModuleEntry>,
     errors: Vec<String>,

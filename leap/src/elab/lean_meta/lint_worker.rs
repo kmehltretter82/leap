@@ -25,7 +25,7 @@ pub(crate) use command_runtime::Decline;
 /// The worker needs the current message log and the snapshot tasks before
 /// the linter adds its own tasks. A pending kernel failure stays with the
 /// owner, whose declaration slots determine where its messages go.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct LogRoots {
     messages: Option<usize>,
     tasks: Option<usize>,

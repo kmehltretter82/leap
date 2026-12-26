@@ -1121,6 +1121,13 @@ impl<C: Core> Elab<C> {
             || kind == k.module_doc
     }
 
+    /// Whether the kernel checks the command's declarations before the command ends.
+    pub(crate) fn checks_at_once(&self, stx: &crate::parse::stx::Stx) -> bool {
+        let k = &self.k;
+        stx.node_kind() == Some(k.mutual_cmd)
+            || stx.args().get(1).and_then(|d| d.node_kind()).is_some_and(|d| [k.inductive, k.class_inductive, k.coinductive, k.structure].contains(&d))
+    }
+
     /// Restore registrations shadowed by local simp attributes in the scopes being left.
     pub(crate) fn leave_local_simp_scope(&mut self, depth: usize) {
         self.m.leave_local_simp_scope(depth);

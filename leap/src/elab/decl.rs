@@ -435,7 +435,7 @@ impl AuxDecl {
 }
 
 /// What an auxiliary declaration is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AuxKind {
     Thm,
     /// A theorem whose proof importers see (`addDecl (forceExpose := true)`).
@@ -2217,7 +2217,8 @@ impl<C: Core> Elab<C> {
                 self.commit_aux_since(0)?;
                 self.publish_pending_entries();
             }
-            let reader = if top_level && self.scheduled_proof.is_none() && self.proof_readers.is_some() {
+            let reader = if top_level && self.scheduled_proof.is_none() && self.proof_readers.is_some()
+                && super::lean_meta::proof_child::admit(&self.m.st_ref().names.display(self.module).to_string(), &self.m.st_ref().names.display(decl_name).to_string()) {
                 match super::lean_meta::proof_worker::Input::capture(self) {
                     Ok(input) => Some(input),
                     Err(reason) => {
@@ -2332,7 +2333,10 @@ impl<C: Core> Elab<C> {
 
     fn finish_proof_body(&mut self, inputs: DeclBodyInputs, commit: AsyncProofCommit) -> R<Elaborated> {
         let proof_run_epoch = commit.proof_run_epoch;
-        super::lean_meta::with_proof_body_runs(self, proof_run_epoch, |me| {
+        use super::lean_meta::proof_child;
+        let began = proof_child::recording().then(proof_child::thread_time);
+        let decl_name = commit.decl_name;
+        let result = super::lean_meta::with_proof_body_runs(self, proof_run_epoch, |me| {
             // Core.wrapAsync gives the task a copy of the macro scope supply.
             // Attributes on the parent resume at the end of the signature.
             let n = me.m.st_ref().ex.len();
@@ -2346,7 +2350,12 @@ impl<C: Core> Elab<C> {
                 *nodes = me.m.st_ref().ex.len().saturating_sub(n);
             }
             value
-        })
+        });
+        if let Some(began) = began {
+            let (module, name) = (self.m.st_ref().names.display(self.module).to_string(), self.m.st_ref().names.display(decl_name).to_string());
+            proof_child::record(&module, &name, proof_child::thread_time() - began);
+        }
+        result
     }
 
     /// Check a proof against its committed signature and add the branch's binder info.

@@ -644,6 +644,14 @@ pub(crate) fn fork_child(what: &str) -> Forked {
     }
 }
 
+/// Whether this process has other threads than its main one and this one.
+pub(crate) fn other_threads() -> bool {
+    lean_rt::prims::uv::used() || std::fs::read_dir("/proc/self/task").map_or(true, |t| t.count() > 2)
+}
+
+/// In a proof's process: the lane's parent hears nothing from it.
+pub(crate) fn leave_lane() { *LANE_DONE.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+
 /// Whether the child whose pidfd is `pidfd` ([`fork_child`]) ended, which reaps it.
 pub(crate) fn exited(pidfd: &std::os::fd::OwnedFd) -> bool {
     leap_sys::process::pidfd_exited(pidfd)

@@ -32,7 +32,7 @@ impl Default for LevelFront {
 /// The order of universe metavariables `Level.normLt` sorts by: Lean compares their names.
 pub type MVarLt<'a> = &'a dyn Fn(u32, u32) -> bool;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Level(pub u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

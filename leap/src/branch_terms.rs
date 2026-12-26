@@ -9,14 +9,14 @@ use num_bigint::{BigInt, BigUint};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum NameNode {
     Inherited(Name),
     Anon,
     Str(u32, Box<str>),
     Num(u32, u64),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum LevelNode {
     Inherited(Level),
     Zero,
@@ -26,7 +26,7 @@ enum LevelNode {
     Param(u32),
     MVar(u32),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Value {
     Str(Box<str>),
     Bool(bool),
@@ -35,12 +35,12 @@ enum Value {
     Int(BigInt),
     Syntax(Vec<u8>),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Projection {
     Small(u32),
     Big(BigUint),
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum ExprNode {
     Inherited(Expr),
     BVar(u32),
@@ -61,7 +61,7 @@ enum ExprNode {
 
 /// Terms reachable from `roots`, including their names, levels, literals and metadata. The packet
 /// keeps free-variable and metavariable numbers so a branch can recreate its contexts separately.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchTerms {
     names: Vec<NameNode>,
     levels: Vec<LevelNode>,
@@ -79,7 +79,7 @@ pub(crate) struct TermRoots {
     pub(crate) exprs: Vec<Expr>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct RootIndices {
     names: Vec<u32>,
     levels: Vec<u32>,
@@ -88,19 +88,22 @@ struct RootIndices {
 
 /// A proof's nested declarations share the same roots for on-demand
 /// lookup and for source-ordered publication into the module.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchDeclarations {
     pub(crate) terms: BranchTerms,
     pub(crate) entries: Vec<BranchDeclaration>,
+    #[serde(with = "crate::elab::lean_meta::packet_json")]
     pub(crate) records: Vec<serde_json::Value>,
     pub(crate) realizations: Arc<BranchRealizations>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchRealizations {
     pub(crate) constants: Vec<u8>,
     pub(crate) exports: Vec<crate::modules::Exported>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchDeclaration {
     pub(crate) name: usize,
     pub(crate) levels: std::ops::Range<usize>,
@@ -133,6 +136,7 @@ impl BranchDeclaration {
 }
 
 /// Syntax and source ranges transported without sharing their thread-local `Arc` nodes.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct BranchSyntax(Vec<u8>);
 
 impl BranchSyntax {

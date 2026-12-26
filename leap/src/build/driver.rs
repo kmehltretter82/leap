@@ -4176,6 +4176,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         proofs: Proofs::new(), pending_lints: Default::default(), lints: LintResults::default(),
     };
     pipeline.lints.trace = reader_available;
+    let forks = crate::elab::lean_meta::proof_child::planned(m);
     let mut last_prepared = None;
     let mut line_pos: usize = 0;
     let mut line_num: usize = 1;
@@ -4258,15 +4259,18 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         // An ordinary linter can update an imported IO.Ref. Commands
         // that can observe linter effects wait for the checked reports.
-        let candidate = !pipeline.proofs.unavailable && !reader_available && !profiling && stop_after.is_none()
+        let candidate = forks && !reader_available && !profiling && stop_after.is_none()
             && e.m.kernel.is_some() && !crate::tactic_dump::enabled() && !e.lints_in_place()
             && e.proof_candidate(&stx);
-        let proof_command = candidate && pipeline.proofs.admit(start, text.len());
+        let proof_command = candidate && forks;
+        // A command that observes no other's declarations through the kernel goes on beside a proof.
+        let beside = !pipeline.proofs.pending.is_empty() && !proof_command && !e.lints_in_place()
+            && e.is_overlap_safe_command(&stx) && !e.checks_at_once(&stx);
         let outstanding = !pipeline.pending_lints.is_empty() || !pipeline.lints.running.is_empty() || !pipeline.proofs.pending.is_empty();
         // An admitted declaration macro can expand while earlier proofs
         // run. Its command elaborator still waits unless the expansion is
         // itself a single theorem.
-        let barrier = !proof_command && !pipeline.proofs.pending.is_empty()
+        let barrier = !proof_command && !beside && !pipeline.proofs.pending.is_empty()
             || (outstanding || last_prepared.is_some()) && (e.lints_in_place()
                 || !proof_command && !e.is_overlap_safe_command(&stx));
         if let Some(work) = last_prepared.take() && !barrier { pipeline.lints.admission.observe(work); }
@@ -4313,8 +4317,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let mut scheduled = None;
         let mut proof_records = Vec::new();
         if proof_command && !pipeline.proofs.unavailable && pipeline.proofs.lane.is_none() {
-            let proof_width = pipeline.proofs.width;
-            match crate::elab::lean_meta::Lane::pool(e, proof_width, pipeline.proofs.forced) {
+            match crate::elab::lean_meta::Lane::forks(e) {
                 Ok(lane) => {
                     // A standalone build has no zygote to shed the pages
                     // touched by initialization. Before the readers begin
@@ -4325,7 +4328,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                         e.m.env.release_mapped_pages();
                     }
                     pipeline.proofs.lane = Some(std::rc::Rc::new(lane));
-                    pipeline.proofs.window = 2 * proof_width;
+                    pipeline.proofs.window = 256;
                 }
                 Err(lint_worker::Decline::Capture(reason)) => {
                     if pipeline.proofs.forced { eprintln!("proof reader: capture refused: {reason}"); }
@@ -4488,24 +4491,24 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 // Until the last reply, all async linters go to the
                 // same reader in source order. A non-declaring command
                 // then has the same kernel prerequisite as its predecessor.
-                let pending_reader = concurrent && (!pipeline.pending_lints.is_empty() || !pipeline.lints.running.is_empty());
+                let beside = beside || scheduled.is_none() && !pipeline.proofs.pending.is_empty();
+                let pending_reader = beside || concurrent && (!pipeline.pending_lints.is_empty() || !pipeline.lints.running.is_empty());
                 let async_lint = scheduled.is_some() || !lint_in_place
                     && (pending_reader || !all.is_empty())
                     && !terminal
                     && stop_after.is_none()
                     && !crate::tactic_dump::enabled()
                     && !e.has_pending_lean_tasks()
-                    && e.m.kernel.is_some();
+                    && (e.m.kernel.is_some() || crate::elab::lean_meta::proof_child::in_child());
                 let can_defer = async_lint && !profiling
                     && (pending_reader || !e.m.kernel_pending.is_empty()
                         || e.m.kernel.as_ref().is_some_and(|kernel| kernel.has_pending_batch() || kernel.has_parked()));
                 stages.elaborated(i0, meta0, workers0);
                 let mut input = crate::elab::lean_meta::LintInput::Recorded(&top_ref);
                 if async_lint {
-                    if scheduled.is_none() && !pipeline.proofs.pending.is_empty() { flush_pending_lint!(); }
                     // Let the kernel work during info conversion. When it wins the race,
                     // consume the prepared trees directly without freezing a command.
-                    if scheduled.is_none() && let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
+                    if scheduled.is_none() && !beside && let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
                         flush_pending_lint!();
                         return first_error.unwrap_or(Status::Failed { stage: "check", command: None, line: None, kind: None, reason });
                     }
@@ -4525,21 +4528,20 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                         if reader_available && !concurrent {
                             last_prepared = Some((fe.file.pos as usize).saturating_sub(start));
                         }
-                        let kernel = e.m.kernel.as_mut().expect("deferring checks to a kernel");
                         let ready = match lint_mode.as_deref() {
-                            _ if scheduled.is_some() => Ok(false),
+                            _ if scheduled.is_some() || beside => Ok(false),
                             _ if !can_defer => Ok(true),
                             Ok("defer") => Ok(false),
-                            Ok("sync") => kernel.finish().map(|()| true),
+                            Ok("sync") => e.m.kernel.as_mut().expect("a kernel").finish().map(|()| true),
                             _ if concurrent => Ok(false),
-                            _ => kernel.poll_checks(),
+                            _ => e.m.kernel.as_mut().expect("a kernel").poll_checks(),
                         };
                         match ready {
                             Ok(true) => input = crate::elab::lean_meta::LintInput::Frozen(prepared),
                             Ok(false) => match e.capture_pending_lint(&top_ref, all.clone(), prepared) {
                                 Ok(lint) => {
                                     captured_lint = Some(DriverPendingLint {
-                                        lint, target: LintTarget::Owner, recycle: None,
+                                        lint, target: LintTarget::Owner, recycle: None, log: None,
                                         report: CommandReport {
                                             cmd_idx: k,
                                             cmd_line,
@@ -4641,7 +4643,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             }
             cmd_const_names.extend(effects.consts.iter().map(|c| c.name));
             consts.extend(effects.consts);
-            if scheduled.is_some() {
+            if scheduled.is_some() || !pipeline.proofs.pending.is_empty() {
                 proof_records.extend(effects.entries.into_records());
             } else {
                 e.module_records.extend(effects.entries.into_records());
@@ -4672,8 +4674,12 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             };
             let at = consts.iter().rposition(|c| matches!(c.kind, crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(_), .. }))
                 .expect("published theorem");
+            if crate::elab::lean_meta::proof_child::in_child() { finish_child(e, proof, lint) }
             e.reserve_deferred_messages();
-            pipeline.proofs.push(ProofCommand { proof, lint, at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
+            pipeline.proofs.push(ProofCommand { proof: Some(proof), lint: Some(lint), at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
+        } else if !pipeline.proofs.pending.is_empty() {
+            if captured_lint.is_some() { e.reserve_deferred_messages(); }
+            pipeline.proofs.push(ProofCommand { proof: None, lint: captured_lint, at: usize::MAX, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if let Some(captured) = captured_lint {
             if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
                 flush_pending_lint!();
@@ -4734,6 +4740,8 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if stop_after.is_some() {
         return first_error.unwrap_or(Status::Failed { stage: "verify", command: None, line: None, kind: None, reason: "the module ends before the command to stop after".into() });
     }
+    if crate::elab::lean_meta::proof_child::recording() { crate::elab::lean_meta::proof_child::record(m, "*", crate::elab::lean_meta::proof_child::thread_time()); }
+    crate::elab::lean_meta::proof_child::report(m);
     let mut order = std::mem::take(&mut pipeline.proofs.order);
     drop(pipeline);
     let meta0 = meta_instructions();
@@ -4916,9 +4924,10 @@ fn module_records(elab: &crate::elab::Elab<crate::meta::Meta>, records: Vec<crat
 
 use crate::elab::lean_meta::{HelperPhase, StockCode, lint_worker};
 
+/// A command whose proof a child elaborates, or one that follows it.
 struct ProofCommand {
-    proof: crate::elab::lean_meta::proof_worker::Pending,
-    lint: DriverPendingLint,
+    proof: Option<crate::elab::lean_meta::proof_worker::Pending>,
+    lint: Option<DriverPendingLint>,
     at: usize,
     records: Vec<crate::record::Record>,
     heap_start: usize,
@@ -5027,9 +5036,21 @@ impl Proofs {
                 }
                 return Ok(());
             };
-            if !barrier && !full && lean_rt::obj::small_object_reserved().saturating_sub(front.heap_start) < (8 << 20)
-                && !front.proof.ready() { return Ok(()); }
-            let ProofCommand { proof, mut lint, at, records, heap_start, kernel } = self.pending.pop_front().unwrap();
+            if !barrier && !full && lean_rt::obj::small_object_reserved().saturating_sub(front.heap_start) < (256 << 20)
+                && !front.proof.as_mut().is_none_or(|p| p.ready()) { return Ok(()); }
+            let ProofCommand { proof, lint, at, records, heap_start, kernel } = self.pending.pop_front().unwrap();
+            let Some(proof) = proof else {
+                // What followed a proof is submitted after it.
+                e.module_records.extend(records);
+                let outer = std::mem::replace(&mut e.m.kernel_pending, kernel);
+                submit_declarations(&mut e.m, unloaded, stages).map_err(|reason| Status::Failed {
+                    stage: "check", command: None, line: None, kind: None, reason,
+                })?;
+                e.m.kernel_pending = outer;
+                if let Some(lint) = lint { lints.push(e.m.kernel.as_ref(), heap_start, lint); }
+                continue;
+            };
+            let mut lint = lint.expect("a proof's command is linted");
             // The body occupies its own position in the module's extension
             // log, after its header and before the declaration attributes.
             let mut records = records.into_iter();
@@ -5044,6 +5065,7 @@ impl Proofs {
             self.refused_results += usize::from(finished.refused_result);
             let mut result = finished.published;
             lint.recycle = finished.recycle;
+            lint.log = finished.log;
             e.module_records.append(&mut result.records);
             e.module_records.extend(records);
             e.module_records.extend(result.no_index);
@@ -5059,7 +5081,7 @@ impl Proofs {
                     let i = later.kernel.iter().position(|&n| n == name)?;
                     Some((later, i))
                 }) {
-                    if i < later.proof.kernel_position { later.proof.kernel_position -= 1; }
+                    if let Some(proof) = &mut later.proof && i < proof.kernel_position { proof.kernel_position -= 1; }
                     later.kernel.remove(i);
                 } else if let Some(i) = outer.iter().position(|&n| n == name) {
                     outer.remove(i);
@@ -5069,7 +5091,7 @@ impl Proofs {
                 let declaration = if let Some(i) = consts[at + 1..].iter().position(|c| c.name == name) {
                     let index = at + 1 + i;
                     for next in &mut self.pending {
-                        if next.at > index { next.at -= 1; }
+                        if next.proof.is_some() && next.at > index { next.at -= 1; }
                     }
                     consts.remove(index)
                 } else {
@@ -5086,7 +5108,7 @@ impl Proofs {
                 kernel.order_proof(&e.m.env, signature, &result.constants);
             }
             let added = result.constants.len() - 1;
-            for next in &mut self.pending { next.at += added; }
+            for next in self.pending.iter_mut().filter(|c| c.proof.is_some()) { next.at += added; }
             consts.splice(at..=at, result.constants);
             submit_declarations(&mut e.m, unloaded, stages).map_err(|reason| Status::Failed {
                 stage: "check", command: None, line: None, kind: None, reason,
@@ -5096,6 +5118,16 @@ impl Proofs {
             lints.push(e.m.kernel.as_ref(), heap_start, lint);
         }
     }
+}
+
+/// In the child of `proof`: finish and lint its command, and end.
+fn finish_child(e: &mut crate::elab::Elab<crate::meta::Meta>, proof: crate::elab::lean_meta::proof_worker::Pending, mut lint: DriverPendingLint) -> ! {
+    use crate::elab::lean_meta::proof_child;
+    let log = proof.finish(e, &mut lint.lint).and_then(|_| {
+        let (messages, errors, _, _) = e.run_deferred_lint(lint.lint, vec![], false).map_err(|x| message(e, x))?;
+        Ok(crate::elab::Elab::<crate::meta::Meta>::render_log(messages, errors))
+    });
+    proof_child::end(log.and_then(|log| crate::elab::lean_meta::proof_worker::child_rest(e, log)))
 }
 
 impl Drop for Proofs {
@@ -5117,6 +5149,8 @@ struct DriverPendingLint {
     target: LintTarget,
     report: CommandReport,
     recycle: Option<crate::elab::lean_meta::proof_worker::Recycle>,
+    /// The command's messages, when a child finished it.
+    log: Option<crate::elab::log::RenderedLog>,
 }
 
 struct CommandReport {
@@ -5263,7 +5297,13 @@ impl LintResults {
         };
         stages.check += delta(crate::instr::count_with_workers(), i0);
         let refusals = e.filter_realized_kernel_refusals(refusals);
-        let DriverPendingLint { lint, target, report, recycle: _recycle } = pending;
+        let DriverPendingLint { lint, target, report, recycle: _recycle, log } = pending;
+        if let Some(log) = log {
+            if !refusals.is_empty() { return Err(report.failure("the kernel refused a proof that a child elaborated".into())); }
+            self.drain(e, first_error)?;
+            report.complete(e, log, first_error);
+            return Ok(());
+        }
         if refusals.is_empty() && let LintTarget::Reader(input) = target {
             self.ensure_reader(e);
             if self.trace && let Some(lint_worker::Decline::Unexpected(reason)) = &self.start_decline {

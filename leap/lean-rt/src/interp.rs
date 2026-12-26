@@ -1648,6 +1648,8 @@ pub(crate) const UNRESOLVED: u32 = u32::MAX;
 
 /// Initialized reference cells reachable from values shared by the command owner and reader.
 pub struct SharedRefState {
+    /// The readers are child processes: each has cells of its own, as they were at its fork.
+    forked: bool,
     cells: std::sync::RwLock<rustc_hash::FxHashSet<usize>>,
     registered_roots: std::sync::Mutex<rustc_hash::FxHashSet<usize>>,
     image_count: usize,
@@ -1686,7 +1688,18 @@ impl Drop for SharedRefJob {
 
 impl SharedRefState {
     pub fn new(cells: rustc_hash::FxHashSet<usize>, image_count: usize) -> std::sync::Arc<Self> {
+        Self::make(cells, image_count, false)
+    }
+
+    /// The same cells, for readers that are child processes.
+    pub fn forked(&self) -> std::sync::Arc<Self> {
+        Self::make(self.cells.read().expect("command reader cells").clone(), self.image_count, true)
+    }
+    pub fn is_forked(&self) -> bool { self.forked }
+
+    fn make(cells: rustc_hash::FxHashSet<usize>, image_count: usize, forked: bool) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
+            forked,
             cells: std::sync::RwLock::new(cells), registered_roots: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
             image_count, paused: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
@@ -2122,6 +2135,7 @@ impl<H: Host> Rt<H> {
         let Some((state, role)) = &self.shared_refs else { return Ok(false) };
         if !state.contains(thunk.addr()) { return Ok(false); }
         if *role == SharedRefRole::Reader { return Ok(true); }
+        if state.forked { return Ok(false); }
         self.check_shared_ref_write(thunk)?;
         Ok(false)
     }
@@ -2137,6 +2151,8 @@ impl<H: Host> Rt<H> {
                 }
                 SharedRefRole::Owner => {
                     let state = std::sync::Arc::clone(state);
+                    // A proof that comes back unfinished runs here from the cells as they are now.
+                    if state.forked { return H::readers_interrupted(self); }
                     if !state.quiesced() {
                         let active = self.tasks.is_active();
                         self.tasks.set_active(false);

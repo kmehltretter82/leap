@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use crate::shared::WriterIndex;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Expr(pub u32);
 
 /// Exact membership for a traversal of one expression DAG. Nearby node IDs share

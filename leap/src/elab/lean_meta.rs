@@ -78,6 +78,8 @@ pub(crate) mod compilation;
 mod proof_graph;
 pub(crate) mod lint_worker;
 pub(crate) mod proof_worker;
+pub(crate) mod proof_child;
+pub(crate) use proof_child::json as packet_json;
 pub(super) use command_runtime::CommandRuntime;
 pub(crate) use command_runtime::Lane;
 mod postponed;
@@ -5074,7 +5076,7 @@ impl FileNameLog {
 }
 
 /// Only the command indices, digests and verdict cross runtimes.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct FileNameObservations {
     entries: Vec<(usize, [u8; 32])>,
     full: bool,

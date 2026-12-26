@@ -216,7 +216,7 @@ pub(super) struct CompileGroup {
 
 /// Parent at the fork of a queued compiler task. A proof reader transports
 /// the prefix through its term table, just like the names of the group.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct CompileGenerator<N> {
     prefix: N,
     idx: usize,
@@ -230,7 +230,7 @@ impl<N> CompileGenerator<N> {
 }
 
 /// Compiler diagnostics for a declaration group. The variants match `Leap.CompileErrors`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 enum CompileErrors {
     Report,
