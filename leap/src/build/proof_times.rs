@@ -27,12 +27,12 @@ fn file(out: &Path, module: &str) -> PathBuf { out.join("proof-times").join(modu
 
 impl ProofTimes {
     /// The times the last build of `module` into `out` left. What cannot be read is as good as none.
-    pub(super) fn read(out: &Path, module: &str) -> Option<Self> {
+    pub(crate) fn read(out: &Path, module: &str) -> Option<Self> {
         bincode::deserialize(&std::fs::read(file(out, module)).ok()?).ok()
     }
 
     /// Leave the times for the next build, which does without them when they cannot be written.
-    pub(super) fn write(mut self, out: &Path, module: &str) {
+    pub(crate) fn write(mut self, out: &Path, module: &str) {
         self.proofs.retain(|p| p.1 >= SHORT);
         let to = file(out, module);
         if !self.proofs.iter().any(|p| p.1 > 2.0 * FORK) {
@@ -67,7 +67,7 @@ impl ProofTimes {
     }
 
     /// The proofs to run in children, at most `width` at once: each in turn that brings the module's end forward most.
-    pub(super) fn choose(&self, width: usize) -> FxHashSet<String> {
+    pub(crate) fn choose(&self, width: usize) -> FxHashSet<String> {
         let mut candidates: Vec<usize> = (0..self.proofs.len()).filter(|&i| self.proofs[i].1 > 2.0 * FORK).collect();
         candidates.sort_by(|&a, &b| self.proofs[b].1.total_cmp(&self.proofs[a].1));
         candidates.truncate(CANDIDATES);
