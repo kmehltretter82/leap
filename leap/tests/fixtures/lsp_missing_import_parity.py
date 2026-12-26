@@ -210,15 +210,15 @@ assert any(
     for line in leap_res["always:mutual_cycle_3hop"][0][3]
 ), leap_res["always:mutual_cycle_3hop"]
 assert any(
-    line == "  app/+PreApp.CycB:transImports"
+    line == "error: PreApp/CycA.lean: bad import 'PreApp.CycB'"
     for line in leap_res["always:precompile_cycle_from_other"][0][3]
 ), leap_res["always:precompile_cycle_from_other"]
 assert any(
-    line == "  app/+PreImpApp.CycB:transImports"
+    line == "error: PreImpApp/CycA.lean: bad import 'PreImpApp.CycB'"
     for line in leap_res["always:precompile_imports_cycle"][0][3]
 ), leap_res["always:precompile_imports_cycle"]
 assert any(
-    line == "  app/+PreApp.CycB:transImports"
+    line == "error: PreApp/CycA.lean: bad import 'PreApp.CycB'"
     for line in leap_res["always:cross_lib_nonpre_imports_pre_cycle"][0][3]
 ), leap_res["always:cross_lib_nonpre_imports_pre_cycle"]
 assert any(
