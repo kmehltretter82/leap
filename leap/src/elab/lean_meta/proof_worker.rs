@@ -88,25 +88,9 @@ pub(crate) struct Reused {
 }
 
 pub(crate) struct Finished {
-    pub(crate) refused_result: bool,
     pub(crate) published: Published,
-    /// Only a completion produced by the reader returns roots to it.
-    pub(crate) recycle: Option<Recycle>,
     /// Where the command's messages come from, when a child finishes it.
     pub(crate) log: Option<ChildLog>,
-}
-
-/// The owner uses these roots through the command's last info-tree reader.
-/// Dispose of them back on the producing thread after the lint completes.
-pub(crate) struct Recycle {
-    release: std::sync::mpsc::Sender<SendObjs>,
-    roots: Option<SendObjs>,
-}
-
-impl Drop for Recycle {
-    fn drop(&mut self) {
-        if let Some(roots) = self.roots.take() { let _ = self.release.send(roots); }
-    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -129,13 +113,6 @@ pub(super) struct Output {
     effects: Effects,
     /// The proof's seconds in a child.
     seconds: f64,
-}
-
-/// Only a result that crossed runtimes needs to rebind its inputs.
-/// A resumed proof may also refer to the owner's other saved scopes.
-enum Values {
-    Local(Vec<Obj>),
-    Reader(env::reader::Returned),
 }
 
 /// Only declarations made in the proof. Names and terms in the published
@@ -533,7 +510,7 @@ impl Effects {
     }
 
     fn install(self, e: &mut Elab<Native>, mut lint: Option<&mut PendingCommandLint>, index: usize, owner: &Owner,
-        limit: crate::kernel::worker::CheckLimit, returned: Values) -> Result<(Published, Vec<Obj>, Option<SendObjs>)> {
+        limit: crate::kernel::worker::CheckLimit, values: &[Obj]) -> Result<Published> {
         let name = owner.name;
         let Published { mut constants, reused, mut no_index, mut records } = self.realized.install_constants(e)?;
         let terms = self.declarations.terms.replay(&mut e.m.st);
@@ -578,14 +555,6 @@ impl Effects {
             let limit = a.limit.unwrap_or(limit);
             e.m.limit_pending_declarations(&[n], limit.heartbeats, limit.max_rec_depth);
         }
-        let (values, shared) = match returned {
-            Values::Local(values) => (values, None),
-            Values::Reader(returned) => {
-                let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
-                let (values, shared) = returned.install(&mut layer.rt, &owner.roots)?;
-                (values, Some(shared))
-            }
-        };
         for (position, export, refusal) in refusals {
             let n = constants[position].name;
             let refusal = refusal.map(|axiom| axiom.read(n, &terms), |v| env::State::of(values[v].borrow()));
@@ -597,9 +566,9 @@ impl Effects {
             Some(lint) => &mut lint.decl_kernel,
             None => &mut e.decl_kernel,
         };
-        place_checks(checks, self.checks, &terms.names, &values)?;
+        place_checks(checks, self.checks, &terms.names, values)?;
         let mut own_uses: Vec<_> = self.own_uses.iter().map(|&(i, exported, meta)| (terms.names[i], exported, meta)).collect();
-        self.realized.install(e, lint.as_deref_mut(), &terms, &values)?;
+        self.realized.install(e, lint.as_deref_mut(), &terms, values)?;
         let branch: std::sync::Arc<[Name]> = constants.iter().map(|c| c.name).collect();
         e.command.proof_branches.insert(name, branch.clone());
         if let Some(lint) = &mut lint { lint.command.proof_branches.insert(name, branch); }
@@ -649,7 +618,7 @@ impl Effects {
             let keys = e.no_index_records(n).map_err(|ex| e.failure_text(ex))?;
             no_index.extend(keys);
         }
-        Ok((Published { constants, reused, no_index, records }, values, shared))
+        Ok(Published { constants, reused, no_index, records })
     }
 }
 
@@ -1242,12 +1211,12 @@ impl Pending {
             Some(reply) if !owner.proof.needs_owner() => reply.proof.take().ok().map(|packet| (packet, Arc::clone(&reply.log))),
             _ => None,
         };
-        let (output, returned, log) = match packet {
+        let (output, values, log) = match packet {
             Some(((output, observed), log)) => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
                 observed.merge(&mut layer.rt);
                 proof_child::note_child(&layer.rt.elab().m.st_ref().names.display(owner.name).to_string(), output.seconds);
-                (output, Values::Local(Vec::new()), Some(ChildLog { log, owner: Rc::clone(&self.owner), tasks_before: self.tasks_before }))
+                (output, Vec::new(), Some(ChildLog { log, owner: Rc::clone(&self.owner), tasks_before: self.tasks_before }))
             }
             None => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
@@ -1257,14 +1226,13 @@ impl Pending {
                 owner.resolve(&mut layer.rt)?;
                 drop(layer);
                 let (output, values) = owner.completed.borrow_mut().take().expect("resumed proof")?;
-                (output, Values::Local(values), None)
+                (output, values, None)
             }
         };
-        let (published, values, shared) = output.effects.install(e, lint, self.index, owner, owner.limit, returned)?;
+        let published = output.effects.install(e, lint, self.index, owner, owner.limit, &values)?;
         let tasks = output.messages.read(&values)?.snapshot_tasks;
         let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
-        debug_assert!(shared.is_none());
-        Ok(Report { finished: Finished { published, recycle: None, refused_result: false, log }, tasks, trees, goals_accomplished: output.goals_accomplished })
+        Ok(Report { finished: Finished { published, log }, tasks, trees, goals_accomplished: output.goals_accomplished })
     }
 
     pub(crate) fn finish(self, e: &mut Elab<Native>, lint: &mut PendingCommandLint) -> Result<Finished> {

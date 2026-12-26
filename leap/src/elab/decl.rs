@@ -2352,16 +2352,12 @@ impl<C: Core> Elab<C> {
         let result = super::lean_meta::with_proof_body_runs(self, proof_run_epoch, |me| {
             // Core.wrapAsync gives the task a copy of the macro scope supply.
             // Attributes on the parent resume at the end of the signature.
-            let n = me.m.st_ref().ex.len();
             let answers = me.m.engine().enter_proof_answers();
             let value = me.with_scopes_restored(|me| {
                 let proof = me.elaborate_decl_body(inputs)?;
                 me.commit_async_decl_body(proof, commit)
             });
             me.m.engine().leave_proof_answers(answers);
-            if let Some(nodes) = &mut me.proof_nodes {
-                *nodes = me.m.st_ref().ex.len().saturating_sub(n);
-            }
             value
         });
         proof_child::note(&self.m.st_ref().names.display(decl_name).to_string(), began.elapsed().as_secs_f64());

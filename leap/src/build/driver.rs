@@ -4347,17 +4347,15 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                         e.m.env.release_mapped_pages();
                     }
                     pipeline.proofs.lane = Some(std::rc::Rc::new(lane));
-                    pipeline.proofs.window = 256;
                 }
                 Err(lint_worker::Decline::Capture(reason)) => {
-                    if pipeline.proofs.forced { eprintln!("proof reader: capture refused: {reason}"); }
-                    pipeline.proofs.slots.clear();
+                    if crate::elab::lean_meta::proof_child::debug() { eprintln!("no children in {m}: {reason}"); }
                     pipeline.proofs.unavailable = true;
                 }
                 Err(reason) => {
                     flush_pending_lint!();
                     return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k),
-                        line: Some(cmd_line), kind, reason: format!("proof reader: {reason}") });
+                        line: Some(cmd_line), kind, reason: format!("children for proofs: {reason}") });
                 }
             }
         }
@@ -4395,13 +4393,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             e.info_readers += 1;
             e.defer_task_logs = true;
             let mut failed = None;
-            let readers = if hscope.is_none() && candidate {
-                if proof_command { pipeline.proofs.lane.clone() }
-                else {
-                    if pipeline.proofs.width == 0 { e.proof_nodes = Some(0); }
-                    None
-                }
-            } else { None };
+            let readers = if hscope.is_none() && proof_command { pipeline.proofs.lane.clone() } else { None };
             let compiler = if compile && hscope.is_none() && !pipeline.lints.unavailable {
                 pipeline.lints.lane.clone()
             } else { None };
@@ -4438,7 +4430,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             } else {
                 e.run_handler_command(cmd, hscope, Schedule::Ordered)
             };
-            if let Some(nodes) = e.proof_nodes.take() { pipeline.proofs.admission.observe(nodes); }
             if let Some(proof) = e.scheduled_proof.take() {
                 assert!(scheduled.is_none());
                 scheduled = Some(proof);
@@ -4564,7 +4555,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                             Ok(false) => match e.capture_pending_lint(&top_ref, all.clone(), prepared) {
                                 Ok(lint) => {
                                     captured_lint = Some(DriverPendingLint {
-                                        lint, target: LintTarget::Owner, recycle: None, log: None,
+                                        lint, target: LintTarget::Owner, log: None,
                                         report: CommandReport {
                                             cmd_idx: k,
                                             cmd_line,
@@ -4698,10 +4689,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             let at = consts.iter().rposition(|c| matches!(c.kind, crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(_), .. }))
                 .expect("published theorem");
             e.reserve_deferred_messages();
-            pipeline.proofs.push(ProofCommand { proof: Some(proof), lint: Some(lint), at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
+            pipeline.proofs.pending.push_back(ProofCommand { proof: Some(proof), lint: Some(lint), at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if !pipeline.proofs.pending.is_empty() {
             if captured_lint.is_some() { e.reserve_deferred_messages(); }
-            pipeline.proofs.push(ProofCommand { proof: None, lint: captured_lint, at: usize::MAX, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
+            pipeline.proofs.pending.push_back(ProofCommand { proof: None, lint: captured_lint, at: usize::MAX, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if let Some(captured) = captured_lint {
             if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
                 flush_pending_lint!();
@@ -5025,27 +5016,13 @@ impl CommandPipeline {
 
 #[derive(Default)]
 struct Proofs {
-    forced: bool,
     unavailable: bool,
-    width: usize,
-    admission: super::completion::ProofAdmission,
     lane: Option<std::rc::Rc<crate::elab::lean_meta::Lane>>,
-    slots: Vec<recovery::PoolSlot>,
     pending: std::collections::VecDeque<ProofCommand>,
     order: crate::elab::lean_meta::ExportOrder,
-    window: usize,
-    max_pending: usize,
-    completed: usize,
-    resumed: usize,
-    refused_results: usize,
 }
 
 impl Proofs {
-    fn push(&mut self, command: ProofCommand) {
-        self.pending.push_back(command);
-        self.max_pending = self.max_pending.max(self.pending.len());
-    }
-
     /// Proofs produce declarations and task logs. Only the owner submits
     /// checks, in source order, and attaches their receipts to command lints.
     fn finish_due(
@@ -5053,13 +5030,14 @@ impl Proofs {
         consts: &mut Vec<crate::env::Const>, lints: &mut super::completion::CommandQueue<DriverPendingLint>,
         barrier: bool,
     ) -> Result<(), Status> {
+        /// The commands that may wait behind an unfinished proof.
+        const WINDOW: usize = 256;
         loop {
-            let full = self.pending.len() >= self.window;
+            let full = self.pending.len() >= WINDOW;
             let Some(front) = self.pending.front_mut() else {
                 if self.lane.as_ref().is_some_and(|lane| lane.retired()) {
                     self.unavailable = true;
                     self.lane.take();
-                    self.slots.clear();
                 }
                 return Ok(());
             };
@@ -5088,10 +5066,7 @@ impl Proofs {
             let before = crate::elab::lean_meta::record_revision();
             let finished = proof.finish(e, &mut lint.lint).map_err(|reason| lint.report.failure(reason))?;
             self.order.proof(header, before, crate::elab::lean_meta::record_revision());
-            self.resumed += usize::from(finished.recycle.is_none());
-            self.refused_results += usize::from(finished.refused_result);
             let mut result = finished.published;
-            lint.recycle = finished.recycle;
             lint.log = finished.log;
             e.module_records.append(&mut result.records);
             e.module_records.extend(records);
@@ -5141,7 +5116,6 @@ impl Proofs {
                 stage: "check", command: None, line: None, kind: None, reason,
             })?;
             e.m.kernel_pending = outer;
-            self.completed += 1;
             lints.push(e.m.kernel.as_ref(), heap_start, lint);
         }
     }
@@ -5160,15 +5134,6 @@ fn finish_child(e: &mut crate::elab::Elab<crate::meta::Meta>, stages: &mut Stage
     crate::elab::lean_meta::proof_worker::end_child(e, log)
 }
 
-impl Drop for Proofs {
-    fn drop(&mut self) {
-        if self.forced && (self.lane.is_some() || self.completed != 0) {
-            eprintln!("proof reader: completed={} resumed={} max_pending={} result_refused={}",
-                self.completed.saturating_sub(self.resumed), self.resumed, self.max_pending, self.refused_results);
-        }
-    }
-}
-
 enum LintTarget {
     Owner,
     Reader(lint_worker::Input),
@@ -5178,7 +5143,6 @@ struct DriverPendingLint {
     lint: crate::elab::lean_meta::PendingCommandLint,
     target: LintTarget,
     report: CommandReport,
-    recycle: Option<crate::elab::lean_meta::proof_worker::Recycle>,
     /// The command's messages, when a child finished it.
     log: Option<crate::elab::lean_meta::proof_worker::ChildLog>,
 }
@@ -5327,7 +5291,7 @@ impl LintResults {
         };
         stages.check += delta(crate::instr::count_with_workers(), i0);
         let refusals = e.filter_realized_kernel_refusals(refusals);
-        let DriverPendingLint { mut lint, target, report, recycle: _recycle, log } = pending;
+        let DriverPendingLint { mut lint, target, report, log } = pending;
         if let Some(log) = log {
             self.drain(e, first_error)?;
             // A linter sees the kernel's refusals, which no child does.
