@@ -3,17 +3,18 @@
 use crate::artifact::{Artifact, Section};
 use crate::env::{Const, Kind, Store};
 use crate::name::{Name, Names};
-use crate::record::Record;
+use crate::record::{Record, Tag};
 use lean_rt::obj::Ref;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use std::fmt::Debug;
 use std::path::Path;
 
-/// The extensions in which a theorem without attributes has an entry of its own, a pair of its name and the data.
-pub(crate) const THEOREM_EXTS: [&str; 4] = [
+/// The extensions in which a theorem without attributes has an entry of its own: its name, or a pair of it and the data.
+/// The last two are for a theorem that holds by `rfl`.
+pub(crate) const THEOREM_EXTS: [&str; 6] = [
     "Lean.declRangeExt", "Lean.docStringExt", "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt",
-    "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt",
+    "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt", "Lean.defeqAttr", "Lean.backwardDefeqAttr",
 ];
 
 /// The extension in which a module lists the modules it uses. Only tools that check imports read it.
@@ -80,7 +81,8 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
     let mut other_uses = uses(&old_records) != uses(&new_records);
     let old_records: Vec<Record> = old_records.into_iter().filter(|r| r.module_use().is_none()).collect();
     let kept: Vec<&Record> = new_records.iter()
-        .filter(|r| r.module_use().is_none() && !matches!(r, Record::DeclRanges { name, .. } if added.contains(name))).collect();
+        .filter(|r| r.module_use().is_none()
+            && !matches!(r, Record::DeclRanges { name, .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq, name) if added.contains(name))).collect();
     let differ = |r: &Record| format!("records, {}", format!("{r:?}").split([' ', '(', '{']).next().unwrap_or_default());
     for i in 0..old_records.len().max(kept.len()) {
         match (old_records.get(i), kept.get(i)) {
@@ -135,7 +137,7 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
             for (ext, after) in &new {
                 let before = old.iter().find(|(n, _)| n == ext).map(|(_, es)| elements(*es).collect::<Vec<_>>()).unwrap_or_default();
                 let is_new = |e: &Ref<'static>| THEOREM_EXTS.contains(&ext.as_str())
-                    && e.field(0).downcast::<lean_rt::views::Name>().is_ok_and(|n| added.iter().any(|&t| names.lean_hash(t) == lean_rt::name::hash(n)));
+                    && e.downcast::<lean_rt::views::Name>().or_else(|_| e.field(0).downcast()).is_ok_and(|n| added.iter().any(|&t| names.lean_hash(t) == lean_rt::name::hash(n)));
                 let after: Vec<_> = elements(*after).filter(|e| !is_new(e)).collect();
                 if before.len() != after.len() { return Err(format!("entries of {ext}")); }
                 for (x, y) in before.iter().zip(&after) {
