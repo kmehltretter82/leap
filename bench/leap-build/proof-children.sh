@@ -25,14 +25,17 @@ import json, os, re, shutil, subprocess, sys
 work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
-times = f"{state}/build/proof-times"
+times = f"{state}/proof-times"
 MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused"]
 
 
 def build(keep):
     """A build from scratch but for the recorded times when `keep`: what it left, and each module's children."""
     if keep: shutil.copytree(times, f"{work}/times")
-    for path in (state, f"{os.environ['HOME']}/.cache/leap/build"): shutil.rmtree(path, ignore_errors=True)
+    shutil.rmtree(state, ignore_errors=True)
+    cache = f"{os.environ['HOME']}/.cache/leap"
+    for entry in os.listdir(cache):
+        if entry != "toolchains": shutil.rmtree(f"{cache}/{entry}", ignore_errors=True)
     if keep: shutil.copytree(f"{work}/times", times)
     with open(f"{project}/journal.txt", "w"): pass
     run = subprocess.run([f"{work}/bin/leap", "build", "--offline"], cwd=project, capture_output=True, text=True, timeout=300)
@@ -59,7 +62,7 @@ second, children, log2 = build(True)
 failed = [f"{k}:\n--- in place\n{first[k]}\n--- with children\n{second[k]}" for k in first if first[k] != second[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
 idle = [m for m in MODULES if not children[m]]
-if idle: failed.append(f"no children in {idle}")
+if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
 print("children:", children)

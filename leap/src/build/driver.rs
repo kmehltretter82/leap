@@ -273,7 +273,7 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file } = targets;
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, proof_times } = targets;
     let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path) =
         (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path);
     // `--run-main`'s program's executable: `--app-path`'s, or one that runs this build again up to its OUT argument,
@@ -1611,9 +1611,9 @@ fn build_with(
                     && run_main.is_none()
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
-                crate::elab::lean_meta::proof_child::enter_module(top_out, m);
+                crate::elab::lean_meta::proof_child::enter_module(*proof_times, m);
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
-                crate::elab::lean_meta::proof_child::leave_module(top_out, m, matches!(s, Status::Built { .. }));
+                crate::elab::lean_meta::proof_child::leave_module(*proof_times, m, matches!(s, Status::Built { .. }));
                 let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 // Built in place of stock's file, which was not usable: another there may be.
                 if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }

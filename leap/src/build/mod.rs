@@ -136,10 +136,13 @@ pub struct Targets<'a> {
     pub app_path: Option<&'a std::path::Path>,
     /// `--lean-file FILE`: the source FILE is one that `lean` checks ([`user_cache::UserCache::for_lean_file`]).
     pub lean_file: Option<&'a std::path::Path>,
+    /// `--proof-times DIR`: the times of each module's proofs, which the workspace's last build left and this one
+    /// leaves ([`proof_times`]). Without them every proof runs in its module's process.
+    pub proof_times: Option<&'a std::path::Path>,
 }
 
 pub fn targets(rest: &[String]) -> Targets<'_> {
-    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None };
+    let mut t = Targets { only: Vec::new(), parser_bootstrap: None, lake_workspace: None, toolchain: false, header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None, proof_times: None };
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_str() {
@@ -149,6 +152,7 @@ pub fn targets(rest: &[String]) -> Targets<'_> {
             "--header-references" => { t.header_references = true; i += 1; }
             "--startup-only" => { t.startup_only = true; i += 1; }
             "--app-path" => { t.app_path = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
+            "--proof-times" => { t.proof_times = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--lean-file" => { t.lean_file = Some(std::path::Path::new(&rest[i + 1])); i += 2; }
             "--targets-file" => {
                 let text = std::fs::read_to_string(&rest[i + 1])

@@ -141,11 +141,11 @@ pub(crate) fn take_count() -> usize { COUNT.take() }
 thread_local! { static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 thread_local! { static MODULE: RefCell<Option<Module>> = const { RefCell::new(None) }; }
 
-/// Begin `module`, whose last build into `out` left the times that choose its children.
-pub(crate) fn enter_module(out: &std::path::Path, module: &str) {
+/// Begin `module`, whose last build left the times in `dir` that choose its children.
+pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
     let most = std::env::var("LEAP_TEST_PROOF_WIDTH").map_or(CHILDREN, |n| n.parse().expect("a number"));
     let width = most.min(crate::build::recovery::module_width() - 1);
-    let times = ProofTimes::read(out, module);
+    let times = dir.and_then(|dir| ProofTimes::read(dir, module));
     let chosen = times.as_ref().map(|t| t.choose(width)).unwrap_or_default();
     if debug() { eprintln!("split plan {module}: width {width} of {}, times {:?}, chosen {}", recovery::module_width(), times.map(|t| (t.whole, t.proofs.len())), chosen.len()); }
     let every = std::env::var("LEAP_TEST_PROOF_CHILDREN").is_ok_and(|v| v == "all");
@@ -153,13 +153,13 @@ pub(crate) fn enter_module(out: &std::path::Path, module: &str) {
 }
 
 /// End the module, whose times are for the next build when it was built.
-pub(crate) fn leave_module(out: &std::path::Path, module: &str, built: bool) {
+pub(crate) fn leave_module(dir: Option<&std::path::Path>, module: &str, built: bool) {
     let Some(mut m) = MODULE.take() else { return };
     let waited = report(module);
     if m.every { let [answered, again, linted] = m.outcomes; eprintln!("proof children: answered={answered} again={again} linted={linted}"); }
-    if !built { return; }
+    let Some(dir) = dir.filter(|_| built) else { return };
     m.times.whole += m.began.elapsed().as_secs_f64() - waited;
-    m.times.write(out, module);
+    m.times.write(dir, module);
 }
 
 /// The proof of `name` took `seconds` in this process.

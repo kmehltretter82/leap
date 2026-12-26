@@ -1,7 +1,7 @@
 //! The times of a module's proofs in the last build, and which of them the next one runs in children
 //! (`crate::elab::lean_meta::proof_child`). A build without recorded times runs every proof in place.
 use rustc_hash::FxHashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Seconds the module's process spends on a fork and on taking its result.
 const FORK: f64 = 0.012;
@@ -23,25 +23,23 @@ pub(crate) struct ProofTimes {
     pub(crate) proofs: Vec<(String, f64)>,
 }
 
-fn file(out: &Path, module: &str) -> PathBuf { out.join("proof-times").join(module) }
-
 impl ProofTimes {
-    /// The times the last build of `module` into `out` left. What cannot be read is as good as none.
-    pub(crate) fn read(out: &Path, module: &str) -> Option<Self> {
-        bincode::deserialize(&std::fs::read(file(out, module)).ok()?).ok()
+    /// The times the last build of `module` left in `dir`. What cannot be read is as good as none.
+    pub(crate) fn read(dir: &Path, module: &str) -> Option<Self> {
+        bincode::deserialize(&std::fs::read(dir.join(module)).ok()?).ok()
     }
 
     /// Leave the times for the next build, which does without them when they cannot be written.
-    pub(crate) fn write(mut self, out: &Path, module: &str) {
+    pub(crate) fn write(mut self, dir: &Path, module: &str) {
         self.proofs.retain(|p| p.1 >= SHORT);
-        let to = file(out, module);
+        let to = dir.join(module);
         if !self.proofs.iter().any(|p| p.1 > 2.0 * FORK) {
             let _ = std::fs::remove_file(to);
             return;
         }
         let part = to.with_file_name(format!(".{module}.{}", std::process::id()));
         let bytes = bincode::serialize(&self).expect("times serialize");
-        let _ = std::fs::create_dir_all(to.parent().expect("a directory"))
+        let _ = std::fs::create_dir_all(dir)
             .and_then(|()| std::fs::write(&part, bytes)).and_then(|()| std::fs::rename(&part, &to));
     }
 
@@ -123,10 +121,10 @@ mod tests {
         let t = times(1.0, &[("a", 0.5), ("short", 0.001)]);
         t.write(&dir, "M.N");
         assert_eq!(ProofTimes::read(&dir, "M.N"), Some(times(1.0, &[("a", 0.5)])));
-        std::fs::write(dir.join("proof-times/M.N"), [1, 2, 3]).unwrap();
+        std::fs::write(dir.join("M.N"), [1, 2, 3]).unwrap();
         assert_eq!(ProofTimes::read(&dir, "M.N"), None);
         times(0.1, &[("a", 0.01)]).write(&dir, "M.N");
-        assert!(!dir.join("proof-times/M.N").exists());
+        assert!(!dir.join("M.N").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
