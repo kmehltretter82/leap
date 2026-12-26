@@ -28,6 +28,7 @@ use num_bigint::BigUint;
 use num_integer::Integer;
 use num_traits::{One, ToPrimitive, Zero};
 use rustc_hash::FxHashMap;
+mod raw;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -1391,6 +1392,7 @@ pub(crate) struct Engine<'a> {
     pub(crate) local_binders: Vec<(u32, Expr)>,
     /// Full inferences without loose binders, keyed by universe root and term.
     local_infer: Table<V>,
+    applications: Option<Box<raw::Applications>>,
     /// Evaluations under the same local-context prefix and universe root.
     local_eval: Table<V>,
     /// The values already assigned to this engine's term-level locals.
@@ -2029,6 +2031,7 @@ impl<'a> Engine<'a> {
             locals: Vec::new(),
             local_binders: Vec::new(),
             local_infer: Table::default(),
+            applications: None,
             local_eval: Table::default(),
             local_values: Vec::new(),
             scope,
@@ -5880,7 +5883,18 @@ impl<'a> Engine<'a> {
                 {
                     return Ok(t);
                 }
+                let raw = if check && !closed && p.kind() == PackedKind::App {
+                    self.raw_application(key, e)
+                } else {
+                    None
+                };
+                if let Some(t) = raw.and_then(|slot| self.raw_type(slot)) {
+                    return Ok(t);
+                }
                 let t = self.guarded(|en| en.infer_compound(check, key, e, p))?;
+                if let Some(slot) = raw {
+                    self.publish_raw(slot, t);
+                }
                 self.insert_infer(pack(key.0, e), (t, scope));
                 Ok(t)
             }
