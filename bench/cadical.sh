@@ -2,11 +2,11 @@
 # cadical.sh SET PREVIOUS: cadical, the SAT solver `bv_decide` runs, in the toolchain set SET as SET/bin/cadical (and
 # SET/bin/cadical.commit, the source commit), where `bv_decide` finds it beside the runtime's `IO.appPath`, SET/bin/lean,
 # as in stock's installation. Built from cadical's source at the revision stock Lean's toolchain builds (CMakeLists.txt:
-# rel-3.0.1) with its flags (src/cadical.mk), or copied from the set PREVIOUS when PREVIOUS has that commit's. Fails if
+# rel-2.1.2) with its flags (src/cadical.mk), or copied from the set PREVIOUS when PREVIOUS has that commit's. Fails if
 # the pinned tag or built binary does not match the stock Lean toolchain's `bin/cadical --version`.
 set -euo pipefail
 set=$1 previous=$2
-tag=rel-3.0.1 commit=c60730422e758ef1cebe7aeddf2dda31c996bf04
+tag=rel-2.1.2 commit=3ff42f04384489916f017acd6d5e7cbfa7257be7
 repo=$(dirname "$(readlink -f "$0")")/..
 elan=${ELAN_HOME:-$HOME/.elan}
 lean_toolchain=$(tr -d '\r\n' < "$repo/leap/lean-meta/lean-toolchain")
