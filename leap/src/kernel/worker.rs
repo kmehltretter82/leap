@@ -642,8 +642,9 @@ impl BuildKernel {
     }
 
     fn worker_exe() -> std::path::PathBuf {
-        // This process's own binary, which a worker started mid-build (a restage's) runs even if the file at its path was
-        // replaced since the build began: the worker and the build always agree on the kernel and the format.
+        // On Linux, `/proc/self/exe` pins this process's own inode so a worker started mid-build (a restage's) runs the
+        // same binary even if the file at its path was replaced. On macOS, `current_exe()` resolves the canonical path
+        // instead, and `Worker::ready` verifies `LEAP_BUILD_ID` in the ready handshake to refuse a mismatched binary.
         // Under unit tests `/proc/self/exe` is the libtest runner, so resolve the sibling `leap-elab` binary.
         #[cfg(test)]
         if let Ok(p) = std::env::current_exe()
@@ -1555,7 +1556,7 @@ impl BuildKernel {
             let mut ep = Endpoint::local();
             let mut out = BufWriter::new(server_rw);
             let mut inp = BufReader::new(server_r);
-            send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+            send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
             let trust = std::sync::Mutex::new(TrustState::new());
             let mut kernel = Kernel::empty(std::num::NonZeroUsize::new(1).unwrap());
             let _ = requests(&mut kernel, &mut inp, &mut out, &mut ep, &mut None, &trust);
@@ -3140,7 +3141,7 @@ impl Worker {
             trust_log: None, owns_trust_log: false, ended: false,
             reported: Totals::default(),
         };
-        worker.endpoint = EndpointId::from_bytes(&worker.read_reply()??)?;
+        worker.endpoint = EndpointId::from_ready_bytes(&worker.read_reply()??)?;
         Ok(BuildKernel::Background(worker))
     }
 
@@ -4066,7 +4067,7 @@ fn run(input: Box<dyn Read>, output: Box<dyn Write>) -> Result<(), String> {
     // The base's input as the sessions start from it, frozen again once a request changed it.
     let mut frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>> = None;
     let _ = publish_frozen(kernel.as_mut().unwrap(), &mut frozen, &mut endpoint.changed, 0);
-    send(&mut output, &endpoint.response(Ok(endpoint.id.bytes()), None, false))?;
+    send(&mut output, &endpoint.response(Ok(endpoint.id.ready_bytes()), None, false))?;
     loop {
         match requests(kernel.as_mut().unwrap(), &mut input, &mut output, &mut endpoint, &mut frozen, process_trust())? {
             Stop::Fork(name, threads) => {
@@ -4135,6 +4136,28 @@ impl EndpointId {
 
     fn bytes(&self) -> Vec<u8> {
         [&self.pid.to_le_bytes()[..], &self.slot.to_le_bytes(), &self.serial.to_le_bytes()].concat()
+    }
+
+    fn ready_bytes(&self) -> Vec<u8> {
+        let mut out = self.bytes();
+        out.extend_from_slice(env!("LEAP_BUILD_ID").as_bytes());
+        out
+    }
+
+    fn from_ready_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let Some((id_bytes, build_id)) = bytes.split_at_checked(16) else {
+            return Err("a kernel endpoint's address".to_string());
+        };
+        let id = Self::from_bytes(id_bytes)?;
+        let expected = env!("LEAP_BUILD_ID").as_bytes();
+        if build_id != expected {
+            return Err(format!(
+                "kernel worker build identity mismatch (got {}, expected {})",
+                String::from_utf8_lossy(build_id),
+                env!("LEAP_BUILD_ID"),
+            ));
+        }
+        Ok(id)
     }
 
     fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
@@ -4746,11 +4769,10 @@ fn in_session() -> bool {
 fn listen_for_cancels() -> Result<(), String> {
     let name = cancel_socket(std::process::id());
     let socket = crate::ipc_socket::OwnedDatagram::bind(&name).map_err(|e| format!("{name}: {e}"))?;
-    leap_sys::process::enable_dgram_passcred(&socket).map_err(|e| format!("{name}: passcred: {e}"))?;
     std::thread::Builder::new().name("kernel-cancel".into()).spawn(move || {
         let mut message = [0u8; 12];
         loop {
-            match leap_sys::process::recv_same_uid_dgram(&socket, &mut message) {
+            match socket.recv_same_uid(&mut message) {
                 Ok(Some(12)) => {}
                 Ok(_) => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -5205,7 +5227,7 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut output = BufWriter::new(stream);
     let mut endpoint = Endpoint::begin(id);
-    send(&mut output, &endpoint.response(Ok(id.bytes()), None, false))?;
+    send(&mut output, &endpoint.response(Ok(id.ready_bytes()), None, false))?;
     let mut no_frozen = None;
     let res = match requests(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust())? {
         Stop::Closed => Ok(()),
@@ -6516,13 +6538,15 @@ pub fn serve() {
         leap_sys::process::exit_now(1);
     }
     #[cfg(target_os = "macos")]
-    if let Some(iso) = leap_sys::process::kernel_worker_isolation()
-        && (!iso.hardened_runtime || iso.get_task_allow)
-    {
-        eprintln!(
+    match leap_sys::process::kernel_worker_isolation() {
+        Some(iso) if iso.hardened_runtime && !iso.get_task_allow => {}
+        Some(iso) => eprintln!(
             "warning: kernel-worker lacks full macOS code-signing isolation (hardened_runtime={}, get_task_allow={}, cs_flags={:#x}); same-user task_for_pid isolation is reduced",
             iso.hardened_runtime, iso.get_task_allow, iso.cs_flags
-        );
+        ),
+        None => eprintln!(
+            "warning: kernel-worker macOS code-signing isolation could not be verified (csops unavailable); same-user task_for_pid isolation is reduced"
+        ),
     }
     if std::env::var_os("LEAP_NO_INSTR").is_some() {
         crate::instr::disable();
@@ -7658,7 +7682,7 @@ mod tests {
             let mut ep = Endpoint::local();
             let mut inp = BufReader::new(server.try_clone().unwrap());
             let mut out = BufWriter::new(server);
-            send(&mut out, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+            send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
             let trust = std::sync::Mutex::new(TrustState { successor: Some((u32::MAX, [0; 16])), ..TrustState::new() });
             let stop = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust).unwrap();
             assert!(trust.into_inner().unwrap().committed.iter().any(|&(index, _)| index == 0));
@@ -7713,7 +7737,7 @@ mod tests {
     fn lost_during_begin() -> BuildKernel {
         let mut reply = Vec::new();
         let mut ep = Endpoint::local();
-        send(&mut reply, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+        send(&mut reply, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
         // The worker greeted the client, then closed before answering the queued begin.
         let mut kernel = Worker::ready(None, Box::new(std::io::sink()), Box::new(std::io::Cursor::new(reply)), -1).unwrap();
         kernel.begin_module_async(native(0)).unwrap();
@@ -7770,7 +7794,7 @@ mod tests {
                 let mut ep = Endpoint::local();
                 let mut inp = BufReader::new(server.try_clone().unwrap());
                 let mut out = BufWriter::new(server);
-                send(&mut out, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+                send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
                 let trust = std::sync::Mutex::new(TrustState { build_started: true, ..TrustState::new() });
                 requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust).unwrap();
             });
@@ -8323,7 +8347,7 @@ mod tests {
             let mut ep = Endpoint::local();
             let mut out = BufWriter::new(server_rw);
             let mut inp = BufReader::new(server_r);
-            send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+            send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
             let trust = std::sync::Mutex::new(TrustState::new());
             let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust);
         });
@@ -8421,7 +8445,7 @@ mod tests {
             let mut ep = Endpoint::local();
             let mut out = BufWriter::new(server_rw);
             let mut inp = BufReader::new(server_r);
-            send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+            send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
             let trust = std::sync::Mutex::new(TrustState::new());
             let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust);
         });
@@ -8556,7 +8580,7 @@ mod tests {
         client.set_nonblocking(true).unwrap();
         let fd = client.as_raw_fd();
         let mut endpoint = Endpoint::local();
-        send(&mut peer, &endpoint.response(Ok(endpoint.id.bytes().to_vec()), None, false)).unwrap();
+        send(&mut peer, &endpoint.response(Ok(endpoint.id.ready_bytes()), None, false)).unwrap();
         let mut bk = Worker::ready(None, Box::new(std::io::sink()), Box::new(client), fd).unwrap();
         let BuildKernel::Background(w) = &mut bk else { unreachable!() };
         w.kept.begin_module();
@@ -8572,7 +8596,7 @@ mod tests {
         use std::os::fd::AsRawFd;
         let (client, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut endpoint = Endpoint::local();
-        send(&mut peer, &endpoint.response(Ok(endpoint.id.bytes().to_vec()), None, false)).unwrap();
+        send(&mut peer, &endpoint.response(Ok(endpoint.id.ready_bytes()), None, false)).unwrap();
         for reply in &replies { send(&mut peer, reply).unwrap(); }
         let fd = client.as_raw_fd();
         (Worker::ready(None, Box::new(client.try_clone().unwrap()), Box::new(client), fd).unwrap(), peer)
@@ -9079,7 +9103,7 @@ mod tests {
                 let mut ep = Endpoint::local();
                 let mut out = BufWriter::new(server_rw);
                 let mut inp = BufReader::new(server_r);
-                send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+                send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
                 let trust = std::sync::Mutex::new(TrustState::new());
                 let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust);
             });
@@ -9227,7 +9251,7 @@ mod tests {
                     let mut ep = Endpoint::local();
                     let mut out = BufWriter::new(server_rw);
                     let mut inp = BufReader::new(server_r);
-                    send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+                    send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
                     let trust = std::sync::Mutex::new(TrustState::new());
                     let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust);
                 })
@@ -9429,7 +9453,7 @@ mod tests {
                     let mut ep = Endpoint::local();
                     let mut out = BufWriter::new(server_rw);
                     let mut inp = BufReader::new(server_r);
-                    send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+                    send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
                     let trust = std::sync::Mutex::new(TrustState::new());
                     let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust);
                 })
@@ -9723,7 +9747,7 @@ mod tests {
                 let mut ep = Endpoint::local();
                 let mut out = BufWriter::new(server_rw);
                 let mut inp = BufReader::new(server);
-                send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+                send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
                 let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &t);
             });
             servers.push(handle);
@@ -9853,7 +9877,7 @@ mod tests {
                 let mut ep = Endpoint::local();
                 let mut out = BufWriter::new(server_rw);
                 let mut inp = BufReader::new(server);
-                send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+                send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
                 let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &t);
             });
             servers.push(handle);
@@ -9965,7 +9989,7 @@ mod tests {
                 let mut ep = Endpoint::local();
                 let mut out = BufWriter::new(server_rw);
                 let mut inp = BufReader::new(server);
-                send(&mut out, &ep.response(Ok(ep.id.bytes().to_vec()), None, false)).unwrap();
+                send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
                 let _ = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &t);
             }));
             Worker::ready(None, Box::new(client_rw), Box::new(client), client_fd).unwrap()
@@ -11178,7 +11202,7 @@ mod tests {
             let mut ep = Endpoint::local();
             let mut inp = BufReader::new(server.try_clone().unwrap());
             let mut out = BufWriter::new(server);
-            send(&mut out, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+            send(&mut out, &ep.response(Ok(ep.id.ready_bytes()), None, false)).unwrap();
             let trust = std::sync::Mutex::new(TrustState::new());
             requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust).unwrap()
         });
@@ -11531,5 +11555,22 @@ mod tests {
         drop(ed);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ready_handshake_refuses_mismatched_build_identity() {
+        let ep = Endpoint::local();
+        assert_eq!(EndpointId::from_ready_bytes(&ep.id.ready_bytes()).unwrap(), ep.id);
+        let mut wrong = ep.id.bytes();
+        wrong.extend_from_slice(b"different-build-id");
+        let err = EndpointId::from_ready_bytes(&wrong).unwrap_err();
+        assert!(err.contains("build identity mismatch"), "unexpected error: {err}");
+        let mut reply = Vec::new();
+        send(&mut reply, &ep.response(Ok(wrong), None, false)).unwrap();
+        let err = match Worker::ready(None, Box::new(std::io::sink()), Box::new(std::io::Cursor::new(reply)), -1) {
+            Ok(_) => panic!("mismatched build identity must be refused"),
+            Err(e) => e,
+        };
+        assert!(err.contains("build identity mismatch"), "unexpected error: {err}");
     }
 }

@@ -92,6 +92,20 @@ unsafe extern "C" {
         behavior: libc::c_int,
         new_flavor: libc::c_int,
     ) -> libc::kern_return_t;
+    #[cfg(all(target_os = "macos", test))]
+    fn task_get_exception_ports(
+        task: libc::mach_port_t,
+        exception_mask: u32,
+        masks: *mut u32,
+        masks_cnt: *mut libc::mach_msg_type_number_t,
+        old_handlers: *mut libc::mach_port_t,
+        old_behaviors: *mut libc::c_int,
+        old_flavors: *mut libc::c_int,
+    ) -> libc::kern_return_t;
+    #[cfg(all(target_os = "macos", test))]
+    fn mach_port_allocate(task: libc::mach_port_t, right: u32, name: *mut libc::mach_port_t) -> libc::kern_return_t;
+    #[cfg(all(target_os = "macos", test))]
+    fn mach_port_insert_right(task: libc::mach_port_t, name: libc::mach_port_t, poly: libc::mach_port_t, poly_poly: u32) -> libc::kern_return_t;
     #[cfg(target_os = "macos")]
     fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
 }
@@ -352,8 +366,22 @@ pub fn kernel_worker_isolation() -> Option<WorkerIsolation> {
     }
 }
 
+#[cfg(target_os = "macos")]
+const EXC_MASK_VALID_USER: u32 = 0x3FFE; // EXC_BAD_ACCESS (1) ..= EXC_CORPSE_NOTIFY (13)
+
+#[cfg(target_os = "macos")]
+fn poll_parent_exit(ppid: libc::pid_t) -> ! {
+    loop {
+        // SAFETY: `getppid` reads the current parent PID without touching memory.
+        if unsafe { libc::getppid() } != ppid {
+            exit_now(1);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) -> bool {
-    #[cfg(target_os = "linux")]
     // SAFETY: `prctl(PR_SET_DUMPABLE / PR_SET_PDEATHSIG)` and `getppid` are async-signal-safe and touch no memory.
     unsafe {
         if disable_dumpable && libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
@@ -364,124 +392,152 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
             None => true,
         }
     }
-    #[cfg(target_os = "macos")]
-    // SAFETY: sets `RLIMIT_CORE = 0`, `ptrace(PT_DENY_ATTACH)` for `ptrace` defense, resets inherited Mach task
-    // exception ports, records `csops(CS_OPS_STATUS)`, and synchronously registers a `kqueue` `EVFILT_PROC` `NOTE_EXIT`
-    // watcher on `parent` before spawning a non-returning watcher thread that calls `exit_now(1)` on parent exit or error.
-    // Note: unlike Linux `PR_SET_PDEATHSIG`, a `SIGSTOP`-stopped worker cannot run its watcher thread until resumed.
-    #[allow(deprecated)]
-    unsafe {
-        if disable_dumpable {
-            let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            if libc::setrlimit(libc::RLIMIT_CORE, &zero) != 0 {
-                return false;
-            }
-            if libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) != 0 {
-                return false;
-            }
-            const EXCEPTION_DEFAULT: libc::c_int = 1;
-            const THREAD_STATE_NONE: libc::c_int = 13;
-            let self_task = libc::mach_task_self();
-            for bit in 1u32..=13 {
-                let _ = task_set_exception_ports(self_task, 1u32 << bit, 0, EXCEPTION_DEFAULT, THREAD_STATE_NONE);
-            }
-            const CS_OPS_STATUS: libc::c_uint = 0;
-            const CS_GET_TASK_ALLOW: u32 = 0x0000_0004;
-            const CS_RUNTIME: u32 = 0x0001_0000;
-            let mut flags = 0u32;
-            if csops(libc::getpid(), CS_OPS_STATUS, (&raw mut flags).cast(), size_of::<u32>()) == 0 {
-                let _ = WORKER_ISOLATION.set(WorkerIsolation {
-                    cs_flags: flags,
-                    hardened_runtime: flags & CS_RUNTIME != 0,
-                    get_task_allow: flags & CS_GET_TASK_ALLOW != 0,
-                });
-            }
-        }
-        let Some(ppid) = parent else { return true };
-        if libc::getppid() != ppid {
-            return false;
-        }
-        let kq = libc::kqueue();
-        if kq < 0 {
-            let msg = format!("[leap-pdeathsig] kqueue failed: errno={}\n", errno());
-            let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
-            return false;
-        }
-        if libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
-            let msg = format!("[leap-pdeathsig] fcntl(FD_CLOEXEC) failed: errno={}\n", errno());
-            let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
-            libc::close(kq);
-            return false;
-        }
-        let reg = libc::kevent {
-            ident: ppid as libc::uintptr_t,
-            filter: libc::EVFILT_PROC,
-            flags: libc::EV_ADD | libc::EV_ONESHOT,
-            fflags: libc::NOTE_EXIT,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        };
-        if libc::kevent(kq, &reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) < 0 {
-            let msg = format!("[leap-pdeathsig] kevent register ppid={ppid} failed: errno={}\n", errno());
-            let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
-            libc::close(kq);
-            return false;
-        }
-        if libc::getppid() != ppid {
-            libc::close(kq);
-            return false;
-        }
-        let kq_fd = OwnedFd::from_raw_fd(kq);
-        let spawned = std::thread::Builder::new().name("leap-parent-watch".into()).spawn(move || {
-            let mut ev: libc::kevent = std::mem::zeroed();
-            loop {
-                let n = libc::kevent(kq_fd.as_raw_fd(), std::ptr::null(), 0, &mut ev, 1, std::ptr::null());
-                if n < 0 {
-                    let e = errno();
-                    if e == libc::EINTR {
-                        continue;
-                    }
-                    let cur = libc::getppid();
-                    if cur != ppid {
-                        exit_now(1);
-                    }
-                    let msg = format!("[leap-parent-watch] kevent error n={n} errno={e} ppid={ppid} cur={cur}\n");
-                    let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
-                    while libc::getppid() == ppid {
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    exit_now(1);
-                }
-                if n == 0 {
-                    continue;
-                }
-                if (ev.fflags & libc::NOTE_EXIT) != 0 || libc::getppid() != ppid {
-                    exit_now(1);
-                }
-                let (filter, flags, fflags, data) = (ev.filter, ev.flags, ev.fflags, ev.data);
-                let msg = format!(
-                    "[leap-parent-watch] unexpected event filter={filter} flags={flags:#x} fflags={fflags:#x} data={data} ppid={ppid} cur={}\n",
-                    libc::getppid()
-                );
-                let _ = libc::write(libc::STDERR_FILENO, msg.as_ptr().cast(), msg.len());
-            }
-        });
-        spawned.is_ok()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (parent, disable_dumpable);
-        true
-    }
 }
 
-/// Ask Linux to terminate this child with `SIGKILL` if `parent` dies; returns `false` if `prctl` failed or `parent` already died.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) -> bool {
+    use std::io::Write as _;
+    if disable_dumpable {
+        let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: `setrlimit` reads the initialized `rlimit` struct to disable core dumps.
+        if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &zero) } != 0 {
+            return false;
+        }
+        // SAFETY: `ptrace(PT_DENY_ATTACH)` sets `P_LNOATTACH` on this process (blocks `ptrace` attach).
+        if unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) } != 0 {
+            return false;
+        }
+        const EXCEPTION_DEFAULT: libc::c_int = 1;
+        #[cfg(target_arch = "aarch64")]
+        const THREAD_STATE_NONE: libc::c_int = 5; // XNU `osfmk/mach/arm/thread_status.h`
+        #[cfg(target_arch = "x86_64")]
+        const THREAD_STATE_NONE: libc::c_int = 13; // XNU `osfmk/mach/i386/thread_status.h`
+        // SAFETY: resets all inherited Mach task exception ports to `MACH_PORT_NULL` (0) on `mach_task_self()`.
+        let kr = unsafe {
+            task_set_exception_ports(libc::mach_task_self(), EXC_MASK_VALID_USER, 0, EXCEPTION_DEFAULT, THREAD_STATE_NONE)
+        };
+        if kr != libc::KERN_SUCCESS {
+            return false;
+        }
+        const CS_OPS_STATUS: libc::c_uint = 0;
+        const CS_GET_TASK_ALLOW: u32 = 0x0000_0004;
+        const CS_RUNTIME: u32 = 0x0001_0000;
+        let mut flags = 0u32;
+        // SAFETY: `csops(CS_OPS_STATUS)` writes a 4-byte status word into `flags`.
+        if unsafe { csops(libc::getpid(), CS_OPS_STATUS, (&raw mut flags).cast(), size_of::<u32>()) } == 0 {
+            let _ = WORKER_ISOLATION.set(WorkerIsolation {
+                cs_flags: flags,
+                hardened_runtime: flags & CS_RUNTIME != 0,
+                get_task_allow: flags & CS_GET_TASK_ALLOW != 0,
+            });
+        }
+    }
+    let Some(ppid) = parent else { return true };
+    // SAFETY: `getppid` reads the current parent PID without touching memory.
+    if unsafe { libc::getppid() } != ppid {
+        return false;
+    }
+    // SAFETY: `kqueue` returns a fresh owned fd when >= 0; `fcntl(FD_CLOEXEC)` marks it close-on-exec.
+    let kq_fd = unsafe {
+        let kq = libc::kqueue();
+        if kq < 0 {
+            let _ = writeln!(std::io::stderr(), "[leap-pdeathsig] kqueue failed: errno={}", errno());
+            return false;
+        }
+        let fd = OwnedFd::from_raw_fd(kq);
+        if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            let _ = writeln!(std::io::stderr(), "[leap-pdeathsig] fcntl(FD_CLOEXEC) failed: errno={}", errno());
+            return false;
+        }
+        fd
+    };
+    let reg = libc::kevent {
+        ident: ppid as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    // SAFETY: `kq_fd` is our live kqueue descriptor and `reg` is a single initialized `kevent`.
+    let rc = unsafe { libc::kevent(kq_fd.as_raw_fd(), &reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+    if rc < 0 {
+        let _ = writeln!(std::io::stderr(), "[leap-pdeathsig] kevent register ppid={ppid} failed: errno={}", errno());
+        return false;
+    }
+    // SAFETY: `getppid` verifies the parent did not exit before registration completed.
+    if unsafe { libc::getppid() } != ppid {
+        return false;
+    }
+    let ready = Arc::new((Mutex::new(false), Condvar::new()));
+    let ready_bg = Arc::clone(&ready);
+    let spawned = std::thread::Builder::new().name("leap-parent-watch".into()).spawn(move || {
+        WATCHER_THREAD_PORT.store(current_mach_thread(), Ordering::Release);
+        {
+            let mut started = ready_bg.0.lock().unwrap();
+            *started = true;
+            ready_bg.1.notify_one();
+        }
+        let mut ev = libc::kevent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: std::ptr::null_mut() };
+        loop {
+            // SAFETY: `kq_fd` is owned by this thread and `ev` receives at most one event.
+            let n = unsafe { libc::kevent(kq_fd.as_raw_fd(), std::ptr::null(), 0, &mut ev, 1, std::ptr::null()) };
+            if n < 0 {
+                let e = errno();
+                if e == libc::EINTR {
+                    continue;
+                }
+                let _ = writeln!(std::io::stderr(), "[leap-parent-watch] kevent error n={n} errno={e} ppid={ppid}");
+                poll_parent_exit(ppid);
+            }
+            if n == 0 {
+                continue;
+            }
+            if (ev.fflags & libc::NOTE_EXIT) != 0 {
+                exit_now(1);
+            }
+            // Registration is `EV_ONESHOT`, so any delivered event consumes it; fall back to `getppid` polling
+            // instead of looping back into `kevent` with no watch armed.
+            let _ = writeln!(
+                std::io::stderr(),
+                "[leap-parent-watch] unexpected event filter={} flags={:#x} fflags={:#x} data={} ppid={ppid}",
+                ev.filter, ev.flags, ev.fflags, ev.data
+            );
+            poll_parent_exit(ppid);
+        }
+    });
+    if spawned.is_err() {
+        return false;
+    }
+    let mut started = ready.0.lock().unwrap();
+    while !*started {
+        started = ready.1.wait(started).unwrap();
+    }
+    true
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) -> bool {
+    let _ = (parent, disable_dumpable);
+    true
+}
+
+/// Arrange for this child to terminate if `parent` dies; returns `false` if arming failed or `parent` already died.
+/// On Linux this uses `PR_SET_PDEATHSIG(SIGKILL)`. On macOS it synchronously registers a `kqueue` `EVFILT_PROC`
+/// `NOTE_EXIT` watch on `parent` and runs a `leap-parent-watch` thread that calls `exit_now(1)`; note that unlike
+/// Linux `PR_SET_PDEATHSIG`, a `SIGSTOP`-stopped child cannot execute its watcher thread until resumed.
 pub fn set_pdeathsig_kill(parent: libc::pid_t) -> bool {
     configure_process_prctl(Some(parent), false)
 }
 
-/// Harden the kernel worker process: disable dumpability (`PR_SET_DUMPABLE = 0`) so same-user processes cannot attach
-/// via `ptrace` or read/write its memory, and arm `PR_SET_PDEATHSIG(SIGKILL)` when `parent` is provided.
+/// Harden the kernel worker process and, when `parent` is provided, arm parent-death termination
+/// (see [`set_pdeathsig_kill`]).
+/// On Linux, sets `PR_SET_DUMPABLE = 0` so same-user processes cannot attach via `ptrace` or read/write its memory.
+/// On macOS, sets `RLIMIT_CORE = 0`, calls `ptrace(PT_DENY_ATTACH)` (blocks `ptrace` attach, not `task_for_pid`),
+/// clears inherited Mach task exception ports, and records `csops(CS_OPS_STATUS)` for [`kernel_worker_isolation`];
+/// `task_for_pid` access is enforced by macOS code-signing / `taskgated` policy (observed refused to same-user
+/// processes without debugging entitlements in all signing modes except `get-task-allow`).
 pub fn harden_kernel_worker(parent: Option<libc::pid_t>) -> bool {
     configure_process_prctl(parent, true)
 }
@@ -606,7 +662,31 @@ pub fn clock_ticks_per_sec() -> u64 {
     ticks as u64
 }
 
-/// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`) exists in this process.
+#[cfg(target_os = "macos")]
+static MAIN_THREAD_PORT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(target_os = "macos")]
+static WATCHER_THREAD_PORT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(target_os = "macos")]
+fn current_mach_thread() -> u32 {
+    // SAFETY: `pthread_mach_thread_np(pthread_self())` returns the calling thread's Mach port without taking a ref.
+    unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) }
+}
+
+/// Record the main thread's Mach port on macOS so `assert_no_extra_threads` can verify exact thread identities
+/// when called from the `stack::run` worker thread. No-op on Linux (where `/proc/self/task` identifies main by PID).
+pub fn record_main_thread() {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: `pthread_main_np` queries whether the calling thread is the main thread.
+        if unsafe { libc::pthread_main_np() } == 1 {
+            MAIN_THREAD_PORT.store(current_mach_thread(), Ordering::Release);
+        }
+    }
+}
+
+/// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`, plus on macOS the
+/// `leap-parent-watch` thread if armed) exists in this process.
 fn assert_no_extra_threads(what: &str) {
     #[cfg(target_os = "linux")]
     {
@@ -647,18 +727,26 @@ fn assert_no_extra_threads(what: &str) {
     }
     #[cfg(target_os = "macos")]
     {
+        record_main_thread();
+        let me = current_mach_thread();
+        let main = MAIN_THREAD_PORT.load(Ordering::Acquire);
+        let watcher = WATCHER_THREAD_PORT.load(Ordering::Acquire);
+        let allowed = |t: u32| t == me || (main != 0 && t == main) || (watcher != 0 && t == watcher);
         // SAFETY: `task_threads` allocates a kernel array of `count` Mach thread ports on `mach_task_self()`;
-        // each port send right is deallocated with `mach_port_deallocate` and the array freed with `vm_deallocate`.
+        // each port send right is copied then deallocated with `mach_port_deallocate` and the array freed with `vm_deallocate`.
         #[allow(deprecated)]
-        let thread_count = || -> u32 {
+        let read_threads = || -> Vec<u32> {
             unsafe {
                 let task = libc::mach_task_self();
                 let mut list: libc::thread_act_array_t = std::ptr::null_mut();
                 let mut count: libc::mach_msg_type_number_t = 0;
                 assert_eq!(libc::task_threads(task, &mut list, &mut count), libc::KERN_SUCCESS, "task_threads");
+                let mut ports = Vec::with_capacity(count as usize);
                 if !list.is_null() {
                     for i in 0..count as usize {
-                        let _ = mach_port_deallocate(task, *list.add(i));
+                        let port = *list.add(i);
+                        ports.push(port);
+                        let _ = mach_port_deallocate(task, port);
                     }
                     let _ = libc::vm_deallocate(
                         task,
@@ -666,24 +754,27 @@ fn assert_no_extra_threads(what: &str) {
                         (count as usize * size_of::<libc::thread_act_t>()) as libc::vm_size_t,
                     );
                 }
-                count
+                ports
             }
         };
-        let mut count = thread_count();
-        if count > 2 {
+        let mut threads = read_threads();
+        if !threads.iter().all(|&t| allowed(t)) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             let mut spins = 0u32;
-            while count > 2 && std::time::Instant::now() < deadline {
+            while !threads.iter().all(|&t| allowed(t)) && std::time::Instant::now() < deadline {
                 if spins < 16 {
                     std::thread::yield_now();
                 } else {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 spins += 1;
-                count = thread_count();
+                threads = read_threads();
             }
         }
-        assert!(count <= 2, "threads besides the main one when {what}: {count}");
+        assert!(
+            threads.iter().all(|&t| allowed(t)),
+            "threads besides self ({me}), main ({main}) and watcher ({watcher}) when {what}: {threads:?}"
+        );
     }
 }
 
@@ -715,6 +806,12 @@ fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
     let res = match unsafe { libc::fork() } {
         -1 => Err(io::Error::last_os_error()),
         0 => {
+            #[cfg(target_os = "macos")]
+            {
+                // After `fork()`, only the calling thread survives in the child.
+                MAIN_THREAD_PORT.store(current_mach_thread(), Ordering::Release);
+                WATCHER_THREAD_PORT.store(0, Ordering::Release);
+            }
             crate::allocator::profile_after_fork();
             Ok(None)
         }
@@ -756,6 +853,8 @@ impl PidFd {
 
 impl AsRawFd for PidFd {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        #[cfg(target_os = "macos")]
+        assert_eq!(self.owner_pid, std::process::id(), "PidFd kqueue fd is not valid after fork");
         self.fd.as_ref().expect("PidFd live").as_raw_fd()
     }
 }
@@ -784,96 +883,103 @@ pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, PidFd)>> 
     }
 }
 
-/// A descriptor watching process `pid` that polls readable once it has exited: Linux `pidfd_open`, or a macOS
-/// `kqueue` registered for `EVFILT_PROC` `NOTE_EXIT` (pre-triggered via `EVFILT_USER` if `pid` already exited).
+/// A descriptor watching process `pid` that polls readable once it has exited: Linux `pidfd_open`.
+#[cfg(target_os = "linux")]
 pub fn pidfd_open(pid: libc::pid_t) -> io::Result<PidFd> {
-    // SAFETY: Linux `pidfd_open` and macOS `kqueue`/`kevent` return a fresh owned descriptor when >= 0.
+    // SAFETY: `pidfd_open` returns a fresh owned fd when >= 0.
     unsafe {
-        #[cfg(target_os = "linux")]
-        {
-            let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0);
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(PidFd::from_owned_fd(OwnedFd::from_raw_fd(fd as i32)))
+        let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
         }
-        #[cfg(target_os = "macos")]
-        {
-            let kq = libc::kqueue();
-            if kq < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let fd = OwnedFd::from_raw_fd(kq);
-            if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let reg = libc::kevent {
-                ident: pid as libc::uintptr_t,
-                filter: libc::EVFILT_PROC,
-                flags: libc::EV_ADD | libc::EV_ONESHOT,
-                fflags: libc::NOTE_EXIT,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            };
-            if libc::kevent(fd.as_raw_fd(), &reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) < 0 {
-                let err = io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::ESRCH) {
-                    // Process already exited before registration: pre-trigger an EVFILT_USER event carrying `pid`
-                    // so `poll()` sees POLLIN immediately and `pidfd_exited` can reap `pid`.
-                    let user = [
-                        libc::kevent {
-                            ident: pid as libc::uintptr_t,
-                            filter: libc::EVFILT_USER,
-                            flags: libc::EV_ADD | libc::EV_ONESHOT,
-                            fflags: 0,
-                            data: 0,
-                            udata: std::ptr::null_mut(),
-                        },
-                        libc::kevent {
-                            ident: pid as libc::uintptr_t,
-                            filter: libc::EVFILT_USER,
-                            flags: 0,
-                            fflags: libc::NOTE_TRIGGER,
-                            data: 0,
-                            udata: std::ptr::null_mut(),
-                        },
-                    ];
-                    if libc::kevent(fd.as_raw_fd(), user.as_ptr(), 2, std::ptr::null_mut(), 0, std::ptr::null()) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                } else {
-                    return Err(err);
-                }
-            }
-            Ok(PidFd::from_owned_fd(fd))
-        }
+        Ok(PidFd::from_owned_fd(OwnedFd::from_raw_fd(fd as i32)))
     }
 }
 
+/// A descriptor watching process `pid` that polls readable once it has exited: a macOS `kqueue` registered for
+/// `EVFILT_PROC` `NOTE_EXIT` (pre-triggered via `EVFILT_USER` if `pid` already exited).
+#[cfg(target_os = "macos")]
+pub fn pidfd_open(pid: libc::pid_t) -> io::Result<PidFd> {
+    // SAFETY: `kqueue` returns a fresh owned fd when >= 0; `fcntl(FD_CLOEXEC)` marks it close-on-exec.
+    let fd = unsafe {
+        let kq = libc::kqueue();
+        if kq < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = OwnedFd::from_raw_fd(kq);
+        if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        fd
+    };
+    let reg = libc::kevent {
+        ident: pid as libc::uintptr_t,
+        filter: libc::EVFILT_PROC,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_EXIT,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    // SAFETY: `fd` is our live kqueue descriptor and `reg` is a single initialized `kevent`.
+    if unsafe { libc::kevent(fd.as_raw_fd(), &reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ESRCH) {
+            // Process already exited before registration: pre-trigger an EVFILT_USER event carrying `pid`
+            // so `poll()` sees POLLIN immediately and `pidfd_exited` can reap `pid`.
+            let user = [
+                libc::kevent {
+                    ident: pid as libc::uintptr_t,
+                    filter: libc::EVFILT_USER,
+                    flags: libc::EV_ADD | libc::EV_ONESHOT,
+                    fflags: 0,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                },
+                libc::kevent {
+                    ident: pid as libc::uintptr_t,
+                    filter: libc::EVFILT_USER,
+                    flags: 0,
+                    fflags: libc::NOTE_TRIGGER,
+                    data: 0,
+                    udata: std::ptr::null_mut(),
+                },
+            ];
+            // SAFETY: `fd` is our live kqueue descriptor and `user` is two initialized `kevent`s.
+            if unsafe { libc::kevent(fd.as_raw_fd(), user.as_ptr(), 2, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        } else {
+            return Err(err);
+        }
+    }
+    Ok(PidFd::from_owned_fd(fd))
+}
+
 /// Non-blocking check whether the child referenced by `pidfd` has exited (reaping it if so).
+#[cfg(target_os = "linux")]
 pub fn pidfd_exited(pidfd: &PidFd) -> bool {
     let fd = pidfd.as_raw_fd();
-    // SAFETY: Linux `waitid` writes a zeroed `siginfo_t`; macOS `kevent` reads a single queued exit event with zero
-    // timeout and reaps the exited child PID with `waitpid(..., WNOHANG)`.
+    // SAFETY: `waitid` writes a zeroed `siginfo_t`.
     unsafe {
-        #[cfg(target_os = "linux")]
-        {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PIDFD, fd as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG) == 0 && info.si_pid() != 0
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let mut ev: libc::kevent = std::mem::zeroed();
-            let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            let n = libc::kevent(fd, std::ptr::null(), 0, &mut ev, 1, &zero);
-            if n == 1 {
-                let mut status = 0;
-                let _ = libc::waitpid(ev.ident as libc::pid_t, &mut status, libc::WNOHANG);
-                true
-            } else {
-                false
-            }
-        }
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        libc::waitid(libc::P_PIDFD, fd as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG) == 0 && info.si_pid() != 0
+    }
+}
+
+/// Non-blocking check whether the child referenced by `pidfd` has exited (reaping it with a blocking `waitpid`
+/// once `NOTE_EXIT` / `EVFILT_USER` fires so no zombie is left if XNU posts `NOTE_EXIT` before the child is waitable).
+#[cfg(target_os = "macos")]
+pub fn pidfd_exited(pidfd: &PidFd) -> bool {
+    let fd = pidfd.as_raw_fd();
+    let mut ev = libc::kevent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: std::ptr::null_mut() };
+    let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `fd` is a live kqueue descriptor owned by this process; `kevent` reads at most one queued event.
+    let n = unsafe { libc::kevent(fd, std::ptr::null(), 0, &mut ev, 1, &zero) };
+    if n == 1 {
+        let _ = wait(ev.ident as libc::pid_t);
+        true
+    } else {
+        false
     }
 }
 
@@ -1287,59 +1393,56 @@ pub fn peer_is_self_uid(stream: &std::os::unix::net::UnixStream) -> io::Result<b
     }
 }
 
-/// Enable kernel credential delivery (`SO_PASSCRED`) on a Linux Unix datagram socket so `recv_same_uid_dgram`
-/// can verify the sender's effective user ID on every datagram. On macOS, datagram sockets are protected by the
-/// `0700` per-user directory they reside in, so this is a no-op.
+/// Enable kernel credential delivery (`SO_PASSCRED`) on a Linux Unix datagram socket so [`recv_same_uid_dgram`]
+/// can verify the sender's effective user ID on every datagram.
+#[cfg(target_os = "linux")]
 pub fn enable_dgram_passcred(socket: &std::os::unix::net::UnixDatagram) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        rustix::net::sockopt::set_socket_passcred(socket, true).map_err(io::Error::from)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = socket;
-        Ok(())
-    }
+    rustix::net::sockopt::set_socket_passcred(socket, true).map_err(io::Error::from)
 }
 
-/// Receive one datagram from `socket` into `buf`. On Linux verifies same-UID `SCM_CREDENTIALS` and rejects truncated
-/// messages; on macOS relies on the socket's `0700` per-user directory and rejects truncated (`MSG_TRUNC`) messages.
+/// Receive one datagram from `socket` into `buf` on Linux, verifying same-UID `SCM_CREDENTIALS` and rejecting
+/// truncated messages.
+#[cfg(target_os = "linux")]
 pub fn recv_same_uid_dgram(
     socket: &std::os::unix::net::UnixDatagram,
     buf: &mut [u8],
 ) -> io::Result<Option<usize>> {
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
-        use std::mem::MaybeUninit;
-        let mut iov = [io::IoSliceMut::new(buf)];
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmCredentials(1))];
-        let mut control = RecvAncillaryBuffer::new(&mut space);
-        let msg = recvmsg(socket, &mut iov, &mut control, RecvFlags::CMSG_CLOEXEC).map_err(io::Error::from)?;
-        let self_uid = rustix::process::geteuid();
-        let mut same_uid = false;
-        for cmsg in control.drain() {
-            if let RecvAncillaryMessage::ScmCredentials(cred) = cmsg {
-                same_uid = cred.uid == self_uid;
-            }
-        }
-        if same_uid && !msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
-            Ok(Some(msg.bytes))
-        } else {
-            Ok(None)
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
+    use std::mem::MaybeUninit;
+    let mut iov = [io::IoSliceMut::new(buf)];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmCredentials(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let msg = recvmsg(socket, &mut iov, &mut control, RecvFlags::CMSG_CLOEXEC).map_err(io::Error::from)?;
+    let self_uid = rustix::process::geteuid();
+    let mut same_uid = false;
+    for cmsg in control.drain() {
+        if let RecvAncillaryMessage::ScmCredentials(cred) = cmsg {
+            same_uid = cred.uid == self_uid;
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        use rustix::net::{RecvAncillaryBuffer, RecvFlags, ReturnFlags, recvmsg};
-        let mut iov = [io::IoSliceMut::new(buf)];
-        let mut control = RecvAncillaryBuffer::default();
-        let msg = recvmsg(socket, &mut iov, &mut control, RecvFlags::empty()).map_err(io::Error::from)?;
-        if !msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
-            Ok(Some(msg.bytes))
-        } else {
-            Ok(None)
-        }
+    if same_uid && !msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+        Ok(Some(msg.bytes))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Receive one datagram from `socket` into `buf`, rejecting truncated (`MSG_TRUNC` / `MSG_CTRUNC`) messages.
+/// Does NOT verify sender UID; callers on non-Linux must only call this on sockets bound in a verified `0700`
+/// per-user directory (such as `ipc_socket::OwnedDatagram`).
+#[cfg(not(target_os = "linux"))]
+pub fn recv_untruncated_dgram(
+    socket: &std::os::unix::net::UnixDatagram,
+    buf: &mut [u8],
+) -> io::Result<Option<usize>> {
+    use rustix::net::{RecvAncillaryBuffer, RecvFlags, ReturnFlags, recvmsg};
+    let mut iov = [io::IoSliceMut::new(buf)];
+    let mut control = RecvAncillaryBuffer::default();
+    let msg = recvmsg(socket, &mut iov, &mut control, RecvFlags::empty()).map_err(io::Error::from)?;
+    if !msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+        Ok(Some(msg.bytes))
+    } else {
+        Ok(None)
     }
 }
 
@@ -1474,7 +1577,9 @@ pub fn adopt_inherited_pipe(fd: i32) -> io::Result<std::fs::File> {
         if (st.st_mode & libc::S_IFMT) != libc::S_IFIFO {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "descriptor is not a pipe"));
         }
-        let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
         Ok(std::fs::File::from_raw_fd(fd))
     }
 }
@@ -1846,18 +1951,16 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn unix_dgram_passcred_accepts_same_uid_and_rejects_without_passcred() {
         let (rx, tx) = UnixDatagram::pair().unwrap();
         let mut buf = [0u8; 12];
         let payload = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        // On Linux, without SO_PASSCRED no SCM_CREDENTIALS arrives, so the datagram is rejected.
-        #[cfg(target_os = "linux")]
-        {
-            tx.send(&payload).unwrap();
-            assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
-        }
-        // With SO_PASSCRED enabled (no-op on macOS, where 0700 dirs guard the socket), same-UID datagram is accepted.
+        // Without SO_PASSCRED no SCM_CREDENTIALS arrives, so the datagram is rejected.
+        tx.send(&payload).unwrap();
+        assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
+        // With SO_PASSCRED enabled, same-UID datagram is accepted.
         enable_dgram_passcred(&rx).unwrap();
         tx.send(&payload).unwrap();
         assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), Some(12));
@@ -1865,6 +1968,155 @@ mod tests {
         // Oversized (truncated) datagrams are rejected even from the same UID.
         tx.send(&[0x55u8; 16]).unwrap();
         assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn unix_dgram_untruncated_rejects_oversized() {
+        let (rx, tx) = UnixDatagram::pair().unwrap();
+        let mut buf = [0u8; 12];
+        let payload = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        tx.send(&payload).unwrap();
+        assert_eq!(recv_untruncated_dgram(&rx, &mut buf).unwrap(), Some(12));
+        assert_eq!(buf, payload);
+        tx.send(&[0x55u8; 16]).unwrap();
+        assert_eq!(recv_untruncated_dgram(&rx, &mut buf).unwrap(), None);
+    }
+
+    #[test]
+    fn set_pdeathsig_kill_terminates_child_when_parent_exits() {
+        use std::io::{Read, Write};
+        let (mut rx, mut tx) = io::pipe().unwrap();
+        match fork_process().unwrap() {
+            None => {
+                drop(rx);
+                let parent = std::process::id() as libc::pid_t;
+                match fork_process().unwrap() {
+                    None => {
+                        if !set_pdeathsig_kill(parent) {
+                            exit_now(41);
+                        }
+                        let _ = tx.write_all(&std::process::id().to_le_bytes());
+                        drop(tx);
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                        exit_now(0);
+                    }
+                    Some(_grandchild) => {
+                        drop(tx);
+                        // Wait briefly for grandchild to arm and report its PID, then exit without reaping it.
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        exit_now(0);
+                    }
+                }
+            }
+            Some(parent_pid) => {
+                drop(tx);
+                let mut buf = [0u8; 4];
+                rx.read_exact(&mut buf).unwrap();
+                let grandchild = u32::from_le_bytes(buf);
+                let st = wait(parent_pid).unwrap();
+                assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while pid_alive(grandchild, true) {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "grandchild {grandchild} still alive 5s after parent {parent_pid} exited"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[allow(deprecated)]
+    fn harden_kernel_worker_clears_inherited_exception_ports() {
+        // Fork an isolated parent so installing a custom Mach exception port does not affect this test process.
+        match fork_process().unwrap() {
+            None => {
+                const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
+                const MACH_MSG_TYPE_MAKE_SEND: u32 = 20;
+                const EXC_MASK_BAD_ACCESS: u32 = 1 << 1;
+                const EXCEPTION_DEFAULT: libc::c_int = 1;
+                #[cfg(target_arch = "aarch64")]
+                const THREAD_STATE_NONE: libc::c_int = 5;
+                #[cfg(target_arch = "x86_64")]
+                const THREAD_STATE_NONE: libc::c_int = 13;
+                // SAFETY: allocate a receive+send Mach port on `mach_task_self()` and install it on `EXC_MASK_BAD_ACCESS`.
+                let installed = unsafe {
+                    let task = libc::mach_task_self();
+                    let mut port: libc::mach_port_t = 0;
+                    if mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &mut port) != libc::KERN_SUCCESS {
+                        exit_now(10);
+                    }
+                    if mach_port_insert_right(task, port, port, MACH_MSG_TYPE_MAKE_SEND) != libc::KERN_SUCCESS {
+                        exit_now(11);
+                    }
+                    task_set_exception_ports(task, EXC_MASK_BAD_ACCESS, port, EXCEPTION_DEFAULT, THREAD_STATE_NONE)
+                };
+                if installed != libc::KERN_SUCCESS {
+                    exit_now(12);
+                }
+                match fork_process().unwrap() {
+                    None => {
+                        if !harden_kernel_worker(None) {
+                            exit_now(20);
+                        }
+                        let mut masks = [0u32; 32];
+                        let mut count: libc::mach_msg_type_number_t = 32;
+                        let mut handlers = [0 as libc::mach_port_t; 32];
+                        let mut behaviors = [0 as libc::c_int; 32];
+                        let mut flavors = [0 as libc::c_int; 32];
+                        // SAFETY: `task_get_exception_ports` writes at most `count` (32) entries into our stack arrays.
+                        let kr = unsafe {
+                            task_get_exception_ports(
+                                libc::mach_task_self(),
+                                EXC_MASK_VALID_USER,
+                                masks.as_mut_ptr(),
+                                &mut count,
+                                handlers.as_mut_ptr(),
+                                behaviors.as_mut_ptr(),
+                                flavors.as_mut_ptr(),
+                            )
+                        };
+                        if kr != libc::KERN_SUCCESS {
+                            exit_now(21);
+                        }
+                        if handlers[..count as usize].iter().any(|&p| p != 0) {
+                            exit_now(22);
+                        }
+                        exit_now(0);
+                    }
+                    Some(child) => {
+                        let st = wait(child).unwrap();
+                        exit_now(if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { 99 });
+                    }
+                }
+            }
+            Some(pid) => {
+                let st = wait(pid).unwrap();
+                assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "status={st:#x} code={}", libc::WEXITSTATUS(st));
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pidfd_exited_reaps_without_leaving_zombies() {
+        for i in 0..1000 {
+            let pid = match fork_process().unwrap() {
+                None => exit_now(0),
+                Some(pid) => pid,
+            };
+            let pidfd = pidfd_open(pid).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !pidfd_exited(&pidfd) {
+                assert!(std::time::Instant::now() < deadline, "pidfd_exited timed out at iteration {i} for {pid}");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(try_wait(pid), Err(libc::ECHILD), "zombie left after pidfd_exited at iteration {i} for {pid}");
+        }
     }
 
     #[test]

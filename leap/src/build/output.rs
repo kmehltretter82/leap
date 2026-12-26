@@ -33,7 +33,6 @@ impl Errors {
             format!("leap-err-{}-{n}-{nanos:x}", std::process::id())
         };
         let socket = crate::ipc_socket::OwnedDatagram::bind(&name)?;
-        leap_sys::process::enable_dgram_passcred(&socket)?;
         socket.set_nonblocking(true)?;
         Ok(Self { socket, name })
     }
@@ -47,7 +46,7 @@ impl Errors {
     fn receive(&self) -> Option<String> {
         let mut buf = [0; MAX_MESSAGE];
         loop {
-            match leap_sys::process::recv_same_uid_dgram(&self.socket, &mut buf) {
+            match self.socket.recv_same_uid(&mut buf) {
                 Ok(Some(n)) => return Some(String::from_utf8_lossy(&buf[..n]).into_owned()),
                 Ok(None) => continue,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,

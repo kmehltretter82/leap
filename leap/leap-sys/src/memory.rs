@@ -58,34 +58,51 @@ fn cgroup_limit_in(mut dir: PathBuf, root: &Path, mut limit: u64) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_memory() -> Option<(u64, u64)> {
-    // SAFETY: `sysctlbyname` writes at most 8 bytes into `total`; `host_statistics64` fills the plain C struct
-    // `vm_statistics64` on the host port returned by `mach_host_self`.
-    #[allow(deprecated)]
-    unsafe {
-        let mut total = 0u64;
-        let mut size = size_of::<u64>();
-        if libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut size, std::ptr::null_mut(), 0) != 0 || total == 0 {
-            return None;
-        }
+fn macos_total_memory() -> Option<u64> {
+    let mut total = 0u64;
+    let mut size = size_of::<u64>();
+    // SAFETY: `sysctlbyname` writes at most `size` (8) bytes into `total`.
+    let rc = unsafe {
+        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut size, std::ptr::null_mut(), 0)
+    };
+    (rc == 0 && total > 0).then_some(total)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn macos_host_port() -> libc::mach_port_t {
+    static PORT: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    // SAFETY: `mach_host_self` returns a send right to the host port; caching it in a process-wide
+    // `OnceLock` acquires the port reference once instead of leaking a reference per call.
+    *PORT.get_or_init(|| unsafe { libc::mach_host_self() })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn macos_available_memory() -> Option<u64> {
+    let total = macos_total_memory()?;
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: `host_statistics64` fills the plain C struct `vm_statistics64` on the cached host port.
+    let (rc, vm) = unsafe {
         let mut vm: libc::vm_statistics64 = std::mem::zeroed();
-        let mut count = libc::HOST_VM_INFO64_COUNT;
-        if libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64, (&raw mut vm).cast(), &mut count) != 0 {
-            return Some((total, total));
-        }
-        let page = crate::mmap::page_size() as u64;
-        let used = u64::from(vm.internal_page_count).saturating_sub(u64::from(vm.purgeable_count))
-            + u64::from(vm.wire_count)
-            + u64::from(vm.compressor_page_count);
-        Some((total, total.saturating_sub(used.saturating_mul(page))))
+        let rc = libc::host_statistics64(macos_host_port(), libc::HOST_VM_INFO64, (&raw mut vm).cast(), &mut count);
+        (rc, vm)
+    };
+    if rc != 0 {
+        return None;
     }
+    let page = crate::mmap::page_size() as u64;
+    let used = u64::from(vm.internal_page_count).saturating_sub(u64::from(vm.purgeable_count))
+        + u64::from(vm.wire_count)
+        + u64::from(vm.compressor_page_count);
+    Some(total.saturating_sub(used.saturating_mul(page)))
 }
 
 /// The total memory budget of this machine or cgroup: `MemTotal`, bounded by any enclosing cgroup v2 limit.
 pub fn total_memory() -> u64 {
     #[cfg(target_os = "macos")]
     {
-        macos_memory().expect("hw.memsize").0
+        macos_total_memory().expect("hw.memsize")
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -102,14 +119,21 @@ pub fn total_memory() -> u64 {
 /// The memory this process can still take: the system's available memory, within the limit of each cgroup it runs in (its
 /// headroom there counts the inactive file pages, which the kernel reclaims first).
 pub fn available_memory() -> u64 {
-    try_available_memory().expect("available memory")
+    #[cfg(target_os = "macos")]
+    {
+        try_available_memory().expect("available memory from host_statistics64")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        try_available_memory().expect("MemAvailable in /proc/meminfo")
+    }
 }
 
 /// [`available_memory`], or `None` where the system does not tell: `/proc/meminfo` cannot be read or lacks the figure.
 pub fn try_available_memory() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
-        Some(macos_memory()?.1)
+        macos_available_memory()
     }
     #[cfg(not(target_os = "macos"))]
     {
