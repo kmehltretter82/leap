@@ -8720,7 +8720,7 @@ impl<C: Core> Elab<C> {
     /// Whether the Lean meta runtime currently has pending cooperative tasks (which may have been spawned at
     /// elaboration depth 0 and must not be forced in a timing-dependent order across deferred linting).
     pub(crate) fn has_pending_lean_tasks(&self) -> bool {
-        Meta::<C>::enter_alone().is_some_and(|m| m.rt.tasks.has_pending())
+        Meta::<C>::enter_alone().is_some_and(|mut m| m.rt.tasks.has_pending())
     }
 
     pub(crate) fn pending_task_kinds(&self) -> String {

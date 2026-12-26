@@ -63,9 +63,6 @@ impl<H: Host> Rt<H> {
     }
 
     /// The innermost IR functions of the last trap, without resetting the record.
-    pub(crate) fn live_frames(&self) -> String {
-        self.frames.iter().rev().take(10).map(|&f| self.name_of(f)).collect::<Vec<_>>().join(" < ")
-    }
     pub(crate) fn peek_trap_frames(&self) -> String {
         self.trapped_frames.iter().rev().take(8).map(|&f| self.name_of(f)).collect::<Vec<_>>().join(" < ")
     }

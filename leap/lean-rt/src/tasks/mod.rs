@@ -46,11 +46,6 @@ struct SharedState {
 static SHARED_STATE: LazyLock<Mutex<SharedState>> = LazyLock::new(Default::default);
 const FAILED_ACTION: usize = 1;
 
-fn traced() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_DEBUG").is_some())
-}
-
 pub(crate) fn transit_enter(pid: u32) {
     *SHARED_STATE.lock().unwrap().in_transit.entry(pid).or_insert(0) += 1;
 }
@@ -212,8 +207,28 @@ impl Tasks {
         }
         if !active { notify_shared_completion(); }
     }
-    /// Whether the scheduler still has queued, dependent, waiting, or suspended cooperative tasks.
-    pub fn has_pending(&self) -> bool {
+    /// Drop the queued pure tasks whose result nobody holds any more, as [`schedule`] does those that nobody holds then.
+    fn drop_unobserved(&mut self) {
+        loop {
+            let mut dropped = Vec::new();
+            for queue in &mut self.ready {
+                queue.retain(|task| {
+                    let observed = task.borrow().task_action_owned().borrow().tag() & IO != 0 || !task.borrow().is_sole_reference();
+                    if !observed {
+                        self.contexts.remove(&task.borrow().addr());
+                        dropped.push(task.clone());
+                    }
+                    observed
+                });
+            }
+            // A dropped task can have held another.
+            if dropped.is_empty() { return; }
+        }
+    }
+
+    /// Whether the scheduler still has queued, dependent, waiting, or suspended cooperative tasks that anyone can observe.
+    pub fn has_pending(&mut self) -> bool {
+        self.drop_unobserved();
         self.ready.iter().any(|q| !q.is_empty())
             || !self.dependents.is_empty()
             || !self.event_completions.is_empty()
@@ -691,7 +706,6 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
     if source.task_result().is_none() && source.task_owner() != rt.tasks.id {
         source.task_observe();
     }
-    if traced() { eprintln!("finish-task dependent: {}", rt.live_frames()); }
     rt.tasks.dependents.entry(source.addr()).or_insert_with(|| (source.to_owned(), Vec::new())).1.push(task.to_owned());
     rt.tasks.seen_completion = u64::MAX;
 }
@@ -737,7 +751,6 @@ fn schedule<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<()> {
         if priority == DEDICATED {
             start_task(rt, task);
         } else {
-            if traced() { eprintln!("finish-task ready: {}", rt.live_frames()); }
             rt.tasks.ready[priority].push_back(task);
         }
         return Ok(());
