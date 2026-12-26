@@ -14246,11 +14246,13 @@ fn analyze_workspace_setup_imports(
     enum JobResult {
         Ok,
         Err(Vec<String>),
+        /// `importInfo` met a build cycle, the last of these errors: it ends the job of the module that asked.
+        Cycle(Vec<String>),
     }
 
     impl JobResult {
         fn is_err(&self) -> bool {
-            matches!(self, Self::Err(_))
+            !matches!(self, Self::Ok)
         }
     }
 
@@ -14380,7 +14382,7 @@ fn analyze_workspace_setup_imports(
                 // errors under `mod_name` and returns a silent failure to callers.
                 match this.fetch_presetup(m, mod_name)? {
                     JobResult::Ok => Ok(JobResult::Ok),
-                    JobResult::Err(errors) => {
+                    JobResult::Err(errors) | JobResult::Cycle(errors) => {
                         if !errors.is_empty() {
                             this.job_failures.push(SetupJobFailure {
                                 mod_name: mod_name.to_owned(),
@@ -14398,29 +14400,29 @@ fn analyze_workspace_setup_imports(
             self.fetch_key(key, |this| {
                 // Mirror Lean 4.36's `Module.recFetchPreSetup` (`Lake/Build/Module.lean:617-645`), an `ensureJob`:
                 // 1. Check `input` (missing file fails immediately without repeating child errors).
-                // 2. Fetch `importInfo`, whose build cycle ends the job, and `transImports` (if
-                //    `mod.shouldPrecompileImports`) or `precompileImports`.
-                // 3. The transitive-imports facet is awaited first: its errors end the job, without `importInfo`'s.
+                // 2. Fetch `importInfo`, which logs into this job and whose build cycle ends it.
+                // 3. Fetch and await `transImports` (if `mod.shouldPrecompileImports`) or `precompileImports`.
                 if !m.src.is_file() {
                     return Ok(JobResult::Err(vec![format!(
                         "no such file or directory (error code: 2)\n  file: {}",
                         m.src.display()
                     )]));
                 }
-                let imp_info = match this.fetch_import_info(m, mod_name) {
-                    Ok(imp_info) => imp_info,
-                    Err(cycle_err) => return Ok(JobResult::Err(vec![cycle_err])),
+                let (mut errors, mut failed) = match this.fetch_import_info(m, mod_name)? {
+                    JobResult::Ok => (Vec::new(), false),
+                    JobResult::Err(errors) => (errors, true),
+                    JobResult::Cycle(errors) => return Ok(JobResult::Err(errors)),
                 };
                 let imp_facet = if m.should_precompile_imports {
                     Facet::TransImports
                 } else {
                     Facet::PrecompileImports
                 };
-                Ok(match this.fetch_imports_facet(imp_facet, m, mod_name) {
-                    Ok(JobResult::Ok) => imp_info,
-                    Ok(failed) => failed,
-                    Err(cycle_err) => JobResult::Err(vec![cycle_err]),
-                })
+                match this.fetch_imports_facet(imp_facet, m, mod_name)? {
+                    JobResult::Ok => {}
+                    JobResult::Err(e) | JobResult::Cycle(e) => { errors.extend(e); failed = true; }
+                }
+                Ok(if failed { JobResult::Err(errors) } else { JobResult::Ok })
             })
         }
 
@@ -14445,8 +14447,11 @@ fn analyze_workspace_setup_imports(
                     for dep in mods {
                         match this.fetch_meta_export_info(&dep, &imp) {
                             Ok(JobResult::Ok) => {}
-                            Ok(JobResult::Err(_)) => failed = true,
-                            Err(cycle_err) => return Err(cycle_err),
+                            Ok(_) => failed = true,
+                            Err(cycle_err) => {
+                                errors.push(cycle_err);
+                                return Ok(JobResult::Cycle(errors));
+                            }
                         }
                     }
                 }
@@ -14481,7 +14486,7 @@ fn analyze_workspace_setup_imports(
                     };
                     match this.fetch_imports_facet(facet, &dep, &imp) {
                         Ok(JobResult::Ok) => {}
-                        Ok(JobResult::Err(_)) => {
+                        Ok(_) => {
                             bad_errors.push(format!("{}: bad import '{imp}'", m.rel));
                         }
                         Err(cycle_err) => {
