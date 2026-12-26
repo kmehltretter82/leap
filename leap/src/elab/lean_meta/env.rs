@@ -15406,8 +15406,9 @@ fn proof_extension_state<C: Core>(
 /// listing ([`crate::asked`]) if a theorem writes one.
 #[inline]
 fn entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize) -> R<()> {
-    if crate::asked::on() && let Some(name) = persistent_ext_name(rt, ext)? && crate::build::added::THEOREM_EXTS.contains(&&*name) {
-        crate::asked::listed(&format!("entries of {name}"));
+    if crate::asked::on() && let Some(name) = persistent_ext_name(rt, ext)? {
+        if crate::build::added::THEOREM_EXTS.contains(&&*name) { crate::asked::listed(&format!("entries of {name}")); }
+        if &*name == crate::build::added::MODULE_USES { crate::asked::listed(crate::asked::MODULE_USES); }
     }
     Ok(())
 }

@@ -16,12 +16,17 @@ pub(crate) const THEOREM_EXTS: [&str; 4] = [
     "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt",
 ];
 
+/// The extension in which a module lists the modules it uses. Only tools that check imports read it.
+pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraModUses";
+
 /// The theorems that `new` has and `old` has not.
 pub(crate) struct Added {
     pub(crate) names: Names,
     pub(crate) theorems: Vec<Name>,
     /// A declaration that both have lies elsewhere in the source file.
     pub(crate) moved: bool,
+    /// The modules that it uses are listed otherwise.
+    pub(crate) uses: bool,
 }
 
 /// Whether two values of one store are the same: their terms and names are interned, so that equal ones have equal
@@ -71,7 +76,11 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
     let mut names = st.names;
     let old_records = crate::record_bin::decode(&mut names, old.section(Section::Records)?)?;
     let new_records = crate::record_bin::decode(&mut names, new.section(Section::Records)?)?;
-    let kept: Vec<&Record> = new_records.iter().filter(|r| !matches!(r, Record::DeclRanges { name, .. } if added.contains(name))).collect();
+    let uses = |records: &[Record]| records.iter().filter(|r| r.module_use().is_some()).cloned().collect::<Vec<_>>();
+    let mut other_uses = uses(&old_records) != uses(&new_records);
+    let old_records: Vec<Record> = old_records.into_iter().filter(|r| r.module_use().is_none()).collect();
+    let kept: Vec<&Record> = new_records.iter()
+        .filter(|r| r.module_use().is_none() && !matches!(r, Record::DeclRanges { name, .. } if added.contains(name))).collect();
     let differ = |r: &Record| format!("records, {}", format!("{r:?}").split([' ', '(', '{']).next().unwrap_or_default());
     for i in 0..old_records.len().max(kept.len()) {
         match (old_records.get(i), kept.get(i)) {
@@ -114,7 +123,13 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
                 elements(r.root().field(level)).map(|e| (crate::name::lean_module_text(e.field(0).downcast().expect("an extension's name")), e.field(1)))
                     .filter(|(_, entries)| entries.array_size() != 0).collect()
             };
-            let (old, new) = (tables(&a), tables(&b));
+            let (mut old, mut new) = (tables(&a), tables(&b));
+            let mut take_uses = |t: &mut Vec<(String, Ref<'static>)>| t.iter().position(|(n, _)| n == MODULE_USES).map(|i| t.remove(i).1);
+            other_uses |= match (take_uses(&mut old), take_uses(&mut new)) {
+                (Some(a), Some(b)) => !a.structurally_equal(b),
+                (None, None) => false,
+                _ => true,
+            };
             let order = |t: &[(String, Ref<'static>)]| t.iter().map(|(n, _)| n.clone()).filter(|n| !THEOREM_EXTS.contains(&n.as_str())).collect::<Vec<_>>();
             if order(&old) != order(&new) { return Err("the extensions with entries".into()); }
             for (ext, after) in &new {
@@ -132,7 +147,7 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
             if let Some((ext, _)) = old.iter().find(|(n, _)| !new.iter().any(|(m, _)| m == n)) { return Err(format!("entries of {ext}")); }
         }
     }
-    Ok(Added { names, theorems, moved })
+    Ok(Added { names, theorems, moved, uses: other_uses })
 }
 
 /// `added-theorems`: for each line `OLD NEW` of the input, two artifacts of a module, a line of JSON: the theorems that
@@ -148,7 +163,7 @@ pub(crate) fn command() {
                     while !n.is_anon() { out.push(a.names.lean_hash(n)); n = a.names.prefix(n); }
                     out
                 };
-                serde_json::json!({"moved": a.moved, "theorems": a.theorems.iter().map(|&n| (a.names.display(n), hashes(n))).collect::<Vec<_>>()})
+                serde_json::json!({"moved": a.moved, "uses": a.uses, "theorems": a.theorems.iter().map(|&n| (a.names.display(n), hashes(n))).collect::<Vec<_>>()})
             }
             Err(e) => serde_json::json!({"differs": e}),
         };

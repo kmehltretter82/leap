@@ -20,6 +20,8 @@ static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None,
 
 /// The mark of a module that read where an imported declaration lies in its source file. It matters only where one moved.
 pub(crate) const SOURCE_RANGE: &str = "a source range";
+/// The mark of a module that read which modules an import uses. It matters only where that changed.
+pub(crate) const MODULE_USES: &str = "the modules an import uses";
 
 struct State {
     /// Lean's hashes of the names that readers interned.
