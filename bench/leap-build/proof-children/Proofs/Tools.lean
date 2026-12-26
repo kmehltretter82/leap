@@ -5,7 +5,6 @@ open Lean Elab Tactic Command
 elab "pause " n:num : tactic => IO.sleep n.getNat.toUInt32
 
 initialize counter : IO.Ref Nat ← IO.mkRef 0
-initialize saved : IO.Ref (Option Environment) ← IO.mkRef none
 initialize journal : IO.Ref (Option IO.FS.Handle) ← do IO.mkRef (some (← IO.FS.Handle.mk "journal.txt" .append))
 
 /-- Write a cell that the module started with. -/
@@ -25,8 +24,11 @@ elab "read_data" : tactic => do logInfo (← IO.FS.readFile "data.txt")
 elab "echo " s:str : tactic => do
   logInfo (← IO.Process.run { cmd := "echo", args := #["-n", s.getString] })
 
-elab "save_env" : command => do saved.set (some (← getEnv))
-elab "restore_env" : command => do setEnv ((← saved.get).getD (← getEnv))
+/-- Elaborate the commands and go back to the environment before them. -/
+elab "nothing_of " "{" cs:command* "}" : command => do
+  let saved ← getEnv
+  for c in cs do elabCommand c
+  setEnv saved
 
 /-- Close the goal with a term of another type, which only the kernel notices. -/
 elab "cheat" : tactic => do (← getMainGoal).assign (mkConst ``True.intro); replaceMainGoal []
