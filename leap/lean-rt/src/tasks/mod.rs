@@ -237,11 +237,6 @@ impl Tasks {
             || !self.sched.runnable.is_empty()
             || self.sched.fibers.iter().enumerate().any(|(i, f)| i != self.sched.current && i != 0 && f.is_some())
     }
-    pub fn pending_kinds(&self) -> String {
-        format!("ready {} dependents {} events {} waiters {} runnable {} fibers {}", self.ready.iter().map(|q| q.len()).sum::<usize>(),
-            self.dependents.len(), self.event_completions.len(), self.waiters.len(), self.sched.runnable.len(),
-            self.sched.fibers.iter().enumerate().filter(|(i, f)| *i != self.sched.current && *i != 0 && f.is_some()).count())
-    }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
         for queue in &mut self.ready {

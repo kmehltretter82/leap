@@ -10,10 +10,10 @@ use super::proof_worker::Output;
 use crate::build::{proof_times::{Proof, ProofTimes}, recovery::{self, PoolSlot}};
 use crate::elab::log::RenderedLog;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// One result of a child: a file that is complete once the pipe ends, for every process that has both open.
@@ -41,25 +41,9 @@ impl<T: serde::de::DeserializeOwned> Part<T> {
         let mut response = self.response.lock().expect("one thread");
         read(response.get_or_insert_with(|| {
             let began = Instant::now();
-            if debug() && !self.poll(0) {
-                let trace = std::backtrace::Backtrace::force_capture().to_string();
-                let short = |l: &str| {
-                    let (mut depth, mut name) = (0, String::new());
-                    for c in l.trim().split_once(": ").map_or("", |x| x.1).chars() {
-                        match c { '<' => depth += 1, '>' => depth -= 1, c if depth == 0 => name.push(c), _ => {} }
-                    }
-                    name.trim_matches(':').rsplit("::").next().unwrap_or("").to_owned()
-                };
-                let names: Vec<_> = trace.lines().filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-                    .map(short).filter(|n| !n.is_empty() && !n.contains("closure") && !n.contains("call_once") && !n.contains("initialize") && !n.contains("get_or_init"))
-                    .skip(2).take(24).collect();
-                eprintln!("wait {}: {}", self.name, names.join(" < "));
-            }
             while !self.poll(-1) {}
-            let waited = began.elapsed().as_secs_f64();
-            let r = self.read();
-            WAITED.with_borrow_mut(|w| { w.0 += waited; w.1 += began.elapsed().as_secs_f64() - waited; });
-            r
+            WAITED.set(WAITED.get() + began.elapsed().as_secs_f64());
+            self.read()
         }))
     }
 
@@ -101,8 +85,6 @@ struct Writer {
     log: Option<End>,
     /// The process that writes the proof.
     sender: Option<OwnedFd>,
-    began: Instant,
-    cpu: f64,
     _slot: PoolSlot,
 }
 
@@ -111,8 +93,9 @@ thread_local! {
     static WRITER: RefCell<Option<Writer>> = const { RefCell::new(None) };
     /// In an owner: the children that may still run.
     static RUNNING: RefCell<Vec<OwnedFd>> = const { RefCell::new(Vec::new()) };
-    static FORKS: RefCell<(usize, usize, f64)> = const { RefCell::new((0, 0, 0.0)) };
-    static WAITED: RefCell<(f64, f64)> = const { RefCell::new((0.0, 0.0)) };
+    /// In an owner: the children of its module so far, and the seconds it waited for them.
+    static COUNT: Cell<usize> = const { Cell::new(0) };
+    static WAITED: Cell<f64> = const { Cell::new(0.0) };
 }
 
 pub(in crate::elab) enum Side { Child, Owner(Receiver) }
@@ -140,7 +123,6 @@ struct Module {
 /// The children of the module this process built last.
 pub(crate) fn take_count() -> usize { COUNT.take() }
 
-thread_local! { static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 thread_local! { static MODULE: RefCell<Option<Module>> = const { RefCell::new(None) }; }
 
 /// Whether a test wants every proof in a lane in a child: `LEAP_TEST_PROOF_CHILDREN=all`.
@@ -148,11 +130,9 @@ pub(crate) fn every() -> bool { std::env::var_os("LEAP_TEST_PROOF_CHILDREN").is_
 
 /// Begin `module`, whose last build left the times in `dir` that choose its children.
 pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
-    let most = std::env::var("LEAP_TEST_PROOF_WIDTH").map_or(CHILDREN, |n| n.parse().expect("a number"));
-    let width = most.min(crate::build::recovery::module_width() - 1);
+    let width = CHILDREN.min(recovery::module_width() - 1);
     let times = dir.and_then(|dir| ProofTimes::read(dir, module));
     let chosen = times.as_ref().map(|t| t.choose(width)).unwrap_or_default();
-    if debug() { eprintln!("split plan {module}: width {width} of {}, times {:?}, chosen {}", recovery::module_width(), times.as_ref().map(|t| (t.whole, t.proofs.len())), chosen.len()); }
     let stay = times.into_iter().flat_map(|t| t.proofs).filter(|p| p.stays).map(|p| p.name).collect();
     MODULE.set(Some(Module { chosen, every: every(), outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default(), stay }));
 }
@@ -160,7 +140,7 @@ pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
 /// End the module, whose times are for the next build when it was built.
 pub(crate) fn leave_module(dir: Option<&std::path::Path>, module: &str, built: bool) {
     let Some(mut m) = MODULE.take() else { return };
-    let waited = report(module);
+    let waited = WAITED.take();
     if m.every { let [answered, again, linted] = m.outcomes; eprintln!("{module}: proof children: answered={answered} again={again} linted={linted}"); }
     let Some(dir) = dir.filter(|_| built) else { return };
     m.times.whole += m.began.elapsed().as_secs_f64() - waited;
@@ -208,16 +188,13 @@ pub(in crate::elab) fn admit(name: &str) -> Option<PoolSlot> {
     let (every, chosen) = MODULE.with_borrow(|m| m.as_ref().map(|m| (m.every, m.chosen.contains(name))))?;
     if !(every || chosen) || recovery::other_threads() { return None; }
     if every { return Some(PoolSlot::unbounded()); }
-    let slot = (leap_sys::memory::available_memory() >= crate::build::checkpoint::LANE_MEMORY)
-        .then(|| recovery::proof_slots(recovery::module_width(), 1).pop()).flatten();
-    if slot.is_none() { FORKS.with_borrow_mut(|f| f.1 += 1); }
-    slot
+    if leap_sys::memory::available_memory() < crate::build::checkpoint::LANE_MEMORY { return None; }
+    recovery::proof_slots(recovery::module_width(), 1).pop()
 }
 
 /// Fork the proof of `name`. The child holds `slot` until it ends.
 pub(in crate::elab) fn fork(name: String, mut slot: PoolSlot) -> Result<Side, String> {
     let ((proof, proof_end), (log, log_end)) = (part(&name)?, part(&name)?);
-    let began = Instant::now();
     match crate::build::recovery::fork_child("a proof's process") {
         crate::build::recovery::Forked::Child => {
             crate::build::recovery::leave_lane();
@@ -230,7 +207,7 @@ pub(in crate::elab) fn fork(name: String, mut slot: PoolSlot) -> Result<Side, St
                 eprintln!("a proof's process: {info}");
                 leap_sys::process::exit_now(101)
             }));
-            WRITER.set(Some(Writer { name, proof: Some(proof_end), log: Some(log_end), sender: None, began, cpu: thread_time(), _slot: slot }));
+            WRITER.set(Some(Writer { name, proof: Some(proof_end), log: Some(log_end), sender: None, _slot: slot }));
             Ok(Side::Child)
         }
         crate::build::recovery::Forked::Parent(_, pid) => {
@@ -240,7 +217,7 @@ pub(in crate::elab) fn fork(name: String, mut slot: PoolSlot) -> Result<Side, St
                 r.retain(|pid| !crate::build::recovery::exited(pid));
                 r.push(pid);
             });
-            FORKS.with_borrow_mut(|f| { f.0 += 1; f.2 += began.elapsed().as_secs_f64(); });
+            COUNT.set(COUNT.get() + 1);
             Ok(Side::Owner(Receiver { proof, log: Arc::new(log) }))
         }
     }
@@ -269,33 +246,28 @@ pub(super) fn fork_sender() -> bool {
     }
 }
 
-fn write<T: serde::Serialize>((done, file): End, result: &Result<T, String>) -> usize {
+fn write<T: serde::Serialize>((done, file): End, result: &Result<T, String>) {
     let bytes = bincode::serialize(result).unwrap_or_else(|e| bincode::serialize(&Err::<T, _>(e.to_string())).expect("a reason"));
-    let wrote = file.write_all_at(&bytes, 0);
+    // A result that is not whole is none.
+    let _ = file.write_all_at(&bytes, 0);
     drop(done);
-    if wrote.is_err() { eprintln!("split child FAILED to write"); }
-    bytes.len()
 }
 
 /// End the sender with the proof.
 pub(super) fn send(result: Result<(Output, Observations), String>) -> ! {
     let mut w = WRITER.take().expect("a child");
-    let len = write(w.proof.take().expect("an unsent proof"), &result);
-    let (wall, reason) = (w.began.elapsed().as_secs_f64(), result.err().map_or(String::new(), |r| format!(" DECLINED {r}")));
-    if debug() { eprintln!("split sent {}: after {wall:.3} s, {len} bytes{reason}", w.name); }
+    write(w.proof.take().expect("an unsent proof"), &result);
     leap_sys::process::exit_now(0)
 }
 
 /// End the child with its command's messages.
 pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
     let mut w = WRITER.take().expect("a child");
-    let reason = result.as_ref().err().map_or(String::new(), |r| format!(" DECLINED {r}"));
-    if let Some(end) = w.proof.take() { write::<(Output, Observations)>(end, &Err(format!("the command ended before its proof{reason}"))); }
-    let len = write(w.log.take().expect("an unsent log"), &result);
-    if debug() {
-        let (wall, cpu) = (w.began.elapsed().as_secs_f64(), thread_time() - w.cpu);
-        eprintln!("split child {}: {wall:.3} s, cpu {cpu:.3} s, {len} bytes, {}{reason}", w.name, usage());
+    if let Some(end) = w.proof.take() {
+        let reason = result.as_ref().err().map_or("the command ended before its proof", String::as_str);
+        write::<(Output, Observations)>(end, &Err(reason.into()));
     }
+    write(w.log.take().expect("an unsent log"), &result);
     // The sender ends with this process.
     if let Some(sender) = w.sender { while !ended(sender.as_raw_fd(), -1) {} }
     leap_sys::process::exit_now(0)
@@ -304,36 +276,6 @@ pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
 /// End this process, when it is a child, without the answers it still owes: the owner runs the proof.
 pub(crate) fn end_if_child() {
     if in_child() { end(Err("its command failed".into())) }
-}
-
-/// The seconds this process waited for its children, which a debugged build reports with their other costs.
-fn report(module: &str) -> f64 {
-    let ((forked, kept, time), (waited, read)) = (FORKS.take(), WAITED.take());
-    COUNT.set(forked);
-    if debug() && forked + kept > 0 {
-        eprintln!("split {module}: cpu {:.3} s, {forked} forks in {time:.4} s, {kept} not, waited {waited:.3} s, read {read:.3} s, {}", thread_time(), usage());
-    }
-    waited
-}
-
-pub(crate) fn thread_time() -> f64 {
-    let text = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
-    text.split(' ').next().and_then(|t| t.parse::<u64>().ok()).unwrap_or(0) as f64 / 1e9
-}
-
-/// This process's user and system time, minor faults and private written memory.
-fn usage() -> String {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-    let f: Vec<u64> = stat.rsplit(')').next().unwrap_or("").split_whitespace().map(|x| x.parse().unwrap_or(0)).collect();
-    let at = |i: usize| f.get(i).copied().unwrap_or(0);
-    let memory = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
-    let dirty = memory.lines().find_map(|l| l.strip_prefix("Private_Dirty:")).and_then(|l| l.trim().split(' ').next()?.parse::<u64>().ok()).unwrap_or(0);
-    format!("user {:.2} s, system {:.2} s, {} faults, private {} MB", at(11) as f64 / 100.0, at(12) as f64 / 100.0, at(7), dirty / 1024)
-}
-
-pub(crate) fn debug() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_DEBUG").is_some())
 }
 
 #[cfg(test)]

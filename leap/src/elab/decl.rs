@@ -2220,17 +2220,8 @@ impl<C: Core> Elab<C> {
             let name = || self.m.st_ref().names.display(decl_name).to_string();
             let slot = (top_level && self.scheduled_proof.is_none() && self.proof_readers.is_some())
                 .then(|| super::lean_meta::proof_child::admit(&name())).flatten();
-            let reader = if let Some(slot) = slot {
-                match super::lean_meta::proof_worker::Input::capture(self) {
-                    Ok(input) => Some((input, slot)),
-                    Err(reason) => {
-                        if super::lean_meta::proof_child::debug() {
-                            eprintln!("no child for {}: {reason}", self.m.st_ref().names.display(decl_name));
-                        }
-                        None
-                    }
-                }
-            } else { None };
+            // What the owner could not run again if it had to gets no child.
+            let reader = slot.and_then(|slot| super::lean_meta::proof_worker::Input::capture(self).ok().map(|input| (input, slot)));
             use super::lean_meta::proof_worker::{Child, Side};
             let (reader, side) = match reader {
                 Some((input, slot)) => {

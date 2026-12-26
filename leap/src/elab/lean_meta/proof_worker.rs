@@ -599,7 +599,6 @@ impl Effects {
                 };
                 own_uses.swap_remove(i);
                 let start = owner.job.frame.command.mod_uses();
-                if proof_child::debug() { let n = |x| e.m.st.names.display(x).to_string(); eprintln!("merge {} of {}: {} {exported} {meta}", n(e.module), n(name), n(module)); }
                 e.command.mod_uses.merge_proof(key, name, start);
                 if let Some(lint) = &mut lint { lint.command.mod_uses.merge_proof(key, name, start); }
                 e.m.log_entry(&record);
