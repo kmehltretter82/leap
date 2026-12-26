@@ -6368,3 +6368,29 @@ impl Signature for GrindSave {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), args.get(7), args.get(8), args.get(9), ) }
 }
 
+/// `Std.Tactic.BVDecide.LRAT.parseLRATProof : ByteArray → Except String (Array Std.Tactic.BVDecide.LRAT.IntAction)`
+pub enum ParseLratProof {}
+
+impl ParamAt<0> for ParseLratProof { type T = crate::containers::ByteArray; }
+impl Signature for ParseLratProof {
+    const NAME: &'static str = "Std.Tactic.BVDecide.LRAT.parseLRATProof";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<crate::containers::ByteArray> as Param>::PASS], result: <Obj<Except<Str, Array<LratAction<Array<Any>, Nat>>>> as Give>::PASS };
+    type Params<'a> = (Obj<crate::containers::ByteArray>, );
+    type Result = Obj<Except<Str, Array<LratAction<Array<Any>, Nat>>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Std.Tactic.BVDecide.LRAT.lratProofToString : Array Std.Tactic.BVDecide.LRAT.IntAction → String`
+pub enum LratProofToString {}
+
+impl ParamAt<0> for LratProofToString { type T = Array<LratAction<Array<Any>, Nat>>; }
+impl Signature for LratProofToString {
+    const NAME: &'static str = "Std.Tactic.BVDecide.LRAT.lratProofToString";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Array<LratAction<Array<Any>, Nat>>> as Param>::PASS], result: <Obj<Str> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Array<LratAction<Array<Any>, Nat>>>, );
+    type Result = Obj<Str>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+

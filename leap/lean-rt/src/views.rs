@@ -40860,6 +40860,355 @@ impl Obj<GrindSelectState> {
     pub fn into_mut(self) -> GrindSelectStateMut { GrindSelectStateMut(self.unshared_obj()) }
 }
 
+/// `Std.Tactic.BVDecide.LRAT.Action`
+pub struct LratAction<T0, T1>(PhantomData<fn() -> (T0, T1, )>);
+
+impl<T0: Shape, T1: Shape> Shape for LratAction<T0, T1> {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 2, size } if size >= 24 => { todo.push::<Nat>(o, 0); todo.push::<Array<Nat>>(o, 1); Ok(()) }
+            Ctor::Heap { tag: 1, objs: 3, size } if size >= 32 => { todo.push::<Nat>(o, 0); todo.push::<T0>(o, 1); todo.push::<Array<Nat>>(o, 2); Ok(()) }
+            Ctor::Heap { tag: 2, objs: 5, size } if size >= 48 => { todo.push::<Nat>(o, 0); todo.push::<T0>(o, 1); todo.push::<Prod<T1, Any>>(o, 2); todo.push::<Array<Nat>>(o, 3); todo.push::<Array<Prod<Nat, Array<Nat>>>>(o, 4); Ok(()) }
+            Ctor::Heap { tag: 3, objs: 1, size } if size >= 16 => { todo.push::<Array<Nat>>(o, 0); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Std.Tactic.BVDecide.LRAT.Action", c)),
+        }
+    }
+}
+
+impl<T0: Erasable, T1: Erasable> Erasable for LratAction<T0, T1> {}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action` by its constructor.
+pub enum LratActionView<'a, T0, T1> {
+    AddEmpty(LratActionAddEmpty<'a, T0, T1>),
+    AddRup(LratActionAddRup<'a, T0, T1>),
+    AddRat(LratActionAddRat<'a, T0, T1>),
+    Del(LratActionDel<'a, T0, T1>),
+}
+
+impl<'a, T0, T1> Clone for LratActionView<'a, T0, T1> {
+    #[inline(always)]
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, T0, T1> Copy for LratActionView<'a, T0, T1> {}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.addEmpty`.
+pub struct LratActionAddEmpty<'a, T0, T1>(Ref<'a, LratAction<T0, T1>>);
+
+impl<'a, T0, T1> Clone for LratActionAddEmpty<'a, T0, T1> {
+    #[inline(always)]
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, T0, T1> Copy for LratActionAddEmpty<'a, T0, T1> {}
+
+impl<'a, T0, T1> LratActionAddEmpty<'a, T0, T1> {
+    #[inline(always)]
+    pub fn this(self) -> Ref<'a, LratAction<T0, T1>> { self.0 }
+    /// `id_ : Nat`
+    #[inline(always)]
+    pub fn id_(self) -> Ref<'a, Nat> { unsafe { self.0.obj_field(0, 2, 0) } }
+    /// `rup_hints : Array Nat`
+    #[inline(always)]
+    pub fn rup_hints(self) -> Ref<'a, Array<Nat>> { unsafe { self.0.obj_field(0, 2, 1) } }
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.addRup`.
+pub struct LratActionAddRup<'a, T0, T1>(Ref<'a, LratAction<T0, T1>>);
+
+impl<'a, T0, T1> Clone for LratActionAddRup<'a, T0, T1> {
+    #[inline(always)]
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, T0, T1> Copy for LratActionAddRup<'a, T0, T1> {}
+
+impl<'a, T0, T1> LratActionAddRup<'a, T0, T1> {
+    #[inline(always)]
+    pub fn this(self) -> Ref<'a, LratAction<T0, T1>> { self.0 }
+    /// `id_ : Nat`
+    #[inline(always)]
+    pub fn id_(self) -> Ref<'a, Nat> { unsafe { self.0.obj_field(1, 3, 0) } }
+    /// `c : β`
+    #[inline(always)]
+    pub fn c(self) -> Ref<'a, T0> { unsafe { self.0.obj_field(1, 3, 1) } }
+    /// `rup_hints : Array Nat`
+    #[inline(always)]
+    pub fn rup_hints(self) -> Ref<'a, Array<Nat>> { unsafe { self.0.obj_field(1, 3, 2) } }
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.addRat`.
+pub struct LratActionAddRat<'a, T0, T1>(Ref<'a, LratAction<T0, T1>>);
+
+impl<'a, T0, T1> Clone for LratActionAddRat<'a, T0, T1> {
+    #[inline(always)]
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, T0, T1> Copy for LratActionAddRat<'a, T0, T1> {}
+
+impl<'a, T0, T1> LratActionAddRat<'a, T0, T1> {
+    #[inline(always)]
+    pub fn this(self) -> Ref<'a, LratAction<T0, T1>> { self.0 }
+    /// `id_ : Nat`
+    #[inline(always)]
+    pub fn id_(self) -> Ref<'a, Nat> { unsafe { self.0.obj_field(2, 5, 0) } }
+    /// `c : β`
+    #[inline(always)]
+    pub fn c(self) -> Ref<'a, T0> { unsafe { self.0.obj_field(2, 5, 1) } }
+    /// `pivot : Std.Sat.Literal α`
+    #[inline(always)]
+    pub fn pivot(self) -> Ref<'a, Prod<T1, Any>> { unsafe { self.0.obj_field(2, 5, 2) } }
+    /// `rup_hints : Array Nat`
+    #[inline(always)]
+    pub fn rup_hints(self) -> Ref<'a, Array<Nat>> { unsafe { self.0.obj_field(2, 5, 3) } }
+    /// `rat_hints : Array (Prod Nat (Array Nat))`
+    #[inline(always)]
+    pub fn rat_hints(self) -> Ref<'a, Array<Prod<Nat, Array<Nat>>>> { unsafe { self.0.obj_field(2, 5, 4) } }
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.del`.
+pub struct LratActionDel<'a, T0, T1>(Ref<'a, LratAction<T0, T1>>);
+
+impl<'a, T0, T1> Clone for LratActionDel<'a, T0, T1> {
+    #[inline(always)]
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, T0, T1> Copy for LratActionDel<'a, T0, T1> {}
+
+impl<'a, T0, T1> LratActionDel<'a, T0, T1> {
+    #[inline(always)]
+    pub fn this(self) -> Ref<'a, LratAction<T0, T1>> { self.0 }
+    /// `ids : Array Nat`
+    #[inline(always)]
+    pub fn ids(self) -> Ref<'a, Array<Nat>> { unsafe { self.0.obj_field(3, 1, 0) } }
+}
+
+impl<'a, T0, T1> Ref<'a, LratAction<T0, T1>> {
+    /// The value by its constructor.
+    #[inline(always)]
+    pub fn view(self) -> LratActionView<'a, T0, T1> {
+        match self.obj_tag() {
+            0 => LratActionView::AddEmpty(LratActionAddEmpty(self)),
+            1 => LratActionView::AddRup(LratActionAddRup(self)),
+            2 => LratActionView::AddRat(LratActionAddRat(self)),
+            3 => LratActionView::Del(LratActionDel(self)),
+            t => unreachable!("a Std.Tactic.BVDecide.LRAT.Action of constructor index {t}"),
+        }
+    }
+}
+
+impl<T0, T1> Obj<LratAction<T0, T1>> {
+    /// `Std.Tactic.BVDecide.LRAT.Action.addEmpty`
+    pub fn add_empty(id_: Obj<Nat>, rup_hints: Obj<Array<Nat>>) -> Self {
+        let mut o = Obj::ctor::<2>(0, [id_.erase_any(), rup_hints.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+    /// `Std.Tactic.BVDecide.LRAT.Action.addRup`
+    pub fn add_rup(id_: Obj<Nat>, c: Obj<T0>, rup_hints: Obj<Array<Nat>>) -> Self {
+        let mut o = Obj::ctor::<3>(1, [id_.erase_any(), c.erase_any(), rup_hints.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+    /// `Std.Tactic.BVDecide.LRAT.Action.addRat`
+    pub fn add_rat(id_: Obj<Nat>, c: Obj<T0>, pivot: Obj<Prod<T1, Any>>, rup_hints: Obj<Array<Nat>>, rat_hints: Obj<Array<Prod<Nat, Array<Nat>>>>) -> Self {
+        let mut o = Obj::ctor::<5>(2, [id_.erase_any(), c.erase_any(), pivot.erase_any(), rup_hints.erase_any(), rat_hints.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+    /// `Std.Tactic.BVDecide.LRAT.Action.del`
+    pub fn del(ids: Obj<Array<Nat>>) -> Self {
+        let mut o = Obj::ctor::<1>(3, [ids.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action`, owned and exclusive, by its constructor.
+pub enum LratActionMut<T0, T1> {
+    AddEmpty(LratActionAddEmptyMut<T0, T1>),
+    AddRup(LratActionAddRupMut<T0, T1>),
+    AddRat(LratActionAddRatMut<T0, T1>),
+    Del(LratActionDelMut<T0, T1>),
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.addEmpty`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct LratActionAddEmptyMut<T0, T1>(Obj<LratAction<T0, T1>>);
+
+impl<T0, T1> LratActionAddEmptyMut<T0, T1> {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, LratAction<T0, T1>> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<LratAction<T0, T1>> { self.0 }
+    /// `id_ : Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_id(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `id_ : Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_id(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `id_ : Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_id<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_id(&mut self, v: Obj<Nat>) { self.0.set_field(0, v.erase_any()) }
+    /// `rup_hints : Array Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_rup_hints(&mut self, v: Obj<Array<Nat>>) -> Obj<Array<Nat>> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `rup_hints : Array Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_rup_hints(&mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Obj<Array<Nat>>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `rup_hints : Array Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_rup_hints<E>(mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Result<Obj<Array<Nat>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_rup_hints(&mut self, v: Obj<Array<Nat>>) { self.0.set_field(1, v.erase_any()) }
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.addRup`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct LratActionAddRupMut<T0, T1>(Obj<LratAction<T0, T1>>);
+
+impl<T0, T1> LratActionAddRupMut<T0, T1> {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, LratAction<T0, T1>> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<LratAction<T0, T1>> { self.0 }
+    /// `id_ : Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_id(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `id_ : Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_id(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `id_ : Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_id<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_id(&mut self, v: Obj<Nat>) { self.0.set_field(0, v.erase_any()) }
+    /// `c : β`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_c(&mut self, v: Obj<T0>) -> Obj<T0> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `c : β`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_c(&mut self, f: impl FnOnce(Obj<T0>) -> Obj<T0>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `c : β`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_c<E>(mut self, f: impl FnOnce(Obj<T0>) -> Result<Obj<T0>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_c(&mut self, v: Obj<T0>) { self.0.set_field(1, v.erase_any()) }
+    /// `rup_hints : Array Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_rup_hints(&mut self, v: Obj<Array<Nat>>) -> Obj<Array<Nat>> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    /// `rup_hints : Array Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_rup_hints(&mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Obj<Array<Nat>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    /// `rup_hints : Array Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_rup_hints<E>(mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Result<Obj<Array<Nat>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_rup_hints(&mut self, v: Obj<Array<Nat>>) { self.0.set_field(2, v.erase_any()) }
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.addRat`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct LratActionAddRatMut<T0, T1>(Obj<LratAction<T0, T1>>);
+
+impl<T0, T1> LratActionAddRatMut<T0, T1> {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, LratAction<T0, T1>> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<LratAction<T0, T1>> { self.0 }
+    /// `id_ : Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_id(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `id_ : Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_id(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `id_ : Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_id<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_id(&mut self, v: Obj<Nat>) { self.0.set_field(0, v.erase_any()) }
+    /// `c : β`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_c(&mut self, v: Obj<T0>) -> Obj<T0> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `c : β`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_c(&mut self, f: impl FnOnce(Obj<T0>) -> Obj<T0>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `c : β`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_c<E>(mut self, f: impl FnOnce(Obj<T0>) -> Result<Obj<T0>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_c(&mut self, v: Obj<T0>) { self.0.set_field(1, v.erase_any()) }
+    /// `pivot : Std.Sat.Literal α`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_pivot(&mut self, v: Obj<Prod<T1, Any>>) -> Obj<Prod<T1, Any>> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    /// `pivot : Std.Sat.Literal α`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_pivot(&mut self, f: impl FnOnce(Obj<Prod<T1, Any>>) -> Obj<Prod<T1, Any>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    /// `pivot : Std.Sat.Literal α`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_pivot<E>(mut self, f: impl FnOnce(Obj<Prod<T1, Any>>) -> Result<Obj<Prod<T1, Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_pivot(&mut self, v: Obj<Prod<T1, Any>>) { self.0.set_field(2, v.erase_any()) }
+    /// `rup_hints : Array Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_rup_hints(&mut self, v: Obj<Array<Nat>>) -> Obj<Array<Nat>> { unsafe { self.0.replace_field(3, v.erase_any()).cast() } }
+    /// `rup_hints : Array Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_rup_hints(&mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Obj<Array<Nat>>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase_any()) } }
+    /// `rup_hints : Array Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_rup_hints<E>(mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Result<Obj<Array<Nat>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_rup_hints(&mut self, v: Obj<Array<Nat>>) { self.0.set_field(3, v.erase_any()) }
+    /// `rat_hints : Array (Prod Nat (Array Nat))`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_rat_hints(&mut self, v: Obj<Array<Prod<Nat, Array<Nat>>>>) -> Obj<Array<Prod<Nat, Array<Nat>>>> { unsafe { self.0.replace_field(4, v.erase_any()).cast() } }
+    /// `rat_hints : Array (Prod Nat (Array Nat))`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_rat_hints(&mut self, f: impl FnOnce(Obj<Array<Prod<Nat, Array<Nat>>>>) -> Obj<Array<Prod<Nat, Array<Nat>>>>) { unsafe { self.0.update_field(4, |old| f(old.cast()).erase_any()) } }
+    /// `rat_hints : Array (Prod Nat (Array Nat))`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_rat_hints<E>(mut self, f: impl FnOnce(Obj<Array<Prod<Nat, Array<Nat>>>>) -> Result<Obj<Array<Prod<Nat, Array<Nat>>>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(4, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_rat_hints(&mut self, v: Obj<Array<Prod<Nat, Array<Nat>>>>) { self.0.set_field(4, v.erase_any()) }
+}
+
+/// A `Std.Tactic.BVDecide.LRAT.Action.del`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct LratActionDelMut<T0, T1>(Obj<LratAction<T0, T1>>);
+
+impl<T0, T1> LratActionDelMut<T0, T1> {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, LratAction<T0, T1>> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<LratAction<T0, T1>> { self.0 }
+    /// `ids : Array Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_ids(&mut self, v: Obj<Array<Nat>>) -> Obj<Array<Nat>> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `ids : Array Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_ids(&mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Obj<Array<Nat>>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `ids : Array Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_ids<E>(mut self, f: impl FnOnce(Obj<Array<Nat>>) -> Result<Obj<Array<Nat>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_ids(&mut self, v: Obj<Array<Nat>>) { self.0.set_field(0, v.erase_any()) }
+}
+
+impl<T0, T1> Obj<LratAction<T0, T1>> {
+    /// The value by its constructor, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> LratActionMut<T0, T1> {
+        match self.borrow().obj_tag() {
+            0 => LratActionMut::AddEmpty(LratActionAddEmptyMut(self.unshared_obj())),
+            1 => LratActionMut::AddRup(LratActionAddRupMut(self.unshared_obj())),
+            2 => LratActionMut::AddRat(LratActionAddRatMut(self.unshared_obj())),
+            3 => LratActionMut::Del(LratActionDelMut(self.unshared_obj())),
+            t => unreachable!("a Std.Tactic.BVDecide.LRAT.Action of constructor index {t}"),
+        }
+    }
+}
+
 /// The constructors these views read, as every compiled use must build them.
 pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Name.anonymous._impl", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -41433,4 +41782,8 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.PrettyPrinter.Formatter.State.mk", cidx: 0, size: 3, usize: 0, ssize: 3 },
     Layout { name: "Lean.ModuleHeader.mk", cidx: 0, size: 1, usize: 0, ssize: 1 },
     Layout { name: "_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.SelectM.State.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
+    Layout { name: "Std.Tactic.BVDecide.LRAT.Action.addEmpty", cidx: 0, size: 2, usize: 0, ssize: 0 },
+    Layout { name: "Std.Tactic.BVDecide.LRAT.Action.addRup", cidx: 1, size: 3, usize: 0, ssize: 0 },
+    Layout { name: "Std.Tactic.BVDecide.LRAT.Action.addRat", cidx: 2, size: 5, usize: 0, ssize: 0 },
+    Layout { name: "Std.Tactic.BVDecide.LRAT.Action.del", cidx: 3, size: 1, usize: 0, ssize: 0 },
 ];
