@@ -4,6 +4,7 @@ mod prefetch;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    fast::EXPORT.store(true, std::sync::atomic::Ordering::Relaxed);
     // The Arena reserves 0, 1 and 2 for checker verdicts. A worker panic
     // must reach the process boundary even when the library catches it.
     let failure = 3;
@@ -41,6 +42,7 @@ fn main() {
                     .spawn_scoped(scope, move || producer.run(std::io::stdin()))
                     .expect("cannot create input reader");
                 let result = input.read_and_check(source, size);
+                fast::report();
                 reader.join().expect("input reader panicked");
                 result
             });

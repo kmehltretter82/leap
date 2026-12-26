@@ -174,23 +174,6 @@ enum Pi {
 pub(crate) struct List(u32);
 
 const ROOT: EnvId = EnvId(0);
-/// A short source spine shared by checking and a subsequent evaluation.
-/// Only the original expressions authorize checking. Forced children are
-/// recorded separately, and live only until the caller consumes its argument.
-struct PendingSpine {
-    head: Expr,
-    env: EnvId,
-    len: usize,
-    raw: [Expr; 8],
-    forced: [V; 8],
-}
-
-impl PendingSpine {
-    fn empty() -> Self {
-        Self { head: 0, env: ROOT, len: 0, raw: [0; 8], forced: [UNUSED; 8] }
-    }
-}
-
 /// The number of arguments an application is taken apart into on the stack.
 const SPINE: usize = 16;
 /// The checking scope of terms whose checks no declaration context affects.
@@ -5786,32 +5769,6 @@ impl<'a> Engine<'a> {
     /// Infer the type of term `e` under `env`; with `check`,
     /// fully check it.
     fn infer(&mut self, check: bool, env: EnvId, e: Expr) -> Result<V> {
-        self.infer_pending(check, env, e, None)
-    }
-
-    fn force_pending(&mut self, env: EnvId, a: Expr, pending: &mut PendingSpine) -> Result<V> {
-        if pending.len == 0 || self.in_region() || pending.env.0 >= self.first_trial_env {
-            return self.eval(env, a);
-        }
-        let key = pack(pending.env.0, a);
-        if let Some(v) = self.s.eval.get(key) {
-            return Ok(v);
-        }
-        let v = self.guarded(|en| {
-            let hp = en.view().packed(pending.head);
-            let h = en.eval_const_head(pending.env, pending.head, hp);
-            for i in 0..pending.len {
-                if pending.forced[i] == UNUSED {
-                    pending.forced[i] = en.eval(pending.env, pending.raw[pending.len - i - 1])?;
-                }
-            }
-            Ok(en.neutral_apply_head(h, &pending.forced[..pending.len]))
-        })?;
-        self.s.eval.insert(key, v);
-        Ok(v)
-    }
-
-    fn infer_pending(&mut self, check: bool, env: EnvId, e: Expr, pending: Option<&mut PendingSpine>) -> Result<V> {
         #[cfg(debug_assertions)]
         debug_assert!((e as usize) < self.frozen_len);
         let p = self.view().packed(e);
@@ -5899,7 +5856,7 @@ impl<'a> Engine<'a> {
                     if let Some(t) = self.local_infer.get(key) {
                         return Ok(t);
                     }
-                    let t = self.guarded(|en| en.infer_compound(true, root, e, p, None))?;
+                    let t = self.guarded(|en| en.infer_compound(true, root, e, p))?;
                     if !self.in_region() {
                         self.local_infer.insert(key, t);
                     }
@@ -5915,7 +5872,7 @@ impl<'a> Engine<'a> {
                     self.scope
                 };
                 if !cacheable {
-                    return self.guarded(|en| en.infer_compound(check, env, e, p, None));
+                    return self.guarded(|en| en.infer_compound(check, env, e, p));
                 }
                 let key = self.fast_key_env_inline(env, e, meta)?;
                 if let Some((t, s)) = self.lookup_infer(pack(key.0, e))
@@ -5923,14 +5880,14 @@ impl<'a> Engine<'a> {
                 {
                     return Ok(t);
                 }
-                let t = self.guarded(|en| en.infer_compound(check, key, e, p, pending))?;
+                let t = self.guarded(|en| en.infer_compound(check, key, e, p))?;
                 self.insert_infer(pack(key.0, e), (t, scope));
                 Ok(t)
             }
         }
     }
 
-    fn infer_compound(&mut self, check: bool, env: EnvId, e: Expr, p: PackedNode, pending: Option<&mut PendingSpine>) -> Result<V> {
+    fn infer_compound(&mut self, check: bool, env: EnvId, e: Expr, p: PackedNode) -> Result<V> {
         match p.kind() {
             PackedKind::App => {
                 let (first_f, first_a) = p.binary();
@@ -5942,14 +5899,6 @@ impl<'a> Engine<'a> {
                 // engine peels that spine iteratively, so charge its depth before checking it.
                 if self.depth.saturating_add(u32::try_from(args.len()).unwrap_or(u32::MAX)) > self.depth_limit {
                     return Err(self.fail_depth_limit());
-                }
-                let mut pending = pending.filter(|_| check && hp.kind() == PackedKind::Const
-                    && args.len() <= 8 && !self.in_region() && env.0 < self.first_trial_env);
-                if let Some(dst) = &mut pending {
-                    dst.head = head;
-                    dst.env = env;
-                    dst.len = args.len();
-                    dst.raw[..args.len()].copy_from_slice(args);
                 }
                 let mut head_env = env;
                 let mut args_len = args.len();
@@ -6090,7 +6039,6 @@ impl<'a> Engine<'a> {
                             loop {
                                 idx -= 1;
                                 let a = args[idx];
-                                let mut child = PendingSpine::empty();
                                 if check {
                                     let dom_v = if n == 0 {
                                         match pi {
@@ -6109,7 +6057,7 @@ impl<'a> Engine<'a> {
                                     };
                                     let previous = self.eager;
                                     self.eager |= self.view().is_eager_argument(a);
-                                    let r = match self.infer_pending(true, env, a, Some(&mut child)) {
+                                    let r = match self.infer(true, env, a) {
                                         Ok(at) => self.conv_types(dom_v, at),
                                         Err(err) => Err(err),
                                     };
@@ -6144,13 +6092,10 @@ impl<'a> Engine<'a> {
                                     n = 0;
                                 } else {
                                     let av = if self.view().mask(body) & 1 != 0 {
-                                        self.force_pending(env, a, &mut child)?
+                                        self.eval(env, a)?
                                     } else {
                                         UNUSED
                                     };
-                                    if let Some(dst) = &mut pending {
-                                        dst.forced[dst.len - 1 - idx] = av;
-                                    }
                                     if n == SPINE {
                                         for &v in &pushed {
                                             pi_env = self.extend(pi_env, v);

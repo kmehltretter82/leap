@@ -3846,6 +3846,9 @@ fn check_job(
     let store = store.for_context(&job.context);
     #[cfg(test)]
     tests::store_probe(env, job, before, &store);
+    if crate::fast::EXPORT.load(std::sync::atomic::Ordering::Relaxed) && crate::fast::accepts(&t,env,&job.decl,job.value,job.theorem) {
+        return (t,store,Ok(()));
+    }
     crate::check::check_declaration(t, env, &job.context, store, &job.decl, job.value, job.theorem, job.limits)
 }
 

@@ -8,6 +8,7 @@ pub mod error;
 mod error_ast;
 mod expr_ast;
 mod flat;
+mod fast;
 mod hint_index;
 mod inductive;
 pub mod ingest;
