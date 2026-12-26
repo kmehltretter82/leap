@@ -2224,8 +2224,8 @@ impl<C: Core> Elab<C> {
                 match super::lean_meta::proof_worker::Input::capture(self) {
                     Ok(input) => Some((input, slot)),
                     Err(reason) => {
-                        if self.proof_readers.as_ref().is_some_and(|lane| lane.verify) {
-                            eprintln!("proof reader: command capture refused: {reason}");
+                        if super::lean_meta::proof_child::debug() {
+                            eprintln!("no child for {}: {reason}", name());
                         }
                         None
                     }

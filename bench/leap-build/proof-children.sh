@@ -107,9 +107,10 @@ idle = [m for m in MODULES if not children[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
-# The children's answers, proofs that the owner ran again, and commands that it linted again.
-for m, expected in {"Reverse": (3, 0, 0), "Names": (3, 0, 0), "Readers": (4, 0, 0)}.items():
-    if outcomes.get(m) != expected: failed.append(f"{m}: {outcomes.get(m)} instead of {expected}")
+# Every child answers, but for the proofs in Outside that write a file or a cell or run a program.
+for m in MODULES:
+    answered, again, _ = outcomes[m]
+    if m != "Outside" and (again or answered != all_children[m]): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
 if wrong := interrupted(): failed.append(wrong)
 print("children:", children, "at most:", all_children, "outcomes:", outcomes)
 if failed: sys.exit("\n\n".join(failed))
