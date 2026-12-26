@@ -42843,7 +42843,7 @@ impl<'a, T0, T1> LratActionAddRat<'a, T0, T1> {
     /// `c : β`
     #[inline(always)]
     pub fn c(self) -> Ref<'a, T0> { unsafe { self.0.obj_field(2, 5, 1) } }
-    /// `pivot : Std.Sat.Literal α`
+    /// `pivot : Std.Internal.Sat.Literal α`
     #[inline(always)]
     pub fn pivot(self) -> Ref<'a, Prod<T1, Any>> { unsafe { self.0.obj_field(2, 5, 2) } }
     /// `rup_hints : Array Nat`
@@ -43025,13 +43025,13 @@ impl<T0, T1> LratActionAddRatMut<T0, T1> {
     pub fn try_update_c<E>(mut self, f: impl FnOnce(Obj<T0>) -> Result<Obj<T0>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
     pub fn set_c(&mut self, v: Obj<T0>) { self.0.set_field(1, v.erase_any()) }
-    /// `pivot : Std.Sat.Literal α`, replaced by `v`: the old value.
+    /// `pivot : Std.Internal.Sat.Literal α`, replaced by `v`: the old value.
     #[inline(always)]
     pub fn replace_pivot(&mut self, v: Obj<Prod<T1, Any>>) -> Obj<Prod<T1, Any>> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
-    /// `pivot : Std.Sat.Literal α`, given to `f`, which gives the new value.
+    /// `pivot : Std.Internal.Sat.Literal α`, given to `f`, which gives the new value.
     #[inline(always)]
     pub fn update_pivot(&mut self, f: impl FnOnce(Obj<Prod<T1, Any>>) -> Obj<Prod<T1, Any>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
-    /// `pivot : Std.Sat.Literal α`, given to `f`, which gives the new value or an error, which drops the whole value.
+    /// `pivot : Std.Internal.Sat.Literal α`, given to `f`, which gives the new value or an error, which drops the whole value.
     #[inline(always)]
     pub fn try_update_pivot<E>(mut self, f: impl FnOnce(Obj<Prod<T1, Any>>) -> Result<Obj<Prod<T1, Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
