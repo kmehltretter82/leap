@@ -3644,6 +3644,7 @@ fn worker_run<R: Ranges>(
     mut state: WorkerState<'_, R>,
     progress: &mut Progress,
 ) -> (std::result::Result<(), (usize, crate::error::Error)>, Store, Coverage) {
+    if crate::fast::EXPORT.load(std::sync::atomic::Ordering::Relaxed) {crate::fast::begin_batch();}
     let mut covered = Vec::new();
     let (_, store, r) = worker_loop(
         state.terms,
@@ -3815,6 +3816,7 @@ struct RecheckState<'a> {
 /// The cold re-check, run under [`catch_worker`]: check again, in submission order, each job before `before` that no
 /// worker covered, recording in `progress.at` the one being checked; its first failure and its store.
 fn recheck_run(mut state: RecheckState<'_>, progress: &mut Progress) -> (Option<(usize, crate::error::Error)>, Store) {
+    if crate::fast::EXPORT.load(std::sync::atomic::Ordering::Relaxed) {crate::fast::begin_batch();}
     let mut orig_idx = 0;
     while orig_idx < state.before {
         if !state.seen[orig_idx] {

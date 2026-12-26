@@ -33,6 +33,7 @@ const PI: u32 = 4;
 const LAM: u32 = 5;
 const LOCAL: u32 = 6;
 const NAT: u32 = 7;
+const ROOT: u32 = 1 << 31;
 const MASK: u32 = (1 << 28) - 1;
 
 /// The high nibble is a tag. Applications and constants reference ordered
@@ -57,7 +58,8 @@ struct Pool {
     levels: Vec<Univ>,
     level_ids: FxHashMap<Univ, Id>,
     imported: FxHashMap<(Id, Expr, Id), Id>,
-    root: Row,
+    scope: Option<(u64, u64)>,
+    cells: usize,
     delta: FxHashMap<Id, Id>,
     instances: FxHashMap<(Id, Id), Id>,
     fresh: u32,
@@ -88,7 +90,8 @@ impl Pool {
         self.imported.clear();
         self.delta.clear();
         self.instances.clear();
-        self.root.clear();
+        self.scope = None;
+        self.cells = 0;
         self.fresh = 0;
         self.steps = 0;
     }
@@ -102,6 +105,7 @@ impl Pool {
         }
         let v = self.rows.len() as Id;
         self.row_ids.insert(r.clone(), v);
+        self.cells += r.len();
         self.rows.push(r);
         v
     }
@@ -156,7 +160,7 @@ impl Pool {
 
 struct Core<'a> {
     t: &'a Terms,
-    decl: &'a Decl,
+
     context: &'a crate::synthetic::Context,
     nat_max_size: u64,
     env: &'a Environment,
@@ -227,9 +231,13 @@ impl Core<'_> {
         if l == 0 {
             return Some(0);
         }
-        if inst == 0 {
-            let args = self.p.root.clone();
-            return self.universe(l, &self.decl.params, &args, d + 1);
+        if inst & ROOT != 0 {
+            let names = self.p.rows[(inst ^ ROOT) as usize].clone();
+            let args: Row = names
+                .iter()
+                .map(|&n| self.p.level(Univ::Param(n)))
+                .collect();
+            return self.universe(l, &names, &args, d + 1);
         }
         let (_, n, r) = self.p.terms[(inst - 1) as usize].parts();
         let args = self.p.rows[r as usize].clone();
@@ -241,6 +249,7 @@ impl Core<'_> {
         if let NodeView::Bound(i) = node {
             return frame.get(i as usize).copied().filter(|x| *x != Id::MAX);
         }
+        let inst = if self.t.polymorphic_at(e) { inst } else { ROOT };
         let cap = self.project(e, frame, 0)?;
         let key = (inst, e, cap);
         if let Some(&v) = self.p.imported.get(&key) {
@@ -469,7 +478,8 @@ impl Core<'_> {
             let val = self.open(b, x, d + 1)?;
             let expected = self.open(body, x, d + 1)?;
             self.check(val, expected, d + 1)?;
-            self.p.checked[v as usize] = Some(t);
+            // The expected type may mention a local absent from the lambda.
+            // Only independently inferred types belong in a reusable slot.
             Some(())
         } else {
             let ty = self.infer(v, d + 1)?;
@@ -544,24 +554,27 @@ impl Core<'_> {
             return None;
         }
         self.p.level(Univ::Zero);
-        let args: Row = decl
-            .params
-            .iter()
-            .map(|&n| self.p.level(Univ::Param(n)))
-            .collect();
-        self.p.root = args;
         self.p.row(Row::new());
-        let ty = self.read(decl.ty, 0, &[], 0)?;
+        if decl.params.len() > 256 {
+            return None;
+        }
+        let root = ROOT | self.p.row(Row::from_slice(&decl.params));
+        let ty = self.read(decl.ty, root, &[], 0)?;
         let level = self.sort(ty, 0)?;
         if theorem && level != 0 {
             return None;
         }
         if let Some(e) = value {
-            let v = self.read(e, 0, &[], 0)?;
+            let v = self.read(e, root, &[], 0)?;
             self.check(v, ty, 0)?;
         }
         Some(())
     }
+}
+
+thread_local! {static STORAGE:std::cell::Cell<Pool>=std::cell::Cell::new(Pool::default());}
+pub(crate) fn begin_batch() {
+    STORAGE.set(Pool::default());
 }
 
 pub(crate) fn accepts(
@@ -573,20 +586,35 @@ pub(crate) fn accepts(
     value: Option<Expr>,
     theorem: bool,
 ) -> bool {
-    thread_local! {static STORAGE:std::cell::Cell<Pool>=std::cell::Cell::new(Pool::default());}
     let mut c = Core {
         t,
         context,
         nat_max_size,
-        decl,
         env,
         p: STORAGE.take(),
     };
+    let scope = (context.generation, nat_max_size);
+    if context.live() || c.p.scope != Some(scope) {
+        c.p.recycle();
+    }
+    c.p.scope = Some(scope);
+    c.p.steps = 0;
     let ok = c.run(decl, value, theorem).is_some();
     let (n, w) = if ok { (&DONE, &KEPT) } else { (&REPLAY, &LOST) };
     n.fetch_add(1, Relaxed);
     w.fetch_add(c.p.steps.into(), Relaxed);
-    c.p.recycle();
+    // Bound the retained generation, including open values. Local ids are
+    // monotone within it. No term, level, or closure survives a reset.
+    if c.p.terms.len() > 32_768
+        || c.p.rows.len() > 32_768
+        || c.p.cells > 196_608
+        || c.p.levels.len() > 32_768
+        || c.p.imported.len() > 65_536
+        || c.p.equal.len() > 32_768
+        || c.p.instances.len() > 32_768
+    {
+        c.p.recycle();
+    }
     STORAGE.set(c.p);
     ok
 }
@@ -728,7 +756,7 @@ mod tests {
             env: &env,
             context: &crate::synthetic::Context::LIVE,
             nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
-            decl: &declaration(ty),
+
             p: Pool::default(),
         };
         c.p.row(Row::new());
@@ -760,13 +788,13 @@ mod tests {
         p.imported.insert((0, 0, 0), 1);
         p.instances.insert((1, 2), 1);
         p.equal.insert((0, 1));
-        p.root.push(1);
+        p.scope = Some((1, 1));
         p.recycle();
         assert_eq!(p.level(Univ::Zero), 0);
         assert_eq!(p.row(Row::new()), 0);
         assert_eq!(p.term(SORT, 0, 0), Some(0));
         assert_eq!(p.checked, &[None]);
-        assert!(p.root.is_empty() && p.fresh == 0);
+        assert!(p.scope.is_none() && p.fresh == 0);
         assert!(p.delta.is_empty() && p.forced.is_empty() && p.imported.is_empty());
         assert!(p.instances.is_empty() && p.equal.is_empty());
     }
@@ -790,18 +818,59 @@ mod tests {
         let mut t = Terms::new();
         let env = Environment::new();
         let e = t.node(Node::Nat(std::sync::Arc::new(0u32.into())));
-        let decl = declaration(e);
+
         for size in [7, 8] {
             let mut c = Core {
                 t: &t,
                 env: &env,
-                decl: &decl,
+
                 context: &crate::synthetic::Context::LIVE,
                 nat_max_size: size,
                 p: Pool::default(),
             };
             c.p.row(Row::new());
             assert_eq!(c.read(e, 0, &[], 0).is_some(), size == 8);
+        }
+    }
+
+    #[test]
+    fn retained_universes_belong_to_their_root() {
+        let env = Environment::new();
+        let ctx =
+            crate::synthetic::Context::new(1, [None; crate::synthetic::SPELLINGS.len()], None);
+        let mut t = Terms::new();
+        let u = t.level(Univ::Param(11));
+        let su = t.level(Univ::Succ(u));
+        let ty = t.node(Node::Sort(su));
+        let val = t.node(Node::Sort(u));
+        let mut d = declaration(ty);
+        d.params.push(11);
+        begin_batch();
+        assert!(accepts(&t, &env, &ctx, 8, &d, Some(val), false));
+        d.params.clear();
+        assert!(!accepts(&t, &env, &ctx, 8, &d, Some(val), false));
+        d.params.push(12);
+        assert!(!accepts(&t, &env, &ctx, 8, &d, Some(val), false));
+    }
+
+    #[test]
+    fn identical_handle_numbers_in_two_batches() {
+        let env = Environment::new();
+        let ctx =
+            crate::synthetic::Context::new(1, [None; crate::synthetic::SPELLINGS.len()], None);
+        let mut ids = None;
+        for ok in [true, false] {
+            let mut t = Terms::new();
+            let one = t.level(Univ::Succ(0));
+            let two = t.level(Univ::Succ(one));
+            let ty = t.node(Node::Sort(if ok { one } else { two }));
+            let v = t.node(Node::Sort(0));
+            assert_eq!(*ids.get_or_insert((ty, v)), (ty, v));
+            begin_batch();
+            assert_eq!(
+                accepts(&t, &env, &ctx, 8, &declaration(ty), Some(v), false),
+                ok
+            );
         }
     }
 }
