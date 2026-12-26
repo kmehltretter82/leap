@@ -42,7 +42,16 @@ impl<T: serde::de::DeserializeOwned> Part<T> {
             let began = Instant::now();
             if debug() && !self.poll(0) {
                 let trace = std::backtrace::Backtrace::force_capture().to_string();
-                let names: Vec<_> = trace.lines().filter(|l| l.contains("leap_elab::") || l.contains("lean_rt::")).map(|l| l.trim().split(": ").last().unwrap_or("")).skip(2).take(22).collect();
+                let short = |l: &str| {
+                    let (mut depth, mut name) = (0, String::new());
+                    for c in l.trim().split_once(": ").map_or("", |x| x.1).chars() {
+                        match c { '<' => depth += 1, '>' => depth -= 1, c if depth == 0 => name.push(c), _ => {} }
+                    }
+                    name.trim_matches(':').rsplit("::").next().unwrap_or("").to_owned()
+                };
+                let names: Vec<_> = trace.lines().filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+                    .map(short).filter(|n| !n.is_empty() && !n.contains("closure") && !n.contains("call_once") && !n.contains("initialize") && !n.contains("get_or_init"))
+                    .skip(2).take(24).collect();
                 eprintln!("wait {}: {}", self.name, names.join(" < "));
             }
             while !self.poll(-1) {}
