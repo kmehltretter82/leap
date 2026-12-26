@@ -156,18 +156,18 @@ jobs:
           EOF
           echo "=== Stock vs Leap macOS target & FFI flags parity ==="
           cat > "$WORK/proj/FlagsCheck.lean" <<'EOF'
-          import Lean
+          import Lean.Compiler.FFI
           #eval do
+            let root : System.FilePath := "ROOT"
             IO.println s!"target={System.Platform.target}"
-            IO.println s!"extra={repr (Lean.Compiler.FFI.getLeancExtraFlags ())}"
-            IO.println s!"internal={repr (Lean.Compiler.FFI.getLeancInternalFlags ())}"
-            IO.println s!"int_link={repr (Lean.Compiler.FFI.getInternalLinkerFlags ())}"
-            IO.println s!"static={repr (Lean.Compiler.FFI.getLinkerFlags false)}"
-            IO.println s!"shared={repr (Lean.Compiler.FFI.getLinkerFlags true)}"
+            IO.println s!"c={repr (Lean.Compiler.FFI.getCFlags root)}"
+            IO.println s!"c_int={repr (Lean.Compiler.FFI.getInternalCFlags root)}"
+            IO.println s!"link_int={repr (Lean.Compiler.FFI.getInternalLinkerFlags root)}"
+            IO.println s!"link_static={repr (Lean.Compiler.FFI.getLinkerFlags root true)}"
+            IO.println s!"link_shared={repr (Lean.Compiler.FFI.getLinkerFlags root false)}"
           EOF
-          (cd "$WORK/proj" && lean FlagsCheck.lean > "$WORK/stock-flags.txt")
-          (cd "$WORK/proj" && LEAP_TOOLCHAIN="$SET" "$LEAP" lean FlagsCheck.lean > "$WORK/leap-flags.txt")
-          cat "$WORK/stock-flags.txt"
+          (cd "$WORK/proj" && lean FlagsCheck.lean | tee "$WORK/stock-flags.txt")
+          (cd "$WORK/proj" && LEAP_TOOLCHAIN="$SET" "$LEAP" lean FlagsCheck.lean | tee "$WORK/leap-flags.txt")
           diff -u "$WORK/stock-flags.txt" "$WORK/leap-flags.txt"
           echo "=== Cold multi-file leap build Demo ==="
           (cd "$WORK/proj" && LEAP_TOOLCHAIN="$SET" "$LEAP" build Demo)
