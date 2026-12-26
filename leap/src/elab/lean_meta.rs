@@ -201,7 +201,7 @@ pub struct MetaHost<C: Core> {
     /// Whether this module's elaboration called `Lean.importModules` on a non-empty import list:
     /// dynamic imports can read private/server/IR or privately-imported data outside `import_trace`,
     /// so the module cannot be reused through an interface cache key.
-    dynamic_imports: bool,
+    dynamic_imports: Option<DynamicImports>,
     proofs: proof_worker::Owners,
     /// While the reference cells Lean code sets are recorded to be set back ([`begin_prefix_refs`]), the cell invocation
     /// before.
@@ -1592,7 +1592,7 @@ pub(super) fn take_up_before_native<C: Core, S: env::EnvState>(rt: &mut Rt<MetaH
 
 /// What a Lean command run gives (`Leap.runCommand`): `none` when its elaborator rejects the syntax, else the
 /// environment it leaves, the next macro scope, its info trees and the scopes it changed.
-type CommandOut = lean_rt::view::Opt<lean_rt::view::Prod<Any, lean_rt::view::Prod<lean_rt::view::Nat, lean_rt::view::Prod<lean_rt::view::Array<lean_rt::views::InfoTree>, lean_rt::view::Opt<lean_rt::view::List<lean_rt::views::CommandScope>>>>>>;
+type CommandOut = lean_rt::view::Opt<lean_rt::view::Prod<Any, lean_rt::view::Prod<lean_rt::view::Nat, lean_rt::view::Prod<super::hygiene::ContextNames, lean_rt::view::Prod<lean_rt::view::Array<lean_rt::views::InfoTree>, lean_rt::view::Opt<lean_rt::view::List<lean_rt::views::CommandScope>>>>>>>;
 
 /// A parser entry a forwarded command declared (`Leap.parserEntriesCommand`'s): its scope kind (global, scoped,
 /// local), the scope's namespace and the `ParserExtension.OLeanEntry`.
@@ -2967,7 +2967,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         pkg_root: None,
         file_name_log: FileNameLog::default(),
         paths_not_named: false,
-        dynamic_imports: false,
+        dynamic_imports: None,
         proofs: proof_worker::Owners::default(),
         prefix_refs: None,
         diagnostic_file: None,
@@ -3558,11 +3558,11 @@ impl<C: Core> Meta<C> {
     }
 
     /// `Macro.Context` for a macro expansion at `stx`.
-    fn macro_context(&mut self, stx: Obj<lean_rt::views::Syntax>, scope: usize) -> Obj<lean_rt::views::MacroContext> {
+    fn macro_context(&mut self, stx: Obj<lean_rt::views::Syntax>, scope: u64) -> Obj<lean_rt::views::MacroContext> {
         let module = self.rt.elab().module;
-        let qctx = crate::elab::hygiene::quot_context(&mut self.rt.elab().m.st().names, module);
+        let qctx = crate::elab::hygiene::quot_context(module);
         let qctx = syntax::lean_name_owned(&mut self.rt.host, qctx);
-        Obj::<lean_rt::views::MacroContext>::new(self.rt.host.macro_methods.clone(), qctx, Obj::<lean_rt::view::Nat>::small(scope), Obj::<lean_rt::view::Nat>::small(0), Obj::<lean_rt::view::Nat>::small(512), stx)
+        Obj::<lean_rt::views::MacroContext>::new(self.rt.host.macro_methods.clone(), qctx, Obj::<lean_rt::view::Nat>::of_u64(scope), Obj::<lean_rt::view::Nat>::small(0), Obj::<lean_rt::view::Nat>::small(512), stx)
     }
 
     /// The entries of `table` for `kind` whose scope is active, newest first.
@@ -3808,7 +3808,7 @@ impl<C: Core> Meta<C> {
         use lean_rt::views::{MacroExceptionView, StateResultView};
         let (current, next) = scope.current_and_next();
         let ctx = self.macro_context(stx.clone(), current);
-        let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::small(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
+        let st = Obj::<lean_rt::views::MacroState>::new(Obj::<lean_rt::view::Nat>::of_u64(next), Obj::list_of(std::iter::empty()), Obj::list_of(std::iter::empty()));
         let r = env::handler_code(&mut self.rt, f).and_then(|f| self.rt.call_values(f, vec![Value::Obj(stx.clone().erase()), Value::Obj(ctx.erase()), Value::Obj(st.erase())]))
             .map_err(|t| {
                 let message = if t.is_missing_extern() { t.0 } else { format!("meta layer: {}", t.0) };
@@ -3912,6 +3912,15 @@ impl<C: Core> Meta<C> {
         let e = rt.elab();
         e.command.scope.sync(&mut e.m);
         let spec = frame(rt).map_err(tr)?;
+        // The command's state starts with the module's quotation contexts. After the command, those and the next macro scope
+        // are the ones in the state it ends in; one that declines the syntax or fails leaves them as they are here.
+        let mut spec = spec.into_mut();
+        spec.set_used_quot_ctxts(used_quot_ctxts(rt).map_err(tr)?);
+        if let Some(context) = super::hygiene::command_quot_context(module_n) {
+            spec.set_command_quot_context(Obj::some(syntax::lean_name_owned(&mut rt.host, context)));
+        }
+        let spec = spec.into_obj();
+        let quotation = super::hygiene::command_quotation(module_n);
         rt.host.command = true;
         let queued = rt.elab().aux_decls.len();
         let commits_before = rt.elab().command_aux_commits.len();
@@ -3946,6 +3955,7 @@ impl<C: Core> Meta<C> {
             _ => Ok(None),
         };
         rt.host.lean_commands -= 1;
+        super::hygiene::set_command_quotation(module_n, quotation);
         rt.host.parsing.parsed_header = None;
         let mut scope_frame = std::mem::replace(&mut rt.host.scope_frame, parent_scope_frame).unwrap();
         scope_frame.end_state();
@@ -4021,10 +4031,12 @@ impl<C: Core> Meta<C> {
             return Ok(None);
         };
         let (env1, tail) = (t.fst(), t.snd());
-        let Some(next) = tail.fst().small() else {
-            return failed(rt, scope_frame, tr(Trap("macro scope out of range".into())));
+        let next = match macro_scope(tail.fst()) {
+            Ok(next) => next,
+            Err(error) => return failed(rt, scope_frame, tr(error)),
         };
-        let (trees, scopes) = (tail.snd().fst(), tail.snd().snd());
+        let used = super::hygiene::Contexts::of_names(tail.snd().fst());
+        let (trees, scopes) = (tail.snd().snd().fst(), tail.snd().snd().snd());
         // The scopes the command changed are the native elaborator's from now on (a command Lean code runs, or
         // `modifyScope`, opened, closed or changed them).
         match scopes.get() {
@@ -4053,7 +4065,7 @@ impl<C: Core> Meta<C> {
         rt.elab().info.lazy.extend(bodies);
         drop(rt, env1)?;
         let completed = env::State::from(env::completed_environment(rt, env0_root.ref_handle(), env::Env::of(env1).map_err(|lean_rt::interp::Trap(t)| t)?).map_err(tr)?);
-        crate::elab::hygiene::advance_next_scope(next as u64);
+        super::hygiene::set_command_quotation(module_n, super::hygiene::CommandQuotation { used, next });
         complete(rt, &env0_root, completed.ref_handle(), (parser_before, applied_before)).map(Some)
     }
 
@@ -5073,11 +5085,11 @@ fn render_snapshot_msgs<C: Core>(
     Ok(out)
 }
 
-/// Extract `(env, next_macro_scope, info_tree_count, scopes_opt_is_none)` from a successful `IoResult<CommandOut>`
+/// Extract `(env, next_macro_scope, used_quot_ctxts, info_tree_count, scopes_opt_is_none)` from a successful `IoResult<CommandOut>`
 /// without consuming it.
 fn extract_command_out<'a>(
     r: &'a lean_rt::interp::R<Obj<lean_rt::view::IoResult<CommandOut>>>,
-) -> Option<(Ref<'a>, usize, usize, bool)> {
+) -> Option<(Ref<'a>, usize, Ref<'a, super::hygiene::ContextNames>, usize, bool)> {
     let Ok(io_out) = r else { return None };
     let io_ref = io_out.borrow();
     let Some(opt) = io_ref.ok() else {
@@ -5086,13 +5098,9 @@ fn extract_command_out<'a>(
     let Some(tup) = opt.get() else {
         return None;
     };
-    let tup = tup.erase();
-    let env = tup.field(0);
-    let tail = tup.field(1);
-    let next = tail.field(0).downcast::<lean_rt::view::Nat>().ok()?.small()?;
-    let trees = tail.field(1).field(0).array_size();
-    let scopes_opt = tail.field(1).field(1);
-    Some((env, next, trees, scopes_opt.is_scalar()))
+    let tail = tup.snd();
+    let (used, tail2) = (tail.snd().fst(), tail.snd().snd());
+    Some((tup.fst(), tail.fst().small()?, used, tail2.fst().len(), tail2.snd().get().is_none()))
 }
 
 /// Whether a command's IO is file reads alone: no listing, `lstat`, untracked `stat`, resolved path, current
@@ -5313,7 +5321,7 @@ fn diagnostic_command_digest<C: Core>(
     cmd_obs: &mut lean_rt::prims::io::Observed,
     mod_msgs_mark: super::log::ModuleMessagesMark,
 ) -> Option<([u8; 32], Vec<SavedInitRef>)> {
-    let (env1, next, trees, scopes_none) = extract_command_out(r)?;
+    let (env1, next, used, trees, scopes_none) = extract_command_out(r)?;
     let Ok(snap) = snap_raw else { return None };
     let env1 = env1.to_owned();
     // Temporary constants discarded via `withoutModifyingEnv` (`evalExpr` in a config elaborator) are reclaimed
@@ -5424,6 +5432,7 @@ fn diagnostic_command_digest<C: Core>(
     }
     h.update(&crate::elab::hygiene::next_scope().to_le_bytes());
     h.update(&(next as u64).to_le_bytes());
+    super::hygiene::digest_names(used, &mut h);
     // Its reads, by their path under the package root, else as named, with their contents. Those under the package
     // root are recorded relative to it.
     let norm_root = crate::build::user_cache::normalize_source(&pkg_root);
@@ -5723,7 +5732,7 @@ pub fn begin_stand_in_module<C: Core>(
 pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
     if let Some(mut meta) = Meta::enter(e) {
         meta.rt.io.start_observing(None);
-        meta.rt.host.dynamic_imports = false;
+        meta.rt.host.dynamic_imports = None;
     }
 }
 
@@ -5731,7 +5740,8 @@ pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
 /// lexical paths and builtin static-relative `include_str` provenance, which ends the recording. Returns `None`
 /// (declining cache publication) if the meta runtime or observation state is unavailable, or if elaboration observed
 /// `symlinkMetadata` (`lstat`), `readDir` (`listed`), or a `metadata` (`stat`) call on a non-regular file (such as a
-/// directory) or non-`NotFound` error that `UserCache` cannot content-hash. A read of the current directory or a resolved
+/// directory) or non-`NotFound` error that `UserCache` cannot content-hash, or an `importModules` that failed
+/// ([`DynamicImports::refused`]). A read of the current directory or a resolved
 /// path, which are the checkout's own path, marks `fileName` observed, so it precedes [`take_file_name_verdict`].
 pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     let mut meta = Meta::enter(e)?;
@@ -5739,6 +5749,8 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     if !observed.lstat.is_empty() || !observed.listed.is_empty() || observed.stat_untracked {
         return None;
     }
+    let imports = meta.rt.host.dynamic_imports.take();
+    if imports.as_ref().is_some_and(|i| i.refused) { return None; }
     // The current directory and resolved paths are the checkout's own path, as `fileName` is.
     if observed.cwd || !observed.real.is_empty() {
         meta.rt.set_file_name_observed(true);
@@ -5748,7 +5760,7 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     meta.rt.host.paths_not_named = observed.cwd || !observed.real.is_empty() || !observed.env.is_empty() || !observed.spawned.is_empty();
     Some(FileReads {
         untracked: !observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock || observed.wrote_non_temp,
-        dynamic_imports: std::mem::take(&mut meta.rt.host.dynamic_imports),
+        dynamic_imports: imports.map(|i| i.outside.into_iter().collect()),
         files: observed
             .read_details
             .iter()
@@ -5756,6 +5768,24 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
             .cloned()
             .collect(),
     })
+}
+
+/// What a module's elaboration imported with `Lean.importModules`.
+#[derive(Default)]
+struct DynamicImports {
+    /// The modules it reached outside the module's own import closure (`Core::imported_outside`): those are in no cache
+    /// key at all.
+    outside: std::collections::BTreeSet<String>,
+    /// Whether one of the imports failed, which Lean code can catch. It may succeed once the dependencies have the
+    /// module or the build loads more of them, and neither is in a cache key.
+    refused: bool,
+}
+
+impl DynamicImports {
+    fn merge(&mut self, other: Self) {
+        self.outside.extend(other.outside);
+        self.refused |= other.refused;
+    }
 }
 
 /// What a module's elaboration had to do with the outside of its process ([`take_file_reads`]).
@@ -5766,7 +5796,8 @@ pub struct FileReads {
     pub untracked: bool,
     /// Whether elaboration called `Lean.importModules` with at least one module, which can read beyond the module's
     /// header interface level and disables interface-key reuse in [`crate::build::user_cache::UserCache`].
-    pub dynamic_imports: bool,
+    /// The modules it reached that way outside the module's own import closure.
+    pub dynamic_imports: Option<Vec<String>>,
 }
 
 /// Record the reference cells Lean code sets from here on, to set them back ([`undo_prefix_refs`]): the first commands
@@ -8010,10 +8041,39 @@ fn file_build() -> bool {
     IMPORTS.with(|i| i.borrow().is_some())
 }
 
-/// Advance the native elaborator's macro scopes to Lean's `nextMacroScope` (borrowed).
+/// Advance the native elaborator's macro scopes to the `macroScope` (borrowed) of a `Macro.State`, which macros only raise.
 fn advance_macro_scope(next: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<()> {
-    crate::elab::hygiene::advance_next_scope(next.to_machine().ok_or_else(|| Trap("macro scope out of range".into()))?);
+    crate::elab::hygiene::advance_next_scope(macro_scope(next)?);
     Ok(())
+}
+
+/// The macro scope `scope` (borrowed) of Lean code, which can set any. The native elaborator counts on from it in a `u64`,
+/// so those at its end are refused.
+fn macro_scope(scope: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<u64> {
+    const LAST: u64 = u64::MAX - u32::MAX as u64;
+    scope.to_machine().filter(|&scope| scope <= LAST).ok_or_else(|| Trap("macro scope out of range".into()))
+}
+
+/// Set the native elaborator's macro scopes to the `nextMacroScope` (borrowed) of a state that Lean code left, which may
+/// be an earlier one that it restored.
+fn set_macro_scope(next: Ref<'_, lean_rt::view::Nat>) -> lean_rt::interp::R<()> {
+    crate::elab::hygiene::set_next_scope(macro_scope(next)?);
+    Ok(())
+}
+
+/// The quotation contexts of the module that are taken, as `Command.State.usedQuotCtxts`.
+fn used_quot_ctxts<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<Obj<super::hygiene::ContextNames>> {
+    let module = rt.elab().module;
+    let mut state = super::hygiene::command_quotation(module);
+    let (mut names, since) = state.used.into_parts();
+    for idx in since {
+        let context = super::hygiene::context_name(&mut rt.elab().m.st().names, module, idx);
+        let context = syntax::lean_name_owned(&mut rt.host, context);
+        names = lean_rt::calls::name_set_insert(rt, names, context)?;
+    }
+    state.used = super::hygiene::Contexts::of_names(names.borrow());
+    super::hygiene::set_command_quotation(module, state);
+    Ok(names)
 }
 
 /// Content identities of the resolved runtime images, including their region dependencies.
@@ -8276,12 +8336,7 @@ impl<C: Core> Meta<C> {
     /// The elaborators `fs` of `stx` in turn: the first one's result that does not reject the syntax, `None` when they
     /// all do.
     fn lean_meta_term_run(&mut self, kind: &str, stx: &Stx, expected: Option<crate::expr::Expr>, fs: &[u32]) -> Option<R<crate::expr::Expr>> {
-        // A term the native elaborator elaborates on behalf of Lean code: that run's metavariable contexts wait, and
-        // this one takes macro scopes from where the Lean code is.
-        let core_state = self.rt.host.core_state();
-        if let Some(s) = &core_state && let Err(Trap(message)) = frame::take_macro_scope(s.borrow()) {
-            return Some(Err(crate::meta::Ex::error(message)));
-        }
+        // A term the native elaborator elaborates on behalf of Lean code: that run's metavariable contexts wait.
         let outer = self.rt.host.sync.suspend();
         // An elaborator that rejects the syntax lets the next one run; an error or a postponement decides.
         let mut out = None;
@@ -8324,11 +8379,6 @@ impl<C: Core> Meta<C> {
         // The run's `MetaM` transparency is its own: the engine's is the caller's again.
         self.rt.elab().m.set_transparency(transparency);
         state::resume(&mut self.rt, outer);
-        if let Some(s) = core_state
-            && let Err(t) = frame::give_macro_scope(&mut self.rt, s.borrow())
-        {
-            out = Some(Err(crate::meta::Ex::trap(t)));
-        }
         out
     }
 
