@@ -21,7 +21,6 @@ fn here() -> usize {
 
 /// Runs `f` on a thread with a `STACK_BYTES` stack, whose start is the base the limit counts from.
 pub fn run<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    leap_sys::process::record_main_thread();
     std::thread::Builder::new()
         .stack_size(STACK_BYTES)
         .spawn(move || {

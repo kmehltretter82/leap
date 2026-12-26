@@ -108,6 +108,8 @@ unsafe extern "C" {
     fn mach_port_insert_right(task: libc::mach_port_t, name: libc::mach_port_t, poly: libc::mach_port_t, poly_poly: u32) -> libc::kern_return_t;
     #[cfg(target_os = "macos")]
     fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
+    #[cfg(target_os = "macos")]
+    fn leap_main_thread_port() -> u32;
 }
 
 /// libuv starts the children. A Linux pidfd stays readable from exit to reap, even if the
@@ -673,16 +675,14 @@ fn current_mach_thread() -> u32 {
     unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) }
 }
 
-/// Record the main thread's Mach port on macOS so `assert_no_extra_threads` can verify exact thread identities
-/// when called from the `stack::run` worker thread. No-op on Linux (where `/proc/self/task` identifies main by PID).
-pub fn record_main_thread() {
-    #[cfg(target_os = "macos")]
-    {
-        // SAFETY: `pthread_main_np` queries whether the calling thread is the main thread.
-        if unsafe { libc::pthread_main_np() } == 1 {
-            MAIN_THREAD_PORT.store(current_mach_thread(), Ordering::Release);
-        }
+#[cfg(target_os = "macos")]
+fn main_thread_port() -> u32 {
+    let port = MAIN_THREAD_PORT.load(Ordering::Acquire);
+    if port != 0 {
+        return port;
     }
+    // SAFETY: reads the Mach port recorded by `profile.c`'s `__attribute__((constructor))` on the main thread at startup.
+    unsafe { leap_main_thread_port() }
 }
 
 /// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`, plus on macOS the
@@ -727,9 +727,8 @@ fn assert_no_extra_threads(what: &str) {
     }
     #[cfg(target_os = "macos")]
     {
-        record_main_thread();
         let me = current_mach_thread();
-        let main = MAIN_THREAD_PORT.load(Ordering::Acquire);
+        let main = main_thread_port();
         let watcher = WATCHER_THREAD_PORT.load(Ordering::Acquire);
         let allowed = |t: u32| t == me || (main != 0 && t == main) || (watcher != 0 && t == watcher);
         // SAFETY: `task_threads` allocates a kernel array of `count` Mach thread ports on `mach_task_self()`;

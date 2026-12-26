@@ -5,6 +5,18 @@
 
 #ifdef __APPLE__
 #include <dlfcn.h>
+#include <pthread.h>
+#include <stdint.h>
+
+static uint32_t leap_main_thread;
+
+__attribute__((constructor)) static void leap_record_main_thread(void) {
+    leap_main_thread = (uint32_t)pthread_mach_thread_np(pthread_self());
+}
+
+uint32_t leap_main_thread_port(void) {
+    return leap_main_thread;
+}
 
 void leap_profile_after_fork(void) {
     void (*reset)(void) = (void (*)(void))dlsym(RTLD_DEFAULT, "__llvm_profile_reset_counters");
