@@ -88,7 +88,7 @@ v4.37.0	v4.36.0	port	Init/System/IO.lean	39cb5bce48d9	955ab59db3b6	fab17d7b4259	
 v4.37.0	v4.36.0	port	Lean/AddDecl.lean	342692841403	593a87cae4f4	2bcbdcec81f2	4.37 changes only how maxRecDepth is passed to the kernel; the registration of namespaces is the same
 v4.37.0	v4.36.0	port	Lean/Attributes.lean	898669687e76	aba843d6d947	ba9108651c6a	4.37 adds automationAttrsRef for its further reports of deprecated names; lookups in module entries give the same result
 v4.37.0	v4.36.0	port	Lean/Compiler/IR/Checker.lean	327007d2a3b6	b8596d1ee67a	aac0fb35313d	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/EmitC.lean	7aa0d50562a3	297998c5327e	5f67c5c25ead	the initializers and main that leap writes for a native program are the same; 4.37 only writes Nat literals of 64 bits in another way, in code that Lean's own emitter makes
+v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/EmitC.lean	7aa0d50562a3	297998c5327e	94814bbe7f35	the initializers and main that leap writes for a native program are the same, read from 4.36's module data, which has five fields before its flag; 4.37 only writes Nat literals of 64 bits in another way, in code that Lean's own emitter makes
 v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/InferBorrow.lean	02b3801c0b46	30562118ea19	be58981f78fd	4.37 owns allocated literals (literalResult); lean-4.36's worklists do not, and the merge leaves them as they were
 v4.37.0	v4.36.0	port	Lean/CoreM.lean	651de66d9526	0f62f743ac72	863b9a10e6e0	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Data/Lsp/Internal.lean	37f897753c9b	be8c32f3eaac	35534d9709a3	RefIdent and ModuleRefs are ported for 4.36 (.ilean version 5); OpenNamespace, LeanModuleQuery and LeanIdentifier are the same
