@@ -1267,18 +1267,18 @@ impl<C: Core> Elab<C> {
         use super::lean_meta::ScopeOp;
         let saved = self.command.scope.clone();
         let before = self.command.scope.active.len();
-        self.lean_meta_scope(ScopeOp::Push);
+        self.lean_meta_scope(ScopeOp::Push)?;
         let r = self.process_open(decl).and_then(|()| {
             for i in before..self.command.scope.active.len() {
-                self.lean_meta_scope(ScopeOp::Activate(self.command.scope.active[i]));
+                self.lean_meta_scope(ScopeOp::Activate(self.command.scope.active[i]))?;
             }
             self.command.scope.sync(&mut self.m);
             f(self)
         });
-        self.lean_meta_scope(ScopeOp::Pop);
+        let pop = self.lean_meta_scope(ScopeOp::Pop);
         self.command.scope = saved;
         self.command.scope.sync(&mut self.m);
-        r
+        r.and_then(|value| pop.map(|()| value))
     }
 
     /// `refine_lift e`: `focus (refine no_implicit_lambda% e; rotate_right)`, the last new goal (the body's `?_`)

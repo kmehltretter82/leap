@@ -847,6 +847,13 @@ fn forwarded_syntax_and_verso_section_var_docs() {
     check_project(&[("Aeneas", include_str!("../fixtures/forwarded_syntax_and_verso_doc.lean"))]);
 }
 
+/// Native scope operations (`section`, `end`, `open`, `… in`) running inside forwarded Lean commands
+/// (including Verso doc blocks) update scoped extensions already present in `forwarded_exts`.
+#[test]
+fn forwarded_scope_ops() {
+    check_project(&[("Aeneas", include_str!("../fixtures/forwarded_scope_ops.lean"))]);
+}
+
 /// `instantiateMVars` matches stock's single-pass write-back without re-checking resolvability,
 /// and `elab` commands run the post-`elabFunValues` / pre-decl `instantiateMVars` passes like
 /// stock `elabMutualDef` so nested delayed metavariables resolve before the metavariable check.
