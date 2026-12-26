@@ -25,7 +25,7 @@ pub(crate) fn report() {
 
 type Id = u32;
 type Row = SmallVec<[Id; 4]>;
-const BOUND: u32 = 0;
+const LET: u32 = 0;
 const SORT: u32 = 1;
 const CONST: u32 = 2;
 const APP: u32 = 3;
@@ -48,14 +48,15 @@ impl Term {
 struct Pool {
     terms: Vec<Term>,
     ids: FxHashMap<Term, Id>,
-    loose: Vec<u32>,
+    forced: FxHashMap<Id, Id>,
+    equal: rustc_hash::FxHashSet<(Id, Id)>,
     checked: Vec<Option<Id>>,
     rows: Vec<Row>,
     row_ids: FxHashMap<Row, Id>,
     levels: Vec<Univ>,
     level_ids: FxHashMap<Univ, Id>,
-    imported: FxHashMap<(Id, Expr), Id>,
-    opened: FxHashMap<(Id, Id, u32), Id>,
+    imported: FxHashMap<(Id, Expr, Id), Id>,
+    root: Row,
     fresh: u32,
     steps: u32,
 }
@@ -91,20 +92,10 @@ impl Pool {
         if let Some(&v) = self.ids.get(&t) {
             return Some(v);
         }
-        let loose = match k {
-            BOUND => a + 1,
-            PI | LAM => self.loose[a as usize].max(self.loose[b as usize].saturating_sub(1)),
-            APP => self.rows[b as usize]
-                .iter()
-                .fold(self.loose[a as usize], |n, &x| {
-                    n.max(self.loose[x as usize])
-                }),
-            _ => 0,
-        };
         let v = self.terms.len() as Id;
         self.terms.push(t);
         self.ids.insert(t, v);
-        self.loose.push(loose);
+
         self.checked.push(None);
         Some(v)
     }
@@ -112,42 +103,11 @@ impl Pool {
         self.fresh += 1;
         self.term(LOCAL, self.fresh, ty)
     }
-    // Substituends are closed over typed local handles. No lifting is needed.
-    fn open(&mut self, v: Id, x: Id, n: u32, d: u32) -> Option<Id> {
-        if self.loose[v as usize] <= n {
-            return Some(v);
-        }
-        self.tick(d)?;
-        if let Some(&w) = self.opened.get(&(v, x, n)) {
-            return Some(w);
-        }
-        let (k, a, b) = self.terms[v as usize].parts();
-        let w = match k {
-            BOUND if a == n => x,
-            BOUND => self.term(BOUND, a - 1, 0)?,
-            APP => {
-                let h = self.open(a, x, n, d + 1)?;
-                let mut row = self.rows[b as usize].clone();
-                for y in &mut row {
-                    *y = self.open(*y, x, n, d + 1)?
-                }
-                let r = self.row(row);
-                self.term(APP, h, r)?
-            }
-            PI | LAM => {
-                let dom = self.open(a, x, n, d + 1)?;
-                let body = self.open(b, x, n + 1, d + 1)?;
-                self.term(k, dom, body)?
-            }
-            _ => return None,
-        };
-        self.opened.insert((v, x, n), w);
-        Some(w)
-    }
 }
 
 struct Core<'a> {
     t: &'a Terms,
+    decl: &'a Decl,
     env: &'a Environment,
     p: Pool,
 }
@@ -169,17 +129,63 @@ impl Core<'_> {
         };
         Some(self.p.level(u))
     }
-    // Instance zero belongs only to the job. Other instances are offset
-    // constant handles, which include both the name and actual universes.
-    fn read(&mut self, e: Expr, inst: Id, params: &[Id], args: &[Id], d: u32) -> Option<Id> {
+    // A closure refers only to the argument slots used by its body.
+    // The local at index zero is the most recently introduced local.
+    fn project(&mut self, e: Expr, frame: &[Id], skip: u32) -> Option<Id> {
+        let p = self.t.try_packed_uncached(e as usize)?;
+        let n = self.t.loose_from_packed(&p).saturating_sub(skip as u64) as usize;
+        if n > frame.len() || n > 64 {
+            return None;
+        }
+        if n == 0 {
+            return Some(0);
+        }
+        let mask = self.t.mask_from_packed(&p) >> skip;
+        let mut r = Row::from_slice(&frame[..n]);
+        for (i, x) in r.iter_mut().enumerate() {
+            if mask & (1 << i) == 0 && i + (skip as usize) < 64 {
+                *x = Id::MAX
+            }
+        }
+        Some(self.p.row(r))
+    }
+    fn close(&mut self, e: Expr, inst: Id, frame: &[Id]) -> Option<Id> {
+        let cap = self.project(e, frame, 1)?;
+        Some(self.p.row(smallvec::smallvec![e, inst, cap]))
+    }
+    fn open(&mut self, c: Id, x: Id, d: u32) -> Option<Id> {
+        let r = &self.p.rows[c as usize];
+        let (e, inst, cap) = (r[0], r[1], r[2]);
+        let mut frame = Row::new();
+        frame.push(x);
+        frame.extend_from_slice(&self.p.rows[cap as usize]);
+        self.read(e, inst, &frame, d + 1)
+    }
+    fn level_at(&mut self, l: Id, inst: Id, d: u32) -> Option<Id> {
+        if l == 0 {
+            return Some(0);
+        }
+        if inst == 0 {
+            let args = self.p.root.clone();
+            return self.universe(l, &self.decl.params, &args, d + 1);
+        }
+        let (_, n, r) = self.p.terms[(inst - 1) as usize].parts();
+        let args = self.p.rows[r as usize].clone();
+        self.universe(l, &self.env.get_opt(n)?.params, &args, d + 1)
+    }
+    fn read(&mut self, e: Expr, inst: Id, frame: &[Id], d: u32) -> Option<Id> {
         self.p.tick(d)?;
-        if let Some(&v) = self.p.imported.get(&(inst, e)) {
+        let node = self.t.try_view_node(e)?;
+        if let NodeView::Bound(i) = node {
+            return frame.get(i as usize).copied().filter(|x| *x != Id::MAX);
+        }
+        let cap = self.project(e, frame, 0)?;
+        let key = (inst, e, cap);
+        if let Some(&v) = self.p.imported.get(&key) {
             return Some(v);
         }
-        let node = self.t.try_view_node(e)?;
         let (k, a, b) = match node {
-            NodeView::Bound(i) => (BOUND, i, 0),
-            NodeView::Sort(l) => (SORT, self.universe(l, params, args, d + 1)?, 0),
+            NodeView::Sort(l) => (SORT, self.level_at(l, inst, d + 1)?, 0),
             NodeView::Const(n, _) => {
                 let decl = self.env.get_opt(n)?;
                 let ls = self.t.const_universe_args(e);
@@ -188,7 +194,7 @@ impl Core<'_> {
                 }
                 let mut row = Row::new();
                 for l in ls {
-                    row.push(self.universe(l, params, args, d + 1)?)
+                    row.push(self.level_at(l, inst, d + 1)?)
                 }
                 (CONST, n, self.p.row(row))
             }
@@ -203,9 +209,9 @@ impl Core<'_> {
                     f = g;
                 }
                 r.reverse();
-                let h = self.read(f, inst, params, args, d + 1)?;
+                let h = self.read(f, inst, frame, d + 1)?;
                 for x in &mut r {
-                    *x = self.read(*x, inst, params, args, d + 1)?
+                    *x = self.read(*x, inst, frame, d + 1)?
                 }
                 (APP, h, self.p.row(r))
             }
@@ -217,41 +223,135 @@ impl Core<'_> {
                 };
                 (
                     k,
-                    self.read(a, inst, params, args, d + 1)?,
-                    self.read(b, inst, params, args, d + 1)?,
+                    self.read(a, inst, frame, d + 1)?,
+                    self.close(b, inst, frame)?,
                 )
+            }
+            NodeView::Let(a, v, b) => {
+                let ty = self.read(a, inst, frame, d + 1)?;
+                let val = self.read(v, inst, frame, d + 1)?;
+                let c = self.close(b, inst, frame)?;
+                (LET, ty, self.p.row(smallvec::smallvec![val, c]))
             }
             _ => return None,
         };
         let v = self.p.term(k, a, b)?;
-        self.p.imported.insert((inst, e), v);
+        self.p.imported.insert(key, v);
         Some(v)
+    }
+    // A forced value is for conversion only. It never grants a checked slot.
+    fn whnf(&mut self, v: Id, d: u32) -> Option<Id> {
+        self.p.tick(d)?;
+        if let Some(&w) = self.p.forced.get(&v) {
+            return Some(w);
+        }
+        let (k, a, b) = self.p.terms[v as usize].parts();
+        let w = match k {
+            LET => {
+                let r = &self.p.rows[b as usize];
+                let body = self.open(r[1], r[0], d + 1)?;
+                self.whnf(body, d + 1)?
+            }
+            APP => {
+                let mut h = self.whnf(a, d + 1)?;
+                let mut i = 0;
+                let len = self.p.rows[b as usize].len();
+                while i < len {
+                    let (kind, _, body) = self.p.terms[h as usize].parts();
+                    if kind != LAM {
+                        break;
+                    }
+                    let arg = self.p.rows[b as usize][i];
+                    let r = self.open(body, arg, d + 1)?;
+                    h = self.whnf(r, d + 1)?;
+                    i += 1;
+                }
+                if i == len {
+                    h
+                } else if i == 0 && h == a {
+                    v
+                } else {
+                    let r = Row::from_slice(&self.p.rows[b as usize][i..]);
+                    let r = self.p.row(r);
+                    self.p.term(APP, h, r)?
+                }
+            }
+            _ => return Some(v),
+        };
+        self.p.forced.insert(v, w);
+        Some(w)
+    }
+    fn equal(&mut self, l: Id, r: Id, d: u32) -> Option<()> {
+        if l == r || self.p.equal.contains(&(l, r)) {
+            return Some(());
+        }
+        self.p.tick(d)?;
+        let x = self.whnf(l, d + 1)?;
+        let y = self.whnf(r, d + 1)?;
+        if x == y {
+            return Some(());
+        }
+        let (k, a, b) = self.p.terms[x as usize].parts();
+        let (j, c, f) = self.p.terms[y as usize].parts();
+        if k != j {
+            return None;
+        }
+        match k {
+            PI | LAM => {
+                self.equal(a, c, d + 1)?;
+                let z = self.p.local(a)?;
+                let u = self.open(b, z, d + 1)?;
+                let v = self.open(f, z, d + 1)?;
+                self.equal(u, v, d + 1)?;
+            }
+            APP => {
+                let n = self.p.rows[b as usize].len();
+                if self.p.rows[f as usize].len() != n {
+                    return None;
+                }
+                self.equal(a, c, d + 1)?;
+                for i in 0..n {
+                    self.equal(
+                        self.p.rows[b as usize][i],
+                        self.p.rows[f as usize][i],
+                        d + 1,
+                    )?
+                }
+            }
+            _ => return None,
+        }
+        self.p.equal.insert((l, r));
+        Some(())
     }
     fn sort(&mut self, v: Id, d: u32) -> Option<Id> {
         let ty = self.infer(v, d + 1)?;
+        let ty = self.whnf(ty, d + 1)?;
         let (k, l, _) = self.p.terms[ty as usize].parts();
         (k == SORT).then_some(l)
     }
     fn check(&mut self, v: Id, t: Id, d: u32) -> Option<()> {
         self.p.tick(d)?;
         if let Some(ty) = self.p.checked[v as usize] {
-            return (ty == t).then_some(());
+            return self.equal(ty, t, d + 1);
         }
         let (k, a, b) = self.p.terms[v as usize].parts();
         if k == LAM {
-            let (pk, dom, body) = self.p.terms[t as usize].parts();
-            if pk != PI || a != dom {
+            let target = self.whnf(t, d + 1)?;
+            let (pk, dom, body) = self.p.terms[target as usize].parts();
+            if pk != PI {
                 return None;
             }
             self.sort(a, d + 1)?;
+            self.equal(a, dom, d + 1)?;
             let x = self.p.local(a)?;
-            let val = self.p.open(b, x, 0, d + 1)?;
-            let expected = self.p.open(body, x, 0, d + 1)?;
+            let val = self.open(b, x, d + 1)?;
+            let expected = self.open(body, x, d + 1)?;
             self.check(val, expected, d + 1)?;
             self.p.checked[v as usize] = Some(t);
             Some(())
         } else {
-            (self.infer(v, d + 1)? == t).then_some(())
+            let ty = self.infer(v, d + 1)?;
+            self.equal(ty, t, d + 1)
         }
     }
     fn infer(&mut self, v: Id, d: u32) -> Option<Id> {
@@ -267,14 +367,21 @@ impl Core<'_> {
             }
             CONST => {
                 let decl = self.env.get_opt(a)?;
-                let args = self.p.rows[b as usize].clone();
-                self.read(decl.ty, v + 1, &decl.params, &args, d + 1)?
+                self.read(decl.ty, v + 1, &[], d + 1)?
             }
             LOCAL => b,
+            LET => {
+                self.sort(a, d + 1)?;
+                let r = &self.p.rows[b as usize];
+                let (val, c) = (r[0], r[1]);
+                self.check(val, a, d + 1)?;
+                let body = self.open(c, val, d + 1)?;
+                self.infer(body, d + 1)?
+            }
             PI => {
                 let dl = self.sort(a, d + 1)?;
                 let x = self.p.local(a)?;
-                let body = self.p.open(b, x, 0, d + 1)?;
+                let body = self.open(b, x, d + 1)?;
                 let bl = self.sort(body, d + 1)?;
                 let level = if bl == 0 || dl == 0 || dl == bl {
                     bl
@@ -287,12 +394,13 @@ impl Core<'_> {
                 let mut ty = self.infer(a, d + 1)?;
                 for i in 0..self.p.rows[b as usize].len() {
                     let arg = self.p.rows[b as usize][i];
+                    ty = self.whnf(ty, d + 1)?;
                     let (pk, dom, body) = self.p.terms[ty as usize].parts();
                     if pk != PI {
                         return None;
                     }
                     self.check(arg, dom, d + 1)?;
-                    ty = self.p.open(body, arg, 0, d + 1)?;
+                    ty = self.open(body, arg, d + 1)?;
                 }
                 ty
             }
@@ -311,13 +419,15 @@ impl Core<'_> {
             .iter()
             .map(|&n| self.p.level(Univ::Param(n)))
             .collect();
-        let ty = self.read(decl.ty, 0, &decl.params, &args, 0)?;
+        self.p.root = args;
+        self.p.row(Row::new());
+        let ty = self.read(decl.ty, 0, &[], 0)?;
         let level = self.sort(ty, 0)?;
         if theorem && level != 0 {
             return None;
         }
         if let Some(e) = value {
-            let v = self.read(e, 0, &decl.params, &args, 0)?;
+            let v = self.read(e, 0, &[], 0)?;
             self.check(v, ty, 0)?;
         }
         Some(())
@@ -333,6 +443,7 @@ pub(crate) fn accepts(
 ) -> bool {
     let mut c = Core {
         t,
+        decl,
         env,
         p: Pool::default(),
     };
@@ -393,5 +504,50 @@ mod tests {
         assert!(accepts(&t, &env, &declaration(ty), Some(good), false));
         assert!(!accepts(&t, &env, &declaration(ty), Some(bad), false));
         assert!(!accepts(&t, &env, &declaration(ty), Some(good), true));
+    }
+
+    #[test]
+    fn discarded_let_values_are_checked() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let prop = t.node(Node::Sort(0));
+        let good = t.node(Node::Let(ty, prop, prop));
+        let bad = t.node(Node::Let(prop, prop, prop));
+        let d = declaration(ty);
+        assert!(accepts(&t, &env, &d, Some(good), false));
+        assert!(!accepts(&t, &env, &d, Some(bad), false));
+    }
+
+    #[test]
+    fn beta_conversion_does_not_authorize_an_erased_argument() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            decl: &declaration(ty),
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let x = c.p.term(SORT, 0, 0).unwrap();
+        let z = c.p.level(Univ::Succ(0));
+        let typ = c.p.term(SORT, z, 0).unwrap();
+        let body = c.close(ty, 0, &[]).unwrap();
+        let fn_ty = c.p.term(PI, x, body).unwrap();
+        let f = c.p.local(fn_ty).unwrap();
+        let row = c.p.row(smallvec::smallvec![x]);
+        let bad = c.p.term(APP, f, row).unwrap();
+        assert!(c.infer(bad, 0).is_none());
+        let closure = c.close(prop, 0, &[]).unwrap();
+        let lam = c.p.term(LAM, x, closure).unwrap();
+        let app = c.p.term(APP, lam, row).unwrap();
+        assert_eq!(c.whnf(app, 0), Some(x));
+        assert!(c.check(app, typ, 0).is_none());
     }
 }
