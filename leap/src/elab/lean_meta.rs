@@ -34,6 +34,7 @@ mod lcnf_worklists;
 mod config;
 mod grind;
 mod guard_msgs;
+mod lrat;
 #[cfg(test)]
 pub(crate) use guard_msgs::guard_char_case;
 mod discr_tree;
@@ -3115,6 +3116,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         lsp_server::register(rt);
         grind::register(rt);
         guard_msgs::register(rt);
+        lrat::register(rt);
         parser::register(rt);
         parser_ext::register(rt);
         trie::register(rt);
