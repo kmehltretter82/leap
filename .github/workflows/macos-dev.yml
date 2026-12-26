@@ -176,9 +176,10 @@ jobs:
       - name: Test leap-elab unit tests on macOS
         run: |
           set -euo pipefail
-          (cd leap && cargo test --release --lib --bins)
+          (cd leap && cargo test --release --lib --bins --no-fail-fast)
 
       - name: Probe macOS task_for_pid isolation with debugger-entitled caller
+        if: always()
         run: |
           set -euo pipefail
           WORK=$(mktemp -d)

@@ -410,6 +410,7 @@ mod tests {
     use super::*;
 
     /// Process `pid`'s row, its `smaps_rollup` walked when `walk`.
+    #[cfg(target_os = "linux")]
     fn read(pid: u32, parent: Option<u32>, file_pss: &mut FilePss, walk: bool) -> io::Result<Process> {
         match cheap(pid, parent)? {
             Ok(c) => process(c, file_pss, walk),
@@ -419,6 +420,7 @@ mod tests {
 
     /// Between boundaries a module's sampler walks a process it never walked or one that grew; a tree's sampler walks
     /// one it walked long enough ago; neither sooner than the process's interval.
+    #[cfg(target_os = "linux")]
     #[test]
     fn periodic_samples_walk_a_module_after_growth_and_a_tree_now_and_then() {
         let c = |anon: u64| Cheap { row: Process { pid: 7, name: String::new(), rss: None, private: None, shared_vm_with: None }, anon, file_rss: 0 };
