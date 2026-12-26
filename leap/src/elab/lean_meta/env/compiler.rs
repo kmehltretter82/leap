@@ -380,7 +380,6 @@ fn lookup_ext<C: Core>(
             }
         }
     } else {
-        let exporting = checked_env.exporting() && checked_env.is_module();
         let imported_entry = |rt: &mut Rt<H<C>>| -> R<Obj> {
             if let Some(module) = lean_module_idx(rt, name)? {
                 let current = rt.elab().module;
@@ -422,7 +421,7 @@ fn lookup_ext<C: Core>(
                 if let Some(entry) = found {
                     return Ok(some_obj(entry));
                 }
-            } else if super::lean_ir_self_matches(rt, name, exporting) {
+            } else if super::lean_ir_self_matches(rt, name) {
                 let self_arr = super::lean_ir_self_entries(rt, ei, ext)?;
                 if let Some(entry) = Entries::find_sorted(self_arr.borrow(), name, sig) {
                     return Ok(some_obj(entry));

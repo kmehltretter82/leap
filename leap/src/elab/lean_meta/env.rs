@@ -6342,10 +6342,7 @@ lean_rt::prim! {
         if !checked_env.engine() {
             return rt.fallback_fn((env, name));
         }
-        let exporting = checked_env.exporting() && checked_env.is_module();
-        realize::with_environment(rt, checked_env, |rt| {
-            Ok((lean_module_idx(rt, name)?.is_some() || lean_ir_self_matches(rt, name, exporting)) as u8)
-        })
+        realize::with_environment(rt, checked_env, |rt| Ok(current_module_idx(rt, name)?.is_some() as u8))
     }
 }
 lean_rt::prim! {
@@ -6539,7 +6536,7 @@ lean_rt::prim! {
 
 /// Whether `decl_name` belongs to the active `leanir` self-import view (`self_idx`), matching
 /// `current_module_idx` when `lean_module_idx` returned `None`.
-fn lean_ir_self_matches<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exporting: bool) -> bool {
+fn lean_ir_self_matches<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>) -> bool {
     let Some(view) = rt.host.exts.lean_ir_self.as_ref().filter(|v| !v.suspended) else {
         return false;
     };
@@ -6549,18 +6546,14 @@ fn lean_ir_self_matches<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>, exportin
     let m = &rt.host.elab_ref().m;
     let is_local_const = m.env().index_of(c).is_some_and(|i| i < local_const_end)
         && m.module_of(c).is_none();
-    if is_local_const {
-        !exporting || m.contains_public(c)
-    } else {
-        in_extra
-    }
+    is_local_const || in_extra
 }
 
 /// Lean 4.36's `getModuleIdxFor?`: `publicBase` shares `privateBase.const2ModIdx`
 /// (`Lean/Environment.lean:994, 2742`), so the lookup does not filter by `exporting`.
 fn current_module_idx<C: Core>(rt: &mut Rt<H<C>>, decl_name: Ref<'_>) -> R<Option<usize>> {
     if let Some(k) = lean_module_idx(rt, decl_name)? { return Ok(Some(k)); }
-    if !lean_ir_self_matches(rt, decl_name, false) { return Ok(None); }
+    if !lean_ir_self_matches(rt, decl_name) { return Ok(None); }
     Ok(Some(rt.host.exts.lean_ir_self.as_ref().expect("lean_ir_self").self_idx))
 }
 

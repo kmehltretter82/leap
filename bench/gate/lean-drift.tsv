@@ -92,7 +92,7 @@ v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/EmitC.lean	7aa0d50562a3	297998c5327e	5f6
 v4.37.0	v4.36.0	port	Lean/Compiler/LCNF/InferBorrow.lean	02b3801c0b46	30562118ea19	be58981f78fd	4.37 owns allocated literals (literalResult); lean-4.36's worklists do not, and the merge leaves them as they were
 v4.37.0	v4.36.0	port	Lean/CoreM.lean	651de66d9526	0f62f743ac72	863b9a10e6e0	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Data/Lsp/Internal.lean	37f897753c9b	be8c32f3eaac	35534d9709a3	RefIdent and ModuleRefs are ported for 4.36 (.ilean version 5); OpenNamespace, LeanModuleQuery and LeanIdentifier are the same
-v4.37.0	v4.36.0	port	Lean/Data/Lsp/LanguageFeatures.lean	afde4fc7070d	d383bbb447d2	9553b236a821	4.37 adds markup token types and modifiers; leap 4.36 sends 4.36's types, which its own LeapServer reads from Lean
+v4.37.0	v4.36.0	port	Lean/Data/Lsp/LanguageFeatures.lean	afde4fc7070d	d383bbb447d2	9553b236a821	4.37 adds markup token types and modifiers; leap 4.36 sends 4.36's types, by Lean's own numbers
 v4.37.0	v4.36.0	port	Lean/Data/Name.lean	-	751882317ce7	dcbd4a2bcb0e	4.36 has Name.hasNum in addition; hash and quickCmp are the same
 v4.37.0	v4.36.0	port	Lean/Elab/App.lean	52df47469968	64fab100533f	64bbc6636408	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/Elab/Attributes.lean	bf972083cda6	723e6baf49f5	80b696cb8930	4.37 adds declAttrsStx? for deprecation reports, which 4.36 does not make
@@ -137,7 +137,7 @@ v4.37.0	v4.36.0	port	Lean/Parser/Extension.lean	67263ade860a	cadfee7ba13d	7677ed
 v4.37.0	v4.36.0	port	Lean/Parser/Module.lean	357cfe5fca22	c424af5191fb	16aa0a46ad88	4.37 can parse an embedded region; for whole files both give the same syntax
 v4.37.0	v4.36.0	port	Lean/PrivateName.lean	2ee3ab4c014b	47fa8f2f14c2	91af7f5bd55a	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Lean/ResolveName.lean	4ae5573cd0d1	30c0f24bf299	1fe8d43bf33e	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	port	Lean/Server/FileWorker/SemanticHighlighting.lean	0f69646cf8f3	5b23e00c0be1	12c457cfed4b	4.36's tokens have no modifiers and none for markup; the merge caches the tokens that 4.36's own functions give for a command
+v4.37.0	v4.36.0	port	Lean/Server/FileWorker/SemanticHighlighting.lean	0f69646cf8f3	5b23e00c0be1	12c457cfed4b	4.36's tokens have no modifiers and none for markup; the merge caches the tokens of a command, with 0 for the modifiers
 v4.37.0	v4.36.0	port	Lean/Server/References.lean	9cc4be33f2c9	b4131af4ccc7	096b6eb221f7	4.36 writes .ilean version 5 and has no .ilean.mmap; leap 4.36 reads version 5
 v4.37.0	v4.36.0	port	Lean/Server/Watchdog.lean	e22595fa604c	74d1cf5d2b7e	c3073644c699	4.37 can read .ilean.mmap files; matchAgainstQuery? and definitionsMatching are the same
 v4.37.0	v4.36.0	port	Lean/Syntax.lean	ed3062d6b7cc	-	8f038374ab21	eraseQuoteMacroScopes is 4.37 only, and leap 4.36 does not use it; the ported traversals are the same
@@ -247,8 +247,8 @@ v4.37.0	v4.36.0	cited	Lean.Parser.mkParserOfConstantUnsafe	f7472477a2e3	77d37e69
 v4.37.0	v4.36.0	cited	Lean.Parser.parseHeader	dd6aebd76d84	6f07371d7885	2697789d5af0	4.37 can start at a position; leap parses whole files, for which both give the same header
 v4.37.0	v4.36.0	cited	Lean.ScopedEnvExtension.Descr	56af2bcfec20	10b941556241	46b9276776f4	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.ScopedEnvExtension.addImportedFn	0212bdafa552	52b6f1a558d7	23b3813b179b	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	cited	Lean.Server.FileWorker.collectInfoBasedSemanticTokens	3c932ac6930e	69f966a9004f	ef1607dd1473	4.36's own function, called from LeapServer; the tokens have no modifiers
-v4.37.0	v4.36.0	cited	Lean.Server.FileWorker.collectSyntaxBasedSemanticTokens	8608251b230b	264c30f6ab32	827cb54bb3ac	4.36's own function, called from LeapServer; the tokens have no modifiers
+v4.37.0	v4.36.0	cited	Lean.Server.FileWorker.collectInfoBasedSemanticTokens	3c932ac6930e	69f966a9004f	ef1607dd1473	ported in semantic_tokens.rs, which walks the info trees as both versions do; 4.36's tokens have no modifiers, so leap 4.36 sends 0
+v4.37.0	v4.36.0	cited	Lean.Server.FileWorker.collectSyntaxBasedSemanticTokens	8608251b230b	264c30f6ab32	827cb54bb3ac	LeapServer calls 4.36's own function, whose tokens have the syntax in place of a range, and no modifiers
 v4.37.0	v4.36.0	cited	Lean.Tactic.FunInd.buildInductionBody	a28075c628fb	4d72581a5d66	fdaa32a827da	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.Tactic.FunInd.mkLambdaFVarsMasked	282393c39850	5ffd16c5d5f7	52d351d25abc	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	cited	Lean.checkExponent	fe54538998a3	7b425bcb70e7	6e0180faf944	lean-4.36's own code, which this merge leaves as it was

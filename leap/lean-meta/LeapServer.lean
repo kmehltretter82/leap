@@ -896,12 +896,15 @@ def collectSyntaxSemanticTokens (text : FileMap) (stx : Syntax) : Array Nat := I
   let toks := FileWorker.collectSyntaxBasedSemanticTokens text stx
   let mut out : Array Nat := Array.mkEmpty (toks.size * 5)
   for tok in toks do
+    let some pos := tok.stx.getPos? | continue
+    let some tailPos := tok.stx.getTailPos? | continue
     out := out
-      |>.push tok.range.start.byteIdx
-      |>.push tok.range.stop.byteIdx
+      |>.push pos.byteIdx
+      |>.push tailPos.byteIdx
       |>.push tok.type.toNat
       |>.push tok.priority
-      |>.push tok.modifiers.toBits
+      -- Lean 4.36's tokens have no modifiers.
+      |>.push 0
   return out
 
 def initInlayHintState (firstAfterEdit : Bool) : IO FileWorker.InlayHintState :=
