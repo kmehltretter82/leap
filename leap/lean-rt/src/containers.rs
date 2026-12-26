@@ -743,6 +743,18 @@ mod tests {
         assert_eq!(c.borrow().ref_count(), 1);
     }
 
+    #[test]
+    fn string_from_parts_counts_characters_across_chunks() {
+        let s = Obj::string_from_parts("a∀β".len(), |write| {
+            write("a∀");
+            write("");
+            write("β");
+        });
+        assert_eq!(s.borrow().as_str(), "a∀β");
+        assert_eq!(s.borrow().char_count(), 3);
+        assert_eq!(Obj::string_from_parts(0, |_| {}).borrow().as_str(), "");
+    }
+
     struct Pending(std::cell::RefCell<Vec<u32>>);
     impl ExternalKind for Pending {
         const KIND: usize = 250;

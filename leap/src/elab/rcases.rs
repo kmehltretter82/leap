@@ -292,7 +292,11 @@ impl<C: Core> Elab<C> {
             Pat::Typed(ref_stx, p, ty, elaborated) => {
                 self.add_rcases_mdata_info(&ref_stx, e);
                 let expected = match elaborated {
-                    Some(t) => t,
+                    Some(t) => {
+                        // `elabType` of the type's syntax.
+                        self.take_macro_scopes(1);
+                        t
+                    }
                     None => self.elab_type(&ty)?,
                 };
                 let et = self.m.infer(e)?;
@@ -390,7 +394,12 @@ impl<C: Core> Elab<C> {
                 p => (p, None, None),
             };
             let ty = match &ty_stx {
-                Some(s) => Some(self.elab_type(s)?),
+                Some(s) => {
+                    let ty = self.elab_type(s)?;
+                    // `exprToSyntax`.
+                    self.take_macro_scopes(2);
+                    Some(ty)
+                }
                 None => None,
             };
             let e = self.elab_ensuring(t, ty)?;
@@ -451,7 +460,7 @@ impl<C: Core> Elab<C> {
                         let h = self.m.n("h");
                         let name = self.inaccessible(h);
                         let ident = Syntax::with_info(
-                            crate::syntax::Node::Ident(name, Vec::new()),
+                            crate::syntax::Node::Ident(name, crate::syntax::IdentMeta::EMPTY),
                             hs.synth_info_canonical(),
                         );
                         (Some(ident), name)
@@ -490,7 +499,7 @@ impl<C: Core> Elab<C> {
         let rfl = self.m.n("rfl");
         let p = pat.unwrap_or_else(|| Pat::One(tk, this));
         let g1 = self.m.new_mvar(tye, MKind::SyntheticOpaque);
-        let name = p.name(us, rfl).unwrap_or(this);
+        let name = p.name(us, rfl).unwrap_or(Name::ANON);
         let g2 = self.assert_hyp(g, name, tye, g1)?;
         let (v, g3) = self.intro_n(g2, 1, &[], false, false)?;
         let ve = self.m.st().fvar(v[0]);

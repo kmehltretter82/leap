@@ -219,15 +219,20 @@ macro_rules! konst {
     };
 }
 konst!(
-    /// The Lean version's numbers (`leap/lean-meta/lean-toolchain`).
+    /// The Lean version's major and minor numbers (`leap/lean-meta/lean-toolchain`).
     version_major, number(env!("LEAN_VERSION_MAJOR"))
 );
 konst!(version_minor, number(env!("LEAN_VERSION_MINOR")));
+crate::prim! {
+    /// The active Lean patch version (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn version_patch(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().patch).erase())
+    }
+}
 konst!(
-    /// The patch version of a Lean release (X.Y.0), and the defaults of a Lean built without memory or heartbeat limits.
+    /// Zero, the default of a Lean built without memory or heartbeat limits.
     zero_nat, 0
 );
-const _: () = assert!(number(env!("LEAN_VERSION_PATCH")) == 0, "Lean.version.patch is zero_nat");
 
 /// The decimal number `s`, at compile time.
 const fn number(s: &str) -> u64 {
@@ -381,7 +386,7 @@ crate::prim! {
 }
 crate::prim! {
     pub(crate) fn githash(rt, _u: Obj) -> Obj {
-        Ok(Obj::string(env!("LEAN_GITHASH")))
+        Ok(Obj::string(crate::patches::active().githash))
     }
 }
 crate::prim! {
@@ -566,36 +571,47 @@ konst_str!(
     /// `Lean.Internal.getBuildType`.
     build_type, "Release"
 );
+pub const LEANC_EXTRA_FLAGS: &str =
+    " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden";
+pub const LEANC_INTERNAL_FLAGS: &str = "--sysroot ROOT -nostdinc -isystem ROOT/include/clang";
+pub const INTERNAL_LINKER_FLAGS: &str = "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld";
+pub const LINKER_FLAGS_STATIC: &str = "  -Wl,--start-group -lleancpp -lLean -Wl,--end-group -lStd -Wl,--start-group -lInit -lleanrt -Wl,--end-group -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lLake -lLeanExport -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread";
+pub const LINKER_FLAGS_SHARED: &str = "  -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -Wl,--as-needed -lLake_shared -Wl,--no-as-needed -Wl,-Bsymbolic -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread";
+
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancExtraFlags`.
-    leanc_extra_flags, " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden"
+    leanc_extra_flags, LEANC_EXTRA_FLAGS
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancInternalFlags`.
-    leanc_internal_flags, "--sysroot ROOT -nostdinc -isystem ROOT/include/clang"
+    leanc_internal_flags, LEANC_INTERNAL_FLAGS
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getBuiltinInternalLinkerFlags`.
-    internal_linker_flags, "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld"
+    internal_linker_flags, INTERNAL_LINKER_FLAGS
 );
 crate::prim! {
     /// `Lean.Compiler.FFI.getBuiltinLinkerFlags (linkStatic)`.
     pub(crate) fn linker_flags(rt, link_static: u8) -> Obj {
         Ok(Obj::string(if link_static != 0 {
-            "  -Wl,--start-group -lleancpp -lLean -Wl,--end-group -lStd -Wl,--start-group -lInit -lleanrt -Wl,--end-group -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lLake -lLeanExport -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"
+            LINKER_FLAGS_STATIC
         } else {
-            "  -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -Wl,--as-needed -lLake_shared -Wl,--no-as-needed -Wl,-Bsymbolic -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"
+            LINKER_FLAGS_SHARED
         }))
     }
 }
-konst!(
-    /// `Lean.openSSLVersionFn`: OpenSSL 4.1.0's `OPENSSL_VERSION_NUMBER`.
-    openssl_version, 0x4010_0000
-);
-konst!(
-    /// `Lean.openSSLLinkedVersionFn`: OpenSSL 4.1.0's `OpenSSL_version_num()`.
-    openssl_linked_version, 0x4010_0000
-);
+crate::prim! {
+    /// `Lean.openSSLVersionFn`: the active patch's `OPENSSL_VERSION_NUMBER` (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn openssl_version(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().openssl_version).erase())
+    }
+}
+crate::prim! {
+    /// `Lean.openSSLLinkedVersionFn`: the active patch's `OpenSSL_version_num()` (`leap/lean-meta/lean-patches.tsv`).
+    pub(crate) fn openssl_linked_version(rt, _u: Obj) -> Obj {
+        Ok(Obj::<Nat>::of_u64(crate::patches::active().openssl_version).erase())
+    }
+}
 
 // `Lean.Dynlib`: shared libraries, loaded with `RTLD_GLOBAL` as stock loads them.
 pub const K_DYNLIB: usize = 206;

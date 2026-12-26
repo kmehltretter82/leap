@@ -285,6 +285,9 @@ pub struct KernelSources {
     pub(crate) unexposed_defs: HiddenByModule,
     /// Append-only kernel-written trust journal shared across kernel restarts and isolated workers in this build.
     pub trust_log: Option<std::path::PathBuf>,
+    /// Modules currently restored in this process from a kernel-equivalent baseline substitute (`V_0` for `V_1`):
+    /// a dynamic `Lean.importModules` reaching any of them cannot observe `V_0` and restarts without baselines.
+    pub(crate) baseline_overridden: rustc_hash::FxHashSet<u32>,
 }
 
 impl KernelSources {
@@ -2954,13 +2957,18 @@ impl Worker {
             changed.extend(names.copied().filter(|n| previous.and_then(|v| v.get(n)) != branch.and_then(|v| v.get(n))));
         }
         let selected = Declarations::branch(env, branch, self.own_from);
+        // A name the new selection has again is the kernel's as before if it is the same installation. Another one takes
+        // its place.
+        self.absent.retain(|&n| {
+            let absent = selected.index_of(n).is_none();
+            if !absent { changed.push(n); }
+            absent
+        });
         // A selection that hides an in-flight installation must find its tentative
         // layer before recording absence or retracting a suffix.
         if !changed.is_empty() && !self.pending.is_empty() {
             let _ = self.finish();
         }
-        // A name the new selection has again is the kernel's as before.
-        self.absent.retain(|&n| selected.index_of(n).is_none());
         changed.retain(|&n| selected.index_of(n).is_none_or(|i| {
             !self.kept.confirmed.contains(&Confirmed::At(i)) && !self.kept.confirmed.contains(&Confirmed::Held(i))
         }));
@@ -5995,7 +6003,7 @@ fn units<'a>(st: &Store, cs: &[&'a Const]) -> Vec<Vec<(usize, &'a Const)>> {
                 }));
             }
             Kind::Def { partial: true, .. } if !c.unsafe_ => {
-                members.extend(c.all().iter().copied().filter(|&n| n != c.name));
+                members.extend(super::partial_block(c, &by_name).iter().map(|m| m.name));
             }
             Kind::Def { .. } if c.unsafe_ => {
                 members.extend(super::unsafe_clique(st, c, &by_name, &done).iter().map(|d| d.name));
@@ -6672,6 +6680,67 @@ mod tests {
             imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
         kernel.input.begin_module_artifact(&module).unwrap();
         assert!(check_recovering(&mut kernel, &mut st, &refs, &[h(1_000_000), h(2_000_000), h(3_000_000), h(4_000_000)]).unwrap().is_empty());
+    }
+
+    /// A partial definition's `all` names whatever a metaprogram wrote there. The kernel doesn't check a partial body, so
+    /// no declaration of another kind or safety may join the block.
+    #[test]
+    fn a_partial_block_takes_only_partial_definitions() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let [p, q, s] = ["Block.p", "Block.q", "Block.s"].map(|n| st.names.of(n));
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let sort_one = st.sort(one);
+        let def = |name, ty, value, partial, unsafe_| Const { name, lparams: vec![], ty,
+            kind: Kind::Def { value, hints: Hints::Opaque, all: Block::Mutual(vec![p, q, s]), partial }, unsafe_ };
+        // `Prop : Type`, so a body `Prop` is right at `Type` and wrong at `Prop`.
+        let partials = [def(p, sort_one, prop, true, false), def(q, sort_one, prop, true, false)];
+        let wrong = [
+            def(s, prop, prop, false, false),
+            Const { name: s, lparams: vec![], ty: prop, kind: Kind::Thm { value: prop.into(), all: Block::Alone }, unsafe_: false },
+            Const { name: s, lparams: vec![], ty: prop, kind: Kind::Opaque { value: prop, all: Block::Alone }, unsafe_: false },
+        ];
+        for s in &wrong {
+            for cs in [[&partials[0], &partials[1], s], [&partials[0], s, &partials[1]], [s, &partials[0], &partials[1]]] {
+                let sizes = units(&st, &cs).iter().map(Vec::len).collect::<Vec<_>>();
+                assert_eq!(sizes, if std::ptr::eq(cs[0], s) { vec![1, 2] } else { vec![2, 1] });
+                let mut kernel = module_kernel();
+                let refused = check_recovering(&mut kernel, &mut st, &cs, &[]).unwrap();
+                assert_eq!(refused.iter().map(|r| r.name.clone()).collect::<Vec<_>>(), [name(&st, s.name)]);
+                let mut kernel = module_kernel();
+                assert!(h(0).check(&mut kernel, &st, &cs, None).is_err());
+                // A caller that groups them itself is refused, and the kernel keeps nothing.
+                let error = h(0).check(&mut kernel, &st, &cs, Some(3)).unwrap_err();
+                assert!(error.starts_with("invalid mutual definition"), "{error}");
+                assert!(!kernel.declared(&st, p));
+            }
+        }
+        // The members of a block, whose bodies name each other, may list it differently.
+        for lists in [[vec![p, q], vec![q, p]], [vec![p, q], vec![q]]] {
+            let values = [st.cnst(q, &[]), st.cnst(p, &[])];
+            let block: Vec<Const> = [p, q].into_iter().zip(values).zip(lists).map(|((name, value), all)| Const { name, lparams: vec![],
+                ty: sort_one, kind: Kind::Def { value, hints: Hints::Opaque, all: Block::of(name, all), partial: true }, unsafe_: false }).collect();
+            let cs: Vec<&Const> = block.iter().collect();
+            assert_eq!(units(&st, &cs).iter().map(Vec::len).collect::<Vec<_>>(), [2]);
+            assert!(h(0).check(&mut module_kernel(), &st, &cs, None).is_ok());
+            assert!(check_recovering(&mut module_kernel(), &mut st, &cs, &[]).unwrap().is_empty());
+        }
+        // An unsafe and a partial definition are no block either.
+        let other = def(s, sort_one, prop, false, true);
+        assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &other], Some(2)).is_err());
+        assert!(h(0).check(&mut module_kernel(), &st, &[&other, &partials[0]], Some(2)).is_err());
+        assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &partials[0]], Some(2)).is_err());
+        assert!(h(0).check(&mut module_kernel(), &st, &[&partials[0], &partials[1]], Some(2)).is_ok());
+    }
+
+    /// A kernel with an entered module.
+    fn module_kernel() -> Kernel {
+        let mut kernel = test_kernel();
+        kernel.input.name_native_module(0, "Module0").unwrap();
+        let module = leap_kernel::parse::artifact::Module { index: 0, name: "Module0", toolchain: [0; 32],
+            imports: &[], partial_axioms: &[], expose_all: true, expose_private_of: &[] };
+        kernel.input.begin_module_artifact(&module).unwrap();
+        kernel
     }
 
     #[test]
@@ -8789,6 +8858,50 @@ mod tests {
         server_thread.join().unwrap();
     }
 
+    /// A name that left the environment and is declared again is another constant: the kernel gives up the one it has,
+    /// and keeps it when the environment goes back to it.
+    #[test]
+    fn an_absent_name_that_is_declared_again_takes_the_place_of_the_kernels() {
+        let (mut bk, server_thread) = test_command_kernel();
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let (a, x) = (st.names.of("a"), st.names.of("x"));
+        let c_a = Const { name: a, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let first = Const { name: x, ..c_a.clone() };
+        let other = Const { name: x, ty, ..c_a.clone() };
+        let native = NativeModule { index: 0, name: "AbsentMod".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        bk.register_module(0, "AbsentMod").unwrap();
+        bk.begin_module(native).unwrap();
+        let mut env = Env::new(vec![c_a.clone()]);
+        let before = env.revision();
+        env.push(first.clone());
+        let with_first = env.revision();
+        bk.select_branch(&st, &env, None);
+        bk.submit(&st, &env, &[&c_a, &first]).unwrap();
+        assert!(bk.declared(&st, x));
+        // The environment goes back: `x` is not its declaration, but stays in the kernel.
+        env.select(before);
+        bk.select_branch(&st, &env, None);
+        assert!(!bk.declared(&st, x));
+        // The same installation again is the kernel's as before.
+        env.select(with_first);
+        bk.select_branch(&st, &env, None);
+        assert!(bk.declared(&st, x));
+        env.select(before);
+        bk.select_branch(&st, &env, None);
+        env.push(other.clone());
+        bk.select_branch(&st, &env, None);
+        assert!(!bk.declared(&st, x));
+        bk.submit(&st, &env, &[&other]).unwrap();
+        bk.finish().unwrap();
+        assert!(bk.take_refusals().is_empty());
+        assert!(bk.declared(&st, a) && bk.declared(&st, x));
+        drop(bk);
+        server_thread.join().unwrap();
+    }
+
     #[test]
     fn command_checkpoint_and_rollback_retracts_layers_without_resubmit() {
         let (mut bk, server_thread) = test_command_kernel();
@@ -10475,6 +10588,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            baseline_overridden: Default::default(),
         };
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
@@ -11012,6 +11126,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            baseline_overridden: Default::default(),
         };
 
         // 1. Restarting from sources with `from_user_cache = true` on M2 must succeed via ImportCachedSection.

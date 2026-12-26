@@ -745,7 +745,9 @@ impl<C: Core> Elab<C> {
         self.suppress_tactic_hygiene = suppressed;
         self.m.leave_view(view);
         self.set_exporting(exporting);
-        self.merge_realized(key, fresh_made.as_deref().unwrap_or_default());
+        if let Some(made) = fresh_made {
+            self.merge_realized(key, &made);
+        }
         self.aux_name_idx += 1;
         r
     }
@@ -2400,6 +2402,7 @@ impl<C: Core> Elab<C> {
         let aux_lemmas = self.module_aux_lemmas.len();
         let matchers = self.module_matchers.len();
         let saved_namespaces = fork.then(|| self.command.file_namespaces.clone());
+        let saved_scope = fork.then(|| self.command.scope.clone());
         let (parser, syntax) = (self.effects.parser.len(), self.syntax_mark());
         let lean_scopes = if fork { self.lean_scopes_mark() } else { 0 };
         let lean_branch_exts = if fork { self.proof_branch_exts_mark() } else { None };
@@ -2463,6 +2466,9 @@ impl<C: Core> Elab<C> {
             let main = super::let_rec::MainDef { ref_: self.pre_def_ref(&decl), declaration: decl.clone(), name: self.decl_name, kind, example: self.in_example, header, value, fun_local, var_ids: var_ids.clone(), used: used_for_thm, user_univs, modifiers, termination };
             return self.add_on_branch(branch, |me| me.let_rec_closure(vec![main]));
         }
+        // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`)
+        // before `withUsed` and `MutualClosure.main` (`MutualDef.lean:1125`), matching the four passes in stock.
+        let value = self.m.instantiate_mvars(value);
         let used: Vec<u32> = match used_for_thm {
             Some(u) => u,
             None => self.used_vars(&var_ids, &[header, value]),
@@ -2514,9 +2520,14 @@ impl<C: Core> Elab<C> {
             if let Some(mark) = lean_branch_exts {
                 self.restore_proof_branch_exts(mark);
             }
+            if let Some(scope) = saved_scope {
+                self.command.scope = scope;
+                self.command.scope.sync(&mut self.m);
+            }
             self.effects.parser.truncate(parser);
             self.restore_syntax(syntax);
-            self.end_lean_scopes(lean_scopes);
+            let ended = self.end_lean_scopes(lean_scopes);
+            return result.and_then(|value| ended.map(|()| value));
         }
         result
     }

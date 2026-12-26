@@ -188,7 +188,7 @@ impl<C: Core> Elab<C> {
             "term[_]" => Self::list_literal_macro,
             "termIfThenElse" => Self::if_then_else_macro,
             "termDepIfThenElse" => Self::dep_if_then_else_macro,
-            "term__[_]" => Self::get_elem_macro,
+            "term__[_]" => return self.get_elem_macro(stx),
             "term#[_,]" => Self::array_literal_macro,
             "Lean.termThrowError__" => Self::throw_error_macro,
             "Lean.termThrowErrorAt___" => Self::throw_error_macro,
@@ -395,11 +395,11 @@ impl<C: Core> Elab<C> {
         } else if pat0.kind() == self.k.hole {
             let fsc = self.fresh_macro_scope();
             let xn = self.m.n("x");
-            Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), Vec::new()), pat0.synth_info())
+            Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), crate::syntax::IdentMeta::EMPTY), pat0.synth_info())
         } else {
             let fsc = self.fresh_macro_scope();
             let xn = self.m.n("x");
-            let x = Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), Vec::new()), pat0.synth_info());
+            let x = Syntax::with_info(Node::Ident(self.add_scope(xn, fsc), crate::syntax::IdentMeta::EMPTY), pat0.synth_info());
             let alts = Syntax::node(self.k.match_alts, vec![null(self, vec![alt(self, pat0, body)])]);
             let discr = Syntax::node(self.k.match_discr, vec![null(self, vec![]), x.clone()]);
             let m = Syntax::node(self.k.do_match, vec![
@@ -432,7 +432,7 @@ impl<C: Core> Elab<C> {
                 .with_quotation_info(ys.synth_info(), &ys);
             let ssc = self.fresh_macro_scope();
             let sn = self.m.n("__s");
-            let s = Syntax::with_info(Node::Ident(self.add_scope(sn, ssc), Vec::new()), ys.synth_info());
+            let s = Syntax::with_info(Node::Ident(self.add_scope(sn, ssc), crate::syntax::IdentMeta::EMPTY), ys.synth_info());
             let let_id = Syntax::node(self.k.let_id, vec![s.clone()]);
             let let_id_decl = Syntax::node(self.k.let_id_decl, vec![let_id, null(self, vec![]), null(self, vec![]), Syntax::atom(":="), to_stream_app]);
             let let_decl = Syntax::node(self.k.let_decl, vec![let_id_decl]);
@@ -630,15 +630,31 @@ impl<C: Core> Elab<C> {
     }
 
     /// `xs[i]`: `getElem xs i (by get_elem_tactic)`; `xs[r]` for a range `r` is Init's slice notation
-    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on).
-    fn get_elem_macro(&mut self, stx: &Syntax, sc: u64) -> Syntax {
-        if let Some(s) = self.slice_macro(stx, sc) {
-            return s;
+    /// (`Std.Rco.Sliceable.mkSlice xs (a...<b)` for `xs[a...b]`, and so on). Each imported macro on `term__[_]`
+    /// is tried in candidate order, taking one fresh macro scope per attempt, so slice notation applies only when
+    /// `Init.Data.Slice.Notation`'s macro is among the candidates.
+    fn get_elem_macro(&mut self, stx: &Syntax) -> Option<R<Option<Syntax>>> {
+        let candidates = self.macro_candidates(stx.kind());
+        let slice_decl = self.k.slice_macro_decl;
+        let get_elem_decl = self.k.get_elem_macro_decl;
+        if !candidates.iter().all(|&(_, _, decl)| decl == slice_decl || decl == get_elem_decl) {
+            return None;
         }
-        let f = self.core_macro_global(sc, "GetElem.getElem");
-        let tac = Syntax::with_info(Node::Node(self.k.tactic_get_elem, vec![Syntax::atom("get_elem_tactic")]), stx.synth_info());
-        let by = self.ds_by(vec![tac]);
-        self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by])
+        for &(_, _, decl) in candidates.iter() {
+            let sc = self.fresh_macro_scope();
+            if decl == slice_decl {
+                if let Some(s) = self.slice_macro(stx, sc) {
+                    return Some(Ok(Some(s)));
+                }
+            } else {
+                let f = self.core_macro_global(sc, "GetElem.getElem");
+                let tac = Syntax::with_info(Node::Node(self.k.tactic_get_elem, vec![Syntax::atom("get_elem_tactic")]), stx.synth_info());
+                let by = self.ds_by(vec![tac]);
+                let by = self.core_macro_paren(sc, by);
+                return Some(Ok(Some(self.core_macro_app(f, vec![stx.arg(0), stx.arg(2), by]))));
+            }
+        }
+        Some(Ok(None))
     }
 
     /// Init's slice notation (`Std`'s `macro_rules` on `c[r]`, tried before `getElem`'s): `c[r]` for a range `r` is
@@ -681,7 +697,7 @@ impl<C: Core> Elab<C> {
         let written = format!("{class}.Sliceable.mkSlice");
         let full = self.m.st().names.of(&format!("Std.{written}"));
         let written = self.m.st().names.of(&written);
-        let f = Syntax::of_node(Node::Ident(self.add_scope(written, sc), vec![Pre::Decl(full, Vec::new())]));
+        let f = Syntax::of_node(Node::Ident(self.add_scope(written, sc), crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(full, Vec::new())])));
         Some(self.core_macro_app(f, vec![stx.arg(0), range]))
     }
 
@@ -705,7 +721,7 @@ impl<C: Core> Elab<C> {
         let raw_n = self.m.st().names.of(raw);
         let full_n = self.m.st().names.of(full);
         let scoped = self.add_scope(raw_n, sc);
-        Syntax::of_node(Node::Ident(scoped, vec![Pre::Decl(full_n, Vec::new())]))
+        Syntax::of_node(Node::Ident(scoped, crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(full_n, Vec::new())])))
     }
 
     fn core_macro_app(&mut self, f: Syntax, args: Vec<Syntax>) -> Syntax {

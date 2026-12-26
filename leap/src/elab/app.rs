@@ -490,6 +490,9 @@ impl<C: Core> Elab<C> {
         for &name in &dropped_aux {
             self.branch_decls.remove(&name);
         }
+        let left = self.effects.consts.get(s.effects.0..).unwrap_or_default().iter().map(|c| c.name);
+        let left: Vec<Name> = left.chain(dropped_aux.iter().copied()).collect();
+        self.note_code_left(&left);
         self.truncate_module_lists(s.aux_decls, s.aux_lemmas, s.matchers);
         if !dropped_aux.is_empty() {
             self.m.retract_pending_decide(&dropped_aux);
@@ -535,6 +538,7 @@ impl<C: Core> Elab<C> {
 
     pub(crate) fn restore_command_snapshot(&mut self, s: &CommandElabSnapshot) {
         self.environment_scopes.clone_from(&s.environment_scopes);
+        self.note_command_left();
         self.command_aux_name_idx = s.command_aux_name_idx;
         self.module_records.truncate(s.module_records_len);
         self.clear_command_tasks();
@@ -1330,7 +1334,7 @@ impl<C: Core> Elab<C> {
         let sub_lead = if off_s == 0 { lead } else { sub_pos };
         let sub_trail = if off_e == raw.len() { trail } else { sub_end };
         let info = crate::syntax::Info::Orig { lead: sub_lead, pos: sub_pos, end: sub_end, trail: sub_trail };
-        Syntax::with_info(crate::syntax::Node::Ident(sub_name, Vec::new()), info)
+        Syntax::with_info(crate::syntax::Node::Ident(sub_name, crate::syntax::IdentMeta::EMPTY), info)
     }
 
     /// `addProjTermInfo`: the projection's field `stx`, as an `identProj` node, elaborated to `e`.

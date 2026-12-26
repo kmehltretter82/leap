@@ -1720,3 +1720,53 @@ def foo : Nat := 1
     assert_eq!(row["status"], "built", "{messages}\n{log}");
     assert!(messages.contains("caught: intentional realization failure"), "{messages}\n{log}");
 }
+
+/// A `module` file that publicly imports `f` and privately imports a module that already realized
+/// `f.congr_simp` / `f.hcongr_2` does not re-declare them when `simp` or `grind` runs in an exporting
+/// context (matching stock Lean's `realizeConst`, whose `importRealizationCtx?` sees private imports),
+/// and a subsequent theorem proof (outside the exporting scope) still resolves and uses the private
+/// import's realized theorems.
+#[test]
+fn private_import_realization_not_redeclared_in_exporting_context() {
+    let base = r#"module
+public section
+def depPick (n : Nat) (_h : n = n) : Nat := n
+def depPickH (n : Nat) (_h : n = n) : Nat := n
+"#;
+    let priv_realizer = r#"module
+public import CompPoly.Fields.BLS12_377
+public section
+@[expose] def realizeDepPick (n : Nat) (h : n + 0 = n + 0) :
+    { k : Nat // depPick (n + 0) h = k } :=
+  ⟨depPick n rfl, by simp [Nat.add_zero]⟩
+
+@[expose] def realizeDepPickHCongr (a b : Nat) (ha : a = a) (hb : b = b) (hab : a = b) :
+    { _u : Unit // depPickH a ha = depPickH b hb } :=
+  ⟨(), by grind⟩
+"#;
+    let consumer = r#"module
+public import CompPoly.Fields.BLS12_377
+import CompPoly.Fields.BLS12_381
+public section
+@[expose] def useDepPick (n : Nat) (h : n + 0 = n + 0) :
+    { k : Nat // depPick (n + 0) h = k } :=
+  ⟨depPick n rfl, by simp [Nat.add_zero]⟩
+
+theorem useDepPickThm (n : Nat) (h : n + 0 = n + 0) :
+    depPick (n + 0) h = depPick n rfl := by
+  simp [Nat.add_zero]
+
+@[expose] def useDepPickHCongr (a b : Nat) (ha : a = a) (hb : b = b) (hab : a = b) :
+    { _u : Unit // depPickH a ha = depPickH b hb } :=
+  ⟨(), by grind⟩
+
+theorem useDepPickHCongrThm (a b : Nat) (ha : a = a) (hb : b = b) (hab : a = b) :
+    depPickH a ha = depPickH b hb := by
+  grind
+"#;
+    check_project(&[
+        ("CompPoly.Fields.BLS12_377", base),
+        ("CompPoly.Fields.BLS12_381", priv_realizer),
+        ("CompPoly", consumer),
+    ]);
+}
