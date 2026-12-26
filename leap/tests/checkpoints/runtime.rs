@@ -1647,3 +1647,8 @@ theorem use_modify_env (n : Nat) : myTag n = myTag n := by
     assert!(out.status.success(), "leap build failed\n{text}");
     assert!(text.contains("entries=[fromMid, seen_1] ns=true"), "unexpected leap output:\n{text}");
 }
+
+#[test]
+fn kernel_shares_inference_under_distant_binders() {
+    check_project(&[("Aeneas", include_str!("../fixtures/shared_under_binders.lean"))]);
+}
