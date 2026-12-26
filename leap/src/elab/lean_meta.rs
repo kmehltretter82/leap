@@ -7420,7 +7420,7 @@ fn program_init_order(
     }
     impl<'a> Walk<'a> {
         fn is_module(&self, i: usize) -> bool {
-            self.modules[i].ir.root().scalar_field::<u8>(7, 0) != 0
+            self.modules[i].ir.root().scalar_field::<u8>(5, 0) != 0
         }
         fn visit_runtime(&mut self, i: usize) {
             if !self.is_module(i) {
