@@ -49,7 +49,10 @@ STUB
   cp "$root/bin/leap" "$root/bin/lake"
   cp "$launch" "$root/bin/leap-launch"
   tar -C "$tmp/build" -czf "$dir/$name.tar.gz" "$name"
-  (cd "$dir" && sha256sum "$name.tar.gz" > SHA256SUMS)
+  printf 'debug info for %s\n' "$name" > "$dir/$name.debug"
+  (cd "$dir" && sha256sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
+  # Neither installation nor update needs to fetch this asset.
+  rm "$dir/$name.debug"
   bash "$here/index.sh" "$site/release" "$tag" "$lean"
 }
 project() { mkdir -p "$tmp/$1/sub" && echo "leanprover/lean4:v$2" > "$tmp/$1/lean-toolchain"; }
@@ -62,6 +65,7 @@ active_series=${active%.*}
 stub "$active_series-0.6" "$active"
 stub v0.1.5 4.35.0
 stub 4.35-0.6 4.35.0
+bash "$here/test-install-commit.sh" "$site/install.sh" 4.35-0.6 "$active_series-0.6"
 project p35 4.35.0
 project p_active "$active"
 project p30 4.30.0

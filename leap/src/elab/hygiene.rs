@@ -223,9 +223,6 @@ impl<C: Core> Elab<C> {
     /// `leave_decl_quot_context`.
     pub(crate) fn enter_decl_quot_context(&mut self, hint: u64) -> DeclQuotOuter {
         let (idx, next, handlers, scope) = self.enter_quot_context(hint);
-        // The command's quotations, expanded before it, are elaborated in its declaration's context.
-        let quotations = std::mem::take(&mut self.quotation_scopes);
-        self.take_macro_scopes(quotations);
         DeclQuotOuter { idx, next, handlers, scope }
     }
 
@@ -291,32 +288,6 @@ impl<C: Core> Elab<C> {
         })
     }
 
-    /// `f` with the fresh scopes it takes given back after, and their number.
-    pub(super) fn with_scopes_given_back<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, usize) {
-        let next = QUOT.with(|q| q.borrow().next);
-        let r = f(self);
-        let used = QUOT.with(|q| {
-            let mut q = q.borrow_mut();
-            let used = q.next.saturating_sub(next);
-            q.next = next;
-            used
-        });
-        (r, used as usize)
-    }
-
-    /// The syntax of a command that declares, its quotations expanded: the scopes they take are taken where Lean
-    /// elaborates them, in the declaration's quotation context (`quotation_scopes`, which the next one entered takes),
-    /// or after `elaborate` when it entered none.
-    pub(super) fn with_declaration_syntax<T>(&mut self, stx: &crate::parse::stx::Stx, elaborate: impl FnOnce(&mut Self, &crate::syntax::Syntax) -> crate::meta::R<T>) -> crate::meta::R<T> {
-        let (c, quotations) = self.with_scopes_given_back(|me| me.command_syntax(stx));
-        let c = c?;
-        let outer = std::mem::replace(&mut self.quotation_scopes, quotations);
-        let r = elaborate(self, &c);
-        let unused = std::mem::replace(&mut self.quotation_scopes, outer);
-        self.take_macro_scopes(unused);
-        r
-    }
-
     /// `f` with the fresh scopes it takes given back after: a `set savedState` of the command state.
     pub(super) fn with_scopes_restored<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let next = QUOT.with(|q| q.borrow().next);
@@ -349,12 +320,11 @@ impl<C: Core> Elab<C> {
         self.add_scope(b, k)
     }
 
-    /// The identifier a quotation makes for the global constant `n`: `n` with a fresh macro scope, so a user local of
-    /// the same name does not capture it, preresolved to `n`.
+    /// The identifier a quotation makes for the global constant `n`: `n` with the current macro scope, so a user local
+    /// of the same name does not capture it, preresolved to `n`.
     pub fn quoted_global(&mut self, n: &str) -> crate::syntax::Syntax {
         let n = self.m.n(n);
-        let k = self.fresh_macro_scope();
-        let scoped = self.add_scope(n, k);
+        let scoped = self.add_scope(n, self.command_scope);
         crate::syntax::Syntax::of_node(crate::syntax::Node::Ident(scoped, vec![crate::syntax::Pre::Decl(n, Vec::new())]))
     }
 
