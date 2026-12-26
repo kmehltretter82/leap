@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 use super::command_runtime::Observations;
 use super::proof_worker::Output;
+use crate::build::{proof_times::ProofTimes, recovery::{self, PoolSlot}};
 use crate::elab::log::RenderedLog;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
@@ -102,6 +103,7 @@ struct Writer {
     sender: Option<OwnedFd>,
     began: Instant,
     cpu: f64,
+    _slot: PoolSlot,
 }
 
 thread_local! {
@@ -117,26 +119,74 @@ pub(in crate::elab) enum Side { Child, Owner(Receiver) }
 
 pub(crate) fn in_child() -> bool { WRITER.with_borrow(|w| w.is_some()) }
 
-/// The proofs to fork, by module: `LEAP_TEST_PROOF_CHILDREN` names a JSON file.
-fn plan() -> &'static FxHashMap<String, FxHashSet<String>> {
-    static PLAN: OnceLock<FxHashMap<String, FxHashSet<String>>> = OnceLock::new();
-    PLAN.get_or_init(|| match std::env::var("LEAP_TEST_PROOF_CHILDREN") {
-        Ok(path) => serde_json::from_slice(&std::fs::read(path).expect("the plan")).expect("a plan"),
-        Err(_) => Default::default(),
+/// The most children that run at once for one module.
+const CHILDREN: usize = 2;
+
+/// The module this process builds.
+struct Module {
+    chosen: FxHashSet<String>,
+    began: Instant,
+    times: ProofTimes,
+    /// Each proof's place in `times`.
+    places: FxHashMap<String, usize>,
+}
+
+thread_local! { static MODULE: RefCell<Option<Module>> = const { RefCell::new(None) }; }
+
+/// Begin `module`, whose last build into `out` left the times that choose its children.
+pub(crate) fn enter_module(out: &std::path::Path, module: &str) {
+    let most = std::env::var("LEAP_TEST_PROOF_WIDTH").map_or(CHILDREN, |n| n.parse().expect("a number"));
+    let width = most.min(crate::build::recovery::module_width() - 1);
+    let chosen = ProofTimes::read(out, module).map(|t| t.choose(width)).unwrap_or_default();
+    MODULE.set(Some(Module { chosen, began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default() }));
+}
+
+/// End the module, whose times are for the next build when it was built.
+pub(crate) fn leave_module(out: &std::path::Path, module: &str, built: bool) {
+    let Some(mut m) = MODULE.take() else { return };
+    let waited = report(module);
+    if !built { return; }
+    m.times.whole += m.began.elapsed().as_secs_f64() - waited;
+    m.times.write(out, module);
+}
+
+/// The proof of `name` took `seconds` in this process.
+pub(in crate::elab) fn note(name: &str, seconds: f64) {
+    MODULE.with_borrow_mut(|m| if let Some(m) = m {
+        let next = m.times.proofs.len();
+        let place = *m.places.entry(name.to_owned()).or_insert(next);
+        if place == next { m.times.proofs.push((name.to_owned(), seconds)); } else { m.times.proofs[place].1 = seconds; }
+    });
+}
+
+/// The proof of `name` took `seconds` in its child.
+pub(super) fn note_child(name: &str, seconds: f64) {
+    note(name, seconds);
+    MODULE.with_borrow_mut(|m| if let Some(m) = m { m.times.whole += seconds; });
+}
+
+/// In a child: the time noted for its proof.
+pub(super) fn sent_time() -> f64 {
+    WRITER.with_borrow(|w| {
+        let name = &w.as_ref().expect("a child").name;
+        MODULE.with_borrow(|m| m.as_ref().and_then(|m| Some(m.times.proofs[*m.places.get(name)?].1))).unwrap_or(0.0)
     })
 }
 
-pub(crate) fn planned(module: &str) -> bool { !in_child() && plan().contains_key(module) }
+/// Whether proofs of this module may run in children.
+pub(crate) fn planned() -> bool { !in_child() && MODULE.with_borrow(|m| m.as_ref().is_some_and(|m| !m.chosen.is_empty())) }
 
-/// Whether the proof of `name` gets a child: the plan, which bounds how many run at once, names it.
-pub(in crate::elab) fn admit(module: &str, name: &str) -> bool {
-    if in_child() || !plan().get(module).is_some_and(|names| names.contains(name)) { return false; }
-    let free = !crate::build::recovery::other_threads();
-    if !free { FORKS.with_borrow_mut(|f| f.1 += 1); }
-    free
+/// One of the machine's lane slots for the proof of `name`, when the proof is to run in a child and there is room.
+pub(in crate::elab) fn admit(name: &str) -> Option<PoolSlot> {
+    if !planned() || !MODULE.with_borrow(|m| m.as_ref().is_some_and(|m| m.chosen.contains(name))) { return None; }
+    let slot = (!recovery::other_threads() && leap_sys::memory::available_memory() >= crate::build::checkpoint::LANE_MEMORY)
+        .then(|| recovery::proof_slots(recovery::module_width(), 1).pop()).flatten();
+    if slot.is_none() { FORKS.with_borrow_mut(|f| f.1 += 1); }
+    slot
 }
 
-pub(in crate::elab) fn fork(name: String) -> Result<Side, String> {
+/// Fork the proof of `name`. The child holds `slot` until it ends.
+pub(in crate::elab) fn fork(name: String, mut slot: PoolSlot) -> Result<Side, String> {
     let ((proof, proof_end), (log, log_end)) = (part(&name)?, part(&name)?);
     let began = Instant::now();
     match crate::build::recovery::fork_child("a proof's process") {
@@ -145,10 +195,12 @@ pub(in crate::elab) fn fork(name: String) -> Result<Side, String> {
             lean_rt::obj::after_fork();
             crate::elab::allocator_after_fork();
             RUNNING.with_borrow_mut(|r| r.clear());
-            WRITER.set(Some(Writer { name, proof: Some(proof_end), log: Some(log_end), sender: None, began, cpu: thread_time() }));
+            WRITER.set(Some(Writer { name, proof: Some(proof_end), log: Some(log_end), sender: None, began, cpu: thread_time(), _slot: slot }));
             Ok(Side::Child)
         }
         crate::build::recovery::Forked::Parent(_, pid) => {
+            slot.disarm();
+            note(&name, 0.0);
             RUNNING.with_borrow_mut(|r| {
                 r.retain(|pid| !crate::build::recovery::exited(pid));
                 r.push(pid);
@@ -190,7 +242,7 @@ pub(super) fn send(result: Result<(Output, Observations), String>) -> ! {
     let mut w = WRITER.take().expect("a child");
     let len = write(w.proof.take().expect("an unsent proof"), &result);
     let (wall, reason) = (w.began.elapsed().as_secs_f64(), result.err().map_or(String::new(), |r| format!(" DECLINED {r}")));
-    eprintln!("split sent {}: after {wall:.3} s, {len} bytes{reason}", w.name);
+    if debug() { eprintln!("split sent {}: after {wall:.3} s, {len} bytes{reason}", w.name); }
     leap_sys::process::exit_now(0)
 }
 
@@ -200,20 +252,22 @@ pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
     let reason = result.as_ref().err().map_or(String::new(), |r| format!(" DECLINED {r}"));
     if let Some(end) = w.proof.take() { write::<(Output, Observations)>(end, &Err(format!("the command ended before its proof{reason}"))); }
     let len = write(w.log.take().expect("an unsent log"), &result);
-    let (wall, cpu) = (w.began.elapsed().as_secs_f64(), thread_time() - w.cpu);
-    eprintln!("split child {}: {wall:.3} s, cpu {cpu:.3} s, {len} bytes, {}{reason}", w.name, usage());
+    if debug() {
+        let (wall, cpu) = (w.began.elapsed().as_secs_f64(), thread_time() - w.cpu);
+        eprintln!("split child {}: {wall:.3} s, cpu {cpu:.3} s, {len} bytes, {}{reason}", w.name, usage());
+    }
     // The sender ends with this process.
     if let Some(sender) = w.sender { while !ended(sender.as_raw_fd(), -1) {} }
     leap_sys::process::exit_now(0)
 }
 
-/// What the module's children cost its owner.
-pub(crate) fn report(module: &str) {
-    if debug() { eprintln!("split pid {module} {}", std::process::id()); }
+/// The seconds this process waited for its children, which a debugged build reports with their other costs.
+fn report(module: &str) -> f64 {
     let ((forked, kept, time), (waited, read)) = (FORKS.take(), WAITED.take());
-    if forked + kept > 0 {
+    if debug() && forked + kept > 0 {
         eprintln!("split {module}: cpu {:.3} s, {forked} forks in {time:.4} s, {kept} not, waited {waited:.3} s, read {read:.3} s, {}", thread_time(), usage());
     }
+    waited
 }
 
 pub(crate) fn thread_time() -> f64 {
@@ -229,28 +283,6 @@ fn usage() -> String {
     let memory = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
     let dirty = memory.lines().find_map(|l| l.strip_prefix("Private_Dirty:")).and_then(|l| l.trim().split(' ').next()?.parse::<u64>().ok()).unwrap_or(0);
     format!("user {:.2} s, system {:.2} s, {} faults, private {} MB", at(11) as f64 / 100.0, at(12) as f64 / 100.0, at(7), dirty / 1024)
-}
-
-pub(crate) fn recording() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_RECORD").is_some())
-}
-
-pub(crate) fn record(module: &str, what: &str, seconds: f64) {
-    use std::io::Write;
-    static FILE: OnceLock<Option<std::fs::File>> = OnceLock::new();
-    if let Some(mut f) = FILE.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_RECORD").and_then(|p| std::fs::File::options().create(true).append(true).open(p).ok())).as_ref() {
-        let _ = f.write_all(format!("{module}\t{what}\t{seconds:.6}\n").as_bytes());
-    }
-}
-
-thread_local! { static COMMAND: std::cell::Cell<Option<(usize, f64)>> = const { std::cell::Cell::new(None) }; }
-
-/// Record the time since the command before began, as `#LINE`, and begin the one at `line`.
-pub(crate) fn record_command(module: &str, line: Option<usize>) {
-    if !recording() { return; }
-    let now = thread_time();
-    if let Some((before, began)) = COMMAND.replace(line.map(|l| (l, now))) { record(module, &format!("#{before}"), now - began); }
 }
 
 pub(crate) fn debug() -> bool {

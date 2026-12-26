@@ -1611,7 +1611,9 @@ fn build_with(
                     && run_main.is_none()
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
+                crate::elab::lean_meta::proof_child::enter_module(top_out, m);
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
+                crate::elab::lean_meta::proof_child::leave_module(top_out, m, matches!(s, Status::Built { .. }));
                 let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 // Built in place of stock's file, which was not usable: another there may be.
                 if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
@@ -4176,7 +4178,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         proofs: Proofs::default(), pending_lints: Default::default(), lints: LintResults::default(),
     };
     pipeline.lints.trace = reader_available;
-    let forks = crate::elab::lean_meta::proof_child::planned(m);
+    let forks = crate::elab::lean_meta::proof_child::planned();
     let mut last_prepared = None;
     let mut line_pos: usize = 0;
     let mut line_num: usize = 1;
@@ -4367,7 +4369,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let mut todo = std::collections::VecDeque::from([(cmd, fe.file.src.clone(), None::<crate::elab::command::HandlerScope>)]);
         while let Some((cmd, text, hscope)) = todo.pop_front() {
             if profiling { profile_command(&mut e.m).emit(m, cmd_line, k, Boundary::Begin); }
-            crate::elab::lean_meta::proof_child::record_command(m, Some(cmd_line));
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
@@ -4747,9 +4748,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if stop_after.is_some() {
         return first_error.unwrap_or(Status::Failed { stage: "verify", command: None, line: None, kind: None, reason: "the module ends before the command to stop after".into() });
     }
-    crate::elab::lean_meta::proof_child::record_command(m, None);
-    if crate::elab::lean_meta::proof_child::recording() { crate::elab::lean_meta::proof_child::record(m, "*", crate::elab::lean_meta::proof_child::thread_time()); }
-    crate::elab::lean_meta::proof_child::report(m);
     let mut order = std::mem::take(&mut pipeline.proofs.order);
     drop(pipeline);
     let meta0 = meta_instructions();

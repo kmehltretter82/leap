@@ -127,6 +127,8 @@ pub(super) struct Output {
     #[serde(skip)]
     messages: LogRoots,
     effects: Effects,
+    /// The proof's seconds in a child.
+    seconds: f64,
 }
 
 /// Only a result that crossed runtimes needs to rebind its inputs.
@@ -991,7 +993,7 @@ impl Child {
         if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("a refused declaration".into()); }
         let value = crate::env::strip_unexported_mdata(&mut e.m.st, proof.value);
         let value = Some(BranchTerms::relative(&e.m.st, &TermRoots { exprs: vec![value], ..Default::default() }));
-        Ok(Output { value, goals_accomplished: false, trees: Vec::new(), messages: LogRoots::default(), effects })
+        Ok(Output { value, goals_accomplished: false, trees: Vec::new(), messages: LogRoots::default(), effects, seconds: proof_child::sent_time() })
     }
 }
 
@@ -1199,7 +1201,7 @@ impl Output {
         // variable id. The two halves convert in the same command epoch.
         let trees = info::convert_keeping(&mut layer.rt, &trees, &holes, None, info_epoch).map_err(|Trap(t)| t)?;
         let trees = trees.iter().map(|t| roots.add(t.0.borrow().erase())).collect();
-        Ok((Self { value: None, goals_accomplished: false, trees, messages, effects }, roots))
+        Ok((Self { value: None, goals_accomplished: false, trees, messages, effects, seconds: 0.0 }, roots))
     }
 }
 
@@ -1231,6 +1233,7 @@ impl Pending {
             Some(((output, observed), log)) => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
                 observed.merge(&mut layer.rt);
+                proof_child::note_child(&layer.rt.elab().m.st_ref().names.display(owner.name).to_string(), output.seconds);
                 (output, Values::Local(Vec::new()), Some(ChildLog { log, owner: Rc::clone(&self.owner), tasks_before: self.tasks_before }))
             }
             None => {

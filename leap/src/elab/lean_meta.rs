@@ -8881,7 +8881,6 @@ impl<C: Core> Elab<C> {
         let stx = &info.stx;
         let in_place = self.lints_in_place();
         let trees_before = self.info.trees.len();
-        let recorded = proof_child::recording().then(|| (self.m.st_ref().names.display(self.module).to_string(), proof_child::thread_time()));
         let Some(mut meta) = Meta::enter(self) else { return Ok(Vec::new()) };
         let prof_linters = meta.rt.profile.is_some() || meta.rt.categories.is_some();
         let timing = prof_linters.then(|| (crate::instr::count(), std::time::Instant::now()));
@@ -8917,7 +8916,6 @@ impl<C: Core> Elab<C> {
             meta.rt.host.linter_time[1] += started.elapsed();
         }
         drop(meta);
-        if let Some((module, began)) = recorded { proof_child::record(&module, "#lint", proof_child::thread_time() - began); }
         let linted_trees: Vec<crate::elab::info_tree::LeanTree> = if self.info.trees.len() > trees_before {
             self.info
                 .trees

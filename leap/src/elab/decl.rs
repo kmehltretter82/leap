@@ -2217,10 +2217,12 @@ impl<C: Core> Elab<C> {
                 self.commit_aux_since(0)?;
                 self.publish_pending_entries();
             }
-            let reader = if top_level && self.scheduled_proof.is_none() && self.proof_readers.is_some()
-                && super::lean_meta::proof_child::admit(&self.m.st_ref().names.display(self.module).to_string(), &self.m.st_ref().names.display(decl_name).to_string()) {
+            let name = || self.m.st_ref().names.display(decl_name).to_string();
+            let slot = (top_level && self.scheduled_proof.is_none() && self.proof_readers.is_some())
+                .then(|| super::lean_meta::proof_child::admit(&name())).flatten();
+            let reader = if let Some(slot) = slot {
                 match super::lean_meta::proof_worker::Input::capture(self) {
-                    Ok(input) => Some(input),
+                    Ok(input) => Some((input, slot)),
                     Err(reason) => {
                         if self.proof_readers.as_ref().is_some_and(|lane| lane.verify) {
                             eprintln!("proof reader: command capture refused: {reason}");
@@ -2229,11 +2231,13 @@ impl<C: Core> Elab<C> {
                     }
                 }
             } else { None };
-            let label = |me: &Self| format!("{} {}", me.m.st_ref().names.display(me.module), me.m.st_ref().names.display(decl_name));
             use super::lean_meta::proof_worker::{Child, Side};
-            let side = match &reader {
-                Some(_) => Some(super::lean_meta::proof_worker::fork(label(self)).map_err(Ex::error)?),
-                None => None,
+            let (reader, side) = match reader {
+                Some((input, slot)) => {
+                    let name = self.m.st_ref().names.display(decl_name).to_string();
+                    (Some(input), Some(super::lean_meta::proof_worker::fork(name, slot).map_err(Ex::error)?))
+                }
+                None => (None, None),
             };
             let child = matches!(side, Some(Side::Child)).then(|| Child::enter(self));
             if let (Some(reader), Some(Side::Owner(receiver))) = (reader, side) {
@@ -2343,7 +2347,7 @@ impl<C: Core> Elab<C> {
     fn finish_proof_body(&mut self, inputs: DeclBodyInputs, commit: AsyncProofCommit) -> R<Elaborated> {
         let proof_run_epoch = commit.proof_run_epoch;
         use super::lean_meta::proof_child;
-        let began = proof_child::recording().then(proof_child::thread_time);
+        let began = std::time::Instant::now();
         let decl_name = commit.decl_name;
         let result = super::lean_meta::with_proof_body_runs(self, proof_run_epoch, |me| {
             // Core.wrapAsync gives the task a copy of the macro scope supply.
@@ -2360,10 +2364,7 @@ impl<C: Core> Elab<C> {
             }
             value
         });
-        if let Some(began) = began {
-            let (module, name) = (self.m.st_ref().names.display(self.module).to_string(), self.m.st_ref().names.display(decl_name).to_string());
-            proof_child::record(&module, &name, proof_child::thread_time() - began);
-        }
+        proof_child::note(&self.m.st_ref().names.display(decl_name).to_string(), began.elapsed().as_secs_f64());
         result
     }
 

@@ -803,10 +803,10 @@ const POOL_BUILD_POLL: Duration = Duration::from_millis(500);
 /// Owned `flock`-backed machine source-lane slot. Dropping in the parent unlocks immediately (so brief helper forks
 /// holding an inherited fd never stall peers); forked children must call [`Self::disarm`] before dropping so they
 /// only close their duplicate fd without releasing the parent's lock.
-pub(super) struct PoolSlot(Option<fs::File>);
+pub(crate) struct PoolSlot(Option<fs::File>);
 
 impl PoolSlot {
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         drop(self.0.take());
     }
 }
@@ -978,7 +978,7 @@ impl PoolSlot {
 /// Reserve actual free slots at the point of admission. Shorter modules
 /// that ran alongside this one may have finished since the fork. The
 /// supervisor and the readers use the same locks and release on exit.
-pub(super) fn proof_slots(limit: usize, count: usize) -> Vec<PoolSlot> {
+pub(crate) fn proof_slots(limit: usize, count: usize) -> Vec<PoolSlot> {
     let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
     let mut next = std::process::id() as usize;
     (0..count).map_while(|_| PoolSlot::acquire(&dir, limit, &mut next)).collect()
@@ -1004,7 +1004,7 @@ struct LaneProcess {
 
 /// Share the scheduler's allocation between the module and its internal
 /// jobs. A single-module build runs outside the forked lane scheduler.
-pub(super) fn module_width() -> usize {
+pub(crate) fn module_width() -> usize {
     match LANE_WIDTH.load(std::sync::atomic::Ordering::Relaxed) {
         0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
         width => width,

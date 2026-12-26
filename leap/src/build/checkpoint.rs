@@ -5662,7 +5662,7 @@ fn withdraw_stale_with(stripe: &Stripe, artifacts: &super::artifacts::Artifacts,
 
 /// The working-set memory budget assumed per lane when sizing initial lane count and reserving headroom for newly
 /// forked lanes before their private pages materialize in `memory.current`.
-pub(super) const LANE_MEMORY: u64 = 1536 << 20;
+pub(crate) const LANE_MEMORY: u64 = 1536 << 20;
 
 fn published(dir: &Path, k: usize) -> bool { dir.join(k.to_string()).join("status.json").is_file() }
 
