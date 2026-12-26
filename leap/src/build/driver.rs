@@ -4184,7 +4184,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         () => { flush_pending_lint!(true) };
         ($barrier:expr) => {
             if $barrier && !pipeline.proofs.pending.is_empty() && crate::elab::lean_meta::proof_child::debug() {
-                eprintln!("finish at driver line {} before byte {} of {m}: tasks {} async {} lints {}", line!(), fe.file.pos, e.has_pending_lean_tasks(), !e.lints_in_place(), pipeline.pending_lints.is_empty());
+                eprintln!("finish at driver line {} before byte {} of {m}: tasks {} async {} lints {}", line!(), fe.file.pos, e.pending_task_kinds(), !e.lints_in_place(), pipeline.pending_lints.is_empty());
             }
             if let Err(status) = pipeline.finish_due(e, &cx.unloaded, stages, &mut consts, &mut first_error, $barrier) {
                 return first_error.unwrap_or(status);

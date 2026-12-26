@@ -46,6 +46,11 @@ struct SharedState {
 static SHARED_STATE: LazyLock<Mutex<SharedState>> = LazyLock::new(Default::default);
 const FAILED_ACTION: usize = 1;
 
+fn traced() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_DEBUG").is_some())
+}
+
 pub(crate) fn transit_enter(pid: u32) {
     *SHARED_STATE.lock().unwrap().in_transit.entry(pid).or_insert(0) += 1;
 }
@@ -215,6 +220,11 @@ impl Tasks {
             || !self.waiters.is_empty()
             || !self.sched.runnable.is_empty()
             || self.sched.fibers.iter().enumerate().any(|(i, f)| i != self.sched.current && i != 0 && f.is_some())
+    }
+    pub fn pending_kinds(&self) -> String {
+        format!("ready {} dependents {} events {} waiters {} runnable {} fibers {}", self.ready.iter().map(|q| q.len()).sum::<usize>(),
+            self.dependents.len(), self.event_completions.len(), self.waiters.len(), self.sched.runnable.len(),
+            self.sched.fibers.iter().enumerate().filter(|(i, f)| *i != self.sched.current && *i != 0 && f.is_some()).count())
     }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
@@ -681,6 +691,7 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
     if source.task_result().is_none() && source.task_owner() != rt.tasks.id {
         source.task_observe();
     }
+    if traced() { eprintln!("finish-task dependent: {}", rt.peek_trap_frames()); }
     rt.tasks.dependents.entry(source.addr()).or_insert_with(|| (source.to_owned(), Vec::new())).1.push(task.to_owned());
     rt.tasks.seen_completion = u64::MAX;
 }
@@ -726,6 +737,7 @@ fn schedule<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<()> {
         if priority == DEDICATED {
             start_task(rt, task);
         } else {
+            if traced() { eprintln!("finish-task ready: {}", rt.peek_trap_frames()); }
             rt.tasks.ready[priority].push_back(task);
         }
         return Ok(());

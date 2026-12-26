@@ -8723,6 +8723,10 @@ impl<C: Core> Elab<C> {
         Meta::<C>::enter_alone().is_some_and(|m| m.rt.tasks.has_pending())
     }
 
+    pub(crate) fn pending_task_kinds(&self) -> String {
+        Meta::<C>::enter_alone().map_or(String::new(), |m| m.rt.tasks.pending_kinds())
+    }
+
     /// Run stock's command linters on the info trees collected by the file frontend.
     pub(crate) fn lean_meta_frontend_linters(&mut self, stx: &crate::syntax::Syntax) -> R<()> {
         let r = self.lint_frontend(LintInput::Recorded(stx)).map(|_| ());
