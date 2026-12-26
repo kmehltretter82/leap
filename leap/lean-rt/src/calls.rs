@@ -3474,19 +3474,19 @@ pub fn register_namespace<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, n: Obj<Name>) 
 /// `Lean.getSymbolStem : Lean.Environment → Lean.Name → String`
 #[inline(always)]
 pub fn get_symbol_stem<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, decl_name: Obj<Name>) -> R<Obj<Str>> {
-    rt.call_stub(586, (env, decl_name, ))
+    rt.call_stub(577, (env, decl_name, ))
 }
 
 /// `Lean.mkMangledBoxedName : String → String`
 #[inline(always)]
 pub fn mk_mangled_boxed_name<H: Host>(rt: &mut Rt<H>, s: Obj<Str>) -> R<Obj<Str>> {
-    rt.call_stub(587, (s, ))
+    rt.call_stub(578, (s, ))
 }
 
 /// `Lean.NameSet.insert : Lean.NameSet → Lean.Name → Lean.NameSet`
 #[inline(always)]
 pub fn name_set_insert<H: Host>(rt: &mut Rt<H>, s: Obj<TreeImpl<Name, Any>>, n: Obj<Name>) -> R<Obj<TreeImpl<Name, Any>>> {
-    rt.call_stub(588, (s, n, ))
+    rt.call_stub(579, (s, n, ))
 }
 
 /// Each function's name and signature, by its index.
