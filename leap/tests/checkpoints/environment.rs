@@ -9141,3 +9141,30 @@ run_cmd do
         output_text(&out6),
     );
 }
+
+/// Files of one project open at the same time as in stock's server while the server builds the imports of each (#1087),
+/// which adds to the project's dependency set and to its modules under the files that are opening.
+#[test]
+fn lsp_files_opened_together_each_open_over_their_own_imports() {
+    use std::fs;
+    const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lsp_files_opened_together.py");
+    let fixture = Project::temporary("lsp_files_opened_together");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    std::os::unix::fs::symlink(&leap, shims.join("lean")).unwrap();
+    let messages = |lean: &std::path::Path, own: bool| -> std::collections::BTreeMap<String, Vec<Vec<String>>> {
+        let mut command = Command::new("python3");
+        command.args(["-B", SCRIPT]).arg(lean).arg(root.join(if own { "leap" } else { "stock" })).env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env("TOOLCHAIN", env!("LEAN_TOOLCHAIN"))
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        if own { command.env("HOME", &leap_home).env("LEAP_BUILD_CACHE", run_cache()); }
+        let out = run_fixture_command(&mut command);
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let expected = messages(&elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean"), false);
+    assert_eq!(expected["one server"], (100..108).map(|n| vec![n.to_string()]).collect::<Vec<_>>());
+    assert_eq!(messages(&shims.join("lean"), true), expected);
+}
