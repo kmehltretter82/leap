@@ -5771,7 +5771,7 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
 }
 
 /// What a module's elaboration imported with `Lean.importModules`.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct DynamicImports {
     /// The modules it reached outside the module's own import closure (`Core::imported_outside`): those are in no cache
     /// key at all.
