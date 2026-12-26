@@ -854,3 +854,30 @@ fn simp_fvar_order() {
 fn grind_param_suggestions() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/grind_param_suggestions.lean"))]);
 }
+
+/// Check every parsed action, printed certificate and error against the toolchain's own LRAT code.
+#[test]
+fn lrat_codec_matches_stock() {
+    let fixture = Project::temporary("lrat");
+    let root = &fixture.0;
+    let (_, home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean");
+    let lean = root.join("bin/lean");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), &lean).unwrap();
+    std::fs::write(root.join("Lrat.lean"), include_str!("../fixtures/lrat_codec.lean")).unwrap();
+    let run = |bin: &PathBuf| {
+        let out = run_fixture_command(Command::new(bin).current_dir(root).arg("Lrat.lean")
+            .env("HOME", &home).env("ELAN_HOME", &elan).env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LEAP_BUILD_CACHE", run_cache()).env_remove("XDG_CACHE_HOME")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let expected = run(&stock);
+    let actual = run(&lean);
+    assert_eq!(expected.lines().filter(|l| l.starts_with("ok ") || l.starts_with("error ")).count(), 2263);
+    for (i, (a, b)) in actual.split_inclusive('\n').zip(expected.split_inclusive('\n')).enumerate() {
+        assert_eq!(a, b, "LRAT output line {}", i + 1);
+    }
+    assert_eq!(actual.len(), expected.len());
+}
