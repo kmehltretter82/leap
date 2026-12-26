@@ -607,7 +607,8 @@ impl<C: Core> Elab<C> {
             let body_inst = self.m.instantiate_mvars(body);
             body = self.replace_fvar_m(e.r_id, punit_unit, body_inst)?;
             self.m.set_lctx(e.lctx_with_x);
-            body = self.m.mk_let_fvars(&[e.x_id], body, false)?;
+            let body_inst = self.m.instantiate_mvars(body);
+            body = self.m.mk_let_fvars(&[e.x_id], body_inst, false)?;
         }
         Ok(body)
     }
