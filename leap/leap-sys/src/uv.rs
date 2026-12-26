@@ -762,7 +762,7 @@ pub fn tmpdir() -> Result<Vec<u8>, i32> { buffered(uv_os_tmpdir, libc::PATH_MAX 
 pub fn hostname() -> Result<Vec<u8>, i32> { buffered(uv_os_gethostname, 256) }
 pub fn exepath() -> Result<Vec<u8>, i32> {
     use std::os::unix::ffi::OsStringExt;
-    std::env::current_exe().map(|p| p.into_os_string().into_vec()).map_err(io_err)
+    crate::process::current_exe().map(|p| p.into_os_string().into_vec()).map_err(io_err)
 }
 pub fn process_title() -> Result<Vec<u8>, i32> {
     let mut buf = [0 as c_char; 512];

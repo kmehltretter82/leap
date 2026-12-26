@@ -283,7 +283,7 @@ impl Watchdog {
             serde_json::to_value(init_progress).expect("serialize LeanFileProgressParams"),
         ));
 
-        let exe = std::env::current_exe()?;
+        let exe = leap_sys::process::current_exe()?;
         let mut cmd = Command::new(exe);
         cmd.arg("lsp-worker")
             .env(super::template::WATCHDOG, std::process::id().to_string())

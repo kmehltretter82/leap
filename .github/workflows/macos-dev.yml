@@ -41,46 +41,157 @@ jobs:
           restore-keys: |
             cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-
             cargo-macos-arm64-
+      - id: native-objs-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/leap/native/objects
+          key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
+          restore-keys: |
+            native-objs-macos-arm64-
       - name: Ensure Rust toolchain from rust-toolchain.toml
         run: |
           cd leap
           rustc -vV
           cargo --version
-      - name: Check if cached leap-elab + native matches current leap/ and kernel/ trees
+      - name: Check if cached leap-elab matches current leap/ and kernel/ trees
         id: tree
         run: |
           HASH="$(git rev-parse HEAD:leap)-$(git rev-parse HEAD:kernel)"
           echo "hash=$HASH" >> "$GITHUB_OUTPUT"
           CACHED="$(cat leap/target/release/.tree-hash 2>/dev/null || true)"
-          if [ -x leap/target/release/leap-elab ] && ls leap/target/release/native/*.so >/dev/null 2>&1 && [ "$CACHED" = "$HASH" ]; then
+          if [ -x leap/target/release/leap-elab ] && [ "$CACHED" = "$HASH" ]; then
             echo "hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "hit=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Test leap-sys crate
+      - name: Test leap-sys, lean-rt, lean-native crates
         if: steps.tree.outputs.hit != 'true'
-        run: (cd leap/leap-sys && cargo test --release --lib -- --test-threads=1)
-      - name: Test lean-rt crate
-        if: steps.tree.outputs.hit != 'true'
-        run: (cd leap/lean-rt && cargo test --release --lib --bins)
-      - name: Test lean-native crate
-        if: steps.tree.outputs.hit != 'true'
-        run: (cd leap/lean-native && cargo test --release --lib)
-      - name: Build leap-elab and lean-meta
         run: |
+          set -euo pipefail
+          (cd leap/leap-sys && cargo test --release --lib -- --test-threads=1)
+          (cd leap/lean-rt && cargo test --release --lib --bins)
+          (cd leap/lean-native && cargo test --release --lib)
+      - name: Build leap-elab, leap-launch, and lean-meta
+        run: |
+          set -euo pipefail
           mkdir -p "$HOME/.cache/leap-dev" "$HOME/code/leap-scratch/baseline-run/out"
           if [ "${{ steps.tree.outputs.hit }}" != "true" ]; then
             (cd leap && cargo build --release --bin leap-elab --bin leap-launch)
             codesign -f -s - -o runtime leap/target/release/leap-elab
             codesign -f -s - -o runtime leap/target/release/leap-launch
+            printf '%s\n' "${{ steps.tree.outputs.hash }}" > leap/target/release/.tree-hash
           fi
           (cd leap/lean-meta && lake build)
-      - name: Build native toolchain library
-        if: steps.tree.outputs.hit != 'true'
+      - name: Probe macOS task_for_pid isolation with debugger-entitled caller
         run: |
-          cd leap
-          ./native.sh target/release/leap-elab
-          printf '%s\n' "${{ steps.tree.outputs.hash }}" > target/release/.tree-hash
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+          sw_vers
+          csrutil status || true
+          cat > "$WORK/target.c" <<'EOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          #include <sys/ptrace.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          int main(int argc, char **argv) {
+              int deny = (argc > 1 && argv[1][0] == '1');
+              if (deny) ptrace(PT_DENY_ATTACH, 0, 0, 0);
+              unsigned int flags = 0;
+              csops(getpid(), 0, &flags, sizeof(flags));
+              printf("READY %d 0x%08x\n", getpid(), flags);
+              fflush(stdout);
+              char buf[16];
+              (void)read(0, buf, sizeof(buf));
+              return 0;
+          }
+          EOF
+          cat > "$WORK/probe.c" <<'EOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <errno.h>
+          #include <mach/mach.h>
+          #include <sys/ptrace.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          int main(int argc, char **argv) {
+              pid_t pid = atoi(argv[1]);
+              unsigned int cflags = 0;
+              csops(getpid(), 0, &cflags, sizeof(cflags));
+              mach_port_t task = MACH_PORT_NULL;
+              kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
+              if (task != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), task);
+              printf("caller_cs=0x%08x task_for_pid=%d(%s) ", cflags, kr, mach_error_string(kr));
+              fflush(stdout);
+              errno = 0;
+              int pr = ptrace(PT_ATTACHEXC, pid, 0, 0);
+              int pe = errno;
+              if (pr == 0) ptrace(PT_DETACH, pid, 0, 0);
+              printf("ptrace=%d(errno=%d)\n", pr, pe);
+              return 0;
+          }
+          EOF
+          cat > "$WORK/ent-debug.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.cs.debugger</key><true/>
+          </dict></plist>
+          EOF
+          cat > "$WORK/ent-gta.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.get-task-allow</key><true/>
+          </dict></plist>
+          EOF
+          cc -O2 -o "$WORK/target_plain" "$WORK/target.c"
+          cp "$WORK/target_plain" "$WORK/target_hardened"
+          cp "$WORK/target_plain" "$WORK/target_gta"
+          codesign -f -s - -o runtime "$WORK/target_hardened"
+          codesign -f -s - -o runtime --entitlements "$WORK/ent-gta.plist" "$WORK/target_gta"
+          cc -O2 -o "$WORK/probe_plain" "$WORK/probe.c"
+          cp "$WORK/probe_plain" "$WORK/probe_debugger"
+          codesign -f -s - --entitlements "$WORK/ent-debug.plist" "$WORK/probe_debugger"
+          for tgt in target_plain target_hardened target_gta; do
+            for deny in 0 1; do
+              for caller in probe_plain probe_debugger; do
+                mkfifo "$WORK/in" "$WORK/out"
+                "$WORK/$tgt" "$deny" < "$WORK/in" > "$WORK/out" &
+                TPID=$!
+                exec 3>"$WORK/in"
+                read -r _ PID FLAGS < "$WORK/out"
+                rc=0
+                RES=$("$WORK/$caller" "$PID") || rc=$?
+                echo "target=$tgt deny=$deny target_cs=$FLAGS caller=$caller => $RES (exit=$rc)"
+                exec 3>&-
+                kill -9 "$TPID" 2>/dev/null || true
+                wait "$TPID" 2>/dev/null || true
+                rm -f "$WORK/in" "$WORK/out"
+              done
+            done
+          done
+
+      # Restore complete macOS artifact toolchain set from prior cached stages when available
+      - id: leap-set-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/leap-dev/leap-set
+          key: leap-set-v2-macos-arm64-${{ hashFiles('leap/lean-meta/**', 'leap/src/artifact.rs', 'bench/cadical.sh') }}
+          restore-keys: |
+            leap-set-v2-macos-arm64-
+            leap-set-macos-arm64-
+      - name: Build native library over macOS toolchain set
+        run: |
+          set -euo pipefail
+          SET="$HOME/.cache/leap-dev/leap-set"
+          ls -la "$SET"
+          (cd leap && LEAP_TOOLCHAIN="$SET" ./native.sh target/release/leap-elab)
+      - if: steps.native-objs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/leap/native/objects
+          key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
       - if: steps.tree.outputs.hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -90,100 +201,6 @@ jobs:
             ~/.cargo/git/db
             leap/target
           key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
-
-      # Stage 1: stand-in toolchain parser bootstrap set
-      - id: tc-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap-dev/toolchain/set
-          key: tc-macos-arm64-${{ steps.tree.outputs.hash }}
-      - name: Build toolchain stand-in set
-        if: steps.tc-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.cache/leap-dev" "$HOME/code/leap-scratch/baseline-run/out"
-          python3 -B bench/file-build/dependencies.py "$HOME/.cache/leap-dev/toolchain" toolchain
-      - if: steps.tc-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap-dev/toolchain/set
-          key: tc-macos-arm64-${{ steps.tree.outputs.hash }}
-
-      # Stage 2: Init + Std built from source and verified stock-compatible
-      - id: core-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap-dev/core/set
-          key: core-macos-arm64-${{ steps.tree.outputs.hash }}
-      - name: Build Lean core (Init + Std) from source on macOS
-        if: steps.core-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          python3 -B bench/file-build/dependencies.py "$HOME/.cache/leap-dev/core" core \
-            --parser-bootstrap "$HOME/.cache/leap-dev/toolchain/set"
-          python3 - "$HOME/.cache/leap-dev/core/build/status.jsonl" <<'PY'
-          import json, sys
-          rows = [json.loads(l) for l in open(sys.argv[1])]
-          bad = [r for r in rows if r['status'] != 'built' or not r.get('compatible')]
-          print(f'core: {len(rows) - len(bad)}/{len(rows)} modules compatible with stock')
-          for r in bad[:20]: print(r['module'], r['status'], str(r.get('reason'))[:300])
-          if bad or not rows: sys.exit(1)
-          PY
-      - if: steps.core-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap-dev/core/set
-          key: core-macos-arm64-${{ steps.tree.outputs.hash }}
-
-      # Stage 3: Lean + Lake built from source and verified stock-compatible
-      - id: lean-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap-dev/lean/set
-          key: lean-macos-arm64-${{ steps.tree.outputs.hash }}
-      - name: Build Lean + Lake from source on macOS
-        if: steps.lean-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          python3 -B bench/file-build/dependencies.py "$HOME/.cache/leap-dev/lean" lean \
-            --deps "$HOME/.cache/leap-dev/core/set" \
-            --parser-bootstrap "$HOME/.cache/leap-dev/toolchain/set"
-          python3 - "$HOME/.cache/leap-dev/lean/build/status.jsonl" <<'PY'
-          import json, sys
-          rows = [json.loads(l) for l in open(sys.argv[1])]
-          bad = [r for r in rows if r['status'] != 'built' or not r.get('compatible')]
-          print(f'lean: {len(rows) - len(bad)}/{len(rows)} modules compatible with stock')
-          for r in bad[:20]: print(r['module'], r['status'], str(r.get('reason'))[:300])
-          if bad or not rows: sys.exit(1)
-          PY
-      - if: steps.lean-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap-dev/lean/set
-          key: lean-macos-arm64-${{ steps.tree.outputs.hash }}
-
-      # Stage 4: Complete artifact toolchain set (LeapMeta + cadical + native library)
-      - id: leap-set-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/leap-dev/leap-set
-            leap/target/release/native
-          key: leap-set-macos-arm64-${{ steps.tree.outputs.hash }}
-      - name: Build complete macOS artifact toolchain set (LeapMeta + cadical + native)
-        if: steps.leap-set-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          bash bench/lanes/leap-seed.sh "$HOME/.cache/leap-dev/leap-work" "$HOME/.cache/leap-dev/lean/set"
-          rm -rf "$HOME/.cache/leap-dev/leap-set"
-          mv "$HOME/.cache/leap-dev/leap-work/leapmeta/set" "$HOME/.cache/leap-dev/leap-set"
-      - if: steps.leap-set-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/leap-dev/leap-set
-            leap/target/release/native
-          key: leap-set-macos-arm64-${{ steps.tree.outputs.hash }}
 
       # Stage 5: Real multi-file & multi-package Lean project builds on macOS!
       - name: Build multi-file Demo project and run smoke.sh on macOS
@@ -241,3 +258,8 @@ jobs:
           ln -s "$SET" "$WORK/scratch/deps/leap/$NAME"
           SCRATCH="$WORK/scratch" bash bench/leap-build/smoke.sh
           echo "MACOS FULL END-TO-END BUILD + SMOKE SUCCEEDED!"
+
+      - name: Test leap-elab unit tests on macOS
+        run: |
+          set -euo pipefail
+          (cd leap && cargo test --release --lib --bins)

@@ -657,7 +657,7 @@ impl BuildKernel {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            std::env::current_exe().expect("current_exe")
+            leap_sys::process::current_exe().expect("current_exe")
         }
     }
 
@@ -6516,10 +6516,12 @@ pub fn serve() {
         leap_sys::process::exit_now(1);
     }
     #[cfg(target_os = "macos")]
-    if let Some(iso) = leap_sys::process::kernel_worker_isolation() && iso.get_task_allow {
+    if let Some(iso) = leap_sys::process::kernel_worker_isolation()
+        && (!iso.hardened_runtime || iso.get_task_allow)
+    {
         eprintln!(
-            "warning: kernel-worker has com.apple.security.get-task-allow set (cs_flags={:#x}); same-user task_for_pid isolation is reduced",
-            iso.cs_flags
+            "warning: kernel-worker lacks full macOS code-signing isolation (hardened_runtime={}, get_task_allow={}, cs_flags={:#x}); same-user task_for_pid isolation is reduced",
+            iso.hardened_runtime, iso.get_task_allow, iso.cs_flags
         );
     }
     if std::env::var_os("LEAP_NO_INSTR").is_some() {
@@ -7541,7 +7543,17 @@ mod tests {
         let mut kernel = BuildKernel::start_bin(&bin).unwrap();
         let pid = kernel.worker_pid().unwrap();
         assert!(std::process::Command::new("kill").args(["-STOP", &pid.to_string()]).status().unwrap().success());
-        let state = || std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().rsplit_once(") ").unwrap().1.chars().next().unwrap();
+        let state = || {
+            #[cfg(target_os = "linux")]
+            {
+                std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().rsplit_once(") ").unwrap().1.chars().next().unwrap()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let out = std::process::Command::new("ps").args(["-o", "state=", "-p", &pid.to_string()]).output().unwrap();
+                String::from_utf8_lossy(&out.stdout).trim().chars().next().unwrap_or('?')
+            }
+        };
         while state() != 'T' { assert_ne!(state(), 'Z', "the kernel process ended before it was stopped"); pause(); }
         let BuildKernel::Background(worker) = &mut kernel else { unreachable!() };
         worker.request(&Request::PublishFrozen);
@@ -10922,10 +10934,19 @@ mod tests {
         base.register_modules(&[(0, "M1".into()), (1, "M2".into()), (2, "M3".into())]).unwrap();
         let worker_pid = base.worker_pid().expect("background kernel worker pid");
         let threads_of = || -> usize {
-            std::fs::read_to_string(format!("/proc/{worker_pid}/status"))
-                .ok()
-                .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Threads:")?.trim().parse::<usize>().ok()))
-                .unwrap_or(0)
+            #[cfg(target_os = "linux")]
+            {
+                std::fs::read_to_string(format!("/proc/{worker_pid}/status"))
+                    .ok()
+                    .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Threads:")?.trim().parse::<usize>().ok()))
+                    .unwrap_or(0)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let out = std::process::Command::new("ps").args(["-M", "-p", &worker_pid.to_string()]).output().ok();
+                // Header line plus one line per thread.
+                out.map_or(0, |o| String::from_utf8_lossy(&o.stdout).lines().count().saturating_sub(1))
+            }
         };
         let baseline_threads = threads_of();
         let mut st = Store::empty();

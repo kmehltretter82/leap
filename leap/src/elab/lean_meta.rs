@@ -3398,7 +3398,7 @@ impl<C: Core> Meta<C> {
                 .filter_map(|d| d.parent().and_then(|p| p.parent()).map(|p| p.join("bin/lean")))
                 .find(|p| p.exists())
                 .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| std::env::current_exe().expect("the toolchain executable").display().to_string())
+                .unwrap_or_else(|| leap_sys::process::current_exe().expect("the toolchain executable").display().to_string())
         };
         {
             let runs = startup_runs;
@@ -7039,7 +7039,7 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
     }
     #[cfg(not(test))]
     {
-        let exe = std::env::current_exe().expect("this executable");
+        let exe = leap_sys::process::current_exe().expect("this executable");
         let status = std::process::Command::new(exe)
             .arg("native-env")
             .args(in_cache.then_some("--cache"))
@@ -7053,7 +7053,7 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
 }
 
 fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, profile: bool) -> String {
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     let binary = hashes.file(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
     let images = toolchain_images(path).into_iter().map(|(name, p)| {
         let hash = artifact_ir_hash(&name).unwrap_or_else(|| hashes.hash(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
@@ -7063,7 +7063,7 @@ fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, pr
 }
 
 fn bundled_toolchain_library_path(key: &str) -> std::path::PathBuf {
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     exe.parent().expect("the binary's directory").join("native").join(format!("{key}.so"))
 }
 

@@ -1343,6 +1343,21 @@ pub fn recv_same_uid_dgram(
     }
 }
 
+/// Canonical path to the running executable. On Linux `std::env::current_exe()` reads `/proc/self/exe` and already
+/// resolves symlinks; on macOS `_NSGetExecutablePath` preserves the invoked symlink (such as `bin/leap` -> `leap-elab`),
+/// so canonicalize it so subprocesses and release-root lookups see the real binary path.
+pub fn current_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    {
+        Ok(exe)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
+    }
+}
+
 /// Per-user temporary directory (`confstr(_CS_DARWIN_USER_TEMP_DIR)` on macOS, `std::env::temp_dir()` on Linux).
 pub fn user_temp_dir() -> io::Result<PathBuf> {
     #[cfg(not(target_os = "macos"))]
@@ -1531,11 +1546,12 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
     const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
     // SAFETY: `proc_listallpids`, `proc_pidinfo`, and `proc_pidfdinfo` fill caller-provided buffers of the stated byte sizes.
     unsafe {
-        let nbytes = libc::proc_listallpids(std::ptr::null_mut(), 0);
-        if nbytes <= 0 {
+        // `proc_listallpids(NULL, 0)` returns the number of PIDs (not bytes).
+        let npids_est = libc::proc_listallpids(std::ptr::null_mut(), 0);
+        if npids_est <= 0 {
             return Ok(false);
         }
-        let mut pids = vec![0 as libc::pid_t; (nbytes as usize / size_of::<libc::pid_t>()) + 64];
+        let mut pids = vec![0 as libc::pid_t; npids_est as usize + 64];
         let count = libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::pid_t>()) as libc::c_int);
         if count <= 0 {
             return Ok(false);

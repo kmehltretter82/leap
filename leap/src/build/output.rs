@@ -9,7 +9,11 @@ use std::sync::OnceLock;
 
 const DESTINATION: &str = "LEAP_BUILD_ERROR_SOCKET";
 const EXIT: i32 = 74;
+#[cfg(target_os = "linux")]
 const MAX_MESSAGE: usize = 8192;
+// macOS default `net.local.dgram.maxdgram` is 2048 bytes.
+#[cfg(not(target_os = "linux"))]
+const MAX_MESSAGE: usize = 2048;
 pub(crate) const WARNING: &str = "warning: ";
 
 pub(crate) struct Errors {

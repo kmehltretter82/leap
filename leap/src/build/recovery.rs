@@ -358,7 +358,7 @@ fn run_worker_loop(worker: &mut Command, out: &Path, work: &Path, striped: bool)
 
 fn run(args: &[String], out: &Path, work: &Path) -> std::io::Result<i32> {
     let active_file = work.join("active.json");
-    let mut worker = Command::new(std::env::current_exe()?);
+    let mut worker = Command::new(leap_sys::process::current_exe()?);
     worker.arg("build-worker").args(args).env(RECOVERY, work).env(super::partial::FAILURE_VAR, work.join(super::partial::FAILURE_FILE));
     // The worker owns a live kernel process, so it must stop when its supervisor dies.
     leap_sys::process::die_with_parent_cmd(&mut worker);

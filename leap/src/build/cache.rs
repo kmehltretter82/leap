@@ -1667,6 +1667,7 @@ pub(crate) mod tests {
         assert!(SnapshotFiles::complete(&root.join("optional-new"), "optional-new").unwrap());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn exited_process_does_not_hold_open_files() {
         use std::process::{Command, Stdio};

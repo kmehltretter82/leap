@@ -280,7 +280,7 @@ fn build_with(
     // with the arguments after it but the program's (run_module_main).
     let app = match app_path { Some(file) => App::File(file.to_path_buf()), None => App::Rerun({
         let path = |p: &Path| std::path::absolute(p).expect("an absolute path").display().to_string();
-        let exe = std::env::current_exe().expect("this executable").display().to_string();
+        let exe = leap_sys::process::current_exe().expect("this executable").display().to_string();
         let mut head = vec![exe, "build".into()];
         head.extend(inputs.args());
         let mut tail: Vec<String> = parser_bootstrap.iter().flat_map(|p| ["--parser-bootstrap".into(), path(p)]).collect();

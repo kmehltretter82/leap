@@ -931,7 +931,7 @@ pub fn configure_release_env() {
 }
 
 pub(crate) fn exe_root() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = leap_sys::process::current_exe().ok()?;
     let bin = exe.parent()?;
     bin.parent().map(Path::to_path_buf)
 }
@@ -1406,7 +1406,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
                 }
             }
             let mut path_entries: Vec<PathBuf> = Vec::new();
-            if let Ok(exe) = std::env::current_exe()
+            if let Ok(exe) = leap_sys::process::current_exe()
                 && let Some(dir) = exe.parent()
             {
                 path_entries.push(dir.to_path_buf());
@@ -2526,7 +2526,7 @@ fn build_standalone_file(
     let json = serde_json::to_string(&plan).expect("serialize standalone plan");
     std::fs::write(&plan_path, json).unwrap_or_else(|e| fail(&format!("{}: {e}", plan_path.display())));
     let out = temp.path().join("build");
-    let mut build = Command::new(std::env::current_exe().expect("this executable"));
+    let mut build = Command::new(leap_sys::process::current_exe().expect("this executable"));
     own_build(&mut build);
     build
         .arg("build")
@@ -3513,7 +3513,7 @@ impl Workspace {
         if cfg.reconfigure {
             return None;
         }
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let resolver = self.resolver_path();
         let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, targets));
         let cached = plan_cache::lookup(&entry, &resolver_given(&resolver, &self.base));
@@ -3530,7 +3530,7 @@ impl Workspace {
         if cfg.reconfigure {
             return None;
         }
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let resolver = self.resolver_path();
         let ctx = plan_cache::context_key(&resolver, &leap, &self.dir, &self.prefix);
         let skip_owned: Vec<String> = skip_targets
@@ -4045,7 +4045,7 @@ impl Workspace {
         let cfg = BuildCfg { olean_only: cfg.olean_only || !self.runs_jobs(), ..cfg };
         let diag_plan_path = self.state.join("plan.json");
         // Lake's resolver is a program of leap's own, run as leap-elab (`IO.appPath`).
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let resolver = self.resolver_path();
         let given = resolver_given(&resolver, &self.base);
         let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, targets));
@@ -5046,7 +5046,7 @@ impl Workspace {
         let log_path = work.join("warm.log");
         let Ok(log_file) = std::fs::File::create(&log_path) else { return };
         let Ok(err_file) = log_file.try_clone() else { return };
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Ok(exe) = leap_sys::process::current_exe() else { return };
         let mut build = Command::new(exe);
         own_build(&mut build);
         build
@@ -5407,7 +5407,7 @@ impl Workspace {
                 (!is_deps && oleans.is_empty()).then_some((&present, &ws_covered_names, &*native_keys)),
                 cfg,
             );
-            let mut build = Command::new(std::env::current_exe().expect("this executable"));
+            let mut build = Command::new(leap_sys::process::current_exe().expect("this executable"));
             own_build(&mut build);
             build.arg("build").arg("--plan").arg(run_plan_guard.path()).arg(&build_base).arg(out);
             if let Some(file) = checked { build.arg("--lean-file").arg(file); }
@@ -5800,7 +5800,7 @@ impl Workspace {
         let names: String = modules.iter().map(|m| format!("{}\n", m.name)).collect();
         std::fs::write(&list, names).unwrap_or_else(|e| fail(&format!("{}: {e}", list.display())));
         let _ = std::fs::remove_file(&out);
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let res = resolver(&self.base);
         let args = [String::from("stock"), list.display().to_string(), out.display().to_string(), self.prefix.display().to_string(),
             String::from(STOCK_GITHASH)];
@@ -5830,7 +5830,7 @@ impl Workspace {
         if !program_set_cached(&self.base, "resolver", "LakeOptions", LAKE_OPTIONS) {
             return None;
         }
-        let leap = std::env::current_exe().ok()?;
+        let leap = leap_sys::process::current_exe().ok()?;
         let res = resolver(&self.base);
         let mut names: Vec<String> = modules.iter().map(|m| m.name.clone()).collect();
         names.sort();
@@ -5903,7 +5903,7 @@ impl Workspace {
         if !program_set_cached(&self.base, "resolver", "LakeOptions", LAKE_OPTIONS) {
             return None;
         }
-        let leap = std::env::current_exe().ok()?;
+        let leap = leap_sys::process::current_exe().ok()?;
         let res = resolver(&self.base);
         let githash = resolver_githash(&res);
         let given = self.native_check_given(&res);
@@ -6263,7 +6263,7 @@ impl Workspace {
     fn driver(&self, kind: &str) -> Driver {
         let out = self.state.join(format!("{kind}-driver-{}.json", unique_suffix()));
         let _out_guard = TempPath::new(out.clone());
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let (sysroot, search) = self.prepare_lake_sysroot(&leap);
         let args = [String::from("driver"), kind.into(), out.display().to_string(), sysroot.display().to_string()];
         let res = resolver(&self.base);
@@ -6282,7 +6282,7 @@ impl Workspace {
     /// Run package `package`'s script `name` with the arguments `args`, as `lake test` and `lake lint` run a script
     /// driver: its exit status, its output printed as it runs.
     fn run_script(&self, package: &str, name: &str, args: &[String]) -> i32 {
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let (sysroot, search) = self.prepare_lake_sysroot(&leap);
         let args: Vec<String> = ["script", package, name, &sysroot.display().to_string()].into_iter().map(String::from)
             .chain(args.iter().cloned()).collect();
@@ -6300,7 +6300,7 @@ impl Workspace {
         let _list_guard = TempPath::new(list.clone());
         let lines: String = plan.custom_targets.iter().map(|t| format!("{} {}\n", t.package, t.target)).collect();
         std::fs::write(&list, &lines).unwrap_or_else(|e| fail(&format!("{}: {e}", list.display())));
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let (sysroot, search) = self.prepare_lake_sysroot(&leap);
         let args = [String::from("custom-targets"), list.display().to_string(), sysroot.display().to_string()];
         let res = resolver(&self.base);
@@ -6355,7 +6355,7 @@ impl Workspace {
         // The Lean installation the resolver's Lake runs with (`loadWorkspaceHere`'s install path): `bin/lean`, leap, and
         // `include/lean`, Lean's C headers, which a package's `buildO` compiles against (`getLeanIncludeDir`), as stock's
         // toolchain has them.
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let (sysroot, search) = self.prepare_lake_sysroot(&leap);
         let _ = std::fs::remove_file(&built);
         let res = resolver(&self.base);
@@ -7491,7 +7491,7 @@ impl Workspace {
     /// (LakeOptions' `update`): the exit status, Lake's output printed as it runs.
     fn update(&self, packages: &[String], cfg: BuildCfg) -> i32 {
         log_progress(cfg, "Updating the workspace's dependencies...");
-        let leap = std::env::current_exe().expect("this executable");
+        let leap = leap_sys::process::current_exe().expect("this executable");
         let (sysroot, search) = self.prepare_lake_sysroot(&leap);
         let args: Vec<String> = ["update".to_string(), sysroot.display().to_string()].into_iter().chain(packages.iter().cloned()).collect();
         let resolver = self.prepared_resolver(cfg);
@@ -7847,7 +7847,7 @@ impl Workspace {
         let log = self.state.join("completion.log");
         let Ok(out) = std::fs::File::create(&log) else { return };
         let Ok(err) = out.try_clone() else { return };
-        let mut child = std::process::Command::new(std::env::current_exe().expect("this executable"));
+        let mut child = std::process::Command::new(leap_sys::process::current_exe().expect("this executable"));
         std::os::unix::process::CommandExt::arg0(&mut child, "leap");
         std::os::unix::process::CommandExt::process_group(&mut child, 0);
         // A command of its own, not of this build's: neither its evictions' file nor its language server's set.
@@ -8201,7 +8201,7 @@ impl Workspace {
         let base = crate::build::deps::Layers::read(&self.set())
             .unwrap_or_else(|| fail(&format!("{}: a workspace set without layers", self.set().display()))).base;
         let toolchain = crate::build::deps::DependencySet::read_key(&self.base);
-        let runtime = std::env::current_exe().expect("this executable").display().to_string();
+        let runtime = leap_sys::process::current_exe().expect("this executable").display().to_string();
         crate::launch::write_executable(&self.exe_path(exe), &crate::launch::Payload {
             runtime, toolchain: crate::artifact::hex(&toolchain), root: exe.root.clone(), modules, base });
     }
@@ -10935,7 +10935,7 @@ fn resolver_given(resolver: &Path, base: &Path) -> [(&'static str, String); 2] {
 pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<String, serde_json::Value> {
     let toolchain = std::env::var_os("LEAP_TOOLCHAIN").map_or_else(toolchain_set, PathBuf::from);
     let resolver_path = resolver_path_for(&toolchain);
-    let leap = std::env::current_exe().expect("this executable");
+    let leap = leap_sys::process::current_exe().expect("this executable");
     let prefix = toolchain_prefix();
     let entry = crate::elab::lean_meta::cache_dir().join("options")
         .join(plan_cache::key(&resolver_path, &leap, dir, &prefix, &[]));
@@ -11113,7 +11113,7 @@ pub fn bundle_programs_command(args: &[String]) -> i32 {
         let manifest_path = dest.join("built.json");
         write_output(&manifest_path, serde_json::to_vec(&manifest).expect("serialize bundled program manifest"));
         if kind == "resolver" {
-            let leap = std::env::current_exe().expect("this executable");
+            let leap = leap_sys::process::current_exe().expect("this executable");
             let cwd = std::env::current_dir().expect("current directory");
             let args = [String::from("frontend-options")];
             let (code, _, output) = run_resolver(&set_dir, &args, &leap, &cwd, &[on.clone(), work_home.clone()]);
@@ -11151,7 +11151,7 @@ fn bundle_prebuilt_pkg_configs(
     toolchain_env: &(&str, String),
     home_env: &(&str, String),
 ) {
-    let leap = std::env::current_exe().expect("this executable");
+    let leap = leap_sys::process::current_exe().expect("this executable");
     let tc_key = crate::artifact::hex(&base_set.key());
     let githash = resolver_githash(resolver_set);
     let temp = TempDir::new("leap-bundle-pkgcfg");
@@ -11330,7 +11330,7 @@ fn toolchain_startup_snapshots(base: &Path, home: &Path) -> Result<(), String> {
     let plan_path = work.join("plan.json");
     write(&plan_path, plan.to_string().as_bytes())?;
     let build_out = work.join("build");
-    let mut build = Command::new(std::env::current_exe().map_err(|e| format!("this executable: {e}"))?);
+    let mut build = Command::new(leap_sys::process::current_exe().map_err(|e| format!("this executable: {e}"))?);
     own_build(&mut build);
     build
         .arg("build")
@@ -11413,7 +11413,7 @@ pub fn meta_export(args: &[String]) -> i32 {
     let program = meta_export_program(&set);
     let mut run = vec![String::from("meta"), out.display().to_string()];
     run.extend(rest.iter().cloned());
-    let leap = std::env::current_exe().expect("this executable");
+    let leap = leap_sys::process::current_exe().expect("this executable");
     let (code, _, output) = run_main(&program, "Leap.TermElab", &run, &leap, &std::env::current_dir().expect("the current directory"), &[]);
     std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the exporter's output");
     code
@@ -11652,7 +11652,7 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     std::fs::write(&plan_path, plan.to_string()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = work.join("build");
     let exe = {
-        let cur = std::env::current_exe().expect("this executable");
+        let cur = leap_sys::process::current_exe().expect("this executable");
         #[cfg(test)]
         {
             cur.ancestors()
@@ -11787,7 +11787,7 @@ fn rerun_past_cache_misses() -> i32 {
     let mut argv = std::env::args_os();
     let arg0 = argv.next().expect("the command's name");
     let rest: Vec<std::ffi::OsString> = argv.collect();
-    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("this program's path: {e}")));
+    let exe = leap_sys::process::current_exe().unwrap_or_else(|e| fail(&format!("this program's path: {e}")));
     leap_sys::process::install_managed_child_signals();
     let mut retried = std::collections::BTreeSet::new();
     let mut without_baselines = false;
@@ -12018,7 +12018,7 @@ fn run_program_core(
     let plan_path = dir.join("plan.json");
     write_atomic(&plan_path, plan.to_string().as_bytes()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = dir.join("build");
-    let mut build = Command::new(std::env::current_exe().map_err(|e| format!("this executable: {e}"))?);
+    let mut build = Command::new(leap_sys::process::current_exe().map_err(|e| format!("this executable: {e}"))?);
     own_build(&mut build);
     build.arg("build").arg("--plan").arg(plan_path).arg(set).arg(&out).arg(&run_main).arg("--app-path").arg(app)
         .arg("--run-main").args(args)
@@ -12382,7 +12382,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
         Err(e) => e.exit(),
     };
     print(&messages);
-    let leap = std::env::current_exe().expect("this executable");
+    let leap = leap_sys::process::current_exe().expect("this executable");
     run_main_live(&set, &module, rest, &leap, &std::env::current_dir().expect("the current directory"), &[])
 }
 
@@ -12686,7 +12686,7 @@ fn try_workspace_plan_with_progress(
     targets: &[String],
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<Plan, (String, Option<crate::build::plan::WorkspaceLayout>)> {
-    let leap = std::env::current_exe().map_err(|e| (e.to_string(), None))?;
+    let leap = leap_sys::process::current_exe().map_err(|e| (e.to_string(), None))?;
     let resolver_path = ws.resolver_path();
     let githash = resolver_githash(&resolver_path);
     let given = resolver_given(&resolver_path, &ws.base);
@@ -13221,7 +13221,7 @@ fn try_cached_lsp_plan(ws: &Workspace, file_in_ws: &Path, file_spec: &str) -> (O
     if !program_set_cached(&ws.base, "resolver", "LakeOptions", LAKE_OPTIONS) {
         return (None, None);
     }
-    let Ok(leap) = std::env::current_exe() else {
+    let Ok(leap) = leap_sys::process::current_exe() else {
         return (None, None);
     };
     let resolver = resolver(&ws.base);
@@ -13583,7 +13583,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
                 // Build (or, under `never`, only convert/restore existing stock `.olean`s and cached
                 // artifacts for) ONLY the imported modules (never the open file itself) via a child
                 // `leap` build so any failure cannot abort the worker process and progress streams live.
-                let mut cmd = Command::new(std::env::current_exe().expect("current exe"));
+                let mut cmd = Command::new(leap_sys::process::current_exe().expect("current exe"));
                 own_build(&mut cmd);
                 cmd.arg("-d")
                     .arg(&ws.dir)
@@ -14300,7 +14300,7 @@ mod tests {
         }
         let file = std::env::temp_dir().join(format!("leap-not-a-directory-{}", std::process::id()));
         std::fs::write(&file, b"a file").unwrap();
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
+        let out = std::process::Command::new(leap_sys::process::current_exe().unwrap())
             .args(["--exact", "cli::tests::a_toolchain_snapshot_without_its_work_directory_is_an_error", "--nocapture"])
             .env(CHILD, "1").env("TMPDIR", &file).output().unwrap();
         let _ = std::fs::remove_file(&file);
@@ -14516,10 +14516,15 @@ mod tests {
         std::fs::write(&dep_c, "#include <stdint.h>\nuint32_t nosoname_secret(uint32_t x) { return x + 77; }\n").unwrap();
         std::fs::write(&caller_c, "#include <stdint.h>\nextern uint32_t nosoname_secret(uint32_t x);\nuint32_t call_secret(uint32_t x) { return nosoname_secret(x) + 1; }\n").unwrap();
 
-        // Build shared library WITHOUT -Wl,-soname so ELF records the linked pathname in DT_NEEDED.
+        // Build shared library WITHOUT -Wl,-soname so ELF records the linked pathname in DT_NEEDED
+        // (on macOS, use @rpath so copying the identical dylib to dir_b resolves via each output's LC_RPATH).
         let lib_a = dir_a.join("libnosoname.so");
-        assert!(std::process::Command::new("cc")
-            .args(["-shared", "-fPIC", "-o"])
+        let mut cc_lib = std::process::Command::new("cc");
+        cc_lib.args(["-shared", "-fPIC"]);
+        #[cfg(target_os = "macos")]
+        cc_lib.arg("-Wl,-install_name,@rpath/libnosoname.so");
+        assert!(cc_lib
+            .arg("-o")
             .arg(&lib_a)
             .arg(&dep_c)
             .status()
@@ -14548,13 +14553,15 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("link-work-"))
             .collect();
         assert!(leftovers.is_empty(), "link-work-* must be cleaned up");
-        let readelf = std::process::Command::new("readelf")
-            .args(["-d"])
-            .arg(&out_a)
-            .output()
-            .expect("readelf -d");
-        assert!(readelf.status.success());
-        let dyn_str = String::from_utf8_lossy(&readelf.stdout);
+        let inspect_dyn = |so: &std::path::Path| -> String {
+            #[cfg(target_os = "macos")]
+            let out = std::process::Command::new("otool").args(["-l"]).arg(so).output().expect("otool -l");
+            #[cfg(not(target_os = "macos"))]
+            let out = std::process::Command::new("readelf").args(["-d"]).arg(so).output().expect("readelf -d");
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let dyn_str = inspect_dyn(&out_a);
         assert!(!dyn_str.contains("link-work-"), "DT_NEEDED must never embed deleted link-work path:\n{dyn_str}");
         assert!(dyn_str.contains("libnosoname.so"), "DT_NEEDED must record libnosoname.so:\n{dyn_str}");
 
@@ -14590,12 +14597,7 @@ mod tests {
         ).expect("link_natives_in dir_b");
         assert_ne!(hex_b, hex_a, "distinct shared library paths with equal bytes must not collide in cache");
         assert_ne!(out_b, out_a);
-        let readelf_b = std::process::Command::new("readelf")
-            .args(["-d"])
-            .arg(&out_b)
-            .output()
-            .expect("readelf -d dir_b");
-        let dyn_b = String::from_utf8_lossy(&readelf_b.stdout);
+        let dyn_b = inspect_dyn(&out_b);
         assert!(dyn_b.contains(&dir_b.display().to_string()), "DT_NEEDED/RPATH must reference dir_b:\n{dyn_b}");
         assert!(!dyn_b.contains(&dir_a.display().to_string()), "must not reference dir_a:\n{dyn_b}");
         // Removing dir_a must NOT break out_b!

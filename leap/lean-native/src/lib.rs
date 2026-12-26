@@ -307,7 +307,12 @@ fn resolve_tools(exe: Option<&Path>, build_tools: &Path) -> PathBuf {
 pub fn tools() -> PathBuf {
     static TOOLS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     TOOLS.get_or_init(|| {
-        let exe = std::env::current_exe().ok();
+        let exe = std::env::current_exe().ok().map(|p| {
+            #[cfg(target_os = "linux")]
+            { p }
+            #[cfg(not(target_os = "linux"))]
+            { std::fs::canonicalize(&p).unwrap_or(p) }
+        });
         resolve_tools(exe.as_deref(), Path::new(env!("LEAP_BUILD_LLVM_TOOLS")))
     }).clone()
 }

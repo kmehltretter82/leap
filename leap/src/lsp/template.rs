@@ -90,7 +90,7 @@ pub(crate) fn ensure(
         return Ok(name);
     }
     on_start();
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = leap_sys::process::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = std::process::Command::new(exe);
     // The template's cache failure is its own, not the failure file of the worker that starts it.
     let _ = std::fs::remove_file(failure_file(&name));
