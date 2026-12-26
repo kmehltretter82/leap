@@ -32,6 +32,7 @@ const APP: u32 = 3;
 const PI: u32 = 4;
 const LAM: u32 = 5;
 const LOCAL: u32 = 6;
+const NAT: u32 = 7;
 const MASK: u32 = (1 << 28) - 1;
 
 /// The high nibble is a tag. Applications and constants reference ordered
@@ -57,11 +58,40 @@ struct Pool {
     level_ids: FxHashMap<Univ, Id>,
     imported: FxHashMap<(Id, Expr, Id), Id>,
     root: Row,
+    delta: FxHashMap<Id, Id>,
+    instances: FxHashMap<(Id, Id), Id>,
     fresh: u32,
     steps: u32,
 }
 
 impl Pool {
+    fn recycle(&mut self) {
+        if self.terms.len() > 4096
+            || self.imported.len() > 8192
+            || self.rows.len() > 4096
+            || self.levels.len() > 4096
+            || self.equal.len() > 4096
+            || self.instances.len() > 4096
+        {
+            *self = Self::default();
+            return;
+        }
+        self.terms.clear();
+        self.ids.clear();
+        self.forced.clear();
+        self.equal.clear();
+        self.checked.clear();
+        self.rows.clear();
+        self.row_ids.clear();
+        self.levels.clear();
+        self.level_ids.clear();
+        self.imported.clear();
+        self.delta.clear();
+        self.instances.clear();
+        self.root.clear();
+        self.fresh = 0;
+        self.steps = 0;
+    }
     fn tick(&mut self, depth: u32) -> Option<()> {
         self.steps += 1;
         (depth < 128 && self.steps < 32768).then_some(())
@@ -76,6 +106,25 @@ impl Pool {
         v
     }
     fn level(&mut self, u: Univ) -> Id {
+        let u = match u {
+            Univ::Max(a, b) if a == 0 || a == b => return b,
+            Univ::Max(a, 0) => return a,
+            Univ::IMax(_, 0) => return 0,
+            Univ::IMax(a, b) if a == 0 || a == b => return b,
+            Univ::IMax(a, b) if matches!(self.levels[b as usize], Univ::Succ(_)) => {
+                return self.level(Univ::Max(a, b));
+            }
+            Univ::Max(a, b) => {
+                if let (Univ::Succ(x), Univ::Succ(y)) =
+                    (self.levels[a as usize], self.levels[b as usize])
+                {
+                    let m = self.level(Univ::Max(x, y));
+                    return self.level(Univ::Succ(m));
+                }
+                Univ::Max(a.min(b), a.max(b))
+            }
+            u => u,
+        };
         if let Some(&l) = self.level_ids.get(&u) {
             return l;
         }
@@ -108,6 +157,8 @@ impl Pool {
 struct Core<'a> {
     t: &'a Terms,
     decl: &'a Decl,
+    context: &'a crate::synthetic::Context,
+    nat_max_size: u64,
     env: &'a Environment,
     p: Pool,
 }
@@ -165,6 +216,17 @@ impl Core<'_> {
         if l == 0 {
             return Some(0);
         }
+        if let Some(&v) = self.p.instances.get(&(l, inst)) {
+            return Some(v);
+        }
+        let v = self.level_instance(l, inst, d)?;
+        self.p.instances.insert((l, inst), v);
+        Some(v)
+    }
+    fn level_instance(&mut self, l: Id, inst: Id, d: u32) -> Option<Id> {
+        if l == 0 {
+            return Some(0);
+        }
         if inst == 0 {
             let args = self.p.root.clone();
             return self.universe(l, &self.decl.params, &args, d + 1);
@@ -186,6 +248,13 @@ impl Core<'_> {
         }
         let (k, a, b) = match node {
             NodeView::Sort(l) => (SORT, self.level_at(l, inst, d + 1)?, 0),
+            NodeView::Nat => {
+                let bytes = self.t.nat_literal(e).bits().div_ceil(64).max(1) * 8;
+                if bytes > self.nat_max_size {
+                    return None;
+                }
+                (NAT, 0, e)
+            }
             NodeView::Const(n, _) => {
                 let decl = self.env.get_opt(n)?;
                 let ls = self.t.const_universe_args(e);
@@ -281,6 +350,58 @@ impl Core<'_> {
         self.p.forced.insert(v, w);
         Some(w)
     }
+    // Expose one transparent head, leaving all arguments unreduced.
+    fn delta(&mut self, v: Id, d: u32) -> Option<Id> {
+        self.p.tick(d)?;
+        if let Some(&w) = self.p.delta.get(&v) {
+            return Some(w);
+        }
+        let (k, a, b) = self.p.terms[v as usize].parts();
+        let w = match k {
+            CONST => {
+                if self.context.is_opaque_def(a) {
+                    return None;
+                }
+                let decl = self.env.get_opt(a)?;
+                let crate::env::Kind::Definition { value, .. } = decl.kind else {
+                    return None;
+                };
+                if decl.unsafe_
+                    || decl.partial
+                    || decl.params.len() != self.p.rows[b as usize].len()
+                {
+                    return None;
+                }
+                self.read(value, v + 1, &[], d + 1)?
+            }
+            APP => {
+                let head = self.delta(a, d + 1)?;
+                self.p.term(APP, head, b)?
+            }
+            _ => return None,
+        };
+        let w = self.whnf(w, d + 1)?;
+        self.p.delta.insert(v, w);
+        Some(w)
+    }
+    fn expose(&mut self, v: Id, kind: u32, d: u32) -> Option<Id> {
+        let mut x = self.whnf(v, d + 1)?;
+        for _ in 0..16 {
+            if self.p.terms[x as usize].parts().0 == kind {
+                return Some(x);
+            }
+            x = self.delta(x, d + 1)?;
+        }
+        None
+    }
+    fn mismatch(&mut self, x: Id, y: Id, d: u32) -> Option<()> {
+        let u = self.delta(x, d + 1).unwrap_or(x);
+        let v = self.delta(y, d + 1).unwrap_or(y);
+        if u == x && v == y {
+            return None;
+        }
+        self.equal(u, v, d + 1)
+    }
     fn equal(&mut self, l: Id, r: Id, d: u32) -> Option<()> {
         if l == r || self.p.equal.contains(&(l, r)) {
             return Some(());
@@ -294,7 +415,7 @@ impl Core<'_> {
         let (k, a, b) = self.p.terms[x as usize].parts();
         let (j, c, f) = self.p.terms[y as usize].parts();
         if k != j {
-            return None;
+            return self.mismatch(x, y, d + 1);
         }
         match k {
             PI | LAM => {
@@ -307,7 +428,7 @@ impl Core<'_> {
             APP => {
                 let n = self.p.rows[b as usize].len();
                 if self.p.rows[f as usize].len() != n {
-                    return None;
+                    return self.mismatch(x, y, d + 1);
                 }
                 self.equal(a, c, d + 1)?;
                 for i in 0..n {
@@ -318,14 +439,15 @@ impl Core<'_> {
                     )?
                 }
             }
-            _ => return None,
+            NAT if self.t.nat_literal(b) == self.t.nat_literal(f) => {}
+            _ => return self.mismatch(x, y, d + 1),
         }
         self.p.equal.insert((l, r));
         Some(())
     }
     fn sort(&mut self, v: Id, d: u32) -> Option<Id> {
         let ty = self.infer(v, d + 1)?;
-        let ty = self.whnf(ty, d + 1)?;
+        let ty = self.expose(ty, SORT, d + 1)?;
         let (k, l, _) = self.p.terms[ty as usize].parts();
         (k == SORT).then_some(l)
     }
@@ -336,7 +458,7 @@ impl Core<'_> {
         }
         let (k, a, b) = self.p.terms[v as usize].parts();
         if k == LAM {
-            let target = self.whnf(t, d + 1)?;
+            let target = self.expose(t, PI, d + 1)?;
             let (pk, dom, body) = self.p.terms[target as usize].parts();
             if pk != PI {
                 return None;
@@ -370,6 +492,14 @@ impl Core<'_> {
                 self.read(decl.ty, v + 1, &[], d + 1)?
             }
             LOCAL => b,
+            NAT => {
+                let n = crate::synthetic::resolve(self.env, self.context, "Nat")?;
+                let decl = self.env.get_opt(n)?;
+                if decl.partial || decl.unsafe_ || !decl.params.is_empty() {
+                    return None;
+                }
+                self.p.term(CONST, n, 0)?
+            }
             LET => {
                 self.sort(a, d + 1)?;
                 let r = &self.p.rows[b as usize];
@@ -394,7 +524,7 @@ impl Core<'_> {
                 let mut ty = self.infer(a, d + 1)?;
                 for i in 0..self.p.rows[b as usize].len() {
                     let arg = self.p.rows[b as usize][i];
-                    ty = self.whnf(ty, d + 1)?;
+                    ty = self.expose(ty, PI, d + 1)?;
                     let (pk, dom, body) = self.p.terms[ty as usize].parts();
                     if pk != PI {
                         return None;
@@ -437,20 +567,27 @@ impl Core<'_> {
 pub(crate) fn accepts(
     t: &Terms,
     env: &Environment,
+    context: &crate::synthetic::Context,
+    nat_max_size: u64,
     decl: &Decl,
     value: Option<Expr>,
     theorem: bool,
 ) -> bool {
+    thread_local! {static STORAGE:std::cell::Cell<Pool>=std::cell::Cell::new(Pool::default());}
     let mut c = Core {
         t,
+        context,
+        nat_max_size,
         decl,
         env,
-        p: Pool::default(),
+        p: STORAGE.take(),
     };
     let ok = c.run(decl, value, theorem).is_some();
     let (n, w) = if ok { (&DONE, &KEPT) } else { (&REPLAY, &LOST) };
     n.fetch_add(1, Relaxed);
     w.fetch_add(c.p.steps.into(), Relaxed);
+    c.p.recycle();
+    STORAGE.set(c.p);
     ok
 }
 
@@ -487,9 +624,28 @@ mod tests {
             let imp = t.node(Node::Pi(p, target));
             let ty = t.node(Node::Pi(prop, imp));
             let ty = t.node(Node::Pi(prop, ty));
-            assert_eq!(accepts(&t, &env, &declaration(ty), Some(body), true), ok);
+            assert_eq!(
+                accepts(
+                    &t,
+                    &env,
+                    &crate::synthetic::Context::LIVE,
+                    crate::limits::DEFAULT_NAT_MAX_SIZE,
+                    &declaration(ty),
+                    Some(body),
+                    true
+                ),
+                ok
+            );
         }
-        assert!(!accepts(&t, &env, &declaration(prop), Some(q), true));
+        assert!(!accepts(
+            &t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            crate::limits::DEFAULT_NAT_MAX_SIZE,
+            &declaration(prop),
+            Some(q),
+            true
+        ));
     }
 
     #[test]
@@ -501,9 +657,33 @@ mod tests {
         let ty = t.node(Node::Sort(su));
         let bad = t.node(Node::Sort(u));
         let good = t.node(Node::Sort(0));
-        assert!(accepts(&t, &env, &declaration(ty), Some(good), false));
-        assert!(!accepts(&t, &env, &declaration(ty), Some(bad), false));
-        assert!(!accepts(&t, &env, &declaration(ty), Some(good), true));
+        assert!(accepts(
+            &t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            crate::limits::DEFAULT_NAT_MAX_SIZE,
+            &declaration(ty),
+            Some(good),
+            false
+        ));
+        assert!(!accepts(
+            &t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            crate::limits::DEFAULT_NAT_MAX_SIZE,
+            &declaration(ty),
+            Some(bad),
+            false
+        ));
+        assert!(!accepts(
+            &t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            crate::limits::DEFAULT_NAT_MAX_SIZE,
+            &declaration(ty),
+            Some(good),
+            true
+        ));
     }
 
     #[test]
@@ -516,8 +696,24 @@ mod tests {
         let good = t.node(Node::Let(ty, prop, prop));
         let bad = t.node(Node::Let(prop, prop, prop));
         let d = declaration(ty);
-        assert!(accepts(&t, &env, &d, Some(good), false));
-        assert!(!accepts(&t, &env, &d, Some(bad), false));
+        assert!(accepts(
+            &t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            crate::limits::DEFAULT_NAT_MAX_SIZE,
+            &d,
+            Some(good),
+            false
+        ));
+        assert!(!accepts(
+            &t,
+            &env,
+            &crate::synthetic::Context::LIVE,
+            crate::limits::DEFAULT_NAT_MAX_SIZE,
+            &d,
+            Some(bad),
+            false
+        ));
     }
 
     #[test]
@@ -530,6 +726,8 @@ mod tests {
         let mut c = Core {
             t: &t,
             env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
             decl: &declaration(ty),
             p: Pool::default(),
         };
@@ -549,5 +747,61 @@ mod tests {
         let app = c.p.term(APP, lam, row).unwrap();
         assert_eq!(c.whnf(app, 0), Some(x));
         assert!(c.check(app, typ, 0).is_none());
+    }
+
+    #[test]
+    fn recycling_erases_every_job_identity() {
+        let mut p = Pool::default();
+        p.row(smallvec::smallvec![1, 2]);
+        p.level(Univ::Param(10));
+        p.local(0).unwrap();
+        p.forced.insert(0, 1);
+        p.delta.insert(1, 2);
+        p.imported.insert((0, 0, 0), 1);
+        p.instances.insert((1, 2), 1);
+        p.equal.insert((0, 1));
+        p.root.push(1);
+        p.recycle();
+        assert_eq!(p.level(Univ::Zero), 0);
+        assert_eq!(p.row(Row::new()), 0);
+        assert_eq!(p.term(SORT, 0, 0), Some(0));
+        assert_eq!(p.checked, &[None]);
+        assert!(p.root.is_empty() && p.fresh == 0);
+        assert!(p.delta.is_empty() && p.forced.is_empty() && p.imported.is_empty());
+        assert!(p.instances.is_empty() && p.equal.is_empty());
+    }
+
+    #[test]
+    fn imax_keeps_unknown_rhs_conditional() {
+        let mut p = Pool::default();
+        let zero = p.level(Univ::Zero);
+        let x = p.level(Univ::Param(1));
+        let y = p.level(Univ::Param(2));
+        let sx = p.level(Univ::Succ(x));
+        let sy = p.level(Univ::Succ(y));
+        assert_eq!(p.level(Univ::IMax(x, zero)), zero);
+        assert_ne!(p.level(Univ::IMax(x, y)), p.level(Univ::Max(x, y)));
+        let m = p.level(Univ::Max(y, x));
+        assert_eq!(p.level(Univ::IMax(sx, sy)), p.level(Univ::Succ(m)));
+    }
+
+    #[test]
+    fn zero_charges_a_whole_word() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let e = t.node(Node::Nat(std::sync::Arc::new(0u32.into())));
+        let decl = declaration(e);
+        for size in [7, 8] {
+            let mut c = Core {
+                t: &t,
+                env: &env,
+                decl: &decl,
+                context: &crate::synthetic::Context::LIVE,
+                nat_max_size: size,
+                p: Pool::default(),
+            };
+            c.p.row(Row::new());
+            assert_eq!(c.read(e, 0, &[], 0).is_some(), size == 8);
+        }
     }
 }
