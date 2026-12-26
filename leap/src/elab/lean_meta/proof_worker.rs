@@ -22,6 +22,8 @@ use lean_rt::obj::Obj;
 use lean_rt::typed::Erased;
 use lean_rt::view::Nat;
 
+pub(in crate::elab) use proof_child::{Side, fork};
+
 type Result<T> = std::result::Result<T, String>;
 
 struct Frame {
@@ -90,8 +92,8 @@ pub(crate) struct Finished {
     pub(crate) published: Published,
     /// Only a completion produced by the reader returns roots to it.
     pub(crate) recycle: Option<Recycle>,
-    /// The command's messages, linted, when a child finished it.
-    pub(crate) log: Option<crate::elab::log::RenderedLog>,
+    /// Where the command's messages come from, when a child finishes it.
+    pub(crate) log: Option<ChildLog>,
 }
 
 /// The owner uses these roots through the command's last info-tree reader.
@@ -665,7 +667,7 @@ impl Input {
     }
 
     pub(in crate::elab) fn submit<C: Core>(
-        self, e: &mut Elab<C>, body: ProofBody, index: usize, name: Name,
+        self, e: &mut Elab<C>, body: ProofBody, index: usize, name: Name, reply: proof_child::Receiver,
     ) -> Result<(Proof, Pending)> {
         let lane = e.proof_readers.clone().expect("proof pool");
         let limit = crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit();
@@ -675,31 +677,17 @@ impl Input {
         let epoch = self.frame.info_epoch;
         let job = Arc::new(Job { frame: self.frame, body });
         let options = options::SavedOptions::capture();
-        let label = format!("{} {}", e.m.st_ref().names.display(e.module), e.m.st_ref().names.display(name));
-        let reply = match proof_child::fork(label)? {
-            proof_child::Side::Owner(receiver) => Some(Arc::new(receiver)),
-            proof_child::Side::Child => None,
-        };
-        let proof = match &reply {
-            None => Proof::here(),
-            Some(reply) => {
-                let reply = Arc::clone(reply);
-                Proof::remote(move || reply.with(|r| match r {
-                    Ok(packet) => Ok(packet.output.take_proof()),
-                    Err(_) => Err(()),
-                }))
-            }
-        };
-        let child = reply.is_none();
+        let reply = Arc::new(reply);
+        let source = Arc::clone(&reply);
+        let proof = Proof::remote(move || source.proof.with(|r| match r {
+            Ok((output, _)) => Ok(output.take_proof()),
+            Err(_) => Err(()),
+        }));
         let owner = Rc::new(Owner {
             name, index, limit, job, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
             header: e.m.engine().kernel_pending.clone(), options, completed: RefCell::default(),
-            reply: RefCell::new(reply),
+            reply: RefCell::new(Some(reply)),
         });
-        if child {
-            e.m.leave_kernel();
-            e.m.st().mark_fork();
-        }
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         layer.rt.host.proofs.add(&owner);
         drop(layer);
@@ -772,7 +760,6 @@ struct Owner {
     name: Name,
     index: usize,
     limit: crate::kernel::worker::CheckLimit,
-    /// None in the child that elaborates the proof.
     reply: RefCell<Option<Arc<proof_child::Receiver>>>,
     job: Arc<Job>,
     file: Arc<command_runtime::File>,
@@ -784,31 +771,6 @@ struct Owner {
 }
 
 impl Owner {
-    /// Elaborate the proof in its child, and keep what the owner needs of it.
-    fn run_in_child(&self, rt: &mut Runtime) {
-        let state = rt.shared_ref_state().map(|(state, _)| state.forked()).expect("the module's cells");
-        rt.set_shared_refs(state, lean_rt::interp::SharedRefRole::Reader);
-        let observing = rt.io.is_observing_active();
-        drop(command_runtime::Observations::take(rt));
-        if observing { rt.io.start_observing(None); }
-        let kept = self.resolve(rt).and_then(|()| {
-            let completed = self.completed.borrow();
-            let (output, _) = completed.as_ref().expect("the proof ran").as_ref().map_err(Clone::clone)?;
-            // The log before a declaration only serves the message of its refusal, which its owner makes.
-            if output.effects.aux.iter().any(|a| a.refusal.is_some()) {
-                return Err("a refused declaration".to_owned());
-            }
-            bincode::serialize(output).map_err(|e| e.to_string())
-        });
-        // The value goes to this process's own command as well.
-        let value = self.completed.borrow_mut().as_mut().and_then(|r| r.as_mut().ok()).and_then(|(out, _)| out.take_proof());
-        self.proof.finish_on_owner(value);
-        proof_child::keep(kept);
-        if proof_child::declined() { proof_child::end(Err(String::new())); }
-    }
-
-    fn elaborates_here(&self) -> bool { self.reply.borrow().is_none() }
-
     fn resolve(&self, rt: &mut Runtime) -> Result<()> {
         if let Some(result) = self.completed.borrow().as_ref() {
             return result.as_ref().map(|_| ()).map_err(Clone::clone);
@@ -816,10 +778,8 @@ impl Owner {
         let previous = rt.host.proofs.running.replace(self.index);
         let mut result = self.run(rt);
         rt.host.proofs.running = previous;
-        if !proof_child::in_child() || !self.elaborates_here() {
-            let value = result.as_mut().ok().and_then(|(out, _)| out.take_proof());
-            self.proof.finish_on_owner(value);
-        }
+        let value = result.as_mut().ok().and_then(|(out, _)| out.take_proof());
+        self.proof.finish_on_owner(value);
         let status = result.as_ref().map(|_| ()).map_err(Clone::clone);
         *self.completed.borrow_mut() = Some(result);
         status
@@ -839,7 +799,7 @@ impl Owner {
         } else {
             let Some(reply) = reply.as_mut() else { return Ok(()) };
             let reply = Arc::clone(reply);
-            return reply.with(|r| self.stage(e, &r.as_ref().map_err(Clone::clone)?.output));
+            return reply.proof.with(|r| self.stage(e, &r.as_ref().map_err(Clone::clone)?.0));
         };
         self.stage(e, output)
     }
@@ -909,12 +869,127 @@ impl Owner {
     }
 }
 
-/// The rest of a child's packet: the command's messages and what it observed, unless it did what only the owner may.
-pub(crate) fn child_rest(e: &mut Elab<Native>, log: crate::elab::log::RenderedLog) -> Result<Vec<u8>> {
-    if e.m.kernel_missed { return Err("the command needs a kernel query".into()); }
-    let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
-    if let Some(reason) = layer.rt.shared_ref_state().and_then(|(state, _)| state.interruption()) { return Err(reason.into()); }
-    bincode::serialize(&(log, command_runtime::Observations::take(&mut layer.rt))).map_err(|e| e.to_string())
+/// End a child with its command's messages, unless it did what only the owner may.
+pub(crate) fn end_child(e: &mut Elab<Native>, log: Result<crate::elab::log::RenderedLog>) -> ! {
+    let result = log.and_then(|log| { may_send(e)?; Ok((log, observed(e))) });
+    proof_child::end(result)
+}
+
+fn may_send(e: &mut Elab<Native>) -> Result<()> {
+    if e.m.kernel_missed { return Err("it needs a kernel query".into()); }
+    let layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+    match layer.rt.shared_ref_state().and_then(|(state, _)| state.interruption()) {
+        Some(reason) => Err(reason.into()),
+        None => Ok(()),
+    }
+}
+
+/// What this process observed since the last time, and observe on.
+fn observed(e: &mut Elab<Native>) -> command_runtime::Observations {
+    let mut layer = Meta::<Native>::enter(e).expect("a proof's runtime");
+    let observing = layer.rt.io.is_observing_active();
+    let seen = command_runtime::Observations::take(&mut layer.rt);
+    if observing { layer.rt.io.start_observing(None); }
+    seen
+}
+
+/// In a proof's child: how far the lists reached at the fork that the proof extends.
+pub(in crate::elab) struct Child {
+    consts: usize, entries: usize, parser: usize, commands: usize, queue: usize, inlines: usize, implemented: usize,
+    realized: rustc_hash::FxHashSet<Name>,
+    kernel: rustc_hash::FxHashSet<Name>,
+}
+
+impl Child {
+    pub(in crate::elab) fn enter<C: Core>(e: &mut Elab<C>) -> Self {
+        let e = (e as &mut dyn std::any::Any).downcast_mut::<Elab<Native>>().expect("a native proof");
+        e.m.leave_kernel();
+        e.m.st.mark_fork();
+        drop(observed(e));
+        {
+            let mut layer = Meta::<Native>::enter(e).expect("a proof's runtime");
+            let state = layer.rt.shared_ref_state().map(|(state, _)| state.forked()).expect("the module's cells");
+            layer.rt.set_shared_refs(state, lean_rt::interp::SharedRefRole::Reader);
+        }
+        Self {
+            consts: e.effects.consts.len(), entries: e.effects.entries.len(), parser: e.effects.parser.len(),
+            commands: e.effects.commands.len(), queue: e.compile_queue.len(), inlines: e.inline_marks.len(),
+            implemented: e.implemented_by.len(), realized: e.unlinted_realizations.clone(),
+            kernel: e.decl_kernel.keys().copied().collect(),
+        }
+    }
+
+    /// Send the elaborated `proof` to the owner. The process that does so consumes the lists. This one goes on.
+    pub(in crate::elab) fn send<C: Core>(&self, e: &mut Elab<C>, proof: &crate::elab::decl::Elaborated) {
+        let e = (e as &mut dyn std::any::Any).downcast_mut::<Elab<Native>>().expect("a native proof");
+        if proof_child::fork_sender() {
+            let result = self.take(e, proof).and_then(|output| { may_send(e)?; Ok((output, observed(e))) });
+            proof_child::send(result);
+        }
+        drop(observed(e));
+    }
+
+    fn take(&self, e: &mut Elab<Native>, proof: &crate::elab::decl::Elaborated) -> Result<Output> {
+        e.effects.consts.drain(..self.consts);
+        let own = e.effects.entries.split_off(self.entries);
+        e.effects.entries.truncate(0);
+        e.effects.entries.extend_tagged(&own);
+        e.effects.parser.drain(..self.parser.min(e.effects.parser.len()));
+        e.effects.commands.drain(..self.commands.min(e.effects.commands.len()));
+        e.compile_queue.drain(..self.queue);
+        e.inline_marks.drain(..self.inlines);
+        e.implemented_by.drain(..self.implemented);
+        e.unlinted_realizations.retain(|n| !self.realized.contains(n));
+        e.decl_kernel.retain(|n, _| !self.kernel.contains(n));
+        e.commit_aux_info();
+        e.publish_pending_entries();
+        for group in &proof.groups { e.begin_predef_group(group).map_err(|ex| e.failure_text(ex))?; }
+        let mut roots = env::reader::Roots::default();
+        let effects = Effects::capture(e, proof.aux_before, &mut roots)?;
+        if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("a refused declaration".into()); }
+        let value = crate::env::strip_unexported_mdata(&mut e.m.st, proof.value);
+        let value = Some(BranchTerms::relative(&e.m.st, &TermRoots { exprs: vec![value], ..Default::default() }));
+        Ok(Output { value, goals_accomplished: false, trees: Vec::new(), messages: LogRoots::default(), effects })
+    }
+}
+
+/// Where the messages of a command come from whose proof a child elaborated.
+pub(crate) struct ChildLog {
+    log: Arc<proof_child::Part<(crate::elab::log::RenderedLog, command_runtime::Observations)>>,
+    owner: Rc<Owner>,
+    tasks_before: usize,
+}
+
+impl ChildLog {
+    pub(crate) fn ready(&self) -> bool { self.log.ready() }
+
+    /// The child's messages, or none when the owner has to lint the command.
+    pub(crate) fn take(&self, e: &mut Elab<Native>) -> Option<crate::elab::log::RenderedLog> {
+        let (log, observed) = self.log.take().ok()?;
+        observed.merge(&mut Meta::<Native>::enter(e)?.rt);
+        Some(log)
+    }
+
+    /// Elaborate the published proof once more from its frozen state, for the linters' trees.
+    pub(crate) fn redo(self, e: &mut Elab<Native>, lint: &mut PendingCommandLint) -> Result<()> {
+        let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+        let (output, values) = self.owner.run(&mut layer.rt)?;
+        drop(layer);
+        let tasks = output.messages.read(&values)?.snapshot_tasks;
+        let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
+        insert_proof(lint, tasks, trees, self.tasks_before)
+    }
+}
+
+/// The proof's tasks and trees at their place in its command.
+fn insert_proof(lint: &mut PendingCommandLint, tasks: Option<super::LeanSnapshotTasks>, trees: Vec<Obj<lean_rt::views::InfoTree>>, at: usize) -> Result<()> {
+    if let Some(tasks) = tasks {
+        let outer = lint.messages.snapshot_tasks.take();
+        let mut all: Vec<_> = outer.iter().flat_map(|t| (0..t.len()).map(|i| t.get_owned(i))).collect();
+        all.splice(at..at, (0..tasks.len()).map(|i| tasks.get_owned(i)));
+        lint.messages.snapshot_tasks = Some(super::LeanSnapshotTasks::from_vec(all));
+    }
+    lint.info.finish_proof(trees)
 }
 
 fn command_position(rt: &mut Runtime) -> Result<Obj<Nat>> {
@@ -1076,16 +1151,8 @@ impl Output {
 }
 
 impl Pending {
-    /// In the proof's child, once its statement is installed: elaborate it.
-    pub(in crate::elab) fn run_in_child<C: Core>(&self, e: &mut Elab<C>) {
-        if !proof_child::in_child() { return; }
-        let mut layer = Meta::<C>::enter(e).expect("a proof's runtime");
-        let rt = (&mut layer.rt as &mut dyn std::any::Any).downcast_mut::<Runtime>().expect("a native proof");
-        self.owner.run_in_child(rt);
-    }
-
     pub(crate) fn ready(&mut self) -> bool {
-        self.owner.reply.borrow().as_ref().is_none_or(|r| r.ready())
+        self.owner.reply.borrow().as_ref().is_none_or(|r| r.proof.ready())
     }
 
     pub(in crate::elab) fn before_attributes<C: Core>(self, e: &mut Elab<C>) -> Result<Self> {
@@ -1104,14 +1171,14 @@ impl Pending {
         let reply = owner.reply.take();
         // The proof's value goes to its readers first, or its owner runs it.
         let packet = match reply {
-            Some(reply) if !owner.proof.needs_owner() => reply.take().ok(),
+            Some(reply) if !owner.proof.needs_owner() => reply.proof.take().ok().map(|packet| (packet, Arc::clone(&reply.log))),
             _ => None,
         };
         let (output, returned, log) = match packet {
-            Some(proof_child::Packet { output, log, observed }) => {
+            Some(((output, observed), log)) => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
                 observed.merge(&mut layer.rt);
-                (output, Values::Local(Vec::new()), Some(log))
+                (output, Values::Local(Vec::new()), Some(ChildLog { log, owner: Rc::clone(&self.owner), tasks_before: self.tasks_before }))
             }
             None => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
@@ -1142,14 +1209,7 @@ impl Pending {
             Some(report) => *report,
         };
         lint.frame.all.extend(finished.published.constants.iter().map(|c| c.name).filter(|n| *n != self.name));
-        if let Some(tasks) = tasks {
-            let outer = lint.messages.snapshot_tasks.take();
-            let mut all: Vec<_> = outer.iter().flat_map(|t| (0..t.len()).map(|i| t.get_owned(i))).collect();
-            let at = self.tasks_before;
-            all.splice(at..at, (0..tasks.len()).map(|i| tasks.get_owned(i)));
-            lint.messages.snapshot_tasks = Some(super::LeanSnapshotTasks::from_vec(all));
-        }
-        lint.info.finish_proof(trees)?;
+        insert_proof(lint, tasks, trees, self.tasks_before)?;
         if goals_accomplished {
             lint.frame.goals_accomplished = self.goals_accomplished;
         }

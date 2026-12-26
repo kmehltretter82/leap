@@ -545,7 +545,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// Join the command's snapshot tasks and observe the completed command before rendering its log.
-    pub(in crate::elab) fn finish_command_log<T>(&mut self, completed: impl FnOnce(&mut C) -> T) -> (MessageLog, Vec<String>, T) {
+    pub(crate) fn finish_command_log<T>(&mut self, completed: impl FnOnce(&mut C) -> T) -> (MessageLog, Vec<String>, T) {
         let refused = self.log_refused_exponents();
         let output = self.finish_output(None);
         // Language.Lean reports the command log, then its finished info tree,

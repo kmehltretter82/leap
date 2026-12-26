@@ -1369,7 +1369,6 @@ impl<C: Core> Elab<C> {
                 assert_eq!(index, pending.index);
                 self.effects.consts.push(self.m.env().at_eager(index).clone());
                 self.m.set_hidden(&[]);
-                pending.run_in_child(self);
                 self.scheduled_proof = Some(if group.members.iter().any(|(_, attrs)| !attrs.is_empty()) {
                     pending.before_attributes(self).map_err(Ex::error)?
                 } else { pending });

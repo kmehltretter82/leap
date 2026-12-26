@@ -2229,7 +2229,14 @@ impl<C: Core> Elab<C> {
                     }
                 }
             } else { None };
-            if let Some(reader) = reader {
+            let label = |me: &Self| format!("{} {}", me.m.st_ref().names.display(me.module), me.m.st_ref().names.display(decl_name));
+            use super::lean_meta::proof_worker::{Child, Side};
+            let side = match &reader {
+                Some(_) => Some(super::lean_meta::proof_worker::fork(label(self)).map_err(Ex::error)?),
+                None => None,
+            };
+            let child = matches!(side, Some(Side::Child)).then(|| Child::enter(self));
+            if let (Some(reader), Some(Side::Owner(receiver))) = (reader, side) {
                 use PreDefRealization::{SaveOptions, Enable};
                 let group = PreDefGroup {
                     members: vec![(decl_name, attrs)],
@@ -2244,10 +2251,12 @@ impl<C: Core> Elab<C> {
                     kind: crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(index), all: crate::env::Block::Alone },
                 };
                 let body = ProofBody::capture(self, inputs, commit);
-                let (proof, pending) = reader.submit(self, body, index, decl_name).map_err(Ex::error)?;
+                let (proof, pending) = reader.submit(self, body, index, decl_name, receiver).map_err(Ex::error)?;
                 Ok(Declaration::Scheduled { signature, exported: export, group, proof, pending })
             } else {
-                self.in_decl_task_log(decl_name, |me| me.finish_proof_body(inputs, commit).or_else(|ex| {
+                self.in_decl_task_log(decl_name, |me| me.finish_proof_body(inputs, commit).inspect(|proof| {
+                    if let Some(child) = &child { child.send(me, proof); }
+                }).or_else(|ex| {
                     // A proof exception leaves the main branch's signature available.
                     me.install_abandoned_theorem(abandoned, export)?;
                     me.abandoned_theorem = Some((decl_name, attrs));

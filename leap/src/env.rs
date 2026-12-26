@@ -103,13 +103,6 @@ impl Proof {
         Self(Arc::new(ProofCell { attempt: OnceLock::new(), source: Some(Box::new(source)) }))
     }
 
-    /// The proof that this process elaborates next.
-    pub(crate) fn here() -> Self {
-        let (proof, writer) = Self::channel();
-        writer.request_owner();
-        proof
-    }
-
     pub(crate) fn needs_owner(&self) -> bool {
         matches!(self.attempt(), Attempt::Owner(value) if value.get().is_none())
     }

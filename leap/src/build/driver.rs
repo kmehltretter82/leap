@@ -4481,6 +4481,10 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
                 flush_pending_lint!();
                 return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason: message(e, x) });
             }
+            if last_handler && crate::elab::lean_meta::proof_child::in_child() {
+                let all: Vec<_> = cmd_const_names.iter().copied().chain(e.effects.consts.iter().map(|c| c.name)).collect();
+                finish_child(e, stages, &top_ref, &all);
+            }
             if last_handler {
                 let lint_in_place = e.lints_in_place();
                 let meta0 = meta_instructions();
@@ -4674,7 +4678,6 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             };
             let at = consts.iter().rposition(|c| matches!(c.kind, crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(_), .. }))
                 .expect("published theorem");
-            if crate::elab::lean_meta::proof_child::in_child() { finish_child(e, proof, lint) }
             e.reserve_deferred_messages();
             pipeline.proofs.push(ProofCommand { proof: Some(proof), lint: Some(lint), at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if !pipeline.proofs.pending.is_empty() {
@@ -4952,7 +4955,9 @@ impl CommandPipeline {
         // earlier lint first so the reader's published prefix only
         // grows. Only the kernel receipt has to be ready to submit.
         let submit = barrier || self.pending_lints.last_mut().is_some_and(|p| matches!(p.target, LintTarget::Reader(_)));
-        while let Some((through, pending)) = self.pending_lints.pop_due(e.m.kernel.as_ref(), submit) {
+        while (barrier || self.pending_lints.front().is_none_or(|p| p.log.as_ref().is_none_or(|log| log.ready())))
+            && let Some((through, pending)) = self.pending_lints.pop_due(e.m.kernel.as_ref(), submit)
+        {
             self.lints.dispatch(e, through, pending, consts, first_error, stages)?;
         }
         while self.lints.running.front_mut().is_some_and(|job| barrier || job.reply.ready()) {
@@ -5086,14 +5091,17 @@ impl Proofs {
     }
 }
 
-/// In the child of `proof`: finish and lint its command, and end.
-fn finish_child(e: &mut crate::elab::Elab<crate::meta::Meta>, proof: crate::elab::lean_meta::proof_worker::Pending, mut lint: DriverPendingLint) -> ! {
-    use crate::elab::lean_meta::proof_child;
-    let log = proof.finish(e, &mut lint.lint).and_then(|_| {
-        let (messages, errors, _, _) = e.run_deferred_lint(lint.lint, vec![], false).map_err(|x| message(e, x))?;
-        Ok(crate::elab::Elab::<crate::meta::Meta>::render_log(messages, errors))
-    });
-    proof_child::end(log.and_then(|log| crate::elab::lean_meta::proof_worker::child_rest(e, log)))
+/// In a proof's child: lint its command, and end.
+fn finish_child(e: &mut crate::elab::Elab<crate::meta::Meta>, stages: &mut Stages, top_ref: &crate::syntax::Syntax, all: &[crate::name::Name]) -> ! {
+    e.complete_command_info(0, top_ref);
+    let input = crate::elab::lean_meta::LintInput::Recorded(top_ref);
+    let log = lint_command_sync(e, &None, stages, input, all, &mut Vec::new(), false, false, drop)
+        .and_then(|l| l.linted.map_err(|x| message(e, x)))
+        .map(|()| {
+            let (messages, errors, ()) = e.finish_command_log(|_| ());
+            crate::elab::Elab::<crate::meta::Meta>::render_log(messages, errors)
+        });
+    crate::elab::lean_meta::proof_worker::end_child(e, log)
 }
 
 impl Drop for Proofs {
@@ -5116,7 +5124,7 @@ struct DriverPendingLint {
     report: CommandReport,
     recycle: Option<crate::elab::lean_meta::proof_worker::Recycle>,
     /// The command's messages, when a child finished it.
-    log: Option<crate::elab::log::RenderedLog>,
+    log: Option<crate::elab::lean_meta::proof_worker::ChildLog>,
 }
 
 struct CommandReport {
@@ -5263,12 +5271,15 @@ impl LintResults {
         };
         stages.check += delta(crate::instr::count_with_workers(), i0);
         let refusals = e.filter_realized_kernel_refusals(refusals);
-        let DriverPendingLint { lint, target, report, recycle: _recycle, log } = pending;
+        let DriverPendingLint { mut lint, target, report, recycle: _recycle, log } = pending;
         if let Some(log) = log {
-            if !refusals.is_empty() { return Err(report.failure("the kernel refused a proof that a child elaborated".into())); }
             self.drain(e, first_error)?;
-            report.complete(e, log, first_error);
-            return Ok(());
+            // A linter sees the kernel's refusals, which no child does.
+            if refusals.is_empty() && let Some(log) = log.take(e) {
+                report.complete(e, log, first_error);
+                return Ok(());
+            }
+            log.redo(e, &mut lint).map_err(|reason| report.failure(reason))?;
         }
         if refusals.is_empty() && let LintTarget::Reader(input) = target {
             self.ensure_reader(e);

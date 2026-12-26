@@ -1,7 +1,9 @@
-//! A large proof in a child process, forked at its statement. The child has the owner's whole state, warm. It
-//! elaborates the proof, finishes and lints its command, leaves one packet in a file that both processes have open, and
-//! ends. A child that may not go on (it would write a cell the module started with, reach outside the process, or need
-//! the module's kernel) leaves the reason instead, and the owner runs the proof from the state it froze.
+//! A large proof in a child process, forked at its statement. The child goes on exactly as the module would, from the
+//! module's whole state, warm. Once the proof is elaborated, a short-lived process forked from it takes that state
+//! apart, leaves what the proof added in a file that the owner has open, and ends. The child finishes and lints the
+//! command, leaves its messages in another file, and ends too. A child that may not go on (it would write a cell the
+//! module started with, reach outside the process, or need the module's kernel) leaves the reason instead, and the owner
+//! runs the proof from the state it froze.
 #![forbid(unsafe_code)]
 use super::command_runtime::Observations;
 use super::proof_worker::Output;
@@ -10,39 +12,31 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct Packet {
-    pub(super) output: Output,
-    pub(super) log: RenderedLog,
-    pub(super) observed: Observations,
-}
-
-type Response = Result<Packet, String>;
-
-/// The owner's end, which later children inherit: the pipe's end of file says that the packet is complete, to every
-/// process that asks.
-pub(super) struct Receiver {
+/// One result of a child: a file that is complete once the pipe ends, for every process that has both open.
+pub(super) struct Part<T> {
     name: String,
     done: std::io::PipeReader,
     file: std::fs::File,
-    response: Mutex<Option<Response>>,
+    response: Mutex<Option<Result<T, String>>>,
 }
 
-impl Receiver {
+pub(in crate::elab) struct Receiver {
+    pub(super) proof: Part<(Output, Observations)>,
+    pub(super) log: Arc<Part<(RenderedLog, Observations)>>,
+}
+
+impl<T: serde::de::DeserializeOwned> Part<T> {
     pub(super) fn ready(&self) -> bool {
         self.response.lock().expect("one thread").is_some() || self.poll(0)
     }
 
-    fn poll(&self, timeout: i32) -> bool {
-        let mut fds = [libc::pollfd { fd: self.done.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
-        leap_sys::process::poll_fds(&mut fds, timeout).is_ok_and(|n| n != 0)
-    }
+    fn poll(&self, timeout: i32) -> bool { ended(self.done.as_raw_fd(), timeout) }
 
-    /// Wait for the packet, and read what `read` wants of it.
-    pub(super) fn with<T>(&self, read: impl FnOnce(&mut Response) -> T) -> T {
+    /// Wait for the result, and read what `read` wants of it.
+    pub(super) fn with<R>(&self, read: impl FnOnce(&mut Result<T, String>) -> R) -> R {
         let mut response = self.response.lock().expect("one thread");
         read(response.get_or_insert_with(|| {
             let began = Instant::now();
@@ -59,20 +53,47 @@ impl Receiver {
         }))
     }
 
-    pub(super) fn take(&self) -> Response {
-        self.with(|r| std::mem::replace(r, Err("the packet is taken".into())))
+    pub(super) fn take(&self) -> Result<T, String> {
+        self.with(|r| std::mem::replace(r, Err("the result is taken".into())))
     }
 
-    fn read(&self) -> Response {
+    fn read(&self) -> Result<T, String> {
         let len = self.file.metadata().map_err(|e| e.to_string())?.len() as usize;
         if len == 0 { return Err(format!("the process of {} ended without a result", self.name)); }
         let mut bytes = vec![0; len];
         self.file.read_exact_at(&mut bytes, 0).map_err(|e| e.to_string())?;
-        bincode::deserialize::<Response>(&bytes).map_err(|e| e.to_string())?
+        bincode::deserialize::<Result<T, String>>(&bytes).map_err(|e| e.to_string())?
     }
 }
 
-struct Writer { name: String, done: std::io::PipeWriter, file: std::fs::File, output: Option<Result<Vec<u8>, String>>, began: Instant, cpu: f64 }
+fn ended(fd: i32, timeout: i32) -> bool {
+    let mut fds = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+    leap_sys::process::poll_fds(&mut fds, timeout).is_ok_and(|n| n != 0)
+}
+
+type End = (std::io::PipeWriter, std::fs::File);
+
+/// A part's two ends.
+fn part<T>(name: &str) -> Result<(Part<T>, End), String> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let failed = |e: std::io::Error| format!("a proof's file: {e}");
+    let path = std::env::temp_dir().join(format!("leap-proof-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path).map_err(failed)?;
+    std::fs::remove_file(&path).map_err(failed)?;
+    let (done, write) = std::io::pipe().map_err(failed)?;
+    let own = file.try_clone().map_err(failed)?;
+    Ok((Part { name: name.into(), done, file, response: Mutex::new(None) }, (write, own)))
+}
+
+struct Writer {
+    name: String,
+    proof: Option<End>,
+    log: Option<End>,
+    /// The process that writes the proof.
+    sender: Option<OwnedFd>,
+    began: Instant,
+    cpu: f64,
+}
 
 thread_local! {
     /// In a child: where its packet goes.
@@ -83,7 +104,7 @@ thread_local! {
     static WAITED: RefCell<(f64, f64)> = const { RefCell::new((0.0, 0.0)) };
 }
 
-pub(super) enum Side { Child, Owner(Receiver) }
+pub(in crate::elab) enum Side { Child, Owner(Receiver) }
 
 pub(crate) fn in_child() -> bool { WRITER.with_borrow(|w| w.is_some()) }
 
@@ -111,12 +132,8 @@ pub(in crate::elab) fn admit(module: &str, name: &str) -> bool {
     free
 }
 
-pub(super) fn fork(name: String) -> Result<Side, String> {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!("leap-proof-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path).map_err(|e| format!("a proof's file: {e}"))?;
-    std::fs::remove_file(&path).map_err(|e| format!("a proof's file: {e}"))?;
-    let (read, write) = std::io::pipe().map_err(|e| format!("a proof's pipe: {e}"))?;
+pub(in crate::elab) fn fork(name: String) -> Result<Side, String> {
+    let ((proof, proof_end), (log, log_end)) = (part(&name)?, part(&name)?);
     let began = Instant::now();
     match crate::build::recovery::fork_child("a proof's process") {
         crate::build::recovery::Forked::Child => {
@@ -124,40 +141,62 @@ pub(super) fn fork(name: String) -> Result<Side, String> {
             lean_rt::obj::after_fork();
             crate::elab::allocator_after_fork();
             RUNNING.with_borrow_mut(|r| r.clear());
-            WRITER.set(Some(Writer { name, done: write, file, output: None, began, cpu: thread_time() }));
+            WRITER.set(Some(Writer { name, proof: Some(proof_end), log: Some(log_end), sender: None, began, cpu: thread_time() }));
             Ok(Side::Child)
         }
         crate::build::recovery::Forked::Parent(_, pid) => {
             RUNNING.with_borrow_mut(|r| r.push(pid));
             FORKS.with_borrow_mut(|f| { f.0 += 1; f.2 += began.elapsed().as_secs_f64(); });
-            Ok(Side::Owner(Receiver { name, done: read, file, response: Mutex::new(None) }))
+            Ok(Side::Owner(Receiver { proof, log: Arc::new(log) }))
         }
     }
 }
 
-/// In a child: keep the proof's result, which its own command consumes next.
-pub(super) fn keep(output: Result<Vec<u8>, String>) {
-    WRITER.with_borrow_mut(|w| w.as_mut().expect("a child").output = Some(output));
+/// In a child whose proof is elaborated: fork the process that sends it. True in that process.
+pub(super) fn fork_sender() -> bool {
+    match crate::build::recovery::fork_child("a proof's sender") {
+        crate::build::recovery::Forked::Child => {
+            WRITER.with_borrow_mut(|w| drop(w.as_mut().expect("a child").log.take()));
+            true
+        }
+        crate::build::recovery::Forked::Parent(_, pid) => {
+            WRITER.with_borrow_mut(|w| {
+                let w = w.as_mut().expect("a child");
+                w.proof = None;
+                w.sender = Some(pid);
+            });
+            false
+        }
+    }
 }
 
-/// Whether this child cannot succeed any more.
-pub(super) fn declined() -> bool {
-    WRITER.with_borrow(|w| w.as_ref().is_some_and(|w| matches!(w.output, Some(Err(_)))))
+fn write<T: serde::Serialize>((done, file): End, result: &Result<T, String>) -> usize {
+    let bytes = bincode::serialize(result).unwrap_or_else(|e| bincode::serialize(&Err::<T, _>(e.to_string())).expect("a reason"));
+    let wrote = file.write_all_at(&bytes, 0);
+    drop(done);
+    if wrote.is_err() { eprintln!("split child FAILED to write"); }
+    bytes.len()
 }
 
-/// End the child with its command's messages, or the reason why there are none.
-pub(crate) fn end(rest: Result<Vec<u8>, String>) -> ! {
+/// End the sender with the proof.
+pub(super) fn send(result: Result<(Output, Observations), String>) -> ! {
     let mut w = WRITER.take().expect("a child");
-    let output = w.output.take().unwrap_or_else(|| Err("the command ended before its proof".into()));
-    let (bytes, reason) = match output.and_then(|output| rest.map(|rest| (output, rest))) {
-        // `Response` as bincode writes it: the variant, then the packet's fields.
-        Ok((output, rest)) => ([&0u32.to_le_bytes()[..], &output, &rest].concat(), String::new()),
-        Err(reason) => (bincode::serialize(&Response::Err(reason.clone())).expect("a reason"), format!(" DECLINED {reason}")),
-    };
-    let wrote = w.file.write_all_at(&bytes, 0);
+    let len = write(w.proof.take().expect("an unsent proof"), &result);
+    let (wall, reason) = (w.began.elapsed().as_secs_f64(), result.err().map_or(String::new(), |r| format!(" DECLINED {r}")));
+    eprintln!("split sent {}: after {wall:.3} s, {len} bytes{reason}", w.name);
+    leap_sys::process::exit_now(0)
+}
+
+/// End the child with its command's messages.
+pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
+    let mut w = WRITER.take().expect("a child");
+    let reason = result.as_ref().err().map_or(String::new(), |r| format!(" DECLINED {r}"));
+    if let Some(end) = w.proof.take() { write::<(Output, Observations)>(end, &Err(format!("the command ended before its proof{reason}"))); }
+    let len = write(w.log.take().expect("an unsent log"), &result);
     let (wall, cpu) = (w.began.elapsed().as_secs_f64(), thread_time() - w.cpu);
-    drop(w.done);
-    eprintln!("split child {}: {wall:.3} s, cpu {cpu:.3} s, {} bytes, {}{reason}{}", w.name, bytes.len(), usage(), if wrote.is_ok() { "" } else { " FAILED to write" });
+    eprintln!("split child {}: {wall:.3} s, cpu {cpu:.3} s, {len} bytes, {}{reason}", w.name, usage());
+    // The sender ends with this process.
+    if let Some(sender) = w.sender { while !ended(sender.as_raw_fd(), -1) {} }
     leap_sys::process::exit_now(0)
 }
 

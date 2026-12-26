@@ -35,6 +35,8 @@ impl<T> CommandQueue<T> {
         self.pending.push_back(Pending { through, heap_start, command });
     }
 
+    pub(super) fn front(&self) -> Option<&T> { self.pending.front().map(|p| &p.command) }
+
     /// Release completed prefixes promptly and bound how far elaboration can run ahead.
     /// A large command can dominate several small ones. Use the allocator's constant-time
     /// reserved-byte counter to bound growth without walking the retained Lean trees.
