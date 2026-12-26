@@ -2,7 +2,7 @@
 //! is elaborated. Lean's `TermElabM` state and context belong to the declaration, and the command's own declarations
 //! start with fresh ones. The engine keeps one of each, which a command's declarations clear (`Elab::reset`).
 use super::{decl, do_elab, let_rec, level_errors, lean_meta, module_list, mvar_errors};
-use super::{AuxRegistration, CommandAuxCommit, Elab, Pending, StuckTCMVars, Synth, SynthRefs};
+use super::{AuxRegistration, CommandAuxCommit, Elab, Pending, Synth, SynthRefs};
 use crate::{core::Core, expr::Expr, name::Name, syntax::Syntax};
 use std::mem::{replace, take};
 
@@ -22,7 +22,6 @@ pub(super) struct SuspendedDeclaration<C: Core> {
     level_errors: level_errors::LevelErrors,
     synth: Synth,
     synth_refs: SynthRefs,
-    stuck_tc_mvars: StuckTCMVars,
     mvar_errors: mvar_errors::MVarErrors,
     errors: Vec<String>,
     expr_stx: Vec<Expr>,
@@ -81,7 +80,6 @@ impl<C: Core> Elab<C> {
             level_errors: take(&mut self.level_errors),
             synth: take(&mut self.synth),
             synth_refs: take(&mut self.synth_refs),
-            stuck_tc_mvars: take(&mut self.stuck_tc_mvars),
             mvar_errors: take(&mut self.mvar_errors),
             errors: take(&mut self.errors),
             expr_stx: take(&mut self.expr_stx),
@@ -133,7 +131,6 @@ impl<C: Core> Elab<C> {
         self.level_errors = outer.level_errors;
         self.synth = outer.synth;
         self.synth_refs = outer.synth_refs;
-        self.stuck_tc_mvars = outer.stuck_tc_mvars;
         self.mvar_errors = outer.mvar_errors;
         self.errors = outer.errors;
         self.expr_stx = outer.expr_stx;

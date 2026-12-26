@@ -124,7 +124,6 @@ pub(in crate::elab::lean_meta) fn core_context<C: crate::core::Core>(
         Obj::<lean::Syntax>::missing(),
         super::options::OPT_FLAGS_DEFAULT,
         false,
-        0,
         false,
     )
 }
