@@ -691,7 +691,7 @@ fn wait_on<H: Host>(rt: &mut Rt<H>, source: Ref<'_>, task: Ref<'_>) {
     if source.task_result().is_none() && source.task_owner() != rt.tasks.id {
         source.task_observe();
     }
-    if traced() { eprintln!("finish-task dependent: {}", rt.peek_trap_frames()); }
+    if traced() { eprintln!("finish-task dependent: {}", rt.live_frames()); }
     rt.tasks.dependents.entry(source.addr()).or_insert_with(|| (source.to_owned(), Vec::new())).1.push(task.to_owned());
     rt.tasks.seen_completion = u64::MAX;
 }
@@ -737,7 +737,7 @@ fn schedule<H: Host>(rt: &mut Rt<H>, task: Obj) -> R<()> {
         if priority == DEDICATED {
             start_task(rt, task);
         } else {
-            if traced() { eprintln!("finish-task ready: {}", rt.peek_trap_frames()); }
+            if traced() { eprintln!("finish-task ready: {}", rt.live_frames()); }
             rt.tasks.ready[priority].push_back(task);
         }
         return Ok(());
