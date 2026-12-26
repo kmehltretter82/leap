@@ -663,13 +663,17 @@ impl Input {
             Ok((output, _)) => Ok(output.take_proof()),
             Err(_) => Err(()),
         }));
-        let linter_states = Meta::<C>::enter(e).and_then(|mut layer| super::LinterStates::read(&mut layer.rt).ok());
+        let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
+        let linter_states = super::LinterStates::read(&mut layer.rt).ok();
+        let queued = std::mem::take(&mut layer.rt.host.proofs.queued);
+        let m = &layer.rt.elab().m;
+        let mut header: Vec<Name> = queued.into_iter().filter(|&n| m.branch_installation(n).is_some()).collect();
+        header.extend(m.engine().kernel_pending.iter());
         let owner = Rc::new(Owner {
             linter_states, name, index, limit, job, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
-            header: e.m.engine().kernel_pending.clone(), options, completed: RefCell::default(),
+            header: header.into(), options, completed: RefCell::default(),
             reply: RefCell::new(Some(reply)),
         });
-        let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         layer.rt.host.proofs.add(&owner);
         drop(layer);
         e.info.proof_epoch = Some(epoch);
@@ -745,6 +749,7 @@ struct Owner {
     reply: RefCell<Option<Arc<proof_child::Receiver>>>,
     job: Arc<Job>,
     file: Arc<command_runtime::File>,
+    /// The declarations before the proof that the kernel may not have yet, in source order.
     header: crate::shared::Shared<Vec<Name>>,
     roots: Vec<env::State>,
     options: options::SavedOptions,
@@ -1079,6 +1084,8 @@ pub(super) struct Owners {
     // A resumed body owns its original position, even inside a callback
     // using another environment. It can only demand its predecessors.
     running: Option<usize>,
+    /// The declarations after the last job that wait behind it in the driver.
+    queued: Vec<Name>,
 }
 
 enum Demand { Kernel, Effects }
@@ -1094,6 +1101,11 @@ pub(in crate::elab) fn resolve_nested<C: Core>(e: &mut Elab<C>, n: Name) {
         // itself reports candidates, including on failure.
         let _ = Owners::nested(&mut layer.rt, n);
     }
+}
+
+/// Note `names`, which the driver submits once the proofs before them are done.
+pub(crate) fn queue(e: &mut Elab<Native>, names: &[Name]) {
+    if let Some(layer) = Meta::<Native>::enter(e) { layer.rt.host.proofs.queued.extend_from_slice(names); }
 }
 
 impl Owners {
@@ -1151,6 +1163,17 @@ impl Owners {
         Self::advance(rt, Demand::Effects).map_err(Trap)
     }
 
+    /// Send the declarations after the last job that the caller's environment has.
+    fn submit_queued(rt: &mut Runtime) -> Result<()> {
+        if rt.host.proofs.queued.is_empty() { return Ok(()); }
+        let queued = rt.host.proofs.queued.clone();
+        let m = &mut rt.elab().m;
+        m.select_kernel_branch();
+        if m.kernel.is_none() { return Ok(()); }
+        let header: Vec<_> = queued.into_iter().filter_map(|n| m.branch_installation(n)).map(|i| m.env.at(&m.st, i as usize)).collect();
+        m.kernel.as_mut().expect("a kernel").submit_proof(&mut m.st, &m.env, &header, &[], &[])
+    }
+
     fn advance(rt: &mut Runtime, demand: Demand) -> Result<()> {
         let submit = matches!(demand, Demand::Kernel);
         let before = rt.host.proofs.running.unwrap_or(usize::MAX);
@@ -1168,6 +1191,7 @@ impl Owners {
             if job.proof.needs_owner() { job.resolve(rt)?; }
             if submit { job.submit(rt.elab())?; }
         }
+        if submit && rt.host.proofs.running.is_none() { Self::submit_queued(rt)?; }
         Ok(())
     }
 }

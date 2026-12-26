@@ -4695,9 +4695,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             let at = consts.iter().rposition(|c| matches!(c.kind, crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(_), .. }))
                 .expect("published theorem");
             e.reserve_deferred_messages();
+            crate::elab::lean_meta::proof_worker::queue(e, &e.m.kernel_pending.clone()[proof.kernel_position..]);
             pipeline.proofs.pending.push_back(ProofCommand { proof: Some(proof), lint: Some(lint), at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if !pipeline.proofs.pending.is_empty() {
             if captured_lint.is_some() { e.reserve_deferred_messages(); }
+            crate::elab::lean_meta::proof_worker::queue(e, &e.m.kernel_pending.clone());
             pipeline.proofs.pending.push_back(ProofCommand { proof: None, lint: captured_lint, at: usize::MAX, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if let Some(captured) = captured_lint {
             if let Err(reason) = submit_declarations(&mut e.m, &cx.unloaded, stages) {
