@@ -46,6 +46,74 @@ impl Term {
     }
 }
 
+/// Rows share a contiguous backing store. The index is only an accelerator:
+/// handles coincide exactly when every element of the row agrees.
+#[derive(Default)]
+struct Rows {
+    data: Vec<Id>,
+    ends: Vec<u32>,
+    slots: Vec<Id>,
+}
+
+impl std::ops::Index<usize> for Rows {
+    type Output = [Id];
+    fn index(&self, i: usize) -> &[Id] {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.data[start as usize..self.ends[i] as usize]
+    }
+}
+
+impl Rows {
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+    fn clear(&mut self) {
+        self.data.clear();
+        self.ends.clear();
+        self.slots.fill(Id::MAX);
+    }
+    fn hash(r: &[Id]) -> usize {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        r.hash(&mut h);
+        h.finish() as usize
+    }
+    #[cold]
+    fn grow(&mut self) {
+        let size = (self.slots.len() * 2).max(64);
+        let mut slots = vec![Id::MAX; size];
+        for i in 0..self.len() {
+            let mut j = Self::hash(&self[i]) & (size - 1);
+            while slots[j] != Id::MAX {
+                j = (j + 1) & (size - 1);
+            }
+            slots[j] = i as Id;
+        }
+        self.slots = slots;
+    }
+    fn intern(&mut self, r: &[Id]) -> Id {
+        if self.len() * 3 >= self.slots.len() * 2 {
+            self.grow();
+        }
+        let mask = self.slots.len() - 1;
+        let mut j = Self::hash(r) & mask;
+        loop {
+            let id = self.slots[j];
+            if id == Id::MAX {
+                let v = self.len() as Id;
+                self.data.extend_from_slice(r);
+                self.ends.push(self.data.len() as u32);
+                self.slots[j] = v;
+                return v;
+            }
+            if &self[id as usize] == r {
+                return id;
+            }
+            j = (j + 1) & mask;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pool {
     terms: Vec<Term>,
@@ -53,13 +121,11 @@ struct Pool {
     forced: FxHashMap<Id, Id>,
     equal: rustc_hash::FxHashSet<(Id, Id)>,
     checked: Vec<Option<Id>>,
-    rows: Vec<Row>,
-    row_ids: FxHashMap<Row, Id>,
+    rows: Rows,
     levels: Vec<Univ>,
     level_ids: FxHashMap<Univ, Id>,
     imported: FxHashMap<(Id, Expr, Id), Id>,
     scope: Option<(u64, u64)>,
-    cells: usize,
     delta: FxHashMap<Id, Id>,
     instances: FxHashMap<(Id, Id), Id>,
     support: Vec<u64>,
@@ -86,14 +152,12 @@ impl Pool {
         self.equal.clear();
         self.checked.clear();
         self.rows.clear();
-        self.row_ids.clear();
         self.levels.clear();
         self.level_ids.clear();
         self.imported.clear();
         self.delta.clear();
         self.instances.clear();
         self.scope = None;
-        self.cells = 0;
         self.fresh = 0;
         self.steps = 0;
     }
@@ -102,14 +166,7 @@ impl Pool {
         (depth < 128 && self.steps < 32768).then_some(())
     }
     fn row(&mut self, r: Row) -> Id {
-        if let Some(&v) = self.row_ids.get(&r) {
-            return v;
-        }
-        let v = self.rows.len() as Id;
-        self.row_ids.insert(r.clone(), v);
-        self.cells += r.len();
-        self.rows.push(r);
-        v
+        self.rows.intern(&r)
     }
     fn level(&mut self, u: Univ) -> Id {
         let u = match u {
@@ -232,17 +289,19 @@ impl Core<'_> {
             return Some(0);
         }
         let mask = self.t.mask_from_packed(&p) >> skip;
-        let mut r = Row::from_slice(&frame[..n]);
+        let mut buf = [Id::MAX; 64];
+        let r = &mut buf[..n];
+        r.copy_from_slice(&frame[..n]);
         for (i, x) in r.iter_mut().enumerate() {
             if mask & (1 << i) == 0 && i + (skip as usize) < 64 {
                 *x = Id::MAX
             }
         }
-        Some(self.p.row(r))
+        Some(self.p.rows.intern(r))
     }
     fn close(&mut self, e: Expr, inst: Id, frame: &[Id]) -> Option<Id> {
         let cap = self.project(e, frame, 1)?;
-        Some(self.p.row(smallvec::smallvec![e, inst, cap]))
+        Some(self.p.rows.intern(&[e, inst, cap]))
     }
     fn open(&mut self, c: Id, x: Id, d: u32) -> Option<Id> {
         let r = &self.p.rows[c as usize];
@@ -268,7 +327,7 @@ impl Core<'_> {
             return Some(0);
         }
         if inst & ROOT != 0 {
-            let names = self.p.rows[(inst ^ ROOT) as usize].clone();
+            let names = Row::from_slice(&self.p.rows[(inst ^ ROOT) as usize]);
             let args: Row = names
                 .iter()
                 .map(|&n| self.p.level(Univ::Param(n)))
@@ -276,7 +335,7 @@ impl Core<'_> {
             return self.universe(l, &names, &args, d + 1);
         }
         let (_, n, r) = self.p.terms[(inst - 1) as usize].parts();
-        let args = self.p.rows[r as usize].clone();
+        let args = Row::from_slice(&self.p.rows[r as usize]);
         self.universe(l, &self.env.get_opt(n)?.params, &args, d + 1)
     }
     fn read(&mut self, e: Expr, inst: Id, frame: &[Id], d: u32) -> Option<Id> {
@@ -345,7 +404,7 @@ impl Core<'_> {
                 let ty = self.read(a, inst, frame, d + 1)?;
                 let val = self.read(v, inst, frame, d + 1)?;
                 let c = self.close(b, inst, frame)?;
-                (LET, ty, self.p.row(smallvec::smallvec![val, c]))
+                (LET, ty, self.p.rows.intern(&[val, c]))
             }
             _ => return None,
         };
@@ -631,7 +690,7 @@ impl Core<'_> {
         if decl.params.len() > 256 {
             return None;
         }
-        let root = ROOT | self.p.row(Row::from_slice(&decl.params));
+        let root = ROOT | self.p.rows.intern(&decl.params);
         let ty = self.read(decl.ty, root, &[], 0)?;
         let level = self.sort(ty, 0)?;
         if theorem && level != 0 {
@@ -679,7 +738,7 @@ pub(crate) fn accepts(
     // No term, support mask, level, or closure survives a generation reset.
     if c.p.terms.len() > 32_768
         || c.p.rows.len() > 32_768
-        || c.p.cells > 196_608
+        || c.p.rows.data.len() > 196_608
         || c.p.levels.len() > 32_768
         || c.p.imported.len() > 65_536
         || c.p.equal.len() > 32_768
@@ -1114,5 +1173,29 @@ mod tests {
         let rest = c.apply_type(fun, partial, 0).unwrap();
         let end = c.p.row(smallvec::smallvec![b]);
         assert_eq!(c.apply_type(rest, end, 0), Some(a));
+    }
+
+    #[test]
+    fn row_interner_distinguishes_collisions_and_resets() {
+        let mut rows = Rows::default();
+        assert_eq!(rows.intern(&[]), 0);
+        let mut values = Vec::new();
+        for n in 0..5000 {
+            let r = [n, 0, Id::MAX, n];
+            if Rows::hash(&r) & 63 == 0 {
+                let v = rows.intern(&r);
+                assert_eq!(v as usize, values.len() + 1);
+                values.push((r, v));
+            }
+        }
+        assert!(values.len() > 42);
+        for (r, v) in values {
+            assert_eq!(rows.intern(&r), v);
+            assert_eq!(&rows[v as usize], &r);
+            assert_ne!(rows.intern(&r[..3]), v);
+        }
+        rows.clear();
+        assert_eq!(rows.intern(&[]), 0);
+        assert_eq!(rows.intern(&[7]), 1);
     }
 }
