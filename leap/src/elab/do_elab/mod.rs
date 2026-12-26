@@ -627,7 +627,7 @@ impl<C: Core> Elab<C> {
                 let unit = self.punit(ctx);
                 let (is_pure, is_dup) = self.m.new_depth(|m| -> R<(bool, bool)> { Ok((m.is_def_eq(e, e2)?, m.is_def_eq(ety, unit)?)) })?;
                 if is_pure && is_dup {
-                    return self.replace_fvar_m(x_id, eres, body);
+                    return self.map_let_decl_zeta(x, ety, eres, |me| (dec.k)(me, ctx));
                 }
             }
             let mk = self.m.st().app(ctx.mi.m, kty);
