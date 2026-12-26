@@ -734,6 +734,7 @@ impl<C: Core> Elab<C> {
                 let unit = self.punit(ctx);
                 let (is_pure, is_dup) = self.m.new_depth(|m| -> R<(bool, bool)> { Ok((m.is_def_eq(e, e2)?, m.is_def_eq(ety, unit)?)) })?;
                 if is_pure && is_dup {
+                    let body = self.m.instantiate_mvars(body);
                     return self.replace_fvar_m(x_id, eres, body);
                 }
             }
@@ -1135,7 +1136,7 @@ impl<C: Core> Elab<C> {
             let body_chk = self.m.instantiate_mvars(body);
             if self.m.st_ref().has_mvar(body_chk) || self.exprs_use_any_fvar(&[body_chk], &[last.r_id]) {
                 self.m.set_lctx(last.lctx_with_r);
-                body = self.replace_fvar_m(last.r_id, punit_unit, body)?;
+                body = self.replace_fvar_m(last.r_id, punit_unit, body_chk)?;
                 last_r_closed = true;
             } else {
                 body = body_chk;
@@ -1155,7 +1156,7 @@ impl<C: Core> Elab<C> {
             let body_chk = self.m.instantiate_mvars(body);
             if self.m.st_ref().has_mvar(body_chk) || self.exprs_use_any_fvar(&[body_chk], &[binds[last_idx].r_id]) {
                 self.m.set_lctx(binds[last_idx].lctx_with_r);
-                body = self.replace_fvar_m(binds[last_idx].r_id, punit_unit, body)?;
+                body = self.replace_fvar_m(binds[last_idx].r_id, punit_unit, body_chk)?;
                 last_r_closed = true;
             } else {
                 body = body_chk;
@@ -1278,7 +1279,8 @@ impl<C: Core> Elab<C> {
             let b = &binds[j];
             if j < last_idx || !last_r_closed {
                 self.m.set_lctx(b.lctx_with_r);
-                body = self.replace_fvar_m(b.r_id, punit_unit, body)?;
+                let body_inst = self.m.instantiate_mvars(body);
+                body = self.replace_fvar_m(b.r_id, punit_unit, body_inst)?;
             }
             self.m.set_lctx(b.lctx_with_x);
             let body_ty = self.monad_app(ctx, b.kty)?;
