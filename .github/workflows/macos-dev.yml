@@ -82,6 +82,15 @@ jobs:
             printf '%s\n' "${{ steps.tree.outputs.hash }}" > leap/target/release/.tree-hash
           fi
           (cd leap/lean-meta && lake build)
+      - if: steps.tree.outputs.hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            leap/target
+          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
       - name: Probe macOS task_for_pid isolation with debugger-entitled caller
         run: |
           set -euo pipefail
@@ -110,6 +119,7 @@ jobs:
           cat > "$WORK/probe.c" <<'EOF'
           #include <stdio.h>
           #include <stdlib.h>
+          #include <unistd.h>
           #include <errno.h>
           #include <mach/mach.h>
           #include <sys/ptrace.h>
@@ -192,15 +202,6 @@ jobs:
         with:
           path: ~/.cache/leap/native/objects
           key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
-      - if: steps.tree.outputs.hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            leap/target
-          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
 
       # Stage 5: Real multi-file & multi-package Lean project builds on macOS!
       - name: Build multi-file Demo project and run smoke.sh on macOS
