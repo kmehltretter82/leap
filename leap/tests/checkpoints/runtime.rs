@@ -1962,3 +1962,8 @@ run_meta do
 "#,
     )]);
 }
+
+#[test]
+fn kernel_shares_inference_under_distant_binders() {
+    check_project(&[("Aeneas", include_str!("../fixtures/shared_under_binders.lean"))]);
+}
