@@ -125,8 +125,11 @@ pub(crate) fn take_count() -> usize { COUNT.take() }
 
 thread_local! { static MODULE: RefCell<Option<Module>> = const { RefCell::new(None) }; }
 
-/// Whether a test wants every proof in a lane in a child: `LEAP_TEST_PROOF_CHILDREN=all`.
-pub(crate) fn every() -> bool { std::env::var_os("LEAP_TEST_PROOF_CHILDREN").is_some_and(|v| v == "all") }
+/// Whether a test wants every proof in a lane in a child: `LEAP_TEST_PROOF_CHILDREN` is `all`, or `unanswered`.
+pub(crate) fn every() -> bool { std::env::var_os("LEAP_TEST_PROOF_CHILDREN").is_some_and(|v| v == "all") || none_answers() }
+
+/// Whether a test wants every child to give its proof back (`unanswered`), which then runs from the state at its fork.
+pub(super) fn none_answers() -> bool { std::env::var_os("LEAP_TEST_PROOF_CHILDREN").is_some_and(|v| v == "unanswered") }
 
 /// Begin `module`, whose last build left the times in `dir` that choose its children.
 pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {

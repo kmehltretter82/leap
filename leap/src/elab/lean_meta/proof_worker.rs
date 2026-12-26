@@ -937,6 +937,7 @@ impl Child {
     }
 
     fn take(&self, e: &mut Elab<Native>, proof: &crate::elab::decl::Elaborated) -> Result<Output> {
+        if proof_child::none_answers() { return Err("a test wants the owner to run it".into()); }
         e.effects.consts.drain(..self.consts);
         let own = e.effects.entries.split_off(self.entries);
         e.effects.entries.truncate(0);
@@ -956,7 +957,8 @@ impl Child {
         if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("a refused declaration".into()); }
         // Later requests report what a realization logged once more, from an object of this process.
         let logs = roots.into_values();
-        let logs = Obj::array_of(effects.realized.memos.iter().filter_map(|m| m.task).map(|i| logs[i].ref_handle().to_owned().erase_any()));
+        let logs = Obj::array(effects.realized.memos.iter().filter_map(|m| m.task).map(|i| logs[i].ref_handle().to_owned()))
+            .downcast::<lean_rt::view::Array<Any>>()?;
         if !logs.borrow().is_empty() {
             let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
             let messages = lean_rt::calls::snapshot_messages(&mut layer.rt, logs, Erased).map_err(|Trap(t)| t)?;
