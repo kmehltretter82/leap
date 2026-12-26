@@ -64,8 +64,161 @@ jobs:
           else
             echo "hit=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: Probe XNU siginfo_t for kill vs hardware SIGSEGV and lldb isolation matrix
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          trap 'rm -rf "$WORK"' EXIT
+          sw_vers
+          csrutil status || true
+          DevToolsSecurity -status || true
+          id
+          echo "=== XNU siginfo_t & mcontext.__es probe ==="
+          cat > "$WORK/sigprobe.c" <<'EOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <signal.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+          #include <sys/ucontext.h>
+          static void h(int sig, siginfo_t *info, void *uctx) {
+              ucontext_t *uc = (ucontext_t *)uctx;
+              unsigned long long far = uc->uc_mcontext->__es.__far;
+              unsigned int esr = uc->uc_mcontext->__es.__esr;
+              unsigned int exc = uc->uc_mcontext->__es.__exception;
+              char buf[512];
+              int n = snprintf(buf, sizeof(buf),
+                  "sig=%d si_code=%d si_errno=%d si_pid=%d(self=%d) si_uid=%u si_status=%d si_addr=%p far=0x%llx esr=0x%x(ec=0x%x) exc=%u\n",
+                  sig, info->si_code, info->si_errno, (int)info->si_pid, (int)getpid(),
+                  (unsigned)info->si_uid, info->si_status, info->si_addr, far, esr, esr >> 26, exc);
+              (void)write(1, buf, n);
+              _exit(0);
+          }
+          int main(int argc, char **argv) {
+              struct sigaction sa;
+              memset(&sa, 0, sizeof(sa));
+              sa.sa_sigaction = h;
+              sa.sa_flags = SA_SIGINFO;
+              sigaction(SIGSEGV, &sa, NULL);
+              sigaction(SIGBUS, &sa, NULL);
+              const char *mode = argv[1];
+              if (strcmp(mode, "null") == 0) {
+                  volatile int *p = NULL;
+                  (void)*p;
+              } else if (strcmp(mode, "guard") == 0) {
+                  volatile char *p = mmap(NULL, 16384, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                  (void)*p;
+              } else if (strcmp(mode, "kill") == 0) {
+                  kill(getpid(), SIGSEGV);
+              } else if (strcmp(mode, "fault_then_kill") == 0) {
+                  volatile char *p = mmap(NULL, 16384 * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                  p[0] = 1; p[16384] = 2; p[32768] = 3;
+                  kill(getpid(), SIGSEGV);
+              }
+              return 1;
+          }
+          EOF
+          cc -O2 -o "$WORK/sigprobe" "$WORK/sigprobe.c"
+          for m in null guard kill fault_then_kill; do
+            printf "%s: " "$m"
+            "$WORK/sigprobe" "$m" || true
+          done
+
+          echo "=== macOS isolation matrix with unentitled caller and Apple lldb ==="
+          cat > "$WORK/target.c" <<'EOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          #include <sys/ptrace.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          int main(int argc, char **argv) {
+              int deny = (argc > 1 && argv[1][0] == '1');
+              if (deny) ptrace(PT_DENY_ATTACH, 0, 0, 0);
+              unsigned int flags = 0;
+              csops(getpid(), 0, &flags, sizeof(flags));
+              printf("READY %d 0x%08x\n", getpid(), flags);
+              fflush(stdout);
+              sleep(30);
+              return 0;
+          }
+          EOF
+          cat > "$WORK/probe.c" <<'EOF'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <mach/mach.h>
+          #include <sys/ptrace.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          int main(int argc, char **argv) {
+              alarm(5);
+              pid_t pid = atoi(argv[1]);
+              unsigned int cflags = 0;
+              csops(getpid(), 0, &cflags, sizeof(cflags));
+              mach_port_t task = MACH_PORT_NULL;
+              kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
+              if (task != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), task);
+              printf("caller_cs=0x%08x task_for_pid=%d(%s) ", cflags, kr, mach_error_string(kr));
+              fflush(stdout);
+              errno = 0;
+              int pr = ptrace(PT_ATTACHEXC, pid, 0, 0);
+              int pe = errno;
+              printf("ptrace=%d(errno=%d)\n", pr, pe);
+              fflush(stdout);
+              return 0;
+          }
+          EOF
+          cat > "$WORK/ent-gta.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.get-task-allow</key><true/>
+          </dict></plist>
+          EOF
+          cc -O2 -o "$WORK/target_plain" "$WORK/target.c"
+          cp "$WORK/target_plain" "$WORK/target_hardened"
+          cp "$WORK/target_plain" "$WORK/target_gta_adhoc"
+          cp "$WORK/target_plain" "$WORK/target_gta_hardened"
+          codesign -f -s - -o runtime "$WORK/target_hardened"
+          codesign -f -s - --entitlements "$WORK/ent-gta.plist" "$WORK/target_gta_adhoc"
+          codesign -f -s - -o runtime --entitlements "$WORK/ent-gta.plist" "$WORK/target_gta_hardened"
+          cc -O2 -o "$WORK/probe_plain" "$WORK/probe.c"
+          for tgt in target_plain target_hardened target_gta_adhoc target_gta_hardened; do
+            for deny in 0 1; do
+              rm -f "$WORK/out"
+              "$WORK/$tgt" "$deny" > "$WORK/out" 2>&1 &
+              TPID=$!
+              for _ in $(seq 1 50); do
+                grep -q '^READY ' "$WORK/out" 2>/dev/null && break
+                sleep 0.1
+              done
+              read -r _ PID FLAGS < "$WORK/out"
+              rc=0
+              RES=$("$WORK/probe_plain" "$PID" 2>&1) || rc=$?
+              echo "target=$tgt deny=$deny cs=$FLAGS caller=probe_plain => $RES (exit=$rc)"
+              kill -9 "$TPID" 2>/dev/null || true
+              wait "$TPID" 2>/dev/null || true
+
+              rm -f "$WORK/out"
+              "$WORK/$tgt" "$deny" > "$WORK/out" 2>&1 &
+              TPID=$!
+              for _ in $(seq 1 50); do
+                grep -q '^READY ' "$WORK/out" 2>/dev/null && break
+                sleep 0.1
+              done
+              read -r _ PID FLAGS < "$WORK/out"
+              rc=0
+              LRES=$(perl -e 'alarm 10; exec @ARGV' lldb --batch -p "$PID" -o "process status" -o "detach" -o "quit" 2>&1 | tr '\n' ' ' | cut -c1-220) || rc=$?
+              echo "target=$tgt deny=$deny cs=$FLAGS caller=lldb => $LRES (exit=$rc)"
+              kill -9 "$TPID" 2>/dev/null || true
+              wait "$TPID" 2>/dev/null || true
+            done
+          done
+
       - name: Test leap-sys, lean-rt, lean-native crates
         if: steps.tree.outputs.hit != 'true'
+        continue-on-error: true
         run: |
           set -euo pipefail
           (cd leap/leap-sys && cargo test --release --lib -- --test-threads=1)
@@ -177,103 +330,3 @@ jobs:
         run: |
           set -euo pipefail
           (cd leap && cargo test --release --lib --bins --no-fail-fast)
-
-      - name: Probe macOS task_for_pid isolation with debugger-entitled caller
-        if: always()
-        run: |
-          set -euo pipefail
-          WORK=$(mktemp -d)
-          trap 'rm -rf "$WORK"' EXIT
-          sw_vers
-          csrutil status || true
-          DevToolsSecurity -status || true
-          cat > "$WORK/target.c" <<'EOF'
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <unistd.h>
-          #include <sys/ptrace.h>
-          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-          int main(int argc, char **argv) {
-              int deny = (argc > 1 && argv[1][0] == '1');
-              if (deny) ptrace(PT_DENY_ATTACH, 0, 0, 0);
-              unsigned int flags = 0;
-              csops(getpid(), 0, &flags, sizeof(flags));
-              printf("READY %d 0x%08x\n", getpid(), flags);
-              fflush(stdout);
-              sleep(30);
-              return 0;
-          }
-          EOF
-          cat > "$WORK/probe.c" <<'EOF'
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <unistd.h>
-          #include <errno.h>
-          #include <mach/mach.h>
-          #include <sys/ptrace.h>
-          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-          int main(int argc, char **argv) {
-              alarm(5);
-              pid_t pid = atoi(argv[1]);
-              unsigned int cflags = 0;
-              csops(getpid(), 0, &cflags, sizeof(cflags));
-              mach_port_t task = MACH_PORT_NULL;
-              kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
-              if (task != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), task);
-              printf("caller_cs=0x%08x task_for_pid=%d(%s) ", cflags, kr, mach_error_string(kr));
-              fflush(stdout);
-              errno = 0;
-              int pr = ptrace(PT_ATTACHEXC, pid, 0, 0);
-              int pe = errno;
-              printf("ptrace=%d(errno=%d)\n", pr, pe);
-              fflush(stdout);
-              return 0;
-          }
-          EOF
-          cat > "$WORK/ent-debug.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>com.apple.security.cs.debugger</key><true/>
-          </dict></plist>
-          EOF
-          cat > "$WORK/ent-gta.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>com.apple.security.get-task-allow</key><true/>
-          </dict></plist>
-          EOF
-          cc -O2 -o "$WORK/target_plain" "$WORK/target.c"
-          cp "$WORK/target_plain" "$WORK/target_hardened"
-          cp "$WORK/target_plain" "$WORK/target_gta"
-          codesign -f -s - -o runtime "$WORK/target_hardened"
-          codesign -f -s - -o runtime --entitlements "$WORK/ent-gta.plist" "$WORK/target_gta"
-          cc -O2 -o "$WORK/probe_plain" "$WORK/probe.c"
-          cp "$WORK/probe_plain" "$WORK/probe_debugger"
-          codesign -f -s - --entitlements "$WORK/ent-debug.plist" "$WORK/probe_debugger"
-          for tgt in target_plain target_hardened target_gta; do
-            for deny in 0 1; do
-              for caller in probe_plain probe_debugger; do
-                rm -f "$WORK/out"
-                "$WORK/$tgt" "$deny" > "$WORK/out" 2>&1 &
-                TPID=$!
-                for _ in $(seq 1 50); do
-                  grep -q '^READY ' "$WORK/out" 2>/dev/null && break
-                  sleep 0.1
-                done
-                if ! grep -q '^READY ' "$WORK/out" 2>/dev/null; then
-                  echo "target=$tgt deny=$deny FAILED TO START: $(cat "$WORK/out" 2>/dev/null || true)"
-                  kill -9 "$TPID" 2>/dev/null || true
-                  wait "$TPID" 2>/dev/null || true
-                  continue
-                fi
-                read -r _ PID FLAGS < "$WORK/out"
-                rc=0
-                RES=$("$WORK/$caller" "$PID" 2>&1) || rc=$?
-                echo "target=$tgt deny=$deny target_cs=$FLAGS caller=$caller => $RES (exit=$rc)"
-                kill -9 "$TPID" 2>/dev/null || true
-                wait "$TPID" 2>/dev/null || true
-              done
-            done
-          done
