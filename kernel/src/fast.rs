@@ -529,6 +529,46 @@ impl Core<'_> {
             self.equal(ty, t, d + 1)
         }
     }
+    // Instantiating a Pi can expose another source Pi. Keep its substitution
+    // on the stack until the result is needed or the spine changes shape.
+    fn apply_type(&mut self, mut ty: Id, args: Id, d: u32) -> Option<Id> {
+        let n = self.p.rows[args as usize].len();
+        let mut i = 0;
+        while i < n {
+            ty = self.expose(ty, PI, d + 1)?;
+            let (pk, dom, body) = self.p.terms[ty as usize].parts();
+            if pk != PI {
+                return None;
+            }
+            let arg = self.p.rows[args as usize][i];
+            self.check(arg, dom, d + 1)?;
+            i += 1;
+            if i == n {
+                return self.open(body, arg, d + 1);
+            }
+            let r = &self.p.rows[body as usize];
+            let (mut e, inst, cap) = (r[0], r[1], r[2]);
+            // Reserve the front for later arguments. Only the initialized
+            // suffix is visible to an expression at each binder depth.
+            let mut frame = Row::new();
+            frame.resize(n - i, Id::MAX);
+            frame.push(arg);
+            frame.extend_from_slice(&self.p.rows[cap as usize]);
+            while i < n {
+                let NodeView::Pi(domain, next) = self.t.try_view_node(e)? else {
+                    break;
+                };
+                let expected = self.read(domain, inst, &frame[n - i..], d + 1)?;
+                let x = self.p.rows[args as usize][i];
+                self.check(x, expected, d + 1)?;
+                i += 1;
+                frame[n - i] = x;
+                e = next;
+            }
+            ty = self.read(e, inst, &frame[n - i..], d + 1)?;
+        }
+        Some(ty)
+    }
     fn infer(&mut self, v: Id, d: u32) -> Option<Id> {
         self.p.tick(d)?;
         if let Some(ty) = self.p.checked[v as usize] {
@@ -574,18 +614,8 @@ impl Core<'_> {
                 self.p.term(SORT, level, 0)?
             }
             APP => {
-                let mut ty = self.infer(a, d + 1)?;
-                for i in 0..self.p.rows[b as usize].len() {
-                    let arg = self.p.rows[b as usize][i];
-                    ty = self.expose(ty, PI, d + 1)?;
-                    let (pk, dom, body) = self.p.terms[ty as usize].parts();
-                    if pk != PI {
-                        return None;
-                    }
-                    self.check(arg, dom, d + 1)?;
-                    ty = self.open(body, arg, d + 1)?;
-                }
-                ty
+                let ty = self.infer(a, d + 1)?;
+                self.apply_type(ty, b, d)?
             }
             _ => return None,
         };
@@ -1038,5 +1068,51 @@ mod tests {
         assert_eq!(c.p.checked[local as usize], Some(domain));
         assert!(c.run(&declaration(right), Some(id), false).is_some());
         assert!(c.run(&declaration(wrong), Some(id), false).is_none());
+    }
+
+    #[test]
+    fn telescope_substitutes_in_order_and_checks_unused_arguments() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let p = t.node(Node::Bound(0));
+        let result = t.node(Node::Bound(2));
+        let last = t.node(Node::Pi(prop, result));
+        let tail = t.node(Node::Pi(p, last));
+        let ty = t.node(Node::Pi(prop, tail));
+        // A let interrupts the source telescope before the third Pi.
+        // Its result still refers to the first argument under three binders.
+        let older = t.node(Node::Bound(3));
+        let end_pi = t.node(Node::Pi(prop, older));
+        let saved = t.node(Node::Bound(1));
+        let via_let = t.node(Node::Let(saved, p, end_pi));
+        let middle = t.node(Node::Pi(p, via_let));
+        let interrupted = t.node(Node::Pi(prop, middle));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let domain = c.read(prop, ROOT, &[], 0).unwrap();
+        let a = c.p.local(domain, 0).unwrap();
+        let b = c.p.local(domain, c.p.support[a as usize]).unwrap();
+        let h = c.p.local(a, 0).unwrap();
+        let fun = c.read(ty, ROOT, &[], 0).unwrap();
+        let good = c.p.row(smallvec::smallvec![a, h, b]);
+        assert_eq!(c.apply_type(fun, good, 0), Some(a));
+        let split = c.read(interrupted, ROOT, &[], 0).unwrap();
+        assert_eq!(c.apply_type(split, good, 0), Some(a));
+        let wrong_domain = c.p.row(smallvec::smallvec![b, h, a]);
+        assert_eq!(c.apply_type(fun, wrong_domain, 0), None);
+        let unused_bad = c.p.row(smallvec::smallvec![a, h, h]);
+        assert_eq!(c.apply_type(fun, unused_bad, 0), None);
+        let partial = c.p.row(smallvec::smallvec![a, h]);
+        let rest = c.apply_type(fun, partial, 0).unwrap();
+        let end = c.p.row(smallvec::smallvec![b]);
+        assert_eq!(c.apply_type(rest, end, 0), Some(a));
     }
 }
