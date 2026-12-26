@@ -2225,7 +2225,7 @@ impl<C: Core> Elab<C> {
                     Ok(input) => Some((input, slot)),
                     Err(reason) => {
                         if super::lean_meta::proof_child::debug() {
-                            eprintln!("no child for {}: {reason}", name());
+                            eprintln!("no child for {}: {reason}", self.m.st_ref().names.display(decl_name));
                         }
                         None
                     }
