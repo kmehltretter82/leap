@@ -3308,7 +3308,7 @@ mod tests {
         let untouched = [
             cache.join(format!("{old}.tmp-123-4")),
             cache.join(format!("{key}-pkg-short")),
-            cache.join(format!("{:032X}-pkg-{key}", 99)),
+            cache.join(format!("{:032X}-pkg-{key}", 0xABCDu32)),
             dir.path().join("catalog").join(&old),
         ];
         for path in &untouched {
