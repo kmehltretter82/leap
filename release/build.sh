@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # release/build.sh SRC SET OUT: leap's release tarball of the checkout SRC for the platform it runs on, PLATFORM
 # (linux-x86_64 or linux-aarch64), into OUT: leap-COMMIT-PLATFORM.tar.gz (COMMIT the checkout's commit, ten hex digits),
-# leap-COMMIT-PLATFORM.debug, their SHA256SUMS and metadata.json. SET is
+# leap-COMMIT-PLATFORM.debug, leap-kit-COMMIT-PATCH-PLATFORM.tar.zst for each Lean patch, SHA256SUMS and metadata.json. SET is
 # the artifact toolchain set of that commit's LeapMeta (Lean core and LeapMeta built by leap, with cadical in bin/), the
 # base every build runs on. The build names no release: release/publish.py gives it its tag when it publishes it, so a
 # build serves whatever tag it is published as.
@@ -34,8 +34,8 @@
 # SHA-256, GNU build-id and rustc version. The build starts from no `target/measure`, so that the log has every crate's
 # invocation.
 #
-# Needs SRC's Rust toolchain (leap/rust-toolchain.toml) with the llvm-tools component and elan's stock toolchain of the
-# version.
+# Needs SRC's Rust toolchain (leap/rust-toolchain.toml) with the llvm-tools component and elan's stock toolchains for
+# all patches in leap/lean-meta/lean-patches.tsv.
 set -euo pipefail
 repo=$(realpath "$1")
 set=$(realpath "$2")
@@ -228,9 +228,20 @@ Path(out).write_text(json.dumps({
 }, indent=1) + '\n')
 RECORD
 
+kits=()
+for patch in "${lean_patches[@]}"; do
+  kit=leap-kit-${revision:0:10}-$patch-$platform.tar.zst
+  kits+=("$kit")
+  stock=${ELAN_HOME:-$HOME/.elan}/toolchains/leanprover--lean4---v$patch
+  env "${build_env[@]}" bash "$repo/release/executable-kit.sh" "$stock" "$root" "$stage/$kit"
+done
+for i in "${!kits[@]}"; do
+  bash "$repo/release/test-executable.sh" "$root" "$stage/${kits[i]}" "${lean_patches[i]}"
+done
 mkdir -p "$out"
+for kit in "${kits[@]}"; do mv "$stage/$kit" "$out/"; done
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 cp "$root/metadata.json" "$stage/build.json" "$stage/cargo-build.log" "$out/"
 cp "$stage/leap-elab.debug" "$out/$name.debug"
-(cd "$out" && sha256sum "$name.tar.gz" "$name.debug" > SHA256SUMS)
+(cd "$out" && sha256sum "$name.tar.gz" "$name.debug" "${kits[@]}" > SHA256SUMS)
 echo "release/build.sh: $out/$name.tar.gz ($(du -h "$out/$name.tar.gz" | cut -f1))"
