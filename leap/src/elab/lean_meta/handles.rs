@@ -520,16 +520,8 @@ impl Handles {
         self.retained_lmvars.retain(|&name| st.names.is_stable(name));
     }
 
-    /// End the declaration: its handles become dead, its names are forgotten.
-    pub fn end_declaration(&mut self) {
-        crate::shared::clear_map(&mut self.applications);
-        let _meter = super::meters::enter(super::meters::Kind::Terms);
-        crate::shared::clear_set(&mut self.local_durable);
-        // Drop host tables that may hold references to local handles before retiring them.
-        self.release_conversions();
-        crate::shared::clear_map(&mut self.conv);
-        crate::shared::clear_map(&mut self.conv_rev);
-        for bucket in &mut self.conversions { crate::shared::clear_vec(bucket); }
+    /// Retire the declaration's handles. Those set aside pin lasting handles, so this sweeps none.
+    fn retire_local(&mut self) {
         // A dead handle's fields go once nothing else holds it: native code asks the host, which reports it dead.
         // Drain in reverse creation order so parents release their child handles first, then settle any remaining
         // intra-declaration parent->child chains before retaining genuinely escaped handles in `self.retired`.
@@ -551,14 +543,54 @@ impl Handles {
         crate::shared::clear_map(&mut self.local);
         self.term_front.clear();
         crate::shared::clear_map(&mut self.local_lv);
-        self.sweep_lasting();
         self.expr_data_cache.clear();
         crate::shared::clear_map(&mut self.level_data_cache);
-        crate::shared::clear_map(&mut self.name_hash_cache);
         crate::shared::clear_vec(&mut self.local_slots);
         crate::shared::clear_vec(&mut self.local_entries);
         crate::shared::clear_vec(&mut self.free_slots);
         self.until_collection = 0;
+    }
+
+    /// Exchange the declaration's handles with `other`'s. They name free variables by their index, which stands for
+    /// another variable where a proof runs with locals of its own.
+    fn swap_local(&mut self, other: &mut Self) {
+        for handles in [&mut *self, &mut *other] {
+            crate::shared::clear_map(&mut handles.applications);
+            handles.term_front.clear();
+            handles.expr_data_cache.clear();
+            crate::shared::clear_map(&mut handles.level_data_cache);
+            crate::shared::clear_set(&mut handles.local_durable);
+        }
+        macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut other.$f);)* } }
+        fields!(local, local_lv, local_slots, local_entries, free_slots, until_collection);
+    }
+
+    /// Set the declaration's handles aside until [`Self::resume_declaration`].
+    pub(super) fn suspend_declaration(&mut self) -> Self {
+        let mut aside = Self::default();
+        self.swap_local(&mut aside);
+        aside
+    }
+
+    /// Retire the handles made since [`Self::suspend_declaration`] and go on with those it set aside.
+    pub(super) fn resume_declaration(&mut self, mut aside: Self) {
+        self.retire_local();
+        self.swap_local(&mut aside);
+    }
+
+    /// End the declaration: its handles become dead, its names are forgotten.
+    pub fn end_declaration(&mut self) {
+        crate::shared::clear_map(&mut self.applications);
+        let _meter = super::meters::enter(super::meters::Kind::Terms);
+        crate::shared::clear_set(&mut self.local_durable);
+        // Drop host tables that may hold references to local handles before retiring them.
+        self.release_conversions();
+        crate::shared::clear_map(&mut self.conv);
+        crate::shared::clear_map(&mut self.conv_rev);
+        for bucket in &mut self.conversions { crate::shared::clear_vec(bucket); }
+        self.retire_local();
+        self.sweep_lasting();
+        crate::shared::clear_map(&mut self.name_hash_cache);
         crate::shared::clear_map(&mut self.fvar_name);
         crate::shared::clear_name_map(&mut self.fvar_of);
         crate::shared::clear_name_map(&mut self.fvar_alts);

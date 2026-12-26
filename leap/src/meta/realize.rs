@@ -670,6 +670,7 @@ impl Meta {
         assert!(!parent.independent_locals);
         parent.independent_locals = true;
         Self::swap_variables(self, outer);
+        self.st.clear_fvar_aliases();
     }
 
     fn swap_variables(a: &mut Meta, b: &mut Meta) {

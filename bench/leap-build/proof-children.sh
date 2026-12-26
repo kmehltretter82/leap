@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A module's long proofs in child processes: the project proof-children/ built from scratch without recorded proof
-# times, where every proof runs in place, and again with the times of that build, where the long ones get children.
+# times, where every proof runs in place, and again with the times of that build, where the long ones get children,
+# with a child for every proof, and with children that all give their proofs back.
 # Exit codes, messages, artifacts and effects outside the build have to agree.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -26,12 +27,12 @@ work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
-MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash"]
+MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind"]
 
 
-def build(keep, every=False):
+def build(keep, every=None):
     """A build from scratch but for the recorded times when `keep`: what it left, and each module's children. With
-    `every`, each proof has one."""
+    `every`, each proof has one: `all`, or `unanswered` where each gives its proof back."""
     if keep: shutil.copytree(times, f"{work}/times", dirs_exist_ok=True)
     shutil.rmtree(state, ignore_errors=True)
     cache = f"{os.environ['HOME']}/.cache/leap"
@@ -41,7 +42,7 @@ def build(keep, every=False):
     with open(f"{project}/journal.txt", "w"): pass
     # One module at a time leaves build slots for the children.
     run = subprocess.run([f"{work}/bin/leap", "build", "--offline", *(["-j", "1"] if keep else [])], cwd=project,
-                         env={**os.environ, **({"LEAP_TEST_PROOF_CHILDREN": "all"} if every else {})}, capture_output=True, text=True, timeout=300)
+                         env={**os.environ, **({"LEAP_TEST_PROOF_CHILDREN": every} if every else {})}, capture_output=True, text=True, timeout=300)
     rows = {r["module"]: r for r in map(json.loads, open(f"{state}/build/status.jsonl")) if "module" in r}
     messages = {m: open(p).read() if os.path.exists(p := f"{state}/build/Proofs.{m}.messages") else "" for m in MODULES}
     journal = open(f"{project}/journal.txt").read()
@@ -64,7 +65,8 @@ def leave_times():
 first, none, log, _ = build(False)
 leave_times()
 second, children, log2, _ = build(True)
-third, all_children, _, outcomes = build(True, every=True)
+third, all_children, _, outcomes = build(True, every="all")
+fourth, _, _, given_back = build(True, every="unanswered")
 
 
 def processes():
@@ -100,7 +102,7 @@ def interrupted():
     if again.returncode: return f"the build after an interrupted one:\n{again.stdout}{again.stderr}"
 
 
-failed = [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third))
+failed = [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third), ("every proof given back", fourth))
           for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
 idle = [m for m in MODULES if not children[m]]
@@ -112,6 +114,7 @@ for m in MODULES:
     answered, again, _ = outcomes[m]
     crashed = int(m == "Crash")
     if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
+    if given_back[m][0]: failed.append(f"{m}: {given_back[m][0]} children answered that were to give their proofs back")
 if wrong := interrupted(): failed.append(wrong)
 print("children:", children, "at most:", all_children, "outcomes:", outcomes)
 if failed: sys.exit("\n\n".join(failed))

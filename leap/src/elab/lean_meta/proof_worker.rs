@@ -1054,6 +1054,7 @@ pub(super) fn with_owner_context<T>(
     let position = command_position(rt)?;
     let hb = rt.elab().m.enter_realization_heartbeats();
     let prev_proof_epoch = rt.host.proof_run_epoch.take();
+    let handles = rt.host.hs.suspend_declaration();
     let result = env::with_command_context(rt, frozen,
         |e, outer| {
             e.m.independent_proof_locals(&mut outer.m);
@@ -1065,6 +1066,7 @@ pub(super) fn with_owner_context<T>(
         run,
         |_, _| {},
     );
+    rt.host.hs.resume_declaration(handles);
     rt.host.proof_run_epoch = prev_proof_epoch;
     rt.elab().m.leave_realization_heartbeats(hb);
     drop(lean_rt::calls::set_command_pos(rt, position, Erased).map_err(|Trap(t)| t)?);
