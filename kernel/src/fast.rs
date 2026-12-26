@@ -133,6 +133,7 @@ struct Pool {
     support: Vec<u64>,
     fresh: u32,
     steps: u32,
+    exhausted: bool,
 }
 
 impl Pool {
@@ -162,10 +163,14 @@ impl Pool {
         self.scope = None;
         self.fresh = 0;
         self.steps = 0;
+        self.exhausted = false;
     }
     fn tick(&mut self, depth: u32) -> Option<()> {
         self.steps += 1;
-        (depth < 128 && self.steps < 32768).then_some(())
+        if depth >= 128 || self.steps >= 32768 {
+            self.exhausted = true;
+        }
+        (!self.exhausted).then_some(())
     }
     fn row(&mut self, r: Row) -> Id {
         self.rows.intern(&r)
@@ -483,6 +488,18 @@ impl Core<'_> {
                 }
                 if i == len {
                     h
+                } else if let (APP, head, prefix) = self.p.terms[h as usize].parts() {
+                    // A substituted head or beta result can already carry arguments.
+                    // Join only the conversion spine. The original checked key stays intact.
+                    let before = &self.p.rows[prefix as usize];
+                    let after = &self.p.rows[b as usize][i..];
+                    if before.len() + after.len() > 256 {
+                        return None;
+                    }
+                    let mut joined = Row::from_slice(before);
+                    joined.extend_from_slice(after);
+                    let row = self.p.row(joined);
+                    self.p.term(APP, head, row)?
                 } else if i == 0 && h == a {
                     v
                 } else {
@@ -575,16 +592,23 @@ impl Core<'_> {
             }
             APP => {
                 let n = self.p.rows[b as usize].len();
-                if self.p.rows[f as usize].len() != n {
-                    return self.mismatch(x, y, d + 1);
-                }
-                self.equal(a, c, d + 1)?;
-                for i in 0..n {
-                    self.equal(
-                        self.p.rows[b as usize][i],
-                        self.p.rows[f as usize][i],
-                        d + 1,
-                    )?
+                let same = n == self.p.rows[f as usize].len()
+                    && self.equal(a, c, d + 1).is_some()
+                    && (0..n).all(|i| {
+                        self.equal(
+                            self.p.rows[b as usize][i],
+                            self.p.rows[f as usize][i],
+                            d + 1,
+                        )
+                        .is_some()
+                    });
+                // An unfolded function can erase arguments or expose a redex.
+                // A failed congruence attempt says nothing about the whole pair.
+                if !same {
+                    if self.p.exhausted {
+                        return None;
+                    }
+                    self.mismatch(x, y, d + 1)?;
                 }
             }
             NAT if self.t.nat_literal(b) == self.t.nat_literal(f) => {}
@@ -773,7 +797,8 @@ pub(crate) fn accepts(
     }
     c.p.scope = Some(scope);
     c.p.steps = 0;
-    let ok = c.run(decl, value, theorem).is_some();
+    c.p.exhausted = false;
+    let ok = c.run(decl, value, theorem).is_some() && !c.p.exhausted;
     let (n, w) = if ok { (&DONE, &KEPT) } else { (&REPLAY, &LOST) };
     n.fetch_add(1, Relaxed);
     w.fetch_add(c.p.steps.into(), Relaxed);
@@ -1268,5 +1293,57 @@ mod tests {
         assert!(pair < ROOT);
         assert_eq!(c.key_capture(b, &[2, 8, 4]), Some(pair));
         assert_ne!(c.key_capture(b, &[4, 3, 2]), Some(pair));
+    }
+    #[test]
+    fn conversion_joins_spines_without_publishing_a_check() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let pi = t.node(Node::Pi(prop, prop));
+        let ty = t.node(Node::Pi(prop, pi));
+        let outer = t.node(Node::Bound(1));
+        let inner = t.node(Node::Lam(prop, outer));
+        let first = t.node(Node::Lam(prop, inner));
+        let mut env = Environment::new();
+        let mut def = declaration(ty);
+        def.kind = Kind::Definition {
+            value: first,
+            hints: crate::env::Hints::Abbrev,
+        };
+        env.insert(def).unwrap();
+        let head = t.constant(1, &[]);
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let domain = c.read(prop, ROOT, &[], 0).unwrap();
+        let x = c.p.local(domain, 0).unwrap();
+        let y = c.p.local(domain, c.p.support[x as usize]).unwrap();
+        let h = c.read(head, ROOT, &[], 0).unwrap();
+        let lhs = c.p.row(smallvec::smallvec![x]);
+        let rhs = c.p.row(smallvec::smallvec![y]);
+        let partial = c.p.term(APP, h, lhs).unwrap();
+        let nested = c.p.term(APP, partial, rhs).unwrap();
+        let xy = c.p.row(smallvec::smallvec![x, y]);
+        let flat = c.p.term(APP, h, xy).unwrap();
+        assert_eq!(c.whnf(nested, 0), Some(flat));
+        let xx = c.p.row(smallvec::smallvec![x, x]);
+        let same = c.p.term(APP, h, xx).unwrap();
+        assert!(c.equal(flat, same, 0).is_some());
+        let yx = c.p.row(smallvec::smallvec![y, x]);
+        let other = c.p.term(APP, h, yx).unwrap();
+        assert!(c.equal(flat, other, 0).is_none());
+        let invalid = c.p.row(smallvec::smallvec![x, domain]);
+        let bad = c.p.term(APP, h, invalid).unwrap();
+        assert!(c.equal(flat, bad, 0).is_some());
+        assert_eq!(c.p.checked[bad as usize], None);
+        assert!(c.check(bad, domain, 0).is_none());
+        c.p.steps = 32767;
+        assert!(c.equal(x, y, 0).is_none());
+        assert!(c.p.exhausted);
     }
 }
