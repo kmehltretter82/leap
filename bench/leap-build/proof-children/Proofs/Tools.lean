@@ -37,5 +37,12 @@ elab "nothing_of " "{" cs:command* "}" : command => do
 /-- Close the goal with a term of another type, which only the kernel notices. -/
 elab "cheat" : tactic => do (← getMainGoal).assign (mkConst ``True.intro); replaceMainGoal []
 
+initialize owner : IO.Ref UInt32 ← IO.mkRef 0
+/-- Remember this process as the module's own. -/
+elab "#owner" : command => do owner.set (← IO.Process.getPID)
+/-- End the process at once, unless it is the module's own. -/
+elab "crash_in_a_child" : tactic => do
+  if (← owner.get) != (← IO.Process.getPID) then IO.Process.forceExit 3
+
 /-- Whether the environment has a declaration. -/
 elab "#has " n:ident : command => do logInfo m!"{(← getEnv).contains n.getId}"

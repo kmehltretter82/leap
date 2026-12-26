@@ -217,6 +217,12 @@ pub(in crate::elab) fn fork(name: String, mut slot: PoolSlot) -> Result<Side, St
             lean_rt::obj::after_fork();
             crate::elab::allocator_after_fork();
             RUNNING.with_borrow_mut(|r| r.clear());
+            // The module's own hook leaves the panic for the build's parent, and unwinding would end in the module's
+            // recovery. A child that is gone without an answer is enough for the owner.
+            std::panic::set_hook(Box::new(|info| {
+                eprintln!("a proof's process: {info}");
+                leap_sys::process::exit_now(101)
+            }));
             WRITER.set(Some(Writer { name, proof: Some(proof_end), log: Some(log_end), sender: None, began, cpu: thread_time(), _slot: slot }));
             Ok(Side::Child)
         }
@@ -286,6 +292,11 @@ pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
     // The sender ends with this process.
     if let Some(sender) = w.sender { while !ended(sender.as_raw_fd(), -1) {} }
     leap_sys::process::exit_now(0)
+}
+
+/// End this process, when it is a child, without the answers it still owes: the owner runs the proof.
+pub(crate) fn end_if_child() {
+    if in_child() { end(Err("its command failed".into())) }
 }
 
 /// The seconds this process waited for its children, which a debugged build reports with their other costs.

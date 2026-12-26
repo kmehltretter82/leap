@@ -26,7 +26,7 @@ work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
-MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused"]
+MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash"]
 
 
 def build(keep, every=False):
@@ -107,10 +107,11 @@ idle = [m for m in MODULES if not children[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
-# Every child answers, but for the proofs in Outside that write a file or a cell or run a program.
+# Every child answers, but for the one that crashes, and the proofs in Outside that write a file or a cell or run a program.
 for m in MODULES:
     answered, again, _ = outcomes[m]
-    if m != "Outside" and (again or answered != all_children[m]): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
+    crashed = int(m == "Crash")
+    if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
 if wrong := interrupted(): failed.append(wrong)
 print("children:", children, "at most:", all_children, "outcomes:", outcomes)
 if failed: sys.exit("\n\n".join(failed))

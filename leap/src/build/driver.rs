@@ -1625,6 +1625,7 @@ fn build_with(
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
                 crate::elab::lean_meta::proof_child::enter_module(*proof_times, m);
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages, None);
+                crate::elab::lean_meta::proof_child::end_if_child();
                 crate::elab::lean_meta::proof_child::leave_module(*proof_times, m, matches!(s, Status::Built { .. }));
                 let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 // Built in place of stock's file, which was not usable: another there may be.
@@ -4208,6 +4209,8 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     macro_rules! flush_pending_lint {
         () => { flush_pending_lint!(true) };
         ($barrier:expr) => {
+            // A command that fails in a child ends there. What waits before it is the owner's.
+            crate::elab::lean_meta::proof_child::end_if_child();
             if $barrier && !pipeline.proofs.pending.is_empty() && crate::elab::lean_meta::proof_child::debug() {
                 eprintln!("finish at driver line {} before byte {} of {m}: tasks {} async {} lints {}", line!(), fe.file.pos, e.pending_task_kinds(), !e.lints_in_place(), pipeline.pending_lints.is_empty());
             }
