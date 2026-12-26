@@ -673,7 +673,7 @@ info: 6
 #guard_msgs in
 #eval a 3
 /--
-info: 'RecRuns.a' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'RecRuns.a' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in
 #print axioms a
@@ -687,7 +687,7 @@ info: 6
 #guard_msgs in
 #eval a 3
 /--
-info: 'RecDefs.a' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'RecDefs.a' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in
 #print axioms a
@@ -701,7 +701,7 @@ info: 6
 #guard_msgs in
 #eval a 3
 /--
-info: 'RecThms.a' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'RecThms.a' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in
 #print axioms a
