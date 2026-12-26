@@ -15402,20 +15402,28 @@ fn proof_extension_state<C: Core>(
     Ok(state)
 }
 
-/// Lean code gets the entries of extension `ext`, `what`, and can search them for a name that leap never sees: a
+/// Lean code gets imported entries of extension `ext` as a whole, and can search them for a name that leap never sees: a
 /// listing ([`crate::asked`]) if a theorem writes one.
 #[inline]
-fn entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize, what: &str) -> R<()> {
+fn entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize) -> R<()> {
     if crate::asked::on() && let Some(name) = persistent_ext_name(rt, ext)? && crate::build::added::THEOREM_EXTS.contains(&&*name) {
-        crate::asked::listed(&format!("{what} of {name}"));
+        crate::asked::listed(&format!("entries of {name}"));
     }
+    Ok(())
+}
+
+/// Lean code gets the state of the persistent extension `ext`, which holds imported entries unless the extension makes
+/// it of the module's own alone.
+#[inline]
+fn state_escapes<C: Core>(rt: &mut Rt<H<C>>, ext: usize) -> R<()> {
+    if crate::asked::on() && persistent_ext_name(rt, ext)?.is_some_and(|name| !ignores_imported_entries(&name)) { entries_escape(rt, ext)?; }
     Ok(())
 }
 
 fn get_state_unsafe_in<C: Core>(
     rt: &mut Rt<H<C>>, has_sigma: bool, inst: Ref, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8,
 ) -> R<Obj> {
-    entries_escape(rt, ext_idx(ext), "whole state")?;
+    entries_escape(rt, ext_idx(ext))?;
     let checked_env = Env::of(env.borrow())?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     // Lean's lookup of an `async` extension's state for a declaration ends at the environment's own states unless an
@@ -15761,7 +15769,7 @@ pub(super) fn persistent_state_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env:
 
 lean_rt::prim! {
     fn persistent_state[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8) -> Obj {
-        entries_escape(rt, ext_idx(ext.field(0)), "state")?;
+        state_escapes(rt, ext_idx(ext.field(0)))?;
         let checked_env = Env::resolve(rt, env.borrow())?;
         let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
         let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), gen_recorded != 0);
@@ -15814,7 +15822,7 @@ pub(super) fn simple_state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env
 lean_rt::prim! {
     /// `SimplePersistentEnvExtension.getState._redArg`: the state.
     fn simple_state[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj) -> Obj {
-        entries_escape(rt, ext_idx(ext.field(0)), "state")?;
+        state_escapes(rt, ext_idx(ext.field(0)))?;
         let checked_env = Env::resolve(rt, env.borrow())?;
         let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
         let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false);
@@ -15833,7 +15841,7 @@ lean_rt::prim! {
     /// `importedEntries` across every imported module.
     fn get_module_entries[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Ref, m: Ref, level: u8) -> Obj {
         let checked = Env::resolve(rt, env)?;
-        entries_escape(rt, ext_idx(ext.field(0)), "entries")?;
+        entries_escape(rt, ext_idx(ext.field(0)))?;
         let exts = if level == 0 { checked.exts() } else { checked.get().field(1) };
         if lean_states(exts) {
             return rt.fallback_fn((inst, ext, env, m, level));
