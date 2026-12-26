@@ -1729,6 +1729,8 @@ fn build_with(
         let mut line = line;
         if from_cache { line["cached"] = json!(true); }
         if from_olean_module { line["olean"] = json!(true); }
+        let children = crate::elab::lean_meta::proof_child::take_count();
+        if children > 0 { line["proofChildren"] = json!(children); }
         if cx.artifacts.on_baseline_override(k) { line["ifaceHit"] = json!(true); }
         if let Some(d) = cx.artifacts.self_digests(k) {
             line["selfDigests"] = serde_json::to_value(d).expect("selfDigests json");

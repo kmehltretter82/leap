@@ -131,6 +131,10 @@ struct Module {
     places: FxHashMap<String, usize>,
 }
 
+/// The children of the module this process built last.
+pub(crate) fn take_count() -> usize { COUNT.take() }
+
+thread_local! { static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 thread_local! { static MODULE: RefCell<Option<Module>> = const { RefCell::new(None) }; }
 
 /// Begin `module`, whose last build into `out` left the times that choose its children.
@@ -266,6 +270,7 @@ pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
 /// The seconds this process waited for its children, which a debugged build reports with their other costs.
 fn report(module: &str) -> f64 {
     let ((forked, kept, time), (waited, read)) = (FORKS.take(), WAITED.take());
+    COUNT.set(forked);
     if debug() && forked + kept > 0 {
         eprintln!("split {module}: cpu {:.3} s, {forked} forks in {time:.4} s, {kept} not, waited {waited:.3} s, read {read:.3} s, {}", thread_time(), usage());
     }

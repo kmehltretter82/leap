@@ -1,0 +1,35 @@
+import Lean
+open Lean Elab Tactic Command
+
+/-- A proof that takes at least this many milliseconds. -/
+elab "pause " n:num : tactic => IO.sleep n.getNat.toUInt32
+
+initialize counter : IO.Ref Nat ← IO.mkRef 0
+initialize saved : IO.Ref (Option Environment) ← IO.mkRef none
+initialize journal : IO.Ref (Option IO.FS.Handle) ← do IO.mkRef (some (← IO.FS.Handle.mk "journal.txt" .append))
+
+/-- Write a cell that the module started with. -/
+elab "count" : tactic => counter.modify (· + 1)
+/-- Write it, and hide a failure to do so. -/
+elab "try_count" : tactic => do
+  try counter.modify (· + 1) catch _ => logInfo "the counter cannot be written"
+elab "#counter" : command => do logInfo m!"{← counter.get}"
+
+/-- Write to a file that the process has open. -/
+elab "note " s:str : tactic => do
+  let some h ← journal.get | return
+  h.putStrLn s.getString; h.flush
+/-- Log what a file holds. -/
+elab "read_data" : tactic => do logInfo (← IO.FS.readFile "data.txt")
+/-- Run another program. -/
+elab "echo " s:str : tactic => do
+  logInfo (← IO.Process.run { cmd := "echo", args := #["-n", s.getString] })
+
+elab "save_env" : command => do saved.set (some (← getEnv))
+elab "restore_env" : command => do setEnv ((← saved.get).getD (← getEnv))
+
+/-- Close the goal with a term of another type, which only the kernel notices. -/
+elab "cheat" : tactic => do (← getMainGoal).assign (mkConst ``True.intro); replaceMainGoal []
+
+/-- Whether the environment has a declaration. -/
+elab "#has " n:ident : command => do logInfo m!"{(← getEnv).contains n.getId}"
