@@ -3,4 +3,4 @@
 set -uo pipefail; export SPLIT_ARGS=--no-olean FORK=1 SPLIT_ROOT=$HOME/fork-split; cd "$(dirname "$0")/.."
 sed '/split-run.py/d' bench/split-vm.sh > /tmp/split-setup.sh; sed -i "s#top=.*pwd);#top=$PWD;#" /tmp/split-setup.sh; bash /tmp/split-setup.sh "$1"
 [ -s $SPLIT_ROOT/split/$1-edit-60.json ] || python3 -B bench/split-run.py 0-15 1 0 60 $1:edit
-python3 -B bench/split-equal.py $1 1
+python3 -B bench/split-equal.py $1 1 3
