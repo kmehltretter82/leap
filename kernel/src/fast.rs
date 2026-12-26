@@ -653,9 +653,7 @@ impl Core<'_> {
                     | self.p.support[t as usize]
                     | self.p.support[target as usize],
             )?;
-            let val = self.open(b, x, d + 1)?;
-            let expected = self.open(body, x, d + 1)?;
-            self.check(val, expected, d + 1)?;
+            self.check_bodies(b, body, x, d + 1)?;
             // The expected type may mention a local absent from the lambda.
             // Only independently inferred types belong in a reusable slot.
             Some(())
@@ -663,6 +661,85 @@ impl Core<'_> {
             let ty = self.infer(v, d + 1)?;
             self.equal(ty, t, d + 1)
         }
+    }
+    // Use the entire binder's mask, including its domain. Positions
+    // above the mask cannot be projected precisely.
+    fn live_support(&self, e: Expr, frame: &[Id]) -> Option<u64> {
+        let p = self.t.try_packed_uncached(e as usize)?;
+        let n = self.t.loose_from_packed(&p) as usize;
+        if n > 64 || n > frame.len() {
+            return None;
+        }
+        let mut bits = self.t.mask_from_packed(&p);
+        if n < 64 {
+            bits &= (1u64 << n) - 1;
+        }
+        let mut support = 0;
+        while bits != 0 {
+            let v = frame[bits.trailing_zeros() as usize];
+            if v != Id::MAX {
+                support |= self.p.support[v as usize];
+            }
+            bits &= bits - 1;
+        }
+        Some(support)
+    }
+    fn pi_level(&mut self, a: Id, body: Id, mut d: u32) -> Option<Id> {
+        let mut domains = Row::new();
+        domains.push(self.sort(a, d + 1)?);
+        let x = self.p.local(a, self.p.captures(body))?;
+        let (mut e, inst, mut frame) = self.cursor(body, x);
+        while let NodeView::Pi(domain, next) = self.t.try_view_node(e)? {
+            self.p.tick(d)?;
+            let dom = self.read(domain, inst, &frame, d + 1)?;
+            domains.push(self.sort(dom, d + 1)?);
+            let x = self.p.local(dom, self.live_support(e, &frame)?)?;
+            frame.insert(0, x);
+            e = next;
+            d += 1;
+        }
+        let tail = self.read(e, inst, &frame, d + 1)?;
+        let mut level = self.sort(tail, d + 1)?;
+        for dl in domains.into_iter().rev() {
+            if level != 0 && dl != 0 && dl != level {
+                level = self.p.level(Univ::IMax(dl, level));
+            }
+        }
+        Some(level)
+    }
+    fn cursor(&self, closure: Id, x: Id) -> (Expr, Id, Row) {
+        let r = &self.p.rows[closure as usize];
+        let mut frame = Row::new();
+        frame.push(x);
+        frame.extend_from_slice(&self.p.rows[r[2] as usize]);
+        (r[0], r[1], frame)
+    }
+    // A matched lambda and Pi introduce a single typed local. Both frames
+    // retain their own outer captures and universe substitutions.
+    fn check_bodies(&mut self, lhs: Id, rhs: Id, x: Id, mut d: u32) -> Option<()> {
+        let (mut l, li, mut lf) = self.cursor(lhs, x);
+        let (mut r, ri, mut rf) = self.cursor(rhs, x);
+        while let (NodeView::Lam(a, b), NodeView::Pi(c, e)) =
+            (self.t.try_view_node(l)?, self.t.try_view_node(r)?)
+        {
+            self.p.tick(d)?;
+            let dom = self.read(a, li, &lf, d + 1)?;
+            let expected = self.read(c, ri, &rf, d + 1)?;
+            self.sort(dom, d + 1)?;
+            self.equal(dom, expected, d + 1)?;
+            let used = self.p.support[expected as usize]
+                | self.live_support(l, &lf)?
+                | self.live_support(r, &rf)?;
+            let local = self.p.local(dom, used)?;
+            lf.insert(0, local);
+            rf.insert(0, local);
+            l = b;
+            r = e;
+            d += 1;
+        }
+        let val = self.read(l, li, &lf, d + 1)?;
+        let expected = self.read(r, ri, &rf, d + 1)?;
+        self.check(val, expected, d + 1)
     }
     // Instantiating a Pi can expose another source Pi. Keep its substitution
     // on the stack until the result is needed or the spine changes shape.
@@ -737,15 +814,7 @@ impl Core<'_> {
                 self.infer(body, d + 1)?
             }
             PI => {
-                let dl = self.sort(a, d + 1)?;
-                let x = self.p.local(a, self.p.support[v as usize])?;
-                let body = self.open(b, x, d + 1)?;
-                let bl = self.sort(body, d + 1)?;
-                let level = if bl == 0 || dl == 0 || dl == bl {
-                    bl
-                } else {
-                    self.p.level(Univ::IMax(dl, bl))
-                };
+                let level = self.pi_level(a, b, d + 1)?;
                 self.p.term(SORT, level, 0)?
             }
             APP => {
@@ -1389,5 +1458,82 @@ mod tests {
         let h = constant(sv);
         assert!(c.equal(f, g, 0).is_some());
         assert!(c.equal(f, h, 0).is_none());
+    }
+
+    #[test]
+    fn matched_binders_keep_outer_target_and_check_unused_domains() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let z = t.node(Node::Bound(0));
+        let outer = t.node(Node::Bound(2));
+        let h = t.node(Node::Lam(z, z));
+        let id = t.node(Node::Lam(prop, h));
+        let id = t.node(Node::Lam(prop, id));
+        let mk = |t: &mut Terms, result| {
+            let p = t.node(Node::Pi(z, result));
+            let p = t.node(Node::Pi(prop, p));
+            t.node(Node::Pi(prop, p))
+        };
+        let wrong = mk(&mut t, outer);
+        let inner = t.node(Node::Bound(1));
+        let ok = mk(&mut t, inner);
+        let through_let = t.node(Node::Pi(inner, outer));
+        let rest = t.node(Node::Let(prop, z, through_let));
+        let rest = t.node(Node::Pi(prop, rest));
+        let split = t.node(Node::Pi(prop, rest));
+        let bad = t.node(Node::Lam(prop, z));
+        let unused = t.node(Node::Pi(bad, inner));
+        let invalid = t.node(Node::Pi(prop, unused));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        for (ty, valid) in [(ok, true), (wrong, false), (split, true), (wrong, false)] {
+            assert_eq!(c.run(&declaration(ty), Some(id), true).is_some(), valid);
+        }
+        assert!(c.run(&declaration(invalid), None, false).is_none());
+    }
+
+    #[test]
+    fn matched_binders_preserve_distinct_universe_instances() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let u = t.level(Univ::Param(11));
+        let sort = t.node(Node::Sort(u));
+        let arg = t.node(Node::Bound(0));
+        let id = t.node(Node::Lam(sort, arg));
+        let value = t.node(Node::Lam(prop, id));
+        let arrow = t.node(Node::Pi(sort, sort));
+        let target = t.node(Node::Pi(prop, arrow));
+        let mut env = Environment::new();
+        let mut decl = declaration(target);
+        decl.params.push(11);
+        env.insert(decl).unwrap();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let one = c.p.level(Univ::Succ(0));
+        let mut instance = |level| {
+            let row = c.p.rows.intern(&[level]);
+            c.p.term(CONST, 1, row).unwrap() + 1
+        };
+        let low = instance(0);
+        let high = instance(one);
+        let f = c.read(value, low, &[], 0).unwrap();
+        let right = c.read(target, low, &[], 0).unwrap();
+        let wrong = c.read(target, high, &[], 0).unwrap();
+        assert!(c.check(f, right, 0).is_some());
+        assert!(c.check(f, wrong, 0).is_none());
+        assert!(c.check(f, right, 0).is_some());
     }
 }
