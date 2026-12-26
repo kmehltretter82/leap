@@ -13,9 +13,10 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::io::Write;
 
 const HEADER: usize = 88;
-/// The Lean version whose images these are (`leap/lean-meta/lean-toolchain`), at offset 7 of the header (33-byte NUL-padded field).
-const LEAN_VERSION: &str = env!("LEAN_VERSION");
-const _: () = assert!(LEAN_VERSION.len() < 33);
+/// Base Lean version (`leap/lean-meta/lean-toolchain`) stamped into leap's own internal `.leap` sections, at offset 7 of
+/// the header (33-byte NUL-padded field).
+const BASE_LEAN_VERSION: &str = env!("LEAN_VERSION");
+const _: () = assert!(BASE_LEAN_VERSION.len() < 33);
 /// The header's version byte of an image holding closures (`CompactedRegion.save`'s `allowClosures`). Its closures name
 /// their functions, which the reading process resolves ([`closures`]), so stock Lean, whose version 3 relocates native
 /// function pointers instead, refuses it.
@@ -201,17 +202,13 @@ impl std::fmt::Display for Error {
     }
 }
 
-/// Map `path`, whose pointers may also point into the regions `deps`.
+/// Map external `.olean`/`.ir` image `path`, whose pointers may also point into the regions `deps`,
+/// validating its header against the active Lean patch version.
 pub fn read(path: &std::path::Path, deps: &[Region]) -> Result<Region, Error> {
     let f = File::open(path)?;
     let metadata = f.metadata()?;
     let fingerprint = file_fingerprint(&metadata, deps);
-    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps)
-}
-
-/// The Lean version string validated in region headers.
-pub fn lean_version() -> &'static str {
-    LEAN_VERSION
+    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps, crate::patches::active().version)
 }
 
 /// Cached header metadata for a single compacted-region artifact section, keyed by its 32-byte
@@ -261,7 +258,8 @@ pub fn decode_ptr(region: &Region, rel: usize) -> Option<O> {
 
 /// Map the region of `size` bytes at `offset` of `file` (at `path`), whose bytes hash to `content`
 /// and point into nothing outside it. `offset` is a multiple of 8, as the objects' words are read in place; another is
-/// refused. It need not be a host-page multiple: the mapping starts at the page that contains it.
+/// refused. It need not be a host-page multiple: the mapping starts at the page that contains it. A file that ends before
+/// the region does is refused too.
 pub fn map_section(path: &std::path::Path, file: &File, offset: usize, size: usize, content: &[u8; 32]) -> Result<Region, Error> {
     map_section_cached(path, file, offset, size, content, None)
 }
@@ -283,6 +281,11 @@ pub fn map_section_cached(
     if !offset.is_multiple_of(8) {
         return Err(Error::Format(format!("{}: a region at offset {offset}, not a multiple of 8", path.display())));
     }
+    // A page mapped past the file's end faults when it is read.
+    let readable = file.metadata()?.len();
+    if offset.checked_add(size).is_none_or(|end| end as u64 > readable) {
+        return Err(Error::Format(format!("{}: {readable} bytes, without all of the {size} at offset {offset}", path.display())));
+    }
     let fingerprint = section_fingerprint(content);
     if let Some(hdr) = cached
         && size >= HEADER + 8
@@ -294,7 +297,7 @@ pub fn map_section_cached(
             return map_region_bytes(path, file, offset, size, hdr.base, root, fingerprint, &[]);
         }
     }
-    map_file(path, file, offset, size, fingerprint, &[])
+    map_file(path, file, offset, size, fingerprint, &[], BASE_LEAN_VERSION)
 }
 
 struct FileMap {
@@ -396,7 +399,7 @@ pub fn prepare_packed_section(buf: &mut [u8], target_base: usize) -> Result<Opti
     if &buf[0..5] != b"olean" || buf[5] != 2 {
         return Ok(None);
     }
-    if &buf[7..7 + LEAN_VERSION.len()] != LEAN_VERSION.as_bytes() || buf[7 + LEAN_VERSION.len()] != 0 {
+    if &buf[7..7 + BASE_LEAN_VERSION.len()] != BASE_LEAN_VERSION.as_bytes() || buf[7 + BASE_LEAN_VERSION.len()] != 0 {
         return Ok(None);
     }
     let old_base = usize::from_le_bytes(buf[80..88].try_into().unwrap());
@@ -552,7 +555,7 @@ pub fn release_arena_slice(bytes: &[u8]) {
     RegionRange { begin: bytes.as_ptr() as usize, size: aligned }.release_pages();
 }
 
-fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region]) -> Result<Region, Error> {
+fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region], expected_version: &str) -> Result<Region, Error> {
     if size < HEADER + 8 {
         return Err(Error::Format(format!("{}: too short", path.display())));
     }
@@ -562,8 +565,8 @@ fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, finger
     if &hdr[0..5] != b"olean" || (hdr[5] != 2 && hdr[5] != CLOSURE_VERSION) {
         return Err(Error::Format(format!("{}: not a version 2 olean image", path.display())));
     }
-    if &hdr[7..7 + LEAN_VERSION.len()] != LEAN_VERSION.as_bytes() || hdr[7 + LEAN_VERSION.len()] != 0 {
-        return Err(Error::Format(format!("{}: not written by Lean {LEAN_VERSION}", path.display())));
+    if &hdr[7..7 + expected_version.len()] != expected_version.as_bytes() || hdr[7 + expected_version.len()] != 0 {
+        return Err(Error::Format(format!("{}: not written by Lean {expected_version}", path.display())));
     }
     let base = usize::from_le_bytes(hdr[80..88].try_into().unwrap());
     let root = std::ptr::with_exposed_provenance_mut(usize::from_le_bytes(hdr[HEADER..].try_into().unwrap()));
@@ -751,10 +754,10 @@ pub struct Compacted {
     pub has_mutable_cells: bool,
 }
 
-/// The objects reachable from `root` as a compacted region at base address `base`, which [`map_section`] maps
-/// ([`Compactor::compact`] of a new compactor without dependencies).
+/// The objects reachable from `root` as an internal compacted section at base address `base`, carrying the base
+/// Lean version, which [`map_section`] maps.
 pub fn compact(root: crate::obj::Ref<'_>, base: usize, external: &mut dyn FnMut(crate::obj::Ref<'_>) -> Result<crate::obj::Obj, String>) -> Result<Compacted, Error> {
-    Compactor::new(base, Vec::new()).compact(root, external, None)
+    Compactor::new_internal(base, Vec::new()).compact(root, external, None)
 }
 
 /// Open-addressed Fibonacci hash table mapping non-zero 8-byte-aligned object addresses to image addresses.
@@ -957,12 +960,25 @@ pub struct Compactor {
     deps_span: usize,
     /// The objects written for externals, kept so that their addresses keep standing for them.
     replacements: Vec<crate::obj::Obj>,
+    /// Lean version stamped into written headers: active patch for external `.olean` files ([`Compactor::new`]), base
+    /// version for internal `.leap` sections ([`Compactor::new_internal`]).
+    header_version: &'static str,
 }
 
 const PART_ALIGN: usize = 1 << 16;
 
 impl Compactor {
+    /// A compactor for external `.olean` / `CompactedRegion` files, stamping the active Lean patch header.
     pub fn new(base: usize, deps: Vec<Region>) -> Compactor {
+        Self::with_header(base, deps, crate::patches::active().version)
+    }
+
+    /// A compactor for leap's own internal `.leap` artifact sections, stamping the base Lean version header.
+    fn new_internal(base: usize, deps: Vec<Region>) -> Compactor {
+        Self::with_header(base, deps, BASE_LEAN_VERSION)
+    }
+
+    fn with_header(base: usize, deps: Vec<Region>, header_version: &'static str) -> Compactor {
         let (deps_min, deps_span) = if deps.is_empty() {
             (0, 0)
         } else {
@@ -970,7 +986,7 @@ impl Compactor {
             let max = deps.iter().map(|d| d.begin.saturating_add(d.size)).max().unwrap_or(min);
             (min, max - min)
         };
-        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new() }
+        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_version }
     }
 
     /// Sentinel stored in `self.at` while an object's children are on the traversal stack (cycle detection).
@@ -1448,7 +1464,7 @@ impl Compactor {
         };
         out[..5].copy_from_slice(b"olean");
         out[5] = if has_closures { CLOSURE_VERSION } else { 2 };
-        out[7..7 + LEAN_VERSION.len()].copy_from_slice(LEAN_VERSION.as_bytes());
+        out[7..7 + self.header_version.len()].copy_from_slice(self.header_version.as_bytes());
         out[80..88].copy_from_slice(&part_base.to_le_bytes());
         out[HEADER..HEADER + 8].copy_from_slice(&root_ptr.to_le_bytes());
         let end = out.len();
@@ -1865,7 +1881,7 @@ mod tests {
         let mut bytes = vec![0; HEADER + 8];
         bytes[..5].copy_from_slice(b"olean");
         bytes[5] = 2;
-        bytes[7..7 + super::LEAN_VERSION.len()].copy_from_slice(super::LEAN_VERSION.as_bytes());
+        bytes[7..7 + super::BASE_LEAN_VERSION.len()].copy_from_slice(super::BASE_LEAN_VERSION.as_bytes());
         bytes[HEADER..].copy_from_slice(&1usize.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();
         let time = path.metadata().unwrap().modified().unwrap();
@@ -1952,6 +1968,15 @@ mod tests {
                 assert_eq!(r.begin == r.base, offset % page == 0);
                 assert_eq!(r.root().field(0).array_get(0).str(), "entry");
                 unmap(r);
+            }
+        }
+        // A file cut short of the region's end is refused before any of it is read.
+        let whole = page + entries.bytes.len();
+        for len in [whole - 1, page + 64, page, 0] {
+            File::options().write(true).open(&path).unwrap().set_len(len as u64).unwrap();
+            for cached in [None, Some(cached)] {
+                let r = map_section_cached(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content, cached);
+                assert!(matches!(&r, Err(Error::Format(e)) if e.contains("without all of")), "{len} of {whole} bytes");
             }
         }
         std::fs::remove_dir_all(dir).unwrap();

@@ -55,6 +55,7 @@ Leap.auxDeclNGen as LeapAuxDeclNGen
 Leap.setAuxDeclNGen as LeapSetAuxDeclNGen
 Lean.mkAppN as MkAppN
 Lean.Elab.Tactic.evalTactic as TacticEvalTactic
+Lean.Elab.Tactic.evalCalc as TacticEvalCalc
 Lean.Elab.Term.elabTerm as TermElabTerm
 Lean.Elab.Term.elabDo as TermElabDo
 Leap.runFixedTerm as LeapRunFixedTerm
@@ -402,3 +403,6 @@ Lean.Meta.deltaExpand as MetaDeltaExpand
 Lean.Meta.SimpTheorems.isLemma as SimpTheoremsIsLemma
 Lean.Meta.SimpTheorems.isDeclToUnfold as SimpTheoremsIsDeclToUnfold
 Lean.Meta.SimpTheorems.isLetDeclToUnfold as SimpTheoremsIsLetDeclToUnfold
+Lean.Linter.getNewDecls as LinterGetNewDecls
+Lean.Linter.getDeclsByBody as LinterGetDeclsByBody
+_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save as GrindSave

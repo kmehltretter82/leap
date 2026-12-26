@@ -575,3 +575,6 @@ Std.DTreeMap.Internal.Impl.Const.get?._at_.Lean.NameMap.find?.spec_0._redArg as 
 _private.Lean.Environment.0.Lean.EnvExtension.getStateImpl._redArg as env_ext_state_impl
 _private.Lean.Meta.Tactic.Simp.Main.0.Lean.Meta.Simp.recordSimpUses as record_simp_uses
 Lean.Environment.registerNamespace as register_namespace
+Lean.getSymbolStem as get_symbol_stem
+Lean.mkMangledBoxedName as mk_mangled_boxed_name
+Lean.NameSet.insert as name_set_insert
