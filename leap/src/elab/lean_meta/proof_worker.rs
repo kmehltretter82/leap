@@ -8,7 +8,7 @@ use crate::branch_terms::{BranchDeclaration, BranchDeclarations, BranchRealizati
 use crate::env::Block;
 use crate::modules::Exported;
 use crate::record::Record;
-use crate::elab::{command_state::PublishedCommand, decl::ProofBody, hygiene};
+use crate::elab::{command_state::CommandState, decl::ProofBody, hygiene};
 use crate::env::{Const, Proof};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -27,7 +27,7 @@ pub(in crate::elab) use proof_child::{Side, fork};
 type Result<T> = std::result::Result<T, String>;
 
 struct Frame {
-    command: PublishedCommand,
+    command: CommandState,
     opts: crate::meta::Opts,
     position: u32,
     scope: u64,
@@ -623,7 +623,7 @@ impl Effects {
 
 impl Input {
     pub(in crate::elab) fn capture<C: Core>(e: &mut Elab<C>) -> Result<Self> {
-        let command = e.command.publish().ok_or("pending realization diagnostics")?;
+        let command = e.command.clone();
         let module = e.module;
         let mut roots = env::reader::Roots::default();
         let tasks_before = e.messages.snapshot_tasks.as_ref().map_or(0, |t| t.len());
@@ -655,7 +655,7 @@ impl Input {
         let header_records = e.effects.entries.iter().count();
         let header_revision = super::record_revision();
         let epoch = self.frame.info_epoch;
-        let job = Arc::new(Job { frame: self.frame, body });
+        let job = Rc::new(Job { frame: self.frame, body });
         let options = options::SavedOptions::capture();
         let reply = Arc::new(reply);
         let source = Arc::clone(&reply);
@@ -694,7 +694,7 @@ struct Job {
 impl Job {
     fn setup(&self, e: &mut Elab<Native>, values: &[Obj]) -> Result<()> {
         let frame = &self.frame;
-        e.command = frame.command.clone().into_local();
+        e.command = frame.command.clone();
         e.command_pos = frame.position;
         e.command_scope = frame.scope;
         e.commands_running = 1;
@@ -747,7 +747,7 @@ struct Owner {
     index: usize,
     limit: crate::kernel::worker::CheckLimit,
     reply: RefCell<Option<Arc<proof_child::Receiver>>>,
-    job: Arc<Job>,
+    job: Rc<Job>,
     file: Arc<command_runtime::File>,
     /// The declarations before the proof that the kernel may not have yet, in source order.
     header: crate::shared::Shared<Vec<Name>>,
