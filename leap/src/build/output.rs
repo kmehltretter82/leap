@@ -4,26 +4,35 @@
 //! CLI. Only the supervisor decides which warning to keep. A fatal build error takes precedence.
 
 use std::io::{self, Write};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::Path;
 use std::sync::OnceLock;
 
 const DESTINATION: &str = "LEAP_BUILD_ERROR_SOCKET";
 const EXIT: i32 = 74;
+#[cfg(target_os = "linux")]
 const MAX_MESSAGE: usize = 8192;
+// macOS default `net.local.dgram.maxdgram` is 2048 bytes.
+#[cfg(not(target_os = "linux"))]
+const MAX_MESSAGE: usize = 2048;
 pub(crate) const WARNING: &str = "warning: ";
 
 pub(crate) struct Errors {
-    socket: UnixDatagram,
+    socket: crate::ipc_socket::OwnedDatagram,
     name: String,
 }
 
 impl Errors {
     fn open() -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
         let name = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim().to_owned();
-        let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name)?)?;
-        leap_sys::process::enable_dgram_passcred(&socket)?;
+        #[cfg(not(target_os = "linux"))]
+        let name = {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            format!("leap-err-{}-{n}-{nanos:x}", std::process::id())
+        };
+        let socket = crate::ipc_socket::OwnedDatagram::bind(&name)?;
         socket.set_nonblocking(true)?;
         Ok(Self { socket, name })
     }
@@ -37,7 +46,7 @@ impl Errors {
     fn receive(&self) -> Option<String> {
         let mut buf = [0; MAX_MESSAGE];
         loop {
-            match leap_sys::process::recv_same_uid_dgram(&self.socket, &mut buf) {
+            match self.socket.recv_same_uid(&mut buf) {
                 Ok(Some(n)) => return Some(String::from_utf8_lossy(&buf[..n]).into_owned()),
                 Ok(None) => continue,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -120,10 +129,8 @@ pub(super) fn image_warning(path: &Path, error: impl std::fmt::Display) {
 }
 
 fn send(name: &str, message: &str) -> io::Result<()> {
-    let socket = UnixDatagram::unbound()?;
-    socket.set_nonblocking(true)?;
     let message = &message[..message.floor_char_boundary(MAX_MESSAGE)];
-    socket.send_to_addr(message.as_bytes(), &SocketAddr::from_abstract_name(name)?)?;
+    crate::ipc_socket::send_dgram(name, message.as_bytes())?;
     Ok(())
 }
 
@@ -285,7 +292,12 @@ mod tests {
     #[test]
     fn diagnostic_is_one_line_and_rejects_truncated_datagrams() {
         let errors = Errors::open().unwrap();
-        UnixDatagram::unbound().unwrap().send_to_addr(&[0; MAX_MESSAGE + 1], &errors.socket.local_addr().unwrap()).unwrap();
+        // Test uses UnixDatagram::send_to_addr directly on Linux to guarantee a truncated datagram arrives.
+        #[cfg(target_os = "linux")]
+        std::os::unix::net::UnixDatagram::unbound().unwrap()
+            .send_to_addr(&[0; MAX_MESSAGE + 1], &errors.socket.local_addr().unwrap()).unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let _ = crate::ipc_socket::send_dgram(&errors.name, &[0; MAX_MESSAGE + 1]);
         send(&errors.name, "write a\n\x1b[2J: disk full").unwrap();
         assert_eq!(errors.diagnostic().as_deref(), Some("write a  [2J: disk full"));
     }
