@@ -62,6 +62,7 @@ struct Pool {
     cells: usize,
     delta: FxHashMap<Id, Id>,
     instances: FxHashMap<(Id, Id), Id>,
+    support: Vec<u64>,
     fresh: u32,
     steps: u32,
 }
@@ -79,6 +80,7 @@ impl Pool {
             return;
         }
         self.terms.clear();
+        self.support.clear();
         self.ids.clear();
         self.forced.clear();
         self.equal.clear();
@@ -146,15 +148,49 @@ impl Pool {
             return Some(v);
         }
         let v = self.terms.len() as Id;
+        let support = match k {
+            LOCAL => self.support[b as usize] | 1u64.checked_shl(a).unwrap_or(u64::MAX),
+            APP => self.support[a as usize] | self.row_support(b),
+            PI | LAM => self.support[a as usize] | self.captures(b),
+            LET => {
+                let r = &self.rows[b as usize];
+                self.support[a as usize] | self.support[r[0] as usize] | self.captures(r[1])
+            }
+            SORT | NAT | CONST => 0,
+            _ => return None,
+        };
+        self.support.push(support);
         self.terms.push(t);
         self.ids.insert(t, v);
 
         self.checked.push(None);
         Some(v)
     }
-    fn local(&mut self, ty: Id) -> Option<Id> {
-        self.fresh += 1;
-        self.term(LOCAL, self.fresh, ty)
+    fn row_support(&self, row: Id) -> u64 {
+        self.rows[row as usize].iter().fold(0, |mask, &v| {
+            if v == Id::MAX {
+                mask
+            } else {
+                mask | self.support[v as usize]
+            }
+        })
+    }
+    fn captures(&self, closure: Id) -> u64 {
+        self.row_support(self.rows[closure as usize][2])
+    }
+    // A name can be shared only when absent from the entire obligation.
+    // The local key also includes its exact type. An untracked local makes
+    // every enclosing support full, forcing fresh names outside the mask.
+    fn local(&mut self, ty: Id, avoid: u64) -> Option<Id> {
+        let used = avoid | self.support[ty as usize];
+        let name = if used == u64::MAX {
+            self.fresh += 1;
+            63 + self.fresh
+        } else {
+            let start = ty.wrapping_mul(37) & 63;
+            (start + used.rotate_right(start).trailing_ones()) & 63
+        };
+        self.term(LOCAL, name, ty)
     }
 }
 
@@ -429,7 +465,9 @@ impl Core<'_> {
         match k {
             PI | LAM => {
                 self.equal(a, c, d + 1)?;
-                let z = self.p.local(a)?;
+                let z = self
+                    .p
+                    .local(a, self.p.support[x as usize] | self.p.support[y as usize])?;
                 let u = self.open(b, z, d + 1)?;
                 let v = self.open(f, z, d + 1)?;
                 self.equal(u, v, d + 1)?;
@@ -474,7 +512,12 @@ impl Core<'_> {
             }
             self.sort(a, d + 1)?;
             self.equal(a, dom, d + 1)?;
-            let x = self.p.local(a)?;
+            let x = self.p.local(
+                a,
+                self.p.support[v as usize]
+                    | self.p.support[t as usize]
+                    | self.p.support[target as usize],
+            )?;
             let val = self.open(b, x, d + 1)?;
             let expected = self.open(body, x, d + 1)?;
             self.check(val, expected, d + 1)?;
@@ -520,7 +563,7 @@ impl Core<'_> {
             }
             PI => {
                 let dl = self.sort(a, d + 1)?;
-                let x = self.p.local(a)?;
+                let x = self.p.local(a, self.p.support[v as usize])?;
                 let body = self.open(b, x, d + 1)?;
                 let bl = self.sort(body, d + 1)?;
                 let level = if bl == 0 || dl == 0 || dl == bl {
@@ -603,8 +646,7 @@ pub(crate) fn accepts(
     let (n, w) = if ok { (&DONE, &KEPT) } else { (&REPLAY, &LOST) };
     n.fetch_add(1, Relaxed);
     w.fetch_add(c.p.steps.into(), Relaxed);
-    // Bound the retained generation, including open values. Local ids are
-    // monotone within it. No term, level, or closure survives a reset.
+    // No term, support mask, level, or closure survives a generation reset.
     if c.p.terms.len() > 32_768
         || c.p.rows.len() > 32_768
         || c.p.cells > 196_608
@@ -766,7 +808,7 @@ mod tests {
         let typ = c.p.term(SORT, z, 0).unwrap();
         let body = c.close(ty, 0, &[]).unwrap();
         let fn_ty = c.p.term(PI, x, body).unwrap();
-        let f = c.p.local(fn_ty).unwrap();
+        let f = c.p.local(fn_ty, 0).unwrap();
         let row = c.p.row(smallvec::smallvec![x]);
         let bad = c.p.term(APP, f, row).unwrap();
         assert!(c.infer(bad, 0).is_none());
@@ -782,7 +824,9 @@ mod tests {
         let mut p = Pool::default();
         p.row(smallvec::smallvec![1, 2]);
         p.level(Univ::Param(10));
-        p.local(0).unwrap();
+        p.term(SORT, 0, 0).unwrap();
+        p.local(0, u64::MAX).unwrap();
+        assert_ne!(p.fresh, 0);
         p.forced.insert(0, 1);
         p.delta.insert(1, 2);
         p.imported.insert((0, 0, 0), 1);
@@ -790,6 +834,7 @@ mod tests {
         p.equal.insert((0, 1));
         p.scope = Some((1, 1));
         p.recycle();
+        assert!(p.support.is_empty());
         assert_eq!(p.level(Univ::Zero), 0);
         assert_eq!(p.row(Row::new()), 0);
         assert_eq!(p.term(SORT, 0, 0), Some(0));
@@ -872,5 +917,126 @@ mod tests {
                 ok
             );
         }
+    }
+    #[test]
+    fn support_includes_types_captures_and_overflow() {
+        let mut p = Pool::default();
+        p.row(Row::new());
+        let prop = p.term(SORT, 0, 0).unwrap();
+        let q = p.local(prop, 0).unwrap();
+        assert_eq!(p.local(prop, 0), Some(q));
+        let h = p.local(q, 0).unwrap();
+        let cap = p.row(smallvec::smallvec![Id::MAX, h]);
+        let suspended = p.row(smallvec::smallvec![1, ROOT, cap]);
+        let pi = p.term(PI, prop, suspended).unwrap();
+        let avoid = p.support[pi as usize];
+        assert_ne!(p.local(prop, avoid), Some(q));
+        let mut used = 0;
+        let mut ids = rustc_hash::FxHashSet::default();
+        for _ in 0..70 {
+            let v = p.local(prop, used).unwrap();
+            assert!(ids.insert(v));
+            used |= p.support[v as usize];
+        }
+        let wide = p.local(prop, used).unwrap();
+        let args = p.row(smallvec::smallvec![wide]);
+        let app = p.term(APP, q, args).unwrap();
+        assert_eq!(p.support[app as usize], u64::MAX);
+        let binding = p.row(smallvec::smallvec![app, suspended]);
+        let z = p.term(LET, prop, binding).unwrap();
+        assert_eq!(p.support[z as usize], u64::MAX);
+    }
+
+    #[test]
+    fn a_checked_lambda_does_not_export_its_targets_local() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let inner = t.node(Node::Bound(0));
+        let outer = t.node(Node::Bound(1));
+        let id = t.node(Node::Lam(prop, inner));
+        let result = t.node(Node::Let(prop, outer, prop));
+        let target = t.node(Node::Pi(prop, result));
+        let pick_outer = t.node(Node::Lam(prop, outer));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let domain = c.read(prop, ROOT, &[], 0).unwrap();
+        let q = c.p.local(domain, 0).unwrap();
+        let f = c.read(id, ROOT, &[], 0).unwrap();
+        let g = c.read(pick_outer, ROOT, &[q], 0).unwrap();
+        let ty = c.read(target, ROOT, &[q], 0).unwrap();
+        assert!(c.check(f, ty, 0).is_some());
+        assert_eq!(c.p.checked[f as usize], None);
+        // Deliberately compare the inner variable to a captured outer one.
+        // Reusing q when opening both bodies would prove this false equation.
+        assert!(c.equal(f, g, 0).is_none());
+        assert!(c.equal(g, f, 0).is_none());
+    }
+
+    #[test]
+    fn warm_jobs_recheck_universes_safety_and_failed_obligations() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let u = t.level(Univ::Param(2));
+        let su = t.level(Univ::Succ(u));
+        let body = t.node(Node::Sort(u));
+        let ty = t.node(Node::Sort(su));
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let typ = t.node(Node::Sort(one));
+        let bad = t.constant(1, &[]);
+        let mut unsafe_decl = declaration(typ);
+        unsafe_decl.unsafe_ = true;
+        env.insert(unsafe_decl.clone()).unwrap();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        let mut poly = declaration(ty);
+        poly.params.push(2);
+        assert!(c.run(&poly, Some(body), false).is_some());
+        assert!(c.run(&declaration(ty), Some(body), false).is_none());
+        assert!(c.run(&declaration(typ), Some(body), false).is_none());
+        assert!(c.run(&unsafe_decl, Some(bad), false).is_none());
+        assert!(c.run(&declaration(typ), Some(bad), false).is_none());
+        assert!(c.run(&declaration(typ), Some(prop), false).is_some());
+        assert!(c.run(&declaration(prop), Some(prop), false).is_none());
+        assert!(c.run(&declaration(prop), Some(prop), false).is_none());
+    }
+
+    #[test]
+    fn failed_lambda_check_retains_only_the_local_inference() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let typ = t.node(Node::Sort(one));
+        let x = t.node(Node::Bound(0));
+        let id = t.node(Node::Lam(prop, x));
+        let wrong = t.node(Node::Pi(prop, typ));
+        let right = t.node(Node::Pi(prop, prop));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        assert!(c.run(&declaration(wrong), Some(id), false).is_none());
+        let domain = c.read(prop, ROOT, &[], 0).unwrap();
+        let local = c.p.local(domain, 0).unwrap();
+        assert_eq!(c.p.checked[local as usize], Some(domain));
+        assert!(c.run(&declaration(right), Some(id), false).is_some());
+        assert!(c.run(&declaration(wrong), Some(id), false).is_none());
     }
 }
