@@ -96,7 +96,9 @@ jobs:
       - id: leap-set-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: ~/.cache/leap-dev/leap-set
+          path: |
+            ~/.cache/leap-dev/leap-set
+            leap/target/release/native
           key: leap-set-v2-macos-arm64-${{ hashFiles('leap/lean-meta/**', 'leap/src/artifact.rs', 'bench/cadical.sh') }}
           restore-keys: |
             leap-set-v2-macos-arm64-
