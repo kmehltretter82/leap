@@ -174,13 +174,7 @@ jobs:
           SCRATCH="$WORK/scratch" bash bench/leap-build/smoke.sh
           echo "MACOS FULL END-TO-END BUILD + SMOKE SUCCEEDED!"
 
-      - name: Test leap-elab unit tests on macOS
-        run: |
-          set -euo pipefail
-          (cd leap && cargo test --release --lib --bins --no-fail-fast)
-
       - name: Probe XNU siginfo_t and lldb isolation matrix
-        if: always()
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -269,7 +263,7 @@ jobs:
           #include <sys/ptrace.h>
           extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
           int main(int argc, char **argv) {
-              alarm(5);
+              alarm(4);
               pid_t pid = atoi(argv[1]);
               unsigned int cflags = 0;
               csops(getpid(), 0, &cflags, sizeof(cflags));
@@ -302,9 +296,9 @@ jobs:
           codesign -f -s - -o runtime --entitlements "$WORK/ent-gta.plist" "$WORK/target_gta_hardened"
           cc -O2 -o "$WORK/probe_plain" "$WORK/probe.c"
           python3 - "$WORK" <<'PY'
-          import os, signal, subprocess, sys, time
+          import os, signal, subprocess, sys
           work = sys.argv[1]
-          def run_timed(cmd, timeout=8):
+          def run_timed(cmd, timeout=6):
               p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
               try:
                   out, _ = p.communicate(timeout=timeout)
@@ -312,7 +306,8 @@ jobs:
               except subprocess.TimeoutExpired:
                   try: os.killpg(p.pid, signal.SIGKILL)
                   except OSError: pass
-                  out, _ = p.communicate()
+                  try: out, _ = p.communicate(timeout=2)
+                  except Exception: out = ""
                   return -9, ("TIMEOUT: " + out.replace('\n', ' ').strip())[:220]
           for tgt in ["target_plain", "target_hardened", "target_gta_adhoc", "target_gta_hardened"]:
               for deny in ["0", "1"]:
@@ -321,13 +316,34 @@ jobs:
                       line = t.stdout.readline().strip()
                       parts = line.split()
                       if len(parts) < 3 or parts[0] != "READY":
-                          print(f"target={tgt} deny={deny} FAILED_START: {line}")
+                          print(f"target={tgt} deny={deny} FAILED_START: {line}", flush=True)
                           t.kill(); t.wait(); continue
                       pid, flags = parts[1], parts[2]
                       if mode == "probe_plain":
-                          rc, out = run_timed([f"{work}/probe_plain", pid], timeout=6)
+                          rc, out = run_timed([f"{work}/probe_plain", pid], timeout=5)
                       else:
-                          rc, out = run_timed(["lldb", "--batch", "-p", pid, "-o", "process status", "-o", "detach", "-o", "quit"], timeout=10)
+                          rc, out = run_timed(["lldb", "--batch", "-p", pid, "-o", "process status", "-o", "detach", "-o", "quit"], timeout=8)
                       print(f"target={tgt} deny={deny} cs={flags} caller={mode} => {out} (exit={rc})", flush=True)
                       t.kill(); t.wait()
+          PY
+
+      - name: Test leap-elab unit tests on macOS
+        run: |
+          set -euo pipefail
+          (cd leap && cargo test --release --lib --bins --no-run)
+          python3 - <<'PY'
+          import os, signal, subprocess, sys
+          p = subprocess.Popen(
+              ["cargo", "test", "--release", "--lib", "--bins", "--no-fail-fast"],
+              cwd="leap", start_new_session=True,
+          )
+          try:
+              rc = p.wait(timeout=240)
+              sys.exit(rc)
+          except subprocess.TimeoutExpired:
+              print("\n=== UNIT TESTS TIMED OUT AFTER 240s ===", flush=True)
+              try: os.killpg(p.pid, signal.SIGKILL)
+              except OSError: pass
+              p.wait()
+              sys.exit(124)
           PY
