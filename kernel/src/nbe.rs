@@ -28,7 +28,6 @@ use num_bigint::BigUint;
 use num_integer::Integer;
 use num_traits::{One, ToPrimitive, Zero};
 use rustc_hash::FxHashMap;
-mod raw;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
@@ -1392,7 +1391,6 @@ pub(crate) struct Engine<'a> {
     pub(crate) local_binders: Vec<(u32, Expr)>,
     /// Full inferences without loose binders, keyed by universe root and term.
     local_infer: Table<V>,
-    applications: Option<Box<raw::Applications>>,
     /// Evaluations under the same local-context prefix and universe root.
     local_eval: Table<V>,
     /// The values already assigned to this engine's term-level locals.
@@ -2031,7 +2029,6 @@ impl<'a> Engine<'a> {
             locals: Vec::new(),
             local_binders: Vec::new(),
             local_infer: Table::default(),
-            applications: None,
             local_eval: Table::default(),
             local_values: Vec::new(),
             scope,
@@ -5883,18 +5880,7 @@ impl<'a> Engine<'a> {
                 {
                     return Ok(t);
                 }
-                let raw = if check && !closed && p.kind() == PackedKind::App {
-                    self.raw_application(key, e)
-                } else {
-                    None
-                };
-                if let Some(t) = raw.and_then(|slot| self.raw_type(slot)) {
-                    return Ok(t);
-                }
                 let t = self.guarded(|en| en.infer_compound(check, key, e, p))?;
-                if let Some(slot) = raw {
-                    self.publish_raw(slot, t);
-                }
                 self.insert_infer(pack(key.0, e), (t, scope));
                 Ok(t)
             }
@@ -6054,7 +6040,14 @@ impl<'a> Engine<'a> {
                                 idx -= 1;
                                 let a = args[idx];
                                 if check {
-                                    let dom_v = if n == 0 {
+                                    let previous = self.eager;
+                                    self.eager |= self.view().is_eager_argument(a);
+                                    let inferred = self.infer(true, env, a);
+                                    self.eager = previous;
+                                    let at = inferred?;
+                                    let dom_v = if n != 0 && self.domain_matches(pi_env, &pushed[..n], dom, at) {
+                                        at
+                                    } else if n == 0 {
                                         match pi {
                                             Pi::Closure(p, ..) if cur_pi_expr.is_none() => {
                                                 self.lam_domain(p)?
@@ -6069,12 +6062,8 @@ impl<'a> Engine<'a> {
                                             dom,
                                         )?
                                     };
-                                    let previous = self.eager;
                                     self.eager |= self.view().is_eager_argument(a);
-                                    let r = match self.infer(true, env, a) {
-                                        Ok(at) => self.conv_types(dom_v, at),
-                                        Err(err) => Err(err),
-                                    };
+                                    let r = self.conv_types(dom_v, at);
                                     self.eager = previous;
                                     if !r? {
                                         let fn_type = if let Some(pe) = cur_pi_expr {
@@ -6214,6 +6203,38 @@ impl<'a> Engine<'a> {
             }
             _ => unreachable!("infer_compound of a leaf"),
         }
+    }
+
+    /// Match a telescope domain against the inferred type of a checked argument.
+    /// The domain must be a constant applied to the very same values, in order.
+    /// Universe instantiation uses the telescope's substitution even when the
+    /// entire argument spine is supplied by the pending bindings.
+    fn domain_matches(&mut self, env: EnvId, pushed: &[V], mut dom: Expr, actual: V) -> bool {
+        let Val::Neutral(h @ Head::Const(..), sp) = self.view().val(actual) else {
+            return false;
+        };
+        if sp == 0 {
+            return false;
+        }
+        let view = self.view();
+        for &v in view.args(sp).iter().rev() {
+            let app = view.packed(dom);
+            if app.kind() != PackedKind::App {
+                return false;
+            }
+            let (f, a) = app.binary();
+            let arg = view.packed(a);
+            if arg.kind() != PackedKind::Bound {
+                return false;
+            }
+            let i = arg.unary() as usize;
+            if i >= pushed.len() || pushed[pushed.len() - 1 - i] != v || v == UNUSED {
+                return false;
+            }
+            dom = f;
+        }
+        let head = view.packed(dom);
+        head.kind() == PackedKind::Const && self.eval_const_head(env, dom, head) == h
     }
 
     /// Check argument `a` of application `e` against domain `dom`.
