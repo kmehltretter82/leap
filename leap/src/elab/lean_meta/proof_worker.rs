@@ -957,8 +957,8 @@ impl Child {
         if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("a refused declaration".into()); }
         // Later requests report what a realization logged once more, from an object of this process.
         let logs = roots.into_values();
-        let logs = Obj::array(effects.realized.memos.iter().filter_map(|m| m.task).map(|i| logs[i].ref_handle().to_owned()))
-            .downcast::<lean_rt::view::Array<Any>>()?;
+        let logs: Vec<_> = effects.realized.memos.iter().filter_map(|m| m.task).map(|i| logs[i].ref_handle().to_owned()).collect();
+        let logs = Obj::array(logs.into_iter()).downcast::<lean_rt::view::Array<lean_rt::view::Any>>()?;
         if !logs.borrow().is_empty() {
             let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
             let messages = lean_rt::calls::snapshot_messages(&mut layer.rt, logs, Erased).map_err(|Trap(t)| t)?;
