@@ -299,6 +299,31 @@ impl Core<'_> {
         }
         Some(self.p.rows.intern(r))
     }
+    // The expression fixes the positions, so a lookup needs only the live
+    // arguments in position order. Closures still use full positional rows.
+    fn key_capture(&mut self, p: PackedNode, frame: &[Id]) -> Option<Id> {
+        let n = self.t.loose_from_packed(&p) as usize;
+        if n > 64 || n > frame.len() {
+            return None;
+        }
+        let mask = self.t.mask_from_packed(&p);
+        if mask == u64::MAX {
+            return Some(self.p.rows.intern(&frame[..n]));
+        }
+        if mask.is_power_of_two() {
+            let x = *frame.get(mask.trailing_zeros() as usize)?;
+            return (x < ROOT).then_some(x | ROOT);
+        }
+        let mut buf = [0; 64];
+        let mut len = 0;
+        let mut bits = mask;
+        while bits != 0 {
+            buf[len] = *frame.get(bits.trailing_zeros() as usize)?;
+            bits &= bits - 1;
+            len += 1;
+        }
+        Some(self.p.rows.intern(&buf[..len]))
+    }
     fn close(&mut self, e: Expr, inst: Id, frame: &[Id]) -> Option<Id> {
         let cap = self.project(self.t.try_packed_uncached(e as usize)?, frame, 1)?;
         Some(self.p.rows.intern(&[e, inst, cap]))
@@ -351,7 +376,7 @@ impl Core<'_> {
         let cap = if packed.meta().short_bound() == 0 {
             0
         } else {
-            self.project(packed, frame, 0)?
+            self.key_capture(packed, frame)?
         };
         let key = (inst, e, cap);
         if let Some(&v) = self.p.imported.get(&key) {
