@@ -644,10 +644,8 @@ pub(crate) fn fork_child(what: &str) -> Forked {
     }
 }
 
-/// Whether this process has other threads than its main one and this one.
-pub(crate) fn other_threads() -> bool {
-    lean_rt::prims::uv::used() || std::fs::read_dir("/proc/self/task").map_or(true, |t| t.count() > 2)
-}
+/// Whether this process has other threads than its main one and this one, or used the event loop. It cannot fork then.
+pub(crate) fn other_threads() -> bool { lean_rt::prims::uv::used() || !leap_sys::process::extra_threads().is_empty() }
 
 /// In a proof's process: the lane's parent hears nothing from it.
 pub(crate) fn leave_lane() { *LANE_DONE.lock().unwrap_or_else(|e| e.into_inner()) = None; }

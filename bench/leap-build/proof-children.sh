@@ -38,7 +38,8 @@ def build(keep):
         if entry != "toolchains": shutil.rmtree(f"{cache}/{entry}", ignore_errors=True)
     if keep: shutil.copytree(f"{work}/times", times)
     with open(f"{project}/journal.txt", "w"): pass
-    run = subprocess.run([f"{work}/bin/leap", "build", "--offline"], cwd=project, capture_output=True, text=True, timeout=300)
+    # One module at a time leaves build slots for the children.
+    run = subprocess.run([f"{work}/bin/leap", "build", "--offline", *(["-j", "1"] if keep else [])], cwd=project, capture_output=True, text=True, timeout=300)
     rows = {r["module"]: r for r in map(json.loads, open(f"{state}/build/status.jsonl")) if "module" in r}
     messages = {m: open(p).read() if os.path.exists(p := f"{state}/build/Proofs.{m}.messages") else "" for m in MODULES}
     journal = open(f"{project}/journal.txt").read()

@@ -700,6 +700,15 @@ pub(super) fn leave_from<'a, C: Core>(rt: &mut Rt<H<C>>, old: EnteredMeta<'a>, r
     Ok(caller)
 }
 
+/// Whether a name generator with this prefix is the compiler's (`Leap.compileNGen`: `_uniq.N` or `_uniq.N.K`, `N` from
+/// 7 * 2^60). It numbers the variables of the code only. The names a Meta call would draw depend on what the engine
+/// has cached, and the order of the code's variables depends on theirs.
+fn names_code(prefix: Ref<'_, lean::Name>) -> bool {
+    use lean_rt::name::NameView;
+    let code = |n: Ref<'_, lean::Name>| matches!(n.view(), NameView::Num(n) if n.num().small().is_some_and(|n| n >> 60 == 7));
+    code(prefix) || matches!(prefix.view(), NameView::Num(n) if code(n.pre()))
+}
+
 /// Advance the name generator of the Core state `cs_ref` (borrowed) by `drawn` names (`Leap.advanceNGen`).
 pub(super) fn advance_ngen<C: Core>(rt: &mut Rt<H<C>>, csref: Ref<'_, StRef<lean::CoreState>>, drawn: u64) -> R<()> {
     if drawn == 0 {
@@ -753,7 +762,9 @@ fn exit_meta<C: Core>(rt: &mut Rt<H<C>>, old: EnteredMeta<'_>, publish: bool) ->
         super::diagnostics::publish(rt, m.sref, reduction)?;
     }
     let drawn = rt.elab().m.lean_fresh() - mark;
-    advance_ngen(rt, m.csref, drawn)?;
+    if drawn > 0 && !m.csref.with_value(rt, |st| names_code(st.ngen().name_prefix())) {
+        advance_ngen(rt, m.csref, drawn)?;
+    }
     if let Some(msg) = rt.host.unfold_failure.take() {
         return trap(msg);
     }

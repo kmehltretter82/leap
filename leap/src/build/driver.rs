@@ -258,6 +258,12 @@ pub(super) fn base_parsers(
     Ok((e.m, ps, false))
 }
 
+/// Whether the build samples its memory, on threads of its processes, which then fork no proof.
+fn tracks_memory(inputs: &super::Inputs) -> bool {
+    (std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. }))
+        && !crate::elab::lean_meta::proof_child::every()
+}
+
 /// A build; with `lanes`, the shared dependency load of lanes forked from this process, whose exit code it returns,
 /// and in each lane, its share of the modules.
 #[allow(clippy::type_complexity)]
@@ -302,7 +308,7 @@ fn build_with(
     // The lanes' parent starts no thread, kernel worker or memory sampler: each lane starts its own after the fork.
     let mut recovery = if lanes.is_some() { Recovery::default() } else { Recovery::start() };
     output::create_dir_all(out);
-    let track_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
+    let track_mem = tracks_memory(inputs);
     let mut memory = (lanes.is_none() && track_mem).then(|| super::memory::Tracker::start(out, recovery.replaying()));
     // Bootstrap the kernel before retaining the elaborator's imported environment and parser state.
     let kernel_start = crate::instr::count_with_workers();
@@ -1192,7 +1198,7 @@ fn build_with(
             stripe = Some(s);
             &lane_out
         } else {
-        let track_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
+        let track_mem = tracks_memory(inputs);
         let index = match recovery::fork_lanes(lanes, out, shared, track_mem, &mut zygote) {
             recovery::Fork::Parent(code) => {
                 // The lanes handed the zygote what they prepared and resolved: it keeps them for later runs.
@@ -1255,7 +1261,7 @@ fn build_with(
         cx.out = lane_out.clone();
         recovery = Recovery::start();
         cx.supervised = recovery.active();
-        let track_lane_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
+        let track_lane_mem = tracks_memory(inputs);
         memory = track_lane_mem.then(|| super::memory::Tracker::start_after_fork(&lane_out));
         // The zygote's kernel worker stays the zygote's: the lane takes the one it forked for this process.
         if let Some(zygote_kernel) = cx.e.m.kernel.take() {

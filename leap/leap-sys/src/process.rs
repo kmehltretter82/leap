@@ -483,42 +483,42 @@ pub fn clock_ticks_per_sec() -> u64 {
     ticks as u64
 }
 
-/// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`) exists in this process.
-fn assert_no_extra_threads(what: &str) {
+/// The threads of this process besides this one and the main thread, which waits for it in `stack::run`.
+pub fn extra_threads() -> Vec<libc::pid_t> {
     let main = std::process::id() as libc::pid_t;
     let me: libc::pid_t = std::fs::read_link("/proc/thread-self")
         .expect("this thread's id")
         .file_name()
         .and_then(|t| t.to_str()?.parse().ok())
         .expect("this thread's id");
-    let read_threads = || -> Vec<libc::pid_t> {
-        std::fs::read_dir("/proc/self/task")
-            .expect("this process's threads")
-            .flatten()
-            .filter_map(|t| t.file_name().to_str()?.parse().ok())
-            .collect()
-    };
-    let mut threads = read_threads();
-    if !threads.iter().all(|&t| t == me || t == main) {
+    std::fs::read_dir("/proc/self/task")
+        .expect("this process's threads")
+        .flatten()
+        .filter_map(|t| t.file_name().to_str()?.parse().ok())
+        .filter(|&t| t != me && t != main)
+        .collect()
+}
+
+/// Assert that this process has no [`extra_threads`].
+fn assert_no_extra_threads(what: &str) {
+    let mut threads = extra_threads();
+    if !threads.is_empty() {
         // On Linux, `pthread_join` returns via `CLONE_CHILD_CLEARTID` slightly before the kernel removes
         // the exiting thread's `/proc/self/task/<tid>` entry; wait briefly for the reap to finish without
         // spin-starving the exiting thread under heavy CPU load.
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
         let mut spins = 0u32;
-        while !threads.iter().all(|&t| t == me || t == main) && std::time::Instant::now() < deadline {
+        while !threads.is_empty() && std::time::Instant::now() < deadline {
             if spins < 16 {
                 std::thread::yield_now();
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             spins += 1;
-            threads = read_threads();
+            threads = extra_threads();
         }
     }
-    assert!(
-        threads.iter().all(|&t| t == me || t == main),
-        "threads besides the main one when {what}: {threads:?}"
-    );
+    assert!(threads.is_empty(), "threads besides the main one when {what}: {threads:?}");
 }
 
 /// Fork the process, returning `Ok(None)` in the child and `Ok(Some(pid))` in the parent.

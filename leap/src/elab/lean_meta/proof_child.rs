@@ -125,7 +125,7 @@ const CHILDREN: usize = 2;
 /// The module this process builds.
 struct Module {
     chosen: FxHashSet<String>,
-    /// Every proof in a lane gets a child, room or not: `LEAP_TEST_PROOF_CHILDREN=all`.
+    /// Every proof gets a child, room or not ([`every`]).
     every: bool,
     /// The proofs that children answered, those the owner ran again, and those only linted again.
     outcomes: [usize; 3],
@@ -141,6 +141,9 @@ pub(crate) fn take_count() -> usize { COUNT.take() }
 thread_local! { static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 thread_local! { static MODULE: RefCell<Option<Module>> = const { RefCell::new(None) }; }
 
+/// Whether a test wants every proof in a lane in a child: `LEAP_TEST_PROOF_CHILDREN=all`.
+pub(crate) fn every() -> bool { std::env::var_os("LEAP_TEST_PROOF_CHILDREN").is_some_and(|v| v == "all") }
+
 /// Begin `module`, whose last build left the times in `dir` that choose its children.
 pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
     let most = std::env::var("LEAP_TEST_PROOF_WIDTH").map_or(CHILDREN, |n| n.parse().expect("a number"));
@@ -148,8 +151,7 @@ pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
     let times = dir.and_then(|dir| ProofTimes::read(dir, module));
     let chosen = times.as_ref().map(|t| t.choose(width)).unwrap_or_default();
     if debug() { eprintln!("split plan {module}: width {width} of {}, times {:?}, chosen {}", recovery::module_width(), times.map(|t| (t.whole, t.proofs.len())), chosen.len()); }
-    let every = std::env::var("LEAP_TEST_PROOF_CHILDREN").is_ok_and(|v| v == "all");
-    MODULE.set(Some(Module { chosen, every, outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default() }));
+    MODULE.set(Some(Module { chosen, every: every(), outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default() }));
 }
 
 /// End the module, whose times are for the next build when it was built.
