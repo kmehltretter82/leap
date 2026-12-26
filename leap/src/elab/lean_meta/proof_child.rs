@@ -191,3 +191,8 @@ pub(crate) fn record(module: &str, what: &str, seconds: f64) {
         let _ = f.write_all(format!("{module}\t{what}\t{seconds:.6}\n").as_bytes());
     }
 }
+
+pub(crate) fn debug() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_DEBUG").is_some())
+}

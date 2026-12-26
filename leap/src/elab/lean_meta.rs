@@ -10883,6 +10883,7 @@ impl<C: Core> Elab<C> {
     /// The entry added to the module's `extraModUses` (Lean's `modifyEnv`).
     fn add_extra_mod_use(&mut self, module: crate::name::Name, exported: bool, meta: bool) {
         if !self.realizing.is_empty() { return; }
+        if proof_child::debug() { let n = |x| self.m.st_ref().names.display(x).to_string(); eprintln!("use {} at {} proof {} child {}: {} {exported} {meta}", n(self.module), self.command_pos, self.async_proof.map_or("-".into(), n), proof_child::in_child(), n(module)); }
         self.command.mod_uses.record((module, exported, meta), self.async_proof, self.effects.entries.layer);
         let rec = crate::record::Record::ExtraModUse { module, exported, meta };
         if file_build() {
