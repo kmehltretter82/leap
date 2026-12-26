@@ -335,13 +335,13 @@ impl<T> Reply<T> {
 impl Lane {
     /// For proofs in child processes: the module's cells, whose writes wait for them.
     pub(crate) fn forks(e: &mut Elab<NativeMeta>) -> Result<Self, Decline> {
-        let shared_refs = CommandRuntime::capture(e).map_err(Decline::Capture)?.shared_refs().forked();
         let file = Arc::new(File::capture(e));
         let mut layer = Meta::<NativeMeta>::enter(e).ok_or("no command runtime")?;
-        layer.rt.set_shared_refs(Arc::clone(&shared_refs), lean_rt::interp::SharedRefRole::Owner);
+        let rt = &mut layer.rt;
+        let private: Vec<u32> = super::frontend_cells().filter_map(|name| rt.find_str(name)).collect();
         // Later values join as they are initialized (`guard_initialized`).
-        let local = layer.rt.local_decls();
-        layer.rt.register_local_initialized(&local).map_err(Decline::Capture)?;
+        let shared_refs = lean_rt::interp::SharedRefState::for_children(rt.module_cells(&private).map_err(Decline::Capture)?);
+        rt.set_shared_refs(Arc::clone(&shared_refs), lean_rt::interp::SharedRefRole::Owner);
         Ok(Self { verify: false, workers: Vec::new(), file, shared_refs, owner: std::marker::PhantomData })
     }
 

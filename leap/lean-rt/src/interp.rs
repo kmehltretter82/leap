@@ -1691,9 +1691,11 @@ impl SharedRefState {
         Self::make(cells, image_count, false)
     }
 
-    /// The same cells, for readers that are child processes.
+    /// The module's cells, for children.
+    pub fn for_children(cells: rustc_hash::FxHashSet<usize>) -> std::sync::Arc<Self> { Self::make(cells, 0, true) }
+    /// The same cells, in a child.
     pub fn forked(&self) -> std::sync::Arc<Self> {
-        Self::make(self.cells.read().expect("command reader cells").clone(), self.image_count, true)
+        Self::for_children(self.cells.read().expect("command reader cells").clone())
     }
     pub fn is_forked(&self) -> bool { self.forked }
 
@@ -2177,7 +2179,7 @@ impl<H: Host> Rt<H> {
         let Some((state, _)) = self.shared_refs.as_ref().filter(|(state, _)| state.forked) else { return };
         let state = std::sync::Arc::clone(state);
         let Some((_, Some(root))) = self.initialized_value(f as usize, self.entry[f as usize]) else { return };
-        match self.prepare_initialized_roots(std::slice::from_ref(&root)) {
+        match self.reachable_cells(std::slice::from_ref(&root), true) {
             Ok(cells) => state.register(cells),
             Err(_) => { state.interrupt("initialized value"); }
         }
@@ -2439,6 +2441,12 @@ impl<H: Host> Rt<H> {
 
     /// Visit every reachable initialized value before another runtime reads it.
     fn inspect_initialized_roots(&self, roots: &[Obj]) -> Result<rustc_hash::FxHashSet<usize>, (usize, ObjKind)> {
+        self.reachable_cells(roots, false)
+    }
+
+    /// The cells reachable from `roots`. Children have their own copies of external objects, so `for_children` leaves
+    /// those out, while another thread's runtime cannot use them.
+    fn reachable_cells(&self, roots: &[Obj], for_children: bool) -> Result<rustc_hash::FxHashSet<usize>, (usize, ObjKind)> {
         let mut todo = Vec::new();
         let mut seen = rustc_hash::FxHashSet::default();
         let mut cells = rustc_hash::FxHashSet::default();
@@ -2477,6 +2485,7 @@ impl<H: Host> Rt<H> {
                         r.thunk_restore_closure(f);
                         cells.insert(r.addr());
                     }
+                    ObjKind::External if for_children => {}
                     ObjKind::External | ObjKind::Promise | ObjKind::Thunk | ObjKind::Task => {
                         return Err((root.borrow().addr(), r.object_kind()));
                     }
@@ -2514,6 +2523,14 @@ impl<H: Host> Rt<H> {
             }).expect("initialized root");
             format!("initialized {} contains {kind:?}", self.name_of(id.0))
         })
+    }
+
+    /// The cells of the values initialized so far, in the imports but for `private` and in the project's own modules:
+    /// the module's, which its children must not write.
+    pub fn module_cells(&self, private: &[u32]) -> Result<rustc_hash::FxHashSet<usize>, String> {
+        let mut roots = self.initialized_constants(private).roots;
+        roots.extend(self.local_decls().initialized_roots);
+        self.reachable_cells(&roots, true).map_err(|(_, kind)| format!("an initialized value contains {kind:?}"))
     }
 
     /// Register initialized values from the current module before its declarations enter a reader job.
