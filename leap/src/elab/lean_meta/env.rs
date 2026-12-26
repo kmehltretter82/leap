@@ -12641,7 +12641,7 @@ pub(super) fn module_export<C: Core>(rt: &mut Rt<H<C>>, is_module: bool, consts:
         // Match the source order used for the native module records.
         if extra_uses == name_str && !use_order.is_empty() {
             let entries = parts[2].borrow();
-            assert_eq!(entries.array_size(), use_order.len());
+            assert!(entries.array_size() >= use_order.len());
             parts[2] = Obj::<lean_rt::view::Array<Any>>::array_of(
                 use_order.iter().map(|&i| entries.array_get(i).to_owned()),
             ).erase();

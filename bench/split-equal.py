@@ -11,7 +11,7 @@ def build(extra):
 open(f,'w').write(s+f'\n{pub}theorem edit{N}1 : True := trivial\n'); print('start',build({})[0],flush=True)
 state=f'{root}/.lake/leap'; saved=f'{R}/{V}/{p}-state'; subprocess.run(['rm','-rf',saved]); subprocess.run(['cp','-a',state,saved],check=True); cache=f'{R}/{V}/home/.cache/leap'; csaved=f'{R}/{V}/{p}-cache'; subprocess.run(['rm','-rf',csaved]); subprocess.run(['cp','-a',cache,csaved],check=True)
 open(f,'w').write(s+f'\n{pub}theorem edit{N}2 : True := trivial\n'); seen={}
-clean=lambda t: '\n'.join(sorted(re.sub(r'\([\d.]+m?s\)|\[\d+/\d+\]','',l) for l in t.splitlines() if 'Built' not in l))
+clean=lambda t: '\n'.join(sorted(re.sub(r'\([\d.]+m?s\)|\[\d+/\d+\]','',l) for l in t.splitlines() if 'Built' not in l and 'Loading toolchain' not in l))
 keep=f'{R}/equal'; subprocess.run(['rm','-rf',keep])
 for w in ['serial',*sys.argv[2:]]:
     for a,b in ((state,saved),(cache,csaved)): subprocess.run(['rm','-rf',a]); subprocess.run(['cp','-a',b,a],check=True)
