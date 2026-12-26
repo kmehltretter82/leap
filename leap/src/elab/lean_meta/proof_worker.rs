@@ -602,7 +602,7 @@ impl Effects {
                 inherited_log: check.inherited.map(|i| values[i].clone().downcast().map(super::LeanMessageLog)).transpose()?,
             });
         }
-        let mut shared: Vec<_> = self.shared_uses.iter().map(|&(i, exported, meta)| (terms.names[i], exported, meta)).collect();
+        let mut shared_uses: Vec<_> = self.shared_uses.iter().map(|&(i, exported, meta)| (terms.names[i], exported, meta)).collect();
         self.realized.install(e, lint.as_deref_mut(), &terms, &values)?;
         let branch: std::sync::Arc<[Name]> = constants.iter().map(|c| c.name).collect();
         e.command.proof_branches.insert(name, branch.clone());
@@ -625,8 +625,8 @@ impl Effects {
             }
             if let Record::ExtraModUse { module, exported, meta } = record {
                 let key = (module, exported, meta);
-                if let Some(i) = shared.iter().position(|&used| used == key) {
-                    shared.swap_remove(i);
+                if let Some(i) = shared_uses.iter().position(|&used| used == key) {
+                    shared_uses.swap_remove(i);
                     e.m.log_entry(&record);
                     super::note_use_scope(key, super::UseScope::Shared);
                     e.m.meta_env_modified();
