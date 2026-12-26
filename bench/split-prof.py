@@ -14,7 +14,7 @@ for w in ('0','0','2'):
         if cur in want and stack:
             self_[want[cur]][stack[0]]+=1
             for n in set(stack): incl[want[cur]][n]+=1
-    for l in subprocess.Popen(['sudo','-n','perf','script','-i',d,'-F','pid,ip,sym'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True).stdout:
+    for l in subprocess.Popen(['sudo','-n','perf','script','-i',d,'--no-inline','-F','pid,ip,sym'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True).stdout:
         if not l.strip(): flush(); stack=[]; continue
         if re.match(r'\s*\d+\s*$',l): cur=int(l); stack=[]; continue
         stack.append(re.sub(r'\+0x.*|::h[0-9a-f]{16}|\.llvm\.\d+','',l.strip().split(' ',1)[-1])[:110])

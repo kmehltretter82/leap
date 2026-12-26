@@ -4367,6 +4367,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         let mut todo = std::collections::VecDeque::from([(cmd, fe.file.src.clone(), None::<crate::elab::command::HandlerScope>)]);
         while let Some((cmd, text, hscope)) = todo.pop_front() {
             if profiling { profile_command(&mut e.m).emit(m, cmd_line, k, Boundary::Begin); }
+            crate::elab::lean_meta::proof_child::record_command(m, Some(cmd_line));
             let meta0 = meta_instructions();
             let workers0 = (crate::instr::background(), crate::instr::tools());
             let i0 = crate::instr::raw();
@@ -4746,6 +4747,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     if stop_after.is_some() {
         return first_error.unwrap_or(Status::Failed { stage: "verify", command: None, line: None, kind: None, reason: "the module ends before the command to stop after".into() });
     }
+    crate::elab::lean_meta::proof_child::record_command(m, None);
     if crate::elab::lean_meta::proof_child::recording() { crate::elab::lean_meta::proof_child::record(m, "*", crate::elab::lean_meta::proof_child::thread_time()); }
     crate::elab::lean_meta::proof_child::report(m);
     let mut order = std::mem::take(&mut pipeline.proofs.order);

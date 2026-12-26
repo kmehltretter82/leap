@@ -246,6 +246,15 @@ pub(crate) fn record(module: &str, what: &str, seconds: f64) {
     }
 }
 
+thread_local! { static COMMAND: std::cell::Cell<Option<(usize, f64)>> = const { std::cell::Cell::new(None) }; }
+
+/// Record the time since the command before began, as `#LINE`, and begin the one at `line`.
+pub(crate) fn record_command(module: &str, line: Option<usize>) {
+    if !recording() { return; }
+    let now = thread_time();
+    if let Some((before, began)) = COMMAND.replace(line.map(|l| (l, now))) { record(module, &format!("#{before}"), now - began); }
+}
+
 pub(crate) fn debug() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_DEBUG").is_some())
