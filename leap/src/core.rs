@@ -2663,6 +2663,7 @@ impl Core for Meta {
     }
     fn installed_modules(&self) -> Option<&crate::modules::Modules> { Meta::installed_modules(self) }
     fn module_part_constant_names(&self, module: Name, private: bool) -> Vec<Name> {
+        crate::asked::listed("a module's constants");
         let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
         let limit = self.env.len();
@@ -2672,6 +2673,7 @@ impl Core for Meta {
             .collect()
     }
     fn module_part_forms(&self, module: Name, private: bool) -> Vec<(usize, bool)> {
+        crate::asked::listed("a module's constants");
         let Some(modules) = self.installed_modules() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
         let limit = self.env.len();
@@ -2685,6 +2687,7 @@ impl Core for Meta {
         Some(modules.is_module(modules.index(module)?))
     }
     fn module_constants(&self, module: Name, private: bool) -> Vec<Name> {
+        crate::asked::listed("a module's constants");
         let Some(modules) = self.modules.as_ref() else { return Vec::new() };
         let Some(m) = modules.index(module) else { return Vec::new() };
         let limit = self.env.len().min(self.environment_limit);

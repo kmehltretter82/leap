@@ -179,6 +179,7 @@ pub(crate) fn lean_module_text(n: lean_rt::obj::Ref<'_, lean_rt::views::Name>) -
 
 impl Names {
     pub(crate) fn into_buffers(mut self) -> NameBuffers {
+        crate::asked::reader_ends((self.first_name..self.len()).map(|i| self.lean_hash(Name(i as u32))));
         self.nodes.truncate(0);
         self.depth.truncate(0);
         self.syms.truncate(0);
@@ -196,6 +197,7 @@ impl PublishedNames {
     /// All ids up to this boundary are identical in both runtimes. Later
     /// interning happens in a private suffix, even if the owner kept growing.
     pub(crate) fn branch(self, buffers: NameBuffers) -> Names {
+        crate::asked::reader_begins();
         let (of_map, hashes) = if buffers.prefix_len <= self.nodes.as_slice().len()
             && buffers.owner.ptr_eq(&Arc::downgrade(&self.map)) {
             (buffers.of_map, buffers.hashes)
@@ -469,6 +471,16 @@ impl Names {
             map.find(hash, |&id| self.sym_str(id) == s).copied()
         }))
     }
+    /// Lean's hash of the name `pre.s`, whose component may be no symbol here.
+    fn hash_str(&self, pre: Name, s: &str) -> u64 {
+        lean_rt::name::mix_hash(self.lean_hash(pre), lean_rt::name::string_hash(s.as_bytes()))
+    }
+    fn hash_part(&self, pre: Name, p: Part) -> u64 {
+        match p {
+            Part::Str(s) => self.hash_str(pre, self.sym_str(s)),
+            Part::Num(k) => lean_rt::name::mix_hash(self.lean_hash(pre), k),
+        }
+    }
     pub fn sym(&mut self, s: &str) -> u32 {
         self.sym_shared(s)
     }
@@ -531,8 +543,11 @@ impl Names {
     pub(crate) fn num_shared(&self, pre: Name, k: u64) -> Name {
         self.mk_shared(pre, Part::Num(k))
     }
+    /// The name `pre.p`, if it is interned. One that isn't counts as asked for ([`crate::asked`]).
     pub fn find(&self, pre: Name, p: Part) -> Option<Name> {
-        self.find_part(pre, p, part_hash(pre, p))
+        let found = self.find_part(pre, p, part_hash(pre, p));
+        if found.is_none() { crate::asked::missed(|| self.hash_part(pre, p)); }
+        found
     }
     fn find_part(&self, pre: Name, p: Part, hash: u64) -> Option<Name> {
         self.base_find(pre, p, hash)
@@ -540,7 +555,11 @@ impl Names {
             .or_else(|| self.map.read(|map| map.find(hash, |&id| self.node(id).matches(pre, p)).copied()))
     }
     pub fn find_str(&self, pre: Name, s: &str) -> Option<Name> {
-        self.find(pre, Part::Str(self.find_sym(s)?))
+        let Some(symbol) = self.find_sym(s) else {
+            crate::asked::missed(|| self.hash_str(pre, s));
+            return None;
+        };
+        self.find(pre, Part::Str(symbol))
     }
     pub fn str(&mut self, pre: Name, s: &str) -> Name {
         let i = self.sym(s);

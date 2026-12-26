@@ -6893,6 +6893,7 @@ fn cached_imported_lookup<C: Core>(
     root: Ref<'_>,
     name: Ref<'_, lean::Name>,
 ) -> R<Obj> {
+    crate::asked::missed(|| lean_rt::name::hash(name));
     let key = (root.addr(), NameKey::of(name));
     if let Some(cache_obj) = cache_opt.get()
         && let Some(cache) = cache_obj.external::<LookupCacheTable>()
@@ -7377,6 +7378,7 @@ fn module_data_external<C: Core>(rt: &mut Rt<H<C>>, source: ModuleDataSource, pr
 /// (`extraConstNames`).
 pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize) -> R<Ref<'static>> {
     let Some((_, k)) = o.external_word() else { return trap("a ModuleData that is not an external object") };
+    if i != lean_rt::region::module_data::IMPORTS { crate::asked::projected("a module's data"); }
     let field = *rt.host.exts.module_data_views[k].fields.get(i).ok_or_else(|| Trap(format!("ModuleData field {i}")))?;
     if let Some(field) = field { return Ok(field); }
     let ModuleDataView { source, private, root, .. } = rt.host.exts.module_data_views[k];
@@ -15400,9 +15402,25 @@ fn proof_extension_state<C: Core>(
     Ok(state)
 }
 
+/// The extensions that a theorem without attributes writes an entry of.
+const THEOREM_EXTS: [&str; 4] = [
+    "Lean.declRangeExt", "Lean.docStringExt", "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt", EXPORTED_AXIOMS,
+];
+
+/// Lean code gets the entries of extension `ext`, `what`, and can search them for a name that leap never sees: a
+/// listing ([`crate::asked`]) if a theorem writes one.
+#[inline]
+fn entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize, what: &str) -> R<()> {
+    if crate::asked::on() && let Some(name) = persistent_ext_name(rt, ext)? && THEOREM_EXTS.contains(&&*name) {
+        crate::asked::listed(&format!("{what} of {name}"));
+    }
+    Ok(())
+}
+
 fn get_state_unsafe_in<C: Core>(
     rt: &mut Rt<H<C>>, has_sigma: bool, inst: Ref, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8,
 ) -> R<Obj> {
+    entries_escape(rt, ext_idx(ext), "whole state")?;
     let checked_env = Env::of(env.borrow())?;
     let _meter = super::meters::enter(super::meters::Kind::Environment);
     // Lean's lookup of an `async` extension's state for a declaration ends at the environment's own states unless an
@@ -15484,6 +15502,7 @@ fn reverse_field_lookup_names<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, field: &
             let Some(sym) = names.find_sym(field) else {
                 return Ok(Some(Vec::new()));
             };
+            crate::asked::listed("names with a component");
             let mut candidates = Vec::new();
             for id in 1..names.len() as u32 {
                 let n = Name(id);
@@ -15747,6 +15766,7 @@ pub(super) fn persistent_state_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env:
 
 lean_rt::prim! {
     fn persistent_state[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8) -> Obj {
+        entries_escape(rt, ext_idx(ext.field(0)), "state")?;
         let checked_env = Env::resolve(rt, env.borrow())?;
         let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
         let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), gen_recorded != 0);
@@ -15799,6 +15819,7 @@ pub(super) fn simple_state_of<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env
 lean_rt::prim! {
     /// `SimplePersistentEnvExtension.getState._redArg`: the state.
     fn simple_state[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj) -> Obj {
+        entries_escape(rt, ext_idx(ext.field(0)), "state")?;
         let checked_env = Env::resolve(rt, env.borrow())?;
         let reported = !async_mode.is_scalar() && !async_consts::reports_no_states(checked_env);
         let unrecorded = checked_env.is_recording_deps() && env_ext_unrecorded_disallowed(ext.field(0), false);
@@ -15817,6 +15838,7 @@ lean_rt::prim! {
     /// `importedEntries` across every imported module.
     fn get_module_entries[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Ref, m: Ref, level: u8) -> Obj {
         let checked = Env::resolve(rt, env)?;
+        entries_escape(rt, ext_idx(ext.field(0)), "entries")?;
         let exts = if level == 0 { checked.exts() } else { checked.get().field(1) };
         if lean_states(exts) {
             return rt.fallback_fn((inst, ext, env, m, level));
@@ -19121,6 +19143,7 @@ lean_rt::prim! {
 #[allow(clippy::too_many_arguments)]
 fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>, trust_level: u32, plugins: Ref<'_>, load_exts: bool, level: u8,
     arts: Ref<'_>) -> R<Obj<lean_rt::view::IoResult<Any>>> {
+    crate::asked::listed("an import as it ran");
     let fail = |message: String| Ok(Obj::<lean_rt::view::IoResult<Any>>::error(user_error(&message)));
     if plugins.array_size() != 0 {
         return fail("importModules: leap loads no plugins".into());
@@ -21294,6 +21317,7 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
 /// Field `i` of the environment's external object `o` of kind `k`, materialized on first projection, which `o` keeps:
 /// borrowed as long as it.
 pub(super) fn handle_field<'a, C: Core>(rt: &mut Rt<H<C>>, o: Ref<'a>, i: usize, k: usize) -> R<Ref<'a>> {
+    if matches!(k, K_IMPORTED_CONSTS | K_MODULES) && i == 1 { crate::asked::projected("the map of constants"); }
     match k {
         // The constants map (`ConstMap`): `map₁` (`ImportedConsts ConstantInfo`), and `map₂` (current module's `PHashMap`).
         K_CONSTS if i == 0 => Ok(constants_ref(o).imported.ref_handle()),

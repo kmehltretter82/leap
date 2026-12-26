@@ -72,6 +72,29 @@ pub(super) fn write_messages(file: &std::path::Path, messages: &str) {
     std::fs::write(file, messages).unwrap_or_else(|e| output::fatal(format_args!("write module messages {}", file.display()), e));
 }
 
+/// Write what module `m` asked for: the names the table held when its process began to build (those after the base),
+/// the ones asked for, those a lookup did not find, and the marks.
+fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked) {
+    let hashes = |range: std::ops::Range<usize>| {
+        let mut all: Vec<u64> = range.map(|i| names.lean_hash(crate::name::Name(i as u32))).collect();
+        all.sort_unstable();
+        all
+    };
+    let mut own = hashes(from..names.len());
+    own.extend(asked.names);
+    own.sort_unstable();
+    own.dedup();
+    let mut bytes = Vec::new();
+    for part in [hashes(names.base_len().max(1)..from), own, asked.missed] {
+        bytes.extend((part.len() as u64).to_le_bytes());
+        bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
+    }
+    let marks = json!({"listed": asked.listed, "readers": asked.readers});
+    bytes.extend(marks.to_string().into_bytes());
+    output::create_dir_all(dir);
+    output::write(dir.join(m), bytes);
+}
+
 fn publish_messages(out: &std::path::Path, top: &std::path::Path, module: &str, messages: &str) {
     if messages.is_empty() { return; }
     let file = format!("{module}.messages");
@@ -1326,6 +1349,10 @@ fn build_with(
     // its artifact, by the zygote or here, is a unit of the build's trace: its importers' units wait for it.
     let mut installed = if recovery::in_lane() { Vec::new() } else { held.present.clone() };
     let profiling = std::env::var_os("LEAP_PROFILE_BUILD").is_some();
+    // Where the modules' records of what they asked for go.
+    let asked_dir = std::env::var_os("LEAP_ASKED").map(std::path::PathBuf::from);
+    let asked_from = cx.e.m.st.names.len();
+    if asked_dir.is_some() { crate::asked::begin(); }
     let mut sequential = if stripe.is_some() && lane.is_some() { Vec::new() } else { order.clone() }.into_iter();
     // The module this process built last: a lane's process leaves what it learned under its name.
     let mut built_module: Option<String> = None;
@@ -1723,6 +1750,9 @@ fn build_with(
         }
         if recovery.replaying() && !matches!(s, Status::Built { .. }) {
             recovery::remove_outputs(out, m).expect("remove incomplete module outputs");
+        }
+        if let Some(dir) = &asked_dir && let Some(asked) = crate::asked::so_far() {
+            write_asked(dir, m, &cx.e.m.st.names, asked_from, asked);
         }
         let line = match s {
             Status::Probed => json!({"module": m, "status": "probed"}),

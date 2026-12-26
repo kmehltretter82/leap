@@ -1,0 +1,97 @@
+#![forbid(unsafe_code)]
+//! What the elaboration of a module asked its imports for. A module whose imports only gained theorems keeps its result
+//! if it never asked for one of the new names and never listed what its imports hold.
+//!
+//! A name is asked for by interning it ([`crate::name::Names`]), so a module's names are those its process interned
+//! since the recording began. A lookup that finds no name without interning it notes the name's hash here. A reader
+//! ([`crate::name::PublishedNames::branch`]) interns into a table of its own and hands in its names when it is released.
+//! An access that shows a declaration without its name leaves a mark ([`listed`]).
+//!
+//! The state is the process's: a build elaborates a module in a process of its own, or a few one after another, whose
+//! later ones then count the earlier ones' names as theirs.
+use rustc_hash::FxHashSet;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
+
+static ON: AtomicBool = AtomicBool::new(false);
+static PROJECTED: AtomicBool = AtomicBool::new(false);
+static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None, readers: 0, listed: BTreeMap::new() });
+
+struct State {
+    /// Lean's hashes of the names that readers interned.
+    names: Vec<u64>,
+    /// Lean's hashes of the names that a lookup did not find.
+    missed: Option<FxHashSet<u64>>,
+    /// The readers that did not hand in their names yet.
+    readers: usize,
+    /// The marks, each with how often it was left.
+    listed: BTreeMap<String, u64>,
+}
+
+/// A module's record.
+pub(crate) struct Asked {
+    /// Lean's hashes of the names that readers interned.
+    pub(crate) names: Vec<u64>,
+    /// Lean's hashes of the names that a lookup did not find. A lookup of a longer name stops at the first part that is
+    /// missing, so a name with such a part counts as asked for.
+    pub(crate) missed: Vec<u64>,
+    pub(crate) listed: BTreeMap<String, u64>,
+    /// Readers that still hold names of their own: with one, the record is incomplete.
+    pub(crate) readers: usize,
+}
+
+/// Record from here on.
+pub(crate) fn begin() {
+    let mut state = STATE.lock().unwrap();
+    (state.names, state.missed) = (Vec::new(), Some(FxHashSet::default()));
+    state.listed.clear();
+    if PROJECTED.load(Acquire) { state.listed.insert("a field kept from before".into(), 1); }
+    ON.store(true, Release);
+}
+
+#[inline(always)]
+pub(crate) fn on() -> bool { ON.load(Acquire) }
+
+/// The record so far, or nothing where none is made.
+pub(crate) fn so_far() -> Option<Asked> {
+    if !on() { return None; }
+    let state = STATE.lock().unwrap();
+    Some(Asked {
+        names: state.names.clone(),
+        missed: state.missed.iter().flatten().copied().collect(),
+        listed: state.listed.clone(),
+        readers: state.readers,
+    })
+}
+
+/// `hash` is a name that was looked up without being interned, by Lean's hash.
+#[inline]
+pub(crate) fn missed(hash: impl FnOnce() -> u64) {
+    if on() { STATE.lock().unwrap().missed.get_or_insert_default().insert(hash()); }
+}
+
+/// Lean code gets a field that shows `what`. The object keeps the field, so that a later process that inherits it gets it
+/// without asking: a projection before the recording is a mark of every record.
+pub(crate) fn projected(what: &str) {
+    PROJECTED.store(true, Release);
+    listed(what);
+}
+
+pub(crate) fn reader_begins() {
+    if on() { STATE.lock().unwrap().readers += 1; }
+}
+
+/// A reader is released, with the hashes of the names it interned.
+pub(crate) fn reader_ends(hashes: impl Iterator<Item = u64>) {
+    if !on() { return; }
+    let mut state = STATE.lock().unwrap();
+    state.names.extend(hashes);
+    state.readers -= 1;
+}
+
+/// The module went through a part of what its imports hold, `what`, and may have seen a declaration it did not name.
+#[inline]
+pub(crate) fn listed(what: &str) {
+    if on() { *STATE.lock().unwrap().listed.entry(what.to_owned()).or_default() += 1; }
+}
