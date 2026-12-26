@@ -4886,6 +4886,47 @@ const FRONTEND_LINTER_REFS: [&str; 3] = [
     "_private.LeapMeta.0.Leap.frontendCodeQualityEntryTasks",
 ];
 
+/// What one of the `FRONTEND_LINTER_REFS` holds.
+fn frontend_linter_value<C: Core>(rt: &mut Rt<MetaHost<C>>, name: &str) -> Result<Obj<Any>, String> {
+    let f = rt.find_str(name).ok_or("the linters' state is missing")?;
+    let cell = rt.call_objs(f, Vec::new()).map_err(|Trap(t)| t)?;
+    Ok(cell.borrow().as_any_ref().ok_or("the linters' state is no reference")?.get_owned())
+}
+
+/// The stateful linters' states after the last command linted, or none before the first.
+pub(in crate::elab) struct LinterStates(Option<Obj<Any>>);
+
+impl LinterStates {
+    fn read<C: Core>(rt: &mut Rt<MetaHost<C>>) -> Result<Self, String> {
+        let value = frontend_linter_value(rt, FRONTEND_LINTER_REFS[1])?.downcast::<lean_rt::view::Opt<Any>>()?;
+        let task = value.borrow().get().map(|t| t.to_owned());
+        task.map(|t| lean_rt::calls::task_get(rt, lean_rt::typed::Erased, t)).transpose().map(Self).map_err(|Trap(t)| t)
+    }
+
+    /// Whether each linter has the very state it has in `other`.
+    fn same(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => match (a.borrow().as_array(), b.borrow().as_array()) {
+                (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same(b)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// Whether the linters logged code quality entries for a command after the first `from`.
+fn linted_code_quality<C: Core>(rt: &mut Rt<MetaHost<C>>, from: usize) -> Result<bool, String> {
+    let tasks = frontend_linter_value(rt, FRONTEND_LINTER_REFS[2])?;
+    let tasks = tasks.borrow().as_array().ok_or("the code quality entries are no array")?;
+    for task in tasks.iter().skip(from) {
+        let entries = lean_rt::calls::task_get(rt, lean_rt::typed::Erased, task.to_owned()).map_err(|Trap(t)| t)?;
+        if entries.borrow().as_array().is_none_or(|a| !a.is_empty()) { return Ok(true); }
+    }
+    Ok(false)
+}
+
 const COMMAND_POS_REF: &str = "_private.LeapMeta.0.Leap.commandPosRef";
 const COMPILER_CELLS: [&str; 2] = ["Leap.closedTermsBefore", "Leap.compileNGenCounts"];
 

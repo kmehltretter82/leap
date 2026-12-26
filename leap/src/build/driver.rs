@@ -5100,12 +5100,12 @@ impl Proofs {
 fn finish_child(e: &mut crate::elab::Elab<crate::meta::Meta>, stages: &mut Stages, top_ref: &crate::syntax::Syntax, all: &[crate::name::Name]) -> ! {
     e.complete_command_info(0, top_ref);
     let input = crate::elab::lean_meta::LintInput::Recorded(top_ref);
-    let log = lint_command_sync(e, &None, stages, input, all, &mut Vec::new(), false, false, drop)
-        .and_then(|l| l.linted.map_err(|x| message(e, x)))
-        .map(|()| {
-            let (messages, errors, ()) = e.finish_command_log(|_| ());
-            crate::elab::Elab::<crate::meta::Meta>::render_log(messages, errors)
-        });
+    let log = crate::elab::lean_meta::proof_worker::ChildLint::begin(e).and_then(|lint| {
+        lint_command_sync(e, &None, stages, input, all, &mut Vec::new(), false, false, drop)?
+            .linted.map_err(|x| message(e, x))?;
+        let (messages, errors, ()) = e.finish_command_log(|_| ());
+        Ok((lint, crate::elab::Elab::<crate::meta::Meta>::render_log(messages, errors)))
+    });
     crate::elab::lean_meta::proof_worker::end_child(e, log)
 }
 
@@ -5280,7 +5280,7 @@ impl LintResults {
         if let Some(log) = log {
             self.drain(e, first_error)?;
             // A linter sees the kernel's refusals, which no child does.
-            if refusals.is_empty() && let Some(log) = log.take(e) {
+            if refusals.is_empty() && let Some(log) = log.take(e, &lint) {
                 report.complete(e, log, first_error);
                 return Ok(());
             }

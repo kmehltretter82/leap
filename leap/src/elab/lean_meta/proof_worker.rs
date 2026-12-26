@@ -699,8 +699,9 @@ impl Input {
             Ok((output, _)) => Ok(output.take_proof()),
             Err(_) => Err(()),
         }));
+        let linter_states = Meta::<C>::enter(e).and_then(|mut layer| super::LinterStates::read(&mut layer.rt).ok());
         let owner = Rc::new(Owner {
-            name, index, limit, job, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
+            linter_states, name, index, limit, job, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
             header: e.m.engine().kernel_pending.clone(), options, completed: RefCell::default(),
             reply: RefCell::new(Some(reply)),
         });
@@ -785,6 +786,8 @@ struct Owner {
     options: options::SavedOptions,
     proof: Proof,
     completed: RefCell<Option<Result<(Output, Vec<Obj>)>>>,
+    /// The stateful linters' states at the statement, where the child began.
+    linter_states: Option<super::LinterStates>,
 }
 
 impl Owner {
@@ -886,9 +889,30 @@ impl Owner {
     }
 }
 
+/// The linters' states before a child lints its command.
+pub(crate) struct ChildLint { states: super::LinterStates, quality: usize }
+
+impl ChildLint {
+    pub(crate) fn begin(e: &mut Elab<Native>) -> Result<Self> {
+        let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+        let rt = &mut layer.rt;
+        let quality = super::frontend_linter_value(rt, super::FRONTEND_LINTER_REFS[2])?.borrow().as_array().map_or(0, |a| a.len());
+        Ok(Self { states: super::LinterStates::read(rt)?, quality })
+    }
+
+    /// The owner keeps what the linters leave for later commands. A child may only leave it as it was.
+    fn end(self, e: &mut Elab<Native>) -> Result<()> {
+        let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+        let rt = &mut layer.rt;
+        if !super::LinterStates::read(rt)?.same(&self.states) { return Err("a linter changed its state".into()); }
+        if super::linted_code_quality(rt, self.quality)? { return Err("a linter logged a code quality entry".into()); }
+        Ok(())
+    }
+}
+
 /// End a child with its command's messages, unless it did what only the owner may.
-pub(crate) fn end_child(e: &mut Elab<Native>, log: Result<crate::elab::log::RenderedLog>) -> ! {
-    let result = log.and_then(|log| { may_send(e)?; Ok((log, observed(e))) });
+pub(crate) fn end_child(e: &mut Elab<Native>, log: Result<(ChildLint, crate::elab::log::RenderedLog)>) -> ! {
+    let result = log.and_then(|(lint, log)| { lint.end(e)?; may_send(e)?; Ok((log, observed(e))) });
     proof_child::end(result)
 }
 
@@ -981,10 +1005,21 @@ pub(crate) struct ChildLog {
 impl ChildLog {
     pub(crate) fn ready(&self) -> bool { self.log.ready() }
 
-    /// The child's messages, or none when the owner has to lint the command.
-    pub(crate) fn take(&self, e: &mut Elab<Native>) -> Option<crate::elab::log::RenderedLog> {
+    /// The child's messages, or none when the owner has to lint the command: also when the linters of an earlier
+    /// command left another state than the child started from.
+    pub(crate) fn take(&self, e: &mut Elab<Native>, lint: &PendingCommandLint) -> Option<crate::elab::log::RenderedLog> {
+        let mut layer = Meta::<Native>::enter(e)?;
+        let rt = &mut layer.rt;
+        if !super::LinterStates::read(rt).ok()?.same(self.owner.linter_states.as_ref()?) { return None; }
         let (log, observed) = self.log.take().ok()?;
-        observed.merge(&mut Meta::<Native>::enter(e)?.rt);
+        // The module's linters run on every command at its end.
+        let collected = lint.saved_options.with(|| {
+            let opts = options::caller_scope(rt, &lint.command.scope.options)?;
+            let r = lean_rt::calls::collect_guarded_command(rt, lint.info.stx.clone(), opts, super::trace_classes(), Erased)?;
+            super::io_value(rt, r, "the command's syntax")
+        }).ok()?;
+        if collected.borrow().unbox() == 0 { return None; }
+        observed.merge(rt);
         Some(log)
     }
 
