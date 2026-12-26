@@ -1,7 +1,10 @@
 //! The memory this process can take: the system's, within the limits of the cgroups it runs in.
 #![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
+#[cfg(any(target_os = "linux", test))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// Parse the cgroup v2 relative path (`0::/...`) from `/proc/self/cgroup`.
 #[cfg(any(target_os = "linux", test))]

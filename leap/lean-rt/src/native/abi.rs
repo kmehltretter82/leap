@@ -482,19 +482,20 @@ fn advise_library(addr: usize, advice: Advice) {
         let cmds = std::slice::from_raw_parts(base.add(size_of::<libc::mach_header_64>()), hdr.sizeofcmds as usize);
         (hdr.ncmds, cmds)
     };
-    let read_u32 = |s: &[u8], off: usize| u32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
-    let read_i32 = |s: &[u8], off: usize| i32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
-    let read_u64 = |s: &[u8], off: usize| u64::from_ne_bytes(s[off..off + 8].try_into().unwrap());
-    let lc_size = size_of::<libc::load_command>();
-    let seg_size = size_of::<libc::segment_command_64>();
-    let off_cmd = std::mem::offset_of!(libc::load_command, cmd);
-    let off_cmdsize = std::mem::offset_of!(libc::load_command, cmdsize);
-    let off_vmaddr = std::mem::offset_of!(libc::segment_command_64, vmaddr);
-    let off_vmsize = std::mem::offset_of!(libc::segment_command_64, vmsize);
-    let off_fileoff = std::mem::offset_of!(libc::segment_command_64, fileoff);
-    let off_filesize = std::mem::offset_of!(libc::segment_command_64, filesize);
-    let off_initprot = std::mem::offset_of!(libc::segment_command_64, initprot);
-    let segments = |mut f: impl FnMut(u64, u64, u64, u64, i32) -> bool| {
+    #[allow(deprecated)]
+    fn for_each_segment(ncmds: u32, cmds: &[u8], mut f: impl FnMut(u64, u64, u64, u64, i32) -> bool) {
+        let read_u32 = |s: &[u8], off: usize| u32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
+        let read_i32 = |s: &[u8], off: usize| i32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
+        let read_u64 = |s: &[u8], off: usize| u64::from_ne_bytes(s[off..off + 8].try_into().unwrap());
+        let lc_size = size_of::<libc::load_command>();
+        let seg_size = size_of::<libc::segment_command_64>();
+        let off_cmd = std::mem::offset_of!(libc::load_command, cmd);
+        let off_cmdsize = std::mem::offset_of!(libc::load_command, cmdsize);
+        let off_vmaddr = std::mem::offset_of!(libc::segment_command_64, vmaddr);
+        let off_vmsize = std::mem::offset_of!(libc::segment_command_64, vmsize);
+        let off_fileoff = std::mem::offset_of!(libc::segment_command_64, fileoff);
+        let off_filesize = std::mem::offset_of!(libc::segment_command_64, filesize);
+        let off_initprot = std::mem::offset_of!(libc::segment_command_64, initprot);
         let mut at = 0usize;
         for _ in 0..ncmds {
             if at.saturating_add(lc_size) > cmds.len() { break; }
@@ -515,9 +516,9 @@ fn advise_library(addr: usize, advice: Advice) {
             }
             at += cmdsize;
         }
-    };
+    }
     let mut slide = 0usize;
-    segments(|vmaddr, _, fileoff, filesize, _| {
+    for_each_segment(ncmds, cmds, |vmaddr, _, fileoff, filesize, _| {
         if fileoff == 0 && filesize > 0 {
             slide = (base as usize).wrapping_sub(vmaddr as usize);
             return false;
@@ -525,7 +526,7 @@ fn advise_library(addr: usize, advice: Advice) {
         true
     });
     let page = leap_sys::mmap::page_size();
-    segments(|vmaddr, vmsize, _, filesize, initprot| {
+    for_each_segment(ncmds, cmds, |vmaddr, vmsize, _, filesize, initprot| {
         if vmsize == 0 {
             return true;
         }
