@@ -2,7 +2,7 @@
 import json,os,re,shutil,subprocess,sys,time
 R=os.environ['SPLIT_ROOT']; V=os.environ.get('V','split'); H=os.path.expanduser('~'); p=sys.argv[1]; root=f'{R}/{V}/{p}'
 EDIT={'Clean':'Clean/Gadgets/Addition8/Theorems.lean','Strata':'Strata/Languages/Core/Logic/TraceInterpUsingDenote.lean','CompPoly':'CompPoly/Data/Classes/DCast.lean'}[p]
-env=dict(ELAN_HOME=H+'/.elan',PATH=H+'/.elan/bin:/usr/bin:/bin',LANG='C.UTF-8',LAKE_NO_CACHE='1',HOME=f'{R}/{V}/home'); plan=f'{R}/{V}/{p}-edit-60.json'
+env=dict(ELAN_HOME=H+'/.elan',PATH=H+'/.elan/bin:/usr/bin:/bin',LANG='C.UTF-8',LAKE_NO_CACHE='1',HOME=f'{R}/{V}/home'); plan=f'{R}/{V}/{p}-edit-2.json'
 leap=[f'{R}/bin-{V}/leap','build','-j',str(os.cpu_count()),'--offline',*os.environ.get('SPLIT_ARGS','').split()]
 f=f'{root}/{EDIT}'; s=re.sub(r'\n(public )?theorem edit\d+ : True := trivial\n','',open(f).read()); pub='public ' if re.search('^module',s,re.M) else ''
 N=time.time_ns()

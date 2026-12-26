@@ -2,7 +2,7 @@
 import collections,glob,json,os,re,subprocess,sys,time
 R=os.environ['SPLIT_ROOT']; V='split'; H=os.path.expanduser('~'); p=sys.argv[1]; mods=sys.argv[2:]; root=f'{R}/{V}/{p}'
 EDIT={'Clean':'Clean/Gadgets/Addition8/Theorems.lean','Strata':'Strata/Languages/Core/Logic/TraceInterpUsingDenote.lean'}[p]; f=f'{root}/{EDIT}'
-env=dict(ELAN_HOME=H+'/.elan',PATH=H+'/.elan/bin:/usr/bin:/bin',LANG='C.UTF-8',LAKE_NO_CACHE='1',HOME=f'{R}/{V}/home',LEAP_TEST_PROOF_DEBUG='1'); plan=f'{R}/{V}/{p}-edit-60.json'
+env=dict(ELAN_HOME=H+'/.elan',PATH=H+'/.elan/bin:/usr/bin:/bin',LANG='C.UTF-8',LAKE_NO_CACHE='1',HOME=f'{R}/{V}/home',LEAP_TEST_PROOF_DEBUG='1'); plan=f'{R}/{V}/{p}-edit-2.json'
 s=re.sub(r'\n(public )?theorem edit\d+ : True := trivial\n','',open(f).read()); pub='public ' if re.search('^module',s,re.M) else ''; T={}
 for w in ('0','0','2'):
     open(f,'w').write(s+f'\n{pub}theorem edit{time.time_ns()} : True := trivial\n'); d='/tmp/split.data'; x={'LEAP_TEST_PROOF_CHILDREN':plan,'LEAP_TEST_PROOF_WIDTH':w} if w!='0' else {}
