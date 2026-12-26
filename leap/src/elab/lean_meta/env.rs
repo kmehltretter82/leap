@@ -15402,16 +15402,11 @@ fn proof_extension_state<C: Core>(
     Ok(state)
 }
 
-/// The extensions that a theorem without attributes writes an entry of.
-const THEOREM_EXTS: [&str; 4] = [
-    "Lean.declRangeExt", "Lean.docStringExt", "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt", EXPORTED_AXIOMS,
-];
-
 /// Lean code gets the entries of extension `ext`, `what`, and can search them for a name that leap never sees: a
 /// listing ([`crate::asked`]) if a theorem writes one.
 #[inline]
 fn entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize, what: &str) -> R<()> {
-    if crate::asked::on() && let Some(name) = persistent_ext_name(rt, ext)? && THEOREM_EXTS.contains(&&*name) {
+    if crate::asked::on() && let Some(name) = persistent_ext_name(rt, ext)? && crate::build::added::THEOREM_EXTS.contains(&&*name) {
         crate::asked::listed(&format!("{what} of {name}"));
     }
     Ok(())
