@@ -79,7 +79,6 @@ mod proof_graph;
 pub(crate) mod lint_worker;
 pub(crate) mod proof_worker;
 pub(crate) mod proof_child;
-pub(crate) use proof_child::json as packet_json;
 pub(super) use command_runtime::CommandRuntime;
 pub(crate) use command_runtime::Lane;
 mod postponed;

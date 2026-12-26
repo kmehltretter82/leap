@@ -92,7 +92,7 @@ struct RootIndices {
 pub(crate) struct BranchDeclarations {
     pub(crate) terms: BranchTerms,
     pub(crate) entries: Vec<BranchDeclaration>,
-    #[serde(with = "crate::elab::lean_meta::packet_json")]
+    #[serde(with = "packet_json")]
     pub(crate) records: Vec<serde_json::Value>,
     pub(crate) realizations: Arc<BranchRealizations>,
 }
@@ -503,6 +503,17 @@ impl BranchTerms {
                 .map(|&i| exprs[i as usize])
                 .collect(),
         }
+    }
+}
+
+/// JSON values within a packet: `bincode` needs a type that says how to read itself.
+pub(crate) mod packet_json {
+    use serde::{Deserialize, Serialize, de::DeserializeOwned};
+    pub(crate) fn serialize<T: Serialize, S: serde::Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+        serde_json::to_vec(v).map_err(serde::ser::Error::custom)?.serialize(s)
+    }
+    pub(crate) fn deserialize<'de, T: DeserializeOwned, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+        serde_json::from_slice(&Vec::<u8>::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 

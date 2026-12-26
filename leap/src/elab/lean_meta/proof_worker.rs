@@ -183,7 +183,7 @@ struct Realized {
 struct Memo {
     key: usize,
     constants: Vec<usize>,
-    #[serde(with = "super::proof_child::json")]
+    #[serde(with = "crate::branch_terms::packet_json")]
     records: Vec<(bool, serde_json::Value)>,
     #[serde(skip)]
     task: Option<usize>,

@@ -191,14 +191,3 @@ pub(crate) fn record(module: &str, what: &str, seconds: f64) {
         let _ = f.write_all(format!("{module}\t{what}\t{seconds:.6}\n").as_bytes());
     }
 }
-
-/// JSON values within a packet: `bincode` needs a type that says how to read itself.
-pub(super) mod json {
-    use serde::{Deserialize, Serialize, de::DeserializeOwned};
-    pub(in super::super) fn serialize<T: Serialize, S: serde::Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
-        serde_json::to_vec(v).map_err(serde::ser::Error::custom)?.serialize(s)
-    }
-    pub(in super::super) fn deserialize<'de, T: DeserializeOwned, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
-        serde_json::from_slice(&Vec::<u8>::deserialize(d)?).map_err(serde::de::Error::custom)
-    }
-}
