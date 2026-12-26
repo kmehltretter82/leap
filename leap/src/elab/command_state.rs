@@ -304,8 +304,6 @@ pub(super) struct PublishedCommand {
 }
 
 impl PublishedCommand {
-    pub(super) fn mod_uses(&self) -> &ModUses { &self.roots.mod_uses }
-
     pub(super) fn into_local(self) -> CommandState {
         CommandState {
             roots: self.roots,

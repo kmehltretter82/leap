@@ -598,7 +598,7 @@ impl Effects {
                     continue;
                 };
                 own_uses.swap_remove(i);
-                let start = owner.job.frame.command.mod_uses();
+                let start = &owner.job.frame.command.mod_uses;
                 e.command.mod_uses.merge_proof(key, name, start);
                 if let Some(lint) = &mut lint { lint.command.mod_uses.merge_proof(key, name, start); }
                 e.m.log_entry(&record);
