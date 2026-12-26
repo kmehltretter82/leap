@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # split-vm.sh PROJECT...: the prototype's times on a pool VM
+trap 'rm -rf "$HOME/fork-split/split"' EXIT
 set -uo pipefail; export SPLIT_ARGS=--no-olean FORK=1
 top=$(cd "$(dirname "$0")/.." && pwd); D=$HOME/code/leap-scratch; export SPLIT_ROOT=$HOME/fork-split; mkdir -p $SPLIT_ROOT/bin-split $SPLIT_ROOT/split/home/.cache/leap/toolchains; cd $top
 S=$D/deps/leap/$(python3 -B bench/leapmeta-key.py dir HEAD); ls -d $S || exit 1
