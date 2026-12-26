@@ -1369,6 +1369,8 @@ struct LocalConstants {
     // These terms have been interned in this store. An older version on
     // another runtime decodes the same relative packet in its own store.
     views: rustc_hash::FxHashMap<usize, ProofView>,
+    /// The distinct last components of the pending theorems' names.
+    pending_ends: OnceLock<Vec<crate::name::Part>>,
     inherited: ConstantPrefix,
     own: ConstantPrefix,
     meta: Journal<LocalMeta>,
@@ -1383,7 +1385,7 @@ impl LocalConstants {
     fn branch(view: PublishedLocal) -> Self {
         Self {
             views: view.pending.keys().map(|&i| (i, ProofView::default())).collect(),
-            pending: view.pending, inherited: view.constants, own: ConstantPrefix::default(),
+            pending: view.pending, pending_ends: OnceLock::new(), inherited: view.constants, own: ConstantPrefix::default(),
             meta: Journal::branch(view.meta), wide_lparams: view.wide_lparams,
         }
     }
@@ -1420,6 +1422,7 @@ impl LocalConstants {
         if let Some(proof) = proof {
             self.views.insert(index, ProofView::default());
             self.pending.insert(index, Arc::new(PendingTheorem { signature: constant, proof }));
+            self.pending_ends.take();
         } else {
             self.own_slot(index).set(Box::new(constant)).expect("a new constant position");
         }
@@ -2124,6 +2127,7 @@ impl Env {
         let local = i - self.imported_len();
         let c = self.completed_theorem(st, i).expect("only completed proofs enter the kernel queue");
         let pending = self.consts.pending.remove(&local).expect("pending theorem");
+        self.consts.pending_ends.take();
         self.consts.views.remove(&local);
         self.consts.own_slot(local).set(Box::new(c)).expect("one completion per signature");
         let committed = !pending.proof.abandoned();
@@ -2210,8 +2214,9 @@ impl Env {
     pub(crate) fn proof_realization(
         &self, name: Name, public: bool, installation: impl Fn(Name) -> Option<u32>,
     ) -> Option<(Name, usize, &Const)> {
-        self.consts.pending.iter().filter_map(|(&local, p)| {
-            let realized = self.consts.views[&local].realizations.get()?;
+        self.consts.views.iter().filter_map(|(&local, view)| {
+            let realized = view.realizations.get()?;
+            let p = &self.consts.pending[&local];
             if installation(p.signature.name) != Some((local + self.imported_len()) as u32) { return None; }
             let c = realized.iter().find(|c| c.constant.name == name)?.get(public)?;
             Some((p.signature.name, local + self.imported_len(), c))
@@ -2231,6 +2236,19 @@ impl Env {
     ) -> Option<(Name, usize)> {
         if self.consts.pending.is_empty() || name == Name::ANON { return None; }
         let names = &st.names;
+        // Most names lie below no pending theorem. One that does has the
+        // theorem's last component before its own, private or not.
+        let ends = self.consts.pending_ends.get_or_init(|| {
+            let mut ends = Vec::new();
+            for p in self.consts.pending.values() {
+                let end = names.part(p.signature.name);
+                if !ends.contains(&end) { ends.push(end); }
+            }
+            ends
+        });
+        let mut above = names.prefix(name);
+        while !above.is_anon() && !ends.contains(&names.part(above)) { above = names.prefix(above); }
+        if above.is_anon() { return None; }
         // privateToUserName drops only the private module prefix.
         // Macro scopes remain part of the name in the normalized trie.
         let user = |n| {
