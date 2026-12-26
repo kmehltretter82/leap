@@ -2,7 +2,8 @@
 //! to the ordinary checker without publishing a result or changing its store.
 use crate::{
     env::{Decl, Environment},
-    term::{Expr, NodeView, Terms, Univ},
+    scope_backend::PackedKind,
+    term::{Expr, NodeView, PackedNode, Terms, Univ},
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -279,8 +280,7 @@ impl Core<'_> {
     }
     // A closure refers only to the argument slots used by its body.
     // The local at index zero is the most recently introduced local.
-    fn project(&mut self, e: Expr, frame: &[Id], skip: u32) -> Option<Id> {
-        let p = self.t.try_packed_uncached(e as usize)?;
+    fn project(&mut self, p: PackedNode, frame: &[Id], skip: u32) -> Option<Id> {
         let n = self.t.loose_from_packed(&p).saturating_sub(skip as u64) as usize;
         if n > frame.len() || n > 64 {
             return None;
@@ -300,7 +300,7 @@ impl Core<'_> {
         Some(self.p.rows.intern(r))
     }
     fn close(&mut self, e: Expr, inst: Id, frame: &[Id]) -> Option<Id> {
-        let cap = self.project(e, frame, 1)?;
+        let cap = self.project(self.t.try_packed_uncached(e as usize)?, frame, 1)?;
         Some(self.p.rows.intern(&[e, inst, cap]))
     }
     fn open(&mut self, c: Id, x: Id, d: u32) -> Option<Id> {
@@ -340,16 +340,24 @@ impl Core<'_> {
     }
     fn read(&mut self, e: Expr, inst: Id, frame: &[Id], d: u32) -> Option<Id> {
         self.p.tick(d)?;
-        let node = self.t.try_view_node(e)?;
-        if let NodeView::Bound(i) = node {
-            return frame.get(i as usize).copied().filter(|x| *x != Id::MAX);
+        let packed = self.t.try_packed_uncached(e as usize)?;
+        if packed.kind() == PackedKind::Bound {
+            return frame
+                .get(packed.unary() as usize)
+                .copied()
+                .filter(|x| *x != Id::MAX);
         }
-        let inst = if self.t.polymorphic_at(e) { inst } else { ROOT };
-        let cap = self.project(e, frame, 0)?;
+        let inst = if packed.polymorphic() { inst } else { ROOT };
+        let cap = if packed.meta().short_bound() == 0 {
+            0
+        } else {
+            self.project(packed, frame, 0)?
+        };
         let key = (inst, e, cap);
         if let Some(&v) = self.p.imported.get(&key) {
             return Some(v);
         }
+        let node = self.t.view_packed(&packed);
         let (k, a, b) = match node {
             NodeView::Sort(l) => (SORT, self.level_at(l, inst, d + 1)?, 0),
             NodeView::Nat => {
@@ -361,7 +369,7 @@ impl Core<'_> {
             }
             NodeView::Const(n, _) => {
                 let decl = self.env.get_opt(n)?;
-                let ls = self.t.const_universe_args(e);
+                let ls = self.t.const_universe_args_from_packed(packed);
                 if decl.unsafe_ || decl.partial || ls.len() != decl.params.len() {
                     return None;
                 }
@@ -372,21 +380,24 @@ impl Core<'_> {
                 (CONST, n, self.p.row(row))
             }
             NodeView::App(mut f, a) => {
-                let mut r = Row::new();
-                r.push(a);
-                while let NodeView::App(g, x) = self.t.try_view_node(f)? {
-                    if r.len() >= 256 {
-                        return None;
+                let mut buf = [0; 256];
+                let mut at = buf.len() - 1;
+                buf[at] = a;
+                loop {
+                    let p = self.t.try_packed_uncached(f as usize)?;
+                    if p.kind() != PackedKind::App {
+                        break;
                     }
-                    r.push(x);
+                    let (g, x) = p.binary();
+                    at = at.checked_sub(1)?;
+                    buf[at] = x;
                     f = g;
                 }
-                r.reverse();
                 let h = self.read(f, inst, frame, d + 1)?;
-                for x in &mut r {
+                for x in &mut buf[at..] {
                     *x = self.read(*x, inst, frame, d + 1)?
                 }
-                (APP, h, self.p.row(r))
+                (APP, h, self.p.rows.intern(&buf[at..]))
             }
             NodeView::Pi(a, b) | NodeView::Lam(a, b) => {
                 let k = if matches!(node, NodeView::Pi(..)) {
