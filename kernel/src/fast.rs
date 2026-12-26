@@ -1,5 +1,6 @@
 //! Independent export checker. Unrecognized obligations return the whole job
 //! to the ordinary checker without publishing a result or changing its store.
+use crate::table::{Probe, Table, pack};
 use crate::{
     env::{Decl, Environment},
     scope_backend::PackedKind,
@@ -118,8 +119,8 @@ impl Rows {
 #[derive(Default)]
 struct Pool {
     terms: Vec<Term>,
-    ids: FxHashMap<Term, Id>,
-    forced: FxHashMap<Id, Id>,
+    ids: Table<Id>,
+    forced: Vec<Id>,
     equal: rustc_hash::FxHashSet<(Id, Id)>,
     checked: Vec<Option<Id>>,
     rows: Rows,
@@ -202,9 +203,11 @@ impl Pool {
             return None;
         }
         let t = Term(k << 28 | a, b);
-        if let Some(&v) = self.ids.get(&t) {
-            return Some(v);
-        }
+        let key = pack(t.0, t.1);
+        let slot = match self.ids.probe(key) {
+            Probe::Found(v) => return Some(v),
+            Probe::Vacant(slot) => slot,
+        };
         let v = self.terms.len() as Id;
         let support = match k {
             LOCAL => self.support[b as usize] | 1u64.checked_shl(a).unwrap_or(u64::MAX),
@@ -219,7 +222,9 @@ impl Pool {
         };
         self.support.push(support);
         self.terms.push(t);
-        self.ids.insert(t, v);
+        self.ids.insert_at(slot, key, v);
+        self.forced
+            .push(if k == APP || k == LET { Id::MAX } else { v });
 
         self.checked.push(None);
         Some(v)
@@ -451,7 +456,8 @@ impl Core<'_> {
     // A forced value is for conversion only. It never grants a checked slot.
     fn whnf(&mut self, v: Id, d: u32) -> Option<Id> {
         self.p.tick(d)?;
-        if let Some(&w) = self.p.forced.get(&v) {
+        let w = self.p.forced[v as usize];
+        if w != Id::MAX {
             return Some(w);
         }
         let (k, a, b) = self.p.terms[v as usize].parts();
@@ -487,7 +493,7 @@ impl Core<'_> {
             }
             _ => return Some(v),
         };
-        self.p.forced.insert(v, w);
+        self.p.forced[v as usize] = w;
         Some(w)
     }
     // Expose one transparent head, leaving all arguments unreduced.
@@ -952,20 +958,21 @@ mod tests {
         p.term(SORT, 0, 0).unwrap();
         p.local(0, u64::MAX).unwrap();
         assert_ne!(p.fresh, 0);
-        p.forced.insert(0, 1);
+        p.forced[0] = 1;
         p.delta.insert(1, 2);
         p.imported.insert((0, 0, 0), 1);
         p.instances.insert((1, 2), 1);
         p.equal.insert((0, 1));
         p.scope = Some((1, 1));
         p.recycle();
-        assert!(p.support.is_empty());
+        assert!(p.support.is_empty() && p.forced.is_empty());
         assert_eq!(p.level(Univ::Zero), 0);
         assert_eq!(p.row(Row::new()), 0);
         assert_eq!(p.term(SORT, 0, 0), Some(0));
         assert_eq!(p.checked, &[None]);
         assert!(p.scope.is_none() && p.fresh == 0);
-        assert!(p.delta.is_empty() && p.forced.is_empty() && p.imported.is_empty());
+        assert_eq!(p.forced, &[0]);
+        assert!(p.delta.is_empty() && p.imported.is_empty());
         assert!(p.instances.is_empty() && p.equal.is_empty());
     }
 
@@ -1233,5 +1240,33 @@ mod tests {
         rows.clear();
         assert_eq!(rows.intern(&[]), 0);
         assert_eq!(rows.intern(&[7]), 1);
+    }
+
+    #[test]
+    fn capture_keys_keep_positions_and_do_not_alias_rows() {
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let at = t.node(Node::Bound(2));
+        let near = t.node(Node::Bound(0));
+        let single = t.node(Node::App(at, at));
+        let sparse = t.node(Node::App(at, near));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        let a = t.try_packed_uncached(single as usize).unwrap();
+        let b = t.try_packed_uncached(sparse as usize).unwrap();
+        let key = c.key_capture(a, &[2, 3, 4]).unwrap();
+        assert_eq!(key, ROOT | 4);
+        assert_eq!(c.key_capture(a, &[5, 6, 4]), Some(key));
+        assert_eq!(c.key_capture(a, &[2, 3]), None);
+        let pair = c.key_capture(b, &[2, 3, 4]).unwrap();
+        assert!(pair < ROOT);
+        assert_eq!(c.key_capture(b, &[2, 8, 4]), Some(pair));
+        assert_ne!(c.key_capture(b, &[4, 3, 2]), Some(pair));
     }
 }
