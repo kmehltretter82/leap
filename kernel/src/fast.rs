@@ -123,6 +123,7 @@ struct Pool {
     ids: Table<Id>,
     forced: Vec<Id>,
     equal: rustc_hash::FxHashSet<(Id, Id)>,
+    declined: rustc_hash::FxHashSet<(Id, Id)>,
     checked: Vec<Option<Id>>,
     rows: Rows,
     levels: crate::arena::Arena<Univ>,
@@ -154,6 +155,7 @@ impl Pool {
         self.ids.clear();
         self.forced.clear();
         self.equal.clear();
+        self.declined.clear();
         self.checked.clear();
         self.rows.clear();
         assert!(self.levels.truncate(0));
@@ -623,6 +625,143 @@ impl Core<'_> {
         self.p.forced[v as usize] = w;
         Some(w)
     }
+    fn apply_many(&mut self, head: Id, args: &[Id]) -> Option<Id> {
+        if args.is_empty() {
+            return Some(head);
+        }
+        if args.len() > 256 {
+            return None;
+        }
+        let row = self.p.rows.intern(args);
+        self.p.term(APP, head, row)
+    }
+    fn spine(&self, v: Id) -> (Id, Id) {
+        match self.p.terms[v as usize].parts() {
+            (APP, h, r) => (h, r),
+            _ => (v, 0),
+        }
+    }
+    fn expose_head(&mut self, v: Id, d: u32) -> Option<Id> {
+        let mut v = self.whnf(v, d + 1)?;
+        for _ in 0..32 {
+            let Some(w) = self.delta(v, d + 1) else {
+                return Some(v);
+            };
+            if w == v {
+                return None;
+            }
+            v = w;
+        }
+        None
+    }
+    // Compute the major premise from the eliminator's own telescope.
+    // Its type includes the family, universe instances, parameters and indices.
+    fn major_type(&mut self, h: Id, r: Id, index: usize, d: u32) -> Option<Id> {
+        let mut ty = self.infer(h, d + 1)?;
+        for j in 0..index {
+            let pi = self.expose(ty, PI, d + 1)?;
+            let body = self.p.terms[pi as usize].parts().2;
+            let x = self.p.rows[r as usize][j];
+            ty = self.open(body, x, d + 1)?;
+        }
+        let pi = self.expose(ty, PI, d + 1)?;
+        Some(self.p.terms[pi as usize].parts().1)
+    }
+    fn eliminate(&mut self, h: Id, r: Id, n: Id, d: u32) -> Option<Id> {
+        use crate::env::Kind;
+        self.p.tick(d)?;
+        let decl = self.env.get_opt(n)?;
+        let (index, prefix) = match &decl.kind {
+            Kind::Recursor {
+                params,
+                indices,
+                motives,
+                minors,
+                induct,
+                ..
+            } => {
+                let Kind::Inductive {
+                    has_large_elim: true,
+                    ..
+                } = self.env.get_opt(*induct)?.kind
+                else {
+                    return None;
+                };
+                let p = params.checked_add(*motives)?.checked_add(*minors)?;
+                (p.checked_add(*indices)?, p)
+            }
+            Kind::Quot(k) if k == "lift" => (5, 0),
+            Kind::Quot(k) if k == "ind" => (4, 0),
+            _ => return None,
+        };
+        let original = *self.p.rows[r as usize].get(index)?;
+        let expected = self.major_type(h, r, index, d + 1)?;
+        let mut major = original;
+        if let Kind::Recursor {
+            k: true,
+            induct,
+            params,
+            ..
+        } = decl.kind
+        {
+            let actual = self.infer(original, d + 1)?;
+            self.equal(actual, expected, d + 1)?;
+            let family = self.expose_head(actual, d + 1)?;
+            let (head, row) = self.spine(family);
+            let (CONST, owner, ls) = self.p.terms[head as usize].parts() else {
+                return None;
+            };
+            if owner != induct {
+                return None;
+            }
+            let Kind::Inductive { ref ctors, .. } = self.env.get_opt(induct)?.kind else {
+                return None;
+            };
+            let c = self.p.term(CONST, *ctors.first()?, ls)?;
+            let args = Row::from_slice(self.p.rows[row as usize].get(..params)?);
+            major = self.apply_many(c, &args)?;
+        } else if matches!(decl.kind, Kind::Quot(_)) || self.sort(expected, d + 1)? != 0 {
+            major = self.expose_head(major, d + 1)?;
+        }
+        let (ctor, args) = self.spine(major);
+        let (CONST, c, _) = self.p.terms[ctor as usize].parts() else {
+            return None;
+        };
+        let cd = self.env.get_opt(c)?;
+        if cd.unsafe_ || cd.partial {
+            return None;
+        }
+        let actual = self.infer(major, d + 1)?;
+        self.equal(actual, expected, d + 1)?;
+        let mut applied = Row::new();
+        let fun = match &decl.kind {
+            Kind::Recursor { rules, .. } => {
+                let rule = rules.iter().find(|rule| rule.ctor == c)?;
+                let Kind::Constructor { params, fields, .. } = cd.kind else {
+                    return None;
+                };
+                let xs = &self.p.rows[args as usize];
+                if fields != rule.nfields || params.checked_add(fields)? != xs.len() {
+                    return None;
+                }
+                applied.extend_from_slice(&self.p.rows[r as usize][..prefix]);
+                applied.extend_from_slice(&xs[params..]);
+                self.read(rule.rhs, h + 1, &[], d + 1)?
+            }
+            Kind::Quot(_) => {
+                let Kind::Quot(k) = &cd.kind else { return None };
+                let xs = &self.p.rows[args as usize];
+                if k != "ctor" || xs.len() != 3 {
+                    return None;
+                }
+                applied.push(xs[2]);
+                self.p.rows[r as usize][3]
+            }
+            _ => return None,
+        };
+        applied.extend_from_slice(&self.p.rows[r as usize][index + 1..]);
+        self.apply_many(fun, &applied)
+    }
     // Expose one transparent head, leaving all arguments unreduced.
     fn delta(&mut self, v: Id, d: u32) -> Option<Id> {
         self.p.tick(d)?;
@@ -652,8 +791,17 @@ impl Core<'_> {
                 self.read(value, v + 1, &[], d + 1)?
             }
             APP => {
-                let head = self.delta(a, d + 1)?;
-                self.p.term(APP, head, b)?
+                if let (CONST, n, _) = self.p.terms[a as usize].parts()
+                    && matches!(
+                        self.env.get_opt(n)?.kind,
+                        crate::env::Kind::Recursor { .. } | crate::env::Kind::Quot(_)
+                    )
+                {
+                    self.eliminate(a, b, n, d + 1)?
+                } else {
+                    let head = self.delta(a, d + 1)?;
+                    self.p.term(APP, head, b)?
+                }
             }
             _ => return None,
         };
@@ -671,11 +819,82 @@ impl Core<'_> {
         }
         None
     }
-    fn mismatch(&mut self, x: Id, y: Id, d: u32) -> Option<()> {
-        let u = self.delta(x, d + 1).unwrap_or(x);
-        let v = self.delta(y, d + 1).unwrap_or(y);
-        if u == x && v == y {
+    fn rank(&self, v: Id) -> (u8, u32) {
+        let h = match self.p.terms[v as usize].parts() {
+            (APP, h, _) => h,
+            _ => v,
+        };
+        match self.p.terms[h as usize].parts() {
+            (PROJ, ..) => (3, 0),
+            (CONST, n, _) if !self.context.is_opaque_def(n) => {
+                match self.env.get_opt(n).map(|d| &d.kind) {
+                    Some(crate::env::Kind::Definition { hints, .. }) => match hints {
+                        crate::env::Hints::Regular(h) => (1, *h),
+                        crate::env::Hints::Abbrev => (2, 0),
+                        crate::env::Hints::Opaque => (0, 0),
+                    },
+                    _ => (0, 0),
+                }
+            }
+            _ => (0, 0),
+        }
+    }
+    // Two independently checked inhabitants of one proposition are
+    // interchangeable. Never infer a proof type from its expected target.
+    fn proof_pair(&mut self, x: Id, y: Id, d: u32) -> Option<()> {
+        self.p.tick(d)?;
+        let ty = self.infer(x, d + 1)?;
+        if self.sort(ty, d + 1)? != 0 {
             return None;
+        }
+        let other = self.infer(y, d + 1)?;
+        self.equal(ty, other, d + 1)
+    }
+    fn eta(&mut self, lambda: Id, function: Id, d: u32) -> Option<()> {
+        self.p.tick(d)?;
+        let ty = self.infer(function, d + 1)?;
+        let target = self.expose(ty, PI, d + 1)?;
+        self.check(lambda, ty, d + 1)?;
+        let (LAM, dom, body) = self.p.terms[lambda as usize].parts() else {
+            return None;
+        };
+        let avoid = self.p.support[lambda as usize]
+            | self.p.support[function as usize]
+            | self.p.support[ty as usize]
+            | self.p.support[target as usize];
+        let x = self.p.local(dom, avoid)?;
+        let left = self.open(body, x, d + 1)?;
+        let row = self.p.rows.intern(&[x]);
+        let right = self.p.term(APP, function, row)?;
+        self.equal(left, right, d + 1)
+    }
+    fn mismatch(&mut self, x: Id, y: Id, d: u32) -> Option<()> {
+        let a = self.rank(x);
+        let b = self.rank(y);
+        let mut u = x;
+        let mut v = y;
+        if a >= b {
+            u = self.delta(x, d + 1).unwrap_or(x);
+        }
+        if b >= a || u == x {
+            v = self.delta(y, d + 1).unwrap_or(y);
+        }
+        if a < b && v == y {
+            u = self.delta(x, d + 1).unwrap_or(x);
+        }
+        if u == x && v == y {
+            let left = self.p.terms[x as usize].parts().0;
+            let right = self.p.terms[y as usize].parts().0;
+            if left == LAM && right != LAM {
+                return self.eta(x, y, d + 1);
+            }
+            if right == LAM && left != LAM {
+                return self.eta(y, x, d + 1);
+            }
+            if matches!(left, SORT | PI | NAT | LAM) || matches!(right, SORT | PI | NAT | LAM) {
+                return None;
+            }
+            return self.proof_pair(x, y, d + 1);
         }
         self.equal(u, v, d + 1)
     }
@@ -683,6 +902,19 @@ impl Core<'_> {
         if l == r || self.p.equal.contains(&(l, r)) {
             return Some(());
         }
+        // A failed attempt can only decline a later comparison in this job.
+        // Never use it to establish inequality or to skip checking a term.
+        let key = (l.min(r), l.max(r));
+        if !self.p.declined.is_empty() && self.p.declined.contains(&key) {
+            return None;
+        }
+        let result = self.compare_pair(l, r, d);
+        if result.is_none() && !self.p.exhausted {
+            self.p.declined.insert(key);
+        }
+        result
+    }
+    fn compare_pair(&mut self, l: Id, r: Id, d: u32) -> Option<()> {
         self.p.tick(d)?;
         let x = self.whnf(l, d + 1)?;
         let y = self.whnf(r, d + 1)?;
@@ -692,7 +924,9 @@ impl Core<'_> {
         let (k, a, b) = self.p.terms[x as usize].parts();
         let (j, c, f) = self.p.terms[y as usize].parts();
         if k != j {
-            return self.mismatch(x, y, d + 1);
+            self.mismatch(x, y, d + 1)?;
+            self.p.equal.insert((l, r));
+            return Some(());
         }
         match k {
             PROJ if b == f => {
@@ -712,7 +946,14 @@ impl Core<'_> {
             APP => {
                 let n = self.p.rows[b as usize].len();
                 let same = n == self.p.rows[f as usize].len()
-                    && self.equal(a, c, d + 1).is_some()
+                    && (a == c
+                        || match (
+                            self.p.terms[a as usize].parts(),
+                            self.p.terms[c as usize].parts(),
+                        ) {
+                            ((CONST, m, _), (CONST, n, _)) if m != n => false,
+                            _ => self.equal(a, c, d + 1).is_some(),
+                        })
                     && (0..n).all(|i| {
                         self.equal(
                             self.p.rows[b as usize][i],
@@ -741,7 +982,7 @@ impl Core<'_> {
                             u == v || crate::verified_universe::equivalent(&self.p.levels, u, v)
                         }) => {}
             NAT if self.t.nat_literal(b) == self.t.nat_literal(f) => {}
-            _ => return self.mismatch(x, y, d + 1),
+            _ => self.mismatch(x, y, d + 1)?,
         }
         self.p.equal.insert((l, r));
         Some(())
@@ -996,6 +1237,7 @@ pub(crate) fn accepts(
     }
     c.p.scope = Some(scope);
     c.p.steps = 0;
+    c.p.declined.clear();
     c.p.exhausted = false;
     let ok = c.run(decl, value, theorem).is_some() && !c.p.exhausted;
     let (n, w) = if ok { (&DONE, &KEPT) } else { (&REPLAY, &LOST) };
@@ -1541,6 +1783,7 @@ mod tests {
         assert!(c.equal(flat, bad, 0).is_some());
         assert_eq!(c.p.checked[bad as usize], None);
         assert!(c.check(bad, domain, 0).is_none());
+        c.p.declined.clear();
         c.p.steps = 32767;
         assert!(c.equal(x, y, 0).is_none());
         assert!(c.p.exhausted);
@@ -1776,5 +2019,216 @@ mod tests {
             Some(bad),
             false
         ));
+    }
+    #[test]
+    fn failed_comparison_is_local_and_exhaustion_is_terminal() {
+        let t = Terms::new();
+        let env = Environment::new();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let prop = c.p.term(SORT, 0, 0).unwrap();
+        let p = c.p.local(prop, 0).unwrap();
+        let q = c.p.local(prop, c.p.support[p as usize]).unwrap();
+        assert!(c.equal(p, q, 0).is_none());
+        assert!(c.p.declined.contains(&(p, q)));
+        assert!(c.p.equal.is_empty());
+        c.p.declined.clear();
+        assert!(c.equal(p, q, 128).is_none());
+        assert!(c.p.exhausted && c.p.declined.is_empty());
+        c.p.recycle();
+        assert!(c.p.declined.is_empty() && !c.p.exhausted);
+    }
+
+    #[test]
+    fn proofs_need_the_same_proposition_and_data_stays_distinct() {
+        let t = Terms::new();
+        let env = Environment::new();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let prop = c.p.term(SORT, 0, 0).unwrap();
+        let p = c.p.local(prop, 0).unwrap();
+        let q = c.p.local(prop, c.p.support[p as usize]).unwrap();
+        let a = c.p.local(p, 0).unwrap();
+        let b = c.p.local(p, c.p.support[a as usize]).unwrap();
+        let other = c.p.local(q, 0).unwrap();
+        assert_ne!(a, b);
+        assert!(c.equal(a, b, 0).is_some());
+        assert!(c.equal(a, other, 0).is_none());
+        assert!(c.equal(p, q, 0).is_none());
+    }
+
+    #[test]
+    fn function_eta_uses_a_fresh_argument_and_checks_its_domain() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let arrow = t.node(Node::Pi(prop, prop));
+        let arg = t.node(Node::Bound(0));
+        let f = t.node(Node::Bound(1));
+        let fx = t.app(f, arg);
+        let lam = t.node(Node::Lam(prop, fx));
+        let bad = t.node(Node::Lam(ty, fx));
+        let env = Environment::new();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let a = c.read(arrow, ROOT, &[], 0).unwrap();
+        let g = c.p.local(a, 0).unwrap();
+        let h = c.p.local(a, c.p.support[g as usize]).unwrap();
+        let left = c.read(lam, ROOT, &[g], 0).unwrap();
+        let invalid = c.read(bad, ROOT, &[g], 0).unwrap();
+        assert!(c.equal(g, left, 0).is_some());
+        assert!(c.equal(left, h, 0).is_none());
+        assert!(c.equal(invalid, g, 0).is_none());
+        assert_eq!(c.p.checked[left as usize], None);
+    }
+    #[test]
+    fn elimination_checks_the_family_and_preserves_trailing_arguments() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let mut env = Environment::new();
+        let mut family = declaration(ty);
+        family.kind = Kind::Inductive {
+            params: 0,
+            indices: 0,
+            ctors: vec![2],
+            recursive: false,
+            nested: 0,
+            all: vec![1],
+            result: one,
+            index: 0,
+            is_impredicative: false,
+            is_k: true,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
+        };
+        env.insert(family).unwrap();
+        let st = t.constant(1, &[]);
+        let mut ctor = declaration(st);
+        ctor.name = 2;
+        ctor.kind = Kind::Constructor {
+            induct: 1,
+            params: 0,
+            fields: 0,
+        };
+        env.insert(ctor).unwrap();
+        let sig = t.node(Node::Pi(st, ty));
+        for (name, k) in [(3, false), (4, true)] {
+            let mut rec = declaration(sig);
+            rec.name = name;
+            rec.kind = Kind::Recursor {
+                params: 0,
+                indices: 0,
+                motives: 0,
+                minors: 0,
+                rules: vec![crate::env::Rule {
+                    ctor: 2,
+                    nfields: 0,
+                    rhs: prop,
+                }],
+                k,
+                induct: 1,
+            };
+            env.insert(rec).unwrap();
+        }
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let s = c.read(st, ROOT, &[], 0).unwrap();
+        let value = c.p.term(CONST, 2, 0).unwrap();
+        let local = c.p.local(s, 0).unwrap();
+        let out = c.read(prop, ROOT, &[], 0).unwrap();
+        let wrong = c.p.local(out, 0).unwrap();
+        for n in [3, 4] {
+            let rec = c.p.term(CONST, n, 0).unwrap();
+            assert!(c.eliminate(rec, 0, n, 0).is_none());
+            let r = c.p.rows.intern(&[wrong]);
+            assert!(c.eliminate(rec, r, n, 0).is_none());
+            let r = c.p.rows.intern(&[local]);
+            assert_eq!(c.eliminate(rec, r, n, 0), (n == 4).then_some(out));
+            let r = c.p.rows.intern(&[value, local, wrong]);
+            let expected = c.apply_many(out, &[local, wrong]);
+            assert_eq!(c.eliminate(rec, r, n, 0), expected);
+        }
+    }
+    #[test]
+    fn quotient_elimination_requires_the_right_package() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let mut env = Environment::new();
+        let a = t.constant(1, &[]);
+        let b = t.constant(2, &[]);
+        for (name, kind, mut sig, arity) in [
+            (1, "type", ty, 0),
+            (2, "type", ty, 0),
+            (3, "ctor", a, 3),
+            (4, "ctor", b, 3),
+            (5, "ind", t.node(Node::Pi(a, prop)), 4),
+            (6, "lift", t.node(Node::Pi(a, prop)), 5),
+        ] {
+            for _ in 0..arity {
+                sig = t.node(Node::Pi(prop, sig))
+            }
+            let mut item = declaration(sig);
+            item.name = name;
+            item.kind = Kind::Quot(kind.to_string());
+            env.insert(item).unwrap();
+        }
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let domain = c.read(prop, ROOT, &[], 0).unwrap();
+        let x = c.p.local(domain, 0).unwrap();
+        let y = c.p.local(domain, c.p.support[x as usize]).unwrap();
+        for n in [5, 6] {
+            let rec = c.p.term(CONST, n, 0).unwrap();
+            for ctor in [3, 4] {
+                let h = c.p.term(CONST, ctor, 0).unwrap();
+                let major = c.apply_many(h, &[x, x, y]).unwrap();
+                let mut args = vec![x; n as usize - 1];
+                args.extend([major, x]);
+                let row = c.p.rows.intern(&args);
+                let expected = c.apply_many(x, &[y, x]).unwrap();
+                assert_eq!(c.eliminate(rec, row, n, 0), (ctor == 3).then_some(expected));
+            }
+        }
     }
 }
