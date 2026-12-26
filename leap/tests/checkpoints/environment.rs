@@ -761,7 +761,10 @@ fn leap_install(root: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
     let leap_home = root.join("home");
     let cache = leap_home.join(".cache/leap");
     fs::create_dir_all(cache.join("toolchains")).unwrap();
-    symlink(set, cache.join("toolchains").join(env!("LEAN_ELAN"))).unwrap();
+    for patch in lean_rt::patches::PATCHES {
+        let name = format!("leanprover--lean4---v{}", patch.version);
+        symlink(&set, cache.join("toolchains").join(&name)).unwrap();
+    }
     symlink(home.join(".cache/leap/native"), cache.join("native")).unwrap();
     (leap, leap_home, elan)
 }
@@ -3435,7 +3438,8 @@ fn lsp_template_reports_startup_failures() {
     let base_key = serde_json::to_string(hash.finalize().as_bytes()).unwrap();
     let set = serde_json::to_string(&toolchain_set()).unwrap();
     let watchdog = std::process::id();
-    let template = format!(r#"{{"spec":{{"set_dir":{set},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set},"src_search_path":null,"watchdog":{watchdog}}}"#);
+    let lean_version = serde_json::to_string(lean_rt::patches::base().version).unwrap();
+    let template = format!(r#"{{"spec":{{"set_dir":{set},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set},"src_search_path":null,"watchdog":{watchdog},"lean_version":{lean_version}}}"#);
     let key = blake3::hash(template.as_bytes());
     let socket = format!("leap-lsp-template-{watchdog}-{}", &key.to_hex()[..32]);
     let mut cmd = Command::new("python3");

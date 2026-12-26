@@ -9028,16 +9028,24 @@ impl<C: Core> crate::elab::Elab<C> {
 
     /// Close the scopes that Lean's scoped extensions opened from `mark` on and have open: they end with the
     /// environment of the proof's branch.
-    pub(in crate::elab) fn end_lean_scopes(&mut self, mark: usize) {
-        if !super::Meta::<C>::loaded() { return; }
-        let Some(mut meta) = super::Meta::enter(self) else { return };
+    pub(in crate::elab) fn end_lean_scopes(&mut self, mark: usize) -> crate::meta::R<()> {
+        if !super::Meta::<C>::loaded() { return Ok(()); }
+        let Some(mut meta) = super::Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let open = rt.host.exts.scope_log[mark..].iter().fold(0usize, |open, op| match op {
             ScopeOp::Push => open + 1,
             ScopeOp::Pop => open.saturating_sub(1),
             ScopeOp::Activate(_) | ScopeOp::DelimitsLocal(_) => open,
         });
-        for _ in 0..open { scope_op(rt, ScopeOp::Pop); }
+        let mut result = Ok(());
+        for _ in 0..open {
+            if let Err(e) = scope_op(rt, ScopeOp::Pop) {
+                result = Err(e);
+                break;
+            }
+        }
+        drop(meta);
+        result.or_else(|Trap(t)| crate::meta::err(format!("scope op: {t}")))
     }
 
     /// Register `ns` in `Lean.namespacesExt` for the active forked proof branch or realization
@@ -12483,11 +12491,13 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
     for &i in idxs {
         let s = rt.host.exts.versions[v - 1][&i].clone();
         install_state(rt, i, s, "carry")?;
-        // The carried state has already taken the journal through this version's mark.
+        // The carried state has already taken the journal through this version's mark
+        // and all scope operations through the current scope log.
         let through = rt.host.exts.version_records[v - 1].of(i);
         if let Some((_, taken)) = rt.host.exts.applied.get_mut(&i) {
             *taken = through;
         }
+        rt.host.exts.scope_seen.insert(i, rt.host.exts.scope_log.len());
         rt.host.exts.carried.insert(i);
     }
     Ok(())
@@ -12495,9 +12505,69 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
 
 /// A scope change of the current module, for every scoped extension of its environment, as Lean's `pushScope`
 /// (`section`, `namespace`), `popScope` (`end`), `activateScoped ns` (`namespace`, `open`) and `setDelimitsLocal depth`
-/// (`in`) make it: each extension's state takes it when it is next read ([`scope_catch_up`]).
-pub fn scope_op<C: Core>(rt: &mut Rt<H<C>>, op: ScopeOp) {
+/// (`in`) make it: each module-base extension's state takes it when it is next read ([`scope_catch_up`]), while
+/// scoped extensions already present in an active forwarded command's `forwarded_exts` take it immediately.
+pub fn scope_op<C: Core>(rt: &mut Rt<H<C>>, op: ScopeOp) -> R<()> {
+    if rt.host.exts.forwarded_exts.is_some() {
+        apply_forwarded_scope_op(rt, op)?;
+    }
     rt.host.exts.scope_log.push(op);
+    Ok(())
+}
+
+fn encode_scope_ops<C: Core>(
+    rt: &mut Rt<H<C>>,
+    pending: &[ScopeOp],
+) -> Obj<lean_rt::view::Array<lean_rt::view::Prod<lean_rt::view::Nat, lean_rt::view::Prod<lean::Name, lean_rt::view::Nat>>>> {
+    let mut ops = Vec::with_capacity(pending.len());
+    for &op in pending {
+        let (code, ns, depth) = match op {
+            ScopeOp::Push => (0, Name::ANON, 0),
+            ScopeOp::Pop => (1, Name::ANON, 0),
+            ScopeOp::Activate(ns) => (2, ns, 0),
+            ScopeOp::DelimitsLocal(depth) => (3, Name::ANON, depth),
+        };
+        let ns = super::syntax::lean_name_owned(&mut rt.host, ns);
+        let nat = Obj::<lean_rt::view::Nat>::small;
+        ops.push(Obj::pair(nat(code), Obj::pair(ns, nat(depth))));
+    }
+    Obj::<lean_rt::view::Array<_>>::array_of(ops.into_iter())
+}
+
+fn apply_forwarded_scope_op<C: Core>(rt: &mut Rt<H<C>>, op: ScopeOp) -> R<()> {
+    let Some(exts) = rt.host.exts.forwarded_exts.clone() else {
+        return Ok(());
+    };
+    let from = exts_version(exts.ref_handle())?;
+    if from == 0 || from & realize::FROZEN != 0 {
+        return Ok(());
+    }
+    sync_version(rt, from)?;
+    let indices: Vec<usize> = rt.host.exts.versions[from - 1].keys().copied().collect();
+    let mut scoped = Vec::new();
+    for i in indices {
+        if let Some(ext_state) = scoped_ext(rt, i)? {
+            let ext = ext_state
+                .ref_handle()
+                .downcast::<lean::ScopedEnvExtension<Any, Any, Any>>()
+                .map_err(Trap)?
+                .to_owned();
+            scoped.push(ext);
+        }
+    }
+    if scoped.is_empty() {
+        return Ok(());
+    }
+    let ops = encode_scope_ops(rt, &[op]);
+    let module = rt.elab().module;
+    let mut env = environment(rt, module)?.into_obj();
+    for ext in scoped {
+        env = lean_rt::calls::scope_ops(rt, env, ext, ops.borrow())?;
+    }
+    let next = State::of(Env::of(env.borrow())?.exts());
+    rt.host.exts.forwarded_exts = Some(next);
+    rt.host.exts.clear_envs();
+    Ok(())
 }
 
 /// The module state `s` of extension `i` with the scope changes it has not had applied, through Lean's own
@@ -12515,19 +12585,7 @@ fn scope_catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
     }
     let Some(ext_state) = scoped_ext(rt, i)? else { return Ok(s) };
     let ext = ext_state.ref_handle().downcast::<lean::ScopedEnvExtension<Any, Any, Any>>().map_err(Trap)?.to_owned();
-    let mut ops = Vec::with_capacity(pending.len());
-    for op in pending {
-        let (code, ns, depth) = match op {
-            ScopeOp::Push => (0, Name::ANON, 0),
-            ScopeOp::Pop => (1, Name::ANON, 0),
-            ScopeOp::Activate(ns) => (2, ns, 0),
-            ScopeOp::DelimitsLocal(depth) => (3, Name::ANON, depth),
-        };
-        let ns = super::syntax::lean_name_owned(&mut rt.host, ns);
-        let nat = Obj::<lean_rt::view::Nat>::small;
-        ops.push(Obj::pair(nat(code), Obj::pair(ns, nat(depth))));
-    }
-    let ops = Obj::<lean_rt::view::Array<_>>::array_of(ops.into_iter());
+    let ops = encode_scope_ops(rt, &pending);
     let module = rt.elab().module;
     let env_root = environment(rt, module)?;
     let env1 = lean_rt::calls::scope_ops(rt, env_root.into_obj(), ext, ops.borrow())?;
