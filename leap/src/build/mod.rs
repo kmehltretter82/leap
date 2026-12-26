@@ -29,6 +29,7 @@ pub(crate) mod plan;
 pub(crate) mod par;
 pub(crate) mod partial;
 pub(crate) mod plan_cache;
+pub(crate) mod program_streams;
 pub(crate) mod recovery;
 pub(crate) mod slim_image;
 pub(crate) mod toml_parse;

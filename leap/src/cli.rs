@@ -348,9 +348,9 @@ enum OutputMode {
     /// Lake build monitor format (`✔/⚠/✖ [i/n] Built M`, `severity: file:line:col: text`,
     /// progress banners, and failure summary).
     Lake,
-    /// `lake lean`'s: Lake's format for the file's imports, whose build it is; leap's own notes on the build only where
-    /// they leave nothing behind (a terminal) or are asked for (`-v`).
-    LakeLean,
+    /// That of a command that builds what it then runs (`lake lean`, `lake exe`): Lake's format for that build, and
+    /// leap's own notes on it only where they leave nothing behind (a terminal) or are asked for (`-v`).
+    LakeThenRun,
     /// Stock `lean` CLI format (`SerialMessage.toString` on stdout, empty stderr on normal runs,
     /// no Lake progress banners or failure summary).
     RawLean,
@@ -1253,7 +1253,8 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             };
             let rest = &args[i + 1..];
             let (workspace, _) = opts.workspace_dir();
-            run_exe(&workspace_at(&workspace), name, rest, BuildCfg::new(LogStream::Other, &opts), true)
+            let cfg = BuildCfg { output: OutputMode::LakeThenRun, ..BuildCfg::new(LogStream::Other, &opts) };
+            run_exe(&workspace_at(&workspace), name, rest, cfg, true)
         }
         "test" | "lint" | "check-test" | "check-lint" => {
             let (positionals, rest) = match opts.parse_all(args, &mut i) {
@@ -2506,6 +2507,7 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
         let programs = executable::Programs::prepare(ws, &plan, std::slice::from_ref(&exe.root), &keys, cfg, true);
         if programs.publish(ws, &exe, cfg, true) {
             use std::os::unix::process::CommandExt;
+            clear_any_transient();
             let mut command = std::process::Command::new(&file);
             for (name, value) in &plan.env {
                 if let Some(value) = value { command.env(name, value); } else { command.env_remove(name); }
@@ -2516,6 +2518,7 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
     } else {
         ws.launcher(&exe);
     }
+    clear_any_transient();
     // As `lake exe` runs it: in the workspace's augmented environment.
     crate::launch::run_program_with_env(&ws.exe_path(&exe), rest, &plan.env)
 }
@@ -2862,7 +2865,7 @@ fn run_leap_lean(
         cfg.output = OutputMode::RawLean;
     } else {
         include_end_pos = defines.iter().rfind(|(k, _)| k == "printMessageEndPos").is_some_and(|(_, v)| v == "true");
-        cfg.output = OutputMode::LakeLean;
+        cfg.output = OutputMode::LakeThenRun;
     }
     let resolved = resolve_lean_file(file, workspace, workspace_explicit);
     if !resolved.is_file() {
@@ -5060,7 +5063,7 @@ impl Workspace {
             base_dir
         };
         let base = base_dir;
-        let mut built_raw = if update_set || cfg.output == OutputMode::LakeLean { built_modules(&run_out) } else { Vec::new() };
+        let mut built_raw = if update_set || cfg.output == OutputMode::LakeThenRun { built_modules(&run_out) } else { Vec::new() };
         if !update_set {
             // `leap lean`: the imports it built stay, as the `.olean` files of `lake lean` do, and the file, which it checked and
             // did not build, goes. A dependency's own overrides are in no shared set.
@@ -8578,14 +8581,14 @@ fn write_log_line(cfg: BuildCfg, line: &str, transient: bool) {
 }
 
 fn log_line(cfg: BuildCfg, line: &str) {
-    if cfg.show_info() && (cfg.output != OutputMode::LakeLean || cfg.is_verbose()) {
+    if cfg.show_info() && (cfg.output != OutputMode::LakeThenRun || cfg.is_verbose()) {
         write_log_line(cfg, line, false);
     }
 }
 
 /// Ephemeral build-phase status banner: replaced in place on a TTY, plain line otherwise.
 fn log_progress(cfg: BuildCfg, line: &str) {
-    if cfg.show_info() && (cfg.output != OutputMode::LakeLean || cfg.use_ansi || cfg.is_verbose()) {
+    if cfg.show_info() && (cfg.output != OutputMode::LakeThenRun || cfg.use_ansi || cfg.is_verbose()) {
         write_log_line(cfg, line, true);
     }
 }
@@ -11584,7 +11587,7 @@ fn toolchain_startup_snapshots(base: &Path, home: &Path) -> Result<(), String> {
         .env_remove("LEAP_BUILD_CACHE")
         .env_remove("LEAP_LEAN_PATH");
     let log_path = work.join("startup.log");
-    let status = quiet_build_with_poll(build.stdin(Stdio::null()), &log_path, None, |_| {}).map_err(ProgramError::message)?;
+    let status = quiet_build_with_poll(build.stdin(Stdio::null()), &log_path, None, false, |_| {}).map_err(ProgramError::message)?;
     if !status.success() {
         return Err(error_with_log(&format!("the toolchain's startup snapshot: its build ended with {status}"), &log_path));
     }
@@ -11919,7 +11922,7 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     if let Some(file) = script { build.arg("--lean-file").arg(file); }
     build.arg(module).envs(env.iter().map(|(k, v)| (k, v))).env_remove("LEAP_LEAN_PATH");
     let log = work.join("build.log");
-    let status = quiet_build_with_poll(build.stdin(Stdio::null()), &log, None, |_| {})?;
+    let status = quiet_build_with_poll(build.stdin(Stdio::null()), &log, None, false, |_| {})?;
     if !status.success() || !out.join("status.jsonl").is_file() {
         return Err(error_with_log(&format!("the build ended with {status}"), &log).into());
     }
@@ -11960,10 +11963,17 @@ fn quiet_build_with_poll(
     build: &mut Command,
     log: &Path,
     mut follow: Option<Follow>,
+    attached: bool,
     mut on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
 ) -> Result<std::process::ExitStatus, ProgramError> {
     if leap_sys::process::received_signal() != 0 { return Err("interrupted".to_string().into()); }
-    prepare_managed_child(build);
+    if attached {
+        // In this process's own group: a terminal stops the programs of others that read from it, and sends them no signals.
+        leap_sys::process::install_managed_child_signals();
+        leap_sys::process::die_with_parent_cmd(build);
+    } else {
+        prepare_managed_child(build);
+    }
     // An internal helper build (`program_set`, `run_main`) can be invoked from inside an outer build
     // (for example `options::resolve` -> `lake_options` during a checkpointed dependency run); isolate it
     // from any outer build's lane/checkpoint/recovery variables so it never joins the outer build's store.
@@ -11984,6 +11994,8 @@ fn quiet_build_with_poll(
             if guard.pgid > 0 {
                 let _ = leap_sys::process::kill(guard.pgid, true);
             }
+            // One in this process's group: what it runs dies with it.
+            let _ = child.kill();
             let _ = child.wait();
             guard.disarm();
             return Err("interrupted".to_string().into());
@@ -12141,21 +12153,26 @@ pub fn run_main(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Pat
     -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
 {
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    run_program(set, module, args, app, cwd, &env, false)
+    run_program(set, module, args, app, cwd, &env, ProgramIo::Captured)
 }
 
-/// [`run_main`] with optional environment removals (`None` removes the variable).
-pub fn run_main_with_env(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)])
-    -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
-{
-    run_program(set, module, args, app, cwd, env, false)
+/// [`run_main`] of a program the user runs (its executable, `lean --run`), with optional environment removals (`None`
+/// removes the variable): it reads and writes this process's own standard streams. Its exit status.
+pub fn run_main_attached(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)]) -> i32 {
+    run_program(set, module, args, app, cwd, env, ProgramIo::Attached).0
 }
 
-/// [`run_main`] of a program the user runs (`lake update`, a script driver, `lean --run`): its output, standard
-/// output and error both, printed to standard output as it writes it. Its exit status.
-pub fn run_main_live(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(&str, String)]) -> i32 {
-    let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    run_program(set, module, args, app, cwd, &env, true).0
+/// The standard streams of a program that a build of leap's own runs ([`run_program_core`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProgramIo {
+    /// No input. Its output and errors, both, are the run's result.
+    Captured,
+    /// This process's input. Its output and errors, both, are copied to standard output as they come.
+    Followed,
+    /// Input from a pipe that this process writes ([`run_resolver_interactive`]). Its output is the run's result.
+    Piped,
+    /// This process's own three streams, which the build around the program writes nothing to.
+    Attached,
 }
 
 enum FetchError {
@@ -12184,7 +12201,7 @@ fn fetch_sources(
     let results = leap_sys::process::join_managed_children(|| {
         crate::build::par::map_with_threads(names, leap_sys::process::SOURCE_FETCHES, |name| {
             let args = [String::from("fetch-source"), prefix.display().to_string(), name.clone()];
-            run_program_core(set, "LakeOptions", &args, app, cwd, &env, false, false, true, |_| {})
+            run_program_core(set, "LakeOptions", &args, app, cwd, &env, ProgramIo::Captured, true, |_| {})
                 .map(|(code, _, output)| (code, output))
         })
     });
@@ -12200,7 +12217,7 @@ fn run_resolver(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&st
 {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, false, true, |_| {}).unwrap_or_else(|e| e.exit());
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, ProgramIo::Captured, true, |_| {}).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
@@ -12209,7 +12226,7 @@ fn run_resolver(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&st
 fn run_resolver_live(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&str, String)]) -> i32 {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let code = run_program_core(set, "LakeOptions", args, app, cwd, &env, true, false, true, |_| {}).unwrap_or_else(|e| e.exit()).0;
+    let code = run_program_core(set, "LakeOptions", args, app, cwd, &env, ProgramIo::Followed, true, |_| {}).unwrap_or_else(|e| e.exit()).0;
     plan_cache::invalidate_query_cache();
     code
 }
@@ -12226,16 +12243,16 @@ fn run_resolver_interactive(
 ) -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>) {
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, false, true, true, on_poll).unwrap_or_else(|e| e.exit());
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, ProgramIo::Piped, true, on_poll).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
     res
 }
 
-/// [`run_main`]'s run, its output followed live when `live` ([`run_main_live`]).
-fn run_program(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)], live: bool)
+/// [`run_main`]'s run, with the streams `io`.
+fn run_program(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)], io: ProgramIo)
     -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
 {
-    run_program_core(set, module, args, app, cwd, env, live, false, false, |_| {}).unwrap_or_else(|e| e.exit())
+    run_program_core(set, module, args, app, cwd, env, io, false, |_| {}).unwrap_or_else(|e| e.exit())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -12246,8 +12263,7 @@ fn run_program_core(
     app: &Path,
     cwd: &Path,
     env: &[(String, Option<String>)],
-    live: bool,
-    pipe_stdin: bool,
+    io: ProgramIo,
     isolate_lake_config: bool,
     on_poll: impl FnMut(&mut Option<std::process::ChildStdin>),
 ) -> Result<(i32, Option<lean_rt::prims::io::Observed>, Vec<u8>), ProgramError> {
@@ -12302,10 +12318,17 @@ fn run_program_core(
             build.env("LEAP_LAKE_CONFIG_TO", cwd.join(".lake/leap/config"));
         }
     }
-    let follow = live.then(|| Follow { path: out.join(format!("{run_main}.run")), offset: 0 });
-    let stdin = if pipe_stdin { Stdio::piped() } else if live { Stdio::inherit() } else { Stdio::null() };
+    let follow = (io == ProgramIo::Followed).then(|| Follow { path: out.join(format!("{run_main}.run")), offset: 0 });
+    let stdin = match io {
+        ProgramIo::Captured => Stdio::null(),
+        ProgramIo::Piped => Stdio::piped(),
+        ProgramIo::Followed | ProgramIo::Attached => Stdio::inherit(),
+    };
+    let attached = (io == ProgramIo::Attached).then(crate::build::program_streams::Passed::take).transpose()
+        .map_err(|e| format!("pass the standard streams to {module}: {e}"))?;
+    if let Some(streams) = &attached { streams.name_to(&mut build); }
     let log = dir.join("build.log");
-    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, on_poll)?;
+    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, attached.is_some(), on_poll)?;
     if !status.success() || !out.join("status.jsonl").is_file() {
         return Err(error_with_log(&format!("the build ended with {status}"), &log).into());
     }
@@ -12318,7 +12341,7 @@ fn run_program_core(
             &log,
         ).into());
     }
-    let (code, output) = program_exit(&out, &run_main, &dir.join("build.log"));
+    let (code, output) = program_exit(&out, &run_main, &dir.join("build.log"), io);
     let observed = std::fs::read(out.join(format!("{run_main}.observed"))).ok()
         .map(|o| serde_json::from_slice(&o)).transpose().map_err(|e| format!("parse {module} observations: {e}"))?;
     drop(temp);
@@ -12596,7 +12619,7 @@ fn run_lean_script(workspace: Option<&Path>, file: &str, rest: &[String]) -> i32
     };
     print(&messages);
     let leap = std::env::current_exe().expect("this executable");
-    run_main_live(&set, &module, rest, &leap, &std::env::current_dir().expect("the current directory"), &[])
+    run_main_attached(&set, &module, rest, &leap, &std::env::current_dir().expect("the current directory"), &[])
 }
 
 /// Entry point when invoked under the name `lean`:
@@ -12805,7 +12828,7 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
         let ws = Workspace::new(workspace.to_path_buf());
         ws.allow(ProjectWork::None);
         let mut cfg = BuildCfg::new(LogStream::Other, opts);
-        cfg.output = OutputMode::LakeLean;
+        cfg.output = OutputMode::LakeThenRun;
         let plan = ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
         (plan.env, ws.prefix)
     } else {
@@ -12833,10 +12856,20 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
     vars
 }
 
-/// The program's exit status and its output (`--run-main`'s OUT/ROOT.run-exit and OUT/ROOT.run).
-fn program_exit(out: &Path, root: &str, log: &Path) -> (i32, Vec<u8>) {
+/// The exit status of a program run with the streams `io`, 128 plus the signal that ended it as a shell gives it, and its
+/// output (`--run-main`'s OUT/ROOT.run-exit and OUT/ROOT.run).
+fn program_exit(out: &Path, root: &str, log: &Path, io: ProgramIo) -> (i32, Vec<u8>) {
     let output = std::fs::read(out.join(format!("{root}.run"))).unwrap_or_default();
     let code = std::fs::read_to_string(out.join(format!("{root}.run-exit"))).unwrap_or_default();
+    if let Some(signal) = code.trim().strip_prefix("signal ").and_then(|signal| signal.parse::<i32>().ok()) {
+        let code = 128 + signal;
+        // An attached program told the caller itself what it had to, and the log is only of the build around it.
+        if io != ProgramIo::Attached && output.is_empty() && let Ok(text) = std::fs::read_to_string(log) {
+            let tail = extract_log_tail(&text, 20);
+            if !tail.is_empty() { eprintln!("error: {root}: terminated by signal {signal} (exit {code})\n{tail}"); }
+        }
+        return (code, output);
+    }
     let code = code.trim().parse().unwrap_or_else(|_| {
         // The runtime trapped (`trap: MESSAGE`), or the program did not run.
         let tail = std::fs::read_to_string(log)
@@ -12859,14 +12892,6 @@ fn program_exit(out: &Path, root: &str, log: &Path) -> (i32, Vec<u8>) {
         }
         1
     });
-    if code >= 128 && output.is_empty() {
-        if let Ok(text) = std::fs::read_to_string(log) {
-            let tail = extract_log_tail(&text, 20);
-            if !tail.is_empty() {
-                eprintln!("error: {root}: terminated by signal {} (exit {code})\n{tail}", code - 128);
-            }
-        }
-    }
     (code, output)
 }
 
