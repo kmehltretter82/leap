@@ -22,8 +22,6 @@ impl<T> Default for CommandQueue<T> {
 impl<T> CommandQueue<T> {
     pub(super) fn is_empty(&self) -> bool { self.pending.is_empty() }
 
-    pub(super) fn front(&self) -> Option<&T> { self.pending.front().map(|p| &p.command) }
-
     /// The new command has been parsed, so its overlap requirements are
     /// known while its predecessor is still the live command version.
     pub(super) fn last_mut(&mut self) -> Option<&mut T> { self.pending.back_mut().map(|p| &mut p.command) }
