@@ -666,7 +666,7 @@ impl Input {
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         let linter_states = super::LinterStates::read(&mut layer.rt).ok();
         let queued = std::mem::take(&mut layer.rt.host.proofs.queued);
-        let m = &layer.rt.elab().m;
+        let m = &mut layer.rt.elab().m;
         let mut header: Vec<Name> = queued.into_iter().filter(|&n| m.branch_installation(n).is_some()).collect();
         header.extend(m.engine().kernel_pending.iter());
         let owner = Rc::new(Owner {
@@ -1105,7 +1105,7 @@ pub(in crate::elab) fn resolve_nested<C: Core>(e: &mut Elab<C>, n: Name) {
 
 /// Note `names`, which the driver submits once the proofs before them are done.
 pub(crate) fn queue(e: &mut Elab<Native>, names: &[Name]) {
-    if let Some(layer) = Meta::<Native>::enter(e) { layer.rt.host.proofs.queued.extend_from_slice(names); }
+    if let Some(mut layer) = Meta::<Native>::enter(e) { layer.rt.host.proofs.queued.extend_from_slice(names); }
 }
 
 impl Owners {
