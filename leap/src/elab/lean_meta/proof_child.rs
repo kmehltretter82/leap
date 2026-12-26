@@ -211,6 +211,7 @@ pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
 
 /// What the module's children cost its owner.
 pub(crate) fn report(module: &str) {
+    if debug() { eprintln!("split pid {module} {}", std::process::id()); }
     let ((forked, kept, time), (waited, read)) = (FORKS.take(), WAITED.take());
     if forked + kept > 0 {
         eprintln!("split {module}: cpu {:.3} s, {forked} forks in {time:.4} s, {kept} not, waited {waited:.3} s, read {read:.3} s, {}", thread_time(), usage());
