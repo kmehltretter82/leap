@@ -16044,6 +16044,15 @@ fn search_declaration_entries(entries: Ref<'_>, name: Ref<'_>, keys: Declaration
 }
 
 fn declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, level: u64, keys: DeclarationKeys) -> R<Lookup> {
+    let found = find_declaration_entry(rt, ext, env, name, level, keys)?;
+    if crate::asked::on() && matches!(found, Lookup::Imported(Some(_)))
+        && persistent_ext_name(rt, ext_idx(ext.field(0)))?.as_deref() == Some("Lean.declRangeExt") {
+        crate::asked::listed(crate::asked::SOURCE_RANGE);
+    }
+    Ok(found)
+}
+
+fn find_declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, level: u64, keys: DeclarationKeys) -> R<Lookup> {
     if !env.engine() { return Ok(Lookup::Lean); }
     let exts = if level == 0 { env.exts() } else { env.get().field(1) };
     if level == 0 && !lean_states(exts) {

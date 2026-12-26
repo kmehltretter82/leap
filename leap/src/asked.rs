@@ -18,6 +18,9 @@ static ON: AtomicBool = AtomicBool::new(false);
 static PROJECTED: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None, readers: 0, listed: BTreeMap::new() });
 
+/// The mark of a module that read where an imported declaration lies in its source file. It matters only where one moved.
+pub(crate) const SOURCE_RANGE: &str = "a source range";
+
 struct State {
     /// Lean's hashes of the names that readers interned.
     names: Vec<u64>,
