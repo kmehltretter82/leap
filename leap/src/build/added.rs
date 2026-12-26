@@ -1,5 +1,5 @@
-//! What a module's artifact has that an earlier one of the same module had not, where the two differ only in added
-//! theorems. Every importer sees both modules alike, but for the new names ([`crate::asked`]).
+//! What a module's artifact has otherwise than an earlier one of the same module, where the two differ only in theorems:
+//! added, changed or removed ones. Every importer sees both modules alike, but for these names ([`crate::asked`]).
 use crate::artifact::{Artifact, Section};
 use crate::env::{Const, Kind, Store};
 use crate::name::{Name, Names};
@@ -20,10 +20,13 @@ pub(crate) const THEOREM_EXTS: [&str; 6] = [
 /// The extension in which a module lists the modules it uses. Only tools that check imports read it.
 pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraModUses";
 
-/// The theorems that `new` has and `old` has not.
+/// The theorems in which two artifacts differ.
 pub(crate) struct Added {
     pub(crate) names: Names,
+    /// Those that only the new one has.
     pub(crate) theorems: Vec<Name>,
+    /// Those that both have, with another statement or proof, and those that only the old one has.
+    pub(crate) changed: Vec<Name>,
     /// A declaration that both have lies elsewhere in the source file.
     pub(crate) moved: bool,
     /// The modules that it uses are listed otherwise.
@@ -37,7 +40,7 @@ fn same(a: &impl Debug, b: &impl Debug) -> bool { format!("{a:?}") == format!("{
 fn elements(array: Ref<'static>) -> impl Iterator<Item = Ref<'static>> { (0..array.array_size()).map(move |i| array.array_get(i)) }
 
 /// Compare the artifacts `old` and `new` of a module, but for their manifests and kernel sections. An error says in what
-/// they differ besides added theorems.
+/// they differ besides theorems.
 pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
     let open = |path: &Path| {
         let hash = crate::artifact::of_hex(&path.file_name().and_then(|f| f.to_str()).unwrap_or_default().chars().take(64).collect::<String>())?;
@@ -60,9 +63,15 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
     if let Some(c) = theorems.iter().find(|c| !matches!(c.kind, Kind::Thm { .. })) {
         return Err(format!("an added declaration that is no theorem: {}", st.names.display(c.name)));
     }
-    if kept.len() != old_consts.len() { return Err("a declaration is gone".into()); }
-    if let Some((a, _)) = old_consts.iter().zip(&kept).find(|(a, b)| !same(a, b)) {
-        return Err(format!("declarations, first {}", st.names.display(a.name)));
+    let has: FxHashSet<Name> = kept.iter().map(|c| c.name).collect();
+    let (stayed, gone): (Vec<&Const>, Vec<&Const>) = old_consts.iter().partition(|c| has.contains(&c.name));
+    let theorem = |c: &Const| matches!(c.kind, Kind::Thm { .. });
+    let mut changed: Vec<Name> = gone.iter().map(|c| c.name).collect();
+    if let Some(c) = gone.iter().find(|c| !theorem(c)) { return Err(format!("a declaration is gone: {}", st.names.display(c.name))); }
+    for (a, b) in stayed.iter().zip(&kept) {
+        if same(a, b) { continue; }
+        if a.name != b.name || !theorem(a) || !theorem(b) { return Err(format!("declarations, first {}", st.names.display(a.name))); }
+        changed.push(a.name);
     }
     let same_map = |a: &FxHashMap<Name, String>, b: &FxHashMap<Name, String>| a == b;
     let shown = |m: Vec<(Name, String)>| m.into_iter().collect::<FxHashMap<_, _>>();
@@ -71,7 +80,7 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
         return Err("recursion".into());
     }
     let theorems: Vec<Name> = theorems.iter().map(|c| c.name).collect();
-    let added: FxHashSet<Name> = theorems.iter().copied().collect();
+    let touched: FxHashSet<Name> = theorems.iter().chain(&changed).copied().collect();
     let mut moved = false;
 
     let mut names = st.names;
@@ -79,22 +88,21 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
     let new_records = crate::record_bin::decode(&mut names, new.section(Section::Records)?)?;
     let uses = |records: &[Record]| records.iter().filter(|r| r.module_use().is_some()).cloned().collect::<Vec<_>>();
     let mut other_uses = uses(&old_records) != uses(&new_records);
-    let old_records: Vec<Record> = old_records.into_iter().filter(|r| r.module_use().is_none()).collect();
-    let kept: Vec<&Record> = new_records.iter()
-        .filter(|r| r.module_use().is_none()
-            && !matches!(r, Record::DeclRanges { name, .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq, name) if added.contains(name))).collect();
+    let other = |records: Vec<Record>| records.into_iter().filter(|r| r.module_use().is_none()
+        && !matches!(r, Record::DeclRanges { name, .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq, name) if touched.contains(name))).collect::<Vec<_>>();
+    let (old_records, kept) = (other(old_records), other(new_records));
     let differ = |r: &Record| format!("records, {}", format!("{r:?}").split([' ', '(', '{']).next().unwrap_or_default());
     for i in 0..old_records.len().max(kept.len()) {
         match (old_records.get(i), kept.get(i)) {
-            (Some(a), Some(&b)) if a == b => {}
+            (Some(a), Some(b)) if a == b => {}
             (Some(Record::DeclRanges { name: a, .. }), Some(Record::DeclRanges { name: b, .. })) if a == b => moved = true,
-            (a, b) => return Err(differ(a.or(b.copied()).expect("a record"))),
+            (a, b) => return Err(differ(a.or(b).expect("a record"))),
         }
     }
 
     let module = |a: &Artifact| serde_json::from_slice::<serde_json::Map<String, Value>>(a.section(Section::Module)?).map_err(|e| e.to_string());
     let (old_module, new_module) = (module(&old)?, module(&new)?);
-    let json: FxHashSet<String> = theorems.iter().map(|&n| crate::record::name_json(&names, n).to_string()).collect();
+    let json: FxHashSet<String> = touched.iter().map(|&n| crate::record::name_json(&names, n).to_string()).collect();
     for key in old_module.keys().chain(new_module.keys()).collect::<std::collections::BTreeSet<_>>() {
         // The digests are of what is compared here, the list of extensions of what follows.
         if matches!(key.as_str(), "self_digests" | "cold_entries_exts") { continue; }
@@ -103,7 +111,7 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
         // The forms in which declarations are exported, by name: an added theorem has one.
         let forms = key == "visibility" && match (a.and_then(Value::as_object), b.and_then(Value::as_object)) {
             (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|(k, old)| b.get(k).is_some_and(|new| match (old.as_array(), new.as_array()) {
-                (Some(old), Some(new)) if k == "absent" || k == "axioms" => old.iter().eq(new.iter().filter(|n| !json.contains(&n.to_string()))),
+                (Some(old), Some(new)) if k == "absent" || k == "axioms" => old.iter().filter(|n| !json.contains(&n.to_string())).eq(new.iter().filter(|n| !json.contains(&n.to_string()))),
                 _ => old == new,
             })),
             _ => false,
@@ -134,11 +142,12 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
             };
             let order = |t: &[(String, Ref<'static>)]| t.iter().map(|(n, _)| n.clone()).filter(|n| !THEOREM_EXTS.contains(&n.as_str())).collect::<Vec<_>>();
             if order(&old) != order(&new) { return Err("the extensions with entries".into()); }
-            for (ext, after) in &new {
-                let before = old.iter().find(|(n, _)| n == ext).map(|(_, es)| elements(*es).collect::<Vec<_>>()).unwrap_or_default();
-                let is_new = |e: &Ref<'static>| THEOREM_EXTS.contains(&ext.as_str())
-                    && e.downcast::<lean_rt::views::Name>().or_else(|_| e.field(0).downcast()).is_ok_and(|n| added.iter().any(|&t| names.lean_hash(t) == lean_rt::name::hash(n)));
-                let after: Vec<_> = elements(*after).filter(|e| !is_new(e)).collect();
+            let is_touched = |ext: &str, e: &Ref<'static>| THEOREM_EXTS.contains(&ext)
+                && e.downcast::<lean_rt::views::Name>().or_else(|_| e.field(0).downcast()).is_ok_and(|n| touched.iter().any(|&t| names.lean_hash(t) == lean_rt::name::hash(n)));
+            let entries = |tables: &[(String, Ref<'static>)], ext: &str| tables.iter().find(|(n, _)| n == ext)
+                .map(|(_, es)| elements(*es).filter(|e| !is_touched(ext, e)).collect::<Vec<_>>()).unwrap_or_default();
+            for ext in old.iter().chain(&new).map(|(ext, _)| ext.as_str()).collect::<std::collections::BTreeSet<_>>() {
+                let (before, after) = (entries(&old, ext), entries(&new, ext));
                 if before.len() != after.len() { return Err(format!("entries of {ext}")); }
                 for (x, y) in before.iter().zip(&after) {
                     if x.structurally_equal(*y) { continue; }
@@ -146,14 +155,14 @@ pub(crate) fn theorems(old: &Path, new: &Path) -> Result<Added, String> {
                     return Err(format!("entries of {ext}"));
                 }
             }
-            if let Some((ext, _)) = old.iter().find(|(n, _)| !new.iter().any(|(m, _)| m == n)) { return Err(format!("entries of {ext}")); }
         }
     }
-    Ok(Added { names, theorems, moved, uses: other_uses })
+    Ok(Added { names, theorems, changed, moved, uses: other_uses })
 }
 
 /// `added-theorems`: for each line `OLD NEW` of the input, two artifacts of a module, a line of JSON: the theorems that
-/// were added, each with Lean's hashes of its name and of the name's parts, or what else differs.
+/// were added, and those that changed or are gone, each with Lean's hashes of its name and of the name's parts, or what
+/// else differs.
 pub(crate) fn command() {
     let pairs: Vec<String> = std::io::stdin().lines().map(|l| l.expect("a line")).collect();
     for pair in pairs {
@@ -165,7 +174,8 @@ pub(crate) fn command() {
                     while !n.is_anon() { out.push(a.names.lean_hash(n)); n = a.names.prefix(n); }
                     out
                 };
-                serde_json::json!({"moved": a.moved, "uses": a.uses, "theorems": a.theorems.iter().map(|&n| (a.names.display(n), hashes(n))).collect::<Vec<_>>()})
+                let shown = |theorems: &[Name]| theorems.iter().map(|&n| (a.names.display(n), hashes(n))).collect::<Vec<_>>();
+                serde_json::json!({"moved": a.moved, "uses": a.uses, "theorems": shown(&a.theorems), "changed": shown(&a.changed)})
             }
             Err(e) => serde_json::json!({"differs": e}),
         };

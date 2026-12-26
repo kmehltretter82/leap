@@ -11,11 +11,15 @@
 //! later ones then count the earlier ones' names as theirs.
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::{Mutex, OnceLock};
 
 static ON: AtomicBool = AtomicBool::new(false);
 static PROJECTED: AtomicBool = AtomicBool::new(false);
+/// The names whose constants were looked up, a bit each, by their numbers in the process.
+static GOT: OnceLock<Box<[AtomicU64]>> = OnceLock::new();
+/// How many names [`GOT`] has room for.
+const GOT_NAMES: usize = 1 << 26;
 static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None, readers: 0, listed: BTreeMap::new() });
 
 /// The mark of a module that read where an imported declaration lies in its source file. It matters only where one moved.
@@ -52,11 +56,36 @@ pub(crate) fn begin() {
     (state.names, state.missed) = (Vec::new(), Some(FxHashSet::default()));
     state.listed.clear();
     if PROJECTED.load(Acquire) { state.listed.insert("a field kept from before".into(), 1); }
+    GOT.get_or_init(|| (0..GOT_NAMES / 64).map(|_| AtomicU64::new(0)).collect());
     ON.store(true, Release);
 }
 
 #[inline(always)]
 pub(crate) fn on() -> bool { ON.load(Acquire) }
+
+/// The constant of name `n` was looked up, or something that is kept of it.
+#[inline(always)]
+pub(crate) fn got(n: crate::name::Name) {
+    if on() { note(n); }
+}
+
+#[cold]
+fn note(n: crate::name::Name) {
+    let i = n.0 as usize;
+    match GOT.get().and_then(|got| got.get(i / 64)) {
+        Some(word) => { word.fetch_or(1 << (i % 64), Relaxed); }
+        None => listed("a name beyond the table of names"),
+    }
+}
+
+/// The numbers of the names whose constants were looked up.
+pub(crate) fn got_names() -> Vec<u32> {
+    let words = GOT.get().map_or(&[][..], |got| got).iter().enumerate();
+    words.flat_map(|(w, word)| {
+        let word = word.load(Relaxed);
+        (0..64).filter(move |i| word >> i & 1 != 0).map(move |i| (w * 64 + i) as u32)
+    }).collect()
+}
 
 /// The record so far, or nothing where none is made.
 pub(crate) fn so_far() -> Option<Asked> {

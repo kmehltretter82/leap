@@ -2552,6 +2552,7 @@ impl Env {
     }
     #[inline]
     pub fn index_of(&self, n: Name) -> Option<usize> {
+        crate::asked::got(n);
         let i = *self.index.as_slice().get(n.0 as usize)?;
         (i != u32::MAX).then_some(i as usize)
     }

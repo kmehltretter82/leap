@@ -6764,6 +6764,7 @@ impl Exts {
 
 fn lean_module_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Option<usize>> {
     let module = rt.elab().module;
+    if crate::asked::on() { crate::asked::got(super::syntax::native_name_ref(&mut rt.host, n)); }
     let persistent = !n.is_scalar() && n.is_persistent();
     {
         let exts = &mut rt.host.exts;

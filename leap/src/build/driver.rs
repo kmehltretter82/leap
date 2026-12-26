@@ -73,7 +73,7 @@ pub(super) fn write_messages(file: &std::path::Path, messages: &str) {
 }
 
 /// Write what module `m` asked for: the names the table held when its process began to build (those after the base),
-/// the ones asked for, those a lookup did not find, and the marks.
+/// the ones asked for, those a lookup did not find, those whose constants were looked up, and the marks.
 fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked) {
     let hashes = |range: std::ops::Range<usize>| {
         let mut all: Vec<u64> = range.map(|i| names.lean_hash(crate::name::Name(i as u32))).collect();
@@ -85,7 +85,8 @@ fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from:
     own.sort_unstable();
     own.dedup();
     let mut bytes = Vec::new();
-    for part in [hashes(names.base_len().max(1)..from), own, asked.missed] {
+    let got = crate::asked::got_names().into_iter().filter(|&i| (i as usize) < names.len()).map(|i| names.lean_hash(crate::name::Name(i))).collect();
+    for part in [hashes(names.base_len().max(1)..from), own, asked.missed, got] {
         bytes.extend((part.len() as u64).to_le_bytes());
         bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
     }

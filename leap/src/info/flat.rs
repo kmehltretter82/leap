@@ -2028,6 +2028,7 @@ impl InfoNameSet {
 
     #[inline(always)]
     pub fn contains(&self, key: &Name) -> bool {
+        crate::asked::got(*key);
         if self.bloom != 0 {
             let mask = name_bloom(*key);
             if (self.bloom & mask) == mask
