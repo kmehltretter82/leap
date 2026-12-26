@@ -11559,7 +11559,7 @@ mod tests {
 
     #[test]
     fn ready_handshake_refuses_mismatched_build_identity() {
-        let ep = Endpoint::local();
+        let mut ep = Endpoint::local();
         assert_eq!(EndpointId::from_ready_bytes(&ep.id.ready_bytes()).unwrap(), ep.id);
         let mut wrong = ep.id.bytes();
         wrong.extend_from_slice(b"different-build-id");
