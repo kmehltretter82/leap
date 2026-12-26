@@ -570,8 +570,8 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
         assert_eq!(statuses(out, &stderr), ["CompPoly"], "{stderr}");
         (stderr, rows(out).remove(0))
     };
-    let (_, reference) = run(&owner, "0");
-    let (stderr, actual) = run(&workers, "2");
+    let (_, reference) = run(&owner, "none");
+    let (stderr, actual) = run(&workers, "all");
     for key in ["irCompatible", "irDifference"] {
         assert_eq!(actual[key], reference[key], "{key}: {stderr}");
     }

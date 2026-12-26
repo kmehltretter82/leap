@@ -337,6 +337,9 @@ impl Lane {
         let file = Arc::new(File::capture(e));
         let mut layer = Meta::<NativeMeta>::enter(e).ok_or("no command runtime")?;
         layer.rt.set_shared_refs(Arc::clone(&shared_refs), lean_rt::interp::SharedRefRole::Owner);
+        // Later values join as they are initialized (`guard_initialized`).
+        let local = layer.rt.local_decls();
+        layer.rt.register_local_initialized(&local).map_err(Decline::Capture)?;
         Ok(Self { verify: false, workers: Vec::new(), file, shared_refs, owner: std::marker::PhantomData })
     }
 

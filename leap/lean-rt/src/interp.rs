@@ -2171,6 +2171,18 @@ impl<H: Host> Rt<H> {
         Ok(())
     }
 
+    /// A declaration can get its initial value while children exist, in the owner or in a child, which would lose what
+    /// it writes there. So its cells are the module's from the start.
+    fn guard_initialized(&mut self, f: u32) {
+        let Some((state, _)) = self.shared_refs.as_ref().filter(|(state, _)| state.forked) else { return };
+        let state = std::sync::Arc::clone(state);
+        let Some((_, Some(root))) = self.initialized_value(f as usize, self.entry[f as usize]) else { return };
+        match self.prepare_initialized_roots(std::slice::from_ref(&root)) {
+            Ok(cells) => state.register(cells),
+            Err(_) => { state.interrupt("initialized value"); }
+        }
+    }
+
     /// Called only at a command boundary. The owner has finished all
     /// writes, and the gate still excludes every accepted or queued job.
     pub fn prepare_shared_refs(&mut self) -> Result<(), String> {
@@ -4195,6 +4207,7 @@ impl<H: Host> Rt<H> {
         if crate::obj::impure_epoch() == impure_before {
             self.learn_constant(f);
         }
+        if self.inits.contains_key(&f) { self.guard_initialized(f); }
         Ok(Ok(v))
     }
 
