@@ -20,7 +20,15 @@ const CANDIDATES: usize = 32;
 #[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProofTimes {
     pub(crate) whole: f64,
-    pub(crate) proofs: Vec<(String, f64)>,
+    pub(crate) proofs: Vec<Proof>,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Proof {
+    pub(crate) name: String,
+    pub(crate) seconds: f64,
+    /// The module had to run it, or lint it, again after a child had. It gets no child any more.
+    pub(crate) stays: bool,
 }
 
 impl ProofTimes {
@@ -31,9 +39,9 @@ impl ProofTimes {
 
     /// Leave the times for the next build, which does without them when they cannot be written.
     pub(crate) fn write(mut self, dir: &Path, module: &str) {
-        self.proofs.retain(|p| p.1 >= SHORT);
+        self.proofs.retain(|p| p.seconds >= SHORT);
         let to = dir.join(module);
-        if !self.proofs.iter().any(|p| p.1 > 2.0 * FORK) {
+        if !self.proofs.iter().any(|p| p.seconds > 2.0 * FORK) {
             let _ = std::fs::remove_file(to);
             return;
         }
@@ -46,10 +54,10 @@ impl ProofTimes {
     /// When the module ends with the proofs at `chosen` in children, at most `width` at once. The time outside proofs is
     /// spread evenly over the module.
     fn end(&self, chosen: &[bool], width: usize) -> f64 {
-        let outside = (self.whole - self.proofs.iter().map(|p| p.1).sum::<f64>()).max(0.0);
+        let outside = (self.whole - self.proofs.iter().map(|p| p.seconds).sum::<f64>()).max(0.0);
         let step = outside / (self.proofs.len() + 1) as f64;
         let (mut now, mut last, mut running) = (0.0f64, 0.0f64, Vec::with_capacity(width));
-        for (&(_, time), &child) in self.proofs.iter().zip(chosen) {
+        for (time, &child) in self.proofs.iter().map(|p| p.seconds).zip(chosen) {
             now += step;
             running.retain(|&end| end > now);
             if child && running.len() < width {
@@ -66,8 +74,9 @@ impl ProofTimes {
 
     /// The proofs to run in children, at most `width` at once: each in turn that brings the module's end forward most.
     pub(crate) fn choose(&self, width: usize) -> FxHashSet<String> {
-        let mut candidates: Vec<usize> = (0..self.proofs.len()).filter(|&i| self.proofs[i].1 > 2.0 * FORK).collect();
-        candidates.sort_by(|&a, &b| self.proofs[b].1.total_cmp(&self.proofs[a].1));
+        let mut candidates: Vec<usize> = (0..self.proofs.len())
+            .filter(|&i| self.proofs[i].seconds > 2.0 * FORK && !self.proofs[i].stays).collect();
+        candidates.sort_by(|&a, &b| self.proofs[b].seconds.total_cmp(&self.proofs[a].seconds));
         candidates.truncate(CANDIDATES);
         let mut chosen = vec![false; self.proofs.len()];
         let mut best = self.whole;
@@ -83,16 +92,16 @@ impl ProofTimes {
                 _ => break,
             }
         }
-        self.proofs.iter().zip(chosen).filter(|(_, c)| *c).map(|(p, _)| p.0.clone()).collect()
+        self.proofs.iter().zip(chosen).filter(|(_, c)| *c).map(|(p, _)| p.name.clone()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ProofTimes;
+    use super::{Proof, ProofTimes};
 
     fn times(whole: f64, proofs: &[(&str, f64)]) -> ProofTimes {
-        ProofTimes { whole, proofs: proofs.iter().map(|&(n, t)| (n.to_owned(), t)).collect() }
+        ProofTimes { whole, proofs: proofs.iter().map(|&(n, seconds)| Proof { name: n.to_owned(), seconds, stays: false }).collect() }
     }
 
     fn chosen(t: &ProofTimes, width: usize) -> Vec<String> {
@@ -113,6 +122,10 @@ mod tests {
         assert!(chosen(&times(1.0, &[("last", 0.9)]), 2).is_empty());
         assert!(chosen(&times(2.0, &[("a", 1.0), ("b", 0.9)]), 0).is_empty());
         assert!(chosen(&times(1.0, &[("a", 0.02), ("b", 0.02)]), 2).is_empty());
+        let mut t = times(2.0, &[("a", 1.0), ("b", 0.9)]);
+        assert_eq!(chosen(&t, 1), ["a"]);
+        t.proofs[0].stays = true;
+        assert!(chosen(&t, 1).is_empty());
     }
 
     #[test]

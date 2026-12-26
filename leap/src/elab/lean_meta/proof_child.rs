@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 use super::command_runtime::Observations;
 use super::proof_worker::Output;
-use crate::build::{proof_times::ProofTimes, recovery::{self, PoolSlot}};
+use crate::build::{proof_times::{Proof, ProofTimes}, recovery::{self, PoolSlot}};
 use crate::elab::log::RenderedLog;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
@@ -133,6 +133,8 @@ struct Module {
     times: ProofTimes,
     /// Each proof's place in `times`.
     places: FxHashMap<String, usize>,
+    /// The proofs that are not to have a child in the next build.
+    stay: FxHashSet<String>,
 }
 
 /// The children of the module this process built last.
@@ -150,8 +152,9 @@ pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
     let width = most.min(crate::build::recovery::module_width() - 1);
     let times = dir.and_then(|dir| ProofTimes::read(dir, module));
     let chosen = times.as_ref().map(|t| t.choose(width)).unwrap_or_default();
-    if debug() { eprintln!("split plan {module}: width {width} of {}, times {:?}, chosen {}", recovery::module_width(), times.map(|t| (t.whole, t.proofs.len())), chosen.len()); }
-    MODULE.set(Some(Module { chosen, every: every(), outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default() }));
+    if debug() { eprintln!("split plan {module}: width {width} of {}, times {:?}, chosen {}", recovery::module_width(), times.as_ref().map(|t| (t.whole, t.proofs.len())), chosen.len()); }
+    let stay = times.into_iter().flat_map(|t| t.proofs).filter(|p| p.stays).map(|p| p.name).collect();
+    MODULE.set(Some(Module { chosen, every: every(), outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default(), stay }));
 }
 
 /// End the module, whose times are for the next build when it was built.
@@ -161,6 +164,7 @@ pub(crate) fn leave_module(dir: Option<&std::path::Path>, module: &str, built: b
     if m.every { let [answered, again, linted] = m.outcomes; eprintln!("{module}: proof children: answered={answered} again={again} linted={linted}"); }
     let Some(dir) = dir.filter(|_| built) else { return };
     m.times.whole += m.began.elapsed().as_secs_f64() - waited;
+    for p in &mut m.times.proofs { p.stays = m.stay.contains(&p.name); }
     m.times.write(dir, module);
 }
 
@@ -169,7 +173,7 @@ pub(in crate::elab) fn note(name: &str, seconds: f64) {
     MODULE.with_borrow_mut(|m| if let Some(m) = m {
         let next = m.times.proofs.len();
         let place = *m.places.entry(name.to_owned()).or_insert(next);
-        if place == next { m.times.proofs.push((name.to_owned(), seconds)); } else { m.times.proofs[place].1 = seconds; }
+        if place == next { m.times.proofs.push(Proof { name: name.to_owned(), seconds, stays: false }); } else { m.times.proofs[place].seconds = seconds; }
     });
 }
 
@@ -179,16 +183,19 @@ pub(super) fn note_child(name: &str, seconds: f64) {
     MODULE.with_borrow_mut(|m| if let Some(m) = m { m.times.whole += seconds; m.outcomes[0] += 1; });
 }
 
-/// The owner runs a child's proof again, or only its linters.
-pub(super) fn note_again(linters: bool) {
-    MODULE.with_borrow_mut(|m| if let Some(m) = m { m.outcomes[1 + usize::from(linters)] += 1; });
+/// The owner runs the proof of `name` again after a child, for its result or only for its linters.
+pub(super) fn note_again(name: &str, linters: bool) {
+    MODULE.with_borrow_mut(|m| if let Some(m) = m {
+        m.outcomes[1 + usize::from(linters)] += 1;
+        m.stay.insert(name.to_owned());
+    });
 }
 
 /// In a child: the time noted for its proof.
 pub(super) fn sent_time() -> f64 {
     WRITER.with_borrow(|w| {
         let name = &w.as_ref().expect("a child").name;
-        MODULE.with_borrow(|m| m.as_ref().and_then(|m| Some(m.times.proofs[*m.places.get(name)?].1))).unwrap_or(0.0)
+        MODULE.with_borrow(|m| m.as_ref().and_then(|m| Some(m.times.proofs[*m.places.get(name)?].seconds))).unwrap_or(0.0)
     })
 }
 
@@ -197,10 +204,10 @@ pub(crate) fn planned() -> bool { !in_child() && MODULE.with_borrow(|m| m.as_ref
 
 /// One of the machine's lane slots for the proof of `name`, when the proof is to run in a child and there is room.
 pub(in crate::elab) fn admit(name: &str) -> Option<PoolSlot> {
-    if in_child() || recovery::other_threads() { return None; }
+    if in_child() { return None; }
     let (every, chosen) = MODULE.with_borrow(|m| m.as_ref().map(|m| (m.every, m.chosen.contains(name))))?;
+    if !(every || chosen) || recovery::other_threads() { return None; }
     if every { return Some(PoolSlot::unbounded()); }
-    if !chosen { return None; }
     let slot = (leap_sys::memory::available_memory() >= crate::build::checkpoint::LANE_MEMORY)
         .then(|| recovery::proof_slots(recovery::module_width(), 1).pop()).flatten();
     if slot.is_none() { FORKS.with_borrow_mut(|f| f.1 += 1); }
