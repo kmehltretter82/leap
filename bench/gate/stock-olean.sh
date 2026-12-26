@@ -2697,14 +2697,14 @@ dashd_detail=$(
     local d=$1 needle=$2; shift 2
     local txt
     txt=$(run_in "$d" "$@") || { echo "unexpected fail ($*): ${txt: -300}"; exit 1; }
-    printf '%s\n' "$txt" | grep -qF -- "$needle" || { echo "missing '$needle' in ($*): ${txt: -300}"; exit 1; }
+    grep -qF -- "$needle" <<< "$txt" || { echo "missing '$needle' in ($*): ${txt: -300}"; exit 1; }
   }
   expect_fail_has() {
     local d=$1 needle=$2; shift 2
     local txt rc=0
     txt=$(run_in "$d" "$@") || rc=$?
     [ "$rc" -ne 0 ] || { echo "expected fail ($*) got 0: ${txt: -300}"; exit 1; }
-    printf '%s\n' "$txt" | grep -qF -- "$needle" || { echo "missing '$needle' in fail ($*): ${txt: -300}"; exit 1; }
+    grep -qF -- "$needle" <<< "$txt" || { echo "missing '$needle' in fail ($*): ${txt: -300}"; exit 1; }
   }
 
   # 1. Standalone (`import Lean` + Init-only) + shims + two-phase validation + `weak.Elab.async=false`
@@ -2730,9 +2730,9 @@ LEAN
   expect_ok_has "$dashd_dir/standalone" "A:200000/200000000/async=true" "$LEAP" lean Check.lean
   expect_fail_has "$dashd_dir/standalone" "heartbeats" "$LEAP" lean -DmaxHeartbeats=1 Check.lean
   txt=$(run_in "$dashd_dir/standalone" "$LEAP" lean -DmaxHeartbeats=20000 Check.lean)
-  printf '%s\n' "$txt" | grep -qF "A:20000/20000000/async=true"
-  printf '%s\n' "$txt" | grep -qF "B:31415/31415000"
-  printf '%s\n' "$txt" | grep -qF "C:20000/20000000"
+  grep -qF "A:20000/20000000/async=true" <<< "$txt"
+  grep -qF "B:31415/31415000" <<< "$txt"
+  grep -qF "C:20000/20000000" <<< "$txt"
   expect_ok_has "$dashd_dir/standalone" "A:20000/20000000/async=true" "$LEAP" lean -D maxHeartbeats=20000 Check.lean
   expect_ok_has "$dashd_dir/standalone" "A:20000/20000000/async=true" "$LEAP" lean -Dweak.maxHeartbeats=bad -Dweak.maxHeartbeats=20000 Check.lean
   expect_fail_has "$dashd_dir/standalone" "must be a natural number" "$LEAP" lean -DmaxHeartbeats=bad -DmaxHeartbeats=20000 Check.lean
@@ -2815,8 +2815,8 @@ LEAN
 
   # Cold overridden run on declared dependency target under `.lake/packages/extdep`
   txt=$(run_in "$dashd_dir/ws" "$LEAP" lean -DmaxHeartbeats=20000 .lake/packages/extdep/ExtDep/Mid.lean)
-  printf '%s\n' "$txt" | grep -qF "BASE:200000"
-  printf '%s\n' "$txt" | grep -qF "MID:20000/20000000/flag=false"
+  grep -qF "BASE:200000" <<< "$txt"
+  grep -qF "MID:20000/20000000/flag=false" <<< "$txt"
   [ ! -d "$dashd_dir/ws/.lake/leap/set" ]
 
   # Prebuild stock `.olean`s and prime default workspace build
@@ -3017,8 +3017,8 @@ LEAN
   expect_fail_has "$dashd_dir/ws-strict" "error: unknown module prefix 'SDep'" "$LEAP" env lean .lake/packages/sdep/SDep/Mid.lean
   (cd "$dashd_dir/ws-strict" && "$TC/lake" build SDep.Base) >/dev/null 2>&1
   txt=$(run_in "$dashd_dir/ws-strict" "$LEAP" env lean .lake/packages/sdep/SDep/Mid.lean)
-  printf '%s\n' "$txt" | grep -qF "SMID:200000/we=false"
-  if printf '%s\n' "$txt" | grep -qF "SBASE:50000"; then echo "RawLean leaked dep logInfo SBASE:50000"; exit 1; fi
+  grep -qF "SMID:200000/we=false" <<< "$txt"
+  if grep -qF "SBASE:50000" <<< "$txt"; then echo "RawLean leaked dep logInfo SBASE:50000"; exit 1; fi
   [ ! -d "$dashd_dir/ws-strict/.lake/leap/set" ]
   expect_ok_has "$dashd_dir/ws-strict" "SBASE:50000" "$LEAP" lean .lake/packages/sdep/SDep/Base.lean
 
@@ -3143,13 +3143,13 @@ TOML
 
   (cd "$lcfg_dir/ws-dep" && "$TC/lake" build) >/dev/null 2>&1
   snap1=$(snap_dir "$lcfg_dir/ws-dep/.lake/config")
-  printf '%s\n' "$snap1" | grep -q "1/lakefile.olean"
+  grep -q "1/lakefile.olean" <<< "$snap1"
   cold1=$(run_lcfg "$lcfg_dir/ws-dep" "$LEAP" lean RootCfg.lean 2>&1)
   [ "$(grep -c 'warning: .*dep/lakefile.lean:6:0: configuration diagnostic' <<< "$cold1")" = 1 ] || { echo "$cold1"; exit 1; }
   [ "$(snap_dir "$lcfg_dir/ws-dep/.lake/config")" = "$snap1" ] || { echo "cold leap lean clobbered .lake/config/1"; exit 1; }
   check_leap_traces "$lcfg_dir/ws-dep/.lake/leap/config"
   warm1=$(run_lcfg "$lcfg_dir/ws-dep" "$LEAP" -v lean RootCfg.lean 2>&1)
-  printf '%s\n' "$warm1" | grep -q "Using cached workspace plan"
+  grep -q "Using cached workspace plan" <<< "$warm1"
   [ "$(snap_dir "$lcfg_dir/ws-dep/.lake/config")" = "$snap1" ] || { echo "warm leap lean clobbered .lake/config/1"; exit 1; }
   ! grep -q 'configuration diagnostic' <<< "$warm1" || { echo "$warm1"; exit 1; }
   run_lcfg "$lcfg_dir/ws-dep" "$LEAP" build >/dev/null
@@ -3202,7 +3202,7 @@ LEAN
 
   (cd "$lcfg_dir/ws-nat" && "$TC/lake" build) >/dev/null 2>&1
   snap2=$(snap_dir "$lcfg_dir/ws-nat/.lake/config")
-  printf '%s\n' "$snap2" | grep -q "0/lakefile.olean"
+  grep -q "0/lakefile.olean" <<< "$snap2"
   run_lcfg "$lcfg_dir/ws-nat" "$LEAP" build >/dev/null
   run_lcfg "$lcfg_dir/ws-nat" "$LEAP" build --reconfigure >/dev/null
   run_lcfg "$lcfg_dir/ws-nat" "$LEAP" test >/dev/null
@@ -3223,7 +3223,7 @@ LEAN
   snap3_stock=$(snap_dir "$lcfg_dir/ws-rev/.lake/config")
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/leap/config")" = "$snap3_leap" ] || { echo "stock modified .lake/leap/config"; exit 1; }
   warm3=$(run_lcfg "$lcfg_dir/ws-rev" "$LEAP" -v lean RootCfg.lean 2>&1)
-  printf '%s\n' "$warm3" | grep -q "Using cached workspace plan"
+  grep -q "Using cached workspace plan" <<< "$warm3"
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/config")" = "$snap3_stock" ] || { echo "warm leap modified .lake/config"; exit 1; }
   [ "$(snap_dir "$lcfg_dir/ws-rev/.lake/leap/config")" = "$snap3_leap" ] || { echo "warm leap modified .lake/leap/config"; exit 1; }
 
@@ -3289,7 +3289,7 @@ dwr_detail=$(
     local needle=$1; shift
     local txt
     txt=$(run_in "$@") || { echo "unexpected fail ($*): ${txt: -300}"; exit 1; }
-    printf '%s\n' "$txt" | grep -qF -- "$needle" || { echo "missing '$needle' in ($*): ${txt: -300}"; exit 1; }
+    grep -qF -- "$needle" <<< "$txt" || { echo "missing '$needle' in ($*): ${txt: -300}"; exit 1; }
   }
   expect_ok_count_eq() {
     local want=$1 needle=$2; shift 2
@@ -3312,7 +3312,7 @@ dwr_detail=$(
     local needle=$1; shift
     local txt
     txt=$(run_in "$@") || { echo "unexpected fail ($*): ${txt: -300}"; exit 1; }
-    if printf '%s\n' "$txt" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<< "$txt"; then
       echo "unexpected '$needle' in ($*): ${txt: -300}"; exit 1
     fi
   }
@@ -3321,7 +3321,7 @@ dwr_detail=$(
     local txt rc=0
     txt=$(run_in "$@") || rc=$?
     [ "$rc" -ne 0 ] || { echo "expected fail ($*) got 0: ${txt: -300}"; exit 1; }
-    printf '%s\n' "$txt" | grep -qF -- "$needle" || { echo "missing '$needle' in fail ($*): ${txt: -300}"; exit 1; }
+    grep -qF -- "$needle" <<< "$txt" || { echo "missing '$needle' in fail ($*): ${txt: -300}"; exit 1; }
   }
 
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$ws/lean-toolchain"
@@ -3412,11 +3412,11 @@ LEAN
   expect_ok_lacks "unusedR" "$LEAN" App/UsesRootDep.lean
   # Target own warning in RawLean: shown both cold and warm-cached, promoted by explicit -DwarningAsError=true, no upstream unusedA.
   txt=$(run_in "$LEAP" env lean App/TargetWarn.lean)
-  printf '%s\n' "$txt" | grep -qF "unusedT"
-  if printf '%s\n' "$txt" | grep -qF "unusedA"; then echo "RawLean leaked upstream unusedA"; exit 1; fi
+  grep -qF "unusedT" <<< "$txt"
+  if grep -qF "unusedA" <<< "$txt"; then echo "RawLean leaked upstream unusedA"; exit 1; fi
   txt2=$(run_in "$LEAN" App/TargetWarn.lean)
-  printf '%s\n' "$txt2" | grep -qF "unusedT"
-  if printf '%s\n' "$txt2" | grep -qF "unusedA"; then echo "RawLean warm leaked upstream unusedA"; exit 1; fi
+  grep -qF "unusedT" <<< "$txt2"
+  if grep -qF "unusedA" <<< "$txt2"; then echo "RawLean warm leaked upstream unusedA"; exit 1; fi
   expect_fail_has "unusedT" "$LEAP" env lean -DwarningAsError=true App/TargetWarn.lean
 
   # 4. Warm root-file edit rebuild over packed dependency set still replays ExtDep.WarnA exactly once.
@@ -3437,8 +3437,8 @@ LEAN
   rc_err=0
   txt_err=$(run_in "$LEAP" env lean App/UsesBBroken.lean) || rc_err=$?
   [ "$rc_err" -ne 0 ] || { echo "expected UsesBBroken fail got 0"; exit 1; }
-  printf '%s\n' "$txt_err" | grep -qF "noSuchIdentifierInUsesB" || { echo "missing target error in UsesBBroken: ${txt_err: -300}"; exit 1; }
-  if printf '%s\n' "$txt_err" | grep -qF "unusedA"; then echo "dep-miss raw lean leaked unusedA on UsesBBroken"; exit 1; fi
+  grep -qF "noSuchIdentifierInUsesB" <<< "$txt_err" || { echo "missing target error in UsesBBroken: ${txt_err: -300}"; exit 1; }
+  if grep -qF "unusedA" <<< "$txt_err"; then echo "dep-miss raw lean leaked unusedA on UsesBBroken"; exit 1; fi
   printf 'def extCleanB : Nat := 5\n' > "$ws/.lake/packages/extdep/ExtDep/CleanB.lean"
   expect_ok_count_eq 1 'Variable name `unusedA`' "$LEAP" build --no-olean App.UsesA
 
@@ -3544,7 +3544,7 @@ LEAN
   [ -f "$sfpi_dir/ws/.audit-ran" ] || { echo "expected .audit-ran from default build: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.audit-ran"
   txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean A.lean) || { echo "leap lean A.lean failed: $txt"; exit 1; }
-  printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached plan hit for A.lean: $txt"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$txt" || { echo "expected cached plan hit for A.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.audit-ran" ] || { echo "default-plan leap lean A.lean ran unrelated custom target"; exit 1; }
   out=$(run_in "$sfpi_dir/ws" "$LEAP" lean --reconfigure A.lean) || { echo "reconfigure A.lean failed: $out"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.audit-ran" ] || { echo "fresh leap lean --reconfigure A.lean ran custom target"; exit 1; }
@@ -3554,7 +3554,7 @@ LEAN
   [ -f "$sfpi_dir/ws/.audit-ran" ] || { echo "expected .audit-ran from B auditAction: $out"; exit 1; }
   rm -f "$sfpi_dir/ws/.audit-ran"
   txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean B.lean) || { echo "leap lean B.lean failed: $txt"; exit 1; }
-  printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached cross-target plan hit for B.lean: $txt"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$txt" || { echo "expected cached cross-target plan hit for B.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.audit-ran" ] || { echo "cross-target leap lean B.lean ran unrelated custom target"; exit 1; }
 
   # 1c. Unrelated native library (`leap build NatLib PureLib` -> `leap lean PureLib.lean` must NOT trigger natHook).
@@ -3563,7 +3563,7 @@ LEAN
   rm -f "$sfpi_dir/ws/.native-ran"
   rm -rf "$sfpi_dir/ws/.lake/leap/natives-check"
   txt=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean PureLib.lean) || { echo "leap lean PureLib.lean failed: $txt"; exit 1; }
-  printf '%s\n' "$txt" | grep -qF "Using cached workspace plan." || { echo "expected cached plan hit for PureLib.lean: $txt"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$txt" || { echo "expected cached plan hit for PureLib.lean: $txt"; exit 1; }
   [ ! -e "$sfpi_dir/ws/.native-ran" ] || { echo "leap lean PureLib.lean triggered unrelated NatLib native hook"; exit 1; }
   # Needed native library (`leap lean NatLib.lean`) STILL runs its own native hook when natives-check is absent.
   out=$(run_in "$sfpi_dir/ws" "$LEAP" lean NatLib.lean) || { echo "leap lean NatLib.lean failed: $out"; exit 1; }
@@ -3571,18 +3571,18 @@ LEAN
 
   # 1d. Exe + library sharing Shared.lean with different options (cross-target plan from `leap build sharedexe`).
   exe_txt=$(run_in "$sfpi_dir/ws" "$LEAP" build sharedexe) || { echo "build sharedexe failed: $exe_txt"; exit 1; }
-  printf '%s\n' "$exe_txt" | grep -qF "SHARED_PP:true" || { echo "expected SHARED_PP:true for sharedexe: $exe_txt"; exit 1; }
+  grep -qF "SHARED_PP:true" <<< "$exe_txt" || { echo "expected SHARED_PP:true for sharedexe: $exe_txt"; exit 1; }
   fresh_txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean --reconfigure Shared.lean) || { echo "fresh Shared.lean failed: $fresh_txt"; exit 1; }
-  printf '%s\n' "$fresh_txt" | grep -qF "SHARED_PP:false" || { echo "expected SHARED_PP:false on fresh Shared.lean: $fresh_txt"; exit 1; }
+  grep -qF "SHARED_PP:false" <<< "$fresh_txt" || { echo "expected SHARED_PP:false on fresh Shared.lean: $fresh_txt"; exit 1; }
   # Remove [file_spec] entry so only sharedexe's cross-target plan exists, then verify `leap lean Shared.lean` does NOT hijack sharedexe's options.
   rm -rf "$sfpi_dir/ws/.lake/leap/plans"
   out=$(run_in "$sfpi_dir/ws" "$LEAP" build sharedexe) || { echo "build sharedexe (2) failed: $out"; exit 1; }
   lean_txt=$(run_in "$sfpi_dir/ws" "$LEAP" lean Shared.lean) || { echo "leap lean Shared.lean failed: $lean_txt"; exit 1; }
-  printf '%s\n' "$lean_txt" | grep -qF "SHARED_PP:false" || { echo "cross-target sharedexe hijacked leap lean Shared.lean: $lean_txt"; exit 1; }
+  grep -qF "SHARED_PP:false" <<< "$lean_txt" || { echo "cross-target sharedexe hijacked leap lean Shared.lean: $lean_txt"; exit 1; }
   # Second run hits the exact [file_spec] plan cache and preserves SHARED_PP:false.
   lean_txt2=$(run_in "$sfpi_dir/ws" "$LEAP" -v lean Shared.lean) || { echo "repeat Shared.lean failed: $lean_txt2"; exit 1; }
-  printf '%s\n' "$lean_txt2" | grep -qF "Using cached workspace plan." || { echo "expected cached [file_spec] hit on repeat Shared.lean: $lean_txt2"; exit 1; }
-  printf '%s\n' "$lean_txt2" | grep -qF "SHARED_PP:false" || { echo "repeat leap lean Shared.lean lost SHARED_PP:false: $lean_txt2"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$lean_txt2" || { echo "expected cached [file_spec] hit on repeat Shared.lean: $lean_txt2"; exit 1; }
+  grep -qF "SHARED_PP:false" <<< "$lean_txt2" || { echo "repeat leap lean Shared.lean lost SHARED_PP:false: $lean_txt2"; exit 1; }
 
   # 2. Default-target executable sharing Shared.lean with a library under different options (default-plan hit path).
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$sfpi_dir/ws-defexe/lean-toolchain"
@@ -3603,11 +3603,11 @@ lean_exe sharedexe where
 LEAN
   cp "$sfpi_dir/ws/Shared.lean" "$sfpi_dir/ws-defexe/Shared.lean"
   def_txt=$(run_in "$sfpi_dir/ws-defexe" "$LEAP" build)
-  printf '%s\n' "$def_txt" | grep -qF "SHARED_PP:true" || { echo "expected SHARED_PP:true for default sharedexe: $def_txt"; exit 1; }
+  grep -qF "SHARED_PP:true" <<< "$def_txt" || { echo "expected SHARED_PP:true for default sharedexe: $def_txt"; exit 1; }
   stock_txt=$(cd "$sfpi_dir/ws-defexe" && HOME="$sfpi_home" PATH="$TC:$PATH" "$TC/lake" lean Shared.lean 2>&1)
-  printf '%s\n' "$stock_txt" | grep -qF "SHARED_PP:false" || { echo "expected stock lake lean SHARED_PP:false: $stock_txt"; exit 1; }
+  grep -qF "SHARED_PP:false" <<< "$stock_txt" || { echo "expected stock lake lean SHARED_PP:false: $stock_txt"; exit 1; }
   def_lean_txt=$(run_in "$sfpi_dir/ws-defexe" "$LEAP" lean Shared.lean)
-  printf '%s\n' "$def_lean_txt" | grep -qF "SHARED_PP:false" || { echo "default-plan sharedexe hijacked leap lean Shared.lean: $def_lean_txt"; exit 1; }
+  grep -qF "SHARED_PP:false" <<< "$def_lean_txt" || { echo "default-plan sharedexe hijacked leap lean Shared.lean: $def_lean_txt"; exit 1; }
 
   echo "ok (default/cross-target custom action isolation, unrelated native drop, shared exe/lib option parity vs fresh and stock)"
 ) 2>&1
@@ -3628,9 +3628,24 @@ meta_detail=$(
   mkdir -p "$LEAP_META_BIN"
   ln -sf "$BIN" "$LEAP_META_BIN/leap"
   LEAP="$LEAP_META_BIN/leap"
+  tail_m() { local s=$1; [ "${#s}" -gt 400 ] && printf '%s' "${s: -400}" || printf '%s' "$s"; }
   run_m() {
-    local d=$1; shift
-    (cd "$d" && HOME="$meta_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" "$@") 2>&1
+    local step=$1 d=$2; shift 2
+    local out rc=0
+    out=$(cd "$d" && HOME="$meta_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" "$@" 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "$step failed (exit $rc): $(tail_m "$out")"
+      exit 1
+    fi
+    t=$out
+  }
+  want_m() {
+    local step=$1 needle=$2
+    grep -qF -- "$needle" <<< "$t" || { echo "$step missing '$needle': $(tail_m "$t")"; exit 1; }
+  }
+  forbid_m() {
+    local step=$1 needle=$2
+    ! grep -qF -- "$needle" <<< "$t" || { echo "$step unexpectedly contained '$needle': $(tail_m "$t")"; exit 1; }
   }
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$meta_dir/ws/lean-toolchain"
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$meta_dir/ws/.lake/packages/optdep/lean-toolchain"
@@ -3701,43 +3716,43 @@ LEAN
   # 1. Existing -> warm hit (positive cache reuse) -> deleted -> warm hit -> restored -> warm hit
   printf 'hello\n' > "$meta_dir/ws/opt.txt"
   printf 'world\n' > "$meta_dir/ws/local.txt"
-  t=$(run_m "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep)
-  printf '%s\n' "$t" | grep -qF "LOCAL_OPT=true"
-  printf '%s\n' "$t" | grep -qF "USE_LOCAL=true"
-  printf '%s\n' "$t" | grep -qF "USE_DEP=true"
-  t=$(run_m "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
-  printf '%s\n' "$t" | grep -qF "USE_LOCAL=true"
-  printf '%s\n' "$t" | grep -qF "USE_DEP=true"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" lean App/UseLocal.lean); printf '%s\n' "$t" | grep -qF "USE_LOCAL=true"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" lean App/UseDep.lean); printf '%s\n' "$t" | grep -qF "USE_DEP=true"
+  run_m "existing-cold" "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep
+  want_m "existing-cold" "LOCAL_OPT=true"
+  want_m "existing-cold" "USE_LOCAL=true"
+  want_m "existing-cold" "USE_DEP=true"
+  run_m "existing-warm" "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep
+  want_m "existing-warm" "Workspace modules up to date"
+  want_m "existing-warm" "USE_LOCAL=true"
+  want_m "existing-warm" "USE_DEP=true"
+  run_m "existing-lean-local" "$meta_dir/ws" "$LEAP" lean App/UseLocal.lean; want_m "existing-lean-local" "USE_LOCAL=true"
+  run_m "existing-lean-dep" "$meta_dir/ws" "$LEAP" lean App/UseDep.lean; want_m "existing-lean-dep" "USE_DEP=true"
 
   rm -f "$meta_dir/ws/opt.txt" "$meta_dir/ws/local.txt"
-  t=$(run_m "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep)
-  printf '%s\n' "$t" | grep -qF "LOCAL_OPT=false"
-  printf '%s\n' "$t" | grep -qF "USE_LOCAL=false"
-  printf '%s\n' "$t" | grep -qF "USE_DEP=false"
-  ! printf '%s\n' "$t" | grep -qF "USE_LOCAL=true"
-  ! printf '%s\n' "$t" | grep -qF "USE_DEP=true"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" lean App/UseLocal.lean); printf '%s\n' "$t" | grep -qF "USE_LOCAL=false"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" lean App/UseDep.lean); printf '%s\n' "$t" | grep -qF "USE_DEP=false"
+  run_m "deleted-rebuild" "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep
+  want_m "deleted-rebuild" "LOCAL_OPT=false"
+  want_m "deleted-rebuild" "USE_LOCAL=false"
+  want_m "deleted-rebuild" "USE_DEP=false"
+  forbid_m "deleted-rebuild" "USE_LOCAL=true"
+  forbid_m "deleted-rebuild" "USE_DEP=true"
+  run_m "deleted-lean-local" "$meta_dir/ws" "$LEAP" lean App/UseLocal.lean; want_m "deleted-lean-local" "USE_LOCAL=false"
+  run_m "deleted-lean-dep" "$meta_dir/ws" "$LEAP" lean App/UseDep.lean; want_m "deleted-lean-dep" "USE_DEP=false"
   # Warm reuse while absent
-  t=$(run_m "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
-  printf '%s\n' "$t" | grep -qF "USE_LOCAL=false"
-  printf '%s\n' "$t" | grep -qF "USE_DEP=false"
+  run_m "deleted-warm" "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep
+  want_m "deleted-warm" "Workspace modules up to date"
+  want_m "deleted-warm" "USE_LOCAL=false"
+  want_m "deleted-warm" "USE_DEP=false"
 
   # Restore files -> invalidates absent entries -> warm reuse after restore
   printf 'hello\n' > "$meta_dir/ws/opt.txt"
   printf 'world\n' > "$meta_dir/ws/local.txt"
-  t=$(run_m "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep)
-  printf '%s\n' "$t" | grep -qF "LOCAL_OPT=true"
-  printf '%s\n' "$t" | grep -qF "USE_LOCAL=true"
-  printf '%s\n' "$t" | grep -qF "USE_DEP=true"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" lean App/UseLocal.lean); printf '%s\n' "$t" | grep -qF "USE_LOCAL=true"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" lean App/UseDep.lean); printf '%s\n' "$t" | grep -qF "USE_DEP=true"
-  t=$(run_m "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
+  run_m "restored-rebuild" "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep
+  want_m "restored-rebuild" "LOCAL_OPT=true"
+  want_m "restored-rebuild" "USE_LOCAL=true"
+  want_m "restored-rebuild" "USE_DEP=true"
+  run_m "restored-lean-local" "$meta_dir/ws" "$LEAP" lean App/UseLocal.lean; want_m "restored-lean-local" "USE_LOCAL=true"
+  run_m "restored-lean-dep" "$meta_dir/ws" "$LEAP" lean App/UseDep.lean; want_m "restored-lean-dep" "USE_DEP=true"
+  run_m "restored-warm" "$meta_dir/ws" "$LEAP" build App.UseLocal App.UseDep
+  want_m "restored-warm" "Workspace modules up to date"
 
   # 2. Cold absent -> warm absent hit -> created -> warm present hit
   printf '%s\n' "$LEAN_TOOLCHAIN" > "$meta_dir/ws-absent/lean-toolchain"
@@ -3755,27 +3770,27 @@ elab "flag_opt!" : term => do
 def hasFlag : Bool := flag_opt!
 run_meta do logInfo m!"FLAG={hasFlag}"
 LEAN
-  t=$(  run_m "$meta_dir/ws-absent" "$LEAP" build Abs.Flag); printf '%s\n' "$t" | grep -qF "FLAG=false"
-  t=$(run_m "$meta_dir/ws-absent" "$LEAP" build Abs.Flag)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
-  printf '%s\n' "$t" | grep -qF "FLAG=false"
+  run_m "absent-cold" "$meta_dir/ws-absent" "$LEAP" build Abs.Flag; want_m "absent-cold" "FLAG=false"
+  run_m "absent-warm" "$meta_dir/ws-absent" "$LEAP" build Abs.Flag
+  want_m "absent-warm" "Workspace modules up to date"
+  want_m "absent-warm" "FLAG=false"
   printf 'on\n' > "$meta_dir/ws-absent/flag.txt"
-  t=$(run_m "$meta_dir/ws-absent" "$LEAP" build Abs.Flag)
-  printf '%s\n' "$t" | grep -qF "FLAG=true"
-  ! printf '%s\n' "$t" | grep -qF "FLAG=false"
-  t=$(run_m "$meta_dir/ws-absent" "$LEAP" build Abs.Flag)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
-  printf '%s\n' "$t" | grep -qF "FLAG=true"
+  run_m "created-rebuild" "$meta_dir/ws-absent" "$LEAP" build Abs.Flag
+  want_m "created-rebuild" "FLAG=true"
+  forbid_m "created-rebuild" "FLAG=false"
+  run_m "created-warm" "$meta_dir/ws-absent" "$LEAP" build Abs.Flag
+  want_m "created-warm" "Workspace modules up to date"
+  want_m "created-warm" "FLAG=true"
 
   # 3. Directory `isDir` and `readDir` fail closed (never serve stale hits)
   mkdir -p "$meta_dir/ws/optdir" "$meta_dir/ws/listdir"
   touch "$meta_dir/ws/listdir/a"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" build App.DirProbe); printf '%s\n' "$t" | grep -qF "DIR_OPT=true"
+  run_m "dir-present" "$meta_dir/ws" "$LEAP" build App.DirProbe; want_m "dir-present" "DIR_OPT=true"
   rmdir "$meta_dir/ws/optdir"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" build App.DirProbe); printf '%s\n' "$t" | grep -qF "DIR_OPT=false"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" build App.ListProbe); printf '%s\n' "$t" | grep -qF "LIST_N=1"
+  run_m "dir-removed" "$meta_dir/ws" "$LEAP" build App.DirProbe; want_m "dir-removed" "DIR_OPT=false"
+  run_m "readdir-1" "$meta_dir/ws" "$LEAP" build App.ListProbe; want_m "readdir-1" "LIST_N=1"
   touch "$meta_dir/ws/listdir/b"
-  t=$(  run_m "$meta_dir/ws" "$LEAP" build App.ListProbe); printf '%s\n' "$t" | grep -qF "LIST_N=2"
+  run_m "readdir-2" "$meta_dir/ws" "$LEAP" build App.ListProbe; want_m "readdir-2" "LIST_N=2"
 
   echo "ok (existing->deleted->restored, absent->created, warm importers & reuse controls, dir/readDir fail-closed)"
 ) 2>&1
@@ -3811,7 +3826,7 @@ facet_detail=$(
       printf '%s\n' "$txt"
       return 1
     fi
-    if ! printf '%s\n' "$txt" | grep -qF "$needle"; then
+    if ! grep -qF "$needle" <<< "$txt"; then
       echo "missing '$needle' in failure output for: $*"
       printf '%s\n' "$txt"
       return 1
@@ -3862,10 +3877,10 @@ LEAN
   # 1. Clean build via module `:olean` facet, then verify warm reuse & downstream consumer
   run_f "$facet_dir/ws" "$LEAP" build App.Main:olean >/dev/null
   t=$(run_f "$facet_dir/ws" "$LEAP" build App.Main)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
+  grep -qF "Workspace modules up to date" <<< "$t"
   t=$(run_f "$facet_dir/ws" "$LEAP" build App.Main:olean)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
-  t=$(  run_f "$facet_dir/ws" "$LEAP" lean App/Consumer.lean); printf '%s\n' "$t" | grep -qF "CONSUMER_OK=42"
+  grep -qF "Workspace modules up to date" <<< "$t"
+  t=$(  run_f "$facet_dir/ws" "$LEAP" lean App/Consumer.lean); grep -qF "CONSUMER_OK=42" <<< "$t"
 
   # 2. Other supported module, library, and executable facet forms (clean + warm)
   run_f "$facet_dir/ws" "$LEAP" build +App.Main:olean >/dev/null
@@ -3878,17 +3893,17 @@ LEAN
   run_f "$facet_dir/ws" "$LEAP" build App:leanArts >/dev/null
   run_f "$facet_dir/ws" "$LEAP" build myexe:exe >/dev/null
   [ -x "$facet_dir/ws/.lake/build/bin/myexe" ]
-  t=$(  HOME="$facet_home" "$facet_dir/ws/.lake/build/bin/myexe"); printf '%s\n' "$t" | grep -qF "MYEXE_OK=42"
+  t=$(  HOME="$facet_home" "$facet_dir/ws/.lake/build/bin/myexe"); grep -qF "MYEXE_OK=42" <<< "$t"
   rm -f "$facet_dir/ws/.lake/build/bin/myexe"
   run_f "$facet_dir/ws" "$LEAP" build myexe:default >/dev/null
   [ -x "$facet_dir/ws/.lake/build/bin/myexe" ]
-  t=$(  HOME="$facet_home" "$facet_dir/ws/.lake/build/bin/myexe"); printf '%s\n' "$t" | grep -qF "MYEXE_OK=42"
+  t=$(  HOME="$facet_home" "$facet_dir/ws/.lake/build/bin/myexe"); grep -qF "MYEXE_OK=42" <<< "$t"
 
   # 3. Filenames/paths containing colons (declared module, declared module + facet, and scratch file)
-  t=$(  run_f "$facet_dir/ws" "$LEAP" build src:v1/ColonMod.lean); printf '%s\n' "$t" | grep -qF "COLON_MOD_OK=7"
+  t=$(  run_f "$facet_dir/ws" "$LEAP" build src:v1/ColonMod.lean); grep -qF "COLON_MOD_OK=7" <<< "$t"
   t=$(run_f "$facet_dir/ws" "$LEAP" build src:v1/ColonMod.lean:olean)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
-  t=$(  run_f "$facet_dir/ws" "$LEAP" lean dir:colon/Scratch.lean); printf '%s\n' "$t" | grep -qF "SCRATCH_COLON_OK"
+  grep -qF "Workspace modules up to date" <<< "$t"
+  t=$(  run_f "$facet_dir/ws" "$LEAP" lean dir:colon/Scratch.lean); grep -qF "SCRATCH_COLON_OK" <<< "$t"
 
   # 4. Unknown, non-buildable, unsupported, and malformed facet diagnostics
   expect_f_fail "$facet_dir/ws" "unknown module facet" "$LEAP" build App.Main:default
@@ -4233,14 +4248,14 @@ LEAN
 
   # 1. Cold build: legacy file sees syntax from `Mid`'s non-public `meta import App.Derive`.
   t=$(run_lpi "$LEAP" build --no-olean App.LegacyUser)
-  printf '%s\n' "$t" | grep -qF "LEGACY_OK=154"
+  grep -qF "LEGACY_OK=154" <<< "$t"
 
   # 2. Warm cache: second build is up to date; editing legacy file rebuilds using cached `Mid`/`Derive`.
   t=$(run_lpi "$LEAP" build --no-olean App.LegacyUser)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
+  grep -qF "Workspace modules up to date" <<< "$t"
   printf '\n-- warm edit\n' >> "$lpi_dir/ws/App/LegacyUser.lean"
   t=$(run_lpi "$LEAP" build --no-olean App.LegacyUser)
-  printf '%s\n' "$t" | grep -qF "LEGACY_OK=154"
+  grep -qF "LEGACY_OK=154" <<< "$t"
 
   # 3. Module-mode negative control: `module` without `import all` must NOT see `App.Derive` syntax.
   set +e
@@ -4248,13 +4263,13 @@ LEAN
   neg_rc=$?
   set -e
   [ "$neg_rc" -ne 0 ] || { echo "ModNeg unexpectedly succeeded: $neg_out"; exit 1; }
-  printf '%s\n' "$neg_out" | grep -qF "unexpected identifier"
+  grep -qF "unexpected identifier" <<< "$neg_out"
 
   # 4. Module-mode explicit `import all`: sees `Mid`'s direct private `meta import App.Derive` (cold & warm).
   t=$(run_lpi "$LEAP" build --no-olean App.ModAll)
-  printf '%s\n' "$t" | grep -qF "MODALL_OK=77"
+  grep -qF "MODALL_OK=77" <<< "$t"
   t=$(run_lpi "$LEAP" build --no-olean App.ModAll)
-  printf '%s\n' "$t" | grep -qF "Workspace modules up to date"
+  grep -qF "Workspace modules up to date" <<< "$t"
 
   echo "ok (legacy transitive private parser import cold+warm, module negative control, explicit import all)"
 ) 2>&1
@@ -4612,24 +4627,24 @@ LEAN
 
   # 1. Prime workspace catalog with Lib/A.lean, then build sibling Lib/B.lean from cached catalog.
   out_a=$(run_scp "$LEAP" build --no-olean Lib/A.lean)
-  printf '%s\n' "$out_a" | grep -qF "Resolving workspace..."
+  grep -qF "Resolving workspace..." <<< "$out_a"
   out_b=$(run_scp "$LEAP" build --no-olean Lib/B.lean)
-  printf '%s\n' "$out_b" | grep -qF "Using cached workspace plan."
-  if printf '%s\n' "$out_b" | grep -qF "Resolving workspace..."; then
+  grep -qF "Using cached workspace plan." <<< "$out_b"
+  if grep -qF "Resolving workspace..." <<< "$out_b"; then
     echo "sibling Lib/B.lean unexpectedly respawned LakeOptions: $out_b"
     exit 1
   fi
 
   # 2. Symlinked file inside library resolves lexically to `Lib.Sym` (both catalog and --reconfigure).
   out_sym=$(run_scp "$LEAP" build --no-olean Lib/Sym.lean)
-  printf '%s\n' "$out_sym" | grep -qF "Using cached workspace plan."
+  grep -qF "Using cached workspace plan." <<< "$out_sym"
   grep -qF '"target":"Lib.Sym"' "$scp_dir/ws/.lake/leap/plan.json"
   run_scp "$LEAP" build --reconfigure --no-olean Lib/Sym.lean >/dev/null
   grep -qF '"target":"Lib.Sym"' "$scp_dir/ws/.lake/leap/plan.json"
 
   # 3. External symlinked workspace root resolves to `Lib.B` and matches --reconfigure.
   out_ext=$(run_scp "$LEAP" build --no-olean "$scp_dir/ws_link/Lib/B.lean")
-  printf '%s\n' "$out_ext" | grep -qF "Using cached workspace plan."
+  grep -qF "Using cached workspace plan." <<< "$out_ext"
   grep -qF '"target":"Lib.B"' "$scp_dir/ws/.lake/leap/plan.json"
   run_scp "$LEAP" build --reconfigure --no-olean "$scp_dir/ws_link/Lib/B.lean" >/dev/null
   grep -qF '"target":"Lib.B"' "$scp_dir/ws/.lake/leap/plan.json"
@@ -4657,7 +4672,7 @@ LEAN
 
   # 5. Double-slash path falls back to LakeOptions so primed catalog matches --reconfigure identically.
   out_ds_cat=$(run_scp "$LEAP" build --no-olean "Lib//B.lean")
-  printf '%s\n' "$out_ds_cat" | grep -qF "Resolving workspace..."
+  grep -qF "Resolving workspace..." <<< "$out_ds_cat"
   plan_ds_cat=$(cat "$scp_dir/ws/.lake/leap/plan.json")
   run_scp "$LEAP" build --reconfigure --no-olean "Lib//B.lean" >/dev/null
   plan_ds_rec=$(cat "$scp_dir/ws/.lake/leap/plan.json")
@@ -4760,7 +4775,7 @@ import NatB.Core
 LEAN
 
   out_both=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/Both.lean)
-  printf '%s\n' "$out_both" | grep -qF "BOTH=1012,1023"
+  grep -qF "BOTH=1012,1023" <<< "$out_both"
   hook_runs=$(wc -l < "$nat_ws/hook.count.log")
   [ "$hook_runs" -eq 1 ] || { echo "expected hook.count to execute once on no-manifest cold build, got $hook_runs"; exit 1; }
   nc_count=$(find "$nat_ws/.lake/leap/natives-check" -mindepth 1 -maxdepth 1 -type d | wc -l)
@@ -4772,33 +4787,33 @@ LEAN
 
   # Subset sibling switches hit both WorkspaceCatalog and per-library natives-check (no new nc dirs, no rebuild).
   out_a1=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyA1.lean)
-  printf '%s\n' "$out_a1" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_a1" | grep -qF "A1=1014"
-  ! printf '%s\n' "$out_a1" | grep -qF "Building native libraries..." || { echo "OnlyA1 rebuilt natives: $out_a1"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_a1"
+  grep -qF "A1=1014" <<< "$out_a1"
+  ! grep -qF "Building native libraries..." <<< "$out_a1" || { echo "OnlyA1 rebuilt natives: $out_a1"; exit 1; }
   out_b=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyB.lean)
-  printf '%s\n' "$out_b" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_b" | grep -qF "B=1026"
-  ! printf '%s\n' "$out_b" | grep -qF "Building native libraries..." || { echo "OnlyB rebuilt natives: $out_b"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_b"
+  grep -qF "B=1026" <<< "$out_b"
+  ! grep -qF "Building native libraries..." <<< "$out_b" || { echo "OnlyB rebuilt natives: $out_b"; exit 1; }
   nc_count2=$(find "$nat_ws/.lake/leap/natives-check" -mindepth 1 -maxdepth 1 -type d | wc -l)
   [ "$nc_count2" -eq 1 ] || { echo "subset switches unexpectedly created extra natives-check dirs: $nc_count2"; exit 1; }
 
   # `:facet` fallback skips inline native build when NatA is already verified.
   out_facet=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyA1.lean:olean)
-  printf '%s\n' "$out_facet" | grep -qF "A1=1014"
-  ! printf '%s\n' "$out_facet" | grep -qF "Building native libraries..." || { echo ":facet fallback rebuilt fresh natives: $out_facet"; exit 1; }
+  grep -qF "A1=1014" <<< "$out_facet"
+  ! grep -qF "Building native libraries..." <<< "$out_facet" || { echo ":facet fallback rebuilt fresh natives: $out_facet"; exit 1; }
 
   # Exclusive C edit #1 to a.c leaves unaffected OnlyB warm directly AND after switching through OnlyA.
   st_b0=$(stat -c '%Y:%i' "$nat_ws/.lake/build/c/b.o")
   st_sh0=$(stat -c '%Y:%i' "$nat_ws/.lake/build/c/shared.o")
   sed -i 's/x + 10/x + 100/' "$nat_ws/c/a.c"
   out_b_direct=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyB.lean)
-  printf '%s\n' "$out_b_direct" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_b_direct" | grep -qF "B=1026"
-  ! printf '%s\n' "$out_b_direct" | grep -qF "Building native libraries..." || { echo "exclusive edit to a.c invalidated OnlyB directly: $out_b_direct"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_b_direct"
+  grep -qF "B=1026" <<< "$out_b_direct"
+  ! grep -qF "Building native libraries..." <<< "$out_b_direct" || { echo "exclusive edit to a.c invalidated OnlyB directly: $out_b_direct"; exit 1; }
 
   out_a1_new=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyA1.lean)
-  printf '%s\n' "$out_a1_new" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_a1_new" | grep -qF "A1=1104"
+  grep -qF "Building native libraries..." <<< "$out_a1_new"
+  grep -qF "A1=1104" <<< "$out_a1_new"
   st_b1=$(stat -c '%Y:%i' "$nat_ws/.lake/build/c/b.o")
   st_sh1=$(stat -c '%Y:%i' "$nat_ws/.lake/build/c/shared.o")
   [ "$st_b0" = "$st_b1" ] || { echo "editing a.c unexpectedly rebuilt b.o"; exit 1; }
@@ -4806,47 +4821,47 @@ LEAN
 
   # Sibling OnlyA2 right after build_natives hits seeded natives-check; OnlyB stays warm after switching through OnlyA.
   out_a2=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyA2.lean)
-  printf '%s\n' "$out_a2" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_a2" | grep -qF "A2=1105"
-  ! printf '%s\n' "$out_a2" | grep -qF "Building native libraries..." || { echo "OnlyA2 after build_natives rebuilt natives: $out_a2"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_a2"
+  grep -qF "A2=1105" <<< "$out_a2"
+  ! grep -qF "Building native libraries..." <<< "$out_a2" || { echo "OnlyA2 after build_natives rebuilt natives: $out_a2"; exit 1; }
   out_b_after_a=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyB.lean)
-  printf '%s\n' "$out_b_after_a" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_b_after_a" | grep -qF "B=1026"
-  ! printf '%s\n' "$out_b_after_a" | grep -qF "Building native libraries..." || { echo "OnlyB after OnlyA rebuilt natives: $out_b_after_a"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_b_after_a"
+  grep -qF "B=1026" <<< "$out_b_after_a"
+  ! grep -qF "Building native libraries..." <<< "$out_b_after_a" || { echo "OnlyB after OnlyA rebuilt natives: $out_b_after_a"; exit 1; }
 
   # Repeated exclusive edit #2 to a.c: rebuilds OnlyA1 and still leaves OnlyB warm.
   sed -i 's/x + 100/x + 200/' "$nat_ws/c/a.c"
   out_a1_r2=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyA1.lean)
-  printf '%s\n' "$out_a1_r2" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_a1_r2" | grep -qF "A1=1204"
+  grep -qF "Building native libraries..." <<< "$out_a1_r2"
+  grep -qF "A1=1204" <<< "$out_a1_r2"
   out_b_r2=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyB.lean)
-  printf '%s\n' "$out_b_r2" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_b_r2" | grep -qF "B=1026"
-  ! printf '%s\n' "$out_b_r2" | grep -qF "Building native libraries..." || { echo "repeated edit to a.c invalidated OnlyB: $out_b_r2"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_b_r2"
+  grep -qF "B=1026" <<< "$out_b_r2"
+  ! grep -qF "Building native libraries..." <<< "$out_b_r2" || { echo "repeated edit to a.c invalidated OnlyB: $out_b_r2"; exit 1; }
 
   # Real shared-input edit (c/shared.c) MUST invalidate BOTH NatB and NatA.
   sed -i 's/+ 1;/+ 5;/' "$nat_ws/c/shared.c"
   out_b_sh=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyB.lean)
-  printf '%s\n' "$out_b_sh" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_b_sh" | grep -qF "B=1030"
+  grep -qF "Building native libraries..." <<< "$out_b_sh"
+  grep -qF "B=1030" <<< "$out_b_sh"
   out_a1_sh=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyA1.lean)
-  printf '%s\n' "$out_a1_sh" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_a1_sh" | grep -qF "A1=1208"
+  grep -qF "Building native libraries..." <<< "$out_a1_sh"
+  grep -qF "A1=1208" <<< "$out_a1_sh"
 
   # Compiler-flag edit in lakefile.lean (-DSCP_FLAG=1 -> -DSCP_FLAG=2) MUST invalidate BOTH NatB and NatA.
   sed -i 's/-DSCP_FLAG=1/-DSCP_FLAG=2/' "$nat_ws/lakefile.lean"
   out_b_flag=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyB.lean)
-  printf '%s\n' "$out_b_flag" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_b_flag" | grep -qF "B=2030"
+  grep -qF "Building native libraries..." <<< "$out_b_flag"
+  grep -qF "B=2030" <<< "$out_b_flag"
   out_a1_flag=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/OnlyA1.lean)
-  printf '%s\n' "$out_a1_flag" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_a1_flag" | grep -qF "A1=2208"
+  grep -qF "Building native libraries..." <<< "$out_a1_flag"
+  grep -qF "A1=2208" <<< "$out_a1_flag"
 
   # Deleting b.o while NatA stays fresh rebuilds ONLY NatB on App/Both.lean (leaving a.o untouched).
   st_a0=$(stat -c '%Y:%i' "$nat_ws/.lake/build/c/a.o")
   rm -f "$nat_ws/.lake/build/c/b.o"
   out_both2=$(run_scp_in "$nat_ws" "$LEAP" build --no-olean App/Both.lean)
-  printf '%s\n' "$out_both2" | grep -qF "BOTH=2206,2027"
+  grep -qF "BOTH=2206,2027" <<< "$out_both2"
   st_a1=$(stat -c '%Y:%i' "$nat_ws/.lake/build/c/a.o")
   [ "$st_a0" = "$st_a1" ] || { echo "rebuilding missing b.o unexpectedly rebuilt a.o"; exit 1; }
 
@@ -4877,21 +4892,21 @@ LEAN
   printf 'import Nat1.Core\n#eval s!"ONE9={Nat1.f 0}"\n' > "$nat9_ws/App/Only1.lean"
 
   out9_cold=$(run_scp_in "$nat9_ws" "$LEAP" build --no-olean App/All9.lean)
-  printf '%s\n' "$out9_cold" | grep -qF "SUM9=45"
+  grep -qF "SUM9=45" <<< "$out9_cold"
   nc9_rows=$(python3 -c 'import glob, json, sys; t = glob.glob(sys.argv[1] + "/*/table.json"); assert len(t) == 1; print(len(json.load(open(t[0]))["rows"]))' "$nat9_ws/.lake/leap/natives-check")
   [ "$nc9_rows" -eq 9 ] || { echo "expected 9 rows in 9-lib natives-check table.json, got $nc9_rows"; exit 1; }
   out9_warm=$(run_scp_in "$nat9_ws" "$LEAP" build --no-olean App/All9.lean)
-  printf '%s\n' "$out9_warm" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out9_warm" | grep -qF "SUM9=45"
-  ! printf '%s\n' "$out9_warm" | grep -qF "Building native libraries..." || { echo "9-lib warm hit self-evicted: $out9_warm"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out9_warm"
+  grep -qF "SUM9=45" <<< "$out9_warm"
+  ! grep -qF "Building native libraries..." <<< "$out9_warm" || { echo "9-lib warm hit self-evicted: $out9_warm"; exit 1; }
   out9_one=$(run_scp_in "$nat9_ws" "$LEAP" build --no-olean App/Only1.lean)
-  printf '%s\n' "$out9_one" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out9_one" | grep -qF "ONE9=1"
-  ! printf '%s\n' "$out9_one" | grep -qF "Building native libraries..." || { echo "9-lib Only1 rebuilt natives: $out9_one"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out9_one"
+  grep -qF "ONE9=1" <<< "$out9_one"
+  ! grep -qF "Building native libraries..." <<< "$out9_one" || { echo "9-lib Only1 rebuilt natives: $out9_one"; exit 1; }
   sed -i 's/x + 1/x + 101/' "$nat9_ws/c/lib1.c"
   out9_edit=$(run_scp_in "$nat9_ws" "$LEAP" build --no-olean App/All9.lean)
-  printf '%s\n' "$out9_edit" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out9_edit" | grep -qF "SUM9=145"
+  grep -qF "Building native libraries..." <<< "$out9_edit"
+  grep -qF "SUM9=145" <<< "$out9_edit"
   check_state_clean "$nat9_ws/.lake/leap"
 
   # Step 9: Workspace with a pre-existing `lake-manifest.json` (like real git-checked-out repos):
@@ -4986,7 +5001,7 @@ LEAN
 
   manifest_before=$(stat -c '%Y:%i' "$nat_in_ws/lake-manifest.json")
   out_in_cold=$(unset LEAN_CC; run_scp_in "$nat_in_ws" "$LEAP" build --no-olean App/Both.lean)
-  printf '%s\n' "$out_in_cold" | grep -qF "IN_BOTH=11,22"
+  grep -qF "IN_BOTH=11,22" <<< "$out_in_cold"
   manifest_after=$(stat -c '%Y:%i' "$nat_in_ws/lake-manifest.json")
   [ "$manifest_before" = "$manifest_after" ] || { echo "pre-existing lake-manifest.json was rewritten on cold build"; exit 1; }
   cold_nat_banners=$(printf '%s\n' "$out_in_cold" | grep -cF "Building native libraries..." || true)
@@ -5002,15 +5017,15 @@ LEAN
   # First cached-plan edit immediately after cold build must hit unified natives-check with zero rebuilds.
   printf '\n-- first edit after cold inline build\n' >> "$nat_in_ws/App/Both.lean"
   out_in_edit=$(unset LEAN_CC; run_scp_in "$nat_in_ws" "$LEAP" build --no-olean App/Both.lean)
-  printf '%s\n' "$out_in_edit" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_in_edit" | grep -qF "IN_BOTH=11,22"
-  ! printf '%s\n' "$out_in_edit" | grep -qF "Building native libraries..." || { echo "first edit after inline cold build missed natives-check: $out_in_edit"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_in_edit"
+  grep -qF "IN_BOTH=11,22" <<< "$out_in_edit"
+  ! grep -qF "Building native libraries..." <<< "$out_in_edit" || { echo "first edit after inline cold build missed natives-check: $out_in_edit"; exit 1; }
 
   # Immediate subset sibling switch also hits unified natives-check with 1 table dir.
   out_in_sub=$(unset LEAN_CC; run_scp_in "$nat_in_ws" "$LEAP" build --no-olean App/OnlyA.lean)
-  printf '%s\n' "$out_in_sub" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_in_sub" | grep -qF "IN_A=13"
-  ! printf '%s\n' "$out_in_sub" | grep -qF "Building native libraries..." || { echo "subset switch after inline cold build missed natives-check: $out_in_sub"; exit 1; }
+  grep -qF "Using cached workspace plan." <<< "$out_in_sub"
+  grep -qF "IN_A=13" <<< "$out_in_sub"
+  ! grep -qF "Building native libraries..." <<< "$out_in_sub" || { echo "subset switch after inline cold build missed natives-check: $out_in_sub"; exit 1; }
   in_nc_count2=$(find "$nat_in_ws/.lake/leap/natives-check" -mindepth 1 -maxdepth 1 -type d | wc -l)
   [ "$in_nc_count2" -eq 1 ] || { echo "expected still 1 unified natives-check dir, got $in_nc_count2"; exit 1; }
 
@@ -5018,9 +5033,9 @@ LEAN
   # must preserve prepared PATH + LAKE_NO_CACHE=1 in rawProc when recreating `env.stamp`.
   rm -f "$nat_in_ws/.lake/build/env.stamp"
   out_in_standalone=$(unset LEAN_CC; run_scp_in "$nat_in_ws" "$LEAP" build --no-olean App/OnlyA.lean)
-  printf '%s\n' "$out_in_standalone" | grep -qF "Using cached workspace plan."
-  printf '%s\n' "$out_in_standalone" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_in_standalone" | grep -qF "IN_A=13"
+  grep -qF "Using cached workspace plan." <<< "$out_in_standalone"
+  grep -qF "Building native libraries..." <<< "$out_in_standalone"
+  grep -qF "IN_A=13" <<< "$out_in_standalone"
   got_standalone_env=$(cat "$nat_in_ws/.lake/build/env.stamp")
   [ "$got_standalone_env" = "$expected_child_env" ] || { echo "standalone native rawProc env mismatch: expected '$expected_child_env', got '$got_standalone_env'"; exit 1; }
 
@@ -5033,8 +5048,8 @@ exec cc "\$@"
 SH
   chmod +x "$nat_in_ws/my-cc.sh"
   out_in_cc=$(LEAN_CC="$nat_in_ws/my-cc.sh" run_scp_in "$nat_in_ws" "$LEAP" build --no-olean App/OnlyA.lean)
-  printf '%s\n' "$out_in_cc" | grep -qF "Building native libraries..."
-  printf '%s\n' "$out_in_cc" | grep -qF "IN_A=13"
+  grep -qF "Building native libraries..." <<< "$out_in_cc"
+  grep -qF "IN_A=13" <<< "$out_in_cc"
   [ -f "$nat_in_ws/cc.ran" ] || { echo "changing LEAN_CC did not rerun native compiler"; exit 1; }
   expected_cc_env="$nat_in_ws/.lake/leap/bin/lean|1|$nat_in_ws/my-cc.sh"
   got_cc_env=$(cat "$nat_in_ws/.lake/build/env.stamp")
@@ -5084,7 +5099,7 @@ sqs_detail=$(
     local needle=$1; shift
     local txt
     txt=$(run_sqs "$@") || { echo "unexpected fail ($*): ${txt: -400}"; exit 1; }
-    if printf '%s\n' "$txt" | grep -qF -- "$needle"; then
+    if grep -qF -- "$needle" <<< "$txt"; then
       echo "unexpected '$needle' in ($*): ${txt: -400}"; exit 1
     fi
   }
@@ -5093,8 +5108,8 @@ sqs_detail=$(
     local txt rc=0
     txt=$(run_sqs "$@") || rc=$?
     [ "$rc" -ne 0 ] || { echo "expected fail ($*) got 0: ${txt: -400}"; exit 1; }
-    printf '%s\n' "$txt" | grep -qF -- "$want_has" || { echo "missing '$want_has' in fail ($*): ${txt: -400}"; exit 1; }
-    if [ -n "$want_lacks" ] && printf '%s\n' "$txt" | grep -qF -- "$want_lacks"; then
+    grep -qF -- "$want_has" <<< "$txt" || { echo "missing '$want_has' in fail ($*): ${txt: -400}"; exit 1; }
+    if [ -n "$want_lacks" ] && grep -qF -- "$want_lacks" <<< "$txt"; then
       echo "unexpected '$want_lacks' in fail ($*): ${txt: -400}"; exit 1
     fi
   }
@@ -5102,8 +5117,8 @@ sqs_detail=$(
     local want_has=$1 want_lacks=$2; shift 2
     local txt
     txt=$(run_sqs "$@") || { echo "unexpected fail ($*): ${txt: -400}"; exit 1; }
-    printf '%s\n' "$txt" | grep -qF -- "$want_has" || { echo "missing '$want_has' in ($*): ${txt: -400}"; exit 1; }
-    if [ -n "$want_lacks" ] && printf '%s\n' "$txt" | grep -qF -- "$want_lacks"; then
+    grep -qF -- "$want_has" <<< "$txt" || { echo "missing '$want_has' in ($*): ${txt: -400}"; exit 1; }
+    if [ -n "$want_lacks" ] && grep -qF -- "$want_lacks" <<< "$txt"; then
       echo "unexpected '$want_lacks' in ($*): ${txt: -400}"; exit 1
     fi
   }
@@ -5272,16 +5287,16 @@ LEAN
   stock_pend_rc=0
   stock_pend_out=$(cd "$ws" && PATH="$TC:$PATH" "$TC/lake" env "$TC/lean" -DmaxHeartbeats=20000 App/StagedQueryPendingLow.lean 2>&1) || stock_pend_rc=$?
   [ "$stock_pend_rc" -ne 0 ] || { echo "stock StagedQueryPendingLow unexpectedly succeeded"; exit 1; }
-  printf '%s\n' "$stock_pend_out" | grep -qF "(kernel) deterministic timeout" || { echo "stock missing kernel timeout: $stock_pend_out"; exit 1; }
-  ! printf '%s\n' "$stock_pend_out" | grep -qF "wrong published declaration" || { echo "stock publication check failed: $stock_pend_out"; exit 1; }
+  grep -qF "(kernel) deterministic timeout" <<< "$stock_pend_out" || { echo "stock missing kernel timeout: $stock_pend_out"; exit 1; }
+  ! grep -qF "wrong published declaration" <<< "$stock_pend_out" || { echo "stock publication check failed: $stock_pend_out"; exit 1; }
 
   for run_idx in 1 2; do
     txt_lp=""
     rc_lp=0
     txt_lp=$(run_sqs "$LEAP" lean App/StagedQueryPendingLow.lean) || rc_lp=$?
     [ "$rc_lp" -ne 0 ] || { echo "leap lean StagedQueryPendingLow run $run_idx unexpectedly passed"; exit 1; }
-    printf '%s\n' "$txt_lp" | grep -qF "(kernel) deterministic timeout" || { echo "leap lean missing kernel timeout (run $run_idx): ${txt_lp: -400}"; exit 1; }
-    ! printf '%s\n' "$txt_lp" | grep -qF "wrong published declaration" || { echo "leap lean publication mismatch (run $run_idx): ${txt_lp: -400}"; exit 1; }
+    grep -qF "(kernel) deterministic timeout" <<< "$txt_lp" || { echo "leap lean missing kernel timeout (run $run_idx): ${txt_lp: -400}"; exit 1; }
+    ! grep -qF "wrong published declaration" <<< "$txt_lp" || { echo "leap lean publication mismatch (run $run_idx): ${txt_lp: -400}"; exit 1; }
     dep_cnt=$(printf '%s\n' "$txt_lp" | grep -cF 'Variable name `unusedDepVar`' || true)
     [ "$dep_cnt" -eq 1 ] || { echo "leap lean StagedQueryPendingLow expected 1 unusedDepVar (got $dep_cnt, run $run_idx): ${txt_lp: -400}"; exit 1; }
 

@@ -15,6 +15,7 @@ pub mod driver;
 pub mod equiv;
 pub(crate) mod export;
 pub(crate) mod executable;
+pub(crate) mod found;
 #[cfg(test)]
 mod format_fixtures;
 pub(crate) mod interface;
