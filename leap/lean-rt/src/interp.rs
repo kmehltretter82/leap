@@ -5533,7 +5533,7 @@ mod tests {
         // Each scenario: whether it is an overflow, and whether the kernel raised it (and the handler reports it).
         for (scenario, overflow, reported) in [("null", false, true), ("kill", false, false), ("overflow", true, true), ("fiber guard", true, true)] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "interp::tests::segmentation_faults_other_than_stack_overflows_take_their_default_action", "--nocapture"])
+                .args(["--exact", "interp::tests::segmentation_faults_other_than_stack_overflows_take_their_default_action", "--test-threads=1", "--nocapture"])
                 .env("LEAN_RT_SEGV", scenario).output().unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
             let signal = if overflow { libc::SIGABRT } else { libc::SIGSEGV };

@@ -1381,7 +1381,7 @@ pub fn user_temp_dir() -> io::Result<PathBuf> {
 
 /// Whether process `pid` exists (and, when `ignore_zombie` is true, is not a zombie).
 pub fn pid_alive(pid: u32, ignore_zombie: bool) -> bool {
-    if pid == 0 {
+    if pid == 0 || pid > libc::pid_t::MAX as u32 {
         return false;
     }
     #[cfg(target_os = "linux")]

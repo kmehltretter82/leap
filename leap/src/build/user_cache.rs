@@ -1428,7 +1428,9 @@ impl UserCache {
             let clean_abs = normalize_source(&read.abs);
             let (kind, stored_path, check_path) = if !read.raw.is_absolute() {
                 let expected = normalize_source(&canon_ws.join(&read.raw));
-                if clean_abs != expected {
+                let matches_lexical = !read.raw.components().any(|c| matches!(c, std::path::Component::ParentDir))
+                    && clean_abs == normalize_source(&norm_ws.join(&read.raw));
+                if clean_abs != expected && !matches_lexical {
                     return false;
                 }
                 ("cwd", read.raw.clone(), expected)

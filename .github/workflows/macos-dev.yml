@@ -64,11 +64,11 @@ jobs:
           else
             echo "hit=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Test leap-sys, lean-rt, lean-native crates
+      - name: Test kernel, leap-sys, lean-rt, lean-native crates
         if: steps.tree.outputs.hit != 'true'
-        continue-on-error: true
         run: |
           set -euo pipefail
+          (cd kernel && cargo test --release --locked)
           (cd leap/leap-sys && cargo test --release --lib -- --test-threads=1)
           (cd leap/lean-rt && cargo test --release --lib --bins)
           (cd leap/lean-native && cargo test --release --lib)
@@ -174,83 +174,7 @@ jobs:
           SCRATCH="$WORK/scratch" bash bench/leap-build/smoke.sh
           echo "MACOS FULL END-TO-END BUILD + SMOKE SUCCEEDED!"
 
-      - name: Probe XNU siginfo_t for kill vs hardware SIGSEGV
+      - name: Test leap-elab and leap-launch unit tests on macOS
         run: |
           set -euo pipefail
-          WORK=$(mktemp -d)
-          trap 'rm -rf "$WORK"' EXIT
-          sw_vers
-          csrutil status || true
-          DevToolsSecurity -status || true
-          id
-          cat > "$WORK/sigprobe.c" <<'EOF'
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <signal.h>
-          #include <unistd.h>
-          #include <sys/mman.h>
-          #include <sys/ucontext.h>
-          static void h(int sig, siginfo_t *info, void *uctx) {
-              ucontext_t *uc = (ucontext_t *)uctx;
-              unsigned long long far = uc->uc_mcontext->__es.__far;
-              unsigned int esr = uc->uc_mcontext->__es.__esr;
-              unsigned int exc = uc->uc_mcontext->__es.__exception;
-              char buf[512];
-              int n = snprintf(buf, sizeof(buf),
-                  "sig=%d si_code=%d si_errno=%d si_pid=%d(self=%d) si_uid=%u si_status=%d si_addr=%p far=0x%llx esr=0x%x(ec=0x%x) exc=%u\n",
-                  sig, info->si_code, info->si_errno, (int)info->si_pid, (int)getpid(),
-                  (unsigned)info->si_uid, info->si_status, info->si_addr, far, esr, esr >> 26, exc);
-              (void)write(1, buf, n);
-              _exit(0);
-          }
-          int main(int argc, char **argv) {
-              struct sigaction sa;
-              memset(&sa, 0, sizeof(sa));
-              sa.sa_sigaction = h;
-              sa.sa_flags = SA_SIGINFO;
-              sigaction(SIGSEGV, &sa, NULL);
-              sigaction(SIGBUS, &sa, NULL);
-              const char *mode = argv[1];
-              if (strcmp(mode, "null") == 0) {
-                  volatile int *p = NULL;
-                  (void)*p;
-              } else if (strcmp(mode, "guard") == 0) {
-                  volatile char *p = mmap(NULL, 16384, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
-                  (void)*p;
-              } else if (strcmp(mode, "kill") == 0) {
-                  kill(getpid(), SIGSEGV);
-              } else if (strcmp(mode, "fault_then_kill") == 0) {
-                  volatile char *p = mmap(NULL, 16384 * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-                  p[0] = 1; p[16384] = 2; p[32768] = 3;
-                  kill(getpid(), SIGSEGV);
-              }
-              return 1;
-          }
-          EOF
-          cc -O2 -o "$WORK/sigprobe" "$WORK/sigprobe.c"
-          for m in null guard kill fault_then_kill; do
-            printf "%s: " "$m"
-            "$WORK/sigprobe" "$m" || true
-          done
-
-      - name: Test leap-elab unit tests on macOS
-        run: |
-          set -euo pipefail
-          (cd leap && cargo test --release --lib --bins --no-run)
-          python3 - <<'PY'
-          import os, signal, subprocess, sys
-          p = subprocess.Popen(
-              ["cargo", "test", "--release", "--lib", "--bins", "--no-fail-fast"],
-              cwd="leap", start_new_session=True,
-          )
-          try:
-              rc = p.wait(timeout=240)
-              sys.exit(rc)
-          except subprocess.TimeoutExpired:
-              print("\n=== UNIT TESTS TIMED OUT AFTER 240s ===", flush=True)
-              try: os.killpg(p.pid, signal.SIGKILL)
-              except OSError: pass
-              p.wait()
-              sys.exit(124)
-          PY
+          (cd leap && cargo test --release --lib --bins)
