@@ -4173,7 +4173,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     let lint_mode = std::env::var("LEAP_TEST_LINT_MODE");
     let reader_available = matches!(lint_mode.as_deref(), Ok("worker"));
     let mut pipeline = CommandPipeline {
-        proofs: Proofs::new(), pending_lints: Default::default(), lints: LintResults::default(),
+        proofs: Proofs::default(), pending_lints: Default::default(), lints: LintResults::default(),
     };
     pipeline.lints.trace = reader_available;
     let forks = crate::elab::lean_meta::proof_child::planned(m);
@@ -4980,40 +4980,6 @@ struct Proofs {
 }
 
 impl Proofs {
-    fn new() -> Self {
-        let mut proofs = Self::default();
-        match std::env::var("LEAP_TEST_PROOF_WORKERS").as_deref() {
-            Ok("auto") => proofs.unavailable = recovery::module_width() < 3,
-            Err(_) => proofs.unavailable = true,
-            Ok(n) => {
-                proofs.width = n.parse().expect("LEAP_TEST_PROOF_WORKERS is auto or a reader count");
-                proofs.unavailable = proofs.width == 0;
-                proofs.forced = proofs.width != 0;
-            }
-        }
-        proofs
-    }
-
-    fn admit(&mut self, start: usize, total: usize) -> bool {
-        if let Some(lane) = &self.lane { return !lane.retired(); }
-        if self.width != 0 { return true; }
-        if !self.admission.ready(start, total) { return false; }
-        let limit = recovery::module_width();
-        let mut count = super::completion::proof_readers(limit, leap_sys::memory::available_memory());
-        if recovery::in_lane() {
-            self.slots = recovery::proof_slots(limit, count);
-            count = self.slots.len();
-        }
-        // One reader still serializes the whole sequence of bodies.
-        self.admission.attempts.published(count >= 2);
-        if count < 2 {
-            self.slots.clear();
-            return false;
-        }
-        self.width = count;
-        true
-    }
-
     fn push(&mut self, command: ProofCommand) {
         self.pending.push_back(command);
         self.max_pending = self.max_pending.max(self.pending.len());
