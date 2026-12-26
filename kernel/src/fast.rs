@@ -125,6 +125,7 @@ struct Pool {
     equal: rustc_hash::FxHashSet<(Id, Id)>,
     declined: rustc_hash::FxHashSet<(Id, Id)>,
     checked: Vec<Option<Id>>,
+    statements: FxHashMap<Id, Id>,
     rows: Rows,
     levels: crate::arena::Arena<Univ>,
     level_ids: FxHashMap<Univ, Id>,
@@ -140,12 +141,15 @@ struct Pool {
 
 impl Pool {
     fn recycle(&mut self) {
-        if self.terms.len() > 4096
-            || self.imported.len() > 8192
-            || self.rows.len() > 4096
-            || self.levels.len() > 4096
-            || self.equal.len() > 4096
-            || self.instances.len() > 4096
+        // A pool reset invalidates all handles. Reuse the backing allocations
+        // for ordinary batches, releasing unusually large jobs.
+        if self.terms.len() > 65_536
+            || self.imported.len() > 131_072
+            || self.rows.len() > 65_536
+            || self.rows.data.len() > 393_216
+            || self.levels.len() > 65_536
+            || self.equal.len() > 65_536
+            || self.instances.len() > 65_536
         {
             *self = Self::default();
             return;
@@ -157,6 +161,7 @@ impl Pool {
         self.equal.clear();
         self.declined.clear();
         self.checked.clear();
+        self.statements.clear();
         self.rows.clear();
         assert!(self.levels.truncate(0));
         self.level_ids.clear();
@@ -277,6 +282,12 @@ struct Core<'a> {
     env: &'a Environment,
     p: Pool,
 }
+enum Comparison {
+    Identical,
+    Equal,
+    Reduce(Id, Id),
+}
+
 impl Core<'_> {
     fn universe(&mut self, l: Id, params: &[Id], args: &[Id], d: u32) -> Option<Id> {
         self.p.tick(d)?;
@@ -817,7 +828,27 @@ impl Core<'_> {
         let (k, a, b) = self.p.terms[v as usize].parts();
         let w = match k {
             PROJ => {
-                let s = self.delta(a, d + 1)?;
+                // Reduce the receiver until the projection can select a field
+                // or no further head reduction is available. Keep the enclosing
+                // application intact until this receiver walk finishes.
+                let mut s = self.delta(a, d + 1)?;
+                for _ in 0..31 {
+                    if let (CONST, n, _) = self.p.terms[self.spine(s).0 as usize].parts()
+                        && matches!(
+                            self.env.get_opt(n)?.kind,
+                            crate::env::Kind::Constructor { .. }
+                        )
+                    {
+                        break;
+                    }
+                    let Some(next) = self.delta(s, d + 1) else {
+                        break;
+                    };
+                    if next == s {
+                        return None;
+                    }
+                    s = next;
+                }
                 self.project_field(s, b, d + 1)?
             }
             CONST => {
@@ -898,15 +929,34 @@ impl Core<'_> {
             _ => (0, 0),
         }
     }
-    // Two independently checked inhabitants of one proposition are
-    // interchangeable. Never infer a proof type from its expected target.
+    // Conversion can ask for the statement of an application whose
+    // arguments are checked independently by the original typing traversal.
+    // These answers cannot discharge any of those checks.
+    fn statement(&mut self, v: Id, d: u32) -> Option<Id> {
+        self.p.tick(d)?;
+        if let Some(ty) = self.p.checked[v as usize] {
+            return Some(ty);
+        }
+        let (APP, h, args) = self.p.terms[v as usize].parts() else {
+            return self.infer(v, d + 1);
+        };
+        if let Some(&ty) = self.p.statements.get(&v) {
+            return Some(ty);
+        }
+        let ty = self.statement(h, d + 1)?;
+        let ty = self.telescope::<false>(ty, args, d)?;
+        self.p.statements.insert(v, ty);
+        Some(ty)
+    }
     fn proof_pair(&mut self, x: Id, y: Id, d: u32) -> Option<()> {
         self.p.tick(d)?;
-        let ty = self.infer(x, d + 1)?;
-        if self.sort(ty, d + 1)? != 0 {
+        let ty = self.statement(x, d + 1)?;
+        let sort = self.statement(ty, d + 1)?;
+        let sort = self.expose(sort, SORT, d + 1)?;
+        if self.p.terms[sort as usize].parts().1 != 0 {
             return None;
         }
-        let other = self.infer(y, d + 1)?;
+        let other = self.statement(y, d + 1)?;
         self.equal(ty, other, d + 1)
     }
     fn eta(&mut self, lambda: Id, function: Id, d: u32) -> Option<()> {
@@ -927,7 +977,7 @@ impl Core<'_> {
         let right = self.p.term(APP, function, row)?;
         self.equal(left, right, d + 1)
     }
-    fn mismatch(&mut self, x: Id, y: Id, d: u32) -> Option<()> {
+    fn mismatch(&mut self, x: Id, y: Id, d: u32) -> Option<Comparison> {
         let a = self.rank(x);
         let b = self.rank(y);
         let mut u = x;
@@ -941,21 +991,24 @@ impl Core<'_> {
         if a < b && v == y {
             u = self.delta(x, d + 1).unwrap_or(x);
         }
+        if self.p.exhausted {
+            return None;
+        }
         if u == x && v == y {
             let left = self.p.terms[x as usize].parts().0;
             let right = self.p.terms[y as usize].parts().0;
             if left == LAM && right != LAM {
-                return self.eta(x, y, d + 1);
+                return self.eta(x, y, d + 1).map(|_| Comparison::Equal);
             }
             if right == LAM && left != LAM {
-                return self.eta(y, x, d + 1);
+                return self.eta(y, x, d + 1).map(|_| Comparison::Equal);
             }
             if matches!(left, SORT | PI | NAT | LAM) || matches!(right, SORT | PI | NAT | LAM) {
                 return None;
             }
-            return self.proof_pair(x, y, d + 1);
+            return self.proof_pair(x, y, d + 1).map(|_| Comparison::Equal);
         }
-        self.equal(u, v, d + 1)
+        Some(Comparison::Reduce(u, v))
     }
     fn equal(&mut self, l: Id, r: Id, d: u32) -> Option<()> {
         if l == r || self.p.equal.contains(&(l, r)) {
@@ -967,30 +1020,63 @@ impl Core<'_> {
         if !self.p.declined.is_empty() && self.p.declined.contains(&key) {
             return None;
         }
-        let result = self.compare_pair(l, r, d);
-        if result.is_none() && !self.p.exhausted {
-            self.p.declined.insert(key);
+        let mut current = (l, r);
+        let mut path = SmallVec::<[(Id, Id); 4]>::new();
+        loop {
+            let (x, y) = current;
+            match self.compare_pair(x, y, d) {
+                None => {
+                    if !self.p.exhausted {
+                        self.p.declined.insert((x.min(y), x.max(y)));
+                        for (a, b) in path {
+                            self.p.declined.insert((a.min(b), a.max(b)));
+                        }
+                    }
+                    return None;
+                }
+                Some(Comparison::Identical) => break,
+                Some(Comparison::Equal) => {
+                    self.p.equal.insert(current);
+                    break;
+                }
+                Some(Comparison::Reduce(a, b)) => {
+                    // Only head reduction advances this loop. Congruence,
+                    // binders and proof obligations retain their depth budget.
+                    path.push(current);
+                    if a == b || self.p.equal.contains(&(a, b)) {
+                        break;
+                    }
+                    if self.p.declined.contains(&(a.min(b), a.max(b))) {
+                        for (x, y) in path {
+                            self.p.declined.insert((x.min(y), x.max(y)));
+                        }
+                        return None;
+                    }
+                    current = (a, b);
+                }
+            }
         }
-        result
+        for pair in path {
+            self.p.equal.insert(pair);
+        }
+        Some(())
     }
-    fn compare_pair(&mut self, l: Id, r: Id, d: u32) -> Option<()> {
+    fn compare_pair(&mut self, l: Id, r: Id, d: u32) -> Option<Comparison> {
         self.p.tick(d)?;
         let x = self.whnf(l, d + 1)?;
         let y = self.whnf(r, d + 1)?;
         if x == y {
-            return Some(());
+            return Some(Comparison::Identical);
         }
         let (k, a, b) = self.p.terms[x as usize].parts();
         let (j, c, f) = self.p.terms[y as usize].parts();
         if k != j {
-            self.mismatch(x, y, d + 1)?;
-            self.p.equal.insert((l, r));
-            return Some(());
+            return self.mismatch(x, y, d + 1);
         }
         match k {
             PROJ if b == f => {
                 if self.equal(a, c, d + 1).is_none() {
-                    self.mismatch(x, y, d + 1)?;
+                    return self.mismatch(x, y, d + 1);
                 }
             }
             PI | LAM => {
@@ -1027,7 +1113,7 @@ impl Core<'_> {
                     if self.p.exhausted {
                         return None;
                     }
-                    self.mismatch(x, y, d + 1)?;
+                    return self.mismatch(x, y, d + 1);
                 }
             }
             SORT if crate::verified_universe::equivalent(&self.p.levels, a, c) => {}
@@ -1041,10 +1127,11 @@ impl Core<'_> {
                             u == v || crate::verified_universe::equivalent(&self.p.levels, u, v)
                         }) => {}
             NAT if self.t.nat_literal(b) == self.t.nat_literal(f) => {}
-            _ => self.mismatch(x, y, d + 1)?,
+            _ => {
+                return self.mismatch(x, y, d + 1);
+            }
         }
-        self.p.equal.insert((l, r));
-        Some(())
+        Some(Comparison::Equal)
     }
     fn sort(&mut self, v: Id, d: u32) -> Option<Id> {
         let ty = self.infer(v, d + 1)?;
@@ -1162,7 +1249,7 @@ impl Core<'_> {
     }
     // Instantiating a Pi can expose another source Pi. Keep its substitution
     // on the stack until the result is needed or the spine changes shape.
-    fn apply_type(&mut self, mut ty: Id, args: Id, d: u32) -> Option<Id> {
+    fn telescope<const CHECK: bool>(&mut self, mut ty: Id, args: Id, d: u32) -> Option<Id> {
         let n = self.p.rows[args as usize].len();
         let mut i = 0;
         while i < n {
@@ -1172,7 +1259,9 @@ impl Core<'_> {
                 return None;
             }
             let arg = self.p.rows[args as usize][i];
-            self.check(arg, dom, d + 1)?;
+            if CHECK {
+                self.check(arg, dom, d + 1)?;
+            }
             i += 1;
             if i == n {
                 return self.open(body, arg, d + 1);
@@ -1189,9 +1278,13 @@ impl Core<'_> {
                 let NodeView::Pi(domain, next) = self.t.try_view_node(e)? else {
                     break;
                 };
-                let expected = self.read(domain, inst, &frame[n - i..], d + 1)?;
                 let x = self.p.rows[args as usize][i];
-                self.check(x, expected, d + 1)?;
+                if CHECK {
+                    let expected = self.read(domain, inst, &frame[n - i..], d + 1)?;
+                    self.check(x, expected, d + 1)?;
+                } else {
+                    self.p.tick(d + 1)?;
+                }
                 i += 1;
                 frame[n - i] = x;
                 e = next;
@@ -1239,7 +1332,7 @@ impl Core<'_> {
             }
             APP => {
                 let ty = self.infer(a, d + 1)?;
-                self.apply_type(ty, b, d)?
+                self.telescope::<true>(ty, b, d)?
             }
             _ => return None,
         };
@@ -1730,17 +1823,17 @@ mod tests {
         let h = c.p.local(a, 0).unwrap();
         let fun = c.read(ty, ROOT, &[], 0).unwrap();
         let good = c.p.row(smallvec::smallvec![a, h, b]);
-        assert_eq!(c.apply_type(fun, good, 0), Some(a));
+        assert_eq!(c.telescope::<true>(fun, good, 0), Some(a));
         let split = c.read(interrupted, ROOT, &[], 0).unwrap();
-        assert_eq!(c.apply_type(split, good, 0), Some(a));
+        assert_eq!(c.telescope::<true>(split, good, 0), Some(a));
         let wrong_domain = c.p.row(smallvec::smallvec![b, h, a]);
-        assert_eq!(c.apply_type(fun, wrong_domain, 0), None);
+        assert_eq!(c.telescope::<true>(fun, wrong_domain, 0), None);
         let unused_bad = c.p.row(smallvec::smallvec![a, h, h]);
-        assert_eq!(c.apply_type(fun, unused_bad, 0), None);
+        assert_eq!(c.telescope::<true>(fun, unused_bad, 0), None);
         let partial = c.p.row(smallvec::smallvec![a, h]);
-        let rest = c.apply_type(fun, partial, 0).unwrap();
+        let rest = c.telescope::<true>(fun, partial, 0).unwrap();
         let end = c.p.row(smallvec::smallvec![b]);
-        assert_eq!(c.apply_type(rest, end, 0), Some(a));
+        assert_eq!(c.telescope::<true>(rest, end, 0), Some(a));
     }
 
     #[test]
@@ -2362,5 +2455,282 @@ mod tests {
             let expected = c.p.term(SORT, level, 0).unwrap();
             assert_eq!(c.delta(v, 0), Some(expected));
         }
+    }
+    #[test]
+    fn statement_hits_never_discharge_erased_argument_checks() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let p = t.node(Node::Bound(1));
+        let inner = t.node(Node::Pi(prop, p));
+        let ty = t.node(Node::Pi(prop, inner));
+        let mut env = Environment::new();
+        env.insert(declaration(ty)).unwrap();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let domain = c.read(prop, ROOT, &[], 0).unwrap();
+        let proposition = c.p.local(domain, 0).unwrap();
+        let proof = c.p.local(proposition, 0).unwrap();
+        let f = c.p.term(CONST, 1, 0).unwrap();
+        let bad = c.apply_many(f, &[proposition, domain]).unwrap();
+        let good = c.apply_many(f, &[proposition, proposition]).unwrap();
+        for v in [bad, good] {
+            assert_eq!(c.statement(v, 0), Some(proposition));
+            assert_eq!(c.p.statements.get(&v), Some(&proposition));
+            assert!(c.equal(v, proof, 0).is_some());
+            assert_eq!(c.p.checked[v as usize], None);
+        }
+        assert!(c.check(bad, proposition, 0).is_none());
+        assert_eq!(c.p.checked[bad as usize], None);
+        assert!(c.check(good, proposition, 0).is_some());
+        assert_eq!(c.p.checked[good as usize], Some(proposition));
+        assert!(c.infer(bad, 0).is_none());
+        c.p.recycle();
+        assert!(c.p.statements.is_empty());
+    }
+    #[test]
+    fn projection_reduces_the_receiver_chain_and_preserves_its_obligations() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let mut env = Environment::new();
+        let mut family = declaration(ty);
+        family.kind = Kind::Inductive {
+            params: 0,
+            indices: 0,
+            ctors: vec![2],
+            recursive: false,
+            nested: 0,
+            all: vec![1],
+            result: one,
+            index: 0,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: true,
+            has_eta: true,
+            has_large_elim: true,
+        };
+        env.insert(family).unwrap();
+        let st = t.constant(1, &[]);
+        let mut constructor = declaration(t.node(Node::Pi(ty, st)));
+        constructor.name = 2;
+        constructor.kind = Kind::Constructor {
+            induct: 1,
+            params: 0,
+            fields: 1,
+        };
+        env.insert(constructor).unwrap();
+        let mk = t.constant(2, &[]);
+        let mut value = t.app(mk, prop);
+        for n in 3..=12 {
+            let mut def = declaration(st);
+            def.name = n;
+            def.kind = Kind::Definition {
+                value,
+                hints: crate::env::Hints::Regular(n),
+            };
+            env.insert(def).unwrap();
+            value = t.constant(n, &[]);
+        }
+        let source = t.node(Node::Proj(1, 0, value));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let x = c.read(source, ROOT, &[], 0).unwrap();
+        let expected = c.read(prop, ROOT, &[], 0).unwrap();
+        assert_eq!(c.delta(x, 0), Some(expected));
+        assert_eq!(c.p.checked[x as usize], None);
+        let target = c.read(ty, ROOT, &[], 0).unwrap();
+        assert_eq!(c.infer(x, 0), Some(target));
+    }
+    #[test]
+    fn head_reduction_spends_steps_without_spending_recursion_depth() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let mut env = Environment::new();
+        let mut value = prop;
+        for n in 1..=180 {
+            let mut def = declaration(ty);
+            def.name = n;
+            def.kind = Kind::Definition {
+                value,
+                hints: crate::env::Hints::Regular(n),
+            };
+            env.insert(def).unwrap();
+            value = t.constant(n, &[]);
+        }
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let x = c.read(value, ROOT, &[], 0).unwrap();
+        let expected = c.read(prop, ROOT, &[], 0).unwrap();
+        c.p.steps = 32750;
+        assert!(c.equal(x, expected, 0).is_none());
+        assert!(c.p.exhausted && c.p.declined.is_empty() && c.p.equal.is_empty());
+        c.p.exhausted = false;
+        c.p.steps = 0;
+        assert!(c.equal(x, expected, 0).is_some());
+        assert!(!c.p.exhausted && c.p.steps >= 180);
+        assert!(c.p.equal.contains(&(x, expected)));
+    }
+    #[test]
+    fn recycling_a_full_batch_keeps_storage_without_reusing_handles() {
+        let mut p = Pool::default();
+        for i in 0..32_769 {
+            let v = p.term(CONST, i, 0).unwrap();
+            p.imported.insert((ROOT, i, 0), v);
+            p.checked[v as usize] = Some(v);
+            p.statements.insert(v, v);
+            p.equal.insert((v, 0));
+            p.declined.insert((0, v));
+        }
+        let capacity = p.imported.capacity();
+        p.recycle();
+        assert_eq!(p.imported.capacity(), capacity);
+        assert!(p.imported.is_empty() && p.checked.is_empty() && p.statements.is_empty());
+        assert!(p.equal.is_empty() && p.declined.is_empty());
+        assert_eq!(p.term(CONST, 32_768, 0), Some(0));
+        assert_eq!(p.checked, &[None]);
+    }
+    #[test]
+    fn exhausted_second_delta_cannot_publish_declines() {
+        check_second_delta(false);
+    }
+    #[test]
+    fn exhausted_second_delta_cannot_publish_equality() {
+        check_second_delta(true);
+    }
+    fn check_second_delta(same: bool) {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let p = t.constant(1, &[]);
+        let q = t.constant(2, &[]);
+        let x = t.constant(3, &[]);
+        let y = t.constant(4, &[]);
+        for n in 1..=4 {
+            let mut decl = declaration(prop);
+            decl.name = n;
+            if n >= 3 {
+                decl.kind = Kind::Definition {
+                    value: if same || n == 3 { p } else { q },
+                    hints: crate::env::Hints::Regular(1),
+                };
+            }
+            env.insert(decl).unwrap();
+        }
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let [a, l, r] = [p, x, y].map(|e| c.read(e, ROOT, &[], 0).unwrap());
+        assert_eq!(c.delta(l, 0), Some(a));
+        assert_eq!(c.equal(a, r, 0).is_some(), same);
+        assert_eq!(c.p.equal.contains(&(a, r)), same);
+        assert_eq!(c.p.declined.contains(&(a.min(r), a.max(r))), !same);
+        let path_key = (l.min(r), l.max(r));
+        assert!(!c.p.declined.contains(&path_key));
+        assert!(!c.p.equal.contains(&(l, r)));
+        // compare_pair, two whnfs, cached left delta. Right delta hits the limit.
+        c.p.steps = 32763;
+        let result = c.equal(l, r, 0);
+        assert!(c.p.exhausted);
+        assert!(!c.p.equal.contains(&(l, r)));
+        assert_eq!(result, None);
+        assert!(!c.p.declined.contains(&path_key));
+    }
+    #[test]
+    fn statement_hits_require_independent_dependent_argument_checks() {
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let p = t.constant(1, &[]);
+        let q = t.constant(2, &[]);
+        let hp = t.constant(3, &[]);
+        let hq = t.constant(4, &[]);
+        let f = t.constant(5, &[]);
+        let family = t.constant(6, &[]);
+        let var0 = t.node(Node::Bound(0));
+        let var1 = t.node(Node::Bound(1));
+        let tail = t.node(Node::Pi(var0, var1));
+        let function_ty = t.node(Node::Pi(prop, tail));
+        let family_ty = t.node(Node::Pi(p, prop));
+        for (name, ty) in [
+            (1, prop),
+            (2, prop),
+            (3, p),
+            (4, q),
+            (5, function_ty),
+            (6, family_ty),
+        ] {
+            let mut decl = declaration(ty);
+            decl.name = name;
+            env.insert(decl).unwrap();
+        }
+        let partial = t.app(f, p);
+        let bad = t.app(partial, hq);
+        let good = t.app(partial, hp);
+        let invalid_ty = t.app(family, bad);
+        let valid_ty = t.app(family, hp);
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let [pr, h, wrong, b, u, v, head] = [p, hp, hq, bad, invalid_ty, valid_ty, partial]
+            .map(|e| c.read(e, ROOT, &[], 0).unwrap());
+        let nested = c.apply_many(head, &[wrong]).unwrap();
+        assert_ne!(nested, b);
+        for term in [b, nested] {
+            assert_eq!(c.statement(term, 0), Some(pr));
+            assert_eq!(c.equal(term, h, 0), Some(()));
+            assert!(c.p.equal.contains(&(term, h)));
+        }
+        assert_eq!(c.equal(u, v, 0), Some(()));
+        assert!(c.p.equal.contains(&(u, v)));
+        assert_eq!(c.equal(h, wrong, 0), None);
+        assert_eq!(c.run(&declaration(p), Some(bad), true), None);
+        c.p.steps = 0;
+        c.p.exhausted = false;
+        c.p.declined.clear();
+        assert_eq!(c.equal(u, v, 0), Some(()));
+        assert_eq!(c.run(&declaration(invalid_ty), None, false), None);
+        assert_eq!(c.run(&declaration(p), Some(bad), true), None);
+        assert_eq!(c.run(&declaration(p), Some(good), true), Some(()));
+        for term in [b, nested, u] {
+            assert_eq!(c.infer(term, 0), None);
+            assert!(c.p.checked[term as usize].is_none());
+        }
+        assert!(!c.p.exhausted);
     }
 }
