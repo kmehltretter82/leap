@@ -2942,7 +2942,7 @@ fn abandoned_async_theorem_keeps_its_signature() {
     let project = fixture_on_stock(&[(module, include_str!("../fixtures/async_theorem_abandoned.lean"))], &[module]);
     for width in ["none", "all"] {
         let out = project.0.join(width);
-        let stderr = run_build(&project, &out, module, &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let stderr = run_build(&project, &out, module, &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         let row = rows(&out).into_iter().find(|r| r["module"] == module).unwrap_or_else(|| panic!("{stderr}"));
         assert_eq!(row["status"], "failed", "{row}\n{stderr}");
         let messages = std::fs::read_to_string(out.join(format!("{module}.messages"))).unwrap_or_default();

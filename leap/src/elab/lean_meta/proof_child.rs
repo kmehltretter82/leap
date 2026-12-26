@@ -125,7 +125,7 @@ const CHILDREN: usize = 2;
 /// The module this process builds.
 struct Module {
     chosen: FxHashSet<String>,
-    /// Every proof gets a child, room or not: `LEAP_TEST_PROOF_CHILDREN=all`.
+    /// Every proof in a lane gets a child, room or not: `LEAP_TEST_PROOF_CHILDREN=all`.
     every: bool,
     /// The proofs that children answered, those the owner ran again, and those only linted again.
     outcomes: [usize; 3],
@@ -195,11 +195,11 @@ pub(crate) fn planned() -> bool { !in_child() && MODULE.with_borrow(|m| m.as_ref
 
 /// One of the machine's lane slots for the proof of `name`, when the proof is to run in a child and there is room.
 pub(in crate::elab) fn admit(name: &str) -> Option<PoolSlot> {
-    if in_child() { return None; }
+    if in_child() || recovery::other_threads() { return None; }
     let (every, chosen) = MODULE.with_borrow(|m| m.as_ref().map(|m| (m.every, m.chosen.contains(name))))?;
     if every { return Some(PoolSlot::unbounded()); }
     if !chosen { return None; }
-    let slot = (!recovery::other_threads() && leap_sys::memory::available_memory() >= crate::build::checkpoint::LANE_MEMORY)
+    let slot = (leap_sys::memory::available_memory() >= crate::build::checkpoint::LANE_MEMORY)
         .then(|| recovery::proof_slots(recovery::module_width(), 1).pop()).flatten();
     if slot.is_none() { FORKS.with_borrow_mut(|f| f.1 += 1); }
     slot

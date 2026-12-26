@@ -432,7 +432,7 @@ fn decreasing_by_uses_private_lemma() {
 fn decide_kernel_checks_its_lemma_in_the_tactic() {
     let project = check_project(&[("CompPoly", include_str!("../fixtures/decide_kernel_verdict.lean"))]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert_eq!(statuses(&out, &log), ["CompPoly"], "{log}");
     assert!(log.contains("again=1 ") || log.contains("again=2 "), "{log}");
     for file in ["CompPoly.bin", "CompPoly.jsonl"] {

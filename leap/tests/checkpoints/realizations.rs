@@ -481,7 +481,7 @@ fn a_constant_realized_twice_has_one_exported_axioms_entry() {
     let messages = std::fs::read_to_string(project.0.join("out").join("CompPoly.messages")).unwrap();
     assert!(messages.contains("names 1, constants 1, axiom entries 1"), "{messages}");
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert!(log.contains("proof children: answered=2 again=0 "), "{log}");
     let from_readers = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     assert_eq!(messages, from_readers, "{log}");
@@ -566,7 +566,7 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
     let owner = project.0.join("owner");
     let workers = project.0.join("readers");
     let run = |out: &std::path::Path, width: &str| {
-        let stderr = run_build(&project, out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let stderr = run_build(&project, out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         assert_eq!(statuses(out, &stderr), ["CompPoly"], "{stderr}");
         (stderr, rows(out).remove(0))
     };
@@ -634,7 +634,7 @@ run_cmd do
     let expected = uses(&scratch().join("fixture-stock").join(stock_key(&project, &files)));
     let run = |width: &str| {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
         assert_eq!(row["status"], "built", "{row}\n{log}");
         let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
@@ -677,7 +677,7 @@ theorem secondRead : True := by checkCached Nat.add
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_cache)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert!(log.contains("proof children: answered=3 again=0 "), "{log}");
     let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
     assert_eq!(row["status"], "built", "{row}\n{log}");
@@ -723,7 +723,7 @@ initialize registerBuiltinAttribute {
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_attr)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert!(log.contains("proof children: answered=2 again=0 "), "{log}");
     let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
     assert_eq!(row["status"], "built", "{row}\n{log}");
@@ -765,7 +765,7 @@ run_meta do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_aux)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert!(log.contains("proof children: answered=0 again=1 "), "{log}");
     let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
     assert_eq!(row["status"], "built", "{row}\n{log}");
@@ -803,7 +803,7 @@ end CheckedIndex
 "#;
     let project = check_project(&[("CompPoly", source)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert!(log.contains("proof children: answered=1 again=0 "), "{log}");
     assert_eq!(statuses(&out, &log), ["CompPoly"], "{log}");
     let expected = rows(&project.0.join("out")).remove(0);
@@ -858,7 +858,7 @@ reportAs again : True := four
     let project = fixture(&[("Aeneas", source), ("AeneasMeta", use_macro)]);
     let run = |width: &str| {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
         assert_eq!(row["status"], "built", "{row}\n{log}");
         if width == "all" { assert!(log.contains("proof children: answered=3 again=0 "), "{log}"); }
@@ -910,7 +910,7 @@ theorem afterCopy (n : Nat) : n = n := (outer.copy n).trans (outer.aliasOf n)
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_attr)]);
     for width in ["all"] {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         assert!(log.contains("proof children: answered=3 again=0 "), "{log}");
         let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
         assert_eq!(row["status"], "built", "{row}\n{log}");
@@ -951,7 +951,7 @@ run_cmd do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
     assert!(log.contains("again=1 ") || log.contains("again=2 "), "{log}");
 }
@@ -992,7 +992,7 @@ run_meta do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
     assert!(log.contains("again=1 ") || log.contains("again=2 ") || log.contains("again=3 "), "{log}");
 }
@@ -1019,7 +1019,7 @@ theorem consumer : checkStatement earlier := earlier
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
     assert!(log.contains("proof children: answered="), "{log}");
 }
@@ -1062,7 +1062,7 @@ run_cmd do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
     assert!(log.contains("again=1 ") || log.contains("again=2 "), "{log}");
 }
@@ -1100,7 +1100,7 @@ theorem consumer : checkBacktracked earlier := earlier
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
     assert!(log.contains("proof children: answered="), "{log}");
 }
@@ -1147,7 +1147,7 @@ run_cmd do logInfo m!"observations {← observations.get}"
     let project = fixture(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
         let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
         assert!(messages.contains("observations 12"), "{width}: {messages}");
@@ -1168,7 +1168,7 @@ theorem consumer : (fun (_ : (⟨0, p0⟩ : Fin 1) = ⟨0, p0⟩) => True) (by d
 "#;
     let project = check_project(&[("Aeneas", source)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", "all".into()), ("LEAP_BUILD_LANES", "2".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
     assert!(log.contains("proof children: answered="), "{log}");
 }
@@ -1331,7 +1331,7 @@ theorem pairBound {α β} (xs : List α) (ys : List β) :
     let reference = rows(&project.0.join("out")).remove(0);
     for mode in ["all"] {
         let out = project.0.join(mode);
-        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", mode.into())]);
+        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", mode.into()), ("LEAP_BUILD_LANES", "2".into())]);
         assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
         let actual = rows(&out).remove(0);
         assert!(log.contains("proof children: answered=2 "), "{mode}: {log}");
@@ -1387,7 +1387,7 @@ fn proofs_sharing_a_branch_realization_export_no_entries() {
     let expected = "constant true, congruence entries 0, induction entries 0";
     for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         assert_eq!(log.contains("proof children: answered=2 again=0 "), width != "none", "{log}");
         let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
         assert!(messages.contains(expected), "{width}: {messages}");
@@ -1438,7 +1438,7 @@ theorem self_imp2 (p : Prop) : p → p := by
     let mut reference = None;
     for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{width}: {log}");
         assert_eq!(log.contains("proof children: answered=2 again=0 "), width != "none", "{width}: {log}");
@@ -1490,7 +1490,7 @@ theorem pairBound {α β} (xs : List α) (ys : List β) :
     let mut reference = None;
     for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{width}: {log}");
         assert_eq!(log.contains("proof children: answered=2 again=0 "), width != "none", "{width}: {log}");
@@ -1526,7 +1526,7 @@ theorem needs_kernel : 1 + 1 = 2 := by
     let mut reference = None;
     for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{width}: {log}");
         assert_eq!(log.contains("again=1 "), width != "none", "{width}: {log}");
@@ -1664,7 +1664,7 @@ run_cmd do
     let mut reference = None;
     for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into()), ("LEAP_BUILD_LANES", "2".into())]);
         let row = rows(&out).remove(0);
         let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
         assert_eq!(row["status"], "built", "{width}: {messages}\n{log}");
