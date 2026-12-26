@@ -16933,8 +16933,8 @@ fn changed_reachable<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, module_env: Ref<'
         own: bool,
     }
     let find = |rt: &mut Rt<H<C>>, env: Ref<'_>, m: Ref<'_, lean::Name>| -> R<Option<Obj<lean::IrDecl>>> {
-        let d = lean_rt::calls::find_ir_decl(rt, env.to_owned(), m.to_owned())?;
-        Ok(d.borrow().get().map(Ref::to_owned))
+        let d = lean_rt::calls::find_ir_decl(rt, env, m)?;
+        Ok(d.borrow().get().map(|pair| pair.fst().to_owned()))
     };
     let mut seen: rustc_hash::FxHashSet<u32> = Default::default();
     let mut nodes: Vec<Node> = Vec::new();

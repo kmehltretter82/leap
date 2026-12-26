@@ -2456,9 +2456,6 @@ struct Process {
     child: Arc<Child>,
     capture: Option<Arc<std::sync::Mutex<SpawnCapture>>>,
     counted: std::sync::atomic::AtomicBool,
-    /// Event-loop callback dispatch that spawned this child, if any. In stock Lean's libuv loop a child's
-    /// exit callback cannot run before the current event-loop callback returns, so `wait`/`tryWait` within
-    /// that same callback must not observe the background observer thread's reap.
 }
 
 impl ExternalKind for Process {
