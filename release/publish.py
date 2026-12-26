@@ -197,7 +197,11 @@ def check(release: Release) -> None:
             return {place: hashlib.sha256(subprocess.run(["git", "-C", str(HERE), "cat-file", "blob", f"{release.revision}:{f}"], stdout=subprocess.PIPE,
                                                          check=True).stdout).hexdigest() for place, f in texts.items()}
         for patch, kit in zip(release.patches, names, strict=True):
-            if sha256(build / kit) != kits[patch].get("sha256") or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", "")):
+            if (
+                sha256(build / kit) != kits[patch].get("sha256")
+                or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("abi", ""))
+                or not re.fullmatch("[0-9a-f]{64}", kits[patch].get("loaders", ""))
+            ):
                 raise Refused(f"{build}'s metadata.json does not match {kit}")
             if lacks := licenses.kit_wrong(build / kit, digests(licenses.kit_pinned(listed))):
                 raise Refused(f"{build / kit} lacks license texts, or has others than its commit: {', '.join(lacks)}")

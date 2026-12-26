@@ -7341,7 +7341,7 @@ fn initialized_at_start_with_names(
     seen
 }
 
-const META_EXT: &str = "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt";
+pub(super) const META_EXT: &str = "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProgramInitPhase {

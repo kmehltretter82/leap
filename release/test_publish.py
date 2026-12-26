@@ -152,7 +152,7 @@ class Publish(unittest.TestCase):
             names.append(kit.name)
             kit_files(d / "kit", f"{revision} {patch} {platform}")
             pack_kit(d / "kit", kit)
-            kits[patch] = {"sha256": hashlib.sha256(kit.read_bytes()).hexdigest(), "abi": "a" * 64}
+            kits[patch] = {"sha256": hashlib.sha256(kit.read_bytes()).hexdigest(), "abi": "a" * 64, "loaders": "b" * 64}
         meta_obj: dict[str, Any] = {"revision": revision, "toolchain": f"leanprover/lean4:v{lean}",
                                     "platform": platform, "executableKits": kits}
         if patches is not None:
