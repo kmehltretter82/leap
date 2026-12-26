@@ -2,7 +2,11 @@ import Lean
 open Lean Elab Tactic Command
 
 /-- A proof that takes at least this many milliseconds. -/
-elab "pause " n:num : tactic => IO.sleep n.getNat.toUInt32
+elab "pause " n:num : tactic => do
+  let end_ := (← IO.monoMsNow) + n.getNat
+  while (← IO.monoMsNow) < end_ do pure ()
+/-- The same through the event loop. -/
+elab "sleep " n:num : tactic => IO.sleep n.getNat.toUInt32
 
 initialize counter : IO.Ref Nat ← IO.mkRef 0
 initialize journal : IO.Ref (Option IO.FS.Handle) ← do IO.mkRef (some (← IO.FS.Handle.mk "journal.txt" .append))

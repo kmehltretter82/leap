@@ -158,7 +158,7 @@ pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
 pub(crate) fn leave_module(dir: Option<&std::path::Path>, module: &str, built: bool) {
     let Some(mut m) = MODULE.take() else { return };
     let waited = report(module);
-    if m.every { let [answered, again, linted] = m.outcomes; eprintln!("proof children: answered={answered} again={again} linted={linted}"); }
+    if m.every { let [answered, again, linted] = m.outcomes; eprintln!("{module}: proof children: answered={answered} again={again} linted={linted}"); }
     let Some(dir) = dir.filter(|_| built) else { return };
     m.times.whole += m.began.elapsed().as_secs_f64() - waited;
     m.times.write(dir, module);
@@ -233,8 +233,13 @@ pub(in crate::elab) fn fork(name: String, mut slot: PoolSlot) -> Result<Side, St
     }
 }
 
-/// In a child whose proof is elaborated: fork the process that sends it. True in that process.
+/// In a child whose proof is elaborated: fork the process that sends it. True in that process. A child whose proof
+/// started the event loop or a thread cannot fork: it sends the proof itself, which leaves the linting to the owner.
 pub(super) fn fork_sender() -> bool {
+    if recovery::other_threads() {
+        WRITER.with_borrow_mut(|w| drop(w.as_mut().expect("a child").log.take()));
+        return true;
+    }
     match crate::build::recovery::fork_child("a proof's sender") {
         crate::build::recovery::Forked::Child => {
             WRITER.with_borrow_mut(|w| drop(w.as_mut().expect("a child").log.take()));

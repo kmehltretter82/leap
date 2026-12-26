@@ -1,5 +1,9 @@
 import Proofs.Tools
-/-! Proofs that write a file, run a program, read a file and write a cell. -/
+/-! Proofs that wait in the event loop, write a file, run a program, read a file and write a cell. -/
+
+theorem sleeps (unused : True) : True := by
+  sleep 300
+  trivial
 
 theorem writes : True := by
   pause 300

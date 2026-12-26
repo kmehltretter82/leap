@@ -47,7 +47,9 @@ def build(keep, every=False):
     journal = open(f"{project}/journal.txt").read()
     result = {"exit": run.returncode, "journal": journal, **{f"messages of {m}": messages[m] for m in MODULES},
               **{f"artifact of {m}": rows[f"Proofs.{m}"].get("artifact") for m in MODULES}}
-    return result, {m: rows[f"Proofs.{m}"].get("proofChildren", 0) for m in MODULES}, run.stdout + run.stderr
+    log = open(f"{state}/build.log").read()
+    outcomes = {m: tuple(map(int, found)) for m, *found in re.findall(r"^Proofs\.(\w+): proof children: answered=(\d+) again=(\d+) linted=(\d+)", log, re.M)}
+    return result, {m: rows[f"Proofs.{m}"].get("proofChildren", 0) for m in MODULES}, run.stdout + run.stderr, outcomes
 
 
 def leave_times():
@@ -59,10 +61,10 @@ def leave_times():
     open(file, "w").write(text)
 
 
-first, none, log = build(False)
+first, none, log, _ = build(False)
 leave_times()
-second, children, log2 = build(True)
-third, all_children, _ = build(True, every=True)
+second, children, log2, _ = build(True)
+third, all_children, _, outcomes = build(True, every=True)
 
 
 def processes():
@@ -105,8 +107,11 @@ idle = [m for m in MODULES if not children[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
+# The children's answers, proofs that the owner ran again, and commands that it linted again.
+for m, expected in {"Reverse": (3, 0, 0), "Names": (3, 0, 0), "Readers": (4, 0, 0)}.items():
+    if outcomes.get(m) != expected: failed.append(f"{m}: {outcomes.get(m)} instead of {expected}")
 if wrong := interrupted(): failed.append(wrong)
-print("children:", children, "at most:", all_children)
+print("children:", children, "at most:", all_children, "outcomes:", outcomes)
 if failed: sys.exit("\n\n".join(failed))
 PY
 echo "proof children agree with proofs in place"
