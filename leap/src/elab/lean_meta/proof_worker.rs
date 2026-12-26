@@ -954,8 +954,14 @@ impl Child {
         let mut roots = env::reader::Roots::default();
         let effects = Effects::capture(e, proof.aux_before, &mut roots, self.own_uses)?;
         if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("a refused declaration".into()); }
-        // Later requests report what the realization logged once more, from an object of this process.
-        if effects.realized.memos.iter().any(|m| m.task.is_some()) { return Err("a realization with diagnostics".into()); }
+        // Later requests report what a realization logged once more, from an object of this process.
+        let logs = roots.into_values();
+        let logs = Obj::array_of(effects.realized.memos.iter().filter_map(|m| m.task).map(|i| logs[i].ref_handle().to_owned().erase_any()));
+        if !logs.borrow().is_empty() {
+            let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+            let messages = lean_rt::calls::snapshot_messages(&mut layer.rt, logs, Erased).map_err(|Trap(t)| t)?;
+            if !messages.borrow().is_empty() { return Err("a realization logged something".into()); }
+        }
         let value = crate::env::strip_unexported_mdata(&mut e.m.st, proof.value);
         let value = Some(BranchTerms::relative(&e.m.st, &TermRoots { exprs: vec![value], ..Default::default() }));
         Ok(Output { value, goals_accomplished: false, trees: Vec::new(), messages: LogRoots::default(), effects, seconds: proof_child::sent_time() })
