@@ -481,8 +481,8 @@ fn a_constant_realized_twice_has_one_exported_axioms_entry() {
     let messages = std::fs::read_to_string(project.0.join("out").join("CompPoly.messages")).unwrap();
     assert!(messages.contains("names 1, constants 1, axiom entries 1"), "{messages}");
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
-    assert!(log.contains("proof reader: completed=2 resumed=0 "), "{log}");
+    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    assert!(log.contains("proof children: answered=2 again=0 "), "{log}");
     let from_readers = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     assert_eq!(messages, from_readers, "{log}");
 }
@@ -566,7 +566,7 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
     let owner = project.0.join("owner");
     let workers = project.0.join("readers");
     let run = |out: &std::path::Path, width: &str| {
-        let stderr = run_build(&project, out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let stderr = run_build(&project, out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         assert_eq!(statuses(out, &stderr), ["CompPoly"], "{stderr}");
         (stderr, rows(out).remove(0))
     };
@@ -575,7 +575,7 @@ fn shared_proof_versions_match_owner_messages_and_checked_output() {
     for key in ["irCompatible", "irDifference"] {
         assert_eq!(actual[key], reference[key], "{key}: {stderr}");
     }
-    assert!(stderr.contains("proof reader: completed=15 "), "{stderr}");
+    assert!(stderr.contains("proof children: answered=15 "), "{stderr}");
     let messages = |out: &std::path::Path| std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     let expected = messages(&owner);
     assert!(expected.contains("from the proof"), "{expected}");
@@ -634,18 +634,18 @@ run_cmd do
     let expected = uses(&scratch().join("fixture-stock").join(stock_key(&project, &files)));
     let run = |width: &str| {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
         assert_eq!(row["status"], "built", "{row}\n{log}");
         let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
         assert!(messages.contains("observations 1"), "{messages}");
         assert_eq!(messages.matches("observed proof").count(), 1, "{messages}");
-        if width == "2" { assert!(log.contains("command reader retired: initialized reference write"), "{log}"); }
+        if width == "all" { assert!(log.contains("again=1 "), "{log}"); }
         let actual = uses(&out);
-        assert_eq!(actual, expected, "proof readers {width}");
+        assert_eq!(actual, expected, "proof children {width}");
         (messages, row["selfDigests"].clone())
     };
-    assert_eq!(run("0"), run("2"));
+    assert_eq!(run("none"), run("all"));
 }
 
 /// An initialized reference can hold expressions from a native lookup.
@@ -677,8 +677,8 @@ theorem secondRead : True := by checkCached Nat.add
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_cache)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
-    assert!(log.contains("proof reader: completed=3 resumed=0 "), "{log}");
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    assert!(log.contains("proof children: answered=3 again=0 "), "{log}");
     let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
     assert_eq!(row["status"], "built", "{row}\n{log}");
     for file in ["AeneasMeta.jsonl", "AeneasMeta.bin"] {
@@ -723,8 +723,8 @@ initialize registerBuiltinAttribute {
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_attr)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
-    assert!(log.contains("proof reader: completed=2 resumed=0 "), "{log}");
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    assert!(log.contains("proof children: answered=2 again=0 "), "{log}");
     let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
     assert_eq!(row["status"], "built", "{row}\n{log}");
     for file in ["AeneasMeta.jsonl", "AeneasMeta.bin"] {
@@ -765,8 +765,8 @@ run_meta do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_aux)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
-    assert!(log.contains("proof reader: completed=0 resumed=1 "), "{log}");
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    assert!(log.contains("proof children: answered=0 again=1 "), "{log}");
     let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
     assert_eq!(row["status"], "built", "{row}\n{log}");
     for file in ["AeneasMeta.jsonl", "AeneasMeta.bin"] {
@@ -803,8 +803,8 @@ end CheckedIndex
 "#;
     let project = check_project(&[("CompPoly", source)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
-    assert!(log.contains("proof reader: completed=1 resumed=0 "), "{log}");
+    let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
+    assert!(log.contains("proof children: answered=1 again=0 "), "{log}");
     assert_eq!(statuses(&out, &log), ["CompPoly"], "{log}");
     let expected = rows(&project.0.join("out")).remove(0);
     let actual = rows(&out).remove(0);
@@ -858,16 +858,16 @@ reportAs again : True := four
     let project = fixture(&[("Aeneas", source), ("AeneasMeta", use_macro)]);
     let run = |width: &str| {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
         assert_eq!(row["status"], "built", "{row}\n{log}");
-        if width == "2" { assert!(log.contains("proof reader: completed=3 resumed=0 "), "{log}"); }
+        if width == "all" { assert!(log.contains("proof children: answered=3 again=0 "), "{log}"); }
         let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
         assert!(messages.contains("elaborator saw 2 claims"), "{messages}");
         assert!(messages.contains("macro saw 3 claims"), "{messages}");
         (messages, row["selfDigests"].clone(), std::fs::read(out.join("AeneasMeta.jsonl")).unwrap())
     };
-    assert_eq!(run("0"), run("2"));
+    assert_eq!(run("none"), run("all"));
 }
 
 /// An attribute can submit a synchronous check against both a preceding
@@ -908,10 +908,10 @@ private claim earlier (n : Nat) : n = n :=
 theorem afterCopy (n : Nat) : n = n := (outer.copy n).trans (outer.aliasOf n)
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_attr)]);
-    for width in ["1", "2"] {
+    for width in ["all"] {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
-        assert!(log.contains("proof reader: completed=3 resumed=0 "), "{log}");
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        assert!(log.contains("proof children: answered=3 again=0 "), "{log}");
         let row = rows(&out).into_iter().find(|r| r["module"] == "AeneasMeta").unwrap();
         assert_eq!(row["status"], "built", "{row}\n{log}");
         for file in ["AeneasMeta.jsonl", "AeneasMeta.bin"] {
@@ -951,9 +951,9 @@ run_cmd do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
-    assert!(log.contains("resumed=1 ") || log.contains("resumed=2 "), "{log}");
+    assert!(log.contains("again=1 ") || log.contains("again=2 "), "{log}");
 }
 
 /// A proof requested before the end of its command sequence can ask
@@ -992,9 +992,9 @@ run_meta do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
-    assert!(log.contains("resumed=1 ") || log.contains("resumed=2 ") || log.contains("resumed=3 "), "{log}");
+    assert!(log.contains("again=1 ") || log.contains("again=2 ") || log.contains("again=3 "), "{log}");
 }
 
 /// An immediate kernel operation in the next header reads the checked
@@ -1019,9 +1019,9 @@ theorem consumer : checkStatement earlier := earlier
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
-    assert!(log.contains("proof reader: completed="), "{log}");
+    assert!(log.contains("proof children: answered="), "{log}");
 }
 
 /// A realization can read a proof from a declaration-time environment.
@@ -1062,9 +1062,9 @@ run_cmd do
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
-    assert!(log.contains("resumed=1 ") || log.contains("resumed=2 "), "{log}");
+    assert!(log.contains("again=1 ") || log.contains("again=2 "), "{log}");
 }
 
 /// A speculative header checks both the earlier theorem and a helper
@@ -1100,9 +1100,9 @@ theorem consumer : checkBacktracked earlier := earlier
 "#;
     let project = check_project(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
-    assert!(log.contains("proof reader: completed="), "{log}");
+    assert!(log.contains("proof children: answered="), "{log}");
 }
 
 /// An initialized reference belongs to the whole runtime. A write in a
@@ -1145,13 +1145,13 @@ theorem consumer : writeInContext anchor := earlier 0
 run_cmd do logInfo m!"observations {← observations.get}"
 "#;
     let project = fixture(&[("Aeneas", source), ("AeneasMeta", use_proof)]);
-    for width in ["0", "2"] {
+    for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         assert_eq!(statuses(&out, &log), ["Aeneas", "AeneasMeta"], "{log}");
         let messages = std::fs::read_to_string(out.join("AeneasMeta.messages")).unwrap();
         assert!(messages.contains("observations 12"), "{width}: {messages}");
-        if width == "2" { assert!(log.contains("resumed=1 ") || log.contains("resumed=2 "), "{log}"); }
+        if width == "all" { assert!(log.contains("again=1 ") || log.contains("again=2 "), "{log}"); }
     }
 }
 
@@ -1168,9 +1168,9 @@ theorem consumer : (fun (_ : (⟨0, p0⟩ : Fin 1) = ⟨0, p0⟩) => True) (by d
 "#;
     let project = check_project(&[("Aeneas", source)]);
     let out = project.0.join("readers");
-    let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", "all".into())]);
     assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
-    assert!(log.contains("proof reader: completed="), "{log}");
+    assert!(log.contains("proof children: answered="), "{log}");
 }
 
 /// Functional induction and `mutual_induct` on recursive functions defined in a dependency package
@@ -1329,12 +1329,12 @@ theorem pairBound {α β} (xs : List α) (ys : List β) :
     let ir = ir_names(&project, "Aeneas");
     assert_eq!(ir.iter().filter(splitter).count(), 1, "{ir:?}");
     let reference = rows(&project.0.join("out")).remove(0);
-    for mode in ["1", "2", "3"] {
+    for mode in ["all"] {
         let out = project.0.join(mode);
-        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", mode.into())]);
+        let log = run_build(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", mode.into())]);
         assert_eq!(statuses(&out, &log), ["Aeneas"], "{log}");
         let actual = rows(&out).remove(0);
-        assert!(log.contains("proof reader: completed=2 "), "{mode}: {log}");
+        assert!(log.contains("proof children: answered=2 "), "{mode}: {log}");
         assert_eq!(actual["artifact"], reference["artifact"], "{mode}: {log}");
     }
 }
@@ -1385,10 +1385,10 @@ fn proofs_sharing_a_branch_realization_export_no_entries() {
         ("CompPoly", include_str!("../fixtures/branch_realization_entries_root.lean")),
     ]);
     let expected = "constant true, congruence entries 0, induction entries 0";
-    for width in ["0", "1", "2"] {
+    for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
-        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{log}");
+        let log = run_build(&project, &out, "CompPoly", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
+        assert_eq!(log.contains("proof children: answered=2 again=0 "), width != "none", "{log}");
         let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
         assert!(messages.contains(expected), "{width}: {messages}");
         let records = std::fs::read_to_string(out.join("CompPoly.Data.Bytes.Bias.jsonl")).unwrap();
@@ -1400,7 +1400,7 @@ fn proofs_sharing_a_branch_realization_export_no_entries() {
 
 /// Top-level theorem proof bodies run in a schedule-independent Lean run-ID slice, so commands and attributes
 /// that iterate a `Std.HashSet FVarId` observe the same binder order and produce the same artifact whether proofs
-/// run inline, on proof readers, or resume on the owner.
+/// run inline, on proof children, or resume on the owner.
 #[test]
 fn proof_body_runs_keep_fvar_hashset_order_schedule_independent() {
     let probe = r#"
@@ -1436,12 +1436,12 @@ theorem self_imp2 (p : Prop) : p → p := by
 "#, probe].concat();
     let project = fixture_header_references(&[("Aeneas", &completed)]);
     let mut reference = None;
-    for width in ["0", "1", "2"] {
+    for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{width}: {log}");
-        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        assert_eq!(log.contains("proof children: answered=2 again=0 "), width != "none", "{width}: {log}");
         let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
         assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
         match &reference {
@@ -1454,7 +1454,7 @@ theorem self_imp2 (p : Prop) : p → p := by
     }
 
     // Two proofs sharing an on-demand `fun_induction` realization (`pairLists.induct`): inline warms the
-    // realization in the first proof while parallel proof readers realize it independently; isolating realization
+    // realization in the first proof while parallel proof children realize it independently; isolating realization
     // frames keeps the second proof's `probe_order` identical across widths 0, 1, 2.
     let shared_realization = [r#"import Lean
 open Lean Elab Command Meta Tactic
@@ -1488,12 +1488,12 @@ theorem pairBound {α β} (xs : List α) (ys : List β) :
 "#, probe].concat();
     let project = fixture_header_references(&[("Aeneas", &shared_realization)]);
     let mut reference = None;
-    for width in ["0", "1", "2"] {
+    for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{width}: {log}");
-        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        assert_eq!(log.contains("proof children: answered=2 again=0 "), width != "none", "{width}: {log}");
         let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
         assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
         match &reference {
@@ -1524,12 +1524,12 @@ theorem needs_kernel : 1 + 1 = 2 := by
 "#, probe].concat();
     let project = fixture_header_references(&[("Aeneas", &resumed)]);
     let mut reference = None;
-    for width in ["0", "1", "2"] {
+    for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         let row = rows(&out).remove(0);
         assert_eq!(row["status"], "built", "{width}: {log}");
-        assert_eq!(log.contains("resumed=1 "), width != "0", "{width}: {log}");
+        assert_eq!(log.contains("again=1 "), width != "none", "{width}: {log}");
         let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
         assert!(messages.contains("proof order ") && messages.contains("binder order "), "{width}: {messages}");
         match &reference {
@@ -1544,7 +1544,7 @@ theorem needs_kernel : 1 + 1 = 2 := by
 
 /// Realizations executed inside `isolated_scope` (such as `Lean.Meta.realizeValue`) must produce the same `_uniq`
 /// names and `Std.HashSet FVarId` iteration order whether earlier proofs realized declarations inline on the owner
-/// or on separate proof readers, both inside a later proof and in a subsequent top-level command.
+/// or on separate proof children, both inside a later proof and in a subsequent top-level command.
 #[test]
 fn isolated_realization_scope_keeps_fvar_hashset_order_schedule_independent() {
     let source = r#"import Lean
@@ -1662,13 +1662,13 @@ run_cmd do
 "#;
     let project = fixture_header_references(&[("Aeneas", source)]);
     let mut reference = None;
-    for width in ["0", "1", "2"] {
+    for width in ["none", "all"] {
         let out = project.0.join(width);
-        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_WORKERS", width.into())]);
+        let log = run_build_header_references(&project, &out, "Aeneas", &[("LEAP_TEST_PROOF_CHILDREN", width.into())]);
         let row = rows(&out).remove(0);
         let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap_or_default();
         assert_eq!(row["status"], "built", "{width}: {messages}\n{log}");
-        assert_eq!(log.contains("proof reader: completed=2 resumed=0 "), width != "0", "{width}: {log}");
+        assert_eq!(log.contains("proof children: answered=2 again=0 "), width != "none", "{width}: {log}");
         assert!(messages.contains("proof realize order ") && messages.contains("cmd realize order "), "{width}: {messages}");
         match &reference {
             None => reference = Some((messages, row["artifact"].clone())),

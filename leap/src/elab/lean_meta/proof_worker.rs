@@ -797,6 +797,7 @@ impl Owner {
         if let Some(result) = self.completed.borrow().as_ref() {
             return result.as_ref().map(|_| ()).map_err(Clone::clone);
         }
+        proof_child::note_again(false);
         let previous = rt.host.proofs.running.replace(self.index);
         let mut result = self.run(rt);
         rt.host.proofs.running = previous;
@@ -1027,6 +1028,7 @@ impl ChildLog {
 
     /// Elaborate the published proof once more from its frozen state, for the linters' trees.
     pub(crate) fn redo(self, e: &mut Elab<Native>, lint: &mut PendingCommandLint) -> Result<()> {
+        proof_child::note_again(true);
         let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
         let (output, values) = self.owner.run(&mut layer.rt)?;
         drop(layer);

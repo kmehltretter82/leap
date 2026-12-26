@@ -806,6 +806,9 @@ const POOL_BUILD_POLL: Duration = Duration::from_millis(500);
 pub(crate) struct PoolSlot(Option<fs::File>);
 
 impl PoolSlot {
+    /// No slot of the machine's, for a child that a test wants whatever else runs.
+    pub(crate) fn unbounded() -> Self { Self(None) }
+
     pub(crate) fn disarm(&mut self) {
         drop(self.0.take());
     }

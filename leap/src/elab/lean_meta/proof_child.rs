@@ -125,6 +125,10 @@ const CHILDREN: usize = 2;
 /// The module this process builds.
 struct Module {
     chosen: FxHashSet<String>,
+    /// Every proof gets a child, room or not: `LEAP_TEST_PROOF_CHILDREN=all`.
+    every: bool,
+    /// The proofs that children answered, those the owner ran again, and those only linted again.
+    outcomes: [usize; 3],
     began: Instant,
     times: ProofTimes,
     /// Each proof's place in `times`.
@@ -144,13 +148,15 @@ pub(crate) fn enter_module(out: &std::path::Path, module: &str) {
     let times = ProofTimes::read(out, module);
     let chosen = times.as_ref().map(|t| t.choose(width)).unwrap_or_default();
     if debug() { eprintln!("split plan {module}: width {width} of {}, times {:?}, chosen {}", recovery::module_width(), times.map(|t| (t.whole, t.proofs.len())), chosen.len()); }
-    MODULE.set(Some(Module { chosen, began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default() }));
+    let every = std::env::var("LEAP_TEST_PROOF_CHILDREN").is_ok_and(|v| v == "all");
+    MODULE.set(Some(Module { chosen, every, outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default() }));
 }
 
 /// End the module, whose times are for the next build when it was built.
 pub(crate) fn leave_module(out: &std::path::Path, module: &str, built: bool) {
     let Some(mut m) = MODULE.take() else { return };
     let waited = report(module);
+    if m.every { let [answered, again, linted] = m.outcomes; eprintln!("proof children: answered={answered} again={again} linted={linted}"); }
     if !built { return; }
     m.times.whole += m.began.elapsed().as_secs_f64() - waited;
     m.times.write(out, module);
@@ -168,7 +174,12 @@ pub(in crate::elab) fn note(name: &str, seconds: f64) {
 /// The proof of `name` took `seconds` in its child.
 pub(super) fn note_child(name: &str, seconds: f64) {
     note(name, seconds);
-    MODULE.with_borrow_mut(|m| if let Some(m) = m { m.times.whole += seconds; });
+    MODULE.with_borrow_mut(|m| if let Some(m) = m { m.times.whole += seconds; m.outcomes[0] += 1; });
+}
+
+/// The owner runs a child's proof again, or only its linters.
+pub(super) fn note_again(linters: bool) {
+    MODULE.with_borrow_mut(|m| if let Some(m) = m { m.outcomes[1 + usize::from(linters)] += 1; });
 }
 
 /// In a child: the time noted for its proof.
@@ -180,11 +191,14 @@ pub(super) fn sent_time() -> f64 {
 }
 
 /// Whether proofs of this module may run in children.
-pub(crate) fn planned() -> bool { !in_child() && MODULE.with_borrow(|m| m.as_ref().is_some_and(|m| !m.chosen.is_empty())) }
+pub(crate) fn planned() -> bool { !in_child() && MODULE.with_borrow(|m| m.as_ref().is_some_and(|m| m.every || !m.chosen.is_empty())) }
 
 /// One of the machine's lane slots for the proof of `name`, when the proof is to run in a child and there is room.
 pub(in crate::elab) fn admit(name: &str) -> Option<PoolSlot> {
-    if !planned() || !MODULE.with_borrow(|m| m.as_ref().is_some_and(|m| m.chosen.contains(name))) { return None; }
+    if in_child() { return None; }
+    let (every, chosen) = MODULE.with_borrow(|m| m.as_ref().map(|m| (m.every, m.chosen.contains(name))))?;
+    if every { return Some(PoolSlot::unbounded()); }
+    if !chosen { return None; }
     let slot = (!recovery::other_threads() && leap_sys::memory::available_memory() >= crate::build::checkpoint::LANE_MEMORY)
         .then(|| recovery::proof_slots(recovery::module_width(), 1).pop()).flatten();
     if slot.is_none() { FORKS.with_borrow_mut(|f| f.1 += 1); }
