@@ -124,7 +124,7 @@ struct Pool {
     equal: rustc_hash::FxHashSet<(Id, Id)>,
     checked: Vec<Option<Id>>,
     rows: Rows,
-    levels: Vec<Univ>,
+    levels: crate::arena::Arena<Univ>,
     level_ids: FxHashMap<Univ, Id>,
     imported: FxHashMap<(Id, Expr, Id), Id>,
     scope: Option<(u64, u64)>,
@@ -155,7 +155,7 @@ impl Pool {
         self.equal.clear();
         self.checked.clear();
         self.rows.clear();
-        self.levels.clear();
+        assert!(self.levels.truncate(0));
         self.level_ids.clear();
         self.imported.clear();
         self.delta.clear();
@@ -611,6 +611,16 @@ impl Core<'_> {
                     self.mismatch(x, y, d + 1)?;
                 }
             }
+            SORT if crate::verified_universe::equivalent(&self.p.levels, a, c) => {}
+            CONST
+                if a == c
+                    && self.p.rows[b as usize].len() == self.p.rows[f as usize].len()
+                    && self.p.rows[b as usize]
+                        .iter()
+                        .zip(&self.p.rows[f as usize])
+                        .all(|(&u, &v)| {
+                            u == v || crate::verified_universe::equivalent(&self.p.levels, u, v)
+                        }) => {}
             NAT if self.t.nat_literal(b) == self.t.nat_literal(f) => {}
             _ => return self.mismatch(x, y, d + 1),
         }
@@ -1345,5 +1355,39 @@ mod tests {
         c.p.steps = 32767;
         assert!(c.equal(x, y, 0).is_none());
         assert!(c.p.exhausted);
+    }
+
+    #[test]
+    fn universe_comparison_preserves_parameter_identity() {
+        let t = Terms::new();
+        let env = Environment::new();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            context: &crate::synthetic::Context::LIVE,
+            nat_max_size: crate::limits::DEFAULT_NAT_MAX_SIZE,
+            p: Pool::default(),
+        };
+        c.p.level(Univ::Zero);
+        let u = c.p.level(Univ::Param(1));
+        let v = c.p.level(Univ::Param(2));
+        let su = c.p.level(Univ::Succ(u));
+        let sv = c.p.level(Univ::Succ(v));
+        let m = c.p.level(Univ::Max(u, su));
+        assert_ne!(m, su);
+        let a = c.p.term(SORT, su, 0).unwrap();
+        let b = c.p.term(SORT, m, 0).unwrap();
+        let other = c.p.term(SORT, sv, 0).unwrap();
+        assert!(c.equal(a, b, 0).is_some());
+        assert!(c.equal(a, other, 0).is_none());
+        let mut constant = |l| {
+            let row = c.p.rows.intern(&[l]);
+            c.p.term(CONST, 1, row).unwrap()
+        };
+        let f = constant(su);
+        let g = constant(m);
+        let h = constant(sv);
+        assert!(c.equal(f, g, 0).is_some());
+        assert!(c.equal(f, h, 0).is_none());
     }
 }
