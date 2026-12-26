@@ -704,8 +704,8 @@ pub(super) fn leave_from<'a, C: Core>(rt: &mut Rt<H<C>>, old: EnteredMeta<'a>, r
 /// 7 * 2^60). It numbers the variables of the code only. The names a Meta call would draw depend on what the engine
 /// has cached, and the order of the code's variables depends on theirs.
 fn names_code(prefix: Ref<'_, lean::Name>) -> bool {
-    use lean_rt::name::NameView;
-    let code = |n: Ref<'_, lean::Name>| matches!(n.view(), NameView::Num(n) if n.num().small().is_some_and(|n| n >> 60 == 7));
+    use lean_rt::views::NameView;
+    let code = |n: Ref<'_, lean::Name>| matches!(n.view(), NameView::Num(n) if n.i().small().is_some_and(|n| n >> 60 == 7));
     code(prefix) || matches!(prefix.view(), NameView::Num(n) if code(n.pre()))
 }
 
