@@ -312,3 +312,26 @@ pub(crate) fn debug() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("LEAP_TEST_PROOF_DEBUG").is_some())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::FileExt;
+
+    #[test]
+    fn a_packet_that_its_child_left_unfinished_is_refused() {
+        let whole = bincode::serialize(&Ok::<_, String>(vec!["value".to_owned(); 100])).unwrap();
+        for len in [0, 1, 7, whole.len() / 2, whole.len() - 1] {
+            let (part, (done, file)) = super::part::<Vec<String>>("test").unwrap();
+            assert!(!part.ready());
+            file.write_all_at(&whole[..len], 0).unwrap();
+            // The end of the process closes the pipe, whatever it wrote.
+            drop(done);
+            assert!(part.ready());
+            assert!(part.take().is_err(), "{len} of {} bytes", whole.len());
+        }
+        let (part, (done, file)) = super::part::<Vec<String>>("test").unwrap();
+        file.write_all_at(&whole, 0).unwrap();
+        drop(done);
+        assert_eq!(part.take().unwrap().len(), 100);
+    }
+}

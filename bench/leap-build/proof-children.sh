@@ -20,7 +20,7 @@ ln -s "$leap" "$work/bin/leap"
 cp -r "$here/proof-children" "$work/project"
 echo "$LEAN_TOOLCHAIN" > "$work/project/lean-toolchain"
 python3 -B - "$work" <<'PY'
-import json, os, re, shutil, subprocess, sys
+import json, os, re, shutil, signal, subprocess, sys, time
 
 work = sys.argv[1]
 project = f"{work}/project"
@@ -63,6 +63,41 @@ first, none, log = build(False)
 leave_times()
 second, children, log2 = build(True)
 third, all_children, _ = build(True, every=True)
+
+
+def processes():
+    """The build's processes in the project, but for the daemon that outlives builds."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            if os.readlink(f"/proc/{pid}/cwd").startswith(project) and b"build-daemon" not in open(f"/proc/{pid}/cmdline", "rb").read():
+                found.append(int(pid))
+        except OSError:
+            pass
+    return found
+
+
+def interrupted():
+    """What is wrong after a build was interrupted while a module and its children ran."""
+    with open(f"{project}/Proofs/Reverse.lean", "a") as f: f.write("\ntheorem added : True := trivial\n")
+    run = subprocess.Popen([f"{work}/bin/leap", "build", "--offline", "-j", "1"], cwd=project, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env={**os.environ, "LEAP_TEST_PROOF_CHILDREN": "all"})
+    lanes = 0
+    end = time.monotonic() + 60
+    # The command, its build, the zygote and one lane: more are children.
+    while run.poll() is None and lanes < 6 and time.monotonic() < end:
+        lanes = max(lanes, len(processes()))
+        time.sleep(0.01)
+    if run.poll() is not None: return f"the build ended before children ran beside it ({lanes} processes)"
+    run.send_signal(signal.SIGINT)
+    run.wait(timeout=30)
+    end = time.monotonic() + 5
+    while processes() and time.monotonic() < end: time.sleep(0.05)
+    if left := processes(): return f"processes after an interrupted build: {left}"
+    again = subprocess.run([f"{work}/bin/leap", "build", "--offline", "Proofs.Reverse"], cwd=project, capture_output=True, text=True, timeout=300)
+    if again.returncode: return f"the build after an interrupted one:\n{again.stdout}{again.stderr}"
+
+
 failed = [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third))
           for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
@@ -70,6 +105,7 @@ idle = [m for m in MODULES if not children[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
+if wrong := interrupted(): failed.append(wrong)
 print("children:", children, "at most:", all_children)
 if failed: sys.exit("\n\n".join(failed))
 PY
