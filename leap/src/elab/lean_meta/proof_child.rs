@@ -46,6 +46,11 @@ impl Receiver {
         let mut response = self.response.lock().expect("one thread");
         read(response.get_or_insert_with(|| {
             let began = Instant::now();
+            if debug() && !self.poll(0) {
+                let trace = std::backtrace::Backtrace::force_capture().to_string();
+                let names: Vec<_> = trace.lines().filter(|l| l.contains("leap_elab::") || l.contains("lean_rt::")).map(|l| l.trim().split(": ").last().unwrap_or("")).skip(2).take(22).collect();
+                eprintln!("wait {}: {}", self.name, names.join(" < "));
+            }
             while !self.poll(-1) {}
             let waited = began.elapsed().as_secs_f64();
             let r = self.read();
