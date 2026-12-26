@@ -32,6 +32,15 @@ export LEAP_VERIFY_DEP_MEMO_KEY=1
 out=$(realpath -m "$1")
 repo=$(pwd)
 source "$repo/bench/lean-version.sh"
+mapfile -t LEAN_ELAN_PATCHES < <(awk '!/^[[:space:]]*(#|$)/ {print "leanprover--lean4---v" $1}' "$repo/leap/lean-meta/lean-patches.tsv")
+# Link the shared base toolchain set under every supported patch directory name (matching install.sh).
+link_toolchains() {
+  local dir=$1/.cache/leap/toolchains p
+  mkdir -p "$dir"
+  for p in "${LEAN_ELAN_PATCHES[@]}"; do
+    ln -sfn "$set" "$dir/$p"
+  done
+}
 S=${SCRATCH:-$HOME/code/leap-scratch}
 BIN=$repo/leap/target/release/leap-elab
 TC=$HOME/.elan/toolchains/$LEAN_ELAN/bin
@@ -45,8 +54,7 @@ row() { python3 -c 'import json, sys; print(json.dumps({"case": sys.argv[1], "pa
 # cache out of reach.
 build() {
   local name=$1 dir=$2 home=$w/home-${HOME_NAME:-$1}; shift 2
-  mkdir -p "$home/.cache/leap/toolchains"
-  ln -sfn "$set" "$home/.cache/leap/toolchains/$LEAN_ELAN"
+  link_toolchains "$home"
   (cd "$dir" && HOME="$home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a leap "$0" "$@"' "$BIN" build "$@") > "$out/$name.log" 2>&1
 }
@@ -316,8 +324,7 @@ rm -rf "$w/mathlib" "$w/home-mathlib"
 # LSP end-to-end on a `lake build`-only workspace: open Tiny/B.lean via `leap serve` and wait for fileProgress.
 lsp_open() {
   local name=$1 dir=$2 mode=$3 rel=${4:-Tiny/B.lean} home=$w/home-${HOME_NAME:-$1}
-  mkdir -p "$home/.cache/leap/toolchains"
-  ln -sfn "$set" "$home/.cache/leap/toolchains/$LEAN_ELAN"
+  link_toolchains "$home"
   env -u LEAP_TOOLCHAIN -u LEAP_LEAN_PATH \
     HOME="$home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     python3 - "$BIN" "$dir" "$mode" "$rel" > "$out/$name.log" 2>&1 <<'PY'
@@ -1259,8 +1266,7 @@ cat > "$w/psym-nd/ws/srcB/LibB.lean" <<'LEAN'
 import LibB.M
 LEAN
 # Cold `leap lean srcB/LibB/M.lean` (no cached default plan yet):
-mkdir -p "$w/home-psym-nd/.cache/leap/toolchains"
-ln -sfn "$set" "$w/home-psym-nd/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$w/home-psym-nd"
 HOME="$w/home-psym-nd" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
   bash -c 'cd "$1" && exec -a leap "$2" lean srcB/LibB/M.lean' _ "$w/psym-nd/ws" "$BIN" \
   > "$out/psym-nd-cold.log" 2>&1; c_sym_ndc=$?
@@ -2264,8 +2270,7 @@ HOME_NAME=la-ws build la-noimp "$w/la-ws" --no-olean LibNoImport; c_la_noimp=$?
 # `leap lean` on declared modules: applies `moreLeanArgs`, `leanOptions` overrides `moreLeanArgs`.
 la_run_lean() {
   local name=$1 dir=$2 file=$3 home=$w/home-${HOME_NAME:-$1}; shift 3
-  mkdir -p "$home/.cache/leap/toolchains"
-  ln -sfn "$set" "$home/.cache/leap/toolchains/$LEAN_ELAN"
+  link_toolchains "$home"
   (cd "$dir" && HOME="$home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a leap "$0" lean "$@"' "$BIN" "$file" "$@") > "$out/$name.log" 2>&1
 }
@@ -2671,7 +2676,7 @@ rm -rf "$w/la-dep" "$w/la-ws" "$w/la-weak" "$w/la-hb" "$w/la-diag" "$w/la-scratc
 dashd_dir="$w/dashd"
 dashd_home="$w/home-dashd"
 mkdir -p "$dashd_dir" "$dashd_home/.cache/leap/toolchains" "$dashd_dir/bin"
-ln -sfn "$set" "$dashd_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$dashd_home"
 for shared_cache in native prepared image-hashes; do
   [ -e "$HOME/.cache/leap/$shared_cache" ] && ln -sfn "$HOME/.cache/leap/$shared_cache" "$dashd_home/.cache/leap/$shared_cache"
 done
@@ -3080,7 +3085,7 @@ rm -rf "$dashd_dir" "$dashd_home"
 lcfg_dir="$w/lake-config-coexistence"
 lcfg_home="$w/home-lake-config-coexistence"
 mkdir -p "$lcfg_dir/bin" "$lcfg_home/.cache/leap/toolchains"
-ln -sfn "$set" "$lcfg_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$lcfg_home"
 for shared_cache in native prepared image-hashes; do
   [ -e "$HOME/.cache/leap/$shared_cache" ] && ln -sfn "$HOME/.cache/leap/$shared_cache" "$lcfg_home/.cache/leap/$shared_cache"
 done
@@ -3264,7 +3269,7 @@ rm -rf "$lcfg_dir" "$lcfg_home"
 dwr_dir="$w/dwr"
 dwr_home="$w/home-dwr"
 mkdir -p "$dwr_dir/ws/App" "$dwr_dir/ws/.lake/packages/extdep/ExtDep" "$dwr_home/.cache/leap/toolchains" "$dwr_dir/bin"
-ln -sfn "$set" "$dwr_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$dwr_home"
 for shared_cache in native prepared image-hashes; do
   [ -e "$HOME/.cache/leap/$shared_cache" ] && ln -sfn "$HOME/.cache/leap/$shared_cache" "$dwr_home/.cache/leap/$shared_cache"
 done
@@ -3463,7 +3468,7 @@ sfpi_home="$w/home-single-file-plan-isolation"
 rm -rf "$sfpi_dir" "$sfpi_home"
 mkdir -p "$sfpi_dir/bin" "$sfpi_dir/ws" "$sfpi_dir/ws-defexe" "$sfpi_home/.cache/leap/toolchains"
 ln -sfn "$BIN" "$sfpi_dir/bin/leap"
-ln -sfn "$set" "$sfpi_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$sfpi_home"
 sfpi_detail=$(
   set -euo pipefail
   LEAP="$sfpi_dir/bin/leap"
@@ -3616,7 +3621,7 @@ rm -rf "$sfpi_dir" "$sfpi_home"
 meta_dir="$w/meta-cache-ws"
 meta_home="$w/home-meta-cache"
 mkdir -p "$meta_dir/ws/App" "$meta_dir/ws/.lake/packages/optdep/OptDep" "$meta_dir/ws-absent/Abs" "$meta_home/.cache/leap/toolchains"
-ln -sfn "$set" "$meta_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$meta_home"
 meta_detail=$(
   set -euo pipefail
   LEAP_META_BIN="$meta_dir/bin"
@@ -3783,7 +3788,7 @@ rm -rf "$meta_dir" "$meta_home"
 facet_dir="$w/facets-ws"
 facet_home="$w/home-facets"
 mkdir -p "$facet_dir/ws/App" "$facet_dir/ws/src:v1" "$facet_dir/ws/dir:colon" "$facet_home/.cache/leap/toolchains"
-ln -sfn "$set" "$facet_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$facet_home"
 facet_detail=$(
   set -euo pipefail
   FACET_BIN="$facet_dir/bin"
@@ -3915,7 +3920,7 @@ rm -rf "$ol_dir" "$ol_home"
 mkdir -p "$ol_dir" "$ol_home"
 ol_detail=$(
   set -euo pipefail
-  python3 - "$BIN" "$TC" "$set" "$LEAN_ELAN" "$LEAN_TOOLCHAIN" "$ol_dir" "$ol_home" <<'PY'
+  LEAN_ELAN_PATCHES_CSV=$(IFS=,; echo "${LEAN_ELAN_PATCHES[*]}") python3 - "$BIN" "$TC" "$set" "$LEAN_ELAN" "$LEAN_TOOLCHAIN" "$ol_dir" "$ol_home" <<'PY'
 import json, os, shutil, subprocess as sp, sys
 from pathlib import Path
 
@@ -3931,7 +3936,8 @@ bindir = tmp / "bin"
 bindir.mkdir(parents=True, exist_ok=True)
 (bindir / "leap").symlink_to(BIN)
 (home / ".cache/leap/toolchains").mkdir(parents=True, exist_ok=True)
-(home / ".cache/leap/toolchains" / ELAN_NAME).symlink_to(TC_SET)
+for _p in os.environ["LEAN_ELAN_PATCHES_CSV"].split(","):
+    (home / ".cache/leap/toolchains" / _p).symlink_to(TC_SET)
 if (Path.home() / ".elan").exists() and not (home / ".elan").exists():
     (home / ".elan").symlink_to(Path.home() / ".elan")
 for sub in ("native", "prepared", "image-hashes"):
@@ -4164,7 +4170,7 @@ rm -rf "$ol_dir" "$ol_home"
 lpi_dir="$w/lpi-ws"
 lpi_home="$w/home-lpi"
 mkdir -p "$lpi_dir/ws/App" "$lpi_home/.cache/leap/toolchains"
-ln -sfn "$set" "$lpi_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$lpi_home"
 lpi_detail=$(
   set -euo pipefail
   LPI_BIN="$lpi_dir/bin"
@@ -4263,7 +4269,7 @@ rm -rf "$lpi_dir" "$lpi_home"
 dml_dir="$w/dml-ws"
 dml_home="$w/home-dml"
 mkdir -p "$dml_dir/ws/App" "$dml_home/.cache/leap/toolchains"
-ln -sfn "$set" "$dml_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$dml_home"
 dml_detail=$(
   set -euo pipefail
   DML_BIN="$dml_dir/bin"
@@ -4349,7 +4355,7 @@ rm -rf "$oa_dir" "$oa_home"
 mkdir -p "$oa_dir" "$oa_home"
 oa_detail=$(
   set -euo pipefail
-  python3 - "$BIN" "$TC" "$set" "$LEAN_ELAN" "$LEAN_TOOLCHAIN" "$oa_dir" "$oa_home" <<'PY'
+  LEAN_ELAN_PATCHES_CSV=$(IFS=,; echo "${LEAN_ELAN_PATCHES[*]}") python3 - "$BIN" "$TC" "$set" "$LEAN_ELAN" "$LEAN_TOOLCHAIN" "$oa_dir" "$oa_home" <<'PY'
 import json, os, shutil, subprocess as sp, sys
 from pathlib import Path
 
@@ -4365,7 +4371,8 @@ bindir = tmp / "bin"
 bindir.mkdir(parents=True, exist_ok=True)
 (bindir / "leap").symlink_to(BIN)
 (home / ".cache/leap/toolchains").mkdir(parents=True, exist_ok=True)
-(home / ".cache/leap/toolchains" / ELAN_NAME).symlink_to(TC_SET)
+for _p in os.environ["LEAN_ELAN_PATCHES_CSV"].split(","):
+    (home / ".cache/leap/toolchains" / _p).symlink_to(TC_SET)
 if (Path.home() / ".elan").exists() and not (home / ".elan").exists():
     (home / ".elan").symlink_to(Path.home() / ".elan")
 for sub in ("native", "prepared", "image-hashes"):
@@ -4485,7 +4492,8 @@ assert "Converting Adopt.Right" not in p_replay.stdout and "Building Adopt.Right
 # downstream source build over stock-converted `Adopt.Base` realizes `adoptWf.induct`.
 home_stock_adopt = tmp / "home-stock-adopt"
 (home_stock_adopt / ".cache/leap/toolchains").mkdir(parents=True, exist_ok=True)
-(home_stock_adopt / ".cache/leap/toolchains" / ELAN_NAME).symlink_to(TC_SET)
+for _p in os.environ["LEAN_ELAN_PATCHES_CSV"].split(","):
+    (home_stock_adopt / ".cache/leap/toolchains" / _p).symlink_to(TC_SET)
 if (Path.home() / ".elan").exists() and not (home_stock_adopt / ".elan").exists():
     (home_stock_adopt / ".elan").symlink_to(Path.home() / ".elan")
 for sub in ("native", "prepared", "image-hashes"):
@@ -4559,7 +4567,7 @@ rm -rf "$oa_dir" "$oa_home"
 scp_dir="$w/scp-ws"
 scp_home="$w/home-scp"
 mkdir -p "$scp_dir/ws/Lib" "$scp_dir/ws/real/deep" "$scp_dir/outside" "$scp_home/.cache/leap/toolchains"
-ln -sfn "$set" "$scp_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$scp_home"
 scp_detail=$(
   set -euo pipefail
   SCP_BIN="$scp_dir/bin"
@@ -5048,7 +5056,7 @@ sqs_dir="$w/staged-query-shim-replay"
 sqs_home="$w/home-staged-query-shim-replay"
 rm -rf "$sqs_dir" "$sqs_home"
 mkdir -p "$sqs_dir/ws/App" "$sqs_dir/ws/.lake/packages/warndep/WarnDep" "$sqs_dir/bin" "$sqs_home/.cache/leap/toolchains"
-ln -sfn "$set" "$sqs_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$sqs_home"
 for shared_cache in native prepared image-hashes; do
   [ -e "$HOME/.cache/leap/$shared_cache" ] && ln -sfn "$HOME/.cache/leap/$shared_cache" "$sqs_home/.cache/leap/$shared_cache"
 done
@@ -5314,7 +5322,7 @@ rlo_dir="$w/raw-lean-output-diff"
 rlo_home="$w/home-raw-lean-output-diff"
 rm -rf "$rlo_dir" "$rlo_home"
 mkdir -p "$rlo_dir/bin" "$rlo_dir/ws/App" "$rlo_home/.cache/leap/toolchains"
-ln -sfn "$set" "$rlo_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$rlo_home"
 for shared_cache in native prepared image-hashes; do
   [ -e "$HOME/.cache/leap/$shared_cache" ] && ln -sfn "$HOME/.cache/leap/$shared_cache" "$rlo_home/.cache/leap/$shared_cache"
 done
@@ -5455,7 +5463,7 @@ rm -rf "$rlo_dir" "$rlo_home"
 adn_dir=$w/aux-decl-ngen
 adn_home=$w/home-aux-decl-ngen
 mkdir -p "$adn_dir/ws/Parity" "$adn_dir/out" "$adn_dir/bin" "$adn_home/.cache/leap/toolchains"
-ln -sfn "$set" "$adn_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$adn_home"
 ln -sf "$BIN" "$adn_dir/bin/leap"
 adn_detail=$(
   set -euo pipefail
@@ -5622,8 +5630,7 @@ rm -rf "$adn_dir" "$adn_home"
 # Two concurrent `lake-options` processes on a fresh `frontend-options.json` must both succeed via unique temp files.
 foc_dir=$(mktemp -d "${TMPDIR:-/tmp}/leap-foc-XXXXXX")
 foc_home=$w/home-foc
-mkdir -p "$foc_home/.cache/leap/toolchains"
-ln -sfn "$set" "$foc_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$foc_home"
 foc_detail=$(
   set -euo pipefail
   export HOME="$foc_home"
@@ -5676,8 +5683,7 @@ rm -rf "$foc_dir" "$foc_home"
 # when a subsequent single-module build targets a workspace file (`App.PlainOnly`) that does not import it.
 slp_dir=$(mktemp -d "${TMPDIR:-/tmp}/leap-slp-XXXXXX")
 slp_home=$w/home-slp
-mkdir -p "$slp_home/.cache/leap/toolchains"
-ln -sfn "$set" "$slp_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$slp_home"
 slp_detail=$(
   set -euo pipefail
   export HOME="$slp_home"
@@ -5814,8 +5820,7 @@ rm -rf "$slp_dir" "$slp_home"
 # 4. Unrelated precompiled dependencies in the shared set do not install or run their native constructors for targets that do not import them.
 cdsr_dir=$(mktemp -d "${TMPDIR:-/tmp}/leap-cdsr-XXXXXX")
 cdsr_home=$w/home-cdsr
-mkdir -p "$cdsr_home/.cache/leap/toolchains"
-ln -sfn "$set" "$cdsr_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$cdsr_home"
 cdsr_detail=$(
   set -euo pipefail
   export HOME="$cdsr_home"
@@ -6160,8 +6165,8 @@ mcs_home="$w/home-mixed-cache-stability"
 mcs_home_stale="$w/home-mixed-cache-stability-stale"
 rm -rf "$mcs_dir" "$mcs_home" "$mcs_home_stale"
 mkdir -p "$mcs_dir/src/MixStab" "$mcs_home/.cache/leap/toolchains" "$mcs_home_stale/.cache/leap/toolchains"
-ln -sfn "$set" "$mcs_home/.cache/leap/toolchains/$LEAN_ELAN"
-ln -sfn "$set" "$mcs_home_stale/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$mcs_home"
+link_toolchains "$mcs_home_stale"
 mcs_detail=$(
   set -e
   cat > "$mcs_dir/src/lean-toolchain" <<EOF
@@ -6309,7 +6314,7 @@ rm -rf "$mcs_dir" "$mcs_home" "$mcs_home_stale"
 dsp_dir="$w/dep-standin-prov"
 dsp_home="$w/home-dep-standin-prov"
 mkdir -p "$dsp_dir/app/.lake/packages/dep/Dep" "$dsp_dir/app/App" "$dsp_home/.cache/leap/toolchains"
-ln -sfn "$set" "$dsp_home/.cache/leap/toolchains/$LEAN_ELAN"
+link_toolchains "$dsp_home"
 printf '%s\n' "$LEAN_TOOLCHAIN" > "$dsp_dir/app/.lake/packages/dep/lean-toolchain"
 cat > "$dsp_dir/app/.lake/packages/dep/lakefile.toml" <<'TOML'
 name = "dep"
