@@ -174,8 +174,7 @@ jobs:
           SCRATCH="$WORK/scratch" bash bench/leap-build/smoke.sh
           echo "MACOS FULL END-TO-END BUILD + SMOKE SUCCEEDED!"
 
-      - name: Probe XNU siginfo_t and lldb isolation matrix
-        timeout-minutes: 3
+      - name: Probe XNU siginfo_t for kill vs hardware SIGSEGV
         run: |
           set -euo pipefail
           WORK=$(mktemp -d)
@@ -184,7 +183,6 @@ jobs:
           csrutil status || true
           DevToolsSecurity -status || true
           id
-          echo "=== XNU siginfo_t & mcontext.__es probe ==="
           cat > "$WORK/sigprobe.c" <<'EOF'
           #include <stdio.h>
           #include <stdlib.h>
@@ -235,97 +233,6 @@ jobs:
             printf "%s: " "$m"
             "$WORK/sigprobe" "$m" || true
           done
-
-          echo "=== macOS isolation matrix with unentitled caller and Apple lldb ==="
-          cat > "$WORK/target.c" <<'EOF'
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <unistd.h>
-          #include <sys/ptrace.h>
-          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-          int main(int argc, char **argv) {
-              int deny = (argc > 1 && argv[1][0] == '1');
-              if (deny) ptrace(PT_DENY_ATTACH, 0, 0, 0);
-              unsigned int flags = 0;
-              csops(getpid(), 0, &flags, sizeof(flags));
-              printf("READY %d 0x%08x\n", getpid(), flags);
-              fflush(stdout);
-              sleep(30);
-              return 0;
-          }
-          EOF
-          cat > "$WORK/probe.c" <<'EOF'
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <unistd.h>
-          #include <errno.h>
-          #include <mach/mach.h>
-          #include <sys/ptrace.h>
-          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-          int main(int argc, char **argv) {
-              alarm(4);
-              pid_t pid = atoi(argv[1]);
-              unsigned int cflags = 0;
-              csops(getpid(), 0, &cflags, sizeof(cflags));
-              mach_port_t task = MACH_PORT_NULL;
-              kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
-              if (task != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), task);
-              printf("caller_cs=0x%08x task_for_pid=%d(%s) ", cflags, kr, mach_error_string(kr));
-              fflush(stdout);
-              errno = 0;
-              int pr = ptrace(PT_ATTACHEXC, pid, 0, 0);
-              int pe = errno;
-              printf("ptrace=%d(errno=%d)\n", pr, pe);
-              fflush(stdout);
-              return 0;
-          }
-          EOF
-          cat > "$WORK/ent-gta.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>com.apple.security.get-task-allow</key><true/>
-          </dict></plist>
-          EOF
-          cc -O2 -o "$WORK/target_plain" "$WORK/target.c"
-          cp "$WORK/target_plain" "$WORK/target_hardened"
-          cp "$WORK/target_plain" "$WORK/target_gta_adhoc"
-          cp "$WORK/target_plain" "$WORK/target_gta_hardened"
-          codesign -f -s - -o runtime "$WORK/target_hardened"
-          codesign -f -s - --entitlements "$WORK/ent-gta.plist" "$WORK/target_gta_adhoc"
-          codesign -f -s - -o runtime --entitlements "$WORK/ent-gta.plist" "$WORK/target_gta_hardened"
-          cc -O2 -o "$WORK/probe_plain" "$WORK/probe.c"
-          python3 - "$WORK" <<'PY'
-          import os, signal, subprocess, sys
-          work = sys.argv[1]
-          def run_timed(cmd, timeout=6):
-              p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-              try:
-                  out, _ = p.communicate(timeout=timeout)
-                  return p.returncode, out.replace('\n', ' ').strip()[:220]
-              except subprocess.TimeoutExpired:
-                  try: os.killpg(p.pid, signal.SIGKILL)
-                  except OSError: pass
-                  try: out, _ = p.communicate(timeout=2)
-                  except Exception: out = ""
-                  return -9, ("TIMEOUT: " + out.replace('\n', ' ').strip())[:220]
-          for tgt in ["target_plain", "target_hardened", "target_gta_adhoc", "target_gta_hardened"]:
-              for deny in ["0", "1"]:
-                  for mode in ["probe_plain", "lldb"]:
-                      t = subprocess.Popen([f"{work}/{tgt}", deny], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                      line = t.stdout.readline().strip()
-                      parts = line.split()
-                      if len(parts) < 3 or parts[0] != "READY":
-                          print(f"target={tgt} deny={deny} FAILED_START: {line}", flush=True)
-                          t.kill(); t.wait(); continue
-                      pid, flags = parts[1], parts[2]
-                      if mode == "probe_plain":
-                          rc, out = run_timed([f"{work}/probe_plain", pid], timeout=5)
-                      else:
-                          rc, out = run_timed(["lldb", "--batch", "-p", pid, "-o", "process status", "-o", "detach", "-o", "quit"], timeout=8)
-                      print(f"target={tgt} deny={deny} cs={flags} caller={mode} => {out} (exit={rc})", flush=True)
-                      t.kill(); t.wait()
-          PY
 
       - name: Test leap-elab unit tests on macOS
         run: |
