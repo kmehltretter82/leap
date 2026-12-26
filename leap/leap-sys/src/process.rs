@@ -499,10 +499,10 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
             }
             // Registration is `EV_ONESHOT`, so any delivered event consumes it; fall back to `getppid` polling
             // instead of looping back into `kevent` with no watch armed.
+            let (filter, flags, fflags, data) = (ev.filter, ev.flags, ev.fflags, ev.data);
             let _ = writeln!(
                 std::io::stderr(),
-                "[leap-parent-watch] unexpected event filter={} flags={:#x} fflags={:#x} data={} ppid={ppid}",
-                ev.filter, ev.flags, ev.fflags, ev.data
+                "[leap-parent-watch] unexpected event filter={filter} flags={flags:#x} fflags={fflags:#x} data={data} ppid={ppid}"
             );
             poll_parent_exit(ppid);
         }
