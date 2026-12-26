@@ -35,6 +35,7 @@ const PI: u32 = 4;
 const LAM: u32 = 5;
 const LOCAL: u32 = 6;
 const NAT: u32 = 7;
+const PROJ: u32 = 8;
 const ROOT: u32 = 1 << 31;
 const MASK: u32 = (1 << 28) - 1;
 
@@ -216,6 +217,7 @@ impl Pool {
         let v = self.terms.len() as Id;
         let support = match k {
             LOCAL => self.support[b as usize] | 1u64.checked_shl(a).unwrap_or(u64::MAX),
+            PROJ => self.support[a as usize],
             APP => self.support[a as usize] | self.row_support(b),
             PI | LAM => self.support[a as usize] | self.captures(b),
             LET => {
@@ -228,8 +230,11 @@ impl Pool {
         self.support.push(support);
         self.terms.push(t);
         self.ids.insert_at(slot, key, v);
-        self.forced
-            .push(if k == APP || k == LET { Id::MAX } else { v });
+        self.forced.push(if k == APP || k == LET || k == PROJ {
+            Id::MAX
+        } else {
+            v
+        });
 
         self.checked.push(None);
         Some(v)
@@ -414,6 +419,11 @@ impl Core<'_> {
                 }
                 (CONST, n, self.p.row(row))
             }
+            NodeView::Proj(n, i, e) => (
+                PROJ,
+                self.read(e, inst, frame, d + 1)?,
+                self.p.rows.intern(&[n, i]),
+            ),
             NodeView::App(mut f, a) => {
                 let mut buf = [0; 256];
                 let mut at = buf.len() - 1;
@@ -458,6 +468,102 @@ impl Core<'_> {
         self.p.imported.insert(key, v);
         Some(v)
     }
+    // A projection carries its original subject. Opening the constructor
+    // telescope substitutes earlier fields without checking them in isolation.
+    fn projection_type(&mut self, subject: Id, field: Id, d: u32) -> Option<Id> {
+        self.p.tick(d)?;
+        let key = &self.p.rows[field as usize];
+        let (n, i) = (key[0], key[1]);
+        let decl = self.env.get_opt(n)?;
+        let crate::env::Kind::Inductive {
+            params,
+            indices: 0,
+            ref ctors,
+            has_projections: true,
+            ..
+        } = decl.kind
+        else {
+            return None;
+        };
+        if decl.unsafe_ || decl.partial || ctors.len() != 1 {
+            return None;
+        }
+        let ctor = ctors[0];
+        let cd = self.env.get_opt(ctor)?;
+        let crate::env::Kind::Constructor {
+            induct,
+            params: p,
+            fields,
+        } = cd.kind
+        else {
+            return None;
+        };
+        if induct != n || p != params || i as usize >= fields || cd.unsafe_ || cd.partial {
+            return None;
+        }
+        let ty = self.infer(subject, d + 1)?;
+        let mut ty = self.whnf(ty, d + 1)?;
+        for _ in 0..16 {
+            let (head, args) = match self.p.terms[ty as usize].parts() {
+                (APP, h, r) => (h, r),
+                _ => (ty, 0),
+            };
+            if let (CONST, name, levels) = self.p.terms[head as usize].parts()
+                && name == n
+            {
+                if self.p.rows[args as usize].len() != params
+                    || self.p.rows[levels as usize].len() != cd.params.len()
+                {
+                    return None;
+                }
+                let c = self.p.term(CONST, ctor, levels)?;
+                let mut sig = self.infer(c, d + 1)?;
+                for j in 0..params + i as usize {
+                    let pi = self.expose(sig, PI, d + 1)?;
+                    let (_, _, body) = self.p.terms[pi as usize].parts();
+                    let arg = if j < params {
+                        self.p.rows[args as usize][j]
+                    } else {
+                        let key = self.p.rows.intern(&[n, (j - params) as u32]);
+                        self.p.term(PROJ, subject, key)?
+                    };
+                    sig = self.open(body, arg, d + 1)?;
+                }
+                let pi = self.expose(sig, PI, d + 1)?;
+                return Some(self.p.terms[pi as usize].parts().1);
+            }
+            ty = self.delta(ty, d + 1)?;
+        }
+        None
+    }
+    fn project_field(&mut self, subject: Id, field: Id, d: u32) -> Option<Id> {
+        self.p.tick(d)?;
+        let key = &self.p.rows[field as usize];
+        let (n, i) = (key[0], key[1] as usize);
+        if let (APP, h, args) = self.p.terms[subject as usize].parts()
+            && let (CONST, c, _) = self.p.terms[h as usize].parts()
+            && let crate::env::Kind::Constructor {
+                induct,
+                params,
+                fields,
+            } = self.env.get_opt(c)?.kind
+            && induct == n
+            && i < fields
+            && params + fields == self.p.rows[args as usize].len()
+        {
+            let crate::env::Kind::Inductive { result, .. } = self.env.get_opt(n)?.kind else {
+                return None;
+            };
+            // Projection from a possible proof must be justified at the
+            // constructor's own checked type before extracting a field.
+            if !self.t.positive(result) {
+                self.projection_type(subject, field, d + 1)?;
+            }
+            let value = self.p.rows[args as usize][params + i];
+            return self.whnf(value, d + 1);
+        }
+        self.p.term(PROJ, subject, field)
+    }
     // A forced value is for conversion only. It never grants a checked slot.
     fn whnf(&mut self, v: Id, d: u32) -> Option<Id> {
         self.p.tick(d)?;
@@ -467,6 +573,10 @@ impl Core<'_> {
         }
         let (k, a, b) = self.p.terms[v as usize].parts();
         let w = match k {
+            PROJ => {
+                let s = self.whnf(a, d + 1)?;
+                self.project_field(s, b, d + 1)?
+            }
             LET => {
                 let r = &self.p.rows[b as usize];
                 let body = self.open(r[1], r[0], d + 1)?;
@@ -521,6 +631,10 @@ impl Core<'_> {
         }
         let (k, a, b) = self.p.terms[v as usize].parts();
         let w = match k {
+            PROJ => {
+                let s = self.delta(a, d + 1)?;
+                self.project_field(s, b, d + 1)?
+            }
             CONST => {
                 if self.context.is_opaque_def(a) {
                     return None;
@@ -581,6 +695,11 @@ impl Core<'_> {
             return self.mismatch(x, y, d + 1);
         }
         match k {
+            PROJ if b == f => {
+                if self.equal(a, c, d + 1).is_none() {
+                    self.mismatch(x, y, d + 1)?;
+                }
+            }
             PI | LAM => {
                 self.equal(a, c, d + 1)?;
                 let z = self
@@ -796,6 +915,7 @@ impl Core<'_> {
                 let decl = self.env.get_opt(a)?;
                 self.read(decl.ty, v + 1, &[], d + 1)?
             }
+            PROJ => self.projection_type(a, b, d + 1)?,
             LOCAL => b,
             NAT => {
                 let n = crate::synthetic::resolve(self.env, self.context, "Nat")?;
@@ -1535,5 +1655,126 @@ mod tests {
         assert!(c.check(f, right, 0).is_some());
         assert!(c.check(f, wrong, 0).is_none());
         assert!(c.check(f, right, 0).is_some());
+    }
+    #[test]
+    fn projection_checks_subject_and_opens_dependent_fields() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let ty = t.node(Node::Sort(one));
+        let mut env = Environment::new();
+        let mut family = declaration(ty);
+        family.kind = Kind::Inductive {
+            params: 0,
+            indices: 0,
+            ctors: vec![2],
+            recursive: false,
+            nested: 0,
+            all: vec![1],
+            result: one,
+            index: 0,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: true,
+            has_eta: true,
+            has_large_elim: true,
+        };
+        env.insert(family).unwrap();
+        let st = t.constant(1, &[]);
+        let var = t.node(Node::Bound(0));
+        let tail = t.node(Node::Pi(var, st));
+        let sig = t.node(Node::Pi(prop, tail));
+        let mut constructor = declaration(sig);
+        constructor.name = 2;
+        constructor.kind = Kind::Constructor {
+            induct: 1,
+            params: 0,
+            fields: 2,
+        };
+        env.insert(constructor).unwrap();
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let proposition = c.read(prop, ROOT, &[], 0).unwrap();
+        let p = c.p.local(proposition, 0).unwrap();
+        let h = c.p.local(p, 0).unwrap();
+        let s = c.read(st, ROOT, &[], 0).unwrap();
+        let input = c.p.local(s, 0).unwrap();
+        let fst = c.p.rows.intern(&[1, 0]);
+        let snd = c.p.rows.intern(&[1, 1]);
+        let first = c.p.term(PROJ, input, fst).unwrap();
+        let second = c.p.term(PROJ, input, snd).unwrap();
+        assert_eq!(c.infer(second, 0), Some(first));
+        assert_eq!(c.p.support[second as usize], c.p.support[input as usize]);
+        let mk = c.p.term(CONST, 2, 0).unwrap();
+        let args = c.p.rows.intern(&[p, h]);
+        let value = c.p.term(APP, mk, args).unwrap();
+        let field = c.p.term(PROJ, value, snd).unwrap();
+        assert!(c.check(field, p, 0).is_some());
+        assert_eq!(c.whnf(field, 0), Some(h));
+        for (n, i) in [(1, 2), (2, 0)] {
+            let key = c.p.rows.intern(&[n, i]);
+            let invalid = c.p.term(PROJ, value, key).unwrap();
+            assert!(c.infer(invalid, 0).is_none());
+        }
+        let args = c.p.rows.intern(&[p, proposition]);
+        let bad = c.p.term(APP, mk, args).unwrap();
+        let field = c.p.term(PROJ, bad, fst).unwrap();
+        assert_eq!(c.whnf(field, 0), Some(p));
+        assert!(c.infer(field, 0).is_none());
+        assert_eq!(c.p.checked[field as usize], None);
+    }
+    #[test]
+    fn data_in_prop_cannot_claim_projections() {
+        use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        let owner = input.env.name("Packed");
+        let mk = input.env.str_name(owner, "mk");
+        let prop = input.t.node(Node::Sort(0));
+        let family = input.t.constant(owner, &[]);
+        let ctor_ty = input.t.node(Node::Pi(prop, family));
+        let block = Declaration::Inductive(InductiveBlock {
+            params: 0,
+            types: vec![Inductive {
+                signature: Signature {
+                    name: owner,
+                    params: vec![],
+                    ty: prop,
+                },
+                indices: 0,
+                constructors: vec![Constructor {
+                    signature: Signature {
+                        name: mk,
+                        params: vec![],
+                        ty: ctor_ty,
+                    },
+                    fields: 1,
+                    unsafe_: false,
+                }],
+                unsafe_: false,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: false,
+                has_large_elim: false,
+            }],
+        });
+        assert!(input.declare(block).is_err());
+        let bad = input.t.node(Node::Proj(owner, 0, prop));
+        assert!(!accepts(
+            &input.t,
+            &input.env,
+            &crate::synthetic::Context::LIVE,
+            8,
+            &declaration(prop),
+            Some(bad),
+            false
+        ));
     }
 }
