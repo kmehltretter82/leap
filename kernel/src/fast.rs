@@ -594,9 +594,32 @@ impl Core<'_> {
                         break;
                     }
                     let arg = self.p.rows[b as usize][i];
-                    let r = self.open(body, arg, d + 1)?;
-                    h = self.whnf(r, d + 1)?;
                     i += 1;
+                    let r = if i == len {
+                        self.open(body, arg, d + 1)?
+                    } else {
+                        let r = &self.p.rows[body as usize];
+                        let (mut e, inst, cap) = (r[0], r[1], r[2]);
+                        let mut frame = Row::new();
+                        frame.resize(len - i, Id::MAX);
+                        frame.push(arg);
+                        frame.extend_from_slice(&self.p.rows[cap as usize]);
+                        // Only conversion consumes these binders. Checking the original
+                        // function and all its arguments remains independent.
+                        while i < len {
+                            let NodeView::Lam(_, next) = self.t.try_view_node(e)? else {
+                                break;
+                            };
+                            self.p.tick(d + 2)?;
+                            self.p.tick(d + 1)?;
+                            let x = self.p.rows[b as usize][i];
+                            i += 1;
+                            frame[len - i] = x;
+                            e = next;
+                        }
+                        self.read(e, inst, &frame[len - i..], d + 2)?
+                    };
+                    h = self.whnf(r, d + 1)?;
                 }
                 if i == len {
                     h
@@ -762,6 +785,29 @@ impl Core<'_> {
         applied.extend_from_slice(&self.p.rows[r as usize][index + 1..]);
         self.apply_many(fun, &applied)
     }
+    // Enter leading source lambdas at the head's own universe instance.
+    // Residual binders capture the consumed prefix, while overapplication
+    // keeps the unconsumed suffix in its original order.
+    fn apply_definition(&mut self, head: Id, args: Id, mut e: Expr, d: u32) -> Option<Id> {
+        self.p.tick(d)?;
+        let n = self.p.rows[args as usize].len();
+        let mut frame = Row::new();
+        frame.resize(n, Id::MAX);
+        let mut i = 0;
+        while i < n {
+            let NodeView::Lam(_, next) = self.t.try_view_node(e)? else {
+                break;
+            };
+            self.p.tick(d + 1)?;
+            self.p.tick(d + 2)?;
+            frame[n - 1 - i] = self.p.rows[args as usize][i];
+            i += 1;
+            e = next;
+        }
+        let v = self.read(e, head + 1, &frame[n - i..], d + 2)?;
+        let rest = Row::from_slice(&self.p.rows[args as usize][i..]);
+        self.apply_many(v, &rest)
+    }
     // Expose one transparent head, leaving all arguments unreduced.
     fn delta(&mut self, v: Id, d: u32) -> Option<Id> {
         self.p.tick(d)?;
@@ -791,7 +837,20 @@ impl Core<'_> {
                 self.read(value, v + 1, &[], d + 1)?
             }
             APP => {
-                if let (CONST, n, _) = self.p.terms[a as usize].parts()
+                if let (CONST, n, ls) = self.p.terms[a as usize].parts()
+                    && let Some(decl) = self.env.get_opt(n)
+                    && let crate::env::Kind::Definition { value, .. } = decl.kind
+                    && matches!(self.t.try_view_node(value)?, NodeView::Lam(..))
+                {
+                    if self.context.is_opaque_def(n)
+                        || decl.unsafe_
+                        || decl.partial
+                        || decl.params.len() != self.p.rows[ls as usize].len()
+                    {
+                        return None;
+                    }
+                    self.apply_definition(a, b, value, d + 1)?
+                } else if let (CONST, n, _) = self.p.terms[a as usize].parts()
                     && matches!(
                         self.env.get_opt(n)?.kind,
                         crate::env::Kind::Recursor { .. } | crate::env::Kind::Quot(_)
@@ -2229,6 +2288,79 @@ mod tests {
                 let expected = c.apply_many(x, &[y, x]).unwrap();
                 assert_eq!(c.eliminate(rec, row, n, 0), (ctor == 3).then_some(expected));
             }
+        }
+    }
+    #[test]
+    fn beta_spines_keep_captures_instances_and_original_obligations() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let param = t.level(Univ::Param(11));
+        let sort = t.node(Node::Sort(param));
+        let lift = t.level(Univ::Succ(param));
+        let type_of_sort = t.node(Node::Sort(lift));
+        let outer = t.node(Node::Bound(2));
+        let saved = t.node(Node::Bound(1));
+        let through_let = t.node(Node::Let(prop, saved, outer));
+        let second = t.node(Node::Lam(prop, through_let));
+        let first = t.node(Node::Lam(prop, second));
+        let pi = t.node(Node::Pi(prop, prop));
+        let sig = t.node(Node::Pi(prop, pi));
+        let mut env = Environment::new();
+        let mut def = declaration(sig);
+        def.kind = Kind::Definition {
+            value: first,
+            hints: crate::env::Hints::Abbrev,
+        };
+        env.insert(def).unwrap();
+        let uty = t.node(Node::Pi(prop, type_of_sort));
+        let mut poly = declaration(uty);
+        poly.name = 2;
+        poly.params.push(11);
+        poly.kind = Kind::Definition {
+            value: t.node(Node::Lam(prop, sort)),
+            hints: crate::env::Hints::Abbrev,
+        };
+        env.insert(poly).unwrap();
+        let free = t.node(Node::Lam(prop, outer));
+        let capture = t.node(Node::Lam(prop, free));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        let domain = c.read(prop, ROOT, &[], 0).unwrap();
+        let x = c.p.local(domain, 0).unwrap();
+        let y = c.p.local(domain, c.p.support[x as usize]).unwrap();
+        let f = c.p.term(CONST, 1, 0).unwrap();
+        let g = c.read(first, ROOT, &[], 0).unwrap();
+        let captured = c.read(capture, ROOT, &[y], 0).unwrap();
+        let pair = c.apply_many(captured, &[x, x]).unwrap();
+        assert_eq!(c.whnf(pair, 0), Some(y));
+        for h in [f, g] {
+            let partial = c.apply_many(h, &[x]).unwrap();
+            let rest = c.expose(partial, LAM, 0).unwrap();
+            let full = c.apply_many(rest, &[y]).unwrap();
+            assert_eq!(c.whnf(full, 0), Some(x));
+            let bad = c.apply_many(h, &[x, domain]).unwrap();
+            assert!(c.equal(bad, x, 0).is_some());
+            assert!(c.infer(bad, 0).is_none());
+            assert_eq!(c.p.checked[bad as usize], None);
+            let extra = c.apply_many(h, &[x, y, y, x]).unwrap();
+            let expected = c.apply_many(x, &[y, x]).unwrap();
+            assert!(c.equal(extra, expected, 0).is_some());
+        }
+        let l = c.level_at(one, ROOT, 0).unwrap();
+        for level in [0, l] {
+            let ls = c.p.rows.intern(&[level]);
+            let h = c.p.term(CONST, 2, ls).unwrap();
+            let v = c.apply_many(h, &[x]).unwrap();
+            let expected = c.p.term(SORT, level, 0).unwrap();
+            assert_eq!(c.delta(v, 0), Some(expected));
         }
     }
 }
