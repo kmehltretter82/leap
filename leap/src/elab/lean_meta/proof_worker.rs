@@ -596,6 +596,19 @@ impl Effects {
                 inherited_log: check.inherited.map(|i| values[i].clone().downcast().map(super::LeanMessageLog)).transpose()?,
             });
         }
+        // Two proofs can make the same helper. A module use that only making it recorded goes with the one that stays.
+        let mut unneeded = Vec::new();
+        for memo in &self.realized.memos {
+            let made = reused.iter().any(|r| r.name == terms.names[memo.key]);
+            for (_, value) in &memo.records {
+                let used = Record::from_value(&mut e.m.st.names, value)?.module_use();
+                if proof_child::debug() && let Some(used) = used {
+                    let n = |x| e.m.st.names.display(x).to_string();
+                    eprintln!("helper {} of {name:?} {}: {} reused {made}", n(terms.names[memo.key]), n(name), n(used.0));
+                }
+                if made { unneeded.extend(used); }
+            }
+        }
         self.realized.install(e, lint.as_deref_mut(), &terms, &values)?;
         let branch: std::sync::Arc<[Name]> = constants.iter().map(|c| c.name).collect();
         e.command.proof_branches.insert(name, branch.clone());
@@ -618,6 +631,10 @@ impl Effects {
             }
             if let Record::ExtraModUse { module, exported, meta } = record {
                 let key = (module, exported, meta);
+                if let Some(i) = unneeded.iter().position(|&used| used == key) {
+                    unneeded.swap_remove(i);
+                    continue;
+                }
                 let start = owner.job.frame.command.mod_uses();
                 if proof_child::debug() { let n = |x| e.m.st.names.display(x).to_string(); eprintln!("merge {} of {}: {} {exported} {meta}", n(e.module), n(name), n(module)); }
                 e.command.mod_uses.merge_proof(key, name, start);
