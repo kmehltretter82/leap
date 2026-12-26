@@ -955,6 +955,8 @@ impl Child {
         let mut roots = env::reader::Roots::default();
         let effects = Effects::capture(e, proof.aux_before, &mut roots, self.own_uses)?;
         if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("a refused declaration".into()); }
+        // Later requests report what the realization logged once more, from an object of this process.
+        if effects.realized.memos.iter().any(|m| m.task.is_some()) { return Err("a realization with diagnostics".into()); }
         let value = crate::env::strip_unexported_mdata(&mut e.m.st, proof.value);
         let value = Some(BranchTerms::relative(&e.m.st, &TermRoots { exprs: vec![value], ..Default::default() }));
         Ok(Output { value, goals_accomplished: false, trees: Vec::new(), messages: LogRoots::default(), effects, seconds: proof_child::sent_time() })
