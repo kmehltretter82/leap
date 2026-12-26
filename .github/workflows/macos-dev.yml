@@ -150,7 +150,8 @@ jobs:
           import Demo.Basic
           #check Demo.fib_add
           theorem main_thm (x y : Nat) : Demo.fib 6 + x + y = 8 + y + x := by
-            decide +kernel <|> omega
+            have h : Demo.fib 6 = 8 := by decide +kernel
+            omega
           EOF
           echo "=== Cold multi-file leap build Demo ==="
           (cd "$WORK/proj" && LEAP_TOOLCHAIN="$SET" "$LEAP" build Demo)
