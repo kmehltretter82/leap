@@ -6383,10 +6383,7 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
             }
         };
         let meta = &mut cx.e.m;
-        // A recursive unsafe block may refer to safe declarations exported between its members.
-        // Install the safe part in export order before the kernel checks those blocks.
-        let (mut added, unsafe_defs): (Vec<_>, Vec<_>) = meta.env.since(&meta.st, first).partition(|c| !c.unsafe_);
-        added.extend(unsafe_defs);
+        let added = super::checkpoint::kernel_order(meta.env.since(&meta.st, first), crate::artifact::Origin::StandIn);
         let i0 = crate::instr::count_with_workers();
         // For the kernel the stand-in is the module itself, entered again after the failed build's rollback.
         let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
