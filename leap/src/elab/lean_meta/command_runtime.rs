@@ -136,11 +136,26 @@ impl Source {
 /// operations it observed, including from tasks forced by the reader.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Observations {
+    #[serde(with = "as_json")]
     io: Option<Box<lean_rt::prims::io::Observed>>,
     file_name: bool,
     file_log: super::FileNameObservations,
     externs: Vec<u32>,
     dynamic_imports: Option<super::DynamicImports>,
+}
+
+/// `Observed` leaves its empty fields out, which only a format that names the fields can read back.
+mod as_json {
+    use lean_rt::prims::io::Observed;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+
+    pub(super) fn serialize<S: Serializer>(io: &Option<Box<Observed>>, s: S) -> Result<S::Ok, S::Error> {
+        io.as_ref().map(serde_json::to_vec).transpose().map_err(ser::Error::custom)?.serialize(s)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Box<Observed>>, D::Error> {
+        Option::<Vec<u8>>::deserialize(d)?.map(|bytes| serde_json::from_slice(&bytes)).transpose().map_err(de::Error::custom)
+    }
 }
 
 impl Observations {
@@ -519,6 +534,17 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn observations_cross_a_packet() {
+        let mut io = lean_rt::prims::io::Observed { clock: true, ..Default::default() };
+        io.env.insert("HOME".into());
+        let sent = super::Observations { io: Some(Box::new(io)), file_name: true, externs: vec![7], ..Default::default() };
+        let read: super::Observations = bincode::deserialize(&bincode::serialize(&sent).unwrap()).unwrap();
+        let io = read.io.unwrap();
+        assert!(io.clock && !io.cwd && io.env.contains("HOME") && io.read.is_empty());
+        assert!(read.file_name && read.externs == [7]);
+    }
+
     use super::CommandRuntime;
 
     #[test]
