@@ -29,9 +29,10 @@ times = f"{state}/proof-times"
 MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused"]
 
 
-def build(keep):
-    """A build from scratch but for the recorded times when `keep`: what it left, and each module's children."""
-    if keep: shutil.copytree(times, f"{work}/times")
+def build(keep, every=False):
+    """A build from scratch but for the recorded times when `keep`: what it left, and each module's children. With
+    `every`, each proof has one."""
+    if keep: shutil.copytree(times, f"{work}/times", dirs_exist_ok=True)
     shutil.rmtree(state, ignore_errors=True)
     cache = f"{os.environ['HOME']}/.cache/leap"
     for entry in os.listdir(cache):
@@ -39,7 +40,8 @@ def build(keep):
     if keep: shutil.copytree(f"{work}/times", times)
     with open(f"{project}/journal.txt", "w"): pass
     # One module at a time leaves build slots for the children.
-    run = subprocess.run([f"{work}/bin/leap", "build", "--offline", *(["-j", "1"] if keep else [])], cwd=project, capture_output=True, text=True, timeout=300)
+    run = subprocess.run([f"{work}/bin/leap", "build", "--offline", *(["-j", "1"] if keep else [])], cwd=project,
+                         env={**os.environ, **({"LEAP_TEST_PROOF_CHILDREN": "all"} if every else {})}, capture_output=True, text=True, timeout=300)
     rows = {r["module"]: r for r in map(json.loads, open(f"{state}/build/status.jsonl")) if "module" in r}
     messages = {m: open(p).read() if os.path.exists(p := f"{state}/build/Proofs.{m}.messages") else "" for m in MODULES}
     journal = open(f"{project}/journal.txt").read()
@@ -60,13 +62,15 @@ def leave_times():
 first, none, log = build(False)
 leave_times()
 second, children, log2 = build(True)
-failed = [f"{k}:\n--- in place\n{first[k]}\n--- with children\n{second[k]}" for k in first if first[k] != second[k]]
+third, all_children, _ = build(True, every=True)
+failed = [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third))
+          for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
 idle = [m for m in MODULES if not children[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
-print("children:", children)
+print("children:", children, "at most:", all_children)
 if failed: sys.exit("\n\n".join(failed))
 PY
 echo "proof children agree with proofs in place"

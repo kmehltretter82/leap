@@ -597,13 +597,7 @@ impl Effects {
             Some(lint) => &mut lint.decl_kernel,
             None => &mut e.decl_kernel,
         };
-        for (i, check) in self.checks {
-            checks.insert(terms.names[i], crate::elab::DeclKernelPos {
-                async_check: true, task_logs_at: 0, marker_id: check.marker_id, seq: check.seq,
-                msg_pos: check.msg_pos,
-                inherited_log: check.inherited.map(|i| values[i].clone().downcast().map(super::LeanMessageLog)).transpose()?,
-            });
-        }
+        place_checks(checks, self.checks, &terms.names, &values)?;
         let mut own_uses: Vec<_> = self.own_uses.iter().map(|&(i, exported, meta)| (terms.names[i], exported, meta)).collect();
         self.realized.install(e, lint.as_deref_mut(), &terms, &values)?;
         let branch: std::sync::Arc<[Name]> = constants.iter().map(|c| c.name).collect();
@@ -1032,10 +1026,27 @@ impl ChildLog {
         let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
         let (output, values) = self.owner.run(&mut layer.rt)?;
         drop(layer);
+        // The tasks of this run have markers of their own.
+        let names = output.effects.declarations.terms.read(&e.m.st).names;
+        place_checks(&mut lint.decl_kernel, output.effects.checks, &names, &values)?;
         let tasks = output.messages.read(&values)?.snapshot_tasks;
         let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
         insert_proof(lint, tasks, trees, self.tasks_before)
     }
+}
+
+/// Where a kernel refusal of each of the proof's declarations belongs: its marker in the proof's tasks.
+fn place_checks(
+    into: &mut rustc_hash::FxHashMap<Name, crate::elab::DeclKernelPos>, checks: Vec<(usize, Check)>, names: &[Name], values: &[Obj],
+) -> Result<()> {
+    for (i, check) in checks {
+        into.insert(names[i], crate::elab::DeclKernelPos {
+            async_check: true, task_logs_at: 0, marker_id: check.marker_id, seq: check.seq,
+            msg_pos: check.msg_pos,
+            inherited_log: check.inherited.map(|i| values[i].clone().downcast().map(super::LeanMessageLog)).transpose()?,
+        });
+    }
+    Ok(())
 }
 
 /// The proof's tasks and trees at their place in its command.
