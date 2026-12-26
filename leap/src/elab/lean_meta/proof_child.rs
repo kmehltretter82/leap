@@ -128,15 +128,10 @@ fn plan() -> &'static FxHashMap<String, FxHashSet<String>> {
 
 pub(crate) fn planned(module: &str) -> bool { !in_child() && plan().contains_key(module) }
 
-/// Whether the proof of `name` gets a child now: it is planned, and fewer than `LEAP_TEST_PROOF_WIDTH` run.
+/// Whether the proof of `name` gets a child: the plan, which bounds how many run at once, names it.
 pub(in crate::elab) fn admit(module: &str, name: &str) -> bool {
     if in_child() || !plan().get(module).is_some_and(|names| names.contains(name)) { return false; }
-    static MOST: OnceLock<usize> = OnceLock::new();
-    let most = *MOST.get_or_init(|| std::env::var("LEAP_TEST_PROOF_WIDTH").map_or(1, |n| n.parse().expect("a number")));
-    let free = RUNNING.with_borrow_mut(|running| {
-        running.retain(|pid| !crate::build::recovery::exited(pid));
-        running.len() < most
-    }) && !crate::build::recovery::other_threads();
+    let free = !crate::build::recovery::other_threads();
     if !free { FORKS.with_borrow_mut(|f| f.1 += 1); }
     free
 }
@@ -154,7 +149,10 @@ pub(in crate::elab) fn fork(name: String) -> Result<Side, String> {
             Ok(Side::Child)
         }
         crate::build::recovery::Forked::Parent(_, pid) => {
-            RUNNING.with_borrow_mut(|r| r.push(pid));
+            RUNNING.with_borrow_mut(|r| {
+                r.retain(|pid| !crate::build::recovery::exited(pid));
+                r.push(pid);
+            });
             FORKS.with_borrow_mut(|f| { f.0 += 1; f.2 += began.elapsed().as_secs_f64(); });
             Ok(Side::Owner(Receiver { proof, log: Arc::new(log) }))
         }

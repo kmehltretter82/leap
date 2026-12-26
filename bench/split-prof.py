@@ -5,7 +5,7 @@ EDIT={'Clean':'Clean/Gadgets/Addition8/Theorems.lean','Strata':'Strata/Languages
 env=dict(ELAN_HOME=H+'/.elan',PATH=H+'/.elan/bin:/usr/bin:/bin',LANG='C.UTF-8',LAKE_NO_CACHE='1',HOME=f'{R}/{V}/home',LEAP_TEST_PROOF_DEBUG='1'); plan=f'{R}/{V}/{p}-edit-2.json'
 s=re.sub(r'\n(public )?theorem edit\d+ : True := trivial\n','',open(f).read()); pub='public ' if re.search('^module',s,re.M) else ''; T={}
 for w in ('0','0','2'):
-    open(f,'w').write(s+f'\n{pub}theorem edit{time.time_ns()} : True := trivial\n'); d='/tmp/split.data'; x={'LEAP_TEST_PROOF_CHILDREN':plan,'LEAP_TEST_PROOF_WIDTH':w} if w!='0' else {}
+    open(f,'w').write(s+f'\n{pub}theorem edit{time.time_ns()} : True := trivial\n'); d='/tmp/split.data'; x={'LEAP_TEST_PROOF_CHILDREN':plan} if w!='0' else {}
     q=subprocess.run(['sudo','-n','-E','perf','record','-q','-e','cpu-clock','-F','1999','-g','-o',d,'sudo','-n','-E','-u',os.environ.get('USER') or subprocess.check_output(['id','-un'],text=True).strip(),'env',*[f'{k}={v}' for k,v in {**env,**x}.items()],f'{R}/bin-{V}/leap','build','-j',str(os.cpu_count()),'--offline','--no-olean'],cwd=root,capture_output=True,text=True,timeout=900)
     log=''.join(open(g,errors='replace').read()+'\n' for g in glob.glob(f'{root}/.lake/leap/build/lanes/*.log')); pids={m:int(n) for m,n in re.findall(r'^split pid (\S+) (\d+)',log,re.M)}; print(w,'exit',q.returncode,q.stderr[-200:] if q.returncode else '',{m:pids.get(m) for m in mods},flush=True)
     self_=collections.defaultdict(collections.Counter); incl=collections.defaultdict(collections.Counter); want={pids.get(m):m for m in mods}

@@ -2,7 +2,8 @@
 import collections
 
 FORK = 0.012   # the owner's time for a fork and for taking the result
-CHILD = 1.15   # a child's time for a proof over the owner's
+START = 0.05   # what a child takes besides its proof
+CHILD = 1.07   # a child's time for a proof over the owner's
 
 
 def read(path):
@@ -23,7 +24,7 @@ def end(proofs, whole, chosen, width):
         now += step
         running = [e for e in running if e > now]
         if i in chosen and len(running) < width:
-            now += FORK; running.append(now + t * CHILD); last = max(last, running[-1])
+            now += FORK; running.append(now + START + t * CHILD); last = max(last, running[-1])
         else: now += t
     return max(now + step, last)
 

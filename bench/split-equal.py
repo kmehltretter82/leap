@@ -15,7 +15,7 @@ clean=lambda t: '\n'.join(sorted(re.sub(r'\([\d.]+m?s\)|\[\d+/\d+\]','',l) for l
 keep=f'{R}/equal'; subprocess.run(['rm','-rf',keep])
 for w in ['serial',*sys.argv[2:]]:
     for a,b in ((state,saved),(cache,csaved)): subprocess.run(['rm','-rf',a]); subprocess.run(['cp','-a',b,a],check=True)
-    c,o=build({'LEAP_TEST_PROOF_DEBUG':'1',**({'LEAP_TEST_PROOF_CHILDREN':plan,'LEAP_TEST_PROOF_WIDTH':w} if w.isdigit() else {})})
+    c,o=build({'LEAP_TEST_PROOF_DEBUG':'1',**({'LEAP_TEST_PROOF_CHILDREN':plan} if w.isdigit() else {})})
     rows={r['module']:r for r in map(json.loads,open(f'{state}/build/status.jsonl'))}; built=[m for m,r in rows.items() if r.get('artifact') and not r.get('cached')]
     logs=''.join(open(os.path.join(d,x),errors='replace').read()+'\n' for d,_,fs in os.walk(state+'/build/lanes') for x in fs if x.endswith('.log')); kids=len(re.findall('^split child',logs,re.M)); dec=len(re.findall('DECLINED',logs))
     seen[w]=({m:rows[m]['artifact'] for m in built},clean(o)); print(w,'exit',c,'built',len(built),'children',kids,'declined',dec,flush=True)

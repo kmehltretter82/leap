@@ -25,7 +25,7 @@ for x in sys.argv[4:]:
     R={k:[] for k in ns}; last={}
     for i in range(rounds):
         for k in ns if i%2==0 else ns[::-1]:
-            t,b,log=run(p,what,({'LEAP_TEST_PROOF_CHILDREN':plans[k],'LEAP_TEST_PROOF_WIDTH':k} if FORK else {'LEAP_SPLIT':plans[k],'LEAP_SPLIT_N':k[0],'LEAP_SPLIT_WAIT':(k+'0')[1]}) if k!='0' else {}); R[k].append((t,b)); last[k]=log
+            t,b,log=run(p,what,({'LEAP_TEST_PROOF_CHILDREN':plans[k]} if FORK else {'LEAP_SPLIT':plans[k],'LEAP_SPLIT_N':k[0],'LEAP_SPLIT_WAIT':(k+'0')[1]}) if k!='0' else {}); R[k].append((t,b)); last[k]=log
     m={k:st.median(t for t,_ in v) for k,v in R.items()}
     for k,v in R.items(): print(f"{p:9}{what:6}{cores} at most {k}: {' '.join(f'{t:.2f}' for t,_ in v)} | median {m[k]:.2f} s ({100*(m[k]/m[ns[0]]-1):+.1f}%), built {sorted(set(b for _,b in v))}",flush=True)
     open(f'{C}/{V}/{p}-{what}.log','w').write('\n'.join(f'{k}: {l}' for k,v in last.items() for l in v)); L=last[ns[-1]]; print('\n'.join([l for l in L if not l.startswith('split child')][:40]+[l for l in L if 'FAILED' in l or 'kernel' in l or 'failed' in l][:20]),flush=True)
