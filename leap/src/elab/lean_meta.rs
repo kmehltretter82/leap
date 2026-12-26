@@ -1241,33 +1241,23 @@ pub fn log_record(module: impl FnOnce() -> String, r: &crate::record::Record, la
 }
 
 /// Log record `rec` of `module`, taken in `layer`.
-/// Whose environment has a module use from where it was recorded on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::elab) enum UseScope {
-    /// What follows it in the file.
-    File,
-    /// The proof that recorded it.
-    Proof,
-    /// What follows it in the file, though a proof recorded it: a realization did, which every branch shares.
-    Shared,
-}
-
 thread_local! {
-    /// The scope of each journal entry that is a module use, by its id, where it is not the file's.
-    static USE_SCOPES: std::cell::RefCell<rustc_hash::FxHashMap<u64, UseScope>> = Default::default();
-    /// The module uses that realizations recorded in this process, in order.
-    static SHARED_USES: std::cell::RefCell<Vec<super::command_state::ModUse>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The journal entries of module uses that only the proof that recorded them sees, by id. The rest of the file sees
+    /// every other one, also those that a proof's realizations recorded, which all branches share.
+    static PROOF_USES: std::cell::RefCell<rustc_hash::FxHashSet<u64>> = Default::default();
+    /// The uses of those entries that this process recorded, in order.
+    static OWN_USES: std::cell::RefCell<Vec<super::command_state::ModUse>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The module use `key`, just logged, has scope `scope`.
-pub(in crate::elab) fn note_use_scope(key: super::command_state::ModUse, scope: UseScope) {
-    if scope != UseScope::File { USE_SCOPES.with_borrow_mut(|s| s.insert(RECORD_REVISION.get() as u64, scope)); }
-    if scope == UseScope::Shared { SHARED_USES.with_borrow_mut(|s| s.push(key)); }
+/// Only the proof that recorded the module use `key`, just logged, sees it.
+pub(in crate::elab) fn note_proof_use(key: super::command_state::ModUse) {
+    PROOF_USES.with_borrow_mut(|s| s.insert(RECORD_REVISION.get() as u64));
+    OWN_USES.with_borrow_mut(|s| s.push(key));
 }
 
-/// The module uses that realizations recorded in this process from the `n`-th on.
-pub(in crate::elab) fn shared_uses_since(n: usize) -> Vec<super::command_state::ModUse> { SHARED_USES.with_borrow(|s| s.get(n..).unwrap_or_default().to_vec()) }
-pub(in crate::elab) fn shared_uses_len() -> usize { SHARED_USES.with_borrow(Vec::len) }
+/// The module uses that proofs recorded for themselves in this process from the `n`-th on.
+pub(in crate::elab) fn proof_uses_since(n: usize) -> Vec<super::command_state::ModUse> { OWN_USES.with_borrow(|s| s.get(n..).unwrap_or_default().to_vec()) }
+pub(in crate::elab) fn proof_uses_len() -> usize { OWN_USES.with_borrow(Vec::len) }
 
 fn push_record(module: String, rec: &crate::record::Record, layer: crate::record::RecordLayer) -> std::sync::Arc<Logged> {
     RECORDS.with(|r| {
@@ -5854,11 +5844,10 @@ impl ExportOrder {
         let order = if self.uses.is_empty() { (0..uses.len()).collect() } else { std::mem::take(&mut self.uses) };
         let mut seen = rustc_hash::FxHashSet::default();
         let mut kept = vec![true; uses.len()];
-        USE_SCOPES.with_borrow(|scopes| {
+        PROOF_USES.with_borrow(|own| {
             for &i in &order {
                 let (id, key) = logged[i];
-                let scope = scopes.get(&(id as u64)).copied().unwrap_or(UseScope::File);
-                let drop = if scope == UseScope::Proof { seen.contains(&key) } else { !seen.insert(key) };
+                let drop = if own.contains(&(id as u64)) { seen.contains(&key) } else { !seen.insert(key) };
                 // Lean's list can have the uses of one command in another order.
                 if drop && let Some(p) = (0..uses.len()).filter(|&p| kept[p] && uses[p] == key).min_by_key(|&p| order[p].abs_diff(i)) { kept[p] = false; }
             }
@@ -9688,10 +9677,9 @@ impl<C: Core> Elab<C> {
         let logged = (file_build() && !entries.borrow().is_empty())
             .then(|| push_record(self.m.st_ref().names.module_text(self.module), &r, self.effects.entries.layer));
         if let Some(key) = r.module_use() {
-            let shared = !self.realizing.is_empty();
-            if !shared { self.command.mod_uses.record(key, self.async_proof, self.effects.entries.layer); }
-            if logged.is_some() {
-                note_use_scope(key, if shared { UseScope::Shared } else if self.async_proof.is_some() { UseScope::Proof } else { UseScope::File });
+            if self.realizing.is_empty() {
+                self.command.mod_uses.record(key, self.async_proof, self.effects.entries.layer);
+                if logged.is_some() && self.async_proof.is_some() { note_proof_use(key); }
             }
         }
         if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = r {
@@ -10946,7 +10934,7 @@ impl<C: Core> Elab<C> {
         let rec = crate::record::Record::ExtraModUse { module, exported, meta };
         if file_build() {
             self.m.log_entry(&rec);
-            note_use_scope((module, exported, meta), if self.async_proof.is_some() { UseScope::Proof } else { UseScope::File });
+            if self.async_proof.is_some() { note_proof_use((module, exported, meta)); }
             self.m.meta_env_modified();
         } else {
             self.m.add_entry(&rec);

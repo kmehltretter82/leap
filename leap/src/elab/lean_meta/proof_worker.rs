@@ -441,8 +441,8 @@ struct Effects {
     checks: Vec<(usize, Check)>,
     aux: Vec<Auxiliary>,
     main: usize,
-    /// The module uses among the records that realizations recorded.
-    shared_uses: Vec<(usize, bool, bool)>,
+    /// The module uses among the records that only the proof sees.
+    own_uses: Vec<(usize, bool, bool)>,
 }
 
 /// Lean can add a dependency, run a native callback that adds another,
@@ -519,7 +519,7 @@ impl Effects {
                 inherited: pos.inherited_log.as_ref().map(|l| roots.add(l.0.borrow().erase())),
             })
         }).collect();
-        let shared_uses = super::shared_uses_since(uses_before).into_iter().map(|(module, exported, meta)| {
+        let own_uses = super::proof_uses_since(uses_before).into_iter().map(|(module, exported, meta)| {
             terms.names.push(module);
             (terms.names.len() - 1, exported, meta)
         }).collect();
@@ -527,7 +527,7 @@ impl Effects {
         let declarations = Arc::new(BranchDeclarations {
             terms: BranchTerms::relative(&e.m.st, &terms), entries, records, realizations: Arc::clone(&realized.packet),
         });
-        Ok(Self { realized, compilation, declarations, checks, aux, main, shared_uses })
+        Ok(Self { realized, compilation, declarations, checks, aux, main, own_uses })
     }
 
     fn install(self, e: &mut Elab<Native>, mut lint: Option<&mut PendingCommandLint>, index: usize, owner: &Owner,
@@ -602,7 +602,7 @@ impl Effects {
                 inherited_log: check.inherited.map(|i| values[i].clone().downcast().map(super::LeanMessageLog)).transpose()?,
             });
         }
-        let mut shared_uses: Vec<_> = self.shared_uses.iter().map(|&(i, exported, meta)| (terms.names[i], exported, meta)).collect();
+        let mut own_uses: Vec<_> = self.own_uses.iter().map(|&(i, exported, meta)| (terms.names[i], exported, meta)).collect();
         self.realized.install(e, lint.as_deref_mut(), &terms, &values)?;
         let branch: std::sync::Arc<[Name]> = constants.iter().map(|c| c.name).collect();
         e.command.proof_branches.insert(name, branch.clone());
@@ -625,20 +625,20 @@ impl Effects {
             }
             if let Record::ExtraModUse { module, exported, meta } = record {
                 let key = (module, exported, meta);
-                if let Some(i) = shared_uses.iter().position(|&used| used == key) {
-                    shared_uses.swap_remove(i);
+                let Some(i) = own_uses.iter().position(|&used| used == key) else {
+                    // The rest of the file sees what a realization recorded.
                     e.m.log_entry(&record);
-                    super::note_use_scope(key, super::UseScope::Shared);
                     e.m.meta_env_modified();
                     if exports { records.push(record); }
                     continue;
-                }
+                };
+                own_uses.swap_remove(i);
                 let start = owner.job.frame.command.mod_uses();
                 if proof_child::debug() { let n = |x| e.m.st.names.display(x).to_string(); eprintln!("merge {} of {}: {} {exported} {meta}", n(e.module), n(name), n(module)); }
                 e.command.mod_uses.merge_proof(key, name, start);
                 if let Some(lint) = &mut lint { lint.command.mod_uses.merge_proof(key, name, start); }
                 e.m.log_entry(&record);
-                super::note_use_scope(key, super::UseScope::Proof);
+                super::note_proof_use(key);
                 e.m.meta_env_modified();
             } else {
                 e.m.add_entry(&record);
@@ -744,7 +744,7 @@ impl Job {
         drop(lean_rt::calls::set_command_pos(rt, position, Erased).map_err(|Trap(t)| t)?);
         hygiene::with_quot_scope(self.frame.quotation, || options.with(|| {
             let e = rt.elab();
-            let uses_before = super::shared_uses_len();
+            let uses_before = super::proof_uses_len();
             let proof = self.body.run(e).map_err(|x| e.failure_text(x))?;
             // A proof's matcher declarations enter the environment before
             // the enclosing clique registers its recursive tags.
@@ -913,7 +913,7 @@ fn observed(e: &mut Elab<Native>) -> command_runtime::Observations {
 /// In a proof's child: how far the lists reached at the fork that the proof extends.
 pub(in crate::elab) struct Child {
     consts: usize, entries: usize, parser: usize, commands: usize, queue: usize, inlines: usize, implemented: usize,
-    shared_uses: usize,
+    own_uses: usize,
     realized: rustc_hash::FxHashSet<Name>,
     kernel: rustc_hash::FxHashSet<Name>,
 }
@@ -932,7 +932,7 @@ impl Child {
         Self {
             consts: e.effects.consts.len(), entries: e.effects.entries.len(), parser: e.effects.parser.len(),
             commands: e.effects.commands.len(), queue: e.compile_queue.len(), inlines: e.inline_marks.len(),
-            implemented: e.implemented_by.len(), shared_uses: super::shared_uses_len(), realized: e.unlinted_realizations.clone(),
+            implemented: e.implemented_by.len(), own_uses: super::proof_uses_len(), realized: e.unlinted_realizations.clone(),
             kernel: e.decl_kernel.keys().copied().collect(),
         }
     }
@@ -963,7 +963,7 @@ impl Child {
         e.publish_pending_entries();
         for group in &proof.groups { e.begin_predef_group(group).map_err(|ex| e.failure_text(ex))?; }
         let mut roots = env::reader::Roots::default();
-        let effects = Effects::capture(e, proof.aux_before, &mut roots, self.shared_uses)?;
+        let effects = Effects::capture(e, proof.aux_before, &mut roots, self.own_uses)?;
         if effects.aux.iter().any(|a| a.refusal.is_some()) { return Err("a refused declaration".into()); }
         let value = crate::env::strip_unexported_mdata(&mut e.m.st, proof.value);
         let value = Some(BranchTerms::relative(&e.m.st, &TermRoots { exprs: vec![value], ..Default::default() }));
