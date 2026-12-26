@@ -137,7 +137,9 @@ thread_local! { static MODULE: RefCell<Option<Module>> = const { RefCell::new(No
 pub(crate) fn enter_module(out: &std::path::Path, module: &str) {
     let most = std::env::var("LEAP_TEST_PROOF_WIDTH").map_or(CHILDREN, |n| n.parse().expect("a number"));
     let width = most.min(crate::build::recovery::module_width() - 1);
-    let chosen = ProofTimes::read(out, module).map(|t| t.choose(width)).unwrap_or_default();
+    let times = ProofTimes::read(out, module);
+    let chosen = times.as_ref().map(|t| t.choose(width)).unwrap_or_default();
+    if debug() { eprintln!("split plan {module}: width {width} of {}, times {:?}, chosen {}", recovery::module_width(), times.map(|t| (t.whole, t.proofs.len())), chosen.len()); }
     MODULE.set(Some(Module { chosen, began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default() }));
 }
 
