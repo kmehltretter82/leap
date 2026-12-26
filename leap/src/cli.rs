@@ -14396,43 +14396,39 @@ fn analyze_workspace_setup_imports(
         fn fetch_presetup(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
             let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::PreSetup };
             self.fetch_key(key, |this| {
-                // Mirror `Module.recFetchPreSetup` (`Lake/Build/Module.lean:679-706`):
+                // Mirror Lean 4.36's `Module.recFetchPreSetup` (`Lake/Build/Module.lean:617-645`), an `ensureJob`:
                 // 1. Check `input` (missing file fails immediately without repeating child errors).
-                // 2. Fetch `importInfo` and `transImports` (if `mod.shouldPrecompileImports`) or `precompileImports`.
-                // 3. When the transitive-imports facet fails, replay `importInfo` errors first, then its errors.
+                // 2. Fetch `importInfo`, whose build cycle ends the job, and `transImports` (if
+                //    `mod.shouldPrecompileImports`) or `precompileImports`.
+                // 3. The transitive-imports facet is awaited first: its errors end the job, without `importInfo`'s.
                 if !m.src.is_file() {
                     return Ok(JobResult::Err(vec![format!(
                         "no such file or directory (error code: 2)\n  file: {}",
                         m.src.display()
                     )]));
                 }
-                let imp_info = this.fetch_import_info(m, mod_name)?;
+                let imp_info = match this.fetch_import_info(m, mod_name) {
+                    Ok(imp_info) => imp_info,
+                    Err(cycle_err) => return Ok(JobResult::Err(vec![cycle_err])),
+                };
                 let imp_facet = if m.should_precompile_imports {
                     Facet::TransImports
                 } else {
                     Facet::PrecompileImports
                 };
-                let precompile = this.fetch_imports_facet(imp_facet, m, mod_name)?;
-                let mut errors = Vec::new();
-                if let JobResult::Err(e) = imp_info {
-                    errors.extend(e);
-                }
-                if let JobResult::Err(e) = precompile {
-                    errors.extend(e);
-                    return Ok(JobResult::Err(errors));
-                }
-                if !errors.is_empty() {
-                    return Ok(JobResult::Err(errors));
-                }
-                Ok(JobResult::Ok)
+                Ok(match this.fetch_imports_facet(imp_facet, m, mod_name) {
+                    Ok(JobResult::Ok) => imp_info,
+                    Ok(failed) => failed,
+                    Err(cycle_err) => JobResult::Err(vec![cycle_err]),
+                })
             })
         }
 
         fn fetch_import_info(&mut self, m: &WsMod, mod_name: &str) -> Result<JobResult, String> {
             let key = BuildKey { pkg_key_name: m.pkg.clone(), mod_name: mod_name.to_owned(), facet: Facet::ImportInfo };
             self.fetch_key(key, |this| {
-                // `ensureJob` (`Lake/Build/Module.lean:541`): catches `buildCycleError` into this
-                // facet's job log.
+                // Lean 4.36's `importInfoFacetConfig` (`Lake/Build/Module.lean:507`) is no `ensureJob`: a build cycle
+                // is its caller's.
                 if !m.src.is_file() {
                     return Ok(JobResult::Err(Vec::new()));
                 }
@@ -14450,10 +14446,7 @@ fn analyze_workspace_setup_imports(
                         match this.fetch_meta_export_info(&dep, &imp) {
                             Ok(JobResult::Ok) => {}
                             Ok(JobResult::Err(_)) => failed = true,
-                            Err(cycle_err) => {
-                                errors.push(cycle_err);
-                                return Ok(JobResult::Err(errors));
-                            }
+                            Err(cycle_err) => return Err(cycle_err),
                         }
                     }
                 }
@@ -18665,9 +18658,9 @@ package dep
         assert_eq!(cyc.job_failures.len(), 2, "{:?}", cyc.job_failures);
         assert_eq!(cyc.job_failures[0].mod_name, "App.CycB");
         assert!(cyc.job_failures[0].errors[0].starts_with("build cycle detected:\n  app/+App.CycA:metaExportInfo\n  app/+App.CycB:importInfo\n"), "{:?}", cyc.job_failures[0]);
-        assert_eq!(cyc.job_failures[0].errors[1], "App/CycB.lean: bad import 'App.CycA'");
+        assert_eq!(cyc.job_failures[0].errors.len(), 1);
         assert_eq!(cyc.job_failures[1].mod_name, "App.CycA");
-        assert!(cyc.job_failures[1].errors[0].starts_with("build cycle detected:\n  app/+App.CycB:precompileImports\n  app/+App.CycA:precompileImports\n"), "{:?}", cyc.job_failures[1]);
+        assert_eq!(cyc.job_failures[1].errors, vec!["App/CycA.lean: bad import 'App.CycB'"]);
         assert_eq!(cyc.setup_bad_imports, vec!["App.CycA".to_owned()]);
         assert!(cyc.unplanned_ws_imports.is_empty());
 
@@ -18686,8 +18679,7 @@ package dep
         assert_eq!(tail.job_failures[2].errors, vec!["App/CycTail.lean: bad import 'App.CycA'"]);
         assert_eq!(tail.setup_bad_imports, vec!["App.CycTail".to_owned()]);
 
-        // 6. A library with `should_precompile_imports` uses `transImports` instead of
-        // `precompileImports` in cycle traces (#861).
+        // 6. So does a library with `should_precompile_imports`, by way of `transImports` (#861).
         let pre_dir = dir.join("PreApp");
         std::fs::create_dir_all(&pre_dir).unwrap();
         std::fs::write(pre_dir.join("CycA.lean"), "import PreApp.CycB\ndef a := 1\n").unwrap();
@@ -18707,12 +18699,8 @@ package dep
             &["PreApp.CycA".into()],
         );
         assert_eq!(pre_cyc.job_failures.len(), 2, "{:?}", pre_cyc.job_failures);
-        assert!(
-            pre_cyc.job_failures[1].errors[0]
-                .starts_with("build cycle detected:\n  app/+PreApp.CycB:transImports\n  app/+PreApp.CycA:transImports\n"),
-            "{:?}",
-            pre_cyc.job_failures[1]
-        );
+        assert!(pre_cyc.job_failures[0].errors[0].starts_with("build cycle detected:\n  app/+PreApp.CycA:metaExportInfo\n  app/+PreApp.CycB:importInfo\n"), "{:?}", pre_cyc.job_failures[0]);
+        assert_eq!(pre_cyc.job_failures[1].errors, vec!["PreApp/CycA.lean: bad import 'PreApp.CycB'"]);
         assert_eq!(pre_cyc.setup_bad_imports, vec!["PreApp.CycA".to_owned()]);
     }
 
