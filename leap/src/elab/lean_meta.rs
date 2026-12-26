@@ -1917,6 +1917,7 @@ fn boxed_function<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp:
         }
         return Ok(f);
     }
+    let unboxed_body = !head.is_extern() && (scalar(&head.ret) || head.params.iter().any(|p| scalar(&p.ty)));
     let boxed = lean_rt::name::mk_str(rt.fns[f as usize].name().to_owned(), "_boxed");
     let g = match rt.find_name(boxed.borrow()) {
         Some(g) if rt.fns[g as usize].head.is_some() => Some(g),
@@ -1925,6 +1926,10 @@ fn boxed_function<C: Core>(rt: &mut Rt<MetaHost<C>>, f: u32) -> lean_rt::interp:
             <MetaHost<C> as Host>::resolve(rt, g)?.then_some(g)
         }
     };
+    // Arguments and results of a closure are boxed: a body for unboxed ones would take them for something else.
+    if g.is_none() && unboxed_body {
+        return Err(Trap(format!("closure of {} without its boxed version", rt.name_of(f))));
+    }
     let out = g.unwrap_or(f);
     if !rt.host.exts.resolved_ir.contains_key(&f) && !rt.host.exts.resolved_ir.contains_key(&out) {
         rt.host.boxed_fn_cache.insert(f, out);
@@ -4050,7 +4055,7 @@ impl<C: Core> Meta<C> {
             }
         }
         let epoch0 = rt.host.exts.newest_epoch();
-        let spec = frame::spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx.clone(), command: false }).map_err(tr)?;
+        let spec = frame::current_scope_spec(rt, frame::FrameIn { lctx: c, roots: &roots, ref_stx: stx.clone(), command: false }).map_err(tr)?;
         let expected = match expected {
             None => Obj::none(),
             Some(t) => Obj::some(boundary::lean_expr(&mut rt.host, t)),
@@ -11347,8 +11352,13 @@ impl<C: Core> Elab<C> {
     /// unsupported, `None` when no macro applies, the error a macro throws otherwise.
     pub(crate) fn lean_meta_expand_macro(&mut self, stx: &Stx) -> Option<crate::meta::R<Stx>> {
         // The module's own macros are the latest of their kinds.
+        let next = super::hygiene::next_scope();
         if let Some(x) = self.module_macro_expand(stx) {
             return Some(Ok(x));
+        }
+        if self.has_dependency_macro_of(stx) {
+            // They are tried again among all of the kind.
+            super::hygiene::set_next_scope(next);
         }
         self.lean_meta_expand_imported_macro(stx)
     }
@@ -11357,12 +11367,15 @@ impl<C: Core> Elab<C> {
     /// `None` leaves dispatch to the native elaborator. An interpreted attempt can decline after
     /// consuming scopes for each tried macro.
     pub(crate) fn lean_meta_expand_dependency_macro(&mut self, stx: &Stx) -> Option<crate::meta::R<Option<Stx>>> {
+        let next = super::hygiene::next_scope();
         if let Some(expanded) = self.module_macro_expand(stx) {
             return Some(Ok(Some(expanded)));
         }
         if !self.has_dependency_macro_of(stx) {
             return None;
         }
+        // The module's macros are tried again among all of the kind.
+        super::hygiene::set_next_scope(next);
         Some(self.lean_meta_expand_interpreted_macro(stx).transpose())
     }
 
