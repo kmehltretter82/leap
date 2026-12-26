@@ -369,7 +369,13 @@ pub struct Store {
     pub fvar_alias_ver: u64,
     /// Context caches can skip new roots absent from the context. A zero root invalidates all contexts.
     pub aliased_root_events: Vec<(u64, u32)>,
+    /// In a child process: what the store held at the fork.
+    pub(crate) fork: Option<ForkMark>,
 }
+
+/// The lengths of a store's lasting tables when a child process forked. The owner keeps every entry below them.
+#[derive(Clone, Copy)]
+pub(crate) struct ForkMark { names: usize, levels: (usize, usize), exprs: (u32, u32) }
 
 /// Lasting names, universe levels and terms of one command. A reader starts
 /// with these exact IDs, empty traversal caches and no declaration-local aliases.
@@ -405,6 +411,31 @@ impl Store {
 }
 
 impl Store {
+    /// In a child process, from now on: only what the store holds already is the owner's too.
+    pub(crate) fn mark_fork(&mut self) {
+        self.fork = Some(ForkMark { names: self.names.len(), levels: self.lv.lasting_lens(), exprs: self.ex.lasting_ends() });
+    }
+
+    /// Whether the version that a packet returns to has `n` under the same index.
+    pub(crate) fn shares_name(&self, n: Name) -> bool {
+        match &self.fork {
+            Some(fork) => (n.0 as usize) < fork.names,
+            None => self.names.is_stable(n),
+        }
+    }
+    pub(crate) fn shares_level(&self, l: Level) -> bool {
+        match &self.fork {
+            Some(fork) => (l.0 as usize) < fork.levels.0 || (l.0.wrapping_sub(crate::expr::PERSIST_BASE) as usize) < fork.levels.1,
+            None => self.lv.is_stable(l),
+        }
+    }
+    pub(crate) fn shares_expr(&self, e: Expr) -> bool {
+        match &self.fork {
+            Some(fork) => e.0 < fork.exprs.0 || (self.ex.persist_start()..fork.exprs.1).contains(&e.0),
+            None => self.ex.is_stable(e),
+        }
+    }
+
     pub(crate) fn publish(&self) -> PublishedStore {
         PublishedStore {
             names: self.names.publish(), levels: self.lv.publish(), expressions: self.ex.publish(),
@@ -414,7 +445,7 @@ impl Store {
     fn from_parts(names: Names, lv: LevelStore, ex: Exprs) -> Self {
         Self {
             names, lv, ex, pool: MapPool::default(), fvar_alias: Default::default(), aliased_roots: Default::default(),
-            fvar_alias_ver: 0, aliased_root_events: Vec::new(),
+            fvar_alias_ver: 0, aliased_root_events: Vec::new(), fork: None,
         }
     }
 

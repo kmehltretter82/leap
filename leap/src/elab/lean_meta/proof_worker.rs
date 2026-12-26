@@ -695,13 +695,12 @@ impl Input {
             header: e.m.engine().kernel_pending.clone(), options, completed: RefCell::default(),
             reply: RefCell::new(reply),
         });
-        if child { e.m.leave_kernel(); }
+        if child {
+            e.m.leave_kernel();
+            e.m.st().mark_fork();
+        }
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         layer.rt.host.proofs.add(&owner);
-        if child {
-            let rt = (&mut layer.rt as &mut dyn std::any::Any).downcast_mut::<Runtime>().expect("a native proof");
-            owner.run_in_child(rt);
-        }
         drop(layer);
         e.info.proof_epoch = Some(epoch);
         Ok((proof, Pending {
@@ -794,7 +793,8 @@ impl Owner {
         let kept = self.resolve(rt).and_then(|()| {
             let completed = self.completed.borrow();
             let (output, _) = completed.as_ref().expect("the proof ran").as_ref().map_err(Clone::clone)?;
-            if output.effects.checks.iter().any(|(_, c)| c.inherited.is_some()) || output.effects.aux.iter().any(|a| a.refusal.is_some()) {
+            // The log before a declaration only serves the message of its refusal, which its owner makes.
+            if output.effects.aux.iter().any(|a| a.refusal.is_some()) {
                 return Err("a refused declaration".to_owned());
             }
             bincode::serialize(output).map_err(|e| e.to_string())
@@ -1075,6 +1075,14 @@ impl Output {
 }
 
 impl Pending {
+    /// In the proof's child, once its statement is installed: elaborate it.
+    pub(in crate::elab) fn run_in_child<C: Core>(&self, e: &mut Elab<C>) {
+        if !proof_child::in_child() { return; }
+        let mut layer = Meta::<C>::enter(e).expect("a proof's runtime");
+        let rt = (&mut layer.rt as &mut dyn std::any::Any).downcast_mut::<Runtime>().expect("a native proof");
+        self.owner.run_in_child(rt);
+    }
+
     pub(crate) fn ready(&mut self) -> bool {
         self.owner.reply.borrow().as_ref().is_none_or(|r| r.ready())
     }

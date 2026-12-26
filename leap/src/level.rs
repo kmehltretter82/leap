@@ -323,6 +323,10 @@ impl LevelStore {
         self.pflags.as_slice().get(i).copied()
             .unwrap_or_else(|| self.prefix.as_ref().unwrap().level(l).unwrap().1)
     }
+    /// The levels before the checkpoint and in the persistent segment.
+    pub(crate) fn lasting_lens(&self) -> (usize, usize) {
+        (self.first.0 + self.base.0, self.pfirst.0 + self.pnodes.len())
+    }
     /// Whether `l` outlives the declaration: made before the checkpoint, or persisted.
     pub fn is_lasting(&self, l: Level) -> bool {
         (l.0 as usize) < self.first.0 + self.base.0 || l.0 >= PERSIST_BASE

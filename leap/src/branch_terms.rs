@@ -192,7 +192,7 @@ impl<'a> Capture<'a> {
         if let Some(&id) = self.names.get(&n) {
             return id;
         }
-        let node = if self.shared_prefix && self.st.names.is_stable(n) {
+        let node = if self.shared_prefix && self.st.shares_name(n) {
             NameNode::Inherited(n)
         } else {
             let parent = self.name(self.st.names.prefix(n));
@@ -213,7 +213,7 @@ impl<'a> Capture<'a> {
             if self.levels.contains_key(&l) {
                 continue;
             }
-            if self.shared_prefix && self.st.lv.is_stable(l) {
+            if self.shared_prefix && self.st.shares_level(l) {
                 self.levels.insert(l, self.packet.levels.len() as u32);
                 self.packet.levels.push(LevelNode::Inherited(l));
                 continue;
@@ -276,7 +276,7 @@ impl<'a> Capture<'a> {
             if self.exprs.contains_key(&e) {
                 continue;
             }
-            if self.shared_prefix && self.st.ex.is_stable(e) {
+            if self.shared_prefix && self.st.shares_expr(e) {
                 self.exprs.insert(e, self.packet.exprs.len() as u32);
                 self.packet.exprs.push(ExprNode::Inherited(e));
                 continue;
