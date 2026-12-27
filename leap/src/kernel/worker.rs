@@ -756,7 +756,8 @@ pub fn init_macos_spawner() {
     }
     let (req_tx, req_rx) = std::os::unix::net::UnixDatagram::pair().expect("macOS kernel spawner socketpair");
     let (life_rx, life_tx) = std::io::pipe().expect("macOS kernel spawner liveness pipe");
-    match leap_sys::process::fork("macOS kernel spawner").expect("fork macOS kernel spawner") {
+    leap_sys::process::assert_no_extra_threads("forking macOS kernel spawner");
+    match leap_sys::process::fork_process().expect("fork macOS kernel spawner") {
         Some(pid) => {
             drop(req_rx);
             drop(life_rx);
@@ -821,7 +822,8 @@ fn macos_spawner_loop(req_rx: std::os::unix::net::UnixDatagram, life_rx: std::io
         let panic_fd = iter.next().unwrap();
         let stderr_fd = iter.next().unwrap();
         let status_fd = iter.next().unwrap();
-        match leap_sys::process::fork("macOS kernel worker") {
+        leap_sys::process::assert_no_extra_threads("forking macOS kernel worker");
+        match leap_sys::process::fork_process() {
             Ok(Some(child_pid)) => {
                 drop(io_fd);
                 drop(panic_fd);
