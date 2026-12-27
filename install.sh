@@ -231,10 +231,10 @@ elif [ -d "$dir" ]; then
       replace "$staged" "$dir"
     ) 9< "$dir"
   else
-    /usr/bin/perl -MFcntl=:flock -e '
+    /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
       my ($dir, $old, $staged) = @ARGV;
-      opendir(my $dh, $dir) or die "open $dir: $!\n";
-      flock($dh, LOCK_EX | LOCK_NB) or exit 75;
+      sysopen(my $fh, $dir, O_RDONLY) or die "open $dir: $!\n";
+      flock($fh, LOCK_EX | LOCK_NB) or exit 75;
       rename($dir, $old) or die "rename $dir -> $old: $!\n";
       rename($staged, $dir) or die "rename $staged -> $dir: $!\n";
     ' "$dir" "$tmp/old" "$staged" || {
@@ -259,9 +259,9 @@ for patch in $leans; do
         rm -rf "$link"
       ) 9< "$link"
     else
-      /usr/bin/perl -MFcntl=:flock -e '
-        opendir(my $dh, $ARGV[0]) or die "open $ARGV[0]: $!\n";
-        flock($dh, LOCK_EX | LOCK_NB) or exit 75;
+      /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
+        sysopen(my $fh, $ARGV[0], O_RDONLY) or die "open $ARGV[0]: $!\n";
+        flock($fh, LOCK_EX | LOCK_NB) or exit 75;
       ' "$link" || {
         status=$?
         [ "$status" -eq 75 ] && fail "$link is in use; retry after its commands finish"
