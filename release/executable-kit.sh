@@ -26,6 +26,13 @@ if [[ $os == Darwin ]]; then
     exit 1
   fi
   cp -a "$stock"/lib/{*.a,*.dylib,libc,clang} "$kit/lib/"
+  # Leave Apple's SDK stub out of the kit; Leap links against the user's macOS SDK via xcrun.
+  rm -f "$kit/lib/libc/libSystem.tbd"
+  if find "$kit" -name '*.tbd' | grep -q .; then
+    echo "unexpected Apple SDK stub in kit:" >&2
+    find "$kit" -name '*.tbd' >&2
+    exit 1
+  fi
 else
   rust_triple=${arch}-unknown-linux-gnu
   cp -a "$stock"/bin/{clang,ld.lld,llvm-ar} "$kit/bin/"
@@ -292,7 +299,16 @@ for mod in sorted(stock_compiles):
         f"compile flags mismatch for {mod}:\n  leap : {leap_compiles[mod]}\n  stock: {stock_compiles[mod]}"
     )
 assert stock_link is not None and leap_link is not None, (stock_link, leap_link)
-assert leap_link == strip_pruned(stock_link), (
-    f"link flags mismatch:\n  leap : {leap_link}\n  stock(pruned): {strip_pruned(stock_link)}"
+if sys.platform == "darwin":
+    sdk = subprocess.run(["/usr/bin/xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()
+    sdk_lib = f"{sdk}/usr/lib"
+    found = [i for i in range(len(leap_link) - 1) if leap_link[i] == "-L" and leap_link[i + 1] == sdk_lib]
+    assert len(found) == 1, f"expected -L {sdk_lib} once in macOS link flags: {leap_link}"
+    idx = found[0]
+    leap_link_cmp = leap_link[:idx] + leap_link[idx + 2:]
+else:
+    leap_link_cmp = leap_link
+assert leap_link_cmp == strip_pruned(stock_link), (
+    f"link flags mismatch:\n  leap : {leap_link_cmp}\n  stock(pruned): {strip_pruned(stock_link)}"
 )
 PYTHON

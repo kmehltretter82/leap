@@ -646,6 +646,20 @@ TOML
   grep -F 'Wleap-test-unknown-warning' warn.log
 )
 
+if [[ $os == Darwin ]]; then
+  # Without Xcode Command Line Tools (macOS SDK), native linking fails with one clear
+  # error naming `xcode-select --install`, while library builds and `leap exe` keep working.
+  echo 'def greeting := "sdk-check"' > Greetings.lean
+  if SDKROOT=/nonexistent build hello >no-sdk.log 2>&1; then
+    echo 'expected native build to fail without macOS SDK' >&2
+    exit 1
+  fi
+  grep -F 'xcode-select --install' no-sdk.log
+  SDKROOT=/nonexistent build Greetings
+  SDKROOT=/nonexistent run no-clt | grep -Fx 'sdk-check no-clt'
+  launcher
+fi
+
 # Simulate a release in which one reference has the wrong borrow convention.
 # Change the private fixture's metadata and kit together, leaving the release alone.
 echo 'def greeting := "hi"' > Greetings.lean
