@@ -41,7 +41,7 @@ pub(crate) fn is_by_name(ext: &str) -> bool {
 /// The declarations in which two artifacts differ.
 pub(crate) struct Changes {
     pub(crate) names: Names,
-    /// Those that only the new one has, with the names of their code and the namespaces that are new with them.
+    /// Those that only the new one has, with the names of their code and new namespaces.
     pub(crate) added: Vec<Name>,
     /// The declarations that both have, with another type or value, or other code, and those that only the old one has.
     pub(crate) changed: Vec<Name>,
@@ -176,10 +176,12 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
 
     let old_records = crate::record_bin::decode(&mut names, old.section(Section::Records)?)?;
     let new_records = crate::record_bin::decode(&mut names, new.section(Section::Records)?)?;
-    let new_namespaces: Vec<Name> = new_records.iter().filter_map(|r| if let Record::Tag(Tag::Namespace, n) = r { Some(*n) } else { None })
-        .filter(|n| !had.contains(n) && !old_records.iter().any(|r| record_name(r) == Some(*n)))
-        .filter(|&n| added.iter().any(|&a| a != n && names.is_prefix_of(n, a))).collect();
-    added.extend(new_namespaces);
+    // A namespace that a module opens is asked for by its name.
+    let namespaces = |records: &[Record]| records.iter().filter_map(|r| if let Record::Tag(Tag::Namespace, n) = r { Some(*n) } else { None }).collect::<FxHashSet<Name>>();
+    let (old_namespaces, new_namespaces) = (namespaces(&old_records), namespaces(&new_records));
+    for &n in old_namespaces.symmetric_difference(&new_namespaces) {
+        if had.contains(&n) || old_records.iter().any(|r| record_name(r) == Some(n)) { changed.insert(n); } else { added.insert(n); }
+    }
     // A theorem whose proof alone is another, unless a table by name says something else of it: that it holds by `rfl`, or its axioms.
     let tags = |records: &[Record]| records.iter().filter_map(|r| if let Record::Tag(t @ (Tag::Defeq | Tag::BackwardDefeq), n) = r { Some((*n, *t as u8)) } else { None }).collect::<FxHashSet<_>>();
     changed.extend(tags(&old_records).symmetric_difference(&tags(&new_records)).map(|(n, _)| *n).filter(|n| proofs.contains_key(n)));
@@ -199,7 +201,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let mut other_uses = uses(&old_records) != uses(&new_records);
     let mut moved = false;
     let other = |records: Vec<Record>| records.into_iter().filter(|r| r.module_use().is_none() && !record_name(r).is_some_and(|n| added.contains(&n)
-        || changed.contains(&n) && matches!(r, Record::DeclRanges { .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq, _)))).collect::<Vec<_>>();
+        || changed.contains(&n) && matches!(r, Record::DeclRanges { .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq | Tag::Namespace, _)))).collect::<Vec<_>>();
     let (old_records, new_records) = (other(old_records), other(new_records));
     if old_records.len() != new_records.len() {
         let kinds = |of: &[Record], other: &[Record]| {
