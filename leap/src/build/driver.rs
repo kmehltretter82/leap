@@ -323,6 +323,7 @@ fn build_with(
     if matches!(inputs, super::Inputs::Plan { .. })
         && std::env::var_os("LEAP_PROFILE_BUILD").is_none()
         && std::env::var_os("LEAP_PROFILE_META").is_none()
+        && std::env::var_os("LEAP_ASKED").is_none()
     {
         crate::instr::disable();
     }
