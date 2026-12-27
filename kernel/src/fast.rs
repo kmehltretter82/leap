@@ -701,6 +701,128 @@ impl Core<'_> {
         let pi = self.expose(ty, PI, d + 1)?;
         Some(self.p.terms[pi as usize].parts().1)
     }
+    // Reconstruct a structure only at its independently inferred family.
+    // The constructor receives the original parameters and all projections in order.
+    fn reconstruct(&mut self, value: Id, owner: Id, d: u32) -> Option<Id> {
+        use crate::env::Kind;
+        self.p.tick(d)?;
+        let decl = self.env.get_opt(owner)?;
+        let Kind::Inductive {
+            params,
+            indices: 0,
+            ref ctors,
+            recursive: false,
+            has_eta: true,
+            has_projections: true,
+            ..
+        } = decl.kind
+        else {
+            return None;
+        };
+        let &[ctor] = ctors.as_slice() else {
+            return None;
+        };
+        let cd = self.env.get_opt(ctor)?;
+        let Kind::Constructor {
+            induct,
+            params: count,
+            fields,
+        } = cd.kind
+        else {
+            return None;
+        };
+        if decl.unsafe_
+            || decl.partial
+            || cd.unsafe_
+            || cd.partial
+            || induct != owner
+            || count != params
+            || params.checked_add(fields)? > 256
+        {
+            return None;
+        }
+        let ty = self.infer(value, d + 1)?;
+        let family = self.expose_head(ty, d + 1)?;
+        let (head, row) = self.spine(family);
+        let (CONST, n, ls) = self.p.terms[head as usize].parts() else {
+            return None;
+        };
+        if n != owner
+            || self.p.rows[row as usize].len() != params
+            || self.p.rows[ls as usize].len() != cd.params.len()
+        {
+            return None;
+        }
+        let h = self.p.term(CONST, ctor, ls)?;
+        let mut args = Row::from_slice(&self.p.rows[row as usize]);
+        for i in 0..fields {
+            let key = self.p.rows.intern(&[owner, i as u32]);
+            args.push(self.p.term(PROJ, value, key)?);
+        }
+        self.apply_many(h, &args)
+    }
+    fn ctor_family(&self, v: Id) -> Option<Id> {
+        let (h, _) = self.spine(v);
+        let (CONST, n, _) = self.p.terms[h as usize].parts() else {
+            return None;
+        };
+        match self.env.get_opt(n)?.kind {
+            crate::env::Kind::Constructor { induct, .. } => Some(induct),
+            _ => None,
+        }
+    }
+    // A literal and a predecessor count denote the literal minus that
+    // count. Only the successor case can increase it, and only below
+    // the original literal. This keeps large numerals in frozen storage.
+    fn nat_constructor(&mut self, offset: Id, source: Expr, d: u32) -> Option<Id> {
+        use crate::env::Kind;
+        self.p.tick(d)?;
+        let literal = self.t.nat_literal(source);
+        let zero = literal.bits() <= 32 && literal.iter_u32_digits().next().unwrap_or(0) == offset;
+        let nat = crate::synthetic::resolve(self.env, self.context, "Nat")?;
+        let name = crate::synthetic::resolve(
+            self.env,
+            self.context,
+            if zero { "Nat.zero" } else { "Nat.succ" },
+        )?;
+        let decl = self.env.get_opt(name)?;
+        if decl.unsafe_
+            || decl.partial
+            || !decl.params.is_empty()
+            || !matches!(decl.kind,Kind::Constructor{induct,params:0,fields} if induct==nat && fields==usize::from(!zero))
+        {
+            return None;
+        }
+        let h = self.p.term(CONST, name, 0)?;
+        if zero {
+            return Some(h);
+        }
+        let pred = self.p.term(NAT, offset.checked_add(1)?, source)?;
+        self.apply_many(h, &[pred])
+    }
+    fn same_numeral(&self, a: Id, b: Expr, c: Id, f: Expr) -> bool {
+        let x = self.t.nat_literal(b);
+        let y = self.t.nat_literal(f);
+        if a == c {
+            return x == y;
+        }
+        // Compare the difference a limb at a time, even at the literal
+        // size limit. No intermediate successor needs to be allocated.
+        let (small, large) = if a < c { (x, y) } else { (y, x) };
+        let mut carry = u64::from(a.abs_diff(c));
+        let mut digits = large.iter_u64_digits();
+        for word in small.iter_u64_digits() {
+            let (next, overflow) = word.overflowing_add(carry);
+            if digits.next() != Some(next) {
+                return false;
+            }
+            carry = u64::from(overflow);
+        }
+        if carry != 0 && digits.next() != Some(carry) {
+            return false;
+        }
+        digits.next().is_none()
+    }
     fn eliminate(&mut self, h: Id, r: Id, n: Id, d: u32) -> Option<Id> {
         use crate::env::Kind;
         self.p.tick(d)?;
@@ -756,6 +878,14 @@ impl Core<'_> {
             major = self.apply_many(c, &args)?;
         } else if matches!(decl.kind, Kind::Quot(_)) || self.sort(expected, d + 1)? != 0 {
             major = self.expose_head(major, d + 1)?;
+        }
+        if let (NAT, offset, source) = self.p.terms[major as usize].parts() {
+            major = self.nat_constructor(offset, source, d + 1)?;
+        }
+        if let Kind::Recursor { induct, .. } = decl.kind
+            && self.ctor_family(major).is_none()
+        {
+            major = self.reconstruct(major, induct, d + 1)?;
         }
         let (ctor, args) = self.spine(major);
         let (CONST, c, _) = self.p.terms[ctor as usize].parts() else {
@@ -948,14 +1078,26 @@ impl Core<'_> {
         self.p.statements.insert(v, ty);
         Some(ty)
     }
+    // For a well-formed Pi, imax is zero exactly when its codomain
+    // has level zero. This query cannot establish formation of the Pi.
+    fn proposition(&mut self, mut ty: Id, mut d: u32) -> Option<()> {
+        while let (PI, domain, body) = self.p.terms[ty as usize].parts() {
+            if self.p.checked[ty as usize].is_some() {
+                break;
+            }
+            self.p.tick(d)?;
+            let x = self.p.local(domain, self.p.captures(body))?;
+            ty = self.open(body, x, d + 1)?;
+            d += 1;
+        }
+        let sort = self.statement(ty, d + 1)?;
+        let sort = self.expose(sort, SORT, d + 1)?;
+        (self.p.terms[sort as usize].parts().1 == 0).then_some(())
+    }
     fn proof_pair(&mut self, x: Id, y: Id, d: u32) -> Option<()> {
         self.p.tick(d)?;
         let ty = self.statement(x, d + 1)?;
-        let sort = self.statement(ty, d + 1)?;
-        let sort = self.expose(sort, SORT, d + 1)?;
-        if self.p.terms[sort as usize].parts().1 != 0 {
-            return None;
-        }
+        self.proposition(ty, d)?;
         let other = self.statement(y, d + 1)?;
         self.equal(ty, other, d + 1)
     }
@@ -1071,6 +1213,12 @@ impl Core<'_> {
         let (k, a, b) = self.p.terms[x as usize].parts();
         let (j, c, f) = self.p.terms[y as usize].parts();
         if k != j {
+            if k == NAT && self.ctor_family(y).is_some() {
+                return Some(Comparison::Reduce(self.nat_constructor(a, b, d + 1)?, y));
+            }
+            if j == NAT && self.ctor_family(x).is_some() {
+                return Some(Comparison::Reduce(x, self.nat_constructor(c, f, d + 1)?));
+            }
             return self.mismatch(x, y, d + 1);
         }
         match k {
@@ -1126,7 +1274,7 @@ impl Core<'_> {
                         .all(|(&u, &v)| {
                             u == v || crate::verified_universe::equivalent(&self.p.levels, u, v)
                         }) => {}
-            NAT if self.t.nat_literal(b) == self.t.nat_literal(f) => {}
+            NAT if self.same_numeral(a, b, c, f) => {}
             _ => {
                 return self.mismatch(x, y, d + 1);
             }
@@ -2732,5 +2880,519 @@ mod tests {
             assert!(c.p.checked[term as usize].is_none());
         }
         assert!(!c.p.exhausted);
+    }
+    #[test]
+    fn numerals_compare_one_constructor_at_a_time_and_preserve_large_predecessors() {
+        let mut env = Environment::new();
+        let mut t = Terms::new();
+        let nat = env.name("Nat");
+        let zero = env.name("Nat.zero");
+        let succ = env.name("Nat.succ");
+        let ty = t.constant(nat, &[]);
+        let z = t.constant(zero, &[]);
+        let s = t.constant(succ, &[]);
+        let level = t.level(Univ::Succ(0));
+        let mut owner = declaration(t.node(Node::Sort(level)));
+        owner.name = nat;
+        owner.kind = Kind::Inductive {
+            params: 0,
+            indices: 0,
+            ctors: vec![zero, succ],
+            recursive: true,
+            nested: 0,
+            all: vec![nat],
+            result: level,
+            index: 0,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
+        };
+        env.insert(owner).unwrap();
+        for (name, fields) in [(zero, 0), (succ, 1)] {
+            let mut d = declaration(if fields == 0 {
+                ty
+            } else {
+                t.node(Node::Pi(ty, ty))
+            });
+            d.name = name;
+            d.kind = Kind::Constructor {
+                induct: nat,
+                params: 0,
+                fields,
+            };
+            env.insert(d).unwrap();
+        }
+        let one = t.app(s, z);
+        let two = t.app(s, one);
+        let wide = num_bigint::BigUint::from(1u32) << 128usize;
+        let [a, b, c, p, q] = [0u32.into(), 1u32.into(), 2u32.into(), &wide - 1u32, wide]
+            .map(|n| t.node(Node::Nat(std::sync::Arc::new(n))));
+        let wide_succ = t.app(s, p);
+        let mut core = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 24,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        core.p.row(Row::new());
+        core.p.level(Univ::Zero);
+        let [z, one, two, a, b, c, p, q, w] =
+            [z, one, two, a, b, c, p, q, wide_succ].map(|e| core.read(e, ROOT, &[], 0).unwrap());
+        for (x, y) in [(z, a), (b, one), (two, c), (q, w), (w, q)] {
+            assert_eq!(core.equal(x, y, 0), Some(()));
+            assert_eq!(core.infer(x, 0).unwrap(), core.infer(y, 0).unwrap());
+        }
+        for (x, y) in [(a, one), (b, two), (c, one), (p, w), (w, p)] {
+            assert_eq!(core.equal(x, y, 0), None);
+        }
+        assert!(!core.p.exhausted);
+    }
+    #[test]
+    fn proposition_query_never_certifies_an_unsorted_pi_domain() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let p = t.constant(1, &[]);
+        let h = t.constant(2, &[]);
+        let mut env = Environment::new();
+        env.insert(declaration(prop)).unwrap();
+        let mut witness = declaration(p);
+        witness.name = 2;
+        env.insert(witness).unwrap();
+        let bad = t.node(Node::Pi(h, p));
+        let good = t.node(Node::Pi(prop, p));
+        let var = t.node(Node::Bound(0));
+        let dependent = t.node(Node::Pi(prop, var));
+        let data = t.node(Node::Pi(prop, prop));
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        c.p.row(Row::new());
+        c.p.level(Univ::Zero);
+        for e in [bad, good, dependent, data] {
+            let v = c.read(e, ROOT, &[], 0).unwrap();
+            assert_eq!(c.proposition(v, 0).is_some(), e != data);
+            assert!(c.p.checked[v as usize].is_none());
+            assert_eq!(c.infer(v, 0).is_some(), e != bad);
+            assert!(!c.p.exhausted);
+        }
+    }
+    #[test]
+    fn raw_dependent_pi_probes_cannot_certify_domains_or_bodies() {
+        // K : Prop → Type is constantly Prop. K Prop reduces to Prop but is ill typed.
+        // f, g : (A : Prop) → (X : K A) → X. Probe f Prop and g Prop first.
+        let mut t = Terms::new();
+        let mut env = Environment::new();
+        let prop = t.node(Node::Sort(0));
+        let one = t.level(Univ::Succ(0));
+        let type0 = t.node(Node::Sort(one));
+        let var = t.node(Node::Bound(0));
+        let p = t.constant(1, &[]);
+        let k = t.constant(2, &[]);
+        let f = t.constant(3, &[]);
+        let g = t.constant(4, &[]);
+        let h = t.constant(5, &[]);
+        let ka = t.app(k, var);
+        let dep = t.node(Node::Pi(ka, var));
+        let ty = t.node(Node::Pi(prop, dep));
+        let other = t.node(Node::Pi(prop, p));
+        let k_ty = t.node(Node::Pi(prop, type0));
+        let k_val = t.node(Node::Lam(prop, prop));
+        for (name, sig) in [(1, prop), (2, k_ty), (3, ty), (4, ty), (5, other)] {
+            let mut decl = declaration(sig);
+            decl.name = name;
+            if name == 2 {
+                decl.kind = Kind::Definition {
+                    value: k_val,
+                    hints: crate::env::Hints::Regular(1),
+                };
+            }
+            env.insert(decl).unwrap();
+        }
+        let raw = t.app(k, prop);
+        let bad_ty = t.node(Node::Pi(raw, var));
+        let bad_lam = t.node(Node::Lam(raw, var));
+        let identity = t.node(Node::Pi(prop, prop));
+        let bad = t.app(f, prop);
+        let bad2 = t.app(g, prop);
+        let good = t.app(f, p);
+        let good2 = t.app(g, p);
+        let mut c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 8,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        assert_eq!(c.run(&declaration(k_ty), Some(k_val), false), Some(()));
+        assert_eq!(c.run(&declaration(ty), None, false), Some(()));
+        let [l, r, d, pi, a, b, other_proof] =
+            [bad, bad2, raw, bad_ty, good, good2, h].map(|e| c.read(e, ROOT, &[], 0).unwrap());
+        assert_eq!(c.equal(l, r, 0), Some(()));
+        assert_eq!(c.p.statements.get(&l), Some(&pi));
+        assert!(c.p.equal.contains(&(l, r)));
+        let atom = c.p.local(d, 0).unwrap();
+        assert_eq!(c.p.checked[atom as usize], Some(d));
+        assert!(c.p.checked[pi as usize].is_none());
+        assert!(c.p.checked[d as usize].is_none());
+        assert!(!c.p.exhausted);
+        c.p.declined.clear();
+        c.p.steps = 0;
+        assert_eq!(c.equal(l, r, 0), Some(()));
+        assert_eq!(c.run(&declaration(bad_ty), None, false), None);
+        assert_eq!(c.run(&declaration(identity), Some(bad_lam), false), None);
+        for v in [l, r, d, pi] {
+            assert_eq!(c.infer(v, 0), None);
+            assert!(c.p.checked[v as usize].is_none());
+        }
+        assert_eq!(c.equal(a, b, 0), Some(()));
+        assert_eq!(c.equal(a, other_proof, 0), None);
+        assert!(c.infer(a, 0).is_some());
+        assert!(!c.p.exhausted);
+    }
+    #[test]
+    fn frozen_offsets_preserve_boundaries_and_eliminator_fields() {
+        let mut env = Environment::new();
+        let mut t = Terms::new();
+        let nat = env.name("Nat");
+        let zero = env.name("Nat.zero");
+        let succ = env.name("Nat.succ");
+        let ty = t.constant(nat, &[]);
+
+        let level = t.level(Univ::Succ(0));
+        let mut owner = declaration(t.node(Node::Sort(level)));
+        owner.name = nat;
+        owner.kind = Kind::Inductive {
+            params: 0,
+            indices: 0,
+            ctors: vec![zero, succ],
+            recursive: true,
+            nested: 0,
+            all: vec![nat],
+            result: level,
+            index: 0,
+            is_impredicative: false,
+            is_k: false,
+            has_projections: false,
+            has_eta: false,
+            has_large_elim: true,
+        };
+        env.insert(owner).unwrap();
+        for (name, fields) in [(zero, 0), (succ, 1)] {
+            let mut d = declaration(if fields == 0 {
+                ty
+            } else {
+                t.node(Node::Pi(ty, ty))
+            });
+            d.name = name;
+            d.kind = Kind::Constructor {
+                induct: nat,
+                params: 0,
+                fields,
+            };
+            env.insert(d).unwrap();
+        }
+        let prop = t.node(Node::Sort(0));
+        let mut invalid = declaration(t.node(Node::Pi(prop, ty)));
+        invalid.name = succ;
+        invalid.kind = Kind::Constructor {
+            induct: nat,
+            params: 0,
+            fields: 1,
+        };
+        assert!(
+            crate::builtins::validate(&mut t, &env, &crate::synthetic::Context::LIVE, &invalid)
+                .is_err()
+        );
+        let mut pred = declaration(t.node(Node::Pi(ty, ty)));
+        let name = env.name("selector");
+        pred.name = name;
+        let v = t.node(Node::Bound(0));
+        let rhs = t.node(Node::Lam(ty, v));
+        let z = t.constant(zero, &[]);
+        pred.kind = Kind::Recursor {
+            params: 0,
+            indices: 0,
+            motives: 0,
+            minors: 0,
+            rules: vec![
+                crate::env::Rule {
+                    ctor: zero,
+                    nfields: 0,
+                    rhs: z,
+                },
+                crate::env::Rule {
+                    ctor: succ,
+                    nfields: 1,
+                    rhs,
+                },
+            ],
+            k: false,
+            induct: nat,
+        };
+        env.insert(pred).unwrap();
+        let [a, b, c, mask, over, wide, max, carry] = [
+            0u128,
+            1,
+            2,
+            MASK as u128,
+            MASK as u128 + 1,
+            1u128 << 32,
+            u64::MAX as u128,
+            1u128 << 64,
+        ]
+        .map(|n| t.node(Node::Nat(std::sync::Arc::new(num_bigint::BigUint::from(n)))));
+        let mut core = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 16,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        core.p.row(Row::new());
+        core.p.level(Univ::Zero);
+        let [v0, v1, v2, vmax] = [a, b, c, max].map(|e| core.read(e, ROOT, &[], 0).unwrap());
+        let zero_head = core.p.term(CONST, zero, 0).unwrap();
+        let rec = core.p.term(CONST, name, 0).unwrap();
+        assert_eq!(core.nat_constructor(MASK, mask, 0), Some(zero_head));
+        assert_eq!(core.nat_constructor(MASK, over, 0), None);
+        assert_eq!(core.p.term(NAT, MASK + 1, over), None);
+        let high = core.nat_constructor(0, wide, 0).unwrap();
+        assert_ne!(high, zero_head);
+        for (x, y) in [
+            (core.p.term(NAT, 1, b).unwrap(), v0),
+            (core.p.term(NAT, 2, c).unwrap(), v0),
+            (core.p.term(NAT, 1, c).unwrap(), v1),
+            (core.p.term(NAT, 1, carry).unwrap(), vmax),
+        ] {
+            assert_eq!(core.equal(x, y, 0), Some(()));
+            assert_eq!(core.equal(y, x, 0), Some(()));
+        }
+        let off1 = core.p.term(NAT, 1, c).unwrap();
+        assert_eq!(core.equal(off1, v2, 0), None);
+        assert_eq!(core.equal(vmax, off1, 0), None);
+        assert_eq!(core.equal(off1, vmax, 0), None);
+        let mut n = v2;
+        for expect in [v1, v0, v0] {
+            let row = core.p.rows.intern(&[n]);
+            let r = core.eliminate(rec, row, name, 0).unwrap();
+            n = core.whnf(r, 0).unwrap();
+            assert_eq!(core.equal(n, expect, 0), Some(()));
+        }
+        assert_eq!(n, zero_head);
+        assert!(!core.p.exhausted);
+        core.p.recycle();
+        core.p.level(Univ::Zero);
+        core.p.row(Row::new());
+        core.nat_max_size = 8;
+        assert!(core.read(max, ROOT, &[], 0).is_some());
+        assert_eq!(core.read(carry, ROOT, &[], 0), None);
+    }
+    #[test]
+    fn offset_comparison_matches_natural_subtraction() {
+        use num_bigint::BigUint;
+        let mut t = Terms::new();
+        let env = Environment::new();
+        let mut inputs = Vec::new();
+        let mut bases = vec![BigUint::from(0u32), BigUint::from(1u32)];
+        for n in [28, 32, 63, 64, 65, 127, 128, 192, 257] {
+            let v = BigUint::from(1u32) << n as usize;
+            bases.extend([&v - 1u32, v]);
+        }
+        for value in bases {
+            for off in [0u32, 1, 7, MASK] {
+                let raw = &value + off;
+                let source = t.node(Node::Nat(std::sync::Arc::new(raw)));
+                inputs.push((off, source, value.clone()));
+            }
+        }
+        let c = Core {
+            t: &t,
+            env: &env,
+            nat_max_size: 40,
+            context: &crate::synthetic::Context::LIVE,
+            p: Pool::default(),
+        };
+        for (a, b, x) in &inputs {
+            for (u, v, y) in &inputs {
+                assert_eq!(c.same_numeral(*a, *b, *u, *v), x == y);
+            }
+        }
+    }
+    #[test]
+    fn major_reconstruction_observes_parameters_dependent_fields_and_flags() {
+        // S (A : Prop) with fields (B : Prop) and (b : B).
+        for (eta, recursive) in [(true, false), (false, false), (false, true)] {
+            let mut t = Terms::new();
+            let prop = t.node(Node::Sort(0));
+            let one = t.level(Univ::Succ(0));
+            let ty = t.node(Node::Sort(one));
+            let mut env = Environment::new();
+            let mut family = declaration(t.node(Node::Pi(prop, ty)));
+            family.kind = Kind::Inductive {
+                params: 1,
+                indices: 0,
+                ctors: vec![2],
+                recursive,
+                nested: 0,
+                all: vec![1],
+                result: one,
+                index: 0,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: eta,
+                has_large_elim: true,
+            };
+            env.insert(family).unwrap();
+            let st = t.constant(1, &[]);
+            let [v0, v1, v2] = [0, 1, 2].map(|i| t.node(Node::Bound(i)));
+            let mut sig = t.app(st, v2);
+            for dom in [v0, prop, prop] {
+                sig = t.node(Node::Pi(dom, sig));
+            }
+            let mut mk = declaration(sig);
+            mk.name = 2;
+            mk.kind = Kind::Constructor {
+                induct: 1,
+                params: 1,
+                fields: 2,
+            };
+            env.insert(mk).unwrap();
+            // Exercise the internal eliminator with a selector rule returning B.
+            let major = t.app(st, v0);
+            let sel = t.node(Node::Pi(major, prop));
+            let mut rec = declaration(t.node(Node::Pi(prop, sel)));
+            let mut rhs = v1;
+            for dom in [v0, prop, prop] {
+                rhs = t.node(Node::Lam(dom, rhs));
+            }
+            rec.name = 3;
+            rec.kind = Kind::Recursor {
+                params: 1,
+                indices: 0,
+                motives: 0,
+                minors: 0,
+                rules: vec![crate::env::Rule {
+                    ctor: 2,
+                    nfields: 2,
+                    rhs,
+                }],
+                k: false,
+                induct: 1,
+            };
+            env.insert(rec).unwrap();
+            let mut c = Core {
+                t: &t,
+                env: &env,
+                nat_max_size: 8,
+                context: &crate::synthetic::Context::LIVE,
+                p: Pool::default(),
+            };
+            c.p.row(Row::new());
+            c.p.level(Univ::Zero);
+            let sort = c.read(prop, ROOT, &[], 0).unwrap();
+            let p = c.p.local(sort, 0).unwrap();
+            let q = c.p.local(sort, c.p.support[p as usize]).unwrap();
+            let head = c.read(st, ROOT, &[], 0).unwrap();
+            let sp = c.apply_many(head, &[p]).unwrap();
+            let v = c.p.local(sp, 0).unwrap();
+            let [fst, snd] = [0, 1].map(|i| {
+                let key = c.p.rows.intern(&[1, i]);
+                c.p.term(PROJ, v, key).unwrap()
+            });
+            let ctor = c.p.term(CONST, 2, 0).unwrap();
+            let expanded = c.apply_many(ctor, &[p, fst, snd]).unwrap();
+            assert_eq!(c.reconstruct(v, 1, 0), eta.then_some(expanded));
+            let rec = c.p.term(CONST, 3, 0).unwrap();
+            let row = c.p.rows.intern(&[p, v]);
+            let result = c.eliminate(rec, row, 3, 0).and_then(|r| c.whnf(r, 0));
+            assert_eq!(result, eta.then_some(fst));
+            let wrong = c.apply_many(ctor, &[q, fst, snd]).unwrap();
+            let invalid = c.apply_many(ctor, &[p, fst, sort]).unwrap();
+            let partial = c.apply_many(ctor, &[p, fst]).unwrap();
+            for other in [wrong, invalid, partial] {
+                assert_eq!(c.equal(v, other, 0), None);
+                assert_eq!(c.equal(other, v, 0), None);
+            }
+            let row = c.p.rows.intern(&[q, v]);
+            assert_eq!(c.eliminate(rec, row, 3, 0), None);
+            assert_eq!(c.infer(invalid, 0), None);
+            assert!(!c.p.exhausted);
+        }
+    }
+
+    #[test]
+    fn proof_only_structure_eta_uses_the_flag_at_a_variable_major() {
+        for eta in [true, false] {
+            let mut t = Terms::new();
+            let prop = t.node(Node::Sort(0));
+            let st = t.constant(1, &[]);
+            let mut env = Environment::new();
+            let mut family = declaration(prop);
+            family.kind = Kind::Inductive {
+                params: 0,
+                indices: 0,
+                ctors: vec![2],
+                recursive: false,
+                nested: 0,
+                all: vec![1],
+                result: 0,
+                index: 0,
+                is_impredicative: false,
+                is_k: false,
+                has_projections: true,
+                has_eta: eta,
+                has_large_elim: eta,
+            };
+            env.insert(family).unwrap();
+            let mut mk = declaration(st);
+            mk.name = 2;
+            mk.kind = Kind::Constructor {
+                induct: 1,
+                params: 0,
+                fields: 0,
+            };
+            env.insert(mk).unwrap();
+            let mut rec = declaration(t.node(Node::Pi(st, prop)));
+            rec.name = 3;
+            rec.kind = Kind::Recursor {
+                params: 0,
+                indices: 0,
+                motives: 0,
+                minors: 0,
+                rules: vec![crate::env::Rule {
+                    ctor: 2,
+                    nfields: 0,
+                    rhs: st,
+                }],
+                k: false,
+                induct: 1,
+            };
+            env.insert(rec).unwrap();
+            let mut c = Core {
+                t: &t,
+                env: &env,
+                nat_max_size: 8,
+                context: &crate::synthetic::Context::LIVE,
+                p: Pool::default(),
+            };
+            c.p.row(Row::new());
+            c.p.level(Univ::Zero);
+            let s = c.read(st, ROOT, &[], 0).unwrap();
+            let v = c.p.local(s, 0).unwrap();
+            let ctor = c.p.term(CONST, 2, 0).unwrap();
+            let rec = c.p.term(CONST, 3, 0).unwrap();
+            let row = c.p.rows.intern(&[v]);
+            assert_eq!(c.reconstruct(v, 1, 0), eta.then_some(ctor));
+            assert_eq!(c.eliminate(rec, row, 3, 0), eta.then_some(s));
+            assert!(!c.p.exhausted);
+        }
     }
 }
