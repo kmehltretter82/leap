@@ -767,8 +767,6 @@ private def buildExecutable (kit : System.FilePath) (cfg : ExecutableBuild)
           addTrace (← computeTrace path)
       addPureTrace exe.exeOnlyLinkArgs "LeanExe.exeOnlyLinkArgs"
       addPureTrace cfg.checked "Leap.checkedModules"
-      if let some dir := cfg.sdkLibDir then
-        addPureTrace dir.toString "Leap.sdkLibDir"
       let file ← buildLeanExeSync (cfg.dir / "program") info.objs info.libs args exe.sharedLean
       return Json.mkObj [("program", toJson file)]
 

@@ -600,7 +600,7 @@ fn macos_sdk_lib_from_root(sdk_root: &Path) -> Result<PathBuf, String> {
         Ok(lib)
     } else {
         Err(format!(
-            "SDKROOT ({}) has no usr/lib/libSystem.tbd; {MACOS_CLT_MISSING}",
+            "SDKROOT ({}) has no usr/lib/libSystem.tbd; unset SDKROOT or install Xcode Command Line Tools (`xcode-select --install`)",
             sdk_root.display()
         ))
     }
@@ -647,19 +647,15 @@ fn macos_sdk_lib_dir() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn resolve_sdk_lib_dir(custom_cc: bool, check: bool) -> Result<Option<PathBuf>, String> {
+fn resolve_sdk_lib_dir(custom_cc: bool) -> Result<Option<PathBuf>, String> {
     if custom_cc {
         return Ok(None);
     }
-    match macos_sdk_lib_dir() {
-        Ok(dir) => Ok(Some(dir)),
-        Err(msg) if check => Err(msg),
-        Err(msg) => fail(&msg),
-    }
+    macos_sdk_lib_dir().map(Some)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn resolve_sdk_lib_dir(_custom_cc: bool, _check: bool) -> Result<Option<PathBuf>, String> {
+fn resolve_sdk_lib_dir(_custom_cc: bool) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
@@ -950,10 +946,6 @@ impl Programs {
         };
 
         let (cc, custom_cc) = toolchain_cc(kit);
-        let sdk_lib = match resolve_sdk_lib_dir(custom_cc, check) {
-            Ok(dir) => dir,
-            Err(reason) => return Some(Err(reason)),
-        };
         let file = ws.exe_path(exe);
         let dir = program_dir(ws, &file);
         let program = dir.join("program");
@@ -967,9 +959,6 @@ impl Programs {
         h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
         h.update(cc.as_os_str().as_encoded_bytes()).update(b"\0");
         h.update(&[u8::from(custom_cc)]);
-        if let Some(sdk_lib) = &sdk_lib {
-            h.update(sdk_lib.as_os_str().as_encoded_bytes()).update(b"\0");
-        }
         let core_mask = self.core_masks.get(&exe.root).copied().unwrap_or(0);
         h.update(&[core_mask]);
         h.update(&(user_link_args.len() as u64).to_le_bytes());
@@ -1020,6 +1009,11 @@ impl Programs {
         if check {
             return Some(Err("native inputs changed".into()));
         }
+
+        let sdk_lib = match resolve_sdk_lib_dir(custom_cc) {
+            Ok(dir) => dir,
+            Err(reason) => return Some(Err(reason)),
+        };
 
         // Compile dirty C modules to `.c.o.export` in parallel and verify their undefined symbols.
         let ir_dir = dir.join("ir");
@@ -1302,7 +1296,11 @@ impl Programs {
         if check && (!program.is_file() || !file.is_file()) {
             return Err("no native build".into());
         }
-        let sdk_lib = resolve_sdk_lib_dir(std::env::var_os("LEAN_CC").is_some(), check)?;
+        let sdk_lib = if check {
+            None
+        } else {
+            resolve_sdk_lib_dir(toolchain_cc(kit).1)?
+        };
         let input = dir.join("request.json");
         let output = dir.join("result.json");
         let _ = std::fs::remove_file(dir.join("stamp.json"));

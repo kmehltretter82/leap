@@ -177,13 +177,14 @@ jobs:
             cd "$proj"
             unset SDKROOT DEVELOPER_DIR
             HOME="$noclt_home" "$root/bin/leap" --offline -j 2 build Greetings
-            HOME="$noclt_home" "$root/bin/leap" --offline -j 2 exe hello works | grep -Fx 'no-clt-ok works'
-            if HOME="$noclt_home" "$root/bin/leap" --offline -j 2 build hello > "$work/build-noclt.log" 2>&1; then
-              echo "FAIL: leap build hello succeeded without CLT!" >&2; exit 1
-            fi
+            HOME="$noclt_home" "$root/bin/leap" --offline -j 2 build hello > "$work/build-noclt.log" 2>&1
             echo "=== leap build hello without CLT output ==="
             cat "$work/build-noclt.log"
+            grep -F 'using the launcher because' "$work/build-noclt.log"
             grep -F 'xcode-select --install' "$work/build-noclt.log"
+            test -x .lake/build/bin/hello
+            HOME="$noclt_home" .lake/build/bin/hello works | grep -Fx 'no-clt-ok works'
+            HOME="$noclt_home" "$root/bin/leap" --offline -j 2 exe hello works | grep -Fx 'no-clt-ok works'
           )
           restore_clt
           echo "REAL MISSING-CLT VERIFICATION ON MACOS PASSED!"

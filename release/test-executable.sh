@@ -647,14 +647,22 @@ TOML
 )
 
 if [[ $os == Darwin ]]; then
-  # Without Xcode Command Line Tools (macOS SDK), native linking fails with one clear
-  # error naming `xcode-select --install`, while library builds and `leap exe` keep working.
+  # 1. No-op `leap build` and `leap exe` must not resolve the macOS SDK when nothing links.
+  echo 'def greeting := "hi"' > Greetings.lean
+  build hello
+  if launcher; then echo 'expected native hello before no-op SDK check' >&2; exit 1; fi
+  SDKROOT=/nonexistent build hello
+  if launcher; then echo 'no-op build should keep existing native executable without resolving SDK' >&2; exit 1; fi
+  SDKROOT=/nonexistent run noop-ok | grep -Fx 'hi noop-ok'
+  if launcher; then echo 'no-op leap exe should keep existing native executable without resolving SDK' >&2; exit 1; fi
+
+  # 2. When linking IS needed and the macOS SDK is missing, fall back to the launcher with a
+  #    clear warning naming `xcode-select --install`, while library builds and `leap exe` keep working.
   echo 'def greeting := "sdk-check"' > Greetings.lean
-  if SDKROOT=/nonexistent build hello >no-sdk.log 2>&1; then
-    echo 'expected native build to fail without macOS SDK' >&2
-    exit 1
-  fi
+  SDKROOT=/nonexistent build hello >no-sdk.log 2>&1
+  grep -F 'using the launcher because' no-sdk.log
   grep -F 'xcode-select --install' no-sdk.log
+  launcher
   SDKROOT=/nonexistent build Greetings
   SDKROOT=/nonexistent run no-clt | grep -Fx 'sdk-check no-clt'
   launcher
