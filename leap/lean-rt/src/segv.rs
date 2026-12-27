@@ -35,7 +35,7 @@ pub(crate) fn run_on(guard: Option<(usize, usize)>) {
 pub(crate) fn install(rt: *const (), names: fn(*const ()) -> String) {
     static HANDLER: std::sync::Once = std::sync::Once::new();
     HANDLER.call_once(|| {
-        let action = unsafe {
+        let _action = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = handler as usize;
             action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
@@ -46,7 +46,7 @@ pub(crate) fn install(rt: *const (), names: fn(*const ()) -> String) {
         #[cfg(target_os = "macos")]
         // SAFETY: on Apple silicon, faulting on a `PROT_NONE` stack guard page raises `SIGBUS`.
         unsafe {
-            assert_eq!(libc::sigaction(libc::SIGBUS, &action, std::ptr::null_mut()), 0, "installing the SIGBUS handler");
+            assert_eq!(libc::sigaction(libc::SIGBUS, &_action, std::ptr::null_mut()), 0, "installing the SIGBUS handler");
         }
     });
     if FRAMES.get().1.is_none() {

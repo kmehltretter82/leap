@@ -768,7 +768,7 @@ fn main_thread_port() -> u32 {
 
 /// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`, plus on macOS the
 /// `leap-parent-watch` thread if armed) exists in this process.
-fn assert_no_extra_threads(what: &str) {
+pub fn assert_no_extra_threads(what: &str) {
     #[cfg(target_os = "linux")]
     {
         let main = std::process::id() as libc::pid_t;

@@ -1,5 +1,5 @@
-//! Program executables (`launch/format.rs`): `leap build` makes one for each executable target ([`write_executable`]),
-//! and leap-elab runs it (`run-program`, [`run_program`]) on the toolchain dependency set the program was built over,
+//! Launchers for executable targets that run on Leap ([`write_executable`]).
+//! leap-elab runs a launcher (`run-program`, [`run_program`]) on the toolchain dependency set the program was built over,
 //! installed as leap's toolchain: the runtime's own images and native code are that set's, so a run reads no stock
 //! file. The program's dependency set is made once from the user cache's artifacts (`~/.cache/leap/sets/KEY`).
 #[path = "launch/format.rs"]
@@ -18,10 +18,13 @@ pub fn write_executable(file: &Path, payload: &Payload) {
     format::append(&mut bytes, payload);
     std::fs::create_dir_all(file.parent().expect("the executable's directory")).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
     // Written beside its place and renamed into it, so that a running program's file is never rewritten in place.
-    let staging = file.with_extension("tmp");
-    std::fs::write(&staging, &bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", staging.display())));
-    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).expect("make the executable executable");
-    std::fs::rename(&staging, file).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
+    crate::cli::publish_file(file, |staging| {
+        use std::io::Write;
+        let mut out = std::fs::File::create_new(staging)?;
+        out.write_all(&bytes)?;
+        out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        out.sync_all()
+    }).unwrap_or_else(|e| fail(&format!("{}: {e}", file.display())));
 }
 
 /// `run-program EXECUTABLE ARG…`: the program executable `exe` run with the arguments `args`, its exit status. Its
@@ -33,6 +36,9 @@ pub fn run_program(exe: &Path, args: &[String]) -> i32 {
 
 pub fn run_program_with_env(exe: &Path, args: &[String], env: &[(String, Option<String>)]) -> i32 {
     let payload = format::read(exe).unwrap_or_else(|e| fail(&e));
+    if let Err(e) = lean_rt::patches::set_active_version(&payload.lean_version) {
+        fail(&format!("{}: {e}", exe.display()));
+    }
     let toolchain_dir = crate::cli::toolchain_set();
     let toolchain = DependencySet::load(&toolchain_dir);
     if hex(&toolchain.key()) != payload.toolchain {
@@ -45,9 +51,7 @@ pub fn run_program_with_env(exe: &Path, args: &[String], env: &[(String, Option<
     let set = program_set(exe, &toolchain, &payload.modules, payload.base);
     crate::cli::use_toolchain(&toolchain_dir);
     let exe = std::path::absolute(exe).expect("an absolute path");
-    let (code, _, output) = crate::cli::run_main_with_env(&set, &payload.root, args, &exe, &std::env::current_dir().expect("the current directory"), env);
-    std::io::Write::write_all(&mut std::io::stdout(), &output).expect("print the program's output");
-    code
+    crate::cli::run_main_attached(&set, &payload.root, args, &exe, &std::env::current_dir().expect("the current directory"), env)
 }
 
 /// The dependency set of `modules` (a `modules.txt`, the toolchain set's modules first), its first `base_layer` the set the

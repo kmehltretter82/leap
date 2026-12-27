@@ -495,6 +495,11 @@ pub(super) fn in_server<C: Core>(rt: &Rt<MetaHost<C>>) -> bool {
     bool_in(setup.borrow().options(), key.borrow(), false)
 }
 
+pub(super) fn postpone_compile_in(opts: Ref<'_, lean::Options>) -> bool {
+    let key = lean_rt::name::mk_str(Obj::<lean::Name>::of_str("compiler"), "postponeCompile");
+    bool_in(opts, key.borrow(), false)
+}
+
 pub(super) fn header<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
     if let Some((_, setup, _)) = &rt.host.file_setup {
         return Ok(setup.borrow().options().to_owned());
@@ -525,6 +530,16 @@ pub(super) fn install_package<C: Core>(rt: &mut Rt<MetaHost<C>>, environment: en
 pub(super) fn imported<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
     if rt.host.file_setup.is_some() { return header(rt); }
     memoized(rt, Vec::new())
+}
+
+/// Module options for resuming postponed compilation, matching `leanir` (`compiler.inLeanIR := true`,
+/// `maxHeartbeats := 0`).
+pub(super) fn lean_ir<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>> {
+    let base = imported(rt)?;
+    extend(rt, base, &[
+        ("compiler.inLeanIR".into(), "true".into()),
+        ("maxHeartbeats".into(), "0".into()),
+    ])
 }
 
 /// The caller's owned options, including source scopes added since the enclosing native entry.
@@ -703,20 +718,17 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
         super::take_up_before_native(rt, csref)?;
     }
     let opts = lean_rt::calls::core_options(rt, ctx)?;
-    let outer = rt.host.replace_core_state(Some(csref.to_owned()));
-    // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
-    super::boundary::decl_ngen_from_core(&mut rt.host, csref)?;
-    super::frame::take_macro_scope(csref)?;
-    let names = super::scopes::enter_names(rt, ctx.to_cold());
     // In the environment of the caller's Core state.
     let env = super::boundary::state_env(csref);
-    let exporting = {
-        let checked = super::env::Env::of(env.borrow())?;
-        if engine {
-            env::select_constants_epoch(rt, checked);
-        }
-        rt.elab().replace_exporting(checked.exporting())
-    };
+    let checked = super::env::Env::of(env.borrow())?;
+    // The native elaborator names auxiliary declarations with the caller's generator, and gives it back advanced.
+    let reader = super::boundary::enter_core(rt, ctx, csref)?;
+    let outer = rt.host.replace_core_state(Some(csref.to_owned()));
+    let names = super::scopes::enter_names(rt, ctx.to_cold());
+    if engine {
+        env::select_constants_epoch(rt, checked);
+    }
+    let exporting = rt.elab().replace_exporting(checked.exporting());
     // Lean code's exporting environment: in the public scope, where the view follows the flag (a definition whose body
     // is not exposed seen as its axiom while exporting), as for the module's own signatures.
     let public_scope = rt.elab().m.enter_public_view();
@@ -747,14 +759,13 @@ pub(super) fn with_core_rt<C: Core, T>(rt: &mut Rt<MetaHost<C>>, ctx: Ref<'_, le
     rt.elab().m.leave_view(public_scope);
     // The elaborator's own flag as it was before the Lean code ran (in a public scope its view with it).
     rt.elab().set_exporting(exporting);
-    let ngen = super::boundary::decl_ngen_to_core(rt, csref);
-    let scope = ngen.and_then(|()| super::frame::give_macro_scope(rt, csref));
+    let counters = super::boundary::leave_core(rt, csref, reader);
     super::scopes::set_names(rt, names);
     rt.host.replace_core_state(outer);
     adopted?;
     left?;
     messages?;
-    scope?;
+    counters?;
     result?
 }
 

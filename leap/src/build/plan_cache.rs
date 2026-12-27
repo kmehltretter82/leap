@@ -61,10 +61,11 @@ fn is_entry_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(is_entry_key)
 }
 
-/// The target-independent portion of [`key`]: identifies the build, resolver, binary, workspace, and toolchain.
+/// The target-independent portion of [`key`]: identifies the build, Lean patch version, resolver, binary, workspace, and toolchain.
 pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
+    h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }
@@ -76,6 +77,7 @@ pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> St
 pub fn key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path, targets: &[String]) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
+    h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }
@@ -163,7 +165,7 @@ pub(crate) fn now() -> i64 {
 /// `[8B CACHE_BIN_MAGIC][u32 meta_len][CacheMetaBin][u32 read_len][Vec<Content>][u32 plan_len][PlanBin]`.
 /// Splitting out `Vec<Content>` and `PlanBin` lets settled cache hits avoid deserializing recorded headers/hashes
 /// when stamps match and overlap `PlanBin` deserialization with filesystem and Git validation.
-const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0006";
+const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0007";
 const CACHE_BIN_FILE: &str = "cache.bin";
 const CACHE_BIN_MIN_MODULES: usize = 32;
 
@@ -658,6 +660,62 @@ pub(crate) fn snapshot_from_observed(o: &Observed, given: &[(&str, String)]) -> 
     }
     let taken = if cap.taken != 0 { cap.taken } else { now() };
     Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned, metas: Some(LookedAt::captured(o)) })
+}
+
+/// When Lake created `manifest` (`lake-manifest.json`, absent before the run) during a workspace load without
+/// spawning any non-query process, refresh `manifest`'s captured observations from disk and clear it from
+/// `changed_paths` so the resulting plan and catalog can be cached without running a second `LakeOptions meta`
+/// pass. Returns `false` if any other path changed or `manifest` cannot be read coherently as a regular file.
+pub(crate) fn refresh_created_manifest(o: &mut Observed, manifest: &Path) -> bool {
+    if o.captured.incomplete || !can_cache(o) || o.captured.changed_paths.is_empty() {
+        return false;
+    }
+    let abs = std::path::absolute(manifest).unwrap_or_else(|_| manifest.to_path_buf());
+    let canon = std::fs::canonicalize(manifest).ok();
+    let is_manifest = |p: &Path| {
+        p == manifest || p == abs.as_path() || canon.as_deref().is_some_and(|c| p == c)
+    };
+    if !o.captured.changed_paths.iter().all(|p| is_manifest(p)) {
+        return false;
+    }
+    if std::fs::symlink_metadata(manifest).is_err_and(|_| true)
+        || std::fs::symlink_metadata(manifest).is_ok_and(|m| !m.file_type().is_file())
+    {
+        return false;
+    }
+    let s1 = stamp(manifest);
+    let Ok(bytes) = std::fs::read(manifest) else { return false };
+    let s2 = stamp(manifest);
+    let Some(st) = (if s1 == s2 { s1 } else { None }) else { return false };
+    let cap_stamp = lean_rt::prims::io::CapturedStamp {
+        len: st.len,
+        modified: st.modified,
+        dev: st.dev,
+        ino: st.ino,
+    };
+    let hash = lean_rt::prims::io::CapturedReadContent::Hash(blake3::hash(&bytes).to_hex().to_string());
+    let changed: Vec<PathBuf> = std::mem::take(&mut o.captured.changed_paths).into_iter().collect();
+    let mut to_refresh: std::collections::BTreeSet<PathBuf> = changed.into_iter().collect();
+    for p in o.read.iter().chain(o.stat.iter()).chain(o.lstat.iter()).chain(o.real.iter()) {
+        if is_manifest(p) {
+            to_refresh.insert(p.clone());
+        }
+    }
+    for p in &to_refresh {
+        o.read.insert(p.clone());
+        o.stat.insert(p.clone());
+        o.captured.read.insert(p.clone(), (Some(cap_stamp), hash.clone()));
+        o.captured.stat.insert(p.clone(), 1);
+        o.captured.stat_meta.insert(p.clone(), Some((st.len, st.modified)));
+        if o.lstat.contains(p) || o.captured.lstat.contains_key(p) {
+            o.captured.lstat.insert(p.clone(), 1);
+            o.captured.lstat_meta.insert(p.clone(), Some((st.len, st.modified)));
+        }
+        if o.real.contains(p) || o.captured.real.contains_key(p) {
+            o.captured.real.insert(p.clone(), canon.clone());
+        }
+    }
+    true
 }
 
 /// Captures exact filesystem, environment, and git-query observations as a pure-Rust resolver performs them,
@@ -2974,7 +3032,7 @@ mod tests {
 
     fn plan(dir: &Path) -> Plan {
         let file = std::fs::canonicalize(dir.join("A.lean")).unwrap();
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A", "file": file, "package": "r",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A", "file": file, "package": "r",
             "module": false, "imports": [], "settings": [], "precompile": false}]});
         serde_json::from_str(&json.to_string()).unwrap()
     }
@@ -3148,6 +3206,7 @@ mod tests {
                 "targets": [{"target": name, "modules": [name], "exe": null}],
                 "env": [],
                 "natives": [],
+                "leanVersion": lean_rt::patches::base().version,
                 "modules": [{
                     "name": name, "file": canon, "package": "r",
                     "module": false, "imports": [], "settings": [], "precompile": false
@@ -3274,7 +3333,7 @@ mod tests {
         std::fs::write(&t2, "def a := 1\n").unwrap();
         std::os::unix::fs::symlink(&t1, &link).unwrap();
 
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A",
             "file": &link, "package": "r", "module": false, "imports": [], "settings": [], "precompile": false}]});
         let p: Plan = serde_json::from_str(&json.to_string()).unwrap();
 
@@ -4329,6 +4388,7 @@ mod tests {
             "targets": [],
             "env": [],
             "natives": [],
+            "leanVersion": lean_rt::patches::base().version,
             "modules": mod_entries,
         });
         let p: Plan = serde_json::from_value(plan_json).unwrap();
@@ -4563,5 +4623,50 @@ mod tests {
             let expected = std::fs::canonicalize(p).ok();
             assert_eq!(actual, expected, "canonicalize_parents mismatch for {}", p.display());
         }
+    }
+
+    #[test]
+    fn refresh_created_manifest_recovers_only_manifest_changes() {
+        let dir = Dir::new("refresh-created-manifest");
+        let d = dir.path();
+        let cfg = d.join("lakefile.lean");
+        let manifest = d.join("lake-manifest.json");
+        std::fs::write(&cfg, b"import Lake\n").unwrap();
+
+        // Simulate pass 1: manifest was absent at start, then written by Lake during the run.
+        let mut obs = Observed::default();
+        obs.read.insert(cfg.clone());
+        obs.stat.insert(cfg.clone());
+        obs.stat.insert(manifest.clone());
+        obs.captured.taken = now();
+        let cfg_hash = blake3::hash(b"import Lake\n").to_hex().to_string();
+        obs.captured.read.insert(cfg.clone(), (None, lean_rt::prims::io::CapturedReadContent::Hash(cfg_hash)));
+        obs.captured.stat.insert(cfg.clone(), 1);
+        obs.captured.stat.insert(manifest.clone(), 0);
+        obs.captured.changed_paths.insert(manifest.clone());
+
+        std::fs::write(&manifest, b"{\"version\":\"1.1.0\"}\n").unwrap();
+        assert!(snapshot_from_observed(&obs, &[]).is_none());
+
+        // An extra changed path besides the manifest must still be refused.
+        let mut bad = obs.clone();
+        bad.captured.changed_paths.insert(cfg.clone());
+        assert!(!refresh_created_manifest(&mut bad, &manifest));
+        assert!(snapshot_from_observed(&bad, &[]).is_none());
+
+        // Manifest-only change refreshes coherently and invalidates on subsequent edits or removal.
+        assert!(refresh_created_manifest(&mut obs, &manifest));
+        let snap = snapshot_from_observed(&obs, &[]).expect("refreshed snapshot");
+        let mut stored_obs = obs.clone();
+        stored_obs.clear_captured();
+        let entry = d.join("meta").join("e1");
+        assert!(store_value_snapshot(&entry, b"ok", &stored_obs, &snap));
+        assert!(lookup_value(&entry, &[]).is_some(), "matching created manifest must hit");
+
+        std::fs::write(&manifest, b"{\"version\":\"1.1.0\",\"packages\":[]}\n").unwrap();
+        assert!(lookup_value(&entry, &[]).is_none(), "edited manifest must invalidate");
+
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(lookup_value(&entry, &[]).is_none(), "deleted manifest must invalidate");
     }
 }

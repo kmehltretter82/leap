@@ -5,6 +5,7 @@
 //! its lanes. A file's `lsp-worker` resolves its workspace, ensures the template of its base is listening
 //! ([`ensure`]), hands the session metadata to the watchdog, and exits so the watchdog connects directly to the
 //! template without keeping a per-file relay process alive.
+use crate::build::deps::{SetText, acquire_reader_lease};
 use crate::build::lsp_env::{BaseSpec, LspBase};
 use std::io::{Read, Write};
 use std::os::unix::net::{SocketAddr, UnixStream};
@@ -20,14 +21,15 @@ const IDLE: Duration = Duration::from_secs(60);
 pub(crate) const CMD_PROBE: u8 = b'P';
 pub(crate) const CMD_FORK: u8 = b'F';
 
-/// What a template is started with: the base it loads, and the environment its workers elaborate in (the one the
-/// `lsp-worker` that starts it has, which the template inherits).
+/// Which template it is: the base it loads, and the environment its workers elaborate in (the one the `lsp-worker`
+/// that starts it has, which the template inherits).
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Template {
     spec: BaseSpec,
     toolchain: Option<String>,
     src_search_path: Option<String>,
     watchdog: u32,
+    lean_version: String,
 }
 
 impl Template {
@@ -68,11 +70,12 @@ fn probe(name: &str) -> bool {
     true
 }
 
-/// Ensure the template of the base `spec` with the given toolchain and source search path overrides is bound and
+/// Ensure the template of the base `spec` of the set `set` with the given toolchain and source search path overrides is bound and
 /// listening, starting it when none runs (`on_start` tells, before it loads). Returns the abstract socket name for
 /// the watchdog to connect to.
 pub(crate) fn ensure(
     spec: BaseSpec,
+    set: SetText,
     toolchain_override: Option<&std::path::Path>,
     src_search_override: Option<&str>,
     on_start: &mut dyn FnMut(),
@@ -84,6 +87,7 @@ pub(crate) fn ensure(
         toolchain: toolchain_override.map(|p| p.to_string_lossy().into_owned()).or_else(|| std::env::var("LEAP_TOOLCHAIN").ok()),
         src_search_path: src_search_override.map(str::to_owned).or_else(|| std::env::var("LEAN_SRC_PATH").ok()),
         watchdog,
+        lean_version: lean_rt::patches::active().version.to_owned(),
     };
     let name = template.socket();
     if probe(&name) {
@@ -113,7 +117,7 @@ pub(crate) fn ensure(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("start the language server's template: {e}"))?;
-    child.stdin.take().expect("the template's input").write_all(&serde_json::to_vec(&template).expect("serialize a template"))
+    child.stdin.take().expect("the template's input").write_all(&serde_json::to_vec(&(&template, &set)).expect("serialize a template"))
         .map_err(|e| format!("start the language server's template: {e}"))?;
     // The template listens before it loads; one that finds its socket taken leaves it to the template there.
     loop {
@@ -149,7 +153,7 @@ pub fn serve() -> i32 {
         eprintln!("leap-lsp-template: read the template: {e}");
         return 1;
     }
-    let template: Template = match serde_json::from_slice(&input) {
+    let (template, set): (Template, SetText) = match serde_json::from_slice(&input) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("leap-lsp-template: invalid template: {e}");
@@ -157,15 +161,23 @@ pub fn serve() -> i32 {
         }
     };
     drop(input);
+    if let Err(e) = lean_rt::patches::set_active_version(&template.lean_version) {
+        eprintln!("leap-lsp-template: {e}");
+        return 1;
+    }
     let name = template.socket();
+    // Before it listens: the `lsp-worker` that waits for it holds a lease on the set until then.
+    let lease = acquire_reader_lease(&template.spec.set_dir);
     let Ok(listener) = crate::ipc_socket::OwnedListener::bind(&name) else { return 0 };
-    let mut base = match LspBase::load(template.spec, &mut |_| {}) {
+    let mut base = match LspBase::load(template.spec, set, &mut |_| {}) {
         Ok(base) => base,
         Err((_, error)) => {
             fail_connections(listener, &error, evict_file(&name).is_file());
             return 1;
         }
     };
+    // The base's set holds one of its own.
+    drop(lease);
     base.prepare_forks();
     listener.set_nonblocking(true).expect("a nonblocking listener");
     let watchdog = template.watchdog;
@@ -291,6 +303,7 @@ mod tests {
             toolchain: None,
             src_search_path: None,
             watchdog: 1,
+            lean_version: lean_rt::patches::base().version.to_owned(),
         };
         assert_eq!(template(1).socket(), template(1).socket());
         assert_ne!(template(1).socket(), template(2).socket());

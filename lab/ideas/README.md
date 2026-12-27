@@ -30,6 +30,7 @@ Design documents for parts of leap, and directions we mean to pursue.
 - [Evaluate a custom kernel for zk verification and fast native checking](custom-kernel.md): a Lean-compatible checker built for proving its execution.
 - [Fast first build from the leap cache](fast-cache-first-build.md): a fresh project's first build from the cache, much faster than stock's.
 - [Content-addressed declaration store](content-addressed-store.md): facts about declarations keyed by address.
+- [Sparse kernel imports](sparse-kernel-imports.md): complete imports in the kernel with only the used declarations loaded, instead of an image of the dependencies.
 - [Checking without a small kernel](beyond-the-kernel.md): the alternatives to the de Bruijn criterion and what each gives up.
 - [zk proofs of kernel checking](zk-kernel.md): succinct proofs that a kernel accepted an environment.
 - [TypeScript as a Lean frontend](typescript-frontend.md): importing `.ts` modules as ordinary Lean functions, tied to the code by a verified compiler back to JavaScript.

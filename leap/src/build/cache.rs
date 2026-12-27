@@ -984,6 +984,26 @@ fn open_files_below(fds: fs::ReadDir, path: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Remove the entry `name` of `root` that `prune` listed and found idle, with its lease file.
+fn remove_idle(root: &Path, name: &str, lease_path: &Path) -> std::io::Result<()> {
+    // A writer that finished since the entries were listed has published its transaction under the set's name.
+    match std::fs::remove_dir_all(root.join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        removed => removed?,
+    }
+    // A transaction may share its key with the published set.
+    if !name.ends_with(".tmp") {
+        std::fs::remove_file(lease_path)?;
+        // The set's writer lock goes with it unless a process holds it (or waits for it: lock_path).
+        let writer = root.join(format!("{name}.build"));
+        if let Ok(file) = open_lock(&writer) && lock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
+            let _writer = ExclusiveLock::from_locked(file);
+            std::fs::remove_file(&writer)?;
+        }
+    }
+    Ok(())
+}
+
 /// Keep at most `retention.keep` sets per project, plus any held by running processes; idle sets expire after
 /// `retention.idle`.
 fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> std::io::Result<()> {
@@ -1026,17 +1046,7 @@ fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> s
     for (used, name, lease_path, _lease) in idle {
         let expired = retention.idle.is_some_and(|idle| now.duration_since(used).unwrap_or_default() >= idle);
         if expired || retained >= retention.keep || name.ends_with(".tmp") {
-            std::fs::remove_dir_all(root.join(&name))?;
-            // A transaction may share its key with the published set.
-            if !name.ends_with(".tmp") {
-                std::fs::remove_file(lease_path)?;
-                // The set's writer lock goes with it unless a process holds it (or waits for it: lock_path).
-                let writer = root.join(format!("{}.build", name));
-                if let Ok(file) = open_lock(&writer) && lock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
-                    let _writer = ExclusiveLock::from_locked(file);
-                    std::fs::remove_file(&writer)?;
-                }
-            }
+            remove_idle(root, &name, &lease_path)?;
             continue;
         }
         retained += 1;
@@ -1573,6 +1583,21 @@ pub(crate) mod tests {
         prune(root, "snap-3", SystemTime::now(), PROJECT).unwrap();
         assert!(root.join(".ws-dep-staging/dep-staging-1/kernel.image").is_file());
         assert!(!root.join(".ws-dep-staging.lease").exists());
+    }
+
+    #[test]
+    fn prune_leaves_a_set_published_after_it_listed_the_transaction() {
+        let project = Project::new();
+        let root = &project.0;
+        let lease = root.join("made.lease");
+        drop(open_lock(&lease).unwrap());
+        // `prune` listed the transaction, which its writer has published since.
+        fs::create_dir_all(root.join("made.tmp")).unwrap();
+        fs::rename(root.join("made.tmp"), root.join("made")).unwrap();
+        remove_idle(root, "made.tmp", &lease).unwrap();
+        assert!(root.join("made").is_dir() && lease.is_file());
+        remove_idle(root, "made", &lease).unwrap();
+        assert!(!root.join("made").exists() && !lease.exists());
     }
 
     #[test]

@@ -2,7 +2,14 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Clone, Copy)]
 pub(super) enum ListKind { Declarations, Lemmas, Matchers }
+
+impl ListKind {
+    fn index(&self) -> usize {
+        match self { ListKind::Declarations => 0, ListKind::Lemmas => 1, ListKind::Matchers => 2 }
+    }
+}
 
 #[derive(Default)]
 struct Marks {
@@ -10,7 +17,7 @@ struct Marks {
     active: FxHashMap<usize, [usize; 3]>,
 }
 
-/// The marks held by the running tasks, including tasks suspended on other fibers.
+/// The marks held by the tasks that run on one fiber, each inside the one before it. Every fiber has lists of its own.
 #[derive(Clone, Default)]
 pub(super) struct ModuleMarks(Rc<RefCell<Marks>>);
 
@@ -24,7 +31,7 @@ impl ModuleMarks {
     }
 
     fn update(&self, list: &ListKind, update: impl Fn(usize) -> usize) {
-        let index = match list { ListKind::Declarations => 0, ListKind::Lemmas => 1, ListKind::Matchers => 2 };
+        let index = list.index();
         for positions in self.0.borrow_mut().active.values_mut() {
             positions[index] = update(positions[index]);
         }
@@ -64,9 +71,36 @@ impl<T> std::ops::Deref for ModuleList<T> {
     }
 }
 
+/// The entries of a list while another declaration uses it, with the prefix of each live mark.
+pub(super) struct SuspendedList<T> {
+    entries: Vec<T>,
+    marks: FxHashMap<usize, usize>,
+}
+
 impl<T> ModuleList<T> {
+    /// Set the entries aside: the list is empty until `resume`.
+    pub(super) fn suspend(&mut self) -> SuspendedList<T> {
+        let index = self.kind.index();
+        let marks = self.marks.0.borrow().active.iter().map(|(&id, positions)| (id, positions[index])).collect();
+        SuspendedList { entries: self.take(), marks }
+    }
+
+    /// Go back to the entries set aside, without those added since. A task that began in between began with all of them.
+    pub(super) fn resume(&mut self, suspended: SuspendedList<T>) {
+        let index = self.kind.index();
+        self.entries = suspended.entries;
+        for (id, positions) in &mut self.marks.0.borrow_mut().active {
+            positions[index] = suspended.marks.get(id).copied().unwrap_or(self.entries.len());
+        }
+    }
+
     pub(super) fn new(marks: &ModuleMarks, kind: ListKind) -> Self {
         Self { entries: Vec::new(), marks: marks.clone(), kind }
+    }
+
+    /// The list of another fiber, which starts with these entries and has the marks `marks`.
+    pub(super) fn fork(&self, marks: &ModuleMarks) -> Self where T: Clone {
+        Self { entries: self.entries.clone(), marks: marks.clone(), kind: self.kind }
     }
 
     pub fn push(&mut self, entry: T) {
@@ -149,6 +183,11 @@ impl<T: Copy> ModuleCache<T> {
         Self { entries: im::Vector::new(), marks: marks.clone(), kind }
     }
 
+    /// The cache of another fiber, which starts with these entries and has the marks `marks`.
+    pub(super) fn fork(&self, marks: &ModuleMarks) -> Self {
+        Self { entries: self.entries.clone(), marks: marks.clone(), kind: self.kind }
+    }
+
     pub(super) fn install(&mut self, entries: im::Vector<T>) {
         assert!(self.entries.is_empty());
         self.entries = entries;
@@ -219,5 +258,30 @@ mod tests {
         assert_eq!(second.positions()[0], 2);
         entries.push(6);
         assert_eq!(&entries[second.positions()[0]..], &[6]);
+    }
+
+    /// Another declaration uses the list between `suspend` and `resume`. A task that runs across keeps the prefix it
+    /// began with, and one that begins in between has all of the entries that come back, however many the list had then.
+    #[test]
+    fn task_marks_keep_their_prefix_of_a_suspended_list() {
+        for inner in [0, 2, 6] {
+            let marks = ModuleMarks::default();
+            let mut entries = ModuleList::new(&marks, ListKind::Declarations);
+            entries.extend([1, 2, 3]);
+            let before = marks.mark([2, 7, 8]);
+            let suspended = entries.suspend();
+            assert!(entries.is_empty());
+            let early = marks.mark([entries.len(), 7, 8]);
+            entries.extend(10..10 + inner);
+            let late = marks.mark([entries.len(), 7, 8]);
+            entries.truncate(1);
+            entries.resume(suspended);
+            assert_eq!(&*entries, &[1, 2, 3]);
+            assert_eq!(before.positions(), [2, 7, 8]);
+            assert_eq!(early.positions(), [3, 7, 8]);
+            assert_eq!(late.positions(), [3, 7, 8]);
+            entries.push(4);
+            assert_eq!(&entries[early.positions()[0]..], &[4]);
+        }
     }
 }
