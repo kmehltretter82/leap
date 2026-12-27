@@ -178,3 +178,12 @@ Note: This linter can be disabled with `set_option linter.unusedVariables false`
 101:0-101:34: warning: `f7`: universes `u`, `v` only occur together. This usually means there is a `max` expression in the type where none of these universes appear on their own.
 
 Note: This linter can be disabled with `set_option linter.checkUnivs false`
+105:8-105:12: warning: Local variable 'true' resembles constructor 'Bool.true' - write '.true' (with a dot) or 'Bool.true' to use the constructor.
+
+Note: This linter can be disabled with `set_option linter.constructorNameAsVariable false`
+112:16-112:17: warning: Variable name `y` is not explicitly referenced.
+
+Hint: The binding can be removed (if unused) or named `_` (if used implicitly). Alternatively, prefix the name with `_` to silence this warning:
+  [apply] _y
+
+Note: This linter can be disabled with `set_option linter.unusedVariables false`

@@ -99,3 +99,14 @@ structure f4 (α : Type u) (β : Type v) : Type max u v where (a : α) (b : β)
 theorem f5 (α : Type max u v w) (x : α) : x = x := rfl
 theorem f6 (α : Type max u v) (β : Type v) (x : α) (y : β) : x = x := rfl
 def f7 : PUnit.{max u v + 1} := ⟨⟩
+
+-- A type that a quotient's reduction makes.
+def Lifted : Type := @Quot.lift Unit (fun _ _ => True) Type (fun _ => Bool) (by intros; rfl) (Quot.mk _ ())
+def g1 (true : Lifted) : Lifted := true
+def g2 (yes : Lifted) : Lifted := yes
+
+-- Two variables at one range, the linter on for both or only for the first.
+macro "both" x:ident : term => `(((fun $x : Nat => 0), (fun $x : Nat => $x)))
+macro "first" x:ident : term => `(((fun $x : Nat => 0), (set_option linter.unusedVariables false in fun $x : Nat => $x)))
+def g3 := both y
+def g4 := first y

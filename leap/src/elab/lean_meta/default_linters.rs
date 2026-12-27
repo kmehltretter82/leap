@@ -63,8 +63,9 @@ fn head_of<C: Core>(m: &C, mut name: Name) -> Head {
         let mut e = match m.env().at(m.st_ref(), i).kind {
             Kind::Induct { .. } => return Head::Inductive(name),
             Kind::Def { value, .. } => value,
-            Kind::Axiom | Kind::Opaque { .. } | Kind::Quot(_) | Kind::Ctor { .. } | Kind::Thm { .. } => return Head::Other,
-            Kind::Rec { .. } => return Head::Unknown,
+            Kind::Axiom | Kind::Opaque { .. } | Kind::Ctor { .. } | Kind::Thm { .. } => return Head::Other,
+            // Those that reduce.
+            Kind::Rec { .. } | Kind::Quot(_) => return Head::Unknown,
         };
         let mut applied = false;
         name = loop {
@@ -168,11 +169,19 @@ fn coercions<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_, Any>, trees: Ref<'_, Trees
     })
 }
 
-/// `Lean.Linter.unusedSimpArgs`: arguments that no run of a `simp` call used.
+/// `Lean.Linter.unusedSimpArgs`: arguments that no run of a `simp` call used, and runs of one call that differ in the
+/// number of its arguments, which is an error.
 fn unused_simp_args<C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'_, Trees>) -> R<bool> {
+    let mut sizes = FxHashMap::default();
     any_info(rt, trees, |_, i| {
         let InfoView::OfCustomInfo(i) = i else { return Ok(false) };
-        Ok(custom::<Array<Bool>>(i.i(), UNUSED_SIMP_ARGS)?.is_some_and(|mask| mask.iter().any(|used| !used.get())))
+        let Some(mask) = custom::<Array<Bool>>(i.i(), UNUSED_SIMP_ARGS)? else { return Ok(false) };
+        let mut size = 0;
+        for used in mask.iter() {
+            if !used.get() { return Ok(true); }
+            size += 1;
+        }
+        Ok(syntax_range(i.i().stx()).is_some_and(|at| *sizes.entry(at).or_insert(size) != size))
     })
 }
 
@@ -305,11 +314,12 @@ fn joint_universes<C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'_, Trees>) -> R<bool>
 }
 
 /// What `UnusedVariables.collectReferences` collects: the variables bound at each range, those used, those that stand
-/// for others, and where the terms are that use more.
+/// for others, and where the terms are that use more. Lean leaves out variables where the linter is off, so those bound
+/// at one range under other options (by their address) are apart.
 #[derive(Default)]
 struct References<'a> {
     constants: FxHashSet<(u32, u32)>,
-    bound: FxHashMap<(u32, u32), Vec<Ref<'a, lean::FVarId>>>,
+    bound: FxHashMap<((u32, u32), usize), Vec<Ref<'a, lean::FVarId>>>,
     used: NameSet,
     aliases: NameMap<Ref<'a, lean::FVarId>>,
     assignments: Vec<Ref<'a, PhmNode<lean::MVarId, lean::Expr>>>,
@@ -321,9 +331,9 @@ impl<'a> References<'a> {
         while let Some(&y) = self.aliases.get(&NameRef(x)) { x = y; }
         x
     }
-    /// Whether no range binds only variables that are not used, but where a constant is declared.
+    /// Whether no range binds only variables that are not used under some options, but where a constant is declared.
     fn all_used(&self) -> bool {
-        self.bound.iter().all(|(at, xs)| self.constants.contains(at) || xs.iter().any(|&x| self.used.contains(&NameRef(self.original(x)))))
+        self.bound.iter().all(|((at, _), xs)| self.constants.contains(at) || xs.iter().any(|&x| self.used.contains(&NameRef(self.original(x)))))
     }
 }
 
@@ -356,14 +366,18 @@ fn references<'a, C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'a, Trees>, command: (u
     let mut r = References::default();
     let mut children = Vec::new();
     state::pa_elems(trees, &mut children);
-    // Each tree with whether it is in a body that tactics made.
-    let mut work: Vec<_> = children.iter().rev().map(|&t| (t, false)).collect();
-    while let Some((mut t, mut ignored)) = work.pop() {
+    // Each tree with whether it is in a body that tactics made, and the options there.
+    let mut work: Vec<_> = children.iter().rev().map(|&t| (t, false, 0)).collect();
+    while let Some((mut t, mut ignored, mut scope)) = work.pop() {
         let n = loop {
             match t.view() {
                 InfoTreeView::Hole(_) => break None,
                 InfoTreeView::Context(c) => {
-                    if let PartialContextInfoView::CommandCtx(c) = c.i().view() && options::bool_in(c.info().options(), analyze.borrow(), false) { return Ok(None); }
+                    if let PartialContextInfoView::CommandCtx(c) = c.i().view() {
+                        let here = c.info().options();
+                        if options::bool_in(here, analyze.borrow(), false) { return Ok(None); }
+                        scope = here.addr();
+                    }
                     t = c.t();
                 }
                 InfoTreeView::Node(n) => break Some(n),
@@ -393,7 +407,7 @@ fn references<'a, C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'a, Trees>, command: (u
                                 && let Some(d) = phm::id_value(i.lctx().fvar_id_to_decl(), x)
                                 && !terms::constructors::has_macro_scopes(match d.view() { LocalDeclView::Cdecl(d) => d.user_name(), LocalDeclView::Ldecl(d) => d.user_name() })
                                 && !starts_with_underscore(stx) {
-                                r.bound.entry(range).or_default().push(x);
+                                r.bound.entry((range, scope)).or_default().push(x);
                             }
                         }
                     }
@@ -407,7 +421,7 @@ fn references<'a, C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'a, Trees>, command: (u
             }
             _ => {}
         }
-        work.extend(children.iter().rev().map(|&c| (c, ignored)));
+        work.extend(children.iter().rev().map(|&c| (c, ignored, scope)));
     }
     Ok(Some(r))
 }

@@ -2522,3 +2522,16 @@ fn default_linters_report_what_stock_reports() {
     let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
     assert_eq!(messages, include_str!("../fixtures/default_linters.messages"));
 }
+
+/// Runs of one `simp` call that differ in the number of its arguments are an error of Lean's linter, also where every
+/// argument is used.
+#[test]
+fn simp_argument_masks_of_different_sizes_are_an_error() {
+    let project = fixture_failing(&[("CompPoly", include_str!("../fixtures/simp_argument_masks.lean"))]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "CompPoly", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    assert_eq!(messages.trim_end(), "11:31-11:50: error: linter Linter.unusedSimpArgs failed: Simp argument mask size mismatch: 1 vs. 2");
+}
