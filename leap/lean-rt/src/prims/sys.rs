@@ -229,6 +229,18 @@ crate::prim! {
         Ok(Obj::<Nat>::of_u64(crate::patches::active().patch).erase())
     }
 }
+crate::prim! {
+    /// Whether the active Lean toolchain is a release build (`LEAN_VERSION_IS_RELEASE`).
+    pub(crate) fn version_is_release(rt, _u: Obj) -> bool {
+        Ok(crate::patches::active().is_release)
+    }
+}
+crate::prim! {
+    /// Additional version description of the active Lean toolchain (`LEAN_SPECIAL_VERSION_DESC`, e.g. `""` or `"rc2"`).
+    pub(crate) fn version_special_desc(rt, _u: Obj) -> Obj {
+        Ok(Obj::string(crate::patches::active().special_desc))
+    }
+}
 konst!(
     /// Zero, the default of a Lean built without memory or heartbeat limits.
     zero_nat, 0
@@ -379,7 +391,7 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `false` (`isStage0`, `version.getIsRelease`, the platform tests).
+    /// `false` (`isStage0`, the platform tests).
     pub(crate) fn konst_false(rt, _u: Obj) -> bool {
         Ok(false)
     }

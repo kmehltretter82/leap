@@ -687,11 +687,11 @@ impl LspBase {
         let BaseSpec { set_dir, base: of, base_key, mut roots, build_modules, natives, precompiled } = spec;
         let (base, _) = base_set(DependencySet::load_as(&set_dir, set), &of);
         assert_eq!(base.key(), base_key, "{}: another base than the one specified", set_dir.display());
-        let work_dir = std::env::temp_dir().join(format!("leap-lsp-base-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&work_dir);
+        let work_dir = leap_sys::fs::create_private_dir(&std::env::temp_dir(), &format!("leap-lsp-base-{}", std::process::id()))
+            .map_err(|e| (0, format!("create worker dir: {e}")))?;
         let work_dir = WorkDir(work_dir);
         let deps_dir = work_dir.0.join("deps");
-        std::fs::create_dir_all(&deps_dir).map_err(|e| (0, format!("create worker dir: {e}")))?;
+        std::fs::create_dir(&deps_dir).map_err(|e| (0, format!("create worker dir: {e}")))?;
 
         if !natives.is_empty() {
             lean_meta::precompiled::set_natives(natives);
@@ -1003,9 +1003,17 @@ impl LspBase {
 /// A working directory of this process, removed with it.
 pub(crate) struct WorkDir(PathBuf);
 
+impl WorkDir {
+    fn into_path(mut self) -> PathBuf {
+        std::mem::take(&mut self.0)
+    }
+}
+
 impl Drop for WorkDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -1217,10 +1225,10 @@ impl LspSession {
                 }
             }
         }
-        let work_dir = std::env::temp_dir().join(format!("leap-lsp-worker-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&work_dir);
-        std::fs::create_dir_all(&work_dir).map_err(|e| (0, format!("create worker dir: {e}")))?;
-        cx.out = work_dir.clone();
+        let work_dir = leap_sys::fs::create_private_dir(&std::env::temp_dir(), &format!("leap-lsp-worker-{}", std::process::id()))
+            .map_err(|e| (0, format!("create worker dir: {e}")))?;
+        let work_dir = WorkDir(work_dir);
+        cx.out = work_dir.0.clone();
 
         // Only after all `base_key`-shared `NameDelta` caches are loaded/saved may we intern
         // per-file module names into `cx.e.m.st.names`.
@@ -1494,7 +1502,7 @@ impl LspSession {
             inlay_hint_state: None,
             inlay_hint_pending_first_after_edit: false,
             code_action_docs: FxHashMap::default(),
-            work_dir,
+            work_dir: work_dir.into_path(),
             learned_dir,
             set_reader_lease,
             ws_kernel_lease,
