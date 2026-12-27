@@ -2084,6 +2084,7 @@ impl Env {
 
     pub(crate) fn lazy_constants(&self, st: &Store, module: u32, root: u32) -> Vec<Name> {
         let m = &self.tables.mapped[module as usize];
+        crate::asked::proof(&m.artifact, root);
         let section = m.section_with(root, st);
         m.with_memo(module, &self.lane_memos, |memo| {
             section.used_constants(root, &mut crate::build::const_section::SharedStoreSink { st }, memo)
@@ -2094,7 +2095,9 @@ impl Env {
     #[cold]
     #[inline(never)]
     pub(crate) fn decode_lazy_expr(&self, st: &Store, mod_idx: u32, node_idx: u32) -> Expr {
-        self.tables.mapped[mod_idx as usize].decode_expr(mod_idx, node_idx, st, &self.lane_memos)
+        let m = &self.tables.mapped[mod_idx as usize];
+        crate::asked::proof(&m.artifact, node_idx);
+        m.decode_expr(mod_idx, node_idx, st, &self.lane_memos)
     }
 
     /// The value of `c`, decoding a lazy theorem proof on demand if needed.

@@ -10,7 +10,7 @@
 //! The state is the process's: a build elaborates a module in a process of its own, or a few one after another, whose
 //! later ones then count the earlier ones' names as theirs.
 use rustc_hash::FxHashSet;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Mutex, OnceLock};
 
@@ -19,7 +19,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 static GOT: OnceLock<Box<[AtomicU64]>> = OnceLock::new();
 /// How many names [`GOT`] has room for.
 const GOT_NAMES: usize = 1 << 26;
-static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None, readers: 0, listed: BTreeMap::new() });
+static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None, proofs: BTreeSet::new(), readers: 0, listed: BTreeMap::new() });
 
 /// The mark of a module that read where an imported declaration lies in its source file. It matters only where one moved.
 pub(crate) const SOURCE_RANGE: &str = "a source range";
@@ -35,6 +35,8 @@ struct State {
     names: Vec<u64>,
     /// Lean's hashes of the names that a lookup did not find.
     missed: Option<FxHashSet<u64>>,
+    /// The terms of artifacts ([`proof_id`]) that were read after the declarations they are in.
+    proofs: BTreeSet<u64>,
     /// The readers that did not hand in their names yet.
     readers: usize,
     /// The marks, each with how often it was left.
@@ -48,6 +50,8 @@ pub(crate) struct Asked {
     /// Lean's hashes of the names that a lookup did not find. A lookup of a longer name stops at the first part that is
     /// missing, so a name with such a part counts as asked for.
     pub(crate) missed: Vec<u64>,
+    /// The proofs that were read, or what they mention ([`proof_id`]). Types and values that were read late are among them.
+    pub(crate) proofs: BTreeSet<u64>,
     pub(crate) listed: BTreeMap<String, u64>,
     /// Readers that still hold names of their own: with one, the record is incomplete.
     pub(crate) readers: usize,
@@ -94,6 +98,7 @@ pub(crate) fn so_far() -> Option<Asked> {
     Some(Asked {
         names: state.names.iter().copied().chain(lean_rt::interp::bound()).collect(),
         missed: state.missed.iter().flatten().copied().collect(),
+        proofs: state.proofs.clone(),
         listed: state.listed.clone(),
         readers: state.readers,
     })
@@ -103,6 +108,17 @@ pub(crate) fn so_far() -> Option<Asked> {
 #[inline]
 pub(crate) fn missed(hash: impl FnOnce() -> u64) {
     if on() { STATE.lock().unwrap().missed.get_or_insert_default().insert(hash()); }
+}
+
+/// The term at `node` of `artifact` is read, or what it mentions.
+#[inline]
+pub(crate) fn proof(artifact: &crate::artifact::Hash, node: u32) {
+    if on() { STATE.lock().unwrap().proofs.insert(proof_id(artifact, node)); }
+}
+
+/// What stands in a record for the proof at `node` of `artifact`.
+pub(crate) fn proof_id(artifact: &crate::artifact::Hash, node: u32) -> u64 {
+    u64::from_le_bytes(artifact[..8].try_into().expect("8 bytes")) ^ u64::from(node).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 pub(crate) fn reader_begins() {

@@ -45,6 +45,9 @@ pub(crate) struct Changes {
     pub(crate) added: Vec<Name>,
     /// The declarations that both have, with another type or value, or other code, and those that only the old one has.
     pub(crate) changed: Vec<Name>,
+    /// The theorems that both have, with another proof and nothing else, each with what stands for the old proof in a record of
+    /// what a module asked for ([`crate::asked::proof_id`]).
+    pub(crate) proofs: Vec<(Name, u64)>,
     /// A declaration that both have, or a part of the module's documentation, lies elsewhere in the source file.
     pub(crate) moved: bool,
     /// The modules that it uses are listed otherwise.
@@ -118,9 +121,9 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let open = |path: &Path| {
         let hash = crate::artifact::of_hex(&path.file_name().and_then(|f| f.to_str()).unwrap_or_default().chars().take(64).collect::<String>())?;
         let (header, _) = Artifact::header(path, &hash)?;
-        Ok::<_, String>((header, Artifact::map(path, &hash)?))
+        Ok::<_, String>((header, Artifact::map(path, &hash)?, hash))
     };
-    let ((old_header, old), (new_header, new)) = (open(old)?, open(new)?);
+    let ((old_header, old, old_hash), (new_header, new, _)) = (open(old)?, open(new)?);
     if old_header != new_header { return Err("header".into()); }
     let states = |a: &Artifact| if a.has_section(Section::States) { a.section(Section::States).map(<[u8]>::to_vec) } else { Ok(Vec::new()) };
     if states(&old)? != states(&new)? { return Err("extension states".into()); }
@@ -133,14 +136,19 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let mut added: FxHashSet<Name> = has.difference(&had).copied().collect();
     let may_change = |c: &Const| matches!(c.kind, Kind::Thm { .. } | Kind::Def { .. } | Kind::Opaque { .. } | Kind::Axiom);
     let mut changed: FxHashSet<Name> = FxHashSet::default();
+    let mut proofs: FxHashMap<Name, u64> = FxHashMap::default();
     for c in old_consts.iter().filter(|c| !has.contains(&c.name)) {
         if !may_change(c) { return Err(format!("a declaration is gone: {}", st.names.display(c.name))); }
         changed.insert(c.name);
     }
-    for (a, b) in old_consts.iter().filter(|c| has.contains(&c.name)).zip(new_consts.iter().filter(|c| had.contains(&c.name))) {
+    let nodes = super::const_section::proof_nodes(old.section(Section::Constants)?);
+    for ((a, node), b) in old_consts.iter().zip(nodes).filter(|(c, _)| has.contains(&c.name)).zip(new_consts.iter().filter(|c| had.contains(&c.name))) {
         if same(a, b) { continue; }
         if a.name != b.name || !may_change(a) || !may_change(b) { return Err(format!("declarations, first {}", st.names.display(a.name))); }
-        changed.insert(a.name);
+        if let (Kind::Thm { all: a_all, .. }, Kind::Thm { all: b_all, .. }) = (&a.kind, &b.kind)
+            && a.ty == b.ty && a.lparams == b.lparams && a.unsafe_ == b.unsafe_ && a_all == b_all {
+            proofs.insert(a.name, crate::asked::proof_id(&old_hash, node.expect("a theorem's proof")));
+        } else { changed.insert(a.name); }
     }
     let was_there = |infos: Vec<(Name, String)>| infos.into_iter().filter(|(n, _)| !added.contains(n)).collect::<std::collections::BTreeMap<_, _>>();
     if was_there(old_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) != was_there(new_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect())
@@ -172,6 +180,21 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
         .filter(|n| !had.contains(n) && !old_records.iter().any(|r| record_name(r) == Some(*n)))
         .filter(|&n| added.iter().any(|&a| a != n && names.is_prefix_of(n, a))).collect();
     added.extend(new_namespaces);
+    // A theorem whose proof alone is another, unless a table by name says something else of it: that it holds by `rfl`, or its axioms.
+    let tags = |records: &[Record]| records.iter().filter_map(|r| if let Record::Tag(t @ (Tag::Defeq | Tag::BackwardDefeq), n) = r { Some((*n, *t as u8)) } else { None }).collect::<FxHashSet<_>>();
+    changed.extend(tags(&old_records).symmetric_difference(&tags(&new_records)).map(|(n, _)| *n).filter(|n| proofs.contains_key(n)));
+    for (old, new) in old_entries.iter().zip(&new_entries) {
+        for ext in THEOREM_EXTS.iter().filter(|ext| **ext != RANGES) {
+            let of = |tables: &Tables| tables.iter().filter(|(e, _)| e == ext).flat_map(|(_, es)| elements(*es))
+                .filter_map(|e| Some((lean_rt::name::hash(key(e)?), e))).collect::<FxHashMap<u64, Ref<'static>>>();
+            let (old, new) = (of(old), of(new));
+            changed.extend(proofs.keys().filter(|n| {
+                let hash = names.lean_hash(**n);
+                match (old.get(&hash), new.get(&hash)) { (Some(a), Some(b)) => !same_data(*a, *b), (a, b) => a.is_some() != b.is_some() }
+            }));
+        }
+    }
+    proofs.retain(|n, _| !changed.contains(n));
     let uses = |records: &[Record]| records.iter().filter(|r| r.module_use().is_some()).cloned().collect::<Vec<_>>();
     let mut other_uses = uses(&old_records) != uses(&new_records);
     let mut moved = false;
@@ -255,12 +278,14 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
         }
     }
     let sorted = |of: FxHashSet<Name>| { let mut of: Vec<Name> = of.into_iter().collect(); of.sort_unstable_by_key(|n| n.0); of };
-    Ok(Changes { added: sorted(added), changed: sorted(changed), names, moved, uses: other_uses, tables: differing })
+    let mut proofs: Vec<(Name, u64)> = proofs.into_iter().collect();
+    proofs.sort_unstable_by_key(|(n, _)| n.0);
+    Ok(Changes { added: sorted(added), changed: sorted(changed), proofs, names, moved, uses: other_uses, tables: differing })
 }
 
 /// `artifact-changes`: for each line `OLD NEW` of the input, two artifacts of a module, a line of JSON: the declarations
 /// that were added, and those that changed or are gone, each with Lean's hashes of its name and of the name's
-/// parts, or what else differs.
+/// parts, and the theorems with another proof alone, or what else differs.
 pub(crate) fn command() {
     let pairs: Vec<String> = std::io::stdin().lines().map(|l| l.expect("a line")).collect();
     for pair in pairs {
@@ -273,7 +298,8 @@ pub(crate) fn command() {
                     out
                 };
                 let shown = |of: &[Name]| of.iter().map(|&n| (c.names.display(n), hashes(n))).collect::<Vec<_>>();
-                serde_json::json!({"moved": c.moved, "uses": c.uses, "tables": c.tables, "added": shown(&c.added), "changed": shown(&c.changed)})
+                serde_json::json!({"moved": c.moved, "uses": c.uses, "tables": c.tables, "added": shown(&c.added), "changed": shown(&c.changed),
+                    "proofs": c.proofs.iter().map(|(n, id)| (c.names.display(*n), id)).collect::<Vec<_>>()})
             }
             Err(e) => serde_json::json!({"differs": e}),
         };
