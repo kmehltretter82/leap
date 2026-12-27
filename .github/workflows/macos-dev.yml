@@ -86,11 +86,6 @@ jobs:
             leap/target
           key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
 
-      - name: Test leap-elab, leap-launch, leap-unpack unit tests on macOS
-        run: |
-          set -euo pipefail
-          (cd leap && cargo test --release --lib --bins)
-
       - name: Test install.sh, leap-launch, leap-unpack, and leap update on macOS
         run: |
           set -euo pipefail
@@ -103,6 +98,11 @@ jobs:
           STOCK="$HOME/.elan/toolchains/$LEAN_ELAN"
           echo "=== STOCK=$STOCK ==="
           ls -la "$STOCK" "$STOCK/bin" "$STOCK/lib" "$STOCK/lib/lean" | head -120
+
+      - name: Test leap-elab, leap-launch, leap-unpack unit tests on macOS
+        run: |
+          set -euo pipefail
+          (cd leap && cargo test --release --lib --bins)
 
       - id: leap-set-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
