@@ -4808,6 +4808,21 @@ impl<'a> Ref<'a> {
         go(self, other, 256)
     }
 
+    /// The function of a closure, and the values that this one holds: a closure's captures, a constructor's fields, an array's
+    /// elements, the value of an evaluated thunk or a completed task, and none for strings, numbers, scalar arrays and
+    /// external objects. `None` where the value doesn't show what it holds.
+    pub fn code_parts(self) -> Option<(Option<u32>, Vec<Ref<'a>>)> {
+        if let Some((closure, captures)) = self.closure_parts() { return Some((Some(closure.fun as u32), captures.to_vec())); }
+        if let Some((_, fields, _)) = self.ctor_parts() { return Some((None, fields.to_vec())); }
+        if let Some((_, elements)) = self.array_parts() { return Some((None, elements.to_vec())); }
+        match self.heap_tag() {
+            Some(THUNK) => self.thunk_value_ref().map(|value| (None, vec![value])),
+            Some(TASK) => self.task_result().map(|value| (None, vec![value])),
+            Some(REF) => None,
+            _ => Some((None, Vec::new())),
+        }
+    }
+
     /// Whether two values are the same plain data, of any depth: constructors, scalars, strings, numbers, arrays, and the
     /// values of evaluated thunks and completed tasks. `equal` holds the pairs of addresses of earlier values that were the same,
     /// for values that stay where they are; a comparison adds its pairs only if it ends with `true`. Returns `false` on

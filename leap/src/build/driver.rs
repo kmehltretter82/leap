@@ -72,10 +72,39 @@ pub(super) fn write_messages(file: &std::path::Path, messages: &str) {
     std::fs::write(file, messages).unwrap_or_else(|e| output::fatal(format_args!("write module messages {}", file.display()), e));
 }
 
+/// The functions that got their code one by one in this process, as those outside the toolchain's images do before they first run, by
+/// the module that declares them: `own` for the module being built, `?` where no declaration is known.
+fn other_code(m: &crate::meta::Meta) -> std::collections::BTreeMap<String, Vec<String>> {
+    use lean_rt::interp::BoundPart;
+    let mut found: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for parts in lean_rt::interp::bound_names() {
+        let (mut at, mut owner) = (crate::name::Name::ANON, None);
+        for part in &parts {
+            let next = match part {
+                BoundPart::Str(s) => m.st.names.find_str(at, s),
+                BoundPart::Num(k) => m.st.names.find(at, crate::name::Part::Num(*k)),
+            };
+            let Some(next) = next else { break };
+            at = next;
+            if let Some(i) = m.installed_copy(at) && let Some(modules) = &m.modules {
+                let of = modules.of_const(i);
+                owner = Some(if Some(of) == modules.current { "own".to_owned() } else { m.st.names.display(modules.name(of)) });
+            }
+        }
+        // A private name says its module.
+        if owner.is_none() && parts.first() == Some(&BoundPart::Str("_private".to_owned())) {
+            owner = Some(parts[1..].iter().map_while(|p| if let BoundPart::Str(s) = p { Some(s.as_str()) } else { None }).collect::<Vec<_>>().join("."));
+        }
+        let text = parts.iter().map(|p| match p { BoundPart::Str(s) => s.clone(), BoundPart::Num(k) => k.to_string() }).collect::<Vec<_>>().join(".");
+        found.entry(owner.unwrap_or_else(|| "?".to_owned())).or_default().push(text);
+    }
+    found
+}
+
 /// Write what module `m` asked for: the names the table held when its process began to build (those after the base), the ones
 /// asked for, those a lookup did not find, those whose constants were looked up, the proofs that were read, and the marks.
 /// The names of the table's base are the same for all modules over it and have a file of their own, by their number.
-fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked) {
+fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked, ran: std::collections::BTreeMap<String, Vec<String>>) {
     let hashes = |range: std::ops::Range<usize>| {
         let mut all: Vec<u64> = range.map(|i| names.lean_hash(crate::name::Name(i as u32))).collect();
         all.sort_unstable();
@@ -95,7 +124,7 @@ fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from:
         bytes.extend((part.len() as u64).to_le_bytes());
         bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
     }
-    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": names.base_len()});
+    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": names.base_len(), "ran": ran});
     let base = dir.join(format!("base-{}", names.base_len()));
     if !base.exists() {
         output::create_dir_all(dir);
@@ -1778,7 +1807,7 @@ fn build_with(
             recovery::remove_outputs(out, m).expect("remove incomplete module outputs");
         }
         if let Some(dir) = &asked_dir && let Some(asked) = crate::asked::so_far() {
-            write_asked(dir, m, &cx.e.m.st.names, asked_from, asked);
+            write_asked(dir, m, &cx.e.m.st.names, asked_from, asked, other_code(&cx.e.m));
         }
         let line = match s {
             Status::Probed => json!({"module": m, "status": "probed"}),

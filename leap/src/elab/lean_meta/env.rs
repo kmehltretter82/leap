@@ -15264,6 +15264,7 @@ fn engine_extension_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Ref<'_
 lean_rt::prim! {
     /// `getStateImpl (σ) (inst : @& Inhabited σ) (ext : @&) (exts : @&)`.
     fn get_state_impl[C: Core](rt: H<C>, _sigma: Erased, inst: Ref, ext: Ref, exts: Ref) -> Obj {
+        entries_escape(rt, ext_idx(ext))?;
         if lean_states(exts) {
             return rt.fallback_fn((Erased, inst, ext, exts));
         }
@@ -16633,11 +16634,21 @@ fn parametric_attribute_get<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> {
 lean_rt::prim! {
     /// `modifyStateImpl (σ) (ext : @&) (exts) (f)`.
     fn modify_state_impl[C: Core](rt: H<C>, _sigma: Erased, ext: Ref, exts: Obj, f: Obj) -> Obj {
+        // `f` sees the state. Lean's own functions put an entry in or take one out, but another's can look at all of it.
+        if crate::asked::on() && rt.has_other_code(f.borrow(), toolchain_function) { entries_escape(rt, ext_idx(ext))?; }
         if lean_states(exts.borrow()) {
             return rt.fallback_fn((Erased, ext, exts, f));
         }
         modify_state(rt, ext, exts, f)
     }
+}
+/// Whether runtime function `f` is one of Lean's own.
+fn toolchain_function<C: Core>(rt: &mut Rt<H<C>>, f: u32) -> bool {
+    thread_local! { static KNOWN: std::cell::RefCell<FxHashMap<u32, bool>> = std::cell::RefCell::default(); }
+    if let Some(known) = KNOWN.with_borrow(|known| known.get(&f).copied()) { return known; }
+    let is = rt.image_of(&rt.host.im, f).is_some_and(|image| rt.host.core_modules.contains(&image));
+    KNOWN.with_borrow_mut(|known| known.insert(f, is));
+    is
 }
 /// `modifyStateImpl` of `ext` (borrowed) on `exts` with `f` (both consumed).
 fn modify_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, exts: Obj, f: Obj) -> R<Obj> {

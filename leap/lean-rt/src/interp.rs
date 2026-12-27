@@ -1307,14 +1307,24 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
 }
 
 static BOUND_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static BOUND: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+static BOUND: std::sync::Mutex<Vec<(u64, Vec<BoundPart>)>> = std::sync::Mutex::new(Vec::new());
+
+/// A part of the name of a recorded function.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum BoundPart { Str(String), Num(u64) }
 
 /// Record from here on which functions get their IR declarations one by one, by Lean's hashes of their names: a function
 /// of a module of the build has none before it first runs in the process.
 pub fn record_bound() { BOUND_RECORDED.store(true, std::sync::atomic::Ordering::Relaxed); }
 
 /// The functions recorded since [`record_bound`].
-pub fn bound() -> Vec<u64> { BOUND.lock().unwrap().clone() }
+pub fn bound() -> Vec<u64> { BOUND.lock().unwrap().iter().map(|(hash, _)| *hash).collect() }
+
+/// Their names, by parts.
+pub fn bound_names() -> Vec<Vec<BoundPart>> { BOUND.lock().unwrap().iter().map(|(_, name)| name.clone()).collect() }
+
+/// How many values [`Rt::has_other_code`] looks at.
+const LOOKED_AT: usize = 4096;
 
 /// What the interpreter asks of its host: the meaning of external objects (store handles).
 pub trait Host: Sized {
@@ -2762,6 +2772,31 @@ impl<H: Host> Rt<H> {
         let _ = self.add_ir_decl_checked(d);
     }
 
+    /// The image of `im` that function `f`'s declaration came with, if it came with one.
+    pub fn image_of(&self, im: &crate::images::Images, f: u32) -> Option<usize> {
+        let place = crate::load::Regions::new(im).locate(self.fns.quick_decl_addr(f as usize)?)?;
+        (place.region != u32::MAX).then_some((place.region / 2) as usize)
+    }
+
+    /// Whether a function other than those of which `trusted` holds can run when Lean code uses `value`: a closure in it is of
+    /// one, or it holds what doesn't show what it has (a mutable cell, a thunk or task without its value), or it is too large
+    /// to tell.
+    pub fn has_other_code(&mut self, value: Ref<'_>, mut trusted: impl FnMut(&mut Self, u32) -> bool) -> bool {
+        let (mut left, mut met) = (vec![value], rustc_hash::FxHashSet::default());
+        while let Some(at) = left.pop() {
+            if at.is_scalar() || !met.insert(at.addr()) { continue; }
+            if met.len() > LOOKED_AT { return true; }
+            match at.code_parts() {
+                Some((fun, parts)) => {
+                    if fun.is_some_and(|f| !trusted(self, f)) { return true; }
+                    left.extend(parts.iter().copied());
+                }
+                None => return true,
+            }
+        }
+        false
+    }
+
     /// Add an IR declaration, without which its function does not run ([`record_bound`]), returning `Some(existing_id)` when a declaration of the same name was already
     /// registered (so the first declaration stays active).
     pub(crate) fn add_ir_decl_checked(&mut self, d: Ref<'_, crate::views::IrDecl>) -> Option<u32> {
@@ -2773,7 +2808,13 @@ impl<H: Host> Rt<H> {
         if self.fns.has_head(id as usize) {
             return Some(id);
         }
-        if BOUND_RECORDED.load(std::sync::atomic::Ordering::Relaxed) { BOUND.lock().unwrap().push(crate::name::hash(name)); }
+        if BOUND_RECORDED.load(std::sync::atomic::Ordering::Relaxed) {
+            let parts = crate::name::name_components(name).into_iter().map(|part| match part {
+                crate::name::Comp::Str(s) => BoundPart::Str(s.to_string()),
+                crate::name::Comp::Num(k) => BoundPart::Num(k as u64),
+            }).collect();
+            BOUND.lock().unwrap().push((crate::name::hash(name), parts));
+        }
         let f = &mut self.fns[id as usize];
         // `fun_id_of` resolves the registered implementation even before a declaration is available.
         // Runtime primitives apply to externs; host replacements apply to both externs and IR.
