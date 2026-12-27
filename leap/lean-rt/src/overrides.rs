@@ -6452,6 +6452,97 @@ impl Signature for GlobalAttributeIn {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
 }
 
+/// `Lean.Linter.constructorNameAsVariable._lam_0`, of `Lean.Linter.constructorNameAsVariable : Lean.Elab.Command.Linter`
+pub enum ConstructorNameAsVariable {}
+
+impl ParamAt<0> for ConstructorNameAsVariable { type T = Syntax; }
+impl ParamAt<1> for ConstructorNameAsVariable { type T = CommandContext; }
+impl ParamAt<2> for ConstructorNameAsVariable { type T = Any; }
+impl Signature for ConstructorNameAsVariable {
+    const NAME: &'static str = "Lean.Linter.constructorNameAsVariable._lam_0";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Syntax> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Syntax>, Ref<'a, CommandContext>, Ref<'a, Any>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
+}
+
+/// `Lean.Linter.Coe.coeLinter._lam_0`, of `Lean.Linter.Coe.coeLinter : Lean.Elab.Command.Linter`
+pub enum CoeLinter {}
+
+impl ParamAt<0> for CoeLinter { type T = Syntax; }
+impl ParamAt<1> for CoeLinter { type T = CommandContext; }
+impl ParamAt<2> for CoeLinter { type T = Any; }
+impl Signature for CoeLinter {
+    const NAME: &'static str = "Lean.Linter.Coe.coeLinter._lam_0";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Syntax> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Syntax>, Ref<'a, CommandContext>, Ref<'a, Any>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
+}
+
+/// `Lean.Linter.unusedSimpArgs._lam_0`, of `Lean.Linter.unusedSimpArgs : Lean.Elab.Command.Linter`
+pub enum UnusedSimpArgs {}
+
+impl ParamAt<0> for UnusedSimpArgs { type T = Syntax; }
+impl ParamAt<1> for UnusedSimpArgs { type T = CommandContext; }
+impl ParamAt<2> for UnusedSimpArgs { type T = Any; }
+impl Signature for UnusedSimpArgs {
+    const NAME: &'static str = "Lean.Linter.unusedSimpArgs._lam_0";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Syntax> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Syntax>, Ref<'a, CommandContext>, Ref<'a, Any>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
+}
+
+/// `Lean.Linter.DefProp.defPropLinter._lam_0`, of `Lean.Linter.DefProp.defPropLinter : Lean.Elab.Command.Linter`
+pub enum DefPropLinter {}
+
+impl ParamAt<0> for DefPropLinter { type T = Syntax; }
+impl ParamAt<1> for DefPropLinter { type T = CommandContext; }
+impl ParamAt<2> for DefPropLinter { type T = Any; }
+impl Signature for DefPropLinter {
+    const NAME: &'static str = "Lean.Linter.DefProp.defPropLinter._lam_0";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Syntax> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Syntax>, Ref<'a, CommandContext>, Ref<'a, Any>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
+}
+
+/// `Lean.Linter.CheckUnivs.checkUnivsLinter._lam_0`, of `Lean.Linter.CheckUnivs.checkUnivsLinter : Lean.Elab.Command.Linter`
+pub enum CheckUnivsLinter {}
+
+impl ParamAt<0> for CheckUnivsLinter { type T = Syntax; }
+impl ParamAt<1> for CheckUnivsLinter { type T = CommandContext; }
+impl ParamAt<2> for CheckUnivsLinter { type T = Any; }
+impl Signature for CheckUnivsLinter {
+    const NAME: &'static str = "Lean.Linter.CheckUnivs.checkUnivsLinter._lam_0";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Syntax> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Syntax>, Ref<'a, CommandContext>, Ref<'a, Any>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), ) }
+}
+
+/// `Lean.Linter.UnusedVariables.unusedVariables._lam_0`, of `Lean.Linter.UnusedVariables.unusedVariables : Lean.Elab.Command.Linter`
+pub enum UnusedVariables {}
+
+impl ParamAt<0> for UnusedVariables { type T = Any; }
+impl ParamAt<1> for UnusedVariables { type T = Syntax; }
+impl ParamAt<2> for UnusedVariables { type T = CommandContext; }
+impl ParamAt<3> for UnusedVariables { type T = Any; }
+impl Signature for UnusedVariables {
+    const NAME: &'static str = "Lean.Linter.UnusedVariables.unusedVariables._lam_0";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Syntax> as Param>::PASS, <Ref<'static, CommandContext> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Obj<Any>, Obj<Syntax>, Ref<'a, CommandContext>, Ref<'a, Any>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
+}
+
 /// `Lean.mkAppB : Lean.Expr → Lean.Expr → Lean.Expr → Lean.Expr`
 pub enum MkAppB {}
 

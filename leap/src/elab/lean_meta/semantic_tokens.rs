@@ -104,7 +104,7 @@ fn is_empty_null_node(stx: Ref<'_, lean::Syntax>) -> bool {
 }
 
 /// `Lean.Syntax.getHeadInfo?` (`Init/Prelude.lean:5437`).
-fn syntax_head_info<'a>(stx: Ref<'a, lean::Syntax>) -> Option<Ref<'a, lean::SourceInfo>> {
+pub(super) fn syntax_head_info<'a>(stx: Ref<'a, lean::Syntax>) -> Option<Ref<'a, lean::SourceInfo>> {
     let mut stack = vec![stx];
     while let Some(cur) = stack.pop() {
         match cur.view() {
@@ -178,7 +178,7 @@ fn syntax_tail_pos(stx: Ref<'_, lean::Syntax>) -> Option<u32> {
 }
 
 /// `Lean.Syntax.getRange? (canonicalOnly := false)` (`Lean/Syntax.lean:466`).
-fn syntax_range(stx: Ref<'_, lean::Syntax>) -> Option<(u32, u32)> {
+pub(super) fn syntax_range(stx: Ref<'_, lean::Syntax>) -> Option<(u32, u32)> {
     let start = syntax_head_info(stx).and_then(source_info_pos)?;
     let stop = syntax_tail_pos(stx)?;
     Some((start, stop))

@@ -7,6 +7,7 @@
 //! and every kind stays unsupported.
 mod boundary;
 mod cbv;
+mod default_linters;
 mod diagnostics;
 mod do_handlers;
 pub(in crate::elab) use diagnostics::DeprecationHint;

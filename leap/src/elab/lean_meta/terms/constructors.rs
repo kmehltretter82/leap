@@ -251,7 +251,7 @@ pub(in super::super) fn mk_level_mvar(n: Obj<lean::LevelMVarId>) -> Obj<lean::Le
 }
 
 /// `Name.hasMacroScopes`: numeric components ending at the string `_hyg`.
-fn has_macro_scopes(mut n: Ref<lean::Name>) -> bool {
+pub(in super::super) fn has_macro_scopes(mut n: Ref<lean::Name>) -> bool {
     loop {
         match n.view() {
             NameView::Num(v) => n = v.pre(),

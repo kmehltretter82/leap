@@ -4911,6 +4911,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(save_state_red::<C>());
     rt.over_sig(saved_state_restore::<C>());
     terms::register(rt);
+    super::default_linters::register(rt);
     rt.over_sig(super::messages::commit_prim::<C>());
     rt.over_sig(super::messages::defer_info_report_prim::<C>());
     rt.over_sig(super::messages::commit_snapshot_tasks_prim::<C>());
