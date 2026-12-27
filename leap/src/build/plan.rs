@@ -2110,6 +2110,16 @@ impl WorkspaceLayout {
         }).collect()
     }
 
+    /// The packages with a place for `module`, the one that owns it first: the index of each, and the module's source there.
+    pub fn module_places<'s, 'm>(&'s self, module: &'m str) -> impl Iterator<Item = (usize, PathBuf)> + use<'s, 'm> {
+        let parts = split_lean_name(module);
+        self.packages.iter().enumerate().filter_map(move |(i, pkg)| {
+            let library = self.libraries.iter().find(|l| l.pkg_key_name == pkg.key_name && l.is_buildable_parts(&parts)).map(|l| l.src_file(module));
+            let source = library.or_else(|| self.exe_roots.iter().find(|e| e.pkg_key_name == pkg.key_name && e.root == module).map(|e| e.src_file.clone()));
+            Some((i, source?))
+        })
+    }
+
     /// The Lake `leanLibDir` (`LEAN_PATH` entry) of the package that owns `module`.
     pub fn module_lean_lib_dir(&self, module: &str) -> Option<&str> {
         self.module_pkg(module).map(|pkg| pkg.lean_lib_dir.as_str())
@@ -2212,6 +2222,11 @@ fn find_ws_lib_by_src<'a>(abs_file: &'a Path, parsed_libs: &[ParsedLib<'_>], cwd
         }
     }
     None
+}
+
+/// The modules that the header of `text` imports; none when it doesn't parse.
+pub fn import_names(text: &str) -> Vec<String> {
+    parse_imports(text).map_or_else(|_| Vec::new(), |(_, imports)| imports.into_iter().map(|i| i.module).collect())
 }
 
 /// `Lean.modToFilePath dir mod_name ext`.

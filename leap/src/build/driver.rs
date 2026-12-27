@@ -1262,12 +1262,14 @@ fn build_with(
         cx.supervised = recovery.active();
         let track_lane_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
         memory = track_lane_mem.then(|| super::memory::Tracker::start_after_fork(&lane_out));
-        // The zygote's kernel worker stays the zygote's: the lane takes the one it forked for this process.
+        // The zygote's kernel worker stays the zygote's: close its inherited pipe fds in this lane
+        // and connect to the session the zygote opened on that worker.
         if let Some(zygote_kernel) = cx.e.m.kernel.take() {
-            std::mem::forget(zygote_kernel);
+            let worker_pid = zygote_kernel.worker_pid().expect("the zygote kernel's PID");
+            zygote_kernel.close_inherited_in_fork();
             let kernel_start = crate::instr::count_with_workers();
             let name = std::env::var("LEAP_BUILD_KERNEL").expect("the lane's kernel worker");
-            match crate::kernel::worker::BuildKernel::connect(&name) {
+            match crate::kernel::worker::BuildKernel::connect(&name, worker_pid) {
                 Ok(mut kernel) => {
                     let extra = std::mem::take(&mut cx.e.m.kernel_lane_extra);
                     for (native, at, from_cache) in extra {
@@ -3932,15 +3934,18 @@ fn embeds_source_path(
     workspace: &Path,
     module_name: &str,
 ) -> Result<bool, String> {
-    let mut owned: Vec<String> = Vec::with_capacity(6);
+    let mut needles: Vec<String> = Vec::with_capacity(6);
     let mut push_path = |p: &Path, min_components: usize| {
         if p.components().count() < min_components {
             return;
         }
         let s = p.to_string_lossy();
-        if !s.is_empty() && !owned.iter().any(|e| e == s.as_ref()) {
-            owned.push(s.into_owned());
+        // Any match for a path also matches every shorter needle it contains.
+        if s.is_empty() || needles.iter().any(|n| s.contains(n)) {
+            return;
         }
+        needles.retain(|n| !n.contains(s.as_ref()));
+        needles.push(s.into_owned());
     };
     let canon = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     push_path(&canon, 1);
@@ -3953,13 +3958,12 @@ fn embeds_source_path(
         push_path(&canon_root, 3);
         push_path(&mod_root, 3);
     }
-    let needles: Vec<&[u8]> = owned.iter().map(|s| s.as_bytes()).collect();
-    if needles.iter().any(|n| messages.as_bytes().windows(n.len()).any(|w| w == *n)) {
+    if needles.iter().any(|n| messages.contains(n)) {
         return Ok(true);
     }
     let artifact = crate::artifact::Artifact::open(store, hash)?;
     for n in &needles {
-        if artifact.contains_bytes(n)? { return Ok(true); }
+        if artifact.contains_bytes(n.as_bytes())? { return Ok(true); }
     }
     Ok(false)
 }
@@ -7339,6 +7343,56 @@ mod tests {
         assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_scope_checks_both_spellings_of_symlinked_paths() {
+        use crate::artifact::{Header, Origin, Section};
+        use crate::build::user_cache::Scope;
+        use crate::elab::lean_meta::FileNameVerdict::Unobserved;
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("leap-driver-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = root.join("store");
+        let checkout = root.join("checkout");
+        let alias = root.join("alias");
+        std::fs::create_dir_all(&checkout).unwrap();
+        symlink(&checkout, &alias).unwrap();
+        let outside = root.join("Other.lean");
+        std::fs::write(&outside, "def x := 1\n").unwrap();
+        symlink(&outside, checkout.join("Mod.lean")).unwrap();
+
+        // The resolved file is outside both spellings of the workspace.
+        let file = alias.join("Mod.lean");
+        let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
+        let artifact = |bytes: &[u8]| crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, bytes)]).unwrap();
+        let scope = |hash, messages: &str| super::cache_scope(Some(Unobserved), &store, &hash, messages, &file, &alias, "Mod");
+        let pure = artifact(b"pure body");
+        assert_eq!(scope(pure, ""), Some(Scope::Portable));
+        for path in [&alias, &checkout.canonicalize().unwrap(), &outside.canonicalize().unwrap()] {
+            let text = format!("prefix {} suffix", path.display());
+            assert_eq!(scope(artifact(text.as_bytes()), ""), Some(Scope::PathDependent), "{text}");
+            assert_eq!(scope(pure, &text), Some(Scope::PathDependent), "{text}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cache_scope_declines_a_partial_artifact() {
+        use crate::build::{partial::tests, user_cache::Scope};
+        use crate::elab::lean_meta::FileNameVerdict::Unobserved;
+
+        tests::in_home("build::driver::tests::cache_scope_declines_a_partial_artifact", 0, &[], || {
+            let cache = crate::artifact::user_cache();
+            let store = cache.join("artifacts");
+            let hash = tests::artifact(&store, b"records");
+            let scope = || super::cache_scope(Some(Unobserved), &store, &hash, "", &cache.join("P.lean"), &cache, "P");
+            assert_eq!(scope(), Some(Scope::Portable));
+            tests::install(&cache, &hash, "http://127.0.0.1:1/none", false);
+            assert!(crate::artifact::Artifact::open(&store, &hash).unwrap().is_partial());
+            assert_eq!(scope(), None);
+        });
     }
 
     #[test]

@@ -1001,6 +1001,7 @@ impl<C: Core> Elab<C> {
         self.environment_scopes = Default::default();
         self.new_entries.clear();
         self.module_matchers.clear();
+        self.task_made.clear();
         self.command_aux_name_idx = 1;
         self.module_aux_lemmas.clear();
         self.in_imported_realization = false;
@@ -1400,11 +1401,9 @@ impl<C: Core> Elab<C> {
         let private_proof = async_theorem && export == crate::modules::Exported::Absent;
         let main = (crate::env::Const { name, lparams: el.lparams.clone(), ty, kind, unsafe_: mods.arg(5).nargs() > 0 }, export, None, None);
         let mut consts = Vec::new();
-        let aux = self.aux_decls.take();
-        for (i, a) in aux.iter().enumerate() {
-            if i == el.aux_before {
-                consts.push(main.clone());
-            }
+        let [before, after] = self.drain_aux_decls_around(el.aux_before);
+        let main_at = before.len();
+        for a in before.iter().chain(&after) {
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));
             let kind = a.const_kind(value);
             // In the exported view, a proof's nested declarations are found through their theorem. A realization
@@ -1416,9 +1415,7 @@ impl<C: Core> Elab<C> {
             };
             consts.push((crate::env::Const { name: a.name, lparams: a.lparams.clone(), ty, kind, unsafe_: a.unsafe_ }, export, a.kernel_replacement.as_deref().cloned(), a.check_limit));
         }
-        if el.aux_before >= aux.len() {
-            consts.push(main);
-        }
+        consts.insert(main_at, main);
         // A theorem elaborated on a branch of its own has there what the module published since its proof began and
         // the auxiliary declarations made on the branch, with itself.
         if let Some(start) = self.proof_branch_starts.remove(&name) && self.branch_decls.contains(&name) {
@@ -2702,7 +2699,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `expandMacros` leaves the macro choices inside a `by` block to the tactic elaborator.
-    fn expand_attr_macros(&mut self, stx: &Syntax, depth: u32) -> R<Syntax> {
+    pub(super) fn expand_attr_macros(&mut self, stx: &Syntax, depth: u32) -> R<Syntax> {
         let crate::syntax::Node::Node(kind, args) = &*stx.0 else { return Ok(stx.clone()) };
         if *kind == self.k.by_tactic {
             return Ok(stx.clone());
@@ -2893,7 +2890,7 @@ impl<C: Core> Elab<C> {
                 return Ok(());
             }
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(start.aux_decls).collect();
+        let made = self.drain_aux_decls(start.aux_decls);
         self.commit_aux_info_since(start.aux_registrations);
         for a in made {
             let (ty, value) = (
@@ -2917,7 +2914,7 @@ impl<C: Core> Elab<C> {
         if self.aux_decls.len() <= before {
             return Ok(());
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(before).collect();
+        let made = self.drain_aux_decls(before);
         self.commit_aux_info();
         for a in made {
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));

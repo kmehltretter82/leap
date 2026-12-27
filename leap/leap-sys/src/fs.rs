@@ -1,20 +1,43 @@
-//! Temporary files and directories as libuv makes them (`mkostemp`, `mkdtemp`), and inotify directory watches.
+//! Temporary files and directories as libuv makes them (`mkostemp`, `mkdtemp`), and directory watches (`inotify` on
+//! Linux, `kqueue` on macOS).
 use crate::stdio::errno;
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// A new file from `template` (ending in `XXXXXX`), open for reading and writing, close-on-exec: its descriptor and
 /// path, or `errno`.
+#[cfg(target_os = "linux")]
 pub fn temp_file(template: CString) -> Result<(i32, CString), i32> {
     let mut buf = template.into_bytes_with_nul();
     // SAFETY: `mkostemp` rewrites the template's trailing `X`s in place, preserving length and NUL termination.
     let fd = unsafe { libc::mkostemp(buf.as_mut_ptr().cast(), libc::O_CLOEXEC) };
     if fd < 0 { return Err(errno()); }
     let path = CString::from_vec_with_nul(buf).expect("mkostemp preserves NUL termination");
+    Ok((fd, path))
+}
+
+/// A new file from `template` (ending in `XXXXXX`), open for reading and writing, close-on-exec: its descriptor and
+/// path, or `errno`. `libc` 0.2 does not bind `mkostemp` on Apple targets, so create with `mkstemp` and set `FD_CLOEXEC`.
+#[cfg(not(target_os = "linux"))]
+pub fn temp_file(template: CString) -> Result<(i32, CString), i32> {
+    let mut buf = template.into_bytes_with_nul();
+    // SAFETY: `mkstemp` rewrites the template's trailing `X`s in place, preserving length and NUL termination;
+    // `fcntl(F_SETFD, FD_CLOEXEC)` marks the freshly opened descriptor close-on-exec.
+    let fd = unsafe {
+        let fd = libc::mkstemp(buf.as_mut_ptr().cast());
+        if fd >= 0 && libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            let err = errno();
+            libc::close(fd);
+            return Err(err);
+        }
+        fd
+    };
+    if fd < 0 { return Err(errno()); }
+    let path = CString::from_vec_with_nul(buf).expect("mkstemp preserves NUL termination");
     Ok((fd, path))
 }
 
@@ -27,8 +50,100 @@ pub fn temp_dir(template: CString) -> Result<CString, i32> {
     Ok(CString::from_vec_with_nul(buf).expect("mkdtemp preserves NUL termination"))
 }
 
-/// Open a non-blocking, close-on-exec inotify watch on `dir` for created and moved-in entries.
-pub fn watch_dir_created(dir: &Path) -> io::Result<File> {
+/// A directory watch whose descriptor polls readable when entries are created or moved in.
+/// On macOS, `kqueue` descriptors are closed by the kernel across `fork()`, so `Drop` only closes the
+/// kqueue fd in the creating process (preventing a forked child from closing a newly reused fd number).
+pub struct DirWatch {
+    fd: Option<File>,
+    #[cfg(target_os = "macos")]
+    _dir: File,
+    #[cfg(target_os = "macos")]
+    owner_pid: u32,
+}
+
+impl AsRawFd for DirWatch {
+    fn as_raw_fd(&self) -> RawFd {
+        #[cfg(target_os = "macos")]
+        assert_eq!(self.owner_pid, std::process::id(), "DirWatch kqueue fd is not valid after fork");
+        self.fd.as_ref().expect("DirWatch live").as_raw_fd()
+    }
+}
+
+impl Drop for DirWatch {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.owner_pid != std::process::id() {
+            std::mem::forget(self.fd.take());
+        }
+    }
+}
+
+impl DirWatch {
+    /// Take the events so far, passing `seen` the name of each entry created or moved into the directory; false when
+    /// names were dropped or unavailable (inotify queue overflow on Linux, or `EVFILT_VNODE` on macOS), so that only
+    /// a scan of the directory sees them all.
+    #[cfg(target_os = "linux")]
+    pub fn drain(&self, mut seen: impl FnMut(&[u8])) -> bool {
+        use std::io::Read;
+        let mut buf = [0u8; 4096];
+        let mut complete = true;
+        let file = self.fd.as_ref().expect("DirWatch live");
+        loop {
+            let n = match (&*file).read(&mut buf) {
+                Ok(n) if n > 0 => n,
+                _ => return complete,
+            };
+            let mut at = 0;
+            while at < n {
+                // `struct inotify_event`: wd, mask, cookie, len, then `len` bytes of NUL-padded name.
+                let mask = u32::from_ne_bytes(buf[at + 4..at + 8].try_into().unwrap());
+                let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap()) as usize;
+                let name = &buf[at + 16..at + 16 + len];
+                if mask & libc::IN_Q_OVERFLOW != 0 { complete = false; }
+                seen(&name[..name.iter().position(|&b| b == 0).unwrap_or(len)]);
+                at += 16 + len;
+            }
+        }
+    }
+
+    /// Take the pending kqueue events on macOS; `EVFILT_VNODE` does not report created filenames, so return `false`
+    /// to tell callers to scan the directory.
+    #[cfg(target_os = "macos")]
+    pub fn drain(&self, _seen: impl FnMut(&[u8])) -> bool {
+        let kq = self.as_raw_fd();
+        let mut events = [libc::kevent {
+            ident: 0,
+            filter: 0,
+            flags: 0,
+            fflags: 0,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        }; 16];
+        let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        loop {
+            // SAFETY: `kq` is a live kqueue descriptor owned by this process (checked in `as_raw_fd`);
+            // `kevent` writes at most `events.len()` entries with zero timeout.
+            let n = unsafe {
+                libc::kevent(
+                    kq,
+                    std::ptr::null(),
+                    0,
+                    events.as_mut_ptr(),
+                    events.len() as libc::c_int,
+                    &zero,
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+        }
+        false
+    }
+}
+
+/// Open a non-blocking, close-on-exec directory watch on `dir` for created and moved-in entries.
+#[cfg(target_os = "linux")]
+pub fn watch_dir_created(dir: &Path) -> io::Result<DirWatch> {
     let path = CString::new(dir.as_os_str().as_bytes())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     // SAFETY: `inotify_init1` returns a fresh owned fd when >= 0; `inotify_add_watch` borrows `path`.
@@ -42,6 +157,54 @@ pub fn watch_dir_created(dir: &Path) -> io::Result<File> {
         if wd < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(file)
+        Ok(DirWatch { fd: Some(file) })
     }
+}
+
+/// Open a non-blocking, close-on-exec kqueue directory watch on `dir` for `NOTE_WRITE` events.
+#[cfg(target_os = "macos")]
+pub fn watch_dir_created(dir: &Path) -> io::Result<DirWatch> {
+    let path = CString::new(dir.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: `kqueue` returns a fresh owned fd when >= 0; `fcntl(FD_CLOEXEC)` marks it close-on-exec.
+    let fd = unsafe {
+        let kq = libc::kqueue();
+        if kq < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = File::from_raw_fd(kq);
+        if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        fd
+    };
+    // SAFETY: `open` borrows the NUL-terminated `path` and returns a fresh owned fd when >= 0.
+    let dir_file = unsafe {
+        let dir_fd = libc::open(path.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC);
+        if dir_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        File::from_raw_fd(dir_fd)
+    };
+    let ev = libc::kevent {
+        ident: dir_file.as_raw_fd() as libc::uintptr_t,
+        filter: libc::EVFILT_VNODE,
+        flags: libc::EV_ADD | libc::EV_CLEAR,
+        fflags: libc::NOTE_WRITE,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    // SAFETY: `fd` is our live kqueue descriptor and `ev` is a single initialized `kevent`.
+    let rc = unsafe { libc::kevent(fd.as_raw_fd(), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(DirWatch { fd: Some(fd), _dir: dir_file, owner_pid: std::process::id() })
+}
+
+/// Atomically rename `from` to `to` only if `to` does not already exist (`renameat2` with `RENAME_NOREPLACE` on Linux,
+/// `renamex_np` with `RENAME_EXCL` on macOS).
+pub fn rename_if_new(from: &Path, to: &Path) -> Result<(), i32> {
+    rustix::fs::renameat_with(rustix::fs::CWD, from, rustix::fs::CWD, to, rustix::fs::RenameFlags::NOREPLACE)
+        .map_err(|e| e.raw_os_error())
 }

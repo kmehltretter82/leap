@@ -990,10 +990,12 @@ impl LspBase {
         cx.ps.layer_for_lane();
         lean_meta::layer_for_lane(&mut cx.e);
         lean_meta::begin_learning();
-        // The template's kernel stays the template's: the worker takes the session it opened.
+        // The template's kernel stays the template's: close its inherited pipe fds in this worker
+        // and connect to the session the template opened on that worker.
         if let Some(template_kernel) = cx.e.m.kernel.take() {
-            std::mem::forget(template_kernel);
-            cx.e.m.kernel = Some(crate::kernel::worker::BuildKernel::connect(kernel)?);
+            let worker_pid = template_kernel.worker_pid().expect("the template kernel's PID");
+            template_kernel.close_inherited_in_fork();
+            cx.e.m.kernel = Some(crate::kernel::worker::BuildKernel::connect(kernel, worker_pid)?);
         }
         Ok(())
     }

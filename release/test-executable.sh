@@ -531,6 +531,83 @@ LEAN
   test ! -e .lake/leap/executables/"$LEAP_TEST_PATCH"/*/stamp.json
 )
 
+# Lake helper path (`moreLinkObjs`) skips unchecked workspace `meta` imports under a `module` root
+# while still inspecting external `moreLinkObjs` objects and legacy consumers (#1098).
+mkdir "$work/helper_meta"
+cp lean-toolchain "$work/helper_meta/"
+(
+  cd "$work/helper_meta"
+  cat >lakefile.lean <<'LEAN'
+import Lake
+open Lake DSL
+
+package helper_meta
+
+target extra_o pkg : System.FilePath := do
+  let oFile := pkg.buildDir / "c" / "extra.o"
+  let srcJob ← inputTextFile <| pkg.dir / "extra.c"
+  buildO oFile srcJob #["-O2"]
+
+lean_lib MetaLoader
+
+lean_lib Helper where
+  moreLinkObjs := #[extra_o]
+
+lean_exe mod_helper_exe where
+  root := `MainMod
+
+lean_exe leg_helper_exe where
+  root := `MainLeg
+LEAN
+  echo 'unsigned long long helper_add(unsigned long long x) { return x + 100; }' > extra.c
+  cat >MetaLoader.lean <<'LEAN'
+module
+public meta import Lean.Environment
+public meta def loadNothing : IO Unit := do
+  let _ ← Lean.importModules #[] {}
+LEAN
+  cat >Helper.lean <<'LEAN'
+module
+public meta import MetaLoader
+@[extern "helper_add"] public opaque helperAdd (x : UInt64) : UInt64
+public def runHelper (x : UInt64) : UInt64 := helperAdd x
+LEAN
+  cat >MainMod.lean <<'LEAN'
+module
+public import Helper
+public meta import MetaLoader
+public def main : IO Unit := IO.println (runHelper 23)
+LEAN
+  cat >MainLeg.lean <<'LEAN'
+import Helper
+def main : IO Unit := IO.println (runHelper 23)
+LEAN
+  build mod_helper_exe
+  file=.lake/build/bin/mod_helper_exe
+  if launcher; then echo 'expected native code via Lake helper for module root with meta import loader' >&2; exit 1; fi
+  test "$(PATH=/nonexistent "$file")" = 123
+  test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/request.json
+  test ! -e .lake/leap/executables/"$LEAP_TEST_PATCH"/*/stamp.json
+
+  build leg_helper_exe >leg_helper.log 2>&1 || { cat leg_helper.log; exit 1; }
+  grep -F 'may load modules at run time' leg_helper.log
+  file=.lake/build/bin/leg_helper_exe
+  launcher
+
+  # External `moreLinkObjs` object referencing a runtime loader must still be refused under a `module` root.
+  cat >extra.c <<'C'
+extern void* lean_load_dynlib(void*, void*);
+unsigned long long helper_add(unsigned long long x) {
+  if (x == 999999) lean_load_dynlib(0, 0);
+  return x + 100;
+}
+C
+  build mod_helper_exe >ext_loader.log 2>&1 || { cat ext_loader.log; exit 1; }
+  grep -F "external code requires Lean's runtime loader (lean_load_dynlib)" ext_loader.log
+  file=.lake/build/bin/mod_helper_exe
+  launcher
+)
+
 # Direct path surfaces C compiler warnings on success (e.g. from user moreLeancArgs).
 mkdir "$work/warn_test"
 cp lean-toolchain "$work/warn_test/"
