@@ -179,7 +179,7 @@ jobs:
             done
           ) &
           MON_PID=$!
-          CARGO_PROFILE_MEASURE_LTO=thin PS4='+ $(date -u +%T) ' bash -x release/build.sh "$WORK/src" "$SET" "$WORK/release"
+          CARGO_PROFILE_MEASURE_LTO=thin CARGO_PROFILE_MEASURE_CODEGEN_UNITS=16 PS4='+ $(date -u +%T) ' bash -x release/build.sh "$WORK/src" "$SET" "$WORK/release"
           kill "$MON_PID" 2>/dev/null || true
           MON_PID=
           ls -la "$WORK/release"
