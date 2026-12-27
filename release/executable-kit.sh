@@ -263,6 +263,8 @@ for line in stock_out.splitlines():
         continue
     cmd_str = line.split("trace: .>", 1)[1].strip()
     toks = shlex.split(cmd_str)
+    while toks and "=" in toks[0] and not toks[0].startswith("/"):
+        toks.pop(0)
     if not toks or not toks[0].endswith("/clang"):
         continue
     argv = expand_rsp(toks[1:], stock_ws)
