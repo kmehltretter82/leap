@@ -466,7 +466,7 @@ impl Meta {
         // A name a module outside this one's import closure also defines (Lean allows that): both constants kept. So
         // too a constant of an environment the Lean code the engine works for went back from, which other environments
         // still have (`branch_view`).
-        let i = match self.env.index_of(c.name) {
+        let i = match self.env.place_of(c.name) {
             Some(_) if self.branch_hides(c.name) => self.env.push_repeated_with_proof(c.clone(), proof),
             Some(j) if !self.sees_const(j) => {
                 self.env.push_repeated_with_proof(c.clone(), proof)
@@ -493,7 +493,7 @@ impl Meta {
     /// terms or constant record.
     pub(crate) fn add_lazy_const(&mut self, name: Name, source: (u32, u32), lparams: u32, export: Exported) {
         self.environment_generation += 1;
-        let i = match self.env.index_of(name) {
+        let i = match self.env.place_of(name) {
             Some(_) if self.branch_hides(name) => self.env.push_repeated_lazy(name, source, lparams),
             Some(j) if !self.sees_const(j) => self.env.push_repeated_lazy(name, source, lparams),
             _ => self.env.push_lazy(name, source, lparams),

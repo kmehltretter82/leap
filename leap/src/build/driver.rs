@@ -5569,7 +5569,7 @@ pub(super) fn forget_since(meta: &mut crate::meta::Meta, start: usize) {
     let partial: Vec<crate::name::Name> = (start..meta.env.len()).map(|i| meta.env.name_at(i)).collect();
     let cur_mod = meta.modules.as_ref().and_then(|m| m.current);
     for n in partial {
-        if meta.env.index_of(n).is_some_and(|i| i >= start) {
+        if meta.env.place_of(n).is_some_and(|i| i >= start) {
             meta.env.forget(n);
         }
         meta.env.unlist(n, |i| i < start);

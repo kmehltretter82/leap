@@ -179,6 +179,10 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
 
     let old_records = crate::record_bin::decode(&mut names, old.section(Section::Records)?)?;
     let new_records = crate::record_bin::decode(&mut names, new.section(Section::Records)?)?;
+    // Every importer reads how many universe parameters each instance has.
+    let instances: FxHashSet<Name> = new_records.iter().filter_map(|r| if let Record::Instance { name, .. } = r { Some(*name) } else { None }).collect();
+    let params = |consts: &[Const]| consts.iter().filter(|c| changed.contains(&c.name) && instances.contains(&c.name)).map(|c| (c.name, c.lparams.len())).collect::<FxHashMap<_, _>>();
+    if params(&old_consts) != params(&new_consts) { return Err("an instance's universe parameters".into()); }
     // A namespace that a module opens is asked for by its name.
     let namespaces = |records: &[Record]| records.iter().filter_map(|r| if let Record::Tag(Tag::Namespace, n) = r { Some(*n) } else { None }).collect::<FxHashSet<Name>>();
     let (old_namespaces, new_namespaces) = (namespaces(&old_records), namespaces(&new_records));

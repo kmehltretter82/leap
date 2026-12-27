@@ -2005,7 +2005,7 @@ impl Env {
     /// Register a lazy artifact-backed constant whose name already exists outside the current import closure.
     pub(crate) fn push_repeated_lazy(&mut self, name: Name, source: (u32, u32), lparams: u32) -> usize {
         let i = self.len();
-        let old = self.index_of(name).expect("a constant of the name") as u32;
+        let old = self.place_of(name).expect("a constant of the name") as u32;
         self.tables.repeated.entry(name).or_insert_with(|| vec![old]).push(i as u32);
         self.revise(name, i as u32);
         self.consts.push_lazy(name, source, lparams);
@@ -2015,7 +2015,14 @@ impl Env {
     /// Number of universe parameters of `n`, without decoding `n`'s constant or terms.
     #[inline]
     pub fn lparam_count(&self, n: Name) -> Option<usize> {
-        let i = self.index_of(n)?;
+        crate::asked::got(n);
+        self.instance_lparam_count(n)
+    }
+
+    /// [`Env::lparam_count`] for the table of all instances, which asks for none of them ([`crate::asked`]): an instance with
+    /// another number is no change that a build could keep an importer over ([`crate::build::changes`]).
+    pub(crate) fn instance_lparam_count(&self, n: Name) -> Option<usize> {
+        let i = self.place_of(n)?;
         let count = self.tables.imported.len();
         Some(if i < count { self.tables.imported.lparam_count(i) } else { self.consts.lparam_count(i - count) })
     }
@@ -2248,7 +2255,7 @@ impl Env {
 
     pub(crate) fn push_repeated_with_proof(&mut self, c: Const, proof: Option<Proof>) -> usize {
         let i = self.len();
-        let old = self.index_of(c.name).expect("a constant of the name") as u32;
+        let old = self.place_of(c.name).expect("a constant of the name") as u32;
         self.tables.repeated.entry(c.name).or_insert_with(|| vec![old]).push(i as u32);
         self.revise(c.name, i as u32);
         self.consts.push(c, proof);
@@ -2285,7 +2292,7 @@ impl Env {
     /// Make the `i`-th constant the one of its name.
     pub fn point(&mut self, i: usize) {
         let n = self.name_at(i);
-        if self.index_of(n) != Some(i) {
+        if self.place_of(n) != Some(i) {
             self.revise(n, i as u32);
         }
     }
@@ -2558,7 +2565,7 @@ impl Env {
         crate::asked::got(n);
         self.place_of(n)
     }
-    /// [`Env::index_of`] where tables of all constants are made, which asks for none of them ([`crate::asked`]).
+    /// [`Env::index_of`] where constants are installed or tables of all of them are made, which asks for none ([`crate::asked`]).
     #[inline]
     pub(crate) fn place_of(&self, n: Name) -> Option<usize> {
         let i = *self.index.as_slice().get(n.0 as usize)?;
