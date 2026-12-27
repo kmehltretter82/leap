@@ -57,6 +57,7 @@ fn invoked_name(arg0: &OsStr) -> &'static str {
     match Path::new(arg0).file_name().and_then(OsStr::to_str) {
         Some("lean") => "lean",
         Some("lake") => "lake",
+        Some("leanchecker") => "leanchecker",
         _ => "leap",
     }
 }
@@ -72,7 +73,7 @@ enum FrontAction {
 /// `exe`/`exec`/`env` arguments).
 fn parse_front_args(name: &str, args: &[OsString]) -> FrontAction {
     let mut dir = PathBuf::from(".");
-    if name == "lean" {
+    if matches!(name, "lean" | "leanchecker") {
         return FrontAction::Resolve { dir };
     }
     #[derive(Clone, Copy, PartialEq, Eq)]

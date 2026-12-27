@@ -94,7 +94,7 @@ pub(super) fn with_caller<C: Core, T>(rt: &mut Rt<MetaHost<C>>, term: Ref<'_, le
     let section = lean_rt::calls::term_section_fvars(rt, term)?;
     let section = section.borrow().iter().map(|pair| {
         let uid = syntax::native_name_ref(&mut rt.host, pair.fst());
-        Ok((uid, super::handles::to_expr(&mut rt.host, pair.snd().erase())?))
+        Ok((uid, super::boundary::to_expr_here(rt, pair.snd())?))
     }).collect::<R<Vec<_>>>()?;
     let e = rt.elab();
     let section = std::mem::replace(&mut e.section_fvars, section);

@@ -9130,6 +9130,93 @@ run_cmd do
     );
 }
 
+/// `build -v`, `--log-level=trace` and `--fail-level=trace` tell the `lean` command of each module, built or replayed, as
+/// stock's Lake does (#897).
+#[test]
+fn verbose_builds_tell_lakes_lean_commands() {
+    use std::fs;
+    let fixture = Project::temporary("verbose_builds");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    // With `over_lake`, Lake builds the project first, and leap takes its builds over.
+    let commands = |name: &str, over_lake: bool| {
+        let ws = root.join(format!("{name}-{over_lake}"));
+        fs::create_dir_all(ws.join("Lib")).unwrap();
+        // Other sources for each, so that leap's cache has no builds of them.
+        let source = |file: &str, text: &str| fs::write(ws.join(file), format!("{text}-- {over_lake}\n")).unwrap();
+        fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(ws.join("lakefile.toml"), "name = \"proj\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n\
+            moreLeanArgs = [\"-DmaxRecDepth=600\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n").unwrap();
+        fs::create_dir_all(ws.join("dep/Dep")).unwrap();
+        fs::write(ws.join("dep/lakefile.toml"), "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n").unwrap();
+        source("dep/Dep/Quiet.lean", "def quiet := 1\n");
+        source("dep/Dep.lean", "import Dep.Quiet\ndef dep := quiet\n");
+        source("Lib/Basic.lean", "import Dep\ndef value := dep + 6\ntheorem later : value = 7 := sorry\n");
+        // More modules than leap takes over one by one from an earlier build of the project.
+        for i in 0..20 { source(&format!("Lib/Plain{i}.lean"), &format!("def plain{i} := {i}\n")); }
+        let imports: String = (0..20).map(|i| format!("import Lib.Plain{i}\n")).collect();
+        let write_root = |value: &str| source("Lib.lean", &format!("import Lib.Basic\n{imports}#eval {value}\n"));
+        write_root("value");
+        let converted = std::cell::Cell::new(0);
+        let build_with = |own: bool, args: &[&str]| {
+            let mut command = if own {
+                let mut leap = Command::new(&leap);
+                if !over_lake { leap.arg("--no-olean"); }
+                leap.env("HOME", &leap_home).env("LEAP_BUILD_CACHE", run_cache());
+                leap
+            } else {
+                Command::new(&lake)
+            };
+            let out = run_fixture_command(command.current_dir(&ws).arg("build").args(args).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+            let text = String::from_utf8_lossy(&out.stdout).replace(&*ws.to_string_lossy(), "WS");
+            // Each module's row with the log below it, without the job's number and time, in the modules' order.
+            let mut jobs: Vec<String> = Vec::new();
+            let mut module = false;
+            for line in text.lines() {
+                if let Some((icon, rest)) = line.split_once(" [") {
+                    let row = rest.split_once("] ").map_or(rest, |(_, row)| row).split(" (").next().unwrap();
+                    // leap's words for Lake's builds that it takes over.
+                    converted.set(converted.get() + usize::from(row.starts_with("Converted ")));
+                    let row = &row.replace("Converted ", "Replayed ").replace("Converting ", "Replaying ");
+                    module = ["Built ", "Replayed ", "Building ", "Replaying "].iter().any(|verb| row.starts_with(verb)) && !row.contains(':');
+                    if module { jobs.push(format!("{icon} {row}")); }
+                } else if line.starts_with("Some ") {
+                    // The targets that failed, after the last job.
+                    module = false;
+                } else if module && ["trace: ", "info: ", "warning: ", "error: "].iter().any(|level| line.starts_with(level)) {
+                    let job = jobs.last_mut().unwrap();
+                    *job = format!("{job}\n{line}");
+                }
+            }
+            jobs.sort();
+            (out.status.success(), jobs)
+        };
+        if over_lake { build_with(false, &[]); }
+        let build = |args: &[&str]| build_with(name == "leap", args);
+        let fresh = build(&["-v"]);
+        assert_eq!(converted.get() > 20, name == "leap" && over_lake, "{} converted", converted.get());
+        let runs = [build(&["-v"]), build(&["--log-level=trace"]), build(&[]), build(&["--fail-level=trace"]), build(&["--fail-level=info"]), build(&["--wfail"])];
+        // The rest is replayed when the root alone has changed.
+        let changed = ["-v", "--log-level=trace", "--fail-level=trace"].iter().enumerate().map(|(i, arg)| {
+            write_root(&format!("value + {i}"));
+            build(&[arg])
+        }).collect::<Vec<_>>();
+        std::iter::once(fresh).chain(runs).chain(changed).collect::<Vec<_>>()
+    };
+    for over_lake in [false, true] {
+        let stock = commands("stock", over_lake);
+        assert!(stock[0].0 && stock[0].1.len() == 24 && stock[0].1.iter().all(|job| job.contains("trace: .> LEAN_PATH=")), "{stock:#?}");
+        let leap = commands("leap", over_lake);
+        let differ: Vec<_> = stock.iter().zip(&leap).enumerate().filter(|(_, (stock, leap))| stock != leap).map(|(run, (stock, leap))| {
+            let only = |a: &[String], b: &[String]| a.iter().filter(|job| !b.contains(job)).cloned().collect::<Vec<_>>();
+            (run, (stock.0, leap.0), only(&stock.1, &leap.1), only(&leap.1, &stock.1))
+        }).collect();
+        assert!(differ.is_empty(), "over Lake's build: {over_lake}. The run, its success, and the modules that differ, in stock and leap: {differ:#?}");
+    }
+}
+
 /// `lean --server` finds the imports of a file outside any Lake project as Lean's does (#1053): in the project of its own
 /// directory, or else through `LEAN_PATH`, whose projects don't configure the file. The projects are built by leap, and by
 /// stock's Lake for both servers.
@@ -9259,20 +9346,34 @@ fn lsp_files_opened_together_each_open_over_their_own_imports() {
     let fixture = Project::temporary("lsp_files_opened_together");
     let root = &fixture.0;
     let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
     let shims = root.join("shims");
     fs::create_dir_all(&shims).unwrap();
     std::os::unix::fs::symlink(&leap, shims.join("lean")).unwrap();
-    let messages = |lean: &std::path::Path, own: bool| -> std::collections::BTreeMap<String, Vec<Vec<String>>> {
-        let mut command = Command::new("python3");
-        command.args(["-B", SCRIPT]).arg(lean).arg(root.join(if own { "leap" } else { "stock" })).env("ELAN_HOME", &elan)
-            .env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env("TOOLCHAIN", env!("LEAN_TOOLCHAIN"))
-            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+    let run = |command: &mut Command, own: bool| -> Vec<u8> {
+        command.env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+            .env("TOOLCHAIN", env!("LEAN_TOOLCHAIN")).env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
         if own { command.env("HOME", &leap_home).env("LEAP_BUILD_CACHE", run_cache()); }
-        let out = run_fixture_command(&mut command);
-        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        serde_json::from_slice(&out.stdout).unwrap()
+        let out = run_fixture_command(command);
+        assert!(out.status.success(), "{command:?}:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        out.stdout
     };
-    let expected = messages(&elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lean"), false);
+    let messages = |lean: &std::path::Path, own: bool| -> std::collections::BTreeMap<String, Vec<Vec<String>>> {
+        let dir = root.join(if own { "leap" } else { "stock" });
+        run(Command::new("python3").args(["-B", SCRIPT, "make"]).arg(&dir), false);
+        // Stock's `lean --server` runs `lake setup-file` per file in parallel with no workspace lock, and Lake's
+        // `Manifest.save` writes `lake-manifest.json` non-atomically (`IO.FS.writeFile`), so concurrent openings in a
+        // manifest-less project race on a truncated manifest. Pre-create stock's manifest with `lake update`; leave
+        // leap without one to exercise its workspace lock.
+        if !own {
+            run(Command::new(stock.join("lake")).current_dir(&dir).arg("update"), false);
+        }
+        let stdout = run(Command::new("python3").args(["-B", SCRIPT]).arg(lean).arg(&dir), own);
+        serde_json::from_slice(&stdout).unwrap()
+    };
+    let expected = messages(&stock.join("lean"), false);
     assert_eq!(expected["one server"], (100..108).map(|n| vec![n.to_string()]).collect::<Vec<_>>());
     assert_eq!(messages(&shims.join("lean"), true), expected);
+    let leap_manifest = fs::read_to_string(root.join("leap/lake-manifest.json")).expect("leap wrote lake-manifest.json");
+    assert!(serde_json::from_str::<serde_json::Value>(&leap_manifest).is_ok(), "invalid leap manifest: {leap_manifest}");
 }

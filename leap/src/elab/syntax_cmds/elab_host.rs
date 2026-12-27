@@ -353,12 +353,14 @@ impl<C: Core> Elab<C> {
             if a.atom_val().is_some() {
                 continue;
             }
+            if a.arg(0).has_atom("scoped") && self.command.scope.ns.is_anon() {
+                continue;
+            }
             let body = a.arg(1);
-            let expanded = self.with_exporting(false, |me| me.expand_attr_macros(&body, 0));
-            let inst = match expanded {
-                Ok(attr) if !std::sync::Arc::ptr_eq(&attr.0, &body.0) => a.set_arg(1, attr),
-                _ => a.clone(),
+            let Ok(attr) = self.with_exporting(false, |me| me.expand_attr_macros(&body, 0)) else {
+                continue;
             };
+            let inst = if std::sync::Arc::ptr_eq(&attr.0, &body.0) { a.clone() } else { a.set_arg(1, attr) };
             if self.attr_named(&inst, "no_expose") {
                 no_expose = true;
             } else if self.attr_named(&inst, "expose") {

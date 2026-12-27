@@ -1539,6 +1539,7 @@ pub(super) fn new_records<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::St
         let (recent, held) = env::recent_entries(rt, since, env0_root, env::Env::of(env1)?)?;
         let recent = recent.into_obj().downcast().map_err(Trap)?;
         let held = held.into_obj().downcast().map_err(Trap)?;
+        let held = held_mod_uses(rt, env0_root, env1, &recent, held)?;
         let out = lean_rt::calls::new_records(rt, env0_root.clone().into_obj(), env1.to_owned(), names, recent, held, lean_rt::typed::Erased)?;
         let out = io_value(rt, out, "the records of Lean code's changes")?;
         if ns_ext_name.is_none() {
@@ -1558,6 +1559,31 @@ pub(super) fn new_records<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::St
         }
     }
     Ok(Obj::array_of(pairs.into_iter()))
+}
+
+/// The entries `held` without the module uses that `env1` lacks. A proof records uses that earlier proofs have recorded
+/// too, so an equal entry doesn't tell that `env1` has a record: its entries after those it shares with `env0`, which ends
+/// with the entries `recent`, do. A state that a proof search saved can lack a record of its revision.
+fn held_mod_uses<C: Core>(rt: &mut Rt<MetaHost<C>>, env0: &env::State, env1: Ref<'_>, recent: &Obj<lean_rt::view::Array<Any>>, held: Obj<lean_rt::view::Array<Any>>) -> lean_rt::interp::R<Obj<lean_rt::view::Array<Any>>> {
+    let extension = extra_mod_uses_name(rt)?;
+    // `Leap.RecordEntry`: the extension's name and the entry.
+    let is_use = |e: Ref<'_>| e.field(0).downcast::<lean_rt::views::Name>().is_ok_and(|n| lean_rt::name::to_string(n) == extension);
+    if !held.borrow().iter().any(|e| is_use(e.erase())) { return Ok(held); }
+    let recorded = recent.borrow().iter().filter(|e| is_use(e.erase())).count();
+    let mut uses = |env: Obj| -> lean_rt::interp::R<Vec<super::command_state::ModUse>> {
+        let out = lean_rt::calls::extra_mod_uses_in_sync(rt, env)?;
+        Ok(module_uses(rt, out.borrow(), usize::MAX))
+    };
+    let before = uses(env0.clone().into_obj())?.len();
+    let mut added = uses(env1.to_owned())?;
+    added.truncate((added.len() + recorded).saturating_sub(before));
+    let kept: Vec<Obj> = held.borrow().iter().map(|e| e.erase().to_owned()).filter(|e| {
+        if !is_use(e.borrow()) { return true; }
+        let entry = e.borrow().field(1).downcast::<lean_rt::views::ExtraModUse>().expect("a module use");
+        let entry = (syntax::native_name_ref(&mut rt.host, entry.module()), entry.is_exported(), entry.is_meta());
+        added.iter().position(|&use_| use_ == entry).map(|at| added.swap_remove(at)).is_some()
+    }).collect();
+    Ok(Obj::array_of(kept.into_iter()))
 }
 
 /// What `Leap.newRecords` gives: each record's name with the entries it holds.
@@ -4132,7 +4158,8 @@ impl<C: Core> Meta<C> {
         rt.elab().level_names = names;
         // The synthetic metavariables it left pending become the caller's, as in Lean's one term state.
         register_pending(rt, ran.out.borrow().pending()).map_err(tr)?;
-        handles::to_expr(&mut rt.host, term).map_err(tr)
+        let e = handles::to_expr(&mut rt.host, term).map_err(tr)?;
+        Ok(boundary::in_context(rt, e))
     }
 
     /// Render a string in a Lean frame with the supplied locals and metavariables.
@@ -4200,9 +4227,11 @@ impl<C: Core> Meta<C> {
     }
 }
 
-/// Register the synthetic metavariables `pending` as the engine's, those still unassigned.
-pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>) -> lean_rt::interp::R<()> {
+/// Register the synthetic metavariables `pending` as the engine's, those still unassigned,
+/// returning the native metavariable IDs that were taken from `pending`.
+pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>) -> lean_rt::interp::R<Vec<u32>> {
     use lean_rt::views::{PendingOutView, TacticMVarKindView};
+    let mut taken = Vec::with_capacity(pending.len());
     for p in pending.iter() {
         let view = p.view();
         let mvar = match view {
@@ -4214,6 +4243,7 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         let mv = handles::to_expr(&mut rt.host, mvar.erase())?;
         let e = rt.elab();
         let crate::expr::E::MVar(id) = e.m.st_ref().get(mv) else { continue };
+        taken.push(id);
         if e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_)) {
             continue;
         }
@@ -4228,12 +4258,18 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
                 crate::elab::SynthKind::TypeClass { note }
             }
             PendingOutView::Coe(v) => {
+                let lctx = rt.elab().m.mdecl(id).lctx;
                 let expected = handles::to_expr(&mut rt.host, v.expected_type().erase())?;
+                let expected = rt.elab().m.fvars_in_context(lctx, expected);
                 let e = handles::to_expr(&mut rt.host, v.e().erase())?;
+                let e = rt.elab().m.fvars_in_context(lctx, e);
                 let header = v.header().get().map_or_else(String::new, |h| h.as_str().to_owned());
                 let f = match v.f().get() {
                     None => None,
-                    Some(f) => Some(handles::to_expr(&mut rt.host, f.erase())?),
+                    Some(f) => {
+                        let f = handles::to_expr(&mut rt.host, f.erase())?;
+                        Some(rt.elab().m.fvars_in_context(lctx, f))
+                    }
                 };
                 crate::elab::SynthKind::Coe { e, expected, header, f, calc: None }
             }
@@ -4256,12 +4292,21 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
             }
         };
         let elab = rt.elab();
-        elab.register(id, kind);
-        if let Some(reference) = reference {
-            elab.synth_refs.insert(id, reference);
+        if elab.pending.contains(&id) {
+            if !matches!(&kind, crate::elab::SynthKind::TypeClass { note: None }) {
+                elab.synth.insert(id, kind);
+                if let Some(reference) = reference {
+                    elab.synth_refs.insert(id, reference);
+                }
+            }
+        } else {
+            elab.register(id, kind);
+            if let Some(reference) = reference {
+                elab.synth_refs.insert(id, reference);
+            }
         }
     }
-    Ok(())
+    Ok(taken)
 }
 
 /// The trace classes `LEAP_TRACE_META_CLASSES` names (`Meta.Tactic.simp.rewrite,...`), to enable in a Lean run.
@@ -6616,20 +6661,24 @@ pub(crate) fn writable(dir: &std::path::Path) -> std::io::Result<bool> {
         Err(e) if refused(&e) => return Ok(false),
         Err(e) => return Err(e),
     }
+    let named_probe = || {
+        // A filesystem or OS without O_TMPFILE: a named probe no other process picks.
+        let probe = dir.join(format!(".write-probe-{}-{}", std::process::id(), unique_suffix()));
+        match std::fs::File::create_new(&probe) {
+            Ok(_) => std::fs::remove_file(&probe).map(|()| true),
+            Err(e) if refused(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    #[cfg(target_os = "linux")]
     match std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_TMPFILE).open(dir) {
         Ok(_) => Ok(true),
         Err(e) if refused(&e) => Ok(false),
-        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EISDIR) => {
-            // A filesystem without O_TMPFILE: a named probe no other process picks.
-            let probe = dir.join(format!(".write-probe-{}-{}", std::process::id(), unique_suffix()));
-            match std::fs::File::create_new(&probe) {
-                Ok(_) => std::fs::remove_file(&probe).map(|()| true),
-                Err(e) if refused(&e) => Ok(false),
-                Err(e) => Err(e),
-            }
-        }
+        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EISDIR) => named_probe(),
         Err(e) => Err(e),
     }
+    #[cfg(not(target_os = "linux"))]
+    named_probe()
 }
 
 fn unique_suffix() -> String {
@@ -10318,7 +10367,8 @@ impl<C: Core> Elab<C> {
             let dec = handles::term(&mut rt.host, dec);
             lean_rt::calls::native_decide_proof(rt, spec, name, target, dec, lean_rt::typed::Erased)
         })?;
-        handles::to_expr(&mut rt.host, value.borrow().erase()).map_err(crate::meta::Ex::trap)
+        let e = handles::to_expr(&mut rt.host, value.borrow().erase()).map_err(crate::meta::Ex::trap)?;
+        Ok(rt.elab().m.fvars_in_context(lctx, e))
     }
 
     pub(super) fn omega_config(&mut self, cfg: &Stx, goals: &[u32]) -> R<super::omega_tac::OmegaConfig> {
@@ -11135,12 +11185,10 @@ impl<C: Core> Elab<C> {
     /// Whether the module's `extraModUses` has the entry in the local state of the current branch
     /// (`getState (asyncMode := .local)`): not when only other branches' asynchronous proofs recorded it.
     fn has_extra_mod_use(&mut self, module: crate::name::Name, exported: bool, is_meta: bool) -> R<bool> {
-        if self.command.mod_uses.hidden((module, exported, is_meta), self.async_proof) {
-            return Ok(false);
-        }
         // Corpus builds keep their native records in Info without journaling them into Lean extension states.
         if !file_build() {
-            return Ok(self.m.has_extra_mod_use(module, exported, is_meta));
+            return Ok(!self.command.mod_uses.hidden((module, exported, is_meta), self.async_proof)
+                && self.m.has_extra_mod_use(module, exported, is_meta));
         }
         let mut meta = Meta::enter(self).expect("a file's extra module uses have a Lean extension state");
         let rt = &mut meta.rt;
@@ -11154,14 +11202,13 @@ impl<C: Core> Elab<C> {
     /// `copyExtraModUses` reads the source's local entries. Earlier proof
     /// branches may already be in the checked log when this task runs.
     pub(crate) fn extra_mod_uses_in_scope(&mut self) -> R<Vec<(crate::name::Name, bool, bool)>> {
-        let mut entries = if file_build() {
+        if file_build() {
             let mut meta = Meta::enter(self).expect("a file's extra module uses have a Lean extension state");
             let rt = &mut meta.rt;
-            extra_mod_uses_environment(rt).and_then(|env| extra_mod_uses_in(rt, env))
-                .map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?
-        } else {
-            self.m.extra_mod_uses()
-        };
+            return extra_mod_uses_environment(rt).and_then(|env| extra_mod_uses_in(rt, env))
+                .map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")));
+        }
+        let mut entries = self.m.extra_mod_uses();
         entries.retain(|&key| !self.command.mod_uses.hidden(key, self.async_proof));
         Ok(entries)
     }
