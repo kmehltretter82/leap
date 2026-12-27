@@ -4298,15 +4298,13 @@ struct TrustLog {
 
 /// Create a private `0700` directory via `mkdtemp` and return the path to `trust.log` inside it.
 fn create_trust_log_path() -> Result<std::path::PathBuf, String> {
-    use std::os::unix::ffi::OsStrExt;
     static TRUST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = TRUST_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let template = std::env::temp_dir().join(format!("leap-kernel-trust-{}-{seq}-XXXXXX", std::process::id()));
-    let template_c = std::ffi::CString::new(template.as_os_str().as_bytes())
-        .map_err(|e| format!("kernel trust log directory template: {e}"))?;
-    let dir_c = leap_sys::fs::temp_dir(template_c)
-        .map_err(|e| format!("create kernel trust log directory: {}", std::io::Error::from_raw_os_error(e)))?;
-    let dir = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir_c.as_bytes()));
+    let dir = leap_sys::fs::create_private_dir(
+        &std::env::temp_dir(),
+        &format!("leap-kernel-trust-{}-{seq}", std::process::id()),
+    )
+    .map_err(|e| format!("create kernel trust log directory: {e}"))?;
     Ok(dir.join("trust.log"))
 }
 

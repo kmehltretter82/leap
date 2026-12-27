@@ -15,6 +15,36 @@ use std::time::{Duration, Instant};
 /// The environment variable the watchdog gives its workers its pid in: a template ends with the watchdog.
 pub(crate) const WATCHDOG: &str = "LEAP_LSP_WATCHDOG";
 
+/// The private (`0700`) state directory the watchdog creates for per-worker/template cache-failure and
+/// eviction files, inherited by workers and templates.
+pub(crate) const STATE_DIR: &str = "LEAP_LSP_STATE_DIR";
+
+static WATCHDOG_STATE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static FALLBACK_STATE_DIR: std::sync::OnceLock<crate::cli::TempDir> = std::sync::OnceLock::new();
+
+/// Register the watchdog's private state directory for this process.
+pub(crate) fn set_state_dir(dir: std::path::PathBuf) {
+    let _ = WATCHDOG_STATE_DIR.set(dir);
+}
+
+/// The private (`0700`) directory holding LSP cache-failure and eviction files.
+pub(crate) fn state_dir() -> std::path::PathBuf {
+    if let Some(dir) = WATCHDOG_STATE_DIR.get() {
+        return dir.clone();
+    }
+    if let Some(dir) = std::env::var_os(STATE_DIR) {
+        return std::path::PathBuf::from(dir);
+    }
+    FALLBACK_STATE_DIR
+        .get_or_init(|| {
+            let dir = crate::cli::TempDir::new("leap-lsp");
+            leap_sys::process::remove_dir_at_exit(dir.path().to_path_buf());
+            dir
+        })
+        .path()
+        .to_path_buf()
+}
+
 /// How long a template whose workers all ended waits for another before it ends.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -45,13 +75,13 @@ impl Template {
 /// of the cache failure it ended on (`build::partial::fatal`): a failure that the watchdog's readers of the template
 /// find by its socket.
 pub(crate) fn failure_file(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("{name}.cache-failure"))
+    state_dir().join(format!("{name}.cache-failure"))
 }
 
 /// Where the template at socket `name` records the artifact of the cache failure it ended on, which the watchdog
 /// evicts before it starts the file's worker again (`build::partial::EVICT_VAR`).
 pub(crate) fn evict_file(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("{name}.cache-evict"))
+    state_dir().join(format!("{name}.cache-evict"))
 }
 
 /// The message of the cache failure the template at socket `name` ended on, if it did ([`failure_file`]).
@@ -173,7 +203,10 @@ pub fn serve() -> i32 {
     let mut base = match LspBase::load(template.spec, set, &mut |_| {}) {
         Ok(base) => base,
         Err((_, error)) => {
-            fail_connections(listener, &error, evict_file(&name).is_file());
+            let evict = std::env::var_os(crate::build::partial::EVICT_VAR)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| evict_file(&name));
+            fail_connections(listener, &error, evict.is_file());
             return 1;
         }
     };

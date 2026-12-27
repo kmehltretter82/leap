@@ -50,6 +50,16 @@ pub fn temp_dir(template: CString) -> Result<CString, i32> {
     Ok(CString::from_vec_with_nul(buf).expect("mkdtemp preserves NUL termination"))
 }
 
+/// Create a brand-new owner-only (`0700`) temporary directory under `parent` named `<prefix>-XXXXXX`
+/// via `mkdtemp`, failing if it cannot be created.
+pub fn create_private_dir(parent: &Path, prefix: &str) -> io::Result<std::path::PathBuf> {
+    let template = parent.join(format!("{prefix}-XXXXXX"));
+    let template_c = CString::new(template.as_os_str().as_bytes())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let dir_c = temp_dir(template_c).map_err(io::Error::from_raw_os_error)?;
+    Ok(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir_c.as_bytes())))
+}
+
 /// A directory watch whose descriptor polls readable when entries are created or moved in.
 /// On macOS, `kqueue` descriptors are closed by the kernel across `fork()`, so `Drop` only closes the
 /// kqueue fd in the creating process (preventing a forked child from closing a newly reused fd number).
@@ -207,4 +217,29 @@ pub fn watch_dir_created(dir: &Path) -> io::Result<DirWatch> {
 pub fn rename_if_new(from: &Path, to: &Path) -> Result<(), i32> {
     rustix::fs::renameat_with(rustix::fs::CWD, from, rustix::fs::CWD, to, rustix::fs::RenameFlags::NOREPLACE)
         .map_err(|e| e.raw_os_error())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_private_dir;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn create_private_dir_is_unique_owner_only_and_rejects_bad_parent() {
+        let parent = std::env::temp_dir();
+        let d1 = create_private_dir(&parent, "leap-sys-priv-test").expect("create first private dir");
+        let d2 = create_private_dir(&parent, "leap-sys-priv-test").expect("create second private dir");
+        assert_ne!(d1, d2);
+        for d in [&d1, &d2] {
+            let meta = std::fs::symlink_metadata(d).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        }
+        let regular_file = d1.join("not-a-dir");
+        std::fs::write(&regular_file, b"x").unwrap();
+        assert!(create_private_dir(&regular_file, "leap-sys-priv-test").is_err());
+        assert!(create_private_dir(&d1.join("missing"), "leap-sys-priv-test").is_err());
+        std::fs::remove_dir_all(&d1).unwrap();
+        std::fs::remove_dir_all(&d2).unwrap();
+    }
 }

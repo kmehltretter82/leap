@@ -78,11 +78,14 @@ impl<C: Core> Elab<C> {
 
     /// The `deriving instance C₁, … for T₁, …` command (hook in `elab_command_core`).
     pub(super) fn derive_command(&mut self, c: &Syntax, stx: &crate::parse::stx::Stx) -> R<()> {
+        let targets = c.arg(5);
+        let targets: Vec<&Syntax> = targets.args().iter().filter(|a| a.atom_val().is_none()).collect();
+        if !targets.iter().all(|t| t.is_ident()) { return self.delta_derive_command(stx); }
         let mut types = Vec::new();
         let mut delta = false;
-        for t in c.arg(5).args().iter().filter(|a| a.atom_val().is_none()) {
-            if !t.is_ident() { return self.delta_derive_command(stx) }
+        for &t in &targets {
             let n = self.resolve_deriving_ident(t)?;
+            self.add_const_info(t, n)?;
             delta |= matches!(self.m.find(n).map(|c| &c.kind), Some(crate::env::Kind::Def { .. }));
             types.push(n);
         }
@@ -159,8 +162,11 @@ impl<C: Core> Elab<C> {
         let class = cls.arg(1);
         let outer_ref = std::mem::replace(&mut self.deriving_ref, class.clone());
         // `DerivingClassView.applyHandlers` under `withRef view.ref`.
-        let r = self.with_ref(&class, |me| me.resolve_deriving_ident(&class)
-            .and_then(|class| me.derive_targets(class, types.to_vec().into_iter())));
+        let r = self.with_ref(&class, |me| {
+            let name = me.resolve_deriving_ident(&class)?;
+            me.add_const_info(&class, name)?;
+            me.derive_targets(name, types.to_vec().into_iter())
+        });
         self.deriving_ref = outer_ref;
         self.command.scope.expose = expose;
         self.command.scope.meta = meta;
