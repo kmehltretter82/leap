@@ -235,7 +235,7 @@ pub(crate) fn toolchain_image(root: &Path, toolchain: &Hash) -> Option<(PathBuf,
 }
 
 /// The artifacts the server's manifest of `key` brought into the user's cache `cache`, which a `get` unpacked
-/// (`downloads/KEY`): none when it did not.
+/// (`downloads/VERSION/KEY`): none when it did not.
 pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
     let marker = download_marker(cache, key);
     let text = match std::fs::read_to_string(&marker) {
@@ -250,7 +250,7 @@ pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
 pub(crate) enum Got {
     /// The server's manifest and packs, unpacked into the user's cache: the packs' compressed size and the modules they held.
     Unpacked { bytes: u64, modules: usize },
-    /// The user's cache holds the manifest's build already: an earlier `get` unpacked it (`downloads/KEY` in the cache).
+    /// The user's cache holds the manifest's build already: an earlier `get` unpacked it (`downloads/VERSION/KEY` in the cache).
     Had,
     /// The server has no manifest of the key.
     Missing,
@@ -260,7 +260,7 @@ pub(crate) enum Got {
 /// (`~/.cache/leap`) for its admission ([`Staged`]), which writes each file beside its place and renames it into it, a
 /// file the cache already has kept. With `derived`, the workspace's dependency modules, also what the build derived from
 /// the dependency set ([`Manifest::derived`]): its kernel image, and its snapshot when the set's modules are those, which
-/// still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/KEY` in the cache records it, and a later `get` of the key
+/// still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/VERSION/KEY` in the cache records it, and a later `get` of the key
 /// downloads nothing. A server without the manifest is asked again only after [`MISSING_FOR`] (`downloads/KEY.missing`).
 /// With `progress`, curl's progress bar on standard error when it is a terminal: for one of the downloads that run at
 /// once, whose bars would overwrite each other.
@@ -311,7 +311,7 @@ pub(crate) struct Staged {
 enum DerivedDownload {
     /// Not asked for: the manifest is not of the workspace's top package, or the user's cache has it.
     NotAsked,
-    /// Asked for, and the manifest names none: its marker (`downloads/KEY.derived`) says so.
+    /// Asked for, and the manifest names none: its marker (`downloads/VERSION/KEY.derived`) says so.
     Absent(PathBuf),
     /// Asked for: what the manifest names, its packs downloading ([`DerivedFetch`]), with the marker its admission writes
     /// when each is in the cache or not named.
@@ -420,7 +420,7 @@ impl Staged {
     /// names ([`VerifiedSet`]) when that set's key is the one the manifest names, its kernel image sealed under the name
     /// this binary computes for that set and loaded once against the set's modules, its snapshot only under that set's
     /// name and when it loads over the set, the set recorded first as the top package's ([`DownloadedSet`]). The size of what came, or why it did not, which leaves the package's admission as it is; none when it was not
-    /// asked for or the manifest names none. Once each part is in the cache, `downloads/KEY.derived` names them.
+    /// asked for or the manifest names none. Once each part is in the cache, `downloads/VERSION/KEY.derived` names them.
     pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>,
         make_toolchain_image: impl FnOnce() -> Result<(), String>) -> Option<Result<u64, String>>
     {
@@ -629,9 +629,15 @@ pub(crate) fn derived_missing(key: &Hash, cache: &Path, graph: &DependencyGraph)
     had(key, cache) && !derived_had(key, cache, graph)
 }
 
+/// What the manifest of `key` names its build derived from the dependency set, once `cache` has taken it
+/// (`downloads/VERSION/KEY.derived`): none when it has not, or the manifest names none.
+pub(crate) fn derived_refs(key: &Hash, cache: &Path) -> Option<DerivedRefs> {
+    serde_json::from_slice(&std::fs::read(download_marker(cache, key).with_extension("derived")).ok()?).ok()?
+}
+
 /// Whether `cache` has what the manifest of `key` names its build derived from the dependency set, as far as a workspace
 /// of dependency modules `graph` takes it: the manifest's names of it, which its admission recorded
-/// (`downloads/KEY.derived`), each in the user's snapshot cache, the snapshot when it is of the workspace's set.
+/// (`downloads/VERSION/KEY.derived`), each in the user's snapshot cache, the snapshot when it is of the workspace's set.
 fn derived_had(key: &Hash, cache: &Path, graph: &DependencyGraph) -> bool {
     let marker = download_marker(cache, key).with_extension("derived");
     let Ok(text) = std::fs::read(&marker) else { return false };
