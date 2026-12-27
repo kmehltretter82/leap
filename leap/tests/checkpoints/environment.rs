@@ -4602,6 +4602,98 @@ fn damaged_dependency_image_replays_the_requested_modules() {
     assert!(fs::read_dir(cache.join("ws-dep-staging")).unwrap().all(|e| !e.unwrap().path().is_dir()));
 }
 
+/// `--run-main` (launcher executables and `leap exe`) projects a covering dependency kernel image
+/// just as `leap build` does, instead of replaying the dependency subset from scratch on first run,
+/// and supports dynamic `importModules` under the projected slot map.
+#[test]
+fn run_main_projects_covering_dependency_kernel_image() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("AppExe");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir_all(dir.join("dep/Lib")).unwrap();
+    fs::create_dir(dir.join("App")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write(
+        "lakefile.toml",
+        "name = \"App\"\n\
+[[require]]\nname = \"lib\"\npath = \"dep\"\n\
+[[lean_lib]]\nname = \"App\"\n\
+[[lean_exe]]\nname = \"app\"\nroot = \"Main\"\nsupportInterpreter = true\n\
+[[lean_exe]]\nname = \"meta_app\"\nroot = \"MetaMain\"\nsupportInterpreter = true\n",
+    );
+    write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
+    let run_leap = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(args).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR")
+            .env("LEAP_LOG_STARTUP", "1").env("LEAP_NO_INSTR", "1");
+        let output = run_fixture_command(&mut cmd);
+        assert!(
+            output.status.success(),
+            "leap {:?} failed:\nstdout:\n{}\nstderr:\n{}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+
+    // Build a 65-module superset dependency image (`Lib.Z0..Z63` + `Lib.A`), then build executables
+    // importing only the 64-module subset `Lib.Z0..Z63`.
+    let mut imports = String::from("module\n");
+    let mut plain_imports = String::new();
+    for i in 0..64 {
+        write(&format!("dep/Lib/Z{i}.lean"), &format!("module\npublic abbrev z{i} := {i}\n"));
+        imports.push_str(&format!("public import Lib.Z{i}\n"));
+        plain_imports.push_str(&format!("import Lib.Z{i}\n"));
+    }
+    write("dep/Lib/A.lean", "module\npublic abbrev a := 42\n");
+    write("App/Full.lean", &format!("{imports}public import Lib.A\npublic theorem full : a + z0 = 42 := rfl\n"));
+    write("App/Helper.lean", &format!("{plain_imports}def helperVal : Nat := z63 + 1\n"));
+    write("Main.lean", &format!("{plain_imports}def main : IO Unit := IO.println (z0 + z63)\n"));
+    write(
+        "MetaMain.lean",
+        "import App.Helper\nimport Lean\n\
+def main : IO Unit := do\n\
+  let env ← Lean.importModules #[{ module := `App.Helper }] {}\n\
+  IO.println s!\"{env.contains `helperVal} {env.contains `z63}\"\n",
+    );
+
+    run_leap(&["build", "--offline", "--no-olean", "-j", "3", "+App.Full"]);
+    let cache = dir.join(".cache/leap");
+    let toolchain = fs::read_to_string(toolchain_set().join("modules.txt")).unwrap().lines().count();
+    let find_image = |extra: usize| {
+        fs::read_dir(cache.join("snapshots")).unwrap().map(|e| e.unwrap().path())
+            .find(|p| fs::metadata(p.join("sections.bin")).is_ok_and(|m| m.len() == 36 * (toolchain + extra) as u64))
+    };
+    assert!(find_image(65).is_some(), "expected 65-module superset dependency kernel image");
+    assert!(find_image(64).is_none(), "unexpected 64-module dependency kernel image before subset build");
+
+    // Start the executable project with a fresh `.lake` over the cached 65-module dependency image so
+    // `Lib.A` from `+App.Full` is not carried into the executable's workspace set.
+    fs::remove_dir_all(dir.join(".lake")).unwrap();
+
+    run_leap(&["build", "--offline", "--no-olean", "app"]);
+    let build_log = fs::read_to_string(dir.join(".lake/leap/build.log")).unwrap();
+    assert!(build_log.contains("kernel.image: projected 64/65"), "{build_log}");
+    assert!(find_image(64).is_none(), "build should project 64/65 without writing a 64-module image");
+
+    let out1 = run_leap(&["exe", "app"]);
+    assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "63");
+    assert!(find_image(64).is_none(), "run_main should project 64/65 without writing a 64-module image");
+    let out2 = run_leap(&["exe", "app"]);
+    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "63");
+
+    run_leap(&["build", "--offline", "--no-olean", "meta_app"]);
+    let out_meta = run_leap(&["exe", "meta_app"]);
+    assert_eq!(String::from_utf8_lossy(&out_meta.stdout).trim(), "true true");
+    assert!(find_image(64).is_none(), "dynamic importModules in run_main should also reuse the projected image");
+}
+
 /// Interactive LSP queries (`plainGoal`, `getInteractiveGoals`, `hover`, `completion`) must answer
 /// promptly once the elaboration they depend on is ready, without waiting behind trailing commands
 /// or post-edit `$/leap/moduleRefs` collection.

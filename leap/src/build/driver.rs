@@ -746,8 +746,8 @@ fn build_with(
     {
         None
     } else if kernel_worker.is_ok() {
-        let can_project = set.layers.is_some() && layout.dep_end == layout.deps && stripe.is_none() && run_main.is_none();
-        let prep = if is_ws_set && can_project {
+        let can_project = set.layers.is_some() && layout.dep_end == full_deps && stripe.is_none();
+        let prep = if is_ws_set && can_project && run_main.is_none() {
             packed_kernel_image(&set, &layout, cache_source, true, &mut m.root_kernels.sources, &mut artifacts)
                 .unwrap_or_else(|| start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, cache_source, false, &mut m.root_kernels.sources))
         } else {
