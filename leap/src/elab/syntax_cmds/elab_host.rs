@@ -791,6 +791,7 @@ impl<C: Core> Elab<C> {
 
     /// Expand the first applicable local or module macro in registration order.
     pub(in crate::elab) fn module_macro_expand(&mut self, stx: &crate::syntax::Syntax) -> Option<crate::syntax::Syntax> {
-        self.module_macros_for(stx.kind()).into_iter().find_map(|m| self.expand_module_macro(&m, stx))
+        let k = self.syntax_kind(stx);
+        self.module_macros_for(k).into_iter().find_map(|m| self.expand_module_macro(&m, stx))
     }
 }
