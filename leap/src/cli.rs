@@ -2505,6 +2505,8 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
         (plan, exe)
     };
     if ws.build(&mut plan, std::slice::from_ref(&exe.root), cfg, true) { return 1; }
+    let mut env = plan.env.clone();
+    normalize_workspace_env(&mut env, &ws.prefix, lean_rt::patches::active(), cfg.no_cache);
     let file = ws.exe_path(&exe);
     if reuse_native && file.is_file() && executable::program_dir(ws, &file).join("program").is_file() {
         let (files, verified) = ws.available_natives(&plan);
@@ -2514,7 +2516,7 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
             use std::os::unix::process::CommandExt;
             clear_any_transient();
             let mut command = std::process::Command::new(&file);
-            for (name, value) in &plan.env {
+            for (name, value) in &env {
                 if let Some(value) = value { command.env(name, value); } else { command.env_remove(name); }
             }
             let err = command.args(rest).exec();
@@ -2525,7 +2527,7 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
     }
     clear_any_transient();
     // As `lake exe` runs it: in the workspace's augmented environment.
-    crate::launch::run_program_with_env(&ws.exe_path(&exe), rest, &plan.env)
+    crate::launch::run_program_with_env(&ws.exe_path(&exe), rest, &env)
 }
 
 pub(crate) fn fail(message: &str) -> ! {
@@ -13265,7 +13267,7 @@ fn replace_search_path_entry(val: &str, old: &Path, new: &Path, prepend_if_missi
     };
     if let Some(slot) = entries.iter_mut().find(|e| e.as_str() == old_s.as_ref()) {
         *slot = new_s.into_owned();
-    } else if prepend_if_missing {
+    } else if prepend_if_missing && !entries.iter().any(|e| e.as_str() == new_s.as_ref()) {
         entries.insert(0, new_s.into_owned());
     }
     entries.join(":")
@@ -13285,6 +13287,10 @@ fn normalize_lake_env_for_leap(
 ) {
     let bin_dir = exe.and_then(Path::parent);
     let prefix_bin = prefix.join("bin");
+    let has_leap_lean = bin_dir.is_some_and(|b| b.join("lean").is_file());
+    let has_leap_lake = bin_dir.is_some_and(|b| b.join("lake").is_file());
+    let has_prefix_lean = prefix_bin.join("lean").is_file();
+    let use_leap_sysroot = has_leap_lean || !has_prefix_lean;
     let prefix_lib_lean = prefix.join("lib/lean");
     let prefix_lake_src = prefix.join("src/lean/lake");
     let use_root_lib_lean = root.filter(|_| !prefix_lib_lean.is_dir()).map(|r| r.join("lib/lean"));
@@ -13310,26 +13316,30 @@ fn normalize_lake_env_for_leap(
                 }
             }
             "LEAN_SYSROOT" | "LAKE_HOME" => {
-                if let Some(r) = root {
+                if use_leap_sysroot && let Some(r) = root {
                     *val = Some(r.to_string_lossy().into_owned());
                 }
             }
             "LEAN" => {
                 if let Some(b) = bin_dir {
-                    let lean = b.join("lean");
-                    let target = if lean.is_file() { lean.as_path() } else { exe.unwrap() };
-                    *val = Some(target.to_string_lossy().into_owned());
+                    if has_leap_lean {
+                        *val = Some(b.join("lean").to_string_lossy().into_owned());
+                    } else if !has_prefix_lean {
+                        *val = Some(exe.unwrap().to_string_lossy().into_owned());
+                    }
                 }
             }
             "LAKE" => {
                 if let Some(b) = bin_dir {
-                    let lake = b.join("lake");
-                    let target = if lake.is_file() { lake.as_path() } else { exe.unwrap() };
-                    *val = Some(target.to_string_lossy().into_owned());
+                    if has_leap_lake {
+                        *val = Some(b.join("lake").to_string_lossy().into_owned());
+                    } else if !has_prefix_lean {
+                        *val = Some(exe.unwrap().to_string_lossy().into_owned());
+                    }
                 }
             }
             "PATH" => {
-                if let (Some(b), Some(cur)) = (bin_dir, val.as_mut()) {
+                if use_leap_sysroot && let (Some(b), Some(cur)) = (bin_dir, val.as_mut()) {
                     *cur = replace_search_path_entry(cur, &prefix_bin, b, true);
                 }
             }
@@ -13348,11 +13358,32 @@ fn normalize_lake_env_for_leap(
     }
 }
 
+fn normalize_workspace_env(
+    vars: &mut [(String, Option<String>)],
+    prefix: &Path,
+    patch: &lean_rt::patches::LeanPatch,
+    no_cache: bool,
+) {
+    let exe = std::env::current_exe().ok();
+    let root = exe_root();
+    let caller_githash = caller_lean_githash(patch);
+    let patch_toolchain = format!("leanprover/lean4:v{}", patch.version);
+    let caller_toolchain = std::env::var("ELAN_TOOLCHAIN").unwrap_or(patch_toolchain);
+    normalize_lake_env_for_leap(
+        vars,
+        prefix,
+        no_cache,
+        exe.as_deref(),
+        root.as_deref(),
+        &caller_githash,
+        &caller_toolchain,
+    );
+}
+
 /// Resolve `lake env`'s environment variables matching stock `Lake/CLI/Main.lean:1361-1367`:
 /// inside a Lake workspace, loads the workspace (fetching missing dependencies and creating a missing
 /// manifest as needed) and returns `ws.augmentedEnvVars`; outside, returns `Lake.Env.vars`.
 fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<String>)> {
-    let exe = std::env::current_exe().ok();
     let root = exe_root();
     let in_workspace = has_lakefile(workspace);
     let patch = if in_workspace {
@@ -13360,9 +13391,6 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
     } else {
         resolve_lean_patch_for_dir(workspace).unwrap_or_else(|e| fail(&e))
     };
-    let caller_githash = caller_lean_githash(patch);
-    let patch_toolchain = format!("leanprover/lean4:v{}", patch.version);
-    let caller_toolchain = std::env::var("ELAN_TOOLCHAIN").unwrap_or_else(|_| patch_toolchain.clone());
     let (mut vars, prefix) = if in_workspace {
         let ws = Workspace::new(workspace.to_path_buf());
         ws.allow(ProjectWork::None);
@@ -13371,8 +13399,10 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
         let plan = ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
         (plan.env, ws.prefix)
     } else {
+        let caller_githash = caller_lean_githash(patch);
+        let patch_toolchain = format!("leanprover/lean4:v{}", patch.version);
         let prefix = try_toolchain_prefix_for(patch.version)
-            .unwrap_or_else(|_| root.clone().unwrap_or_else(|| workspace.to_path_buf()));
+            .unwrap_or_else(|_| root.unwrap_or_else(|| workspace.to_path_buf()));
         let no_cache_override = opts.no_cache.then_some(true);
         let vars = crate::build::toml_workspace::base_lake_env(
             &prefix,
@@ -13383,15 +13413,7 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
         .unwrap_or_else(|e| fail(&e));
         (vars, prefix)
     };
-    normalize_lake_env_for_leap(
-        &mut vars,
-        &prefix,
-        opts.no_cache,
-        exe.as_deref(),
-        root.as_deref(),
-        &caller_githash,
-        &caller_toolchain,
-    );
+    normalize_workspace_env(&mut vars, &prefix, patch, opts.no_cache);
     vars
 }
 
@@ -16350,6 +16372,56 @@ mod tests {
         let mut boot = vec![("LEAN_GITHASH".into(), None)];
         super::normalize_lake_env_for_leap(&mut boot, &prefix, false, Some(&exe), Some(&root), "abc1234", "");
         assert_eq!(boot[0].1, None);
+
+        // When `bin` is already on `PATH` and `prefix/bin` is absent, `bin` is not duplicated.
+        let mut already = vec![("PATH".into(), Some(format!("{}:/usr/bin", bin.display())))];
+        super::normalize_lake_env_for_leap(
+            &mut already,
+            &prefix,
+            false,
+            Some(&exe),
+            Some(&root),
+            "abc1234",
+            "leanprover/lean4:v4.37.0",
+        );
+        assert_eq!(already[0].1.as_deref(), Some(format!("{}:/usr/bin", bin.display()).as_str()));
+
+        // A dev binary without `lean`/`lake` shims beside it keeps a real stock `prefix/bin` intact.
+        let dev_root = tmp.path().join("target");
+        let dev_bin = dev_root.join("release");
+        let stock_prefix = tmp.path().join("stock");
+        let stock_bin = stock_prefix.join("bin");
+        std::fs::create_dir_all(&dev_bin).unwrap();
+        std::fs::create_dir_all(&stock_bin).unwrap();
+        let dev_exe = dev_bin.join("leap-elab");
+        std::fs::write(&dev_exe, b"").unwrap();
+        std::fs::write(stock_bin.join("lean"), b"").unwrap();
+        let mut dev_vars = vec![
+            ("ELAN_TOOLCHAIN".into(), None),
+            ("LAKE".into(), Some(stock_bin.join("lake").display().to_string())),
+            ("LAKE_HOME".into(), Some(stock_prefix.display().to_string())),
+            ("LEAN".into(), Some(stock_bin.join("lean").display().to_string())),
+            ("LEAN_SYSROOT".into(), Some(stock_prefix.display().to_string())),
+            ("LEAN_GITHASH".into(), Some("leap-deadbeef".into())),
+            ("PATH".into(), Some(format!("{}:/usr/bin", stock_bin.display()))),
+        ];
+        super::normalize_lake_env_for_leap(
+            &mut dev_vars,
+            &stock_prefix,
+            false,
+            Some(&dev_exe),
+            Some(&dev_root),
+            "abc1234",
+            "leanprover/lean4:v4.37.0",
+        );
+        let dev_get = |k: &str| dev_vars.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.as_deref());
+        assert_eq!(dev_get("ELAN_TOOLCHAIN"), Some("leanprover/lean4:v4.37.0"));
+        assert_eq!(dev_get("LEAN_GITHASH"), Some("abc1234"));
+        assert_eq!(dev_get("LAKE"), Some(stock_bin.join("lake").to_str().unwrap()));
+        assert_eq!(dev_get("LEAN"), Some(stock_bin.join("lean").to_str().unwrap()));
+        assert_eq!(dev_get("LAKE_HOME"), Some(stock_prefix.to_str().unwrap()));
+        assert_eq!(dev_get("LEAN_SYSROOT"), Some(stock_prefix.to_str().unwrap()));
+        assert_eq!(dev_get("PATH"), Some(format!("{}:/usr/bin", stock_bin.display()).as_str()));
     }
 
     #[test]
