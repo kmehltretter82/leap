@@ -3151,8 +3151,10 @@ impl Worker {
         assert!(self.unexposed.is_empty(), "a kernel request before the unexposed definitions registered ahead of it");
         // Any other request makes the open tentative layers part of the module, as the worker does.
         if settles(request) { self.kept.settle(); }
-        // A kernel process that ended is reported by the answer awaited next.
-        if let Err(e) = send(&mut self.input, request) { self.lost = Some(self.how_child_ended(e)); }
+        // A kernel process that ended is reported by the answer awaited next. One known to have ended is sent nothing:
+        // the pipe can take the request while a process that another thread starts holds a copy of its other end.
+        let sent = if self.child_exited.is_some() { Err("the process had ended".into()) } else { send(&mut self.input, request) };
+        if let Err(e) = sent { self.lost = Some(self.how_child_ended(e)); }
     }
 
     fn settle_transaction(&mut self) -> Result<(), RequestError> {
@@ -7554,6 +7556,9 @@ mod tests {
         // It ended before the request.
         let mut kernel = BuildKernel::start_bin(&bin).unwrap();
         leap_sys::process::kill(kernel.worker_pid().unwrap() as i32, false).unwrap();
+        // As long as something else can read what the kernel would, a write succeeds.
+        let BuildKernel::Background(worker) = &mut kernel else { unreachable!() };
+        worker.input = BufWriter::new(Box::new(std::io::sink()));
         while kernel.alive() { pause(); }
         let err = kernel.publish_frozen().unwrap_err();
         assert!(err.starts_with(LOST_IDLE) && err.ends_with(&killed), "{err}");
