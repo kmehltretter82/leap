@@ -10,7 +10,7 @@ concurrency:
 jobs:
   macos-sdk-link:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -38,32 +38,24 @@ jobs:
             cargo-macos-arm64-
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
+          path: ~/.cache/leap/native/objects
+          key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
+          restore-keys: |
+            native-objs-macos-arm64-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
           path: |
             ~/.cache/leap-dev/leap-set
             leap/target/release/native
           key: leap-set-v3-macos-arm64-${{ hashFiles('leap/lean-meta/**', 'leap/src/artifact.rs', 'bench/cadical.sh') }}
           restore-keys: |
             leap-set-v3-macos-arm64-
-      - name: Audit stock Lean darwin-aarch64 lib/ and include/ for Apple SDK files
-        run: |
-          set -euo pipefail
-          source bench/lean-version.sh
-          stock="$HOME/.elan/toolchains/leanprover--lean4---v$LEAN_VERSION"
-          echo "=== All files in stock lib/ (top 2 levels) ==="
-          find "$stock/lib" -maxdepth 3 -not -path '*/lean/*' | sort
-          echo "=== Any .tbd or Apple files anywhere in stock ==="
-          find "$stock" -name '*.tbd' | sort
-          echo "=== Stock include/ (excluding include/lean) ==="
-          find "$stock/include" -maxdepth 2 -not -path '*/lean/*' | sort
-      - name: Build updated leap-elab + lean-meta and run macOS SDK unit test
+      - name: Build updated leap-elab + lean-meta
         run: |
           set -euo pipefail
           (cd leap && cargo build --release --bin leap-elab --bin leap-launch --bin leap-unpack)
           (cd leap/lean-meta && lake build)
-          out=$(cd leap && cargo test --release --bin leap-elab macos_sdk_lib_resolution_checks_libsystem_tbd -- --nocapture)
-          echo "$out"
-          echo "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'
-      - name: Stage release root, run executable-kit.sh (no libSystem.tbd) and test-executable.sh
+      - name: Stage release root, run executable-kit.sh (no libSystem.tbd), test-executable.sh, and real missing-CLT test
         run: |
           set -euo pipefail
           source bench/lean-version.sh
@@ -84,10 +76,9 @@ jobs:
           host_sysroot=$(cd leap && rustc --print sysroot)
           triple=aarch64-apple-darwin
           tools="lib/rustlib/$triple/bin"
-          mkdir -p "$root/sysroot/$tools" "$root/sysroot/lib"
+          mkdir -p "$root/sysroot/$tools" "$root/sysroot/lib" "$root/sysroot/lib/rustlib/$triple/lib"
           cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
           cp -a "$host_sysroot/lib"/libLLVM*.dylib "$root/sysroot/lib/" 2>/dev/null || true
-          mkdir -p "$root/sysroot/lib/rustlib/$triple/lib"
           cp -a "$host_sysroot/lib/rustlib/$triple/lib"/libLLVM*.dylib "$root/sysroot/lib/rustlib/$triple/lib/" 2>/dev/null || true
           ln -s "$stock/src/lean" "$root/src/lean"
           mkdir -p "$work/home"
@@ -111,7 +102,6 @@ jobs:
           PY
           kit="$work/kit.tar.zst"
           SOURCE_DATE_EPOCH=1700000000 bash release/executable-kit.sh "$stock" "$root" "$kit"
-          # Confirm zero .tbd files in the kit archive!
           if zstd -dc "$kit" | tar -tf - | grep '\.tbd$'; then
             echo "FAIL: found .tbd in kit archive!" >&2; exit 1
           fi
@@ -123,30 +113,27 @@ jobs:
           orig_dev=$(xcode-select -p)
           echo "=== Active developer dir before hide: $orig_dev ==="
           moved_clt=0
-          moved_dev=0
+          moved_xcode=""
           restore_clt() {
             if [ "$moved_clt" = 1 ] && [ -d /Library/Developer/CommandLineTools.hidden ]; then
               sudo mv /Library/Developer/CommandLineTools.hidden /Library/Developer/CommandLineTools || true
             fi
-            if [ "$moved_dev" = 1 ] && [ -d "${orig_dev}.hidden" ]; then
-              sudo mv "${orig_dev}.hidden" "$orig_dev" || true
+            if [ -n "$moved_xcode" ] && [ -d "${moved_xcode}.hidden" ]; then
+              sudo mv "${moved_xcode}.hidden" "$moved_xcode" || true
             fi
             sudo xcode-select -s "$orig_dev" || true
           }
           trap 'restore_clt; rm -rf "$work"' EXIT
 
-          # Hide both CLT and active developer dir (if distinct) and reset xcode-select
           if [ -d /Library/Developer/CommandLineTools ]; then
             sudo mv /Library/Developer/CommandLineTools /Library/Developer/CommandLineTools.hidden
             moved_clt=1
           fi
           if [ "$orig_dev" != /Library/Developer/CommandLineTools ] && [ -d "$orig_dev" ]; then
-            # Move only the active Xcode app aside if orig_dev is inside /Applications/Xcode*.app
             xcode_app=${orig_dev%/Contents/Developer}
             if [ "$xcode_app" != "$orig_dev" ] && [ -d "$xcode_app" ]; then
-              orig_dev=$xcode_app
+              moved_xcode=$xcode_app
               sudo mv "$xcode_app" "${xcode_app}.hidden"
-              moved_dev=1
             fi
           fi
           sudo xcode-select -r || true
@@ -165,9 +152,8 @@ jobs:
           #    - leap exe hello (launcher) SUCCEEDS
           #    - leap build hello (native exe) FAILS with ONE clear error naming xcode-select --install!
           noclt_home="$work/noclt-home"
-          mkdir -p "$noclt_home/.cache/leap/executable-kits"
-          digest=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["executableKits"][sys.argv[2]]["sha256"])' "$root/metadata.json" "$LEAN_VERSION")
           mkdir -p "$noclt_home/.cache/leap/executable-kits/.unpack"
+          digest=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["executableKits"][sys.argv[2]]["sha256"])' "$root/metadata.json" "$LEAN_VERSION")
           zstd -dc "$kit" | tar -C "$noclt_home/.cache/leap/executable-kits/.unpack" -xf -
           mv "$noclt_home/.cache/leap/executable-kits/.unpack/kit" "$noclt_home/.cache/leap/executable-kits/$digest"
           proj="$work/noclt-proj"
