@@ -5768,38 +5768,20 @@ pub(super) struct Lane {
     starved: Option<std::time::Instant>,
 }
 
-/// An inotify watch on the checkpoint directory for created claims and published modules.
-struct Watch(fs::File);
+/// A directory watch on the checkpoint directory for created claims and published modules.
+struct Watch(leap_sys::fs::DirWatch);
 
 impl Watch {
     fn new(dir: &Path) -> Self {
-        let file = leap_sys::fs::watch_dir_created(dir)
+        let watch = leap_sys::fs::watch_dir_created(dir)
             .unwrap_or_else(|e| panic!("watch {}: {e}", dir.display()));
-        Watch(file)
+        Watch(watch)
     }
 
     /// Take the events so far, passing `seen` the name of each entry created or moved into the directory; false when
-    /// the kernel dropped some (its queue overflowed), so that only a scan of the directory sees them all.
-    fn drain(&self, mut seen: impl FnMut(&[u8])) -> bool {
-        use std::io::Read;
-        let mut buf = [0u8; 4096];
-        let mut complete = true;
-        loop {
-            let n = match (&self.0).read(&mut buf) {
-                Ok(n) if n > 0 => n,
-                _ => return complete,
-            };
-            let mut at = 0;
-            while at < n {
-                // `struct inotify_event`: wd, mask, cookie, len, then `len` bytes of NUL-padded name.
-                let mask = u32::from_ne_bytes(buf[at + 4..at + 8].try_into().unwrap());
-                let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap()) as usize;
-                let name = &buf[at + 16..at + 16 + len];
-                if mask & libc::IN_Q_OVERFLOW != 0 { complete = false; }
-                seen(&name[..name.iter().position(|&b| b == 0).unwrap_or(len)]);
-                at += 16 + len;
-            }
-        }
+    /// names were dropped or unavailable, so that only a scan of the directory sees them all.
+    fn drain(&self, seen: impl FnMut(&[u8])) -> bool {
+        self.0.drain(seen)
     }
 
     /// Block until an event arrives after the last drain, or `timeout` passes.
