@@ -171,14 +171,15 @@ jobs:
           ln -s "$PWD/leap/target" "$WORK/src/leap/target"
           rm -rf "$WORK/src/leap/target/measure"
           (
+            set +euo pipefail
             while true; do
               sleep 60
               echo "--- $(date -u +%T) top RSS processes ---"
-              ps -axo pid,pcpu,rss,command | sort -k3 -rn | head -n 6 | cut -c1-140
+              ps -axo pid,pcpu,rss,command | sort -k3 -rn | awk 'NR<=6 {print substr($0, 1, 140)}'
             done
           ) &
           MON_PID=$!
-          PS4='+ $(date -u +%T) ' bash -x release/build.sh "$WORK/src" "$SET" "$WORK/release"
+          CARGO_PROFILE_MEASURE_LTO=thin PS4='+ $(date -u +%T) ' bash -x release/build.sh "$WORK/src" "$SET" "$WORK/release"
           kill "$MON_PID" 2>/dev/null || true
           MON_PID=
           ls -la "$WORK/release"
