@@ -27,15 +27,18 @@ pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraMod
 /// The extension of a module's documentation, whose entries hold their places in the source file.
 pub(crate) const MODULE_DOCS: &str = "_private.Lean.DocString.Extension.0.Lean.moduleDocExt";
 const RANGES: &str = "Lean.declRangeExt";
+/// The extension of the namespaces, by name. Lean code that gets its state gets all of them.
+const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
 /// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
 const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
     "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
 /// Extensions by whose entries a declaration does something in every importer.
 const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lean.exportAttr"];
 
-/// Whether the entries of extension `ext` are those of declarations and are only asked for by a declaration's name.
+/// Whether the entries of extension `ext` are those of declarations or namespaces and are only asked for by their names, unless Lean
+/// code gets them whole.
 pub(crate) fn is_by_name(ext: &str) -> bool {
-    ext != MODULE_USES && ext != MODULE_DOCS && (THEOREM_EXTS.contains(&ext) || crate::elab::lean_meta::ignores_imported_entries(ext))
+    ext == NAMESPACES || ext != MODULE_USES && ext != MODULE_DOCS && (THEOREM_EXTS.contains(&ext) || crate::elab::lean_meta::ignores_imported_entries(ext))
 }
 
 /// The declarations in which two artifacts differ.

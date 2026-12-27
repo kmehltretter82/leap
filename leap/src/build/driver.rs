@@ -81,13 +81,17 @@ fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from:
         all.sort_unstable();
         all
     };
+    let mut before = hashes(names.base_len().max(1)..from);
+    before.extend(asked.before);
+    before.sort_unstable();
+    before.dedup();
     let mut own = hashes(from..names.len());
     own.extend(asked.names);
     own.sort_unstable();
     own.dedup();
     let mut bytes = Vec::new();
     let got = crate::asked::got_names().into_iter().filter(|&i| (i as usize) < names.len()).map(|i| names.lean_hash(crate::name::Name(i))).collect();
-    for part in [hashes(names.base_len().max(1)..from), own, asked.missed, got, asked.proofs.into_iter().collect()] {
+    for part in [before, own, asked.missed, got, asked.proofs.into_iter().collect()] {
         bytes.extend((part.len() as u64).to_le_bytes());
         bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
     }
@@ -1354,6 +1358,7 @@ fn build_with(
     // Where the modules' records of what they asked for go.
     let asked_dir = std::env::var_os("LEAP_ASKED").map(std::path::PathBuf::from);
     let asked_from = cx.e.m.st.names.len();
+    crate::asked::builds_begin();
     let mut sequential = if stripe.is_some() && lane.is_some() { Vec::new() } else { order.clone() }.into_iter();
     // The module this process built last: a lane's process leaves what it learned under its name.
     let mut built_module: Option<String> = None;

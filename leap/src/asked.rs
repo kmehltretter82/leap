@@ -19,7 +19,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 static GOT: OnceLock<Box<[AtomicU64]>> = OnceLock::new();
 /// How many names [`GOT`] has room for.
 const GOT_NAMES: usize = 1 << 26;
-static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None, proofs: BTreeSet::new(), readers: 0, listed: BTreeMap::new() });
+static STATE: Mutex<State> = Mutex::new(State { before: Vec::new(), names: Vec::new(), missed: None, proofs: BTreeSet::new(), readers: 0, listed: BTreeMap::new() });
 
 /// The mark of a module that read where an imported declaration lies in its source file. It matters only where one moved.
 pub(crate) const SOURCE_RANGE: &str = "a source range";
@@ -31,6 +31,8 @@ pub(crate) const MODULE_USES: &str = "the modules an import uses";
 pub(crate) fn entries_of(ext: &str) -> String { format!("entries of {ext}") }
 
 struct State {
+    /// Lean's hashes of the names that readers interned before the process began to build modules, loading what they import.
+    before: Vec<u64>,
     /// Lean's hashes of the names that readers interned.
     names: Vec<u64>,
     /// Lean's hashes of the names that a lookup did not find.
@@ -45,6 +47,8 @@ struct State {
 
 /// A module's record.
 pub(crate) struct Asked {
+    /// Lean's hashes of the names that readers interned before the process began to build modules.
+    pub(crate) before: Vec<u64>,
     /// Lean's hashes of the names that readers interned, and of those whose code ran ([`lean_rt::interp::bound`]).
     pub(crate) names: Vec<u64>,
     /// Lean's hashes of the names that a lookup did not find. A lookup of a longer name stops at the first part that is
@@ -62,6 +66,15 @@ pub(crate) fn begin() {
     lean_rt::interp::record_bound();
     GOT.get_or_init(|| (0..GOT_NAMES / 64).map(|_| AtomicU64::new(0)).collect());
     ON.store(true, Release);
+}
+
+/// The process builds modules from here on. The names of what it has loaded are known, and none of them was asked for but by the
+/// lookups that are noted.
+pub(crate) fn builds_begin() {
+    if !on() { return; }
+    let mut state = STATE.lock().unwrap();
+    let names = std::mem::take(&mut state.names);
+    state.before.extend(names);
 }
 
 #[inline(always)]
@@ -96,6 +109,7 @@ pub(crate) fn so_far() -> Option<Asked> {
     if !on() { return None; }
     let state = STATE.lock().unwrap();
     Some(Asked {
+        before: state.before.clone(),
         names: state.names.iter().copied().chain(lean_rt::interp::bound()).collect(),
         missed: state.missed.iter().flatten().copied().collect(),
         proofs: state.proofs.clone(),
