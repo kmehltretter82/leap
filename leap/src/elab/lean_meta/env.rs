@@ -15604,10 +15604,10 @@ fn reverse_field_lookup_names<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, field: &
         let mut matches: Vec<Name> = {
             let m = &rt.elab().m;
             let names = &m.st_ref().names;
+            crate::asked::listed("names with a component");
             let Some(sym) = names.find_sym(field) else {
                 return Ok(Some(Vec::new()));
             };
-            crate::asked::listed("names with a component");
             let mut candidates = Vec::new();
             for id in 1..names.len() as u32 {
                 let n = Name(id);

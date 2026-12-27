@@ -91,6 +91,25 @@ fn intern(names: &mut Names, name: Ref<'static, lean_rt::views::Name>) -> Name {
     })
 }
 
+/// The entries that `tables` has for extension `ext`.
+fn table(tables: &Tables, ext: &str) -> Option<Ref<'static>> { tables.iter().find(|(e, _)| e == ext).map(|e| e.1) }
+
+/// The entries of a table with the names of their declarations.
+fn keyed(names: &mut Names, entries: Option<Ref<'static>>) -> Vec<(Option<Name>, Ref<'static>)> {
+    entries.into_iter().flat_map(elements).map(|e| (key(e).map(|name| intern(names, name)), e)).collect()
+}
+
+/// The entries of the table of extension `ext` by the names of their declarations. A table that has an entry without one, or
+/// two of a name, is not by name after all.
+fn by_name(names: &mut Names, ext: &str, entries: Option<Ref<'static>>) -> Result<FxHashMap<Name, Ref<'static>>, String> {
+    let mut found = FxHashMap::default();
+    for (name, entry) in keyed(names, entries) {
+        let name = name.ok_or_else(|| format!("an entry without a name of {ext}"))?;
+        if found.insert(name, entry).is_some() { return Err(format!("two entries of a name of {ext}")); }
+    }
+    Ok(found)
+}
+
 /// The declaration that a record is of, for the records that are only asked for by a declaration's name.
 fn record_name(r: &Record) -> Option<Name> {
     match r {
@@ -171,13 +190,12 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     // The code of a declaration has names of its own too, which no constant has.
     for (old, new) in old_entries.iter().zip(&new_entries) {
         for ext in CODE {
-            let of = |tables: &Tables| tables.iter().filter(|(e, _)| e == ext).flat_map(|(_, es)| elements(*es))
-                .filter_map(|e| Some((lean_rt::name::hash(key(e)?), e))).collect::<FxHashMap<u64, Ref<'static>>>();
-            let (old, new) = (of(old), of(new));
-            for (hash, &e) in old.iter().filter(|(hash, _)| !new.contains_key(hash)).chain(&new) {
-                if old.get(hash).zip(new.get(hash)).is_some_and(|(a, b)| same_data(*a, *b)) { continue; }
-                let name = intern(&mut names, key(e).expect("an entry of code"));
-                if !old.contains_key(hash) && !had.contains(&name) { added.insert(name); } else if !added.contains(&name) { changed.insert(name); }
+            let (old, new) = (table(old, ext), table(new, ext));
+            if old.zip(new).is_some_and(|(a, b)| same_data(a, b)) { continue; }
+            let (old, new) = (by_name(&mut names, ext, old)?, by_name(&mut names, ext, new)?);
+            for &name in old.keys().filter(|name| !new.contains_key(name)).chain(new.keys()) {
+                if old.get(&name).zip(new.get(&name)).is_some_and(|(a, b)| same_data(*a, *b)) { continue; }
+                if !old.contains_key(&name) && !had.contains(&name) { added.insert(name); } else if !added.contains(&name) { changed.insert(name); }
             }
         }
     }
@@ -199,13 +217,10 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     changed.extend(tags(&old_records).symmetric_difference(&tags(&new_records)).map(|(n, _)| *n).filter(|n| proofs.contains_key(n)));
     for (old, new) in old_entries.iter().zip(&new_entries) {
         for ext in THEOREM_EXTS.iter().filter(|ext| **ext != RANGES) {
-            let of = |tables: &Tables| tables.iter().filter(|(e, _)| e == ext).flat_map(|(_, es)| elements(*es))
-                .filter_map(|e| Some((lean_rt::name::hash(key(e)?), e))).collect::<FxHashMap<u64, Ref<'static>>>();
-            let (old, new) = (of(old), of(new));
-            changed.extend(proofs.keys().filter(|n| {
-                let hash = names.lean_hash(**n);
-                match (old.get(&hash), new.get(&hash)) { (Some(a), Some(b)) => !same_data(*a, *b), (a, b) => a.is_some() != b.is_some() }
-            }));
+            let (old, new) = (table(old, ext), table(new, ext));
+            if proofs.is_empty() || old.zip(new).is_some_and(|(a, b)| same_data(a, b)) { continue; }
+            let (old, new) = (by_name(&mut names, ext, old)?, by_name(&mut names, ext, new)?);
+            changed.extend(proofs.keys().filter(|n| match (old.get(n), new.get(n)) { (Some(a), Some(b)) => !same_data(*a, *b), (a, b) => a.is_some() != b.is_some() }));
         }
     }
     proofs.retain(|n, _| !changed.contains(n));
@@ -265,14 +280,12 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
         if !equal { return Err(format!("the module's {field}")); }
     }
 
-    let hashes = |of: &FxHashSet<Name>| of.iter().map(|&n| names.lean_hash(n)).collect::<FxHashSet<u64>>();
-    let (added_hashes, changed_hashes) = (hashes(&added), hashes(&changed));
     let mut differing = BTreeSet::new();
     for (old, new) in old_entries.iter().zip(&new_entries) {
         let order = |t: &Tables| t.iter().map(|(ext, _)| ext.clone()).filter(|ext| !is_by_name(ext) && ext != MODULE_USES && ext != MODULE_DOCS).collect::<Vec<_>>();
         if order(old) != order(new) { return Err("the extensions with entries".into()); }
         for ext in old.iter().chain(new).map(|(ext, _)| ext.as_str()).collect::<BTreeSet<_>>() {
-            let (a, b) = (old.iter().find(|(e, _)| e == ext).map(|e| e.1), new.iter().find(|(e, _)| e == ext).map(|e| e.1));
+            let (a, b) = (table(old, ext), table(new, ext));
             if let (Some(a), Some(b)) = (a, b) && same_data(a, b) { continue; }
             differing.insert(ext.to_owned());
             if ext == MODULE_USES { other_uses = true; continue; }
@@ -285,12 +298,14 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
                 continue;
             }
             if !is_by_name(ext) { return Err(format!("entries of {ext}")); }
-            let hash = |e: &Ref<'static>| key(*e).map(lean_rt::name::hash);
-            if EFFECTS.contains(&ext) && b.into_iter().flat_map(elements).any(|e| hash(&e).is_some_and(|h| added_hashes.contains(&h))) {
+            let (a, b) = (keyed(&mut names, a), keyed(&mut names, b));
+            if a.iter().chain(&b).any(|(name, _)| name.is_none()) { return Err(format!("an entry without a name of {ext}")); }
+            if EFFECTS.contains(&ext) && b.iter().any(|(name, _)| name.is_some_and(|n| added.contains(&n))) {
                 return Err(format!("an added declaration that acts on import: {ext}"));
             }
-            let left = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements)
-                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && (ext == MATCHERS || RECURSION.contains(&ext) || THEOREM_EXTS.contains(&ext) || CODE.contains(&ext)))).collect::<Vec<_>>();
+            let may_change = ext == MATCHERS || RECURSION.contains(&ext) || THEOREM_EXTS.contains(&ext) || CODE.contains(&ext);
+            let left = |t: Vec<(Option<Name>, Ref<'static>)>| t.into_iter().filter(|(name, _)| !name.is_some_and(|n| added.contains(&n) || may_change && changed.contains(&n)))
+                .map(|(_, e)| e).collect::<Vec<_>>();
             let (a, b) = (left(a), left(b));
             if a.len() != b.len() { return Err(format!("entries of {ext}")); }
             for (x, y) in a.iter().zip(&b) {

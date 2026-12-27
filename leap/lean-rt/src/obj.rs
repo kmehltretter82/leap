@@ -3805,6 +3805,19 @@ mod tests {
     /// `Ref::cell_size` is the bytes the allocator took for the object: for each kind, what this thread's live
     /// small-object bytes grew by when it was allocated.
     #[test]
+    fn a_failed_comparison_leaves_no_pair_as_equal() {
+        let array = |n: usize| Obj::array_of([Obj::<Any>::scalar(n)]).erase();
+        let outer = |n: usize| Obj::array_of([array(7), array(n)]).erase();
+        let (a, b, c) = (outer(1), outer(2), outer(1));
+        let mut equal = rustc_hash::FxHashSet::default();
+        for _ in 0..2 { assert!(!a.borrow().same_plain_data(b.borrow(), &mut equal)); }
+        assert!(equal.is_empty());
+        for _ in 0..2 { assert!(a.borrow().same_plain_data(c.borrow(), &mut equal)); }
+        assert!(!equal.is_empty());
+        assert!(!a.borrow().same_plain_data(b.borrow(), &mut equal));
+    }
+
+    #[test]
     fn mark_mt_and_persistent_traverse_ref_and_thunk_cells() {
         let ref_mt = Obj::new_cell(Obj::string("ref-mt-val"));
         mark_mt(ref_mt.borrow().0);
@@ -4785,17 +4798,17 @@ impl<'a> Ref<'a> {
     }
 
     /// Whether two values are the same plain data, of any depth: constructors, scalars, strings, numbers, arrays, and the
-    /// values of evaluated thunks and completed tasks. `equal` holds the pairs of addresses found equal so far, for values
-    /// that stay where they are. Returns `false` on everything else, unless it is one object.
+    /// values of evaluated thunks and completed tasks. `equal` holds the pairs of addresses of earlier values that were the same,
+    /// for values that stay where they are; a comparison adds its pairs only if it ends with `true`. Returns `false` on
+    /// everything else, unless it is one object.
     pub fn same_plain_data(self, other: Ref<'_>, equal: &mut rustc_hash::FxHashSet<(usize, usize)>) -> bool {
         let mut left = vec![(self, other)];
-        let mut found = Vec::new();
+        let mut met = rustc_hash::FxHashSet::default();
         while let Some((a, b)) = left.pop() {
             if a.same(b) { continue; }
             if a.is_scalar() || b.is_scalar() { return false; }
             let pair = (a.addr(), b.addr());
-            if !equal.insert(pair) { continue; }
-            found.push(pair);
+            if equal.contains(&pair) || !met.insert(pair) { continue; }
             let same = if let (Some((_, xs, p)), Some((_, ys, q))) = (a.ctor_parts(), b.ctor_parts()) {
                 left.extend(xs.iter().copied().zip(ys.iter().copied()));
                 a.header().zip(b.header()).is_some_and(|(x, y)| x.tag == y.tag) && xs.len() == ys.len() && p == q
@@ -4815,11 +4828,9 @@ impl<'a> Ref<'a> {
             } else {
                 a.big_number().zip(b.big_number()).is_some_and(|(x, y)| x == y)
             };
-            if !same {
-                for pair in found { equal.remove(&pair); }
-                return false;
-            }
+            if !same { return false; }
         }
+        equal.extend(met);
         true
     }
 
