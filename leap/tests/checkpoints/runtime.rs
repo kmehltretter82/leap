@@ -1582,9 +1582,9 @@ fn lean_patch_version_selection_and_cache_isolation() {
     }
     let src = "\
 import Lean
-#eval IO.println s!\"ELAB:{Lean.versionString}:{Lean.githash}:{Lean.openSSLVersion}:{Lean.openSSLLinkedVersion}\"
+#eval IO.println s!\"ELAB:{Lean.versionString}:{Lean.version.isRelease}:{Lean.version.specialDesc}:{Lean.toolchain}:{Lean.githash}:{Lean.openSSLVersion}:{Lean.openSSLLinkedVersion}\"
 def main : IO Unit :=
-  IO.println s!\"RUN:{Lean.versionString}:{Lean.githash}:{Lean.openSSLVersion}:{Lean.openSSLLinkedVersion}\"
+  IO.println s!\"RUN:{Lean.versionString}:{Lean.version.isRelease}:{Lean.version.specialDesc}:{Lean.toolchain}:{Lean.githash}:{Lean.openSSLVersion}:{Lean.openSSLLinkedVersion}\"
 ";
     let mk_proj = |name: &str, tc: Option<&str>| {
         let dir = root.join(name);
@@ -1647,19 +1647,65 @@ def main : IO Unit :=
     // Build base, then newest, then default in the SAME shared HOME user cache: each gets its own identity.
     for (dir, patch) in [(&p_base, base), (&p_newest, newest), (&p_default, newest)] {
         let (ok, out, err) = run_in(dir, &["build"]);
-        let ver_str = format!("{}, commit {}", patch.version, patch.githash);
-        let elab_want = format!("ELAB:{ver_str}:{}:{}:{}", patch.githash, patch.openssl_version, patch.openssl_version);
+        let (ver_str, tc_str) = (patch.version_string(), patch.toolchain());
+        let elab_want = format!(
+            "ELAB:{ver_str}:{}:{}:{tc_str}:{}:{}:{}",
+            patch.is_release, patch.special_desc, patch.githash, patch.openssl_version, patch.openssl_version
+        );
         assert!(ok, "build in {} failed:\n{out}\n{err}", dir.display());
         assert!(format!("{out}{err}").contains(&elab_want), "missing {elab_want:?} in {}:\n{out}\n{err}", dir.display());
 
+        // Cross-check against the installed stock Lean binary whenever present.
+        let stock_lean = real_elan.join("toolchains").join(format!("leanprover--lean4---v{}", patch.version)).join("bin/lean");
+        if stock_lean.is_file() {
+            let mut stock_cmd = Command::new(&stock_lean);
+            stock_cmd.arg("--stdin").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            let mut child = stock_cmd.spawn().expect("spawn stock lean");
+            use std::io::Write as _;
+            child.stdin.take().unwrap().write_all(
+                b"import Lean\n#eval IO.println s!\"STOCK:{Lean.versionString}:{Lean.version.isRelease}:{Lean.version.specialDesc}:{Lean.toolchain}:{Lean.githash}\"\n"
+            ).unwrap();
+            let sout = child.wait_with_output().expect("stock lean output");
+            assert!(sout.status.success(), "stock lean failed for {}: {}", patch.version, String::from_utf8_lossy(&sout.stderr));
+            let stock_want = format!("STOCK:{ver_str}:{}:{}:{tc_str}:{}", patch.is_release, patch.special_desc, patch.githash);
+            let stock_stdout = String::from_utf8_lossy(&sout.stdout);
+            assert!(stock_stdout.contains(&stock_want), "stock {} output {stock_stdout:?} did not match {stock_want:?}", patch.version);
+        }
+
         let (ok, out, err) = run_in(dir, &["exe", "app"]);
-        let run_want = format!("RUN:{ver_str}:{}:{}:{}", patch.githash, patch.openssl_version, patch.openssl_version);
+        let run_want = format!(
+            "RUN:{ver_str}:{}:{}:{tc_str}:{}:{}:{}",
+            patch.is_release, patch.special_desc, patch.githash, patch.openssl_version, patch.openssl_version
+        );
         assert!(ok && out.contains(&run_want), "exe in {} expected {run_want:?}:\n{out}\n{err}", dir.display());
 
         let (ok, out, err) = run_in(dir, &["export", "App"]);
         let meta_want = format!("\"githash\":\"{}\",\"version\":\"{}\"", patch.githash, patch.version);
         assert!(ok && out.contains(&meta_want), "export in {} expected {meta_want:?}:\n{out}\n{err}", dir.display());
     }
+
+    // Custom Lake target (`lakefile.lean`) sees stock's `Lean.versionString`, `Lean.version.isRelease`, and `Lean.toolchain` (#1242).
+    let p_custom = root.join("p_custom");
+    fs::create_dir(&p_custom).unwrap();
+    fs::write(p_custom.join("lean-toolchain"), format!("leanprover/lean4:v{}\n", base.version)).unwrap();
+    fs::write(
+        p_custom.join("lakefile.lean"),
+        concat!(
+            "import Lake\n",
+            "open Lake DSL\n",
+            "package seed\n",
+            "@[default_target] target prepareSeed pkg : System.FilePath := Job.async do\n",
+            "  let out := pkg.buildDir / \"build-info.txt\"\n",
+            "  IO.FS.createDirAll pkg.buildDir\n",
+            "  IO.FS.writeFile out s!\"app built with Lean {Lean.versionString} | {Lean.version.isRelease} | {Lean.toolchain}\\n\"\n",
+            "  return out\n",
+        ),
+    ).unwrap();
+    let (ok, out, err) = run_in(&p_custom, &["build"]);
+    assert!(ok, "custom lakefile.lean target build failed:\n{out}\n{err}");
+    let info_txt = fs::read_to_string(p_custom.join(".lake/build/build-info.txt")).expect("build-info.txt");
+    let (base_ver_str, base_tc_str) = (base.version_string(), base.toolchain());
+    assert_eq!(info_txt, format!("app built with Lean {base_ver_str} | {} | {base_tc_str}\n", base.is_release));
 
     // Running base's built executable directly from `p_newest`'s directory still preserves base's patch identity.
     let mut direct = Command::new(p_base.join(".lake/build/bin/app"));
@@ -1670,16 +1716,18 @@ def main : IO Unit :=
         .current_dir(&p_newest);
     let direct_out = run_fixture_command(&mut direct);
     let direct_text = String::from_utf8_lossy(&direct_out.stdout);
-    let base_ver_str = format!("{}, commit {}", base.version, base.githash);
-    let base_run_want = format!("RUN:{base_ver_str}:{}:{}:{}", base.githash, base.openssl_version, base.openssl_version);
+    let base_run_want = format!(
+        "RUN:{base_ver_str}:{}:{}:{base_tc_str}:{}:{}:{}",
+        base.is_release, base.special_desc, base.githash, base.openssl_version, base.openssl_version
+    );
     assert!(direct_out.status.success() && direct_text.contains(&base_run_want),
         "direct exe run expected {base_run_want:?}, got:\n{direct_text}\n{}", String::from_utf8_lossy(&direct_out.stderr));
 
     // `leap env lean --run` inside `p_newest` elaborates and runs under the newest patch.
-    let newest_ver_str = format!("{}, commit {}", newest.version, newest.githash);
-    fs::write(p_newest.join("Script.lean"), "def main : IO Unit := IO.println s!\"SCRIPT:{Lean.versionString}\"\n").unwrap();
+    let (newest_ver_str, newest_tc_str) = (newest.version_string(), newest.toolchain());
+    fs::write(p_newest.join("Script.lean"), "def main : IO Unit := IO.println s!\"SCRIPT:{Lean.versionString}:{Lean.toolchain}\"\n").unwrap();
     let (ok, out, err) = run_in(&p_newest, &["env", "lean", "--run", "Script.lean"]);
-    let script_want = format!("SCRIPT:{newest_ver_str}");
+    let script_want = format!("SCRIPT:{newest_ver_str}:{newest_tc_str}");
     assert!(ok && out.contains(&script_want),
         "env lean --run in p_newest expected {script_want:?}, got:\n{out}\n{err}");
 
@@ -1755,7 +1803,10 @@ def main : IO Unit :=
         "jsonrpc": "2.0", "method": "textDocument/didOpen",
         "params": { "textDocument": { "uri": file_uri, "languageId": "lean4", "version": 1, "text": src } }
     }));
-    let lsp_want = format!("ELAB:{newest_ver_str}:{}:{}:{}", newest.githash, newest.openssl_version, newest.openssl_version);
+    let lsp_want = format!(
+        "ELAB:{newest_ver_str}:{}:{}:{newest_tc_str}:{}:{}:{}",
+        newest.is_release, newest.special_desc, newest.githash, newest.openssl_version, newest.openssl_version
+    );
     let mut saw_diag = false;
     let mut seen_diags = Vec::new();
     while let Some(msg) = read_lsp(&mut lsp_out) {

@@ -6619,11 +6619,12 @@ pub(crate) fn prepare_script_cache() -> Result<(), String> {
         return Ok(());
     }
     let Some(home) = read_only_home()? else { return Ok(()) };
-    let dir = std::env::temp_dir().join(format!("leap-run-{}-{}", std::process::id(), unique_suffix()));
-    let made = std::fs::create_dir(&dir).and_then(|()| {
-        leap_sys::process::remove_dir_at_exit(dir.clone());
-        RUN_CACHE_LINKED.iter().try_for_each(|sub| link_tree(&home.join(sub), &dir.join(sub)))
-    });
+    let parent = std::env::temp_dir();
+    let prefix = format!("leap-run-{}", std::process::id());
+    let dir = leap_sys::fs::create_private_dir(&parent, &prefix)
+        .map_err(|e| format!("{} is read-only and no cache could be made in {}: {e}", home.display(), parent.join(&prefix).display()))?;
+    leap_sys::process::remove_dir_at_exit(dir.clone());
+    let made = RUN_CACHE_LINKED.iter().try_for_each(|sub| link_tree(&home.join(sub), &dir.join(sub)));
     made.map_err(|e| format!("{} is read-only and no cache could be made in {}: {e}", home.display(), dir.display()))?;
     leap_sys::process::set_env_var(RUN_CACHE_DIR, &dir);
     Ok(())
