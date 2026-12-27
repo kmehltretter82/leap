@@ -56,7 +56,7 @@ jobs:
                   char *argv[] = { fdpath, NULL };
                   char *envp[] = { NULL };
                   execve(fdpath, argv, envp);
-                  printf("execve(%s) failed: errno=%d (%s)\n", fdpath, errno, strerror(errno));
+                  fprintf(stderr, "execve(%s) failed: errno=%d (%s)\n", fdpath, errno, strerror(errno));
                   _exit(42);
               }
               int st = 0;
@@ -108,11 +108,14 @@ jobs:
               pid_t pid = atoi(argv[1]);
               mach_port_t task = MACH_PORT_NULL;
               kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
+              printf("caller_cs=0x%08x target=%d task_for_pid=%d(%s)",
+                     myflags, pid, kr, kr == KERN_SUCCESS ? "OK" : "FAIL");
+              fflush(stdout);
               int pr = ptrace(PT_ATTACH, pid, 0, 0);
               int pe = errno;
               if (pr == 0) ptrace(PT_DETACH, pid, 0, 0);
-              printf("caller_cs=0x%08x target=%d task_for_pid=%d(%s) ptrace=%d(errno=%d)\n",
-                     myflags, pid, kr, kr == KERN_SUCCESS ? "OK" : "FAIL", pr, pe);
+              printf(" ptrace=%d(errno=%d)\n", pr, pe);
+              fflush(stdout);
               return 0;
           }
           EOF
@@ -151,7 +154,14 @@ jobs:
             local line
             line=$(cat ready.txt)
             echo -n "[$cname -> $tname ($mode)] ($line): "
-            ./"$cname" "$tpid" || echo "caller exited $?"
+            python3 - "$cname" "$tpid" <<'PY'
+          import subprocess, sys
+          try:
+              r = subprocess.run(["./" + sys.argv[1], sys.argv[2]], timeout=4, capture_output=True, text=True)
+              print(f"rc={r.returncode} out={r.stdout.strip()!r} err={r.stderr.strip()!r}")
+          except subprocess.TimeoutExpired as e:
+              print(f"TIMEOUT out={e.stdout!r} err={e.stderr!r}")
+          PY
             kill -9 "$tpid" 2>/dev/null || true
             wait "$tpid" 2>/dev/null || true
             rm -f ready.txt
@@ -164,13 +174,20 @@ jobs:
             done
           done
 
-          echo "--- Also test Apple lldb attach (with PT_DENY_ATTACH) ---"
+          echo "--- Also test Apple lldb attach (with PT_DENY_ATTACH, 8s timeout) ---"
           for target in t_plain t_hardened t_gta; do
             ./"$target" deny > ready.txt &
             tpid=$!
             for _ in $(seq 1 50); do [ -s ready.txt ] && break; sleep 0.05; done
             echo "[lldb -> $target (deny)] ($(cat ready.txt)):"
-            lldb --batch -o "process attach --pid $tpid" -o "detach" 2>&1 | tail -5 || true
+            python3 - "$tpid" <<'PY'
+          import subprocess, sys
+          try:
+              r = subprocess.run(["lldb", "--batch", "-o", f"process attach --pid {sys.argv[1]}", "-o", "detach"], timeout=8, capture_output=True, text=True)
+              print(f"rc={r.returncode}\n{(r.stdout + r.stderr)[-500:]}")
+          except subprocess.TimeoutExpired as e:
+              print(f"TIMEOUT")
+          PY
             kill -9 "$tpid" 2>/dev/null || true
             wait "$tpid" 2>/dev/null || true
             rm -f ready.txt
