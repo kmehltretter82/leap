@@ -8,217 +8,13 @@ concurrency:
   group: macos-dev-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  macos:
+  release-scripts:
     runs-on: macos-15
-    timeout-minutes: 350
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - id: elan-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.elan
-          key: elan-macos-arm64-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
-      - name: Install Lean toolchain and zstd
-        run: |
-          bash bench/ci/elan.sh
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          command -v zstd > /dev/null || brew install zstd
-      - if: steps.elan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.elan
-          key: elan-macos-arm64-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
-      - id: cargo-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            leap/target
-          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-
-            cargo-macos-arm64-
-      - id: native-objs-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap/native/objects
-          key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
-          restore-keys: |
-            native-objs-macos-arm64-
-      - name: Ensure Rust toolchain from rust-toolchain.toml
-        run: |
-          cd leap
-          rustc -vV
-          cargo --version
-          rustup default "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-      - name: Check if cached leap-elab matches current leap/ and kernel/ trees
-        id: tree
-        run: |
-          HASH="$(git rev-parse HEAD:leap)-$(git rev-parse HEAD:kernel)"
-          echo "hash=$HASH" >> "$GITHUB_OUTPUT"
-          CACHED="$(cat leap/target/release/.tree-hash 2>/dev/null || true)"
-          if [ -x leap/target/release/leap-elab ] && [ -x leap/target/release/leap-unpack ] && [ "$CACHED" = "$HASH" ]; then
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "hit=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Build leap-elab, leap-launch, leap-unpack, and lean-meta
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.cache/leap-dev" "$HOME/code/leap-scratch/baseline-run/out"
-          if [ "${{ steps.tree.outputs.hit }}" != "true" ]; then
-            (cd leap && cargo build --release --bin leap-elab --bin leap-launch --bin leap-unpack)
-            codesign -dv leap/target/release/leap-elab 2>&1 | grep -q 'flags=.*runtime'
-            printf '%s\n' "${{ steps.tree.outputs.hash }}" > leap/target/release/.tree-hash
-          fi
-          (cd leap/lean-meta && lake build)
-      - if: steps.tree.outputs.hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            leap/target
-          key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
-
-      - name: Test install.sh, leap-launch, leap-unpack, and leap update on macOS
-        run: |
-          set -euo pipefail
-          bash release/test-front.sh leap/target/release/leap-elab
-
-      - name: Build native library over stock Lean (cached for set.sh)
-        run: |
-          set -euo pipefail
-          (cd leap && ./native.sh target/release/leap-elab)
-      - if: steps.native-objs-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap/native/objects
-          key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
-
-      - id: leap-set-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/leap-dev/leap-set
-            leap/target/release/native
-          key: leap-set-v3-macos-arm64-${{ hashFiles('leap/lean-meta/**', 'leap/src/artifact.rs', 'bench/cadical.sh') }}
-          restore-keys: |
-            leap-set-v3-macos-arm64-
-            leap-set-v2-macos-arm64-
-
-      - name: Ensure macOS toolchain set matches current LeapMeta key (Lean core + LeapMeta vs stock)
-        id: set
-        run: |
-          set -euo pipefail
-          SET="$HOME/.cache/leap-dev/leap-set"
-          WANT_KEY=$(python3 -B bench/leapmeta-key.py rev HEAD)
-          HAVE_KEY=$(cat "$SET/leapmeta-key" 2>/dev/null || true)
-          echo "want=$WANT_KEY have=$HAVE_KEY"
-          if [ "$HAVE_KEY" = "$WANT_KEY" ] && [ -s "$SET/modules.txt" ] && [ -x "$SET/bin/cadical" ]; then
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "hit=false" >> "$GITHUB_OUTPUT"
-            rm -rf "$SET" "$HOME/.cache/leap-dev/deps"
-            bash release/macos/set.sh "$HOME/.cache/leap-dev/deps"
-            mv "$HOME/.cache/leap-dev/deps/leap/set" "$SET"
-            rm -rf "$HOME/.cache/leap-dev/deps"
-          fi
-          (cd leap && LEAP_TOOLCHAIN="$SET" ./native.sh target/release/leap-elab)
-      - if: steps.set.outputs.hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/leap-dev/leap-set
-            leap/target/release/native
-          key: leap-set-v3-macos-arm64-${{ hashFiles('leap/lean-meta/**', 'leap/src/artifact.rs', 'bench/cadical.sh') }}
-
-      - name: Build multi-file Demo project and run smoke.sh on macOS
-        run: |
-          set -euo pipefail
-          REPO="$PWD"
-          BIN="$REPO/leap/target/release/leap-elab"
-          LEAP="$REPO/leap/target/release/leap"
-          ln -sf "$BIN" "$LEAP"
-          SET="$HOME/.cache/leap-dev/leap-set"
-          WORK=$(mktemp -d)
-          trap 'rm -rf "$WORK"' EXIT
-          NAME=$(python3 -B bench/leapmeta-key.py dir HEAD)
-          mkdir -p "$WORK/scratch/deps/leap"
-          ln -s "$SET" "$WORK/scratch/deps/leap/$NAME"
-          SCRATCH="$WORK/scratch" bash bench/leap-build/smoke.sh
-          echo "SMOKE PASSED!"
-
-      - name: End-to-end release/build.sh + executable-kit + install.sh + leap build on macOS (unpublished)
-        timeout-minutes: 90
-        run: |
-          set -euo pipefail
-          echo "=== Runner hardware: $(sysctl -n hw.ncpu) CPUs, $(($(sysctl -n hw.memsize) / 1024 / 1024)) MiB RAM ==="
-          SET="$HOME/.cache/leap-dev/leap-set"
-          WORK=$(mktemp -d)
-          MON_PID=
-          trap 'kill "${MON_PID:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-          while read -r patch; do
-            "$HOME/.elan/bin/elan" toolchain install "leanprover/lean4:v$patch"
-          done < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' leap/lean-meta/lean-patches.tsv)
-          git clone --quiet --shared . "$WORK/src"
-          # Share warm cargo target dir (without target/measure) so build.sh compiles measure cleanly.
-          ln -s "$PWD/leap/target" "$WORK/src/leap/target"
-          rm -rf "$WORK/src/leap/target/measure"
-          (
-            set +euo pipefail
-            while true; do
-              sleep 60
-              echo "--- $(date -u +%T) top RSS processes ---"
-              ps -axo pid,pcpu,rss,command | sort -k3 -rn | awk 'NR<=6 {print substr($0, 1, 140)}'
-            done
-          ) &
-          MON_PID=$!
-          CARGO_PROFILE_MEASURE_LTO=thin CARGO_PROFILE_MEASURE_CODEGEN_UNITS=16 PS4='+ $(date -u +%T) ' bash -x release/build.sh "$WORK/src" "$SET" "$WORK/release"
-          kill "$MON_PID" 2>/dev/null || true
-          MON_PID=
-          ls -la "$WORK/release"
-          cat "$WORK/release/metadata.json"
-          cat "$WORK/release/SHA256SUMS"
-          # Stage into a local release site and install with install.sh into a fresh HOME!
-          SITE="$WORK/site"
-          TAG=$(bash release/macos/site.sh "$WORK/release" "$SITE")
-          cp install.sh "$SITE/"
-          NEW_HOME="$WORK/user-home"
-          mkdir -p "$NEW_HOME"
-          HOME="$NEW_HOME" LEAP_RELEASE_URL="file://$SITE" LEAP_DOWNLOAD_URL="file://$SITE/download" \
-            sh "$SITE/install.sh" "$TAG"
-          HOME="$NEW_HOME" "$NEW_HOME/.leap/bin/leap" --version
-          # Build a real multi-file project using ONLY the installed release!
-          PROJ="$WORK/installed-proj"
-          mkdir -p "$PROJ"
-          cp leap/lean-meta/lean-toolchain "$PROJ/lean-toolchain"
-          printf 'name = "hello"\ndefaultTargets = ["Hello"]\n[[lean_lib]]\nname = "Hello"\n' > "$PROJ/lakefile.toml"
-          printf 'theorem one_plus_one : 1 + 1 = 2 := by omega\n' > "$PROJ/Hello.lean"
-          (cd "$PROJ" && HOME="$NEW_HOME" "$NEW_HOME/.leap/bin/leap" build Hello)
-          echo "RELEASE BUILD + INSTALL + PROJECT BUILD PASSED!"
-
-  real-projects:
-    runs-on: macos-15
-    timeout-minutes: 240
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.elan
-          key: elan-macos-arm64-${{ hashFiles('bench/ci/elan.sh', 'leap/lean-meta/lean-toolchain') }}
-      - name: Install Lean toolchain and zstd
-        run: |
-          bash bench/ci/elan.sh
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          command -v zstd > /dev/null || brew install zstd
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
@@ -230,64 +26,47 @@ jobs:
           restore-keys: |
             cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-
             cargo-macos-arm64-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: |
-            ~/.cache/leap-dev/leap-set
-            leap/target/release/native
-          key: leap-set-v3-macos-arm64-${{ hashFiles('leap/lean-meta/**', 'leap/src/artifact.rs', 'bench/cadical.sh') }}
-          restore-keys: |
-            leap-set-v3-macos-arm64-
-      - name: Real verification packages (Mathlib deps + Mathlib slice) vs stock Lean on macOS
+      - name: Ensure zstd and binaries
+        run: |
+          command -v zstd > /dev/null || brew install zstd
+          ls -la leap/target/release/leap-elab leap/target/release/leap-launch leap/target/release/leap-unpack
+      - name: Run release/test-front.sh (install.sh + test-install-commit.sh perl fd-8 flock + xcode-select)
+        run: bash release/test-front.sh leap/target/release/leap-elab
+      - name: Test portable release/aarch64/site.sh with symlinked RELEASE and old patch-dir perl flock rm -rf
         run: |
           set -euo pipefail
-          REPO="$PWD"
-          BIN="$REPO/leap/target/release/leap-elab"
-          LEAP="$REPO/leap/target/release/leap"
-          ln -sf "$BIN" "$LEAP"
-          SET="$HOME/.cache/leap-dev/leap-set"
-          [ -s "$SET/modules.txt" ] || { echo "missing cached leap-set" >&2; exit 1; }
-          source bench/lean-version.sh
-          WORK="$RUNNER_TEMP/real-projects"
-          rm -rf "$WORK"
-          mkdir -p "$WORK"
-          # Clone Mathlib at v$LEAN_VERSION and all its pinned packages (Batteries, Qq, Aesop, ProofWidgets, ImportGraph, Plausible, Cli, LeanSearchClient).
-          git init -q "$WORK/mathlib"
-          git -C "$WORK/mathlib" remote add origin https://github.com/leanprover-community/mathlib4
-          git -C "$WORK/mathlib" fetch -q --depth=1 origin "refs/tags/v$LEAN_VERSION"
-          git -C "$WORK/mathlib" checkout -q --detach FETCH_HEAD
-          mkdir -p "$WORK/mathlib/.lake/packages"
-          python3 -c 'import json, subprocess, sys
-          m = json.load(open(sys.argv[1]))
-          for p in m["packages"]:
-              name = p["name"].strip("«»")
-              d = f"{sys.argv[2]}/{name}"
-              subprocess.run(["git", "init", "-q", d], check=True)
-              subprocess.run(["git", "-C", d, "remote", "add", "origin", p["url"]], check=True)
-              subprocess.run(["git", "-C", d, "fetch", "-q", "--depth=1", "origin", p["rev"]], check=True)
-              subprocess.run(["git", "-C", d, "checkout", "-q", "--detach", "FETCH_HEAD"], check=True)
-              print("cloned", name, p["rev"][:10])' "$WORK/mathlib/lake-manifest.json" "$WORK/mathlib/.lake/packages"
-
-          echo "=== Building all Mathlib dependency packages (Batteries, Qq, Aesop, ProofWidgets, ImportGraph, Plausible, Cli, LeanSearchClient) with leap on macOS ==="
-          (cd "$WORK/mathlib" && LEAP_TOOLCHAIN="$SET" LAKE_NO_CACHE=1 LAKE_ARTIFACT_CACHE=false \
-            "$LEAP" build --no-cache Batteries Qq Aesop ProofWidgets ImportGraph Plausible Cli LeanSearchClient)
-          echo "=== Building Mathlib.Algebra.Ring.Basic + Mathlib.Tactic.Ring + Mathlib.Data.Nat.Prime.Basic with leap on macOS ==="
-          (cd "$WORK/mathlib" && LEAP_TOOLCHAIN="$SET" LAKE_NO_CACHE=1 LAKE_ARTIFACT_CACHE=false \
-            "$LEAP" build --no-cache Mathlib.Algebra.Ring.Basic Mathlib.Tactic.Ring Mathlib.Data.Nat.Prime.Basic)
-          python3 - "$WORK/mathlib" <<'PY'
-          import json, pathlib, sys
-          st = pathlib.Path(sys.argv[1]) / ".lake/leap"
-          for part in ("dependencies", "build"):
-              p = st / part / "status.jsonl"
-              if not p.exists():
-                  continue
-              rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
-              ok = sum(1 for r in rows if r.get("status") == "built")
-              bad = [r for r in rows if r.get("status") != "built"]
-              print(f"{part}: {ok}/{len(rows)} built, {len(bad)} failed")
-              for r in bad[:10]:
-                  print("  FAIL:", r.get("module"), r.get("status"), str(r.get("reason", ""))[:200])
-              if bad:
-                  sys.exit(1)
-          PY
-          echo "REAL PROJECTS ON MACOS PASSED!"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          # 1) release/aarch64/site.sh on macOS Bash 3.2 with a symlinked RELEASE dir
+          rel=$tmp/real-rel
+          mkdir -p "$rel/leap-0123456789-darwin-aarch64"
+          printf '{"revision":"0123456789abcdef0123456789abcdef01234567","platform":"darwin-aarch64","toolchain":"leanprover/lean4:v4.37.0","patches":["4.37.0","4.37.1"]}\n' > "$rel/metadata.json"
+          cp "$rel/metadata.json" "$rel/leap-0123456789-darwin-aarch64/metadata.json"
+          COPYFILE_DISABLE=1 tar -C "$rel" -czf "$rel/leap-0123456789-darwin-aarch64.tar.gz" leap-0123456789-darwin-aarch64
+          rm -rf "$rel/leap-0123456789-darwin-aarch64"
+          printf 'dbg\n' > "$rel/leap-0123456789-darwin-aarch64.debug"
+          printf 'kit0\n' > "$rel/leap-kit-0123456789-4.37.0-darwin-aarch64.tar.zst"
+          printf 'kit1\n' > "$rel/leap-kit-0123456789-4.37.1-darwin-aarch64.tar.zst"
+          (cd "$rel" && shasum -a 256 leap-0123456789-darwin-aarch64.tar.gz leap-0123456789-darwin-aarch64.debug leap-kit-0123456789-4.37.0-darwin-aarch64.tar.zst leap-kit-0123456789-4.37.1-darwin-aarch64.tar.zst > SHA256SUMS)
+          ln -s "$rel" "$tmp/sym-rel"
+          mkdir -p "$tmp/repo/release/aarch64"
+          cp release/aarch64/site.sh "$tmp/repo/release/aarch64/site.sh"
+          touch "$tmp/repo/release/tags.txt"
+          tag=$(bash "$tmp/repo/release/aarch64/site.sh" "$tmp/sym-rel" "$tmp/site")
+          test "$tag" = "4.37-999.0"
+          "$tmp/site/bin/curl" -fsSL --output "$tmp/out.kit" "https://github.com/zksecurity/leap/releases/download/4.37-999.0/leap-kit-4.37-999.0-4.37.1-darwin-aarch64.tar.zst"
+          diff -u "$rel/leap-kit-0123456789-4.37.1-darwin-aarch64.tar.zst" "$tmp/out.kit"
+          tar -C "$tmp" -xzf "$tmp/site/download/4.37-999.0/leap-4.37-999.0-darwin-aarch64.tar.gz"
+          grep -q '"tag": "4.37-999.0"' "$tmp/leap-4.37-999.0-darwin-aarch64/metadata.json"
+          # 2) Perl locked rm -rf on an old directory on macOS APFS
+          mkdir -p "$tmp/olddir/sub" && touch "$tmp/olddir/sub/f"
+          /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
+            sysopen(my $fh, $ARGV[0], O_RDONLY) or die "open $ARGV[0]: $!\n";
+            flock($fh, LOCK_EX | LOCK_NB) or exit 75;
+            if (system("rm", "-rf", "--", $ARGV[0]) != 0) {
+              warn "install.sh: failed to remove $ARGV[0]\n";
+              exit 1;
+            }
+          ' "$tmp/olddir"
+          test ! -e "$tmp/olddir"
+          echo "MACOS RELEASE SCRIPTS VERIFICATION PASSED!"

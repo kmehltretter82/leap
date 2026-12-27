@@ -2,13 +2,13 @@
 # release/macos/unprivileged.sh RELEASE INPUT OUT SCRIPT [ARG...]: release/SCRIPT TAG ARG... OUT of this checkout, which
 # runs packages' code, as an unprivileged user of its own on a hosted macOS runner: `ci`, with an empty home and
 # environment, no sudo, and nothing of the runner's to read or change. TAG is the release build RELEASE's
-# (release/build.sh's output) on a release site (release/macos/site.sh) that install.sh reads; INPUT, a directory or
+# (release/build.sh's output) on a release site (release/aarch64/site.sh) that install.sh reads; INPUT, a directory or
 # empty, is at /opt/leap/input. The checkout, the site and INPUT are root's copies under /opt/leap. OUT gets what the
 # script wrote, regular files and directories only. Exits with the script's status.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-abs_path() { python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"; }
-release=$(abs_path "$1") input=$2 out=$(abs_path "$3") script=$4
+real_path() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+release=$(real_path "$1") input=$2 out=$(real_path "$3") script=$4
 shift 4
 if ! id ci > /dev/null 2>&1; then
   sudo dscl . -create /Users/ci
@@ -24,14 +24,14 @@ sudo chown ci:staff /Users/ci
 sudo chmod 700 /Users/ci
 sudo chmod 700 "$HOME"
 site=$(mktemp -d)
-tag=$(bash release/macos/site.sh "$release" "$site")
+tag=$(bash release/aarch64/site.sh "$release" "$site")
 sudo cp -R . /opt/leap/checkout
 sudo mv "$site" /opt/leap/site
 [ -z "$input" ] || sudo cp -R "$input" /opt/leap/input
 sudo chown -R root:wheel /opt/leap
 sudo chmod -R a+rX,go-w /opt/leap
 status=0
-(cd / && sudo -u ci env -i HOME=/Users/ci USER=ci PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin \
+(cd / && sudo -u ci env -i HOME=/Users/ci USER=ci PATH=/opt/leap/site/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin \
   LEAP_RELEASE_URL=file:///opt/leap/site LEAP_DOWNLOAD_URL=file:///opt/leap/site/download \
   bash "/opt/leap/checkout/release/$script" "$tag" "$@" /Users/ci/out) || status=$?
 # Stop the user's processes before reading what it wrote.

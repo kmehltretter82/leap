@@ -4,7 +4,7 @@
 # library), each module of Lean core compared with stock's. Fails when one differs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-out=$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1")
+out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")
 (cd leap && cargo build --release -q --bin leap-elab --bin leap-launch --bin leap-unpack && cd lean-meta && lake build -q)
 (cd leap && ./native.sh target/release/leap-elab)
 mkdir -p "$out" "$HOME/code/leap-scratch/baseline-run/out" "$HOME/code/leap-scratch/deps/leap"

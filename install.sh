@@ -44,6 +44,9 @@ esac
 for tool in curl tar git cc nm; do
   command -v "$tool" > /dev/null || fail "leap needs $tool; install it first"
 done
+if [ "$os" = Darwin ]; then
+  xcode-select -p > /dev/null 2>&1 || fail "leap needs Xcode Command Line Tools; run \`xcode-select --install\` first"
+fi
 if command -v sha256sum > /dev/null; then
   hash_tool=sha256sum
 elif command -v shasum > /dev/null; then
@@ -103,13 +106,11 @@ name=leap-$tag-$platform
 mkdir -p "$home"
 tmp=$(mktemp -d "$home/.install.XXXXXXXX")
 link_stage=
-lock_dir=
 cleanup() {
   if [ -n "$link_stage" ]; then rm -rf "$link_stage"; fi
   if [ -d "$tmp/old" ] && [ ! -e "$dir" ]; then
     replace "$tmp/old" "$dir" || { echo "install.sh: previous release saved in $tmp/old" >&2; return 1; }
   fi
-  if [ -n "$lock_dir" ]; then rm -rf "$lock_dir"; fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -169,22 +170,11 @@ done
 
 # Serialize the release choice, replacement and elan registration. The front
 # may hold .toolchain-install.lock while it invokes this installer.
-if command -v flock > /dev/null; then
-  exec 8>"$home/.install-lock"
+exec 8>"$home/.install-lock"
+if [ "$os" = Linux ]; then
   flock -x 8
 else
-  while ! mkdir "$home/.install-lock.d" 2> /dev/null; do
-    if [ -f "$home/.install-lock.d/pid" ]; then
-      holder=$(cat "$home/.install-lock.d/pid" 2> /dev/null || true)
-      if [ -n "$holder" ] && ! kill -0 "$holder" 2> /dev/null; then
-        rm -rf "$home/.install-lock.d"
-        continue
-      fi
-    fi
-    sleep 0.1
-  done
-  lock_dir=$home/.install-lock.d
-  printf '%s\n' "$$" > "$lock_dir/pid"
+  /usr/bin/perl -MFcntl=:flock -e 'open(my $fh, ">&=", 8) or die "$!\n"; flock($fh, LOCK_EX) or die "$!\n";'
 fi
 
 # An earlier install's releases (releases/TAG, before the layout named the Lean version: all Lean 4.35.0) move to
@@ -224,7 +214,7 @@ if [ -L "$dir" ]; then
   rm -f "$dir"
   replace "$staged" "$dir"
 elif [ -d "$dir" ]; then
-  if command -v flock > /dev/null; then
+  if [ "$os" = Linux ]; then
     (
       flock -xn 9 || fail "$dir is in use; retry after its commands finish"
       replace "$dir" "$tmp/old"
@@ -253,7 +243,7 @@ for patch in $leans; do
   link=$home/toolchains/$patch/$tag
   ln -s "../$lean/$tag" "$tmp/patch-$patch"
   if [ -d "$link" ] && [ ! -L "$link" ]; then
-    if command -v flock > /dev/null; then
+    if [ "$os" = Linux ]; then
       (
         flock -xn 9 || fail "$link is in use; retry after its commands finish"
         rm -rf "$link"
@@ -262,12 +252,15 @@ for patch in $leans; do
       /usr/bin/perl -MFcntl=:DEFAULT,:flock -e '
         sysopen(my $fh, $ARGV[0], O_RDONLY) or die "open $ARGV[0]: $!\n";
         flock($fh, LOCK_EX | LOCK_NB) or exit 75;
+        if (system("rm", "-rf", "--", $ARGV[0]) != 0) {
+          warn "install.sh: failed to remove $ARGV[0]\n";
+          exit 1;
+        }
       ' "$link" || {
         status=$?
         [ "$status" -eq 75 ] && fail "$link is in use; retry after its commands finish"
         exit "$status"
       }
-      rm -rf "$link"
     fi
   fi
   replace "$tmp/patch-$patch" "$link"
@@ -331,11 +324,6 @@ if [ -n "$elan" ]; then
   "$elan" toolchain link leap "$home/front" > /dev/null
   echo "Linked it as the elan toolchain \`leap\`: \`elan override set leap\` in a project makes its editor use leap."
 fi
-if command -v flock > /dev/null; then
-  exec 8>&-
-else
-  rm -rf "$lock_dir"
-  lock_dir=
-fi
+exec 8>&-
 echo "Installed leap $tag in $dir: \`leap build\` in a Lean $lean project builds it."
 echo "Added leap to PATH for new shells in$changed; for this shell, run: $now"

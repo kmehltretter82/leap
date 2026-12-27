@@ -46,7 +46,7 @@ case "$os-$arch" in
   Darwin-arm64)  platform=darwin-aarch64; triple=aarch64-apple-darwin ;;
   *) echo "release/build.sh: leap has no release for $os $arch" >&2; exit 1 ;;
 esac
-abs_path() { python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$1"; }
+real_path() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 rel_path() { python3 -c 'import os, sys; print(os.path.relpath(sys.argv[2], sys.argv[1]))' "$1" "$2"; }
 sha256_sum() {
   if command -v sha256sum > /dev/null 2>&1; then
@@ -55,9 +55,9 @@ sha256_sum() {
     shasum -a 256 "$@"
   fi
 }
-repo=$(abs_path "$1")
-set=$(abs_path "$2")
-out=$(abs_path "$3")
+repo=$(real_path "$1")
+set=$(real_path "$2")
+out=$(real_path "$3")
 # The base Lean version (REPO's leap/lean-meta/lean-toolchain) and all patches this release serves
 # (leap/lean-meta/lean-patches.tsv).
 lean_toolchain=$(cat "$repo/leap/lean-meta/lean-toolchain")

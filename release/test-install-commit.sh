@@ -35,7 +35,9 @@ mv "$tmp/original" "$links"
 export LEAP_HOME=$tmp/concurrent
 
 if [ "$(uname -s)" != Linux ]; then
-  # On macOS (no /usr/bin/flock), exercise concurrent installers against the mkdir lock.
+  # On macOS (no /usr/bin/flock), exercise concurrent installers against the perl fd-8 flock.
+  # Hold the first installer between elan uninstall and link, assert it still holds the
+  # kernel flock on .install-lock, and verify that without -f both installers serialize cleanly.
   cat > "$tmp/bin/elan" <<'STUB'
 #!/bin/sh
 set -eu
@@ -44,14 +46,21 @@ case $2 in
     rm -f "$HOME/elan-link"
     touch "$HOME/$ORDER"
     if [ "$ORDER" = first ]; then
+      # Confirm the shell still holds the kernel flock on .install-lock after perl exited.
+      if /usr/bin/perl -MFcntl=:flock -e 'open(my $fh, "<", $ARGV[0]) or die "$!\n"; exit(flock($fh, LOCK_EX | LOCK_NB) ? 0 : 75);' "$LEAP_HOME/.install-lock"; then
+        echo "first installer did not hold .install-lock during elan uninstall" >&2
+        exit 1
+      fi
       i=0
       while [ ! -e "$HOME/second-started" ] && [ "$i" -lt 200 ]; do
         sleep 0.05
         i=$((i + 1))
       done
+      # Give the second installer time to reach the lock and block.
+      sleep 0.4
     fi
     ;;
-  link) ln -sfn "$4" "$HOME/elan-link" ;;
+  link) ln -s "$4" "$HOME/elan-link" ;;
 esac
 STUB
   chmod +x "$tmp/bin/elan"
@@ -62,9 +71,9 @@ STUB
     sleep 0.05
     i=$((i + 1))
   done
-  touch "$HOME/second-started"
   ORDER=second sh "$installer" "$new" > "$tmp/second.log" 2>&1 &
   second=$!
+  touch "$HOME/second-started"
   status=0
   wait "$first" || status=1
   wait "$second" || status=1

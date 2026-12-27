@@ -17,7 +17,7 @@
 # network and, for Mathlib, the room and cores of a large machine.
 set -euo pipefail
 tag=$1 lean=$2 name=$3
-out=$(realpath -m "$4")
+out=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$4")
 here=$(cd "$(dirname "$0")" && pwd)
 awk -v t="$tag" -v l="$lean" '$1 == t && $2 == l {found=1} END {exit !found}' "$here/tags.txt" ||
   { echo "release/cache-package.sh: $tag for Lean $lean is not in release/tags.txt" >&2; exit 1; }
@@ -75,7 +75,7 @@ start=$SECONDS
 # build: a module whose elaboration reads its file name has a cache entry of its first checkout's path, which a build at
 # a path of the other length parity verifies and makes portable, so that the pack takes it.
 mkdir "${dir}2"
-tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
+COPYFILE_DISABLE=1 tar -C "$dir" --exclude=./.lake/build --exclude='./.lake/packages/*/.lake' -cf - . | tar -C "${dir}2" -xf -
 dir=${dir}2
 # There `@NAME` first, whose modules outside MODULE's imports get their second-path builds too, then the workspace's
 # module twice: the first build there verifies the dependencies' path-scoped entries and makes the whole dependency set
