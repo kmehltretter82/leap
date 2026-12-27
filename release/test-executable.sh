@@ -9,7 +9,11 @@ file_inode() {
   if [[ $os == Darwin ]]; then stat -f%i "$1"; else stat -c%i "$1"; fi
 }
 file_stamp() {
-  if [[ $os == Darwin ]]; then stat -f'%i %m' "$1"; else stat -c'%i %Y %y' "$1"; fi
+  if [[ $os == Darwin ]]; then
+    python3 -c 'import os, sys; s = os.stat(sys.argv[1]); print(s.st_ino, s.st_mtime_ns)' "$1"
+  else
+    stat -c'%i %Y %y' "$1"
+  fi
 }
 sed_delete_line() {
   if [[ $os == Darwin ]]; then sed -i '' "$1" "$2"; else sed -i "$1" "$2"; fi
