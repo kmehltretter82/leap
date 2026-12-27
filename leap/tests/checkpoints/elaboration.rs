@@ -2471,3 +2471,39 @@ open Lean Elab Command in
         assert!(messages.contains(expected), "missing `{expected}` in:\n{messages}");
     }
 }
+
+/// Leaf-kind syntax handlers (`@[term_elab ident]`, `@[macro ident]`, `macro_rules (kind := ident)`,
+/// and `expandMacro?` on leaf syntax) dispatch on Lean's `Syntax.getKind` rather than `Name::ANON`
+/// (#1164). Covers both imported/scoped handlers (as in Iris's `local stepindex`) and same-module
+/// handlers.
+#[test]
+fn leaf_syntax_kind_elaborators_and_macros_match_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/leaf_syntax_kind_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/leaf_syntax_kind_user.lean")),
+    ]);
+}
+
+/// Expressions returned from Lean frames (`run_term`, `register_pending` coercions, `simp`/`cbv`
+/// callbacks, `do` handlers, `native_decide_proof`, and `term_reader` section variables) must
+/// project aliased free variables into the active local context rather than returning stale root
+/// `FVarId`s (#1168).
+#[test]
+fn run_term_aliased_fvar_in_context_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/run_term_aliased_fvar_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/run_term_aliased_fvar_user.lean")),
+    ]);
+}
+
+/// Native `TermElabM` entries (`elabTerm`, `elabDo`, `runFixedTerm`, `synthesizeSyntheticMVars`)
+/// mirror newly registered and still-postponed typeclass metavariables into Lean's
+/// `Term.State.pendingMVars` and `syntheticMVars` so Lean term elaborators (such as Iris's
+/// `fillStepIndex`) observe them as in stock Lean (#1169).
+#[test]
+fn pending_typeclass_mvars_sync_across_elab_term_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/pending_typeclass_mvars_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/pending_typeclass_mvars_user.lean")),
+    ]);
+}

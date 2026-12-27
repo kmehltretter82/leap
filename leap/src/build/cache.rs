@@ -866,10 +866,17 @@ impl SnapshotFiles {
 const MAKER_MEMORY: u64 = 8 << 30;
 
 fn maker_slot_count() -> io::Result<u64> {
-    let meminfo = fs::read_to_string("/proc/meminfo")?;
-    let total: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))
-        .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemTotal");
-    Ok(((total << 10) / MAKER_MEMORY).max(1))
+    #[cfg(target_os = "linux")]
+    {
+        let meminfo = fs::read_to_string("/proc/meminfo")?;
+        let total: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemTotal");
+        Ok(((total << 10) / MAKER_MEMORY).max(1))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok((leap_sys::memory::total_memory() / MAKER_MEMORY).max(1))
+    }
 }
 
 fn try_maker_slot(root: &Path) -> io::Result<Option<ExclusiveLock>> {
@@ -1156,6 +1163,12 @@ pub(crate) fn dependency_set(set: &crate::artifact::Hash) -> String {
     let mut key = Key::new(b"dependency set snapshot with repeated declarations and packed unexposed defs");
     key.bytes(set);
     key.finish()
+}
+
+/// Whether the user's cache `cache` has the kernel image of the dependency set `set` (its key).
+pub(crate) fn has_kernel_image(cache: &Path, set: &crate::artifact::Hash) -> bool {
+    let key = KernelImageKeys::dependencies().key(set);
+    snapshot_complete(&cache_root(cache).join(&key), &key)
 }
 
 /// Kernel images, keyed by the dependency set they replay with a version: the binary that replays them (whose kernel
@@ -1688,6 +1701,7 @@ pub(crate) mod tests {
         assert!(SnapshotFiles::complete(&root.join("optional-new"), "optional-new").unwrap());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn exited_process_does_not_hold_open_files() {
         use std::process::{Command, Stdio};

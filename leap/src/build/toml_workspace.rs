@@ -2364,8 +2364,8 @@ fn build_augmented_env(
     if pkgs.is_empty() {
         return None;
     }
-    // `Lean.version.getIsRelease` is false in lean-rt, so `Lean.toolchain` defaults to `""`.
-    Some(build_lake_env_vars(obs, pkgs, prefix, githash, pkg_url_map_json, None, ""))
+    let default_toolchain = lean_rt::patches::active().toolchain();
+    Some(build_lake_env_vars(obs, pkgs, prefix, githash, pkg_url_map_json, None, &default_toolchain))
 }
 
 fn build_lake_env_vars(

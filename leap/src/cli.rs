@@ -426,6 +426,11 @@ impl BuildCfg {
     fn is_verbose(self) -> bool {
         !self.is_raw_lean() && self.verbosity == Verbosity::Verbose
     }
+
+    /// Whether the traces in a job's log show, or fail it (`-v`, `--log-level=trace`, `--fail-level=trace`).
+    fn tells_traces(self) -> bool {
+        !self.is_raw_lean() && self.out_level.min(self.fail_level) == LogLevel::Trace
+    }
 }
 
 /// Lake-compatible CLI options shared across `leap` and `lake` entry points, accepted both before and after
@@ -2500,6 +2505,8 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
         (plan, exe)
     };
     if ws.build(&mut plan, std::slice::from_ref(&exe.root), cfg, true) { return 1; }
+    let mut env = plan.env.clone();
+    normalize_workspace_env(&mut env, &ws.prefix, lean_rt::patches::active(), cfg.no_cache);
     let file = ws.exe_path(&exe);
     if reuse_native && file.is_file() && executable::program_dir(ws, &file).join("program").is_file() {
         let (files, verified) = ws.available_natives(&plan);
@@ -2509,7 +2516,7 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
             use std::os::unix::process::CommandExt;
             clear_any_transient();
             let mut command = std::process::Command::new(&file);
-            for (name, value) in &plan.env {
+            for (name, value) in &env {
                 if let Some(value) = value { command.env(name, value); } else { command.env_remove(name); }
             }
             let err = command.args(rest).exec();
@@ -2520,7 +2527,7 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
     }
     clear_any_transient();
     // As `lake exe` runs it: in the workspace's augmented environment.
-    crate::launch::run_program_with_env(&ws.exe_path(&exe), rest, &plan.env)
+    crate::launch::run_program_with_env(&ws.exe_path(&exe), rest, &env)
 }
 
 pub(crate) fn fail(message: &str) -> ! {
@@ -2982,6 +2989,19 @@ fn run_leap_lean(
         None
     };
 
+    // `lean` does not know of the module of a library that the file is. A dependency's is built as a file of none, over a set that can have
+    // the module itself unless it has the same name: the name it goes by.
+    let named_by_lean = |ws: &Workspace, plan: &mut Plan, module: String| -> String {
+        let of_dependency = plan.modules.iter().any(|m| m.name == module && m.package != plan.root);
+        if mode != LeanInvocationMode::RawLean || !of_dependency { return module; }
+        let name = {
+            let base = load_manifest(&ws.base);
+            invocation_module_name(&file_in_ws, mode, |name| plan.modules.iter().any(|m| m.name == name && name != module) || base.names().any(|n| n == name))
+        };
+        plan.rename_as_own(&module, &name);
+        name
+    };
+
     if has_lakefile(&ws_abs) {
         let ws = Workspace::new(ws_abs.clone());
         ws.allow(ProjectWork::None);
@@ -3019,6 +3039,7 @@ fn run_leap_lean(
                     }
                 }
                 plan.source_hash = None;
+                let modules: Vec<String> = modules.into_iter().map(|m| named_by_lean(&ws, &mut plan, m)).collect();
                 log_progress(cfg, "Using cached workspace plan.");
                 return if ws.build_with_target_file(&mut plan, &modules, cfg, lean_file) { 1 } else { 0 };
             }
@@ -3058,6 +3079,7 @@ fn run_leap_lean(
                     apply_lean_invocation(target_mod, mode, defines);
                 }
                 plan.source_hash = None;
+                let target_name = named_by_lean(&ws, &mut plan, target_name);
                 log_progress(cfg, "Using cached workspace plan.");
                 return if ws.build_with_target_file(&mut plan, std::slice::from_ref(&target_name), cfg, lean_file) { 1 } else { 0 };
             }
@@ -3075,6 +3097,7 @@ fn run_leap_lean(
                         }
                     }
                     plan.source_hash = None;
+                    let modules: Vec<String> = modules.into_iter().map(|m| named_by_lean(&ws, &mut plan, m)).collect();
                     return if ws.build_with_target_file(&mut plan, &modules, cfg, lean_file) { 1 } else { 0 };
                 }
                 Err(PlanError::UnknownTarget) => {
@@ -4381,7 +4404,7 @@ impl Workspace {
             let out = self.state.join(format!("natives-built-{run_tag}.json"));
             (sysroot.display().to_string(), Some(search), Some(out))
         };
-        let inline_stock_eligible = !is_no_targets && !cfg.no_olean && self.runs_jobs() && self.has_lake_build();
+        let inline_stock_eligible = !is_no_targets && !cfg.no_olean && self.runs_jobs();
         let stock_list_opt = inline_stock_eligible.then(|| self.state.join(format!("stock-modules-{run_tag}.txt")));
         let stock_out_opt = inline_stock_eligible.then(|| self.state.join(format!("stock-oleans-{run_tag}.json")));
         let _stock_list_guard = stock_list_opt.as_ref().map(|p| TempPath::new(p.clone()));
@@ -4604,6 +4627,7 @@ impl Workspace {
                             }
                             if !again
                                 && let (Some(stock_list), Some(stock_out)) = (&stock_list_opt, &stock_out_opt)
+                                && self.has_lake_build(plan)
                             {
                                 let all_mods: Vec<&crate::build::plan::Module> = plan.modules.iter().collect();
                                 // Skip Lake's interpreted `noBuild` trace check for modules already present in
@@ -4642,7 +4666,7 @@ impl Workspace {
                                     .filter(|m| !m.is_ad_hoc_override() && !cached_names.contains(m.name.as_str()))
                                     .collect();
                                 if !eligible.is_empty() {
-                                    let fresh = lake_fresh_for(&all_mods, &eligible, module_own_lake_fresh);
+                                    let fresh = lake_fresh_for(&all_mods, &eligible, |ms| plan.workspace.lake_traced(ms));
                                     let names: String = eligible.into_iter()
                                         .filter(|m| fresh.contains(m.name.as_str()))
                                         .map(|m| format!("{}\n", m.name))
@@ -5018,7 +5042,7 @@ impl Workspace {
         } else { Vec::new() };
         let programs = (!roots.is_empty()).then(|| executable::Programs::prepare(self, plan, &roots, &native_keys, cfg, false));
         let slots = programs.as_ref().map(|p| &p.slots).filter(|s| !s.is_empty());
-        let mut dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only);
+        let mut dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only, lean_file.map(|_| cfg));
         if !cfg.no_cache && !cfg.olean_only {
             if over.is_some() && dep_count == 0 {
                 // What it takes is there.
@@ -5033,7 +5057,7 @@ impl Workspace {
                     crate::build::dependency_cache::Got::Missing => log_line(cfg, &format!("{what} not in the leap cache")),
                     crate::build::dependency_cache::Got::Had => {}
                     crate::build::dependency_cache::Got::Unpacked { .. } => {
-                        dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only);
+                        dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only, lean_file.map(|_| cfg));
                     }
                 }
             }
@@ -5046,7 +5070,7 @@ impl Workspace {
                 DependencySetMatch::None => Default::default(),
             };
             if self.take_oleans_as_is(plan, &dependencies, &cached, over.map(|over| over.stock)) {
-                dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, true);
+                dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, true, lean_file.map(|_| cfg));
             }
             let cached = match &dep_match {
                 DependencySetMatch::Complete(packed) => self.cached_own_modules(plan, &native_keys, &packed.dir),
@@ -5446,7 +5470,7 @@ impl Workspace {
         // every dependency from `UserCache`.
         let mut dep_failed: Vec<String> = Vec::new();
         let mut replayed_count: usize = 0;
-        if cfg.replay_deps && (!packed_msgs.is_empty() || plan.modules.iter().any(|m| !m.warnings.is_empty())) {
+        if cfg.replay_deps && (cfg.tells_traces() || !packed_msgs.is_empty() || plan.modules.iter().any(|m| !m.warnings.is_empty())) {
             let msg_map: rustc_hash::FxHashMap<&str, &str> =
                 packed_msgs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let to_replay: Vec<(&crate::build::plan::Module, &str)> = plan
@@ -5455,7 +5479,7 @@ impl Workspace {
                 .filter(|m| present.contains(m.name.as_str()) && scope.needed.contains(m.name.as_str()))
                 .filter_map(|m| {
                     let raw = msg_map.get(m.name.as_str()).copied().unwrap_or("");
-                    (!raw.is_empty() || !m.warnings.is_empty()).then_some((m, raw))
+                    (!raw.is_empty() || !m.warnings.is_empty() || cfg.tells_traces()).then_some((m, raw))
                 })
                 .collect();
             if !to_replay.is_empty() {
@@ -5541,7 +5565,7 @@ impl Workspace {
                 log_progress(cfg, &format!("Workspace modules up to date ({n} {noun} cached)."));
             }
             let total = replayed_count + unbuilt.len();
-            let compile_trace = (hits.iter().any(|(_, e, _)| !e.messages.is_empty())
+            let compile_trace = (cfg.tells_traces() || hits.iter().any(|(_, e, _)| !e.messages.is_empty())
                 || plan.modules.iter().any(|m| !m.warnings.is_empty()))
                 .then(|| CompileTraceContext::from_plan(plan, &self.prefix))
                 .flatten();
@@ -5565,7 +5589,7 @@ impl Workspace {
         } else {
             let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, _, _, _)| m.as_str()).collect();
             let from_stock: Vec<_> = unbuilt.iter().copied().filter(|m| Some(m.file.as_path()) != checked).collect();
-            let oleans = self.compute_plan_oleans(&from_stock, &cached, cfg);
+            let oleans = self.compute_plan_oleans(&plan.workspace, &from_stock, &cached, cfg);
             if cfg.olean_only && oleans.is_empty() && !has_any_cached_artifact(&cache, base_view, &unbuilt, &settings, native_keys, &self.dir) {
                 std::fs::create_dir_all(out).expect("create the build directory");
                 std::fs::write(out.join("status.jsonl"), "").expect("write empty status");
@@ -5647,7 +5671,7 @@ impl Workspace {
                         .iter()
                         .any(|&(m, entry)| {
                             ws.covered.contains(m)
-                                && (!entry.messages.is_empty() || plan_warnings.contains_key(m))
+                                && (cfg.tells_traces() || !entry.messages.is_empty() || plan_warnings.contains_key(m))
                         })
                         .then(|| {
                             CompileTraceContext::from_modules(
@@ -5689,6 +5713,7 @@ impl Workspace {
                         if !entry.messages.is_empty()
                             || plan_warnings.contains_key(m)
                             || cfg.is_verbose()
+                            || cfg.tells_traces()
                         {
                             for failed_mod in emit_status_row_with_messages(
                                 &self.dir,
@@ -5978,7 +6003,7 @@ impl Workspace {
             }
             oleans.keys().filter(|m| old.contains(m.as_str()) || !cached.contains(*m)).cloned().collect()
         } else {
-            let mut fresh = lake_fresh_for(&modules, &modules, |m| oleans.get(&m.name).is_some_and(|(_, current)| *current));
+            let mut fresh = lake_fresh_for(&modules, &modules, |ms| ms.iter().map(|m| oleans.get(&m.name).is_some_and(|(_, current)| *current)).collect());
             // The build is all there is of a module whose source is gone, also over an import that is built again.
             fresh.extend(modules.iter().filter(|m| oleans.get(&m.name).is_some_and(|(olean, _)| *olean == m.file)).map(|m| m.name.clone()));
             fresh
@@ -5997,6 +6022,7 @@ impl Workspace {
     /// Resolve up-to-date stock `.olean` paths ([`Workspace::stock_oleans`]) for eligible unbuilt modules.
     fn compute_plan_oleans(
         &self,
+        workspace: &crate::build::plan::WorkspaceLayout,
         modules: &[&crate::build::plan::Module],
         cached: &rustc_hash::FxHashSet<&str>,
         cfg: BuildCfg,
@@ -6010,7 +6036,7 @@ impl Workspace {
             // Never convert a prebuilt stock `.olean` for a module with ad-hoc CLI overrides
             // (`rawLean`, `-D`, or stripped `weakLeanArgs`): stock's `.olean` was built under Lake's defaults and would bypass them.
             let eligible: Vec<_> = modules.iter().copied().filter(|m| !m.is_ad_hoc_override()).collect();
-            self.stock_oleans(&eligible, cached, cfg)
+            self.stock_oleans(workspace, &eligible, cached, cfg)
         };
         if !oleans.is_empty() {
             // Each conversion is checked by leap's kernel and kept in the user's cache: the first build over existing
@@ -6098,13 +6124,9 @@ impl Workspace {
         guard
     }
 
-    fn has_lake_build(&self) -> bool {
-        self.dir.join(".lake/build").is_dir()
-            || std::fs::read_dir(self.dir.join(".lake/packages"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|p| p.path().join(".lake/build").is_dir())
+    /// Whether Lake has built modules of a package of the plan.
+    fn has_lake_build(&self, plan: &Plan) -> bool {
+        plan.workspace.packages.iter().any(|p| Path::new(&p.lean_lib_dir).is_dir())
     }
 
     /// The `.olean` files of stock's build of `modules` that Lake's build takes as they are: its no-build check of their
@@ -6112,20 +6134,20 @@ impl Workspace {
     /// cache lacks (`cached`) whose sources Lake's build saw as they are ([`lake_fresh`]). The check reads the traces of
     /// the modules' whole import closure, so a build with none such skips it: a workspace's own modules over a Mathlib
     /// from leap's cache, or an edit over modules the cache has.
-    fn stock_oleans(&self, modules: &[&crate::build::plan::Module], cached: &rustc_hash::FxHashSet<&str>, cfg: BuildCfg) -> rustc_hash::FxHashMap<String, PathBuf> {
+    fn stock_oleans(&self, workspace: &crate::build::plan::WorkspaceLayout, modules: &[&crate::build::plan::Module], cached: &rustc_hash::FxHashSet<&str>, cfg: BuildCfg) -> rustc_hash::FxHashMap<String, PathBuf> {
         let uncached: Vec<&crate::build::plan::Module> = modules
             .iter()
             .copied()
             .filter(|m| !cached.contains(m.name.as_str()))
             .collect();
         let inline_stock = self.inline_stock.borrow_mut().take();
-        if uncached.is_empty() || !self.has_lake_build() { return Default::default(); }
+        if uncached.is_empty() { return Default::default(); }
         if let Some(mut map) = inline_stock {
             let wanted: rustc_hash::FxHashSet<&str> = uncached.iter().map(|m| m.name.as_str()).collect();
             map.retain(|k, _| wanted.contains(k.as_str()));
             return map;
         }
-        let fresh = lake_fresh_for(modules, &uncached, module_own_lake_fresh);
+        let fresh = lake_fresh_for(modules, &uncached, |ms| workspace.lake_traced(ms));
         let modules: Vec<&crate::build::plan::Module> = uncached
             .into_iter()
             .filter(|m| fresh.contains(m.name.as_str()))
@@ -6598,6 +6620,14 @@ impl Workspace {
                         &format!("#define LEAN_VERSION_PATCH {}", base.patch),
                         &format!("#define LEAN_VERSION_PATCH {}", patch.patch),
                     )
+                    .replace(
+                        &format!("#define LEAN_VERSION_IS_RELEASE {}", u8::from(base.is_release)),
+                        &format!("#define LEAN_VERSION_IS_RELEASE {}", u8::from(patch.is_release)),
+                    )
+                    .replace(
+                        &format!("#define LEAN_SPECIAL_VERSION_DESC {:?}", base.special_desc),
+                        &format!("#define LEAN_SPECIAL_VERSION_DESC {:?}", patch.special_desc),
+                    )
                     .replace(base.version, patch.version);
             }
             let dest = include.join(name);
@@ -7037,7 +7067,7 @@ impl Workspace {
         leap_only: bool,
         check_stock_oleans: bool,
     ) -> Option<PackedDeps> {
-        match self.dependency_set_match(plan, native_keys, leap_only, check_stock_oleans, false) {
+        match self.dependency_set_match(plan, native_keys, leap_only, check_stock_oleans, false, None) {
             DependencySetMatch::Complete(packed) => Some(packed),
             DependencySetMatch::Partial { .. } | DependencySetMatch::None => None,
         }
@@ -7050,6 +7080,7 @@ impl Workspace {
         leap_only: bool,
         check_stock_oleans: bool,
         allow_partial: bool,
+        for_file: Option<BuildCfg>,
     ) -> DependencySetMatch {
         // A baseline the workspace selected ([`Workspace::cache_get_baseline`]) is its set while it is there.
         if let Some(dir) = self.baseline_set(plan) {
@@ -7235,6 +7266,12 @@ impl Workspace {
         if let Some(packed) = default_hit.or_else(|| load_memo(&keyed_memo, None)) {
             return DependencySetMatch::Complete(packed);
         }
+        let wider_memo = keyed_dir.join(format!("{}-wider.json", &inputs[..32]));
+        // It is remembered for the imports alone, and one of the plan's own modules can have the name of another module of the set.
+        if for_file.is_some() && let Some(packed) = load_memo(&wider_memo, None) {
+            let own: rustc_hash::FxHashSet<&str> = plan.modules.iter().filter(|m| m.package == plan.root).map(|m| m.name.as_str()).collect();
+            if !load_manifest(&packed.dir).names().any(|name| own.contains(name)) { return DependencySetMatch::Complete(packed); }
+        }
         let dependencies = plan.dependencies();
         let settings = plan.settings();
         let taken = crate::build::plan_cache::now();
@@ -7292,14 +7329,16 @@ impl Workspace {
         let stamp_pairs: Option<Vec<(crate::build::plan_cache::Stamp, crate::build::plan_cache::Stamp)>> =
             crate::build::par::map(&files, |f| crate::build::plan_cache::file_stamps(f)).into_iter().collect();
         let sets_root = crate::elab::lean_meta::cache_dir().join("sets");
-        let PackedDeps { dir, messages } = pack_canonical_dependency_set_in(
+        let wider = for_file.and_then(|cfg| self.wider_set(plan, native_keys, &base, &entries, cfg));
+        let is_wider = wider.is_some();
+        let PackedDeps { dir, messages } = wider.unwrap_or_else(|| pack_canonical_dependency_set_in(
             &sets_root,
             &base,
             &self.base.join("head.jsonl"),
             cache.store(),
             &dependencies,
             &entries,
-        );
+        ));
         let has_any_override = plan.modules.iter().any(|m| m.is_ad_hoc_override());
         if !has_external_override
             && let Some(stamp_pairs) = stamp_pairs
@@ -7322,16 +7361,92 @@ impl Workspace {
             let bytes = serde_json::to_vec(&m).expect("the memo as JSON");
             // Preserve default `.lake/leap/dependency-set.json` byte-for-byte under CLI `-D` overrides;
             // still write the keyed memo under `.lake/leap/dep-memos/` when external inputs are unchanged.
-            if !has_any_override {
+            if !has_any_override && !is_wider {
                 write_output(&memo, &bytes);
                 write_memo_bin(&memo, &m, fast_key);
             }
+            // The project's builds have a set of their own dependencies alone.
+            let keyed_memo = if is_wider { wider_memo } else { keyed_memo };
             if write_atomic(&keyed_memo, &bytes).is_ok() {
                 write_memo_bin(&keyed_memo, &m, fast_key);
                 prune_dep_memos(&keyed_dir, &keyed_memo);
             }
         }
         DependencySetMatch::Complete(PackedDeps { dir, messages })
+    }
+
+    /// For a file that `lean` checks: the smallest set that has its dependencies `entries`, among other modules, and is ready ([`is_ready`]), else
+    /// the first set of derived files a get took ([`Workspace::derived_sets`]) that has them, made ready here for the files to come. The file sees its own imports
+    /// alone, as over their own set. None of the plan's other modules may be one of the set's.
+    fn wider_set(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, base: &crate::build::deps::DependencySet,
+        entries: &[(String, crate::artifact::Hash, crate::build::user_cache::Entry)], cfg: BuildCfg) -> Option<PackedDeps>
+    {
+        let needed: Vec<String> = entries.iter().map(|(module, _, entry)| set_line(module, &entry.artifact)).collect();
+        let own: rustc_hash::FxHashSet<&str> = plan.modules.iter().filter(|m| m.package == plan.root).map(|m| m.name.as_str()).collect();
+        let holds = |modules: &str| {
+            let modules: rustc_hash::FxHashSet<&str> = modules.split_inclusive('\n').collect();
+            needed.iter().all(|line| modules.contains(line.as_str())) && !modules.iter().any(|line| line.rsplit_once(' ').is_some_and(|(module, _)| own.contains(module)))
+        };
+        let mut sets: Vec<(usize, PathBuf)> = sets_over(base).filter(|(_, modules)| holds(modules)).map(|(set, modules)| (modules.lines().count(), set)).collect();
+        sets.sort();
+        let dir = match sets.into_iter().find(|(_, set)| is_ready(set)) {
+            Some((_, set)) => set,
+            None => {
+                let set = self.derived_sets(plan, native_keys, base, cfg).find(|set| set_modules(set, base).is_some_and(|modules| holds(&modules)))?;
+                self.make_ready(plan, &set, cfg);
+                set
+            }
+        };
+        crate::build::deps::DependencySet::renew(&dir);
+        let messages = entries.iter().filter(|(_, _, e)| !e.messages.is_empty()).map(|(m, _, e)| (m.clone(), e.messages.clone())).collect();
+        Some(PackedDeps { dir, messages })
+    }
+
+    /// The dependency sets that the derived files are of which gets took with the workspace's packages
+    /// ([`crate::build::dependency_cache::derived_refs`]), each written when it is asked for: the top package's, then those of the packages with
+    /// the most dependencies first.
+    fn derived_sets<'a>(&'a self, plan: &'a Plan, native_keys: &'a std::collections::HashMap<String, String>, base: &'a crate::build::deps::DependencySet,
+        cfg: BuildCfg) -> impl Iterator<Item = PathBuf> + 'a
+    {
+        let cache = crate::elab::lean_meta::cache_dir();
+        let mut packages = self.archive_keys(plan);
+        packages.reverse();
+        packages.sort_by_key(|(_, _, top)| !*top);
+        packages.into_iter().filter_map(move |(package, key, _)| {
+            let refs = crate::build::dependency_cache::derived_refs(&key, &cache)?;
+            self.derived_set(plan, native_keys, base, &package, &refs, cfg)
+        })
+    }
+
+    /// The dependency set that the derived files `refs` of the package `package` are of, written unless it is there. None, with a warning, when
+    /// the packages' artifacts do not make that set here.
+    fn derived_set(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, base: &crate::build::deps::DependencySet, package: &str,
+        refs: &crate::build::dependency_cache::DerivedRefs, cfg: BuildCfg) -> Option<PathBuf>
+    {
+        let is_it = |modules: &str| {
+            let past: Option<Vec<crate::artifact::Hash>> = modules.lines().map(|line| crate::artifact::of_hex(line.rsplit(' ').next()?).ok()).collect();
+            past.is_some_and(|past| crate::artifact::hex(&crate::build::deps::DependencySet::key_of(base.modules.iter().map(|m| &m.hash).chain(&past))) == refs.set)
+        };
+        if let Some((set, _)) = sets_over(base).find(|(_, modules)| is_it(modules)) { return Some(set); }
+        let set = self.reconstruct_set(plan, native_keys, package, refs, cfg).and_then(|set| {
+            if crate::artifact::hex(&set.key) == refs.set { Ok(set) } else { Err("the dependency set of the derived files is not the one its packages' artifacts make here".into()) }
+        });
+        let set = match set {
+            Ok(set) => set,
+            Err(e) => {
+                log_warn(cfg, &format!("warning: the leap cache: {package}: {e}"));
+                return None;
+            }
+        };
+        let modules: Vec<_> = set.modules[set.toolchain..].iter().map(|m| (m.name.clone(), m.artifact)).collect();
+        Some(write_dependency_set(&crate::elab::lean_meta::cache_dir().join("sets"), base, &self.base.join("head.jsonl"), crate::build::user_cache::UserCache::open().store(), &modules))
+    }
+
+    /// Make once what a start over the dependency set `dir` reads.
+    fn make_ready(&self, plan: &Plan, dir: &Path, cfg: BuildCfg) {
+        log_progress(cfg, "Preparing the dependencies for the first file...");
+        let (native_files, verified) = self.available_natives(plan);
+        self.warm_dependency_set(plan, &native_files, &verified, dir);
     }
 
     /// The release server's keys of the workspace's dependency packages that the root's manifest pins by git
@@ -7394,31 +7509,13 @@ impl Workspace {
         closure
     }
 
-    /// Leave ready what the first file or build over the dependencies reads: the workspace's dependency set or, when it imports none, the one
-    /// that the top package's build has derived files of, which a get took, with what a start over it makes once.
+    /// Leave ready what the first file or build over the dependencies reads: the workspace's dependency set, if it imports any, and the one that
+    /// the derived files are of which a get took ([`Workspace::derived_sets`]), over which `lean` checks a file with other imports.
     fn ready_dependencies(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, String>, cfg: BuildCfg) {
-        let dir = if plan.dependencies_unordered().is_empty() {
-            let cache = crate::elab::lean_meta::cache_dir();
-            let Some((package, refs)) = self.archive_keys(plan).into_iter().find(|(_, _, top)| *top)
-                .and_then(|(package, key, _)| Some((package, crate::build::dependency_cache::derived_refs(&key, &cache)?))) else { return };
-            let set = self.reconstruct_set(plan, native_keys, &package, &refs, cfg).and_then(|set| {
-                if crate::artifact::hex(&set.key) == refs.set { Ok(set) } else { Err("the dependency set of the derived files is not the one its packages' artifacts make here".into()) }
-            });
-            let set = match set {
-                Ok(set) => set,
-                Err(e) => return log_warn(cfg, &format!("warning: the leap cache: {package}: {e}")),
-            };
-            let modules: Vec<_> = set.modules[set.toolchain..].iter().map(|m| (m.name.clone(), m.artifact)).collect();
-            write_dependency_set(&cache.join("sets"), &load_set(&self.base), &self.base.join("head.jsonl"), crate::build::user_cache::UserCache::open().store(), &modules)
-        } else {
-            match self.dependency_set(plan, native_keys, cfg.no_olean, true) {
-                Some(packed) => packed.dir,
-                None => return,
-            }
-        };
-        log_progress(cfg, "Preparing the dependencies for the first file...");
-        let (native_files, verified) = self.available_natives(plan);
-        self.warm_dependency_set(plan, &native_files, &verified, &dir);
+        let own = if plan.dependencies_unordered().is_empty() { None } else { self.dependency_set(plan, native_keys, cfg.no_olean, true).map(|packed| packed.dir) };
+        let base = load_set(&self.base);
+        let derived = self.derived_sets(plan, native_keys, &base, cfg).next().filter(|dir| own.as_ref() != Some(dir));
+        for dir in own.iter().chain(&derived) { self.make_ready(plan, dir, cfg); }
     }
 
     /// Admit the downloaded archives `downloads` ([`download_archives`]), a package's after those it depends on, each
@@ -8731,10 +8828,11 @@ impl Workspace {
     }
 
     /// Whether the dependency modules of `plan` are built for this workspace: the user's cache has each one, of its source as it is,
-    /// over the native parts that the workspace linked last ([`Workspace::natives_as_linked`]).
+    /// over the native parts that the workspace linked last ([`Workspace::natives_as_linked`]). It is asked for a file that `lean` checks, whose
+    /// set has them ([`Workspace::wider_set`]).
     fn is_dependency_built(&self, plan: &Plan, cfg: BuildCfg) -> bool {
         let (natives, linked) = self.natives_as_linked(plan);
-        self.dependency_set(plan, &plan.native_fingerprints(&natives, &linked), cfg.no_olean, true).is_some()
+        matches!(self.dependency_set_match(plan, &plan.native_fingerprints(&natives, &linked), cfg.no_olean, true, false, Some(cfg)), DependencySetMatch::Complete(_))
     }
 
     /// The plan of `imports`, modules outside the toolchain that a file imports, or the first that `lean` does not find: one that
@@ -9274,9 +9372,8 @@ fn settings_postpone_compile(settings: &serde_json::value::RawValue) -> bool {
 
 /// Compact, lazy formatter for Lake's `compileLeanModule` command trace
 /// (`Lake/Build/Module.lean:1177-1186`, `Lake/Build/Actions.lean:42-77`,
-/// `Lake/Util/Proc.lean:14-19`). Built once before `plan.modules` is dropped and formatted on demand
-/// only when a module row fails (verbose `-v` / `--log-level=trace` / `--fail-level=trace` build
-/// traces are tracked in #897).
+/// `Lake/Util/Proc.lean:14-19`). Built once before `plan.modules` is dropped and formatted on demand,
+/// when a module row fails or the build shows or fails on traces (`BuildCfg::tells_traces`).
 struct CompileTraceContext {
     lean_bin: PathBuf,
     /// `Workspace.leanPath`: workspace packages' `leanLibDir`s in reverse package order, `:`-joined.
@@ -9600,9 +9697,14 @@ fn emit_status_row_ref_to_writers(
         let file = file_of(m);
         lines.extend(lake_messages(messages, &file));
     }
+    // The log of a module's job has the `lean` command that made its files, also when it is replayed, and also when leap
+    // converts Lake's build of it.
+    let command = || compile_trace.and_then(|c| abs_file.and_then(|f| c.format_for(m, f)));
+    let told_command = cfg.tells_traces().then(command).flatten();
     let max_lv = lines
         .iter()
         .map(|(severity, _)| LogLevel::of_severity(severity))
+        .chain(told_command.is_some().then_some(LogLevel::Trace))
         .max();
     let has_error = max_lv == Some(LogLevel::Error);
     let cached = row.cached;
@@ -9638,13 +9740,20 @@ fn emit_status_row_ref_to_writers(
     };
     let mut failed: Vec<String> = row_failed.then(|| m.to_owned()).into_iter().collect();
     let label = if m == EXTERNAL_MODULE { file_of(m) } else { m.to_owned() };
-    let header = match status {
-        Some("built") if cached && !has_output => format!("{icon} {progress} Cached {label}"),
-        Some("built") if cached && !has_error => format!("{icon} {progress} Replayed {label}"),
-        Some("built") if !has_error && row.olean => format!("{icon} {progress} Converted {label}{elapsed}"),
-        Some("built") if !has_error => format!("{icon} {progress} Built {label}{elapsed}"),
-        _ => format!("✖ {progress} Building {label}{elapsed}"),
+    // Lake's words are past for a job that succeeded and present for one that its log fails (`--wfail`).
+    let (icon, verb) = match status {
+        Some("built") if !has_error => (icon, match (cached, row_failed) {
+            (true, _) if !has_output => "Cached",
+            (true, false) => "Replayed",
+            (true, true) => "Replaying",
+            (false, false) if row.olean => "Converted",
+            (false, true) if row.olean => "Converting",
+            (false, false) => "Built",
+            (false, true) => "Building",
+        }),
+        _ => ('✖', "Building"),
     };
+    let header = format!("{icon} {progress} {verb} {label}{elapsed}");
     let styled_header = format_status_header(&header, cfg.use_ansi, row_failed, has_output, max_lv);
     if cfg.use_ansi && !has_output {
         write!(w, "{ANSI_CLEAR_LINE}{styled_header}").expect("write the build's log");
@@ -9656,9 +9765,7 @@ fn emit_status_row_ref_to_writers(
     writeln!(w, "{styled_header}").expect("write the build's log");
     if has_output {
         let min_msg_lv = if row_failed { LogLevel::Trace } else { cfg.out_level };
-        let trace_line = row_failed
-            .then(|| compile_trace.and_then(|c| abs_file.and_then(|f| c.format_for(m, f))))
-            .flatten();
+        let trace_line = told_command.filter(|_| min_msg_lv == LogLevel::Trace).or_else(|| row_failed.then(command).flatten());
         for (severity, line) in &lines[..plan_warning_count] {
             if LogLevel::of_severity(severity) >= min_msg_lv {
                 writeln!(w, "{line}").expect("write the build's log");
@@ -10183,24 +10290,19 @@ pub(crate) fn is_stock_build(olean: &Path) -> bool {
         && header.starts_with(b"olean") && &header[40..80] == lean_rt::patches::active().githash.as_bytes()
 }
 
-fn module_own_lake_fresh(m: &crate::build::plan::Module) -> bool {
-    crate::build::plan::lake_olean(&m.name, &m.file)
-        .is_none_or(|olean| olean.is_file() && crate::build::plan::source_traced(&m.name, &m.file, &olean))
-}
-
 /// Those of `targets` (a subset of `modules`) whose stock build can be taken as it is as far as the sources tell: each that is
 /// `own_fresh` itself, and so each of its imports among `modules`. As Lake's check would find, one is with its `.olean` in its
-/// package's build beside a trace that records its source as it is now ([`module_own_lake_fresh`]). Evaluates `targets`' own freshness in parallel first so an edited target whose own trace
-/// is stale never scans its cached imports, and parallelizes closure checks when fresh targets exist.
+/// package's build beside a trace that records its source as it is now ([`crate::build::plan::WorkspaceLayout::lake_traced`]).
+/// Asks for the `targets` first, so an edited target whose own trace is stale never scans its cached imports.
 fn lake_fresh_for(
     modules: &[&crate::build::plan::Module],
     targets: &[&crate::build::plan::Module],
-    own_fresh: impl Fn(&crate::build::plan::Module) -> bool + Sync,
+    own_fresh: impl Fn(&[&crate::build::plan::Module]) -> Vec<bool>,
 ) -> rustc_hash::FxHashSet<String> {
     if targets.is_empty() {
         return Default::default();
     }
-    let own_targets = crate::build::par::map(targets, |m| own_fresh(m));
+    let own_targets = own_fresh(targets);
     let live_targets: Vec<&crate::build::plan::Module> = targets
         .iter()
         .copied()
@@ -10230,7 +10332,7 @@ fn lake_fresh_for(
         }
     }
     if !closure.is_empty() {
-        let dep_own = crate::build::par::map(&closure, |m| own_fresh(m));
+        let dep_own = own_fresh(&closure);
         for (m, ok) in closure.into_iter().zip(dep_own) {
             own_map.insert(m.name.as_str(), ok);
         }
@@ -11492,6 +11594,29 @@ fn load_manifest(dir: &Path) -> std::rc::Rc<crate::build::deps::SetManifest> {
 fn has_snapshot(dir: &Path) -> bool {
     let key = crate::build::cache::dependency_set(&load_manifest(dir).key());
     crate::build::cache::snapshot_complete(&crate::build::cache::cache_root(&crate::elab::lean_meta::cache_dir()).join(&key), &key)
+}
+
+/// The line of a module in a dependency set's `modules.txt`.
+fn set_line(module: &str, hash: &crate::artifact::Hash) -> String { format!("{module} {}\n", crate::artifact::hex(hash)) }
+
+/// The lines of the modules that the complete dependency set `dir` has past those of `base`: none when it is not over `base`.
+fn set_modules(dir: &Path, base: &crate::build::deps::DependencySet) -> Option<String> {
+    let modules = std::fs::read_to_string(dir.join("modules.txt")).ok()?;
+    let mut rest = modules.as_str();
+    for m in &base.modules { rest = rest.strip_prefix(m.header.module.as_str())?.strip_prefix(' ')?.strip_prefix(crate::artifact::hex(&m.hash).as_str())?.strip_prefix('\n')?; }
+    let is_over = std::fs::read_to_string(dir.join("layers")).is_ok_and(|layers| layers == crate::build::deps::Layers::over(base).text());
+    (is_over && crate::build::deps::DependencySet::is_complete(dir)).then(|| rest.to_owned())
+}
+
+/// The dependency sets over `base` in the user's cache, each with the lines of its modules past those ([`set_modules`]).
+fn sets_over(base: &crate::build::deps::DependencySet) -> impl Iterator<Item = (PathBuf, String)> {
+    std::fs::read_dir(crate::elab::lean_meta::cache_dir().join("sets")).into_iter().flatten()
+        .filter_map(|set| { let dir = set.ok()?.path(); let modules = set_modules(&dir, base)?; Some((dir, modules)) })
+}
+
+/// Whether the user's cache has the snapshot and the kernel image of the set `dir`.
+fn is_ready(dir: &Path) -> bool {
+    has_snapshot(dir) && crate::build::cache::has_kernel_image(&crate::elab::lean_meta::cache_dir(), &load_manifest(dir).key())
 }
 
 /// Forget the sets [`load_set`] and [`load_manifest`] hold: a command that waits for a build process holds none of
@@ -12878,21 +13003,38 @@ fn link_natives_in(
             }
         }
         let mut cmd = Command::new("cc");
-        cmd.arg("-shared")
-            .arg("-o")
-            .arg(tmp)
-            .arg("-Wl,--start-group")
-            .args(staged_objs)
-            .args(runtime_libs)
-            .arg("-Wl,--end-group");
-        // Preserve DT_RPATH (not just DT_RUNPATH) for shared library directories so both direct SONAME
-        // libraries and their relative sibling shared dependencies resolve cleanly in fresh processes.
-        if !rpaths.is_empty() {
-            cmd.arg("-Wl,--disable-new-dtags");
+        #[cfg(target_os = "macos")]
+        {
+            cmd.arg("-dynamiclib")
+                .arg("-Wl,-undefined,dynamic_lookup")
+                .arg("-o")
+                .arg(tmp)
+                .args(staged_objs)
+                .args(runtime_libs);
             for dir in &rpaths {
                 let mut arg = std::ffi::OsString::from("-Wl,-rpath,");
                 arg.push(dir.as_os_str());
                 cmd.arg(arg);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            cmd.arg("-shared")
+                .arg("-o")
+                .arg(tmp)
+                .arg("-Wl,--start-group")
+                .args(staged_objs)
+                .args(runtime_libs)
+                .arg("-Wl,--end-group");
+            // Preserve DT_RPATH (not just DT_RUNPATH) for shared library directories so both direct SONAME
+            // libraries and their relative sibling shared dependencies resolve cleanly in fresh processes.
+            if !rpaths.is_empty() {
+                cmd.arg("-Wl,--disable-new-dtags");
+                for dir in &rpaths {
+                    let mut arg = std::ffi::OsString::from("-Wl,-rpath,");
+                    arg.push(dir.as_os_str());
+                    cmd.arg(arg);
+                }
             }
         }
         cmd.args(cxx_runtime(staged_objs));
@@ -12913,19 +13055,38 @@ fn link_natives(
 }
 
 /// The C++ runtime that the C++ among `objects` needs, as the link's arguments, from their undefined symbols: libc++'s
-/// (`-lc++ -lc++abi`, which cvc5's `ffi.o` built with `-stdlib=libc++` takes) for names in its `std::__1`, libstdc++'s
-/// for other C++ runtime names, none for C. Stock's shared library has its libc++ from Lean's own; ours links the
-/// system's, which comes in as the library's dependency.
+/// (`-lc++ -lc++abi` on Linux, `-lc++` on macOS, which cvc5's `ffi.o` built with `-stdlib=libc++` takes) for names in
+/// its `std::__1`, libstdc++'s for other C++ runtime names on Linux, none for C. Stock's shared library has its libc++
+/// from Lean's own; ours links the system's, which comes in as the library's dependency.
 fn cxx_runtime(objects: &[PathBuf]) -> Vec<&'static str> {
-    let out = Command::new("nm").args(["-u", "--format=just-symbols"]).args(objects).stderr(Stdio::null()).output()
+    #[cfg(target_os = "macos")]
+    let args = ["-u", "-j"];
+    #[cfg(not(target_os = "macos"))]
+    let args = ["-u", "--format=just-symbols"];
+    let out = Command::new("nm").args(args).args(objects).stderr(Stdio::null()).output()
         .unwrap_or_else(|e| fail(&format!("nm: {e}")));
     let symbols = String::from_utf8_lossy(&out.stdout);
-    if symbols.lines().any(|s| s.contains("St3__1")) {
-        vec!["-lc++", "-lc++abi"]
-    } else if symbols.lines().any(|s| s.starts_with("_ZNSt") || s.starts_with("_ZNKSt") || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")) {
-        vec!["-lstdc++"]
-    } else {
-        Vec::new()
+    #[cfg(target_os = "macos")]
+    {
+        if symbols.lines().any(|s| {
+            let s = s.strip_prefix('_').unwrap_or(s);
+            s.contains("St3__1") || s.starts_with("_ZNSt") || s.starts_with("_ZNKSt")
+                || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")
+        }) {
+            vec!["-lc++"]
+        } else {
+            Vec::new()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if symbols.lines().any(|s| s.contains("St3__1")) {
+            vec!["-lc++", "-lc++abi"]
+        } else if symbols.lines().any(|s| s.starts_with("_ZNSt") || s.starts_with("_ZNKSt") || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")) {
+            vec!["-lstdc++"]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -13107,7 +13268,7 @@ fn replace_search_path_entry(val: &str, old: &Path, new: &Path, prepend_if_missi
     };
     if let Some(slot) = entries.iter_mut().find(|e| e.as_str() == old_s.as_ref()) {
         *slot = new_s.into_owned();
-    } else if prepend_if_missing {
+    } else if prepend_if_missing && !entries.iter().any(|e| e.as_str() == new_s.as_ref()) {
         entries.insert(0, new_s.into_owned());
     }
     entries.join(":")
@@ -13127,6 +13288,10 @@ fn normalize_lake_env_for_leap(
 ) {
     let bin_dir = exe.and_then(Path::parent);
     let prefix_bin = prefix.join("bin");
+    let has_leap_lean = bin_dir.is_some_and(|b| b.join("lean").is_file());
+    let has_leap_lake = bin_dir.is_some_and(|b| b.join("lake").is_file());
+    let has_prefix_lean = prefix_bin.join("lean").is_file();
+    let use_leap_sysroot = has_leap_lean || !has_prefix_lean;
     let prefix_lib_lean = prefix.join("lib/lean");
     let prefix_lake_src = prefix.join("src/lean/lake");
     let use_root_lib_lean = root.filter(|_| !prefix_lib_lean.is_dir()).map(|r| r.join("lib/lean"));
@@ -13152,26 +13317,30 @@ fn normalize_lake_env_for_leap(
                 }
             }
             "LEAN_SYSROOT" | "LAKE_HOME" => {
-                if let Some(r) = root {
+                if use_leap_sysroot && let Some(r) = root {
                     *val = Some(r.to_string_lossy().into_owned());
                 }
             }
             "LEAN" => {
                 if let Some(b) = bin_dir {
-                    let lean = b.join("lean");
-                    let target = if lean.is_file() { lean.as_path() } else { exe.unwrap() };
-                    *val = Some(target.to_string_lossy().into_owned());
+                    if has_leap_lean {
+                        *val = Some(b.join("lean").to_string_lossy().into_owned());
+                    } else if !has_prefix_lean {
+                        *val = Some(exe.unwrap().to_string_lossy().into_owned());
+                    }
                 }
             }
             "LAKE" => {
                 if let Some(b) = bin_dir {
-                    let lake = b.join("lake");
-                    let target = if lake.is_file() { lake.as_path() } else { exe.unwrap() };
-                    *val = Some(target.to_string_lossy().into_owned());
+                    if has_leap_lake {
+                        *val = Some(b.join("lake").to_string_lossy().into_owned());
+                    } else if !has_prefix_lean {
+                        *val = Some(exe.unwrap().to_string_lossy().into_owned());
+                    }
                 }
             }
             "PATH" => {
-                if let (Some(b), Some(cur)) = (bin_dir, val.as_mut()) {
+                if use_leap_sysroot && let (Some(b), Some(cur)) = (bin_dir, val.as_mut()) {
                     *cur = replace_search_path_entry(cur, &prefix_bin, b, true);
                 }
             }
@@ -13190,11 +13359,31 @@ fn normalize_lake_env_for_leap(
     }
 }
 
+fn normalize_workspace_env(
+    vars: &mut [(String, Option<String>)],
+    prefix: &Path,
+    patch: &lean_rt::patches::LeanPatch,
+    no_cache: bool,
+) {
+    let exe = std::env::current_exe().ok();
+    let root = exe_root();
+    let caller_githash = caller_lean_githash(patch);
+    let caller_toolchain = std::env::var("ELAN_TOOLCHAIN").unwrap_or_else(|_| patch.toolchain());
+    normalize_lake_env_for_leap(
+        vars,
+        prefix,
+        no_cache,
+        exe.as_deref(),
+        root.as_deref(),
+        &caller_githash,
+        &caller_toolchain,
+    );
+}
+
 /// Resolve `lake env`'s environment variables matching stock `Lake/CLI/Main.lean:1361-1367`:
 /// inside a Lake workspace, loads the workspace (fetching missing dependencies and creating a missing
 /// manifest as needed) and returns `ws.augmentedEnvVars`; outside, returns `Lake.Env.vars`.
 fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<String>)> {
-    let exe = std::env::current_exe().ok();
     let root = exe_root();
     let in_workspace = has_lakefile(workspace);
     let patch = if in_workspace {
@@ -13202,9 +13391,6 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
     } else {
         resolve_lean_patch_for_dir(workspace).unwrap_or_else(|e| fail(&e))
     };
-    let caller_githash = caller_lean_githash(patch);
-    let patch_toolchain = format!("leanprover/lean4:v{}", patch.version);
-    let caller_toolchain = std::env::var("ELAN_TOOLCHAIN").unwrap_or_else(|_| patch_toolchain.clone());
     let (mut vars, prefix) = if in_workspace {
         let ws = Workspace::new(workspace.to_path_buf());
         ws.allow(ProjectWork::None);
@@ -13213,8 +13399,10 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
         let plan = ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
         (plan.env, ws.prefix)
     } else {
+        let caller_githash = caller_lean_githash(patch);
+        let patch_toolchain = patch.toolchain();
         let prefix = try_toolchain_prefix_for(patch.version)
-            .unwrap_or_else(|_| root.clone().unwrap_or_else(|| workspace.to_path_buf()));
+            .unwrap_or_else(|_| root.unwrap_or_else(|| workspace.to_path_buf()));
         let no_cache_override = opts.no_cache.then_some(true);
         let vars = crate::build::toml_workspace::base_lake_env(
             &prefix,
@@ -13225,15 +13413,7 @@ fn resolve_lake_env(workspace: &Path, opts: &CliOptions) -> Vec<(String, Option<
         .unwrap_or_else(|e| fail(&e));
         (vars, prefix)
     };
-    normalize_lake_env_for_leap(
-        &mut vars,
-        &prefix,
-        opts.no_cache,
-        exe.as_deref(),
-        root.as_deref(),
-        &caller_githash,
-        &caller_toolchain,
-    );
+    normalize_workspace_env(&mut vars, &prefix, patch, opts.no_cache);
     vars
 }
 
@@ -13851,9 +14031,16 @@ fn builds_are_of_sources(
 ) -> bool {
     let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| visited.contains(&m.name)).collect();
     if modules.len() != visited.len() { return false; }
-    let search_path = plan_olean_search_path(None, None);
-    let has_olean = crate::build::par::map(&modules, |m| stock_built_olean(m, &search_path).is_some());
-    let checked: Vec<_> = modules.iter().zip(has_olean).filter(|(_, has_olean)| *has_olean).map(|(m, _)| *m).collect();
+    // The search has found each module in the directory in which its project builds it.
+    let mut checked = Vec::new();
+    for &m in &modules {
+        let Some(dir) = plan.workspace.module_lean_lib_dir(&m.name) else { return false };
+        let olean = crate::build::plan::mod_to_file_path(Path::new(dir), &m.name, "olean");
+        if !olean.exists() { continue; }
+        // Lean reads no other version's.
+        if !is_stock_build(&olean) { return false; }
+        checked.push(m);
+    }
     if checked.len() < modules.len() && !ws_imports_up_to_date(ws, plan, visited, verified_natives, native_keys, false, true) { return false; }
     if checked.is_empty() { return true; }
     // The check goes without a resolver that isn't there yet.
@@ -14003,7 +14190,7 @@ fn ws_imports_up_to_date(
             .iter()
             .filter(|m| unverified_stand_in_names.contains(m.name.as_str()))
             .collect();
-        if !ws.has_lake_build() { return false; }
+        if !ws.has_lake_build(plan) { return false; }
         let Some(fresh_stock) = ws.check_stock_oleans_cached(&to_check) else {
             return false;
         };
@@ -14443,7 +14630,7 @@ pub(crate) fn resolve_lsp_document_with_progress(
             dep_build_error = Some(crate::build::lean_path::changed_since_built(&ws.dir));
         } else if !up_to_date {
             let run_olean_only = never
-                && (ws.has_lake_build() || ws_has_any_cached_import(&ws, &plan, &visited, &native_keys));
+                && (ws.has_lake_build(&plan) || ws_has_any_cached_import(&ws, &plan, &visited, &native_keys));
             if !never || run_olean_only {
                 on_progress(if run_olean_only {
                     "Loading prebuilt dependencies..."
@@ -14496,11 +14683,6 @@ pub(crate) fn resolve_lsp_document_with_progress(
                     "Dependencies are out of date or not built (`dependencyBuildMode = never`); run `leap build` or enable dependency building.".into(),
                 );
             }
-        }
-        if !project.configured && dep_out_of_date_never
-            && plan.workspace.packages.iter().any(|p| !Path::new(&p.lean_lib_dir).ends_with(".lake/build/lib/lean"))
-        {
-            dep_build_error = Some(crate::build::lean_path::built_elsewhere(&ws.dir));
         }
         if ran_dep_build && !never {
             (native_rows, verified_natives) = ws.available_natives(&plan);
@@ -15392,10 +15574,15 @@ mod tests {
         std::fs::write(&dep_c, "#include <stdint.h>\nuint32_t nosoname_secret(uint32_t x) { return x + 77; }\n").unwrap();
         std::fs::write(&caller_c, "#include <stdint.h>\nextern uint32_t nosoname_secret(uint32_t x);\nuint32_t call_secret(uint32_t x) { return nosoname_secret(x) + 1; }\n").unwrap();
 
-        // Build shared library WITHOUT -Wl,-soname so ELF records the linked pathname in DT_NEEDED.
+        // Build shared library WITHOUT -Wl,-soname so ELF records the linked pathname in DT_NEEDED
+        // (on macOS, use @rpath so copying the identical dylib to dir_b resolves via each output's LC_RPATH).
         let lib_a = dir_a.join("libnosoname.so");
-        assert!(std::process::Command::new("cc")
-            .args(["-shared", "-fPIC", "-o"])
+        let mut cc_lib = std::process::Command::new("cc");
+        cc_lib.args(["-shared", "-fPIC"]);
+        #[cfg(target_os = "macos")]
+        cc_lib.arg("-Wl,-install_name,@rpath/libnosoname.so");
+        assert!(cc_lib
+            .arg("-o")
             .arg(&lib_a)
             .arg(&dep_c)
             .status()
@@ -15424,13 +15611,15 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("link-work-"))
             .collect();
         assert!(leftovers.is_empty(), "link-work-* must be cleaned up");
-        let readelf = std::process::Command::new("readelf")
-            .args(["-d"])
-            .arg(&out_a)
-            .output()
-            .expect("readelf -d");
-        assert!(readelf.status.success());
-        let dyn_str = String::from_utf8_lossy(&readelf.stdout);
+        let inspect_dyn = |so: &std::path::Path| -> String {
+            #[cfg(target_os = "macos")]
+            let out = std::process::Command::new("otool").args(["-l"]).arg(so).output().expect("otool -l");
+            #[cfg(not(target_os = "macos"))]
+            let out = std::process::Command::new("readelf").args(["-d"]).arg(so).output().expect("readelf -d");
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let dyn_str = inspect_dyn(&out_a);
         assert!(!dyn_str.contains("link-work-"), "DT_NEEDED must never embed deleted link-work path:\n{dyn_str}");
         assert!(dyn_str.contains("libnosoname.so"), "DT_NEEDED must record libnosoname.so:\n{dyn_str}");
 
@@ -15466,12 +15655,7 @@ mod tests {
         ).expect("link_natives_in dir_b");
         assert_ne!(hex_b, hex_a, "distinct shared library paths with equal bytes must not collide in cache");
         assert_ne!(out_b, out_a);
-        let readelf_b = std::process::Command::new("readelf")
-            .args(["-d"])
-            .arg(&out_b)
-            .output()
-            .expect("readelf -d dir_b");
-        let dyn_b = String::from_utf8_lossy(&readelf_b.stdout);
+        let dyn_b = inspect_dyn(&out_b);
         assert!(dyn_b.contains(&dir_b.display().to_string()), "DT_NEEDED/RPATH must reference dir_b:\n{dyn_b}");
         assert!(!dyn_b.contains(&dir_a.display().to_string()), "must not reference dir_a:\n{dyn_b}");
         // Removing dir_a must NOT break out_b!
@@ -16183,6 +16367,56 @@ mod tests {
         let mut boot = vec![("LEAN_GITHASH".into(), None)];
         super::normalize_lake_env_for_leap(&mut boot, &prefix, false, Some(&exe), Some(&root), "abc1234", "");
         assert_eq!(boot[0].1, None);
+
+        // When `bin` is already on `PATH` and `prefix/bin` is absent, `bin` is not duplicated.
+        let mut already = vec![("PATH".into(), Some(format!("{}:/usr/bin", bin.display())))];
+        super::normalize_lake_env_for_leap(
+            &mut already,
+            &prefix,
+            false,
+            Some(&exe),
+            Some(&root),
+            "abc1234",
+            "leanprover/lean4:v4.37.0",
+        );
+        assert_eq!(already[0].1.as_deref(), Some(format!("{}:/usr/bin", bin.display()).as_str()));
+
+        // A dev binary without `lean`/`lake` shims beside it keeps a real stock `prefix/bin` intact.
+        let dev_root = tmp.path().join("target");
+        let dev_bin = dev_root.join("release");
+        let stock_prefix = tmp.path().join("stock");
+        let stock_bin = stock_prefix.join("bin");
+        std::fs::create_dir_all(&dev_bin).unwrap();
+        std::fs::create_dir_all(&stock_bin).unwrap();
+        let dev_exe = dev_bin.join("leap-elab");
+        std::fs::write(&dev_exe, b"").unwrap();
+        std::fs::write(stock_bin.join("lean"), b"").unwrap();
+        let mut dev_vars = vec![
+            ("ELAN_TOOLCHAIN".into(), None),
+            ("LAKE".into(), Some(stock_bin.join("lake").display().to_string())),
+            ("LAKE_HOME".into(), Some(stock_prefix.display().to_string())),
+            ("LEAN".into(), Some(stock_bin.join("lean").display().to_string())),
+            ("LEAN_SYSROOT".into(), Some(stock_prefix.display().to_string())),
+            ("LEAN_GITHASH".into(), Some("leap-deadbeef".into())),
+            ("PATH".into(), Some(format!("{}:/usr/bin", stock_bin.display()))),
+        ];
+        super::normalize_lake_env_for_leap(
+            &mut dev_vars,
+            &stock_prefix,
+            false,
+            Some(&dev_exe),
+            Some(&dev_root),
+            "abc1234",
+            "leanprover/lean4:v4.37.0",
+        );
+        let dev_get = |k: &str| dev_vars.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.as_deref());
+        assert_eq!(dev_get("ELAN_TOOLCHAIN"), Some("leanprover/lean4:v4.37.0"));
+        assert_eq!(dev_get("LEAN_GITHASH"), Some("abc1234"));
+        assert_eq!(dev_get("LAKE"), Some(stock_bin.join("lake").to_str().unwrap()));
+        assert_eq!(dev_get("LEAN"), Some(stock_bin.join("lean").to_str().unwrap()));
+        assert_eq!(dev_get("LAKE_HOME"), Some(stock_prefix.to_str().unwrap()));
+        assert_eq!(dev_get("LEAN_SYSROOT"), Some(stock_prefix.to_str().unwrap()));
+        assert_eq!(dev_get("PATH"), Some(format!("{}:/usr/bin", stock_bin.display()).as_str()));
     }
 
     #[test]
@@ -16816,13 +17050,23 @@ package dep
         let dir = super::TempDir::new("leap-lake-fresh");
         let ws = dir.path();
         std::fs::create_dir_all(ws.join("Pkg")).unwrap();
-        std::fs::create_dir_all(ws.join(".lake/build/lib/lean/Pkg")).unwrap();
-        std::fs::write(ws.join("lakefile.toml"), "name = \"pkg\"\n").unwrap();
+        std::fs::create_dir_all(ws.join("artifacts/oleans/Pkg")).unwrap();
+        let layout = crate::build::plan::WorkspaceLayout {
+            packages: vec![crate::build::plan::WorkspacePkg {
+                key_name: "pkg".into(), dir: ws.to_path_buf(), lean_lib_dir: ws.join("artifacts/oleans").display().to_string(), ir_dir: String::new(),
+            }],
+            libraries: vec![serde_json::from_value(serde_json::json!({
+                "pkgKeyName": "pkg", "srcDir": ws, "roots": ["Pkg"], "globs": [{ "kind": "andSubmodules", "name": "Pkg" }],
+                "shouldPrecompileImports": false,
+            })).unwrap()],
+            exe_roots: Vec::new(),
+        };
+        let traced = |ms: &[&crate::build::plan::Module]| layout.lake_traced(ms);
 
         let write_traced = |mod_file: &str, source: &str, traced_source: &str| {
             let src_path = ws.join(format!("Pkg/{mod_file}.lean"));
             std::fs::write(&src_path, source).unwrap();
-            let olean_path = ws.join(format!(".lake/build/lib/lean/Pkg/{mod_file}.olean"));
+            let olean_path = ws.join(format!("artifacts/oleans/Pkg/{mod_file}.olean"));
             std::fs::write(&olean_path, b"olean").unwrap();
             let hash = format!("{:016x}", lean_rt::verified::lake_hash(traced_source.as_bytes()));
             let trace = serde_json::json!({ "inputs": [[format!("Pkg/{mod_file}.lean"), hash]] });
@@ -16881,17 +17125,17 @@ package dep
         let all = [&dep_mod, &target_mod];
 
         // 1. All cached (`targets = []`): immediately empty.
-        assert!(super::lake_fresh_for(&all, &[], super::module_own_lake_fresh).is_empty());
+        assert!(super::lake_fresh_for(&all, &[], traced).is_empty());
         // 2. Edited target (`source_traced` false): returns empty without requiring dep freshness.
-        assert!(super::lake_fresh_for(&all, &[&target_mod], super::module_own_lake_fresh).is_empty());
+        assert!(super::lake_fresh_for(&all, &[&target_mod], traced).is_empty());
         // 3. Target matches trace and dep matches trace: fresh.
         write_traced("Target", "import Pkg.Dep\ndef t := 2 -- edited\n", "import Pkg.Dep\ndef t := 2 -- edited\n");
-        let fresh = super::lake_fresh_for(&all, &[&target_mod], super::module_own_lake_fresh);
+        let fresh = super::lake_fresh_for(&all, &[&target_mod], traced);
         assert!(fresh.contains("Pkg.Target"));
         assert!(!fresh.contains("Pkg.Dep"));
         // 4. Target matches trace but cached dep is stale: transitive check disqualifies target.
         write_traced("Dep", "def dep := 999\n", "def dep := 1\n");
-        assert!(super::lake_fresh_for(&all, &[&target_mod], super::module_own_lake_fresh).is_empty());
+        assert!(super::lake_fresh_for(&all, &[&target_mod], traced).is_empty());
     }
 
     #[test]
@@ -17240,7 +17484,7 @@ package dep
         let cfg_wfail = super::BuildCfg::new(super::LogStream::Other, &opts_wfail);
         let (failed, _out, err) = emit_captured(&row_warn_cached, warn_msg, 1, 2, cfg_wfail, false, &scope_a);
         assert_eq!(failed, ["Ext.WarnA"]);
-        assert!(err.contains("Replayed Ext.WarnA"), "got: {err}");
+        assert!(err.contains("Replaying Ext.WarnA"), "got: {err}");
 
         // Lake's `irArts` job of a module consumes its import info too: the import info's warning is reported under
         // the module's job and again under `Ran M:irArts`.
@@ -18942,7 +19186,7 @@ package dep
 
         // 1. First lookup hits JSON and writes `LDSB0002` `dependency-set.bin` with `fast_key` for `[11; 32]`.
         assert!(matches!(
-            ws.dependency_set_match(&plan, &native_keys, false, true, false),
+            ws.dependency_set_match(&plan, &native_keys, false, true, false, None),
             super::DependencySetMatch::Complete(ref p) if p.dir == set_dir
         ));
         let bin_bytes = std::fs::read(state.join("dependency-set.bin")).expect("dependency-set.bin created");
@@ -18950,14 +19194,14 @@ package dep
 
         // 2. Second lookup takes the `fast_key` hit path and passes the `#[cfg(any(debug_assertions, test))]` cross-check.
         assert!(matches!(
-            ws.dependency_set_match(&plan, &native_keys, false, true, false),
+            ws.dependency_set_match(&plan, &native_keys, false, true, false, None),
             super::DependencySetMatch::Complete(ref p) if p.dir == set_dir
         ));
 
         // 3. Different `source_hash` with identical deps misses `fast_key`, falls back to full `inputs`, and refreshes `.bin`.
         plan.source_hash = Some([22u8; 32]);
         assert!(matches!(
-            ws.dependency_set_match(&plan, &native_keys, false, true, false),
+            ws.dependency_set_match(&plan, &native_keys, false, true, false, None),
             super::DependencySetMatch::Complete(ref p) if p.dir == set_dir
         ));
         let bin_bytes_2 = std::fs::read(state.join("dependency-set.bin")).expect("dependency-set.bin refreshed");
@@ -18966,7 +19210,7 @@ package dep
         // 4. Simulated stale `source_hash` (mutated dependency without clearing `source_hash`) must trip the cross-check.
         plan.modules[0].precompile = true;
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ws.dependency_set_match(&plan, &native_keys, false, true, false)
+            ws.dependency_set_match(&plan, &native_keys, false, true, false, None)
         }));
         assert!(caught.is_err(), "stale source_hash on fast_key hit must panic in test/debug cross-check");
     }
@@ -19377,18 +19621,33 @@ package dep
         let t_pos = out_s.find("trace: .> LEAN_PATH=").expect(&out_s);
         assert!(w_pos < t_pos, "expected warning < trace on --wfail, got:\n{out_s}");
 
-        // 4. Verbose build (`-v`) on clean success does not emit partial trace lines (tracked in #897).
-        let mut opts_v = super::CliOptions::default();
-        opts_v.verbosity = super::Verbosity::Verbose;
-        let mut cfg_v = super::BuildCfg::new(super::LogStream::Build, &opts_v);
-        cfg_v.use_ansi = false;
+        // 4. A module that succeeds, built, replayed or converted: its command with `-v` and `--log-level=trace`, and it
+        // fails with `--fail-level=trace`.
         let empty_warnings: rustc_hash::FxHashMap<&str, &[String]> = Default::default();
-        let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
-        let failed = super::emit_status_row_to_writers(
-            dir, &files, &empty_warnings, Some(&ctx), &row_ok, "", 1, 1, cfg_v, false, &scope, &mut out_buf, &mut err_buf,
-        );
-        assert!(failed.is_empty());
-        let out_s = String::from_utf8(out_buf).unwrap();
-        assert!(!out_s.contains("trace: .> LEAN_PATH="), "{out_s}");
+        let told = |change: &dyn Fn(&mut super::CliOptions), row: serde_json::Value| {
+            let mut opts = super::CliOptions::default();
+            change(&mut opts);
+            let mut cfg = super::BuildCfg::new(super::LogStream::Build, &opts);
+            cfg.use_ansi = false;
+            let (mut out_buf, mut err_buf) = (Vec::new(), Vec::new());
+            let failed = super::emit_status_row_to_writers(
+                dir, &files, &empty_warnings, Some(&ctx), &row, "1:0-1:3: info: 7\n", 1, 1, cfg, false, &scope, &mut out_buf, &mut err_buf,
+            );
+            let out = String::from_utf8(out_buf).unwrap();
+            let lines = out.lines().map(|l| if l.starts_with("trace: .> LEAN_PATH=") { "trace" } else { l }.to_owned()).collect::<Vec<_>>();
+            (lines, failed)
+        };
+        let built = || serde_json::json!({"module": "App.Bad", "status": "built", "cached": false});
+        let replayed = || serde_json::json!({"module": "App.Bad", "status": "built", "cached": true});
+        let converted = serde_json::json!({"module": "App.Bad", "status": "built", "cached": false, "olean": true});
+        let info = "info: App/Bad.lean:1:0: 7";
+        let verbose = |opts: &mut super::CliOptions| opts.verbosity = super::Verbosity::Verbose;
+        assert_eq!(told(&verbose, built()).0, ["ℹ [1/1] Built App.Bad", "trace", info, "✔ [1/1] Ran App.Bad:irArts"]);
+        assert_eq!(told(&verbose, replayed()).0, ["ℹ [1/1] Replayed App.Bad", "trace", info, "✔ [1/1] Ran App.Bad:irArts"]);
+        assert_eq!(told(&verbose, converted).0, ["ℹ [1/1] Converted App.Bad", "trace", info, "✔ [1/1] Ran App.Bad:irArts"]);
+        let trace_level = |opts: &mut super::CliOptions| opts.out_level = Some(super::LogLevel::Trace);
+        assert_eq!(told(&trace_level, replayed()).0, ["ℹ [1/1] Replayed App.Bad", "trace", info]);
+        let (lines, failed) = told(&|opts: &mut super::CliOptions| opts.fail_level = super::LogLevel::Trace, built());
+        assert_eq!((lines, failed), (["ℹ [1/1] Building App.Bad", "trace", info].map(str::to_owned).to_vec(), vec!["App.Bad".to_owned()]));
     }
 }
