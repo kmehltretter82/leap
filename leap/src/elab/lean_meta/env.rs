@@ -7379,7 +7379,7 @@ fn module_data_external<C: Core>(rt: &mut Rt<H<C>>, source: ModuleDataSource, pr
 /// (`extraConstNames`).
 pub(super) fn module_data_field<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>, i: usize) -> R<Ref<'static>> {
     let Some((_, k)) = o.external_word() else { return trap("a ModuleData that is not an external object") };
-    if i != lean_rt::region::module_data::IMPORTS { crate::asked::projected("a module's data"); }
+    if i != lean_rt::region::module_data::IMPORTS { crate::asked::listed("a module's data"); }
     let field = *rt.host.exts.module_data_views[k].fields.get(i).ok_or_else(|| Trap(format!("ModuleData field {i}")))?;
     if let Some(field) = field { return Ok(field); }
     let ModuleDataView { source, private, root, .. } = rt.host.exts.module_data_views[k];
@@ -21352,7 +21352,7 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
 /// Field `i` of the environment's external object `o` of kind `k`, materialized on first projection, which `o` keeps:
 /// borrowed as long as it.
 pub(super) fn handle_field<'a, C: Core>(rt: &mut Rt<H<C>>, o: Ref<'a>, i: usize, k: usize) -> R<Ref<'a>> {
-    if matches!(k, K_IMPORTED_CONSTS | K_MODULES) && i == 1 { crate::asked::projected("the map of constants"); }
+    if matches!(k, K_IMPORTED_CONSTS | K_MODULES) && i == 1 { crate::asked::listed("the map of constants"); }
     match k {
         // The constants map (`ConstMap`): `map₁` (`ImportedConsts ConstantInfo`), and `map₂` (current module's `PHashMap`).
         K_CONSTS if i == 0 => Ok(constants_ref(o).imported.ref_handle()),

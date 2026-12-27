@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Rele
 use std::sync::{Mutex, OnceLock};
 
 static ON: AtomicBool = AtomicBool::new(false);
-static PROJECTED: AtomicBool = AtomicBool::new(false);
 /// The names whose constants were looked up, a bit each, by their numbers in the process.
 static GOT: OnceLock<Box<[AtomicU64]>> = OnceLock::new();
 /// How many names [`GOT`] has room for.
@@ -44,7 +43,7 @@ struct State {
 
 /// A module's record.
 pub(crate) struct Asked {
-    /// Lean's hashes of the names that readers interned.
+    /// Lean's hashes of the names that readers interned, and of those whose code ran ([`lean_rt::interp::bound`]).
     pub(crate) names: Vec<u64>,
     /// Lean's hashes of the names that a lookup did not find. A lookup of a longer name stops at the first part that is
     /// missing, so a name with such a part counts as asked for.
@@ -54,12 +53,9 @@ pub(crate) struct Asked {
     pub(crate) readers: usize,
 }
 
-/// Record from here on.
+/// Record from here on: from the start of a process, as what it asks for before it forks stays with those it forks.
 pub(crate) fn begin() {
-    let mut state = STATE.lock().unwrap();
-    (state.names, state.missed) = (Vec::new(), Some(FxHashSet::default()));
-    state.listed.clear();
-    if PROJECTED.load(Acquire) { state.listed.insert("a field kept from before".into(), 1); }
+    lean_rt::interp::record_bound();
     GOT.get_or_init(|| (0..GOT_NAMES / 64).map(|_| AtomicU64::new(0)).collect());
     ON.store(true, Release);
 }
@@ -96,7 +92,7 @@ pub(crate) fn so_far() -> Option<Asked> {
     if !on() { return None; }
     let state = STATE.lock().unwrap();
     Some(Asked {
-        names: state.names.clone(),
+        names: state.names.iter().copied().chain(lean_rt::interp::bound()).collect(),
         missed: state.missed.iter().flatten().copied().collect(),
         listed: state.listed.clone(),
         readers: state.readers,
@@ -107,13 +103,6 @@ pub(crate) fn so_far() -> Option<Asked> {
 #[inline]
 pub(crate) fn missed(hash: impl FnOnce() -> u64) {
     if on() { STATE.lock().unwrap().missed.get_or_insert_default().insert(hash()); }
-}
-
-/// Lean code gets a field that shows `what`. The object keeps the field, so that a later process that inherits it gets it
-/// without asking: a projection before the recording is a mark of every record.
-pub(crate) fn projected(what: &str) {
-    PROJECTED.store(true, Release);
-    listed(what);
 }
 
 pub(crate) fn reader_begins() {

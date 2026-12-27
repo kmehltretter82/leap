@@ -1353,7 +1353,6 @@ fn build_with(
     // Where the modules' records of what they asked for go.
     let asked_dir = std::env::var_os("LEAP_ASKED").map(std::path::PathBuf::from);
     let asked_from = cx.e.m.st.names.len();
-    if asked_dir.is_some() { crate::asked::begin(); }
     let mut sequential = if stripe.is_some() && lane.is_some() { Vec::new() } else { order.clone() }.into_iter();
     // The module this process built last: a lane's process leaves what it learned under its name.
     let mut built_module: Option<String> = None;

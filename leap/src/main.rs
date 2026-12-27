@@ -38,6 +38,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() {
     cli::configure_release_env();
     kernel::configure_rules();
+    if std::env::var_os("LEAP_ASKED").is_some() { asked::begin(); }
     stack::run(command)
 }
 

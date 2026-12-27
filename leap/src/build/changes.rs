@@ -2,8 +2,9 @@
 //! nothing else, every importer sees both modules alike but for these names ([`crate::asked`]).
 //!
 //! A declaration may be added, of any kind, with its entries in the tables that are asked by a declaration's name: nothing
-//! that ran could call it or have found it. Of the declarations that were there, theorems may have another statement or
-//! proof, or be gone: they have no code. An added declaration that does something when it is imported is refused.
+//! that ran could call it or have found it. Of the declarations that were there, theorems, definitions and axioms may have
+//! another type or value or be gone, and code may be another: what looks one of them up or runs it asks for its name. An
+//! added declaration that does something when it is imported is refused.
 use crate::artifact::{Artifact, Section};
 use crate::env::{Const, Kind, Store};
 use crate::name::{Name, Names};
@@ -26,7 +27,9 @@ pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraMod
 /// The extension of a module's documentation, whose entries hold their places in the source file.
 pub(crate) const MODULE_DOCS: &str = "_private.Lean.DocString.Extension.0.Lean.moduleDocExt";
 const RANGES: &str = "Lean.declRangeExt";
-const CODE: &str = "Lean.IR.declMapExt";
+/// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
+const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
+    "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
 /// Extensions by whose entries a declaration does something in every importer.
 const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lean.exportAttr"];
 
@@ -40,7 +43,7 @@ pub(crate) struct Changes {
     pub(crate) names: Names,
     /// Those that only the new one has, with the names of their code and the namespaces that are new with them.
     pub(crate) added: Vec<Name>,
-    /// The theorems that both have, with another statement or proof, and those that only the old one has.
+    /// The declarations that both have, with another type or value, or other code, and those that only the old one has.
     pub(crate) changed: Vec<Name>,
     /// A declaration that both have, or a part of the module's documentation, lies elsewhere in the source file.
     pub(crate) moved: bool,
@@ -128,15 +131,15 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let had: FxHashSet<Name> = old_consts.iter().map(|c| c.name).collect();
     let has: FxHashSet<Name> = new_consts.iter().map(|c| c.name).collect();
     let mut added: FxHashSet<Name> = has.difference(&had).copied().collect();
-    let is_theorem = |c: &Const| matches!(c.kind, Kind::Thm { .. });
+    let may_change = |c: &Const| matches!(c.kind, Kind::Thm { .. } | Kind::Def { .. } | Kind::Opaque { .. } | Kind::Axiom);
     let mut changed: FxHashSet<Name> = FxHashSet::default();
     for c in old_consts.iter().filter(|c| !has.contains(&c.name)) {
-        if !is_theorem(c) { return Err(format!("a declaration is gone: {}", st.names.display(c.name))); }
+        if !may_change(c) { return Err(format!("a declaration is gone: {}", st.names.display(c.name))); }
         changed.insert(c.name);
     }
     for (a, b) in old_consts.iter().filter(|c| has.contains(&c.name)).zip(new_consts.iter().filter(|c| had.contains(&c.name))) {
         if same(a, b) { continue; }
-        if a.name != b.name || !is_theorem(a) || !is_theorem(b) { return Err(format!("declarations, first {}", st.names.display(a.name))); }
+        if a.name != b.name || !may_change(a) || !may_change(b) { return Err(format!("declarations, first {}", st.names.display(a.name))); }
         changed.insert(a.name);
     }
     let was_there = |infos: Vec<(Name, String)>| infos.into_iter().filter(|(n, _)| !added.contains(n)).collect::<std::collections::BTreeMap<_, _>>();
@@ -147,11 +150,21 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
 
     let mut names = st.names;
     let (old_entries, new_entries) = (entries(&old)?, entries(&new)?);
-    // The code of an added declaration has names of its own, which no constant has.
-    let code = |tables: &Tables, names: &mut Names| tables.iter().filter(|(ext, _)| ext == CODE).flat_map(|(_, es)| elements(*es)).filter_map(key)
-        .map(|n| intern(names, n)).collect::<FxHashSet<Name>>();
-    let (old_code, new_code) = (code(&old_entries[0], &mut names), code(&new_entries[0], &mut names));
-    added.extend(new_code.iter().filter(|n| !old_code.contains(n) && !had.contains(n)));
+    let mut equal = FxHashSet::default();
+    let mut same_data = |a: Ref<'static>, b: Ref<'static>| a.same_plain_data(b, &mut equal);
+    // The code of a declaration has names of its own too, which no constant has.
+    for (old, new) in old_entries.iter().zip(&new_entries) {
+        for ext in CODE {
+            let of = |tables: &Tables| tables.iter().filter(|(e, _)| e == ext).flat_map(|(_, es)| elements(*es))
+                .filter_map(|e| Some((lean_rt::name::hash(key(e)?), e))).collect::<FxHashMap<u64, Ref<'static>>>();
+            let (old, new) = (of(old), of(new));
+            for (hash, &e) in old.iter().filter(|(hash, _)| !new.contains_key(hash)).chain(&new) {
+                if old.get(hash).zip(new.get(hash)).is_some_and(|(a, b)| same_data(*a, *b)) { continue; }
+                let name = intern(&mut names, key(e).expect("an entry of code"));
+                if !old.contains_key(hash) && !had.contains(&name) { added.insert(name); } else if !added.contains(&name) { changed.insert(name); }
+            }
+        }
+    }
 
     let old_records = crate::record_bin::decode(&mut names, old.section(Section::Records)?)?;
     let new_records = crate::record_bin::decode(&mut names, new.section(Section::Records)?)?;
@@ -209,8 +222,6 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let hashes = |of: &FxHashSet<Name>| of.iter().map(|&n| names.lean_hash(n)).collect::<FxHashSet<u64>>();
     let (added_hashes, changed_hashes) = (hashes(&added), hashes(&changed));
     let mut differing = BTreeSet::new();
-    let mut equal = FxHashSet::default();
-    let mut same_data = |a: Ref<'static>, b: Ref<'static>| a.same_plain_data(b, &mut equal);
     for (old, new) in old_entries.iter().zip(&new_entries) {
         let order = |t: &Tables| t.iter().map(|(ext, _)| ext.clone()).filter(|ext| !is_by_name(ext) && ext != MODULE_USES && ext != MODULE_DOCS).collect::<Vec<_>>();
         if order(old) != order(new) { return Err("the extensions with entries".into()); }
@@ -233,7 +244,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
                 return Err(format!("an added declaration that acts on import: {ext}"));
             }
             let left = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements)
-                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && THEOREM_EXTS.contains(&ext))).collect::<Vec<_>>();
+                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && (THEOREM_EXTS.contains(&ext) || CODE.contains(&ext)))).collect::<Vec<_>>();
             let (a, b) = (left(a), left(b));
             if a.len() != b.len() { return Err(format!("entries of {ext}")); }
             for (x, y) in a.iter().zip(&b) {
@@ -248,7 +259,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
 }
 
 /// `artifact-changes`: for each line `OLD NEW` of the input, two artifacts of a module, a line of JSON: the declarations
-/// that were added, and the theorems that changed or are gone, each with Lean's hashes of its name and of the name's
+/// that were added, and those that changed or are gone, each with Lean's hashes of its name and of the name's
 /// parts, or what else differs.
 pub(crate) fn command() {
     let pairs: Vec<String> = std::io::stdin().lines().map(|l| l.expect("a line")).collect();

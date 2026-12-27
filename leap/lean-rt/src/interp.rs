@@ -1303,6 +1303,16 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
     }
 }
 
+static BOUND_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BOUND: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
+/// Record from here on which functions get their IR declarations one by one, by Lean's hashes of their names: a function
+/// of a module of the build has none before it first runs in the process.
+pub fn record_bound() { BOUND_RECORDED.store(true, std::sync::atomic::Ordering::Relaxed); }
+
+/// The functions recorded since [`record_bound`].
+pub fn bound() -> Vec<u64> { BOUND.lock().unwrap().clone() }
+
 /// What the interpreter asks of its host: the meaning of external objects (store handles).
 pub trait Host: Sized {
     /// Resolve effects deferred to the owner before changing any shared cell.
@@ -2749,7 +2759,7 @@ impl<H: Host> Rt<H> {
         let _ = self.add_ir_decl_checked(d);
     }
 
-    /// Add an IR declaration, returning `Some(existing_id)` when a declaration of the same name was already
+    /// Add an IR declaration, without which its function does not run ([`record_bound`]), returning `Some(existing_id)` when a declaration of the same name was already
     /// registered (so the first declaration stays active).
     pub(crate) fn add_ir_decl_checked(&mut self, d: Ref<'_, crate::views::IrDecl>) -> Option<u32> {
         let name = match d.view() {
@@ -2760,6 +2770,7 @@ impl<H: Host> Rt<H> {
         if self.fns.has_head(id as usize) {
             return Some(id);
         }
+        if BOUND_RECORDED.load(std::sync::atomic::Ordering::Relaxed) { BOUND.lock().unwrap().push(crate::name::hash(name)); }
         let f = &mut self.fns[id as usize];
         // `fun_id_of` resolves the registered implementation even before a declaration is available.
         // Runtime primitives apply to externs; host replacements apply to both externs and IR.
