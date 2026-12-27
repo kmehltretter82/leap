@@ -992,6 +992,24 @@ pub fn peer_is_self_uid(stream: &std::os::unix::net::UnixStream) -> io::Result<b
     Ok(cred.uid == rustix::process::geteuid())
 }
 
+/// The peer's process ID from `SO_PEERCRED` when the peer has the same effective user ID as this process (`None`
+/// when the UID differs or the kernel reports no PID).
+#[cfg(target_os = "linux")]
+pub fn peer_pid_and_self_uid(stream: &std::os::unix::net::UnixStream) -> io::Result<Option<u32>> {
+    let cred = rustix::net::sockopt::socket_peercred(stream).map_err(io::Error::from)?;
+    if cred.uid != rustix::process::geteuid() {
+        return Ok(None);
+    }
+    Ok(Some(cred.pid.as_raw_nonzero().get() as u32))
+}
+
+/// Whether the peer on `stream` has both the same effective user ID as this process and process ID `expected_pid`
+/// (`SO_PEERCRED`). On the connecting side, `SO_PEERCRED` reports the process that called `listen()`.
+#[cfg(target_os = "linux")]
+pub fn peer_is_pid_and_self_uid(stream: &std::os::unix::net::UnixStream, expected_pid: u32) -> io::Result<bool> {
+    Ok(peer_pid_and_self_uid(stream)? == Some(expected_pid))
+}
+
 /// Enable kernel credential delivery (`SO_PASSCRED`) on a Unix datagram socket so `recv_same_uid_dgram`
 /// can verify the sender's effective user ID on every datagram.
 #[cfg(target_os = "linux")]
@@ -1079,6 +1097,10 @@ mod tests {
     fn unix_stream_peer_uid_matches_self() {
         let (a, _b) = UnixStream::pair().unwrap();
         assert!(peer_is_self_uid(&a).unwrap());
+        let me = std::process::id();
+        assert_eq!(peer_pid_and_self_uid(&a).unwrap(), Some(me));
+        assert!(peer_is_pid_and_self_uid(&a, me).unwrap());
+        assert!(!peer_is_pid_and_self_uid(&a, me.wrapping_add(1)).unwrap());
     }
 
     #[test]

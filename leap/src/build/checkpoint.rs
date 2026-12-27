@@ -3291,6 +3291,7 @@ impl<'a> Zygote<'a> {
 
         struct Prepared {
             sock_name: String,
+            worker_pid: u32,
             extra_imports: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)>,
             native: crate::kernel::worker::NativeModule,
             provenance: crate::kernel::worker::Provenance,
@@ -3311,11 +3312,11 @@ impl<'a> Zygote<'a> {
             };
             self.kernels += 1;
             let sock_name = format!("leap-repack-{}-{k}-{}", std::process::id(), self.kernels);
-            let (_ep, frozen_count) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&sock_name, threads))
+            let (ep, frozen_count) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&sock_name, threads))
                 .expect("repack uses live kernel")
                 .unwrap_or_else(|e| panic!("{module}: open kernel repack session: {e}"));
             let extra_imports = self.extra_imports_for(&[k], frozen_count);
-            prepared.push(Prepared { sock_name, extra_imports, native, provenance, skip_indices });
+            prepared.push(Prepared { sock_name, worker_pid: ep.pid(), extra_imports, native, provenance, skip_indices });
         }
 
         let results: Vec<Result<crate::kernel::worker::RepackSession, String>> = if wave.len() == 1 {
@@ -3324,7 +3325,7 @@ impl<'a> Zygote<'a> {
             let bytes = artifact.section_lazy(Section::Constants)
                 .unwrap_or_else(|e| panic!("{}: {e}", self.layout.names[wave[0].k]));
             let packet = encode_repack_packet(bytes, artifact.header.origin, &p.skip_indices);
-            vec![crate::kernel::worker::BuildKernel::start_repack_session(&p.sock_name, &p.extra_imports, p.native, packet, p.provenance)]
+            vec![crate::kernel::worker::BuildKernel::start_repack_session(&p.sock_name, p.worker_pid, &p.extra_imports, p.native, packet, p.provenance)]
         } else {
             let workers = cores.min(8).min(wave.len());
             let mut out: Vec<Option<Result<crate::kernel::worker::RepackSession, String>>> = (0..wave.len()).map(|_| None).collect();
@@ -3349,7 +3350,7 @@ impl<'a> Zygote<'a> {
                             .unwrap_or_else(|e| panic!("{}: {e}", names_ref[wave_ref[i].k]));
                         let packet = encode_repack_packet(bytes, artifact.header.origin, &p.skip_indices);
                         let res = crate::kernel::worker::BuildKernel::start_repack_session(
-                            &p.sock_name, &p.extra_imports, p.native.clone(), packet, p.provenance,
+                            &p.sock_name, p.worker_pid, &p.extra_imports, p.native.clone(), packet, p.provenance,
                         );
                         out_mutex.lock().unwrap()[i] = Some(res);
                     }));
