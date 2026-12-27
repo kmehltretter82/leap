@@ -8,6 +8,173 @@ concurrency:
   group: macos-dev-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  isolation-probes:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Run /dev/fd/N exec-after-swap and debugger-entitled task_for_pid probes
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          echo "=== System security state ==="
+          csrutil status || true
+          DevToolsSecurity -status || true
+          id
+
+          echo "=== Probe A: execve(/dev/fd/N) after binary replacement ==="
+          cat > v1.c <<'EOF'
+          #include <stdio.h>
+          int main(void) { puts("IMAGE=V1"); return 0; }
+          EOF
+          cat > v2.c <<'EOF'
+          #include <stdio.h>
+          int main(void) { puts("IMAGE=V2"); return 0; }
+          EOF
+          clang -O2 v1.c -o v1
+          clang -O2 v2.c -o v2
+          cat > probe_fd.c <<'EOF'
+          #include <errno.h>
+          #include <fcntl.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <sys/wait.h>
+          #include <unistd.h>
+          int main(void) {
+              int fd = open("target_bin", O_RDONLY);
+              if (fd < 0) { perror("open"); return 1; }
+              if (unlink("target_bin") != 0) { perror("unlink"); return 1; }
+              if (rename("v2", "target_bin") != 0) { perror("rename"); return 1; }
+              char fdpath[64];
+              snprintf(fdpath, sizeof(fdpath), "/dev/fd/%d", fd);
+              char fget[1024] = {0};
+              int grc = fcntl(fd, F_GETPATH, fget);
+              printf("F_GETPATH rc=%d errno=%d path=%s\n", grc, errno, grc == 0 ? fget : "(err)");
+              fflush(stdout);
+              pid_t pid = fork();
+              if (pid == 0) {
+                  char *argv[] = { fdpath, NULL };
+                  char *envp[] = { NULL };
+                  execve(fdpath, argv, envp);
+                  printf("execve(%s) failed: errno=%d (%s)\n", fdpath, errno, strerror(errno));
+                  _exit(42);
+              }
+              int st = 0;
+              waitpid(pid, &st, 0);
+              printf("child wait status=%d exit=%d\n", st, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+              return 0;
+          }
+          EOF
+          clang -O2 probe_fd.c -o probe_fd
+          cp v1 target_bin
+          ./probe_fd
+
+          echo "=== Probe B: task_for_pid / ptrace with debugger-entitled caller ==="
+          cat > target.c <<'EOF'
+          #include <signal.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/ptrace.h>
+          #include <unistd.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          int main(int argc, char **argv) {
+              int deny = (argc > 1 && strcmp(argv[1], "deny") == 0);
+              if (deny) {
+                  if (ptrace(PT_DENY_ATTACH, 0, 0, 0) != 0) { perror("PT_DENY_ATTACH"); return 2; }
+              }
+              uint32_t flags = 0;
+              csops(getpid(), 0, &flags, sizeof(flags));
+              printf("READY %d 0x%08x\n", getpid(), flags);
+              fflush(stdout);
+              sleep(30);
+              return 0;
+          }
+          EOF
+          cat > caller.c <<'EOF'
+          #include <errno.h>
+          #include <mach/mach.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/ptrace.h>
+          #include <unistd.h>
+          extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+          int main(int argc, char **argv) {
+              uint32_t myflags = 0;
+              csops(getpid(), 0, &myflags, sizeof(myflags));
+              if (argc < 2) { printf("CALLER_OK cs=0x%08x\n", myflags); return 0; }
+              pid_t pid = atoi(argv[1]);
+              mach_port_t task = MACH_PORT_NULL;
+              kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
+              int pr = ptrace(PT_ATTACH, pid, 0, 0);
+              int pe = errno;
+              if (pr == 0) ptrace(PT_DETACH, pid, 0, 0);
+              printf("caller_cs=0x%08x target=%d task_for_pid=%d(%s) ptrace=%d(errno=%d)\n",
+                     myflags, pid, kr, kr == KERN_SUCCESS ? "OK" : "FAIL", pr, pe);
+              return 0;
+          }
+          EOF
+          cat > gta.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.get-task-allow</key><true/>
+          </dict></plist>
+          EOF
+          cat > dbg.plist <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.cs.debugger</key><true/>
+          </dict></plist>
+          EOF
+          clang -O2 target.c -o t_plain
+          cp t_plain t_hardened
+          codesign -f -s - -o runtime t_hardened
+          cp t_plain t_gta
+          codesign -f -s - -o runtime --entitlements gta.plist t_gta
+
+          clang -O2 caller.c -o c_unentitled
+          cp c_unentitled c_debugger
+          codesign -f -s - --entitlements dbg.plist c_debugger
+
+          echo "--- Can ad-hoc com.apple.security.cs.debugger launch? ---"
+          ./c_debugger || echo "c_debugger launch failed with $?"
+
+          run_pair() {
+            local cname=$1 tname=$2 mode=$3
+            ./"$tname" "$mode" > ready.txt &
+            local tpid=$!
+            for _ in $(seq 1 50); do [ -s ready.txt ] && break; sleep 0.05; done
+            local line
+            line=$(cat ready.txt)
+            echo -n "[$cname -> $tname ($mode)] ($line): "
+            ./"$cname" "$tpid" || echo "caller exited $?"
+            kill -9 "$tpid" 2>/dev/null || true
+            wait "$tpid" 2>/dev/null || true
+            rm -f ready.txt
+          }
+
+          for caller in c_unentitled c_debugger; do
+            for target in t_plain t_hardened t_gta; do
+              run_pair "$caller" "$target" nodeny
+              run_pair "$caller" "$target" deny
+            done
+          done
+
+          echo "--- Also test Apple lldb attach (with PT_DENY_ATTACH) ---"
+          for target in t_plain t_hardened t_gta; do
+            ./"$target" deny > ready.txt &
+            tpid=$!
+            for _ in $(seq 1 50); do [ -s ready.txt ] && break; sleep 0.05; done
+            echo "[lldb -> $target (deny)] ($(cat ready.txt)):"
+            lldb --batch -o "process attach --pid $tpid" -o "detach" 2>&1 | tail -5 || true
+            kill -9 "$tpid" 2>/dev/null || true
+            wait "$tpid" 2>/dev/null || true
+            rm -f ready.txt
+          done
   macos:
     runs-on: macos-15
     timeout-minutes: 240

@@ -32,25 +32,40 @@ pub struct Exit {
     pub instructions: u64,
 }
 
-/// The process object retains the exit status after the observer has reaped the child.
+/// Monotonic reap counter stamped on each child exit by the observer thread. Synchronous event-loop callbacks
+/// capture the current epoch on entry and ignore reaps stamped later, matching stock Lean where child exit
+/// callbacks run on the event loop thread and cannot observe exits that happen during a callback.
+static REAP_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Current process-wide child reap epoch.
+pub fn reap_epoch() -> u64 { REAP_EPOCH.load(Ordering::Acquire) }
+
+/// The process object retains the exit status and its reap epoch after the observer has reaped the child.
 pub struct Child {
     pub pid: i32,
     setsid: bool,
-    exit: Mutex<Option<Result<Exit, i32>>>,
+    exit: Mutex<Option<(u64, Result<Exit, i32>)>>,
     exited: Condvar,
 }
 
 impl Child {
     pub fn wait(&self) -> Result<Exit, i32> {
-        self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap()
+        self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap().1
     }
 
-    pub fn try_wait(&self) -> Option<Result<Exit, i32>> { *self.exit.lock().unwrap() }
+    pub fn try_wait(&self) -> Option<Result<Exit, i32>> {
+        self.exit.lock().unwrap().map(|(_, exit)| exit)
+    }
+
+    /// Non-blocking exit check restricted to children reaped at or before `max_epoch`.
+    pub fn try_wait_before(&self, max_epoch: u64) -> Option<Result<Exit, i32>> {
+        self.exit.lock().unwrap().filter(|&(at, _)| at <= max_epoch).map(|(_, exit)| exit)
+    }
 
     pub fn kill(&self, force: bool) -> Result<(), i32> {
         let exit = self.exit.lock().unwrap();
         // A group can outlive its leader. A build worker doesn't own the parent's children.
-        if matches!(*exit, Some(Err(_))) || (!self.setsid && exit.is_some()) { return Ok(()); }
+        if matches!(*exit, Some((_, Err(_)))) || (!self.setsid && exit.is_some()) { return Ok(()); }
         let result = kill_force(self.pid, self.setsid, force);
         match result { Err(libc::ESRCH) => Ok(()), r => r }
     }
@@ -177,11 +192,12 @@ fn observe_children(mut rx: io::PipeReader) {
             let mut exit = w.child.exit.lock().unwrap();
             let status = wait(w.child.pid);
             let instructions = w.counter.close();
-            *exit = Some(status.map(|s| Exit {
+            let reaped_at = REAP_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+            *exit = Some((reaped_at, status.map(|s| Exit {
                 code: if libc::WIFEXITED(s) { libc::WEXITSTATUS(s) as u32 } else { 128 + libc::WTERMSIG(s) as u32 },
                 signal: !libc::WIFEXITED(s),
                 instructions,
-            }));
+            })));
             w.child.exited.notify_all();
         }
     }
@@ -339,10 +355,38 @@ pub fn wait_status(raw: i32) -> ExitStatus {
     ExitStatus::from_raw(raw)
 }
 
-/// Duplicate descriptor `oldfd` onto `newfd`.
+/// Duplicate descriptor `oldfd` onto `newfd`, which the programs started from now on inherit.
 pub fn dup2(oldfd: i32, newfd: i32) -> Result<(), i32> {
-    // SAFETY: POSIX `dup2` operates only on integer file descriptors.
-    if unsafe { libc::dup2(oldfd, newfd) } < 0 { Err(errno()) } else { Ok(()) }
+    duplicate(oldfd, newfd, false)
+}
+
+/// Duplicate descriptor `oldfd` onto another one, `newfd`, which no program inherits.
+pub fn dup2_cloexec(oldfd: i32, newfd: i32) -> Result<(), i32> {
+    duplicate(oldfd, newfd, true)
+}
+
+#[cfg(target_os = "linux")]
+fn duplicate(oldfd: i32, newfd: i32, cloexec: bool) -> Result<(), i32> {
+    // SAFETY: `dup2` and `dup3` operate only on integer file descriptors.
+    let made = unsafe { if cloexec { libc::dup3(oldfd, newfd, libc::O_CLOEXEC) } else { libc::dup2(oldfd, newfd) } };
+    if made < 0 { Err(errno()) } else { Ok(()) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn duplicate(oldfd: i32, newfd: i32, cloexec: bool) -> Result<(), i32> {
+    if cloexec && oldfd == newfd {
+        return Err(libc::EINVAL);
+    }
+    // SAFETY: `dup2` and `fcntl(F_SETFD, FD_CLOEXEC)` operate only on integer file descriptors.
+    unsafe {
+        if libc::dup2(oldfd, newfd) < 0 {
+            return Err(errno());
+        }
+        if cloexec && libc::fcntl(newfd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(errno());
+        }
+    }
+    Ok(())
 }
 
 /// Observed code-signing isolation flags of the macOS kernel worker (`csops(CS_OPS_STATUS)`).
@@ -436,6 +480,11 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
         }
     }
     let Some(ppid) = parent else { return true };
+    assert_eq!(
+        WATCHER_THREAD_PORT.load(Ordering::Acquire),
+        0,
+        "set_pdeathsig_kill / harden_kernel_worker with parent cannot be armed twice in one process"
+    );
     // SAFETY: `getppid` reads the current parent PID without touching memory.
     if unsafe { libc::getppid() } != ppid {
         return false;
@@ -819,7 +868,7 @@ fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
     drop(_streams_guard);
     if matches!(res, Ok(None)) {
         // Children remain the parent's. The worker must neither reap nor signal them.
-        for mut exit in exits { *exit = Some(Err(libc::ECHILD)); }
+        for mut exit in exits { *exit = Some((0, Err(libc::ECHILD))); }
         list.children.clear();
     } else {
         drop(exits);
@@ -995,25 +1044,22 @@ pub fn shares_vm(pid: u32, parent: u32) -> io::Result<bool> {
     }
 }
 
-fn edit_env_var(key: &OsStr, value: Option<&OsStr>, what: &str) {
-    assert_no_extra_threads(what);
-    // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
-    unsafe {
-        match value {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
-    }
-}
-
 /// Set an environment variable when no concurrent worker threads are running.
 pub fn set_env_var(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
-    edit_env_var(key.as_ref(), Some(value.as_ref()), "updating environment variables");
+    assert_no_extra_threads("updating environment variables");
+    // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
+    unsafe {
+        std::env::set_var(key, value);
+    }
 }
 
 /// Remove an environment variable when no concurrent worker threads are running.
 pub fn remove_env_var(key: impl AsRef<OsStr>) {
-    edit_env_var(key.as_ref(), None, "removing environment variables");
+    assert_no_extra_threads("removing environment variables");
+    // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
+    unsafe {
+        std::env::remove_var(key);
+    }
 }
 
 /// The resolver can be waiting for a batch of concurrent checkouts. Each has
@@ -1648,79 +1694,92 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
     }
     const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
     const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
-    // SAFETY: `proc_listallpids`, `proc_pidinfo`, and `proc_pidfdinfo` fill caller-provided buffers of the stated byte sizes.
-    unsafe {
-        // `proc_listallpids(NULL, 0)` returns the number of PIDs (not bytes).
-        let npids_est = libc::proc_listallpids(std::ptr::null_mut(), 0);
-        if npids_est <= 0 {
-            return Ok(false);
-        }
-        let mut pids = vec![0 as libc::pid_t; npids_est as usize + 64];
-        let count = libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::pid_t>()) as libc::c_int);
-        if count <= 0 {
-            return Ok(false);
-        }
-        let npids = (count as usize).min(pids.len());
-        let mut fd_buf: Vec<libc::proc_fdinfo> = Vec::new();
-        for &pid in &pids[..npids] {
-            if pid <= 0 { continue; }
+    // `proc_listallpids(NULL, 0)` returns the number of PIDs (not bytes).
+    // SAFETY: passing NULL queries the estimated PID count without writing memory.
+    let npids_est = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if npids_est <= 0 {
+        return Ok(false);
+    }
+    let mut pids = vec![0 as libc::pid_t; npids_est as usize + 64];
+    // SAFETY: `pids` is a live mutable buffer of `pids.len() * size_of::<pid_t>()` bytes.
+    let count = unsafe {
+        libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::pid_t>()) as libc::c_int)
+    };
+    if count <= 0 {
+        return Ok(false);
+    }
+    let npids = (count as usize).min(pids.len());
+    let mut fd_buf: Vec<libc::proc_fdinfo> = Vec::new();
+    for &pid in &pids[..npids] {
+        if pid <= 0 { continue; }
+        // SAFETY: `proc_pidinfo(PROC_PIDTBSDINFO)` writes a plain `proc_bsdinfo` struct.
+        let (rc, bsd_uid) = unsafe {
             let mut bsd: libc::proc_bsdinfo = std::mem::zeroed();
             let rc = libc::proc_pidinfo(
                 pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut bsd).cast(),
                 size_of::<libc::proc_bsdinfo>() as libc::c_int,
             );
-            if rc < size_of::<libc::proc_bsdinfo>() as libc::c_int || bsd.pbi_uid != euid {
-                continue;
-            }
-            // Check open vnode file descriptors.
-            let fd_bytes = libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
-            if fd_bytes > 0 {
-                let cap = (fd_bytes as usize / size_of::<libc::proc_fdinfo>()) + 16;
-                fd_buf.resize(cap, std::mem::zeroed());
-                let got = libc::proc_pidinfo(
+            (rc, bsd.pbi_uid)
+        };
+        if rc < size_of::<libc::proc_bsdinfo>() as libc::c_int || bsd_uid != euid {
+            continue;
+        }
+        // Check open vnode file descriptors.
+        // SAFETY: querying buffer size with NULL writes no memory.
+        let fd_bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        if fd_bytes > 0 {
+            let cap = (fd_bytes as usize / size_of::<libc::proc_fdinfo>()) + 16;
+            fd_buf.resize(cap, libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 });
+            // SAFETY: `fd_buf` is a live mutable buffer of `fd_buf.len() * size_of::<proc_fdinfo>()` bytes.
+            let got = unsafe {
+                libc::proc_pidinfo(
                     pid, libc::PROC_PIDLISTFDS, 0, fd_buf.as_mut_ptr().cast(),
                     (fd_buf.len() * size_of::<libc::proc_fdinfo>()) as libc::c_int,
-                );
-                if got > 0 {
-                    let nfds = (got as usize / size_of::<libc::proc_fdinfo>()).min(fd_buf.len());
-                    for info in &fd_buf[..nfds] {
-                        if info.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 { continue; }
+                )
+            };
+            if got > 0 {
+                let nfds = (got as usize / size_of::<libc::proc_fdinfo>()).min(fd_buf.len());
+                for info in &fd_buf[..nfds] {
+                    if info.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 { continue; }
+                    // SAFETY: `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` writes a plain `VnodeFdInfoWithPath` struct.
+                    let vinfo = unsafe {
                         let mut vinfo: VnodeFdInfoWithPath = std::mem::zeroed();
                         let vrc = libc::proc_pidfdinfo(
                             pid, info.proc_fd, PROC_PIDFDVNODEPATHINFO, (&raw mut vinfo).cast(),
                             size_of::<VnodeFdInfoWithPath>() as libc::c_int,
                         );
-                        if vrc >= size_of::<VnodeFdInfoWithPath>() as libc::c_int
-                            && matches_prefix(&vinfo.pvip.vip_path)
-                        {
-                            return Ok(true);
-                        }
+                        (vrc >= size_of::<VnodeFdInfoWithPath>() as libc::c_int).then_some(vinfo)
+                    };
+                    if let Some(vinfo) = vinfo && matches_prefix(&vinfo.pvip.vip_path) {
+                        return Ok(true);
                     }
                 }
             }
-            // Check file-backed VM regions.
-            let mut addr: u64 = 0;
-            loop {
+        }
+        // Check file-backed VM regions.
+        let mut addr: u64 = 0;
+        loop {
+            // SAFETY: `proc_pidinfo(PROC_PIDREGIONPATHINFO)` writes a plain `ProcRegionWithPathInfo` struct.
+            let rinfo = unsafe {
                 let mut rinfo: ProcRegionWithPathInfo = std::mem::zeroed();
                 let rrc = libc::proc_pidinfo(
                     pid, PROC_PIDREGIONPATHINFO, addr, (&raw mut rinfo).cast(),
                     size_of::<ProcRegionWithPathInfo>() as libc::c_int,
                 );
-                if rrc < size_of::<ProcRegionWithPathInfo>() as libc::c_int {
-                    break;
-                }
-                if matches_prefix(&rinfo.prp_vip.vip_path) {
-                    return Ok(true);
-                }
-                let next = rinfo.prp_prinfo.pri_address.saturating_add(rinfo.prp_prinfo.pri_size);
-                if next <= addr {
-                    break;
-                }
-                addr = next;
+                (rrc >= size_of::<ProcRegionWithPathInfo>() as libc::c_int).then_some(rinfo)
+            };
+            let Some(rinfo) = rinfo else { break };
+            if matches_prefix(&rinfo.prp_vip.vip_path) {
+                return Ok(true);
             }
+            let next = rinfo.prp_prinfo.pri_address.saturating_add(rinfo.prp_prinfo.pri_size);
+            if next <= addr {
+                break;
+            }
+            addr = next;
         }
-        Ok(false)
     }
+    Ok(false)
 }
 
 #[cfg(test)]
