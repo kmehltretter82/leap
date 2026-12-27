@@ -41,6 +41,8 @@ const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Le
 pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
 /// The extensions of the functions defined by recursion, by name.
 const RECURSION: [&str; 3] = ["Lean.Elab.Structural.eqnInfoExt", "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt"];
+/// Extensions of which a module that got anything has a mark: their entries may differ in any way for the others.
+const MARKED: [&str; 1] = [crate::elab::lean_meta::SPEC_CACHE_EXT];
 /// Extensions by whose entries a declaration does something in every importer.
 const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lean.exportAttr"];
 
@@ -60,7 +62,7 @@ pub(crate) struct Changes {
     /// The theorems that both have, with another proof and nothing else, each with what stands for the old proof in a record of
     /// what a module asked for ([`crate::asked::proof_id`]).
     pub(crate) proofs: Vec<(Name, u64)>,
-    /// A declaration that both have, or a part of the module's documentation, lies elsewhere in the source file.
+    /// A declaration that both have lies elsewhere in the source file, or the module's documentation is another.
     pub(crate) moved: bool,
     /// The modules that it uses are listed otherwise.
     pub(crate) uses: bool,
@@ -293,21 +295,16 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
 
     let mut differing = BTreeSet::new();
     for (old, new) in old_entries.iter().zip(&new_entries) {
-        let order = |t: &Tables| t.iter().map(|(ext, _)| ext.clone()).filter(|ext| !is_by_name(ext) && ext != MODULE_USES && ext != MODULE_DOCS).collect::<Vec<_>>();
+        let order = |t: &Tables| t.iter().map(|(ext, _)| ext.clone()).filter(|ext| !is_by_name(ext) && ext != MODULE_USES && ext != MODULE_DOCS && !MARKED.contains(&ext.as_str())).collect::<Vec<_>>();
         if order(old) != order(new) { return Err("the extensions with entries".into()); }
         for ext in old.iter().chain(new).map(|(ext, _)| ext.as_str()).collect::<BTreeSet<_>>() {
             let (a, b) = (table(old, ext), table(new, ext));
             if let (Some(a), Some(b)) = (a, b) && same_data(a, b) { continue; }
             differing.insert(ext.to_owned());
             if ext == MODULE_USES { other_uses = true; continue; }
-            if ext == MODULE_DOCS {
-                // An entry is the text and its place.
-                let texts = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements).map(|e| e.field(0)).collect::<Vec<_>>();
-                let (a, b) = (texts(a), texts(b));
-                if a.len() != b.len() || !a.iter().zip(&b).all(|(&a, &b)| same_data(a, b)) { return Err("the module's documentation".into()); }
-                moved = true;
-                continue;
-            }
+            // An entry is a text and its place. Who reads one leaves the mark of a source range.
+            if ext == MODULE_DOCS { moved = true; continue; }
+            if MARKED.contains(&ext) { continue; }
             if !is_by_name(ext) { return Err(format!("entries of {ext}")); }
             by_name(&mut names, ext, a)?;
             by_name(&mut names, ext, b)?;

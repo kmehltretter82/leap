@@ -979,6 +979,7 @@ pub(in crate::elab::lean_meta) fn lookup_spec_cache_in_env<C: Core>(
     env: Ref<'_>,
     key: Ref<'_, lean::Expr>,
 ) -> R<Option<Option<Obj<lean::Name>>>> {
+    if crate::asked::on() { crate::asked::listed(&crate::asked::entries_of(super::SPEC_CACHE_EXT)); }
     let ext = match rt.host.exts.compiler_entries.spec_cache_ext {
         Some(e) => e,
         None => {
