@@ -1036,7 +1036,13 @@ impl Meta {
     /// module itself (Lean's import loads them all, its realizations found there), chosen deterministically by
     /// visibility tier, import rank, and module name regardless of parallel build order.
     pub fn loaded_copy(&self, n: Name) -> Option<usize> {
-        let i = self.env.index_of(n)?;
+        crate::asked::got(n);
+        self.installed_copy(n)
+    }
+
+    /// [`Meta::loaded_copy`] where a module is installed, which asks for none of its constants ([`crate::asked`]).
+    pub(crate) fn installed_copy(&self, n: Name) -> Option<usize> {
+        let i = self.env.place_of(n)?;
         let (Some(modules), Some(loaded)) = (self.modules.as_ref(), self.loaded.as_ref()) else {
             return Some(i);
         };

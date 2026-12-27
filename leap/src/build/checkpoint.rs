@@ -673,7 +673,7 @@ fn install_prefetched_artifact_timed(
             } else {
                 meta.add_lazy_const(name, (mapped_mod, const_idx), lparams, form);
             }
-        } else if meta.loaded_copy(name).is_some() {
+        } else if meta.installed_copy(name).is_some() {
             let c = meta.env.decode_mapped_const(mapped_mod, const_idx, &meta.st);
             if meta.adopt_const(&c, form) {
                 continue;
@@ -1042,7 +1042,7 @@ fn install_repack_only_artifact(
                 continue;
             }
             meta.add_lazy_const(name, (mapped_mod, const_idx), lparams, form);
-        } else if meta.loaded_copy(name).is_some() {
+        } else if meta.installed_copy(name).is_some() {
             let c = meta.env.decode_mapped_const(mapped_mod, const_idx, &meta.st);
             if meta.adopt_const(&c, form) {
                 continue;
