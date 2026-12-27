@@ -9192,8 +9192,8 @@ fn lsp_files_outside_a_project_import_from_the_servers_directory_or_lean_path() 
         if !projects.exists() {
             run(false, &mut python(&["make".as_ref(), projects.as_ref()]));
             for project in run(false, &mut python(&["projects".as_ref()])).lines() {
-                let build = if built_by_leap { leap.clone() } else { stock.join("lake") };
-                run(built_by_leap, Command::new(build).current_dir(projects.join(project)).arg("build"));
+                let by_leap = built_by_leap || project == "built-by-leap";
+                run(by_leap, Command::new(if by_leap { leap.clone() } else { stock.join("lake") }).current_dir(projects.join(project)).arg("build"));
             }
             // A package at a Git revision, and one after it that differs in an option alone: the pin moves from the one to the other.
             let (package, pinned) = (projects.join("package"), projects.join("pinned"));
@@ -9236,6 +9236,15 @@ fn lsp_files_outside_a_project_import_from_the_servers_directory_or_lean_path() 
             // leap has built the present sources of these too, whose `.olean` files are older: what Lake's trace says of one does
             // not tell, since the source is the same, or none is named after Lake has restored the build from its artifact cache.
             for changed in ["restored-value", "new-option", "pinned"] { run(true, Command::new(&leap).current_dir(projects.join(changed)).arg("build")); }
+            // An `.olean` of another version of Lean, over the same source that leap has built.
+            let other = projects.join("other-version");
+            run(true, Command::new(&leap).current_dir(&other).arg("build"));
+            if built_by_leap { run(false, Command::new(stock.join("lake")).current_dir(&other).arg("build")); }
+            let olean = other.join(".lake/build/lib/lean/Lib/Basic.olean");
+            let mut bytes = fs::read(&olean).unwrap();
+            bytes[40..80].fill(b'0');
+            fs::remove_file(&olean).unwrap();
+            fs::write(&olean, bytes).unwrap();
         }
         let set = || fs::read_to_string(project.join(".lake/leap/set/modules.txt")).unwrap();
         let before = set();
@@ -9255,11 +9264,17 @@ fn lsp_files_outside_a_project_import_from_the_servers_directory_or_lean_path() 
             ("a value that changed since Lake restored the build", "7", ["ROOT/restored-value, ", "has changed since it was built"]),
             ("an option that changed since the build", "1000", ["ROOT/new-option, ", "has changed since it was built"]),
             ("a package's option that changed with its revision", "1000", ["ROOT/pinned, ", "has changed since it was built"]),
+            ("a build of another version of Lean", "failed to read file 'ROOT/other-version/.lake/build/lib/lean/Lib/Basic.olean', incompatible header",
+                ["ROOT/other-version, ", "has changed since it was built"]),
         ] {
             assert_eq!(expected[case], [value]);
             let refused = told.insert(case.to_owned(), expected[case].clone()).unwrap();
             assert!(refused.len() == 1 && refusal.iter().all(|text| refused[0].contains(text)), "{case}: {refused:?}");
         }
+        // Lean doesn't see that the first project is built.
+        let case = "a project that only leap has built, before another";
+        assert_eq!((&expected[case][..], &told[case][..]), (&["42".to_owned()][..], &["7".to_owned()][..]));
+        told.insert(case.to_owned(), expected[case].clone());
         assert_eq!(told.len(), expected.len());
         let differ: Vec<_> = expected.iter().filter(|(case, messages)| told.get(*case) != Some(messages))
             .map(|(case, messages)| (case, messages, told.get(case))).collect();

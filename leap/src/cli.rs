@@ -13851,9 +13851,16 @@ fn builds_are_of_sources(
 ) -> bool {
     let modules: Vec<&crate::build::plan::Module> = plan.modules.iter().filter(|m| visited.contains(&m.name)).collect();
     if modules.len() != visited.len() { return false; }
-    let search_path = plan_olean_search_path(None, None);
-    let has_olean = crate::build::par::map(&modules, |m| stock_built_olean(m, &search_path).is_some());
-    let checked: Vec<_> = modules.iter().zip(has_olean).filter(|(_, has_olean)| *has_olean).map(|(m, _)| *m).collect();
+    // The search has found each module in the directory in which its project builds it.
+    let mut checked = Vec::new();
+    for &m in &modules {
+        let Some(dir) = plan.workspace.module_lean_lib_dir(&m.name) else { return false };
+        let olean = crate::build::plan::mod_to_file_path(Path::new(dir), &m.name, "olean");
+        if !olean.exists() { continue; }
+        // Lean reads no other version's.
+        if !is_stock_build(&olean) { return false; }
+        checked.push(m);
+    }
     if checked.len() < modules.len() && !ws_imports_up_to_date(ws, plan, visited, verified_natives, native_keys, false, true) { return false; }
     if checked.is_empty() { return true; }
     // The check goes without a resolver that isn't there yet.
