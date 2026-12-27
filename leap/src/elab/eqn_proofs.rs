@@ -78,6 +78,15 @@ impl<C: Core> Elab<C> {
         self.command.realizations_enabled.get(&owner).is_some_and(|e| e.private_in_public(installation))
     }
 
+    /// Whether the public view finds the realization `n` through `allRealizations` only. The declaration of its owner
+    /// that the current branch selects decides: branches with one each share an equal realization.
+    pub(in crate::elab) fn is_private_realization(&self, n: Name) -> bool {
+        self.command.private_realizations.get(&n).is_some_and(|owner| owner.is_none_or(|owner| {
+            !self.command.realizations_enabled.get(&owner)
+                .is_some_and(|e| e.private_in_public(self.realization_installation(owner)))
+        }))
+    }
+
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is
     /// hidden from the realization environment.
     pub(in crate::elab) fn hidden_by_realization(&self, n: Name) -> bool {
@@ -412,9 +421,10 @@ impl<C: Core> Elab<C> {
         // so non-exporting functional induction/cases realizations would weaken to `Axiom` whose
         // motive-returning conclusion fails `subsumesInfo`'s `isPropCheap` across diamond imports.
         let original_view = private || self.async_proof.is_some() || (fun_principle && !self.m.opts().elab_async && !self.exporting());
-        if proof_local {
+        let in_public = private && self.realizes_in_public(for_const);
+        let export = if proof_local {
             Exported::Absent
-        } else if private && self.realizes_in_public(for_const) {
+        } else if in_public {
             // `addDeclCore` exports a private declaration as is under `backward.privateInPublic`.
             Exported::AsIs
         } else if fun_principle && !self.has_exposed_body(self.m.st_ref().names.prefix(c.name)) {
@@ -422,9 +432,6 @@ impl<C: Core> Elab<C> {
             // in that view. isFunInductName and isFunCasesName require a definition.
             Exported::Absent
         } else if original_view && reserved {
-            if private {
-                self.command.private_realizations.insert(c.name);
-            }
             Exported::AsIs
         } else if private {
             Exported::Absent
@@ -436,7 +443,12 @@ impl<C: Core> Elab<C> {
             Exported::Axiom
         } else {
             Exported::AsIs
+        };
+        let imported = self.is_imported_const(for_const);
+        if private && matches!(export, Exported::AsIs) && !(imported && in_public) {
+            self.command.private_realizations.insert(c.name, (!imported).then_some(for_const));
         }
+        export
     }
 
     /// A matcher's equation `name : ty` (`∀ xs, hs → m … = alt …`): in a file build proved by `proveEqThm`

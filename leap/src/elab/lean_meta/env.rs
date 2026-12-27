@@ -6557,7 +6557,7 @@ fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n:
     if e.projected_realization(n) && !e.branch_realized.contains(&n)
         && !e.command.main_projections.contains(&n) { return Ok(0); }
     // The exported environment has a private realization only in `allRealizations`, which this lookup skips.
-    if env.exporting() && e.command.private_realizations.contains(&n) { return Ok(0); }
+    if env.exporting() && e.is_private_realization(n) { return Ok(0); }
     contains_any_named(rt, env, name, n)
 }
 fn contains_any<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64> {

@@ -41,6 +41,8 @@ run_cmd do
     | 0 => 1
     | 2 => 2
     | _ => 3))
+  liftTermElabM do
+    discard <| Match.getEquationsFor `shown.match_1
   set saved
 
 set_option backward.privateInPublic true in

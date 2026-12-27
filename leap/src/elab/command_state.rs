@@ -212,7 +212,9 @@ pub struct CommandRoots {
     pub(super) branch_only_realized: PersistentSet<Name>,
     /// The module's private realizations the public view finds through `allRealizations` only: `addDecl` leaves
     /// them out of the public `asyncConstsMap` collection.
-    pub(super) private_realizations: PersistentSet<Name>,
+    /// Each with the constant of the module that it is realized for, whose realization context can export it; none when
+    /// that is an imported constant.
+    pub(super) private_realizations: PersistentMap<Name, Option<Name>>,
     /// The realizations a restore of the environment took back and no request realized again since: the restored
     /// environment lacks them, so the next request realizes them again (Lean's realization context hands back their
     /// constants and the environment takes them anew).
@@ -282,8 +284,8 @@ impl RealizationsEnabled {
     /// Enable realizations for the declaration at `installation`, which keeps the context it has.
     pub(super) fn enable(&mut self, installation: Option<usize>, env_len: usize, private_in_public: bool) {
         if installation.is_some() && self.options(installation).is_some() { return; }
-        // Another attempt at the same place replaces the one before it.
-        self.contexts.retain(|c| installation.is_some() || c.installation.is_some() || c.env_len != env_len);
+        // Those of an environment at least as long are of attempts it no longer has.
+        self.contexts.retain(|c| installation.is_some() || c.installation.is_some() || c.env_len < env_len);
         self.contexts.push(RealizationOptions { installation, env_len, private_in_public });
     }
 

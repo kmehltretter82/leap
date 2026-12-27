@@ -157,7 +157,8 @@ struct Realized {
     packet: Arc<BranchRealizations>,
     memos: Vec<Memo>,
     owners: Vec<(usize, usize)>,
-    names: Vec<(usize, bool, bool)>,
+    /// Each name, whether it is of the branch only, and what `private_realizations` has for it.
+    names: Vec<(usize, bool, Option<Option<usize>>)>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -190,7 +191,8 @@ impl Realized {
             {
                 continue;
             }
-            names.push((name(*n), e.command.branch_only_realized.contains(n), e.command.private_realizations.contains(n)));
+            let private = e.command.private_realizations.get(n).map(|owner| owner.map(&mut name));
+            names.push((name(*n), e.command.branch_only_realized.contains(n), private));
             if let Some(owner) = e.realization_owner(*n, e.m.env.index_of(*n)) {
                 owners.push((name(*n), name(owner.name)));
             }
@@ -301,7 +303,7 @@ impl Realized {
                 if on_main { continue; }
                 command.async_realized.insert(n);
                 if branch { command.branch_only_realized.insert(n); }
-                if private { command.private_realizations.insert(n); }
+                if let Some(owner) = private { command.private_realizations.insert(n, owner.map(|i| terms.names[i])); }
             }
         }
         for memo in self.memos {
