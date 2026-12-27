@@ -224,6 +224,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let module = |a: &Artifact| serde_json::from_slice::<serde_json::Map<String, Value>>(a.section(Section::Module)?).map_err(|e| e.to_string());
     let (old_module, new_module) = (module(&old)?, module(&new)?);
     let shown: FxHashSet<String> = added.iter().chain(&changed).flat_map(|&n| [crate::record::name_json(&names, n).to_string(), Value::String(names.display(n)).to_string()]).collect();
+    let new_names: FxHashSet<String> = added.iter().map(|&n| crate::record::name_json(&names, n).to_string()).collect();
     // Whether a list has the same elements, in one order, but for those of declarations that differ.
     let same_list = |a: Option<&Value>, b: Option<&Value>| {
         let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|n| !shown.contains(&n.to_string())).cloned().collect::<Vec<_>>();
@@ -239,6 +240,14 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
                 _ => false,
             },
             "partial_axioms" | "ir_decls" => same_list(a, b),
+            // Groups of declarations that recurse into each other, which are asked for by the name of one.
+            "recursion" => {
+                let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|group| {
+                    let names = group.get("structural").or(group.get("wf")).and_then(Value::as_array);
+                    !names.is_some_and(|names| names.iter().all(|n| new_names.contains(&n.to_string())))
+                }).cloned().collect::<Vec<_>>();
+                left(a) == left(b)
+            }
             _ => false,
         };
         if !equal { return Err(format!("the module's {field}")); }
