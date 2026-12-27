@@ -5665,14 +5665,15 @@ impl Workspace {
                 && !missing_c
                 && !cfg.olean_only
                 && has_uncovered_scheduled
-                && exact_hits.len() >= WS_PREFIX_MIN_MODULES
+                && exact_hits.len() >= WS_PREFIX_MIN.reuse
             {
                 let prefix_hits = common_ws_prefix_hits(&unbuilt, &exact_hits, &uncached_names);
                 let covered = crate::build::covers_workspace_hits(base_view, &exact_hits, &uncached_names);
                 if covered && (uncached_names.len() != 1 || prefix_hits.len() != exact_hits.len()) {
                     None
                 } else {
-                    let min = if covered { prefix_hits.len() } else { WS_PREFIX_MIN_MODULES };
+                    let mut min = WS_PREFIX_MIN;
+                    if covered { min.reuse = prefix_hits.len(); }
                     select_or_create_ws_prefix_set_in(&ws_sets_root(), workspace_hash(&self.dir), base_view,
                         cache.store(), &prefix_hits, cfg.no_olean, min)
                 }
@@ -11354,8 +11355,16 @@ fn dep_memo_fast_key(
     *h.finalize().as_bytes()
 }
 
-/// Minimum number of exact-hit cached workspace modules before packing a reusable workspace-prefix dependency set.
-const WS_PREFIX_MIN_MODULES: usize = 16;
+/// Minimum counts of cached workspace modules in the common import closure. Packing
+/// builds a snapshot and parser tables on the first edit. For small closures it is
+/// cheaper to replay the cached modules, but an existing set is still worth using.
+#[derive(Clone, Copy)]
+struct WsPrefixMinimum {
+    reuse: usize,
+    pack: usize,
+}
+
+const WS_PREFIX_MIN: WsPrefixMinimum = WsPrefixMinimum { reuse: 16, pack: 128 };
 
 /// Minimum number of cached dependency modules before packing a partial external dependency set.
 const PARTIAL_DEP_MIN_MODULES: usize = 64;
@@ -11474,9 +11483,9 @@ fn select_or_create_ws_prefix_set_in(
     store: &Path,
     exact_hits: &[(&str, &crate::build::user_cache::Entry)],
     no_olean: bool,
-    min_modules: usize,
+    min: WsPrefixMinimum,
 ) -> Option<SelectedWsSet> {
-    if exact_hits.len() < min_modules {
+    if exact_hits.len() < min.reuse {
         return None;
     }
     let exact_map: rustc_hash::FxHashMap<&str, &crate::build::user_cache::Entry> =
@@ -11519,7 +11528,7 @@ fn select_or_create_ws_prefix_set_in(
                     }
                 }
             }
-            if !ok || covered_count < min_modules || covered_count * 4 < exact_hits.len() * 3 {
+            if !ok || covered_count < min.reuse || covered_count * 4 < exact_hits.len() * 3 {
                 continue;
             }
             let mtime = std::fs::metadata(dir.join("ws-meta.bin"))
@@ -11552,7 +11561,7 @@ fn select_or_create_ws_prefix_set_in(
     }
 
     // 2. Pack a new ws-set containing all exact-hit workspace modules over `base_set`.
-    if std::fs::create_dir_all(root).is_err() {
+    if exact_hits.len() < min.pack || std::fs::create_dir_all(root).is_err() {
         return None;
     }
     let _create_lock = lock_file(&root.join(".create.lock"), true).ok()?;
@@ -18104,12 +18113,17 @@ package dep
         let e_c = mk_entry(h_c, None);
         let e_d = mk_entry(h_d, None);
 
-        // 1. Create a new ws-set over 4 exact hits.
         let ws_a = [0xAA; 32];
         let ws_b = [0xBB; 32];
         let hits = vec![("Ws.A", &e_a), ("Ws.B", &e_b), ("Ws.C", &e_c), ("Ws.D", &e_d)];
         let base_view = crate::build::deps::SetView::Full(&base);
-        let sel1 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits, false, 2)
+        // Below the packing threshold a miss leaves the workspace cache untouched.
+        let min = super::WsPrefixMinimum { reuse: 2, pack: 3 };
+        assert!(super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits[..2], false, min).is_none());
+        assert!(!ws_root.exists());
+
+        // 1. Create a new ws-set over 4 exact hits.
+        let sel1 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits, false, min)
             .expect("create ws-set");
         assert_eq!(sel1.covered.len(), 4);
         assert_eq!(sel1.stand_in.get("Ws.D"), Some(&true));
@@ -18125,7 +18139,7 @@ package dep
 
         // 2. Sibling build with only 3 of 4 modules rejects superset sel1 (must not leak Ws.D) and creates a clean ws-set.
         let hits2 = vec![("Ws.A", &e_a), ("Ws.B", &e_b), ("Ws.C", &e_c)];
-        let sel2 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits2, false, 2)
+        let sel2 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits2, false, min)
             .expect("create subset-clean ws-set");
         assert_ne!(sel2.dir, sel1.dir);
         assert_eq!(sel2.covered.len(), 3);
@@ -18135,20 +18149,20 @@ package dep
         let h_e = make_art("Ws.E", b"e1", Origin::Built);
         let e_e = mk_entry(h_e, None);
         let hits3 = vec![("Ws.A", &e_a), ("Ws.B", &e_b), ("Ws.C", &e_c), ("Ws.E", &e_e)];
-        let sel3 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits3, false, 2)
+        let sel3 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits3, false, min)
             .expect("reuse subset ws-set");
         assert_eq!(sel3.dir, sel2.dir);
         assert_eq!(sel3.covered.len(), 3);
 
         // 4. `--no-olean` rejects sel1 (contains stand-in Ws.D) and reuses sel2 (all leap-built).
-        let sel4 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits2, true, 2)
+        let sel4 = super::select_or_create_ws_prefix_set_in(&ws_root, ws_a, base_view, &store, &hits, true, min)
             .expect("reuse non-stand-in ws-set under --no-olean");
         assert_eq!(sel4.dir, sel2.dir);
 
         // 5. Interrupted retirement (`<hex>.stale.<pid>.<seq>` with empty `artifacts/` but intact metadata)
         //    is never selected and is cleaned up during pruning once unleased.
         let stale_root = dir.join("ws-sets-stale");
-        let sel_stale_src = super::select_or_create_ws_prefix_set_in(&stale_root, ws_a, base_view, &store, &hits, false, 2)
+        let sel_stale_src = super::select_or_create_ws_prefix_set_in(&stale_root, ws_a, base_view, &store, &hits, false, min)
             .expect("create ws-set for interrupted-retirement test");
         let stale_orig_dir = sel_stale_src.dir.clone();
         drop(sel_stale_src);
@@ -18161,7 +18175,7 @@ package dep
             let _ = std::fs::remove_file(entry.path());
         }
         assert!(DependencySet::is_complete(&stale_dir), "interrupted retirement still looks structurally complete");
-        let sel_after_stale = super::select_or_create_ws_prefix_set_in(&stale_root, ws_a, base_view, &store, &hits, false, 2)
+        let sel_after_stale = super::select_or_create_ws_prefix_set_in(&stale_root, ws_a, base_view, &store, &hits, false, min)
             .expect("must ignore stale dir and recreate canonical ws-set");
         assert_ne!(sel_after_stale.dir, stale_dir);
         assert_eq!(sel_after_stale.dir, stale_orig_dir);
@@ -18206,8 +18220,13 @@ package dep
         let h_f = make_art("Ws.F", b"f1", Origin::Built);
         let e_f = mk_entry(h_f, None);
         let hits_b = vec![("Ws.A", &e_a), ("Ws.F", &e_f)];
-        let sel_b = super::select_or_create_ws_prefix_set_in(&ws_root, ws_b, base_view, &store, &hits_b, false, 2)
+        let small = super::WsPrefixMinimum { reuse: 2, pack: 2 };
+        let sel_b = super::select_or_create_ws_prefix_set_in(&ws_root, ws_b, base_view, &store, &hits_b, false, small)
             .expect("create ws-b set");
+        let reused = super::select_or_create_ws_prefix_set_in(&ws_root, ws_b, base_view, &store, &hits_b, false, min)
+            .expect("reuse a set below the packing threshold");
+        assert_eq!(reused.dir, sel_b.dir);
+        drop(reused);
         drop(sel3);
         drop(sel4);
         super::prune_ws_sets(&ws_root, 1, 4, Some(&sel2.dir));
