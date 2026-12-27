@@ -931,6 +931,13 @@ impl Plan {
         }
     }
 
+    /// The names of the plan's modules that are not among its dependencies ([`Plan::dependencies`]): the root package's, and
+    /// another package's with overrides of the command line.
+    pub fn not_dependencies(&self) -> rustc_hash::FxHashSet<&str> {
+        let dependencies: rustc_hash::FxHashSet<&str> = self.dependencies_unordered().iter().map(|m| m.name.as_str()).collect();
+        self.modules.iter().map(|m| m.name.as_str()).filter(|m| !dependencies.contains(m)).collect()
+    }
+
     /// The modules of the workspace's other packages in canonical topological order, excluding any module with
     /// ad-hoc CLI overrides (`rawLean` or `-D`) and anything transitively importing one, so overridden
     /// targets under `.lake/packages` never enter or pollute the shared dependency set and sibling targets

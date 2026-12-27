@@ -7253,9 +7253,9 @@ impl Workspace {
             return DependencySetMatch::Complete(packed);
         }
         let wider_memo = keyed_dir.join(format!("{}-wider.json", &inputs[..32]));
-        // It is remembered for the imports alone, and one of the plan's own modules can have the name of another module of the set.
+        // It is remembered for the imports alone, and one of the plan's other modules can have the name of another module of the set.
         if for_file.is_some() && let Some(packed) = load_memo(&wider_memo, None) {
-            let own: rustc_hash::FxHashSet<&str> = plan.modules.iter().filter(|m| m.package == plan.root).map(|m| m.name.as_str()).collect();
+            let own = plan.not_dependencies();
             if !load_manifest(&packed.dir).names().any(|name| own.contains(name)) { return DependencySetMatch::Complete(packed); }
         }
         let dependencies = plan.dependencies();
@@ -7368,7 +7368,7 @@ impl Workspace {
         entries: &[(String, crate::artifact::Hash, crate::build::user_cache::Entry)], cfg: BuildCfg) -> Option<PackedDeps>
     {
         let needed: Vec<String> = entries.iter().map(|(module, _, entry)| set_line(module, &entry.artifact)).collect();
-        let own: rustc_hash::FxHashSet<&str> = plan.modules.iter().filter(|m| m.package == plan.root).map(|m| m.name.as_str()).collect();
+        let own = plan.not_dependencies();
         let holds = |modules: &str| {
             let modules: rustc_hash::FxHashSet<&str> = modules.split_inclusive('\n').collect();
             needed.iter().all(|line| modules.contains(line.as_str())) && !modules.iter().any(|line| line.rsplit_once(' ').is_some_and(|(module, _)| own.contains(module)))
