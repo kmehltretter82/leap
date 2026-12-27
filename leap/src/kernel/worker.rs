@@ -285,6 +285,9 @@ pub struct KernelSources {
     pub(crate) unexposed_defs: HiddenByModule,
     /// Append-only kernel-written trust journal shared across kernel restarts and isolated workers in this build.
     pub trust_log: Option<std::path::PathBuf>,
+    /// Modules currently restored in this process from a kernel-equivalent baseline substitute (`V_0` for `V_1`):
+    /// a dynamic `Lean.importModules` reaching any of them cannot observe `V_0` and restarts without baselines.
+    pub(crate) baseline_overridden: rustc_hash::FxHashSet<u32>,
 }
 
 impl KernelSources {
@@ -628,6 +631,247 @@ fn worker_stderr() -> Stdio {
     Stdio::inherit()
 }
 
+/// Child process handle owned by a [`Worker`]: either a direct `std::process::Child` (Linux and explicit `start_bin`)
+/// or a worker forked from the pre-build hardened macOS kernel spawner (which reports its PID and wait status over a
+/// private pipe so the parent never re-executes the binary from disk after project code has run).
+enum WorkerChild {
+    Process(Child),
+    #[cfg(target_os = "macos")]
+    Spawner {
+        pid: libc::pid_t,
+        status_rx: std::io::PipeReader,
+        cached: Option<std::process::ExitStatus>,
+    },
+}
+
+impl WorkerChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        match self {
+            Self::Process(c) => c.try_wait(),
+            #[cfg(target_os = "macos")]
+            Self::Spawner { status_rx, cached, .. } => {
+                if let Some(status) = *cached {
+                    return Ok(Some(status));
+                }
+                let fd = std::os::fd::AsRawFd::as_raw_fd(status_rx);
+                if !leap_sys::process::poll_read(fd, 0)? {
+                    return Ok(None);
+                }
+                let mut raw = [0u8; 4];
+                match status_rx.read_exact(&mut raw) {
+                    Ok(()) => {
+                        let status = leap_sys::process::wait_status(i32::from_le_bytes(raw));
+                        *cached = Some(status);
+                        Ok(Some(status))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        let status = leap_sys::process::wait_status(0);
+                        *cached = Some(status);
+                        Ok(Some(status))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
+    fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        match self {
+            Self::Process(c) => c.wait(),
+            #[cfg(target_os = "macos")]
+            Self::Spawner { status_rx, cached, .. } => {
+                if let Some(status) = *cached {
+                    return Ok(status);
+                }
+                let mut raw = [0u8; 4];
+                let status = match status_rx.read_exact(&mut raw) {
+                    Ok(()) => leap_sys::process::wait_status(i32::from_le_bytes(raw)),
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => leap_sys::process::wait_status(0),
+                    Err(e) => return Err(e),
+                };
+                *cached = Some(status);
+                Ok(status)
+            }
+        }
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Process(c) => c.kill(),
+            #[cfg(target_os = "macos")]
+            Self::Spawner { pid, cached, .. } => {
+                if cached.is_none() {
+                    let _ = leap_sys::process::kill(*pid, false);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Serialize, Deserialize)]
+struct MacosSpawnRequest {
+    parent_pid: i32,
+    inherit_pid: Option<u32>,
+    trust_log: Option<std::path::PathBuf>,
+    trusted_store: Option<std::path::PathBuf>,
+    no_instr: bool,
+}
+
+#[cfg(target_os = "macos")]
+struct MacosSpawner {
+    req_tx: std::os::unix::net::UnixDatagram,
+    _life_tx: std::io::PipeWriter,
+    _pid: libc::pid_t,
+}
+
+#[cfg(target_os = "macos")]
+static MACOS_SPAWNER: std::sync::OnceLock<MacosSpawner> = std::sync::OnceLock::new();
+
+/// Start the single-threaded hardened macOS kernel spawner at `main()` entry before any threads or project code run,
+/// so every kernel worker started later in the build is forked from the pre-build in-memory image rather than
+/// re-executing the binary path from disk.
+#[cfg(target_os = "macos")]
+pub fn init_macos_spawner() {
+    let args: Vec<String> = std::env::args().collect();
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some(
+            "kernel-worker"
+                | "build"
+                | "artifact-format"
+                | "cache-identity"
+                | "run-program"
+                | "measure-memory"
+                | "executable-inputs"
+                | "executable-abi"
+                | "--version"
+                | "-v"
+                | "--help"
+                | "-h"
+        )
+    ) {
+        return;
+    }
+    let (req_tx, req_rx) = std::os::unix::net::UnixDatagram::pair().expect("macOS kernel spawner socketpair");
+    let (life_rx, life_tx) = std::io::pipe().expect("macOS kernel spawner liveness pipe");
+    match leap_sys::process::fork("macOS kernel spawner").expect("fork macOS kernel spawner") {
+        Some(pid) => {
+            drop(req_rx);
+            drop(life_rx);
+            let _ = MACOS_SPAWNER.set(MacosSpawner { req_tx, _life_tx: life_tx, _pid: pid });
+        }
+        None => {
+            drop(req_tx);
+            drop(life_tx);
+            // Release inherited stdin/stdout pipes so callers capturing stdout are never held open by the spawner.
+            if let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") {
+                let nfd = std::os::fd::AsRawFd::as_raw_fd(&null);
+                let _ = leap_sys::process::dup2(nfd, 0);
+                let _ = leap_sys::process::dup2(nfd, 1);
+            }
+            if !leap_sys::process::harden_kernel_worker(None) {
+                leap_sys::process::exit_now(1);
+            }
+            macos_spawner_loop(req_rx, life_rx);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_spawner_loop(req_rx: std::os::unix::net::UnixDatagram, life_rx: std::io::PipeReader) -> ! {
+    use std::os::fd::AsRawFd;
+    let mut children: Vec<(libc::pid_t, std::io::PipeWriter)> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        children.retain_mut(|(pid, status_tx)| match leap_sys::process::try_wait(*pid) {
+            Ok(Some(raw)) => {
+                let _ = status_tx.write_all(&raw.to_le_bytes());
+                false
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        });
+        let timeout = if children.is_empty() { -1 } else { 25 };
+        let mut fds = [
+            libc::pollfd { fd: req_rx.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: life_rx.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        ];
+        if leap_sys::process::poll_fds(&mut fds, timeout).is_err() {
+            leap_sys::process::exit_now(1);
+        }
+        if fds[1].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLIN) != 0 {
+            leap_sys::process::exit_now(0);
+        }
+        if fds[0].revents & libc::POLLIN == 0 {
+            continue;
+        }
+        let Ok((n, received_fds)) = leap_sys::process::recv_dgram_with_fds(&req_rx, &mut buf) else {
+            continue;
+        };
+        if received_fds.len() != 4 {
+            continue;
+        }
+        let Ok(req) = bincode::deserialize::<MacosSpawnRequest>(&buf[..n]) else {
+            continue;
+        };
+        let mut iter = received_fds.into_iter();
+        let io_fd = iter.next().unwrap();
+        let panic_fd = iter.next().unwrap();
+        let stderr_fd = iter.next().unwrap();
+        let status_fd = iter.next().unwrap();
+        match leap_sys::process::fork("macOS kernel worker") {
+            Ok(Some(child_pid)) => {
+                drop(io_fd);
+                drop(panic_fd);
+                drop(stderr_fd);
+                let mut status_tx = std::io::PipeWriter::from(status_fd);
+                let _ = status_tx.write_all(&child_pid.to_le_bytes());
+                children.push((child_pid, status_tx));
+            }
+            Ok(None) => {
+                drop(req_rx);
+                drop(life_rx);
+                drop(status_fd);
+                drop(children);
+                let _ = leap_sys::process::dup2(stderr_fd.as_raw_fd(), 2);
+                drop(stderr_fd);
+                for (k, _) in std::env::vars_os() {
+                    if k.as_encoded_bytes().starts_with(b"DYLD_") {
+                        leap_sys::process::remove_env_var(&k);
+                    }
+                }
+                if req.no_instr {
+                    leap_sys::process::set_env_var("LEAP_NO_INSTR", "1");
+                } else {
+                    leap_sys::process::remove_env_var("LEAP_NO_INSTR");
+                }
+                if let Some(pid) = req.inherit_pid {
+                    leap_sys::process::set_env_var("LEAP_KERNEL_INHERIT_PID", pid.to_string());
+                } else {
+                    leap_sys::process::remove_env_var("LEAP_KERNEL_INHERIT_PID");
+                }
+                if let Some(path) = &req.trust_log {
+                    leap_sys::process::set_env_var("LEAP_KERNEL_TRUST_LOG", path);
+                } else {
+                    leap_sys::process::remove_env_var("LEAP_KERNEL_TRUST_LOG");
+                }
+                if let Some(store) = &req.trusted_store {
+                    leap_sys::process::set_env_var("LEAP_KERNEL_TRUSTED_STORE", store);
+                } else {
+                    leap_sys::process::remove_env_var("LEAP_KERNEL_TRUSTED_STORE");
+                }
+                let io_stream = std::os::unix::net::UnixStream::from(io_fd);
+                let io_write = io_stream.try_clone().unwrap_or_else(|_| leap_sys::process::exit_now(1));
+                let panic_file = std::fs::File::from(panic_fd);
+                serve_on(Some(req.parent_pid), Some(panic_file), Box::new(io_stream), Box::new(io_write));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
 pub enum BuildKernel {
     Background(Worker),
     #[cfg(test)]
@@ -643,9 +887,10 @@ impl BuildKernel {
 
     fn worker_exe() -> std::path::PathBuf {
         // On Linux, `/proc/self/exe` pins this process's own inode so a worker started mid-build (a restage's) runs the
-        // same binary even if the file at its path was replaced. On macOS, `current_exe()` resolves the canonical path
-        // instead, and `Worker::ready` verifies `LEAP_BUILD_ID` in the ready handshake to refuse a mismatched binary.
-        // Under unit tests `/proc/self/exe` is the libtest runner, so resolve the sibling `leap-elab` binary.
+        // same binary even if the file at its path was replaced. On macOS, real builds spawn workers via the pre-forked
+        // hardened spawner (`init_macos_spawner`) without re-executing from disk; this fallback is only used by unit
+        // tests (`start_bin`). `Worker::ready` also verifies `LEAP_BUILD_ID` against accidental mismatches (not
+        // authentication). Under unit tests `/proc/self/exe` is the libtest runner, so resolve the sibling `leap-elab`.
         #[cfg(test)]
         if let Ok(p) = std::env::current_exe()
             && let Some(bin) = p.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
@@ -663,11 +908,18 @@ impl BuildKernel {
     }
 
     pub fn start() -> Result<Self, String> {
-        Self::start_bin(&Self::worker_exe())
+        let trust_log = create_trust_log_path()?;
+        match Self::start_worker_with_trust(None, Some(trust_log.clone()), true, None) {
+            Ok(kernel) => Ok(kernel),
+            Err(e) => {
+                remove_trust_log(&trust_log);
+                Err(e)
+            }
+        }
     }
 
     pub fn start_with_trusted_store(store: &std::path::Path) -> Result<Self, String> {
-        Self::start_bin_with_trust(&Self::worker_exe(), None, None, false, Some(store))
+        Self::start_worker_with_trust(None, None, false, Some(store))
     }
 
     pub fn start_bin(exe: &std::path::Path) -> Result<Self, String> {
@@ -682,11 +934,88 @@ impl BuildKernel {
     }
 
     fn start_inheriting(inherit_pid: u32, trust_log: Option<&std::path::Path>) -> Result<Self, String> {
-        Self::start_bin_with_trust(&Self::worker_exe(), Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
+        Self::start_worker_with_trust(Some(inherit_pid), trust_log.map(std::path::Path::to_path_buf), false, None)
     }
 
     fn start_with_trust_log(trust_log: Option<&std::path::Path>) -> Result<Self, String> {
-        Self::start_bin_with_trust(&Self::worker_exe(), None, trust_log.map(std::path::Path::to_path_buf), false, None)
+        Self::start_worker_with_trust(None, trust_log.map(std::path::Path::to_path_buf), false, None)
+    }
+
+    fn start_worker_with_trust(
+        inherit_pid: Option<u32>,
+        trust_log: Option<std::path::PathBuf>,
+        owns_trust_log: bool,
+        trusted_store: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(spawner) = MACOS_SPAWNER.get() {
+                return Self::start_via_macos_spawner(
+                    spawner,
+                    inherit_pid,
+                    trust_log,
+                    owns_trust_log,
+                    trusted_store,
+                    !crate::instr::enabled(),
+                );
+            }
+            if !cfg!(test) {
+                return Err("macOS kernel spawner was not initialized at startup".into());
+            }
+        }
+        Self::start_bin_with_trust(&Self::worker_exe(), inherit_pid, trust_log, owns_trust_log, trusted_store)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn start_via_macos_spawner(
+        spawner: &MacosSpawner,
+        inherit_pid: Option<u32>,
+        trust_log: Option<std::path::PathBuf>,
+        owns_trust_log: bool,
+        trusted_store: Option<&std::path::Path>,
+        no_instr: bool,
+    ) -> Result<Self, String> {
+        use std::os::fd::{AsFd, AsRawFd};
+        let (client_io, worker_io) = std::os::unix::net::UnixStream::pair()
+            .map_err(|e| format!("create kernel worker socketpair: {e}"))?;
+        let (panicked, panics) = std::io::pipe()
+            .map_err(|e| format!("a pipe for the kernel worker's panic: {e}"))?;
+        let (mut status_rx, status_tx) = std::io::pipe()
+            .map_err(|e| format!("a pipe for the kernel worker's status: {e}"))?;
+        let req = MacosSpawnRequest {
+            parent_pid: std::process::id() as i32,
+            inherit_pid,
+            trust_log: trust_log.clone(),
+            trusted_store: trusted_store.map(std::path::Path::to_path_buf),
+            no_instr,
+        };
+        let payload = bincode::serialize(&req).map_err(|e| format!("encode macOS spawn request: {e}"))?;
+        let stderr = std::io::stderr();
+        let stderr_fd = WORKER_STDERR.get().map_or_else(|| stderr.as_fd(), |f| f.as_fd());
+        leap_sys::process::send_dgram_with_fds(
+            &spawner.req_tx,
+            &payload,
+            &[worker_io.as_fd(), panics.as_fd(), stderr_fd, status_tx.as_fd()],
+        )
+        .map_err(|e| format!("send macOS kernel spawn request: {e}"))?;
+        drop(worker_io);
+        drop(panics);
+        drop(status_tx);
+        let mut pid_bytes = [0u8; 4];
+        status_rx
+            .read_exact(&mut pid_bytes)
+            .map_err(|e| format!("read spawned kernel worker pid: {e}"))?;
+        let pid = libc::pid_t::from_le_bytes(pid_bytes);
+        let client_out = client_io.try_clone().map_err(|e| format!("clone kernel worker socket: {e}"))?;
+        let fd = client_out.as_raw_fd();
+        let child = WorkerChild::Spawner { pid, status_rx, cached: None };
+        let mut kernel = Worker::ready(Some(child), Box::new(client_io), Box::new(client_out), fd)?;
+        if let Self::Background(w) = &mut kernel {
+            w.trust_log = trust_log;
+            w.owns_trust_log = owns_trust_log;
+            w.panicked = Some(panicked);
+        }
+        Ok(kernel)
     }
 
     #[cfg(test)]
@@ -760,7 +1089,7 @@ impl BuildKernel {
         let mut child = command.spawn().map_err(|e| format!("start kernel worker: {e}"))?;
         let (input, output) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
         let fd = std::os::fd::AsRawFd::as_raw_fd(&output);
-        let mut kernel = Worker::ready(Some(child), Box::new(input), Box::new(output), fd)?;
+        let mut kernel = Worker::ready(Some(WorkerChild::Process(child)), Box::new(input), Box::new(output), fd)?;
         if let Self::Background(w) = &mut kernel {
             w.trust_log = trust_log;
             w.owns_trust_log = owns_trust_log;
@@ -2627,7 +2956,7 @@ impl CheckFailure {
 
 pub struct Worker {
     /// The worker's process, when this process started it; a session another opened for it ends with its connection.
-    child: Option<Child>,
+    child: Option<WorkerChild>,
     /// Where `child` leaves the message of a panic ([`report_panic_to`]).
     panicked: Option<std::io::PipeReader>,
     input: BufWriter<Box<dyn Write + Send>>,
@@ -2699,7 +3028,7 @@ pub struct Worker {
     registered: Vec<(u32, String)>,
     /// Unexposed definitions registered on this worker, for restaging.
     /// The workers this one replaced ([`BuildKernel::restage`]), each ending once its sessions have.
-    retired: Vec<Child>,
+    retired: Vec<WorkerChild>,
     /// Kernel-owned trust journal shared across restarts and restages in this build; removed when the owner drops.
     trust_log: Option<std::path::PathBuf>,
     owns_trust_log: bool,
@@ -2965,13 +3294,18 @@ impl Worker {
             changed.extend(names.copied().filter(|n| previous.and_then(|v| v.get(n)) != branch.and_then(|v| v.get(n))));
         }
         let selected = Declarations::branch(env, branch, self.own_from);
+        // A name the new selection has again is the kernel's as before if it is the same installation. Another one takes
+        // its place.
+        self.absent.retain(|&n| {
+            let absent = selected.index_of(n).is_none();
+            if !absent { changed.push(n); }
+            absent
+        });
         // A selection that hides an in-flight installation must find its tentative
         // layer before recording absence or retracting a suffix.
         if !changed.is_empty() && !self.pending.is_empty() {
             let _ = self.finish();
         }
-        // A name the new selection has again is the kernel's as before.
-        self.absent.retain(|&n| selected.index_of(n).is_none());
         changed.retain(|&n| selected.index_of(n).is_none_or(|i| {
             !self.kept.confirmed.contains(&Confirmed::At(i)) && !self.kept.confirmed.contains(&Confirmed::Held(i))
         }));
@@ -3133,7 +3467,7 @@ impl Worker {
     // A transport failure loses the kernel environment. Panic in the active module or stand-in
     // so the build supervisor replays the checked prefix with a fresh kernel worker.
     /// The worker on these pipes, once it reports that it is ready.
-    fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
+    fn ready(child: Option<WorkerChild>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
             output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, panicked: None, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
@@ -6504,18 +6838,8 @@ fn reset_request_terms(kernel: &mut Kernel, store: &mut Store) {
 /// A message of at most this size is in the pipe whole or not at all (`PIPE_BUF`), and never waits for a reader.
 const PANIC_BYTES: usize = 4096;
 
-/// Leave the message of this process's first panic in the pipe that its parent holds open as `fd`
-/// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log, and in the record of its
-/// checks.
-fn report_panic_to(parent: i32, fd: &str) {
-    #[cfg(target_os = "linux")]
-    let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(format!("/proc/{parent}/fd/{fd}")) else { return };
-    #[cfg(target_os = "macos")]
-    let Ok(pipe) = ({
-        let _ = parent;
-        let Ok(fd_num) = fd.parse::<i32>() else { return };
-        leap_sys::process::adopt_inherited_pipe(fd_num)
-    }) else { return };
+/// Install a panic hook writing the first panic message to `pipe` (`Worker::panic_message`).
+fn install_panic_pipe_hook(pipe: std::fs::File) {
     let pipe = std::sync::Mutex::new(Some(pipe));
     let report = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -6530,23 +6854,72 @@ fn report_panic_to(parent: i32, fd: &str) {
     }));
 }
 
+/// Leave the message of this process's first panic in the pipe that its parent holds open as `fd`
+/// ([`Worker::panic_message`]), beside the report on standard error, which goes to the build's log, and in the record of its
+/// checks.
+fn report_panic_to(parent: i32, fd: &str) {
+    #[cfg(target_os = "linux")]
+    let Ok(pipe) = std::fs::OpenOptions::new().write(true).open(format!("/proc/{parent}/fd/{fd}")) else { return };
+    #[cfg(target_os = "macos")]
+    let Ok(pipe) = ({
+        let _ = parent;
+        let Ok(fd_num) = fd.parse::<i32>() else { return };
+        leap_sys::process::adopt_inherited_pipe(fd_num)
+    }) else { return };
+    install_panic_pipe_hook(pipe);
+}
+
 pub fn serve() {
-    super::configure_rules();
     let parent = std::env::var("LEAP_KERNEL_PARENT_PID").ok().and_then(|v| v.parse::<i32>().ok());
     if let (Some(parent), Ok(fd)) = (parent, std::env::var("LEAP_KERNEL_PANIC_FD")) { report_panic_to(parent, &fd); }
+    serve_on(parent, None, Box::new(std::io::stdin()), Box::new(std::io::stdout()));
+}
+
+fn serve_on(
+    parent: Option<i32>,
+    panic_pipe: Option<std::fs::File>,
+    input: Box<dyn Read + Send>,
+    output: Box<dyn Write + Send>,
+) -> ! {
+    leap_sys::allocator::configure_build_allocator();
+    super::configure_rules();
+    if let Some(pipe) = panic_pipe {
+        install_panic_pipe_hook(pipe);
+    }
     if !leap_sys::process::harden_kernel_worker(parent) {
         leap_sys::process::exit_now(1);
     }
     #[cfg(target_os = "macos")]
-    match leap_sys::process::kernel_worker_isolation() {
-        Some(iso) if iso.hardened_runtime && !iso.get_task_allow => {}
-        Some(iso) => eprintln!(
-            "warning: kernel-worker lacks full macOS code-signing isolation (hardened_runtime={}, get_task_allow={}, cs_flags={:#x}); same-user task_for_pid isolation is reduced",
-            iso.hardened_runtime, iso.get_task_allow, iso.cs_flags
-        ),
-        None => eprintln!(
-            "warning: kernel-worker macOS code-signing isolation could not be verified (csops unavailable); same-user task_for_pid isolation is reduced"
-        ),
+    {
+        match leap_sys::process::kernel_worker_isolation() {
+            Some(iso) if iso.hardened_runtime && !iso.get_task_allow => {}
+            Some(iso) => {
+                eprintln!(
+                    "kernel-worker refuses to run without macOS hardened runtime (hardened_runtime={}, get_task_allow={}, cs_flags={:#x}); sign the binary with `codesign -f -s - -o runtime <binary>`",
+                    iso.hardened_runtime, iso.get_task_allow, iso.cs_flags
+                );
+                leap_sys::process::exit_now(1);
+            }
+            None => {
+                eprintln!(
+                    "kernel-worker refuses to run: macOS code-signing status could not be verified (csops unavailable)"
+                );
+                leap_sys::process::exit_now(1);
+            }
+        }
+        match leap_sys::process::macos_sip_config() {
+            Some(cfg) if cfg & leap_sys::process::CSR_ALLOW_TASK_FOR_PID != 0 => {
+                eprintln!(
+                    "warning: macOS SIP debugging restrictions are disabled (csr_config={cfg:#x}); same-user task_for_pid isolation is not established on this machine"
+                );
+            }
+            None => {
+                eprintln!(
+                    "warning: macOS SIP status could not be read (csr_get_active_config failed); same-user task_for_pid isolation is not established"
+                );
+            }
+            Some(_) => {}
+        }
     }
     if std::env::var_os("LEAP_NO_INSTR").is_some() {
         crate::instr::disable();
@@ -6554,7 +6927,7 @@ pub fn serve() {
     // The base runs on a thread of its own, which carries its endpoint's name (the process's main thread names the
     // process): the first slot's.
     let result = starter().and_then(|()| super::running::watch()).and_then(|()| std::thread::Builder::new().name(endpoint_name(0)).stack_size(crate::stack::STACK_BYTES)
-        .spawn(|| run(Box::new(BufReader::new(std::io::stdin().lock())), Box::new(BufWriter::new(std::io::stdout().lock()))))
+        .spawn(move || run(Box::new(BufReader::new(input)), Box::new(BufWriter::new(output))))
         .map_err(|e| format!("start the kernel's base thread: {e}"))
         .and_then(|base| base.join().unwrap_or_else(|_| Err("the kernel's base thread panicked".into()))));
     // A worker ends without the thread-local destructors and exit handlers `std::process::exit` runs, while its
@@ -6818,12 +7191,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_heartbeat_timeout_exhausts_recovery() {
+    fn timeout_and_excessive_memory_exhaust_recovery() {
         use crate::kernel::report::{Exception, Report};
         for exception in [Exception::Interrupted, Exception::DeepRecursion, Exception::Other("deterministic timeout".into())] {
             assert!(!Report::without_terms(exception).exhausted());
         }
         assert!(Report::without_terms(Exception::DeterministicTimeout).exhausted());
+        assert!(Report::without_terms(Exception::ExcessiveMemory).exhausted());
     }
 
     fn register(index: u32) -> Request {
@@ -8890,6 +9264,50 @@ mod tests {
         server_thread.join().unwrap();
     }
 
+    /// A name that left the environment and is declared again is another constant: the kernel gives up the one it has,
+    /// and keeps it when the environment goes back to it.
+    #[test]
+    fn an_absent_name_that_is_declared_again_takes_the_place_of_the_kernels() {
+        let (mut bk, server_thread) = test_command_kernel();
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let one = st.lv.succ(crate::level::LevelStore::ZERO);
+        let ty = st.sort(one);
+        let (a, x) = (st.names.of("a"), st.names.of("x"));
+        let c_a = Const { name: a, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let first = Const { name: x, ..c_a.clone() };
+        let other = Const { name: x, ty, ..c_a.clone() };
+        let native = NativeModule { index: 0, name: "AbsentMod".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        bk.register_module(0, "AbsentMod").unwrap();
+        bk.begin_module(native).unwrap();
+        let mut env = Env::new(vec![c_a.clone()]);
+        let before = env.revision();
+        env.push(first.clone());
+        let with_first = env.revision();
+        bk.select_branch(&st, &env, None);
+        bk.submit(&st, &env, &[&c_a, &first]).unwrap();
+        assert!(bk.declared(&st, x));
+        // The environment goes back: `x` is not its declaration, but stays in the kernel.
+        env.select(before);
+        bk.select_branch(&st, &env, None);
+        assert!(!bk.declared(&st, x));
+        // The same installation again is the kernel's as before.
+        env.select(with_first);
+        bk.select_branch(&st, &env, None);
+        assert!(bk.declared(&st, x));
+        env.select(before);
+        bk.select_branch(&st, &env, None);
+        env.push(other.clone());
+        bk.select_branch(&st, &env, None);
+        assert!(!bk.declared(&st, x));
+        bk.submit(&st, &env, &[&other]).unwrap();
+        bk.finish().unwrap();
+        assert!(bk.take_refusals().is_empty());
+        assert!(bk.declared(&st, a) && bk.declared(&st, x));
+        drop(bk);
+        server_thread.join().unwrap();
+    }
+
     #[test]
     fn command_checkpoint_and_rollback_retracts_layers_without_resubmit() {
         let (mut bk, server_thread) = test_command_kernel();
@@ -10576,6 +10994,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            baseline_overridden: Default::default(),
         };
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
@@ -11122,6 +11541,7 @@ mod tests {
             partial_axioms: Vec::new(),
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
+            baseline_overridden: Default::default(),
         };
 
         // 1. Restarting from sources with `from_user_cache = true` on M2 must succeed via ImportCachedSection.
@@ -11572,5 +11992,47 @@ mod tests {
             Err(e) => e,
         };
         assert!(err.contains("build identity mismatch"), "unexpected error: {err}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_kernel_worker_refuses_unhardened_and_get_task_allow_binaries() {
+        let bin = BuildKernel::worker_exe();
+        let dir = std::env::temp_dir().join(format!("leap-hardened-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Plain ad-hoc binary without `-o runtime` must be refused.
+        let plain = dir.join("leap-elab-plain");
+        std::fs::copy(&bin, &plain).unwrap();
+        let status = Command::new("codesign").args(["-f", "-s", "-"]).arg(&plain).status().unwrap();
+        assert!(status.success(), "codesign plain failed");
+        assert!(BuildKernel::start_bin(&plain).is_err(), "unhardened worker must refuse to start");
+
+        // 2. Hardened binary WITH `com.apple.security.get-task-allow` must also be refused.
+        let gta = dir.join("leap-elab-gta");
+        let plist = dir.join("gta.plist");
+        std::fs::copy(&bin, &gta).unwrap();
+        std::fs::write(
+            &plist,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\"><dict><key>com.apple.security.get-task-allow</key><true/></dict></plist>\n",
+        ).unwrap();
+        let status = Command::new("codesign")
+            .args(["-f", "-s", "-", "-o", "runtime", "--entitlements"])
+            .arg(&plist)
+            .arg(&gta)
+            .status()
+            .unwrap();
+        assert!(status.success(), "codesign get-task-allow failed");
+        assert!(BuildKernel::start_bin(&gta).is_err(), "get-task-allow worker must refuse to start");
+
+        // 3. The built binary (signed with `-o runtime` without `get-task-allow`) must start cleanly.
+        let mut ok = BuildKernel::start_bin(&bin).expect("hardened worker must start");
+        assert!(ok.alive());
+        drop(ok);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

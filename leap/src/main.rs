@@ -38,6 +38,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn main() {
     cli::configure_release_env();
     kernel::configure_rules();
+    #[cfg(target_os = "macos")]
+    kernel::worker::init_macos_spawner();
     stack::run(command)
 }
 

@@ -125,6 +125,8 @@ unsafe extern "C" {
     fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
     #[cfg(target_os = "macos")]
     fn leap_main_thread_port() -> u32;
+    #[cfg(target_os = "macos")]
+    fn csr_get_active_config(config: *mut u32) -> libc::c_int;
 }
 
 /// libuv starts the children. A Linux pidfd stays readable from exit to reap, even if the
@@ -397,19 +399,55 @@ pub struct WorkerIsolation {
     pub get_task_allow: bool,
 }
 
+/// Bit in macOS `csr_get_active_config` indicating SIP debugging (`task_for_pid`) restrictions are disabled (`CSR_ALLOW_TASK_FOR_PID`, XNU `bsd/sys/csr.h`).
 #[cfg(target_os = "macos")]
-static WORKER_ISOLATION: OnceLock<WorkerIsolation> = OnceLock::new();
+pub const CSR_ALLOW_TASK_FOR_PID: u32 = 1 << 2;
+
+/// Active macOS System Integrity Protection configuration bitmask (`csr_get_active_config`), or `None` if unavailable.
+#[cfg(target_os = "macos")]
+pub fn macos_sip_config() -> Option<u32> {
+    let mut cfg = 0u32;
+    // SAFETY: `csr_get_active_config` writes a 4-byte bitmask into `cfg`.
+    if unsafe { csr_get_active_config(&mut cfg) } == 0 {
+        Some(cfg)
+    } else {
+        None
+    }
+}
+
+/// Encoded observed `csops(CS_OPS_STATUS)` word on macOS (`0` = not yet observed, `(1 << 32) | flags` = observed).
+#[cfg(target_os = "macos")]
+static WORKER_ISOLATION: AtomicU64 = AtomicU64::new(0);
 
 /// Observed code-signing isolation status recorded when `harden_kernel_worker` ran on macOS (`None` on Linux or before hardening).
 pub fn kernel_worker_isolation() -> Option<WorkerIsolation> {
     #[cfg(target_os = "macos")]
     {
-        WORKER_ISOLATION.get().copied()
+        const CS_GET_TASK_ALLOW: u32 = 0x0000_0004;
+        const CS_RUNTIME: u32 = 0x0001_0000;
+        let raw = WORKER_ISOLATION.load(Ordering::Acquire);
+        if raw == 0 {
+            return None;
+        }
+        let flags = raw as u32;
+        Some(WorkerIsolation {
+            cs_flags: flags,
+            hardened_runtime: flags & CS_RUNTIME != 0,
+            get_task_allow: flags & CS_GET_TASK_ALLOW != 0,
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
         None
     }
+}
+
+/// Submit `changes` to kqueue descriptor `kq` without waiting for events.
+#[cfg(target_os = "macos")]
+fn kevent_register(kq: RawFd, changes: &[libc::kevent]) -> io::Result<()> {
+    // SAFETY: `kq` is a live kqueue fd owned by this process and `changes` is a valid slice of `kevent`s.
+    let rc = unsafe { libc::kevent(kq, changes.as_ptr(), changes.len() as libc::c_int, std::ptr::null_mut(), 0, std::ptr::null()) };
+    if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 #[cfg(target_os = "macos")]
@@ -467,16 +505,12 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
             return false;
         }
         const CS_OPS_STATUS: libc::c_uint = 0;
-        const CS_GET_TASK_ALLOW: u32 = 0x0000_0004;
-        const CS_RUNTIME: u32 = 0x0001_0000;
         let mut flags = 0u32;
         // SAFETY: `csops(CS_OPS_STATUS)` writes a 4-byte status word into `flags`.
         if unsafe { csops(libc::getpid(), CS_OPS_STATUS, (&raw mut flags).cast(), size_of::<u32>()) } == 0 {
-            let _ = WORKER_ISOLATION.set(WorkerIsolation {
-                cs_flags: flags,
-                hardened_runtime: flags & CS_RUNTIME != 0,
-                get_task_allow: flags & CS_GET_TASK_ALLOW != 0,
-            });
+            WORKER_ISOLATION.store((1u64 << 32) | u64::from(flags), Ordering::Release);
+        } else {
+            WORKER_ISOLATION.store(0, Ordering::Release);
         }
     }
     let Some(ppid) = parent else { return true };
@@ -511,10 +545,8 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
         data: 0,
         udata: std::ptr::null_mut(),
     };
-    // SAFETY: `kq_fd` is our live kqueue descriptor and `reg` is a single initialized `kevent`.
-    let rc = unsafe { libc::kevent(kq_fd.as_raw_fd(), &reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
-    if rc < 0 {
-        let _ = writeln!(std::io::stderr(), "[leap-pdeathsig] kevent register ppid={ppid} failed: errno={}", errno());
+    if let Err(e) = kevent_register(kq_fd.as_raw_fd(), &[reg]) {
+        let _ = writeln!(std::io::stderr(), "[leap-pdeathsig] kevent register ppid={ppid} failed: {e}");
         return false;
     }
     // SAFETY: `getppid` verifies the parent did not exit before registration completed.
@@ -859,6 +891,7 @@ fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
                 // After `fork()`, only the calling thread survives in the child.
                 MAIN_THREAD_PORT.store(current_mach_thread(), Ordering::Release);
                 WATCHER_THREAD_PORT.store(0, Ordering::Release);
+                WORKER_ISOLATION.store(0, Ordering::Release);
             }
             crate::allocator::profile_after_fork();
             Ok(None)
@@ -968,9 +1001,7 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<PidFd> {
         data: 0,
         udata: std::ptr::null_mut(),
     };
-    // SAFETY: `fd` is our live kqueue descriptor and `reg` is a single initialized `kevent`.
-    if unsafe { libc::kevent(fd.as_raw_fd(), &reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
-        let err = io::Error::last_os_error();
+    if let Err(err) = kevent_register(fd.as_raw_fd(), &[reg]) {
         if err.raw_os_error() == Some(libc::ESRCH) {
             // Process already exited before registration: pre-trigger an EVFILT_USER event carrying `pid`
             // so `poll()` sees POLLIN immediately and `pidfd_exited` can reap `pid`.
@@ -992,10 +1023,7 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<PidFd> {
                     udata: std::ptr::null_mut(),
                 },
             ];
-            // SAFETY: `fd` is our live kqueue descriptor and `user` is two initialized `kevent`s.
-            if unsafe { libc::kevent(fd.as_raw_fd(), user.as_ptr(), 2, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            kevent_register(fd.as_raw_fd(), &user)?;
         } else {
             return Err(err);
         }
@@ -1489,6 +1517,69 @@ pub fn recv_untruncated_dgram(
     } else {
         Ok(None)
     }
+}
+
+/// Send one datagram with attached file descriptors (`SCM_RIGHTS`) over a connected Unix datagram socketpair.
+pub fn send_dgram_with_fds(
+    socket: &std::os::unix::net::UnixDatagram,
+    payload: &[u8],
+    fds: &[std::os::fd::BorrowedFd<'_>],
+) -> io::Result<()> {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::mem::MaybeUninit;
+    assert!(fds.len() <= 8, "too many descriptors for SCM_RIGHTS");
+    let iov = [io::IoSlice::new(payload)];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(fds)) {
+        return Err(io::Error::other("SCM_RIGHTS ancillary buffer overflow"));
+    }
+    loop {
+        match sendmsg(socket, &iov, &mut control, SendFlags::empty()) {
+            Ok(n) if n == payload.len() => return Ok(()),
+            Ok(n) => return Err(io::Error::other(format!("short datagram send ({n}/{} bytes)", payload.len()))),
+            Err(e) if e == rustix::io::Errno::INTR => continue,
+            Err(e) => return Err(io::Error::from(e)),
+        }
+    }
+}
+
+/// Receive one datagram and its attached file descriptors (`SCM_RIGHTS`), rejecting truncated messages and marking
+/// every received descriptor `FD_CLOEXEC`.
+pub fn recv_dgram_with_fds(
+    socket: &std::os::unix::net::UnixDatagram,
+    buf: &mut [u8],
+) -> io::Result<(usize, Vec<OwnedFd>)> {
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
+    use std::mem::MaybeUninit;
+    let mut iov = [io::IoSliceMut::new(buf)];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    #[cfg(target_os = "linux")]
+    let flags = RecvFlags::CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = RecvFlags::empty();
+    let msg = loop {
+        match recvmsg(socket, &mut iov, &mut control, flags) {
+            Ok(m) => break m,
+            Err(e) if e == rustix::io::Errno::INTR => continue,
+            Err(e) => return Err(io::Error::from(e)),
+        }
+    };
+    if msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated SCM_RIGHTS datagram"));
+    }
+    let mut fds = Vec::new();
+    for cmsg in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(iter) = cmsg {
+            for fd in iter {
+                #[cfg(not(target_os = "linux"))]
+                rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC).map_err(io::Error::from)?;
+                fds.push(fd);
+            }
+        }
+    }
+    Ok((msg.bytes, fds))
 }
 
 /// Canonical path to the running executable. On Linux `std::env::current_exe()` reads `/proc/self/exe` and already
@@ -2272,6 +2363,26 @@ mod tests {
                 assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "{st:#x}");
             }
         }
+    }
+
+    #[test]
+    fn dgram_scm_rights_roundtrip() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let (tx_sock, rx_sock) = UnixDatagram::pair().unwrap();
+        let (mut pipe_rx, pipe_tx) = io::pipe().unwrap();
+        send_dgram_with_fds(&tx_sock, b"spawn-req", &[pipe_tx.as_fd()]).unwrap();
+        drop(pipe_tx);
+        let mut buf = [0u8; 64];
+        let (n, fds) = recv_dgram_with_fds(&rx_sock, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"spawn-req");
+        assert_eq!(fds.len(), 1);
+        let mut received_tx = io::PipeWriter::from(fds.into_iter().next().unwrap());
+        received_tx.write_all(b"ok").unwrap();
+        drop(received_tx);
+        let mut out = Vec::new();
+        pipe_rx.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"ok");
     }
 }
 
