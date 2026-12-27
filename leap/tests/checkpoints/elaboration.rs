@@ -2483,3 +2483,15 @@ fn leaf_syntax_kind_elaborators_and_macros_match_stock() {
         ("AeneasMeta", include_str!("../fixtures/leaf_syntax_kind_user.lean")),
     ]);
 }
+
+/// Expressions returned from Lean frames (`run_term`, `register_pending` coercions, `simp`/`cbv`
+/// callbacks, `do` handlers, `native_decide_proof`, and `term_reader` section variables) must
+/// project aliased free variables into the active local context rather than returning stale root
+/// `FVarId`s (#1168).
+#[test]
+fn run_term_aliased_fvar_in_context_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/run_term_aliased_fvar_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/run_term_aliased_fvar_user.lean")),
+    ]);
+}
