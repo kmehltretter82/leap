@@ -1,6 +1,10 @@
 name = "proofs"
 defaultTargets = ["Proofs"]
 
+[[require]]
+name = "dependency"
+path = "dependency"
+
 [[lean_lib]]
 name = "Proofs"
 globs = ["Proofs.+"]

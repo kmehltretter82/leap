@@ -5419,7 +5419,7 @@ impl Workspace {
             own_build(&mut build);
             build.arg("build").arg("--plan").arg(run_plan_guard.path()).arg(&build_base).arg(out);
             if let Some(file) = checked { build.arg("--lean-file").arg(file); }
-            if checked.is_none() && !is_deps { build.arg("--proof-times").arg(self.state.join("proof-times")); }
+            if checked.is_none() { build.arg("--proof-times").arg(self.state.join("proof-times")); }
             if targets.len() > 16 {
                 let targets_file = out.with_extension("targets");
                 std::fs::write(&targets_file, format!("{}\n", targets.join("\n")))

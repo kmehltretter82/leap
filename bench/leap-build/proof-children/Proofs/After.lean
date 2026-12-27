@@ -1,4 +1,5 @@
 import Proofs.Tools
+import Dependency
 /-! Long proofs after a short one that stays in the module's process and realizes a lemma there. -/
 
 def h : Nat → Nat
