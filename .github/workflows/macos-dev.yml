@@ -86,6 +86,12 @@ jobs:
             leap/target
           key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
 
+      - name: Run macOS memory reporting unit tests (#1222)
+        run: |
+          set -euo pipefail
+          (cd leap/leap-sys && cargo test --release --locked --lib -- --nocapture macos_process_memory_name_and_children_report_live_tree)
+          (cd leap && cargo test --release --lib -- --nocapture macos_capture_reports_self_and_descendant_memory)
+
       - name: Test install.sh, leap-launch, leap-unpack, and leap update on macOS
         run: |
           set -euo pipefail
@@ -154,17 +160,36 @@ jobs:
           SCRATCH="$WORK/scratch" bash bench/leap-build/smoke.sh
           echo "SMOKE PASSED!"
 
-      - name: End-to-end release/build.sh + install.sh + leap build on macOS (unpublished)
+      - name: End-to-end release/build.sh + executable-kit + install.sh + leap build on macOS (unpublished)
         run: |
           set -euo pipefail
           SET="$HOME/.cache/leap-dev/leap-set"
           WORK=$(mktemp -d)
           trap 'rm -rf "$WORK"' EXIT
+          while read -r patch; do
+            "$HOME/.elan/bin/elan" toolchain install "leanprover/lean4:v$patch"
+            stock="$HOME/.elan/toolchains/leanprover--lean4---v$patch"
+            echo "=== Stock Lean v$patch GNU library hashes (for release/kit-sources/libraries.tsv) ==="
+            python3 - "$stock" <<'PY'
+          import hashlib, os, pathlib, re, sys
+          root = pathlib.Path(sys.argv[1])
+          gnu = re.compile(r"lib/(glibc/.*|[^/]*crt[^/]*|lib(gmp|gcc|atomic)[^/]*)")
+          for dirpath, _, files in os.walk(root / "lib"):
+              for f in sorted(files):
+                  p = pathlib.Path(dirpath) / f
+                  rel = p.relative_to(root).as_posix()
+                  if gnu.fullmatch(rel):
+                      if p.is_symlink():
+                          print(f"-> {os.readlink(p)}\tdarwin-aarch64\t{rel}")
+                      else:
+                          print(f"{hashlib.sha256(p.read_bytes()).hexdigest()}\tdarwin-aarch64\t{rel}")
+          PY
+          done < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' leap/lean-meta/lean-patches.tsv)
           git clone --quiet --shared . "$WORK/src"
           # Share warm cargo target dir (without target/measure) so build.sh compiles measure cleanly.
           ln -s "$PWD/leap/target" "$WORK/src/leap/target"
           rm -rf "$WORK/src/leap/target/measure"
-          LEAP_SKIP_EXECUTABLE_KIT=1 bash release/build.sh "$WORK/src" "$SET" "$WORK/release"
+          bash release/build.sh "$WORK/src" "$SET" "$WORK/release"
           ls -la "$WORK/release"
           cat "$WORK/release/metadata.json"
           cat "$WORK/release/SHA256SUMS"

@@ -735,23 +735,30 @@ static MACOS_SPAWNER: std::sync::OnceLock<MacosSpawner> = std::sync::OnceLock::n
 #[cfg(target_os = "macos")]
 pub fn init_macos_spawner() {
     let args: Vec<String> = std::env::args().collect();
-    if matches!(
-        args.get(1).map(String::as_str),
-        Some(
-            "kernel-worker"
-                | "build"
-                | "artifact-format"
-                | "cache-identity"
-                | "run-program"
-                | "measure-memory"
-                | "executable-inputs"
-                | "executable-abi"
-                | "--version"
-                | "-v"
-                | "--help"
-                | "-h"
+    if args.get(1).map(String::as_str) == Some("kernel-worker") {
+        return;
+    }
+    let invoked_as_front = args
+        .first()
+        .and_then(|a| std::path::Path::new(a).file_name())
+        .is_some_and(|name| name == "leap" || name == "lean" || name == "lake");
+    if !invoked_as_front
+        && matches!(
+            args.get(1).map(String::as_str),
+            Some(
+                "artifact-format"
+                    | "cache-identity"
+                    | "run-program"
+                    | "measure-memory"
+                    | "executable-inputs"
+                    | "executable-abi"
+                    | "--version"
+                    | "-v"
+                    | "--help"
+                    | "-h"
+            )
         )
-    ) {
+    {
         return;
     }
     let (req_tx, req_rx) = std::os::unix::net::UnixDatagram::pair().expect("macOS kernel spawner socketpair");
