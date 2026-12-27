@@ -920,7 +920,7 @@ impl<C: Core> Elab<C> {
         let n = self.m.n("Classical");
         let scoped = self.add_scope(n, self.command_scope);
         self.take_macro_scopes(1 + SEQUENCE_SCOPES + 1);
-        let id = Syntax::of_node(crate::syntax::Node::Ident(scoped, vec![crate::syntax::Pre::Namespace(n)]));
+        let id = Syntax::of_node(crate::syntax::Node::Ident(scoped, crate::syntax::IdentMeta::from_pre(vec![crate::syntax::Pre::Namespace(n)])));
         let classical = Syntax::node(self.k.open_simple, vec![Syntax::node(self.k.null, vec![id])]);
         let term = self.ds_dep_if(h, c.clone(), pos, neg);
         self.with_open(&classical, |me| {

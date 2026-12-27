@@ -153,7 +153,16 @@ pub fn build_exports(code: &ExportCode, dir: &Path, lib: &Path) -> Result<(), St
     let bin = tools();
     let obj = object(&bin, &code.ll, &code.key, dir)?;
     let tmp = lib.with_extension(format!("so.tmp{}", std::process::id()));
-    run(Command::new(bin.join("rust-lld")).args(["-flavor", "gnu", "-shared", "--strip-all", "-o"]).arg(&tmp).arg(&obj))?;
+    let mut cmd = Command::new(bin.join("rust-lld"));
+    #[cfg(target_os = "macos")]
+    cmd.args([
+        "-flavor", "darwin", "-dylib", "-arch", "arm64",
+        "-platform_version", "macos", "14.0", "14.0",
+        "-undefined", "dynamic_lookup", "-S", "-x", "-o",
+    ]);
+    #[cfg(not(target_os = "macos"))]
+    cmd.args(["-flavor", "gnu", "-shared", "--strip-all", "-o"]);
+    run(cmd.arg(&tmp).arg(&obj))?;
     std::fs::rename(&tmp, lib).map_err(|e| e.to_string())
 }
 
@@ -244,27 +253,44 @@ pub fn compiler_id() -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const OPT: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const LLC: &[&str] = &["-O3", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const LLC_FAST: &[&str] = &["-O1", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=x86_64-unknown-linux-gnu", "-mcpu=x86-64-v3", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+pub const RUST_TARGET: &str = "x86_64-unknown-linux-gnu";
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 const RUSTLIB_BIN: &str = "lib/rustlib/x86_64-unknown-linux-gnu/bin";
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const OPT: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const LLC: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const LLC_FAST: &[&str] = &["-O1", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const LLC_INDEX: &[&str] = &["-O0", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic", "-relocation-model=pic", "-filetype=obj"];
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+pub const RUST_TARGET: &str = "aarch64-unknown-linux-gnu";
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const RUSTLIB_BIN: &str = "lib/rustlib/aarch64-unknown-linux-gnu/bin";
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const OPT: &[&str] = &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const LLC: &[&str] = &["-O3", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const LLC_FAST: &[&str] = &["-O1", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const LLC_INDEX: &[&str] = &["-O0", "-mtriple=arm64-apple-macosx14.0", "-mcpu=apple-m1", "-relocation-model=pic", "-filetype=obj"];
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub const RUST_TARGET: &str = "aarch64-apple-darwin";
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const RUSTLIB_BIN: &str = "lib/rustlib/aarch64-apple-darwin/bin";
 
 fn has_llvm_tools(dir: &Path) -> bool {
     dir.join("opt").is_file() && dir.join("llc").is_file() && dir.join("rust-lld").is_file()
@@ -287,7 +313,12 @@ fn resolve_tools(exe: Option<&Path>, build_tools: &Path) -> PathBuf {
 pub fn tools() -> PathBuf {
     static TOOLS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     TOOLS.get_or_init(|| {
-        let exe = std::env::current_exe().ok();
+        let exe = std::env::current_exe().ok().map(|p| {
+            #[cfg(target_os = "linux")]
+            { p }
+            #[cfg(not(target_os = "linux"))]
+            { std::fs::canonicalize(&p).unwrap_or(p) }
+        });
         resolve_tools(exe.as_deref(), Path::new(env!("LEAP_BUILD_LLVM_TOOLS")))
     }).clone()
 }
@@ -334,7 +365,21 @@ pub fn link(bin: &Path, work: &Path, symbols: &[String], prims: &[(String, Strin
     let index = ll.with_extension("o");
     compile_llc(bin, LLC_INDEX, &ll, &index)?;
     let tmp = lib.with_extension(format!("so.tmp{}-{n}", std::process::id()));
-    run(Command::new(bin.join("rust-lld")).args(["-flavor", "gnu", "-shared", "--gc-sections"]).args((!profile).then_some("--strip-all")).arg("-o").arg(&tmp).arg(&index).args(objects))?;
+    let mut cmd = Command::new(bin.join("rust-lld"));
+    #[cfg(target_os = "macos")]
+    {
+        cmd.args([
+            "-flavor", "darwin", "-dylib", "-arch", "arm64",
+            "-platform_version", "macos", "14.0", "14.0",
+            "-undefined", "dynamic_lookup", "-dead_strip",
+        ]);
+        if !profile {
+            cmd.args(["-S", "-x"]);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    cmd.args(["-flavor", "gnu", "-shared", "--gc-sections"]).args((!profile).then_some("--strip-all"));
+    run(cmd.arg("-o").arg(&tmp).arg(&index).args(objects))?;
     std::fs::rename(&tmp, lib).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&index);
     Ok(())
@@ -440,16 +485,41 @@ mod tests {
         let lib = dir.join("test_lazy.so");
         link(&bin, &dir.join("work"), &symbols, &prims, &objects, &lib, false).unwrap();
 
+        let assert_zero_relocs = |path: &Path| {
+            #[cfg(target_os = "macos")]
+            {
+                let info = Command::new("dyld_info").args(["-fixups"]).arg(path).output().expect("dyld_info");
+                assert!(info.status.success(), "dyld_info failed: {}", String::from_utf8_lossy(&info.stderr));
+                let relocs = String::from_utf8_lossy(&info.stdout);
+                assert!(!relocs.lines().any(|l| l.contains(" 0x")), "expected zero dynamic relocations, got:\n{relocs}");
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let readelf = Command::new("readelf").args(["-r", "-W"]).arg(path).output().expect("readelf");
+                assert!(readelf.status.success());
+                let relocs = String::from_utf8_lossy(&readelf.stdout);
+                assert!(relocs.contains("no relocations"), "expected zero dynamic relocations, got:\n{relocs}");
+            }
+        };
+
         // Verify zero dynamic relocations and hidden descriptors in the compiled shared object.
-        let readelf = Command::new("readelf").args(["-r", "-W"]).arg(&lib).output().expect("readelf");
-        assert!(readelf.status.success());
-        let relocs = String::from_utf8_lossy(&readelf.stdout);
-        assert!(relocs.contains("no relocations"), "expected zero dynamic relocations, got:\n{relocs}");
-        let dynsyms = Command::new("readelf").args(["--dyn-syms", "-W"]).arg(&lib).output().expect("readelf");
-        assert!(dynsyms.status.success());
-        let syms = String::from_utf8_lossy(&dynsyms.stdout);
-        assert!(syms.contains(lean_rt::native::INDEX_SYMBOL), "expected index symbol in dynsyms:\n{syms}");
-        assert!(!syms.contains("leap_desc_test_"), "module descriptors must be hidden, got:\n{syms}");
+        assert_zero_relocs(&lib);
+        #[cfg(target_os = "macos")]
+        {
+            let dynsyms = Command::new("nm").args(["-gU"]).arg(&lib).output().expect("nm");
+            assert!(dynsyms.status.success(), "nm failed: {}", String::from_utf8_lossy(&dynsyms.stderr));
+            let syms = String::from_utf8_lossy(&dynsyms.stdout);
+            assert!(syms.contains(lean_rt::native::INDEX_SYMBOL), "expected index symbol in exported syms:\n{syms}");
+            assert!(!syms.contains("leap_desc_test_"), "module descriptors must be hidden, got:\n{syms}");
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let dynsyms = Command::new("readelf").args(["--dyn-syms", "-W"]).arg(&lib).output().expect("readelf");
+            assert!(dynsyms.status.success());
+            let syms = String::from_utf8_lossy(&dynsyms.stdout);
+            assert!(syms.contains(lean_rt::native::INDEX_SYMBOL), "expected index symbol in dynsyms:\n{syms}");
+            assert!(!syms.contains("leap_desc_test_"), "module descriptors must be hidden, got:\n{syms}");
+        }
 
         let setup_rt = || {
             let mut rt = Rt::new(TestHost);
@@ -512,8 +582,7 @@ mod tests {
         let pre_lib = dir.join("test_pre.so");
         for folder in folders(&dir.join("pre_work")) { std::fs::create_dir_all(folder).unwrap(); }
         build_module(&pre_code, &dir.join("pre_work"), &pre_lib).unwrap();
-        let pre_relocs = Command::new("readelf").args(["-r", "-W"]).arg(&pre_lib).output().expect("readelf");
-        assert!(String::from_utf8_lossy(&pre_relocs.stdout).contains("no relocations"));
+        assert_zero_relocs(&pre_lib);
         let mut rt4 = Rt::new(TestHost);
         rt4.add_ir_decl(decl_pre.borrow());
         let pre_decls = [decl_pre.borrow()];

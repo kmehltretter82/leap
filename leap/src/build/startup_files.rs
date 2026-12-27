@@ -960,6 +960,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pagemap_records_only_faulted_pages_even_when_file_is_warm_in_page_cache() {
         let dir = scratch("pagemap");
@@ -1031,20 +1032,23 @@ mod tests {
     #[test]
     fn snapshot_before_release_preserves_unmapped_ranges_and_pieces_coalesce_small_gaps() {
         let dir = scratch("snap-coalesce");
-        let page = leap_sys::mmap::page_size();
-        let path = dir.join("snap.bin");
-        let bytes = vec![11u8; page * 40];
-        std::fs::write(&path, &bytes).unwrap();
-        let file = std::fs::File::open(&path).unwrap();
-        let (map, 0) = crate::artifact::map_immutable_range(&file, 0, bytes.len()).unwrap() else { panic!("aligned") };
-        assert_eq!(std::hint::black_box(map[page * 10]), 11);
-        // Arm snapshot recording, snapshot before dropping the mapping, then drop the mapping.
-        SNAPSHOTS.with(|cell| *cell.borrow_mut() = Some(std::collections::BTreeMap::new()));
-        snapshot_before_release();
-        drop(map);
-        let snap = SNAPSHOTS.with(|cell| cell.borrow_mut().take()).unwrap();
-        let ranges = merge(&mut snap.get(&path).cloned().unwrap_or_default(), bytes.len() as u64);
-        assert!(ranges.iter().any(|&(off, len)| off <= (page * 10) as u64 && off + len >= (page * 11) as u64));
+        #[cfg(target_os = "linux")]
+        {
+            let page = leap_sys::mmap::page_size();
+            let path = dir.join("snap.bin");
+            let bytes = vec![11u8; page * 40];
+            std::fs::write(&path, &bytes).unwrap();
+            let file = std::fs::File::open(&path).unwrap();
+            let (map, 0) = crate::artifact::map_immutable_range(&file, 0, bytes.len()).unwrap() else { panic!("aligned") };
+            assert_eq!(std::hint::black_box(map[page * 10]), 11);
+            // Arm snapshot recording, snapshot before dropping the mapping, then drop the mapping.
+            SNAPSHOTS.with(|cell| *cell.borrow_mut() = Some(std::collections::BTreeMap::new()));
+            snapshot_before_release();
+            drop(map);
+            let snap = SNAPSHOTS.with(|cell| cell.borrow_mut().take()).unwrap();
+            let ranges = merge(&mut snap.get(&path).cloned().unwrap_or_default(), bytes.len() as u64);
+            assert!(ranges.iter().any(|&(off, len)| off <= (page * 10) as u64 && off + len >= (page * 11) as u64));
+        }
 
         // Adjacent ranges separated by <= GAP_COALESCE merge into one read piece; larger gaps stay split.
         let mut f = listed(&dir, "gap.bin", 128 * 1024);

@@ -15,6 +15,8 @@ macro_rules! kinds {
 
 kinds! {
     null = "null",
+    ident = "ident",
+    missing = "missing",
     num = "num",
     str = "str",
     field_idx = "fieldIdx",

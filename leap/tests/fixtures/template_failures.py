@@ -1,4 +1,5 @@
-"""Request a file worker while the template is loading and check the first JSON-RPC response."""
+"""Request a file worker while the template is loading and check the first JSON-RPC response, and that the server answers a
+file's requests then."""
 import json
 import os
 from pathlib import Path
@@ -7,9 +8,17 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bench/lsp"))
+from diff import LspClient
+
 exe, template, name = sys.argv[1:]
 home = Path.home()
 programs = home / ".cache/leap/lsp-server"
+# The template, then the set its base is of: the toolchain's, as its files say.
+toolchain = Path(os.environ["LEAP_TOOLCHAIN"])
+lossy = toolchain / "lossy-modules.txt"
+base_set = {"manifest": (toolchain / "modules.txt").read_text(), "layers": None, "lossy": lossy.read_text() if lossy.exists() else None}
+request = f"[{template},{json.dumps(base_set)}]"
 
 
 def probe(target, *expected):
@@ -23,7 +32,7 @@ def probe(target, *expected):
         del env["FULL_PATH"]
     with subprocess.Popen([exe, "lsp-template"], stdin=subprocess.PIPE, env=env) as child:
         try:
-            child.stdin.write(template.encode())
+            child.stdin.write(request.encode())
             child.stdin.close()
             deadline = time.monotonic() + 180
             with socket.socket(socket.AF_UNIX) as stream:
@@ -58,7 +67,35 @@ def probe(target, *expected):
             child.kill()
 
 
+def server(target, *expected):
+    """The requests for a file whose template fails are answered."""
+    tmp = home / f"server-{target}"
+    tmp.mkdir()
+    (home / "lean").symlink_to(exe)
+    client = LspClient([str(home / "lean"), "--server"], tmp, {"TMPDIR": str(tmp), "LEAP_BUILD_CACHE": str(tmp / "snapshots"),
+                       "LD_PRELOAD": str(home / "faults.so"), "FULL_PATH": target})
+    client.start()
+    try:
+        client.initialize()
+        file = tmp / "Main.lean"
+        file.write_text("def value := 1\n")
+        client.did_open(file.as_uri(), file.read_text())
+        document = {"textDocument": {"uri": file.as_uri()}, "position": {"line": 0, "character": 5}}
+        sent = [client.request_async("textDocument/waitForDiagnostics", {"uri": file.as_uri(), "version": 1}),
+                client.request_async("textDocument/hover", document)]
+        for _, answers in sent:
+            answer = answers.get(timeout=180)
+            assert all(part in answer["error"]["message"] for part in expected), (target, answer)
+        deadline = time.monotonic() + 30
+        while not (shown := [d["message"] for d in client.diagnostics.get(file.as_uri())]) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(shown) == 1 and all(part in shown[0] for part in expected), (target, shown)
+    finally:
+        client.close()
+
+
 probe("cache-incomplete", "the leap cache: LeapServer is offline")
+server("program-set", "modules.txt", "No space left on device")
 probe("program-set", "modules.txt", "No space left on device")
 # Only the template should need to write a kernel image, not its nested build.
 probe("warm")

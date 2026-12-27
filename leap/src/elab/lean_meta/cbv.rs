@@ -1,6 +1,6 @@
 //! `cbv`'s simprocs of Lean code, which the native cbv calls as Lean's `cbvSimprocDispatch` does.
 #![forbid(unsafe_code)]
-use super::{Elab, handles, syntax};
+use super::{Elab, boundary, handles, syntax};
 use crate::core::Core;
 use crate::expr::Expr;
 use crate::meta::R;
@@ -25,7 +25,7 @@ impl<C: Core> Elab<C> {
             let (done, cd) = (rest.fst().obj_tag() != 0, rest.snd().obj_tag() != 0);
             let step = match step.get() {
                 None => None,
-                Some(p) => Some((handles::to_expr(&mut rt.host, p.fst().erase())?, handles::to_expr(&mut rt.host, p.snd().erase())?)),
+                Some(p) => Some((boundary::to_expr_here(rt, p.fst())?, boundary::to_expr_here(rt, p.snd())?)),
             };
             Ok((step, done, cd))
         })

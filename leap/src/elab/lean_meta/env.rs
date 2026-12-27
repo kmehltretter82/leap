@@ -1731,6 +1731,8 @@ pub struct Exts {
     pub(in crate::elab::lean_meta) lazy_tries: super::simp::trie::lazy::LazyTries,
     /// Two-level lazy-bucket cache for `Lean.Meta.LibrarySearch`.
     pub(super) library_search: Option<super::library_search::LibrarySearchCache>,
+    /// Two-level lazy-bucket cache for `Lean.Meta.Rewrites`.
+    pub(super) rewrites: Option<super::library_search::RewritesCache>,
     /// The extensions in `base` that are not persistent (their state is their initial state).
     pub initial: Shared<rustc_hash::FxHashSet<usize>>,
     /// Extension states adjusted for the replay declaration's visibility, rebuilt between declarations.
@@ -1877,6 +1879,16 @@ pub struct Exts {
     /// (`LeanIR.lean:94-156`), exposing the current module's `lean`-run `.olean.private` entries
     /// at synthetic module index `self_idx` while local compiler states start at `mkInitial`.
     lean_ir_self: Option<LeanIrSelfView>,
+    /// The last answer of [`branch_module_uses`].
+    branch_module_uses: Option<BranchModuleUses>,
+}
+
+/// `extraModUses`' state as a branch sees it: `None` when it sees the environment's own, `whole`.
+struct BranchModuleUses {
+    whole: State,
+    stamp: u64,
+    proof: Option<Name>,
+    seen: Option<State>,
 }
 
 /// Active self-import view for `compiler.postponeCompile`'s `leanir`-equivalent resume pass.
@@ -1942,6 +1954,7 @@ impl Exts {
         self.decl_entries_memo_key = None;
         std::mem::forget(std::mem::take(&mut self.decl_entries_memo));
         std::mem::forget(self.library_search.take());
+        std::mem::forget(self.rewrites.take());
     }
 
     fn clear_decl_entries_cache(&mut self) {
@@ -3878,6 +3891,16 @@ enum Retracted {
 /// Whether Lean code's environments have constant `n` of the module: an environment holds it when it sees its binding.
 pub(super) fn bound<C: Core>(rt: &Rt<H<C>>, n: Name) -> bool {
     rt.host.exts.added_at.contains_key(&n.0)
+}
+
+/// Which installation of the name `n` Lean code's environments have since its last declaration.
+pub(super) fn installation<C: Core>(rt: &Rt<H<C>>, n: Name) -> Option<std::sync::Arc<()>> {
+    rt.host.exts.added_at.get(&n.0).map(|b| b.identity.clone())
+}
+
+/// Which installation of the name `n` the environment with the constants `consts` has.
+pub(super) fn installation_in<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) -> Option<std::sync::Arc<()>> {
+    rt.host.exts.binding_identity(consts, n)
 }
 
 /// Whether `consts` does not see constant `n`: either Lean code added it after `consts`'s epoch,
@@ -12231,6 +12254,7 @@ pub fn on_zygote_restore<C: Core>(rt: &mut Rt<H<C>>, module: &str, warmed_keyed:
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
+    rt.host.exts.rewrites = None;
     rt.host.exts.module_error = None;
     rt.host.grind_simprocs.clear();
     if super::file_build() { rt.host.exts.realizations.forget_imported(); }
@@ -12309,6 +12333,7 @@ fn enter_module_resolved<C: Core>(
     rt.host.exts.preliminary_consts.clear();
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.library_search = None;
+    rt.host.exts.rewrites = None;
     rt.host.exts.module_error = missing;
     rt.host.parsing.clear_input_cache();
     let same_order = *rt.host.exts.order == compact_order;
@@ -15442,6 +15467,58 @@ fn state_escapes<C: Core>(rt: &mut Rt<H<C>>, ext: usize) -> R<()> {
     Ok(())
 }
 
+/// `extraModUses`' state for a read with `asyncMode := .local`, when it is not the one that the engine's environment
+/// `env` holds: that one also has what the asynchronous proofs of earlier declarations recorded, which in Lean stays in
+/// their own branches until all are joined (`.sync`). So each proof, and what follows it, records its uses again.
+fn branch_module_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, mode: Ref<'_>) -> R<Option<State>> {
+    const LOCAL: usize = 1;
+    if !mode.is_scalar() || mode.unbox() != LOCAL || !env.engine() || !rt.host.has_elab() { return Ok(None); }
+    let elab = rt.host.elab_ref();
+    let Some(stamp) = elab.command.mod_uses.proofs_stamp() else { return Ok(None) };
+    let proof = elab.async_proof;
+    let Some((descr, name)) = record_taker(rt, ext_idx(ext))? else { return Ok(None) };
+    if &*name != "_private.Lean.ExtraModUses.0.Lean.extraModUses" { return Ok(None); }
+    let whole = env_state(rt, ext, exts_version(env.exts())?, env)?;
+    if let Some(last) = &rt.host.exts.branch_module_uses
+        && last.stamp == stamp && last.proof == proof && last.whole.ref_handle().addr() == whole.ref_handle().addr()
+    {
+        return Ok(last.seen.clone());
+    }
+    let module = env_state(rt, ext, 0, env)?;
+    let mut uses = |state: &State| -> R<Vec<(crate::elab::command_state::ModUse, Obj)>> {
+        let entries = state.ref_handle().field(1).field(0).downcast::<lean_rt::view::List<lean::ExtraModUse>>().map_err(Trap)?;
+        Ok(entries.iter().map(|e| {
+            ((native_name_ref(&mut rt.host, e.module()), e.is_exported(), e.is_meta()), e.erase().to_owned())
+        }).collect())
+    };
+    // Newest first. What Lean code added to this very environment comes on top of the module's, and it is its own.
+    let mut entries = uses(&whole)?;
+    let own = if whole.ref_handle().addr() == module.ref_handle().addr() { 0 } else {
+        let shared = entries.iter().rev().zip(uses(&module)?.iter().rev()).take_while(|(a, b)| a.0 == b.0).count();
+        entries.len() - shared
+    };
+    let count = entries.len();
+    let mut sees = rt.host.elab_ref().command.mod_uses.seen_in(proof);
+    let mut seen: Vec<bool> = entries[own..].iter().rev().map(|&(key, _)| sees(key)).collect();
+    drop(sees);
+    seen.resize(count, true);
+    entries.retain(|_| seen.pop() == Some(true));
+    let seen = if entries.len() < count {
+        // Neither instance is read.
+        let instance = Obj::scalar(0);
+        let none = lean_rt::calls::phm_empty(rt, Erased, Erased, instance.borrow(), instance.borrow())?;
+        let mut state = Obj::ctor(0, [Obj::scalar(0), none.erase()], 0);
+        for (_, entry) in entries.into_iter().rev() {
+            state = rt.apply_obj(descr.ref_handle().field(3).to_owned(), [state, entry])?;
+        }
+        Some(State::from(Obj::ctor(0, [whole.ref_handle().field(0).to_owned(), state], 0)))
+    } else {
+        None
+    };
+    rt.host.exts.branch_module_uses = Some(BranchModuleUses { whole, stamp, proof, seen: seen.clone() });
+    Ok(seen)
+}
+
 fn get_state_unsafe_in<C: Core>(
     rt: &mut Rt<H<C>>, has_sigma: bool, inst: Ref, ext: Ref, env: Obj, async_mode: Ref, async_decl: Obj, gen_recorded: u8,
 ) -> R<Obj> {
@@ -15484,6 +15561,9 @@ fn get_state_unsafe_in<C: Core>(
     }
     let checked = async_mode.is_scalar() && async_mode.unbox() == 0;
     if let Some(state) = proof_extension_state(rt, checked_env, ext, async_mode, async_decl.borrow())? {
+        return Ok(state.into_obj());
+    }
+    if let Some(state) = branch_module_uses(rt, checked_env, ext, async_mode)? {
         return Ok(state.into_obj());
     }
     let v = if checked { checked_exts_version(rt, env.borrow())? } else { exts_version(checked_env.exts())? };
@@ -15801,6 +15881,9 @@ lean_rt::prim! {
         if let Some(state) = proof_extension_state(rt, checked_env, ext.field(0), async_mode, async_decl.borrow())? {
             return Ok(state.ref_handle().field(1).to_owned());
         }
+        if let Some(state) = branch_module_uses(rt, checked_env, ext.field(0), async_mode)? {
+            return Ok(state.ref_handle().field(1).to_owned());
+        }
         persistent_state_in(rt, ext, checked_env, async_mode)
     }
 }
@@ -15852,6 +15935,9 @@ lean_rt::prim! {
             return rt.fallback_fn((inst, ext, env, async_mode, async_decl));
         }
         if let Some(state) = proof_extension_state(rt, checked_env, ext.field(0), async_mode, async_decl.borrow())? {
+            return Ok(state.ref_handle().field(1).field(1).to_owned());
+        }
+        if let Some(state) = branch_module_uses(rt, checked_env, ext.field(0), async_mode)? {
             return Ok(state.ref_handle().field(1).field(1).to_owned());
         }
         simple_state_of(rt, ext, checked_env, async_mode)
@@ -19268,6 +19354,7 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
                     let m = rt.elab().m.st_ref().names.module_text(m);
                     return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
                 }
+                Err(crate::core::ImportRootError::Conflict(message)) => return Ok(Err(user_error_raw(&message))),
             };
             let names = |rt: &mut Rt<H<C>>, v: &[(Name, bool)]| -> Vec<(String, bool)> {
                 v.iter().map(|&(n, private)| (rt.elab().m.st_ref().names.module_text(n), private)).collect()

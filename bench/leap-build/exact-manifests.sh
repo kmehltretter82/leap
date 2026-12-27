@@ -2,10 +2,9 @@
 # Exact builds (`LEAP_EXACT_SET=1`, as the editor's dependency builds) after edits that rebuild one module and leave its
 # importers to the cache. Where no import's kernel section changed, each importer gets a present manifest without a check
 # by the kernel, and its artifact keeps every section it had. It is the artifact a check writes (the same edit from the
-# same state, with the import's earlier artifact taken from the cache, which makes the build check again). Only the
-# kernel section of a module with unsafe definitions may differ, of which the length is compared: a check puts those
-# definitions last. Where a section did change, the kernel checks the importers again. The build after either finds every
-# module as it is.
+# same state, with the import's earlier artifact taken from the cache, which makes the build check again). Where a section
+# did change, the kernel checks the importers again. Every artifact is then the one that a build from nothing makes. The
+# build after either finds every module as it is.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -50,10 +49,35 @@ public theorem step (n : Nat) : n + 0 = n := {proof}
 (proj / "Proj/Join.lean").write_text("module\npublic import Proj.Left\npublic import Proj.Right\npublic theorem join (n : Nat) : n + 0 = n := left_step n\n")
 (proj / "Proj/Top.lean").write_text("module\npublic import Proj.Join\ninductive Tree where | leaf | node (l r : Tree)\npublic theorem top : right = 42 := right_eq\n")
 (proj / "Proj/Loop.lean").write_text("module\npublic import Proj.Base\npublic partial def twice (n : Nat) : Nat := if n = 0 then search 1 else twice (n / 2)\n")
+# Unsafe definitions, two mutual ones and one alone, among safe ones and theorems about them, and an importer whose proofs name
+# what follows them.
+(proj / "Proj/Unsafe.lean").write_text("""module
+public import Proj.Base
+@[expose] public def before (n : Nat) : Nat := n + exposed
+mutual
+public unsafe def ping (n : Nat) : Nat := if n = 0 then before 0 else pong (n - 1)
+public unsafe def pong (n : Nat) : Nat := if n = 0 then before 1 else ping (n - 1)
+end
+public unsafe def alone (n : Nat) : Nat := if n = 0 then ping 0 else alone (n - 1)
+@[implemented_by ping] public opaque pinged (n : Nat) : Nat
+public inductive Kind where | one | two (k : Kind)
+public theorem after : before 1 = 43 := rfl
+""")
+(proj / "Proj/Above.lean").write_text("module\npublic import Proj.Unsafe\npublic theorem above (h : Kind.two .one = .two .one) : before 1 = 43 := (fun _ => after) h\n")
+# Unsafe definitions a program puts in one declaration though none names another, which their bodies don't tell.
+(proj / "Proj/Block.lean").write_text("""module
+public import Proj.Base
+public meta import Lean.Elab.Command
+open Lean Elab Command
+run_cmd liftCoreM do
+  let all := [`blockOne, `blockTwo, `blockThree]
+  addDecl <| .mutualDefnDecl <| all.map fun name =>
+    { name, levelParams := [], type := mkConst ``Nat, value := mkConst ``exposed, hints := .opaque, safety := .unsafe, all }
+public theorem after_block : 1 + 1 = 2 := rfl
+""")
 (proj / "Proj/Uses.lean").write_text("module\npublic import Proj.Loop\npublic def uses : Nat := twice 3 + search 2\npublic theorem uses_eq : uses = twice 3 + search 2 := by unfold uses; rfl\n")
 KERNEL = 5
-importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses"]
-with_unsafe = ["Proj.Top", "Proj.Loop"]  # an inductive type's `ctorIdx` and a partial definition have unsafe ones
+importers = ["Proj.Left", "Proj.Right", "Proj.Join", "Proj.Top", "Proj.Loop", "Proj.Uses", "Proj.Unsafe", "Proj.Above", "Proj.Block"]
 
 def build(label):
     env = dict(os.environ, LEAP_EXACT_SET="1")
@@ -115,10 +139,7 @@ for label, change in (("a doc string", dict(doc="Another number.")), ("a comment
     assert renewed is not None and renewed[0] == 0 and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
     assert checked["Proj.Base"]["artifact"] == rows["Proj.Base"]["artifact"], label
     for m in importers:
-        header, found = sections(checked[m]["artifact"])
-        other = [kind for kind in found if found[kind] != made[m][1].get(kind)]
-        assert header == made[m][0] and found.keys() == made[m][1].keys() and (not other or other == [KERNEL] and m in with_unsafe), f"{label}: {m} differs from what a check writes in {other}"
-        assert len(found[KERNEL]) == len(made[m][1][KERNEL]), f"{label}: {m}"
+        assert checked[m]["artifact"] == rows[m]["artifact"], f"{label}: {m} differs from what a check writes"
     print(f"{label}: {len(importers)} manifests renewed, the artifacts a check writes")
 
 for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_zero n)")), ("an unexposed body", dict(body="11"))):
@@ -128,6 +149,11 @@ for label, change in (("another proof term", dict(proof="(fun h => h) (Nat.add_z
     assert all(rows[m].get("cached") for m in importers), f"{label}: {rows}"
     assert renewed == (0, f"{len(importers)} an import's kernel section changed") and repacked == len(importers), f"{label}: {renewed}, {repacked} repacked"
     exact(rows)
-    print(f"{label}: {repacked} checked again")
+    for entry in cache.iterdir():
+        if entry.name != "toolchains": shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+    shutil.rmtree(proj / ".lake")
+    fresh, _, _ = build(f"{label}, from nothing")
+    assert {m: r["artifact"] for m, r in fresh.items()} == {m: r["artifact"] for m, r in rows.items()}, label
+    print(f"{label}: {repacked} checked again, the artifacts of a build from nothing")
 print("leap-build exact-manifests: pass")
 PY

@@ -392,11 +392,10 @@ pub(crate) struct Stack {
 impl Stack {
     pub(crate) fn new() -> Stack {
         let cap = if cfg!(miri) { 1usize << 16 } else { 1usize << 27 };
-        let flags = if cfg!(miri) {
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS
-        } else {
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE
-        };
+        #[cfg(all(target_os = "linux", not(miri)))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        #[cfg(any(not(target_os = "linux"), miri))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         // SAFETY: anonymous private mapping of `cap * 8` bytes; checked against `MAP_FAILED` below.
         let base = unsafe { libc::mmap(std::ptr::null_mut(), cap * 8, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
         assert!(base != libc::MAP_FAILED, "reserving the interpreter's stack");
@@ -410,9 +409,13 @@ impl Stack {
     pub(crate) fn release(&mut self) {
         self.top = 0;
         if !self.base.is_null() {
+            #[cfg(all(not(miri), target_os = "macos"))]
+            let advice = libc::MADV_FREE_REUSABLE;
+            #[cfg(all(not(miri), not(target_os = "macos")))]
+            let advice = libc::MADV_DONTNEED;
             #[cfg(not(miri))]
             // SAFETY: `self.base..self.base + self.cap * 8` is our exclusive `mmap` reservation with no live frames (`top == 0`).
-            unsafe { libc::madvise(self.base as *mut libc::c_void, self.cap * 8, libc::MADV_DONTNEED) };
+            unsafe { libc::madvise(self.base as *mut libc::c_void, self.cap * 8, advice) };
         }
     }
     /// A frame of `n` variables.
@@ -5541,7 +5544,7 @@ mod tests {
         // Each scenario: whether it is an overflow, and whether the kernel raised it (and the handler reports it).
         for (scenario, overflow, reported) in [("null", false, true), ("kill", false, false), ("overflow", true, true), ("fiber guard", true, true)] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "interp::tests::segmentation_faults_other_than_stack_overflows_take_their_default_action", "--nocapture"])
+                .args(["--exact", "interp::tests::segmentation_faults_other_than_stack_overflows_take_their_default_action", "--test-threads=1", "--nocapture"])
                 .env("LEAN_RT_SEGV", scenario).output().unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
             let signal = if overflow { libc::SIGABRT } else { libc::SIGSEGV };
@@ -5550,7 +5553,16 @@ mod tests {
             for line in ["[segv] fault at ", "[segv] ip 0x", "[segv] Lean frames: ", "[segv] backtrace:"] {
                 assert_eq!(stderr.contains(line), reported, "{scenario}: {line}: {stderr}");
             }
-            if scenario == "null" { assert!(stderr.contains("[segv] fault at 0x0 (si_code 1)"), "{stderr}"); }
+            if scenario == "null" {
+                // On macOS arm64, `__PAGEZERO` maps address 0 with `PROT_NONE`, so a null deref
+                // reports `SEGV_ACCERR` (2) rather than Linux's `SEGV_MAPERR` (1).
+                let expected = if cfg!(target_os = "macos") {
+                    "[segv] fault at 0x0 (si_code 2)"
+                } else {
+                    "[segv] fault at 0x0 (si_code 1)"
+                };
+                assert!(stderr.contains(expected), "{stderr}");
+            }
         }
     }
 

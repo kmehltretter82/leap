@@ -55,13 +55,17 @@ impl<T: Copy> Drop for MapAllocation<T> {
 impl<T: Copy> MapAllocation<T> {
     fn reserve(cap: usize) -> Arc<Self> {
         let bytes = cap.checked_mul(size_of::<T>()).expect("mapped array size");
+        #[cfg(target_os = "linux")]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         // SAFETY: an anonymous private mapping, owned by the allocation; pages are committed when written.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 bytes,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                flags,
                 -1,
                 0,
             )
@@ -111,7 +115,11 @@ impl<T: Copy> MapAllocation<T> {
             let begin = min_byte.div_ceil(page) * page;
             let end = end_byte.div_ceil(page) * page;
             if begin < end {
-                let result = libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, libc::MADV_DONTNEED);
+                #[cfg(target_os = "macos")]
+                let advice = libc::MADV_FREE_REUSABLE;
+                #[cfg(not(target_os = "macos"))]
+                let advice = libc::MADV_DONTNEED;
+                let result = libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, advice);
                 assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
             }
             page
@@ -124,16 +132,26 @@ impl<T: Copy> MapAllocation<T> {
 #[inline]
 pub fn page_size() -> usize {
     if cfg!(target_arch = "x86_64") { return 4096; }
+    if cfg!(all(target_arch = "aarch64", target_os = "macos")) { return 16384; }
     static PAGE: OnceLock<usize> = OnceLock::new();
     *PAGE.get_or_init(aux_page_size)
 }
 
 // The kernel worker cannot open /proc/self/auxv after disabling dumpability.
 // libc has the auxiliary vector in memory from process startup.
+#[cfg(target_os = "linux")]
 fn aux_page_size() -> usize {
     // SAFETY: AT_PAGESZ requests an integer value and takes no pointers.
     let page = unsafe { libc::getauxval(libc::AT_PAGESZ) } as usize;
     assert!(page >= 4096 && page.is_power_of_two(), "the page size in the auxiliary vector");
+    page
+}
+
+#[cfg(not(target_os = "linux"))]
+fn aux_page_size() -> usize {
+    // SAFETY: `sysconf(_SC_PAGESIZE)` requests an integer value and takes no pointers.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    assert!(page >= 4096 && page.is_power_of_two(), "the host page size");
     page
 }
 
@@ -170,7 +188,7 @@ pub fn resident_pages(map: &memmap2::Mmap) -> io::Result<(usize, Vec<bool>)> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "mapping not page-aligned"));
         }
         flags.resize(map.len().div_ceil(page), 0u8);
-        (page, libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), flags.as_mut_ptr()))
+        (page, libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), flags.as_mut_ptr().cast()))
     };
     if rc != 0 {
         return Err(io::Error::last_os_error());
@@ -708,8 +726,13 @@ mod tests {
         }
         assert_eq!(*slab.at(LOCAL_CAP), 0x123456789);
         let discarded = (kept * 8).div_ceil(page) * page / 8;
-        // The discarded page remains mapped and is demand-zero memory.
-        assert_eq!(slab.mapping.slice(discarded, 1)[0], 0);
+        // On Linux `MADV_DONTNEED` drops anonymous pages to demand-zero immediately; on macOS
+        // `MADV_FREE_REUSABLE` marks them lazily reclaimable until memory pressure.
+        let val = slab.mapping.slice(discarded, 1)[0];
+        #[cfg(target_os = "linux")]
+        assert_eq!(val, 0);
+        #[cfg(target_os = "macos")]
+        assert!(val == 0 || val == discarded as u64 + 1);
         for i in kept..count {
             slab.push(i as u64 + 2);
         }
