@@ -12,7 +12,7 @@ For any fact about the kernel's own code, the proof must be applied at the call 
 | --- | --- | --- |
 | **Toolchain and extraction** | Deployed binary matches `extractedImage` (`StdLibAndImagePremises.kernelImage`, `b.kernel = extractedImage`), `rustc` compiles faithfully, Charon/Aeneas extract faithfully, and Lean checks the proof | `S/BuildPremises.lean` |
 | **Logical axioms** | Lean's three axioms (`propext`, `Classical.choice`, `Quot.sound`), plus `Cardinal.exists_inaccessibles` for the set model and consistency | `M/SetTheory/Cardinal/Inaccessible.lean` |
-| **Rust `std` and crates** | General specifications for opaque `std` operations and five pinned crates in `Cargo.lock` | `S/BuildPremises.lean`, `models/KernelModel/` |
+| **Rust `std` and crates** | Laws for opaque operations, linked Lean models of Rust library functions and specifications for five crates pinned in `Cargo.lock` | `S/BuildPremises.lean`, `models/KernelModel/` |
 | **Host and caller rules** | Well-behaved OS memory/threads/files, handle borrowing, call-return pairing, and retirement after unwind | `Host/WellBehaved.lean`, `S/Host.lean`, `S/MultiProcessHost.lean` |
 | **Cryptographic hash** | Multi-process theorem leaves a BLAKE3 collision as an explicit alternative rather than assuming collision resistance | `L/MultiProcessTheorem.lean` |
 | **Snapshot files and mappings** | Unmodified staging files between exclusive creation and rename, plus byte-stable mapped backings | `kernel/src/snapshot.rs`, `S/MultiProcessHost.lean` |
@@ -26,6 +26,19 @@ For any fact about the kernel's own code, the proof must be applied at the call 
 - **Zero-assumption proof devices:** `core::mem::size_of_val` and `String::capacity` are banned from generated cores (`refuse_in_cores`), and `Arc::get_mut` is proved as a theorem (`arcGetMutLaw` in `L/Check/ArcLaw.lean`).
 - **`Chars::next`:** Defined directly in pinned `Aeneas.Std` (`core.str.iter.IteratorChars.next`, with no local patches) as UTF-8 decoding via `String.fromUTF8?`. Its behavior on `string_list` is proved in `L/Nbe/Physical/StringsNats.lean` (`chars_next_cons`, `chars_next_nil`, `string_list_step`, `string_list_stepP`).
 - **Concurrency primitives:** Worker and settlement proofs use `std` thread, unwind, and mutex primitives, while the checkpoint proof uses linearizable `AtomicU64::fetch_update` with `checked_add(1)` to derive positive, distinct owners within a run and strictly increasing owners for successive calls on the same input (`src/LeapRefinement/Host/RunDraws.lean`).
+
+### Linked standard library models
+
+The proof also depends on the correspondence between Rust library operations and the Lean definitions linked into the extracted image. The release audit tracks the definitions reached by the theorem statements in its semantic contracts. The linked models add no fields to `StdLibraryLaws`. The Rust probes in `refinement/scripts/external_values/probe.rs` compare concrete results and callback behavior with the models. The correspondence for all inputs remains an assumption.
+
+The full set of linked standard library models is in `refinement/models/KernelModel/`. The table lists four used in wide inference and declaration retries.
+
+| Rust operation | Behavior used by the kernel | Lean model under `refinement/models/KernelModel/` |
+| --- | --- | --- |
+| `LinkedList` and `IntoIter` | `default` gives the empty list. `push_back`, `back`, `back_mut` and `pop_back` operate on the last element. A mutable borrow writes back to that element alone. The model stores the back first, so `into_iter` reverses this representation and `next` visits elements from front to back. | `CollectionsTypes.lean`, `Collections.lean` |
+| `Result::is_err_and` | An `Ok` gives false without calling the predicate. An `Err` passes the error to the predicate once and returns its result. | `Std.lean` |
+| `array::from_fn` | The callback runs in increasing index order, carrying its state between calls. A successful construction calls it once per index. A zero-length array requires no calls. A panic stops construction. A returned `Result::Err` is an ordinary array element. | `Std.lean` |
+| `u64::checked_shl` | A shift by fewer than 64 bits returns the low 64 bits of the shifted value in `Some`. Shift counts of 64 or more give `None`. | `Std.lean` |
 
 ## Third-party crate models
 

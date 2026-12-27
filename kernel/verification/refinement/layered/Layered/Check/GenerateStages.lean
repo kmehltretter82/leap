@@ -263,7 +263,7 @@ theorem phase_selected {cfg : limits.Config} {rows rows' : U32 → Option env.De
     (hnames : ArenaExtends ck.en.env.names ev'.names)
     (hkn : nbe.Known.new ev' ctx' = Result.ok ck.en.known) (hKO : KnownOK ev' ctx' ck.en.known)
     (hauth : ∀ n, NativeMatch ck.en.t ck.en.env ck.en.context n → NativeMatch ck.en.t ev' ctx' n)
-    (hsel : parse.Input.stage_store inp ck.en.s ctx' = Result.ok (s', rest))
+    (hsel : parse.Input.stage_store inp (handback ck.en.s) ctx' = Result.ok (s', rest))
     (native : NativeOK (engineWorld ck2.en) ⟨s', ev'⟩)
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
@@ -276,7 +276,7 @@ theorem phase_selected {cfg : limits.Config} {rows rows' : U32 → Option env.De
       Δ'.params = params.val ∧ Δ'.unsafe_ = unsafe_ ∧ Δ'.partial_ = false := by
   have hX := continuing_extends ho hE' hsub hnames hkn hauth h
   obtain ⟨G', hst, hcase⟩ :=
-    stage_store_inv (ev := ev') hX (StoreInv.env_grow hinv.toStoreInv ho.env hE' hsub) hsel native nativeOld
+    stage_store_inv (ev := ev') hX (StoreInv.env_grow hinv.toStoreInv.handback ho.env hE' hsub) hsel native nativeOld
   have hopen : ∀ (lid : Nat) (l : LocalCode), G'.locals s'.context.val lid = some l →
       ∃ tyExpr, ck.en.locals.val[l.index]? = some (tyExpr, l.value) ∧
         Evidence (engineWorld ck2.en) G'.locals (.dependent s'.context.val) (.eval CEnv.empty tyExpr l.ty) := by
@@ -301,7 +301,7 @@ theorem phase_selected_fresh {cfg : limits.Config} {rows rows' : U32 → Option 
     (hnames : ArenaExtends ck.en.env.names ev'.names)
     (hkn : nbe.Known.new ev' ctx' = Result.ok ck.en.known) (hKO : KnownOK ev' ctx' ck.en.known)
     (hauth : ∀ n, NativeMatch ck.en.t ck.en.env ck.en.context n → NativeMatch t' ev' ctx' n)
-    (hsel : parse.Input.stage_store inp ck.en.s ctx' = Result.ok (s', rest))
+    (hsel : parse.Input.stage_store inp (handback ck.en.s) ctx' = Result.ok (s', rest))
     (native : NativeOK (engineWorld ck2.en) ⟨s', ev'⟩)
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
@@ -321,7 +321,7 @@ theorem phase_selected_fresh {cfg : limits.Config} {rows rows' : U32 → Option 
       (by rw [hev]; exact hE'.table) hsub (by rw [hev]; exact hnames)
       hkn' (fun n ha => by rw [ht, hev, hctx]; exact hauth n ha)
   obtain ⟨G', hst, -⟩ :=
-    stage_store_inv (ev := ev') hX (StoreInv.env_grow hinv.toStoreInv ho.env hE' hsub) hsel native nativeOld
+    stage_store_inv (ev := ev') hX (StoreInv.env_grow hinv.toStoreInv.handback ho.env hE' hsub) hsel native nativeOld
   obtain ⟨G'', Δ', hinv2, ho2, -, hst2, ht2, hev2, hctx2, hkn2, hl, hpar, huns, hpart, hgad⟩ :=
     checker_with_safety_ok (rows := rows') h hok hlw hinst hE' hkn hKO hW hNat hst
   exact ⟨G'', Δ', hinv2, ho2, hX, hst2, ht2, hev2, hctx2, hkn2, hl, hpar, huns, hpart, hgad⟩
@@ -359,7 +359,7 @@ theorem phase_selected_reset {cfg : limits.Config} {rows rows' : U32 → Option 
     (ho : OuterOK rows ck.en) (hE' : EnvOK ck.en.t ev' ctx' rows')
     (hkn : nbe.Known.new ev' ctx' = Result.ok kn') (hKO : KnownOK ev' ctx' kn')
     (hg : ck.en.s.generation = some g) (hne : g ≠ ctx'.generation)
-    (hsel : parse.Input.stage_store inp ck.en.s ctx' = Result.ok (s', rest))
+    (hsel : parse.Input.stage_store inp (handback ck.en.s) ctx' = Result.ok (s', rest))
     (native : NativeOK (engineWorld ck2.en) ⟨s', ev'⟩)
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
@@ -373,7 +373,7 @@ theorem phase_selected_reset {cfg : limits.Config} {rows rows' : U32 → Option 
   have hkn2' : ck2.en.known = kn' := Result.ok_injective (hkn2.symm.trans hkn)
   have hW : WorldOf ck.en.t ev' ctx' kn' (engineWorld ck2.en) := fun en ht hev hc hk =>
     engineWorld_congr (ht.trans ht2.symm) (hev.trans hev2.symm) (hc.trans hctx2.symm) (hk.trans hkn2'.symm)
-  obtain ⟨hst, -⟩ := stage_store_inv_reset (ev := ev') hg hne hsel native nativeOld
+  obtain ⟨hst, -⟩ := stage_store_inv_reset (s := handback ck.en.s) (ev := ev') hg hne hsel native nativeOld
   obtain ⟨G'', Δ', hinv2, ho2, -, -, hGl, -, -, -, hloc, hlb, hte, heve, hgad, hpar, huns, hpart⟩ :=
     checker_continuing_ok (rows := rows') h ho.store ho.levels ho.inst hE' hkn hKO hW hNat hst
       (fun _ _ hl => by simp [Ghost.init] at hl)
@@ -387,7 +387,7 @@ theorem phase_selected_fresh_reset {cfg : limits.Config} {rows' : U32 → Option
     (hok : StoreOK t'.u.levels t'.scope) (hlw : LevelArenaWF t'.u.levels) (hinst : InstOK t')
     (hE' : EnvOK t' ev' ctx' rows') (hkn : nbe.Known.new ev' ctx' = Result.ok kn') (hKO : KnownOK ev' ctx' kn')
     (hg : ck.en.s.generation = some g) (hne : g ≠ ctx'.generation)
-    (hsel : parse.Input.stage_store inp ck.en.s ctx' = Result.ok (s', rest))
+    (hsel : parse.Input.stage_store inp (handback ck.en.s) ctx' = Result.ok (s', rest))
     (native : NativeOK (engineWorld ck2.en) ⟨s', ev'⟩)
     (nativeOld : synthetic.Context.impl.known ctx' = Result.ok ck.en.s.verdict_known →
       NativeOK (engineWorld ck2.en) ⟨ck.en.s, ev'⟩)
@@ -402,7 +402,7 @@ theorem phase_selected_fresh_reset {cfg : limits.Config} {rows' : U32 → Option
   have hkn' : ck2.en.known = kn' := Result.ok_injective (hknew.symm.trans hkn)
   have hW : WorldOf t' ev' ctx' kn' (engineWorld ck2.en) := fun en ht' hev' hc' hk' =>
     engineWorld_congr (ht'.trans ht.symm) (hev'.trans hev.symm) (hc'.trans hctx.symm) (hk'.trans hkn'.symm)
-  obtain ⟨hst, -⟩ := stage_store_inv_reset (ev := ev') hg hne hsel native nativeOld
+  obtain ⟨hst, -⟩ := stage_store_inv_reset (s := handback ck.en.s) (ev := ev') hg hne hsel native nativeOld
   obtain ⟨G'', Δ', hinv2, ho2, -, hst2, ht2, hev2, hctx2, hkn2, hl, hpar, huns, hpart, hgad⟩ :=
     checker_with_safety_ok (rows := rows') h hok hlw hinst hE' hkn hKO hW hNat hst
   exact ⟨G'', Δ', hinv2, ho2, hst2, ht2, hev2, hctx2, hkn2, hl, hpar, huns, hpart, hgad⟩

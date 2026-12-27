@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.WideKeyReplay
 import Layered.Nbe.Physical.ChainReplay
 import Layered.Stateful.EvalPollSimWF
 import LeapRefinement.Host.Twin.Bodies.L014_0
@@ -272,6 +273,35 @@ theorem nbe.Engine.eval_const_head.ext_sim
   have hsrc := eval_const_head_src (evalTransferWF_of_teuc hst he) hleg run
   exact ⟨Pure.nbe.Engine.eval_const_head.tok_ok tok₀ en env1 head hp_node r hsrc,
     WF.nbe.Engine.eval_const_head.teuc_wf t₀ env₀ ctx₀ en env1 head hp_node r he hsrc⟩
+
+open Layered.Nbe.Physical.WideReplay in
+private theorem wideToken : Token where
+  scan tok en op s bits r out s' h := Pure.nbe.Engine.scan_step.tok_ok tok en op s bits (r, out, s') h
+  leading tok en i e node k world ctx next n h :=
+    Pure.nbe.Engine.wide_key_loop.tok_ok tok en i e node k world ctx (next, n) h
+  collect tok en env mask slice result h :=
+    Pure.nbe.Engine.collect_values_slice.tok_ok tok en env mask slice result h
+  suffix tok en env choice next h := Pure.nbe.Engine.wide_suffix.tok_ok tok en env (choice, next) h
+  start tok en answer next h := Pure.nbe.Engine.frame_start.tok_ok tok en (answer, next) h
+  frame tok en parent len subst mask offset val id next h :=
+    Pure.nbe.Engine.sparse_frame.tok_ok tok en parent len subst mask offset val (id, next) h
+
+theorem nbe.Engine.wide_key.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
+    {en : nbe.Engine} {env1 : nbe.EnvId} {e : U32}
+    {r : core.result.Result nbe.EnvId nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (clean : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).eval
+      (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).entry q = Result.ok (r, rest)) :
+    nbe.Engine.wide_key (HasWithToken.setTok tok₀ en) env1 e = Result.ok (HasWithToken.setTok tok₀ r) ∧
+      TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  obtain ⟨res, out⟩ := r
+  have wf : TermStoreWF en.t.scope := he.1 ▸ hst.storeWF
+  have src := Layered.Nbe.Physical.WideReplay.wide_key wideToken tok₀ wf hleg clean run
+  exact ⟨src, WF.nbe.Engine.wide_key.teuc_wf t₀ env₀ ctx₀ (withToken tok₀ en) env1 e
+    (res, withToken tok₀ out) he src⟩
 
 theorem nbe.Engine.fast_key_env_inline.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)

@@ -23,12 +23,19 @@ noncomputable section
 
 namespace WorkerStoreKey
 
+/-- A typed check preserves both the key of the current native verdicts and
+the image receipts from which the worker can start a deciding pass. -/
+abbrev Key := nbe.Known × Option (alloc.sync.Arc (nbe.Known ×
+  std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global))
+
+def keyOf (s : nbe.Store) : Key := (s.verdict_known, s.seed)
+
 class Fits (α : Type) where
-  fits : nbe.Known → α → Prop
+  fits : Key → α → Prop
 
 instance (priority := low) {α : Type} : Fits α := ⟨fun _ _ => True⟩
-instance : Fits nbe.Engine := ⟨fun k e => e.s.verdict_known = k⟩
-instance : Fits nbe.Store := ⟨fun k s => s.verdict_known = k⟩
+instance : Fits nbe.Engine := ⟨fun k e => keyOf e.s = k⟩
+instance : Fits nbe.Store := ⟨fun k s => keyOf s = k⟩
 instance {α β : Type} [Fits α] [Fits β] : Fits (α × β) :=
   ⟨fun k p => Fits.fits k p.1 ∧ Fits.fits k p.2⟩
 instance {α β : Type} [Fits α] [Fits β] : Fits (α ⊕ β) :=
@@ -55,7 +62,7 @@ elab "expose_key_carrier" : tactic => withMainContext do
   replaceMainGoal [← g.change (mkApp ty.appFn! ct)]
 
 private theorem keyBind {I α β : Type} {In Out : I → Type}
-    {calls : ∀ i, In i → Core pureSignature (Out i)} {k : nbe.Known}
+    {calls : ∀ i, In i → Core pureSignature (Out i)} {k : Key}
     {fitA : Fits α} {fitB : Fits β}
     {first : MBody pureSignature I In Out α} {next : α → MBody pureSignature I In Out β}
     {q rest : Cursor pureSignature} {out : β}
@@ -67,14 +74,14 @@ private theorem keyBind {I α β : Type} {In Out : I → Type}
   exact tail x mid (head x mid front) back
 
 private theorem localHold {I α : Type} {In Out : I → Type}
-    {calls : ∀ i, In i → Core pureSignature (Out i)} {k : nbe.Known} {fitA : Fits α}
+    {calls : ∀ i, In i → Core pureSignature (Out i)} {k : Key} {fitA : Fits α}
     {src : Result α} {q rest : Cursor pureSignature} {out : α}
     (run : (MBody.lift src).evalWith calls (MBody.lift src).entry q = .ok (out, rest))
     (hold : src = .ok out → @Fits.fits α fitA k out) : @Fits.fits α fitA k out :=
   hold (MBody.evalWith_lift_ok run).1
 
 private theorem sourceBind {α β : Type} {fitA : Fits α} {fitB : Fits β}
-    {k : nbe.Known} {src : Result α} {next : α → Result β} {out : β}
+    {k : Key} {src : Result α} {next : α → Result β} {out : β}
     (run : Aeneas.Std.bind src next = .ok out)
     (head : ∀ x, src = .ok x → @Fits.fits α fitA k x)
     (tail : ∀ x, @Fits.fits α fitA k x → next x = .ok out → @Fits.fits β fitB k out) : @Fits.fits β fitB k out := by
@@ -140,7 +147,7 @@ private partial def keyProof (facts : List (Expr × Expr)) (prop : Expr) (depth 
   throwError "could not derive key in {prop}"
 
 
-private theorem keyAfterDispatch {α : Type} [Fits α] {k : nbe.Known} {x y : α}
+private theorem keyAfterDispatch {α : Type} [Fits α] {k : Key} {x y : α}
     (shape : x = y) (held : Fits.fits k x) : Fits.fits k y :=
   shape ▸ held
 
@@ -182,7 +189,7 @@ private def getRunLhs (run : Ident) : TacticM Expr := withMainContext do
   let some (_, lhs, _) := (← instantiateMVars decl.type).eq? | throwError "expected a run equation"
   return lhs.consumeMData
 
-private theorem keyReturn {α : Type} {fit : Fits α} {k : nbe.Known} {actual out : α}
+private theorem keyReturn {α : Type} {fit : Fits α} {k : Key} {actual out : α}
     (run : Result.ok actual = .ok out) (held : @Fits.fits α fit k actual) :
     @Fits.fits α fit k out :=
   Result.ok_injective run ▸ held
@@ -259,9 +266,9 @@ private def sourceFrameArgs (args : Array Expr) (parameters : Array Bool) : Arra
 private partial def sourceInputKey (x ty : Expr) : MetaM (Option Expr) := do
   let ty ← whnf ty
   if ty.isConstOf ``nbe.Store then
-    return some (← mkAppM ``nbe.Store.verdict_known #[x])
+    return some (← mkAppM ``keyOf #[x])
   if ty.isConstOf ``nbe.Engine then
-    return some (← mkAppM ``nbe.Store.verdict_known #[← mkAppM ``nbe.Engine.s #[x]])
+    return some (← mkAppM ``keyOf #[← mkAppM ``nbe.Engine.s #[x]])
   if ty.isAppOfArity ``Prod 2 then
     if let some k ← sourceInputKey (← mkAppM ``Prod.fst #[x]) ty.appFn!.appArg! then
       return some k
@@ -278,13 +285,13 @@ elab "source_key_spec " fn:ident : term => do
   forallTelescopeReducing (← inferType fn) fun xs result => do
     let store ← xs.findM? fun x => return (← whnf (← inferType x)).isConstOf ``nbe.Store
     let input ← match store with
-      | some x => mkAppM ``nbe.Store.verdict_known #[x]
+      | some x => mkAppM ``keyOf #[x]
       | none =>
         let some input ← xs.findSomeM? fun x => do sourceInputKey x (← inferType x)
           | throwError "no source store or engine"
         pure input
     unless result.isAppOfArity ``Result 1 do throwError "expected a source result"
-    withLocalDeclD `key (mkConst ``nbe.Known) fun key =>
+    withLocalDeclD `key (mkConst ``Key) fun key =>
       withLocalDeclD `out result.appArg! fun out => do
         let run ← mkEq (mkAppN fn xs) (← mkAppM ``Result.ok #[out])
         let held ← mkEq input key
@@ -470,6 +477,10 @@ derive_source_key Kernel.nbe.Engine.prune_sparse_loop0_loop1
 derive_source_key Kernel.nbe.Engine.prune_sparse_loop0
 derive_source_key Kernel.nbe.Engine.sparse_key_loop1_loop0
 derive_source_key Kernel.nbe.Engine.sparse_key_loop1
+derive_source_key Kernel.nbe.Engine.scan_word_loop
+derive_source_key Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_source_key Kernel.nbe.Engine.wide_suffix_loop0
+derive_source_key Kernel.nbe.Engine.wide_key_loop
 derive_source_key Kernel.nbe.Engine.closed_loop_loop
 derive_source_key Kernel.nbe.Engine.finish_increment_pending_loop
 derive_source_key Kernel.nbe.Engine.whnf_walk_loop0
@@ -536,7 +547,7 @@ private theorem workerHeartbeat_budget {en out : nbe.Engine} {budget : limits.Bu
       b.eval b.entry q = .ok ((result, out), rest))
     (budgetRun : let b := Twin.Body.Kernel.limits.Budget.beat en.budget
       b.eval b.entry q = .ok ((r, budget), mid)) :
-    out.s.verdict_known = en.s.verdict_known ∧ (∀ err, r = .Err err → result = .Err ()) := by
+    keyOf out.s = keyOf en.s ∧ (∀ err, r = .Err err → result = .Err ()) := by
   dsimp only at run budgetRun
   rw [Twin.Body.Kernel.nbe.Engine.heartbeat.eq_body] at run
   obtain ⟨⟨r', b'⟩, _, budgetRun', run⟩ := body_bind_ok run
@@ -562,7 +573,7 @@ private theorem workerHeartbeat_cancelled {en out : nbe.Engine}
       b.eval b.entry q = .ok ((verdict, out), rest))
     (poll : let b := Body.read (σ := pureSignature) PureSite.cancelPoll en.budget.cancel
       b.eval b.entry q = .ok ((true, token), after)) :
-    verdict = .Err () ∧ out.s.verdict_known = en.s.verdict_known := by
+    verdict = .Err () ∧ keyOf out.s = keyOf en.s := by
   dsimp only at run poll
   have details := run
   rw [Twin.Body.Kernel.nbe.Engine.heartbeat.eq_body] at details
@@ -581,7 +592,7 @@ private theorem workerHeartbeat_key {en out : nbe.Engine}
     {verdict : core.result.Result Unit nbe.Fail} {q rest : Cursor pureSignature}
     (run : let b := Twin.Body.Kernel.nbe.Engine.heartbeat en
       b.eval b.entry q = .ok ((verdict, out), rest)) :
-    out.s.verdict_known = en.s.verdict_known := by
+    keyOf out.s = keyOf en.s := by
   dsimp only at run
   have details := run
   rw [Twin.Body.Kernel.nbe.Engine.heartbeat.eq_body] at details
@@ -597,7 +608,7 @@ private theorem workerLevel_eq_key {a b : U32} {en : nbe.Engine} {answer : Bool}
     {out : nbe.Engine} {q rest : Cursor pureSignature}
     (run : let body := Twin.Body.Kernel.nbe.Engine.level_eq en a b
       body.eval body.entry q = .ok ((answer, out), rest)) :
-    out.s.verdict_known = en.s.verdict_known := by
+    keyOf out.s = keyOf en.s := by
   dsimp only at run
   rw [Twin.Body.Kernel.nbe.Engine.level_eq.eq_body] at run
   by_cases same : a = b
@@ -620,7 +631,7 @@ private theorem workerLevel_eq_key {a b : U32} {en : nbe.Engine} {answer : Bool}
       cases Result.ok_injective done
       rfl
 
-private theorem keyBodyBind {α β : Type} {k : nbe.Known}
+private theorem keyBodyBind {α β : Type} {k : Key}
     {fitA : Fits α} {fitB : Fits β}
     {first : Body pureSignature α} {next : α → Body pureSignature β}
     {q rest : Cursor pureSignature} {out : β}
@@ -632,14 +643,14 @@ private theorem keyBodyBind {α β : Type} {k : nbe.Known}
   obtain ⟨x, mid, front, back⟩ := body_bind_ok run
   exact tail x mid (head x mid front) back
 
-private theorem keyBodyLift {α : Type} {k : nbe.Known} {fitA : Fits α}
+private theorem keyBodyLift {α : Type} {k : Key} {fitA : Fits α}
     {src : Result α} {q rest : Cursor pureSignature} {out : α}
     (run : (Body.lift src).eval (Body.lift src).entry q = .ok (out, rest))
     (hold : src = .ok out → @Fits.fits α fitA k out) : @Fits.fits α fitA k out :=
   hold (body_lift_ok run).1
 
 private theorem keyOfBody {I α : Type} {In Out : I → Type}
-    {calls : ∀ i, In i → Core pureSignature (Out i)} {k : nbe.Known} {fitA : Fits α}
+    {calls : ∀ i, In i → Core pureSignature (Out i)} {k : Key} {fitA : Fits α}
     {body : Body pureSignature α} {q rest : Cursor pureSignature} {out : α}
     (run : (MBody.ofBody body).evalWith calls (MBody.ofBody body).entry q = .ok (out, rest))
     (hold : body.eval body.entry q = .ok (out, rest) → @Fits.fits α fitA k out) : @Fits.fits α fitA k out :=
@@ -654,7 +665,7 @@ private def UnitKeySpec {A B : Type} (fitA : Fits A) (fitB : Fits B)
     (_ : Unit) (p : A) (_ : Cursor pureSignature) (out : B) (_ : Cursor pureSignature) : Prop :=
   ∀ k, @Fits.fits A fitA k p → @Fits.fits B fitB k out
 
-private theorem keyUnitBody {A B : Type} {fitA : Fits A} {fitB : Fits B} {k : nbe.Known}
+private theorem keyUnitBody {A B : Type} {fitA : Fits A} {fitB : Fits B} {k : Key}
     {body : Unit → A → MBody pureSignature Unit (fun _ => A) (fun _ => B) B}
     {i : Unit} {args : A} {q rest : Cursor pureSignature} {out : B}
     (run : (Body.mutual body i args).eval (Body.mutual body i args).entry q = .ok (out, rest))
@@ -718,7 +729,7 @@ elab "body_key_spec " fn:ident : term => do
       | throwError "expected engine or store argument"
     let body := mkAppN fn xs
     let cursor := mkApp (mkConst ``Cursor) (mkConst ``pureSignature)
-    withLocalDeclD `key (mkConst ``nbe.Known) fun key =>
+    withLocalDeclD `key (mkConst ``Key) fun key =>
       withLocalDeclD `q cursor fun q =>
       withLocalDeclD `out result.appArg! fun out =>
       withLocalDeclD `rest cursor fun rest => do
@@ -776,7 +787,7 @@ elab_rules : tactic
           then ``workerHeartbeat_key else ``workerLevel_eq_key
         let rule := mkIdent lemmaName
         evalTactic (← `(tactic|
-          (have before : ($input:term).s.verdict_known = $k:term := by keep_key_assuming
+          (have before : keyOf ($input:term).s = $k:term := by keep_key_assuming
            have discharged := ($rule:ident $run).trans before
            keep_key_assuming)))
 
@@ -894,6 +905,12 @@ derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.unknown_decl
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.decl
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.constant
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.sparse_key
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.wide_step
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.scan_step
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.scan_word_loop
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.scan_word
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.read_word
+derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.wide_key
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.nat_constructor
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_slow
 derive_body_key Leap.Host.Twin.Body.Kernel.nbe.Engine.fast_key_env_inline
@@ -925,9 +942,9 @@ private theorem same_opaque_atom_body_key
     {In : Unit → Type} {en0 : nbe.Engine} {v6 v8 : nbe.Val} {x y : nbe.V}
     {cc : ∀ i : Unit, In i → Core pureSignature (Bool × nbe.Engine)}
     {mkArg : nbe.V → nbe.V → In ()}
-    {key : nbe.Known} {q rest : Cursor pureSignature} {out : Bool × nbe.Engine}
-    (hen : en0.s.verdict_known = key)
-    (hrec : ∀ sx sy, cc () (mkArg sx sy) q = Result.ok (out, rest) → out.2.s.verdict_known = key)
+    {key : Key} {q rest : Cursor pureSignature} {out : Bool × nbe.Engine}
+    (hen : keyOf en0.s = key)
+    (hrec : ∀ sx sy, cc () (mkArg sx sy) q = Result.ok (out, rest) → keyOf out.2.s = key)
     (run :
       let m : MBody pureSignature Unit In (fun _ => Bool × nbe.Engine) (Bool × nbe.Engine) :=
         let retF : MBody pureSignature Unit In (fun _ => Bool × nbe.Engine) (Bool × nbe.Engine) :=
@@ -968,10 +985,10 @@ private theorem same_opaque_atom_body_key
           (fun _ _ _ => retF) (fun _ _ _ => retF) (fun _ _ _ => retF)
           (fun _ => retF) (fun _ => retF) (fun _ => retF) retF v6
       m.evalWith cc m.entry q = Result.ok (out, rest)) :
-    out.2.s.verdict_known = key := by
+    keyOf out.2.s = key := by
   have hretF : (MBody.lift (Result.ok (false, en0)) : MBody pureSignature Unit In (fun _ => Bool × nbe.Engine) (Bool × nbe.Engine)).evalWith cc
       (MBody.lift (Result.ok (false, en0)) : MBody pureSignature Unit In (fun _ => Bool × nbe.Engine) (Bool × nbe.Engine)).entry q = Result.ok (out, rest) →
-      out.2.s.verdict_known = key := fun h => by
+      keyOf out.2.s = key := fun h => by
     cases Result.ok_injective (MBody.evalWith_lift_ok h).1; exact hen
   cases v6 with
   | Neutral hdx i6 =>
@@ -1016,19 +1033,19 @@ theorem _root_.WorkerStoreKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_
   intro key self x y q out rest run held
   rw [Twin.Body.Kernel.nbe.Engine.same_opaque_atom.eq_body,
     Twin.Body.Kernel.nbe.Engine.same_opaque_atom_loop.eq_body] at run
-  refine ⟨trivial, Body.mutual_spec (spec := fun _ (p : _ × _ × _ × _ × nbe.Store ×
+  refine ⟨trivial, Body.mutual_spec (spec := fun _ (p : _ × _ × _ × _ × nbe.Store × _ × _ × _ × _ ×
       _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _) _ (out : Bool × nbe.Engine) _ =>
-      let (_, _, _, _, s, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) := p
-      s.verdict_known = key → out.2.s.verdict_known = key)
+      let (_, _, _, _, s, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) := p
+      keyOf s = key → keyOf out.2.s = key)
     _ ?_ () (self, self.t, self.env, self.context, self.s, self.params, self.locals,
       self.local_binders, self.local_infer, self.local_eval, self.local_values, self.scope,
       self.unsafe_, self.known, self.config, self.string_expansion_supported, self.eager,
-      self.native, self.wanted, self.d, self.depth, self.depth_limit, self.budget,
+      self.native, self.wide_inference, self.wide_remaining, self.wanted, self.d, self.depth, self.depth_limit, self.budget,
       self.admission, self.in_whnf, self.first_trial_env, self.trial_evals, self.region_at,
-      self.region, self.dropped_whnf_fps, self.region_subst_keys, self.closures, self.probe,
+      self.region, self.dropped_whnf_fps, self.region_subst_keys, self.closures, self.pool_probes, self.retry, self.probe,
       self.aborted, self.failure, x, y) q out rest run held⟩
-  intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1, i1, i2, i3,
-      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, x, y⟩ callCore ih start out finish run hs
+  intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wideInference, wideRemaining, o1, i1, i2, i3,
+      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, poolProbes, retry, o3, b4, o4, x, y⟩ callCore ih start out finish run hs
   obtain ⟨b5, _, _, run⟩ := MBody.evalWith_bind_ok run
   cases b5 with
   | true =>
@@ -1045,12 +1062,12 @@ theorem _root_.WorkerStoreKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
-        native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
+        native := n, wide_inference := wideInference, wide_remaining := wideRemaining, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
-        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
+        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, pool_probes := poolProbes, retry := retry,
         probe := o3, aborted := b4, failure := o4 })
-      (mkArg := fun sx sy => (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1,
-        i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, sx, sy))
+      (mkArg := fun sx sy => (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wideInference, wideRemaining, o1,
+        i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, poolProbes, retry, o3, b4, o4, sx, sy))
       hs (fun sx sy hcall => ih () _ _ out finish hcall hs) run
 
 elab "derive_key_members " membersName:ident specName:ident inputName:ident : command => do
@@ -1153,8 +1170,8 @@ private theorem wrapper_check_decl_type {en : nbe.Engine} {ty : U32}
     (scopeKey : ScopeKey) (quoteKey : QuoteKey)
     (run : let b := Twin.Body.Kernel.nbe.Engine.check_decl_type en ty
       b.eval b.entry q = .ok (out, rest)) :
-    out.2.s.verdict_known = en.s.verdict_known := by
-  let k := en.s.verdict_known
+    keyOf out.2.s = keyOf en.s := by
+  let k := keyOf en.s
   have held : Fits.fits k en := rfl
   suffices holds : Fits.fits k out from holds.2
   dsimp only at run
@@ -1166,8 +1183,8 @@ private theorem wrapper_check_decl_value {en : nbe.Engine} {v ty : U32}
     (scopeKey : ScopeKey) (quoteKey : QuoteKey)
     (run : let b := Twin.Body.Kernel.nbe.Engine.check_decl_value en v ty
       b.eval b.entry q = .ok (out, rest)) :
-    out.2.s.verdict_known = en.s.verdict_known := by
-  let k := en.s.verdict_known
+    keyOf out.2.s = keyOf en.s := by
+  let k := keyOf en.s
   have held : Fits.fits k en := rfl
   suffices holds : Fits.fits k out from holds.2
   dsimp only at run
@@ -1179,8 +1196,8 @@ private theorem wrapper_infer_term {en : nbe.Engine} {check : Bool} {v : U32}
     (scopeKey : ScopeKey) (quoteKey : QuoteKey)
     (run : let b := Twin.Body.Kernel.nbe.Engine.infer_term en check v
       b.eval b.entry q = .ok (out, rest)) :
-    out.2.s.verdict_known = en.s.verdict_known := by
-  let k := en.s.verdict_known
+    keyOf out.2.s = keyOf en.s := by
+  let k := keyOf en.s
   have held : Fits.fits k en := rfl
   suffices holds : Fits.fits k out from holds.2
   dsimp only at run
@@ -1192,8 +1209,8 @@ private theorem wrapper_eval_term {en : nbe.Engine} {v : U32}
     (scopeKey : ScopeKey) (quoteKey : QuoteKey)
     (run : let b := Twin.Body.Kernel.nbe.Engine.eval_term en v
       b.eval b.entry q = .ok (out, rest)) :
-    out.2.s.verdict_known = en.s.verdict_known := by
-  let k := en.s.verdict_known
+    keyOf out.2.s = keyOf en.s := by
+  let k := keyOf en.s
   have held : Fits.fits k en := rfl
   suffices holds : Fits.fits k out from holds.2
   dsimp only at run
@@ -1205,8 +1222,8 @@ private theorem wrapper_types_agree {en : nbe.Engine} {x y : nbe.V}
     (scopeKey : ScopeKey) (quoteKey : QuoteKey)
     (run : let b := Twin.Body.Kernel.nbe.Engine.types_agree en x y
       b.eval b.entry q = .ok (out, rest)) :
-    out.2.s.verdict_known = en.s.verdict_known := by
-  let k := en.s.verdict_known
+    keyOf out.2.s = keyOf en.s := by
+  let k := keyOf en.s
   have held : Fits.fits k en := rfl
   suffices holds : Fits.fits k out from holds.2
   dsimp only at run
@@ -1218,8 +1235,8 @@ private theorem wrapper_read_back {en : nbe.Engine} {v : nbe.V}
     (scopeKey : ScopeKey) (quoteKey : QuoteKey)
     (run : let b := Twin.Body.Kernel.nbe.Engine.read_back en v
       b.eval b.entry q = .ok (out, rest)) :
-    out.2.s.verdict_known = en.s.verdict_known := by
-  let k := en.s.verdict_known
+    keyOf out.2.s = keyOf en.s := by
+  let k := keyOf en.s
   have held : Fits.fits k en := rfl
   suffices holds : Fits.fits k out from holds.2
   dsimp only at run
@@ -1229,7 +1246,7 @@ private theorem wrapper_read_back {en : nbe.Engine} {v : nbe.V}
 private abbrev WorkerKeyFrame {α : Type} (o : Option InputId) (en : nbe.Engine)
     (b : Body pureSignature (α × nbe.Engine)) : Prop :=
   ∀ {q rest out}, AllReplies (LegalReply pureSessionProgram.closures o) q →
-    b.eval b.entry q = .ok (out, rest) → out.2.s.verdict_known = en.s.verdict_known
+    b.eval b.entry q = .ok (out, rest) → keyOf out.2.s = keyOf en.s
 
 private theorem workerCheckTyped_key {o : Option InputId}
     (declType : ∀ en ty, WorkerKeyFrame o en (Twin.Body.Kernel.nbe.Engine.check_decl_type en ty))
@@ -1255,7 +1272,7 @@ private theorem workerCheckTyped_key {o : Option InputId}
     exact tyKey
   | Ok level =>
     obtain ⟨result, _, thmRun, run⟩ := body_bind_ok run
-    have thmKey : (match result with | .inl e => e | .inr p => p.2).s.verdict_known = en.s.verdict_known := by
+    have thmKey : keyOf (match result with | .inl e => e | .inr p => p.2).s = keyOf en.s := by
       by_cases yes : isThm = true
       · replace thmRun := (body_dite_pos yes).symm.trans thmRun
         obtain ⟨⟨zero, e₁⟩, _, zeroRun, thmRun⟩ := body_bind_ok thmRun
@@ -1293,7 +1310,7 @@ private theorem workerCheckTyped_key {o : Option InputId}
         obtain ⟨_, cut⟩ := body_prefix _ _ valueRun
         have legal := allReplies_suffix (cut ▸ legal)
         obtain ⟨next, _, nextRun, run⟩ := body_bind_ok run
-        have nextKey : (match next with | .inl e => e | .inr p => p.2).s.verdict_known = en.s.verdict_known := by
+        have nextKey : keyOf (match next with | .inl e => e | .inr p => p.2).s = keyOf en.s := by
           cases r with
           | Ok valid =>
             obtain ⟨done, _⟩ := body_lift_ok nextRun
@@ -1384,17 +1401,17 @@ private theorem workerCheckTyped_key {o : Option InputId}
                   · exact (Prod.mk.inj (Result.ok_injective de)).1.symm
               obtain ⟨_, _, done⟩ := bind_eq_ok done
               cases Result.ok_injective done
-              exact (congrArg (fun e : nbe.Engine => e.s.verdict_known) same).trans readKey
+              exact (congrArg (fun e : nbe.Engine => keyOf e.s) same).trans readKey
 
-/-- Every returning typed checker run preserves the store's native verdict key. -/
-theorem _root_.Layered.Stateful.check_typed_verdict_knownP
+/-- Every returning typed checker run preserves the native verdict key and the image seed. -/
+theorem _root_.Layered.Stateful.check_typed_verdict_keyP
     {o : Option InputId} {en en' : nbe.Engine} {d : env.Decl} {v : Option U32}
     {thm : Bool} {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
     {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (run : let b := Twin.Body.Kernel.check.check_typed en d v thm
       b.eval b.entry q = .ok ((r, en'), rest)) :
-    en'.s.verdict_known = en.s.verdict_known := by
+    keyOf en'.s = keyOf en.s := by
   let quoteKey : QuoteKey := @quoteKeyFromScope scopeKeyFrame
   exact workerCheckTyped_key
     (fun _ _ {_q _rest _out} _ step => wrapper_check_decl_type scopeKeyFrame quoteKey step)

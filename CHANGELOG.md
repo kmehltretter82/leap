@@ -2,12 +2,64 @@
 
 ## Unreleased
 
-- `leap env lean FILE` reports an import that is not built as an error, as stock Lean does, instead of building it. `leap build` builds the workspace, and `leap lean FILE` builds the file's imports and then checks it (#775).
-- `leap env lean --run FILE` prints the file's messages before it runs `main`, and `leap lean FILE` prints the file's messages as `lean` does, without a build's progress lines. Both report a missing `main`, a missing import and a missing manifest in stock Lean's words (#775).
-- `leap env lean FILE`, with or without `--run`, runs no job of the project, as `lake env lean` runs none: no target, nothing that a library `needs`, no build of C code. C code that a file calls while it is checked runs as the last `leap build` or `leap lean` linked it, and stock's `.olean` files are read as they are (#850).
-- A module whose own long kernel check panics, as when the kernel reaches a size limit of its own, fails at once with the declaration's name and the reason. It is no longer checked a second time from the start. When a kernel process ends in any other way, its modules still build again once, and the terminal now says so and names the check that was running (#931).
+- A module stays built whenever Lake would keep it, in the same checkout and, as with Lake's artifact cache, between checkouts. Before, projects that use Mathlib's linters rebuilt every module that their root file imports when a file was added to the root: Mathlib's header linter reads that file in each module. Now only the new file and the root build (#547).
+- leap still notices more than Lake: it rebuilds a module when a file that one of its commands read has changed, such as a file of `include_str`. It no longer notices, as Lake doesn't, a change of a file that only a linter read, of a listed directory, of the environment or of the checkout's path. A module's messages can then be those of an earlier build or of another checkout. `leap lean FILE` always checks for these, and `leap clean` makes the next build build all of the project's own modules again (#547).
+- A changed input of a library's `needs`, `extraDepTargets`, `dynlibs` or `plugins` rebuilds the library's modules, and so does a change of `moreLeanArgs`, as in Lake. Before, leap missed such a change when no module read the file (#547).
+- `leap lean -Dname=value FILE` always checks FILE. Before, it could succeed without checking it when FILE was a dependency's module and an earlier build had made a set with it (#1269).
+- The kernel can check proofs with long chains of `let` bindings that used to exhaust memory by checking the same subterms over and over (#827).
+- The kernel can compare deeply nested applications of the same definition that used to hit the heartbeat limit in leap and pass in stock Lean (#1021).
+
+## 4.37-0.16, 4.36-0.16
+
+- **Native executables.** `leap build` compiles and links `lean_exe` targets to native programs, at the path where Lake puts them. Until now it wrote a launcher that ran the program through leap. Programs in pure Lean need no system C compiler: the first build of an executable downloads a kit of about 125 MB with the compiler and libraries of stock Lean's toolchain. Workspaces with several executables compile each library module once. A program still gets a launcher, and the build says why, when it loads modules or shared libraries while it runs, or when it imports dependencies that came prebuilt from a cache, such as Mathlib (#770, #863, #1082, #1086, #1112, #1143, #1252).
+- A program that gets a launcher starts faster the first time when its dependencies come from the cache: with a part of Mathlib, 0.3 s instead of 5 s. In a workspace that has built other targets over the same dependencies, the first start can still take longer (#1249, #1259).
+- **4.37 only**: Lean 4.37.1 works beside 4.37.0. One leap release serves both, and a project gets the version its `lean-toolchain` names, with binary caches for each (#765).
+- Builds after an edit are faster than with 0.15 (Lean 4.37, 8 cores):
+  - An edit in the middle of a project takes about 12% less time: 14.8 s instead of 16.8 s in Clean, and 11.8 s instead of 13.5 s in Strata. Stock Lean needs 32.3 s and 14.9 s.
+  - The first two edits after a full build together take 8.1 s instead of 12.3 s in Strata, and 3.9 s instead of 8.2 s in Clean.
+  - A rebuild whose files are no longer in memory, as after a restart, reads them from the disk in larger blocks: 2.0 s instead of 4.6 s in Strata, and 2.7 s instead of 5.9 s in Clean (#684, #760).
+- Downloads are smaller. The x86-64 release is about 750 MB with Lean 4.37 and 700 MB with Lean 4.36, instead of 1.1 GB, and takes 3.4 GB on disk instead of 3.9: archives are compressed with zstd, and debug information is a separate file. No system zstd is needed. `install.sh` and `leap update` of older versions work with the new archives (#999, #1047).
+- `leap cache get` leaves a project's dependencies ready to use: the first file that imports Mathlib takes 1.7 s instead of 4.9 s, where stock Lean needs 2.0 s (#1136). `lean FILE` is as quick for a file inside Mathlib, or one that needs only a part of the dependencies: 1 to 2 s instead of 4 to 7 s (#1183). A download that breaks off goes on where it stopped (#1079).
+- A workspace's pinned Git dependencies are fetched up to four at a time (#663).
+- Two installers or updates at the same time no longer get in each other's way, and a full or read-only cache is noticed before the default version changes (#676).
+- `leap env lean FILE`, with or without `--run`, does what stock's `lean` does with the file:
+  - It uses the builds of the imports that stock's `lean` would use, also those of a library that only Lake has built or whose source is gone (#886, #920).
+  - It reports an import that is not built as an error, instead of building it, and runs no job of the project: no target, nothing that a library `needs`, no build of C code. `leap build` builds the workspace, and `leap lean FILE` builds the file's imports and then checks it (#775, #850).
+  - It prints the messages that stock prints, in the same order and without a build's progress lines (#775).
+  - Files of any name can be checked and run, such as `Init.lean`, `x-y.lean` or a library's root file, which crashed before (#762).
+  - Programs started through leap read and write the caller's input and output (#1072).
+- The command line is closer to stock's: `lean --githash`, `lake env`, the limit on errors per file (`maxErrors`), the compile command that Lake prints when a module fails, the `lean` command of each module in verbose builds, and a warning on each build when a Git dependency has local changes (#737, #895, #954, #1026, #1195).
+- The editor answers while a file is still being checked: hovers, goals, completion, code actions, inlay hints and semantic highlighting no longer wait for the end of the file (#678, #689, #935, #966). "Find references" and "rename" work across files that are not open, and find constructors in patterns, classes after `deriving`, and names in `open` commands and quotations. Before, a rename could leave some of them behind (#694, #695, #785, #1240). Inlay hints show the implicit arguments that Lean adds to a declaration (#949). A missing import, or imports in a circle, give Lake's messages (#798, #841, #860). Files that open at the same time no longer fail with "the dependency set changed while the file opened" (#1141), and when the editor's process for a file cannot start, its requests get the error instead of no answer (#1216). `lean --server` finds the imports of files outside a project through `LEAN_PATH` (#1066).
+- Modules that Lake has already built are taken from the build directory that a project or package configures (`buildDir`, `leanLibDir`). Before, leap looked only in `.lake/build` and built the others again from source (#1230).
+- Less work in builds:
+  - A module's precompiled library is reused when only proofs changed (#754), and large native libraries are not checked again in every build: in Veil, a build with nothing to do takes 0.03 s instead of 1.6 s (#721). Building in turn from an editor, a terminal and an agent no longer repeats these checks (#825).
+  - `bv_decide` reads and writes solver certificates natively (#1073), and large proofs need less memory on their way to the kernel and into the cache (#1076, #1132).
+  - The first build of a `lakefile.lean` project with custom targets no longer runs the project's Lake configuration several times (#1122).
+  - The kernel shares the types of theorems that several modules declare alike (#993).
+- `bv_decide` uses the version of CaDiCaL that stock Lean ships: 3.0.1 with Lean 4.37 (#1070).
+- Crashes and lost builds that are fixed:
+  - A cached file or a kernel image that is cut short or damaged is repaired or built from source (#653, #927).
+  - A module whose own long kernel check panics, as when the kernel reaches a size limit of its own, fails at once with the declaration's name and the reason. It is no longer checked a second time from the start. When a kernel process ends in any other way, its modules still build again once, and the terminal says so and names the check that was running (#838, #884, #931, #1035).
+  - Two leap processes that prepare the same dependencies at once no longer end with "prepare dependency snapshot: … No such file or directory" (#1148).
+  - Programs that run compiled code in several tasks at once no longer crash (#667).
+  - An import of a package that the workspace no longer has is Lean's error (#934), and so is an `importModules` call whose modules declare the same name (#1127).
 - `leap build` names a declaration that the kernel has been checking for over a minute, with the time and the kernel's memory. An interrupted build keeps its log in `.lake/leap/build.log`, with the checks that were running (#931).
-- Releases include `leantar`, as stock Lean's toolchain does, so that Mathlib's `lake exe cache get` works with leap. Before, it ended with "leantar not found in Lean sysroot" (#1052).
+- leap's processes check which process they are connected to before they use the kernel (#1180).
+- Temporary directories are always newly created and only accessible to their owner (#1255).
+- Compatibility fixes, each to stock Lean's behaviour:
+  - Generated names, macro scopes and the names in compiled code are those of stock Lean, so that code from leap links with stock's (#817, #912, #925).
+  - Elaborators that a project registers for the end of the file run (#1039). `@[expose]` and `@[no_expose]` are accepted on `syntax`, `notation`, `macro` and `elab` commands (#1158, #1201).
+  - What an elaborator written in Lean sees of the current state is complete: pending instance problems, aliased local variables, the open section, and the definitions of a command it runs (#947, #962, #971, #1182, #1193). Elaborators and macros for identifiers and other single tokens run, as in Iris (#1179), and `evalConst` calls a function of the running command with the right arguments (#1025).
+  - A deriving handler that fails ends its command (#750), and `attribute [-instance]` also holds for metaprograms and reports a declaration that is no instance (#851). What a linter opens or closes ends with the linter (#1029).
+  - `Lean.importModules` gives the same result whatever was built before, and has the constants of its own imports where other modules declare the same names (#650, #977, #1117).
+  - Kernel errors name variables as in the source (#745, #790).
+  - **4.37 only**: `IO.Process.spawn` throws when the program or its working directory does not exist (#738).
+  - `Lean.versionString`, `Lean.toolchain` and `Lean.version.isRelease` say what stock's release says (#1247).
+  - A name that a tactic declared before it failed can be declared again (#979), and a background task that ends leaves a later definition's helpers alone (#1011).
+  - `match` and `if` in proofs report every failed branch, each at its place (#917). A missing `extern` function gets Lean's message (#899). Each proof records the modules it uses, as stock's `.olean` files do (#1153).
+  - Slice notation applies only where it is imported (#795), and custom tactics and `conv` steps take precedence over the built-in ones where a project defines them (#803, #889).
+  - A module is built again when a module that it imported while it was being checked changes (#1038).
+- Releases include `leantar`, as stock Lean's toolchain does, so that Mathlib's `lake exe cache get` works with leap. Before, it ended with "leantar not found in Lean sysroot" (#1052, #1228).
 - Releases include the license texts of all software they contain: `LICENSE`, `NOTICE`, stock Lean's `LICENSES`, and `third-party/`. The kits for native executables have theirs too, and `leap-kit-sources-TAG-PLATFORM.tar` has the source code of their GNU libraries.
 
 ## 4.37-0.15, 4.36-0.15

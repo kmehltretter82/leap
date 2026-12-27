@@ -26,6 +26,7 @@ instance : KeepsNames nbe.Engine.eval_memo_keyed.closure := ⟨fun c x => KeepsN
 instance : KeepsNames nbe.Engine.eval_memo_keyed.closure_1 := ⟨fun c x => KeepsNames.keeps c x.2⟩
 instance : KeepsNames nbe.reduction.Engine.scoped_eval.closure := ⟨fun c x => KeepsNames.keeps c x.2⟩
 instance : KeepsNames nbe.Engine.infer.closure := ⟨fun c x => KeepsNames.keeps c x.2.2⟩
+instance : KeepsNames nbe.Engine.infer_wide.closure := ⟨fun c x => KeepsNames.keeps c x.2.2⟩
 instance : KeepsNames nbe.Engine.infer.closure_1 := ⟨fun c x => KeepsNames.keeps c x.2.2.2⟩
 instance : KeepsNames nbe.Engine.infer.closure_2 := ⟨fun c x => KeepsNames.keeps c x.2.2.2⟩
 

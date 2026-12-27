@@ -205,6 +205,8 @@ pub struct Io {
     observed_after_segments: Vec<Observed>,
     /// True while builtin static-relative `include_str` is resolving and reading its file relative to `ctx.fileName`.
     source_relative_read: bool,
+    /// Whether the running task is one of a module's linters.
+    linting: bool,
     /// When true (set by `run_main` for resolver runs like `LakeOptions`), record the exact observed values
     /// alongside paths in [`Observed::captured`] and capture regular reads / child stdout lazily.
     capture_values: bool,
@@ -251,6 +253,9 @@ pub struct Observed {
     /// Detailed read records preserving raw vs cwd-anchored paths and builtin `include_str` provenance.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub read_details: std::collections::BTreeSet<ObservedRead>,
+    /// The files that a module's linters read ([`Io::set_linting`]), as [`Self::read_details`].
+    #[serde(skip)]
+    pub linter_reads: std::collections::BTreeSet<ObservedRead>,
     /// Directories listed (`System.FilePath.readDir`).
     pub listed: std::collections::BTreeSet<std::path::PathBuf>,
     /// Paths whose metadata was read following a final symbolic link (`System.FilePath.metadata`), or not
@@ -315,6 +320,12 @@ pub struct CapturedValues {
     pub listed: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
     pub stat: std::collections::BTreeMap<std::path::PathBuf, u8>,
     pub lstat: std::collections::BTreeMap<std::path::PathBuf, u8>,
+    /// Directories made after a single metadata probe found them missing. A second
+    /// probe means the absence may also be an input to the program.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub created_after_probe: std::collections::BTreeSet<std::path::PathBuf>,
+    #[serde(skip)]
+    repeated_probe: std::collections::BTreeSet<std::path::PathBuf>,
     /// The size and modification time (nanoseconds since the epoch) that a `stat` or `lstat` of a file or link gave, or
     /// `None` when repeated ones in the same run differed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -339,6 +350,7 @@ impl CapturedValues {
             && self.listed.is_empty()
             && self.stat.is_empty()
             && self.lstat.is_empty()
+            && self.created_after_probe.is_empty()
             && self.stat_meta.is_empty()
             && self.lstat_meta.is_empty()
             && self.real.is_empty()
@@ -359,7 +371,7 @@ impl CapturedValues {
         for (p, v) in other.read {
             if let Some(prev) = self.read.get(&p) {
                 if prev.1 != v.1 {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.read.insert(p, v);
@@ -368,25 +380,24 @@ impl CapturedValues {
         for (p, v) in other.listed {
             if let Some(prev) = self.listed.get(&p) {
                 if prev != &v {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.listed.insert(p, v);
             }
         }
+        // A creation is eligible only when no other capture saw a change to that path.
+        self.created_after_probe.retain(|p| !other.changed_paths.contains(p) && !other.repeated_probe.contains(p));
+        self.created_after_probe.extend(other.created_after_probe.into_iter()
+            .filter(|p| !self.changed_paths.contains(p) && !self.repeated_probe.contains(p)));
+        self.repeated_probe.extend(other.repeated_probe);
         for (p, v) in other.stat {
-            if let Some(&prev) = self.stat.get(&p) {
-                if prev != v {
-                    self.changed_paths.insert(p);
-                }
-            } else {
-                self.stat.insert(p, v);
-            }
+            self.record_stat(p, v);
         }
         for (p, v) in other.lstat {
             if let Some(&prev) = self.lstat.get(&p) {
                 if prev != v {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.lstat.insert(p, v);
@@ -397,7 +408,7 @@ impl CapturedValues {
         for (p, v) in other.real {
             if let Some(prev) = self.real.get(&p) {
                 if prev != &v {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.real.insert(p, v);
@@ -420,7 +431,7 @@ impl CapturedValues {
     fn record_read(&mut self, abs: std::path::PathBuf, stamp: Option<CapturedStamp>, content: CapturedReadContent) {
         if let Some(prev) = self.read.get(&abs) {
             if prev.1 != content {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.read.insert(abs, (stamp, content));
@@ -430,7 +441,7 @@ impl CapturedValues {
     fn record_listed(&mut self, abs: std::path::PathBuf, digest: Option<String>) {
         if let Some(prev) = self.listed.get(&abs) {
             if prev != &digest {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.listed.insert(abs, digest);
@@ -439,18 +450,33 @@ impl CapturedValues {
 
     fn record_stat(&mut self, abs: std::path::PathBuf, kind: u8) {
         if let Some(&prev) = self.stat.get(&abs) {
+            if prev == 0 || kind == 0 {
+                self.repeated_probe.insert(abs.clone());
+                self.created_after_probe.remove(&abs);
+            }
             if prev != kind {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.stat.insert(abs, kind);
         }
     }
 
+    fn record_change(&mut self, abs: std::path::PathBuf) -> bool {
+        self.created_after_probe.remove(&abs);
+        self.changed_paths.insert(abs)
+    }
+
+    fn record_mkdir(&mut self, abs: std::path::PathBuf) {
+        if self.record_change(abs.clone()) && self.stat.get(&abs) == Some(&0) && !self.repeated_probe.contains(&abs) {
+            self.created_after_probe.insert(abs);
+        }
+    }
+
     fn record_lstat(&mut self, abs: std::path::PathBuf, kind: u8) {
         if let Some(&prev) = self.lstat.get(&abs) {
             if prev != kind {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.lstat.insert(abs, kind);
@@ -468,7 +494,7 @@ impl CapturedValues {
     fn record_real(&mut self, abs: std::path::PathBuf, real: Option<std::path::PathBuf>) {
         if let Some(prev) = self.real.get(&abs) {
             if prev != &real {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.real.insert(abs, real);
@@ -556,11 +582,19 @@ pub(super) fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
     rt.io.record(f);
 }
 
+/// Record the read of the file `abs`, named `raw`, by the running task.
+fn observe_read<H: Host>(rt: &mut Rt<H>, raw: std::path::PathBuf, abs: std::path::PathBuf, redirected_from: Option<std::path::PathBuf>) {
+    let read = ObservedRead { raw, abs, source_relative: rt.io.source_relative_read, redirected_from };
+    let linting = rt.io.linting;
+    observe(rt, |o| { if linting { &mut o.linter_reads } else { &mut o.read_details }.insert(read); });
+}
+
 impl Observed {
     /// Merge all observations from `other` into `self`.
     pub fn extend_from(&mut self, other: Observed) {
         self.read.extend(other.read);
         self.read_details.extend(other.read_details);
+        self.linter_reads.extend(other.linter_reads);
         self.listed.extend(other.listed);
         self.stat.extend(other.stat);
         self.lstat.extend(other.lstat);
@@ -585,6 +619,7 @@ impl Observed {
     pub fn is_empty(&self) -> bool {
         self.read.is_empty()
             && self.read_details.is_empty()
+            && self.linter_reads.is_empty()
             && self.listed.is_empty()
             && self.stat.is_empty()
             && self.lstat.is_empty()
@@ -638,7 +673,7 @@ impl Io {
     /// Lean observed the file `abs` without a record of its contents in `obs`.
     fn note_unrecorded(&self, obs: &mut Observed, abs: &std::path::Path) {
         if self.is_contained_in_redirect_target(abs) {
-            obs.captured.changed_paths.insert(lexical_abs(abs));
+            obs.captured.record_change(lexical_abs(abs));
         } else {
             obs.captured.incomplete = true;
         }
@@ -726,6 +761,7 @@ impl Io {
         self.forget_reads(|_| true);
         self.after_bucket_id = 0;
         self.source_relative_read = false;
+        self.linting = false;
         self.capture_values = capture_values;
     }
     /// Finish recording and return the observations collected before `until`.
@@ -740,6 +776,7 @@ impl Io {
         self.observed_after_rename = None;
         self.observed_after_sep = None;
         self.source_relative_read = false;
+        self.linting = false;
         self.capture_values = false;
         obs
     }
@@ -759,24 +796,11 @@ impl Io {
     pub fn set_source_relative_read(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.source_relative_read, on)
     }
-    /// Total count of recorded filesystem, environment, and process observations in the active observation bucket.
-    pub fn observed_count(&self) -> usize {
-        let bucket = if !self.observed_frozen {
-            self.observed.as_ref()
-        } else {
-            self.observed_after.as_ref()
-        };
-        bucket.map_or(0, |o| {
-            o.read.len()
-                + o.read_details.len()
-                + o.listed.len()
-                + o.stat.len()
-                + o.lstat.len()
-                + o.real.len()
-                + o.env.len()
-                + o.spawned.len()
-        })
+    /// Mark whether the running task's reads are a linter's ([`Observed::linter_reads`]), returning the previous value.
+    pub fn set_linting(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.linting, on)
     }
+    pub fn is_linting(&self) -> bool { self.linting }
     fn record(&mut self, f: impl FnOnce(&mut Observed)) {
         if !self.observed_frozen {
             if let Some(o) = &mut self.observed {
@@ -799,10 +823,6 @@ impl Io {
     /// Whether filesystem/world observations are currently being recorded.
     pub fn is_observing_active(&self) -> bool {
         !self.observed_frozen && self.observed.is_some()
-    }
-    /// Temporarily replace the primary observation bucket, returning the previous one.
-    pub fn swap_observed(&mut self, next: Option<Observed>) -> Option<Observed> {
-        std::mem::replace(&mut self.observed, next)
     }
     fn note_rename(&mut self, dst: &std::path::Path) {
         let abs = absolute_path(dst);
@@ -1183,12 +1203,9 @@ crate::prim! {
         if matches!(mode, 0 | 3) {
             let raw = if redirected { resolved.clone() } else { std::path::PathBuf::from(path.str()) };
             let abs = absolute_path(&resolved);
-            let source_relative = rt.io.source_relative_read;
             let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-            observe(rt, |o| {
-                o.read.insert(abs.clone());
-                o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-            });
+            observe(rt, |o| { o.read.insert(abs.clone()); });
+            observe_read(rt, raw, abs, redirected_from);
         }
         if mode != 0 {
             let abs = lexical_abs(&resolved);
@@ -1236,7 +1253,7 @@ crate::prim! {
                     let abs = absolute_path(&resolved);
                     observe(rt, |o| {
                         if !o.is_created_temp(&lex) {
-                            o.captured.changed_paths.insert(abs);
+                            o.captured.record_change(abs);
                         }
                     });
                 }
@@ -1361,7 +1378,7 @@ fn on_large_read<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, f: impl FnOnce(&mut
 /// Lean observes the file `abs` without a record of its contents in the current bucket.
 fn unrecorded<H: Host>(rt: &mut Rt<H>, abs: &std::path::Path) {
     let redirected = rt.io.is_contained_in_redirect_target(abs);
-    observe(rt, |o| if redirected { o.captured.changed_paths.insert(lexical_abs(abs)); } else { o.captured.incomplete = true; });
+    observe(rt, |o| if redirected { o.captured.record_change(lexical_abs(abs)); } else { o.captured.incomplete = true; });
 }
 
 /// Read all bytes from `fp` (from its current position to EOF) and record their BLAKE3 digest with `stamp = None`
@@ -1833,11 +1850,8 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     // content-hashes them (deduplicating with `Handle.mk` for `readFile`/`include_str`) and
                     // invalidates on deletion, edit, or replacement by a directory while preserving warm hits.
                     let raw = if redirected { p.clone() } else { std::path::PathBuf::from(path.str()) };
-                    let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-                    observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-                    });
+                    observe_read(rt, raw, abs, redirected_from);
                 } else {
                     observe(rt, |o| {
                         if !o.is_created_temp(&abs) {
@@ -1856,11 +1870,8 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     // absence. `symlinkMetadata` (`follow = false`) is tracked via `o.lstat` instead so a dangling
                     // symlink replacing an absent path is never conflated with `ENOENT`.
                     let raw = if redirected { p.clone() } else { std::path::PathBuf::from(path.str()) };
-                    let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-                    observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-                    });
+                    observe_read(rt, raw, abs, redirected_from);
                 } else {
                     observe(rt, |o| {
                         if !o.is_created_temp(&abs) {
@@ -1912,7 +1923,7 @@ crate::prim! {
             let cap_abs = absolute_path(&p);
             observe(rt, |o| {
                 if !o.is_created_temp(&abs) {
-                    o.captured.changed_paths.insert(cap_abs);
+                    o.captured.record_mkdir(cap_abs);
                 }
             });
         }
@@ -1930,7 +1941,7 @@ crate::prim! {
             let cap_abs = absolute_path(&p);
             observe(rt, |o| {
                 if !o.is_created_temp(&abs) {
-                    o.captured.changed_paths.insert(cap_abs);
+                    o.captured.record_change(cap_abs);
                 }
             });
         }
@@ -1955,10 +1966,10 @@ crate::prim! {
                 let cap_to = absolute_path(&to_p);
                 observe(rt, |o| {
                     if !o.is_created_temp(&from_abs) {
-                        o.captured.changed_paths.insert(cap_from);
+                        o.captured.record_change(cap_from);
                     }
                     if !o.is_created_temp(&to_abs) {
-                        o.captured.changed_paths.insert(cap_to);
+                        o.captured.record_change(cap_to);
                     }
                 });
             }
@@ -1987,10 +1998,10 @@ crate::prim! {
                 let cap_to = absolute_path(&to_p);
                 observe(rt, |o| {
                     if !o.is_created_temp(&from_abs) {
-                        o.captured.changed_paths.insert(cap_from);
+                        o.captured.record_change(cap_from);
                     }
                     if !o.is_created_temp(&to_abs) {
-                        o.captured.changed_paths.insert(cap_to);
+                        o.captured.record_change(cap_to);
                     }
                 });
             }
@@ -2114,7 +2125,7 @@ crate::prim! {
             let cap_link = absolute_path(&link_p);
             observe(rt, |o| {
                 if !o.is_created_temp(&link_abs) {
-                    o.captured.changed_paths.insert(cap_link);
+                    o.captured.record_change(cap_link);
                 }
             });
         }
@@ -2132,7 +2143,7 @@ crate::prim! {
             let cap_abs = absolute_path(&p);
             observe(rt, |o| {
                 if !o.is_created_temp(&abs) {
-                    o.captured.changed_paths.insert(cap_abs);
+                    o.captured.record_change(cap_abs);
                 }
             });
         }
@@ -2608,6 +2619,50 @@ crate::prim! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_missing_probe_can_belong_to_mkdir() {
+        let path = std::path::PathBuf::from("/example");
+        let mut once = CapturedValues::default();
+        once.record_stat(path.clone(), 0);
+        let mut twice = once.clone();
+        twice.record_stat(path.clone(), 0);
+        twice.record_mkdir(path.clone());
+        assert!(twice.created_after_probe.is_empty());
+        let probe = once.clone();
+        once.record_mkdir(path.clone());
+        assert!(once.created_after_probe.contains(&path));
+        assert!(once.changed_paths.contains(&path));
+        let mut merged = probe.clone();
+        merged.extend_from(once.clone());
+        assert!(merged.created_after_probe.is_empty());
+        let mut present = CapturedValues::default();
+        present.record_stat(path.clone(), 2);
+        present.extend_from(once.clone());
+        assert!(present.created_after_probe.is_empty());
+        once.extend_from(probe);
+        assert!(once.created_after_probe.is_empty());
+    }
+
+    #[test]
+    fn another_mutation_disqualifies_mkdir_in_either_capture_order() {
+        let path = std::path::PathBuf::from("/example");
+        let mut created = CapturedValues::default();
+        created.record_stat(path.clone(), 0);
+        created.record_mkdir(path.clone());
+        let mut change = CapturedValues::default();
+        change.record_change(path.clone());
+        let mut merged = CapturedValues::default();
+        merged.extend_from(created.clone());
+        assert!(merged.created_after_probe.contains(&path));
+        merged.extend_from(change.clone());
+        change.extend_from(created.clone());
+        created.record_change(path.clone());
+        for capture in [created, merged, change] {
+            assert!(capture.created_after_probe.is_empty());
+            assert!(capture.changed_paths.contains(&path));
+        }
+    }
 
     #[test]
     fn children_are_reaped_without_wait_and_share_exit_status() {

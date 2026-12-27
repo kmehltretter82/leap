@@ -1088,7 +1088,7 @@ mod tests {
                 let values = image.install(rt).unwrap();
                 let local = handles::term(&mut rt.host, ty);
                 assert!(values[1].borrow().same(local.borrow().erase()));
-                assert_eq!(handles::to_expr(&mut rt.host, values[1].borrow()).unwrap(), ty);
+                assert_eq!(handles::to_expr_closed(&mut rt.host, values[1].borrow()).unwrap(), ty);
                 assert_eq!(handles::case_tag(rt, values[1].borrow()).unwrap(), handles::tags::SORT);
                 with_command_context(rt, values[0].borrow(), |_, _| {}, |rt| {
                     let e = rt.elab();

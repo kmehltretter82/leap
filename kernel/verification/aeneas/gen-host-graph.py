@@ -353,15 +353,21 @@ def pure_closure(bodies, roots, allowed, methods, label):
 
 
 def check_site_functions(bodies):
-    """The whole-function sites read only what their replies are allowed to depend on, from their one reader:
-    `Store::size` (capacity and layout reads, read by `parse::check_one`) and `snapshot::pages::decoded_bytes`
-    (layout, `String::capacity` and `BigUint::bits`, through the page records' `decoded_bytes` from
-    `Cache::decode_page`). `page_cache::unlock` is the drop of its guard."""
+    """Check the dependencies and callers of the whole-function sites.
+    `Store::size` reads capacities and layout for the first pass and the completed job.
+    `snapshot::pages::decoded_bytes` reads layout, `String::capacity` and `BigUint::bits`
+    through the page records' `decoded_bytes` from `Cache::decode_page`.
+    `page_cache::unlock` is the drop of its guard."""
     # A sealed stand-in's value is its `source` definition.
     graph = pure_closure(bodies, ["nbe.Store.size.source"], LAYOUT | CAPACITY, set(), "Store::size")
-    readers = sorted(name for name, called in graph.items() if "nbe.Store.size" in called)
-    if readers != ["parse.check_one"]:
-        raise ValueError(f"Store::size has readers besides parse::check_one: {readers}")
+    for target, expected in (
+        ("nbe.Store.size", ["check.check_declaration_loop", "nbe.Store.finish_job_size"]),
+        ("nbe.Store.finish_job_size", ["parse.check_one"]),
+        ("nbe.Store.record_first_pass", ["check.check_declaration"]),
+    ):
+        readers = sorted(name for name, called in graph.items() if target in called)
+        if readers != expected:
+            raise ValueError(f"{target}: expected callers {expected}, found {readers}")
 
     footprints = sorted(n for n in bodies if n.endswith("Insts.Leap_kernelSnapshotPagesFootprint.indirect_bytes")
                         or n == "snapshot.pages.Footprint.indirect_bytes.default")
@@ -1171,7 +1177,12 @@ def twin_modules(levels):
     """Independent chunks of a layer can derive their own module-qualified Twin specializations."""
     chunk = 12
     modules, module_of = [], {}
+    # Keep the wide-key traversal together at the end of each layer. Moving the
+    # artifact reader across a chunk boundary loses shared specializations.
+    wide = {"nbe.Engine.wide_step", "nbe.Engine.scan_step", "nbe.Engine.scan_word_loop",
+            "nbe.Engine.scan_word", "nbe.Engine.read_word", "nbe.Engine.wide_key"}
     for d, level in enumerate(levels):
+        level = sorted(level, key=lambda g: g.startswith("nbe.wide.") or g in wide)
         for i in range(0, len(level), chunk):
             name = f"L{d:03d}_{i // chunk}"
             modules.append((name, level[i:i + chunk]))

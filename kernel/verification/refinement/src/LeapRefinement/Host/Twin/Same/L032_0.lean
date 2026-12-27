@@ -4,10 +4,14 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L032_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L002_6
+public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_7
 public import LeapRefinement.Host.Twin.Same.L004_7
 public import LeapRefinement.Host.Twin.Same.L005_2
+public import LeapRefinement.Host.Twin.Same.L005_3
+public import LeapRefinement.Host.Twin.Same.L006_2
 public import LeapRefinement.Host.Twin.Same.L006_5
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L022_0

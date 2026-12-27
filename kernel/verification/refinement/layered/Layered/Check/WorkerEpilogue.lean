@@ -9,13 +9,14 @@ namespace Layered.Check
 /-- A successful checker returns the store at its original checkpoint or clears its term-dependent caches before rewinding. -/
 theorem check_one_checkpoint {t t' ev s s' job base b b'}
     (run : parse.check_one t ev s job base b = Result.ok ((t', s', .Ok ()), b')) :
-    ∃ next keep, parse.check_job t ev s job = Result.ok (next, keep, .Ok ()) ∧
+    ∃ next checked size keep, parse.check_job t ev s job = Result.ok (next, checked, .Ok ()) ∧
+      nbe.Store.finish_job_size checked = Result.ok (size, keep) ∧
       ((t' = next ∧ s' = keep ∧ term.Terms.checkpoint next = Result.ok base) ∨
        (term.Terms.rewind next base = Result.ok t' ∧ (nbe.Store.release_values keep = Result.ok s' ∨ nbe.Store.clear keep = Result.ok s'))) := by
   unfold parse.check_one at run
   obtain ⟨_, _, run⟩ := bind_eq_ok run
-  obtain ⟨⟨next, keep, verdict⟩, jobRun, run⟩ := bind_eq_ok run
-  obtain ⟨_, _, run⟩ := bind_eq_ok run
+  obtain ⟨⟨next, checked, verdict⟩, jobRun, run⟩ := bind_eq_ok run
+  obtain ⟨⟨size, keep⟩, finish, run⟩ := bind_eq_ok run
   obtain ⟨_, _, run⟩ := bind_eq_ok run
   obtain ⟨⟨action, _⟩, _, run⟩ := bind_eq_ok run
   simp only [lift, bind_ok] at run
@@ -25,7 +26,7 @@ theorem check_one_checkpoint {t t' ev s s' job base b b'}
     cases Result.ok_injective run
   | Ok u =>
     cases u
-    refine ⟨next, keep, jobRun, ?_⟩
+    refine ⟨next, checked, size, keep, jobRun, finish, ?_⟩
     cases action with
     | Keep =>
       obtain ⟨actual, checkpoint, run⟩ := bind_eq_ok run

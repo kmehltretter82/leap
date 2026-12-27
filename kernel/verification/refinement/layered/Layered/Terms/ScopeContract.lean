@@ -116,28 +116,7 @@ theorem store_bound {s : scope_backend.Storage} {e : U32} {t : RawTerm} {b : U64
     rwa [cast_usize_val] at this
   have hm := hok.terms.cells e p t hc hd
   rw [RawTerm.maxBound_eq_looseBound]
-  unfold scope_backend.Storage.loose_from_packed at h
-  obtain ⟨mt, hmt, h⟩ := bind_eq_ok h
-  unfold scope_backend.PackedNode.decode_meta_tag at hmt
-  simp only [wide_bit_eq, lift, bind_ok, not_wide_mask] at hmt
-  split at hmt
-  · rename_i hmax
-    cases Result.ok_injective hmt
-    simp only at h
-    obtain ⟨-, w0, hw0, hwv, -⟩ := hm.wideBound hmax
-    have hcw := hok.terms.store.wide_masks.arenaCell_of_wide_masks_uncached h
-    rw [cast_usize_val, hw0] at hcw
-    cases hcw
-    omega
-  · rename_i hmax
-    have hfin : b = core.convert.num.FromU64U16.from p.rng := by
-      split at hmt
-      · cases Result.ok_injective hmt; simp only at h; exact (Result.ok_injective h).symm
-      · split at hmt
-        · cases Result.ok_injective hmt; simp only at h; exact (Result.ok_injective h).symm
-        · cases Result.ok_injective hmt; simp only at h; exact (Result.ok_injective h).symm
-    subst hfin
-    rw [u16_to_u64_val, hm.short hmax]
+  exact le_of_eq (hm.loose_from_packed hok.terms.store.wide_masks h).symm
 
 theorem store_argument {s : scope_backend.Storage} {i : Usize} {x : U32} (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.argument s i = ok x) :
     s.values.val[i.val]? = some x := by

@@ -14,7 +14,8 @@ pub(crate) type Result<T> = std::result::Result<T, crate::error::Error>;
 /// resolve in `context`, the one captured when it was declared: a panic for
 /// [`crate::synthetic::Context::LIVE`], which a check of a job never uses. A check that reaches a binary Nat
 /// operation without a native verdict in `store` stops; the operation's verdict is recorded and the declaration
-/// checked again from the start.
+/// checked again from the start. A final limit refusal or a failure after
+/// speculation gets one fresh ordinary pass unless interrupted.
 pub(crate) fn check_declaration(
     mut t: Terms,
     env: &Environment,
@@ -26,6 +27,8 @@ pub(crate) fn check_declaration(
     limits: crate::limits::Limits,
 ) -> (Terms, Store, Result<()>) {
     assert!(!context.live(), "a declaration checks in the context captured when it was declared");
+    let base = t.checkpoint();
+    let mut first_pass = None;
     let r = loop {
         let frozen = t.frozen();
         let mut en = Engine::new(
@@ -40,19 +43,53 @@ pub(crate) fn check_declaration(
             d.partial,
         );
         en.native_on_demand();
+        if first_pass.is_none() {
+            en.enable_wide_inference();
+            en.enable_probe_pool();
+        }
         en.limit_recursion(limits.max_rec_depth());
         en.start_attempt(crate::limits::Budget::from(limits));
         let r = check_typed(&mut en, d, value, theorem);
         let r = en.budget.finish(r);
-        let wanted = en.wanted();
-        (t, store) = en.into_parts();
-        match wanted {
+        match en.wanted() {
             Some(op) => {
+                if let Err(interrupted) = en.budget.check_cancel() {
+                    (t, store) = en.into_parts();
+                    break Err(interrupted);
+                }
+                (t, store) = en.into_native_retry();
                 crate::native::authorized(&mut t, env, context, store.verdicts(), op);
             }
-            None => break r,
+            None => {
+                let frames = en.budget.frames_exhausted();
+                (t, store) = en.into_parts();
+                // Even a successful earlier probe may have cached enough
+                // reductions to reach a hard error on a discarded argument.
+                if first_pass.is_some() || !r.as_ref().is_err_and(|e| {
+                    retry_limit(e, frames) || (store.speculative && !matches!(e.exception(), KernelException::Interrupted))
+                }) {
+                    break r;
+                }
+
+                // Decide the refusal once with ordinary inference, the
+                // original limits and only the image's native verdicts.
+                drop(r);
+                first_pass = Some(store.size());
+                let seed = store.into_seed();
+                t.rewind(base);
+                store = match seed {
+                    Some(seed) => Store::pooled(None, seed),
+                    None => Store::default(),
+                }.for_context(context);
+                if let Err(interrupted) = crate::limits::Budget::from(limits).check_cancel() {
+                    break Err(interrupted);
+                }
+            }
         }
     };
+    if let Some(capacity) = first_pass {
+        store.record_first_pass(capacity);
+    }
     let r = match r {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -62,6 +99,14 @@ pub(crate) fn check_declaration(
         }
     };
     (t, store, r)
+}
+
+fn retry_limit(error: &Error, frames: bool) -> bool {
+    match error.exception() {
+        KernelException::DeterministicTimeout | KernelException::DeepRecursion => true,
+        KernelException::ExcessiveMemory => frames,
+        _ => false,
+    }
 }
 
 #[cold]

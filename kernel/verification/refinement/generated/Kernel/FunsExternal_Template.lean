@@ -321,6 +321,16 @@ axiom Array.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
   {T : Type _} {N : Std.Usize} :
   Array T N → Result (core.array.iter.IntoIter T N)
 
+/-- [core::array::from_fn]:
+    Source: '/rustc/library/core/src/array/mod.rs', lines 109:0-111:52
+    Name pattern: [core::array::from_fn]
+    Visibility: public -/
+@[rust_fun "core::array::from_fn"]
+axiom core.array.from_fn
+  {T : Type _} {F : Type _} (N : Std.Usize) (opsfunctionFnMutFTupleUsizeTInst :
+  core.ops.function.FnMut F Std.Usize T) :
+  F → Result (Array T N)
+
 /-- [core::slice::iter::{impl core::iter::traits::iterator::Iterator<&'a T> for core::slice::iter::Iter<'a, T>}::fold]:
     Source: '/rustc/library/core/src/slice/iter/macros.rs', lines 254:12-256:49; this code is generated from a macro invocation at: '/rustc/library/core/src/slice/iter.rs', lines 140:0-148:2
     Name pattern: [core::slice::iter::{core::iter::traits::iterator::Iterator<core::slice::iter::Iter<'a, @T>, &'a @T>}::fold]
@@ -1974,6 +1984,13 @@ axiom core.num.U64.count_ones : Std.U64 → Result Std.U32
 @[rust_fun "core::num::{u64}::div_ceil"]
 axiom core.num.U64.div_ceil : Std.U64 → Std.U64 → Result Std.U64
 
+/-- [core::num::{u64}::checked_shl]:
+    Source: '/rustc/library/core/src/num/uint_macros.rs', lines 2058:8-2058:64; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs', lines 1324:4-1348:5
+    Name pattern: [core::num::{u64}::checked_shl]
+    Visibility: public -/
+@[rust_fun "core::num::{u64}::checked_shl"]
+axiom core.num.U64.checked_shl : Std.U64 → Std.U32 → Result (Option Std.U64)
+
 /-- [core::num::{usize}::checked_next_power_of_two]:
     Source: '/rustc/library/core/src/num/uint_macros.rs', lines 3972:8-3972:68; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs', lines 1454:4-1478:5
     Name pattern: [core::num::{usize}::checked_next_power_of_two]
@@ -2498,6 +2515,16 @@ axiom core.result.Result.is_ok_and
 @[rust_fun "core::result::{core::result::Result<@T, @E>}::is_err"]
 axiom core.result.Result.is_err
   {T : Type _} {E : Type _} : core.result.Result T E → Result Bool
+
+/-- [core::result::{core::result::Result<T, E>}::is_err_and]:
+    Source: '/rustc/library/core/src/result.rs', lines 675:4-679:28
+    Name pattern: [core::result::{core::result::Result<@T, @E>}::is_err_and]
+    Visibility: public -/
+@[rust_fun "core::result::{core::result::Result<@T, @E>}::is_err_and"]
+axiom core.result.Result.is_err_and
+  {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleEBoolInst :
+  core.ops.function.FnOnce F E Bool) :
+  core.result.Result T E → F → Result Bool
 
 /-- [core::result::{core::result::Result<T, E>}::ok]:
     Source: '/rustc/library/core/src/result.rs', lines 709:4-712:28
@@ -3620,6 +3647,296 @@ axiom Shared0BigUint.Insts.CoreOpsArithSubBigUintBigUint.sub
   num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result
     num_bigint.biguint.BigUint
 
+/-- [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<T, A>}::push_back]:
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 932:4-932:39
+    Name pattern: [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::push_back]
+    Visibility: public -/
+@[rust_fun
+  "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::push_back"]
+axiom alloc.collections.linked_list.LinkedList.push_back
+  {T : Type _} {A : Type _} :
+  alloc.collections.linked_list.LinkedList T A → T → Result
+    (alloc.collections.linked_list.LinkedList T A)
+
+/-- [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<T, A>}::back_mut]:
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 838:4-838:48
+    Name pattern: [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::back_mut]
+    Visibility: public -/
+@[rust_fun
+  "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::back_mut"]
+axiom alloc.collections.linked_list.LinkedList.back_mut
+  {T : Type _} {A : Type _} :
+  alloc.collections.linked_list.LinkedList T A → Result ((Option T) × (Option T
+    → alloc.collections.linked_list.LinkedList T A))
+
+/-- [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<T, A>}::back]:
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 809:4-809:36
+    Name pattern: [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::back]
+    Visibility: public -/
+@[rust_fun
+  "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::back"]
+axiom alloc.collections.linked_list.LinkedList.back
+  {T : Type _} {A : Type _} :
+  alloc.collections.linked_list.LinkedList T A → Result (Option T)
+
+/-- [leap_kernel::limits::{leap_kernel::limits::CancelToken}::poll]:
+    Source: 'src/limits.rs', lines 131:4-133:5 -/
+axiom limits.CancelToken.poll
+  : limits.CancelToken → Result (Bool × limits.CancelToken)
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::fold]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2117:4-2120:37
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::fold]
+    Visibility: public -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::fold"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.fold
+  {K : Type _} {V : Type _} {B : Type _} {F : Type _}
+  (coreopsfunctionFnMutFPairBPairSharedAKSharedAVBInst :
+  core.ops.function.FnMut F (B × (K × V)) B) :
+  std.collections.hash.map.Iter K V → B → F → Result B
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::count]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2113:4-2113:27
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::count]
+    Visibility: public -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::count"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.count
+  {K : Type _} {V : Type _} :
+  std.collections.hash.map.Iter K V → Result Std.Usize
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::next]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2105:4-2105:48
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::next]
+    Visibility: public -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::next"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next
+  {K : Type _} {V : Type _} :
+  std.collections.hash.map.Iter K V → Result ((Option (K × V)) ×
+    (std.collections.hash.map.Iter K V))
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::chain]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::chain] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::chain"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.chain
+  {K : Type _} {V : Type _} {U : Type _} {Clause0_IntoIter : Type _}
+  (coreitertraitscollectIntoIteratorUPairSharedAKSharedAVClause0_IntoIterInst :
+  core.iter.traits.collect.IntoIterator U (K × V) Clause0_IntoIter) :
+  std.collections.hash.map.Iter K V → U → Result
+    (core.iter.adapters.chain.Chain (std.collections.hash.map.Iter K V)
+    Clause0_IntoIter)
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::map]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::map] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::map"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.map'
+  {K : Type _} {V : Type _} {B : Type _} {F : Type _}
+  (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBInst :
+  core.ops.function.FnMut F (K × V) B) :
+  std.collections.hash.map.Iter K V → F → Result (core.iter.adapters.map.Map
+    (std.collections.hash.map.Iter K V) F)
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::filter]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::filter] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::filter"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.filter
+  {K : Type _} {V : Type _} {P1 : Type _}
+  (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst :
+  core.ops.function.FnMut P1 (K × V) Bool) :
+  std.collections.hash.map.Iter K V → P1 → Result
+    (core.iter.adapters.filter.Filter (std.collections.hash.map.Iter K V) P1)
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::take_while]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::take_while] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::take_while"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.take_while
+  {K : Type _} {V : Type _} {P1 : Type _}
+  (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst :
+  core.ops.function.FnMut P1 (K × V) Bool) :
+  std.collections.hash.map.Iter K V → P1 → Result
+    (core.iter.adapters.take_while.TakeWhile (std.collections.hash.map.Iter K
+    V) P1)
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::all]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::all] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::all"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.all
+  {K : Type _} {V : Type _} {F : Type _}
+  (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst :
+  core.ops.function.FnMut F (K × V) Bool) :
+  std.collections.hash.map.Iter K V → F → Result (Bool ×
+    (std.collections.hash.map.Iter K V))
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::any]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::any] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::any"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.any
+  {K : Type _} {V : Type _} {F : Type _}
+  (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst :
+  core.ops.function.FnMut F (K × V) Bool) :
+  std.collections.hash.map.Iter K V → F → Result (Bool ×
+    (std.collections.hash.map.Iter K V))
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::find]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::find] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::find"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.find
+  {K : Type _} {V : Type _} {P1 : Type _}
+  (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst :
+  core.ops.function.FnMut P1 (K × V) Bool) :
+  std.collections.hash.map.Iter K V → P1 → Result ((Option (K × V)) ×
+    (std.collections.hash.map.Iter K V))
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::position]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::position] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::position"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.position
+  {K : Type _} {V : Type _} {P1 : Type _}
+  (coreopsfunctionFnMutPTuplePairSharedAKSharedAVBoolInst :
+  core.ops.function.FnMut P1 (K × V) Bool) :
+  std.collections.hash.map.Iter K V → P1 → Result ((Option Std.Usize) ×
+    (std.collections.hash.map.Iter K V))
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::min]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::min] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::min"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.min
+  {K : Type _} {V : Type _} (corecmpOrdPairSharedAKSharedAVInst : core.cmp.Ord
+  (K × V)) :
+  std.collections.hash.map.Iter K V → Result (Option (K × V))
+
+/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::sum]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
+    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::sum] -/
+@[rust_fun
+  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::sum"]
+axiom
+  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.sum
+  {K : Type _} {V : Type _} {S : Type _}
+  (coreitertraitsaccumSumSPairSharedAKSharedAVInst : core.iter.traits.accum.Sum
+  S (K × V)) :
+  std.collections.hash.map.Iter K V → Result S
+
+/-- [std::collections::hash::map::{std::collections::hash::map::HashMap<K, V, S, A>}::iter]:
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 675:4-675:40
+    Name pattern: [std::collections::hash::map::{std::collections::hash::map::HashMap<@K, @V, @S, @A>}::iter]
+    Visibility: public -/
+@[rust_fun
+  "std::collections::hash::map::{std::collections::hash::map::HashMap<@K, @V, @S, @A>}::iter"]
+axiom std.collections.hash.map.HashMap.iter
+  {K : Type _} {V : Type _} {S : Type _} {A : Type _} :
+  std.collections.hash.map.HashMap K V S A → Result
+    (std.collections.hash.map.Iter K V)
+
+/-- [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<T, A>}::pop_back]:
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 980:4-980:43
+    Name pattern: [alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::pop_back]
+    Visibility: public -/
+@[rust_fun
+  "alloc::collections::linked_list::{alloc::collections::linked_list::LinkedList<@T, @A>}::pop_back"]
+axiom alloc.collections.linked_list.LinkedList.pop_back
+  {T : Type _} {A : Type _} :
+  alloc.collections.linked_list.LinkedList T A → Result ((Option T) ×
+    (alloc.collections.linked_list.LinkedList T A))
+
+/-- [alloc::collections::linked_list::{impl core::iter::traits::collect::IntoIterator<T, alloc::collections::linked_list::IntoIter<T, A>> for alloc::collections::linked_list::LinkedList<T, A>}::into_iter]:
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 2117:4-2117:40
+    Name pattern: [alloc::collections::linked_list::{core::iter::traits::collect::IntoIterator<alloc::collections::linked_list::LinkedList<@T, @A>, @T, alloc::collections::linked_list::IntoIter<@T, @A>>}::into_iter]
+    Visibility: public -/
+@[rust_fun
+  "alloc::collections::linked_list::{core::iter::traits::collect::IntoIterator<alloc::collections::linked_list::LinkedList<@T, @A>, @T, alloc::collections::linked_list::IntoIter<@T, @A>>}::into_iter"]
+axiom
+  alloc.collections.linked_list.LinkedList.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter
+  {T : Type _} {A : Type _} :
+  alloc.collections.linked_list.LinkedList T A → Result
+    (alloc.collections.linked_list.IntoIter T A)
+
+/-- [alloc::collections::linked_list::{impl core::iter::traits::iterator::Iterator<T> for alloc::collections::linked_list::IntoIter<T, A>}::next]:
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 2060:4-2060:35
+    Name pattern: [alloc::collections::linked_list::{core::iter::traits::iterator::Iterator<alloc::collections::linked_list::IntoIter<@T, @A>, @T>}::next]
+    Visibility: public -/
+@[rust_fun
+  "alloc::collections::linked_list::{core::iter::traits::iterator::Iterator<alloc::collections::linked_list::IntoIter<@T, @A>, @T>}::next"]
+axiom
+  alloc.collections.linked_list.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
+  {T : Type _} {A : Type _} :
+  alloc.collections.linked_list.IntoIter T A → Result ((Option T) ×
+    (alloc.collections.linked_list.IntoIter T A))
+
+/-- [alloc::collections::linked_list::{impl core::default::Default for alloc::collections::linked_list::LinkedList<T, alloc::alloc::Global>}::default]:
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 439:4-439:24
+    Name pattern: [alloc::collections::linked_list::{core::default::Default<alloc::collections::linked_list::LinkedList<@T, alloc::alloc::Global>>}::default]
+    Visibility: public -/
+@[rust_fun
+  "alloc::collections::linked_list::{core::default::Default<alloc::collections::linked_list::LinkedList<@T, alloc::alloc::Global>>}::default"]
+axiom
+  alloc.collections.linked_list.LinkedListTGlobal.Insts.CoreDefaultDefault.default
+  (T : Type _) :
+  Result (alloc.collections.linked_list.LinkedList T alloc.alloc.Global)
+
+/-- [alloc::vec::{impl core::iter::traits::collect::IntoIterator::<&_ mut _, &_ mut _, core::slice::iter::IterMut<_, _>><'a, 'a, 'a, T, T> for alloc::vec::Vec<T>}::into_iter]:
+    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 4098:4-4098:40
+    Name pattern: [alloc::vec::{core::iter::traits::collect::IntoIterator<&'a mut alloc::vec::Vec<@T>, &'a mut @T, core::slice::iter::IterMut<'a, @T>>}::into_iter]
+    Visibility: public -/
+@[rust_fun
+  "alloc::vec::{core::iter::traits::collect::IntoIterator<&'a mut alloc::vec::Vec<@T>, &'a mut @T, core::slice::iter::IterMut<'a, @T>>}::into_iter"]
+axiom MutAVec.Insts.CoreIterTraitsCollectIntoIteratorMutATIterMut.into_iter
+  {T : Type _} (A : Type _) :
+  alloc.vec.Vec T → Result ((core.slice.iter.IterMut T) ×
+    (core.slice.iter.IterMut T → alloc.vec.Vec T))
+
+/-- [alloc::vec::{alloc::vec::Vec<T>}::extend_from_within]:
+    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 3674:4-3676:30
+    Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::extend_from_within]
+    Visibility: public -/
+@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::extend_from_within"]
+axiom alloc.vec.Vec.extend_from_within
+  {T : Type _} (A : Type _) {R : Type _} (corecloneCloneInst : core.clone.Clone
+  T) (coreopsrangeRangeBoundsRUsizeInst : core.ops.range.RangeBounds R
+  Std.Usize) :
+  alloc.vec.Vec T → R → Result (alloc.vec.Vec T)
+
+/-- [alloc::vec::{alloc::vec::Vec<T>}::reserve]:
+    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 1468:4-1468:48
+    Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::reserve]
+    Visibility: public -/
+@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::reserve"]
+axiom alloc.vec.Vec.reserve
+  {T : Type _} (A : Type _) :
+  alloc.vec.Vec T → Std.Usize → Result (alloc.vec.Vec T)
+
 /-- [std::collections::hash::set::{std::collections::hash::set::HashSet<T, S, A>}::insert]:
     Source: '/rustc/library/std/src/collections/hash/set.rs', lines 1034:4-1034:46
     Name pattern: [std::collections::hash::set::{std::collections::hash::set::HashSet<@T, @S, @A>}::insert]
@@ -3633,34 +3950,12 @@ axiom std.collections.hash.set.HashSet.insert
   std.collections.hash.set.HashSet T S A → T → Result (Bool ×
     (std.collections.hash.set.HashSet T S A))
 
-/-- [alloc::vec::{impl core::iter::traits::collect::IntoIterator::<&_ mut _, &_ mut _, core::slice::iter::IterMut<_, _>><'a, 'a, 'a, T, T> for alloc::vec::Vec<T>}::into_iter]:
-    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 4098:4-4098:40
-    Name pattern: [alloc::vec::{core::iter::traits::collect::IntoIterator<&'a mut alloc::vec::Vec<@T>, &'a mut @T, core::slice::iter::IterMut<'a, @T>>}::into_iter]
-    Visibility: public -/
-@[rust_fun
-  "alloc::vec::{core::iter::traits::collect::IntoIterator<&'a mut alloc::vec::Vec<@T>, &'a mut @T, core::slice::iter::IterMut<'a, @T>>}::into_iter"]
-axiom MutAVec.Insts.CoreIterTraitsCollectIntoIteratorMutATIterMut.into_iter
-  {T : Type _} (A : Type _) :
-  alloc.vec.Vec T → Result ((core.slice.iter.IterMut T) ×
-    (core.slice.iter.IterMut T → alloc.vec.Vec T))
-
 /-- [core::slice::{[T]}::last]:
     Source: '/rustc/library/core/src/slice/mod.rs', lines 283:4-283:42
     Name pattern: [core::slice::{[@T]}::last]
     Visibility: public -/
 @[rust_fun "core::slice::{[@T]}::last"]
 axiom core.slice.Slice.last {T : Type _} : Slice T → Result (Option T)
-
-/-- [alloc::vec::{alloc::vec::Vec<T>}::extend_from_within]:
-    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 3674:4-3676:30
-    Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::extend_from_within]
-    Visibility: public -/
-@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::extend_from_within"]
-axiom alloc.vec.Vec.extend_from_within
-  {T : Type _} (A : Type _) {R : Type _} (corecloneCloneInst : core.clone.Clone
-  T) (coreopsrangeRangeBoundsRUsizeInst : core.ops.range.RangeBounds R
-  Std.Usize) :
-  alloc.vec.Vec T → R → Result (alloc.vec.Vec T)
 
 /-- [num_bigint::biguint::{impl num_traits::identities::One for num_bigint::biguint::BigUint}::is_one]:
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint.rs', lines 194:4-194:28
@@ -3690,11 +3985,6 @@ axiom num_bigint.biguint.BigUint.Insts.CoreOpsArithAddBigUintBigUint.add
   :
   num_bigint.biguint.BigUint → num_bigint.biguint.BigUint → Result
     num_bigint.biguint.BigUint
-
-/-- [leap_kernel::limits::{leap_kernel::limits::CancelToken}::poll]:
-    Source: 'src/limits.rs', lines 131:4-133:5 -/
-axiom limits.CancelToken.poll
-  : limits.CancelToken → Result (Bool × limits.CancelToken)
 
 /-- [alloc::boxed::{impl core::borrow::Borrow<T> for alloc::boxed::Box<T>}::borrow]:
     Source: '/rustc/library/alloc/src/boxed.rs', lines 2415:4-2415:26
@@ -3825,15 +4115,6 @@ axiom alloc.vec.Vec.Insts.CoreHashHash.hash
   {T : Type _} (A : Type _) {H : Type _} (corehashHashInst : core.hash.Hash T)
   (corehashHasherInst : core.hash.Hasher H) :
   alloc.vec.Vec T → H → Result H
-
-/-- [alloc::vec::{alloc::vec::Vec<T>}::reserve]:
-    Source: '/rustc/library/alloc/src/vec/mod.rs', lines 1468:4-1468:48
-    Name pattern: [alloc::vec::{alloc::vec::Vec<@T>}::reserve]
-    Visibility: public -/
-@[rust_fun "alloc::vec::{alloc::vec::Vec<@T>}::reserve"]
-axiom alloc.vec.Vec.reserve
-  {T : Type _} (A : Type _) :
-  alloc.vec.Vec T → Std.Usize → Result (alloc.vec.Vec T)
 
 /-- [alloc::string::{impl core::cmp::PartialEq<str> for alloc::string::String}::ne]:
     Source: '/rustc/library/alloc/src/string.rs', lines 2744:12-2744:46; this code is generated from a macro invocation at: '/rustc/library/alloc/src/string.rs', lines 2763:0-2763:24
@@ -4337,29 +4618,6 @@ axiom limits.Limits.declaring : Result limits.Limits
 axiom std.collections.hash.map.HashMap.capacity
   {K : Type _} {V : Type _} {S : Type _} {A : Type _} :
   std.collections.hash.map.HashMap K V S A → Result Std.Usize
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::next]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2105:4-2105:48
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::next]
-    Visibility: public -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::next"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.next
-  {K : Type _} {V : Type _} :
-  std.collections.hash.map.Iter K V → Result ((Option (K × V)) ×
-    (std.collections.hash.map.Iter K V))
-
-/-- [std::collections::hash::map::{std::collections::hash::map::HashMap<K, V, S, A>}::iter]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 675:4-675:40
-    Name pattern: [std::collections::hash::map::{std::collections::hash::map::HashMap<@K, @V, @S, @A>}::iter]
-    Visibility: public -/
-@[rust_fun
-  "std::collections::hash::map::{std::collections::hash::map::HashMap<@K, @V, @S, @A>}::iter"]
-axiom std.collections.hash.map.HashMap.iter
-  {K : Type _} {V : Type _} {S : Type _} {A : Type _} :
-  std.collections.hash.map.HashMap K V S A → Result
-    (std.collections.hash.map.Iter K V)
 
 /-- [std::collections::hash::map::{impl core::iter::traits::collect::IntoIterator<(&'a K, &'a V), std::collections::hash::map::Iter<'a, K, V>> for &'a std::collections::hash::map::HashMap<K, V, S, A>}::into_iter]:
     Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2053:4-2053:40
@@ -4876,159 +5134,6 @@ axiom std.collections.hash.map.HashMap.reserve
   (corehashBuildHasherInst : core.hash.BuildHasher S Clause2_Hasher) :
   std.collections.hash.map.HashMap K V S A → Std.Usize → Result
     (std.collections.hash.map.HashMap K V S A)
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::fold]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2117:4-2120:37
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::fold]
-    Visibility: public -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::fold"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.fold
-  {K : Type _} {V : Type _} {B : Type _} {F : Type _}
-  (coreopsfunctionFnMutFPairBPairSharedAKSharedAVBInst :
-  core.ops.function.FnMut F (B × (K × V)) B) :
-  std.collections.hash.map.Iter K V → B → F → Result B
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::count]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2113:4-2113:27
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::count]
-    Visibility: public -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::count"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.count
-  {K : Type _} {V : Type _} :
-  std.collections.hash.map.Iter K V → Result Std.Usize
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::chain]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::chain] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::chain"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.chain
-  {K : Type _} {V : Type _} {U : Type _} {Clause0_IntoIter : Type _}
-  (coreitertraitscollectIntoIteratorUPairSharedAKSharedAVClause0_IntoIterInst :
-  core.iter.traits.collect.IntoIterator U (K × V) Clause0_IntoIter) :
-  std.collections.hash.map.Iter K V → U → Result
-    (core.iter.adapters.chain.Chain (std.collections.hash.map.Iter K V)
-    Clause0_IntoIter)
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::map]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::map] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::map"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.map'
-  {K : Type _} {V : Type _} {B : Type _} {F : Type _}
-  (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBInst :
-  core.ops.function.FnMut F (K × V) B) :
-  std.collections.hash.map.Iter K V → F → Result (core.iter.adapters.map.Map
-    (std.collections.hash.map.Iter K V) F)
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::filter]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::filter] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::filter"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.filter
-  {K : Type _} {V : Type _} {P1 : Type _}
-  (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst :
-  core.ops.function.FnMut P1 (K × V) Bool) :
-  std.collections.hash.map.Iter K V → P1 → Result
-    (core.iter.adapters.filter.Filter (std.collections.hash.map.Iter K V) P1)
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::take_while]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::take_while] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::take_while"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.take_while
-  {K : Type _} {V : Type _} {P1 : Type _}
-  (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst :
-  core.ops.function.FnMut P1 (K × V) Bool) :
-  std.collections.hash.map.Iter K V → P1 → Result
-    (core.iter.adapters.take_while.TakeWhile (std.collections.hash.map.Iter K
-    V) P1)
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::all]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::all] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::all"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.all
-  {K : Type _} {V : Type _} {F : Type _}
-  (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst :
-  core.ops.function.FnMut F (K × V) Bool) :
-  std.collections.hash.map.Iter K V → F → Result (Bool ×
-    (std.collections.hash.map.Iter K V))
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::any]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::any] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::any"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.any
-  {K : Type _} {V : Type _} {F : Type _}
-  (coreopsfunctionFnMutFTuplePairSharedAKSharedAVBoolInst :
-  core.ops.function.FnMut F (K × V) Bool) :
-  std.collections.hash.map.Iter K V → F → Result (Bool ×
-    (std.collections.hash.map.Iter K V))
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::find]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::find] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::find"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.find
-  {K : Type _} {V : Type _} {P1 : Type _}
-  (coreopsfunctionFnMutPTupleSharedAPairSharedAKSharedAVBoolInst :
-  core.ops.function.FnMut P1 (K × V) Bool) :
-  std.collections.hash.map.Iter K V → P1 → Result ((Option (K × V)) ×
-    (std.collections.hash.map.Iter K V))
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::position]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::position] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::position"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.position
-  {K : Type _} {V : Type _} {P1 : Type _}
-  (coreopsfunctionFnMutPTuplePairSharedAKSharedAVBoolInst :
-  core.ops.function.FnMut P1 (K × V) Bool) :
-  std.collections.hash.map.Iter K V → P1 → Result ((Option Std.Usize) ×
-    (std.collections.hash.map.Iter K V))
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::min]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::min] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::min"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.min
-  {K : Type _} {V : Type _} (corecmpOrdPairSharedAKSharedAVInst : core.cmp.Ord
-  (K × V)) :
-  std.collections.hash.map.Iter K V → Result (Option (K × V))
-
-/-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<(&'a K, &'a V)> for std::collections::hash::map::Iter<'a, K, V>}::sum]:
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2101:0-2101:42
-    Name pattern: [std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::sum] -/
-@[rust_fun
-  "std::collections::hash::map::{core::iter::traits::iterator::Iterator<std::collections::hash::map::Iter<'a, @K, @V>, (&'a @K, &'a @V)>}::sum"]
-axiom
-  std.collections.hash.map.Iter.Insts.CoreIterTraitsIteratorIteratorPairSharedAKSharedAV.sum
-  {K : Type _} {V : Type _} {S : Type _}
-  (coreitertraitsaccumSumSPairSharedAKSharedAVInst : core.iter.traits.accum.Sum
-  S (K × V)) :
-  std.collections.hash.map.Iter K V → Result S
 
 /-- [std::collections::hash::map::{impl core::iter::traits::iterator::Iterator<&'a K> for std::collections::hash::map::Keys<'a, K, V>}::next]:
     Source: '/rustc/library/std/src/collections/hash/map.rs', lines 2229:4-2229:39
@@ -5849,7 +5954,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3550:0-3552:1 -/
+    Source: 'src/parse.rs', lines 3547:0-3549:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)

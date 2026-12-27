@@ -282,32 +282,6 @@ theorem Inv.setLocalValues {W G Δ} {en : nbe.Engine} {lv' : alloc.vec.Vec (Opti
 
 /-! ### 3. `closed`, `charge_probe`, `string_expansion_supported`, `string_parts`, `list`, `named` -/
 
-private theorem vec_pop_spec_c1 {α : Type} {v v' : alloc.vec.Vec α} {o : Option α}
-    (h : alloc.vec.Vec.pop alloc.alloc.Global v = ok (o, v')) :
-    (o = none → v.val = [] ∧ v'.val = []) ∧
-    (∀ x, o = some x → v.val = v'.val ++ [x]) := by
-  unfold alloc.vec.Vec.pop at h
-  obtain ⟨ho, hv'⟩ := Prod.mk.inj (Result.ok_injective h)
-  constructor
-  · intro hn
-    rw [hn] at ho
-    have hnil : v.val = [] := List.getLast?_eq_none_iff.mp ho
-    refine ⟨hnil, ?_⟩
-    rw [← hv']; simp [hnil]
-  · intro x hs
-    rw [hs] at ho
-    have hne : v.val ≠ [] := by
-      intro hnil; simp [hnil] at ho
-    have hlast : v.val = v.val.dropLast ++ [x] := by
-      have h1 := List.dropLast_append_getLast hne
-      have h2 : v.val.getLast hne = x := by
-        have h3 := List.getLast?_eq_some_getLast hne
-        rw [ho] at h3; exact Option.some.inj h3.symm
-      rw [h2] at h1; exact h1.symm
-    have hdl : v'.val = v.val.dropLast := by
-      rw [← hv', alloc.vec.Vec.from_val, List.dropLast_eq_take]
-    rw [hdl]; exact hlast
-
 private theorem vec_index_mut_usize_c1 {α : Type} {v : alloc.vec.Vec α} {i : Usize}
     {x : α} {back : α → alloc.vec.Vec α}
     (h : alloc.vec.Vec.index_mut (core.slice.index.SliceIndexUsizeSlice α) v i = ok (x, back)) :
@@ -1376,16 +1350,16 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
       {v : alloc.vec.Vec U32} {v1 : alloc.vec.Vec (U32 × Option U32)}
       {v2 : alloc.vec.Vec (U32 × U32)} {t1 t2 : table.Table nbe.V}
       {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known} {cf : limits.Config}
-      {o : Option Bool} {b1 : Bool} {mode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
+      {o : Option Bool} {b1 : Bool} {mode : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
       {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32}
       {v4 : alloc.vec.Vec nbe.reduction.Evaluation} {threshold : Usize} {region : Option nbe.region.RegionFrame}
       {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
       {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-      {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
+      {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {poolProbes : Bool} {retry : Option (nbe.V × nbe.V × U32)}
       {o1 : Option U32} {b4 : Bool}
       {oFail : Option nbe.Failure} {root : nbe.V} {res : Bool} {s' : nbe.Store},
-      nbe.Engine.closed_loop_loop self todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wanted i1 i2 i3 b2
-        a b3 i4 v4 threshold region fps keys closures o1 b4 oFail root = ok (res, s') →
+      nbe.Engine.closed_loop_loop self todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2
+        a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4 oFail root = ok (res, s') →
       (∃ cl0, s = { en₀.s with closed := cl0 }) →
       ClosedListOK (EngineRd en₀) s.closed.val →
       PendingOK (EngineRd en₀) s.closed.val todo.val →
@@ -1394,12 +1368,12 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
           (∀ (u : nbe.V), s.closed.val[u.val]? = some (some true) → cl'.val[u.val]? = some (some true)) ∧
           (∀ u d, (u, d) ∈ todo.val → cl'.val[u.val]? = some (some true)))) := by
   partial_induct nbe.Engine.closed_loop_loop
-  intro loop ih todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o1 b4 oFail root res s'
+  intro loop ih todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4 oFail root res s'
     h hsEq hclOK hpendOK
   obtain ⟨cl0, rfl⟩ := hsEq
   dsimp only at h
   obtain ⟨⟨o2, todo1⟩, hpop, h⟩ := bind_eq_ok h
-  obtain ⟨hpopNone, hpopSome⟩ := vec_pop_spec_c1 hpop
+  obtain ⟨hpopNone, hpopSome⟩ := vec_pop hpop
   cases o2 with
   | none =>
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -1879,7 +1853,7 @@ theorem Inv.of_list {W G Δ} {en en' : nbe.Engine} {levels : Slice U32} {l : nbe
     list_spec hinv.clearable hinv.cache.listTables h
   have heq := list_engine_eq h
   have hc' : CacheOK W G (EngineRd en') :=
-    hinv.cache.of_growth hx (.refl _ _) (by rw [heq])
+    hinv.cache.of_growth (hwide := (by rw [heq])) hx (.refl _ _) (by rw [heq])
       (same_vals_whnf hinv.cache hx (.refl _ _) (by rw [heq]))
       (same_vals_dom hinv.cache hx (.refl _ _) (by rw [heq]))
       (same_vals_red hinv.cache hx (.refl _ _) (by rw [heq]))

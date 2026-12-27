@@ -137,6 +137,10 @@ def Post.Engine_instantiate (W : World) (x : In Engine.instantiate.index) (w : O
 def Post.Engine_infer (W : World) (x : In Engine.infer.index) (w : Out Engine.infer.index) : Prop :=
   InferSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.infer.index from (a1, a2, a3, a4)))
 
+/-- `infer_wide` satisfies `InferWideSpec` at one call. -/
+def Post.Engine_infer_wide (W : World) (x : In Engine.infer_wide.index) (w : Out Engine.infer_wide.index) : Prop :=
+  InferWideSpec W (fun a1 a2 a3 a4 a5 => point x w (show In Engine.infer_wide.index from (a1, a2, a3, a4, a5)))
+
 /-- `infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once` satisfies `InferCompoundClosureFnSpec` at one call. -/
 def Post.Engine_infer_closure_1_Insts_CoreOpsFunctionFnOnceTupleMut6EngineResultVFail_call_once (W : World) (x : In Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index) (w : Out Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index) : Prop :=
   InferCompoundClosureFnSpec W (fun a1 a2 => point x w (show In Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index from (a1, a2)))
@@ -460,6 +464,10 @@ def Post.Engine_infer_closure_2_Insts_CoreOpsFunctionFnOnceTupleMut6EngineResult
 /-- `infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once` satisfies `InferClosureSpec` at one call. -/
 def Post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once (W : World) (x : In Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) (w : Out Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) : Prop :=
   InferClosureSpec W (fun a1 a2 => point x w (show In Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2)))
+
+/-- `infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once` satisfies `InferClosureSpec` at one call. -/
+def Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once (W : World) (x : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) (w : Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) : Prop :=
+  InferClosureSpec W (fun a1 a2 => point x w (show In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2)))
 
 /-- `projection_type_loop0_loop0` satisfies `ProjTypeLoop0Loop0Spec` at one call. -/
 def Post.Engine_projection_type_loop0_loop0 (W : World) (x : In Engine.projection_type_loop0_loop0.index) (w : Out Engine.projection_type_loop0_loop0.index) : Prop :=
@@ -1251,6 +1259,29 @@ theorem of_post.Engine_infer {W : World} {F : In Engine.infer.index → Core pur
   obtain ⟨mid, hF⟩ := of_atCursor hfn
   have hP : Post.Engine_infer W _ _ := h _ _ _ hF
   unfold Post.Engine_infer InferSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_infer_wide {W : World} {F : In Engine.infer_wide.index → Core pureSignature (Out Engine.infer_wide.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.infer_wide.index} {w : Out Engine.infer_wide.index}
+    (hS : InferWideSpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.infer_wide.index from (a1, a2, a3, a4, a5)))) (hF : F x q = ok (w, mid)) : Post.Engine_infer_wide W x w := by
+  unfold Post.Engine_infer_wide InferWideSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_infer_wide {W : World} {F : In Engine.infer_wide.index → Core pureSignature (Out Engine.infer_wide.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.infer_wide.index x w) : InferWideSpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.infer_wide.index from (a1, a2, a3, a4, a5))) := by
+  unfold InferWideSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_infer_wide W _ _ := h _ _ _ hF
+  unfold Post.Engine_infer_wide InferWideSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
@@ -3114,6 +3145,29 @@ theorem of_post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineR
   obtain ⟨mid, hF⟩ := of_atCursor hfn
   have hP : Post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once W _ _ := h _ _ _ hF
   unfold Post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once InferClosureSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once {W : World} {F : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index → Core pureSignature (Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index} {w : Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index}
+    (hS : InferClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once W x w := by
+  unfold Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once InferClosureSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once {W : World} {F : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index → Core pureSignature (Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x w) : InferClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2))) := by
+  unfold InferClosureSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once InferClosureSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 

@@ -109,6 +109,7 @@ theorem engine_new_sim {cfg : limits.Config} {t : term.Terms} {frozen : Option t
   have sameTable : eval = infer := Result.ok_injective (mkEval.symm.trans mkInfer)
   subst eval
   rw [mkInfer, bind_ok]
+  obtain ⟨_, threshold, run⟩ := body_bind_lift_ok run
   obtain ⟨b, _, hb, run⟩ := body_bind_ok run
   have ⟨hleft, hreach⟩ := budget_unlimited_run hb
   erw [sourceBudget_eq]
@@ -118,7 +119,7 @@ theorem engine_new_sim {cfg : limits.Config} {t : term.Terms} {frozen : Option t
   obtain ⟨_, closures, finish⟩ := bind_eq_ok finish
   cases Result.ok_injective finish
   refine ⟨?_, ?_, ?_, rfl, rfl, rfl⟩
-  · erw [bind_ok, bind_ok, hm, bind_ok, keys, bind_ok, closures, bind_ok]
+  · erw [bind_ok, threshold, bind_ok, bind_ok, hm, bind_ok, keys, bind_ok, closures, bind_ok]
   · unfold EngineEqModToken sourceBudget
     cases b
     simp only at hleft hreach
@@ -165,7 +166,7 @@ theorem store_default_universes {s : nbe.Store}
     term.Universes.Insts.CoreDefaultDefault.default = .ok s.u := by
   unfold nbe.Store.Insts.CoreDefaultDefault.default at call
   obtain ⟨u, defaulted, call⟩ := bind_eq_ok call
-  iterate 51 obtain ⟨value, step, call⟩ := bind_eq_ok call
+  iterate 52 obtain ⟨value, step, call⟩ := bind_eq_ok call
   unfold nbe.Store.init at call
   simp only [nbe.Slot.new, lift, bind_ok] at call
   iterate 4 obtain ⟨value, step, call⟩ := bind_eq_ok call

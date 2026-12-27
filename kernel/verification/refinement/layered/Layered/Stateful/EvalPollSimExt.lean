@@ -111,6 +111,22 @@ theorem cancelToken_poll_sealed (t : limits.CancelToken) :
   unfold core.sync.atomic.AtomicBoolAlign1U8.load.source
   simp only [bind_ok]
 
+theorem budget_check_cancel_false_poll {b b' : limits.Budget}
+    {r : core.result.Result Unit (error_ast.Error error.Diagnostic)}
+    {q rest : Cursor pureSignature}
+    (run : (Twin.Body.Kernel.limits.Budget.check_cancel b).eval
+      (Twin.Body.Kernel.limits.Budget.check_cancel b).entry q = .ok ((r, b'), rest))
+    (hfalse : ∀ used, q = used ++ rest → AllFalsePolls used) :
+    ∀ tok, limits.Budget.check_cancel (withTokenBudget tok b) = .ok (r, withTokenBudget tok b') := by
+  obtain ⟨flag, token, ticket, cursor, pass, _⟩ := budget_check_cancel_poll run
+  have off : flag = false :=
+    hfalse [⟨.cancelPoll, b.cancel, (flag, token), ticket⟩] cursor _ (List.mem_singleton_self _) _ _ _ _ rfl
+  obtain ⟨rfl, rfl⟩ := pass off
+  intro tok
+  unfold limits.Budget.check_cancel
+  rw [cancelToken_poll_sealed, bind_ok]
+  rfl
+
 /-- A returning beat consumes one poll. A true reply returns the cancellation diagnostic
 with the token chosen by the host. -/
 theorem budget_beat_poll_split

@@ -68,6 +68,9 @@ derive_source_backing Kernel.nbe.Engine.prune_sparse_loop0_loop1
 derive_source_backing Kernel.nbe.Engine.prune_sparse_loop0
 derive_source_backing Kernel.nbe.Engine.sparse_key_loop1_loop0
 derive_source_backing Kernel.nbe.Engine.sparse_key_loop1
+derive_source_backing Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_source_backing Kernel.nbe.Engine.wide_suffix_loop0
+derive_source_backing Kernel.nbe.Engine.wide_key_loop
 derive_source_backing Kernel.nbe.Engine.closed_loop_loop
 derive_source_backing Kernel.nbe.Engine.finish_increment_pending_loop
 derive_source_backing Kernel.nbe.Engine.whnf_walk_loop0
