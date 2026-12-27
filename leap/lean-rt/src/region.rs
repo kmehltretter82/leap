@@ -988,8 +988,10 @@ pub struct Compactor {
     deps_span: usize,
     /// The objects written for externals, kept so that their addresses keep standing for them.
     replacements: Vec<crate::obj::Obj>,
-    /// Lean version and githash stamped into written headers: active patch for external `.olean` files
-    /// ([`Compactor::new`]), base version for internal `.leap` sections ([`Compactor::new_internal`]).
+    /// Flags, Lean version and githash stamped into written headers: stock's flags and the active patch for external
+    /// `.olean` files ([`Compactor::new`]), no flags and the base version for internal `.leap` sections
+    /// ([`Compactor::new_internal`]).
+    header_flags: u8,
     header_version: &'static str,
     header_githash: &'static str,
 }
@@ -1000,15 +1002,15 @@ impl Compactor {
     /// A compactor for external `.olean` / `CompactedRegion` files, stamping the active Lean patch header.
     pub fn new(base: usize, deps: Vec<Region>) -> Compactor {
         let active = crate::patches::active();
-        Self::with_header(base, deps, active.version, active.githash)
+        Self::with_header(base, deps, crate::verified::GMP, active.version, active.githash)
     }
 
     /// A compactor for leap's own internal `.leap` artifact sections, stamping the base Lean version header.
     fn new_internal(base: usize, deps: Vec<Region>) -> Compactor {
-        Self::with_header(base, deps, BASE_LEAN_VERSION, BASE_LEAN_GITHASH)
+        Self::with_header(base, deps, 0, BASE_LEAN_VERSION, BASE_LEAN_GITHASH)
     }
 
-    fn with_header(base: usize, deps: Vec<Region>, header_version: &'static str, header_githash: &'static str) -> Compactor {
+    fn with_header(base: usize, deps: Vec<Region>, header_flags: u8, header_version: &'static str, header_githash: &'static str) -> Compactor {
         let (deps_min, deps_span) = if deps.is_empty() {
             (0, 0)
         } else {
@@ -1016,7 +1018,7 @@ impl Compactor {
             let max = deps.iter().map(|d| d.begin.saturating_add(d.size)).max().unwrap_or(min);
             (min, max - min)
         };
-        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_version, header_githash }
+        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_flags, header_version, header_githash }
     }
 
     /// Sentinel stored in `self.at` while an object's children are on the traversal stack (cycle detection).
@@ -1495,6 +1497,7 @@ impl Compactor {
         let data_size = out.len() - DATA_OFFSET;
         out[..5].copy_from_slice(b"olean");
         out[5] = if has_closures { CLOSURE_VERSION } else { OLEAN_VERSION };
+        out[6] = self.header_flags;
         out[7..7 + self.header_version.len()].copy_from_slice(self.header_version.as_bytes());
         let gh = self.header_githash.as_bytes();
         out[40..40 + gh.len().min(40)].copy_from_slice(&gh[..gh.len().min(40)]);
