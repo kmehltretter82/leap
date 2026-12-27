@@ -29,6 +29,9 @@ theorem input_new_seed {threads : core.num.nonzero.NonZero Usize core.num.niche_
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨hm, ehm, h⟩ := bind_eq_ok h
+  obtain ⟨_, arc, h⟩ := bind_eq_ok h
+  simp only [lift, alloc.sync.Arc.new] at arc
+  cases Result.ok_injective arc
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -80,6 +83,7 @@ theorem thaw_seed {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
   obtain ⟨input0, hnew, h⟩ := bind_eq_ok h
   iterate 15 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨input1, hv, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨_, _, hfin⟩ := bind_eq_ok h
   obtain ⟨_, _, rfl⟩ := refresh_context_shape hfin

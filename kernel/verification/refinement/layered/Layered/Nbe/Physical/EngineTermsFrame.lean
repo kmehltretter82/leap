@@ -459,6 +459,17 @@ derive_terms_frame Kernel.nbe.Engine.sparse_frame
 derive_terms_frame Kernel.nbe.Engine.prune_sparse_loop0
 derive_terms_frame Kernel.nbe.Engine.prune_sparse
 derive_terms_frame Kernel.nbe.Engine.sparse_key
+derive_terms_frame Kernel.nbe.Engine.project_wide
+derive_terms_frame Kernel.nbe.Engine.wide_step
+derive_terms_frame Kernel.nbe.Engine.scan_step
+derive_terms_frame Kernel.nbe.Engine.scan_word_loop
+derive_terms_frame Kernel.nbe.Engine.scan_word
+derive_terms_frame Kernel.nbe.Engine.read_word
+derive_terms_frame Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_terms_frame Kernel.nbe.Engine.wide_suffix_loop0
+derive_terms_frame Kernel.nbe.Engine.wide_suffix
+derive_terms_frame Kernel.nbe.Engine.wide_key_loop
+derive_terms_frame Kernel.nbe.Engine.wide_key
 derive_terms_frame Kernel.nbe.Engine.fast_key_env_slow
 derive_terms_frame Kernel.nbe.Engine.fast_key_env_inline
 derive_terms_frame Kernel.nbe.Engine.neutral_proj

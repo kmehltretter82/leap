@@ -5,11 +5,11 @@ public import LeapRefinement.Host.Twin.Bodies.L005_5
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L001_8
 public import LeapRefinement.Host.Twin.Same.L002_3
-public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_3
 public import LeapRefinement.Host.Twin.Same.L004_4
@@ -21,8 +21,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.new
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.release_checking_memory_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.stage_store
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnOnceTupleShared1StrOptionU32.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.arena.Encoder.write_term_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L005_5 Kernel.parse.artifact.arena.read_tables

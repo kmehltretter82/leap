@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.WideKeyTwin
 import Layered.Stateful.EvalPollSimRecBase
 import Layered.Stateful.EvalPollSimMutualBase
 
@@ -218,6 +219,34 @@ theorem nbe.Engine.eval_const_head.ext_rec
   have hsrc := eval_const_head_src (evalTransferWF_of_teuc hst he) hleg run
   have hrm := Rec.nbe.Engine.eval_const_head.rec_mode en.native en.wanted en.aborted en.probe en env1 head hp_node r ⟨rfl, rfl, rfl, rfl⟩ hsrc
   exact ⟨WF.nbe.Engine.eval_const_head.teuc_wf t₀ env₀ ctx₀ en env1 head hp_node r he hsrc, ⟨trivial, hrec.of_recModeFrame hrm.2⟩⟩
+
+open Layered.Nbe.Physical.WidePoll in
+theorem wide_key_frame {en : nbe.Engine} {env1 : nbe.EnvId} {e : U32}
+    {r : core.result.Result nbe.EnvId nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (run : (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).eval
+      (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).entry q = Result.ok (r, rest)) :
+    TEUCFrame.holds t₀ env₀ ctx₀ r ∧
+      RecModeFrame.holds en.native en.wanted en.aborted en.probe r.2 := by
+  obtain ⟨res, out⟩ := r
+  have same : fields out = fields en := (key_trace run).elim (fun h => h.1) (fun h => h.1)
+  simp only [fields, Prod.mk.injEq] at same
+  obtain ⟨ht, hv, -, hc, -, -, -, -, hu, -, -, hn, hw, ha, hp⟩ := same
+  exact ⟨⟨trivial, ht.trans he.1, hv.trans he.2.1, hc.trans he.2.2.1,
+    hu ▸ he.2.2.2.1, hu ▸ he.2.2.2.2⟩, hn, hw, ha, hp⟩
+
+theorem nbe.Engine.wide_key.ext_rec
+    (_ : StaticTransferWF t₀ env₀) (strict : Bool)
+    {en : nbe.Engine} {env1 : nbe.EnvId} {e : U32}
+    {r : core.result.Result nbe.EnvId nbe.Fail × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (hrec : HasRecMode strict en)
+    (_ : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).eval
+      (Twin.Body.Kernel.nbe.Engine.wide_key en env1 e).entry q = Result.ok (r, rest)) :
+    TEUCFrame.holds t₀ env₀ ctx₀ r ∧ RecOutStrict.holds strict r := by
+  obtain ⟨frame, mode⟩ := wide_key_frame he run
+  exact ⟨frame, (by cases r.1 <;> exact trivial), hrec.of_recModeFrame mode⟩
 
 theorem nbe.Engine.fast_key_env_inline.ext_rec
     (hst : StaticTransferWF t₀ env₀) (strict : Bool)

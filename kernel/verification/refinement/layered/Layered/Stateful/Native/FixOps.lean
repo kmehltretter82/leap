@@ -3864,10 +3864,14 @@ resume_proof verifier_fix_measure_schemas_soundP_parts := by
   revert he1 l11 hcall hty1 l12 hh5 l13 hh6 l14 hh7 l15 hmn l16 hmmn l17 hlhs l18 hrhs l19 hhold2 l20
 
 resume_proof verifier_fix_measure_schemas_soundP_parts := by
-  obtain ⟨G20, hst20, hx20, hn20, hrN20, hPairCongr, hLtCongr, hLtMeas⟩ :=
-    fix_meas_check1_3P hst hW hF hX (by omega)
+  have checks :=
+    fix_meas_check1_3P hst hW hF hX (Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 11 ≤ 13) _) hnext)
       legal l1 l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 l12 l13 l14 l15 l16 l17 l18 l19
       hnat hprop hsig hh1 hh2 hpair hty0 hh3 hh4 hms he1 hty1 hh5 hh6 hh7 hmn hmmn hlhs hrhs hhold2
+  revert checks
+
+resume_proof verifier_fix_measure_schemas_soundP_parts := by
+  obtain ⟨G20, hst20, hx20, hn20, hrN20, hPairCongr, hLtCongr, hLtMeas⟩ := checks
   -- Check 4: eagerUnfold (1 hole)
   revert hst20 hx20 hn20 hrN20 hPairCongr hLtCongr hLtMeas
 

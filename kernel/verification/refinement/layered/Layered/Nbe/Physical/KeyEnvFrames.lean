@@ -450,22 +450,18 @@ theorem sparse_window_frame_vals {R R' : Rd} {target : nbe.EnvId} {σ : CEnv}
     rw [CEnv.sparseWindow_append] at hch
     exact hch
 
-/-- A packed non-dense frame node represents `σ.sparseWindow indices base (width + tail)`. -/
-theorem sparse_window_frame {R R' : Rd} {source target : nbe.EnvId} {σ : CEnv}
-    {indices : List Nat} {base width tail : Nat} {node : Rd.EnvCore} {fr : FrameRegion}
+/-- The selected positions have exactly the values collected from the source. This
+fact concerns only the current frame and is independent of the suffix reading. -/
+theorem sparse_window_cells {R R' : Rd} {source : nbe.EnvId} {σ : CEnv}
+    {indices : List Nat} {base width : Nat} {fr : FrameRegion}
     (hsrc : EnvRep R source σ) (hx : StoreExtends R R')
-    (hnd : R'.envAt target = some node)
-    (hframed : node.frame_start ≠ nbe.NONE)
-    (hnotDense : isDenseFrameWord node.frame_start = false)
-    (hreg : node.region = fr)
-    (hsub : R'.SubstOptReads node.subst σ.substOpt)
-    (hlen : node.len.val = width + tail)
     (hbits : ∀ i, i < width → (fr.mask.val.testBit i = true ↔ base + i ∈ indices))
     (hcap : ∀ i, i < width → fr.mask.val.testBit i = true →
-      ∃ v, frameValue R'.s fr i = some v ∧ EnvHasCell R source (base + i) v)
-    (hlast : tail = 0 → width ≤ 64 ∧ fr.mask.val < 2 ^ width)
-    (hcont : 0 < tail → 64 ≤ width ∧ EnvRep R' node.parent (σ.sparseWindow indices (base + width) tail)) :
-    EnvRep R' target (σ.sparseWindow indices base (width + tail)) := by
+      ∃ v, frameValue R'.s fr i = some v ∧ EnvHasCell R source (base + i) v) :
+    let cells := (σ.sparseWindow indices base width).cells
+    (∀ i, i < cells.length → (cells[i]? = some none ↔ fr.mask.val.testBit i = false)) ∧
+    (∀ i a, cells[i]? = some (some a) → (frameValue R'.s fr i).isSome) ∧
+    (∀ i a, cells[i]? = some (some a) → ∀ v, frameValue R'.s fr i = some v → ReadsVal R' v a) := by
   let cells := (σ.sparseWindow indices base width).cells
   have hclen : cells.length = width := CEnv.sparseWindow_length _ _ _ _
   have hholes : ∀ i, i < cells.length → (cells[i]? = some none ↔ fr.mask.val.testBit i = false) := by
@@ -502,6 +498,27 @@ theorem sparse_window_frame {R R' : Rd} {source target : nbe.EnvId} {σ : CEnv}
       cases (Option.some.inj hp).symm.trans hσc
       exact hrb.mono hx
     · cases hp
+  exact ⟨hholes, havail, hvals⟩
+
+/-- A packed non-dense frame node represents `σ.sparseWindow indices base (width + tail)`. -/
+theorem sparse_window_frame {R R' : Rd} {source target : nbe.EnvId} {σ : CEnv}
+    {indices : List Nat} {base width tail : Nat} {node : Rd.EnvCore} {fr : FrameRegion}
+    (hsrc : EnvRep R source σ) (hx : StoreExtends R R')
+    (hnd : R'.envAt target = some node)
+    (hframed : node.frame_start ≠ nbe.NONE)
+    (hnotDense : isDenseFrameWord node.frame_start = false)
+    (hreg : node.region = fr)
+    (hsub : R'.SubstOptReads node.subst σ.substOpt)
+    (hlen : node.len.val = width + tail)
+    (hbits : ∀ i, i < width → (fr.mask.val.testBit i = true ↔ base + i ∈ indices))
+    (hcap : ∀ i, i < width → fr.mask.val.testBit i = true →
+      ∃ v, frameValue R'.s fr i = some v ∧ EnvHasCell R source (base + i) v)
+    (hlast : tail = 0 → width ≤ 64 ∧ fr.mask.val < 2 ^ width)
+    (hcont : 0 < tail → 64 ≤ width ∧ EnvRep R' node.parent (σ.sparseWindow indices (base + width) tail)) :
+    EnvRep R' target (σ.sparseWindow indices base (width + tail)) := by
+  let cells := (σ.sparseWindow indices base width).cells
+  have hclen : cells.length = width := CEnv.sparseWindow_length _ _ _ _
+  obtain ⟨hholes, havail, hvals⟩ := sparse_window_cells hsrc hx hbits hcap
   by_cases hempty : tail = 0
   · subst hempty
     simp only [Nat.add_zero]
@@ -965,7 +982,7 @@ private theorem Inv.frame_ids_probe {W G Δ} {en : nbe.Engine}
   have hcl' : StoreClearable { en.s with frame_ids := ei } := by
     exact { hinv.clearable with frame_ids := hready1 }
   have hc' : CacheOK W G (EngineRd { en with s := { en.s with frame_ids := ei }, region }) :=
-    hinv.cache.of_cache_only hx rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+    hinv.cache.of_cache_only hx hinv.cache.wide rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
       rfl rfl rfl rfl rfl (hinv.cache.constSubstLists.mono hx (fun _ _ h => h)) rfl rfl rfl rfl rfl rfl
       (hinv.cache.keyEnv.mono hx (.refl _ _) (fun _ _ h => h) hsub1 (fun _ _ h => .inl h)
         (fun _ h _ => h) (fun _ _ _ h => h) (fun _ _ h => h))
@@ -3087,6 +3104,45 @@ private theorem array_index_range_to_val_k {α : Type} {n : Usize} {a : Array α
     exact ⟨a.property ▸ hle', by simp [Array.to_slice, List.slice]⟩
   · simp at h
 
+/-- The selected prefix of the stack buffer contains exactly the handles read
+at the set bits, in increasing order. -/
+theorem collected_handles {W G Δ en} {env1 : nbe.EnvId} {node : nbe.EnvNode} {m : U64}
+    {cap cnt : Usize} {s3 s4 : Slice nbe.V}
+    (hinv : Inv W G Δ en) (hnodeGet : en.s.envs.val[env1.val]? = some node)
+    (hmLtNode : m.val < 2 ^ node.len.val) (hcap64 : cap.val ≤ 64)
+    (hfit : (maskIndices 64 m.val).length ≤ cap.val)
+    (hcoll : nbe.Engine.collect_values_slice en env1 m (Array.repeat cap nbe.UNUSED).to_slice =
+      ok (.Ok cnt, s3))
+    (hs4 : core.array.Array.index (core.ops.index.IndexSlice
+      (core.slice.index.SliceIndexRangeToUsizeSlice nbe.V))
+      ((Array.repeat cap nbe.UNUSED).from_slice s3) { «end» := cnt } = ok s4) :
+    s4.val.length = cnt.val ∧ ∃ size : s4.val.length = (maskIndices 64 m.val).length,
+      ∀ (k : Nat) (hk : k < s4.val.length),
+        EnvHasCell (EngineRd en) env1 ((maskIndices 64 m.val)[k]'(size ▸ hk)) (s4.val[k]'hk) := by
+  have hstackLen : (Array.repeat cap nbe.UNUSED).to_slice.val.length = cap.val := by
+    simp [Array.to_slice, Array.repeat]
+  obtain ⟨hs3Len, hcntEq, hs3At⟩ :=
+    collect_values_slice_spec hinv.cache.envChain hinv.envsRead hnodeGet hmLtNode
+      (hstackLen ▸ hcap64) (hstackLen ▸ hfit) hcoll
+  have hbackVal : ((Array.repeat cap nbe.UNUSED).from_slice s3).val = s3.val := by
+    have hlenEq : s3.val.length = cap.val := hs3Len.trans hstackLen
+    simp [Array.from_slice, hlenEq]
+  obtain ⟨_, hs4Val⟩ := array_index_range_to_val_k hs4
+  rw [hbackVal] at hs4Val
+  have hs4Len : s4.val.length = (maskIndices 64 m.val).length := by
+    rw [hs4Val, List.length_take, hs3Len, hstackLen, hcntEq]; omega
+  have hcells : ∀ (k : Nat) (hk : k < s4.val.length),
+      EnvHasCell (EngineRd en) env1 ((maskIndices 64 m.val)[k]'(hs4Len ▸ hk)) (s4.val[k]'hk) := by
+    intro k hk
+    have hkMask : k < (maskIndices 64 m.val).length := hs4Len ▸ hk
+    have hkCnt : k < cnt.val := by omega
+    obtain ⟨v, hv, hcell⟩ := hs3At k hkMask
+    have hvS4 : s4.val[k]'hk = v := by
+      have h1 : s4.val[k]? = some v := by rw [hs4Val, List.getElem?_take_of_lt hkCnt]; exact hv
+      rw [List.getElem?_eq_getElem hk] at h1; exact Option.some.inj h1
+    rw [hvS4]; exact hcell
+  exact ⟨hs4Len.trans hcntEq.symm, hs4Len, hcells⟩
+
 private theorem envId_ne_true {a b : nbe.EnvId}
     (h : core.cmp.PartialEq.ne.trait_default nbe.EnvId.Insts.CoreCmpPartialEqEnvId a b = ok true) :
     a ≠ b := by
@@ -3193,28 +3249,8 @@ theorem prune_spec {W G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {m : U64}
         | Ok cnt =>
           obtain ⟨s4, hs4, hb⟩ := bind_eq_ok hb
           obtain ⟨⟨f, self1⟩, hintern, hb⟩ := bind_eq_ok hb
-          have hstackLen : (Array.repeat cap nbe.UNUSED).to_slice.val.length = cap.val := by
-            simp [Array.to_slice, Array.repeat]
-          obtain ⟨hs3Len, hcntEq, hs3At⟩ :=
-            collect_values_slice_spec hinv.cache.envChain hinv.envsRead hnodeGet hmLtNode
-              (hstackLen ▸ hcap64) (hstackLen ▸ hfit) hcoll
-          have hbackVal : ((Array.repeat cap nbe.UNUSED).from_slice s3).val = s3.val := by
-            have hlenEq : s3.val.length = cap.val := hs3Len.trans hstackLen
-            simp [Array.from_slice, hlenEq]
-          obtain ⟨_, hs4Val⟩ := array_index_range_to_val_k hs4
-          rw [hbackVal] at hs4Val
-          have hs4Len : s4.val.length = (maskIndices 64 m.val).length := by
-            rw [hs4Val, List.length_take, hs3Len, hstackLen, hcntEq]; omega
-          have hcells : ∀ (k : Nat) (hk : k < s4.val.length),
-              EnvHasCell (EngineRd en) env1 ((maskIndices 64 m.val)[k]'(hs4Len ▸ hk)) (s4.val[k]'hk) := by
-            intro k hk
-            have hkMask : k < (maskIndices 64 m.val).length := hs4Len ▸ hk
-            have hkCnt : k < cnt.val := by omega
-            obtain ⟨v, hv, hcell⟩ := hs3At k hkMask
-            have hvS4 : s4.val[k]'hk = v := by
-              have h1 : s4.val[k]? = some v := by rw [hs4Val, List.getElem?_take_of_lt hkCnt]; exact hv
-              rw [List.getElem?_eq_getElem hk] at h1; exact Option.some.inj h1
-            rw [hvS4]; exact hcell
+          obtain ⟨_, hs4Len, hcells⟩ :=
+            collected_handles hinv hnodeGet hmLtNode hcap64 hfit hcoll hs4
           have spec := intern_frame_spec hinv hrep hallow hsubR hs4Len hcells hintern
           cases f with
           | Err fail =>

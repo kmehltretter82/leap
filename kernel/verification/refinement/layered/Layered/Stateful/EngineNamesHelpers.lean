@@ -177,6 +177,17 @@ theorem Kernel.nbe.Engine.sparse_key_loop1.names_kept : Kernel.nbe.Engine.sparse
   exact ⟨hout.symm ▸ hen, trivial, fun _ _ => trivial⟩
 
 derive_names_frame Kernel.nbe.Engine.sparse_key
+derive_names_frame Kernel.nbe.Engine.project_wide
+derive_names_frame Kernel.nbe.Engine.wide_step
+derive_names_frame Kernel.nbe.Engine.scan_step
+derive_names_frame Kernel.nbe.Engine.scan_word_loop
+derive_names_frame Kernel.nbe.Engine.scan_word
+derive_names_frame Kernel.nbe.Engine.read_word
+derive_names_frame Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_names_frame Kernel.nbe.Engine.wide_suffix_loop0
+derive_names_frame Kernel.nbe.Engine.wide_suffix
+derive_names_frame Kernel.nbe.Engine.wide_key_loop
+derive_names_frame Kernel.nbe.Engine.wide_key
 derive_names_frame Kernel.nbe.Engine.fast_key_env_slow
 derive_names_frame Kernel.nbe.Engine.fast_key_env_inline
 derive_names_frame Kernel.nbe.reduction.Engine.scoped_whnf_loop

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The kernel can check proofs with long chains of `let` bindings that used to exhaust memory by checking the same subterms over and over (#827).
+- The kernel can compare deeply nested applications of the same definition that used to hit the heartbeat limit in leap and pass in stock Lean (#1021).
+
 ## 4.37-0.16, 4.36-0.16
 
 - **Native executables.** `leap build` compiles and links `lean_exe` targets to native programs, at the path where Lake puts them. Until now it wrote a launcher that ran the program through leap. Programs in pure Lean need no system C compiler: the first build of an executable downloads a kit of about 125 MB with the compiler and libraries of stock Lean's toolchain. Workspaces with several executables compile each library module once. A program still gets a launcher, and the build says why, when it loads modules or shared libraries while it runs, or when it imports dependencies that came prebuilt from a cache, such as Mathlib (#770, #863, #1082, #1086, #1112, #1143, #1252).

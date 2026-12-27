@@ -36,6 +36,14 @@ private def tens : core.ops.function.FnMut Unit U32 U32 where
   call_mut := fun u n => ok (U32.ofNatCore (n.val / 10) (by scalar_tac), u)
   FnOnceInst := ⟨fun _ n => ok (U32.ofNatCore (n.val / 10) (by scalar_tac))⟩
 
+/-- Report both the index and the call count so order and state threading are observable. -/
+private def arrayElement (bad : Usize) : core.ops.function.FnMut Usize Usize (Usize × Usize) where
+  call_mut := fun count i => do
+    if i == bad then fail .panic else do
+      let next ← count + 1#usize
+      ok ((i, count), next)
+  FnOnceInst := ⟨fun count i => if i == bad then fail .panic else ok (i, count)⟩
+
 private def descending : core.ops.function.FnMut Unit (U32 × U32) Ordering where
   call_mut := fun u (a, b) => ok (compare b.val a.val, u)
   FnOnceInst := ⟨fun _ (a, b) => ok (compare b.val a.val)⟩

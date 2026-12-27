@@ -436,7 +436,7 @@ theorem Inv.of_push_lamType {W G Δ} {en en' : nbe.Engine}
   have hread : ReadsVal (EngineRd en') v (.lamType D σ b) :=
     .lamType hslot (hD.mono hx) (hrep.mono hx)
   have hc' : CacheOK W G' (EngineRd en') :=
-    hinv.cache.of_growth hx hg (by rw [heq])
+    hinv.cache.of_growth (hwide := (by rw [heq])) hx hg (by rw [heq])
       (whnf_memo_push_blank hinv.cache hx hg hvalsEq (by simp [nbe.Slot.whnfMemo]))
       (dom_memo_push_blank hinv.cache hx hg hvalsEq (by simp [nbe.Slot.domainMemo, nbe.Val.usesDomainMemo]))
       (red_memo_push_blank hinv.cache hx hg hvalsEq rfl)
@@ -691,7 +691,7 @@ theorem Inv.of_fresh {W G Δ} {en en' : nbe.Engine} {lv : U32} {ty v : nbe.V} {D
     obtain ⟨hEs, hEenv, hEt, hEpacked, hEextra, hEdm, hEknown, hElocs, hEctx, hEd, hEpar, hEsc, hEuns, hEle, hEtrial⟩ := hEq'
     have hRdS : (EngineRd en').s = { en.s with vars := en'.s.vars, vals := en'.s.vals } := hEs
     have hc' : CacheOK W G' (EngineRd en') :=
-      hinv.cache.of_growth hx hg (by rw [hRdS])
+      hinv.cache.of_growth (hwide := (by rw [hRdS])) hx hg (by rw [hRdS])
         (whnf_memo_push_blank hinv.cache hx hg hvalsEq (by simp [nbe.Slot.whnfMemo]))
         (dom_memo_push_blank hinv.cache hx hg hvalsEq (by simp [nbe.Slot.domainMemo, nbe.Val.usesDomainMemo]))
         (red_memo_push_blank hinv.cache hx hg hvalsEq rfl)

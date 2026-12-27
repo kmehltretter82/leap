@@ -25,26 +25,6 @@ private theorem bodyRun_of_evalWith_ofBody_local {I : Type} {In Out : I → Type
   obtain ⟨used, rfl⟩ := body_prefix b b.entry he
   exact ⟨used, he⟩
 
-private theorem pooled_store_body_root_view_local {s s' : parse.Input} {st : nbe.Store}
-    {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.pooled_store s) used rest (st, s')) :
-    s'.root_view = s.root_view := by
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.pooled_store.eq_body] at hrun
-  obtain ⟨⟨o, v⟩, _, hrun⟩ := BodyRun.lift_bind hrun
-  cases o with
-  | none =>
-    dsimp only at hrun
-    obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
-    obtain ⟨_, _, _, _, _, hfin⟩ := BodyRun.bind hrun
-    obtain ⟨hfin, -⟩ := BodyRun.lift hfin
-    obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
-    rw [← hOut]
-  | some _ =>
-    dsimp only at hrun
-    obtain ⟨hfin, -⟩ := BodyRun.lift hrun
-    obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
-    rw [← hOut]
-
 private theorem join_abandoned_body_root_view_local {s s' : parse.Input}
     {dispatched : alloc.vec.Vec parse.Dispatched} {used rest : Cursor pureSignature}
     (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.join_abandoned s dispatched) used rest s') :
@@ -104,7 +84,7 @@ private theorem dispatch_loop_1_root_view_local {iter : core.ops.range.Range Usi
     obtain ⟨⟨st, s1⟩, mid2, hps, run⟩ := MBody.evalWith_bind_ok run
     have hs1 : s1.root_view = inp.root_view := by
       have ⟨u1, h1⟩ := bodyRun_of_evalWith_ofBody_local hps
-      exact pooled_store_body_root_view_local (s := { inp with t := t }) h1
+      exact pooled_store_body_root_view (s := { inp with t := t }) h1
     obtain ⟨⟨w, wk1⟩, mid3, hwk, run⟩ := MBody.evalWith_bind_ok run
     obtain ⟨rRun, mid4, _, run⟩ := MBody.evalWith_bind_ok run
     cases rRun with
@@ -151,7 +131,7 @@ private theorem dispatch_loop_3_root_view_local {iter : core.ops.range.Range Usi
     obtain ⟨⟨st, s1⟩, mid2, hps, run⟩ := MBody.evalWith_bind_ok run
     have hs1 : s1.root_view = inp.root_view := by
       have ⟨u1, h1⟩ := bodyRun_of_evalWith_ofBody_local hps
-      exact pooled_store_body_root_view_local (s := { inp with t := t }) h1
+      exact pooled_store_body_root_view (s := { inp with t := t }) h1
     obtain ⟨⟨w, wk1⟩, mid3, hwk, run⟩ := MBody.evalWith_bind_ok run
     obtain ⟨rRun, mid4, _, run⟩ := MBody.evalWith_bind_ok run
     cases rRun with
@@ -240,7 +220,7 @@ private theorem recheck_body_root_view_local {s s' : parse.Input} {b : parse.Bat
   obtain ⟨⟨_, t⟩, _, _, rfl, _, hrun⟩ := BodyRun.bind hrun
   obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨⟨st, s1⟩, _, _, rfl, hps, hrun⟩ := BodyRun.bind hrun
-  have hs1 : s1.root_view = s.root_view := pooled_store_body_root_view_local (s := { s with t := t }) hps
+  have hs1 : s1.root_view = s.root_view := pooled_store_body_root_view (s := { s with t := t }) hps
   obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨⟨rc, _⟩, _, _, rfl, _, hrun⟩ := BodyRun.bind hrun
   obtain ⟨hfin, -⟩ := BodyRun.lift hrun
@@ -3788,20 +3768,8 @@ private theorem pooled_store_transaction {s s' : parse.Input} {st : nbe.Store}
     {q rest : Cursor pureSignature}
     (h : (Twin.Body.Kernel.parse.Input.pooled_store s).eval
       (Twin.Body.Kernel.parse.Input.pooled_store s).entry q = .ok ((st, s'), rest)) :
-    s'.transaction = s.transaction := by
-  rw [Twin.Body.Kernel.parse.Input.pooled_store.eq_body] at h
-  obtain ⟨⟨popped, stores⟩, _, h⟩ := body_bind_lift_ok h
-  cases popped with
-  | none =>
-    obtain ⟨_, _, h⟩ := body_bind_lift_ok h
-    obtain ⟨_, _, _, h⟩ := body_bind_ok h
-    obtain ⟨hfin, -⟩ := body_lift_ok h
-    cases (Prod.mk.inj (Result.ok_injective hfin)).2
-    rfl
-  | some val =>
-    obtain ⟨hfin, -⟩ := body_lift_ok h
-    cases (Prod.mk.inj (Result.ok_injective hfin)).2
-    rfl
+    s'.transaction = s.transaction :=
+  by rw [pooled_store_body_shape h]
 
 private theorem join_abandoned_loop_transaction
     {iter : alloc.vec.into_iter.IntoIter parse.Dispatched} {s s' : parse.Input}

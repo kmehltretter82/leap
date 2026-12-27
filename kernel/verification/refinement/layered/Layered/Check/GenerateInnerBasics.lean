@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.Handback
 import Layered.Check.GenerateInner
 import Layered.Check.FreshEngine
 import Layered.Check.InternName
@@ -117,7 +118,7 @@ theorem reset_keeping_verdicts_retained {before after : nbe.Store}
       ∃ vs : NativeVerdicts, StoreInv W Ghost.init { after with native := vs } ev := by
   obtain ⟨⟨fresh, hf, rfl⟩, _⟩ := reset_keeping_verdicts_spec h
   refine ⟨?_, fresh.native, ?_⟩
-  · exact (store_default_spec hf).2.2.2
+  · exact (store_default_spec hf).2.2.2.1
   · have hinv := (store_default_inv (W := W) (env := ev) hf).1
     exact hinv.transport (hnat := hinv.native) (by cases hinv.clearable; constructor <;> assumption)
       (fun _ _ h => h) rfl rfl (fun _ _ h => h) hinv.cache.scopes hinv.scopesValid hinv.scopesBound
@@ -937,7 +938,7 @@ private theorem computationRecursorFrame {cfg : limits.Config} {inp out : parse.
   · intro _
     have store := post.inv.toStoreInv
     rw [worldEq, env] at store
-    exact ⟨G1, endCheck.en.s.native, by simpa using store⟩
+    exact ⟨G1, endCheck.en.s.native, store.handback⟩
   · have receipts : HolderOK inp.t inp.env endCheck.en.s.verdict_known endCheck.en.s.native := by
       intro context h n hn
       rcases verdicts n hn with ⟨present, key⟩ | ⟨present, key⟩

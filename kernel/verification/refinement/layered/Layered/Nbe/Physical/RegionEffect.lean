@@ -6,7 +6,7 @@ import Layered.Nbe.Physical.RegionFrame
 The active owner can roll back all seven arenas. A nested call must preserve
 the saved lengths, the exact prefix (including cache slots), and every base
 table whose keys or values mention the suffix. A scoped trial has a distinct
-rollback protocol and cannot publish new closures into the base table. -/
+rollback protocol and can publish neither new closures nor wide frames. -/
 
 set_option autoImplicit false
 open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
@@ -19,7 +19,7 @@ def frozen (e : nbe.Engine) : nbe.Engine → nbe.Engine := fun t =>
   { t with
     s := { t.s with
       frame_ids := e.s.frame_ids, pruned_cache := e.s.pruned_cache
-      sparse_envs := e.s.sparse_envs, sparse_keys := e.s.sparse_keys
+      sparse_envs := e.s.sparse_envs, sparse_keys := e.s.sparse_keys, wide := e.s.wide
       complete_envs := e.s.complete_envs, nat_ids := e.s.nat_ids
       neus := e.s.neus, heads := e.s.heads, vars := e.s.vars, insts := e.s.insts
       sorts := e.s.sorts, prop_val := e.s.prop_val, extended := e.s.extended
@@ -105,7 +105,8 @@ theorem Fresh.scalar {W ctx G} {r s : Rd} {slot : nbe.Slot} {v : nbe.V}
 
 def Trial (e out : nbe.Engine) : Prop :=
   e.in_whnf = true → e.first_trial_env ≠ nbe.NONE →
-    out.in_whnf = true ∧ out.first_trial_env = e.first_trial_env ∧ out.closures = e.closures
+    out.in_whnf = true ∧ out.first_trial_env = e.first_trial_env ∧
+      (out.closures, out.s.wide) = (e.closures, e.s.wide)
 
 def Active (e out : nbe.Engine) : Prop :=
   ∀ base f, e.region = some f → e.first_trial_env = nbe.NONE →

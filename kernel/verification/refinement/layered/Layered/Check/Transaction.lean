@@ -1273,7 +1273,7 @@ theorem input_new_env {threads : core.num.nonzero.NonZero Usize core.num.niche_t
   unfold parse.Input.new at h
   obtain ⟨t, -, h1⟩ := bind_eq_ok h
   obtain ⟨e, he, h2⟩ := bind_eq_ok h1
-  iterate 16 obtain ⟨_, -, h2⟩ := bind_eq_ok h2
+  iterate 17 obtain ⟨_, -, h2⟩ := bind_eq_ok h2
   cases Result.ok_injective h2
   exact he
 
@@ -1313,7 +1313,7 @@ private theorem input_new_base_len {threads : core.num.nonzero.NonZero Usize cor
     inp.t.scope.base_len = 0#usize := by
   unfold parse.Input.new at h
   obtain ⟨t, ht, h⟩ := bind_eq_ok h
-  iterate 17 obtain ⟨_, -, h⟩ := bind_eq_ok h
+  iterate 18 obtain ⟨_, -, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   unfold term.Terms.new term.Terms.Insts.CoreDefaultDefault.default at ht
   obtain ⟨sc, hsc, ht⟩ := bind_eq_ok ht
