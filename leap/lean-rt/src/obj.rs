@@ -4784,6 +4784,45 @@ impl<'a> Ref<'a> {
         go(self, other, 256)
     }
 
+    /// Whether two values are the same plain data, of any depth: constructors, scalars, strings, numbers, arrays, and the
+    /// values of evaluated thunks and completed tasks. `equal` holds the pairs of addresses found equal so far, for values
+    /// that stay where they are. Returns `false` on everything else, unless it is one object.
+    pub fn same_plain_data(self, other: Ref<'_>, equal: &mut rustc_hash::FxHashSet<(usize, usize)>) -> bool {
+        let mut left = vec![(self, other)];
+        let mut found = Vec::new();
+        while let Some((a, b)) = left.pop() {
+            if a.same(b) { continue; }
+            if a.is_scalar() || b.is_scalar() { return false; }
+            let pair = (a.addr(), b.addr());
+            if !equal.insert(pair) { continue; }
+            found.push(pair);
+            let same = if let (Some((_, xs, p)), Some((_, ys, q))) = (a.ctor_parts(), b.ctor_parts()) {
+                left.extend(xs.iter().copied().zip(ys.iter().copied()));
+                a.header().zip(b.header()).is_some_and(|(x, y)| x.tag == y.tag) && xs.len() == ys.len() && p == q
+            } else if let (Some((_, xs)), Some((_, ys))) = (a.array_parts(), b.array_parts()) {
+                left.extend(xs.iter().copied().zip(ys.iter().copied()));
+                xs.len() == ys.len()
+            } else if let (Some((_, m, x)), Some((_, n, y))) = (a.sarray_parts(), b.sarray_parts()) {
+                m == n && x == y
+            } else if let (Some((_, x)), Some((_, y))) = (a.string_parts(), b.string_parts()) {
+                x == y
+            } else if let (Some(x), Some(y)) = (a.thunk_value_ref(), b.thunk_value_ref()) {
+                left.push((x, y));
+                true
+            } else if let (Some(x), Some(y)) = (a.task_result(), b.task_result()) {
+                left.push((x, y));
+                true
+            } else {
+                a.big_number().zip(b.big_number()).is_some_and(|(x, y)| x == y)
+            };
+            if !same {
+                for pair in found { equal.remove(&pair); }
+                return false;
+            }
+        }
+        true
+    }
+
     /// Feed the value's structure to `h`, the same in any process for equal plain data: constructors, scalars, strings,
     /// numbers, arrays, and the values of evaluated thunks and completed tasks. Returns `false` (the digest is not the
     /// value's) on closures, whose code is numbered per process, mutable cells, external objects, unevaluated thunks,

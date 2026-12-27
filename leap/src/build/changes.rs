@@ -165,11 +165,18 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let other = |records: Vec<Record>| records.into_iter().filter(|r| r.module_use().is_none() && !record_name(r).is_some_and(|n| added.contains(&n)
         || changed.contains(&n) && matches!(r, Record::DeclRanges { .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq, _)))).collect::<Vec<_>>();
     let (old_records, new_records) = (other(old_records), other(new_records));
-    for i in 0..old_records.len().max(new_records.len()) {
-        match (old_records.get(i), new_records.get(i)) {
-            (Some(a), Some(b)) if a == b => {}
-            (Some(Record::DeclRanges { name: a, .. }), Some(Record::DeclRanges { name: b, .. })) if a == b => moved = true,
-            (a, b) => return Err(format!("records, {}", format!("{:?}", a.or(b).expect("a record")).split([' ', '{']).next().unwrap_or_default())),
+    if old_records.len() != new_records.len() {
+        let kinds = |of: &[Record], other: &[Record]| {
+            let other: FxHashSet<String> = other.iter().map(|r| format!("{r:?}")).collect();
+            of.iter().map(|r| format!("{r:?}")).filter(|r| !other.contains(r)).map(|r| r.split([' ', '{', ',']).next().unwrap_or_default().to_owned()).collect::<BTreeSet<_>>()
+        };
+        return Err(format!("records, gone {:?}, new {:?}", kinds(&old_records, &new_records), kinds(&new_records, &old_records)));
+    }
+    for (a, b) in old_records.iter().zip(&new_records) {
+        match (a, b) {
+            (a, b) if a == b => {}
+            (Record::DeclRanges { name: a, .. }, Record::DeclRanges { name: b, .. }) if a == b => moved = true,
+            (a, _) => return Err(format!("records, {}", format!("{a:?}").split([' ', '{']).next().unwrap_or_default())),
         }
     }
 
@@ -199,19 +206,21 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let hashes = |of: &FxHashSet<Name>| of.iter().map(|&n| names.lean_hash(n)).collect::<FxHashSet<u64>>();
     let (added_hashes, changed_hashes) = (hashes(&added), hashes(&changed));
     let mut differing = BTreeSet::new();
+    let mut equal = FxHashSet::default();
+    let mut same_data = |a: Ref<'static>, b: Ref<'static>| a.same_plain_data(b, &mut equal);
     for (old, new) in old_entries.iter().zip(&new_entries) {
         let order = |t: &Tables| t.iter().map(|(ext, _)| ext.clone()).filter(|ext| !is_by_name(ext) && ext != MODULE_USES && ext != MODULE_DOCS).collect::<Vec<_>>();
         if order(old) != order(new) { return Err("the extensions with entries".into()); }
         for ext in old.iter().chain(new).map(|(ext, _)| ext.as_str()).collect::<BTreeSet<_>>() {
             let (a, b) = (old.iter().find(|(e, _)| e == ext).map(|e| e.1), new.iter().find(|(e, _)| e == ext).map(|e| e.1));
-            if let (Some(a), Some(b)) = (a, b) && a.structurally_equal(b) { continue; }
+            if let (Some(a), Some(b)) = (a, b) && same_data(a, b) { continue; }
             differing.insert(ext.to_owned());
             if ext == MODULE_USES { other_uses = true; continue; }
             if ext == MODULE_DOCS {
                 // An entry is the text and its place.
                 let texts = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements).map(|e| e.field(0)).collect::<Vec<_>>();
                 let (a, b) = (texts(a), texts(b));
-                if a.len() != b.len() || !a.iter().zip(&b).all(|(a, b)| a.structurally_equal(*b)) { return Err("the module's documentation".into()); }
+                if a.len() != b.len() || !a.iter().zip(&b).all(|(&a, &b)| same_data(a, b)) { return Err("the module's documentation".into()); }
                 moved = true;
                 continue;
             }
@@ -225,8 +234,8 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
             let (a, b) = (left(a), left(b));
             if a.len() != b.len() { return Err(format!("entries of {ext}")); }
             for (x, y) in a.iter().zip(&b) {
-                if x.structurally_equal(*y) { continue; }
-                if ext == RANGES && x.field(0).structurally_equal(y.field(0)) { moved = true; continue; }
+                if same_data(*x, *y) { continue; }
+                if ext == RANGES && same_data(x.field(0), y.field(0)) { moved = true; continue; }
                 return Err(format!("entries of {ext}"));
             }
         }

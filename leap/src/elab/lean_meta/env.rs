@@ -15416,6 +15416,24 @@ fn entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize) -> R<()> {
     Ok(())
 }
 
+/// Lean code gets the entries of extension `ext` that the imported module of index `m` holds: its mark matters only where
+/// that module's entries changed. The modules of the toolchain's image are the same in every build that keeps a module.
+#[inline]
+fn module_entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize, m: Ref<'_>) -> R<()> {
+    if !crate::asked::on() { return Ok(()); }
+    let current = rt.elab().module;
+    let src = if m.is_scalar() { imported(rt, current)?.srcs.get(m.unbox()).map(|s| s.0) } else { None };
+    match src {
+        Some(Src::Image(_)) => {}
+        Some(Src::Build(module, _)) => if let Some(name) = persistent_ext_name(rt, ext)? && crate::build::changes::is_by_name(&name) {
+            let module = rt.elab().m.st_ref().names.display(module);
+            crate::asked::listed(&format!("{} in {module}", crate::asked::entries_of(&name)));
+        } else { entries_escape(rt, ext)?; },
+        None => entries_escape(rt, ext)?,
+    }
+    Ok(())
+}
+
 /// Lean code gets the state of the persistent extension `ext`, which holds imported entries unless the extension makes
 /// it of the module's own alone.
 #[inline]
@@ -15845,7 +15863,7 @@ lean_rt::prim! {
     /// `importedEntries` across every imported module.
     fn get_module_entries[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Ref, m: Ref, level: u8) -> Obj {
         let checked = Env::resolve(rt, env)?;
-        entries_escape(rt, ext_idx(ext.field(0)))?;
+        module_entries_escape(rt, ext_idx(ext.field(0)), m)?;
         let exts = if level == 0 { checked.exts() } else { checked.get().field(1) };
         if lean_states(exts) {
             return rt.fallback_fn((inst, ext, env, m, level));
@@ -15896,6 +15914,7 @@ lean_rt::prim! {
     /// building `irBaseExts` across every imported module.
     fn get_module_ir_entries[C: Core](rt: H<C>, inst: Obj, ext: Ref, env: Ref, m: Ref) -> Obj {
         let checked = Env::resolve(rt, env)?;
+        module_entries_escape(rt, ext_idx(ext.field(0)), m)?;
         let ir_exts = checked.kernel().field(4);
         if lean_states(ir_exts) {
             return rt.fallback_fn((inst, ext, env, m));
