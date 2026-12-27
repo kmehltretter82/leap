@@ -179,7 +179,7 @@ pub(super) struct Selection {
     added_at: BoundConstants,
     main_module: Option<ModuleId>,
     order: crate::shared::Shared<Vec<(ModuleId, bool)>>,
-    scope_log: Shared<Vec<ScopeOp>>,
+    scope_log: Shared<Vec<super::LoggedScopeOp>>,
     scope_seen: Shared<FxHashMap<usize, usize>>,
     initial: Shared<rustc_hash::FxHashSet<usize>>,
     replay_local: Shared<rustc_hash::FxHashSet<usize>>,
@@ -585,23 +585,6 @@ pub(super) fn extensions_loaded<C: Core>(rt: &Rt<H<C>>) -> bool {
 
 pub(in crate::elab::lean_meta) fn cell_context<C: Core>(rt: &Rt<H<C>>) -> &usize { &rt.host.exts.realizations.invocation }
 
-/// Enter a fresh cell-context invocation so `ST.Ref`s allocated during the scope (including inline
-/// native `Form::RefMk` allocations) carry a distinct `cell_context` in `[cmd_inv, BOOTSTRAP_CONTEXT)`,
-/// while pre-existing cells fall back to the slow path on native writes and are distinguishable from local state.
-pub(in crate::elab::lean_meta) fn enter_cell_invocation<C: Core>(rt: &mut Rt<H<C>>) -> (usize, usize) {
-    let scopes = &mut rt.host.exts.realizations;
-    scopes.next_invocation = scopes.next_invocation.checked_add(1).expect("realization context identities");
-    assert!(scopes.next_invocation < BOOTSTRAP_CONTEXT);
-    let next = scopes.next_invocation;
-    let prev = std::mem::replace(&mut scopes.invocation, next);
-    (prev, next)
-}
-
-/// Restore the cell-context invocation saved by [`enter_cell_invocation`].
-pub(in crate::elab::lean_meta) fn leave_cell_invocation<C: Core>(rt: &mut Rt<H<C>>, prev: usize) {
-    rt.host.exts.realizations.invocation = prev;
-}
-
 pub(super) fn with_epoch_data(env: super::Env<'_>, epoch: usize) -> usize { env.scope() << SCOPE_BITS | epoch }
 
 pub(super) fn epoch(data: usize) -> usize { data & EPOCH_MASK }
@@ -865,6 +848,16 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
 /// The imports of a program's `importModules` that name its import root: each import (module, public, all, meta),
 /// the import level, the trust level and whether with the extensions.
 pub(super) type ImportKey = (Vec<(Name, bool, bool, bool)>, super::OLeanLevel, u32, bool);
+
+/// A live import root with exactly this array of module parts, outside the current scope.
+pub(super) fn import_scope(exts: &Exts, data: Ref<'_>) -> Option<usize> {
+    exts.realizations.import_roots.values().find_map(|(ctx, _)| {
+        let id = ctx._slot.id;
+        let imports = exts.headers.get(&ctx.module.0)?;
+        (id != exts.realizations.active && imports.from_modules
+            && imports.header.ref_handle().field(7).same(data)).then_some(id)
+    })
+}
 
 /// The environment of the import root of `key` a program's `importModules` made before, if any, with the realization
 /// options `opts` (borrowed): the import of the same modules again, at the same level and trust, with or without the
@@ -1249,7 +1242,10 @@ fn retag_exts<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, from_id: usize, to_id: 
     } else if v > 0 && v & FROZEN == 0 && rt.host.exts.version_scopes[v - 1] == from_id {
         let states = rt.host.exts.versions[v - 1].clone();
         let marks = rt.host.exts.version_records[v - 1].clone();
-        Ok(rt.host.exts.push_marked_version(states, to_id, marks))
+        let changes = rt.host.exts.scope_changes(v);
+        let version = rt.host.exts.push_marked_version(states, to_id, marks);
+        rt.host.exts.set_scope_changes(&version, changes);
+        Ok(version)
     } else {
         Ok(exts.to_owned())
     }
@@ -1915,6 +1911,18 @@ mod tests {
                 let env = super::Env::lean(reused.borrow());
                 assert!(old.borrow().same(rt.host.exts.headers[&root.0].header.ref_handle().field(7)));
                 let projected = imported_projection(env);
+                // A caller outside the import root reads the exported axiom, even though
+                // the declaration in the caller's own directory is a definition.
+                let map = projected.ref_handle();
+                let missing = super::super::super::syntax::lean_name_owned(&mut rt.host, consumer);
+                let found = imported_lookup::<_, true>(rt, map, || cache.borrow(), missing.borrow()).unwrap();
+                assert_eq!(found.index().unwrap(), None);
+                let found = imported_lookup::<_, false>(rt, map, || cache.borrow(), name.borrow()).unwrap();
+                assert_eq!(found.index().unwrap(), Some(0));
+                let found = imported_lookup::<_, true>(rt, map, || cache.borrow(), name.borrow()).unwrap();
+                let entry = found.value(&mut rt.host).unwrap();
+                assert_eq!(entry.borrow().erase().field(0).field(0).obj_tag(), 0);
+                assert!(map.external::<ImportedConstsHandle>().unwrap().get().materialized.get().is_none());
                 with_scope(rt, env.scope(), |rt| {
                     rt.elab().m.set_hidden_names(&[n]);
                     let found = imported_lookup::<_, true>(rt, projected.ref_handle(), || cache.borrow(), name.borrow())?;
