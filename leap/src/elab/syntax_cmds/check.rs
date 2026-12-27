@@ -131,7 +131,7 @@ impl Host for Checker<'_> {
     fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.e.syntax_value(v, ty, decl, attrs)
     }
-    fn decl_export(&self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+    fn decl_export(&mut self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
         self.e.syntax_export(c, attrs)
     }
     fn regular_hints(&self, value: crate::expr::Expr) -> crate::env::Hints {

@@ -745,7 +745,9 @@ impl<C: Core> Elab<C> {
         self.suppress_tactic_hygiene = suppressed;
         self.m.leave_view(view);
         self.set_exporting(exporting);
-        self.merge_realized(key, fresh_made.as_deref().unwrap_or_default());
+        if let Some(made) = fresh_made {
+            self.merge_realized(key, &made);
+        }
         self.aux_name_idx += 1;
         r
     }
@@ -1039,7 +1041,7 @@ impl<C: Core> Elab<C> {
         &mut self, kind: DeclKind, ty: Expr, modifiers: &mut super::predef::Modifiers,
     ) -> R<bool> {
         let default = self.default_decl_exposure(kind, ty, modifiers)?;
-        self.warn_expose_attributes(modifiers, default)?;
+        self.warn_expose_attributes(&modifiers.attrs, default)?;
         let mut expose = false;
         let mut no_expose = false;
         modifiers.attrs.retain(|attr| {
@@ -1056,12 +1058,12 @@ impl<C: Core> Elab<C> {
         Ok(!no_expose && (expose || default))
     }
 
-    pub(super) fn warn_expose_attributes(&mut self, modifiers: &super::predef::Modifiers, exposed: bool) -> R<()> {
-        if modifiers.attrs.is_empty() { return Ok(()); }
+    pub(super) fn warn_expose_attributes(&mut self, attrs: &[Syntax], exposed: bool) -> R<()> {
+        if attrs.is_empty() { return Ok(()); }
         let warn_private = self.scope_option("warn.exposeOnPrivate").as_deref() != Some("false");
         let warn_redundant = self.scope_option("warn.redundantExpose").as_deref() != Some("false");
-        let has_expose = modifiers.attrs.iter().any(|a| self.attr_named(a, "expose"));
-        for attr in &modifiers.attrs {
+        let has_expose = attrs.iter().any(|a| self.attr_named(a, "expose"));
+        for attr in attrs {
             let reference = attr.arg(1);
             if !matches!(reference.head_info(), Some(crate::syntax::Info::Orig { .. })) {
                 continue;
@@ -1612,7 +1614,7 @@ impl<C: Core> Elab<C> {
     /// Publish the auxiliary declarations queued since `before` (`aux_decls[before..]`) into the command's
     /// environment, as `runTermElabM` does for `variable`, `example`, and `replaceBinderAnnotation`.
     pub(super) fn publish_aux_decls_from(&mut self, before: usize) -> R<()> {
-        let made: Vec<AuxDecl> = self.aux_decls.drain_from(before).collect();
+        let made = self.drain_aux_decls(before);
         for a in made {
             let kind = a.const_kind(a.value);
             let c = crate::env::Const { name: a.name, lparams: a.lparams, ty: a.ty, kind, unsafe_: a.unsafe_ };
@@ -2469,6 +2471,9 @@ impl<C: Core> Elab<C> {
             let main = super::let_rec::MainDef { ref_: self.pre_def_ref(&decl), declaration: decl.clone(), name: self.decl_name, kind, example: self.in_example, header, value, fun_local, var_ids: var_ids.clone(), used: used_for_thm, user_univs, modifiers, termination };
             return self.add_on_branch(branch, |me| me.let_rec_closure(vec![main]));
         }
+        // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`)
+        // before `withUsed` and `MutualClosure.main` (`MutualDef.lean:1125`), matching the four passes in stock.
+        let value = self.m.instantiate_mvars(value);
         let used: Vec<u32> = match used_for_thm {
             Some(u) => u,
             None => self.used_vars(&var_ids, &[header, value]),
@@ -2526,7 +2531,8 @@ impl<C: Core> Elab<C> {
             }
             self.effects.parser.truncate(parser);
             self.restore_syntax(syntax);
-            self.end_lean_scopes(lean_scopes);
+            let ended = self.end_lean_scopes(lean_scopes);
+            return result.and_then(|value| ended.map(|()| value));
         }
         result
     }

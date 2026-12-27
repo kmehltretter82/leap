@@ -456,7 +456,9 @@ impl Effects {
         let compilation = Compilation::capture(e, &mut terms);
         let mut aux = Vec::new();
         let mut entries = Vec::new();
-        for mut a in e.aux_decls.take() {
+        let [before, after] = e.drain_aux_decls_around(main);
+        let main = before.len();
+        for mut a in before.into_iter().chain(after) {
             a.ty = crate::env::strip_unexported_mdata(&mut e.m.st, a.ty);
             a.value = crate::env::strip_unexported_mdata(&mut e.m.st, a.value);
             let (c, refusal) = e.prepare_publication(a.constant(), a.kernel_replacement.take().map(|r| *r))
@@ -724,7 +726,7 @@ impl Job {
                     e.begin_predef_group(group).map_err(|ex| e.failure_text(ex))?;
                 }
             }
-            let main = proof.as_ref().map_or(e.aux_decls.len(), |p| p.aux_before);
+            let main = proof.as_ref().map_or(usize::MAX, |p| p.aux_before);
             let (mut output, roots) = Output::capture(e, self.frame.info_epoch, main, uses_before)?;
             if let Some(proof) = proof {
                 output.goals_accomplished = self.frame.opts.in_server && !e.task_had_err_or_sorry

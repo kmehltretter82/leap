@@ -881,7 +881,7 @@ impl<C: Core> Elab<C> {
                 self.elab_nested_command(&stx.args()[0])
             }).and_then(|_| {
                 self.take_macro_scopes(1);
-                self.end_local_scope(1);
+                self.end_local_scope(1)?;
                 self.elab_nested_command(&stx.args()[2])
             });
             self.take_macro_scopes(1);
@@ -967,7 +967,7 @@ impl<C: Core> Elab<C> {
             } else {
                 0
             };
-            self.end_local_scope(depth);
+            self.end_local_scope(depth)?;
             return Ok(());
         }
         if [k.namespace, k.section, k.noncomputable_section, k.end, k.open, k.variable, k.universe,
@@ -1013,12 +1013,25 @@ impl<C: Core> Elab<C> {
     /// Elaborate inside the macro's namespace. Local entries added by the declaration pass through its scopes
     /// (`end_local_scope`), while the namespace and the scoped entries it activated leave at `end`.
     fn with_declaration_namespace<T>(&mut self, open: &Syntax, ns: Name, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
-        self.scope_command(open)?;
+        let mark = self.command.scopes.len();
         let depth = self.m.st_ref().names.num_parts(ns);
-        self.end_local_scope(depth);
-        self.command.scope.sync(&mut self.m);
-        let result = f(self);
-        let ended = self.end_scopes(Some(ns));
+        let result = self.scope_command(open).and_then(|_| {
+            self.end_local_scope(depth)?;
+            self.command.scope.sync(&mut self.m);
+            f(self)
+        });
+        let ended = if self.command.scopes.len() == mark + depth {
+            self.end_scopes(Some(ns))
+        } else {
+            let mut r = Ok(());
+            while self.command.scopes.len() > mark {
+                let header = self.command.scopes.last().expect("opened scope").header;
+                if let Err(e) = self.end_scopes((!header.is_anon()).then_some(header)) && r.is_ok() {
+                    r = Err(e);
+                }
+            }
+            r
+        };
         result.and_then(|value| ended.map(|()| value))
     }
 
@@ -1035,6 +1048,7 @@ impl<C: Core> Elab<C> {
         self.realized_kernel_group_of.clear();
         self.new_entries.clear();
         self.module_matchers.clear();
+        self.task_made.clear();
         self.command_aux_name_idx = 1;
         self.module_aux_lemmas.clear();
         self.in_imported_realization = false;
@@ -1442,11 +1456,9 @@ impl<C: Core> Elab<C> {
         let private_proof = async_theorem && export == crate::modules::Exported::Absent;
         let main = (crate::env::Const { name, lparams: el.lparams.clone(), ty, kind, unsafe_: mods.arg(5).nargs() > 0 }, export, None, None);
         let mut consts = Vec::new();
-        let aux = self.aux_decls.take();
-        for (i, a) in aux.iter().enumerate() {
-            if i == el.aux_before {
-                consts.push(main.clone());
-            }
+        let [before, after] = self.drain_aux_decls_around(el.aux_before);
+        let main_at = before.len();
+        for a in before.iter().chain(&after) {
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));
             let kind = a.const_kind(value);
             // In the exported view, a proof's nested declarations are found through their theorem. A realization
@@ -1458,9 +1470,7 @@ impl<C: Core> Elab<C> {
             };
             consts.push((crate::env::Const { name: a.name, lparams: a.lparams.clone(), ty, kind, unsafe_: a.unsafe_ }, export, a.kernel_replacement.as_deref().cloned(), a.check_limit));
         }
-        if el.aux_before >= aux.len() {
-            consts.push(main);
-        }
+        consts.insert(main_at, main);
         // A theorem elaborated on a branch of its own has there what the module published since its proof began and
         // the auxiliary declarations made on the branch, with itself.
         if let Some(start) = self.proof_branch_starts.remove(&name) && self.branch_decls.contains(&name) {
@@ -2775,7 +2785,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `expandMacros` leaves the macro choices inside a `by` block to the tactic elaborator.
-    fn expand_attr_macros(&mut self, stx: &Syntax, depth: u32) -> R<Syntax> {
+    pub(super) fn expand_attr_macros(&mut self, stx: &Syntax, depth: u32) -> R<Syntax> {
         let crate::syntax::Node::Node(kind, args) = &*stx.0 else { return Ok(stx.clone()) };
         if *kind == self.k.by_tactic {
             return Ok(stx.clone());
@@ -2966,7 +2976,7 @@ impl<C: Core> Elab<C> {
                 return Ok(());
             }
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(start.aux_decls).collect();
+        let made = self.drain_aux_decls(start.aux_decls);
         self.commit_aux_info_since(start.aux_registrations);
         for a in made {
             let (ty, value) = (
@@ -2990,7 +3000,7 @@ impl<C: Core> Elab<C> {
         if self.aux_decls.len() <= before {
             return Ok(());
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(before).collect();
+        let made = self.drain_aux_decls(before);
         self.commit_aux_info();
         for a in made {
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));
@@ -3635,7 +3645,7 @@ impl<C: Core> Elab<C> {
                 let header = self.m.st().names.mk(Name::ANON, p);
                 let ns = self.m.st().names.mk(self.command.scope.ns, p);
                 self.push_scope(header, ns)?;
-                self.activate_scoped(ns);
+                self.activate_scoped(ns)?;
             }
             self.lean_meta_sync_macro_scopes();
         } else if k == self.k.section || k == self.k.noncomputable_section {
@@ -3688,7 +3698,7 @@ impl<C: Core> Elab<C> {
             self.process_open(&c.arg(1))?;
             for i in before..self.command.scope.active.len() {
                 let layer = self.m.local_entry_layer();
-                self.scope_effect(ParserEffect::Activate(self.command.scope.active[i], layer));
+                self.scope_effect(ParserEffect::Activate(self.command.scope.active[i], layer))?;
             }
             self.lean_meta_sync_macro_scopes();
         } else if k == self.k.variable {
@@ -3771,13 +3781,13 @@ impl<C: Core> Elab<C> {
     /// is registered as a namespace.
     fn push_scope(&mut self, header: Name, ns: Name) -> R<()> {
         self.register_namespace(ns)?;
+        let layer = self.m.local_entry_layer();
+        self.scope_effect(ParserEffect::PushScope(layer))?;
         let saved = self.command.scope.clone();
         let id = self.alloc_scope_id();
         self.command.scopes.push(OuterScope { id, header, saved, local_attrs_from: None });
         self.command.scope.simp_depth = self.command.scopes.len();
         self.command.scope.ns = ns;
-        let layer = self.m.local_entry_layer();
-        self.scope_effect(ParserEffect::PushScope(layer));
         Ok(())
     }
 
@@ -3840,15 +3850,15 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `activateScoped`: the scoped entries of `ns` active, for the elaborator and the parser.
-    pub(super) fn activate_scoped(&mut self, ns: Name) {
+    pub(super) fn activate_scoped(&mut self, ns: Name) -> R<()> {
         let layer = self.m.local_entry_layer();
         self.scope_open(ns);
-        self.scope_effect(ParserEffect::Activate(ns, layer));
+        self.scope_effect(ParserEffect::Activate(ns, layer))
     }
 
     /// A change of scopes, for the parser and, through the meta layer, for the scoped extensions of Lean's
     /// environment, which Lean code reads.
-    fn scope_effect(&mut self, e: ParserEffect) {
+    fn scope_effect(&mut self, e: ParserEffect) -> R<()> {
         use super::lean_meta::ScopeOp;
         let op = match &e {
             ParserEffect::PushScope(_) => ScopeOp::Push,
@@ -3857,21 +3867,26 @@ impl<C: Core> Elab<C> {
             ParserEffect::EndLocalScope(depth, _) => ScopeOp::DelimitsLocal(*depth),
             ParserEffect::Register(..) => unreachable!("a parser entry is not a scope change"),
         };
-        self.lean_meta_scope(op);
-        match e {
-            ParserEffect::PushScope(layer) => self.environment_scopes.push(layer),
-            ParserEffect::PopScope(layer) => self.environment_scopes.pop(layer),
-            _ => {}
+        if let ParserEffect::PopScope(layer) = e {
+            let res = self.lean_meta_scope(op);
+            self.environment_scopes.pop(layer);
+            self.effects.parser.push(e);
+            return res;
+        }
+        self.lean_meta_scope(op)?;
+        if let ParserEffect::PushScope(layer) = e {
+            self.environment_scopes.push(layer);
         }
         self.effects.parser.push(e);
+        Ok(())
     }
 
     /// Lean's `end_local_scope depth`: the innermost `depth` scopes stop delimiting local entries (`setDelimitsLocal`),
     /// for Lean's scoped extensions and the parser, and the local simp entries added in them belong to the scope
     /// outside them.
-    fn end_local_scope(&mut self, depth: usize) {
+    fn end_local_scope(&mut self, depth: usize) -> R<()> {
         let layer = self.m.local_entry_layer();
-        self.scope_effect(ParserEffect::EndLocalScope(depth, layer));
+        self.scope_effect(ParserEffect::EndLocalScope(depth, layer))?;
         let len = self.command.scopes.len();
         let d = depth.min(len);
         if d > 0 {
@@ -3902,6 +3917,7 @@ impl<C: Core> Elab<C> {
                 self.command.scopes[i].local_attrs_from.get_or_insert(mark);
             }
         }
+        Ok(())
     }
 
     /// Lean's `isNamespace`: a namespace of the imports, or one this file registered.
@@ -3944,7 +3960,7 @@ impl<C: Core> Elab<C> {
                 self.command.scope.add_local_attrs(added);
             }
             let layer = self.m.local_entry_layer();
-            self.scope_effect(ParserEffect::PopScope(layer));
+            self.scope_effect(ParserEffect::PopScope(layer))?;
         }
         self.command.scope.sync(&mut self.m);
         Ok(())
@@ -4012,8 +4028,8 @@ mod tests {
         e.push_scope(ns_b, ns_b).unwrap();
         push_local(&mut e, pre_b);
         // `end_local_scope 0` and over-deep `end_local_scope 99` must not panic; depth 2 clears both A and B.
-        e.end_local_scope(0);
-        e.end_local_scope(2);
+        e.end_local_scope(0).unwrap();
+        e.end_local_scope(2).unwrap();
         assert_eq!(e.command.scope.simp_depth, 0);
         push_local(&mut e, post_b);
         e.end_scopes(Some(ns_b)).unwrap();
@@ -4022,13 +4038,13 @@ mod tests {
         // A second nested scope C with `end_local_scope 1` must preserve both `post_b` and `post_c` in A.
         e.push_scope(ns_c, ns_c).unwrap();
         push_local(&mut e, pre_c);
-        e.end_local_scope(1);
+        e.end_local_scope(1).unwrap();
         assert_eq!(e.command.scope.simp_depth, 0);
         push_local(&mut e, post_c);
         e.end_scopes(Some(ns_c)).unwrap();
         push_local(&mut e, post_a);
         e.end_scopes(Some(ns_a)).unwrap();
-        e.end_local_scope(99);
+        e.end_local_scope(99).unwrap();
 
         let kept: Vec<Name> = e.command.scope.simproc_erasures.iter().map(|(n, _)| *n).collect();
         assert_eq!(kept, vec![post_b, post_c, post_a]);
@@ -4039,9 +4055,9 @@ mod tests {
         let y = e.m.n("Y");
         e.push_scope(ns_a, ns_a).unwrap();
         e.push_scope(ns_b, ns_b).unwrap();
-        e.end_local_scope(1);
+        e.end_local_scope(1).unwrap();
         push_local(&mut e, x);
-        e.end_local_scope(2);
+        e.end_local_scope(2).unwrap();
         push_local(&mut e, y);
         e.end_scopes(Some(ns_b)).unwrap();
         let in_a: Vec<Name> = e.command.scope.simproc_erasures.iter().map(|(n, _)| *n).collect();
@@ -4049,6 +4065,59 @@ mod tests {
         e.end_scopes(Some(ns_a)).unwrap();
         let outside: Vec<Name> = e.command.scope.simproc_erasures.iter().map(|(n, _)| *n).collect();
         assert_eq!(outside, vec![post_b, post_c, post_a, y]);
+    }
+
+    #[test]
+    fn with_declaration_namespace_closes_scopes_on_scope_op_error() {
+        use super::super::lean_meta::{FAIL_SCOPE_OP, ScopeOp};
+        struct ResetFail;
+        impl Drop for ResetFail {
+            fn drop(&mut self) {
+                FAIL_SCOPE_OP.with(|f| f.set(None));
+            }
+        }
+        let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Default::default());
+        let mut modules = crate::modules::Modules::empty();
+        modules.current = Some(modules.add_module(m.st.names.of("Example"), &[], false));
+        m.modules = Some(modules);
+        let mut e = Elab::new(m);
+        let ns = e.m.n("A.B");
+        let open = e.namespace_syntax(ns);
+
+        // Failing `end_local_scope` must still close the namespace opened for the declaration.
+        {
+            let _reset = ResetFail;
+            FAIL_SCOPE_OP.with(|f| f.set(Some(|op| matches!(op, ScopeOp::DelimitsLocal(_)))));
+            let mut ran = false;
+            let res = e.with_declaration_namespace(&open, ns, |_| {
+                ran = true;
+                Ok(())
+            });
+            assert!(res.is_err());
+            assert!(!ran);
+            assert!(e.command.scopes.is_empty());
+            assert_eq!(e.command.scope.ns, Name::ANON);
+        }
+
+        // Failing `activate_scoped` partway through `namespace A.B` must close the already-opened scope(s).
+        {
+            let _reset = ResetFail;
+            FAIL_SCOPE_OP.with(|f| f.set(Some(|op| matches!(op, ScopeOp::Activate(_)))));
+            let res = e.with_declaration_namespace(&open, ns, |_| Ok(()));
+            assert!(res.is_err());
+            assert!(e.command.scopes.is_empty());
+            assert_eq!(e.command.scope.ns, Name::ANON);
+        }
+
+        // Failing `push_scope` on the first part leaves no dangling scope.
+        {
+            let _reset = ResetFail;
+            FAIL_SCOPE_OP.with(|f| f.set(Some(|op| matches!(op, ScopeOp::Push))));
+            let res = e.with_declaration_namespace(&open, ns, |_| Ok(()));
+            assert!(res.is_err());
+            assert!(e.command.scopes.is_empty());
+            assert_eq!(e.command.scope.ns, Name::ANON);
+        }
     }
 }
 

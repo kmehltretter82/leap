@@ -3132,7 +3132,8 @@ enum CommandEntry {
 // A Lean command calls a native elaborator in its own scope and environment. The macro scopes continue from the
 // caller and back; the native elaborator and the Lean code it runs have metavariable versions of their own.
 fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cctx: Ref<'_, lean::CommandContext>, csref: Ref<'_, StRef<lean::CommandState>>, entry: CommandEntry) -> R<Obj<IoResult<Any>>> {
-    let stx = super::parser::stx_of(&mut rt.host, syntax)?;
+    let inp_addr = rt.host.source.borrow().addr();
+    let stx = super::parser::stx_of(&mut rt.host, syntax, inp_addr)?;
     let suppress = cctx.suppress_elab_errors();
     let check_deprecated = crate::elab::DeprecationCheck::of_lean_index(cctx.check_deprecated());
     // The command goes on in the caller's quotation context, from its state's contexts and macro scopes, and the state gets

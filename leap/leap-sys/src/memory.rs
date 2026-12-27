@@ -1,23 +1,35 @@
 //! The memory this process can take: the system's, within the limits of the cgroups it runs in.
-#![forbid(unsafe_code)]
+#![cfg_attr(not(target_os = "macos"), forbid(unsafe_code))]
+#[cfg(any(target_os = "linux", test))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// Parse the cgroup v2 relative path (`0::/...`) from `/proc/self/cgroup`.
+#[cfg(any(target_os = "linux", test))]
 fn cgroup_v2_rel(proc_cgroup: &str) -> Option<&str> {
     proc_cgroup.lines().find_map(|l| l.strip_prefix("0::"))
 }
 
 /// The calling process's cgroup v2 directory under `/sys/fs/cgroup`, if available.
 pub fn self_cgroup_v2_dir() -> Option<PathBuf> {
-    let cgroup = fs::read_to_string("/proc/self/cgroup").ok()?;
-    let rel = cgroup_v2_rel(&cgroup)?;
-    Some(Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let cgroup = fs::read_to_string("/proc/self/cgroup").ok()?;
+        let rel = cgroup_v2_rel(&cgroup)?;
+        Some(Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
+    }
 }
 
 /// Tighten `available` by every bounded cgroup v2 directory from `dir` up to and including `root` (which may itself
 /// carry `memory.max`/`memory.high` inside a cgroup namespace `0::/`), respecting both `memory.max` and `memory.high`
 /// and crediting reclaimable `inactive_file` pages bounded by `memory.current`.
+#[cfg(any(target_os = "linux", test))]
 fn cgroup_available_in(mut dir: PathBuf, root: &Path, mut available: u64) -> u64 {
     loop {
         let read = |f: &str| fs::read_to_string(dir.join(f)).ok();
@@ -38,6 +50,7 @@ fn cgroup_available_in(mut dir: PathBuf, root: &Path, mut available: u64) -> u64
 }
 
 /// Tighten `limit` by every bounded cgroup v2 directory's `memory.max`/`memory.high` from `dir` up to `root`.
+#[cfg(any(target_os = "linux", test))]
 fn cgroup_limit_in(mut dir: PathBuf, root: &Path, mut limit: u64) -> u64 {
     loop {
         let parse_limit = |f: &str| fs::read_to_string(dir.join(f)).ok().and_then(|s| s.trim().parse::<u64>().ok());
@@ -47,33 +60,96 @@ fn cgroup_limit_in(mut dir: PathBuf, root: &Path, mut limit: u64) -> u64 {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn macos_total_memory() -> Option<u64> {
+    let mut total = 0u64;
+    let mut size = size_of::<u64>();
+    // SAFETY: `sysctlbyname` writes at most `size` (8) bytes into `total`.
+    let rc = unsafe {
+        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut size, std::ptr::null_mut(), 0)
+    };
+    (rc == 0 && total > 0).then_some(total)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn macos_host_port() -> libc::mach_port_t {
+    static PORT: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    // SAFETY: `mach_host_self` returns a send right to the host port; caching it in a process-wide
+    // `OnceLock` acquires the port reference once instead of leaking a reference per call.
+    *PORT.get_or_init(|| unsafe { libc::mach_host_self() })
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn macos_available_memory() -> Option<u64> {
+    let total = macos_total_memory()?;
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: `host_statistics64` fills the plain C struct `vm_statistics64` on the cached host port.
+    let (rc, vm) = unsafe {
+        let mut vm: libc::vm_statistics64 = std::mem::zeroed();
+        let rc = libc::host_statistics64(macos_host_port(), libc::HOST_VM_INFO64, (&raw mut vm).cast(), &mut count);
+        (rc, vm)
+    };
+    if rc != 0 {
+        return None;
+    }
+    let page = crate::mmap::page_size() as u64;
+    let used = u64::from(vm.internal_page_count).saturating_sub(u64::from(vm.purgeable_count))
+        + u64::from(vm.wire_count)
+        + u64::from(vm.compressor_page_count);
+    Some(total.saturating_sub(used.saturating_mul(page)))
+}
+
 /// The total memory budget of this machine or cgroup: `MemTotal`, bounded by any enclosing cgroup v2 limit.
 pub fn total_memory() -> u64 {
-    let meminfo = fs::read_to_string("/proc/meminfo").expect("read /proc/meminfo");
-    let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
-        .expect("MemTotal") * 1024;
-    match self_cgroup_v2_dir() {
-        Some(dir) => cgroup_limit_in(dir, Path::new("/sys/fs/cgroup"), total),
-        None => total,
+    #[cfg(target_os = "macos")]
+    {
+        macos_total_memory().expect("hw.memsize")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let meminfo = fs::read_to_string("/proc/meminfo").expect("read /proc/meminfo");
+        let total = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<u64>().ok())
+            .expect("MemTotal") * 1024;
+        match self_cgroup_v2_dir() {
+            Some(dir) => cgroup_limit_in(dir, Path::new("/sys/fs/cgroup"), total),
+            None => total,
+        }
     }
 }
 
 /// The memory this process can still take: the system's available memory, within the limit of each cgroup it runs in (its
 /// headroom there counts the inactive file pages, which the kernel reclaims first).
 pub fn available_memory() -> u64 {
-    try_available_memory().expect("MemAvailable in /proc/meminfo")
+    #[cfg(target_os = "macos")]
+    {
+        try_available_memory().expect("available memory from host_statistics64")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        try_available_memory().expect("MemAvailable in /proc/meminfo")
+    }
 }
 
 /// [`available_memory`], or `None` where the system does not tell: `/proc/meminfo` cannot be read or lacks the figure.
 pub fn try_available_memory() -> Option<u64> {
-    let available = mem_available(&fs::read_to_string("/proc/meminfo").ok()?)?;
-    Some(match self_cgroup_v2_dir() {
-        Some(dir) => cgroup_available_in(dir, Path::new("/sys/fs/cgroup"), available),
-        None => available,
-    })
+    #[cfg(target_os = "macos")]
+    {
+        macos_available_memory()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let available = mem_available(&fs::read_to_string("/proc/meminfo").ok()?)?;
+        Some(match self_cgroup_v2_dir() {
+            Some(dir) => cgroup_available_in(dir, Path::new("/sys/fs/cgroup"), available),
+            None => available,
+        })
+    }
 }
 
 /// The bytes of the `MemAvailable` line of `/proc/meminfo`'s text.
+#[cfg(any(target_os = "linux", test))]
 fn mem_available(meminfo: &str) -> Option<u64> {
     meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<u64>().ok())?.checked_mul(1024)
 }

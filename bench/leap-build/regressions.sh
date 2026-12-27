@@ -13,7 +13,7 @@ name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
 [[ $name =~ ^[0-9a-f]{64}$ ]] || { echo "leapmeta-key.py dir HEAD: not a set name: $name" >&2; exit 2; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-export ELAN_HOME=${ELAN_HOME:-$HOME/.elan} LEAP_TOOLCHAIN=$scratch/deps/leap/$name
+export ELAN_HOME=${ELAN_HOME:-$HOME/.elan} LEAN_TOOLCHAIN LEAP_TOOLCHAIN=$scratch/deps/leap/$name
 mkdir "$work/home"
 export HOME=$work/home
 unset LEAP_BUILD_CACHE LEAN_PATH LEAP_LEAN_PATH

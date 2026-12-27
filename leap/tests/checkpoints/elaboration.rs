@@ -847,6 +847,21 @@ fn forwarded_syntax_and_verso_section_var_docs() {
     check_project(&[("Aeneas", include_str!("../fixtures/forwarded_syntax_and_verso_doc.lean"))]);
 }
 
+/// Native scope operations (`section`, `end`, `open`, `… in`) running inside forwarded Lean commands
+/// (including Verso doc blocks) update scoped extensions already present in `forwarded_exts`.
+#[test]
+fn forwarded_scope_ops() {
+    check_project(&[("Aeneas", include_str!("../fixtures/forwarded_scope_ops.lean"))]);
+}
+
+/// `instantiateMVars` matches stock's single-pass write-back without re-checking resolvability,
+/// and `elab` commands run the post-`elabFunValues` / pre-decl `instantiateMVars` passes like
+/// stock `elabMutualDef` so nested delayed metavariables resolve before the metavariable check.
+#[test]
+fn delayed_mvar_elab_matches_stock() {
+    check_project(&[("Aeneas", include_str!("../fixtures/delayed_mvar_elab.lean"))]);
+}
+
 /// `elab` compares its category as written, with the macro scopes an identifier in a quotation has.
 #[test]
 fn elab_compares_the_category_with_its_macro_scopes() {
@@ -2270,5 +2285,189 @@ end OuterLayerTest
             stock_stdout.contains(expected),
             "missing `{expected}` in stock output:\n{stock_stdout}"
         );
+    }
+}
+
+#[test]
+fn syntax_command_expose_attributes_match_stock() {
+    // 1. Minimal module-file repro (#1147) plus all syntax-extending commands with @[expose]/@[no_expose],
+    //    warning parity across module sections/local/options, attribute macro expansion, and error parity.
+    let minimal = r##"module
+public meta import Lean.Elab.Command
+
+@[expose] elab "#hello" : command => pure ()
+"##;
+
+    let mod_defs = r##"module
+public meta import Lean.Elab.Command
+
+private meta def secretCmd : Lean.Elab.Command.CommandElab := fun _ => pure ()
+macro "my_expose" : attr => `(attr| expose)
+
+@[expose] syntax (name := expStx) "#expStx" : command
+syntax (name := hidStx) "#hidStx" : command
+@[no_expose] syntax (name := noExpStx) "#noExpStx" : command
+@[expose] local syntax (name := locExpStx) "#locExpStx" : command
+@[no_expose] local syntax (name := locNoExpStx) "#locNoExpStx" : command
+
+@[expose] elab (name := expElab) "#expElab" : command => do
+  secretCmd (← pure Lean.Syntax.missing)
+elab (name := hidElab) "#hidElab" : command => pure ()
+@[no_expose] elab (name := noExpElab) "#noExpElab" : command => pure ()
+@[expose] local elab "#locExpElab" : command => pure ()
+@[my_expose] elab (name := macExpElab) "#macExpElab" : command => pure ()
+
+@[expose] macro (name := expMac) "#expMac" : command => `(def _m1 := 1)
+macro (name := hidMac) "#hidMac" : command => `(def _m2 := 1)
+@[no_expose] macro (name := noExpMac) "#noExpMac" : command => `(def _m3 := 1)
+@[expose] local macro "#locExpMac" : command => `(def _m4 := 1)
+
+@[expose] notation (name := expNot) "⟪" x "⟫" => x
+notation (name := hidNot) "⟨⟨" x "⟩⟩" => x
+@[no_expose] notation (name := noExpNot) "⦃" x "⦄" => x
+@[expose] local notation "⟦" x "⟧" => x
+
+@[expose] infixl:65 (name := expInf) " ⊕₁ " => Nat.add
+infixl:65 (name := hidInf) " ⊕₂ " => Nat.add
+@[no_expose] infixl:65 (name := noExpInf) " ⊕₃ " => Nat.add
+@[expose] prefix:75 (name := expPref) "♯₁" => Nat.succ
+
+@[expose] elab_rules : command | `(expStx| #expStx) => pure ()
+@[no_expose] elab_rules : command | `(hidStx| #hidStx) => pure ()
+@[expose] local elab_rules : command | `(locExpStx| #locExpStx) => pure ()
+elab_rules : command | `(noExpStx| #noExpStx) => do
+  secretCmd (← pure Lean.Syntax.missing)
+
+/--
+error: Unknown identifier `secretCmd`
+
+Note: A private declaration `secretCmd` (from the current module) exists but would need to be public to access here.
+-/
+#guard_msgs in
+@[expose] elab_rules : command | `(expStx| #expStx) => do
+  secretCmd (← pure Lean.Syntax.missing)
+
+@[expose] macro_rules | `(expStx| #expStx) => `(def _r1 := 1)
+@[no_expose] macro_rules | `(hidStx| #hidStx) => `(def _r2 := 1)
+@[expose] local macro_rules | `(locExpStx| #locExpStx) => `(def _r3 := 1)
+@[expose] macro_rules (kind := expStx) | _x => `(def _r4 := 1)
+@[no_expose] macro_rules (kind := hidStx) | _x => `(def _r5 := 1)
+@[expose] local macro_rules (kind := expStx) | _x => `(def _r6 := 1)
+
+@[expose] public meta section
+@[expose] elab (name := secExpElab) "#secExpElab" : command => pure ()
+@[no_expose] elab (name := secNoExpElab) "#secNoExpElab" : command => pure ()
+@[expose, no_expose] elab (name := secBothElab) "#secBothElab" : command => pure ()
+elab (name := secDefElab) "#secDefElab" : command => pure ()
+end
+
+@[expose] public section
+@[expose] elab "#pubSecExpElab" : command => pure ()
+@[no_expose] elab "#pubSecNoExpElab" : command => pure ()
+end
+
+set_option warn.exposeOnPrivate false in
+@[expose] local elab "#optPriv" : command => pure ()
+
+set_option warn.redundantExpose false in
+@[no_expose] elab "#optRed" : command => pure ()
+
+/-- error: Scoped attributes must be used inside namespaces -/
+#guard_msgs in
+@[scoped expose] elab "#scopedOutside" : command => pure ()
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] axiom badAx : Nat
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] theorem badThm : True := trivial
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] inductive BadInd where | mk
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] structure BadStr where x : Nat
+
+def badTarget : Nat := 1
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+attribute [expose] badTarget
+
+/-- error: Cannot add attribute `[no_expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+attribute [no_expose] badTarget
+"##;
+
+    // 2. Non-module file: @[expose]/@[no_expose] warn outside a `module` file on all syntax commands.
+    let non_module = r##"import Lean.Elab.Command
+
+@[expose] syntax (name := nmStx) "#nmStx" : command
+@[no_expose] syntax (name := nmStx2) "#nmStx2" : command
+@[expose] elab "#nmElab" : command => pure ()
+@[no_expose] elab "#nmElab2" : command => pure ()
+@[expose] macro "#nmMac" : command => `(def _nm1 := 1)
+@[expose] notation "⟪" x "⟫" => x
+@[expose] infixl:65 " ⊕₄ " => Nat.add
+@[expose] elab_rules : command | `(nmStx| #nmStx) => pure ()
+@[expose] macro_rules
+  | `(nmStx| #nmStx) => `(def _nm2 := 1)
+  | `(nmStx2| #nmStx2) => `(def _nm3 := 1)
+"##;
+
+    // 3. Consumer module checking which generated definitions actually exposed their bodies.
+    let consumer = r##"module
+public meta import CompPoly.Fields.BLS12_377
+public meta import CompPoly.Fields.BLS12_381
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let names := [
+    `expStx, `hidStx, `noExpStx,
+    `expElab, `hidElab, `noExpElab, `macExpElab,
+    `expMac, `hidMac, `noExpMac,
+    `expNot, `hidNot, `noExpNot,
+    `expInf, `hidInf, `noExpInf, `expPref,
+    `secExpElab, `secNoExpElab, `secBothElab, `secDefElab
+  ]
+  for n in names do
+    let hasVal : Bool := match env.find? n with
+      | some (.defnInfo _) => true
+      | _ => false
+    logInfo m!"{n}={hasVal}"
+"##;
+
+    let project = check_project(&[
+        ("CompPoly.Fields.BLS12_377", minimal),
+        ("CompPoly.Fields.BLS12_381", mod_defs),
+        ("CompPoly", consumer),
+    ]);
+    check_project(&[("CompPoly", non_module)]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    for expected in [
+        "expStx=true",
+        "hidStx=false",
+        "noExpStx=false",
+        "expElab=true",
+        "hidElab=false",
+        "macExpElab=true",
+        "expMac=true",
+        "hidMac=false",
+        "expNot=true",
+        "hidNot=false",
+        "expInf=true",
+        "hidInf=false",
+        "expPref=true",
+        "secExpElab=true",
+        "secNoExpElab=false",
+        "secBothElab=false",
+        "secDefElab=true",
+    ] {
+        assert!(messages.contains(expected), "missing `{expected}` in:\n{messages}");
     }
 }

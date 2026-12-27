@@ -1267,18 +1267,18 @@ impl<C: Core> Elab<C> {
         use super::lean_meta::ScopeOp;
         let saved = self.command.scope.clone();
         let before = self.command.scope.active.len();
-        self.lean_meta_scope(ScopeOp::Push);
+        self.lean_meta_scope(ScopeOp::Push)?;
         let r = self.process_open(decl).and_then(|()| {
             for i in before..self.command.scope.active.len() {
-                self.lean_meta_scope(ScopeOp::Activate(self.command.scope.active[i]));
+                self.lean_meta_scope(ScopeOp::Activate(self.command.scope.active[i]))?;
             }
             self.command.scope.sync(&mut self.m);
             f(self)
         });
-        self.lean_meta_scope(ScopeOp::Pop);
+        let pop = self.lean_meta_scope(ScopeOp::Pop);
         self.command.scope = saved;
         self.command.scope.sync(&mut self.m);
-        r
+        r.and_then(|value| pop.map(|()| value))
     }
 
     /// `refine_lift e`: `focus (refine no_implicit_lambda% e; rotate_right)`, the last new goal (the body's `?_`)
@@ -1948,7 +1948,7 @@ impl<C: Core> Elab<C> {
     /// tactic `match` as `refine no_implicit_lambda% (match …)` (`evalMatch`).
     fn intro_pattern(&mut self, t: &Syntax, goals: &mut Goals) -> R<()> {
         let name = self.macro_scoped("h");
-        let h = Syntax::with_info(crate::syntax::Node::Ident(name, vec![]), t.synth_info());
+        let h = Syntax::with_info(crate::syntax::Node::Ident(name, crate::syntax::IdentMeta::EMPTY), t.synth_info());
         let intro = self.ds_tac_intro(h.clone());
         let discr = Syntax::node(self.k.explicit, vec![Syntax::atom("@"), h.clone()]);
         let hole = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::node(self.k.hole, vec![Syntax::atom("_")])]);
