@@ -13,8 +13,14 @@ run_part() {
   shift
   echo "$(date -u +%T) $name"
   mkdir -p "$out/$name"
-  PYTHONUNBUFFERED=1 python3 -B bench/file-build/dependencies.py "$out/$name" "$@" > "$out/$name.out" 2>&1 ||
-    { tail -n 80 "$out/$name.out" | cut -c1-400; echo "release/macos/set.sh: $name failed" >&2; exit 1; }
+  PYTHONUNBUFFERED=1 python3 -B bench/file-build/dependencies.py "$out/$name" "$@" > "$out/$name.out" 2>&1 || {
+    head -n 40 "$out/$name.out" | cut -c1-400
+    echo "--- tail ---"
+    tail -n 60 "$out/$name.out" | cut -c1-400
+    [ ! -f "$out/$name/build/status.jsonl" ] || { echo "--- status.jsonl head ---"; head -n 10 "$out/$name/build/status.jsonl" | cut -c1-400; }
+    echo "release/macos/set.sh: $name failed" >&2
+    exit 1
+  }
 }
 run_part toolchain toolchain
 run_part core core --parser-bootstrap "$out/toolchain/set"

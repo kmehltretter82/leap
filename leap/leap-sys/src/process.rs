@@ -549,8 +549,9 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
         let _ = writeln!(std::io::stderr(), "[leap-pdeathsig] kevent register ppid={ppid} failed: {e}");
         return false;
     }
-    // SAFETY: `getppid` verifies the parent did not exit before registration completed.
-    if unsafe { libc::getppid() } != ppid {
+    // Verify `ppid` is still alive after registering `EVFILT_PROC` (`ppid` may be a grandparent when forked by the
+    // macOS kernel spawner, so check `pid_alive` rather than `getppid() == ppid`).
+    if !pid_alive(ppid as u32, true) {
         return false;
     }
     let ready = Arc::new((Mutex::new(false), Condvar::new()));

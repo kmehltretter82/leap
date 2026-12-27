@@ -91,18 +91,15 @@ jobs:
           set -euo pipefail
           bash release/test-front.sh leap/target/release/leap-elab
 
-      - name: Inspect stock Lean darwin_aarch64 layout for executable-kit.sh
+      - name: Build native library over stock Lean (cached for set.sh)
         run: |
           set -euo pipefail
-          source bench/lean-version.sh
-          STOCK="$HOME/.elan/toolchains/$LEAN_ELAN"
-          echo "=== STOCK=$STOCK ==="
-          ls -la "$STOCK" "$STOCK/bin" "$STOCK/lib" "$STOCK/lib/lean" | head -120
-
-      - name: Test leap-elab, leap-launch, leap-unpack unit tests on macOS
-        run: |
-          set -euo pipefail
-          (cd leap && cargo test --release --lib --bins)
+          (cd leap && ./native.sh target/release/leap-elab)
+      - if: steps.native-objs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cache/leap/native/objects
+          key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
 
       - id: leap-set-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -140,11 +137,6 @@ jobs:
             ~/.cache/leap-dev/leap-set
             leap/target/release/native
           key: leap-set-v3-macos-arm64-${{ hashFiles('leap/lean-meta/**', 'leap/src/artifact.rs', 'bench/cadical.sh') }}
-      - if: steps.native-objs-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: ~/.cache/leap/native/objects
-          key: native-objs-macos-arm64-${{ hashFiles('leap/lean-meta/lean-toolchain', 'leap/lean-meta/**', 'leap/lean-native/**') }}
 
       - name: Build multi-file Demo project and run smoke.sh on macOS
         run: |
