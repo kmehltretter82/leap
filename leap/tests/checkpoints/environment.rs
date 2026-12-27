@@ -9162,6 +9162,111 @@ run_cmd do
     );
 }
 
+/// `lean --server` finds the imports of a file outside any Lake project as Lean's does (#1053): in the project of its own
+/// directory, or else through `LEAN_PATH`, whose projects don't configure the file. The projects are built by leap, and by
+/// stock's Lake for both servers.
+#[test]
+fn lsp_files_outside_a_project_import_from_the_servers_directory_or_lean_path() {
+    use std::fs;
+    const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lsp_outside_files.py");
+    let fixture = Project::temporary("lsp_outside_files");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    std::os::unix::fs::symlink(&leap, shims.join("lean")).unwrap();
+    let run = |own: bool, command: &mut Command| {
+        if own { command.env("HOME", &leap_home).env("LEAP_BUILD_CACHE", run_cache()); }
+        if !command.get_envs().any(|(name, _)| name == "LAKE_NO_CACHE") { command.env("LAKE_NO_CACHE", "1"); }
+        let out = run_fixture_command(command.env("ELAN_HOME", &elan).env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_INSTR", "1").env("TOOLCHAIN", env!("LEAN_TOOLCHAIN")).env("SYSROOT", stock.parent().unwrap()).env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+        assert!(out.status.success(), "{command:?}:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let python = |args: &[&std::ffi::OsStr]| { let mut c = Command::new("python3"); c.args(["-B", SCRIPT]).args(args); c };
+    let messages = |built_by_leap: bool, own: bool, lean: &std::path::Path| -> std::collections::BTreeMap<String, Vec<String>> {
+        let projects = root.join(if built_by_leap { "leap" } else { "stock" });
+        let project = projects.join("new-value");
+        let source = project.join("Lib/Basic.lean");
+        if !projects.exists() {
+            run(false, &mut python(&["make".as_ref(), projects.as_ref()]));
+            for project in run(false, &mut python(&["projects".as_ref()])).lines() {
+                let build = if built_by_leap { leap.clone() } else { stock.join("lake") };
+                run(built_by_leap, Command::new(build).current_dir(projects.join(project)).arg("build"));
+            }
+            // A package at a Git revision, and one after it that differs in an option alone: the pin moves from the one to the other.
+            let (package, pinned) = (projects.join("package"), projects.join("pinned"));
+            let write = |file: std::path::PathBuf, text: &str| { fs::create_dir_all(file.parent().unwrap()).unwrap(); fs::write(file, text).unwrap(); };
+            let git = |args: &[&str]| run(false, Command::new("git").current_dir(&package).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args));
+            let basic = fs::read_to_string(projects.join("new-option/Lib/Basic.lean")).unwrap();
+            write(package.join("Package.lean"), &basic);
+            for dir in [&package, &pinned] { write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")); }
+            git(&["init", "-q"]);
+            for revision in ["1000", "2000"] {
+                write(package.join("lakefile.toml"), &format!("name = \"package\"\nleanOptions = {{maxRecDepth = {revision}}}\n[[lean_lib]]\nname = \"Package\"\n"));
+                git(&["add", "."]);
+                git(&["commit", "-qm", revision]);
+                git(&["tag", revision]);
+            }
+            write(pinned.join("App.lean"), "import Package\n");
+            let pin = |revision: &str| write(pinned.join("lakefile.toml"), &format!("name = \"pinned\"\ndefaultTargets = [\"App\"]\n\
+                [[require]]\nname = \"package\"\ngit = \"{}\"\nrev = \"{revision}\"\n[[lean_lib]]\nname = \"App\"\n", package.display()));
+            pin("1000");
+            let lake = |project: &str, args: &[&str]| run(false, Command::new(stock.join("lake")).current_dir(projects.join(project)).args(args)
+                .env("LAKE_NO_CACHE", "").env("LAKE_CACHE_DIR", root.join("lake-cache")).env("LAKE_ARTIFACT_CACHE", "true").env("LAKE_RESTORE_ARTIFACTS", "true"));
+            lake("new-option", &["build"]);
+            for (project, olean) in [("restored-value", ".lake/build/lib/lean/Lib/Basic"), ("pinned", ".lake/packages/package/.lake/build/lib/lean/Package")] {
+                for args in [["build"], ["clean"], ["build"]] { lake(project, &args); }
+                let trace = fs::read_to_string(projects.join(project).join(olean).with_extension("trace")).unwrap();
+                assert!(trace.contains("\"inputs\": []"), "{trace}");
+            }
+            pin("2000");
+            lake("pinned", &["update"]);
+            // leap has built the value that this one changes to before, and has it in its cache. The changed source looks
+            // older than its build.
+            let built = fs::read(&source).unwrap();
+            fs::write(&source, "def value := 88\n").unwrap();
+            run(true, Command::new(&leap).current_dir(&project).arg("build"));
+            fs::write(&source, built).unwrap();
+            if !built_by_leap { run(false, Command::new(stock.join("lake")).current_dir(&project).arg("build")); }
+            run(true, Command::new(&leap).current_dir(&project).arg("build"));
+            run(false, &mut python(&["change".as_ref(), projects.as_ref()]));
+            fs::File::options().append(true).open(&source).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+            // leap has built the present sources of these too, whose `.olean` files are older: what Lake's trace says of one does
+            // not tell, since the source is the same, or none is named after Lake has restored the build from its artifact cache.
+            for changed in ["restored-value", "new-option", "pinned"] { run(true, Command::new(&leap).current_dir(projects.join(changed)).arg("build")); }
+        }
+        let set = || fs::read_to_string(project.join(".lake/leap/set/modules.txt")).unwrap();
+        let before = set();
+        let told = serde_json::from_str(&run(own, &mut python(&[lean.as_ref(), projects.as_ref()]))).unwrap();
+        assert_eq!(set(), before, "a refused project keeps its builds");
+        told
+    };
+    let expected = messages(false, false, &stock.join("lean"));
+    for built_by_leap in [true, false] {
+        let mut told = messages(built_by_leap, true, &shims.join("lean"));
+        // leap has the modules of one project at a time, and no build that its sources have left behind. It says so.
+        for (case, value, refusal) in [
+            ("modules of two projects", "49", ["several Lake projects", "`OnlyB` from ROOT/b/"]),
+            ("another project for the package", "51", ["several Lake projects", "`Dep` from ROOT/other/"]),
+            ("imports that changed since the build", "7", ["ROOT/new-import, ", "has changed since it was built"]),
+            ("a value that changed since the build", "7", ["ROOT/new-value, ", "has changed since it was built"]),
+            ("a value that changed since Lake restored the build", "7", ["ROOT/restored-value, ", "has changed since it was built"]),
+            ("an option that changed since the build", "1000", ["ROOT/new-option, ", "has changed since it was built"]),
+            ("a package's option that changed with its revision", "1000", ["ROOT/pinned, ", "has changed since it was built"]),
+        ] {
+            assert_eq!(expected[case], [value]);
+            let refused = told.insert(case.to_owned(), expected[case].clone()).unwrap();
+            assert!(refused.len() == 1 && refusal.iter().all(|text| refused[0].contains(text)), "{case}: {refused:?}");
+        }
+        assert_eq!(told.len(), expected.len());
+        let differ: Vec<_> = expected.iter().filter(|(case, messages)| told.get(*case) != Some(messages))
+            .map(|(case, messages)| (case, messages, told.get(case))).collect();
+        assert!(differ.is_empty(), "built by leap: {built_by_leap}. The case, stock's messages and leap's: {differ:#?}");
+    }
+}
+
 /// Files of one project open at the same time as in stock's server while the server builds the imports of each (#1087),
 /// which adds to the project's dependency set and to its modules under the files that are opening.
 #[test]

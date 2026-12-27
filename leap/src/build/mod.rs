@@ -26,6 +26,7 @@ pub(crate) mod memory;
 mod options;
 pub(crate) mod output;
 pub(crate) mod startup_files;
+pub(crate) mod lean_path;
 pub(crate) mod plan;
 pub(crate) mod par;
 pub(crate) mod partial;
