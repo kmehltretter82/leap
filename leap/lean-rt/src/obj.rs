@@ -3805,6 +3805,17 @@ mod tests {
     /// `Ref::cell_size` is the bytes the allocator took for the object: for each kind, what this thread's live
     /// small-object bytes grew by when it was allocated.
     #[test]
+    fn plain_data_of_any_kinds_compares() {
+        let big = |n: u32| Obj::big_int(BigInt::from(n) << 200);
+        let same = |a: &Obj, b: &Obj| a.borrow().same_plain_data(b.borrow(), &mut rustc_hash::FxHashSet::default());
+        assert!(same(&big(3), &big(3)));
+        assert!(!same(&big(3), &big(4)));
+        for other in [Obj::string("3").erase(), Obj::array_of([Obj::<Any>::scalar(3)].into_iter()).erase(), Obj::new_cell(Obj::scalar(3))] {
+            assert!(!same(&big(3), &other) && !same(&other, &big(3)));
+        }
+    }
+
+    #[test]
     fn a_failed_comparison_leaves_no_pair_as_equal() {
         let array = |n: usize| Obj::array_of([Obj::<Any>::scalar(n)].into_iter()).erase();
         let outer = |n: usize| Obj::array_of([array(7), array(n)].into_iter()).erase();
@@ -4819,14 +4830,14 @@ impl<'a> Ref<'a> {
                 m == n && x == y
             } else if let (Some((_, x)), Some((_, y))) = (a.string_parts(), b.string_parts()) {
                 x == y
-            } else if let (Some(x), Some(y)) = (a.thunk_value_ref(), b.thunk_value_ref()) {
-                left.push((x, y));
-                true
-            } else if let (Some(x), Some(y)) = (a.task_result(), b.task_result()) {
-                left.push((x, y));
-                true
             } else {
-                a.big_number().zip(b.big_number()).is_some_and(|(x, y)| x == y)
+                let evaluated = match (a.heap_tag(), b.heap_tag()) {
+                    (Some(THUNK), Some(THUNK)) => a.thunk_value_ref().zip(b.thunk_value_ref()),
+                    (Some(TASK), Some(TASK)) => a.task_result().zip(b.task_result()),
+                    _ => None,
+                };
+                left.extend(evaluated);
+                evaluated.is_some() || a.big_number().zip(b.big_number()).is_some_and(|(x, y)| x == y)
             };
             if !same { return false; }
         }
