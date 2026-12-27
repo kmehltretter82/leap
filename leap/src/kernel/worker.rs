@@ -742,15 +742,42 @@ impl BuildKernel {
         let (panicked, panics) = std::io::pipe().map_err(|e| format!("a pipe for the kernel worker's panic: {e}"))?;
         command.env("LEAP_KERNEL_PANIC_FD", std::os::fd::AsRawFd::as_raw_fd(&panics).to_string());
         let mut child = command.spawn().map_err(|e| format!("start kernel worker: {e}"))?;
+        let child_pid = child.id();
         let (input, output) = (child.stdin.take().expect("piped stdin"), child.stdout.take().expect("piped stdout"));
         let fd = std::os::fd::AsRawFd::as_raw_fd(&output);
         let mut kernel = Worker::ready(Some(child), Box::new(input), Box::new(output), fd)?;
+        if kernel.worker_pid() != Some(child_pid) {
+            return Err(format!(
+                "kernel worker reported pid {:?} (expected spawned child {child_pid})",
+                kernel.worker_pid()
+            ));
+        }
         if let Self::Background(w) = &mut kernel {
             w.trust_log = trust_log;
             w.owns_trust_log = owns_trust_log;
             w.panicked = Some(panicked);
         }
         Ok(kernel)
+    }
+
+    /// Discard an inherited base-worker handle in a forked child process (`build-worker` lane or `lsp-worker`),
+    /// closing the inherited pipe descriptors (`stdin`, `stdout`, panic pipe) without sending `Quit`, reaping the
+    /// parent's worker child, or removing the parent's trust log.
+    pub fn close_inherited_in_fork(self) {
+        match self {
+            Self::Background(mut w) => {
+                w.ended = true;
+                w.owns_trust_log = false;
+                let _ = w.child.take();
+                w.retired.clear();
+                // Discard any buffered stdin bytes without flushing into the parent's pipe, then close the raw writer.
+                let old_input = std::mem::replace(&mut w.input, BufWriter::new(Box::new(std::io::sink())));
+                let (inner, _) = old_input.into_parts();
+                drop(inner);
+            }
+            #[cfg(test)]
+            Self::Local(_) => {}
+        }
     }
 
     /// PID of the kernel worker process backing this connection, if any.
@@ -794,6 +821,11 @@ impl BuildKernel {
             .map_err(|e| e.to_string())?;
         let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
             .map_err(|e| format!("connect to kernel control socket: {e}"))?;
+        if !leap_sys::process::peer_is_pid_and_self_uid(&stream, pid)
+            .map_err(|e| format!("kernel control socket peercred: {e}"))?
+        {
+            return Err(format!("kernel control socket peer mismatch (expected pid {pid})"));
+        }
         let name_bytes = sock_name.as_bytes();
         stream.write_all(&[CTRL_OPEN_ROOT]).map_err(|e| format!("kernel root write: {e}"))?;
         stream.write_all(&(name_bytes.len() as u32).to_le_bytes()).map_err(|e| format!("kernel root write: {e}"))?;
@@ -804,8 +836,11 @@ impl BuildKernel {
         if tag[0] == 0 {
             let mut buf = [0u8; 16];
             stream.read_exact(&mut buf).map_err(|e| format!("kernel root read: {e}"))?;
-            let _ = EndpointId::from_bytes(&buf)?;
-            Self::connect(&sock_name)
+            let id = EndpointId::from_bytes(&buf)?;
+            if id.pid != pid {
+                return Err(format!("kernel root endpoint pid {} mismatch (expected {pid})", id.pid));
+            }
+            Self::connect(&sock_name, pid)
         } else {
             let mut len_buf = [0u8; 4];
             stream.read_exact(&mut len_buf).map_err(|e| format!("kernel root err len: {e}"))?;
@@ -841,10 +876,16 @@ impl BuildKernel {
         use std::os::linux::net::SocketAddrExt;
         let Self::Background(w) = self else { unreachable!("file builds use the kernel process") };
         w.drain_ready()?;
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(w.endpoint.pid))
+        let expected_pid = w.endpoint.pid;
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(expected_pid))
             .map_err(|e| e.to_string())?;
         let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
             .map_err(|e| format!("connect to kernel fork socket: {e}"))?;
+        if !leap_sys::process::peer_is_pid_and_self_uid(&stream, expected_pid)
+            .map_err(|e| format!("kernel fork socket peercred: {e}"))?
+        {
+            return Err(format!("kernel fork socket peer mismatch (expected pid {expected_pid})"));
+        }
         let name_bytes = name.as_bytes();
         let threads = (threads.max(1).min(u32::MAX as usize)) as u32;
         stream.write_all(&[CTRL_FORK_FROZEN]).map_err(|e| format!("kernel fork write: {e}"))?;
@@ -858,6 +899,9 @@ impl BuildKernel {
             let mut buf = [0u8; 24];
             stream.read_exact(&mut buf).map_err(|e| format!("kernel fork read: {e}"))?;
             let id = EndpointId::from_bytes(&buf[..16])?;
+            if id.pid != expected_pid {
+                return Err(format!("kernel fork endpoint pid {} mismatch (expected {expected_pid})", id.pid));
+            }
             let frozen_count = u64::from_le_bytes(buf[16..24].try_into().unwrap()) as usize;
             Ok((id, frozen_count))
         } else {
@@ -877,33 +921,50 @@ impl BuildKernel {
     }
 
     /// Whether any retired kernel worker from an earlier restage is still alive.
+    ///
+    /// Does not reap exited predecessors: keeping them as unreaped zombies reserves their PIDs against OS recycling
+    /// while the live successor still accepts `CTRL_FORWARD_COMMIT` from its predecessor's PID. They are reaped in
+    /// `Worker::drop` only after the live worker has exited.
     pub fn has_retired_alive(&mut self) -> bool {
         let Self::Background(w) = self else { return false };
-        w.retired.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
-        !w.retired.is_empty()
+        w.retired.iter().any(|child| child_alive_without_reaping(child.id()))
     }
 
-    /// The kernel session another process opened for this one at the abstract socket `name` ([`BuildKernel::fork`]).
-    pub fn connect(name: &str) -> Result<Self, String> {
+    /// The kernel session another process opened for this one at the abstract socket `name` ([`BuildKernel::fork`]),
+    /// verified via `SO_PEERCRED` to belong to kernel worker `expected_pid` with the same UID.
+    pub fn connect(name: &str, expected_pid: u32) -> Result<Self, String> {
         use std::os::linux::net::SocketAddrExt;
         let addr = std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
         let stream = std::os::unix::net::UnixStream::connect_addr(&addr).map_err(|e| format!("connect to kernel worker {name}: {e}"))?;
+        if !leap_sys::process::peer_is_pid_and_self_uid(&stream, expected_pid)
+            .map_err(|e| format!("kernel worker {name} peercred: {e}"))?
+        {
+            return Err(format!("kernel worker {name} peer mismatch (expected pid {expected_pid})"));
+        }
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
-        Worker::ready(None, Box::new(stream), Box::new(reader), fd)
+        let kernel = Worker::ready(None, Box::new(stream), Box::new(reader), fd)?;
+        if kernel.worker_pid() != Some(expected_pid) {
+            return Err(format!(
+                "kernel worker {name} reported pid {:?} (expected {expected_pid})",
+                kernel.worker_pid()
+            ));
+        }
+        Ok(kernel)
     }
 
-    /// Connect to a forked kernel session `name`, replay `extra_imports`, enter `native`, and submit
-    /// `CheckStrict(packet)` asynchronously so checking runs in parallel inside `kernel-worker` while the
+    /// Connect to a forked kernel session `name` on worker `expected_pid`, replay `extra_imports`, enter `native`,
+    /// and submit `CheckStrict(packet)` asynchronously so checking runs in parallel inside `kernel-worker` while the
     /// zygote polls `RepackSession::fd()` without spawning persistent threads.
     pub fn start_repack_session(
         name: &str,
+        expected_pid: u32,
         extra_imports: &[(NativeModule, SectionAt, bool)],
         native: NativeModule,
         packet: Option<Vec<u8>>,
         provenance: Provenance,
     ) -> Result<RepackSession, String> {
-        let Self::Background(mut worker) = Self::connect(name)? else {
+        let Self::Background(mut worker) = Self::connect(name, expected_pid)? else {
             unreachable!("BuildKernel::connect always returns Background");
         };
         for (imp_mod, imp_at, from_cache) in extra_imports {
@@ -2093,11 +2154,12 @@ impl BuildKernel {
         let _ = old.answer();
         old.ended = true;
         // `new.registered` already holds `pending` (the modules registered on `new` outside `snapshot`).
+        // Keep exited retired predecessors unreaped until `Worker::drop` so their PIDs cannot be recycled
+        // while `new` (or a later successor) still trusts its predecessor's PID.
         new.retired = std::mem::take(&mut old.retired);
         new.trust_log = old.trust_log.take();
         new.owns_trust_log = std::mem::replace(&mut old.owns_trust_log, false);
         new.retired.extend(old.child.take());
-        new.retired.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
         *self = Self::Background(new);
         Ok(())
     }
@@ -3974,62 +4036,59 @@ fn is_eof_err(err: &str) -> bool {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // A panic ends the build: its retired workers end with it rather than wait for their sessions.
-        for child in &mut self.retired {
-            if std::thread::panicking() { let _ = child.kill(); }
-            let _ = child.wait();
-        }
         let cleanup_trust_log = |log: &Option<std::path::PathBuf>, owns: bool| {
             if owns && let Some(path) = log {
                 remove_trust_log(path);
             }
         };
-        if self.ended {
-            cleanup_trust_log(&self.trust_log, self.owns_trust_log);
-            return;
+        if !self.ended {
+            let child_exited = self.child.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some());
+            if !child_exited {
+                let mut shutdown = || -> Result<(), String> {
+                    while self.pending_imports > 0 {
+                        self.pending_imports -= 1;
+                        match self.read_reply() {
+                            Ok(Ok(_)) | Ok(Err(_)) => {}
+                            Err(e) if is_eof_err(&e) => return Ok(()),
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    if self.pending_begin_module.take().is_some() {
+                        match self.read_reply() {
+                            Ok(Ok(_)) | Ok(Err(_)) => {}
+                            Err(e) if is_eof_err(&e) => return Ok(()),
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    while let Some(batch) = self.pending.pop_front() {
+                        if batch.receipt != Receipt::Pending { continue; }
+                        match self.read_reply() {
+                            Ok(Ok(_)) | Ok(Err(_)) => {}
+                            Err(e) if is_eof_err(&e) => return Ok(()),
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    send(&mut self.input, &Request::Quit)?;
+                    match self.read_reply() {
+                        Ok(Ok(_)) | Ok(Err(_)) => Ok(()),
+                        Err(e) if is_eof_err(&e) => Ok(()),
+                        Err(e) => Err(e),
+                    }
+                };
+                let failed = std::thread::panicking() || shutdown().is_err();
+                if let Some(child) = &mut self.child {
+                    if failed && child.try_wait().ok().flatten().is_none() {
+                        let _ = child.kill();
+                    }
+                    let _ = child.wait();
+                }
+            }
         }
-        if let Some(child) = &mut self.child
-            && child.try_wait().ok().flatten().is_some()
-        {
-            cleanup_trust_log(&self.trust_log, self.owns_trust_log);
-            return;
-        }
-        let mut shutdown = || -> Result<(), String> {
-            while self.pending_imports > 0 {
-                self.pending_imports -= 1;
-                match self.read_reply() {
-                    Ok(Ok(_)) | Ok(Err(_)) => {}
-                    Err(e) if is_eof_err(&e) => return Ok(()),
-                    Err(e) => return Err(e),
-                }
-            }
-            if self.pending_begin_module.take().is_some() {
-                match self.read_reply() {
-                    Ok(Ok(_)) | Ok(Err(_)) => {}
-                    Err(e) if is_eof_err(&e) => return Ok(()),
-                    Err(e) => return Err(e),
-                }
-            }
-            while let Some(batch) = self.pending.pop_front() {
-                if batch.receipt != Receipt::Pending { continue; }
-                match self.read_reply() {
-                    Ok(Ok(_)) | Ok(Err(_)) => {}
-                    Err(e) if is_eof_err(&e) => return Ok(()),
-                    Err(e) => return Err(e),
-                }
-            }
-            send(&mut self.input, &Request::Quit)?;
-            match self.read_reply() {
-                Ok(Ok(_)) | Ok(Err(_)) => Ok(()),
-                Err(e) if is_eof_err(&e) => Ok(()),
-                Err(e) => Err(e),
-            }
-        };
-        let failed = std::thread::panicking() || shutdown().is_err();
-        if let Some(child) = &mut self.child {
-            if failed && child.try_wait().ok().flatten().is_none() {
-                let _ = child.kill();
-            }
+        // Reap retired predecessors only after the live worker has exited so their PIDs cannot be recycled
+        // while the successor still accepts `CTRL_FORWARD_COMMIT` from its predecessor's PID.
+        // A panic ends the build: its retired workers end with it rather than wait for their sessions.
+        for child in &mut self.retired {
+            if std::thread::panicking() { let _ = child.kill(); }
             let _ = child.wait();
         }
         cleanup_trust_log(&self.trust_log, self.owns_trust_log);
@@ -4128,6 +4187,9 @@ pub struct EndpointId {
 }
 
 impl EndpointId {
+    /// PID of the kernel worker process serving this endpoint.
+    pub fn pid(&self) -> u32 { self.pid }
+
     /// That this endpoint was lost, `when` ([`LOST_IDLE`] or [`LOST_IN_REQUEST`]) and why.
     fn lost(&self, when: &str, reason: &str) -> String {
         format!("{when}{}{}{}{}): {reason}", LOST_PROCESS.0, self.pid, LOST_PROCESS.1, self.slot)
@@ -4383,11 +4445,12 @@ struct TrustState {
     /// Prebuilt workspace artifact store trusted by an `lsp-template` kernel worker across forked file sessions.
     trusted_store: Option<std::path::PathBuf>,
     log: Option<TrustLog>,
-    /// Successor kernel worker `(pid, secret_token)` registered during restage handoff; late commits from lingering
-    /// sessions on this retiring worker are forwarded directly to it before replying to the lane.
-    successor: Option<(u32, [u8; 16])>,
-    /// Secret token this worker generated when inheriting from its predecessor, authenticating `CTRL_FORWARD_COMMIT`.
-    inherit_token: Option<[u8; 16]>,
+    /// Successor kernel worker PID registered during restage handoff (taken from `SO_PEERCRED`); late commits from
+    /// lingering sessions on this retiring worker are forwarded directly to it before replying to the lane.
+    successor: Option<u32>,
+    /// Predecessor kernel worker PID this worker inherited trust from; `CTRL_FORWARD_COMMIT` accepts commits only
+    /// when `SO_PEERCRED` matches this PID.
+    predecessor_pid: Option<u32>,
 }
 
 impl TrustState {
@@ -4403,7 +4466,7 @@ impl TrustState {
             trusted_store: None,
             log: None,
             successor: None,
-            inherit_token: None,
+            predecessor_pid: None,
         }
     }
 
@@ -4570,83 +4633,106 @@ fn process_trust() -> &'static std::sync::Mutex<TrustState> {
     TRUST.get_or_init(|| std::sync::Mutex::new(TrustState::from_env()))
 }
 
-fn random_token() -> Result<[u8; 16], String> {
-    let mut token = [0u8; 16];
-    let mut f = std::fs::File::open("/dev/urandom").map_err(|e| format!("open /dev/urandom: {e}"))?;
-    f.read_exact(&mut token).map_err(|e| format!("read /dev/urandom: {e}"))?;
-    Ok(token)
+/// Verified parent PID stored by `serve()` only after `harden_kernel_worker(Some(parent))` confirms `getppid() == parent`
+/// and arms `PR_SET_PDEATHSIG(SIGKILL)`. `0` when no parent was verified.
+static VERIFIED_PARENT_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether child `pid` is still running (neither exited/zombie nor gone) without reaping it.
+fn child_alive_without_reaping(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| !matches!(rest.trim_start().chars().next(), Some('Z' | 'X'))))
+}
+
+/// Parent PID of `pid` from `/proc/<pid>/stat`, or `None` if unavailable.
+fn ppid_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    rest.split_whitespace().nth(1)?.parse::<u32>().ok()
 }
 
 fn inherit_trust_from(old_pid: u32) -> Result<(), String> {
     use std::os::linux::net::SocketAddrExt;
-    let token = random_token()?;
-    {
-        let mut t = process_trust().lock().unwrap();
-        t.inherit_token = Some(token);
-    }
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(old_pid))
         .map_err(|e| e.to_string())?;
     let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
         .map_err(|e| format!("inherit kernel trust from {old_pid}: {e}"))?;
-    let my_pid = std::process::id();
-    stream.write_all(&[CTRL_EXPORT_TRUST]).map_err(|e| e.to_string())?;
-    stream.write_all(&my_pid.to_le_bytes()).map_err(|e| e.to_string())?;
-    stream.write_all(&token).map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
-    let mut tag = [0u8; 1];
-    stream.read_exact(&mut tag).map_err(|e| format!("inherit trust read: {e}"))?;
-    if tag[0] != 0 {
-        let mut len_buf = [0u8; 4];
-        stream.read_exact(&mut len_buf).map_err(|e| e.to_string())?;
-        let mut err = vec![0u8; u32::from_le_bytes(len_buf) as usize];
-        stream.read_exact(&mut err).map_err(|e| e.to_string())?;
-        return Err(String::from_utf8_lossy(&err).into_owned());
+    if !leap_sys::process::peer_is_pid_and_self_uid(&stream, old_pid)
+        .map_err(|e| format!("inherit kernel trust from {old_pid}: peercred: {e}"))?
+    {
+        return Err(format!("inherit kernel trust from {old_pid}: peer mismatch"));
     }
-    let mut started = [0u8; 1];
-    stream.read_exact(&mut started).map_err(|e| e.to_string())?;
-    let mut n_buf = [0u8; 8];
-    stream.read_exact(&mut n_buf).map_err(|e| e.to_string())?;
-    let begun_len = u64::from_le_bytes(n_buf) as usize;
-    let mut begun = Vec::with_capacity(begun_len);
-    for _ in 0..begun_len {
-        let mut b = [0u8; 4];
-        stream.read_exact(&mut b).map_err(|e| e.to_string())?;
-        begun.push(u32::from_le_bytes(b));
+    // Record the expected predecessor PID before `CTRL_EXPORT_TRUST` registers us as its successor
+    // so any commit forwarded concurrently by a lingering session on `old_pid` is accepted.
+    {
+        let mut t = process_trust().lock().unwrap();
+        t.predecessor_pid = Some(old_pid);
     }
-    stream.read_exact(&mut n_buf).map_err(|e| e.to_string())?;
-    let comm_len = u64::from_le_bytes(n_buf) as usize;
-    let mut committed = Vec::with_capacity(comm_len);
-    for _ in 0..comm_len {
-        let mut entry = [0u8; 36];
-        stream.read_exact(&mut entry).map_err(|e| e.to_string())?;
-        let idx = u32::from_le_bytes(entry[..4].try_into().unwrap());
-        let hash: crate::artifact::Hash = entry[4..36].try_into().unwrap();
-        committed.push((idx, hash));
+    let res = (|| -> Result<(), String> {
+        stream.write_all(&[CTRL_EXPORT_TRUST]).map_err(|e| e.to_string())?;
+        stream.flush().map_err(|e| e.to_string())?;
+        let mut tag = [0u8; 1];
+        stream.read_exact(&mut tag).map_err(|e| format!("inherit trust read: {e}"))?;
+        if tag[0] != 0 {
+            let mut len_buf = [0u8; 4];
+            stream.read_exact(&mut len_buf).map_err(|e| e.to_string())?;
+            let mut err = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+            stream.read_exact(&mut err).map_err(|e| e.to_string())?;
+            return Err(String::from_utf8_lossy(&err).into_owned());
+        }
+        let mut started = [0u8; 1];
+        stream.read_exact(&mut started).map_err(|e| e.to_string())?;
+        let mut n_buf = [0u8; 8];
+        stream.read_exact(&mut n_buf).map_err(|e| e.to_string())?;
+        let begun_len = u64::from_le_bytes(n_buf) as usize;
+        let mut begun = Vec::with_capacity(begun_len);
+        for _ in 0..begun_len {
+            let mut b = [0u8; 4];
+            stream.read_exact(&mut b).map_err(|e| e.to_string())?;
+            begun.push(u32::from_le_bytes(b));
+        }
+        stream.read_exact(&mut n_buf).map_err(|e| e.to_string())?;
+        let comm_len = u64::from_le_bytes(n_buf) as usize;
+        let mut committed = Vec::with_capacity(comm_len);
+        for _ in 0..comm_len {
+            let mut entry = [0u8; 36];
+            stream.read_exact(&mut entry).map_err(|e| e.to_string())?;
+            let idx = u32::from_le_bytes(entry[..4].try_into().unwrap());
+            let hash: crate::artifact::Hash = entry[4..36].try_into().unwrap();
+            committed.push((idx, hash));
+        }
+        let mut t = process_trust().lock().unwrap();
+        if started[0] != 0 {
+            t.mark_started()?;
+        }
+        for b in begun {
+            t.mark_begun(b)?;
+        }
+        for (idx, hash) in committed {
+            t.mark_committed(idx, hash)?;
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        process_trust().lock().unwrap().predecessor_pid = None;
     }
-    let mut t = process_trust().lock().unwrap();
-    if started[0] != 0 {
-        t.mark_started()?;
-    }
-    for b in begun {
-        t.mark_begun(b)?;
-    }
-    for (idx, hash) in committed {
-        t.mark_committed(idx, hash)?;
-    }
-    Ok(())
+    res
 }
 
-fn forward_commit_to_successor(succ_pid: u32, token: [u8; 16], index: u32, hash: crate::artifact::Hash) -> Result<(), String> {
+fn forward_commit_to_successor(succ_pid: u32, index: u32, hash: crate::artifact::Hash) -> Result<(), String> {
     use std::os::linux::net::SocketAddrExt;
     let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(succ_pid))
         .map_err(|e| e.to_string())?;
     let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
         .map_err(|e| format!("forward commit to successor kernel {succ_pid}: {e}"))?;
-    let mut msg = [0u8; 1 + 16 + 4 + 32];
+    if !leap_sys::process::peer_is_pid_and_self_uid(&stream, succ_pid)
+        .map_err(|e| format!("forward commit to successor kernel {succ_pid}: peercred: {e}"))?
+    {
+        return Err(format!("forward commit to successor kernel {succ_pid}: peer mismatch"));
+    }
+    let mut msg = [0u8; 1 + 4 + 32];
     msg[0] = CTRL_FORWARD_COMMIT;
-    msg[1..17].copy_from_slice(&token);
-    msg[17..21].copy_from_slice(&index.to_le_bytes());
-    msg[21..53].copy_from_slice(&hash);
+    msg[1..5].copy_from_slice(&index.to_le_bytes());
+    msg[5..37].copy_from_slice(&hash);
     stream.write_all(&msg).map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())?;
     let mut ack = [0u8; 1];
@@ -4889,16 +4975,28 @@ fn listen_for_forks() -> Result<(), String> {
     std::thread::Builder::new().name("kernel-forker".into()).spawn(move || {
         for conn in listener.incoming() {
             let Ok(mut stream) = conn else { continue };
-            if !leap_sys::process::peer_is_self_uid(&stream).unwrap_or(false) {
+            let Ok(Some(peer_pid)) = leap_sys::process::peer_pid_and_self_uid(&stream) else {
                 continue;
-            }
+            };
             let mut op = [0u8; 1];
             if stream.read_exact(&mut op).is_err() { continue; }
             match op[0] {
                 CTRL_FORK_FROZEN => {
+                    let verified_parent = VERIFIED_PARENT_PID.load(std::sync::atomic::Ordering::Acquire);
+                    if verified_parent == 0 || peer_pid != verified_parent {
+                        write_ctrl_err(&mut stream, "kernel fork request rejected: peer is not the verified parent");
+                        let _ = stream.flush();
+                        continue;
+                    }
                     let mut len_buf = [0u8; 4];
                     if stream.read_exact(&mut len_buf).is_err() { continue; }
-                    let mut name_buf = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+                    let name_len = u32::from_le_bytes(len_buf) as usize;
+                    if name_len > 108 {
+                        write_ctrl_err(&mut stream, "kernel fork name too long");
+                        let _ = stream.flush();
+                        continue;
+                    }
+                    let mut name_buf = vec![0u8; name_len];
                     if stream.read_exact(&mut name_buf).is_err() { continue; }
                     let mut threads_buf = [0u8; 4];
                     if stream.read_exact(&mut threads_buf).is_err() { continue; }
@@ -4926,7 +5024,13 @@ fn listen_for_forks() -> Result<(), String> {
                 CTRL_OPEN_ROOT => {
                     let mut len_buf = [0u8; 4];
                     if stream.read_exact(&mut len_buf).is_err() { continue; }
-                    let mut name_buf = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+                    let name_len = u32::from_le_bytes(len_buf) as usize;
+                    if name_len > 108 {
+                        write_ctrl_err(&mut stream, "kernel root name too long");
+                        let _ = stream.flush();
+                        continue;
+                    }
+                    let mut name_buf = vec![0u8; name_len];
                     if stream.read_exact(&mut name_buf).is_err() { continue; }
                     let res = String::from_utf8(name_buf)
                         .map_err(|e| format!("kernel root name: {e}"))
@@ -4942,16 +5046,15 @@ fn listen_for_forks() -> Result<(), String> {
                     }
                 }
                 CTRL_EXPORT_TRUST => {
-                    let mut req = [0u8; 20];
-                    if stream.read_exact(&mut req).is_err() { continue; }
-                    let succ_pid = u32::from_le_bytes(req[..4].try_into().unwrap());
-                    let token: [u8; 16] = req[4..20].try_into().unwrap();
-                    let snapshot = {
+                    let verified_parent = VERIFIED_PARENT_PID.load(std::sync::atomic::Ordering::Acquire);
+                    let snapshot = if verified_parent == 0 || ppid_of(peer_pid) != Some(verified_parent) {
+                        Err("kernel trust export rejected: peer is not a sibling worker".to_string())
+                    } else {
                         let mut t = process_trust().lock().unwrap();
                         if t.successor.is_some() {
                             Err("kernel trust already exported to a successor".to_string())
                         } else {
-                            t.successor = Some((succ_pid, token));
+                            t.successor = Some(peer_pid);
                             Ok((t.build_started, t.begun.iter().copied().collect::<Vec<_>>(), t.committed.iter().copied().collect::<Vec<_>>()))
                         }
                     };
@@ -4973,14 +5076,13 @@ fn listen_for_forks() -> Result<(), String> {
                     }
                 }
                 CTRL_FORWARD_COMMIT => {
-                    let mut req = [0u8; 52];
+                    let mut req = [0u8; 36];
                     if stream.read_exact(&mut req).is_err() { continue; }
-                    let token: [u8; 16] = req[..16].try_into().unwrap();
-                    let idx = u32::from_le_bytes(req[16..20].try_into().unwrap());
-                    let hash: crate::artifact::Hash = req[20..52].try_into().unwrap();
+                    let idx = u32::from_le_bytes(req[..4].try_into().unwrap());
+                    let hash: crate::artifact::Hash = req[4..36].try_into().unwrap();
                     let ok = {
                         let mut t = process_trust().lock().unwrap();
-                        if t.inherit_token == Some(token) {
+                        if t.predecessor_pid == Some(peer_pid) {
                             t.mark_committed(idx, hash).is_ok()
                         } else {
                             false
@@ -5217,6 +5319,7 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     };
     slot.session.lock().unwrap().1 = None;
     drop(listener);
+    let root_only = frozen.is_none();
     let mut kernel = match frozen {
         Some(frozen) => Kernel::from_input(leap_kernel::snapshot::thaw(&frozen, threads)),
         None => Kernel::empty(threads),
@@ -5224,6 +5327,7 @@ fn serve_session(slot: &'static Slot, session: Session) -> Result<(), String> {
     let mut input = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut output = BufWriter::new(stream);
     let mut endpoint = Endpoint::begin(id);
+    endpoint.root_only = root_only;
     send(&mut output, &endpoint.response(Ok(id.bytes()), None, false))?;
     let mut no_frozen = None;
     let res = match requests(&mut kernel, &mut input, &mut output, &mut endpoint, &mut no_frozen, process_trust())? {
@@ -5263,6 +5367,9 @@ struct Endpoint {
     imports_since_collect: u32,
     /// Base worker `ImportSection` count since the last `LoadBootstrapImage`.
     replayed_count: usize,
+    /// Whether this endpoint is a `CTRL_OPEN_ROOT` session (read-only import root; may never begin/commit modules or
+    /// mutate process trust).
+    root_only: bool,
     /// Partial axioms registered by this connection's `WireModule` requests, in monotonic wire order.
     wire_axioms: AxiomNames<'static>,
 }
@@ -5280,6 +5387,7 @@ impl Endpoint {
             imports_since_image_trim: 0,
             imports_since_collect: 0,
             replayed_count: 0,
+            root_only: false,
             wire_axioms: AxiomNames::owned(),
         }
     }
@@ -5408,6 +5516,9 @@ fn requests(
                 res
             }
             Request::AllowPreexisting(pairs) => (|| -> Result<Vec<u8>, String> {
+                if in_session() {
+                    return Err("cannot register preexisting kernel sections from a session".into());
+                }
                 let mut t = trust.lock().unwrap();
                 t.try_sync_from_log()?;
                 if t.build_started {
@@ -5429,7 +5540,7 @@ fn requests(
                         t.try_sync_from_log().and_then(|()| {
                             if t.committed.contains(&(m.index, at.hash)) {
                                 Ok(())
-                            } else if !t.build_started {
+                            } else if !in_session() && !t.build_started {
                                 t.mark_committed(m.index, at.hash)
                             } else if module.0.is_none() && t.is_in_trusted_store(&at.path) {
                                 Ok(())
@@ -5457,7 +5568,7 @@ fn requests(
                                 Ok(())
                             } else if t.begun.contains(&m.index) {
                                 Err(format!("refusing to import cached kernel section for module {} already begun in this build", m.name))
-                            } else if t.is_in_user_cache(&at.path) || !t.build_started || (module.0.is_none() && t.is_in_trusted_store(&at.path)) {
+                            } else if t.is_in_user_cache(&at.path) || (!in_session() && !t.build_started) || (module.0.is_none() && t.is_in_trusted_store(&at.path)) {
                                 Ok(())
                             } else {
                                 Err(format!("refusing to import cached kernel section outside user cache: {}", at.path.display()))
@@ -5470,38 +5581,47 @@ fn requests(
                     Vec::new()
                 })
             }
-            Request::WriteBootstrapImage(path, set, base) => {
+            Request::WriteBootstrapImage(path, set, base) => if in_session() {
+                Err("WriteBootstrapImage is only allowed on the base connection".into())
+            } else {
                 let base = base.as_ref().map(|(p, secs)| (p.as_path(), secs.as_slice()));
                 let reply = write_bootstrap_image(&path, &set, base);
                 Ok(bincode::serialize(&reply).expect("serialize kernel image reply"))
-            }
-            Request::LoadBootstrapImage(path, sections, hidden) => load_bootstrap_image(&path, &sections)
-                .and_then(|(mut input, map)| {
-                    let _ = crate::expr::release_mmap_pages(&map);
-                    let has_hidden = !hidden.is_empty();
-                    // Validate the export forms on the incoming image before replacing the worker's live state.
-                    register_hidden(&mut input, hidden)?;
-                    is_root = false;
-                    imports_since_trim = 0;
-                    endpoint.imports_since_image_trim = 0;
-                    endpoint.imports_since_collect = 0;
-                    endpoint.replayed_count = 0;
-                    *BASE_IMAGE.lock().unwrap() = Some(std::sync::Arc::downgrade(&map));
-                    endpoint.image = Some(map);
-                    kernel.replace_input(input);
-                    if !in_session() && module.0.is_none() {
-                        publish_frozen(kernel, frozen, &mut endpoint.changed, 0)?;
-                        // Keep name and declaration pages visible to startup working-set recording.
-                        // Release the transient wire names and discarded decode pages before opening lanes.
-                        if has_hidden {
-                            collect_pages();
-                        } else if let Some(map) = endpoint.image.as_deref() {
-                            let _ = crate::expr::release_mmap_pages(map);
+            },
+            Request::LoadBootstrapImage(path, sections, hidden) => if in_session() {
+                Err("LoadBootstrapImage is only allowed on the base connection".into())
+            } else {
+                load_bootstrap_image(&path, &sections)
+                    .and_then(|(mut input, map)| {
+                        let _ = crate::expr::release_mmap_pages(&map);
+                        let has_hidden = !hidden.is_empty();
+                        // Validate the export forms on the incoming image before replacing the worker's live state.
+                        register_hidden(&mut input, hidden)?;
+                        is_root = false;
+                        imports_since_trim = 0;
+                        endpoint.imports_since_image_trim = 0;
+                        endpoint.imports_since_collect = 0;
+                        endpoint.replayed_count = 0;
+                        *BASE_IMAGE.lock().unwrap() = Some(std::sync::Arc::downgrade(&map));
+                        endpoint.image = Some(map);
+                        kernel.replace_input(input);
+                        if !in_session() && module.0.is_none() {
+                            publish_frozen(kernel, frozen, &mut endpoint.changed, 0)?;
+                            // Keep name and declaration pages visible to startup working-set recording.
+                            // Release the transient wire names and discarded decode pages before opening lanes.
+                            if has_hidden {
+                                collect_pages();
+                            } else if let Some(map) = endpoint.image.as_deref() {
+                                let _ = crate::expr::release_mmap_pages(map);
+                            }
                         }
-                    }
-                    Ok(Vec::new())
-                }),
+                        Ok(Vec::new())
+                    })
+            },
             Request::LoadAndReplayBootstrap(base, set) => (|| -> Result<Vec<u8>, String> {
+                if in_session() {
+                    return Err("LoadAndReplayBootstrap is only allowed on the base connection".into());
+                }
                 {
                     let mut t = trust.lock().unwrap();
                     t.try_sync_from_log()?;
@@ -5580,7 +5700,9 @@ fn requests(
                     .map(|checkpoint| { root = Some(checkpoint); Vec::new() })
             }
             // A module the kernel cannot enter (an import clash) leaves no transaction behind.
-            Request::BeginModule(wm) => {
+            Request::BeginModule(wm) => if endpoint.root_only || is_root {
+                Err("cannot begin a module in an import-root session".into())
+            } else {
                 endpoint.wire_axioms.extend(wm.new_axioms);
                 let m = wm.module;
                 let idx = m.index;
@@ -5591,14 +5713,16 @@ fn requests(
                     }
                     Ok(Vec::new())
                 })
-            }
-            Request::CommitModule(provenance) => {
+            },
+            Request::CommitModule(provenance) => if endpoint.root_only || is_root {
+                Err("cannot commit a module in an import-root session".into())
+            } else {
                 module.commit(kernel, &mut endpoint.wire_axioms, provenance).map(|(index, hash, mut bytes)| {
                     installed = Some(Installed::Commit(index, hash));
                     bytes.splice(0..0, hash);
                     bytes
                 })
-            }
+            },
             Request::RollbackModule => module.rollback(kernel).map(|()| Vec::new()),
             Request::CheckDetails => {
                 let (result, diagnostic) = check_details.pop_front().ok_or("no outstanding kernel refusal")?;
@@ -5670,20 +5794,23 @@ fn requests(
                 let _running = super::running::begin(endpoint.id.slot, module.name(), block.iter(), &st.names);
                 tentative.layer(kernel, |kernel| kernel.inductive(st, &block)).map(|out| Writer::transport(st, &out.iter().collect::<Vec<_>>()))
             }
-            Request::Fork(name, threads) => {
-                if module.0.is_some() { return Err("opening a kernel session inside a module".into()); }
-                if let Err(e) = trust.lock().unwrap().mark_started() {
-                    Err(e)
-                } else {
-                    if imports_since_trim > 0 {
-                        // Trim decoded snapshot pages if over budget without forcing a global mimalloc purge on every fork;
-                        // `ImportSection` runs the full `release_checking_memory` (including `mi_collect(true)`) every 32 imports.
-                        kernel.input.release_checking_memory().map_err(|e| e.to_string())?;
-                    }
-                    return Ok(Stop::Fork(name, threads));
+            Request::Fork(name, threads) => if in_session() {
+                Err("Fork is only allowed on the base connection".into())
+            } else if module.0.is_some() {
+                Err("opening a kernel session inside a module".into())
+            } else if let Err(e) = trust.lock().unwrap().mark_started() {
+                Err(e)
+            } else {
+                if imports_since_trim > 0 {
+                    // Trim decoded snapshot pages if over budget without forcing a global mimalloc purge on every fork;
+                    // `ImportSection` runs the full `release_checking_memory` (including `mi_collect(true)`) every 32 imports.
+                    kernel.input.release_checking_memory().map_err(|e| e.to_string())?;
                 }
-            }
-            Request::WriteImage(path, sections) => if module.0.is_some() {
+                return Ok(Stop::Fork(name, threads));
+            },
+            Request::WriteImage(path, sections) => if in_session() {
+                Err("WriteImage is only allowed on the base connection".into())
+            } else if module.0.is_some() {
                 Err("restaging a kernel worker inside a module".into())
             } else {
                 let res = leap_kernel::snapshot::write_bootstrap(&kernel.input, &path, &sections, crate::artifact::toolchain())
@@ -5694,14 +5821,18 @@ fn requests(
                 }
                 res
             },
-            Request::StartWriteImage(path, sections) => {
-                if module.0.is_some() {
-                    Err("restaging a kernel worker inside a module".into())
-                } else {
-                    return Ok(Stop::StartWriteImage(path, sections));
-                }
-            }
-            Request::AwaitWriteImage(path) => await_write_image(&path).map(|()| Vec::new()),
+            Request::StartWriteImage(path, sections) => if in_session() {
+                Err("StartWriteImage is only allowed on the base connection".into())
+            } else if module.0.is_some() {
+                Err("restaging a kernel worker inside a module".into())
+            } else {
+                return Ok(Stop::StartWriteImage(path, sections));
+            },
+            Request::AwaitWriteImage(path) => if in_session() {
+                Err("AwaitWriteImage is only allowed on the base connection".into())
+            } else {
+                await_write_image(&path).map(|()| Vec::new())
+            },
             Request::PublishFrozen => {
                 if !in_session() && !is_root && module.0.is_none() {
                     release_checking_memory(kernel)?;
@@ -5709,14 +5840,19 @@ fn requests(
                 }
                 Ok(Vec::new())
             }
-            Request::Retire => { retiring = true; Ok(Vec::new()) }
+            Request::Retire => if in_session() {
+                Err("Retire is only allowed on the base connection".into())
+            } else {
+                retiring = true;
+                Ok(Vec::new())
+            },
             Request::Quit => return Ok(Stop::Quit),
         };
         // A successful installation closes the transaction. No later error can be
         // acknowledged as a refusal: even the next pipelined request must not run.
         let result = result.map_err(RequestError::Refused).and_then(|bytes| {
             if let Some(installed) = installed {
-                installed.finish(kernel, endpoint, trust, &mut imports_since_trim, module.0.is_none())
+                installed.finish(kernel, endpoint, trust, &mut imports_since_trim, module.0.is_none(), endpoint.root_only)
                     .map_err(RequestError::Irreversible)?;
             }
             Ok(bytes)
@@ -5755,19 +5891,19 @@ enum Installed {
 
 impl Installed {
     fn finish(self, kernel: &mut Kernel, endpoint: &mut Endpoint,
-        trust: &std::sync::Mutex<TrustState>, imports_since_trim: &mut u32, outside_module: bool) -> Result<(), String>
+        trust: &std::sync::Mutex<TrustState>, imports_since_trim: &mut u32, outside_module: bool, root_only: bool) -> Result<(), String>
     {
         if matches!(self, Self::Commit(..)) && !in_session() {
             release_checking_memory(kernel)?;
         }
-        if let Self::Commit(index, hash) | Self::Cached(index, hash) = self {
+        if !root_only && let Self::Commit(index, hash) | Self::Cached(index, hash) = self {
             let successor = {
                 let mut t = trust.lock().unwrap();
                 t.mark_committed(index, hash)?;
                 t.successor
             };
-            if let Some((pid, token)) = successor {
-                forward_commit_to_successor(pid, token, index, hash)?;
+            if let Some(pid) = successor {
+                forward_commit_to_successor(pid, index, hash)?;
             }
         }
         if in_session() { return Ok(()); }
@@ -6525,6 +6661,9 @@ pub fn serve() {
     if let (Some(parent), Ok(fd)) = (parent, std::env::var("LEAP_KERNEL_PANIC_FD")) { report_panic_to(parent, &fd); }
     if !leap_sys::process::harden_kernel_worker(parent) {
         leap_sys::process::exit_now(1);
+    }
+    if let Some(parent) = parent.and_then(|p| u32::try_from(p).ok()) {
+        VERIFIED_PARENT_PID.store(parent, std::sync::atomic::Ordering::Release);
     }
     if std::env::var_os("LEAP_NO_INSTR").is_some() {
         crate::instr::disable();
@@ -7590,18 +7729,20 @@ mod tests {
         // No process answers at the fork socket.
         let err = kernel.fork_async(&name("gone"), 1).unwrap_err();
         assert!(!err.is_empty());
-        // One that takes the request and hangs up, as a kernel process that ends while answering does.
+        // A different process (here, the test process itself) squatting at the dead worker's fork socket
+        // must be rejected via SO_PEERCRED before any request byte is sent.
         use std::os::linux::net::SocketAddrExt;
         let address = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(pid)).unwrap();
         let listener = std::os::unix::net::UnixListener::bind_addr(&address).unwrap();
-        let hang_up = std::thread::spawn(move || {
+        let squatter = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut op = [0u8; 1];
-            stream.read_exact(&mut op).unwrap();
+            // Client must close immediately on peer-PID mismatch without sending CTRL_FORK_FROZEN.
+            assert_eq!(stream.read(&mut op).unwrap(), 0, "fork_async must not write to a mismatched peer");
         });
-        let err = kernel.fork_async(&name("hung-up"), 1).unwrap_err();
-        hang_up.join().unwrap();
-        assert!(err.starts_with("kernel fork"), "{err}");
+        let err = kernel.fork_async(&name("squatted"), 1).unwrap_err();
+        squatter.join().unwrap();
+        assert!(err.contains("peer mismatch"), "{err}");
     }
 
     #[test]
@@ -7657,7 +7798,7 @@ mod tests {
             let mut inp = BufReader::new(server.try_clone().unwrap());
             let mut out = BufWriter::new(server);
             send(&mut out, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
-            let trust = std::sync::Mutex::new(TrustState { successor: Some((u32::MAX, [0; 16])), ..TrustState::new() });
+            let trust = std::sync::Mutex::new(TrustState { successor: Some(u32::MAX), ..TrustState::new() });
             let stop = requests(&mut test_kernel(), &mut inp, &mut out, &mut ep, &mut None, &trust).unwrap();
             assert!(trust.into_inner().unwrap().committed.iter().any(|&(index, _)| index == 0));
             stop
@@ -7688,7 +7829,7 @@ mod tests {
         }
         let mut input = input.as_slice();
         let mut output = Vec::new();
-        let trust = std::sync::Mutex::new(TrustState { successor: Some((u32::MAX, [0; 16])), ..TrustState::new() });
+        let trust = std::sync::Mutex::new(TrustState { successor: Some(u32::MAX), ..TrustState::new() });
         let stop = requests(&mut test_kernel(), &mut input, &mut output, &mut Endpoint::local(), &mut None, &trust).unwrap();
         assert_eq!(stop, Stop::Closed);
         assert!(matches!(receive::<Request>(&mut input).unwrap(), Request::RollbackModule));
@@ -10168,6 +10309,7 @@ mod tests {
         let (m0_hash, _) = base.commit_module(Provenance::Source).unwrap();
         base.publish_frozen().unwrap();
 
+        let base_pid = base.worker_pid().unwrap();
         let sock = |tag: &str| format!("leap-test-repack-{}-{tag}", std::process::id());
         let (s1, s2, s3) = (sock("m1"), sock("m2"), sock("m3"));
         base.fork_async(&s1, 2).unwrap();
@@ -10178,9 +10320,9 @@ mod tests {
         let m2 = NativeModule { index: 2, name: "M2".into(), imports: vec![(0, m0_hash)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
         let m3 = NativeModule { index: 3, name: "M3".into(), imports: vec![(0, m0_hash)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
 
-        let r1 = BuildKernel::start_repack_session(&s1, &[], m1.clone(), Some(Writer::transport(&st, &[&c_left])), Provenance::Source).unwrap();
-        let r2 = BuildKernel::start_repack_session(&s2, &[], m2.clone(), Some(Writer::transport(&st, &[&c_right])), Provenance::Source).unwrap();
-        let r3 = BuildKernel::start_repack_session(&s3, &[], m3, Some(Writer::transport(&st, &[&c_bad])), Provenance::Source).unwrap();
+        let r1 = BuildKernel::start_repack_session(&s1, base_pid, &[], m1.clone(), Some(Writer::transport(&st, &[&c_left])), Provenance::Source).unwrap();
+        let r2 = BuildKernel::start_repack_session(&s2, base_pid, &[], m2.clone(), Some(Writer::transport(&st, &[&c_right])), Provenance::Source).unwrap();
+        let r3 = BuildKernel::start_repack_session(&s3, base_pid, &[], m3, Some(Writer::transport(&st, &[&c_bad])), Provenance::Source).unwrap();
 
         let (h1, b1) = r1.finish().unwrap();
         let (h2, b2) = r2.finish().unwrap();
@@ -10326,8 +10468,8 @@ mod tests {
         // Fork a lane session on the pre-restage worker, then restage `base` to a successor worker while the
         // session is still live.
         let sock_lane = format!("leap-test-cached-lane-{pid}");
-        let _ = base.fork_async(&sock_lane, 1).unwrap();
-        let mut lane = BuildKernel::connect(&sock_lane).unwrap();
+        let (ep_lane, _) = base.fork_async(&sock_lane, 1).unwrap();
+        let mut lane = BuildKernel::connect(&sock_lane, ep_lane.pid).unwrap();
 
         let restage_img = dir.join("restage.image");
         let snap = base.start_restage(&restage_img).unwrap();
@@ -10450,10 +10592,10 @@ mod tests {
 
         // Wave 1: fork lane for M2 (imports M1 from frozen live prefix).
         let lane1_name = format!("leap-live-two-wave-1-{pid}");
-        let (_s1, frozen1) = zygote.fork_async(&lane1_name, 1).unwrap();
+        let (s1, frozen1) = zygote.fork_async(&lane1_name, 1).unwrap();
         assert_eq!(frozen1, 1, "RegisterModules must freeze the 1 live-replayed suffix section");
         assert!(kernel_replayed[frozen1..].is_empty());
-        let mut lane1 = BuildKernel::connect(&lane1_name).unwrap();
+        let mut lane1 = BuildKernel::connect(&lane1_name, s1.pid).unwrap();
         let m2 = NativeModule { index: 2, name: "M2".into(), imports: vec![(1, h1)], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
         lane1.begin_module(m2.clone()).unwrap();
         lane1.check(&st, &env, &[&c_w1p, &c_w1]).unwrap();
@@ -10471,13 +10613,13 @@ mod tests {
         // Wave 2: fork lane for M3 (imports M2). Because `kernel_replayed` was seeded with M1,
         // `&kernel_replayed[frozen2..]` contains M2 instead of skipping it.
         let lane2_name = format!("leap-live-two-wave-2-{pid}");
-        let (_s2, frozen2) = zygote.fork_async(&lane2_name, 1).unwrap();
+        let (s2, frozen2) = zygote.fork_async(&lane2_name, 1).unwrap();
         assert_eq!(frozen2, 1);
         let extra = &kernel_replayed[frozen2..];
         assert_eq!(extra.len(), 1);
         assert_eq!(extra[0].0, 2);
 
-        let mut lane2 = BuildKernel::connect(&lane2_name).unwrap();
+        let mut lane2 = BuildKernel::connect(&lane2_name, s2.pid).unwrap();
         for &(idx, ref at, _) in extra {
             assert_eq!(idx, m2.index);
             lane2.import_section_async(m2.clone(), at.clone()).unwrap();
@@ -10993,8 +11135,8 @@ mod tests {
         let s2_name = format!("leap-idle-retire-2-{pid}");
         let (ep1, _) = base.fork_async(&s1_name, 1).unwrap();
         let (ep2, _) = base.fork_async(&s2_name, 1).unwrap();
-        let mut k1 = BuildKernel::connect(&s1_name).unwrap();
-        let mut k2 = BuildKernel::connect(&s2_name).unwrap();
+        let mut k1 = BuildKernel::connect(&s1_name, ep1.pid).unwrap();
+        let mut k2 = BuildKernel::connect(&s2_name, ep2.pid).unwrap();
         let c1 = Const { name: st.names.of("A1"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         let c2 = Const { name: st.names.of("A2"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         k1.begin_module(NativeModule { index: 0, name: "M1".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: false, expose_private_of: Vec::new(), unexposed_defs: Default::default() }).unwrap();
@@ -11023,7 +11165,7 @@ mod tests {
         let s3_name = format!("leap-idle-retire-3-{pid}");
         let (ep3, _) = base.fork_async(&s3_name, 1).unwrap();
         assert_eq!(ep3.slot, 1, "re-opened session should reuse dormant slot 1");
-        let mut k3 = BuildKernel::connect(&s3_name).unwrap();
+        let mut k3 = BuildKernel::connect(&s3_name, ep3.pid).unwrap();
         let c3 = Const { name: st.names.of("A3"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
         k3.begin_module(NativeModule { index: 2, name: "M3".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: false, expose_private_of: Vec::new(), unexposed_defs: Default::default() }).unwrap();
         k3.check(&st, &env, &[&c3]).unwrap();
@@ -11498,9 +11640,9 @@ mod tests {
         base.import_section(m0.clone(), at0.clone()).unwrap();
         base.import_section(mod_with(1, "M1", true), at1.clone()).unwrap();
         let sock = format!("leap-test-wire-axioms-fork-{pid}");
-        base.fork(&sock, 1).unwrap();
+        let ep = base.fork(&sock, 1).unwrap();
 
-        let mut forked = BuildKernel::connect(&sock).unwrap();
+        let mut forked = BuildKernel::connect(&sock, ep.pid).unwrap();
         forked.import_section(mod_with(2, "M2", true), at2.clone()).unwrap();
         assert_enforces_p(&mut forked, "forked-session");
         drop(forked);
@@ -11563,6 +11705,334 @@ mod tests {
         ed.check_tentative(&mut st, &env, &[], &[&uses_p], false, &Limits::NONE).unwrap();
         ed.rollback_module().unwrap();
         drop(ed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connect_and_open_session_on_refuse_peer_pid_mismatch() {
+        use std::os::linux::net::SocketAddrExt;
+        let fake_pid = u32::MAX - 17;
+        // 1. `BuildKernel::connect` rejects a squatter bound to the session socket before reading any banner.
+        let sess_name = format!("leap-test-connect-squat-{}", std::process::id());
+        let sess_addr = std::os::unix::net::SocketAddr::from_abstract_name(&sess_name).unwrap();
+        let sess_listener = std::os::unix::net::UnixListener::bind_addr(&sess_addr).unwrap();
+        let sess_thread = std::thread::spawn(move || {
+            let (mut stream, _) = sess_listener.accept().unwrap();
+            let mut buf = [0u8; 1];
+            assert_eq!(stream.read(&mut buf).unwrap(), 0, "connect must close without sending data on peer mismatch");
+        });
+        let err = match BuildKernel::connect(&sess_name, fake_pid) {
+            Ok(_) => panic!("connect must reject mismatched peer PID"),
+            Err(e) => e,
+        };
+        sess_thread.join().unwrap();
+        assert!(err.contains("peer mismatch"), "{err}");
+
+        // 2. `BuildKernel::open_session_on` rejects a squatter bound to `fork_socket(fake_pid)` before writing CTRL_OPEN_ROOT.
+        let ctrl_addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(fake_pid)).unwrap();
+        let ctrl_listener = std::os::unix::net::UnixListener::bind_addr(&ctrl_addr).unwrap();
+        let ctrl_thread = std::thread::spawn(move || {
+            let (mut stream, _) = ctrl_listener.accept().unwrap();
+            let mut buf = [0u8; 1];
+            assert_eq!(stream.read(&mut buf).unwrap(), 0, "open_session_on must not write to a mismatched peer");
+        });
+        let err = match BuildKernel::open_session_on(fake_pid) {
+            Ok(_) => panic!("open_session_on must reject mismatched peer PID"),
+            Err(e) => e,
+        };
+        ctrl_thread.join().unwrap();
+        assert!(err.contains("peer mismatch"), "{err}");
+    }
+
+    #[test]
+    fn inherit_and_forward_refuse_peer_pid_mismatch() {
+        use std::os::linux::net::SocketAddrExt;
+        let fake_old_pid = u32::MAX - 18;
+        let old_addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(fake_old_pid)).unwrap();
+        let old_listener = std::os::unix::net::UnixListener::bind_addr(&old_addr).unwrap();
+        let old_thread = std::thread::spawn(move || {
+            let (mut stream, _) = old_listener.accept().unwrap();
+            let mut buf = [0u8; 1];
+            assert_eq!(stream.read(&mut buf).unwrap(), 0, "inherit_trust_from must not write to a mismatched peer");
+        });
+        let err = inherit_trust_from(fake_old_pid).unwrap_err();
+        old_thread.join().unwrap();
+        assert!(err.contains("peer mismatch"), "{err}");
+
+        let fake_succ_pid = u32::MAX - 19;
+        let succ_addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(fake_succ_pid)).unwrap();
+        let succ_listener = std::os::unix::net::UnixListener::bind_addr(&succ_addr).unwrap();
+        let succ_thread = std::thread::spawn(move || {
+            let (mut stream, _) = succ_listener.accept().unwrap();
+            let mut buf = [0u8; 1];
+            assert_eq!(stream.read(&mut buf).unwrap(), 0, "forward_commit_to_successor must not write to a mismatched peer");
+        });
+        let err = forward_commit_to_successor(fake_succ_pid, 1, [7; 32]).unwrap_err();
+        succ_thread.join().unwrap();
+        assert!(err.contains("peer mismatch"), "{err}");
+    }
+
+    /// Child-process helper invoked by `control_socket_rejects_unauthorized_fork_export_and_forward` to send
+    /// `CTRL_FORK_FROZEN` from a PID other than the worker's verified parent.
+    #[test]
+    fn non_parent_fork_probe_helper() {
+        use std::os::linux::net::SocketAddrExt;
+        let Ok(pid_str) = std::env::var("LEAP_TEST_NON_PARENT_FORK_PID") else { return };
+        let worker_pid: u32 = pid_str.parse().unwrap();
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(worker_pid)).unwrap();
+        let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr).unwrap();
+        let sock_name = format!("leap-test-non-parent-fork-{}", std::process::id());
+        let name_bytes = sock_name.as_bytes();
+        stream.write_all(&[CTRL_FORK_FROZEN]).unwrap();
+        stream.write_all(&(name_bytes.len() as u32).to_le_bytes()).unwrap();
+        stream.write_all(name_bytes).unwrap();
+        stream.write_all(&1u32.to_le_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut tag = [0u8; 1];
+        stream.read_exact(&mut tag).unwrap();
+        assert_eq!(tag[0], 1, "CTRL_FORK_FROZEN from non-parent must be rejected");
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let mut msg = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+        stream.read_exact(&mut msg).unwrap();
+        let msg = String::from_utf8_lossy(&msg);
+        assert!(msg.contains("verified parent"), "unexpected rejection: {msg}");
+    }
+
+    #[test]
+    fn control_socket_rejects_unauthorized_fork_export_and_forward() {
+        use std::os::linux::net::SocketAddrExt;
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+        let dir = std::env::temp_dir().join(format!("leap-ctrl-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut base = BuildKernel::start_bin_with_trust(&bin, None, None, false, None).unwrap();
+        base.publish_frozen().unwrap();
+        let base_pid = base.worker_pid().unwrap();
+
+        // 1. `CTRL_FORK_FROZEN` from a separate child process (not the verified parent) must be rejected.
+        let status = Command::new(&exe)
+            .arg("--exact")
+            .arg("kernel::worker::tests::non_parent_fork_probe_helper")
+            .env("LEAP_TEST_NON_PARENT_FORK_PID", base_pid.to_string())
+            .status()
+            .unwrap();
+        assert!(status.success(), "non-parent CTRL_FORK_FROZEN probe failed: {status}");
+
+        // 2. `CTRL_EXPORT_TRUST` from a non-sibling (here, the parent itself, whose ppid != self) must be rejected
+        //    and must not occupy `t.successor`.
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(base_pid)).unwrap();
+        let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr).unwrap();
+        stream.write_all(&[CTRL_EXPORT_TRUST]).unwrap();
+        stream.flush().unwrap();
+        let mut tag = [0u8; 1];
+        stream.read_exact(&mut tag).unwrap();
+        assert_eq!(tag[0], 1, "CTRL_EXPORT_TRUST from non-sibling must be rejected");
+        let mut len_buf = [0u8; 4];
+        stream.read_exact(&mut len_buf).unwrap();
+        let mut msg = vec![0u8; u32::from_le_bytes(len_buf) as usize];
+        stream.read_exact(&mut msg).unwrap();
+        assert!(String::from_utf8_lossy(&msg).contains("sibling"), "{}", String::from_utf8_lossy(&msg));
+
+        // 3. Real restage to a genuine sibling worker still succeeds, and `CTRL_FORWARD_COMMIT` to the successor
+        //    from a non-predecessor PID (this test process) must be rejected.
+        let img = dir.join("restage.image");
+        let snap = base.start_restage(&img).unwrap();
+        base.await_restage(&img).unwrap();
+        base.restage_with(
+            || BuildKernel::start_bin_with_trust(&bin, Some(base_pid), None, false, None),
+            &img,
+            snap,
+            &[],
+            &[],
+        ).unwrap();
+        let succ_pid = base.worker_pid().unwrap();
+        assert_ne!(succ_pid, base_pid);
+
+        let succ_addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(succ_pid)).unwrap();
+        let mut fwd = std::os::unix::net::UnixStream::connect_addr(&succ_addr).unwrap();
+        let mut payload = [0u8; 1 + 4 + 32];
+        payload[0] = CTRL_FORWARD_COMMIT;
+        payload[1..5].copy_from_slice(&99u32.to_le_bytes());
+        payload[5..37].copy_from_slice(&[0x55; 32]);
+        fwd.write_all(&payload).unwrap();
+        fwd.flush().unwrap();
+        let mut ack = [0u8; 1];
+        fwd.read_exact(&mut ack).unwrap();
+        assert_eq!(ack[0], 1, "CTRL_FORWARD_COMMIT from non-predecessor must be rejected");
+
+        // 4. Retired predecessor exited without being reaped while `base` (the live successor) is still alive.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while base.has_retired_alive() {
+            assert!(std::time::Instant::now() < deadline, "retired worker did not exit");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let stat = std::fs::read_to_string(format!("/proc/{base_pid}/stat"))
+            .expect("retired worker must remain an unreaped zombie while successor is alive");
+        let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next());
+        assert_eq!(state, Some('Z'), "retired worker should be an unreaped zombie, got stat: {stat}");
+
+        // Dropping the live worker reaps the retired predecessor.
+        drop(base);
+        assert_ne!(ppid_of(base_pid), Some(std::process::id()), "dropping the live worker must reap retired predecessor {base_pid}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn root_session_blocks_trust_mutations_and_module_commits() {
+        let exe = std::env::current_exe().unwrap();
+        let bin = exe.ancestors().map(|d| d.join("leap-elab")).find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no leap-elab binary above {}", exe.display()));
+        let dir = std::env::temp_dir().join(format!("leap-root-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let a_n = st.names.of("RootGuardA");
+        let c_a = Const { name: a_n, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let env = crate::env::Env::new(Vec::new());
+
+        // Produce one real kernel section file (outside user cache) for M1.
+        let mut prod = BuildKernel::start_bin_with_trust(&bin, None, None, false, None).unwrap();
+        prod.register_modules(&[(0, "M0".into()), (1, "M1".into())]).unwrap();
+        let m0 = NativeModule { index: 0, name: "M0".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        let m1 = NativeModule { index: 1, name: "M1".into(), imports: Vec::new(), partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), unexposed_defs: Default::default() };
+        prod.begin_module(m1.clone()).unwrap();
+        prod.check(&st, &env, &[&c_a]).unwrap();
+        let (h1, sec1) = prod.commit_module(Provenance::Source).unwrap();
+        let boot_img = dir.join("boot.image");
+        let _ = prod.start_restage(&boot_img).unwrap();
+        prod.await_restage(&boot_img).unwrap();
+        drop(prod);
+
+        let sec1_path = dir.join("m1.sec");
+        std::fs::write(&sec1_path, &sec1).unwrap();
+        let at1 = SectionAt { path: sec1_path, offset: 0, len: sec1.len() as u64, hash: h1 };
+
+        // Start a fresh base worker BEFORE `build_started` is set.
+        let mut base = BuildKernel::start_bin_with_trust(&bin, None, None, false, None).unwrap();
+        base.register_modules(&[(0, "M0".into()), (1, "M1".into())]).unwrap();
+        let base_pid = base.worker_pid().unwrap();
+
+        // Open a `CTRL_OPEN_ROOT` session before `build_started` is set on `base`.
+        let mut root = BuildKernel::open_session_on(base_pid).unwrap();
+        root.register_modules(&[(0, "M0".into()), (1, "M1".into())]).unwrap();
+
+        // Every trust-mutating or module-committing operation must be refused on the session.
+        assert!(root.allow_preexisting(vec![(1, h1)]).is_err(), "AllowPreexisting must be refused in a session");
+        assert!(root.load_bootstrap_image(&boot_img, vec![(1, h1)], vec![]).is_err(), "LoadBootstrapImage must be refused in a session");
+        assert!(root.load_and_replay_bootstrap_async(
+            None,
+            BootstrapSections {
+                partial_axioms: Vec::new(),
+                unexposed_defs: Default::default(),
+                sections: vec![(
+                    NativeModule {
+                        index: 1,
+                        name: "M1".into(),
+                        imports: Vec::new(),
+                        partial_axioms: Vec::new(),
+                        expose_all: true,
+                        expose_private_of: Vec::new(),
+                        unexposed_defs: Default::default(),
+                    },
+                    at1.clone(),
+                )],
+            },
+            vec![(1, h1)],
+        ).and_then(|()| root.await_bootstrap_image()).is_err(), "LoadAndReplayBootstrap must be refused in a session");
+        assert!(root.import_section(m1.clone(), at1.clone()).is_err(), "uncommitted ImportSection must be refused in a session even before build_started");
+        assert!(root.import_cached_section(m1.clone(), at1.clone()).is_err(), "outside-cache ImportCachedSection must be refused in a session even before build_started");
+        assert!(root.begin_module(m0.clone()).is_err(), "BeginModule must be refused in a CTRL_OPEN_ROOT session");
+        assert!(root.fork(&format!("leap-test-root-fork-{}", std::process::id()), 1).is_err(), "Fork must be refused in a session");
+        let forged_img = dir.join("forged-from-session.image");
+        let forged_boot = dir.join("forged-boot-from-session.image");
+        if let BuildKernel::Background(w) = &mut root {
+            w.request(&Request::WriteImage(forged_img.clone(), vec![(1, h1)]));
+            assert!(w.answer().unwrap().is_err(), "WriteImage must be refused in a session");
+            w.request(&Request::WriteBootstrapImage(
+                forged_boot.clone(),
+                BootstrapSections {
+                    partial_axioms: Vec::new(),
+                    unexposed_defs: Default::default(),
+                    sections: vec![(
+                        NativeModule {
+                            index: 1,
+                            name: "M1".into(),
+                            imports: Vec::new(),
+                            partial_axioms: Vec::new(),
+                            expose_all: true,
+                            expose_private_of: Vec::new(),
+                            unexposed_defs: Default::default(),
+                        },
+                        at1.clone(),
+                    )],
+                },
+                None,
+            ));
+            assert!(w.answer().unwrap().is_err(), "WriteBootstrapImage must be refused in a session");
+            w.request(&Request::StartWriteImage(forged_img.clone(), vec![(1, h1)]));
+            assert!(w.answer().unwrap().is_err(), "StartWriteImage must be refused in a session");
+            w.request(&Request::AwaitWriteImage(forged_img.clone()));
+            assert!(w.answer().unwrap().is_err(), "AwaitWriteImage must be refused in a session");
+            w.request(&Request::Retire);
+            assert!(w.answer().unwrap().is_err(), "Retire must be refused in a session");
+        }
+        assert!(!forged_img.exists(), "refused WriteImage must not create image file");
+        assert!(!forged_boot.exists(), "refused WriteBootstrapImage must not create image file");
+        drop(root);
+
+        // `Fork` refused on the session must NOT have flipped `build_started = true`:
+        // `AllowPreexisting` on `base` must still succeed.
+        base.allow_preexisting(vec![(99, [9; 32])]).unwrap();
+
+        // Once elaboration starts on `base`, M1 must still be uncommitted and refused.
+        base.publish_frozen().unwrap();
+        let sock = format!("leap-test-root-guard-started-{}", std::process::id());
+        let (ep, _) = base.fork_async(&sock, 1).unwrap();
+        ep.cancel();
+        let err = base.import_section(m1, at1).unwrap_err();
+        assert!(err.contains("refusing to import uncommitted kernel section"), "{err}");
+
+        drop(base);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_inherited_in_fork_closes_pipes_without_stopping_worker() {
+        use std::os::fd::AsRawFd;
+        let dir = std::env::temp_dir().join(format!("leap-close-fork-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let trust_path = dir.join("trust.log");
+        std::fs::write(&trust_path, b"keep").unwrap();
+
+        let (client, mut server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let reader = client.try_clone().unwrap();
+        let fd = reader.as_raw_fd();
+        let mut ep = Endpoint::local();
+        let mut banner = Vec::new();
+        send(&mut banner, &ep.response(Ok(ep.id.bytes()), None, false)).unwrap();
+        server.write_all(&banner).unwrap();
+        server.flush().unwrap();
+
+        let mut kernel = Worker::ready(None, Box::new(client), Box::new(reader), fd).unwrap();
+        if let BuildKernel::Background(w) = &mut kernel {
+            w.trust_log = Some(trust_path.clone());
+            w.owns_trust_log = true;
+        }
+        kernel.close_inherited_in_fork();
+
+        // Peer sees clean EOF with zero bytes written (pipes closed, no `Quit` sent), and the trust log remains.
+        let mut buf = [0u8; 8];
+        assert_eq!(server.read(&mut buf).unwrap(), 0, "close_inherited_in_fork must close pipes without sending Quit");
+        assert!(trust_path.is_file(), "close_inherited_in_fork must not delete the parent's trust log");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
