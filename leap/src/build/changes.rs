@@ -221,14 +221,13 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     for (old, new) in old_entries.iter().zip(&new_entries) {
         for ext in THEOREM_EXTS.iter().filter(|ext| **ext != RANGES) {
             let (old, new) = (table(old, ext), table(new, ext));
-            if proofs.is_empty() && *ext != AXIOMS || old.zip(new).is_some_and(|(a, b)| same_data(a, b)) { continue; }
+            if old.zip(new).is_some_and(|(a, b)| same_data(a, b)) { continue; }
             let (old, new) = (by_name(&mut names, ext, old)?, by_name(&mut names, ext, new)?);
-            // Another declaration's axioms can change without it, with what it uses.
-            if *ext == AXIOMS {
-                let differ = old.iter().filter(|(n, a)| new.get(n).is_some_and(|b| !same_data(**a, *b))).map(|(n, _)| *n).filter(|n| !added.contains(n)).collect::<Vec<_>>();
-                changed.extend(differ);
-            }
-            changed.extend(proofs.keys().filter(|n| match (old.get(n), new.get(n)) { (Some(a), Some(b)) => !same_data(*a, *b), (a, b) => a.is_some() != b.is_some() }));
+            // A declaration's documentation can change without it, and its axioms with what it uses.
+            changed.extend(old.keys().chain(new.keys()).filter(|n| !added.contains(n)).filter(|n| match (old.get(n), new.get(n)) {
+                (Some(a), Some(b)) => !same_data(*a, *b),
+                (a, b) => a.is_some() != b.is_some(),
+            }));
         }
     }
     proofs.retain(|n, _| !changed.contains(n));
