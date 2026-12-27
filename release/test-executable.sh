@@ -4,6 +4,16 @@ set -euo pipefail
 root=$(realpath "$1")
 archive=$(realpath "$2")
 export LEAP_TEST_PATCH=$3
+os=$(uname -s)
+file_inode() {
+  if [[ $os == Darwin ]]; then stat -f%i "$1"; else stat -c%i "$1"; fi
+}
+file_stamp() {
+  if [[ $os == Darwin ]]; then stat -f'%i %m' "$1"; else stat -c'%i %Y %y' "$1"; fi
+}
+sed_delete_line() {
+  if [[ $os == Darwin ]]; then sed -i '' "$1" "$2"; else sed -i "$1" "$2"; fi
+}
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export HOME=$work/home
@@ -38,7 +48,8 @@ while [ "$#" -gt 0 ] && [ "$1" != --output ]; do shift; done
 test "$#" = 3
 case "$3" in
   */manifests/*.json.zst) echo "$3" >>"$HOME/requests"; printf 404; exit 0 ;;
-  https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-"$LEAP_TEST_PATCH"-linux-*.tar.zst) ;;
+  https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-"$LEAP_TEST_PATCH"-linux-*.tar.zst|\
+  https://github.com/zksecurity/leap/releases/download/*-999.0/leap-kit-*-999.0-"$LEAP_TEST_PATCH"-darwin-*.tar.zst) ;;
   *) exit 1 ;;
 esac
 cp "$LEAP_TEST_KIT" "$2"
@@ -85,10 +96,10 @@ test "$("$file" two words)" = 'hello two words'
 test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/stamp.json
 test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/program.rsp
 test ! -e .lake/leap/executables/"$LEAP_TEST_PATCH"/*/request.json
-id=$(stat -c%i "$file")
+id=$(file_inode "$file")
 build hello
 run three | grep -Fx 'hello three'
-test "$(stat -c%i "$file")" = "$id"
+test "$(file_inode "$file")" = "$id"
 echo 'def greeting := "hi"' > Greetings.lean
 run four | grep -Fx 'hi four'
 launcher
@@ -131,10 +142,10 @@ LEAN
     test "$("$file")" = "$1"
   }
   check_resumed 37
-  id=$(stat -c%i "$file")
+  id=$(file_inode "$file")
   check_resumed 37
-  test "$(stat -c%i "$file")" = "$id"
-  sed -i '/^leanOptions =/d' lakefile.toml
+  test "$(file_inode "$file")" = "$id"
+  sed_delete_line '/^leanOptions =/d' lakefile.toml
   cat > Deferred.lean <<'LEAN'
 module
 set_option compiler.postponeCompile true in
@@ -194,14 +205,16 @@ mkdir "$work/foreign"
 cp lean-toolchain "$work/foreign/"
 (
   cd "$work/foreign"
-  cat >lakefile.toml <<'TOML'
+  strip_flag=-s
+  if [[ $os == Darwin ]]; then strip_flag=-Wl,-dead_strip; fi
+  cat >lakefile.toml <<TOML
 name = "foreign"
 [[lean_lib]]
 name = "Base"
 [[lean_exe]]
 name = "foreign"
 root = "Main"
-moreLinkArgs = ["extra.o", "libadjust.a", "-s"]
+moreLinkArgs = ["extra.o", "libadjust.a", "$strip_flag"]
 TOML
   cat >Base.lean <<'LEAN'
 module
@@ -368,22 +381,22 @@ TOML
   test "$("$file")" = 'A:shared-v1'
   shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.c.o.export"
   test -f "$shared_o"
-  stamp1=$(stat -c'%i %Y %y' "$shared_o")
+  stamp1=$(file_stamp "$shared_o")
   build exe_b
   file=.lake/build/bin/exe_b
   if launcher; then echo 'expected native exe_b' >&2; exit 1; fi
   test "$("$file")" = 'B:shared-v1'
-  test "$(stat -c'%i %Y %y' "$shared_o")" = "$stamp1"
+  test "$(file_stamp "$shared_o")" = "$stamp1"
   echo 'def msg := "shared-v2"' > Shared.lean
   build exe_a
   file=.lake/build/bin/exe_a
   test "$("$file")" = 'A:shared-v2'
-  stamp2=$(stat -c'%i %Y %y' "$shared_o")
+  stamp2=$(file_stamp "$shared_o")
   test "$stamp2" != "$stamp1"
   build exe_b
   file=.lake/build/bin/exe_b
   test "$("$file")" = 'B:shared-v2'
-  test "$(stat -c'%i %Y %y' "$shared_o")" = "$stamp2"
+  test "$(file_stamp "$shared_o")" = "$stamp2"
 
   cat >MetaLoader.lean <<'LEAN'
 module
@@ -407,13 +420,13 @@ LEAN
   test "$("$file")" = mod-ok
   meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.c.o.export"
   test -f "$meta_o"
-  meta_stamp=$(stat -c'%i %Y %y' "$meta_o")
+  meta_stamp=$(file_stamp "$meta_o")
   build leg_exe >leg_loader.log 2>&1 || { cat leg_loader.log; exit 1; }
   grep -F 'may load modules at run time' leg_loader.log
   file=.lake/build/bin/leg_exe
   launcher
   test "$("$file")" = shared-meta-loader
-  test "$(stat -c'%i %Y %y' "$meta_o")" = "$meta_stamp"
+  test "$(file_stamp "$meta_o")" = "$meta_stamp"
 )
 
 # A module file with `meta import Lean` compiles natively without runtime Lean imports.

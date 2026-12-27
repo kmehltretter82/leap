@@ -14,14 +14,29 @@ cp -a "$stock"/{LICENSE,LICENSES,include} "$kit/"
 # What stock's LICENSES lacks for these files, and where the GNU libraries' source is.
 cp -a "$repo/release/kit-licenses" "$kit/third-party"
 cp -a "$repo/release/third-party/libuv" "$kit/third-party/libuv"
-cp -a "$stock"/bin/{clang,ld.lld,llvm-ar} "$kit/bin/"
-cp "$(rustc --print sysroot)/lib/rustlib/$(uname -m)-unknown-linux-gnu/bin/llvm-nm" "$kit/bin/"
-libs=$(LD_LIBRARY_PATH="$release/sysroot/lib/rustlib/$(uname -m)-unknown-linux-gnu/lib" ldd "$kit/bin/llvm-nm")
-if [[ $libs == *"not found"* ]]; then
-  echo "llvm-nm cannot run with the packaged libraries: $libs" >&2
-  exit 1
+os=$(uname -s)
+arch=$(uname -m)
+if [[ $os == Darwin ]]; then
+  [[ $arch == arm64 ]] || { echo "unsupported macOS architecture: $arch" >&2; exit 1; }
+  rust_triple=aarch64-apple-darwin
+  cp -a "$stock"/bin/{clang,ld64.lld,llvm-ar} "$kit/bin/"
+  cp "$(rustc --print sysroot)/lib/rustlib/$rust_triple/bin/llvm-nm" "$kit/bin/"
+  if ! DYLD_LIBRARY_PATH="$release/sysroot/lib/rustlib/$rust_triple/lib" "$kit/bin/llvm-nm" --version >/dev/null 2>&1; then
+    echo "llvm-nm cannot run with the packaged libraries" >&2
+    exit 1
+  fi
+  cp -a "$stock"/lib/{*.a,*.dylib,libc,clang} "$kit/lib/"
+else
+  rust_triple=${arch}-unknown-linux-gnu
+  cp -a "$stock"/bin/{clang,ld.lld,llvm-ar} "$kit/bin/"
+  cp "$(rustc --print sysroot)/lib/rustlib/$rust_triple/bin/llvm-nm" "$kit/bin/"
+  libs=$(LD_LIBRARY_PATH="$release/sysroot/lib/rustlib/$rust_triple/lib" ldd "$kit/bin/llvm-nm")
+  if [[ $libs == *"not found"* ]]; then
+    echo "llvm-nm cannot run with the packaged libraries: $libs" >&2
+    exit 1
+  fi
+  cp -a "$stock"/lib/{*.o,*.a,*.so*,glibc,clang} "$kit/lib/"
 fi
-cp -a "$stock"/lib/{*.o,*.a,*.so*,glibc,clang} "$kit/lib/"
 cp -a "$stock"/lib/lean/{libleancpp,libLean,libStd,libInit,libleanrt,libcadical,libLake,libLeanExport}.a "$kit/lib/lean/"
 cd "$stage"
 export HOME=$stage/home LEAP_TOOLCHAIN=$release/toolchain
@@ -47,7 +62,45 @@ identity.update(
 )
 (kit / "identity.json").write_text(json.dumps(identity, indent=1) + "\n")
 PYTHON
-tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:?}" --owner=0 --group=0 --numeric-owner -cf - kit | zstd -q -3 -T1 -o "$dest"
+if [[ $os == Darwin ]]; then
+  python3 - "$stage/kit" "${SOURCE_DATE_EPOCH:?}" "$dest" <<'PYTHON'
+import os, subprocess, sys, tarfile
+from pathlib import Path
+
+root, epoch, dest = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+entries = [root]
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames.sort()
+    filenames.sort()
+    base = Path(dirpath)
+    for name in dirnames:
+        entries.append(base / name)
+    for name in filenames:
+        entries.append(base / name)
+entries.sort(key=lambda p: p.relative_to(root.parent).as_posix())
+
+with subprocess.Popen(["zstd", "-q", "-3", "-T1", "-o", dest], stdin=subprocess.PIPE) as zstd:
+    assert zstd.stdin is not None
+    with tarfile.open(fileobj=zstd.stdin, mode="w|") as tar:
+        for path in entries:
+            info = tar.gettarinfo(path, arcname=path.relative_to(root.parent).as_posix())
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            info.mtime = epoch
+            if info.isfile():
+                with path.open("rb") as f:
+                    tar.addfile(info, f)
+            else:
+                tar.addfile(info)
+    zstd.stdin.close()
+    if zstd.wait() != 0:
+        sys.exit(zstd.returncode)
+PYTHON
+else
+  tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:?}" --owner=0 --group=0 --numeric-owner -cf - kit | zstd -q -3 -T1 -o "$dest"
+fi
 python3 - "$release/metadata.json" "$kit/identity.json" "$dest" <<'PYTHON'
 import hashlib, json, sys
 from pathlib import Path
@@ -94,13 +147,15 @@ cache.symlink_to(spy_kit, target_is_directory=True)
 def make_proj(root: Path) -> None:
     root.mkdir(parents=True)
     (root / "lean-toolchain").write_text(f"leanprover/lean4:v{patch}\n")
+    weak_link = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--as-needed"
+    more_link = "-Wl,-headerpad_max_install_names" if sys.platform == "darwin" else "-Wl,--no-undefined"
     (root / "lakefile.toml").write_text(
         'name = "flagpin"\n'
         'defaultTargets = ["pin"]\n'
         'weakLeancArgs = ["-DWEAK_PKG=1"]\n'
         'moreLeancArgs = ["-DMORE_PKG=1"]\n'
-        'weakLinkArgs = ["-Wl,--as-needed"]\n'
-        'moreLinkArgs = ["-Wl,--no-undefined"]\n'
+        f'weakLinkArgs = ["{weak_link}"]\n'
+        f'moreLinkArgs = ["{more_link}"]\n'
         '\n[[lean_lib]]\nname = "Lib"\n'
         'weakLeancArgs = ["-DWEAK_LIB=1"]\n'
         'moreLeancArgs = ["-DMORE_LIB=1"]\n'
@@ -189,6 +244,9 @@ def strip_pruned(argv: list[str]) -> list[str]:
     while i < len(argv):
         if argv[i:i+4] == ["-Wl,--start-group", "-lleancpp", "-lLean", "-Wl,--end-group"]:
             i += 4
+            continue
+        if sys.platform == "darwin" and argv[i] in ("-lleancpp", "-lLean"):
+            i += 1
             continue
         if argv[i] in ("-lStd", "-lLake", "-lLeanExport"):
             i += 1
