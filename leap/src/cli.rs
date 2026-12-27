@@ -12879,21 +12879,38 @@ fn link_natives_in(
             }
         }
         let mut cmd = Command::new("cc");
-        cmd.arg("-shared")
-            .arg("-o")
-            .arg(tmp)
-            .arg("-Wl,--start-group")
-            .args(staged_objs)
-            .args(runtime_libs)
-            .arg("-Wl,--end-group");
-        // Preserve DT_RPATH (not just DT_RUNPATH) for shared library directories so both direct SONAME
-        // libraries and their relative sibling shared dependencies resolve cleanly in fresh processes.
-        if !rpaths.is_empty() {
-            cmd.arg("-Wl,--disable-new-dtags");
+        #[cfg(target_os = "macos")]
+        {
+            cmd.arg("-dynamiclib")
+                .arg("-Wl,-undefined,dynamic_lookup")
+                .arg("-o")
+                .arg(tmp)
+                .args(staged_objs)
+                .args(runtime_libs);
             for dir in &rpaths {
                 let mut arg = std::ffi::OsString::from("-Wl,-rpath,");
                 arg.push(dir.as_os_str());
                 cmd.arg(arg);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            cmd.arg("-shared")
+                .arg("-o")
+                .arg(tmp)
+                .arg("-Wl,--start-group")
+                .args(staged_objs)
+                .args(runtime_libs)
+                .arg("-Wl,--end-group");
+            // Preserve DT_RPATH (not just DT_RUNPATH) for shared library directories so both direct SONAME
+            // libraries and their relative sibling shared dependencies resolve cleanly in fresh processes.
+            if !rpaths.is_empty() {
+                cmd.arg("-Wl,--disable-new-dtags");
+                for dir in &rpaths {
+                    let mut arg = std::ffi::OsString::from("-Wl,-rpath,");
+                    arg.push(dir.as_os_str());
+                    cmd.arg(arg);
+                }
             }
         }
         cmd.args(cxx_runtime(staged_objs));
@@ -12914,19 +12931,38 @@ fn link_natives(
 }
 
 /// The C++ runtime that the C++ among `objects` needs, as the link's arguments, from their undefined symbols: libc++'s
-/// (`-lc++ -lc++abi`, which cvc5's `ffi.o` built with `-stdlib=libc++` takes) for names in its `std::__1`, libstdc++'s
-/// for other C++ runtime names, none for C. Stock's shared library has its libc++ from Lean's own; ours links the
-/// system's, which comes in as the library's dependency.
+/// (`-lc++ -lc++abi` on Linux, `-lc++` on macOS, which cvc5's `ffi.o` built with `-stdlib=libc++` takes) for names in
+/// its `std::__1`, libstdc++'s for other C++ runtime names on Linux, none for C. Stock's shared library has its libc++
+/// from Lean's own; ours links the system's, which comes in as the library's dependency.
 fn cxx_runtime(objects: &[PathBuf]) -> Vec<&'static str> {
-    let out = Command::new("nm").args(["-u", "--format=just-symbols"]).args(objects).stderr(Stdio::null()).output()
+    #[cfg(target_os = "macos")]
+    let args = ["-u", "-j"];
+    #[cfg(not(target_os = "macos"))]
+    let args = ["-u", "--format=just-symbols"];
+    let out = Command::new("nm").args(args).args(objects).stderr(Stdio::null()).output()
         .unwrap_or_else(|e| fail(&format!("nm: {e}")));
     let symbols = String::from_utf8_lossy(&out.stdout);
-    if symbols.lines().any(|s| s.contains("St3__1")) {
-        vec!["-lc++", "-lc++abi"]
-    } else if symbols.lines().any(|s| s.starts_with("_ZNSt") || s.starts_with("_ZNKSt") || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")) {
-        vec!["-lstdc++"]
-    } else {
-        Vec::new()
+    #[cfg(target_os = "macos")]
+    {
+        if symbols.lines().any(|s| {
+            let s = s.strip_prefix('_').unwrap_or(s);
+            s.contains("St3__1") || s.starts_with("_ZNSt") || s.starts_with("_ZNKSt")
+                || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")
+        }) {
+            vec!["-lc++"]
+        } else {
+            Vec::new()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if symbols.lines().any(|s| s.contains("St3__1")) {
+            vec!["-lc++", "-lc++abi"]
+        } else if symbols.lines().any(|s| s.starts_with("_ZNSt") || s.starts_with("_ZNKSt") || s.starts_with("__cxa_") || s.starts_with("__gxx_personality")) {
+            vec!["-lstdc++"]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -15400,10 +15436,15 @@ mod tests {
         std::fs::write(&dep_c, "#include <stdint.h>\nuint32_t nosoname_secret(uint32_t x) { return x + 77; }\n").unwrap();
         std::fs::write(&caller_c, "#include <stdint.h>\nextern uint32_t nosoname_secret(uint32_t x);\nuint32_t call_secret(uint32_t x) { return nosoname_secret(x) + 1; }\n").unwrap();
 
-        // Build shared library WITHOUT -Wl,-soname so ELF records the linked pathname in DT_NEEDED.
+        // Build shared library WITHOUT -Wl,-soname so ELF records the linked pathname in DT_NEEDED
+        // (on macOS, use @rpath so copying the identical dylib to dir_b resolves via each output's LC_RPATH).
         let lib_a = dir_a.join("libnosoname.so");
-        assert!(std::process::Command::new("cc")
-            .args(["-shared", "-fPIC", "-o"])
+        let mut cc_lib = std::process::Command::new("cc");
+        cc_lib.args(["-shared", "-fPIC"]);
+        #[cfg(target_os = "macos")]
+        cc_lib.arg("-Wl,-install_name,@rpath/libnosoname.so");
+        assert!(cc_lib
+            .arg("-o")
             .arg(&lib_a)
             .arg(&dep_c)
             .status()
@@ -15432,13 +15473,15 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("link-work-"))
             .collect();
         assert!(leftovers.is_empty(), "link-work-* must be cleaned up");
-        let readelf = std::process::Command::new("readelf")
-            .args(["-d"])
-            .arg(&out_a)
-            .output()
-            .expect("readelf -d");
-        assert!(readelf.status.success());
-        let dyn_str = String::from_utf8_lossy(&readelf.stdout);
+        let inspect_dyn = |so: &std::path::Path| -> String {
+            #[cfg(target_os = "macos")]
+            let out = std::process::Command::new("otool").args(["-l"]).arg(so).output().expect("otool -l");
+            #[cfg(not(target_os = "macos"))]
+            let out = std::process::Command::new("readelf").args(["-d"]).arg(so).output().expect("readelf -d");
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let dyn_str = inspect_dyn(&out_a);
         assert!(!dyn_str.contains("link-work-"), "DT_NEEDED must never embed deleted link-work path:\n{dyn_str}");
         assert!(dyn_str.contains("libnosoname.so"), "DT_NEEDED must record libnosoname.so:\n{dyn_str}");
 
@@ -15474,12 +15517,7 @@ mod tests {
         ).expect("link_natives_in dir_b");
         assert_ne!(hex_b, hex_a, "distinct shared library paths with equal bytes must not collide in cache");
         assert_ne!(out_b, out_a);
-        let readelf_b = std::process::Command::new("readelf")
-            .args(["-d"])
-            .arg(&out_b)
-            .output()
-            .expect("readelf -d dir_b");
-        let dyn_b = String::from_utf8_lossy(&readelf_b.stdout);
+        let dyn_b = inspect_dyn(&out_b);
         assert!(dyn_b.contains(&dir_b.display().to_string()), "DT_NEEDED/RPATH must reference dir_b:\n{dyn_b}");
         assert!(!dyn_b.contains(&dir_a.display().to_string()), "must not reference dir_a:\n{dyn_b}");
         // Removing dir_a must NOT break out_b!

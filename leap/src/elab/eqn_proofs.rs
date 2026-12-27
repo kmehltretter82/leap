@@ -56,11 +56,26 @@ impl<C: Core> Elab<C> {
     /// its options.
     pub(in crate::elab) fn enable_realization_context(&mut self, c: Name, private_in_public: bool) {
         let at = self.command.realizations_enabled.len();
-        self.command.realizations_enabled.entry(c).or_insert(super::command_state::RealizationsEnabled { at, private_in_public });
+        let (installation, env_len) = (self.realization_installation(c), self.m.env().len());
+        self.command.realizations_enabled.entry(c).or_insert_with(|| super::command_state::RealizationsEnabled::new(at))
+            .enable(installation, env_len, private_in_public);
         if self.m.env().index_of(c).is_some() {
             let env_len = self.m.env().len();
             self.command.realization_env_len.entry(c).or_insert(env_len);
         }
+    }
+
+    /// The declaration of `owner` that the current branch selects, none while it is not installed.
+    pub(in crate::elab) fn realization_installation(&self, owner: Name) -> Option<usize> {
+        self.m.branch_installation(owner).map(|i| i as usize)
+    }
+
+    /// `backward.privateInPublic` in the realization context of `owner`: an imported constant's has the options from
+    /// before the first command, whatever context Lean code enabled for it (`Environment.realizeValue`).
+    fn realizes_in_public(&mut self, owner: Name) -> bool {
+        if self.is_imported_const(owner) { return self.imported_private_in_public(); }
+        let installation = self.realization_installation(owner);
+        self.command.realizations_enabled.get(&owner).is_some_and(|e| e.private_in_public(installation))
     }
 
     /// Whether `n` was declared after the active `realizeConst` owner's realization context was enabled, so it is
@@ -399,7 +414,7 @@ impl<C: Core> Elab<C> {
         let original_view = private || self.async_proof.is_some() || (fun_principle && !self.m.opts().elab_async && !self.exporting());
         if proof_local {
             Exported::Absent
-        } else if private && self.command.realizations_enabled.get(&for_const).is_some_and(|e| e.private_in_public) {
+        } else if private && self.realizes_in_public(for_const) {
             // `addDeclCore` exports a private declaration as is under `backward.privateInPublic`.
             Exported::AsIs
         } else if fun_principle && !self.has_exposed_body(self.m.st_ref().names.prefix(c.name)) {

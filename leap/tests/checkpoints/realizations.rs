@@ -445,6 +445,13 @@ fn a_realized_splitter_is_exported_under_private_in_public() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/private_splitter_in_public.lean"))]);
 }
 
+/// The option of an imported function is the one the module is imported with, and that of a function declared again after
+/// its first declaration was discarded is its own.
+#[test]
+fn private_in_public_counts_in_the_selected_realization_context() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/private_splitter_context.lean"))]);
+}
+
 /// The splitter of a well-founded function's match with an equation hypothesis and an overlapping catch-all, realized
 /// for the imported function by a public theorem's `simp only`: its sparse `casesOn` is recorded reducible here.
 #[test]

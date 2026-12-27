@@ -1579,6 +1579,7 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, private
     if env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active {
         rt.elab().enable_lean_realizations(n, status, private_in_public);
     }
+    let (installation, env_len) = (rt.elab().realization_installation(n), rt.elab().m.env().len());
     let saved = freeze(rt, env_checked, false)?;
     let saved_id = super::Env::of(saved.borrow())?.scope();
     if saved_id != 0 {
@@ -1586,7 +1587,8 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, private
         let mut body = saved_ctx.body.borrow_mut();
         if let Some(b) = body.as_mut() {
             let at = b.realizations_enabled.len();
-            b.realizations_enabled.entry(n).or_insert(crate::elab::command_state::RealizationsEnabled { at, private_in_public });
+            b.realizations_enabled.entry(n).or_insert_with(|| crate::elab::command_state::RealizationsEnabled::new(at))
+                .enable(installation, env_len, private_in_public);
         }
     }
     let mut context = out.borrow().field(0).copy_ctor();

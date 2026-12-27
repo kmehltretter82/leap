@@ -3367,7 +3367,10 @@ mod tests {
         let untouched = [
             cache.join(format!("{old}.tmp-123-4")),
             cache.join(format!("{key}-pkg-short")),
+            #[cfg(target_os = "linux")]
             cache.join(format!("{}-pkg-{key}", key.to_uppercase())),
+            #[cfg(not(target_os = "linux"))]
+            cache.join(format!("{:032X}-pkg-{key}", 0xABCDu32)),
             dir.path().join("catalog").join(&old),
         ];
         for path in &untouched {
@@ -3755,9 +3758,10 @@ mod tests {
     fn lookup_for_file_reuses_target_plan_with_exact_lexical_and_context_isolation() {
         let dir = Dir::new("lookup-for-file");
         let d = dir.path();
-        let real_file = d.join("A.lean");
+        let raw_file = d.join("A.lean");
         let sym_file = d.join("SymA.lean");
-        std::fs::write(&real_file, "def a := 1\n").unwrap();
+        std::fs::write(&raw_file, "def a := 1\n").unwrap();
+        let real_file = std::fs::canonicalize(&raw_file).unwrap();
         std::os::unix::fs::symlink(&real_file, &sym_file).unwrap();
 
         let mut p = plan(d);
@@ -4517,6 +4521,7 @@ mod tests {
         let refs: Vec<&PathBuf> = dot_paths.iter().collect();
         let resolved = canonicalize_paths(&refs);
         assert_eq!(resolved.last().unwrap(), &std::fs::canonicalize(&dot_path).ok());
+        #[cfg(target_os = "linux")]
         assert!(resolved.last().unwrap().is_none(), "regular file with trailing `/.` must not canonicalize");
 
         // 11. Normalized-equal spellings (`p/` vs `p`) in `obs.read` and `obs.real` must NOT be paired:

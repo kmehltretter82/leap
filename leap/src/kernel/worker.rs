@@ -11784,11 +11784,20 @@ mod tests {
         let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr).unwrap();
         let sock_name = format!("leap-test-non-parent-fork-{}", std::process::id());
         let name_bytes = sock_name.as_bytes();
-        stream.write_all(&[CTRL_FORK_FROZEN]).unwrap();
-        stream.write_all(&(name_bytes.len() as u32).to_le_bytes()).unwrap();
-        stream.write_all(name_bytes).unwrap();
-        stream.write_all(&1u32.to_le_bytes()).unwrap();
-        stream.flush().unwrap();
+        // Send the frame in one write and tolerate BrokenPipe/ConnectionReset: the worker checks
+        // `SO_PEERCRED` right after reading the 1-byte command and closes the socket after writing
+        // the rejection reply without reading the remaining payload.
+        let mut frame = Vec::with_capacity(1 + 4 + name_bytes.len() + 4);
+        frame.push(CTRL_FORK_FROZEN);
+        frame.extend_from_slice(&(name_bytes.len() as u32).to_le_bytes());
+        frame.extend_from_slice(name_bytes);
+        frame.extend_from_slice(&1u32.to_le_bytes());
+        if let Err(e) = stream.write_all(&frame).and_then(|()| stream.flush()) {
+            assert!(
+                matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset),
+                "unexpected write error on CTRL_FORK_FROZEN probe: {e}"
+            );
+        }
         let mut tag = [0u8; 1];
         stream.read_exact(&mut tag).unwrap();
         assert_eq!(tag[0], 1, "CTRL_FORK_FROZEN from non-parent must be rejected");
@@ -11859,8 +11868,12 @@ mod tests {
         payload[0] = CTRL_FORWARD_COMMIT;
         payload[1..5].copy_from_slice(&99u32.to_le_bytes());
         payload[5..37].copy_from_slice(&[0x55; 32]);
-        fwd.write_all(&payload).unwrap();
-        fwd.flush().unwrap();
+        if let Err(e) = fwd.write_all(&payload).and_then(|()| fwd.flush()) {
+            assert!(
+                matches!(e.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset),
+                "unexpected write error on CTRL_FORWARD_COMMIT probe: {e}"
+            );
+        }
         let mut ack = [0u8; 1];
         fwd.read_exact(&mut ack).unwrap();
         assert_eq!(ack[0], 1, "CTRL_FORWARD_COMMIT from non-predecessor must be rejected");
