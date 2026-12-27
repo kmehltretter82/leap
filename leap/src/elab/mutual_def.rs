@@ -151,7 +151,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// The view of the declaration command `c` of a `mutual` block, named `name`.
-    pub(super) fn mutual_view(&mut self, c: &Syntax, name: Name, private: bool, example: bool) -> R<MutualView> {
+    pub(super) fn mutual_view(&mut self, c: &Syntax, source: &Syntax, name: Name, private: bool, example: bool) -> R<MutualView> {
         let mods = c.arg(0);
         let d = c.arg(1);
         let k = d.kind();
@@ -170,10 +170,13 @@ impl<C: Core> Elab<C> {
         let (decl_id, sig, val) = if kind == DeclKind::Instance { (d.arg(3).arg(0), d.arg(4), d.arg(5)) } else { (d.arg(1), d.arg(2), d.arg(3)) };
         let id = decl_id.arg(0).ident_name().unwrap_or(Name::ANON);
         let short = self.short_decl_name(&decl_id, id, mods.arg(3).has_atom("protected"))?;
+        let d = source.arg(1);
         let header_ref = self.header_ref(&d);
         self.check_not_section_var(&header_ref, short)?;
         let mut attrs = self.elab_attr_instances(mods.arg(1).arg(0).arg(1).args())?;
-        self.mark_defeq_syntax(&val, &mut attrs);
+        if !example {
+            self.mark_defeq_syntax(&val, &mut attrs);
+        }
         let termination = self.termination_hints(&val)?;
         let modifiers = Modifiers {
             compute_kind: self.decl_compute_kind(&mods, kind),

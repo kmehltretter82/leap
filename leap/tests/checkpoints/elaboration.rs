@@ -790,6 +790,13 @@ fn info_tree_terms_keep_their_metavariables() {
     assert!(!messages.contains("Forbidden variable"), "{messages}");
 }
 
+/// A declaration's own variable is recorded at its identifier in the context that has every section variable, and the
+/// constant of an example or an unnamed instance at its keyword.
+#[test]
+fn declaration_values_use_source_headers_and_proof_local_contexts() {
+    check_project(&[("CompPoly", include_str!("../fixtures/declaration_values.lean"))]);
+}
+
 /// Forwarded commands (`elabCommand` inside `withNewMCtxDepth`, such as `ToJson`/`FromJson` deriving)
 /// must preserve the caller's metavariable context depth across `reset_settings`.
 #[test]
