@@ -4621,8 +4621,10 @@ mod tests {
     fn catalog_preserves_path_and_symlink_parity() {
         use super::*;
         let tmp = std::env::temp_dir().join(format!("leap-catalog-parity-{}", std::process::id()));
-        let ws = tmp.join("ws");
         let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let tmp = std::fs::canonicalize(&tmp).unwrap();
+        let ws = tmp.join("ws");
         std::fs::create_dir_all(ws.join("Lib")).unwrap();
         std::fs::create_dir_all(ws.join("real/deep")).unwrap();
         std::fs::create_dir_all(tmp.join("outside")).unwrap();
