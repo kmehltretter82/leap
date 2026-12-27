@@ -2556,6 +2556,11 @@ impl Env {
     #[inline]
     pub fn index_of(&self, n: Name) -> Option<usize> {
         crate::asked::got(n);
+        self.place_of(n)
+    }
+    /// [`Env::index_of`] where tables of all constants are made, which asks for none of them ([`crate::asked`]).
+    #[inline]
+    pub(crate) fn place_of(&self, n: Name) -> Option<usize> {
         let i = *self.index.as_slice().get(n.0 as usize)?;
         (i != u32::MAX).then_some(i as usize)
     }

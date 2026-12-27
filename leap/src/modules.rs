@@ -2066,7 +2066,7 @@ impl Modules {
             for (key, f) in [("absent", Exported::Absent), ("axioms", Exported::Axiom)] {
                 for n in v[key].as_array().into_iter().flatten() {
                     let n = crate::info::name(names, n);
-                    let Some(i) = env.index_of(n) else { continue };
+                    let Some(i) = env.place_of(n) else { continue };
                     let i = env.copies(n).and_then(|copies| copies.iter().copied()
                         .find(|&j| of_const.get(j as usize) == Some(&(k as u32))))
                         .map_or(i, |j| j as usize);
