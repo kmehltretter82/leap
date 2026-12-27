@@ -250,23 +250,27 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
 
     let module = |a: &Artifact| serde_json::from_slice::<serde_json::Map<String, Value>>(a.section(Section::Module)?).map_err(|e| e.to_string());
     let (old_module, new_module) = (module(&old)?, module(&new)?);
-    let shown: FxHashSet<String> = added.iter().chain(&changed).flat_map(|&n| [crate::record::name_json(&names, n).to_string(), Value::String(names.display(n)).to_string()]).collect();
     let other_names: FxHashSet<String> = added.iter().chain(&changed).map(|&n| crate::record::name_json(&names, n).to_string()).collect();
     // Whether a list has the same elements, in one order, but for those of declarations that differ.
     let same_list = |a: Option<&Value>, b: Option<&Value>| {
-        let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|n| !shown.contains(&n.to_string())).cloned().collect::<Vec<_>>();
+        let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|n| !other_names.contains(&n.to_string())).cloned().collect::<Vec<_>>();
         left(a) == left(b)
     };
+    // The printed names of the module's code, in the order of the table that has it, which is compared below.
+    for (module, entries) in [(&old_module, &old_entries), (&new_module, &new_entries)] {
+        let printed: Vec<Value> = table(&entries[0], CODE[0]).into_iter().flat_map(elements).filter_map(key).map(|name| Value::String(lean_rt::name::to_string(name))).collect();
+        if module.get("ir_decls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) != printed { return Err("the list of the module's code".into()); }
+    }
     for field in old_module.keys().chain(new_module.keys()).collect::<BTreeSet<_>>() {
         // Digests and summaries of what is compared here.
-        if field == "self_digests" || field.ends_with("_exts") || field.ends_with("_immutable") { continue; }
+        if field == "self_digests" || field == "ir_decls" || field.ends_with("_exts") || field.ends_with("_immutable") { continue; }
         let (a, b) = (old_module.get(field), new_module.get(field));
         let equal = a == b || match field.as_str() {
             "visibility" => match (a.and_then(Value::as_object), b.and_then(Value::as_object)) {
                 (Some(a), Some(b)) => a.keys().eq(b.keys()) && a.iter().all(|(k, v)| v == &b[k] || matches!(k.as_str(), "absent" | "axioms") && same_list(Some(v), b.get(k))),
                 _ => false,
             },
-            "partial_axioms" | "ir_decls" => same_list(a, b),
+            "partial_axioms" => same_list(a, b),
             // Groups of declarations that recurse into each other, which are asked for by the name of one.
             "recursion" => {
                 let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|group| {
@@ -298,8 +302,9 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
                 continue;
             }
             if !is_by_name(ext) { return Err(format!("entries of {ext}")); }
+            by_name(&mut names, ext, a)?;
+            by_name(&mut names, ext, b)?;
             let (a, b) = (keyed(&mut names, a), keyed(&mut names, b));
-            if a.iter().chain(&b).any(|(name, _)| name.is_none()) { return Err(format!("an entry without a name of {ext}")); }
             if EFFECTS.contains(&ext) && b.iter().any(|(name, _)| name.is_some_and(|n| added.contains(&n))) {
                 return Err(format!("an added declaration that acts on import: {ext}"));
             }

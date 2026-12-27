@@ -72,9 +72,9 @@ pub(super) fn write_messages(file: &std::path::Path, messages: &str) {
     std::fs::write(file, messages).unwrap_or_else(|e| output::fatal(format_args!("write module messages {}", file.display()), e));
 }
 
-/// Write what module `m` asked for: the names the table held when its process began to build (those after the base),
-/// the ones asked for, those a lookup did not find, those whose constants were looked up, the proofs that were read, and the
-/// marks.
+/// Write what module `m` asked for: the names the table held when its process began to build (those after the base), the ones
+/// asked for, those a lookup did not find, those whose constants were looked up, the proofs that were read, and the marks.
+/// The names of the table's base are the same for all modules over it and have a file of their own, by their number.
 fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked) {
     let hashes = |range: std::ops::Range<usize>| {
         let mut all: Vec<u64> = range.map(|i| names.lean_hash(crate::name::Name(i as u32))).collect();
@@ -95,7 +95,14 @@ fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from:
         bytes.extend((part.len() as u64).to_le_bytes());
         bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
     }
-    let marks = json!({"listed": asked.listed, "readers": asked.readers});
+    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": names.base_len()});
+    let base = dir.join(format!("base-{}", names.base_len()));
+    if !base.exists() {
+        output::create_dir_all(dir);
+        let own = dir.join(format!(".base-{}", std::process::id()));
+        output::write(&own, hashes(1..names.base_len()).iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>());
+        std::fs::rename(&own, &base).required("rename", || base.clone());
+    }
     bytes.extend(marks.to_string().into_bytes());
     output::create_dir_all(dir);
     output::write(dir.join(m), bytes);

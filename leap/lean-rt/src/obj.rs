@@ -3806,8 +3806,8 @@ mod tests {
     /// small-object bytes grew by when it was allocated.
     #[test]
     fn a_failed_comparison_leaves_no_pair_as_equal() {
-        let array = |n: usize| Obj::array_of([Obj::<Any>::scalar(n)]).erase();
-        let outer = |n: usize| Obj::array_of([array(7), array(n)]).erase();
+        let array = |n: usize| Obj::array_of([Obj::<Any>::scalar(n)].into_iter()).erase();
+        let outer = |n: usize| Obj::array_of([array(7), array(n)].into_iter()).erase();
         let (a, b, c) = (outer(1), outer(2), outer(1));
         let mut equal = rustc_hash::FxHashSet::default();
         for _ in 0..2 { assert!(!a.borrow().same_plain_data(b.borrow(), &mut equal)); }
