@@ -456,8 +456,7 @@ const EXC_MASK_VALID_USER: u32 = 0x3FFE; // EXC_BAD_ACCESS (1) ..= EXC_CORPSE_NO
 #[cfg(target_os = "macos")]
 fn poll_parent_exit(ppid: libc::pid_t) -> ! {
     loop {
-        // SAFETY: `getppid` reads the current parent PID without touching memory.
-        if unsafe { libc::getppid() } != ppid {
+        if !pid_alive(ppid as u32, true) {
             exit_now(1);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -519,8 +518,7 @@ fn configure_process_prctl(parent: Option<libc::pid_t>, disable_dumpable: bool) 
         0,
         "set_pdeathsig_kill / harden_kernel_worker with parent cannot be armed twice in one process"
     );
-    // SAFETY: `getppid` reads the current parent PID without touching memory.
-    if unsafe { libc::getppid() } != ppid {
+    if !pid_alive(ppid as u32, true) {
         return false;
     }
     // SAFETY: `kqueue` returns a fresh owned fd when >= 0; `fcntl(FD_CLOEXEC)` marks it close-on-exec.

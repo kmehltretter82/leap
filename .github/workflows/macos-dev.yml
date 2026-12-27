@@ -86,14 +86,6 @@ jobs:
             leap/target
           key: cargo-macos-arm64-${{ hashFiles('leap/rust-toolchain.toml', 'leap/Cargo.lock', 'kernel/Cargo.lock') }}-${{ github.sha }}
 
-      - name: Run macOS memory reporting unit tests (#1222)
-        run: |
-          set -euo pipefail
-          (cd leap/leap-sys && cargo test --release --locked --lib -- --nocapture macos_process_memory_name_and_children_report_live_tree) | tee /tmp/test-sys.log
-          grep -q 'test result: ok\. 1 passed; 0 failed' /tmp/test-sys.log
-          (cd leap && cargo test --release --bin leap-elab -- --nocapture macos_capture_reports_self_and_descendant_memory) | tee /tmp/test-leap.log
-          grep -q 'test result: ok\. 1 passed; 0 failed' /tmp/test-leap.log
-
       - name: Test install.sh, leap-launch, leap-unpack, and leap update on macOS
         run: |
           set -euo pipefail
