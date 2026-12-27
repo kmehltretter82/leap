@@ -70,6 +70,10 @@ fn command() {
     if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "lean") {
         std::process::exit(cli::lean_main(&args[1..]));
     }
+    // Run as `leanchecker`, verifying `.olean` files and NDJSON exports with Leap's kernel (`build::leanchecker`).
+    if std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "leanchecker") {
+        std::process::exit(build::leanchecker::main(&args[1..]));
+    }
     let command = args.get(1).map(String::as_str);
     if matches!(command, Some("build" | "build-worker" | "kernel-worker" | "lsp-worker" | "lsp-template")) {
         leap_sys::allocator::configure_build_allocator();

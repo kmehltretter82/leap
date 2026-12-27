@@ -4226,9 +4226,11 @@ impl<C: Core> Meta<C> {
     }
 }
 
-/// Register the synthetic metavariables `pending` as the engine's, those still unassigned.
-pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>) -> lean_rt::interp::R<()> {
+/// Register the synthetic metavariables `pending` as the engine's, those still unassigned,
+/// returning the native metavariable IDs that were taken from `pending`.
+pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'_, lean_rt::view::Array<lean_rt::views::PendingOut>>) -> lean_rt::interp::R<Vec<u32>> {
     use lean_rt::views::{PendingOutView, TacticMVarKindView};
+    let mut taken = Vec::with_capacity(pending.len());
     for p in pending.iter() {
         let view = p.view();
         let mvar = match view {
@@ -4240,6 +4242,7 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
         let mv = handles::to_expr(&mut rt.host, mvar.erase())?;
         let e = rt.elab();
         let crate::expr::E::MVar(id) = e.m.st_ref().get(mv) else { continue };
+        taken.push(id);
         if e.m.is_assigned(id) && !matches!(view, PendingOutView::TypeClass(_)) {
             continue;
         }
@@ -4288,12 +4291,21 @@ pub(super) fn register_pending<C: Core>(rt: &mut Rt<MetaHost<C>>, pending: Ref<'
             }
         };
         let elab = rt.elab();
-        elab.register(id, kind);
-        if let Some(reference) = reference {
-            elab.synth_refs.insert(id, reference);
+        if elab.pending.contains(&id) {
+            if !matches!(&kind, crate::elab::SynthKind::TypeClass { note: None }) {
+                elab.synth.insert(id, kind);
+                if let Some(reference) = reference {
+                    elab.synth_refs.insert(id, reference);
+                }
+            }
+        } else {
+            elab.register(id, kind);
+            if let Some(reference) = reference {
+                elab.synth_refs.insert(id, reference);
+            }
         }
     }
-    Ok(())
+    Ok(taken)
 }
 
 /// The trace classes `LEAP_TRACE_META_CLASSES` names (`Meta.Tactic.simp.rewrite,...`), to enable in a Lean run.
@@ -6646,20 +6658,24 @@ pub(crate) fn writable(dir: &std::path::Path) -> std::io::Result<bool> {
         Err(e) if refused(&e) => return Ok(false),
         Err(e) => return Err(e),
     }
+    let named_probe = || {
+        // A filesystem or OS without O_TMPFILE: a named probe no other process picks.
+        let probe = dir.join(format!(".write-probe-{}-{}", std::process::id(), unique_suffix()));
+        match std::fs::File::create_new(&probe) {
+            Ok(_) => std::fs::remove_file(&probe).map(|()| true),
+            Err(e) if refused(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    #[cfg(target_os = "linux")]
     match std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_TMPFILE).open(dir) {
         Ok(_) => Ok(true),
         Err(e) if refused(&e) => Ok(false),
-        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EISDIR) => {
-            // A filesystem without O_TMPFILE: a named probe no other process picks.
-            let probe = dir.join(format!(".write-probe-{}-{}", std::process::id(), unique_suffix()));
-            match std::fs::File::create_new(&probe) {
-                Ok(_) => std::fs::remove_file(&probe).map(|()| true),
-                Err(e) if refused(&e) => Ok(false),
-                Err(e) => Err(e),
-            }
-        }
+        Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) || e.raw_os_error() == Some(libc::EISDIR) => named_probe(),
         Err(e) => Err(e),
     }
+    #[cfg(not(target_os = "linux"))]
+    named_probe()
 }
 
 fn unique_suffix() -> String {

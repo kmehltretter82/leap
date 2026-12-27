@@ -2495,3 +2495,15 @@ fn run_term_aliased_fvar_in_context_matches_stock() {
         ("AeneasMeta", include_str!("../fixtures/run_term_aliased_fvar_user.lean")),
     ]);
 }
+
+/// Native `TermElabM` entries (`elabTerm`, `elabDo`, `runFixedTerm`, `synthesizeSyntheticMVars`)
+/// mirror newly registered and still-postponed typeclass metavariables into Lean's
+/// `Term.State.pendingMVars` and `syntheticMVars` so Lean term elaborators (such as Iris's
+/// `fillStepIndex`) observe them as in stock Lean (#1169).
+#[test]
+fn pending_typeclass_mvars_sync_across_elab_term_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/pending_typeclass_mvars_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/pending_typeclass_mvars_user.lean")),
+    ]);
+}
