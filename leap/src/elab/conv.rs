@@ -3,7 +3,7 @@
 //! these equations for the goal printer and interpreted conv tactics.
 use super::Elab;
 use super::simp::SRes;
-use super::tactic::Goals;
+use super::tactic::{Goals, SEQUENCE_SCOPES};
 use crate::core::Core;
 use crate::expr::{Expr, E};
 use crate::md;
@@ -19,9 +19,12 @@ impl<C: Core> Elab<C> {
         let seq = stx.arg(4);
         let run = |me: &mut Self, gs: &mut Goals| -> R<()> {
             if in_clause.nargs() > 0 {
+                // `conv in p => seq` is `conv => pattern p; (seq)`.
+                me.take_macro_scopes(1 + SEQUENCE_SCOPES);
                 let kind = me.m.n("Lean.Parser.Tactic.Conv.pattern");
                 let pattern = Syntax::node(kind, vec![Syntax::atom("pattern"), in_clause.arg(1), in_clause.arg(2)]);
                 me.eval_conv(&pattern, gs)?;
+                me.take_macro_scopes(1);
             }
             me.eval_conv(&seq, gs)
         };
@@ -39,9 +42,7 @@ impl<C: Core> Elab<C> {
         }
         let (t_new, prf) = self.with_tactic_context(lctx, |me| me.conv_convert(target, run))?;
         self.replace_target_eq(g, t_new, prf, Vec::new(), goals)?;
-        // `try with_reducible rfl`.
-        let _ = self.backtracking(goals, |me, gs| me.with_transparency(T::Reducible, |me| me.tac_rfl(gs)))?;
-        Ok(())
+        self.quoted_try(goals, Self::with_reducible_rfl)
     }
 
     pub(super) fn with_transparency<A>(&mut self, t: T, f: impl FnOnce(&mut Self) -> R<A>) -> R<A> {
@@ -91,7 +92,7 @@ impl<C: Core> Elab<C> {
         for h in gs.clone() {
             if !self.m.is_assigned(h) {
                 let mut one = vec![h];
-                let _ = self.backtracking(&mut one, |me, gs| me.tac_rfl(gs))?;
+                let _ = self.backtracking(&mut one, |me, _| me.mvar_refl(h))?;
             }
             if !self.m.is_assigned(h) {
                 let mut one = vec![h];
@@ -156,7 +157,7 @@ impl<C: Core> Elab<C> {
         for h in inner.clone() {
             if !self.m.is_assigned(h) {
                 let mut one = vec![h];
-                let _ = self.backtracking(&mut one, |me, gs| me.with_transparency(T::Reducible, |me| me.tac_rfl(gs)))?;
+                self.quoted_try(&mut one, Self::with_reducible_rfl)?;
             }
         }
         self.prune(&mut inner);
@@ -178,12 +179,26 @@ impl<C: Core> Elab<C> {
     /// `expandEval`'s records for a conv tactic: the handler Lean runs for its kind, a macro before its expansion
     /// runs, a tactic elaborator that is not builtin once it succeeded.
     fn eval_conv_recorded(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
-        let handler = self.lean_tactic_handler(stx.kind())?;
-        if let Some((decl, true)) = handler {
+        if let Some(&g) = goals.iter().find(|&&g| !self.m.is_assigned(g)) {
+            self.enter_goal(g);
+        }
+        let k = stx.kind();
+        if !self.module_macros_for(k).is_empty() {
+            if let Some(r) = self.lean_meta_tactic(stx, goals) {
+                return r;
+            }
+        }
+        let handler = self.lean_tactic_handler(k)?;
+        if handler.has_non_core {
+            if let Some(r) = self.lean_meta_tactic(stx, goals) {
+                return r;
+            }
+        }
+        if let Some((decl, true)) = handler.record {
             self.record_extra_mod_use_from_decl(decl, true)?;
         }
         let r = self.eval_conv_core(stx, goals);
-        if let (Some((decl, false)), Ok(())) = (handler, &r) {
+        if let (Some((decl, false)), Ok(())) = (handler.record, &r) {
             self.record_extra_mod_use_from_decl(decl, true)?;
         }
         r
@@ -191,9 +206,6 @@ impl<C: Core> Elab<C> {
 
     /// A conv tactic or sequence.
     fn eval_conv_core(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
-        if let Some(&g) = goals.iter().find(|&&g| !self.m.is_assigned(g)) {
-            self.enter_goal(g);
-        }
         let k = stx.kind();
         let kk = &self.k;
         if k == kk.conv_seq {
@@ -273,6 +285,8 @@ impl<C: Core> Elab<C> {
         }
         if k == kk.conv_rewrite || k == kk.conv_rw || k == kk.conv_erw {
             let erw = k == kk.conv_erw;
+            // `rw` is a macro for `rewrite`, and `erw` one for `rw`.
+            if k != kk.conv_rewrite { self.take_macro_scopes(if erw { 2 } else { 1 }); }
             let mut cfg = self.rw_config(&stx.arg(1), goals)?;
             if erw { cfg.transparency = T::Default; }
             return self.with_rw_rules(stx, &stx.arg(2), goals, |me, rule, symm, gs| {
@@ -371,7 +385,10 @@ impl<C: Core> Elab<C> {
             let saved = self.m.lctx();
             let r = (|| {
                 let p = self.m.st().lam(n, bi, d, b);
-                let n = self.intro_name(name, n);
+                let n = match name {
+                    Some(name) => name,
+                    None => self.fresh_binder_name_for_tactic(n),
+                };
                 let a = self.m.push_local(n, d, None, bi, false);
                 let pa = self.m.st().instantiate1(b, a);
                 let (qa, ng) = self.conv_goal_for(pa)?;
@@ -522,7 +539,7 @@ impl<C: Core> Elab<C> {
             } else {
                 let saved = self.m.lctx();
                 let r: R<_> = (|| {
-                    let name = self.intro_name(None, n);
+                    let name = self.inaccessible(n);
                     let a = self.m.push_local(name, d, None, binder, false);
                     let qa = self.m.st().instantiate1(b, a);
                     let (qb, next) = self.conv_goal_for(qa)?;

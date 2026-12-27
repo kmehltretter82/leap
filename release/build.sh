@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # release/build.sh SRC SET OUT: leap's release tarball of the checkout SRC for the platform it runs on, PLATFORM
 # (linux-x86_64 or linux-aarch64), into OUT: leap-COMMIT-PLATFORM.tar.gz (COMMIT the checkout's commit, ten hex digits),
-# its SHA256SUMS and metadata.json. SET is
+# leap-COMMIT-PLATFORM.debug, leap-kit-COMMIT-PATCH-PLATFORM.tar.zst for each Lean patch, SHA256SUMS and metadata.json. SET is
 # the artifact toolchain set of that commit's LeapMeta (Lean core and LeapMeta built by leap, with cadical in bin/), the
 # base every build runs on. The build names no release: release/publish.py gives it its tag when it publishes it, so a
 # build serves whatever tag it is published as.
@@ -14,10 +14,13 @@
 #                     stub for compiled Lean executables
 #   bin/native/       the toolchain's native library, built for this binary over SET (`leap-elab native-env`)
 #   programs/         pre-built helper program artifacts (`LakeOptions` resolver and `LeapServer` LSP adapter)
+#   bin/leantar       stock's, at the place under `lean --print-prefix` where Mathlib's `lake exe cache` runs it
 #   toolchain/        SET, which the installation links as leap's toolchain set (~/.cache/leap/toolchains/NAME)
 #   sysroot/          the LLVM tools leap compiles native code with (opt, llc, rust-lld and their libLLVM) of SRC's
 #                     pinned Rust toolchain, found directly relative to bin/leap-elab
 #   src/lean/         Lean's sources of the toolchain's version, as a stock toolchain has them
+#   LICENSE, NOTICE, LICENSES, third-party/
+#                     leap's license, and those of everything else in the release (release/licenses.py)
 #   elan/             an empty elan installation of the toolchain, whose prefix leap gives Lake and reads nothing of
 #   metadata.json     the commit, the platform, the toolchain, the artifact format (SET/format), LeapMeta's key, and the binary's
 #                     build identity and toolchain set's key (buildId, baseKey: `leap-elab cache-identity`, which the
@@ -31,15 +34,18 @@
 # SHA-256, GNU build-id and rustc version. The build starts from no `target/measure`, so that the log has every crate's
 # invocation.
 #
-# Needs SRC's Rust toolchain (leap/rust-toolchain.toml) with the llvm-tools component and elan's stock toolchain of the
-# version.
+# Needs SRC's Rust toolchain (leap/rust-toolchain.toml) with the llvm-tools component and elan's stock toolchains for
+# all patches in leap/lean-meta/lean-patches.tsv.
 set -euo pipefail
 repo=$(realpath "$1")
 set=$(realpath "$2")
 out=$(realpath -m "$3")
-# The Lean version the release builds (REPO's leap/lean-meta/lean-toolchain, the version's one source).
+# The base Lean version (REPO's leap/lean-meta/lean-toolchain) and all patches this release serves
+# (leap/lean-meta/lean-patches.tsv).
 lean_toolchain=$(cat "$repo/leap/lean-meta/lean-toolchain")
-toolchain=leanprover--lean4---v${lean_toolchain#leanprover/lean4:v}
+base_lean=${lean_toolchain#leanprover/lean4:v}
+toolchain=leanprover--lean4---v$base_lean
+mapfile -t lean_patches < <(awk '!/^[[:space:]]*(#|$)/ {print $1}' "$repo/leap/lean-meta/lean-patches.tsv")
 for f in format modules.txt leapmeta-key bin/cadical; do
   [ -e "$set/$f" ] || { echo "release/build.sh: $set has no $f: not an artifact toolchain set" >&2; exit 1; }
 done
@@ -78,8 +84,14 @@ if [[ $arch = x86_64 ]]; then
     { echo "PGO crate identities changed. Run bench/pgo.sh to retrain." >&2; exit 1; }
 fi
 root=$stage/$name
-mkdir -p "$root/bin" "$root/elan/toolchains/$toolchain"
+mkdir -p "$root/bin"
+for patch in "${lean_patches[@]}"; do
+  mkdir -p "$root/elan/toolchains/leanprover--lean4---v$patch"
+done
 cp "$repo/leap/target/measure/leap-elab" "$repo/leap/target/measure/leap-launch" "$root/bin/"
+# Keep the symbols in the executable for backtraces. The debuglink checksum covers the compressed file.
+objcopy --only-keep-debug --compress-debug-sections=zlib "$root/bin/leap-elab" "$stage/leap-elab.debug"
+objcopy --strip-debug --add-gnu-debuglink="$stage/leap-elab.debug" "$root/bin/leap-elab"
 cp -a "$set" "$root/toolchain"
 # The native library is keyed by the binary's content and the toolchain's images: built for the copied binary.
 LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" native-env
@@ -91,12 +103,25 @@ tools=lib/rustlib/$arch-unknown-linux-gnu/bin
 mkdir -p "$root/sysroot/$tools"
 cp "$host_sysroot/$tools/opt" "$host_sysroot/$tools/llc" "$host_sysroot/$tools/rust-lld" "$root/sysroot/$tools/"
 # Each tool finds libLLVM through its RUNPATH, relative to itself: copy what they resolve to at the same places.
+# Several RUNPATHs can name identical bytes. GNU tar preserves hard links within the archive.
+libraries=()
 for tool in opt llc rust-lld; do
-  ldd "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $3}' | while read -r lib; do
+  resolved=$(ldd "$host_sysroot/$tools/$tool" | awk '/libLLVM/ {print $3}')
+  while read -r lib; do
+    [ -n "$lib" ] || continue
     rel=$(realpath --relative-to="$host_sysroot" "$(dirname "$lib")")/$(basename "$lib")
-    mkdir -p "$root/sysroot/$(dirname "$rel")"
-    [ -e "$root/sysroot/$rel" ] || cp -L "$lib" "$root/sysroot/$rel"
-  done
+    dest=$root/sysroot/$rel
+    [ ! -e "$dest" ] || continue
+    mkdir -p "$(dirname "$dest")"
+    for other in "${libraries[@]}"; do
+      if cmp -s "$lib" "$other"; then
+        ln "$other" "$dest"
+        continue 2
+      fi
+    done
+    cp -L "$lib" "$dest"
+    libraries+=("$dest")
+  done <<< "$resolved"
 done
 for tool in opt llc rust-lld; do
   ! ldd "$root/sysroot/$tools/$tool" | grep -q 'not found' || { echo "release/build.sh: $tool misses a library" >&2; exit 1; }
@@ -107,10 +132,16 @@ done
 for command in leap lean lake; do
   ln -s leap-elab "$root/bin/$command"
 done
+# Mathlib's cache tool takes leantar from the toolchain it runs in, by its prefix.
+cp "${ELAN_HOME:-$HOME/.elan}/toolchains/$toolchain/bin/leantar" "$root/bin/leantar"
+"$("$root/bin/lean" --print-prefix)/bin/leantar" --version
 # Lean's own sources, where a toolchain has them (src/lean), for editors' go-to-definition into Init, Std and Lean: the
 # build machine's stock toolchain of the same version.
 mkdir -p "$root/src"
 cp -a "${ELAN_HOME:-$HOME/.elan}/toolchains/$toolchain/src/lean" "$root/src/lean"
+
+# The license texts of what the release ships, and their inventory for the record: publishing refuses a build that lacks one.
+python3 -B "$repo/release/licenses.py" "$repo" "${ELAN_HOME:-$HOME/.elan}/toolchains/$toolchain" "$root" "$arch" > "$stage/licenses.json"
 
 # Pre-build `LakeOptions` (workspace resolver) and `LeapServer` (LSP adapter) over this release's toolchain so
 # first-run `leap build` and `lake serve` materialize their sets without compiling from source.
@@ -119,15 +150,16 @@ HOME=$stage/home LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" bundle-pro
 
 # What the binary's keys in the release server's cache hash besides a package's own (release/cache-key.py reads them).
 LEAP_TOOLCHAIN=$root/toolchain "$root/bin/leap-elab" cache-identity > "$stage/identity.json"
-python3 - "$root/metadata.json" "$revision" "$platform" "$set" "$lean_toolchain" "$stage/identity.json" <<'META'
+python3 - "$root/metadata.json" "$revision" "$platform" "$set" "$lean_toolchain" "$stage/identity.json" "${lean_patches[@]}" <<'META'
 import json, sys
 from pathlib import Path
-out, revision, platform, set_, toolchain, identity = sys.argv[1:]
+out, revision, platform, set_, toolchain, identity, *patches = sys.argv[1:]
 s = Path(set_)
 Path(out).write_text(json.dumps({
     "revision": revision,
     "platform": platform,
     "toolchain": toolchain,
+    "patches": patches,
     "artifactFormat": (s / "format").read_text().strip(),
     "leapmetaKey": (s / "leapmeta-key").read_text().strip(),
     **json.loads(Path(identity).read_text()),
@@ -138,7 +170,7 @@ META
 (cd "$repo/leap" && rustc -vV > "$stage/rustc-vV" && cargo -V > "$stage/cargo-V" &&
   rustup component list --installed > "$stage/rustup-components")
 env "${build_env[@]}" python3 - "$stage/build.json" "$repo/leap" "$root/bin" "$stage" "$arch" "${cargo_args[@]}" <<'RECORD'
-import hashlib, json, os, re, subprocess, sys, tomllib
+import hashlib, json, os, re, subprocess, sys, tomllib, zlib
 from pathlib import Path
 out, elab, bin_, stage, arch, *cargo_args = sys.argv[1:]
 rustc = dict(l.split(': ', 1) for l in Path(stage, 'rustc-vV').read_text().splitlines()[1:] if ': ' in l)
@@ -156,13 +188,26 @@ read = re.compile(r'^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CA
                   r'RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|RUSTUP_TOOLCHAIN|CARGO_PROFILE_(MEASURE|RELEASE)_[A-Z_]+|'
                   r'CARGO_TARGET_(X86_64|AARCH64)_UNKNOWN_LINUX_GNU_(LINKER|RUSTFLAGS)|CARGO_INCREMENTAL|CC|CXX|AR|CFLAGS|CXXFLAGS|'
                   r'LDFLAGS|SOURCE_DATE_EPOCH|LEAP_COMMIT)$')
-def elf(path):
-    data = Path(path).read_bytes()
+def build_id(path):
     notes = subprocess.run(['readelf', '-n', path], capture_output=True, text=True, check=True).stdout
+    return re.search(r'Build ID: ([0-9a-f]+)', notes).group(1)
+def elf(path):
+    data = path.read_bytes()
     comment = subprocess.run(['readelf', '-p', '.comment', path], capture_output=True, text=True, check=True).stdout
     return {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data),
-            'buildId': re.search(r'Build ID: ([0-9a-f]+)', notes).group(1),
+            'buildId': build_id(path),
             'rustc': re.search(r'(rustc version [^\n]*)', comment).group(1).strip()}
+binaries = {b: elf(Path(bin_, b)) for b in ['leap-elab', 'leap-launch']}
+debug = Path(stage, 'leap-elab.debug')
+sections = subprocess.run(['readelf', '-SW', debug], capture_output=True, text=True, check=True).stdout
+if '.debug_info ' not in sections or '.debug_line ' not in sections:
+    sys.exit('leap-elab.debug lacks debug information')
+debug_id = build_id(debug)
+data = debug.read_bytes()
+link = Path(stage, 'debuglink')
+subprocess.run(['objcopy', '--dump-section', f'.gnu_debuglink={link}', Path(bin_, 'leap-elab'), Path(stage, 'check')], check=True)
+if debug_id != binaries['leap-elab']['buildId'] or link.read_bytes() != b'leap-elab.debug\0' + zlib.crc32(data).to_bytes(4, 'little'):
+    sys.exit('leap-elab.debug does not match leap-elab')
 extra = {}
 if arch == "x86_64":
     sha, compiler, commit, host, *_ = Path(elab, "pgo/training.txt").read_text().splitlines()
@@ -177,12 +222,26 @@ Path(out).write_text(json.dumps({
     'target': rustc['host'],
     'profile': profile,
     'environment': {k: v for k, v in sorted(os.environ.items()) if read.match(k)},
-    'binaries': {b: elf(Path(bin_, b)) for b in ['leap-elab', 'leap-launch']},
+    'binaries': binaries,
+    'licenses': json.loads(Path(stage, 'licenses.json').read_text()),
+    'debug': {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data), 'buildId': debug_id},
 }, indent=1) + '\n')
 RECORD
 
+kits=()
+for patch in "${lean_patches[@]}"; do
+  kit=leap-kit-${revision:0:10}-$patch-$platform.tar.zst
+  kits+=("$kit")
+  stock=${ELAN_HOME:-$HOME/.elan}/toolchains/leanprover--lean4---v$patch
+  env "${build_env[@]}" bash "$repo/release/executable-kit.sh" "$stock" "$root" "$stage/$kit"
+done
+for i in "${!kits[@]}"; do
+  bash "$repo/release/test-executable.sh" "$root" "$stage/${kits[i]}" "${lean_patches[i]}"
+done
 mkdir -p "$out"
+for kit in "${kits[@]}"; do mv "$stage/$kit" "$out/"; done
 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
 cp "$root/metadata.json" "$stage/build.json" "$stage/cargo-build.log" "$out/"
-(cd "$out" && sha256sum "$name.tar.gz" > SHA256SUMS)
+cp "$stage/leap-elab.debug" "$out/$name.debug"
+(cd "$out" && sha256sum "$name.tar.gz" "$name.debug" "${kits[@]}" > SHA256SUMS)
 echo "release/build.sh: $out/$name.tar.gz ($(du -h "$out/$name.tar.gz" | cut -f1))"

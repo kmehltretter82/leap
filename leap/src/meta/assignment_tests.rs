@@ -863,3 +863,158 @@ fn assign_overwrite_invalidates_grew_since_and_restores_prior_value() {
     m.restore(empty);
     assert_eq!(m.assignment(id), None);
 }
+
+#[test]
+fn pass2_tracks_aliases_through_shadowing_and_sibling_scopes() {
+    fn delayed(m: &mut Meta, param: Expr, body: Expr) -> Expr {
+        let prop = m.st.prop();
+        let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+        let d = m.new_mvar(ty, MKind::SyntheticOpaque);
+        let p = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(id) = m.st.get(d) else { unreachable!() };
+        let E::MVar(pending) = m.st.get(p) else { unreachable!() };
+        m.assign_delayed(id, vec![m.fvar_id(param)], pending);
+        m.assign(pending, body);
+        d
+    }
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+    let prop = m.st.prop();
+    let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let binary = m.st.pi(Name::ANON, BI::Default, prop, unary);
+    let pair = m.push_local_raw(Name::ANON, binary, None, BI::Default);
+    let g = m.push_local_raw(Name::ANON, unary, None, BI::Default);
+    let a = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let b = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let gx = m.st.app(g, x);
+    let original = m.lctx;
+    let alias = m.push_local_alias(original, m.fvar_id(x), prop, None, false);
+    let ga = m.st.app(g, alias);
+    let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let both = m.st.apps(pair, &[gx, ga]);
+    // The term is newer than y, but its cached bound shows that every free variable is older.
+    assert!(gx.0 < alias.0 && y.0 < both.0);
+    assert_eq!(m.abstract_fvars_newer(both, &[m.fvar_id(y)]), both);
+    assert!(m.fvbound_get(both).unwrap() < y.0);
+    for (outer, inner) in [(x, alias), (alias, x)] {
+        let independent = delayed(&mut m, y, both);
+        let independent_b = m.st.app(independent, b);
+        let shadow = delayed(&mut m, inner, both);
+        let shadow_b = m.st.app(shadow, b);
+        // Inherit the outer result before shadowing it. Check it again in a fresh sibling.
+        let independent_a = m.st.app(independent, a);
+        let after = m.st.apps(pair, &[shadow_b, independent_a]);
+        let children = m.st.apps(pair, &[independent_b, after]);
+        let body = m.st.apps(pair, &[both, children]);
+        let d = delayed(&mut m, outer, body);
+        let call = m.st.app(d, a);
+        let g_a = m.st.app(g, a);
+        let g_b = m.st.app(g, b);
+        let left = m.st.apps(pair, &[g_a, g_a]);
+        let right = m.st.apps(pair, &[g_b, g_b]);
+        let tail = m.st.apps(pair, &[right, left]);
+        let nested = m.st.apps(pair, &[left, tail]);
+        let expected = m.st.apps(pair, &[left, nested]);
+        assert_eq!(m.instantiate_mvars(call), expected);
+        assert_eq!(m.instantiate_mvars(call), expected);
+    }
+
+    // With only y in scope, the cached bound lets us skip the entire term.
+    let independent = delayed(&mut m, y, both);
+    let unchanged = m.st.app(independent, b);
+    // The receiving context then maps both occurrences back to the original x.
+    let original_body = m.st.apps(pair, &[gx, gx]);
+    assert_eq!(m.instantiate_mvars_in(original, unchanged), original_body);
+
+    // Substituting a second alias must reach the first, lifting the open argument
+    // under the inner binder even when the same term was just visited outside it.
+    let second = m.push_local_alias(m.lctx, m.fvar_id(alias), prop, None, false);
+    let under = m.st.pi(Name::ANON, BI::Default, prop, ga);
+    let body = m.st.apps(pair, &[ga, under]);
+    let d = delayed(&mut m, second, body);
+    let b0 = m.st.bvar(0);
+    let b1 = m.st.bvar(1);
+    let call = m.st.app(d, b0);
+    let input = m.st.pi(Name::ANON, BI::Default, prop, call);
+    let g0 = m.st.app(g, b0);
+    let g1 = m.st.app(g, b1);
+    let inner = m.st.pi(Name::ANON, BI::Default, prop, g1);
+    let result = m.st.apps(pair, &[g0, inner]);
+    let expected = m.st.pi(Name::ANON, BI::Default, prop, result);
+    assert_eq!(m.instantiate_mvars(input), expected);
+}
+
+#[test]
+fn pass2_writes_back_pending_and_resolves_on_next_call() {
+    fn delayed(m: &mut Meta, param: Expr, body: Expr) -> (Expr, u32) {
+        let prop = m.st.prop();
+        let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+        let d = m.new_mvar(ty, MKind::SyntheticOpaque);
+        let p = m.new_mvar(prop, MKind::SyntheticOpaque);
+        let E::MVar(id) = m.st.get(d) else { unreachable!() };
+        let E::MVar(pending) = m.st.get(p) else { unreachable!() };
+        m.assign_delayed(id, vec![m.fvar_id(param)], pending);
+        m.assign(pending, body);
+        (d, pending)
+    }
+
+    let mut m = Meta::new(Store::empty(), Env::new(Vec::new()), Info::default());
+    let prop = m.st.prop();
+    let unary = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let f = m.push_local_raw(Name::ANON, unary, None, BI::Default);
+    let a = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let b = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let u = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let x = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let y = m.push_local_raw(Name::ANON, prop, None, BI::Default);
+    let hole = m.new_mvar(prop, MKind::Natural);
+
+    // 1. Single-level: `inner` drops `u` (applied to unassigned `hole`). Matching stock
+    //    `instantiate_mvars.cpp:734-746`, the first call leaves `outer a` unexpanded while
+    //    normalizing and writing back `outer_pending := f x`; the second call resolves `outer a`.
+    let fx = m.st.app(f, x);
+    let (inner, _) = delayed(&mut m, u, fx);
+    let inner_hole = m.st.app(inner, hole);
+    let (outer, outer_pending) = delayed(&mut m, x, inner_hole);
+    let call = m.st.app(outer, a);
+    let expected = m.st.app(f, a);
+    let once = m.instantiate_mvars(call);
+    assert_eq!(once, call, "first instantiate_mvars matches stock: writes back pending without re-checking");
+    assert_eq!(m.assignment(outer_pending), Some(fx));
+    assert_eq!(m.instantiate_mvars(once), expected, "second instantiate_mvars resolves outer after write-back");
+
+    // 2. Shared pending: a second delayed mvar sharing `outer_pending` now resolves immediately
+    //    because `outer_pending` was written back to `f x`.
+    let ty = m.st.pi(Name::ANON, BI::Default, prop, prop);
+    let outer2 = m.new_mvar(ty, MKind::SyntheticOpaque);
+    let E::MVar(outer2_id) = m.st.get(outer2) else { unreachable!() };
+    m.assign_delayed(outer2_id, vec![m.fvar_id(x)], outer_pending);
+    let call2 = m.st.app(outer2, b);
+    assert_eq!(m.instantiate_mvars(call2), m.st.app(f, b));
+
+    // 3. Two-level nesting: `top` -> `mid a` -> `inner2 hole`. First call writes back `mid_pending := f y`
+    //    while leaving `top b` unexpanded; on the second call `is_resolvable_expr(mid a)` is now true,
+    //    so `top b` resolves completely to `f b`.
+    let fy = m.st.app(f, y);
+    let (inner2, _) = delayed(&mut m, u, fy);
+    let inner2_hole = m.st.app(inner2, hole);
+    let (mid, mid_pending) = delayed(&mut m, x, inner2_hole);
+    let mid_a = m.st.app(mid, a);
+    let (top, _) = delayed(&mut m, y, mid_a);
+    let top_call = m.st.app(top, b);
+    let t1 = m.instantiate_mvars(top_call);
+    assert_eq!(t1, top_call);
+    assert_eq!(m.assignment(mid_pending), Some(fy));
+    assert_eq!(m.instantiate_mvars(t1), m.st.app(f, b));
+
+    // 4. Genuine unresolvable case: `inner_keep` actually uses `u`, so `hole` survives
+    //    normalization and `outer_keep` stays unexpanded across calls.
+    let fu = m.st.app(f, u);
+    let (inner_keep, _) = delayed(&mut m, u, fu);
+    let inner_keep_hole = m.st.app(inner_keep, hole);
+    let (outer_keep, keep_pending) = delayed(&mut m, x, inner_keep_hole);
+    let keep_call = m.st.app(outer_keep, a);
+    assert_eq!(m.instantiate_mvars(keep_call), keep_call);
+    assert_eq!(m.assignment(keep_pending), Some(m.st.app(f, hole)));
+    assert_eq!(m.instantiate_mvars(keep_call), keep_call);
+}

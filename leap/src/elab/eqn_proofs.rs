@@ -122,6 +122,11 @@ impl<C: Core> Elab<C> {
     pub(in crate::elab) fn add_realized_const_with_reservation(&mut self, for_const: Name, c: Const, lean_reserved: bool, check_limit: Option<crate::kernel::worker::CheckLimit>) -> R<()> {
         self.check_realization_owner(for_const, Some(c.name))?;
         let name = c.name;
+        // Lean's `realizeConst` runs in `importRealizationCtx?` (`isExporting := false`), where
+        // `addDecl` rejects any constant already declared by an imported module (public or private).
+        if self.in_file && self.m.engine().contains_non_exporting(name) && !self.m.module_holders(name).is_empty() {
+            return err(format!("(kernel) constant has already been declared '{}'", self.m.st_ref().names.display(name)));
+        }
         self.note_realized(name);
         if !self.in_file {
             self.add_realized(c);
@@ -137,10 +142,12 @@ impl<C: Core> Elab<C> {
                 Kind::Def { value, hints, .. } => (value, super::decl::AuxKind::Def(hints)),
                 _ => return err("a realized constant is a theorem or a definition"),
             };
-            // `realizeConst` adds it in a context of its own: the declaration's name generator does not move.
+            // `realizeConst` adds it in a context of its own: the declaration's name generator does not move,
+            // and its prefixes do not become module namespaces (matching `publish_realized_const`).
             let idx = self.aux_name_idx;
             self.branch_decls.insert(name);
-            self.push_aux_decl(super::decl::AuxDecl { name, lparams: c.lparams, ty: c.ty, value, kind, exported, unsafe_: c.unsafe_, partial: false, check_limit, kernel_replacement: None, all: crate::env::Block::Alone }, None, None);
+            self.queue_aux_decl(super::decl::AuxDecl { name, lparams: c.lparams, ty: c.ty, value, kind, exported, unsafe_: c.unsafe_, partial: false, check_limit, kernel_replacement: None, all: crate::env::Block::Alone });
+            self.lean_code_aux(name);
             self.aux_name_idx = idx;
         } else {
             self.publish_realized_const(c, exported)?;
@@ -976,5 +983,50 @@ impl<C: Core> Elab<C> {
             None => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_realized_const_does_not_register_namespaces_outside_realization() {
+        let mut st = crate::env::Store::empty();
+        let owner = st.names.of("Demo.Owner");
+        let pending_aux = st.names.of("Demo.PendingAux");
+        let realized = st.names.of("Demo.Owner.eq_1");
+        let owner_ns = st.names.of("Demo.Owner");
+        let prop = st.prop();
+        let mut env = crate::env::Env::new(vec![]);
+        env.push(Const { name: owner, lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false });
+        let mut e = Elab::new(crate::meta::Meta::new(st, env, Default::default()));
+        e.in_file = true;
+        e.enable_realizations(owner);
+        e.queue_aux_decl(super::super::decl::AuxDecl {
+            name: pending_aux,
+            lparams: vec![],
+            ty: prop,
+            value: prop,
+            kind: super::super::decl::AuxKind::Axiom,
+            exported: Exported::AsIs,
+            unsafe_: false,
+            partial: false,
+            check_limit: None,
+            kernel_replacement: None,
+            all: crate::env::Block::Alone,
+        });
+        let aux_ref = e.m.st().cnst(pending_aux, &[]);
+        let realized_const = Const {
+            name: realized,
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Thm { value: aux_ref.into(), all: crate::env::Block::Alone },
+            unsafe_: false,
+        };
+        assert!(e.realizing.is_empty());
+        e.add_realized_const(owner, realized_const).unwrap();
+        assert!(!e.command.file_namespaces.contains(&owner_ns));
+        assert!(!e.effects.entries.iter().any(|r| matches!(r, crate::record::Record::Tag(crate::record::Tag::Namespace, n) if *n == owner_ns)));
     }
 }

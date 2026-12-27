@@ -31,7 +31,7 @@ case $arch in
   aarch64) ;;
   *) fail "leap runs on x86_64 and aarch64 only, not on $arch" ;;
 esac
-for tool in curl tar sha256sum git cc nm; do
+for tool in curl tar sha256sum git cc nm flock; do
   command -v "$tool" > /dev/null || fail "leap needs $tool; install it first"
 done
 
@@ -67,12 +67,25 @@ else
   tag=$(printf '%s\n' "$versions" | awk '$3 == "active" {print $2}')
 fi
 case $tag in v[0-9]* | [0-9]*.*-[0-9]*.*) ;; *) fail "not a release tag: $tag" ;; esac
-lean=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2; exit}')
-[ -n "$lean" ] || fail "no release $tag in $repo/release/tags.txt"
-toolchain=leanprover--lean4---v$lean
+leans=$(printf '%s\n' "$tags" | awk -v t="$tag" '$1 == t {print $2}' | sort -V)
+[ -n "$leans" ] || fail "no release $tag in $repo/release/tags.txt"
+lean=$(printf '%s\n' "$leans" | tail -n 1)
 name=leap-$tag-linux-$arch
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+stage=
+link_stage=
+cleanup() {
+  rm -rf "$tmp"
+  if [ -n "$link_stage" ]; then rm -rf "$link_stage"; fi
+  if [ -n "$stage" ]; then
+    if [ -d "$stage/old" ] && [ ! -e "$dir" ]; then
+      mv -T "$stage/old" "$dir" || { echo "install.sh: previous release saved in $stage/old" >&2; return 1; }
+    fi
+    rm -rf "$stage"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 # SHA256SUMS has a line for the release's tarball of each platform it is built for.
 asset SHA256SUMS "$tmp/SHA256SUMS" -sS
 awk -v n="$name.tar.gz" '$2 == n' "$tmp/SHA256SUMS" > "$tmp/sum"
@@ -81,6 +94,27 @@ echo "Downloading leap $tag"
 asset "$name.tar.gz" "$tmp/$name.tar.gz" --progress-bar
 echo "Verifying and extracting leap $tag..."
 (cd "$tmp" && sha256sum -c --quiet sum) || fail "the download does not match the release's SHA256SUMS"
+
+# Private staging lets simultaneous installs of the same tag unpack independently.
+dir=$home/toolchains/$lean/$tag
+mkdir -p "$home"
+stage=$(mktemp -d "$home/.install.XXXXXXXX")
+tar -C "$stage" -xzf "$tmp/$name.tar.gz"
+staged=$stage/$name
+
+# Stage the toolchain link on the cache filesystem, which may be separate
+# from LEAP_HOME. An unwritable cache must fail before any release changes.
+links=$HOME/.cache/leap/toolchains
+mkdir -p "$links"
+link_stage=$(mktemp -d "$links/.install.XXXXXXXX")
+for patch in $leans; do
+  ln -s "$home/toolchains/$patch/$tag/toolchain" "$link_stage/$patch"
+done
+
+# Serialize the release choice, replacement and elan registration. The front
+# may hold .toolchain-install.lock while it invokes this installer.
+exec 8>"$home/.install-lock"
+flock -x 8
 
 # An earlier install's releases (releases/TAG, before the layout named the Lean version: all Lean 4.35.0) move to
 # toolchains/4.35.0/TAG, with current and the toolchain link following them. Only a whole release moves, and never over
@@ -102,35 +136,52 @@ if [ -d "$home/releases" ]; then
   rm -rf "$home/releases"
 fi
 
-dir=$home/toolchains/$lean/$tag
 mkdir -p "$home/toolchains/$lean" "$home/bin"
-rm -rf "$dir.tmp"
-mkdir "$dir.tmp"
-tar -C "$dir.tmp" -xzf "$tmp/$name.tar.gz"
-# Reinstalling a tag replaces the executable and the artifacts its commands open lazily.
-if [ -d "$dir" ]; then
-  (
-    if ! flock -xn 9; then
-      rm -rf "$dir.tmp"
-      fail "$dir is in use; retry after its commands finish"
-    fi
-    rm -rf "$dir"
-  ) 9< "$dir"
-fi
-mv "$dir.tmp/$name" "$dir"
-rmdir "$dir.tmp"
-# current is the newest line installed: it moves to this release unless that is of an older Lean version.
+# Prepare the launcher and links before changing the installed release.
+# current follows the newest Lean line, even when installing an older one.
 current_lean=$(readlink "$home/current" 2> /dev/null | cut -d/ -f2)
+front=$home/current/bin/leap-launch
 if [ -z "$current_lean" ] || [ "$(printf '%s\n%s\n' "$current_lean" "$lean" | sort -V | tail -n 1)" = "$lean" ]; then
-  ln -sfn "toolchains/$lean/$tag" "$home/current"
+  front=$staged/bin/leap-launch
+  ln -s "toolchains/$lean/$tag" "$stage/current"
 fi
-mkdir -p "$HOME/.cache/leap/toolchains"
-ln -sfn "$dir/toolchain" "$HOME/.cache/leap/toolchains/$toolchain"
+cp "$front" "$stage/leap"
+chmod 755 "$stage/leap"
 
-# The front (`leap-launch`), copied from current beside its place and renamed into it.
-cp "$home/current/bin/leap-launch" "$home/bin/leap.tmp" || fail "missing $home/current/bin/leap-launch"
-chmod 755 "$home/bin/leap.tmp"
-mv -f "$home/bin/leap.tmp" "$home/bin/leap"
+# A reinstall holds the old directory's lock until the replacement is in place.
+if [ -L "$dir" ]; then
+  rm -f "$dir"
+  mv -T "$staged" "$dir"
+elif [ -d "$dir" ]; then
+  (
+    flock -xn 9 || fail "$dir is in use; retry after its commands finish"
+    mv -T "$dir" "$stage/old"
+    mv -T "$staged" "$dir"
+  ) 9< "$dir"
+else
+  mv -T "$staged" "$dir"
+fi
+# Older patch versions of a multi-patch release link into the newest patch's directory so one unpack serves all of them.
+for patch in $leans; do
+  [ "$patch" = "$lean" ] && continue
+  mkdir -p "$home/toolchains/$patch"
+  link=$home/toolchains/$patch/$tag
+  ln -s "../$lean/$tag" "$stage/patch-$patch"
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    (
+      flock -xn 9 || fail "$link is in use; retry after its commands finish"
+      rm -rf "$link"
+    ) 9< "$link"
+  fi
+  mv -fT "$stage/patch-$patch" "$link"
+done
+if [ -L "$stage/current" ]; then
+  mv -fT "$stage/current" "$home/current"
+fi
+for patch in $leans; do
+  mv -fT "$link_stage/$patch" "$links/leanprover--lean4---v$patch"
+done
+mv -fT "$stage/leap" "$home/bin/leap"
 mkdir -p "$home/front/bin"
 for command in leap lean lake; do
   ln -sfn ../../bin/leap "$home/front/bin/$command"
@@ -174,5 +225,6 @@ if [ -n "$elan" ]; then
   "$elan" toolchain link leap "$home/front" > /dev/null
   echo "Linked it as the elan toolchain \`leap\`: \`elan override set leap\` in a project makes its editor use leap."
 fi
+exec 8>&-
 echo "Installed leap $tag in $dir: \`leap build\` in a Lean $lean project builds it."
 echo "Added leap to PATH for new shells in$changed; for this shell, run: $now"

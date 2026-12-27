@@ -307,6 +307,7 @@ dependencies = [
  "bytemuck",
  "hashbrown 0.15.5",
  "im",
+ "itoa",
  "lean-native",
  "lean-rt",
  "leap-kernel",

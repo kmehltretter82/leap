@@ -61,10 +61,11 @@ fn is_entry_name(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(is_entry_key)
 }
 
-/// The target-independent portion of [`key`]: identifies the build, resolver, binary, workspace, and toolchain.
+/// The target-independent portion of [`key`]: identifies the build, Lean patch version, resolver, binary, workspace, and toolchain.
 pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
+    h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }
@@ -76,6 +77,7 @@ pub fn context_key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path) -> St
 pub fn key(resolver: &Path, app: &Path, dir: &Path, prefix: &Path, targets: &[String]) -> String {
     let mut h = blake3::Hasher::new();
     h.update(env!("LEAP_BUILD_ID").as_bytes());
+    h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
     for part in [resolver.as_os_str(), app.as_os_str(), dir.as_os_str(), prefix.as_os_str()] {
         h.update(part.as_encoded_bytes()).update(b"\0");
     }
@@ -163,7 +165,7 @@ pub(crate) fn now() -> i64 {
 /// `[8B CACHE_BIN_MAGIC][u32 meta_len][CacheMetaBin][u32 read_len][Vec<Content>][u32 plan_len][PlanBin]`.
 /// Splitting out `Vec<Content>` and `PlanBin` lets settled cache hits avoid deserializing recorded headers/hashes
 /// when stamps match and overlap `PlanBin` deserialization with filesystem and Git validation.
-const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0006";
+const CACHE_BIN_MAGIC: &[u8; 8] = b"LPCB0007";
 const CACHE_BIN_FILE: &str = "cache.bin";
 const CACHE_BIN_MIN_MODULES: usize = 32;
 
@@ -1016,6 +1018,7 @@ pub fn invalidate_query_cache() {
 pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<bool>> {
     let cache = current_query_cache();
     super::par::map(checkouts, |(_, dir)| {
+        refresh_index(dir);
         let diff = Spawn {
             cmd: "git".into(),
             args: vec!["diff".into(), "--exit-code".into(), "HEAD".into()],
@@ -1030,6 +1033,18 @@ pub(crate) fn dirty_checkouts(checkouts: &[(String, PathBuf)]) -> Option<Vec<boo
             _ => None,
         }
     }).into_iter().collect()
+}
+
+/// Let Git refresh the index of the checkout at `dir` if it is as `git checkout` left it. Git hashes every file as new
+/// as the index again whenever it compares them, after a checkout often thousands of Mathlib's. `git diff` leaves the
+/// index so, `git status` writes a newer one. A checkout writes the index just before `.git/HEAD`. This only saves time:
+/// whether it works out does not matter.
+fn refresh_index(dir: &Path) {
+    let modified = |file: &str| std::fs::metadata(dir.join(".git").join(file)).and_then(|m| m.modified());
+    if let (Ok(index), Ok(head)) = (modified("index"), modified("HEAD")) && index <= head {
+        let _ = std::process::Command::new("git").args(["status", "--porcelain", "--untracked-files=no"]).current_dir(dir)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
 }
 
 /// Query `s` run again as the resolver ran it: its exit status and the hash of its output.
@@ -2961,7 +2976,7 @@ mod tests {
 
     fn plan(dir: &Path) -> Plan {
         let file = std::fs::canonicalize(dir.join("A.lean")).unwrap();
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A", "file": file, "package": "r",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A", "file": file, "package": "r",
             "module": false, "imports": [], "settings": [], "precompile": false}]});
         serde_json::from_str(&json.to_string()).unwrap()
     }
@@ -3047,6 +3062,54 @@ mod tests {
         }
     }
 
+    /// The answers are Lake's `git diff --exit-code HEAD`'s, and asking leaves an index that Git trusts for every file.
+    #[test]
+    fn dirty_checkouts_answers_as_lake_and_refreshes_the_index() {
+        let dir = Dir::new("dirty-checkouts");
+        let d = dir.path();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).current_dir(d).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let (file, index) = (d.join("a"), d.join(".git/index"));
+        let time = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let set_time = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        let dirty = || dirty_checkouts(&[("dep".into(), d.to_owned())]);
+        std::fs::write(&file, "one\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        set_time(&file, old);
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+
+        // A checkout leaves an index as old as its files and HEAD.
+        set_time(&index, old);
+        set_time(&d.join(".git/HEAD"), old);
+        assert_eq!(dirty(), Some(vec![false]));
+        let refreshed = time(&index);
+        assert!(refreshed > old, "the index was not refreshed");
+        assert_eq!(dirty(), Some(vec![false]));
+        assert_eq!(time(&index), refreshed, "refreshed again");
+
+        std::fs::write(d.join("untracked"), "").unwrap();
+        assert_eq!(dirty(), Some(vec![false]));
+        std::fs::write(&file, "two\n").unwrap();
+        assert_eq!(dirty(), Some(vec![true]));
+        git(&["add", "a"]);
+        assert_eq!(dirty(), Some(vec![true]), "a staged change");
+        std::fs::write(&file, "one\n").unwrap();
+        assert_eq!(dirty(), Some(vec![false]), "a staged change undone in the working tree");
+
+        // Lake's query fails, where `git status` finds nothing or fails too.
+        git(&["reset", "-q", "--hard"]);
+        std::fs::write(d.join("HEAD"), "").unwrap();
+        assert_eq!(dirty(), None, "a file named HEAD");
+        std::fs::remove_file(d.join("HEAD")).unwrap();
+        assert_eq!(dirty(), Some(vec![false]));
+        std::fs::rename(d.join(".git/objects"), d.join("objects")).unwrap();
+        assert_eq!(dirty(), None);
+    }
+
     #[test]
     fn lookup_serves_an_entry_while_its_observations_hold() {
         let dir = Dir::new("lookup");
@@ -3087,6 +3150,7 @@ mod tests {
                 "targets": [{"target": name, "modules": [name], "exe": null}],
                 "env": [],
                 "natives": [],
+                "leanVersion": lean_rt::patches::base().version,
                 "modules": [{
                     "name": name, "file": canon, "package": "r",
                     "module": false, "imports": [], "settings": [], "precompile": false
@@ -3213,7 +3277,7 @@ mod tests {
         std::fs::write(&t2, "def a := 1\n").unwrap();
         std::os::unix::fs::symlink(&t1, &link).unwrap();
 
-        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "modules": [{"name": "A",
+        let json = serde_json::json!({"root": "r", "targets": [], "env": [], "natives": [], "leanVersion": lean_rt::patches::base().version, "modules": [{"name": "A",
             "file": &link, "package": "r", "module": false, "imports": [], "settings": [], "precompile": false}]});
         let p: Plan = serde_json::from_str(&json.to_string()).unwrap();
 
@@ -4267,6 +4331,7 @@ mod tests {
             "targets": [],
             "env": [],
             "natives": [],
+            "leanVersion": lean_rt::patches::base().version,
             "modules": mod_entries,
         });
         let p: Plan = serde_json::from_value(plan_json).unwrap();

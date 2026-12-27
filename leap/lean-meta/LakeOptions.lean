@@ -5,6 +5,8 @@ import Lake.Load.Workspace
 -- `Lake`, which a `lakefile.lean` imports: the program's images are the ones the lakefile's environment finds its
 -- imports' entries in, and Lake's DSL elaborators are builtin (`builtin_command_elab`), linked and initialized here.
 import Lake
+import Lake.Build.Module
+import Lake.Build.Common
 
 open Lean Lake
 
@@ -43,17 +45,18 @@ private def markConfigDiagnostics (config : LoadConfig) : IO Unit := do
     IO.FS.writeFile (dir / "has-messages") ""
 
 /-- Stream the command's output as Lake does. Both loading and updating can elaborate lakefiles. -/
-private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α := do
+private def runConfigLocked (config : LoadConfig) (act : LoggerIO α) : IO α := do
   let logger ← ({} : LogConfig).getLogger (m := BaseIO)
-  let result ← withWorkspaceLock config.wsDir do
-    let reported ← IO.mkRef false
-    let result ← act.run?' fun e => do
-      if e.level ≥ .info then reported.set true
-      @MonadLog.logEntry _ logger e
-    if ← reported.get then markConfigDiagnostics config
-    return result
+  let reported ← IO.mkRef false
+  let result ← act.run?' fun e => do
+    if e.level ≥ .info then reported.set true
+    @MonadLog.logEntry _ logger e
+  if ← reported.get then markConfigDiagnostics config
   let some a := result | IO.Process.exit 1
   return a
+
+private def runConfigCLI (config : LoadConfig) (act : LoggerIO α) : IO α :=
+  withWorkspaceLock config.wsDir (runConfigLocked config act)
 
 /-- The workspace in the current directory as Lake loads it, with the toolchain installed at `installPath`. -/
 unsafe def loadWorkspaceHere (installPath : String) : IO Workspace := do
@@ -103,6 +106,19 @@ Internal queries such as `options` return only their machine-readable output. -/
 unsafe def loadWorkspaceForCLI (installPath : String) : IO Workspace := do
   let config ← loadConfigHere installPath
   runConfigCLI config (Lake.loadWorkspace config)
+
+/-- Fetch a missing dependency under the caller's workspace lock. Lake's manifest
+decoder, package URL mapping and Git operations are the ones used by loadWorkspace. -/
+unsafe def fetchSource (installPath name : String) : IO Unit := do
+  let config ← loadConfigHere installPath
+  let manifest ← Manifest.load (config.wsDir / defaultManifestFile)
+  let some dir := manifest.packagesDir? | return
+  let some entry := manifest.packages.findRev? (·.name == .mkSimple name) | return
+  let .git .. := entry.src | return
+  if (← (config.wsDir / dir / entry.dirName).pathExists) then return
+  let logger ← ({} : LogConfig).getLogger (m := BaseIO)
+  let some _ ← (entry.materialize config.lakeEnv config.wsDir dir).run?' (@MonadLog.logEntry _ logger)
+    | IO.Process.exit 1
 
 /-- `lake update PACKAGE…` in the current directory, with the toolchain installed at `installPath`: Lake's
 `updateManifest`, which resolves the root's dependencies (all, or `packages` and what they require), materializes them,
@@ -482,6 +498,7 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
     ("roots", toJson (lib.config.roots.map (·.toString))),
     ("globs", Json.arr (lib.config.globs.map globJ)),
     ("precompileModules", toJson lib.config.precompileModules),
+    ("precompileImports", toJson lib.config.precompileImports),
     ("hasExtraDeps", toJson (!lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty)),
     ("elabOnlyDefault", toJson (lib.defaultFacets.all (· == LeanLib.elabArtsFacet))),
     ("lean", leanCfgJ lib.config.toLeanConfig)
@@ -509,10 +526,12 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("srcDir", toJson pkg.config.srcDir.toString),
       ("buildDir", toJson pkg.config.buildDir.toString),
       ("leanLibDir", toJson pkg.config.leanLibDir.toString),
+      ("irDir", toJson pkg.config.irDir.toString),
       ("nativeLibDir", toJson pkg.config.nativeLibDir.toString),
       ("binDir", toJson pkg.config.binDir.toString),
       ("packagesDir", toJson pkg.config.packagesDir.toString),
       ("precompileModules", toJson pkg.precompileModules),
+      ("precompileImports", toJson pkg.precompileImports),
       ("moreGlobalServerArgs", toJson pkg.moreGlobalServerArgs),
       ("hasExtraDepTargets", toJson (!pkg.extraDepTargets.isEmpty)),
       ("hasExternLibs", toJson (!pkg.externLibs.isEmpty)),
@@ -526,6 +545,24 @@ def pkgConfigJ (pkg : Package) (lakeOpts : NameMap String) : Json :=
       ("deps", Json.arr deps)
     ])
   ]
+
+/-- Lake.loadWorkspace with a pause after loading the root. The CLI holds the workspace lock
+while it materializes missing Git sources for this configuration. Lake still resolves every
+dependency against the same manifest, without elaborating the root a second time. -/
+unsafe def loadWorkspaceWithSources (installPath out : String) : IO Workspace := do
+  let config ← loadConfigHere installPath
+  runConfigLocked config do
+    let ws ← Lake.loadWorkspaceRoot config
+    if !config.updateDeps then
+      if let some manifest ← Manifest.load? ws.manifestFile then
+        if !ws.root.depConfigs.isEmpty && !manifest.packages.isEmpty &&
+            ws.manifestFile == config.wsDir / defaultManifestFile && config.packageOverrides.isEmpty then
+          let tmp := System.FilePath.mk (out ++ ".tmp")
+          IO.FS.writeFile tmp (pkgConfigJ ws.root config.lakeOpts).compress
+          IO.FS.rename tmp out
+          if (← (← IO.getStdin).getLine) != "continue\n" then failure
+        return ← ws.materializeDeps manifest config.leanOpts config.reconfigure config.packageOverrides
+    ws.updateAndMaterialize {} config.leanOpts config.updateToolchain
 
 /-- Evaluate a single standalone `lakefile.lean` package with `lakeOpts` and write `pkgConfigJ` to `out`. -/
 unsafe def pkgConfig (installPath out lakefile optsJson : String) : IO Unit := do
@@ -569,6 +606,7 @@ def seedModJ (frontend : OptionDecls) (mod : Lake.Module) : Json :=
     ("weakLeanArgs", toJson mod.weakLeanArgs),
     ("serverOptions", serverSettingsJ frontend mod),
     ("precompile", toJson mod.shouldPrecompile),
+    ("precompileImports", toJson mod.shouldPrecompileImports),
     ("allowNonModules", toJson mod.allowNonModules),
     ("requiresModuleSystem", toJson mod.requiresModuleSystem),
     ("hasNatives", toJson (hasNatives mod.lib))
@@ -581,6 +619,96 @@ ambient process environment. -/
 unsafe def withNativesSysroot (ws : Workspace) (nativesSysroot : System.FilePath) : IO Workspace := do
   let install ← LeanInstall.get nativesSysroot (collocated := true)
   return { ws with lakeEnv := { ws.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
+
+/-- Lake owns the object and executable traces. The C sources are checked side
+outputs of Leap's build, so fetching this facet never invokes a Lean frontend. -/
+private structure ExecutableBuild where
+  root : String
+  file : String
+  dir : System.FilePath
+  sources : Array (String × System.FilePath)
+  jobs : Nat
+  checkOnly : Bool
+  checker : System.FilePath
+  deriving FromJson
+
+private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild) : IO Workspace := do
+  let sources := Std.HashMap.ofArray cfg.sources
+  let c : ModuleFacetConfig Lake.Module.cFacet :=
+    mkFacetJobConfig fun mod => do
+      let some file := sources[mod.name.toString]?
+        | error s!"no checked C source for {mod.name}"
+      Job.async do
+        newTrace s!"{mod.name}:c"
+        addTrace (← computeTrace file)
+        addLeanTrace
+        return file
+  let active ← IO.mkRef (#[] : Array (Job System.FilePath))
+  let compile : ModuleFacetConfig Lake.Module.coExportFacet :=
+    mkFacetJobConfig fun mod => do
+      let jobs ← active.get
+      if jobs.size >= cfg.jobs then
+        let some first := jobs[0]? | error "expected a positive job count"
+        let _ ← first.wait
+        active.set (jobs.extract 1 jobs.size)
+      let pkg := mod.pkg
+      let pkg := { pkg with config := { pkg.config with irDir := cfg.dir / "ir" } }
+      let job ← Lake.Module.coExportFacetConfig.run {mod with lib := {mod.lib with pkg}}
+      active.modify (·.push job)
+      return job
+  return (ws.addModuleFacetConfig c).addModuleFacetConfig compile
+
+/-- Check the actual object inputs, including external targets, before asking
+Lake to link. A refusal is distinct from a compiler or linker failure. -/
+private def buildExecutable (kit : System.FilePath) (cfg : ExecutableBuild) (exe : LeanExe) : FetchM (Job Json) :=
+  withRegisterJob s!"{exe.name}:exe" <| withCurrPackage exe.pkg do
+    let infoJob ← exe.root.linkInfoNoExport.fetch
+    infoJob.mapM fun info => do
+      let args := exe.exeOnlyLinkArgs ++ info.args
+      let inputs := cfg.dir / "inputs.json"
+      let libs ← mkLinkOrder info.libs
+      IO.FS.writeFile inputs (Json.mkObj [
+        ("kit", toJson kit), ("objects", toJson info.objs),
+        ("libraries", toJson (libs.map (·.path))), ("args", toJson args)]).compress
+      let result ← IO.Process.output {cmd := cfg.checker.toString, args := #["executable-inputs", inputs.toString]}
+      unless result.exitCode == 0 do error s!"checking native inputs: {result.stderr}"
+      unless result.stdout.isEmpty do
+        if cfg.checkOnly then error "native inputs refused"
+        return Json.mkObj [("reason", toJson result.stdout.trimAscii.toString)]
+      -- Lake traces a raw object argument as a string. Trace its contents
+      -- too, so replacing that object invalidates a native executable.
+      for arg in args do
+        let path := System.FilePath.mk arg
+        if !arg.startsWith "-" && (← path.pathExists) && !(← path.isDir) then
+          addTrace (← computeTrace path)
+      addPureTrace exe.exeOnlyLinkArgs "LeanExe.exeOnlyLinkArgs"
+      let file ← buildLeanExeSync (cfg.dir / "program") info.objs info.libs args exe.sharedLean
+      return Json.mkObj [("program", toJson file)]
+
+unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Unit := do
+  let cfg : ExecutableBuild ← IO.ofExcept <| (Json.parse (← IO.FS.readFile input)).bind fromJson?
+  let some exe := (ws.packages.flatMap (·.leanExes)).find? fun e =>
+      e.root.name.toString == cfg.root && e.file.toString == cfg.file
+    | throw <| IO.userError s!"no executable for {cfg.root} at {cfg.file}"
+  let refuse := fun (why : String) => IO.FS.writeFile out (Json.mkObj [("reason", toJson why)]).compress
+  if exe.supportInterpreter then return ← refuse "the target requests interpreter support"
+  if exe.sharedLean then return ← refuse "the target requires shared Lean libraries"
+  for (name, _) in cfg.sources do
+    let some mod := (if name == cfg.root then some exe.root else ws.findModule? name.toName)
+      | return ← refuse s!"cannot resolve the native target for {name}"
+    if mod.backend == .llvm then return ← refuse s!"{name} uses the LLVM backend"
+    for facet in mod.nativeFacets false do
+      unless [Lake.Module.oFacet, Lake.Module.coFacet, Lake.Module.oExportFacet, Lake.Module.coExportFacet].contains facet.name do
+        return ← refuse s!"{name} uses the custom native facet {facet.name}"
+  let ws ← executableWorkspace (← withNativesSysroot ws kit) cfg
+  let job := buildExecutable kit cfg exe
+  if cfg.checkOnly then
+    if ← ws.checkNoBuild job then
+      IO.FS.writeFile out (Json.mkObj [("program", toJson (cfg.dir / "program"))]).compress
+    else
+      refuse "native inputs changed"
+  else
+    IO.FS.writeFile out (← ws.runBuild job).compress
 
 /-- Build native inputs for the `PACKAGE LIBRARY` specs in `lines`, writing the result JSON to `out`. -/
 unsafe def buildNativesLines (ws : Workspace) (lines : Array String) (out : System.FilePath) : IO Unit := do
@@ -949,6 +1077,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
       ("keyName", toJson pkg.keyName),
       ("dir", toJson pkg.dir.toString),
       ("leanLibDir", toJson pkg.leanLibDir.toString),
+      ("irDir", toJson pkg.irDir.toString),
       ("defaultTargets", toJson (pkg.defaultTargets.map (·.toString))),
       ("customTargets", toJson customDecls)
     ]
@@ -968,6 +1097,7 @@ unsafe def workspaceMeta (ws : Workspace) (out keep nativesSysroot nativesOut : 
         ("weakLeanArgs", toJson lib.weakLeanArgs),
         ("serverOptions", libServerSettingsJ frontend lib),
         ("precompile", toJson lib.precompileModules),
+        ("precompileImports", toJson lib.precompileImports),
         ("allowNonModules", toJson lib.allowNonModules),
         ("requiresModuleSystem", toJson lib.requiresModuleSystem),
         ("hasNatives", toJson (hasNatives lib)),
@@ -1126,6 +1256,7 @@ unsafe def script (ws : Workspace) (pkg name : String) (args : List String) : IO
 /-- `leap-lake-options options TARGETS PREFIX`: the options of the modules the file TARGETS lists (`options`);
 `leap-lake-options plan OUT PREFIX KEEP TARGET…`: the build plan of the Lake targets in the file OUT, with the other
 packages' modules the file KEEP lists (`plan`);
+`leap-lake-options executable INPUT OUT PREFIX KIT`: compile and link the checked C files of one executable;
 `leap-lake-options natives LIBRARIES OUT PREFIX NATIVES-SYSROOT`: the native inputs of the libraries the file LIBRARIES
 lists, built, in the file OUT (`natives`);
 `leap-lake-options natives-check LIBRARIES OUT PREFIX NATIVES-SYSROOT`: read-only freshness check of LIBRARIES (`nativesCheck`);
@@ -1142,8 +1273,13 @@ unsafe def runMain : List String → IO Unit
   | ["frontend-options"] => frontendOptions
   | ["pkg-config", out, installPath, lakefile, optsJson] => pkgConfig installPath out lakefile optsJson
   | ["options", targetList, installPath] => do options (← loadWorkspaceHere installPath) targetList
+  | "meta-sources" :: out :: installPath :: keep :: nativesSysroot :: nativesOut :: specs => do
+      let ws ← loadWorkspaceWithSources installPath (out ++ ".root")
+      workspaceMeta ws out keep nativesSysroot nativesOut specs
   | "meta" :: out :: installPath :: keep :: nativesSysroot :: nativesOut :: specs => do
       workspaceMeta (← loadWorkspaceForCLI installPath) out keep nativesSysroot nativesOut specs
+  | ["executable", input, out, installPath, kit] => do
+      executable (← loadWorkspaceHere installPath) kit input out
   | ["natives", libraries, out, installPath, nativesSysroot] => do
       natives (← loadWorkspaceHere installPath) nativesSysroot libraries out
   | ["natives-check", libraries, out, installPath, nativesSysroot] => do
@@ -1158,12 +1294,13 @@ unsafe def runMain : List String → IO Unit
       stockNative (← loadWorkspaceHere installPath) modules out githash
   | ["driver", kind, out, installPath] => do driver (← loadWorkspaceHere installPath) kind out
   | "script" :: pkg :: name :: installPath :: args => do script (← loadWorkspaceForCLI installPath) pkg name args
+  | ["fetch-source", installPath, name] => fetchSource installPath name
   | "update" :: installPath :: packages => do update installPath packages
   | _ => throw <| IO.userError <|
       "expected `options TARGETS PREFIX`, `plan OUT PREFIX KEEP TARGET…`, `natives LIBRARIES OUT PREFIX`, " ++
       "`custom-targets TARGETS PREFIX`, `stock MODULES OUT PREFIX GITHASH`, " ++
       "`stock-native MODULES OUT PREFIX GITHASH`, `driver KIND OUT PREFIX`, " ++
-      "`script PACKAGE NAME PREFIX ARG…` or `update PREFIX PACKAGE…`"
+      "`script PACKAGE NAME PREFIX ARG…`, `fetch-source PREFIX NAME` or `update PREFIX PACKAGE…`"
 
 end Leap.LakeOptions
 
