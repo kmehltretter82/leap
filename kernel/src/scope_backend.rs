@@ -1771,9 +1771,12 @@ impl Storage {
     /// without constructing a `Node` enum or copying child `PackedNode`s by value.
     #[inline(always)]
     pub(crate) fn import_binary(&mut self, kind: PackedKind, a: u32, b: u32, binder: bool) -> u32 {
-        let tail = self.packed.unfrozen_tail();
-        let (pa, pb): (PackedNode, PackedNode) = if !tail.is_empty() {
-            (tail[a as usize], tail[b as usize])
+        let (pa, pb) = if let Some((prefix, tail)) = self.packed.resident_parts() {
+            let child = |i: u32| {
+                let i = i as usize;
+                if i < prefix.len() { prefix[i] } else { tail[i - prefix.len()] }
+            };
+            (child(a), child(b))
         } else {
             (self.packed_uncached(a as usize), self.packed_uncached(b as usize))
         };
@@ -2662,6 +2665,12 @@ impl Storage {
             }
         }
         lo
+    }
+
+    /// The standalone reader has finished appending to a leased prefix.
+    pub(crate) fn discard_reader_tail(&mut self) {
+        self.packed.discard_reader_tail();
+        self.extra.discard_reader_tail();
     }
 
     pub(crate) fn freeze(&mut self) -> bool {

@@ -276,8 +276,8 @@ impl Diagnostic {
                 match node {
                     Node::Const(n, _) => {
                         // Guard bounds so `attach` never fails on an out-of-range name handle.
-                        if !names.contains_key(&n) && (n as usize) < env.names().len() {
-                            names.insert(n, Arc::clone(env.names().get_uncached(n as usize).as_ref()));
+                        if !names.contains_key(&n) && (n as usize) < env.name_keys().len() {
+                            names.insert(n, Arc::clone(env.display_uncached(n as usize).as_ref()));
                         }
                     }
                     Node::App(a, b) | Node::Lam(a, b) | Node::Pi(a, b) => {
@@ -291,8 +291,8 @@ impl Diagnostic {
                     }
                     Node::Proj(n, _, a) => {
                         // Guard bounds so `attach` never fails on an out-of-range name handle.
-                        if !names.contains_key(&n) && (n as usize) < env.names().len() {
-                            names.insert(n, Arc::clone(env.names().get_uncached(n as usize).as_ref()));
+                        if !names.contains_key(&n) && (n as usize) < env.name_keys().len() {
+                            names.insert(n, Arc::clone(env.display_uncached(n as usize).as_ref()));
                         }
                         todo.push(a);
                     }
@@ -556,7 +556,7 @@ impl Importer<'_> {
 #[cold]
 pub(crate) fn universe_arity(env: &Environment, name: Name, expected: usize, actual: usize) -> Error {
     format!("incorrect number of universe levels parameters for '{}', #{} expected, #{} provided",
-        env.names()[name as usize], expected, actual).into()
+        env.display(name as usize), expected, actual).into()
 }
 #[cold]
 pub(crate) fn undefined_universe(env: &Environment, levels: &crate::arena::Arena<Univ>, level: u32, params: &[Name]) -> Error {
@@ -566,7 +566,7 @@ pub(crate) fn undefined_universe(env: &Environment, levels: &crate::arena::Arena
         if !seen.insert(level) { continue; }
         match levels[level as usize] {
             Univ::Param(name) if !params.contains(&name) => return format!(
-                "invalid reference to undefined universe level parameter '{}'", env.names()[name as usize]).into(),
+                "invalid reference to undefined universe level parameter '{}'", env.display(name as usize)).into(),
             Univ::Succ(a) => todo.push(a),
             Univ::Max(a, b) | Univ::IMax(a, b) => { todo.push(b); todo.push(a); }
             _ => {}
@@ -579,7 +579,7 @@ pub(crate) fn duplicate_universe(env: &Environment, params: &[Name]) -> Error {
     for (index, name) in params.iter().enumerate() {
         if params[index + 1..].contains(name) {
             return format!("failed to add declaration to environment, duplicate universe level parameter: '{}'",
-                env.names()[*name as usize]).into();
+                env.display(*name as usize)).into();
         }
     }
     unreachable!("duplicate_universe requires duplicate parameters")
@@ -589,7 +589,7 @@ pub(crate) fn duplicate_universe(env: &Environment, params: &[Name]) -> Error {
 pub(crate) fn duplicate_mutual(env: &Environment, names: &[Name]) -> Error {
     for (index, name) in names.iter().enumerate() {
         if names[index + 1..].contains(name) {
-            return format!("invalid mutual definition, duplicate declaration name '{}'", env.names()[*name as usize]).into();
+            return format!("invalid mutual definition, duplicate declaration name '{}'", env.display(*name as usize)).into();
         }
     }
     unreachable!("duplicate_mutual requires duplicate declaration names")

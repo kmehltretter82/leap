@@ -18,6 +18,11 @@ impl<T> Arena<T> {
     pub(crate) fn from_base(base: Base<T>) -> Self {
         Self { base: Arc::new(base), tail: Vec::new(), private: false, leases: 0 }
     }
+    /// Release an empty append buffer after retiring the reader's snapshot.
+    pub(crate) fn discard_reader_tail(&mut self) {
+        assert!(self.tail.is_empty() && self.leases == 0);
+        self.tail = Vec::new();
+    }
     pub fn allocation_counts(&self) -> (usize, usize) {
         (self.base.capacity(), self.tail.capacity())
     }
@@ -49,6 +54,13 @@ impl<T> Arena<T> {
         base.seal();
         Some(base.share())
     }
+    /// The two slices cover every handle only for an entirely resident base.
+    #[inline(always)]
+    pub(crate) fn resident_parts(&self) -> Option<(&[T], &[T])> {
+        let prefix = self.base.contiguous();
+        (prefix.len() == self.base.len()).then_some((prefix, &self.tail))
+    }
+
     /// Direct read slice when the frozen prefix is empty (empty slice otherwise),
     /// matching `Base::contiguous`.
     #[inline(always)]

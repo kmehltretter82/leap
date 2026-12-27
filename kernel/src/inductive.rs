@@ -366,11 +366,11 @@ fn uniform(
             t.with_const_universe_args(f, |us| us == levels)
         };
         if args.len() != np || !levels_match || depth < np as u32 {
-            return Err(format!("invalid occurrence of datatype '{}' being declared: it must be applied to the parameters and universe levels of the mutual declaration", env.names()[n as usize]).into());
+            return Err(format!("invalid occurrence of datatype '{}' being declared: it must be applied to the parameters and universe levels of the mutual declaration", env.display(n as usize)).into());
         }
         for (i, &a) in args.iter().enumerate() {
             if t.view_node(a) != crate::term::NodeView::Bound(depth - 1 - i as u32) {
-                return Err(format!("invalid occurrence of datatype '{}' being declared: it must be applied to the parameters and universe levels of the mutual declaration", env.names()[n as usize]).into());
+                return Err(format!("invalid occurrence of datatype '{}' being declared: it must be applied to the parameters and universe levels of the mutual declaration", env.display(n as usize)).into());
             }
         }
         return Ok(());
@@ -470,7 +470,7 @@ fn positive(
         if let crate::term::NodeView::Pi(a, b) = ck.en.t.view_node(e) {
             if has_occ(&ck.en.t, ck.en.env, a, &names) {
                 return Err(format!("arg #{} of '{}' has a non positive occurrence of the datatypes being declared",
-                    argument.1 + 1, ck.en.env.names()[argument.0 as usize]).into());
+                    argument.1 + 1, ck.en.env.display(argument.0 as usize)).into());
             }
             independent(&ck.en.t, a, earlier)?;
             let a = unannotated(ck, a);
@@ -486,13 +486,13 @@ fn positive(
         if computed_head(ck, e) {
             return Err(Error::Unsupported(format!(
                 "arg #{} of '{}' needs a recursor, projection or quotient step to expose its head",
-                argument.1 + 1, ck.en.env.names()[argument.0 as usize]).as_str().into()));
+                argument.1 + 1, ck.en.env.display(argument.0 as usize)).as_str().into()));
         }
         if !occurs {
             independent(&ck.en.t, e, earlier)?;
         }
         return Err(format!("arg #{} of '{}' contains a non valid occurrence of the datatypes being declared",
-            argument.1 + 1, ck.en.env.names()[argument.0 as usize]).into());
+            argument.1 + 1, ck.en.env.display(argument.0 as usize)).into());
     }
 }
 /// One source contraction at the head of `e`, its trailing arguments
@@ -986,7 +986,7 @@ fn reserve_names(
         if input.env.taken(n) || !used.insert(n) {
             if !input.env.taken(n) && !inds.iter().any(|i| i.d.name == n)
                 && ctors.iter().filter(|c| c.d.name == n).count() > 1 {
-                return Err(format!("duplicate constructor name '{}'", input.env.names()[n as usize]).into());
+                return Err(format!("duplicate constructor name '{}'", input.env.display(n as usize)).into());
             }
             return Err(Error::structured(crate::error::KernelException::AlreadyDeclared { name: n }, "inductive declaration name collision"));
         }
@@ -1034,7 +1034,7 @@ fn reject_block_nested_names(input: &Input, inds: &[Ind], ctors: &[Ctor]) -> Res
         .chain(ctors.iter().map(|c| &c.d))
     {
         if input.env.has_root(d.name, "_nested") {
-            return Err(format!("invalid declaration '{}', it uses the reserved prefix '_nested'", input.env.names()[d.name as usize]).into());
+            return Err(format!("invalid declaration '{}', it uses the reserved prefix '_nested'", input.env.display(d.name as usize)).into());
         }
         input.reject_copy_name(d.name)?;
         reject_nested_names(input, d.name, d.ty, &mut seen, &mut todo)?;
@@ -1069,7 +1069,7 @@ fn check_recursor_names(
 fn validate_all(input: &mut Input, used: FxHashSet<Name>) -> Result<()> {
     for name in used {
         let declaration = input.env.decls().get(&name)
-            .ok_or_else(|| format!("unknown constant {}", input.env.names()[name as usize]))?
+            .ok_or_else(|| format!("unknown constant {}", input.env.display(name as usize)))?
             .clone();
         // Resolve syntax in the restored package, after nested auxiliaries
         // have been rolled back and supplied recursors have been installed.
@@ -1142,7 +1142,7 @@ fn reject_nested_names(
             crate::term::NodeView::Const(n, _) | crate::term::NodeView::Proj(n, _, _)
                 if input.env.has_root(n, "_nested") =>
             {
-                return Err(format!("invalid declaration '{}', it uses the reserved prefix '_nested'", input.env.names()[name as usize]).into());
+                return Err(format!("invalid declaration '{}', it uses the reserved prefix '_nested'", input.env.display(name as usize)).into());
             }
             crate::term::NodeView::App(a, b)
             | crate::term::NodeView::Pi(a, b)
@@ -1532,7 +1532,7 @@ fn check_ctor_param_domains(ck: &mut Checker<'_>, ctors: &[Ctor], params: &[Expr
             }
             if !ck.defeq(a, pt)? {
                 return Err(format!("arg #{} of '{}' does not match inductive datatypes parameters'",
-                    count + 1, ck.en.env.names()[c.d.name as usize]).into());
+                    count + 1, ck.en.env.display(c.d.name as usize)).into());
             }
             Ok(Some(p))
         })?;
@@ -1724,7 +1724,7 @@ fn check_ctor(
             }
             if !ck.defeq(a, pt)? {
                 return Err(format!("arg #{} of '{}' does not match inductive datatypes parameters'",
-                    count + 1, ck.en.env.names()[c.d.name as usize]).into());
+                    count + 1, ck.en.env.display(c.d.name as usize)).into());
             }
             opened.push(p);
             return Ok(Some(p));
@@ -1732,7 +1732,7 @@ fn check_ctor(
         let u = ck.infer_sort(a, true)?;
         if !is_impredicative && !ck.en.t.level_le(u, result) {
             return Err(format!("universe level of type_of(arg #{}) of '{}' is too big for the corresponding inductive datatype",
-                count + 1, ck.en.env.names()[c.d.name as usize]).into());
+                count + 1, ck.en.env.display(c.d.name as usize)).into());
         }
         let shape = match fields {
             Fields::Restored => None,
@@ -1759,12 +1759,12 @@ fn check_ctor(
     })?;
     let count = values.len();
     let Some((idx, indices)) = ind_app(ck, ty, inds, params, levels) else {
-        return Err(format!("invalid return type for '{}'", ck.en.env.names()[c.d.name as usize]).into());
+        return Err(format!("invalid return type for '{}'", ck.en.env.display(c.d.name as usize)).into());
     };
     // The result indices are the constructor's ordinary data: they may not mention its recursive fields.
     for &index in &indices {
         independent(&ck.en.t, index, &recursive_fields).map_err(|_| {
-            format!("invalid return type for '{}': an index depends on a recursive field", ck.en.env.names()[c.d.name as usize])
+            format!("invalid return type for '{}': an index depends on a recursive field", ck.en.env.display(c.d.name as usize))
         })?;
     }
     if inds[idx].d.name != c.induct
@@ -1781,7 +1781,7 @@ fn check_ctor(
 fn fresh_universe(env: &mut Environment, ps: &[Name]) -> Name {
     let mut s = String::from("u");
     let mut idx = 1u64;
-    while ps.iter().any(|&p| env.names()[p as usize].as_ref() == s) {
+    while ps.iter().any(|&p| env.display(p as usize).as_ref() == s) {
         s = String::from("u_");
         push_decimal(&mut s, idx);
         idx += 1;
@@ -2256,7 +2256,7 @@ impl RecursorApp<'_> {
         let rhs = ck.en.t.apps(rhs, &fields);
         let actual = ck.infer(rhs, true)?;
         if !ck.defeq(actual, expected)? {
-            return Err(format!("generated recursor computation rule for '{}' is not type-preserving", ck.en.env.names()[ctor.name as usize]).into());
+            return Err(format!("generated recursor computation rule for '{}' is not type-preserving", ck.en.env.display(ctor.name as usize)).into());
         }
         Ok(())
     }
@@ -2405,13 +2405,13 @@ fn verify_rec(input: &mut Input, actual: &Rec, generated: &[Decl], names: &[Name
     // return its own redex).
     let mut seen = FxHashSet::default();
     if !same_term(&input.t, actual_ty, expected.ty, &mut seen) {
-        return Err(format!("recursor type mismatch for {}", input.env.names()[expected.name as usize]).into());
+        return Err(format!("recursor type mismatch for {}", input.env.display(expected.name as usize)).into());
     }
     for (rhs, e) in rhss.iter().zip(er) {
         if !same_term(&input.t, *rhs, e.rhs, &mut seen) {
             return Err(format!(
                 "recursor reduction rule mismatch for '{}'",
-                input.env.names()[e.ctor as usize]
+                input.env.display(e.ctor as usize)
             )
             .into());
         }
@@ -2669,11 +2669,11 @@ impl Nested {
             return Ok(());
         }
         // The template run may only write to `input.t` (rewound below) and stores it owns.
-        let names_before = input.env.names().len();
+        let names_before = input.env.name_keys().len();
         let t_cp = input.t.checkpoint();
         let res = self.check_zero_rank_inner(input);
         input.t.rewind(t_cp);
-        debug_assert_eq!(input.env.names().len(), names_before);
+        debug_assert_eq!(input.env.name_keys().len(), names_before);
         res
     }
     #[cold]
@@ -2944,7 +2944,7 @@ impl Nested {
         if order.len() < ordinary.iter().filter(|&&o| o).count() {
             return Err(format!(
                 "invalid nested inductive datatype '{}', its nested occurrences depend on each other in a cycle through their containers",
-                input.env.names()[self.inds[0].d.name as usize]
+                input.env.display(self.inds[0].d.name as usize)
             )
             .into());
         }
@@ -3173,7 +3173,7 @@ impl Nested {
                 unreachable!()
             };
             if args[..np].iter().any(|&a| input.t.short_bound_at(a) > 0) {
-                return Err(format!("invalid nested inductive datatype '{}', nested inductive datatypes parameters cannot contain local variables.", input.env.names()[n as usize]).into());
+                return Err(format!("invalid nested inductive datatype '{}', nested inductive datatypes parameters cannot contain local variables.", input.env.display(n as usize)).into());
             }
             let us = if empty {
                 smallvec::SmallVec::new()
@@ -3327,7 +3327,7 @@ impl Nested {
     }
     /// A fresh name for the auxiliary inductive type standing for `j`.
     fn auxiliary_name(&mut self, input: &mut Input, j: Name) -> Result<Name> {
-        if let Some(aux) = self.fresh_local_name(input.env.names().len())? {
+        if let Some(aux) = self.fresh_local_name(input.env.name_keys().len())? {
             return Ok(aux);
         }
         loop {
@@ -3356,7 +3356,7 @@ impl Nested {
         params: &[Expr],
     ) -> Result<Name> {
         let cd = input.env.get(cn)?.clone();
-        let an = match self.fresh_local_name(input.env.names().len())? {
+        let an = match self.fresh_local_name(input.env.name_keys().len())? {
             Some(an) => an,
             None => input
                 .env

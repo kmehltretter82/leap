@@ -36,7 +36,7 @@ pub(crate) fn declare(input: &mut Input, d: Decl, kind: &str) -> Result<()> {
     input.check_closed(d.name, d.ty)?;
     let expected = primitive_name(kind)?;
     let display = if input.is_root() { input.display_name(d.name) } else { d.name };
-    if input.env.names()[display as usize].as_ref() != expected {
+    if input.env.display(display as usize).as_ref() != expected {
         return Err("invalid quotient name".into());
     }
     let quot = if kind == "type" { d.name } else { prerequisite(input, "Quot") };
@@ -85,7 +85,7 @@ pub(crate) fn check_replayed(input: &mut Input, d: &Decl, display: Name) -> Resu
         unreachable!("a quotient primitive");
     };
     let kind = kind.clone();
-    if input.env.names()[display as usize].as_ref() != primitive_name(&kind)? {
+    if input.env.display(display as usize).as_ref() != primitive_name(&kind)? {
         return Err("invalid kernel artifact quotient name".into());
     }
     let quot = family(input, d).ok_or("kernel artifact quotient primitive names no single Quot")?;

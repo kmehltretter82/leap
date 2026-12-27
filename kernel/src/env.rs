@@ -209,6 +209,8 @@ pub(crate) struct Environment {
     name_keys: crate::arena::Arena<NameKey>,
     pub(crate) name_intern: Map<NameKey, Name>,
     compact_name_intern: Option<CompactNameIntern>,
+    displays: Option<Arc<Vec<std::sync::OnceLock<Arc<str>>>>>,
+    parts: rustc_hash::FxHashSet<Arc<str>>,
     pub(crate) checking_cache: Option<Arc<CheckingCache>>,
     /// The holders of `decls`' allocations and its current label.
     decls_ledger: MapLedger,
@@ -314,7 +316,7 @@ impl Environment {
         arc_exclusive_mut(&mut self.decls).begin();
         arc_exclusive_mut(&mut self.name_map).begin();
         self.name_intern.begin();
-        Ok(self.names.len())
+        Ok(self.name_keys.len())
     }
     pub(crate) fn commit_transaction(&mut self) {
         assert!(!self.decls_held(), "shared transaction environment");
@@ -404,20 +406,23 @@ impl Environment {
     }
     /// Switch a fresh one-shot CLI environment to the compact `(hash32, Name + 1)` interner.
     pub(crate) fn enable_compact_name_intern(&mut self, names_est: usize) {
-        if self.names.len() == 1 && self.decls.len() == 0 && self.compact_name_intern.is_none() {
+        if self.name_keys.len() == 1 && self.decls.len() == 0 && self.compact_name_intern.is_none() {
             self.name_intern = Map::default();
+            let mut rows = Vec::with_capacity(names_est);
+            rows.push(std::sync::OnceLock::from(Arc::from("")));
+            self.displays = Some(Arc::new(rows));
             self.compact_name_intern = Some(CompactNameIntern::with_capacity(names_est));
         }
     }
     /// Pre-size name and declaration tables for a fresh export of `nodes` expressions.
     pub(crate) fn reserve_for_export(&mut self, nodes: usize, track_all_displays: bool) {
-        if self.names.len() > 1 || self.decls.len() > 0 {
+        if self.name_keys.len() > 1 || self.decls.len() > 0 {
             return;
         }
         // Mathlib has ~1 name per 25 expressions and ~1 declaration per 148 expressions.
         let names_est = (nodes / 24).max(64);
         let decls_est = (nodes / 128).max(64);
-        self.names.reserve(names_est);
+        if track_all_displays { self.names.reserve(names_est); }
         self.name_keys.reserve(names_est);
         if track_all_displays {
             self.name_intern.reserve(names_est);
@@ -448,6 +453,8 @@ impl Environment {
             name_keys,
             name_intern: Map::default(),
             compact_name_intern: None,
+            displays: self.displays.clone(),
+            parts: Default::default(),
             checking_cache,
             decls_ledger: MapLedger { label: self.decls_ledger.label, holders: Vec::new() },
             names_ledger: MapLedger { label: self.names_ledger.label, holders: Vec::new() },
@@ -466,7 +473,7 @@ impl Environment {
     /// The dense declaration and metadata tables of the maps as they are now.
     fn checking_tables(&self) -> Arc<CheckingCache> {
         let (dense_decls, decl_meta) = if self.decls.is_local_only() {
-            let n_names = self.names.len();
+            let n_names = self.name_keys.len();
             let mut dense = vec![None; n_names];
             let mut meta = vec![DeclMeta::default(); n_names];
             let mut rows = self.decls.local_entries();
@@ -544,7 +551,7 @@ impl Environment {
                 }
                 i = (i + 1) & mask;
             }
-            let n = Name::try_from(self.names.len()).expect("name arena exhausted its index type");
+            let n = Name::try_from(self.name_keys.len()).expect("name arena exhausted its index type");
             assert!(n < u32::MAX, "name arena length overflow");
             if (compact.len + 1) * 4 >= compact.slots.len() * 3 {
                 compact.insert_raw(h, n);
@@ -552,9 +559,14 @@ impl Environment {
                 compact.slots[i] = (h, n + 1);
                 compact.len += 1;
             }
-            let part_arc: Arc<str> = Arc::from(part);
-            let display = format_str_display(&self.names, pre, &part_arc, buf);
-            return self.record_new_name(n, NameKey::Str(pre, part_arc), display, track_all_displays);
+            let part_arc = if let Some(old) = self.parts.get(part) {
+                old.clone()
+            } else {
+                let s: Arc<str> = Arc::from(part);
+                self.parts.insert(s.clone());
+                s
+            };
+            return self.compact_record(n, NameKey::Str(pre, part_arc), buf, track_all_displays);
         }
         self.intern_name_in(NameKey::Str(pre, part.into()), buf, track_all_displays)
     }
@@ -585,7 +597,7 @@ impl Environment {
                 }
                 i = (i + 1) & mask;
             }
-            let n = Name::try_from(self.names.len()).expect("name arena exhausted its index type");
+            let n = Name::try_from(self.name_keys.len()).expect("name arena exhausted its index type");
             assert!(n < u32::MAX, "name arena length overflow");
             if (compact.len + 1) * 4 >= compact.slots.len() * 3 {
                 compact.insert_raw(h, n);
@@ -593,10 +605,108 @@ impl Environment {
                 compact.slots[i] = (h, n + 1);
                 compact.len += 1;
             }
-            let display = format_num_display(&self.names, pre, &num, buf);
-            return self.record_new_name(n, NameKey::Num(pre, num), display, track_all_displays);
+            return self.compact_record(n, NameKey::Num(pre, num), buf, track_all_displays);
         }
         self.intern_name_in(NameKey::Num(pre, num), buf, track_all_displays)
+    }
+    /// One-shot exports keep structural names and render long spellings on demand.
+    /// Walk iteratively so deeply nested names do not consume the call stack.
+    pub(crate) fn display(&self, i: usize) -> &Arc<str> {
+        let Some(rows) = &self.displays else {
+            return &self.names[i];
+        };
+        rows[i].get_or_init(|| {
+            let mut buf = String::new();
+            let mut parts = smallvec::SmallVec::<[usize; 16]>::new();
+            let mut j = i;
+            while j != 0 {
+                parts.push(j);
+                j = match &self.name_keys[j] {
+                    NameKey::Root => break,
+                    NameKey::Num(p, _) | NameKey::Str(p, _) => *p as usize,
+                };
+            }
+            for j in parts.into_iter().rev() {
+                Self::append_part(&mut buf, &self.name_keys[j]);
+            }
+            Arc::from(buf.as_str())
+        })
+    }
+    pub(crate) fn display_uncached(&self, i: usize) -> crate::storage::EntryRef<'_, Arc<str>> {
+        if self.displays.is_some() {
+            crate::storage::EntryRef::Borrowed(self.display(i))
+        } else {
+            self.names.get_uncached(i)
+        }
+    }
+
+    /// All spellings that the kernel recognizes are eagerly rendered. An
+    /// absent long spelling cannot match a reserved name.
+    pub(crate) fn short_display(&self, i: usize) -> &str {
+        match &self.displays {
+            None => &self.names[i],
+            Some(rows) => rows[i].get().map_or("", |s| s.as_ref()),
+        }
+    }
+    fn append_part(buf: &mut String, key: &NameKey) {
+        if !buf.is_empty() {
+            buf.push('.');
+        }
+        match key {
+            NameKey::Root => {}
+            NameKey::Str(_, s) => {
+                if needs_escape(s) {
+                    buf.push('«');
+                    buf.push_str(s);
+                    buf.push('»')
+                } else {
+                    buf.push_str(s)
+                }
+            }
+            NameKey::Num(_, n) => {
+                buf.push('#');
+                push_big_decimal(buf, n)
+            }
+        }
+    }
+    fn compact_record(&mut self, n: Name, key: NameKey, buf: &mut String, all: bool) -> Name {
+        let pre = match &key {
+            NameKey::Str(p, _) | NameKey::Num(p, _) => *p,
+            NameKey::Root => unreachable!(),
+        };
+        let prefix = if all {
+            self.display(pre as usize).as_ref()
+        } else {
+            self.short_display(pre as usize)
+        };
+        let display = if all || pre == 0 || (!prefix.is_empty() && prefix.len() < 19) {
+            buf.clear();
+            buf.push_str(prefix);
+            Self::append_part(buf, &key);
+            (all || buf.len() <= 19).then(|| Arc::<str>::from(buf.as_str()))
+        } else {
+            None
+        };
+        let row = std::sync::OnceLock::new();
+        if let Some(s) = display {
+            if (all || crate::synthetic::is_tracked_display(&s)) && !self.name_map.contains_key(&s) {
+                self.name_map_mut().insert(s.clone(), n);
+            }
+            row.set(s).unwrap();
+        }
+        let rows = Arc::make_mut(self.displays.as_mut().unwrap());
+        assert_eq!(rows.len(), n as usize);
+        rows.push(row);
+        self.name_keys.push(key);
+        self.checking_cache = None;
+        n
+    }
+    pub(crate) fn matches_spelling(&self, i: usize, test: impl FnOnce(&str) -> bool) -> bool {
+        if self.displays.is_some() {
+            test(self.short_display(i))
+        } else {
+            test(self.names.get_uncached(i).as_ref())
+        }
     }
     /// The structural form of `n`: its prefix and last component.
     pub(crate) fn name_key(&self, n: Name) -> &NameKey {
@@ -629,7 +739,7 @@ impl Environment {
         n
     }
     fn intern_name_in(&mut self, key: NameKey, buf: &mut String, track_all_displays: bool) -> Name {
-        let n = Name::try_from(self.names.len()).expect("name arena exhausted its index type");
+        let n = Name::try_from(self.name_keys.len()).expect("name arena exhausted its index type");
         let entry = match self.name_intern.entry(key) {
             crate::storage::Entry::Occupied(found) => return found,
             crate::storage::Entry::Vacant(entry) => entry,
@@ -763,7 +873,7 @@ impl Environment {
         self.decls.contains_key(&n)
     }
     pub(crate) fn unknown_constant(&self, n: Name) -> crate::error::Error {
-        let message = match self.names.try_get(n as usize) {
+        let message = match ((n as usize) < self.name_keys.len()).then(|| self.display(n as usize)) {
             Some(name) => format!("unknown constant {name}"),
             None => format!("unknown constant handle {n}"),
         };
@@ -782,7 +892,7 @@ impl Environment {
                 if !decls.insert_if_absent(name, d) {
                     return Err(crate::error::Error::structured(
                         crate::error::KernelException::AlreadyDeclared { name },
-                        format!("duplicate declaration {}", self.names[name as usize]),
+                        format!("duplicate declaration {}", self.display(name as usize)),
                     ));
                 }
                 self.checking_cache = None;
@@ -791,7 +901,7 @@ impl Environment {
             }
         }
         if self.decls.contains_key(&d.name) {
-            return Err(crate::error::Error::structured(crate::error::KernelException::AlreadyDeclared { name: d.name }, format!("duplicate declaration {}", self.names[d.name as usize])));
+            return Err(crate::error::Error::structured(crate::error::KernelException::AlreadyDeclared { name: d.name }, format!("duplicate declaration {}", self.display(d.name as usize))));
         }
         self.checking_cache = None;
         self.put(d);
@@ -830,6 +940,7 @@ impl Environment {
     pub(crate) fn drop_intern_for_checking(&mut self) {
         self.name_intern = Map::default();
         self.compact_name_intern = None;
+        self.parts = Default::default();
     }
     pub(crate) fn replace_view_declaration(&mut self, d: Arc<Decl>) {
         self.checking_cache = None;

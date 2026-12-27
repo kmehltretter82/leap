@@ -1500,7 +1500,7 @@ impl<'v, 'a> View<'v, 'a> {
     }
 
     fn name(self, n: Name) -> &'a str {
-        &self.env.names()[n as usize]
+        &self.env.display(n as usize)
     }
 
     fn nat_value(self, v: V) -> Option<&'v BigUint> {

@@ -310,7 +310,7 @@ pub(super) fn check(input: &Input, known: crate::nbe::Known, inds: &[Ind], ctors
         let name = names[i];
         if needed.contains(&name) {
             return Err(format!("generated recursor for {} uses {} outside its block dependency closure",
-                input.env.names()[inds[0].d.name as usize], input.env.names()[name as usize]).into());
+                input.env.display(inds[0].d.name as usize), input.env.display(name as usize)).into());
         }
         i += 1;
     }

@@ -597,7 +597,7 @@ mod tests {
     static STORES: std::sync::Mutex<Vec<(String, Option<u64>, usize)>> = std::sync::Mutex::new(Vec::new());
 
     pub(super) fn store_probe(env: &Environment, job: &Job, before: Option<u64>, store: &Store) {
-        STORES.lock().unwrap().push((env.names()[job.decl.name as usize].to_string(), before, store.authorizations()));
+        STORES.lock().unwrap().push((env.display(job.decl.name as usize).to_string(), before, store.authorizations()));
     }
 
     /// The generation of the store `name`'s one check was handed, and the authorisations it ran with.
@@ -614,8 +614,8 @@ mod tests {
     }
 
     pub(super) fn panic_probe(env: &Environment, job: &Job) {
-        CHECKS.lock().unwrap().push(env.names()[job.decl.name as usize].to_string());
-        if *env.names()[job.decl.name as usize] == *PANIC_PROBE {
+        CHECKS.lock().unwrap().push(env.display(job.decl.name as usize).to_string());
+        if **env.display(job.decl.name as usize) == *PANIC_PROBE {
             PANICKED.lock().unwrap().push(std::thread::current().id());
             panic!("checking thread panic probe");
         }
@@ -878,13 +878,28 @@ mod tests {
         assert!(error.contains("worker panic"), "{error}");
     }
 
+    #[test]
+    fn prefix_followers_remain_available_to_idle_workers() {
+        let queues = [std::sync::Mutex::new((0, LOCAL_CHUNK)), std::sync::Mutex::new((LOCAL_CHUNK, LOCAL_CHUNK))];
+        let mut owner = Shared { queues: &queues, worker_id: 0, prefix: true };
+        let mut idle = Shared { queues: &queues, worker_id: 1, prefix: true };
+        assert_eq!(owner.next_range(), Some((0, 1)));
+        let mut followers = Vec::new();
+        while let Some((start, end)) = idle.next_range() {
+            followers.extend(start..end);
+        }
+        followers.sort_unstable();
+        assert_eq!(followers, (1..LOCAL_CHUNK).collect::<Vec<_>>());
+        assert_eq!(owner.next_range(), None);
+    }
+
     /// A batch's only worker takes the chunks a single shared queue would give it.
     #[test]
     fn a_single_workers_cursor_gives_the_ranges_of_a_single_queue() {
         for total in [0, 1, LOCAL_CHUNK - 1, LOCAL_CHUNK, LOCAL_CHUNK + 1, 5 * LOCAL_CHUNK + 3] {
             let mut cursor = Cursor { next: 0, end: total };
             let queues = [std::sync::Mutex::new((0, total))];
-            let mut shared = Shared { queues: &queues, worker_id: 0 };
+            let mut shared = Shared { queues: &queues, worker_id: 0, prefix: false };
             let ranges = |r: &mut dyn FnMut() -> Option<(usize, usize)>| std::iter::from_fn(r).collect::<Vec<_>>();
             assert_eq!(ranges(&mut || cursor.next_range()), ranges(&mut || shared.next_range()), "{total}");
         }
@@ -1059,7 +1074,7 @@ mod tests {
         let queues = [std::sync::Mutex::new((0, 0)), std::sync::Mutex::new((0, 10))];
         let (base, lease) = input.t.fork_leased();
         let ((r, _, _, panicked, covered), _) = worker_entry(
-            base.fork(), &env, Store::default(), &input.jobs, &order, Shared { queues: &queues, worker_id: 0 }, (STORE_BYTES, STORE_BYTES),
+            base.fork(), &env, Store::default(), &input.jobs, &order, Shared { queues: &queues, worker_id: 0, prefix: false }, (STORE_BYTES, STORE_BYTES),
         );
         drop(env);
         input.env.retire_snapshot(env_lease);
@@ -1680,26 +1695,26 @@ mod tests {
                 doc: crate::json::Document::default(),
                 name_buf: String::new(),
             };
-            input.consume_block(&mut reader, br#"{"ie":0,"sort":0}"#, true).unwrap();
+            input.consume_block(&mut reader, br#"{"ie":0,"sort":0}"#, true, &[]).unwrap();
             input.exprs.identity = usize::MAX - 1;
             let prior = r#"{"app":{"arg":0,"fn":0},"ie":18446744073709551614}"#;
             let block = format!("{prior}\n{line}");
             let (rest, done) =
-                input.fast_lines_block(block.as_bytes(), &mut reader.lines, true, &mut reader.name_buf);
+                input.fast_lines_block(block.as_bytes(), &mut reader.lines, true, &mut reader.name_buf, &mut &[][..]);
             assert!(!done);
             assert_eq!(rest, line.as_bytes());
             assert_eq!(reader.lines, 2);
             assert_eq!(input.t.node_len(), 2);
             assert_eq!(input.exprs.len(), usize::MAX);
             assert_eq!(input.exprs.get(&Index::Small(u64::MAX)), None);
-            input.consume_block(&mut reader, rest, true).unwrap();
+            input.consume_block(&mut reader, rest, true, &[]).unwrap();
             let e = input.exprs.get(&Index::Small(u64::MAX)).unwrap();
             assert!(input.t.same_node(e, &expected));
             assert_eq!(reader.lines, 3);
             assert_eq!(input.exprs.len(), usize::MAX);
             assert_eq!(input.exprs.next(u64::MAX), None);
             assert_eq!(input.exprs.sparse.len(), 1);
-            let error = input.consume_block(&mut reader, rest, true).unwrap_err();
+            let error = input.consume_block(&mut reader, rest, true, &[]).unwrap_err();
             assert!(error.to_string().contains("duplicate expression index"));
             assert_eq!(input.exprs.get(&Index::Small(u64::MAX)), Some(e));
         }
@@ -1939,7 +1954,7 @@ mod tests {
         full.env.num_name(0, BigUint::from(u64::MAX));
         full.read(ndjson.as_bytes(), None).unwrap();
         let mut one_shot = input_with(1);
-        one_shot.read_inner(ndjson.as_bytes(), None, true).unwrap();
+        one_shot.read_inner(ndjson.as_bytes(), None, Some(u64::MAX)).unwrap();
 
         for &name in &protected {
             assert_eq!(
@@ -1952,7 +1967,7 @@ mod tests {
         for &name in &untracked {
             assert!(one_shot.env.name_map().get(name).is_none(), "untracked {name} unexpectedly in name_map");
             let full_id = full.env.name_map()[name];
-            assert_eq!(one_shot.env.names()[full_id as usize].as_ref(), name);
+            assert_eq!(one_shot.env.display(full_id as usize).as_ref(), name);
         }
 
         // Before `drop_intern_for_checking`, `Environment::name` resolves untracked names via `name_intern`
@@ -2226,7 +2241,7 @@ mod tests {
             let mut input = input_with(1);
             let mut lines = 1;
             let mut buf = String::new();
-            let (rest, done) = input.fast_lines_block(data.as_bytes(), &mut lines, true, &mut buf);
+            let (rest, done) = input.fast_lines_block(data.as_bytes(), &mut lines, true, &mut buf, &mut &[][..]);
             assert!(!done);
             assert_eq!(rest, tail.as_bytes());
             assert_eq!(lines, 4);
@@ -2255,9 +2270,9 @@ mod tests {
             doc: crate::json::Document::default(),
             name_buf: String::new(),
         };
-        input.consume_block(&mut reader, b"{\"ie\":0,\"sort\":0}\n", true).unwrap();
+        input.consume_block(&mut reader, b"{\"ie\":0,\"sort\":0}\n", true, &[]).unwrap();
         assert_eq!(reader.lines, 0);
-        input.consume_block(&mut reader, b" {\"ie\":1,\"sort\":0}", true).unwrap();
+        input.consume_block(&mut reader, b" {\"ie\":1,\"sort\":0}", true, &[]).unwrap();
         assert_eq!(input.exprs.len(), 2);
         assert_eq!(reader.lines, 1);
     }
@@ -3093,5 +3108,146 @@ mod redeclaration_tests {
         assert_eq!(store2.expected_nats_bytes(), 0);
         drop(fork);
         t.retire(lease);
+    }
+}
+
+#[test]
+fn export_pipeline_reports_first_failure_across_blocks() {
+    use std::fmt::Write;
+    let mut text = String::from(concat!(
+        "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n",
+        "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}\n",
+        "{\"ie\":0,\"sort\":0}\n",
+        "{\"ie\":1,\"const\":{\"name\":1,\"us\":[]}}\n",
+        "{\"ie\":2,\"bvar\":0}\n",
+        "{\"ie\":3,\"forallE\":{\"name\":1,\"type\":1,\"body\":1,\"binderInfo\":\"default\"}}\n",
+        "{\"ie\":4,\"lam\":{\"name\":1,\"type\":1,\"body\":2,\"binderInfo\":\"default\"}}\n",
+        "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n",
+    ));
+    for i in 2..302 {
+        let name = match i { 4 => "z.first".to_owned(), 299 => "a.last".to_owned(), _ => format!("ok{i}") };
+        let v = if i == 4 || i == 299 { 0 } else { 4 };
+        writeln!(text, r#"{{"in":{i},"str":{{"pre":0,"str":"{name}"}}}}"#).unwrap();
+        writeln!(text, r#"{{"def":{{"name":{i},"levelParams":[],"type":3,"value":{v},"hints":{{"regular":1}},"safety":"safe","all":[{i}]}}}}"#).unwrap();
+    }
+    for i in 5..=7 {
+        write!(text, r#"{{"app":{{"arg":1,"fn":4}},"ie":{i}}}"#).unwrap();
+        text.extend(std::iter::repeat_n(' ', 4 << 20));
+        text.push('\n');
+    }
+    text.push_str("malformed");
+    let check = |n| {
+        let mut input = Input::new(std::num::NonZeroUsize::new(n).unwrap());
+        input.read_inner(PrefixLines(text.as_bytes()), Some(text.len() as u64), Some(4 << 20)).unwrap_err().to_string()
+    };
+    let expected = check(1);
+    assert!(expected.contains("z.first"), "{expected}");
+    for threads in [2, 4, 8] { assert_eq!(check(threads), expected); }
+}
+
+#[test]
+fn export_prepared_applications_preserve_reference_errors() {
+    let header = concat!(
+        "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n",
+        "{\"ie\":0,\"sort\":0}\n",
+    );
+    for suffix in [
+        r#"{"app":{"arg":0,"fn":0},"ie":1}"#,
+        r#"{"app":{"arg":0,"fn":2},"ie":1}"#,
+        r#"{"app":{"arg":9,"fn":0},"ie":1}"#,
+        r#"{"app":{"arg":0,"fn":0},"ie":01}"#,
+        r#"{"app":{"arg":0,"fn":0},"ie":0}"#,
+        r#"{"app":{"arg":0,"fn":0},"ie":4294967296}"#,
+        "{\"app\":{\"arg\":0,\"fn\":0},\"ie\":3}\n{\"app\":{\"arg\":3,\"fn\":0},\"ie\":1}",
+    ] {
+        let text = format!("{header}{suffix}");
+        let check = |n| {
+            let input = Input::new(std::num::NonZeroUsize::new(n).unwrap());
+            let (r, count) = input.read_and_check(text.as_bytes(), Some(text.len() as u64));
+            (r.map_err(|e| e.to_string()), count)
+        };
+        assert_eq!(check(1), check(8), "{suffix}");
+    }
+}
+
+#[test]
+fn export_pipeline_preserves_deep_mismatch_across_batches() {
+    use std::fmt::Write;
+    let mut text = String::from(concat!(
+        "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n",
+        "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A\"}}\n",
+        "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"a\"}}\n",
+        "{\"ie\":0,\"sort\":0}\n",
+        "{\"ie\":1,\"const\":{\"name\":1,\"us\":[]}}\n",
+        "{\"ie\":2,\"bvar\":0}\n",
+        "{\"ie\":3,\"const\":{\"name\":2,\"us\":[]}}\n",
+        "{\"ie\":4,\"lam\":{\"name\":1,\"type\":1,\"body\":2,\"binderInfo\":\"default\"}}\n",
+        "{\"ie\":5,\"lam\":{\"name\":1,\"type\":0,\"body\":2,\"binderInfo\":\"default\"}}\n",
+        "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n",
+        "{\"axiom\":{\"name\":2,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n",
+    ));
+    let mut arg = 3;
+    for i in 6..20 {
+        writeln!(text, r#"{{"app":{{"arg":{arg},"fn":4}},"ie":{i}}}"#).unwrap();
+        arg = i;
+    }
+    text.push_str("{\"app\":{\"arg\":19,\"fn\":5},\"ie\":20}\n");
+    for (i, name) in [(3, "z.first"), (4, "a.second")] {
+        writeln!(text, r#"{{"in":{i},"str":{{"pre":0,"str":"{name}"}}}}"#).unwrap();
+        write!(text, r#"{{"def":{{"name":{i},"levelParams":[],"type":0,"value":20,"hints":{{"regular":1}},"safety":"safe","all":[{i}]}}}}"#).unwrap();
+        text.extend(std::iter::repeat_n(' ', 1 << 20));
+        text.push('\n');
+    }
+    text.push_str("malformed");
+    for first in [true, false] {
+        let data = if first { text.clone() } else { text.replacen("\"value\":20", "\"value\":1", 1) };
+        let check = |n| {
+            let mut input = Input::new(std::num::NonZeroUsize::new(n).unwrap());
+            input.read_inner(PrefixLines(data.as_bytes()), Some(data.len() as u64), Some(1 << 19)).unwrap_err().to_string()
+        };
+        let expected = check(1);
+        let name = if first { "z.first" } else { "a.second" };
+        assert!(expected.contains(name) && expected.contains("application type mismatch") && expected.contains('#'), "{expected}");
+        for threads in [2, 4, 8] { assert_eq!(check(threads), expected); }
+    }
+}
+
+#[test]
+fn prepared_runs_cross_decimal_widths_before_a_binder_or_error() {
+    use std::fmt::Write;
+    let mut text = String::from(concat!(
+        "{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n",
+        "{\"ie\":0,\"sort\":0}\n",
+    ));
+    for i in 1..101 {
+        writeln!(text, r#"{{"app":{{"arg":0,"fn":0}},"ie":{i}}}"#).unwrap();
+    }
+    for suffix in [
+        r#"{"forallE":{"binderInfo":"default","body":0,"name":0,"type":0},"ie":101}"#,
+        r#"{"app":{"arg":101,"fn":0},"ie":101}"#,
+        r#"{"app":{"arg":0,"fn":0},"ie":100}"#,
+    ] {
+        let data = format!("{text}{suffix}\n");
+        let check = |n| {
+            let input = Input::new(std::num::NonZeroUsize::new(n).unwrap());
+            let (r, count) = input.read_and_check(data.as_bytes(), Some(data.len() as u64));
+            (r.map_err(|e| e.to_string()), count)
+        };
+        let expected = check(1);
+        assert_eq!(expected.0.is_ok(), suffix.contains("forallE"), "{expected:?}");
+        assert_eq!(check(8), expected);
+    }
+}
+
+struct PrefixLines<'a>(&'a [u8]);
+
+impl Source for PrefixLines<'_> {
+    fn next(&mut self, mut spent: Vec<u8>) -> crate::ingest::Block {
+        if self.0.is_empty() { return Ok(None); }
+        let end = self.0.iter().position(|&b| b == b'\n').map_or(self.0.len(), |i| i + 1);
+        spent.clear();
+        spent.extend_from_slice(&self.0[..end]);
+        self.0 = &self.0[end..];
+        Ok(Some(spent))
     }
 }

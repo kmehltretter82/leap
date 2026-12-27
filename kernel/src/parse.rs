@@ -790,11 +790,11 @@ impl Input {
     }
     #[inline]
     pub fn name_text(&self, name: Name) -> &str {
-        &self.env.names()[name as usize]
+        &self.env.display(name as usize)
     }
     #[inline]
     pub fn name_count(&self) -> usize {
-        self.env.names().len()
+        self.env.name_keys().len()
     }
     #[inline]
     pub fn get_level(&self, level: Level) -> Univ {
@@ -891,7 +891,7 @@ impl Input {
     /// would briefly hold them twice.
     pub(crate) fn read(&mut self, input: impl Source, size: Option<u64>) -> Result<()> {
         self.transaction_ready()?;
-        let result = self.read_inner(input, size, false);
+        let result = self.read_inner(input, size, None);
         self.transaction_result(result)
     }
     /// Read and check an export in one-shot CLI mode, consuming `self` so no
@@ -900,7 +900,13 @@ impl Input {
     #[allow(dead_code)]
     pub(crate) fn read_and_check(mut self, input: impl Source, size: Option<u64>) -> (Result<()>, usize) {
         assert!(self.transaction.is_none(), "read_and_check requires no active transaction");
-        let result = self.read_inner(input, size, true);
+        const PREFIX: u64 = 256 << 20;
+        let interval = match size {
+            Some(bytes) if bytes < 2 * PREFIX => u64::MAX,
+            Some(bytes) => (bytes / 8).max(PREFIX),
+            None => PREFIX,
+        };
+        let result = self.read_inner(input, size, Some(interval));
         (result, self.count)
     }
     fn release_ingest_tables(&mut self) {
@@ -917,7 +923,8 @@ impl Input {
         self.t.clear_hints();
         self.env.drop_intern_for_checking();
     }
-    fn read_inner(&mut self, mut input: impl Source, size: Option<u64>, drop_ingest: bool) -> Result<()> {
+    fn read_inner(&mut self, input: impl Source, size: Option<u64>, standalone: Option<u64>) -> Result<()> {
+        let drop_ingest = standalone.is_some();
         let (prev_import_hints, monotonic_deps) = self.begin_read(size, drop_ingest)?;
         // A fresh standalone export has its own name space. Keep the engine's
         // root sentinel out of declaration and reference positions alike.
@@ -932,19 +939,47 @@ impl Input {
             doc: crate::json::Document::default(),
             name_buf: String::with_capacity(128),
         };
-        let mut spent = Vec::new();
-        let result = loop {
-            match input.next(spent) {
-                Ok(Some(block)) => {
-                    if let Err(e) = self.consume_block(&mut reader, &block, !drop_ingest) {
-                        break Err(e);
-                    }
-                    spent = block;
+        let lanes = if monotonic_deps { self.threads.get().saturating_sub(1).min(2) } else { 0 };
+        let mut pending = None;
+        let mut batches = 0;
+        let mut prefix_failed = false;
+        let mut consumed = 0u64;
+        let interval = standalone.unwrap_or(u64::MAX);
+        let mut boundary = interval;
+        let result = crate::ingest::prepared_blocks(input, lanes, |bytes, apps| {
+            // At most one immutable prefix is in use. While the workers own it,
+            // the parser appends to private tails. Retire all leases before
+            // freezing another prefix or releasing import tables.
+            if lanes != 0 && consumed >= boundary {
+                if let Some((workers, batch)) = pending.take() {
+                    self.settle_batch(workers, batch).inspect_err(|_| prefix_failed = true)?;
                 }
-                Ok(None) => break Ok(()),
-                Err(message) => break Err(crate::error::Error::Internal(message.into())),
+                assert!(!self.t.leased());
+                // Each snapshot indexes every name so far. Bound the total
+                // number, including when input length is unknown.
+                const PREFIX_BATCHES: usize = 6;
+                if batches < PREFIX_BATCHES && !self.jobs.is_empty() && self.clique.is_none() {
+                    let memo = std::mem::take(&mut self.stream_memo);
+                    let batch = self.guarded(|input| input.dispatch_batch((STORE_BASE_BYTES, STORE_BYTES), true));
+                    self.stream_memo = memo;
+                    pending = Some(batch?);
+                    batches += 1;
+                } else if batches != 0 {
+                    self.t.freeze();
+                    if batches == PREFIX_BATCHES {
+                        self.t.scope.discard_reader_tail();
+                    }
+                }
+                let step = if pending.is_some() { interval } else { 64 << 20 };
+                boundary = consumed.saturating_add(step);
             }
-        };
+            consumed = consumed.saturating_add(bytes.len() as u64);
+            self.consume_block(&mut reader, bytes, !drop_ingest, apps)
+        });
+        if prefix_failed { return result; }
+        if let Some((workers, batch)) = pending {
+            self.settle_batch(workers, batch)?;
+        }
         self.finish_read(result, reader.metadata_seen, drop_ingest, prev_import_hints, monotonic_deps)
     }
     fn begin_read(&mut self, size: Option<u64>, drop_ingest: bool) -> Result<(bool, bool)> {
@@ -987,7 +1022,7 @@ impl Input {
         }
         Ok((prev_import_hints, monotonic_deps))
     }
-    fn consume_block(&mut self, reader: &mut Reader, bytes: &[u8], use_hints: bool) -> Result<()> {
+    fn consume_block(&mut self, reader: &mut Reader, bytes: &[u8], use_hints: bool, mut apps: &[crate::ingest::Application]) -> Result<()> {
         // A terminal LF ends the final line. Every earlier LF separates
         // two lines, even when the second one is empty.
         let mut rest = if bytes.last() == Some(&b'\n') {
@@ -1007,7 +1042,7 @@ impl Input {
             rest = &rest[len + 1..];
         }
         loop {
-            let (remaining, done) = self.fast_lines_block(rest, &mut reader.lines, use_hints, &mut reader.name_buf);
+            let (remaining, done) = self.fast_lines_block(rest, &mut reader.lines, use_hints, &mut reader.name_buf, &mut apps);
             if done {
                 return Ok(());
             }
@@ -1127,6 +1162,7 @@ impl Input {
         line_no: &mut u64,
         use_hints: bool,
         name_buf: &mut String,
+        apps: &mut &[crate::ingest::Application],
     ) -> (&'a [u8], bool) {
         let mut lines = *line_no;
         let exprs_dense = self.exprs.sparse.is_empty();
@@ -1141,6 +1177,34 @@ impl Input {
         }
         let mut bytes = block;
         let done = loop {
+            while let Some(app) = apps.first() {
+                if (app.remaining as usize) < bytes.len() { break; }
+                *apps = &apps[1..];
+                if app.remaining as usize != bytes.len() { continue; }
+                if exprs_dense && app.index as usize == self.exprs.len()
+                    && let Some(a) = self.exprs.next(u64::from(app.argument))
+                    && let Some(f) = self.exprs.next(u64::from(app.function))
+                {
+                    let e = self.t.import_app(f, a);
+                    if recording_deps { self.stream_memo.propagate_pair(e, f, a); }
+                    self.exprs.push_fresh(e);
+                    lines = lines.wrapping_add(1);
+                    let width = app.width as usize;
+                    let more = bytes[width - 1] == b'\n';
+                    bytes = &bytes[width..];
+                    if !more {
+                        *line_no = lines;
+                        return (bytes, true);
+                    }
+                    continue;
+                }
+                break;
+            }
+            // Prepared applications already carry checked decimal indices.
+            // Synchronize once, even when the next prepared record failed.
+            if next_ie.value != self.exprs.len() {
+                next_ie = DecimalCounter::new(self.exprs.len());
+            }
             let Some((next, more)) = self.fast_record(
                 bytes, &mut next_ie, exprs_dense, recording_deps, use_hints, name_buf,
             ) else {
@@ -1651,7 +1715,7 @@ impl Input {
         if let Some(clique) = &self.clique {
             if v.get("def").is_none() {
                 let next = clique.all[clique.defs.len()];
-                return Err(format!("mutual definition block interrupted before '{}'", self.env.names()[next as usize]).into());
+                return Err(format!("mutual definition block interrupted before '{}'", self.env.display(next as usize)).into());
             }
         }
         if let Some(v) = v.get("inductive") {
@@ -1715,7 +1779,7 @@ impl Input {
             assert!(
                 exprs.iter().all(|&e| (e as usize) < nodes) && kept_levels.iter().all(|&l| (l as usize) < levels),
                 "the row of {} holds a term or level its record's rewind discards",
-                self.env.names()[n as usize]
+                self.env.display(n as usize)
             );
         }
     }
@@ -1807,13 +1871,13 @@ impl Input {
         if all != clique.all {
             return Err(format!(
                 "inconsistent mutual definition block: '{}' has a different 'all' list than its block",
-                self.env.names()[d.name as usize],
+                self.env.display(d.name as usize),
             ).into());
         }
         if d.name != next {
             return Err(format!(
                 "mutual definition record '{}' out of order: expected '{}'",
-                self.env.names()[d.name as usize], self.env.names()[next as usize],
+                self.env.display(d.name as usize), self.env.display(next as usize),
             ).into());
         }
         let same = matches!(
@@ -1860,11 +1924,11 @@ impl Input {
         // while it is admitted, so no other declaration has it, and no term names
         // one: its dependencies are declared constants.
         if self.env.has_root(d.name, "_nested") {
-            return Err(format!("invalid declaration '{}', it uses the reserved prefix '_nested'", self.env.names()[d.name as usize]).into());
+            return Err(format!("invalid declaration '{}', it uses the reserved prefix '_nested'", self.env.display(d.name as usize)).into());
         }
         if self.env.taken(d.name) {
             return Err(
-                crate::error::Error::structured(crate::error::KernelException::AlreadyDeclared { name: d.name }, format!("duplicate declaration {}", self.env.names()[d.name as usize])),
+                crate::error::Error::structured(crate::error::KernelException::AlreadyDeclared { name: d.name }, format!("duplicate declaration {}", self.env.display(d.name as usize))),
             );
         }
         self.check_closed(d.name, d.ty)?;
@@ -1930,7 +1994,7 @@ impl Input {
             self.reject_copy_name(d.name)?;
             if self.env.taken(d.name) {
                 return Err(
-                    crate::error::Error::structured(crate::error::KernelException::AlreadyDeclared { name: d.name }, format!("duplicate declaration {}", self.env.names()[d.name as usize])),
+                    crate::error::Error::structured(crate::error::KernelException::AlreadyDeclared { name: d.name }, format!("duplicate declaration {}", self.env.display(d.name as usize))),
                 );
             }
             self.check_closed(d.name, d.ty)?;
@@ -2250,7 +2314,7 @@ impl Input {
         if self.t.has_free_at(root) {
             return Err(crate::error::Error::structured(
                 crate::error::KernelException::DeclHasFVars { name, expr: root },
-                format!("declaration has free variables '{}'", self.env.names()[name as usize]),
+                format!("declaration has free variables '{}'", self.env.display(name as usize)),
             ));
         }
         if self.t.short_bound_at(root) != 0 {
@@ -2295,7 +2359,7 @@ impl Input {
                     }
                 }
                 crate::term::NodeView::Const(name, empty) => {
-                    if (name as usize) >= self.env.names().len() {
+                    if (name as usize) >= self.env.name_keys().len() {
                         return Err("unknown name handle".into());
                     }
                     let arity = match scope.iter().find(|(n, _)| *n == name) {
@@ -2305,7 +2369,7 @@ impl Input {
                             if rejects_unsafe && declaration.unsafe_ {
                                 return Err(format!(
                                     "invalid declaration, it uses unsafe declaration '{}'",
-                                    self.env.names()[name as usize]
+                                    self.env.display(name as usize)
                                 )
                                 .into());
                             }
@@ -2338,14 +2402,14 @@ impl Input {
                     todo.push(c);
                 }
                 crate::term::NodeView::Proj(name, _, argument) => {
-                    if (name as usize) >= self.env.names().len() {
+                    if (name as usize) >= self.env.name_keys().len() {
                         return Err("unknown name handle".into());
                     }
                     let owner = self.get_dependency(name)?;
                     if rejects_unsafe && owner.unsafe_ {
                         return Err(format!(
                             "invalid declaration, it uses unsafe declaration '{}'",
-                            self.env.names()[name as usize]
+                            self.env.display(name as usize)
                         )
                         .into());
                     }
@@ -2697,6 +2761,9 @@ impl Input {
             (None, Some((err_idx, err))) => Err(if batch.reordered && err_idx > 0 {
                 // Cold path: re-check any unverified job preceding `err_idx` in original submission order so the
                 // reported error is independent of the reordered schedule and thread count.
+                // A standalone prefix may have gained an unshared tail while its
+                // workers ran. All term leases have been retired at this point.
+                self.t.freeze();
                 self.recheck(&batch, &seen, err_idx).unwrap_or(err)
             } else {
                 err
@@ -2847,7 +2914,7 @@ impl Input {
             None => Ok(()),
             Some(clique) => {
                 let next = clique.all[clique.defs.len()];
-                Err(format!("incomplete mutual definition block: missing '{}'", self.env.names()[next as usize]).into())
+                Err(format!("incomplete mutual definition block: missing '{}'", self.env.display(next as usize)).into())
             }
         }
     }
@@ -2894,7 +2961,14 @@ impl Input {
             snapshot,
         };
         let env = &batch.env;
-        let workers = crate::verified_driver::workers(self.threads.get(), jobs.len());
+        // Leave a CPU for the ordered reader while a prefix is checked.
+        let prefix = use_ns_lex && self.recording_deps;
+        let configured = if prefix {
+            self.threads.get().saturating_sub(1).max(1)
+        } else {
+            self.threads.get()
+        };
+        let workers = crate::verified_driver::workers(configured, jobs.len());
         let total = order.len();
         let dispatched = if workers == 1 {
             // Nobody to share the schedule with: one pass over it.
@@ -2918,7 +2992,7 @@ impl Input {
             );
             self.dispatch(workers, |worker_id, terms, store| Work {
                 terms, env: env.clone(), store, jobs: jobs.clone(), order: order.clone(),
-                share: Share::Queues(queues.clone(), worker_id), budget: (store_base, store_max),
+                share: Share::Queues(queues.clone(), worker_id, prefix), budget: (store_base, store_max),
             })
         };
         let dispatched = match dispatched {
@@ -3222,11 +3296,10 @@ fn ns_key(s: &str) -> &str {
 /// namespace order (`(generation, ns_key, original_index)`), keeping contiguous
 /// mathematical sub-hierarchies together on each worker for `Store` cache locality.
 fn ns_lex_order(jobs: &[Job], env: &Environment) -> Vec<usize> {
-    let names = env.names();
     let mut keyed: Vec<(u64, &str, usize)> = jobs
         .iter()
         .enumerate()
-        .map(|(i, job)| (job.context.generation, ns_key(names[job.decl.name as usize].as_ref()), i))
+        .map(|(i, job)| (job.context.generation, ns_key(env.display(job.decl.name as usize).as_ref()), i))
         .collect();
     keyed.sort_unstable();
     keyed.into_iter().map(|(_, _, i)| i).collect()
@@ -3519,11 +3592,12 @@ impl Ranges for Cursor {
 struct Shared<'q> {
     queues: &'q [std::sync::Mutex<(usize, usize)>],
     worker_id: usize,
+    prefix: bool,
 }
 
 impl Ranges for Shared<'_> {
     fn next_range(&mut self) -> Option<(usize, usize)> {
-        claim_range(self.queues, self.worker_id)
+        claim_range(self.queues, self.worker_id, self.prefix)
     }
 }
 
@@ -3534,12 +3608,15 @@ impl Ranges for Shared<'_> {
 fn claim_range(
     queues: &[std::sync::Mutex<(usize, usize)>],
     worker_id: usize,
+    prefix: bool,
 ) -> Option<(usize, usize)> {
     use crate::storage::page_cache::unlock;
     use std::sync::PoisonError;
     let mut own = queues[worker_id].lock().unwrap_or_else(PoisonError::into_inner);
     if own.0 < own.1 {
-        let take = (own.1 - own.0).min(LOCAL_CHUNK);
+        // The next prefix waits for every worker. Leave followers of a
+        // long check available to steal until their owner starts them.
+        let take = if prefix { 1 } else { (own.1 - own.0).min(LOCAL_CHUNK) };
         let s = own.0;
         own.0 += take;
         unlock(own);
@@ -3676,8 +3753,8 @@ struct Work {
 enum Share {
     /// All of them, for a batch's only worker (`Cursor`).
     Whole,
-    /// Those the worker claims from the queues the batch's workers share (`Shared`): the queues and its index.
-    Queues(std::sync::Arc<Vec<std::sync::Mutex<(usize, usize)>>>, usize),
+    /// Those the worker claims from the queues the batch's workers share (`Shared`): the queues, worker index and prefix flag.
+    Queues(std::sync::Arc<Vec<std::sync::Mutex<(usize, usize)>>>, usize, bool),
 }
 
 impl Work {
@@ -3686,8 +3763,8 @@ impl Work {
         let Work { terms, env, store, jobs, order, share, budget } = self;
         match share {
             Share::Whole => worker_entry(terms, &env, store, &jobs, &order, Cursor { next: 0, end: order.len() }, budget),
-            Share::Queues(queues, worker_id) => {
-                worker_entry(terms, &env, store, &jobs, &order, Shared { queues: &queues, worker_id }, budget)
+            Share::Queues(queues, worker_id, prefix) => {
+                worker_entry(terms, &env, store, &jobs, &order, Shared { queues: &queues, worker_id, prefix }, budget)
             }
         }
     }
@@ -3760,7 +3837,7 @@ fn check_one(
     let action = budget.decide(live_before, live_size, cap_size);
     if let Err(e) = r {
         // The diagnostic owns its syntax. A failed check leaves no store to keep.
-        return (t, Store::default(), Err(e.context(&env.names()[job.decl.name as usize])));
+        return (t, Store::default(), Err(e.context(&env.display(job.decl.name as usize))));
     }
     match action {
         StoreAction::Release => {

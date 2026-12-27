@@ -33,12 +33,10 @@ fn position(text: &str) -> Option<usize> {
 /// ([`crate::builtins::fixed_artifact_name`]: the reserved shapes and quotients, literal support, the named reductions).
 pub(crate) fn is_protected(env: &Environment, n: Name) -> bool {
     let i = n as usize;
-    if i >= env.names().len() {
+    if i >= env.name_keys().len() {
         return false;
     }
-    let text = env.names().get_uncached(i);
-    let s = text.as_ref().as_ref();
-    crate::builtins::fixed_artifact_name(s) || position(s).is_some()
+    env.matches_spelling(i, |s| crate::builtins::fixed_artifact_name(s) || position(s).is_some())
 }
 
 /// Whether `text` is any display string that checking, builtins, literals, quotients, or native
@@ -56,11 +54,10 @@ pub(crate) fn is_tracked_display(text: &str) -> bool {
 /// generation (`Input::context`).
 pub(crate) fn is_spelling(env: &Environment, n: Name) -> bool {
     let i = n as usize;
-    if i >= env.names().len() {
+    if i >= env.name_keys().len() {
         return false;
     }
-    let text = env.names().get_uncached(i);
-    position(text.as_ref().as_ref()).is_some()
+    env.matches_spelling(i, |s| position(s).is_some())
 }
 
 /// How each spelling resolves, by its position in [`SPELLINGS`].
@@ -151,7 +148,7 @@ impl Context {
     /// A fully applied hidden operation can still compute on literal operands.
     pub(crate) fn is_hidden_native_call(&self, env: &Environment, n: Name, arity: usize) -> bool {
         self.opaque.as_ref().is_some_and(|mask| mask.unexposed_native.contains(&n))
-            && arity == if env.names()[n as usize].as_ref() == "ByteArray.size" { 1 } else { 2 }
+            && arity == if env.display(n as usize).as_ref() == "ByteArray.size" { 1 } else { 2 }
     }
     /// Whether `n` is an imported non-exposed definition whose body is hidden in this checking context.
     #[inline(always)]

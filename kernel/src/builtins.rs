@@ -66,7 +66,7 @@ pub(crate) fn fixed_artifact_name(name: &str) -> bool {
 /// complete package, including universes, positivity, elimination permissions
 /// and recursor rules.
 pub(crate) fn validate(t: &mut Terms, env: &Environment, context: &crate::synthetic::Context, d: &Decl) -> Result<()> {
-    let name = env.names()[d.name as usize].as_ref();
+    let name = env.short_display(d.name as usize);
     let quotient = quotient_name(name);
     let shape = reserved_shape(name);
     if !quotient && matches!(shape, None) {
@@ -112,7 +112,7 @@ pub(crate) fn validate(t: &mut Terms, env: &Environment, context: &crate::synthe
                 fields,
             },
         ) => {
-            if env.names()[*induct as usize].as_ref() != parent || *params != np || *fields != nf {
+            if env.display(*induct as usize).as_ref() != parent || *params != np || *fields != nf {
                 return Err(format!("reserved constructor mismatch: {name}").into());
             }
         }
@@ -153,7 +153,7 @@ fn ctors_match(env: &Environment, ctors: &[Name], expected: Ctors) -> bool {
     }
     let mut i = 0;
     while i < ctors.len() {
-        if env.names()[ctors[i] as usize].as_ref() != expected.name(i) {
+        if env.display(ctors[i] as usize).as_ref() != expected.name(i) {
             return false;
         }
         i += 1;

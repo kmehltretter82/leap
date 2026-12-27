@@ -422,3 +422,7 @@ pub(crate) trait Source {
 
 #[cfg(test)]
 include!("../tests/unit/ingest.rs");
+
+#[path = "ingest_pipeline.rs"]
+mod pipeline;
+pub(crate) use pipeline::{Application, prepared_blocks};

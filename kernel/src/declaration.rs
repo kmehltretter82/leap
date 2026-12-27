@@ -199,7 +199,7 @@ impl Signature {
 
 impl Input {
     pub(crate) fn valid_name(&self, name: Name) -> Result<()> {
-        if (name as usize) >= self.env.names().len() {
+        if (name as usize) >= self.env.name_keys().len() {
             return Err("unknown name handle".into());
         }
         Ok(())
@@ -256,7 +256,7 @@ impl Input {
             return Err("an import root's input declares only in its root's view".into());
         }
         if fresh && let Some(&n) = names.iter().find(|&&n| crate::synthetic::is_protected(&self.env, n)) {
-            return Err(format!("an import root does not declare '{}' at its exact name", self.env.names()[n as usize]).into());
+            return Err(format!("an import root does not declare '{}' at its exact name", self.env.display(n as usize)).into());
         }
         Ok(())
     }

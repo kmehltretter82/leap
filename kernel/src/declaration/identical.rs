@@ -207,7 +207,7 @@ impl Fingerprints {
             return Ok(h);
         }
         let Some(identity) = input.declaration_identity(n) else {
-            return Err(format!("'{}' has no declaration identity", input.env.names()[n as usize]).into());
+            return Err(format!("'{}' has no declaration identity", input.env.display(n as usize)).into());
         };
         let h = match identity.module {
             ModuleIdentity::Native(module) => absorb_bytes(absorb(SEED, 40), module.as_bytes()),

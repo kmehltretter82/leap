@@ -475,6 +475,24 @@ mod tests {
     }
 
     #[test]
+    fn import_resolves_both_sides_of_a_frozen_prefix() {
+        let mut store = Storage::default();
+        let base = store.node(Node::Bound(45), false, false).unwrap();
+        assert!(store.freeze());
+        let tail = store.node(Node::Bound(3), false, false).unwrap();
+        for a in [base, tail] {
+            for b in [base, tail] {
+                for n in [Node::App(a, b), Node::Pi(a, b), Node::Lam(a, b)] {
+                    let expected = store.meta_of(&n, false).unwrap();
+                    let e = store.import_compound(n.clone());
+                    assert_eq!(store.meta_at(e), expected);
+                    assert_eq!(store.unpack(e), n);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wide_masks_reuse_across_import_intern_and_rewind() {
         let mut store = Storage::default();
         let closed = store.node(Node::Sort(0), false, false).unwrap();

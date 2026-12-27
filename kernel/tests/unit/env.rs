@@ -326,9 +326,9 @@ mod tests {
         for s in ["Nat", "Nat.succ", "String.ofList", "Foo.Bar.baz"] {
             assert_eq!(reference.name(s), compact.name(s));
         }
-        assert_eq!(reference.names().len(), compact.names().len());
+        assert_eq!(reference.names().len(), compact.name_keys().len());
         for i in 0..reference.names().len() {
-            assert_eq!(reference.names()[i], compact.names()[i]);
+            assert_eq!(&reference.names()[i], compact.display(i));
             assert_eq!(reference.name_keys()[i], compact.name_keys()[i]);
         }
         assert_eq!(reference.name_map().get("Nat"), compact.name_map().get("Nat"));
@@ -355,9 +355,9 @@ mod tests {
         }
         drop(snap);
         compact.retire_snapshot(lease);
-        assert_eq!(reference.names().len(), compact.names().len());
+        assert_eq!(reference.names().len(), compact.name_keys().len());
         for i in 0..reference.names().len() {
-            assert_eq!(reference.names()[i], compact.names()[i]);
+            assert_eq!(&reference.names()[i], compact.display(i));
             assert_eq!(reference.name_keys()[i], compact.name_keys()[i]);
         }
 

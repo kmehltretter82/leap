@@ -3,7 +3,7 @@ use crate::ingest::{Block, Source};
 use std::io::Read;
 use std::sync::mpsc;
 
-pub(crate) const BLOCK_BYTES: usize = 4 << 20;
+pub(crate) const BLOCK_BYTES: usize = 512 << 10;
 
 pub(crate) struct Prefetch {
     blocks: mpsc::Receiver<Block>,
@@ -51,8 +51,8 @@ fn read_blocks(
     let mut block = Vec::new();
     let mut filled = 0;
     loop {
-        if block.len() == filled {
-            block.resize(filled + BLOCK_BYTES, 0);
+        if block.len() == filled || block.len() < BLOCK_BYTES {
+            block.resize((filled + 1).next_multiple_of(BLOCK_BYTES), 0);
         }
         let n = input
             .read(&mut block[filled..])
