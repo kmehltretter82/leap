@@ -342,6 +342,15 @@ impl Core<'_> {
             let x = *frame.get(mask.trailing_zeros() as usize)?;
             return (x < ROOT).then_some(x | ROOT);
         }
+        // A contiguous set of live slots already forms the exact key.
+        let start = mask.trailing_zeros();
+        if start < 64 {
+            let run = mask >> start;
+            if run & run.wrapping_add(1) == 0 {
+                let end = start + run.trailing_ones();
+                return Some(self.p.rows.intern(frame.get(start as usize..end as usize)?));
+            }
+        }
         let mut buf = [0; 64];
         let mut len = 0;
         let mut bits = mask;
