@@ -1041,7 +1041,7 @@ impl<C: Core> Elab<C> {
         &mut self, kind: DeclKind, ty: Expr, modifiers: &mut super::predef::Modifiers,
     ) -> R<bool> {
         let default = self.default_decl_exposure(kind, ty, modifiers)?;
-        self.warn_expose_attributes(modifiers, default)?;
+        self.warn_expose_attributes(&modifiers.attrs, default)?;
         let mut expose = false;
         let mut no_expose = false;
         modifiers.attrs.retain(|attr| {
@@ -1058,12 +1058,12 @@ impl<C: Core> Elab<C> {
         Ok(!no_expose && (expose || default))
     }
 
-    pub(super) fn warn_expose_attributes(&mut self, modifiers: &super::predef::Modifiers, exposed: bool) -> R<()> {
-        if modifiers.attrs.is_empty() { return Ok(()); }
+    pub(super) fn warn_expose_attributes(&mut self, attrs: &[Syntax], exposed: bool) -> R<()> {
+        if attrs.is_empty() { return Ok(()); }
         let warn_private = self.scope_option("warn.exposeOnPrivate").as_deref() != Some("false");
         let warn_redundant = self.scope_option("warn.redundantExpose").as_deref() != Some("false");
-        let has_expose = modifiers.attrs.iter().any(|a| self.attr_named(a, "expose"));
-        for attr in &modifiers.attrs {
+        let has_expose = attrs.iter().any(|a| self.attr_named(a, "expose"));
+        for attr in attrs {
             let reference = attr.arg(1);
             if !matches!(reference.head_info(), Some(crate::syntax::Info::Orig { .. })) {
                 continue;

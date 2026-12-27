@@ -427,6 +427,7 @@ pub(crate) unsafe fn encoded_at(p: *const u8) -> &'static [u8] {
 enum Advice { ReadOnTouch, ReleaseCode }
 
 /// Advise the segments of the permanently loaded native library containing `addr`.
+#[cfg(target_os = "linux")]
 fn advise_library(addr: usize, advice: Advice) {
     unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, data: *mut libc::c_void) -> libc::c_int {
         // SAFETY: `dl_iterate_phdr` passes a loaded object's program headers and our live request.
@@ -457,6 +458,94 @@ fn advise_library(addr: usize, advice: Advice) {
     let mut request = (addr, advice);
     // SAFETY: `each` borrows the request only during this synchronous traversal.
     unsafe { libc::dl_iterate_phdr(Some(each), std::ptr::from_mut(&mut request).cast()) };
+}
+
+/// Advise the segments of the permanently loaded native library containing `addr`.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn advise_library(addr: usize, advice: Advice) {
+    // SAFETY: `dladdr` writes into our stack `Dl_info` and returns the mapped Mach-O image base in `dli_fbase`.
+    let base = unsafe {
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        if libc::dladdr(addr as *const libc::c_void, &mut info) == 0 || info.dli_fbase.is_null() {
+            return;
+        }
+        info.dli_fbase as *const u8
+    };
+    // SAFETY: `dli_fbase` points to the mapped `mach_header_64` of a permanently loaded library, followed
+    // immediately by `sizeofcmds` bytes of Mach-O load commands in read-only mapped memory.
+    let (ncmds, cmds) = unsafe {
+        let hdr = &*(base as *const libc::mach_header_64);
+        if hdr.magic != libc::MH_MAGIC_64 {
+            return;
+        }
+        let cmds = std::slice::from_raw_parts(base.add(size_of::<libc::mach_header_64>()), hdr.sizeofcmds as usize);
+        (hdr.ncmds, cmds)
+    };
+    #[allow(deprecated)]
+    fn for_each_segment(ncmds: u32, cmds: &[u8], mut f: impl FnMut(u64, u64, u64, u64, i32) -> bool) {
+        let read_u32 = |s: &[u8], off: usize| u32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
+        let read_i32 = |s: &[u8], off: usize| i32::from_ne_bytes(s[off..off + 4].try_into().unwrap());
+        let read_u64 = |s: &[u8], off: usize| u64::from_ne_bytes(s[off..off + 8].try_into().unwrap());
+        let lc_size = size_of::<libc::load_command>();
+        let seg_size = size_of::<libc::segment_command_64>();
+        let off_cmd = std::mem::offset_of!(libc::load_command, cmd);
+        let off_cmdsize = std::mem::offset_of!(libc::load_command, cmdsize);
+        let off_vmaddr = std::mem::offset_of!(libc::segment_command_64, vmaddr);
+        let off_vmsize = std::mem::offset_of!(libc::segment_command_64, vmsize);
+        let off_fileoff = std::mem::offset_of!(libc::segment_command_64, fileoff);
+        let off_filesize = std::mem::offset_of!(libc::segment_command_64, filesize);
+        let off_initprot = std::mem::offset_of!(libc::segment_command_64, initprot);
+        let mut at = 0usize;
+        for _ in 0..ncmds {
+            if at.saturating_add(lc_size) > cmds.len() { break; }
+            let cmd = read_u32(cmds, at + off_cmd);
+            let cmdsize = read_u32(cmds, at + off_cmdsize) as usize;
+            if cmdsize < lc_size || at.saturating_add(cmdsize) > cmds.len() { break; }
+            if cmd == libc::LC_SEGMENT_64 && cmdsize >= seg_size {
+                let s = &cmds[at..at + seg_size];
+                if !f(
+                    read_u64(s, off_vmaddr),
+                    read_u64(s, off_vmsize),
+                    read_u64(s, off_fileoff),
+                    read_u64(s, off_filesize),
+                    read_i32(s, off_initprot),
+                ) {
+                    break;
+                }
+            }
+            at += cmdsize;
+        }
+    }
+    let mut slide = 0usize;
+    for_each_segment(ncmds, cmds, |vmaddr, _, fileoff, filesize, _| {
+        if fileoff == 0 && filesize > 0 {
+            slide = (base as usize).wrapping_sub(vmaddr as usize);
+            return false;
+        }
+        true
+    });
+    let page = leap_sys::mmap::page_size();
+    for_each_segment(ncmds, cmds, |vmaddr, vmsize, _, filesize, initprot| {
+        if vmsize == 0 {
+            return true;
+        }
+        let start = (vmaddr as usize).wrapping_add(slide);
+        let (begin, end, mode) = match advice {
+            Advice::ReadOnTouch => (start & !(page - 1), start + vmsize as usize, libc::MADV_RANDOM),
+            Advice::ReleaseCode => {
+                if initprot & (libc::VM_PROT_EXECUTE | libc::VM_PROT_WRITE) != libc::VM_PROT_EXECUTE {
+                    return true;
+                }
+                (start.next_multiple_of(page), (start + filesize as usize) & !(page - 1), libc::MADV_DONTNEED)
+            }
+        };
+        if begin < end {
+            // SAFETY: `[begin, end)` spans whole pages of a mapped segment of this permanently loaded library.
+            unsafe { libc::madvise(begin as *mut libc::c_void, end - begin, mode) };
+        }
+        true
+    });
 }
 
 /// A validated, slice-backed view of one module [`Desc`] inside a permanently loaded native library.
