@@ -181,6 +181,9 @@ fn capture(_root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeR
     (Memory::default(), TreeRss { rss: None, workers_rss: None }, Vec::new())
 }
 
+/// On macOS, walks descendants via `proc_listchildpids` and queries each process with `proc_pid_rusage(RUSAGE_INFO_V4)`:
+/// each row's `rss` is `ri_resident_size` and its `private` is `ri_phys_footprint` (private anonymous plus compressed
+/// physical memory).
 #[cfg(target_os = "macos")]
 fn capture(root: u32, _file_pss: &mut FilePss, _module: bool) -> (Memory, TreeRss, Vec<Process>) {
     let mut seen = BTreeSet::from([root]);

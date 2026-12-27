@@ -134,7 +134,8 @@ pub fn child_pids(pid: u32) -> std::io::Result<Vec<u32>> {
         let cap_bytes = libc::c_int::try_from(buf.len().saturating_mul(size_of::<libc::pid_t>()))
             .unwrap_or(libc::c_int::MAX);
         // SAFETY: `buf` is a live writable buffer of `cap_bytes` bytes; `proc_listchildpids` writes at most
-        // `cap_bytes / sizeof(pid_t)` entries and returns the count of PIDs written, or -1 on error.
+        // `cap_bytes / sizeof(pid_t)` entries and returns the count of PIDs written (0 when there are no
+        // children or the kernel call fails; `< 0` guarded defensively).
         let count = unsafe { libc::proc_listchildpids(ppid, buf.as_mut_ptr().cast(), cap_bytes) };
         if count < 0 {
             return Err(std::io::Error::last_os_error());

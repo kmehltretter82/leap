@@ -1948,7 +1948,10 @@ fn startup_phase(name: &str, start: &mut u64) {
     *start = crate::instr::raw();
 }
 
-/// This process's resident anonymous and file-backed memory, in bytes (`/proc/self/status`).
+/// This process's resident memory split, in bytes: on Linux, `(RssAnon, RssFile)` from `/proc/self/status`;
+/// on macOS, `(ri_phys_footprint, ri_resident_size.saturating_sub(ri_phys_footprint))` from `proc_pid_rusage`
+/// (note that `ri_phys_footprint` includes compressed pages, so under memory pressure it can exceed `ri_resident_size`
+/// and the second component saturates to 0).
 fn resident() -> (u64, u64) {
     #[cfg(target_os = "linux")]
     {
