@@ -1915,6 +1915,7 @@ impl Env {
     }
 
     pub fn wf_get_visible(&self, st: &Store, name: Name, preferred: Option<u32>, sees: impl Fn(u32) -> bool) -> Option<&WfEqnInfo> {
+        crate::asked::got(name);
         if !self.tables.wf_multi.is_empty() && let Some(list) = self.tables.wf_multi.get(&name) {
             if let Some(pref) = preferred && sees(pref) && let Some(w) = list.iter().rev().find(|w| w.module == pref) {
                 return Some(w);
@@ -1942,6 +1943,7 @@ impl Env {
     }
 
     pub fn structural_get_visible(&self, st: &Store, name: Name, preferred: Option<u32>, sees: impl Fn(u32) -> bool) -> Option<&StructuralEqnInfo> {
+        crate::asked::got(name);
         if !self.tables.structural_multi.is_empty() && let Some(list) = self.tables.structural_multi.get(&name) {
             if let Some(pref) = preferred && sees(pref) && let Some(s) = list.iter().rev().find(|s| s.module == pref) {
                 return Some(s);

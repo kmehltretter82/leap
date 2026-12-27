@@ -910,6 +910,34 @@ impl Signature for MatchIsMatchEqnTheorem {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
 }
 
+/// `Lean.Environment.isNamespace : Lean.Environment → Lean.Name → Bool`
+pub enum EnvironmentIsNamespace {}
+
+impl ParamAt<0> for EnvironmentIsNamespace { type T = Any; }
+impl ParamAt<1> for EnvironmentIsNamespace { type T = Name; }
+impl Signature for EnvironmentIsNamespace {
+    const NAME: &'static str = "Lean.Environment.isNamespace";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Any> as Param>::PASS, <Ref<'static, Name> as Param>::PASS], result: <bool as Give>::PASS };
+    type Params<'a> = (Obj<Any>, Ref<'a, Name>, );
+    type Result = bool;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
+}
+
+/// `Lean.Environment.registerNamespace : Lean.Environment → Lean.Name → Lean.Environment`
+pub enum EnvironmentRegisterNamespace {}
+
+impl ParamAt<0> for EnvironmentRegisterNamespace { type T = Any; }
+impl ParamAt<1> for EnvironmentRegisterNamespace { type T = Name; }
+impl Signature for EnvironmentRegisterNamespace {
+    const NAME: &'static str = "Lean.Environment.registerNamespace";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Any> as Give>::PASS };
+    type Params<'a> = (Obj<Any>, Obj<Name>, );
+    type Result = Obj<Any>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
+}
+
 /// `Lean.getReducibilityStatusCore : Lean.Environment → Lean.Name → Lean.ReducibilityStatus`
 pub enum GetReducibilityStatusCore {}
 

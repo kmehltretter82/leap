@@ -3891,6 +3891,30 @@ fn matcher_info_of<C: Core>(rt: &mut Rt<H<C>>, env: Obj<Any>, name: Obj<lean::Na
     Ok(Obj::some(super::records::matcher_info(rt, &mi)?))
 }
 
+/// Lean code asks whether `name` is a namespace of its environment, by `ask`, Lean's lookup in the state of the namespaces.
+fn asks_namespace<C: Core, T>(rt: &mut Rt<H<C>>, name: Ref<'_, lean::Name>, ask: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
+    if crate::asked::on() {
+        crate::asked::missed(|| lean_rt::name::hash(name));
+        crate::asked::got(super::syntax::native_name_ref(&mut rt.host, name));
+    }
+    crate::asked::by_name(crate::build::changes::NAMESPACES, || ask(rt))
+}
+
+lean_rt::prim! {
+    /// `Environment.isNamespace (env) (n : @&)`.
+    fn is_namespace[C: Core](rt: H<C>) for lean_rt::overrides::EnvironmentIsNamespace => (env, name) -> bool {
+        asks_namespace(rt, name, |rt| rt.fallback_fn((env, name)))
+    }
+}
+
+lean_rt::prim! {
+    /// `Environment.registerNamespace (env) (n)`.
+    fn register_namespace[C: Core](rt: H<C>) for lean_rt::overrides::EnvironmentRegisterNamespace => (env, name) -> Obj<Any> {
+        let asked = name.clone();
+        asks_namespace(rt, asked.borrow(), |rt| rt.fallback_fn((env, name)))
+    }
+}
+
 lean_rt::prim! {
     /// Lean's match-equation query also sees equations realized by the native matcher compiler.
     fn is_match_eqn_theorem[C: Core](rt: H<C>) for lean_rt::overrides::MatchIsMatchEqnTheorem => (env, name) -> bool {
@@ -4831,6 +4855,8 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(get_unfoldable_const_no_ex::<C>());
     rt.over_sig(whnf_core_go::<C>());
     rt.over_sig(is_match_eqn_theorem::<C>());
+    rt.over_sig(is_namespace::<C>());
+    rt.over_sig(register_namespace::<C>());
     rt.over_sig(reducibility_status::<C>());
     rt.over_sig(init_heartbeats::<C>());
     rt.over_sig(suppress_elab_errors::<C>());

@@ -58,6 +58,8 @@ Lean.Meta.whnfR as MetaWhnfR
 Lean.Meta.whnfI as MetaWhnfI
 Lean.Meta.Match.getEquationsForImpl as MatchGetEquationsForImpl
 Lean.Meta.Match.isMatchEqnTheorem as MatchIsMatchEqnTheorem
+Lean.Environment.isNamespace as EnvironmentIsNamespace
+Lean.Environment.registerNamespace as EnvironmentRegisterNamespace
 Lean.getReducibilityStatusCore as GetReducibilityStatusCore
 Leap.initHeartbeats as LeapInitHeartbeats
 Leap.suppressElabErrors as LeapSuppressElabErrors

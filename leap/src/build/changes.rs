@@ -27,14 +27,17 @@ pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraMod
 /// The extension of a module's documentation, whose entries hold their places in the source file.
 pub(crate) const MODULE_DOCS: &str = "_private.Lean.DocString.Extension.0.Lean.moduleDocExt";
 const RANGES: &str = "Lean.declRangeExt";
-/// The extension of the namespaces, by name. Lean code that gets its state gets all of them.
-const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
+/// The extension of the namespaces, by name. Lean code that gets its state gets all of them, but for the lookup of one
+/// ([`crate::asked::by_name`]).
+pub(crate) const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
 /// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
 const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
     "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
 /// The extension of the matchers, by name. Lean code that gets its state gets all of them, but for the lookup of one
 /// ([`crate::asked::by_name`]).
 pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
+/// The extensions of the functions defined by recursion, by name.
+const RECURSION: [&str; 3] = ["Lean.Elab.Structural.eqnInfoExt", "Lean.Elab.WF.eqnInfoExt", "Lean.Elab.PartialFixpoint.eqnInfoExt"];
 /// Extensions by whose entries a declaration does something in every importer.
 const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lean.exportAttr"];
 
@@ -156,7 +159,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
             proofs.insert(a.name, crate::asked::proof_id(&old_hash, node.expect("a theorem's proof")));
         } else { changed.insert(a.name); }
     }
-    let was_there = |infos: Vec<(Name, String)>| infos.into_iter().filter(|(n, _)| !added.contains(n)).collect::<std::collections::BTreeMap<_, _>>();
+    let was_there = |infos: Vec<(Name, String)>| infos.into_iter().filter(|(n, _)| !added.contains(n) && !changed.contains(n)).collect::<std::collections::BTreeMap<_, _>>();
     if was_there(old_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) != was_there(new_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect())
         || was_there(old_structural.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) != was_there(new_structural.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) {
         return Err("recursion".into());
@@ -234,7 +237,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let module = |a: &Artifact| serde_json::from_slice::<serde_json::Map<String, Value>>(a.section(Section::Module)?).map_err(|e| e.to_string());
     let (old_module, new_module) = (module(&old)?, module(&new)?);
     let shown: FxHashSet<String> = added.iter().chain(&changed).flat_map(|&n| [crate::record::name_json(&names, n).to_string(), Value::String(names.display(n)).to_string()]).collect();
-    let new_names: FxHashSet<String> = added.iter().map(|&n| crate::record::name_json(&names, n).to_string()).collect();
+    let other_names: FxHashSet<String> = added.iter().chain(&changed).map(|&n| crate::record::name_json(&names, n).to_string()).collect();
     // Whether a list has the same elements, in one order, but for those of declarations that differ.
     let same_list = |a: Option<&Value>, b: Option<&Value>| {
         let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|n| !shown.contains(&n.to_string())).cloned().collect::<Vec<_>>();
@@ -254,7 +257,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
             "recursion" => {
                 let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|group| {
                     let names = group.get("structural").or(group.get("wf")).and_then(Value::as_array);
-                    !names.is_some_and(|names| names.iter().all(|n| new_names.contains(&n.to_string())))
+                    !names.is_some_and(|names| names.iter().all(|n| other_names.contains(&n.to_string())))
                 }).cloned().collect::<Vec<_>>();
                 left(a) == left(b)
             }
@@ -288,7 +291,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
                 return Err(format!("an added declaration that acts on import: {ext}"));
             }
             let left = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements)
-                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && (ext == MATCHERS || THEOREM_EXTS.contains(&ext) || CODE.contains(&ext)))).collect::<Vec<_>>();
+                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && (ext == MATCHERS || RECURSION.contains(&ext) || THEOREM_EXTS.contains(&ext) || CODE.contains(&ext)))).collect::<Vec<_>>();
             let (a, b) = (left(a), left(b));
             if a.len() != b.len() { return Err(format!("entries of {ext}")); }
             for (x, y) in a.iter().zip(&b) {

@@ -16067,6 +16067,7 @@ fn search_declaration_entries(entries: Ref<'_>, name: Ref<'_>, keys: Declaration
 }
 
 fn declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, name: Ref<'_>, level: u64, keys: DeclarationKeys) -> R<Lookup> {
+    if crate::asked::on() { crate::asked::got(super::syntax::native_name_ref(&mut rt.host, name)); }
     let found = find_declaration_entry(rt, ext, env, name, level, keys)?;
     if crate::asked::on() && matches!(found, Lookup::Imported(Some(_)))
         && persistent_ext_name(rt, ext_idx(ext.field(0)))?.as_deref() == Some("Lean.declRangeExt") {
