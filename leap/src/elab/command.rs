@@ -1334,7 +1334,7 @@ impl<C: Core> Elab<C> {
                     pending.before_attributes(self).map_err(Ex::error)?
                 } else { pending });
                 return self.finish_file_groups(std::slice::from_ref(cmd), &[name], &[example], reference,
-                    true, vec![group]);
+                    true, vec![group], smallvec::SmallVec::new(), crate::meta::Ctx(0));
             }
             Ok(Declaration::Complete(el)) => Ok(el),
             Err(ex) => Err(ex),
@@ -1344,7 +1344,7 @@ impl<C: Core> Elab<C> {
 
     /// The declaration `name` that `elab_declaration` gave `el` added, with its auxiliary constants, then its
     /// attributes applied.
-    pub(super) fn file_declaration_add(&mut self, commands: &[Syntax], names: &[Name], examples: &[bool], el: R<super::decl::Elaborated>) -> R<()> {
+    pub(super) fn file_declaration_add(&mut self, commands: &[Syntax], names: &[Name], examples: &[bool], el: R<super::decl::FinishedDefs>) -> R<()> {
         // The command's reference: the declaration with its modifiers, or the `mutual` block (`elabMutualDef`'s).
         let command_ref = self.get_ref().clone();
         // The declaration enters the environment with its hints: its height is the environment's from here on, as
@@ -1357,7 +1357,7 @@ impl<C: Core> Elab<C> {
             self.command.declaration_options.insert(n, options.clone());
         }
         let abandoned = self.abandoned_theorem.take();
-        let el = match el {
+        let super::decl::FinishedDefs { declarations: el, locals, lctx } = match el {
             Ok(el) => el,
             Err(x) => {
                 // `elabAsync` applies an asynchronous theorem's attributes on the main branch, its proof committed or
@@ -1447,11 +1447,15 @@ impl<C: Core> Elab<C> {
         self.branch_realized.retain(|n| !self.command.async_realized.contains(n));
         // The declaration is the module's now: the commands after it see it.
         self.m.set_hidden(&[]);
-        self.finish_file_groups(commands, names, examples, command_ref, async_theorem, el.groups)
+        self.finish_file_groups(commands, names, examples, command_ref, async_theorem, el.groups, locals, lctx)
     }
 
     fn finish_file_groups(&mut self, commands: &[Syntax], names: &[Name], examples: &[bool], command_ref: Syntax,
-        async_theorem: bool, groups: Vec<super::decl::PreDefGroup>) -> R<()> {
+        async_theorem: bool, groups: Vec<super::decl::PreDefGroup>, locals: smallvec::SmallVec<[u32; 1]>, lctx: crate::meta::Ctx) -> R<()> {
+        let decl_id = |me: &Self, cmd: &Syntax| {
+            let d = cmd.arg(1);
+            if d.kind() == me.k.instance { d.arg(3).arg(0) } else if d.kind() == me.k.example { d.arg(0) } else { d.arg(1) }
+        };
         let source = |name: Name| names.iter().position(|&n| n == name).map(|i| (&commands[i], examples[i]));
         let previous = std::mem::replace(&mut self.decl_attrs, true);
         let result = (|| {
@@ -1503,7 +1507,15 @@ impl<C: Core> Elab<C> {
             Ok(())
         })();
         self.decl_attrs = previous;
-        result
+        result?;
+        if self.info.enabled {
+            for (cmd, local) in commands.iter().zip(locals) {
+                let id = decl_id(self, cmd);
+                let term = self.m.st().fvar(local);
+                self.add_term_info(&id, term, None, Some(lctx), super::info_tree::Elaborator::Anonymous, true);
+            }
+        }
+        Ok(())
     }
 
     /// `addDeclarationRangesFromSyntax`: `decl`'s range is `range`'s and its selection range `selection`'s (`range`'s

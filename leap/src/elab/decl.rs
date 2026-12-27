@@ -88,8 +88,16 @@ pub struct Elaborated {
     pub groups: Vec<PreDefGroup>,
 }
 
+/// `finishElab` records the auxiliary locals in source order after all
+/// predefinitions have been added. An async proof records them in its own tree.
+pub(super) struct FinishedDefs {
+    pub declarations: Elaborated,
+    pub locals: smallvec::SmallVec<[u32; 1]>,
+    pub lctx: crate::meta::Ctx,
+}
+
 pub(super) enum Declaration {
-    Complete(Elaborated),
+    Complete(FinishedDefs),
     Scheduled {
         signature: crate::env::Const,
         exported: crate::modules::Exported,
@@ -2222,10 +2230,18 @@ impl<C: Core> Elab<C> {
                     me.abandoned_theorem = Some((decl_name, attrs));
                     me.log_async_exception(ex)?;
                     Err(Ex::abort())
-                })).map(Declaration::Complete)
+                })).map(|declarations| Declaration::Complete(FinishedDefs {
+                    declarations,
+                    locals: fun_local.filter(|_| !fork).into_iter().collect(),
+                    lctx: fun_lctx,
+                }))
             }
         } else {
-            self.elaborate_decl_body(inputs).map(Declaration::Complete)
+            self.elaborate_decl_body(inputs).map(|declarations| Declaration::Complete(FinishedDefs {
+                declarations,
+                locals: fun_local.filter(|_| !fork).into_iter().collect(),
+                lctx: fun_lctx,
+            }))
         };
         if let Some(start) = proof_info {
             use super::info_tree::{Context, Info, Tree};

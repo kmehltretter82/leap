@@ -2,7 +2,7 @@
 //! the section variables, every function a local under its short name (`withFunLocalDecls`), the bodies elaborated
 //! against their headers, then the functions' locals replaced by their constants applied to the section variables
 //! the block uses (`MutualClosure`), and the block's pre-definitions added together (`addPreDefinitions`).
-use super::decl::{DeclKind, Elaborated, Var};
+use super::decl::{DeclKind, FinishedDefs, Var};
 use super::predef::{ComputeKind, Modifiers, PreDef, TerminationHints};
 use super::{Elab, Postpone};
 use crate::core::Core;
@@ -188,7 +188,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `elabMutualDef` on the views of a `mutual` block: the block's definitions, the first returned and the
     /// others added as auxiliary declarations in the order `addPreDefinitions` adds them.
-    pub(super) fn elab_mutual_defs(&mut self, views: &mut [MutualView], vars: &[Var]) -> R<Elaborated> {
+    pub(super) fn elab_mutual_defs(&mut self, views: &mut [MutualView], vars: &[Var]) -> R<FinishedDefs> {
         self.decl_short = Name::ANON;
         std::rc::Rc::make_mut(&mut self.aux_rec_decls).clear();
         self.section_fvars.clear();
@@ -216,12 +216,12 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    fn elab_mutual_defs_core(&mut self, views: &mut [MutualView], vars: &[Var], scope_univs: Vec<Name>) -> R<Elaborated> {
+    fn elab_mutual_defs_core(&mut self, views: &mut [MutualView], vars: &[Var], scope_univs: Vec<Name>) -> R<FinishedDefs> {
         self.level_names = scope_univs;
         self.with_section_vars(vars, |me, var_fvars| me.elab_mutual_with_section_vars(views, vars, var_fvars))
     }
 
-    fn elab_mutual_with_section_vars(&mut self, views: &mut [MutualView], vars: &[Var], var_fvars: Vec<Expr>) -> R<Elaborated> {
+    fn elab_mutual_with_section_vars(&mut self, views: &mut [MutualView], vars: &[Var], var_fvars: Vec<Expr>) -> R<FinishedDefs> {
         self.section_fvars = vars.iter().map(|v| v.uid).zip(var_fvars[var_fvars.len() - vars.len()..].iter().copied()).collect();
         self.decl_doc_lctx = Some((self.m.lctx(), self.reset_generation));
         let var_ids: Vec<u32> = var_fvars.iter().map(|&x| self.m.fvar_id(x)).collect();
@@ -297,7 +297,7 @@ impl<C: Core> Elab<C> {
         self.level_names = user_univs.clone();
         // `withFunLocalDecls`: every function a local under its short name, for the calls between them.
         let saved = self.m.lctx();
-        let mut fun_locals = Vec::new();
+        let mut fun_locals = smallvec::SmallVec::<[u32; 1]>::new();
         for (v, &(header, _)) in views.iter().zip(&headers) {
             let t = self.m.instantiate_mvars(header);
             fun_locals.push(self.push_fun_local(v.short, v.name, t));
@@ -426,7 +426,7 @@ impl<C: Core> Elab<C> {
             self.decl_name = views[0].name;
             let r = self.let_rec_closure(mains);
             self.m.set_lctx(saved);
-            return r;
+            return r.map(|declarations| FinishedDefs { declarations, locals: fun_locals, lctx: funs_lctx });
         }
         // `MutualClosure`: the section variables the block uses; each function's local is its constant applied to
         // them.
@@ -500,6 +500,7 @@ impl<C: Core> Elab<C> {
             p.lparams = lparams.clone();
         }
         self.decl_name = views[0].name;
-        self.add_pre_definitions(preds)
+        let declarations = self.add_pre_definitions(preds)?;
+        Ok(FinishedDefs { declarations, locals: fun_locals, lctx: funs_lctx })
     }
 }
