@@ -2716,7 +2716,7 @@ mod tests {
                 rt.host.hs.end_declaration();
                 drop(local);
                 rt.host.hs.collect_lasting();
-                assert_eq!(to_expr(&mut rt.host, saved.borrow()).unwrap(), Expr(id));
+                assert_eq!(to_expr_closed(&mut rt.host, saved.borrow()).unwrap(), Expr(id));
                 drop(saved);
                 rt.host.hs.collect_lasting();
                 assert!(!rt.host.hs.lasting.contains_key(&id));
@@ -2759,7 +2759,7 @@ mod tests {
                 let saved = objects.copy(rt, roots.borrow()).unwrap();
                 let saved_app = saved.borrow().field(1);
                 assert_eq!(saved_app.field(0).tag(), tags::MVAR as u8);
-                assert_eq!(to_expr(&mut rt.host, saved_app).unwrap(), app);
+                assert_eq!(to_expr_closed(&mut rt.host, saved_app).unwrap(), app);
                 drop((saved, roots));
 
                 cell.borrow().set_cell(expr(&mut rt.host, term));
