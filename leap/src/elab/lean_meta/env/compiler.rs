@@ -312,8 +312,12 @@ fn lookup_ext<C: Core>(
     // branch has work pending.
     let ei = ext_idx(env_ext);
     let active_scope = checked_env.scope() == 0 || rt.host.exts.realizations.active() == checked_env.scope();
+    // While the scoped `leanir` self-import view is active (only under `compiler.postponeCompile`),
+    // bypass `imported_memo` and `kept_query` so self-imported entries stay isolated from the
+    // normal module caches and can resolve through `lean_ir_self_entries`.
+    let self_view_active = rt.host.exts.lean_ir_self.as_ref().is_some_and(|v| !v.suspended);
     let memo_key = (ei << 1) | sig as usize;
-    let imported: Obj = if active_scope && !name.is_scalar() {
+    let imported: Obj = if active_scope && !name.is_scalar() && !self_view_active {
         let current = rt.elab().module;
         if rt.host.exts.compiler_entries.mod_key != Some(current) {
             rt.host.exts.compiler_entries.clear_module_cache();
@@ -417,10 +421,19 @@ fn lookup_ext<C: Core>(
                 if let Some(entry) = found {
                     return Ok(some_obj(entry));
                 }
+            } else if super::lean_ir_self_matches(rt, name) {
+                let self_arr = super::lean_ir_self_entries(rt, ei, ext)?;
+                if let Some(entry) = Entries::find_sorted(self_arr.borrow(), name, sig) {
+                    return Ok(some_obj(entry));
+                }
             }
             Ok(Obj::scalar(0))
         };
-        kept_query(rt, checked_env, kind, ext, name, 0, 0, |rt| imported_entry(rt).map(Some), imported_entry)?
+        if self_view_active {
+            imported_entry(rt)?
+        } else {
+            kept_query(rt, checked_env, kind, ext, name, 0, 0, |rt| imported_entry(rt).map(Some), imported_entry)?
+        }
     };
     if !imported.borrow().is_scalar() { return Ok(Some(imported)); }
 
@@ -1289,18 +1302,18 @@ mod tests {
             use crate::env::{Env, Store};
             use crate::info::Info;
             let fresh = || Elab::new(Native::new(Store::empty(), Env::new(Vec::new()), Info::default()));
-            lean_meta::set_imports(&["Batteries".into()]);
+            lean_meta::set_imports(&["RealizeTests".into()]);
             let mut owner = fresh();
             let runtime = lean_meta::CommandRuntime::capture(&mut owner).unwrap();
             let mut main = Layer::enter(&mut owner).unwrap();
             let expected = extension_names(&mut main.rt).unwrap();
             let registry = lean_rt::calls::pexts_ref(&mut main.rt).unwrap().borrow().addr();
-            let ignore = "Batteries.Linter.UnreachableTactic.ignoreTacticKindsRef";
-            let ignore_fn = main.rt.find_str(ignore).unwrap();
-            let ignore_ref = main.rt.call_values(ignore_fn, Vec::new()).unwrap();
-            let ignore_ref_addr = ignore_ref.borrow().addr();
-            let ignore_value = ignore_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr();
-            assert!(!expected.is_empty());
+            let kinds = "Leap.RealizeTests.importedKinds";
+            let kinds_fn = main.rt.find_str(kinds).unwrap();
+            let kinds_ref = main.rt.call_values(kinds_fn, Vec::new()).unwrap();
+            let kinds_ref_addr = kinds_ref.borrow().addr();
+            let kinds_value = kinds_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr();
+            assert!(expected.values().any(|name| name == "Leap.RealizeTests.importedNames"), "{expected:?}");
             let modules = main.rt.host.im.modules().as_ptr() as usize;
             let worker = CommandWorker::start_native(runtime, fresh).unwrap();
             let (started, running) = std::sync::mpsc::channel();
@@ -1315,10 +1328,10 @@ mod tests {
                 let rt = &mut layer.rt;
                 assert_eq!(rt.host.im.modules().as_ptr() as usize, modules);
                 assert_eq!(lean_rt::calls::pexts_ref(rt).unwrap().borrow().addr(), registry);
-                let ignore_fn = rt.find_str(ignore).unwrap();
-                let worker_ref = rt.call_values(ignore_fn, Vec::new()).unwrap();
-                assert_eq!(worker_ref.borrow().addr(), ignore_ref_addr);
-                assert_eq!(worker_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr(), ignore_value);
+                let kinds_fn = rt.find_str(kinds).unwrap();
+                let worker_ref = rt.call_values(kinds_fn, Vec::new()).unwrap();
+                assert_eq!(worker_ref.borrow().addr(), kinds_ref_addr);
+                assert_eq!(worker_ref.borrow().as_any_ref().expect("ST.Ref").get_owned().borrow().addr(), kinds_value);
                 started.send(()).unwrap();
                 release.recv().unwrap();
                 send.finish(extension_names(rt));

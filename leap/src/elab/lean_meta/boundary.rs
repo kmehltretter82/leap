@@ -2127,18 +2127,49 @@ pub(super) fn set_decl_ngen<C: Core>(h: &mut MetaHost<C>, g: Ref<'_, lean::DeclN
     e.aux_name_parents = parents;
     Ok(())
 }
-/// The generator of the Core state `state` (an `ST.Ref`, borrowed) becomes the native elaborator's.
-pub(super) fn decl_ngen_from_core<C: Core>(h: &mut MetaHost<C>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
-    set_decl_ngen(h, state.get_owned().borrow().aux_decl_n_gen())
+/// The generator and the next macro scope of the Core state `state` (an `ST.Ref`, borrowed) become the native
+/// elaborator's.
+pub(super) fn counters_from_core<C: Core>(h: &mut MetaHost<C>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
+    let state = state.get_owned();
+    let state = state.borrow();
+    let next = super::macro_scope(state.next_macro_scope())?;
+    set_decl_ngen(h, state.aux_decl_n_gen())?;
+    crate::elab::hygiene::set_next_scope(next);
+    Ok(())
 }
-/// The native elaborator's generator becomes that of the Core state `state` (an `ST.Ref`, borrowed).
-pub(super) fn decl_ngen_to_core<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
+/// The native elaborator's generator and next macro scope become those of the Core state `state` (an `ST.Ref`, borrowed).
+pub(super) fn counters_to_core<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean::CoreState>>) -> R<()> {
     let g = decl_ngen(&mut rt.host);
+    let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
     state.modify(rt, |st| {
         let mut st = st.into_mut();
         st.set_aux_decl_n_gen(g);
+        st.set_next_macro_scope(next);
         (st.into_obj(), ())
     })
+}
+/// Go on for Lean code in `CoreM` that calls the native elaborator: in its reader's quotation context and macro scope
+/// (`cctx`), from the counters of its state `csref`. For `leave_core`.
+pub(super) fn enter_core<C: Core>(rt: &mut Rt<H<C>>, cctx: Ref<'_, lean::CoreContext>, csref: Ref<'_, StRef<lean::CoreState>>) -> R<crate::elab::hygiene::NativeReader> {
+    let scope = super::macro_scope(cctx.to_cold().curr_macro_scope())?;
+    counters_from_core(&mut rt.host, csref)?;
+    let context = super::syntax::native_name_ref(&mut rt.host, cctx.to_cold().quot_context());
+    Ok(rt.elab().enter_lean_reader(Some(context), scope))
+}
+/// `f` between `enter_core` and `leave_core`, whatever it returns.
+pub(super) fn in_core<C: Core, T>(
+    rt: &mut Rt<H<C>>, cctx: Ref<'_, lean::CoreContext>, csref: Ref<'_, StRef<lean::CoreState>>, f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
+) -> R<T> {
+    let outer = enter_core(rt, cctx, csref)?;
+    let result = f(rt);
+    let left = leave_core(rt, csref, outer);
+    let result = result?;
+    left.map(|()| result)
+}
+/// Return to the Lean code of `enter_core`: its state gets the counters.
+pub(super) fn leave_core<C: Core>(rt: &mut Rt<H<C>>, csref: Ref<'_, StRef<lean::CoreState>>, outer: crate::elab::hygiene::NativeReader) -> R<()> {
+    rt.elab().leave_lean_reader(outer);
+    counters_to_core(rt, csref)
 }
 /// The environment of the Core state `csref` holds, owned.
 pub(super) fn state_env(csref: Ref<'_, StRef<lean::CoreState>>) -> Obj {
@@ -2610,9 +2641,16 @@ pub(super) fn find_fast_kexpr<C: Core>(rt: &mut Rt<H<C>>, root: Expr, pred: supe
     Ok(Obj::none())
 }
 
-/// `evalTactic stx` in the caller's `TacticM` (`tctx`, `goals_ref`, `t`): the elaborator's tactic, on the goals of
+/// Run a native tactic body (`run`) in the caller's `TacticM` (`tctx`, `goals_ref`, `t`), on the goals of
 /// `Tactic.State`.
-fn eval_tactic_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, tctx: Ref<'_, lean::TacticContext>, goals_ref: Ref<'_, StRef<List<lean::MVarId>>>, t: TermRefs<'_>) -> R<Obj<IoResult<Any>>> {
+fn eval_tactic_with<C: Core>(
+    rt: &mut Rt<H<C>>,
+    stx: Ref<'_, lean::Syntax>,
+    tctx: Ref<'_, lean::TacticContext>,
+    goals_ref: Ref<'_, StRef<List<lean::MVarId>>>,
+    t: TermRefs<'_>,
+    run: impl FnOnce(&mut crate::elab::Elab<C>, &crate::syntax::Syntax, &mut crate::elab::tactic::Goals) -> crate::meta::R<()>,
+) -> R<Obj<IoResult<Any>>> {
     let old = t.enter(rt)?;
     let stx = entered_try!(rt, old, super::syntax::of_lean(&mut rt.host, stx.erase()));
     // `Tactic.State` has one field, so its reference holds the goal list itself.
@@ -2629,7 +2667,7 @@ fn eval_tactic_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, tctx: 
         super::traces::with_core_traces(rt, t.m.csref, |rt|
             super::options::with_core(rt, t.m.cctx, t.m.csref, |e| {
                 let lctx = e.m.lctx();
-                e.with_tactic_context(lctx, |e| e.eval_tactic(&stx, &mut goals))
+                e.with_tactic_context(lctx, |e| run(e, &stx, &mut goals))
             })).and_then(|r| r))).and_then(|r| r);
     if let Some(reference) = outer_ref { rt.elab().reference = reference; }
     let r = r.and_then(|r| commit_command_aux(rt, t.m.cctx, t.m.csref).map(|c| r.and_then(|x| c.map(|()| x))));
@@ -2650,6 +2688,12 @@ fn eval_tactic_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, tctx: 
         Ok(()) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(0))),
         Err(e) => caller.ex_result(rt, e),
     }
+}
+
+/// `evalTactic stx` in the caller's `TacticM` (`tctx`, `goals_ref`, `t`): the elaborator's tactic, on the goals of
+/// `Tactic.State`.
+fn eval_tactic_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, tctx: Ref<'_, lean::TacticContext>, goals_ref: Ref<'_, StRef<List<lean::MVarId>>>, t: TermRefs<'_>) -> R<Obj<IoResult<Any>>> {
+    eval_tactic_with(rt, stx, tctx, goals_ref, t, |e, stx, goals| e.eval_tactic(stx, goals))
 }
 
 /// The native elaborator's metavariable error registrations made since `mark`, into the Lean caller's term state (the
@@ -3069,7 +3113,18 @@ enum CommandEntry {
 fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cctx: Ref<'_, lean::CommandContext>, csref: Ref<'_, StRef<lean::CommandState>>, entry: CommandEntry) -> R<Obj<IoResult<Any>>> {
     let stx = super::parser::stx_of(&mut rt.host, syntax)?;
     let suppress = cctx.suppress_elab_errors();
-    csref.with_value(rt, |st| super::advance_macro_scope(st.next_macro_scope()))?;
+    // The command goes on in the caller's quotation context, from its state's contexts and macro scopes, and the state gets
+    // those after it.
+    let module = rt.elab().module;
+    let (caller, reader) = {
+        use crate::elab::hygiene::{enter_command_state, CommandQuotation, Contexts};
+        let state = csref.get_owned();
+        let state = state.borrow();
+        let context = cctx.quot_context().get().map(|name| super::syntax::native_name_ref(&mut rt.host, name));
+        let (scope, next) = (super::macro_scope(cctx.curr_macro_scope())?, super::macro_scope(state.next_macro_scope())?);
+        let used = Contexts::of_names(state.used_quot_ctxts());
+        (enter_command_state(module, CommandQuotation { used, next }), rt.elab().enter_lean_reader(context, scope))
+    };
     // The Lean caller's state, which it goes on with whatever the command does (its declarations keep the engine's
     // terms: `Elab::reset` defers to the command the Lean code runs in).
     let outer = rt.host.sync.suspend_command();
@@ -3098,8 +3153,10 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     let enabled = rt.elab().info.enabled;
     let outer_info = std::mem::take(&mut rt.elab().info);
     rt.elab().info.enabled = enabled;
-    let outer_scope_options = rt.elab().command.scope.options.clone();
-    let r = forwarded_command(rt, syntax, cctx, csref, &stx, entry);
+    let caller_scopes = super::scopes::enter_state(rt, csref);
+    let outer_declaration = rt.elab().suspend_declaration();
+    rt.elab().term_reader = super::term_reader::TermReader::of_command(cctx);
+    let r = forwarded_command(rt, syntax, cctx, csref, &stx, entry, &outer_info.assignment);
     rt.elab().info = outer_info;
     rt.elab().m.engine().restore_command_settings(outer_meta_settings);
     rt.elab().m.engine().leave_tactic_scope(outer_scope);
@@ -3114,16 +3171,21 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     state::resume_command(rt, outer);
     // The scopes the elaborator leaves are the caller's.
     let scopes = super::scopes::all(rt);
-    // `forwarded_command`'s `with_native_from` restored `m.opts()` to the outer command's; restore
-    // `scope.options` so `options::caller(rt)` stays in sync with `m.opts()`.
-    rt.elab().command.scope.options = outer_scope_options;
+    super::scopes::leave_state(rt, csref, caller_scopes, scopes.as_ref().ok());
+    rt.elab().resume_declaration(outer_declaration);
     let (scopes, set) = match scopes {
         Ok(l) => (Ok(()), Some(l)),
         Err(e) => (Err(e), None),
     };
+    let used = super::used_quot_ctxts(rt);
+    let next = Obj::<Nat>::of_u64(crate::elab::hygiene::next_scope());
+    rt.elab().leave_lean_reader(reader);
+    crate::elab::hygiene::leave_command_state(caller);
+    let used = used?;
     csref.modify(rt, |st| {
         let mut st = st.into_mut();
-        st.set_next_macro_scope(Obj::<Nat>::small(crate::elab::hygiene::next_scope() as usize));
+        st.set_used_quot_ctxts(used);
+        st.set_next_macro_scope(next);
         if let Some(l) = set { st.set_scopes(l); }
         (st.into_obj(), ())
     })?;
@@ -3145,7 +3207,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
 /// The command `stx` elaborated for the Lean caller of `elab_command` (its arguments `a`), in the namespace and
 /// visibility of the caller's innermost scope: its kernel diagnostic, if the kernel refused a declaration.
 /// Its info trees and parser entries are the caller's.
-fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>, cctx: Ref<'_, lean::CommandContext>, csref: Ref<'_, StRef<lean::CommandState>>, stx: &crate::parse::stx::Stx, entry: CommandEntry) -> R<crate::meta::R<Option<crate::core::KernelReport>>> {
+fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>, cctx: Ref<'_, lean::CommandContext>, csref: Ref<'_, StRef<lean::CommandState>>, stx: &crate::parse::stx::Stx, entry: CommandEntry, caller_holes: &crate::elab::info_tree::InfoAssignment) -> R<crate::meta::R<Option<crate::core::KernelReport>>> {
     super::take_up_before_native(rt, csref)?;
     let state = csref.get_owned();
     let env = state.borrow().env().to_owned();
@@ -3171,7 +3233,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     let parser0 = rt.elab().effects.parser.len();
     // A refusal of the kernel's before this command is not its.
     drop(rt.elab().m.take_kernel_report());
-    super::info::freeze_command_trees(rt, csref)?;
+    super::info::freeze_command_trees(rt, csref, caller_holes)?;
     let trees0 = rt.elab().info.trees.len();
     rt.elab().info_readers += 1;
     // The command's records are in a layer of its own, in the caller's environment once it returns.
@@ -3746,7 +3808,9 @@ fn set_computed_fields_of<C: Core>(rt: &mut Rt<H<C>>, computed: Ref<'_, Array<Pr
         blocks.push((ind, fields));
     }
     let before = rt.elab().effects.consts.len();
-    let r = entered_try!(rt, old, for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines)))).and_then(|r| r));
+    let r = entered_try!(rt, old, in_core(rt, m.cctx, m.csref, |rt| {
+        for_core_state(rt, m.csref, |rt| super::overlay::with(rt, env, |rt| Ok(rt.elab().lean_computed_fields(&blocks, &inlines)))).and_then(|r| r)
+    }));
     let names: Vec<crate::name::Name> = rt.elab().effects.consts[before..].iter().map(|c| c.name).collect();
     super::env::added_constants(rt, &names, m.csref)?;
     if let Err(e) = r {
@@ -3770,12 +3834,11 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
             rt.elab().m.st_ref().names.display(n).to_string()
         }
     };
-    entered_try!(rt, old, decl_ngen_from_core(&mut rt.host, m.csref));
     let exporting = m.csref.with_value(rt, |st| super::env::Env::lean(st.env()).exporting());
     // Marked in the caller's environment, after what it went back from left (`for_core_state`).
     // Enter the caller's message log so `warn_if_uses_sorry` sees errors logged in `m.csref`.
     let saved_msgs = super::messages::enter(rt, super::messages::Caller::Core(m.csref.to_owned()));
-    let aux_res = for_core_state(rt, m.csref, |rt| {
+    let aux_res = in_core(rt, m.cctx, m.csref, |rt| for_core_state(rt, m.csref, |rt| {
         let e = rt.elab();
         let before = e.aux_decls.len();
         // The caller's flag, which `mkAuxLemma` reads (`isExporting`) for its cache key and the lemma's visibility; its
@@ -3785,11 +3848,10 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
         let r = e.mk_aux_theorem_kind(ty, value, zeta, &kind, base, cache);
         e.set_exporting(exporting);
         (r, before)
-    });
+    }));
     let leave_msgs = super::messages::leave(rt, saved_msgs);
     let (r, before) = entered_try!(rt, old, leave_msgs.and(aux_res));
     let names: Vec<crate::name::Name> = rt.elab().aux_decls[before..].iter().map(|d| d.name).collect();
-    decl_ngen_to_core(rt, m.csref)?;
     super::env::added_constants(rt, &names, m.csref)?;
     let r = match r {
         Ok(r) => r,
@@ -4405,6 +4467,28 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
+    /// Lean's builtin `calc` tactic elaborator (`Tactic.evalCalc (stx)` in `TacticM`, as Lean code calls it
+    /// when a custom `calc` tactic elaborator delegates): run the native `calc` elaborator when `stx` is a
+    /// `Lean.calcTactic` node, else fall back to stock's `throwUnsupportedSyntax`.
+    fn eval_calc[C: Core](rt: H<C>) for lean_rt::overrides::TacticEvalCalc => (stx, tac, goals, tctx, tsref, ctx, sref, cctx, csref, w) -> Obj<IoResult<Any>> {
+        let t = TermRefs { tctx, tsref, m: MetaRefs { ctx, sref, cctx, csref } };
+        if !t.m.native(rt) { return rt.fallback_fn((stx, tac, goals, tctx, tsref, ctx, sref, cctx, csref, w)); }
+        let is_calc = match stx.borrow().view() {
+            lean_rt::views::SyntaxView::Node(n) => {
+                n.args().len() == 2
+                    && super::syntax::native_name_ref(&mut rt.host, n.kind()) == rt.host.elab_ref().k.tactic_calc
+            }
+            _ => false,
+        };
+        if !is_calc { return rt.fallback_fn((stx, tac, goals, tctx, tsref, ctx, sref, cctx, csref, w)); }
+        let elab_name = super::syntax::native_name_ref(&mut rt.host, tac.elaborator());
+        with_term_state(rt, tsref, |rt| eval_tactic_with(rt, stx.borrow(), tac, goals, t, |e, stx, goals| {
+            e.eval_calc_stx(stx, Some(elab_name), goals)
+        }))
+    }
+}
+
+lean_rt::prim! {
     /// `Term.elabTerm (stx) (expectedType?) (catchExPostpone implicitLambda)` in `TermElabM`.
     fn elab_term[C: Core](rt: H<C>) for lean_rt::overrides::TermElabTerm => (stx, expected, catch, implicit, tctx, tsref, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::Expr>> {
         let t = TermRefs { tctx, tsref, m: MetaRefs { ctx, sref, cctx, csref } };
@@ -4446,6 +4530,9 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Command.elabCommand (stx)` in `CommandElabM`.
     fn elab_command[C: Core](rt: H<C>) for lean_rt::overrides::CommandElabCommand => (stx, cctx, csref, w) -> Obj<IoResult<Any>> {
+        if let Some(elaborator) = super::scopes::start_elaborator(rt, csref) {
+            return rt.apply_obj(elaborator, [stx.erase(), cctx.to_owned().erase(), csref.to_owned().erase(), Obj::scalar(0)]);
+        }
         if !elaborates_command_in(rt, csref) { return rt.fallback_fn((stx, cctx, csref, w)); }
         elab_command_of(rt, stx.borrow(), cctx, csref, CommandEntry::Command)
     }
@@ -4733,6 +4820,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(mk_forall_fvars::<C>());
     rt.over_sig(mk_aux_theorem::<C>());
     rt.over_sig(eval_tactic::<C>());
+    rt.over_sig(eval_calc::<C>());
     rt.over_sig(elab_term::<C>());
     rt.over_sig(elab_do::<C>());
     rt.over_sig(run_fixed_term::<C>());

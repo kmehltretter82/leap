@@ -5072,6 +5072,24 @@ impl<T> Obj<crate::view::Array<T>> {
 }
 
 impl Obj<crate::view::Str> {
+    /// Build a string of exactly `bytes` UTF-8 bytes directly in its Lean allocation.
+    pub fn string_from_parts(bytes: usize, emit: impl FnOnce(&mut dyn FnMut(&str))) -> Self {
+        assert!(bytes < isize::MAX as usize - std::mem::size_of::<StringHeader>());
+        let mut out = Obj(alloc_string_cap(b"", bytes + 1, 0), std::marker::PhantomData);
+        let (header, buf) = out.string_parts_mut();
+        let mut len = 0;
+        emit(&mut |s| {
+            let end = len + s.len();
+            buf[len..end].write_copy_of_slice(s.as_bytes());
+            len = end;
+            header.length += s.chars().count();
+        });
+        assert_eq!(len, bytes);
+        buf[len].write(0);
+        header.size = len + 1;
+        out
+    }
+
     /// Ensure a string is exclusive, copying it (and preserving its linearity mark) if shared.
     pub(crate) fn string_unshared(self) -> Self {
         if self.is_exclusive() {

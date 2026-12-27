@@ -1584,6 +1584,7 @@ pub struct DepthScope {
 pub(crate) struct SavedCommandSettings {
     opts: Opts,
     lctx: Ctx,
+    user_names: MVarNames,
     postponed: PostponedList,
     depth: u32,
     native_mctx_scopes: Vec<u64>,
@@ -1982,6 +1983,10 @@ pub struct Meta {
     next_state_id: u64,
     /// Results of `instantiate_mvars` by term, with the assignment and undo epochs they were computed in.
     imv_memo: memo::ImvMemo,
+    /// Outer-normalized, unresolvable delayed-pending metavariables, valid while `undo_epoch`
+    /// matches and no trail entry since `trail_len` modifies a metavariable in `[min_mvar, max_mvar]`
+    /// (or any level metavariable when `has_lmvar` holds).
+    pub(super) pending_norm: FxHashMap<u32, inst::PendingNorm>,
     /// Changes on every change of the assignments other than a new assignment: undoing, overwriting, or a
     /// change from outside. Between two values of `undo_epoch` assignments only grow.
     pub undo_epoch: u64,
@@ -2047,8 +2052,12 @@ pub struct Meta {
     /// The records `add_entry` added since each open overlay (`Core::enter_entries`) began, innermost last, each with
     /// its layer: what the native run itself added, which stays when the overlay's entries go.
     pub overlay_entries: Vec<Vec<(crate::record::RecordLayer, crate::record::Record)>>,
-    /// Top-level simp-only overlay state, lazily promoted on any non-overlay mutation.
-    pub(crate) simp_only_overlay: Option<localinst::SimpOnlyOverlay>,
+    /// Pre-overlay snapshots and applied payloads for each full or promoted overlay (`Core::enter_entries`),
+    /// so `select_record_layers` can replay outer journals underneath active overlays. Unpromoted top-level
+    /// simp-only overlays live in `simp_only_overlay` and are moved into `open_overlays[0]` on promotion.
+    pub(crate) open_overlays: crate::shared::Shared<Vec<layers::OpenOverlay>>,
+    /// Top-level simp-only overlay state, lazily promoted into `open_overlays[0]` on any non-overlay mutation.
+    pub(crate) simp_only_overlay: Option<localinst::LightSaved>,
     /// The environment layer of the records taken now, and whether the layer has taken one.
     pub record_layer: crate::record::RecordLayer,
     pub layer_used: bool,
@@ -2312,6 +2321,7 @@ impl Meta {
             next_state_id: 1,
             // These integer tables also use epoch zero for empty entries.
             imv_memo,
+            pending_norm: FxHashMap::default(),
             undo_epoch,
             undo_floors: Vec::new(),
             whnf_memo,
@@ -2346,6 +2356,7 @@ impl Meta {
             kernel_preinstalled: Default::default(),
             ws_kernel_preinstalled: Default::default(),
             overlay_entries: Vec::new(),
+            open_overlays: Default::default(),
             overlay_touched: Vec::new(),
             simp_only_overlay: None,
             record_layer: crate::record::MODULE_LAYER,
@@ -2448,6 +2459,7 @@ impl Meta {
         self.whnf_memo.clear();
         self.infer_memo.clear();
         self.imv_memo.clear(self.imv_epoch(), self.undo_epoch);
+        crate::shared::clear_map(&mut self.pending_norm);
         self.view_epoch += 1;
         self.stashed_views = [None, None, None];
         self.zeta_delta = true;
@@ -2491,6 +2503,7 @@ impl Meta {
         SavedCommandSettings {
             opts: self.opts,
             lctx: self.lctx,
+            user_names: std::mem::take(&mut self.user_names),
             postponed: std::mem::take(&mut self.postponed),
             depth: self.depth,
             native_mctx_scopes: std::mem::take(&mut self.native_mctx_scopes),
@@ -2510,6 +2523,7 @@ impl Meta {
         let prev_cache = self.cache_settings();
         self.opts = saved.opts;
         self.lctx = saved.lctx;
+        self.user_names = saved.user_names;
         self.postponed = saved.postponed;
         self.depth = saved.depth;
         self.native_mctx_scopes = saved.native_mctx_scopes;
@@ -2585,7 +2599,13 @@ impl Meta {
 
     /// A constant visible to the elaborator.
     pub fn find(&self, n: Name) -> Option<&crate::env::Const> {
-        self.find_in::<false>(n)
+        self.find_in::<false, false>(n)
+    }
+
+    /// A constant visible in the non-exporting environment (`isExporting == false`), ignoring any
+    /// enclosing native `View::Public` or `View::Exported` scope.
+    pub fn find_non_exporting(&self, n: Name) -> Option<&crate::env::Const> {
+        self.find_in::<false, true>(n)
     }
 
     /// Whether `find(n)` would return `Some(_)`, noting the lookup as `find` does, without decoding the constant.
@@ -2594,32 +2614,37 @@ impl Meta {
     }
 
     pub(crate) fn find_kernel(&self, n: Name) -> Option<&crate::env::Const> {
-        self.find_in::<true>(n)
+        self.find_in::<true, true>(n)
     }
 
     /// Whether `find_kernel(n)` would return `Some(_)`, without decoding the constant or noting the lookup.
     pub(crate) fn contains_kernel(&self, n: Name) -> bool {
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
-                return entry.get(self.exported_lookup).is_some();
+                return entry.get(false).is_some();
             }
             return seen.is_some();
         }
         if !self.aux.is_empty() && let Some(entry) = self.aux.entry(n) {
-            return entry.get(self.exported_lookup).is_some();
+            return entry.get(false).is_some();
         }
-        !self.is_hidden(n) && (self.seen_form::<true>(n).is_some()
-            || self.pending_nested(n, self.exported_lookup).is_some())
+        !self.is_hidden(n) && (self.seen_form_non_exporting::<true>(n).is_some()
+            || self.pending_nested(n, false).is_some())
     }
 
     /// What [`Meta::find`] of `n` finds, decided without decoding it, noting the lookup as `find` does.
     pub fn resolve(&self, n: Name) -> Option<Resolved<'_>> {
-        self.resolve_in::<false>(n)
+        self.resolve_in::<false, false>(n)
+    }
+
+    /// What [`Meta::find_non_exporting`] of `n` finds, as [`Meta::resolve`].
+    pub fn resolve_non_exporting(&self, n: Name) -> Option<Resolved<'_>> {
+        self.resolve_in::<false, true>(n)
     }
 
     /// What [`Meta::find_kernel`] of `n` finds, as [`Meta::resolve`].
     pub fn resolve_kernel(&self, n: Name) -> Option<Resolved<'_>> {
-        self.resolve_in::<true>(n)
+        self.resolve_in::<true, true>(n)
     }
 
     /// The constant a resolution found.
@@ -2631,17 +2656,18 @@ impl Meta {
         }
     }
 
-    fn find_in<const KERNEL: bool>(&self, n: Name) -> Option<&crate::env::Const> {
-        let r = self.resolve_in::<KERNEL>(n)?;
+    fn find_in<const KERNEL: bool, const NON_EXPORTING: bool>(&self, n: Name) -> Option<&crate::env::Const> {
+        let r = self.resolve_in::<KERNEL, NON_EXPORTING>(n)?;
         Some(self.materialize(r))
     }
 
     /// The one lookup of a name behind `find`, `contains` and `resolve`: the branch view, the current declaration's
     /// auxiliary declarations, the hidden target, then the constant index as the declaration sees it.
-    fn resolve_in<const KERNEL: bool>(&self, n: Name) -> Option<Resolved<'_>> {
+    fn resolve_in<const KERNEL: bool, const NON_EXPORTING: bool>(&self, n: Name) -> Option<Resolved<'_>> {
+        let exported = !NON_EXPORTING && self.exported_lookup;
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux(entry).map(Resolved::Aux);
+                return self.find_aux(entry, exported).map(Resolved::Aux);
             }
             if self.searching > 0 {
                 self.searched_hidden.set(true);
@@ -2652,7 +2678,7 @@ impl Meta {
         if !self.aux.is_empty()
             && let Some(entry) = self.aux.entry(n)
         {
-            return self.find_aux(entry).map(Resolved::Aux);
+            return self.find_aux(entry, exported).map(Resolved::Aux);
         }
         if self.is_hidden(n) {
             if self.searching > 0 {
@@ -2660,11 +2686,16 @@ impl Meta {
             }
             return None;
         }
-        if let Some((i, axiom)) = self.seen_form::<KERNEL>(n) {
+        let found = if NON_EXPORTING {
+            self.seen_form_non_exporting::<KERNEL>(n)
+        } else {
+            self.seen_form::<KERNEL>(n)
+        };
+        if let Some((i, axiom)) = found {
             self.note_find(n);
             return Some(Resolved::Indexed { i, axiom });
         }
-        self.pending_nested(n, self.exported_lookup).map(Resolved::Aux)
+        self.pending_nested(n, exported).map(Resolved::Aux)
     }
 
     /// Nested constants are part of the proof's installation. An earlier
@@ -2715,7 +2746,7 @@ impl Meta {
     pub fn const_kind_tag(&self, n: Name) -> Option<u8> {
         if self.branch_viewing && let Some(&seen) = self.branch_view.get(&n) {
             if let Some(entry) = self.branch_aux(n) {
-                return self.find_aux(entry).map(|c| c.kind.tag());
+                return self.find_aux(entry, self.exported_lookup).map(|c| c.kind.tag());
             }
             if self.searching > 0 {
                 self.searched_hidden.set(true);
@@ -2724,7 +2755,7 @@ impl Meta {
                 .map(|i| self.env.kind_tag(&self.st, i));
         }
         if !self.aux.is_empty() && let Some(entry) = self.aux.entry(n) {
-            return self.find_aux(entry).map(|c| c.kind.tag());
+            return self.find_aux(entry, self.exported_lookup).map(|c| c.kind.tag());
         }
         if self.is_hidden(n) {
             if self.searching > 0 {
@@ -2753,13 +2784,13 @@ impl Meta {
     /// `find` of an auxiliary declaration of the current declaration; out of line, so that `find` stays small where
     /// every caller inlines it.
     #[inline(never)]
-    fn find_aux<'a>(&self, entry: &'a aux::Entry) -> Option<&'a crate::env::Const> {
+    fn find_aux<'a>(&self, entry: &'a aux::Entry, exported: bool) -> Option<&'a crate::env::Const> {
         // A result that read it must not be shared: later declarations see the stock constant.
         if self.searching > 0 {
             self.searched_hidden.set(true);
         }
         self.found.borrow_mut().aux = true;
-        entry.get(self.exported_lookup)
+        entry.get(exported)
     }
     /// The hidden constants: the target, then the constants its command added (`set_hidden`'s list).
     pub fn hidden_names(&self) -> impl Iterator<Item = Name> + '_ {

@@ -10,6 +10,8 @@ When a new release goes out, it will support at least one (the current latest) L
 
 A leap version is released for all maintained Lean versions together: `main`'s and those on the list of old-version branches below. It carries the same fixes and improvements on each of them, except for changes that only concern one Lean version.
 
+Lean's patch releases (`4.37.0`, `4.37.1`) share one leap release as long as Lean's own code is the same in them. leap follows the patch version the project pins.
+
 ## Branches
 
 `main` builds the newest released Lean version. When `main` moves to a new Lean version, the previous one continues on a `lean-X.Y` branch. The next Lean version is being prepared on the `next` branch before its release; it tracks upstream Lean developments and adapts to them quickly.
@@ -40,3 +42,4 @@ Where leap differs from stock Lean on purpose, it is for soundness or for an hon
 - **Published definitions are always kernel checked.** Stock Lean can skip the kernel check of a definition through `debug.skipKernelTC` or `addDeclWithoutChecking`. leap still checks every safe, total definition it publishes, so nothing unchecked enters an environment.
 - **Kernel heartbeats count only work done.** leap's kernel charges heartbeats for the checking work it performs and adds no timeouts to match stock's counts. A check that times out in stock Lean can complete within the same budget in leap.
 - **A refused inductive declaration leaves nothing behind.** When a metaprogram catches the error of a refused inductive declaration, stock Lean can leave its namespace and a placeholder axiom in the environment; leap leaves neither.
+- **`grind` skips printing hidden pattern suggestions.** With `grind.param.codeAction` off, leap infers the same patterns and picks the same theorem, but a project's custom printers do not run for discarded suggestion text. This can save heartbeats. Attribute suggestions and enabled parameter suggestions still use Lean's printers.

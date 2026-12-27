@@ -1430,6 +1430,238 @@ fn an_unwritable_cache_folder_is_a_plain_error() {
     }
 }
 
+/// Projects pinned to different Lean patch releases listed in `leap/lean-meta/lean-patches.tsv` share one leap
+/// binary and one user cache without cross-contaminating elaboration results, executables, or child processes.
+#[test]
+fn lean_patch_version_selection_and_cache_isolation() {
+    use std::fs;
+    let patches = lean_rt::patches::PATCHES;
+    if patches.len() < 2 {
+        return;
+    }
+    let base = patches[0];
+    let newest = *patches.last().unwrap();
+    let fixture = Project::temporary("lean-patches");
+    let root = &fixture.0;
+    let (leap, leap_home, real_elan) = leap_install(root);
+    // Provide a directory entry for every supported patch even on machines without the newest stock toolchain installed.
+    let elan = root.join("elan");
+    let elan_tc = elan.join("toolchains");
+    fs::create_dir_all(&elan_tc).unwrap();
+    for extra in ["bin", "settings.toml"] {
+        let src = real_elan.join(extra);
+        if src.exists() {
+            std::os::unix::fs::symlink(&src, elan.join(extra)).unwrap();
+        }
+    }
+    for patch in patches {
+        let name = format!("leanprover--lean4---v{}", patch.version);
+        let stock = real_elan.join("toolchains").join(&name);
+        if stock.is_dir() {
+            std::os::unix::fs::symlink(&stock, elan_tc.join(&name)).unwrap();
+        } else {
+            fs::create_dir_all(elan_tc.join(&name)).unwrap();
+        }
+    }
+    let src = "\
+import Lean
+#eval IO.println s!\"ELAB:{Lean.versionString}:{Lean.githash}:{Lean.openSSLVersion}:{Lean.openSSLLinkedVersion}\"
+def main : IO Unit :=
+  IO.println s!\"RUN:{Lean.versionString}:{Lean.githash}:{Lean.openSSLVersion}:{Lean.openSSLLinkedVersion}\"
+";
+    let mk_proj = |name: &str, tc: Option<&str>| {
+        let dir = root.join(name);
+        fs::create_dir(&dir).unwrap();
+        if let Some(tc) = tc {
+            fs::write(dir.join("lean-toolchain"), format!("{tc}\n")).unwrap();
+        }
+        fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"app\"\ndefaultTargets = [\"App\", \"app\"]\n[[lean_lib]]\nname = \"App\"\n[[lean_exe]]\nname = \"app\"\nroot = \"App\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("App.lean"), src).unwrap();
+        dir
+    };
+    let p_base = mk_proj("p_base", Some(&format!("leanprover/lean4:v{}", base.version)));
+    let p_newest = mk_proj("p_newest", Some(&format!("leanprover/lean4:v{}", newest.version)));
+    let p_default = mk_proj("p_default", None);
+    let p_bad = mk_proj("p_bad", Some("leanprover/lean4:v4.37.99"));
+
+    let run_in = |dir: &std::path::Path, args: &[&str]| {
+        let mut cmd = Command::new(&leap);
+        cmd.env("HOME", &leap_home)
+            .env("ELAN_HOME", &elan)
+            .env("LEAP_TOOLCHAIN", toolchain_set())
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAP_BUILD_CACHE")
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH")
+            .current_dir(dir)
+            .args(args);
+        let out = run_fixture_command(&mut cmd);
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    // `--version` follows the project's lean-toolchain, supports `-d`, defaults to newest, and notes an unsupported pin.
+    let (ok, out, err) = run_in(&p_base, &["--version"]);
+    assert!(ok && out.contains(&format!("Lean {}", base.version)), "base --version: {out}{err}");
+    let (ok, out, err) = run_in(&p_newest, &["--version"]);
+    assert!(ok && out.contains(&format!("Lean {}", newest.version)), "newest --version: {out}{err}");
+    let (ok, out, err) = run_in(&p_base, &["-d", p_newest.to_str().unwrap(), "--version"]);
+    assert!(ok && out.contains(&format!("Lean {}", newest.version)), "base -d newest --version: {out}{err}");
+    let (ok, out, err) = run_in(&p_default, &["--version"]);
+    assert!(ok && out.contains(&format!("Lean {}", newest.version)), "default --version: {out}{err}");
+    let (ok, out, err) = run_in(&p_bad, &["--version"]);
+    assert!(ok && out.contains(&format!("Lean {}", newest.version)) && err.contains("4.37.99") && err.contains(newest.version),
+        "unlisted patch --version should print version line and note unsupported pin: {out}{err}");
+
+    // Unlisted patch fails with a clear message naming every supported patch.
+    let (ok, out, err) = run_in(&p_bad, &["build"]);
+    let combined = format!("{out}{err}");
+    assert!(!ok, "unlisted patch should fail: {combined}");
+    assert!(combined.contains(base.version) && combined.contains(newest.version), "error should list supported patches: {combined}");
+
+    // Build base, then newest, then default in the SAME shared HOME user cache: each gets its own identity.
+    for (dir, patch) in [(&p_base, base), (&p_newest, newest), (&p_default, newest)] {
+        let (ok, out, err) = run_in(dir, &["build"]);
+        let ver_str = format!("{}, commit {}", patch.version, patch.githash);
+        let elab_want = format!("ELAB:{ver_str}:{}:{}:{}", patch.githash, patch.openssl_version, patch.openssl_version);
+        assert!(ok, "build in {} failed:\n{out}\n{err}", dir.display());
+        assert!(format!("{out}{err}").contains(&elab_want), "missing {elab_want:?} in {}:\n{out}\n{err}", dir.display());
+
+        let (ok, out, err) = run_in(dir, &["exe", "app"]);
+        let run_want = format!("RUN:{ver_str}:{}:{}:{}", patch.githash, patch.openssl_version, patch.openssl_version);
+        assert!(ok && out.contains(&run_want), "exe in {} expected {run_want:?}:\n{out}\n{err}", dir.display());
+
+        let (ok, out, err) = run_in(dir, &["export", "App"]);
+        let meta_want = format!("\"githash\":\"{}\",\"version\":\"{}\"", patch.githash, patch.version);
+        assert!(ok && out.contains(&meta_want), "export in {} expected {meta_want:?}:\n{out}\n{err}", dir.display());
+    }
+
+    // Running base's built executable directly from `p_newest`'s directory still preserves base's patch identity.
+    let mut direct = Command::new(p_base.join(".lake/build/bin/app"));
+    direct
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .current_dir(&p_newest);
+    let direct_out = run_fixture_command(&mut direct);
+    let direct_text = String::from_utf8_lossy(&direct_out.stdout);
+    let base_ver_str = format!("{}, commit {}", base.version, base.githash);
+    let base_run_want = format!("RUN:{base_ver_str}:{}:{}:{}", base.githash, base.openssl_version, base.openssl_version);
+    assert!(direct_out.status.success() && direct_text.contains(&base_run_want),
+        "direct exe run expected {base_run_want:?}, got:\n{direct_text}\n{}", String::from_utf8_lossy(&direct_out.stderr));
+
+    // `leap env lean --run` inside `p_newest` elaborates and runs under the newest patch.
+    let newest_ver_str = format!("{}, commit {}", newest.version, newest.githash);
+    fs::write(p_newest.join("Script.lean"), "def main : IO Unit := IO.println s!\"SCRIPT:{Lean.versionString}\"\n").unwrap();
+    let (ok, out, err) = run_in(&p_newest, &["env", "lean", "--run", "Script.lean"]);
+    let script_want = format!("SCRIPT:{newest_ver_str}");
+    assert!(ok && out.contains(&script_want),
+        "env lean --run in p_newest expected {script_want:?}, got:\n{out}\n{err}");
+
+    // A child `leap` spawned from inside a base-patch Lean process (`IO.Process`) targeting the newest-patch
+    // project must resolve its own `lean-toolchain` and never inherit the parent's patch identity.
+    let child_src = format!(
+        "def main : IO Unit := do\n  let out ← IO.Process.output {{ cmd := {:?}, args := #[\"-d\", {:?}, \"--version\"] }}\n  IO.println out.stdout\n",
+        leap.display().to_string(),
+        p_newest.display().to_string(),
+    );
+    fs::write(p_base.join("Child.lean"), child_src).unwrap();
+    let (ok, out, err) = run_in(&p_base, &["env", "lean", "--run", "Child.lean"]);
+    assert!(ok && out.contains(&format!("Lean {}", newest.version)),
+        "child leap spawned from base-patch Lean should report Lean {}, got:\n{out}\n{err}", newest.version);
+
+    // Language server (`leap serve`) in `p_newest` elaborates open documents under the newest patch.
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut lsp = Command::new(&leap)
+        .env("HOME", &leap_home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_TOOLCHAIN", toolchain_set())
+        .env("LAKE_NO_CACHE", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .current_dir(&p_newest)
+        .arg("serve")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn leap serve");
+    let mut lsp_in = lsp.stdin.take().unwrap();
+    let mut lsp_out = BufReader::new(lsp.stdout.take().unwrap());
+    let send_lsp = |w: &mut std::process::ChildStdin, msg: &serde_json::Value| {
+        let body = msg.to_string();
+        write!(w, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        w.flush().unwrap();
+    };
+    let read_lsp = |r: &mut BufReader<std::process::ChildStdout>| -> Option<serde_json::Value> {
+        let mut len: Option<usize> = None;
+        loop {
+            let mut line = String::new();
+            if r.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some(v) = trimmed.strip_prefix("Content-Length:") {
+                len = v.trim().parse().ok();
+            }
+        }
+        let mut buf = vec![0u8; len?];
+        r.read_exact(&mut buf).ok()?;
+        serde_json::from_slice(&buf).ok()
+    };
+    let root_uri = format!("file://{}", p_newest.canonicalize().unwrap().display());
+    let file_uri = format!("{root_uri}/App.lean");
+    send_lsp(&mut lsp_in, &serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "processId": null, "rootUri": root_uri, "capabilities": {} }
+    }));
+    while let Some(msg) = read_lsp(&mut lsp_out) {
+        if msg.get("id") == Some(&serde_json::json!(1)) {
+            break;
+        }
+    }
+    send_lsp(&mut lsp_in, &serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
+    send_lsp(&mut lsp_in, &serde_json::json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": { "textDocument": { "uri": file_uri, "languageId": "lean4", "version": 1, "text": src } }
+    }));
+    let lsp_want = format!("ELAB:{newest_ver_str}:{}:{}:{}", newest.githash, newest.openssl_version, newest.openssl_version);
+    let mut saw_diag = false;
+    let mut seen_diags = Vec::new();
+    while let Some(msg) = read_lsp(&mut lsp_out) {
+        if msg.get("method").and_then(|v| v.as_str()) == Some("textDocument/publishDiagnostics") {
+            let text = msg.to_string();
+            if text.contains(&lsp_want) {
+                saw_diag = true;
+                break;
+            }
+            seen_diags.push(text);
+            if seen_diags.len() >= 20 {
+                break;
+            }
+        }
+    }
+    send_lsp(&mut lsp_in, &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": null }));
+    let _ = read_lsp(&mut lsp_out);
+    send_lsp(&mut lsp_in, &serde_json::json!({ "jsonrpc": "2.0", "method": "exit", "params": null }));
+    drop(lsp_in);
+    let _ = lsp.wait();
+    assert!(saw_diag, "LSP in p_newest did not publish diagnostic containing {lsp_want:?}; saw: {seen_diags:?}");
+}
+
 /// An imported module's `initialize` runs inside the program's own process rather than before `run_module_main`
 /// forks: a child process spawned in an imported initializer can be communicated with and waited on from `main`
 /// (#746), initializer stdout/stderr appears in topological import order before `main`, a `BaseIO.asTask` started
@@ -1567,6 +1799,205 @@ def main : IO Unit := IO.println \"unreachable\"
     assert!(!leap_fail_text.contains("unreachable"), "leap fail output:\n{leap_fail_text}");
 }
 
+/// Under the module system (`module`), `leap exe` matches stock's `EmitC.emitInitFn (phases := .runtime)` and
+/// `EmitC.emitLegacyInitFn`: a `module` program skips `meta import`s and `meta initialize` declarations (while still
+/// running `public import` and `private import` runtime initializers), whereas a non-`module` program importing a
+/// `module` runs all imports and both runtime and `meta` initializers in `emitLegacyInitFn` order (#831).
+#[test]
+fn leap_exe_module_init_phases_match_stock() {
+    use std::fs;
+    let fixture = Project::temporary("exe-init-phases");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let lakefile = "\
+name = \"phases\"
+[[lean_lib]]
+name = \"MetaDep\"
+[[lean_lib]]
+name = \"TransMetaDep\"
+[[lean_lib]]
+name = \"TransRuntimeDep\"
+[[lean_lib]]
+name = \"RuntimeDep\"
+[[lean_lib]]
+name = \"PrivDep\"
+[[lean_lib]]
+name = \"MetaOnlyDep\"
+[[lean_exe]]
+name = \"modexe\"
+root = \"ModMain\"
+[[lean_exe]]
+name = \"legacyexe\"
+root = \"LegacyMain\"
+[[lean_exe]]
+name = \"impmodexe\"
+root = \"ImpModMain\"
+supportInterpreter = true
+";
+    let meta_dep = "\
+module
+
+initialize IO.println \"meta-dep-rt\"
+meta initialize IO.println \"meta-dep-meta\"
+";
+    let trans_meta_dep = "\
+module
+
+initialize IO.println \"trans-meta-rt\"
+meta initialize IO.println \"trans-meta-meta\"
+";
+    let trans_runtime_dep = "\
+module
+
+initialize IO.println \"trans-rt-rt\"
+meta initialize IO.println \"trans-rt-meta\"
+";
+    let runtime_dep = "\
+module
+
+public import TransRuntimeDep
+meta import TransMetaDep
+
+initialize IO.println \"runtime-dep-rt\"
+meta initialize IO.println \"runtime-dep-meta\"
+public initialize rtVal : Nat ← do
+  IO.println \"runtime-dep-val\"
+  return 11
+public meta initialize metaVal : Nat ← do
+  IO.println \"runtime-dep-meta-val\"
+  return 22
+";
+    let priv_dep = "\
+module
+
+initialize IO.println \"priv-dep-rt\"
+meta initialize IO.println \"priv-dep-meta\"
+";
+    let meta_only_dep = "\
+module
+
+meta initialize IO.println \"meta-only-meta\"
+";
+    let mod_main = "\
+module
+
+meta import MetaDep
+public import RuntimeDep
+import PrivDep
+
+initialize IO.println \"mod-main-rt\"
+meta initialize IO.println \"mod-main-meta\"
+
+public def main : IO Unit := do
+  IO.println s!\"mod-main:{rtVal}\"
+";
+    let legacy_main = "\
+import RuntimeDep
+
+initialize IO.println \"legacy-main\"
+
+def main : IO Unit := do
+  IO.println s!\"legacy-main:{rtVal}\"
+";
+    let imp_mod_main = "\
+module
+
+public import Lean
+public import PrivDep
+public import MetaOnlyDep
+
+public unsafe def main : IO Unit := do
+  IO.println \"before-import\"
+  Lean.initSearchPath (← Lean.findSysroot)
+  Lean.enableInitializersExecution
+  let _ ← Lean.importModules #[{ module := `PrivDep }, { module := `MetaOnlyDep }] {} (loadExts := true)
+  IO.println \"between-imports\"
+  Lean.enableInitializersExecution
+  let _ ← Lean.importModules #[{ module := `PrivDep }, { module := `MetaOnlyDep }] {} (loadExts := true)
+  IO.println \"after-import\"
+";
+    let files = [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("lakefile.toml", lakefile),
+        ("MetaDep.lean", meta_dep),
+        ("TransMetaDep.lean", trans_meta_dep),
+        ("TransRuntimeDep.lean", trans_runtime_dep),
+        ("RuntimeDep.lean", runtime_dep),
+        ("PrivDep.lean", priv_dep),
+        ("MetaOnlyDep.lean", meta_only_dep),
+        ("ModMain.lean", mod_main),
+        ("LegacyMain.lean", legacy_main),
+        ("ImpModMain.lean", imp_mod_main),
+    ];
+
+    let run_side = |dir: &std::path::Path, bin: &std::path::Path, is_leap: bool| {
+        fs::create_dir_all(dir).unwrap();
+        for (path, source) in files {
+            fs::write(dir.join(path), source).unwrap();
+        }
+        let run = |args: &[&str]| {
+            let mut cmd = Command::new(bin);
+            cmd.current_dir(dir)
+                .env("HOME", &leap_home)
+                .env("ELAN_HOME", &elan)
+                .env("LAKE_NO_CACHE", "1")
+                .env_remove("LEAN_PATH")
+                .env_remove("LEAP_LEAN_PATH")
+                .args(args);
+            if is_leap {
+                cmd.env("LEAP_BUILD_CACHE", run_cache())
+                    .env("LEAP_BUILD_LANES", "1");
+            }
+            run_fixture_command(&mut cmd)
+        };
+        let build = run(&["build", "modexe", "legacyexe", "impmodexe"]);
+        assert!(
+            build.status.success(),
+            "build failed (is_leap={is_leap}):\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let mod_out = run(&["exe", "modexe"]);
+        let legacy_out = run(&["exe", "legacyexe"]);
+        let imp_mod_out = run(&["exe", "impmodexe"]);
+        (mod_out, legacy_out, imp_mod_out)
+    };
+
+    let (stock_mod, stock_legacy, stock_imp_mod) = run_side(&root.join("stock"), &stock_lake, false);
+    let (leap_mod, leap_legacy, leap_imp_mod) = run_side(&root.join("leap"), &leap, true);
+
+    assert!(stock_mod.status.success(), "stock modexe failed: {}", String::from_utf8_lossy(&stock_mod.stderr));
+    assert_eq!(leap_mod.status.code(), stock_mod.status.code(), "modexe exit code mismatch");
+    let stock_mod_out = String::from_utf8_lossy(&stock_mod.stdout);
+    let leap_mod_out = String::from_utf8_lossy(&leap_mod.stdout);
+    assert_eq!(leap_mod_out, stock_mod_out, "modexe output mismatch");
+    assert_eq!(
+        leap_mod_out,
+        "trans-rt-rt\nruntime-dep-rt\nruntime-dep-val\npriv-dep-rt\nmod-main-rt\nmod-main:11\n"
+    );
+
+    assert!(stock_legacy.status.success(), "stock legacyexe failed: {}", String::from_utf8_lossy(&stock_legacy.stderr));
+    assert_eq!(leap_legacy.status.code(), stock_legacy.status.code(), "legacyexe exit code mismatch");
+    let stock_legacy_out = String::from_utf8_lossy(&stock_legacy.stdout);
+    let leap_legacy_out = String::from_utf8_lossy(&leap_legacy.stdout);
+    assert_eq!(leap_legacy_out, stock_legacy_out, "legacyexe output mismatch");
+    assert_eq!(
+        leap_legacy_out,
+        "trans-rt-rt\ntrans-rt-meta\ntrans-meta-rt\ntrans-meta-meta\nruntime-dep-rt\nruntime-dep-val\nruntime-dep-meta\nruntime-dep-meta-val\nlegacy-main\nlegacy-main:11\n"
+    );
+
+    assert!(stock_imp_mod.status.success(), "stock impmodexe failed: {}", String::from_utf8_lossy(&stock_imp_mod.stderr));
+    assert_eq!(leap_imp_mod.status.code(), stock_imp_mod.status.code(), "impmodexe exit code mismatch");
+    let stock_imp_mod_out = String::from_utf8_lossy(&stock_imp_mod.stdout);
+    let leap_imp_mod_out = String::from_utf8_lossy(&leap_imp_mod.stdout);
+    assert_eq!(leap_imp_mod_out, stock_imp_mod_out, "impmodexe output mismatch");
+    assert_eq!(
+        leap_imp_mod_out,
+        "priv-dep-rt\nbefore-import\npriv-dep-meta\nmeta-only-meta\nbetween-imports\nafter-import\n"
+    );
+}
+
 /// Ordinary Lean code in `modifyEnv fun env => …` takes `Core.State` out of its `ST.Ref` before invoking the closure;
 /// reading an extension whose imported state has not been built yet enters `build_module_environment`, which must
 /// succeed while the `Core.State` cell is empty and match stock Lean.
@@ -1646,4 +2077,283 @@ theorem use_modify_env (n : Nat) : myTag n = myTag n := by
     let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     assert!(out.status.success(), "leap build failed\n{text}");
     assert!(text.contains("entries=[fromMid, seen_1] ns=true"), "unexpected leap output:\n{text}");
+}
+
+#[test]
+fn kernel_shares_inference_under_distant_binders() {
+    check_project(&[("Aeneas", include_str!("../fixtures/shared_under_binders.lean"))]);
+}
+
+/// `evalConst` of a function of the running command gets the version that takes boxed arguments.
+#[test]
+fn eval_const_passes_boxed_arguments() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/eval_const_boxed.lean"))]);
+}
+
+/// The same once a name that ran was declared again, when the functions of an evaluation get names of their own.
+#[test]
+fn eval_const_passes_boxed_arguments_after_a_redeclaration() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/eval_const_boxed_redeclared.lean"))]);
+}
+
+/// `lean --githash` / `-g` and `lake env` (inside and outside a workspace, with and without a command,
+/// fetching pinned git deps, creating a missing manifest, `-d DIR`, and running workspace executables)
+/// must match stock Lean / Lake.
+#[test]
+fn lean_githash_and_lake_env_match_stock() {
+    use std::fs;
+    use std::path::Path;
+    let fixture = Project::temporary("leap-githash-lake-env");
+    let root = &fixture.0;
+    let (_leap, leap_home, elan) = leap_install(root);
+    let stock_bin = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let stock_lean = stock_bin.join("lean");
+    let stock_lake = stock_bin.join("lake");
+
+    // Set up a toolchain-style bin/ directory matching the release layout:
+    // `bin/leap-elab` alongside relative symlinks `bin/lean -> leap-elab` and `bin/lake -> leap-elab`.
+    let leap_tc = root.join("leap-tc");
+    let leap_bin = leap_tc.join("bin");
+    fs::create_dir_all(&leap_bin).unwrap();
+    let leap_elab_src = PathBuf::from(env!("CARGO_BIN_EXE_leap-elab"));
+    let leap_elab = leap_bin.join("leap-elab");
+    if fs::hard_link(&leap_elab_src, &leap_elab).is_err() {
+        fs::copy(&leap_elab_src, &leap_elab).unwrap();
+    }
+    let leap_lean = leap_bin.join("lean");
+    let leap_lake = leap_bin.join("lake");
+    std::os::unix::fs::symlink("leap-elab", &leap_lean).unwrap();
+    std::os::unix::fs::symlink("leap-elab", &leap_lake).unwrap();
+    let launch_src = leap_elab_src.with_file_name("leap-launch");
+    if launch_src.is_file() {
+        let launch_dst = leap_bin.join("leap-launch");
+        if fs::hard_link(&launch_src, &launch_dst).is_err() {
+            fs::copy(&launch_src, &launch_dst).unwrap();
+        }
+    }
+
+    let run = |bin: &Path, cwd: &Path, args: &[&str], is_leap: bool, extra_env: &[(&str, &str)]| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .args(args)
+            .env("ELAN_HOME", &elan)
+            .env_remove("ELAN_TOOLCHAIN")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAN_SRC_PATH")
+            .env_remove("LEAN_GITHASH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_TOOLCHAIN", toolchain_set())
+                .env("LEAP_BUILD_CACHE", run_cache())
+                .env("LAKE_NO_CACHE", "1");
+        }
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        run_fixture_command(&mut cmd)
+    };
+
+    let parse_env_lines = |out: &[u8]| -> Vec<(String, String)> {
+        String::from_utf8_lossy(out)
+            .lines()
+            .map(|l| {
+                let (k, v) = l.split_once('=').unwrap_or_else(|| panic!("not KEY=VAL: {l:?}"));
+                (k.to_owned(), v.to_owned())
+            })
+            .collect()
+    };
+
+    // 1. `lean --githash` / `-g` and `lake env lean --githash` / `-g`:
+    //    unpinned directories use the default (newest) patch; directories pinned to `LEAN_TOOLCHAIN` match stock.
+    let stock_gh = run(&stock_lean, root, &["--githash"], false, &[]);
+    assert!(stock_gh.status.success());
+    let expected_gh = String::from_utf8_lossy(&stock_gh.stdout).into_owned();
+    assert!(!expected_gh.trim().is_empty());
+    let default_gh = format!("{}\n", lean_rt::patches::PATCHES.last().unwrap().githash);
+    let pinned_dir = root.join("pinned");
+    fs::create_dir_all(&pinned_dir).unwrap();
+    fs::write(pinned_dir.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+    for (dir, want) in [(root.as_path(), default_gh.as_str()), (pinned_dir.as_path(), expected_gh.as_str())] {
+        for (bin, args) in [
+            (&leap_lean, &["--githash"][..]),
+            (&leap_lean, &["-g"][..]),
+            (&leap_lake, &["env", "lean", "--githash"][..]),
+            (&leap_lake, &["env", "lean", "-g"][..]),
+        ] {
+            let out = run(bin, dir, args, true, &[]);
+            assert!(out.status.success(), "{args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(String::from_utf8_lossy(&out.stdout), want, "{args:?} mismatch in {}", dir.display());
+        }
+    }
+
+    // 2. `lake env` outside a Lake workspace (no command + `printenv LEAN_GITHASH`).
+    let empty_dir = root.join("empty");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let stock_base_out = run(&stock_lake, &empty_dir, &["env"], false, &[]);
+    let leap_base_out = run(&leap_lake, &empty_dir, &["env"], true, &[]);
+    assert!(stock_base_out.status.success());
+    assert!(leap_base_out.status.success(), "leap lake env outside ws failed: {}", String::from_utf8_lossy(&leap_base_out.stderr));
+    let stock_base = parse_env_lines(&stock_base_out.stdout);
+    let leap_base = parse_env_lines(&leap_base_out.stdout);
+    let stock_keys: Vec<&str> = stock_base.iter().map(|(k, _)| k.as_str()).collect();
+    let leap_keys: Vec<&str> = leap_base.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(leap_keys, stock_keys, "outside-workspace env keys differ");
+    fn get<'a>(rows: &'a [(String, String)], k: &str) -> &'a str {
+        rows.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str()).unwrap()
+    }
+    assert_eq!(get(&leap_base, "LEAN_GITHASH"), default_gh.trim());
+    assert_eq!(get(&leap_base, "LEAN_SYSROOT"), leap_tc.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LAKE_HOME"), leap_tc.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LEAN"), leap_lean.to_str().unwrap());
+    assert_eq!(get(&leap_base, "LAKE"), leap_lake.to_str().unwrap());
+    assert!(get(&leap_base, "PATH").split(':').next() == Some(leap_bin.to_str().unwrap()));
+    assert!(!get(&leap_base, "LEAN_PATH").is_empty());
+
+    // 3. Local git dependency repository to test `lake env true` fetching and `LEAN_PATH` ordering.
+    let dep_repo = root.join("dep-repo");
+    fs::create_dir_all(dep_repo.join("Dep")).unwrap();
+    fs::write(dep_repo.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+    fs::write(dep_repo.join("lakefile.toml"), "name = \"dep\"\n\n[[lean_lib]]\nname = \"Dep\"\n").unwrap();
+    fs::write(dep_repo.join("Dep.lean"), "def depVal : Nat := 42\n").unwrap();
+    let git = |cwd: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git(&dep_repo, &["init", "-b", "main"]);
+    git(&dep_repo, &["add", "."]);
+    git(&dep_repo, &["commit", "-m", "init"]);
+    let dep_rev = git(&dep_repo, &["rev-parse", "HEAD"]);
+
+    let setup_ws = |ws: &Path| {
+        fs::create_dir_all(ws).unwrap();
+        fs::write(ws.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+        fs::write(
+            ws.join("lakefile.toml"),
+            format!(
+                "name = \"app\"\n\n[[require]]\nname = \"dep\"\ngit = \"{}\"\nrev = \"main\"\n\n[[lean_lib]]\nname = \"App\"\n\n[[lean_exe]]\nname = \"appbin\"\nroot = \"Main\"\n",
+                dep_repo.display()
+            ),
+        )
+        .unwrap();
+        fs::write(
+            ws.join("lake-manifest.json"),
+            format!(
+                "{{\"version\":\"1.1.0\",\"packagesDir\":\".lake/packages\",\"packages\":[{{\"type\":\"git\",\"url\":\"{}\",\"subDir\":null,\"scope\":\"\",\"rev\":\"{}\",\"name\":\"dep\",\"manifestFile\":\"lake-manifest.json\",\"inputRev\":\"main\",\"inherited\":false,\"configFile\":\"lakefile.toml\"}}],\"name\":\"app\",\"lakeDir\":\".lake\"}}",
+                dep_repo.display(),
+                dep_rev
+            ),
+        )
+        .unwrap();
+        fs::write(ws.join("App.lean"), "import Dep\ndef appVal : Nat := depVal + 1\n").unwrap();
+        fs::write(ws.join("Main.lean"), "import App\ndef main : IO Unit := IO.println s!\"app={appVal}\"\n").unwrap();
+    };
+
+    let stock_ws = root.join("stock-ws");
+    let leap_ws = root.join("leap-ws");
+    setup_ws(&stock_ws);
+    setup_ws(&leap_ws);
+
+    // 3a. `lake env true` fetches the pinned git dependency.
+    assert!(!leap_ws.join(".lake/packages/dep").exists());
+    let stock_fetch = run(&stock_lake, &stock_ws, &["env", "true"], false, &[]);
+    let leap_fetch = run(&leap_lake, &leap_ws, &["env", "true"], true, &[]);
+    assert!(stock_fetch.status.success(), "stock lake env true failed: {}", String::from_utf8_lossy(&stock_fetch.stderr));
+    assert!(leap_fetch.status.success(), "leap lake env true failed: {}", String::from_utf8_lossy(&leap_fetch.stderr));
+    assert!(leap_ws.join(".lake/packages/dep/Dep.lean").is_file(), "leap `lake env true` did not fetch dep");
+
+    // 3b. `lake env` (no cmd) and `lake env printenv LEAN_PATH` / `LEAN_SRC_PATH` / `LEAN_GITHASH`.
+    let stock_ws_env_out = run(&stock_lake, &stock_ws, &["env"], false, &[]);
+    let leap_ws_env_out = run(&leap_lake, &leap_ws, &["env"], true, &[]);
+    assert!(stock_ws_env_out.status.success());
+    assert!(leap_ws_env_out.status.success(), "leap lake env in ws failed: {}", String::from_utf8_lossy(&leap_ws_env_out.stderr));
+    let stock_ws_env = parse_env_lines(&stock_ws_env_out.stdout);
+    let leap_ws_env = parse_env_lines(&leap_ws_env_out.stdout);
+    assert_eq!(
+        leap_ws_env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        stock_ws_env.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        "workspace env keys differ"
+    );
+    let norm_ws = |s: &str, ws: &Path| s.replace(ws.to_str().unwrap(), "<WS>");
+    let stock_lp = run(&stock_lake, &stock_ws, &["env", "printenv", "LEAN_PATH"], false, &[]);
+    let leap_lp = run(&leap_lake, &leap_ws, &["env", "printenv", "LEAN_PATH"], true, &[]);
+    assert!(stock_lp.status.success());
+    assert!(leap_lp.status.success(), "leap printenv LEAN_PATH failed: {}", String::from_utf8_lossy(&leap_lp.stderr));
+    let stock_lp_ws: Vec<String> = String::from_utf8_lossy(&stock_lp.stdout)
+        .trim()
+        .split(':')
+        .take(2)
+        .map(|p| norm_ws(p, &stock_ws))
+        .collect();
+    let leap_lp_ws: Vec<String> = String::from_utf8_lossy(&leap_lp.stdout)
+        .trim()
+        .split(':')
+        .take(2)
+        .map(|p| norm_ws(p, &leap_ws))
+        .collect();
+    assert_eq!(leap_lp_ws, stock_lp_ws, "workspace LEAN_PATH entries differ");
+    assert_eq!(
+        leap_lp_ws,
+        vec!["<WS>/.lake/packages/dep/.lake/build/lib/lean", "<WS>/.lake/build/lib/lean"]
+    );
+
+    let leap_gh_env = run(&leap_lake, &leap_ws, &["env", "printenv", "LEAN_GITHASH"], true, &[]);
+    assert_eq!(String::from_utf8_lossy(&leap_gh_env.stdout), expected_gh);
+    let leap_gh_override = run(
+        &leap_lake,
+        &leap_ws,
+        &["env", "printenv", "LEAN_GITHASH"],
+        true,
+        &[("LEAN_GITHASH", "custom-override")],
+    );
+    assert_eq!(String::from_utf8_lossy(&leap_gh_override.stdout).trim(), "custom-override");
+
+    // 3c. `lake -d <ws> env pwd` keeps caller's cwd while exporting <ws>'s LEAN_PATH.
+    let stock_pwd = run(&stock_lake, &empty_dir, &["-d", stock_ws.to_str().unwrap(), "env", "pwd"], false, &[]);
+    let leap_pwd = run(&leap_lake, &empty_dir, &["-d", leap_ws.to_str().unwrap(), "env", "pwd"], true, &[]);
+    assert_eq!(String::from_utf8_lossy(&leap_pwd.stdout), String::from_utf8_lossy(&stock_pwd.stdout));
+    let leap_d_lp = run(
+        &leap_lake,
+        &empty_dir,
+        &["-d", leap_ws.to_str().unwrap(), "env", "printenv", "LEAN_PATH"],
+        true,
+        &[],
+    );
+    assert!(String::from_utf8_lossy(&leap_d_lp.stdout).contains(leap_ws.join(".lake/build/lib/lean").to_str().unwrap()));
+
+    // 3d. `lake env` in a workspace with a dependency and no `lake-manifest.json` creates it and fetches the dep.
+    let noman_ws = root.join("noman-ws");
+    fs::create_dir_all(&noman_ws).unwrap();
+    fs::write(noman_ws.join("lean-toolchain"), format!("{}\n", env!("LEAN_TOOLCHAIN"))).unwrap();
+    fs::write(
+        noman_ws.join("lakefile.toml"),
+        format!(
+            "name = \"noman\"\n\n[[require]]\nname = \"dep\"\ngit = \"{}\"\nrev = \"main\"\n",
+            dep_repo.display()
+        ),
+    )
+    .unwrap();
+    assert!(!noman_ws.join("lake-manifest.json").exists());
+    let noman_out = run(&leap_lake, &noman_ws, &["env", "true"], true, &[]);
+    assert!(noman_out.status.success(), "lake env true without manifest failed: {}", String::from_utf8_lossy(&noman_out.stderr));
+    assert!(noman_ws.join("lake-manifest.json").is_file(), "lake env did not create missing lake-manifest.json");
+    assert!(noman_ws.join(".lake/packages/dep/Dep.lean").is_file(), "lake env did not materialize dep");
+
+    // 3e. `lake env <workspace-exe>` finds a built executable via augmented PATH.
+    if launch_src.is_file() {
+        let build = run(&leap_lake, &leap_ws, &["build", "--no-olean", "appbin"], true, &[]);
+        assert!(build.status.success(), "leap build appbin failed: {}", String::from_utf8_lossy(&build.stderr));
+        let run_exe = run(&leap_lake, &leap_ws, &["env", "appbin"], true, &[]);
+        assert!(run_exe.status.success(), "leap lake env appbin failed: {}", String::from_utf8_lossy(&run_exe.stderr));
+        assert_eq!(String::from_utf8_lossy(&run_exe.stdout), "app=43\n");
+    }
 }
