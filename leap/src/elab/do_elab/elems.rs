@@ -375,7 +375,6 @@ impl<C: Core> Elab<C> {
                     }
                     Syntax::node(s.kind(), args)
                 });
-                let term = me.expand_term_macros(&term)?;
                 me.elab_ensuring(&term, Some(mg))
             });
         }
@@ -812,7 +811,7 @@ impl<C: Core> Elab<C> {
         }
         let pat = decl.arg(0);
         let x = self.fresh_user_name("__x");
-        let id = Syntax::with_info(Node::Ident(x, Vec::new()), pat.synth_info());
+        let id = Syntax::with_info(Node::Ident(x, crate::syntax::IdentMeta::EMPTY), pat.synth_info());
         if pat.kind() == self.k.hole {
             let dec = self.ensure_unit_at(ctx, dec, reference)?;
             let dup = dec.dup;
@@ -844,10 +843,9 @@ impl<C: Core> Elab<C> {
 
     /// `elabDoReassignArrow`.
     fn elab_do_reassign_arrow(&mut self, ctx: &DoCtx<C>, decl: &Syntax, dec: DoCont<C>) -> R<Expr> {
-        let y = self.fresh_user_name("__x");
         let dup = dec.dup;
         let ty = (decl.arg(1).nargs() > 0).then(|| decl.arg(1).arg(0).arg(1));
-        let (lhs, ty) = if decl.kind() == self.k.do_id_decl {
+        let (y, lhs, ty) = if decl.kind() == self.k.do_id_decl {
             let x = decl.arg(0);
             self.check_mut_declared(ctx, std::slice::from_ref(&x))?;
             let ty = match ty {
@@ -857,17 +855,19 @@ impl<C: Core> Elab<C> {
                     self.expr_to_syntax(t)?
                 }
             };
+            let y = self.fresh_user_name("__x");
             let id = Syntax::node(self.k.let_id, vec![x]);
-            (Syntax::node(self.k.let_id_decl_no_binders, vec![id, self.null(vec![]), self.null(vec![]), Syntax::atom(":="), Syntax::ident(y)]), Some(ty))
+            (y, Syntax::node(self.k.let_id_decl_no_binders, vec![id, self.null(vec![]), self.null(vec![]), Syntax::atom(":="), Syntax::ident(y)]), Some(ty))
         } else {
             if decl.arg(4).nargs() > 0 {
                 return err("reassignment with `|` (i.e., \"else clause\") is not supported");
             }
-            (Syntax::node(self.k.let_pat_decl, vec![decl.arg(0), self.null(vec![]), self.null(vec![]), Syntax::atom(":="), Syntax::ident(y)]), ty)
+            let y = self.fresh_user_name("__x");
+            (y, Syntax::node(self.k.let_pat_decl, vec![decl.arg(0), self.null(vec![]), self.null(vec![]), Syntax::atom(":="), Syntax::ident(y)]), ty)
         };
         let el = Syntax::node(self.k.do_reassign, vec![lhs]);
         let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| me.elab_do_elem(ctx, &el, dec.clone(), true));
-        self.elab_do_id_decl(ctx, Syntax::with_info(Node::Ident(y, Vec::new()), decl.arg(0).synth_info()), ty, &decl.arg(3), k, dup)
+        self.elab_do_id_decl(ctx, Syntax::with_info(Node::Ident(y, crate::syntax::IdentMeta::EMPTY), decl.arg(0).synth_info()), ty, &decl.arg(3), k, dup)
     }
 
     /// `elabDoLetElse`: `match rhs with | pattern => body | _ => otherwise`.
@@ -882,9 +882,10 @@ impl<C: Core> Elab<C> {
             let unit = self.quoted_global("PUnit.unit");
             // `pure`, as the quotation preresolves it: the export alias of `Pure.pure`.
             let p = {
-                let alias = self.macro_scoped("pure");
+                let alias = self.m.n("pure");
+                let alias = self.add_scope(alias, self.command_scope);
                 let decl = self.m.n("Pure.pure");
-                Syntax::of_node(crate::syntax::Node::Ident(alias, vec![crate::syntax::Pre::Decl(decl, Vec::new())]))
+                Syntax::of_node(crate::syntax::Node::Ident(alias, crate::syntax::IdentMeta::from_pre(vec![crate::syntax::Pre::Decl(decl, Vec::new())])))
             };
             let app = Syntax::node(self.k.app, vec![p, self.null(vec![unit])]);
             self.do_seq(vec![Syntax::node(self.k.do_expr, vec![app])])

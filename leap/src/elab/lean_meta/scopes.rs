@@ -142,7 +142,10 @@ fn install<C: Core>(elab: &mut Elab<C>, stack: Stack) {
 
 /// The native scopes of a command state that Lean code has.
 pub(super) struct StateScopes {
-    state: Obj<StRef<lean::CommandState>>,
+    /// The state reference when it is still live; `None` once Lean code has dropped the `ST.Ref`
+    /// while keeping a `Command.State.scopes` list from it (e.g. `Frontend.processCommand` / Verso,
+    /// which allocates a fresh `ST.Ref` per command over the same `Command.State`).
+    state: Option<Obj<StRef<lean::CommandState>>>,
     /// The native stack of each of its lists that Lean code still has, the last one left at the end: code that goes back
     /// to an earlier state goes back to that state's list.
     stacks: Vec<(Obj<List<lean::CommandScope>>, Stack)>,
@@ -154,7 +157,12 @@ pub(super) struct StateScopes {
 impl StateScopes {
     /// The stack of the state's list `list`, or, for one that Lean code has made since, the last one.
     fn stack_of(&self, list: Ref<'_, List<lean::CommandScope>>) -> Option<Stack> {
-        self.stacks.iter().rev().find(|(l, _)| l.borrow().same(list)).or(self.stacks.last()).map(|(_, stack)| stack.clone())
+        self.exact_stack_of(list).or_else(|| self.stacks.last().map(|(_, stack)| stack.clone()))
+    }
+
+    /// The stack recorded for the exact list object `list`.
+    fn exact_stack_of(&self, list: Ref<'_, List<lean::CommandScope>>) -> Option<Stack> {
+        self.stacks.iter().rev().find(|(l, _)| l.borrow().same(list)).map(|(_, stack)| stack.clone())
     }
 }
 
@@ -182,8 +190,16 @@ pub(super) fn enter_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean:
     let on_own_state = scopes.on_own_state;
     scopes.on_own_state |= own;
     let made = state.get_owned();
-    let known = rt.host.state_scopes.iter().find(|s| s.state.borrow().same(state))
-        .and_then(|s| Some((s.stack_of(made.borrow().scopes())?, s.separate)));
+    let scopes_list = made.borrow().scopes();
+    let known = rt.host.state_scopes.iter()
+        .find(|s| s.state.as_ref().is_some_and(|st| st.borrow().same(state)))
+        .and_then(|s| Some((s.stack_of(scopes_list)?, s.separate)))
+        .or_else(|| {
+            // Lean code such as `Frontend.processCommand` (used by Verso) runs each command in a fresh
+            // `ST.Ref` over the previous command's `Command.State`, preserving the `scopes` list object.
+            rt.host.state_scopes.iter().rev()
+                .find_map(|s| s.exact_stack_of(scopes_list).map(|st| (st, s.separate)))
+        });
     if let Some((known, separate)) = known {
         let e = rt.elab();
         if separate {
@@ -222,8 +238,8 @@ pub(super) fn leave_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean:
     rt.host.outer_scopes = lists;
     let Some(list) = list else { return };
     let states = &mut rt.host.state_scopes;
-    let at = states.iter().position(|s| s.state.borrow().same(state)).unwrap_or_else(|| {
-        states.push(StateScopes { state: state.to_owned(), stacks: Vec::new(), separate });
+    let at = states.iter().position(|s| s.state.as_ref().is_some_and(|st| st.borrow().same(state))).unwrap_or_else(|| {
+        states.push(StateScopes { state: Some(state.to_owned()), stacks: Vec::new(), separate });
         states.len() - 1
     });
     states[at].stacks.push((list.clone(), left));
@@ -233,15 +249,23 @@ pub(super) fn leave_state<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_, StRef<lean:
 pub(super) fn drop_ended_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.state_scopes.retain_mut(|s| {
         s.stacks.retain(|(list, _)| !list.is_exclusive());
-        !s.state.is_exclusive()
+        if s.state.as_ref().is_some_and(|st| st.is_exclusive()) {
+            s.state = None;
+        }
+        s.state.is_some() || !s.stacks.is_empty()
     });
 }
 
 /// Go over to the native scopes of the state that has Lean's `scopes`, which a Lean command left.
 pub(super) fn enter_final<C: Core>(rt: &mut Rt<H<C>>, scopes: Ref<'_, List<lean::CommandScope>>) {
     let known = rt.host.state_scopes.iter()
-        .find(|s| !s.separate && s.state.borrow().get_owned().borrow().scopes().same(scopes))
-        .and_then(|s| s.stack_of(scopes));
+        .find(|s| !s.separate && s.state.as_ref().is_some_and(|st| st.borrow().get_owned().borrow().scopes().same(scopes)))
+        .and_then(|s| s.stack_of(scopes))
+        .or_else(|| {
+            rt.host.state_scopes.iter().rev()
+                .filter(|s| !s.separate)
+                .find_map(|s| s.exact_stack_of(scopes))
+        });
     if let Some(stack) = known { install(rt.elab(), stack); }
 }
 

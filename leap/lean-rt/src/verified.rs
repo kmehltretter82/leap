@@ -20,7 +20,7 @@ const DATA_OFFSET: usize = HEADER + 8;
 /// The format version of the images stock Lean writes and reads.
 const VERSION: u8 = 4;
 /// The header's flags: Lean's big numbers are GMP's.
-const GMP: u8 = 1;
+pub(crate) const GMP: u8 = 1;
 
 /// The toolchain whose images are taken: its version string and the git hash of its build.
 pub struct Toolchain<'a> {
@@ -476,10 +476,8 @@ mod tests {
         let array = Obj::array([Obj::scalar(7), s.clone()].into_iter());
         let bytes = Obj::<crate::containers::ByteArray>::of_slice(&[1, 2, 3]).erase();
         let root = Obj::ctor(1, [s, array, bytes], 0);
-        let mut out = crate::region::compact(root.borrow(), 0x7a00_0000_0000, &mut |_| Err("no externals".into())).unwrap().bytes;
-        out[6] = GMP;
-        out[40..80].copy_from_slice(TOOLCHAIN.githash.as_bytes());
-        out
+        let mut compactor = crate::region::Compactor::new(0x7a00_0000_0000, Vec::new());
+        compactor.compact(root.borrow(), &mut |_| Err("no externals".into()), None).unwrap().bytes
     }
 
     fn read(dir: &Path, bytes: &[u8], recorded: u64) -> Result<Image, Refusal> {

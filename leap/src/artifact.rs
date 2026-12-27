@@ -11,8 +11,9 @@
 use std::{io::{self, Write}, path::{Path, PathBuf}};
 
 const MAGIC: &[u8; 8] = b"leapmod\0";
-/// The layout of the container and of every section's encoding.
-const VERSION: u32 = 4;
+/// The version of the container and of every section's encoding. Raised also where an artifact written before must not be
+/// read although its layout is the same, since a reader refuses every file of another version.
+const VERSION: u32 = 5;
 /// The Lean version (`leap/lean-meta/lean-toolchain`), NUL-padded.
 const LEAN: &[u8; 32] = &{
     let (v, mut a, mut i) = (env!("LEAN_VERSION").as_bytes(), [0u8; 32], 0);
@@ -35,7 +36,7 @@ pub type Hash = [u8; 32];
 /// are the artifacts' format: a change that keeps the bytes keeps it, one that changes them makes every dependency set
 /// of the old format unreadable (`bench/artifact-format.py`).
 pub const FORMAT: [(&str, &str); 6] = [
-    ("container", "213746db4e38ef8fce4dd160e8b4d4d19eeb212a30dcf428399af7928656cfee"),
+    ("container", "133370b9c7d21e07b2ec79cd415f4696acb10a39b114f90621f9b0a20b0c0fc5"),
     ("entries", "7d1751a009f297ede637ebe0e726325306d0dbe338a5971388d6815ccd03f917"),
     ("constants", "e7308e45322134fd0d0abaa24f05c8ce169a811ac3c9c531e708da1ec3d12542"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
@@ -58,7 +59,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "c79a102faeeea8b1ab48116e7399a20b5b6e8297ee8a1ccb83289e7367e9191c";
+pub const FORMAT_DIGEST: &str = "3a3678012fa81aa71ab6d0fdf028e9644c5e72711a069ad0c99cd9f5061491df";
 
 /// The toolchain identity every kernel section of the build names and every dependency set records: its format's
 /// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or
@@ -510,6 +511,14 @@ impl Directory {
             out.extend_from_slice(&(e.len as u64).to_le_bytes());
             out.extend_from_slice(&e.hash);
         }
+    }
+
+    /// `cur` past a directory that [`Directory::encode_flat`] wrote, if [`Directory::decode_flat`] reads it.
+    pub fn skip_flat(cur: &mut &[u8]) -> Option<()> {
+        let (sections, rest) = cur.get(17..)?.split_at_checked(*cur.get(16)? as usize * 49)?;
+        for section in sections.chunks_exact(49) { Section::of(section[0] as u32)?; }
+        *cur = rest;
+        Some(())
     }
 
     pub fn decode_flat(cur: &mut &[u8]) -> Option<Self> {
@@ -1004,20 +1013,9 @@ impl Artifact {
         if needle.is_empty() {
             return Ok(false);
         }
-        Ok(self.directory.entries.iter().any(|e| contains_bytes(&self.map[e.offset..e.offset + e.len], needle)))
+        let finder = memchr::memmem::Finder::new(needle);
+        Ok(self.directory.entries.iter().any(|e| finder.find(&self.map[e.offset..e.offset + e.len]).is_some()))
     }
-}
-
-fn contains_bytes(mut haystack: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else { return false };
-    while let Some(i) = haystack.iter().position(|&b| b == first) {
-        let after = &haystack[i + 1..];
-        if after.starts_with(rest) {
-            return true;
-        }
-        haystack = after;
-    }
-    false
 }
 
 impl Directory {
@@ -1363,12 +1361,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let sections: [(Section, &[u8]); 2] = [
             (Section::Module, b"{\"module\":\"A.B\"}"),
-            (Section::Constants, b"prefix /checkout-a/Src/Foo.lean suffix"),
+            (Section::Constants, b"\xffprefix /checkout-a/Src/Foo.lean suffix\x00"),
         ];
         let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
         let a = Artifact::open(&dir, &hash).unwrap();
         assert!(a.contains_bytes(b"/checkout-a/Src/Foo.lean").unwrap());
         assert!(!a.contains_bytes(b"/checkout-b/Src/Foo.lean").unwrap());
+        assert!(a.contains_bytes(b"\xffprefix").unwrap());
+        assert!(a.contains_bytes(b"suffix\x00").unwrap());
+        assert!(!a.contains_bytes(b"}\xffprefix").unwrap());
         assert!(!a.contains_bytes(b"").unwrap());
         assert!(!a.contains_bytes(b"leapmod\0").unwrap(), "must scan section bodies, not container header");
         std::fs::remove_dir_all(&dir).unwrap();

@@ -30,52 +30,80 @@ fn internal_message(e: &leap_kernel::error::Error) -> Option<String> {
     matches!(e, leap_kernel::error::Error::Internal(_)).then(|| format!("unexpected internal error: kernel: {e}"))
 }
 
-/// Sparse pages split between base (`< PERSIST_BASE`) and persisted (`>= PERSIST_BASE`) segments
-/// so persisted IDs never allocate an 8 MiB gap table.
+/// A kernel handle per term in each populated page. A term far from the start of the segment
+/// needs one page of handles and the directory up to that page.
 #[derive(Default)]
-struct ExprMemo {
-    base_pages: Vec<Option<Box<[kt::Expr; 1024]>>>,
-    persist_pages: Vec<Option<Box<[kt::Expr; 1024]>>>,
-}
+struct ExprPages(Vec<Option<Box<[kt::Expr; 1024]>>>);
 
-impl ExprMemo {
+impl ExprPages {
     const EMPTY: kt::Expr = u32::MAX;
 
     #[inline(always)]
-    fn split(e: Expr) -> (bool, usize, usize) {
+    fn get(&self, off: usize) -> Option<kt::Expr> {
+        let h = self.0.get(off >> 10)?.as_ref()?[off & 1023];
+        (h != Self::EMPTY).then_some(h)
+    }
+
+    #[inline]
+    fn insert(&mut self, off: usize, h: kt::Expr) {
+        debug_assert_ne!(h, Self::EMPTY);
+        let pi = off >> 10;
+        if pi >= self.0.len() {
+            self.0.resize_with(pi + 1, || None);
+        }
+        self.0[pi].get_or_insert_with(|| Box::new([Self::EMPTY; 1024]))[off & 1023] = h;
+    }
+
+    fn remove(&mut self, off: usize) {
+        self.0[off >> 10].as_mut().unwrap()[off & 1023] = Self::EMPTY;
+    }
+
+    fn record_binders(&self, base: u32, ours: &mut FxHashMap<kt::Expr, Expr>) {
+        for (i, page) in self.0.iter().enumerate() {
+            for (j, &h) in page.iter().flat_map(|p| p.iter().enumerate()) {
+                if h != Self::EMPTY {
+                    ours.entry(h).or_insert(Expr(base + (i * 1024 + j) as u32));
+                }
+            }
+        }
+    }
+}
+
+/// Split base and persisted segments so persisted IDs never allocate an 8 MiB gap table.
+#[derive(Default)]
+struct ExprMemo {
+    base_pages: ExprPages,
+    persist_pages: ExprPages,
+}
+
+impl ExprMemo {
+    #[inline(always)]
+    fn split(e: Expr) -> (bool, usize) {
         if e.0 >= crate::expr::PERSIST_BASE {
-            let off = (e.0 - crate::expr::PERSIST_BASE) as usize;
-            (true, off >> 10, off & 1023)
+            (true, (e.0 - crate::expr::PERSIST_BASE) as usize)
         } else {
-            let off = e.0 as usize;
-            (false, off >> 10, off & 1023)
+            (false, e.0 as usize)
         }
     }
 
     #[inline(always)]
     fn get(&self, e: Expr) -> Option<kt::Expr> {
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &self.persist_pages } else { &self.base_pages };
-        let page = pages.get(pi)?.as_ref()?;
-        let h = page[slot];
-        (h != Self::EMPTY).then_some(h)
+        pages.get(off)
     }
 
     #[inline]
     fn insert(&mut self, e: Expr, h: kt::Expr) {
-        debug_assert_ne!(h, Self::EMPTY);
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &mut self.persist_pages } else { &mut self.base_pages };
-        if pi >= pages.len() {
-            pages.resize_with(pi + 1, || None);
-        }
-        pages[pi].get_or_insert_with(|| Box::new([Self::EMPTY; 1024]))[slot] = h;
+        pages.insert(off, h);
     }
 
     fn remove(&mut self, e: Expr) {
-        let (persisted, pi, slot) = Self::split(e);
+        let (persisted, off) = Self::split(e);
         let pages = if persisted { &mut self.persist_pages } else { &mut self.base_pages };
-        pages[pi].as_mut().unwrap()[slot] = Self::EMPTY;
+        pages.remove(off);
     }
 }
 
@@ -88,6 +116,8 @@ pub struct ToKernel {
     local_exprs: FxHashMap<Expr, kt::Expr>,
     /// Generation-stamped dense memo for local declaration terms (`e.0 - local_base < LOCAL_DENSE_LIMIT`).
     local_dense: Vec<(u32, kt::Expr)>,
+    /// Larger local offsets, relative to the end of the dense prefix. Dropped at each generation change.
+    local_tail: ExprPages,
     local_gen: u32,
     local_base: u32,
     name_log: Vec<Name>,
@@ -124,6 +154,7 @@ impl ToKernel {
 
     #[inline]
     fn bump_local_gen(&mut self) {
+        if !self.local_tail.0.is_empty() { self.local_tail = ExprPages::default(); }
         self.local_gen = self.local_gen.wrapping_add(1);
         if self.local_gen == 0 {
             self.local_dense.clear();
@@ -221,10 +252,10 @@ impl ToKernel {
     }
 
     #[inline(always)]
-    fn local_dense_idx(st: &Store, e: Expr) -> Option<usize> {
+    fn local_idx(st: &Store, e: Expr) -> Option<usize> {
         let base = st.ex.base_len();
         let off = e.0.checked_sub(base)? as usize;
-        (off < crate::expr::LOCAL_CAP && off < Self::LOCAL_DENSE_LIMIT).then_some(off)
+        (off < crate::expr::LOCAL_CAP).then_some(off)
     }
 
     #[inline]
@@ -235,7 +266,10 @@ impl ToKernel {
                     if self.local_exprs.is_empty() { None } else { self.local_exprs.get(&e).copied() }
                 });
             }
-            if self.local_gen != 0 && self.local_base == st.ex.base_len() && let Some(idx) = Self::local_dense_idx(st, e) {
+            if self.local_gen != 0 && self.local_base == st.ex.base_len() && let Some(idx) = Self::local_idx(st, e) {
+                if idx >= Self::LOCAL_DENSE_LIMIT {
+                    return self.local_tail.get(idx - Self::LOCAL_DENSE_LIMIT);
+                }
                 if let Some(&(g, h)) = self.local_dense.get(idx) && g == self.local_gen {
                     return Some(h);
                 }
@@ -252,11 +286,15 @@ impl ToKernel {
                 self.expr_log.push(e);
                 return;
             }
-            if !st.ex.is_lasting(e) && let Some(idx) = Self::local_dense_idx(st, e) {
+            if !st.ex.is_lasting(e) && let Some(idx) = Self::local_idx(st, e) {
                 let base = st.ex.base_len();
                 if self.local_gen == 0 || self.local_base != base {
                     self.bump_local_gen();
                     self.local_base = base;
+                }
+                if idx >= Self::LOCAL_DENSE_LIMIT {
+                    self.local_tail.insert(idx - Self::LOCAL_DENSE_LIMIT, h);
+                    return;
                 }
                 if idx >= self.local_dense.len() {
                     self.local_dense.resize(idx + 1, (0, 0));
@@ -501,12 +539,26 @@ impl ToKernel {
     /// A mutual block's definitions: every member's signature first, so that the names the module's view declares
     /// them under (their copies, when other modules declare their names) are what the members' values name each
     /// other by.
-    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Vec<MutualDefinition> {
+    /// The declaration of the mutual block `members`. The kernel doesn't type-check the bodies of an unsafe or partial
+    /// block, so each member must be a definition of the block's own safety: another one would count as checked.
+    fn mutual_definitions(&mut self, st: &Store, k: &mut Input, members: &[&Const]) -> Result<Declaration, String> {
+        let first = members.first().ok_or("invalid empty mutual definition")?;
+        let safety = match first.kind {
+            Kind::Def { .. } if first.unsafe_ => Safety::Unsafe,
+            Kind::Def { partial: true, .. } => Safety::Partial,
+            _ => return Err("invalid mutual definition, declaration is not tagged as unsafe/partial".into()),
+        };
+        if members.iter().any(|m| m.unsafe_ != first.unsafe_
+            || !matches!(m.kind, Kind::Def { partial, .. } if m.unsafe_ || partial))
+        {
+            return Err("invalid mutual definition, declarations must have the same safety annotation".into());
+        }
         let signatures: Vec<Signature> = members.iter().map(|m| self.signature(st, k, m)).collect();
-        members.iter().zip(signatures).map(|(m, signature)| {
-            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a mutual definition") };
+        let defs = members.iter().zip(signatures).map(|(m, signature)| {
+            let Kind::Def { value, hints, .. } = &m.kind else { unreachable!("a definition, as checked above") };
             MutualDefinition { signature, value: self.expr(st, k, *value), hints: kernel_hints(hints) }
-        }).collect()
+        }).collect();
+        Ok(Declaration::MutualDefinitions { defs, safety })
     }
 
     fn signature(&mut self, st: &Store, k: &mut Input, c: &Const) -> Signature {
@@ -538,10 +590,8 @@ impl ToKernel {
         let Some(count) = mutual else { return self.declare(st, k, cs) };
         let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
         self.declare(st, k, prefix)?;
-        let first = block.first().ok_or("invalid empty mutual definition")?;
-        let safety = if first.unsafe_ { Safety::Unsafe } else { Safety::Partial };
-        let defs = self.mutual_definitions(st, k, block);
-        k.declare(Declaration::MutualDefinitions { defs, safety }).map_err(|e| self.check_error(st, k, e))
+        let block = self.mutual_definitions(st, k, block)?;
+        k.declare(block).map_err(|e| self.check_error(st, k, e))
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -568,7 +618,7 @@ impl ToKernel {
                     let clique = if c.unsafe_ {
                         unsafe_clique(st, c, &by_name, &done)
                     } else if *partial {
-                        c.all().iter().filter(|&&n| n != c.name && !done.contains(&n)).filter_map(|n| by_name.get(n).copied()).collect()
+                        partial_block(c, &by_name).into_iter().filter(|m| !done.contains(&m.name)).collect()
                     } else {
                         Vec::new()
                     };
@@ -577,8 +627,7 @@ impl ToKernel {
                         for m in &members {
                             done.insert(m.name);
                         }
-                        let defs = self.mutual_definitions(st, k, &members);
-                        Declaration::MutualDefinitions { defs, safety: if *partial { Safety::Partial } else { Safety::Unsafe } }
+                        self.mutual_definitions(st, k, &members)?
                     } else {
                         let signature = self.signature(st, k, c);
                         let safety = if c.unsafe_ { Safety::Unsafe } else { Safety::Safe };
@@ -656,21 +705,15 @@ impl ToKernel {
             ours.entry(h).or_insert(x);
         }
         if self.local_gen != 0 {
+            self.local_tail.record_binders(self.local_base + Self::LOCAL_DENSE_LIMIT as u32, &mut ours);
             for (idx, &(g, h)) in self.local_dense.iter().enumerate() {
                 if g == self.local_gen {
                     ours.entry(h).or_insert(Expr(self.local_base + idx as u32));
                 }
             }
         }
-        for (base, pages) in [(0u32, &self.exprs.base_pages), (crate::expr::PERSIST_BASE, &self.exprs.persist_pages)] {
-            for (i, page) in pages.iter().enumerate() {
-                for (j, &h) in page.iter().flat_map(|p| p.iter().enumerate()) {
-                    if h != ExprMemo::EMPTY {
-                        ours.entry(h).or_insert(Expr(base + (i * 1024 + j) as u32));
-                    }
-                }
-            }
-        }
+        self.exprs.base_pages.record_binders(0, &mut ours);
+        self.exprs.persist_pages.record_binders(crate::expr::PERSIST_BASE, &mut ours);
         let binders = |h: kt::Expr| {
             let mut x = *ours.get(&h)?;
             while let E::MData(_, y) = st.get(x) {
@@ -711,6 +754,14 @@ fn kernel_hints(h: &Hints) -> leap_kernel::env::Hints {
         Hints::Abbrev => leap_kernel::env::Hints::Abbrev,
         Hints::Regular(h) => leap_kernel::env::Hints::Regular(*h),
     }
+}
+
+/// The members of the partial definition `c`'s block among `by_name`, but for `c`: the partial definitions its `all`
+/// names. A declaration's `all` is what a metaprogram wrote there. It may name any other declaration, and the members of
+/// one block, whose bodies name each other, may have different ones.
+fn partial_block<'a>(c: &Const, by_name: &FxHashMap<Name, &'a Const>) -> Vec<&'a Const> {
+    c.all().iter().filter(|&&n| n != c.name).filter_map(|n| by_name.get(n).copied())
+        .filter(|m| !m.unsafe_ && matches!(m.kind, Kind::Def { partial: true, .. })).collect()
 }
 
 /// The unsafe definitions among `by_name`, not `done` and other than `c`, that the unsafe definition `c`'s value
@@ -2216,6 +2267,39 @@ mod kernel_query_tests {
         let body = m.st.lam(Name::ANON, BI::Default, x, x);
         let value = m.st.lam(Name::ANON, BI::Default, p, body);
         Const { name, lparams: vec![], ty, kind: Kind::Thm { value: value.into(), all: Block::Alone }, unsafe_: false }
+    }
+
+    #[test]
+    fn conversion_memo_pages_are_local_to_a_generation() {
+        let mut st = Store::empty();
+        let mut to = ToKernel::new();
+        let cp = to.checkpoint();
+        let base = st.ex.base_len();
+        let start = base + ToKernel::LOCAL_DENSE_LIMIT as u32;
+        let last = base + crate::expr::LOCAL_CAP as u32 - 1;
+        let offsets = [start - 1, start, start + 1023, start + 1024, last];
+        for (h, x) in offsets.into_iter().enumerate() {
+            to.put(&st, Expr(x), h as u32);
+        }
+        assert_eq!(to.local_tail.0.iter().flatten().count(), 3);
+        assert!(to.local_exprs.is_empty());
+        assert_eq!(to.get(&st, Expr(start + 1)), None);
+        assert_eq!(to.get(&st, Expr(last - 1024)), None);
+        let mut ours = FxHashMap::default();
+        to.local_tail.record_binders(start, &mut ours);
+        for (h, x) in offsets.into_iter().enumerate() {
+            assert_eq!(to.get(&st, Expr(x)), Some(h as u32));
+            if x >= start { assert_eq!(ours[&(h as u32)], Expr(x)); }
+        }
+        to.rollback(cp);
+        for x in offsets { assert_eq!(to.get(&st, Expr(x)), None); }
+        to.put(&st, Expr(start), 5);
+        to.rename(st.names.of("a"), st.names.of("b"));
+        assert_eq!(to.get(&st, Expr(start)), None);
+        to.put(&st, Expr(start), 6);
+        assert_eq!(to.get(&st, Expr(start)), Some(6));
+        to.reset();
+        assert_eq!(to.get(&st, Expr(start)), None);
     }
 
     #[test]

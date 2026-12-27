@@ -1470,7 +1470,11 @@ impl<C: Core> Elab<C> {
             let arg = self.expand_nested_actions_aux(base, in_quot, in_binder, &stx.arg(1), lifts)?;
             let act = if self.is_do_elem(&arg)? { arg } else { Syntax::node(self.k.do_expr, vec![arg]) };
             let id = self.m.st().names.num(base, lifts.len() as u64);
-            let id = Syntax::with_info(Node::Ident(id, vec![]), self.get_ref().synth_info());
+            let raw: std::sync::Arc<str> = crate::pretty::names::to_string(&self.m.st_ref().names, id).into();
+            let id = Syntax::with_info(
+                Node::Ident(id, crate::syntax::IdentMeta::new(Vec::new(), Some(raw))),
+                self.get_ref().synth_info(),
+            );
             lifts.push(self.do_let_arrow(id.clone(), act));
             return Ok(id);
         }
@@ -1523,7 +1527,8 @@ impl<C: Core> Elab<C> {
 
     /// `let_mvar% ?m := c; wait_if_type_mvar% ?m; body ?m`, the expansion of a `do` block's `let` pattern.
     fn let_mvar_wait(&mut self, c: Syntax, body: impl FnOnce(&mut Self, Syntax) -> Syntax) -> Syntax {
-        let m = self.fresh_user_name("m");
+        let m = self.m.n("m");
+        let m = self.add_scope(m, self.command_scope);
         let hole = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::ident(m)]);
         // `Lean.withRef c `(?m)`: the metavariable the body mentions is at `c`.
         let b = body(self, hole.with_ref_info(c.synth_info()));

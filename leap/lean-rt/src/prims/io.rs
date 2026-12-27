@@ -1166,7 +1166,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.mk (path : @&) (mode : FS.Mode) (world)`.
     pub(crate) fn handle_mk(rt, path: Ref, mode: u8, _w: Erased) -> Obj {
-        if mode != 0 { rt.check_reader_side_effect()?; }
+        if mode == 0 { rt.host.before_effect(); } else { rt.check_reader_side_effect()?; }
         use std::os::unix::ffi::OsStrExt;
         let (resolved, redirected) = fs_path!(rt, path);
         let p = match CString::new(resolved.as_os_str().as_bytes()) {
@@ -1343,7 +1343,11 @@ crate::prim! {
 }
 /// Whether `stream` is of a directory, which opens for reading like a file.
 fn is_directory(stream: &Stream) -> bool {
-    std::fs::metadata(format!("/proc/self/fd/{}", stream.fileno())).is_ok_and(|m| m.is_dir())
+    #[cfg(target_os = "macos")]
+    let path = format!("/dev/fd/{}", stream.fileno());
+    #[cfg(not(target_os = "macos"))]
+    let path = format!("/proc/self/fd/{}", stream.fileno());
+    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// Tell the capture of handle `h`, when it is of a large file, of an operation on it. One after the bucket that observes
@@ -1414,6 +1418,7 @@ fn ensure_observed_read<H: Host>(
 crate::prim! {
     /// `IO.FS.Handle.read (h : @&) (n : USize)`: at most `n` bytes, none at the end.
     pub(crate) fn read(rt, h: Ref<HandleObj>, n: usize, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             if n == 0 {
                 return ok(byte_array(&[]));
@@ -1471,6 +1476,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.getLine (h : @&)`: the next line with its newline, empty at the end.
     pub(crate) fn get_line(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let fp = Arc::clone(fp);
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1524,6 +1530,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.rewind (h : @&)`.
     pub(crate) fn rewind(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             if st.failed.is_none()
@@ -2478,13 +2485,18 @@ crate::prim! {
     /// `Child.wait (cfg : @&) (child : @&)`.
     pub(crate) fn child_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        let exit = if let Some(exit) = p.child.try_wait() {
-            exit
-        } else if crate::tasks::on_event_loop(rt) {
-            return user_fail("cannot wait for a child process on the event loop thread");
-        } else {
-            let c = p.child.clone();
-            crate::tasks::blocking(rt, move || c.wait())?
+        let exit = match crate::tasks::event_callback_epoch(rt) {
+            Some(epoch) => match p.child.try_wait_before(epoch) {
+                Some(exit) => exit,
+                None => return user_fail("cannot wait for a child process on the event loop thread"),
+            },
+            None => match p.child.try_wait() {
+                Some(exit) => exit,
+                None => {
+                    let c = p.child.clone();
+                    crate::tasks::blocking(rt, move || c.wait())?
+                }
+            },
         };
         match exit {
             Ok(exit) => ok(reaped(rt, p, exit)),
@@ -2496,7 +2508,11 @@ crate::prim! {
     /// `Child.tryWait (cfg : @&) (child : @&)`.
     pub(crate) fn child_try_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        match p.child.try_wait() {
+        let exit = match crate::tasks::event_callback_epoch(rt) {
+            Some(epoch) => p.child.try_wait_before(epoch),
+            None => p.child.try_wait(),
+        };
+        match exit {
             None => ok(Obj::scalar(0)),
             Some(Ok(exit)) => ok(some(reaped(rt, p, exit))),
             Some(Err(e)) => fail(io_error(e, None)),

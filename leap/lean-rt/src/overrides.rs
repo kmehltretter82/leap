@@ -4625,6 +4625,24 @@ impl Signature for LibrarySearchGetStarLemmas {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
 }
 
+/// `Lean.Meta.Rewrites.rwFindDecls : Lean.Meta.LazyDiscrTree.ModuleDiscrTreeRef (Prod Lean.Name Lean.Meta.Rewrites.RwDirection) → Lean.Expr → Lean.Meta.MetaM (Array (Prod Lean.Name (Prod Bool Nat)))`
+pub enum RewritesFindDecls {}
+
+impl ParamAt<0> for RewritesFindDecls { type T = StRef<LazyDiscrTree<Prod<Name, Any>>>; }
+impl ParamAt<1> for RewritesFindDecls { type T = Expr; }
+impl ParamAt<2> for RewritesFindDecls { type T = MetaContext; }
+impl ParamAt<3> for RewritesFindDecls { type T = StRef<MetaState>; }
+impl ParamAt<4> for RewritesFindDecls { type T = CoreContext; }
+impl ParamAt<5> for RewritesFindDecls { type T = StRef<CoreState>; }
+impl Signature for RewritesFindDecls {
+    const NAME: &'static str = "Lean.Meta.Rewrites.rwFindDecls";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<StRef<LazyDiscrTree<Prod<Name, Any>>>> as Param>::PASS, <Obj<Expr> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Array<Prod<Name, Prod<Any, Nat>>>>> as Give>::PASS };
+    type Params<'a> = (Obj<StRef<LazyDiscrTree<Prod<Name, Any>>>>, Obj<Expr>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Array<Prod<Name, Prod<Any, Nat>>>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), ) }
+}
+
 /// `Lean.NameMap.insert : {α : Type} → Lean.NameMap α → Lean.Name → α → Std.TreeMap Lean.Name α Lean.Name.quickCmp`
 pub enum NameMapInsert {}
 
@@ -6503,5 +6521,76 @@ impl Signature for FormatterConcat {
     type Result = Obj<EstOut<Any, Any, Any>>;
     #[inline(always)]
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
+}
+
+/// `Lean.Linter.getNewDecls : Lean.Elab.InfoTree → List Lean.Name`
+pub enum LinterGetNewDecls {}
+
+impl ParamAt<0> for LinterGetNewDecls { type T = InfoTree; }
+impl Signature for LinterGetNewDecls {
+    const NAME: &'static str = "Lean.Linter.getNewDecls";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<InfoTree> as Param>::PASS], result: <Obj<List<Name>> as Give>::PASS };
+    type Params<'a> = (Obj<InfoTree>, );
+    type Result = Obj<List<Name>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Lean.Linter.getDeclsByBody : Lean.Elab.InfoTree → List Lean.Name`
+pub enum LinterGetDeclsByBody {}
+
+impl ParamAt<0> for LinterGetDeclsByBody { type T = InfoTree; }
+impl Signature for LinterGetDeclsByBody {
+    const NAME: &'static str = "Lean.Linter.getDeclsByBody";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<InfoTree> as Param>::PASS], result: <Obj<List<Name>> as Give>::PASS };
+    type Params<'a> = (Obj<InfoTree>, );
+    type Result = Obj<List<Name>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save : Lean.Syntax → Lean.Meta.Grind.EMatchTheorem → Bool → Bool → Lean.Meta.Grind.SelectM✝ Unit`
+pub enum GrindSave {}
+
+impl ParamAt<0> for GrindSave { type T = Syntax; }
+impl ParamAt<1> for GrindSave { type T = GrindEMatchTheorem; }
+impl ParamAt<4> for GrindSave { type T = GrindSelectState; }
+impl ParamAt<5> for GrindSave { type T = MetaContext; }
+impl ParamAt<6> for GrindSave { type T = StRef<MetaState>; }
+impl ParamAt<7> for GrindSave { type T = CoreContext; }
+impl ParamAt<8> for GrindSave { type T = StRef<CoreState>; }
+impl Signature for GrindSave {
+    const NAME: &'static str = "_private.Lean.Meta.Tactic.Grind.EMatchTheorem.0.Lean.Meta.Grind.save";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Syntax> as Param>::PASS, <Obj<GrindEMatchTheorem> as Param>::PASS, <bool as Param>::PASS, <bool as Param>::PASS, <Obj<GrindSelectState> as Param>::PASS, <Ref<'static, MetaContext> as Param>::PASS, <Ref<'static, StRef<MetaState>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Prod<Any, GrindSelectState>>> as Give>::PASS };
+    type Params<'a> = (Obj<Syntax>, Obj<GrindEMatchTheorem>, bool, bool, Obj<GrindSelectState>, Ref<'a, MetaContext>, Ref<'a, StRef<MetaState>>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Prod<Any, GrindSelectState>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), args.get(6), args.get(7), args.get(8), args.get(9), ) }
+}
+
+/// `Std.Tactic.BVDecide.LRAT.parseLRATProof : ByteArray → Except String (Array Std.Tactic.BVDecide.LRAT.IntAction)`
+pub enum ParseLratProof {}
+
+impl ParamAt<0> for ParseLratProof { type T = crate::containers::ByteArray; }
+impl Signature for ParseLratProof {
+    const NAME: &'static str = "Std.Tactic.BVDecide.LRAT.parseLRATProof";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<crate::containers::ByteArray> as Param>::PASS], result: <Obj<Except<Str, Array<LratAction<Array<Any>, Nat>>>> as Give>::PASS };
+    type Params<'a> = (Obj<crate::containers::ByteArray>, );
+    type Result = Obj<Except<Str, Array<LratAction<Array<Any>, Nat>>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Std.Tactic.BVDecide.LRAT.lratProofToString : Array Std.Tactic.BVDecide.LRAT.IntAction → String`
+pub enum LratProofToString {}
+
+impl ParamAt<0> for LratProofToString { type T = Array<LratAction<Array<Any>, Nat>>; }
+impl Signature for LratProofToString {
+    const NAME: &'static str = "Std.Tactic.BVDecide.LRAT.lratProofToString";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Array<LratAction<Array<Any>, Nat>>> as Param>::PASS], result: <Obj<Str> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Array<LratAction<Array<Any>, Nat>>>, );
+    type Result = Obj<Str>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
 }
 

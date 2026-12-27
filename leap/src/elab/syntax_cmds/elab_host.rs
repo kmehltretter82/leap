@@ -38,15 +38,6 @@ struct ElabHost<'a, C: Core> {
     view: ParserView,
 }
 
-impl<C: Core> ElabHost<'_, C> {
-    fn quotation_vars_in(&mut self, scope: u64) -> [Name; 3] {
-        ["info", "scp", "quotCtx"].map(|base| {
-            let name = self.e.m.st().names.of(base);
-            self.e.add_scope(name, scope)
-        })
-    }
-}
-
 /// `base._@.module._hyg.k`, Lean's macro-scoped name.
 fn hygienic(names: &mut crate::name::Names, base: &str, module: Name, k: u64) -> Name {
     let b = names.str(Name::ANON, base);
@@ -109,6 +100,13 @@ impl<C: Core> Host for ElabHost<'_, C> {
         let b = self.e.m.st().names.of(base);
         self.e.add_scope(b, self.e.command_scope)
     }
+    fn with_fresh_macro_scope<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let scope = self.e.fresh_macro_scope();
+        let outer = std::mem::replace(&mut self.e.command_scope, scope);
+        let result = f(self);
+        self.e.command_scope = outer;
+        result
+    }
     fn take_macro_scopes(&mut self, n: usize) {
         self.e.take_macro_scopes(n);
     }
@@ -132,27 +130,23 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn hygiene(&self) -> bool {
         self.e.m.opts().hygiene
     }
-    fn quot_vars(&mut self) -> [Name; 3] {
-        let scope = self.e.fresh_macro_scope();
-        self.quotation_vars_in(scope)
-    }
     fn is_node_kind(&self, n: Name) -> bool {
         self.view.scope.kinds.contains(&n)
     }
     fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.e.syntax_value(v, ty, decl, attrs)
     }
-    fn decl_export(&self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+    fn decl_export(&mut self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
         self.e.syntax_export(c, attrs)
     }
     fn regular_hints(&self, value: crate::expr::Expr) -> crate::env::Hints {
         self.e.regular_hints(value)
     }
     fn expand_macro(&mut self, stx: &Stx) -> Option<R<Stx>> {
-        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| Stx::of_syntax(&x)).map_err(super::Error::from))
+        self.e.lean_meta_expand_macro(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
     fn expand_macro_reporting_deprecated(&mut self, stx: &Stx) -> Option<R<Stx>> {
-        self.e.expand_macro_reporting_deprecated(&stx.to_syntax()).map(|r| r.map(|x| Stx::of_syntax(&x)).map_err(super::Error::from))
+        self.e.expand_macro_reporting_deprecated(&stx.to_syntax()).map(|r| r.map(|x| x.to_stx()).map_err(super::Error::from))
     }
     fn with_macro_stack_entry<T>(&mut self, stx: &Stx, new: &Stx, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         self.e.term_reader.expansions.push_back((stx.to_syntax(), new.to_syntax()));
@@ -160,11 +154,8 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.term_reader.expansions.pop_back();
         r
     }
-    fn has_cdot(&self, stx: &Stx) -> bool {
-        self.e.has_cdot(&stx.to_syntax(), None)
-    }
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
-        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| Stx::of_syntax(&s)))
+        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
     fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()> {
         let decl = if local { "Leap.precheckLocalNotationCommand" } else { "Leap.precheckNotationCommand" };
@@ -257,8 +248,9 @@ impl<C: Core> Elab<C> {
         // Generated syntax definitions are meta, including auxiliary code emitted while elaborating their bodies.
         self.mark_meta(decl);
         self.let_recs_to_lift.clear();
-        let private = self.m.st_ref().names.display(self.m.st_ref().names.root(decl)) == "_private";
-        self.set_exporting(!private && self.syntax_exposed(attrs));
+        let private = self.m.st_ref().names.is_private(decl);
+        let exposed = self.syntax_exposed(attrs);
+        self.set_exporting(self.module_file && !private && exposed);
         let ty = self.m.st().cnst(ty, &[]);
         let value = self.expand_term_macros(value)?;
         // Retain the instantiated body (`mkBodyInfo`) for consumers of the info tree, as `elabFunValues` does.
@@ -275,6 +267,9 @@ impl<C: Core> Elab<C> {
                 Err(_) => "elaboration: postponed or out of fuel".into(),
             }.into()),
         };
+        // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`),
+        // resolving delayed metavariables whose pending values became mvar-free during the first pass's write-back.
+        x = self.m.instantiate_mvars(x);
         let (mut lparams, mut ty, mut aux_before, mut custom_hints) = (Vec::new(), ty, None, None);
         let mut groups = Vec::new();
         if !self.let_recs_to_lift.is_empty() {
@@ -309,10 +304,12 @@ impl<C: Core> Elab<C> {
             aux_before = Some(elab.aux_before);
             custom_hints = elab.hints;
             groups = elab.groups;
+        } else {
+            // `MutualClosure.main` instantiates main values (`MutualDef.lean:1125`) even with no `let rec`s.
+            x = self.m.instantiate_mvars(x);
         }
         let mut out = Vec::new();
-        let aux_all = self.aux_decls.take();
-        let split = aux_before.unwrap_or(aux_all.len()).min(aux_all.len());
+        let [before, after] = self.drain_aux_decls_around(aux_before.unwrap_or(usize::MAX));
         let mut kernel_replacements = Vec::new();
         let mut check_limits = rustc_hash::FxHashMap::default();
         let mut push_aux = |me: &mut Self, a: crate::elab::decl::AuxDecl, out: &mut Vec<(Const, crate::modules::Exported)>| -> R<()> {
@@ -343,16 +340,18 @@ impl<C: Core> Elab<C> {
             out.push((c, a.exported));
             Ok(())
         };
-        let mut aux_iter = aux_all.into_iter();
-        for a in aux_iter.by_ref().take(split) {
+        for a in before {
             push_aux(self, a, &mut out)?;
         }
         self.commit_aux_info();
+        // `instantiateMVarsAtPreDecls` (`MutualDef.lean:1442`) runs before checking for unassigned metavariables.
+        ty = self.m.instantiate_mvars(ty);
+        x = self.m.instantiate_mvars(x);
         if self.m.st_ref().ex.has_any_mvar(x) {
             return Err("elaboration: the value has metavariables left".into());
         }
         let probe = Const { name: decl, lparams, ty, kind: crate::env::Kind::Def { value: x, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false }, unsafe_: false };
-        let exported = self.syntax_export(&probe, attrs);
+        let exported = self.syntax_export_with_exposed(&probe, exposed);
         let hints = custom_hints.unwrap_or_else(|| {
             let outer = self.replace_exporting(exported == crate::modules::Exported::AsIs);
             let h = self.regular_hints(x);
@@ -363,27 +362,49 @@ impl<C: Core> Elab<C> {
         let reference = self.get_ref().clone();
         self.warn_if_uses_sorry(&reference, &[&c])?;
         out.push((c, exported));
-        for a in aux_iter {
+        for a in after {
             push_aux(self, a, &mut out)?;
         }
         Ok(super::Definition { consts: out, kernel_replacements, check_limits, groups })
     }
 
     /// The generated `meta def`'s body exposure, including its explicit declaration attributes.
-    fn syntax_exposed(&self, attrs: &Stx) -> bool {
+    fn syntax_exposed(&mut self, attrs: &Stx) -> bool {
         let attrs = attrs.to_syntax();
-        let attrs = attrs.arg(0).arg(1);
-        let has = |name: &str| attrs.args().iter().any(|a| self.attr_named(a, name));
-        if has("no_expose") { false } else if has("expose") { true } else { self.command.scope.expose && self.command.scope.meta }
+        let list = attrs.arg(0).arg(1);
+        let mut expose = false;
+        let mut no_expose = false;
+        for a in list.args() {
+            if a.atom_val().is_some() {
+                continue;
+            }
+            let body = a.arg(1);
+            let expanded = self.with_exporting(false, |me| me.expand_attr_macros(&body, 0));
+            let inst = match expanded {
+                Ok(attr) if !std::sync::Arc::ptr_eq(&attr.0, &body.0) => a.set_arg(1, attr),
+                _ => a.clone(),
+            };
+            if self.attr_named(&inst, "no_expose") {
+                no_expose = true;
+            } else if self.attr_named(&inst, "expose") {
+                expose = true;
+            }
+        }
+        !no_expose && (expose || (self.command.scope.expose && self.command.scope.meta))
     }
 
-    pub(super) fn syntax_export(&self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+    pub(super) fn syntax_export(&mut self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+        let exposed = self.syntax_exposed(attrs);
+        self.syntax_export_with_exposed(c, exposed)
+    }
+
+    fn syntax_export_with_exposed(&self, c: &Const, exposed: bool) -> crate::modules::Exported {
         use crate::modules::Exported;
         if let Some(export) = self.private_decl_export(c.name) {
             export
         } else if !self.module_file {
             Exported::AsIs
-        } else if matches!(c.kind, crate::env::Kind::Thm { .. }) || !self.syntax_exposed(attrs) {
+        } else if matches!(c.kind, crate::env::Kind::Thm { .. }) || !exposed {
             Exported::Axiom
         } else {
             Exported::AsIs
@@ -400,27 +421,17 @@ impl<C: Core> Elab<C> {
         Ok(ElabHost { e: self, view })
     }
 
-    /// `stx` as the elaborator's tree, its quotations and syntax matches expanded.
-    pub fn command_syntax(&mut self, stx: &Stx) -> crate::meta::R<crate::syntax::Syntax> {
-        let r = {
-            let mut h = self.host()?;
-            super::quot::to_syntax(&mut h, stx)
-        };
-        r.or_else(|e| self.syntax_error(e))
-    }
-
     /// `stxQuot.expand` uses the scope already reserved by `elabTermAux`.
     pub(in crate::elab) fn term_quotation(&mut self, stx: &Stx) -> crate::meta::R<Syntax> {
-        let scope = self.command_scope;
         let result = {
             let mut host = self.host()?;
-            super::quot::Q::new(&mut host).expand_quotation(stx, |host| host.quotation_vars_in(scope))
+            super::quot::Q::new(&mut host).expand_quotation(stx)
         };
         result.or_else(|error| self.syntax_error(error))
     }
 
-    /// `match_syntax.expand` on a term `match` with quotation patterns, made by the `do` elaborator: its patterns as
-    /// written, its right-hand sides as they are.
+    /// `match_syntax.expand` on a term `match` with quotation patterns: its patterns as written, its right-hand
+    /// sides elaborated lazily.
     pub(crate) fn expand_syntax_match(&mut self, m: &crate::syntax::Syntax) -> crate::meta::R<crate::syntax::Syntax> {
         let r = {
             let mut h = self.host()?;
@@ -548,8 +559,12 @@ impl<C: Core> Elab<C> {
         // Parser declaration attributes may inspect whether the declaration already exists.
         let mut after_attrs = Vec::new();
         for (decl, attrs) in out.attrs {
-            let attrs = self.command_syntax(&attrs)?;
-            let insts = self.elab_decl_attrs(&attrs)?;
+            let attrs = attrs.to_syntax();
+            let mut insts = self.elab_decl_attrs(&attrs)?;
+            let private = self.m.st_ref().names.is_private(decl);
+            let default_exposed = self.command.scope.expose && self.command.scope.meta;
+            self.with_exporting(!private, |me| me.warn_expose_attributes(&insts, default_exposed))?;
+            insts.retain(|a| !self.attr_named(a, "expose") && !self.attr_named(a, "no_expose"));
             let deprecated = insts.iter().any(|a| self.attr_named(a, "deprecated"));
             for inst in insts {
                 let attr = self.attr_inst_name(&inst);
@@ -644,7 +659,7 @@ impl<C: Core> Elab<C> {
         }
         // The doc comments, as the elaboration of the definitions the command expands to adds them.
         // Compile before Verso docstrings (`addAndCompileNonRec` compiles before `addPreDefDocs`).
-        let docs: Vec<(Name, Syntax)> = out.docs.into_iter().map(|(decl, doc)| Ok((decl, self.command_syntax(&doc)?))).collect::<crate::meta::R<_>>()?;
+        let docs: Vec<(Name, Syntax)> = out.docs.into_iter().map(|(decl, doc)| (decl, doc.to_syntax())).collect();
         let verso = self.m.n("Lean.Parser.Command.versoCommentBody");
         if !registered && docs.iter().any(|(_, doc)| doc.arg(1).kind() == verso) {
             let saved_aux = (self.aux_name_base, self.aux_name_idx, self.aux_name_parents.clone(), self.command_aux_name_idx);
@@ -727,7 +742,7 @@ impl<C: Core> Elab<C> {
                     None => Syntax::node(null, Vec::new()),
                 };
                 let args = Syntax::node(null, vec![Syntax::ident(kind), opt_str(text), opt_str(since)]);
-                self.lean_builtin_command("Leap.addDeprecatedSyntaxCommand", "deprecatedSyntax", false, &Stx::of_syntax(&args))?;
+                self.lean_builtin_command("Leap.addDeprecatedSyntaxCommand", "deprecatedSyntax", false, &args.to_stx())?;
             }
             self.forget_deprecated_syntax();
         }

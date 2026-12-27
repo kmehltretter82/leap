@@ -201,6 +201,7 @@ pub struct Checkpoint {
     limit: usize,
     /// How many records each open overlay had added (`Meta::overlay_entries`).
     overlay: Vec<usize>,
+    open_overlays: crate::shared::Shared<Vec<super::layers::OpenOverlay>>,
     journals: crate::shared::Shared<Vec<super::layers::EntryJournal>>,
 }
 
@@ -310,6 +311,7 @@ impl Meta {
             pending: self.kernel_pending.clone(), aux: self.aux.len(), limit: self.environment_limit,
             branch: super::BranchState { view: self.branch_view.clone(), aux_revision: self.branch_aux_revision, found: None },
             overlay: self.overlay_entries.iter().map(Vec::len).collect(),
+            open_overlays: self.open_overlays.clone(),
             journals: self.entry_journals.clone(),
         }
     }
@@ -353,6 +355,14 @@ impl Meta {
         // The records the native run added after the checkpoint are gone with it, also for the overlays they were in.
         for (added, &n) in self.overlay_entries.iter_mut().zip(&saved.overlay) {
             added.truncate(n);
+        }
+        if !crate::shared::Shared::ptr_eq(&self.open_overlays, &saved.open_overlays) {
+            if saved.open_overlays.is_empty() && !self.open_overlays.is_empty() && self.simp_only_overlay.is_none() {
+                // Depth-1 `SimpOnly` was promoted into `open_overlays[0]` after this checkpoint: keep it.
+                self.open_overlays.truncate(1);
+            } else {
+                self.open_overlays = saved.open_overlays.clone();
+            }
         }
         if !crate::shared::Shared::ptr_eq(&self.entry_journals, &saved.journals) {
             self.entry_journals = saved.journals.clone();
@@ -480,7 +490,14 @@ impl Meta {
         let (visible, loaded) = (modules.visible(r), modules.loaded(r));
         let import_all_modules = modules.view(&visible).into_iter()
             .filter_map(|(n, _)| (n != root && visible.private(modules.index(n).expect("visible module"))).then_some(n)).collect();
-        let rank = modules.import_rank(r).into();
+        let rank: std::sync::Arc<[u32]> = modules.import_rank(r).into();
+        // Of a name that several modules declare, the root has the constant of its own imports.
+        let copies: Vec<usize> = self.env.repeated()
+            .filter_map(|(_, copies)| super::visible::select_visible_copy(&self.st.names, modules, &visible, &rank, copies)).collect();
+        let current = self.env.revision();
+        for i in copies { self.env.point(i); }
+        let revision = self.env.revision();
+        self.env.select(current);
         // The constants Lean code adds to the environment are the root's, which its view sees.
         let mut root_modules = modules.clone();
         root_modules.current = Some(r);
@@ -491,7 +508,7 @@ impl Meta {
         let trie = info.inst_trie.clone();
         let parameters = self.xcands.parameters(info.instances.len());
         Environment {
-            exporting: false, revision: self.env.revision(), constants: self.env.len(),
+            exporting: false, revision, constants: self.env.len(),
             visible_constants: Some(visible.clone()),
             registrations: self.xcache.registrations(), parameters, local, info, modules: Some(root_modules),
             wf: self.env.tables.wf.clone(), wf_multi: self.env.tables.wf_multi.clone(),

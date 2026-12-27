@@ -348,7 +348,7 @@ impl<C: Core> Elab<C> {
                 } else {
                     let h = self.m.n("h");
                     let name = self.fresh_binder_name_for_tactic(h);
-                    Syntax::with_info(Node::Ident(name, vec![]), binder.synth_info())
+                    Syntax::with_info(Node::Ident(name, crate::syntax::IdentMeta::EMPTY), binder.synth_info())
                 });
                 continue;
             }
@@ -487,7 +487,11 @@ impl<C: Core> Elab<C> {
             let mut args = stx.args().to_vec();
             args[decl_idx] = decl;
             let expanded = Syntax::node(stx.kind(), args);
-            return self.with_macro_expansion_info(stx, &expanded, |me| me.elab_let(&expanded, expected, init));
+            return self.with_macro_expansion_info(stx, &expanded, |me| {
+                // The expansion is elaborated as a term of its own.
+                let scope = me.fresh_macro_scope();
+                me.with_macro_scope(scope, |me| me.elab_let(&expanded, expected, init))
+            });
         }
         if d.kind() != self.k.let_id_decl {
             return err("unsupported let declaration");
@@ -545,9 +549,6 @@ impl<C: Core> Elab<C> {
                         if next_d.kind() != self.k.let_id_decl {
                             break;
                         }
-                        if self.lean_meta_expand_dependency_macro(&cur_body).is_some() {
-                            break;
-                        }
                         if let Some(et) = expected
                             && self.m.st_ref().has_mvar(et)
                         {
@@ -562,7 +563,13 @@ impl<C: Core> Elab<C> {
                                 last_checked_et = Some(et_inst);
                             }
                         }
+                        let next = super::hygiene::next_scope();
                         let step_scope = self.fresh_macro_scope();
+                        if self.lean_meta_expand_dependency_macro(&cur_body).is_some() {
+                            // `cur_body` is elaborated as a term of its own.
+                            super::hygiene::set_next_scope(next);
+                            break;
+                        }
                         self.command_scope = step_scope;
                         if cur_body.head_pos().is_some() {
                             self.replace_ref(cur_body.clone());
@@ -804,7 +811,7 @@ impl<C: Core> Elab<C> {
             Ok(t)
         })?;
         let null = self.k.null;
-        let this = Syntax::with_info(crate::syntax::Node::Ident(self.m.n("this"), Vec::new()), stx.synth_info());
+        let this = Syntax::with_info(crate::syntax::Node::Ident(self.m.n("this"), crate::syntax::IdentMeta::EMPTY), stx.synth_info());
         let ty = self.expr_to_syntax(ty)?;
         let ty = Syntax::node(null, vec![Syntax::node(null, vec![Syntax::atom(":"), ty])]);
         let decl = Syntax::node(self.k.let_id_decl, vec![Syntax::node(null, vec![this.clone()]), Syntax::node(null, vec![]), ty, Syntax::atom(":="), val]);
