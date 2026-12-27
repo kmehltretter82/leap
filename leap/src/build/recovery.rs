@@ -981,6 +981,8 @@ impl PoolSlot {
 /// supervisor and the readers use the same locks and release on exit.
 pub(crate) fn proof_slots(limit: usize, count: usize) -> Vec<PoolSlot> {
     let dir = crate::elab::lean_meta::cache_dir().join("lane-slots");
+    // Only the lanes of a build with several modules open the pool.
+    let _ = fs::create_dir_all(&dir);
     let mut next = std::process::id() as usize;
     (0..count).map_while(|_| PoolSlot::acquire(&dir, limit, &mut next)).collect()
 }
