@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
-//! What the elaboration of a module asked its imports for. A module whose imports only gained theorems keeps its result
-//! if it never asked for one of the new names and never listed what its imports hold.
+//! What the elaboration of a module asked its imports for. A module whose imports only gained declarations keeps its
+//! result if it never asked for one of the new names and never listed what its imports hold.
 //!
 //! A name is asked for by interning it ([`crate::name::Names`]), so a module's names are those its process interned
 //! since the recording began. A lookup that finds no name without interning it notes the name's hash here. A reader
@@ -26,6 +26,9 @@ static STATE: Mutex<State> = Mutex::new(State { names: Vec::new(), missed: None,
 pub(crate) const SOURCE_RANGE: &str = "a source range";
 /// The mark of a module that read which modules an import uses. It matters only where that changed.
 pub(crate) const MODULE_USES: &str = "the modules an import uses";
+
+/// The mark of a module that got the entries of extension `ext` as a whole. It matters only where they changed.
+pub(crate) fn entries_of(ext: &str) -> String { format!("entries of {ext}") }
 
 struct State {
     /// Lean's hashes of the names that readers interned.

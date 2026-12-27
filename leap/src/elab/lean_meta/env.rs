@@ -472,7 +472,7 @@ pub(crate) const SPEC_CACHE_EXT: &str = "_private.Lean.Compiler.LCNF.Specialize.
 /// and whose imported entries are only ever read through `getModuleEntries` / `getModuleIREntries` /
 /// `declaration_entry` / `compiler::lookup` (all overridden natively in O(1)), so `build_state` in file builds can
 /// skip `collect_project_entries` (avoiding cold-entries / IR mmaps across all imports) and `lean_entries`.
-fn ignores_imported_entries(name: &str) -> bool {
+pub(crate) fn ignores_imported_entries(name: &str) -> bool {
     matches!(
         name,
         "_private.Lean.DocString.Extension.0.Lean.moduleDocExt"
@@ -15408,8 +15408,10 @@ fn proof_extension_state<C: Core>(
 #[inline]
 fn entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize) -> R<()> {
     if crate::asked::on() && let Some(name) = persistent_ext_name(rt, ext)? {
-        if crate::build::added::THEOREM_EXTS.contains(&&*name) { crate::asked::listed(&format!("entries of {name}")); }
-        if &*name == crate::build::added::MODULE_USES { crate::asked::listed(crate::asked::MODULE_USES); }
+        use crate::build::changes::{is_by_name, MODULE_DOCS, MODULE_USES};
+        if &*name == MODULE_USES { crate::asked::listed(crate::asked::MODULE_USES); }
+        else if &*name == MODULE_DOCS { crate::asked::listed(crate::asked::SOURCE_RANGE); }
+        else if is_by_name(&name) { crate::asked::listed(&crate::asked::entries_of(&name)); }
     }
     Ok(())
 }

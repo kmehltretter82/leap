@@ -1,0 +1,259 @@
+//! The declarations in which a module's artifact differs from an earlier one of the same module. If the two differ in
+//! nothing else, every importer sees both modules alike but for these names ([`crate::asked`]).
+//!
+//! A declaration may be added, of any kind, with its entries in the tables that are asked by a declaration's name: nothing
+//! that ran could call it or have found it. Of the declarations that were there, theorems may have another statement or
+//! proof, or be gone: they have no code. An added declaration that does something when it is imported is refused.
+use crate::artifact::{Artifact, Section};
+use crate::env::{Const, Kind, Store};
+use crate::name::{Name, Names};
+use crate::record::{Record, Tag};
+use lean_rt::obj::Ref;
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fmt::Debug;
+use std::path::Path;
+
+/// The extensions in which a theorem has an entry: its name, or a pair of it and the data. The last two are for a theorem
+/// that holds by `rfl`.
+const THEOREM_EXTS: [&str; 6] = [
+    "Lean.declRangeExt", "Lean.docStringExt", "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt",
+    "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt", "Lean.defeqAttr", "Lean.backwardDefeqAttr",
+];
+/// The extension in which a module lists the modules it uses. Only tools that check imports read it.
+pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraModUses";
+/// The extension of a module's documentation, whose entries hold their places in the source file.
+pub(crate) const MODULE_DOCS: &str = "_private.Lean.DocString.Extension.0.Lean.moduleDocExt";
+const RANGES: &str = "Lean.declRangeExt";
+const CODE: &str = "Lean.IR.declMapExt";
+/// Extensions by whose entries a declaration does something in every importer.
+const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lean.exportAttr"];
+
+/// Whether the entries of extension `ext` are those of declarations and are only asked for by a declaration's name.
+pub(crate) fn is_by_name(ext: &str) -> bool {
+    ext != MODULE_USES && ext != MODULE_DOCS && (THEOREM_EXTS.contains(&ext) || crate::elab::lean_meta::ignores_imported_entries(ext))
+}
+
+/// The declarations in which two artifacts differ.
+pub(crate) struct Changes {
+    pub(crate) names: Names,
+    /// Those that only the new one has, with the names of their code and the namespaces that are new with them.
+    pub(crate) added: Vec<Name>,
+    /// The theorems that both have, with another statement or proof, and those that only the old one has.
+    pub(crate) changed: Vec<Name>,
+    /// A declaration that both have, or a part of the module's documentation, lies elsewhere in the source file.
+    pub(crate) moved: bool,
+    /// The modules that it uses are listed otherwise.
+    pub(crate) uses: bool,
+    /// The extensions whose entries differ.
+    pub(crate) tables: BTreeSet<String>,
+}
+
+/// Whether two values of one store are the same: their terms and names are interned, so that equal ones have equal
+/// numbers.
+fn same(a: &impl Debug, b: &impl Debug) -> bool { format!("{a:?}") == format!("{b:?}") }
+
+fn elements(array: Ref<'static>) -> impl Iterator<Item = Ref<'static>> { (0..array.array_size()).map(move |i| array.array_get(i)) }
+
+/// The declaration that an entry of a table by name is of: the entry, the first field of it, or that field's.
+fn key(entry: Ref<'static>) -> Option<Ref<'static, lean_rt::views::Name>> {
+    let mut at = entry;
+    for _ in 0..3 {
+        if at.is_scalar() { return None; }
+        if let Ok(name) = at.downcast::<lean_rt::views::Name>() { return Some(name); }
+        if at.num_objs() == 0 { return None; }
+        at = at.field(0);
+    }
+    None
+}
+
+/// `name` as one of `names`.
+fn intern(names: &mut Names, name: Ref<'static, lean_rt::views::Name>) -> Name {
+    lean_rt::name::name_components(name).into_iter().fold(Name::ANON, |at, part| match part {
+        lean_rt::name::Comp::Str(s) => names.str(at, s),
+        lean_rt::name::Comp::Num(k) => names.num(at, k),
+    })
+}
+
+/// The declaration that a record is of, for the records that are only asked for by a declaration's name.
+fn record_name(r: &Record) -> Option<Name> {
+    match r {
+        Record::Tag(_, name) | Record::Reducibility { name, scope: None, .. } | Record::Class { name, .. } | Record::Structure { name, .. }
+        | Record::AuxParentProjection { name, .. } | Record::Projection { name, .. } | Record::NoConfusion { name, .. }
+        | Record::SparseCasesOn { name, .. } | Record::Matcher { name, .. } | Record::CongrKinds { name, .. } | Record::FunIndInfo { name, .. }
+        | Record::StructuralRec { name, .. } | Record::MethodSpecs { name, .. } | Record::DeclRanges { name, .. } => Some(*name),
+        _ => None,
+    }
+}
+
+/// The tables of a region of entries: each extension's, without the empty ones.
+type Tables = Vec<(String, Ref<'static>)>;
+
+fn tables(array: Ref<'static>) -> Tables {
+    elements(array).map(|e| (crate::name::lean_module_text(e.field(0).downcast().expect("an extension's name")), e.field(1)))
+        .filter(|(_, entries)| entries.array_size() != 0).collect()
+}
+
+/// The entries of an artifact, by section and by the level that an importer sees.
+fn entries(a: &Artifact) -> Result<Vec<Tables>, String> {
+    let mut out = Vec::new();
+    for section in [Section::Ir, Section::Entries, Section::ColdEntries] {
+        let root = if a.has_section(section) {
+            let (offset, len, hash) = a.place(section)?;
+            Some(lean_rt::region::map_section(&a.path, &a.file, offset, len, &hash).map_err(|e| format!("{e:?}"))?.root())
+        } else { None };
+        if section == Section::Ir { out.push(root.map(tables).unwrap_or_default()); continue; }
+        for level in 0..3 { out.push(root.map(|root| tables(root.field(level))).unwrap_or_default()); }
+    }
+    Ok(out)
+}
+
+/// Compare the artifacts `old` and `new` of a module, but for their manifests and kernel sections. An error says in what
+/// else they differ.
+pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
+    let open = |path: &Path| {
+        let hash = crate::artifact::of_hex(&path.file_name().and_then(|f| f.to_str()).unwrap_or_default().chars().take(64).collect::<String>())?;
+        let (header, _) = Artifact::header(path, &hash)?;
+        Ok::<_, String>((header, Artifact::map(path, &hash)?))
+    };
+    let ((old_header, old), (new_header, new)) = (open(old)?, open(new)?);
+    if old_header != new_header { return Err("header".into()); }
+    let states = |a: &Artifact| if a.has_section(Section::States) { a.section(Section::States).map(<[u8]>::to_vec) } else { Ok(Vec::new()) };
+    if states(&old)? != states(&new)? { return Err("extension states".into()); }
+
+    let mut st = Store::empty();
+    let mut read = |a: &Artifact| Ok::<_, String>(super::const_section::read_all(&mut st, 0, a.section(Section::Constants)?, &FxHashMap::default(), false));
+    let ((old_consts, old_wf, old_structural), (new_consts, new_wf, new_structural)) = (read(&old)?, read(&new)?);
+    let had: FxHashSet<Name> = old_consts.iter().map(|c| c.name).collect();
+    let has: FxHashSet<Name> = new_consts.iter().map(|c| c.name).collect();
+    let mut added: FxHashSet<Name> = has.difference(&had).copied().collect();
+    let is_theorem = |c: &Const| matches!(c.kind, Kind::Thm { .. });
+    let mut changed: FxHashSet<Name> = FxHashSet::default();
+    for c in old_consts.iter().filter(|c| !has.contains(&c.name)) {
+        if !is_theorem(c) { return Err(format!("a declaration is gone: {}", st.names.display(c.name))); }
+        changed.insert(c.name);
+    }
+    for (a, b) in old_consts.iter().filter(|c| has.contains(&c.name)).zip(new_consts.iter().filter(|c| had.contains(&c.name))) {
+        if same(a, b) { continue; }
+        if a.name != b.name || !is_theorem(a) || !is_theorem(b) { return Err(format!("declarations, first {}", st.names.display(a.name))); }
+        changed.insert(a.name);
+    }
+    let was_there = |infos: Vec<(Name, String)>| infos.into_iter().filter(|(n, _)| !added.contains(n)).collect::<std::collections::BTreeMap<_, _>>();
+    if was_there(old_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) != was_there(new_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect())
+        || was_there(old_structural.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) != was_there(new_structural.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) {
+        return Err("recursion".into());
+    }
+
+    let mut names = st.names;
+    let (old_entries, new_entries) = (entries(&old)?, entries(&new)?);
+    // The code of an added declaration has names of its own, which no constant has.
+    let code = |tables: &Tables, names: &mut Names| tables.iter().filter(|(ext, _)| ext == CODE).flat_map(|(_, es)| elements(*es)).filter_map(key)
+        .map(|n| intern(names, n)).collect::<FxHashSet<Name>>();
+    let (old_code, new_code) = (code(&old_entries[0], &mut names), code(&new_entries[0], &mut names));
+    added.extend(new_code.iter().filter(|n| !old_code.contains(n) && !had.contains(n)));
+
+    let old_records = crate::record_bin::decode(&mut names, old.section(Section::Records)?)?;
+    let new_records = crate::record_bin::decode(&mut names, new.section(Section::Records)?)?;
+    let new_namespaces: Vec<Name> = new_records.iter().filter_map(|r| if let Record::Tag(Tag::Namespace, n) = r { Some(*n) } else { None })
+        .filter(|n| !had.contains(n) && !old_records.iter().any(|r| record_name(r) == Some(*n)))
+        .filter(|&n| added.iter().any(|&a| a != n && names.is_prefix_of(n, a))).collect();
+    added.extend(new_namespaces);
+    let uses = |records: &[Record]| records.iter().filter(|r| r.module_use().is_some()).cloned().collect::<Vec<_>>();
+    let mut other_uses = uses(&old_records) != uses(&new_records);
+    let mut moved = false;
+    let other = |records: Vec<Record>| records.into_iter().filter(|r| r.module_use().is_none() && !record_name(r).is_some_and(|n| added.contains(&n)
+        || changed.contains(&n) && matches!(r, Record::DeclRanges { .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq, _)))).collect::<Vec<_>>();
+    let (old_records, new_records) = (other(old_records), other(new_records));
+    for i in 0..old_records.len().max(new_records.len()) {
+        match (old_records.get(i), new_records.get(i)) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(Record::DeclRanges { name: a, .. }), Some(Record::DeclRanges { name: b, .. })) if a == b => moved = true,
+            (a, b) => return Err(format!("records, {}", format!("{:?}", a.or(b).expect("a record")).split([' ', '{']).next().unwrap_or_default())),
+        }
+    }
+
+    let module = |a: &Artifact| serde_json::from_slice::<serde_json::Map<String, Value>>(a.section(Section::Module)?).map_err(|e| e.to_string());
+    let (old_module, new_module) = (module(&old)?, module(&new)?);
+    let shown: FxHashSet<String> = added.iter().chain(&changed).flat_map(|&n| [crate::record::name_json(&names, n).to_string(), Value::String(names.display(n)).to_string()]).collect();
+    // Whether a list has the same elements, in one order, but for those of declarations that differ.
+    let same_list = |a: Option<&Value>, b: Option<&Value>| {
+        let left = |v: Option<&Value>| v.and_then(Value::as_array).into_iter().flatten().filter(|n| !shown.contains(&n.to_string())).cloned().collect::<Vec<_>>();
+        left(a) == left(b)
+    };
+    for field in old_module.keys().chain(new_module.keys()).collect::<BTreeSet<_>>() {
+        // Digests and summaries of what is compared here.
+        if field == "self_digests" || field.ends_with("_exts") || field.ends_with("_immutable") { continue; }
+        let (a, b) = (old_module.get(field), new_module.get(field));
+        let equal = a == b || match field.as_str() {
+            "visibility" => match (a.and_then(Value::as_object), b.and_then(Value::as_object)) {
+                (Some(a), Some(b)) => a.keys().eq(b.keys()) && a.iter().all(|(k, v)| v == &b[k] || matches!(k.as_str(), "absent" | "axioms") && same_list(Some(v), b.get(k))),
+                _ => false,
+            },
+            "partial_axioms" | "ir_decls" => same_list(a, b),
+            _ => false,
+        };
+        if !equal { return Err(format!("the module's {field}")); }
+    }
+
+    let hashes = |of: &FxHashSet<Name>| of.iter().map(|&n| names.lean_hash(n)).collect::<FxHashSet<u64>>();
+    let (added_hashes, changed_hashes) = (hashes(&added), hashes(&changed));
+    let mut differing = BTreeSet::new();
+    for (old, new) in old_entries.iter().zip(&new_entries) {
+        let order = |t: &Tables| t.iter().map(|(ext, _)| ext.clone()).filter(|ext| !is_by_name(ext) && ext != MODULE_USES && ext != MODULE_DOCS).collect::<Vec<_>>();
+        if order(old) != order(new) { return Err("the extensions with entries".into()); }
+        for ext in old.iter().chain(new).map(|(ext, _)| ext.as_str()).collect::<BTreeSet<_>>() {
+            let (a, b) = (old.iter().find(|(e, _)| e == ext).map(|e| e.1), new.iter().find(|(e, _)| e == ext).map(|e| e.1));
+            if let (Some(a), Some(b)) = (a, b) && a.structurally_equal(b) { continue; }
+            differing.insert(ext.to_owned());
+            if ext == MODULE_USES { other_uses = true; continue; }
+            if ext == MODULE_DOCS {
+                // An entry is the text and its place.
+                let texts = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements).map(|e| e.field(0)).collect::<Vec<_>>();
+                let (a, b) = (texts(a), texts(b));
+                if a.len() != b.len() || !a.iter().zip(&b).all(|(a, b)| a.structurally_equal(*b)) { return Err("the module's documentation".into()); }
+                moved = true;
+                continue;
+            }
+            if !is_by_name(ext) { return Err(format!("entries of {ext}")); }
+            let hash = |e: &Ref<'static>| key(*e).map(lean_rt::name::hash);
+            if EFFECTS.contains(&ext) && b.into_iter().flat_map(elements).any(|e| hash(&e).is_some_and(|h| added_hashes.contains(&h))) {
+                return Err(format!("an added declaration that acts on import: {ext}"));
+            }
+            let left = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements)
+                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && THEOREM_EXTS.contains(&ext))).collect::<Vec<_>>();
+            let (a, b) = (left(a), left(b));
+            if a.len() != b.len() { return Err(format!("entries of {ext}")); }
+            for (x, y) in a.iter().zip(&b) {
+                if x.structurally_equal(*y) { continue; }
+                if ext == RANGES && x.field(0).structurally_equal(y.field(0)) { moved = true; continue; }
+                return Err(format!("entries of {ext}"));
+            }
+        }
+    }
+    let sorted = |of: FxHashSet<Name>| { let mut of: Vec<Name> = of.into_iter().collect(); of.sort_unstable_by_key(|n| n.0); of };
+    Ok(Changes { added: sorted(added), changed: sorted(changed), names, moved, uses: other_uses, tables: differing })
+}
+
+/// `artifact-changes`: for each line `OLD NEW` of the input, two artifacts of a module, a line of JSON: the declarations
+/// that were added, and the theorems that changed or are gone, each with Lean's hashes of its name and of the name's
+/// parts, or what else differs.
+pub(crate) fn command() {
+    let pairs: Vec<String> = std::io::stdin().lines().map(|l| l.expect("a line")).collect();
+    for pair in pairs {
+        let (old, new) = pair.split_once(' ').expect("two artifacts");
+        let line = match changes(Path::new(old), Path::new(new)) {
+            Ok(c) => {
+                let hashes = |mut n: Name| {
+                    let mut out = Vec::new();
+                    while !n.is_anon() { out.push(c.names.lean_hash(n)); n = c.names.prefix(n); }
+                    out
+                };
+                let shown = |of: &[Name]| of.iter().map(|&n| (c.names.display(n), hashes(n))).collect::<Vec<_>>();
+                serde_json::json!({"moved": c.moved, "uses": c.uses, "tables": c.tables, "added": shown(&c.added), "changed": shown(&c.changed)})
+            }
+            Err(e) => serde_json::json!({"differs": e}),
+        };
+        println!("{line}");
+    }
+}

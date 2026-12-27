@@ -14,6 +14,7 @@ pub(in crate::elab) use do_handlers::DoOp;
 mod env;
 #[cfg(test)]
 pub(crate) use env::{SPEC_CACHE_EXT, split_entries};
+pub(crate) use env::ignores_imported_entries;
 pub(crate) mod stock;
 pub(super) use env::State as PreliminaryConstant;
 mod frame;
