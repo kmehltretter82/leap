@@ -2241,6 +2241,77 @@ fn lean_runs_a_script_over_a_dependency_moved_since_its_build() {
     }
 }
 
+/// A file that imports a part of what the project does is checked over the project's own set of dependencies, and sees its imports alone;
+/// a file of the dependency too, whose own module is in the set. They print what stock's print, also their module's name.
+#[test]
+fn lean_checks_a_file_over_a_ready_set_that_has_its_imports() {
+    use std::fs;
+    let fixture = Project::temporary("lean-wider-set");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let name = "#eval show Lean.CoreM Unit from do IO.println (← Lean.getMainModule)\n";
+    for (path, source) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+        ("lakefile.toml", "name = \"p\"\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_lib]]\nname = \"P\"\n".into()),
+        ("P.lean", "import Dep.Top\nimport Dep.Simp\ndef p := top\n".into()),
+        ("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+        ("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n".into()),
+        ("dep/Dep/Low.lean", "import Lean\ndef low := 1\nnotation \"LOW\" => low\n".into()),
+        ("dep/Dep/Top.lean", format!("import Dep.Low\n/-- top -/\ndef top := LOW + 1\ninstance : Inhabited (Fin 7) := ⟨3⟩\nprivate def own := top\nnotation \"TOP\" => top\n#eval (TOP, own)\n{name}")),
+        ("dep/Dep/Simp.lean", "import Dep.Low\n@[simp] theorem low_eq : low = 1 := rfl\n".into()),
+        ("Low.lean", format!("import Dep.Low\n#eval LOW\n#check top\n#eval TOP\n#eval (default : Fin 7)\nexample : low = 1 := by simp\ndef top := 5\n#eval top\n#print top\n{name}")),
+        ("Again.lean", "import Dep.Low\nimport Dep.Simp\nexample : low = 1 := by simp\ntheorem low_eq : low = 1 := rfl\ndef own := 3\n#eval own\n".into()),
+        ("Warm.lean", "import Dep.Top\nimport Dep.Simp\ntheorem warm : top = 2 := by simp [top]\n".into()),
+        ("Loads.lean", "import Dep.Low\nopen Lean\n#eval show CoreM Unit from do IO.println (← getEnv).header.moduleNames.back?\n".into()),
+        ("Dep/Top.lean", format!("import Dep.Low\nexample : False := True.intro\n#check top\n{name}")),
+        ("Dep/Simp.lean", format!("import Dep.Low\nexample : low = 1 := by simp\n{name}")),
+    ] {
+        let path = root.join("p").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let run = |bin: &std::path::Path, dir: &str, args: &[&str]| {
+        let mut command = Command::new(bin);
+        command.env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache()).current_dir(root.join("p").join(dir)).args(args)
+            .env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+        let output = run_fixture_command(&mut command);
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    assert_eq!(run(&stock, "", &["update"]).0, Some(0));
+    for bin in [&stock, &leap] { let built = run(bin, "", &["build", "P"]); assert_eq!(built.0, Some(0), "{built:?}"); }
+    let sets = || {
+        let mut sets: Vec<_> = fs::read_dir(leap_home.join(".cache/leap/sets")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        sets.sort();
+        sets
+    };
+    // A file with all of the set's imports leaves the set ready, which a build of so few modules does not.
+    assert_eq!(run(&leap, "", &["env", "lean", "Warm.lean"]), (Some(0), String::new(), String::new()));
+    let before = sets();
+    // The project imports less from here on, without a build: a file's plan has no more than the file imports.
+    fs::write(root.join("p/P.lean"), "import Dep.Low\n").unwrap();
+    let is_wider = || fs::read_dir(root.join("p/.lake/leap/dep-memos")).is_ok_and(|mut memos| memos.any(|memo| memo.unwrap().file_name().to_string_lossy().ends_with("-wider.json")));
+    for (dir, file) in [("", "Low.lean"), ("", "Again.lean"), ("", "Loads.lean"), ("", "dep/Dep/Top.lean"), ("", "dep/Dep/Low.lean"), ("scripts", "../dep/Dep/Top.lean")] {
+        fs::create_dir_all(root.join("p").join(dir)).unwrap();
+        let of = |bin: &std::path::Path| if dir.is_empty() { run(bin, dir, &["env", "lean", file]) } else { run(bin, dir, &["-d", "..", "env", "lean", file]) };
+        assert_eq!(of(&leap), of(&stock), "{dir} {file}");
+        assert_eq!(sets(), before, "{file} made a set of its own");
+        assert!(is_wider(), "{file} was not checked over a wider set");
+    }
+    // Files whose name is that of a module of the set, each after one with the same imports that is checked over the set: scratch files with an
+    // error, and the dependency's own as `lean` names it from the package's directory.
+    let own = root.join("p/dep/Dep/Top.lean").display().to_string();
+    for (module, dir, args) in [("Dep.Top", "", vec!["env", "lean", "Dep/Top.lean"]), ("Dep.Simp", "", vec!["env", "lean", "Dep/Simp.lean"]), ("Dep.Top", "dep", vec!["-d", "..", "env", "lean", own.as_str()])] {
+        for set in sets().into_iter().filter(|set| !before.contains(set)) { fs::remove_dir_all(leap_home.join(".cache/leap/sets").join(set)).unwrap(); }
+        fs::remove_dir_all(root.join("p/.lake/leap/dep-memos")).unwrap();
+        assert_eq!(run(&leap, "", &["env", "lean", "Low.lean"]), run(&stock, "", &["env", "lean", "Low.lean"]));
+        assert!(sets() == before && is_wider(), "the file before {module} was not checked over the wider set");
+        let expected = run(&stock, dir, &args);
+        assert!(expected.1.contains(&format!("{module}\n")), "{expected:?}");
+        for _ in 0..2 { assert_eq!(run(&leap, dir, &args), expected, "{dir} {args:?}"); }
+    }
+}
+
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
 /// `main`, an import of no package or one that is not built, in a workspace without a manifest too. leap's own are the jobs'
 /// numbers and times and a hint below Lean's message.
@@ -9160,6 +9231,93 @@ run_cmd do
         "expected 'flag is false' in exported-level build:\n{}",
         output_text(&out6),
     );
+}
+
+/// `build -v`, `--log-level=trace` and `--fail-level=trace` tell the `lean` command of each module, built or replayed, as
+/// stock's Lake does (#897).
+#[test]
+fn verbose_builds_tell_lakes_lean_commands() {
+    use std::fs;
+    let fixture = Project::temporary("verbose_builds");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let lake = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    // With `over_lake`, Lake builds the project first, and leap takes its builds over.
+    let commands = |name: &str, over_lake: bool| {
+        let ws = root.join(format!("{name}-{over_lake}"));
+        fs::create_dir_all(ws.join("Lib")).unwrap();
+        // Other sources for each, so that leap's cache has no builds of them.
+        let source = |file: &str, text: &str| fs::write(ws.join(file), format!("{text}-- {over_lake}\n")).unwrap();
+        fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(ws.join("lakefile.toml"), "name = \"proj\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n\
+            moreLeanArgs = [\"-DmaxRecDepth=600\"]\n[[require]]\nname = \"dep\"\npath = \"dep\"\n").unwrap();
+        fs::create_dir_all(ws.join("dep/Dep")).unwrap();
+        fs::write(ws.join("dep/lakefile.toml"), "name = \"dep\"\n[[lean_lib]]\nname = \"Dep\"\n").unwrap();
+        source("dep/Dep/Quiet.lean", "def quiet := 1\n");
+        source("dep/Dep.lean", "import Dep.Quiet\ndef dep := quiet\n");
+        source("Lib/Basic.lean", "import Dep\ndef value := dep + 6\ntheorem later : value = 7 := sorry\n");
+        // More modules than leap takes over one by one from an earlier build of the project.
+        for i in 0..20 { source(&format!("Lib/Plain{i}.lean"), &format!("def plain{i} := {i}\n")); }
+        let imports: String = (0..20).map(|i| format!("import Lib.Plain{i}\n")).collect();
+        let write_root = |value: &str| source("Lib.lean", &format!("import Lib.Basic\n{imports}#eval {value}\n"));
+        write_root("value");
+        let converted = std::cell::Cell::new(0);
+        let build_with = |own: bool, args: &[&str]| {
+            let mut command = if own {
+                let mut leap = Command::new(&leap);
+                if !over_lake { leap.arg("--no-olean"); }
+                leap.env("HOME", &leap_home).env("LEAP_BUILD_CACHE", run_cache());
+                leap
+            } else {
+                Command::new(&lake)
+            };
+            let out = run_fixture_command(command.current_dir(&ws).arg("build").args(args).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1")
+                .env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+            let text = String::from_utf8_lossy(&out.stdout).replace(&*ws.to_string_lossy(), "WS");
+            // Each module's row with the log below it, without the job's number and time, in the modules' order.
+            let mut jobs: Vec<String> = Vec::new();
+            let mut module = false;
+            for line in text.lines() {
+                if let Some((icon, rest)) = line.split_once(" [") {
+                    let row = rest.split_once("] ").map_or(rest, |(_, row)| row).split(" (").next().unwrap();
+                    // leap's words for Lake's builds that it takes over.
+                    converted.set(converted.get() + usize::from(row.starts_with("Converted ")));
+                    let row = &row.replace("Converted ", "Replayed ").replace("Converting ", "Replaying ");
+                    module = ["Built ", "Replayed ", "Building ", "Replaying "].iter().any(|verb| row.starts_with(verb)) && !row.contains(':');
+                    if module { jobs.push(format!("{icon} {row}")); }
+                } else if line.starts_with("Some ") {
+                    // The targets that failed, after the last job.
+                    module = false;
+                } else if module && ["trace: ", "info: ", "warning: ", "error: "].iter().any(|level| line.starts_with(level)) {
+                    let job = jobs.last_mut().unwrap();
+                    *job = format!("{job}\n{line}");
+                }
+            }
+            jobs.sort();
+            (out.status.success(), jobs)
+        };
+        if over_lake { build_with(false, &[]); }
+        let build = |args: &[&str]| build_with(name == "leap", args);
+        let fresh = build(&["-v"]);
+        assert_eq!(converted.get() > 20, name == "leap" && over_lake, "{} converted", converted.get());
+        let runs = [build(&["-v"]), build(&["--log-level=trace"]), build(&[]), build(&["--fail-level=trace"]), build(&["--fail-level=info"]), build(&["--wfail"])];
+        // The rest is replayed when the root alone has changed.
+        let changed = ["-v", "--log-level=trace", "--fail-level=trace"].iter().enumerate().map(|(i, arg)| {
+            write_root(&format!("value + {i}"));
+            build(&[arg])
+        }).collect::<Vec<_>>();
+        std::iter::once(fresh).chain(runs).chain(changed).collect::<Vec<_>>()
+    };
+    for over_lake in [false, true] {
+        let stock = commands("stock", over_lake);
+        assert!(stock[0].0 && stock[0].1.len() == 24 && stock[0].1.iter().all(|job| job.contains("trace: .> LEAN_PATH=")), "{stock:#?}");
+        let leap = commands("leap", over_lake);
+        let differ: Vec<_> = stock.iter().zip(&leap).enumerate().filter(|(_, (stock, leap))| stock != leap).map(|(run, (stock, leap))| {
+            let only = |a: &[String], b: &[String]| a.iter().filter(|job| !b.contains(job)).cloned().collect::<Vec<_>>();
+            (run, (stock.0, leap.0), only(&stock.1, &leap.1), only(&leap.1, &stock.1))
+        }).collect();
+        assert!(differ.is_empty(), "over Lake's build: {over_lake}. The run, its success, and the modules that differ, in stock and leap: {differ:#?}");
+    }
 }
 
 /// `lean --server` finds the imports of a file outside any Lake project as Lean's does (#1053): in the project of its own

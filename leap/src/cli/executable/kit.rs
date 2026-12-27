@@ -19,6 +19,17 @@ pub(super) struct Obtained {
     pub loaders_bytes: Vec<u8>,
 }
 
+fn release_platform() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        format!("darwin-{}", std::env::consts::ARCH)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!("linux-{}", std::env::consts::ARCH)
+    }
+}
+
 pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
     let missing = "no native ABI record for this build";
     let root = distribution_root().ok_or(missing)?;
@@ -28,10 +39,11 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
     let sum = entry["sha256"].as_str().ok_or(missing)?;
     let abi = entry["abi"].as_str().ok_or(missing)?;
     let loaders = entry["loaders"].as_str().ok_or(missing)?;
+    let platform = release_platform();
     if sum.len() != 64
         || !sum.bytes().all(|b| b.is_ascii_hexdigit())
         || meta["toolchain"] != TOOLCHAIN
-        || meta["platform"] != format!("linux-{}", std::env::consts::ARCH)
+        || meta["platform"] != platform
         || !meta["revision"]
             .as_str()
             .is_some_and(|s| s.starts_with(super::super::LEAP_COMMIT))
@@ -48,7 +60,7 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
             return Err("the native kit is not installed. Run leap build online to fetch it".into());
         }
         let tag = release_tag(&root).ok_or(missing)?;
-        let name = format!("leap-kit-{tag}-{patch}-linux-{}.tar.zst", std::env::consts::ARCH);
+        let name = format!("leap-kit-{tag}-{patch}-{platform}.tar.zst");
         let url = format!("https://github.com/zksecurity/leap/releases/download/{tag}/{name}");
         install(&dir, &kit, &url, sum).unwrap_or_else(|e| fail(&format!("installing {name}: {e}")));
     }
