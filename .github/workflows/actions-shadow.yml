@@ -1,7 +1,10 @@
-# The CI's checks job (bench/ci/job.sh run checks) on GitHub's hosted runners, beside the host's CI: the non-required
-# check `Actions / checks` of each pull request to main or next and each merge group, with no secrets and a read-only
+# The CI's checks job (bench/ci/job.sh run checks) on GitHub's hosted runners: the check `Actions / checks` of each pull request to main or
+# next, whose result the host's CI takes for its head, and of each merge group, where it's beside the host's CI. It has no secrets and a read-only
 # token (bench-internal's actions-ci.md). Actions are pinned by commit, Lean's toolchain manager by version.
 name: Actions shadow
+# Which pull request a run is for, and into which branch it merged the head: what the host's CI takes a head's result by. The head alone may
+# be two pull requests', or have been for another branch before.
+run-name: "${{ github.event_name == 'pull_request' && format('checks of #{0} into {1}', github.event.pull_request.number, github.base_ref) || github.ref_name }}"
 on:
   pull_request:
     branches: [main, next]

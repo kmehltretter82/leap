@@ -3380,7 +3380,7 @@ fn enter_auto_bound<C: Core>(rt: &mut Rt<H<C>>, tctx: Ref<'_, lean::TermContext>
         Some(ctx) => {
             let mut xs = Vec::new();
             state::pa_elems(ctx.bound_variables(), &mut xs);
-            Some(xs.into_iter().map(|x| to_expr(&mut rt.host, x.erase())).collect::<R<Vec<_>>>()?)
+            Some(xs.into_iter().map(|x| to_expr_here(rt, x)).collect::<R<Vec<_>>>()?)
         }
     };
     Ok(std::mem::replace(&mut rt.elab().auto_bound, bound))
@@ -3413,7 +3413,7 @@ fn elab_term_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, expected
     let stx = entered_try!(rt, old, super::syntax::of_lean(&mut rt.host, stx.erase()));
     let expected = match expected.get() {
         None => None,
-        Some(x) => Some(entered_try!(rt, old, to_expr(&mut rt.host, x.erase()))),
+        Some(x) => Some(entered_try!(rt, old, to_expr_here(rt, x))),
     };
     // `Term.Context.mayPostpone` and `holesAsSyntheticOpaque`: the caller's, as Lean's `elabTerm` runs under them.
     let (may_postpone, holes_opaque) = (t.tctx.may_postpone(), t.tctx.holes_as_synthetic_opaque());
@@ -3542,7 +3542,7 @@ fn term_callback_body<C: Core>(rt: &mut Rt<H<C>>, expected: Ref<'_, Opt<lean::Ex
     let old = t.enter(rt)?;
     let expected = match expected.get() {
         None => None,
-        Some(x) => Some(entered_try!(rt, old, to_expr(&mut rt.host, x.erase()))),
+        Some(x) => Some(entered_try!(rt, old, to_expr_here(rt, x))),
     };
     let may_postpone = t.tctx.may_postpone();
     let aux0 = entered_try!(rt, old, enter_aux_decls(rt, t.m.ctx));
