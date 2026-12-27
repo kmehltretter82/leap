@@ -6073,6 +6073,20 @@ impl Signature for LcnfGetSpecEntryCore {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
 }
 
+/// `Lean.Compiler.LCNF.UnreachableBranches.getFunctionSummary? : Lean.Environment → Lean.Name → Option Lean.Compiler.LCNF.UnreachableBranches.Value`
+pub enum LcnfGetFunctionSummary {}
+
+impl ParamAt<0> for LcnfGetFunctionSummary { type T = Any; }
+impl ParamAt<1> for LcnfGetFunctionSummary { type T = Name; }
+impl Signature for LcnfGetFunctionSummary {
+    const NAME: &'static str = "Lean.Compiler.LCNF.UnreachableBranches.getFunctionSummary?";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Opt<Any>> as Give>::PASS };
+    type Params<'a> = (Obj<Any>, Obj<Name>, );
+    type Result = Obj<Opt<Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
+}
+
 /// `_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.main : Array (Lean.Compiler.LCNF.Decl Lean.Compiler.LCNF.Purity.pure) → Lean.Compiler.LCNF.CompilerM (Array (Lean.Compiler.LCNF.Decl Lean.Compiler.LCNF.Purity.pure))`
 pub enum LcnfSpecializeMain {}
 

@@ -66,6 +66,7 @@ pub(super) struct Entries {
     base_ext: Option<Ref<'static>>,
     mono_ext: Option<Ref<'static>>,
     spec_ext: Option<Ref<'static>>,
+    summaries_ext: Option<Ref<'static>>,
     spec_cache_ext: Option<Ref<'static>>,
     impure_sig_ext: Option<Ref<'static>>,
     ir_decl_map_ext: Option<Ref<'static>>,
@@ -296,13 +297,20 @@ fn module_entry<C: Core>(_rt: &mut Rt<H<C>>, state: Ref<'_>, module: usize, name
 }
 
 fn lookup_ext<C: Core>(
+    rt: &mut Rt<H<C>>, env: Ref<'_>, ext: Ref<'_>, name: Ref<'_>, sig: bool, simple_local: bool,
+) -> R<Option<Obj>> {
+    Ok(lookup_ext_of(rt, env, ext, name, sig, simple_local)?.map(|(entry, _)| entry))
+}
+
+/// [`lookup_ext`], and whether the entry is an imported one.
+fn lookup_ext_of<C: Core>(
     rt: &mut Rt<H<C>>,
     env: Ref<'_>,
     ext: Ref<'_>,
     name: Ref<'_>,
     sig: bool,
     simple_local: bool,
-) -> R<Option<Obj>> {
+) -> R<Option<(Obj, bool)>> {
     let _meter = super::super::meters::enter(super::super::meters::Kind::Environment);
     let checked_env = super::Env::resolve(rt, env)?;
     if !checked_env.engine() { return Ok(None); }
@@ -325,7 +333,7 @@ fn lookup_ext<C: Core>(
         }
         if let Some(hit) = rt.host.exts.compiler_entries.imported_memo.get(name, memo_key) {
             match hit {
-                Some(some_entry) => return Ok(Some(some_entry.clone().into_obj())),
+                Some(some_entry) => return Ok(Some((some_entry.clone().into_obj(), true))),
                 None => Obj::scalar(0),
             }
         } else {
@@ -375,7 +383,7 @@ fn lookup_ext<C: Core>(
                 );
             }
             match result {
-                Some(some_entry) => return Ok(Some(some_entry)),
+                Some(some_entry) => return Ok(Some((some_entry, true))),
                 None => Obj::scalar(0),
             }
         }
@@ -436,7 +444,7 @@ fn lookup_ext<C: Core>(
             kept_query(rt, checked_env, kind, ext, name, 0, 0, |rt| imported_entry(rt).map(Some), imported_entry)?
         }
     };
-    if !imported.borrow().is_scalar() { return Ok(Some(imported)); }
+    if !imported.borrow().is_scalar() { return Ok(Some((imported, true))); }
 
     let mode = env_ext.field(2);
     if !mode.is_scalar() { return Ok(None); }
@@ -459,7 +467,7 @@ fn lookup_ext<C: Core>(
             None => Obj::scalar(0),
         })
     })?;
-    Ok(Some(local))
+    Ok(Some((local, false)))
 }
 
 fn lookup<C: Core>(rt: &mut Rt<H<C>>, a: &[u64], sig: bool) -> R<u64> {
@@ -1089,6 +1097,18 @@ lean_rt::prim! {
     }
 }
 
+lean_rt::prim! {
+    /// `getFunctionSummary?`: the imported entries are pairs of a name and its value, the local state is a map to the value.
+    fn lcnf_get_function_summary[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetFunctionSummary => (env, name) -> Obj<lean_rt::view::Opt<Any>> {
+        let ext = cached_ext(rt, |e| &mut e.summaries_ext, "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt")?;
+        match lookup_ext_of(rt, env.borrow(), ext, name.borrow().erase(), true, true)? {
+            Some((entry, true)) => Ok(some_obj(entry.borrow().field(0).field(1).to_owned()).downcast().map_err(Trap)?),
+            Some((value, false)) => Ok(value.downcast().map_err(Trap)?),
+            None => rt.fallback_fn((env, name)),
+        }
+    }
+}
+
 fn lookup_core_ext<C: Core, T: lean_rt::verified::Shape>(
     rt: &mut Rt<H<C>>,
     name: Ref<'_, lean::Name>,
@@ -1565,6 +1585,7 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(get_impure_sig_red_arg::<C>());
     rt.over_sig(ir_find_env_decl::<C>());
     rt.over_sig(lcnf_get_spec_entry_core::<C>());
+    rt.over_sig(lcnf_get_function_summary::<C>());
 }
 
 pub(in crate::elab::lean_meta) fn trivial_struct_ext<C: Core>(rt: &mut Rt<H<C>>) -> R<Ref<'static>> {

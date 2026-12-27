@@ -168,7 +168,10 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     if old_records.len() != new_records.len() {
         let kinds = |of: &[Record], other: &[Record]| {
             let other: FxHashSet<String> = other.iter().map(|r| format!("{r:?}")).collect();
-            of.iter().map(|r| format!("{r:?}")).filter(|r| !other.contains(r)).map(|r| r.split([' ', '{', ',']).next().unwrap_or_default().to_owned()).collect::<BTreeSet<_>>()
+            of.iter().map(|r| (r, format!("{r:?}"))).filter(|(_, shown)| !other.contains(shown)).map(|(r, shown)| {
+                let kind = shown.split([' ', '{', ',']).next().unwrap_or_default().to_owned();
+                match r { Record::DeclRanges { .. } => kind, _ => record_name(r).map_or(kind.clone(), |n| format!("{kind} {}", names.display(n))) }
+            }).collect::<BTreeSet<_>>()
         };
         return Err(format!("records, gone {:?}, new {:?}", kinds(&old_records, &new_records), kinds(&new_records, &old_records)));
     }
