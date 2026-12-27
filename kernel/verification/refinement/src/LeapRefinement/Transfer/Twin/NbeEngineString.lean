@@ -342,35 +342,35 @@ theorem nbe.Engine.same_opaque_atom_loop_src
     {s : nbe.Store} {v : alloc.vec.Vec U32} {v1 : alloc.vec.Vec (U32 × Option U32)}
     {v2 : alloc.vec.Vec (U32 × U32)} {t1 t2 : table.Table nbe.V}
     {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known}
-    {c1 : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native}
+    {c1 : limits.Config} {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wide : Bool} {countdown : U32}
     {o1 : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget} {a : nbe.reduction.Admission}
     {b3 : Bool} {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation} {i5 : Usize}
     {o2 : Option nbe.region.RegionFrame}
     {hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {o3 : Option U32} {b4 : Bool} {o4 : Option nbe.Failure} {x y : nbe.V}
+    {pool : Bool} {retry : Option (nbe.V × nbe.V × U32)} {o3 : Option U32} {b4 : Bool} {o4 : Option nbe.Failure} {x y : nbe.V}
     (wf : ArenaWF s.u.levels)
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2
-      v3 i b k c1 o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y).eval
+      v3 i b k c1 o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 pool retry o3 b4 o4 x y).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2
-      v3 i b k c1 o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y).entry q = ok (r, rest)) :
-    nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n o1 i1 i2 i3
-      b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y = ok r := by
+      v3 i b k c1 o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 pool retry o3 b4 o4 x y).entry q = ok (r, rest)) :
+    nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wide countdown o1 i1 i2 i3
+      b2 a b3 i4 v4 i5 o2 hm hm1 hm2 pool retry o3 b4 o4 x y = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_atom_loop.eq_body] at h
   refine Body.mutual_spec (spec := fun _ (p : _ × _ × _ × _ × nbe.Store ×
-      _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _) start out _ =>
-      let (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1, i1, i2, i3,
-        b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, x, y) := p
+      _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _ × _) start out _ =>
+      let (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wide, countdown, o1, i1, i2, i3,
+        b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, pool, retry, o3, b4, o4, x, y) := p
       ArenaWF s.u.levels → AllReplies (LegalReply pureClosures own) start →
-        nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n o1 i1 i2 i3
-          b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y = ok out)
-    _ ?_ () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1, i1, i2, i3,
-      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, x, y) q r rest h wf hq
-  intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1, i1, i2, i3,
-      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, x, y⟩ callCore ih start out finish run wf legal
+        nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wide countdown o1 i1 i2 i3
+          b2 a b3 i4 v4 i5 o2 hm hm1 hm2 pool retry o3 b4 o4 x y = ok out)
+    _ ?_ () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wide, countdown, o1, i1, i2, i3,
+      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, pool, retry, o3, b4, o4, x, y) q r rest h wf hq
+  intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wide, countdown, o1, i1, i2, i3,
+      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, pool, retry, o3, b4, o4, x, y⟩ callCore ih start out finish run wf legal
   rw [Kernel.nbe.Engine.same_opaque_atom_loop.eq_def]
   obtain ⟨b5, hb5, run⟩ := bind_lift_ok run
   rw [hb5, bind_ok]
@@ -391,14 +391,14 @@ theorem nbe.Engine.same_opaque_atom_loop_src
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
-        native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
+        native := n, wide_inference := wide, wide_remaining := countdown, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
-        probe := o3, aborted := b4, failure := o4 })
+        pool_probes := pool, retry := retry, probe := o3, aborted := b4, failure := o4 })
       (recCall := fun sx sy => nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b
-        k c1 o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 sx sy)
-      (mkArg := fun sx sy => (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1,
-        i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, sx, sy))
+        k c1 o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 pool retry o3 b4 o4 sx sy)
+      (mkArg := fun sx sy => (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wide, countdown, o1,
+        i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, pool, retry, o3, b4, o4, sx, sy))
       wf legal (fun sx sy hcall => ih () _ start out finish hcall wf legal) run
 
 theorem nbe.Engine.same_opaque_atom_src {self : nbe.Engine} {x y : nbe.V}

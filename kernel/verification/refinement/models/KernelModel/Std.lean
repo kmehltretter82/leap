@@ -702,6 +702,13 @@ def core.result.Result.is_ok_and
   | .Ok x => opsfunctionFnOnceFTupleTBoolInst.call_once f x
   | .Err _ => Std.Result.ok false
 
+@[rust_fun "core::result::{core::result::Result<@T, @E>}::is_err_and"]
+def core.result.Result.is_err_and {T : Type _} {E : Type _} {F : Type _} (test : core.ops.function.FnOnce F E Bool)
+    (r : core.result.Result T E) (f : F) : Result Bool :=
+  match r with
+  | .Ok _ => Std.Result.ok false
+  | .Err e => test.call_once f e
+
 /-- [core::result::{core::result::Result<T, E>}::is_err]:
     Source: '/rustc/library/core/src/result.rs', lines 647:4-647:38
     Name pattern: [core::result::{core::result::Result<@T, @E>}::is_err]
@@ -2689,6 +2696,14 @@ def alloc.borrow.Cow0StrString.Insts.CoreCmpPartialEqStr.ne
   let encoded ← match c with | .Borrowed b => Std.Result.ok b | .Owned s => StdModel.strOfString s
   Std.Result.ok (decide (encoded ≠ bytes))
 
+/-- Invoke the closure with each index in ascending order, passing on its state. -/
+@[rust_fun "core::array::from_fn"]
+def core.array.from_fn {T : Type _} {F : Type _} (N : Std.Usize)
+    (fn : core.ops.function.FnMut F Std.Usize T) (f : F) : Result (Array T N) := do
+  let indices := List.ofFn fun i : Fin N.val => Usize.ofNatCore i.val (Nat.lt_trans i.isLt N.hBounds)
+  let result ← StdModel.mapList fn indices f
+  Std.Result.ok (Array.from result.val (by rw [result.property, List.length_ofFn]))
+
 /-- [core::array::{[T; N]}::map]:
     Source: '/rustc/library/core/src/array/mod.rs', lines 609:4-613:28
     Name pattern: [core::array::{[@T; @N]}::map]
@@ -2730,6 +2745,10 @@ def alloc.vec.Vec.drain
         simp only [List.length_append, List.length_take, List.length_drop]
         omega))
   else fail .panic
+
+@[rust_fun "core::num::{u64}::checked_shl"]
+def core.num.U64.checked_shl (x : Std.U64) (n : Std.U32) : Result (Option Std.U64) :=
+  ok (if n.val < 64 then some (U64.wrapping_shl x n) else none)
 
 /-- [core::num::{u64}::trailing_zeros]:
     Source: '/rustc/library/core/src/num/uint_macros.rs', lines 177:8-177:48; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs', lines 1324:4-1348:5

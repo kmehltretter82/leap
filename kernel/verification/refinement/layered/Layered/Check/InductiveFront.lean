@@ -180,8 +180,8 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
     {t : term.Terms} {levels params names recps : alloc.vec.Vec U32}
     {shapes : alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize)))} {elim : U32} {b k : Bool}
     {ck0 ck1 ck2 ck3 ck4 ck5 ck7 ck8 : check.Checker} {before2 before3 : parse.Input} {t7 : term.Terms}
-    {e7 : env.Environment} {p1 : PackageCapture { inp2 with t } checks2} {p2 : PackageCapture before2 ck1.en.s}
-    {p3 : PackageCapture { before2 with t := ck3.en.t } ck3.en.s} {p4 : PackageCapture { before3 with t := t7, env := e7 } ck5.en.s}
+    {e7 : env.Environment} {p1 : PackageCapture { inp2 with t } checks2} {p2 : PackageCapture before2 (handback ck1.en.s)}
+    {p3 : PackageCapture { before2 with t := ck3.en.t } (handback ck3.en.s)} {p4 : PackageCapture { before3 with t := t7, env := e7 } (handback ck5.en.s)}
     {depCtx : synthetic.Context} {declared checked : parse.Input} {rulesChecks : nbe.Store}
     {without : alloc.vec.Vec env.Decl}
     (hpl : term.Terms.param_levels inp2.t (alloc.vec.Vec.deref i0.d.params) = Result.ok (levels, t))
@@ -221,7 +221,7 @@ private theorem generate_inner_front_certs {cfg : limits.Config}
     (hwr : inductive.without_rules (alloc.vec.Vec.deref decls) = Result.ok without)
     (hdcl : inductive.declare { before3 with t := ck8.en.t, env := e7 } (alloc.vec.Vec.deref without) =
         Result.ok (.Ok (), declared))
-    (hcr : inductive.check_computation_rules declared cfg ck8.en.s (alloc.vec.Vec.deref decls) =
+    (hcr : inductive.check_computation_rules declared cfg (handback ck8.en.s) (alloc.vec.Vec.deref decls) =
         Result.ok (.Ok (), checked, rulesChecks))
     (hir : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref decls) = Result.ok (out4, checksOut)) :
   ∃ (G1 : Ghost) (Δ1 : Ctx) (ul : Lvl) (pqs : List (U32 × RawTerm)) (ds : List env.Decl)
@@ -554,8 +554,8 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
   ∃ (t : term.Terms) (levels params names recps : alloc.vec.Vec U32)
       (shapes : alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize)))) (elim : U32) (b k : Bool)
       (ck0 ck1 ck2 ck3 ck4 ck5 ck7 ck8 : check.Checker) (before2 before3 : parse.Input) (t7 : term.Terms)
-      (e7 : env.Environment) (p1 : PackageCapture { inp2 with t } checks2) (p2 : PackageCapture before2 ck1.en.s)
-      (p3 : PackageCapture { before2 with t := ck3.en.t } ck3.en.s) (p4 : PackageCapture { before3 with t := t7, env := e7 } ck5.en.s)
+      (e7 : env.Environment) (p1 : PackageCapture { inp2 with t } checks2) (p2 : PackageCapture before2 (handback ck1.en.s))
+      (p3 : PackageCapture { before2 with t := ck3.en.t } (handback ck3.en.s)) (p4 : PackageCapture { before3 with t := t7, env := e7 } (handback ck5.en.s))
       (depCtx : synthetic.Context) (declared checked : parse.Input) (rulesChecks : nbe.Store)
       (without : alloc.vec.Vec env.Decl)
       (known : nbe.Known),
@@ -600,7 +600,7 @@ theorem inductive_generate_inner_of_front {cfg : limits.Config}
       inductive.without_rules (alloc.vec.Vec.deref decls) = Result.ok without ∧
       inductive.declare { before3 with t := ck8.en.t, env := e7 } (alloc.vec.Vec.deref without) =
         Result.ok (.Ok (), declared) ∧
-      inductive.check_computation_rules declared cfg ck8.en.s (alloc.vec.Vec.deref decls) =
+      inductive.check_computation_rules declared cfg (handback ck8.en.s) (alloc.vec.Vec.deref decls) =
         Result.ok (.Ok (), checked, rulesChecks) ∧
       inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref decls) = Result.ok (out4, checksOut) ∧
   ∃ (G1 : Ghost) (Δ1 : Ctx) (ul : Lvl) (pqs : List (U32 × RawTerm)) (ds : List env.Decl)

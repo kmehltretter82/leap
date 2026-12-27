@@ -265,9 +265,8 @@ theorem covered_indices_sound {order : Slice Usize}
     (fun seg hseg pos u hlo hhi hpos => .inr ⟨seg, hseg, pos, u, hlo, hhi, hpos, rfl⟩)
     ⟨rfl, fun _ h => .inl h⟩ hcall
 
-/-- `parse.Input.pooled_store` (`parse.rs:2641-2646`, works at entry and during an active batch):
-pops a pooled store or constructs `Store::with_verdicts` from `base_verdicts`, producing
-`StorePhysOK ∧ StorePoolEntryOK` while modifying only `s.stores`. -/
+/-- Popping a store installs the batch's image seed. The remaining entries keep their live
+values and verdicts and will receive a seed when they are selected. -/
 theorem pooled_store_ok {s₀ s s' : parse.Input} {rows : U32 → Option env.Decl}
     {st : nbe.Store}
     (hpool : ∀ st0 ∈ s.stores.val,
@@ -277,13 +276,16 @@ theorem pooled_store_ok {s₀ s s' : parse.Input} {rows : U32 → Option env.Dec
     (∃ stores', s' = { s with stores := stores' } ∧
       ∀ st0 ∈ stores'.val,
         StorePoolEntryOK s₀ rows st0 ∧ StorePhysOK st0 s₀.t.scope s₀.env.names) ∧
-    StorePhysOK st s₀.t.scope s₀.env.names ∧ StorePoolEntryOK s₀ rows st := by
+    StorePhysOK st s₀.t.scope s₀.env.names ∧ WorkerStoreOK s₀ rows st := by
   obtain ⟨hrest, hstores, hseed⟩ := pooled_store_frame hcall
   refine ⟨⟨s'.stores, hrest, fun st₀ hmem => hpool st₀ (List.dropLast_subset _ (hstores ▸ hmem))⟩, ?_⟩
-  rcases hseed with hmem | ⟨copy, hclone, hwith⟩
-  · exact (hpool st hmem).symm
-  · exact ⟨storePhysOK_with_verdicts hwith,
-      .inl (seed_pool_with_holder hbase hclone hwith)⟩
+  obtain ⟨prior, rfl, source⟩ := hseed
+  have ready : StorePhysOK prior s₀.t.scope s₀.env.names ∧ StorePoolEntryOK s₀ rows prior := by
+    rcases source with hmem | ⟨copy, hclone, hwith⟩
+    · exact (hpool prior hmem).symm
+    · exact ⟨storePhysOK_with_verdicts hwith, .inl (seed_pool_with_holder hbase hclone hwith)⟩
+  exact ⟨⟨ready.1.termsIn, ready.1.names.lvlNames, ready.1.names.valNames⟩,
+    ready.2.seed _ hbase⟩
 
 private theorem arena_retire_last {α : Type} {a a' : verified_arena.Arena α}
     {lease : verified_arena.ArenaLease} (hlease : a.leases = 1#usize)

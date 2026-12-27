@@ -56,7 +56,8 @@ theorem thaw_decls {base : alloc.sync.Arc Kernel.snapshot.thaw.Frozen}
   obtain ⟨f9, e_f9, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨input1, e_input1, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   obtain ⟨f10, e_f10, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-  obtain ⟨p, e_p, hfin⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  obtain ⟨p, e_p, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+  obtain ⟨_, _, hfin⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   have hf7 : f7 = base := (Result.ok_injective e_f7).symm
   subst hf7
   rw [Leap.Host.Transfer.map_clone_eq _ _ (fun _ => rfl) (fun _ => rfl)] at e_m3

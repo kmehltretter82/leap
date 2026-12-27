@@ -987,6 +987,9 @@ theorem input_new_rep {threads : Leap.Statement.NonZeroUsize} {s : parse.Input}
   obtain ⟨sm, -, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   obtain ⟨hm, hhm, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   obtain ⟨hm1, hhm1, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
+  obtain ⟨_, arc, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
+  simp only [lift, alloc.sync.Arc.new] at arc
+  cases Result.ok_injective arc
   obtain ⟨c, hc, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   obtain ⟨a1, ha1, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   obtain ⟨nm, hnm, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew

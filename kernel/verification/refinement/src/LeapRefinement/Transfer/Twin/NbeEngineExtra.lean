@@ -803,24 +803,24 @@ private abbrev AbsentMaskState :=
   nbe.Engine × term.Terms × env.Environment × synthetic.Context × nbe.Store ×
   alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Option U32) × alloc.vec.Vec (U32 × U32) ×
   table.Table nbe.V × table.Table nbe.V × alloc.vec.Vec (Option nbe.V) × U32 × Bool ×
-  nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Option U32 × U32 × U32 × U32 ×
+  nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Bool × U32 × Option U32 × U32 × U32 × U32 ×
   limits.Budget × nbe.reduction.Admission × Bool × U32 × alloc.vec.Vec nbe.reduction.Evaluation ×
   Usize ×
   Option nbe.region.RegionFrame ×
   std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
   std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-  std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
+  std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × Bool × Option (nbe.V × nbe.V × U32) ×
   Option U32 × Bool × Option nbe.Failure × U32 × U32 × alloc.vec.Vec U32 × U32 × U32 ×
   env.Hints × Bool × Bool × Option (alloc.sync.Arc env.Identity) × U32 × U32 × I32 ×
   U64 × U32 × U64 × core.ops.range.Range I32 × U64 × Slice scope_backend.PackedNode ×
   Slice (Array U32 2#usize) × Slice env.DeclMeta × env.Environment
 
 private noncomputable def absentMaskLoop : AbsentMaskState → Result U64
-  | (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3,
-        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, o2, b4, o3, n1, i5, v5, ty, value, hh, b5, b6, o4, value1, body,
+  | (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wide, countdown, o1, i1, i2, i3,
+        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, pool, retry, o2, b4, o3, n1, i5, v5, ty, value, hh, b5, b6, o4, value1, body,
         arity, used, ty1, absent, iter, i6, s1, s2, s3, e1) =>
-    nbe.Engine.absent_arguments_loop1 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 n1 i5 v5 ty value hh b5 b6 o4 value1 body
+    nbe.Engine.absent_arguments_loop1 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3
+        b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3 n1 i5 v5 ty value hh b5 b6 o4 value1 body
         arity used ty1 absent iter i6 s1 s2 s3 e1
 
 /-- 11b. `nbe.Engine.absent_arguments_loop1_src` -/
@@ -829,7 +829,7 @@ theorem nbe.Engine.absent_arguments_loop1_src
     {s : nbe.Store} {v : alloc.vec.Vec U32} {v1 : alloc.vec.Vec (U32 × Option U32)}
     {v2 : alloc.vec.Vec (U32 × U32)} {t1 t2 : table.Table nbe.V}
     {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known} {cf : limits.Config}
-    {o : Option Bool} {b1 : Bool} {n : nbe.Native} {o1 : Option U32} {i1 i2 i3 : U32}
+    {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wide : Bool} {countdown : U32} {o1 : Option U32} {i1 i2 i3 : U32}
     {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32}
     {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
@@ -837,7 +837,7 @@ theorem nbe.Engine.absent_arguments_loop1_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {o2 : Option U32} {b4 : Bool}
+    {pool : Bool} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
     {o3 : Option nbe.Failure} {n1 i5 : U32} {v5 : alloc.vec.Vec U32} {ty value : U32}
     {hh : env.Hints} {b5 b6 : Bool} {o4 : Option (alloc.sync.Arc env.Identity)}
     {value1 body : U32} {arity : I32} {used : U64} {ty1 : U32} {absent : U64}
@@ -849,24 +849,24 @@ theorem nbe.Engine.absent_arguments_loop1_src
     (hwm : ArenaWF t.scope.wide_masks)
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_arguments_loop1
-        self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3
+        self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3
         n1 i5 v5 ty value hh b5 b6 o4 value1 body arity used ty1 absent iter i6 s1 s2 s3 e1).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_arguments_loop1
-        self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3
+        self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3
         n1 i5 v5 ty value hh b5 b6 o4 value1 body arity used ty1 absent iter i6 s1 s2 s3 e1).entry q = ok (r, rest)) :
-    nbe.Engine.absent_arguments_loop1 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3
-      b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 n1 i5 v5 ty value hh b5 b6 o4 value1 body arity used ty1 absent
+    nbe.Engine.absent_arguments_loop1 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3
+      b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3 n1 i5 v5 ty value hh b5 b6 o4 value1 body arity used ty1 absent
       iter i6 s1 s2 s3 e1 = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.absent_arguments_loop1.eq_body] at h
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (x : AbsentMaskState) (q : Cursor pureSignature) (r : U64) _ =>
       ArenaWF x.2.1.scope.packed → ArenaWF x.2.1.scope.wide_masks →
       AllReplies (LegalReply pureClosures own) q → absentMaskLoop x = ok r)
-    _ ?_ () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3,
-        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, o2, b4, o3, n1, i5, v5, ty, value, hh, b5, b6, o4, value1, body,
+    _ ?_ () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wide, countdown, o1, i1, i2, i3,
+        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, pool, retry, o2, b4, o3, n1, i5, v5, ty, value, hh, b5, b6, o4, value1, body,
         arity, used, ty1, absent, iter, i6, s1, s2, s3, e1) q r rest h hp hwm hq
-  intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3,
-        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, o2, b4, o3, n1, i5, v5, ty, value, hh, b5, b6, o4, value1, body,
+  intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wide, countdown, o1, i1, i2, i3,
+        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, pool, retry, o2, b4, o3, n1, i5, v5, ty, value, hh, b5, b6, o4, value1, body,
         arity, used, ty1, absent, iter, i6, s1, s2, s3, e1⟩ callCore hcall q' r' mid' hrun hp' hwm' hq'
   dsimp only at hrun hp' hwm' ⊢
   rw [absentMaskLoop, nbe.Engine.absent_arguments_loop1.eq_def]
@@ -1034,7 +1034,7 @@ theorem nbe.Engine.exact_vars_loop0_src
     {v : alloc.vec.Vec U32} {v1 : alloc.vec.Vec (U32 × Option U32)}
     {v2 : alloc.vec.Vec (U32 × U32)} {t1 t2 : table.Table nbe.V}
     {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool} {k : nbe.Known} {cf : limits.Config}
-    {o : Option Bool} {b1 : Bool} {n : nbe.Native} {o1 : Option U32} {i1 i2 i3 : U32}
+    {o : Option Bool} {b1 : Bool} {n : nbe.Native} {wide : Bool} {countdown : U32} {o1 : Option U32} {i1 i2 i3 : U32}
     {b2 : limits.Budget} {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32}
     {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
@@ -1042,7 +1042,7 @@ theorem nbe.Engine.exact_vars_loop0_src
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {o2 : Option U32} {b4 : Bool}
+    {pool : Bool} {retry : Option (nbe.V × nbe.V × U32)} {o2 : Option U32} {b4 : Bool}
     {o3 : Option nbe.Failure} {e1 : U32} {speculative : Bool} {remaining : U32}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Sum nbe.Store nbe.Store}
     (hp : ArenaWF t.scope.packed)
@@ -1050,42 +1050,42 @@ theorem nbe.Engine.exact_vars_loop0_src
     (hwm : ArenaWF t.scope.wide_masks)
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars_loop0
-        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining).eval
+        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3 e1 speculative remaining).eval
       (Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars_loop0
-        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining).entry q = ok (r, rest)) :
-    nbe.Engine.exact_vars_loop0 self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3
-      b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining = ok r := by
+        self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3 e1 speculative remaining).entry q = ok (r, rest)) :
+    nbe.Engine.exact_vars_loop0 self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3
+      b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3 e1 speculative remaining = ok r := by
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.exact_vars_loop0.eq_body] at h
   have replay :
       ArenaWF t.scope.packed → ArenaWF t.scope.extra → ArenaWF t.scope.wide_masks →
       AllReplies (LegalReply pureClosures own) q →
-      nbe.Engine.exact_vars_loop0 self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures o2 b4 o3 e1 speculative remaining = ok r := by
+      nbe.Engine.exact_vars_loop0 self ret t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3
+        b2 a b3 i4 v4 threshold region fps keys closures pool retry o2 b4 o3 e1 speculative remaining = ok r := by
     refine Body.mutual_spec
       (spec := fun (_ : Unit)
         (x : nbe.Engine × alloc.vec.Vec (U32 × Bool) × term.Terms × env.Environment ×
           synthetic.Context × nbe.Store × alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Option U32) ×
           alloc.vec.Vec (U32 × U32) × table.Table nbe.V × table.Table nbe.V ×
           alloc.vec.Vec (Option nbe.V) × U32 × Bool × nbe.Known × limits.Config × Option Bool × Bool ×
-          nbe.Native × Option U32 × U32 × U32 × U32 × limits.Budget × nbe.reduction.Admission ×
+          nbe.Native × Bool × U32 × Option U32 × U32 × U32 × U32 × limits.Budget × nbe.reduction.Admission ×
           Bool × U32 × alloc.vec.Vec nbe.reduction.Evaluation ×
           Usize ×
           Option nbe.region.RegionFrame ×
           std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
           std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-          std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × Option U32 × Bool ×
+          std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × Bool × Option (nbe.V × nbe.V × U32) × Option U32 × Bool ×
           Option nbe.Failure × U32 × Bool × U32)
         (q : Cursor pureSignature) (r : Sum nbe.Store nbe.Store) _ =>
-        let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18,
-          a19, a20, a21, a22, a23, a24, a25, a26, threshold, region, fps, keys, closures, a27, a28, a29, a30, a31, flag, left) := x
+        let (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, wide, countdown,
+          a19, a20, a21, a22, a23, a24, a25, a26, threshold, region, fps, keys, closures, pool, retry, a27, a28, a29, a30, a31, flag, left) := x
         ArenaWF a2.scope.packed → ArenaWF a2.scope.extra → ArenaWF a2.scope.wide_masks →
         AllReplies (LegalReply pureClosures own) q →
         nbe.Engine.exact_vars_loop0 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15
-          a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 threshold region fps keys closures a27 a28 a29 a30 a31 flag left = ok r)
-      _ ?_ () (self, ret, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, o1, i1, i2, i3,
-        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, o2, b4, o3, e1, speculative, remaining) q r rest h
-    intro _ ⟨self', ret', t', e', c', s', v', v1', v2', t1', t2', v3', i', b', k', cf', o', b1', n', o1',
-      i1', i2', i3', b2', a', b3', i4', v4', threshold', region', fps', keys', closures', o2', b4', o3', e1', flag', left'⟩
+          a16 a17 a18 wide countdown a19 a20 a21 a22 a23 a24 a25 a26 threshold region fps keys closures pool retry a27 a28 a29 a30 a31 flag left = ok r)
+      _ ?_ () (self, ret, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wide, countdown, o1, i1, i2, i3,
+        b2, a, b3, i4, v4, threshold, region, fps, keys, closures, pool, retry, o2, b4, o3, e1, speculative, remaining) q r rest h
+    intro _ ⟨self', ret', t', e', c', s', v', v1', v2', t1', t2', v3', i', b', k', cf', o', b1', n', wide', countdown', o1',
+      i1', i2', i3', b2', a', b3', i4', v4', threshold', region', fps', keys', closures', pool', retry', o2', b4', o3', e1', flag', left'⟩
       callCore hcall q' r' mid' hrun hp' he' hwm' hq'
     dsimp only at hrun hp' he' hwm' ⊢
     rw [nbe.Engine.exact_vars_loop0]
@@ -1330,6 +1330,10 @@ theorem nbe.Engine.fast_key_env_slow_src {self : nbe.Engine} {env1 : nbe.EnvId} 
               obtain ⟨_, suffix⟩ := body_prefix _ _ walk
               have hq4 := allReplies_suffix (suffix ▸ hq3)
               have ht := engine_exact_vars_t hw
+              obtain ⟨_, shortcut, h⟩ := body_bind_lift_ok h
+              simp only [full, ↓reduceIte] at shortcut
+              cases Result.ok_injective shortcut
+              simp only [bind_ok]
               replace h := (body_dite_pos full).symm.trans h
               replace h := (body_dite_pos isBinder).symm.trans h
               exact nbe.Engine.sparse_key_src (ht ▸ hp) (ht ▸ he) (ht ▸ hwm) (same ▸ hq4) h
@@ -1338,12 +1342,18 @@ theorem nbe.Engine.fast_key_env_slow_src {self : nbe.Engine} {env1 : nbe.EnvId} 
           · replace choose := (body_dite_neg isBinder).symm.trans choose
             simp only [isBinder, Bool.false_eq_true, ↓reduceIte, bind_ok]
             cases Result.ok_injective (body_lift_ok choose).1
+            obtain ⟨_, shortcut, h⟩ := body_bind_lift_ok h
+            simp only [full, ↓reduceIte] at shortcut
+            cases Result.ok_injective shortcut
             replace h := (body_dite_pos full).symm.trans h
             exact (body_lift_ok ((body_dite_neg isBinder).symm.trans h)).1
         · replace choose := (body_dite_neg deep).symm.trans choose
           simp only [deep, ↓reduceIte, bind_ok]
           obtain ⟨selected, same⟩ := body_lift_ok choose
           cases Result.ok_injective selected
+          obtain ⟨_, shortcut, h⟩ := body_bind_lift_ok h
+          simp only [full, ↓reduceIte] at shortcut
+          cases Result.ok_injective shortcut
           replace h := (body_dite_pos full).symm.trans h
           by_cases isBinder : binder = true
           · simp only [isBinder, ↓reduceIte]
@@ -1354,7 +1364,12 @@ theorem nbe.Engine.fast_key_env_slow_src {self : nbe.Engine} {env1 : nbe.EnvId} 
         simp only [full, Bool.false_eq_true, ↓reduceIte, bind_ok]
         obtain ⟨selected, same⟩ := body_lift_ok choose
         cases Result.ok_injective selected
-        exact nbe.Engine.sparse_key_src hp he hwm (same ▸ hq3) ((body_dite_neg full).symm.trans h)
+        obtain ⟨route, shortcut, h⟩ := body_bind_lift_ok h
+        simp only [full, Bool.false_eq_true, ↓reduceIte] at shortcut
+        rw [shortcut, bind_ok]
+        cases route with
+        | inl => exact nbe.Engine.sparse_key_src hp he hwm (same ▸ hq3) ((body_dite_neg full).symm.trans h)
+        | inr => exact (body_lift_ok h).1
 
 /-- 12e. `nbe.Engine.fast_key_env_inline_src` -/
 theorem nbe.Engine.fast_key_env_inline_src {self : nbe.Engine} {env1 : nbe.EnvId} {e : U32}

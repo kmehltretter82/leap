@@ -42,6 +42,32 @@ theorem vec_push {α : Type} {v v' : alloc.vec.Vec α} {x : α}
   · cases Result.ok_injective h; simp
   · simp at h
 
+theorem vec_pop {α : Type} {v v' : alloc.vec.Vec α} {o : Option α}
+    (h : alloc.vec.Vec.pop alloc.alloc.Global v = ok (o, v')) :
+    (o = none → v.val = [] ∧ v'.val = []) ∧
+    (∀ x, o = some x → v.val = v'.val ++ [x]) := by
+  unfold alloc.vec.Vec.pop at h
+  obtain ⟨ho, hv'⟩ := Prod.mk.inj (Result.ok_injective h)
+  constructor
+  · intro hn
+    rw [hn] at ho
+    have hnil : v.val = [] := List.getLast?_eq_none_iff.mp ho
+    refine ⟨hnil, ?_⟩
+    rw [← hv']; simp [hnil]
+  · intro x hs
+    rw [hs] at ho
+    have hne : v.val ≠ [] := by
+      intro hnil; simp [hnil] at ho
+    have hlast : v.val = v.val.dropLast ++ [x] := by
+      have h1 := List.dropLast_append_getLast hne
+      have h2 : v.val.getLast hne = x := by
+        have h3 := List.getLast?_eq_some_getLast hne
+        rw [ho] at h3; exact Option.some.inj h3.symm
+      rw [h2] at h1; exact h1.symm
+    have hdl : v'.val = v.val.dropLast := by
+      rw [← hv', alloc.vec.Vec.from_val, List.dropLast_eq_take]
+    rw [hdl]; exact hlast
+
 /-- A mutable index reads its cell and writes back one replacement. -/
 theorem vec_index_mut_val {α : Type} {s : alloc.vec.Vec α} {i : Usize} {x : α}
     {back : α → alloc.vec.Vec α}

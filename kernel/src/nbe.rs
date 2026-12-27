@@ -31,6 +31,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use std::sync::Arc;
 
+use wide::WideReads;
+
 /// Zero-sized error marker returned on the hot path; the payload lives in `Engine::failure`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Fail;
@@ -59,6 +61,7 @@ mod diagnostic;
 mod env_index;
 mod reduction;
 mod region;
+mod wide;
 use diagnostic::{DiagnosticExpr, DiagnosticKind};
 use env_index::{EnvIndex, NeuIndex};
 
@@ -530,6 +533,8 @@ struct LocalInfo {
 /// creates, and to the store's own universe levels. Read-back, which creates
 /// terms, is only used by the term-level interface with stores of its own.
 pub(crate) struct Store {
+    /// Immutable image verdicts, shared by a pool and its fresh limit retries.
+    seed: Option<NativeSeed>,
     /// The universe levels of values; independent of any term storage, so
     /// that a store can outlive the term snapshots it evaluated.
     u: Universes,
@@ -558,6 +563,16 @@ pub(crate) struct Store {
     complete_envs: Table<()>,
     /// Variable and value vector payloads owned by the sparse-key caches.
     sparse_bytes: usize,
+    /// A speculative check can change which reductions another job reaches.
+    /// Keep the mark with the store, including across clears that retain
+    /// signatures or native decisions.
+    pub(crate) speculative: bool,
+    /// Capacity of the discarded first pass, charged at job completion.
+    first_pass: usize,
+    /// Support belongs to one declaration, including its native retries.
+    wide: Option<Box<WideReads>>,
+    /// Live allocation and the high-water mark over this job.
+    support: wide::Usage,
     lists: Vec<Box<[Level]>>,
     /// Heap payload bytes owned by `lists` and `list_ids` boxed slices.
     lists_bytes: usize,
@@ -627,9 +642,12 @@ pub(crate) struct Store {
     verdict_known: Known,
 }
 
+pub(crate) type NativeSeed = Arc<(Known, FxHashMap<Name, bool>)>;
+
 impl Default for Store {
     fn default() -> Self {
         let mut store = Self {
+            seed: None,
             u: Universes::default(),
             level_eqs: Default::default(),
             imported: Default::default(),
@@ -645,6 +663,10 @@ impl Default for Store {
             sparse_keys: Default::default(),
             complete_envs: Default::default(),
             sparse_bytes: 0,
+            speculative: false,
+            first_pass: 0,
+            wide: None,
+            support: wide::Usage::default(),
             lists: Default::default(),
             lists_bytes: 0,
             list1: Default::default(),
@@ -697,11 +719,19 @@ impl Default for Store {
 }
 
 impl Store {
+    pub(crate) fn finish_job_size(&mut self) -> usize {
+        let bytes = self.size().max(self.first_pass);
+        self.first_pass = 0;
+        self.support = wide::Usage::default();
+        bytes
+    }
+
     /// Start afresh, keeping what is known about constants independently of
     /// any value (relevance signatures and arithmetic authorizations) and the
     /// tables' allocations.
     pub(crate) fn clear(&mut self) {
         let Store {
+            seed: _,
             u,
             level_eqs,
             imported,
@@ -717,6 +747,10 @@ impl Store {
             sparse_keys,
             complete_envs,
             sparse_bytes,
+            speculative: _,
+            first_pass,
+            wide,
+            support,
             lists,
             lists_bytes,
             list1,
@@ -778,6 +812,9 @@ impl Store {
         sparse_keys.clear();
         complete_envs.clear();
         *sparse_bytes = 0;
+        *first_pass = 0;
+        *wide = None;
+        *support = wide::Usage::default();
         lists.clear();
         *lists_bytes = 0;
         list1.clear();
@@ -830,6 +867,8 @@ impl Store {
     /// Signatures and native authorizations refer only to declaration names.
     pub(crate) fn release_values(&mut self) {
         *self = Self {
+            seed: self.seed.take(),
+            speculative: self.speculative,
             native: std::mem::take(&mut self.native),
             signatures: std::mem::take(&mut self.signatures),
             generation: self.generation,
@@ -841,7 +880,29 @@ impl Store {
     /// This store afresh, keeping its native verdicts, which depend only on declarations installed before them: for a
     /// store that serves the checks of the next package.
     pub(crate) fn reset_keeping_verdicts(&mut self) {
-        *self = Self { native: std::mem::take(&mut self.native), verdict_known: self.verdict_known, ..Self::default() };
+        *self = Self {
+            seed: self.seed.take(),
+            speculative: self.speculative,
+            native: std::mem::take(&mut self.native),
+            verdict_known: self.verdict_known,
+            ..Self::default()
+        };
+    }
+
+    /// Start a worker with the image's verdicts, or reuse its pooled store.
+    pub(crate) fn pooled(store: Option<Self>, seed: NativeSeed) -> Self {
+        let mut store = store.unwrap_or_else(|| Self::with_verdicts(seed.0, seed.1.clone()));
+        store.seed = Some(seed);
+        store
+    }
+
+    /// Discard the worker's values and dynamic decisions before rewinding terms.
+    pub(crate) fn into_seed(self) -> Option<NativeSeed> {
+        self.seed
+    }
+
+    pub(crate) fn record_first_pass(&mut self, capacity: usize) {
+        self.first_pass = capacity;
     }
 
     /// A fresh store holding `verdicts`, checked with the engine-known names `known`.
@@ -881,7 +942,7 @@ impl Store {
     /// definitions, which no check unfolds), and on those names.
     pub(crate) fn for_context(mut self, context: &crate::synthetic::Context) -> Self {
         if self.generation.is_some_and(|g| g != context.generation) {
-            self = Self { native: std::mem::take(&mut self.native), verdict_known: self.verdict_known, ..Self::default() };
+            self.reset_keeping_verdicts();
         }
         self.keep_verdicts_for(context.known());
         self.generation = Some(context.generation);
@@ -944,6 +1005,7 @@ impl Store {
             t.size()
         }
         let Store {
+            seed: _,
             u,
             level_eqs,
             imported,
@@ -959,6 +1021,10 @@ impl Store {
             sparse_keys,
             complete_envs,
             sparse_bytes,
+            speculative: _,
+            first_pass: _,
+            wide: _,
+            support,
             lists,
             lists_bytes,
             list1,
@@ -1025,6 +1091,7 @@ impl Store {
             + table(sparse_keys)
             + table(complete_envs)
             + *sparse_bytes
+            + support.peak
             + vec(lists)
             + *lists_bytes
             + table(list1)
@@ -1083,6 +1150,7 @@ impl Store {
             t.live_size()
         }
         let Store {
+            seed: _,
             u,
             level_eqs,
             imported,
@@ -1098,6 +1166,10 @@ impl Store {
             sparse_keys,
             complete_envs,
             sparse_bytes,
+            speculative: _,
+            first_pass: _,
+            wide: _,
+            support,
             lists,
             lists_bytes,
             list1,
@@ -1160,6 +1232,7 @@ impl Store {
             + table(sparse_keys)
             + table(complete_envs)
             + *sparse_bytes
+            + support.live
             + vec(lists)
             + *lists_bytes
             + table(list1)
@@ -1376,6 +1449,9 @@ pub(crate) struct Engine<'a> {
     eager: bool,
     /// When binary Nat operations compute natively.
     native: Native,
+    /// Only the first pass of a declaration can project wide keys.
+    wide_inference: bool,
+    wide_remaining: u32,
     /// The operation whose missing verdict stopped this check ([`Native::OnDemand`]).
     wanted: Option<Name>,
     /// Binder depth: every variable in scope has a smaller level.
@@ -1396,6 +1472,10 @@ pub(crate) struct Engine<'a> {
     /// reused after rollback receives its new key before any evacuation.
     region_subst_keys: FxHashMap<u32, u64>,
     closures: FxHashMap<(bool, Expr, EnvId, Expr), V>,
+    pool_probes: bool,
+    /// Last argument pair to exhaust its local probe, and the steps
+    /// available for a repeated pair in this attempt. Never a verdict.
+    retry: Option<(V, V, u32)>,
     /// Remaining conversion and reduction steps of the current argument
     /// probe.
     probe: Option<u32>,
@@ -1988,6 +2068,8 @@ impl<'a> Engine<'a> {
             string_expansion_supported: None,
             eager: false,
             native: Native::Recorded,
+            wide_inference: false,
+            wide_remaining: 1 << 25,
             wanted: None,
             d: 0,
             depth: 0,
@@ -2000,6 +2082,8 @@ impl<'a> Engine<'a> {
             dropped_whnf_fps: FxHashMap::default(),
             region_subst_keys: FxHashMap::default(),
             closures: FxHashMap::default(),
+            pool_probes: false,
+            retry: None,
             probe: None,
             aborted: false,
             failure: None,
@@ -2045,6 +2129,19 @@ impl<'a> Engine<'a> {
         if self.wanted.is_some() && self.budget.frames_exhausted() { None } else { self.wanted }
     }
 
+    pub(crate) fn enable_wide_inference(&mut self) {
+        self.wide_inference = true;
+        if self.s.wide.is_some() {
+            self.wide_remaining = 0;
+        }
+    }
+
+    /// Only for a declaration pass whose limit refusals are retried from
+    /// scratch. Both the allowance and stopping early can affect that limit.
+    pub(crate) fn enable_probe_pool(&mut self) {
+        self.pool_probes = true;
+    }
+
     pub(crate) fn limit_recursion(&mut self, max_rec_depth: u32) {
         self.depth_limit = crate::limits::recursion_limit(max_rec_depth, DEPTH_LIMIT);
     }
@@ -2065,8 +2162,16 @@ impl<'a> Engine<'a> {
         index
     }
 
+    /// Only for retrying the same declaration after authorizing a native operation.
+    /// The verifier runs with its own store and rewinds only its private suffix.
+    pub(crate) fn into_native_retry(self) -> (Terms, Store) {
+        (self.t, self.s)
+    }
+
     /// The term storage and the store, handed back to their owner.
-    pub(crate) fn into_parts(self) -> (Terms, Store) {
+    pub(crate) fn into_parts(mut self) -> (Terms, Store) {
+        self.s.wide = None;
+        self.s.support.live = 0;
         (self.t, self.s)
     }
 
@@ -3529,6 +3634,19 @@ impl<'a> Engine<'a> {
             // Project when its exact support is cached or cheap to compute.
             self.exact_vars(e, true);
             if !self.s.exact_vars.contains_key(&e) {
+                return Ok(env);
+            }
+        }
+        // A projected prefix already has genuine holes. Saturated
+        // children may use this key directly, preserving its suffix.
+        if !complete && self.wide_inference && node.len > 128 && !self.in_region()
+            && self.first_trial_env == NONE && self.probe.is_none() {
+            let frame = if node.is_cons() { node.base_env() } else { env };
+            // One bounded frame hash and lookup. Charge the work without
+            // introducing a cancellation poll in the shared key selector.
+            if let Some(wide) = &mut self.s.wide
+                && wide.debit(&self.s.support) && self.is_wide_frame(frame)
+            {
                 return Ok(env);
             }
         }
@@ -5913,11 +6031,219 @@ impl<'a> Engine<'a> {
                 {
                     return Ok(t);
                 }
+                if check && meta.short_bound() > u64::BITS as u16 && self.wide_inference {
+                    return self.infer_wide(key, e, p, scope);
+                }
                 let t = self.guarded(|en| en.infer_compound(check, key, e, p))?;
                 self.insert_infer(pack(key.0, e), (t, scope));
                 Ok(t)
             }
         }
+    }
+
+    #[cold]
+    fn infer_wide(&mut self, env: EnvId, e: Expr, p: PackedNode, scope: u32) -> Result<V> {
+        let key = if !self.in_region() && self.first_trial_env == NONE && self.probe.is_none()
+            && (e as usize) < self.t.base_node_len() && self.project_wide(env)
+        {
+            self.wide_key(env, e)?
+        } else {
+            env
+        };
+        if key != env && let Some((t, stamp)) = self.lookup_infer(pack(key.0, e)) && stamp == scope {
+            return Ok(t);
+        }
+        let t = self.guarded(|en| en.infer_compound(true, key, e, p))?;
+        self.insert_infer(pack(key.0, e), (t, scope));
+        Ok(t)
+    }
+
+    // A checked let adds a binding without raising the rigid depth.
+    // Count that excess on wide memo misses to defer the scan on cheap
+    // declarations. Short chains can still build up enough repeated work.
+    fn project_wide(&mut self, env: EnvId) -> bool {
+        let len = self.s.envs[env.0 as usize].len;
+        if len <= 64 { return false; }
+        self.wide_remaining = self.wide_remaining.saturating_sub(len.saturating_sub(self.d));
+        self.wide_remaining == 0
+    }
+
+    fn is_wide_frame(&self, id: EnvId) -> bool {
+        let Some(wide) = &self.s.wide else { return false };
+        let node = self.s.envs[id.0 as usize];
+        if node.is_cons() || node.is_dense() { return false; }
+        let hash = env_frame_hash(&self.s.envs, &self.s.frame_values, id);
+        wide.frame(node.parent, hash) == Some(id)
+    }
+
+    /// Drop exactly 64 recent bindings. A dense frame restored from a
+    /// region need not retain its extension chain, so check the index.
+    #[inline(never)]
+    fn wide_suffix(&mut self, mut env: EnvId) -> Option<EnvId> {
+        for k in 0..64 {
+            let node = self.s.envs[env.0 as usize];
+            if node.is_cons() || node.is_dense() {
+                let hash = binding_hash(node.parent, node.value);
+                self.s.extended.get(hash, |id| id == env)?;
+                env = node.parent;
+            } else {
+                if !self.is_wide_frame(env) { return None; }
+                let mut tail = node.parent;
+                for i in ((64 - k)..64).rev() {
+                    let v = self.view().lookup(env, i).ok()?;
+                    tail = self.extend(tail, v);
+                }
+                return Some(tail);
+            }
+        }
+        Some(env)
+    }
+
+    /// Remove only unread cells from the leading run of rigid binders.
+    /// The rest of the environment stays in the inference key.
+    #[inline(never)]
+    fn wide_key(&mut self, env: EnvId, e: Expr) -> Result<EnvId> {
+        // Even a declined projection can affect later reduction decisions
+        // through live storage, or intern a suffix before a missing cell.
+        self.s.speculative = true;
+        if self.s.wide.is_none() {
+            self.s.wide = Some(WideReads::new(&mut self.s.support));
+        }
+        if !self.wide_step()? { return Ok(env); }
+        let node = self.s.envs[env.0 as usize];
+        let mut run = 0;
+        while run < 64 {
+            if let Ok(v) = self.view().lookup(env, run)
+                && !matches!(self.view().val(v), Val::Neutral(Head::Var(..), 0))
+            {
+                break;
+            }
+            run += 1;
+        }
+        if run == 0 { return Ok(env); }
+        let Some(bits) = self.read_word(e)? else { return Ok(env) };
+        let mask = bits | u64::MAX.checked_shl(run).unwrap_or(0);
+        if mask == node.presence { return Ok(env); }
+        let mut saved = [UNUSED; 64];
+        let Ok(n) = self.collect_values_slice(env, mask, &mut saved) else { return Ok(env) };
+        let Some(parent) = self.wide_suffix(env) else { return Ok(env) };
+        let values = &saved[..n];
+        let hash = frame_hash(node.subst, mask, values);
+        if let Some(id) = self.s.wide.as_ref().unwrap().frame(parent, hash) {
+            let old = self.s.envs[id.0 as usize];
+            if old.parent == parent && old.len == node.len && old.subst == node.subst && old.presence == mask {
+                let same = if n == 1 {
+                    old.value == values[0]
+                } else {
+                    let start = old.frame_start() as usize;
+                    self.s.frame_values[start..start + n] == *values
+                };
+                if same { return Ok(id); }
+            }
+            // A hash collision declines the projection, without eviction.
+            return Ok(env);
+        }
+        if !self.wide_step()? { return Ok(env); }
+        let (start, inline) = if n == 1 {
+            (0, values[0])
+        } else {
+            let start = self.frame_start()?;
+            self.s.frame_values.extend_from_slice(values);
+            (start, UNUSED)
+        };
+        let id = self.sparse_frame(parent, node.len, node.subst, mask, start, inline);
+        match self.s.wide.as_mut().unwrap()
+            .remember_frame(parent, hash, id, &mut self.s.support, &mut self.budget)
+        {
+            Ok(stored) => Ok(if stored { id } else { env }),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    fn wide_step(&mut self) -> Result<bool> {
+        match self.s.wide.as_mut().unwrap().step(&self.s.support, &mut self.budget) {
+            Ok(step) => Ok(step),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// One conservative word per expression. Only a clear bit licenses
+    /// dropping a binding. A partial traversal never supplies a word.
+    fn read_word(&mut self, root: Expr) -> Result<Option<u64>> {
+        if let Some(mask) = self.s.wide.as_ref().unwrap().get(root) {
+            return Ok(Some(mask));
+        }
+        let mut stack = wide::Pending::default();
+        let result = self.scan_word(root, &mut stack);
+        stack.release(&mut self.s.support);
+        result
+    }
+
+    fn scan_word(&mut self, root: Expr, stack: &mut wide::Pending) -> Result<Option<u64>> {
+        use wide::Step::Visit;
+        let mut bits = 0;
+        stack.push(Visit(root), &mut self.s.support);
+        while let Some(step) = stack.pop(&mut self.s.support) {
+            if !self.wide_step()? { return Ok(None); }
+            let Some(next) = self.scan_step(step, stack, bits)? else { return Ok(None); };
+            bits = next;
+        }
+        Ok(Some(bits))
+    }
+
+    fn scan_step(&mut self, step: wide::Step, stack: &mut wide::Pending, bits: u64) -> Result<Option<u64>> {
+        use wide::Step::{Finish, Shift, Visit};
+        let e = match step {
+            Finish(e, siblings) => {
+                match self.s.wide.as_mut().unwrap().insert(e, bits, &mut self.s.support, &mut self.budget) {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(None),
+                    Err(error) => return Err(self.fail(error)),
+                }
+                return Ok(Some(bits | siblings));
+            }
+            Shift(body) => {
+                // The body runs first, in isolation. Its index 64
+                // becomes 63 and is outside the cached word.
+                let loose = self.t.scope.loose_from_packed(&self.view().packed(body));
+                return Ok(Some((bits >> 1) | (u64::from(loose > 64) << 63)));
+            }
+            Visit(e) => e,
+        };
+        let p = self.view().packed(e);
+        let mask = self.t.scope.mask_from_packed(&p);
+        if mask != ALL_VARIABLES {
+            return Ok(Some(bits | mask));
+        }
+        if p.kind() == PackedKind::Bound {
+            return Ok(Some(bits | 1u64.checked_shl(p.unary()).unwrap_or(0)));
+        }
+        if let Some(word) = self.s.wide.as_ref().unwrap().get(e) {
+            return Ok(Some(bits | word));
+        }
+        stack.push(Finish(e, bits), &mut self.s.support);
+        let node = self.view().view_node(e);
+        let usage = &mut self.s.support;
+        match node {
+            NodeView::App(a, b) => {
+                stack.push(Visit(a), usage);
+                stack.push(Visit(b), usage);
+            }
+            NodeView::Pi(a, b) | NodeView::Lam(a, b) => {
+                stack.push(Visit(a), usage);
+                stack.push(Shift(b), usage);
+                stack.push(Visit(b), usage);
+            }
+            NodeView::Let(a, v, b) => {
+                stack.push(Visit(a), usage);
+                stack.push(Visit(v), usage);
+                stack.push(Shift(b), usage);
+                stack.push(Visit(b), usage);
+            }
+            NodeView::Proj(_, _, a) => stack.push(Visit(a), usage),
+            _ => {}
+        }
+        Ok(Some(0))
     }
 
     fn infer_compound(&mut self, check: bool, env: EnvId, e: Expr, p: PackedNode) -> Result<V> {
@@ -6834,13 +7160,41 @@ impl<'a> Engine<'a> {
             if a == b {
                 continue;
             }
-            self.probe = Some(PROBE_BUDGET);
+            // Unfolding can duplicate an expensive argument at the leaves
+            // of a tree. Save up a batch of failed allowances before
+            // spending them on a repeat. Small draws can drain the pool
+            // without reaching the end of the duplicated argument.
+            let allowance = match self.retry {
+                Some((x, y, credit))
+                    if a == x && b == y && credit >= 32 * PROBE_BUDGET && !self.in_region() && self.first_trial_env == NONE =>
+                {
+                    self.retry = None;
+                    credit
+                }
+                _ => PROBE_BUDGET,
+            };
+            self.probe = Some(allowance);
             let r = self.conv(a, b);
-            self.probe = None;
+            let exhausted = self.probe.take() == Some(0);
             if std::mem::take(&mut self.aborted) {
                 self.failure = None;
-                decided = false;
-                continue;
+                if !self.pool_probes {
+                    decided = false;
+                    continue;
+                }
+                // Stopping early changes the caches even before a larger
+                // allowance is drawn. Every draw follows such an abort.
+                self.s.speculative = true;
+                if exhausted && !self.in_region() && self.first_trial_env == NONE {
+                    // A linear run of one exhausted pair earns only one allowance.
+                    let credit = match self.retry {
+                        Some((x, y, n)) if a == x && b == y => n,
+                        Some((_, _, n)) => n.saturating_add(PROBE_BUDGET),
+                        None => PROBE_BUDGET,
+                    };
+                    self.retry = Some((a, b, credit));
+                }
+                return Ok(false);
             }
             if !r? {
                 return Ok(false);

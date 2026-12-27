@@ -1,3 +1,4 @@
+import Layered.Nbe.Probe
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.PureHelpers
 import LeapRefinement.Host.PureRun
@@ -1139,6 +1140,148 @@ theorem conv_spines_step {W : World} {fs : Proof.Core.Functions}
 
 /-! ### 9. `probe_spines_loop` -/
 
+/-- The credit register selects a budget. Its saved handles need no slot readings. -/
+theorem Inv.setRetry {W G Δ} {en : nbe.Engine} (inv : Inv W G Δ en)
+    (credit : Option (nbe.V × nbe.V × U32)) :
+    EnginePost W G Δ en { en with retry := credit } G :=
+  inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl inv.trialEvals
+
+theorem EnginePost.pooledAbort {W G G' Δ} {en out : nbe.Engine}
+    (post : EnginePost W G Δ en out G') (credit : Option (nbe.V × nbe.V × U32)) :
+    EnginePost W G Δ en { out with
+      s := { out.s with speculative := true }, retry := credit, failure := none } G' := by
+  have clear := post.trans (EnginePost.of_failure (o := none) post.inv)
+  have mark := clear.trans clear.inv.setSpeculative
+  exact mark.trans (mark.inv.setRetry credit)
+
+private theorem probe_mask {iter iter1 : core.ops.range.Range Usize} {en : nbe.Engine}
+    {ignorable : U64} {decided : Bool}
+    {s2 : core.ops.range.Range Usize ⊕ (nbe.Engine × Bool × core.ops.range.Range Usize)}
+    (hs2 : (if iter.start < 64#usize then do
+      let sh ← lift (UScalar.wrapping_shl_UScalar 1#u64 iter.start)
+      let bits ← lift (ignorable &&& sh)
+      if bits != 0#u64 then ok (Sum.inr (en, decided, iter1)) else ok (Sum.inl iter1)
+    else ok (Sum.inl iter1)) = ok s2) :
+    (∀ it2, s2 = .inl it2 → it2 = iter1) ∧
+    (∀ e' dec' it2, s2 = .inr (e', dec', it2) →
+      iter.start.val < 64 ∧ ignorable.val.testBit iter.start.val = true ∧
+      e' = en ∧ dec' = decided ∧ it2 = iter1) := by
+  by_cases hi64 : iter.start < 64#usize
+  · simp only [hi64, ↓reduceIte] at hs2
+    have hi64v : iter.start.val < 64 := hi64
+    obtain ⟨sh, hsh, hs2⟩ := bind_eq_ok hs2
+    obtain ⟨andV, handV, hs2⟩ := bind_eq_ok hs2
+    simp only [lift] at handV; cases Result.ok_injective handV
+    by_cases hne0 : (ignorable &&& sh) = 0#u64
+    · simp only [hne0, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hs2
+      cases Result.ok_injective hs2
+      exact ⟨(fun _ hc => by cases hc; rfl), (fun _ _ _ hc => by cases hc)⟩
+    · have hneB : ((ignorable &&& sh) != 0#u64) = true := bne_iff_ne.mpr hne0
+      simp only [hneB, ↓reduceIte] at hs2
+      cases Result.ok_injective hs2
+      exact ⟨(fun _ hc => by cases hc),
+        (fun _ _ _ hc => by cases hc; exact ⟨hi64v, u64_and_bit_ne_zero hi64v hsh hne0, rfl, rfl, rfl⟩)⟩
+  · simp only [hi64, ↓reduceIte] at hs2
+    cases Result.ok_injective hs2
+    exact ⟨(fun _ hc => by cases hc; rfl), (fun _ _ _ hc => by cases hc)⟩
+
+/-- Both ways of advancing a probe transport the same argument readings,
+origins and proof of conversion for the prefix already visited. -/
+private theorem probe_resume {W : World} {fn} (loop : ProbeSpinesLoopSpec W fn)
+    {G G1 : Ghost} {Δ : Ctx} {iter iter1 : core.ops.range.Range Usize} {en e3 : nbe.Engine}
+    {x y : nbe.V} {dec3 : Bool}
+    {sx sy : U32} {ax lenx ay leny : Usize} {ignorable : U64} {decided : Bool}
+    {e1 : env.Environment} {c : synthetic.Context}
+    {s : Slice scope_backend.PackedNode} {s1 : Slice (Array U32 2#usize)} {s2 : Slice env.DeclMeta}
+    {e2 : env.Environment} {c1 : synthetic.Context}
+    {hx : CHead} {xVs yVs : List nbe.V} {xs ys : List CVal} {o : LocalOrigin}
+    {out : _root_.Sum (Bool × nbe.Engine) ProbeSpinesErrRet}
+    (hp1 : EnginePost W G Δ en e3 G1)
+    (hlt : iter.start.val < iter.«end».val) (hiter1S : iter1.start.val = iter.start.val + 1)
+    (hiter1E : iter1.«end» = iter.«end»)
+    (hEndX : iter.«end».val = xs.length) (hEndY : iter.«end».val = ys.length)
+    (hXArgs : ∀ j < iter.«end».val, en.s.spine_args.val[ax.val + j]? = xVs[j]?)
+    (hYArgs : ∀ j < iter.«end».val, en.s.spine_args.val[ay.val + j]? = yVs[j]?)
+    (hforX : List.Forall₂ (ReadsVal (EngineRd en)) xVs xs)
+    (hforY : List.Forall₂ (ReadsVal (EngineRd en)) yVs ys)
+    (hxB : ∀ a ∈ xs, a.Below en.d.val) (hyB : ∀ b ∈ ys, b.Below en.d.val)
+    (hoA : o.Allows Δ)
+    (hxU : ∀ u ∈ xVs, UsableBy o (G.handles.val u)) (hyU : ∀ u ∈ yVs, UsableBy o (G.handles.val u))
+    (hIgn : ∀ j, j < 64 → ignorable.val.testBit j = true →
+      ∃ n us cls, hx = .const n us cls ∧ (Evidence W G.locals .independent (.sigArg n j) ∨ AbsentArg W n j))
+    (hstep : dec3 = true → decided = true ∧
+      ∀ Δ', LocalsExtends (G1.locals Δ'.context) Δ'.locals → o.Allows Δ' →
+        Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
+        Derives W Δ' (.spines hx (xs.take (iter.start.val + 1)) (ys.take (iter.start.val + 1))))
+    (h : fn iter1 e3 x y sx sy ax lenx ay leny ignorable dec3 e1 c s s1 s2 e2 c1 = ok out) :
+    (∀ b en', out = .inl (b, en') →
+      ∃ G', EnginePost W G Δ en en' G' ∧
+        (b = true → decided = true ∧
+          ∀ Δ', LocalsExtends (G'.locals Δ'.context) Δ'.locals → o.Allows Δ' →
+            Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
+            Derives W Δ' (.spines hx xs ys))) ∧
+    (∀ t, out = .inr t →
+      ∃ G', EnginePost W G Δ en t.2.1 G' ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+        ∀ f, t.1 = .Err f → FailureIn W G' Δ t.2.1 f) := by
+  have hXArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ax.val + j]? = xVs[j]? := by
+    intro j hj
+    have hj' : j < iter.«end».val := hiter1E ▸ hj
+    have hltJ : j < xVs.length := by rw [hforX.length_eq]; omega
+    have hg0 := hXArgs j hj'
+    rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
+    exact hp1.ext.spine_args _ _ hg0
+  have hYArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ay.val + j]? = yVs[j]? := by
+    intro j hj
+    have hj' : j < iter.«end».val := hiter1E ▸ hj
+    have hltJ : j < yVs.length := by rw [hforY.length_eq]; omega
+    have hg0 := hYArgs j hj'
+    rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
+    exact hp1.ext.spine_args _ _ hg0
+  have hxU1 : ∀ u ∈ xVs, UsableBy o (G1.handles.val u) := fun u hu => by
+    obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforX hu
+    rw [hp1.ghost.valOrigin hru]; exact hxU u hu
+  have hyU1 : ∀ u ∈ yVs, UsableBy o (G1.handles.val u) := fun u hu => by
+    obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforY hu
+    rw [hp1.ghost.valOrigin hru]; exact hyU u hu
+  have hIgn1 : ∀ j, j < 64 → ignorable.val.testBit j = true →
+      ∃ n us cls, hx = .const n us cls ∧
+        (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j) := by
+    intro j hj hbit
+    obtain ⟨n, us, cls, hhx, hdisj⟩ := hIgn j hj hbit
+    exact ⟨n, us, cls, hhx, hdisj.imp (Evidence.mono_locals hp1.ghost.locals) id⟩
+  have hrec := loop hp1.inv (by rw [hiter1S, hiter1E]; omega)
+    (hiter1E ▸ hEndX) (hiter1E ▸ hEndY) hXArgs1 hYArgs1
+    (hforX.imp (fun _ _ hr => hr.mono hp1.ext))
+    (hforY.imp (fun _ _ hr => hr.mono hp1.ext))
+    (fun a ha => hp1.sameD.symm ▸ hxB a ha) (fun b hb => hp1.sameD.symm ▸ hyB b hb)
+    hoA hxU1 hyU1 hIgn1 h
+  refine ⟨fun b en' hc => ?_, fun t hc => ?_⟩
+  · obtain ⟨G2, hp2, hcont⟩ := hrec.1 b en' hc
+    refine ⟨G2, hp1.trans hp2, fun hb => ?_⟩
+    obtain ⟨hdec3, hcont'⟩ := hcont hb
+    obtain ⟨hdec, hstep'⟩ := hstep hdec3
+    rw [hiter1S] at hcont'
+    exact ⟨hdec, fun Δ' hext hal hprev =>
+      hcont' Δ' hext hal
+        (hstep' Δ' (localsExtends_of_grows hp2.ghost.locals hext) hal hprev)⟩
+  · obtain ⟨G2, hp2, hfalse⟩ := hrec.2 t hc
+    exact ⟨G2, hp1.trans hp2, hfalse⟩
+
+private theorem probe_arg {en : nbe.Engine} {vs : List nbe.V} {xs : List CVal}
+    {start base i : Usize} {v : nbe.V}
+    (reads : List.Forall₂ (ReadsVal (EngineRd en)) vs xs) (lt : start.val < xs.length)
+    (args : en.s.spine_args.val[base.val + start.val]? = vs[start.val]?)
+    (add : lift (Usize.wrapping_add base start) = ok i)
+    (read : alloc.vec.Vec.index (core.slice.index.SliceIndexUsizeSlice nbe.V) en.s.spine_args i = ok v) :
+    ReadsVal (EngineRd en) v (xs[start.val]'lt) ∧ v ∈ vs := by
+  have bound : start.val < vs.length := reads.length_eq.symm ▸ lt
+  have pos := usize_wrapping_add_index_val (slots := en.s.spine_args) add
+    (by rw [args, List.getElem?_eq_getElem bound])
+  have eq := vec_index_usize_sg read
+  rw [pos, args, List.getElem?_eq_getElem bound, Option.some.injEq] at eq
+  subst v
+  exact ⟨forall₂_get_sg reads bound, List.getElem_mem bound⟩
+
 theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
     (ih : CoreContract W fs) :
     ProbeSpinesLoopSpec W (Proof.Core.probe_spines_loop (Proof.Core.body fs)) := by
@@ -1157,40 +1300,15 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
       exact hprev⟩⟩
   · obtain ⟨s2, hs2, h⟩ := bind_eq_ok h
     obtain ⟨s3, hs3, h⟩ := bind_eq_ok h
-    have hltXVs : iter.start.val < xVs.length := by rw [hforX.length_eq]; omega
-    have hltYVs : iter.start.val < yVs.length := by rw [hforY.length_eq]; omega
-    have hltXs : iter.start.val < xs.length := by omega
-    have hltYs : iter.start.val < ys.length := by omega
+    have hltXs : iter.start.val < xs.length := hEndX ▸ hlt
+    have hltYs : iter.start.val < ys.length := hEndY ▸ hlt
     have htakeX : xs.take (iter.start.val + 1) = xs.take iter.start.val ++ [xs[iter.start.val]'hltXs] :=
       take_succ_append_sg hltXs
     have htakeY : ys.take (iter.start.val + 1) = ys.take iter.start.val ++ [ys[iter.start.val]'hltYs] :=
       take_succ_append_sg hltYs
     have htakeLen : (xs.take iter.start.val).length = iter.start.val :=
-      List.length_take_of_le (by omega)
-    have hs2Spec :
-        (∀ it2, s2 = .inl it2 → it2 = iter1) ∧
-        (∀ e' dec' it2, s2 = .inr (e', dec', it2) →
-          iter.start.val < 64 ∧ ignorable.val.testBit iter.start.val = true ∧
-          e' = en ∧ dec' = decided ∧ it2 = iter1) := by
-      by_cases hi64 : iter.start < 64#usize
-      · simp only [hi64, ↓reduceIte] at hs2
-        have hi64v : iter.start.val < 64 := hi64
-        obtain ⟨sh, hsh, hs2⟩ := bind_eq_ok hs2
-        obtain ⟨andV, handV, hs2⟩ := bind_eq_ok hs2
-        simp only [lift] at handV; cases Result.ok_injective handV
-        by_cases hne0 : (ignorable &&& sh) = 0#u64
-        · simp only [hne0, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hs2
-          cases Result.ok_injective hs2
-          exact ⟨(fun _ hc => by cases hc; rfl), (fun _ _ _ hc => by cases hc)⟩
-        · have hneB : ((ignorable &&& sh) != 0#u64) = true := bne_iff_ne.mpr hne0
-          simp only [hneB, ↓reduceIte] at hs2
-          cases Result.ok_injective hs2
-          exact ⟨(fun _ hc => by cases hc),
-            (fun _ _ _ hc => by cases hc; exact ⟨hi64v, u64_and_bit_ne_zero hi64v hsh hne0, rfl, rfl, rfl⟩)⟩
-      · simp only [hi64, ↓reduceIte] at hs2
-        cases Result.ok_injective hs2
-        exact ⟨(fun _ hc => by cases hc; rfl), (fun _ _ _ hc => by cases hc)⟩
-    -- Unify the two loop-continuation cases via `s3`!
+      List.length_take_of_le (Nat.le_of_lt hltXs)
+    have hs2Spec := probe_mask (iter := iter) hs2
     have hs3Spec :
         (∀ e3 dec3 it3, s3 = .inl (e3, dec3, it3) →
           it3 = iter1 ∧ ∃ G1, EnginePost W G Δ en e3 G1 ∧
@@ -1205,8 +1323,8 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
               Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
               Derives W Δ' (.spines hx (xs.take (iter.start.val + 1)) (ys.take (iter.start.val + 1)))) ∧
         (∀ t, s3 = .inr (.inr t) →
-          ∃ G1, EnginePost W G Δ en (probeSpinesErrEngine t) G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
-          (∀ f, t.1 = .Err f → FailureIn W G1 Δ (probeSpinesErrEngine t) f)) := by
+          ∃ G1, EnginePost W G Δ en t.2.1 G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+          (∀ f, t.1 = .Err f → FailureIn W G1 Δ t.2.1 f)) := by
       cases s2 with
       | inr p =>
         rcases p with ⟨e', dec', it2⟩
@@ -1222,29 +1340,20 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
             (by rw [htakeLen]; exact evidence_of_extends hsigEv hext trivial)
         · exact .spinesAbsent hprev (by rw [htakeLen]; exact hi64) (by rw [htakeLen]; exact habs)
       | inl it2 =>
-        rw [hs2Spec.1 it2 rfl] at hs3
+        have hit := hs2Spec.1 it2 rfl
+        subst it2
         obtain ⟨i1, hi1, hs3⟩ := bind_eq_ok hs3
         obtain ⟨aV, haIdx, hs3⟩ := bind_eq_ok hs3
         obtain ⟨i2, hi2, hs3⟩ := bind_eq_ok hs3
         obtain ⟨bV, hbIdx, hs3⟩ := bind_eq_ok hs3
         obtain ⟨beq, hbeq, hs3⟩ := bind_eq_ok hs3
-        have hi1Val : i1.val = ax.val + iter.start.val := usize_wrapping_add_index_val (slots := en.s.spine_args) hi1
-          (by rw [hXArgs iter.start.val hlt, List.getElem?_eq_getElem hltXVs])
-        have hi2Val : i2.val = ay.val + iter.start.val := usize_wrapping_add_index_val (slots := en.s.spine_args) hi2
-          (by rw [hYArgs iter.start.val hlt, List.getElem?_eq_getElem hltYVs])
-        have haGet := vec_index_usize_sg haIdx
-        rw [hi1Val, hXArgs iter.start.val hlt, List.getElem?_eq_getElem hltXVs, Option.some.injEq] at haGet
-        have hbGet := vec_index_usize_sg hbIdx
-        rw [hi2Val, hYArgs iter.start.val hlt, List.getElem?_eq_getElem hltYVs, Option.some.injEq] at hbGet
-        have haR : ReadsVal (EngineRd en) aV (xs[iter.start.val]'hltXs) := by
-          rw [← haGet]; exact forall₂_get_sg hforX hltXVs
-        have hbR : ReadsVal (EngineRd en) bV (ys[iter.start.val]'hltYs) := by
-          rw [← hbGet]; exact forall₂_get_sg hforY hltYVs
-        have haMem : aV ∈ xVs := by rw [← haGet]; exact List.getElem_mem hltXVs
-        have hbMem : bV ∈ yVs := by rw [← hbGet]; exact List.getElem_mem hltYVs
+        obtain ⟨haR, haMem⟩ := probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx
+        obtain ⟨hbR, hbMem⟩ := probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx
+        obtain ⟨choice, hs3, route⟩ := bind_eq_ok hs3
         cases beq with
         | true =>
           cases Result.ok_injective hs3
+          cases Result.ok_injective route
           have habEq : aV = bV := by
             unfold nbe.V.Insts.CoreCmpPartialEqV.eq at hbeq
             exact of_decide_eq_true (Result.ok_injective hbeq)
@@ -1256,35 +1365,58 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
           rw [htakeX, htakeY, hValEq]
           exact .spinesApp (dir := true) hprev (fun _ => .convRefl) (fun h => by cases h)
         | false =>
-          have hpProbe := Inv.withProbe hinv (some nbe.PROBE_BUDGET)
+          obtain ⟨⟨credit, allowance⟩, _, hs3⟩ := bind_eq_ok hs3
+          have reset := hinv.setRetry credit
+          have hpProbe := reset.trans (reset.inv.withProbe (some allowance))
           obtain ⟨⟨rConv, self1⟩, hconv, hs4⟩ := bind_eq_ok hs3
           obtain ⟨G1, hp1, hconvPost⟩ := ih.conv hpProbe.inv haR hbR
             (hxB _ (List.getElem_mem hltXs)) (hyB _ (List.getElem_mem hltYs))
             (hxU aV haMem Δ hoA) (hyU bV hbMem Δ hoA) hconv
-          obtain ⟨⟨b2, b3⟩, htake, hs4⟩ := bind_eq_ok hs4
+          obtain ⟨exhausted, _, hs4⟩ := bind_eq_ok hs4
+          obtain ⟨⟨b2, b3⟩, _, hs4⟩ := bind_eq_ok hs4
           have hp01 : EnginePost W G Δ en { self1 with probe := none, aborted := b3 } G1 :=
             (hpProbe.trans hp1).trans (Inv.withProbeAborted hp1.inv none b3)
           cases b2 with
           | true =>
-            cases Result.ok_injective hs4
-            exact ⟨(fun _ _ _ hc => by
-                cases hc
-                exact ⟨rfl, G1, hp01.trans (EnginePost.of_failure (o := none) hp01.inv), fun hf => by cases hf⟩),
-              (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
+            change (if self1.pool_probes then _ else _) = _ at hs4
+            rcases abort_choice hs4 with ordinary | stop
+            · subst choice
+              cases Result.ok_injective route
+              exact ⟨(fun _ _ _ hc => by
+                  cases hc
+                  exact ⟨rfl, G1, hp01.trans (EnginePost.of_failure (o := none) hp01.inv), fun hf => by cases hf⟩),
+                (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
+            · have stopped : ∃ retry, choice = .inr (.inr (.Ok false,
+                  { self1 with
+                    s := { self1.s with speculative := true }, retry,
+                    probe := none, aborted := b3, failure := none }, iter1, fun r => r)) := by
+                rcases stop with h | ⟨amount, h⟩
+                · exact ⟨self1.retry, h⟩
+                · exact ⟨some (aV, bV, amount), h⟩
+              obtain ⟨retry, rfl⟩ := stopped
+              cases Result.ok_injective route
+              refine ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc), fun _ hc => ?_⟩
+              cases hc
+              exact ⟨G1, hp01.pooledAbort retry, (fun _ h => by cases h; rfl), fun _ hf => by cases hf⟩
           | false =>
             cases rConv with
             | Err eConv =>
               cases Result.ok_injective hs4
+              cases Result.ok_injective route
               exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
-                (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => (by cases hf; receipt)⟩)⟩
+                (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => by
+                    cases hf
+                    exact FailureIn.of_rd_failure (en := self1) (u := eConv) rfl rfl hconvPost⟩)⟩
             | Ok val =>
               cases val with
               | false =>
                 cases Result.ok_injective hs4
+                cases Result.ok_injective route
                 exact ⟨(fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
                   (fun _ hc => by cases hc; exact ⟨G1, hp01, fun _ h => (by cases h; rfl), fun _ hf => (by cases hf)⟩)⟩
               | true =>
                 cases Result.ok_injective hs4
+                cases Result.ok_injective route
                 have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
                 refine ⟨(fun _ _ _ hc => by cases hc), fun _ hc => ?_, (fun _ hc => by cases hc)⟩
                 cases hc
@@ -1297,50 +1429,9 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
     | inl p =>
       rcases p with ⟨e3, dec3, it3⟩
       obtain ⟨hit3Eq, G1, hp1, hstep⟩ := hs3Spec.1 e3 dec3 it3 rfl
-      rw [hit3Eq] at h
-      have hXArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ax.val + j]? = xVs[j]? := by
-        intro j hj
-        have hj' : j < iter.«end».val := hiter1E ▸ hj
-        have hltJ : j < xVs.length := by rw [hforX.length_eq]; omega
-        have hg0 := hXArgs j hj'
-        rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-        exact hp1.ext.spine_args _ _ hg0
-      have hYArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ay.val + j]? = yVs[j]? := by
-        intro j hj
-        have hj' : j < iter.«end».val := hiter1E ▸ hj
-        have hltJ : j < yVs.length := by rw [hforY.length_eq]; omega
-        have hg0 := hYArgs j hj'
-        rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-        exact hp1.ext.spine_args _ _ hg0
-      have hxU1 : ∀ u ∈ xVs, UsableBy o (G1.handles.val u) := fun u hu => by
-        obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforX hu
-        rw [hp1.ghost.valOrigin hru]; exact hxU u hu
-      have hyU1 : ∀ u ∈ yVs, UsableBy o (G1.handles.val u) := fun u hu => by
-        obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforY hu
-        rw [hp1.ghost.valOrigin hru]; exact hyU u hu
-      have hIgn1 : ∀ j, j < 64 → ignorable.val.testBit j = true →
-          ∃ n us cls, hx = .const n us cls ∧
-            (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j) := by
-        intro j hj hbit
-        obtain ⟨n, us, cls, hhx, hdisj⟩ := hIgn j hj hbit
-        exact ⟨n, us, cls, hhx, hdisj.imp (Evidence.mono_locals hp1.ghost.locals) id⟩
-      have hrec := ih.probe_spines_loop hp1.inv (by rw [hiter1S, hiter1E]; omega)
-        (hiter1E ▸ hEndX) (hiter1E ▸ hEndY) hXArgs1 hYArgs1
-        (hforX.imp (fun _ _ hr => hr.mono hp1.ext))
-        (hforY.imp (fun _ _ hr => hr.mono hp1.ext))
-        (fun a ha => hp1.sameD.symm ▸ hxB a ha) (fun b hb => hp1.sameD.symm ▸ hyB b hb)
-        hoA hxU1 hyU1 hIgn1 h
-      refine ⟨fun b en' hc => ?_, fun t hc => ?_⟩
-      · obtain ⟨G2, hp2, hcont⟩ := hrec.1 b en' hc
-        refine ⟨G2, hp1.trans hp2, fun hb => ?_⟩
-        obtain ⟨hdec3, hcont'⟩ := hcont hb
-        obtain ⟨hdec, hstep'⟩ := hstep hdec3
-        rw [hiter1S] at hcont'
-        exact ⟨hdec, fun Δ' hext hal hprev =>
-          hcont' Δ' hext hal
-            (hstep' Δ' (localsExtends_of_grows hp2.ghost.locals hext) hal hprev)⟩
-      · obtain ⟨G2, hp2, hfalse⟩ := hrec.2 t hc
-        exact ⟨G2, hp1.trans hp2, hfalse⟩
+      subst it3
+      exact probe_resume (fn := Proof.Core.probe_spines_loop fs) ih.probe_spines_loop hp1 hlt hiter1S hiter1E hEndX hEndY
+        hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn hstep h
     | inr s4 =>
       cases s4 with
       | inr t =>
@@ -1349,48 +1440,8 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
           (fun _ hc => by cases hc; exact hs3Spec.2.2 t rfl)⟩
       | inl t =>
         obtain ⟨G1, e3, hp1, rfl, hstep'⟩ := hs3Spec.2.1 t rfl
-        have hXArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ax.val + j]? = xVs[j]? := by
-          intro j hj
-          have hj' : j < iter.«end».val := hiter1E ▸ hj
-          have hltJ : j < xVs.length := by rw [hforX.length_eq]; omega
-          have hg0 := hXArgs j hj'
-          rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-          exact hp1.ext.spine_args _ _ hg0
-        have hYArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ay.val + j]? = yVs[j]? := by
-          intro j hj
-          have hj' : j < iter.«end».val := hiter1E ▸ hj
-          have hltJ : j < yVs.length := by rw [hforY.length_eq]; omega
-          have hg0 := hYArgs j hj'
-          rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-          exact hp1.ext.spine_args _ _ hg0
-        have hxU1 : ∀ u ∈ xVs, UsableBy o (G1.handles.val u) := fun u hu => by
-          obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforX hu
-          rw [hp1.ghost.valOrigin hru]; exact hxU u hu
-        have hyU1 : ∀ u ∈ yVs, UsableBy o (G1.handles.val u) := fun u hu => by
-          obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforY hu
-          rw [hp1.ghost.valOrigin hru]; exact hyU u hu
-        have hIgn1 : ∀ j, j < 64 → ignorable.val.testBit j = true →
-            ∃ n us cls, hx = .const n us cls ∧
-              (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j) := by
-          intro j hj hbit
-          obtain ⟨n, us, cls, hhx, hdisj⟩ := hIgn j hj hbit
-          exact ⟨n, us, cls, hhx, hdisj.imp (Evidence.mono_locals hp1.ghost.locals) id⟩
-        have hrec := ih.probe_spines_loop hp1.inv (by rw [hiter1S, hiter1E]; omega)
-          (hiter1E ▸ hEndX) (hiter1E ▸ hEndY) hXArgs1 hYArgs1
-          (hforX.imp (fun _ _ hr => hr.mono hp1.ext))
-          (hforY.imp (fun _ _ hr => hr.mono hp1.ext))
-          (fun a ha => hp1.sameD.symm ▸ hxB a ha) (fun b hb => hp1.sameD.symm ▸ hyB b hb)
-          hoA hxU1 hyU1 hIgn1 h
-        refine ⟨fun b en' hc => ?_, fun t' hc => ?_⟩
-        · obtain ⟨G2, hp2, hcont⟩ := hrec.1 b en' hc
-          refine ⟨G2, hp1.trans hp2, fun hb => ?_⟩
-          obtain ⟨hdec, hcont'⟩ := hcont hb
-          rw [hiter1S] at hcont'
-          exact ⟨hdec, fun Δ' hext hal hprev =>
-            hcont' Δ' hext hal
-              (hstep' Δ' (localsExtends_of_grows hp2.ghost.locals hext) hal hprev)⟩
-        · obtain ⟨G2, hp2, hfalse⟩ := hrec.2 t' hc
-          exact ⟨G2, hp1.trans hp2, hfalse⟩
+        exact probe_resume (fn := Proof.Core.probe_spines_loop fs) ih.probe_spines_loop hp1 hlt hiter1S hiter1E hEndX hEndY
+          hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn (fun hdec => ⟨hdec, hstep'⟩) h
 
 /-! ### 10. `probe_spines` -/
 
@@ -2679,39 +2730,15 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
   · obtain ⟨s2, qs2, hs2, h_after_s2⟩ := MBody.evalWith_bind_ok h
     obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2
     obtain ⟨s3, qs3, hs3, h_after_s3⟩ := MBody.evalWith_bind_ok h_after_s2
-    have hltXVs : iter.start.val < xVs.length := by rw [hforX.length_eq]; omega
-    have hltYVs : iter.start.val < yVs.length := by rw [hforY.length_eq]; omega
-    have hltXs : iter.start.val < xs.length := by omega
-    have hltYs : iter.start.val < ys.length := by omega
+    have hltXs : iter.start.val < xs.length := hEndX ▸ hlt
+    have hltYs : iter.start.val < ys.length := hEndY ▸ hlt
     have htakeX : xs.take (iter.start.val + 1) = xs.take iter.start.val ++ [xs[iter.start.val]'hltXs] :=
       take_succ_append_sg hltXs
     have htakeY : ys.take (iter.start.val + 1) = ys.take iter.start.val ++ [ys[iter.start.val]'hltYs] :=
       take_succ_append_sg hltYs
     have htakeLen : (xs.take iter.start.val).length = iter.start.val :=
-      List.length_take_of_le (by omega)
-    have hs2Spec :
-        (∀ it2, s2 = .inl it2 → it2 = iter1) ∧
-        (∀ e' dec' it2, s2 = .inr (e', dec', it2) →
-          iter.start.val < 64 ∧ ignorable.val.testBit iter.start.val = true ∧
-          e' = en ∧ dec' = decided ∧ it2 = iter1) := by
-      by_cases hi64 : iter.start < 64#usize
-      · simp only [hi64, ↓reduceIte] at hs2'
-        have hi64v : iter.start.val < 64 := hi64
-        obtain ⟨sh, hsh, hs2'⟩ := bind_eq_ok hs2'
-        obtain ⟨andV, handV, hs2'⟩ := bind_eq_ok hs2'
-        simp only [lift] at handV; cases Result.ok_injective handV
-        by_cases hne0 : (ignorable &&& sh) = 0#u64
-        · simp only [hne0, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at hs2'
-          cases Result.ok_injective hs2'
-          exact ⟨(fun _ hc => by cases hc; rfl), (fun _ _ _ hc => by cases hc)⟩
-        · have hneB : ((ignorable &&& sh) != 0#u64) = true := bne_iff_ne.mpr hne0
-          simp only [hneB, ↓reduceIte] at hs2'
-          cases Result.ok_injective hs2'
-          exact ⟨(fun _ hc => by cases hc),
-            (fun _ _ _ hc => by cases hc; exact ⟨hi64v, u64_and_bit_ne_zero hi64v hsh hne0, rfl, rfl, rfl⟩)⟩
-      · simp only [hi64, ↓reduceIte] at hs2'
-        cases Result.ok_injective hs2'
-        exact ⟨(fun _ hc => by cases hc; rfl), (fun _ _ _ hc => by cases hc)⟩
+      List.length_take_of_le (Nat.le_of_lt hltXs)
+    have hs2Spec := probe_mask (iter := iter) hs2'
     have hs3Spec :
         AllReplies (LegalReply cl own) qs3 ∧
         (∀ e3 dec3 it3, s3 = .inl (e3, dec3, it3) →
@@ -2727,8 +2754,8 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
               Derives W Δ' (.spines hx (xs.take iter.start.val) (ys.take iter.start.val)) →
               Derives W Δ' (.spines hx (xs.take (iter.start.val + 1)) (ys.take (iter.start.val + 1)))) ∧
         (∀ t, s3 = .inr (.inr t) →
-          ∃ G1, EnginePost W G Δ en (probeSpinesErrEngine t) G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
-          (∀ f, t.1 = .Err f → FailureIn W G1 Δ (probeSpinesErrEngine t) f)) := by
+          ∃ G1, EnginePost W G Δ en t.2.1 G1 ∧ (∀ val, t.1 = .Ok val → val = false) ∧
+          (∀ f, t.1 = .Err f → FailureIn W G1 Δ t.2.1 f)) := by
       cases s2 with
       | inr p =>
         rcases p with ⟨e', dec', it2⟩
@@ -2745,31 +2772,24 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
             (by rw [htakeLen]; exact evidence_of_extends hsigEv hext trivial)
         · exact .spinesAbsent hprev (by rw [htakeLen]; exact hi64) (by rw [htakeLen]; exact habs)
       | inl it2 =>
-        rw [hs2Spec.1 it2 rfl] at hs3
+        have hit := hs2Spec.1 it2 rfl
+        subst it2
         obtain ⟨i1, hi1, hs3⟩ := bind_lift_ok hs3
         obtain ⟨aV, haIdx, hs3⟩ := bind_lift_ok hs3
         obtain ⟨i2, hi2, hs3⟩ := bind_lift_ok hs3
         obtain ⟨bV, hbIdx, hs3⟩ := bind_lift_ok hs3
         obtain ⟨beq, hbeq, hs3⟩ := bind_lift_ok hs3
-        have hi1Val : i1.val = ax.val + iter.start.val := usize_wrapping_add_index_val (slots := en.s.spine_args) hi1
-          (by rw [hXArgs iter.start.val hlt, List.getElem?_eq_getElem hltXVs])
-        have hi2Val : i2.val = ay.val + iter.start.val := usize_wrapping_add_index_val (slots := en.s.spine_args) hi2
-          (by rw [hYArgs iter.start.val hlt, List.getElem?_eq_getElem hltYVs])
-        have haGet := vec_index_usize_sg haIdx
-        rw [hi1Val, hXArgs iter.start.val hlt, List.getElem?_eq_getElem hltXVs, Option.some.injEq] at haGet
-        have hbGet := vec_index_usize_sg hbIdx
-        rw [hi2Val, hYArgs iter.start.val hlt, List.getElem?_eq_getElem hltYVs, Option.some.injEq] at hbGet
-        have haR : ReadsVal (EngineRd en) aV (xs[iter.start.val]'hltXs) := by
-          rw [← haGet]; exact forall₂_get_sg hforX hltXVs
-        have hbR : ReadsVal (EngineRd en) bV (ys[iter.start.val]'hltYs) := by
-          rw [← hbGet]; exact forall₂_get_sg hforY hltYVs
-        have haMem : aV ∈ xVs := by rw [← haGet]; exact List.getElem_mem hltXVs
-        have hbMem : bV ∈ yVs := by rw [← hbGet]; exact List.getElem_mem hltYVs
+        obtain ⟨haR, haMem⟩ := probe_arg hforX hltXs (hXArgs _ hlt) hi1 haIdx
+        obtain ⟨hbR, hbMem⟩ := probe_arg hforY hltYs (hYArgs _ hlt) hi2 hbIdx
+        obtain ⟨choice, qChoice, choiceRun, route⟩ := MBody.evalWith_bind_ok hs3
+        obtain ⟨routeEq, same⟩ := MBody.evalWith_lift_ok route
+        subst qs3
         cases beq with
         | true =>
-          rw [evalWith_dite_pos (p := (true = true)) rfl] at hs3
-          obtain ⟨hs3', hqs3Eq⟩ := MBody.evalWith_lift_ok hs3
+          rw [evalWith_dite_pos (p := (true = true)) rfl] at choiceRun
+          obtain ⟨hs3', hqs3Eq⟩ := MBody.evalWith_lift_ok choiceRun
           cases Result.ok_injective hs3'
+          cases Result.ok_injective routeEq
           have habEq : aV = bV := by
             unfold nbe.V.Insts.CoreCmpPartialEqV.eq at hbeq
             exact of_decide_eq_true (Result.ok_injective hbeq)
@@ -2781,8 +2801,10 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
           rw [htakeX, htakeY, hValEq]
           exact .spinesApp (dir := true) hprev (fun _ => .convRefl) (fun h => by cases h)
         | false =>
-          rw [evalWith_dite_neg (p := (false = true)) (by decide)] at hs3
-          have hpProbe := Inv.withProbe hinv (some nbe.PROBE_BUDGET)
+          rw [evalWith_dite_neg (p := (false = true)) (by decide)] at choiceRun
+          obtain ⟨⟨credit, allowance⟩, _, hs3⟩ := bind_lift_ok choiceRun
+          have reset := hinv.setRetry credit
+          have hpProbe := reset.trans (reset.inv.withProbe (some allowance))
           obtain ⟨⟨rConv, self1⟩, qC, hconv, hs4⟩ := bind_call_ok hs3
           have hqC : AllReplies (LegalReply cl own) qC := by
             obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hconv; exact allReplies_suffix (hqs2Eq ▸ hleg)
@@ -2790,35 +2812,55 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
             (hxB _ (List.getElem_mem hltXs)) (hyB _ (List.getElem_mem hltYs))
             (hxU aV haMem Δ hoA) (hyU bV hbMem Δ hoA) (atCursor_of hconv)
           obtain ⟨hs4', hqs3Eq⟩ := MBody.evalWith_lift_ok hs4
-          obtain ⟨⟨b2, b3⟩, htake, hs4'⟩ := bind_eq_ok hs4'
+          obtain ⟨_, _, hs4'⟩ := bind_eq_ok hs4'
+          obtain ⟨⟨b2, b3⟩, _, hs4'⟩ := bind_eq_ok hs4'
           have hp01 : EnginePost W G Δ en { self1 with probe := none, aborted := b3 } G1 :=
             (hpProbe.trans hp1).trans (Inv.withProbeAborted hp1.inv none b3)
           cases b2 with
           | true =>
-            cases Result.ok_injective hs4'
-            exact ⟨hqs3Eq ▸ hqC,
-              (fun _ _ _ hc => by
-                cases hc
-                exact ⟨rfl, G1, hp01.trans (EnginePost.of_failure (o := none) hp01.inv), fun hf => by cases hf⟩),
-              (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
+            change (if self1.pool_probes then _ else _) = _ at hs4'
+            rcases abort_choice hs4' with ordinary | stop
+            · subst choice
+              cases Result.ok_injective routeEq
+              exact ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by
+                  cases hc
+                  exact ⟨rfl, G1, hp01.trans (EnginePost.of_failure (o := none) hp01.inv), fun hf => by cases hf⟩),
+                (fun _ hc => by cases hc), (fun _ hc => by cases hc)⟩
+            · have stopped : ∃ retry, choice = .inr (.inr (.Ok false,
+                  { self1 with
+                    s := { self1.s with speculative := true }, retry,
+                    probe := none, aborted := b3, failure := none }, iter1, fun r => r)) := by
+                rcases stop with h | ⟨amount, h⟩
+                · exact ⟨self1.retry, h⟩
+                · exact ⟨some (aV, bV, amount), h⟩
+              obtain ⟨retry, rfl⟩ := stopped
+              cases Result.ok_injective routeEq
+              refine ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc), fun _ hc => ?_⟩
+              cases hc
+              exact ⟨G1, hp01.pooledAbort retry, (fun _ h => by cases h; rfl), fun _ hf => by cases hf⟩
           | false =>
             cases rConv with
             | Err eConv =>
               cases Result.ok_injective hs4'
+              cases Result.ok_injective routeEq
               exact ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
                 (fun _ hc => by
                   cases hc
-                  exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => (by cases hf; receipt)⟩)⟩
+                  exact ⟨G1, hp01, fun _ h => (by cases h), fun _ hf => by
+                    cases hf
+                    exact FailureIn.of_rd_failure (en := self1) (u := eConv) rfl rfl hconvPost⟩)⟩
             | Ok bConv =>
               cases bConv with
               | false =>
                 cases Result.ok_injective hs4'
+                cases Result.ok_injective routeEq
                 exact ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc), (fun _ hc => by cases hc),
                   (fun _ hc => by
                     cases hc
                     exact ⟨G1, hp01, fun _ h => (by cases h; rfl), fun _ hf => (by cases hf)⟩)⟩
               | true =>
                 cases Result.ok_injective hs4'
+                cases Result.ok_injective routeEq
                 have hJoin := origin_join_refines_sg (hxU aV haMem) (hyU bV hbMem)
                 refine ⟨hqs3Eq ▸ hqC, (fun _ _ _ hc => by cases hc),
                   (fun _ hc => ?_), (fun _ hc => by cases hc)⟩
@@ -2829,54 +2871,16 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
                 · exact .spinesApp (dir := true) hprev (fun _ => h1) (fun h => by cases h)
                 · exact .spinesApp (dir := false) hprev (fun h => by cases h) (fun _ => h2)
     obtain ⟨hqs3Leg, hs3Spec1, hs3Spec2, hs3Spec3⟩ := hs3Spec
+    let loop := fun x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 =>
+      atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.probe_spines_loop.index) qs3
+        (x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x16, x17, x18, x19)
     cases s3 with
     | inl p =>
       rcases p with ⟨e3, dec3, it3⟩
       obtain ⟨hit3, G1, hp1, hstep⟩ := hs3Spec1 e3 dec3 it3 rfl
       subst it3
-      have hXArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ax.val + j]? = xVs[j]? := by
-        intro j hj
-        have hj' : j < iter.«end».val := hiter1E ▸ hj
-        have hltJ : j < xVs.length := by rw [hforX.length_eq]; omega
-        have hg0 := hXArgs j hj'
-        rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-        exact hp1.ext.spine_args _ _ hg0
-      have hYArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ay.val + j]? = yVs[j]? := by
-        intro j hj
-        have hj' : j < iter.«end».val := hiter1E ▸ hj
-        have hltJ : j < yVs.length := by rw [hforY.length_eq]; omega
-        have hg0 := hYArgs j hj'
-        rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-        exact hp1.ext.spine_args _ _ hg0
-      have hxU1 : ∀ u ∈ xVs, UsableBy o (G1.handles.val u) := fun u hu => by
-        obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforX hu
-        rw [hp1.ghost.valOrigin hru]; exact hxU u hu
-      have hyU1 : ∀ u ∈ yVs, UsableBy o (G1.handles.val u) := fun u hu => by
-        obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforY hu
-        rw [hp1.ghost.valOrigin hru]; exact hyU u hu
-      have hIgn1 : ∀ j, j < 64 → ignorable.val.testBit j = true →
-          ∃ n us cls, hx = .const n us cls ∧
-            (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j) := by
-        intro j hj hbit
-        obtain ⟨n, us, cls, hhx, hdisj⟩ := hIgn j hj hbit
-        exact ⟨n, us, cls, hhx, hdisj.imp (Evidence.mono_locals hp1.ghost.locals) id⟩
-      have hrec := hLoop qs3 hqs3Leg hp1.inv (by rw [hiter1S, hiter1E]; omega)
-        (hiter1E ▸ hEndX) (hiter1E ▸ hEndY) hXArgs1 hYArgs1
-        (hforX.imp (fun _ _ hr => hr.mono hp1.ext))
-        (hforY.imp (fun _ _ hr => hr.mono hp1.ext))
-        (fun a ha => hp1.sameD.symm ▸ hxB a ha) (fun b hb => hp1.sameD.symm ▸ hyB b hb)
-        hoA hxU1 hyU1 hIgn1 (atCursor_of (MBody.evalWith_call_ok h_after_s3))
-      refine ⟨fun b en' hc => ?_, fun t hc => ?_⟩
-      · obtain ⟨G2, hp2, hcont⟩ := hrec.1 b en' hc
-        refine ⟨G2, hp1.trans hp2, fun hb => ?_⟩
-        obtain ⟨hdec3, hcont'⟩ := hcont hb
-        obtain ⟨hdec, hstep'⟩ := hstep hdec3
-        rw [hiter1S] at hcont'
-        exact ⟨hdec, fun Δ' hext hal hprev =>
-          hcont' Δ' hext hal
-            (hstep' Δ' (localsExtends_of_grows hp2.ghost.locals hext) hal hprev)⟩
-      · obtain ⟨G2, hp2, hfalse⟩ := hrec.2 t hc
-        exact ⟨G2, hp1.trans hp2, hfalse⟩
+      exact probe_resume (fn := loop) (hLoop qs3 hqs3Leg) hp1 hlt hiter1S hiter1E hEndX hEndY
+        hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn hstep (atCursor_of (MBody.evalWith_call_ok h_after_s3))
     | inr s4 =>
       cases s4 with
       | inr t =>
@@ -2886,48 +2890,8 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
           (fun _ hc => by cases hc; exact hs3Spec3 t rfl)⟩
       | inl t =>
         obtain ⟨G1, e3, hp1, rfl, hstep'⟩ := hs3Spec2 t rfl
-        have hXArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ax.val + j]? = xVs[j]? := by
-          intro j hj
-          have hj' : j < iter.«end».val := hiter1E ▸ hj
-          have hltJ : j < xVs.length := by rw [hforX.length_eq]; omega
-          have hg0 := hXArgs j hj'
-          rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-          exact hp1.ext.spine_args _ _ hg0
-        have hYArgs1 : ∀ j < iter1.«end».val, e3.s.spine_args.val[ay.val + j]? = yVs[j]? := by
-          intro j hj
-          have hj' : j < iter.«end».val := hiter1E ▸ hj
-          have hltJ : j < yVs.length := by rw [hforY.length_eq]; omega
-          have hg0 := hYArgs j hj'
-          rw [List.getElem?_eq_getElem hltJ] at hg0 ⊢
-          exact hp1.ext.spine_args _ _ hg0
-        have hxU1 : ∀ u ∈ xVs, UsableBy o (G1.handles.val u) := fun u hu => by
-          obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforX hu
-          rw [hp1.ghost.valOrigin hru]; exact hxU u hu
-        have hyU1 : ∀ u ∈ yVs, UsableBy o (G1.handles.val u) := fun u hu => by
-          obtain ⟨_, hru⟩ := forall₂_mem_reads_sg hforY hu
-          rw [hp1.ghost.valOrigin hru]; exact hyU u hu
-        have hIgn1 : ∀ j, j < 64 → ignorable.val.testBit j = true →
-            ∃ n us cls, hx = .const n us cls ∧
-              (Evidence W G1.locals .independent (.sigArg n j) ∨ AbsentArg W n j) := by
-          intro j hj hbit
-          obtain ⟨n, us, cls, hhx, hdisj⟩ := hIgn j hj hbit
-          exact ⟨n, us, cls, hhx, hdisj.imp (Evidence.mono_locals hp1.ghost.locals) id⟩
-        have hrec := hLoop qs3 hqs3Leg hp1.inv (by rw [hiter1S, hiter1E]; omega)
-          (hiter1E ▸ hEndX) (hiter1E ▸ hEndY) hXArgs1 hYArgs1
-          (hforX.imp (fun _ _ hr => hr.mono hp1.ext))
-          (hforY.imp (fun _ _ hr => hr.mono hp1.ext))
-          (fun a ha => hp1.sameD.symm ▸ hxB a ha) (fun b hb => hp1.sameD.symm ▸ hyB b hb)
-          hoA hxU1 hyU1 hIgn1 (atCursor_of (MBody.evalWith_call_ok h_after_s3))
-        refine ⟨fun b en' hc => ?_, fun t' hc => ?_⟩
-        · obtain ⟨G2, hp2, hcont⟩ := hrec.1 b en' hc
-          refine ⟨G2, hp1.trans hp2, fun hb => ?_⟩
-          obtain ⟨hdec, hcont'⟩ := hcont hb
-          rw [hiter1S] at hcont'
-          exact ⟨hdec, fun Δ' hext hal hprev =>
-            hcont' Δ' hext hal
-              (hstep' Δ' (localsExtends_of_grows hp2.ghost.locals hext) hal hprev)⟩
-        · obtain ⟨G2, hp2, hfalse⟩ := hrec.2 t' hc
-          exact ⟨G2, hp1.trans hp2, hfalse⟩
+        exact probe_resume (fn := loop) (hLoop qs3 hqs3Leg) hp1 hlt hiter1S hiter1E hEndX hEndY
+          hXArgs hYArgs hforX hforY hxB hyB hoA hxU hyU hIgn (fun hdec => ⟨hdec, hstep'⟩) (atCursor_of (MBody.evalWith_call_ok h_after_s3))
 
 /-! #### 10. `probe_spines` -/
 

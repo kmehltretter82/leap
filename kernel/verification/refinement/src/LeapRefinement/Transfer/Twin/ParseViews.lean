@@ -690,19 +690,19 @@ theorem parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.Core
   exact (body_lift_ok h).1
 
 /-- `Iterator::all` over the bootstrap layout predicate closure. -/
-theorem StdModel.all.i827400028_src
+theorem StdModel.all.i4152289601_src
     {self : core.slice.iter.Iter (U32 × Array U8 32#usize)}
     {p : parse.views.bootstrap.Input.bootstrap_layout_writable.closure}
     {own : Option InputId} {q rest : Cursor pureSignature}
     {r : Bool × core.slice.iter.Iter (U32 × Array U8 32#usize)}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 self p).eval
-      (Leap.Host.Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4 self p).entry q =
+    (h : (Leap.Host.Twin.Body.StdModel.all.i4152289601.LeapRefinement.Host.Twin.Bodies.L002_4 self p).eval
+      (Leap.Host.Twin.Body.StdModel.all.i4152289601.LeapRefinement.Host.Twin.Bodies.L002_4 self p).entry q =
         ok (r, rest)) :
     StdModel.all (core.iter.traits.iterator.IteratorSliceIter (U32 × Array U8 32#usize))
       parse.views.bootstrap.Input.bootstrap_layout_writable.closure.Insts.CoreOpsFunctionFnMutTupleShared0PairU32ArrayU832Bool
       self p = ok r := by
-  rw [Leap.Host.Twin.Body.StdModel.all.i827400028.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body] at h
+  rw [Leap.Host.Twin.Body.StdModel.all.i4152289601.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body] at h
   refine Body.mutual_spec (σ := pureSignature) (I := Unit)
     (In := fun _ => core.slice.iter.Iter (U32 × Array U8 32#usize) ×
       parse.views.bootstrap.Input.bootstrap_layout_writable.closure)
@@ -782,7 +782,7 @@ theorem parse.views.bootstrap.Input.bootstrap_layout_writable.closure_1.Insts.Co
   exact (body_lift_ok h).1
 
 /-- `Iterator::all` over the enumerated bootstrap-layout check closure. -/
-theorem StdModel.all.i2302669535_src
+theorem StdModel.all.i2873988017_src
     {self : core.iter.adapters.enumerate.Enumerate
       (core.slice.iter.Iter (U32 × Array U8 32#usize))}
     {p : parse.views.bootstrap.Input.bootstrap_layout_writable.closure_1}
@@ -790,15 +790,15 @@ theorem StdModel.all.i2302669535_src
     {r : Bool × core.iter.adapters.enumerate.Enumerate
       (core.slice.iter.Iter (U32 × Array U8 32#usize))}
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 self p).eval
-      (Leap.Host.Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4 self p).entry q =
+    (h : (Leap.Host.Twin.Body.StdModel.all.i2873988017.LeapRefinement.Host.Twin.Bodies.L002_4 self p).eval
+      (Leap.Host.Twin.Body.StdModel.all.i2873988017.LeapRefinement.Host.Twin.Bodies.L002_4 self p).entry q =
         ok (r, rest)) :
     StdModel.all
       (core.iter.traits.iterator.IteratorEnumerate
         (core.iter.traits.iterator.IteratorSliceIter (U32 × Array U8 32#usize)))
       parse.views.bootstrap.Input.bootstrap_layout_writable.closure_1.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared0PairU32ArrayU832Bool
       self p = ok r := by
-  rw [Leap.Host.Twin.Body.StdModel.all.i2302669535.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body] at h
+  rw [Leap.Host.Twin.Body.StdModel.all.i2873988017.LeapRefinement.Host.Twin.Bodies.L002_4.eq_body] at h
   refine Body.mutual_spec (σ := pureSignature) (I := Unit)
     (In := fun _ => core.iter.adapters.enumerate.Enumerate
       (core.slice.iter.Iter (U32 × Array U8 32#usize)) ×
@@ -880,7 +880,7 @@ theorem parse.views.bootstrap.Input.bootstrap_layout_writable_src {self : parse.
       nth_rewrite 1 [hi]
       rw [bind_ok]
       obtain ⟨⟨b1, aTail⟩, mid1, hall1, h⟩ := body_bind_ok h
-      have hall1' := StdModel.all.i827400028_src hq hall1
+      have hall1' := StdModel.all.i4152289601_src hq hall1
       obtain ⟨u1, hu1⟩ := body_prefix _ _ hall1
       have hq1 : AllReplies (LegalReply pureClosures own) mid1 := allReplies_suffix (hu1 ▸ hq)
       rw [hall1', bind_ok]
@@ -912,7 +912,7 @@ theorem parse.views.bootstrap.Input.bootstrap_layout_writable_src {self : parse.
               obtain ⟨e, he, h⟩ := body_bind_lift_ok h
               rw [he, bind_ok]
               obtain ⟨a2, mid2, hall2, h⟩ := body_bind_ok h
-              have hall2' := StdModel.all.i2302669535_src hq1 hall2
+              have hall2' := StdModel.all.i2873988017_src hq1 hall2
               rw [hall2', bind_ok]
               exact (body_lift_ok h).1
           · replace h := (body_dite_neg hlen2).symm.trans h

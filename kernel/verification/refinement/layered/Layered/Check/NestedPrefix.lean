@@ -2272,7 +2272,7 @@ theorem nestedNewCall {cfg : limits.Config} {inp out : parse.Input} {checks chec
       check.Checker.with_safety cfg t inp.env inp.context selected i.d.params i.d.unsafe_ = .ok first ∧
       inductive.param_locals first i.d.ty i.params = .ok (.Ok nst.params, last) ∧
       nst.locals.val = last.en.locals.val ∧ nst.local_binders = last.en.local_binders ∧
-      out = { inp with t := last.en.t } ∧ checksOut = last.en.s ∧
+      out = { inp with t := last.en.t } ∧ checksOut = handback last.en.s ∧
       nst.unsafe_ = i.d.unsafe_ ∧ nst.local_names = localNames ∧ nst.mapping.val = [] ∧
       alloc.slice.Slice.to_vec inductive.Ind.Insts.CoreCloneClone inds = .ok nst.inds ∧
       alloc.slice.Slice.to_vec inductive.Ctor.Insts.CoreCloneClone ctors = .ok nst.ctors ∧
@@ -2451,7 +2451,7 @@ private theorem nestedNewInv {cfg : limits.Config} {W0 : Nbe.World} {inp out : p
   have vk := post.verdictKnown.trans frame.2
   have fromOld := (VerdictsFrom.of_eq _ native vk).trans provenance
   rw [hout, hstore]
-  refine ⟨rfl, grow, ?_, ?_, ?_, vk.trans key, G2, outInv⟩
+  refine ⟨rfl, grow, ?_, ?_, ?_, vk.trans key, G2, outInv.handback⟩
   · have openedSaved : OpenedRun last.en.t.scope nst.locals nst.params.val qs := by
       have eq : nst.locals = last.en.locals := by ext; simp [hlocals]
       rwa [eq]
@@ -5608,21 +5608,21 @@ private theorem bindLoop0Base (self : check.Checker) (e : env.Environment)
     (c : synthetic.Context) (s : nbe.Store) (v : alloc.vec.Vec U32)
     (v1 : alloc.vec.Vec (U32 × Option U32)) (v2 : alloc.vec.Vec (U32 × U32))
     (t1 t2 : table.Table nbe.V) (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool)
-    (k : nbe.Known) (cf : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (o1 : Option U32)
+    (k : nbe.Known) (cf : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (wideInference : Bool) (wideRemaining : U32) (o1 : Option U32)
     (i2 i3 i4 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission) (b3 : Bool) (i5 : U32)
     (v4 : alloc.vec.Vec nbe.reduction.Evaluation)
     (threshold : Usize)
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32) (b4 : Bool)
     (o3 : Option nbe.Failure) (o4 : Option inductive.Gadgets) (lambda : Bool)
     (first last first1 last1 lo : U32) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
-      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
+      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+        i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
       out.1.scope.base_len = t.scope.base_len := by
   partial_induct check.Checker.bind_loop0
   intro loop ih iter t body out h
@@ -5631,31 +5631,31 @@ private theorem bindLoop0Base (self : check.Checker) (e : env.Environment)
     | (have next := ih _ _ _ _ h; base_len_chain)
     | base_len_close h
 
-private theorem bindLoop0BaseCall {self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-    i5 v4 threshold region fps keys closures o2 b4 o3 o4 body lam first last first1 last1 lo out}
-    (h : check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-      i5 v4 threshold region fps keys closures o2 b4 o3 o4 body lam first last first1 last1 lo = .ok out) :
+private theorem bindLoop0BaseCall {self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+    i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lam first last first1 last1 lo out}
+    (h : check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+      i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lam first last first1 last1 lo = .ok out) :
     out.1.scope.base_len = t.scope.base_len :=
-  bindLoop0Base self e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures o2 b4 o3 o4 lam first last first1 last1 lo iter t body out h
+  bindLoop0Base self e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 lam first last first1 last1 lo iter t body out h
 
 private theorem bindLoop1Base (self : check.Checker) (e : env.Environment)
     (c : synthetic.Context) (s : nbe.Store) (v : alloc.vec.Vec U32)
     (v1 : alloc.vec.Vec (U32 × Option U32)) (v2 : alloc.vec.Vec (U32 × U32))
     (t1 t2 : table.Table nbe.V) (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool)
-    (k : nbe.Known) (cf : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (o1 : Option U32)
+    (k : nbe.Known) (cf : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (wideInference : Bool) (wideRemaining : U32) (o1 : Option U32)
     (i2 i3 i4 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission) (b3 : Bool) (i5 : U32)
     (v4 : alloc.vec.Vec nbe.reduction.Evaluation)
     (threshold : Usize)
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32) (b4 : Bool)
     (o3 : Option nbe.Failure) (lambda : Bool) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
-      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures o2 b4 o3 body lambda = Result.ok out →
+      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+        i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda = Result.ok out →
       out.1.scope.base_len = t.scope.base_len := by
   partial_induct check.Checker.bind_loop1
   intro loop ih iter t body out h
@@ -5665,12 +5665,12 @@ private theorem bindLoop1Base (self : check.Checker) (e : env.Environment)
     | base_len_close h
     | simp [fail] at h
 
-private theorem bindLoop1BaseCall {self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-    i5 v4 threshold region fps keys closures o2 b4 o3 body lam out}
-    (h : check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3
-      i5 v4 threshold region fps keys closures o2 b4 o3 body lam = .ok out) :
+private theorem bindLoop1BaseCall {self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+    i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lam out}
+    (h : check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
+      i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lam = .ok out) :
     out.1.scope.base_len = t.scope.base_len :=
-  bindLoop1Base self e c s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures o2 b4 o3 lam iter t body out h
+  bindLoop1Base self e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 lam iter t body out h
 
 private theorem checkerBindBase {ck ck' : check.Checker} {vars : Slice U32} {body res : U32}
     {lam : Bool} (h : check.Checker.bind ck vars body lam = .ok (res, ck')) :
