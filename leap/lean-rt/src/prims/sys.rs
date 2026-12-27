@@ -215,6 +215,18 @@ crate::prim! {
         Ok(Obj::<Nat>::of_u64(crate::patches::active().patch).erase())
     }
 }
+crate::prim! {
+    /// Whether the active Lean toolchain is a release build (`LEAN_VERSION_IS_RELEASE`).
+    pub(crate) fn version_is_release(rt, _u: Obj) -> bool {
+        Ok(crate::patches::active().is_release)
+    }
+}
+crate::prim! {
+    /// Additional version description of the active Lean toolchain (`LEAN_SPECIAL_VERSION_DESC`, e.g. `""` or `"rc2"`).
+    pub(crate) fn version_special_desc(rt, _u: Obj) -> Obj {
+        Ok(Obj::string(crate::patches::active().special_desc))
+    }
+}
 konst!(
     /// Zero, the default of a Lean built without memory or heartbeat limits.
     zero_nat, 0
@@ -365,7 +377,7 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `false` (`isStage0`, `version.getIsRelease`, the platform tests).
+    /// `false` (`isStage0`, the platform tests).
     pub(crate) fn konst_false(rt, _u: Obj) -> bool {
         Ok(false)
     }
@@ -544,25 +556,45 @@ konst_str!(
     /// `Lean.Internal.getBuildType`.
     build_type, "Release"
 );
+#[cfg(not(target_os = "macos"))]
+pub const LEANC_EXTRA_FLAGS: &str =
+    " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden";
+#[cfg(target_os = "macos")]
+pub const LEANC_EXTRA_FLAGS: &str =
+    " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fvisibility=hidden";
+pub const LEANC_INTERNAL_FLAGS: &str = "--sysroot ROOT -nostdinc -isystem ROOT/include/clang";
+#[cfg(not(target_os = "macos"))]
+pub const INTERNAL_LINKER_FLAGS: &str = "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld";
+#[cfg(target_os = "macos")]
+pub const INTERNAL_LINKER_FLAGS: &str = "--sysroot ROOT -L ROOT/lib -L ROOT/lib/libc -fuse-ld=lld";
+#[cfg(not(target_os = "macos"))]
+pub const LINKER_FLAGS_STATIC: &str = "  -Wl,--start-group -lleancpp -lLean -Wl,--end-group -lStd -Wl,--start-group -lInit -lleanrt -Wl,--end-group -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lLake -lLeanExport -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread";
+#[cfg(target_os = "macos")]
+pub const LINKER_FLAGS_STATIC: &str = "  -lleancpp -lInit -lStd -lLean -lleanrt -lcadical -lc++ -lLake -lLeanExport -lgmp -luv -lssl -lcrypto -Wl,-dead_strip";
+#[cfg(not(target_os = "macos"))]
+pub const LINKER_FLAGS_SHARED: &str = "  -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -Wl,--as-needed -lLake_shared -Wl,--no-as-needed -Wl,-Bsymbolic -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread";
+#[cfg(target_os = "macos")]
+pub const LINKER_FLAGS_SHARED: &str = "  -lcadical -lc++ -lLake_shared -Wl,-undefined,dynamic_lookup -Wl,-no_fixup_chains -lgmp -luv -lssl -lcrypto -Wl,-dead_strip";
+
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancExtraFlags`.
-    leanc_extra_flags, " -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden"
+    leanc_extra_flags, LEANC_EXTRA_FLAGS
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getLeancInternalFlags`.
-    leanc_internal_flags, "--sysroot ROOT -nostdinc -isystem ROOT/include/clang"
+    leanc_internal_flags, LEANC_INTERNAL_FLAGS
 );
 konst_str!(
     /// `Lean.Compiler.FFI.getBuiltinInternalLinkerFlags`.
-    internal_linker_flags, "--sysroot ROOT -L ROOT/lib -L ROOT/lib/glibc -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld"
+    internal_linker_flags, INTERNAL_LINKER_FLAGS
 );
 crate::prim! {
     /// `Lean.Compiler.FFI.getBuiltinLinkerFlags (linkStatic)`.
     pub(crate) fn linker_flags(rt, link_static: u8) -> Obj {
         Ok(Obj::string(if link_static != 0 {
-            "  -Wl,--start-group -lleancpp -lLean -Wl,--end-group -lStd -Wl,--start-group -lInit -lleanrt -Wl,--end-group -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lLake -lLeanExport -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"
+            LINKER_FLAGS_STATIC
         } else {
-            "  -lcadical -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -Wl,--as-needed -lLake_shared -Wl,--no-as-needed -Wl,-Bsymbolic -Wl,--as-needed -lgmp -luv -lssl -lcrypto -lpthread -ldl -lrt -Wl,--no-as-needed -Wl,--gc-sections -lm -ldl -pthread"
+            LINKER_FLAGS_SHARED
         }))
     }
 }

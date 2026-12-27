@@ -88,8 +88,16 @@ pub struct Elaborated {
     pub groups: Vec<PreDefGroup>,
 }
 
+/// `finishElab` records the auxiliary locals in source order after all
+/// predefinitions have been added. An async proof records them in its own tree.
+pub(super) struct FinishedDefs {
+    pub declarations: Elaborated,
+    pub locals: smallvec::SmallVec<[u32; 1]>,
+    pub lctx: crate::meta::Ctx,
+}
+
 pub(super) enum Declaration {
-    Complete(Elaborated),
+    Complete(FinishedDefs),
     Scheduled {
         signature: crate::env::Const,
         exported: crate::modules::Exported,
@@ -1035,7 +1043,7 @@ impl<C: Core> Elab<C> {
         &mut self, kind: DeclKind, ty: Expr, modifiers: &mut super::predef::Modifiers,
     ) -> R<bool> {
         let default = self.default_decl_exposure(kind, ty, modifiers)?;
-        self.warn_expose_attributes(modifiers, default)?;
+        self.warn_expose_attributes(&modifiers.attrs, default)?;
         let mut expose = false;
         let mut no_expose = false;
         modifiers.attrs.retain(|attr| {
@@ -1052,12 +1060,12 @@ impl<C: Core> Elab<C> {
         Ok(!no_expose && (expose || default))
     }
 
-    pub(super) fn warn_expose_attributes(&mut self, modifiers: &super::predef::Modifiers, exposed: bool) -> R<()> {
-        if modifiers.attrs.is_empty() { return Ok(()); }
+    pub(super) fn warn_expose_attributes(&mut self, attrs: &[Syntax], exposed: bool) -> R<()> {
+        if attrs.is_empty() { return Ok(()); }
         let warn_private = self.scope_option("warn.exposeOnPrivate").as_deref() != Some("false");
         let warn_redundant = self.scope_option("warn.redundantExpose").as_deref() != Some("false");
-        let has_expose = modifiers.attrs.iter().any(|a| self.attr_named(a, "expose"));
-        for attr in &modifiers.attrs {
+        let has_expose = attrs.iter().any(|a| self.attr_named(a, "expose"));
+        for attr in attrs {
             let reference = attr.arg(1);
             if !matches!(reference.head_info(), Some(crate::syntax::Info::Orig { .. })) {
                 continue;
@@ -1198,6 +1206,7 @@ impl<C: Core> Elab<C> {
             for id in o.arg(2).args() {
                 if let Some(x) = id.ident_name() {
                     let full = self.resolve_name_using_namespaces(&nss, id)?;
+                    self.add_const_info(id, full)?;
                     std::sync::Arc::make_mut(&mut self.command.scope.opens).push(OpenDecl::Explicit(x, full));
                 }
             }
@@ -1208,7 +1217,8 @@ impl<C: Core> Elab<C> {
             // `resolveId` of each hidden name: it must name a declaration of `ns` (an alias included).
             for i in o.arg(2).args() {
                 if i.ident_name().is_some() {
-                    self.resolve_name_using_namespaces(&[ns], i)?;
+                    let hidden = self.resolve_name_using_namespaces(&[ns], i)?;
+                    self.add_const_info(i, hidden)?;
                 }
             }
             let hidden: Vec<Name> = o.arg(2).args().iter().filter_map(|i| i.ident_name()).collect();
@@ -1223,6 +1233,7 @@ impl<C: Core> Elab<C> {
                     // `resolveId`: the declaration `ns ++ from`, or what it resolves to (an alias).
                     let to = item.arg(2).ident_name().unwrap_or(Name::ANON);
                     let full = self.resolve_name_using_namespaces(&[ns], &item.arg(0))?;
+                    for id in [item.arg(0), item.arg(2)] { self.add_const_info(&id, full)?; }
                     std::sync::Arc::make_mut(&mut self.command.scope.opens).push(OpenDecl::Explicit(to, full));
                 }
             }
@@ -1348,7 +1359,7 @@ impl<C: Core> Elab<C> {
         let lparams = k.lparams.clone();
         let us: Vec<_> = lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
         let e = self.m.st().cnst(c, &us);
-        self.add_term_info(stx, e, None, Some(crate::meta::Ctx::default()), super::info_tree::Elaborator::Anonymous, false);
+        self.push_term_info(stx, e, None, Some(crate::meta::Ctx::default()), super::info_tree::Elaborator::Anonymous, false);
         Ok(())
     }
 
@@ -1598,7 +1609,7 @@ impl<C: Core> Elab<C> {
     /// Publish the auxiliary declarations queued since `before` (`aux_decls[before..]`) into the command's
     /// environment, as `runTermElabM` does for `variable`, `example`, and `replaceBinderAnnotation`.
     pub(super) fn publish_aux_decls_from(&mut self, before: usize) -> R<()> {
-        let made: Vec<AuxDecl> = self.aux_decls.drain_from(before).collect();
+        let made = self.drain_aux_decls(before);
         for a in made {
             let kind = a.const_kind(a.value);
             let c = crate::env::Const { name: a.name, lparams: a.lparams, ty: a.ty, kind, unsafe_: a.unsafe_ };
@@ -1693,8 +1704,8 @@ impl<C: Core> Elab<C> {
         Ok((xs, autos))
     }
 
-    /// Elaborate a declaration of the corpus.
-    pub(super) fn elab_declaration(&mut self, stx: &Syntax, vars: &[Var]) -> R<Declaration> {
+    /// Elaborate a single definition using its original source for references.
+    pub(super) fn elab_declaration(&mut self, stx: &Syntax, source: &Syntax, vars: &[Var]) -> R<Declaration> {
         self.decl_short = Name::ANON;
         std::rc::Rc::make_mut(&mut self.aux_rec_decls).clear();
         self.section_fvars.clear();
@@ -1733,6 +1744,7 @@ impl<C: Core> Elab<C> {
             let short = self.m.st().names.mk(Name::ANON, part);
             self.review(short, scopes)
         };
+        let d = source.arg(1);
         let header_ref = self.header_ref(&d);
         self.check_not_section_var(&header_ref, self.decl_short)?;
         self.level_names = self.command.scope.univs.clone();
@@ -2079,11 +2091,10 @@ impl<C: Core> Elab<C> {
             crate::meta::binding::Bound::FVar(id) => Some(id),
             crate::meta::binding::Bound::MVar(_) => None,
         }).collect();
-        if let Some(used) = &used_for_thm {
-            let erase: Vec<u32> = var_ids.iter().copied().filter(|x| !used.contains(x)).collect();
-            let c = self.m.ctx_erase(self.m.lctx(), &erase);
-            self.m.set_lctx(c);
-        }
+        let unused: Vec<u32> = match &used_for_thm {
+            Some(used) => var_ids.iter().copied().filter(|x| !used.contains(x)).collect(),
+            None => Vec::new(),
+        };
         // Lean's `finishElab`: the body is elaborated outside the exporting context unless the declaration is
         // exposed: an `abbrev`, an instance of a non-proposition, or `@[expose]`. An `@[expose] section` exposes
         // definitions by default, including explicit `meta def`s only in a `meta section`.
@@ -2091,6 +2102,8 @@ impl<C: Core> Elab<C> {
         let fork = self.m.opts().elab_async && self.restrict_theorem_section_vars(kind)
             && !self.m.st_ref().ex.has_any_mvar(header_now);
         let signature = if fork {
+            let ctx = self.m.ctx_erase(saved, &unused);
+            self.m.set_lctx(ctx);
             let export = self.async_theorem_export(decl_name);
             let committed = (|| {
                 let included = used_for_thm.as_ref().expect("an async theorem has header section variables");
@@ -2107,6 +2120,7 @@ impl<C: Core> Elab<C> {
                 };
                 Ok((lparams, ty))
             })();
+            self.m.set_lctx(saved);
             match committed {
                 Ok((lparams, ty)) => Some((lparams, ty, export)),
                 Err(x) => {
@@ -2139,7 +2153,11 @@ impl<C: Core> Elab<C> {
             let c = self.m.ctx_erase(self.m.lctx(), &header_ids);
             self.m.set_lctx(c);
             let f = (!modifiers.nonrec).then(|| self.push_fun_local(short, self.decl_name, t));
-            let body_lctx = self.m.lctx();
+            // `withHeaderSecVars` restricts the proof. The declaration binder's
+            // info belongs to the enclosing `withFunLocalDecls` context.
+            let fun_lctx = self.m.lctx();
+            let body_lctx = self.m.ctx_erase(fun_lctx, &unused);
+            self.m.set_lctx(body_lctx);
             let clean = self.m.cleanup_lctx_types(body_lctx, crate::meta::Ctx(0));
             self.m.set_lctx(clean);
             let mut xs = Vec::with_capacity(bound.len());
@@ -2157,7 +2175,7 @@ impl<C: Core> Elab<C> {
             for (id, &x) in binder_ids.iter().zip(&xs[skip..]) {
                 self.add_local_var_info(id, x);
             }
-            (f, body_lctx, (clean != body_lctx).then_some(body_lctx), xs, ty)
+            (f, fun_lctx, (clean != body_lctx).then_some(body_lctx), xs, ty)
         };
         // Under `Elab.async` the theorem's body is elaborated and added in a task (`elabAsync`), whose messages the
         // command reports after its own (attributes are applied on the main branch). The task's exception is among
@@ -2219,10 +2237,18 @@ impl<C: Core> Elab<C> {
                     me.abandoned_theorem = Some((decl_name, attrs));
                     me.log_async_exception(ex)?;
                     Err(Ex::abort())
-                })).map(Declaration::Complete)
+                })).map(|declarations| Declaration::Complete(FinishedDefs {
+                    declarations,
+                    locals: fun_local.filter(|_| !fork).into_iter().collect(),
+                    lctx: fun_lctx,
+                }))
             }
         } else {
-            self.elaborate_decl_body(inputs).map(Declaration::Complete)
+            self.elaborate_decl_body(inputs).map(|declarations| Declaration::Complete(FinishedDefs {
+                declarations,
+                locals: fun_local.filter(|_| !fork).into_iter().collect(),
+                lctx: fun_lctx,
+            }))
         };
         if let Some(start) = proof_info {
             use super::info_tree::{Context, Info, Tree};

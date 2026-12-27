@@ -468,7 +468,7 @@ impl<C: Core> Elab<C> {
     pub fn quoted_global(&mut self, n: &str) -> crate::syntax::Syntax {
         let n = self.m.n(n);
         let scoped = self.add_scope(n, self.command_scope);
-        crate::syntax::Syntax::of_node(crate::syntax::Node::Ident(scoped, vec![crate::syntax::Pre::Decl(n, Vec::new())]))
+        crate::syntax::Syntax::of_node(crate::syntax::Node::Ident(scoped, crate::syntax::IdentMeta::from_pre(vec![crate::syntax::Pre::Decl(n, Vec::new())])))
     }
 
     /// `Name.addMacroScope` of the current context: `n` with scope `k`. A name with scopes of another context keeps

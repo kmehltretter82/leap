@@ -746,8 +746,8 @@ fn build_with(
     {
         None
     } else if kernel_worker.is_ok() {
-        let can_project = set.layers.is_some() && layout.dep_end == layout.deps && stripe.is_none() && run_main.is_none();
-        let prep = if is_ws_set && can_project {
+        let can_project = set.layers.is_some() && layout.dep_end == full_deps && stripe.is_none();
+        let prep = if is_ws_set && can_project && run_main.is_none() {
             packed_kernel_image(&set, &layout, cache_source, true, &mut m.root_kernels.sources, &mut artifacts)
                 .unwrap_or_else(|| start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, cache_source, false, &mut m.root_kernels.sources))
         } else {
@@ -1262,12 +1262,14 @@ fn build_with(
         cx.supervised = recovery.active();
         let track_lane_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
         memory = track_lane_mem.then(|| super::memory::Tracker::start_after_fork(&lane_out));
-        // The zygote's kernel worker stays the zygote's: the lane takes the one it forked for this process.
+        // The zygote's kernel worker stays the zygote's: close its inherited pipe fds in this lane
+        // and connect to the session the zygote opened on that worker.
         if let Some(zygote_kernel) = cx.e.m.kernel.take() {
-            std::mem::forget(zygote_kernel);
+            let worker_pid = zygote_kernel.worker_pid().expect("the zygote kernel's PID");
+            zygote_kernel.close_inherited_in_fork();
             let kernel_start = crate::instr::count_with_workers();
             let name = std::env::var("LEAP_BUILD_KERNEL").expect("the lane's kernel worker");
-            match crate::kernel::worker::BuildKernel::connect(&name) {
+            match crate::kernel::worker::BuildKernel::connect(&name, worker_pid) {
                 Ok(mut kernel) => {
                     let extra = std::mem::take(&mut cx.e.m.kernel_lane_extra);
                     for (native, at, from_cache) in extra {
@@ -1403,6 +1405,13 @@ fn build_with(
         let cached_stand_in = cached.as_ref().filter(|r| r["standIn"] == true);
         let s = if let Some(j) = blocker {
             Status::Blocked { by: layout.names[j].clone() }
+        } else if let Some(import) = layout.missing.get(&k) {
+            // Lean's error, where it reports one of a header.
+            let source = std::fs::read(&layout.files[k]).map(|b| crlf_to_lf(decode_lossy_utf8(&b)).to_string()).unwrap_or_default();
+            let (line, column) = super::plan::line_col(&source, crate::parse::module::raw_header_start_pos(&source));
+            let message = super::lsp_env::format_import_not_found(import, &cx.search_path, &[]);
+            publish_messages(&cx.out, top_out, m, &format!("{line}:{column}: error: {message}\n"));
+            Status::Failed { stage: "imports", command: None, line: Some(line), kind: None, reason: format!("it imports {import}, which no package has") }
         } else if let Some(reason) = &cx.unloaded {
             // A direct worker without a kernel cannot install even a cache hit.
             Status::Failed { stage: "check", command: None, line: None, kind: None, reason: reason.clone() }
@@ -1944,12 +1953,28 @@ fn startup_phase(name: &str, start: &mut u64) {
     *start = crate::instr::raw();
 }
 
-/// This process's resident anonymous and file-backed memory, in bytes (`/proc/self/status`).
+/// This process's resident memory split, in bytes: on Linux, `(RssAnon, RssFile)` from `/proc/self/status`;
+/// on macOS, `(ri_phys_footprint, ri_resident_size.saturating_sub(ri_phys_footprint))` from `proc_pid_rusage`
+/// (note that `ri_phys_footprint` includes compressed pages, so under memory pressure it can exceed `ri_resident_size`
+/// and the second component saturates to 0).
 fn resident() -> (u64, u64) {
-    let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
-    let field = |key: &str| status.lines().find_map(|l| l.strip_prefix(key))
-        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("a resident set field") << 10;
-    (field("RssAnon:"), field("RssFile:"))
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+        let field = |key: &str| status.lines().find_map(|l| l.strip_prefix(key))
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("a resident set field") << 10;
+        (field("RssAnon:"), field("RssFile:"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        leap_sys::memory::process_memory(std::process::id())
+            .map(|m| (m.phys_footprint, m.rss.saturating_sub(m.phys_footprint)))
+            .unwrap_or((0, 0))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        (0, 0)
+    }
 }
 
 fn monotonic_now() -> libc::timespec {
@@ -3925,15 +3950,18 @@ fn embeds_source_path(
     workspace: &Path,
     module_name: &str,
 ) -> Result<bool, String> {
-    let mut owned: Vec<String> = Vec::with_capacity(6);
+    let mut needles: Vec<String> = Vec::with_capacity(6);
     let mut push_path = |p: &Path, min_components: usize| {
         if p.components().count() < min_components {
             return;
         }
         let s = p.to_string_lossy();
-        if !s.is_empty() && !owned.iter().any(|e| e == s.as_ref()) {
-            owned.push(s.into_owned());
+        // Any match for a path also matches every shorter needle it contains.
+        if s.is_empty() || needles.iter().any(|n| s.contains(n)) {
+            return;
         }
+        needles.retain(|n| !n.contains(s.as_ref()));
+        needles.push(s.into_owned());
     };
     let canon = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     push_path(&canon, 1);
@@ -3946,13 +3974,12 @@ fn embeds_source_path(
         push_path(&canon_root, 3);
         push_path(&mod_root, 3);
     }
-    let needles: Vec<&[u8]> = owned.iter().map(|s| s.as_bytes()).collect();
-    if needles.iter().any(|n| messages.as_bytes().windows(n.len()).any(|w| w == *n)) {
+    if needles.iter().any(|n| messages.contains(n)) {
         return Ok(true);
     }
     let artifact = crate::artifact::Artifact::open(store, hash)?;
     for n in &needles {
-        if artifact.contains_bytes(n)? { return Ok(true); }
+        if artifact.contains_bytes(n.as_bytes())? { return Ok(true); }
     }
     Ok(false)
 }
@@ -4258,8 +4285,9 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             });
             break;
         }
-        if Frontend::is_eoi(&cx.ps, &stx) {
-            flush_pending_lint!();
+        let is_eoi = Frontend::is_eoi(&cx.ps, &stx);
+        if is_eoi { flush_pending_lint!(); }
+        if is_eoi && !e.has_end_of_input_elaborator(&stx) {
             e.enter_top_level_command(&stx, &fe.file.src);
             e.end_of_input = true;
             let eoi = stx.to_syntax();
@@ -4376,6 +4404,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         }
         crate::tactic_dump::enter_command(e, &top_ref);
         e.enter_top_level_command(&stx, &fe.file.src);
+        e.end_of_input = is_eoi;
         e.suppress_elab_errors = stx.has_missing() && e.scope_option("showPartialSyntaxErrors").as_deref() != Some("true");
         // The command, then those it elaborates next (a deriving handler's), each in the scope the ones before leave.
         let cmd = crate::elab::command::HandlerCommand::Elaborate(stx.clone());
@@ -6384,10 +6413,7 @@ fn install_stand_in(cx: &mut Cx, m: &str, k: usize, s: StandIn, limits: &crate::
             }
         };
         let meta = &mut cx.e.m;
-        // A recursive unsafe block may refer to safe declarations exported between its members.
-        // Install the safe part in export order before the kernel checks those blocks.
-        let (mut added, unsafe_defs): (Vec<_>, Vec<_>) = meta.env.since(&meta.st, first).partition(|c| !c.unsafe_);
-        added.extend(unsafe_defs);
+        let added = super::checkpoint::kernel_order(meta.env.since(&meta.st, first), crate::artifact::Origin::StandIn);
         let i0 = crate::instr::count_with_workers();
         // For the kernel the stand-in is the module itself, entered again after the failed build's rollback.
         let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
@@ -6951,10 +6977,11 @@ enum App {
 }
 
 /// Run module `m`'s `main` with the shell arguments `args` (`--run-main`) in a child process forked from the build,
-/// as its own program: its standard output and error, both, in OUT/M.run, its exit status in OUT/M.run-exit (128
-/// plus the signal that ended it, as a shell reports it; a trap of the runtime's instead: `trap: MESSAGE`), and what
-/// it observed outside the process in OUT/M.observed when its `main` returned (`lean_meta::run_main`). The process
-/// exit, panic or crash of a program ends the child alone. The program's executable (`IO.appPath`) is `app`'s.
+/// as its own program: its standard output and error, both, in OUT/M.run, or where the build's caller has them go
+/// (`super::program_streams`); its exit status in OUT/M.run-exit (`signal N` when a signal ended it, `trap: MESSAGE` for a
+/// trap of the runtime's), and what it observed outside the process in OUT/M.observed when its `main` returned
+/// (`lean_meta::run_main`). The process exit, panic or crash of a program ends the child alone. The program's executable
+/// (`IO.appPath`) is `app`'s.
 fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -6970,7 +6997,7 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
             let script = format!(
                 "#!/bin/sh\nout=$(mktemp -d) || exit 1\n{} \"$out\" {} --run-main \"$@\" > \"$out/build.log\" 2>&1\n\
                  cat \"$out\"/{m}.run 2> /dev/null\ncode=$(cat \"$out\"/{m}.run-exit 2> /dev/null)\nrm -rf \"$out\"\n\
-                 case $code in ''|trap*) exit 1 ;; esac\nexit \"$code\"\n",
+                 case $code in ''|trap*) exit 1 ;; signal*) exit $((128 + ${{code#signal }})) ;; esac\nexit \"$code\"\n",
                 words(&rerun.0), words(&rerun.1));
             std::fs::write(&exe, script).expect("the program's executable");
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("make the program's executable executable");
@@ -6991,8 +7018,10 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
             // spawned by the running program writes diagnostics to the build log, never into `M.run`.
             use std::os::fd::AsFd;
             let build_stderr = std::io::stderr().as_fd().try_clone_to_owned().ok();
-            let _ = leap_sys::process::dup2(output.as_raw_fd(), 1);
-            let _ = leap_sys::process::dup2(output.as_raw_fd(), 2);
+            if !super::program_streams::attach() {
+                let _ = leap_sys::process::dup2(output.as_raw_fd(), 1);
+                let _ = leap_sys::process::dup2(output.as_raw_fd(), 2);
+            }
             if let Some(fd) = build_stderr {
                 crate::kernel::worker::set_worker_stderr(fd);
             }
@@ -7010,9 +7039,13 @@ fn run_module_main(cx: &mut Cx, m: &str, args: &[String], app: &App) {
         Ok(Some(child)) => {
             let status = leap_sys::process::wait(child)
                 .unwrap_or_else(|e| panic!("wait for the run of {m}'s main: {}", std::io::Error::from_raw_os_error(e)));
-            let code = if libc::WIFSIGNALED(status) { 128 + libc::WTERMSIG(status) } else { libc::WEXITSTATUS(status) };
             if !exit_file.exists() {
-                std::fs::write(&exit_file, format!("{code}\n")).expect("the run's exit status");
+                let ended = if libc::WIFSIGNALED(status) {
+                    format!("signal {}\n", libc::WTERMSIG(status))
+                } else {
+                    format!("{}\n", libc::WEXITSTATUS(status))
+                };
+                std::fs::write(&exit_file, ended).expect("the run's exit status");
             }
         }
     }
@@ -7326,6 +7359,56 @@ mod tests {
         assert_eq!(scope(Some(Unobserved), &ws_hash, ""), Some(Scope::PathDependent));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_scope_checks_both_spellings_of_symlinked_paths() {
+        use crate::artifact::{Header, Origin, Section};
+        use crate::build::user_cache::Scope;
+        use crate::elab::lean_meta::FileNameVerdict::Unobserved;
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("leap-driver-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = root.join("store");
+        let checkout = root.join("checkout");
+        let alias = root.join("alias");
+        std::fs::create_dir_all(&checkout).unwrap();
+        symlink(&checkout, &alias).unwrap();
+        let outside = root.join("Other.lean");
+        std::fs::write(&outside, "def x := 1\n").unwrap();
+        symlink(&outside, checkout.join("Mod.lean")).unwrap();
+
+        // The resolved file is outside both spellings of the workspace.
+        let file = alias.join("Mod.lean");
+        let hdr = Header { module: "Mod".into(), origin: Origin::Built, base: [1; 32], direct: Vec::new() };
+        let artifact = |bytes: &[u8]| crate::artifact::store(&store, &hdr, &[], &[(Section::Constants, bytes)]).unwrap();
+        let scope = |hash, messages: &str| super::cache_scope(Some(Unobserved), &store, &hash, messages, &file, &alias, "Mod");
+        let pure = artifact(b"pure body");
+        assert_eq!(scope(pure, ""), Some(Scope::Portable));
+        for path in [&alias, &checkout.canonicalize().unwrap(), &outside.canonicalize().unwrap()] {
+            let text = format!("prefix {} suffix", path.display());
+            assert_eq!(scope(artifact(text.as_bytes()), ""), Some(Scope::PathDependent), "{text}");
+            assert_eq!(scope(pure, &text), Some(Scope::PathDependent), "{text}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cache_scope_declines_a_partial_artifact() {
+        use crate::build::{partial::tests, user_cache::Scope};
+        use crate::elab::lean_meta::FileNameVerdict::Unobserved;
+
+        tests::in_home("build::driver::tests::cache_scope_declines_a_partial_artifact", 0, &[], || {
+            let cache = crate::artifact::user_cache();
+            let store = cache.join("artifacts");
+            let hash = tests::artifact(&store, b"records");
+            let scope = || super::cache_scope(Some(Unobserved), &store, &hash, "", &cache.join("P.lean"), &cache, "P");
+            assert_eq!(scope(), Some(Scope::Portable));
+            tests::install(&cache, &hash, "http://127.0.0.1:1/none", false);
+            assert!(crate::artifact::Artifact::open(&store, &hash).unwrap().is_partial());
+            assert_eq!(scope(), None);
+        });
     }
 
     #[test]

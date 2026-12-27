@@ -1001,6 +1001,7 @@ impl<C: Core> Elab<C> {
         self.environment_scopes = Default::default();
         self.new_entries.clear();
         self.module_matchers.clear();
+        self.task_made.clear();
         self.command_aux_name_idx = 1;
         self.module_aux_lemmas.clear();
         self.in_imported_realization = false;
@@ -1158,11 +1159,11 @@ impl<C: Core> Elab<C> {
         // `runTermElabM`'s `withSaveInfoContext` and `Command.liftCoreM`'s fresh Core message scope.
         let result = self.with_save_info_context(|me| {
             me.with_core_messages(|me| {
-                let r = me.elab_declaration(c, &vars);
+                let r = me.elab_declaration(c, source, &vars);
                 scope.take_local_entries(&me.command.scope);
                 me.command.scope = scope;
                 me.command.scope.sync(&mut me.m);
-                me.file_single_declaration_add(c, name, false, r)
+                me.file_single_declaration_add(c, name, source, r)
             })
         });
         if result.is_err() {
@@ -1254,7 +1255,6 @@ impl<C: Core> Elab<C> {
         // environment (`isExample`).
         let examples: Vec<bool> = cmds.iter().map(|c| c.arg(1).kind() == self.k.example).collect();
         if examples.contains(&true) {
-            let cmds: Vec<Syntax> = cmds.iter().zip(&examples).map(|(c, &e)| if e { self.example_as_def(c) } else { c.clone() }).collect();
             self.reset();
             self.m.set_hidden(&[]);
             return self.with_example_env(|me| me.file_mutual_defs(cmds, &examples));
@@ -1264,8 +1264,10 @@ impl<C: Core> Elab<C> {
 
     /// `elabMutualDef` on the definitions `cmds` of a `mutual` block, `examples` telling the examples among them.
     fn file_mutual_defs(&mut self, cmds: Vec<Syntax>, examples: &[bool]) -> R<()> {
-        let sources = cmds.clone();
-        let cmds = cmds.iter().map(|c| self.instance_decl(c)).collect::<R<Vec<_>>>()?;
+        let sources = cmds;
+        let cmds = sources.iter().zip(examples).map(|(c, &example)| {
+            if example { Ok(self.example_as_def(c)) } else { self.instance_decl(c) }
+        }).collect::<R<Vec<_>>>()?;
         let ids: Vec<_> = cmds.iter().map(|c| {
             let d = c.arg(1);
             let id = if d.kind() == self.k.instance { d.arg(3).arg(0) } else { d.arg(1) };
@@ -1283,7 +1285,7 @@ impl<C: Core> Elab<C> {
             me.hide_existing_file_targets(&names);
             let mut views = Vec::new();
             for (i, d) in cmds.iter().enumerate() {
-                views.push(me.mutual_view(d, names[i], privates[i], examples[i])?);
+                views.push(me.mutual_view(d, &sources[i], names[i], privates[i], examples[i])?);
             }
             // A block made only of examples exports its headers only if an example is explicitly public.
             let public = cmds.iter().zip(examples).any(|(d, &example)| !example || d.arg(0).arg(2).has_atom("public"));
@@ -1297,7 +1299,7 @@ impl<C: Core> Elab<C> {
                     scope.take_local_entries(&me.command.scope);
                     me.command.scope = scope;
                     me.command.scope.sync(&mut me.m);
-                    me.file_declaration_add(&cmds, &names, examples, r)?;
+                    me.file_declaration_add(&cmds, &names, &sources, r)?;
                     for (i, d) in cmds.iter().enumerate() {
                         me.def_deriving(d, names[i])?;
                     }
@@ -1313,7 +1315,7 @@ impl<C: Core> Elab<C> {
         })
     }
 
-    pub(super) fn file_single_declaration_add(&mut self, cmd: &Syntax, name: Name, example: bool,
+    pub(super) fn file_single_declaration_add(&mut self, cmd: &Syntax, name: Name, source: &Syntax,
         result: R<super::decl::Declaration>) -> R<()> {
         use super::decl::Declaration;
         let result = match result {
@@ -1332,18 +1334,18 @@ impl<C: Core> Elab<C> {
                 self.scheduled_proof = Some(if group.members.iter().any(|(_, attrs)| !attrs.is_empty()) {
                     pending.before_attributes(self).map_err(Ex::error)?
                 } else { pending });
-                return self.finish_file_groups(std::slice::from_ref(cmd), &[name], &[example], reference,
-                    true, vec![group]);
+                return self.finish_file_groups(std::slice::from_ref(cmd), &[name], std::slice::from_ref(source), reference,
+                    true, vec![group], smallvec::SmallVec::new(), crate::meta::Ctx(0));
             }
             Ok(Declaration::Complete(el)) => Ok(el),
             Err(ex) => Err(ex),
         };
-        self.file_declaration_add(std::slice::from_ref(cmd), &[name], &[example], result)
+        self.file_declaration_add(std::slice::from_ref(cmd), &[name], std::slice::from_ref(source), result)
     }
 
     /// The declaration `name` that `elab_declaration` gave `el` added, with its auxiliary constants, then its
     /// attributes applied.
-    pub(super) fn file_declaration_add(&mut self, commands: &[Syntax], names: &[Name], examples: &[bool], el: R<super::decl::Elaborated>) -> R<()> {
+    pub(super) fn file_declaration_add(&mut self, commands: &[Syntax], names: &[Name], sources: &[Syntax], el: R<super::decl::FinishedDefs>) -> R<()> {
         // The command's reference: the declaration with its modifiers, or the `mutual` block (`elabMutualDef`'s).
         let command_ref = self.get_ref().clone();
         // The declaration enters the environment with its hints: its height is the environment's from here on, as
@@ -1356,7 +1358,7 @@ impl<C: Core> Elab<C> {
             self.command.declaration_options.insert(n, options.clone());
         }
         let abandoned = self.abandoned_theorem.take();
-        let el = match el {
+        let super::decl::FinishedDefs { declarations: el, locals, lctx } = match el {
             Ok(el) => el,
             Err(x) => {
                 // `elabAsync` applies an asynchronous theorem's attributes on the main branch, its proof committed or
@@ -1365,7 +1367,7 @@ impl<C: Core> Elab<C> {
                     && abandoned == name
                 {
                     let previous = std::mem::replace(&mut self.decl_attrs, true);
-                    let r = self.decl_modifiers(&commands[0], name, examples[0], &command_ref)
+                    let r = self.decl_modifiers(&commands[0], name, sources[0].arg(1).kind() == self.k.example, &command_ref)
                         .and_then(|()| self.apply_decl_attrs_at(name, &attrs, false))
                         .and_then(|()| self.apply_decl_attrs_at(name, &attrs, true));
                     self.decl_attrs = previous;
@@ -1400,11 +1402,9 @@ impl<C: Core> Elab<C> {
         let private_proof = async_theorem && export == crate::modules::Exported::Absent;
         let main = (crate::env::Const { name, lparams: el.lparams.clone(), ty, kind, unsafe_: mods.arg(5).nargs() > 0 }, export, None, None);
         let mut consts = Vec::new();
-        let aux = self.aux_decls.take();
-        for (i, a) in aux.iter().enumerate() {
-            if i == el.aux_before {
-                consts.push(main.clone());
-            }
+        let [before, after] = self.drain_aux_decls_around(el.aux_before);
+        let main_at = before.len();
+        for a in before.iter().chain(&after) {
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));
             let kind = a.const_kind(value);
             // In the exported view, a proof's nested declarations are found through their theorem. A realization
@@ -1416,9 +1416,7 @@ impl<C: Core> Elab<C> {
             };
             consts.push((crate::env::Const { name: a.name, lparams: a.lparams.clone(), ty, kind, unsafe_: a.unsafe_ }, export, a.kernel_replacement.as_deref().cloned(), a.check_limit));
         }
-        if el.aux_before >= aux.len() {
-            consts.push(main);
-        }
+        consts.insert(main_at, main);
         // A theorem elaborated on a branch of its own has there what the module published since its proof began and
         // the auxiliary declarations made on the branch, with itself.
         if let Some(start) = self.proof_branch_starts.remove(&name) && self.branch_decls.contains(&name) {
@@ -1450,23 +1448,27 @@ impl<C: Core> Elab<C> {
         self.branch_realized.retain(|n| !self.command.async_realized.contains(n));
         // The declaration is the module's now: the commands after it see it.
         self.m.set_hidden(&[]);
-        self.finish_file_groups(commands, names, examples, command_ref, async_theorem, el.groups)
+        self.finish_file_groups(commands, names, sources, command_ref, async_theorem, el.groups, locals, lctx)
     }
 
-    fn finish_file_groups(&mut self, commands: &[Syntax], names: &[Name], examples: &[bool], command_ref: Syntax,
-        async_theorem: bool, groups: Vec<super::decl::PreDefGroup>) -> R<()> {
-        let source = |name: Name| names.iter().position(|&n| n == name).map(|i| (&commands[i], examples[i]));
+    fn finish_file_groups(&mut self, commands: &[Syntax], names: &[Name], sources: &[Syntax], command_ref: Syntax,
+        async_theorem: bool, groups: Vec<super::decl::PreDefGroup>, locals: smallvec::SmallVec<[u32; 1]>, lctx: crate::meta::Ctx) -> R<()> {
+        let decl_id = |me: &Self, cmd: &Syntax| {
+            let d = cmd.arg(1);
+            if d.kind() == me.k.instance { d.arg(3).arg(0) } else if d.kind() == me.k.example { d.arg(0) } else { d.arg(1) }
+        };
+        let source_index = |name: Name| names.iter().position(|&n| n == name);
         let previous = std::mem::replace(&mut self.decl_attrs, true);
         let result = (|| {
             let cliques = groups.len();
             let mut compiled = 0;
             for (i, group) in groups.into_iter().enumerate() {
                 self.apply_predef_group_attrs(&group, |me, name, attrs| {
-                    if let Some((cmd, example)) = source(name) {
-                        me.decl_modifiers(cmd, name, example, &command_ref)?;
+                    if let Some(j) = source_index(name) {
+                        me.decl_modifiers(&commands[j], name, sources[j].arg(1).kind() == me.k.example, &command_ref)?;
                     }
                     me.apply_decl_attrs_at(name, attrs, false)?;
-                    if source(name).is_some_and(|(cmd, _)| cmd.arg(1).kind() == me.k.abbrev) {
+                    if source_index(name).is_some_and(|j| sources[j].arg(1).kind() == me.k.abbrev) {
                         let rec = crate::record::Record::Reducibility { name, status: "reducible".into(), scope: None };
                         me.m.add_entry(&rec);
                         me.effects.entries.push(rec);
@@ -1492,9 +1494,9 @@ impl<C: Core> Elab<C> {
                         self.add_doc_comment(*name, doc.clone(), binders.clone())?;
                     }
                     self.apply_decl_attrs_at(*name, attrs, true)?;
-                    if let Some((cmd, _)) = source(*name) {
+                    if let Some(j) = source_index(*name) {
                         if !(async_theorem && *name == names[0]) {
-                            let selection = self.declaration_selection_ref(&cmd.arg(1));
+                            let selection = self.declaration_selection_ref(&sources[j].arg(1));
                             self.add_decl_binder_info(&selection, *name, true)?;
                         }
                     } else if let Some((_, ref_)) = group.refs.iter().find(|(n, _)| n == name) {
@@ -1506,7 +1508,15 @@ impl<C: Core> Elab<C> {
             Ok(())
         })();
         self.decl_attrs = previous;
-        result
+        result?;
+        if self.info.enabled {
+            for (cmd, local) in commands.iter().zip(locals) {
+                let id = decl_id(self, cmd);
+                let term = self.m.st().fvar(local);
+                self.add_term_info(&id, term, None, Some(lctx), super::info_tree::Elaborator::Anonymous, true);
+            }
+        }
+        Ok(())
     }
 
     /// `addDeclarationRangesFromSyntax`: `decl`'s range is `range`'s and its selection range `selection`'s (`range`'s
@@ -2702,7 +2712,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `expandMacros` leaves the macro choices inside a `by` block to the tactic elaborator.
-    fn expand_attr_macros(&mut self, stx: &Syntax, depth: u32) -> R<Syntax> {
+    pub(super) fn expand_attr_macros(&mut self, stx: &Syntax, depth: u32) -> R<Syntax> {
         let crate::syntax::Node::Node(kind, args) = &*stx.0 else { return Ok(stx.clone()) };
         if *kind == self.k.by_tactic {
             return Ok(stx.clone());
@@ -2893,7 +2903,7 @@ impl<C: Core> Elab<C> {
                 return Ok(());
             }
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(start.aux_decls).collect();
+        let made = self.drain_aux_decls(start.aux_decls);
         self.commit_aux_info_since(start.aux_registrations);
         for a in made {
             let (ty, value) = (
@@ -2917,7 +2927,7 @@ impl<C: Core> Elab<C> {
         if self.aux_decls.len() <= before {
             return Ok(());
         }
-        let made: Vec<super::decl::AuxDecl> = self.aux_decls.drain_from(before).collect();
+        let made = self.drain_aux_decls(before);
         self.commit_aux_info();
         for a in made {
             let (ty, value) = (crate::env::strip_unexported_mdata(self.m.st(), a.ty), crate::env::strip_unexported_mdata(self.m.st(), a.value));
@@ -3373,6 +3383,7 @@ impl<C: Core> Elab<C> {
         for id in c.arg(3).args() {
             let x = id.ident_name().unwrap_or(Name::ANON);
             let decl = self.resolve_name_using_namespaces(&nss, id)?;
+            self.add_const_info(id, decl)?;
             let alias = self.m.st().names.append(curr, x);
             let rec = crate::record::Record::Alias { name: alias, target: decl };
             self.pend_entry(rec);

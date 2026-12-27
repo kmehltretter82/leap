@@ -1416,7 +1416,7 @@ impl UserCache {
     /// key scoped to both the lexical source path and its canonical target, with a redirect marker at `key`.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record(
+    pub(crate) fn record(
         &self,
         module: &Hash,
         key: &Hash,
@@ -1719,7 +1719,7 @@ impl UserCache {
     /// checkouts. Fails closed (declines to publish) if `stock_files` is empty or if any current path on disk no longer
     /// matches the consumed hash (e.g. concurrent Lake replacement or symlink retargeting).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_stand_in(
+    pub(crate) fn record_stand_in(
         &self,
         module: &Hash,
         key: &Hash,
@@ -2724,6 +2724,8 @@ mod tests {
         use crate::artifact::{Header, Origin, Section};
         let root = std::env::temp_dir().join(format!("leap-user-cache-symdir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
         let cache = UserCache::open_in(root.clone(), None);
         let build = root.join("build");
         let (ws_sym, external, ws_real, ws_decoy) = (
@@ -3038,6 +3040,8 @@ mod tests {
     fn metadata_probe_existing_deleted_restored_and_dir_fail_closed() {
         let root = std::env::temp_dir().join(format!("leap-user-cache-meta-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
         let cache = UserCache {
             store: root.join("artifacts"),
             index: root.join("index"),
@@ -3110,6 +3114,8 @@ mod tests {
     fn interface_key_and_repack_preserve_digests_and_observations() {
         let root = std::env::temp_dir().join(format!("leap-user-cache-iface-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
         let ws = root.join("ws");
         let build = root.join("build");
         let cache = UserCache {

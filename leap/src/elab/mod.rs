@@ -697,6 +697,8 @@ pub struct Elab<C: Core> {
     pub auto_bound_forbidden: Vec<Name>,
     /// The auxiliary declarations the current declaration's elaboration added, in order.
     pub aux_decls: ModuleList<decl::AuxDecl>,
+    /// What tasks that ended made, for the environments that have it.
+    pub(crate) task_made: app::TaskMade,
     /// Entries drained by `commit_command_aux` while a Lean command runs, so `restore_env` / `env_forward` can undo
     /// or replay commits that happened inside a speculative checkpoint.
     pub(super) command_aux_commits: Vec<CommandAuxCommit>,
@@ -732,6 +734,9 @@ pub struct Elab<C: Core> {
     /// The macros of a kind that apply, by module, kind, the active namespaces' hash and the exporting view
     /// (`macro_candidates`).
     pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), std::rc::Rc<[(u32, bool, Name)]>>,
+    /// Whether a dependency or the module declares an applicable macro of a kind, by module, kind, active
+    /// namespaces' hash, and exporting view (`has_dependency_macro_of`).
+    pub(in crate::elab) dep_macro_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), bool>,
     /// Last `lend::meta_epoch()` and `MetaHost::handler_state_version` at which `lean_handlers` and
     /// `macro_candidates_of` were synchronized.
     pub(in crate::elab) handler_meta_epoch: u64,
@@ -1087,6 +1092,7 @@ impl<C: Core> Elab<C> {
             auto_bound: None,
             auto_bound_forbidden: Vec::new(),
             aux_decls: ModuleList::new(&module_marks, ListKind::Declarations),
+            task_made: Default::default(),
             command_aux_commits: Vec::new(),
             compile_queue: Vec::new(),
             after_compile: Vec::new(),
@@ -1101,6 +1107,7 @@ impl<C: Core> Elab<C> {
             lean_handlers: Default::default(),
             native_tactic_unhandled: false,
             macro_candidates_of: Default::default(),
+            dep_macro_of: Default::default(),
             handler_meta_epoch: 0,
             handler_state_version: 0,
             aux_restore: Vec::new(),
@@ -1508,6 +1515,7 @@ impl<C: Core> Elab<C> {
         } else {
             self.m.reset();
             self.reset_generation += 1;
+            self.task_made.clear();
         }
         // A file's declaration elaborates with its scope's options.
         if self.in_file {
@@ -2355,14 +2363,23 @@ impl<C: Core> Elab<C> {
         })
     }
 
+    /// Lean's `Syntax.getKind` on `stx`, reusing pre-interned names for `ident` and `missing`.
+    /// Atoms intern their text on each call, so avoid calling this in hot loops over atoms.
+    pub(in crate::elab) fn syntax_kind(&mut self, stx: &Syntax) -> Name {
+        match &*stx.0 {
+            crate::syntax::Node::Node(k, _) => *k,
+            crate::syntax::Node::Ident(..) => self.k.ident,
+            crate::syntax::Node::Missing => self.k.missing,
+            crate::syntax::Node::Atom(value) => self.m.st().names.str(Name::ANON, value),
+        }
+    }
+
     /// The expansion of the term `stx` by the latest macro of its kind that applies when the module or a dependency
     /// declares one for it (Lean's own macros of a kind are the native elaborator's fallback); `None` for `by`
     /// blocks and the kinds the native elaborator takes as written (parentheses and type ascriptions).
     fn term_macro_expansion(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
-        let kind = stx.kind();
-        if !matches!(&*stx.0, crate::syntax::Node::Node(..))
-            || kind == self.k.by_tactic || kind == self.k.by_tactic_
-        {
+        let kind = self.syntax_kind(stx);
+        if kind == self.k.by_tactic || kind == self.k.by_tactic_ {
             return Ok(None);
         }
         if kind == self.k.paren || kind == self.k.type_ascription {
@@ -2371,6 +2388,9 @@ impl<C: Core> Elab<C> {
         }
         if let Some(result) = self.lean_meta_expand_dependency_macro(stx) {
             return result;
+        }
+        if !matches!(&*stx.0, crate::syntax::Node::Node(..)) {
+            return Ok(None);
         }
 
         // A builtin macro that rewrites a binder or a show term must surround elaboration

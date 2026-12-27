@@ -31,12 +31,16 @@ impl<C: Core> Elab<C> {
         Ok((out, vars))
     }
 
-    /// Lean's `collect`, under `withRef stx`: the syntax it quotes has `stx`'s synthetic position.
+    /// Lean's `collect`, under `withRef stx`: the syntax it quotes has `stx`'s synthetic position, and the syntax of
+    /// `stx` it returns or splices in keeps its own.
     pub(super) fn collect_pattern(&mut self, stx: &Syntax, vars: &mut Vec<Syntax>) -> R<Syntax> {
-        self.with_ref(stx, |me| {
+        let r = self.with_ref(stx, |me| {
             me.fresh_macro_scope();
             me.collect_pattern_at(stx, vars)
-        }).map(|r| r.with_ref_info(stx.synth_info()))
+        })?;
+        let mut input = rustc_hash::FxHashSet::default();
+        subtrees(stx, &mut input);
+        Ok(with_ref_info_outside(&r, stx.synth_info(), &input))
     }
 
     fn collect_pattern_at(&mut self, stx: &Syntax, vars: &mut Vec<Syntax>) -> R<Syntax> {
@@ -367,5 +371,29 @@ impl<C: Core> Elab<C> {
         // CollectPatternVars quotes a new structure pattern around the collected fields.
         pattern.1 = stx.synth_info();
         Ok(pattern)
+    }
+}
+
+/// The nodes of `stx`, by identity.
+fn subtrees(stx: &Syntax, out: &mut rustc_hash::FxHashSet<*const crate::syntax::Node>) {
+    if out.insert(std::sync::Arc::as_ptr(&stx.0)) {
+        for a in stx.args() {
+            subtrees(a, out);
+        }
+    }
+}
+
+/// `stx` with the reference information `info` where it has none (`Syntax::with_ref_info`), except in the nodes of
+/// `input`, which keep their own.
+fn with_ref_info_outside(stx: &Syntax, info: crate::syntax::Info, input: &rustc_hash::FxHashSet<*const crate::syntax::Node>) -> Syntax {
+    if input.contains(&std::sync::Arc::as_ptr(&stx.0)) {
+        return stx.clone();
+    }
+    let own = if matches!(stx.1, crate::syntax::Info::None) { info } else { stx.1 };
+    match &*stx.0 {
+        crate::syntax::Node::Node(k, args) => {
+            Syntax::with_info(crate::syntax::Node::Node(*k, args.iter().map(|a| with_ref_info_outside(a, info, input)).collect()), own)
+        }
+        _ => Syntax(stx.0.clone(), own),
     }
 }

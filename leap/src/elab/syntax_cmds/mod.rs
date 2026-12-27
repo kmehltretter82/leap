@@ -130,7 +130,7 @@ pub trait Host {
     /// unless persisted.
     fn elab_value(&mut self, value: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<Definition>;
     /// The exported view of a generated declaration, with its declaration attributes.
-    fn decl_export(&self, c: &Const, attrs: &Stx) -> Exported;
+    fn decl_export(&mut self, c: &Const, attrs: &Stx) -> Exported;
     /// The regular hints Lean gives a definition whose value is `value` (one more than `getMaxHeight`).
     fn regular_hints(&self, value: Expr) -> crate::env::Hints;
     /// Lean's `expandMacro?`: the expansion of `stx` by the macros of its kind, `None` without any.

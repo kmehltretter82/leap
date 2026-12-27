@@ -1114,7 +1114,7 @@ impl<C: Core> Elab<C> {
                         let h = self.m.n("h");
                         let name = self.inaccessible(h);
                         let ident = Syntax::with_info(
-                            crate::syntax::Node::Ident(name, Vec::new()),
+                            crate::syntax::Node::Ident(name, crate::syntax::IdentMeta::EMPTY),
                             hs.synth_info_canonical(),
                         );
                         h_idents.push(Some(ident));
@@ -1160,7 +1160,9 @@ impl<C: Core> Elab<C> {
             && let [(e, fields)] = cs.as_slice()
             && fields.is_empty()
         {
-            return Ok(*e);
+            let e = *e;
+            self.add_term_info(&term, e, None, None, super::info_tree::Elaborator::Anonymous, false);
+            return Ok(e);
         }
         // `elabTermForElim`: without `errToSorry` and `heedElabAsElim`.
         let saved = std::mem::replace(&mut self.heed_elab_as_elim, false);

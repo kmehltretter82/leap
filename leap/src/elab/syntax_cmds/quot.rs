@@ -142,7 +142,7 @@ impl<'a, H: Host> Q<'a, H> {
         let internal = names.str(at, "_internal");
         let hyg = names.str(internal, "_hyg");
         let scoped = names.num(hyg, 0);
-        Syntax::of_node(Node::Ident(scoped, vec![Pre::Decl(n, Vec::new())]))
+        Syntax::of_node(Node::Ident(scoped, crate::syntax::IdentMeta::from_pre(vec![Pre::Decl(n, Vec::new())])))
     }
     /// A fresh hygienic name for a variable the expansion binds.
     fn fresh(&mut self, base: &str) -> Name {
@@ -330,15 +330,28 @@ impl<'a, H: Host> Q<'a, H> {
                 crate::parse::stx::Info::Synth { pos: l + 2, end: r - 1, canonical: true },
                 s.clone(),
             );
-            let decl = if self.h.find(k).is_some() {
-                k
-            } else {
-                let cat = self.n("Lean.Parser.Category");
-                self.h.st().names.append(cat, k)
-            };
-            self.h.add_const_term_info(&name, decl, None);
+            self.try_add_kind_info(&name, k);
         }
         k
+    }
+
+    /// `tryAddSyntaxNodeKindInfo`: `stx` names the syntax kind `k`, or the category of that name.
+    fn try_add_kind_info(&mut self, stx: &Stx, k: Name) {
+        let decl = if self.h.find(k).is_some() {
+            k
+        } else {
+            let cat = self.n("Lean.Parser.Category");
+            self.h.st().names.append(cat, k)
+        };
+        self.h.add_const_term_info(stx, decl, None);
+    }
+
+    /// The kind that the antiquotation `stx` names (`getAntiquotKindSpec?`), as in `$x:term`.
+    fn add_antiquot_kind_info(&mut self, stx: &Stx) {
+        if let Some((k, _)) = self.antiquot_kind(stx) {
+            let name = arg(&arg(stx, 3), 1);
+            if !matches!(name, Stx::Missing) { self.try_add_kind_info(&name, k); }
+        }
     }
 
     /// `getQuotKind`.
@@ -630,12 +643,16 @@ impl<'a, H: Host> Q<'a, H> {
     fn quote_syntax(&mut self, stx: &Stx) -> R<Syntax> {
         let info = Syntax::ident(self.qvars[0]);
         match stx {
-            Stx::Ident(source_info, (a, b), val, own) => {
+            Stx::Ident(source_info, raw, val, own) => {
                 // Original text can be empty, as in an identifier inserted by the hygiene parser.
-                let raw = if a < b || matches!(source_info, Info::Orig { .. }) {
-                    self.h.source()[*a as usize..*b as usize].to_string()
-                } else {
-                    crate::pretty::names::to_string(&self.h.st_ref().names, *val)
+                let raw = match raw {
+                    crate::parse::stx::IdentRaw::Text(t) => t.to_string(),
+                    crate::parse::stx::IdentRaw::Span(a, b) if a < b || matches!(source_info, Info::Orig { .. }) => {
+                        self.h.source()[*a as usize..*b as usize].to_string()
+                    }
+                    crate::parse::stx::IdentRaw::Span(..) => {
+                        crate::syntax::default_ident_raw(&self.h.st_ref().names, *val)
+                    }
                 };
                 // Without hygiene: no macro scope, and only the identifier's own preresolution.
                 let pres = if self.hygiene() { self.preresolve(*val, own) } else { own.to_vec() };
@@ -673,6 +690,7 @@ impl<'a, H: Host> Q<'a, H> {
             }
             Stx::Missing => Err("missing syntax in a quotation".into()),
             Stx::Node(_, k, args) => {
+                self.add_antiquot_kind_info(stx);
                 if self.is_antiquots(stx) && !self.is_escaped(&self.canonical_antiquot(stx)) {
                     let ks: Vec<Name> = self.antiquot_kinds(stx).into_iter().map(|x| x.0).collect();
                     let ks = self.q_names(&ks);
@@ -837,7 +855,7 @@ impl<'a, H: Host> Q<'a, H> {
                 let replace = |stx: &Stx| {
                     let Stx::Node(info, kind, args) = stx else { unreachable!("antiquotation node") };
                     let mut args = args.to_vec();
-                    args[2] = Stx::Ident(crate::parse::stx::Info::None, (0, 0), name, Vec::new());
+                    args[2] = Stx::Ident(crate::parse::stx::Info::None, crate::parse::stx::IdentRaw::EMPTY, name, Vec::new());
                     Stx::Node(*info, *kind, args.into())
                 };
                 return Ok(if kind_is(self.h, stx, "choice") {
@@ -1111,6 +1129,7 @@ impl<H: Host> Q<'_, H> {
                 h => Head::At(*x, Box::new(h)),
             }),
             Pat::Quot(quoted) => {
+                self.add_antiquot_kind_info(quoted);
                 if matches!(quoted, Stx::Atom(..)) || kind_is(self.h, quoted, "patternIgnore") {
                     return Ok(Head::Unconditional(Bind::None));
                 }

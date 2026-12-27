@@ -5,6 +5,7 @@ from collections.abc import Callable
 import hashlib
 import io
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 from typing import Any
@@ -26,6 +27,24 @@ def license_files(root: Path) -> dict[str, str]:
         (root / f).parent.mkdir(parents=True, exist_ok=True)
         (root / f).write_text(text)
     return {f: hashlib.sha256(text.encode()).hexdigest() for f, text in texts.items()}
+
+
+GMP = "GNU MP\n"
+KIT_PINNED = ("release/kit-licenses/README.md", "release/kit-licenses/GPL-3.0.txt", "release/third-party/libuv/LICENSE", "release/third-party/libuv/LICENSE-tree.h")
+
+
+def pack_kit(kit: Path, to: Path) -> None:
+    """The directory KIT as executable-kit.sh packs it."""
+    subprocess.run(["bash", "-c", 'set -o pipefail; tar -C "$1" -cf - kit | zstd -qf -o "$2"', "_", kit.parent, to], check=True)
+
+
+def kit_files(kit: Path, mark: str) -> dict[str, str]:
+    """What executable-kit.sh puts in the kit's directory KIT, in small, with MARK for its own; the texts of its commit by place, as SHA-256."""
+    texts = {place: f"the text of {f}\n" for place, f in licenses.kit_pinned(list(KIT_PINNED)).items()}
+    for f, text in {**texts, "LICENSE": "Lean's\n", "LICENSES": "others'\n", "lib/libgmp.a": GMP, "lib/libz.so": mark}.items():
+        (kit / f).parent.mkdir(parents=True, exist_ok=True)
+        (kit / f).write_text(text)
+    return {place: hashlib.sha256(text.encode()).hexdigest() for place, text in texts.items()}
 
 
 class Licenses(unittest.TestCase):
@@ -174,6 +193,33 @@ class Licenses(unittest.TestCase):
             self.assertEqual(licenses.wrong(tar, "leap", whole, {}), [])
         self.assertEqual(read, sorted(read))
         self.assertGreaterEqual(len(read), len(whole))
+
+
+    def test_a_kit_has_the_texts_of_its_commit(self) -> None:
+        kit, packed = self.t / "kit", self.t / "kit.tar.zst"
+        commit = kit_files(kit, "one")
+        self.assertEqual(set(commit), {"third-party/README.md", "third-party/GPL-3.0.txt", "third-party/libuv/LICENSE", "third-party/libuv/LICENSE-tree.h"})
+
+        def wrong() -> list[str]:
+            pack_kit(kit, packed)
+            return licenses.kit_wrong(packed, commit)
+        self.assertEqual(wrong(), [])
+        for f in ("LICENSES", "third-party/README.md", "third-party/libuv/LICENSE-tree.h"):
+            for text in (None, "") if f == "LICENSES" else (None, "", "other"):  # stock's own is not the commit's to know
+                with self.subTest(f, text=text):
+                    (kit / f).unlink()
+                    if text is not None:
+                        (kit / f).write_text(text)
+                    self.assertEqual(wrong(), [f])
+                    kit_files(kit, "one")
+        (kit / "third-party/more.txt").write_text("not the commit's")
+        self.assertEqual(wrong(), ["third-party/more.txt"])
+        (kit / "third-party/more.txt").unlink()
+        self.assertEqual(wrong(), [])
+        whole = packed.read_bytes()
+        for cut in (whole[:-20], whole[:10], b"", b"no archive"):
+            packed.write_bytes(cut)
+            self.assertEqual(licenses.kit_wrong(packed, commit), ["all, as kit.tar.zst is no whole archive"])
 
 
 if __name__ == "__main__":

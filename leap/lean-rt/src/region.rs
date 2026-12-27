@@ -222,10 +222,19 @@ pub struct CachedHeader {
 
 /// Advise the kernel against sequential readahead on `[offset, offset + size)` of `file` before
 /// header probes (`read_at` / `read_exact_at`).
+#[cfg(target_os = "linux")]
 pub fn try_advise_random(file: &File, offset: usize, size: usize) -> std::io::Result<()> {
     // SAFETY: `file.as_raw_fd()` is an open descriptor; `posix_fadvise` is advisory.
     let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), offset as libc::off_t, size as libc::off_t, libc::POSIX_FADV_RANDOM) };
     if rc == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(rc)) }
+}
+
+/// Advise the kernel against sequential readahead on `file` before header probes (`F_RDAHEAD`).
+#[cfg(target_os = "macos")]
+pub fn try_advise_random(file: &File, _offset: usize, _size: usize) -> std::io::Result<()> {
+    // SAFETY: `file.as_raw_fd()` is an open descriptor; `fcntl(F_RDAHEAD, 0)` is advisory.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 0) };
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// Advise the kernel against sequential readahead on `[offset, offset + size)` of `file`, ignoring errors.
@@ -324,10 +333,14 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
     let fixed = if prefix == 0 && base != 0 && base.is_multiple_of(page) { base } else { 0 };
     // SAFETY: `fd` is an open file descriptor; `mmap` establishes a process-lifetime mapping.
     unsafe {
+        #[cfg(target_os = "linux")]
+        let fixed_flags = flags | libc::MAP_FIXED_NOREPLACE;
+        #[cfg(not(target_os = "linux"))]
+        let fixed_flags = flags;
         let mut map_begin = if fixed == 0 {
             libc::MAP_FAILED
         } else {
-            libc::mmap(fixed as *mut libc::c_void, map_len, prot, flags | libc::MAP_FIXED_NOREPLACE, fd, map_off as libc::off_t)
+            libc::mmap(fixed as *mut libc::c_void, map_len, prot, fixed_flags, fd, map_off as libc::off_t)
         };
         if map_begin == libc::MAP_FAILED || map_begin as usize != fixed {
             if map_begin != libc::MAP_FAILED {
@@ -960,9 +973,11 @@ pub struct Compactor {
     deps_span: usize,
     /// The objects written for externals, kept so that their addresses keep standing for them.
     replacements: Vec<crate::obj::Obj>,
-    /// Lean version stamped into written headers: active patch for external `.olean` files ([`Compactor::new`]), base
-    /// version for internal `.leap` sections ([`Compactor::new_internal`]).
+    /// Flags, Lean version and githash stamped into written headers: stock's flags and the active patch for external
+    /// `.olean` files ([`Compactor::new`]), the base version alone for internal `.leap` sections ([`Compactor::new_internal`]).
+    header_flags: u8,
     header_version: &'static str,
+    header_githash: &'static str,
 }
 
 const PART_ALIGN: usize = 1 << 16;
@@ -970,15 +985,16 @@ const PART_ALIGN: usize = 1 << 16;
 impl Compactor {
     /// A compactor for external `.olean` / `CompactedRegion` files, stamping the active Lean patch header.
     pub fn new(base: usize, deps: Vec<Region>) -> Compactor {
-        Self::with_header(base, deps, crate::patches::active().version)
+        let active = crate::patches::active();
+        Self::with_header(base, deps, crate::verified::GMP, active.version, active.githash)
     }
 
     /// A compactor for leap's own internal `.leap` artifact sections, stamping the base Lean version header.
     fn new_internal(base: usize, deps: Vec<Region>) -> Compactor {
-        Self::with_header(base, deps, BASE_LEAN_VERSION)
+        Self::with_header(base, deps, 0, BASE_LEAN_VERSION, "")
     }
 
-    fn with_header(base: usize, deps: Vec<Region>, header_version: &'static str) -> Compactor {
+    fn with_header(base: usize, deps: Vec<Region>, header_flags: u8, header_version: &'static str, header_githash: &'static str) -> Compactor {
         let (deps_min, deps_span) = if deps.is_empty() {
             (0, 0)
         } else {
@@ -986,7 +1002,7 @@ impl Compactor {
             let max = deps.iter().map(|d| d.begin.saturating_add(d.size)).max().unwrap_or(min);
             (min, max - min)
         };
-        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_version }
+        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_flags, header_version, header_githash }
     }
 
     /// Sentinel stored in `self.at` while an object's children are on the traversal stack (cycle detection).
@@ -1464,7 +1480,9 @@ impl Compactor {
         };
         out[..5].copy_from_slice(b"olean");
         out[5] = if has_closures { CLOSURE_VERSION } else { 2 };
+        out[6] = self.header_flags;
         out[7..7 + self.header_version.len()].copy_from_slice(self.header_version.as_bytes());
+        out[40..40 + self.header_githash.len()].copy_from_slice(self.header_githash.as_bytes());
         out[80..88].copy_from_slice(&part_base.to_le_bytes());
         out[HEADER..HEADER + 8].copy_from_slice(&root_ptr.to_le_bytes());
         let end = out.len();
@@ -2019,9 +2037,14 @@ mod tests {
         let mut name_of = |f: usize| { assert_eq!(f, 7); name.borrow().erase() };
         // Mapped elsewhere than its base, so that the closure's fields are relocated too.
         unsafe {
+            #[cfg(target_os = "linux")]
+            let blocker_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
+            #[cfg(not(target_os = "linux"))]
+            let blocker_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
             let blocker = libc::mmap(0x5a5a_4000_0000 as *mut libc::c_void, 1 << 16, libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE, -1, 0);
-            Compactor::new(0x5a5a_4000_0000, Vec::new()).save(&path, closure.borrow(), &mut |_| unreachable!(), Some(&mut name_of)).unwrap();
+                blocker_flags, -1, 0);
+            assert_ne!(blocker, libc::MAP_FAILED);
+            Compactor::new(blocker as usize, Vec::new()).save(&path, closure.borrow(), &mut |_| unreachable!(), Some(&mut name_of)).unwrap();
             drop(closure);
             let image = read(&path, &[]).unwrap();
             assert_ne!(image.begin, image.base);

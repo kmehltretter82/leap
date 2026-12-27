@@ -196,13 +196,15 @@ fn record_downloaded_set(cache: &Path, staging: &Path, set: &VerifiedSet) -> Res
 }
 
 /// A workspace's dependency modules, in its plan's order, each with its imports among them: what tells whether a
-/// dependency set's snapshot is of the workspace's set ([`DependencyGraph::is_closure_of`]).
+/// dependency set's snapshot is of the workspace's set ([`DependencyGraph::takes_set_of`]).
 #[derive(Clone)]
 pub(crate) struct DependencyGraph(pub Vec<(String, Vec<String>)>);
 
 impl DependencyGraph {
-    /// Whether the modules are `roots` and what they import, transitively, and no other.
-    pub(crate) fn is_closure_of(&self, roots: &[String]) -> bool {
+    /// Whether the workspace takes the snapshot of the set of `roots` and what they import, transitively: when its modules are these and no
+    /// other, or when it imports none, as one that is new does, or one whose files are in no library.
+    pub(crate) fn takes_set_of(&self, roots: &[String]) -> bool {
+        if self.0.is_empty() { return true; }
         let imports: std::collections::HashMap<&str, &[String]> = self.0.iter().map(|(m, i)| (m.as_str(), i.as_slice())).collect();
         let mut seen = std::collections::HashSet::new();
         let mut todo: Vec<&str> = roots.iter().map(String::as_str).collect();
@@ -233,7 +235,7 @@ pub(crate) fn toolchain_image(root: &Path, toolchain: &Hash) -> Option<(PathBuf,
 }
 
 /// The artifacts the server's manifest of `key` brought into the user's cache `cache`, which a `get` unpacked
-/// (`downloads/KEY`): none when it did not.
+/// (`downloads/VERSION/KEY`): none when it did not.
 pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
     let marker = download_marker(cache, key);
     let text = match std::fs::read_to_string(&marker) {
@@ -248,7 +250,7 @@ pub(crate) fn admitted(cache: &Path, key: &Hash) -> Result<Vec<Hash>, String> {
 pub(crate) enum Got {
     /// The server's manifest and packs, unpacked into the user's cache: the packs' compressed size and the modules they held.
     Unpacked { bytes: u64, modules: usize },
-    /// The user's cache holds the manifest's build already: an earlier `get` unpacked it (`downloads/KEY` in the cache).
+    /// The user's cache holds the manifest's build already: an earlier `get` unpacked it (`downloads/VERSION/KEY` in the cache).
     Had,
     /// The server has no manifest of the key.
     Missing,
@@ -258,7 +260,7 @@ pub(crate) enum Got {
 /// (`~/.cache/leap`) for its admission ([`Staged`]), which writes each file beside its place and renames it into it, a
 /// file the cache already has kept. With `derived`, the workspace's dependency modules, also what the build derived from
 /// the dependency set ([`Manifest::derived`]): its kernel image, and its snapshot when the set's modules are those, which
-/// still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/KEY` in the cache records it, and a later `get` of the key
+/// still download when this returns ([`DerivedFetch`]). Once admitted, `downloads/VERSION/KEY` in the cache records it, and a later `get` of the key
 /// downloads nothing. A server without the manifest is asked again only after [`MISSING_FOR`] (`downloads/KEY.missing`).
 /// With `progress`, curl's progress bar on standard error when it is a terminal: for one of the downloads that run at
 /// once, whose bars would overwrite each other.
@@ -309,7 +311,7 @@ pub(crate) struct Staged {
 enum DerivedDownload {
     /// Not asked for: the manifest is not of the workspace's top package, or the user's cache has it.
     NotAsked,
-    /// Asked for, and the manifest names none: its marker (`downloads/KEY.derived`) says so.
+    /// Asked for, and the manifest names none: its marker (`downloads/VERSION/KEY.derived`) says so.
     Absent(PathBuf),
     /// Asked for: what the manifest names, its packs downloading ([`DerivedFetch`]), with the marker its admission writes
     /// when each is in the cache or not named.
@@ -418,7 +420,7 @@ impl Staged {
     /// names ([`VerifiedSet`]) when that set's key is the one the manifest names, its kernel image sealed under the name
     /// this binary computes for that set and loaded once against the set's modules, its snapshot only under that set's
     /// name and when it loads over the set, the set recorded first as the top package's ([`DownloadedSet`]). The size of what came, or why it did not, which leaves the package's admission as it is; none when it was not
-    /// asked for or the manifest names none. Once each part is in the cache, `downloads/KEY.derived` names them.
+    /// asked for or the manifest names none. Once each part is in the cache, `downloads/VERSION/KEY.derived` names them.
     pub(crate) fn admit_derived(&mut self, cache: &Path, reconstruct: impl FnOnce(&DerivedRefs) -> Result<VerifiedSet, String>,
         make_toolchain_image: impl FnOnce() -> Result<(), String>) -> Option<Result<u64, String>>
     {
@@ -627,9 +629,15 @@ pub(crate) fn derived_missing(key: &Hash, cache: &Path, graph: &DependencyGraph)
     had(key, cache) && !derived_had(key, cache, graph)
 }
 
+/// What the manifest of `key` names its build derived from the dependency set, once `cache` has taken it
+/// (`downloads/VERSION/KEY.derived`): none when it has not, or the manifest names none.
+pub(crate) fn derived_refs(key: &Hash, cache: &Path) -> Option<DerivedRefs> {
+    serde_json::from_slice(&std::fs::read(download_marker(cache, key).with_extension("derived")).ok()?).ok()?
+}
+
 /// Whether `cache` has what the manifest of `key` names its build derived from the dependency set, as far as a workspace
 /// of dependency modules `graph` takes it: the manifest's names of it, which its admission recorded
-/// (`downloads/KEY.derived`), each in the user's snapshot cache, the snapshot when it is of the workspace's set.
+/// (`downloads/VERSION/KEY.derived`), each in the user's snapshot cache, the snapshot when it is of the workspace's set.
 fn derived_had(key: &Hash, cache: &Path, graph: &DependencyGraph) -> bool {
     let marker = download_marker(cache, key).with_extension("derived");
     let Ok(text) = std::fs::read(&marker) else { return false };
@@ -638,7 +646,7 @@ fn derived_had(key: &Hash, cache: &Path, graph: &DependencyGraph) -> bool {
     let Some(set) = crate::artifact::of_hex(&refs.set).ok() else { return false };
     let root = cache.join("snapshots");
     (refs.image.is_none() || image_present(&root, &set))
-        && (refs.snapshot.is_none() || !graph.is_closure_of(&refs.roots) || snapshot_present(&root, &set))
+        && (refs.snapshot.is_none() || !graph.takes_set_of(&refs.roots) || snapshot_present(&root, &set))
 }
 
 /// [`download`] from the server directory `server`.
@@ -683,8 +691,8 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
                 Some(set) => {
                     let root = cache.join("snapshots");
                     let image = refs.image.clone().filter(|_| !image_present(&root, &set));
-                    // The snapshot is of one set alone: taken only for a workspace whose dependency modules are the set's.
-                    let applies = graph.is_closure_of(&refs.roots);
+                    // The snapshot is of one set alone.
+                    let applies = graph.takes_set_of(&refs.roots);
                     let snapshot = refs.snapshot.clone().filter(|_| applies && !snapshot_present(&root, &set));
                     match DerivedFetch::start(server, &url, &staging, image, snapshot, progress) {
                         Ok(fetch) => DerivedDownload::Staged(refs.clone(), fetch, marker),
@@ -902,50 +910,113 @@ fn is_sha256(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// A pack's bytes from the server, as curl brings them. A transfer that breaks off goes on where it stopped: a build without
+/// the pack converts or builds the package's modules, which takes many times the download.
+struct Transfer {
+    url: String,
+    /// Where curl's errors go, when it draws no progress bar.
+    errors: PathBuf,
+    progress: bool,
+    curl: std::process::Child,
+    out: std::process::ChildStdout,
+    bytes: u64,
+    /// The attempts since a byte came.
+    attempts: u32,
+    /// Why the transfer ended, when it failed.
+    failure: Option<String>,
+}
+
+impl Transfer {
+    /// The attempts in a row without a byte after which the transfer has failed, when none came before and when some did, each twice as long
+    /// after the one before it as that one.
+    const ATTEMPTS: [u32; 2] = [2, 5];
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
+    /// The seconds without a byte after which a transfer has broken off.
+    const STALL: &str = if cfg!(test) { "3" } else { "30" };
+
+    /// With `progress`, curl's progress bar on standard error when it is a terminal.
+    fn start(url: &str, errors: PathBuf, progress: bool) -> Result<Self, String> {
+        let progress = progress && std::io::IsTerminal::is_terminal(&std::io::stderr());
+        let (curl, out) = Self::curl(url, &errors, progress, 0)?;
+        Ok(Transfer { url: url.to_string(), errors, progress, curl, out, bytes: 0, attempts: 0, failure: None })
+    }
+
+    fn curl(url: &str, errors: &Path, progress: bool, from: u64) -> Result<(std::process::Child, std::process::ChildStdout), String> {
+        let mut curl = std::process::Command::new("curl");
+        // Without retries of curl's own, also where the user's configuration of curl asks for them: it would begin again where it began after
+        // it has written some of the bytes.
+        curl.args([if progress { "--progress-bar" } else { "--silent" }, "--show-error", "--location", "--fail", "--retry", "0",
+            "--speed-limit", "1", "--speed-time", Self::STALL, "--output", "-"]).stdout(std::process::Stdio::piped());
+        if from > 0 { curl.args(["--continue-at", &from.to_string()]); }
+        curl.arg(url);
+        leap_sys::process::die_with_parent_cmd(&mut curl);
+        curl.stderr(if progress { std::process::Stdio::inherit() } else {
+            std::fs::File::create(errors).map_err(|e| format!("{}: {e}", errors.display()))?.into()
+        });
+        let mut child = curl.spawn().map_err(|e| format!("curl: {e}"))?;
+        let out = child.stdout.take().expect("curl's output");
+        Ok((child, out))
+    }
+
+    /// End the transfer before its last byte.
+    fn stop(&mut self) {
+        let _ = self.curl.kill();
+        let _ = self.curl.wait();
+    }
+
+    /// Go on after curl ended with `status`, or say why not.
+    fn resume(&mut self, status: std::process::ExitStatus) -> Result<(), String> {
+        let error = std::fs::read_to_string(&self.errors).unwrap_or_default();
+        let failed = match error.trim() {
+            "" => format!("{}: curl {status}", self.url),
+            error => format!("{}: {error} ({status})", self.url),
+        };
+        // What curl cannot go on with: its output failed (23), or the server sends no ranges (33).
+        if self.attempts == Self::ATTEMPTS[usize::from(self.bytes > 0)] || matches!(status.code(), None | Some(23 | 33)) { return Err(failed); }
+        std::thread::sleep(Self::WAIT * 2u32.pow(self.attempts));
+        self.attempts += 1;
+        (self.curl, self.out) = Self::curl(&self.url, &self.errors, self.progress, self.bytes)?;
+        Ok(())
+    }
+}
+
+impl Read for Transfer {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() { return Ok(0); }
+        loop {
+            let n = self.out.read(buf)?;
+            if n > 0 {
+                self.bytes += n as u64;
+                self.attempts = 0;
+                return Ok(n);
+            }
+            let status = self.curl.wait()?;
+            if status.success() { return Ok(0); }
+            if let Err(e) = self.resume(status) {
+                self.failure = Some(e.clone());
+                return Err(std::io::Error::other(e));
+            }
+        }
+    }
+}
+
 /// The pack `id` at `url`, of the role `role`, unpacked into `root` as it streams in and checked against its SHA-256,
 /// which `id` is: its files and its size. With `progress`, curl's progress bar on standard error when it is a terminal.
 fn stream_pack(url: &str, id: &str, staging: &Path, root: &Path, role: Role, progress: bool) -> Result<(Vec<PathBuf>, u64), String> {
-    let mut curl = std::process::Command::new("curl");
-    let progress = progress && std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let curl_err = staging.join(format!("curl-{id}.err"));
-    // curl retries a server's transient error (HTTP 408, 429, 5xx), which comes before any of the pack's bytes; a retry
-    // after some had been written would fail the SHA-256.
-    curl.args([if progress { "--progress-bar" } else { "--silent" }, "--show-error", "--location", "--fail", "--retry", "2", "--output", "-"])
-        .arg(url)
-        .stdout(std::process::Stdio::piped());
-    leap_sys::process::die_with_parent_cmd(&mut curl);
-    if progress {
-        curl.stderr(std::process::Stdio::inherit());
-    } else {
-        curl.stderr(std::fs::File::create(&curl_err).map_err(|e| format!("{}: {e}", curl_err.display()))?);
-    }
-    let mut child = curl.spawn().map_err(|e| format!("curl: {e}"))?;
-    let mut reader = Hashing::new(std::io::BufReader::with_capacity(1 << 20, child.stdout.take().expect("curl's output")));
-    let curl_failed = |status: std::process::ExitStatus| {
-        let err = std::fs::read_to_string(&curl_err).unwrap_or_default();
-        match err.trim() {
-            "" => format!("{url}: curl {status}"),
-            err => format!("{url}: {err} ({status})"),
-        }
-    };
+    let transfer = Transfer::start(url, staging.join(format!("curl-{id}.err")), progress)?;
+    let mut reader = Hashing::new(std::io::BufReader::with_capacity(1 << 20, transfer));
     // The pack streams from curl through the SHA-256 into the decoder and the untar, so that it is unpacked when it has
-    // arrived. Its files enter the cache only after the whole pack matched its SHA-256.
-    let files = match extract(&mut reader, url, root, role) {
-        Ok(files) => files,
-        Err(e) => {
-            // A curl that failed itself (a server error, a dropped connection) ended the stream early: its error is the
-            // cause. One still running is stopped before its output closes, so that it does not fail writing.
-            let _ = child.kill();
-            drop(reader);
-            let status = child.wait().map_err(|e| format!("curl: {e}"))?;
-            return Err(if status.code().is_some_and(|c| c != 0) { curl_failed(status) } else { e });
-        }
-    };
-    // The rest of the stream, which the untar did not need, still counts for the SHA-256.
-    let drained = std::io::copy(&mut reader, &mut std::io::sink());
-    let status = child.wait().map_err(|e| format!("curl: {e}"))?;
-    if !status.success() { return Err(curl_failed(status)); }
-    drained.map_err(|e| format!("{url}: {e}"))?;
+    // arrived. Its files enter the cache only after the whole pack matched its SHA-256. The rest of the stream, which the
+    // untar does not need, still counts for it.
+    let files = extract(&mut reader, url, root, role).and_then(|files| {
+        std::io::copy(&mut reader, &mut std::io::sink()).map(|_| files).map_err(|e| format!("{url}: {e}"))
+    });
+    let files = files.map_err(|e| {
+        let transfer = reader.inner.get_mut();
+        transfer.stop();
+        // A transfer that failed ended the stream early: its error is the cause.
+        transfer.failure.take().unwrap_or(e)
+    })?;
     let (actual, bytes) = reader.finish();
     if actual != id { return Err(format!("{url}: SHA-256 {actual}, not the pack's")); }
     Ok((files, bytes))
@@ -1591,7 +1662,7 @@ pub(super) mod tests {
 
     /// A workspace of the fixture's set, `B` alone, and one of no dependency module.
     fn set_graph() -> DependencyGraph { DependencyGraph(vec![("B".into(), vec![])]) }
-    fn other_graph() -> DependencyGraph { DependencyGraph(vec![]) }
+    fn other_graph() -> DependencyGraph { DependencyGraph(vec![("A".into(), vec![])]) }
 
     /// The parser cache a snapshot ships is the import plan under a full key, and nothing else.
     #[test]
@@ -1622,11 +1693,12 @@ pub(super) mod tests {
     #[test]
     fn a_graph_is_the_closure_of_its_roots_alone() {
         let graph = DependencyGraph(vec![("A".into(), vec![]), ("B".into(), vec!["A".into()]), ("C".into(), vec!["B".into()])]);
-        assert!(graph.is_closure_of(&["C".into()]));
-        assert!(graph.is_closure_of(&["B".into(), "C".into()]));
-        assert!(!graph.is_closure_of(&["B".into()]));
-        assert!(!graph.is_closure_of(&["D".into()]));
-        assert!(!graph.is_closure_of(&[]));
+        assert!(graph.takes_set_of(&["C".into()]));
+        assert!(graph.takes_set_of(&["B".into(), "C".into()]));
+        assert!(!graph.takes_set_of(&["B".into()]));
+        assert!(!graph.takes_set_of(&["D".into()]));
+        assert!(!graph.takes_set_of(&[]));
+        assert!(DependencyGraph(Vec::new()).takes_set_of(&["C".into()]));
     }
 
     /// What a build derived from a set travels in packs of their own, the startup caches staying, and enters a consumer's
@@ -1897,8 +1969,10 @@ pub(super) mod tests {
     }
 
     /// An HTTP server, on its own thread, of the files under `dir`: 404 for a file it lacks, a range of one when asked. A
-    /// file with a `.cut` beside it (holding a number N) is announced whole and sent only in its first N bytes, a
-    /// connection that drops.
+    /// file with a `.cut` beside it (holding a number N) is announced whole and sent only in its first N bytes, whatever
+    /// is asked of it, a connection that always drops there; one with a `.drop`, in pieces of at most N bytes, each on
+    /// a connection of its own; one with a `.stall`, likewise, each but the last on a connection that then brings nothing.
+    /// One with a `.busy` is refused with HTTP 503 as often as it says.
     pub(in crate::build) fn serve(dir: PathBuf) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -1923,18 +1997,24 @@ pub(super) mod tests {
                 let held = gate.exists();
                 // A range request (`Range: bytes=A-B`) gets those bytes.
                 let range = request.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned))
-                    .and_then(|r| r.split_once('-').map(|(a, b)| (a.trim().parse::<usize>().unwrap(), b.trim().parse::<usize>().unwrap())));
+                    .and_then(|r| r.split_once('-').map(|(a, b)| (a.trim().parse::<usize>().unwrap(), b.trim().parse::<usize>().ok())));
+                let number = |ext: &str| std::fs::read_to_string(file.with_extension(ext)).ok().map(|n| n.trim().parse::<usize>().unwrap());
                 let read = if held { Err(std::io::ErrorKind::NotFound.into()) } else { std::fs::read(&file) };
                 let _ = match read {
-                    Ok(body) if range.is_some() => {
-                        let (a, b) = range.unwrap();
-                        let head = format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b + 1 - a);
-                        stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[a..=b]))
-                    }
                     Ok(body) => {
-                        let cut = std::fs::read_to_string(file.with_extension("cut")).map_or(body.len(), |n| n.trim().parse().unwrap());
-                        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                        stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[..cut]))
+                        let (from, to) = range.map_or((0, body.len()), |(a, b)| (a, b.map_or(body.len(), |b| b + 1)));
+                        if let Some(n) = number("busy").filter(|n| *n > 0) {
+                            std::fs::write(file.with_extension("busy"), (n - 1).to_string()).unwrap();
+                            let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            continue;
+                        }
+                        let stall = number("stall");
+                        let cut = number("cut").or(number("drop").or(stall).map(|n| from + n)).map_or(to, |n| n.clamp(from, to));
+                        let status = if range.is_some() { format!("206 Partial Content\r\nContent-Range: bytes {from}-{}/{}", to - 1, body.len()) } else { "200 OK".into() };
+                        let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", to - from);
+                        let sent = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body[from..cut]));
+                        if stall.is_some() && cut < to { std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_secs(20)); drop(stream); }); }
+                        sent
                     }
                     Err(_) => stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
                 };
@@ -1990,6 +2070,16 @@ pub(super) mod tests {
         assert_eq!(std::fs::read(cache.join(&artifact)).unwrap(), whole);
         assert!(download_marker(&cache, &key).is_file());
         assert!(!staged(&cache));
+        // A connection that drops or stalls: the transfer goes on where it stopped. A server that is busy at first is asked again.
+        for (how, n) in [("drop", bytes.len() / 7), ("stall", bytes.len() * 2 / 3), ("busy", 2)] {
+            let (dir, at) = server(how, Some(bytes.as_slice()));
+            std::fs::write(at.with_extension(how), n.to_string()).unwrap();
+            let resumed = root.join(format!("cache-{how}"));
+            std::fs::create_dir_all(&resumed).unwrap();
+            let got = get_from(&serve(dir), &key, &resumed, true, || {});
+            assert!(matches!(got, Ok(Got::Unpacked { modules: 1, bytes: b }) if b == bytes.len() as u64), "{how}: {:?}", got.err());
+            assert_eq!(std::fs::read(resumed.join(&artifact)).unwrap(), &whole[..record.cut as usize], "{how}");
+        }
         // `get --full`'s completion: the deferred frames downloaded together, the artifacts completed from them.
         let full = root.join("cache-full");
         assert!(matches!(get_from(&good_server, &key, &full, true, || {}), Ok(Got::Unpacked { modules: 1, .. })));

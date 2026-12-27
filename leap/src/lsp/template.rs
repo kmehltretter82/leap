@@ -5,6 +5,7 @@
 //! its lanes. A file's `lsp-worker` resolves its workspace, ensures the template of its base is listening
 //! ([`ensure`]), hands the session metadata to the watchdog, and exits so the watchdog connects directly to the
 //! template without keeping a per-file relay process alive.
+use crate::build::deps::{SetText, acquire_reader_lease};
 use crate::build::lsp_env::{BaseSpec, LspBase};
 use std::io::{Read, Write};
 use std::os::linux::net::SocketAddrExt;
@@ -14,6 +15,36 @@ use std::time::{Duration, Instant};
 /// The environment variable the watchdog gives its workers its pid in: a template ends with the watchdog.
 pub(crate) const WATCHDOG: &str = "LEAP_LSP_WATCHDOG";
 
+/// The private (`0700`) state directory the watchdog creates for per-worker/template cache-failure and
+/// eviction files, inherited by workers and templates.
+pub(crate) const STATE_DIR: &str = "LEAP_LSP_STATE_DIR";
+
+static WATCHDOG_STATE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static FALLBACK_STATE_DIR: std::sync::OnceLock<crate::cli::TempDir> = std::sync::OnceLock::new();
+
+/// Register the watchdog's private state directory for this process.
+pub(crate) fn set_state_dir(dir: std::path::PathBuf) {
+    let _ = WATCHDOG_STATE_DIR.set(dir);
+}
+
+/// The private (`0700`) directory holding LSP cache-failure and eviction files.
+pub(crate) fn state_dir() -> std::path::PathBuf {
+    if let Some(dir) = WATCHDOG_STATE_DIR.get() {
+        return dir.clone();
+    }
+    if let Some(dir) = std::env::var_os(STATE_DIR) {
+        return std::path::PathBuf::from(dir);
+    }
+    FALLBACK_STATE_DIR
+        .get_or_init(|| {
+            let dir = crate::cli::TempDir::new("leap-lsp");
+            leap_sys::process::remove_dir_at_exit(dir.path().to_path_buf());
+            dir
+        })
+        .path()
+        .to_path_buf()
+}
+
 /// How long a template whose workers all ended waits for another before it ends.
 const IDLE: Duration = Duration::from_secs(60);
 
@@ -21,8 +52,8 @@ const IDLE: Duration = Duration::from_secs(60);
 pub(crate) const CMD_PROBE: u8 = b'P';
 pub(crate) const CMD_FORK: u8 = b'F';
 
-/// What a template is started with: the base it loads, and the environment its workers elaborate in (the one the
-/// `lsp-worker` that starts it has, which the template inherits).
+/// Which template it is: the base it loads, and the environment its workers elaborate in (the one the `lsp-worker`
+/// that starts it has, which the template inherits).
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Template {
     spec: BaseSpec,
@@ -44,13 +75,13 @@ impl Template {
 /// of the cache failure it ended on (`build::partial::fatal`): a failure that the watchdog's readers of the template
 /// find by its socket.
 pub(crate) fn failure_file(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("{name}.cache-failure"))
+    state_dir().join(format!("{name}.cache-failure"))
 }
 
 /// Where the template at socket `name` records the artifact of the cache failure it ended on, which the watchdog
 /// evicts before it starts the file's worker again (`build::partial::EVICT_VAR`).
 pub(crate) fn evict_file(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("{name}.cache-evict"))
+    state_dir().join(format!("{name}.cache-evict"))
 }
 
 /// The message of the cache failure the template at socket `name` ended on, if it did ([`failure_file`]).
@@ -70,11 +101,12 @@ fn probe(name: &str) -> bool {
     true
 }
 
-/// Ensure the template of the base `spec` with the given toolchain and source search path overrides is bound and
+/// Ensure the template of the base `spec` of the set `set` with the given toolchain and source search path overrides is bound and
 /// listening, starting it when none runs (`on_start` tells, before it loads). Returns the abstract socket name for
 /// the watchdog to connect to.
 pub(crate) fn ensure(
     spec: BaseSpec,
+    set: SetText,
     toolchain_override: Option<&std::path::Path>,
     src_search_override: Option<&str>,
     on_start: &mut dyn FnMut(),
@@ -116,7 +148,7 @@ pub(crate) fn ensure(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("start the language server's template: {e}"))?;
-    child.stdin.take().expect("the template's input").write_all(&serde_json::to_vec(&template).expect("serialize a template"))
+    child.stdin.take().expect("the template's input").write_all(&serde_json::to_vec(&(&template, &set)).expect("serialize a template"))
         .map_err(|e| format!("start the language server's template: {e}"))?;
     // The template listens before it loads; one that finds its socket taken leaves it to the template there.
     loop {
@@ -152,7 +184,7 @@ pub fn serve() -> i32 {
         eprintln!("leap-lsp-template: read the template: {e}");
         return 1;
     }
-    let template: Template = match serde_json::from_slice(&input) {
+    let (template, set): (Template, SetText) = match serde_json::from_slice(&input) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("leap-lsp-template: invalid template: {e}");
@@ -165,14 +197,21 @@ pub fn serve() -> i32 {
         return 1;
     }
     let name = template.socket();
+    // Before it listens: the `lsp-worker` that waits for it holds a lease on the set until then.
+    let lease = acquire_reader_lease(&template.spec.set_dir);
     let Ok(listener) = UnixListener::bind_addr(&address(&name)) else { return 0 };
-    let mut base = match LspBase::load(template.spec, &mut |_| {}) {
+    let mut base = match LspBase::load(template.spec, set, &mut |_| {}) {
         Ok(base) => base,
         Err((_, error)) => {
-            fail_connections(listener, &error, evict_file(&name).is_file());
+            let evict = std::env::var_os(crate::build::partial::EVICT_VAR)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| evict_file(&name));
+            fail_connections(listener, &error, evict.is_file());
             return 1;
         }
     };
+    // The base's set holds one of its own.
+    drop(lease);
     base.prepare_forks();
     listener.set_nonblocking(true).expect("a nonblocking listener");
     let watchdog = template.watchdog;

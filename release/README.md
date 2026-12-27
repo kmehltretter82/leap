@@ -10,23 +10,40 @@ The platforms are Linux on x86-64 (with AVX2) and on aarch64. The aarch64 build,
 
 Train a separate x86-64 profile for each Lean version. Run `bench/pgo.sh COMMIT OUT` in a clean checkout of the final source commit with its artifact toolchain set in `LEAP_TOOLCHAIN`. Commit only `OUT/leap.profdata.zst` and `OUT/training.txt` under `leap/pgo/` on top of that commit. Validate and measure this candidate. Build both platforms from it. The aarch64 build uses the plain measure profile. Publishing checks that the x86-64 build used the candidate's profile, the sources match the training revision and LLVM reported zero function hash mismatches. Any source fix needs a new profile before publication.
 
+### Release downloads
+
+The build produces a gzip tarball. The publisher sets the tag in its directory name and metadata, then compresses the sorted tar stream with zstd at level 15 with a 128 MiB window. It also copies `bin/leap-unpack` out of the tar as `leap-unpack-TAG-PLATFORM`. The build records its digest in `build.json`. The installer verifies both downloads against the release's `SHA256SUMS` before running the extractor in an empty staging directory. No system zstd is needed. If the machine cannot allocate the decoder window or write the extracted files, installation stops before replacing the installed toolchain. Older releases with only a gzip tarball use system tar.
+
+To unpack manually, download the platform archive and `SHA256SUMS` from the same GitHub Release. Run these commands in an empty directory containing those files, with `TAG` and `PLATFORM` set to the release tag and platform (for example `linux-x86_64`). This uses system zstd and needs room for the uncompressed tar.
+
+```sh
+name=leap-$TAG-$PLATFORM
+awk -v n="$name.tar.zst" '$2 == n' SHA256SUMS | sha256sum -c - &&
+  zstd -d --long=27 "$name.tar.zst" &&
+  tar -xf "$name.tar"
+```
+
 ### Debugging a release
 
-The installed `bin/leap-elab` keeps its symbol table for function names in backtraces. For source locations and inline frames, download `leap-TAG-PLATFORM.debug` and `SHA256SUMS` from the same GitHub Release as the installed binary. Verify the debug file under its published name, then put it beside the executable as `leap-elab.debug`, the name in its GNU debug link. The file is an ELF with zlib-compressed debug sections. Its GNU build ID matches the executable's. The installer and `leap update` fetch only the platform tarball and its checksums.
+The installed `bin/leap-elab` keeps its symbol table for function names in backtraces. For source locations and inline frames, download `leap-TAG-PLATFORM.debug` and `SHA256SUMS` from the same GitHub Release as the installed binary. Verify the debug file under its published name, then put it beside the executable as `leap-elab.debug`, the name in its GNU debug link. The file is an ELF with zlib-compressed debug sections. Its GNU build ID matches the executable's. The installer and `leap update` leave the debug file on the server.
 
 ### Licenses
 
 A release has the license texts of everything it ships: leap's `LICENSE` and `NOTICE`, stock Lean's `LICENSES`, and in `third-party/` those of the Rust crates in leap and in `leantar`, Rust's own libraries and tools, libuv and musl. [`licenses.py`](licenses.py) collects them when the release is built and lists them in `build.json`. It stops at a crate without a text, or with a license that nobody has accepted yet. Publishing refuses an archive whose texts are not those that `build.json` lists and the commit has.
 
+The kits have stock's `LICENSE` and `LICENSES`, and in their `third-party/` the texts in [`kit-licenses/`](kit-licenses), with a table of what is under which license: check the versions there when stock Lean changes them.
+
+Each release has the source of the kits' GNU libraries beside them, as `leap-kit-sources-TAG-PLATFORM.tar`: only public originals, by the addresses and checksums in [`kit-sources/sources.tsv`](kit-sources/sources.tsv). [`kit-sources/libraries.tsv`](kit-sources/libraries.tsv) has the checksums of the libraries they are the source of. Publishing refuses a kit with other GNU libraries, or for a Lean version without its recipes in the table. For a new Lean version, add its recipes. If its libraries differ, find their source first, then change both tables and [the archive's README](kit-sources/README.md).
+
 Code from a new source that is not a crate needs its text in [`third-party/`](third-party) here and its row in the table in `licenses.py`. A Lean version with a new `leantar` needs that version's `Cargo.toml` and `Cargo.lock` in [`leantar/`](leantar).
 
 ### Executable builds
 
-Each platform has a separate `leap-kit-TAG-PATCH-PLATFORM.tar.zst` for each full Lean version (for example, `4.37.1`). The active project patch selects the headers and linked runtime even when two patches have identical IR. [The kit builder](executable-kit.sh) takes Clang, LLD, the headers and static libraries from the exact stock Lean installation. It compares the compiler flags and the core declarations with those of the released Leap toolchain. A change to the list of differences in `executable-abi/` requires review. The main download pins both the kit and the comparison table by SHA-256.
+Each platform has a separate `leap-kit-TAG-PATCH-PLATFORM.tar.zst` for each full Lean version (for example, `4.37.1`). The active project patch selects the headers and linked runtime even when two patches have identical IR. [The kit builder](executable-kit.sh) takes Clang, LLD, the headers and static libraries from the exact stock Lean installation. It compares the compiler flags and the core declarations with those of the released Leap toolchain, and records every stock core symbol whose call graph reaches runtime module or dynamic-library loading. A change to either `executable-abi/` or `executable-loaders/` requires review. The main download pins the kit, the ABI table and the runtime-loader table by SHA-256.
 
-`leap build NAME` downloads this kit on the first native executable build. That build needs C output from the executable’s imports, including any dependencies that have only cached module artifacts. Each module emits C in its own elaboration environment. The workspace keeps the C beside its input record under `.lake/leap/executables`. Lake tracks the objects and link inputs there. Building a library alone requires none of these files.
+`leap build NAME` downloads this kit on the first native executable build. That build needs C output from the executable’s imports, including any dependencies that have only cached module artifacts. Each module emits C in its own elaboration environment. The workspace keeps the C beside its input record under `.lake/leap/executables`. Pure-Lean targets compile and link directly there, and targets with external native link inputs use Lake. The published binary in `.lake/build/bin` shares its inode (via hard link, falling back to a copy across filesystems) with leap's internal build directory, so editing it in place is detected and undone at the next build. Building a library alone requires none of these files.
 
-A program that may load Leap modules at run time, references incompatible core code, imports a core module with different initializers, or still has declarations pending after compilation resumes gets a launcher and a diagnostic. The launcher needs the Leap installation and its cache. With `--offline`, a missing kit also gives a launcher. `leap exe NAME` reuses a current native program and otherwise writes and runs a launcher. Test and lint drivers use the launcher.
+A program whose referenced symbols reach runtime module or dynamic-library loading (`Lean.importModules`, `Lean.findOLean`, `Lean.loadDynlib`, `Lean.loadPlugin`, `Lean.Dynlib.*`, and core wrappers over them), references incompatible core code, imports a core module with different initializers, or still has declarations pending after compilation resumes gets a launcher and a diagnostic. Direct file serialization (`Lean.CompactedRegion.read`/`save`, `Lean.readModuleData`/`saveModuleData`), `runModInitializers`, and `evalConst` compile natively: a native binary reads `.olean` files from disk as stock Lean does (returning stock's IO error if no `.olean` is present, such as under `--no-olean`), rather than intercepting module loads through the launcher. The launcher needs the Leap installation and its cache. With `--offline`, a missing kit also gives a launcher. `leap exe NAME` reuses a current native program and otherwise writes and runs a launcher. Test and lint drivers use the launcher.
 
 ## Binary cache
 
