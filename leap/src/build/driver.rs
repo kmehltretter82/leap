@@ -1957,7 +1957,13 @@ fn resident() -> (u64, u64) {
             .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).expect("a resident set field") << 10;
         (field("RssAnon:"), field("RssFile:"))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        leap_sys::memory::process_memory(std::process::id())
+            .map(|m| (m.phys_footprint, m.rss.saturating_sub(m.phys_footprint)))
+            .unwrap_or((0, 0))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         (0, 0)
     }
