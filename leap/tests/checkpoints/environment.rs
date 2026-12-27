@@ -2310,6 +2310,20 @@ fn lean_checks_a_file_over_a_ready_set_that_has_its_imports() {
         assert!(expected.1.contains(&format!("{module}\n")), "{expected:?}");
         for _ in 0..2 { assert_eq!(run(&leap, dir, &args), expected, "{dir} {args:?}"); }
     }
+    // The dependency's own file with options is not the set's module: it is checked, also with an error since the set was made.
+    let top = root.join("p/dep/Dep/Top.lean");
+    let source = fs::read_to_string(&top).unwrap();
+    fs::remove_dir_all(root.join("p/.lake/leap/dep-memos")).unwrap();
+    for (source, code) in [(source.clone(), 0), (format!("{source}example : top = 3 := rfl\n"), 1)] {
+        for set in sets().into_iter().filter(|set| !before.contains(set)) { fs::remove_dir_all(leap_home.join(".cache/leap/sets").join(set)).unwrap(); }
+        fs::write(&top, source).unwrap();
+        for _ in 0..2 {
+            for (bin, args) in [(&stock, ["lean", "dep/Dep/Top.lean", "--", "-DmaxRecDepth=600"]), (&leap, ["lean", "dep/Dep/Top.lean", "--", "-DmaxRecDepth=600"])] {
+                let (status, out, err) = run(bin, "", &args);
+                assert!(status == Some(code) && out.contains("(2, 2)") && out.contains("Dep.Top\n") && out.contains("error: ") == (code == 1), "{status:?} {out}\n{err}");
+            }
+        }
+    }
 }
 
 /// `lake env lean [--run] FILE` and `lake lean FILE` print what stock's print, for a file that has messages, an error, no
