@@ -181,7 +181,7 @@ fn unused_simp_args<C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'_, Trees>) -> R<bool
             if !used.get() { return Ok(true); }
             size += 1;
         }
-        Ok(syntax_range(i.i().stx()).is_some_and(|at| *sizes.entry(at).or_insert(size) != size))
+        Ok(syntax_range(i.i().stx(), true).is_some_and(|at| *sizes.entry(at).or_insert(size) != size))
     })
 }
 
@@ -246,29 +246,32 @@ fn propositions<C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'_, Trees>) -> R<bool> {
     Ok(false)
 }
 
-/// The parameters in `l`, as a set of places in `params`.
-fn level_params<C: Core>(m: &C, l: Level, params: &[Name]) -> u64 {
-    match m.st_ref().lv.get(l) {
+/// The parameters in `l`, as a set of places in `params`. `known` holds the levels seen so far.
+fn level_params<C: Core>(m: &C, l: Level, params: &[Name], known: &mut FxHashMap<Level, u64>) -> u64 {
+    if let Some(&set) = known.get(&l) { return set; }
+    let set = match m.st_ref().lv.get(l) {
         LNode::Zero | LNode::MVar(_) => 0,
-        LNode::Succ(a) => level_params(m, a, params),
-        LNode::Max(a, b) | LNode::IMax(a, b) => level_params(m, a, params) | level_params(m, b, params),
+        LNode::Succ(a) => level_params(m, a, params, known),
+        LNode::Max(a, b) | LNode::IMax(a, b) => level_params(m, a, params, known) | level_params(m, b, params, known),
         LNode::Param(n) => params.iter().position(|&p| p == n).map_or(0, |i| 1 << i),
-    }
+    };
+    known.insert(l, set);
+    set
 }
 
 /// `CheckUnivs.univParamsGrouped`: the sets of parameters of the levels in `e`, but for the arguments of `own` constants.
 fn grouped_params<C: Core>(m: &C, e: Expr, params: &[Name], own: &[Name], sets: &mut FxHashSet<u64>) {
-    let mut seen = FxHashSet::default();
+    let (mut seen, mut known) = (FxHashSet::default(), FxHashMap::default());
     let mut work = vec![e];
     while let Some(e) = work.pop() {
         if !seen.insert(e) { continue; }
         match m.st_ref().get(e) {
-            E::Sort(l) => { sets.insert(level_params(m, l, params)); }
+            E::Sort(l) => { sets.insert(level_params(m, l, params, &mut known)); }
             E::Const(n, us) => {
                 let names = &m.st_ref().names;
                 let proof = || names.last_str(n).is_some_and(|s| s.starts_with("proof_")) && own.contains(&names.prefix(n));
                 if own.contains(&n) || proof() { continue; }
-                for &l in m.st_ref().lv.list_get(us) { sets.insert(level_params(m, l, params)); }
+                for &l in m.st_ref().lv.list_get(us) { sets.insert(level_params(m, l, params, &mut known)); }
             }
             E::App(f, a) => work.extend([f, a]),
             E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => work.extend([t, b]),
@@ -337,9 +340,9 @@ impl<'a> References<'a> {
     }
 }
 
-/// The range and the head of a syntax that the user wrote.
+/// The range of an info's syntax (`Lean.Elab.Info.range?`) whose head the user wrote.
 fn written(stx: Ref<'_, lean::Syntax>) -> Option<(u32, u32)> {
-    let range = syntax_range(stx)?;
+    let range = syntax_range(stx, true)?;
     matches!(syntax_head_info(stx)?.view(), SourceInfoView::Original(_)).then_some(range)
 }
 
@@ -416,8 +419,10 @@ fn references<'a, C: Core>(rt: &mut Rt<H<C>>, trees: Ref<'a, Trees>, command: (u
             }
             InfoView::OfTacticInfo(i) => r.assignments.push(i.i().mctx_after().e_assignment()),
             InfoView::OfFVarAliasInfo(i) => {
-                let base = r.original(i.i().base_id());
-                r.aliases.insert(NameKey::of(i.i().id_()), base);
+                let (id, base) = (i.i().id_(), r.original(i.i().base_id()));
+                // The aliases have no cycles.
+                if NameRef(id) == NameRef(base) { return Ok(None); }
+                r.aliases.insert(NameKey::of(id), base);
             }
             _ => {}
         }
@@ -472,7 +477,7 @@ fn used_in_terms<C: Core>(rt: &mut Rt<H<C>>, r: &mut References<'_>) -> R<()> {
 /// `Lean.Linter.UnusedVariables.unusedVariables`: bound variables that nothing uses. Which of them are fine all the
 /// same is for the linter's own ignore functions.
 fn unused_variables<C: Core>(rt: &mut Rt<H<C>>, command: Ref<'_, lean::Syntax>, trees: Ref<'_, Trees>) -> R<bool> {
-    let Some(range) = syntax_range(command) else { return Ok(false) };
+    let Some(range) = syntax_range(command, false) else { return Ok(false) };
     let Some(mut r) = references(rt, trees, range)? else { return Ok(true) };
     // What stands for a used variable counts as used, first of those used directly and then of all.
     let resolve = |r: &mut References<'_>| {

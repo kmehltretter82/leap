@@ -2518,9 +2518,14 @@ fn pending_typeclass_mvars_sync_across_elab_term_matches_stock() {
 /// of them reports, and declarations close to those that it does not.
 #[test]
 fn default_linters_report_what_stock_reports() {
-    let project = check_project(&[("CompPoly", include_str!("../fixtures/default_linters.lean"))]);
-    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
-    assert_eq!(messages, include_str!("../fixtures/default_linters.messages"));
+    for (source, stock) in [
+        (include_str!("../fixtures/default_linters.lean"), include_str!("../fixtures/default_linters.messages")),
+        (include_str!("../fixtures/default_linters_info.lean"), include_str!("../fixtures/default_linters_info.messages")),
+    ] {
+        let project = check_project(&[("CompPoly", source)]);
+        let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+        assert_eq!(messages, stock);
+    }
 }
 
 /// Runs of one `simp` call that differ in the number of its arguments are an error of Lean's linter, also where every

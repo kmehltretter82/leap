@@ -129,39 +129,41 @@ pub(super) fn syntax_head_info<'a>(stx: Ref<'a, lean::Syntax>) -> Option<Ref<'a,
     None
 }
 
-fn source_info_pos(info: Ref<'_, lean::SourceInfo>) -> Option<u32> {
+fn source_info_pos(info: Ref<'_, lean::SourceInfo>, canonical_only: bool) -> Option<u32> {
     match info.view() {
         lean::SourceInfoView::Original(o) => o.pos().to_machine::<u32>(),
+        lean::SourceInfoView::Synthetic(s) if canonical_only && s.canonical() == 0 => None,
         lean::SourceInfoView::Synthetic(s) => s.pos().to_machine::<u32>(),
         lean::SourceInfoView::None => None,
     }
 }
 
-fn source_info_tail_pos(info: Ref<'_, lean::SourceInfo>) -> Option<u32> {
+fn source_info_tail_pos(info: Ref<'_, lean::SourceInfo>, canonical_only: bool) -> Option<u32> {
     match info.view() {
         lean::SourceInfoView::Original(o) => o.end_pos().to_machine::<u32>(),
+        lean::SourceInfoView::Synthetic(s) if canonical_only && s.canonical() == 0 => None,
         lean::SourceInfoView::Synthetic(s) => s.end_pos().to_machine::<u32>(),
         lean::SourceInfoView::None => None,
     }
 }
 
-/// `Lean.Syntax.getTailPos? (canonicalOnly := false)` (`Init/Prelude.lean:5470`).
-fn syntax_tail_pos(stx: Ref<'_, lean::Syntax>) -> Option<u32> {
+/// `Lean.Syntax.getTailPos?` (`Init/Prelude.lean:5470`).
+fn syntax_tail_pos(stx: Ref<'_, lean::Syntax>, canonical_only: bool) -> Option<u32> {
     let mut stack = vec![stx];
     while let Some(cur) = stack.pop() {
         match cur.view() {
             lean::SyntaxView::Atom(a) => {
-                if let Some(p) = source_info_tail_pos(a.info()) {
+                if let Some(p) = source_info_tail_pos(a.info(), canonical_only) {
                     return Some(p);
                 }
             }
             lean::SyntaxView::Ident(i) => {
-                if let Some(p) = source_info_tail_pos(i.info()) {
+                if let Some(p) = source_info_tail_pos(i.info(), canonical_only) {
                     return Some(p);
                 }
             }
             lean::SyntaxView::Node(n) => {
-                if let Some(p) = source_info_tail_pos(n.info()) {
+                if let Some(p) = source_info_tail_pos(n.info(), canonical_only) {
                     return Some(p);
                 }
                 let args = n.args();
@@ -177,15 +179,15 @@ fn syntax_tail_pos(stx: Ref<'_, lean::Syntax>) -> Option<u32> {
     None
 }
 
-/// `Lean.Syntax.getRange? (canonicalOnly := false)` (`Lean/Syntax.lean:466`).
-pub(super) fn syntax_range(stx: Ref<'_, lean::Syntax>) -> Option<(u32, u32)> {
-    let start = syntax_head_info(stx).and_then(source_info_pos)?;
-    let stop = syntax_tail_pos(stx)?;
+/// `Lean.Syntax.getRange?` (`Lean/Syntax.lean:466`).
+pub(super) fn syntax_range(stx: Ref<'_, lean::Syntax>, canonical_only: bool) -> Option<(u32, u32)> {
+    let start = syntax_head_info(stx).and_then(|i| source_info_pos(i, canonical_only))?;
+    let stop = syntax_tail_pos(stx, canonical_only)?;
     Some((start, stop))
 }
 
 fn push_syntax_token(out: &mut Vec<RawSemanticToken>, stx: Ref<'_, lean::Syntax>, token_type: u32) {
-    if let Some((start_byte, stop_byte)) = syntax_range(stx) {
+    if let Some((start_byte, stop_byte)) = syntax_range(stx, false) {
         out.push(RawSemanticToken {
             start_byte,
             stop_byte,
@@ -323,7 +325,7 @@ fn info_node_token<C: Core>(rt: &mut Rt<H<C>>, info: Ref<'_, lean::Info>) -> Opt
         };
         if kind == LOCAL_DECL_AUX_DECL {
             if ti.is_binder() {
-                let (start_byte, stop_byte) = syntax_range(stx)?;
+                let (start_byte, stop_byte) = syntax_range(stx, false)?;
                 return Some(RawSemanticToken {
                     start_byte,
                     stop_byte,
@@ -333,7 +335,7 @@ fn info_node_token<C: Core>(rt: &mut Rt<H<C>>, info: Ref<'_, lean::Info>) -> Opt
                 });
             }
         } else if kind == LOCAL_DECL_DEFAULT {
-            let (start_byte, stop_byte) = syntax_range(stx)?;
+            let (start_byte, stop_byte) = syntax_range(stx, false)?;
             return Some(RawSemanticToken {
                 start_byte,
                 stop_byte,
@@ -346,7 +348,7 @@ fn info_node_token<C: Core>(rt: &mut Rt<H<C>>, info: Ref<'_, lean::Info>) -> Opt
     if let lean::SyntaxView::Node(n) = stx.view()
         && name_eq_parts(n.kind(), &["Lean", "Parser", "Term", "identProj"])
     {
-        let (start_byte, stop_byte) = syntax_range(stx)?;
+        let (start_byte, stop_byte) = syntax_range(stx, false)?;
         return Some(RawSemanticToken {
             start_byte,
             stop_byte,
