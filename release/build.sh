@@ -92,7 +92,7 @@ esac
 # The build's own settings, over the caller's environment (whose RUSTC_WRAPPER, for one, cargo applies). Its time is the
 # commit's (SOURCE_DATE_EPOCH, which C sources' `__DATE__`/`__TIME__` take, mimalloc's among them), so that the
 # binaries are the same bytes in every build of the commit with the recorded toolchain.
-build_env=(LEAP_COMMIT="${revision:0:10}" "${cpu[@]}"
+build_env=(LEAP_COMMIT="${revision:0:10}" ${cpu[@]+"${cpu[@]}"}
   SOURCE_DATE_EPOCH="$(git -C "$repo" log -1 --format=%ct "$revision")")
 env "${build_env[@]}" cargo "${cargo_args[@]}" 2> "$stage/cargo-build.log" || { tail -40 "$stage/cargo-build.log" >&2; exit 1; }
 if [[ $platform = linux-x86_64 ]]; then
@@ -142,7 +142,7 @@ if [ "$os" = Linux ]; then
       dest=$root/sysroot/$rel
       [ ! -e "$dest" ] || continue
       mkdir -p "$(dirname "$dest")"
-      for other in "${libraries[@]}"; do
+      for other in ${libraries[@]+"${libraries[@]}"}; do
         if cmp -s "$lib" "$other"; then
           ln "$other" "$dest"
           continue 2
@@ -174,7 +174,7 @@ else
       dest=$root/sysroot/$rel
       [ ! -e "$dest" ] || continue
       mkdir -p "$(dirname "$dest")"
-      for other in "${libraries[@]}"; do
+      for other in ${libraries[@]+"${libraries[@]}"}; do
         if cmp -s "$lib" "$other"; then
           ln "$other" "$dest"
           continue 2
@@ -307,17 +307,15 @@ Path(out).write_text(json.dumps({
 RECORD
 
 kits=()
-if [ -z "${LEAP_SKIP_EXECUTABLE_KIT:-}" ]; then
-  for patch in "${lean_patches[@]}"; do
-    kit=leap-kit-${revision:0:10}-$patch-$platform.tar.zst
-    kits+=("$kit")
-    stock=${ELAN_HOME:-$HOME/.elan}/toolchains/leanprover--lean4---v$patch
-    env "${build_env[@]}" bash "$repo/release/executable-kit.sh" "$stock" "$root" "$stage/$kit"
-  done
-  for i in "${!kits[@]}"; do
-    bash "$repo/release/test-executable.sh" "$root" "$stage/${kits[i]}" "${lean_patches[i]}"
-  done
-fi
+for patch in "${lean_patches[@]}"; do
+  kit=leap-kit-${revision:0:10}-$patch-$platform.tar.zst
+  kits+=("$kit")
+  stock=${ELAN_HOME:-$HOME/.elan}/toolchains/leanprover--lean4---v$patch
+  env "${build_env[@]}" bash "$repo/release/executable-kit.sh" "$stock" "$root" "$stage/$kit"
+done
+for i in "${!kits[@]}"; do
+  bash "$repo/release/test-executable.sh" "$root" "$stage/${kits[i]}" "${lean_patches[i]}"
+done
 mkdir -p "$out"
 for kit in "${kits[@]}"; do mv "$stage/$kit" "$out/"; done
 COPYFILE_DISABLE=1 tar -C "$stage" -czf "$out/$name.tar.gz" "$name"
