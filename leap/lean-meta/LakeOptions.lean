@@ -690,13 +690,16 @@ private structure ExecutableBuild where
   file : String
   dir : System.FilePath
   sources : Array (String × System.FilePath)
+  checked : Array String
   jobs : Nat
   checkOnly : Bool
   checker : System.FilePath
   deriving FromJson
 
-private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild) : IO Workspace := do
+private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild)
+    (uncheckedObjs : IO.Ref (Std.HashSet System.FilePath)) : IO Workspace := do
   let sources := Std.HashMap.ofArray cfg.sources
+  let checked := Std.HashSet.ofArray cfg.checked
   let c : ModuleFacetConfig Lake.Module.cFacet :=
     mkFacetJobConfig fun mod => do
       let some file := sources[mod.name.toString]?
@@ -716,22 +719,28 @@ private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild) : IO Wo
         active.set (jobs.extract 1 jobs.size)
       let pkg := mod.pkg
       let pkg := { pkg with config := { pkg.config with irDir := cfg.dir / "ir" } }
-      let job ← Lake.Module.coExportFacetConfig.run {mod with lib := {mod.lib with pkg}}
+      let mod' := {mod with lib := {mod.lib with pkg}}
+      unless checked.contains mod.name.toString do
+        uncheckedObjs.modify (·.insert mod'.coExportFile)
+      let job ← Lake.Module.coExportFacetConfig.run mod'
       active.modify (·.push job)
       return job
   return (ws.addModuleFacetConfig c).addModuleFacetConfig compile
 
 /-- Check the actual object inputs, including external targets, before asking
 Lake to link. A refusal is distinct from a compiler or linker failure. -/
-private def buildExecutable (kit : System.FilePath) (cfg : ExecutableBuild) (exe : LeanExe) : FetchM (Job Json) :=
+private def buildExecutable (kit : System.FilePath) (cfg : ExecutableBuild)
+    (uncheckedObjs : IO.Ref (Std.HashSet System.FilePath)) (exe : LeanExe) : FetchM (Job Json) :=
   withRegisterJob s!"{exe.name}:exe" <| withCurrPackage exe.pkg do
     let infoJob ← exe.root.linkInfoNoExport.fetch
     infoJob.mapM fun info => do
       let args := exe.exeOnlyLinkArgs ++ info.args
+      let skip ← uncheckedObjs.get
+      let checkedObjs := info.objs.filter (!skip.contains ·)
       let inputs := cfg.dir / "inputs.json"
       let libs ← mkLinkOrder info.libs
       IO.FS.writeFile inputs (Json.mkObj [
-        ("kit", toJson kit), ("objects", toJson info.objs),
+        ("kit", toJson kit), ("objects", toJson checkedObjs),
         ("libraries", toJson (libs.map (·.path))), ("args", toJson args)]).compress
       let result ← IO.Process.output {cmd := cfg.checker.toString, args := #["executable-inputs", inputs.toString]}
       unless result.exitCode == 0 do error s!"checking native inputs: {result.stderr}"
@@ -745,6 +754,7 @@ private def buildExecutable (kit : System.FilePath) (cfg : ExecutableBuild) (exe
         if !arg.startsWith "-" && (← path.pathExists) && !(← path.isDir) then
           addTrace (← computeTrace path)
       addPureTrace exe.exeOnlyLinkArgs "LeanExe.exeOnlyLinkArgs"
+      addPureTrace cfg.checked "Leap.checkedModules"
       let file ← buildLeanExeSync (cfg.dir / "program") info.objs info.libs args exe.sharedLean
       return Json.mkObj [("program", toJson file)]
 
@@ -763,8 +773,9 @@ unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Un
     for facet in mod.nativeFacets false do
       unless [Lake.Module.oFacet, Lake.Module.coFacet, Lake.Module.oExportFacet, Lake.Module.coExportFacet].contains facet.name do
         return ← refuse s!"{name} uses the custom native facet {facet.name}"
-  let ws ← executableWorkspace (← withNativesSysroot ws kit) cfg
-  let job := buildExecutable kit cfg exe
+  let uncheckedObjs ← IO.mkRef (∅ : Std.HashSet System.FilePath)
+  let ws ← executableWorkspace (← withNativesSysroot ws kit) cfg uncheckedObjs
+  let job := buildExecutable kit cfg uncheckedObjs exe
   if cfg.checkOnly then
     if ← ws.checkNoBuild job then
       IO.FS.writeFile out (Json.mkObj [("program", toJson (cfg.dir / "program"))]).compress

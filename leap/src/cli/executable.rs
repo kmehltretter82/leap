@@ -1213,8 +1213,12 @@ impl Programs {
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
             .max(1);
         let req_files: Vec<(&str, &Path)> = files.iter().map(|(n, p, _)| (*n, p.as_path())).collect();
+        let req_checked: Vec<&str> = files
+            .iter()
+            .filter_map(|(n, _, _)| checked.contains(*n).then_some(*n))
+            .collect();
         let request = serde_json::json!({"root":exe.root,"file":file,"dir":dir,"sources":req_files,
-            "jobs":jobs,"checkOnly":check,"checker":me});
+            "checked":req_checked,"jobs":jobs,"checkOnly":check,"checker":me});
         super::write_output(&input, request.to_string());
         let _ = std::fs::remove_file(&output);
         let resolver = super::resolver(&ws.base);

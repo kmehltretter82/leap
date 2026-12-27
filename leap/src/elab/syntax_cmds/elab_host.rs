@@ -308,8 +308,7 @@ impl<C: Core> Elab<C> {
             x = self.m.instantiate_mvars(x);
         }
         let mut out = Vec::new();
-        let aux_all = self.aux_decls.take();
-        let split = aux_before.unwrap_or(aux_all.len()).min(aux_all.len());
+        let [before, after] = self.drain_aux_decls_around(aux_before.unwrap_or(usize::MAX));
         let mut kernel_replacements = Vec::new();
         let mut check_limits = rustc_hash::FxHashMap::default();
         let mut push_aux = |me: &mut Self, a: crate::elab::decl::AuxDecl, out: &mut Vec<(Const, crate::modules::Exported)>| -> R<()> {
@@ -340,8 +339,7 @@ impl<C: Core> Elab<C> {
             out.push((c, a.exported));
             Ok(())
         };
-        let mut aux_iter = aux_all.into_iter();
-        for a in aux_iter.by_ref().take(split) {
+        for a in before {
             push_aux(self, a, &mut out)?;
         }
         self.commit_aux_info();
@@ -363,7 +361,7 @@ impl<C: Core> Elab<C> {
         let reference = self.get_ref().clone();
         self.warn_if_uses_sorry(&reference, &[&c])?;
         out.push((c, exported));
-        for a in aux_iter {
+        for a in after {
             push_aux(self, a, &mut out)?;
         }
         Ok(super::Definition { consts: out, kernel_replacements, check_limits, groups })
