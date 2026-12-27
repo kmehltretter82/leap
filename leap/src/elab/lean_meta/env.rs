@@ -15460,11 +15460,10 @@ fn module_entries_escape<C: Core>(rt: &mut Rt<H<C>>, ext: usize, m: Ref<'_>) -> 
 }
 
 /// Lean code gets the state of the persistent extension `ext`, which holds imported entries unless the extension makes
-/// it of the module's own alone. The state of the declarations' axioms is private to Lean's `collectAxioms`, which only
-/// looks up one declaration's in it at a time (`ExportedAxiomsState.find?`), after `getModuleIdxFor?` of its name.
+/// it of the module's own alone.
 #[inline]
 fn state_escapes<C: Core>(rt: &mut Rt<H<C>>, ext: usize) -> R<()> {
-    if crate::asked::on() && persistent_ext_name(rt, ext)?.is_some_and(|name| !ignores_imported_entries(&name) && &*name != EXPORTED_AXIOMS) { entries_escape(rt, ext)?; }
+    if crate::asked::on() && persistent_ext_name(rt, ext)?.is_some_and(|name| !ignores_imported_entries(&name)) { entries_escape(rt, ext)?; }
     Ok(())
 }
 

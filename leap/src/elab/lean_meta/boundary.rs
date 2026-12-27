@@ -4014,6 +4014,24 @@ lean_rt::prim! {
     }
 }
 
+/// Lean's own `collectAxioms`, `ask`, gets the state of the declarations' axioms, looks up one declaration's in it at a time
+/// after `getModuleIdxFor?` of its name, which notes the name, and gives out the axioms that it found alone.
+fn asks_axioms<T>(ask: impl FnOnce() -> T) -> T { crate::asked::by_name(crate::build::changes::AXIOMS, ask) }
+
+lean_rt::prim! {
+    /// `collectAxioms (constName)` in `CoreM`, of `#eval` and `run_cmd`.
+    fn collect_axioms_for_eval[C: Core](rt: H<C>) for lean_rt::overrides::CollectAxiomsForEval => (name, state, w) -> Obj<Any> {
+        asks_axioms(|| rt.fallback_fn((name, state, w)))
+    }
+}
+
+lean_rt::prim! {
+    /// `collectAxioms (constName)` in `CommandElabM`, of `#print axioms`.
+    fn collect_axioms_for_print[C: Core](rt: H<C>) for lean_rt::overrides::CollectAxiomsForPrint => (name, state, w) -> Obj<Any> {
+        asks_axioms(|| rt.fallback_fn((name, state, w)))
+    }
+}
+
 lean_rt::prim! {
     /// Lean's match-equation query also sees equations realized by the native matcher compiler.
     fn is_match_eqn_theorem[C: Core](rt: H<C>) for lean_rt::overrides::MatchIsMatchEqnTheorem => (env, name) -> bool {
@@ -4955,6 +4973,8 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(whnf_core_go::<C>());
     rt.over_sig(is_match_eqn_theorem::<C>());
     rt.over_sig(is_namespace::<C>());
+    rt.over_sig(collect_axioms_for_eval::<C>());
+    rt.over_sig(collect_axioms_for_print::<C>());
     rt.over_sig(register_namespace::<C>());
     rt.over_sig(reducibility_status::<C>());
     rt.over_sig(init_heartbeats::<C>());

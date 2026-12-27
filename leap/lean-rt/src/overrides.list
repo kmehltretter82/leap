@@ -60,6 +60,8 @@ Lean.Meta.Match.getEquationsForImpl as MatchGetEquationsForImpl
 Lean.Meta.Match.isMatchEqnTheorem as MatchIsMatchEqnTheorem
 Lean.Environment.isNamespace as EnvironmentIsNamespace
 Lean.Environment.registerNamespace as EnvironmentRegisterNamespace
+Lean.collectAxioms._at_._private.Lean.Elab.BuiltinEvalCommand.0.Lean.Elab.Command.addAndCompileExprForEval.spec_2._redArg as CollectAxiomsForEval
+Lean.collectAxioms._at_._private.Lean.Elab.Print.0.Lean.Elab.Command.printAxiomsOf.spec_0._redArg as CollectAxiomsForPrint
 Lean.getReducibilityStatusCore as GetReducibilityStatusCore
 Leap.initHeartbeats as LeapInitHeartbeats
 Leap.suppressElabErrors as LeapSuppressElabErrors

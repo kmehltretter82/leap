@@ -938,6 +938,34 @@ impl Signature for EnvironmentRegisterNamespace {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), ) }
 }
 
+/// `Lean.collectAxioms._at_._private.Lean.Elab.BuiltinEvalCommand.0.Lean.Elab.Command.addAndCompileExprForEval.spec_2._redArg`, of `Lean.collectAxioms : {m : Type → Type} → [Monad m] → [Lean.MonadEnv m] → Lean.Name → m (Array Lean.Name)`
+pub enum CollectAxiomsForEval {}
+
+impl ParamAt<0> for CollectAxiomsForEval { type T = Name; }
+impl ParamAt<1> for CollectAxiomsForEval { type T = Any; }
+impl Signature for CollectAxiomsForEval {
+    const NAME: &'static str = "Lean.collectAxioms._at_._private.Lean.Elab.BuiltinEvalCommand.0.Lean.Elab.Command.addAndCompileExprForEval.spec_2._redArg";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Any> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Ref<'a, Any>, Erased, );
+    type Result = Obj<Any>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), ) }
+}
+
+/// `Lean.collectAxioms._at_._private.Lean.Elab.Print.0.Lean.Elab.Command.printAxiomsOf.spec_0._redArg`, of `Lean.collectAxioms : {m : Type → Type} → [Monad m] → [Lean.MonadEnv m] → Lean.Name → m (Array Lean.Name)`
+pub enum CollectAxiomsForPrint {}
+
+impl ParamAt<0> for CollectAxiomsForPrint { type T = Name; }
+impl ParamAt<1> for CollectAxiomsForPrint { type T = Any; }
+impl Signature for CollectAxiomsForPrint {
+    const NAME: &'static str = "Lean.collectAxioms._at_._private.Lean.Elab.Print.0.Lean.Elab.Command.printAxiomsOf.spec_0._redArg";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Any> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Ref<'a, Any>, Erased, );
+    type Result = Obj<Any>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), ) }
+}
+
 /// `Lean.getReducibilityStatusCore : Lean.Environment → Lean.Name → Lean.ReducibilityStatus`
 pub enum GetReducibilityStatusCore {}
 

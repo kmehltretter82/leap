@@ -22,8 +22,9 @@ const THEOREM_EXTS: [&str; 6] = [
     "Lean.declRangeExt", "Lean.docStringExt", "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt",
     AXIOMS, "Lean.defeqAttr", "Lean.backwardDefeqAttr",
 ];
-/// The extension of the axioms that a declaration depends on.
-const AXIOMS: &str = "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt";
+/// The extension of the axioms that a declaration depends on, by name. Lean code that gets its state gets all of them, but for
+/// Lean's own `collectAxioms` ([`crate::asked::by_name`]).
+pub(crate) const AXIOMS: &str = "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt";
 /// The extension in which a module lists the modules it uses. Only tools that check imports read it.
 pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraModUses";
 /// The extension of a module's documentation, whose entries hold their places in the source file.
