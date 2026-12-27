@@ -444,7 +444,7 @@ pub fn kernel_worker_isolation() -> Option<WorkerIsolation> {
 
 /// Submit `changes` to kqueue descriptor `kq` without waiting for events.
 #[cfg(target_os = "macos")]
-fn kevent_register(kq: RawFd, changes: &[libc::kevent]) -> io::Result<()> {
+fn kevent_register(kq: std::os::fd::RawFd, changes: &[libc::kevent]) -> io::Result<()> {
     // SAFETY: `kq` is a live kqueue fd owned by this process and `changes` is a valid slice of `kevent`s.
     let rc = unsafe { libc::kevent(kq, changes.as_ptr(), changes.len() as libc::c_int, std::ptr::null_mut(), 0, std::ptr::null()) };
     if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
