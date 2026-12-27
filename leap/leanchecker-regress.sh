@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end regression suite for `bin/leanchecker` (#1003), comparing Leap's `leanchecker`
-# against stock Lean 4.37's `leanchecker` on valid modules, tampered `.olean` files,
+# against stock Lean's `leanchecker` on valid modules, tampered `.olean` files,
 # default-mode import record invalidation, `--fresh`, `--from-export`, and all-or-nothing
 # release core fallback.
 set -euo pipefail
@@ -45,7 +45,7 @@ check() {
 help_out=$("$LEAP_LC" --help)
 check "help-mentions-leap-kernel" grep -qi "leap's kernel" <<< "$help_out"
 
-# 2. Build a multi-module project with stock Lean 4.37.
+# 2. Build a multi-module project with stock Lean.
 PROJ="$TMP/proj"
 mkdir -p "$PROJ/Pkg"
 printf '%s\n' "$TOOLCHAIN" > "$PROJ/lean-toolchain"
