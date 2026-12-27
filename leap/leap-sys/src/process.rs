@@ -1039,25 +1039,22 @@ pub fn shares_vm(pid: u32, parent: u32) -> io::Result<bool> {
     }
 }
 
-fn edit_env_var(key: &OsStr, value: Option<&OsStr>, what: &str) {
-    assert_no_extra_threads(what);
-    // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
-    unsafe {
-        match value {
-            Some(v) => std::env::set_var(key, v),
-            None => std::env::remove_var(key),
-        }
-    }
-}
-
 /// Set an environment variable when no concurrent worker threads are running.
 pub fn set_env_var(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
-    edit_env_var(key.as_ref(), Some(value.as_ref()), "updating environment variables");
+    assert_no_extra_threads("updating environment variables");
+    // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
+    unsafe {
+        std::env::set_var(key, value);
+    }
 }
 
 /// Remove an environment variable when no concurrent worker threads are running.
 pub fn remove_env_var(key: impl AsRef<OsStr>) {
-    edit_env_var(key.as_ref(), None, "removing environment variables");
+    assert_no_extra_threads("removing environment variables");
+    // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
+    unsafe {
+        std::env::remove_var(key);
+    }
 }
 
 /// The resolver can be waiting for a batch of concurrent checkouts. Each has
@@ -1692,79 +1689,92 @@ pub fn process_holds_macos(path: &std::path::Path) -> io::Result<bool> {
     }
     const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
     const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
-    // SAFETY: `proc_listallpids`, `proc_pidinfo`, and `proc_pidfdinfo` fill caller-provided buffers of the stated byte sizes.
-    unsafe {
-        // `proc_listallpids(NULL, 0)` returns the number of PIDs (not bytes).
-        let npids_est = libc::proc_listallpids(std::ptr::null_mut(), 0);
-        if npids_est <= 0 {
-            return Ok(false);
-        }
-        let mut pids = vec![0 as libc::pid_t; npids_est as usize + 64];
-        let count = libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::pid_t>()) as libc::c_int);
-        if count <= 0 {
-            return Ok(false);
-        }
-        let npids = (count as usize).min(pids.len());
-        let mut fd_buf: Vec<libc::proc_fdinfo> = Vec::new();
-        for &pid in &pids[..npids] {
-            if pid <= 0 { continue; }
+    // `proc_listallpids(NULL, 0)` returns the number of PIDs (not bytes).
+    // SAFETY: passing NULL queries the estimated PID count without writing memory.
+    let npids_est = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if npids_est <= 0 {
+        return Ok(false);
+    }
+    let mut pids = vec![0 as libc::pid_t; npids_est as usize + 64];
+    // SAFETY: `pids` is a live mutable buffer of `pids.len() * size_of::<pid_t>()` bytes.
+    let count = unsafe {
+        libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::pid_t>()) as libc::c_int)
+    };
+    if count <= 0 {
+        return Ok(false);
+    }
+    let npids = (count as usize).min(pids.len());
+    let mut fd_buf: Vec<libc::proc_fdinfo> = Vec::new();
+    for &pid in &pids[..npids] {
+        if pid <= 0 { continue; }
+        // SAFETY: `proc_pidinfo(PROC_PIDTBSDINFO)` writes a plain `proc_bsdinfo` struct.
+        let (rc, bsd_uid) = unsafe {
             let mut bsd: libc::proc_bsdinfo = std::mem::zeroed();
             let rc = libc::proc_pidinfo(
                 pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut bsd).cast(),
                 size_of::<libc::proc_bsdinfo>() as libc::c_int,
             );
-            if rc < size_of::<libc::proc_bsdinfo>() as libc::c_int || bsd.pbi_uid != euid {
-                continue;
-            }
-            // Check open vnode file descriptors.
-            let fd_bytes = libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
-            if fd_bytes > 0 {
-                let cap = (fd_bytes as usize / size_of::<libc::proc_fdinfo>()) + 16;
-                fd_buf.resize(cap, std::mem::zeroed());
-                let got = libc::proc_pidinfo(
+            (rc, bsd.pbi_uid)
+        };
+        if rc < size_of::<libc::proc_bsdinfo>() as libc::c_int || bsd_uid != euid {
+            continue;
+        }
+        // Check open vnode file descriptors.
+        // SAFETY: querying buffer size with NULL writes no memory.
+        let fd_bytes = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        if fd_bytes > 0 {
+            let cap = (fd_bytes as usize / size_of::<libc::proc_fdinfo>()) + 16;
+            fd_buf.resize(cap, libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 });
+            // SAFETY: `fd_buf` is a live mutable buffer of `fd_buf.len() * size_of::<proc_fdinfo>()` bytes.
+            let got = unsafe {
+                libc::proc_pidinfo(
                     pid, libc::PROC_PIDLISTFDS, 0, fd_buf.as_mut_ptr().cast(),
                     (fd_buf.len() * size_of::<libc::proc_fdinfo>()) as libc::c_int,
-                );
-                if got > 0 {
-                    let nfds = (got as usize / size_of::<libc::proc_fdinfo>()).min(fd_buf.len());
-                    for info in &fd_buf[..nfds] {
-                        if info.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 { continue; }
+                )
+            };
+            if got > 0 {
+                let nfds = (got as usize / size_of::<libc::proc_fdinfo>()).min(fd_buf.len());
+                for info in &fd_buf[..nfds] {
+                    if info.proc_fdtype != libc::PROX_FDTYPE_VNODE as u32 { continue; }
+                    // SAFETY: `proc_pidfdinfo(PROC_PIDFDVNODEPATHINFO)` writes a plain `VnodeFdInfoWithPath` struct.
+                    let vinfo = unsafe {
                         let mut vinfo: VnodeFdInfoWithPath = std::mem::zeroed();
                         let vrc = libc::proc_pidfdinfo(
                             pid, info.proc_fd, PROC_PIDFDVNODEPATHINFO, (&raw mut vinfo).cast(),
                             size_of::<VnodeFdInfoWithPath>() as libc::c_int,
                         );
-                        if vrc >= size_of::<VnodeFdInfoWithPath>() as libc::c_int
-                            && matches_prefix(&vinfo.pvip.vip_path)
-                        {
-                            return Ok(true);
-                        }
+                        (vrc >= size_of::<VnodeFdInfoWithPath>() as libc::c_int).then_some(vinfo)
+                    };
+                    if let Some(vinfo) = vinfo && matches_prefix(&vinfo.pvip.vip_path) {
+                        return Ok(true);
                     }
                 }
             }
-            // Check file-backed VM regions.
-            let mut addr: u64 = 0;
-            loop {
+        }
+        // Check file-backed VM regions.
+        let mut addr: u64 = 0;
+        loop {
+            // SAFETY: `proc_pidinfo(PROC_PIDREGIONPATHINFO)` writes a plain `ProcRegionWithPathInfo` struct.
+            let rinfo = unsafe {
                 let mut rinfo: ProcRegionWithPathInfo = std::mem::zeroed();
                 let rrc = libc::proc_pidinfo(
                     pid, PROC_PIDREGIONPATHINFO, addr, (&raw mut rinfo).cast(),
                     size_of::<ProcRegionWithPathInfo>() as libc::c_int,
                 );
-                if rrc < size_of::<ProcRegionWithPathInfo>() as libc::c_int {
-                    break;
-                }
-                if matches_prefix(&rinfo.prp_vip.vip_path) {
-                    return Ok(true);
-                }
-                let next = rinfo.prp_prinfo.pri_address.saturating_add(rinfo.prp_prinfo.pri_size);
-                if next <= addr {
-                    break;
-                }
-                addr = next;
+                (rrc >= size_of::<ProcRegionWithPathInfo>() as libc::c_int).then_some(rinfo)
+            };
+            let Some(rinfo) = rinfo else { break };
+            if matches_prefix(&rinfo.prp_vip.vip_path) {
+                return Ok(true);
             }
+            let next = rinfo.prp_prinfo.pri_address.saturating_add(rinfo.prp_prinfo.pri_size);
+            if next <= addr {
+                break;
+            }
+            addr = next;
         }
-        Ok(false)
     }
+    Ok(false)
 }
 
 #[cfg(test)]
