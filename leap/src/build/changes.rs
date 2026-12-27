@@ -20,8 +20,10 @@ use std::path::Path;
 /// that holds by `rfl`.
 const THEOREM_EXTS: [&str; 6] = [
     "Lean.declRangeExt", "Lean.docStringExt", "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt",
-    "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt", "Lean.defeqAttr", "Lean.backwardDefeqAttr",
+    AXIOMS, "Lean.defeqAttr", "Lean.backwardDefeqAttr",
 ];
+/// The extension of the axioms that a declaration depends on.
+const AXIOMS: &str = "_private.Lean.Util.CollectAxioms.0.Lean.exportedAxiomsExt";
 /// The extension in which a module lists the modules it uses. Only tools that check imports read it.
 pub(crate) const MODULE_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraModUses";
 /// The extension of a module's documentation, whose entries hold their places in the source file.
@@ -218,8 +220,13 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     for (old, new) in old_entries.iter().zip(&new_entries) {
         for ext in THEOREM_EXTS.iter().filter(|ext| **ext != RANGES) {
             let (old, new) = (table(old, ext), table(new, ext));
-            if proofs.is_empty() || old.zip(new).is_some_and(|(a, b)| same_data(a, b)) { continue; }
+            if proofs.is_empty() && *ext != AXIOMS || old.zip(new).is_some_and(|(a, b)| same_data(a, b)) { continue; }
             let (old, new) = (by_name(&mut names, ext, old)?, by_name(&mut names, ext, new)?);
+            // Another declaration's axioms can change without it, with what it uses.
+            if *ext == AXIOMS {
+                let differ = old.iter().filter(|(n, a)| new.get(n).is_some_and(|b| !same_data(**a, *b))).map(|(n, _)| *n).filter(|n| !added.contains(n)).collect::<Vec<_>>();
+                changed.extend(differ);
+            }
             changed.extend(proofs.keys().filter(|n| match (old.get(n), new.get(n)) { (Some(a), Some(b)) => !same_data(*a, *b), (a, b) => a.is_some() != b.is_some() }));
         }
     }
