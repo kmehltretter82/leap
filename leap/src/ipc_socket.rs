@@ -38,39 +38,6 @@ fn socket_path(name: &str) -> io::Result<std::path::PathBuf> {
     Ok(dir.join(format!("{}.s", &hash[..24])))
 }
 
-/// Remove stale `.s` entries left behind in `dir` by workers that exited via `_exit`, skipping `skip` and never
-/// removing any socket that still accepts stream or datagram connections.
-#[cfg(not(target_os = "linux"))]
-fn sweep_stale_sockets(dir: &std::path::Path, skip: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut probe: Option<UnixDatagram> = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path == skip || path.extension().and_then(|e| e.to_str()) != Some("s") {
-            continue;
-        }
-        let stale = match UnixStream::connect(&path) {
-            Ok(_) => false,
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => true,
-            Err(e) if e.raw_os_error() == Some(libc::EPROTOTYPE) => {
-                // Datagram socket: check whether a receiver is bound.
-                let sock = match probe.as_ref() {
-                    Some(s) => Some(s),
-                    None => {
-                        probe = UnixDatagram::unbound().ok();
-                        probe.as_ref()
-                    }
-                };
-                sock.is_some_and(|s| matches!(s.connect(&path), Err(de) if de.kind() == io::ErrorKind::ConnectionRefused))
-            }
-            Err(_) => false,
-        };
-        if stale {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
 /// The socket address for logical IPC name `name`.
 pub(crate) fn address(name: &str) -> io::Result<SocketAddr> {
     #[cfg(target_os = "linux")]
@@ -114,10 +81,7 @@ impl OwnedListener {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let dir = socket_dir()?;
-            let hash = blake3::hash(name.as_bytes()).to_hex();
-            let path = dir.join(format!("{}.s", &hash[..24]));
-            sweep_stale_sockets(&dir, &path);
+            let path = socket_path(name)?;
             match UnixListener::bind(&path) {
                 Ok(inner) => Ok(Self { inner, path, owner_pid: std::process::id() }),
                 Err(e) if matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::AlreadyExists) => {
@@ -175,10 +139,7 @@ impl OwnedDatagram {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let dir = socket_dir()?;
-            let hash = blake3::hash(name.as_bytes()).to_hex();
-            let path = dir.join(format!("{}.s", &hash[..24]));
-            sweep_stale_sockets(&dir, &path);
+            let path = socket_path(name)?;
             let inner = match UnixDatagram::bind(&path) {
                 Ok(inner) => inner,
                 Err(e) if matches!(e.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::AlreadyExists) => {
@@ -226,5 +187,33 @@ impl Drop for OwnedDatagram {
         if self.owner_pid == std::process::id() {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn back_to_back_listeners_preserve_first_session_client() {
+        let pid = std::process::id();
+        let n1 = format!("leap-test-sess-1-{pid}");
+        let n2 = format!("leap-test-sess-2-{pid}");
+        let nd = format!("leap-test-dgram-{pid}");
+        let l1 = OwnedListener::bind(&n1).unwrap();
+        let _l2 = OwnedListener::bind(&n2).unwrap();
+        let _d = OwnedDatagram::bind(&nd).unwrap();
+
+        let accept = std::thread::spawn(move || {
+            let (mut stream, _) = l1.accept().unwrap();
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).unwrap();
+            buf
+        });
+        let mut client = connect_stream(&n1).unwrap();
+        client.write_all(b"real-client").unwrap();
+        drop(client);
+        assert_eq!(accept.join().unwrap(), b"real-client");
     }
 }
