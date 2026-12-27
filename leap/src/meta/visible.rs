@@ -868,7 +868,10 @@ impl Meta {
         }
         // Instance answers and candidates kept across declarations were found under the reducibility settings in force.
         if let crate::record::Record::Reducibility { name, status, scope } = r {
-            if scope.is_none() && crate::core::Core::module_of(self, *name).is_some() {
+            // A module's own attribute asks for the constant, the record of a module that is installed does not.
+            if !self.restore_view_only { crate::asked::got(*name); }
+            let modules = self.modules.as_ref().expect("the build's modules");
+            if scope.is_none() && self.installed_copy(*name).is_some_and(|i| Some(modules.of_const(i)) != modules.current) {
                 self.info.red.add_extra(None, *name, crate::info::Red::from_record(status));
             }
             // An answer found before the constant existed is still valid; others may have unfolded it, or not.
@@ -939,7 +942,7 @@ impl Meta {
     pub(crate) fn earliest_const_index(&self, name: Name) -> usize {
         self.env.copies(name)
             .and_then(|cs| cs.iter().copied().min().map(|i| i as usize))
-            .or_else(|| self.env.index_of(name))
+            .or_else(|| self.env.place_of(name))
             .unwrap_or_else(|| self.env.len())
     }
 
