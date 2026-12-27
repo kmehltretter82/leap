@@ -438,6 +438,13 @@ fn a_definition_s_realized_splitter_keeps_its_code_private() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/private_splitter_visibility.lean"))]);
 }
 
+/// Under `backward.privateInPublic`, a function's realized splitter is exported, whoever realizes it: the option counts
+/// where the function is defined.
+#[test]
+fn a_realized_splitter_is_exported_under_private_in_public() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/private_splitter_in_public.lean"))]);
+}
+
 /// The splitter of a well-founded function's match with an equation hypothesis and an overlapping catch-all, realized
 /// for the imported function by a public theorem's `simp only`: its sparse `casesOn` is recorded reducible here.
 #[test]

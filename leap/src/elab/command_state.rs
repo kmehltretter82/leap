@@ -241,7 +241,7 @@ pub struct CommandRoots {
     /// The module's constants with a realization context (`enableRealizationsForConst`), from where Lean's elaborators
     /// and Lean code give them one, each with its place in the order they got one: only these, and imported constants,
     /// have constants realized for them.
-    pub(super) realizations_enabled: PersistentMap<Name, usize>,
+    pub(super) realizations_enabled: PersistentMap<Name, RealizationsEnabled>,
     /// The module's entries of the realizations its environment does not hold: made on a branch Lean code left, they
     /// stay memoized and return to the module when a request replays them into its environment.
     pub(super) held_realizations: PersistentMap<Name, HeldRealization>,
@@ -249,6 +249,15 @@ pub struct CommandRoots {
     /// of each: a realization lives in the context of its constant, and leaves with it.
     pub(super) realized_for: PersistentMap<Name, Vec<(Option<usize>, RealizationOwner)>>,
     pub(super) realizations_of: PersistentMap<Name, Vec<Name>>,
+}
+
+/// What a constant's realization context keeps of the place that enabled it.
+#[derive(Clone, Copy)]
+pub(super) struct RealizationsEnabled {
+    /// Its place in the order the constants got theirs.
+    pub(super) at: usize,
+    /// `backward.privateInPublic` of its options, under which its private realizations are exported.
+    pub(super) private_in_public: bool,
 }
 
 /// Metadata attached to constants in the environment. A file starts with the
@@ -532,7 +541,7 @@ mod tests {
         live.decl_refs.insert(decl, site(12));
         live.marked_meta.insert(decl);
         live.definitions.height_overrides.insert((decl, Name::ANON), 3);
-        live.realizations_enabled.insert(decl, 0);
+        live.realizations_enabled.insert(decl, RealizationsEnabled { at: 0, private_in_public: false });
         live.realization_offsets.insert(decl, (1, 2));
         live.top_level_commands = 2;
         let lint = live.clone();
