@@ -704,8 +704,7 @@ fn install_prefetched_artifact_timed(
             // recorded on the worker and is returned by begin_module.
             let _ = meta.with_live_kernel(|kernel| kernel.flush_imports());
         }
-        let (mut added, unsafe_defs): (Vec<_>, Vec<_>) = meta.env.since(&meta.st, first_env).partition(|c| !c.unsafe_);
-        added.extend(unsafe_defs);
+        let added = kernel_order(meta.env.since(&meta.st, first_env), artifact.header.origin);
         let native = cx.artifacts.native(k, meta.modules.as_ref().expect("the build's modules"));
         let provenance = if is_stand_in {
             crate::kernel::worker::Provenance::StandIn
@@ -3321,9 +3320,10 @@ impl<'a> Zygote<'a> {
 
         let results: Vec<Result<crate::kernel::worker::RepackSession, String>> = if wave.len() == 1 {
             let p = prepared.into_iter().next().unwrap();
-            let bytes = wave[0].prefetched.artifact().section_lazy(Section::Constants)
+            let artifact = wave[0].prefetched.artifact();
+            let bytes = artifact.section_lazy(Section::Constants)
                 .unwrap_or_else(|e| panic!("{}: {e}", self.layout.names[wave[0].k]));
-            let packet = encode_repack_packet(bytes, &p.skip_indices);
+            let packet = encode_repack_packet(bytes, artifact.header.origin, &p.skip_indices);
             vec![crate::kernel::worker::BuildKernel::start_repack_session(&p.sock_name, &p.extra_imports, p.native, packet, p.provenance)]
         } else {
             let workers = cores.min(8).min(wave.len());
@@ -3344,9 +3344,10 @@ impl<'a> Zygote<'a> {
                             return;
                         }
                         let p = &prep_ref[i];
-                        let bytes = wave_ref[i].prefetched.artifact().section_lazy(Section::Constants)
+                        let artifact = wave_ref[i].prefetched.artifact();
+                        let bytes = artifact.section_lazy(Section::Constants)
                             .unwrap_or_else(|e| panic!("{}: {e}", names_ref[wave_ref[i].k]));
-                        let packet = encode_repack_packet(bytes, &p.skip_indices);
+                        let packet = encode_repack_packet(bytes, artifact.header.origin, &p.skip_indices);
                         let res = crate::kernel::worker::BuildKernel::start_repack_session(
                             &p.sock_name, &p.extra_imports, p.native.clone(), packet, p.provenance,
                         );
@@ -5556,7 +5557,17 @@ fn find_adopted_const_indices(
     skip
 }
 
-fn encode_repack_packet(const_bytes: &[u8], skip_indices: &rustc_hash::FxHashSet<u32>) -> Option<Vec<u8>> {
+/// The order in which the kernel gets the declarations of a module, from the order in which its artifact stores them:
+/// the one in which the module's build, or its conversion, submitted them, so that a module that is checked again gets
+/// the same kernel section. A built module's are stored as they were submitted. Stock can export a safe declaration that
+/// a recursive unsafe block refers to between the block's members, so a stand-in's unsafe ones come last.
+pub(super) fn kernel_order<C: std::borrow::Borrow<crate::env::Const>>(stored: impl Iterator<Item = C>, origin: crate::artifact::Origin) -> Vec<C> {
+    let mut consts: Vec<C> = stored.collect();
+    if origin != crate::artifact::Origin::Built { consts.sort_by_key(|c| c.borrow().unsafe_); }
+    consts
+}
+
+fn encode_repack_packet(const_bytes: &[u8], origin: crate::artifact::Origin, skip_indices: &rustc_hash::FxHashSet<u32>) -> Option<Vec<u8>> {
     let sec = super::const_section::ConstSection::parse(const_bytes).expect("parse constants for repack");
     let count = sec.const_count();
     if count == 0 || skip_indices.len() == count {
@@ -5565,27 +5576,20 @@ fn encode_repack_packet(const_bytes: &[u8], skip_indices: &rustc_hash::FxHashSet
     let mut local_st = crate::env::Store::empty();
     let mut memo = super::const_section::DecodeMemo::default();
     let empty_renamed = FxHashMap::default();
-    let mut safe = Vec::with_capacity(count.saturating_sub(skip_indices.len()));
-    let mut unsafe_defs = Vec::new();
+    let mut consts = Vec::with_capacity(count.saturating_sub(skip_indices.len()));
     {
         let mut sink = super::const_section::MutStoreSink { st: &mut local_st, persist: false, renamed: &empty_renamed };
         for i in 0..count {
             if skip_indices.contains(&(i as u32)) {
                 continue;
             }
-            let c = sec.decode_const(i, None, &mut sink, &mut memo);
-            if c.unsafe_ {
-                unsafe_defs.push(c);
-            } else {
-                safe.push(c);
-            }
+            consts.push(sec.decode_const(i, None, &mut sink, &mut memo));
         }
     }
-    safe.extend(unsafe_defs);
-    if safe.is_empty() {
+    if consts.is_empty() {
         return None;
     }
-    let refs: Vec<&crate::env::Const> = safe.iter().collect();
+    let refs = kernel_order(consts.iter(), origin);
     let empty_env = crate::env::Env::new(Vec::new());
     let (packet, _) = super::write::Writer::transport_ordered_in(&local_st, &empty_env, &refs);
     Some(packet)
@@ -7158,7 +7162,7 @@ mod tests {
             names: ["Public", "Private", "Client", "Other"].map(String::from).to_vec(),
             imports: vec![vec![], vec![], vec![(1, "a"), (0, "")], vec![]],
             stock: vec![0; 4], files: vec![PathBuf::new(); 4], module: vec![true; 4],
-            unbuildable: Default::default(), sourceless: vec![false; 4], oleans: vec![None; 4],
+            unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; 4], oleans: vec![None; 4],
         };
         let set = super::super::deps::DependencySet { dir: PathBuf::new(), modules: vec![], layers: None, lossy_modules: vec![], reader_lease: None };
         let mut modules = crate::modules::Modules::empty();
@@ -7196,7 +7200,7 @@ mod tests {
             stock: vec![0; 5],
             files: vec![PathBuf::new(); 5],
             module: vec![false; 5],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 5],
             oleans: vec![None; 5],
         };
@@ -7485,7 +7489,7 @@ mod tests {
         let stripe = Stripe::lane(dir.clone(), 0, 1);
         let n = 3;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(); n], stock: vec![usize::MAX; n],
-            files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+            files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
         let mut lane = Lane::new(&stripe, &layout, &[true; 3], &[false; 3]);
         lane.publish(&stripe, 1, &serde_json::json!({"module": "M1"}));
         assert!(lane.is_published(1));
@@ -7510,7 +7514,7 @@ mod tests {
         let n = 4;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![vec![], vec![(0, "")], vec![(1, "")], vec![(2, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
-            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
+            unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
         let row = |m: &str| serde_json::json!({"module": m});
         let writer = Stripe::lane(dir.clone(), 0, 1);
         let reader = Stripe::lane(dir.clone(), 0, 1);
@@ -7604,7 +7608,7 @@ mod tests {
         let n = 2;
         let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(), vec![(0, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
-            unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
+            unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
         let builder = Stripe::lane(dir.clone(), 0, 2);
         assert!(builder.claim(0));
         builder.publish(0, &serde_json::json!({"module": "M0"}));
@@ -7646,7 +7650,7 @@ mod tests {
             module: vec![false; n],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -7829,7 +7833,7 @@ mod tests {
             module: vec![false; n],
             deps: 1,
             dep_end: 1,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -7875,7 +7879,7 @@ mod tests {
         let layout = |module: &[bool], imports: &[&[(usize, &'static str)]]| {
             let n = module.len();
             Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: imports.iter().map(|is| is.to_vec()).collect(), stock: vec![usize::MAX; n],
-                files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(),
+                files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(),
                 sourceless: vec![false; n], oleans: vec![None; n] }
         };
         let check = |module: &[bool], imports: &[&[(usize, &'static str)]], unpublished: &[usize], expected: &[usize]| {
@@ -7941,7 +7945,7 @@ mod tests {
         let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
             let n = names.len();
             let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
-                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
+                module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
             resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
         };
         for private in [false, true] {
@@ -8019,7 +8023,7 @@ mod tests {
             module: vec![true; n],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -8280,7 +8284,7 @@ mod tests {
             stock: vec![usize::MAX; n],
             files: vec![PathBuf::new(); n],
             module: vec![false; n],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -8395,7 +8399,7 @@ mod tests {
             module: vec![false; n],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         };
@@ -8797,6 +8801,32 @@ mod stand_in_validation_tests {
     }
 
     #[test]
+    fn a_module_checked_again_submits_its_declarations_in_the_order_of_its_first_check() {
+        use crate::artifact::Origin;
+        use crate::env::{Const, Env, Kind, Store};
+        // Unsafe declarations between safe ones, as a structure's `ctorIdx` implementation is, and the order in which
+        // stock exports the independent definitions `u` (unsafe), `a`, `v` (unsafe), `b`.
+        let interleaved = ([("a", false), ("a._impl", true), ("b", false), ("u", true)], [0, 2, 1, 3]);
+        let exported = ([("v", true), ("u", true), ("b", false), ("a", false)], [2, 3, 0, 1]);
+        for ((declarations, safe_first), origin) in [interleaved, exported].into_iter().flat_map(|c| [(c, Origin::Built), (c, Origin::StandIn)]) {
+            let mut st = Store::empty();
+            let ty = st.prop();
+            let consts = declarations.map(|(name, unsafe_)| Const { name: st.names.of(name), lparams: vec![], ty, kind: Kind::Axiom, unsafe_ });
+            let bytes = super::super::const_section::write(&st, &consts.iter().collect::<Vec<_>>(), &Env::new(Vec::new()));
+            let order = if origin == Origin::Built { [0, 1, 2, 3] } else { safe_first };
+            let expected: Vec<&Const> = order.iter().map(|&i| &consts[i]).collect();
+            let names = |cs: &[&Const]| cs.iter().map(|c| st.names.display(c.name)).collect::<Vec<_>>();
+            assert_eq!(names(&kernel_order(consts.iter(), origin)), names(&expected), "{origin:?}");
+            for skipped in [None, Some(2)] {
+                let kept: Vec<&Const> = order.iter().filter(|&&i| Some(i) != skipped).map(|&i| &consts[i]).collect();
+                let skip = skipped.iter().map(|&i| i as u32).collect();
+                let packet = encode_repack_packet(&bytes, origin, &skip).unwrap();
+                assert_eq!(packet, super::super::write::Writer::transport_ordered_in(&st, &Env::new(Vec::new()), &kept).0, "{origin:?} without {skipped:?}");
+            }
+        }
+    }
+
+    #[test]
     fn is_dependency_chain_recognizes_linear_chains_only() {
         // Empty set is not a chain.
         let imports: Vec<Vec<usize>> = vec![vec![], vec![0], vec![1]];
@@ -9051,7 +9081,7 @@ mod stand_in_validation_tests {
             stock: vec![0; 3],
             files: vec![file_a.clone(), file_b.clone(), file_c.clone()],
             module: vec![true; 3],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 3],
             oleans: vec![None; 3],
         };
@@ -9177,7 +9207,7 @@ mod stand_in_validation_tests {
             stock: vec![0; 2],
             files: vec![file_a.clone(), file_b.clone()],
             module: vec![false; 2],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 2],
             oleans: vec![None; 2],
         };
@@ -9277,7 +9307,7 @@ mod stand_in_validation_tests {
             stock: vec![0; 8],
             files: vec![PathBuf::new(); 8],
             module: vec![true; 8],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 8],
             oleans: vec![None; 8],
         };
@@ -9601,7 +9631,7 @@ mod stand_in_validation_tests {
             module: vec![false; 4],
             deps: 0,
             dep_end: 0,
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; 4],
             oleans: vec![None; 4],
         };

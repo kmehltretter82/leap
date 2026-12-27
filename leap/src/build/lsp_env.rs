@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use super::artifacts::Artifacts;
 use super::checkpoint;
-use super::deps::DependencySet;
+use super::deps::{DependencySet, SetText};
 use super::driver::{
     self, CommandParser, Cx, Lent, SET_DATA, SET_PARTIAL_AXIOMS, SET_UNEXPOSED_DEFS, Stages, apply_parser_effects,
     deps_snapshot_with_progress, enter_module, install_dependencies, lean_exception, message,
@@ -145,6 +145,8 @@ pub(crate) fn lsp_phase(name: &str) {
 
 /// Snapshot captured at a command boundary (index 0 = post-header, index i+1 = after command i).
 struct CommandSnapshot {
+    /// Whether the command ends the file (`Frontend::is_terminal`): what comes after it is no command's.
+    terminal: bool,
     /// Byte offset where the command ended (including trailing whitespace: `fe.file.pos`).
     raw_end: usize,
     /// Byte offset where the command's last token ended (`stx.tail_pos()`), or `raw_end` for post-header.
@@ -365,15 +367,18 @@ fn partition_dependency_set(
     Ok((base, of, extra.into_iter().map(|(_, m)| m).collect(), rest.into_iter().map(|(_, m)| m).collect()))
 }
 
-/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`): under the first directory of
-/// `search_path` that has anything of the module's root, or would have, were leap's builds in `.olean` files (`built`).
+/// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`).
 pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
-    let root = crate::name::module_parts(module).next().unwrap_or(module);
-    let dir = search_path.iter().find(|dir| {
-        Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.contains(dir)
-    })?;
+    let dir = find_root(crate::name::module_parts(module).next().unwrap_or(module), search_path, built)?;
     // Lean's `/` on paths: an entry that ends in one keeps it.
     Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, "olean").display())))
+}
+
+/// Where Lean looks for the modules of the root `root` (`findRootWithExt`): the first directory of `search_path` that has anything of
+/// it, or would have, were leap's builds in `.olean` files (`built`).
+pub(crate) fn find_root<'a>(root: &str, search_path: &'a [String], built: &[String]) -> Option<&'a str> {
+    search_path.iter().map(String::as_str)
+        .find(|dir| Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.iter().any(|b| b == dir))
 }
 
 /// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
@@ -495,7 +500,7 @@ fn build_session_layout(
         module: module_flags,
         deps,
         dep_end: deps,
-        unbuildable: FxHashMap::default(),
+        unbuildable: FxHashMap::default(), missing: Default::default(),
         oleans: vec![None; sourceless.len()],
         sourceless,
     })
@@ -639,20 +644,30 @@ fn with_in_server_setting(settings: Option<&str>) -> String {
 /// ([`LspSession::enter`]).
 pub(crate) struct LspBase {
     cx: Cx,
+    /// The modules of the base.
+    set: DependencySet,
     base_key: Hash,
-    of: BaseOf,
     /// The base's working directory (the snapshot's link).
     work_dir: WorkDir,
     deps_lease: super::cache::Lease,
     kernel_lease: Option<driver::DependencyImage>,
-    /// Shared reader lease on `set_dir` keeping base artifacts unpruned while template and forked workers run.
-    #[allow(dead_code)]
-    set_reader_lease: Option<super::deps::SetLock>,
+}
+
+/// What a file's session opens over ([`LspSession::opening`]): its dependency set as one read found it. A build that
+/// changes the set's directory while the file opens, as another file's setup does, changes nothing of it.
+pub(crate) struct Opening {
+    pub(crate) base: BaseSpec,
+    /// The set the base is of.
+    pub(crate) set: SetText,
+    /// The modules the session restores over the base, with their artifacts, in the set's order.
+    pub(crate) modules: Vec<(String, Hash)>,
+    /// Keeps the set's artifacts in its directory until the file's worker holds a lease of its own.
+    pub(crate) lease: Option<super::deps::SetLock>,
 }
 
 /// What a template of file workers loads ([`LspBase::load`]): the base of a dependency set, the runtime's roots over
 /// it and the modules sessions build over it, and the native code of the set's precompiled modules; files whose
-/// sessions enter equal bases have equal specifications ([`LspSession::base_spec`]).
+/// sessions enter equal bases have equal specifications ([`LspSession::opening`]).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BaseSpec {
     pub(crate) set_dir: PathBuf,
@@ -667,19 +682,11 @@ pub(crate) struct BaseSpec {
 }
 
 impl LspBase {
-    /// Load the base `spec` specifies.
-    pub(crate) fn load(spec: BaseSpec, on_progress: &mut dyn FnMut(&str)) -> Result<Self, (usize, String)> {
-        let BaseSpec { set_dir, base: of, base_key: spec_key, mut roots, build_modules, natives, precompiled } = spec;
-        let set_reader_lease = super::deps::acquire_reader_lease(&set_dir);
-        let set = DependencySet::load(&set_dir);
-        // A set that changed since the specification, shorter than its base, is not split at the old length.
-        if matches!(of, BaseOf::Layer(n) if n > set.modules.len()) {
-            return Err((0, format!("{}: the dependency set changed while the file opened", set_dir.display())));
-        }
-        let (base, _) = base_set(set, &of);
-        if base.key() != spec_key {
-            return Err((0, format!("{}: the dependency set changed while the file opened", set_dir.display())));
-        }
+    /// Load the base `spec` specifies of the set `set`.
+    pub(crate) fn load(spec: BaseSpec, set: SetText, on_progress: &mut dyn FnMut(&str)) -> Result<Self, (usize, String)> {
+        let BaseSpec { set_dir, base: of, base_key, mut roots, build_modules, natives, precompiled } = spec;
+        let (base, _) = base_set(DependencySet::load_as(&set_dir, set), &of);
+        assert_eq!(base.key(), base_key, "{}: another base than the one specified", set_dir.display());
         let work_dir = std::env::temp_dir().join(format!("leap-lsp-base-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&work_dir);
         let work_dir = WorkDir(work_dir);
@@ -703,7 +710,6 @@ impl LspBase {
         let deps_lease = deps_snapshot_with_progress(&base, &snap, &cache_source, on_progress)
             .map_err(|e| (0, format!("prepare dependency snapshot: {e}")))?;
         lsp_phase("open: dependency snapshot");
-        let base_key = base.key();
         let partial_axioms = bincode::deserialize(
             // The snapshot's own data from the snapshot itself; `snap` may be a run's mirror of it.
             &std::fs::read(deps_lease.path.join(SET_PARTIAL_AXIOMS)).map_err(|e| (0, e.to_string()))?,
@@ -866,9 +872,7 @@ impl LspBase {
             kernel_lease = install_dependencies(&mut cx, kernel_lease.take().expect("kernel image"));
         }
         lsp_phase("open: kernel dependencies");
-        let base_key = base.key();
-        drop(base);
-        Ok(LspBase { cx, base_key, of, work_dir, deps_lease, kernel_lease, set_reader_lease })
+        Ok(LspBase { cx, set: base, base_key, work_dir, deps_lease, kernel_lease })
     }
 }
 
@@ -1015,7 +1019,7 @@ fn base_layout(base: &DependencySet) -> Layout {
         module: vec![false; deps],
         deps,
         dep_end: deps,
-        unbuildable: FxHashMap::default(),
+        unbuildable: FxHashMap::default(), missing: Default::default(),
         sourceless: vec![false; deps],
         oleans: vec![None; deps],
         names,
@@ -1030,11 +1034,11 @@ fn base_roots<'a>(base: &DependencySet, imports: impl IntoIterator<Item = impl I
 }
 
 impl LspSession {
-    /// The base the session of `config`'s file, of text `text`, enters ([`LspSession::enter`]).
-    pub(crate) fn base_spec(config: &SessionConfig, text: &str) -> Result<BaseSpec, (usize, String)> {
+    /// What the session of `config`'s file, of text `text`, opens over ([`LspSession::enter`]).
+    pub(crate) fn opening(config: &SessionConfig, text: &str) -> Result<Opening, (usize, String)> {
         let (_, direct_imports) = plan::parse_imports(text)?;
-        let set = DependencySet::load(&config.set_dir);
-        let (base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
+        let (set, set_text) = DependencySet::load_with_text(&config.set_dir);
+        let (mut base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
             .map_err(|missing| unknown_imports(text, &config.olean_search_path, config.workspace_roots.as_ref(), missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
@@ -1075,38 +1079,38 @@ impl LspSession {
             .map(str::to_owned)
             .collect();
         build_modules.sort();
-        Ok(BaseSpec {
-            set_dir: config.set_dir.clone(),
-            base: of,
-            base_key: base.key(),
-            roots,
-            build_modules,
-            natives: config.natives.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            precompiled: config.precompiled.clone(),
+        Ok(Opening {
+            lease: base.reader_lease.take(),
+            base: BaseSpec {
+                set_dir: config.set_dir.clone(),
+                base: of,
+                base_key: base.key(),
+                roots,
+                build_modules,
+                natives: config.natives.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                precompiled: config.precompiled.clone(),
+            },
+            set: set_text,
+            modules: extra.into_iter().map(|m| (m.header.module, m.hash)).collect(),
         })
     }
 
-    /// The session of the file `config` over `base`, which [`LspSession::base_spec`] of the file specifies, in a
-    /// worker forked from the base's template: the template keeps the base's working directory and cache leases.
-    pub(crate) fn enter(base: LspBase, config: SessionConfig, file_map: &FileMap) -> Result<Self, (usize, String)> {
+    /// The session of the file `config` over `base` and the modules `modules`, which [`LspSession::opening`] of the file
+    /// specifies, in a worker forked from the base's template: the template keeps the base's working directory and cache
+    /// leases.
+    pub(crate) fn enter(base: LspBase, config: SessionConfig, modules: &[(String, Hash)], file_map: &FileMap) -> Result<Self, (usize, String)> {
         let text = file_map.text();
         let (is_module, direct_imports) = plan::parse_imports(text)?;
         let header_key = ParsedHeaderKey::from_imports(is_module, &direct_imports);
         lsp_phase("open: begin");
         let set_reader_lease = super::deps::acquire_reader_lease(&config.set_dir);
-        let set = DependencySet::load(&config.set_dir);
-        let (base_deps, of, extra, _) = partition_dependency_set(set, &config.module_name, &direct_imports)
-            .map_err(|missing| unknown_imports(text, &config.olean_search_path, config.workspace_roots.as_ref(), missing))?;
+        let extra = super::deps::modules_of(&config.set_dir, modules);
         let learned_dir = base.learned_dir();
         let dep_sections = base.cx.e.m.root_kernels.sources.image.as_ref().map(|(_, sections)| sections.clone());
-        let LspBase { mut cx, base_key, of: base_of, work_dir, deps_lease, kernel_lease, set_reader_lease: base_reader_lease } = base;
-        std::mem::forget((work_dir, deps_lease, kernel_lease, base_reader_lease));
-        // The base the template loaded, whose kernel sections and artifacts the session takes, is the set's base now.
-        if of != base_of || base_deps.key() != base_key {
-            return Err((0, format!("{}: the dependency set changed while the file opened", config.set_dir.display())));
-        }
+        let LspBase { mut cx, set: base_deps, base_key, work_dir, deps_lease, kernel_lease } = base;
+        std::mem::forget((work_dir, deps_lease, kernel_lease));
         lean_meta::add_build_module(&config.module_name);
-        lsp_phase("open: dependency set partition");
+        lsp_phase("open: session module headers");
         // Read only `is_module` in parallel, dropping each `Artifact` immediately so we never hold
         // more than worker-count file descriptors open at once (`EMFILE` on >1000-module closures).
         let extra_is_module: Vec<bool> = super::par::map(&extra, |m| {
@@ -1198,6 +1202,8 @@ impl LspSession {
         }
 
         let extended = cx.artifacts.extended(&base_deps, &layout);
+        // The template's, in pages this worker shares with it.
+        std::mem::forget(base_deps);
         let old_artifacts = std::mem::replace(&mut cx.artifacts, extended);
         std::mem::forget(old_artifacts);
         cx.e.m.root_kernels.sources.workspace_start = Some(layout.deps as u32);
@@ -1439,6 +1445,7 @@ impl LspSession {
         lsp_phase("open: header snapshot");
         let aliases = cx.ps.alias_info.clone();
         let snap0 = CommandSnapshot {
+            terminal: false,
             raw_end: header_end,
             token_end: header_end,
             elab: cx.e.save_command_snapshot(),
@@ -1667,7 +1674,8 @@ impl LspSession {
                 let mut keep = 0usize;
                 for i in 1..self.snapshots.len() {
                     let s = &self.snapshots[i];
-                    if s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
+                    // Nothing goes on after a command that ends the file.
+                    if !s.terminal && s.kernel_checked && s.raw_end < diff_pos && s.token_end < diff_pos {
                         keep = i;
                     } else {
                         break;
@@ -1973,6 +1981,81 @@ impl LspSession {
             };
         }
 
+        // Wait for all that the kernel has to check at the end of the file: the imports, the declarations it hasn't got
+        // yet and the refusals that no command has reported. The messages of those, and the diagnostics at `$at` of
+        // what failed.
+        macro_rules! finish_kernel {
+            ($at:expr, $heap_start:expr) => {{
+                let mut msgs: Vec<Rc<LogMessage>> = Vec::new();
+                let mut diags: Vec<LeanDiagnostic> = Vec::new();
+                if let Some(kernel) = self.cx.e.m.kernel.as_mut()
+                    && kernel.has_pending_imports()
+                {
+                    let t_k0 = log_startup.then(std::time::Instant::now);
+                    if let Err(err) = kernel.flush_imports() {
+                        diags.push(fatal_header_diagnostic(
+                            file_map,
+                            $at,
+                            format!("kernel import flush: {err}"),
+                        ));
+                    }
+                    if let Some(t0) = t_k0 {
+                        t_kern_ns += t0.elapsed().as_nanos();
+                    }
+                }
+                if !self.cx.e.m.kernel_pending.is_empty() {
+                    drain_pending_kernel!();
+                    let t_k0 = log_startup.then(std::time::Instant::now);
+                    let extra_names: Vec<crate::name::Name> = self.cx.e.m.kernel_pending.iter().copied().collect();
+                    if let Err(reason) = submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, &mut stages) {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
+                        diags.push(fatal_header_diagnostic(file_map, $at, reason));
+                    } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
+                        let last_snap = self.snapshots.len().saturating_sub(1);
+                        pending_kernel.push(Some(kernel), $heap_start, PendingKernel {
+                            snap_idx: last_snap,
+                            cmd_start: $at,
+                            env_len: self.cx.e.m.env.len(),
+                            extra_names,
+                            lint: None,
+                        });
+                    }
+                    if let Some(t0) = t_k0 {
+                        t_kern_ns += t0.elapsed().as_nanos();
+                    }
+                }
+                drain_pending_kernel!();
+                // Drain any remaining unowned kernel refusals at end of file.
+                if let Some(kernel) = &mut self.cx.e.m.kernel {
+                    if let Err(reason) = kernel.finish() {
+                        if let Some(last) = self.snapshots.last_mut() {
+                            last.kernel_checked = false;
+                        }
+                        diags.push(fatal_header_diagnostic(file_map, $at, reason));
+                    } else {
+                        let stray = kernel.take_refusals();
+                        if !stray.is_empty() {
+                            let consts_before = self.consts.len();
+                            msgs.extend(
+                                self.cx
+                                    .e
+                                    .report_kernel_refusals_messages(stray, &mut self.consts),
+                            );
+                            let removed = consts_before.saturating_sub(self.consts.len());
+                            if removed > 0
+                                && let Some(last) = self.snapshots.last_mut()
+                            {
+                                last.consts_len = last.consts_len.saturating_sub(removed);
+                            }
+                        }
+                    }
+                }
+                (msgs, diags)
+            }};
+        }
+
         macro_rules! earliest_unlinted_snap {
             () => {{
                 let first_import = pending_import_lints.front().map(|p| p.snap_idx);
@@ -2118,7 +2201,7 @@ impl LspSession {
             let (parse_msgs, _) = self.cx.e.take_command_messages();
             cmd_msgs.extend(parse_msgs);
 
-            if is_eoi {
+            if is_eoi && !self.cx.e.has_end_of_input_elaborator(&stx) {
                 service_coop!(eof);
                 if is_cancelled() {
                     let last_idx = earliest_unlinted_snap!();
@@ -2151,70 +2234,9 @@ impl LspSession {
                         interrupted_request: None,
                     };
                 }
-                if let Some(kernel) = self.cx.e.m.kernel.as_mut()
-                    && kernel.has_pending_imports()
-                {
-                    let t_k0 = log_startup.then(std::time::Instant::now);
-                    if let Err(err) = kernel.flush_imports() {
-                        extra_diags.push(fatal_header_diagnostic(
-                            file_map,
-                            cmd_start,
-                            format!("kernel import flush: {err}"),
-                        ));
-                    }
-                    if let Some(t0) = t_k0 {
-                        t_kern_ns += t0.elapsed().as_nanos();
-                    }
-                }
-                if !self.cx.e.m.kernel_pending.is_empty() {
-                    drain_pending_kernel!();
-                    let t_k0 = log_startup.then(std::time::Instant::now);
-                    let extra_names: Vec<crate::name::Name> = self.cx.e.m.kernel_pending.iter().copied().collect();
-                    if let Err(reason) = submit_declarations(&mut self.cx.e.m, &self.cx.unloaded, &mut stages) {
-                        if let Some(last) = self.snapshots.last_mut() {
-                            last.kernel_checked = false;
-                        }
-                        extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
-                    } else if let Some(kernel) = self.cx.e.m.kernel.as_ref() {
-                        let last_snap = self.snapshots.len().saturating_sub(1);
-                        pending_kernel.push(Some(kernel), heap_start, PendingKernel {
-                            snap_idx: last_snap,
-                            cmd_start,
-                            env_len: self.cx.e.m.env.len(),
-                            extra_names,
-                            lint: None,
-                        });
-                    }
-                    if let Some(t0) = t_k0 {
-                        t_kern_ns += t0.elapsed().as_nanos();
-                    }
-                }
-                drain_pending_kernel!();
-                // Drain any remaining unowned kernel refusals at end of file.
-                if let Some(kernel) = &mut self.cx.e.m.kernel {
-                    if let Err(reason) = kernel.finish() {
-                        if let Some(last) = self.snapshots.last_mut() {
-                            last.kernel_checked = false;
-                        }
-                        extra_diags.push(fatal_header_diagnostic(file_map, cmd_start, reason));
-                    } else {
-                        let stray = kernel.take_refusals();
-                        if !stray.is_empty() {
-                            let consts_before = self.consts.len();
-                            cmd_msgs.extend(
-                                self.cx
-                                    .e
-                                    .report_kernel_refusals_messages(stray, &mut self.consts),
-                            );
-                            let removed = consts_before.saturating_sub(self.consts.len());
-                            if removed > 0
-                                && let Some(last) = self.snapshots.last_mut()
-                            {
-                                last.consts_len = last.consts_len.saturating_sub(removed);
-                            }
-                        }
-                    }
-                }
+                let (kernel_msgs, kernel_diags) = finish_kernel!(cmd_start, heap_start);
+                cmd_msgs.extend(kernel_msgs);
+                extra_diags.extend(kernel_diags);
                 check_internal_failure!();
                 let mut diags =
                     messages_to_diagnostics(&cmd_msgs, file_map, self.silent_diagnostic_support);
@@ -2244,6 +2266,7 @@ impl LspSession {
             let mut cmd_const_names: Vec<crate::name::Name> = Vec::new();
             let mut captured_lint: Option<crate::elab::lean_meta::PendingCommandLint> = None;
             self.cx.e.enter_top_level_command(&stx, &self.fe.file.src);
+            self.cx.e.end_of_input = is_eoi;
             self.cx.e.suppress_elab_errors = stx.has_missing()
                 && self.cx.e.scope_option("showPartialSyntaxErrors").as_deref() != Some("true");
 
@@ -2573,6 +2596,7 @@ impl LspSession {
                 captured_lint.is_some() || !extra_names.is_empty()
             };
             let snap = CommandSnapshot {
+                terminal,
                 raw_end: cmd_raw_end,
                 token_end: cmd_token_end,
                 elab: self.cx.e.save_command_snapshot(),
@@ -2634,6 +2658,15 @@ impl LspSession {
             if terminal {
                 flush_import_lints!(true);
                 drain_pending_kernel!();
+                let (msgs, extra) = finish_kernel!(cmd_start, heap_start);
+                check_internal_failure!();
+                let mut diags = messages_to_diagnostics(&msgs, file_map, self.silent_diagnostic_support);
+                diags.extend(extra);
+                if !diags.is_empty() {
+                    emit(ElaborateEvent::Diagnostics { diagnostics: diags.clone(), is_incremental: true });
+                    self.snapshots[new_snap_idx].diagnostics.extend(diags);
+                    self.cached_doc = None;
+                }
                 break;
             }
         }
@@ -3672,9 +3705,9 @@ mod tests {
 
         if mode == "clean" {
             let fm2 = super::FileMap::new(v2_text);
-            let spec = super::LspSession::base_spec(&cfg, v2_text).expect("clean base_spec");
-            let base = super::LspBase::load(spec, &mut |_| {}).expect("clean LspBase::load");
-            let mut sess = super::LspSession::enter(base, cfg, &fm2).expect("clean enter");
+            let opening = super::LspSession::opening(&cfg, v2_text).expect("clean opening");
+            let base = super::LspBase::load(opening.base, opening.set, &mut |_| {}).expect("clean LspBase::load");
+            let mut sess = super::LspSession::enter(base, cfg, &opening.modules, &fm2).expect("clean enter");
             let mut clean_diags = Vec::new();
             let outcome = sess.elaborate(
                 &fm2,
@@ -3698,9 +3731,9 @@ mod tests {
 
         let fm1 = super::FileMap::new(v1_text);
         let fm2 = super::FileMap::new(v2_text);
-        let spec = super::LspSession::base_spec(&cfg, v1_text).expect("base_spec");
-        let base = super::LspBase::load(spec, &mut |_| {}).expect("LspBase::load");
-        let mut sess = super::LspSession::enter(base, cfg, &fm1).expect("LspSession::enter");
+        let opening = super::LspSession::opening(&cfg, v1_text).expect("opening");
+        let base = super::LspBase::load(opening.base, opening.set, &mut |_| {}).expect("LspBase::load");
+        let mut sess = super::LspSession::enter(base, cfg, &opening.modules, &fm1).expect("LspSession::enter");
 
         // Trigger a cooperative `textDocument/codeAction` right after `def linted` finishes (while
         // its deferred `unusedVariables` linter is pending), and flip the cancel flag during the

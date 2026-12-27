@@ -11,7 +11,15 @@ fn read(path: &Path) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
+pub(super) struct Obtained {
+    pub dir: PathBuf,
+    pub abi_sha256: String,
+    pub abi_bytes: Vec<u8>,
+    pub loaders_sha256: String,
+    pub loaders_bytes: Vec<u8>,
+}
+
+pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
     let missing = "no native ABI record for this build";
     let root = distribution_root().ok_or(missing)?;
     let meta = read(&root.join("metadata.json"))?;
@@ -19,6 +27,7 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
     let entry = &meta["executableKits"][patch];
     let sum = entry["sha256"].as_str().ok_or(missing)?;
     let abi = entry["abi"].as_str().ok_or(missing)?;
+    let loaders = entry["loaders"].as_str().ok_or(missing)?;
     if sum.len() != 64
         || !sum.bytes().all(|b| b.is_ascii_hexdigit())
         || meta["toolchain"] != TOOLCHAIN
@@ -49,14 +58,26 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<PathBuf, String> {
             return Err(format!("native kit {key} mismatch"));
         }
     }
-    if record["patch"] != patch || record["abi"] != abi {
+    if record["patch"] != patch || record["abi"] != abi || record["loaders"] != loaders {
         return Err(format!("native kit does not match Lean {patch}"));
     }
     let table = std::fs::read(kit.join("abi.tsv")).map_err(|_| missing)?;
-    if abi != format!("{:x}", Sha256::digest(&table)) {
+    let digest = format!("{:x}", Sha256::digest(&table));
+    if abi != digest {
         return Err("native ABI record is damaged".into());
     }
-    Ok(kit)
+    let loaders_table = std::fs::read(kit.join("loaders.tsv")).map_err(|_| missing)?;
+    let loaders_digest = format!("{:x}", Sha256::digest(&loaders_table));
+    if loaders != loaders_digest {
+        return Err("native runtime-loader record is damaged".into());
+    }
+    Ok(Obtained {
+        dir: kit,
+        abi_sha256: digest,
+        abi_bytes: table,
+        loaders_sha256: loaders_digest,
+        loaders_bytes: loaders_table,
+    })
 }
 
 fn install(dir: &Path, kit: &Path, url: &str, sum: &str) -> std::io::Result<()> {

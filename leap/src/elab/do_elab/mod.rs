@@ -1445,7 +1445,11 @@ impl<C: Core> Elab<C> {
             let arg = self.expand_nested_actions_aux(base, in_quot, in_binder, &stx.arg(1), lifts)?;
             let act = if self.is_do_elem(&arg)? { arg } else { Syntax::node(self.k.do_expr, vec![arg]) };
             let id = self.m.st().names.num(base, lifts.len() as u64);
-            let id = Syntax::with_info(Node::Ident(id, vec![]), self.get_ref().synth_info());
+            let raw: std::sync::Arc<str> = crate::pretty::names::to_string(&self.m.st_ref().names, id).into();
+            let id = Syntax::with_info(
+                Node::Ident(id, crate::syntax::IdentMeta::new(Vec::new(), Some(raw))),
+                self.get_ref().synth_info(),
+            );
             lifts.push(self.do_let_arrow(id.clone(), act));
             return Ok(id);
         }
