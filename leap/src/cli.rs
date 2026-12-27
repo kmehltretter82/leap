@@ -12940,6 +12940,52 @@ fn run_resolver_interactive(
     res
 }
 
+/// Watches for a `--run-main` child actively replaying a dependency kernel image and emits a single
+/// progress notice on stderr once the replay has been running for at least [`Self::DELAY`]. Normal
+/// cached/projected starts and short replays emit nothing.
+struct ReplayNotice {
+    path: PathBuf,
+    seen_since: Option<std::time::Instant>,
+    announced: bool,
+}
+
+impl ReplayNotice {
+    const DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn new(path: PathBuf) -> Self {
+        Self { path, seen_since: None, announced: false }
+    }
+
+    fn poll(&mut self, now: std::time::Instant) -> Option<String> {
+        if self.announced {
+            return None;
+        }
+        match std::fs::read_to_string(&self.path) {
+            Ok(text) => {
+                let start = *self.seen_since.get_or_insert(now);
+                if now.duration_since(start) >= Self::DELAY {
+                    self.announced = true;
+                    let count = text.trim().parse::<usize>().ok().filter(|&n| n > 0);
+                    return Some(Self::format(count));
+                }
+                None
+            }
+            Err(_) => {
+                self.seen_since = None;
+                None
+            }
+        }
+    }
+
+    fn format(count: Option<usize>) -> String {
+        match count {
+            Some(1) => "leap: preparing kernel cache for 1 dependency module (one-time for this dependency set)...".to_owned(),
+            Some(n) => format!("leap: preparing kernel cache for {n} dependency modules (one-time for this dependency set)..."),
+            None => "leap: preparing kernel cache for dependencies (one-time for this dependency set)...".to_owned(),
+        }
+    }
+}
+
 /// [`run_main`]'s run, with the streams `io`.
 fn run_program(set: &Path, module: &str, args: &[String], app: &Path, cwd: &Path, env: &[(String, Option<String>)], io: ProgramIo)
     -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
@@ -13020,7 +13066,17 @@ fn run_program_core(
         .map_err(|e| format!("pass the standard streams to {module}: {e}"))?;
     if let Some(streams) = &attached { streams.name_to(&mut build); }
     let log = dir.join("build.log");
-    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, attached.is_some(), on_poll)?;
+    let mut replay_notice = (attached.is_some() && std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .then(|| ReplayNotice::new(out.join(crate::build::driver::REPLAY_NOTICE_FILE)));
+    let mut on_poll = on_poll;
+    let status = quiet_build_with_poll(build.current_dir(cwd).stdin(stdin), &log, follow, attached.is_some(), |stdin| {
+        on_poll(stdin);
+        if let Some(notice) = replay_notice.as_mut()
+            && let Some(line) = notice.poll(std::time::Instant::now())
+        {
+            eprintln!("{line}");
+        }
+    })?;
     if !status.success() || !out.join("status.jsonl").is_file() {
         return Err(error_with_log(&format!("the build ended with {status}"), &log).into());
     }
@@ -20070,5 +20126,34 @@ package dep
         assert_eq!(cached_leap_only.get("DepA"), Some(&h_built));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_notice_waits_for_delay_and_announces_once() {
+        let dir = super::TempDir::new("leap-replay-notice");
+        let path = dir.path().join("kernel-replay");
+        let mut notice = super::ReplayNotice::new(path.clone());
+        let t0 = std::time::Instant::now();
+
+        // No status file: silent regardless of elapsed time.
+        assert_eq!(notice.poll(t0), None);
+        assert_eq!(notice.poll(t0 + std::time::Duration::from_secs(10)), None);
+
+        // Short replay (< DELAY) that finishes before the delay: silent and resets timer.
+        std::fs::write(&path, "517\n").unwrap();
+        assert_eq!(notice.poll(t0 + std::time::Duration::from_secs(10)), None);
+        assert_eq!(notice.poll(t0 + std::time::Duration::from_secs(11)), None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(notice.poll(t0 + std::time::Duration::from_secs(15)), None);
+
+        // Long replay (>= DELAY): announces once with the module count, then stays silent.
+        std::fs::write(&path, "3311\n").unwrap();
+        let t1 = t0 + std::time::Duration::from_secs(20);
+        assert_eq!(notice.poll(t1), None);
+        assert_eq!(
+            notice.poll(t1 + super::ReplayNotice::DELAY),
+            Some("leap: preparing kernel cache for 3311 dependency modules (one-time for this dependency set)...".to_owned()),
+        );
+        assert_eq!(notice.poll(t1 + std::time::Duration::from_secs(30)), None);
     }
 }

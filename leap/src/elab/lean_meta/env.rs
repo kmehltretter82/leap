@@ -4265,13 +4265,18 @@ fn adopt_epoch<C: Core>(rt: &mut Rt<H<C>>, state: CoreRef<'_>, epoch: usize) -> 
     Ok(())
 }
 
+/// The constants branch currently selected on `rt`.
+pub(super) fn current_constants_epoch<C: Core>(rt: &Rt<H<C>>) -> usize {
+    rt.host.exts.current_epoch
+}
+
 /// Select the constants branch of `env` for native work and any Lean frames it enters.
 pub(super) fn select_constants_epoch<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> usize {
     select_epoch(rt, env.epoch())
 }
 
 /// Select the constants branch of epoch `seen`.
-fn select_epoch<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> usize {
+pub(super) fn select_epoch<C: Core>(rt: &mut Rt<H<C>>, seen: usize) -> usize {
     if rt.host.exts.current_epoch != seen {
         rt.host.exts.set_epoch(seen);
         rt.host.exts.clear_envs();
@@ -6587,7 +6592,7 @@ fn environment_contains<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>,
     })
 }
 /// Whether the current branch has constant `name` (borrowed): not one an earlier declaration's asynchronous proof
-/// realized and this branch did not realize again.
+/// realized and this branch did not realize again, nor a private realization in the exported view.
 #[inline]
 fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n: Name) -> R<u64> {
     let e = rt.elab();
@@ -6596,6 +6601,8 @@ fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n:
     }
     if e.projected_realization(n) && !e.branch_realized.contains(&n)
         && !e.command.main_projections.contains(&n) { return Ok(0); }
+    // The exported environment has a private realization only in `allRealizations`, which this lookup skips.
+    if env.exporting() && e.is_private_realization(n) { return Ok(0); }
     contains_any_named(rt, env, name, n)
 }
 fn contains_any<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>) -> R<u64> {

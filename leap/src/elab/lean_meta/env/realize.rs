@@ -65,7 +65,7 @@ struct NativeOptions {
 struct ContextBody {
     native: std::sync::Arc<crate::meta::realize::Environment>,
     records: super::super::Records,
-    realizations_enabled: crate::elab::PersistentMap<Name, usize>,
+    realizations_enabled: crate::elab::PersistentMap<Name, crate::elab::command_state::RealizationsEnabled>,
     realization_barriers: Vec<std::sync::Arc<Vec<Name>>>,
     view: View,
     epoch: usize,
@@ -1550,18 +1550,20 @@ lean_rt::prim! {
     pub(super) fn enable[C: Core](rt: H<C>, env_arg: Obj, opts: Obj, name_arg: Obj, _w: Erased) -> Obj {
         // Lean checks the declaration and async branch, and constructs the context and its map reference.
         let f = rt.host.fns.realization_helpers[2];
+        let key = Obj::<lean::Name>::of_str("backward.privateInPublic");
+        let private_in_public = super::super::options::bool_in(opts.borrow().downcast::<lean::Options>().map_err(Trap)?, key.borrow(), false);
         let result = rt.call_ir_values(f, vec![
             lean_rt::typed::Value::Obj(env_arg.clone()),
             lean_rt::typed::Value::Obj(opts),
             lean_rt::typed::Value::Obj(name_arg.clone()),
             lean_rt::typed::Value::Obj(Obj::scalar(0)),
         ])?;
-        enable_after(rt, env_arg.borrow(), name_arg.borrow(), result)
+        enable_after(rt, env_arg.borrow(), name_arg.borrow(), private_in_public, result)
     }
 }
 
 /// The rest of `enable`: the declaration-time context of the realizations `result` enabled for `name` in `env`.
-fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result: Obj) -> R<Obj> {
+fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, private_in_public: bool, result: Obj) -> R<Obj> {
     let after = result.borrow().field(6);
     if env.field(6).same(after) { return Ok(result); }
     let out = context_lookup(rt, after, name)?;
@@ -1571,16 +1573,18 @@ fn enable_after<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, name: Ref<'_>, result:
     let status = [Red::Reducible, Red::Semireducible, Red::Irreducible, Red::ImplicitReducible, Red::InstanceReducible][status as usize];
     let env_checked = super::Env::of(env)?;
     if env_checked.scope() == 0 || env_checked.scope() == rt.host.exts.realizations.active {
-        rt.elab().enable_lean_realizations(n, status);
+        rt.elab().enable_lean_realizations(n, status, private_in_public);
     }
+    let (installation, env_len) = (rt.elab().realization_installation(n), rt.elab().m.env().len());
     let saved = freeze(rt, env_checked, false)?;
     let saved_id = super::Env::of(saved.borrow())?.scope();
     if saved_id != 0 {
         let saved_ctx = rt.host.exts.realizations.context(saved_id);
         let mut body = saved_ctx.body.borrow_mut();
         if let Some(b) = body.as_mut() {
-            let next = b.realizations_enabled.len();
-            b.realizations_enabled.entry(n).or_insert(next);
+            let at = b.realizations_enabled.len();
+            b.realizations_enabled.entry(n).or_insert_with(|| crate::elab::command_state::RealizationsEnabled::new(at))
+                .enable(installation, env_len, private_in_public);
         }
     }
     let mut context = out.borrow().field(0).copy_ctor();
