@@ -2788,6 +2788,7 @@ macro_rules! impl_common_name_map {
             pub fn is_empty(&self) -> bool { self.0.len == 0 }
             #[inline(always)]
             pub fn contains_key(&self, key: &Name) -> bool {
+                crate::asked::got(*key);
                 match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
                     OverlayLookup::Resolved(opt) => opt.is_some(),
                     OverlayLookup::Multi => self.0.lookup_multi(key, |f, k| {
@@ -2910,6 +2911,7 @@ impl_common_name_map!(MatcherMap, MatcherInfo, MAP_MATCHERS, SEC_MATCHERS, Match
 impl MatcherMap {
     #[inline(always)]
     pub fn get(&self, key: &Name) -> Option<MatcherRef<'_>> {
+        crate::asked::got(*key);
         match self.0.lookup_overlay(key, |k| name_bloom(*k)) {
             OverlayLookup::Resolved(opt) => opt.map(MatcherRef::from_owned),
             OverlayLookup::Multi => match self.0.lookup_multi(key, |f, k| f.map_owner_indices::<MatcherRec>(MAP_MATCHERS, SEC_MATCHERS, *k, |r| r.key, |r| r.owner))? {

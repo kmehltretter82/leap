@@ -3878,7 +3878,11 @@ fn mk_aux_theorem_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, value:
 /// declaration replay, whose extension states do not take the module's records (`log_record`), the native one: Lean
 /// code sees it, as Lean's matcher creation adds it at once.
 fn matcher_info_of<C: Core>(rt: &mut Rt<H<C>>, env: Obj<Any>, name: Obj<lean::Name>) -> R<Obj<Opt<lean::MatcherInfo>>> {
-    let r: Obj<Opt<lean::MatcherInfo>> = rt.fallback_fn((env, name.clone()))?;
+    let r: Obj<Opt<lean::MatcherInfo>> = crate::asked::by_name(crate::build::changes::MATCHERS, || rt.fallback_fn((env, name.clone())))?;
+    if crate::asked::on() {
+        if r.borrow().is_scalar() { crate::asked::missed(|| lean_rt::name::hash(name.borrow())); }
+        else { crate::asked::got(super::syntax::native_name_ref(&mut rt.host, name.borrow())); }
+    }
     if !r.borrow().is_scalar() || super::file_build() {
         return Ok(r);
     }

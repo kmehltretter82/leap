@@ -32,13 +32,16 @@ const NAMESPACES: &str = "_private.Lean.Namespace.0.Lean.namespacesExt";
 /// Extensions of the compiler that hold the code of declarations and what follows from it, under the name of the code.
 const CODE: [&str; 6] = ["Lean.IR.declMapExt", "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
     "Lean.Compiler.LCNF.specExtension", "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt"];
+/// The extension of the matchers, by name. Lean code that gets its state gets all of them, but for the lookup of one
+/// ([`crate::asked::by_name`]).
+pub(crate) const MATCHERS: &str = "Lean.Meta.Match.Extension.extension";
 /// Extensions by whose entries a declaration does something in every importer.
 const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lean.exportAttr"];
 
 /// Whether the entries of extension `ext` are those of declarations or namespaces and are only asked for by their names, unless Lean
 /// code gets them whole.
 pub(crate) fn is_by_name(ext: &str) -> bool {
-    ext == NAMESPACES || ext != MODULE_USES && ext != MODULE_DOCS && (THEOREM_EXTS.contains(&ext) || crate::elab::lean_meta::ignores_imported_entries(ext))
+    matches!(ext, NAMESPACES | MATCHERS) || ext != MODULE_USES && ext != MODULE_DOCS && (THEOREM_EXTS.contains(&ext) || crate::elab::lean_meta::ignores_imported_entries(ext))
 }
 
 /// The declarations in which two artifacts differ.
@@ -208,7 +211,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
     let mut other_uses = uses(&old_records) != uses(&new_records);
     let mut moved = false;
     let other = |records: Vec<Record>| records.into_iter().filter(|r| r.module_use().is_none() && !record_name(r).is_some_and(|n| added.contains(&n)
-        || changed.contains(&n) && matches!(r, Record::DeclRanges { .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq | Tag::Namespace, _)))).collect::<Vec<_>>();
+        || changed.contains(&n) && matches!(r, Record::DeclRanges { .. } | Record::Matcher { .. } | Record::Tag(Tag::Defeq | Tag::BackwardDefeq | Tag::Namespace, _)))).collect::<Vec<_>>();
     let (old_records, new_records) = (other(old_records), other(new_records));
     if old_records.len() != new_records.len() {
         let kinds = |of: &[Record], other: &[Record]| {
@@ -285,7 +288,7 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
                 return Err(format!("an added declaration that acts on import: {ext}"));
             }
             let left = |t: Option<Ref<'static>>| t.into_iter().flat_map(elements)
-                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && (THEOREM_EXTS.contains(&ext) || CODE.contains(&ext)))).collect::<Vec<_>>();
+                .filter(|e| !hash(e).is_some_and(|h| added_hashes.contains(&h) || changed_hashes.contains(&h) && (ext == MATCHERS || THEOREM_EXTS.contains(&ext) || CODE.contains(&ext)))).collect::<Vec<_>>();
             let (a, b) = (left(a), left(b));
             if a.len() != b.len() { return Err(format!("entries of {ext}")); }
             for (x, y) in a.iter().zip(&b) {

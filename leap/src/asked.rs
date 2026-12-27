@@ -10,6 +10,7 @@
 //! The state is the process's: a build elaborates a module in a process of its own, or a few one after another, whose
 //! later ones then count the earlier ones' names as theirs.
 use rustc_hash::FxHashSet;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Mutex, OnceLock};
@@ -19,6 +20,10 @@ static ON: AtomicBool = AtomicBool::new(false);
 static GOT: OnceLock<Box<[AtomicU64]>> = OnceLock::new();
 /// How many names [`GOT`] has room for.
 const GOT_NAMES: usize = 1 << 26;
+thread_local! {
+    /// The extension that the thread asks for one name ([`by_name`]).
+    static ASKING: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
 static STATE: Mutex<State> = Mutex::new(State { before: Vec::new(), names: Vec::new(), missed: None, proofs: BTreeSet::new(), readers: 0, listed: BTreeMap::new() });
 
 /// The mark of a module that read where an imported declaration lies in its source file. It matters only where one moved.
@@ -152,3 +157,17 @@ pub(crate) fn reader_ends(hashes: impl Iterator<Item = u64>) {
 pub(crate) fn listed(what: &str) {
     if on() { *STATE.lock().unwrap().listed.entry(what.to_owned()).or_default() += 1; }
 }
+
+/// Run `ask`, code of Lean's that gets the state of extension `ext` and looks up one name in it, which the caller records:
+/// the state is not listed.
+#[inline]
+pub(crate) fn by_name<T>(ext: &'static str, ask: impl FnOnce() -> T) -> T {
+    if !on() { return ask(); }
+    let before = ASKING.replace(Some(ext));
+    let found = ask();
+    ASKING.set(before);
+    found
+}
+
+/// Whether the thread asks extension `ext` for one name.
+pub(crate) fn asking(ext: &str) -> bool { ASKING.get() == Some(ext) }
