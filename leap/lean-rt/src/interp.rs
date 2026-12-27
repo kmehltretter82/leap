@@ -1307,7 +1307,7 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
 }
 
 static BOUND_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static BOUND: std::sync::Mutex<Vec<(u64, Vec<BoundPart>)>> = std::sync::Mutex::new(Vec::new());
+static BOUND: std::sync::Mutex<Vec<(u64, u32, Vec<BoundPart>)>> = std::sync::Mutex::new(Vec::new());
 
 /// A part of the name of a recorded function.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1318,10 +1318,37 @@ pub enum BoundPart { Str(String), Num(u64) }
 pub fn record_bound() { BOUND_RECORDED.store(true, std::sync::atomic::Ordering::Relaxed); }
 
 /// The functions recorded since [`record_bound`].
-pub fn bound() -> Vec<u64> { BOUND.lock().unwrap().iter().map(|(hash, _)| *hash).collect() }
+pub fn bound() -> Vec<u64> { BOUND.lock().unwrap().iter().map(|(hash, ..)| *hash).collect() }
 
-/// Their names, by parts.
-pub fn bound_names() -> Vec<Vec<BoundPart>> { BOUND.lock().unwrap().iter().map(|(_, name)| name.clone()).collect() }
+/// Their names, by parts, each with whether the function was called since [`record_calls`].
+pub fn bound_names() -> Vec<(Vec<BoundPart>, bool)> {
+    let called = |f: u32| CALLED.get().and_then(|called| called.get(f as usize / 64)).is_none_or(|word| word.load(std::sync::atomic::Ordering::Relaxed) >> (f % 64) & 1 != 0);
+    BOUND.lock().unwrap().iter().map(|(_, f, name)| (name.clone(), called(*f))).collect()
+}
+
+static CALLS_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The functions called since [`record_calls`], a bit each.
+static CALLED: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64]>> = std::sync::OnceLock::new();
+/// How many functions [`CALLED`] has room for. One beyond counts as called.
+const CALLED_FUNCTIONS: usize = 1 << 24;
+
+/// Record from here on which functions the interpreter calls.
+pub fn record_calls() {
+    CALLED.get_or_init(|| (0..CALLED_FUNCTIONS / 64).map(|_| Default::default()).collect());
+    CALLS_RECORDED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// `f` is called: every call puts its function on the frames.
+#[inline(always)]
+fn called(f: u32) -> u32 {
+    if CALLS_RECORDED.load(std::sync::atomic::Ordering::Relaxed) { note_call(f); }
+    f
+}
+
+#[cold]
+fn note_call(f: u32) {
+    if let Some(word) = CALLED.get().and_then(|called| called.get(f as usize / 64)) { word.fetch_or(1 << (f % 64), std::sync::atomic::Ordering::Relaxed); }
+}
 
 /// How many values [`Rt::has_other_code`] looks at.
 const LOOKED_AT: usize = 4096;
@@ -2813,7 +2840,7 @@ impl<H: Host> Rt<H> {
                 crate::name::Comp::Str(s) => BoundPart::Str(s.to_string()),
                 crate::name::Comp::Num(k) => BoundPart::Num(k as u64),
             }).collect();
-            BOUND.lock().unwrap().push((crate::name::hash(name), parts));
+            BOUND.lock().unwrap().push((crate::name::hash(name), id, parts));
         }
         let f = &mut self.fns[id as usize];
         // `fun_id_of` resolves the registered implementation even before a declaration is available.
@@ -2929,7 +2956,7 @@ impl<H: Host> Rt<H> {
     #[inline(always)]
     pub(crate) fn call_prim_fast(&mut self, f: u32, pf: Prim<H>, mut owned: u64, args: &[u64]) -> R<u64> {
         let base = self.frames.len();
-        self.frames.push(f);
+        self.frames.push(called(f));
         let result = if self.meter.is_none() {
             pf(self, args)
         } else {
@@ -3694,7 +3721,7 @@ impl<H: Host> Rt<H> {
         {
             // The primitive borrows every argument. No owned IR argument crosses this boundary.
             let base = self.frames.len();
-            self.frames.push(f);
+            self.frames.push(called(f));
             let result = if self.meter.is_none() {
                 p(self, args)
             } else {
@@ -3824,7 +3851,7 @@ impl<H: Host> Rt<H> {
                 p.enter_host(&self.frames, f);
             }
             self.resolve_primitive_entry(f);
-            self.frames.push(f);
+            self.frames.push(called(f));
             let result = if self.meter.is_none() {
                 p(self, args)
             } else {
@@ -4015,7 +4042,7 @@ impl<H: Host> Rt<H> {
             // SAFETY: `args.len() <= code.nvars` and `fp` is the newly pushed frame of `code.nvars` words.
             unsafe { *fp.add(i) = a };
         }
-        self.frames.push(f);
+        self.frames.push(called(f));
         let r = self.run(code, fp);
         self.stack.pop(fp);
         self.unwind_frames(base, r.is_err());
@@ -4261,7 +4288,7 @@ impl<H: Host> Rt<H> {
                     rt_wr!(nfp, i, rt_fval!(fp, y));
                 }
                 let base = self.frames.len();
-                self.frames.push(g);
+                self.frames.push(called(g));
                 let r = self.run(p, nfp);
                 self.stack.pop(nfp);
                 self.unwind_frames(base, r.is_err());
@@ -4813,7 +4840,7 @@ impl<H: Host> Rt<H> {
                             } else {
                                 self.tail_frame_heap(q, fp, 0, sl_a)?
                             };
-                            *self.frames.last_mut().expect("IR tail caller") = g;
+                            *self.frames.last_mut().expect("IR tail caller") = called(g);
                             (p, fp) = (q, nfp);
                             (ops, args, tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());
                             pc = ops;
@@ -4852,7 +4879,7 @@ impl<H: Host> Rt<H> {
                         let nfp = self.stack.frame(q, RET)?;
                         // SAFETY: `nfp` has room for `n` parameters and `sl!(a, n)` indices lie in `fp`.
                         unsafe { copy_args(nfp, fp, sl!(a, n)) };
-                        self.frames.push(g);
+                        self.frames.push(called(g));
                         // SAFETY: `self.stack.frame(q, RET)` reserved `RET` return words below `nfp`.
                         unsafe {
                             let r = nfp.sub(RET as usize);
@@ -5186,7 +5213,7 @@ impl<H: Host> Rt<H> {
                         if !tail {
                             // SAFETY: `nfp.add(fixed)` has room for `n` new arguments; `sl!(a, n)` indices lie in `fp`.
                             unsafe { copy_args(nfp.add(fixed), fp, sl!(a, n)); }
-                            self.frames.push(g);
+                            self.frames.push(called(g));
                             // SAFETY: `self.stack.frame(q, RET)` reserved `RET` return words below `nfp`.
                             unsafe {
                                 let r = nfp.sub(RET as usize);
@@ -5197,7 +5224,7 @@ impl<H: Host> Rt<H> {
                             }
                             depth += 1;
                         } else {
-                            *self.frames.last_mut().expect("IR tail caller") = g;
+                            *self.frames.last_mut().expect("IR tail caller") = called(g);
                         }
                         (p, fp) = (q, nfp);
                         (ops, args, tables) = (p.ops.as_ptr(), p.args.as_ptr(), p.tables.as_ptr());

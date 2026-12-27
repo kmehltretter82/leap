@@ -72,12 +72,15 @@ pub(super) fn write_messages(file: &std::path::Path, messages: &str) {
     std::fs::write(file, messages).unwrap_or_else(|e| output::fatal(format_args!("write module messages {}", file.display()), e));
 }
 
+type ByModule = std::collections::BTreeMap<String, Vec<String>>;
+
 /// The functions that got their code one by one in this process, as those outside the toolchain's images do before they first run, by
-/// the module that declares them: `own` for the module being built, `?` where no declaration is known.
-fn other_code(m: &crate::meta::Meta) -> std::collections::BTreeMap<String, Vec<String>> {
+/// the module that declares them: `own` for the module being built, `?` where no declaration is known. First those that were called since
+/// the process began to build modules, then those that were not: the code of every imported macro, elaborator or attribute is prepared.
+fn other_code(m: &crate::meta::Meta) -> [ByModule; 2] {
     use lean_rt::interp::BoundPart;
-    let mut found: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for parts in lean_rt::interp::bound_names() {
+    let mut found: [ByModule; 2] = Default::default();
+    for (parts, called) in lean_rt::interp::bound_names() {
         let (mut at, mut owner) = (crate::name::Name::ANON, None);
         for part in &parts {
             let next = match part {
@@ -96,7 +99,7 @@ fn other_code(m: &crate::meta::Meta) -> std::collections::BTreeMap<String, Vec<S
             owner = Some(parts[1..].iter().map_while(|p| if let BoundPart::Str(s) = p { Some(s.as_str()) } else { None }).collect::<Vec<_>>().join("."));
         }
         let text = parts.iter().map(|p| match p { BoundPart::Str(s) => s.clone(), BoundPart::Num(k) => k.to_string() }).collect::<Vec<_>>().join(".");
-        found.entry(owner.unwrap_or_else(|| "?".to_owned())).or_default().push(text);
+        found[usize::from(!called)].entry(owner.unwrap_or_else(|| "?".to_owned())).or_default().push(text);
     }
     found
 }
@@ -104,7 +107,7 @@ fn other_code(m: &crate::meta::Meta) -> std::collections::BTreeMap<String, Vec<S
 /// Write what module `m` asked for: the names the table held when its process began to build (those after the base), the ones
 /// asked for, those a lookup did not find, those whose constants were looked up, the proofs that were read, and the marks.
 /// The names of the table's base are the same for all modules over it and have a file of their own, by their number.
-fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked, ran: std::collections::BTreeMap<String, Vec<String>>) {
+fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked, [ran, prepared]: [ByModule; 2]) {
     let hashes = |range: std::ops::Range<usize>| {
         let mut all: Vec<u64> = range.map(|i| names.lean_hash(crate::name::Name(i as u32))).collect();
         all.sort_unstable();
@@ -124,7 +127,7 @@ fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from:
         bytes.extend((part.len() as u64).to_le_bytes());
         bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
     }
-    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": names.base_len(), "ran": ran});
+    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": names.base_len(), "ran": ran, "prepared": prepared});
     let base = dir.join(format!("base-{}", names.base_len()));
     if !base.exists() {
         output::create_dir_all(dir);

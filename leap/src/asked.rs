@@ -80,6 +80,7 @@ pub(crate) fn builds_begin() {
     let mut state = STATE.lock().unwrap();
     let names = std::mem::take(&mut state.names);
     state.before.extend(names);
+    lean_rt::interp::record_calls();
 }
 
 #[inline(always)]
