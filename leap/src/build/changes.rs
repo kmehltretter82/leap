@@ -159,11 +159,10 @@ pub(crate) fn changes(old: &Path, new: &Path) -> Result<Changes, String> {
             proofs.insert(a.name, crate::asked::proof_id(&old_hash, node.expect("a theorem's proof")));
         } else { changed.insert(a.name); }
     }
-    let was_there = |infos: Vec<(Name, String)>| infos.into_iter().filter(|(n, _)| !added.contains(n) && !changed.contains(n)).collect::<std::collections::BTreeMap<_, _>>();
-    if was_there(old_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) != was_there(new_wf.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect())
-        || was_there(old_structural.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) != was_there(new_structural.iter().map(|(&n, i)| (n, format!("{i:?}"))).collect()) {
-        return Err("recursion".into());
-    }
+    // A function defined by recursion can be the same term as before with another body as it was written, which is asked for by its name.
+    let shown = |n: &Name| [format!("{:?} {:?}", old_wf.get(n), old_structural.get(n)), format!("{:?} {:?}", new_wf.get(n), new_structural.get(n))];
+    let recursive: FxHashSet<Name> = old_wf.keys().chain(old_structural.keys()).chain(new_wf.keys()).chain(new_structural.keys()).copied().collect();
+    changed.extend(recursive.into_iter().filter(|n| !added.contains(n) && { let [a, b] = shown(n); a != b }));
 
     let mut names = st.names;
     let (old_entries, new_entries) = (entries(&old)?, entries(&new)?);

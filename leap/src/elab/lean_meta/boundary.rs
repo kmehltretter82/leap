@@ -3893,10 +3893,8 @@ fn matcher_info_of<C: Core>(rt: &mut Rt<H<C>>, env: Obj<Any>, name: Obj<lean::Na
 
 /// Lean code asks whether `name` is a namespace of its environment, by `ask`, Lean's lookup in the state of the namespaces.
 fn asks_namespace<C: Core, T>(rt: &mut Rt<H<C>>, name: Ref<'_, lean::Name>, ask: impl FnOnce(&mut Rt<H<C>>) -> R<T>) -> R<T> {
-    if crate::asked::on() {
-        crate::asked::missed(|| lean_rt::name::hash(name));
-        crate::asked::got(super::syntax::native_name_ref(&mut rt.host, name));
-    }
+    // The name counts as asked for by itself, whether or not it is there; `asked::missed` would count what is in the namespace too.
+    if crate::asked::on() { crate::asked::got(super::syntax::native_name_ref(&mut rt.host, name)); }
     crate::asked::by_name(crate::build::changes::NAMESPACES, || ask(rt))
 }
 
