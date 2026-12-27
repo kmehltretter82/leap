@@ -391,6 +391,7 @@ impl Core<'_> {
         let args = Row::from_slice(&self.p.rows[r as usize]);
         self.universe(l, &self.env.get_opt(n)?.params, &args, d + 1)
     }
+    #[inline(always)]
     fn read(&mut self, e: Expr, inst: Id, frame: &[Id], d: u32) -> Option<Id> {
         self.p.tick(d)?;
         let packed = self.t.try_packed_uncached(e as usize)?;
@@ -410,6 +411,17 @@ impl Core<'_> {
         if let Some(&v) = self.p.imported.get(&key) {
             return Some(v);
         }
+        self.read_miss(key, packed, frame, d)
+    }
+    #[inline(never)]
+    fn read_miss(
+        &mut self,
+        key: (Id, Expr, Id),
+        packed: PackedNode,
+        frame: &[Id],
+        d: u32,
+    ) -> Option<Id> {
+        let (inst, e, _) = key;
         let node = self.t.view_packed(&packed);
         let (k, a, b) = match node {
             NodeView::Sort(l) => (SORT, self.level_at(l, inst, d + 1)?, 0),
