@@ -231,7 +231,7 @@ struct ContextImage {
     extensions_loaded: bool,
     epoch: usize,
     records: lean_meta::Records,
-    enabled: crate::elab::PersistentMap<Name, usize>,
+    enabled: crate::elab::PersistentMap<Name, crate::elab::command_state::RealizationsEnabled>,
     barriers: Vec<Arc<Vec<Name>>>,
     selection: Selection,
     template: usize,
