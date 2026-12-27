@@ -188,6 +188,73 @@ TOML
   fi
 )
 
+# Building an executable never rebuilds a cached dependency that has no C output:
+# it falls back to the launcher with a reason instead. A dependency built from
+# source with C output stays cached and native across subsequent edits.
+mkdir "$work/cached-dep" "$work/dep-fresh" "$work/fresh-dep-exe"
+cp lean-toolchain "$work/cached-dep/"
+cp lean-toolchain "$work/dep-fresh/"
+cp lean-toolchain "$work/fresh-dep-exe/"
+(
+  cd "$work/cached-dep"
+  cat >lakefile.toml <<TOML
+name = "cached_dep"
+[[require]]
+name = "dep"
+git = "$work/dep"
+rev = "main"
+[[lean_exe]]
+name = "hello"
+root = "Main"
+TOML
+  printf '%s\n' 'import Dep' 'def main : IO Unit := IO.println other' >Main.lean
+  "$work/release/bin/lake" update
+  "$leap" --offline -j 2 build hello >cached-dep.log 2>&1
+  grep -Fq 'Dependencies cached' cached-dep.log
+  if grep -Fq 'Built Dep' cached-dep.log; then
+    echo 'rebuilt cached dependency for executable' >&2
+    cat cached-dep.log >&2
+    exit 1
+  fi
+  grep -Fq 'warning: Main: using the launcher because dependency dep is cached without C output' cached-dep.log
+  launcher
+  test "$("$file")" = '1'
+)
+(
+  cd "$work/dep-fresh"
+  printf '%s\n' 'name = "dep_fresh"' '[[lean_lib]]' 'name = "DepFresh"' >lakefile.toml
+  echo 'def freshVal := 42' >DepFresh.lean
+  git init -q -b main
+  git add .
+  git -c user.name=test -c user.email=test@example.org commit -qm dep-fresh
+  cd "$work/fresh-dep-exe"
+  cat >lakefile.toml <<TOML
+name = "fresh_dep_exe"
+[[require]]
+name = "dep_fresh"
+git = "$work/dep-fresh"
+rev = "main"
+[[lean_exe]]
+name = "hello"
+root = "Main"
+TOML
+  printf '%s\n' 'import DepFresh' 'def main : IO Unit := IO.println freshVal' >Main.lean
+  "$work/release/bin/lake" update
+  "$leap" --offline -j 2 build hello
+  if launcher; then echo 'expected native executable for freshly built dependency' >&2; exit 1; fi
+  test "$("$file")" = '42'
+  printf '%s\n' 'import DepFresh' 'def main : IO Unit := IO.println (freshVal + 1)' >Main.lean
+  "$leap" --offline -j 2 build hello >fresh-edit.log 2>&1
+  grep -Fq 'Dependencies cached' fresh-edit.log
+  if grep -Fq 'Built DepFresh' fresh-edit.log; then
+    echo 'rebuilt cached dependency with reusable C output' >&2
+    cat fresh-edit.log >&2
+    exit 1
+  fi
+  if launcher; then echo 'expected native executable after editing root over cached dep with C' >&2; exit 1; fi
+  test "$("$file")" = '43'
+)
+
 # An external archive, a raw object and a stripped link. Check that the kit
 # alone is enough and that an object edit invalidates the previously linked file.
 mkdir "$work/foreign"
