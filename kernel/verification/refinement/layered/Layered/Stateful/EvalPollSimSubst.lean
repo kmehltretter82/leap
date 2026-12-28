@@ -839,7 +839,7 @@ private abbrev UnannotatedLoopIn :=
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      Bool × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure ×
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure ×
   inductive.Gadgets × U32 × inductive.Gadgets × U32
 
 private theorem inductive_unannotated_loop_flat_src
@@ -853,7 +853,7 @@ private theorem inductive_unannotated_loop_flat_src
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
     (b4 : Bool) (o3 : Option nbe.Failure) (g : inductive.Gadgets) (ty : U32)
     (gadgets : inductive.Gadgets) (e1 : U32) {out : U32}
@@ -861,24 +861,24 @@ private theorem inductive_unannotated_loop_flat_src
     (ht : TermStoreWF t.scope)
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1
-      i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1).eval
+      i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1).eval
       (Twin.Body.Kernel.inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1
-        i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1).entry q = Result.ok (out, rest)) :
+        i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1).entry q = Result.ok (out, rest)) :
     inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1
-      i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 = Result.ok out := by
+      i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 = Result.ok out := by
   rw [Twin.Body.Kernel.inductive.unannotated_loop.eq_body] at run
   let spec (_ : Unit) (p : UnannotatedLoopIn) (start : Cursor pureSignature) (res : U32) (finish : Cursor pureSignature) :=
     let (t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1, i1, i2, i3, b2, a, b3, i4,
-      v4, threshold, region, fps, keys, closures, poolProbes, retry, o2, b4, o3, g, ty, gadgets, e1) := p
+      v4, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, g, ty, gadgets, e1) := p
     (∃ used, start = used ++ finish) ∧
       (TermStoreWF t.scope → AllReplies (LegalReply pureClosures own) start →
         inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4
-          v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 = Result.ok res)
+          v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 = Result.ok res)
   apply (Body.mutual_spec (spec := spec) _ ?_ ()
-    (t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1, i1, i2, i3, b2, a, b3, i4, v4, threshold, region, fps, keys, closures, poolProbes, retry, o2, b4, o3, g, ty, gadgets, e1)
+    (t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1, i1, i2, i3, b2, a, b3, i4, v4, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, g, ty, gadgets, e1)
     q out rest run).2 ht legal
   intro _ p calls ih start value finish run
-  rcases p with ⟨t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1, i1, i2, i3, b2, a, b3, i4, v4, threshold, region, fps, keys, closures, poolProbes, retry, o2, b4, o3, g, ty, gadgets, e1⟩
+  rcases p with ⟨t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, cf, o, b1, n, wideInference, wideRemaining, o1, i1, i2, i3, b2, a, b3, i4, v4, threshold, region, fps, keys, closures, spineSearch, retry, o2, b4, o3, g, ty, gadgets, e1⟩
   have consumed := fun j x q w mid c => (ih j x q w mid c).1
   refine ⟨member_prefix consumed _ _ run, ?_⟩
   intro ht legal

@@ -4866,7 +4866,7 @@ theorem store_default_quiet {p : Nat} {tls : ThreadLocal p} :
       pruned_cache := pc0, exact_vars := emptyHashMap _ _, sparse_envs := emptyHashMap _ _,
       sparse_keys := { slots := alloc.vec.Vec.new _, len := 0#usize, limit := 0#usize, shift := 64#u32, filler := 0#u32 },
       complete_envs := emptyUnitTable,
-      sparse_bytes := 0#usize, speculative := false, first_pass := 0#usize, wide := none,
+      sparse_bytes := 0#usize, speculative := false, discarded_peak := 0#usize, wide := none,
       support := { live := 0#usize, peak := 0#usize }, lists := alloc.vec.Vec.new _, lists_bytes := 0#usize,
       list1 := { slots := alloc.vec.Vec.new _, len := 0#usize, limit := 0#usize, shift := 64#u32, filler := 0#u32 },
       list2 := { slots := alloc.vec.Vec.new _, len := 0#usize, limit := 0#usize, shift := 64#u32, filler := 0#u32 },
@@ -5497,7 +5497,7 @@ theorem quietEval_engine_new {cfg : limits.Config} {p : Nat} {tls : ThreadLocal 
       region_at := core.num.Usize.MAX, region := none,
       dropped_whnf_fps := emptyHashMap U64 Unit, region_subst_keys := emptyHashMap U32 U64,
       closures := emptyHashMap (Bool × U32 × nbe.EnvId × U32) nbe.V,
-      pool_probes := false, retry := none, probe := none, aborted := false, failure := none }
+      spine_search := .Bounded, retry := none, probe := none, aborted := false, failure := none }
   have hok_inj : ∀ {α : Type} {x y : α}, Result.ok x = Result.ok y → x = y := fun {α} {x} {y} h => by
     have h1 : Result.ok x ⦃ z => z = x ⦄ := (WP.spec_ok x).mpr rfl
     rw [h] at h1; exact ((WP.spec_ok y).mp h1).symm
@@ -6342,7 +6342,7 @@ private abbrev witnessStore (s : nbe.Store) : nbe.Store :=
 
 private abbrev witnessFeatures (en : nbe.Engine) : nbe.Engine :=
   { en with
-    native := nbe.Native.OnDemand, wide_inference := true, pool_probes := true,
+    native := nbe.Native.OnDemand, wide_inference := true, spine_search := .Pooled,
     wide_remaining := if core.option.Option.is_some en.s.wide then 0#u32 else en.wide_remaining }
 
 private theorem witnessFeatures_eq (en : nbe.Engine) :
@@ -6352,6 +6352,10 @@ private theorem witnessFeatures_eq (en : nbe.Engine) :
   unfold nbe.Engine.enable_wide_inference witnessFeatures
   dsimp only
   split <;> rw [bind_ok] <;> rfl
+
+private theorem witnessExpiry (en : nbe.Engine) : ∃ b, en.spine_probe_exhausted = Result.ok b := by
+  unfold nbe.Engine.spine_probe_exhausted
+  cases en.spine_search <;> exact ⟨_, rfl⟩
 
 theorem quietEval_check_declaration_good {p : Nat} {tls : ThreadLocal p}
     (t : term.Terms) (env1 : env.Environment) (s : nbe.Store)
@@ -6530,7 +6534,7 @@ theorem quietEval_check_declaration_good {p : Nat} {tls : ThreadLocal p}
   apply QuietEval.bind (QuietEval.lift (v := ()) (by simp [massert]))
   obtain ⟨_, checkpoint⟩ := witness_checkpoint t
   apply QuietEval.bind (QuietEval.lift checkpoint)
-  apply QuietEval.bind (a := (t, witnessStore en4.s, envDeclDef 1#u32, none, .Ok ()))
+  apply QuietEval.bind (a := (t, witnessStore en4.s, envDeclDef 1#u32, witnessLimits, none, none, .Ok ()))
   · rw [Body.Kernel.check.check_declaration_loop.eq_body]
     apply QuietEval.ofMutual
     dsimp only
@@ -6553,22 +6557,22 @@ theorem quietEval_check_declaration_good {p : Nat} {tls : ThreadLocal p}
     apply MQuietEval.bind (MQuietEval.ofBody hchk_typed)
     apply MQuietEval.bind (MQuietEval.lift (v := core.result.Result.Ok ()) (by
       unfold limits.Budget.finish; simp [en4, en3, en2, en1, en_start, b0]))
+    obtain ⟨_, expiry⟩ := witnessExpiry en4
+    apply MQuietEval.bind (MQuietEval.lift expiry)
     apply MQuietEval.bind (MQuietEval.lift (v := none) (by
       unfold nbe.Engine.impl.wanted; simp [en4, en3, en2, en1, en_start, hwant0]))
     apply MQuietEval.bind (a := .inl (t, witnessStore en4.s, none, .Ok ()))
     · apply MQuietEval.bind (MQuietEval.lift (v := false) (by simp [limits.Budget.frames_exhausted, en4, en3, en2, en1, en_start, b0]))
       apply MQuietEval.bind (MQuietEval.lift (v := (t, witnessStore en4.s)) (by simp [nbe.Engine.into_parts, en4, en3, en2, en1, en_start, ht0]))
-      apply MQuietEval.bind (a := .inl (witnessStore en4.s))
-      · rw [dite_eq_right (by decide)]
-        apply MQuietEval.bind (a := core.result.Result.Ok ())
-        · exact MQuietEval.lift rfl
-        apply MQuietEval.bind (MQuietEval.lift (v := false) (rfl))
-        exact MQuietEval.lift rfl
-      · exact MQuietEval.lift (by simp only [bind_ok])
-    · apply MQuietEval.bind (a := .inr (t, witnessStore en4.s, envDeclDef 1#u32, none, .Ok ()))
+      apply MQuietEval.bind (a := .inl (t, witnessStore en4.s, none, .Ok ()))
+      · exact MQuietEval.lift rfl
+      · exact MQuietEval.lift rfl
+    · apply MQuietEval.bind (a := .inr (t, witnessStore en4.s, envDeclDef 1#u32, witnessLimits, none, none, .Ok ()))
       · exact MQuietEval.lift rfl
       exact MQuietEval.lift rfl
-  · apply QuietEval.bind (QuietEval.lift (v := witnessStore en4.s) rfl)
+  · apply QuietEval.bind (a := (t, witnessStore en4.s, none, .Ok ()))
+    · exact QuietEval.lift rfl
+    apply QuietEval.bind (QuietEval.lift (v := witnessStore en4.s) rfl)
     apply QuietEval.bind (QuietEval.lift (v := core.result.Result.Ok ()) rfl)
     exact QuietEval.lift rfl
 
@@ -8451,7 +8455,7 @@ private theorem quietEval_check_decl_bad_wrap {p : Nat} {tls : ThreadLocal p}
   apply QuietEval.bind (QuietEval.lift (v := ()) (by simp [massert]))
   obtain ⟨_, checkpoint⟩ := witness_checkpoint t
   apply QuietEval.bind (QuietEval.lift checkpoint)
-  apply QuietEval.bind (a := (t2, witnessStore en4.s, envDeclDef 0#u32, none, .Err (error_ast.Error.Invalid diag0)))
+  apply QuietEval.bind (a := (t2, witnessStore en4.s, envDeclDef 0#u32, witnessLimits, none, none, .Err (error_ast.Error.Invalid diag0)))
   · rw [Body.Kernel.check.check_declaration_loop.eq_body]
     apply QuietEval.ofMutual; dsimp only
     apply MQuietEval.bind (MQuietEval.lift (v := fb) hfr)
@@ -8471,26 +8475,27 @@ private theorem quietEval_check_decl_bad_wrap {p : Nat} {tls : ThreadLocal p}
     apply MQuietEval.bind (MQuietEval.ofBody hchk_typed)
     apply MQuietEval.bind (MQuietEval.lift (v := core.result.Result.Err (error_ast.Error.Invalid diag0)) (by
       unfold limits.Budget.finish; simp [hreached]))
+    obtain ⟨_, expiry⟩ := witnessExpiry en4
+    apply MQuietEval.bind (MQuietEval.lift expiry)
     apply MQuietEval.bind (MQuietEval.lift (v := none) (by
       unfold nbe.Engine.impl.wanted; simp [hwant]))
     apply MQuietEval.bind (a := .inl (t2, witnessStore en4.s, none, .Err (error_ast.Error.Invalid diag0)))
     · apply MQuietEval.bind (MQuietEval.lift (v := false) (by simp [limits.Budget.frames_exhausted, hreached]))
       apply MQuietEval.bind (MQuietEval.lift (v := (t2, witnessStore en4.s)) rfl)
-      apply MQuietEval.bind (a := .inl (witnessStore en4.s))
-      · rw [dite_eq_right (by decide)]
-        apply MQuietEval.bind (a := core.result.Result.Err (error_ast.Error.Invalid diag0))
+      apply MQuietEval.bind (a := .inl (t2, witnessStore en4.s, none, .Err (error_ast.Error.Invalid diag0)))
+      · apply MQuietEval.bind (MQuietEval.lift (v := .inr (witnessStore en4.s)) (by
+          simp [core.option.Option.is_none, check.retry_limit, error.ErrorDiagnostic.exception,
+            error.ErrorDiagnostic.diagnostic, hdiag0_exc, hspec, bind_ok]))
+        apply MQuietEval.bind (a := .inl (witnessStore en4.s))
         · exact MQuietEval.lift rfl
-        apply MQuietEval.bind (MQuietEval.lift (v := false) (by
-          simp [core.result.Result.is_err_and,
-            check.check_declaration.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ErrorDiagnosticBool.call_once,
-            check.retry_limit, error.ErrorDiagnostic.exception, error.ErrorDiagnostic.diagnostic,
-            hdiag0_exc, hspec, bind_ok]))
-        exact MQuietEval.lift rfl
-      · exact MQuietEval.lift (by simp only [bind_ok])
-    · apply MQuietEval.bind (a := .inr (t2, witnessStore en4.s, envDeclDef 0#u32, none, .Err (error_ast.Error.Invalid diag0)))
+        exact MQuietEval.lift (by simp only [bind_ok]; rfl)
+      · exact MQuietEval.lift rfl
+    · apply MQuietEval.bind (a := .inr (t2, witnessStore en4.s, envDeclDef 0#u32, witnessLimits, none, none, .Err (error_ast.Error.Invalid diag0)))
       · exact MQuietEval.lift rfl
       exact MQuietEval.lift rfl
-  · apply QuietEval.bind (QuietEval.lift (v := witnessStore en4.s) rfl)
+  · apply QuietEval.bind (a := (t2, witnessStore en4.s, none, .Err (error_ast.Error.Invalid diag0)))
+    · exact QuietEval.lift rfl
+    apply QuietEval.bind (QuietEval.lift (v := witnessStore en4.s) rfl)
     apply QuietEval.bind (a := core.result.Result.Err (error_ast.Error.Invalid diag))
     · apply QuietEval.bind (a := error_ast.Error.Invalid diag0)
       · unfold Body.Kernel.check.declaration_error
@@ -9213,11 +9218,11 @@ private theorem wp_spec_ok {α : Type} {r : Result α} {P : α → Prop}
   | div => rw [hr] at h; exact False.elim (WP.spec_div.mp h)
 
 private abbrev witnessFinish (s : nbe.Store) : nbe.Store :=
-  { s with first_pass := 0#usize, support := { live := 0#usize, peak := 0#usize } }
+  { s with discarded_peak := 0#usize, support := { live := 0#usize, peak := 0#usize } }
 
 private theorem quietEval_finish_job_size {p : Nat} {tls : ThreadLocal p} (s : nbe.Store) :
     QuietEval tls (Body.Kernel.nbe.Store.finish_job_size s)
-      (core.cmp.impls.OrdUsize.max 1000000000#usize s.first_pass, witnessFinish s) := by
+      (core.cmp.impls.OrdUsize.max 1000000000#usize s.discarded_peak, witnessFinish s) := by
   unfold Body.Kernel.nbe.Store.finish_job_size
   apply QuietEval.bind (QuietEval.read .storeSize s 1000000000#usize (by simp [QuietCursorOK]))
   exact QuietEval.lift (by simp only [lift, nbe.wide.Usage.Insts.CoreDefaultDefault.default, bind_ok]; rfl)
@@ -9383,7 +9388,7 @@ theorem quietEval_check_one_good {p : Nat} {tls : ThreadLocal p}
     t env1 { s with generation := some 1#u64 } (storeInitFields_set_gen1 hs)
     packedSlice extraSlice hp_priv he_priv hpack hextra hcc hp_len hp0 hp1 hpacked_bl hu0 hu1 hu_bl
   obtain ⟨ls, hls⟩ := nbe_store_live_size_ok hsize (witnessFinish s1)
-  obtain ⟨budget1, hdec⟩ := checkingBudget_decide_release budget lb ls s1.first_pass hmax hbytes hbase
+  obtain ⟨budget1, hdec⟩ := checkingBudget_decide_release budget lb ls s1.discarded_peak hmax hbytes hbase
   obtain ⟨s2, hs2⟩ := quietEval_store_release_values (tls := tls) (witnessFinish s1)
   obtain ⟨t2, ht2⟩ := quietEval_terms_rewind_noop (tls := tls) t cp
     hbl_pos hpk_bl hcp_pk hcp_ex hcp_la hcp_wm hcp_na hcp_st hcp_lv
@@ -9478,7 +9483,7 @@ theorem quietEval_check_one_bad {p : Nat} {tls : ThreadLocal p}
     hpacked_bl hp_base0 hp_none1 hp_tail hs_bl hh_packed hh_min hh_priv hh_tail hh_base
     hm_priv hm_tail hm_base hl_bl hl_get0 hl_none1 hl_tail hn_bl hn_tail hn0 hn1
   obtain ⟨ls, hls⟩ := nbe_store_live_size_ok hsize (witnessFinish s1)
-  obtain ⟨budget1, hdec⟩ := checkingBudget_decide_release budget lb ls s1.first_pass hmax hbytes hbase
+  obtain ⟨budget1, hdec⟩ := checkingBudget_decide_release budget lb ls s1.discarded_peak hmax hbytes hbase
   obtain ⟨s2, hs2, _⟩ := store_default_quiet (tls := tls)
   refine ⟨t1, s2, budget1, ?_⟩
   unfold Body.Kernel.parse.check_one

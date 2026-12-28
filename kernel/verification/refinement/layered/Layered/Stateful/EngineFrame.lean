@@ -3618,14 +3618,14 @@ private theorem bind_loop0_terms_frame_aux (self : check.Checker) (e : env.Envir
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32) (b4 : Bool)
     (o3 : Option nbe.Failure) (o4 : Option inductive.Gadgets) (lambda : Bool)
     (first last first1 last1 lo : U32) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
       check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
+        i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
       TermsPhysOK t → LocalsIn v1 t.scope → body.val < termLen t.scope →
       TermsPhysOK out.1 ∧ TermsPrefix t out.1 ∧ out.2.val < termLen out.1.scope ∧
       (∀ {names}, TermNamesIn t names → TermNamesIn out.1 names) := by
@@ -3677,16 +3677,16 @@ check.Checker.bind_loop0`, step by step as `Check.bind_loop0_ok` (`Check/Bind.le
 `v1`), in range by `hloc` carried along the prefix (`termLen_le_of_prefix`);
 `terms_abstract_range_terms_frame` and `terms_node_terms_frame`. -/
 theorem checker_bind_loop0_terms_frame (self : check.Checker) :
-    ∀ iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda
+    ∀ iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda
       first last first1 last1 lo (out : term.Terms × U32),
       check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda first last first1 last1 lo = .ok out →
+        i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo = .ok out →
       TermsPhysOK t → LocalsIn v1 t.scope → body.val < termLen t.scope →
       TermsPhysOK out.1 ∧ TermsPrefix t out.1 ∧ out.2.val < termLen out.1.scope := by
-  intro iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4
+  intro iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4
     body lambda first last first1 last1 lo out h ht hloc hbody
   obtain ⟨post, hpre, bound, _⟩ := bind_loop0_terms_frame_aux self e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
-    i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 lambda first last first1 last1 lo iter t body out h ht hloc hbody
+    i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 lambda first last first1 last1 lo iter t body out h ht hloc hbody
   exact ⟨post, hpre, bound⟩
 
 /-- The `Checker::bind` variable loop keeps `TermsPhysOK`, the prefix and the body's bound, in the
@@ -3702,13 +3702,13 @@ private theorem bind_loop1_terms_frame_aux (self : check.Checker) (e : env.Envir
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32) (b4 : Bool)
     (o3 : Option nbe.Failure) (lambda : Bool) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32)) (t : term.Terms) (body : U32)
       (out : term.Terms × U32),
       check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda = Result.ok out →
+        i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda = Result.ok out →
       TermsPhysOK t → LocalsIn v1 t.scope → body.val < termLen t.scope →
       (∀ x ∈ iter.iter.slice.val, x.val < termLen t.scope) →
       TermsPhysOK out.1 ∧ TermsPrefix t out.1 ∧ out.2.val < termLen out.1.scope ∧
@@ -3786,17 +3786,17 @@ check.Checker.bind_loop1`, step by step as `Check.bind_loop1_ok` (`Check/Bind.le
 `view_node` reads a cell; `terms_abstract_free_terms_frame` and `terms_node_terms_frame`, local types
 from `hloc` as in `checker_bind_loop0_terms_frame`. -/
 theorem checker_bind_loop1_terms_frame (self : check.Checker) :
-    ∀ iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda
+    ∀ iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda
       (out : term.Terms × U32),
       check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
-        i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda = .ok out →
+        i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda = .ok out →
       TermsPhysOK t → LocalsIn v1 t.scope → body.val < termLen t.scope →
       (∀ x ∈ iter.iter.slice.val, x.val < termLen t.scope) →
       TermsPhysOK out.1 ∧ TermsPrefix t out.1 ∧ out.2.val < termLen out.1.scope := by
-  intro iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda
+  intro iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3 i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda
     out h ht hloc hbody hvars
   obtain ⟨post, hpre, bound, _⟩ := bind_loop1_terms_frame_aux self e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i2 i3 i4 b2 a b3
-    i5 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 lambda iter t body out h ht hloc hbody hvars
+    i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 lambda iter t body out h ht hloc hbody hvars
   exact ⟨post, hpre, bound⟩
 
 open Lean Elab Tactic Meta in

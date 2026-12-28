@@ -1515,7 +1515,8 @@ impl<C: Core> Elab<C> {
             el.exported
         };
         let private_proof = async_theorem && export == crate::modules::Exported::Absent;
-        let main = (crate::env::Const { name, lparams: el.lparams.clone(), ty, kind, unsafe_: mods.arg(5).nargs() > 0 }, export, None, None);
+        // Theorems cannot be unsafe in Lean (including `Prop`-valued `unsafe instance`, which stock Lean elaborates as `thmInfo` with `isUnsafe = false`).
+        let main = (crate::env::Const { name, lparams: el.lparams.clone(), ty, kind, unsafe_: !theorem && mods.arg(5).nargs() > 0 }, export, None, None);
         let mut consts = Vec::new();
         let [before, after] = self.drain_aux_decls_around(el.aux_before);
         let main_at = before.len();

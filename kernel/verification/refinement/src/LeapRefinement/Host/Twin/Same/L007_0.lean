@@ -4,15 +4,19 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L007_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L001_0
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L001_7
+public import LeapRefinement.Host.Twin.Same.L003_2
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_0
 public import LeapRefinement.Host.Twin.Same.L004_6
 public import LeapRefinement.Host.Twin.Same.L004_7
+public import LeapRefinement.Host.Twin.Same.L005_3
 public import LeapRefinement.Host.Twin.Same.L006_0
 public import LeapRefinement.Host.Twin.Same.L006_1
+public import LeapRefinement.Host.Twin.Same.L006_2
 public import LeapRefinement.Host.Twin.Same.L006_4
 public import LeapRefinement.Host.Twin.Same.L006_5
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -22,6 +26,7 @@ meta import LeapRefinement.Host.SameCores
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.check.Checker.is_whnf
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.check.Checker.new
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.check.rewind_pass
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.declaration.Input.valid_expr
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.declaration.identical.Equal.signature
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.declaration.identical.Fingerprints.expr_loop
@@ -31,5 +36,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.c
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.check_zero_rank_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.has_own_prefix_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.replace_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleShared3SliceU32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_0 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool.call_mut
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_0

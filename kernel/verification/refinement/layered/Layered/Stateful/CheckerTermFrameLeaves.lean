@@ -101,7 +101,7 @@ theorem heartbeat_frame {q rest : Cursor pureSignature}
   exact laws.sameStores (a := en.t) (b := en'.t) (by rw [ht]) (by rw [ht])
 
 /-- A returning generated run of `nbe.Engine.charge_probe` keeps the frame, with no recursion-mode
-guard: it moves only the budget, probe, aborted and failure slots. -/
+guard: only the budget, spine search, probe, abort flag and failure can change. -/
 theorem charge_probe_frame {q rest : Cursor pureSignature}
     {en en' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     (laws : CheckerTermFrame keeps)

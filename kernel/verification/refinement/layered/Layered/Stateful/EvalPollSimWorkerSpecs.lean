@@ -1,3 +1,4 @@
+import Model.ProofParts
 import Layered.Nbe.Physical.WideInferTwin
 import Layered.Nbe.WideDispatch
 import Layered.Nbe.Probe
@@ -5250,18 +5251,21 @@ private theorem worker_probe_kept {en next : nbe.Engine} {r : core.result.Result
   | some left =>
     simp only [h] at ret
     split at ret
-    · obtain ⟨d, msg, ret⟩ := bind_eq_ok ret
-      obtain ⟨⟨_, last⟩, failRun, ret⟩ := bind_eq_ok ret
-      cases Result.ok_injective ret
-      refine kept.trans ⟨?_, ?_, (nbe.Engine.fail.key_kept _ _ _ _ _ failRun rfl).2⟩
-      · intro t ht h
-        refine (nbe.Engine.fail.phys_kept t _ _ _ _ failRun ht h ?_).2
-        intro f conv
-        cases Result.ok_injective conv
-        exact diagnostic_str_fact t msg
-      intro ctx ht hk h
-      refine (nbe.Engine.fail.names_kept ctx _ _ _ _ failRun ht hk h ?_).2
-      exact fun _ conv => names_from_error conv
+    · obtain ⟨⟨mode, expired⟩, search, ret⟩ := bind_eq_ok ret
+      cases expired
+      all_goals
+        obtain ⟨d, msg, ret⟩ := bind_eq_ok ret
+        obtain ⟨⟨_, last⟩, failRun, ret⟩ := bind_eq_ok ret
+        cases Result.ok_injective ret
+        refine kept.trans ⟨?_, ?_, (nbe.Engine.fail.key_kept _ _ _ _ _ failRun rfl).2⟩
+        · intro t ht h
+          refine (nbe.Engine.fail.phys_kept t _ _ _ _ failRun ht h ?_).2
+          intro f conv
+          cases Result.ok_injective conv
+          exact diagnostic_str_fact t msg
+        intro ctx ht hk h
+        refine (nbe.Engine.fail.names_kept ctx _ _ _ _ failRun ht hk h ?_).2
+        exact fun _ conv => names_from_error conv
     obtain ⟨_, _, ret⟩ := bind_eq_ok ret
     cases Result.ok_injective ret
     exact kept
@@ -6716,7 +6720,8 @@ private theorem Worker.Engine.conv_spines (own : Option InputId) (t : term.Terms
   cases Result.ok_injective (MBody.evalWith_lift_ok run).1
   exact ⟨fun t ht h => (phys t ht h).2.1, fun ctx ht hk h => (names ctx ht hk h).2.1, key.2.1⟩
 
-private theorem Worker.Engine.probe_spines (own : Option InputId) (t : term.Terms) (ev : env.Environment)
+open scoped Model.ProofParts in
+start_proof Worker.Engine.probe_spines (own : Option InputId) (t : term.Terms) (ev : env.Environment)
     (c : synthetic.Context) (hst : StaticTransferWF t ev) (x : In Engine.probe_spines.index) :
     MBodySpec (workerSpec own t ev c) (workerSpec own t ev c Engine.probe_spines.index x)
       (members Engine.probe_spines.index x) := by
@@ -6729,6 +6734,36 @@ private theorem Worker.Engine.probe_spines (own : Option InputId) (t : term.Term
   · replace run := (evalWith_dite_pos probing).symm.trans run
     return_worker ih legal ready run
   replace run := (evalWith_dite_neg probing).symm.trans run
+  obtain ⟨⟨mode, full⟩, read, run⟩ := bind_lift_ok run
+  have same := Layered.Nbe.full_search_eq (before := en.spine_search) read
+  subst mode
+  obtain ⟨route, start, step, run⟩ := MBody.evalWith_bind_ok run
+  cases route
+  case inr pair =>
+    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
+    by_cases useFull : full = true
+    case neg =>
+      replace step := (evalWith_dite_neg useFull).symm.trans step
+      cases Result.ok_injective (MBody.evalWith_lift_ok step).1
+    replace step := (evalWith_dite_pos useFull).symm.trans step
+    obtain ⟨_, _, step⟩ := bind_lift_ok step
+    obtain ⟨rank, mid, inspect, step⟩ := bind_body_ok step
+    by_cases regular : rank.1 = 1#u8
+    case neg =>
+      replace step := (evalWith_dite_neg regular).symm.trans step
+      cases Result.ok_injective (MBody.evalWith_lift_ok step).1
+    replace step := (evalWith_dite_pos regular).symm.trans step
+    obtain ⟨⟨_, _⟩, _, call, done⟩ := MBody.evalWith_bind_ok step
+    cases Result.ok_injective (MBody.evalWith_lift_ok done).1
+    obtain ⟨_, cut⟩ := body_prefix _ _ inspect
+    have legal := allReplies_suffix (cut ▸ legal)
+    return_worker ih legal ready call
+
+open scoped Model.ProofParts in
+finish_proof Worker.Engine.probe_spines := by
+  obtain ⟨_, cut⟩ := member_prefix (fun i y a w b call => (ih i y a w b call).1) _ _ step
+  have legal := allReplies_suffix (cut ▸ legal)
+  clear step
   worker_result_frame en out
   worker_spine_start
   have tail := (ih _ _ _ _ _ loop).2 (allReplies_suffix (cut ▸ legal))
@@ -6826,7 +6861,11 @@ private theorem Worker.Engine.probe_spines_loop (own : Option InputId) (t : term
   by_cases aborted : first.aborted = true
   · rw [ite_eq_left aborted] at finish
     have cleared := kept.clearFailure
-    by_cases pooled : first.pool_probes = true
+    obtain ⟨⟨mode, flag⟩, read, finish⟩ := bind_eq_ok finish
+    have same := Layered.Nbe.pooled_search_eq (before := first.spine_search) read
+    subst mode
+    change (if flag = true then _ else _) = _ at finish
+    by_cases pooled : flag = true
     · rw [ite_eq_left pooled] at finish
       rcases Layered.Nbe.pooled_stop finish with rfl | ⟨_, rfl⟩ <;>
         cases Result.ok_injective routeEq <;>
@@ -9902,11 +9941,11 @@ private theorem worker_arith_compute (own : Option InputId) (t : term.Terms) (ev
     exact k2
 
 private theorem worker_arith_resume (own : Option InputId) (t : term.Terms) (ev : env.Environment)
-    (c : synthetic.Context) (hst : StaticTransferWF t ev) (op : native.Op) (probed : Bool)
+    (c : synthetic.Context) (hst : StaticTransferWF t ev) (op : native.Op) (saved : nbe.Engine × Bool) (probed : Bool)
     (r : core.result.Result (Option (WorkerBig × WorkerBig)) nbe.Fail) (en : nbe.Engine) :
     MBodySpec (workerSpec own t ev c)
       (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c en →
-        WorkerKept en out.2) (workerArithResume op probed (r, en)) := by
+        WorkerKept en out.2) (workerArithResume op saved probed (r, en)) := by
   intro calls ih q out rest run legal fixed
   unfold workerArithResume at run
   obtain ⟨s, reset, run⟩ := bind_lift_ok run
@@ -9949,7 +9988,7 @@ private theorem worker_arith_args (own : Option InputId) (t : term.Terms) (ev : 
   intro calls ih q out rest run legal fixed
   unfold workerArithArgs at run
   iterate 4 obtain ⟨_, _, run⟩ := bind_lift_ok run
-  obtain ⟨⟨en, _⟩, check, run⟩ := bind_lift_ok run
+  obtain ⟨⟨en, openArgs⟩, check, run⟩ := bind_lift_ok run
   have front : WorkerKept x.1 en ∧ TEUCFrame.holds t ev c en := by
     split at check
     case isTrue =>
@@ -9976,7 +10015,7 @@ private theorem worker_arith_args (own : Option InputId) (t : term.Terms) (ev : 
     ⟨fun t ht h => (post.2.1 t ht h).2, fun ctx ht hk h => (post.2.2.1 ctx ht hk h).2,
       (post.2.2.2 _ rfl).2⟩
   obtain ⟨_, cut⟩ := child.1
-  exact kept.trans (worker_arith_resume own t ev c hst op probed r first calls ih _ _ _ run
+  exact kept.trans (worker_arith_resume own t ev c hst op (en, openArgs) probed r first calls ih _ _ _ run
     (allReplies_suffix (cut ▸ legal)) post.1.2)
 
 private theorem Worker.Engine.native_arithmetic (own : Option InputId) (t : term.Terms) (ev : env.Environment)
