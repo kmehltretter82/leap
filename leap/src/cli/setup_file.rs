@@ -19,11 +19,11 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    BuildCfg, CliOptions, LeanFile, LogStream, NO_TARGETS_SPEC, OutputMode, PlanError, ProjectWork,
-    TempDir, Workspace, clean_lexical_path, fail, fail_usage, file_module, file_plan,
-    format_resolver_output, init_lean_patch_for_dir, load_manifest,
-    parse_one_define, print_leap_help, resolve_lean_file, toolchain_set,
-    use_toolchain, ws_imports_up_to_date,
+    BuildCfg, CliOptions, LeanFile, LeanShimInvocation, LogStream, NO_TARGETS_SPEC,
+    OutputMode, PlanError, ProjectWork, STDIN_DISPLAY_NAME, StdinSource, TempDir, Workspace,
+    clean_lexical_path, fail, fail_usage, file_module, file_plan, format_resolver_output,
+    init_lean_patch_for_dir, load_manifest, print_leap_help, resolve_lean_file, stdin_module_name,
+    toolchain_set, use_toolchain, ws_imports_up_to_date,
 };
 use crate::artifact::{Artifact, Hash};
 use crate::build::deps::{DependencySet, SetManifest};
@@ -495,88 +495,6 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
     0
 }
 
-/// Parsed single-file arguments to the `lean` shim (`[-D k=v]... [--setup FILE] [--load-dynlib FILE]... [--plugin FILE]... FILE`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct LeanShimArgs {
-    pub(super) defines: Vec<(String, String)>,
-    pub(super) setup: Option<PathBuf>,
-    pub(super) dynlibs: Vec<PathBuf>,
-    pub(super) plugins: Vec<PathBuf>,
-    pub(super) file: String,
-}
-
-/// Parse single-file `lean` invocations with optional `-D`, `--setup`, `--load-dynlib`, and `--plugin` flags.
-pub(super) fn parse_lean_shim_args(args: &[String]) -> Result<Option<LeanShimArgs>, String> {
-    let mut defines = Vec::new();
-    let mut setup: Option<PathBuf> = None;
-    let mut dynlibs = Vec::new();
-    let mut plugins = Vec::new();
-    let mut file: Option<String> = None;
-    let mut i = 0;
-    let mut end_opts = false;
-    while i < args.len() {
-        if !end_opts && args[i] == "--" {
-            end_opts = true;
-            i += 1;
-            continue;
-        }
-        if !end_opts {
-            if let Some(def) = parse_one_define(args, &mut i)? {
-                defines.push(def);
-                continue;
-            }
-            if args[i] == "--setup" {
-                let Some(v) = args.get(i + 1) else {
-                    return Err("expected a setup JSON file after `--setup`".to_owned());
-                };
-                setup = Some(PathBuf::from(v));
-                i += 2;
-                continue;
-            }
-            if let Some(v) = args[i].strip_prefix("--setup=") {
-                setup = Some(PathBuf::from(v));
-                i += 1;
-                continue;
-            }
-            if args[i] == "--load-dynlib" {
-                let Some(v) = args.get(i + 1) else {
-                    return Err("expected a library path after `--load-dynlib`".to_owned());
-                };
-                dynlibs.push(PathBuf::from(v));
-                i += 2;
-                continue;
-            }
-            if let Some(v) = args[i].strip_prefix("--load-dynlib=") {
-                dynlibs.push(PathBuf::from(v));
-                i += 1;
-                continue;
-            }
-            if args[i] == "--plugin" {
-                let Some(v) = args.get(i + 1) else {
-                    return Err("expected a plugin path after `--plugin`".to_owned());
-                };
-                plugins.push(PathBuf::from(v));
-                i += 2;
-                continue;
-            }
-            if let Some(v) = args[i].strip_prefix("--plugin=") {
-                plugins.push(PathBuf::from(v));
-                i += 1;
-                continue;
-            }
-            if args[i].starts_with('-') && args[i] != "-" {
-                return Ok(None);
-            }
-        }
-        if file.is_some() {
-            return Ok(None);
-        }
-        file = Some(args[i].clone());
-        i += 1;
-    }
-    Ok(file.map(|file| LeanShimArgs { defines, setup, dynlibs, plugins, file }))
-}
-
 /// Verified artifact entry extracted from `setup.importArts` via a complete [`DependencySet`].
 struct VerifiedImportArt {
     module: String,
@@ -763,8 +681,8 @@ fn verify_setup_import_arts(
     Ok((ordered, source_set.map(|(_, ds)| ds)))
 }
 
-/// `bin/lean --setup <setup.json> [--load-dynlib ...] [--plugin ...] [-D ...] <file>`.
-pub(super) fn run_lean_with_setup(args: &LeanShimArgs, cwd: &Path) -> i32 {
+/// `bin/lean --setup <setup.json> [--load-dynlib ...] [--plugin ...] [--stdin] [--json] [-D ...] [file]`.
+pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&StdinSource>, cwd: &Path) -> i32 {
     if !args.plugins.is_empty() {
         eprintln!(
             "error: `--plugin` ({}) is not supported by leap (leap compiles precompiled Lean modules against its own runtime)",
@@ -829,18 +747,27 @@ pub(super) fn run_lean_with_setup(args: &LeanShimArgs, cwd: &Path) -> i32 {
         }
     }
 
-    let resolved = resolve_lean_file(&args.file, cwd, false);
-    if !resolved.is_file() {
-        fail(&format!("{}: No such file or directory", args.file));
-    }
-    let file_lex = clean_lexical_path(&resolved);
-    let patch_dir = file_lex.parent().unwrap_or(cwd);
-    if let Err(e) = init_lean_patch_for_dir(patch_dir) {
+    let is_stdin = stdin_src.is_some();
+    let (file_lex, lean_name, patch_dir) = if let Some(src) = stdin_src {
+        let lex = clean_lexical_path(&src.path);
+        let name = args.file.as_deref().unwrap_or(STDIN_DISPLAY_NAME).to_owned();
+        (lex, name, cwd.to_path_buf())
+    } else {
+        let file = args.file.as_deref().expect("file path when not reading stdin");
+        let resolved = resolve_lean_file(file, cwd, false);
+        if !resolved.is_file() {
+            fail(&format!("{file}: No such file or directory"));
+        }
+        let lex = clean_lexical_path(&resolved);
+        let pdir = lex.parent().unwrap_or(cwd).to_path_buf();
+        (lex, file.to_owned(), pdir)
+    };
+    if let Err(e) = init_lean_patch_for_dir(&patch_dir) {
         fail(&e);
     }
 
     let (header_is_module, header_imports) =
-        match super::parse_raw_lean_file_header(&file_lex, &args.file, raw_max_errors, include_end_pos) {
+        match super::parse_raw_lean_file_header(&file_lex, &lean_name, raw_max_errors, include_end_pos, args.json) {
             Ok(p) => p,
             Err(code) => return code,
         };
@@ -876,7 +803,11 @@ pub(super) fn run_lean_with_setup(args: &LeanShimArgs, cwd: &Path) -> i32 {
     }
 
     let module_name = if setup.name.is_empty() {
-        super::raw_lean_module_name(&file_lex, |n| available.contains(n))
+        if is_stdin {
+            stdin_module_name(args.file.as_deref(), |n| available.contains(n))
+        } else {
+            super::raw_lean_module_name(&file_lex, |n| available.contains(n))
+        }
     } else {
         if available.contains(setup.name.as_str()) {
             eprintln!("error: setup module `{}` cannot also appear in its own importArts", setup.name);
@@ -918,7 +849,12 @@ pub(super) fn run_lean_with_setup(args: &LeanShimArgs, cwd: &Path) -> i32 {
     cfg.replay_deps = false;
     cfg.use_ansi = false;
     cfg.output = OutputMode::RawLean;
-    let lean_file = Some(LeanFile { name: &args.file, include_end_pos });
+    let lean_file = Some(LeanFile {
+        name: &lean_name,
+        include_end_pos,
+        json: args.json,
+        file_name_override: is_stdin.then_some(lean_name.as_str()),
+    });
     super::run_standalone_plan_build(
         &effective_set_dir,
         &plan,
@@ -950,7 +886,9 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let parsed = parse_lean_shim_args(&a).unwrap().unwrap();
+        let Some(super::super::LeanShimAction::Check(parsed)) = super::super::parse_lean_shim_args(&a).unwrap() else {
+            panic!("expected Check action");
+        };
         assert_eq!(parsed.setup, Some(PathBuf::from("s.json")));
         assert_eq!(parsed.dynlibs, vec![PathBuf::from("libfoo.so")]);
         assert!(parsed.plugins.is_empty());
@@ -961,11 +899,11 @@ mod tests {
                 ("pp.all".to_owned(), "true".to_owned()),
             ]
         );
-        assert_eq!(parsed.file, "Foo.lean");
+        assert_eq!(parsed.file.as_deref(), Some("Foo.lean"));
 
         let shim_bad: Vec<String> = ["-Dfoo", "Foo.lean"].into_iter().map(String::from).collect();
         assert_eq!(
-            parse_lean_shim_args(&shim_bad).unwrap_err(),
+            super::super::parse_lean_shim_args(&shim_bad).unwrap_err(),
             "invalid -D parameter, argument must contain '='"
         );
     }

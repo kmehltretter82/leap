@@ -102,6 +102,13 @@ fn publish_messages(out: &std::path::Path, top: &std::path::Path, module: &str, 
     if top != out { write_messages(&top.join(file), messages); }
 }
 
+fn publish_json_messages(out: &std::path::Path, top: &std::path::Path, module: &str, messages: &str) {
+    if messages.is_empty() { return; }
+    let file = format!("{module}.messages.json");
+    write_messages(&out.join(&file), messages);
+    if top != out { write_messages(&top.join(file), messages); }
+}
+
 /// The stages of a module's build, with their user instructions.
 #[derive(Default)]
 pub(super) struct Stages {
@@ -287,6 +294,41 @@ fn tracks_memory(inputs: &super::Inputs) -> bool {
         && !crate::elab::lean_meta::proof_child::every()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn lookup_check_only_hit(
+    cache: &super::user_cache::UserCache,
+    key: &crate::artifact::Hash,
+    m: &str,
+    source: &Path,
+    workspace: &Path,
+    leap_only: bool,
+    inputs: Option<&str>,
+    reject_stand_in: bool,
+    pref: Option<&crate::artifact::Hash>,
+    file_name_override: bool,
+    json_messages: bool,
+) -> Option<String> {
+    if file_name_override {
+        return None;
+    }
+    if let Some(messages) = cache.lookup_check_only(key, source, workspace, inputs) {
+        // Under `--json`, a cached entry with no messages has empty JSON output and hits the cache;
+        // one with messages needs elaboration so `SerialMessage` metadata (`kind`, `caption`,
+        // `keepFullRange`) is exact.
+        if json_messages && !messages.is_empty() {
+            return None;
+        }
+        return Some(messages);
+    }
+    let entry = cache.lookup_in_prefer(key, source, workspace, leap_only, pref, inputs)?;
+    if json_messages && !entry.messages.is_empty() {
+        return None;
+    }
+    if !super::executable::accepts(m, &entry.artifact) { return None; }
+    if reject_stand_in && super::user_cache::stand_in(cache, &entry) { return None; }
+    Some(entry.messages)
+}
+
 /// A build; with `lanes`, the shared dependency load of lanes forked from this process, whose exit code it returns,
 /// and in each lane, its share of the modules.
 #[allow(clippy::type_complexity)]
@@ -302,9 +344,14 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, no_user_cache, dynlibs, proof_times } = targets;
-    let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, no_user_cache) =
-        (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path, *no_user_cache);
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, file_name, json_messages, no_user_cache, dynlibs, check_only, proof_times } = targets;
+    let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, file_name, json_messages, no_user_cache, check_only) =
+        (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path, *file_name, *json_messages, *no_user_cache, *check_only);
+    let check_only = check_only
+        && matches!(inputs, super::Inputs::Plan { .. })
+        && !toolchain
+        && parser_bootstrap.is_none()
+        && run_main.is_none();
     for lib in dynlibs {
         if let Err(e) = lean_rt::capi::load_global_lazy(lib) {
             super::output::fatal_message(&format!("error loading library, {}: {e}", lib.display()));
@@ -467,8 +514,78 @@ fn build_with(
     // dependency set holds.
     let base = set.toolchain_key();
     let selected_build_count = selected[full_deps..].iter().filter(|&&build| build).count();
+    let check_only = check_only
+        && selected_build_count == 1
+        && (full_deps..layout.names.len())
+            .find(|&k| selected[k])
+            .is_some_and(|k| layout.imports[k].iter().all(|&(j, _)| j < layout.deps));
     // The bundled working set also applies to a program split off its toolchain above.
     let mut started_list = super::startup_files::prefetch(inputs, &set, &base, selected_build_count);
+    if check_only
+        && selected_build_count == 1
+        && !*startup_only
+        && !started_list.is_capture()
+        && let Some(cache_ref) = cache.as_ref()
+        && let Some(k) = (full_deps..layout.names.len()).find(|&k| selected[k])
+        && layout.imports[k].iter().all(|&(j, _)| j < layout.deps)
+    {
+        let m = &layout.names[k];
+        let module_key = module_cache_key(
+            &layout,
+            &base,
+            k,
+            settings.get(m).map_or("", |raw| raw.get()),
+            native_keys.get(m).map(|n| n.key.as_str()),
+        );
+        if let Some(key) = cache_key(&layout, &module_key, &set_hashes, k, |_| None) {
+            let inputs = native_keys.get(m).and_then(|n| n.inputs.as_deref());
+            let reject_stand_in = native_keys.get(m).is_some_and(|n| n.is_unverified()) && layout.oleans[k].is_none();
+            let pref = (!reject_stand_in).then(|| preferred_stand_ins.get(m)).flatten();
+            let is_only_target = only.first().is_some_and(|t| t == m);
+            let hit_messages = lookup_check_only_hit(
+                cache_ref,
+                &key,
+                m,
+                &layout.files[k],
+                &workspace,
+                leap_only,
+                inputs,
+                reject_stand_in,
+                pref,
+                file_name.is_some() && is_only_target,
+                json_messages.is_some() && is_only_target,
+            );
+            if let Some(messages) = hit_messages {
+                let line = json!({
+                    "module": m,
+                    "status": "built",
+                    "artifact": null,
+                    "cached": true,
+                    "onStandIns": false,
+                    "runtimeSwallowed": 0,
+                    "runtimeDeferred": 0,
+                    "instructions": {"load": 0, "parse": 0, "elaborate": 0, "compile": 0, "check": 0, "write": 0, "compare": 0, "standIn": 0, "standInCheck": 0, "total": 0},
+                    "coreTactics": {},
+                });
+                if let Some(lanes) = lanes.as_deref() {
+                    let lane_dir = lanes.root.join("0");
+                    output::create_dir_all(&lane_dir);
+                    publish_messages(&lane_dir, out, m, &messages);
+                    let stripe = Stripe::lane(lanes.checkpoints.clone(), 0, lanes.count);
+                    stripe.publish(k, &line);
+                    if let Ok(mut f) = std::fs::File::options().create(true).append(true).open(out.join("progress.jsonl")) {
+                        let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
+                    }
+                } else {
+                    publish_messages(out, out, m, &messages);
+                    output::write(out.join("status.jsonl"), format!("{line}\n"));
+                }
+                drop(kernel_worker);
+                drop(cache);
+                return Some(0);
+            }
+        }
+    }
     let mut precomputed_user_cache = None;
     let mut preselected_ws_kernel = None;
     let mut preselected_dep_sections: Option<Vec<(u32, crate::artifact::Hash)>> = None;
@@ -1474,61 +1591,111 @@ fn build_with(
             Status::Failed { stage: "stand-in", command: None, line: None, kind: None, reason: "a probe's import without source: stock's".into() }
         } else {
             let settings = settings.remove(m);
+            let is_only_target = only.first().is_some_and(|t| t == m);
+            let display_name = file_name.filter(|_| is_only_target);
+            let json_file = json_messages.filter(|_| is_only_target);
+            let mod_cache = if display_name.is_some() { None } else { cache.as_ref() };
             // The module's module key and key in the user's cache, and the cache's artifact of it.
-            let module_key = cache.as_ref().map(|_| module_cache_key(&layout, &base, k, settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(|n| n.key.as_str())));
+            let module_key = mod_cache.map(|_| module_cache_key(&layout, &base, k, settings.as_deref().map_or("", |raw| raw.get()), native_keys.get(m).map(|n| n.key.as_str())));
             // When any direct import is restored on a kernel-equivalent baseline substitute (`V_0` for `V_1`), `key`
             // names the baseline closure rather than the present imports, so entries marked `no_interface` (dynamic
             // `Lean.importModules`) must not reuse an exact-key hit over that baseline.
             let on_baseline = cx.artifacts.on_baseline_override(k);
             let key = module_key.as_ref().and_then(|module| cache_key(&layout, module, &set_hashes, k, |j| cx.artifacts.artifact(j)));
             let iface_key = module_key.as_ref().and_then(|module| cx.artifacts.interface_cache_key(k, module, layout.module[k]));
-            let hit = cache.as_ref().and_then(|cache| {
-                let reject_stand_in = native_keys.get(m).is_some_and(|k| k.is_unverified())
-                    && layout.oleans[k].is_none();
-                let pref = (!reject_stand_in)
-                    .then(|| preferred_stand_ins.get(m))
-                    .flatten();
+            let module_check_only = check_only
+                && !on_baseline
+                && cx.reference.is_none()
+                && super::executable::slot(m).is_none()
+                && only.iter().any(|t| t == m)
+                && !(full_deps..layout.names.len()).any(|j| j != k && layout.imports[j].iter().any(|&(imp, _)| imp == k));
+            let check_only_hit = if module_check_only
+                && let (Some(cache), Some(key)) = (mod_cache, &key)
+            {
                 let inputs = native_keys.get(m).and_then(|n| n.inputs.as_deref());
-                let try_key = |lookup_key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
-                    let entry = cache.lookup_in_prefer(lookup_key, &layout.files[k], &workspace, leap_only, pref, inputs)?;
-                    // Under `--olean-only`, never serve a cached stock `.olean` stand-in for a module with unverified
-                    // native libraries once stock Lake no longer considers that `.olean` up to date (e.g. after a C edit).
-                    if !super::executable::accepts(m, &entry.artifact) { return None; }
-                    if reject_stand_in && super::user_cache::stand_in(cache, &entry) {
-                        return None;
+                let reject_stand_in = native_keys.get(m).is_some_and(|n| n.is_unverified()) && layout.oleans[k].is_none();
+                let pref = (!reject_stand_in).then(|| preferred_stand_ins.get(m)).flatten();
+                lookup_check_only_hit(
+                    cache,
+                    key,
+                    m,
+                    &layout.files[k],
+                    &workspace,
+                    leap_only,
+                    inputs,
+                    reject_stand_in,
+                    pref,
+                    display_name.is_some(),
+                    json_file.is_some(),
+                )
+            } else {
+                None
+            };
+            let hit = if check_only_hit.is_some() {
+                None
+            } else {
+                mod_cache.and_then(|cache| {
+                    let reject_stand_in = native_keys.get(m).is_some_and(|k| k.is_unverified())
+                        && layout.oleans[k].is_none();
+                    let pref = (!reject_stand_in)
+                        .then(|| preferred_stand_ins.get(m))
+                        .flatten();
+                    let inputs = native_keys.get(m).and_then(|n| n.inputs.as_deref());
+                    let try_key = |lookup_key: &crate::artifact::Hash| -> Option<super::user_cache::Entry> {
+                        let entry = cache.lookup_in_prefer(lookup_key, &layout.files[k], &workspace, leap_only, pref, inputs)?;
+                        // Under `--json`, a cached entry with no messages has empty JSON output and hits the cache;
+                        // one with messages needs elaboration so `SerialMessage` metadata (`kind`, `caption`,
+                        // `keepFullRange`) is exact.
+                        if json_file.is_some() && !entry.messages.is_empty() {
+                            return None;
+                        }
+                        // Under `--olean-only`, never serve a cached stock `.olean` stand-in for a module with unverified
+                        // native libraries once stock Lake no longer considers that `.olean` up to date (e.g. after a C edit).
+                        if !super::executable::accepts(m, &entry.artifact) { return None; }
+                        if reject_stand_in && super::user_cache::stand_in(cache, &entry) {
+                            return None;
+                        }
+                        Some(entry)
+                    };
+                    if let Some(exact) = key.as_ref().and_then(try_key).filter(|e| !(on_baseline && e.no_interface)) {
+                        cache.fetch(&exact.artifact, &cx.artifacts.dir);
+                        Some((exact, false))
+                    } else if let Some(iface_hit) = iface_key.as_ref().and_then(try_key) {
+                        cache.fetch(&iface_hit.artifact, &cx.artifacts.dir);
+                        Some((iface_hit, true))
+                    } else {
+                        None
+                    }
+                })
+            };
+            let restored = if check_only_hit.is_some() {
+                None
+            } else {
+                hit.and_then(|(entry, from_iface)| {
+                    recovery.enter(m, Phase::Restore);
+                    let res = super::checkpoint::restore_artifact_from_cache_with_repack(
+                        &mut cx,
+                        mod_cache.expect("user cache").store(),
+                        k,
+                        m,
+                        &entry.artifact,
+                        from_iface,
+                    );
+                    recovery.leave();
+                    let (_, repacked) = res?;
+                    if let (Some(new_hash), Some(cache), Some(module), Some(exact), Some(ik)) =
+                        (repacked, mod_cache, &module_key, &key, &iface_key)
+                    {
+                        cache.record_repacked(module, exact, ik, &entry.artifact, &new_hash, &layout.files[k], &workspace, &cx.artifacts.dir, leap_only);
                     }
                     Some(entry)
-                };
-                if let Some(exact) = key.as_ref().and_then(try_key).filter(|e| !(on_baseline && e.no_interface)) {
-                    cache.fetch(&exact.artifact, &cx.artifacts.dir);
-                    Some((exact, false))
-                } else if let Some(iface_hit) = iface_key.as_ref().and_then(try_key) {
-                    cache.fetch(&iface_hit.artifact, &cx.artifacts.dir);
-                    Some((iface_hit, true))
-                } else {
-                    None
-                }
-            });
-            let restored = hit.and_then(|(entry, from_iface)| {
-                recovery.enter(m, Phase::Restore);
-                let res = super::checkpoint::restore_artifact_from_cache_with_repack(
-                    &mut cx,
-                    cache.as_ref().expect("user cache").store(),
-                    k,
-                    m,
-                    &entry.artifact,
-                    from_iface,
-                );
-                recovery.leave();
-                let (_, repacked) = res?;
-                if let (Some(new_hash), Some(cache), Some(module), Some(exact), Some(ik)) =
-                    (repacked, &cache, &module_key, &key, &iface_key)
-                {
-                    cache.record_repacked(module, exact, ik, &entry.artifact, &new_hash, &layout.files[k], &workspace, &cx.artifacts.dir, leap_only);
-                }
-                Some(entry)
-            });
-            if let Some(entry) = restored {
+                })
+            };
+            if let Some(messages) = check_only_hit {
+                publish_messages(&cx.out, top_out, m, &messages);
+                from_cache = true;
+                Status::Built { compared: None }
+            } else if let Some(entry) = restored {
                 // A conversion of stock's `.olean` the cache kept: from stock's `.olean`, as converted now.
                 from_olean_module = cache.as_ref().is_some_and(|cache| super::user_cache::stand_in(cache, &entry));
                 publish_messages(&cx.out, top_out, m, &entry.messages);
@@ -1645,7 +1812,7 @@ fn build_with(
                 recovery.enter(m, Phase::Build);
                 // Messages Lean code logged outside a module's commands are not the module's.
                 drop(cx.e.take_module_messages());
-                if cache.is_some() { crate::elab::lean_meta::record_file_reads(&mut cx.e); }
+                if mod_cache.is_some() { crate::elab::lean_meta::record_file_reads(&mut cx.e); }
                 let drop_export_after_start = !recovery::in_lane()
                     && run_main.is_none()
                     && (in_process_single || stripe.is_none() || lane.is_none())
@@ -1657,22 +1824,24 @@ fn build_with(
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
                 crate::elab::lean_meta::proof_child::enter_module(*proof_times, m, recovery::proofs_in_place() || failure.is_some_and(|f| f.in_place));
-                let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages);
+                let s = module(&mut cx, &layout.files[k], display_name, m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, module_check_only, &mut stages);
                 crate::elab::lean_meta::proof_child::end_if_child();
                 crate::elab::lean_meta::proof_child::leave_module(*proof_times, m, matches!(s, Status::Built { .. }));
-                let mut reads = if cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                let mut reads = if mod_cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 // Built in place of stock's file, which was not usable: another there may be.
                 if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
                     cx.e.leave_local_simp_scope(0);
                 }
                 // The module's messages (`M.messages`, `line:column: severity: text`), as Lean's build prints them.
-                let msgs = cx.e.take_module_messages();
+                let (msgs, json_msgs) = cx.e.take_module_messages_with_json(json_file);
                 let messages = if msgs.is_empty() { String::new() } else { msgs.join("\n") + "\n" };
                 publish_messages(&cx.out, top_out, m, &messages);
-                if let (Some(cache), Some(module), Some(key), Some(reads), Status::Built { .. }) = (&cache, &module_key, &key, &reads, &s)
-                    && let Ok(path_dependent) = embeds_source_path(&cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m)
-                {
+                if let Some(jmsgs) = json_msgs && !jmsgs.is_empty() {
+                    let jtext = jmsgs.join("\n") + "\n";
+                    publish_json_messages(&cx.out, top_out, m, &jtext);
+                }
+                if let (Some(cache), Some(module), Some(key), Some(reads), Status::Built { .. }) = (mod_cache, &module_key, &key, &reads, &s) {
                     // A module it imported dynamically outside its imports is one of the set's: no other is loaded. The
                     // toolchain's are in every key.
                     let toolchain_end = set.layers.map_or(set_hashes.len(), |l| l.toolchain).min(layout.deps);
@@ -1681,24 +1850,40 @@ fn build_with(
                         layout.names[..layout.deps].iter().zip(&set_hashes).skip(toolchain_end).filter(|(n, _)| names.contains(n.as_str()))
                             .map(|(n, &hash)| (n.clone(), hash)).collect()
                     });
-                    cache.record_module(
-                        module,
-                        key,
-                        iface_key.as_ref(),
-                        cx.artifacts.self_digests(k),
-                        &cx.artifacts.hash(k),
-                        &messages,
-                        &super::user_cache::Observed {
-                            files: reads,
-                            inputs: native_keys.get(m).and_then(|n| n.inputs.as_deref()),
-                            imported: imported.as_deref(),
-                            path_dependent,
-                        },
-                        &layout.files[k],
-                        &workspace,
-                        Some(m),
-                        &cx.artifacts.dir,
-                    );
+                    if module_check_only {
+                        cache.record_check_only(
+                            key,
+                            &messages,
+                            &super::user_cache::Observed {
+                                files: reads,
+                                inputs: native_keys.get(m).and_then(|n| n.inputs.as_deref()),
+                                imported: imported.as_deref(),
+                                path_dependent: true,
+                            },
+                            &layout.files[k],
+                            &workspace,
+                            Some(m),
+                        );
+                    } else if let Ok(path_dependent) = embeds_source_path(&cx.artifacts.dir, &cx.artifacts.hash(k), &messages, &layout.files[k], &workspace, m) {
+                        cache.record_module(
+                            module,
+                            key,
+                            iface_key.as_ref(),
+                            cx.artifacts.self_digests(k),
+                            &cx.artifacts.hash(k),
+                            &messages,
+                            &super::user_cache::Observed {
+                                files: reads,
+                                inputs: native_keys.get(m).and_then(|n| n.inputs.as_deref()),
+                                imported: imported.as_deref(),
+                                path_dependent,
+                            },
+                            &layout.files[k],
+                            &workspace,
+                            Some(m),
+                            &cx.artifacts.dir,
+                        );
+                    }
                 }
                 // `--run-main`: the elaborated module's `main`, before a stand-in replaces the module.
                 if let Some(args) = run_main && only.first().is_some_and(|t| t == m)
@@ -2164,11 +2349,20 @@ struct LoadedBaseSnapshot {
 }
 
 fn validate_visibility_line(line: &str) -> bool {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum VisComp {
-        Str(String),
-        Num(u64),
+    // The line is copied verbatim. Check each name component without owning its text.
+    struct VisComp;
+    impl serde::de::Visitor<'_> for VisComp {
+        type Value = Self;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a string or unsigned integer name component")
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self, E> { Ok(Self) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self, E> { Ok(Self) }
+    }
+    impl<'de> serde::Deserialize<'de> for VisComp {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Self)
+        }
     }
     #[derive(serde::Deserialize)]
     struct VisLine {
@@ -4093,7 +4287,7 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
 /// Build module `m` of the project: its header, then each command parsed with the parser state the commands
 /// before it left, elaborated, and its constants checked; then its output written and compared with stock's.
 #[allow(clippy::too_many_arguments)]
-fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, defer_program_inits: bool, stages: &mut Stages) -> Status {
+fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usize, stock: usize, start: usize, settings: Option<&str>, drop_export_after_start: bool, forget_lane_state: bool, defer_program_inits: bool, check_only: bool, stages: &mut Stages) -> Status {
     use crate::parse::module::Frontend;
     use crate::parse::parsers::Src;
     let mut mod_phase = crate::instr::raw();
@@ -4133,10 +4327,11 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     cx.e.file_text = fe.file.src.clone();
     (*cx.e.file_lines).clone_from(&fe.file.lines);
     let e = &mut cx.e;
+    let display = display_name.map(std::borrow::Cow::Borrowed).unwrap_or_else(|| file.to_string_lossy());
     // Lean.Language.parseHeader stops at a malformed header before processing
     // imports or commands. Retain the file map for the parser's diagnostics.
     if !fe.file.errors.is_empty() {
-        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(e, &file.to_string_lossy(), &text) {
+        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(e, &display, &text) {
             return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
         }
         for (pos, end, msg) in std::mem::take(&mut fe.file.errors) {
@@ -4155,7 +4350,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     // have no commands to elaborate: prepare header options without building the environment or running
     // imported initializers in the parent, so both happen once inside the forked program process.
     if defer_program_inits && cx.reference.is_none() && fe.file.pos as usize >= text.len() {
-        if let Err(reason) = crate::elab::lean_meta::prepare_program_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
+        if let Err(reason) = crate::elab::lean_meta::prepare_program_module(&mut cx.e, &display, &text, settings) {
             return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
         }
         return Status::Built { compared: None };
@@ -4185,7 +4380,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     // Lean's frontend stops at a header whose parse logged errors: they are the module's messages, and neither its
     // imports nor its commands are processed. The messages are positioned in the file without importing anything.
     if !fe.file.errors.is_empty() {
-        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(&mut cx.e, &file.to_string_lossy(), &text) {
+        if let Err(reason) = crate::elab::lean_meta::diagnostic_file(&mut cx.e, &display, &text) {
             drain_pending_begin(cx);
             return Status::Failed { stage: "parse", command: None, line: None, kind: None, reason };
         }
@@ -4205,7 +4400,7 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
-    if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &file.to_string_lossy(), &text, settings) {
+    if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &display, &text, settings) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
@@ -4907,16 +5102,20 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
         std::mem::forget(fe);
     }
     let e = &mut cx.e;
-    let mut entries = std::mem::take(&mut e.module_records);
     let own: rustc_hash::FxHashSet<crate::name::Name> = consts.iter().map(|c| c.name).collect();
-    // Extra dependencies come from the final environment: Lean commands may replace their extension state.
-    let uses = match e.extra_mod_uses_for_export(&mut order) {
-        Ok(uses) => uses,
-        Err(error) => return Status::Failed { stage: "write", command: None, line: None, kind: None, reason: message(e, error) },
+    let entries = if check_only {
+        Vec::new()
+    } else {
+        let mut entries = std::mem::take(&mut e.module_records);
+        // Extra dependencies come from the final environment: Lean commands may replace their extension state.
+        let uses = match e.extra_mod_uses_for_export(&mut order) {
+            Ok(uses) => uses,
+            Err(error) => return Status::Failed { stage: "write", command: None, line: None, kind: None, reason: message(e, error) },
+        };
+        entries.retain(|r| !matches!(r, crate::record::Record::ExtraModUse { .. }));
+        entries.extend(uses.into_iter().map(|(module, exported, meta)| crate::record::Record::ExtraModUse { module, exported, meta }));
+        module_records(e, entries, &own)
     };
-    entries.retain(|r| !matches!(r, crate::record::Record::ExtraModUse { .. }));
-    entries.extend(uses.into_iter().map(|(module, exported, meta)| crate::record::Record::ExtraModUse { module, exported, meta }));
-    let entries = module_records(e, entries, &own);
     if let Some(kernel) = &mut e.m.kernel {
         let i0 = crate::instr::count_with_workers();
         kernel.keep_module(&e.m.env, &own);
@@ -4939,22 +5138,27 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             return Status::Failed { stage: "check", command: None, line: None, kind: None, reason };
         }
     }
-    // The module's checked constants are what its exported entries are made from and what importers load: one Lean's
-    // environment kept as the preliminary constant of a declaration the kernel refused is `addAsAxiom`'s axiom (unless
-    // Lean code declared the name again). The kernel has the module's constants already.
-    for n in std::mem::take(&mut cx.e.refused_consts) {
-        let Some(c) = consts.iter().rev().find(|c| c.name == n) else { continue };
-        if cx.e.m.env.get(&cx.e.m.st, n).is_some_and(|e| e.ty != c.ty || e.lparams != c.lparams || cx.e.m.env.value(&cx.e.m.st, e) != cx.e.m.env.value(&cx.e.m.st, c)
-            || e.unsafe_ != c.unsafe_ || std::mem::discriminant(&e.kind) != std::mem::discriminant(&c.kind))
-        {
-            cx.e.m.install_checked_const(c.clone());
+    let region = if check_only {
+        Ok(None)
+    } else {
+        // The module's checked constants are what its exported entries are made from and what importers load: one Lean's
+        // environment kept as the preliminary constant of a declaration the kernel refused is `addAsAxiom`'s axiom (unless
+        // Lean code declared the name again). The kernel has the module's constants already.
+        for n in std::mem::take(&mut cx.e.refused_consts) {
+            let Some(c) = consts.iter().rev().find(|c| c.name == n) else { continue };
+            if cx.e.m.env.get(&cx.e.m.st, n).is_some_and(|e| e.ty != c.ty || e.lparams != c.lparams || cx.e.m.env.value(&cx.e.m.st, e) != cx.e.m.env.value(&cx.e.m.st, c)
+                || e.unsafe_ != c.unsafe_ || std::mem::discriminant(&e.kind) != std::mem::discriminant(&c.kind))
+            {
+                cx.e.m.install_checked_const(c.clone());
+            }
         }
-    }
-    let i0 = crate::instr::raw();
-    let names: Vec<crate::name::Name> = refs.iter().map(|c| c.name).collect();
-    let region = crate::elab::lean_meta::export_module_entries(&mut cx.e, &names, &order);
-    stages.write += delta(crate::instr::raw(), i0);
-    startup_phase("module export entries", &mut mod_phase);
+        let i0 = crate::instr::raw();
+        let names: Vec<crate::name::Name> = refs.iter().map(|c| c.name).collect();
+        let region = crate::elab::lean_meta::export_module_entries(&mut cx.e, &names, &order);
+        stages.write += delta(crate::instr::raw(), i0);
+        startup_phase("module export entries", &mut mod_phase);
+        region
+    };
     if !refs.is_empty() {
         let i0 = crate::instr::count_with_workers();
         let checked = cx.e.m.kernel.as_mut().expect("submitted kernel check").finish();
@@ -4973,6 +5177,30 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
     }
     if let Err(reason) = crate::elab::lean_meta::finish_profile(&mut cx.e, m) {
         return Status::Failed { stage: "write", command: None, line: None, kind: None, reason };
+    }
+    if check_only {
+        let i0 = crate::instr::count_with_workers();
+        let verified = match cx.e.m.kernel.as_mut().map(|kernel| kernel.verify_module()) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(error)) => {
+                let reason = match error {
+                    RequestError::Refused(reason) => reason,
+                    RequestError::Irreversible(reason) => {
+                        cx.retire_kernel(format!("irreversible kernel verify failure for {m}: {reason}"));
+                        reason
+                    }
+                };
+                Err(Status::Failed { stage: "check", command: None, line: None, kind: None, reason })
+            }
+            None => Err(Status::Failed { stage: "check", command: None, line: None, kind: None, reason: cx.unloaded.clone().unwrap_or_else(|| "no kernel".into()) }),
+        };
+        stages.check += delta(crate::instr::count_with_workers(), i0);
+        if let Err(status) = verified {
+            return status;
+        }
+        crate::elab::lean_meta::finish_terminal_lane_write(&mut cx.e, m);
+        startup_phase("module finish", &mut mod_phase);
+        return Status::Built { compared: None };
     }
     let refs: Vec<&crate::env::Const> = consts.iter().collect();
     let region = match region {
@@ -6489,6 +6717,17 @@ pub(super) struct CommandParser {
     aliases: std::sync::Arc<FxHashMap<Name, crate::parse::parsers::AliasInfo>>,
     text: std::sync::Arc<str>,
     journal: Option<ParserJournal>,
+    /// Cached transient scope for pending scope-only `ParserEffect`s (e.g. `open ... in` around `#eval`)
+    /// so repeated `pretty_print_category` calls inside one command do not re-apply scope activations.
+    pending_scope_cache: Option<(Vec<PendingScopeOp>, std::sync::Arc<crate::parse::engine::Scope>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingScopeOp {
+    Push,
+    Pop,
+    EndLocal(usize),
+    Activate(Name),
 }
 
 /// The parser state before the first effect a command applied at once, and the effects applied since.
@@ -6507,7 +6746,7 @@ impl CommandParser {
         aliases: std::sync::Arc<FxHashMap<Name, crate::parse::parsers::AliasInfo>>,
         text: std::sync::Arc<str>,
     ) -> Self {
-        Self { fe, ps, entries, boot, aliases, text, journal: None }
+        Self { fe, ps, entries, boot, aliases, text, journal: None, pending_scope_cache: None }
     }
     pub(super) fn into_parts(self) -> (Box<crate::parse::module::Frontend>, Box<crate::parse::parsers::Parsers>, Vec<(Option<Name>, crate::parse::state::Entry)>) {
         (self.fe, self.ps, self.entries)
@@ -6521,6 +6760,7 @@ impl CommandParser {
         self.run(e, selected).map(|_| ())
     }
     fn run(&mut self, e: &mut crate::elab::Elab<crate::meta::Meta>, effects: Vec<crate::elab::command::ParserEffect>) -> Result<Vec<(crate::parse::state::Entry, crate::parse::module::Kind)>, String> {
+        self.pending_scope_cache = None;
         let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
         let mut src = crate::parse::parsers::Src::new(e, boot);
         let registered = apply_parser_effects(&mut self.fe, &mut self.ps, &mut src, &mut self.entries, effects)?;
@@ -6587,9 +6827,51 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
         allow_fmt: &mut dyn FnMut(Name) -> bool,
     ) -> Option<Result<crate::elab::PrettyOut, String>> {
         use crate::elab::{PrettyMode, PrettyOut};
+        use crate::elab::command::ParserEffect;
         let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
+        let scope = if e.effects.parser.is_empty() {
+            self.fe.scope().clone()
+        } else {
+            // If a forwarded Lean command already applied parser effects to `self.fe` (`journal.is_some()`),
+            // `e.effects.parser` is no longer a clean suffix of `self.fe`; fall back to Lean.
+            if self.journal.is_some() {
+                return None;
+            }
+            let mut ops = Vec::with_capacity(e.effects.parser.len());
+            for p in &e.effects.parser {
+                match *p {
+                    ParserEffect::PushScope(_) => ops.push(PendingScopeOp::Push),
+                    ParserEffect::PopScope(_) => ops.push(PendingScopeOp::Pop),
+                    ParserEffect::EndLocalScope(d, _) => ops.push(PendingScopeOp::EndLocal(d)),
+                    ParserEffect::Activate(ns, _) => ops.push(PendingScopeOp::Activate(ns)),
+                    ParserEffect::Register(..) => return None,
+                }
+            }
+            if let Some((cached_ops, cached_scope)) = &self.pending_scope_cache
+                && *cached_ops == ops
+            {
+                cached_scope.clone()
+            } else {
+                let saved = self.fe.save();
+                {
+                    let mut src = crate::parse::parsers::Src::new(e, boot);
+                    for &op in &ops {
+                        match op {
+                            PendingScopeOp::Push => self.fe.push_scope(),
+                            PendingScopeOp::Pop => self.fe.pop_scope(),
+                            PendingScopeOp::EndLocal(d) => self.fe.end_local_scope(d),
+                            PendingScopeOp::Activate(ns) => self.fe.activate_with(&mut self.ps, &mut src, ns),
+                        }
+                    }
+                }
+                let scope = self.fe.scope().clone();
+                self.fe.restore(&saved);
+                self.pending_scope_cache = Some((ops, scope.clone()));
+                scope
+            }
+        };
         let mut src = crate::parse::parsers::Src::new(e, boot);
-        let tokens = &self.fe.scope().tokens;
+        let tokens = &scope.tokens;
         let fmt_opts = crate::pretty::formatter::Opts { unicode: opts.pp_unicode, indent: opts.indent };
         let res = match mode {
             PrettyMode::All => {
@@ -7409,6 +7691,19 @@ mod tests {
         f.build = None;
         f.stand_in = Some(Cause::Panic("stand-in failed".into()));
         assert!(!super::needs_dedicated_kernel(Some(&f), false, false, true));
+    }
+
+    #[test]
+    fn visibility_lines_require_string_or_unsigned_name_components() {
+        use super::validate_visibility_line;
+        assert!(validate_visibility_line(r#"{"module":false}"#));
+        assert!(validate_visibility_line(r#"{"module":true,"absent":[["α","\u0061",0]],"axioms":[[18446744073709551615]]}"#));
+        for component in ["-1", "1.5", "18446744073709551616", "true", "null", "[]", "{}"] {
+            for field in ["absent", "axioms"] {
+                let line = format!(r#"{{"module":true,"{field}":[["A",{component}]]}}"#);
+                assert!(!validate_visibility_line(&line), "{line}");
+            }
+        }
     }
 
     #[test]

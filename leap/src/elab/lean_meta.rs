@@ -9668,7 +9668,7 @@ impl<C: Core> Elab<C> {
             } else { severity };
             let text = msg.formatted().expect("without the meta layer every message is native").to_owned();
             let flags = super::log::MessageFlags { keep_full_range, ..Default::default() };
-            self.messages.push(Message { line, column, end: None, name: None, severity, silent: false, flags, text: text.into(), lean: None, reported: false });
+            self.messages.push(Message { line, column, end: None, name: None, kind: None, caption: None, severity, silent: false, flags, text: text.into(), lean: None, reported: false });
             return Ok(());
         };
         let rt = &mut meta.rt;

@@ -2590,3 +2590,214 @@ fn programs_have_the_callers_standard_streams() {
         }
     }
 }
+
+/// `leap env lean --stdin` and `lean --stdin` match stock `lean --stdin` across messages, virtual file names,
+/// exit codes, `--json`, `-D`, `--run`, workspace imports, and error cases (#1250).
+#[test]
+fn lean_stdin_matches_stock() {
+    use std::fs;
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let fixture = Project::temporary("lean_stdin");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_bin = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let stock_lean = stock_bin.join("lean");
+    let stock_lake = stock_bin.join("lake");
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    let leap_lean = shims.join("lean");
+    std::os::unix::fs::symlink(&leap, &leap_lean).unwrap();
+
+    // Minimal Lake workspace with one built library module, for testing `leap env lean --stdin` with workspace imports.
+    let make_ws = |dir: &std::path::Path| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(
+            dir.join("lakefile.toml"),
+            "name = \"app\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n",
+        ).unwrap();
+        fs::write(dir.join("Lib.lean"), "def libVal : Nat := 42\n").unwrap();
+    };
+    let ws_stock = root.join("ws_stock");
+    let ws_leap = root.join("ws_leap");
+    make_ws(&ws_stock);
+    make_ws(&ws_leap);
+
+    let run_build = |bin: &std::path::Path, cwd: &std::path::Path, is_leap: bool| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .arg("build")
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_TOOLCHAIN", toolchain_set())
+                .env("LEAP_BUILD_CACHE", run_cache());
+        }
+        let out = run_fixture_command(&mut cmd);
+        assert!(out.status.success(), "build in {} failed:\n{}\n{}", cwd.display(),
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    };
+    run_build(&stock_lake, &ws_stock, false);
+    run_build(&leap, &ws_leap, true);
+
+    let run_piped = |bin: &std::path::Path, cwd: &std::path::Path, args: &[&str], input: &[u8], is_leap: bool| -> (i32, String, String) {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_TOOLCHAIN", toolchain_set())
+                .env("LEAP_BUILD_CACHE", run_cache());
+        }
+        let mut child = cmd.spawn().expect("spawn lean");
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().expect("wait lean");
+        (
+            out.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let check_exact = |label: &str, args: &[&str], input: &str| {
+        let mut stock_args = vec!["env", "lean"];
+        stock_args.extend_from_slice(args);
+        let (sc, sout, serr) = run_piped(&stock_lake, &ws_stock, &stock_args, input.as_bytes(), false);
+        let (lc, lout, lerr) = run_piped(&leap, &ws_leap, &stock_args, input.as_bytes(), true);
+        assert_eq!((lc, &lout), (sc, &sout), "{label} (`leap env lean {args:?}`):\nstock stderr: {serr}\nleap stderr: {lerr}");
+        if sc == 0 {
+            assert!(lerr.is_empty(), "{label}: unexpected stderr: {lerr}");
+        }
+    };
+
+    check_exact("basic #check", &["--stdin"], "#check (1 : Nat)\n");
+    check_exact("type error", &["--stdin"], "def x : Nat := \"hi\"\n");
+    check_exact("warning", &["--stdin"], "theorem t : True := sorry\n");
+    check_exact("empty stdin", &["--stdin"], "");
+    check_exact("virtual filename", &["--stdin", "Foo/Bar.lean"], "def x : Nat := \"hi\"\n");
+    check_exact("virtual filename after --", &["--stdin", "--", "Foo/Bar.lean"], "def x : Nat := \"hi\"\n");
+    check_exact(
+        "getFileName and getMainModule default",
+        &["--stdin"],
+        "import Lean\nopen Lean Elab Command in #eval show CommandElabM Unit from do IO.println s!\"file={← getFileName} mod={← getMainModule}\"\n",
+    );
+    check_exact(
+        "getFileName and getMainModule virtual nonexistent",
+        &["--stdin", "Foo/Bar.lean"],
+        "import Lean\nopen Lean Elab Command in #eval show CommandElabM Unit from do IO.println s!\"file={← getFileName} mod={← getMainModule}\"\n",
+    );
+    check_exact(
+        "getFileName and getMainModule virtual existing file",
+        &["--stdin", "Lib.lean"],
+        "import Lean\nopen Lean Elab Command in #eval show CommandElabM Unit from do IO.println s!\"file={← getFileName} mod={← getMainModule}\"\n",
+    );
+    check_exact("-D pp.all=true", &["--stdin", "-D", "pp.all=true"], "#check (1 : Nat)\n");
+    check_exact("-D printMessageEndPos=true", &["--stdin", "-D", "printMessageEndPos=true"], "def x : Nat := \"hi\"\n");
+    check_exact("-D warningAsError=true", &["--stdin", "-D", "warningAsError=true"], "theorem t : True := sorry\n");
+    check_exact("workspace import", &["--stdin"], "import Lib\n#eval IO.println libVal\n");
+    check_exact("--stdin --run", &["--stdin", "--run"], "def main : IO Unit := IO.println \"hello\"\n");
+    check_exact(
+        "--stdin --run virtual + args",
+        &["--stdin", "--run", "v.lean", "a", "b"],
+        "def main (args : List String) : IO Unit := IO.println s!\"{args}\"\n",
+    );
+    check_exact(
+        "-D before --stdin --run",
+        &["-D", "pp.all=true", "--stdin", "--run"],
+        "#check (1 : Nat)\ndef main : IO Unit := IO.println \"ok\"\n",
+    );
+    check_exact(
+        "--stdin --run type error",
+        &["--stdin", "--run", "v.lean"],
+        "def bad : Nat := \"x\"\ndef main : IO Unit := IO.println \"no\"\n",
+    );
+    check_exact(
+        "--stdin --run reads EOF",
+        &["--stdin", "--run"],
+        "def main : IO Unit := do let s ← (← IO.getStdin).readToEnd; IO.println s!\"stdin={s.length}\"\n",
+    );
+
+    // `--json` exact match (info, warning with kind, named error, `#eval`, error with endPos, and `--json --stdin --run`).
+    let json_src = "set_option linter.unusedVariables true\ndef f (x : Nat) := 1\n#check (1 : Nat)\n#eval IO.println \"hello\"\ndef bad : Nat := \"x\"\ndef unk := noSuchThing\n";
+    check_exact("--stdin --json", &["--stdin", "--json"], json_src);
+    check_exact("--stdin virtual --json", &["--stdin", "Foo/Bar.lean", "--json"], "def bad : Nat := \"x\"\n");
+    check_exact("--json --stdin --run", &["--json", "--stdin", "--run"], "#check (1 : Nat)\ndef main : IO Unit := IO.println \"ok\"\n");
+
+    // Ordinary file with `--json`: clean file hits UserCache cleanly; file with warning still emits exact `kind`
+    // even when already in UserCache.
+    check_exact("ordinary clean file --json (1st)", &["--json", "Lib.lean"], "");
+    check_exact("ordinary clean file --json (cached)", &["--json", "Lib.lean"], "");
+    for dir in [&ws_stock, &ws_leap] {
+        fs::write(dir.join("Warn.lean"), "set_option linter.unusedVariables true\ndef w (x : Nat) := 1\n").unwrap();
+    }
+    check_exact("ordinary warn file --json (1st)", &["--json", "Warn.lean"], "");
+    check_exact("ordinary warn file --json (2nd)", &["--json", "Warn.lean"], "");
+
+    // File before `--run` matches stock glibc `getopt_long`: `--run` takes its file from after `--run`.
+    for dir in [&ws_stock, &ws_leap] {
+        fs::write(dir.join("ScriptA.lean"), "def main (args : List String) : IO Unit := IO.println s!\"A={args}\"\n").unwrap();
+    }
+    check_exact("file before --run with script after", &["Lib.lean", "--run", "ScriptA.lean", "arg1"], "");
+    check_exact("--stdin file before --run", &["--stdin", "Lib.lean", "--run"], "def x : Nat := \"hi\"\n");
+    let (lc, _, _) = run_piped(&leap, &ws_leap, &["env", "lean", "Lib.lean", "--run"], b"", true);
+    assert_eq!(lc, 1);
+
+    // `LEAP_STDIN_FILE` must not leak to `--stdin --run` programs or nested `lean --stdin` invocations.
+    let nested_script = format!(
+        "def main : IO Unit := do\n  \
+         let leaked ← IO.getEnv \"LEAP_STDIN_FILE\"\n  \
+         IO.println s!\"leaked={{leaked}}\"\n  \
+         let child ← IO.Process.spawn {{ cmd := \"{}\", args := #[\"--stdin\"], stdin := .piped, stdout := .piped, stderr := .piped }}\n  \
+         let child ← do\n    \
+           let (stdin, child) ← child.takeStdin\n    \
+           stdin.putStr \"#eval IO.println 777\\n\"\n    \
+           stdin.flush\n    \
+           pure child\n  \
+         let out ← child.stdout.readToEnd\n  \
+         let code ← child.wait\n  \
+         IO.println s!\"nested={{code}}:{{out}}\"\n",
+        leap_lean.display()
+    );
+    let (lc, lout, lerr) = run_piped(&leap, &ws_leap, &["env", "lean", "--stdin", "--run"], nested_script.as_bytes(), true);
+    assert_eq!((lc, lerr.as_str()), (0, ""), "nested --stdin failed: stdout={lout}\nstderr={lerr}");
+    assert_eq!(lout, "leaked=none\nnested=0:777\n\n");
+
+    // Direct `lean` shim (`lean --stdin`) outside a workspace, plus a repeat `--json` run on a standalone file whose
+    // message carries a tag (exercises the standalone `--check-only` cache lookup path).
+    let empty = root.join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let (sc, sout, _) = run_piped(&stock_lean, &empty, &["--stdin"], b"#check (1 : Nat)\n", false);
+    let (lc, lout, lerr) = run_piped(&leap_lean, &empty, &["--stdin"], b"#check (1 : Nat)\n", true);
+    assert_eq!((lc, lout, lerr), (sc, sout, String::new()));
+
+    let standalone_warn = empty.join("StandaloneWarn.lean");
+    fs::write(&standalone_warn, "set_option linter.unusedVariables true\ndef sw (x : Nat) := 1\n").unwrap();
+    let (sc, sout, _) = run_piped(&stock_lean, &empty, &["--json", "StandaloneWarn.lean"], b"", false);
+    assert!(sout.contains("\"kind\":\"linter.unusedVariables\""), "expected tagged JSON from stock: {sout}");
+    for run in ["1st", "2nd"] {
+        let (lc, lout, lerr) = run_piped(&leap_lean, &empty, &["--json", "StandaloneWarn.lean"], b"", true);
+        assert_eq!((lc, &lout), (sc, &sout), "standalone warn --json ({run}): stderr={lerr}");
+        assert!(lerr.is_empty(), "standalone warn --json ({run}) unexpected stderr: {lerr}");
+    }
+
+    // Error & edge cases: >1 positional fails, `--stdin --version` exits 0, `--run --stdin` treats `--stdin` as file.
+    let (lc, _, _) = run_piped(&leap, &ws_leap, &["env", "lean", "--stdin", "a.lean", "b.lean"], b"#check 1\n", true);
+    assert_eq!(lc, 1);
+    let (lc, lout, _) = run_piped(&leap, &ws_leap, &["env", "lean", "--stdin", "--version"], b"", true);
+    assert_eq!(lc, 0);
+    assert!(lout.contains("Lean (version "), "unexpected version: {lout}");
+    let (lc, _, _) = run_piped(&leap, &ws_leap, &["env", "lean", "--run", "--stdin"], b"def main : IO Unit := pure ()\n", true);
+    assert_eq!(lc, 1);
+}
