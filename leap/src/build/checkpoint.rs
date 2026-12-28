@@ -4904,7 +4904,14 @@ impl<'a> Zygote<'a> {
         let number = self.restages;
         let image = self.root.join(format!("kernel-{number}.image"));
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-        let swap_worker = self.remaining_unpublished() > 1 && !self.has_reachable_ws_preinstalled();
+        // Publish even small dependency images for later builds. Loading one back into this
+        // build only pays off when the live worker has accumulated enough replayed sections.
+        let remaining = self.remaining_unpublished();
+        let swap_worker = remaining > 1 && should_swap_worker_on_capture(
+            !self.has_reachable_ws_preinstalled(),
+            remaining,
+            replayed,
+        );
         let snapshot_replayed_len = self.cx.e.m.kernel_replayed.len();
         let manifest = {
             let installed = self.cx.e.m.kernel.as_ref().unwrap().installed_sections();
@@ -5087,7 +5094,7 @@ impl<'a> Zygote<'a> {
         // and abandoned staging directories are swept safely on later builds.
         let image = staging.dir.join(format!("kernel-{number}.image"));
         let start = (crate::instr::count_with_workers(), crate::instr::cycles_with_workers());
-        let swap_worker = should_swap_worker_on_ws_capture(
+        let swap_worker = should_swap_worker_on_capture(
             !self.has_reachable_ws_preinstalled(),
             self.remaining_unpublished(),
             replayed,
@@ -8656,7 +8663,7 @@ pub(super) fn save_parser_report(dir: &Path, module: &str, report: &str) {
 
 /// The bytes of kernel sections a zygote's kernel worker replays before it restages ([`Zygote::restage_kernel`]):
 /// `LEAP_KERNEL_RESTAGE_BYTES`, which `bench/restage-check.sh` and the fixture build tests set small to restage every few
-/// modules, or by default 128 MiB when more than one module remains unpublished.
+/// modules, or by default 32 MiB when more than one module remains unpublished.
 fn restage_threshold(remaining: usize) -> Option<u64> {
     if let Ok(v) = std::env::var("LEAP_KERNEL_RESTAGE_BYTES") {
         Some(v.parse().expect("LEAP_KERNEL_RESTAGE_BYTES is a number of bytes"))
@@ -9243,16 +9250,24 @@ mod stand_in_validation_tests {
     }
 
     #[test]
-    fn ws_capture_refuses_worker_swap_while_preinstalled_modules_remain_unverified() {
+    fn capture_refuses_worker_swap_while_preinstalled_modules_remain_unverified() {
         let large_replayed = 256 << 20;
         // Partial-image capture with unverified preinstalled modules still pending must never swap workers
         // (and drain `kernel_replayed`), so a delayed stale preinstalled module still falls back intact.
-        assert!(!should_swap_worker_on_ws_capture(false, 4, large_replayed));
-        assert!(!should_swap_worker_on_ws_capture(false, 2, large_replayed));
+        assert!(!should_swap_worker_on_capture(false, 4, large_replayed));
+        assert!(!should_swap_worker_on_capture(false, 2, large_replayed));
         // Once all preinstalled modules are verified (or none existed), swapping obeys `restage_threshold`.
-        assert!(should_swap_worker_on_ws_capture(true, 4, large_replayed));
-        assert!(!should_swap_worker_on_ws_capture(true, 1, large_replayed));
-        assert!(!should_swap_worker_on_ws_capture(true, 4, 1 << 20));
+        assert!(should_swap_worker_on_capture(true, 4, large_replayed));
+        assert!(!should_swap_worker_on_capture(true, 1, large_replayed));
+        assert!(!should_swap_worker_on_capture(true, 4, 1 << 20));
+    }
+
+    #[test]
+    fn small_dependency_capture_keeps_the_live_worker_until_the_restage_threshold() {
+        let remaining = 10;
+        let threshold = restage_threshold(remaining).unwrap();
+        assert!(!should_swap_worker_on_capture(true, remaining, threshold - 1));
+        assert!(should_swap_worker_on_capture(true, remaining, threshold));
     }
 
     #[test]
@@ -9942,10 +9957,10 @@ fn ws_capture_worker_ready(at_shutdown: bool, retiring: impl FnOnce() -> bool) -
     at_shutdown || !retiring()
 }
 
-/// Whether an asynchronous workspace-prefix image capture may swap the live kernel worker (draining
+/// Whether an asynchronous dependency or workspace image capture may swap the live kernel worker (draining
 /// `kernel_replayed`): forbidden while any preinstalled workspace modules remain unverified, because a
 /// delayed verification failure must still be able to replay every settled delta module on fallback.
-fn should_swap_worker_on_ws_capture(preinstalled_empty: bool, remaining_unpublished: usize, replayed_bytes: u64) -> bool {
+fn should_swap_worker_on_capture(preinstalled_empty: bool, remaining_unpublished: usize, replayed_bytes: u64) -> bool {
     preinstalled_empty && restage_threshold(remaining_unpublished).is_some_and(|t| replayed_bytes >= t)
 }
 

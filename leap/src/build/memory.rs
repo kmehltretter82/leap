@@ -100,7 +100,7 @@ fn cheap(pid: u32, parent: Option<u32>) -> io::Result<Result<Cheap, Process>> {
     // same mappings, even for PSS. A normal fork has a distinct mm and apportions shared pages.
     const PF_FORKNOEXEC: u64 = 0x40;
     if let Some(parent) = parent && flags & PF_FORKNOEXEC != 0 {
-        if leap_sys::process::shares_vm(pid, parent)? {
+        if leap_sys::process::shares_vm(leap_sys::procfs::pid(pid)?, leap_sys::procfs::pid(parent)?)? {
             row.shared_vm_with = Some(parent);
             row.rss = Some(0);
             row.private = Some(0);
@@ -315,8 +315,10 @@ impl Recorder {
         recorder
     }
 
-    /// A sample of `pid`'s tree.
+    /// A sample of the tree of `pid`, this process or a child not reaped. Its processes have the numbers of `/proc`
+    /// ([`leap_sys::procfs`]).
     pub(super) fn sample(&mut self, pid: u32) -> Memory {
+        let pid = leap_sys::procfs::number(pid).expect("the process in /proc");
         let walks = (self.file_pss.walks, self.file_pss.walk_time);
         let (memory, tree, processes) = capture(pid, &mut self.file_pss, self.module.is_some());
         self.peaks.smaps_walks += self.file_pss.walks - walks.0;
@@ -374,8 +376,9 @@ impl Tracker {
         let mut recorder = Recorder::new(out, true);
         #[cfg(target_os = "linux")]
         {
-            let pid = std::process::id();
-            if let Ok(Ok(c)) = cheap(pid, None) {
+            if let Ok(pid) = leap_sys::procfs::own_number()
+                && let Ok(Ok(c)) = cheap(pid, None)
+            {
                 let rollup = Rollup { file_pss: c.file_rss, private: 0, anon: c.anon };
                 recorder.file_pss.last.insert(pid, (rollup, Instant::now(), FILE_PSS_INTERVAL));
             }
@@ -546,10 +549,10 @@ mod tests {
     #[test]
     fn a_shared_mm_is_counted_once_and_a_fork_has_its_own_pss() {
         let _guard = CLONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let parent = std::process::id();
+        let parent = leap_sys::procfs::own_number().unwrap();
         for shared in [true, false] {
             let (mut child, mut tx) = leap_sys::process::clone_wait_child(shared).unwrap();
-            let row = read(child.pid(), Some(parent), &mut FilePss::default(), true);
+            let row = leap_sys::procfs::number(child.pid()).and_then(|pid| read(pid, Some(parent), &mut FilePss::default(), true));
             let _ = tx.write_all(b"x");
             drop(tx);
             wait_child_or_fail(&mut child, CHILD_TIMEOUT);
@@ -569,7 +572,7 @@ mod tests {
         let _guard = CLONE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (mut child, mut req_tx, mut written_rx) = leap_sys::process::clone_dirty_writer_child(WRITTEN).unwrap();
         let mut file_pss = FilePss::default();
-        let pid = child.pid();
+        let pid = leap_sys::procfs::number(child.pid()).unwrap();
         let mut private = |walk| read(pid, None, &mut file_pss, walk).unwrap().private.unwrap();
         let before = private(true);
         req_tx.write_all(b"x").unwrap();

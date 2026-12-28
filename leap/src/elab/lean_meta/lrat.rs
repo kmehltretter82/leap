@@ -122,28 +122,28 @@ impl Parser<'_> {
     fn actions(&mut self) -> Parsed<Obj<Proof>> {
         let binary = matches!(self.peek()?, b'a' | b'd');
         let mut lists = Lists::default();
-        let mut actions = Obj::<Array<_>>::empty();
+        let mut actions = Vec::with_capacity((self.bytes.len() / 24).min(1 << 20));
         while self.pos < self.bytes.len() {
             if binary {
-                actions = actions.push(self.binary_action(&mut lists)?);
+                actions.push(self.binary_action(&mut lists)?);
                 continue;
             }
-            if self.peek()? == b'c' {
+            if self.bytes[self.pos] == b'c' {
                 while self.pos < self.bytes.len() && !matches!(self.bytes[self.pos], b'\r' | b'\n') {
                     self.pos += 1;
                 }
             } else {
-                actions = actions.push(self.text_action(&mut lists)?);
+                actions.push(self.text_action(&mut lists)?);
             }
             self.skip_newline()?;
         }
-        Ok(actions)
+        Ok(finish(&mut actions))
     }
 
-    #[inline]
+    #[inline(always)]
     fn skip_newline(&mut self) -> Parsed<()> {
         // skipByteChar LF <|> skipString CRLF reports the second alternative's mismatch.
-        if self.peek()? == b'\n' {
+        if self.bytes.get(self.pos) == Some(&b'\n') {
             self.pos += 1;
             Ok(())
         } else {
@@ -158,9 +158,18 @@ impl Parser<'_> {
         }
     }
 
+    #[inline(always)]
     fn binary_lit(&mut self) -> Parsed<i64> {
-        let mut n = 0u32;
-        let mut shift = 0;
+        let b0 = self.take()?;
+        if b0 == 0 {
+            return Err("Invalid zero byte in literal".into());
+        }
+        if b0 < 128 {
+            let magnitude = i64::from(b0 >> 1);
+            return Ok(if b0 & 1 == 0 { magnitude } else { -magnitude });
+        }
+        let mut n = u32::from(b0 & 127);
+        let mut shift = 7;
         loop {
             let b = self.take()?;
             if shift == 28 && b > 15 {
@@ -178,6 +187,7 @@ impl Parser<'_> {
         }
     }
 
+    #[inline(always)]
     fn binary_pos(&mut self) -> Parsed<Obj<Nat>> {
         let n = self.binary_lit()?;
         if n <= 0 {
@@ -222,6 +232,84 @@ impl Parser<'_> {
             }
             b => Err(format!("Expected a or d got: {b}").into()),
         }
+    }
+
+    /// Fast path for a positive decimal integer (`<= 17` digits, fits in `u64`) followed immediately
+    /// by `' '`. Leaves `self.pos` unchanged and returns `None` on anything else so the exact slow
+    /// path handles big integers, zero terminators, and parse errors identically to stock Lean.
+    #[inline(always)]
+    fn fast_pos_space(&mut self) -> Option<Obj<Nat>> {
+        let bytes = self.bytes;
+        let mut i = self.pos;
+        let b0 = *bytes.get(i)?;
+        if !b0.is_ascii_digit() {
+            return None;
+        }
+        if b0 == b'0' && !bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        let mut v = u64::from(b0 - b'0');
+        i += 1;
+        let limit = (self.pos + 18).min(bytes.len());
+        while i < limit {
+            let b = bytes[i];
+            if b.is_ascii_digit() {
+                v = v * 10 + u64::from(b - b'0');
+                i += 1;
+            } else if b == b' ' {
+                if v == 0 {
+                    return None;
+                }
+                self.pos = i + 1;
+                return Some(Obj::of_u64(v));
+            } else {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Fast path for a signed nonzero decimal literal (`<= 8` digits, always fits in a small `i32`
+    /// `Int`) followed immediately by `' '`. Leaves `self.pos` unchanged on any fallback case.
+    #[inline(always)]
+    fn fast_lit_space(&mut self) -> Option<Obj<Any>> {
+        let bytes = self.bytes;
+        let mut i = self.pos;
+        let mut b = *bytes.get(i)?;
+        let neg = if b == b'-' {
+            i += 1;
+            b = *bytes.get(i)?;
+            true
+        } else {
+            false
+        };
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        if b == b'0' && !bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
+        let start_digits = i;
+        let mut v = u32::from(b - b'0');
+        i += 1;
+        let limit = (start_digits + 9).min(bytes.len());
+        while i < limit {
+            let c = bytes[i];
+            if c.is_ascii_digit() {
+                v = v * 10 + u32::from(c - b'0');
+                i += 1;
+            } else if c == b' ' {
+                if v == 0 {
+                    return None;
+                }
+                self.pos = i + 1;
+                let sv = if neg { -(v as i32) } else { v as i32 };
+                return Some(Obj::of_i64(i64::from(sv)).erase());
+            } else {
+                return None;
+            }
+        }
+        None
     }
 
     fn positive(&mut self) -> Parsed<Obj<Nat>> {
@@ -279,27 +367,69 @@ impl Parser<'_> {
         Ok(finish(items))
     }
 
+    #[inline]
+    fn text_ids(&mut self, ids: &mut Vec<Obj<Nat>>) -> Parsed<Obj<Ids>> {
+        while let Some(id) = self.fast_pos_space() {
+            ids.push(id);
+        }
+        // Any non-digit, or a lone `0` not followed by another digit, always fails `attempt(positive)`
+        // and rewinds `self.pos`, ending the list without entering the slow path.
+        if let Some(&b) = self.bytes.get(self.pos) {
+            if b.is_ascii_digit() && !(b == b'0' && !self.bytes.get(self.pos + 1).is_some_and(u8::is_ascii_digit)) {
+                return self.text_list(ids, Self::positive);
+            }
+        }
+        Ok(finish(ids))
+    }
+
+    #[inline]
+    fn text_clause(&mut self, lits: &mut Vec<Obj<Any>>) -> Parsed<Obj<Array<Any>>> {
+        while let Some(lit) = self.fast_lit_space() {
+            lits.push(lit);
+        }
+        if let Some(&b) = self.bytes.get(self.pos) {
+            if (b.is_ascii_digit() && !(b == b'0' && !self.bytes.get(self.pos + 1).is_some_and(u8::is_ascii_digit)))
+                || b == b'-'
+            {
+                return self.text_list(lits, Self::text_lit);
+            }
+        }
+        Ok(finish(lits))
+    }
+
     fn resolution(&mut self, ids: &mut Vec<Obj<Nat>>) -> Parsed<Obj<Resolution>> {
         self.skip(b'-')?;
-        let id = self.positive()?;
-        self.skip(b' ')?;
-        Ok(Obj::pair(id, self.text_list(ids, Self::positive)?))
+        let id = match self.fast_pos_space() {
+            Some(id) => id,
+            None => {
+                let id = self.positive()?;
+                self.skip(b' ')?;
+                id
+            }
+        };
+        Ok(Obj::pair(id, self.text_ids(ids)?))
     }
 
     fn text_action(&mut self, lists: &mut Lists) -> Parsed<Obj<Action>> {
-        let id = self.positive()?;
-        self.skip(b' ')?;
+        let id = match self.fast_pos_space() {
+            Some(id) => id,
+            None => {
+                let id = self.positive()?;
+                self.skip(b' ')?;
+                id
+            }
+        };
         if self.peek()? == b'd' {
             self.pos += 1;
             self.skip(b' ')?;
-            let ids = self.text_list(&mut lists.ids, Self::positive)?;
+            let ids = self.text_ids(&mut lists.ids)?;
             self.skip(b'0')?;
             return Ok(Obj::<Action>::del(ids));
         }
-        let clause = self.text_list(&mut lists.clause, Self::text_lit)?;
+        let clause = self.text_clause(&mut lists.clause)?;
         self.skip(b'0')?;
         self.skip(b' ')?;
-        let rup = self.text_list(&mut lists.ids, Self::positive)?;
+        let rup = self.text_ids(&mut lists.ids)?;
         while self.bytes.get(self.pos) == Some(&b'-') {
             let Some(hint) = self.attempt(|p| p.resolution(&mut lists.ids)) else { break };
             lists.rat.push(hint);
@@ -710,20 +840,44 @@ fn eat_eol(bytes: &[u8], pos: &mut usize) -> bool {
     }
 }
 
-#[inline]
-fn parse_text_u32_pos(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+/// Fast-path scan for a nonzero `u32` (no leading zero) followed immediately by `' '`, advancing
+/// `*pos` past the space. Returns `None` on leading zero, missing space, or overflow so callers
+/// decline cleanly to Lean's arbitrary-precision parser.
+#[inline(always)]
+fn parse_text_u32_space(bytes: &[u8], pos: &mut usize) -> Option<u32> {
     let start = *pos;
-    if start >= bytes.len() || !matches!(bytes[start], b'1'..=b'9') {
+    let b0 = *bytes.get(start)?;
+    if !matches!(b0, b'1'..=b'9') {
         return None;
     }
-    let mut v: u32 = (bytes[start] - b'0') as u32;
+    let mut v = u32::from(b0 - b'0');
     let mut i = start + 1;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
-        v = v.checked_mul(10)?.checked_add((bytes[i] - b'0') as u32)?;
-        i += 1;
+    // Up to 9 digits (max 999_999_999) never overflow `u32`.
+    let fast_end = (start + 9).min(bytes.len());
+    while i < fast_end {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            v = v * 10 + u32::from(b - b'0');
+            i += 1;
+        } else if b == b' ' {
+            *pos = i + 1;
+            return Some(v);
+        } else {
+            return None;
+        }
     }
-    *pos = i;
-    Some(v)
+    while let Some(&b) = bytes.get(i) {
+        if b.is_ascii_digit() {
+            v = v.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+            i += 1;
+        } else if b == b' ' {
+            *pos = i + 1;
+            return Some(v);
+        } else {
+            return None;
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -770,15 +924,23 @@ impl FlatProof {
         let mut pos = 0usize;
         let len = bytes.len();
         let read_u32 = |pos: &mut usize| -> Option<u32> {
-            let mut acc: u64 = 0;
-            let mut shift = 0u32;
+            let b0 = *bytes.get(*pos)?;
+            *pos += 1;
+            if b0 < 0x80 {
+                return (b0 != 0).then_some(u32::from(b0));
+            }
+            let mut acc = u64::from(b0 & 0x7f);
+            let mut shift = 7u32;
             loop {
                 if *pos >= len || shift >= 35 {
                     return None;
                 }
                 let b = bytes[*pos];
                 *pos += 1;
-                acc |= ((b & 0x7f) as u64) << shift;
+                if b == 0 {
+                    return None;
+                }
+                acc |= u64::from(b & 0x7f) << shift;
                 if b < 0x80 {
                     break;
                 }
@@ -896,11 +1058,7 @@ impl FlatProof {
             if pos >= len {
                 return Some(());
             }
-            let id = parse_text_u32_pos(bytes, &mut pos)?;
-            if pos >= len || bytes[pos] != b' ' {
-                return None;
-            }
-            pos += 1;
+            let id = parse_text_u32_space(bytes, &mut pos)?;
             if pos < len && bytes[pos] == b'd' {
                 pos += 1;
                 if pos >= len || bytes[pos] != b' ' {
@@ -913,11 +1071,7 @@ impl FlatProof {
                         pos += 1;
                         break;
                     }
-                    let did = parse_text_u32_pos(bytes, &mut pos)?;
-                    if pos >= len || bytes[pos] != b' ' {
-                        return None;
-                    }
-                    pos += 1;
+                    let did = parse_text_u32_space(bytes, &mut pos)?;
                     self.hints.push(did);
                 }
                 if !eat_eol(bytes, &mut pos) {
@@ -939,14 +1093,10 @@ impl FlatProof {
                 } else {
                     false
                 };
-                let mag = parse_text_u32_pos(bytes, &mut pos)?;
+                let mag = parse_text_u32_space(bytes, &mut pos)?;
                 if mag > i32::MAX as u32 {
                     return None;
                 }
-                if pos >= len || bytes[pos] != b' ' {
-                    return None;
-                }
-                pos += 1;
                 self.lits.push(if neg { -(mag as i32) } else { mag as i32 });
             }
             if pos >= len || bytes[pos] != b' ' {
@@ -957,11 +1107,7 @@ impl FlatProof {
 
             let roff = u32::try_from(self.hints.len()).ok()?;
             while pos < len && matches!(bytes[pos], b'1'..=b'9') {
-                let h = parse_text_u32_pos(bytes, &mut pos)?;
-                if pos >= len || bytes[pos] != b' ' {
-                    return None;
-                }
-                pos += 1;
+                let h = parse_text_u32_space(bytes, &mut pos)?;
                 self.hints.push(h);
             }
             let rup_len = (self.hints.len() as u32) - roff;
@@ -969,18 +1115,10 @@ impl FlatProof {
             let rat_off = u32::try_from(self.rat_pairs.len()).ok()?;
             while pos < len && bytes[pos] == b'-' {
                 pos += 1;
-                let neg_id = parse_text_u32_pos(bytes, &mut pos)?;
-                if pos >= len || bytes[pos] != b' ' {
-                    return None;
-                }
-                pos += 1;
+                let neg_id = parse_text_u32_space(bytes, &mut pos)?;
                 let hoff = u32::try_from(self.hints.len()).ok()?;
                 while pos < len && matches!(bytes[pos], b'1'..=b'9') {
-                    let h = parse_text_u32_pos(bytes, &mut pos)?;
-                    if pos >= len || bytes[pos] != b' ' {
-                        return None;
-                    }
-                    pos += 1;
+                    let h = parse_text_u32_space(bytes, &mut pos)?;
                     self.hints.push(h);
                 }
                 let hlen = (self.hints.len() as u32) - hoff;
@@ -1501,6 +1639,25 @@ mod tests {
         assert_eq!(serialize(proof.borrow()).borrow().as_str(), text);
         let LratActionView::AddRat(a) = proof.borrow().get(0).unwrap().view() else { panic!("RAT with a large pivot") };
         assert_eq!(a.pivot().fst().big().to_string(), "9999999999999999999999999");
+    }
+
+    #[test]
+    fn text_fast_path_edge_cases_match_slow_grammar() {
+        // Leading zeros, 8/9/10-digit literals, 18/19-digit IDs, and zero-zero terminators.
+        let text = "05 007 -09 99999999 -999999999 2147483647 -2147483648 0 01 999999999999999999 1000000000000000000 0\n";
+        let proof = parse(text.as_bytes()).unwrap();
+        assert_eq!(
+            serialize(proof.borrow()).borrow().as_str(),
+            "5 7 -9 99999999 -999999999 2147483647 -2147483648 0 1 999999999999999999 1000000000000000000 0\n"
+        );
+        // Malformed double-zero and negative-zero keep exact error offsets.
+        assert_eq!(parse(b"1 00 0\n").err().as_deref(), Some("offset 3: expected: '32'"));
+        assert_eq!(parse(b"1 -0 0\n").err().as_deref(), Some("offset 2: expected: '48'"));
+        assert_eq!(parse(b"1 0 00\n").err().as_deref(), Some("offset 5: expected byte 13, got 48"));
+        // Binary varint with a zero continuation byte must be declined by FlatProof and rejected by Parser.
+        let bad_bin = [b'a', 0x82, 0x00, 0x00, 0x00];
+        assert!(FlatProof::parse(&bad_bin).is_none());
+        assert_eq!(parse(&bad_bin).err().as_deref(), Some("offset 3: Invalid zero byte in literal"));
     }
 
     #[test]

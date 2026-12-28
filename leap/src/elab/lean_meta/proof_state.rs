@@ -155,6 +155,7 @@ mod tests {
             ("lean-rt/src/ir.rs", "LOCAL_PACKED_DECODED"),
             ("lean-rt/src/native.rs", "BIG_INTS STRS"),
             ("lean-rt/src/region.rs", "H_EXPORTED"),
+            ("src/elab/lean_meta/lrat.rs", "FORMAT_BUF"),
             ("src/elab/lean_meta.rs", "TERM_ELAB_KINDS TERM_ELAB_KINDS_READY TERM_ELAB_KIND_CACHE"),
             ("src/elab/lean_meta/lcnf.rs", "INDEX COLLECTOR_SCRATCH EMPTY_PHM_ADDR"),
             ("src/elab/lean_meta/lcnf_simp.rs", "SIMP_SCRATCH"),

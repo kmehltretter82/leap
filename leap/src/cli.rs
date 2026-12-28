@@ -3809,7 +3809,7 @@ fn sweep_abandoned_build_dirs_in(state: &Path) {
                 }
             }
         } else if let Some(pid) = parse_build_run_pid(&name)
-            && !crate::build::cache::pid_alive(pid)
+            && !leap_sys::process::exists(pid)
             && matches!(crate::build::cache::process_holds(&dir), Ok(false))
         {
             remove_dir_all_parallel(&dir);
@@ -3838,7 +3838,7 @@ fn sweep_abandoned_build_dirs_in(state: &Path) {
             let lock_path = state.join(format!("{stem}.lock"));
             if !dir.exists()
                 && !lock_path.exists()
-                && !crate::build::cache::pid_alive(pid)
+                && !leap_sys::process::exists(pid)
                 && matches!(crate::build::cache::process_holds(&path), Ok(false))
             {
                 let _ = std::fs::remove_file(&path);
@@ -19523,7 +19523,7 @@ package dep
         // 3. Abandoned lock-protected build directory (unlocked .lock, nested temp file inside).
         // PID above Linux's PID_MAX_LIMIT (4,194,304) can never collide with a live process.
         let dead_pid = 10_000_011u32;
-        assert!(!crate::build::cache::pid_alive(dead_pid));
+        assert!(!leap_sys::process::exists(dead_pid));
         let abandoned_locked = state.join(format!("build-{dead_pid}-1"));
         std::fs::create_dir_all(abandoned_locked.join("lanes")).unwrap();
         std::fs::write(abandoned_locked.join("lanes/kernel-2.image.10000012.tmp"), b"stale").unwrap();

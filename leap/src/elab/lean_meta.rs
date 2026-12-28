@@ -6271,9 +6271,10 @@ fn proc_parent_and_start(pid: u32) -> Option<(u32, u64)> {
     parse_proc_stat_parent_and_start(&stat)
 }
 
-/// Whether `target_pid` (with exact process start time `target_start`) is a strict ancestor of this process.
+/// Whether `target_pid` (with exact process start time `target_start`) is a strict ancestor of this process. The run
+/// lock's holder and the processes here have the numbers of `/proc` ([`leap_sys::procfs`]).
 fn is_strict_ancestor(target_pid: u32, target_start: u64) -> bool {
-    let self_pid = std::process::id();
+    let Ok(self_pid) = leap_sys::procfs::own_number() else { return false };
     let Some((mut cur, _)) = proc_parent_and_start(self_pid) else { return false };
     for _ in 0..256 {
         if cur == 0 || cur == self_pid {
@@ -6293,7 +6294,7 @@ fn is_strict_ancestor(target_pid: u32, target_start: u64) -> bool {
 
 fn write_run_lock_holder(lock: &mut std::fs::File) -> std::io::Result<()> {
     use std::io::{Seek, SeekFrom, Write};
-    let pid = std::process::id();
+    let pid = leap_sys::procfs::own_number()?;
     let start = proc_parent_and_start(pid).map_or(0, |(_, s)| s);
     lock.set_len(0)?;
     lock.seek(SeekFrom::Start(0))?;
@@ -6370,6 +6371,12 @@ fn parse_mountinfo_dev(mountinfo: &str, mnt_id: u64) -> Option<(u64, u64)> {
     None
 }
 
+/// Number of `/proc/locks` reads before concluding a lock is absent. Linux's `seq_file` iterator emits
+/// `/proc/locks` one page at a time; concurrent lock releases between pages shift later entries up and
+/// can skip a continuously held lock in a single read, so a match is definitive while a miss is retried.
+const PROC_LOCKS_ATTEMPTS: usize = 8;
+const PROC_LOCKS_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// Kernel-verify via `/proc/locks` (no ptrace access to `holder_pid`, so this works inside a Landlock domain)
 /// that `holder_pid` holds an exclusive `flock` on `lock`. Resolves the mount's superblock `major:minor` and
 /// `ino` from `/proc/self/fdinfo/<fd>` + `/proc/self/mountinfo` (matching `locks_inode(f)->i_sb->s_dev` and
@@ -6378,7 +6385,6 @@ fn parse_mountinfo_dev(mountinfo: &str, mnt_id: u64) -> Option<(u64, u64)> {
 fn pid_holds_flock_via_proc_locks(holder_pid: u32, lock: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
-    let Ok(locks) = std::fs::read_to_string("/proc/locks") else { return false };
     let fdinfo_target = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", lock.as_raw_fd()))
         .ok()
         .and_then(|info| parse_fdinfo_mnt_and_ino(&info))
@@ -6387,19 +6393,36 @@ fn pid_holds_flock_via_proc_locks(holder_pid: u32, lock: &std::fs::File) -> bool
             let (major, minor) = parse_mountinfo_dev(&mi, mnt_id)?;
             Some(format!("{major:02x}:{minor:02x}:{ino}"))
         });
-    if let Some(ref target) = fdinfo_target
-        && proc_locks_has_flock_write(&locks, holder_pid, target)
-    {
-        return true;
+    let fstat_target = lock.metadata().ok().map(|meta| {
+        let (dev, ino) = (meta.dev(), meta.ino());
+        // Linux gnu_dev_major / gnu_dev_minor encoding matching `/proc/locks` `%02x:%02x:%lu`.
+        let major = ((dev & 0x0000_0000_000f_ff00) >> 8) | ((dev & 0xffff_f000_0000_0000) >> 32);
+        let minor = (dev & 0x0000_0000_0000_00ff) | ((dev & 0x0000_0fff_fff0_0000) >> 12);
+        format!("{major:02x}:{minor:02x}:{ino}")
+    });
+    let fstat_extra = fstat_target
+        .as_deref()
+        .filter(|target| fdinfo_target.as_deref() != Some(*target));
+    if fdinfo_target.is_none() && fstat_extra.is_none() {
+        return false;
     }
-    let Ok(meta) = lock.metadata() else { return false };
-    let (dev, ino) = (meta.dev(), meta.ino());
-    // Linux gnu_dev_major / gnu_dev_minor encoding matching `/proc/locks` `%02x:%02x:%lu`.
-    let major = ((dev & 0x0000_0000_000f_ff00) >> 8) | ((dev & 0xffff_f000_0000_0000) >> 32);
-    let minor = (dev & 0x0000_0000_0000_00ff) | ((dev & 0x0000_0fff_fff0_0000) >> 12);
-    let fstat_target = format!("{major:02x}:{minor:02x}:{ino}");
-    fdinfo_target.as_deref() != Some(fstat_target.as_str())
-        && proc_locks_has_flock_write(&locks, holder_pid, &fstat_target)
+    for attempt in 0..PROC_LOCKS_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(PROC_LOCKS_RETRY_PAUSE);
+        }
+        let Ok(locks) = std::fs::read_to_string("/proc/locks") else { return false };
+        if let Some(ref target) = fdinfo_target
+            && proc_locks_has_flock_write(&locks, holder_pid, target)
+        {
+            return true;
+        }
+        if let Some(target) = fstat_extra
+            && proc_locks_has_flock_write(&locks, holder_pid, target)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Secondary verification via `/proc/<holder_pid>/fd` + `fdinfo` when `/proc/locks` did not match and ptrace-read
@@ -6439,8 +6462,8 @@ fn pid_holds_flock_on(holder_pid: u32, lock: &std::fs::File) -> bool {
 
 /// Whether `.lake/leap/run.lock` is held by a strict ancestor of this process (e.g. an enclosing `lake env`
 /// whose `LEAP_RUN_CACHE_DIR` was stripped by a sandbox), with an initialized non-symlink `run-cache` directory.
-/// Requires the ancestor to be visible in `/proc`; inside a separate PID namespace, after a double-forking
-/// wrapper, or on macOS, this returns `false` and the caller waits on `run.lock`.
+/// Requires the ancestor to be visible in `/proc`; inside a PID namespace with a `/proc` of its own, after a
+/// double-forking wrapper, or on macOS, this returns `false` and the caller waits on `run.lock`.
 fn run_lock_held_by_ancestor(lock: &mut std::fs::File, run_cache_dir: &std::path::Path) -> bool {
     if !std::fs::symlink_metadata(run_cache_dir).is_ok_and(|m| m.is_dir()) {
         return false;
@@ -6453,7 +6476,7 @@ fn run_lock_held_by_ancestor(lock: &mut std::fs::File, run_cache_dir: &std::path
 /// `base` ([`link_tree`]). The run holds `.lake/leap/run.lock` until it exits, waiting for another run in the workspace
 /// to end, and first removes everything else in `.lake/leap`. If the lock is already held by a strict ancestor of this
 /// process visible in `/proc` (such as an enclosing `lake env` whose `LEAP_RUN_CACHE_DIR` did not pass through an
-/// env-stripping or Landlock sandbox; does not apply across a separate PID namespace, a double-forking wrapper, or on
+/// env-stripping or Landlock sandbox; does not apply across a PID namespace with a `/proc` of its own, a double-forking wrapper, or on
 /// macOS), this process joins that ancestor's existing `.lake/leap/run-cache` rather than deadlocking on it. The project
 /// can write `.lake`, so nothing found there before a new run is read: not a cache, a dependency set or its memo, a
 /// plan, or a module's checkpoint from an earlier build. A `.lake` that is a link is refused, so the removal stays in
@@ -6490,13 +6513,32 @@ fn make_run_cache(base: &std::path::Path, workspace: &std::path::Path) -> std::i
         .create(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&lock_path)?;
-    if lock.try_lock().is_err() {
-        let dir = state.join("run-cache");
-        if run_lock_held_by_ancestor(&mut lock, &dir) {
-            return Ok(dir);
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let dir = state.join("run-cache");
+            if run_lock_held_by_ancestor(&mut lock, &dir) {
+                return Ok(dir);
+            }
+            let mut told = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        if run_lock_held_by_ancestor(&mut lock, &dir) {
+                            return Ok(dir);
+                        }
+                        if !told {
+                            eprintln!("waiting for another leap run in {} to end", workspace.display());
+                            told = true;
+                        }
+                    }
+                    Err(std::fs::TryLockError::Error(e)) => return Err(e),
+                }
+            }
         }
-        eprintln!("waiting for another leap run in {} to end", workspace.display());
-        lock.lock()?;
     }
     // Clear any prior holder record while preparing the fresh run-cache so no concurrent reader observes stale identity.
     lock.set_len(0)?;
@@ -6707,7 +6749,7 @@ mod run_cache_tests {
         let run_cache = root.join(".lake/leap/run-cache");
         std::fs::create_dir_all(&run_cache).unwrap();
         let lock_path = root.join(".lake/leap/run.lock");
-        let (ppid, _) = proc_parent_and_start(std::process::id()).expect("self stat");
+        let (ppid, _) = proc_parent_and_start(leap_sys::procfs::own_number().unwrap()).expect("self stat");
         let (_, pstart) = proc_parent_and_start(ppid).expect("parent stat");
         {
             let mut f = std::fs::File::create(&lock_path).unwrap();
@@ -6720,7 +6762,7 @@ mod run_cache_tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let child_pid = child.id();
+        let child_pid = leap_sys::procfs::number(child.id()).unwrap();
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
         assert_eq!(line.trim(), "locked");
@@ -6736,6 +6778,54 @@ mod run_cache_tests {
 
         drop(child.stdin.take());
         let _ = child.wait();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn proc_locks_check_survives_concurrent_flock_churn() {
+        use super::pid_holds_flock_via_proc_locks;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = std::env::temp_dir().join(format!("leap-proc-locks-churn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let held = std::fs::File::create(root.join("held")).unwrap();
+        held.lock().unwrap();
+        let pid = leap_sys::procfs::own_number().unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
+        for t in 0..3 {
+            let stop = Arc::clone(&stop);
+            let dir = root.clone();
+            workers.push(std::thread::spawn(move || {
+                let files: Vec<_> = (0..60)
+                    .map(|i| std::fs::File::create(dir.join(format!("{t}-{i}"))).unwrap())
+                    .collect();
+                while !stop.load(Ordering::Relaxed) {
+                    for f in &files {
+                        let _ = f.lock();
+                    }
+                    for f in &files {
+                        let _ = f.unlock();
+                    }
+                }
+            }));
+        }
+
+        for check in 0..500 {
+            assert!(
+                pid_holds_flock_via_proc_locks(pid, &held),
+                "held lock missed in /proc/locks on check #{check}"
+            );
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        for w in workers {
+            w.join().unwrap();
+        }
+        drop(held);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
