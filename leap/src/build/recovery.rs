@@ -13,12 +13,14 @@ use crate::kernel::running;
 use crate::kernel::worker::{lost_endpoint, KERNEL_ENDED, KERNEL_PANICKED, LOST_IDLE, LOST_IN_REQUEST};
 
 const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
+/// Set for a build process that started itself again ([`again_in_place`]).
+const PROOFS_IN_PLACE: &str = "LEAP_BUILD_PROOFS_IN_PLACE";
 
 /// The environment variables that make a build process a lane of another build (its stripe, the shared checkpoint
 /// store, its recovery directory and its kernel worker), which a lane sets for itself and its Lean code reads, and a
 /// dependency run sets for its build (the checkpoint store).
-pub(crate) const LANE_VARIABLES: [&str; 6] =
-    ["LEAP_BUILD_STRIPE", "LEAP_BUILD_CHECKPOINTS", RECOVERY, "LEAP_BUILD_KERNEL", "LEAP_BUILD_MODULE", super::partial::FAILURE_VAR];
+pub(crate) const LANE_VARIABLES: [&str; 7] =
+    [PROOFS_IN_PLACE, "LEAP_BUILD_STRIPE", "LEAP_BUILD_CHECKPOINTS", RECOVERY, "LEAP_BUILD_KERNEL", "LEAP_BUILD_MODULE", super::partial::FAILURE_VAR];
 type Failures = BTreeMap<String, Failure>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,13 +594,23 @@ impl Watch {
 pub(super) const NEXT_MODULE: i32 = 75;
 
 /// The exit status of a build process whose module is to be built again without children.
-const IN_PLACE: i32 = 76;
+const IN_PLACE: i32 = 77;
 
 /// End this build process: its module is built again with every proof in place, for the code of `proof`.
 pub(crate) fn again_in_place(proof: &str) -> ! {
     eprintln!("the code of {proof} is not the module's own: building the module again with its proofs in place");
-    end_lane(IN_PLACE)
+    // A lane's or a worker's supervisor starts the next process. One that builds its only module itself has none.
+    if std::env::var_os(RECOVERY).is_some() { end_lane(IN_PLACE) }
+    let exe = std::env::current_exe().expect("this program's path");
+    let mut again = Command::new(exe);
+    again.args(std::env::args_os().skip(1)).env(PROOFS_IN_PLACE, "1");
+    output::hand_over(&mut again);
+    let error = std::os::unix::process::CommandExt::exec(&mut again);
+    panic!("start the build again: {error}")
 }
+
+/// Whether this process builds its module without children after one that had some.
+pub(crate) fn proofs_in_place() -> bool { std::env::var_os(PROOFS_IN_PLACE).is_some() }
 
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
 /// `std::process::exit` runs, which would free the state the process shares with its zygote and so copy its pages.

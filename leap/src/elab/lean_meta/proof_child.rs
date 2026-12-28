@@ -92,7 +92,7 @@ thread_local! {
     /// In a child: where its packet goes.
     static WRITER: RefCell<Option<Writer>> = const { RefCell::new(None) };
     /// In an owner: the children that may still run.
-    static RUNNING: RefCell<Vec<OwnedFd>> = const { RefCell::new(Vec::new()) };
+    static RUNNING: RefCell<Vec<(i32, OwnedFd)>> = const { RefCell::new(Vec::new()) };
     /// In an owner: the children of its module so far, and the seconds it waited for them.
     static COUNT: Cell<usize> = const { Cell::new(0) };
     static WAITED: Cell<f64> = const { Cell::new(0.0) };
@@ -181,6 +181,10 @@ pub(super) fn note_again(name: &str, linters: bool) {
 /// Definitions that the module compiled since the statement of `proof` could have used its code: end the process, and
 /// have the module built again with its proofs in place. The proof gets no child any more.
 pub(super) fn again_in_place(proof: String) -> ! {
+    if in_child() { end(Err("a definition could have used an earlier proof's code".into())) }
+    RUNNING.with_borrow(|r| for (pid, pidfd) in r {
+        if !recovery::exited(pidfd) { let _ = leap_sys::process::kill_force(*pid, false, true); }
+    });
     MODULE.with_borrow(|m| if let Some((dir, module)) = m.as_ref().and_then(|m| m.source.as_ref()) && let Some(mut times) = ProofTimes::read(dir, module) {
         for p in &mut times.proofs { p.stays |= p.name == proof; }
         times.write(dir, module);
@@ -227,12 +231,12 @@ pub(in crate::elab) fn fork(name: String, mut slot: PoolSlot) -> Result<Side, St
             WRITER.set(Some(Writer { name, proof: Some(proof_end), log: Some(log_end), sender: None, _slot: slot }));
             Ok(Side::Child)
         }
-        crate::build::recovery::Forked::Parent(_, pid) => {
+        crate::build::recovery::Forked::Parent(pid, pidfd) => {
             slot.disarm();
             note(&name, 0.0);
             RUNNING.with_borrow_mut(|r| {
-                r.retain(|pid| !crate::build::recovery::exited(pid));
-                r.push(pid);
+                r.retain(|(_, pidfd)| !crate::build::recovery::exited(pidfd));
+                r.push((pid, pidfd));
             });
             COUNT.set(COUNT.get() + 1);
             Ok(Side::Owner(Receiver { proof, log: Arc::new(log) }))

@@ -75,6 +75,14 @@ pub(super) fn supervise() -> io::Result<()> {
     Ok(())
 }
 
+/// The environment of a program that takes this process's place: it reports to where this one does.
+pub(super) fn hand_over(command: &mut std::process::Command) {
+    match SUPERVISOR.get().map(|s| &s.parent) {
+        Some(Some(parent)) => command.env(DESTINATION, parent),
+        _ => command.env_remove(DESTINATION),
+    };
+}
+
 fn supervisor() -> Option<&'static Supervisor> {
     SUPERVISOR.get().filter(|s| s.pid == std::process::id())
 }

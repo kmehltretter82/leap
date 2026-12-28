@@ -1656,7 +1656,7 @@ fn build_with(
                     && run_main.is_none()
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
-                crate::elab::lean_meta::proof_child::enter_module(*proof_times, m, !recovery.active() || failure.is_some_and(|f| f.in_place));
+                crate::elab::lean_meta::proof_child::enter_module(*proof_times, m, recovery::proofs_in_place() || failure.is_some_and(|f| f.in_place));
                 let s = module(&mut cx, &layout.files[k], m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, &mut stages);
                 crate::elab::lean_meta::proof_child::end_if_child();
                 crate::elab::lean_meta::proof_child::leave_module(*proof_times, m, matches!(s, Status::Built { .. }));
