@@ -3802,6 +3802,30 @@ pub(crate) unsafe fn free_cell(o: O) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn plain_data_of_any_kinds_compares() {
+        let big = |n: u32| Obj::big_int(BigInt::from(n) << 200);
+        let same = |a: &Obj, b: &Obj| a.borrow().same_plain_data(b.borrow(), &mut rustc_hash::FxHashSet::default());
+        assert!(same(&big(3), &big(3)));
+        assert!(!same(&big(3), &big(4)));
+        for other in [Obj::string("3").erase(), Obj::array_of([Obj::<Any>::scalar(3)].into_iter()).erase(), Obj::new_cell(Obj::scalar(3))] {
+            assert!(!same(&big(3), &other) && !same(&other, &big(3)));
+        }
+    }
+
+    #[test]
+    fn a_failed_comparison_leaves_no_pair_as_equal() {
+        let array = |n: usize| Obj::array_of([Obj::<Any>::scalar(n)].into_iter()).erase();
+        let outer = |n: usize| Obj::array_of([array(7), array(n)].into_iter()).erase();
+        let (a, b, c) = (outer(1), outer(2), outer(1));
+        let mut equal = rustc_hash::FxHashSet::default();
+        for _ in 0..2 { assert!(!a.borrow().same_plain_data(b.borrow(), &mut equal)); }
+        assert!(equal.is_empty());
+        for _ in 0..2 { assert!(a.borrow().same_plain_data(c.borrow(), &mut equal)); }
+        assert!(!equal.is_empty());
+        assert!(!a.borrow().same_plain_data(b.borrow(), &mut equal));
+    }
+
     /// `Ref::cell_size` is the bytes the allocator took for the object: for each kind, what this thread's live
     /// small-object bytes grew by when it was allocated.
     #[test]
@@ -4782,6 +4806,43 @@ impl<'a> Ref<'a> {
             }
         }
         go(self, other, 256)
+    }
+
+    /// Whether two values are the same plain data, of any depth: constructors, scalars, strings, numbers, arrays, and the
+    /// values of evaluated thunks and completed tasks. `equal` holds the pairs of addresses of earlier values that were the same,
+    /// for values that stay where they are; a comparison adds its pairs only if it ends with `true`. Returns `false` on
+    /// everything else, unless it is one object.
+    pub fn same_plain_data(self, other: Ref<'_>, equal: &mut rustc_hash::FxHashSet<(usize, usize)>) -> bool {
+        let mut left = vec![(self, other)];
+        let mut met = rustc_hash::FxHashSet::default();
+        while let Some((a, b)) = left.pop() {
+            if a.same(b) { continue; }
+            if a.is_scalar() || b.is_scalar() { return false; }
+            let pair = (a.addr(), b.addr());
+            if equal.contains(&pair) || !met.insert(pair) { continue; }
+            let same = if let (Some((_, xs, p)), Some((_, ys, q))) = (a.ctor_parts(), b.ctor_parts()) {
+                left.extend(xs.iter().copied().zip(ys.iter().copied()));
+                a.header().zip(b.header()).is_some_and(|(x, y)| x.tag == y.tag) && xs.len() == ys.len() && p == q
+            } else if let (Some((_, xs)), Some((_, ys))) = (a.array_parts(), b.array_parts()) {
+                left.extend(xs.iter().copied().zip(ys.iter().copied()));
+                xs.len() == ys.len()
+            } else if let (Some((_, m, x)), Some((_, n, y))) = (a.sarray_parts(), b.sarray_parts()) {
+                m == n && x == y
+            } else if let (Some((_, x)), Some((_, y))) = (a.string_parts(), b.string_parts()) {
+                x == y
+            } else {
+                let evaluated = match (a.heap_tag(), b.heap_tag()) {
+                    (Some(THUNK), Some(THUNK)) => a.thunk_value_ref().zip(b.thunk_value_ref()),
+                    (Some(TASK), Some(TASK)) => a.task_result().zip(b.task_result()),
+                    _ => None,
+                };
+                left.extend(evaluated);
+                evaluated.is_some() || a.big_number().zip(b.big_number()).is_some_and(|(x, y)| x == y)
+            };
+            if !same { return false; }
+        }
+        equal.extend(met);
+        true
     }
 
     /// Read the whole value of a nonnegative, one-word big number without allocating.

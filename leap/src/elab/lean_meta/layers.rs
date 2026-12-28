@@ -46,7 +46,9 @@ pub(super) fn leave<C: Core>(rt: &mut Rt<H<C>>, entered: Entered) -> Option<Reco
     let e = rt.elab();
     let entries = e.effects.entries.leave_layer(entered.entries);
     let engine = e.m.leave_record_layer(entered.engine);
-    (entries || engine).then_some(entered.layer)
+    if entries || engine { return Some(entered.layer); }
+    env::close_unused_record_layer(&mut rt.host.exts, entered.layer);
+    None
 }
 
 /// Go back to the layers `enter` replaced, the records of the layer entered in the environment of the Lean caller
@@ -79,7 +81,10 @@ fn discard_layer<C: Core>(rt: &mut Rt<H<C>>, layer: RecordLayer) -> Result<(), S
         env::rewind_versions(&mut rt.host.exts, first);
     }
     let first_scope_op = env::select_scope_ops(&mut rt.host.exts, &visibility);
-    env::restore_layered_states(rt, &removed, &[], first_scope_op);
+    let exts = &mut rt.host.exts;
+    env::close_record_layer(exts, layer);
+    if !removed.is_empty() { exts.forget_pinned_records(); }
+    exts.drop_from_layered_states(&removed, first_scope_op);
     rt.elab().select_syntax_layers(&visibility)
 }
 
@@ -138,7 +143,8 @@ fn apply_selection<C: Core>(rt: &mut Rt<H<C>>, layers: &[(RecordLayer, usize, bo
     }
     super::resume_logged(&module, &restored);
     let first_scope_op = env::select_scope_ops(&mut rt.host.exts, &visibility);
-    env::restore_layered_states(rt, &removed, &restored, first_scope_op);
+    if !removed.is_empty() || !restored.is_empty() { rt.host.exts.forget_pinned_records(); }
+    rt.host.exts.reselect_layered_states(layers, &removed, &restored, first_scope_op);
     env::retire_dropped(rt, removed, layers);
     rt.elab().select_syntax_layers(&visibility)
 }

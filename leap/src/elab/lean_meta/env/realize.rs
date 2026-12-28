@@ -167,7 +167,7 @@ pub(super) struct View {
     found_imported_public: super::Found,
     checked_env: Option<CheckedEnvironment>,
     record_layers: Shared<super::RecordLayers>,
-    layered_bases: Shared<FxHashMap<usize, (State, usize, usize)>>,
+    layered_bases: Shared<FxHashMap<usize, super::LayeredBase>>,
 }
 
 /// The binding history, import order, and scope changes of a view. Layer

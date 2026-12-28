@@ -194,6 +194,13 @@ fn linters_read_stock_info_trees() {
     assert!(positions[0].ends_with("cmdPos is the command's first token: true"), "{messages}");
 }
 
+/// A `local notation3` in a `module` file keeps its rule when Mathlib's linters read the command's info trees, some of
+/// whose environments lack the rule.
+#[test]
+fn local_notation3_after_mathlib_linters() {
+    check_project(&[("CompPoly", include_str!("../fixtures/local_notation3_linters.lean"))]);
+}
+
 /// `simp`'s discharger decides a hypothesis's parts, not the hypothesis with its metavariables, as stock's does: the
 /// simp arguments that close what is left are used.
 #[test]
