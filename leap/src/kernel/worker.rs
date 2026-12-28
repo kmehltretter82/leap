@@ -1802,6 +1802,16 @@ impl BuildKernel {
         }
     }
 
+    /// While the module being built waits for the kernel, `root` is it and the digest of its source: the kernel lacks its
+    /// imports, so that the first request has it built again over a kernel that takes it ([`crate::build::commit_root`]).
+    pub fn set_waiting_root(&mut self, root: Option<(String, crate::artifact::Hash)>) {
+        match self {
+            Self::Background(w) => w.waiting_root = root,
+            #[cfg(test)]
+            Self::Local(_) => assert!(root.is_none(), "a root waits in a lane of a build"),
+        }
+    }
+
     /// The structured exception of the last declaration the kernel refused, once.
     pub fn take_report(&mut self) -> Option<super::report::Report> {
         match self {
@@ -2891,6 +2901,8 @@ pub struct Worker {
     owns_trust_log: bool,
     /// Whether the worker was told to end ([`Request::Retire`]), so that dropping it sends nothing.
     ended: bool,
+    /// The module being built, if it waits, and the digest of its source ([`BuildKernel::set_waiting_root`]).
+    waiting_root: Option<(String, crate::artifact::Hash)>,
     /// Work already charged from this endpoint's cumulative reports.
     reported: Totals,
 }
@@ -3329,7 +3341,7 @@ impl Worker {
             output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, panicked: None, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), wire_axioms: WireAxiomEncoder::default(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
             kept: Kept::default(), absent: FxHashSet::default(), branch: None, revision: None, own_from: 0, report: None, refused: Vec::new(), refused_before: Default::default(), limits: Default::default(),
             installed: Vec::new(), replayed: 0, active_module: None, registered: Vec::new(), retired: Vec::new(),
-            trust_log: None, owns_trust_log: false, ended: false,
+            trust_log: None, owns_trust_log: false, ended: false, waiting_root: None,
             reported: Totals::default(),
         };
         worker.endpoint = EndpointId::from_bytes(&worker.read_reply()??)?;
@@ -3341,6 +3353,7 @@ impl Worker {
     }
 
     fn request(&mut self, request: &Request) {
+        if let Some((root, source)) = &self.waiting_root { crate::build::commit_root(root, source); }
         if self.lost.is_some() { return; }
         assert!(self.unexposed.is_empty(), "a kernel request before the unexposed definitions registered ahead of it");
         // Any other request makes the open tentative layers part of the module, as the worker does.
