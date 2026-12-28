@@ -59,9 +59,11 @@ serve() {
 }
 stop() { [ -z "$server" ] || { kill "$server"; wait "$server" 2> /dev/null || true; server=; }; }
 
-# The dependency's own dependency, a git package with a definition.
+# The dependency's own dependency, a git package with a definition, and a module that nothing imports.
 mkdir -p "$work/base"
-printf 'import Lake\nopen Lake DSL\n\npackage base\n\n@[default_target]\nlean_lib Base\n' > "$work/base/lakefile.lean"
+printf 'import Lake\nopen Lake DSL\n\npackage base\n\n@[default_target]\nlean_lib Base where\n  globs := #[.andSubmodules `Base]\n' > "$work/base/lakefile.lean"
+mkdir "$work/base/Base"
+printf 'import Base\n\ntheorem Base.more : Base.one + 1 = 2 := by decide\n' > "$work/base/Base/More.lean"
 printf 'def Base.one : Nat := 1\n' > "$work/base/Base.lean"
 cp "$repo/bench/leap-build/root/lean-toolchain" "$work/base/"
 git -C "$work/base" init -q -b main
@@ -106,6 +108,7 @@ home "$HOME"
 cp -r "$work/ws" "$work/producer-ws"
 cd "$work/producer-ws"
 (exec -a lake "$leap" update) > "$work/update.log" 2>&1 || { cat "$work/update.log" >&2; fail "lake update failed"; }
+leap build @base > "$work/producer-base.log" 2>&1 || { cat "$work/producer-base.log" >&2; fail "the producer's build of base failed"; }
 leap build Root Proof > "$work/producer.log" 2>&1 || { cat "$work/producer.log" >&2; fail "the producer's build failed"; }
 # Two modules built again over the dependency set the first build made: this build makes the set's snapshot and kernel
 # image, which the archive ships.
@@ -117,7 +120,7 @@ for p in dep base; do
   leap cache pack "$work/served" $p >> "$work/pack.log" 2>&1 || { cat "$work/pack.log" >&2; fail "leap cache pack of $p failed"; }
 done
 grep -q "^packed dep .*with the set's snapshot and kernel image" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "dep's archive has no kernel image"; }
-grep -q "^packed base (1 modules, [0-9]* MB)" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "base's archive does not hold base alone, without the set's derived files"; }
+grep -q "^packed base (2 modules, [0-9]* MB)" "$work/pack.log" || { cat "$work/pack.log" >&2; fail "base's archive does not hold base alone, without the set's derived files"; }
 [ "$(find "$work/served" -path '*/manifests/*.json.zst' | wc -l)" = 2 ] || { find "$work/served" >&2; fail "not a manifest per package"; }
 # Packed again, the same files make the same pack.
 leap cache pack "$work/served-again" base > "$work/pack-again.log" 2>&1 || { cat "$work/pack-again.log" >&2; fail "leap cache pack of base again failed"; }
@@ -462,13 +465,14 @@ leap build --offline Proof > "$work/fresh-full-build.log" 2>&1 || { cat "$work/f
 no_cache_failure "$work/fresh-full-build.log"
 
 # 3c. `get --full` after a get that admitted the archive and ended before its marker: the cache's hits are completed,
-# and a build reading the proof then needs no server, though the set that the first get left links the prefixes.
+# and a build reading the proof then needs no server, though the set that the first get left links the prefixes. Base.More, which the
+# workspace does not import and only the marker would name, stays partial.
 consumer interrupted
 markers=$(find "$HOME/.cache/leap/downloads" -mindepth 2 -type f -regextype egrep -regex '.*/[0-9.]+/[0-9a-f]{64}')
 [ -n "$markers" ] || fail "interrupted: the get left no marker"
 rm $markers
 leap cache get --full > "$work/interrupted.log" 2>&1 || { cat "$work/interrupted.log" >&2; fail "interrupted: leap cache get --full failed"; }
-[ "$(partial)" = 0 ] || { cat "$work/interrupted.log" >&2; fail "interrupted: $(partial) artifacts still partial after --full"; }
+[ "$(partial)" = 1 ] || { cat "$work/interrupted.log" >&2; fail "interrupted: $(partial) artifacts still partial after --full, not Base.More's alone"; }
 stop
 leap build --offline Proof > "$work/interrupted-build.log" 2>&1 || { cat "$work/interrupted-build.log" >&2; fail "interrupted: the build reading a proof failed offline after --full"; }
 no_cache_failure "$work/interrupted-build.log"
@@ -545,6 +549,105 @@ stop
 leap build --offline Proof > "$work/background-offline.log" 2>&1 || { cat "$work/background-offline.log" >&2; fail "background: the offline build reading a proof failed"; }
 no_cache_failure "$work/background-offline.log"
 ! grep -q "building it from source" "$work/background-offline.log" || { cat "$work/background-offline.log" >&2; fail "background: the offline build evicted an artifact"; }
+# 8b. A module of a dependency that the workspace did not import at the get: a package comes whole, so that a build that comes to import it
+# takes it from the cache, without the server and with a home that cannot be written.
+for how in down written; do
+  consumer "later-$how"
+  leap build Root > "$work/before.log" 2>&1 || { cat "$work/before.log" >&2; fail "later: the build before the import failed"; }
+  settle
+  stop
+  printf 'import Dep\nimport Base.More\n\ntheorem Later.more : Base.one + 1 = 2 := Base.more\n' > Later.lean
+  printf '\nlean_lib Later\n' >> lakefile.lean
+  [ $how = down ] || chmod -R a-w "$HOME/.cache/leap"
+  leap build Later > "$work/later.log" 2>&1 && ok=1 || ok=
+  chmod -R u+w "$HOME/.cache/leap"
+  [ -n "$ok" ] && grep -q "Built Later" "$work/later.log" && ! grep -q "Built \(Dep\|Base\)" "$work/later.log" \
+    || { cat "$work/later.log" >&2; fail "later: the module did not come from the cache ($how)"; }
+done
+
+# 8c. Two packages with a module of one name: one has an executable of the root Main, and the other, whose archive the server lacks, a
+# library Main with a native library that does not build. The first comes whole, its own Main with it, and the second's is left alone.
+pair=$work/pair
+before_pair=$HOME
+mkdir -p "$pair/pone" "$pair/qtwo" "$pair/ws"
+printf 'import Lake\nopen Lake DSL\n\npackage pone\n\n@[default_target]\nlean_lib Pone\n\n@[default_target]\nlean_exe pone where\n  root := `Main\n' > "$pair/pone/lakefile.lean"
+printf 'def Pone.one : Nat := 1\n' > "$pair/pone/Pone.lean"
+printf 'import Pone\n\ndef main : IO Unit := IO.println Pone.one\n' > "$pair/pone/Main.lean"
+printf 'import Lake\nopen Lake DSL\n\npackage qtwo\n\n@[default_target]\nlean_lib Main\n\nextern_lib qnative pkg := do\n  if ← System.FilePath.pathExists "%s" then error "qnative does not build"\n  buildStaticLib (pkg.staticLibDir / nameToStaticLib "qnative") #[]\n' "$pair/broken" > "$pair/qtwo/lakefile.lean"
+printf 'def Qtwo.two : Nat := 2\n' > "$pair/qtwo/Main.lean"
+for p in pone qtwo; do
+  cp "$repo/bench/leap-build/root/lean-toolchain" "$pair/$p/"
+  git -C "$pair/$p" init -q -b main
+  git -C "$pair/$p" add -A
+  git -C "$pair/$p" -c user.name=t -c user.email=t@t commit -qm $p
+done
+cp "$repo/bench/leap-build/root/lean-toolchain" "$pair/ws/"
+printf 'import Lake\nopen Lake DSL\n\npackage pair\n\nrequire pone from git "%s" @ "main"\nrequire qtwo from git "%s" @ "main"\n\n@[default_target]\nlean_lib Root\n' "$pair/pone" "$pair/qtwo" > "$pair/ws/lakefile.lean"
+printf 'import Pone\n\ntheorem Root.one : Pone.one = 1 := rfl\n' > "$pair/ws/Root.lean"
+export HOME=$pair/producer
+home "$HOME"
+cp -r "$pair/ws" "$pair/producer-ws"
+cd "$pair/producer-ws"
+(exec -a lake "$leap" update) > "$work/pair-update.log" 2>&1 || { cat "$work/pair-update.log" >&2; fail "pair: lake update failed"; }
+{ leap build @pone --no-cache && leap build Root --no-cache && leap cache pack "$work/served" pone; } > "$work/pair-pack.log" 2>&1 || { cat "$work/pair-pack.log" >&2; fail "pair: building and packing pone failed"; }
+grep -q "^packed pone (2 modules" "$work/pair-pack.log" || { cat "$work/pair-pack.log" >&2; fail "pair: pone's archive does not hold its two modules"; }
+touch "$pair/broken"
+export HOME=$pair/home
+home "$HOME"
+cp -r "$pair/ws" "$pair/consumer-ws"
+cd "$pair/consumer-ws"
+cp "$pair/producer-ws/lake-manifest.json" .
+serve
+leap cache get > "$work/pair-get.log" 2>&1 || { cat "$work/pair-get.log" >&2; fail "pair: leap cache get failed"; }
+grep -q "^downloaded pone (2 modules" "$work/pair-get.log" && ! grep -q "warning: the leap cache\|qnative" "$work/pair-get.log" || { cat "$work/pair-get.log" >&2; fail "pair: pone did not come whole, or with a warning"; }
+leap build Root > "$work/pair-build.log" 2>&1 || { cat "$work/pair-build.log" >&2; fail "pair: the build failed"; }
+grep -q "Built Root" "$work/pair-build.log" && ! grep -q "Built \(Pone\|Main\)" "$work/pair-build.log" || { cat "$work/pair-build.log" >&2; fail "pair: the build made a module of pone's again"; }
+settle
+# A package with two modules of one name: its default library's, and the root of an executable that no default target builds, which imports
+# a library whose own target fails. The name alone means the executable's to Lake; the archive has the library's. A plan of Lake's for the
+# name, kept from before, is not the archive's either.
+mkdir -p "$pair/rthree/tool" "$pair/ws3"
+printf 'import Lake\nopen Lake DSL\n\npackage rthree\n\n@[default_target]\nlean_lib Rthree where\n  roots := #[`Rthree, `Main]\n\nlean_exe tool where\n  srcDir := "tool"\n  root := `Main\n\ntarget other pkg : Unit := do\n  if ← System.FilePath.pathExists "%s" then error "other does not build"\n  return pure ()\n\nlean_lib Other where\n  needs := #[other]\n' "$pair/broken" > "$pair/rthree/lakefile.lean"
+printf 'def Rthree.three : Nat := 3\n' > "$pair/rthree/Rthree.lean"
+printf 'import Rthree\n\ntheorem Rthree.is : Rthree.three = 3 := rfl\n' > "$pair/rthree/Main.lean"
+printf 'def Other.four : Nat := 4\n' > "$pair/rthree/Other.lean"
+printf 'import Other\n\ndef main : IO Unit := IO.println Other.four\n' > "$pair/rthree/tool/Main.lean"
+cp "$repo/bench/leap-build/root/lean-toolchain" "$pair/rthree/"
+git -C "$pair/rthree" init -q -b main
+git -C "$pair/rthree" add -A
+git -C "$pair/rthree" -c user.name=t -c user.email=t@t commit -qm rthree
+cp "$repo/bench/leap-build/root/lean-toolchain" "$pair/ws3/"
+printf 'import Lake\nopen Lake DSL\n\npackage three\n\nrequire rthree from git "%s" @ "main"\n\n@[default_target]\nlean_lib Root\n' "$pair/rthree" > "$pair/ws3/lakefile.lean"
+printf 'import Rthree\n\ntheorem Root.three : Rthree.three = 3 := rfl\n' > "$pair/ws3/Root.lean"
+export HOME=$pair/producer
+cp -r "$pair/ws3" "$pair/producer-ws3"
+cd "$pair/producer-ws3"
+rm "$pair/broken"
+(exec -a lake "$leap" update) > "$work/three-update.log" 2>&1 || { cat "$work/three-update.log" >&2; fail "three: lake update failed"; }
+{ leap build @rthree --no-cache && leap build Root --no-cache && leap cache pack "$work/served" rthree; } > "$work/three-pack.log" 2>&1 || { cat "$work/three-pack.log" >&2; fail "three: building and packing rthree failed"; }
+grep -q "^packed rthree (2 modules" "$work/three-pack.log" || { cat "$work/three-pack.log" >&2; fail "three: rthree's archive does not hold its library's two modules"; }
+for plan in cold warm; do
+  export HOME=$pair/home-$plan
+  home "$HOME"
+  cp -r "$pair/ws3" "$pair/three-$plan"
+  cd "$pair/three-$plan"
+  cp "$pair/producer-ws3/lake-manifest.json" .
+  rm -f "$pair/broken"
+  if [ $plan = warm ]; then
+    leap build --no-cache @rthree/+Main > "$work/three-warm.log" 2>&1 || { cat "$work/three-warm.log" >&2; fail "three: the build of the name failed"; }
+    grep -q "Built Other" "$work/three-warm.log" || { cat "$work/three-warm.log" >&2; fail "three: the name did not mean the executable's root to Lake"; }
+    rm -rf "$HOME/.cache/leap/index"
+  fi
+  touch "$pair/broken"
+  leap cache get > "$work/three-get.log" 2>&1 || { cat "$work/three-get.log" >&2; fail "three: leap cache get failed ($plan)"; }
+  grep -q "^downloaded rthree (2 modules" "$work/three-get.log" && ! grep -q "warning: the leap cache\|other does not build" "$work/three-get.log" || { cat "$work/three-get.log" >&2; fail "three: rthree did not come whole, or with a warning ($plan)"; }
+  settle
+done
+stop
+export HOME=$before_pair
+cd "$work/$consumer-ws"
+rm -rf "$pair"
+
 # 9. A baseline: the workspace's dependencies as a published producer built them (here this binary's baseline of the
 # producer's workspace, whose metadata the server serves as producer ID's and, with its baseline manifests copied under
 # the keys of another build identity, as ID-copy's), taken whole as the workspace's dependency set without any index entry of theirs, which builds then use as
