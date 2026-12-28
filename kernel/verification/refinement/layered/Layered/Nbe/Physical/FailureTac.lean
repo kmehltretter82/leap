@@ -225,10 +225,13 @@ theorem charge_probe_errP {q : Cursor pureSignature}
       rw [hp] at h
       by_cases h0 : left = 0#u32
       · simp only [h0, ↓reduceIte] at h
-        obtain ⟨d, -, h⟩ := bind_eq_ok h
-        obtain ⟨⟨u1, en2⟩, hf, h⟩ := bind_eq_ok h
-        obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact fail_from_diag_plain hf
+        obtain ⟨⟨mode, expired⟩, search, h⟩ := bind_eq_ok h
+        cases expired
+        all_goals
+          obtain ⟨d, -, h⟩ := bind_eq_ok h
+          obtain ⟨⟨u1, en2⟩, hf, h⟩ := bind_eq_ok h
+          obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          exact fail_from_diag_plain hf
       · simp only [h0, ↓reduceIte] at h
         obtain ⟨i, -, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
@@ -252,10 +255,13 @@ theorem charge_probe_err {en en' : nbe.Engine} {u : nbe.Fail}
       rw [hp] at h
       by_cases h0 : left = 0#u32
       · simp only [h0, ↓reduceIte] at h
-        obtain ⟨d, -, h⟩ := bind_eq_ok h
-        obtain ⟨⟨u1, en2⟩, hf, h⟩ := bind_eq_ok h
-        obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact fail_from_diag_plain hf
+        obtain ⟨⟨mode, expired⟩, search, h⟩ := bind_eq_ok h
+        cases expired
+        all_goals
+          obtain ⟨d, -, h⟩ := bind_eq_ok h
+          obtain ⟨⟨u1, en2⟩, hf, h⟩ := bind_eq_ok h
+          obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          exact fail_from_diag_plain hf
       · simp only [h0, ↓reduceIte] at h
         obtain ⟨i, -, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
@@ -324,13 +330,13 @@ theorem complete_env_walk_err (self : nbe.Engine) :
       (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
       (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V
-        rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32)) (o2 : Option U32) (b4 : Bool)
+        rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32)) (o2 : Option U32) (b4 : Bool)
       (o3 : Option nbe.Failure) (env1 : nbe.EnvId) (todo : alloc.vec.Vec nbe.EnvId) out,
-      nbe.Engine.complete_env_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 atVal region fps keys closures poolProbes retry o2 b4 o3
+      nbe.Engine.complete_env_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 atVal region fps keys closures spineSearch retry o2 b4 o3
         env1 todo = Result.ok out →
       ∀ u en', out = Sum.inr (u, en') → EngineFailurePlain en' := by
   partial_induct nbe.Engine.complete_env_loop0
-  intro loop ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 atVal region fps keys closures poolProbes retry o2 b4 o3 env1 todo out h u en' hout
+  intro loop ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 atVal region fps keys closures spineSearch retry o2 b4 o3 env1 todo out h u en' hout
   unwind h
   all_goals first
     | exact ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h u en' hout

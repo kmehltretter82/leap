@@ -757,10 +757,10 @@ private theorem isDenseFrameWord_of_lt_2p30 {x : U32} (h : x.val < 2 ^ 30) :
 /-! ### 3. `exact_vars_spec` -/
 
 private theorem exact_vars_loop0_loop0_spec
-    {t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4 o3 e1 speculative ret remaining e2 ready e3 ready1 i5} :
+    {t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4 o3 e1 speculative ret remaining e2 ready e3 ready1 i5} :
     ∀ (bits : U64) (vars out : alloc.vec.Vec U32),
       nbe.Engine.exact_vars_loop0_loop0 t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4 o3 e1 speculative ret remaining e2 ready e3 ready1 bits vars i5 = ok out →
+        b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4 o3 e1 speculative ret remaining e2 ready e3 ready1 bits vars i5 = ok out →
       out.val.map UScalar.val = vars.val.map UScalar.val ++ maskIndices 64 bits.val := by
   partial_induct nbe.Engine.exact_vars_loop0_loop0
   intro rec ih bits vars out h
@@ -933,7 +933,7 @@ private theorem exact_vars_loop0_spec {W G Δ} {self : nbe.Engine} {e1 : U32} {s
         self.local_values self.scope self.unsafe_ self.known self.config self.string_expansion_supported
         self.eager self.native self.wide_inference self.wide_remaining self.wanted self.d self.depth self.depth_limit self.budget self.admission
         self.in_whnf self.first_trial_env self.trial_evals self.region_at self.region
-        self.dropped_whnf_fps self.region_subst_keys self.closures self.pool_probes self.retry self.probe self.aborted self.failure e1 speculative remaining = ok out →
+        self.dropped_whnf_fps self.region_subst_keys self.closures self.spine_search self.retry self.probe self.aborted self.failure e1 speculative remaining = ok out →
       let s' := out.elim id id
       EnginePost W G Δ { self with s } { self with s := s' } G ∧
       s'.envs = s.envs ∧ s'.vals = s.vals ∧ s'.frame_values = s.frame_values ∧
@@ -1203,7 +1203,7 @@ private theorem complete_env_loop0_spec {W G Δ} {self : nbe.Engine}
         self.local_values self.scope self.unsafe_ self.known self.config self.string_expansion_supported
         self.eager self.native self.wide_inference self.wide_remaining self.wanted self.d self.depth self.depth_limit self.budget
         self.admission self.in_whnf self.first_trial_env self.trial_evals self.region_at self.region
-        self.dropped_whnf_fps self.region_subst_keys self.closures self.pool_probes self.retry self.probe
+        self.dropped_whnf_fps self.region_subst_keys self.closures self.spine_search self.retry self.probe
         self.aborted self.failure env1 todo = ok res →
       match res with
       | .inl (s1, _, _) => s1 = self.s

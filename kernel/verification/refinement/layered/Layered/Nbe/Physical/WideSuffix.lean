@@ -211,7 +211,7 @@ noncomputable abbrev walk (en : nbe.Engine) (it : core.ops.range.Range U32) (id 
     en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted
     en.d en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
     en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures
-    en.pool_probes en.retry en.probe en.aborted en.failure id
+    en.spine_search en.retry en.probe en.aborted en.failure id
 
 private theorem walk_spec {W G Δ en} {source current : CEnv} {id : nbe.EnvId}
     {o : LocalOrigin} {it : core.ops.range.Range U32} {r : Option nbe.EnvId} {out : nbe.Engine}

@@ -1378,7 +1378,10 @@ theorem probe_spines_loop_step {W : World} {fs : Proof.Core.Functions}
             (hpProbe.trans hp1).trans (Inv.withProbeAborted hp1.inv none b3)
           cases b2 with
           | true =>
-            change (if self1.pool_probes then _ else _) = _ at hs4
+            obtain ⟨⟨mode, pooled⟩, read, hs4⟩ := bind_eq_ok hs4
+            have same := pooled_search_eq (before := self1.spine_search) read
+            subst mode
+            change (if pooled then _ else _) = _ at hs4
             rcases abort_choice hs4 with ordinary | stop
             · subst choice
               cases Result.ok_injective route
@@ -1457,7 +1460,26 @@ theorem probe_spines_step {W : World} {fs : Proof.Core.Functions}
     rw [hpr] at h
     exact ih.conv_spines hinv hxR hyR hxB hyB hxA hyA h
   | none =>
-    rw [hpr] at h
+    have noProbe : ¬ core.option.Option.is_some en.probe = true := by rw [hpr]; decide
+    rw [ite_eq_right noProbe] at h
+    obtain ⟨⟨mode, full⟩, read, h⟩ := bind_eq_ok h
+    have same := full_search_eq (before := en.spine_search) read
+    subst mode
+    obtain ⟨route, step, h⟩ := bind_eq_ok h
+    cases route
+    case inr pair =>
+      cases Result.ok_injective h
+      split at step
+      · obtain ⟨_, _, step⟩ := bind_eq_ok step
+        obtain ⟨⟨_, _⟩, _, step⟩ := bind_eq_ok step
+        simp only [Aeneas.Std.uncurry_apply_pair] at step
+        split at step
+        · obtain ⟨⟨_, _⟩, call, done⟩ := bind_eq_ok step
+          cases Result.ok_injective done
+          exact ih.conv_spines hinv hxR hyR hxB hyB hxA hyA call
+        · cases Result.ok_injective step
+      · cases Result.ok_injective step
+    clear step
     obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
     obtain ⟨⟨hdx, sx⟩, hspX, h⟩ := bind_eq_ok h
     obtain ⟨_, hViewY, h⟩ := bind_eq_ok h
@@ -2818,7 +2840,10 @@ theorem probe_spines_loop_stepP {W : World} {cl : PureClosures} {own : Option In
             (hpProbe.trans hp1).trans (Inv.withProbeAborted hp1.inv none b3)
           cases b2 with
           | true =>
-            change (if self1.pool_probes then _ else _) = _ at hs4'
+            obtain ⟨⟨mode, pooled⟩, read, hs4'⟩ := bind_eq_ok hs4'
+            have same := pooled_search_eq (before := self1.spine_search) read
+            subst mode
+            change (if pooled then _ else _) = _ at hs4'
             rcases abort_choice hs4' with ordinary | stop
             · subst choice
               cases Result.ok_injective routeEq
@@ -2924,7 +2949,35 @@ theorem probe_spines_stepP {W : World} {cl : PureClosures} {own : Option InputId
     rw [hpr] at h
     exact hConvSpines q hleg hinv hxR hyR hxB hyB hxA hyA (atCursor_of (MBody.evalWith_call_ok h))
   | none =>
-    rw [hpr] at h
+    have noProbe : ¬ core.option.Option.is_some en.probe = true := by rw [hpr]; decide
+    replace h := (evalWith_dite_neg noProbe).symm.trans h
+    obtain ⟨⟨mode, full⟩, read, h⟩ := bind_lift_ok h
+    have same := full_search_eq (before := en.spine_search) read
+    subst mode
+    obtain ⟨route, start, step, h⟩ := MBody.evalWith_bind_ok h
+    cases route
+    case inr pair =>
+      cases Result.ok_injective (MBody.evalWith_lift_ok h).1
+      by_cases useFull : full = true
+      case neg =>
+        replace step := (evalWith_dite_neg useFull).symm.trans step
+        cases Result.ok_injective (MBody.evalWith_lift_ok step).1
+      replace step := (evalWith_dite_pos useFull).symm.trans step
+      obtain ⟨_, _, step⟩ := bind_lift_ok step
+      obtain ⟨rank, mid, inspect, step⟩ := bind_body_ok step
+      by_cases regular : rank.1 = 1#u8
+      case neg =>
+        replace step := (evalWith_dite_neg regular).symm.trans step
+        cases Result.ok_injective (MBody.evalWith_lift_ok step).1
+      replace step := (evalWith_dite_pos regular).symm.trans step
+      obtain ⟨⟨_, _⟩, _, call, done⟩ := MBody.evalWith_bind_ok step
+      cases Result.ok_injective (MBody.evalWith_lift_ok done).1
+      obtain ⟨_, cut⟩ := body_prefix _ _ inspect
+      have hleg := allReplies_suffix (cut ▸ hleg)
+      exact hConvSpines mid hleg hinv hxR hyR hxB hyB hxA hyA (atCursor_of (MBody.evalWith_call_ok call))
+    obtain ⟨_, cut⟩ := member_prefix hpre _ _ step
+    have hleg := allReplies_suffix (cut ▸ hleg)
+    clear step
     obtain ⟨vw, hvw, h⟩ := bind_lift_ok h
     obtain ⟨⟨hdx, sx⟩, hspX, h⟩ := bind_lift_ok h
     obtain ⟨_, hViewY, h⟩ := bind_lift_ok h
@@ -2982,7 +3035,7 @@ theorem probe_spines_stepP {W : World} {cl : PureClosures} {own : Option InputId
             obtain ⟨⟨rSig, self1⟩, qSig, hsig, hs2⟩ := bind_call_ok hs2
             have hqSig : AllReplies (LegalReply cl own) qSig := by
               obtain ⟨u, rfl⟩ := hpre _ _ _ _ _ hsig; exact allReplies_suffix hleg
-            obtain ⟨G1, hp1, hsigPost⟩ := hSig q hleg hinv (atCursor_of hsig)
+            obtain ⟨G1, hp1, hsigPost⟩ := hSig start hleg hinv (atCursor_of hsig)
             cases rSig with
             | Err eSig =>
               obtain ⟨hs2', hqs2Eq⟩ := MBody.evalWith_lift_ok hs2

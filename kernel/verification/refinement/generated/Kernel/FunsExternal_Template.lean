@@ -2516,16 +2516,6 @@ axiom core.result.Result.is_ok_and
 axiom core.result.Result.is_err
   {T : Type _} {E : Type _} : core.result.Result T E → Result Bool
 
-/-- [core::result::{core::result::Result<T, E>}::is_err_and]:
-    Source: '/rustc/library/core/src/result.rs', lines 675:4-679:28
-    Name pattern: [core::result::{core::result::Result<@T, @E>}::is_err_and]
-    Visibility: public -/
-@[rust_fun "core::result::{core::result::Result<@T, @E>}::is_err_and"]
-axiom core.result.Result.is_err_and
-  {T : Type _} {E : Type _} {F : Type _} (opsfunctionFnOnceFTupleEBoolInst :
-  core.ops.function.FnOnce F E Bool) :
-  core.result.Result T E → F → Result Bool
-
 /-- [core::result::{core::result::Result<T, E>}::ok]:
     Source: '/rustc/library/core/src/result.rs', lines 709:4-712:28
     Name pattern: [core::result::{core::result::Result<@T, @E>}::ok]

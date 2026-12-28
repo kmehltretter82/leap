@@ -127,40 +127,7 @@ theorem charge_probe_spec {W G Δ} {en en' : nbe.Engine}
     (hinv : Inv W G Δ en)
     (h : nbe.Engine.charge_probe en = ok (r, en')) :
     EnginePost W G Δ en en' G := by
-  unfold nbe.Engine.charge_probe at h
-  obtain ⟨⟨r1, self1⟩, hhb, h⟩ := bind_eq_ok h
-  have hp1 : EnginePost W G Δ en self1 G := by
-    unfold nbe.Engine.heartbeat at hhb
-    obtain ⟨⟨r0, b0⟩, _, hhb⟩ := bind_eq_ok hhb
-    have hp0 : EnginePost W G Δ en { en with budget := b0 } G :=
-      hinv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hinv.trialEvals
-    cases r0 with
-    | Ok _ =>
-      obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hhb)
-      exact hp0
-    | Err _ =>
-      obtain ⟨⟨_, _⟩, hf, hhb⟩ := bind_eq_ok hhb
-      obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective hhb)
-      exact hp0.trans (EnginePost.of_fail hp0.inv hf)
-  cases r1 with
-  | Err e =>
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact hp1
-  | Ok u =>
-    change (match self1.probe with | none => _ | some left => _) = ok (r, en') at h
-    split at h
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact hp1
-    · split at h
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨_, _⟩, hf, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have hp2 : EnginePost W G Δ self1 { self1 with aborted := true } G :=
-          hp1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
-        exact (hp1.trans hp2).trans (EnginePost.of_fail hp2.inv hf)
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact hp1.trans (hp1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals)
+  exact hinv.of_charge_probe h
 
 /-! ### Twin replay of `charge_probe_spec` over the pure core -/
 
@@ -182,7 +149,7 @@ theorem Inv.of_heartbeatP {W G Δ} {en en' : nbe.Engine}
     (by rw [he]; exact .growth (.refl _))
 
 /-- `charge_probe_spec` over the twin's pure core: `Layered.Nbe.charge_probe_specP` fixes every
-field outside `budget`, `probe`, `aborted`, and `failure`, so `Inv.of_control` transfers the
+field outside `budget`, `spine_search`, `probe`, `aborted`, and `failure`, so `Inv.of_control` transfers the
 invariant directly without replaying the probe split. -/
 theorem charge_probe_specP {W G Δ} {en en' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     {q : Cursor pureSignature}
