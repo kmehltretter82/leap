@@ -2056,6 +2056,10 @@ Kernel.Funs	def	Kernel.nbe.Engine.is_wide_frame	public
 Kernel.Funs	def	Kernel.nbe.Engine.k_constructor_open	public
 Kernel.Funs	def	Kernel.nbe.Engine.lam_domain	public
 Kernel.Funs	def	Kernel.nbe.Engine.lam_domain_open	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination_loop0	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination_loop0.mutual	public
+Kernel.Funs	def	Kernel.nbe.Engine.large_elimination_loop1	public
 Kernel.Funs	def	Kernel.nbe.Engine.level_eq	public
 Kernel.Funs	def	Kernel.nbe.Engine.level_of_sort	public
 Kernel.Funs	def	Kernel.nbe.Engine.levels_eq	public
@@ -7120,6 +7124,9 @@ LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nb
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.exact_vars	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.exact_vars_loop0	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.is_level_zero	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.large_elimination	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.large_elimination_loop0	public
+LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.large_elimination_loop1	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.level_eq	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.levels_eq	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.nbe.Engine.levels_eq_loop	public
