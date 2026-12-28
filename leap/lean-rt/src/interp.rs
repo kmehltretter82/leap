@@ -3988,13 +3988,12 @@ impl<H: Host> Rt<H> {
         for f in std::mem::take(&mut self.init_order) {
             let (done, reached) = crate::externs::unnoted(self, |rt| rt.run_init(f));
             if reached {
-                let value = self.inits.contains_key(&f).then(|| self.initialized_constant(f)).and_then(Result::ok).and_then(Result::ok);
-                // SAFETY: the constant's value, which the constant table keeps.
-                match value.map(|v| unsafe { Ref::from_word(v) }) {
-                    Some(v) if !v.is_scalar() && v.tag() == REF => crate::externs::taint(v),
-                    Some(v) if v.object_kind() == ObjKind::String => self.start_texts.push((self.name_of(f), v.str().to_owned())),
-                    _ => crate::externs::note_start(),
-                }
+                let text = match self.initialized_object(f).filter(|_| matches!(done, Ok(Ok(())))) {
+                    Some(v) if v.tag() == REF => { crate::externs::taint(v); None }
+                    Some(v) if v.object_kind() == ObjKind::String => Some(v.str().to_owned()),
+                    _ => { crate::externs::note_start(); None }
+                };
+                if let Some(text) = text { self.start_texts.push((self.name_of(f), text)); }
             }
             self.end_init(f, done, &mut failed);
         }
@@ -4010,6 +4009,16 @@ impl<H: Host> Rt<H> {
                 self.trapped_frames.clear();
                 failed.push(format!("{}: {t}", self.name_of(f)));
             }
+        }
+    }
+
+    /// The object that initializer `f` has given its declaration: none when it gave none, or another value.
+    fn initialized_object(&self, f: u32) -> Option<Ref<'_>> {
+        if !self.inits.contains_key(&f) || !self.fns.quick_return_type(f as usize)?.is_obj() { return None; }
+        match self.entry[f as usize] {
+            // SAFETY: the declaration's value, an object as its type says, which the constant table keeps.
+            Entry::Const(v) | Entry::ConstShared(v) if v & 1 == 0 => Some(unsafe { Ref::from_word(v) }),
+            _ => None,
         }
     }
 
@@ -7767,6 +7776,37 @@ mod tests {
         assert!(!matches!(rt.entry[constant as usize], Entry::Const(_) | Entry::ConstShared(_)));
         assert!(rt.frames.is_empty());
         assert_eq!(rt.stack.top, 0);
+    }
+
+    /// What the toolchain's initializers read from outside is looked for only where one gave an object, and none runs again for it.
+    #[test]
+    fn what_a_toolchain_initializer_kept_is_read_where_it_is() {
+        thread_local! { static RUNS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) }; }
+        fn reading(rt: &mut Rt<TestHost>, name: &'static str, tag: u8, value: Obj) -> R<u64> {
+            RUNS.with_borrow_mut(|runs| runs.push(name));
+            *rt.unnoted.as_mut().expect("a toolchain initializer") = true;
+            Ok(Obj::ctor(tag, [value], 0).into_raw() as u64)
+        }
+        // An even number has the bits of an object's address.
+        fn number(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { reading(rt, "number", 0, Obj::scalar(42)) }
+        fn text(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { reading(rt, "text", 0, Obj::string("read")) }
+        fn failing(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { reading(rt, "failing", 1, Obj::ctor::<0>(18, [], 0)) }
+        let mut rt = Rt::new(TestHost);
+        for (name, run, ret) in [("number", number as fn(&mut Rt<TestHost>, &[u64]) -> R<u64>, Ty::U32), ("text", text, Ty::Object), ("failing", failing, Ty::Object)] {
+            let initializer = named(&mut rt, &format!("{name}_initializer"));
+            rt.fns[initializer as usize].kind = Kind::prim(run, Own::Decl);
+            let constant = ir(&mut rt, name, 0, vec![Op::Unreachable], vec![]);
+            rt.fns[constant as usize].head.as_mut().unwrap().ret = ret;
+            rt.inits.insert(constant, initializer);
+            rt.init_order.push(constant);
+        }
+        let [number, _, failing] = rt.init_order[..] else { panic!("three constants") };
+        assert_eq!(rt.run_toolchain_inits().len(), 1);
+        assert_eq!(RUNS.take(), ["number", "text", "failing"]);
+        assert_eq!(rt.start_texts, [("text".to_owned(), "read".to_owned())]);
+        assert!(matches!(rt.entry[number as usize], Entry::Const(42)) && rt.initialized_object(number).is_none());
+        assert!(!rt.has_value(failing) && rt.initialized_object(failing).is_none());
+        assert!(crate::externs::reached(&rt, false).contains(&"what the start of the process kept"));
     }
 
     #[test]
