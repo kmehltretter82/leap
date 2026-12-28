@@ -120,6 +120,9 @@ struct Module {
     places: FxHashMap<String, usize>,
     /// The proofs that are not to have a child in the next build.
     stay: FxHashSet<String>,
+    /// Its Lean code changed something outside the process. Building the module again would do so twice, so no proof
+    /// gets a child any more.
+    wrote: bool,
 }
 
 /// The children of the module this process built last.
@@ -141,7 +144,7 @@ pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str, in_place
     let chosen = times.as_ref().filter(|_| !in_place).map(|t| t.choose(width)).unwrap_or_default();
     let source = dir.map(|dir| (dir.to_owned(), module.to_owned()));
     let stay = times.into_iter().flat_map(|t| t.proofs).filter(|p| p.stays).map(|p| p.name).collect();
-    MODULE.set(Some(Module { source, chosen, every: every() && !in_place, outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default(), stay }));
+    MODULE.set(Some(Module { source, chosen, every: every() && !in_place, outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default(), stay, wrote: false }));
 }
 
 /// End the module, whose times are for the next build when it was built.
@@ -183,16 +186,25 @@ pub(super) const ALTERS: &str = "it changed ";
 
 /// The module's commands went on without something that they would have from `proof` in place: end the process, and
 /// have the module built again with its proofs in place. The proof gets no child any more.
-pub(super) fn again_in_place(proof: String, why: &str) -> ! {
+pub(super) fn again_in_place(proof: String, why: &str) -> ! { build_again(&proof, |p| p.name == proof, why) }
+
+/// Lean code in the module's process is about to change something outside it. While proofs are `open`, the module can
+/// still have to be built again, so that happens now, before the change, and none of its proofs gets a child any more.
+pub(super) fn before_write(open: bool) {
+    MODULE.with_borrow_mut(|m| if let Some(m) = m { m.wrote = true; });
+    if open { build_again("every proof", |_| true, "something changes files or runs a program beside one") }
+}
+
+fn build_again(what: &str, stays: impl Fn(&Proof) -> bool, why: &str) -> ! {
     if in_child() { end(Err("an earlier proof has to run in place".into())) }
     RUNNING.with_borrow(|r| for (pid, pidfd) in r {
         if !recovery::exited(pidfd) { let _ = leap_sys::process::kill_force(*pid, false, true); }
     });
     MODULE.with_borrow(|m| if let Some((dir, module)) = m.as_ref().and_then(|m| m.source.as_ref()) && let Some(mut times) = ProofTimes::read(dir, module) {
-        for p in &mut times.proofs { p.stays |= p.name == proof; }
+        for p in &mut times.proofs { p.stays |= stays(p); }
         times.write(dir, module);
     });
-    recovery::again_in_place(&proof, why)
+    recovery::again_in_place(what, why)
 }
 
 /// In a child: the time noted for its proof.
@@ -204,12 +216,12 @@ pub(super) fn sent_time() -> f64 {
 }
 
 /// Whether proofs of this module may run in children.
-pub(crate) fn planned() -> bool { !in_child() && MODULE.with_borrow(|m| m.as_ref().is_some_and(|m| m.every || !m.chosen.is_empty())) }
+pub(crate) fn planned() -> bool { !in_child() && MODULE.with_borrow(|m| m.as_ref().is_some_and(|m| !m.wrote && (m.every || !m.chosen.is_empty()))) }
 
 /// One of the machine's lane slots for the proof of `name`, when the proof is to run in a child and there is room.
 pub(in crate::elab) fn admit(name: &str) -> Option<PoolSlot> {
     if in_child() { return None; }
-    let (every, chosen) = MODULE.with_borrow(|m| m.as_ref().map(|m| (m.every, m.chosen.contains(name))))?;
+    let (every, chosen) = MODULE.with_borrow(|m| m.as_ref().filter(|m| !m.wrote).map(|m| (m.every, m.chosen.contains(name))))?;
     if !(every || chosen) || recovery::other_threads() { return None; }
     if every { return Some(PoolSlot::unbounded()); }
     if leap_sys::memory::available_memory() < crate::build::checkpoint::LANE_MEMORY { return None; }

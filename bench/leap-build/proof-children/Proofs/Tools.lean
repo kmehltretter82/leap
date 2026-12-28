@@ -9,7 +9,6 @@ elab "pause " n:num : tactic => do
 elab "sleep " n:num : tactic => IO.sleep n.getNat.toUInt32
 
 initialize counter : IO.Ref Nat ← IO.mkRef 0
-initialize journal : IO.Ref (Option IO.FS.Handle) ← do IO.mkRef (some (← IO.FS.Handle.mk "journal.txt" .append))
 
 /-- Write a cell that the module started with. -/
 elab "count" : tactic => counter.modify (· + 1)
@@ -18,10 +17,12 @@ elab "try_count" : tactic => do
   try counter.modify (· + 1) catch _ => logInfo "the counter cannot be written"
 elab "#counter" : command => do logInfo m!"{← counter.get}"
 
-/-- Write to a file that the process has open. -/
-elab "note " s:str : tactic => do
-  let some h ← journal.get | return
-  h.putStrLn s.getString; h.flush
+def append (line : String) : IO Unit := do
+  let h ← IO.FS.Handle.mk "journal.txt" .append
+  h.putStrLn line; h.flush
+/-- Write to a file. -/
+elab "note " s:str : tactic => append s.getString
+elab "#note " s:str : command => append s.getString
 /-- Log what a file holds. -/
 elab "read_data" : tactic => do logInfo (← IO.FS.readFile "data.txt")
 /-- Run another program. -/
@@ -43,9 +44,13 @@ elab "cheat" : tactic => do (← getMainGoal).assign (mkConst ``True.intro); rep
 initialize owner : IO.Ref UInt32 ← IO.mkRef 0
 /-- Remember this process as the module's own. -/
 elab "#owner" : command => do owner.set (← IO.Process.getPID)
-/-- End the process at once, unless it is the module's own. -/
+/-- End the process at once, unless it is the module's own: `getPID` would only answer there. -/
 elab "crash_in_a_child" : tactic => do
-  if (← owner.get) != (← IO.Process.getPID) then IO.Process.forceExit 3
+  let stat ← IO.FS.readFile "/proc/self/stat"
+  if !stat.startsWith s!"{← owner.get} " then IO.Process.forceExit 3
+/-- Prove a disjunction by its left side in the module's own process, and by its right side in another. -/
+elab "by_process" : tactic => do
+  if (← owner.get) == (← IO.Process.getPID) then evalTactic (← `(tactic| exact Or.inl trivial)) else evalTactic (← `(tactic| exact Or.inr trivial))
 
 /-- Whether the environment has a declaration. -/
 elab "#has " n:ident : command => do logInfo m!"{(← getEnv).contains n.getId}"

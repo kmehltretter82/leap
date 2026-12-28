@@ -619,9 +619,9 @@ const IN_PLACE: i32 = 78;
 /// The file that a build process leaves in its recovery directory when it ends with [`IN_PLACE`].
 const IN_PLACE_FILE: &str = "in-place";
 
-/// End this build process: its module is built again with every proof in place, since `proof` has to be.
-pub(crate) fn again_in_place(proof: &str, why: &str) -> ! {
-    eprintln!("{proof} has to run in the module's process ({why}): building the module again");
+/// End this build process: its module is built again with every proof in place, since `what` has to be.
+pub(crate) fn again_in_place(what: &str, why: &str) -> ! {
+    eprintln!("{what} has to run in the module's process ({why}): building the module again");
     // A lane's or a worker's supervisor starts the next process. One that builds its only module itself has none.
     if let Some(work) = std::env::var_os(RECOVERY) {
         let file = PathBuf::from(work).join(IN_PLACE_FILE);

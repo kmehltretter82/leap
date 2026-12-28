@@ -1313,6 +1313,9 @@ pub trait Host: Sized {
     /// Lean code is about to do something that can be seen outside the process, open a file, or read from a handle, which
     /// moves on. A host that may discard what the process does ends it here.
     fn before_effect(&self) {}
+    /// Lean code is about to change something outside the process, or to write to a file that it opened. A host that may
+    /// run the same code again does so before this happens.
+    fn before_write(&self) {}
     /// Whether values returned by host primitives can contain handles local to the current elaboration.
     fn can_hold_local_handles(&self) -> bool;
     /// Native context in which newly allocated mutable cells may retain external handles: where the host keeps it, so
@@ -2033,12 +2036,22 @@ impl<H: Host> Rt<H> {
         self.shared_refs.as_ref().map(|(state, role)| (state, *role))
     }
 
+    /// Lean code asks which process it runs in.
+    pub fn check_reader_process(&self) -> R<()> {
+        if let Some((state, SharedRefRole::Reader)) = &self.shared_refs {
+            state.interrupt("the process's number");
+            return trap("command reader asked for its process");
+        }
+        Ok(())
+    }
+
     pub fn check_reader_side_effect(&self) -> R<()> {
         if let Some((state, SharedRefRole::Reader)) = &self.shared_refs {
             state.interrupt("external IO");
             return trap("command reader performed external IO");
         }
         self.host.before_effect();
+        self.host.before_write();
         Ok(())
     }
 

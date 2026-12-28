@@ -2257,7 +2257,9 @@ crate::prim! {
 // Processes.
 
 crate::prim! {
+    /// `IO.Process.getPID`: only the owner has the module's.
     pub(crate) fn get_pid(rt, _w: Erased) -> u32 {
+        rt.check_reader_process()?;
         Ok(std::process::id())
     }
 }

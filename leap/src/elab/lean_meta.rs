@@ -731,6 +731,8 @@ impl<C: Core> Host for MetaHost<C> {
         if let Some((root, source)) = &self.waiting_root { crate::build::commit_root(root, source); }
     }
 
+    fn before_write(&self) { proof_child::before_write(self.proofs.any_open()); }
+
     fn readers_interrupted(rt: &mut Rt<Self>) -> lean_rt::interp::R<()> {
         proof_worker::Owners::resume(rt)
     }

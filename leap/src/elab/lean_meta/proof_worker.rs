@@ -1161,6 +1161,13 @@ pub(super) struct Owners {
     queued: Vec<Name>,
 }
 
+impl Owners {
+    /// Whether a proof runs in a child, or has run in one and isn't taken over yet.
+    pub(super) fn any_open(&self) -> bool {
+        self.running.is_some() || self.jobs.iter().filter_map(Weak::upgrade).any(|job| job.reply.borrow().is_some())
+    }
+}
+
 enum Demand { Kernel, Effects }
 
 pub(in crate::elab) fn resolve_nested<C: Core>(e: &mut Elab<C>, n: Name) {
