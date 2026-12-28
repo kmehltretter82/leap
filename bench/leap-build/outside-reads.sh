@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# outside-reads.sh: outside-reads.py on a small project whose own elaborators, initializers, linters, tasks and C functions
+# outside-reads.sh: outside_reads.py on a small project whose own elaborators, initializers, linters, tasks and C functions
 # reach outside their process in ways of their own, next to modules that don't. LEAP names the binary.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); repo=$(cd "$here/../.." && pwd)
@@ -40,6 +40,15 @@ elab "by_refusal" : term => do
     addDecl (.thmDecl { name := `refused, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })
   catch _ => return mkNatLit 1
   return mkNatLit 0
+elab "by_rollback" : term => do
+  let env ← getEnv
+  withOptions (·.setBool `Elab.async false) do
+    addDecl (.thmDecl { name := `taken_back, levelParams := [], type := mkConst ``True, value := mkConst ``True.intro })
+  let there := (← getEnv).contains `taken_back
+  setEnv env
+  return mkNatLit there.toNat
+elab "by_seed" : term => return mkNatLit (min 1 (← IO.rand 1 9))
+elab "by_search_path" : term => return mkNatLit (← searchPathRef.get).length
 elab "by_nothing" : term => do return mkNatLit (← getEnv).header.moduleNames.size.succ.succ
 L
 cat > Ways/Linter.lean <<'L'
@@ -51,7 +60,7 @@ cat > Ways/Start.lean <<'L'
 import Lean
 initialize atStart : Nat ← return (← IO.FS.readFile "data.txt").length
 L
-for by in file reference task directory metadata environment process c clock random kernel refusal nothing; do
+for by in file reference task directory metadata environment process c clock random kernel refusal rollback seed search_path nothing; do
   printf 'import Ways.Tools\ndef x_%s : Nat := by_%s\n' "$by" "$by" > "Ways/By_$by.lean"
 done
 printf 'import Ways.Linter\ndef x_linter : Nat := 1\n' > Ways/By_linter.lean
@@ -60,13 +69,13 @@ printf 'axiom two : 1 = 2\n' > Ways/By_axiom.lean
 printf 'theorem small : 10 < 11 := by native_decide\n' > Ways/By_evaluation.lean
 printf 'theorem plain : 1 + 1 = 2 := rfl\n' > Ways/Plain.lean
 ls Ways | sed 's/\.lean$//; s/^/import Ways./' > Ways.lean
-HOME=$w/home OUTSIDE_READS=1 python3 -B "$here/outside-reads.py" "$leap" "$w/p" "$@" | tee "$w/found"
+HOME=$w/home OUTSIDE_READS=1 python3 -B "$here/outside_reads.py" "$leap" "$w/p" "$@" | tee "$w/found"
 bad=0
 # MODULE MARK: a module that MARK stands for. Without a mark, one that has none of those that keep it from being kept.
 while read -r module mark; do
   line=$(grep "^  Ways\.$module:" "$w/found") || { echo "$module has no record"; bad=1; continue; }
   if [ -n "$mark" ]; then [[ $line == *"$mark"* ]] || { echo "$module lacks the mark \"$mark\""; bad=1; }
-  else ! [[ $line =~ outside|kernel|axiom ]] || { echo "marked without a reason: $line"; bad=1; }; fi
+  else ! [[ $line =~ outside|kernel|axiom|another ]] || { echo "marked without a reason: $line"; bad=1; }; fi
 done <<'L'
 Plain
 By_nothing
@@ -85,7 +94,14 @@ By_clock IO.monoNanosNow
 By_random IO.getRandomBytes
 By_kernel an answer of the kernel
 By_refusal a refusal of the kernel
+By_rollback a trial of the kernel
+By_seed what the start of the process kept
+By_search_path what the start of the process kept
 By_axiom an axiom of its own
 By_evaluation an axiom of its own
 L
+# Without the marks, the trace alone has to find those that leave one: it is what a way out that nobody thought of would show.
+for module in By_{file,reference,task,start,linter,directory,metadata,process}; do
+  grep -q "^without marks:.* Ways\.$module\( \|$\)" "$w/found" || { echo "the trace does not show what $module does"; bad=1; }
+done
 exit $bad

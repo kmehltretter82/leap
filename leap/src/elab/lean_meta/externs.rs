@@ -68,7 +68,7 @@ pub fn table<C: Core>() -> Vec<Extern<MetaHost<C>>> {
 /// Register the meta layer's externs as the host's replacements of Lean's.
 pub fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     for x in table::<C>() {
-        assert!(x.model != Model::Opaque, "{}: an extern that may reach outside the process is the runtime's", x.lean);
+        assert!(!matches!(x.model, Model::Opaque | Model::Effect), "{}: an extern that may reach outside the process is the runtime's", x.lean);
         let Own::Typed(sig) = x.own else { unreachable!("the meta layer's externs are typed") };
         rt.over_typed(x.lean, lean_rt::typed::Typed { imp: x.imp, sig });
     }
@@ -145,7 +145,7 @@ mod tests {
         let mut wrong = Vec::new();
         for &(symbol, lean, model, own) in &rows {
             // `ConstantInfo` tags: axiomInfo 0, defnInfo 1, opaqueInfo 3, ctorInfo 6.
-            let tag = match model { Model::Axiom => 0, Model::Definition => 1, Model::Opaque | Model::Inner => 3, Model::Constructor => 6 };
+            let tag = match model { Model::Axiom => 0, Model::Definition | Model::Effect => 1, Model::Opaque | Model::Inner => 3, Model::Constructor => 6 };
             if kinds.get(lean) != Some(&tag) {
                 wrong.push(format!("{lean}: {model:?}, Lean's ConstantInfo tag {:?}", kinds.get(lean)));
             }
@@ -158,7 +158,7 @@ mod tests {
             }
             // Input and output take the token of the world: what does is noted, or said to stay inside.
             let world = heads.get(lean).is_some_and(|h| h.params.iter().any(|p| p.ty == lean_rt::ir::Ty::Void));
-            if world && !matches!(model, Model::Opaque | Model::Inner) && !MEMORY.contains(&lean) {
+            if world && !matches!(model, Model::Opaque | Model::Inner | Model::Effect) && !MEMORY.contains(&lean) {
                 wrong.push(format!("{lean}: {model:?} takes the world"));
             }
         }

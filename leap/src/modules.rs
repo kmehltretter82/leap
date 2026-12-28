@@ -2406,6 +2406,8 @@ impl Modules {
         if self.of_const[i] == m {
             self.form[i] = export;
         } else {
+            // Also one that a rollback takes back: the module may have gone on from it.
+            if self.current == Some(m) { crate::asked::listed("a declaration of another module"); }
             let owners = self.adopted.entry(i as u32).or_default();
             if let Some((_, form)) = owners.iter_mut().find(|(owner, _)| *owner == m) {
                 *form = export;
@@ -2420,10 +2422,6 @@ impl Modules {
             }
         }
         self.state_gen = next_module_id();
-    }
-    /// Whether module `m` holds a constant that belongs to another one.
-    pub(crate) fn adopts(&self, m: u32) -> bool {
-        self.adopted.values().any(|owners| owners.iter().any(|&(owner, _)| owner == m))
     }
     /// Update module `m`'s export form for constant `i` without altering any recorded exact adopter signature.
     pub(crate) fn set_export(&mut self, m: u32, i: usize, export: Exported) {

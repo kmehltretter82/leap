@@ -197,7 +197,7 @@ impl Meta {
         let time = |me: &mut Self| if !opts.trace_profiler { 0 } else if opts.trace_profiler_heartbeats {
             me.heartbeats()
         } else {
-            lean_rt::prims::sys::nanos()
+            lean_rt::externs::clock()
         };
         self.trace_journal.depth += 1;
         let start = time(self);

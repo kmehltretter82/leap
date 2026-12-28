@@ -426,6 +426,8 @@ impl Request {
             // Asked for after a check that was refused.
             Self::CheckDetails => Some("a refusal of the kernel"),
             Self::Probe(..) => Some("a trial of the kernel"),
+            // A check that was passed, and whose declarations the module took back: it may have gone on from the answer.
+            Self::Retract(_) => Some("a trial of the kernel"),
             // The kernel's own declarations, which are the module's and its imports'.
             Self::Declared(_) => Some("a declaration of the kernel"),
             // These are accepted, or give an error (`Worker::read_done`).
@@ -433,7 +435,7 @@ impl Request {
             | Self::ImportCachedSection(..) | Self::AllowPreexisting(_) | Self::WriteBootstrapImage(..) | Self::LoadBootstrapImage(..)
             | Self::LoadAndReplayBootstrap(..) | Self::LoadRootImage(..) | Self::NewRoot | Self::EnterRoot { .. } | Self::BeginModule(_)
             | Self::CommitModule(_) | Self::VerifyModule | Self::RollbackModule | Self::Check(..) | Self::CheckStrict(..) | Self::Inductive(_)
-            | Self::Tentative(..) | Self::Retract(_) | Self::Fork(..) | Self::WriteImage(..) | Self::StartWriteImage(..)
+            | Self::Tentative(..) | Self::Fork(..) | Self::WriteImage(..) | Self::StartWriteImage(..)
             | Self::AwaitWriteImage(_) | Self::PublishFrozen | Self::Retire | Self::Quit => None,
         }
     }
@@ -1475,6 +1477,7 @@ impl BuildKernel {
     /// command (`addDeclCore`'s checking task): its error `message`, and `fallback` with the constant the kernel takes
     /// instead (`replacement`; none when the declaration's own constant, an axiom at its type, is the replacement).
     pub fn refuse(&mut self, n: Name, message: String, fallback: Fallback, replacement: Option<Const>) {
+        crate::asked::listed("a refusal of the kernel");
         match self {
             Self::Background(w) => { w.refused_before.insert(n, (message, fallback, replacement)); }
             #[cfg(test)]
@@ -3174,6 +3177,8 @@ impl Worker {
             }
             if self.kept.tentative.iter().any(|layer| layer.names.contains(&n)) {
                 self.absent.insert(n);
+                // The kernel has it and the module no longer does, whether or not the kernel's copy is ever in the way.
+                crate::asked::listed("a trial of the kernel");
             }
             false
         });

@@ -128,10 +128,10 @@ fn other_code(m: &crate::meta::Meta) -> [ByModule; 2] {
 }
 
 /// Write what module `m` asked for: the names that readers interned before its process began to build, the ones asked for, those a lookup
-/// did not find, those whose constants were looked up, the proofs that were read, and the marks. The names of the table's base, and
+/// did not find, those whose constants were looked up, the proofs that were read, and the marks with the `result` they are of. The names of the table's base, and
 /// those that the table held when the process began to build, are the same for all modules over them and have files of their own: by
 /// their number, and that of the process it was forked from.
-fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked, [ran, prepared]: [ByModule; 2]) {
+fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked, [ran, prepared]: [ByModule; 2], result: serde_json::Value) {
     let hashes = |range: std::ops::Range<usize>| {
         let mut all: Vec<u64> = range.map(|i| names.lean_hash(crate::name::Name(i as u32))).collect();
         all.sort_unstable();
@@ -151,7 +151,7 @@ fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from:
         bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
     }
     let (base_names, early_names) = (names.base_len().to_string(), format!("{from}-{}", std::os::unix::process::parent_id()));
-    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": base_names, "early": early_names, "ran": ran, "prepared": prepared});
+    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": base_names, "early": early_names, "ran": ran, "prepared": prepared, "of": result});
     for (of, range) in [(base_names, 1..names.base_len()), (early_names, names.base_len().max(1)..from)] {
         let file = dir.join(format!("base-{of}"));
         if file.exists() { continue; }
@@ -1634,6 +1634,8 @@ fn build_with(
         // Whether the module came from the user's cache, and whether from stock's `.olean` of it.
         let mut from_cache = false;
         let mut from_olean_module = false;
+        // The key of a module elaborated here and its messages, which its record names.
+        let mut asked_of = None;
         let prior_fault = failure.and_then(|f| f.build.as_ref().or(f.stand_in.as_ref()));
         let cached_stand_in = cached.as_ref().filter(|r| r["standIn"] == true);
         let s = if let Some(j) = blocker {
@@ -1911,25 +1913,16 @@ fn build_with(
                 let s = module(&mut cx, &layout.files[k], display_name, m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, module_check_only, &mut stages);
                 let mut reads = if mod_cache.is_some() && !dynlib_target { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 // The record is of the imports alone: what else the module read, it would have to ask for again.
-                if reads.as_ref().is_none_or(|reads| !reads.files.is_empty() || reads.untracked || reads.dynamic_imports.is_some()) {
+                if reads.as_ref().is_none_or(|reads| !reads.files.is_empty() || !reads.linter_files.is_empty() || reads.untracked || reads.dynamic_imports.is_some()) {
                     crate::asked::listed("something outside its imports");
                 }
-                for name in crate::elab::lean_meta::reached_outside(&mut cx.e, false) {
-                    crate::asked::listed(&format!("outside its process: {name}"));
-                }
-                for name in crate::elab::lean_meta::reached_outside(&mut cx.e, true) {
-                    crate::asked::listed(&format!("outside its process, by a linter: {name}"));
-                }
+                if reads.as_ref().is_some_and(|reads| reads.path_observed) { crate::asked::listed(crate::asked::PLACE); }
                 if crate::asked::on() {
                     use crate::core::Core as _;
                     let mut own = cx.e.m.module_base_len()..cx.e.m.module_base_len() + cx.e.m.local_const_len();
                     // Evaluation adds axioms of what it found, which no check of the kernel finds again.
                     if own.any(|i| matches!(cx.e.m.env().at(cx.e.m.st_ref(), i).kind, crate::env::Kind::Axiom)) {
                         crate::asked::listed("an axiom of its own");
-                    }
-                    let name = cx.e.m.st.names.of(m);
-                    if cx.e.m.modules.as_ref().is_some_and(|ms| ms.index(name).is_some_and(|i| ms.adopts(i))) {
-                        crate::asked::listed("a declaration of another module");
                     }
                 }
                 // Built in place of stock's file, which was not usable: another there may be.
@@ -1941,6 +1934,7 @@ fn build_with(
                 let (msgs, json_msgs) = cx.e.take_module_messages_with_json(json_file);
                 let messages = if msgs.is_empty() { String::new() } else { msgs.join("\n") + "\n" };
                 publish_messages(&cx.out, top_out, m, &messages);
+                if asked_dir.is_some() { asked_of = Some((key, messages.clone())); }
                 if let Some(jmsgs) = json_msgs && !jmsgs.is_empty() {
                     let jtext = jmsgs.join("\n") + "\n";
                     publish_json_messages(&cx.out, top_out, m, &jtext);
@@ -2054,8 +2048,15 @@ fn build_with(
         if recovery.replaying() && !matches!(s, Status::Built { .. }) {
             recovery::remove_outputs(out, m).expect("remove incomplete module outputs");
         }
-        if let Some(dir) = &asked_dir && let Some(asked) = crate::asked::so_far() {
-            write_asked(dir, m, &cx.e.m.st.names, asked_from, asked, other_code(&cx.e.m));
+        // A module that came from a cache or from stock's `.olean` asked for nothing here, and one that failed has no result.
+        if let Some(dir) = &asked_dir && let Some((key, messages)) = asked_of && matches!(s, Status::Built { .. }) {
+            // Taken last: messages are rendered and late tasks end after the module's commands, by Lean code as well.
+            for (linting, by) in [(false, ""), (true, ", by a linter")] {
+                for name in crate::elab::lean_meta::reached_outside(&mut cx.e, linting) { crate::asked::listed(&format!("outside its process{by}: {name}")); }
+            }
+            let asked = crate::asked::so_far().expect("a record where one is made");
+            let result = json!({"key": key.map(|key| crate::artifact::hex(&key)), "artifact": crate::artifact::hex(&cx.artifacts.hash(k)), "messages": messages});
+            write_asked(dir, m, &cx.e.m.st.names, asked_from, asked, other_code(&cx.e.m), result);
         }
         let line = match s {
             Status::Probed => json!({"module": m, "status": "probed"}),

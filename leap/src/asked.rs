@@ -31,6 +31,9 @@ pub(crate) const SOURCE_RANGE: &str = "a source range";
 /// The mark of a module that read which modules an import uses. It matters only where that changed.
 pub(crate) const MODULE_USES: &str = "the modules an import uses";
 
+/// The mark of a module that saw where its file is. It matters only where that is another place.
+pub(crate) const PLACE: &str = "its place";
+
 /// The mark of a module that read what an import imports itself. It matters only where that changed.
 pub(crate) const MODULE_IMPORTS: &str = "the imports of an import";
 
@@ -175,3 +178,62 @@ pub(crate) fn by_name<T>(ext: &'static str, ask: impl FnOnce() -> T) -> T {
 
 /// Whether the thread asks extension `ext` for one name.
 pub(crate) fn asking(ext: &str) -> bool { ASKING.get() == Some(ext) }
+
+#[cfg(test)]
+mod tests {
+    /// What leap's elaborator, its parser and its Lean runtime do outside the process themselves, by function, is
+    /// `elab/outside.txt`, a line each: what it is, the file and the function. Everything else goes through an extern, which is
+    /// noted ([`lean_rt::externs`]). `store` is leap's own data: its artifacts, caches and toolchain, which are found by a hash
+    /// or an identity of their contents, or without which the result is the same. `primitive` is an extern's body, and
+    /// `code` loads compiled code. `report` measures or prints for leap's developers, and `command` and `test` run in no build.
+    /// What a developer's switch says (`LEAP_…`) is not listed. A read that a module's result depends on belongs behind an
+    /// extern or needs a mark, and not on the list.
+    #[test]
+    fn direct_reads_from_outside_are_the_listed_ones() {
+        const DIRECT: &[&str] = &[
+            "std::fs::", "File::open", "File::create", "File::options", "OpenOptions::new", ".canonicalize(", ".exists()", ".try_exists()",
+            ".is_file()", ".is_dir()", ".metadata()", ".symlink_metadata()", ".read_dir(", "leap_sys::fs::", "env::var", "env::args",
+            "env::current_dir", "env::current_exe", "env::temp_dir", "env::home_dir", "SystemTime::now", "Instant::now", "externs::clock",
+            "sys::nanos", "Command::new", "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener", "leap_sys::random",
+            "available_parallelism", "libc::open", "libc::read", "libc::stat", "libc::lstat", "libc::fstat", "libc::access", "libc::getcwd",
+            "libc::getenv", "libc::gettimeofday", "libc::clock_gettime", "libc::time", "libc::getrandom", "libc::socket", "libc::connect",
+            "libc::exec", "libc::fork", "libc::dlopen",
+        ];
+        fn files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a source directory") {
+                let path = entry.expect("a source file").path();
+                if path.is_dir() {
+                    if !path.ends_with("bin") { files(&path, found); }
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.to_string_lossy().ends_with("tests.rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut sources = Vec::new();
+        for dir in ["src/elab", "src/info", "src/meta", "src/parse", "lean-rt/src"] { files(&root.join(dir), &mut sources); }
+        let mut found = std::collections::BTreeSet::new();
+        for file in sources {
+            let name = file.strip_prefix(root).expect("a source of leap").display().to_string();
+            let text = std::fs::read_to_string(&file).expect("a source file");
+            let (mut function, mut previous) = ("-".to_owned(), "");
+            for line in text.lines().map(str::trim) {
+                // A file's tests are its end.
+                if previous == "#[cfg(test)]" && line.starts_with("mod ") && line.ends_with('{') { break; }
+                if !line.is_empty() { previous = line; }
+                if line.starts_with("//") { continue; }
+                if let Some((before, rest)) = line.split_once("fn ") && (before.is_empty() || before.ends_with(' ')) {
+                    let f: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    if !f.is_empty() { function = f; }
+                }
+                let switch = line.contains("\"LEAP_") || line.contains("\"LEAN_RT_");
+                if !switch && !line.starts_with("use ") && DIRECT.iter().any(|d| line.contains(d)) { found.insert(format!("{name} {function}")); }
+            }
+        }
+        let listed: std::collections::BTreeSet<String> = include_str!("elab/outside.txt").lines()
+            .map(|line| line.split_once(' ').expect("a class, a file and a function").1.to_owned()).collect();
+        let new: Vec<_> = found.difference(&listed).collect();
+        let gone: Vec<_> = listed.difference(&found).collect();
+        assert!(new.is_empty() && gone.is_empty(), "not in elab/outside.txt:\n{new:#?}\nin it and gone:\n{gone:#?}");
+    }
+}

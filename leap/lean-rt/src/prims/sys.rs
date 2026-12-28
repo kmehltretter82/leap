@@ -61,6 +61,7 @@ crate::prim! {
     pub(crate) fn ref_get(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
         if r.is_persistent() || r.is_shared_cell() {
             mark_impure();
+            crate::externs::kept_read(rt, r);
         }
         Ok(r.read_ref_cell(false))
     }
@@ -90,6 +91,7 @@ pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<()>
 pub fn swap_ref<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<Obj> {
     rt.check_shared_ref_write(reference)?;
     mark_impure();
+    if reference.is_persistent() || reference.is_shared_cell() { crate::externs::kept_read(rt, reference); }
     if reference.is_shared_cell() {
         let previous = reference.read_ref_cell(false);
         let value = retain_stored(rt, reference.addr(), value, previous.borrow().addr())?;
@@ -108,6 +110,7 @@ crate::prim! {
     pub(crate) fn ref_take(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
         rt.check_shared_ref_write(r)?;
         mark_impure();
+        if r.is_persistent() || r.is_shared_cell() { crate::externs::kept_read(rt, r); }
         let value = r.read_ref_cell(true);
         // A converted cell's next write replaces what this takes (`Ref.modify` takes, then puts).
         if r.is_shared_cell() || r.cell_context() == ESCAPED_CONTEXT {
@@ -278,7 +281,7 @@ crate::prim! {
     }
 }
 /// The clock shared with interpreted IO.monoNanosNow.
-pub fn nanos() -> u64 {
+pub(crate) fn nanos() -> u64 {
     use std::sync::OnceLock;
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64

@@ -5,7 +5,8 @@
 use crate::interp::{Host, Own, Prim, R, Rt};
 use crate::prims::{array, compacted, io, llvm, num, string, sys, uv};
 use crate::tasks;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use crate::obj::Ref;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// The Lean constant an extern implements.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,6 +19,9 @@ pub enum Model {
     /// An opaque constant whose extern gives the same for the same arguments and the same state of Lean's own (references,
     /// tasks, heartbeats, the standard streams' places), in every process of this program.
     Inner,
+    /// A definition whose extern does more than compute its value: it writes to the process's error stream or waits. Each call is
+    /// noted as well.
+    Effect,
     /// A constructor with a runtime representation of its own.
     Constructor,
     /// An axiom, whose meaning the extern gives.
@@ -937,15 +941,15 @@ pub fn table<H: Host>() -> Vec<Extern<H>> {
         t("lean_emit_llvm", "_private.Lean.Shell.0.Lean.emitLLVM", Opaque, llvm::emit_llvm()),
         t("lean_init_llvm", "_private.Lean.Shell.0.Lean.initLLVM", Opaque, llvm::init_llvm()),
         t("lean_io_allocprof", "allocprof", Opaque, io::allocprof()),
-        t("lean_dbg_sleep", "dbgSleep", Definition, tasks::dbg_sleep()),
-        t("lean_dbg_stack_trace", "dbgStackTrace", Definition, sys::dbg_stack_trace()),
-        t("lean_dbg_trace", "dbgTrace", Definition, sys::dbg_trace()),
-        t("lean_dbg_trace_if_shared", "dbgTraceIfShared", Definition, sys::dbg_trace_if_shared()),
-        t("lean_is_exclusive_obj", "isExclusiveUnsafe", Inner, sys::is_exclusive_obj()),
+        t("lean_dbg_sleep", "dbgSleep", Effect, tasks::dbg_sleep()),
+        t("lean_dbg_stack_trace", "dbgStackTrace", Effect, sys::dbg_stack_trace()),
+        t("lean_dbg_trace", "dbgTrace", Effect, sys::dbg_trace()),
+        t("lean_dbg_trace_if_shared", "dbgTraceIfShared", Effect, sys::dbg_trace_if_shared()),
+        t("lean_is_exclusive_obj", "isExclusiveUnsafe", Opaque, sys::is_exclusive_obj()),
         t("lean_is_scalar", "isScalarObj", Axiom, sys::is_scalar_obj()),
         t("lean_uint64_mix_hash", "mixHash", Inner, num::mix_hash()),
         t("lean_uint32_mix_hash", "mixHash32", Inner, num::mix_hash32()),
-        t("lean_panic_fn_borrowed", "panicCore", Definition, sys::panic_fn()),
+        t("lean_panic_fn_borrowed", "panicCore", Effect, sys::panic_fn()),
         t("lean_ptr_addr", "ptrAddrUnsafe", Inner, sys::ptr_addr()),
         t("lean_sorry", "sorryAx", Axiom, sys::sorry()),
         t("lean_strict_and", "strictAnd", Definition, num::strict_and()),
@@ -970,29 +974,72 @@ pub(crate) fn note_foreign() {
     note(FOREIGN, false);
 }
 
-/// The externs of [`Model::Opaque`] that have run in this process, or in the one it was forked from, by Lean constant, and
+/// The externs of [`Model::Opaque`] and [`Model::Effect`] that have run in this process, or in the one it was forked from, by Lean constant, and
 /// whether C code from outside this program has. Lean code reaches the world outside its process in no other way: each such
 /// extern is called through [`outer`], whoever calls it, and an extern that is in no table is C code. With `linting`,
 /// those that ran in a module's linters.
 pub fn reached<H: Host>(rt: &Rt<H>, linting: bool) -> Vec<&'static str> {
     let is = |n: usize| REACHED[linting as usize][n / 64].load(Relaxed) >> (n % 64) & 1 != 0;
     rt.outer.iter().enumerate().filter(|&(n, _)| is(n)).map(|(_, (name, _))| *name)
-        .chain(is(FOREIGN).then_some("C code")).collect()
+        .chain(is(KEPT).then_some("what the start of the process kept")).chain(is(OWN).then_some("leap's own clock")).chain(is(FOREIGN).then_some("C code")).collect()
 }
 
-/// Run `f`, Lean code that the program runs for itself, without noting what it reaches. No other Lean code runs meanwhile.
-pub fn unnoted<R>(f: impl FnOnce() -> R) -> R {
-    let before: [u64; OUTER / 64] = std::array::from_fn(|k| REACHED[0][k].load(Relaxed));
-    let r = f();
-    for (word, before) in REACHED[0].iter().zip(before) { word.store(before, Relaxed); }
-    r
+/// Run `f`, Lean code that the program runs for itself, without noting what it reaches in this runtime, and say whether it
+/// reached anything. What it kept of that has to be accounted for: a reference with [`taint`]. Code that another runtime or
+/// thread runs meanwhile is noted as ever.
+pub fn unnoted<H: Host, T>(rt: &mut Rt<H>, f: impl FnOnce(&mut Rt<H>) -> T) -> (T, bool) {
+    let outside = rt.unnoted.replace(false);
+    let r = f(rt);
+    let reached = std::mem::replace(&mut rt.unnoted, outside).expect("the mark of code that isn't noted");
+    // Within other such code, that code reached it too.
+    if reached && let Some(outer) = &mut rt.unnoted { *outer = true; }
+    (r, reached)
+}
+
+/// The references that hold something from outside the process that wasn't noted when it was read, by their addresses.
+static TAINTED: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
+/// The place in [`Rt::outer`]'s numbering that stands for the read of a tainted reference.
+const KEPT: usize = OUTER - 2;
+/// The place that stands for what the program's own code reads for a module.
+const OWN: usize = OUTER - 3;
+
+/// Note from here on who reads `reference`, which lives as long as the process and holds something from outside it.
+pub fn taint(reference: Ref<'_>) {
+    assert!(reference.is_persistent() || reference.is_shared_cell(), "a reference of the process");
+    let free = TAINTED.iter().find(|slot| slot.compare_exchange(0, reference.addr(), Relaxed, Relaxed).is_ok() || slot.load(Relaxed) == reference.addr());
+    assert!(free.is_some(), "more than {} references that hold something from outside", TAINTED.len());
+}
+
+/// The clock of `IO.monoNanosNow`, for elaborators of the program's own.
+pub fn clock() -> u64 {
+    note(OWN, false);
+    crate::prims::sys::nanos()
+}
+
+/// The start of the process keeps something from outside that can't be followed: everything after it counts as reading it.
+pub(crate) fn note_start() {
+    note(KEPT, false);
+}
+
+/// `reference`, one that outlives its reader, is read.
+#[inline]
+pub(crate) fn kept_read<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>) {
+    if TAINTED.iter().map(|slot| slot.load(Relaxed)).take_while(|&at| at != 0).any(|at| at == reference.addr()) { reach(rt, KEPT); }
+}
+
+/// The running code reaches outside, by the extern at place `n`.
+fn reach<H: Host>(rt: &mut Rt<H>, n: usize) {
+    match &mut rt.unnoted {
+        Some(reached) => *reached = true,
+        None => note(n, rt.io.is_linting()),
+    }
 }
 
 /// The extern at place `32 * A + B` of [`Rt::outer`], noted. It is what is registered for the extern, so that no way to call
 /// it, from the interpreter, compiled code or a closure, goes past the note.
 fn outer<H: Host, const A: usize, const B: usize>(rt: &mut Rt<H>, args: &[u64]) -> R<u64> {
     let n = 32 * A + B;
-    note(n, rt.io.is_linting());
+    reach(rt, n);
     rt.outer[n].1(rt, args)
 }
 
@@ -1009,9 +1056,9 @@ fn outer_at<H: Host>(n: usize) -> Prim<H> {
 /// Register the runtime's externs as the interpreter's primitives.
 pub fn register<H: Host>(rt: &mut Rt<H>) {
     for x in table::<H>() {
-        let imp = if x.model == Model::Opaque {
+        let imp = if matches!(x.model, Model::Opaque | Model::Effect) {
             let n = rt.outer.len();
-            assert!(n < FOREIGN, "more than {FOREIGN} externs to note");
+            assert!(n < OWN, "more than {OWN} externs to note");
             rt.outer.push((x.lean, x.imp));
             outer_at(n)
         } else {

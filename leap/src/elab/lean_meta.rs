@@ -3519,8 +3519,7 @@ impl<C: Core> Meta<C> {
             }
             let t = std::time::Instant::now();
             let n = rt.init_order.len();
-            // The toolchain's: a dependency's wait for the module that reaches them.
-            let failed = lean_rt::externs::unnoted(|| rt.run_inits());
+            let failed = rt.run_inits();
             rt.host.initializer_failures.extend(failed.iter().cloned());
             rt.release_prepared_cache();
             if std::env::var_os("LEAP_TRACE_META").is_some() || crate::cli::is_verbose() {
@@ -3533,9 +3532,12 @@ impl<C: Core> Meta<C> {
                 let initialized_modules: Vec<Obj<lean_rt::views::Name>> = (0..rt.host.im.modules().len()).filter(|&i| runs[i])
                     .map(|i| rt.host.im.module_name(i).to_owned()).collect();
                 let initialized_modules = Obj::array_of(initialized_modules.into_iter());
-                let out = lean_rt::externs::unnoted(|| lean_rt::calls::init_runtime(&mut rt, initialized_modules.borrow(), lean_rt::typed::Erased))
+                // It keeps the search path, of the environment and the toolchain's place, and nothing else from outside.
+                let (out, _) = lean_rt::externs::unnoted(&mut rt, |rt| lean_rt::calls::init_runtime(rt, initialized_modules.borrow(), lean_rt::typed::Erased));
+                let out = out
                     .unwrap_or_else(|t| panic!("meta layer: Leap.initRuntime: {}", t.0));
                 io_value(&mut rt, out, "the import runtime").unwrap_or_else(|t| panic!("meta layer: {}", t.0));
+                rt.taint_constant("Lean.searchPathRef");
             }
         }
         log_meta("resolve_and_inits");

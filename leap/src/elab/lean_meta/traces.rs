@@ -9,10 +9,12 @@ use lean_rt::views as lean;
 pub(super) fn begin_profile<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<()> {
     // SAFETY: the header's `Options`, owned.
     let opts = options::header(rt)?;
-    lean_rt::externs::unnoted(|| {
+    // It keeps the time in a reference of the meta layer's own, which no module can name. What reads it, a profile's output, is noted for the file it writes.
+    let (begun, _) = lean_rt::externs::unnoted(rt, |rt| {
         let out = lean_rt::calls::begin_frontend_profile(rt, opts, lean_rt::typed::Erased)?;
         io_value(rt, out, "start the frontend profile").map(drop)
-    })?;
+    });
+    begun?;
     rt.io.forget_clock();
     Ok(())
 }
@@ -305,7 +307,7 @@ impl<C: Core> Elab<C> {
         if !enabled && !opts.trace_profiler { return body(self); }
         let measure = |e: &mut Self| {
             if !opts.trace_profiler { 0 } else if opts.trace_profiler_heartbeats { e.m.heartbeats() }
-            else { lean_rt::prims::sys::nanos() }
+            else { lean_rt::externs::clock() }
         };
         self.retain_meta_traces()?;
         let from = self.traces.0.as_ref().map_or(0, |t| t.entries.len());

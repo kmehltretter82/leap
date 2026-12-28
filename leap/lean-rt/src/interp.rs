@@ -1881,6 +1881,8 @@ pub struct Rt<H: Host> {
     pub io: crate::prims::io::Io,
     /// The registered externs that may reach outside the process, each called through a note ([`crate::externs::reached`]).
     pub(crate) outer: Vec<(&'static str, Prim<H>)>,
+    /// Within code whose reads from outside are not noted ([`crate::externs::unnoted`]): whether it did one.
+    pub(crate) unnoted: Option<bool>,
     /// The task manager.
     pub tasks: crate::tasks::Tasks,
     /// Results from other threads waiting to be published on this runtime.
@@ -1945,7 +1947,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), outer: Vec::new(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), outer: Vec::new(), unnoted: None, tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -3962,10 +3964,23 @@ impl<H: Host> Rt<H> {
     }
 
     /// Run the initializers, as stock Lean does at startup and import: the names of those that fail.
+    ///
+    /// They are the toolchain's own, so what they read from outside the process is not noted. One that did gave its declaration
+    /// a reference, whose readers are noted instead ([`crate::externs::taint`]); if it gave another value, or none, nothing says
+    /// where it went, and the initializer itself is noted.
     pub fn run_inits(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
         for f in std::mem::take(&mut self.init_order) {
-            match self.run_init(f) {
+            let (done, reached) = crate::externs::unnoted(self, |rt| rt.run_init(f));
+            if reached {
+                let value = self.inits.contains_key(&f).then(|| self.initialized_constant(f)).and_then(Result::ok).and_then(Result::ok);
+                // SAFETY: the constant's value, which the constant table keeps.
+                match value.map(|v| unsafe { Ref::from_word(v) }) {
+                    Some(v) if !v.is_scalar() && v.tag() == REF => crate::externs::taint(v),
+                    _ => crate::externs::note_start(),
+                }
+            }
+            match done {
                 Ok(Ok(())) => self.initialized_startup.push(f),
                 Ok(Err(e)) => failed.push(format!("{}: {}", self.name_of(f), Self::io_error_text(e.borrow()))),
                 Err(Trap(t)) => {
@@ -3975,6 +3990,14 @@ impl<H: Host> Rt<H> {
             }
         }
         failed
+    }
+
+    /// Note from here on who reads the reference that constant `name` holds ([`crate::externs::taint`]).
+    pub fn taint_constant(&mut self, name: &str) {
+        let f = self.find_str(name).unwrap_or_else(|| panic!("{name} is not loaded"));
+        let v = self.constant(f).unwrap_or_else(|Trap(t)| panic!("{name}: {t}"));
+        // SAFETY: the constant's value, which the constant table keeps.
+        crate::externs::taint(unsafe { Ref::from_word(v) });
     }
 
     /// Whether nullary declaration `f` holds its value: its initializer or body ran.
