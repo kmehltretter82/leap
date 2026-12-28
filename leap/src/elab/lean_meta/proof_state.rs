@@ -102,3 +102,126 @@ lean_rt::proof_state! {
         diagnostic_runs, realize_overflow_runs, proof_run_counts, proof_overflow_runs, run_lmvar_counts,
         diagnostic_run_lmvar_counts, proof_run_lmvar_counts, simp_counts, sync_instr, lean_commands;
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// The process's and the threads' own cells that a proof can reach, by file, and by what becomes of a proof's
+    /// changes, as for the fields above.
+    const CELLS: &[(&str, &[(&str, &str)])] = &[
+        ("given_back: records and module uses in `Output`", &[
+            ("src/elab/lean_meta.rs", "RECORDS RECORD_REVISION PROOF_USES OWN_USES"),
+        ]),
+        ("ends: of a running call, declaration, quotation or command, or of the child itself", &[
+            ("lean-rt/src/capi.rs", "CURRENT TRAPPED"),
+            ("lean-rt/src/interp.rs", "FILE_NAME_CAPI COMMAND_RUNTIME"),
+            ("lean-rt/src/obj.rs", "FREE FREE_IN_USE RELEASES DROPPED_PROMISES WATCH"),
+            ("lean-rt/src/patches.rs", "ACTIVE"),
+            ("lean-rt/src/prims/io.rs", "DROPPED_BUFFERS"),
+            ("lean-rt/src/prims/uv/handles.rs", "CURRENT FAILURE"),
+            ("lean-rt/src/segv.rs", "GUARD THREAD_GUARD FRAMES HANDLER"),
+            ("lean-rt/src/tasks/blocking.rs", "PENDING_WORK"),
+            ("lean-rt/src/tasks/mod.rs", "COMPLETION_GENERATION COMPLETION_WAIT SHARED_STATE ALARMS"),
+            ("src/elab/hygiene.rs", "QUOT"),
+            ("src/elab/lean_meta.rs", "CORE_STATE_ACTIVE LOG_EPOCH RUNNING_PROGRAM"),
+            ("src/elab/lean_meta/lend.rs", "SLOT"),
+            ("src/elab/lean_meta/options.rs", "INHERITED"),
+            ("src/elab/lean_meta/proof_child.rs", "WRITER RUNNING COUNT WAITED MODULE"),
+            ("src/meta/ex.rs", "PENDING HAS_PENDING"),
+            ("src/stack.rs", "BASE THREAD_BASE EXCEEDED"),
+        ]),
+        ("fixed: of the build, the imports, the process or a test", &[
+            ("lean-rt/src/interp.rs", "ATTEMPTS CLOCK CLOCK_READS EVALUATIONS ORDER PENDING PENDING_PROMISE PUT_ID STDERR_LINES TASK_UV_TEST"),
+            ("lean-rt/src/ir.rs", "PACKED_TABLES PACKED_TABLE_LOCK"),
+            ("lean-rt/src/learned.rs", "DECODED LEARNING"),
+            ("lean-rt/src/native.rs", "MODULES"),
+            ("lean-rt/src/obj.rs", "CHUNK_LAYOUT EXTERNAL_FINALIZERS FINALIZED GLOBAL_HAS_IMPURE IMMUTABLE_MAX IMMUTABLE_MIN IMMUTABLE_RANGES"),
+            ("lean-rt/src/typed.rs", "SEEN"),
+            ("lean-rt/src/view.rs", "TABLE"),
+            ("src/elab/lean_meta.rs", "ALLOW_STARTUP_PACK_CREATE BUILD_MODULES COLD_FP_HASHER DEPENDENCY_IMAGES DIRECT_IMPORTS FAIL_SCOPE_OP IMPORTS INHERITED INHERITED_EXTERNS MULTI_MODULE_BUILD PROBED PROGRAM_ROOTS REGION_HEADERS STARTUP_PACK STARTUP_ROOTS TOOLCHAIN TOOLCHAIN_RENAMES"),
+            ("src/elab/lean_meta/env.rs", "ZYGOTE_ARENA"),
+            ("src/elab/lean_meta/handles/own.rs", "VERIFY"),
+            ("src/elab/lean_meta/precompiled.rs", "EXPORT_HANDLES LOADED LOADED_EXPORTS NATIVES NATIVES_LOADED PRECOMPILED STARTUP_SCOPE"),
+            ("src/elab/lean_meta/terms/normalize.rs", "PRED_LOG PRED_RESULT"),
+            ("src/elab/lean_meta/terms/transform.rs", "STEPS UNFOLD_NATIVE_VISITS"),
+            ("src/env.rs", "TABLE ZYGOTE_CONST_ARENA"),
+            ("src/meta/ex.rs", "COUNTERS"),
+            ("src/meta/mod.rs", "TRACE_FLAGS"),
+        ]),
+        ("remade: kept answers and scratch space", &[
+            ("lean-rt/src/capi.rs", "CLASSES CLAIMED INIT"),
+            ("lean-rt/src/ir.rs", "LOCAL_PACKED_DECODED"),
+            ("lean-rt/src/native.rs", "BIG_INTS STRS"),
+            ("lean-rt/src/region.rs", "H_EXPORTED"),
+            ("src/elab/lean_meta.rs", "TERM_ELAB_KINDS TERM_ELAB_KINDS_READY TERM_ELAB_KIND_CACHE"),
+            ("src/elab/lean_meta/lcnf.rs", "INDEX COLLECTOR_SCRATCH EMPTY_PHM_ADDR"),
+            ("src/elab/lean_meta/lcnf_simp.rs", "SIMP_SCRATCH"),
+            ("src/elab/lean_meta/syntax.rs", "LARGE"),
+            ("src/elab/lean_meta/terms.rs", "SEEN H"),
+            ("src/elab/stx_tmpl.rs", "PARSED"),
+            ("src/info.rs", "MEMO"),
+            ("src/term.rs", "SEEN"),
+        ]),
+        ("numbers: identities, clocks and measurements that no result shows", &[
+            ("lean-rt/src/load/directory.rs", "NEXT"),
+            ("lean-rt/src/obj.rs", "NEXT_OWNER IMMUTABLE_EPOCH"),
+            ("lean-rt/src/prims/sys.rs", "START"),
+            ("lean-rt/src/region.rs", "NEXT"),
+            ("lean-rt/src/tasks/mod.rs", "NEXT_RUNTIME_ID"),
+            ("src/elab/command_state.rs", "STAMPS"),
+            ("src/elab/environment_scopes.rs", "CLOCK"),
+            ("src/elab/lean_meta.rs", "COMPILE_INSTRUCTIONS"),
+            ("src/elab/lean_meta/handles.rs", "NEXT"),
+            ("src/elab/lean_meta/lend.rs", "META_EPOCH"),
+            ("src/elab/lean_meta/meters.rs", "PUBLICATIONS ENABLED COUNTS"),
+            ("src/elab/lean_meta/options.rs", "SNAPSHOTS"),
+            ("src/elab/lean_meta/proof_child.rs", "NEXT"),
+            ("src/elab/mod.rs", "NEXT_MARKER_ID"),
+            ("src/env.rs", "SERIAL"),
+            ("src/info.rs", "NEXT NEXT_ID"),
+            ("src/meta/discr.rs", "NEXT"),
+            ("src/meta/ex.rs", "SWALLOWED DEFERRED"),
+            ("src/meta/mod.rs", "NEXT"),
+            ("src/modules.rs", "NEXT"),
+        ]),
+    ];
+
+    /// The cells in the sources of the elaborator, the native engine and the runtime.
+    fn cells() -> BTreeSet<(String, String)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut todo: Vec<_> = ["src/elab", "src/meta", "src/info", "lean-rt/src"].map(|d| root.join(d)).into();
+        todo.extend(["src/term.rs", "src/info.rs", "src/env.rs", "src/modules.rs", "src/stack.rs"].map(|f| root.join(f)));
+        let mut found = BTreeSet::new();
+        while let Some(path) = todo.pop() {
+            if path.is_dir() {
+                todo.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            let file = path.strip_prefix(root).unwrap().to_str().unwrap().to_owned();
+            if !file.ends_with(".rs") || file.contains("test") || file.ends_with("proof_state.rs") { continue; }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines() {
+                let line = line.trim_start();
+                let line = line.strip_prefix("thread_local! { ").unwrap_or(line);
+                let line = match line.strip_prefix("pub") { Some(rest) => rest.split_once(' ').map_or("", |(_, l)| l), None => line };
+                let Some((name, ty)) = line.strip_prefix("static ").and_then(|l| l.split_once(':')) else { continue };
+                let ty = ty.split(" = ").next().unwrap();
+                if ["Cell", "Mutex", "RwLock", "Once", "Lazy", "Atomic", "Condvar", "Slot", "Scratch"].iter().any(|cell| ty.contains(cell)) {
+                    found.insert((file.clone(), name.to_owned()));
+                }
+            }
+        }
+        found
+    }
+
+    /// A cell that a proof changes and that its child keeps to itself is lost to the module. A new one belongs in
+    /// `CELLS`, under what becomes of it.
+    #[test]
+    fn a_proofs_child_accounts_for_every_cell() {
+        let listed: BTreeSet<_> = CELLS.iter().flat_map(|(_, files)| files.iter())
+            .flat_map(|(file, names)| names.split(' ').map(|name| (file.to_string(), name.to_owned()))).collect();
+        let found = cells();
+        assert_eq!((found.difference(&listed).collect::<Vec<_>>(), listed.difference(&found).collect::<Vec<_>>()), (vec![], vec![]), "cells that are not listed, and listed ones that are gone");
+    }
+}
