@@ -90,6 +90,8 @@ pub(crate) struct Changes {
     pub(crate) moved: bool,
     /// The modules that it uses are listed otherwise.
     pub(crate) uses: bool,
+    /// It has other direct imports. What an importer gets by them is its view's ([`super::views`]), and Lean code can get the list itself.
+    pub(crate) imports: bool,
     /// The extensions whose entries differ.
     pub(crate) tables: BTreeSet<String>,
 }
@@ -246,7 +248,8 @@ impl Seen {
 /// Compare the builds `old` and `new` of a module as an importer sees them at `level`, but for their manifests and kernel sections.
 /// An error says in what else they differ.
 pub(crate) fn changes(old: &Build, new: &Build, level: Level) -> Result<Changes, String> {
-    if old.header != new.header { return Err("header".into()); }
+    let whose = |header: &crate::artifact::Header| (header.module.clone(), header.origin, header.base);
+    if whose(&old.header) != whose(&new.header) { return Err("header".into()); }
     let states = |a: &Artifact| if a.has_section(Section::States) { a.section(Section::States).map(<[u8]>::to_vec) } else { Ok(Vec::new()) };
     if states(&old.artifact)? != states(&new.artifact)? { return Err("extension states".into()); }
 
@@ -359,8 +362,8 @@ pub(crate) fn changes(old: &Build, new: &Build, level: Level) -> Result<Changes,
         if module.get("ir_decls").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) != printed { return Err("the list of the module's code".into()); }
     }
     for field in old_module.keys().chain(new_module.keys()).collect::<BTreeSet<_>>() {
-        // Digests and summaries of what is compared here.
-        if field == "self_digests" || field == "ir_decls" || field.ends_with("_exts") || field.ends_with("_immutable") { continue; }
+        // Digests and summaries of what is compared here, and the header's imports.
+        if field == "imports" || field == "self_digests" || field == "ir_decls" || field.ends_with("_exts") || field.ends_with("_immutable") { continue; }
         let (a, b) = (old_module.get(field), new_module.get(field));
         let equal = a == b || match field.as_str() {
             "visibility" => match (a.and_then(Value::as_object), b.and_then(Value::as_object)) {
@@ -415,13 +418,25 @@ pub(crate) fn changes(old: &Build, new: &Build, level: Level) -> Result<Changes,
     let sorted = |of: FxHashSet<Name>| { let mut of: Vec<Name> = of.into_iter().collect(); of.sort_unstable_by_key(|n| n.0); of };
     let mut proofs: Vec<(Name, u32)> = proofs.into_iter().collect();
     proofs.sort_unstable_by_key(|(n, _)| n.0);
-    Ok(Changes { added: sorted(added), changed: sorted(changed), proofs, names, moved, uses: other_uses, tables: differing })
+    Ok(Changes { added: sorted(added), changed: sorted(changed), proofs, names, moved, uses: other_uses, imports: old.header.direct != new.header.direct, tables: differing })
 }
 
-/// `artifact-changes`: for each line `OLD NEW` of the input, two artifacts of a module, a line of JSON: at each [`Level`] the
-/// declarations that were added, those that changed or are gone, the theorems with another proof alone, whether something moved in
-/// the source or the modules in use are others, and the extensions whose entries differ; or what else differs. `interface` says
-/// whether the artifacts name the same digest of that level ([`super::interface::SelfDigests`]).
+/// What [`changes`] says of two builds, as JSON: the declarations that were added, those that changed or are gone, the theorems with
+/// another proof alone, whether something moved in the source, or the modules in use or the direct imports are others, and the
+/// extensions whose entries differ; or what else differs.
+pub(crate) fn shown(old: &Build, new: &Build, level: Level) -> Value {
+    match changes(old, new, level) {
+        Ok(c) => {
+            let shown = |of: &[Name]| of.iter().map(|&n| c.names.display(n)).collect::<Vec<_>>();
+            serde_json::json!({"added": shown(&c.added), "changed": shown(&c.changed), "proofs": c.proofs.iter().map(|(n, _)| c.names.display(*n)).collect::<Vec<_>>(),
+                "moved": c.moved, "uses": c.uses, "imports": c.imports, "tables": c.tables})
+        }
+        Err(e) => serde_json::json!({"differs": e}),
+    }
+}
+
+/// `artifact-changes`: for each line `OLD NEW` of the input, two artifacts of a module, a line of JSON: at each [`Level`] what differs
+/// ([`shown`]). `interface` says whether the artifacts name the same digest of that level ([`super::interface::SelfDigests`]).
 pub(crate) fn command() {
     let digests = |build: &Build| {
         let module: super::module_data::ModuleData = crate::json::from_slice_deep(build.artifact.section(Section::Module).expect("module data")).expect("module data");
@@ -432,14 +447,7 @@ pub(crate) fn command() {
         let (old, new) = pair.split_once(' ').expect("two artifacts");
         let [old, new] = [old, new].map(|path| Build::open(Path::new(path)).expect("an artifact"));
         let same = digests(&old).into_iter().zip(digests(&new)).map(|(a, b)| a == b).collect::<Vec<_>>();
-        let at = |level| match changes(&old, &new, level) {
-            Ok(c) => {
-                let shown = |of: &[Name]| of.iter().map(|&n| c.names.display(n)).collect::<Vec<_>>();
-                serde_json::json!({"added": shown(&c.added), "changed": shown(&c.changed), "proofs": c.proofs.iter().map(|(n, _)| c.names.display(*n)).collect::<Vec<_>>(),
-                    "moved": c.moved, "uses": c.uses, "tables": c.tables, "interface": same[level as usize]})
-            }
-            Err(e) => serde_json::json!({"differs": e, "interface": same[level as usize]}),
-        };
+        let at = |level| { let mut at = shown(&old, &new, level); at["interface"] = same[level as usize].into(); at };
         println!("{}", serde_json::json!({"exported": at(Level::Exported), "all": at(Level::All)}));
     }
 }

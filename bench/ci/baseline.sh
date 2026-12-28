@@ -8,7 +8,7 @@
 #                producer published for SET's Lean version and format, or another core). Fails, saying why, when it
 #                cannot tell: a request that fails or times out, or metadata it cannot read.
 #   take ID TAG  in each project (PROJECTS), its packages cloned at its manifest's pins (shallow, from their remotes), TAG
-#                installed with install.sh into a home of its own, and `leap cache get --baseline=ID` run by TAG's leap,
+#                installed with install.sh by the checkout's lists into a home of its own, and `leap cache get --baseline=ID` run by TAG's leap,
 #                which writes and selects the project's set (.lake/leap/baselines, bench/project-set.sh reads it).
 set -euo pipefail
 scratch=$HOME/code/leap-scratch
@@ -78,7 +78,8 @@ PY
     id=$2 tag=$3
     home=$HOME/.ci/release
     rm -rf "$home" && mkdir -p "$home"
-    HOME=$home ELAN_HOME=$home/.elan sh install.sh "$tag" > "$home.install.log" 2>&1 || { cat "$home.install.log"; exit 1; }
+    # The merge's own lists: main's have a release's tag only once the pull request that adds it has landed, whose merge takes this release's baseline already.
+    HOME=$home ELAN_HOME=$home/.elan LEAP_RELEASE_URL=file://$PWD sh install.sh "$tag" > "$home.install.log" 2>&1 || { cat "$home.install.log"; exit 1; }
     leap=$home/.leap/bin/leap
     pids=()
     for p in $PROJECTS; do

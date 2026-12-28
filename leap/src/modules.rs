@@ -1942,6 +1942,20 @@ fn decode_flat_modules(bytes: &[u8]) -> Option<FlatModules> {
 }
 
 impl Modules {
+    /// A graph of modules without their constants: [`Modules::add_module`] adds to the empty one.
+    pub(crate) fn without_constants() -> Modules {
+        Modules {
+            current: None, closures: Default::default(), headers: Default::default(), server: Default::default(),
+            by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(),
+            imports: vec![].into(), is_module: vec![].into(), of_const: vec![].into(),
+            form: vec![].into(), axioms: Default::default(), adopted: FxHashMap::default().into(),
+            adopted_bits: Vec::new().into(),
+            base_lossy_until: 0,
+            lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(),
+            state_gen: next_module_id(), graph_gen: next_module_id(),
+        }
+    }
+
     /// Dependency visibility cached inside the build's binary- and input-keyed snapshot lease.
     pub(crate) fn load_cached(dir: &Path, names: &mut Names, env: &Env) -> Modules {
         Self::cached(&dir.join(VISIBILITY_CACHE), dir, names, env)

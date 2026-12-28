@@ -8412,7 +8412,9 @@ impl<C: Core> Elab<C> {
         let rt = &meta.rt;
         let state = rt.host.core_state.borrow();
         let Some(state) = state.as_ref() else { return false };
-        state.borrow().with_value(rt, |st| env::hidden(rt, env::Env::lean(st.env()), n))
+        state.borrow().with_value(rt, |st| {
+            env::off_branch(rt, env::Env::lean(st.env()), n)
+        })
     }
 
     /// Lean's `compileDecls` on the definitions the command compiles (`compile_queue`), now in the environment: in a
