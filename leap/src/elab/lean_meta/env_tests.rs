@@ -151,7 +151,7 @@ fn forget_terms_sweeps_async_views_geometrically_and_finish_module_sweeps_all() 
 fn modify_state_reclaims_dead_sibling_version_so_callback_receives_exclusive_state() {
     use lean_rt::interp::{Own, Rt};
     type Native = crate::meta::Meta;
-    let mut rt = Rt::new(H::<Native>::default());
+    let mut rt = Rt::new(H::<Native>::empty());
     let ext = Obj::ctor(0, [Obj::scalar(3), Obj::scalar(0), Obj::scalar(0)], 0);
     let payload = Obj::string("exclusive-payload");
     let mut states = ExtensionStates::default();
