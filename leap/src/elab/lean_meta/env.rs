@@ -2077,6 +2077,10 @@ impl Exts {
         }
     }
 
+    fn has_scope_base_zero(&self, i: usize) -> bool {
+        self.scope_bases.get(&i).is_some_and(|entries| entries.iter().any(|&(p, _, _)| p == 0))
+    }
+
     fn record_scope_base(&mut self, i: usize, pos: usize, state: &State) {
         let g = if pos == 0 { 0 } else { self.scope_vis_gen };
         let entries = self.scope_bases.entry(i).or_default();
@@ -12940,7 +12944,7 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
     let preserve_scopes = n > 0 && rt.host.exts.has_live_scope_point_before(n);
     for &i in idxs {
         let is_scoped = rt.host.exts.scoped_descrs.as_ref().is_some_and(|m| m.contains_key(&i));
-        if preserve_scopes && !rt.host.exts.scope_bases.contains_key(&i) && let Some(ext_state) = scoped_ext(rt, i)? {
+        if preserve_scopes && !rt.host.exts.has_scope_base_zero(i) && let Some(ext_state) = scoped_ext(rt, i)? {
             let prev_seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
             if prev_seen == 0 {
                 let base_s = match rt.host.exts.base.get(&i).cloned() {
@@ -13147,7 +13151,7 @@ fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: Sco
     // Live path: advance `exts.base[i]` directly from `seen` to `log_len` in one shot.
     if target.2 == cur_vis_gen && target_len == log_len {
         let exts = &mut rt.host.exts;
-        if seen == 0 && !exts.scope_bases.contains_key(&i) {
+        if seen == 0 && !exts.has_scope_base_zero(i) {
             exts.record_scope_base(i, 0, &s);
         }
         // The state before the first scope change of a layer Lean code can still drop, as `catch_up` keeps it for records.
@@ -13176,10 +13180,10 @@ fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: Sco
         None
     };
     if let Some(lb) = rt.host.exts.layered_bases.get(&i)
-        && lb.base.seen <= target_len
-        && best.as_ref().is_none_or(|&(p, _)| lb.base.seen > p)
+        && lb.base.seen == 0
+        && best.is_none()
     {
-        best = Some((lb.base.seen, lb.base.state.clone()));
+        best = Some((0, lb.base.state.clone()));
     }
     if let Some(entries) = rt.host.exts.scope_bases.get(&i) {
         for &(pos, g, ref st) in entries {
