@@ -1582,3 +1582,149 @@ fn sync_command_roots_and_resolve_preserve_heartbeats_with_prior_workspace_modul
         });
     }).unwrap().join().unwrap();
 }
+
+/// The text of the string `state`.
+fn text(state: &State) -> String {
+    state.ref_handle().downcast::<lean_rt::view::Str>().expect("a string").as_str().to_string()
+}
+
+/// The layered state of extension 0 in a module whose layer 1, bound at epoch 1, has the first scope change.
+struct LayeredStates {
+    exts: Exts,
+}
+
+impl LayeredStates {
+    fn new() -> Self {
+        let mut exts = Exts::default();
+        exts.layered_bases.insert(0, LayeredBase::new(State::from(Obj::string("base")), 0, 0));
+        let mut states = LayeredStates { exts };
+        states.bind(1);
+        states
+    }
+
+    fn bind(&mut self, layer: RecordLayer) {
+        close_record_layer(&mut self.exts, layer);
+        self.exts.record_layers.bind(BoundRecordLayer { layer, epoch: layer as usize, caller: None, visible: true });
+    }
+
+    /// The module's state is `text`, which has taken `seen` scope changes.
+    fn set(&mut self, text: &str, seen: usize) {
+        self.exts.base.insert(0, State::from(Obj::string(text)));
+        self.exts.scope_seen.insert(0, seen);
+    }
+
+    /// As `set`, Lean code's state.
+    fn carry(&mut self, text: &str, seen: usize) {
+        self.set(text, seen);
+        self.exts.carried.insert(0);
+        self.exts.carry_layered_state(0);
+    }
+
+    /// Make `layers` visible or not; the first of their scope changes is at `first`.
+    fn select(&mut self, layers: &[(RecordLayer, bool)], first: Option<usize>) {
+        let changed: Vec<_> = layers.iter().map(|&(layer, visible)| (layer, layer as usize, visible)).collect();
+        for &(layer, visible) in layers {
+            let bound = self.exts.record_layers.bound.iter_mut().find(|b| b.layer == layer).expect("a bound layer");
+            assert_ne!(bound.visible, visible);
+            bound.visible = visible;
+        }
+        self.exts.reselect_layered_states(&changed, &[], &[], first);
+    }
+
+    fn state(&self) -> (String, usize) {
+        (text(&self.exts.base[&0]), self.exts.scope_seen[&0])
+    }
+}
+
+#[test]
+fn lean_states_come_back_with_their_layers() {
+    let mut states = LayeredStates::new();
+    states.bind(2);
+    states.carry("lean", 2);
+    for _ in 0..3 {
+        // Layer 2 has no scope change: the state stays as it is without the layer.
+        states.select(&[(2, false)], None);
+        assert_eq!(states.state(), ("lean".into(), 2));
+        states.select(&[(1, false)], Some(0));
+        assert_eq!(states.state(), ("base".into(), 0));
+        states.select(&[(1, true), (2, true)], Some(0));
+        assert_eq!(states.state(), ("lean".into(), 2));
+    }
+    // A state that Lean code changed later replaces those from before.
+    states.select(&[(1, false)], Some(0));
+    states.carry("later", 1);
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("base".into(), 0));
+    states.select(&[(1, false)], Some(0));
+    assert_eq!(states.state(), ("later".into(), 1));
+}
+
+#[test]
+fn a_dropped_layer_stays_in_no_state() {
+    let mut states = LayeredStates::new();
+    states.carry("lean", 1);
+    for dropped in ["first", "second"] {
+        // A layer that is never bound: the state takes its scope change, at 1.
+        states.set(dropped, 2);
+        states.exts.drop_from_layered_states(&[], Some(1));
+        assert_eq!(states.state(), ("lean".into(), 1));
+    }
+    // One that the state has not taken leaves it.
+    states.set("module", 2);
+    states.exts.drop_from_layered_states(&[], Some(2));
+    assert_eq!(states.state(), ("module".into(), 2));
+    // Nor does a later selection bring a dropped layer's state back.
+    states.select(&[(1, false)], Some(0));
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("module".into(), 2));
+
+    // Without a state from Lean code, the state is the layered base's.
+    let mut states = LayeredStates::new();
+    for dropped in ["first", "second"] {
+        states.set(dropped, 2);
+        states.exts.drop_from_layered_states(&[], Some(1));
+        assert_eq!(states.state(), ("base".into(), 0));
+    }
+}
+
+#[test]
+fn a_state_with_an_open_layer_does_not_come_back_without_it() {
+    let mut states = LayeredStates::new();
+    states.carry("lean", 1);
+    // Layer 2 is open, and the state has its scope change.
+    states.exts.open_record_layers.push(2);
+    states.set("lean and open", 2);
+    states.select(&[(1, false)], Some(0));
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("lean and open".into(), 2));
+    // Its environment keeps the state when the layer is bound, and one from before has the earlier state.
+    states.bind(2);
+    states.select(&[(2, false)], Some(1));
+    assert_eq!(states.state(), ("lean".into(), 1));
+    states.select(&[(2, true)], Some(1));
+    assert_eq!(states.state(), ("lean and open".into(), 2));
+}
+
+#[test]
+fn an_open_layer_does_not_hide_the_states_from_before_it() {
+    let mut states = LayeredStates::new();
+    states.carry("lean", 1);
+    states.select(&[(1, false)], Some(0));
+    // A layer entered meanwhile, and another one in it: they have no changes yet.
+    states.exts.open_record_layers.extend([2, 3]);
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("lean".into(), 1));
+    // The state with the changes of layer 2 is later than the one from before it.
+    states.set("lean and open", 2);
+    for unused in [Some(3), None] {
+        states.select(&[(1, false)], Some(0));
+        // Layer 3 closes without a change while the state is another one.
+        if let Some(layer) = unused { close_unused_record_layer(&mut states.exts, layer); }
+        states.select(&[(1, true)], Some(0));
+        assert_eq!(states.state(), ("lean and open".into(), 2));
+    }
+    // A layer that is bound without a selection in between is not in a state from before it.
+    states.bind(2);
+    states.select(&[(2, false)], Some(1));
+    assert_eq!(states.state(), ("lean".into(), 1));
+}
