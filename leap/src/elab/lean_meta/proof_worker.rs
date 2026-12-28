@@ -707,7 +707,7 @@ impl Input {
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         let rt = &mut layer.rt;
         rt.adopt_changed_cells()?;
-        env::adopt_carried_cells(rt)?;
+        env::check_carried_cells(rt)?;
         let frozen = env::freeze_current(rt, module).map_err(|Trap(t)| t)?;
         let frame = Frame {
             command, opts, position, scope, quotation, reference, suppress, parser,
@@ -1105,21 +1105,31 @@ impl ChildLog {
     /// another state than the child started from, a cell changed that the child read, or the kernel refused a declaration
     /// before the proof that the child took for good.
     pub(crate) fn take(&self, e: &mut Elab<Native>, lint: &PendingCommandLint) -> Option<crate::elab::log::RenderedLog> {
-        let mut layer = Meta::<Native>::enter(e)?;
+        self.check(e, lint).inspect_err(|why| if proof_child::every() {
+            eprintln!("{} linted again: {why}", e.m.st_ref().names.display(self.owner.name));
+        }).ok()
+    }
+
+    fn check(&self, e: &mut Elab<Native>, lint: &PendingCommandLint) -> Result<crate::elab::log::RenderedLog> {
+        let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
         let rt = &mut layer.rt;
-        if !super::LinterStates::read(rt).ok()?.same(self.owner.linter_states.as_ref()?) { return None; }
-        if rt.host.proofs.refused != self.owner.refused { return None; }
-        let (log, observed, seen) = self.log.take().ok()?;
-        if rt.shared_ref_state()?.0.written_since(&seen, self.owner.forked, false) { return None; }
+        if !super::LinterStates::read(rt)?.same(self.owner.linter_states.as_ref().ok_or("no linter states")?) {
+            return Err("a stateful linter's state changed".into());
+        }
+        if rt.host.proofs.refused != self.owner.refused { return Err("the kernel refused a declaration before it".into()); }
+        let (log, observed, seen) = self.log.take()?;
+        if rt.shared_ref_state().ok_or("the module's cells")?.0.written_since(&seen, self.owner.forked, false) {
+            return Err("a cell that it read changed".into());
+        }
         // The module's linters run on every command at its end.
         let collected = lint.saved_options.with(|| {
             let opts = options::caller_scope(rt, &lint.command.scope.options)?;
             let r = lean_rt::calls::collect_guarded_command(rt, lint.info.stx.clone(), opts, super::trace_classes(), Erased)?;
             super::io_value(rt, r, "the command's syntax")
-        }).ok()?;
-        if collected.borrow().unbox() == 0 { return None; }
+        }).map_err(|Trap(t)| t)?;
+        if collected.borrow().unbox() == 0 { return Err("the module's own linters see the command".into()); }
         observed.merge(rt);
-        Some(log)
+        Ok(log)
     }
 
     /// Elaborate the published proof once more from its frozen state, for the linters' trees.

@@ -1765,8 +1765,8 @@ pub struct Exts {
     /// The extensions without records whose states commands of the current module changed: the state in `base` is
     /// the module's, whose entries the module exports at its end.
     carried: Shared<rustc_hash::FxHashSet<usize>>,
-    /// The states whose cells the module's children know of ([`adopt_carried_cells`]), by extension.
-    adopted_states: FxHashMap<usize, State>,
+    /// The states known to hold no cell ([`check_carried_cells`]), by extension.
+    checked_states: FxHashMap<usize, State>,
     /// The commands Lean code elaborated natively in the running Lean commands, innermost last: the constants epoch
     /// each made and the module's extension states before it, which Lean code that goes back to an earlier
     /// environment goes back to.
@@ -8700,14 +8700,17 @@ pub(super) fn carried_states<C: Core>(rt: &Rt<H<C>>) -> CarriedStates {
     CarriedStates { base: rt.host.exts.base.clone(), carried: rt.host.exts.carried.clone() }
 }
 
-/// Before a child is forked: a state that no record describes can hold cells, which are the module's too.
-pub(super) fn adopt_carried_cells<C: Core>(rt: &mut Rt<H<C>>) -> Result<(), String> {
+/// Before a child is forked: none of the states that no record describes may hold a cell. A child that changed it would
+/// change its copy.
+pub(super) fn check_carried_cells<C: Core>(rt: &mut Rt<H<C>>) -> Result<(), String> {
     let exts = &rt.host.exts;
     let fresh: Vec<(usize, State)> = exts.carried.iter().filter_map(|&i| Some((i, exts.base.get(&i)?.clone())))
-        .filter(|(i, state)| exts.adopted_states.get(i) != Some(state)).collect();
+        .filter(|(i, state)| exts.checked_states.get(i) != Some(state)).collect();
     if fresh.is_empty() { return Ok(()); }
-    rt.adopt_cells_of(&fresh.iter().map(|(_, state)| state.ref_handle().to_owned()).collect::<Vec<_>>())?;
-    rt.host.exts.adopted_states.extend(fresh);
+    if rt.reaches_cell(&fresh.iter().map(|(_, state)| state.ref_handle().to_owned()).collect::<Vec<_>>()) {
+        return Err("an extension's state holds a cell".into());
+    }
+    rt.host.exts.checked_states.extend(fresh);
     Ok(())
 }
 

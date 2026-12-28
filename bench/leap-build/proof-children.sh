@@ -169,9 +169,10 @@ failed += [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for wh
           for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
 # These have children only when every proof has: their proofs are short or few, or they have errors.
-RARE = ("HiddenAgain", "Nested", "Lines", "Locked", "Seen", "LintNames", "LintRefused", "Kept")
-# Written has none after it wrote a file, and Promised none because a cell of an import has a promise.
-NEVER = ("Written", "Promised")
+RARE = ("HiddenAgain", "Nested", "Lines", "Locked", "Seen", "LintNames", "LintRefused")
+# Written has none after it wrote a file, Promised none because a cell of an import has a promise, and Kept none because
+# the environment has a cell.
+NEVER = ("Written", "Promised", "Kept")
 idle = [m for m in MODULES if m not in AGAIN and m not in NEVER and not (all_children if m in RARE else children)[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
@@ -182,7 +183,7 @@ if any(built[m] for built in (children, all_children) for m in NEVER): failed.ap
 for m in MODULES:
     if m in AGAIN: continue
     answered, again, _ = outcomes[m]
-    crashed = int(m in ("Crash", "Waiting", "Lines", "Locked", "Kept"))
+    crashed = int(m in ("Crash", "Waiting", "Lines", "Locked"))
     if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
     if given_back[m][0]: failed.append(f"{m}: {given_back[m][0]} children answered that were to give their proofs back")
 if wrong := interrupted(): failed.append(wrong)

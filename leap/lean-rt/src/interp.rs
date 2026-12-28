@@ -2236,14 +2236,21 @@ impl<H: Host> Rt<H> {
         }
     }
 
-    /// Before a child is forked: the cells that values reach which the host keeps for the module are its cells too.
-    pub fn adopt_cells_of(&mut self, values: &[Obj]) -> Result<(), String> {
-        let Some((state, SharedRefRole::Owner)) = &self.shared_refs else { return Ok(()) };
-        let state = std::sync::Arc::clone(state);
-        for value in values { value.mark_mt(); }
-        let cells = self.reachable_cells(values, true).map_err(|(_, kind)| format!("a value that the module keeps contains {kind:?}"))?;
-        state.register(cells);
-        Ok(())
+    /// Whether one of `values` reaches a reference, a lock or a promise, which Lean code can change behind the host's back.
+    pub fn reaches_cell(&self, values: &[Obj]) -> bool {
+        let mut todo: Vec<Ref<'_>> = values.iter().map(|v| v.borrow()).collect();
+        let mut seen = rustc_hash::FxHashSet::default();
+        while let Some(r) = todo.pop() {
+            if r.is_scalar() || !seen.insert(r.addr()) { continue; }
+            match r.object_kind() {
+                ObjKind::Ref | ObjKind::Promise => return true,
+                ObjKind::Ctor(_) | ObjKind::Array | ObjKind::Closure => todo.extend(r.children()),
+                ObjKind::Task => todo.extend(r.task_result()),
+                ObjKind::Thunk => todo.extend(r.thunk_value_ref()),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Before a child is forked: the cells that the module put into its cells since the last time are its cells too.
