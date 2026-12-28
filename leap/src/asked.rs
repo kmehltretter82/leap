@@ -96,7 +96,7 @@ pub(crate) fn got(n: crate::name::Name) {
 fn note(n: crate::name::Name) {
     let i = n.0 as usize;
     match GOT.get().and_then(|got| got.get(i / 64)) {
-        Some(word) => { word.fetch_or(1 << (i % 64), Relaxed); }
+        Some(word) => if word.load(Relaxed) >> (i % 64) & 1 == 0 { word.fetch_or(1 << (i % 64), Relaxed); }
         None => listed("a name beyond the table of names"),
     }
 }
@@ -105,8 +105,8 @@ fn note(n: crate::name::Name) {
 pub(crate) fn got_names() -> Vec<u32> {
     let words = GOT.get().map_or(&[][..], |got| got).iter().enumerate();
     words.flat_map(|(w, word)| {
-        let word = word.load(Relaxed);
-        (0..64).filter(move |i| word >> i & 1 != 0).map(move |i| (w * 64 + i) as u32)
+        let mut left = word.load(Relaxed);
+        std::iter::from_fn(move || (left != 0).then(|| { let i = left.trailing_zeros(); left &= left - 1; w as u32 * 64 + i }))
     }).collect()
 }
 

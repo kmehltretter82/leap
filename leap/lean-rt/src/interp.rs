@@ -1347,7 +1347,9 @@ fn called(f: u32) -> u32 {
 
 #[cold]
 fn note_call(f: u32) {
-    if let Some(word) = CALLED.get().and_then(|called| called.get(f as usize / 64)) { word.fetch_or(1 << (f % 64), std::sync::atomic::Ordering::Relaxed); }
+    let Some(word) = CALLED.get().and_then(|called| called.get(f as usize / 64)) else { return };
+    // Most calls are of functions that were called before.
+    if word.load(std::sync::atomic::Ordering::Relaxed) >> (f % 64) & 1 == 0 { word.fetch_or(1 << (f % 64), std::sync::atomic::Ordering::Relaxed); }
 }
 
 /// How many values [`Rt::has_other_code`] looks at.
@@ -2801,7 +2803,15 @@ impl<H: Host> Rt<H> {
 
     /// The image of `im` that function `f`'s declaration came with, if it came with one.
     pub fn image_of(&self, im: &crate::images::Images, f: u32) -> Option<usize> {
-        let place = crate::load::Regions::new(im).locate(self.fns.quick_decl_addr(f as usize)?)?;
+        // The regions in their order, of so many images, the last of which is where it was.
+        type Known = Option<((usize, Option<usize>), crate::load::Regions)>;
+        thread_local! { static KNOWN: std::cell::RefCell<Known> = const { std::cell::RefCell::new(None) }; }
+        let address = self.fns.quick_decl_addr(f as usize)?;
+        let images = (im.modules().len(), im.modules().last().map(|m| m.ir.begin));
+        let place = KNOWN.with_borrow_mut(|known| {
+            if known.as_ref().is_none_or(|(of, _)| *of != images) { *known = Some((images, crate::load::Regions::new(im))); }
+            known.as_ref().expect("the regions").1.locate(address)
+        })?;
         (place.region != u32::MAX).then_some((place.region / 2) as usize)
     }
 

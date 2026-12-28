@@ -104,17 +104,17 @@ fn other_code(m: &crate::meta::Meta) -> [ByModule; 2] {
     found
 }
 
-/// Write what module `m` asked for: the names the table held when its process began to build (those after the base), the ones
-/// asked for, those a lookup did not find, those whose constants were looked up, the proofs that were read, and the marks.
-/// The names of the table's base are the same for all modules over it and have a file of their own, by their number.
+/// Write what module `m` asked for: the names that readers interned before its process began to build, the ones asked for, those a lookup
+/// did not find, those whose constants were looked up, the proofs that were read, and the marks. The names of the table's base, and
+/// those that the table held when the process began to build, are the same for all modules over them and have files of their own: by
+/// their number, and that of the process it was forked from.
 fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked, [ran, prepared]: [ByModule; 2]) {
     let hashes = |range: std::ops::Range<usize>| {
         let mut all: Vec<u64> = range.map(|i| names.lean_hash(crate::name::Name(i as u32))).collect();
         all.sort_unstable();
         all
     };
-    let mut before = hashes(names.base_len().max(1)..from);
-    before.extend(asked.before);
+    let mut before = asked.before;
     before.sort_unstable();
     before.dedup();
     let mut own = hashes(from..names.len());
@@ -127,13 +127,15 @@ fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from:
         bytes.extend((part.len() as u64).to_le_bytes());
         bytes.extend(part.iter().flat_map(|h| h.to_le_bytes()));
     }
-    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": names.base_len(), "ran": ran, "prepared": prepared});
-    let base = dir.join(format!("base-{}", names.base_len()));
-    if !base.exists() {
+    let (base_names, early_names) = (names.base_len().to_string(), format!("{from}-{}", std::os::unix::process::parent_id()));
+    let marks = json!({"listed": asked.listed, "readers": asked.readers, "base": base_names, "early": early_names, "ran": ran, "prepared": prepared});
+    for (of, range) in [(base_names, 1..names.base_len()), (early_names, names.base_len().max(1)..from)] {
+        let file = dir.join(format!("base-{of}"));
+        if file.exists() { continue; }
         output::create_dir_all(dir);
         let own = dir.join(format!(".base-{}", std::process::id()));
-        output::write(&own, hashes(1..names.base_len()).iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>());
-        std::fs::rename(&own, &base).required("rename", || base.clone());
+        output::write(&own, hashes(range).iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>());
+        std::fs::rename(&own, &file).required("rename", || file.clone());
     }
     bytes.extend(marks.to_string().into_bytes());
     output::create_dir_all(dir);
