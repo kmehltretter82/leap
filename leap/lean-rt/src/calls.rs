@@ -3504,7 +3504,7 @@ pub fn name_set_insert<H: Host>(rt: &mut Rt<H>, s: Obj<TreeImpl<Name, Any>>, n: 
 /// `IO.FS.readBinFile : System.FilePath → IO ByteArray`
 #[inline(always)]
 pub fn io_fs_read_bin_file<H: Host>(rt: &mut Rt<H>, fname: Ref<'_, Str>, field1: Erased) -> R<Obj<EstOut<Any, Any, crate::containers::ByteArray>>> {
-    rt.call_stub(591, (fname, field1, ))
+    rt.call_stub(582, (fname, field1, ))
 }
 
 /// Each function's name and signature, by its index.
