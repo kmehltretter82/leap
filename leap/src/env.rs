@@ -2983,25 +2983,18 @@ pub(crate) fn replace_parts(path: &Path, parts: &[&[u8]]) -> std::io::Result<()>
     })
 }
 
-/// Write `path` anew with `write`: a temporary beside it (`NAME.PID.SERIAL.writing`), renamed over it. Its writer has the
+/// Write `path` anew with `write`: a temporary beside it (`NAME.PID.NUMBER.writing`), renamed over it. Its writer has the
 /// temporary locked until then, which tells [`remove_abandoned`] that it is in use. A `NAME.PID.SERIAL.new` is a
 /// temporary of leap 0.16 or before, which locks none and removes those of PIDs that it doesn't find.
 pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (tmp, mut f) = loop {
         let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".{}.{}.writing", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        tmp.push(format!(".{}.writing", leap_sys::fs::unique_name().replace('-', ".")));
         let tmp = std::path::PathBuf::from(tmp);
-        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp) {
-            Ok(f) => {
-                crate::build::cache::lock(&f, libc::LOCK_EX)?;
-                // Unless it was removed before it was locked.
-                if crate::build::cache::same_inode(&f, &tmp)? { break (tmp, f); }
-            }
-            // Of a process with this one's PID, that ended or is in another PID namespace.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
+        let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
+        crate::build::cache::lock(&f, libc::LOCK_EX)?;
+        // Unless it was removed before it was locked.
+        if crate::build::cache::same_inode(&f, &tmp)? { break (tmp, f); }
     };
     let result = (|| {
         let value = write(&mut f)?;

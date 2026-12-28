@@ -6764,7 +6764,7 @@ fn write_bootstrap_image_bounded(
     let mut remaining = sections[start..].iter().map(|(_, at)| at.len).sum::<u64>();
     // The dependency cache writer lease owns this staging path until the image is published.
     let mut prefix = path.to_path_buf();
-    prefix.as_mut_os_string().push(format!(".replay-{}", std::process::id()));
+    prefix.as_mut_os_string().push(format!(".replay-{}", leap_sys::fs::unique_name()));
     loop {
         for (module, _) in &sections[start..] {
             kernel.input.name_native_module(module.index, &module.name).map_err(|e| e.to_string())?;

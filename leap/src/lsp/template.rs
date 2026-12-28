@@ -88,10 +88,12 @@ struct Template {
 }
 
 impl Template {
-    /// The abstract socket the template listens at: one per watchdog and template.
+    /// The abstract socket the template listens at: one per watchdog and template. The watchdog's PID is not its alone, as the processes of
+    /// two PID namespaces may share a network namespace, which these names are of: its state directory, of a random name, is.
     fn socket(&self) -> String {
-        let key = blake3::hash(&serde_json::to_vec(self).expect("serialize a template"));
-        format!("leap-lsp-template-{}-{}", self.watchdog, &key.to_hex()[..32])
+        let mut key = blake3::Hasher::new();
+        key.update(&serde_json::to_vec(self).expect("serialize a template")).update(state_dir().as_os_str().as_encoded_bytes());
+        format!("leap-lsp-template-{}-{}", self.watchdog, &key.finalize().to_hex()[..32])
     }
 }
 

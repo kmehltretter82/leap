@@ -20,13 +20,12 @@ use lean_rt::prims::io::ObservedRead;
 use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock, atomic::{AtomicU64, Ordering}};
+use std::sync::{Mutex, RwLock};
 
 const STAMP_MAGIC: &[u8; 8] = b"LFSC0003";
 const STAMP_ENTRY_BYTES: usize = 128;
 const MAX_STAMP_ENTRIES: usize = 65_536;
 const MAX_STAMP_WORKSPACES: usize = 16;
-static STAMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VerifiedFile {
@@ -193,8 +192,7 @@ impl FileStampStore {
             return;
         }
         let out = encode_stamp_entries(&merged);
-        let seq = STAMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging = self.path.with_extension(format!("bin.tmp-{}-{seq}", std::process::id()));
+        let staging = self.path.with_extension(format!("bin.tmp-{}", leap_sys::fs::unique_name()));
         if std::fs::write(&staging, &out).is_ok() {
             if std::fs::rename(&staging, &self.path).is_err() {
                 let _ = std::fs::remove_file(&staging);
@@ -1854,7 +1852,7 @@ impl UserCache {
     fn write_index(&self, key: &Hash, entry: &serde_json::Value) {
         if output::skip_cache_writes() { return; }
         let path = self.index.join(crate::artifact::hex(key));
-        let staging = path.with_extension(format!("{}.tmp", std::process::id()));
+        let staging = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         if let Err(e) = std::fs::write(&staging, entry.to_string()).and_then(|()| std::fs::rename(&staging, &path)) {
             let _ = std::fs::remove_file(&staging);
             output::cache_failure(&path, e);
@@ -2162,9 +2160,7 @@ fn link(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         _ => return Err(link_err),
     }
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staging = to.with_extension(format!("{}-{n}.whole", std::process::id()));
+    let staging = to.with_extension(format!("{}.whole", leap_sys::fs::unique_name()));
     let made = std::fs::hard_link(from, &staging).or_else(|e| match e.kind() {
         std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied => std::fs::copy(from, &staging).map(|_| ()),
         _ => Err(e),
