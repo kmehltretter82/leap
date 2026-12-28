@@ -6594,6 +6594,63 @@ impl Signature for LratProofToString {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
 }
 
+/// `Lean.Meta.Tactic.BVDecide.LRAT.trim : Array Std.Tactic.BVDecide.LRAT.IntAction → Except String (Array Std.Tactic.BVDecide.LRAT.IntAction)`
+pub enum TrimLratProof {}
+
+impl ParamAt<0> for TrimLratProof { type T = Array<LratAction<Array<Any>, Nat>>; }
+impl Signature for TrimLratProof {
+    const NAME: &'static str = "Lean.Meta.Tactic.BVDecide.LRAT.trim";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Array<LratAction<Array<Any>, Nat>>> as Param>::PASS], result: <Obj<Except<Str, Array<LratAction<Array<Any>, Nat>>>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Array<LratAction<Array<Any>, Nat>>>, );
+    type Result = Obj<Except<Str, Array<LratAction<Array<Any>, Nat>>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Std.Sat.CNF.dimacs : Std.Sat.CNF Nat → String`
+pub enum CnfDimacs {}
+
+impl ParamAt<0> for CnfDimacs { type T = Array<CnfClause<Nat>>; }
+impl Signature for CnfDimacs {
+    const NAME: &'static str = "Std.Sat.CNF.dimacs";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Array<CnfClause<Nat>>> as Param>::PASS], result: <Obj<Str> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Array<CnfClause<Nat>>>, );
+    type Result = Obj<Str>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), ) }
+}
+
+/// `Lean.Meta.Tactic.BVDecide.LratCert.ofFile : System.FilePath → Bool → Lean.Core.CoreM Lean.Meta.Tactic.BVDecide.LratCert`
+pub enum LratCertOfFile {}
+
+impl ParamAt<0> for LratCertOfFile { type T = Str; }
+impl ParamAt<2> for LratCertOfFile { type T = CoreContext; }
+impl ParamAt<3> for LratCertOfFile { type T = StRef<CoreState>; }
+impl Signature for LratCertOfFile {
+    const NAME: &'static str = "Lean.Meta.Tactic.BVDecide.LratCert.ofFile";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Str> as Param>::PASS, <bool as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Str>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Str>, bool, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Str>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
+}
+
+/// `Lean.Meta.Tactic.BVDecide.External.runInterruptible : Nat → IO.Process.SpawnArgs → Lean.Core.CoreM (Lean.Meta.Tactic.BVDecide.External.TimedOut IO.Process.Output)`
+pub enum BvRunInterruptible {}
+
+impl ParamAt<0> for BvRunInterruptible { type T = Nat; }
+impl ParamAt<1> for BvRunInterruptible { type T = IoSpawnArgs; }
+impl ParamAt<2> for BvRunInterruptible { type T = CoreContext; }
+impl ParamAt<3> for BvRunInterruptible { type T = StRef<CoreState>; }
+impl Signature for BvRunInterruptible {
+    const NAME: &'static str = "Lean.Meta.Tactic.BVDecide.External.runInterruptible";
+    const SIG: &'static Sig = &Sig { params: &[<Ref<'static, Nat> as Param>::PASS, <Obj<IoSpawnArgs> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, BvTimedOut<IoProcessOutput>>> as Give>::PASS };
+    type Params<'a> = (Ref<'a, Nat>, Obj<IoSpawnArgs>, Ref<'a, CoreContext>, Ref<'a, StRef<CoreState>>, Erased, );
+    type Result = Obj<EstOut<Any, Any, BvTimedOut<IoProcessOutput>>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
+}
+
 /// `Lean.PrettyPrinter.ppCategory : Lean.Name → Lean.Syntax → Lean.Core.CoreM Std.Format`
 pub enum PrettyPrinterPpCategory {}
 

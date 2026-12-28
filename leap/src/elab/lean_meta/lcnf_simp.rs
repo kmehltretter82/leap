@@ -6528,11 +6528,10 @@ fn hash_lit_cse(v: Ref<'_, LcnfLitValue>) -> u64 {
             }
         }
         LcnfLitValueView::Str(s) => {
-            let mut h = 0x5002u64;
-            for &b in s.val().bytes() {
-                h = hash_mix(h, b as u64);
-            }
-            h
+            use std::hash::Hasher as _;
+            let mut h = rustc_hash::FxHasher::default();
+            h.write(s.val().bytes());
+            hash_mix(0x5002, h.finish())
         }
         LcnfLitValueView::Uint8(x) => hash_mix(0x5003, x.val() as u64),
         LcnfLitValueView::Uint16(x) => hash_mix(0x5004, x.val() as u64),

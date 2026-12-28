@@ -1300,7 +1300,8 @@ impl Obj {
     /// A string object for `s`.
     #[inline(always)]
     pub fn string(s: &str) -> Obj {
-        Obj(alloc_string_cap(s.as_bytes(), s.len() + 1, s.chars().count()), std::marker::PhantomData)
+        let chars = if s.is_ascii() { s.len() } else { s.chars().count() };
+        Obj(alloc_string_cap(s.as_bytes(), s.len() + 1, chars), std::marker::PhantomData)
     }
     /// A big-number object (`MPZ`) holding `v`.
     #[inline(always)]
@@ -5084,12 +5085,19 @@ impl Obj<crate::view::Str> {
             let end = len + s.len();
             buf[len..end].write_copy_of_slice(s.as_bytes());
             len = end;
-            header.length += s.chars().count();
+            header.length += if s.is_ascii() { s.len() } else { s.chars().count() };
         });
         assert_eq!(len, bytes);
         buf[len].write(0);
         header.size = len + 1;
         out
+    }
+
+    /// Build a Lean string from an ASCII byte slice without re-counting Unicode scalar values.
+    pub fn string_of_ascii(bytes: &[u8]) -> Self {
+        assert!(bytes.is_ascii(), "string_of_ascii requires ASCII bytes");
+        assert!(bytes.len() < isize::MAX as usize - std::mem::size_of::<StringHeader>());
+        Obj(alloc_string_cap(bytes, bytes.len() + 1, bytes.len()), std::marker::PhantomData)
     }
 
     /// Ensure a string is exclusive, copying it (and preserving its linearity mark) if shared.
