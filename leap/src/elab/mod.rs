@@ -926,6 +926,10 @@ pub struct Elab<C: Core> {
     /// Lean code elaborates, each with the commands its deriving handlers elaborate next, or a realization's run): the
     /// environments its Lean code works in hold the records logged since then (`LeapMeta.addedRecords`).
     pub(crate) command_records: usize,
+    /// How often the module's definitions were compiled, and how often they had been when each realization was. A
+    /// proof's code is compiled only once the module takes the proof up, after definitions that follow it.
+    pub(in crate::elab) definitions_compiled: usize,
+    pub(in crate::elab) realizations_compiled: rustc_hash::FxHashMap<Name, usize>,
     /// Whether a command starts in the public scope: its caller's environment `isExporting` (a command Lean code
     /// elaborates under `withExporting`); a command of the file starts outside it.
     pub command_exporting: bool,
@@ -1266,6 +1270,8 @@ impl<C: Core> Elab<C> {
             arith_atom_zeta: None,
             in_example: false,
             command_records: 0,
+            definitions_compiled: 0,
+            realizations_compiled: Default::default(),
             command_exporting: false,
             module_file: false,
             pending_matcher: None,

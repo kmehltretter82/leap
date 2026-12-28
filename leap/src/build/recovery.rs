@@ -594,9 +594,9 @@ pub(super) const NEXT_MODULE: i32 = 75;
 /// The exit status of a build process whose module is to be built again without children.
 const IN_PLACE: i32 = 76;
 
-/// End this build process: its module is built again, with every proof in place.
-pub(crate) fn again_in_place(reason: &str) -> ! {
-    eprintln!("{reason}: building the module again with its proofs in place");
+/// End this build process: its module is built again with every proof in place, for the code of `proof`.
+pub(crate) fn again_in_place(proof: &str) -> ! {
+    eprintln!("the code of {proof} is not the module's own: building the module again with its proofs in place");
     end_lane(IN_PLACE)
 }
 

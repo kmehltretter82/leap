@@ -358,8 +358,17 @@ impl Compilation {
         Self { groups, inlines, implementations }
     }
 
-    fn finish(self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>, terms: &TermRoots, made: &[Const]) -> Result<()> {
+    fn finish(self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>, terms: &TermRoots, made: &[Const], owner: &Owner) -> Result<()> {
         if self.groups.is_empty() && self.inlines.is_empty() && self.implementations.is_empty() { return Ok(()); }
+        // The compiler lets a definition use the code of equal terms in earlier ones. The definitions that the module
+        // compiled since the statement did without this proof's code. A realization's own code is the same whenever it
+        // is compiled (`Leap.compileRealization`), unless a definition was compiled before the module made it itself.
+        let overtaken = e.definitions_compiled > owner.compiled;
+        if overtaken && self.groups.iter().any(|(range, _, _, realized, _)| realized.is_none()
+            || terms.names[range.clone()].iter().any(|n| e.realizations_compiled.get(n).is_some_and(|&at| at > owner.compiled)))
+        {
+            proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string());
+        }
         // If two proofs realized the same declaration against the same
         // snapshot, only its first publication applies compiler attributes
         // and generates code. Treat the declaration group as a unit.
@@ -400,7 +409,12 @@ impl Compilation {
         e.compile_queue = queue;
         e.inline_marks = marks;
         e.implemented_by = implementations;
-        result.map_err(|ex| e.failure_text(ex))
+        result.map_err(|ex| e.failure_text(ex))?;
+        let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+        let collides = super::compilation::take_collision(&mut layer.rt)?;
+        drop(layer);
+        if overtaken && collides { proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string()); }
+        Ok(())
     }
 }
 
@@ -614,7 +628,7 @@ impl Effects {
             }
             if exports { records.push(record); }
         }
-        self.compilation.finish(e, lint, &terms, &constants)?;
+        self.compilation.finish(e, lint, &terms, &constants, owner)?;
         // The header and its attributes were indexed by the owner at
         // command end. Index the auxiliaries as soon as they are visible.
         for n in e.no_index_theorems(&constants) {
@@ -661,6 +675,7 @@ impl Input {
         let epoch = self.frame.info_epoch;
         let job = Rc::new(Job { frame: self.frame, body });
         let options = options::SavedOptions::capture();
+        let compiled = e.definitions_compiled;
         let reply = Arc::new(reply);
         let source = Arc::clone(&reply);
         let proof = Proof::remote(move || source.proof.with(|r| match r {
@@ -674,7 +689,7 @@ impl Input {
         let mut header: Vec<Name> = queued.into_iter().filter(|&n| m.branch_installation(n).is_some()).collect();
         header.extend(m.engine().kernel_pending.iter());
         let owner = Rc::new(Owner {
-            linter_states, name, index, limit, job, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
+            linter_states, name, index, limit, job, compiled, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
             header: header.into(), options, completed: RefCell::default(),
             reply: RefCell::new(Some(reply)),
         });
@@ -761,6 +776,8 @@ struct Owner {
     completed: RefCell<Option<Result<(Output, Vec<Obj>)>>>,
     /// The stateful linters' states at the statement, where the child began.
     linter_states: Option<super::LinterStates>,
+    /// [`Elab::definitions_compiled`] at the statement.
+    compiled: usize,
 }
 
 impl Owner {

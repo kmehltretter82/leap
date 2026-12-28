@@ -42,6 +42,15 @@ fn cell<C: Core>(rt: &mut Runtime<C>, name: &str) -> Result<Obj<StRef<Any>>> {
     Ok(value.borrow().as_any_ref().ok_or_else(|| format!("bad compiler reference {name}"))?.to_owned())
 }
 
+/// Set once a realization's code has something that the module's definitions have under another name.
+pub(super) const COLLIDES: &str = "Leap.realizationCollides";
+
+/// Whether the realizations compiled since the last call collide with the module's definitions ([`COLLIDES`]).
+pub(super) fn take_collision<C: Core>(rt: &mut Runtime<C>) -> Result<bool> {
+    let collides = cell(rt, COLLIDES)?.borrow().swap(rt, Obj::scalar(0)).map_err(|Trap(t)| t)?;
+    Ok(collides.borrow().unbox() != 0)
+}
+
 impl Cells<Obj> {
     fn current<C: Core>(rt: &mut Runtime<C>) -> Result<Self> {
         let [history, counts] = COMPILER_CELLS;

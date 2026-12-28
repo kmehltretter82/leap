@@ -5007,6 +5007,7 @@ fn frontend_cells() -> impl Iterator<Item = &'static str> {
         COMMAND_POS_REF,
         "_private.LeapMeta.0.Leap.frontendProfile",
         "_private.LeapMeta.0.Leap.forwardedLazyInfo",
+        compilation::COLLIDES,
     ]).chain(COMPILER_CELLS)
 }
 
@@ -8228,6 +8229,10 @@ impl<C: Core> Elab<C> {
         // A non-speculative group has passed addDecl. Its metadata is in force
         // inside compileDecls, even when compilation precedes the end of the command.
         if !matches!(at, CompileAt::Recovery) { self.publish_command_entries(); }
+        for group in groups.iter().filter(|g| g.realized_for.is_some()) {
+            self.realizations_compiled.extend(group.names.iter().map(|&n| (n, self.definitions_compiled)));
+        }
+        self.definitions_compiled += usize::from(groups.iter().any(|g| g.realized_for.is_none()));
         let start = crate::instr::raw();
         let before = run_instructions::<C>();
         // Under `Elab.async`, `compileDecls` compiles in a snapshot task: its messages come after the command's own, and

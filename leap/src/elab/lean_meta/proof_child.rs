@@ -107,6 +107,8 @@ const CHILDREN: usize = 2;
 
 /// The module this process builds.
 struct Module {
+    /// The directory of its times, and its name.
+    source: Option<(std::path::PathBuf, String)>,
     chosen: FxHashSet<String>,
     /// Every proof gets a child, room or not ([`every`]).
     every: bool,
@@ -131,13 +133,15 @@ pub(crate) fn every() -> bool { std::env::var_os("LEAP_TEST_PROOF_CHILDREN").is_
 /// Whether a test wants every child to give its proof back (`unanswered`), which then runs from the state at its fork.
 pub(super) fn none_answers() -> bool { std::env::var_os("LEAP_TEST_PROOF_CHILDREN").is_some_and(|v| v == "unanswered") }
 
-/// Begin `module`, whose last build left the times in `dir` that choose its children.
-pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str) {
+/// Begin `module`, whose last build left the times in `dir` that choose its children: none when its proofs are to run
+/// `in_place`.
+pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str, in_place: bool) {
     let width = CHILDREN.min(recovery::module_width() - 1);
     let times = dir.and_then(|dir| ProofTimes::read(dir, module));
-    let chosen = times.as_ref().map(|t| t.choose(width)).unwrap_or_default();
+    let chosen = times.as_ref().filter(|_| !in_place).map(|t| t.choose(width)).unwrap_or_default();
+    let source = dir.map(|dir| (dir.to_owned(), module.to_owned()));
     let stay = times.into_iter().flat_map(|t| t.proofs).filter(|p| p.stays).map(|p| p.name).collect();
-    MODULE.set(Some(Module { chosen, every: every(), outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default(), stay }));
+    MODULE.set(Some(Module { source, chosen, every: every() && !in_place, outcomes: [0; 3], began: Instant::now(), times: ProofTimes::default(), places: FxHashMap::default(), stay }));
 }
 
 /// End the module, whose times are for the next build when it was built.
@@ -172,6 +176,16 @@ pub(super) fn note_again(name: &str, linters: bool) {
         m.outcomes[1 + usize::from(linters)] += 1;
         m.stay.insert(name.to_owned());
     });
+}
+
+/// Definitions that the module compiled since the statement of `proof` could have used its code: end the process, and
+/// have the module built again with its proofs in place. The proof gets no child any more.
+pub(super) fn again_in_place(proof: String) -> ! {
+    MODULE.with_borrow(|m| if let Some((dir, module)) = m.as_ref().and_then(|m| m.source.as_ref()) && let Some(mut times) = ProofTimes::read(dir, module) {
+        for p in &mut times.proofs { p.stays |= p.name == proof; }
+        times.write(dir, module);
+    });
+    recovery::again_in_place(&proof)
 }
 
 /// In a child: the time noted for its proof.
