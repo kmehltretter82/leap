@@ -51,8 +51,10 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.inductive.validate_all.closure.Insts.CoreOpsFunctionFnOnceTupleString.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.inductive.verify_recs_loop1
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.limits.Budget.beat
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.limits.Budget.check_cancel
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.native.boolean
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.native.spelling_loop0
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.nbe.Store.finish_job_size
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.nbe.View.class
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.nbe.View.delta_rank
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L000 Kernel.nbe.View.identity_levels_loop

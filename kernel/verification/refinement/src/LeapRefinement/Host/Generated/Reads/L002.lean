@@ -37,10 +37,12 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.Engine.major_function_expected
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.Engine.named
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.Engine.positive_under_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.Engine.wide_step
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.View.impl.extra
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.View.impl.packed
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.string_schema.matches_schema.closure_2.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnOnceTupleOptionU32OptionShared0ArcDecl.call_once
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.wide.Words.insert_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nested_key.same_levels
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.Input.check_closed
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.Input.check_uninterpreted_expr_loop0_loop0
@@ -137,6 +139,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.View.str_literal
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.mask_slow
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.nbe.wide.Words.insert
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.Input.get_decl
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.Input.in_root_view
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L002 Kernel.parse.Input.install.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once

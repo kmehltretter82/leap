@@ -97,3 +97,14 @@ structure std.ffi.os_str.OsString where
 @[rust_type "core::io::error::Error"]
 structure core.io.error.Error where
   diagnostic : List Std.U8
+
+/-- The back of the Rust list is the head of the sequence, so borrowing the last
+element leaves the rest of the sequence intact. -/
+@[rust_type "alloc::collections::linked_list::LinkedList"]
+structure alloc.collections.linked_list.LinkedList (T A : Type) where
+  fromBack : List T
+
+/-- An owning iterator visits the list from front to back. -/
+@[rust_type "alloc::collections::linked_list::IntoIter"]
+structure alloc.collections.linked_list.IntoIter (T A : Type) where
+  remaining : List T

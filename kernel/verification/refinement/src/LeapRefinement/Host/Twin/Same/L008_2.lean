@@ -20,6 +20,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.nbe.Engine.read_word
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.Directory.read_block_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.decls.validate_inductive_links
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_2 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry

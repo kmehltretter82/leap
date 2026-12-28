@@ -3,7 +3,6 @@ module
 
 public import LeapRefinement.Host.Twin.Rules
 public import LeapRefinement.Host.Generated.Equations
-public import LeapRefinement.Host.Twin.Bodies.L000_7
 public import LeapRefinement.Host.Twin.Bodies.L000_8
 public import LeapRefinement.Host.Twin.Bodies.L000_9
 public import LeapRefinement.Host.Twin.Bodies.L001_5

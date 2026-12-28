@@ -529,7 +529,7 @@ theorem input_new_entry_sound
   unfold parse.Input.new at hnew
   obtain ⟨t, ht, hnew⟩ := bind_eq_ok hnew
   obtain ⟨e, he, hnew⟩ := bind_eq_ok hnew
-  iterate 6 obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
+  iterate 7 obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew
   obtain ⟨c, hc, hnew⟩ := bind_eq_ok hnew
   simp only [lift, alloc.sync.Arc.new, node_memo.NodeMemo.Insts.CoreDefaultDefault.default, bind_ok] at hnew
   obtain ⟨_, -, hnew⟩ := bind_eq_ok hnew

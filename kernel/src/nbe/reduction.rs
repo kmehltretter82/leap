@@ -89,6 +89,7 @@ impl ReductionCheckpoint {
         // Levels, level lists and syntax-only facts keep their stable IDs on
         // either outcome. Classify every Store field here when the store changes.
         let Store {
+            seed: _,
             u: _,
             level_eqs: _,
             imported: _,
@@ -103,6 +104,10 @@ impl ReductionCheckpoint {
             sparse_envs,
             sparse_keys,
             complete_envs,
+            speculative: _,
+            first_pass: _,
+            wide: _,
+            support: _,
             sparse_bytes,
             lists: _,
             lists_bytes: _,

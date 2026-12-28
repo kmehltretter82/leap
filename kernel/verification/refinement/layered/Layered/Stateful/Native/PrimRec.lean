@@ -348,7 +348,7 @@ start_proof verifier_sub_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : 
   revert hfoot hkept hhead hnext hcall hx28 hW9 hPS hPB legal9 hst9 hx9 hn9_sum
 
 open scoped Model.ProofParts in
-finish_proof verifier_sub_soundP_parts := by
+resume_proof verifier_sub_soundP_parts := by
   obtain ⟨⟨⟨px, x⟩, v10⟩, _, hh4, legal10, hcall⟩ := body_bind_legal legal9 hcall
   obtain ⟨hst10, hx10, -, -, hn10, hplt', hrX⟩ :=
     v_holeP (ps := List.nil) (Γ := .nil) (D := P.N) hst9 ⟨List.nodup_nil, by simp⟩
@@ -364,6 +364,10 @@ finish_proof verifier_sub_soundP_parts := by
   obtain ⟨s5, hs5, hcall⟩ := body_bind_lift_ok hcall
   simp only [lift] at hs5; cases Result.ok_injective hs5
   obtain ⟨⟨o3, v12⟩, _, htyped, legal12, hcall⟩ := body_bind_legal legal11 hcall
+  revert hn10 hst11 hn11 hrE hW11 htyped legal12 hcall
+
+open scoped Model.ProofParts in
+finish_proof verifier_sub_soundP_parts := by
   cases o3 with
   | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   | some _ =>
