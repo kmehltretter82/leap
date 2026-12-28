@@ -743,7 +743,7 @@ fn resolve_lean_path_fallback_oleans(
 }
 
 /// `bin/lean --setup <setup.json> [--load-dynlib ...] [--plugin ...] [--stdin] [--json] [-D ...] [file]`.
-pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&StdinSource>, cwd: &Path) -> i32 {
+pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String, Option<String>)], stdin_src: Option<&StdinSource>, cwd: &Path) -> i32 {
     if !args.plugins.is_empty() {
         eprintln!(
             "error: `--plugin` ({}) is not supported by leap (leap compiles precompiled Lean modules against its own runtime)",
@@ -859,7 +859,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
         .chain(ordered_extra.iter().map(|(n, _)| n.as_str()))
         .collect();
     let fallback_modules = if imports.iter().any(|imp| !available.contains(imp.module.as_str())) {
-        let search_path = super::plan_olean_search_path(None, None);
+        let search_path = super::olean_search_path(Some(lake_env), None);
         match resolve_lean_path_fallback_oleans(&imports, &available, &search_path) {
             Ok(mods) => mods,
             Err(FallbackError::Missing(missing)) => {
@@ -959,6 +959,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
         emit_c: emit_c_abs.as_deref(),
         emit_ilean: emit_ilean_abs.as_deref(),
         root_dir: root_dir_abs.as_deref(),
+        env: lake_env,
     });
     super::run_standalone_plan_build(
         &effective_set_dir,

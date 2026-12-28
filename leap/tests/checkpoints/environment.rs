@@ -1923,6 +1923,58 @@ fn lean_checks_a_file_over_builds_that_the_set_has_lost() {
     }
 }
 
+/// The commands of a file or script see the variables that Lake sets, as its `main` does.
+#[test]
+fn a_files_commands_see_lakes_environment() {
+    use std::fs;
+    let fixture = Project::temporary("lakes_environment");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let dir = root.join("p");
+    fs::create_dir(&dir).unwrap();
+    for (file, text) in [
+        ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")), ("lakefile.toml", "name = \"p\"\n[[lean_lib]]\nname = \"A\"\n"), ("A.lean", "def a := 1\n"),
+        ("Env.lean", "import A\ndef main : IO Unit := do\n  for name in [\"LEAN_PATH\", \"LEAN_SRC_PATH\", \"LEAN_SYSROOT\", \"ELAN_TOOLCHAIN\", \"LAKE_NO_CACHE\"] do\n    \
+            IO.println s!\"{name}={← IO.getEnv name}\"\n  \
+            IO.print (← IO.Process.run { cmd := \"printenv\", args := #[\"LEAN_SRC_PATH\"] })\n#eval main\n"),
+        ("setup.json", "{\"name\": \"Env\", \"isModule\": false, \"importArts\": {}, \"dynlibs\": [], \"plugins\": [], \"options\": {}}"),
+    ] {
+        fs::write(dir.join(file), text).unwrap();
+    }
+    let run = |bin: &std::path::Path, args: &[&str]| {
+        let stdin = if args.contains(&"--stdin") { fs::File::open(dir.join("Env.lean")).unwrap().into() } else { std::process::Stdio::null() };
+        let out = run_fixture_command(Command::new(bin).current_dir(&dir).args(args).stdin(stdin).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+            .env("LEAP_BUILD_CACHE", run_cache()).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false").env("LEAP_NATIVE", "off")
+            .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAN_SRC_PATH").env_remove("LEAN_SYSROOT"));
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for bin in [&stock, &leap] { let (code, out, err) = run(bin, &["build", "A"]); assert_eq!(code, Some(0), "{out}\n{err}"); }
+    for args in [&["env", "lean", "Env.lean"][..], &["env", "lean", "--run", "Env.lean"], &["env", "lean", "--stdin"], &["env", "lean", "--setup", "setup.json", "Env.lean"]] {
+        let theirs = run(&stock, args);
+        assert!(theirs.0 == Some(0) && theirs.1.contains("LEAN_PATH=(some ") && theirs.1.contains("/p/.lake/build/lib/lean:"), "{args:?}: {theirs:?}");
+        // Again as the first run left the caches.
+        for _ in 0..2 { assert_eq!(run(&leap, args), theirs, "{args:?}"); }
+    }
+    // A module that is built on the way to the file sees what it sees in a build, also when its source has changed since.
+    fs::write(dir.join("lakefile.toml"), "name = \"p\"\n[[lean_lib]]\nname = \"A\"\n[[lean_lib]]\nname = \"B\"\n").unwrap();
+    fs::write(dir.join("B.lean"), "import B.Dep\n#eval (dep, 1)\n").unwrap();
+    fs::create_dir(dir.join("B")).unwrap();
+    let dep = |version: u32| fs::write(dir.join("B/Dep.lean"), format!("import Lean\nopen Lean Elab Term\nelab \"seen\" : term => do return toExpr s!\"{{← IO.getEnv \"LEAN_SRC_PATH\"}}\"\n\
+        def dep : String := seen\n-- {version}\n")).unwrap();
+    for (version, args) in [(1, &["build", "B"][..]), (2, &["env", "lean", "B.lean"]), (2, &["build", "B"])] {
+        dep(version);
+        let (code, out, err) = run(&leap, args);
+        assert!(code == Some(0) && out.contains("(\"none\", 1)"), "{version} {args:?}: {out}\n{err}");
+    }
+    // Nor does the build of a library's own module see what `lean` made of its file.
+    fs::write(dir.join("A.lean"), "#eval show IO Bool from return (← IO.getEnv \"LEAN_SRC_PATH\").isSome\n").unwrap();
+    for (args, seen) in [(&["env", "lean", "A.lean"][..], "true"), (&["build", "A"], "false"), (&["env", "lean", "A.lean"], "true"), (&["build", "A"], "false")] {
+        let (code, out, err) = run(&leap, args);
+        assert!(code == Some(0) && out.contains(seen), "{args:?}: {out}\n{err}");
+    }
+}
+
 /// A project can have modules of its own below a root of Lean's own: `lean` finds those, and of Lean's own ones below that root none
 /// that the project's directory doesn't have.
 #[test]
