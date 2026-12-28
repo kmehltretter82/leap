@@ -37,6 +37,10 @@ pub(crate) const PLACE: &str = "its place";
 /// The mark of a module that read what an import imports itself. It matters only where that changed.
 pub(crate) const MODULE_IMPORTS: &str = "the imports of an import";
 
+/// The mark of a module that took up a declaration which another one has made too, also if it took that back. It ends with the module
+/// ([`module_begins`]): what a module takes up is its own, and its importers have it from its artifact.
+pub(crate) const TAKEN_UP: &str = "a declaration of another module";
+
 /// The mark of a module that got the entries of extension `ext` as a whole, or, with ` in ` and its name, those of one
 /// module. It matters only where they changed.
 pub(crate) fn entries_of(ext: &str) -> String { format!("entries of {ext}") }
@@ -87,6 +91,11 @@ pub(crate) fn builds_begin() {
     let names = std::mem::take(&mut state.names);
     state.before.extend(names);
     lean_rt::interp::record_calls();
+}
+
+/// The process begins to elaborate a module, which is not the first one, perhaps.
+pub(crate) fn module_begins() {
+    if on() { STATE.lock().unwrap().listed.remove(TAKEN_UP); }
 }
 
 #[inline(always)]

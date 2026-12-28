@@ -1876,6 +1876,8 @@ pub struct Rt<H: Host> {
     pub init_order: Vec<u32>,
     /// Startup initializers completed in source order for another runtime using this function directory.
     pub initialized_startup: Vec<u32>,
+    /// The texts that the toolchain's initializers read from outside the process, by constant ([`Rt::run_toolchain_inits`]).
+    pub start_texts: Vec<(String, String)>,
     /// Where each of the imported initializers [`crate::load::load`] listed in `init_order` comes from, in its order:
     /// its image's index and whether it is a regular `[init]` (not `[builtin_init]`). The host takes it with the
     /// order, to run the initializers of the images a program imports and keep the others for an import at run time.
@@ -1950,7 +1952,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), outer: Vec::new(), unnoted: None, tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), start_texts: Vec::new(), init_origins: Vec::new(), io: Default::default(), outer: Vec::new(), unnoted: None, tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -3979,7 +3981,8 @@ impl<H: Host> Rt<H> {
 
     /// [`Rt::run_inits`] of the toolchain, at the start of the process and before any module. What they read from outside the
     /// process is not noted. One that did gave its declaration a reference, whose readers are noted instead
-    /// ([`crate::externs::taint`]). If it gave another value, or none, nothing says where it went, and it counts for every module.
+    /// ([`crate::externs::taint`]). A text it gave is all that it kept, and is there to be compared with another process's
+    /// (`start_texts`). If it gave another value, or none, nothing says where it went, and it counts for every module.
     pub fn run_toolchain_inits(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
         for f in std::mem::take(&mut self.init_order) {
@@ -3989,6 +3992,7 @@ impl<H: Host> Rt<H> {
                 // SAFETY: the constant's value, which the constant table keeps.
                 match value.map(|v| unsafe { Ref::from_word(v) }) {
                     Some(v) if !v.is_scalar() && v.tag() == REF => crate::externs::taint(v),
+                    Some(v) if v.object_kind() == ObjKind::String => self.start_texts.push((self.name_of(f), v.str().to_owned())),
                     _ => crate::externs::note_start(),
                 }
             }
@@ -4436,6 +4440,7 @@ impl<H: Host> Rt<H> {
             if take {
                 self.check_shared_ref_write(r)?;
             }
+            crate::externs::kept_read(self, r);
             let value = r.read_ref_cell(take).into_raw();
             if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
                 self.taken.insert(r.addr(), value as usize);
@@ -4479,6 +4484,9 @@ impl<H: Host> Rt<H> {
                 && matches!(bi, Bi::StrGet { .. } | Bi::StrNext { .. } | Bi::ByteGet { string: true, .. })
             {
                 self.observe_str(v[0] as usize);
+            }
+            if matches!(bi, Bi::RefGet | Bi::RefTake) {
+                crate::externs::kept_read(self, rt_ref_at!(fp, args[2]));
             }
             if let Some(r) = eval_bi_obj(bi, &v) {
                 return Ok(r);

@@ -33,8 +33,10 @@ class Leap:
     def __init__(self, project, home, asked, sets, exe, toolchain, tmp, sources):
         p, h, a = map(re.escape, (str(project), str(home), str(asked)))
         s = '|'.join(re.escape(str(x)) for x in sets)
+        view = r'/views/[0-9a-f]{16}\.bin(\.\d+\.\d+\.writing)?'  # What a module's imports show of the dependencies, by the hash of these.
         self.builder_files = re.compile('|'.join((
-            rf'({s})/artifacts/{H}\.oleap', rf'{h}/\.cache/leap/(index/{H}(\.\d+(\.\d+)*\.tmp)?|artifacts/{H}\.oleap|modules/{H}(\.\S+)?)',
+            rf'{p}/\.lake/leap/build-[\w-]+/deps/snap{view}', rf'{h}/\.cache/leap/snapshots/{H}{view}',
+            rf'({s})/artifacts/{H}\.oleap', rf'{h}/\.cache/leap/(index/{H}(\.\d+-\d+\.tmp)?|artifacts/{H}\.oleap|modules/{H}(\.\S+)?)',
             rf'{p}/\.lake/leap/build-[\w-]+/(artifacts|lanes)(/.*)?', rf'{a}(/.*)?', r'/proc/thread-self|/proc/self/task|/proc/sys/vm/max_map_count|/dev/null',
             rf'{re.escape(str(exe.parent))}/native/[0-9a-f]+\.so')))
         self.above_dirs = [f'{d}/' for d in (project / '.lake/leap', home / '.cache/leap', asked, exe.parent.parent, toolchain, tmp / 'leap-', '/proc', '/sys/fs/cgroup',

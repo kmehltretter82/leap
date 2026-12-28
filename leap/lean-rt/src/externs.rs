@@ -1021,10 +1021,10 @@ pub(crate) fn note_start() {
     note(KEPT, false);
 }
 
-/// `reference`, one that outlives its reader, is read.
+/// `reference` is read, by whichever way of the interpreter or of compiled code.
 #[inline]
 pub(crate) fn kept_read<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>) {
-    if TAINTED.iter().map(|slot| slot.load(Relaxed)).take_while(|&at| at != 0).any(|at| at == reference.addr()) { reach(rt, KEPT); }
+    if (reference.is_persistent() || reference.is_shared_cell()) && TAINTED.iter().map(|slot| slot.load(Relaxed)).take_while(|&at| at != 0).any(|at| at == reference.addr()) { reach(rt, KEPT); }
 }
 
 /// The program's own code does for Lean code what the noted extern `name` does.

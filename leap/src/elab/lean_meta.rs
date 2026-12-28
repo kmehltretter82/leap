@@ -5273,6 +5273,11 @@ pub(crate) fn reached_outside<C: Core>(e: &mut Elab<C>, linting: bool) -> Vec<&'
     Meta::enter(e).map_or_else(Vec::new, |meta| lean_rt::externs::reached(&meta.rt, linting))
 }
 
+/// The texts that the start of the process read from outside it, by the constant that has them ([`lean_rt::interp::Rt::start_texts`]).
+pub(crate) fn start_texts<C: Core>(e: &mut Elab<C>) -> Vec<(String, String)> {
+    Meta::enter(e).map_or_else(Vec::new, |meta| meta.rt.start_texts.clone())
+}
+
 /// What a module's elaboration imported with `Lean.importModules`.
 #[derive(Default)]
 struct DynamicImports {

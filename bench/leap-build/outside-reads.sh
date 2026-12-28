@@ -67,7 +67,7 @@ printf 'import Ways.Linter\ndef x_linter : Nat := 1\n' > Ways/By_linter.lean
 printf 'import Ways.Start\ndef x_start : Nat := 1\n' > Ways/By_start.lean
 printf 'axiom two : 1 = 2\n' > Ways/By_axiom.lean
 printf 'theorem small : 10 < 11 := by native_decide\n' > Ways/By_evaluation.lean
-printf 'import Std.Tactic.BVDecide\ntheorem bits (x y : BitVec 16) (h : x &&& y = 0xffff#16) : x = 0xffff#16 := by bv_decide\n' > Ways/By_solver.lean
+printf 'import Std.Tactic.BVDecide\ntheorem bits (x y : BitVec 8) : x + y = (x ^^^ y) + ((x &&& y) <<< 1) := by bv_decide\n' > Ways/By_solver.lean
 printf 'theorem plain : 1 + 1 = 2 := rfl\n' > Ways/Plain.lean
 ls Ways | sed 's/\.lean$//; s/^/import Ways./' > Ways.lean
 HOME=$w/home OUTSIDE_READS=1 python3 -B "$here/outside_reads.py" "$leap" "$w/p" "$@" | tee "$w/found"
@@ -103,7 +103,13 @@ By_axiom an axiom of its own
 By_evaluation an axiom of its own
 L
 # Without the marks, the trace alone has to find those that leave one: it is what a way out that nobody thought of would show.
-for module in By_{file,reference,task,start,linter,directory,metadata,process}; do
+for module in By_{file,reference,task,start,linter,directory,metadata,process,solver}; do
   grep -q "^without marks:.* Ways\.$module\( \|$\)" "$w/found" || { echo "the trace does not show what $module does"; bad=1; }
+done
+# What the start reads and keeps as a text is part of each record.
+for root in one two; do
+  echo "-- $root" >> Ways/Plain.lean  # The cache doesn't have it.
+  (export HOME=$w/home LEAN_MANUAL_ROOT=https://$root/ LEAP_ASKED=$w/asked-$root; exec -a leap "$leap" build --no-cache Ways.Plain) > "$w/built" 2>&1 || { cat "$w/built"; bad=1; }
+  grep -aqF "[\"Lean.manualRoot\",\"https://$root/\"]" "$w/asked-$root/Ways.Plain" || { echo "a record lacks the text that the start read"; bad=1; }
 done
 exit $bad

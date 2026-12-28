@@ -131,7 +131,7 @@ fn other_code(m: &crate::meta::Meta) -> [ByModule; 2] {
 }
 
 /// Write what module `m` asked for: the names that readers interned before its process began to build, the ones asked for, those a lookup
-/// did not find, those whose constants were looked up, the proofs that were read, and the marks with the `result` they are of. The names of the table's base, and
+/// did not find, those whose constants were looked up, the proofs that were read, and the marks with the `result` they are of, which holds for a process that has the same texts from its start. The names of the table's base, and
 /// those that the table held when the process began to build, are the same for all modules over them and have files of their own: by
 /// their number, and that of the process it was forked from.
 fn write_asked(dir: &std::path::Path, m: &str, names: &crate::name::Names, from: usize, asked: crate::asked::Asked, [ran, prepared]: [ByModule; 2], result: serde_json::Value) {
@@ -1903,6 +1903,7 @@ fn build_with(
                     dynlibs_loaded = true;
                 }
                 recovery.enter(m, Phase::Build);
+                crate::asked::module_begins();
                 // Messages Lean code logged outside a module's commands are not the module's.
                 drop(cx.e.take_module_messages());
                 if mod_cache.is_some() && !dynlib_target { crate::elab::lean_meta::record_file_reads(&mut cx.e); }
@@ -2061,14 +2062,16 @@ fn build_with(
         if recovery.replaying() && !matches!(s, Status::Built { .. }) {
             recovery::remove_outputs(out, m).expect("remove incomplete module outputs");
         }
-        // A module that came from a cache or from stock's `.olean` asked for nothing here, and one that failed has no result.
-        if let Some(dir) = &asked_dir && let Some((key, messages)) = asked_of && matches!(s, Status::Built { .. }) {
+        // A module that came from a cache or from stock's `.olean` asked for nothing here, and one that failed has no result, nor has one that is
+        // built only to run a program.
+        if let Some(dir) = &asked_dir && let Some((key, messages)) = asked_of && matches!(s, Status::Built { .. }) && let Some(artifact) = cx.artifacts.artifact(k) {
             // Taken last: messages are rendered and late tasks end after the module's commands, by Lean code as well.
             for (linting, by) in [(false, ""), (true, ", by a linter")] {
                 for name in crate::elab::lean_meta::reached_outside(&mut cx.e, linting) { crate::asked::listed(&format!("outside its process{by}: {name}")); }
             }
             let asked = crate::asked::so_far().expect("a record where one is made");
-            let result = json!({"key": key.map(|key| crate::artifact::hex(&key)), "artifact": crate::artifact::hex(&cx.artifacts.hash(k)), "messages": messages});
+            let result = json!({"key": key.map(|key| crate::artifact::hex(&key)), "artifact": crate::artifact::hex(&artifact), "messages": messages,
+                "start": crate::elab::lean_meta::start_texts(&mut cx.e)});
             write_asked(dir, m, &cx.e.m.st.names, asked_from, asked, other_code(&cx.e.m), result);
         }
         let line = match s {

@@ -2407,7 +2407,7 @@ impl Modules {
             self.form[i] = export;
         } else {
             // Also one that a rollback takes back: the module may have gone on from it.
-            if self.current == Some(m) { crate::asked::listed("a declaration of another module"); }
+            if self.current == Some(m) { crate::asked::listed(crate::asked::TAKEN_UP); }
             let owners = self.adopted.entry(i as u32).or_default();
             if let Some((_, form)) = owners.iter_mut().find(|(owner, _)| *owner == m) {
                 *form = export;

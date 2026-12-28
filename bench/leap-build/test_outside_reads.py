@@ -30,6 +30,9 @@ def end(module, at): return (at, f'openat(AT_FDCWD</w/p>, "/t/asked/{module}", O
 class OutsideReads(unittest.TestCase):
     def test_leaps_own_need_no_mark(self):
         own = [(10, f'openat(AT_FDCWD</w/p>, "/sets/k/artifacts/{HASH}.oleap", O_RDONLY) = 3'), (11, 'openat(AT_FDCWD</w/p>, "/w/p/A.lean", O_RDONLY) = 3'),
+               (11, f'rename("/t/home/.cache/leap/index/{HASH}.20-1712345.tmp", "/t/home/.cache/leap/index/{HASH}") = 0'),
+               (11, f'openat(AT_FDCWD</w/p>, "/w/p/.lake/leap/build-1-2/deps/snap/views/{HASH[:16]}.bin.20.37.writing", O_WRONLY|O_CREAT, 0666) = 5'),
+               (11, f'statx(AT_FDCWD</w/p>, "/t/home/.cache/leap/snapshots/{HASH}/views/{HASH[:16]}.bin", 0, STATX_ALL, 0x1) = -1 ENOENT (No such file)'),
                (12, 'connect(4<UNIX-STREAM:[7]>, {sa_family=AF_UNIX, sun_path=@"leap-kernel-1-2-3"}, 20) = 0'), (13, 'sendto(4<UNIX-STREAM:[7->8]>, "/etc/passwd", 11, 0, NULL, 0) = 11'), end('A', 14)]
         self.assertEqual(lacking(trace(t10=START, t20=own)), {})
 

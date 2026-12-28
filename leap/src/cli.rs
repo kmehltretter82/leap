@@ -12862,6 +12862,7 @@ fn toolchain_startup_snapshots(base: &Path, home: &Path) -> Result<(), String> {
     let build_out = work.join("build");
     let mut build = Command::new(std::env::current_exe().map_err(|e| format!("this executable: {e}"))?);
     own_build(&mut build);
+    build.env_remove("LEAP_ASKED");  // A program's modules are none of the project's.
     build
         .arg("build")
         .arg("--plan")
@@ -13223,6 +13224,7 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     };
     let mut build = Command::new(exe);
     own_build(&mut build);
+    build.env_remove("LEAP_ASKED");  // A program's modules are none of the project's.
     build.arg("build").arg("--plan").arg(plan_path).arg(base).arg(&out);
     if let Some(file) = script { build.arg("--lean-file").arg(file); }
     if let Some(name) = file_name_override { build.arg("--file-name").arg(name); }
@@ -13696,6 +13698,7 @@ fn run_program_core(
     let out = dir.join("build");
     let mut build = Command::new(std::env::current_exe().map_err(|e| format!("this executable: {e}"))?);
     own_build(&mut build);
+    build.env_remove("LEAP_ASKED");  // A program's modules are none of the project's.
     build.arg("build").arg("--plan").arg(plan_path).arg(set).arg(&out).arg(&run_main).arg("--app-path").arg(app)
         .arg("--run-main").args(args)
         .env_remove("LEAP_LEAN_PATH")
