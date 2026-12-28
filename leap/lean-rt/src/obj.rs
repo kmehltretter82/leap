@@ -468,13 +468,21 @@ pub fn small_object_memory() -> (usize, usize) {
     })
 }
 
-/// Return completely empty small-object chunks at a declaration boundary. Geometric scan intervals bound
-/// the free-list traversal when live objects occupy most chunks. Allocation and release keep their fast paths.
+/// Per-thread small-object chunk reserve kept across declaration boundaries so consecutive declarations
+/// in the same module (e.g. `bv_decide` theorems or `deriving` blocks) reuse warm pages without repeated
+/// `release_empty_chunks` scans and zero-page faults. Excess above this reserve is returned immediately,
+/// and module boundaries (`reclaim_unused_small_objects_now`) return all empty chunks.
+const DECL_CHUNK_RESERVE: usize = 64 << 20;
+
+/// Return completely empty small-object chunks above the reusable working-set reserve at a declaration
+/// boundary. Geometric scan intervals bound the free-list traversal when live objects occupy most chunks.
+/// Allocation and release keep their fast paths.
 pub fn release_unused_small_objects() -> usize {
     with_free(|f| {
-        if f.reserved < f.reclaim_at { return 0; }
-        let released = release_empty_chunks(f);
-        f.reclaim_at = (f.reserved + (f.reserved / 2).max(8 << 20)).max(8 << 20);
+        let floor = f.reclaim_at.max(DECL_CHUNK_RESERVE);
+        if f.reserved < floor { return 0; }
+        let released = release_empty_chunks_above(f, DECL_CHUNK_RESERVE);
+        f.reclaim_at = (f.reserved + (f.reserved / 2).max(DECL_CHUNK_RESERVE)).max(DECL_CHUNK_RESERVE);
         released
     })
 }
@@ -483,17 +491,23 @@ pub fn release_unused_small_objects() -> usize {
 pub fn reclaim_unused_small_objects_now() -> usize {
     with_free(|f| {
         if f.reserved < (8 << 20) { return 0; }
-        release_empty_chunks(f)
+        release_empty_chunks_above(f, 0)
     })
 }
 
 fn release_empty_chunks(f: &mut Free) -> usize {
+    release_empty_chunks_above(f, 0)
+}
+
+fn release_empty_chunks_above(f: &mut Free, keep_bytes: usize) -> usize {
     if f.chunks.is_empty() { return 0; }
+    let chunk_size = f.chunk_size;
+    let max_release = f.reserved.saturating_sub(keep_bytes) / chunk_size;
+    if max_release == 0 { return 0; }
     // SAFETY: `f` is this thread's exclusive allocator state; every chunk in `f.chunks` was allocated with
     // `Layout::from_size_align(chunk_size, chunk_size)` and only this owning thread mutates its `Chunk` counters
     // or deallocates it after unlinking every cell belonging to it from `f.heads`.
     unsafe {
-        let chunk_size = f.chunk_size;
         let mask = !(chunk_size - 1);
         let current = if f.end.is_null() { None } else { Some(f.end.sub(chunk_size)) };
         if let Some(base) = current { (*(base as *mut Chunk)).used = f.next as usize - base as usize - CHUNK_HEADER; }
@@ -543,9 +557,12 @@ fn release_empty_chunks(f: &mut Free) -> usize {
             #[cfg(feature = "heap-check")]
             if (*chunk).free > (*chunk).used { heap_check::overfull(chunk as *mut u8, (*chunk).free, (*chunk).used); }
             debug_assert!((*chunk).free <= (*chunk).used);
-            if (*chunk).free == (*chunk).used {
+            if (*chunk).free == (*chunk).used && empty < max_release {
                 empty += 1;
                 empty_classes |= (*chunk).classes;
+                // Mark selected chunks with `usize::MAX` (`used <= chunk_size - CHUNK_HEADER < usize::MAX`)
+                // so Pass 2 and `retain` unlink and deallocate only chunks above `keep_bytes`.
+                (*chunk).free = usize::MAX;
             }
         }
         if empty == 0 { return 0; }
@@ -575,7 +592,7 @@ fn release_empty_chunks(f: &mut Free) -> usize {
                     let (_class, _list, link, cell) = unlink[i];
                     let next = *(cell as *const *mut u8);
                     let chunk = cell.map_addr(|a| a & mask) as *mut Chunk;
-                    let next_link = if (*chunk).owner == f.owner && (*chunk).free == (*chunk).used {
+                    let next_link = if (*chunk).owner == f.owner && (*chunk).free == usize::MAX {
                         *link = next;
                         #[cfg(feature = "heap-check")]
                         if link != _list { heap_check::relinked(link as *mut u8, _class); }
@@ -596,7 +613,7 @@ fn release_empty_chunks(f: &mut Free) -> usize {
             }
         }
         f.chunks.retain(|&chunk| {
-            if (*chunk).free != (*chunk).used { return true; }
+            if (*chunk).free != usize::MAX { return true; }
             if current.is_some_and(|base| chunk as usize == base as usize) {
                 f.next = ptr::null_mut();
                 f.end = ptr::null_mut();
@@ -4336,7 +4353,14 @@ mod tests {
                     recycle(&mut f, cell, 48);
                 }
                 let reserved = f.reserved;
-                assert_eq!(release_empty_chunks(&mut f), reserved - chunk_size);
+                // Reserve keeps `2 * chunk_size` hot on `f.heads` while releasing only the excess chunks.
+                assert_eq!(release_empty_chunks_above(&mut f, 2 * chunk_size), reserved - 2 * chunk_size);
+                assert_eq!(f.reserved, 2 * chunk_size);
+                assert_eq!(f.chunks.len(), 2);
+                assert_eq!(f.heads[3], pinned_free as *mut u8);
+                assert!(!f.heads[6].is_null());
+                // Full reclaim releases the remaining empty chunk too.
+                assert_eq!(release_empty_chunks(&mut f), chunk_size);
                 assert_eq!(f.chunks.len(), 1);
                 assert_eq!(f.heads[3], pinned_free as *mut u8);
                 recycle(&mut f, pinned, 16);

@@ -1962,6 +1962,7 @@ fn build_with(
             // The module's discarded terms: their pages, reused by each declaration of the module, go back at its end.
             cx.e.m.st.ex.release_unused_pages();
             cx.e.m.st.ex.release_file_pages();
+            lean_rt::obj::reclaim_unused_small_objects_now();
             // Module exports own their live allocations; return the completed command's free pages.
             crate::elab::return_freed_memory();
             stages.elaborated(i0, meta0, workers0);
