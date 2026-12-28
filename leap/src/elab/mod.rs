@@ -1695,12 +1695,15 @@ impl<C: Core> Elab<C> {
         // Sweep after the command's projections and info trees have both been dropped.
         // Sweeping while either still holds them advances the geometric scan interval
         // past the point where these chunks become free.
-        let released_objects = self.in_file && self.info_readers == 0 && !forwarded
-            && lean_rt::obj::release_unused_small_objects() != 0;
+        let released_objects = if self.in_file && self.info_readers == 0 && !forwarded {
+            lean_rt::obj::release_unused_small_objects()
+        } else {
+            0
+        };
         if self.in_file && !forwarded {
             self.m.st().ex.release_unused_pages();
         }
-        if large_scratch || released_objects {
+        if large_scratch || released_objects >= (8 << 20) {
             // Large native declarations also free reduction caches and expression indexes. Return their
             // allocator pages while the kernel checks the exported terms in its own process.
             return_freed_memory();

@@ -292,6 +292,7 @@ struct Chunk {
     owner: usize,
     used: usize,
     free: usize,
+    classes: u64,
 }
 
 const CHUNK_HEADER: usize = std::mem::size_of::<Chunk>();
@@ -493,42 +494,105 @@ fn release_empty_chunks(f: &mut Free) -> usize {
     // or deallocates it after unlinking every cell belonging to it from `f.heads`.
     unsafe {
         let chunk_size = f.chunk_size;
+        let mask = !(chunk_size - 1);
         let current = if f.end.is_null() { None } else { Some(f.end.sub(chunk_size)) };
         if let Some(base) = current { (*(base as *mut Chunk)).used = f.next as usize - base as usize - CHUNK_HEADER; }
-        for &chunk in &f.chunks { (*chunk).free = 0; }
-        for (class, &head) in f.heads.iter().enumerate() {
-            let mut cell = head;
-            while !cell.is_null() {
-                let chunk = cell.map_addr(|a| a & !(chunk_size - 1)) as *mut Chunk;
-                // A cross-thread free can place another allocator's cells on this free list. Its immutable
-                // owner is readable, but only this thread's chunk counters may be read or modified.
-                if (*chunk).owner == f.owner { (*chunk).free += class * 8; }
-                cell = *(cell as *const *mut u8);
+        for &chunk in &f.chunks {
+            (*chunk).free = 0;
+            (*chunk).classes = 0;
+        }
+        // Interleave up to 8 active size-class free lists in lockstep so independent L3 cache misses overlap.
+        debug_assert!(f.heads[0].is_null());
+        let mut active: [(usize, *mut u8); SMALL / 8] = [(0, ptr::null_mut()); SMALL / 8];
+        let mut n_active = 0usize;
+        for (class, &head) in f.heads.iter().enumerate().skip(1) {
+            if !head.is_null() {
+                active[n_active] = (class, head);
+                n_active += 1;
             }
         }
-        let empty = f.chunks.iter().filter(|&&chunk| {
+        let mut saw_foreign = false;
+        while n_active > 0 {
+            let mut i = 0;
+            let mut lanes = n_active.min(8);
+            while i < lanes {
+                let (class, cell) = active[i];
+                let next = *(cell as *const *mut u8);
+                let chunk = cell.map_addr(|a| a & mask) as *mut Chunk;
+                // A cross-thread free can place another allocator's cells on this free list. Its immutable
+                // owner is readable, but only this thread's chunk counters may be read or modified.
+                if (*chunk).owner == f.owner {
+                    (*chunk).free += class * 8;
+                    (*chunk).classes |= 1u64 << (class - 1);
+                } else {
+                    saw_foreign = true;
+                }
+                if next.is_null() {
+                    n_active -= 1;
+                    active[i] = active[n_active];
+                    lanes = n_active.min(8);
+                } else {
+                    active[i].1 = next;
+                    i += 1;
+                }
+            }
+        }
+        let mut empty = 0usize;
+        let mut empty_classes = 0u64;
+        for &chunk in &f.chunks {
             #[cfg(feature = "heap-check")]
             if (*chunk).free > (*chunk).used { heap_check::overfull(chunk as *mut u8, (*chunk).free, (*chunk).used); }
             debug_assert!((*chunk).free <= (*chunk).used);
-            (*chunk).free == (*chunk).used
-        }).count();
+            if (*chunk).free == (*chunk).used {
+                empty += 1;
+                empty_classes |= (*chunk).classes;
+            }
+        }
         if empty == 0 { return 0; }
         // Unlink every cell of an empty chunk before returning any chunk to the allocator.
-        for (_class, head) in f.heads.iter_mut().enumerate() {
-            let mut link = head as *mut *mut u8;
-            let _list = link;
-            let mut cell = *link;
-            while !cell.is_null() {
-                let next = *(cell as *const *mut u8);
-                let chunk = cell.map_addr(|a| a & !(chunk_size - 1)) as *mut Chunk;
-                if (*chunk).owner == f.owner && (*chunk).free == (*chunk).used {
-                    *link = next;
-                    #[cfg(feature = "heap-check")]
-                    if link != _list { heap_check::relinked(link as *mut u8, _class); }
-                } else {
-                    link = cell as *mut *mut u8;
+        if !saw_foreign && empty == f.chunks.len() {
+            f.heads = [ptr::null_mut(); SMALL / 8 + 1];
+        } else {
+            let mut unlink: [(usize, *mut *mut u8, *mut *mut u8, *mut u8); SMALL / 8] =
+                [(0, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()); SMALL / 8];
+            let mut n_unlink = 0usize;
+            let mut bits = empty_classes;
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let class = tz + 1;
+                let list = &mut f.heads[class] as *mut *mut u8;
+                let cell = *list;
+                if !cell.is_null() {
+                    unlink[n_unlink] = (class, list, list, cell);
+                    n_unlink += 1;
                 }
-                cell = next;
+            }
+            while n_unlink > 0 {
+                let mut i = 0;
+                let mut lanes = n_unlink.min(8);
+                while i < lanes {
+                    let (_class, _list, link, cell) = unlink[i];
+                    let next = *(cell as *const *mut u8);
+                    let chunk = cell.map_addr(|a| a & mask) as *mut Chunk;
+                    let next_link = if (*chunk).owner == f.owner && (*chunk).free == (*chunk).used {
+                        *link = next;
+                        #[cfg(feature = "heap-check")]
+                        if link != _list { heap_check::relinked(link as *mut u8, _class); }
+                        link
+                    } else {
+                        cell as *mut *mut u8
+                    };
+                    if next.is_null() {
+                        n_unlink -= 1;
+                        unlink[i] = unlink[n_unlink];
+                        lanes = n_unlink.min(8);
+                    } else {
+                        unlink[i].2 = next_link;
+                        unlink[i].3 = next;
+                        i += 1;
+                    }
+                }
             }
         }
         f.chunks.retain(|&chunk| {
@@ -747,7 +811,7 @@ fn carve(f: &mut Free, sz: usize) -> O {
             f.end = f.next.add(chunk_size);
             if f.owner == 0 { f.owner = NEXT_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
             let chunk = f.next as *mut Chunk;
-            chunk.write(Chunk { owner: f.owner, used: 0, free: 0 });
+            chunk.write(Chunk { owner: f.owner, used: 0, free: 0, classes: 0 });
             f.chunks.push(chunk);
             f.next = f.next.add(CHUNK_HEADER);
         }
@@ -4359,6 +4423,38 @@ mod tests {
                 }
                 let reserved = f.reserved;
                 assert_eq!(release_empty_chunks(&mut f), reserved);
+                assert_eq!((f.reserved, f.tails), (0, 0));
+                assert!(f.chunks.is_empty() && f.heads.iter().all(|h| h.is_null()));
+            }
+        }
+    }
+
+    #[test]
+    fn partial_reclaim_skips_untouched_size_classes_and_all_empty_fast_path_clears_heads() {
+        for chunk_size in [1 << 12, CHUNK] {
+            let mut f = Free { chunk_size, ..Free::new() };
+            // SAFETY: exercises internal `Free` chunk carving/recycling/reclamation on an isolated test allocator.
+            unsafe {
+                // Chunk 0 stays pinned by a live 16-byte cell and also holds freed 24-byte cells.
+                let live = carve(&mut f, 16);
+                let pinned_free = carve(&mut f, 24);
+                recycle(&mut f, pinned_free, 24);
+                // Fill chunks beyond chunk 0 with 48-byte cells only, and free all of them.
+                let mut scratch = Vec::new();
+                while f.chunks.len() < 4 {
+                    scratch.push(carve(&mut f, 48));
+                }
+                for cell in scratch {
+                    recycle(&mut f, cell, 48);
+                }
+                let reserved = f.reserved;
+                // Only the scratch chunks (class 6) are empty; class 3 (24 bytes) has no cells in empty chunks.
+                assert_eq!(release_empty_chunks(&mut f), reserved - chunk_size);
+                assert_eq!(f.chunks.len(), 1);
+                assert_eq!(f.heads[3], pinned_free as *mut u8);
+                // Now free the last live object so every chunk is empty and the all-empty fast path fires.
+                recycle(&mut f, live, 16);
+                assert_eq!(release_empty_chunks(&mut f), chunk_size);
                 assert_eq!((f.reserved, f.tails), (0, 0));
                 assert!(f.chunks.is_empty() && f.heads.iter().all(|h| h.is_null()));
             }
