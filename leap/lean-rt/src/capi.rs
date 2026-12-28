@@ -91,11 +91,15 @@ pub unsafe extern "C" fn lean_alloc_object(sz: usize) -> O {
 }
 
 /// `lean_alloc_small_object`'s allocation, counted as Lean's runtime counts it (`lean_alloc_object` is not).
-#[cfg(not(feature = "direct-alloc"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_alloc_small_object_core(sz: u32) -> O {
     crate::obj::count_object();
-    unsafe { lean_alloc_object(sz as usize) }
+    let sz = (sz as usize).next_multiple_of(8);
+    unsafe {
+        let o = raw_alloc(sz);
+        (*o).cs_sz = std::sync::atomic::AtomicU16::new(u16::try_from(sz).unwrap_or(0));
+        o
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -404,7 +408,7 @@ pub fn symbol_address(name: &str) -> Option<usize> {
     (!p.is_null()).then_some(p as usize)
 }
 
-#[cfg(not(feature = "direct-alloc"))]
+#[cfg(any(not(feature = "direct-alloc"), test))]
 macro_rules! lean_apply_fns {
     ($( $name:ident ( $($arg:ident),+ ) );* $(;)?) => {
         $(
@@ -416,14 +420,14 @@ macro_rules! lean_apply_fns {
     };
 }
 
-#[cfg(not(feature = "direct-alloc"))]
+#[cfg(any(not(feature = "direct-alloc"), test))]
 lean_apply_fns! {
     lean_apply_1(a1);
     lean_apply_2(a1, a2);
     lean_apply_3(a1, a2, a3);
     lean_apply_4(a1, a2, a3, a4);
 }
-#[cfg(not(feature = "direct-alloc"))]
+#[cfg(any(not(feature = "direct-alloc"), test))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_apply_n(f: O, n: u32, args: *const O) -> O {
     unsafe { apply(f, std::slice::from_raw_parts(args, n as usize)) }

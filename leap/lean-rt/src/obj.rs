@@ -4229,6 +4229,7 @@ mod tests {
         unregister_immutable_range(base, 4096);
     }
 
+    #[cfg(not(feature = "direct-alloc"))]
     #[test]
     fn cell_size_is_what_the_allocator_took() {
         fn check(kind: &str, make: impl FnOnce() -> Obj) {
@@ -4290,7 +4291,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "rc-check"))]
+    #[cfg(not(any(feature = "rc-check", feature = "direct-alloc")))]
     #[test]
     fn a_constructor_releases_fields_and_recycles_its_cell() {
         let shared = Obj::ctor(0, [], 8);
@@ -4362,7 +4363,7 @@ mod tests {
         assert_eq!(count.get(), 64);
     }
 
-    #[cfg(not(feature = "rc-check"))]
+    #[cfg(not(any(feature = "rc-check", feature = "direct-alloc")))]
     #[test]
     fn cached_names_preserve_layout_uncounted_while_scratch_chunks_are_reclaimed() {
         std::thread::spawn(|| {
