@@ -154,6 +154,7 @@ fn command() {
             }
         }
         Some("artifact-changes") => build::changes::command(),
+        Some("import-changes") => build::views::command(std::path::Path::new(args.get(2).expect("import-changes TOOLCHAIN"))),
         Some("cache-identity") => std::process::exit(cli::cache_identity_command()),
         Some("compare-artifacts") => {
             assert_eq!(args.len(), 8, "compare-artifacts SET STATUS STOCK_EXPORT STOCK_META STOCK_PARSE OUT");

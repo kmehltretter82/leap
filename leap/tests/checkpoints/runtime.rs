@@ -2591,6 +2591,265 @@ fn programs_have_the_callers_standard_streams() {
     }
 }
 
+/// A `lake build` started inside `lake env` with `$HOME/.cache/leap` read-only and leap's environment variables
+/// stripped (passing only `PATH`, `HOME`, `LEAP_NATIVE=off` and `LEAN_ABORT_ON_PANIC`, inside a real Landlock
+/// domain where `/proc/<holder>/fd` is denied) joins its ancestor's run instead of deadlocking on
+/// `.lake/leap/run.lock`, while an independent concurrent run still waits (#1323).
+#[test]
+fn lake_build_inside_lake_env_with_stripped_env_joins_ancestor_run() {
+    use std::fs;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let fixture = Project::temporary("nested_run_lock");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    // `env -i` strips `ELAN_HOME`, so make `$HOME/.elan` point at the test's elan directory.
+    std::os::unix::fs::symlink(&elan, leap_home.join(".elan")).unwrap();
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    for name in ["lean", "lake"] {
+        std::os::unix::fs::symlink(&leap, shims.join(name)).unwrap();
+    }
+    let ws = root.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+    fs::write(
+        ws.join("lakefile.toml"),
+        "name = \"app\"\ndefaultTargets = [\"Lib\"]\n[[lean_lib]]\nname = \"Lib\"\n",
+    ).unwrap();
+    fs::write(ws.join("Lib.lean"), "def nestedVal : Nat := 42\n").unwrap();
+
+    // Make `$HOME/.cache/leap` read-only so `lake env` claims `.lake/leap/run.lock` and uses `.lake/leap/run-cache`.
+    let ro_cache = leap_home.join(".cache/leap");
+    let orig_mode = fs::metadata(&ro_cache).unwrap().permissions().mode();
+    let _restore = {
+        struct Restore(PathBuf, u32);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+            }
+        }
+        fs::set_permissions(&ro_cache, fs::Permissions::from_mode(0o555)).unwrap();
+        Restore(ro_cache.clone(), orig_mode)
+    };
+
+    let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let path_with_shims = format!("{}:{base_path}", shims.display());
+    let leap_lake = shims.join("lake");
+
+    // 1. Nested `lake build` inside `lake env` with only PATH, HOME, LEAP_NATIVE and LEAN_ABORT_ON_PANIC passed
+    // through, restricted by a Landlock domain (`--ro / --rw <ws> --rw /tmp --rw /dev`) whenever the kernel
+    // supports Landlock. The helper verifies Landlock blocks `/proc/<holder>/fd` before exec'ing `lake build`,
+    // proving `/proc/locks` + `mountinfo` (not the `fdinfo` fallback) carries the join. A sentinel inside
+    // `.lake/leap/run-cache` confirms the nested build reused the ancestor's run-cache rather than wiping it.
+    let ancestor_sentinel = ws.join(".lake/leap/run-cache/ancestor-sentinel");
+    let landlock_runner = root.join("run_nested_landlock.py");
+    fs::write(
+        &landlock_runner,
+        r#"import ctypes, os, pathlib, sys
+ws, lake = sys.argv[1], sys.argv[2]
+holder_pid = None
+for line in pathlib.Path(ws, ".lake/leap/run.lock").read_text().splitlines():
+    if line.startswith("pid="):
+        holder_pid = int(line.split("=", 1)[1].strip())
+assert holder_pid and holder_pid > 0, "missing holder pid in run.lock"
+
+libc = ctypes.CDLL(None, use_errno=True)
+# Linux unified syscall numbers for Landlock (>= 424, identical on x86_64 and aarch64).
+SYS_LANDLOCK_CREATE_RULESET = 444
+SYS_LANDLOCK_ADD_RULE = 445
+SYS_LANDLOCK_RESTRICT_SELF = 446
+abi = libc.syscall(SYS_LANDLOCK_CREATE_RULESET, None, 0, 1)
+if abi >= 1:
+    HANDLED_FS = (1 << 13) - 1
+    RO_RIGHTS = (1 << 0) | (1 << 2) | (1 << 3)
+    class RulesetAttr(ctypes.Structure):
+        _fields_ = [("handled_access_fs", ctypes.c_uint64)]
+    class PathBeneathAttr(ctypes.Structure):
+        _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+    attr = RulesetAttr(HANDLED_FS)
+    rfd = libc.syscall(SYS_LANDLOCK_CREATE_RULESET, ctypes.byref(attr), ctypes.sizeof(attr), 0)
+    assert rfd >= 0, f"landlock_create_ruleset failed: {ctypes.get_errno()}"
+    rw_paths = [ws, "/tmp", "/dev"]
+    tmpdir = os.environ.get("TMPDIR")
+    if tmpdir and os.path.isdir(tmpdir):
+        rw_paths.append(tmpdir)
+    for path, rights in [("/", RO_RIGHTS)] + [(p, HANDLED_FS) for p in rw_paths]:
+        pfd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        pba = PathBeneathAttr(rights, pfd)
+        rc = libc.syscall(SYS_LANDLOCK_ADD_RULE, rfd, 1, ctypes.byref(pba), 0)
+        os.close(pfd)
+        assert rc == 0, f"landlock_add_rule({path}) failed: {ctypes.get_errno()}"
+    assert libc.prctl(38, 1, 0, 0, 0) == 0, "PR_SET_NO_NEW_PRIVS failed"
+    rc = libc.syscall(SYS_LANDLOCK_RESTRICT_SELF, rfd, 0)
+    os.close(rfd)
+    assert rc == 0, f"landlock_restrict_self failed: {ctypes.get_errno()}"
+    # Confirm Landlock blocks ptrace-read of the ancestor's /proc/<pid>/fd entries.
+    fd_dir = f"/proc/{holder_pid}/fd"
+    blocked = False
+    try:
+        entries = os.listdir(fd_dir)
+        for name in entries:
+            os.stat(f"{fd_dir}/{name}")
+    except PermissionError:
+        blocked = True
+    assert blocked, "expected Landlock to deny /proc/<holder>/fd access"
+
+env = {
+    "PATH": os.environ["PATH"],
+    "HOME": os.environ["HOME"],
+    "LEAP_NATIVE": "off",
+    "LEAN_ABORT_ON_PANIC": "1",
+}
+os.execve(lake, [lake, "build"], env)
+"#,
+    ).unwrap();
+    let nested_script = format!(
+        "touch \"{sentinel}\" && python3 -B \"{runner}\" \"{ws}\" \"{lake}\" && test -f \"{sentinel}\"",
+        sentinel = ancestor_sentinel.display(),
+        runner = landlock_runner.display(),
+        ws = ws.display(),
+        lake = leap_lake.display(),
+    );
+    let mut nested = Command::new(&leap_lake);
+    nested
+        .current_dir(&ws)
+        .args(["env", "bash", "-c", &nested_script])
+        .env("HOME", &leap_home)
+        .env("PATH", &path_with_shims)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = nested.spawn().expect("spawn nested lake env");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "nested `lake build` inside `lake env` deadlocked:\nstdout={}\nstderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        status.success(),
+        "nested `lake build` inside `lake env` failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. An independent concurrent run in the same workspace still waits for the first run's lock to release.
+    // Synchronize via ready/release files rather than sleeps so the assertion cannot race under load.
+    let marker = ws.join(".lake/leap/run-cache/holder-sentinel");
+    let ready_file = root.join("holder-ready");
+    let release_file = root.join("holder-release");
+    let mut holder = Command::new(shims.join("lake"));
+    holder
+        .current_dir(&ws)
+        .args([
+            "env",
+            "bash",
+            "-c",
+            &format!(
+                "touch \"{marker}\" && touch \"{ready}\" && i=0; while [ ! -f \"{release}\" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done && test -f \"{marker}\"",
+                marker = marker.display(),
+                ready = ready_file.display(),
+                release = release_file.display(),
+            ),
+        ])
+        .env("HOME", &leap_home)
+        .env("PATH", &path_with_shims)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let holder_child = holder.spawn().expect("spawn independent holder");
+    let wait_ready = Instant::now() + Duration::from_secs(30);
+    while !ready_file.exists() {
+        assert!(Instant::now() < wait_ready, "holder did not become ready in time");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let mut second = Command::new(shims.join("lake"));
+    second
+        .current_dir(&ws)
+        .args(["env", "true"])
+        .env("HOME", &leap_home)
+        .env("PATH", &path_with_shims)
+        .env("ELAN_HOME", &elan)
+        .env("LAKE_NO_CACHE", "1")
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut second_child = second.spawn().expect("spawn second independent lake env");
+    let second_stderr = second_child.stderr.take().expect("second stderr");
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        for line in BufReader::new(second_stderr).lines() {
+            let Ok(line) = line else { break };
+            if line.contains("waiting for another leap run") {
+                let _ = tx.send(());
+            }
+            all.push_str(&line);
+            all.push('\n');
+        }
+        all
+    });
+    let waited = rx.recv_timeout(Duration::from_secs(30)).is_ok();
+    // Holder's sentinel must still be untouched while the independent run is blocked on `run.lock`.
+    let marker_intact_while_waiting = marker.exists();
+    fs::write(&release_file, b"").unwrap();
+
+    let second_out = second_child.wait_with_output().expect("wait second independent lake env");
+    let second_err_text = reader.join().expect("stderr reader");
+    let holder_out = holder_child.wait_with_output().expect("wait independent holder");
+    assert!(
+        waited,
+        "expected independent run to wait on run.lock, got stderr={second_err_text}"
+    );
+    assert!(
+        marker_intact_while_waiting && holder_out.status.success(),
+        "holder failed (independent run disturbed its run-cache?):\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&holder_out.stdout),
+        String::from_utf8_lossy(&holder_out.stderr)
+    );
+    assert!(
+        second_out.status.success(),
+        "second independent run failed:\nstdout={}\nstderr={second_err_text}",
+        String::from_utf8_lossy(&second_out.stdout)
+    );
+}
+
 /// `leap env lean --stdin` and `lean --stdin` match stock `lean --stdin` across messages, virtual file names,
 /// exit codes, `--json`, `-D`, `--run`, workspace imports, and error cases (#1250).
 #[test]
