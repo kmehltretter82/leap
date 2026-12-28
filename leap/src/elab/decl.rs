@@ -679,6 +679,7 @@ impl<C: Core> Elab<C> {
             self.replay_found_realization(key);
             return Ok(());
         }
+        self.check_realization_owner(owner, Some(key))?;
         // A realization starts outside the enclosing equation generator's local override.
         let suppressed = std::mem::take(&mut self.suppress_tactic_hygiene);
         // Its environment is the one the declaration enabled realizations in (`enableRealizationsForConst`), public
