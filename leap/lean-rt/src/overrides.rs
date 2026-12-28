@@ -6699,3 +6699,19 @@ impl Signature for PrettyPrinterFormatCategory {
     fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), ) }
 }
 
+/// `Lean.Parser.addBuiltinParser : Lean.Name → Lean.Name → Bool → Lean.Parser.Parser → Nat → IO Unit`
+pub enum AddBuiltinParser {}
+
+impl ParamAt<0> for AddBuiltinParser { type T = Name; }
+impl ParamAt<1> for AddBuiltinParser { type T = Name; }
+impl ParamAt<3> for AddBuiltinParser { type T = Any; }
+impl ParamAt<4> for AddBuiltinParser { type T = Nat; }
+impl Signature for AddBuiltinParser {
+    const NAME: &'static str = "Lean.Parser.addBuiltinParser";
+    const SIG: &'static Sig = &Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Give>::PASS };
+    type Params<'a> = (Obj<Name>, Obj<Name>, bool, Obj<Any>, Obj<Nat>, Erased, );
+    type Result = Obj<EstOut<Any, Any, Any>>;
+    #[inline(always)]
+    fn unpack(args: PrimArgs<'_>) -> Self::Params<'_> { (args.get(0), args.get(1), args.get(2), args.get(3), args.get(4), args.get(5), ) }
+}
+
