@@ -624,6 +624,7 @@ impl Effects {
                 super::note_proof_use(key);
                 e.m.meta_env_modified();
             } else {
+                if let Record::Tag(crate::record::Tag::Meta, n) = record { e.command.marked_meta.insert_at(n, crate::record::MODULE_LAYER); }
                 e.m.add_entry(&record);
             }
             if exports { records.push(record); }
