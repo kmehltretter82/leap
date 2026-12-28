@@ -6960,11 +6960,12 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
     #[cfg(not(test))]
     {
         let exe = std::env::current_exe().expect("this executable");
-        let status = std::process::Command::new(exe)
-            .arg("native-env")
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("native-env")
             .args(in_cache.then_some("--cache"))
-            .args(profile.then_some("profile"))
-            .status()
+            .args(profile.then_some("profile"));
+        let status = crate::build::output::spawn_inheriting_error_fd(&mut cmd)
+            .and_then(|mut child| child.wait())
             .expect("running leap-elab native-env");
         crate::build::output::end_with_reported(status);
         assert!(status.success(), "building the toolchain's native library failed ({status}); LEAP_NATIVE=off runs without native code");

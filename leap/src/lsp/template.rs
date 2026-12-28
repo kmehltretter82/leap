@@ -273,15 +273,17 @@ pub fn serve() -> i32 {
                 }
                 let _ = stream.set_read_timeout(None);
                 forks += 1;
-                let kernel = format!("leap-lsp-kernel-{}-{forks}", std::process::id());
-                if let Err(e) = base.fork_kernel(&kernel) {
-                    fail(stream, &format!("open a kernel session: {e}"));
-                    continue;
-                }
+                let kernel = match base.fork_kernel() {
+                    Ok(kernel) => kernel,
+                    Err(e) => {
+                        fail(stream, &format!("open a kernel session: {e}"));
+                        continue;
+                    }
+                };
                 match crate::build::recovery::fork_child("a file worker") {
                     crate::build::recovery::Forked::Child => {
                         drop(listener);
-                        let code = match base.after_fork(&kernel) {
+                        let code = match base.after_fork(kernel) {
                             Ok(()) => super::worker::run_forked(base, stream),
                             Err(e) => {
                                 fail(stream, &format!("connect to the kernel: {e}"));
@@ -291,6 +293,7 @@ pub fn serve() -> i32 {
                         std::process::exit(code);
                     }
                     crate::build::recovery::Forked::Parent(_, pidfd) => {
+                        drop(kernel);
                         workers.push(pidfd);
                     }
                 }

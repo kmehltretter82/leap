@@ -17,8 +17,8 @@ const RECOVERY: &str = "LEAP_BUILD_RECOVERY";
 /// The environment variables that make a build process a lane of another build (its stripe, the shared checkpoint
 /// store, its recovery directory and its kernel worker), which a lane sets for itself and its Lean code reads, and a
 /// dependency run sets for its build (the checkpoint store).
-pub(crate) const LANE_VARIABLES: [&str; 6] =
-    ["LEAP_BUILD_STRIPE", "LEAP_BUILD_CHECKPOINTS", RECOVERY, "LEAP_BUILD_KERNEL", "LEAP_BUILD_MODULE", super::partial::FAILURE_VAR];
+pub(crate) const LANE_VARIABLES: [&str; 5] =
+    ["LEAP_BUILD_STRIPE", "LEAP_BUILD_CHECKPOINTS", RECOVERY, "LEAP_BUILD_MODULE", super::partial::FAILURE_VAR];
 type Failures = BTreeMap<String, Failure>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +105,7 @@ pub(super) fn remove_if_present(path: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) fn supervise(args: &[String]) -> i32 {
-    output::supervise().unwrap_or_else(|e| output::fatal("open abstract Unix socket for build diagnostics", e));
+    output::supervise().unwrap_or_else(|e| output::fatal("open pipe for build diagnostics", e));
     let status = run_build(args);
     output::finish();
     status
@@ -340,7 +340,7 @@ fn run_worker_loop(worker: &mut Command, out: &Path, work: &Path, striped: bool)
         let status_len = striped.then(|| file_len_if_present(&out.join("status.jsonl")));
         let trace_len = striped.then(|| file_len_if_present(&out.join("trace.jsonl")));
         let oom_at_spawn = oom_tracker.as_mut().and_then(|t| { t.sync_idle(); t.snapshot() });
-        let result = worker.status()?;
+        let result = output::spawn_inheriting_error_fd(worker)?.wait()?;
         output::check();
         let oom_evidence = result.signal() == Some(libc::SIGKILL)
             && oom_tracker.as_mut().is_some_and(|t| t.consume_since(oom_at_spawn));
@@ -674,6 +674,14 @@ static LANE_WIDTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 
 /// In a lane's process: the write end of the pipe on which it tells its parent it is done ([`end_lane`]).
 static LANE_DONE: std::sync::Mutex<Option<std::io::PipeWriter>> = std::sync::Mutex::new(None);
+
+/// In a lane's process: the pre-connected kernel session socketpair end inherited across `fork()`.
+static LANE_KERNEL_STREAM: std::sync::Mutex<Option<std::os::unix::net::UnixStream>> = std::sync::Mutex::new(None);
+
+/// Take the lane's inherited kernel session stream once after `fork_lanes` returns `Fork::Lane`.
+pub(super) fn take_lane_kernel_stream() -> Option<std::os::unix::net::UnixStream> {
+    LANE_KERNEL_STREAM.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
 
 /// Maximum concurrent-OOM retries per module before failing permanently: attempt 1 retries at reduced concurrency,
 /// attempt 2 retries strictly solo.
@@ -1073,7 +1081,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
     let mut lane_had_skips = vec![false; lanes.count];
     let mut lane_externs_len = vec![usize::MAX; lanes.count];
     // In the lane: its index; in the parent: none, with the lane running.
-    let fork = |i: usize, modules: Vec<usize>, is_olean: bool, olean_bytes: u64, kernel: Option<(String, crate::kernel::worker::EndpointId)>, mut slot: Option<PoolSlot>, failures: &Failures,
+    let fork = |i: usize, modules: Vec<usize>, is_olean: bool, olean_bytes: u64, mut kernel: Option<(std::os::unix::net::UnixStream, crate::kernel::worker::EndpointId)>, mut slot: Option<PoolSlot>, failures: &Failures,
                 dirty: &mut bool, had_skips: &mut bool, externs_stale: bool, solo: bool, width: usize,
                 oom_tracker: &mut OomTracker,
                 running: &mut rustc_hash::FxHashMap<libc::pid_t, LaneProcess>, watch: &mut Watch| -> Option<usize> {
@@ -1095,7 +1103,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             }
             *dirty = false;
         }
-        *watch = Watch { kernel: kernel.as_ref().map(|k| k.1) };
+        *watch = Watch { kernel: kernel.as_ref().map(|k| k.1.clone()) };
         let lane_dir = lanes.root.join(i.to_string());
         let status_len = file_len_if_present(&lane_dir.join("status.jsonl"));
         let trace_len = file_len_if_present(&lane_dir.join("trace.jsonl"));
@@ -1104,6 +1112,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         crate::elab::lean_meta::report_zygote_profile::<crate::meta::Meta>();
         match fork_child("a lane") {
             Forked::Child => {
+                output::after_fork_in_lane();
                 LANE_WIDTH.store(if solo { 1 } else { width }, std::sync::atomic::Ordering::Relaxed);
                 if externs_stale {
                     crate::elab::lean_meta::mark_externs_stale();
@@ -1112,6 +1121,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 if let Some(s) = slot.as_mut() { s.disarm(); }
                 drop(slot);
                 *LANE_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(done_write);
+                *LANE_KERNEL_STREAM.lock().unwrap_or_else(|e| e.into_inner()) = kernel.take().map(|(stream, _)| stream);
                 yield_to_zygote();
                 // Each lane writes its own log, which the build's log takes whole once the lanes end: lanes writing to
                 // one log interleave within lines.
@@ -1123,7 +1133,6 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
                 leap_sys::process::set_env_var("LEAP_BUILD_CHECKPOINTS", &lanes.checkpoints);
                 leap_sys::process::set_env_var(RECOVERY, work);
                 leap_sys::process::set_env_var(super::partial::FAILURE_VAR, work.join(super::partial::FAILURE_FILE));
-                if let Some((name, _)) = &kernel { leap_sys::process::set_env_var("LEAP_BUILD_KERNEL", name); }
                 leap_sys::process::set_env_var("LEAP_BUILD_MODULE", module.to_string());
                 if modules.len() > 1 {
                     let list: String = modules.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(",");
@@ -1135,6 +1144,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             }
             Forked::Parent(pid, pidfd) => {
                 drop(done_write);
+                drop(kernel);
                 let was_concurrent = !running.is_empty();
                 if was_concurrent {
                     for p in running.values_mut() { p.was_concurrent = true; }

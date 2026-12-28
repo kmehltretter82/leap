@@ -972,18 +972,18 @@ impl LspBase {
         crate::elab::return_freed_memory();
     }
 
-    /// Open a session of the base's kernel at the abstract socket `name`, for the worker about to be forked.
-    pub(crate) fn fork_kernel(&mut self, name: &str) -> Result<(), String> {
+    /// Open a pre-connected session of the base's kernel for the worker about to be forked.
+    pub(crate) fn fork_kernel(&mut self) -> Result<Option<std::os::unix::net::UnixStream>, String> {
         match self.cx.e.m.kernel.as_mut() {
-            Some(kernel) => kernel.fork(name, 1).map(drop),
-            None => Ok(()),
+            Some(kernel) => kernel.fork(1).map(|(_, stream)| Some(stream)),
+            None => Ok(None),
         }
     }
 
     /// In a worker forked from the base's template: layers of its own over the state it shares with the template, as a
-    /// build's lane takes them, what it learns recorded ([`LspSession::save_learned`]), and the kernel session the
-    /// template opened for it at `kernel` ([`LspBase::fork_kernel`]).
-    pub(crate) fn after_fork(&mut self, kernel: &str) -> Result<(), String> {
+    /// build's lane takes them, what it learns recorded ([`LspSession::save_learned`]), and the pre-connected kernel
+    /// session the template opened for it ([`LspBase::fork_kernel`]).
+    pub(crate) fn after_fork(&mut self, kernel: Option<std::os::unix::net::UnixStream>) -> Result<(), String> {
         crate::instr::after_fork();
         lean_rt::obj::after_fork();
         crate::elab::allocator_after_fork();
@@ -999,12 +999,14 @@ impl LspBase {
         cx.ps.layer_for_lane();
         lean_meta::layer_for_lane(&mut cx.e);
         lean_meta::begin_learning();
-        // The template's kernel stays the template's: close its inherited pipe fds in this worker
-        // and connect to the session the template opened on that worker.
+        // The template's kernel stays the template's: close its inherited pipe/control fds in this worker
+        // and adopt the pre-connected session opened on that worker.
         if let Some(template_kernel) = cx.e.m.kernel.take() {
             let worker_pid = template_kernel.worker_pid().expect("the template kernel's PID");
+            let cancel = template_kernel.cancel_pipe();
             template_kernel.close_inherited_in_fork();
-            cx.e.m.kernel = Some(crate::kernel::worker::BuildKernel::connect(kernel, worker_pid)?);
+            let stream = kernel.expect("a forked kernel session stream");
+            cx.e.m.kernel = Some(crate::kernel::worker::BuildKernel::from_stream(stream, worker_pid, cancel)?);
         }
         Ok(())
     }

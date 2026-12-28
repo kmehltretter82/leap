@@ -15,7 +15,7 @@ static int full(const char *path) {
     if (!target) return 0;
     if (strcmp(target, "cache-incomplete") == 0) {
         // A nested build records the failure for the watchdog instead of printing it.
-        if (getenv("LEAP_BUILD_ERROR_SOCKET") && strstr(path, "/lsp-server/") && strstr(path, "/build")) {
+        if (getenv("LEAP_BUILD_ERROR_FD") && strstr(path, "/lsp-server/") && strstr(path, "/build")) {
             int fd = open(getenv("LEAP_CACHE_EVICT"), O_CREAT | O_WRONLY | O_APPEND, 0600);
             const char msg[] = "{\"artifact\":\"0000000000000000000000000000000000000000000000000000000000000000\","
                 "\"module\":\"LeapServer\",\"cause\":\"offline\",\"message\":\"error: the leap cache: LeapServer is offline\",\"refused\":false,\"limit\":false}\n";
