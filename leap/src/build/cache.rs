@@ -143,11 +143,6 @@ pub(crate) fn same_inode(file: &File, path: &Path) -> std::io::Result<bool> {
     }
 }
 
-/// Whether `pid` currently has an entry in `/proc`.
-pub(crate) fn pid_alive(pid: u32) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
-}
-
 fn process_gone(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
@@ -728,7 +723,7 @@ fn sweep_legacy_ws_staging_files(ws_root: &Path) {
     let _sweep_lock = ExclusiveLock::from_locked(sweep_lock);
     for (path, name) in candidates {
         let pids = staging_file_pids(&name);
-        if pids.is_empty() || pids.iter().any(|&p| pid_alive(p)) {
+        if pids.is_empty() || pids.iter().any(|&p| leap_sys::process::exists(p)) {
             continue;
         }
         if matches!(process_holds(&path), Ok(false)) {
@@ -1706,7 +1701,7 @@ pub(crate) mod tests {
     fn exited_process_does_not_hold_open_files() {
         use std::process::{Command, Stdio};
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let fds = fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap();
+        let fds = fs::read_dir(format!("/proc/{}/fd", leap_sys::procfs::number(child.id()).unwrap())).unwrap();
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         assert!(!open_files_below(fds, Path::new("/")).unwrap());
@@ -1868,7 +1863,7 @@ pub(crate) mod tests {
         // PIDs above Linux's PID_MAX_LIMIT (4,194,304) can never collide with a live process.
         let dead_pid_a = 10_000_003u32;
         let dead_pid_b = 10_000_004u32;
-        assert!(!pid_alive(dead_pid_a) && !pid_alive(dead_pid_b));
+        assert!(!leap_sys::process::exists(dead_pid_a) && !leap_sys::process::exists(dead_pid_b));
         let legacy_double_tmp = ws_root.join(format!("ws-staging-{dead_pid_a}-1.tmp.{dead_pid_b}.tmp"));
         let legacy_img_tmp = ws_root.join(format!("ws-staging-{dead_pid_a}-2.image.{dead_pid_b}.tmp"));
         let legacy_err = ws_root.join(format!("ws-staging-{dead_pid_a}-3.err"));

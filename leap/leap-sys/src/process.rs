@@ -260,6 +260,11 @@ fn signal(pid: i32, group: bool, sig: libc::c_int) -> Result<(), i32> {
     if r == -1 { Err(errno()) } else { Ok(()) }
 }
 
+/// Whether there is a process `pid`, ended or not, that is not reaped.
+pub fn exists(pid: u32) -> bool {
+    libc::pid_t::try_from(pid).is_ok_and(|pid| pid > 0 && signal(pid, false, 0) != Err(libc::ESRCH))
+}
+
 /// End child `pid` and reap it.
 pub fn kill_and_reap(pid: i32) {
     let _ = kill(pid, false);
@@ -298,12 +303,10 @@ pub fn clock_ticks_per_sec() -> u64 {
 
 /// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`) exists in this process.
 fn assert_no_extra_threads(what: &str) {
-    let main = std::process::id() as libc::pid_t;
-    let me: libc::pid_t = std::fs::read_link("/proc/thread-self")
-        .expect("this thread's id")
-        .file_name()
-        .and_then(|t| t.to_str()?.parse().ok())
-        .expect("this thread's id");
+    // `PID/task/TID`, in the numbers of `/proc/self/task`.
+    let link = std::fs::read_link("/proc/thread-self").expect("this thread's id");
+    let mut numbers = link.iter().filter_map(|part| part.to_str()?.parse::<libc::pid_t>().ok());
+    let (main, me) = numbers.next().zip(numbers.next()).expect("this thread's id");
     let read_threads = || -> Vec<libc::pid_t> {
         std::fs::read_dir("/proc/self/task")
             .expect("this process's threads")
@@ -382,6 +385,11 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
         }
         Ok(OwnedFd::from_raw_fd(fd as i32))
     }
+}
+
+/// Whether the process referenced by `pidfd`, a child or not, has exited.
+pub fn pidfd_ended(pidfd: &OwnedFd) -> bool {
+    poll_read(pidfd.as_raw_fd(), 0).expect("poll a pidfd")
 }
 
 /// Non-blocking check whether the child referenced by `pidfd` has exited (reaping it if so).

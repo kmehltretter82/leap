@@ -2983,16 +2983,29 @@ pub(crate) fn replace_parts(path: &Path, parts: &[&[u8]]) -> std::io::Result<()>
     })
 }
 
+/// Write `path` anew with `write`: a temporary beside it (`NAME.PID.SERIAL.new`), renamed over it. Its writer has the
+/// temporary locked until then, which tells [`remove_abandoned`] that it is in use, in whichever PID namespace.
 pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.{}.new", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let (tmp, mut f) = loop {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.{}.new", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let tmp = std::path::PathBuf::from(tmp);
+        match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp) {
+            Ok(f) => {
+                f.lock()?;
+                // Unless it was removed before it was locked.
+                if crate::build::cache::same_inode(&f, &tmp)? { break (tmp, f); }
+            }
+            // Of a process with this one's PID, that ended or is in another PID namespace.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    };
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
         let value = write(&mut f)?;
         // A cache file whose rename survives a reboot must contain the complete payload.
         f.sync_data()?;
-        drop(f);
         std::fs::rename(&tmp, path)?;
         Ok(value)
     })();
@@ -3002,14 +3015,10 @@ pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File
     result
 }
 
-/// Whether `tmp` is a temporary of `replace_with` (`NAME.PID.SERIAL.new`) whose process has exited, so that no rename
-/// will publish it.
-fn abandoned(tmp: &Path) -> bool {
-    let Some(name) = tmp.file_name().and_then(|n| n.to_str()) else { return false };
-    let mut parts = name.rsplitn(4, '.');
-    let (Some("new"), Some(serial), Some(pid), Some(_)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
-    let (Ok(_), Ok(pid)) = (serial.parse::<u64>(), pid.parse::<u32>()) else { return false };
-    pid > 0 && Path::new("/proc").is_dir() && !Path::new(&format!("/proc/{pid}")).exists()
+/// Remove `tmp`, a temporary of [`replace_with`], if no process is writing it.
+fn remove_abandoned(tmp: &Path) -> std::io::Result<()> {
+    if let Some(_lock) = crate::build::cache::try_lock_existing_exclusive(tmp)? { std::fs::remove_file(tmp)?; }
+    Ok(())
 }
 
 #[repr(align(64))]

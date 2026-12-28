@@ -114,8 +114,9 @@ fn cached(path: &Path, expected: &[u8; HEADER], payload_bytes: u64) -> std::io::
 fn sweep(cache: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(cache)? {
         let path = entry?.path();
-        let dead = if path.extension().is_some_and(|e| e == "new") { super::abandoned(&path) } else { orphaned(&path)? };
-        if dead {
+        if path.extension().is_some_and(|e| e == "new") {
+            super::remove_abandoned(&path)?;
+        } else if orphaned(&path)? {
             match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -221,12 +222,13 @@ mod tests {
         load_cached(&kept, 500, &cache);
         let before = entries(&cache);
         assert_eq!(before.len(), 2);
-        let mut exited = std::process::Command::new("true").spawn().unwrap();
-        exited.wait().unwrap();
-        let abandoned = cache.join(format!("x.bin.{}.0.new", exited.id()));
-        let writing = cache.join(format!("y.bin.{}.0.new", std::process::id()));
+        // Their names say nothing of whether they are being written: a process of another PID namespace can have any PID.
+        let abandoned = cache.join(format!("x.bin.{}.0.new", std::process::id()));
+        let writing = cache.join("y.bin.4294967295.0.new");
         let foreign = cache.join("z.bin");
         for f in [&abandoned, &writing] { std::fs::write(f, b"partial").unwrap(); }
+        let writer = File::open(&writing).unwrap();
+        writer.lock().unwrap();
         std::fs::write(&foreign, b"LEXIDX02").unwrap();
         std::fs::remove_dir_all(&run).unwrap();
         snapshot(&next, &infos);
