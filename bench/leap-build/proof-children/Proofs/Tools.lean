@@ -46,3 +46,13 @@ elab "crash_in_a_child" : tactic => do
 
 /-- Whether the environment has a declaration. -/
 elab "#has " n:ident : command => do logInfo m!"{(← getEnv).contains n.getId}"
+
+/-- Add a second theorem with the same proof, which the kernel checks at once. -/
+initialize registerBuiltinAttribute {
+  name := `twin
+  descr := "a second theorem with the same proof"
+  add := fun n _ _ => do
+    let .thmInfo t ← getConstInfo n | throwError "not a theorem"
+    match (← getEnv).addDeclCore 0 0 (.thmDecl { t with name := n ++ `twin }) none with
+    | .ok env => setEnv env
+    | .error e => throwError e.toMessageData (← getOptions) }

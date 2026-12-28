@@ -37,3 +37,19 @@ theorem decided : small 3 = true ∧ small 4 = true ∧ small 5 = true ∧ ¬ sm
 theorem last (n : Nat) : step n = n + 1 := by
   pause 100
   simp
+
+/-! A statement with proofs of its own, which wait for the kernel until the attribute has everything checked. -/
+structure Positive where
+  value : Nat
+  positive : 0 < value
+
+def Positive.next (p : Positive) : Positive := ⟨p.value + 1, Nat.succ_pos _⟩
+
+@[twin] theorem next_mk (n : Nat) (h : 0 < n) (m : Nat) (k : m = 0) :
+    Positive.next ⟨n, by omega⟩ = ⟨n + 1 + m, by omega⟩ := by
+  pause 100
+  subst k
+  rfl
+
+#has next_mk.twin
+#print axioms next_mk.twin
