@@ -88,7 +88,7 @@ instance (priority := high) {α : Type} :
       Usize × Option nbe.region.RegionFrame ×
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × Bool × Option (nbe.V × nbe.V × U32) ×
+      std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × nbe.SpineSearch × Option (nbe.V × nbe.V × U32) ×
       Option U32 × Bool × Option nbe.Failure × α) where
   holds := fun nv₀ wn₀ ab₀ pr₀ p =>
     p.1 = nv₀ ∧ p.2.2.2.1 = wn₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = pr₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = ab₀
@@ -425,7 +425,7 @@ elab "derive_rec_mode " fnIdent:ident : command => liftTermElabM do
             wfDecls := wfDecls.push (`hrm, ← mkAppM ``RecModeFrame.holds #[nv₀, wn₀, ab₀, pr₀, x])
           if fnName == ``nbe.Engine.complete_env_loop0 || fnName == ``nbe.Engine.wide_suffix_loop0 then
             if xNm == `o1 then wfDecls := wfDecls.push (`hw, ← mkEq x wn₀)
-            else if xNm == `b6 then wfDecls := wfDecls.push (`hab, ← mkEq x ab₀)
+            else if xNm == `b5 then wfDecls := wfDecls.push (`hab, ← mkEq x ab₀)
             else if xNm == `o4 then wfDecls := wfDecls.push (`hpr, ← mkEq x pr₀)
         let fullBody ←
           withLocalDeclD `r rTy fun r =>
@@ -737,12 +737,12 @@ private theorem same_opaque_atom_loop_rec_mode
     (hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
       n = nv₀ → o1 = wn₀ → b4 = ab₀ → o3 = pr₀ →
       nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
-        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4 x y = Result.ok r →
+        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4 x y = Result.ok r →
       RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r := by
   partial_induct nbe.Engine.same_opaque_atom_loop
   intro fn ih x y r hn hw hab hpr h
@@ -755,7 +755,7 @@ private theorem same_opaque_atom_loop_rec_mode
         wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
-        pool_probes := poolProbes, retry := retry, probe := o3, aborted := b4, failure := o4 } := ⟨hn, hw, hab, hpr⟩
+        spine_search := spineSearch, retry := retry, probe := o3, aborted := b4, failure := o4 } := ⟨hn, hw, hab, hpr⟩
   obtain ⟨b5, -, h0⟩ := bind_eq_ok h
   cases b5 with
   | true =>
@@ -782,7 +782,7 @@ theorem nbe.Engine.same_opaque_atom.rec_mode
     self.scope self.unsafe_ self.known self.config self.string_expansion_supported self.eager
     self.native self.wide_inference self.wide_remaining self.wanted self.d self.depth self.depth_limit self.budget self.admission
     self.in_whnf self.first_trial_env self.trial_evals self.region_at self.region
-    self.dropped_whnf_fps self.region_subst_keys self.closures self.pool_probes self.retry self.probe self.aborted self.failure
+    self.dropped_whnf_fps self.region_subst_keys self.closures self.spine_search self.retry self.probe self.aborted self.failure
     x y r hself.1 hself.2.1 hself.2.2.1 hself.2.2.2 h
 derive_rec_mode Kernel.nbe.Engine.string_parts
 derive_rec_mode Kernel.nbe.Engine.string_type
@@ -910,12 +910,15 @@ theorem charge_probe_run_frame {en en' : nbe.Engine}
       simp only [probe] at tail
       by_cases zero : left = 0#u32
       · simp only [zero, ↓reduceIte] at tail
-        obtain ⟨_, _, tail⟩ := bind_eq_ok tail
-        obtain ⟨⟨_, _⟩, failure, done⟩ := bind_eq_ok tail
-        cases Result.ok_injective done
-        obtain ⟨_, ht', henv', hctx', hs', _, hnat', hwan', _⟩ := engine_fail_withToken _ failure
-        exact ⟨ht'.trans ht, henv'.trans henv, hctx'.trans hctx, hs'.trans hs, fun strict hrec =>
-          ⟨hnat'.trans (mode strict hrec).1, hwan'.trans (mode strict hrec).2.1, fun eq => (loose hrec eq).elim⟩⟩
+        obtain ⟨⟨_, expired⟩, _, tail⟩ := bind_eq_ok tail
+        cases expired
+        all_goals
+          obtain ⟨_, _, tail⟩ := bind_eq_ok tail
+          obtain ⟨⟨_, _⟩, failure, done⟩ := bind_eq_ok tail
+          cases Result.ok_injective done
+          obtain ⟨_, ht', henv', hctx', hs', _, hnat', hwan', _⟩ := engine_fail_withToken _ failure
+          exact ⟨ht'.trans ht, henv'.trans henv, hctx'.trans hctx, hs'.trans hs, fun strict hrec =>
+            ⟨hnat'.trans (mode strict hrec).1, hwan'.trans (mode strict hrec).2.1, fun eq => (loose hrec eq).elim⟩⟩
       · simp only [zero, ↓reduceIte] at tail
         obtain ⟨_, _, done⟩ := bind_eq_ok tail
         cases Result.ok_injective done

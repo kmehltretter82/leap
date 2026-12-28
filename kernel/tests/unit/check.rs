@@ -64,6 +64,45 @@ mod tests {
     }
 
     #[test]
+    fn recovery_preserves_the_ordinary_error_unless_interrupted() {
+        let depth = || Error::structured(KernelException::DeepRecursion, "depth");
+        let timeout = || Err(Error::structured(KernelException::DeterministicTimeout, "time"));
+        let stop = || Err(Error::structured(KernelException::Interrupted, "stop"));
+        let error = recovery_result(depth(), timeout(), Ok(())).unwrap_err();
+        assert!(matches!(error.exception(), KernelException::DeepRecursion));
+        for result in [recovery_result(depth(), stop(), Ok(())), recovery_result(depth(), Ok(()), stop())] {
+            assert!(matches!(result.unwrap_err().exception(), KernelException::Interrupted));
+        }
+    }
+
+    #[test]
+    fn rewind_polls_before_recovery_and_keeps_only_the_seed_and_peak() {
+        use crate::limits::{Limits, with_limits};
+        use std::sync::{Arc, atomic::AtomicBool};
+        static STOP: AtomicBool = AtomicBool::new(true);
+        let context = crate::synthetic::Context::new(0, [None; crate::synthetic::SPELLINGS.len()], None);
+        let seed = Arc::new((context.known(), [(10, false)].into_iter().collect()));
+        let mut store = Store::pooled(None, seed).for_context(&context);
+        store.speculative = true;
+        store.verdicts().insert(11, true);
+        let mut t = Terms::new();
+        let base = t.checkpoint();
+        let prop = t.node(Node::Sort(0));
+        let limits = with_limits(75_000, 6300, &STOP, Limits::declaring);
+        let prior = store.size() + 1;
+        let (mut clean, peak, poll) = rewind_pass(&mut t, base, store, &context, limits, Some(prior));
+        assert!(matches!(poll.unwrap_err().exception(), KernelException::Interrupted));
+        assert_eq!(peak, prior);
+        assert_eq!(t.node(Node::Sort(0)), prop);
+        assert!(!clean.speculative);
+        assert_eq!(clean.recorded_verdicts().get(&10), Some(&false));
+        assert!(!clean.recorded_verdicts().contains_key(&11));
+        clean.record_discarded_peak(peak);
+        assert_eq!(clean.finish_job_size(), peak);
+        assert_eq!(clean.finish_job_size(), clean.size());
+    }
+
+    #[test]
     fn proposition_families_require_their_full_arity_and_universe() {
         let mut t = Terms::new();
         let mut env = Environment::new();

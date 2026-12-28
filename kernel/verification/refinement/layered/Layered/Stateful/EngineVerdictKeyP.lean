@@ -1042,10 +1042,10 @@ theorem _root_.WorkerStoreKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_
       self.unsafe_, self.known, self.config, self.string_expansion_supported, self.eager,
       self.native, self.wide_inference, self.wide_remaining, self.wanted, self.d, self.depth, self.depth_limit, self.budget,
       self.admission, self.in_whnf, self.first_trial_env, self.trial_evals, self.region_at,
-      self.region, self.dropped_whnf_fps, self.region_subst_keys, self.closures, self.pool_probes, self.retry, self.probe,
+      self.region, self.dropped_whnf_fps, self.region_subst_keys, self.closures, self.spine_search, self.retry, self.probe,
       self.aborted, self.failure, x, y) q out rest run held⟩
   intro _ ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wideInference, wideRemaining, o1, i1, i2, i3,
-      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, poolProbes, retry, o3, b4, o4, x, y⟩ callCore ih start out finish run hs
+      b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, spineSearch, retry, o3, b4, o4, x, y⟩ callCore ih start out finish run hs
   obtain ⟨b5, _, _, run⟩ := MBody.evalWith_bind_ok run
   cases b5 with
   | true =>
@@ -1064,10 +1064,10 @@ theorem _root_.WorkerStoreKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.same_opaque_
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
         native := n, wide_inference := wideInference, wide_remaining := wideRemaining, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
-        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, pool_probes := poolProbes, retry := retry,
+        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, spine_search := spineSearch, retry := retry,
         probe := o3, aborted := b4, failure := o4 })
       (mkArg := fun sx sy => (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wideInference, wideRemaining, o1,
-        i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, poolProbes, retry, o3, b4, o4, sx, sy))
+        i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, spineSearch, retry, o3, b4, o4, sx, sy))
       hs (fun sx sy hcall => ih () _ _ out finish hcall hs) run
 
 elab "derive_key_members " membersName:ident specName:ident inputName:ident : command => do

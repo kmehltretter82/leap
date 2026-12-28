@@ -640,17 +640,17 @@ theorem nbe.region.Engine.val_fingerprint.tok_ok (tok : limits.CancelToken) :
       Kernel.nbe.region.Engine.val_fingerprint (withToken tok e) v depth = Result.ok (HasWithToken.setTok tok r) := by
   refine Kernel.nbe.region.Engine.val_fingerprint.fixpoint_induct
     (fun loop => ∀ e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5
-      o2 hm hm1 hm2 poolProbes retry o3 b4 o4 depth hash r,
+      o2 hm hm1 hm2 spineSearch retry o3 b4 o4 depth hash r,
       loop e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1
-        hm2 poolProbes retry o3 b4 o4 depth hash = Result.ok r →
+        hm2 spineSearch retry o3 b4 o4 depth hash = Result.ok r →
       Kernel.nbe.region.Engine.val_fingerprint_loop (withToken tok e) iter t s v v1 v2 t1 t2 v3
-        i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 (withTokenBudget tok b2) a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4
+        i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 (withTokenBudget tok b2) a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4
         o4 depth hash = Result.ok (HasWithToken.setTok tok r))
     (fun fp => ∀ e v depth r, fp e v depth = Result.ok r →
       Kernel.nbe.region.Engine.val_fingerprint (withToken tok e) v depth = Result.ok (HasWithToken.setTok tok r))
     (by admissible_call_eq_ok) (by admissible_call_eq_ok) ?_ ?_
   · intro loop fp hl hf e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5
-      o2 hm hm1 hm2 poolProbes retry o3 b4 o4 depth hash r h
+      o2 hm hm1 hm2 spineSearch retry o3 b4 o4 depth hash r h
     rw [Kernel.nbe.region.Engine.val_fingerprint_loop.eq_def]
     replayFingerprint tok loop fp hl hf h
   · intro loop fp hl hf e v depth r h
@@ -868,20 +868,20 @@ theorem nbe.Engine.same_opaque_atom_loop.tok_ok (tok₀ : limits.CancelToken)
     (o2 : Option nbe.region.RegionFrame)
     (hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
       nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
-        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4 x y = Result.ok r →
+        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4 x y = Result.ok r →
       nbe.Engine.same_opaque_atom_loop (HasWithToken.setTok tok₀ self) t e c s v v1 v2 t1 t2 v3 i b
-        k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4
+        k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4
         x y = Result.ok (HasWithToken.setTok tok₀ r) := by
   let target := nbe.Engine.same_opaque_atom_loop
   change ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
     nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
-      b2 a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4 x y = Result.ok r →
+      b2 a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4 x y = Result.ok r →
     target (HasWithToken.setTok tok₀ self) t e c s v v1 v2 t1 t2 v3 i b
-      k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4
+      k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 spineSearch retry o3 b4 o4
       x y = Result.ok (HasWithToken.setTok tok₀ r)
   partial_induct nbe.Engine.same_opaque_atom_loop
   intro fn ih x y r h
@@ -908,7 +908,7 @@ theorem nbe.Engine.same_opaque_atom_loop.tok_ok (tok₀ : limits.CancelToken)
         native := n, wide_inference := wideInference, wide_remaining := wideRemaining, wanted := o1, d := i1, depth := i2, depth_limit := i3,
         budget := HasWithToken.setTok tok₀ b2, admission := a, in_whnf := b3,
         first_trial_env := i4, trial_evals := v4, region_at := i5, region := o2,
-        dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, pool_probes := poolProbes, retry := retry, probe := o3,
+        dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, spine_search := spineSearch, retry := retry, probe := o3,
         aborted := b4, failure := o4 } = Result.ok vw1 from hvw1,
       bind_ok, hv6, bind_ok, bind_ok, hv8, bind_ok]
     exact same_opaque_pure_body_tok_ok tok₀
@@ -918,12 +918,12 @@ theorem nbe.Engine.same_opaque_atom_loop.tok_ok (tok₀ : limits.CancelToken)
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
         native := n, wide_inference := wideInference, wide_remaining := wideRemaining, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
-        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, pool_probes := poolProbes, retry := retry,
+        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, spine_search := spineSearch, retry := retry,
         probe := o3, aborted := b4, failure := o4 }
       x y fn
       (fun sx sy => nbe.Engine.same_opaque_atom_loop (HasWithToken.setTok tok₀ self) t e c s v v1
         v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm
-        hm1 hm2 poolProbes retry o3 b4 o4 sx sy)
+        hm1 hm2 spineSearch retry o3 b4 o4 sx sy)
       v6 v8 r (fun sx sy hr => ih sx sy r hr) h4
 
 derive_tok_ok Kernel.nbe.Engine.same_opaque_atom

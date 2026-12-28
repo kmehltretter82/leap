@@ -11,6 +11,7 @@ import Layered.Stateful.WorkerPhysWiringP
 import Layered.Stateful.QueryLoopP
 import Layered.Check.NativeVerdicts
 import Layered.Check.VerifierNatRows
+import Layered.Check.WorkerCalls
 import Layered.Check.WorkerRetry
 import Layered.Check.DeclsFrame
 import Layered.Check.WriterDecodes
@@ -574,15 +575,17 @@ private theorem workerEngine_new_key {cfg : limits.Config} {t : term.Terms} {fro
   exact ⟨key.trans (Result.ok_injective (known.symm.trans (known_new_nonlive dead))),
     (engine_new_pool_fields source).2⟩
 
-/-- Enabling the first pass only writes engine-local controls. The word
-countdown resumes immediately when native discovery retained a table. -/
+/-- Selecting a search mode changes only engine-local controls. Native discovery
+can retain a table and resume the first pass's word countdown. -/
 private theorem workerFeatures {en out : nbe.Engine} {pass : Option Usize}
+    {refusal : Option (error_ast.Error error.Diagnostic)}
     (run : (if core.option.Option.is_none pass then do
       let wide ← nbe.Engine.enable_wide_inference en
       nbe.Engine.enable_probe_pool wide
+    else if core.option.Option.is_some refusal then nbe.Engine.compare_full_spines en
     else Result.ok en) = .ok out) :
     ∃ wide remaining pool, out = { en with
-      wide_inference := wide, wide_remaining := remaining, pool_probes := pool } := by
+      wide_inference := wide, wide_remaining := remaining, spine_search := pool } := by
   split at run
   · obtain ⟨mid, step, done⟩ := bind_eq_ok run
     unfold nbe.Engine.enable_wide_inference at step
@@ -590,8 +593,7 @@ private theorem workerFeatures {en out : nbe.Engine} {pass : Option Usize}
     unfold nbe.Engine.enable_probe_pool at done
     split at step <;> cases Result.ok_injective step <;> cases Result.ok_injective done <;>
       exact ⟨_, _, _, rfl⟩
-  · cases Result.ok_injective run
-    exact ⟨_, _, _, rfl⟩
+  · split at run <;> cases Result.ok_injective run <;> exact ⟨_, _, _, rfl⟩
 
 /-- Publication drops the job's support index. All persistent frame readings
 and their ghost origins remain in the returned store. -/
@@ -604,179 +606,168 @@ private theorem workerCheckedParts {t ev ctx s} (checked : CheckedStoreOK t ev c
 private theorem workerCapacity {s out : nbe.Store} {pass : Option Usize}
     (run : (match pass with
       | none => Result.ok s
-      | some capacity => nbe.Store.record_first_pass s capacity) = .ok out) :
-    ∃ size, out = { s with first_pass := size } := by
+      | some capacity => nbe.Store.record_discarded_peak s capacity) = .ok out) :
+    ∃ size, out = { s with discarded_peak := size } := by
   cases pass <;> cases Result.ok_injective run <;> exact ⟨_, rfl⟩
 
 private theorem workerCheckedCapacity {t ev ctx s} (checked : CheckedStoreOK t ev ctx s)
     (size : Usize) (usage : nbe.wide.Usage) :
-    CheckedStoreOK t ev ctx { s with first_pass := size, support := usage } := by
+    CheckedStoreOK t ev ctx { s with discarded_peak := size, support := usage } := by
   obtain ⟨gen, holder, names, G, inv, empty⟩ := checked
   refine ⟨gen, holder, names, G, ?_, empty⟩
   exact inv.transport (hnat := inv.native) (by cases inv.clearable; constructor <;> assumption)
     (fun _ _ h => h) rfl rfl (fun _ _ h => h) inv.cache.scopes inv.scopesValid inv.scopesBound inv.lastScopeValid
 
 private abbrev WorkerDeclarationArgs := term.Terms × env.Environment × synthetic.Context × nbe.Store ×
-  env.Decl × Option U32 × Bool × limits.Limits × term.TermsCheckpoint × Option Usize
+  env.Decl × Option U32 × Bool × limits.Limits × term.TermsCheckpoint × Option Usize × Bool × Option WorkerError
 
-private abbrev WorkerResult := core.result.Result Unit (error_ast.Error error.Diagnostic)
-
-private abbrev WorkerDeclarationResult :=
-  term.Terms × nbe.Store × env.Decl × Option Usize × WorkerResult
-
-private abbrev WorkerPass := term.Terms × nbe.Store × Option Usize
+private abbrev WorkerResult := core.result.Result Unit WorkerError
+private abbrev WorkerDeclarationResult := Layered.Check.WorkerOutput
+private abbrev WorkerPass := term.Terms × nbe.Store × Option Usize × Bool × Option WorkerError
 private abbrev WorkerAction :=
   (term.Terms × nbe.Store × Option Usize × WorkerResult) ⊕ WorkerPass
 private abbrev WorkerBody := MBody pureSignature Unit
   (fun _ => WorkerDeclarationArgs) (fun _ => WorkerDeclarationResult)
 private abbrev WorkerCalls := Unit → WorkerDeclarationArgs → Core pureSignature WorkerDeclarationResult
 
-private noncomputable def workerSelectBody (seed : Option (alloc.sync.Arc (nbe.Known × NativeVerdicts))) :
-    WorkerBody nbe.Store :=
-  Option.casesOn seed (MBody.ofBody Twin.Body.Kernel.nbe.Store.Insts.CoreDefaultDefault.default)
-    fun image => MBody.ofBody (Twin.Body.Kernel.nbe.Store.pooled none image)
-
-private theorem workerSelectBody_spec {o : Option InputId} {q rest : Cursor pureSignature}
-    {calls : WorkerCalls} {seed : Option (alloc.sync.Arc (nbe.Known × NativeVerdicts))} {raw : nbe.Store}
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let b := workerSelectBody seed
-      b.evalWith calls b.entry q = .ok (raw, rest)) :
-    AllReplies (LegalReply pureClosures o) rest ∧
-    (match seed with
-      | none => nbe.Store.Insts.CoreDefaultDefault.default
-      | some image => nbe.Store.pooled none image) = .ok raw := by
-  dsimp only at run
-  cases seed with
-  | none =>
-    have init := MBody.evalWith_ofBody_ok run
-    obtain ⟨_, cut⟩ := body_prefix _ _ init
-    exact ⟨allReplies_suffix (cut ▸ legal),
-      Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src legal init⟩
-  | some image =>
-    have pool := MBody.evalWith_ofBody_ok run
-    obtain ⟨_, cut⟩ := body_prefix _ _ pool
-    exact ⟨allReplies_suffix (cut ▸ legal), Leap.Host.Transfer.nbe.Store.pooled_src legal pool⟩
-
-private noncomputable def workerRecheck (st : nbe.Store) (t : term.Terms) (ctx : synthetic.Context)
-    (lim : limits.Limits) (mark : term.TermsCheckpoint) (finished : WorkerResult) :
-    WorkerBody (nbe.Store ⊕ WorkerAction) :=
-  (MBody.lift (core.mem.drop finished)).bind fun _ =>
-  (MBody.ofBody (Body.read (σ := pureSignature) PureSite.storeSize st)).bind fun size =>
-  (MBody.lift st.into_seed).bind fun image =>
-  (MBody.ofBody (Twin.Body.Kernel.term.Terms.rewind t mark)).bind fun fresh =>
-  (workerSelectBody image).bind fun raw =>
-  (MBody.ofBody (Twin.Body.Kernel.nbe.Store.for_context raw ctx)).bind fun selected =>
-  (MBody.lift (limits.Budget.from lim)).bind fun budget =>
-  (MBody.ofBody (Twin.Body.Kernel.limits.Budget.check_cancel budget)).bind fun polled =>
-  MBody.lift (match polled.1 with
-    | .Ok _ => .ok (.inr (.inr (fresh, selected, some size)))
-    | .Err _ => .ok (.inr (.inl (fresh, selected, some size, polled.1))))
-
-/-- Only the image crosses the rewind. Expose the actual rewind run so that
-the store-key argument needs no assumptions on the term arenas. -/
-private def WorkerRestart (o : Option InputId) (st : nbe.Store) (t : term.Terms)
-    (ctx : synthetic.Context) (mark : term.TermsCheckpoint) (action : WorkerAction) : Prop :=
-  ∃ fresh raw selected size q rest,
+/-- Only the image crosses the rewind. Keep the actual term rewind run so the
+store-key proof needs no assumptions on the term arenas. -/
+private def WorkerReset (o : Option InputId) (st : nbe.Store) (t : term.Terms)
+    (ctx : synthetic.Context) (mark : term.TermsCheckpoint) (fresh : term.Terms) (selected : nbe.Store) : Prop :=
+  ∃ raw q rest,
     AllReplies (LegalReply pureClosures o) q ∧
     (let b := Twin.Body.Kernel.term.Terms.rewind t mark
      b.eval b.entry q = .ok (fresh, rest)) ∧
     (match st.seed with
       | none => nbe.Store.Insts.CoreDefaultDefault.default
       | some image => nbe.Store.pooled none image) = .ok raw ∧
-    raw.for_context ctx = .ok selected ∧
-    (action = .inr (fresh, selected, some size) ∨
-      ∃ e, limits.exceeded .Cancelled = .ok e ∧
-        action = .inl (fresh, selected, some size, .Err e))
+    raw.for_context ctx = .ok selected
 
-private theorem workerRecheck_spec {o : Option InputId} {q rest : Cursor pureSignature}
-    {calls : WorkerCalls} {st : nbe.Store} {t : term.Terms} {ctx : synthetic.Context}
-    {lim : limits.Limits} {mark : term.TermsCheckpoint} {finished : WorkerResult}
-    {choice : nbe.Store ⊕ WorkerAction}
+private theorem workerRewind_spec {o : Option InputId} {q rest : Cursor pureSignature}
+    {st selected : nbe.Store} {t fresh : term.Terms} {ctx : synthetic.Context}
+    {lim : limits.Limits} {mark : term.TermsCheckpoint} {pass : Option Usize}
+    {size : Usize} {result : WorkerResult}
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let b := workerRecheck st t ctx lim mark finished
-      b.evalWith calls b.entry q = .ok (choice, rest)) :
-    AllReplies (LegalReply pureClosures o) rest ∧
-    ∃ action, choice = .inr action ∧ WorkerRestart o st t ctx mark action := by
-  dsimp only [workerRecheck] at run
-  obtain ⟨_, _, run⟩ := bind_lift_ok run
-  obtain ⟨size, before, read, run⟩ := bind_body_ok run
+    (run : let b := Twin.Body.Kernel.check.rewind_pass t mark st ctx lim pass
+      b.eval b.entry q = .ok (((selected, size, result), fresh), rest)) :
+    AllReplies (LegalReply pureClosures o) rest ∧ WorkerReset o st t ctx mark fresh selected ∧
+      (result = .Ok () ∨ ∃ e, limits.exceeded .Cancelled = .ok e ∧ result = .Err e) := by
+  dsimp only at run
+  rw [Twin.Body.Kernel.check.rewind_pass.eq_body] at run
+  obtain ⟨_, before, read, run⟩ := body_bind_ok run
   obtain ⟨_, cut⟩ := body_prefix _ _ read
   have beforeLegal := allReplies_suffix (cut ▸ legal)
-  obtain ⟨_, image, run⟩ := bind_lift_ok run
+  iterate 2 obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, image, run⟩ := body_bind_lift_ok run
   cases Result.ok_injective image
-  obtain ⟨fresh, after, rewind, run⟩ := bind_body_ok run
+  obtain ⟨fresh', after, rewind, run⟩ := body_bind_ok run
   obtain ⟨_, cut⟩ := body_prefix _ _ rewind
-  obtain ⟨raw, _, init, run⟩ := MBody.evalWith_bind_ok run
-  obtain ⟨legal, initSrc⟩ := workerSelectBody_spec (allReplies_suffix (cut ▸ beforeLegal)) init
-  obtain ⟨selected, _, select, run⟩ := bind_body_ok run
+  have legal := allReplies_suffix (cut ▸ beforeLegal)
+  obtain ⟨raw, _, init, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ init
+  have initSrc : (match st.seed with
+      | none => nbe.Store.Insts.CoreDefaultDefault.default
+      | some image => nbe.Store.pooled none image) = .ok raw := by
+    cases seed : st.seed <;> rw [seed] at init
+    · exact Leap.Host.Transfer.nbe.Store.Insts.CoreDefaultDefault.default_src legal init
+    · exact Leap.Host.Transfer.nbe.Store.pooled_src legal init
+  have legal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨_, _, select, run⟩ := body_bind_ok run
   have selectSrc := Leap.Host.Transfer.nbe.Store.for_context_src legal select
   obtain ⟨_, cut⟩ := body_prefix _ _ select
   have legal := allReplies_suffix (cut ▸ legal)
-  obtain ⟨_, _, run⟩ := bind_lift_ok run
-  obtain ⟨⟨result, _⟩, _, poll, run⟩ := bind_body_ok run
+  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨⟨answer, _⟩, _, poll, run⟩ := body_bind_ok run
   obtain ⟨_, cut⟩ := body_prefix _ _ poll
-  obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
-  refine ⟨allReplies_suffix (cut ▸ legal), ?_⟩
+  obtain ⟨done, rfl⟩ := body_lift_ok run
+  cases Result.ok_injective done
+  refine ⟨allReplies_suffix (cut ▸ legal), ⟨raw, before, after, beforeLegal, rewind, initSrc, selectSrc⟩, ?_⟩
   obtain ⟨flag, _, _, _, off, on⟩ := EvalPollSim.budget_check_cancel_poll poll
   cases flag with
-  | false =>
-    rw [(off rfl).1] at done
-    cases Result.ok_injective done
-    exact ⟨_, rfl, fresh, raw, selected, size, before, after, beforeLegal, rewind, initSrc, selectSrc, .inl rfl⟩
+  | false => exact .inl (off rfl).1
   | true =>
     obtain ⟨_, cancelled, eq, _⟩ := on rfl
-    rw [eq] at done
-    cases Result.ok_injective done
-    exact ⟨_, rfl, fresh, raw, selected, size, before, after, beforeLegal, rewind, initSrc, selectSrc,
-      .inr ⟨_, cancelled, rfl⟩⟩
+    exact .inr ⟨_, cancelled, eq⟩
+
+private def WorkerRestart (o : Option InputId) (st : nbe.Store) (t : term.Terms)
+    (ctx : synthetic.Context) (mark : term.TermsCheckpoint) (finished : WorkerResult)
+    (action : WorkerAction) : Prop :=
+  ∃ fresh selected size, WorkerReset o st t ctx mark fresh selected ∧
+    ((∃ next, action = .inr (fresh, selected, some size, false, next) ∧
+        ∀ e, next = some e → finished = .Err e) ∨
+      ∃ e, limits.exceeded .Cancelled = .ok e ∧ action = .inl (fresh, selected, some size, .Err e))
+
+private abbrev WorkerTransition :=
+  (term.Terms × nbe.Store × Option Usize × WorkerError) ⊕ WorkerPass
 
 private noncomputable def workerFinalChoice (st : nbe.Store) (t : term.Terms)
     (ctx : synthetic.Context) (lim : limits.Limits) (mark : term.TermsCheckpoint)
-    (pass : Option Usize) (finished : WorkerResult) (frames : Bool) : WorkerBody (nbe.Store ⊕ WorkerAction) :=
-  if _ : core.option.Option.is_some pass = true then MBody.lift (.ok (.inl st))
-  else
-    (MBody.lift (core.result.Result.as_ref finished)).bind fun r =>
-    (MBody.lift (core.result.Result.is_err_and
-      check.check_declaration.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ErrorDiagnosticBool
-      r (frames, st.speculative))).bind fun retry =>
-    if _ : retry = true then workerRecheck st t ctx lim mark finished
-    else MBody.lift (.ok (.inl st))
+    (pass : Option Usize) (refusal : Option WorkerError) (expired : Bool)
+    (finished : WorkerResult) (frames : Bool) : WorkerBody WorkerAction :=
+  core.result.Result.casesOn finished
+    (fun _ => MBody.lift (.ok (.inl (t, st, pass, .Ok ()))))
+    fun err =>
+      (MBody.lift (workerChoice pass refusal expired frames err st)).bind fun decision =>
+      (Sum.casesOn (motive := fun _ => WorkerBody (nbe.Store ⊕ WorkerTransition)) decision
+        (fun p =>
+          (MBody.ofBody (Twin.Body.Kernel.check.rewind_pass t mark p.1 ctx lim pass)).bind fun a =>
+          MBody.lift (let ((clean, peak, poll), fresh) := a
+            match poll with
+            | .Ok _ => .ok (Sum.inr (Sum.inr (fresh, clean, some peak, false, p.2)) : nbe.Store ⊕ WorkerTransition)
+            | .Err e => .ok (.inr (.inl (fresh, clean, some peak, e)))))
+        (fun store => MBody.lift (.ok (.inl store)))).bind fun choice =>
+      MBody.lift (do
+        let action : WorkerTransition ← match choice with
+          | .inl s => .ok (.inl (t, s, pass, err))
+          | .inr act => .ok act
+        match action with
+        | .inl p =>
+          let (terms, store, peak, e) := p
+          .ok (.inl (terms, store, peak, .Err e))
+        | .inr p => .ok (.inr p))
 
 private theorem workerFinalChoice_spec {o : Option InputId} {q rest : Cursor pureSignature}
     {calls : WorkerCalls} {st : nbe.Store} {t : term.Terms} {ctx : synthetic.Context}
     {lim : limits.Limits} {mark : term.TermsCheckpoint} {pass : Option Usize}
-    {finished : WorkerResult} {frames : Bool} {choice : nbe.Store ⊕ WorkerAction}
+    {refusal : Option WorkerError} {expired : Bool} {finished : WorkerResult}
+    {frames : Bool} {action : WorkerAction}
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let b := workerFinalChoice st t ctx lim mark pass finished frames
-      b.evalWith calls b.entry q = .ok (choice, rest)) :
+    (run : let b := workerFinalChoice st t ctx lim mark pass refusal expired finished frames
+      b.evalWith calls b.entry q = .ok (action, rest)) :
     AllReplies (LegalReply pureClosures o) rest ∧
-    (choice = .inl st ∨ ∃ action, choice = .inr action ∧ WorkerRestart o st t ctx mark action) := by
+    (action = .inl (t, st, pass, finished) ∨ WorkerRestart o st t ctx mark finished action) := by
   dsimp only [workerFinalChoice] at run
-  by_cases prior : core.option.Option.is_some pass = true
-  · replace run := (evalWith_dite_pos prior).symm.trans run
-    obtain ⟨eq, rfl⟩ := MBody.evalWith_lift_ok run
-    exact ⟨legal, .inl (Result.ok_injective eq).symm⟩
-  replace run := (evalWith_dite_neg prior).symm.trans run
-  obtain ⟨_, _, run⟩ := bind_lift_ok run
-  obtain ⟨retry, _, run⟩ := bind_lift_ok run
-  by_cases again : retry = true
-  · obtain ⟨after, restart⟩ := workerRecheck_spec legal ((evalWith_dite_pos again).symm.trans run)
-    exact ⟨after, .inr restart⟩
-  obtain ⟨eq, rfl⟩ := MBody.evalWith_lift_ok ((evalWith_dite_neg again).symm.trans run)
-  exact ⟨legal, .inl (Result.ok_injective eq).symm⟩
+  cases finished with
+  | Ok u =>
+    cases u
+    obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+    exact ⟨legal, .inl (Result.ok_injective done).symm⟩
+  | Err err =>
+    obtain ⟨_, decision, run⟩ := bind_lift_ok run
+    obtain ⟨_, _, choice, run⟩ := MBody.evalWith_bind_ok run
+    obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
+    rcases worker_choice decision with ⟨rfl, _⟩ | ⟨next, rfl, retry⟩
+    · obtain ⟨direct, rfl⟩ := MBody.evalWith_lift_ok choice
+      cases Result.ok_injective direct
+      simp only [bind_ok] at done
+      exact ⟨legal, .inl (Result.ok_injective done).symm⟩
+    · obtain ⟨⟨⟨clean, peak, poll⟩, fresh⟩, _, reset, choice⟩ := bind_body_ok choice
+      obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok choice
+      obtain ⟨legal, rewind, result⟩ := workerRewind_spec legal reset
+      refine ⟨legal, .inr ⟨fresh, clean, peak, rewind, ?_⟩⟩
+      rcases result with rfl | ⟨_, cancelled, rfl⟩ <;> cases Result.ok_injective finish <;>
+        simp only [bind_ok] at done <;> cases Result.ok_injective done
+      · exact .inl ⟨next, rfl, fun e eq => by rw [retry.saved e eq]⟩
+      · exact .inr ⟨_, cancelled, rfl⟩
 
 private noncomputable def workerDispatch (en : nbe.Engine) (ev : env.Environment) (ctx : synthetic.Context)
     (lim : limits.Limits) (mark : term.TermsCheckpoint) (pass : Option Usize)
-    (finished : WorkerResult) (pending : Option U32) : WorkerBody WorkerAction :=
+    (refusal : Option WorkerError) (expired : Bool) (finished : WorkerResult) (pending : Option U32) : WorkerBody WorkerAction :=
   Option.casesOn pending
     ((MBody.lift en.budget.frames_exhausted).bind fun frames =>
      (MBody.lift en.into_parts).bind fun p =>
-     (workerFinalChoice p.2 p.1 ctx lim mark pass finished frames).bind fun choice =>
-     MBody.lift (do
-       let action : WorkerAction ← match choice with
-         | .inl s => .ok (.inl (p.1, s, pass, finished))
-         | .inr act => .ok act
-       match action with
+     (workerFinalChoice p.2 p.1 ctx lim mark pass refusal expired finished frames).bind fun action =>
+     MBody.lift (match action with
        | .inl _ => .ok action
        | .inr _ => .ok action))
     fun op =>
@@ -786,7 +777,7 @@ private noncomputable def workerDispatch (en : nbe.Engine) (ev : env.Environment
           (MBody.lift (nbe.Engine.into_native_retry { en with budget := polled.2 })).bind fun p =>
           (MBody.lift p.2.verdicts).bind fun v =>
           (MBody.ofBody (Twin.Body.Kernel.native.authorized p.1 ev ctx v.1 op)).bind fun a =>
-          MBody.lift (.ok (.inr (a.2.1, v.2 a.2.2, pass))))
+          MBody.lift (.ok (.inr (a.2.1, v.2 a.2.2, pass, expired, refusal))))
         (fun err => MBody.lift (do
           let (terms, store) ← nbe.Engine.into_parts { en with budget := polled.2 }
           .ok (.inl (terms, store, pass, .Err err))))
@@ -797,19 +788,19 @@ the job-local index. -/
 private theorem workerDispatch_spec {o : Option InputId} {q rest : Cursor pureSignature}
     {calls : WorkerCalls} {en : nbe.Engine} {ev : env.Environment} {ctx : synthetic.Context}
     {lim : limits.Limits} {mark : term.TermsCheckpoint} {pass : Option Usize}
-    {finished : WorkerResult} {pending : Option U32} {action : WorkerAction}
+    {refusal : Option WorkerError} {expired : Bool} {finished : WorkerResult} {pending : Option U32} {action : WorkerAction}
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : let b := workerDispatch en ev ctx lim mark pass finished pending
+    (run : let b := workerDispatch en ev ctx lim mark pass refusal expired finished pending
       b.evalWith calls b.entry q = .ok (action, rest)) :
     AllReplies (LegalReply pureClosures o) rest ∧
     (action = .inl (en.t, handback en.s, pass, finished) ∨
      (∃ e, limits.exceeded .Cancelled = .ok e ∧ action = .inl (en.t, handback en.s, pass, .Err e)) ∨
-     WorkerRestart o (handback en.s) en.t ctx mark action ∨
+     WorkerRestart o (handback en.s) en.t ctx mark finished action ∨
      ∃ op settled terms native start,
        AllReplies (LegalReply pureClosures o) start ∧
        (let b := Twin.Body.Kernel.native.authorized en.t ev ctx en.s.native op
         b.eval b.entry start = .ok ((settled, terms, native), rest)) ∧
-       action = .inr (terms, { en.s with native }, pass)) := by
+       action = .inr (terms, { en.s with native }, pass, expired, refusal)) := by
   dsimp only [workerDispatch] at run
   cases pending with
   | none =>
@@ -818,13 +809,11 @@ private theorem workerDispatch_spec {o : Option InputId} {q rest : Cursor pureSi
     cases Result.ok_injective parts
     obtain ⟨_, _, choice, run⟩ := MBody.evalWith_bind_ok run
     obtain ⟨done, rfl⟩ := MBody.evalWith_lift_ok run
-    obtain ⟨after, direct | ⟨act, eq, restart⟩⟩ := workerFinalChoice_spec legal choice
+    obtain ⟨after, direct | restart⟩ := workerFinalChoice_spec legal choice
     · subst direct
-      simp only [bind_ok] at done
       exact ⟨after, .inl (Result.ok_injective done).symm⟩
-    · subst eq
-      refine ⟨after, .inr (.inr (.inl ?_))⟩
-      cases act <;> simp only [bind_ok] at done <;> cases Result.ok_injective done <;> exact restart
+    · refine ⟨after, .inr (.inr (.inl ?_))⟩
+      split at done <;> cases Result.ok_injective done <;> exact restart
   | some op =>
     obtain ⟨⟨result, _⟩, start, poll, run⟩ := bind_body_ok run
     obtain ⟨_, cut⟩ := body_prefix _ _ poll
@@ -849,13 +838,11 @@ private theorem workerDispatch_spec {o : Option InputId} {q rest : Cursor pureSi
       exact ⟨allReplies_suffix (cut ▸ legal), .inr (.inr (.inr
         ⟨op, settled, terms, native, start, legal, auth, (Result.ok_injective done).symm⟩))⟩
 
-private theorem workerRestart_key {o : Option InputId} {st : nbe.Store} {t : term.Terms}
-    {ctx : synthetic.Context} {mark : term.TermsCheckpoint} {action : WorkerAction}
-    (restart : WorkerRestart o st t ctx mark action) :
-    ∃ selected, selected.verdict_known = ctx.known ∧ selected.seed = st.seed ∧
-      ((∃ fresh pass r, action = .inl (fresh, selected, pass, r)) ∨
-       (∃ fresh pass, action = .inr (fresh, selected, pass))) := by
-  obtain ⟨fresh, raw, selected, size, _, _, _, _, init, select, result⟩ := restart
+private theorem workerReset_key {o : Option InputId} {st selected : nbe.Store} {t fresh : term.Terms}
+    {ctx : synthetic.Context} {mark : term.TermsCheckpoint}
+    (reset : WorkerReset o st t ctx mark fresh selected) :
+    selected.verdict_known = ctx.known ∧ selected.seed = st.seed := by
+  obtain ⟨raw, _, _, _, _, init, select⟩ := reset
   have rawSeed : raw.seed = st.seed := by
     cases seed : st.seed with
     | none =>
@@ -869,14 +856,12 @@ private theorem workerRestart_key {o : Option InputId} {st : nbe.Store} {t : ter
   unfold synthetic.Context.impl.known at known
   obtain ⟨_, _, known⟩ := bind_eq_ok known
   cases Result.ok_injective known
-  refine ⟨selected, by rw [fields], (store_for_context_seed select).trans rawSeed, ?_⟩
-  rcases result with next | ⟨_, _, stopped⟩
-  · exact .inr ⟨_, _, next⟩
-  · exact .inl ⟨_, _, _, stopped⟩
+  exact ⟨by rw [fields], (store_for_context_seed select).trans rawSeed⟩
 
 private theorem workerDeclarationLoop_key
     {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {mark : term.TermsCheckpoint} {returned : env.Decl} {capacity : Option Usize}
+    {returnedLim : limits.Limits} {saved : Option WorkerError}
     {s store : nbe.Store} {decl : env.Decl} {value : Option U32}
     {isTheorem : Bool} {limits : limits.Limits}
     {verdict : core.result.Result Unit (error_ast.Error error.Diagnostic)}
@@ -884,8 +869,8 @@ private theorem workerDeclarationLoop_key
     (dead : ctx.live = false)
     (inputKey : s.verdict_known = ctx.known)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let b := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem limits mark none
-      b.eval b.entry q = .ok ((out, store, returned, capacity, verdict), rest)) :
+    (run : let b := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem limits mark none false none
+      b.eval b.entry q = .ok ((out, store, returned, returnedLim, capacity, saved, verdict), rest)) :
     store.verdict_known = s.verdict_known ∧ store.seed = s.seed := by
   dsimp only at run
   rw [Twin.Body.Kernel.check.check_declaration_loop.eq_body] at run
@@ -896,8 +881,8 @@ private theorem workerDeclarationLoop_key
       AllReplies (LegalReply pureSessionProgram.closures o) qc →
       p.2.2.2.1.verdict_known = p.2.2.1.known →
       out.2.1.verdict_known = p.2.2.2.1.verdict_known ∧ out.2.1.seed = p.2.2.2.1.seed)
-    _ ?_ () _ q (out, store, returned, capacity, verdict) rest run dead legal inputKey
-  intro _ ⟨t, ev, ctx, store, d, value, isThm, limits, checkpoint, pass⟩ calls ih q out rest run dead legal inputKey
+    _ ?_ () _ q (out, store, returned, returnedLim, capacity, saved, verdict) rest run dead legal inputKey
+  intro _ ⟨t, ev, ctx, store, d, value, isThm, limits, checkpoint, pass, prior, refusal⟩ calls ih q out rest run dead legal inputKey
   dsimp only at run dead inputKey ⊢
   iterate 2 obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨en, _, newRun, run⟩ := bind_body_ok run
@@ -924,10 +909,12 @@ private theorem workerDeclarationLoop_key
   obtain ⟨_, cut⟩ := body_prefix _ _ typed
   have legal := allReplies_suffix (cut ▸ legal)
   obtain ⟨r', _, run⟩ := bind_lift_ok run
+  obtain ⟨observed, _, run⟩ := bind_lift_ok run
   obtain ⟨pending, _, run⟩ := bind_lift_ok run
   obtain ⟨action, mid, step, run⟩ := MBody.evalWith_bind_ok run
   obtain ⟨legalNext, route⟩ := workerDispatch_spec (en := checked) (ev := ev) (ctx := ctx)
-    (lim := limits) (mark := checkpoint) (pass := pass) (finished := r') (pending := pending) legal step
+    (lim := limits) (mark := checkpoint) (pass := pass) (refusal := refusal) (expired := prior || observed)
+    (finished := r') (pending := pending) legal step
   obtain ⟨_, switch, run⟩ := bind_lift_ok run
   have same := checkedKey.trans inputKey.symm
   rcases route with done | ⟨_, _, done⟩ | restart | ⟨_, _, _, _, _, _, _, again⟩
@@ -939,7 +926,10 @@ private theorem workerDeclarationLoop_key
     cases Result.ok_injective switch
     cases Result.ok_injective (MBody.evalWith_lift_ok run).1
     exact ⟨same, checkedSeed⟩
-  · obtain ⟨_, key, image, ⟨_, _, _, done⟩ | ⟨_, _, again⟩⟩ := workerRestart_key restart
+  · obtain ⟨_, _, _, reset, choice⟩ := restart
+    obtain ⟨key, image⟩ := workerReset_key reset
+    rcases choice with ⟨_, again, _⟩ | ⟨_, _, done⟩
+    swap
     · subst action
       cases Result.ok_injective switch
       cases Result.ok_injective (MBody.evalWith_lift_ok run).1
@@ -988,26 +978,41 @@ theorem check_job_verdict_knownP
   have dead : job.context.live = false := by
     simpa using (Layered.Terms.massert_ok (b := (!job.context.live) = true) asserted)
   obtain ⟨_, _, run⟩ := body_bind_lift_ok run
-  obtain ⟨⟨mid, checked, _, pass, verdict⟩, _, check, run⟩ := body_bind_ok run
-  obtain ⟨_, capacity, run⟩ := body_bind_lift_ok run
-  obtain ⟨_, rfl⟩ := workerCapacity (pass := pass) capacity
+  obtain ⟨⟨mid, checked, _, _, pass, saved, verdict⟩, _, check, run⟩ := body_bind_ok run
   obtain ⟨key, seed⟩ := workerDeclarationLoop_key dead selectedKey legal check
+  obtain ⟨_, cut⟩ := body_prefix _ _ check
+  have legal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨⟨_, finalStore, peak, _⟩, _, finalize, run⟩ := body_bind_ok run
+  have finalKey : finalStore.verdict_known = job.context.known ∧ finalStore.seed = s.seed := by
+    cases saved with
+    | none =>
+      cases Result.ok_injective (body_lift_ok finalize).1
+      exact ⟨key.trans selectedKey, seed.trans (store_for_context_seed selectedSrc)⟩
+    | some err =>
+      obtain ⟨⟨⟨_, _, _⟩, _⟩, _, rewind, finalize⟩ := body_bind_ok finalize
+      obtain ⟨_, reset, _⟩ := workerRewind_spec legal rewind
+      obtain ⟨_, _, done⟩ := bind_eq_ok (body_lift_ok finalize).1
+      cases Result.ok_injective done
+      obtain ⟨known, image⟩ := workerReset_key reset
+      exact ⟨known, image.trans (seed.trans (store_for_context_seed selectedSrc))⟩
+  obtain ⟨_, capacity, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, rfl⟩ := workerCapacity (pass := peak) capacity
   obtain ⟨_, _, _, run⟩ := body_bind_ok run
   obtain ⟨ret, _⟩ := body_lift_ok run
   cases Result.ok_injective ret
-  exact ⟨key.trans selectedKey, seed.trans (store_for_context_seed selectedSrc)⟩
+  exact finalKey
 
 
 private theorem workerEngine_config_inv {rows : U32 → Option env.Decl} {en : nbe.Engine}
     {G : Ghost} {Δ : Ctx} (inv : Inv (engineWorld en) G Δ en) (outer : OuterOK rows en)
-    (wide : Bool) (remaining : U32) (pool : Bool) (depth : U32) (budget : limits.Budget) (threshold : Usize) :
+    (wide : Bool) (remaining : U32) (pool : nbe.SpineSearch) (depth : U32) (budget : limits.Budget) (threshold : Usize) :
     let configured := { en with
       native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
-      pool_probes := pool, depth_limit := depth, budget, region_at := threshold }
+      spine_search := pool, depth_limit := depth, budget, region_at := threshold }
     Inv (engineWorld configured) G Δ configured ∧ OuterOK rows configured := by
   let configured := { en with
     native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
-    pool_probes := pool, depth_limit := depth, budget, region_at := threshold }
+    spine_search := pool, depth_limit := depth, budget, region_at := threshold }
   change Inv (engineWorld configured) G Δ configured ∧ OuterOK rows configured
   have world : engineWorld configured = engineWorld en := engineWorld_congr rfl rfl rfl rfl
   have outer' : OuterOK rows configured :=
@@ -1562,6 +1567,34 @@ private theorem workerRetrySelect {base fresh : term.Terms} {raw selected : nbe.
     exact envOK.rowsNamed n d (Result.ok_injective ((envOK.table.map n).symm.trans hd))
   · exact select_in_reader (G := Ghost.init) known receipts (fun _ => values _ _) (fun _ _ => rfl) run
 
+/-- Both a restart and the final handback select a clean store from the entry
+image. Its seed is valid at the original checkpoint even after native retries. -/
+private theorem workerRewindState {base child fresh : term.Terms} {mark : term.TermsCheckpoint}
+    {ev : env.Environment} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+    {old raw selected : nbe.Store}
+    (phys : TermsPhysOK base) (flat : LevelMapBaseOK base)
+    (envOK : EnvOK base ev ctx rows) (closed : DeclsClosed base ev)
+    (checked : TermsPhysOK child) (pre : TermsPrefix base child)
+    (back : Layered.Stateful.TermsBackingKept base child) (maps : Layered.Session.MapKeep base child)
+    (cp : base.checkpoint = .ok mark) (rewind : child.rewind mark = .ok fresh)
+    (image : SeedOK base ev old) (known : KnownResolutions ev ctx ctx.known)
+    (init : (match old.seed with
+      | none => nbe.Store.Insts.CoreDefaultDefault.default
+      | some seed => nbe.Store.pooled none seed) = .ok raw)
+    (select : raw.for_context ctx = .ok selected) :
+    TermsPhysOK fresh ∧ TermsPrefix base fresh ∧ Layered.Stateful.TermsBackingKept base fresh ∧
+    Layered.Session.MapKeep base fresh ∧ LevelMapBaseOK fresh ∧
+    TermArenasEq fresh.scope base.scope ∧ arenaCell fresh.u.levels = arenaCell base.u.levels ∧
+    EnvOK fresh ev ctx rows ∧ DeclsClosed fresh ev ∧ SeedOK base ev selected ∧
+    selected.verdict_known = ctx.known ∧ StorePhysOK selected fresh.scope ev.names ∧
+    CheckedStoreOK fresh ev ctx selected := by
+  obtain ⟨after, preFresh, backing, kept, flat', arenas, levels, env', closed', _⟩ :=
+    workerRetryRewind phys flat envOK closed checked pre back maps cp rewind
+  obtain ⟨seed, holder, values, physical⟩ := workerRetryRaw (fresh := fresh) image init
+  exact ⟨after, preFresh, backing, kept, flat', arenas, levels, env', closed',
+    image.of_eq ((store_for_context_seed select).trans seed),
+    workerRetrySelect phys after env' arenas levels known holder values physical select⟩
+
 private theorem budget_finish_ok {b : limits.Budget} {r : WorkerResult}
     (h : b.finish r = .ok (.Ok ())) : r = .Ok () := by
   unfold limits.Budget.finish at h
@@ -1890,9 +1923,28 @@ private theorem workerBackingRefl (t : term.Terms) : Layered.Stateful.TermsBacki
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, id⟩
 
+private theorem workerRecovery_result {ordinary : WorkerError} {attempt poll result : WorkerResult}
+    (run : check.recovery_result ordinary attempt poll = .ok result) :
+    result = attempt ∨ ∃ e, result = .Err e ∧ (e = ordinary ∨ poll = .Err e) := by
+  unfold check.recovery_result at run
+  cases poll with
+  | Err err => exact .inr ⟨err, (Result.ok_injective run).symm, .inr rfl⟩
+  | Ok _ =>
+    cases attempt with
+    | Ok u =>
+      cases u
+      exact .inl (Result.ok_injective run).symm
+    | Err err =>
+      obtain ⟨_, _, run⟩ := bind_eq_ok run
+      obtain ⟨interrupted, _, run⟩ := bind_eq_ok run
+      cases interrupted
+      · exact .inr ⟨ordinary, (Result.ok_injective run).symm, .inl rfl⟩
+      · exact .inl (Result.ok_injective run).symm
+
 private theorem workerDeclarationLoop_cert_coreP
     {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {mark : term.TermsCheckpoint} {returned : env.Decl} {capacity : Option Usize}
+    {returnedLim : limits.Limits} {saved : Option WorkerError}
     {s store : nbe.Store} {decl : env.Decl} {value : Option U32}
     {isTheorem : Bool} {lim : limits.Limits}
     {o : Option InputId} {q rest : Cursor pureSignature} {rows : U32 → Option env.Decl} {G : Ghost}
@@ -1911,8 +1963,8 @@ private theorem workerDeclarationLoop_cert_coreP
     (dTyBound : decl.ty.val < termLen t.scope)
     (dValBound : ∀ v, value = some v → v.val < termLen t.scope)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim mark none
-      body.eval body.entry q = .ok ((out, store, returned, capacity, .Ok ()), rest)) :
+    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim mark none false none
+      body.eval body.entry q = .ok ((out, store, returned, returnedLim, capacity, saved, .Ok ()), rest)) :
     Layered.Check.DeclDerivesCert (staticWorld t ev ctx ctx.known) decl value isTheorem := by
   dsimp only at run
   rw [Twin.Body.Kernel.check.check_declaration_loop.eq_body] at run
@@ -1922,7 +1974,7 @@ private theorem workerDeclarationLoop_cert_coreP
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (p : WorkerDeclarationArgs) qc
       (res : WorkerDeclarationResult) _ =>
-      let (t, ev, ctx, s, d, value, isThm, _, checkpoint, _) := p
+      let (t, ev, ctx, s, d, value, isThm, _, checkpoint, _, _, _) := p
       base.checkpoint = .ok checkpoint → SeedOK base ev s →
       EnvOK base ev ctx rows → DeclsClosed base ev →
       TermsPrefix base t → Layered.Stateful.TermsBackingKept base t → Layered.Session.MapKeep base t →
@@ -1939,13 +1991,13 @@ private theorem workerDeclarationLoop_cert_coreP
       d.unsafe_ = false → d.ty.val < termLen base.scope →
       (∀ v, value = some v → v.val < termLen base.scope) →
       AllReplies (LegalReply pureSessionProgram.closures o) qc →
-      res.2.2.2.2 = .Ok () →
+      res.2.2.2.2.2.2 = .Ok () →
       Layered.Check.DeclDerivesCert (staticWorld base ev ctx ctx.known) d value isThm)
-    _ ?_ () _ q (out, store, returned, capacity, .Ok ()) rest run
+    _ ?_ () _ q (out, store, returned, returnedLim, capacity, saved, .Ok ()) rest run
     checkpoint image envOK closed (.refl _) (workerBackingRefl _) (.refl _)
     dead phys flat envOK keysBase knownRes safeNat ⟨G, storeVs.choose, storeVs.choose_spec, empty⟩ closed holder
     hsafe dTyBound dValBound legal rfl
-  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim, checkpoint, pass⟩ calls ih q res rest run
+  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim, checkpoint, pass, prior, refusal⟩ calls ih q res rest run
     baseCp image baseEnv baseClosed basePre baseBack baseMap
     dead phys flat envOK keysBase knownRes safeNat ⟨G, vs, storeInv, empty⟩ closed holder
     hsafe dTyBound dValBound legal okRes
@@ -1972,10 +2024,12 @@ private theorem workerDeclarationLoop_cert_coreP
   obtain ⟨_, cut⟩ := body_prefix _ _ typed
   have legalAfterTyped := allReplies_suffix (cut ▸ legal)
   obtain ⟨finished, finishRun, run⟩ := bind_lift_ok run
+  obtain ⟨observed, _, run⟩ := bind_lift_ok run
   obtain ⟨pending, _, run⟩ := bind_lift_ok run
   obtain ⟨action, mid, step, run⟩ := MBody.evalWith_bind_ok run
   obtain ⟨legalNext, route⟩ := workerDispatch_spec (en := checked) (ev := ev) (ctx := ctx)
-    (lim := lim) (mark := checkpoint) (pass := pass) (finished := finished) (pending := pending)
+    (lim := lim) (mark := checkpoint) (pass := pass) (refusal := refusal) (expired := prior || observed)
+    (finished := finished) (pending := pending)
     legalAfterTyped step
   obtain ⟨_, switch, run⟩ := bind_lift_ok run
   have safeNat0 : ∀ n, (staticWorld t ev ctx ctx.known).authorized n →
@@ -1987,7 +2041,7 @@ private theorem workerDeclarationLoop_cert_coreP
   obtain ⟨invConfigured, outerConfigured⟩ := workerEngine_config_inv inv outer wide remaining pool depth budget threshold
   let start := { en with
     native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
-    pool_probes := pool, depth_limit := depth, budget, region_at := threshold }
+    spine_search := pool, depth_limit := depth, budget, region_at := threshold }
   change Inv (engineWorld start) G' Δ start at invConfigured
   change OuterOK rows start at outerConfigured
   have startWorld : engineWorld start = staticWorld t ev ctx ctx.known :=
@@ -2051,20 +2105,15 @@ private theorem workerDeclarationLoop_cert_coreP
   have checkedInv : StoreInv (staticWorld checked.t ev ctx ctx.known) G₂ checked.s ev := by
     rw [← checkedWorld, ← sameEnv, ← post.env]; exact checkedStored
   rcases next with restart | ⟨_, _, terms, native', _, authLegal, authorized, again⟩
-  · obtain ⟨fresh, raw, selected, size, _, _, rewindLegal, rewind, init, select, choice⟩ := restart
+  · obtain ⟨fresh, selected, size, ⟨raw, _, _, rewindLegal, rewind, init, select⟩, choice⟩ := restart
     have rewound := Leap.Host.Transfer.term.Terms.rewind_src checkedPhys.store.terms.store
       checkedFlat rewindLegal rewind
-    obtain ⟨freshPhys, freshPre, freshBack, freshMap, freshFlat, arenas, cells,
-      freshEnv, freshClosed, _⟩ :=
-      workerRetryRewind basePhys baseFlat baseEnv baseClosed checkedPhys (basePre.trans checkedPre)
+    obtain ⟨freshPhys, freshPre, freshBack, freshMap, freshFlat, _, _,
+      freshEnv, freshClosed, freshImage, _, _, freshStore⟩ :=
+      workerRewindState basePhys baseFlat baseEnv baseClosed checkedPhys (basePre.trans checkedPre)
         (baseBack.trans checkedBack) (baseMap.trans checkedMap) baseCp rewound
-    obtain ⟨rawSeed, rawHolder, rawValues, rawPhys⟩ :=
-      workerRetryRaw (fresh := fresh) checkedImage init
-    obtain ⟨_, _, freshStore⟩ :=
-      workerRetrySelect basePhys freshPhys freshEnv arenas cells knownRes rawHolder rawValues rawPhys select
-    have freshImage : SeedOK base ev selected :=
-      checkedImage.of_eq ((store_for_context_seed select).trans rawSeed)
-    rcases choice with again | ⟨_, _, cancelled⟩
+        checkedImage knownRes init select
+    rcases choice with ⟨_, again, _⟩ | ⟨_, _, cancelled⟩
     · subst action
       cases Result.ok_injective switch
       obtain ⟨_, freshHolder, _, ghost, freshInv, freshEmpty⟩ := freshStore
@@ -2133,7 +2182,8 @@ theorem check_declaration_soundP
   have dead : job.context.live = false := by
     simpa using (Layered.Terms.massert_ok (b := (!job.context.live) = true) asserted)
   obtain ⟨mark, checkpoint, run⟩ := body_bind_lift_ok run
-  obtain ⟨⟨mid, checked, _, _, r⟩, _, loop, run⟩ := body_bind_ok run
+  obtain ⟨⟨mid, checked, _, _, _, saved, result⟩, _, loop, run⟩ := body_bind_ok run
+  obtain ⟨⟨_, _, _, r⟩, _, finalize, run⟩ := body_bind_ok run
   obtain ⟨_, _, run⟩ := body_bind_lift_ok run
   obtain ⟨final, _, formatted, run⟩ := body_bind_ok run
   obtain ⟨done, _⟩ := body_lift_ok run
@@ -2147,6 +2197,19 @@ theorem check_declaration_soundP
       obtain ⟨done', _⟩ := body_lift_ok formatted
       cases Result.ok_injective done'
   subst rOk
+  have success : result = .Ok () := by
+    cases saved with
+    | none =>
+      cases Result.ok_injective (body_lift_ok finalize).1
+      rfl
+    | some err =>
+      obtain ⟨⟨⟨_, _, _⟩, _⟩, _, _, finalize⟩ := body_bind_ok finalize
+      obtain ⟨_, recovery, done⟩ := bind_eq_ok (body_lift_ok finalize).1
+      cases Result.ok_injective done
+      rcases workerRecovery_result recovery with accepted | ⟨_, bad, _⟩
+      · exact accepted.symm
+      · cases bad
+  subst result
   have hjobMem : job ∈ s.jobs.val := List.mem_of_getElem? hj
   have valid : JobOK s g.rows job := hrep.jobs.jobs job hjobMem
   let src := hrep.phys.terms
@@ -2340,6 +2403,7 @@ is relative to the original terms even after native discovery. -/
 private theorem workerDeclarationLoop_full_postP
     {t out : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {mark : term.TermsCheckpoint} {returned : env.Decl} {capacity : Option Usize}
+    {returnedLim : limits.Limits} {saved : Option WorkerError}
     {s store : nbe.Store} {decl : env.Decl} {value : Option U32}
     {isTheorem : Bool} {lim : limits.Limits} {verdict : WorkerResult}
     {o : Option InputId} {q rest : Cursor pureSignature} {rows : U32 → Option env.Decl} {G : Ghost}
@@ -2360,13 +2424,14 @@ private theorem workerDeclarationLoop_full_postP
     (closed : DeclsClosed t ev) (holder : HolderOK t ev s.verdict_known s.native)
     (names : ∀ n, (n, true) ∈ s.native.contents.entries → n.val < arenaLen ev.names)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim mark none
-      body.eval body.entry q = .ok ((out, store, returned, capacity, verdict), rest)) :
+    (run : let body := Twin.Body.Kernel.check.check_declaration_loop t ev ctx s decl value isTheorem lim mark none false none
+      body.eval body.entry q = .ok ((out, store, returned, returnedLim, capacity, saved, verdict), rest)) :
     TermsPhysOK out ∧ TermNamesIn out ev.names ∧ TermsPrefix t out ∧
       Layered.Stateful.TermsBackingKept t out ∧ Layered.Session.MapKeep t out ∧
       LevelMapBaseOK out ∧ HintIndexOK out.scope.hints out.scope ev.names ∧
       StorePhysOK store out.scope ev.names ∧ CheckedStoreOK out ev ctx store ∧
       (TermStringsUtf8 t → TermStringsUtf8 out) ∧
+      (∀ err, saved = some err → SettlementErrorOK t ev.names err) ∧
       (∀ err, verdict = .Err err → ErrorPhysOK err ev.names ∧
         (TermStringsUtf8 t → ∀ storage, errorStorage err = some storage →
           TermStringsUtf8 storage.terms)) := by
@@ -2378,12 +2443,13 @@ private theorem workerDeclarationLoop_full_postP
   refine Body.mutual_spec
     (spec := fun (_ : Unit) (p : WorkerDeclarationArgs) qc
       (res : WorkerDeclarationResult) _ =>
-      let (t, ev, ctx, s, d, _value, _isThm, _, checkpoint, _) := p
+      let (t, ev, ctx, s, d, _value, _isThm, _, checkpoint, _, _, refusal) := p
       base.checkpoint = .ok checkpoint → SeedOK base ev s →
       EnvOK base ev ctx rows → DeclsClosed base ev →
       TermsPrefix base t → Layered.Stateful.TermsBackingKept base t → Layered.Session.MapKeep base t →
       TermNamesIn base ev.names → HintIndexOK base.scope.hints base.scope ev.names →
       (TermStringsUtf8 base → TermStringsUtf8 t) →
+      (∀ err, refusal = some err → SettlementErrorOK base ev.names err) →
       ctx.live = false → TermsPhysOK t → TermNamesIn t ev.names →
       LevelMapBaseOK t → HintIndexOK t.scope.hints t.scope ev.names →
       StorePhysOK s t.scope ev.names →
@@ -2405,18 +2471,19 @@ private theorem workerDeclarationLoop_full_postP
         LevelMapBaseOK res.1 ∧ HintIndexOK res.1.scope.hints res.1.scope ev.names ∧
         StorePhysOK res.2.1 res.1.scope ev.names ∧ CheckedStoreOK res.1 ev ctx res.2.1 ∧
         (TermStringsUtf8 base → TermStringsUtf8 res.1) ∧
-        (∀ err, res.2.2.2.2 = .Err err → ErrorPhysOK err ev.names ∧
+        (∀ err, res.2.2.2.2.2.1 = some err → SettlementErrorOK base ev.names err) ∧
+        (∀ err, res.2.2.2.2.2.2 = .Err err → ErrorPhysOK err ev.names ∧
           (TermStringsUtf8 base → ∀ storage, errorStorage err = some storage →
             TermStringsUtf8 storage.terms)))
-    _ ?_ () _ q (out, store, returned, capacity, verdict) rest run
+    _ ?_ () _ q (out, store, returned, returnedLim, capacity, saved, verdict) rest run
     checkpoint image envOK closed (.refl _) (workerBackingRefl _) (.refl _)
-    tNames hhint id
+    tNames hhint id (fun _ h => nomatch h)
     dead phys tNames flat hhint storePhys envOK envNames keys ctxNames paramNames
     knownRes safeNat ⟨G, storeInv, empty⟩
     key generation closed holder names legal
-  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim, checkpoint, pass⟩ calls ih q res rest run
+  intro _ ⟨t, ev, ctx, store, d, value, isThm, lim, checkpoint, pass, prior, refusal⟩ calls ih q res rest run
     baseCp image baseEnv baseClosed basePre baseBack baseMap
-    baseNames baseHints inputStrings
+    baseNames baseHints inputStrings savedOK
     dead phys tNames flat hhint storePhys envOK envNames keys ctxNames paramNames
     knownRes safeNat ⟨G, storeInv, empty⟩
     key generation closed holder names legal
@@ -2443,10 +2510,12 @@ private theorem workerDeclarationLoop_full_postP
   obtain ⟨_, cut⟩ := body_prefix _ _ typed
   have legalAfterTyped := allReplies_suffix (cut ▸ legal)
   obtain ⟨finished, finishRun, run⟩ := bind_lift_ok run
+  obtain ⟨observed, _, run⟩ := bind_lift_ok run
   obtain ⟨pending, _, run⟩ := bind_lift_ok run
   obtain ⟨action, mid, step, run⟩ := MBody.evalWith_bind_ok run
   obtain ⟨legalNext, route⟩ := workerDispatch_spec (en := checked) (ev := ev) (ctx := ctx)
-    (lim := lim) (mark := checkpoint) (pass := pass) (finished := finished) (pending := pending)
+    (lim := lim) (mark := checkpoint) (pass := pass) (refusal := refusal) (expired := prior || observed)
+    (finished := finished) (pending := pending)
     legalAfterTyped step
   obtain ⟨_, switch, run⟩ := bind_lift_ok run
   have safeNat0 : ∀ n, (staticWorld t ev ctx ctx.known).authorized n →
@@ -2458,7 +2527,7 @@ private theorem workerDeclarationLoop_full_postP
   obtain ⟨invConfigured, outerConfigured⟩ := workerEngine_config_inv inv outer wide remaining pool depth budget threshold
   let start := { en with
     native := nbe.Native.OnDemand, wide_inference := wide, wide_remaining := remaining,
-    pool_probes := pool, depth_limit := depth, budget, region_at := threshold }
+    spine_search := pool, depth_limit := depth, budget, region_at := threshold }
   change Inv (engineWorld start) G' Δ start at invConfigured
   change OuterOK rows start at outerConfigured
   obtain ⟨sourceBudget, _, newSrc⟩ := workerEngine_new_normalize_budget_src dead newRun
@@ -2543,7 +2612,7 @@ private theorem workerDeclarationLoop_full_postP
     cases Result.ok_injective (MBody.evalWith_lift_ok run).1
     refine ⟨checkedPhys, checkedNames, basePre.trans checkedPre, baseBack.trans checkedBack,
       baseMap.trans checkedMap, checkedFlat, checkedHints, returnedPhys, returnedStore,
-      checkedStrings ∘ inputStrings, ?_⟩
+      checkedStrings ∘ inputStrings, savedOK, ?_⟩
     intro err hit
     obtain ⟨he, strings⟩ := budget_finish_error_post finishRun checkedErr err hit
     exact ⟨he, strings ∘ inputStrings⟩
@@ -2552,35 +2621,34 @@ private theorem workerDeclarationLoop_full_postP
     cases Result.ok_injective (MBody.evalWith_lift_ok run).1
     exact ⟨checkedPhys, checkedNames, basePre.trans checkedPre, baseBack.trans checkedBack,
       baseMap.trans checkedMap, checkedFlat, checkedHints, returnedPhys, returnedStore,
-      checkedStrings ∘ inputStrings, workerCancelled cancelled _ _⟩
-  · obtain ⟨fresh, raw, selected, size, _, _, rewindLegal, rewind, init, select, choice⟩ := restart
+      checkedStrings ∘ inputStrings, savedOK, workerCancelled cancelled _ _⟩
+  · obtain ⟨fresh, selected, size, ⟨raw, _, _, rewindLegal, rewind, init, select⟩, choice⟩ := restart
     have rewound := Leap.Host.Transfer.term.Terms.rewind_src checkedPhys.store.terms.store
       checkedFlat rewindLegal rewind
     obtain ⟨freshPhys, freshPre, freshBack, freshMap, freshFlat, arenas, cells,
-      freshEnv, freshClosed, _⟩ :=
-      workerRetryRewind basePhys baseFlat baseEnv baseClosed checkedPhys (basePre.trans checkedPre)
+      freshEnv, freshClosed, freshImage, freshKey, freshStorePhys, freshStore⟩ :=
+      workerRewindState basePhys baseFlat baseEnv baseClosed checkedPhys (basePre.trans checkedPre)
         (baseBack.trans checkedBack) (baseMap.trans checkedMap) baseCp rewound
-    obtain ⟨rawSeed, rawHolder, rawValues, rawPhys⟩ :=
-      workerRetryRaw (fresh := fresh) checkedImage init
-    obtain ⟨freshKey, freshStorePhys, freshStore⟩ :=
-      workerRetrySelect basePhys freshPhys freshEnv arenas cells knownRes rawHolder rawValues rawPhys select
-    have freshImage : SeedOK base ev selected :=
-      checkedImage.of_eq ((store_for_context_seed select).trans rawSeed)
+        checkedImage knownRes init select
     obtain ⟨freshNames, freshHints, freshStrings⟩ := workerRetryNames basePhys freshPhys
       baseNames baseHints freshPre freshBack arenas cells
-    rcases choice with again | ⟨_, cancelled, done⟩
+    rcases choice with ⟨next, again, saved⟩ | ⟨_, cancelled, done⟩
     · subst action
       cases Result.ok_injective switch
       obtain ⟨gen, receipts, bounds, ghost, freshInv, freshEmpty⟩ := freshStore
+      have nextOK : ∀ err, next = some err → SettlementErrorOK base ev.names err := by
+        intro err eq
+        obtain ⟨he, strings⟩ := budget_finish_error_post finishRun checkedErr err (saved err eq)
+        exact (show SettlementErrorOK base ev.names err from ⟨he, strings ∘ inputStrings⟩)
       exact ih () _ mid res rest (MBody.evalWith_call_ok run)
-        baseCp freshImage baseEnv baseClosed freshPre freshBack freshMap baseNames baseHints freshStrings
+        baseCp freshImage baseEnv baseClosed freshPre freshBack freshMap baseNames baseHints freshStrings nextOK
         dead freshPhys freshNames freshFlat freshHints freshStorePhys freshEnv envNames keys ctxNames
         paramNames knownRes safeNat ⟨ghost, freshInv, freshEmpty⟩ freshKey gen freshClosed receipts bounds legalNext
     · subst action
       cases Result.ok_injective switch
       cases Result.ok_injective (MBody.evalWith_lift_ok run).1
       exact ⟨freshPhys, freshNames, freshPre, freshBack, freshMap, freshFlat, freshHints, freshStorePhys,
-        freshStore, freshStrings, workerCancelled cancelled _ _⟩
+        freshStore, freshStrings, savedOK, workerCancelled cancelled _ _⟩
   · subst action
     cases Result.ok_injective switch
     have checkedKey : checked.s.verdict_known = ctx.known :=
@@ -2604,10 +2672,55 @@ private theorem workerDeclarationLoop_full_postP
     exact ih () _ mid res rest (MBody.evalWith_call_ok run)
       baseCp (checkedImage.of_eq rfl) baseEnv baseClosed ((basePre.trans checkedPre).trans termsPre)
       ((baseBack.trans checkedBack).trans termsBack) ((baseMap.trans checkedMap).trans termsMap)
-      baseNames baseHints (stepStrings ∘ inputStrings)
+      baseNames baseHints (stepStrings ∘ inputStrings) savedOK
       dead termsPhys termsNames termsFlat termsHints termsStorePhys termsEnvOK envNames keys ctxNames
       paramNames knownRes safeNat ⟨G₂, termsInv, checkedEmpty⟩ checkedKey checkedGen termsClosed
       (checkedKey.symm ▸ termsHolder) termsBounds legalNext
+
+/-- A full comparison always discards its temporary store. The final poll may
+interrupt even a successful check, and only the ordinary refusal or the
+attempt's own diagnostic can otherwise reach the formatter. -/
+private theorem workerRecovery_post {o : Option InputId} {q rest : Cursor pureSignature}
+    {base child fresh : term.Terms} {mark : term.TermsCheckpoint}
+    {ev : env.Environment} {ctx : synthetic.Context} {rows : U32 → Option env.Decl}
+    {st clean : nbe.Store} {lim : limits.Limits} {pass : Option Usize} {peak : Usize}
+    {ordinary : WorkerError} {attempt poll result : WorkerResult}
+    (phys : TermsPhysOK base) (flat : LevelMapBaseOK base)
+    (envOK : EnvOK base ev ctx rows) (closed : DeclsClosed base ev)
+    (names : TermNamesIn base ev.names) (hints : HintIndexOK base.scope.hints base.scope ev.names)
+    (checked : TermsPhysOK child) (afterFlat : LevelMapBaseOK child) (pre : TermsPrefix base child)
+    (back : Layered.Stateful.TermsBackingKept base child) (maps : Layered.Session.MapKeep base child)
+    (cp : base.checkpoint = .ok mark) (image : SeedOK base ev st)
+    (known : KnownResolutions ev ctx ctx.known)
+    (saved : SettlementErrorOK base ev.names ordinary)
+    (attemptOK : ∀ err, attempt = .Err err → SettlementErrorOK base ev.names err)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (reset : let b := Twin.Body.Kernel.check.rewind_pass child mark st ctx lim pass
+      b.eval b.entry q = .ok (((clean, peak, poll), fresh), rest))
+    (recovery : check.recovery_result ordinary attempt poll = .ok result) :
+    TermsPhysOK fresh ∧ TermNamesIn fresh ev.names ∧ TermsPrefix base fresh ∧
+      Layered.Stateful.TermsBackingKept base fresh ∧ Layered.Session.MapKeep base fresh ∧
+      LevelMapBaseOK fresh ∧ HintIndexOK fresh.scope.hints fresh.scope ev.names ∧
+      StorePhysOK clean fresh.scope ev.names ∧ CheckedStoreOK fresh ev ctx clean ∧
+      (TermStringsUtf8 base → TermStringsUtf8 fresh) ∧
+      (∀ err, result = .Err err → SettlementErrorOK base ev.names err) := by
+  obtain ⟨_, ⟨_, _, _, rewindLegal, rewind, init, select⟩, polled⟩ := workerRewind_spec legal reset
+  have rewindSrc := Leap.Host.Transfer.term.Terms.rewind_src checked.store.terms.store afterFlat rewindLegal rewind
+  obtain ⟨after, freshPre, freshBack, freshMap, freshFlat, arenas, cells, _, _, _, _, storePhys, store⟩ :=
+    workerRewindState phys flat envOK closed checked pre back maps cp rewindSrc image known init select
+  obtain ⟨freshNames, freshHints, strings⟩ :=
+    workerRetryNames phys after names hints freshPre freshBack arenas cells
+  refine ⟨after, freshNames, freshPre, freshBack, freshMap, freshFlat, freshHints, storePhys, store, strings, ?_⟩
+  intro err hit
+  rcases workerRecovery_result recovery with same | ⟨e, eq, source⟩
+  · exact attemptOK err (same.symm.trans hit)
+  cases eq
+  cases hit
+  rcases source with rfl | interrupted
+  · exact saved
+  rcases polled with pollOK | ⟨_, cancelled, eq⟩
+  · cases pollOK.symm.trans interrupted
+  · exact workerCancelled cancelled _ _ _ (eq.symm.trans interrupted)
 
 /-- Physical and store invariants for the job check on a legal cursor. -/
 theorem check_job_phys_frameP
@@ -2670,7 +2783,12 @@ theorem check_job_phys_frameP
   have dead : job.context.live = false := by
     simpa using (Layered.Terms.massert_ok (b := (!job.context.live) = true) asserted)
   obtain ⟨mark, checkpoint, run⟩ := body_bind_lift_ok run
-  obtain ⟨⟨mid, after, _, pass, verdict⟩, loopTail, check, run⟩ := body_bind_ok run
+  obtain ⟨⟨mid, after, _, _, _, saved, attempt⟩, loopTail, check, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ check
+  have afterLegal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨⟨finalTerms, finalStore, pass, verdict⟩, _, finalize, run⟩ := body_bind_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ finalize
+  have formatLegal := allReplies_suffix (cut ▸ afterLegal)
   obtain ⟨_, capacity, run⟩ := body_bind_lift_ok run
   obtain ⟨size, rfl⟩ := workerCapacity (pass := pass) capacity
   obtain ⟨_, _, formatted, run⟩ := body_bind_ok run
@@ -2681,13 +2799,32 @@ theorem check_job_phys_frameP
       ∀ n, (staticWorld t' ev job.context job.context.known).authorized n →
         NatReservedOK (staticWorld t' ev job.context job.context.known) :=
     fun _ _ _ env' _ auth => auth.2.natReservedOK env' knownRes.knownOK
-  obtain ⟨outPhys, outNames, outPre, outBack, outMap, outFlat, outHints,
-    outStorePhys, outChecked, outStrings, loopErr⟩ :=
-    workerDeclarationLoop_full_postP checkpoint
-      ((workerForkSeed hrep hjobMem ht htEq hkeys hsnap hpool.2).of_eq (store_for_context_seed selectedSrc))
-      dead ht hn flat hhint selectedPhys
+  have image := (workerForkSeed hrep hjobMem ht htEq hkeys hsnap hpool.2).of_eq (store_for_context_seed selectedSrc)
+  obtain ⟨midPhys, midNames, midPre, midBack, midMap, midFlat, midHints,
+    midStorePhys, midChecked, midStrings, savedOK, midErr⟩ :=
+    workerDeclarationLoop_full_postP checkpoint image dead ht hn flat hhint selectedPhys
       envOK hen hkeys hctx hjobDecl.2.1 knownRes safeNat inv empty selectedKey
       generation closed holder bounds legal check
+  have finalPost : TermsPhysOK finalTerms ∧ TermNamesIn finalTerms ev.names ∧ TermsPrefix t finalTerms ∧
+      Layered.Stateful.TermsBackingKept t finalTerms ∧ Layered.Session.MapKeep t finalTerms ∧
+      LevelMapBaseOK finalTerms ∧ HintIndexOK finalTerms.scope.hints finalTerms.scope ev.names ∧
+      StorePhysOK finalStore finalTerms.scope ev.names ∧ CheckedStoreOK finalTerms ev job.context finalStore ∧
+      (TermStringsUtf8 t → TermStringsUtf8 finalTerms) ∧
+      (∀ err, verdict = .Err err → SettlementErrorOK t ev.names err) := by
+    cases saved with
+    | none =>
+      cases Result.ok_injective (body_lift_ok finalize).1
+      exact ⟨midPhys, midNames, midPre, midBack, midMap, midFlat, midHints,
+        midStorePhys, midChecked, midStrings, midErr⟩
+    | some err =>
+      obtain ⟨⟨⟨_, _, _⟩, _⟩, _, reset, finalize⟩ := body_bind_ok finalize
+      obtain ⟨_, recovery, done⟩ := bind_eq_ok (body_lift_ok finalize).1
+      cases Result.ok_injective done
+      have seed := (workerDeclarationLoop_key dead selectedKey legal check).2
+      exact workerRecovery_post ht flat envOK closed hn hhint midPhys midFlat midPre midBack midMap
+        checkpoint (image.of_eq seed) knownRes (savedOK err rfl) midErr afterLegal reset recovery
+  obtain ⟨outPhys, outNames, outPre, outBack, outMap, outFlat, outHints,
+    outStorePhys, outChecked, outStrings, loopErr⟩ := finalPost
   have errPost : ∀ err, r = .Err err → ErrorPhysOK err ev.names ∧
       (TermStringsUtf8 t →
         ∀ storage, errorStorage err = some storage → TermStringsUtf8 storage.terms) := by
@@ -2698,9 +2835,6 @@ theorem check_job_phys_frameP
       intro _ impossible
       cases impossible
     | Err err =>
-      obtain ⟨_, cut⟩ := body_prefix _ _ check
-      have formatLegal : AllReplies (LegalReply pureSessionProgram.closures o) loopTail :=
-        allReplies_suffix (cut ▸ legal)
       obtain ⟨_, _, shape, formatted⟩ := body_bind_ok formatted
       obtain ⟨_, _, attach, formatted⟩ := body_bind_ok formatted
       obtain ⟨done, _⟩ := body_lift_ok formatted
@@ -2720,7 +2854,7 @@ private theorem workerFinishSize {s out : nbe.Store} {size : Usize}
     {q rest : Cursor pureSignature}
     (read : let b := Twin.Body.Kernel.nbe.Store.finish_job_size s
       b.eval b.entry q = .ok ((size, out), rest)) :
-    ∃ usage, out = { s with first_pass := 0#usize, support := usage } := by
+    ∃ usage, out = { s with discarded_peak := 0#usize, support := usage } := by
   dsimp only at read
   rw [Twin.Body.Kernel.nbe.Store.finish_job_size.eq_body] at read
   obtain ⟨_, _, _, read⟩ := body_bind_ok read
@@ -2783,7 +2917,7 @@ theorem check_one_phys_frameP
   obtain ⟨_, readCut⟩ := body_prefix _ _ read
   have afterLegal := allReplies_suffix (readCut ▸ afterLegal)
   obtain ⟨usage, rfl⟩ := workerFinishSize read
-  let settled := { checked with first_pass := 0#usize, support := usage }
+  let settled := { checked with discarded_peak := 0#usize, support := usage }
   have checkedOK := workerCheckedCapacity post.checked 0#usize usage
   have checkedPhys : StorePhysOK settled child.scope ev.names :=
     ⟨post.store.termsIn, post.store.names.lvlNames, post.store.names.valNames⟩
