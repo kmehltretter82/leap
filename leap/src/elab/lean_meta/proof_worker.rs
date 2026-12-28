@@ -48,7 +48,6 @@ pub(in crate::elab) struct Input {
 
 pub(crate) struct Pending {
     pub(crate) index: usize,
-    pub(crate) kernel_position: usize,
     pub(crate) header_records: usize,
     pub(crate) header_revision: usize,
     pub(in crate::elab) name: Name,
@@ -655,7 +654,6 @@ impl Input {
     ) -> Result<(Proof, Pending)> {
         let lane = e.proof_readers.clone().expect("proof pool");
         let limit = crate::kernel::worker::Limits::from_options(e.m.opts()).check_limit();
-        let kernel_position = e.m.engine().kernel_pending.len();
         let header_records = e.effects.entries.iter().count();
         let header_revision = super::record_revision();
         let epoch = self.frame.info_epoch;
@@ -682,7 +680,7 @@ impl Input {
         drop(layer);
         e.info.proof_epoch = Some(epoch);
         Ok((proof, Pending {
-            index, name, kernel_position, header_records, header_revision, owner, goals_accomplished: None,
+            index, name, header_records, header_revision, owner, goals_accomplished: None,
             tasks_before: self.tasks_before, installed: None,
         }))
     }
@@ -1274,10 +1272,16 @@ impl Pending {
         Ok(Report { finished: Finished { published, log }, tasks, trees, goals_accomplished: output.goals_accomplished })
     }
 
+    /// How many of the declarations `pending` a kernel check were there at the statement: none once something in the
+    /// command, such as an attribute that adds a declaration, had them checked.
+    pub(crate) fn waiting_before(&self, pending: &[Name]) -> usize {
+        pending.iter().take_while(|n| self.owner.header.contains(n)).count()
+    }
+
     pub(crate) fn finish(self, e: &mut Elab<Native>, lint: &mut PendingCommandLint) -> Result<Finished> {
         let Report { finished, tasks, trees, goals_accomplished } = match self.installed {
             None => {
-                let later = e.m.kernel_pending.split_off(self.kernel_position);
+                let later = e.m.kernel_pending.split_off(self.waiting_before(&e.m.kernel_pending));
                 let result = self.publish(e, Some(lint));
                 e.m.kernel_pending.extend(later);
                 result?

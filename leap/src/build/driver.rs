@@ -4769,7 +4769,8 @@ fn module(cx: &mut Cx, file: &Path, m: &str, k: usize, stock: usize, start: usiz
             let at = consts.iter().rposition(|c| matches!(c.kind, crate::env::Kind::Thm { value: crate::env::LazyExpr::Pending(_), .. }))
                 .expect("published theorem");
             e.reserve_deferred_messages();
-            crate::elab::lean_meta::proof_worker::queue(e, &e.m.kernel_pending.clone()[proof.kernel_position..]);
+            let queued = e.m.kernel_pending.clone();
+            crate::elab::lean_meta::proof_worker::queue(e, &queued[proof.waiting_before(&queued)..]);
             pipeline.proofs.pending.push_back(ProofCommand { proof: Some(proof), lint: Some(lint), at, records: proof_records, heap_start, kernel: std::mem::take(&mut e.m.kernel_pending) });
         } else if !pipeline.proofs.pending.is_empty() {
             if captured_lint.is_some() { e.reserve_deferred_messages(); }
@@ -5169,7 +5170,6 @@ impl Proofs {
                     let i = later.kernel.iter().position(|&n| n == name)?;
                     Some((later, i))
                 }) {
-                    if let Some(proof) = &mut later.proof && i < proof.kernel_position { proof.kernel_position -= 1; }
                     later.kernel.remove(i);
                 } else if let Some(i) = outer.iter().position(|&n| n == name) {
                     outer.remove(i);
