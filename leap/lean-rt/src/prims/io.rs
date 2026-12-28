@@ -1186,7 +1186,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.mk (path : @&) (mode : FS.Mode) (world)`.
     pub(crate) fn handle_mk(rt, path: Ref, mode: u8, _w: Erased) -> Obj {
-        if mode != 0 { rt.check_reader_side_effect()?; }
+        if mode == 0 { rt.host.before_effect(); } else { rt.check_reader_side_effect()?; }
         use std::os::unix::ffi::OsStrExt;
         let (resolved, redirected) = fs_path!(rt, path);
         let p = match CString::new(resolved.as_os_str().as_bytes()) {
@@ -1435,6 +1435,7 @@ fn ensure_observed_read<H: Host>(
 crate::prim! {
     /// `IO.FS.Handle.read (h : @&) (n : USize)`: at most `n` bytes, none at the end.
     pub(crate) fn read(rt, h: Ref<HandleObj>, n: usize, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             if n == 0 {
                 return ok(byte_array(&[]));
@@ -1492,6 +1493,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.getLine (h : @&)`: the next line with its newline, empty at the end.
     pub(crate) fn get_line(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let fp = Arc::clone(fp);
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1545,6 +1547,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.rewind (h : @&)`.
     pub(crate) fn rewind(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             if st.failed.is_none()
@@ -2329,6 +2332,11 @@ const INTERNAL_CHILD_ENV_STRIP: &[&str] = &[
     "LEAP_NATIVES_CHILD_PATH",
     "LEAP_NATIVES_CHILD_NO_CACHE",
     "LEAP_NATIVES_CHILD_TOOLCHAIN",
+    "LEAP_BUILD_ERROR_FD",
+    "LEAP_KERNEL_CTRL_FD",
+    "LEAP_KERNEL_CANCEL_FD",
+    "LEAP_KERNEL_PANIC_FD",
+    "LEAP_KERNEL_PREDECESSOR_FD",
 ];
 
 fn merge_child_env_vars(
@@ -2377,90 +2385,94 @@ fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec
     }
     merge_child_env_vars(base, if inherit { post_freeze } else { &[] }, explicit)
 }
+fn spawn_inner<H: Host>(rt: &mut Rt<H>, spawn_args: Obj) -> R<Obj> {
+    rt.check_reader_side_effect()?;
+    let sa = spawn_args.borrow();
+    if let Some(bad) = spawn_nul(sa) { return fail(embedded_nul_error(bad)); }
+    let cfg = sa.field(0);
+    let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
+    if modes[0] == leap_sys::process::Stdio::Inherit {
+        let _ = std::io::stdout().flush();
+    }
+    let c_text = |s: Ref| CString::new(s.str()).unwrap();
+    let args_arr = sa.field(2);
+    let mut argv: Vec<CString> = vec![c_text(sa.field(1))];
+    argv.extend((0..args_arr.array_size()).map(|i| c_text(args_arr.array_get(i))));
+    let cwd = sa.field(3);
+    let cwd = if cwd.is_scalar() { None } else { Some(c_text(cwd.field(0))) };
+    let inherit_env = sa.scalar_field::<u8>(5, 0) != 0;
+    let setsid = sa.scalar_field::<u8>(5, 1) != 0;
+    let all_null = modes == [leap_sys::process::Stdio::Null; 3];
+    let capture_stdout = !all_null;
+    if rt.io.is_observing() {
+        let string = |o: Ref| o.str().to_owned();
+        let vars = sa.field(4);
+        let spawn = Spawn {
+            cmd: string(sa.field(1)),
+            args: (0..args_arr.array_size()).map(|i| string(args_arr.array_get(i))).collect(),
+            cwd: cwd.as_ref().map_or_else(|| std::env::current_dir().unwrap_or_default(), |c| absolute(&String::from_utf8_lossy(c.as_bytes()))),
+            env: (0..vars.array_size()).map(|i| {
+                let entry = vars.array_get(i);
+                let value = entry.field(1);
+                (string(entry.field(0)), (!value.is_scalar()).then(|| string(value.field(0))))
+            }).collect(),
+            inherit_env,
+            capture_stdout,
+        };
+        observe(rt, |o| {
+            o.spawned.push(spawn);
+            if o.captured.taken != 0 {
+                o.captured.spawned.push(None);
+            }
+        });
+    }
+    let capture_spawn = rt.io.is_capturing_values().then(|| {
+        let bid = rt.io.active_bucket_id();
+        let mut idx = None;
+        observe(rt, |o| {
+            idx = o.spawned.len().checked_sub(1);
+        });
+        idx.map(|i| (i, bid))
+    }).flatten();
+    let env = child_env(inherit_env, sa.field(4), rt.io.active_post_freeze_child_env());
+    let spawned = match leap_sys::process::spawn(argv, env, cwd, setsid, modes) {
+        Ok(spawned) => spawned,
+        Err(e) => {
+            if let Some((idx, _)) = capture_spawn {
+                observe(rt, |o| {
+                    if let Some(slot) = o.captured.spawned.get_mut(idx) {
+                        *slot = Some((None, String::new()));
+                    }
+                });
+            }
+            return fail(spawn_error(e, sa));
+        }
+    };
+    let capture = capture_spawn.and_then(|(idx, bid)| {
+        if !all_null && spawned.ours[1].is_none() { return None; }
+        let cap = Arc::new(std::sync::Mutex::new(SpawnCapture {
+            hasher: blake3::Hasher::new(), capture_stdout, eof: all_null, read_err: false, exit_status: None,
+        }));
+        rt.io.spawn_captures.push((cap.clone(), idx, bid));
+        Some(cap)
+    });
+    let mut streams = spawned.ours.into_iter();
+    let [stdin, stdout, stderr] = [0, 1, 2].map(|fd| streams.next().unwrap().map_or_else(|| Obj::scalar(0), |st| {
+        let h = if fd == 1 && let Some(ref cap) = capture {
+            Handle::CapturedPipe { stream: Arc::new(st), cap: Arc::clone(cap) }
+        } else {
+            file_handle(st)
+        };
+        wrap(h).erase()
+    }));
+    let process = Process { child: spawned.child, capture, counted: false.into() };
+    ok(Obj::ctor(0, [stdin, stdout, stderr, Obj::external_owned_sync(Process::KIND, process)], 0))
+}
+
 crate::prim! {
     /// `IO.Process.spawn (args)`: `SpawnArgs` { stdio config; cmd, args, cwd, env; inheritEnv, setsid }.
     pub(crate) fn spawn(rt, spawn_args: Obj, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
-        let sa = spawn_args.borrow();
-        if let Some(bad) = spawn_nul(sa) { return fail(embedded_nul_error(bad)); }
-        let cfg = sa.field(0);
-        let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
-        if modes[0] == leap_sys::process::Stdio::Inherit {
-            let _ = std::io::stdout().flush();
-        }
-        let c_text = |s: Ref| CString::new(s.str()).unwrap();
-        let args_arr = sa.field(2);
-        let mut argv: Vec<CString> = vec![c_text(sa.field(1))];
-        argv.extend((0..args_arr.array_size()).map(|i| c_text(args_arr.array_get(i))));
-        let cwd = sa.field(3);
-        let cwd = if cwd.is_scalar() { None } else { Some(c_text(cwd.field(0))) };
-        let inherit_env = sa.scalar_field::<u8>(5, 0) != 0;
-        let setsid = sa.scalar_field::<u8>(5, 1) != 0;
-        let all_null = modes == [leap_sys::process::Stdio::Null; 3];
-        let capture_stdout = !all_null;
-        if rt.io.is_observing() {
-            let string = |o: Ref| o.str().to_owned();
-            let vars = sa.field(4);
-            let spawn = Spawn {
-                cmd: string(sa.field(1)),
-                args: (0..args_arr.array_size()).map(|i| string(args_arr.array_get(i))).collect(),
-                cwd: cwd.as_ref().map_or_else(|| std::env::current_dir().unwrap_or_default(), |c| absolute(&String::from_utf8_lossy(c.as_bytes()))),
-                env: (0..vars.array_size()).map(|i| {
-                    let entry = vars.array_get(i);
-                    let value = entry.field(1);
-                    (string(entry.field(0)), (!value.is_scalar()).then(|| string(value.field(0))))
-                }).collect(),
-                inherit_env,
-                capture_stdout,
-            };
-            observe(rt, |o| {
-                o.spawned.push(spawn);
-                if o.captured.taken != 0 {
-                    o.captured.spawned.push(None);
-                }
-            });
-        }
-        let capture_spawn = rt.io.is_capturing_values().then(|| {
-            let bid = rt.io.active_bucket_id();
-            let mut idx = None;
-            observe(rt, |o| {
-                idx = o.spawned.len().checked_sub(1);
-            });
-            idx.map(|i| (i, bid))
-        }).flatten();
-        let env = child_env(inherit_env, sa.field(4), rt.io.active_post_freeze_child_env());
-        let spawned = match leap_sys::process::spawn(argv, env, cwd, setsid, modes) {
-            Ok(spawned) => spawned,
-            Err(e) => {
-                if let Some((idx, _)) = capture_spawn {
-                    observe(rt, |o| {
-                        if let Some(slot) = o.captured.spawned.get_mut(idx) {
-                            *slot = Some((None, String::new()));
-                        }
-                    });
-                }
-                return fail(spawn_error(e, sa));
-            }
-        };
-        let capture = capture_spawn.and_then(|(idx, bid)| {
-            if !all_null && spawned.ours[1].is_none() { return None; }
-            let cap = Arc::new(std::sync::Mutex::new(SpawnCapture {
-                hasher: blake3::Hasher::new(), capture_stdout, eof: all_null, read_err: false, exit_status: None,
-            }));
-            rt.io.spawn_captures.push((cap.clone(), idx, bid));
-            Some(cap)
-        });
-        let mut streams = spawned.ours.into_iter();
-        let [stdin, stdout, stderr] = [0, 1, 2].map(|fd| streams.next().unwrap().map_or_else(|| Obj::scalar(0), |st| {
-            let h = if fd == 1 && let Some(ref cap) = capture {
-                Handle::CapturedPipe { stream: Arc::new(st), cap: Arc::clone(cap) }
-            } else {
-                file_handle(st)
-            };
-            wrap(h).erase()
-        }));
-        let process = Process { child: spawned.child, capture, counted: false.into() };
-        ok(Obj::ctor(0, [stdin, stdout, stderr, Obj::external_owned_sync(Process::KIND, process)], 0))
+        spawn_inner(rt, spawn_args)
     }
 }
 
@@ -2550,6 +2562,166 @@ crate::prim! {
         let c = child.borrow();
         let rest = Obj::ctor(0, [Obj::scalar(0), c.field(1).to_owned(), c.field(2).to_owned(), c.field(3).to_owned()], 0);
         ok(Obj::ctor(0, [c.field(0).to_owned(), rest], 0))
+    }
+}
+
+/// Result of running a spawned child with instant exit notification, timeout, and cancellation.
+pub enum InterruptibleOutcome {
+    Exited { exit_code: u32, stdout: String, stderr: String },
+    TimedOut,
+    Cancelled,
+    SpawnFailed,
+    IoError(Obj),
+    Fallback,
+}
+
+fn drain_pipe_to_end(
+    fp: Arc<leap_sys::stdio::Stream>,
+    cap: Option<Arc<std::sync::Mutex<SpawnCapture>>>,
+) -> Result<Vec<u8>, i32> {
+    let mut out = Vec::new();
+    let mut chunk = Vec::with_capacity(65536);
+    loop {
+        chunk.clear();
+        let (eof, err) = fp.read(&mut chunk, 65536);
+        if let Some(ref c) = cap {
+            let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+            if !chunk.is_empty() {
+                g.hasher.update(&chunk);
+            }
+            if eof {
+                g.eof = true;
+            } else if chunk.is_empty() {
+                g.read_err = true;
+            }
+        }
+        if !chunk.is_empty() {
+            out.extend_from_slice(&chunk);
+        }
+        if eof {
+            return Ok(out);
+        }
+        if chunk.is_empty() {
+            return Err(err);
+        }
+    }
+}
+
+fn pipe_stream_and_cap(
+    h_obj: Ref<'_>,
+) -> Option<(Arc<leap_sys::stdio::Stream>, Option<Arc<std::sync::Mutex<SpawnCapture>>>)> {
+    let h = h_obj.external::<Handle>().map(|e| e.get())?;
+    match h {
+        Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::HashedRead { stream: fp, .. } => {
+            Some((Arc::clone(fp), None))
+        }
+        Handle::CapturedPipe { stream: fp, cap } => Some((Arc::clone(fp), Some(Arc::clone(cap)))),
+        _ => None,
+    }
+}
+
+/// Spawn `spawn_args` (whose stdio config must be `stdin=.null, stdout=.piped, stderr=.piped`) and wait
+/// for exit without sleep polling, checking `timeout` and `is_cancelled`.
+pub fn run_interruptible_process<H: Host>(
+    rt: &mut Rt<H>,
+    spawn_args: Obj,
+    timeout: std::time::Duration,
+    mut is_cancelled: impl FnMut(&mut Rt<H>) -> bool,
+) -> crate::interp::R<InterruptibleOutcome> {
+    if crate::tasks::event_callback_epoch(rt).is_some() {
+        return Ok(InterruptibleOutcome::Fallback);
+    }
+    {
+        let cfg = spawn_args.borrow().field(0);
+        let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
+        if modes != [leap_sys::process::Stdio::Null, leap_sys::process::Stdio::Piped, leap_sys::process::Stdio::Piped] {
+            return Ok(InterruptibleOutcome::Fallback);
+        }
+    }
+    let spawned = spawn_inner(rt, spawn_args)?;
+    if spawned.borrow().obj_tag() != 0 {
+        return Ok(InterruptibleOutcome::SpawnFailed);
+    }
+    let child_obj = spawned.borrow().field(0).to_owned();
+    let child_ref = child_obj.borrow();
+    let p = process(child_ref);
+    let Some((out_fp, out_cap)) = pipe_stream_and_cap(child_ref.field(1)) else {
+        let _ = p.child.kill(false);
+        let c = p.child.clone();
+        if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+            let _ = reaped(rt, p, exit);
+        }
+        return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None)));
+    };
+    let Some((err_fp, err_cap)) = pipe_stream_and_cap(child_ref.field(2)) else {
+        let _ = p.child.kill(false);
+        let c = p.child.clone();
+        if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+            let _ = reaped(rt, p, exit);
+        }
+        return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None)));
+    };
+    let out_handle = std::thread::spawn(move || drain_pipe_to_end(out_fp, out_cap));
+    let err_handle = std::thread::spawn(move || drain_pipe_to_end(err_fp, err_cap));
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if is_cancelled(rt) {
+            let _ = p.child.kill(false);
+            let c = p.child.clone();
+            if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+                let _ = reaped(rt, p, exit);
+            }
+            return Ok(InterruptibleOutcome::Cancelled);
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            let _ = p.child.kill(false);
+            let c = p.child.clone();
+            if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+                let _ = reaped(rt, p, exit);
+            }
+            return Ok(InterruptibleOutcome::TimedOut);
+        }
+        let step = (deadline - now).min(std::time::Duration::from_millis(50));
+        let c = p.child.clone();
+        if let Some(exit_res) = crate::tasks::blocking(rt, move || c.wait_timeout(step))? {
+            let exit = match exit_res {
+                Ok(exit) => exit,
+                Err(e) => return Ok(InterruptibleOutcome::IoError(io_error(e, None))),
+            };
+            let _ = reaped(rt, p, exit);
+            let out_bytes = match out_handle.join() {
+                Ok(Ok(b)) => b,
+                Ok(Err(e)) => return Ok(InterruptibleOutcome::IoError(io_error(e, None))),
+                Err(_) => return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None))),
+            };
+            let err_bytes = match err_handle.join() {
+                Ok(Ok(b)) => b,
+                Ok(Err(e)) => return Ok(InterruptibleOutcome::IoError(io_error(e, None))),
+                Err(_) => return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None))),
+            };
+            let stdout = match String::from_utf8(out_bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return Ok(InterruptibleOutcome::IoError(Obj::ctor(
+                        18,
+                        [Obj::string("Tried to read from stream containing non UTF-8 data.")],
+                        0,
+                    )));
+                }
+            };
+            let stderr = match String::from_utf8(err_bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return Ok(InterruptibleOutcome::IoError(Obj::ctor(
+                        18,
+                        [Obj::string("Tried to read from stream containing non UTF-8 data.")],
+                        0,
+                    )));
+                }
+            };
+            return Ok(InterruptibleOutcome::Exited { exit_code: exit.code, stdout, stderr });
+        }
     }
 }
 

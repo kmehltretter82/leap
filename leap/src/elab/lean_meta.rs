@@ -203,6 +203,8 @@ pub struct MetaHost<C: Core> {
     /// dynamic imports can read private/server/IR or privately-imported data outside `import_trace`,
     /// so the module cannot be reused through an interface cache key.
     dynamic_imports: Option<DynamicImports>,
+    /// The module, if it waits for the kernel ([`set_waiting_root`]), and the digest of its source.
+    waiting_root: Option<(String, crate::artifact::Hash)>,
     proofs: proof_worker::Owners,
     diagnostic_file: Option<Obj<messages::DiagnosticFile>>,
     /// The LeapMeta functions building Lean's info trees, and the number of info tree conversions so far.
@@ -723,6 +725,10 @@ fn trap_message<C: Core>(rt: &mut Rt<MetaHost<C>>, trap: Trap) -> String {
 }
 
 impl<C: Core> Host for MetaHost<C> {
+    fn before_effect(&self) {
+        if let Some((root, source)) = &self.waiting_root { crate::build::commit_root(root, source); }
+    }
+
     fn readers_interrupted(rt: &mut Rt<Self>) -> lean_rt::interp::R<()> {
         proof_worker::Owners::resume(rt)
     }
@@ -2983,6 +2989,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         source_text: None,
         file_name_obj: None,
         dynamic_imports: None,
+        waiting_root: None,
         proofs: proof_worker::Owners::default(),
         diagnostic_file: None,
         term_fns: None,
@@ -5212,6 +5219,14 @@ pub fn begin_stand_in_module<C: Core>(
         .map_err(|Trap(t)| format!("meta layer: {t}"))
 }
 
+/// While the module being built waits for the kernel, `root` is it and the digest of its source. Its elaboration can end at
+/// a question to the kernel, and the module is then built again ([`crate::build::commit_root`]). So that nothing it does
+/// is done twice, it ends as well before Lean code writes, prints, opens a file, reads from a handle, or starts or ends a
+/// process.
+pub fn set_waiting_root<C: Core>(e: &mut Elab<C>, root: Option<(String, crate::artifact::Hash)>) {
+    if let Some(mut meta) = Meta::enter(e) { meta.rt.host.waiting_root = root; }
+}
+
 /// Record the files the module's Lean code opens for reading from here on (`IO.FS.Handle.mk`), on which a cached
 /// artifact of it depends.
 pub fn record_file_reads<C: Core>(e: &mut Elab<C>) {
@@ -6945,11 +6960,12 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
     #[cfg(not(test))]
     {
         let exe = std::env::current_exe().expect("this executable");
-        let status = std::process::Command::new(exe)
-            .arg("native-env")
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("native-env")
             .args(in_cache.then_some("--cache"))
-            .args(profile.then_some("profile"))
-            .status()
+            .args(profile.then_some("profile"));
+        let status = crate::build::output::spawn_inheriting_error_fd(&mut cmd)
+            .and_then(|mut child| child.wait())
             .expect("running leap-elab native-env");
         crate::build::output::end_with_reported(status);
         assert!(status.success(), "building the toolchain's native library failed ({status}); LEAP_NATIVE=off runs without native code");
@@ -8412,7 +8428,9 @@ impl<C: Core> Elab<C> {
         let rt = &meta.rt;
         let state = rt.host.core_state.borrow();
         let Some(state) = state.as_ref() else { return false };
-        state.borrow().with_value(rt, |st| env::hidden(rt, env::Env::lean(st.env()), n))
+        state.borrow().with_value(rt, |st| {
+            env::off_branch(rt, env::Env::lean(st.env()), n)
+        })
     }
 
     /// Lean's `compileDecls` on the definitions the command compiles (`compile_queue`), now in the environment: in a

@@ -1418,18 +1418,19 @@ pub(crate) fn same_header_input(a: &[u8], b: &[u8], examined: usize) -> bool {
 pub(crate) fn parse_header<'a, I>(
     input: &'a str, import: impl FnMut(&[&'a str], bool, bool, bool) -> I,
 ) -> Result<(bool, Vec<I>, usize), (usize, &'static str)> {
-    let mut s = HeaderState {
-        input, import, pos: 0, examined: 0, imports: Vec::new(), prefix: "", parts: smallvec::SmallVec::new(),
-        bad_modifier: false, error: None, is_module: false, is_meta: false, is_exported: false, import_all: false,
-    };
-    s.whitespace();
-    if s.error.is_none() { s.header(); }
+    let s = HeaderState::read(input, import);
     let bytes = s.examined.max(s.pos.saturating_add(1)).min(input.len());
     crate::units::blocks(crate::units::Path::Scan, bytes);
     match s.error {
         Some(e) => Err((s.pos, e)),
         None => Ok((s.is_module, s.imports, bytes)),
     }
+}
+
+/// Whether `input` is a header that imports a module other than Init, with comments, and nothing else.
+pub(crate) fn only_imports(input: &str) -> bool {
+    let s = HeaderState::read(input, |parts, _, _, _| parts != ["Init"]);
+    s.error.is_none() && s.at_end(s.pos) && s.imports.contains(&true)
 }
 
 /// `ParseImports.State`.
@@ -1454,6 +1455,17 @@ struct HeaderState<'a, F, I> {
 }
 
 impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
+    /// The state after the header of `input`.
+    fn read(input: &'a str, import: F) -> Self {
+        let mut s = HeaderState {
+            input, import, pos: 0, examined: 0, imports: Vec::new(), prefix: "", parts: smallvec::SmallVec::new(),
+            bad_modifier: false, error: None, is_module: false, is_meta: false, is_exported: false, import_all: false,
+        };
+        s.whitespace();
+        if s.error.is_none() { s.header(); }
+        s
+    }
+
     /// The character at byte position `i` (Lean's `String.Pos.Raw.get`: `default`, `'A'`, at the end).
     fn at(&self, i: usize) -> char {
         self.input[i..].chars().next().unwrap_or('A')
@@ -2738,10 +2750,10 @@ fn resolve_from_meta_with_kept(
                 } else if s.exe_inputs {
                     Some((s.pkg_base_name.clone(), s.lib_name.clone()))
                 } else {
-                    find_ws_lib(name).and_then(|li| {
-                        let lib = &meta.libs[li];
-                        lib.has_natives.then(|| (lib.pkg_base_name.clone(), lib.name.clone()))
-                    })
+                    // An executable's root that a library of its package has too: another package's may have one of the name.
+                    let parts = split_lean_name(name);
+                    parsed_libs.iter().find(|l| l.lib.pkg_base_name == s.pkg_base_name && l.is_buildable_module(&parts))
+                        .and_then(|l| l.lib.has_natives.then(|| (l.lib.pkg_base_name.clone(), l.lib.name.clone())))
                 }
             }
             ModRef::Lib(i) => {
@@ -3146,8 +3158,26 @@ fn find_target_module<'a>(
     None
 }
 
+/// The module `mod_name` of the package `package`, its assigned name (`Lake.Workspace.findPackageByName?`), as [`find_target_module`] has it, when nothing else of the workspace may have one of the name:
+/// no other package, nor two libraries or executables of this one, of which a target of the package may have built either's.
+fn only_target_module<'a>(
+    catalog: &'a WorkspaceCatalog,
+    parsed_libs: &[ParsedLib<'a>],
+    package: &str,
+    mod_name: &str,
+) -> Option<(String, SeedModuleMeta)> {
+    let parts = split_lean_name(mod_name);
+    let mut of = parsed_libs.iter().filter(|l| l.is_buildable_module(&parts)).map(|l| &l.lib.pkg_base_name)
+        .chain(catalog.exes.iter().filter(|e| e.root.name == mod_name).map(|e| &e.pkg_base_name));
+    let (Some(owner), None) = (of.next(), of.next()) else { return None };
+    let mut packages = catalog.packages.iter().filter(|pkg| pkg.base_name == *owner);
+    let pkg = packages.next().filter(|pkg| pkg.base_name == package);
+    if pkg.is_none() || packages.next().is_some() { return None; }
+    find_target_module(catalog, parsed_libs, mod_name)
+}
+
 /// Resolve `targets` directly from a validated [`WorkspaceCatalog`] in pure Rust, returning `Fallback` for any
-/// target syntax (facets `:`, `@pkg`, `pkg/target`, custom targets, non-ASCII escaped names, unknown bare names)
+/// target syntax (facets `:`, `@pkg` but for `@pkg/+Mod`, `pkg/target`, custom targets, non-ASCII escaped names, unknown bare names)
 /// that should be handled authoritatively by `LakeOptions meta`.
 pub fn resolve_targets_from_catalog(
     catalog: &WorkspaceCatalog,
@@ -3160,6 +3190,7 @@ pub fn resolve_targets_from_catalog(
     }
     let parsed_libs: Vec<ParsedLib<'_>> = catalog.libs.iter().map(ParsedLib::new).collect();
     let mut resolved_targets: Vec<Target> = Vec::new();
+    let mut names_packages = false;
     // The library targets whose default facets build no IR (`elabArts` alone).
     let mut elab_only_libs: Vec<usize> = Vec::new();
     let mut seed_modules: Vec<SeedModuleMeta> = Vec::new();
@@ -3223,8 +3254,18 @@ pub fn resolve_targets_from_catalog(
             return CatalogResolve::Fallback;
         };
         for spec in targets {
-            if spec.is_empty() || spec.starts_with('@') {
+            if spec.is_empty() {
                 return CatalogResolve::Fallback;
+            }
+            if let Some(rest) = spec.strip_prefix('@') {
+                // A module of a package, when no other may have one of its name: two of a name are Lake's to tell apart.
+                let of_package = rest.split_once("/+").filter(|(_, module)| !module.contains(':') && is_plain_name(module))
+                    .and_then(|(package, module)| only_target_module(catalog, &parsed_libs, package, module));
+                let Some((mod_name, seed)) = of_package else { return CatalogResolve::Fallback };
+                push_seed(&seed, &mut seed_modules, &mut seen_seeds);
+                resolved_targets.push(Target { target: mod_name.clone(), modules: vec![mod_name], exe: None });
+                names_packages = true;
+                continue;
             }
             if let Some(rest) = spec.strip_prefix('+') {
                 if rest.contains(':') || !is_plain_name(rest) {
@@ -3379,6 +3420,11 @@ pub fn resolve_targets_from_catalog(
     };
     match resolve_from_meta_with_kept(meta, kept_path, cwd, Some((resolve_started, kept_names, kept_abs, kept_cap, kept_stat)), captured) {
         Ok((plan, scanned)) => {
+            // Of a plan for modules that are named with their packages, each module of a dependency is its package's alone too: an
+            // import names no package, and the plan has one file and one package of a name.
+            let sole = |m: &Module| m.package == catalog.root
+                || m.package.as_deref().is_some_and(|package| only_target_module(catalog, &parsed_libs, package, &m.name).is_some());
+            if names_packages && !plan.modules.iter().all(sole) { return CatalogResolve::Fallback; }
             let plan_bytes = serde_json::to_vec(&plan).expect("serialize build plan");
             CatalogResolve::Resolved { plan, plan_bytes, scanned, listed_dirs, checked_paths, real_paths }
         }
@@ -3408,11 +3454,21 @@ fn canonical(deps: Vec<&Module>) -> Vec<&Module> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lake_imports, line_col, parse_imports};
+    use super::{lake_imports, line_col, only_imports, parse_imports};
 
     fn imports(input: &str) -> (bool, Vec<(String, &'static str)>) {
         let (module, is) = parse_imports(input).unwrap_or_else(|e| panic!("{e:?}"));
         (module, is.iter().map(|i| (i.module.clone(), i.flags())).collect())
+    }
+
+    #[test]
+    fn a_file_of_imports_and_comments_only_imports() {
+        for text in ["import A", "-- one\nimport A.B\nimport «C d».E -- two\n", "/- a /- nested -/ comment -/ module\npublic import A\npublic meta import all B\n\n"] {
+            assert!(only_imports(text), "{text}");
+        }
+        for text in ["", "-- nothing\n", "import A\n#eval 1", "import A\n/-! A page. -/", "import A\n/-- doc -/", "import A\nopen A", "import", "public", "import A /- open", "import 1"] {
+            assert!(!only_imports(text), "{text}");
+        }
     }
 
     /// A build whose trace names no source is of the source there is only in a pinned checkout, and when it is newer.
@@ -4487,7 +4543,7 @@ mod tests {
                 {
                     "pkgId": "ws",
                     "pkgBaseName": "ws",
-                    "pkgKeyName": "ws",
+                    "pkgKeyName": "ws.0",
                     "pkgPrettyName": "ws",
                     "pkgDir": tmp.display().to_string(),
                     "name": "LibA",
@@ -4505,7 +4561,7 @@ mod tests {
                 {
                     "pkgId": "ws",
                     "pkgBaseName": "ws",
-                    "pkgKeyName": "ws",
+                    "pkgKeyName": "ws.0",
                     "pkgPrettyName": "ws",
                     "pkgDir": tmp.display().to_string(),
                     "name": "LibB",
@@ -4523,7 +4579,7 @@ mod tests {
                 {
                     "pkgId": "dep",
                     "pkgBaseName": "dep",
-                    "pkgKeyName": "dep",
+                    "pkgKeyName": "dep.1",
                     "pkgPrettyName": "dep",
                     "pkgDir": tmp.join("dep").display().to_string(),
                     "name": "Dep",
@@ -4541,7 +4597,7 @@ mod tests {
             "exes": [
                 {
                     "pkgBaseName": "ws",
-                    "pkgKeyName": "ws",
+                    "pkgKeyName": "ws.0",
                     "name": "exeSecond",
                     "file": tmp.join(".lake/build/bin/exeSecond").display().to_string(),
                     "rootSrcStem": tmp.join("exe2/SharedMain").display().to_string(),
@@ -4551,7 +4607,7 @@ mod tests {
                         "relFile": "exe2/SharedMain.lean",
                         "pkgId": "ws",
                         "pkgBaseName": "ws",
-                        "pkgKeyName": "ws",
+                        "pkgKeyName": "ws.0",
                         "pkgPrettyName": "ws",
                         "libName": "exeSecond",
                         "settings": [["autoImplicit", true]],
@@ -4565,7 +4621,7 @@ mod tests {
                 },
                 {
                     "pkgBaseName": "ws",
-                    "pkgKeyName": "ws",
+                    "pkgKeyName": "ws.0",
                     "name": "exeFirst",
                     "file": tmp.join(".lake/build/bin/exeFirst").display().to_string(),
                     "rootSrcStem": tmp.join("exe1/SharedMain").display().to_string(),
@@ -4575,7 +4631,7 @@ mod tests {
                         "relFile": "exe1/SharedMain.lean",
                         "pkgId": "ws",
                         "pkgBaseName": "ws",
-                        "pkgKeyName": "ws",
+                        "pkgKeyName": "ws.0",
                         "pkgPrettyName": "ws",
                         "libName": "exeFirst",
                         "settings": [["autoImplicit", false]],
@@ -4589,8 +4645,8 @@ mod tests {
                 }
             ],
             "packages": [
-                {"baseName": "ws", "keyName": "ws", "dir": tmp.to_str().unwrap(), "leanLibDir": tmp.join(".lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join(".lake/build/ir").to_str().unwrap(), "defaultTargets": ["LibB"], "customTargets": []},
-                {"baseName": "dep", "keyName": "dep", "dir": tmp.join("dep").to_str().unwrap(), "leanLibDir": tmp.join("dep/.lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join("dep/.lake/build/ir").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
+                {"baseName": "ws", "keyName": "ws.0", "dir": tmp.to_str().unwrap(), "leanLibDir": tmp.join(".lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join(".lake/build/ir").to_str().unwrap(), "defaultTargets": ["LibB"], "customTargets": []},
+                {"baseName": "dep", "keyName": "dep.1", "dir": tmp.join("dep").to_str().unwrap(), "leanLibDir": tmp.join("dep/.lake/build/lib/lean").to_str().unwrap(), "irDir": tmp.join("dep/.lake/build/ir").to_str().unwrap(), "defaultTargets": ["Dep"], "customTargets": []}
             ],
             "env": [],
             "rootLeanOptions": [],
@@ -4672,6 +4728,43 @@ mod tests {
 
         // 6. Root exe seed order with `dependencies.txt`: `exeFirst` (declared first in `ws.root.leanExes`,
         // imports `Dep.Base`) must be seeded before `exeSecond` (declared second, does NOT import `Dep.Base`).
+        // A module named with its package resolves here when nothing else has one of the name, and no import of its plan's either.
+        let of = |catalog: &WorkspaceCatalog, spec: &str| match resolve_targets_from_catalog(catalog, &[spec.to_owned()], &no_kept, &tmp) {
+            CatalogResolve::Resolved { plan, .. } => Some(plan.modules.iter().map(|m| (m.name.clone(), m.package.clone().unwrap())).collect::<Vec<_>>()),
+            CatalogResolve::Fallback => None,
+            _ => panic!("{spec}: neither resolved nor Lake's"),
+        };
+        let base = ("Dep.Base".to_string(), "dep".to_string());
+        assert_eq!(of(&catalog, "@dep/+Dep.Base").unwrap(), std::slice::from_ref(&base));
+        // Two libraries of `ws` have Foo.Bar: its default target builds the one's, and the name alone means the other's.
+        for spec in ["@ws/+Foo.Bar", "@ws/+Dep.Base", "@dep/+Foo.Bar", "@dep/+Dep.Base:olean", "@none/+Dep.Base", "@dep.1/+Dep.Base", "@dep", "@ws/+SharedMain"] {
+            assert!(of(&catalog, spec).is_none(), "expected Fallback for `{spec}`");
+        }
+        // `dep` has an executable of a root that the workspace's library has a module of, and a module that imports it.
+        std::fs::write(tmp.join("dep/Dep/Uses.lean"), "import Foo.Sibling\n").unwrap();
+        let mut two = catalog.clone();
+        two.root = Some("other".into());
+        two.libs.remove(1);
+        assert_eq!(of(&two, "@ws/+Foo.Bar").unwrap(), [("Foo.Bar".to_string(), "ws".to_string())]);
+        assert!(of(&two, "@dep/+Dep.Uses").unwrap().contains(&("Foo.Sibling".to_string(), "ws".to_string())));
+        let mut exe = two.exes[0].clone();
+        (exe.pkg_base_name, exe.pkg_key_name, exe.root.name) = ("dep".into(), "dep.1".into(), "Foo.Sibling".into());
+        (exe.root.pkg_id, exe.root.pkg_base_name, exe.root.pkg_key_name) = (Some("dep".into()), "dep".into(), "dep.1".into());
+        two.exes.push(exe);
+        assert!(of(&two, "@dep/+Foo.Sibling").is_none() && of(&two, "@ws/+Foo.Sibling").is_none());
+        assert_eq!(of(&two, "@dep/+Dep.Base").unwrap(), [base]);
+        // Its executable takes nothing of that library's native code.
+        two.exes[2].name = "depexe".into();
+        two.libs[0].has_natives = true;
+        match resolve_targets_from_catalog(&two, &["depexe".to_string()], &no_kept, &tmp) {
+            CatalogResolve::Resolved { plan, .. } => assert!(plan.modules.iter().any(|m| m.name == "Foo.Sibling" && m.package.as_deref() == Some("dep")) && plan.natives.is_empty()),
+            _ => panic!("expected depexe resolution"),
+        }
+        assert!(of(&two, "@dep/+Dep.Uses").is_none(), "an import that two packages have");
+        // Of the workspace's own modules none enters the cache: a dependency's import of one is no reason to ask Lake.
+        two.root = Some("ws".into());
+        assert!(of(&two, "@dep/+Dep.Uses").is_some());
+
         // Remove `srcB/Foo/Bar.lean`'s import of `Dep.Base` so `Dep.Base` is kept ONLY if `exeFirst` seeds `SharedMain`.
         std::fs::write(tmp.join("srcB/Foo/Bar.lean"), "def fromB := 2\n").unwrap();
         match resolve_targets_from_catalog(&catalog, &[tmp.join("srcA/Foo/Sibling.lean").display().to_string()], &with_kept, &tmp) {

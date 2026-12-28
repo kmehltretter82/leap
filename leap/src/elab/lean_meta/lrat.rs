@@ -1,5 +1,14 @@
-//! Binary and text certificate parsing and text serialization from Std/Tactic/BVDecide/LRAT/Parser.lean.
-//! The checker receives the same Lean actions, including the pivot and all resolution hints.
+//! Native implementations of untrusted LRAT/CNF/process hot paths for `bv_decide`:
+//! - `Std.Tactic.BVDecide.LRAT.parseLRATProof` and `lratProofToString` (`Std/Tactic/BVDecide/LRAT/Parser.lean`),
+//! - `Lean.Meta.Tactic.BVDecide.LRAT.trim` (`Lean/Meta/Tactic/BVDecide/LRAT/Trim.lean`),
+//! - `Lean.Meta.Tactic.BVDecide.LratCert.ofFile` (`Lean/Meta/Tactic/BVDecide/LRAT/Cert.lean`), fusing read+parse+trim+format
+//!   in flat Rust arrays when `trace.Meta.Tactic.sat` and `trace.profiler` are disabled,
+//! - `Lean.Meta.Tactic.BVDecide.External.runInterruptible` (`Lean/Meta/Tactic/BVDecide/External.lean`), awaiting child exit
+//!   directly on its condition variable instead of exponential `IO.sleep` polling,
+//! - `Std.Sat.CNF.dimacs` (`Std/Sat/CNF/Dimacs.lean`).
+//!
+//! The final certificate check (`Std.Tactic.BVDecide.Reflect.verifyCert` / `Std.Tactic.BVDecide.LRAT.Internal.check`)
+//! is not overridden here and runs Lean's own proved checker on the certificate.
 #![forbid(unsafe_code)]
 
 use super::MetaHost;
@@ -7,15 +16,27 @@ use crate::core::Core;
 use lean_rt::containers::Int;
 use lean_rt::interp::Rt;
 use lean_rt::obj::{Any, Obj, Ref};
+use lean_rt::prims::io::{InterruptibleOutcome, run_interruptible_process};
+use lean_rt::typed::Erased;
 use lean_rt::view::{Array, Nat, Prod, Str};
-use lean_rt::views::{Except, LratAction, LratActionView};
-use num_bigint::BigInt;
+use lean_rt::views::{
+    BvTimedOut, CnfClause, CoreContext, CoreState, EstOut, EstOutView, Except, IoProcessOutput,
+    IoSpawnArgs, IoStdioConfig, LratAction, LratActionView,
+};
+use num_bigint::{BigInt, BigUint, Sign};
+use rustc_hash::FxHashMap;
+use std::time::Duration;
 
 type Action = LratAction<Array<Any>, Nat>;
 type Ids = Array<Nat>;
 type Resolution = Prod<Nat, Ids>;
 type Proof = Array<Action>;
+type Cnf = Array<CnfClause<Nat>>;
 type Parsed<T> = Result<T, std::borrow::Cow<'static, str>>;
+
+// ---------------------------------------------------------------------------
+// 1. LRAT parser and serializer (Lean `Obj` and flat Rust representations)
+// ---------------------------------------------------------------------------
 
 fn add(id: Obj<Nat>, clause: Obj<Array<Any>>, rup: Obj<Ids>, rat: Obj<Array<Resolution>>) -> Parsed<Obj<Action>> {
     let Some(first) = clause.borrow().get(0) else {
@@ -34,7 +55,7 @@ fn add(id: Obj<Nat>, clause: Obj<Array<Any>>, rup: Obj<Ids>, rat: Obj<Array<Reso
     } else {
         let n = first.big();
         let (sign, magnitude) = n.into_parts();
-        (Obj::of_big(magnitude.into()), sign == num_bigint::Sign::Plus)
+        (Obj::of_big(magnitude.into()), sign == Sign::Plus)
     };
     let pivot = Obj::pair(magnitude, Obj::bool_of(positive).erase());
     Ok(Obj::add_rat(id, clause, pivot, rup, rat))
@@ -53,22 +74,43 @@ fn finish<T>(items: &mut Vec<Obj<T>>) -> Obj<Array<T>> {
     if items.is_empty() { Obj::empty() } else { Obj::array_of(items.drain(..)) }
 }
 
+/// Arbitrary-precision nonnegative integer (`Nat`), compact for the common `usize` case.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Atom {
+    Small(usize),
+    Big(Box<BigUint>),
+}
+
+impl Atom {
+    #[inline]
+    fn from_big_uint(mag: BigUint) -> Self {
+        if let Ok(x) = usize::try_from(&mag) {
+            Atom::Small(x)
+        } else {
+            Atom::Big(Box::new(mag))
+        }
+    }
+}
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl Parser<'_> {
+    #[inline]
     fn peek(&self) -> Parsed<u8> {
         self.bytes.get(self.pos).copied().ok_or_else(|| "unexpected end of input".into())
     }
 
+    #[inline]
     fn take(&mut self) -> Parsed<u8> {
         let b = self.peek()?;
         self.pos += 1;
         Ok(b)
     }
 
+    #[inline]
     fn skip(&mut self, b: u8) -> Parsed<()> {
         if self.peek()? != b {
             return Err(format!("expected: '{b}'").into());
@@ -93,20 +135,27 @@ impl Parser<'_> {
             } else {
                 actions = actions.push(self.text_action(&mut lists)?);
             }
-            // skipByteChar LF <|> skipString CRLF reports the second alternative's mismatch.
-            if self.peek()? == b'\n' {
-                self.pos += 1;
-            } else {
-                for want in [b'\r', b'\n'] {
-                    let got = self.peek()?;
-                    if got != want {
-                        return Err(format!("expected byte {want}, got {got}").into());
-                    }
-                    self.pos += 1;
-                }
-            }
+            self.skip_newline()?;
         }
         Ok(actions)
+    }
+
+    #[inline]
+    fn skip_newline(&mut self) -> Parsed<()> {
+        // skipByteChar LF <|> skipString CRLF reports the second alternative's mismatch.
+        if self.peek()? == b'\n' {
+            self.pos += 1;
+            Ok(())
+        } else {
+            for want in [b'\r', b'\n'] {
+                let got = self.peek()?;
+                if got != want {
+                    return Err(format!("expected byte {want}, got {got}").into());
+                }
+                self.pos += 1;
+            }
+            Ok(())
+        }
     }
 
     fn binary_lit(&mut self) -> Parsed<i64> {
@@ -209,6 +258,7 @@ impl Parser<'_> {
     }
 
     // many (attempt p). A failed attempt leaves the iterator at the start of the item.
+    #[inline]
     fn attempt<T>(&mut self, p: impl FnOnce(&mut Self) -> Parsed<T>) -> Option<T> {
         let pos = self.pos;
         match p(self) {
@@ -257,6 +307,7 @@ impl Parser<'_> {
         self.skip(b'0')?;
         add(id, clause, rup, finish(&mut lists.rat))
     }
+
 }
 
 fn id(out: &mut impl FnMut(&str), n: Ref<Nat>) {
@@ -320,11 +371,973 @@ fn print_actions(actions: Ref<Proof>, out: &mut impl FnMut(&str)) {
 }
 
 fn serialize(actions: Ref<Proof>) -> Obj<Str> {
-    // Count with the same printer, then fill one Lean string without a second certificate-sized buffer.
-    let mut bytes = 0usize;
-    print_actions(actions, &mut |s| bytes = bytes.checked_add(s.len()).expect("certificate size"));
-    Obj::string_from_parts(bytes, |mut out| print_actions(actions, &mut out))
+    let mut buf = Vec::with_capacity(actions.len().saturating_mul(24));
+    print_actions(actions, &mut |s| buf.extend_from_slice(s.as_bytes()));
+    Obj::string_of_ascii(&buf)
 }
+
+// ---------------------------------------------------------------------------
+// 2. Native LRAT trimmer (`Lean.Meta.Tactic.BVDecide.LRAT.trim`)
+// ---------------------------------------------------------------------------
+
+enum TrimOutcome {
+    Ok(Obj<Proof>),
+    Err(&'static str),
+    Fallback,
+}
+
+/// Exact port of `Lean.Meta.Tactic.BVDecide.LRAT.trim` (`Lean/Meta/Tactic/BVDecide/LRAT/Trim.lean`),
+/// returning [`TrimOutcome::Fallback`] on oversized IDs or malformed step references so Lean's own
+/// implementation handles every edge case without aborting.
+fn trim_lean_proof(proof: Ref<'_, Proof>) -> TrimOutcome {
+    let n = proof.len();
+    let mut initial_id: Option<usize> = None;
+    for i in 0..n {
+        let act = proof.get(i).unwrap();
+        let id = match act.view() {
+            LratActionView::AddEmpty(a) => Some(a.id_()),
+            LratActionView::AddRup(a) => Some(a.id_()),
+            LratActionView::AddRat(a) => Some(a.id_()),
+            LratActionView::Del(_) => None,
+        };
+        if let Some(id) = id {
+            let Some(v) = id.small() else { return TrimOutcome::Fallback; };
+            initial_id = Some(v);
+            break;
+        }
+    }
+    let Some(initial_id) = initial_id else {
+        return TrimOutcome::Err("LRAT proof doesn't contain a proper first proof step.");
+    };
+
+    let mut empty_id: Option<usize> = None;
+    for i in (0..n).rev() {
+        if let LratActionView::AddEmpty(a) = proof.get(i).unwrap().view() {
+            let Some(v) = a.id_().small() else { return TrimOutcome::Fallback; };
+            empty_id = Some(v);
+            break;
+        }
+    }
+    let Some(empty_id) = empty_id else {
+        return TrimOutcome::Err("LRAT proof doesn't contain the empty clause.");
+    };
+    if empty_id < initial_id {
+        return TrimOutcome::Fallback;
+    }
+
+    // Build `id -> index in proof` map (later overwrites earlier, matching `HashMap.insert`).
+    let mut by_id: FxHashMap<usize, usize> = FxHashMap::with_capacity_and_hasher(n, Default::default());
+    for i in 0..n {
+        let act = proof.get(i).unwrap();
+        let step_id = match act.view() {
+            LratActionView::AddEmpty(a) => Some(a.id_()),
+            LratActionView::AddRup(a) => Some(a.id_()),
+            LratActionView::AddRat(a) => Some(a.id_()),
+            LratActionView::Del(_) => None,
+        };
+        if let Some(id) = step_id {
+            let Some(sid) = id.small() else { return TrimOutcome::Fallback; };
+            by_id.insert(sid, i);
+        }
+    }
+    let proof_count = by_id.len();
+    let Some(last_use_len) = initial_id.checked_add(proof_count).filter(|&len| len <= DENSE_LIMIT) else {
+        return TrimOutcome::Fallback;
+    };
+    if empty_id - initial_id >= proof_count || proof_count > DENSE_LIMIT {
+        return TrimOutcome::Fallback;
+    }
+    let mut used = vec![false; proof_count];
+    let mut last_use = vec![-1i64; last_use_len];
+    let mut mapped = vec![0usize; proof_count];
+
+    let update_last_use = |last_use: &mut [i64], hint: usize, user: usize| -> bool {
+        let Some(slot) = last_use.get_mut(hint) else {
+            return false;
+        };
+        let u = user as i64;
+        if u > *slot {
+            *slot = u;
+        }
+        true
+    };
+
+    // DFS use-def analysis from `empty_id`.
+    let mut worklist = vec![empty_id];
+    while let Some(cur_id) = worklist.pop() {
+        let idx = cur_id.saturating_sub(initial_id);
+        if used.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if cur_id >= initial_id {
+            let Some(slot) = used.get_mut(idx) else {
+                return TrimOutcome::Fallback;
+            };
+            *slot = true;
+        }
+        let Some(&pos) = by_id.get(&cur_id) else {
+            if cur_id >= initial_id {
+                return TrimOutcome::Fallback;
+            }
+            continue;
+        };
+        match proof.get(pos).unwrap().view() {
+            LratActionView::AddEmpty(a) => {
+                for h in a.rup_hints().iter() {
+                    let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                    if !update_last_use(&mut last_use, hv, cur_id) {
+                        return TrimOutcome::Fallback;
+                    }
+                    worklist.push(hv);
+                }
+            }
+            LratActionView::AddRup(a) => {
+                for h in a.rup_hints().iter() {
+                    let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                    if !update_last_use(&mut last_use, hv, cur_id) {
+                        return TrimOutcome::Fallback;
+                    }
+                    worklist.push(hv);
+                }
+            }
+            LratActionView::AddRat(a) => {
+                let mut rat_flat = Vec::new();
+                for h in a.rup_hints().iter() {
+                    let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                    if !update_last_use(&mut last_use, hv, cur_id) {
+                        return TrimOutcome::Fallback;
+                    }
+                }
+                for rh in a.rat_hints().iter() {
+                    let Some(a_id) = rh.fst().small() else { return TrimOutcome::Fallback; };
+                    if !update_last_use(&mut last_use, a_id, cur_id) {
+                        return TrimOutcome::Fallback;
+                    }
+                    rat_flat.push(a_id);
+                    for h in rh.snd().iter() {
+                        let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                        if !update_last_use(&mut last_use, hv, cur_id) {
+                            return TrimOutcome::Fallback;
+                        }
+                        rat_flat.push(hv);
+                    }
+                }
+                worklist.extend(rat_flat);
+                for h in a.rup_hints().iter() {
+                    let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                    worklist.push(hv);
+                }
+            }
+            LratActionView::Del(_) => {}
+        }
+    }
+
+    let map_ident = |mapped: &[usize], ident: usize| -> Option<usize> {
+        if ident < initial_id {
+            Some(ident)
+        } else {
+            mapped.get(ident - initial_id).copied()
+        }
+    };
+
+    let mut next_mapped = initial_id;
+    let mut new_proof: Vec<Obj<Action>> = Vec::new();
+    let mut del_buf: Vec<Obj<Nat>> = Vec::new();
+    let mut rup_buf: Vec<Obj<Nat>> = Vec::new();
+    let mut rat_buf: Vec<Obj<Resolution>> = Vec::new();
+
+    for cur_id in initial_id..=empty_id {
+        let idx = cur_id - initial_id;
+        if !used.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(slot) = mapped.get_mut(idx) {
+            *slot = next_mapped;
+        }
+        let Some(pos) = by_id.remove(&cur_id) else {
+            return TrimOutcome::Fallback;
+        };
+        let step = proof.get(pos).unwrap();
+        del_buf.clear();
+        let new_step = match step.view() {
+            LratActionView::AddEmpty(a) => {
+                rup_buf.clear();
+                for h in a.rup_hints().iter() {
+                    let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                    let Some(mh) = map_ident(&mapped, hv) else { return TrimOutcome::Fallback; };
+                    rup_buf.push(Obj::small(mh));
+                }
+                Obj::add_empty(Obj::small(next_mapped), finish(&mut rup_buf))
+            }
+            LratActionView::AddRup(a) => {
+                rup_buf.clear();
+                for h in a.rup_hints().iter() {
+                    let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                    let Some(mh) = map_ident(&mapped, hv) else { return TrimOutcome::Fallback; };
+                    if cur_id != empty_id && last_use.get(hv).copied().unwrap_or(-1) == cur_id as i64 {
+                        del_buf.push(Obj::small(mh));
+                    }
+                    rup_buf.push(Obj::small(mh));
+                }
+                Obj::add_rup(Obj::small(next_mapped), a.c().to_owned(), finish(&mut rup_buf))
+            }
+            LratActionView::AddRat(a) => {
+                rup_buf.clear();
+                for h in a.rup_hints().iter() {
+                    let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                    let Some(mh) = map_ident(&mapped, hv) else { return TrimOutcome::Fallback; };
+                    if cur_id != empty_id && last_use.get(hv).copied().unwrap_or(-1) == cur_id as i64 {
+                        del_buf.push(Obj::small(mh));
+                    }
+                    rup_buf.push(Obj::small(mh));
+                }
+                let rup_arr = finish(&mut rup_buf);
+                rat_buf.clear();
+                for rh in a.rat_hints().iter() {
+                    let Some(a_id) = rh.fst().small() else { return TrimOutcome::Fallback; };
+                    let Some(ma) = map_ident(&mapped, a_id) else { return TrimOutcome::Fallback; };
+                    if cur_id != empty_id && last_use.get(a_id).copied().unwrap_or(-1) == cur_id as i64 {
+                        del_buf.push(Obj::small(ma));
+                    }
+                    rup_buf.clear();
+                    for h in rh.snd().iter() {
+                        let Some(hv) = h.small() else { return TrimOutcome::Fallback; };
+                        let Some(mh) = map_ident(&mapped, hv) else { return TrimOutcome::Fallback; };
+                        if cur_id != empty_id && last_use.get(hv).copied().unwrap_or(-1) == cur_id as i64 {
+                            del_buf.push(Obj::small(mh));
+                        }
+                        rup_buf.push(Obj::small(mh));
+                    }
+                    rat_buf.push(Obj::pair(Obj::small(ma), finish(&mut rup_buf)));
+                }
+                Obj::add_rat(
+                    Obj::small(next_mapped),
+                    a.c().to_owned(),
+                    a.pivot().to_owned(),
+                    rup_arr,
+                    finish(&mut rat_buf),
+                )
+            }
+            LratActionView::Del(_) => return TrimOutcome::Fallback,
+        };
+        new_proof.push(new_step);
+        if !del_buf.is_empty() {
+            new_proof.push(Obj::<Action>::del(finish(&mut del_buf)));
+        }
+        next_mapped += 1;
+    }
+    TrimOutcome::Ok(finish(&mut new_proof))
+}
+
+// ---------------------------------------------------------------------------
+// 4. Native DIMACS formatter (`Std.Sat.CNF.dimacs`)
+// ---------------------------------------------------------------------------
+
+fn print_dimacs_body(cnf: Ref<'_, Cnf>, out: &mut impl FnMut(&str)) -> Atom {
+    let mut max_lit = Atom::Small(0);
+    let mut buf = itoa::Buffer::new();
+    for c in cnf.iter() {
+        let atoms = c.atoms();
+        let pols = c.polarities();
+        let pol_bytes = pols.as_slice();
+        let n = atoms.len();
+        for i in 0..n {
+            let nat = atoms.get(i).expect("clause atom");
+            let pol = pol_bytes.get(i).copied().unwrap_or(0) != 0;
+            if let Some(x) = nat.small() {
+                if let Atom::Small(m) = max_lit {
+                    if x > m {
+                        max_lit = Atom::Small(x);
+                    }
+                }
+                if !pol {
+                    out("-");
+                }
+                if let Some(xp1) = x.checked_add(1) {
+                    out(buf.format(xp1));
+                } else {
+                    let big = BigUint::from(x) + 1u8;
+                    out(&big.to_string());
+                }
+            } else {
+                let (_, mag) = nat.big().into_parts();
+                let cur = Atom::from_big_uint(mag.clone());
+                if cur > max_lit {
+                    max_lit = cur;
+                }
+                if !pol {
+                    out("-");
+                }
+                let big = mag + 1u8;
+                out(&big.to_string());
+            }
+            out(" ");
+        }
+        out("0\n");
+    }
+    max_lit
+}
+
+fn cnf_dimacs(cnf: Ref<'_, Cnf>) -> Obj<Str> {
+    let mut body = Vec::with_capacity(cnf.len().saturating_mul(16));
+    let max_lit = print_dimacs_body(cnf, &mut |s| body.extend_from_slice(s.as_bytes()));
+    let num_vars = match max_lit {
+        Atom::Small(x) => match x.checked_add(1) {
+            Some(v) => v.to_string(),
+            None => (BigUint::from(x) + 1u8).to_string(),
+        },
+        Atom::Big(b) => (b.as_ref() + 1u8).to_string(),
+    };
+    let header = format!("p cnf {num_vars} {}\n", cnf.len());
+    let total = header.len().checked_add(body.len()).expect("DIMACS total size");
+    let body_str = std::str::from_utf8(&body).expect("DIMACS body is ASCII");
+    Obj::string_from_parts(total, |mut out| {
+        out(&header);
+        out(body_str);
+    })
+}
+
+#[inline]
+fn eat_eol(bytes: &[u8], pos: &mut usize) -> bool {
+    if *pos < bytes.len() && bytes[*pos] == b'\r' {
+        *pos += 1;
+    }
+    if *pos < bytes.len() && bytes[*pos] == b'\n' {
+        *pos += 1;
+        true
+    } else {
+        false
+    }
+}
+
+#[inline]
+fn parse_text_u32_pos(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+    let start = *pos;
+    if start >= bytes.len() || !matches!(bytes[start], b'1'..=b'9') {
+        return None;
+    }
+    let mut v: u32 = (bytes[start] - b'0') as u32;
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        v = v.checked_mul(10)?.checked_add((bytes[i] - b'0') as u32)?;
+        i += 1;
+    }
+    *pos = i;
+    Some(v)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Flat u32 fused `LratCert.ofFile` (zero intermediate Lean `IntAction` objs)
+// ---------------------------------------------------------------------------
+
+/// Dense threshold for flat `Vec` ID tables in `FlatProof::trim`; larger IDs fall back to Lean.
+const DENSE_LIMIT: usize = 16_777_216;
+
+enum FlatStep {
+    AddEmpty { id: u32, rup: (u32, u32) },
+    AddRup { id: u32, clause: (u32, u32), rup: (u32, u32) },
+    AddRat { id: u32, clause: (u32, u32), rup: (u32, u32), rat: (u32, u32) },
+    Del { ids: (u32, u32) },
+}
+
+struct FlatProof {
+    steps: Vec<FlatStep>,
+    lits: Vec<i32>,
+    hints: Vec<u32>,
+    rat_pairs: Vec<(u32, u32, u32)>,
+}
+
+impl FlatProof {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > u32::MAX as usize {
+            return None;
+        }
+        let mut out = FlatProof {
+            steps: Vec::with_capacity(bytes.len() / 16 + 16),
+            lits: Vec::with_capacity(bytes.len() / 8 + 16),
+            hints: Vec::with_capacity(bytes.len() / 4 + 16),
+            rat_pairs: Vec::new(),
+        };
+        if matches!(bytes[0], b'a' | b'd') {
+            out.parse_binary(bytes)?;
+        } else {
+            out.parse_text(bytes)?;
+        }
+        Some(out)
+    }
+
+    fn parse_binary(&mut self, bytes: &[u8]) -> Option<()> {
+        let mut pos = 0usize;
+        let len = bytes.len();
+        let read_u32 = |pos: &mut usize| -> Option<u32> {
+            let mut acc: u64 = 0;
+            let mut shift = 0u32;
+            loop {
+                if *pos >= len || shift >= 35 {
+                    return None;
+                }
+                let b = bytes[*pos];
+                *pos += 1;
+                acc |= ((b & 0x7f) as u64) << shift;
+                if b < 0x80 {
+                    break;
+                }
+                shift += 7;
+            }
+            if acc == 0 || acc > u32::MAX as u64 {
+                return None;
+            }
+            Some(acc as u32)
+        };
+        let read_lit = |pos: &mut usize| -> Option<Option<i32>> {
+            if *pos < len && bytes[*pos] == 0 {
+                *pos += 1;
+                return Some(None);
+            }
+            let raw = read_u32(pos)?;
+            let mag = (raw >> 1) as i64;
+            if mag == 0 || mag > i32::MAX as i64 {
+                return None;
+            }
+            let signed = if (raw & 1) != 0 { -mag } else { mag };
+            Some(Some(signed as i32))
+        };
+        while pos < len {
+            let kind = bytes[pos];
+            pos += 1;
+            if kind == b'd' {
+                let off = u32::try_from(self.hints.len()).ok()?;
+                loop {
+                    let Some(v) = read_lit(&mut pos)? else { break };
+                    if v <= 0 {
+                        return None;
+                    }
+                    self.hints.push(v as u32);
+                }
+                let count = (self.hints.len() as u32) - off;
+                self.steps.push(FlatStep::Del { ids: (off, count) });
+            } else if kind == b'a' {
+                let raw_id = read_u32(&mut pos)?;
+                if (raw_id & 1) != 0 {
+                    return None;
+                }
+                let id = raw_id >> 1;
+                if id == 0 {
+                    return None;
+                }
+                let coff = u32::try_from(self.lits.len()).ok()?;
+                loop {
+                    let Some(lit) = read_lit(&mut pos)? else { break };
+                    self.lits.push(lit);
+                }
+                let clen = (self.lits.len() as u32) - coff;
+
+                let roff = u32::try_from(self.hints.len()).ok()?;
+                let rat_off = u32::try_from(self.rat_pairs.len()).ok()?;
+                let mut cur_rat_neg: Option<u32> = None;
+                let mut cur_rat_hoff = 0u32;
+                let mut rup_len = 0u32;
+                loop {
+                    let Some(v) = read_lit(&mut pos)? else { break };
+                    if v > 0 {
+                        self.hints.push(v as u32);
+                        if cur_rat_neg.is_none() {
+                            rup_len += 1;
+                        }
+                    } else {
+                        if let Some(prev_neg) = cur_rat_neg {
+                            let hlen = (self.hints.len() as u32) - cur_rat_hoff;
+                            self.rat_pairs.push((prev_neg, cur_rat_hoff, hlen));
+                        }
+                        cur_rat_neg = Some(v.unsigned_abs());
+                        cur_rat_hoff = u32::try_from(self.hints.len()).ok()?;
+                    }
+                }
+                if let Some(prev_neg) = cur_rat_neg {
+                    let hlen = (self.hints.len() as u32) - cur_rat_hoff;
+                    self.rat_pairs.push((prev_neg, cur_rat_hoff, hlen));
+                }
+                let rat_len = (self.rat_pairs.len() as u32) - rat_off;
+                if clen == 0 {
+                    if rat_len != 0 {
+                        return None;
+                    }
+                    self.steps.push(FlatStep::AddEmpty { id, rup: (roff, rup_len) });
+                } else if rat_len == 0 && rup_len != 0 {
+                    self.steps.push(FlatStep::AddRup { id, clause: (coff, clen), rup: (roff, rup_len) });
+                } else {
+                    self.steps.push(FlatStep::AddRat {
+                        id,
+                        clause: (coff, clen),
+                        rup: (roff, rup_len),
+                        rat: (rat_off, rat_len),
+                    });
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    fn parse_text(&mut self, bytes: &[u8]) -> Option<()> {
+        let mut pos = 0usize;
+        let len = bytes.len();
+        loop {
+            while pos < len && bytes[pos] == b'c' {
+                pos += 1;
+                while pos < len && !matches!(bytes[pos], b'\r' | b'\n') {
+                    pos += 1;
+                }
+                if !eat_eol(bytes, &mut pos) {
+                    return None;
+                }
+            }
+            if pos >= len {
+                return Some(());
+            }
+            let id = parse_text_u32_pos(bytes, &mut pos)?;
+            if pos >= len || bytes[pos] != b' ' {
+                return None;
+            }
+            pos += 1;
+            if pos < len && bytes[pos] == b'd' {
+                pos += 1;
+                if pos >= len || bytes[pos] != b' ' {
+                    return None;
+                }
+                pos += 1;
+                let off = u32::try_from(self.hints.len()).ok()?;
+                loop {
+                    if pos < len && bytes[pos] == b'0' {
+                        pos += 1;
+                        break;
+                    }
+                    let did = parse_text_u32_pos(bytes, &mut pos)?;
+                    if pos >= len || bytes[pos] != b' ' {
+                        return None;
+                    }
+                    pos += 1;
+                    self.hints.push(did);
+                }
+                if !eat_eol(bytes, &mut pos) {
+                    return None;
+                }
+                let count = (self.hints.len() as u32) - off;
+                self.steps.push(FlatStep::Del { ids: (off, count) });
+                continue;
+            }
+            let coff = u32::try_from(self.lits.len()).ok()?;
+            loop {
+                if pos < len && bytes[pos] == b'0' {
+                    pos += 1;
+                    break;
+                }
+                let neg = if pos < len && bytes[pos] == b'-' {
+                    pos += 1;
+                    true
+                } else {
+                    false
+                };
+                let mag = parse_text_u32_pos(bytes, &mut pos)?;
+                if mag > i32::MAX as u32 {
+                    return None;
+                }
+                if pos >= len || bytes[pos] != b' ' {
+                    return None;
+                }
+                pos += 1;
+                self.lits.push(if neg { -(mag as i32) } else { mag as i32 });
+            }
+            if pos >= len || bytes[pos] != b' ' {
+                return None;
+            }
+            pos += 1;
+            let clen = (self.lits.len() as u32) - coff;
+
+            let roff = u32::try_from(self.hints.len()).ok()?;
+            while pos < len && matches!(bytes[pos], b'1'..=b'9') {
+                let h = parse_text_u32_pos(bytes, &mut pos)?;
+                if pos >= len || bytes[pos] != b' ' {
+                    return None;
+                }
+                pos += 1;
+                self.hints.push(h);
+            }
+            let rup_len = (self.hints.len() as u32) - roff;
+
+            let rat_off = u32::try_from(self.rat_pairs.len()).ok()?;
+            while pos < len && bytes[pos] == b'-' {
+                pos += 1;
+                let neg_id = parse_text_u32_pos(bytes, &mut pos)?;
+                if pos >= len || bytes[pos] != b' ' {
+                    return None;
+                }
+                pos += 1;
+                let hoff = u32::try_from(self.hints.len()).ok()?;
+                while pos < len && matches!(bytes[pos], b'1'..=b'9') {
+                    let h = parse_text_u32_pos(bytes, &mut pos)?;
+                    if pos >= len || bytes[pos] != b' ' {
+                        return None;
+                    }
+                    pos += 1;
+                    self.hints.push(h);
+                }
+                let hlen = (self.hints.len() as u32) - hoff;
+                self.rat_pairs.push((neg_id, hoff, hlen));
+            }
+            if pos >= len || bytes[pos] != b'0' {
+                return None;
+            }
+            pos += 1;
+            if !eat_eol(bytes, &mut pos) {
+                return None;
+            }
+            let rat_len = (self.rat_pairs.len() as u32) - rat_off;
+            if clen == 0 {
+                if rat_len != 0 {
+                    return None;
+                }
+                self.steps.push(FlatStep::AddEmpty { id, rup: (roff, rup_len) });
+            } else if rat_len == 0 && rup_len != 0 {
+                self.steps.push(FlatStep::AddRup { id, clause: (coff, clen), rup: (roff, rup_len) });
+            } else {
+                self.steps.push(FlatStep::AddRat {
+                    id,
+                    clause: (coff, clen),
+                    rup: (roff, rup_len),
+                    rat: (rat_off, rat_len),
+                });
+            }
+        }
+    }
+
+    fn trim(&self) -> Option<Self> {
+        let initial_id = self.steps.iter().find_map(|s| match *s {
+            FlatStep::AddEmpty { id, .. } | FlatStep::AddRup { id, .. } | FlatStep::AddRat { id, .. } => Some(id),
+            FlatStep::Del { .. } => None,
+        })?;
+        let empty_id = self.steps.iter().rev().find_map(|s| match *s {
+            FlatStep::AddEmpty { id, .. } => Some(id),
+            _ => None,
+        })?;
+
+        // Track min/max non-del step IDs.
+        let mut max_id = initial_id;
+        for s in &self.steps {
+            match *s {
+                FlatStep::AddEmpty { id, .. } | FlatStep::AddRup { id, .. } | FlatStep::AddRat { id, .. } => {
+                    if id < initial_id {
+                        return None;
+                    }
+                    if id > max_id {
+                        max_id = id;
+                    }
+                }
+                FlatStep::Del { .. } => {}
+            }
+        }
+        let range = (max_id as usize).saturating_sub(initial_id as usize) + 1;
+        if range > DENSE_LIMIT || (initial_id as usize).saturating_add(range) > DENSE_LIMIT {
+            return None;
+        }
+        // Dense table: `by_id_dense[id - initial_id] = step_index + 1` (0 = absent).
+        let mut by_id_dense = vec![0u32; range];
+        let mut proof_count = 0usize;
+        for (i, s) in self.steps.iter().enumerate() {
+            match *s {
+                FlatStep::AddEmpty { id, .. } | FlatStep::AddRup { id, .. } | FlatStep::AddRat { id, .. } => {
+                    let slot = &mut by_id_dense[(id - initial_id) as usize];
+                    if *slot == 0 {
+                        proof_count += 1;
+                    }
+                    *slot = (i as u32) + 1;
+                }
+                FlatStep::Del { .. } => {}
+            }
+        }
+        let mut used = vec![false; proof_count];
+        let last_use_len = (initial_id as usize).checked_add(proof_count)?;
+        if last_use_len > DENSE_LIMIT {
+            return None;
+        }
+        let mut last_use = vec![-1i32; last_use_len];
+        let mut mapped = vec![0u32; proof_count];
+
+        let update_last = |last_use: &mut [i32], hint: u32, user: u32| {
+            if let Some(slot) = last_use.get_mut(hint as usize) {
+                let u = user as i32;
+                if u > *slot {
+                    *slot = u;
+                }
+            }
+        };
+
+        let mut worklist = Vec::with_capacity(64);
+        worklist.push(empty_id);
+        let mut rat_flat = Vec::new();
+        while let Some(cur_id) = worklist.pop() {
+            let idx = cur_id.saturating_sub(initial_id) as usize;
+            if used.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            if cur_id >= initial_id
+                && let Some(slot) = used.get_mut(idx)
+            {
+                *slot = true;
+            }
+            if cur_id < initial_id {
+                continue;
+            }
+            let pos1 = by_id_dense.get(idx).copied().unwrap_or(0);
+            if pos1 == 0 {
+                continue;
+            }
+            match self.steps[(pos1 - 1) as usize] {
+                FlatStep::AddEmpty { rup: (ro, rl), .. } | FlatStep::AddRup { rup: (ro, rl), .. } => {
+                    let slice = &self.hints[ro as usize..ro as usize + rl as usize];
+                    for &hv in slice {
+                        update_last(&mut last_use, hv, cur_id);
+                        worklist.push(hv);
+                    }
+                }
+                FlatStep::AddRat { rup: (ro, rl), rat: (ao, al), .. } => {
+                    let rslice = &self.hints[ro as usize..ro as usize + rl as usize];
+                    for &hv in rslice {
+                        update_last(&mut last_use, hv, cur_id);
+                    }
+                    rat_flat.clear();
+                    let pairs = &self.rat_pairs[ao as usize..ao as usize + al as usize];
+                    for &(aid, ho, hl) in pairs {
+                        update_last(&mut last_use, aid, cur_id);
+                        rat_flat.push(aid);
+                        for &hv in &self.hints[ho as usize..ho as usize + hl as usize] {
+                            update_last(&mut last_use, hv, cur_id);
+                            rat_flat.push(hv);
+                        }
+                    }
+                    worklist.extend_from_slice(&rat_flat);
+                    worklist.extend_from_slice(rslice);
+                }
+                FlatStep::Del { .. } => {}
+            }
+        }
+
+        let map_id = |mapped: &[u32], ident: u32| -> u32 {
+            if ident < initial_id {
+                ident
+            } else {
+                mapped.get((ident - initial_id) as usize).copied().unwrap_or(0)
+            }
+        };
+
+        let mut out = FlatProof {
+            steps: Vec::with_capacity(proof_count),
+            lits: Vec::with_capacity(self.lits.len() / 2 + 16),
+            hints: Vec::with_capacity(self.hints.len() / 2 + 16),
+            rat_pairs: Vec::new(),
+        };
+        let mut next_mapped = initial_id;
+        let mut del_buf: Vec<u32> = Vec::with_capacity(32);
+
+        for cur_id in initial_id..=empty_id {
+            let idx = (cur_id - initial_id) as usize;
+            if !used.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            mapped[idx] = next_mapped;
+            let pos1 = by_id_dense.get(idx).copied().unwrap_or(0);
+            if pos1 == 0 {
+                return None;
+            }
+            del_buf.clear();
+            match self.steps[(pos1 - 1) as usize] {
+                FlatStep::AddEmpty { rup: (ro, rl), .. } => {
+                    let out_ro = u32::try_from(out.hints.len()).ok()?;
+                    for &hv in &self.hints[ro as usize..ro as usize + rl as usize] {
+                        out.hints.push(map_id(&mapped, hv));
+                    }
+                    out.steps.push(FlatStep::AddEmpty { id: next_mapped, rup: (out_ro, rl) });
+                }
+                FlatStep::AddRup { clause: (co, cl), rup: (ro, rl), .. } => {
+                    let out_co = u32::try_from(out.lits.len()).ok()?;
+                    out.lits.extend_from_slice(&self.lits[co as usize..co as usize + cl as usize]);
+                    let out_ro = u32::try_from(out.hints.len()).ok()?;
+                    for &hv in &self.hints[ro as usize..ro as usize + rl as usize] {
+                        if cur_id != empty_id && last_use.get(hv as usize).copied().unwrap_or(-1) == cur_id as i32 {
+                            del_buf.push(map_id(&mapped, hv));
+                        }
+                        out.hints.push(map_id(&mapped, hv));
+                    }
+                    out.steps.push(FlatStep::AddRup {
+                        id: next_mapped,
+                        clause: (out_co, cl),
+                        rup: (out_ro, rl),
+                    });
+                }
+                FlatStep::AddRat { clause: (co, cl), rup: (ro, rl), rat: (ao, al), .. } => {
+                    let out_co = u32::try_from(out.lits.len()).ok()?;
+                    out.lits.extend_from_slice(&self.lits[co as usize..co as usize + cl as usize]);
+                    let out_ro = u32::try_from(out.hints.len()).ok()?;
+                    for &hv in &self.hints[ro as usize..ro as usize + rl as usize] {
+                        if cur_id != empty_id && last_use.get(hv as usize).copied().unwrap_or(-1) == cur_id as i32 {
+                            del_buf.push(map_id(&mapped, hv));
+                        }
+                        out.hints.push(map_id(&mapped, hv));
+                    }
+                    let out_ao = u32::try_from(out.rat_pairs.len()).ok()?;
+                    for &(aid, ho, hl) in &self.rat_pairs[ao as usize..ao as usize + al as usize] {
+                        if cur_id != empty_id && last_use.get(aid as usize).copied().unwrap_or(-1) == cur_id as i32 {
+                            del_buf.push(map_id(&mapped, aid));
+                        }
+                        let out_ho = u32::try_from(out.hints.len()).ok()?;
+                        for &hv in &self.hints[ho as usize..ho as usize + hl as usize] {
+                            if cur_id != empty_id && last_use.get(hv as usize).copied().unwrap_or(-1) == cur_id as i32 {
+                                del_buf.push(map_id(&mapped, hv));
+                            }
+                            out.hints.push(map_id(&mapped, hv));
+                        }
+                        out.rat_pairs.push((map_id(&mapped, aid), out_ho, hl));
+                    }
+                    out.steps.push(FlatStep::AddRat {
+                        id: next_mapped,
+                        clause: (out_co, cl),
+                        rup: (out_ro, rl),
+                        rat: (out_ao, al),
+                    });
+                }
+                FlatStep::Del { .. } => return None,
+            }
+            if !del_buf.is_empty() {
+                let doff = u32::try_from(out.hints.len()).ok()?;
+                let dlen = u32::try_from(del_buf.len()).ok()?;
+                out.hints.extend_from_slice(&del_buf);
+                out.steps.push(FlatStep::Del { ids: (doff, dlen) });
+            }
+            next_mapped = next_mapped.checked_add(1)?;
+        }
+        Some(out)
+    }
+
+    fn format_to_string(&self) -> Obj<Str> {
+        thread_local! {
+            static FORMAT_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        FORMAT_BUF.with(|cell| {
+            let mut buf = cell.borrow_mut();
+            buf.clear();
+            let est = self.steps.len().saturating_mul(24) + 64;
+            if buf.capacity() < est {
+                buf.reserve(est);
+            }
+            let mut ib = itoa::Buffer::new();
+            let push_u32 = |buf: &mut Vec<u8>, ib: &mut itoa::Buffer, n: u32| {
+                buf.extend_from_slice(ib.format(n).as_bytes());
+                buf.push(b' ');
+            };
+            let push_i32 = |buf: &mut Vec<u8>, ib: &mut itoa::Buffer, n: i32| {
+                buf.extend_from_slice(ib.format(n).as_bytes());
+                buf.push(b' ');
+            };
+            for step in &self.steps {
+                match *step {
+                    FlatStep::AddEmpty { id, rup: (ro, rl) } => {
+                        push_u32(&mut buf, &mut ib, id);
+                        buf.extend_from_slice(b"0 ");
+                        for &h in &self.hints[ro as usize..ro as usize + rl as usize] {
+                            push_u32(&mut buf, &mut ib, h);
+                        }
+                        buf.extend_from_slice(b"0\n");
+                    }
+                    FlatStep::AddRup { id, clause: (co, cl), rup: (ro, rl) } => {
+                        push_u32(&mut buf, &mut ib, id);
+                        for &l in &self.lits[co as usize..co as usize + cl as usize] {
+                            push_i32(&mut buf, &mut ib, l);
+                        }
+                        buf.extend_from_slice(b"0 ");
+                        for &h in &self.hints[ro as usize..ro as usize + rl as usize] {
+                            push_u32(&mut buf, &mut ib, h);
+                        }
+                        buf.extend_from_slice(b"0\n");
+                    }
+                    FlatStep::AddRat { id, clause: (co, cl), rup: (ro, rl), rat: (ao, al) } => {
+                        push_u32(&mut buf, &mut ib, id);
+                        for &l in &self.lits[co as usize..co as usize + cl as usize] {
+                            push_i32(&mut buf, &mut ib, l);
+                        }
+                        buf.extend_from_slice(b"0 ");
+                        for &h in &self.hints[ro as usize..ro as usize + rl as usize] {
+                            push_u32(&mut buf, &mut ib, h);
+                        }
+                        for &(aid, ho, hl) in &self.rat_pairs[ao as usize..ao as usize + al as usize] {
+                            buf.push(b'-');
+                            push_u32(&mut buf, &mut ib, aid);
+                            for &h in &self.hints[ho as usize..ho as usize + hl as usize] {
+                                push_u32(&mut buf, &mut ib, h);
+                            }
+                        }
+                        buf.extend_from_slice(b"0\n");
+                    }
+                    FlatStep::Del { ids: (doff, dlen) } => {
+                        buf.extend_from_slice(b"1 d ");
+                        for &h in &self.hints[doff as usize..doff as usize + dlen as usize] {
+                            push_u32(&mut buf, &mut ib, h);
+                        }
+                        buf.extend_from_slice(b"0\n");
+                    }
+                }
+            }
+            let s = Obj::string_of_ascii(&buf);
+            if buf.capacity() > 32 * 1024 * 1024 {
+                *buf = Vec::new();
+            }
+            s
+        })
+    }
+}
+
+/// Check whether `LratCert.load`'s `withTraceNode` / `trace[Meta.Tactic.sat]` would record anything.
+fn sat_trace_enabled(opts: Ref<'_, lean_rt::views::Options>) -> bool {
+    if !opts.has_trace() {
+        return false;
+    }
+    thread_local! {
+        static SAT_TRACE_KEYS: ([Obj<lean_rt::views::Name>; 4], Obj<lean_rt::views::Name>) = {
+            let n0 = Obj::<lean_rt::views::Name>::of_str("trace");
+            let n1 = Obj::<lean_rt::views::Name>::str(n0.borrow().to_owned(), Obj::string_of("Meta"));
+            let n2 = Obj::<lean_rt::views::Name>::str(n1.borrow().to_owned(), Obj::string_of("Tactic"));
+            let n3 = Obj::<lean_rt::views::Name>::str(n2.borrow().to_owned(), Obj::string_of("sat"));
+            let prof = Obj::<lean_rt::views::Name>::str(n0.borrow().to_owned(), Obj::string_of("profiler"));
+            ([n3, n2, n1, n0], prof)
+        };
+    }
+    SAT_TRACE_KEYS.with(|(keys, prof)| {
+        if super::options::bool_in(opts, prof.borrow(), false) {
+            return true;
+        }
+        for key in keys {
+            if super::options::bool_in(opts, key.borrow(), false) {
+                return true;
+            }
+            if !super::options::bool_in(opts, key.borrow(), true) {
+                return false;
+            }
+        }
+        false
+    })
+}
+
+fn core_is_cancelled<C: Core>(rt: &mut Rt<MetaHost<C>>, core_ctx: Ref<'_, CoreContext>) -> bool {
+    let cold = core_ctx.to_cold();
+    if let Some(token) = cold.cancel_tk().get() {
+        return token.set_ref().with_value(rt, |set| set.obj_tag() != 0);
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// 5. Override registrations
+// ---------------------------------------------------------------------------
 
 lean_rt::prim! {
     fn parse[C: Core](_rt: MetaHost<C>) for lean_rt::overrides::ParseLratProof => (proof) -> Obj<Except<Str, Proof>> {
@@ -342,9 +1355,97 @@ lean_rt::prim! {
     }
 }
 
+lean_rt::prim! {
+    fn trim_proof[C: Core](rt: MetaHost<C>) for lean_rt::overrides::TrimLratProof => (proof) -> Obj<Except<Str, Proof>> {
+        match trim_lean_proof(proof) {
+            TrimOutcome::Ok(trimmed) => Ok(Obj::<Except<Str, Proof>>::ok(trimmed)),
+            TrimOutcome::Err(msg) => Ok(Obj::<Except<Str, Proof>>::error(Obj::string_of(msg))),
+            TrimOutcome::Fallback => rt.fallback_fn((proof,)),
+        }
+    }
+}
+
+lean_rt::prim! {
+    fn dimacs[C: Core](_rt: MetaHost<C>) for lean_rt::overrides::CnfDimacs => (cnf) -> Obj<Str> {
+        Ok(cnf_dimacs(cnf))
+    }
+}
+
+lean_rt::prim! {
+    fn of_file[C: Core](rt: MetaHost<C>) for lean_rt::overrides::LratCertOfFile => (lrat_path, trim_proofs, core_ctx, core_st, w) -> Obj<EstOut<Any, Any, Str>> {
+        if sat_trace_enabled(core_ctx.to_cold().options()) {
+            return rt.fallback_fn((lrat_path, trim_proofs, core_ctx, core_st, w));
+        }
+        let read_res = lean_rt::calls::io_fs_read_bin_file(rt, lrat_path, Erased)?;
+        let EstOutView::Ok(ok_read) = read_res.borrow().view() else {
+            return rt.fallback_fn((lrat_path, trim_proofs, core_ctx, core_st, w));
+        };
+        let bytes_obj = ok_read.field0();
+        let parsed = FlatProof::parse(bytes_obj.as_slice());
+        let Some(proof) = parsed else {
+            return rt.fallback_fn((lrat_path, trim_proofs, core_ctx, core_st, w));
+        };
+        let final_proof = if trim_proofs {
+            let Some(trimmed) = proof.trim() else {
+                return rt.fallback_fn((lrat_path, trim_proofs, core_ctx, core_st, w));
+            };
+            trimmed
+        } else {
+            proof
+        };
+        let cert = final_proof.format_to_string();
+        Ok(Obj::<EstOut<Any, Any, Str>>::ok(cert))
+    }
+}
+
+lean_rt::prim! {
+    fn run_interruptible[C: Core](rt: MetaHost<C>) for lean_rt::overrides::BvRunInterruptible => (timeout, args, core_ctx, core_st, w) -> Obj<EstOut<Any, Any, BvTimedOut<IoProcessOutput>>> {
+        let Some(secs) = timeout.small().filter(|&s| s > 0) else {
+            return rt.fallback_fn((timeout, args, core_ctx, core_st, w));
+        };
+        let timeout_dur = Duration::from_secs(secs as u64);
+        // Clone `args` before updating stdio so spawn failure / fallback keeps the original arguments.
+        let orig_args = args.borrow().to_owned();
+        let mut spawn_args = args.into_mut();
+        // `Stdio.null = 2`, `Stdio.piped = 0` (`Init/System/IO.lean`).
+        spawn_args.set_to_stdio_config(Obj::<IoStdioConfig>::new(2, 0, 0));
+        let outcome = run_interruptible_process(rt, spawn_args.into_obj().erase(), timeout_dur, |rt| {
+            core_is_cancelled(rt, core_ctx)
+        })?;
+        match outcome {
+            InterruptibleOutcome::Exited { exit_code, stdout, stderr } => {
+                let out = Obj::<IoProcessOutput>::new(exit_code, Obj::string_of(&stdout), Obj::string_of(&stderr));
+                Ok(Obj::<EstOut<Any, Any, BvTimedOut<IoProcessOutput>>>::ok(Obj::<BvTimedOut<IoProcessOutput>>::success(out)))
+            }
+            InterruptibleOutcome::TimedOut => {
+                Ok(Obj::<EstOut<Any, Any, BvTimedOut<IoProcessOutput>>>::ok(Obj::<BvTimedOut<IoProcessOutput>>::timeout()))
+            }
+            InterruptibleOutcome::Cancelled => {
+                let err = lean_rt::calls::throw_interrupt(rt, core_ctx, core_st, Erased)?;
+                let ex = match err.borrow().view() {
+                    EstOutView::Error(e) => e.field0().to_owned(),
+                    EstOutView::Ok(_) => unreachable!("throw_interrupt always returns error"),
+                };
+                Ok(Obj::<EstOut<Any, Any, BvTimedOut<IoProcessOutput>>>::error(ex))
+            }
+            InterruptibleOutcome::SpawnFailed | InterruptibleOutcome::Fallback => {
+                rt.fallback_fn((timeout, orig_args, core_ctx, core_st, w))
+            }
+            InterruptibleOutcome::IoError(io_err) => {
+                let msg = lean_rt::calls::io_error_to_string(rt, io_err)?;
+                super::boundary::meta_result::<C, BvTimedOut<IoProcessOutput>>(rt, msg.borrow().as_str())
+            }
+        }
+    }
+}
+
 pub(super) fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     rt.over_sig(parse::<C>());
     rt.over_sig(print_proof::<C>());
+    rt.over_sig(trim_proof::<C>());
+    rt.over_sig(dimacs::<C>());
+    rt.over_sig(of_file::<C>());
+    rt.over_sig(run_interruptible::<C>());
 }
 
 #[cfg(test)]
@@ -354,6 +1455,18 @@ mod tests {
     fn parse(bytes: &[u8]) -> Result<Obj<Proof>, String> {
         let mut p = Parser { bytes, pos: 0 };
         p.actions().map_err(|msg| format!("offset {}: {msg}", p.pos))
+    }
+
+    fn make_cnf(clauses: &[&[(usize, bool)]]) -> Obj<Cnf> {
+        let mut arr = Vec::with_capacity(clauses.len());
+        for c in clauses {
+            let mut atoms: Vec<Obj<Nat>> = c.iter().map(|&(a, _)| Obj::small(a)).collect();
+            let pols: Vec<u8> = c.iter().map(|&(_, p)| if p { 1 } else { 0 }).collect();
+            let atoms_obj = finish(&mut atoms);
+            let pols_obj = Obj::<lean_rt::containers::ByteArray>::of_slice(&pols);
+            arr.push(Obj::<CnfClause<Nat>>::new(atoms_obj, pols_obj));
+        }
+        finish(&mut arr)
     }
 
     #[test]
@@ -407,5 +1520,48 @@ mod tests {
         ] {
             assert_eq!(parse(input).err().as_deref(), Some(message), "{input:?}");
         }
+    }
+
+    #[test]
+    fn trim_drops_unused_steps_renumbers_and_inserts_deletions() {
+        // Clauses 1..=4 are CNF; step 5 is unused; step 6 derives (2) from 1,2; step 7 derives empty from 6,3,4
+        let raw = "5 1 0 1 3 0\n6 2 0 1 2 0\n7 0 6 3 4 0\n";
+        let proof = parse(raw.as_bytes()).unwrap();
+        let TrimOutcome::Ok(trimmed) = trim_lean_proof(proof.borrow()) else { panic!("expected Ok") };
+        // Step 6 -> id 5 (deletes 1 and 2 after last use), step 7 -> id 6 (uses remapped 5, 3, 4)
+        assert_eq!(
+            serialize(trimmed.borrow()).borrow().as_str(),
+            "5 2 0 1 2 0\n1 d 1 2 0\n6 0 5 3 4 0\n"
+        );
+        // Missing step reference and oversized ID decline to Lean fallback instead of panicking.
+        let missing = parse(b"5 2 0 1 2 0\n7 0 6 3 4 0\n").unwrap();
+        assert!(matches!(trim_lean_proof(missing.borrow()), TrimOutcome::Fallback));
+        let big = parse(b"184467440737095516160 0 1 0\n").unwrap();
+        assert!(matches!(trim_lean_proof(big.borrow()), TrimOutcome::Fallback));
+    }
+
+    #[test]
+    fn dimacs_formats_empty_and_nonempty_cnfs() {
+        let empty = make_cnf(&[]);
+        assert_eq!(cnf_dimacs(empty.borrow()).borrow().as_str(), "p cnf 1 0\n");
+
+        let cnf = make_cnf(&[&[(0, true), (2, false)], &[(1, false)]]);
+        assert_eq!(cnf_dimacs(cnf.borrow()).borrow().as_str(), "p cnf 3 2\n1 -3 0\n-2 0\n");
+    }
+
+    #[test]
+    fn flat_proof_matches_trim_and_serialize() {
+        // FlatProof parse + trim + format matches Lean `trim` + `lratProofToString` byte-for-byte.
+        let raw = "5 1 0 1 3 0\n6 2 0 1 2 0\n7 0 6 3 4 0\n";
+        let flat = FlatProof::parse(raw.as_bytes()).unwrap();
+        let flat_trimmed = flat.trim().unwrap();
+        assert_eq!(
+            flat_trimmed.format_to_string().borrow().as_str(),
+            "5 2 0 1 2 0\n1 d 1 2 0\n6 0 5 3 4 0\n"
+        );
+        // Empty input and comments with lone CR decline to Lean fallback (matching stock parse errors).
+        assert!(FlatProof::parse(b"").is_none());
+        assert!(FlatProof::parse(b"c bad\rcomment\n1 0 0\n").is_none());
+        assert!(FlatProof::parse(b"c ok\r\n1 0 0\r\n").is_some());
     }
 }

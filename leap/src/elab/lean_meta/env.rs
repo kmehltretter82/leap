@@ -3998,6 +3998,19 @@ pub(super) fn hidden<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
         || (env.scope() == 0 && e.hidden_by_realization(n))
 }
 
+/// Whether the current branch has constant `n` from an earlier declaration's proof, and `env` is from before it got it.
+pub(super) fn before_reuse<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
+    if !rt.host.has_elab() { return false; }
+    let e = rt.host.elab_ref();
+    e.reused_at.get(&n).is_some_and(|reuses| !reuses.iter().any(|&at| rt.host.exts.sees_epoch(env.epoch(), at)))
+        && e.branch_realized.contains(&n) && e.command.async_realized.contains(&n)
+}
+
+/// Whether Lean's `containsOnBranch` does not find the realized constant `n` in `env`, whose branch asks for it.
+pub(super) fn off_branch<C: Core>(rt: &Rt<H<C>>, env: Env<'_>, n: Name) -> bool {
+    hidden(rt, env, n) || before_reuse(rt, env, n)
+}
+
 /// Changing the local constants never changes the imported half of the map.
 fn imported_projection(env: Env<'_>) -> State {
     if env.engine() { constants_ref(env.constants()).imported.clone() } else { State::of(env.constants().field(0)) }
@@ -4083,7 +4096,7 @@ fn is_running_state<C: Core>(rt: &Rt<H<C>>, state: CoreRef<'_>) -> bool {
 /// Core state `state` at it, as Lean's `addDecl` sets the environment it adds to; the epoch at which the
 /// environment has them.
 pub fn added_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: CoreRef<'_>) -> R<Option<usize>> {
-    bind_constants(rt, names.iter().copied().map(|name| (name, true)), state)
+    bind_constants(rt, names.iter().copied().map(|name| (name, true)), state, false)
 }
 
 /// Replay the constants and records of a memoized realization into the Lean caller's environment.
@@ -4091,9 +4104,17 @@ pub fn replayed_constants<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], state: Cor
     if names.is_empty() { return Ok(()); }
     let replays: Vec<_> = names.iter().copied().filter(|&n| {
         rt.elab().command.realized_by.get(&n).is_some_and(|r| !r.records.is_empty())
-            && (rt.elab().command.held_realizations.contains_key(&n) || state.with_value(rt, |st| hidden(rt, Env::lean(st.env()), n)))
+            && (rt.elab().command.held_realizations.contains_key(&n) || state.with_value(rt, |st| off_branch(rt, Env::lean(st.env()), n)))
     }).collect();
-    bind_constants(rt, names.iter().copied().map(|name| (name, false)), state)?;
+    // What an earlier declaration's proof realized is new to this branch, though its binding is there already.
+    let reused: Vec<Name> = names.iter().copied().filter(|&n| {
+        let e = rt.elab();
+        e.command.async_realized.contains(&n)
+            && (!e.branch_realized.contains(&n) || state.with_value(rt, |st| before_reuse(rt, Env::lean(st.env()), n)))
+    }).collect();
+    bind_constants(rt, names.iter().copied().map(|name| (name, false)), state, !reused.is_empty())?;
+    let at = state_epoch(rt, state);
+    for n in reused { rt.elab().reused_at.entry(n).or_default().push(at); }
     for &n in names {
         rt.elab().restore_realization(n);
     }
@@ -4116,6 +4137,7 @@ pub(super) fn replayed_natively<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) -> R
         return Ok(());
     }
     for &n in names {
+        rt.elab().reused_at.remove(&n);
         rt.elab().restore_held_realization(n);
     }
     bind_replayed(rt, names);
@@ -4136,7 +4158,8 @@ pub(super) fn bind_replayed<C: Core>(rt: &mut Rt<H<C>>, names: &[Name]) {
     rt.host.exts.enter_constants_epoch_with_ownership(module, epoch, installations.into_iter().map(|(n, at)| (n, false, at)));
 }
 
-fn bind_constants<C: Core>(rt: &mut Rt<H<C>>, names: impl ExactSizeIterator<Item = (Name, bool)>, state: CoreRef<'_>) -> R<Option<usize>> {
+/// With `anew`, the environment gets an epoch of its own even when it has all of them.
+fn bind_constants<C: Core>(rt: &mut Rt<H<C>>, names: impl ExactSizeIterator<Item = (Name, bool)>, state: CoreRef<'_>, anew: bool) -> R<Option<usize>> {
     if names.len() == 0 {
         return Ok(None);
     }
@@ -4147,7 +4170,7 @@ fn bind_constants<C: Core>(rt: &mut Rt<H<C>>, names: impl ExactSizeIterator<Item
     let exts = &rt.host.exts;
     let bound: Option<Vec<usize>> = names.iter()
         .map(|(n, _)| exts.added_at.get(&n.0).filter(|b| exts.sees_epoch(parent, b.epoch)).map(|b| b.epoch)).collect();
-    if let Some(epochs) = bound {
+    if !anew && let Some(epochs) = bound {
         return Ok(epochs.into_iter().max());
     }
     let module = rt.elab().module;
@@ -6739,6 +6762,8 @@ fn contains_in_named<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, name: Ref<'_>, n:
     }
     if e.projected_realization(n) && !e.branch_realized.contains(&n)
         && !e.command.main_projections.contains(&n) { return Ok(0); }
+    if before_reuse(rt, env, n) { return Ok(0); }
+    let e = rt.elab();
     // The exported environment has a private realization only in `allRealizations`, which this lookup skips.
     if env.exporting() && e.is_private_realization(n) { return Ok(0); }
     contains_any_named(rt, env, name, n)
@@ -16082,10 +16107,34 @@ pub(super) fn persistent_state_default_in<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'
     persistent_state_in(rt, ext, env, async_mode)
 }
 
-/// Whether `env`'s parser state matches the live `Elab::parser_frontend` (no rolled-back record layers, no
-/// non-engine environment, no uncommitted Lean-side changes to `Lean.Parser.parserExtension`, and no pending
-/// native parser registrations; pending scope-only `ParserEffect`s from `open ... in` / `namespace` are
-/// applied transiently by `CommandParser::pretty_print_category`).
+/// Whether `exts` and `env`'s extension version `v` share the module's live parser scope state
+/// (as opposed to a frozen LSP snapshot, checked view, realization context, live-read checkpoint,
+/// forwarded command, hidden scope op, or Lean-side scope edit). Rolled-back non-scope record layers
+/// and read selections over them (such as `#eval`'s temporary `_eval` declaration) do not affect
+/// `parserExtension` and stay on the native path.
+fn parser_version_matches_live_scope(exts: &Exts, v: usize) -> bool {
+    if exts.live_reads
+        || exts.forwarded_exts.is_some()
+        || exts.realizations.active() != 0
+        || exts.scope_log.iter().any(|s| !s.visible)
+        || exts.scope_changes(v).is_some_and(|c| !c.is_empty())
+    {
+        return false;
+    }
+    if v == 0 {
+        return true;
+    }
+    !(v & realize::FROZEN != 0
+        || exts.checked_views.contains_key(&v)
+        || exts.frozen_lsp_versions.contains(&v)
+        || exts.version_scopes[v - 1] != 0)
+}
+
+/// Whether `env`'s parser state matches the live `Elab::parser_frontend` (no rolled-back or hidden scope layers,
+/// no non-engine environment, no uncommitted Lean-side changes to `Lean.Parser.parserExtension`, no frozen/checked/
+/// realization/live-read/forwarded view whose scope can differ from the frontend, and no pending native parser
+/// registrations; pending scope-only `ParserEffect`s from `open ... in` / `namespace` are applied transiently by
+/// `CommandParser::pretty_print_category`).
 pub(super) fn parser_state_matches_frontend<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>) -> R<bool> {
     if !env.engine() || lean_states(env.exts()) || super::layers::selects_for_read(rt, env) {
         return Ok(false);
@@ -16096,11 +16145,11 @@ pub(super) fn parser_state_matches_frontend<C: Core>(rt: &mut Rt<H<C>>, env: Env
         return Ok(false);
     }
     let v = exts_version(env.exts())?;
+    if !parser_version_matches_live_scope(&rt.host.exts, v) {
+        return Ok(false);
+    }
     if v == 0 {
         return Ok(true);
-    }
-    if v & realize::FROZEN != 0 {
-        return Ok(false);
     }
     let idx = if let Some(idx) = rt.host.exts.parser_ext_idx {
         idx
@@ -18560,7 +18609,7 @@ fn check_staged_add_decl<C: Core>(
         retained = Some(d.name);
     }
     if let Some(name) = retained {
-        bind_constants(rt, std::iter::once((name, true)), call.state)?;
+        bind_constants(rt, std::iter::once((name, true)), call.state, false)?;
     }
     let error = match refusal {
         StagedRefusal::DeclarationTerm(name, kind, term) =>
@@ -18936,7 +18985,7 @@ fn add_decl_active<C: Core>(rt: &mut Rt<H<C>>, call: AddDecl<'_>, opts: Ref<'_, 
         }
         bindings.push((name, owns_installation));
     }
-    bind_constants(rt, bindings.into_iter(), call.state)?;
+    bind_constants(rt, bindings.into_iter(), call.state, false)?;
     Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)))
 }
 
@@ -19260,7 +19309,7 @@ fn realize_const_body<C: Core>(rt: &mut Rt<H<C>>, call: RealizeConst<'_>, realiz
     let n = super::syntax::native_name_ref(&mut rt.host, call.const_name);
     let core_state = call.core_state;
     // On the caller's branch already (Lean's `containsOnBranch`): nothing to realize or report.
-    if !rt.elab().realizes_native(n) && !core_state.with_value(rt, |st| hidden(rt, Env::lean(st.env()), n)) {
+    if !rt.elab().realizes_native(n) && !core_state.with_value(rt, |st| off_branch(rt, Env::lean(st.env()), n)) {
         return Ok(Obj::<lean_rt::view::IoResult<Any>>::ok(Obj::scalar(0)));
     }
     // The memoized realization, replayed into the caller's environment: its constants and records are the ones the

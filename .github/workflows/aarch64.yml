@@ -39,6 +39,11 @@ jobs:
         run: |
           (cd leap && cargo test --release -p lean-native)
           (cd leap/lean-rt && cargo test --release --lib --bins --tests)
+      - name: Direct-LLVM executable conformance against stock Lean
+        run: |
+          (cd leap && cargo build --release -p lean-native --bin leap-llvm-exe)
+          stock=$(cd leap/lean-meta && lean --print-prefix)
+          bash leap/lean-native/tests/conformance-stock-vs-llvm.sh leap/target/release/leap-llvm-exe "$stock" "$RUNNER_TEMP/direct-llvm-cache"
       - name: leap-elab and the toolchain's native library
         run: |
           cd leap

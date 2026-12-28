@@ -54,6 +54,10 @@ pub(super) struct Artifacts {
     /// Modules whose installed artifact in this process is a kernel-equivalent baseline substitute (or transitively
     /// depends on one), so any newly built module over them marks `ifaceHit: true` to keep `ws.set` manifest-exact.
     baseline_override: Vec<bool>,
+    /// The modules the build leaves uncommitted ([`super::checkpoint::waiting_roots`]).
+    pub(super) waiting: Vec<bool>,
+    /// The dependencies' artifacts.
+    dep_store: PathBuf,
     /// Partial definitions that their declaring module exports as axioms.
     partial_axioms: Vec<(u32, WireName)>,
     /// Monotonic generation bumped whenever `partial_axioms` changes (append or truncate),
@@ -108,7 +112,7 @@ impl Artifacts {
         Artifacts { dir, cached: None, base: set.toolchain_key(), names: layout.names.clone(), deps: layout.deps, dep_end: layout.dep_end, toolchain: set.toolchain_len(),
             dep_artifacts, direct, order: std::cell::RefCell::new(None), closure_bits: std::cell::RefCell::new(vec![None; n]),
             present: vec![None; n], kernel: vec![None; n], digests, own_self_digests: vec![None; n],
-            baseline_override: vec![false; n], partial_axioms, partial_axioms_gen: 0, unexposed_defs,
+            baseline_override: vec![false; n], waiting: vec![false; n], dep_store: set.dir.join("artifacts"), partial_axioms, partial_axioms_gen: 0, unexposed_defs,
             dep_vis: std::cell::RefCell::new(None),
             dep_vis_queries: std::cell::Cell::new((0, 0)) }
     }
@@ -119,6 +123,23 @@ impl Artifacts {
             Some(cached) if !crate::artifact::path(&self.dir, hash).is_file() => cached,
             _ => &self.dir,
         }
+    }
+
+    /// Where the artifact of a dependency or a published module is, to open it with ([`open_in`]) on any thread.
+    pub(super) fn stores(&self) -> Vec<PathBuf> { [Some(&self.dir), self.cached.as_ref(), Some(&self.dep_store)].into_iter().flatten().cloned().collect() }
+
+    /// The modules that `k` imports, directly or not, in the build's order, each with its artifact.
+    pub(super) fn closure_artifacts(&self, k: usize) -> Option<Vec<(&str, Hash)>> {
+        let artifact = |j: usize| if j < self.deps { Some(self.dep_artifacts[j].0) } else { self.artifact(j) };
+        self.closure(k).into_iter().filter(|&j| j != k).map(|j| Some((self.names[j].as_str(), artifact(j)?))).collect()
+    }
+
+    /// The modules that `k` imports, directly or not, in the build's order.
+    pub(super) fn imports_below(&self, k: usize) -> Vec<usize> { self.closure(k).into_iter().filter(|&j| j != k).collect() }
+
+    /// The names and artifacts of the modules `imports`.
+    pub(super) fn imported(&self, imports: impl Iterator<Item = usize>) -> Vec<(&str, String)> {
+        imports.map(|j| (self.names[j].as_str(), crate::artifact::hex(&if j < self.deps { self.dep_artifacts[j].0 } else { self.hash(j) }))).collect()
     }
 
     /// Drop the per-module graph tables (`names`, `direct`, `order`, `dep_artifacts`) in a template before forking:
@@ -478,6 +499,13 @@ impl Artifacts {
         self.native_with(k, partial_axioms, expose_all, expose_private_of)
     }
 
+    /// Module `k` as the sources of a root's kernel name it ([`crate::meta::realize`]): without the partial definitions that it sees
+    /// as axioms, which the sources have in one list.
+    pub(super) fn source(&self, k: usize, modules: &crate::modules::Modules) -> NativeModule {
+        let (expose_all, expose_private_of) = modules.body_visibility(k as u32);
+        self.native_with(k, Vec::new(), expose_all, expose_private_of)
+    }
+
     fn partial_axioms_for(&self, k: u32, modules: &crate::modules::Modules) -> Vec<(u32, WireName)> {
         if self.partial_axioms.is_empty() {
             return Vec::new();
@@ -580,6 +608,13 @@ impl Artifacts {
             unexposed_defs: self.unexposed_defs.get(&(k as u32)).cloned().unwrap_or_default(),
         }
     }
+}
+
+/// The artifact `hash`, from the first of `stores` that has it.
+pub(super) fn open_in(stores: &[PathBuf], hash: &Hash) -> Result<crate::artifact::Artifact, String> {
+    let store = stores.iter().find(|store| crate::artifact::path(store, hash).is_file())
+        .ok_or_else(|| format!("no artifact {}", crate::artifact::hex(hash)))?;
+    crate::artifact::Artifact::open(store, hash)
 }
 
 /// The constants prefix contains every name and declaration header, including in an artifact
@@ -875,6 +910,8 @@ mod tests {
             digests: vec![None; names.len()],
             own_self_digests: vec![None; names.len()],
             baseline_override: vec![false; names.len()],
+            waiting: vec![false; names.len()],
+            dep_store: PathBuf::new(),
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
@@ -926,6 +963,8 @@ mod tests {
             digests: vec![None; n],
             own_self_digests: vec![None; n],
             baseline_override: vec![false; n],
+            waiting: vec![false; n],
+            dep_store: PathBuf::new(),
             partial_axioms: vec![(m0, ax0.clone()), (m1, ax1.clone())],
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
@@ -1078,6 +1117,8 @@ mod tests {
             digests: vec![None; n],
             own_self_digests: vec![None; n],
             baseline_override: vec![false; n],
+            waiting: vec![false; n],
+            dep_store: PathBuf::new(),
             partial_axioms: Vec::new(),
             partial_axioms_gen: 0,
             unexposed_defs: Default::default(),
