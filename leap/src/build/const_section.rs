@@ -1632,6 +1632,12 @@ impl InternSink for SharedStoreSink<'_> {
     }
 }
 
+/// Of each constant of a `Section::Constants` payload, the node of its proof, if it is a theorem.
+pub(crate) fn proof_nodes(bytes: &[u8]) -> Vec<Option<u32>> {
+    let sec = ConstSection::parse(bytes).expect("random-access constants section");
+    (0..sec.const_count()).map(|i| sec.record_head(i)).map(|mut head| (head.flags & 0xff == 2).then(|| head.rest.u32())).collect()
+}
+
 /// Decode all constants, `wf` and `structural` entries from a random-access `Section::Constants` payload.
 pub(crate) fn read_all(
     st: &mut Store,

@@ -13,8 +13,9 @@ pub(in crate::elab) use diagnostics::DeprecationHint;
 pub(in crate::elab) use do_handlers::DoOp;
 mod env;
 pub(crate) mod emit_c;
+pub(crate) use env::{SPEC_CACHE_EXT, ignores_imported_entries};
 #[cfg(test)]
-pub(crate) use env::{SPEC_CACHE_EXT, split_entries};
+pub(crate) use env::split_entries;
 pub(crate) mod stock;
 pub(super) use env::State as PreliminaryConstant;
 mod frame;

@@ -153,6 +153,7 @@ fn command() {
                 std::process::exit(1);
             }
         }
+        Some("artifact-changes") => build::changes::command(),
         Some("cache-identity") => std::process::exit(cli::cache_identity_command()),
         Some("compare-artifacts") => {
             assert_eq!(args.len(), 8, "compare-artifacts SET STATUS STOCK_EXPORT STOCK_META STOCK_PARSE OUT");

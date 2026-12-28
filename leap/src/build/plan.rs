@@ -15,7 +15,7 @@ pub struct Plan {
     /// value, or none to unset it.
     pub env: Vec<(String, Option<String>)>,
     /// The libraries of the planned modules that take more than their modules: targets they need built first (`needs`,
-    /// `extraDepTargets`), libraries Lean loads for them (`dynlibs`, `plugins`) or objects their modules' native code links
+    /// `extraDepTargets`), libraries Lean loads for them (`dynlibs`) or objects their modules' native code links
     /// (`moreLinkObjs`, `moreLinkLibs`, `extern_lib`).
     pub natives: Vec<Natives>,
     /// Leap's own builds alone (`leap build --no-olean`): no module from stock's `.olean` of it, and of the user's cache
@@ -147,7 +147,7 @@ pub struct NativeFile {
 pub struct NativeKey {
     /// The fingerprint of the libraries of [`Plan::natives`] in the module's import closure, a part of its key.
     pub key: String,
-    /// Lake's trace of what its own library takes besides its modules (`needs`, `extraDepTargets`, `dynlibs`, `plugins`), which
+    /// Lake's trace of what its own library takes besides its modules (`needs`, `extraDepTargets`, `dynlibs`), which
     /// Lake hashes into the trace of each of the library's modules. None when the library takes nothing, or when no
     /// job of Lake's told.
     pub inputs: Option<String>,
