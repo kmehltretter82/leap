@@ -8081,17 +8081,17 @@ impl Workspace {
         Ok(crate::build::dependency_cache::VerifiedSet { key, toolchain: toolchain_len, toolchain_artifacts, modules, authority })
     }
 
-    /// The keys under which the archive `staged` of the dependency package `package` may enter the user's cache: those
-    /// this workspace computes for the package's own modules, from their sources, settings and imports, the imports of
+    /// The keys under which the archive `staged` of the dependency package `package` may enter the user's cache, each with
+    /// its module: those this workspace computes for the package's own modules, from their sources, settings and imports, the imports of
     /// other packages as the user's cache has them and the package's own as the archive's entries resolve them. The
     /// modules are the workspace's of the package, and when the archive holds more of them, those of the plan `others`
     /// ([`Workspace::modules_plan`]), and then those of its default targets (`@PACKAGE`): `whole`, their plan and native
     /// fingerprints ([`Workspace::package_plan`]), made when first needed.
     fn package_index_keys(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>, others: Option<&(Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>)>,
         package: &str, staged: &crate::build::dependency_cache::Staged, whole: &mut Option<(Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>)>,
-        cfg: BuildCfg) -> std::collections::HashSet<crate::artifact::Hash>
+        cfg: BuildCfg) -> std::collections::HashMap<crate::artifact::Hash, String>
     {
-        let keys_of = |plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>| -> std::collections::HashSet<crate::artifact::Hash> {
+        let keys_of = |plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>| -> std::collections::HashMap<crate::artifact::Hash, String> {
             let closure = self.package_closure(plan, package);
             let deps = plan.dependencies();
             let modules: Vec<&crate::build::plan::Module> =
@@ -8101,13 +8101,13 @@ impl Workspace {
             let cache = crate::build::user_cache::UserCache::with_staged(staged.index());
             let no_stand_ins = rustc_hash::FxHashMap::default();
             cached_prefix(&cache, crate::build::deps::SetView::Manifest(&load_manifest(&self.base)), &modules, &plan.settings(), native_keys, &self.dir, None, true, true, false, &no_stand_ins)
-                .into_iter().filter(|(name, ..)| own.contains(name.as_str())).map(|(_, key, _, _)| key).collect()
+                .into_iter().filter(|(name, ..)| own.contains(name.as_str())).map(|(name, key, _, _)| (key, name)).collect()
         };
         let mut keys = keys_of(plan, native_keys);
-        if let Some((others, native_keys)) = others.filter(|_| staged.index_keys().iter().any(|key| !keys.contains(key))) {
+        if let Some((others, native_keys)) = others.filter(|_| staged.index_keys().iter().any(|key| !keys.contains_key(key))) {
             keys.extend(keys_of(others, native_keys));
         }
-        if staged.index_keys().iter().any(|key| !keys.contains(key)) {
+        if staged.index_keys().iter().any(|key| !keys.contains_key(key)) {
             let (all, all_native_keys) = whole.get_or_insert_with(|| self.package_plan(package, cfg));
             keys.extend(keys_of(all, all_native_keys));
         }
