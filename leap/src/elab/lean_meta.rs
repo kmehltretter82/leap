@@ -6695,7 +6695,7 @@ mod run_cache_tests {
         std::fs::create_dir_all(&root).unwrap();
         let held = std::fs::File::create(root.join("held")).unwrap();
         held.lock().unwrap();
-        let pid = std::process::id();
+        let pid = leap_sys::procfs::own_number().unwrap();
 
         let stop = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::new();

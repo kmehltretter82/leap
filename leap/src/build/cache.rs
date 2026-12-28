@@ -66,7 +66,7 @@ pub(crate) struct Lease {
 
 /// Lock `file` as `flock`'s `operation` says: shared (`LOCK_SH`) or exclusive (`LOCK_EX`), failing at once on a
 /// conflict with `LOCK_NB` instead of waiting.
-fn lock(file: &File, operation: i32) -> std::io::Result<()> {
+pub(crate) fn lock(file: &File, operation: i32) -> std::io::Result<()> {
     let shared = operation & libc::LOCK_SH != 0;
     if operation & libc::LOCK_NB != 0 {
         let taken = if shared { file.try_lock_shared() } else { file.try_lock() };
@@ -130,6 +130,22 @@ pub(crate) fn try_lock_existing_exclusive(path: &Path) -> std::io::Result<Option
         Ok(Some(guarded))
     } else {
         Ok(None)
+    }
+}
+
+/// The file or directory at `path`, locked, when a process that ended left it behind: whoever writes one holds its lock, in
+/// whichever PID namespace. It is to be removed under the lock, since another process can take the path from then on.
+pub(crate) fn left_over(path: &Path) -> io::Result<Option<File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match lock(&file, libc::LOCK_EX | libc::LOCK_NB) {
+        Ok(()) => Ok(same_inode(&file, path)?.then_some(file)),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(e),
     }
 }
 

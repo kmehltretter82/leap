@@ -626,7 +626,6 @@ impl Drop for Staged {
     fn drop(&mut self) {
         // The derived packs' download, which writes under the staging directory, ends first.
         self.derived = DerivedDownload::NotAsked;
-        let _ = std::fs::remove_dir_all(&*self.staging);
     }
 }
 
@@ -675,8 +674,7 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
     if std::fs::metadata(&missing).is_ok_and(recent) { return Ok(Fetched::Missing); }
     std::fs::create_dir_all(marker.parent().expect("the downloads' directory")).map_err(|e| format!("{}: {e}", cache.display()))?;
     remove_abandoned_downloads(cache);
-    let staging = tempdir(cache, "download")?;
-    leap_sys::process::remove_dir_at_exit(staging.to_path_buf());
+    let staging = tempdir(cache, DOWNLOAD)?;
     let result = (|| {
         // The manifest first, small: a package the server lacks is known before anything large downloads.
         let compressed = staging.join("manifest.json.zst");
@@ -738,14 +736,8 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
         Ok(Some((entries, artifacts, bytes, derived))) => Ok(Fetched::Staged(Staged {
             url, staging, entries, artifacts, artifacts_admitted: false, bytes, marker, had, derived,
         })),
-        Ok(None) => {
-            let _ = std::fs::remove_dir_all(&*staging);
-            Ok(Fetched::Missing)
-        }
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&*staging);
-            Err(e)
-        }
+        Ok(None) => Ok(Fetched::Missing),
+        Err(e) => Err(e),
     }
 }
 
@@ -880,7 +872,6 @@ pub(crate) fn producer(id: &str, cache: &Path) -> Result<Producer, String> {
         Ok(false) => Err(format!("{url}: the server has no producer {id} of this binary's artifact format")),
         Err(e) => Err(e),
     };
-    let _ = std::fs::remove_dir_all(&*staging);
     let producer = result?;
     if producer.build_id != id { return Err(format!("{url}: the metadata of producer {}", producer.build_id)); }
     Ok(producer)
@@ -894,8 +885,7 @@ pub(crate) fn fetch_artifacts(key: &Hash, cache: &Path, select: impl Fn(&str) ->
     let server = url();
     let url = format!("{server}/{}", baseline_path(key));
     remove_abandoned_downloads(cache);
-    let staging = tempdir(cache, "download")?;
-    leap_sys::process::remove_dir_at_exit(staging.to_path_buf());
+    let staging = tempdir(cache, DOWNLOAD)?;
     let result = (|| {
         let compressed = staging.join("manifest.json.zst");
         if !fetch(&url, &compressed, false)? { return Ok(None); }
@@ -913,7 +903,6 @@ pub(crate) fn fetch_artifacts(key: &Hash, cache: &Path, select: impl Fn(&str) ->
         move_artifacts(&selected, &url, cache)?;
         Ok(Some(selected.into_iter().map(|a| (a.module, a.hash)).collect()))
     })();
-    let _ = std::fs::remove_dir_all(&*staging);
     result
 }
 
@@ -1417,7 +1406,8 @@ fn put(staged: &Path, path: &Path) -> Result<bool, String> {
 }
 
 /// A staging directory ([`tempdir`]). Its process has it locked, which tells [`remove_abandoned_downloads`] that it is in
-/// use, in whichever PID namespace.
+/// use. It goes when this is dropped, or as the process exits, and while it is locked: another process can take its path
+/// from then on.
 struct Staging {
     dir: PathBuf,
     _lock: std::fs::File,
@@ -1428,37 +1418,55 @@ impl std::ops::Deref for Staging {
     fn deref(&self) -> &Path { &self.dir }
 }
 
-/// Remove the staging directories in `cache` of downloads whose process is gone (killed by a signal, which skips the
-/// cleanup), so that they do not accumulate.
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if leap_sys::process::forget_dir_at_exit(&self.dir) { let _ = std::fs::remove_dir_all(&self.dir); }
+    }
+}
+
+/// What the staging directories of downloads are named for (`.downloading-PID-N`). A `.download-PID-N` is of leap 0.16 or before,
+/// which locks none and removes those of PIDs that it doesn't find.
+const DOWNLOAD: &str = "downloading";
+
+/// Remove the staging directories in `cache` that downloads left behind (killed by a signal, which skips the cleanup), so
+/// that they do not accumulate.
 fn remove_abandoned_downloads(cache: &Path) {
     let Ok(entries) = std::fs::read_dir(cache) else { return };
     for entry in entries.flatten() {
-        if !entry.file_name().as_encoded_bytes().starts_with(b".download-") { continue; }
-        let Ok(dir) = std::fs::File::open(entry.path()) else { continue };
-        if dir.try_lock().is_ok() { let _ = std::fs::remove_dir_all(entry.path()); }
+        let name = entry.file_name();
+        let numbers = name.to_str().and_then(|n| n.strip_prefix('.')?.strip_prefix(DOWNLOAD)?.strip_prefix('-')?.split_once('-'));
+        if !numbers.is_some_and(|(pid, n)| pid.parse::<u64>().is_ok() && n.parse::<u64>().is_ok()) { continue; }
+        if let Ok(Some(_lock)) = super::cache::left_over(&entry.path()) { let _ = std::fs::remove_dir_all(entry.path()); }
     }
 }
 
 /// A new directory in `dir` of this process, apart from all others: a `get` stages each package's manifest and packs.
 fn tempdir(dir: &Path, what: &str) -> Result<Staging, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    std::fs::create_dir_all(dir).map_err(|e| failed(dir, e))?;
     loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let t = dir.join(format!(".{what}-{}-{n}", std::process::id()));
-        let made = std::fs::create_dir(&t).and_then(|()| {
-            let lock = std::fs::File::open(&t)?;
-            lock.lock()?;
+        match std::fs::create_dir(&t) {
+            Ok(()) => {}
+            // Of a process with this one's PID, that ended or is in another PID namespace.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(failed(&t, e)),
+        }
+        let locked = std::fs::File::open(&t).and_then(|lock| {
+            super::cache::lock(&lock, libc::LOCK_EX)?;
             Ok(super::cache::same_inode(&lock, &t)?.then_some(lock))
         });
-        match made {
-            Ok(Some(lock)) => return Ok(Staging { dir: t, _lock: lock }),
+        match locked {
+            Ok(Some(lock)) => {
+                leap_sys::process::remove_dir_at_exit(t.clone());
+                return Ok(Staging { dir: t, _lock: lock });
+            }
             // Removed before it was locked.
             Ok(None) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            // Of a process with this one's PID, that ended or is in another PID namespace.
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{}: {e}", t.display())),
+            Err(e) => return Err(failed(&t, e)),
         }
     }
 }
@@ -2239,14 +2247,14 @@ pub(super) mod tests {
             if let Some(pack) = pack { std::fs::write(&at, pack).unwrap(); }
             (dir, at)
         };
-        let staged = |cache: &Path| std::fs::read_dir(cache).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".download-"));
+        let staged = |cache: &Path| std::fs::read_dir(cache).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".download"));
 
         let cache = root.join("cache-good");
-        std::fs::create_dir_all(cache.join(".download-4294967295")).unwrap();
-        // One that another process uses stays, whatever process its name gives.
-        let used = tempdir(&cache, "download").unwrap();
-        let elsewhere = cache.join(".download-4294967294-0");
-        std::fs::rename(&*used, &elsewhere).unwrap();
+        // Left behind; in use, whatever process its name gives; and of a leap that locks none.
+        let [left, used, older] = [".downloading-4294967295-0", ".downloading-4294967294-0", ".download-4294967293-0"].map(|name| cache.join(name));
+        for dir in [&left, &used, &older] { std::fs::create_dir_all(dir).unwrap(); }
+        let user = std::fs::File::open(&used).unwrap();
+        user.lock().unwrap();
         let good_server = serve(good.clone());
         assert!(matches!(get_from(&good_server, &key, &cache, true, || {}), Ok(Got::Unpacked { modules: 1, .. })));
         // The artifact's prefix and its record, which names the deferred pack the server has beside the pack; the
@@ -2260,8 +2268,7 @@ pub(super) mod tests {
         super::super::partial::complete(&cache, &hash, &cache.join(&artifact)).unwrap();
         assert_eq!(std::fs::read(cache.join(&artifact)).unwrap(), whole);
         assert!(download_marker(&cache, &key).is_file());
-        assert!(elsewhere.is_dir());
-        std::fs::remove_dir(&elsewhere).unwrap();
+        for dir in [&used, &older] { std::fs::remove_dir(dir).unwrap(); }
         assert!(!staged(&cache));
         // A connection that drops or stalls: the transfer goes on where it stopped. A server that is busy at first is asked again.
         for (how, n) in [("drop", bytes.len() / 7), ("stall", bytes.len() * 2 / 3), ("busy", 2)] {

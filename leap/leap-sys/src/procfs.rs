@@ -3,17 +3,21 @@
 //! A mounted `/proc` numbers processes in the PID namespace it was mounted in. A sandbox can give its processes a PID
 //! namespace of their own and leave them the outer `/proc`: there `/proc/self` is still the process that reads it, but
 //! `/proc/N` is not the process that `getpid`, `fork` or `kill` call `N`. So a path below `/proc` takes a number from here
-//! or from `/proc` itself (`/proc/N/task/N/children`, `/proc/N/stat`, `/proc/locks`), and a system call takes a PID.
+//! or from `/proc` itself (`/proc/N/task/N/children`, `/proc/N/stat`, `/proc/locks`), and a system call takes a PID. On a
+//! system other than Linux a process's number is its PID.
 use std::io;
 
+#[cfg(target_os = "linux")]
 fn unknown(what: impl std::fmt::Display) -> io::Error { io::Error::new(io::ErrorKind::NotFound, format!("{what} in /proc")) }
 
 /// The number of this process.
+#[cfg(target_os = "linux")]
 pub fn own_number() -> io::Result<u32> {
     std::fs::read_link("/proc/self")?.to_str().and_then(|n| n.parse().ok()).ok_or_else(|| unknown("this process"))
 }
 
 /// The number of the process with PID `pid`.
+#[cfg(target_os = "linux")]
 pub fn number(pid: u32) -> io::Result<u32> {
     if pid == std::process::id() { return own_number(); }
     let pidfd = crate::process::pidfd_open(pid as libc::pid_t)?;
@@ -23,6 +27,7 @@ pub fn number(pid: u32) -> io::Result<u32> {
 }
 
 /// The PID, in this process's namespace, of a process of that namespace with number `number`.
+#[cfg(target_os = "linux")]
 pub fn pid(number: u32) -> io::Result<u32> {
     // A process's PIDs, from the namespace of `/proc` in to its own.
     let pids = |process: &str| -> io::Result<Vec<u32>> {
@@ -32,6 +37,15 @@ pub fn pid(number: u32) -> io::Result<u32> {
     let depth = pids("self")?.len();
     pids(&number.to_string())?.get(depth.wrapping_sub(1)).copied().ok_or_else(|| unknown(format_args!("the PID of {number}")))
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn own_number() -> io::Result<u32> { Ok(std::process::id()) }
+
+#[cfg(not(target_os = "linux"))]
+pub fn number(pid: u32) -> io::Result<u32> { Ok(pid) }
+
+#[cfg(not(target_os = "linux"))]
+pub fn pid(number: u32) -> io::Result<u32> { Ok(number) }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

@@ -2983,17 +2983,18 @@ pub(crate) fn replace_parts(path: &Path, parts: &[&[u8]]) -> std::io::Result<()>
     })
 }
 
-/// Write `path` anew with `write`: a temporary beside it (`NAME.PID.SERIAL.new`), renamed over it. Its writer has the
-/// temporary locked until then, which tells [`remove_abandoned`] that it is in use, in whichever PID namespace.
+/// Write `path` anew with `write`: a temporary beside it (`NAME.PID.SERIAL.writing`), renamed over it. Its writer has the
+/// temporary locked until then, which tells [`remove_abandoned`] that it is in use. A `NAME.PID.SERIAL.new` is a
+/// temporary of leap 0.16 or before, which locks none and removes those of PIDs that it doesn't find.
 pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (tmp, mut f) = loop {
         let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".{}.{}.new", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        tmp.push(format!(".{}.{}.writing", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let tmp = std::path::PathBuf::from(tmp);
         match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp) {
             Ok(f) => {
-                f.lock()?;
+                crate::build::cache::lock(&f, libc::LOCK_EX)?;
                 // Unless it was removed before it was locked.
                 if crate::build::cache::same_inode(&f, &tmp)? { break (tmp, f); }
             }
@@ -3015,10 +3016,16 @@ pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File
     result
 }
 
-/// Remove `tmp`, a temporary of [`replace_with`], if no process is writing it.
+/// Remove `tmp` if it is a temporary of [`replace_with`] whose writer left it behind.
 fn remove_abandoned(tmp: &Path) -> std::io::Result<()> {
-    if let Some(_lock) = crate::build::cache::try_lock_existing_exclusive(tmp)? { std::fs::remove_file(tmp)?; }
-    Ok(())
+    let mut parts = tmp.file_name().and_then(|n| n.to_str()).unwrap_or_default().rsplitn(4, '.');
+    let number = |part: Option<&str>| part.is_some_and(|p| p.parse::<u64>().is_ok());
+    if parts.next() != Some("writing") || !number(parts.next()) || !number(parts.next()) || parts.next().is_none() { return Ok(()); }
+    let Some(_lock) = crate::build::cache::left_over(tmp)? else { return Ok(()) };
+    match std::fs::remove_file(tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 #[repr(align(64))]
