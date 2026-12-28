@@ -5688,14 +5688,21 @@ impl Workspace {
             // and compile its parsers to add only a few modules. Run the same joint build as
             // on a cold start, after the no-op path and only if no diagnostics were replayed.
             let packed_count = plan.modules.len() - unbuilt.len();
+            // A raw file check keeps its own Lean settings and never publishes the file.
+            // Only that module may have an override. Its dependencies use their normal settings.
+            let raw_file = self.work.get() == ProjectWork::Modules && checked.is_some()
+                && requested.len() == 1 && dynlibs.is_empty()
+                && unbuilt.iter().any(|m| m.name == requested[0] && m.raw_lean);
             if !is_deps && (1..=8).contains(&packed_count) && unbuilt.len() <= WS_PREFIX_MIN_MODULES
-                && replayed_count == 0 && !cfg.is_verbose() && lean_file.is_none() && !cfg.olean_only
-                && self.runs_jobs() && slots.is_none() && matches!(exact_set, ExactSet::None)
+                && replayed_count == 0 && !cfg.is_verbose() && !cfg.olean_only
+                && (raw_file || (self.runs_jobs() && lean_file.is_none()))
+                && slots.is_none() && matches!(exact_set, ExactSet::None)
                 && hits.iter().all(|(_, _, e, iface)| !iface && !e.no_interface && e.stand_in == Some(false))
                 && unbuilt.iter().all(|m| m.package == plan.root)
                 // A Git package's cache archive includes the snapshot built over its dependencies.
                 && plan.git_checkouts.is_empty()
-                && !plan.modules.iter().any(|m| m.is_ad_hoc_override())
+                && !plan.modules.iter().any(|m| m.is_ad_hoc_override() && !(raw_file && m.name == requested[0]))
+                && (!raw_file || plan.modules.iter().all(|m| m.olean_as_is.is_none()))
                 && !self.baseline_selection().exists() && !has_snapshot(base)
                 && small_dependency_set(&base_set, packed_count, &preferred_stand_ins)
             {

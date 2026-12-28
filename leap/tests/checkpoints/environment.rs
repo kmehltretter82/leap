@@ -4337,6 +4337,27 @@ fn tiny_dependency_replays_only_for_an_edit_without_dependency_messages() {
     let lib = dependency().unwrap();
     build(true);
     assert!(dependency().is_none());
+    // Checking a file uses its own settings and leaves the workspace's built copy alone.
+    let set = dir.join(".lake/leap/set/modules.txt");
+    let before = fs::read(&set).unwrap();
+    write("App.lean", "import Lib\n#check score\ndef identityOf (x : Frob) := x\n");
+    let check = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(["env", "lean"]).args(args).arg("App.lean").current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR");
+        run_fixture_command(&mut cmd)
+    };
+    let raw = check(&[]);
+    assert!(raw.status.success(), "{raw:?}");
+    assert_eq!(String::from_utf8_lossy(&raw.stdout), "score : Nat\n");
+    let restored = dependency().unwrap();
+    assert_eq!(restored["cached"], true);
+    assert_eq!(restored["artifact"], lib["artifact"]);
+    let strict = check(&["-DautoImplicit=false"]);
+    assert!(!strict.status.success());
+    assert!(String::from_utf8_lossy(&strict.stdout).contains("Unknown identifier `Frob`"), "{strict:?}");
+    assert_eq!(fs::read(set).unwrap(), before);
     write("App.lean", "import Lib\nexample : score = 9 := rfl\n");
     build(true);
     let replayed = dependency().unwrap();
