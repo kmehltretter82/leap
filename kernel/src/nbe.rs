@@ -5063,25 +5063,30 @@ impl<'a> Engine<'a> {
             return Ok(None);
         }
         let mut major = self.view().args(sp)[major_index];
-        // A K-like recursor reduces on the constructor its major premise's
-        // type forces. When the type forces none, the application is stuck:
-        // a constructor the major premise reduced to would have that type,
-        // and the major premise, a proof, need not have a weak head normal form.
         if k {
             if matches!(self.view().val(major), Val::Str(_)) {
                 return Ok(None);
             }
-            match self.k_constructor(induct, params, major)? {
-                Some(c) => major = c,
-                None => return Ok(None),
+            if let Some(c) = self.k_constructor(induct, params, major)? {
+                major = c;
             }
         }
-        // A structure's major premise is expanded into its projections before
-        // it is reduced: the result is the same (eta holds for structures),
-        // and a major premise without a weak head normal form needs none.
-        if !self.view().is_constructor(major) {
-            major = self.structure_eta(induct, major, rules.len() == 1)?;
-        }
+        // A proof need not have a weak head normal form. Only an exposed
+        // constructor, K or structure eta can supply its computation rule.
+        // A fixed result sort decides this for every instance of the major
+        // family. Only a level that can vary between Prop and Type needs inference.
+        let major_is_prop = if matches!(self.view().val(major), Val::Nat(_) | Val::Str(_)) {
+            false
+        } else {
+            match self.decl(induct)?.kind {
+                Kind::Inductive { result: 0, .. } => true,
+                Kind::Inductive { result, .. } if self.t.positive(result) => false,
+                _ => {
+                    let ty = self.value_type(major)?;
+                    self.is_prop_type(ty)?
+                }
+            }
+        };
         // Skip folding a fitting `Nat.succ (Val::Nat(n))` to `Val::Nat(n + 1)` only to
         // unfold it right back to `Nat.succ (Val::Nat(n))` in `nat_constructor` below.
         let already_succ_lit = if let Val::Neutral(Head::Const(c, _, Class::Constructor), msp) =
@@ -5099,7 +5104,7 @@ impl<'a> Engine<'a> {
         } else {
             false
         };
-        if !already_succ_lit {
+        if !major_is_prop && !already_succ_lit {
             major = self.whnf(major)?;
         }
         let mut string_major = false;
@@ -5114,6 +5119,10 @@ impl<'a> Engine<'a> {
                     return Ok(None);
                 };
                 self.whnf(c)?
+            }
+            _ if !self.view().is_constructor(major) && self.view().nonrec_structure(induct) => {
+                let large = self.large_elimination(d.ty, params);
+                self.structure_eta(induct, major, large)?
             }
             _ => major,
         };
@@ -5245,13 +5254,31 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The generated first motive ends in Sort u for large elimination
+    /// and Prop otherwise. This also works for auxiliary nested recursors,
+    /// whose major family can have different universes from the block.
+    fn large_elimination(&self, mut ty: Expr, params: usize) -> bool {
+        for _ in 0..params {
+            let NodeView::Pi(_, body) = self.view().view_node(ty) else {
+                return false;
+            };
+            ty = body;
+        }
+        let NodeView::Pi(mut motive, _) = self.view().view_node(ty) else {
+            return false;
+        };
+        while let NodeView::Pi(_, body) = self.view().view_node(motive) {
+            motive = body;
+        }
+        matches!(self.view().view_node(motive), NodeView::Sort(l) if l != 0)
+    }
+
     /// A structure's major premise as its constructor applied to projections.
-    /// For propositions, this expansion requires the two proof slots of `And`.
-    fn structure_eta(&mut self, induct: Name, major: V, single_rule: bool) -> Result<V> {
+    fn structure_eta(&mut self, induct: Name, major: V, large: bool) -> Result<V> {
         let Val::Neutral(major_head, _) = self.view().val(major) else {
             return Ok(major);
         };
-        if !self.view().nonrec_structure(induct) {
+        if !large || !self.view().nonrec_structure(induct) {
             return Ok(major);
         }
         // A major that projects gets its type by full inference: its
@@ -5279,15 +5306,13 @@ impl<'a> Engine<'a> {
         else {
             return Ok(major);
         };
-        // A data expansion needs the instance's result level to be positive, as con-leche's
-        // eta needs a never-zero result sort: a level that can be zero can be a proposition.
-        // A stored level that is identically zero is zero at every instance.
+        // A polymorphic family can be a proposition at some instances.
+        // Unless the instance is positive, require proof-only fields.
         if !is_prop && self.t.level_eq(result, 0) {
             return Ok(major);
         }
-        if !is_prop && !self.t.positive(result) && !self.positive_instance(result, &declaration.params, ls) {
-            return Ok(major);
-        }
+        let proof_fields_required = is_prop
+            || (!self.t.positive(result) && !self.positive_instance(result, &declaration.params, ls));
         let ctor = ctors[0];
         let constructor = self.decl(ctor)?;
         let Kind::Constructor { fields, params: ctor_params, induct: parent } = constructor.kind else {
@@ -5297,12 +5322,8 @@ impl<'a> Engine<'a> {
         if sp_len < params {
             return Ok(major);
         }
-        if is_prop
-            && (!single_rule
-                || self.known.and != Some(induct)
-                || !self.t.level_eq(result, 0)
-                || parent != induct
-                || fields != 2
+        if proof_fields_required
+            && (parent != induct
                 || ctor_params != params
                 || sp_len != params
                 || self.view().levels(ls).len() != constructor.params.len()

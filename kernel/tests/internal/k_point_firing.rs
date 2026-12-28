@@ -20,14 +20,14 @@ fn constant(input: &mut Input, name: Name, levels: &[u32]) -> Expr {
     input.t.node(Node::Const(name, universe_args(levels)))
 }
 
-fn proposition(input: &mut Input, family: Name, constructors: &[Name]) -> Expr {
-    let prop = input.t.node(Node::Sort(0));
+fn family_in(input: &mut Input, family: Name, constructors: &[Name], level: u32) -> Expr {
+    let sort = input.t.node(Node::Sort(level));
     let ty = constant(input, family, &[]);
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 0,
             types: vec![Inductive {
-                signature: signature(family, prop),
+                signature: signature(family, sort),
                 indices: 0,
                 constructors: constructors
                     .iter()
@@ -51,10 +51,15 @@ fn apps(input: &mut Input, head: Expr, args: &[Expr]) -> Expr {
 
 #[test]
 fn point_k_firing_as_the_major_of_a_non_k_recursor() {
+    check_point_k(false);
+    check_point_k(true);
+}
+
+fn check_point_k(proof_major: bool) {
     let mut input = Input::new(NonZeroUsize::MIN);
     let one = input.env.str_name(0, "KPointOne");
     let one_mk = input.env.str_name(one, "mk");
-    let one_ty = proposition(&mut input, one, &[one_mk]);
+    let one_ty = family_in(&mut input, one, &[one_mk], 0);
     let proof_name = input.env.str_name(one, "proof");
     let one_value = constant(&mut input, one_mk, &[]);
     input
@@ -68,13 +73,15 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
     let two = input.env.str_name(0, "KPointTwo");
     let left = input.env.str_name(two, "left");
     let right = input.env.str_name(two, "right");
-    let two_ty = proposition(&mut input, two, &[left, right]);
+    // A data major lets the outer recursor reduce the inner K application.
+    let type_level = if proof_major { 0 } else { input.t.succ(0) };
+    let two_ty = family_in(&mut input, two, &[left, right], type_level);
     input.flush().unwrap();
 
     let k_rec = input.env.str_name(one, "rec");
     let k_decl = input.env.get(k_rec).unwrap();
     assert!(matches!(k_decl.kind, Kind::Recursor { k: true, .. }));
-    let k_levels = vec![0; k_decl.params.len()];
+    let k_levels = vec![type_level; k_decl.params.len()];
     let k_head = constant(&mut input, k_rec, &k_levels);
     let k_motive = input.t.node(Node::Lam(one_ty, two_ty));
     let left_value = constant(&mut input, left, &[]);
@@ -144,9 +151,14 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
     );
     assert_eq!(checker.reduce(proof).unwrap(), proof);
     assert_eq!(checker.reduce(inner).unwrap(), left_value);
-    assert_eq!(checker.reduce(outer).unwrap(), one_value);
     assert_eq!(checker.reduce(through_let).unwrap(), left_value);
-    assert_eq!(checker.reduce(let_outer).unwrap(), one_value);
     assert_eq!(checker.reduce(oversaturated).unwrap(), left_value);
-    assert_eq!(checker.reduce(oversaturated_outer).unwrap(), one_value);
+    for call in [outer, let_outer, oversaturated_outer] {
+        let reduced = checker.reduce(call).unwrap();
+        if proof_major {
+            assert_eq!(checker.en.t.head_arity(reduced), (head, 4));
+        } else {
+            assert_eq!(reduced, one_value);
+        }
+    }
 }
