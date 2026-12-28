@@ -1570,11 +1570,11 @@ theorem Layered.Stateful.exactVarsLoopArenas {self : nbe.Engine} {t : term.Terms
     {region : Option nbe.region.RegionFrame}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {poolProbes : Bool} {retry : Option (nbe.V × nbe.V × U32)}
+    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
     {o2 : Option U32} {b4 : Bool}
     {o3 : Option nbe.Failure} {e : U32} {speculative : Bool} :
     ∀ todo store remaining out, nbe.Engine.exact_vars_loop0 self todo t ev c store v v1 v2 t1 t2 v3 i b k cf o b1
-      n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 e speculative remaining = .ok out →
+      n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 e speculative remaining = .ok out →
       (out.elim id id).vals = store.vals ∧ (out.elim id id).u = store.u ∧
       (out.elim id id).locals = store.locals := by
   partial_induct nbe.Engine.exact_vars_loop0

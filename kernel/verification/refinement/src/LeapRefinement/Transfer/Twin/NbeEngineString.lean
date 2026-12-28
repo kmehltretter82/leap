@@ -349,7 +349,7 @@ theorem nbe.Engine.same_opaque_atom_loop_src
     {hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {pool : Bool} {retry : Option (nbe.V × nbe.V × U32)} {o3 : Option U32} {b4 : Bool} {o4 : Option nbe.Failure} {x y : nbe.V}
+    {pool : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {o3 : Option U32} {b4 : Bool} {o4 : Option nbe.Failure} {x y : nbe.V}
     (wf : ArenaWF s.u.levels)
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Bool × nbe.Engine}
     (hq : AllReplies (LegalReply pureClosures own) q)
@@ -394,7 +394,7 @@ theorem nbe.Engine.same_opaque_atom_loop_src
         native := n, wide_inference := wide, wide_remaining := countdown, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
-        pool_probes := pool, retry := retry, probe := o3, aborted := b4, failure := o4 })
+        spine_search := pool, retry := retry, probe := o3, aborted := b4, failure := o4 })
       (recCall := fun sx sy => nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b
         k c1 o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1 hm2 pool retry o3 b4 o4 sx sy)
       (mkArg := fun sx sy => (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wide, countdown, o1,

@@ -264,7 +264,7 @@ private theorem same_opaque_atom_loop_spec {W G Δ} {en : nbe.Engine} :
         en.known en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d
         en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
         en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys
-        en.closures en.pool_probes en.retry en.probe en.aborted en.failure x y = ok (b, en') →
+        en.closures en.spine_search en.retry en.probe en.aborted en.failure x y = ok (b, en') →
       EnginePost W G Δ en en' G := by
   intro x y vx vy b en' hinv hxR hyR h
   have hEq :
@@ -287,7 +287,7 @@ private theorem same_opaque_atom_loop_spec {W G Δ} {en : nbe.Engine} :
         en.known en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d
         en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
         en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys
-        en.closures en.pool_probes en.retry en.probe en.aborted en.failure x y = ok res →
+        en.closures en.spine_search en.retry en.probe en.aborted en.failure x y = ok res →
       EnginePost W G Δ en res.2 G by
     exact hgen x y hinv hxR hyR h
   partial_induct nbe.Engine.same_opaque_atom_loop
