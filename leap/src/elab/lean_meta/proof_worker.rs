@@ -336,6 +336,19 @@ struct Compilation {
     implementations: Vec<(usize, usize)>,
 }
 
+/// Taking up what a proof made is work that the module has only when the proof ran in a child or on demand. Its Lean runs
+/// take no number of the elaboration's, which show in the names of variables that extensions store.
+fn numbered_apart<T>(e: &mut Elab<Native>, f: impl FnOnce(&mut Elab<Native>) -> Result<T>) -> Result<T> {
+    let count = |e: &mut Elab<Native>, more: bool| {
+        let runs = &mut Meta::<Native>::enter(e).expect("a proof's runtime").rt.host.in_diagnostic_run;
+        if more { *runs += 1; } else { *runs -= 1; }
+    };
+    count(e, true);
+    let out = f(e);
+    count(e, false);
+    out
+}
+
 /// Why a proof with code has to run in place.
 const OVERTAKEN: &str = "a definition after it could have used its code";
 
@@ -1306,7 +1319,7 @@ impl Pending {
                 (output, values, None)
             }
         };
-        let published = output.effects.install(e, lint, self.index, owner, owner.limit, &values)?;
+        let published = numbered_apart(e, |e| output.effects.install(e, lint, self.index, owner, owner.limit, &values))?;
         owner.published.set(true);
         let tasks = output.messages.read(&values)?.snapshot_tasks;
         let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
