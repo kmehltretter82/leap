@@ -4323,6 +4323,26 @@ mod tests {
                 assert_eq!(release_empty_chunks(&mut f), 2 * chunk_size);
                 assert_eq!((f.reserved, f.tails), (0, 0));
                 assert!(f.chunks.is_empty() && f.heads.iter().all(|h| h.is_null()));
+
+                // Partial reclaim skips size classes absent from empty chunks; all-empty fast path clears heads.
+                let pinned = carve(&mut f, 16);
+                let pinned_free = carve(&mut f, 24);
+                recycle(&mut f, pinned_free, 24);
+                let mut scratch = Vec::new();
+                while f.chunks.len() < 4 {
+                    scratch.push(carve(&mut f, 48));
+                }
+                for cell in scratch {
+                    recycle(&mut f, cell, 48);
+                }
+                let reserved = f.reserved;
+                assert_eq!(release_empty_chunks(&mut f), reserved - chunk_size);
+                assert_eq!(f.chunks.len(), 1);
+                assert_eq!(f.heads[3], pinned_free as *mut u8);
+                recycle(&mut f, pinned, 16);
+                assert_eq!(release_empty_chunks(&mut f), chunk_size);
+                assert_eq!((f.reserved, f.tails), (0, 0));
+                assert!(f.chunks.is_empty() && f.heads.iter().all(|h| h.is_null()));
             }
         }
     }
@@ -4423,38 +4443,6 @@ mod tests {
                 }
                 let reserved = f.reserved;
                 assert_eq!(release_empty_chunks(&mut f), reserved);
-                assert_eq!((f.reserved, f.tails), (0, 0));
-                assert!(f.chunks.is_empty() && f.heads.iter().all(|h| h.is_null()));
-            }
-        }
-    }
-
-    #[test]
-    fn partial_reclaim_skips_untouched_size_classes_and_all_empty_fast_path_clears_heads() {
-        for chunk_size in [1 << 12, CHUNK] {
-            let mut f = Free { chunk_size, ..Free::new() };
-            // SAFETY: exercises internal `Free` chunk carving/recycling/reclamation on an isolated test allocator.
-            unsafe {
-                // Chunk 0 stays pinned by a live 16-byte cell and also holds freed 24-byte cells.
-                let live = carve(&mut f, 16);
-                let pinned_free = carve(&mut f, 24);
-                recycle(&mut f, pinned_free, 24);
-                // Fill chunks beyond chunk 0 with 48-byte cells only, and free all of them.
-                let mut scratch = Vec::new();
-                while f.chunks.len() < 4 {
-                    scratch.push(carve(&mut f, 48));
-                }
-                for cell in scratch {
-                    recycle(&mut f, cell, 48);
-                }
-                let reserved = f.reserved;
-                // Only the scratch chunks (class 6) are empty; class 3 (24 bytes) has no cells in empty chunks.
-                assert_eq!(release_empty_chunks(&mut f), reserved - chunk_size);
-                assert_eq!(f.chunks.len(), 1);
-                assert_eq!(f.heads[3], pinned_free as *mut u8);
-                // Now free the last live object so every chunk is empty and the all-empty fast path fires.
-                recycle(&mut f, live, 16);
-                assert_eq!(release_empty_chunks(&mut f), chunk_size);
                 assert_eq!((f.reserved, f.tails), (0, 0));
                 assert!(f.chunks.is_empty() && f.heads.iter().all(|h| h.is_null()));
             }
