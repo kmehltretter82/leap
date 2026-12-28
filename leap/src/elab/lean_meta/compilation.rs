@@ -45,10 +45,12 @@ fn cell<C: Core>(rt: &mut Runtime<C>, name: &str) -> Result<Obj<StRef<Any>>> {
 /// The definitions whose code a realization's could change, and whether one did (`Leap.compileRealization`).
 pub(super) const OVERTAKING: &str = "Leap.overtaking";
 pub(super) const OVERTAKEN: &str = "Leap.realizationOvertaken";
+/// What was compiled since the statement of the proof whose code is compiled (`Leap.compileAtStatement`).
+pub(super) const COMPILED_SINCE: &str = "Leap.compiledSince";
 
-pub(super) fn set_overtaking<C: Core>(rt: &mut Runtime<C>, names: &[crate::name::Name]) -> Result<()> {
+pub(super) fn set_names<C: Core>(rt: &mut Runtime<C>, to: &str, names: &[crate::name::Name]) -> Result<()> {
     let names: Vec<_> = names.iter().map(|&n| super::syntax::lean_name_owned(&mut rt.host, n)).collect();
-    cell(rt, OVERTAKING)?.borrow().swap(rt, Obj::array_of(names.into_iter()).erase()).map_err(|Trap(t)| t)?;
+    cell(rt, to)?.borrow().swap(rt, Obj::array_of(names.into_iter()).erase()).map_err(|Trap(t)| t)?;
     Ok(())
 }
 

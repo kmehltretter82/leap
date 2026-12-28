@@ -8,7 +8,7 @@ lean_rt::proof_state! {
     [] Elab<Meta> as Elab;
     given_back:
         m, messages, task_logs, task_had_err_or_sorry, command, effects, compile_queue, inline_marks,
-        implemented_by, aux_decls, unlinted_realizations, branch_realized, decl_kernel, realizations_overtaken,
+        implemented_by, aux_decls, unlinted_realizations, branch_realized, decl_kernel, overtaken,
         new_entries;
     ends:
         reference, task_log_depth, core_msg_base, live_add_decl, commands_running, defer_task_logs,
@@ -28,11 +28,11 @@ lean_rt::proof_state! {
         command_heartbeats, arith_atom_zeta, in_example, command_records, command_exporting, pending_matcher,
         in_pattern, holes_as_synthetic_opaque, ignore_tc_failures, save_rec_app_syntax, suppress_elab_errors,
         incremental_by, tac_incremental, pattern_refinement, sorry_marker_decls, task_made,
-        realization_barriers, scheduled_proof, module_marks, module_matchers, module_aux_lemmas;
+        realization_barriers, scheduled_proof, takes_up_code, module_marks, module_matchers, module_aux_lemmas;
     fixed:
         proof_readers, k, project_options, in_file, command_aux_name_idx, environment_scopes, module_records,
         module_messages, parser_view, file_text, file_lines, parser_frontend, module, module_file, trace,
-        trace_simp, trace_omega, realizations_off, refused_consts, definitions_compiled, deprecated_syntax;
+        trace_simp, trace_omega, realizations_off, refused_consts, compiled, deprecated_syntax;
     remade:
         simp_unify_failed, simp_red, simp_param_deps, simp_const_thms, simp_const_thms_decl, simp_local_blocks,
         grind_norm_cache, grind_prio_cache, omega_heads, term_reader, builtin_simprocs, extra_mod_uses_of,

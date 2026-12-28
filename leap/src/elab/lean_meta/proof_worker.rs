@@ -377,10 +377,10 @@ impl Compilation {
     fn finish(self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>, terms: &TermRoots, made: &[Const], owner: &Owner) -> Result<()> {
         if self.groups.is_empty() && self.inlines.is_empty() && self.implementations.is_empty() { return Ok(()); }
         // The compiler lets a definition use the code of equal terms in earlier ones. The definitions that the module
-        // compiled since the statement did without this proof's. A realization's own code is the same whenever it is
-        // compiled (`Leap.compileRealization`), also where the module made it itself.
-        let overtaken = |e: &Elab<Native>| terms.names.iter().any(|n| e.realizations_overtaken.contains(n));
-        if overtaken(e) || e.definitions_compiled.len() > owner.compiled && self.groups.iter().any(|(_, _, _, realized, _)| realized.is_none()) {
+        // compiled since the statement did without this proof's. The proof's own code is the same whenever it is compiled
+        // (`Leap.compileAtStatement`), and a realization's also where the module made it itself.
+        let overtaken = |e: &Elab<Native>| terms.names.iter().any(|n| e.overtaken.contains(n));
+        if overtaken(e) {
             proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), OVERTAKEN);
         }
         // If two proofs realized the same declaration against the same
@@ -413,9 +413,17 @@ impl Compilation {
         let scope = std::mem::replace(&mut e.command_scope, lint.frame.command_scope);
         std::mem::swap(&mut e.messages, &mut lint.messages);
         std::mem::swap(&mut e.task_logs, &mut lint.task_logs);
+        let since: Vec<Name> = e.compiled[owner.compiled..].iter().map(|&(n, _)| n).collect();
+        let set_since = |e: &mut Elab<Native>, names: &[Name]| {
+            super::compilation::set_names(&mut Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, super::compilation::COMPILED_SINCE, names)
+        };
+        set_since(e, &since)?;
+        e.takes_up_code = true;
         let result = hygiene::with_quot_scope(lint.frame.quot, || lint.saved_options.with(|| {
             e.with_ref(&lint.frame.top_ref, |e| e.lean_meta_compile())
         }));
+        e.takes_up_code = false;
+        set_since(e, &[])?;
         std::mem::swap(&mut e.task_logs, &mut lint.task_logs);
         std::mem::swap(&mut e.messages, &mut lint.messages);
         e.command_pos = pos;
@@ -687,7 +695,7 @@ impl Input {
         let epoch = self.frame.info_epoch;
         let job = Rc::new(Job { frame: self.frame, body });
         let options = options::SavedOptions::capture();
-        let compiled = e.definitions_compiled.len();
+        let compiled = e.compiled.len();
         let reply = Arc::new(reply);
         let source = Arc::clone(&reply);
         let proof = Proof::remote(move || source.proof.with(|r| match r {
@@ -793,7 +801,7 @@ struct Owner {
     completed: RefCell<Option<Result<(Output, Vec<Obj>)>>>,
     /// The stateful linters' states at the statement, where the child began.
     linter_states: Option<super::LinterStates>,
-    /// How many of [`Elab::definitions_compiled`] there were at the statement.
+    /// How much of [`Elab::compiled`] there was at the statement.
     compiled: usize,
     published: std::cell::Cell<bool>,
 }

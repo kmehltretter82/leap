@@ -4476,6 +4476,34 @@ def replay (c before after : CompilerCaches) : CompilerCaches × List Name :=
       other (c.specializations.state.2.find? e.key) e.declName)
   (made, others)
 
+/-- `c` with what was added to the caches `before`, from which `c` comes, to make `after`, as if that had been added
+before what `c` has besides. And the names that `c` has for any of it, where they are others (`replay`). -/
+def addEarlier (c before after : CompilerCaches) : CompilerCaches × List Name := Id.run do
+  let fresh {α} (after before : List α) := (after.take (after.length - before.length)).reverse
+  let mut others := []
+  let mut closedTerms := c.closedTerms
+  for e in fresh after.closedTerms.revExprs before.closedTerms.revExprs do
+    let n := after.closedTerms.map.find! e
+    if let some known := closedTerms.map.find? e then
+      if before.closedTerms.map.find? e != some known then
+        others := known :: others
+        continue
+    closedTerms := { map := closedTerms.map.insert e n, constNames := closedTerms.constNames.insert n, revExprs := e :: closedTerms.revExprs }
+  let mut auxDecls := c.auxDecls
+  for k in fresh after.auxDecls.1 before.auxDecls.1 do
+    if let some known := auxDecls.2.find? k then
+      if before.auxDecls.2.find? k != some known then
+        others := known :: others
+        continue
+    auxDecls := (k :: auxDecls.1, auxDecls.2.insert k (after.auxDecls.2.find! k))
+  let mut (entries, cache) := c.specializations.state
+  for e in fresh after.specializations.state.1 before.specializations.state.1 do
+    if let some known := cache.find? e.key then
+      others := known :: others
+    else
+      (entries, cache) := (e :: entries, Compiler.LCNF.Specialize.addEntry cache e)
+  return ({ closedTerms, auxDecls, specializations := { c.specializations with state := (entries, cache) } }, others)
+
 end CompilerCaches
 
 /-- The module whose declarations `cachesBefore` holds, and for each of its compiled declarations the compiler's caches
@@ -4573,6 +4601,29 @@ def compileRealization (forConst : Name) (names : Array Name) (logErrors : Bool)
     if codeUses (← getEnv) (← overtaking.get) others then realizationOvertaken.set true
     modifyEnv replayed.install
 
+/-- What the module compiled since the statement of the proof whose code is compiled now: none while that is the last
+declaration. -/
+initialize compiledSince : IO.Ref (Array Name) ← IO.mkRef #[]
+
+/-- Run `compile`, for the code of a proof, as at the proof's statement: with the compiler's caches of before the first
+of `compiledSince`. Those of after it get what this adds. -/
+def compileAtStatement (compile : CoreM Unit) : CoreM Unit := do
+  let since ← compiledSince.get
+  let (_, caches) ← cachesBefore.get
+  let some before := since[0]?.bind caches.find? | compile
+  let current := CompilerCaches.ofEnv (← getEnv)
+  modifyEnv before.install
+  try compile
+  finally
+    let after := CompilerCaches.ofEnv (← getEnv)
+    cachesBefore.modify fun (module, caches) => (module, since.foldl (init := caches) fun caches n =>
+      match caches.find? n with
+      | some c => caches.insert n (c.addEarlier before after).1
+      | none => caches)
+    let (caches, others) := current.addEarlier before after
+    if codeUses (← getEnv) (← overtaking.get) others then realizationOvertaken.set true
+    modifyEnv caches.install
+
 /-- The inline attributes `inlines` (kinds numbered as `InlineAttributeKind`; an attribute application runs the
 attribute's `add`, Lean's own marks `setInlineAttribute`) and the
 implementations `impls` (`setImplementedBy`), then Lean's `compileDecls` on each group with its error policy, a realization's as `realizeConst` compiles it
@@ -4590,7 +4641,7 @@ def compileDeclarations (inlines : Array (Name × Nat × Bool)) (impls : Array (
       setEnv (← ofExcept (Compiler.setInlineAttribute (← getEnv) n kind))
   for (n, i) in impls do
     Lean.setImplementedBy n i
-  for (names, errors, ref, realizedFor?, gen?) in groups do
+  compileAtStatement do for (names, errors, ref, realizedFor?, gen?) in groups do
     let logErrors ← match errors with
       | .report => pure true
       | .ignore => pure false
