@@ -181,6 +181,7 @@ pub(super) struct Selection {
     order: crate::shared::Shared<Vec<(ModuleId, bool)>>,
     scope_log: Shared<Vec<super::LoggedScopeOp>>,
     scope_seen: Shared<FxHashMap<usize, usize>>,
+    scope_snapshots: Shared<FxHashMap<(usize, usize), State>>,
     initial: Shared<rustc_hash::FxHashSet<usize>>,
     replay_local: Shared<rustc_hash::FxHashSet<usize>>,
     record_module: Option<(Name, String)>,
@@ -211,7 +212,7 @@ impl View {
         std::mem::swap(&mut self.declared, &mut exts.realizations.declared);
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
         fields!(base, envs, current_epoch, frames_epoch, forwarded_prefix, forwarded_exts, added_at, consts, dependency_layer, layers_ready,
-            main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, initial,
+            main_module, order, scoped_dependency_layer, scoped_entries_layer, scope_log, scope_seen, scope_snapshots, initial,
             replay_local, record_module, visible, module_error, project, carried,
             entries_layer, applied, found, found_imported, found_imported_public, checked_env, record_layers, layered_bases);
         super::super::set_log_epoch(exts.current_epoch);
@@ -229,6 +230,7 @@ impl View {
                 order: exts.order.clone(),
                 scope_log: exts.scope_log.clone(),
                 scope_seen: exts.scope_seen.clone(),
+                scope_snapshots: exts.scope_snapshots.clone(),
                 initial: exts.initial.clone(),
                 replay_local: exts.replay_local.clone(),
                 record_module: exts.record_module.clone(),
@@ -270,7 +272,7 @@ impl View {
     pub(super) fn swap_extensions(&mut self, exts: &mut Exts) {
         macro_rules! fields { ($($f:ident),* $(,)?) => { $(std::mem::swap(&mut self.$f, &mut exts.$f);)* } }
         fields!(base, envs, forwarded_exts, dependency_layer, layers_ready, main_module, order, scoped_dependency_layer,
-            scoped_entries_layer, scope_log, scope_seen, initial, replay_local, record_module, visible, module_error, project,
+            scoped_entries_layer, scope_log, scope_seen, scope_snapshots, initial, replay_local, record_module, visible, module_error, project,
             carried, entries_layer, applied, record_layers, layered_bases);
     }
     /// Whether the current extension states (`swap_extensions`) are this view's, captured and not changed since.
@@ -283,7 +285,7 @@ impl View {
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
             && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
-            && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.initial, &exts.initial)
+            && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.scope_snapshots, &exts.scope_snapshots) && Shared::ptr_eq(&self.initial, &exts.initial)
             && Shared::ptr_eq(&self.replay_local, &exts.replay_local) && self.record_module == exts.record_module
             && same(&self.visible, &exts.visible) && self.module_error == exts.module_error
             && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
@@ -300,7 +302,7 @@ impl View {
             && self.dependency_layer == exts.dependency_layer && self.layers_ready == exts.layers_ready
             && self.main_module == exts.main_module && Shared::ptr_eq(&self.order, &exts.order) && self.scoped_dependency_layer == exts.scoped_dependency_layer
             && self.scoped_entries_layer == exts.scoped_entries_layer && Shared::ptr_eq(&self.scope_log, &exts.scope_log)
-            && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.initial, &exts.initial)
+            && Shared::ptr_eq(&self.scope_seen, &exts.scope_seen) && Shared::ptr_eq(&self.scope_snapshots, &exts.scope_snapshots) && Shared::ptr_eq(&self.initial, &exts.initial)
             && Shared::ptr_eq(&self.replay_local, &exts.replay_local) && self.record_module == exts.record_module
             && same(&self.visible, &exts.visible) && self.module_error == exts.module_error
             && Shared::ptr_eq(&self.project, &exts.project) && Shared::ptr_eq(&self.carried, &exts.carried)
@@ -819,6 +821,7 @@ pub(super) fn import_root_environment<C: Core>(rt: &mut Rt<H<C>>, root: Name, na
     root_view.carried = Default::default();
     root_view.scope_log = Default::default();
     root_view.scope_seen = Default::default();
+    root_view.scope_snapshots = Default::default();
     root_view.record_module = None;
     root_view.layers_ready = false;
     // The root has no constants of its own: the build module's added ones are not its.
