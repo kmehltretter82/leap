@@ -168,6 +168,7 @@ pub(super) struct View {
     checked_env: Option<CheckedEnvironment>,
     record_layers: Shared<super::RecordLayers>,
     layered_bases: Shared<FxHashMap<usize, super::LayeredBase>>,
+    scope_snapshots: Shared<FxHashMap<(usize, usize), State>>,
 }
 
 /// The binding history, import order, and scope changes of a view. Layer
@@ -181,7 +182,6 @@ pub(super) struct Selection {
     order: crate::shared::Shared<Vec<(ModuleId, bool)>>,
     scope_log: Shared<Vec<super::LoggedScopeOp>>,
     scope_seen: Shared<FxHashMap<usize, usize>>,
-    scope_snapshots: Shared<FxHashMap<(usize, usize), State>>,
     initial: Shared<rustc_hash::FxHashSet<usize>>,
     replay_local: Shared<rustc_hash::FxHashSet<usize>>,
     record_module: Option<(Name, String)>,
@@ -230,7 +230,6 @@ impl View {
                 order: exts.order.clone(),
                 scope_log: exts.scope_log.clone(),
                 scope_seen: exts.scope_seen.clone(),
-                scope_snapshots: exts.scope_snapshots.clone(),
                 initial: exts.initial.clone(),
                 replay_local: exts.replay_local.clone(),
                 record_module: exts.record_module.clone(),
@@ -250,6 +249,7 @@ impl View {
             applied: exts.applied.clone(),
             record_layers: exts.record_layers.clone(),
             layered_bases: exts.layered_bases.clone(),
+            scope_snapshots: exts.scope_snapshots.clone(),
             ..Default::default()
         }
     }
