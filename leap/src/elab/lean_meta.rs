@@ -5256,7 +5256,7 @@ pub fn take_file_reads<C: Core>(e: &mut Elab<C>) -> Option<FileReads> {
     };
     Some(FileReads {
         untracked: !observed.env.is_empty() || !observed.spawned.is_empty() || observed.clock || observed.wrote_non_temp
-            || !observed.listed.is_empty() || !observed.lstat.is_empty() || observed.stat_untracked,
+            || !observed.listed.is_empty() || !observed.lstat.is_empty() || observed.stat_untracked || imports.as_ref().is_some_and(|i| i.searched),
         // The current directory and resolved paths are the checkout's own path, as `fileName` is.
         path_observed: file_name || observed.cwd || !observed.real.is_empty(),
         dynamic_imports: imports.map(|i| i.outside.into_iter().collect()),
@@ -5274,12 +5274,15 @@ struct DynamicImports {
     /// Whether one of the imports failed, which Lean code can catch. It may succeed once the dependencies have the
     /// module or the build loads more of them, and neither is in a cache key.
     refused: bool,
+    /// Whether one looked in the directories of a search path that Lean code has set: what they have is in no cache key either.
+    searched: bool,
 }
 
 impl DynamicImports {
     fn merge(&mut self, other: Self) {
         self.outside.extend(other.outside);
         self.refused |= other.refused;
+        self.searched |= other.searched;
     }
 }
 
@@ -5291,8 +5294,8 @@ pub struct FileReads {
     pub files: Vec<lean_rt::prims::io::ObservedRead>,
     /// Those that its linters did.
     pub linter_files: Vec<lean_rt::prims::io::ObservedRead>,
-    /// Whether it read the environment or a clock, listed a directory, read a directory's or a link's metadata, started a process
-    /// or wrote a file, which the cache does not check: a build keeps its result all the same, as Lake does, whose traces do not
+    /// Whether it read the environment or a clock, listed a directory, read a directory's or a link's metadata, looked for modules on a
+    /// search path of its own, started a process or wrote a file, which the cache does not check: a build keeps its result all the same, as Lake does, whose traces do not
     /// name them; `lean FILE` elaborates its file each time.
     pub untracked: bool,
     /// Whether it observed its checkout's path: its `fileName`, the current directory or a resolved path.

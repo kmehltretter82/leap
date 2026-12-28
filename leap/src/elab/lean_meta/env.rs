@@ -189,8 +189,7 @@ impl lean_rt::containers::ExternalKind for LookupCacheTable {
     const KIND: usize = K_LOOKUP_CACHE;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum OLeanLevel { Exported, Server, Private }
+use crate::modules::OLeanLevel;
 
 impl OLeanLevel {
     fn declaration(import_all: bool) -> Self {
@@ -19677,7 +19676,10 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
         r.borrow().swap(rt, Obj::scalar(v as usize)).map(drop)
     };
     set(rt, &importing, true)?;
-    let result = import_root_of(rt, (list, level, trust_level, load_exts), opts);
+    let result = match missing_of_lean(rt, &list, level)? {
+        Some(message) => Ok(Err(user_error_raw(&message))),
+        None => import_root_of(rt, (list, level, trust_level, load_exts), opts),
+    };
     set(rt, &importing, false)?;
     set(rt, &run_initializers, false)?;
     match result? {
@@ -19687,6 +19689,36 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
             Ok(Obj::<lean_rt::view::IoResult<Any>>::error(State::adopt(e).into_obj()))
         }
     }
+}
+
+/// Lean's error for the imports `imports` of an `importModules` when it doesn't find one of its own modules that they need: a
+/// directory before the toolchain's on the program's search path (`Lean.searchPathRef`) has something of its root. None as well
+/// for a program that has set no search path.
+fn missing_of_lean<C: Core>(rt: &mut Rt<H<C>>, imports: &[(Name, bool, bool, bool)], level: OLeanLevel) -> R<Option<String>> {
+    use crate::modules::Presence;
+    let Some(reference) = rt.find_str("Lean.searchPathRef") else { return Ok(None) };
+    let reference = rt.call_objs(reference, Vec::new())?;
+    // `List FilePath`, whose elements are strings at run time.
+    let list = reference.borrow().as_any_ref().ok_or_else(|| Trap("the search path's reference".into()))?.get_owned().erase();
+    let (mut search_path, mut rest) = (Vec::new(), list.borrow());
+    while !rest.is_scalar() {
+        search_path.push(rest.field(0).downcast::<lean_rt::view::Str>().map_err(Trap)?.as_str().to_owned());
+        rest = rest.field(1);
+    }
+    if search_path.is_empty() || imports.is_empty() { return Ok(None); }
+    rt.host.dynamic_imports.get_or_insert_default().searched = true;
+    let Ok(set) = crate::cli::try_toolchain_set() else { return Ok(None) };
+    let own = crate::build::deps::SetManifest::load(&set);
+    let Some(elsewhere) = crate::build::found::Elsewhere::new(search_path, |_| &[], &crate::cli::toolchain_libs(), own.names()) else { return Ok(None) };
+    let m = &rt.elab().m;
+    let text = |module: &Name| m.st_ref().names.module_text(*module);
+    // In this process's order of an import's flags: public, all, meta.
+    let look = |module: &Name| {
+        let imports = m.module_imports(*module).map(|(_, imports)| imports);
+        let presence = elsewhere.presence(&text(module)).unwrap_or(if imports.is_some() { Presence::Found } else { Presence::Unknown });
+        (presence, imports.unwrap_or_default())
+    };
+    Ok(crate::modules::walk_imports(level, imports.to_vec(), look).err().and_then(|broken| elsewhere.message(broken, |module| text(&module))))
 }
 
 /// `IO.userError message`.

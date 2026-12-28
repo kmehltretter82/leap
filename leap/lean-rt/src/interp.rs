@@ -5762,7 +5762,7 @@ mod tests {
                 let mut rt = Rt::new(TestHost);
                 let f = ir(&mut rt, "join_transfers", 4, vec![], vec![]);
                 let params = (0..arity).map(|i| Param { x: 4 + i, borrow: true, ty: Ty::U64 }).collect();
-                let alts = (0..=1).map(|tag| (Some(tag), false, Block {
+                let alts = (0..=1).map(|tag| (Some(tag), None, Block {
                     instrs: vec![],
                     term: Box::new(Term::Jmp(0, (0..arity).map(|i| Arg::Var(if tag == 0 { i + 1 } else { 3 - i })).collect())),
                 })).collect();
@@ -6932,8 +6932,8 @@ mod tests {
             let code = Code { params: vec![0, 1, 2, 3], nvars: 7, jps: vec![], body: Block {
                 instrs: vec![],
                 term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 0, Ty::U64, vec![
-                    (Some(0), false, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(result))) }),
-                    (None, false, Block {
+                    (Some(0), None, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(result))) }),
+                    (None, None, Block {
                         instrs: vec![
                             Instr::VDecl(4, Ty::U64, Expr::Lit(Lit::number(1))),
                             Instr::VDecl(5, Ty::U64, Expr::Fap(plus, vec![Arg::Var(0), Arg::Var(4)])),
@@ -7003,7 +7003,7 @@ mod tests {
         rt.prim("check_literals", check, Own::Borrow);
         let check = named(&mut rt, "check_literals");
         let (number, text) = (Lit::number(u64::MAX), Lit::string("literal pair"));
-        let alts = (0..2).map(|branch| (Some(branch), false, Block {
+        let alts = (0..2).map(|branch| (Some(branch), None, Block {
             instrs: vec![
                 Instr::VDecl(1, Ty::U64, Expr::Lit(number)),
                 Instr::VDecl(2, Ty::Object, Expr::Lit(text)),
@@ -7096,7 +7096,7 @@ mod tests {
                 let selected = Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(1))) };
                 let default = Block { instrs: vec![Instr::VDecl(2, Ty::U64, Expr::Lit(Lit::number(17)))],
                     term: Box::new(Term::Ret(Arg::Var(2))) };
-                let mut alts = vec![(Some(explicit), false, selected), (None, false, default)];
+                let mut alts = vec![(Some(explicit), None, selected), (None, None, default)];
                 if default_first { alts.reverse(); }
                 let code = Code { params: vec![0], nvars: 3, jps: vec![], body: Block {
                     instrs: vec![Instr::VDecl(1, Ty::U8, Expr::IsShared(0))],
@@ -7136,8 +7136,8 @@ mod tests {
                 body: Block {
                     instrs: vec![Instr::VDecl(2, Ty::U8, Expr::Fap(cmp, vec![Arg::Var(0), Arg::Var(1)]))],
                     term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 2, Ty::U8, vec![
-                        (Some(explicit), false, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(2))) }),
-                        (None, false, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(0))) }),
+                        (Some(explicit), None, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(2))) }),
+                        (None, None, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(0))) }),
                     ])),
                 },
                 jps: vec![],
@@ -7989,10 +7989,10 @@ mod tests {
                         instrs: vec![Instr::VDecl(1, Ty::U64, Expr::Lit(Lit::number(value as u64)))],
                         term: Box::new(Term::Ret(Arg::Var(1))),
                     };
-                    let mut alternatives = vec![(Some(1), false, ret(11))];
+                    let mut alternatives = vec![(Some(1), None, ret(11))];
                     if has_default {
-                        if default_first { alternatives.insert(0, (None, false, ret(22))); }
-                        else { alternatives.push((None, false, ret(22))); }
+                        if default_first { alternatives.insert(0, (None, None, ret(22))); }
+                        else { alternatives.push((None, None, ret(22))); }
                     }
                     let code = Code { params: vec![0], nvars: 2, jps: vec![], body: Block {
                         instrs: vec![], term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 0,
@@ -8410,8 +8410,8 @@ mod tests {
                     0,
                     Ty::Object,
                     vec![
-                        (Some(99), false, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
-                        (None, false, Block {
+                        (Some(99), None, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
+                        (None, None, Block {
                             instrs: vec![
                                 Instr::VDecl(hi, Ty::Object, Expr::Ctor(CtorInfo { cidx: 1, size: 1, usize: 0, ssize: 0 }, vec![Arg::Var(0)])),
                                 Instr::VDecl(hi + 1, Ty::Object, Expr::Proj(0, hi)),
@@ -8423,11 +8423,11 @@ mod tests {
                                 hi + 1,
                                 Ty::Object,
                                 vec![
-                                    (Some(0), false, Block {
+                                    (Some(0), None, Block {
                                         instrs: vec![Instr::VDecl(hi + 2, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(10).persist())))],
                                         term: Box::new(Term::Ret(Arg::Var(hi + 2))),
                                     }),
-                                    (None, false, Block {
+                                    (None, None, Block {
                                         instrs: vec![Instr::VDecl(hi + 3, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(20).persist())))],
                                         term: Box::new(Term::Ret(Arg::Var(hi + 3))),
                                     }),
@@ -8481,8 +8481,8 @@ mod tests {
                     0,
                     Ty::U8,
                     vec![
-                        (Some(0), false, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(3), Arg::Var(4)])) }),
-                        (Some(1), false, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(4), Arg::Var(3)])) }),
+                        (Some(0), None, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(3), Arg::Var(4)])) }),
+                        (Some(1), None, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(4), Arg::Var(3)])) }),
                     ],
                 )),
             },
@@ -8563,7 +8563,7 @@ mod tests {
                             2,
                             Ty::U8,
                             vec![
-                                (Some(1), false, Block {
+                                (Some(1), None, Block {
                                     instrs: vec![
                                         Instr::VDecl(3, Ty::U64, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(1).persist()))),
                                         Instr::VDecl(4, Ty::U64, Expr::Fap(add_f, vec![Arg::Var(0), Arg::Var(3)])),
@@ -8571,15 +8571,15 @@ mod tests {
                                     ],
                                     term: Box::new(Term::Ret(Arg::Var(5))),
                                 }),
-                                (Some(0), false, Block {
+                                (Some(0), None, Block {
                                     instrs: vec![],
                                     term: Box::new(Term::Case(
                                         Obj::<crate::views::Name>::anonymous_impl(),
                                         2,
                                         Ty::U8,
                                         vec![
-                                            (Some(9), false, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
-                                            (None, false, Block {
+                                            (Some(9), None, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
+                                            (None, None, Block {
                                                 instrs: vec![Instr::VDecl(hi_var, Ty::U64, Expr::Fap(id_f, vec![Arg::Var(0)]))],
                                                 term: Box::new(Term::Ret(Arg::Var(hi_var))),
                                             }),
