@@ -268,25 +268,25 @@ theorem TermReplayOK.consecutive_src {ck : check.Checker} {vars : Slice U32}
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      Bool × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × Option inductive.Gadgets × Usize →
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × Option inductive.Gadgets × Usize →
       Cursor pureSignature → Bool → Cursor pureSignature → Prop :=
     fun p cursor out _ =>
       let (self, vs, t, st, ps, locals, binders, infer, eval, values, scope, unsafeFlag, known, config, string,
         eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial,
-        trials, threshold, region, fps, keys, closures, poolProbes, retry, probe, aborted, failure, gadgets, index) := p
+        trials, threshold, region, fps, keys, closures, spineSearch, retry, probe, aborted, failure, gadgets, index) := p
       TermReplayOK t → AllReplies (LegalReply pureSessionProgram.closures o) cursor →
         check.Checker.consecutive_loop self vs t st ps locals binders infer eval values scope unsafeFlag
-          known config string eager native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure gadgets index = Result.ok out
+          known config string eager native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure gadgets index = Result.ok out
   refine Body.mutual_spec (spec := spec) _ ?_ ()
     (ck, vars, ck.en.t, ck.en.s, ck.en.params, ck.en.locals, ck.en.local_binders, ck.en.local_infer,
       ck.en.local_eval, ck.en.local_values, ck.en.scope, ck.en.unsafe_, ck.en.known, ck.en.config,
       ck.en.string_expansion_supported, ck.en.eager, ck.en.native, ck.en.wide_inference, ck.en.wide_remaining, ck.en.wanted, ck.en.d, ck.en.depth,
       ck.en.depth_limit, ck.en.budget, ck.en.admission, ck.en.in_whnf, ck.en.first_trial_env,
       ck.en.trial_evals, ck.en.region_at, ck.en.region, ck.en.dropped_whnf_fps, ck.en.region_subst_keys,
-      ck.en.closures, ck.en.pool_probes, ck.en.retry, ck.en.probe, ck.en.aborted, ck.en.failure, ck.gadgets, 1#usize) q out rest run pre legal
+      ck.en.closures, ck.en.spine_search, ck.en.retry, ck.en.probe, ck.en.aborted, ck.en.failure, ck.gadgets, 1#usize) q out rest run pre legal
   intro _ ⟨self, vs, t, st, ps, locals, binders, infer, eval, values, scope, unsafeFlag, known, config, string,
     eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial,
-    trials, threshold, region, fps, keys, closures, poolProbes, retry, probe, aborted, failure, gadgets, index⟩ _ ih cursor out rest run pre legal
+    trials, threshold, region, fps, keys, closures, spineSearch, retry, probe, aborted, failure, gadgets, index⟩ _ ih cursor out rest run pre legal
   dsimp only at run pre ⊢
   rw [check.Checker.consecutive_loop.eq_def]
   by_cases inRange : index < vs.len
@@ -316,7 +316,7 @@ theorem TermReplayOK.consecutive_src {ck : check.Checker} {vars : Slice U32}
     rw [increment, bind_ok]
     exact ih () (self, vs, t, st, ps, locals, binders, infer, eval, values, scope, unsafeFlag, known,
       config, string, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial,
-      trials, threshold, region, fps, keys, closures, poolProbes, retry, probe, aborted, failure, gadgets, next) _ _ _ (MBody.evalWith_call_ok run) pre legal
+      trials, threshold, region, fps, keys, closures, spineSearch, retry, probe, aborted, failure, gadgets, next) _ _ _ (MBody.evalWith_call_ok run) pre legal
   · rw [ite_eq_right inRange]
     exact (MBody.evalWith_lift_ok ((evalWith_dite_neg inRange).symm.trans run)).1
 
@@ -383,19 +383,19 @@ theorem TermReplayOK.bind_loop0_src {self : check.Checker} {iter : core.iter.ada
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {poolProbes : Bool} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
     {failure : Option nbe.Failure} {gadgets : Option inductive.Gadgets} {body : U32} {lam : Bool} {first : U32}
     {last : U32} {firstRaw : U32} {lastRaw : U32} {lo : U32}
     {out : term.Terms × U32} {owner : Option InputId} {q rest : Cursor pureSignature}
     (pre : TermReplayOK t) (legal : AllReplies (LegalReply pureSessionProgram.closures owner) q)
     (run : (Twin.Body.Kernel.check.Checker.bind_loop0 self iter t ev ctx st params locals binders infer evCache values scope unsafeFlag known config strings eager
-        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
+        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure
         gadgets body lam first last firstRaw lastRaw lo).eval
       (Twin.Body.Kernel.check.Checker.bind_loop0 self iter t ev ctx st params locals binders infer evCache values scope unsafeFlag known config strings eager
-        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
+        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure
         gadgets body lam first last firstRaw lastRaw lo).entry q = Result.ok (out, rest)) :
     check.Checker.bind_loop0 self iter t ev ctx st params locals binders infer evCache values scope unsafeFlag known config strings eager
-        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
+        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure
         gadgets body lam first last firstRaw lastRaw lo = Result.ok out ∧ TermReplayOK out.1 := by
   have source := EvalPollSim.checker_bind_loop0_src
     ⟨pre.phys.store.terms.store, pre.phys.levels.mem⟩ legal run
@@ -438,7 +438,7 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
     {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {poolProbes : Bool} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
+    {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)} {probe : Option U32} {aborted : Bool}
     {failure : Option nbe.Failure} {body : U32} {lam : Bool}
     {out : term.Terms × U32} {owner : Option InputId} {q rest : Cursor pureSignature}
     (abstractSrc : ∀ {a : term.Terms} {body var depth : U32} {out : U32 × term.Terms}
@@ -449,13 +449,13 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
       a.abstract_free body var depth = Result.ok out ∧ TermReplayOK out.2)
     (pre : TermReplayOK t) (legal : AllReplies (LegalReply pureSessionProgram.closures owner) q)
     (run : (Twin.Body.Kernel.check.Checker.bind_loop1 self iter t ev ctx st params locals binders infer evCache values scope unsafeFlag known config strings eager
-        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
+        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure
         body lam).eval
       (Twin.Body.Kernel.check.Checker.bind_loop1 self iter t ev ctx st params locals binders infer evCache values scope unsafeFlag known config strings eager
-        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
+        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure
         body lam).entry q = Result.ok (out, rest)) :
     check.Checker.bind_loop1 self iter t ev ctx st params locals binders infer evCache values scope unsafeFlag known config strings eager
-        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
+        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure
         body lam = Result.ok out ∧ TermReplayOK out.1 := by
   rw [Twin.Body.Kernel.check.Checker.bind_loop1.eq_body] at run
   let spec (_ : Unit) : (check.Checker × core.iter.adapters.rev.Rev (core.slice.iter.Iter U32) × term.Terms × env.Environment ×
@@ -467,19 +467,19 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      Bool × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × U32 × Bool) →
+      nbe.SpineSearch × Option (nbe.V × nbe.V × U32) × Option U32 × Bool × Option nbe.Failure × U32 × Bool) →
       Cursor pureSignature → term.Terms × U32 → Cursor pureSignature → Prop :=
     fun p cursor out tail =>
       let (self, iter, t, ev, ctx, st, params, locals, binders, infer, evCache, values, scope, unsafeFlag, known,
-      config, strings, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial, trials, threshold, region, fps, keys, closures, poolProbes, retry, probe, aborted, failure, body, lam) := p
+      config, strings, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial, trials, threshold, region, fps, keys, closures, spineSearch, retry, probe, aborted, failure, body, lam) := p
       (∃ front, cursor = front ++ tail) ∧
         (TermReplayOK t → AllReplies (LegalReply pureSessionProgram.closures owner) cursor →
           check.Checker.bind_loop1 self iter t ev ctx st params locals binders infer evCache values scope unsafeFlag known config strings eager
-        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
+        native wideInference wideRemaining wanted diagnostic depth depthLimit budget admission whnf trial trials threshold region fps keys closures spineSearch retry probe aborted failure
         body lam = Result.ok out ∧ TermReplayOK out.1)
   exact (Body.mutual_spec (spec := spec) _ (by
     intro _ ⟨self, iter, t, ev, ctx, st, params, locals, binders, infer, evCache, values, scope, unsafeFlag, known,
-    config, strings, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial, trials, threshold, region, fps, keys, closures, poolProbes, retry, probe, aborted, failure, body, lam⟩ callCore ih cursor out rest run
+    config, strings, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial, trials, threshold, region, fps, keys, closures, spineSearch, retry, probe, aborted, failure, body, lam⟩ callCore ih cursor out rest run
     refine ⟨member_prefix (fun i a q v m call => (ih i a q v m call).1) _ _ run, ?_⟩
     intro pre legal
     dsimp only at run pre ⊢
@@ -521,9 +521,9 @@ theorem TermReplayOK.bind_loop1_of_abstract_src {self : check.Checker} {iter : c
       obtain ⟨_, beforeNode⟩ := body_prefix _ _ node
       exact (ih () (self, iter', nextTerms, ev, ctx, st, params, locals, binders, infer, evCache, values, scope, unsafeFlag,
       known, config, strings, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial,
-      trials, threshold, region, fps, keys, closures, poolProbes, retry, probe, aborted, failure, nextBody, lam) _ _ _ (MBody.evalWith_call_ok run)).2 post
+      trials, threshold, region, fps, keys, closures, spineSearch, retry, probe, aborted, failure, nextBody, lam) _ _ _ (MBody.evalWith_call_ok run)).2 post
         (allReplies_suffix (beforeNode ▸ legal))) () (self, iter, t, ev, ctx, st, params, locals, binders, infer, evCache, values, scope, unsafeFlag, known,
-      config, strings, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial, trials, threshold, region, fps, keys, closures, poolProbes, retry, probe, aborted, failure, body, lam) q out rest run).2 pre legal
+      config, strings, eager, native, wideInference, wideRemaining, wanted, diagnostic, depth, depthLimit, budget, admission, whnf, trial, trials, threshold, region, fps, keys, closures, spineSearch, retry, probe, aborted, failure, body, lam) q out rest run).2 pre legal
 
 private theorem sourceBindInv {A B : Type} {step : Result A} {next : A → Result B}
     {a : A} {b : B} {P : A → Prop} {Q : B → Prop}

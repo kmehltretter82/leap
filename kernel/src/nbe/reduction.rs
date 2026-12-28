@@ -105,7 +105,7 @@ impl ReductionCheckpoint {
             sparse_keys,
             complete_envs,
             speculative: _,
-            first_pass: _,
+            discarded_peak: _,
             wide: _,
             support: _,
             sparse_bytes,

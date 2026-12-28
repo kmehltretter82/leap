@@ -574,7 +574,7 @@ private def mkPreInitStore (p1 : StorePreInit1) (p2 : StorePreInit2)
     (native : std.collections.hash.map.HashMap U32 Bool rustc_hash.FxBuildHasher alloc.alloc.Global)
     (signatures : std.collections.hash.map.HashMap U32 nbe.Signature rustc_hash.FxBuildHasher alloc.alloc.Global)
     (generation : Option U64) (verdictKnown : nbe.Known) (seed : Option Seed) (speculative : Bool) : nbe.Store :=
-  { seed, speculative, first_pass := 0#usize, wide := none, support := ⟨0#usize, 0#usize⟩,
+  { seed, speculative, discarded_peak := 0#usize, wide := none, support := ⟨0#usize, 0#usize⟩,
     u := p1.u, level_eqs := p1.level_eqs, imported := p1.imported, vals := p1.vals,
     spines := p1.spines, spine_args := p1.spine_args, envs := p1.envs,
     frame_values := p1.frame_values, frame_ids := p1.frame_ids, pruned_cache := p1.pruned_cache,
@@ -1003,7 +1003,7 @@ private theorem store_clear_part2 {s s' : nbe.Store} (hcl : StoreClearable s) (p
       let incongruent1 := index_mut_back5 t11
       nbe.Store.init
         { s with
-          first_pass := 0#usize, wide := none, support := ⟨0#usize, 0#usize⟩,
+          discarded_peak := 0#usize, wide := none, support := ⟨0#usize, 0#usize⟩,
           u := p1.u, level_eqs := p1.level_eqs, imported := p1.imported, vals := p1.vals,
           spines := p1.spines, spine_args := p1.spine_args, envs := p1.envs,
           frame_values := p1.frame_values, frame_ids := p1.frame_ids, pruned_cache := p1.pruned_cache,
