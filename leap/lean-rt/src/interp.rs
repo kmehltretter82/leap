@@ -5234,6 +5234,8 @@ impl<H: Host> Rt<H> {
     }
 }
 
+mod proof_state;
+
 #[cfg(test)]
 mod tests {
     use super::*;

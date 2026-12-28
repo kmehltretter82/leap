@@ -80,6 +80,7 @@ mod command_runtime;
 pub(crate) mod compilation;
 mod proof_graph;
 pub(crate) mod lint_worker;
+mod proof_state;
 pub(crate) mod proof_worker;
 pub(crate) mod proof_child;
 pub(super) use command_runtime::CommandRuntime;

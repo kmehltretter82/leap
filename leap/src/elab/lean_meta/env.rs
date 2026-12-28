@@ -147,6 +147,7 @@ pub(super) mod compiler;
 mod epochs;
 pub(super) mod lifetimes;
 mod maps;
+mod proof_state;
 pub(super) use realize::{BOOTSTRAP_CONTEXT, K_MODULES, cell_context, check_global_constant, owned as retain_value, published as publish_value, retain_cell_value, transient as freeze_value};
 
 pub(super) use async_consts::{K_ASYNC_CONSTS, view_field as async_consts_field};
@@ -8500,7 +8501,7 @@ pub(super) fn altered<C: Core>(rt: &mut Rt<H<C>>, before: &CarriedStates) -> R<O
     let changed: Vec<usize> = exts.carried.iter().copied().filter(|i| !before.carried.contains(i) || before.base.get(i) != exts.base.get(i)).collect();
     for i in changed {
         let Some(name) = persistent_ext_name(rt, i)? else { return Ok(Some(format!("extension {i}"))) };
-        if !super::record_extension(rt, &name)? && !super::KEPT_RECORDED_EXTENSIONS.contains(&&*name) { return Ok(Some(name.to_string())); }
+        if !super::record_extension(rt, &name)? { return Ok(Some(name.to_string())); }
     }
     Ok(None)
 }

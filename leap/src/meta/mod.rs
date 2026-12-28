@@ -34,6 +34,7 @@ pub mod localinst;
 pub mod msg_data;
 mod ctx;
 pub(crate) mod termcache;
+mod proof_state;
 mod visible;
 pub mod layers;
 pub(crate) use visible::alpha_eq;

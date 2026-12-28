@@ -36,6 +36,7 @@ pub mod ownership;
 pub mod patches;
 pub mod prog;
 pub mod prims;
+mod proof_state;
 pub mod region;
 pub(crate) mod segv;
 pub mod tasks;
