@@ -21,6 +21,10 @@ const EXE_LLC: &[&str] = &[
     "-filetype=obj",
 ];
 
+// Floating-point contraction stays off to match stock `LEANC_EXTRA_FLAGS` (`-ffp-contract=off`):
+// emitted IR uses plain `fmul`/`fadd` without the `contract` fast-math flag (which x86-64 honors
+// directly; passing `-fp-contract` on x86-64 only emits an llc warning), and aarch64 pins
+// `-fp-contract=off` explicitly in `EXE_LLC`.
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 const EXE_OPT: &[&str] = &["-O3", "-mtriple=aarch64-unknown-linux-gnu", "-mcpu=generic"];
 #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -29,6 +33,7 @@ const EXE_LLC: &[&str] = &[
     "-mtriple=aarch64-unknown-linux-gnu",
     "-mcpu=generic",
     "-relocation-model=pic",
+    "-fp-contract=off",
     "-function-sections",
     "-data-sections",
     "-filetype=obj",
@@ -134,15 +139,30 @@ pub fn compile_exe_modules(
     ))
 }
 
+/// Compile in-memory LLVM IR text directly to a relocatable object file `obj` via bundled `opt`/`llc`,
+/// writing atomically through a temporary file next to `obj`.
+pub fn compile_ll_str_to_obj(ll_src: &str, obj: &Path) -> Result<(), String> {
+    let bin = crate::tools();
+    if let Some(parent) = obj.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let ll = obj.with_extension(format!("ll.tmp.{}", leap_sys::fs::unique_name()));
+    std::fs::write(&ll, ll_src).map_err(|e| format!("{}: {e}", ll.display()))?;
+    compile_ll_to_o(&bin, &ll, obj)
+}
+
 fn compile_ll_to_o(bin: &Path, ll: &Path, obj: &Path) -> Result<(), String> {
     let bc = ll.with_extension("bc");
     let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
-    crate::run(Command::new(bin.join("opt")).args(EXE_OPT).arg(ll).arg("-o").arg(&bc))?;
-    crate::run(Command::new(bin.join("llc")).args(EXE_LLC).arg(&bc).arg("-o").arg(&tmp))?;
-    std::fs::rename(&tmp, obj).map_err(|e| e.to_string())?;
+    let res = crate::run(Command::new(bin.join("opt")).args(EXE_OPT).arg(ll).arg("-o").arg(&bc))
+        .and_then(|()| crate::run(Command::new(bin.join("llc")).args(EXE_LLC).arg(&bc).arg("-o").arg(&tmp)))
+        .and_then(|()| std::fs::rename(&tmp, obj).map_err(|e| e.to_string()));
     let _ = std::fs::remove_file(&bc);
     let _ = std::fs::remove_file(ll);
-    Ok(())
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 fn linux_dyn_linker() -> &'static str {

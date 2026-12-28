@@ -3060,3 +3060,226 @@ fn lean_stdin_matches_stock() {
     let (lc, _, _) = run_piped(&leap, &ws_leap, &["env", "lean", "--run", "--stdin"], b"def main : IO Unit := pure ()\n", true);
     assert_eq!(lc, 1);
 }
+
+/// `leap env lean` and the `lean` shim match stock `lean` on `-o` (rejected early without writing),
+/// `-c`, `-i`, `-R`, `--deps`, `--src-deps`, `-q`, `-j`, `-M`, `-T`, `-s`, and `-t` (#1254).
+#[test]
+fn lean_cli_options_match_stock() {
+    use std::fs;
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let fixture = Project::temporary("lean_cli_opts");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock_bin = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let stock_lean = stock_bin.join("lean");
+    let shims = root.join("shims");
+    fs::create_dir_all(&shims).unwrap();
+    let leap_lean = shims.join("lean");
+    std::os::unix::fs::symlink(&leap, &leap_lean).unwrap();
+
+    let src_root = root.join("src");
+    let other_root = root.join("other");
+    fs::create_dir_all(src_root.join("Foo")).unwrap();
+    fs::create_dir_all(&other_root).unwrap();
+    fs::write(root.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+
+    let bar_lean = src_root.join("Foo/Bar.lean");
+    fs::write(
+        &bar_lean,
+        "import Init.Data.List.Basic\ndef hello (x : Nat) : Nat := x + 1\n",
+    ).unwrap();
+    let opts_lean = src_root.join("Foo/Opts.lean");
+    fs::write(
+        &opts_lean,
+        "import Lean\nopen Lean Elab Command in #eval show CommandElabM Unit from do let o ← getOptions; IO.println s!\"mod={← getMainModule} verbose={o.get `verbose true} max_memory={o.get `max_memory 999} timeout={o.get `timeout 999}\"\n",
+    ).unwrap();
+    let bad_lean = src_root.join("Foo/Bad.lean");
+    fs::write(&bad_lean, "def bad : Nat := \"x\"\n").unwrap();
+
+    let run = |bin: &std::path::Path, cwd: &std::path::Path, args: &[&str], input: Option<&[u8]>, is_leap: bool| -> (i32, String, String) {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(cwd)
+            .args(args)
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("ELAN_HOME", &elan)
+            .env("LAKE_NO_CACHE", "1")
+            .env_remove("LEAN_PATH")
+            .env_remove("LEAP_LEAN_PATH");
+        if is_leap {
+            cmd.env("HOME", &leap_home)
+                .env("LEAP_TOOLCHAIN", toolchain_set())
+                .env("LEAP_BUILD_CACHE", run_cache());
+        }
+        let mut child = cmd.spawn().expect("spawn lean");
+        if let Some(bytes) = input {
+            child.stdin.take().unwrap().write_all(bytes).unwrap();
+        }
+        let out = child.wait_with_output().expect("wait lean");
+        (
+            out.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let bar_s = bar_lean.to_str().unwrap();
+    let opts_s = opts_lean.to_str().unwrap();
+    let bad_s = bad_lean.to_str().unwrap();
+    let src_s = src_root.to_str().unwrap();
+    let other_s = other_root.to_str().unwrap();
+
+    // 1. `-o` / `--o`: rejected early before elaboration, exit 1, never writes file.
+    let olean_out = root.join("Bar.olean");
+    let (lc, lout, lerr) = run(&leap_lean, root, &["-o", olean_out.to_str().unwrap(), bar_s], None, true);
+    assert_eq!(lc, 1, "expected -o rejection, stdout={lout}");
+    assert!(lerr.contains(".olean") && lerr.contains("leap build"), "unexpected -o stderr: {lerr}");
+    assert!(!olean_out.exists(), "-o must not create output file");
+
+    // 2. `-R`, `-q`, `-j`, `-M`, `-T`, `-s`, `-t`: match stock options and module name.
+    let args = ["-R", src_s, "-q", "-j2", "-M", "4096", "-T", "2000", "-s", "8192", "-t", "0", opts_s];
+    let (sc, sout, serr) = run(&stock_lean, root, &args, None, false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &args, None, true);
+    assert_eq!((lc, &lout), (sc, &sout), "-R/-q/-j/-M/-T/-s/-t mismatch:\nstock err: {serr}\nleap err: {lerr}");
+    assert!(lout.contains("mod=Foo.Opts verbose=false max_memory=4096 timeout=2000"), "{lout}");
+
+    // 3. `-R` outside root: falls back to `_stdin` without `-c`, errors with stock's exact message with `-c`.
+    let (sc, sout, _) = run(&stock_lean, root, &["-R", other_s, opts_s], None, false);
+    let (lc, lout, _) = run(&leap_lean, root, &["-R", other_s, opts_s], None, true);
+    assert_eq!((lc, &lout), (sc, &sout));
+    assert!(lout.contains("mod=_stdin"), "{lout}");
+
+    let out_c_bad_root = root.join("bad_root.c");
+    let (sc, _, serr) = run(&stock_lean, root, &["-R", other_s, "-c", out_c_bad_root.to_str().unwrap(), bar_s], None, false);
+    let (lc, _, lerr) = run(&leap_lean, root, &["-R", other_s, "-c", out_c_bad_root.to_str().unwrap(), bar_s], None, true);
+    assert_eq!((lc, lerr.trim()), (sc, serr.trim()));
+    assert!(!out_c_bad_root.exists());
+
+    // 4. `-c` and `-i`: match stock's emitted C and `.ilean` v6 bytes; neither writes on error.
+    let sc_path = root.join("stock_Bar.c");
+    let lc_path = root.join("leap_Bar.c");
+    let si_path = root.join("stock_Bar.ilean");
+    let li_path = root.join("leap_Bar.ilean");
+    let (sc, sout, serr) = run(&stock_lean, root, &["-R", src_s, "-c", sc_path.to_str().unwrap(), "-i", si_path.to_str().unwrap(), bar_s], None, false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &["-R", src_s, "-c", lc_path.to_str().unwrap(), "-i", li_path.to_str().unwrap(), bar_s], None, true);
+    assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr));
+    assert_eq!(fs::read_to_string(&lc_path).unwrap(), fs::read_to_string(&sc_path).unwrap(), "-c output differs from stock");
+    assert_eq!(fs::read_to_string(&li_path).unwrap(), fs::read_to_string(&si_path).unwrap(), "-i .ilean bytes differ from stock");
+
+    let serr_c = root.join("stock_err.c");
+    let serr_i = root.join("stock_err.ilean");
+    let lerr_c = root.join("leap_err.c");
+    let lerr_i = root.join("leap_err.ilean");
+    let (sc, _, _) = run(&stock_lean, root, &["-R", src_s, "-c", serr_c.to_str().unwrap(), "-i", serr_i.to_str().unwrap(), bad_s], None, false);
+    let (lc, _, _) = run(&leap_lean, root, &["-R", src_s, "-c", lerr_c.to_str().unwrap(), "-i", lerr_i.to_str().unwrap(), bad_s], None, true);
+    assert_eq!((lc, sc), (1, 1));
+    assert!(!serr_c.exists() && !serr_i.exists(), "stock wrote output on elaboration error");
+    assert!(!lerr_c.exists() && !lerr_i.exists(), "-c/-i must not write output on elaboration error");
+
+    // 5. `--deps` and `--src-deps` (file, prelude, unparseable header, root-present nonexistent file, missing root, workspace) match stock bytes.
+    let (sc, sout, serr) = run(&stock_lean, root, &["--deps", bar_s], None, false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &["--deps", bar_s], None, true);
+    assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr), "--deps file mismatch");
+
+    let (sc, sout, serr) = run(&stock_lean, root, &["--src-deps", bar_s], None, false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &["--src-deps", bar_s], None, true);
+    assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr), "--src-deps file bytes mismatch");
+
+    let (sc, sout, serr) = run(&stock_lean, root, &["--stdin", "--deps"], Some(b"prelude\n"), false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &["--stdin", "--deps"], Some(b"prelude\n"), true);
+    assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr), "--deps prelude mismatch");
+
+    let mods_src = b"public import Init.Data.List.Basic\nmeta import Init.Data.Nat.Basic\nimport all Init.Data.Option.Basic\nimport Init.Data.Bool\n";
+    for flag in ["--deps", "--src-deps"] {
+        let (sc, sout, serr) = run(&stock_lean, root, &["--stdin", flag], Some(mods_src), false);
+        let (lc, lout, lerr) = run(&leap_lean, root, &["--stdin", flag], Some(mods_src), true);
+        assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr), "{flag} bad modifiers without `module` mismatch");
+    }
+
+    // Real header parse errors: stock's `HeaderSyntax.imports` hits `unreachable!` (`PANIC` + backtrace
+    // on stderr) and then rejects the missing ident as `[anonymous]` (exit 1) or prints nothing on a
+    // pre-header error (exit 0). Leap matches exit code, stdout bytes, and the `[anonymous]` error text.
+    let strip_stock_panic = |s: &str| -> String {
+        match s.find("unknown module prefix") {
+            Some(i) => s[i..].to_owned(),
+            None => String::new(),
+        }
+    };
+    for (label, src) in [
+        ("bad-ident", &b"import Init.Data.List.Basic\nimport 5\nimport Init.Data.Nat.Basic\n"[..]),
+        ("import-eof", &b"import Init.Data.List.Basic\nimport"[..]),
+        ("unterminated-comment", &b"/- unterminated\nimport Init.Data.List.Basic\n"[..]),
+        ("tab-after-import", &b"import Init.Data.List.Basic\n\tdef x := 1\n"[..]),
+        ("unterminated-after-import", &b"import Init.Data.List.Basic\n/- unterminated\n"[..]),
+        ("trailing-dot", &b"import Init.\n"[..]),
+        ("trailing-dot-more", &b"import Init.Data.\nimport Init.Data.Nat.Basic\n"[..]),
+    ] {
+        for flag in ["--deps", "--src-deps"] {
+            let (sc, sout, serr) = run(&stock_lean, root, &["--stdin", flag], Some(src), false);
+            let (lc, lout, lerr) = run(&leap_lean, root, &["--stdin", flag], Some(src), true);
+            assert_eq!((lc, &lout, &lerr), (sc, &sout, &strip_stock_panic(&serr)), "{flag} {label} mismatch");
+        }
+    }
+
+    let (sc, sout, serr) = run(&stock_lean, root, &["--stdin", "--src-deps"], Some(b"import Init.NoSuchFileXYZ\n"), false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &["--stdin", "--src-deps"], Some(b"import Init.NoSuchFileXYZ\n"), true);
+    assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr), "--src-deps existing-root missing-file mismatch");
+
+    let (sc, sout, serr) = run(&stock_lean, root, &["--stdin", "--deps"], Some(b"import NoSuchModuleXYZ\n"), false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &["--stdin", "--deps"], Some(b"import NoSuchModuleXYZ\n"), true);
+    assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr), "--deps missing import mismatch");
+
+    // Workspace `lake env lean --deps` resolves built workspace modules via leap's virtual `.olean` roots.
+    let ws_stock = root.join("ws_stock");
+    let ws_leap = root.join("ws_leap");
+    for ws in [&ws_stock, &ws_leap] {
+        fs::create_dir_all(ws.join("MyPkg")).unwrap();
+        fs::write(ws.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(ws.join("lakefile.toml"), "name = \"mypkg\"\n[[lean_lib]]\nname = \"MyPkg\"\n").unwrap();
+        fs::write(ws.join("MyPkg/Helper.lean"), "def myHelper : Nat := 1\n").unwrap();
+        fs::write(ws.join("MyPkg/Main.lean"), "import MyPkg.Helper\ndef myMain : Nat := myHelper\n").unwrap();
+    }
+    let stock_lake = stock_bin.join("lake");
+    let (sc, _, serr) = run(&stock_lake, &ws_stock, &["build", "MyPkg.Helper"], None, false);
+    assert_eq!(sc, 0, "stock lake build failed: {serr}");
+    let (lc, _, lerr) = run(&leap, &ws_leap, &["build", "MyPkg.Helper"], None, true);
+    assert_eq!(lc, 0, "leap build failed: {lerr}");
+    let norm_ws = |s: &str, ws: &std::path::Path| s.replace(ws.to_str().unwrap(), "<WS>");
+    for flag in ["--deps", "--src-deps"] {
+        let (sc, sout, serr) = run(&stock_lake, &ws_stock, &["env", "lean", flag, "MyPkg/Main.lean"], None, false);
+        let (lc, lout, lerr) = run(&leap, &ws_leap, &["env", "lean", flag, "MyPkg/Main.lean"], None, true);
+        assert_eq!((lc, norm_ws(&lout, &ws_leap), &lerr), (sc, norm_ws(&sout, &ws_stock), &serr), "workspace {flag} mismatch");
+    }
+
+    // Large (>64-bit) Nat values for `-M` and `-T` are accepted like stock `String.toNat?`.
+    let big = "99999999999999999999999";
+    let (sc, sout, serr) = run(&stock_lean, root, &["-M", big, "-T", big, opts_s], None, false);
+    let (lc, lout, lerr) = run(&leap_lean, root, &["-M", big, "-T", big, opts_s], None, true);
+    assert_eq!((lc, &lout, &lerr), (sc, &sout, &serr), ">64-bit -M/-T mismatch");
+
+    // 6. Invalid numeric/overflow arguments match stock's exact error message and exit code.
+    for bad_args in [
+        &["-j", "abc", bar_s][..],
+        &["-M", "abc", bar_s][..],
+        &["-T", "abc", bar_s][..],
+        &["-s", "abc", bar_s][..],
+        &["-t", "abc", bar_s][..],
+        &["-j", "999999999999", bar_s][..],
+        &["-t", "999999999999", bar_s][..],
+    ] {
+        let (sc, _, serr) = run(&stock_lean, root, bad_args, None, false);
+        let (lc, _, lerr) = run(&leap_lean, root, bad_args, None, true);
+        assert_eq!((lc, lerr.trim()), (sc, serr.trim()), "bad args {bad_args:?}");
+    }
+
+    // 7. File-count errors print stock's exact first line (no `error:` prefix) plus usage text on stderr.
+    for bad_args in [&[bar_s, opts_s][..], &["--run"][..]] {
+        let (sc, sout, serr) = run(&stock_lean, root, bad_args, None, false);
+        let (lc, lout, lerr) = run(&leap_lean, root, bad_args, None, true);
+        assert_eq!((lc, &lout, lerr.lines().next()), (sc, &sout, serr.lines().next()), "usage error {bad_args:?}");
+        assert!(lerr.lines().count() > 5, "expected usage text on stderr for {bad_args:?}: {lerr}");
+    }
+}

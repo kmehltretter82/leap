@@ -886,9 +886,19 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
         .chain(fallback_modules.iter().map(|m| m.name.as_str()))
         .collect();
 
+    let root_dir_abs = args.root_dir.as_deref().map(|r| {
+        std::path::absolute(Path::new(r)).unwrap_or_else(|e| fail(&format!("{r}: {e}")))
+    });
+    let emit_c_abs = args.emit_c.as_deref().map(|p| {
+        std::path::absolute(Path::new(p)).unwrap_or_else(|e| fail(&format!("{p}: {e}")))
+    });
+    let emit_ilean_abs = args.emit_ilean.as_deref().map(|p| {
+        std::path::absolute(Path::new(p)).unwrap_or_else(|e| fail(&format!("{p}: {e}")))
+    });
+
     let module_name = if setup.name.is_empty() {
         if is_stdin {
-            stdin_module_name(args.file.as_deref(), |n| all_available.contains(n))
+            stdin_module_name(args.file.as_deref(), root_dir_abs.as_deref(), |n| all_available.contains(n))
         } else {
             super::raw_lean_module_name(&file_lex, |n| all_available.contains(n))
         }
@@ -935,6 +945,9 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
 
     let opts = CliOptions::default();
     let mut cfg = BuildCfg::new(LogStream::Other, &opts);
+    if let Some(j) = args.threads {
+        cfg.jobs = Some((j as usize).max(1));
+    }
     cfg.replay_deps = false;
     cfg.use_ansi = false;
     cfg.output = OutputMode::RawLean;
@@ -943,6 +956,9 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
         include_end_pos,
         json: args.json,
         file_name_override: is_stdin.then_some(lean_name.as_str()),
+        emit_c: emit_c_abs.as_deref(),
+        emit_ilean: emit_ilean_abs.as_deref(),
+        root_dir: root_dir_abs.as_deref(),
     });
     super::run_standalone_plan_build(
         &effective_set_dir,

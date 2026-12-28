@@ -2,6 +2,8 @@
 //! and compile/link pure-Lean native executables directly without spawning Lake.
 #![forbid(unsafe_code)]
 mod kit;
+#[cfg(target_os = "linux")]
+mod llvm;
 
 use super::{BuildCfg, Plan, Workspace, fail, load_manifest, lock_file, log_warn, transitive_module_closure};
 use crate::artifact::{Hash, hex};
@@ -569,16 +571,129 @@ fn write_rsp(path: &Path, args: &[String]) -> std::io::Result<()> {
 }
 
 fn module_rel_o_path(name: &str) -> PathBuf {
+    module_rel_path_with_ext(name, "c.o.export")
+}
+
+#[cfg(target_os = "linux")]
+fn module_rel_llvm_o_path(name: &str) -> PathBuf {
+    module_rel_path_with_ext(name, "llvm.o")
+}
+
+fn module_rel_path_with_ext(name: &str, ext: &str) -> PathBuf {
     let mut path = PathBuf::new();
     let mut parts = name.split('.').peekable();
     while let Some(part) = parts.next() {
         if parts.peek().is_some() {
             path.push(part);
         } else {
-            path.push(format!("{part}.c.o.export"));
+            path.push(format!("{part}.{ext}"));
         }
     }
     path
+}
+
+#[cfg(target_os = "linux")]
+fn is_standard_leanc_arg(arg: &str) -> bool {
+    matches!(arg, "-O3" | "-DNDEBUG" | "-fPIC" | "-fPIE")
+}
+
+/// Whether an executable root on Linux can be built via the direct `Lean.IR -> LLVM IR -> .o`
+/// path directly from checked `.oleap` artifacts, without emitting C during elaboration.
+///
+/// Only release-mode modules compiled with `-DNDEBUG` and standard flags (`-O3`, `-DNDEBUG`,
+/// `-fPIC`, `-fPIE`) use this path; modules with `-O1`/`-O2`/`-O0`/`-g`, without `-DNDEBUG`
+/// (where stock keeps `lean.h` assertions), or with custom C flags stay on the C route.
+#[cfg(target_os = "linux")]
+fn root_can_use_direct_llvm(plan: &Plan, exes: &[&Exe], root: &str, needed: &rustc_hash::FxHashSet<&str>) -> bool {
+    if std::env::var_os("LEAN_CC").is_some() {
+        return false;
+    }
+    let mut found_exe = false;
+    let mod_specs: FxHashMap<&str, Option<&NativeCompileSpec>> = plan
+        .modules
+        .iter()
+        .map(|m| (m.name.as_str(), m.native.as_ref()))
+        .collect();
+    for exe in exes {
+        if exe.root != root {
+            continue;
+        }
+        found_exe = true;
+        let Some(link) = exe.link.as_ref() else { return false };
+        if link.support_interpreter || link.shared_lean || link.has_extern_libs {
+            return false;
+        }
+        for &name in needed {
+            let spec = if name == root {
+                &link.root_native
+            } else {
+                let Some(Some(s)) = mod_specs.get(name) else {
+                    return false;
+                };
+                *s
+            };
+            let mut has_ndebug = false;
+            let all_standard = spec
+                .weak_leanc_args
+                .iter()
+                .chain(&spec.leanc_args)
+                .all(|a| {
+                    if a == "-DNDEBUG" {
+                        has_ndebug = true;
+                    }
+                    is_standard_leanc_arg(a)
+                });
+            if spec.backend_llvm
+                || spec.custom_native_facet.is_some()
+                || spec.has_link_inputs
+                || spec.pkg_bootstrap
+                || !all_standard
+                || !has_ndebug
+            {
+                return false;
+            }
+        }
+    }
+    found_exe
+}
+
+/// Hash the transitive world state visible to `module_name` from `direct`. Every direct import
+/// must either already appear in `mod_world_hash` (in topological order) or belong to the base
+/// toolchain set (`base_modules`, covered by `base_key`); an unknown or out-of-order import fails
+/// explicitly instead of being silently omitted from the object cache key.
+#[cfg(target_os = "linux")]
+fn compute_import_world_hash(
+    base_key: &Hash,
+    module_name: &str,
+    direct: &[crate::artifact::DirectImport],
+    mod_world_hash: &FxHashMap<&str, Hash>,
+    base_modules: &rustc_hash::FxHashSet<&str>,
+) -> Result<Hash, String> {
+    let mut ih = blake3::Hasher::new();
+    ih.update(base_key);
+    ih.update(&(direct.len() as u64).to_le_bytes());
+    for imp in direct {
+        ih.update(&(imp.module.len() as u64).to_le_bytes())
+            .update(imp.module.as_bytes());
+        ih.update(&[u8::from(imp.meta), u8::from(imp.public), u8::from(imp.all)]);
+        if let Some(h) = mod_world_hash.get(imp.module.as_str()) {
+            ih.update(&[1u8]);
+            ih.update(h);
+        } else if base_modules.contains(imp.module.as_str()) {
+            ih.update(&[0u8]);
+        } else {
+            return Err(format!(
+                "import {} of {} missing from topological world order",
+                imp.module, module_name
+            ));
+        }
+    }
+    Ok(ih.finalize().into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn root_can_use_direct_llvm(_plan: &Plan, _exes: &[&Exe], _root: &str, _needed: &rustc_hash::FxHashSet<&str>) -> bool {
+    false
 }
 
 fn toolchain_cc(kit: &Path) -> (PathBuf, bool) {
@@ -663,6 +778,8 @@ pub(super) struct Programs {
     _lock: std::fs::File,
     kit: Option<PathBuf>,
     abi_sha256: String,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    base_key: Hash,
     pub slots: Slots,
     symbols: BTreeMap<String, String>,
     // The CLI releases the plan's modules while its build worker runs.
@@ -674,6 +791,7 @@ pub(super) struct Programs {
     native_specs: FxHashMap<String, Option<NativeCompileSpec>>,
     sources: FxHashMap<String, (PathBuf, blake3::Hash, Option<FileStamp>)>,
     refused: FxHashMap<String, String>,
+    direct_llvm_roots: rustc_hash::FxHashSet<String>,
 }
 
 pub(super) fn program_dir(ws: &Workspace, file: &Path) -> PathBuf {
@@ -698,6 +816,12 @@ fn objects_dir(ws: &Workspace) -> PathBuf {
 fn module_o_path(ir_dir: &Path, objects_dir: &Path, exe_root: &str, name: &str) -> PathBuf {
     let base = if name == exe_root { ir_dir } else { objects_dir };
     base.join(module_rel_o_path(name))
+}
+
+#[cfg(target_os = "linux")]
+fn module_llvm_o_path(ir_dir: &Path, objects_dir: &Path, exe_root: &str, name: &str) -> PathBuf {
+    let base = if name == exe_root { ir_dir } else { objects_dir };
+    base.join(module_rel_llvm_o_path(name))
 }
 
 fn cached_dep_refusal_reason(plan: &Plan, needed: &rustc_hash::FxHashSet<&str>, missing: &[&str]) -> String {
@@ -745,7 +869,7 @@ impl Programs {
     pub fn prepare(
         ws: &Workspace,
         plan: &Plan,
-        roots: &[String],
+        exes: &[&Exe],
         native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>,
         cached_deps: &FxHashMap<String, Hash>,
         cfg: BuildCfg,
@@ -764,26 +888,36 @@ impl Programs {
             native_specs: FxHashMap::default(),
             sources: FxHashMap::default(),
             refused: FxHashMap::default(),
+            direct_llvm_roots: rustc_hash::FxHashSet::default(),
             kit: None,
             abi_sha256: String::new(),
+            base_key: [0; 32],
         };
-        if roots.is_empty() {
+        if exes.is_empty() {
             return this;
         }
+        let mut roots: Vec<String> = Vec::with_capacity(exes.len());
+        let mut seen_roots = rustc_hash::FxHashSet::default();
+        for exe in exes {
+            if seen_roots.insert(exe.root.as_str()) {
+                roots.push(exe.root.clone());
+            }
+        }
         let sources_dir = dir.join("sources");
-        // Never discard cached dependencies to emit C: refuse executables whose closure reaches a
-        // cached dependency lacking a matching C slot before touching the native kit or reading
-        // dependency sources. Memoize per module so workspaces with many executables inspect each
-        // dependency record once.
+        // Never discard cached dependencies to emit C: refuse C-route executables whose closure
+        // reaches a cached dependency lacking a matching C slot before touching the native kit or
+        // reading dependency sources. Direct-LLVM executables read `.oleap` artifacts directly and
+        // need no C output from cached dependencies.
         let mut record_cache: FxHashMap<&str, RecordState> = FxHashMap::default();
-        let mut active: Vec<(&String, rustc_hash::FxHashSet<&str>)> = Vec::with_capacity(roots.len());
+        let mut active: Vec<(String, rustc_hash::FxHashSet<&str>, bool)> = Vec::with_capacity(roots.len());
         for root in roots {
-            let needed = transitive_module_closure(plan, std::slice::from_ref(root));
+            let needed = transitive_module_closure(plan, std::slice::from_ref(&root));
             if needed.is_empty() {
-                this.refused.insert(root.clone(), "no current native build plan".into());
+                this.refused.insert(root, "no current native build plan".into());
                 continue;
             }
-            if !cached_deps.is_empty() {
+            let is_llvm = root_can_use_direct_llvm(plan, exes, &root, &needed);
+            if !is_llvm && !cached_deps.is_empty() {
                 let mut missing: Vec<&str> = Vec::new();
                 let mut postponed: Option<&str> = None;
                 for m in &plan.modules {
@@ -809,18 +943,18 @@ impl Programs {
                 }
                 if !missing.is_empty() {
                     this.refused
-                        .insert(root.clone(), cached_dep_refusal_reason(plan, &needed, &missing));
+                        .insert(root, cached_dep_refusal_reason(plan, &needed, &missing));
                     continue;
                 }
                 if let Some(name) = postponed {
                     this.refused.insert(
-                        root.clone(),
+                        root,
                         format!("{name} has declarations deferred by compiler.postponeCompile"),
                     );
                     continue;
                 }
             }
-            active.push((root, needed));
+            active.push((root, needed, is_llvm));
         }
         if active.is_empty() {
             return this;
@@ -829,7 +963,12 @@ impl Programs {
         // by `(LEAP_BUILD_ID, base_key)` so no-op and incremental builds do not deserialize
         // `set-index.bin` for large dependency sets such as Mathlib.
         let base = load_manifest(&ws.base).key();
-        let base_cache_path = dir.join("base-cache.json");
+        this.base_key = base;
+        let base_cache_path = crate::elab::lean_meta::cache_dir().join(format!(
+            "exe-base-mask-{}-{}.json",
+            env!("LEAP_BUILD_ID"),
+            hex(&base)
+        ));
         let mut base_set = None;
         let mut core_mask = if let Ok(bytes) = std::fs::read(&base_cache_path)
             && let Ok(cached) = serde_json::from_slice::<BaseCache>(&bytes)
@@ -874,7 +1013,7 @@ impl Programs {
         let obtained = match kit::obtain(&base, cfg.no_cache || check) {
             Ok(obtained) => obtained,
             Err(reason) => {
-                for (root, _) in active {
+                for (root, _, _) in active {
                     this.refused.insert(root.clone(), reason.clone());
                 }
                 return this;
@@ -903,19 +1042,20 @@ impl Programs {
             .map(|m| (m.name.as_str(), m.module))
             .collect();
         let mut selected = rustc_hash::FxHashSet::default();
-        for (root, needed) in active {
+        let mut c_selected = rustc_hash::FxHashSet::default();
+        for (root, needed, is_llvm) in active {
             let runtime_only = is_module_root.get(root.as_str()).copied().unwrap_or(false);
             let initializers = if runtime_only {
                 &rt_initializers
             } else {
                 &all_initializers
             };
-            if let Some(reason) = initializers.get(root) {
-                this.refused.insert(root.clone(), reason.clone());
+            if let Some(reason) = initializers.get(&root) {
+                this.refused.insert(root, reason.clone());
                 continue;
             }
             let checked_mods: rustc_hash::FxHashSet<String> = if runtime_only {
-                runtime_workspace_closure(plan, root)
+                runtime_workspace_closure(plan, &root)
                     .into_iter()
                     .map(str::to_owned)
                     .collect()
@@ -923,50 +1063,61 @@ impl Programs {
                 needed.iter().map(|&n| n.to_owned()).collect()
             };
             selected.extend(needed.iter().copied());
+            if is_llvm {
+                this.direct_llvm_roots.insert(root.clone());
+            } else {
+                c_selected.extend(needed.iter().copied());
+            }
             // Match Lake's `recComputeModuleLinkInfo` order: root first, then transitive imports
             // in topological order.
             let mut ordered = Vec::with_capacity(needed.len());
             ordered.push(root.clone());
             for m in &plan.modules {
-                if m.name != *root && needed.contains(m.name.as_str()) {
+                if m.name != root && needed.contains(m.name.as_str()) {
                     ordered.push(m.name.clone());
                 }
             }
-            this.core_masks.insert(root.clone(), core_mask.get(root).copied().unwrap_or(0));
+            this.core_masks.insert(root.clone(), core_mask.get(&root).copied().unwrap_or(0));
             this.checked.insert(root.clone(), checked_mods);
-            this.closures.insert(root.clone(), ordered);
+            this.closures.insert(root, ordered);
         }
         if this.closures.is_empty() {
             return this;
         }
-        let settings = plan.settings_for(&selected);
+        let settings = plan.settings_for(&c_selected);
         for m in plan.modules.iter().filter(|m| selected.contains(m.name.as_str())) {
             let path = ws.dir.join(&m.file);
             let stamp = file_stamp(&path);
             let source = std::fs::read(&path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
             this.sources.insert(m.name.clone(), (path, blake3::hash(&source), stamp));
             this.native_specs.insert(m.name.clone(), m.native.clone());
-            let key = UserCache::module_key_with_natives(
-                &base,
-                &m.name,
-                &source,
-                settings.get(&m.name).map_or("", |v| v.get()),
-                native_keys.get(&m.name).map(|n| n.key.as_str()),
-            );
-            let imports: Vec<_> = m
-                .imports
-                .iter()
-                .filter_map(|i| this.slots.get(&i.module).map(|s| s.inputs))
-                .collect();
-            let inputs = UserCache::key(&key, &imports);
-            this.slots
-                .insert(m.name.clone(), Slot::new(&sources_dir, &m.name, inputs));
+            if c_selected.contains(m.name.as_str()) {
+                let key = UserCache::module_key_with_natives(
+                    &base,
+                    &m.name,
+                    &source,
+                    settings.get(&m.name).map_or("", |v| v.get()),
+                    native_keys.get(&m.name).map(|n| n.key.as_str()),
+                );
+                let imports: Vec<_> = m
+                    .imports
+                    .iter()
+                    .filter_map(|i| this.slots.get(&i.module).map(|s| s.inputs))
+                    .collect();
+                let inputs = UserCache::key(&key, &imports);
+                this.slots
+                    .insert(m.name.clone(), Slot::new(&sources_dir, &m.name, inputs));
+            }
         }
-        // Full cryptographic verification: a cached dependency whose `record.json` named the right
-        // artifact hash might still fail input-key or C-content digest validation in `Slot::new`.
-        if !cached_deps.is_empty() {
+        // Full cryptographic verification for C-route executables: a cached dependency whose
+        // `record.json` named the right artifact hash might still fail input-key or C-content
+        // digest validation in `Slot::new`.
+        if !cached_deps.is_empty() && !c_selected.is_empty() {
             let mut drop_roots: Vec<(String, String)> = Vec::new();
             for (root, ordered) in &this.closures {
+                if this.direct_llvm_roots.contains(root) {
+                    continue;
+                }
                 let missing: Vec<&str> = ordered
                     .iter()
                     .map(String::as_str)
@@ -993,7 +1144,13 @@ impl Programs {
                     .values()
                     .flat_map(|v| v.iter().map(String::as_str))
                     .collect();
-                this.slots.retain(|name, _| still_selected.contains(name.as_str()));
+                let still_c_selected: rustc_hash::FxHashSet<&str> = this
+                    .closures
+                    .iter()
+                    .filter(|(r, _)| !this.direct_llvm_roots.contains(*r))
+                    .flat_map(|(_, v)| v.iter().map(String::as_str))
+                    .collect();
+                this.slots.retain(|name, _| still_c_selected.contains(name.as_str()));
                 this.sources.retain(|name, _| still_selected.contains(name.as_str()));
                 this.native_specs.retain(|name, _| still_selected.contains(name.as_str()));
             }
@@ -1318,32 +1475,73 @@ impl Programs {
             }
         }
 
-        // Link `dir/program` directly via `cc -o <tmp> @program.rsp`.
+        let object_paths: Vec<&Path> = tasks.iter().map(|(_, _, o_path, _, _, _)| o_path.as_path()).collect();
+        self.link_direct_program(
+            ws,
+            kit,
+            &cc,
+            custom_cc,
+            sdk_lib.as_deref(),
+            &file,
+            &dir,
+            &program,
+            &stamp_path,
+            inputs_hash,
+            core_mask,
+            needed,
+            &object_paths,
+            &user_link_args,
+            raw_objects.is_empty(),
+            cfg,
+        );
+        Some(Ok(ProgramReady::Direct(program)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn link_direct_program(
+        &self,
+        ws: &Workspace,
+        kit: &Path,
+        cc: &Path,
+        custom_cc: bool,
+        sdk_lib: Option<&Path>,
+        file: &Path,
+        dir: &Path,
+        program: &Path,
+        stamp_path: &Path,
+        inputs_hash: Hash,
+        core_mask: u8,
+        needed: &[String],
+        object_paths: &[&Path],
+        user_link_args: &[String],
+        prune_core: bool,
+        cfg: BuildCfg,
+    ) {
         let kit_str = kit.to_string_lossy();
-        let mut rsp_args = Vec::with_capacity(tasks.len() + user_link_args.len() + 64);
-        for (_, _, o_path, _, _, _) in &tasks {
+        let mut rsp_args = Vec::with_capacity(object_paths.len() + user_link_args.len() + 64);
+        for o_path in object_paths {
             rsp_args.push(o_path.to_string_lossy().into_owned());
         }
-        rsp_args.extend(user_link_args);
+        rsp_args.extend(user_link_args.iter().cloned());
         rsp_args.push("-L".to_owned());
         rsp_args.push(kit.join("lib/lean").to_string_lossy().into_owned());
         if !custom_cc {
             rsp_args.extend(
                 split_flags(lean_rt::prims::sys::INTERNAL_LINKER_FLAGS).map(|tok| tok.replace("ROOT", &kit_str)),
             );
-            if let Some(sdk_lib) = &sdk_lib {
+            if let Some(sdk_lib) = sdk_lib {
                 rsp_args.push("-L".to_owned());
                 rsp_args.push(sdk_lib.to_string_lossy().into_owned());
             }
         }
-        rsp_args.extend(core_static_linker_flags(core_mask, raw_objects.is_empty()));
+        rsp_args.extend(core_static_linker_flags(core_mask, prune_core));
 
         let rsp_path = dir.join("program.rsp");
         if let Err(e) = write_rsp(&rsp_path, &rsp_args) {
             fail(&format!("writing {}: {e}", rsp_path.display()));
         }
         let prog_tmp = dir.join(format!("program.tmp.{}", leap_sys::fs::unique_name()));
-        let link_out = Command::new(&cc)
+        let link_out = Command::new(cc)
             .current_dir(&ws.dir)
             .arg("-o")
             .arg(&prog_tmp)
@@ -1362,23 +1560,434 @@ impl Programs {
         if !link_diag.trim().is_empty() {
             log_warn(cfg, link_diag.trim());
         }
-        if let Err(e) = std::fs::rename(&prog_tmp, &program) {
+        if let Err(e) = std::fs::rename(&prog_tmp, program) {
             let _ = std::fs::remove_file(&prog_tmp);
             fail(&format!("writing {}: {e}", program.display()));
         }
 
         self.verify_sources_unchanged(needed);
 
-        if let Some(program_stamp) = file_stamp(&program)
+        if let Some(program_stamp) = file_stamp(program)
             && let Ok(bytes) = serde_json::to_vec(&ExeStamp {
                 inputs_hash,
                 program_stamp,
                 published_stamp: None,
             })
         {
-            let _ = super::write_atomic(&stamp_path, &bytes);
+            let _ = super::write_atomic(stamp_path, &bytes);
         }
-        Some(Ok(ProgramReady::Direct(program)))
+    }
+
+    /// Direct `Lean.IR -> LLVM IR -> .o` compile + link + stamp path on Linux, reading checked
+    /// `.oleap` artifacts directly without emitting C during elaboration or invoking `clang -c`.
+    #[cfg(target_os = "linux")]
+    fn try_direct_llvm_program(
+        &self,
+        ws: &Workspace,
+        exe: &Exe,
+        kit: &Path,
+        needed: &[String],
+        checked: &rustc_hash::FxHashSet<String>,
+        cfg: BuildCfg,
+        check: bool,
+    ) -> Result<ProgramReady, String> {
+        let link: &ExeLinkSpec = exe.link.as_ref().ok_or("no native link plan")?;
+        let mut user_link_args = Vec::with_capacity(
+            link.exe_only_link_args.len() + link.weak_link_args.len() + link.link_args.len(),
+        );
+        user_link_args.extend(link.exe_only_link_args.iter().cloned());
+        user_link_args.extend(link.weak_link_args.iter().cloned());
+        user_link_args.extend(link.link_args.iter().cloned());
+
+        let raw_objects = check_link_args(&user_link_args, Some(&ws.dir))?;
+
+        let set_dir = ws.set();
+        let manifest = crate::build::deps::SetManifest::load(&set_dir);
+        let installed: FxHashMap<&str, Hash> = manifest.modules.iter().map(|(n, h)| (n.as_str(), *h)).collect();
+        let artifacts_dir = set_dir.join("artifacts");
+        let mut mod_artifacts: Vec<(&str, Hash, PathBuf)> = Vec::with_capacity(needed.len());
+        for name in needed {
+            let Some(&hash) = installed.get(name.as_str()) else {
+                return Err(format!("{name}: no current artifact"));
+            };
+            let path = crate::artifact::path(&artifacts_dir, &hash);
+            if !path.is_file() {
+                return Err(format!("{name}: missing artifact {}", path.display()));
+            }
+            mod_artifacts.push((name.as_str(), hash, path));
+        }
+
+        let (cc, custom_cc) = toolchain_cc(kit);
+        let file = ws.exe_path(exe);
+        let dir = program_dir(ws, &file);
+        let program = dir.join("program");
+        let stamp_path = dir.join("stamp.json");
+        let compiler_id = lean_native::exe_build::exe_compiler_id();
+        let core_mask = self.core_masks.get(&exe.root).copied().unwrap_or(0);
+
+        let mut h = blake3::Hasher::new();
+        h.update(b"direct-llvm-v1\0");
+        h.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
+        h.update(&compiler_id);
+        h.update(&self.base_key);
+        h.update(kit.as_os_str().as_encoded_bytes()).update(b"\0");
+        h.update(self.abi_sha256.as_bytes()).update(b"\0");
+        h.update(lean_rt::patches::active().version.as_bytes()).update(b"\0");
+        h.update(cc.as_os_str().as_encoded_bytes()).update(b"\0");
+        h.update(&[u8::from(custom_cc), core_mask]);
+        h.update(&(user_link_args.len() as u64).to_le_bytes());
+        for a in &user_link_args {
+            h.update(&(a.len() as u64).to_le_bytes()).update(a.as_bytes());
+        }
+        for raw in &raw_objects {
+            let Ok(bytes) = std::fs::read(raw) else {
+                return Err(format!("cannot inspect {}", raw.display()));
+            };
+            h.update(raw.as_os_str().as_encoded_bytes()).update(b"\0");
+            h.update(blake3::hash(&bytes).as_bytes());
+        }
+        h.update(&(mod_artifacts.len() as u64).to_le_bytes());
+        for (name, art_hash, _) in &mod_artifacts {
+            h.update(&(name.len() as u64).to_le_bytes()).update(name.as_bytes());
+            h.update(&[u8::from(checked.contains(*name))]);
+            h.update(art_hash);
+        }
+        let inputs_hash: Hash = h.finalize().into();
+
+        if let Ok(bytes) = std::fs::read(&stamp_path)
+            && let Ok(stamp) = serde_json::from_slice::<ExeStamp>(&bytes)
+            && stamp.inputs_hash == inputs_hash
+            && file_stamp(&program) == Some(stamp.program_stamp)
+            && is_executable_file(&program)
+        {
+            self.verify_sources_unchanged(needed);
+            let already_published = stamp.published_stamp.is_some()
+                && file_stamp(&file) == stamp.published_stamp
+                && is_executable_file(&file);
+            return Ok(if already_published {
+                ProgramReady::UpToDate
+            } else {
+                ProgramReady::Direct(program)
+            });
+        }
+
+        if check {
+            return Err("native inputs changed".into());
+        }
+
+        let ir_dir = dir.join("ir");
+        let obj_dir = objects_dir(ws);
+        for d in [&ir_dir, &obj_dir] {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                fail(&format!("{}: {e}", d.display()));
+            }
+        }
+        let jobs = cfg
+            .jobs
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+            .max(1);
+
+        struct LlvmTask<'a> {
+            name: &'a str,
+            is_checked: bool,
+            art_hash: Hash,
+            art_path: PathBuf,
+            o_path: PathBuf,
+            meta_path: PathBuf,
+            world_path: PathBuf,
+            o_inputs_hash: Hash,
+            cached_refused: Option<Option<String>>,
+        }
+
+        let mut tasks: Vec<LlvmTask<'_>> = Vec::with_capacity(mod_artifacts.len());
+        for (name, art_hash, art_path) in mod_artifacts {
+            let o_path = module_llvm_o_path(&ir_dir, &obj_dir, &exe.root, name);
+            let meta_path = o_path.with_extension("o.meta");
+            let world_path = o_path.with_extension("o.world");
+            tasks.push(LlvmTask {
+                name,
+                is_checked: checked.contains(name),
+                art_hash,
+                art_path,
+                o_path,
+                meta_path,
+                world_path,
+                o_inputs_hash: [0; 32],
+                cached_refused: None,
+            });
+        }
+
+        // Load or extract each module's `ModuleWorldDelta` in parallel so we can fold transitive
+        // import world hashes into each object's cache key (`o_inputs_hash`).
+        type LoadedDelta = (
+            lean_native::exe_meta::ModuleWorldDelta,
+            Vec<crate::artifact::DirectImport>,
+            Hash,
+        );
+        let next_delta = AtomicUsize::new(0);
+        let mut loaded_deltas: Vec<Option<Result<LoadedDelta, String>>> =
+            (0..tasks.len()).map(|_| None).collect();
+        std::thread::scope(|s| {
+            let worker_count = jobs.min(tasks.len()).max(1);
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                handles.push(s.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_delta.fetch_add(1, Ordering::Relaxed);
+                        if idx >= tasks.len() {
+                            break;
+                        }
+                        let t = &tasks[idx];
+                        let res = llvm::load_or_extract_module_delta(
+                            &t.art_path,
+                            &t.art_hash,
+                            t.name,
+                            &t.world_path,
+                        );
+                        local.push((idx, res));
+                    }
+                    local
+                }));
+            }
+            for h in handles {
+                for (idx, res) in h.join().expect("world delta worker panicked") {
+                    loaded_deltas[idx] = Some(res);
+                }
+            }
+        });
+
+        let base_manifest = crate::build::deps::SetManifest::load(&ws.base);
+        let base_modules: rustc_hash::FxHashSet<&str> = base_manifest
+            .modules
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+
+        // Topological order: dependencies (`needed[1..]`) before root (`needed[0]`).
+        let mut topo_indices: Vec<usize> = (1..tasks.len()).collect();
+        if !tasks.is_empty() {
+            topo_indices.push(0);
+        }
+        let mut deltas: Vec<Option<lean_native::exe_meta::ModuleWorldDelta>> =
+            (0..tasks.len()).map(|_| None).collect();
+        let mut direct_imports: Vec<Vec<crate::artifact::DirectImport>> =
+            (0..tasks.len()).map(|_| Vec::new()).collect();
+        let mut mod_world_hash: FxHashMap<&str, Hash> = FxHashMap::default();
+        let mut dirty_indices: Vec<usize> = Vec::new();
+
+        for &idx in &topo_indices {
+            let (delta, direct, delta_hash) = loaded_deltas[idx]
+                .take()
+                .expect("delta computed")
+                .unwrap_or_else(|e| fail(&format!("building {}: {e}", file.display())));
+            let import_world_hash = compute_import_world_hash(
+                &self.base_key,
+                tasks[idx].name,
+                &direct,
+                &mod_world_hash,
+                &base_modules,
+            )
+            .unwrap_or_else(|e| fail(&format!("building {}: {e}", file.display())));
+
+            let mut mh = blake3::Hasher::new();
+            mh.update(&delta_hash);
+            mh.update(&import_world_hash);
+            mod_world_hash.insert(tasks[idx].name, mh.finalize().into());
+
+            let t = &mut tasks[idx];
+            let mut oh = blake3::Hasher::new();
+            oh.update(b"direct-llvm-obj-v1\0");
+            oh.update(env!("LEAP_BUILD_ID").as_bytes()).update(b"\0");
+            oh.update(&compiler_id);
+            oh.update(&self.base_key);
+            oh.update(self.abi_sha256.as_bytes()).update(b"\0");
+            oh.update(&t.art_hash);
+            oh.update(&import_world_hash);
+            t.o_inputs_hash = oh.finalize().into();
+
+            if let Ok(bytes) = std::fs::read(&t.meta_path)
+                && let Ok(meta) = serde_json::from_slice::<ObjectMeta>(&bytes)
+                && meta.inputs_hash == t.o_inputs_hash
+                && file_stamp(&t.o_path) == Some(meta.o_stamp)
+            {
+                t.cached_refused = Some(meta.refused);
+            } else {
+                dirty_indices.push(idx);
+            }
+
+            deltas[idx] = Some(delta);
+            direct_imports[idx] = direct;
+        }
+
+        for t in &tasks {
+            if let Some(Some(reason)) = &t.cached_refused
+                && t.is_checked
+            {
+                return Err(reason.clone());
+            }
+        }
+
+        if !dirty_indices.is_empty() {
+            let mut world = llvm::load_base_world(&ws.base, &self.base_key, jobs)
+                .unwrap_or_else(|e| fail(&format!("building {}: {e}", file.display())));
+            let mut uses_lean: FxHashMap<lean_native::exe_meta::ExeName, bool> = FxHashMap::default();
+
+            let mut mod_uses_lean: Vec<bool> = vec![false; tasks.len()];
+            for &idx in &topo_indices {
+                let delta = deltas[idx].take().expect("delta stored");
+                let mname = delta.module_name.clone();
+                let ul = direct_imports[idx].iter().any(|imp| {
+                    if imp.meta {
+                        return false;
+                    }
+                    let im = llvm::parse_module_name(&imp.module);
+                    im.is_in_namespace("Lean")
+                        || uses_lean
+                            .get(&im)
+                            .copied()
+                            .unwrap_or_else(|| world.base_uses_lean(&im))
+                });
+                uses_lean.insert(mname, ul);
+                mod_uses_lean[idx] = ul;
+                world.apply_delta(&delta, false);
+            }
+
+            enum LlvmOutcome {
+                Ok,
+                Refused(String),
+                Failed(String),
+            }
+
+            let next_dirty = AtomicUsize::new(0);
+            let symbols = &self.symbols;
+            let world_ref = &world;
+            let outcomes: Vec<Option<LlvmOutcome>> = std::thread::scope(|s| {
+                let worker_count = jobs.min(dirty_indices.len()).max(1);
+                let mut handles = Vec::with_capacity(worker_count);
+                for _ in 0..worker_count {
+                    handles.push(s.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let pos = next_dirty.fetch_add(1, Ordering::Relaxed);
+                            if pos >= dirty_indices.len() {
+                                break;
+                            }
+                            let idx = dirty_indices[pos];
+                            let t = &tasks[idx];
+                            if let Some(parent) = t.o_path.parent()
+                                && let Err(e) = std::fs::create_dir_all(parent)
+                            {
+                                local.push((pos, LlvmOutcome::Failed(format!("{}: {e}", parent.display()))));
+                                continue;
+                            }
+                            let o_tmp = t.o_path.with_extension(format!("o.tmp.{}", leap_sys::fs::unique_name()));
+                            let ir_refs = match llvm::compile_module_from_artifact(
+                                &t.art_path,
+                                &t.art_hash,
+                                t.name,
+                                &direct_imports[idx],
+                                mod_uses_lean[idx],
+                                world_ref,
+                                &o_tmp,
+                            ) {
+                                Ok(llvm::CompileArtifact::Compiled(refs)) => refs,
+                                Ok(llvm::CompileArtifact::Refused(reason)) => {
+                                    let _ = std::fs::remove_file(&o_tmp);
+                                    local.push((pos, LlvmOutcome::Refused(reason)));
+                                    continue;
+                                }
+                                Err(e) => {
+                                    let _ = std::fs::remove_file(&o_tmp);
+                                    local.push((pos, LlvmOutcome::Failed(format!("compiling {}: {e}", t.name))));
+                                    continue;
+                                }
+                            };
+                            let mut refused = ir_refs
+                                .iter()
+                                .find_map(|sym| symbols.get(sym).map(|r| format!("{} references {r}", t.name)));
+                            if refused.is_none() {
+                                refused = match inspect_object_file(kit, &o_tmp, symbols) {
+                                    Ok(r) => r,
+                                    Err(e) => {
+                                        let _ = std::fs::remove_file(&o_tmp);
+                                        local.push((pos, LlvmOutcome::Failed(e)));
+                                        continue;
+                                    }
+                                };
+                            }
+                            if let Err(e) = std::fs::rename(&o_tmp, &t.o_path) {
+                                let _ = std::fs::remove_file(&o_tmp);
+                                local.push((pos, LlvmOutcome::Failed(format!("writing {}: {e}", t.o_path.display()))));
+                                continue;
+                            }
+                            if let Some(o_stamp) = file_stamp(&t.o_path)
+                                && let Ok(meta_bytes) = serde_json::to_vec(&ObjectMeta {
+                                    inputs_hash: t.o_inputs_hash,
+                                    o_stamp,
+                                    refused: refused.clone(),
+                                })
+                            {
+                                let _ = super::write_atomic(&t.meta_path, &meta_bytes);
+                            }
+                            local.push((
+                                pos,
+                                match refused.filter(|_| t.is_checked) {
+                                    Some(reason) => LlvmOutcome::Refused(reason),
+                                    None => LlvmOutcome::Ok,
+                                },
+                            ));
+                        }
+                        local
+                    }));
+                }
+                let mut ordered: Vec<Option<LlvmOutcome>> = (0..dirty_indices.len()).map(|_| None).collect();
+                for h in handles {
+                    for (pos, outcome) in h.join().expect("llvm compile worker panicked") {
+                        ordered[pos] = Some(outcome);
+                    }
+                }
+                ordered
+            });
+
+            for outcome in outcomes.into_iter().flatten() {
+                match outcome {
+                    LlvmOutcome::Ok => {}
+                    LlvmOutcome::Refused(reason) => return Err(reason),
+                    LlvmOutcome::Failed(msg) => fail(&format!("building {}: {msg}", file.display())),
+                }
+            }
+        }
+        drop(manifest);
+
+        if !raw_objects.is_empty() {
+            match inspect_files_with_llvm_nm(kit, raw_objects.clone(), &self.symbols) {
+                Ok(Some(reason)) => return Err(reason),
+                Ok(None) => {}
+                Err(e) => fail(&e),
+            }
+        }
+
+        let object_paths: Vec<&Path> = tasks.iter().map(|t| t.o_path.as_path()).collect();
+        self.link_direct_program(
+            ws,
+            kit,
+            &cc,
+            custom_cc,
+            None,
+            &file,
+            &dir,
+            &program,
+            &stamp_path,
+            inputs_hash,
+            core_mask,
+            needed,
+            &object_paths,
+            &user_link_args,
+            raw_objects.is_empty(),
+            cfg,
+        );
+        Ok(ProgramReady::Direct(program))
     }
 
     fn program(&self, ws: &Workspace, exe: &Exe, cfg: BuildCfg, check: bool) -> Result<ProgramReady, String> {
@@ -1388,6 +1997,10 @@ impl Programs {
         let kit = self.kit.as_ref().ok_or("no native kit")?;
         let needed = &self.closures[&exe.root];
         let checked = &self.checked[&exe.root];
+        #[cfg(target_os = "linux")]
+        if self.direct_llvm_roots.contains(&exe.root) {
+            return self.try_direct_llvm_program(ws, exe, kit, needed, checked, cfg, check);
+        }
         let manifest = crate::build::deps::SetManifest::load(&ws.set());
         let installed: FxHashMap<_, _> = manifest.modules.iter().map(|(n, h)| (n.as_str(), h)).collect();
         let mut files: Vec<(&str, PathBuf, Hash)> = Vec::with_capacity(needed.len());
@@ -1840,5 +2453,114 @@ mod tests {
             ),
             "dependencies mathlib, Qq, aesop (+2 more) are cached without C output"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn compute_import_world_hash_rejects_missing_and_separates_base() {
+        let base_key: Hash = [0x11; 32];
+        let dep_hash: Hash = [0x22; 32];
+        let mut mod_hashes: FxHashMap<&str, Hash> = FxHashMap::default();
+        mod_hashes.insert("Dep", dep_hash);
+        let base_modules: rustc_hash::FxHashSet<&str> = ["Init.Prelude"].into_iter().collect();
+
+        let imp = |name: &str| crate::artifact::DirectImport {
+            module: name.into(),
+            public: true,
+            all: false,
+            meta: false,
+        };
+
+        let ok_base = compute_import_world_hash(&base_key, "Main", &[imp("Init.Prelude")], &mod_hashes, &base_modules)
+            .expect("base-set import should succeed");
+        let ok_dep = compute_import_world_hash(&base_key, "Main", &[imp("Dep")], &mod_hashes, &base_modules)
+            .expect("known workspace import should succeed");
+        assert_ne!(ok_base, ok_dep);
+
+        let err = compute_import_world_hash(&base_key, "Main", &[imp("OutOfOrder")], &mod_hashes, &base_modules)
+            .expect_err("unknown or out-of-order import must fail");
+        assert!(err.contains("OutOfOrder"), "unexpected error: {err}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn root_can_use_direct_llvm_checks_flags_and_ndebug() {
+        let mk_plan_and_exe = |leanc_args: &[&str]| {
+            let spec = NativeCompileSpec {
+                weak_leanc_args: Vec::new(),
+                leanc_args: leanc_args.iter().map(|s| (*s).to_owned()).collect(),
+                backend_llvm: false,
+                custom_native_facet: None,
+                has_link_inputs: false,
+                pkg_bootstrap: false,
+            };
+            let exe = Exe {
+                root: "Main".into(),
+                file: PathBuf::from(".lake/build/bin/app"),
+                link: Some(ExeLinkSpec {
+                    support_interpreter: false,
+                    shared_lean: false,
+                    exe_only_link_args: Vec::new(),
+                    weak_link_args: Vec::new(),
+                    link_args: Vec::new(),
+                    has_extern_libs: false,
+                    root_native: spec.clone(),
+                }),
+            };
+            let plan = Plan {
+                root: Some("app".into()),
+                targets: Vec::new(),
+                modules: vec![crate::build::plan::Module {
+                    name: "Main".into(),
+                    file: PathBuf::from("Main.lean"),
+                    package: Some("app".into()),
+                    module: false,
+                    imports: Vec::new(),
+                    settings: serde_json::value::RawValue::from_string("[]".into()).unwrap(),
+                    precompile: false,
+                    warnings: Vec::new(),
+                    olean: None,
+                    lean_args: Vec::new(),
+                    weak_lean_args: Vec::new(),
+                    server_options: None,
+                    skip_stock_olean: false,
+                    olean_as_is: None,
+                    untraced_olean: false,
+                    cli_defines: Vec::new(),
+                    raw_lean: false,
+                    by_src_owner: false,
+                    native: Some(spec),
+                }],
+                env: Vec::new(),
+                natives: Vec::new(),
+                leap_only: false,
+                olean_only: false,
+                custom_targets: Vec::new(),
+                elab_only_targets: Vec::new(),
+                native_files: None,
+                root_lean_options: None,
+                root_lean_args: Vec::new(),
+                more_global_server_args: Vec::new(),
+                root_server_options: None,
+                git_checkouts: Vec::new(),
+                lean_version: "4.37.0".into(),
+                workspace: Default::default(),
+                source_hash: None,
+            };
+            (plan, exe)
+        };
+        let needed: rustc_hash::FxHashSet<&str> = ["Main"].into_iter().collect();
+
+        let (p, e) = mk_plan_and_exe(&["-O3", "-DNDEBUG"]);
+        assert!(root_can_use_direct_llvm(&p, &[&e], "Main", &needed));
+
+        let (p, e) = mk_plan_and_exe(&["-O2", "-DNDEBUG"]);
+        assert!(!root_can_use_direct_llvm(&p, &[&e], "Main", &needed));
+
+        let (p, e) = mk_plan_and_exe(&["-O1", "-DNDEBUG"]);
+        assert!(!root_can_use_direct_llvm(&p, &[&e], "Main", &needed));
+
+        let (p, e) = mk_plan_and_exe(&["-O3"]);
+        assert!(!root_can_use_direct_llvm(&p, &[&e], "Main", &needed));
     }
 }
