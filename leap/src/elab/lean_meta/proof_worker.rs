@@ -259,7 +259,8 @@ impl Realized {
                     made.push(e.adopt_realized_const(&c, export).map_err(|ex| e.failure_text(ex))?);
                     continue;
                 }
-                if held || e.m.sees_name_in_view(c.name) {
+                // One that only an import has is adopted below.
+                if held {
                     let other = e.m.env.get(&e.m.st, c.name).ok_or("missing installed proof realization")?;
                     let ty = e.m.current_adopted_exact_ty(c.name).unwrap_or(other.ty);
                     if !crate::meta::alpha_eq(&e.m.st, c.ty, ty, &mut Default::default()) {
