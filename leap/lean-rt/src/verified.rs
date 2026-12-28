@@ -10,8 +10,11 @@
 //!
 //! Well-formed is not well-typed: for [`Image::read`], that an object is the Lean value its reader takes it for rests
 //! on the trace (that stock Lean of this toolchain wrote these bytes) plus typed decoding; for [`Image::read_unhashed`]
-//! (used by `leanchecker` on untrusted standalone `.olean` files), it rests solely on the structural verification in
-//! `verify` and the typed shape checks in [`Image::module_data`] and `Ref` accessors.
+//! (used by `leanchecker` on standalone `.olean` files and by `lean --setup`'s `LEAN_PATH` fallback for untraced stock
+//! `.olean` files), it rests solely on the structural verification in `verify`, the exact toolchain header match, and
+//! the typed shape checks in [`Image::module_data`] and `Ref` accessors. In the `lean --setup` fallback path, every
+//! constant from the file still goes through leap's kernel, while its extension entries and IR are taken on the file's
+//! word and run in the elaborator (just as stock Lean takes them).
 use crate::obj::{ARRAY, MAX_CTOR_TAG, MPZ, Ref, SCALAR_ARRAY, STRING, THUNK};
 use std::path::Path;
 
@@ -82,8 +85,10 @@ impl Image {
         Self::read_parts(&with_hash, toolchain)
     }
 
-    /// Read the parts `files` in order and verify their headers, heap structure and shapes for `toolchain` without
-    /// requiring a Lake `.trace` hash (used by `leanchecker` on standalone `.olean` files).
+    /// Read the parts `files` in order and verify their exact toolchain headers, heap structure and shapes for `toolchain`
+    /// without requiring a Lake `.trace` hash (used by `leanchecker` on standalone `.olean` files and by `lean --setup`'s
+    /// `LEAN_PATH` fallback, where leap's kernel still checks every constant while extension entries and IR are taken on
+    /// the file's word and run in the elaborator).
     pub fn read_unhashed(files: &[&Path], toolchain: &Toolchain) -> Result<Image, Refusal> {
         let no_hash: Vec<(&Path, Option<u64>)> = files.iter().map(|&p| (p, None)).collect();
         Self::read_parts(&no_hash, toolchain)

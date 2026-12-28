@@ -9,8 +9,10 @@ use lean_rt::views as lean;
 pub(super) fn begin_profile<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<()> {
     // SAFETY: the header's `Options`, owned.
     let opts = options::header(rt)?;
-    let out = lean_rt::calls::begin_frontend_profile(rt, opts, lean_rt::typed::Erased)?;
-    io_value(rt, out, "start the frontend profile").map(drop)?;
+    lean_rt::externs::unnoted(|| {
+        let out = lean_rt::calls::begin_frontend_profile(rt, opts, lean_rt::typed::Erased)?;
+        io_value(rt, out, "start the frontend profile").map(drop)
+    })?;
     rt.io.forget_clock();
     Ok(())
 }

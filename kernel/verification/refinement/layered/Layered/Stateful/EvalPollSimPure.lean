@@ -639,18 +639,18 @@ theorem nbe.region.Engine.val_fingerprint.tok_ok (tok : limits.CancelToken) :
     ∀ e v depth r, Kernel.nbe.region.Engine.val_fingerprint e v depth = Result.ok r →
       Kernel.nbe.region.Engine.val_fingerprint (withToken tok e) v depth = Result.ok (HasWithToken.setTok tok r) := by
   refine Kernel.nbe.region.Engine.val_fingerprint.fixpoint_induct
-    (fun loop => ∀ e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5
-      o2 hm hm1 hm2 o3 b4 o4 depth hash r,
-      loop e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1
-        hm2 o3 b4 o4 depth hash = Result.ok r →
+    (fun loop => ∀ e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5
+      o2 hm hm1 hm2 poolProbes retry o3 b4 o4 depth hash r,
+      loop e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5 o2 hm hm1
+        hm2 poolProbes retry o3 b4 o4 depth hash = Result.ok r →
       Kernel.nbe.region.Engine.val_fingerprint_loop (withToken tok e) iter t s v v1 v2 t1 t2 v3
-        i b k cf o b1 n o1 i1 i2 i3 (withTokenBudget tok b2) a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4
+        i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 (withTokenBudget tok b2) a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4
         o4 depth hash = Result.ok (HasWithToken.setTok tok r))
     (fun fp => ∀ e v depth r, fp e v depth = Result.ok r →
       Kernel.nbe.region.Engine.val_fingerprint (withToken tok e) v depth = Result.ok (HasWithToken.setTok tok r))
     (by admissible_call_eq_ok) (by admissible_call_eq_ok) ?_ ?_
-  · intro loop fp hl hf e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n o1 i1 i2 i3 b2 a b3 i4 v4 i5
-      o2 hm hm1 hm2 o3 b4 o4 depth hash r h
+  · intro loop fp hl hf e iter t s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 i5
+      o2 hm hm1 hm2 poolProbes retry o3 b4 o4 depth hash r h
     rw [Kernel.nbe.region.Engine.val_fingerprint_loop.eq_def]
     replayFingerprint tok loop fp hl hf h
   · intro loop fp hl hf e v depth r h
@@ -711,6 +711,28 @@ derive_tok_ok Kernel.nbe.Engine.sparse_key_loop1_loop0
 derive_tok_ok Kernel.nbe.Engine.sparse_key_loop1_loop1
 derive_tok_ok Kernel.nbe.Engine.sparse_key_loop1
 derive_tok_ok Kernel.nbe.Engine.sparse_key
+theorem limits.Budget.check_cancel.tok_ok (tok : limits.CancelToken) (b : limits.Budget)
+    (r : core.result.Result Unit (error_ast.Error error.Diagnostic) × limits.Budget)
+    (run : limits.Budget.check_cancel b = .ok r) :
+    limits.Budget.check_cancel (withTokenBudget tok b) = .ok (HasWithToken.setTok tok r) := by
+  unfold limits.Budget.check_cancel at run ⊢
+  rw [cancelToken_poll_sealed, bind_ok] at run ⊢
+  cases Result.ok_injective run
+  rfl
+
+derive_tok_ok Kernel.nbe.wide.WideReads.step
+derive_tok_ok Kernel.nbe.wide.Words.insert_loop0_loop0
+derive_tok_ok Kernel.nbe.wide.Words.insert_loop0
+derive_tok_ok Kernel.nbe.wide.Words.insert
+derive_tok_ok Kernel.nbe.wide.WideReads.insert
+derive_tok_ok Kernel.nbe.wide.WideReads.remember_frame
+derive_tok_ok Kernel.nbe.Engine.project_wide
+derive_tok_ok Kernel.nbe.Engine.wide_step
+derive_tok_ok Kernel.nbe.Engine.scan_step
+derive_tok_ok Kernel.nbe.Engine.scan_word_loop
+derive_tok_ok Kernel.nbe.Engine.scan_word
+derive_tok_ok Kernel.nbe.Engine.read_word
+derive_tok_ok Kernel.nbe.Engine.is_wide_frame
 derive_tok_ok Kernel.nbe.Engine.fast_key_env_slow
 derive_tok_ok Kernel.nbe.Engine.fast_key_env_inline
 derive_tok_ok Kernel.nbe.Engine.impl.known
@@ -840,26 +862,26 @@ theorem nbe.Engine.same_opaque_atom_loop.tok_ok (tok₀ : limits.CancelToken)
     (s : nbe.Store) (v : alloc.vec.Vec U32) (v1 : alloc.vec.Vec (U32 × Option U32))
     (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
     (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known)
-    (c1 : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native)
+    (c1 : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native) (wideInference : Bool) (wideRemaining : U32)
     (o1 : Option U32) (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission)
     (b3 : Bool) (i4 : U32) (v4 : alloc.vec.Vec nbe.reduction.Evaluation) (i5 : Usize)
     (o2 : Option nbe.region.RegionFrame)
     (hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
     (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
-      nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n o1 i1 i2 i3
-        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y = Result.ok r →
+      nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
+        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4 x y = Result.ok r →
       nbe.Engine.same_opaque_atom_loop (HasWithToken.setTok tok₀ self) t e c s v v1 v2 t1 t2 v3 i b
-        k c1 o b1 n o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
+        k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4
         x y = Result.ok (HasWithToken.setTok tok₀ r) := by
   let target := nbe.Engine.same_opaque_atom_loop
   change ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
-    nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n o1 i1 i2 i3
-      b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y = Result.ok r →
+    nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
+      b2 a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4 x y = Result.ok r →
     target (HasWithToken.setTok tok₀ self) t e c s v v1 v2 t1 t2 v3 i b
-      k c1 o b1 n o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4
+      k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4
       x y = Result.ok (HasWithToken.setTok tok₀ r)
   partial_induct nbe.Engine.same_opaque_atom_loop
   intro fn ih x y r h
@@ -883,10 +905,10 @@ theorem nbe.Engine.same_opaque_atom_loop.tok_ok (tok₀ : limits.CancelToken)
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
-        native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3,
+        native := n, wide_inference := wideInference, wide_remaining := wideRemaining, wanted := o1, d := i1, depth := i2, depth_limit := i3,
         budget := HasWithToken.setTok tok₀ b2, admission := a, in_whnf := b3,
         first_trial_env := i4, trial_evals := v4, region_at := i5, region := o2,
-        dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, probe := o3,
+        dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, pool_probes := poolProbes, retry := retry, probe := o3,
         aborted := b4, failure := o4 } = Result.ok vw1 from hvw1,
       bind_ok, hv6, bind_ok, bind_ok, hv8, bind_ok]
     exact same_opaque_pure_body_tok_ok tok₀
@@ -894,14 +916,14 @@ theorem nbe.Engine.same_opaque_atom_loop.tok_ok (tok₀ : limits.CancelToken)
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
-        native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
+        native := n, wide_inference := wideInference, wide_remaining := wideRemaining, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
-        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
+        region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2, pool_probes := poolProbes, retry := retry,
         probe := o3, aborted := b4, failure := o4 }
       x y fn
       (fun sx sy => nbe.Engine.same_opaque_atom_loop (HasWithToken.setTok tok₀ self) t e c s v v1
-        v2 t1 t2 v3 i b k c1 o b1 n o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm
-        hm1 hm2 o3 b4 o4 sx sy)
+        v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3 (HasWithToken.setTok tok₀ b2) a b3 i4 v4 i5 o2 hm
+        hm1 hm2 poolProbes retry o3 b4 o4 sx sy)
       v6 v8 r (fun sx sy hr => ih sx sy r hr) h4
 
 derive_tok_ok Kernel.nbe.Engine.same_opaque_atom
@@ -918,6 +940,11 @@ derive_tok_ok Kernel.nbe.Engine.extend_inner_loop
 derive_tok_ok Kernel.nbe.Engine.extend_inner
 derive_tok_ok Kernel.nbe.Engine.extend_scratch
 derive_tok_ok Kernel.nbe.Engine.extend
+derive_tok_ok Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_tok_ok Kernel.nbe.Engine.wide_suffix_loop0
+derive_tok_ok Kernel.nbe.Engine.wide_suffix
+derive_tok_ok Kernel.nbe.Engine.wide_key_loop
+derive_tok_ok Kernel.nbe.Engine.wide_key
 derive_tok_ok Kernel.nbe.Engine.eval_lam_args_loop0_loop0
 derive_tok_ok Kernel.nbe.Engine.eval_under_args_mut_loop
 derive_tok_ok Kernel.nbe.Engine.fail_depth_limit

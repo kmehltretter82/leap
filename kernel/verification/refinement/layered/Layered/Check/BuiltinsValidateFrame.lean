@@ -144,19 +144,19 @@ private theorem bind_loop0_priv_ext {self : check.Checker}
     {e : env.Environment} {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
     {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
     {region : Option nbe.region.RegionFrame}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {poolProbes : Bool} {retry : Option (nbe.V × nbe.V × U32)}
     {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {o2 : Option inductive.Gadgets}
     {lambda : Bool} {first last first1 last1 lo : U32} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
-      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wanted i1 i2 i3 b2 a b3
-        i4 v4 threshold region fps keys closures o1 b4 fl o2 body lambda first last first1 last1 lo = Result.ok res →
+      check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3
+        i4 v4 threshold region fps keys closures poolProbes retry o1 b4 fl o2 body lambda first last first1 last1 lo = Result.ok res →
       TermsPrivExt t₀ t →
       body.val < termLen t.scope →
       (∀ p ∈ v1.val, p.1.val < termLen t.scope) →
@@ -203,18 +203,18 @@ private theorem bind_loop1_priv_ext {self : check.Checker}
     {e : env.Environment} {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
     {v1 : alloc.vec.Vec (U32 × Option U32)} {v2 : alloc.vec.Vec (U32 × U32)}
     {t1 t2 : table.Table nbe.V} {v3 : alloc.vec.Vec (Option nbe.V)} {i : U32} {b : Bool}
-    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
+    {k : nbe.Known} {cf : limits.Config} {o : Option Bool} {b1 : Bool} {nativeMode : nbe.Native} {wideInference : Bool} {wideRemaining : U32} {wanted : Option U32} {i1 i2 i3 : U32} {b2 : limits.Budget}
     {a : nbe.reduction.Admission} {b3 : Bool} {i4 : U32} {v4 : alloc.vec.Vec nbe.reduction.Evaluation}
     {threshold : Usize}
     {region : Option nbe.region.RegionFrame}
     {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
     {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global}
+    {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {poolProbes : Bool} {retry : Option (nbe.V × nbe.V × U32)}
     {o1 : Option U32} {b4 : Bool} {fl : Option nbe.Failure} {lambda : Bool} {t₀ : term.Terms} :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32))
       (t : term.Terms) (body : U32) (res : term.Terms × U32),
-      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wanted i1 i2 i3 b2 a b3
-        i4 v4 threshold region fps keys closures o1 b4 fl body lambda = Result.ok res →
+      check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3
+        i4 v4 threshold region fps keys closures poolProbes retry o1 b4 fl body lambda = Result.ok res →
       TermsPrivExt t₀ t →
       body.val < termLen t.scope →
       (∀ p ∈ v1.val, p.1.val < termLen t.scope) →
@@ -3381,12 +3381,13 @@ theorem store_release_values_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.
       s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
   obtain ⟨hinv1, hctx, hsig, hnat, hgen⟩ := store_release_values_inv hinv h
   unfold nbe.Store.release_values core.mem.take at h
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨hm, _, h⟩ := bind_eq_ok h
   obtain ⟨hm1, _, h⟩ := bind_eq_ok h
   obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
-  have hpost' : StorePostInit { s1 with native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
+  have hpost' : StorePostInit { s1 with seed := s.seed, speculative := s.speculative, native := hm.1, signatures := hm1.1, generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with
     | mk hcl hemp hvals hspines hsa henvs hfv hlists hnats hsubsts hlocals hlids =>
       exact ⟨by cases hcl; constructor <;> assumption,

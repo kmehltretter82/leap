@@ -344,6 +344,7 @@ pub fn load_exports_handle(lib: &std::path::Path, global: bool) -> Result<Dynlib
 
 /// Load a shared library of link inputs with global lazy symbol binding (`RTLD_LAZY | RTLD_GLOBAL`).
 pub fn load_global_lazy(lib: &std::path::Path) -> Result<(), String> {
+    crate::externs::note_foreign();
     load_library(lib, true)
 }
 

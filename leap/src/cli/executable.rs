@@ -6,7 +6,7 @@ mod kit;
 use super::{BuildCfg, Plan, Workspace, fail, load_manifest, lock_file, log_warn, transitive_module_closure};
 use crate::artifact::{Hash, hex};
 use crate::build::{
-    executable::{FileStamp, Slot, Slots, file_stamp},
+    executable::{FileStamp, RecordState, Slot, Slots, file_stamp},
     plan::{Exe, ExeLinkSpec, NativeCompileSpec},
     user_cache::UserCache,
 };
@@ -589,6 +589,76 @@ fn toolchain_cc(kit: &Path) -> (PathBuf, bool) {
     }
 }
 
+#[cfg(target_os = "macos")]
+const MACOS_CLT_MISSING: &str =
+    "native executable builds on macOS require Xcode Command Line Tools; run `xcode-select --install`";
+
+#[cfg(target_os = "macos")]
+fn macos_sdk_lib_from_root(sdk_root: &Path) -> Result<PathBuf, String> {
+    let lib = sdk_root.join("usr/lib");
+    if lib.join("libSystem.tbd").is_file() {
+        Ok(lib)
+    } else {
+        Err(format!(
+            "SDKROOT ({}) has no usr/lib/libSystem.tbd; unset SDKROOT or install Xcode Command Line Tools (`xcode-select --install`)",
+            sdk_root.display()
+        ))
+    }
+}
+
+/// Locate `<macOS SDK>/usr/lib` (containing `libSystem.tbd`) via `SDKROOT` or `xcrun`.
+/// The macOS executable kit omits Apple's `libSystem.tbd` so Leap does not redistribute
+/// SDK files; linking resolves `-lSystem` from the user's installed Command Line Tools.
+#[cfg(target_os = "macos")]
+fn macos_sdk_lib_dir() -> Result<PathBuf, String> {
+    if let Some(sdk_root) = std::env::var_os("SDKROOT").filter(|v| !v.is_empty()) {
+        return macos_sdk_lib_from_root(Path::new(&sdk_root));
+    }
+    // Check `xcode-select -p` before calling `xcrun` so a Mac without Command Line Tools
+    // fails cleanly instead of triggering an interactive install dialog.
+    let dev = Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .output()
+        .map_err(|_| MACOS_CLT_MISSING.to_owned())?;
+    if !dev.status.success() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let dev_dir = String::from_utf8_lossy(&dev.stdout).trim().to_owned();
+    if dev_dir.is_empty() || !Path::new(&dev_dir).is_dir() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let out = Command::new("/usr/bin/xcrun")
+        .arg("--show-sdk-path")
+        .output()
+        .map_err(|_| MACOS_CLT_MISSING.to_owned())?;
+    if !out.status.success() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let sdk = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if sdk.is_empty() {
+        return Err(MACOS_CLT_MISSING.to_owned());
+    }
+    let lib = PathBuf::from(sdk).join("usr/lib");
+    if lib.join("libSystem.tbd").is_file() {
+        Ok(lib)
+    } else {
+        Err(MACOS_CLT_MISSING.to_owned())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_sdk_lib_dir(custom_cc: bool) -> Result<Option<PathBuf>, String> {
+    if custom_cc {
+        return Ok(None);
+    }
+    macos_sdk_lib_dir().map(Some)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn resolve_sdk_lib_dir(_custom_cc: bool) -> Result<Option<PathBuf>, String> {
+    Ok(None)
+}
+
 pub(super) struct Programs {
     _lock: std::fs::File,
     kit: Option<PathBuf>,
@@ -630,12 +700,54 @@ fn module_o_path(ir_dir: &Path, objects_dir: &Path, exe_root: &str, name: &str) 
     base.join(module_rel_o_path(name))
 }
 
+fn cached_dep_refusal_reason(plan: &Plan, needed: &rustc_hash::FxHashSet<&str>, missing: &[&str]) -> String {
+    let missing_set: rustc_hash::FxHashSet<&str> = missing.iter().copied().collect();
+    let pkg_of: FxHashMap<&str, Option<&str>> = plan
+        .modules
+        .iter()
+        .map(|m| (m.name.as_str(), m.package.as_deref()))
+        .collect();
+    let mut direct_pkgs: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for m in &plan.modules {
+        if m.package == plan.root && needed.contains(m.name.as_str()) {
+            for imp in &m.imports {
+                if missing_set.contains(imp.module.as_str())
+                    && let Some(Some(pkg)) = pkg_of.get(imp.module.as_str())
+                {
+                    direct_pkgs.insert(*pkg);
+                }
+            }
+        }
+    }
+    let mut other_pkgs: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for &name in missing {
+        if let Some(Some(pkg)) = pkg_of.get(name)
+            && !direct_pkgs.contains(pkg)
+        {
+            other_pkgs.insert(*pkg);
+        }
+    }
+    let mut pkgs: Vec<&str> = direct_pkgs.into_iter().collect();
+    pkgs.extend(other_pkgs);
+    match pkgs.as_slice() {
+        [] => format!("cached dependency {} has no C output", missing[0]),
+        [only] => format!("dependency {only} is cached without C output"),
+        [a, b] => format!("dependencies {a}, {b} are cached without C output"),
+        [a, b, c] => format!("dependencies {a}, {b}, {c} are cached without C output"),
+        [a, b, c, rest @ ..] => format!(
+            "dependencies {a}, {b}, {c} (+{} more) are cached without C output",
+            rest.len()
+        ),
+    }
+}
+
 impl Programs {
     pub fn prepare(
         ws: &Workspace,
         plan: &Plan,
         roots: &[String],
-        native_keys: &std::collections::HashMap<String, String>,
+        native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>,
+        cached_deps: &FxHashMap<String, Hash>,
         cfg: BuildCfg,
         check: bool,
     ) -> Self {
@@ -656,6 +768,61 @@ impl Programs {
             abi_sha256: String::new(),
         };
         if roots.is_empty() {
+            return this;
+        }
+        let sources_dir = dir.join("sources");
+        // Never discard cached dependencies to emit C: refuse executables whose closure reaches a
+        // cached dependency lacking a matching C slot before touching the native kit or reading
+        // dependency sources. Memoize per module so workspaces with many executables inspect each
+        // dependency record once.
+        let mut record_cache: FxHashMap<&str, RecordState> = FxHashMap::default();
+        let mut active: Vec<(&String, rustc_hash::FxHashSet<&str>)> = Vec::with_capacity(roots.len());
+        for root in roots {
+            let needed = transitive_module_closure(plan, std::slice::from_ref(root));
+            if needed.is_empty() {
+                this.refused.insert(root.clone(), "no current native build plan".into());
+                continue;
+            }
+            if !cached_deps.is_empty() {
+                let mut missing: Vec<&str> = Vec::new();
+                let mut postponed: Option<&str> = None;
+                for m in &plan.modules {
+                    let name = m.name.as_str();
+                    if !needed.contains(name) {
+                        continue;
+                    }
+                    let Some(h) = cached_deps.get(name) else {
+                        continue;
+                    };
+                    let state = *record_cache
+                        .entry(name)
+                        .or_insert_with(|| Slot::artifact_record_state(&sources_dir, name, h));
+                    match state {
+                        RecordState::WithC => {}
+                        RecordState::Postponed => {
+                            if postponed.is_none() {
+                                postponed = Some(name);
+                            }
+                        }
+                        RecordState::Missing => missing.push(name),
+                    }
+                }
+                if !missing.is_empty() {
+                    this.refused
+                        .insert(root.clone(), cached_dep_refusal_reason(plan, &needed, &missing));
+                    continue;
+                }
+                if let Some(name) = postponed {
+                    this.refused.insert(
+                        root.clone(),
+                        format!("{name} has declarations deferred by compiler.postponeCompile"),
+                    );
+                    continue;
+                }
+            }
+            active.push((root, needed));
+        }
+        if active.is_empty() {
             return this;
         }
         // Propagate core static archive usage over `ws.base`, caching the base-set summary
@@ -707,7 +874,7 @@ impl Programs {
         let obtained = match kit::obtain(&base, cfg.no_cache || check) {
             Ok(obtained) => obtained,
             Err(reason) => {
-                for root in roots {
+                for (root, _) in active {
                     this.refused.insert(root.clone(), reason.clone());
                 }
                 return this;
@@ -736,7 +903,7 @@ impl Programs {
             .map(|m| (m.name.as_str(), m.module))
             .collect();
         let mut selected = rustc_hash::FxHashSet::default();
-        for root in roots {
+        for (root, needed) in active {
             let runtime_only = is_module_root.get(root.as_str()).copied().unwrap_or(false);
             let initializers = if runtime_only {
                 &rt_initializers
@@ -745,11 +912,6 @@ impl Programs {
             };
             if let Some(reason) = initializers.get(root) {
                 this.refused.insert(root.clone(), reason.clone());
-                continue;
-            }
-            let needed = transitive_module_closure(plan, std::slice::from_ref(root));
-            if needed.is_empty() {
-                this.refused.insert(root.clone(), "no current native build plan".into());
                 continue;
             }
             let checked_mods: rustc_hash::FxHashSet<String> = if runtime_only {
@@ -774,6 +936,9 @@ impl Programs {
             this.checked.insert(root.clone(), checked_mods);
             this.closures.insert(root.clone(), ordered);
         }
+        if this.closures.is_empty() {
+            return this;
+        }
         let settings = plan.settings_for(&selected);
         for m in plan.modules.iter().filter(|m| selected.contains(m.name.as_str())) {
             let path = ws.dir.join(&m.file);
@@ -786,7 +951,7 @@ impl Programs {
                 &m.name,
                 &source,
                 settings.get(&m.name).map_or("", |v| v.get()),
-                native_keys.get(&m.name).map(String::as_str),
+                native_keys.get(&m.name).map(|n| n.key.as_str()),
             );
             let imports: Vec<_> = m
                 .imports
@@ -795,9 +960,47 @@ impl Programs {
                 .collect();
             let inputs = UserCache::key(&key, &imports);
             this.slots
-                .insert(m.name.clone(), Slot::new(&dir.join("sources"), &m.name, inputs));
+                .insert(m.name.clone(), Slot::new(&sources_dir, &m.name, inputs));
         }
-        this.kit = Some(obtained.dir);
+        // Full cryptographic verification: a cached dependency whose `record.json` named the right
+        // artifact hash might still fail input-key or C-content digest validation in `Slot::new`.
+        if !cached_deps.is_empty() {
+            let mut drop_roots: Vec<(String, String)> = Vec::new();
+            for (root, ordered) in &this.closures {
+                let missing: Vec<&str> = ordered
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|&name| {
+                        cached_deps
+                            .get(name)
+                            .is_some_and(|h| this.slots.get(name).and_then(|s| s.reusable.as_ref()) != Some(h))
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    let needed: rustc_hash::FxHashSet<&str> = ordered.iter().map(String::as_str).collect();
+                    drop_roots.push((root.clone(), cached_dep_refusal_reason(plan, &needed, &missing)));
+                }
+            }
+            if !drop_roots.is_empty() {
+                for (root, reason) in drop_roots {
+                    this.closures.remove(&root);
+                    this.checked.remove(&root);
+                    this.core_masks.remove(&root);
+                    this.refused.insert(root, reason);
+                }
+                let still_selected: rustc_hash::FxHashSet<&str> = this
+                    .closures
+                    .values()
+                    .flat_map(|v| v.iter().map(String::as_str))
+                    .collect();
+                this.slots.retain(|name, _| still_selected.contains(name.as_str()));
+                this.sources.retain(|name, _| still_selected.contains(name.as_str()));
+                this.native_specs.retain(|name, _| still_selected.contains(name.as_str()));
+            }
+        }
+        if !this.closures.is_empty() {
+            this.kit = Some(obtained.dir);
+        }
         this
     }
 
@@ -939,6 +1142,11 @@ impl Programs {
         if check {
             return Some(Err("native inputs changed".into()));
         }
+
+        let sdk_lib = match resolve_sdk_lib_dir(custom_cc) {
+            Ok(dir) => dir,
+            Err(reason) => return Some(Err(reason)),
+        };
 
         // Compile dirty C modules to `.c.o.export` in parallel and verify their undefined symbols.
         let ir_dir = dir.join("ir");
@@ -1123,6 +1331,10 @@ impl Programs {
             rsp_args.extend(
                 split_flags(lean_rt::prims::sys::INTERNAL_LINKER_FLAGS).map(|tok| tok.replace("ROOT", &kit_str)),
             );
+            if let Some(sdk_lib) = &sdk_lib {
+                rsp_args.push("-L".to_owned());
+                rsp_args.push(sdk_lib.to_string_lossy().into_owned());
+            }
         }
         rsp_args.extend(core_static_linker_flags(core_mask, raw_objects.is_empty()));
 
@@ -1217,6 +1429,11 @@ impl Programs {
         if check && (!program.is_file() || !file.is_file()) {
             return Err("no native build".into());
         }
+        let sdk_lib = if check {
+            None
+        } else {
+            resolve_sdk_lib_dir(toolchain_cc(kit).1)?
+        };
         let input = dir.join("request.json");
         let output = dir.join("result.json");
         let _ = std::fs::remove_file(dir.join("stamp.json"));
@@ -1230,8 +1447,11 @@ impl Programs {
             .iter()
             .filter_map(|(n, _, _)| checked.contains(*n).then_some(*n))
             .collect();
-        let request = serde_json::json!({"root":exe.root,"file":file,"dir":dir,"sources":req_files,
+        let mut request = serde_json::json!({"root":exe.root,"file":file,"dir":dir,"sources":req_files,
             "checked":req_checked,"jobs":jobs,"checkOnly":check,"checker":me});
+        if let Some(sdk_lib) = sdk_lib {
+            request["sdkLibDir"] = serde_json::json!(sdk_lib);
+        }
         super::write_output(&input, request.to_string());
         let _ = std::fs::remove_file(&output);
         let resolver = super::resolver(&ws.base);
@@ -1527,6 +1747,98 @@ mod tests {
         assert_ne!(
             module_o_path(ir_a, shared, "Main", "Main"),
             module_o_path(ir_b, shared, "Main", "Main")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sdk_lib_resolution_checks_libsystem_tbd() {
+        let missing = macos_sdk_lib_from_root(Path::new("/nonexistent-leap-sdk"));
+        let err = missing.unwrap_err();
+        assert!(err.contains("xcode-select --install"), "unexpected error: {err}");
+
+        let dir = crate::cli::TempDir::new("leap-macos-sdk");
+        let usr_lib = dir.path().join("usr/lib");
+        std::fs::create_dir_all(&usr_lib).unwrap();
+        std::fs::write(usr_lib.join("libSystem.tbd"), b"--- !tapi-tbd\n").unwrap();
+        assert_eq!(macos_sdk_lib_from_root(dir.path()), Ok(usr_lib));
+
+        let host_lib = macos_sdk_lib_dir().expect("host macOS SDK should provide libSystem.tbd");
+        assert!(host_lib.join("libSystem.tbd").is_file());
+    }
+
+    #[test]
+    fn cached_dep_refusal_prioritizes_direct_packages() {
+        let mk_mod = |name: &str, pkg: &str, imports: &[&str]| crate::build::plan::Module {
+            name: name.into(),
+            file: PathBuf::from(format!("{name}.lean")),
+            package: Some(pkg.into()),
+            module: false,
+            imports: imports
+                .iter()
+                .map(|m| crate::build::plan::Import {
+                    module: (*m).into(),
+                    import_all: false,
+                    is_exported: true,
+                    is_meta: false,
+                })
+                .collect(),
+            settings: serde_json::value::RawValue::from_string("[]".into()).unwrap(),
+            precompile: false,
+            warnings: Vec::new(),
+            olean: None,
+            lean_args: Vec::new(),
+            weak_lean_args: Vec::new(),
+            server_options: None,
+            skip_stock_olean: false,
+            olean_as_is: None,
+            untraced_olean: false,
+            cli_defines: Vec::new(),
+            raw_lean: false,
+            by_src_owner: false,
+            native: None,
+        };
+        let plan = Plan {
+            root: Some("app".into()),
+            targets: Vec::new(),
+            modules: vec![
+                mk_mod("Aesop.A", "aesop", &[]),
+                mk_mod("Batteries.B", "batteries", &[]),
+                mk_mod("ImportGraph.I", "importGraph", &[]),
+                mk_mod("Qq.Q", "Qq", &[]),
+                mk_mod("Mathlib.Rat", "mathlib", &["Aesop.A", "Batteries.B", "ImportGraph.I", "Qq.Q"]),
+                mk_mod("Main", "app", &["Mathlib.Rat"]),
+            ],
+            env: Vec::new(),
+            natives: Vec::new(),
+            leap_only: false,
+            olean_only: false,
+            custom_targets: Vec::new(),
+            elab_only_targets: Vec::new(),
+            native_files: None,
+            root_lean_options: None,
+            root_lean_args: Vec::new(),
+            more_global_server_args: Vec::new(),
+            root_server_options: None,
+            git_checkouts: Vec::new(),
+            lean_version: "4.37.0".into(),
+            workspace: Default::default(),
+            source_hash: None,
+        };
+        let needed: rustc_hash::FxHashSet<&str> = ["Main", "Mathlib.Rat", "Aesop.A", "Batteries.B", "ImportGraph.I", "Qq.Q"]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            cached_dep_refusal_reason(&plan, &needed, &["Mathlib.Rat"]),
+            "dependency mathlib is cached without C output"
+        );
+        assert_eq!(
+            cached_dep_refusal_reason(
+                &plan,
+                &needed,
+                &["Aesop.A", "Batteries.B", "ImportGraph.I", "Qq.Q", "Mathlib.Rat"]
+            ),
+            "dependencies mathlib, Qq, aesop (+2 more) are cached without C output"
         );
     }
 }

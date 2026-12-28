@@ -297,16 +297,16 @@ theorem generate_nested_nested_core {cfg : limits.Config} {W0 : Nbe.World}
     hstart4, hrecDecl, hparts4, hdep, _, _, hwithoutA, hdeclareA, hcheckA, hinstallA⟩ :=
     generate_inner_calls hgenerateInner
   subst psA local1 binders1 local2 binders2
-  change Result.ok (end1.en.t, end1.en.s) = _ at hparts1
+  change Result.ok (end1.en.t, handback end1.en.s) = _ at hparts1
   obtain ⟨_, _⟩ := Prod.mk.inj (Result.ok_injective hparts1)
   subst t2 store2
-  change Result.ok (end2.en.t, end2.en.s) = _ at hparts2
+  change Result.ok (end2.en.t, handback end2.en.s) = _ at hparts2
   obtain ⟨_, _⟩ := Prod.mk.inj (Result.ok_injective hparts2)
   subst t4 store4
-  change Result.ok (end3.en.t, end3.en.s) = _ at hparts3
+  change Result.ok (end3.en.t, handback end3.en.s) = _ at hparts3
   obtain ⟨_, _⟩ := Prod.mk.inj (Result.ok_injective hparts3)
   subst t6 store6
-  change Result.ok (end4.en.t, end4.en.s) = _ at hparts4
+  change Result.ok (end4.en.t, handback end4.en.s) = _ at hparts4
   obtain ⟨_, _⟩ := Prod.mk.inj (Result.ok_injective hparts4)
   subst t9 store9
   have hiA := slice_index_usize_eq hfirst

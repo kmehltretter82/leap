@@ -389,7 +389,8 @@ impl Engine<'_> {
         }
         // Keep enough of the persistent prefix to force the same release
         // before any later finite check can reuse the worker's store.
-        if self.s.table_live_size() <= crate::parse::STORE_BYTES * 3 {
+        // Support pages die with the engine and cannot guarantee a later release.
+        if self.s.table_live_size().saturating_sub(self.s.support.live) <= crate::parse::STORE_BYTES * 3 {
             self.region_at = cur_vals.saturating_add(REGION_INNER_TRIGGER);
             return false;
         }

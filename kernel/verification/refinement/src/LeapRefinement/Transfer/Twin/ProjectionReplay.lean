@@ -213,7 +213,7 @@ theorem Leap.Host.Transfer.nbe.Engine.is_level_zero_src {self : Kernel.nbe.Engin
   exact Leap.Host.Transfer.nbe.Engine.level_eq_flat_src hw legal run
 
 derive_transfer_source Leap.Host.Transfer.projection_extra_pair_index_src
-  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i3110139888.LeapRefinement.Host.Twin.Bodies.L000_7
+  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i3110139888.LeapRefinement.Host.Twin.Bodies.L000_8
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.projection_level_arg_index_src
@@ -257,7 +257,7 @@ derive_transfer_source Leap.Host.Transfer.nbe.View.impl.packed_flat_src
   with "0.0.0.0.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.PackedNode.decode_view.i3346519130_flat_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_4
+  from Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3346519130.LeapRefinement.Host.Twin.Bodies.L004_3
   with "1.0.0.1.0"
 
 derive_transfer_source Leap.Host.Transfer.nbe.View.view_node_flat_src

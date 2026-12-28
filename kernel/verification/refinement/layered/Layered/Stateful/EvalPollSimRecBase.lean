@@ -83,15 +83,15 @@ instance : RecModeFrame nbe.Native where
   holds := fun nv₀ _ _ _ n => n = nv₀
 
 instance (priority := high) {α : Type} :
-    RecModeFrame (nbe.Native × Option U32 × U32 × U32 × U32 × limits.Budget ×
+    RecModeFrame (nbe.Native × Bool × U32 × Option U32 × U32 × U32 × U32 × limits.Budget ×
       nbe.reduction.Admission × Bool × U32 × alloc.vec.Vec nbe.reduction.Evaluation ×
       Usize × Option nbe.region.RegionFrame ×
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
+      std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × Bool × Option (nbe.V × nbe.V × U32) ×
       Option U32 × Bool × Option nbe.Failure × α) where
   holds := fun nv₀ wn₀ ab₀ pr₀ p =>
-    p.1 = nv₀ ∧ p.2.1 = wn₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = pr₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = ab₀
+    p.1 = nv₀ ∧ p.2.2.2.1 = wn₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = pr₀ ∧ p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 = ab₀
 
 instance {α β : Type} [RecModeFrame α] [RecModeFrame β] : RecModeFrame (α × β) where
   holds := fun nv₀ wn₀ ab₀ pr₀ p =>
@@ -423,10 +423,10 @@ elab "derive_rec_mode " fnIdent:ident : command => liftTermElabM do
           let xNm := (← x.fvarId!.getDecl).userName
           if mentionsRecTy xTy then
             wfDecls := wfDecls.push (`hrm, ← mkAppM ``RecModeFrame.holds #[nv₀, wn₀, ab₀, pr₀, x])
-          if fnName == ``nbe.Engine.complete_env_loop0 then
+          if fnName == ``nbe.Engine.complete_env_loop0 || fnName == ``nbe.Engine.wide_suffix_loop0 then
             if xNm == `o1 then wfDecls := wfDecls.push (`hw, ← mkEq x wn₀)
-            else if xNm == `b4 then wfDecls := wfDecls.push (`hab, ← mkEq x ab₀)
-            else if xNm == `o3 then wfDecls := wfDecls.push (`hpr, ← mkEq x pr₀)
+            else if xNm == `b6 then wfDecls := wfDecls.push (`hab, ← mkEq x ab₀)
+            else if xNm == `o4 then wfDecls := wfDecls.push (`hpr, ← mkEq x pr₀)
         let fullBody ←
           withLocalDeclD `r rTy fun r =>
             withLocalDeclsDND wfDecls fun wfFVars => do
@@ -595,6 +595,12 @@ derive_rec_mode Kernel.nbe.Engine.sparse_key_loop1_loop0
 derive_rec_mode Kernel.nbe.Engine.sparse_key_loop1_loop1
 derive_rec_mode Kernel.nbe.Engine.sparse_key_loop1
 derive_rec_mode Kernel.nbe.Engine.sparse_key
+derive_rec_mode Kernel.nbe.Engine.project_wide
+derive_rec_mode Kernel.nbe.Engine.wide_step
+derive_rec_mode Kernel.nbe.Engine.scan_step
+derive_rec_mode Kernel.nbe.Engine.scan_word_loop
+derive_rec_mode Kernel.nbe.Engine.scan_word
+derive_rec_mode Kernel.nbe.Engine.read_word
 derive_rec_mode Kernel.nbe.Engine.fast_key_env_slow
 derive_rec_mode Kernel.nbe.Engine.fast_key_env_inline
 derive_rec_mode Kernel.nbe.Engine.impl.known
@@ -724,17 +730,19 @@ private theorem same_opaque_atom_loop_rec_mode
     (v2 : alloc.vec.Vec (U32 × U32)) (t1 t2 : table.Table nbe.V)
     (v3 : alloc.vec.Vec (Option nbe.V)) (i : U32) (b : Bool) (k : nbe.Known)
     (c1 : limits.Config) (o : Option Bool) (b1 : Bool) (n : nbe.Native)
+    (wideInference : Bool) (wideRemaining : U32)
     (o1 : Option U32) (i1 i2 i3 : U32) (b2 : limits.Budget) (a : nbe.reduction.Admission)
     (b3 : Bool) (i4 : U32) (v4 : alloc.vec.Vec nbe.reduction.Evaluation) (i5 : Usize)
     (o2 : Option nbe.region.RegionFrame)
     (hm : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm1 : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
     (hm2 : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
+    (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
     (o3 : Option U32) (b4 : Bool) (o4 : Option nbe.Failure) :
     ∀ (x y : nbe.V) (r : Bool × nbe.Engine),
       n = nv₀ → o1 = wn₀ → b4 = ab₀ → o3 = pr₀ →
-      nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n o1 i1 i2 i3
-        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 o3 b4 o4 x y = Result.ok r →
+      nbe.Engine.same_opaque_atom_loop self t e c s v v1 v2 t1 t2 v3 i b k c1 o b1 n wideInference wideRemaining o1 i1 i2 i3
+        b2 a b3 i4 v4 i5 o2 hm hm1 hm2 poolProbes retry o3 b4 o4 x y = Result.ok r →
       RecModeFrame.holds nv₀ wn₀ ab₀ pr₀ r := by
   partial_induct nbe.Engine.same_opaque_atom_loop
   intro fn ih x y r hn hw hab hpr h
@@ -743,10 +751,11 @@ private theorem same_opaque_atom_loop_rec_mode
         t := t, env := e, context := c, s := s, params := v, locals := v1,
         local_binders := v2, local_infer := t1, local_eval := t2, local_values := v3, scope := i,
         unsafe_ := b, known := k, config := c1, string_expansion_supported := o, eager := b1,
-        native := n, wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
+        native := n, wide_inference := wideInference, wide_remaining := wideRemaining,
+        wanted := o1, d := i1, depth := i2, depth_limit := i3, budget := b2,
         admission := a, in_whnf := b3, first_trial_env := i4, trial_evals := v4, region_at := i5,
         region := o2, dropped_whnf_fps := hm, region_subst_keys := hm1, closures := hm2,
-        probe := o3, aborted := b4, failure := o4 } := ⟨hn, hw, hab, hpr⟩
+        pool_probes := poolProbes, retry := retry, probe := o3, aborted := b4, failure := o4 } := ⟨hn, hw, hab, hpr⟩
   obtain ⟨b5, -, h0⟩ := bind_eq_ok h
   cases b5 with
   | true =>
@@ -771,9 +780,9 @@ theorem nbe.Engine.same_opaque_atom.rec_mode
   same_opaque_atom_loop_rec_mode nv₀ wn₀ ab₀ pr₀ self self.t self.env self.context self.s
     self.params self.locals self.local_binders self.local_infer self.local_eval self.local_values
     self.scope self.unsafe_ self.known self.config self.string_expansion_supported self.eager
-    self.native self.wanted self.d self.depth self.depth_limit self.budget self.admission
+    self.native self.wide_inference self.wide_remaining self.wanted self.d self.depth self.depth_limit self.budget self.admission
     self.in_whnf self.first_trial_env self.trial_evals self.region_at self.region
-    self.dropped_whnf_fps self.region_subst_keys self.closures self.probe self.aborted self.failure
+    self.dropped_whnf_fps self.region_subst_keys self.closures self.pool_probes self.retry self.probe self.aborted self.failure
     x y r hself.1 hself.2.1 hself.2.2.1 hself.2.2.2 h
 derive_rec_mode Kernel.nbe.Engine.string_parts
 derive_rec_mode Kernel.nbe.Engine.string_type
@@ -788,6 +797,10 @@ derive_rec_mode Kernel.nbe.Engine.extend_inner_loop
 derive_rec_mode Kernel.nbe.Engine.extend_inner
 derive_rec_mode Kernel.nbe.Engine.extend_scratch
 derive_rec_mode Kernel.nbe.Engine.extend
+derive_rec_mode Kernel.nbe.Engine.wide_suffix_loop0_loop0
+derive_rec_mode Kernel.nbe.Engine.wide_suffix_loop0
+derive_rec_mode Kernel.nbe.Engine.wide_suffix
+derive_rec_mode Kernel.nbe.Engine.wide_key_loop
 derive_rec_mode Kernel.nbe.Engine.eval_lam_args_loop0_loop0
 derive_rec_mode Kernel.nbe.Engine.eval_under_args_mut_loop
 derive_rec_mode Kernel.nbe.Engine.fail_depth_limit

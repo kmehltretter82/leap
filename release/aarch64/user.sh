@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # release/aarch64/user.sh TAG CACHES OUT: a user's first build with the release TAG of the site install.sh reads, installed into
 # the caller's HOME: a project that imports Mathlib, whose dependencies `leap cache get` takes from the release server as it
-# will be once the archives under CACHES are published (serve.py), then `leap build`; their logs into OUT. Fails when an
-# archive is not taken or not whole, so that the build makes a module of the dependencies or refuses the snapshot. Runs
-# packages' code: as unprivileged.sh runs it.
+# will be once the archives under CACHES are published (serve.py), then `leap build`, and two programs that import a part of
+# Mathlib, one whose root is a `module` and one whose root is not; their logs into OUT. Fails when an archive is not taken or
+# not whole, or a build makes a module of the dependencies or refuses the snapshot, or a program does not print what it
+# should. Runs packages' code: as unprivileged.sh runs it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tag=$1 caches=$(realpath "$2") out=$(realpath -m "$3")
@@ -42,10 +43,24 @@ for lean in "${leans[@]}"; do
     fi
     grep -q "^downloaded what a build derived from mathlib's dependency set" "$pout/get.log" "$pout/build.log" ||
       { echo "release/aarch64/user.sh ($lean): the snapshot of Mathlib's set was not taken" >&2; exit 1; }
+    printf '\n[[lean_exe]]\nname = "modular"\nroot = "Modular"\n\n[[lean_exe]]\nname = "plain"\nroot = "Plain"\n' >> lakefile.toml
+    printf 'module\npublic import Mathlib.Data.Rat.Defs\n\npublic def main : IO Unit := IO.println (1 / 2 : ℚ)\n' > Modular.lean
+    printf 'import Mathlib.Data.Rat.Defs\n\ndef main : IO Unit := IO.println (1 / 2 : ℚ)\n' > Plain.lean
+    for program in modular plain; do
+      time "$leap" build "$program" 2>&1 | tee "$pout/$program.log"
+      if ! grep -q '^Dependencies cached' "$pout/$program.log" || grep '^Building dependency set' "$pout/$program.log"; then
+        echo "release/aarch64/user.sh ($lean): building the program $program made modules of the dependencies again" >&2
+        exit 1
+      fi
+      timeout 60 ".lake/build/bin/$program" > "$pout/$program.out" ||
+        { echo "release/aarch64/user.sh ($lean): the program $program ended with exit $?" >&2; exit 1; }
+      diff <(echo 1/2) "$pout/$program.out" ||
+        { echo "release/aarch64/user.sh ($lean): the program $program does not print 1/2" >&2; exit 1; }
+    done
     # Mathlib's own cache tool works with the release too: it unpacks with the toolchain's leantar.
     "$HOME/.leap/front/bin/lake" exe cache get Mathlib.Init 2>&1 | tee "$pout/mathlib-cache.log"
     ls .lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Init.olean > /dev/null
-    echo "release/aarch64/user.sh ($lean): $taken archives and the snapshot of their set taken, none of their modules built"
+    echo "release/aarch64/user.sh ($lean): $taken archives and the snapshot of their set taken, none of their modules built, also for programs"
   )
   kill "$server" 2> /dev/null || true
   wait "$server" 2> /dev/null || true

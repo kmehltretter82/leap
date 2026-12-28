@@ -368,25 +368,25 @@ private theorem bodyRun_of_evalWith_ofBody {I : Type} {In Out : I → Type} {α 
   obtain ⟨used, rfl⟩ := body_prefix b b.entry he
   exact ⟨used, he⟩
 
-private theorem pooled_store_body_root_view {s s' : parse.Input} {st : nbe.Store}
+/-- Taking a checker store changes only the pool in the module input. -/
+theorem pooled_store_body_shape {s s' : parse.Input} {st : nbe.Store}
+    {q rest : Cursor pureSignature}
+    (run : (Twin.Body.Kernel.parse.Input.pooled_store s).eval
+      (Twin.Body.Kernel.parse.Input.pooled_store s).entry q = .ok ((st, s'), rest)) :
+    s' = { s with stores := s'.stores } := by
+  rw [Twin.Body.Kernel.parse.Input.pooled_store.eq_body] at run
+  obtain ⟨⟨_, _⟩, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, _, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, _, _, run⟩ := body_bind_ok run
+  obtain ⟨finish, -⟩ := body_lift_ok run
+  cases (Prod.mk.inj (Result.ok_injective finish)).2
+  rfl
+
+theorem pooled_store_body_root_view {s s' : parse.Input} {st : nbe.Store}
     {used rest : Cursor pureSignature}
-    (hrun : BodyRun (Leap.Host.Twin.Body.Kernel.parse.Input.pooled_store s) used rest (st, s')) :
-    s'.root_view = s.root_view := by
-  rw [Leap.Host.Twin.Body.Kernel.parse.Input.pooled_store.eq_body] at hrun
-  obtain ⟨⟨o, v⟩, _, hrun⟩ := BodyRun.lift_bind hrun
-  cases o with
-  | none =>
-    dsimp only at hrun
-    obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
-    obtain ⟨_, _, _, _, _, hfin⟩ := BodyRun.bind hrun
-    obtain ⟨hfin, -⟩ := BodyRun.lift hfin
-    obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
-    rw [← hOut]
-  | some _ =>
-    dsimp only at hrun
-    obtain ⟨hfin, -⟩ := BodyRun.lift hrun
-    obtain ⟨_, hOut⟩ := Prod.mk.inj (Result.ok_injective hfin)
-    rw [← hOut]
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.pooled_store s) used rest (st, s')) :
+    s'.root_view = s.root_view :=
+  by rw [pooled_store_body_shape hrun]
 
 private theorem join_abandoned_body_root_view {s s' : parse.Input}
     {dispatched : alloc.vec.Vec parse.Dispatched} {used rest : Cursor pureSignature}

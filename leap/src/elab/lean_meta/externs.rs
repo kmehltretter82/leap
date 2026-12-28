@@ -11,63 +11,64 @@ use lean_rt::interp::{Own, Rt};
 pub fn table<C: Core>() -> Vec<Extern<MetaHost<C>>> {
     use Model::*;
     vec![
-        ts("lean_expr_abstract", Opaque, boundary::abstract_::<C>()),
-        ts("lean_expr_abstract_range", Opaque, boundary::abstract_range::<C>()),
+        ts("lean_expr_abstract", Inner, boundary::abstract_::<C>()),
+        ts("lean_expr_abstract_range", Inner, boundary::abstract_range::<C>()),
         ts("lean_expr_data", Definition, boundary::e_data::<C>()),
-        ts("lean_expr_dbg_to_string", Opaque, boundary::dbg_to_string::<C>()),
-        ts("lean_expr_equal", Opaque, boundary::equal::<C>()),
-        ts("lean_expr_eqv", Opaque, boundary::eqv::<C>()),
-        ts("lean_expr_equal_budgeted", Opaque, boundary::equal_budgeted::<C>()),
-        ts("lean_expr_eqv_budgeted", Opaque, boundary::eqv_budgeted::<C>()),
-        ts("lean_expr_instantiate_level_params", Opaque, super::terms::levels::instantiate_level_params_ext::<C>()),
-        ts("lean_find_ext_expr", Opaque, boundary::find_ext::<C>()),
-        ts("lean_find_expr", Opaque, boundary::find::<C>()),
-        ts("lean_expr_has_loose_bvar", Opaque, boundary::has_loose_bvar::<C>()),
-        ts("lean_expr_instantiate", Opaque, boundary::instantiate::<C>()),
-        ts("lean_expr_instantiate1", Opaque, boundary::instantiate1::<C>()),
-        ts("lean_expr_instantiate_range", Opaque, boundary::instantiate_range::<C>()),
-        ts("lean_expr_instantiate_rev", Opaque, boundary::instantiate_rev::<C>()),
-        ts("lean_expr_instantiate_rev_range", Opaque, boundary::instantiate_rev_range::<C>()),
-        ts("lean_expr_lift_loose_bvars", Opaque, boundary::lift_loose::<C>()),
-        ts("lean_expr_lower_loose_bvars", Opaque, boundary::lower_loose::<C>()),
-        ts("lean_expr_lt", Opaque, boundary::expr_lt::<C>()),
-        ts("lean_expr_mk_app_data", Opaque, boundary::mk_app_data::<C>()),
-        ts("lean_expr_mk_data", Opaque, boundary::mk_data::<C>()),
-        ts("lean_expr_quick_lt", Opaque, boundary::expr_quick_lt::<C>()),
-        ts("lean_replace_expr", Opaque, boundary::replace::<C>()),
-        ts("lean_kernel_check", Opaque, env::kernel_check::<C>()),
-        ts("lean_kernel_whnf", Opaque, env::kernel_whnf::<C>()),
-        ts("lean_kernel_is_def_eq", Opaque, env::kernel_is_def_eq::<C>()),
-        t("lean_elab_add_decl", "_private.Lean.Environment.0.Lean.Environment.addDeclCheck", Opaque, env::add_decl_check::<C>()),
-        t("lean_elab_add_decl_without_checking", "_private.Lean.Environment.0.Lean.Environment.addDeclWithoutChecking", Opaque, env::add_decl_without_checking::<C>()),
-        t("lean_add_decl", "Lean.Kernel.Environment.addDeclCore", Opaque, env::kernel_add_decl::<C>()),
-        t("lean_add_decl_without_checking", "Lean.Kernel.Environment.addDeclWithoutChecking", Opaque, env::kernel_add_decl_without_checking::<C>()),
-        ts("lean_level_eq", Opaque, boundary::level_beq::<C>()),
-        t("lean_mk_cases_on", "Lean.mkCasesOnImp", Opaque, env::mk_cases_on_imp::<C>()),
-        ts("lean_level_mk_data", Opaque, boundary::level_mk_data::<C>()),
-        ts("lean_infer_type", Opaque, boundary::infer_type::<C>()),
-        ts("lean_is_expr_def_eq", Opaque, boundary::is_def_eq::<C>()),
-        ts("lean_is_level_def_eq", Opaque, boundary::is_level_def_eq::<C>()),
-        ts("lean_synth_pending", Opaque, boundary::synth_pending::<C>()),
-        ts("lean_whnf", Opaque, boundary::whnf::<C>()),
-        ts("lean_instantiate_expr_mvars", Opaque, boundary::instantiate_mvars::<C>()),
-        ts("lean_instantiate_level_mvars", Opaque, boundary::instantiate_lmvars::<C>()),
-        t("lean_eval_check_meta", "_private.Lean.Environment.0.Lean.Environment.evalCheckMeta", Opaque, env::eval_check_meta::<C>()),
-        ts("lean_eval_const", Opaque, env::eval_const::<C>()),
-        t("lean_eval_main", "_private.Lean.Shell.0.Lean.runMain", Opaque, env::run_main::<C>()),
-        ts("lean_run_init", Opaque, env::run_init::<C>()),
-        ts("lean_mark_non_native_module", Opaque, env::mark_non_native_module::<C>()),
-        ts("lean_imported_consts_cache_new", Opaque, env::imported_consts_cache_new::<C>()),
-        ts("lean_imported_consts_find_entry_cached", Opaque, env::imported_consts_find_entry_cached::<C>()),
-        ts("lean_imported_consts_find_mod_idx_cached", Opaque, env::imported_consts_find_mod_idx_cached::<C>()),
-        ts("lean_imported_extra_consts_find_entry_cached", Opaque, env::imported_extra_consts_find_entry_cached::<C>()),
-        ts("lean_imported_extra_consts_find_mod_idx_cached", Opaque, env::imported_extra_consts_find_mod_idx_cached::<C>()),
+        ts("lean_expr_dbg_to_string", Inner, boundary::dbg_to_string::<C>()),
+        ts("lean_expr_equal", Inner, boundary::equal::<C>()),
+        ts("lean_expr_eqv", Inner, boundary::eqv::<C>()),
+        ts("lean_expr_equal_budgeted", Inner, boundary::equal_budgeted::<C>()),
+        ts("lean_expr_eqv_budgeted", Inner, boundary::eqv_budgeted::<C>()),
+        ts("lean_expr_instantiate_level_params", Inner, super::terms::levels::instantiate_level_params_ext::<C>()),
+        ts("lean_find_ext_expr", Inner, boundary::find_ext::<C>()),
+        ts("lean_find_expr", Inner, boundary::find::<C>()),
+        ts("lean_expr_has_loose_bvar", Inner, boundary::has_loose_bvar::<C>()),
+        ts("lean_expr_instantiate", Inner, boundary::instantiate::<C>()),
+        ts("lean_expr_instantiate1", Inner, boundary::instantiate1::<C>()),
+        ts("lean_expr_instantiate_range", Inner, boundary::instantiate_range::<C>()),
+        ts("lean_expr_instantiate_rev", Inner, boundary::instantiate_rev::<C>()),
+        ts("lean_expr_instantiate_rev_range", Inner, boundary::instantiate_rev_range::<C>()),
+        ts("lean_expr_lift_loose_bvars", Inner, boundary::lift_loose::<C>()),
+        ts("lean_expr_lower_loose_bvars", Inner, boundary::lower_loose::<C>()),
+        ts("lean_expr_lt", Inner, boundary::expr_lt::<C>()),
+        ts("lean_expr_mk_app_data", Inner, boundary::mk_app_data::<C>()),
+        ts("lean_expr_mk_data", Inner, boundary::mk_data::<C>()),
+        ts("lean_expr_quick_lt", Inner, boundary::expr_quick_lt::<C>()),
+        ts("lean_replace_expr", Inner, boundary::replace::<C>()),
+        ts("lean_kernel_check", Inner, env::kernel_check::<C>()),
+        ts("lean_kernel_whnf", Inner, env::kernel_whnf::<C>()),
+        ts("lean_kernel_is_def_eq", Inner, env::kernel_is_def_eq::<C>()),
+        t("lean_elab_add_decl", "_private.Lean.Environment.0.Lean.Environment.addDeclCheck", Inner, env::add_decl_check::<C>()),
+        t("lean_elab_add_decl_without_checking", "_private.Lean.Environment.0.Lean.Environment.addDeclWithoutChecking", Inner, env::add_decl_without_checking::<C>()),
+        t("lean_add_decl", "Lean.Kernel.Environment.addDeclCore", Inner, env::kernel_add_decl::<C>()),
+        t("lean_add_decl_without_checking", "Lean.Kernel.Environment.addDeclWithoutChecking", Inner, env::kernel_add_decl_without_checking::<C>()),
+        ts("lean_level_eq", Inner, boundary::level_beq::<C>()),
+        t("lean_mk_cases_on", "Lean.mkCasesOnImp", Inner, env::mk_cases_on_imp::<C>()),
+        ts("lean_level_mk_data", Inner, boundary::level_mk_data::<C>()),
+        ts("lean_infer_type", Inner, boundary::infer_type::<C>()),
+        ts("lean_is_expr_def_eq", Inner, boundary::is_def_eq::<C>()),
+        ts("lean_is_level_def_eq", Inner, boundary::is_level_def_eq::<C>()),
+        ts("lean_synth_pending", Inner, boundary::synth_pending::<C>()),
+        ts("lean_whnf", Inner, boundary::whnf::<C>()),
+        ts("lean_instantiate_expr_mvars", Inner, boundary::instantiate_mvars::<C>()),
+        ts("lean_instantiate_level_mvars", Inner, boundary::instantiate_lmvars::<C>()),
+        t("lean_eval_check_meta", "_private.Lean.Environment.0.Lean.Environment.evalCheckMeta", Inner, env::eval_check_meta::<C>()),
+        ts("lean_eval_const", Inner, env::eval_const::<C>()),
+        t("lean_eval_main", "_private.Lean.Shell.0.Lean.runMain", Inner, env::run_main::<C>()),
+        ts("lean_run_init", Inner, env::run_init::<C>()),
+        ts("lean_mark_non_native_module", Inner, env::mark_non_native_module::<C>()),
+        ts("lean_imported_consts_cache_new", Inner, env::imported_consts_cache_new::<C>()),
+        ts("lean_imported_consts_find_entry_cached", Inner, env::imported_consts_find_entry_cached::<C>()),
+        ts("lean_imported_consts_find_mod_idx_cached", Inner, env::imported_consts_find_mod_idx_cached::<C>()),
+        ts("lean_imported_extra_consts_find_entry_cached", Inner, env::imported_extra_consts_find_entry_cached::<C>()),
+        ts("lean_imported_extra_consts_find_mod_idx_cached", Inner, env::imported_extra_consts_find_mod_idx_cached::<C>()),
     ]
 }
 
 /// Register the meta layer's externs as the host's replacements of Lean's.
 pub fn register<C: Core>(rt: &mut Rt<MetaHost<C>>) {
     for x in table::<C>() {
+        assert!(x.model != Model::Opaque, "{}: an extern that may reach outside the process is the runtime's", x.lean);
         let Own::Typed(sig) = x.own else { unreachable!("the meta layer's externs are typed") };
         rt.over_typed(x.lean, lean_rt::typed::Typed { imp: x.imp, sig });
     }
@@ -139,10 +140,12 @@ mod tests {
         type H = super::MetaHost<crate::meta::Meta>;
         let rows: Vec<(&str, &str, Model, Own)> = lean_rt::externs::table::<H>().into_iter().chain(super::table::<crate::meta::Meta>())
             .map(|x| (x.symbol, x.lean, x.model, x.own)).collect();
+        // Definitions of `pure` or the like, which take the world and only say what becomes of an object's memory.
+        const MEMORY: [&str; 5] = ["Runtime.deepCopy", "Runtime.forget", "Runtime.hold", "Runtime.markMultiThreaded", "Runtime.markPersistent"];
         let mut wrong = Vec::new();
         for &(symbol, lean, model, own) in &rows {
             // `ConstantInfo` tags: axiomInfo 0, defnInfo 1, opaqueInfo 3, ctorInfo 6.
-            let tag = match model { Model::Axiom => 0, Model::Definition => 1, Model::Opaque => 3, Model::Constructor => 6 };
+            let tag = match model { Model::Axiom => 0, Model::Definition => 1, Model::Opaque | Model::Inner => 3, Model::Constructor => 6 };
             if kinds.get(lean) != Some(&tag) {
                 wrong.push(format!("{lean}: {model:?}, Lean's ConstantInfo tag {:?}", kinds.get(lean)));
             }
@@ -152,6 +155,11 @@ mod tests {
             let Own::Typed(sig) = own else { unreachable!("the extern tables are typed") };
             if let Some(Err(e)) = heads.get(lean).map(|h| sig.check(h)) {
                 wrong.push(format!("{lean}: {e}"));
+            }
+            // Input and output take the token of the world: what does is noted, or said to stay inside.
+            let world = heads.get(lean).is_some_and(|h| h.params.iter().any(|p| p.ty == lean_rt::ir::Ty::Void));
+            if world && !matches!(model, Model::Opaque | Model::Inner) && !MEMORY.contains(&lean) {
+                wrong.push(format!("{lean}: {model:?} takes the world"));
             }
         }
         assert!(wrong.is_empty(), "rows that differ from Lean's declarations:\n{}", wrong.join("\n"));

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# outside-reads.sh: outside-reads.py on a small project whose own elaborators, initializers, linters, tasks and C functions
+# reach outside their process in ways of their own, next to modules that don't. LEAP names the binary.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); repo=$(cd "$here/../.." && pwd)
+source "$repo/bench/lean-version.sh"
+leap=${LEAP:-$repo/leap/target/release/leap-elab}
+name=$(cd "$repo" && python3 -B bench/leapmeta-key.py dir HEAD)
+w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
+export ELAN_HOME=${ELAN_HOME:-$HOME/.elan} LEAN_ELAN
+mkdir -p "$w/home/.cache/leap/toolchains"
+ln -s "${SCRATCH:-$HOME/code/leap-scratch}/deps/leap/$name" "$w/home/.cache/leap/toolchains/$LEAN_ELAN"
+mkdir -p "$w/p/Ways"; cd "$w/p"
+cp "$repo/leap/lean-meta/lean-toolchain" .
+printf 'name = "ways"\ndefaultTargets = ["Ways"]\n[[lean_lib]]\nname = "Ways"\n' > lakefile.toml
+echo 1 > data.txt; mkdir d; echo 2 > d/x
+cat > Ways/Tools.lean <<'L'
+import Lean
+open Lean Elab Command Term
+/-- An action kept in a reference and run from there. -/
+initialize kept : IO.Ref (IO Nat) ← IO.mkRef (return (← IO.FS.readFile "data.txt").length)
+@[extern "getppid"] opaque parentId : Unit → UInt32
+elab "by_file" : term => return mkNatLit (← IO.FS.lines "data.txt").size
+elab "by_reference" : term => do return mkNatLit (← (← kept.get))
+elab "by_task" : term => do
+  let t ← IO.asTask (return (← IO.FS.readBinFile "d/x").size)
+  return mkNatLit (← IO.ofExcept t.get)
+elab "by_directory" : term => return mkNatLit (← System.FilePath.readDir "d").size
+elab "by_metadata" : term => return mkNatLit (← System.FilePath.pathExists "data.txt").toNat
+elab "by_environment" : term => return mkNatLit ((← IO.getEnv "HOME").getD "").length.succ.succ
+elab "by_process" : term => return mkNatLit (← IO.Process.output { cmd := "cat", args := #["data.txt"] }).stdout.length
+elab "by_c" : term => return mkNatLit (min 1 (parentId ()).toNat)
+elab "by_clock" : term => return mkNatLit (min 1 (← IO.monoNanosNow))
+elab "by_random" : term => return mkNatLit (← IO.getRandomBytes 4).size
+elab "by_kernel" : term => do
+  let e ← ofExceptKernelException (Kernel.whnf (← getEnv) {} (mkNatLit 7))
+  return e
+elab "by_refusal" : term => do
+  try withOptions (·.setBool `Elab.async false) do
+    addDecl (.thmDecl { name := `refused, levelParams := [], type := mkConst ``False, value := mkConst ``True.intro })
+  catch _ => return mkNatLit 1
+  return mkNatLit 0
+elab "by_nothing" : term => do return mkNatLit (← getEnv).header.moduleNames.size.succ.succ
+L
+cat > Ways/Linter.lean <<'L'
+import Lean
+open Lean Elab Command
+initialize addLinter { run := fun _ => do discard <| IO.FS.readFile "data.txt" }
+L
+cat > Ways/Start.lean <<'L'
+import Lean
+initialize atStart : Nat ← return (← IO.FS.readFile "data.txt").length
+L
+for by in file reference task directory metadata environment process c clock random kernel refusal nothing; do
+  printf 'import Ways.Tools\ndef x_%s : Nat := by_%s\n' "$by" "$by" > "Ways/By_$by.lean"
+done
+printf 'import Ways.Linter\ndef x_linter : Nat := 1\n' > Ways/By_linter.lean
+printf 'import Ways.Start\ndef x_start : Nat := 1\n' > Ways/By_start.lean
+printf 'axiom two : 1 = 2\n' > Ways/By_axiom.lean
+printf 'theorem small : 10 < 11 := by native_decide\n' > Ways/By_evaluation.lean
+printf 'theorem plain : 1 + 1 = 2 := rfl\n' > Ways/Plain.lean
+ls Ways | sed 's/\.lean$//; s/^/import Ways./' > Ways.lean
+HOME=$w/home OUTSIDE_READS=1 python3 -B "$here/outside-reads.py" "$leap" "$w/p" "$@" | tee "$w/found"
+bad=0
+# MODULE MARK: a module that MARK stands for. Without a mark, one that has none of those that keep it from being kept.
+while read -r module mark; do
+  line=$(grep "^  Ways\.$module:" "$w/found") || { echo "$module has no record"; bad=1; continue; }
+  if [ -n "$mark" ]; then [[ $line == *"$mark"* ]] || { echo "$module lacks the mark \"$mark\""; bad=1; }
+  else ! [[ $line =~ outside|kernel|axiom ]] || { echo "marked without a reason: $line"; bad=1; }; fi
+done <<'L'
+Plain
+By_nothing
+Tools
+By_file IO.FS.Handle.mk
+By_reference IO.FS.Handle.mk
+By_task IO.FS.Handle.mk
+By_start IO.FS.Handle.mk
+By_linter by a linter: IO.FS.Handle.mk
+By_directory System.FilePath.readDir
+By_metadata System.FilePath.metadata
+By_environment IO.getEnv
+By_process IO.Process.spawn
+By_c C code
+By_clock IO.monoNanosNow
+By_random IO.getRandomBytes
+By_kernel an answer of the kernel
+By_refusal a refusal of the kernel
+By_axiom an axiom of its own
+By_evaluation an axiom of its own
+L
+exit $bad

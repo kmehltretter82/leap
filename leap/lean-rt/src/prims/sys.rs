@@ -54,9 +54,7 @@ fn retain_stored<H: Host>(rt: &mut Rt<H>, target: usize, value: Obj, previous: u
 // `ST.Ref`: `(σ α : erased) (r : @& Ref) ... (world)`.
 crate::prim! {
     pub(crate) fn ref_mk(rt, _s: Erased, _t: Erased, v: Obj, _w: Erased) -> Obj {
-        let obj = cell(rt, REF, v, Obj::scalar(0));
-        rt.note_ref_created(obj.borrow().addr());
-        Ok(obj)
+        Ok(cell(rt, REF, v, Obj::scalar(0)))
     }
 }
 crate::prim! {
@@ -78,7 +76,6 @@ crate::prim! {
 pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<()> {
     rt.check_shared_ref_write(reference)?;
     mark_impure();
-    rt.note_ref_before_write(reference);
     if reference.is_shared_cell() {
         let previous = rt.taken.remove(&reference.addr()).unwrap_or(bx(0) as usize);
         let value = retain_stored(rt, reference.addr(), value, previous)?;
@@ -93,7 +90,6 @@ pub fn ref_set<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<()>
 pub fn swap_ref<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>, value: Obj) -> R<Obj> {
     rt.check_shared_ref_write(reference)?;
     mark_impure();
-    rt.note_ref_before_write(reference);
     if reference.is_shared_cell() {
         let previous = reference.read_ref_cell(false);
         let value = retain_stored(rt, reference.addr(), value, previous.borrow().addr())?;
@@ -112,7 +108,6 @@ crate::prim! {
     pub(crate) fn ref_take(rt, _s: Erased, _t: Erased, r: Ref, _w: Erased) -> Obj {
         rt.check_shared_ref_write(r)?;
         mark_impure();
-        rt.note_ref_before_write(r);
         let value = r.read_ref_cell(true);
         // A converted cell's next write replaces what this takes (`Ref.modify` takes, then puts).
         if r.is_shared_cell() || r.cell_context() == ESCAPED_CONTEXT {
@@ -227,6 +222,18 @@ crate::prim! {
     /// The active Lean patch version (`leap/lean-meta/lean-patches.tsv`).
     pub(crate) fn version_patch(rt, _u: Obj) -> Obj {
         Ok(Obj::<Nat>::of_u64(crate::patches::active().patch).erase())
+    }
+}
+crate::prim! {
+    /// Whether the active Lean toolchain is a release build (`LEAN_VERSION_IS_RELEASE`).
+    pub(crate) fn version_is_release(rt, _u: Obj) -> bool {
+        Ok(crate::patches::active().is_release)
+    }
+}
+crate::prim! {
+    /// Additional version description of the active Lean toolchain (`LEAN_SPECIAL_VERSION_DESC`, e.g. `""` or `"rc2"`).
+    pub(crate) fn version_special_desc(rt, _u: Obj) -> Obj {
+        Ok(Obj::string(crate::patches::active().special_desc))
     }
 }
 konst!(
@@ -379,7 +386,7 @@ crate::prim! {
     }
 }
 crate::prim! {
-    /// `false` (`isStage0`, `version.getIsRelease`, the platform tests).
+    /// `false` (`isStage0`, the platform tests).
     pub(crate) fn konst_false(rt, _u: Obj) -> bool {
         Ok(false)
     }

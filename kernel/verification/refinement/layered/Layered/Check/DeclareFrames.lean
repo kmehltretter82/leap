@@ -1,3 +1,4 @@
+import Model.ProofParts
 import Layered.Check.SpellingSearch
 import Layered.Check.FlushFrames
 import Layered.Check.IntoDecl
@@ -765,41 +766,42 @@ private theorem generate_inner_tail_outer_eq {cfg : limits.Config} {inp s' : par
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).1
     exact (install_rules_outer_eq hlast).trans f4
 
-theorem generate_inner_outer_eq {cfg : limits.Config} {s s' : parse.Input} {is0 : Slice inductive.Ind}
+open scoped Model.ProofParts
+
+start_proof generate_inner_outer_eq_parts {cfg : limits.Config} {s s' : parse.Input} {is0 : Slice inductive.Ind}
     {cs0 : Slice inductive.Ctor} {rn : Slice U32} {r0} {c c' : nbe.Store}
     (hg : inductive.generate_inner s cfg c is0 cs0 rn = Result.ok (r0, s', c')) :
     GenFrame s' s := by
   unfold inductive.generate_inner at hg
   simp only [lift, alloc.sync.Arc.deref, bind_ok, core.slice.Slice.iter,
-    core.iter.traits.iterator.Iterator.map.default, check.Checker.into_parts, nbe.Engine.into_parts] at hg
+    core.iter.traits.iterator.Iterator.map.default] at hg
   iterate 11 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
   obtain ⟨⟨r1, _, _⟩, -, hg⟩ := bind_eq_ok hg
-  iterate 3 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  cases r1 with
-  | Err _ =>
+  iterate 4 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
+  cases r1
+  case Err =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
     exact GenFrame.refl _
-  | Ok _ =>
   obtain ⟨_, -, hg⟩ := bind_eq_ok hg
   obtain ⟨⟨d2, input1⟩, hd2, hg⟩ := bind_eq_ok hg
   have f1 := declare_checked_inductives_outer_eq hd2
   clear hd2
-  cases d2 with
-  | Err _ =>
+  cases d2
+  case Err =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
     exact f1
-  | Ok _ =>
   iterate 5 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
   obtain ⟨⟨r2, _⟩, -, hg⟩ := bind_eq_ok hg
-  iterate 3 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
-  cases r2 with
-  | Err _ =>
+  iterate 4 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
+  cases r2
+  case Err =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
     exact f1
-  | Ok _ =>
   iterate 5 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
   obtain ⟨⟨r3, _⟩, -, hg⟩ := bind_eq_ok hg
-  obtain ⟨_, -, hg⟩ := bind_eq_ok hg
+  iterate 2 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
+
+finish_proof generate_inner_outer_eq_parts := by
   cases r3 with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
@@ -830,6 +832,7 @@ theorem generate_inner_outer_eq {cfg : limits.Config} {s s' : parse.Input} {is0 
       exact f2
   iterate 5 obtain ⟨_, -, hg⟩ := bind_eq_ok hg
   obtain ⟨⟨r4, _⟩, -, hg⟩ := bind_eq_ok hg
+  obtain ⟨_, -, hg⟩ := bind_eq_ok hg
   cases r4 with
   | Err _ =>
     cases (Prod.mk.inj (Prod.mk.inj (Result.ok_injective hg)).2).1
@@ -843,6 +846,12 @@ theorem generate_inner_outer_eq {cfg : limits.Config} {s s' : parse.Input} {is0 
     exact f3
   | Ok _ =>
     exact (generate_inner_tail_outer_eq hg).trans f3
+
+theorem generate_inner_outer_eq {cfg : limits.Config} {s s' : parse.Input} {is0 : Slice inductive.Ind}
+    {cs0 : Slice inductive.Ctor} {rn : Slice U32} {r0} {c c' : nbe.Store}
+    (hg : inductive.generate_inner s cfg c is0 cs0 rn = Result.ok (r0, s', c')) :
+    GenFrame s' s :=
+  generate_inner_outer_eq_parts hg
 
 /-- `restore_all`'s loop keeps the generator frame. -/
 private abbrev RestoreAllLoopFrame (f : core.slice.iter.Iter U32 → inductive.Nested → parse.Input → alloc.vec.Vec U32 →

@@ -31,6 +31,9 @@ pub(crate) const SOURCE_RANGE: &str = "a source range";
 /// The mark of a module that read which modules an import uses. It matters only where that changed.
 pub(crate) const MODULE_USES: &str = "the modules an import uses";
 
+/// The mark of a module that read what an import imports itself. It matters only where that changed.
+pub(crate) const MODULE_IMPORTS: &str = "the imports of an import";
+
 /// The mark of a module that got the entries of extension `ext` as a whole, or, with ` in ` and its name, those of one
 /// module. It matters only where they changed.
 pub(crate) fn entries_of(ext: &str) -> String { format!("entries of {ext}") }

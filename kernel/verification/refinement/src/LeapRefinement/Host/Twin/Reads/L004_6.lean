@@ -7,6 +7,7 @@ public import LeapRefinement.Host.Twin.Reads.L000_0
 public import LeapRefinement.Host.Twin.Reads.L000_6
 public import LeapRefinement.Host.Twin.Reads.L000_8
 public import LeapRefinement.Host.Twin.Reads.L001_1
+public import LeapRefinement.Host.Twin.Reads.L002_5
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_4
 public import LeapRefinement.Host.Twin.Reads.L003_5
@@ -16,7 +17,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.reject_copy_name
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.relocate_minted_prefix
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.screen_copy_names_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.Input.view_declaration_name_loop
@@ -28,4 +28,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.parse.views.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.quotient.family
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.quotient.single_inductive
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.scope_backend.Storage.const_universe_args
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_6 Kernel.scope_backend.Storage.find_hinted_loop0_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_6

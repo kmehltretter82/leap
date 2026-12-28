@@ -97,26 +97,6 @@ theorem hasRecMode_with_probe_eq {strict : Bool} {en : nbe.Engine} {o : Option U
 
 /-! ### 2. `L014OutTEUC`, `L014InRec`, `L014OutRec`, and `L014RecSpec` -/
 
-/-- High-priority `RecOutStrict` instance for `probe_spines_loop`'s flattened `.inr`
-38-tuple: preserves `native = .Recorded ∧ wanted = none ∧ aborted = false` across both the
-intermediate `Sum` bind inside `probe_spines_loop` and its return into `probe_spines`. -/
-instance (priority := high) : RecOutStrict
-    (core.result.Result Bool nbe.Fail × term.Terms × Slice scope_backend.PackedNode ×
-     Slice (Array U32 2#usize) × Slice env.DeclMeta × env.Environment × synthetic.Context ×
-     nbe.Store × alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Option U32) × alloc.vec.Vec (U32 × U32) ×
-     table.Table nbe.V × table.Table nbe.V × alloc.vec.Vec (Option nbe.V) × U32 × Bool ×
-     nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Option U32 × U32 × U32 × U32 ×
-     limits.Budget × nbe.reduction.Admission × Bool × U32 × alloc.vec.Vec nbe.reduction.Evaluation ×
-      Usize × Option nbe.region.RegionFrame ×
-      std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
-     Bool × Option nbe.Failure × core.ops.range.Range Usize ×
-     (core.ops.range.Range Usize → core.ops.range.Range Usize)) where
-  holds := fun _ t =>
-    let (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, nv, wn, _, _, _, _, _, _, _, _, _, _, _, _, _, ab, _, _, _) := t
-    nv = .Recorded ∧ wn = none ∧ ab = false
-
 open Lean Meta Elab Command Tactic
 
 -- Generating concrete member dispatch tables for L014OutTEUC, L014InRec, L014OutRec.
@@ -691,7 +671,7 @@ meta partial def proveRecStrict (goal : Expr) : MetaM (Option Expr) := do
       let ty ← ld.getType
       if ty.isAppOf ``HasRecMode || ty.isAppOf ``And || ty.isAppOf ``RecOutStrict.holds then
         if let some p ← findFrame (mkFVar ld) ty then return some p
-  -- Collect atomic hypotheses (flattening `And`, `RecOutStrict`, `L014InRec`, `L014OutRec`, `ProbeSpinesLoopOutRec`,
+  -- Collect atomic hypotheses (flattening `And`, `RecOutStrict`, `L014InRec`, `L014OutRec`,
   -- AND projecting `HasRecMode` fields!)
   let lctx ← getLCtx
   let rec collect (e ty : Expr) : MetaM (Array (Expr × Expr) × Array (Expr × Expr × Expr)) := do
@@ -766,7 +746,7 @@ meta partial def proveRecStrict (goal : Expr) : MetaM (Option Expr) := do
     let nvExpr ← mkProjection gEn `native
     let wnExpr ← mkProjection gEn `wanted
     let abExpr ← mkProjection gEn `aborted
-    let prExpr ← mkProjection gEn `probe
+    let prExpr ← whnf (← mkProjection gEn `probe)
     let nvEq ← mkEq nvExpr (mkConst ``nbe.Native.Recorded)
     let wnEq ← mkEq wnExpr (mkApp (mkConst ``Option.none (List.cons Level.zero List.nil)) (mkConst ``U32))
     let some pNv ← proveEqFromHyps hyps nvEq | pure ()
@@ -1223,7 +1203,6 @@ private meta def closeLiftGoal (parts : ProofParts) (ctx : RecCtx) (h : FVarId) 
         let ty' ← reduceMemberTable ty
         gR.change ty' (checkDefEq := false)
       else pure gR
-    -- Handle `ProbeSpinesLoopOutRec` or normal `RecOutStrict`:
     gR.withContext do
       let ty ← instantiateMVars (← gR.getType)
       if let some p ← proveRecStrict ty then
@@ -1232,7 +1211,7 @@ private meta def closeLiftGoal (parts : ProofParts) (ctx : RecCtx) (h : FVarId) 
       if ty.isAppOf ``RecOutStrict.holds then
         solveLiftRecStrict parts 250 strict h gR
       else
-        -- `ProbeSpinesLoopOutRec` after `mbody_rec_lift`: `h` is `ok v = ok w` (or `bind`/`ite`)
+        -- Transport a reduced output predicate across the lifted result equation.
         let hTy ← instantiateMVars (← h.getType)
         let some (_, lhs0, _) := hTy.eq? | throwError "closeLiftGoal: bad hyp {hTy}"
         let lhs := lhs0.cleanupAnnotations.headBeta
@@ -1276,6 +1255,7 @@ private meta def closeOfBodyRec (ctx : RecCtx) (bodyApp : Expr) (hb hleg : FVarI
       if !neutral then (recName, false, false)
       else if bodyFn == ``Twin.Body.Kernel.nbe.Engine.heartbeat then (``heartbeat_teuc, false, false)
       else if bodyFn == ``Twin.Body.Kernel.nbe.Engine.charge_probe then (``charge_probe_teuc, false, false)
+      else if bodyFn == ``Twin.Body.Kernel.nbe.Engine.wide_key then (``wide_key_frame, true, false)
       else if needsMode then (extSimThmName bodyFn, true, true)
       else (recName, true, false)
     let callee ← mkConstWithFreshMVarLevels lemmaName

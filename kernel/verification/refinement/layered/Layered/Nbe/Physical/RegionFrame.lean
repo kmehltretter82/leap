@@ -83,6 +83,7 @@ theorem admission {e out : nbe.Engine} {entry : Usize} {owns : Bool}
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
   split at call
   · obtain ⟨_, _, call⟩ := bind_eq_ok call
     obtain ⟨_, _, call⟩ := bind_eq_ok call
