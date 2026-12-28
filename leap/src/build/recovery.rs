@@ -597,8 +597,8 @@ pub(super) const NEXT_MODULE: i32 = 75;
 const IN_PLACE: i32 = 77;
 
 /// End this build process: its module is built again with every proof in place, since `proof` has to be.
-pub(crate) fn again_in_place(proof: &str) -> ! {
-    eprintln!("{proof} has to run in the module's process: building the module again");
+pub(crate) fn again_in_place(proof: &str, why: &str) -> ! {
+    eprintln!("{proof} has to run in the module's process ({why}): building the module again");
     // A lane's or a worker's supervisor starts the next process. One that builds its only module itself has none.
     if std::env::var_os(RECOVERY).is_some() { end_lane(IN_PLACE) }
     let exe = std::env::current_exe().expect("this program's path");

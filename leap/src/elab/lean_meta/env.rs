@@ -8494,10 +8494,11 @@ pub(super) fn carried_states<C: Core>(rt: &Rt<H<C>>) -> CarriedStates {
     CarriedStates { base: rt.host.exts.base.clone(), carried: rt.host.exts.carried.clone() }
 }
 
-/// Whether Lean code changed the state of an extension since `before` that no record of the module describes.
-pub(super) fn altered<C: Core>(rt: &Rt<H<C>>, before: &CarriedStates) -> bool {
+/// An extension whose state Lean code changed since `before` without a record of the module to describe it.
+pub(super) fn altered<C: Core>(rt: &mut Rt<H<C>>, before: &CarriedStates) -> R<Option<String>> {
     let exts = &rt.host.exts;
-    exts.carried.iter().any(|i| !before.carried.contains(i) || before.base.get(i) != exts.base.get(i))
+    let Some(i) = exts.carried.iter().copied().find(|i| !before.carried.contains(i) || before.base.get(i) != exts.base.get(i)) else { return Ok(None) };
+    Ok(Some(persistent_ext_name(rt, i)?.map_or_else(|| format!("extension {i}"), |n| n.to_string())))
 }
 
 /// The persistent extensions (their names, as strings and owned Lean names) whose states environment `env` has

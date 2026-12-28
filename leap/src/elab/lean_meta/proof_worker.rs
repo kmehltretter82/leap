@@ -336,6 +336,9 @@ struct Compilation {
     implementations: Vec<(usize, usize)>,
 }
 
+/// Why a proof with code has to run in place.
+const OVERTAKEN: &str = "a definition after it could have used its code";
+
 impl Compilation {
     fn capture(e: &Elab<Native>, terms: &mut TermRoots) -> Self {
         let groups = e.compile_queue.iter().map(|g| {
@@ -367,7 +370,7 @@ impl Compilation {
         if overtaken && self.groups.iter().any(|(range, _, _, realized, _)| realized.is_none()
             || terms.names[range.clone()].iter().any(|n| e.realizations_compiled.get(n).is_some_and(|&at| at > owner.compiled)))
         {
-            proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string());
+            proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), OVERTAKEN);
         }
         // If two proofs realized the same declaration against the same
         // snapshot, only its first publication applies compiler attributes
@@ -413,7 +416,7 @@ impl Compilation {
         let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
         let collides = super::compilation::take_collision(&mut layer.rt)?;
         drop(layer);
-        if overtaken && collides { proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string()); }
+        if overtaken && collides { proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), OVERTAKEN); }
         Ok(())
     }
 }
@@ -736,8 +739,9 @@ impl Job {
             let e = rt.elab();
             let uses_before = super::proof_uses_len();
             let proof = self.body.run(e).map_err(|x| e.failure_text(x))?;
-            if env::altered(&Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, &states) {
-                proof_child::again_in_place(e.m.st_ref().names.display(name).to_string());
+            let altered = env::altered(&mut Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, &states).map_err(|Trap(t)| t)?;
+            if let Some(ext) = altered {
+                proof_child::again_in_place(e.m.st_ref().names.display(name).to_string(), &format!("{}{ext}", proof_child::ALTERS));
             }
             // A proof's matcher declarations enter the environment before
             // the enclosing clique registers its recursive tags.
@@ -970,7 +974,8 @@ impl Child {
     }
 
     fn take(&self, e: &mut Elab<Native>, proof: &crate::elab::decl::Elaborated) -> Result<Output> {
-        if env::altered(&Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, &self.states) { return Err(proof_child::ALTERS.into()); }
+        let altered = env::altered(&mut Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, &self.states).map_err(|Trap(t)| t)?;
+        if let Some(ext) = altered { return Err(format!("{}{ext}", proof_child::ALTERS)); }
         if proof_child::none_answers() { return Err("a test wants the owner to run it".into()); }
         e.effects.consts.drain(..self.consts);
         let own = e.effects.entries.split_off(self.entries);
@@ -1273,8 +1278,8 @@ impl Pending {
     fn publish(&self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>) -> Result<Report> {
         let owner = &*self.owner;
         let reply = owner.reply.take();
-        if reply.as_ref().is_some_and(|r| r.proof.with(|r| matches!(r, Err(why) if why == proof_child::ALTERS))) {
-            proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string());
+        if let Some(why) = reply.as_ref().and_then(|r| r.proof.with(|r| r.as_ref().err().filter(|why| why.starts_with(proof_child::ALTERS)).cloned())) {
+            proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), &why);
         }
         // The proof's value goes to its readers first, or its owner runs it.
         let packet = match reply {

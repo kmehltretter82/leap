@@ -178,12 +178,12 @@ pub(super) fn note_again(name: &str, linters: bool) {
     });
 }
 
-/// A child's answer when its proof changed the state of an environment extension, which no packet carries.
-pub(super) const ALTERS: &str = "it changed an environment extension";
+/// How a child's answer begins when its proof changed the state of an environment extension, which no packet carries.
+pub(super) const ALTERS: &str = "it changed ";
 
 /// The module's commands went on without something that they would have from `proof` in place: end the process, and
 /// have the module built again with its proofs in place. The proof gets no child any more.
-pub(super) fn again_in_place(proof: String) -> ! {
+pub(super) fn again_in_place(proof: String, why: &str) -> ! {
     if in_child() { end(Err("an earlier proof has to run in place".into())) }
     RUNNING.with_borrow(|r| for (pid, pidfd) in r {
         if !recovery::exited(pidfd) { let _ = leap_sys::process::kill_force(*pid, false, true); }
@@ -192,7 +192,7 @@ pub(super) fn again_in_place(proof: String) -> ! {
         for p in &mut times.proofs { p.stays |= p.name == proof; }
         times.write(dir, module);
     });
-    recovery::again_in_place(&proof)
+    recovery::again_in_place(&proof, why)
 }
 
 /// In a child: the time noted for its proof.
