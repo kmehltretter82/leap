@@ -7,6 +7,8 @@ pub(crate) mod dependency_cache;
 pub(crate) mod cache;
 mod census;
 mod checkpoint;
+mod closure_names;
+pub(crate) use checkpoint::{commit_root, of_root, Waits, DEFER_ROOTS};
 pub(crate) use checkpoint::covers_workspace_hits;
 pub(crate) mod changes;
 pub(crate) mod compare_artifacts;
@@ -39,6 +41,7 @@ pub(crate) mod slim_image;
 pub(crate) mod toml_parse;
 pub(crate) mod toml_workspace;
 pub(crate) mod user_cache;
+pub(crate) mod views;
 pub mod write;
 
 use std::path::{Path, PathBuf};

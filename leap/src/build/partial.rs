@@ -439,8 +439,21 @@ pub(crate) fn admit(cache: &Path, hash: &Hash, record: &Record, staged: &Path) -
     if path.try_exists().map_err(|e| format!("{}: {e}", path.display()))? { return Ok(()); }
     write(cache, hash, record)?;
     std::fs::create_dir_all(path.parent().expect("the store")).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::rename(staged, &path).map_err(|e| format!("{}: {e}", path.display()))
+    step(true)?;
+    // Linked, not renamed: a build stores the artifact whole without the lock, and a link never replaces it.
+    match std::fs::hard_link(staged, &path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
+
+/// A place between two changes to the user's cache, where the process may end or another change it: a test does either there
+/// ([`tests::at_steps`]). `locked` when an artifact's lock is held.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn step(_locked: bool) -> Result<(), String> { Ok(()) }
+#[cfg(test)]
+pub(crate) fn step(locked: bool) -> Result<(), String> { tests::at_step(locked) }
 
 /// The variable that forbids this process and those it starts to download from the leap cache (`--offline`,
 /// `--no-cache`): a deferred part it needs is then a cache failure.
@@ -551,6 +564,7 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
         std::io::Write::write_all(&mut file, suffix).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         Artifact::map(&temp, hash).and_then(|a| a.verify())?;
+        step(true)?;
         std::fs::rename(&temp, &path).map_err(|e| format!("{}: {e}", path.display()))
     })();
     if let Err(e) = written {
@@ -612,6 +626,7 @@ pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, Cache
                 file.read_exact_at(&mut compressed, at - start).map_err(|e| fail(&hashes[0], format!("{url}: {e}")))?;
                 let bytes = decode_frame(&url, &compressed).map_err(|e| fail(&hashes[0], e))?;
                 for hash in hashes {
+                    step(false).map_err(|e| fail(hash, e))?;
                     let _lock = lock(cache, hash).map_err(|e| fail(hash, e))?;
                     let path = crate::artifact::path(&cache.join("artifacts"), hash);
                     complete_locked(cache, hash, &path, |_| Ok(&bytes[..]))?;
@@ -754,7 +769,30 @@ pub(crate) mod tests {
     }
 
     /// [`artifact`] with the ColdEntries section `cold`, which its deferred part holds.
-    pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash {
+    pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash { artifact_of("P", store, records, cold) }
+
+    thread_local! {
+        /// What this thread does at each step ([`step`]).
+        static AT_STEPS: std::cell::RefCell<Option<Box<dyn FnMut(bool) -> Result<(), String>>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// `run`, with `at` at each of its steps ([`step`]), but for those of `at` itself.
+    pub(in crate::build) fn at_steps<T>(at: impl FnMut(bool) -> Result<(), String> + 'static, run: impl FnOnce() -> T) -> T {
+        AT_STEPS.set(Some(Box::new(at)));
+        let result = run();
+        AT_STEPS.set(None);
+        result
+    }
+
+    pub(super) fn at_step(locked: bool) -> Result<(), String> {
+        let Some(mut at) = AT_STEPS.take() else { return Ok(()) };
+        let result = at(locked);
+        AT_STEPS.set(Some(at));
+        result
+    }
+
+    /// [`artifact_with`] of the module `module`.
+    pub(in crate::build) fn artifact_of(module: &str, store: &Path, records: &[u8], cold: &[u8]) -> Hash {
         let mut st = Store::empty();
         let (name, proof) = (st.names.of("thm"), st.names.of("proof"));
         let c = Const { name, lparams: vec![], ty: st.prop(), unsafe_: false, kind: Kind::Thm { value: st.cnst(proof, &[]).into(), all: Block::Alone } };
@@ -764,7 +802,7 @@ pub(crate) mod tests {
             kind: Kind::Def { value: st.nat_lit(0), hints: crate::env::Hints::Abbrev, all: Block::Alone, partial: false },
         };
         let constants = super::super::const_section::write(&st, &[&c, &hidden], &Env::new(vec![]));
-        let header = crate::artifact::Header { module: "P".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
+        let header = crate::artifact::Header { module: module.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
         crate::artifact::store(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
             (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
     }

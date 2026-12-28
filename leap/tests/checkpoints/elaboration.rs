@@ -1637,7 +1637,7 @@ def withGenuineUnused (e : E) : Std.Format :=
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -1762,7 +1762,7 @@ declare_config_elab readBigConfig BigCfg
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -2233,7 +2233,7 @@ end OuterLayerTest
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");

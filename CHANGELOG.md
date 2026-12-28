@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After an edit, `leap build` no longer loads the whole project into the kernel for a root file that only imports. The kernel checks such a file when something first needs it: a file that imports it, or an executable. That first use takes longer. Imports that clash still fail in the build itself (#987).
 - A module stays built whenever Lake would keep it, in the same checkout and, as with Lake's artifact cache, between checkouts. Before, projects that use Mathlib's linters rebuilt every module that their root file imports when a file was added to the root: Mathlib's header linter reads that file in each module. Now only the new file and the root build (#547).
 - leap still notices more than Lake: it rebuilds a module when a file that one of its commands read has changed, such as a file of `include_str`. It no longer notices, as Lake doesn't, a change of a file that only a linter read, of a listed directory, of the environment or of the checkout's path. A module's messages can then be those of an earlier build or of another checkout. `leap lean FILE` always checks for these, and `leap clean` makes the next build build all of the project's own modules again (#547).
 - A changed input of a library's `needs`, `extraDepTargets` or native `dynlibs` rebuilds the library's modules, and so does a change of `moreLeanArgs`, as in Lake. Before, leap missed such a change when no module read the file (#547).
@@ -9,6 +10,9 @@
 - The kernel can compare deeply nested applications of the same definition that used to hit the heartbeat limit in leap and pass in stock Lean (#1021).
 - When running a program through leap (`leap exe`, a launcher executable, or `lean --run`) in a terminal falls back to a long one-time dependency kernel replay, leap prints a short notice on stderr after two seconds instead of waiting silently (#1249).
 - A project of many thousands of modules builds within Linux's usual limit on the memory mappings of a process (`vm.max_map_count`), also with `LEAP_NO_REGION_PACK`. When leap cannot map a file or open a built module because of a limit of the system, on mappings, open files or memory, the build ends with an error that says what to do, and nothing is deleted from the cache (#1277).
+- `leap cache get` in a project that depends on Mathlib uses less time and memory: it no longer resolves each dependency on its own (#1330).
+- An executable no longer takes the native libraries of another package that has a module named like the executable's root, such as `Main` (#1344).
+- `leap cache get` refuses a downloaded package in which the entry of one module names the build of another (#1332).
 
 ## 4.37-0.16, 4.36-0.16
 
