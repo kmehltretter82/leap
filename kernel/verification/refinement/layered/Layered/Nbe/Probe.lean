@@ -1,10 +1,31 @@
+import Kernel.Types
 import LeapRefinement.Fixpoint
 
 set_option autoImplicit false
 
-open Aeneas Aeneas.Std Result Leap.Refinement.Fixpoint
+open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 
 namespace Layered.Nbe
+
+/-- Inspecting the pooled flag returns the same engine search field. -/
+theorem pooled_search_eq {before after : nbe.SpineSearch} {flag : Bool}
+    (read : (match before with
+      | .Pooled => ok (nbe.SpineSearch.Pooled, true)
+      | .Bounded => ok (nbe.SpineSearch.Bounded, false)
+      | .Exhausted => ok (nbe.SpineSearch.Exhausted, false)
+      | .Full => ok (nbe.SpineSearch.Full, false)) = ok (after, flag)) :
+    after = before := by
+  cases before <;> exact (congrArg Prod.fst (Result.ok_injective read)).symm
+
+/-- Inspecting the full flag returns the same engine search field. -/
+theorem full_search_eq {before after : nbe.SpineSearch} {flag : Bool}
+    (read : (match before with
+      | .Pooled => ok (nbe.SpineSearch.Pooled, false)
+      | .Bounded => ok (nbe.SpineSearch.Bounded, false)
+      | .Exhausted => ok (nbe.SpineSearch.Exhausted, false)
+      | .Full => ok (nbe.SpineSearch.Full, true)) = ok (after, flag)) :
+    after = before := by
+  cases before <;> exact (congrArg Prod.fst (Result.ok_injective read)).symm
 
 /-- After a pooled abort the probe always stops. Only the credit register can vary.
 The balance calculation is pure and supplies no evidence for conversion. -/

@@ -1292,28 +1292,28 @@ private theorem diagnostic_context_call_mut_loop_tok (tok₀ : limits.CancelToke
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (pr : Option U32) (ab : Bool)
       (fl : Option nbe.Failure) (i : Usize) (ty : U32) (vo : Option U32)
       (i' : Usize) (ty' : U32) (vo' : Option U32) (idx : U32)
       (it : core.slice.iter.Iter (U32 × U32)) (out : Option U32),
       nbe.diagnostic.Engine.diagnostic_context.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared2PairU32OptionU32LocalDeclaration.call_mut_loop
-        t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures poolProbes retry pr ab fl
+        t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures spineSearch retry pr ab fl
         i ty vo i' ty' vo' idx it = Result.ok out →
       nbe.diagnostic.Engine.diagnostic_context.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared2PairU32OptionU32LocalDeclaration.call_mut_loop
-        t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl (withTokenBudget tok₀ bg) ad iw ft te threshold region fps keys closures poolProbes retry pr ab fl
+        t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl (withTokenBudget tok₀ bg) ad iw ft te threshold region fps keys closures spineSearch retry pr ab fl
         i ty vo i' ty' vo' idx it = Result.ok out := by
   let target :=
     nbe.diagnostic.Engine.diagnostic_context.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared2PairU32OptionU32LocalDeclaration.call_mut_loop
-  change ∀ t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures poolProbes retry pr ab fl
+  change ∀ t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures spineSearch retry pr ab fl
       i ty vo i' ty' vo' idx it out,
       nbe.diagnostic.Engine.diagnostic_context.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared2PairU32OptionU32LocalDeclaration.call_mut_loop
-        t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures poolProbes retry pr ab fl
+        t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures spineSearch retry pr ab fl
         i ty vo i' ty' vo' idx it = Result.ok out →
-      target t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl (withTokenBudget tok₀ bg) ad iw ft te threshold region fps keys closures poolProbes retry pr ab fl
+      target t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl (withTokenBudget tok₀ bg) ad iw ft te threshold region fps keys closures spineSearch retry pr ab fl
         i ty vo i' ty' vo' idx it = Result.ok out
   partial_induct nbe.diagnostic.Engine.diagnostic_context.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared2PairU32OptionU32LocalDeclaration.call_mut_loop
-  intro go ih t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures poolProbes retry pr ab fl
+  intro go ih t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures spineSearch retry pr ab fl
     i ty vo i' ty' vo' idx it out hl
   dsimp only [target]
   rw [nbe.diagnostic.Engine.diagnostic_context.closure.Insts.CoreOpsFunctionFnMutTuplePairUsizeShared2PairU32OptionU32LocalDeclaration.call_mut_loop.eq_def]
@@ -1332,7 +1332,7 @@ private theorem diagnostic_context_call_mut_loop_tok (tok₀ : limits.CancelToke
     obtain ⟨s1, hs1, hl⟩ := bind_eq_ok hl
     change (if a = idx then Result.ok (Sum.inl (some b))
       else Result.ok (Sum.inr (t, s, p, lc, lb, li, le, lv, sc, us, kn, cf, se, eg, nv, wideInference, wideRemaining, wn, d, dp, dl,
-        bg, ad, iw, ft, te, threshold, region, fps, keys, closures, poolProbes, retry, pr, ab, fl, i, ty, vo, i', ty', vo', idx, it1))) = Result.ok s1 at hs1
+        bg, ad, iw, ft, te, threshold, region, fps, keys, closures, spineSearch, retry, pr, ab, fl, i, ty, vo, i', ty', vo', idx, it1))) = Result.ok s1 at hs1
     by_cases heq : a = idx
     · rw [ite_eq_left heq] at hs1
       cases Result.ok_injective hs1
@@ -1343,7 +1343,7 @@ private theorem diagnostic_context_call_mut_loop_tok (tok₀ : limits.CancelToke
       cases Result.ok_injective hs1
       refine replayChoiceMiss (cond := a = idx) heq ?_
       rw [bind_ok]
-      exact ih t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures poolProbes retry pr ab fl
+      exact ih t s p lc lb li le lv sc us kn cf se eg nv wideInference wideRemaining wn d dp dl bg ad iw ft te threshold region fps keys closures spineSearch retry pr ab fl
         i ty vo i' ty' vo' idx it1 out hl
 
 theorem diagnostic_context_tok (tok₀ : limits.CancelToken) (en : nbe.Engine)

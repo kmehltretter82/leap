@@ -465,7 +465,7 @@ fn same_executable_inode(a: &Path, b: &Path) -> bool {
 /// preserves both length and mtime would not be detected.
 fn publish_direct_program(program: &Path, file: &Path) -> std::io::Result<()> {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let staging = super::TempPath::new(file.with_file_name(format!("{name}.tmp-{}", super::unique_suffix())));
+    let staging = super::TempPath::new(file.with_file_name(format!("{name}.tmp-{}", leap_sys::fs::unique_name())));
     if std::fs::hard_link(program, staging.path()).is_err() {
         let mut input = std::fs::File::open(program)?;
         let mut output = std::fs::File::create_new(staging.path())?;
@@ -1224,7 +1224,7 @@ impl Programs {
                             local.push((idx, CompileOutcome::Failed(format!("{}: {e}", parent.display()))));
                             continue;
                         }
-                        let o_tmp = o_path.with_extension(format!("export.tmp.{}", super::unique_suffix()));
+                        let o_tmp = o_path.with_extension(format!("export.tmp.{}", leap_sys::fs::unique_name()));
                         let out = Command::new(cc_ref)
                             .current_dir(ws_dir)
                             .arg("-c")
@@ -1342,7 +1342,7 @@ impl Programs {
         if let Err(e) = write_rsp(&rsp_path, &rsp_args) {
             fail(&format!("writing {}: {e}", rsp_path.display()));
         }
-        let prog_tmp = dir.join(format!("program.tmp.{}", super::unique_suffix()));
+        let prog_tmp = dir.join(format!("program.tmp.{}", leap_sys::fs::unique_name()));
         let link_out = Command::new(&cc)
             .current_dir(&ws.dir)
             .arg("-o")

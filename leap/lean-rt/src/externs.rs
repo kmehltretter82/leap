@@ -1027,6 +1027,12 @@ pub(crate) fn kept_read<H: Host>(rt: &mut Rt<H>, reference: Ref<'_>) {
     if TAINTED.iter().map(|slot| slot.load(Relaxed)).take_while(|&at| at != 0).any(|at| at == reference.addr()) { reach(rt, KEPT); }
 }
 
+/// The program's own code does for Lean code what the noted extern `name` does.
+pub(crate) fn reach_as<H: Host>(rt: &mut Rt<H>, name: &str) {
+    let n = rt.outer.iter().position(|(extern_, _)| *extern_ == name).expect("a noted extern");
+    reach(rt, n);
+}
+
 /// The running code reaches outside, by the extern at place `n`.
 fn reach<H: Host>(rt: &mut Rt<H>, n: usize) {
     match &mut rt.unnoted {

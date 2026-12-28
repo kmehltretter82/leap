@@ -875,6 +875,10 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) linter_realized: rustc_hash::FxHashSet<Name>,
     /// The realizations on the current declaration's branch.
     pub(in crate::elab) branch_realized: rustc_hash::FxHashSet<Name>,
+    /// Where Lean code's environments got a constant of `branch_realized` that an earlier declaration's proof had
+    /// realized: the constants epochs of its replays, one for each branch that asked. An environment that sees none of
+    /// them does not have it yet.
+    pub(in crate::elab) reused_at: rustc_hash::FxHashMap<Name, smallvec::SmallVec<[usize; 1]>>,
     /// Inside `realize_const` for an imported constant (`importRealizationCtx?.env`): module-local caches start empty
     /// at the floor and non-imported constants realized earlier in this module are not yet on this realization branch.
     pub(in crate::elab) in_imported_realization: bool,
@@ -1248,6 +1252,7 @@ impl<C: Core> Elab<C> {
             unlinted_realizations: Default::default(),
             linter_realized: Default::default(),
             branch_realized: Default::default(),
+            reused_at: Default::default(),
             in_imported_realization: false,
             realization_local_consts: Default::default(),
             realization_matcher_skip: (0, 0),
@@ -1653,6 +1658,7 @@ impl<C: Core> Elab<C> {
         self.branch_decls.clear();
         self.proof_branch_starts.clear();
         self.branch_realized.clear();
+        self.reused_at.clear();
         self.realized_undo.clear();
         self.replayed.clear();
         self.pending.clear();

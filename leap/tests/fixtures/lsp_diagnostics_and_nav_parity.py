@@ -36,6 +36,20 @@ import Init.NoSuchChild.GrandChild
 def x := 1
 """
 
+HOVER_SCOPE_SRC = """\
+import Init
+
+namespace HoverTokScope
+scoped notation "myHoverTok1316" => Nat.zero
+end HoverTokScope
+
+theorem beforeOpen (myHoverTok1316 : Nat) : myHoverTok1316 = myHoverTok1316 := rfl
+
+open HoverTokScope
+
+theorem afterOpen («myHoverTok1316» : Nat) : «myHoverTok1316» = «myHoverTok1316» := rfl
+"""
+
 
 def pos_of(text: str, needle: str, offset: int = 0) -> dict:
     idx = text.index(needle) + offset
@@ -87,6 +101,14 @@ def collect(cmd: list[str], extra_env: dict[str, str] | None = None) -> dict:
             for d in diags2
         ]
 
+        client.did_change(main_uri, 4, [{"text": HOVER_SCOPE_SRC}])
+        client.wait_for_diagnostics(main_uri, 4)
+        for label, needle in (("hover_before_open", "beforeOpen"), ("hover_after_open", "afterOpen")):
+            r = client.request("textDocument/hover", {"textDocument": {"uri": main_uri}, "position": pos_of(HOVER_SCOPE_SRC, needle, 0)})
+            assert "error" not in r, (label, r)
+            res = r.get("result")
+            out[label] = res["contents"]["value"] if res else None
+
         client.did_close(main_uri)
         assert client.shutdown_and_exit() == 0
         return out
@@ -126,3 +148,8 @@ assert leap_res["bad_submod"] == stock_res["bad_submod"], (
 assert len(leap_res["bad_submod"]) == 1, leap_res["bad_submod"]
 assert leap_res["bad_submod"][0][0]["start"] == {"line": 1, "character": 0}, leap_res["bad_submod"]
 assert "of module Init.NoSuchChild.GrandChild does not exist" in leap_res["bad_submod"][0][2], leap_res["bad_submod"]
+
+for label in ("hover_before_open", "hover_after_open"):
+    assert leap_res[label] == stock_res[label], f"{label} mismatch:\nstock={stock_res[label]}\nleap={leap_res[label]}"
+assert "myHoverTok1316" in leap_res["hover_before_open"] and "«myHoverTok1316»" not in leap_res["hover_before_open"], leap_res["hover_before_open"]
+assert "«myHoverTok1316»" in leap_res["hover_after_open"], leap_res["hover_after_open"]

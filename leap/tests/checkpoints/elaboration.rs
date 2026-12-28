@@ -1655,7 +1655,7 @@ def withGenuineUnused (e : E) : Std.Format :=
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -1780,7 +1780,7 @@ declare_config_elab readBigConfig BigCfg
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -2259,7 +2259,7 @@ end OuterLayerTest
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -2599,4 +2599,174 @@ end S
 #[test]
 fn deriving_ord_matches_stock() {
     check_project(&[("CompPoly", include_str!("../fixtures/deriving_ord_native.lean"))]);
+}
+
+/// A `Prop`-valued `unsafe instance` matches stock Lean (`thmInfo`, `isUnsafe = false`), rejects
+/// an unsafe proof body like stock Lean, and serializes without the unsafe bit in `.oleap`.
+#[test]
+fn unsafe_prop_instance_matches_stock_and_oleap() {
+    let fixture = Project::temporary("unsafe_prop_instance");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+    let tc_str = format!("leanprover/lean4:v{}\n", env!("LEAN_VERSION"));
+    std::fs::write(root.join("lean-toolchain"), &tc_str).unwrap();
+
+    let ok_src = "\
+import Lean
+set_option linter.defProp false
+class P : Prop where
+unsafe instance instSafe : P := ⟨⟩
+unsafe def defProp : True := trivial
+
+#eval show Lean.CoreM Unit from do
+  let env ← Lean.getEnv
+  for nm in [`instSafe, `defProp] do
+    let some c := env.find? nm | throwError \"missing\"
+    let k := match c with
+      | .axiomInfo _ => \"axiom\" | .defnInfo _ => \"defn\" | .thmInfo _ => \"thm\"
+      | .opaqueInfo _ => \"opaque\" | .quotInfo _ => \"quot\" | .inductInfo _ => \"induct\"
+      | .ctorInfo _ => \"ctor\" | .recInfo _ => \"rec\"
+    IO.println s!\"{nm}: kind={k} isUnsafe={c.isUnsafe}\"
+";
+    std::fs::write(root.join("Ok.lean"), ok_src).unwrap();
+
+    let mut stock_cmd = Command::new(&stock_lean);
+    stock_cmd
+        .current_dir(root)
+        .arg("Ok.lean")
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "stock lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr)
+    );
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(root)
+        .args(["lean", "Ok.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "leap lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr)
+    );
+    let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    assert_eq!(leap_stdout, stock_stdout, "declaration kind/isUnsafe must match stock");
+    assert!(leap_stdout.contains("instSafe: kind=thm isUnsafe=false"), "{leap_stdout}");
+    assert!(leap_stdout.contains("defProp: kind=defn isUnsafe=true"), "{leap_stdout}");
+
+    // An `unsafe instance` of a `Prop` class whose body uses an unsafe axiom must still be rejected by the kernel.
+    let bad_src = "\
+class P : Prop where
+unsafe axiom u : P
+unsafe instance instUsesUnsafe : P := u
+";
+    std::fs::write(root.join("Bad.lean"), bad_src).unwrap();
+    let mut leap_bad = Command::new(&leap);
+    leap_bad
+        .current_dir(root)
+        .args(["lean", "Bad.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let bad_out = run_fixture_command(&mut leap_bad);
+    assert!(
+        !bad_out.status.success(),
+        "unsafe Prop instance referencing unsafe axiom must fail kernel check"
+    );
+
+    // Build a tiny package with `leap build` and verify the `.oleap` `Section::Constants` theorem
+    // record has bit 8 (`unsafe`) cleared.
+    let pkg = root.join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let tc_str = format!("leanprover/lean4:v{}\n", env!("LEAN_VERSION"));
+    std::fs::write(pkg.join("lean-toolchain"), &tc_str).unwrap();
+    std::fs::write(
+        pkg.join("lakefile.toml"),
+        "name = \"unsafe_prop_pkg\"\ndefaultTargets = [\"Pkg\"]\n\n[[lean_lib]]\nname = \"Pkg\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("Pkg.lean"),
+        "class P : Prop where\nunsafe instance instSafe : P := ⟨⟩\n",
+    )
+    .unwrap();
+    let mut build_cmd = Command::new(&leap);
+    build_cmd
+        .current_dir(&pkg)
+        .args(["build", "Pkg"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let build_out = run_fixture_command(&mut build_cmd);
+    assert!(
+        build_out.status.success(),
+        "leap build Pkg failed:\n{}\n{}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    // Read the built `.oleap` artifact's `Section::Constants` directly and inspect every theorem record's flags.
+    let leap_dir = pkg.join(".lake/leap");
+    let mut found = None;
+    for entry in std::fs::read_dir(&leap_dir).unwrap().filter_map(Result::ok) {
+        if entry.path().join("status.jsonl").is_file() {
+            if let Some(row) = rows(&entry.path()).into_iter().find(|r| r["module"] == "Pkg") {
+                let hash_hex = row["artifact"].as_str().expect("Pkg artifact hash").to_owned();
+                found = Some((entry.path().join("artifacts"), hash_hex));
+                break;
+            }
+        }
+    }
+    let (artifacts_dir, hash_hex) = found.expect("Pkg artifact row in .lake/leap/*/status.jsonl");
+    let hash = leap_elab::artifact::of_hex(&hash_hex).expect("artifact hash hex");
+    let art = leap_elab::artifact::Artifact::open(&artifacts_dir, &hash).unwrap();
+    let sec = art.section(leap_elab::artifact::Section::Constants).unwrap();
+    let u32_at = |off: usize| u32::from_le_bytes(sec[off..off + 4].try_into().unwrap()) as usize;
+    let num_consts = u32_at(8 + 1 * 4);
+    let off_const_offsets = u32_at(8 + 20 * 4);
+    let off_const_records = u32_at(8 + 21 * 4);
+    let mut thm_count = 0usize;
+    for i in 0..num_consts {
+        let rec_off = off_const_records + u32_at(off_const_offsets + i * 4);
+        let n_lparams = u32_at(rec_off + 4);
+        let flags = u32_at(rec_off + 8 + (n_lparams + 1) * 4);
+        let kind_tag = flags & 0xff;
+        let unsafe_bit = (flags & (1 << 8)) != 0;
+        if kind_tag == 2 {
+            thm_count += 1;
+            assert!(!unsafe_bit, "theorem record {i} in Pkg .oleap unexpectedly has unsafe bit set (flags={flags:#x})");
+        }
+    }
+    assert!(thm_count >= 1, "expected at least one theorem record (instSafe) in Pkg .oleap");
 }

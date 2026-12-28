@@ -3555,6 +3555,18 @@ pub fn name_set_insert<H: Host>(rt: &mut Rt<H>, s: Obj<TreeImpl<Name, Any>>, n: 
     rt.call_stub(590, (s, n, ))
 }
 
+/// `IO.FS.readBinFile : System.FilePath → IO ByteArray`
+#[inline(always)]
+pub fn io_fs_read_bin_file<H: Host>(rt: &mut Rt<H>, fname: Ref<'_, Str>, field1: Erased) -> R<Obj<EstOut<Any, Any, crate::containers::ByteArray>>> {
+    rt.call_stub(591, (fname, field1, ))
+}
+
+/// `Leap.addBuiltinParser : Lean.Name → Lean.Name → Bool → Lean.Parser.Parser → Nat → List Lean.Parser.Token → Array (Lean.Parser.SyntaxNodeKindSet → Lean.Parser.SyntaxNodeKindSet) → IO Unit`
+#[inline(always)]
+pub fn add_builtin_parser<H: Host>(rt: &mut Rt<H>, cat_name: Obj<Name>, decl_name: Obj<Name>, leading: bool, p: Obj<Any>, prio: Obj<Nat>, tokens: Obj<List<Str>>, kinds: Ref<'_, Array<Any>>, field7: Erased) -> R<Obj<EstOut<Any, Any, Any>>> {
+    rt.call_stub(592, (cat_name, decl_name, leading, p, prio, tokens, kinds, field7, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -4148,4 +4160,6 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Lean.getSymbolStem", Sig { params: &[<Obj<Any> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<Str> as Param>::PASS }),
     ("Lean.mkMangledBoxedName", Sig { params: &[<Obj<Str> as Param>::PASS], result: <Obj<Str> as Param>::PASS }),
     ("Lean.NameSet.insert", Sig { params: &[<Obj<TreeImpl<Name, Any>> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<TreeImpl<Name, Any>> as Param>::PASS }),
+    ("IO.FS.readBinFile", Sig { params: &[<Ref<'static, Str> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, crate::containers::ByteArray>> as Param>::PASS }),
+    ("Leap.addBuiltinParser", Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<List<Str>> as Param>::PASS, <Ref<'static, Array<Any>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
 ];

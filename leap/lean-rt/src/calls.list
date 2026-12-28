@@ -589,3 +589,5 @@ Lean.Environment.registerNamespace as register_namespace
 Lean.getSymbolStem as get_symbol_stem
 Lean.mkMangledBoxedName as mk_mangled_boxed_name
 Lean.NameSet.insert as name_set_insert
+IO.FS.readBinFile as io_fs_read_bin_file
+Leap.addBuiltinParser as add_builtin_parser

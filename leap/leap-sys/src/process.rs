@@ -53,6 +53,15 @@ impl Child {
         self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap().1
     }
 
+    pub fn wait_timeout(&self, dur: std::time::Duration) -> Option<Result<Exit, i32>> {
+        let guard = self.exit.lock().unwrap();
+        if let Some((_, exit)) = *guard {
+            return Some(exit);
+        }
+        let (guard, _) = self.exited.wait_timeout_while(guard, dur, |s| s.is_none()).unwrap();
+        guard.map(|(_, exit)| exit)
+    }
+
     pub fn try_wait(&self) -> Option<Result<Exit, i32>> {
         self.exit.lock().unwrap().map(|(_, exit)| exit)
     }
@@ -243,9 +252,14 @@ pub fn spawn(argv: Vec<CString>, env: Vec<CString>, cwd: Option<CString>, setsid
                 result
             }
         };
-        let result = match launch(&opts) {
-            Err(libc::ENOEXEC) => retry_with_shell(&mut opts, &argv, &env, launch),
-            other => other,
+        let result = {
+            // Serialize with `spawn_with_inherited_fds` so a user `IO.Process.spawn` child never
+            // inherits descriptors temporarily cleared of `FD_CLOEXEC` for a Leap helper spawn.
+            let _fd_guard = SPAWN_FD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            match launch(&opts) {
+                Err(libc::ENOEXEC) => retry_with_shell(&mut opts, &argv, &env, launch),
+                other => other,
+            }
         };
         drop(ends);
         result.map_err(SpawnError::Launch)?
@@ -457,6 +471,11 @@ pub fn terminate(pid: i32) -> Result<(), i32> {
     kill_signal(pid, false, libc::SIGTERM)
 }
 
+/// Whether there is a process `pid`, ended or not, that is not reaped.
+pub fn exists(pid: u32) -> bool {
+    libc::pid_t::try_from(pid).is_ok_and(|pid| pid > 0 && kill_signal(pid, false, 0) != Err(libc::ESRCH))
+}
+
 /// End child `pid` and reap it.
 pub fn kill_and_reap(pid: i32) {
     let _ = kill(pid, false);
@@ -495,12 +514,10 @@ pub fn clock_ticks_per_sec() -> u64 {
 
 /// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`) exists in this process.
 fn assert_no_extra_threads(what: &str) {
-    let main = std::process::id() as libc::pid_t;
-    let me: libc::pid_t = std::fs::read_link("/proc/thread-self")
-        .expect("this thread's id")
-        .file_name()
-        .and_then(|t| t.to_str()?.parse().ok())
-        .expect("this thread's id");
+    // `PID/task/TID`, in the numbers of `/proc/self/task`.
+    let link = std::fs::read_link("/proc/thread-self").expect("this thread's id");
+    let mut numbers = link.iter().filter_map(|part| part.to_str()?.parse::<libc::pid_t>().ok());
+    let (main, me) = numbers.next().zip(numbers.next()).expect("this thread's id");
     let read_threads = || -> Vec<libc::pid_t> {
         std::fs::read_dir("/proc/self/task")
             .expect("this process's threads")
@@ -555,6 +572,7 @@ fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
     let mut list = WATCHES.lock().unwrap();
     let exits: Vec<_> = list.children.iter().map(|w| w.child.exit.lock().unwrap()).collect();
     let _streams_guard = crate::stdio::flush_all_locked();
+    let _fd_guard = SPAWN_FD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: callers close worker pools / verify single-threaded state before calling `fork_process`.
     let res = match unsafe { libc::fork() } {
         -1 => Err(io::Error::last_os_error()),
@@ -564,6 +582,7 @@ fn fork_quiescent(what: Option<&str>) -> io::Result<Option<libc::pid_t>> {
         }
         pid => Ok(Some(pid)),
     };
+    drop(_fd_guard);
     drop(_streams_guard);
     if matches!(res, Ok(None)) {
         // Children remain the parent's. The worker must neither reap nor signal them.
@@ -605,6 +624,11 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
     }
 }
 
+/// Whether the process referenced by `pidfd`, a child or not, has exited.
+pub fn pidfd_ended(pidfd: &OwnedFd) -> bool {
+    poll_read(pidfd.as_raw_fd(), 0).expect("poll a pidfd")
+}
+
 /// Non-blocking check whether the child referenced by `pidfd` has exited (reaping it if so).
 pub fn pidfd_exited(pidfd: &OwnedFd) -> bool {
     let fd = pidfd.as_raw_fd();
@@ -627,22 +651,25 @@ pub fn shares_vm(pid: u32, parent: u32) -> io::Result<bool> {
     }
 }
 
-/// Set an environment variable when no concurrent worker threads are running (verified via `/proc/self/task`).
-pub fn set_env_var(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
-    assert_no_extra_threads("updating environment variables");
+fn modify_env_var(what: &str, key: &OsStr, value: Option<&OsStr>) {
+    assert_no_extra_threads(what);
     // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
     unsafe {
-        std::env::set_var(key, value);
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
     }
+}
+
+/// Set an environment variable when no concurrent worker threads are running (verified via `/proc/self/task`).
+pub fn set_env_var(key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
+    modify_env_var("updating environment variables", key.as_ref(), Some(value.as_ref()));
 }
 
 /// Remove an environment variable when no concurrent worker threads are running (verified via `/proc/self/task`).
 pub fn remove_env_var(key: impl AsRef<OsStr>) {
-    assert_no_extra_threads("removing environment variables");
-    // SAFETY: verified no concurrent worker threads exist (at most the parked main thread in `stack::run`).
-    unsafe {
-        std::env::remove_var(key);
-    }
+    modify_env_var("removing environment variables", key.as_ref(), None);
 }
 
 /// The resolver can be waiting for a batch of concurrent checkouts. Each has
@@ -754,14 +781,22 @@ static ATEXIT_INSTALLED: Once = Once::new();
 /// Run any directory removals registered with [`remove_dir_at_exit`] now, draining the list so a
 /// later `atexit` run or repeated call does not remove them twice.
 pub fn run_registered_dir_cleanups() {
-    let dirs = std::mem::take(&mut *ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()));
-    for dir in dirs {
+    // Held during the removals: [`forget_dir_at_exit`] returns once its directory is removed.
+    for dir in ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
 
 extern "C" fn remove_registered_dirs() {
     run_registered_dir_cleanups();
+}
+
+/// Take back [`remove_dir_at_exit`] of `dir`, for the caller to remove it: false when the exit has removed it.
+pub fn forget_dir_at_exit(dir: &std::path::Path) -> bool {
+    let mut dirs = ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    let before = dirs.len();
+    dirs.retain(|d| d != dir);
+    dirs.len() < before
 }
 
 /// Register `dir` to be removed recursively when the process exits normally (`atexit`).
@@ -985,70 +1020,151 @@ pub fn clone_dirty_writer_child(bytes: usize) -> io::Result<(ClonedChild, io::Pi
     }
 }
 
-/// Whether the peer connected on `stream` has the same effective user ID as this process (`SO_PEERCRED`).
-#[cfg(target_os = "linux")]
-pub fn peer_is_self_uid(stream: &std::os::unix::net::UnixStream) -> io::Result<bool> {
-    let cred = rustix::net::sockopt::socket_peercred(stream).map_err(io::Error::from)?;
-    Ok(cred.uid == rustix::process::geteuid())
-}
+/// Serializes temporary `FD_CLOEXEC` clearing across `spawn_with_inherited_fds` calls so only the
+/// explicitly requested descriptors are inherited by each spawned child.
+static SPAWN_FD_LOCK: Mutex<()> = Mutex::new(());
 
-/// The peer's process ID from `SO_PEERCRED` when the peer has the same effective user ID as this process (`None`
-/// when the UID differs or the kernel reports no PID).
-#[cfg(target_os = "linux")]
-pub fn peer_pid_and_self_uid(stream: &std::os::unix::net::UnixStream) -> io::Result<Option<u32>> {
-    let cred = rustix::net::sockopt::socket_peercred(stream).map_err(io::Error::from)?;
-    if cred.uid != rustix::process::geteuid() {
-        return Ok(None);
+/// Toggle `O_NONBLOCK` on an open descriptor.
+pub fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>, nonblocking: bool) -> io::Result<()> {
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    let flags = fcntl_getfl(fd).map_err(io::Error::from)?;
+    let next = if nonblocking { flags | OFlags::NONBLOCK } else { flags - OFlags::NONBLOCK };
+    if next != flags {
+        fcntl_setfl(fd, next).map_err(io::Error::from)?;
     }
-    Ok(Some(cred.pid.as_raw_nonzero().get() as u32))
+    Ok(())
 }
 
-/// Whether the peer on `stream` has both the same effective user ID as this process and process ID `expected_pid`
-/// (`SO_PEERCRED`). On the connecting side, `SO_PEERCRED` reports the process that called `listen()`.
-#[cfg(target_os = "linux")]
-pub fn peer_is_pid_and_self_uid(stream: &std::os::unix::net::UnixStream, expected_pid: u32) -> io::Result<bool> {
-    Ok(peer_pid_and_self_uid(stream)? == Some(expected_pid))
+/// Claim an inherited file descriptor passed across `exec` (must be `>= 3` and currently open),
+/// setting `FD_CLOEXEC` so it is not leaked to further child processes.
+///
+/// The caller must ensure each inherited descriptor number is claimed at most once.
+pub fn claim_inherited_fd(fd: std::os::fd::RawFd) -> io::Result<OwnedFd> {
+    use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+    if fd < 3 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid inherited fd {fd}")));
+    }
+    // SAFETY: `fcntl(F_GETFD)` verifies `fd` is an open descriptor before transferring ownership into
+    // `OwnedFd`; callers only invoke this once per inherited descriptor passed by our own parent.
+    let owned = unsafe {
+        let borrowed = std::os::fd::BorrowedFd::borrow_raw(fd);
+        fcntl_getfd(borrowed).map_err(io::Error::from)?;
+        OwnedFd::from_raw_fd(fd)
+    };
+    let flags = fcntl_getfd(&owned).map_err(io::Error::from)?;
+    if !flags.contains(FdFlags::CLOEXEC) {
+        fcntl_setfd(&owned, flags | FdFlags::CLOEXEC).map_err(io::Error::from)?;
+    }
+    Ok(owned)
 }
 
-/// Enable kernel credential delivery (`SO_PASSCRED`) on a Unix datagram socket so `recv_same_uid_dgram`
-/// can verify the sender's effective user ID on every datagram.
-#[cfg(target_os = "linux")]
-pub fn enable_dgram_passcred(socket: &std::os::unix::net::UnixDatagram) -> io::Result<()> {
-    rustix::net::sockopt::set_socket_passcred(socket, true).map_err(io::Error::from)
+/// Spawn `cmd` while temporarily clearing `FD_CLOEXEC` on `fds` so only those descriptors are
+/// inherited by the child without installing a `pre_exec` hook (preserving `posix_spawn`/`vfork`).
+/// `FD_CLOEXEC` is always restored on every descriptor in `fds` before returning.
+pub fn spawn_with_inherited_fds(
+    cmd: &mut std::process::Command,
+    fds: &[std::os::fd::BorrowedFd<'_>],
+) -> io::Result<std::process::Child> {
+    use rustix::io::{FdFlags, fcntl_getfd, fcntl_setfd};
+    let _guard = SPAWN_FD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cleared = Vec::with_capacity(fds.len());
+    let setup = (|| -> io::Result<()> {
+        for &fd in fds {
+            let flags = fcntl_getfd(fd).map_err(io::Error::from)?;
+            if flags.contains(FdFlags::CLOEXEC) {
+                fcntl_setfd(fd, flags - FdFlags::CLOEXEC).map_err(io::Error::from)?;
+                cleared.push((fd, flags));
+            }
+        }
+        Ok(())
+    })();
+    let spawned = setup.and_then(|()| cmd.spawn());
+    for (fd, flags) in cleared {
+        let _ = fcntl_setfd(fd, flags);
+    }
+    spawned
 }
 
-/// Receive one datagram from `socket` into `buf` and verify via `SCM_CREDENTIALS` that its sender has the
-/// same effective user ID as this process. Returns `Ok(Some(n))` on a same-UID datagram, `Ok(None)` when the
-/// datagram lacks valid same-UID credentials or was truncated, or `Err` on socket failure.
-#[cfg(target_os = "linux")]
-pub fn recv_same_uid_dgram(
-    socket: &std::os::unix::net::UnixDatagram,
+/// Send non-empty `payload` along with one file descriptor `fd` over `stream` via `SCM_RIGHTS`.
+pub fn send_fd(
+    stream: &std::os::unix::net::UnixStream,
+    payload: &[u8],
+    fd: std::os::fd::BorrowedFd<'_>,
+) -> io::Result<()> {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::io::Write;
+    use std::mem::MaybeUninit;
+    if payload.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "send_fd requires non-empty payload"));
+    }
+    let iov = [io::IoSlice::new(payload)];
+    let fds = [fd];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+    #[cfg(target_os = "linux")]
+    let flags = SendFlags::NOSIGNAL;
+    #[cfg(not(target_os = "linux"))]
+    let flags = SendFlags::empty();
+    let sent = loop {
+        match sendmsg(stream, &iov, &mut control, flags) {
+            Ok(n) if n > 0 => break n,
+            Ok(_) => return Err(io::Error::new(io::ErrorKind::WriteZero, "sendmsg wrote 0 bytes")),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(io::Error::from(e)),
+        }
+    };
+    if sent < payload.len() {
+        (&*stream).write_all(&payload[sent..])?;
+    }
+    Ok(())
+}
+
+/// Receive up to `buf.len()` bytes and an optional file descriptor (`SCM_RIGHTS`) from `stream`.
+/// Returns `Ok((0, None))` on clean EOF. Fails on `MSG_CTRUNC` so a silently truncated ancillary
+/// descriptor is never ignored. Any received descriptor has `FD_CLOEXEC` set.
+pub fn recv_fd(
+    stream: &std::os::unix::net::UnixStream,
     buf: &mut [u8],
-) -> io::Result<Option<usize>> {
+) -> io::Result<(usize, Option<OwnedFd>)> {
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
     use std::mem::MaybeUninit;
     let mut iov = [io::IoSliceMut::new(buf)];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmCredentials(1))];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
-    let msg = recvmsg(socket, &mut iov, &mut control, RecvFlags::CMSG_CLOEXEC).map_err(io::Error::from)?;
-    let self_uid = rustix::process::geteuid();
-    let mut same_uid = false;
+    #[cfg(target_os = "linux")]
+    let flags = RecvFlags::CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = RecvFlags::empty();
+    let msg = loop {
+        match recvmsg(stream, &mut iov, &mut control, flags) {
+            Ok(m) => break m,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(io::Error::from(e)),
+        }
+    };
+    if msg.flags.intersects(ReturnFlags::CTRUNC) {
+        return Err(io::Error::other("ancillary control message truncated (MSG_CTRUNC)"));
+    }
+    let mut received = None;
     for cmsg in control.drain() {
-        if let RecvAncillaryMessage::ScmCredentials(cred) = cmsg {
-            same_uid = cred.uid == self_uid;
+        if let RecvAncillaryMessage::ScmRights(fds) = cmsg {
+            for fd in fds {
+                #[cfg(not(target_os = "linux"))]
+                let _ = rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC);
+                if received.is_none() {
+                    received = Some(fd);
+                }
+            }
         }
     }
-    if same_uid && !msg.flags.intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC) {
-        Ok(Some(msg.bytes))
-    } else {
-        Ok(None)
-    }
+    Ok((msg.bytes, received))
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use std::os::unix::net::{UnixDatagram, UnixStream};
+    use std::os::unix::net::UnixStream;
 
     #[test]
     fn signals_close_to_each_other_are_one_request() {
@@ -1094,13 +1210,50 @@ mod tests {
     }
 
     #[test]
-    fn unix_stream_peer_uid_matches_self() {
-        let (a, _b) = UnixStream::pair().unwrap();
-        assert!(peer_is_self_uid(&a).unwrap());
-        let me = std::process::id();
-        assert_eq!(peer_pid_and_self_uid(&a).unwrap(), Some(me));
-        assert!(peer_is_pid_and_self_uid(&a, me).unwrap());
-        assert!(!peer_is_pid_and_self_uid(&a, me.wrapping_add(1)).unwrap());
+    fn send_and_recv_fd_roundtrip_sets_cloexec() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let (a, b) = UnixStream::pair().unwrap();
+        let (mut pr, pw) = io::pipe().unwrap();
+        send_fd(&a, &[42, 7, 9], pw.as_fd()).unwrap();
+        drop(pw);
+        let mut buf = [0u8; 3];
+        let (n, fd) = recv_fd(&b, &mut buf).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(buf, [42, 7, 9]);
+        let fd = fd.expect("received fd");
+        assert!(rustix::io::fcntl_getfd(&fd).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
+        let mut pw2 = io::PipeWriter::from(fd);
+        pw2.write_all(b"hello").unwrap();
+        drop(pw2);
+        let mut got = String::new();
+        pr.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "hello");
+    }
+
+    #[test]
+    fn spawn_with_inherited_fds_passes_only_requested_and_restores_cloexec() {
+        use std::io::Read;
+        use std::os::fd::AsFd;
+        let (mut pr, pw) = io::pipe().unwrap();
+        let raw = pw.as_raw_fd();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg("-c").arg(format!("printf 'ok' >&{raw}"));
+        let mut child = spawn_with_inherited_fds(&mut cmd, &[pw.as_fd()]).unwrap();
+        assert!(rustix::io::fcntl_getfd(&pw).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
+        drop(pw);
+        assert!(child.wait().unwrap().success());
+        let mut got = String::new();
+        pr.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "ok");
+    }
+
+    #[test]
+    fn claim_inherited_fd_rejects_stdio_and_closed_fds() {
+        assert!(claim_inherited_fd(-1).is_err());
+        assert!(claim_inherited_fd(0).is_err());
+        assert!(claim_inherited_fd(2).is_err());
+        assert!(claim_inherited_fd(999_999).is_err());
     }
 
     #[test]
@@ -1116,6 +1269,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         run_registered_dir_cleanups();
         assert!(dir.exists());
+        // Nor one that was taken back.
+        remove_dir_at_exit(dir.clone());
+        assert!(forget_dir_at_exit(&dir));
+        run_registered_dir_cleanups();
+        assert!(dir.exists() && !forget_dir_at_exit(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1276,23 +1434,6 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[test]
-    fn unix_dgram_passcred_accepts_same_uid_and_rejects_without_passcred() {
-        let (rx, tx) = UnixDatagram::pair().unwrap();
-        let mut buf = [0u8; 12];
-        let payload = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        // Without SO_PASSCRED, no SCM_CREDENTIALS arrives, so the datagram is rejected.
-        tx.send(&payload).unwrap();
-        assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
-        // With SO_PASSCRED enabled, a same-UID datagram is accepted intact.
-        enable_dgram_passcred(&rx).unwrap();
-        tx.send(&payload).unwrap();
-        assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), Some(12));
-        assert_eq!(buf, payload);
-        // Oversized (truncated) datagrams are rejected even from the same UID.
-        tx.send(&[0x55u8; 16]).unwrap();
-        assert_eq!(recv_same_uid_dgram(&rx, &mut buf).unwrap(), None);
-    }
 }
 
 #[cfg(test)]

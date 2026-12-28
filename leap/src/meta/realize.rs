@@ -63,12 +63,15 @@ impl RootKernels {
     /// The kernel of `key`'s environment: the waiting one, or for a root seen first a new one.
     fn take(&mut self, key: Option<u32>) -> crate::kernel::worker::BuildKernel {
         let Some(root) = key else { return self.waiting.remove(&None).expect("the module's kernel waits while a root's runs") };
-        let parent_pid = self.waiting.get(&None).and_then(|k| k.worker_pid());
         if let Some(mut kernel) = self.waiting.remove(&key) {
-            kernel.set_root_parent(parent_pid);
+            if kernel.is_unopened_root() {
+                let parent = self.waiting.get_mut(&None).and_then(|k| k.root_opener());
+                kernel.set_root_parent(parent);
+            }
             return kernel;
         }
-        crate::kernel::worker::BuildKernel::import_root(parent_pid, &self.sources, root, self.roots[&root].clone())
+        let parent = self.waiting.get_mut(&None).and_then(|k| k.root_opener());
+        crate::kernel::worker::BuildKernel::import_root(parent, &self.sources, root, self.roots[&root].clone())
     }
     /// Close open root kernel sessions (e.g. before `fork()`), keeping root descriptors so a later realization can
     /// reopen them.

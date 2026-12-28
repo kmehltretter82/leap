@@ -448,13 +448,10 @@ fn try_read_set_index(path: &Path, toolchain: &Hash, manifest_hash: &Hash, expec
     decode_set_index(&bytes, toolchain, manifest_hash, expected_len, 0).map(|(_, modules)| modules)
 }
 
-static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// A unique sibling path beside `target` for staging or retiring a directory.
 pub(crate) fn sibling_temp(target: &Path, tag: &str) -> PathBuf {
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = target.file_name().expect("a directory path").to_string_lossy();
-    target.with_file_name(format!("{name}.{tag}.{}.{seq}", std::process::id()))
+    target.with_file_name(format!("{name}.{tag}.{}", leap_sys::fs::unique_name()))
 }
 
 /// Move `target` aside to a unique sibling name and remove it so no reader ever sees a half-deleted directory.
@@ -1308,18 +1305,20 @@ impl DependencySet {
 
     /// Carry forward the earlier modules `earlier_ws`, which are not in the base set, whose direct imports all kept their
     /// earlier hashes (so by induction in topological import order every transitive import stayed unchanged): `in_base`
-    /// says of a module that the base set has it, and then whether it kept its own.
+    /// says of a module that the base set has it, and then whether it kept its own. The modules `waiting` for the kernel are
+    /// newer than their earlier artifacts, and neither those nor what imports them is carried.
     /// Shared by [`Self::try_update_incremental`] and [`crate::cli::Workspace::with_earlier`].
     pub(crate) fn carry_forward_workspace_modules(
         in_base: impl Fn(&str) -> Option<bool>,
         base_key: Hash,
         earlier_ws: &[(&Header, Hash)],
         built: Vec<(String, Hash)>,
+        waiting: &[String],
     ) -> Vec<(String, Hash)> {
         let earlier_ws_hashes: rustc_hash::FxHashMap<&str, Hash> =
             earlier_ws.iter().map(|(h, hash)| (h.module.as_str(), *hash)).collect();
         // The modules made, each with whether it kept its hash.
-        let mut kept: rustc_hash::FxHashMap<String, bool> = Default::default();
+        let mut kept: rustc_hash::FxHashMap<String, bool> = waiting.iter().map(|name| (name.clone(), false)).collect();
         for (name, hash) in &built {
             *kept.entry(name.clone()).or_default() |= earlier_ws_hashes.get(name.as_str()) == Some(hash);
         }
@@ -1351,6 +1350,7 @@ impl DependencySet {
         base_dir: &Path,
         stores: &[&Path],
         built_raw: &[(String, Hash)],
+        waiting: &[String],
         head: &Path,
     ) -> bool {
         if dir == base_dir || !Self::is_complete(dir) || !Self::is_complete(base_dir) {
@@ -1496,6 +1496,7 @@ impl DependencySet {
             base_key,
             &earlier_ws,
             built,
+            waiting,
         );
 
         let total = base_len + made.len();
@@ -2928,6 +2929,7 @@ mod tests {
                 base.toolchain_key(),
                 &earlier_ws,
                 built.to_vec(),
+                &[],
             );
             drop(earlier);
             DependencySet::update(slow_dir, &base, &[&store], &made, &head);
@@ -2946,6 +2948,7 @@ mod tests {
             &base_dir,
             &[&store],
             &initial_ws,
+            &[],
             &head,
         ));
         assert_eq!(std::fs::metadata(&idx_path).unwrap().ino(), ino1);
@@ -2958,6 +2961,7 @@ mod tests {
             &base_dir,
             &[&store],
             &step2_built,
+            &[],
             &head,
         ));
         assert_matches_slow(&set_dir, &slow_dir, &step2_built);
@@ -2977,6 +2981,7 @@ mod tests {
             &base_dir,
             &[&store],
             &step3_built,
+            &[],
             &head,
         ));
         assert_matches_slow(&set_dir, &slow_dir, &step3_built);
@@ -2989,6 +2994,7 @@ mod tests {
             &base_dir,
             &[&store],
             &[("Ws.B".into(), ws_b3), ("Ws.A".into(), ws_a)],
+            &[],
             &head,
         ));
         let ws_b4 = make_art("Ws.B", base_key, vec!["Ws.A"], b"b-v4");
@@ -2998,6 +3004,7 @@ mod tests {
             &base_dir,
             &[&store],
             &step4_built,
+            &[],
             &head,
         ));
         assert_matches_slow(&set_dir, &slow_dir, &step4_built);
@@ -3012,6 +3019,7 @@ mod tests {
             &base_dir,
             &[&store],
             &step5_built,
+            &[],
             &head,
         ));
         assert_matches_slow(&set_dir, &slow_dir, &step5_built);
@@ -3020,6 +3028,15 @@ mod tests {
         assert!(after_drop.modules.iter().any(|m| m.header.module == "Ws.A" && m.hash == ws_a2));
         assert!(!after_drop.modules.iter().any(|m| m.header.module == "Ws.B"));
         assert!(!crate::artifact::path(&set_dir.join("artifacts"), &ws_b4).exists());
+
+        // 5. A module that waits for the kernel: neither its earlier artifact nor what imports it is carried.
+        let ws_b5 = make_art("Ws.B", base_key, vec!["Ws.A"], b"b-v5");
+        let ws_c = make_art("Ws.C", base_key, vec![], b"c");
+        let step6_built = vec![("Ws.A".into(), ws_a2), ("Ws.B".into(), ws_b5), ("Ws.C".into(), ws_c)];
+        assert!(DependencySet::try_update_incremental(&set_dir, &base_dir, &[&store], &step6_built, &[], &head));
+        assert!(DependencySet::try_update_incremental(&set_dir, &base_dir, &[&store], &[], &["Ws.A".into()], &head));
+        let names: Vec<String> = DependencySet::load(&set_dir).modules[base.modules.len()..].iter().map(|m| m.header.module.clone()).collect();
+        assert_eq!(names, ["Ws.C"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

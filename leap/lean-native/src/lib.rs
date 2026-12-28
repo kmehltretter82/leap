@@ -3,6 +3,10 @@
 //! `rust-lld`), pinned with it.
 #![forbid(unsafe_code)]
 pub mod emit;
+pub mod exe;
+pub mod exe_build;
+pub mod exe_lean_h;
+pub mod exe_meta;
 
 use lean_rt::images::Images;
 use lean_rt::obj::*;
@@ -66,7 +70,7 @@ pub fn build_env(images: &Images, image_hash: &dyn Fn(&str, &Path) -> Result<[u8
         let key = hex(&h.finalize().as_bytes()[..16]);
         let obj = objects_dir.join(format!("{key}.o"));
         if !used(&obj) {
-            let ll = work.join(format!("{key}-{}.ll", std::process::id()));
+            let ll = work.join(format!("{key}-{}.ll", leap_sys::fs::unique_name()));
             std::fs::write(&ll, ll_text).map_err(|e| e.to_string())?;
             jobs.push((name.clone(), ll, obj.clone()));
         }
@@ -152,7 +156,7 @@ pub fn export_code(decls: &[Ref<'_, IrDecl>], exports: &[(Ref<'_, lean_rt::views
 pub fn build_exports(code: &ExportCode, dir: &Path, lib: &Path) -> Result<(), String> {
     let bin = tools();
     let obj = object(&bin, &code.ll, &code.key, dir)?;
-    let tmp = lib.with_extension(format!("so.tmp{}", std::process::id()));
+    let tmp = lib.with_extension(format!("so.tmp{}", leap_sys::fs::unique_name()));
     let mut cmd = Command::new(bin.join("rust-lld"));
     #[cfg(target_os = "macos")]
     cmd.args([
@@ -173,7 +177,7 @@ fn object(bin: &Path, ll: &str, key: &str, dir: &Path) -> Result<PathBuf, String
     let [objects_dir, work] = folders(dir);
     let obj = objects_dir.join(format!("{key}.o"));
     if !used(&obj) {
-        let file = work.join(format!("{key}-{}.ll", std::process::id()));
+        let file = work.join(format!("{key}-{}.ll", leap_sys::fs::unique_name()));
         std::fs::write(&file, ll).map_err(|e| e.to_string())?;
         compile_llc(bin, LLC_FAST, &file, &obj)?;
     }
@@ -335,7 +339,7 @@ pub fn run(cmd: &mut Command) -> Result<(), String> {
 /// `frame_pointers` (a profiling library's, for perf's call graphs through native code).
 pub fn compile(bin: &Path, ll: &Path, obj: &Path, frame_pointers: bool) -> Result<(), String> {
     let bc = ll.with_extension("bc");
-    let tmp = obj.with_extension(format!("o.tmp{}", std::process::id()));
+    let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
     run(Command::new(bin.join("opt")).args(OPT).arg(ll).arg("-o").arg(&bc))?;
     run(Command::new(bin.join("llc")).args(LLC).args(frame_pointers.then_some("-frame-pointer=all")).arg(&bc).arg("-o").arg(&tmp))?;
     std::fs::rename(&tmp, obj).map_err(|e| e.to_string())?;
@@ -347,7 +351,7 @@ pub fn compile(bin: &Path, ll: &Path, obj: &Path, frame_pointers: bool) -> Resul
 
 /// Compile LLVM IR `ll` directly to `obj` with `llc` (no `opt` pass), through a temporary next to it.
 fn compile_llc(bin: &Path, flags: &[&str], ll: &Path, obj: &Path) -> Result<(), String> {
-    let tmp = obj.with_extension(format!("o.tmp{}", std::process::id()));
+    let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
     run(Command::new(bin.join("llc")).args(flags).arg(ll).arg("-o").arg(&tmp))?;
     std::fs::rename(&tmp, obj).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(ll);
@@ -358,13 +362,11 @@ fn compile_llc(bin: &Path, flags: &[&str], ll: &Path, obj: &Path) -> Result<(), 
 /// through a temporary next to it. A profiling library (`profile`) keeps its symbol table for perf; any other has none
 /// (the loader needs only the dynamic symbols), so that the file is the code and data it maps.
 pub fn link(bin: &Path, work: &Path, symbols: &[String], prims: &[(String, String)], objects: &[PathBuf], lib: &Path, profile: bool) -> Result<(), String> {
-    static LINKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = LINKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let ll = work.join(format!("index-{}-{n}.ll", std::process::id()));
+    let ll = work.join(format!("index-{}.ll", leap_sys::fs::unique_name()));
     std::fs::write(&ll, emit::emit_index(symbols, prims)).map_err(|e| e.to_string())?;
     let index = ll.with_extension("o");
     compile_llc(bin, LLC_INDEX, &ll, &index)?;
-    let tmp = lib.with_extension(format!("so.tmp{}-{n}", std::process::id()));
+    let tmp = lib.with_extension(format!("so.tmp{}", leap_sys::fs::unique_name()));
     let mut cmd = Command::new(bin.join("rust-lld"));
     #[cfg(target_os = "macos")]
     {

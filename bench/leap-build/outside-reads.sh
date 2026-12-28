@@ -67,6 +67,7 @@ printf 'import Ways.Linter\ndef x_linter : Nat := 1\n' > Ways/By_linter.lean
 printf 'import Ways.Start\ndef x_start : Nat := 1\n' > Ways/By_start.lean
 printf 'axiom two : 1 = 2\n' > Ways/By_axiom.lean
 printf 'theorem small : 10 < 11 := by native_decide\n' > Ways/By_evaluation.lean
+printf 'import Std.Tactic.BVDecide\ntheorem bits (x y : BitVec 16) (h : x &&& y = 0xffff#16) : x = 0xffff#16 := by bv_decide\n' > Ways/By_solver.lean
 printf 'theorem plain : 1 + 1 = 2 := rfl\n' > Ways/Plain.lean
 ls Ways | sed 's/\.lean$//; s/^/import Ways./' > Ways.lean
 HOME=$w/home OUTSIDE_READS=1 python3 -B "$here/outside_reads.py" "$leap" "$w/p" "$@" | tee "$w/found"
@@ -90,6 +91,7 @@ By_metadata System.FilePath.metadata
 By_environment IO.getEnv
 By_process IO.Process.spawn
 By_c C code
+By_solver IO.Process.spawn
 By_clock IO.monoNanosNow
 By_random IO.getRandomBytes
 By_kernel an answer of the kernel
