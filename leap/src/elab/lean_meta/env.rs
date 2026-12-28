@@ -1625,6 +1625,10 @@ pub struct Exts {
     next_scope_view: usize,
     /// Incremented whenever `select_scope_ops` changes visibility of existing `scope_log` entries.
     scope_vis_gen: usize,
+    /// For each `select_scope_ops` transition `g -> g + 1` in the current view, the first `scope_log` index
+    /// whose visibility changed. Any `scope_bases` entry at `pos <= first` for every transition between `g1`
+    /// and `g2` has an unchanged `scope_log[..pos]` prefix and remains reusable across generations.
+    scope_vis_first: Shared<Vec<usize>>,
     /// Saved states of scoped extensions at earlier `ScopePoint`s that live `Version`s still reference.
     scope_snapshots: Shared<FxHashMap<(usize, ScopePoint), State>>,
     /// Base states `(scope_seen, scope_vis_gen, state)` of scoped extensions captured lazily before advancing
@@ -2079,6 +2083,14 @@ impl Exts {
 
     fn has_scope_base_zero(&self, i: usize) -> bool {
         self.scope_bases.get(&i).is_some_and(|entries| entries.iter().any(|&(p, _, _)| p == 0))
+    }
+
+    fn scope_prefix_unchanged(&self, pos: usize, g1: usize, g2: usize) -> bool {
+        if pos == 0 || g1 == g2 {
+            return true;
+        }
+        let (lo, hi) = if g1 < g2 { (g1, g2) } else { (g2, g1) };
+        hi <= self.scope_vis_first.len() && self.scope_vis_first[lo..hi].iter().all(|&first| pos <= first)
     }
 
     fn record_scope_base(&mut self, i: usize, pos: usize, state: &State) {
@@ -12885,6 +12897,7 @@ fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.scope_seen.clear();
     rt.host.exts.scope_view = rt.host.exts.alloc_scope_view();
     rt.host.exts.scope_vis_gen = 0;
+    rt.host.exts.scope_vis_first.clear();
     rt.host.exts.scope_snapshots.clear();
     rt.host.exts.scope_bases.clear();
     rt.host.exts.live_scope_points.clear();
@@ -13168,13 +13181,12 @@ fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: Sco
     if let Some(snap) = rt.host.exts.scope_snapshots.get(&(i, target)).cloned() {
         return Ok(snap);
     }
-    let mut best: Option<(usize, State)> = if target.2 == cur_vis_gen && seen <= target_len {
-        Some((seen, s.clone()))
-    } else if seen == 0 {
-        Some((0, s.clone()))
-    } else {
-        None
-    };
+    let mut best: Option<(usize, State)> =
+        if seen <= target_len && rt.host.exts.scope_prefix_unchanged(seen, cur_vis_gen, target.2) {
+            Some((seen, s.clone()))
+        } else {
+            None
+        };
     if let Some(lb) = rt.host.exts.layered_bases.get(&i)
         && lb.base.seen == 0
         && best.is_none()
@@ -13183,7 +13195,10 @@ fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: Sco
     }
     if let Some(entries) = rt.host.exts.scope_bases.get(&i) {
         for &(pos, g, ref st) in entries {
-            if pos <= target_len && (pos == 0 || g == target.2) && best.as_ref().is_none_or(|&(p, _)| pos > p) {
+            if pos <= target_len
+                && rt.host.exts.scope_prefix_unchanged(pos, g, target.2)
+                && best.as_ref().is_none_or(|&(p, _)| pos > p)
+            {
                 best = Some((pos, st.clone()));
             }
         }
@@ -13280,6 +13295,7 @@ pub(super) fn select_scope_ops(exts: &mut Exts, visibility: &dyn Fn(RecordLayer)
     for logged in &mut exts.scope_log[first..] {
         if let Some(visible) = visibility(logged.layer) { logged.visible = visible; }
     }
+    exts.scope_vis_first.push(first);
     exts.scope_vis_gen = exts.scope_vis_gen.wrapping_add(1);
     exts.clear_envs();
     Some(first)
