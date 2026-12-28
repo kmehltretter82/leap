@@ -27,7 +27,7 @@ work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
-MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After"]
+MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "HiddenAgain"]
 
 
 def build(keep, every=None):
@@ -126,14 +126,16 @@ def one_file():
 failed = [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third), ("every proof given back", fourth))
           for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
-idle = [m for m in MODULES if not children[m]]
+# The proofs of HiddenAgain are short: they have children only when every proof has.
+idle = [m for m in MODULES if not (all_children if m == "HiddenAgain" else children)[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
-# Every child answers, but for the one that crashes, and the proofs in Outside that write a file or a cell or run a program.
+# Every child answers, but for the one that crashes, the one that asks the kernel, and the proofs in Outside that write a
+# file or a cell or run a program.
 for m in MODULES:
     answered, again, _ = outcomes[m]
-    crashed = int(m == "Crash")
+    crashed = int(m in ("Crash", "Waiting"))
     if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
     if given_back[m][0]: failed.append(f"{m}: {given_back[m][0]} children answered that were to give their proofs back")
 if wrong := interrupted(): failed.append(wrong)

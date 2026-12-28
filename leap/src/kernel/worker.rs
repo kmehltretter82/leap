@@ -1524,6 +1524,13 @@ impl BuildKernel {
         found
     }
 
+    /// Whether the kernel has checked all of `cs` in the current branch and nothing waits to be checked again.
+    pub(crate) fn has_checked(&self, st: &Store, env: &Env, cs: &[&Const]) -> bool {
+        let Self::Background(w) = self else { return false };
+        w.pending.is_empty() && w.absent.is_empty() && w.kept.parked.is_empty()
+            && w.kept.unchecked(st, cs, Declarations::branch(env, w.branch.as_ref(), w.own_from)).is_empty()
+    }
+
     /// A synchronous request can demand a preceding proof while a later
     /// header still owns the live elaborator. Its signature is installed.
     /// Its auxiliaries are checked in that same ordered batch and bind to

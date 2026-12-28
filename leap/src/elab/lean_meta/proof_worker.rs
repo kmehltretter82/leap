@@ -1174,7 +1174,10 @@ impl Owners {
         m.select_kernel_branch();
         if m.kernel.is_none() { return Ok(()); }
         let header: Vec<_> = queued.into_iter().filter_map(|n| m.branch_installation(n)).map(|i| m.env.at(&m.st, i as usize)).collect();
-        m.kernel.as_mut().expect("a kernel").submit_proof(&mut m.st, &m.env, &header, &[], &[])
+        let kernel = m.kernel.as_mut().expect("a kernel");
+        // Submitting them again would take back what the running proof had the kernel decide.
+        if kernel.has_checked(&m.st, &m.env, &header) { return Ok(()); }
+        kernel.submit_proof(&mut m.st, &m.env, &header, &[], &[])
     }
 
     fn advance(rt: &mut Runtime, demand: Demand) -> Result<()> {
