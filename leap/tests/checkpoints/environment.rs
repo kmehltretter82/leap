@@ -9727,3 +9727,13 @@ fn a_library_with_a_lean_plugin_builds() {
         }
     }
 }
+
+/// Environments saved across top-level commands (in an `IO.Ref`, raw or modified on an unrelated
+/// extension) and across `open ... in` / top-level `open` keep their own scoped extension states.
+#[test]
+fn saved_env_scope_snapshot_across_commands() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/saved_env_scope_snapshot_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/saved_env_scope_snapshot_use.lean")),
+    ]);
+}
