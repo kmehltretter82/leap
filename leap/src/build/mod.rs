@@ -145,8 +145,8 @@ pub struct Targets<'a> {
     pub no_user_cache: bool,
     /// `--load-dynlib FILE`: extra dynamic libraries loaded globally before elaboration (`lean --setup`).
     pub dynlibs: Vec<std::path::PathBuf>,
-    /// `--proof-times DIR`: the times of each module's proofs, which the workspace's last build left and this one
-    /// leaves ([`proof_times`]). Without them every proof runs in its module's process.
+    /// `--proof-times DIR`: the times of each module's proofs, which the workspace's last build, or `lean` on
+    /// the file, left and this one leaves ([`proof_times`]). Without them every proof runs in its module's process.
     pub proof_times: Option<&'a std::path::Path>,
 }
 

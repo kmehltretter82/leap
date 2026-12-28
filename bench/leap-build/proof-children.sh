@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A module's long proofs in child processes: the project proof-children/ built from scratch without recorded proof
 # times, where every proof runs in place, and again with the times of that build, where the long ones get children,
-# with a child for every proof, and with children that all give their proofs back.
+# with a child for every proof, and with children that all give their proofs back. Then one file checked twice by `lean`.
 # Exit codes, messages, artifacts and effects outside the build have to agree.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -102,6 +102,27 @@ def interrupted():
     if again.returncode: return f"the build after an interrupted one:\n{again.stdout}{again.stderr}"
 
 
+def one_file():
+    """What is wrong when `lean` checks one file: the first check leaves the times, and the next has children."""
+    file = f"{project}/Proofs/Reverse.lean"
+    text = open(file).read()
+    shutil.rmtree(times)
+    shutil.rmtree(f"{os.environ['HOME']}/.cache/leap/lane-slots", ignore_errors=True)
+    seen, outputs = [], []
+    for k in range(2):
+        with open(file, "w") as f: f.write(f"{text}\ntheorem checked{k} : True := trivial\n")
+        run = subprocess.Popen([f"{work}/bin/leap", "env", "lean", "Proofs/Reverse.lean"], cwd=project, stdout=open(f"{work}/check", "w"), stderr=subprocess.STDOUT)
+        most = 0
+        while run.poll() is None:
+            most = max(most, len(processes()))
+            time.sleep(0.005)
+        seen.append(most)
+        outputs.append((run.returncode, open(f"{work}/check").read()))
+    open(file, "w").write(text)
+    if outputs[0] != outputs[1]: return f"a file checked in place and with children:\n{outputs[0]}\n{outputs[1]}"
+    if seen[1] <= seen[0]: return f"a file checked again had no children (processes: {seen})"
+
+
 failed = [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third), ("every proof given back", fourth))
           for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
@@ -116,6 +137,7 @@ for m in MODULES:
     if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
     if given_back[m][0]: failed.append(f"{m}: {given_back[m][0]} children answered that were to give their proofs back")
 if wrong := interrupted(): failed.append(wrong)
+if wrong := one_file(): failed.append(wrong)
 print("children:", children, "at most:", all_children, "outcomes:", outcomes)
 if failed: sys.exit("\n\n".join(failed))
 PY
