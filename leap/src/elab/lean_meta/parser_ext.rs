@@ -1060,6 +1060,120 @@ pub(super) fn add_parser_entry_direct<C: Core>(
     }
 }
 
+/// The collectors built by Lean.Parser.Basic. The two compositions in
+/// andthenInfo are also used by orelseInfo, sepByInfo and sepBy1Info.
+#[derive(Clone, Copy)]
+pub(super) struct Collectors {
+    tokens: u32,
+    kinds: u32,
+    node: u32,
+    symbol: u32,
+    unicode: u32,
+    empty_tokens: [u32; 3],
+    empty_kinds: [u32; 2],
+    doc_kinds: u32,
+    verso: u32,
+}
+
+impl Collectors {
+    pub(super) fn lookup<C: Core>(rt: &Rt<H<C>>) -> Option<Self> {
+        Some(Self {
+            tokens: rt.find_str("Lean.Parser.andthenInfo._lam_1")?,
+            kinds: rt.find_str("Lean.Parser.andthenInfo._lam_0")?,
+            node: rt.find_str("Lean.Parser.nodeInfo._lam_0")?,
+            symbol: rt.find_str("Lean.Parser.symbolInfo._lam_0")?,
+            unicode: rt.find_str("Lean.Parser.unicodeSymbolInfo._lam_0")?,
+            empty_tokens: [
+                rt.find_str("Lean.Parser.epsilonInfo._lam_0._boxed")?,
+                rt.find_str("Lean.Parser.Command.commentBody._lam_0._boxed")?,
+                rt.find_str("Lean.Doc.Parser.documentInfo._lam_1._boxed")?,
+            ],
+            empty_kinds: [
+                rt.find_str("Lean.Parser.epsilonInfo._lam_1._boxed")?,
+                rt.find_str("Lean.Parser.Command.commentBody._lam_1._boxed")?,
+            ],
+            doc_kinds: rt.find_str("Lean.Doc.Parser.documentInfo._lam_0")?,
+            verso: rt.find_str("Lean.Parser.Command.versoCommentBody._lam_0")?,
+        })
+    }
+
+    /// The parser keeps both collectors, including every repeated token. During
+    /// registration, addTokenConfig ignores existing tokens and inserting a
+    /// kind again is idempotent. Visit shared subtrees once per table update.
+    /// No state is changed unless both walks consist entirely of these operations.
+    fn contributions(self, parser: Ref<'_>) -> Option<(Obj<List<Str>>, Obj<lean_rt::view::Array<Any>>)> {
+        let [info, _] = parser.children_slice() else { return None };
+        let [tokens, kinds, _] = info.children_slice() else { return None };
+        let mut seen = FxHashSet::default();
+        let mut todo = vec![*tokens];
+        let mut strings = Vec::new();
+        // Composition applies capture 0 first, but cons places capture 1's
+        // tokens in front. Keep the order seen by the token table, including
+        // the first invalid symbol.
+        while let Some(c) = todo.pop() {
+            if !seen.insert(c.addr()) { continue; }
+            let (f, arity, _) = c.closure_info()?;
+            match (arity, c.children_slice()) {
+                (1, []) if self.empty_tokens.contains(&f) => {}
+                (3, [right, left]) if f == self.tokens => {
+                    todo.push(*right);
+                    todo.push(*left);
+                }
+                (2, [token]) if f == self.symbol => strings.push(token.downcast::<Str>().ok()?.to_owned()),
+                (3, [ascii, token]) if f == self.unicode => {
+                    strings.push(token.downcast::<Str>().ok()?.to_owned());
+                    strings.push(ascii.downcast::<Str>().ok()?.to_owned());
+                }
+                _ => return None,
+            }
+        }
+        seen.clear();
+        // Kinds use ordinary application order. A node inserts its own name
+        // after the inner collector has run.
+        let mut stack = vec![(*kinds, false)];
+        let mut updates = Vec::new();
+        let empty = Obj::closure(self.empty_kinds[0], 1);
+        while let Some((c, insert)) = stack.pop() {
+            if insert {
+                // Keep nodeInfo's insertion, without calling its child a second time.
+                updates.push(Obj::closure_of(self.node, 3, vec![empty.clone(), c.to_owned()]));
+                continue;
+            }
+            if !seen.insert(c.addr()) { continue; }
+            let (f, arity, _) = c.closure_info()?;
+            match (arity, c.children_slice()) {
+                (1, []) if self.empty_kinds.contains(&f) => {}
+                // documentInfo inserts a fixed set. versoCommentBody additionally
+                // inserts parseFailureKind after calling its captured collector.
+                (1, []) if f == self.doc_kinds => updates.push(c.to_owned()),
+                (2, [doc]) if f == self.verso && doc.closure_info() == Some((self.doc_kinds, 1, 0)) => {
+                    updates.push(c.to_owned());
+                }
+                (3, [right, left]) if f == self.kinds => {
+                    stack.push((*left, false));
+                    stack.push((*right, false));
+                }
+                (3, [inner, name]) if f == self.node => {
+                    stack.push((*name, true));
+                    stack.push((*inner, false));
+                }
+                _ => return None,
+            }
+        }
+        Some((Obj::list_of(strings.into_iter()), Obj::array_of(updates.into_iter())))
+    }
+}
+
+lean_rt::prim! {
+    /// Lean.Parser.addBuiltinParser, during toolchain initialization.
+    fn add_builtin_parser[C: Core](rt: H<C>) for lean_rt::overrides::AddBuiltinParser => (cat, decl, leading, parser, prio, world) -> Obj<lean::EstOut<Any, Any, Any>> {
+        if let Some((tokens, kinds)) = rt.host.parser_collectors.and_then(|c| c.contributions(parser.borrow())) {
+            return lean_rt::calls::add_builtin_parser(rt, cat, decl, leading, parser, prio, tokens, kinds.borrow(), world);
+        }
+        rt.fallback_fn((cat, decl, leading, parser, prio, world))
+    }
+}
+
 lean_rt::prim! {
     /// `Lean.Parser.ParserExtension.addEntryImpl`.
     fn parser_add_entry[C: Core](rt: H<C>) for lean_rt::overrides::ParserExtensionAddEntryImpl => (state, entry) -> Obj<ParserExtensionState> {
@@ -1093,6 +1207,7 @@ lean_rt::prim! {
 }
 
 pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
+    rt.over_sig(add_builtin_parser::<C>());
     rt.over_sig(parser_add_entry::<C>());
     rt.over_sig(syntax_node_kind_set_insert::<C>());
     rt.over_sig(token_map_insert::<C>());
@@ -1161,6 +1276,91 @@ mod tests {
             }
             _ => false,
         }
+    }
+
+    #[test]
+    fn builtin_collectors_preserve_first_occurrence_order_and_reject_unknown_code() {
+        let f = Collectors { tokens: 1, kinds: 2, node: 3, symbol: 4, unicode: 5, empty_tokens: [6, 8, 12], empty_kinds: [7, 13], doc_kinds: 9, verso: 10 };
+        let parser = |tokens, kinds| Obj::ctor(0, [Obj::ctor(0, [tokens, kinds, Obj::scalar(0)], 0), Obj::scalar(0)], 0);
+        let seq = |id, left, right| Obj::closure_of(id, 3, vec![right, left]);
+        let node = |inner, name| Obj::closure_of(f.node, 3, vec![inner, Obj::<Name>::of_str(name).erase()]);
+        let empty = Obj::closure(f.empty_kinds[0], 1);
+        let arrow = Obj::closure_of(f.unicode, 3, vec![Obj::string("->"), Obj::string("→")]);
+        let bad = Obj::closure_of(f.symbol, 2, vec![Obj::string("")]);
+        let tokens = seq(f.tokens, arrow.clone(), seq(f.tokens, bad, arrow));
+        let shared = node(empty.clone(), "inner");
+        let kinds = seq(f.kinds, node(shared.clone(), "left"), node(shared, "right"));
+        let p = parser(tokens.clone(), kinds.clone());
+        let (ts, ks) = f.contributions(p.borrow()).unwrap();
+        assert_eq!(ts.borrow().iter().map(|t| t.as_str()).collect::<Vec<_>>(), ["→", "->", ""]);
+        assert_eq!(ks.borrow().len(), 3);
+        for (k, name) in ks.borrow().iter().zip(["inner", "right", "left"]) {
+            let [inner, kind] = k.children_slice() else { panic!("expected node collector") };
+            assert_eq!(inner.closure_info(), Some((f.empty_kinds[0], 1, 0)));
+            assert!(lean_rt::name::eq(kind.downcast::<Name>().unwrap(), Obj::<Name>::of_str(name).borrow()));
+        }
+        let custom = Obj::closure(11, 1);
+        assert!(f.contributions(parser(seq(f.tokens, tokens.clone(), custom.clone()), kinds).borrow()).is_none());
+        assert!(f.contributions(parser(tokens, node(custom, "other")).borrow()).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires LEAP_LEAN_PATH with the matching LeapMeta image"]
+    fn builtin_collectors_match_the_parser_ir() {
+        if let Ok(version) = std::env::var("LEAP_TEST_LEAN_VERSION") {
+            lean_rt::patches::set_active_version(&version).unwrap();
+        }
+        std::thread::Builder::new().stack_size(crate::stack::STACK_BYTES).spawn(|| {
+            super::super::set_imports(&["Lean".into()]);
+            let mut layer = super::super::Meta::<crate::meta::Meta>::load().expect("meta image");
+            let rt = &mut layer.rt;
+            let f = Collectors::lookup(rt).unwrap();
+            for name in ["Lean.Parser.Command.declaration", "Lean.Parser.Command.recallCmd", "Lean.Parser.Term.letrec"] {
+                let id = rt.find_str(name).unwrap();
+                let parser = rt.call_objs(id, Vec::new()).unwrap();
+                let (tokens, kinds) = f.contributions(parser.borrow()).expect(name);
+                let parts = lean_rt::calls::parser_info_parts(rt, parser.clone()).unwrap();
+                let distinct = |ts: Ref<'_, List<Str>>| {
+                    let mut seen = FxHashSet::default();
+                    ts.iter().filter(|t| seen.insert(t.as_str())).map(|t| t.as_str().to_owned()).collect::<Vec<_>>()
+                };
+                assert_eq!(distinct(tokens.borrow()), distinct(parts.borrow().snd().fst()), "{name}");
+                let original = parser.borrow().field(0).field(1).to_owned();
+                let initial = empty_phm::<Name, Any>();
+                let expected = rt.apply_objs(original, [initial.clone().erase()]).unwrap().downcast::<PhmNode<Name, Any>>().unwrap();
+                let mut actual = initial.erase();
+                for k in kinds.borrow().iter() {
+                    actual = rt.apply_objs(k.to_owned(), [actual]).unwrap();
+                }
+                let actual = actual.downcast::<PhmNode<Name, Any>>().unwrap();
+                assert!(same_phm(expected.borrow(), actual.borrow(), &|a,b| a.same(b)), "{name}");
+            }
+            // Category validation precedes token validation. Exercise the original
+            // registration and the override with the same invalid parser.
+            use lean_rt::typed::Erased;
+            let symbol = rt.find_str("Lean.Parser.symbolNoAntiquot").unwrap();
+            let bad = rt.call_objs(symbol, vec![Obj::string("")]).unwrap();
+            assert!(f.contributions(bad.borrow()).is_some());
+            let ir = rt.ir_fn::<lean_rt::overrides::AddBuiltinParser>().unwrap();
+            let id = rt.find_str("Lean.Parser.addBuiltinParser").unwrap();
+            let register = rt.typed_fn::<
+                (Obj<Name>, Obj<Name>, bool, Obj<Any>, Obj<Nat>, Erased),
+                Obj<lean::EstOut<Any, Any, Any>>,
+            >(id);
+            let error = |out: Obj<lean::EstOut<Any, Any, Any>>| {
+                let lean::EstOutView::Error(e) = out.borrow().view() else { panic!("expected registration error") };
+                e.field0().field(0).str().to_owned()
+            };
+            assert!(rt.host.parser_collectors.is_none());
+            rt.host.parser_collectors = Some(f);
+            for (category, message) in [("undefinedCategory", "unknown parser category"), ("term", "invalid empty symbol")] {
+                let args = || (Obj::<Name>::of_str(category), Obj::<Name>::of_str("badSymbol"), true, bad.clone(), Obj::<Nat>::small(1), Erased);
+                let reference = error(rt.call_ir_sig(ir, args()).unwrap());
+                assert!(reference.contains(message), "{reference}");
+                assert_eq!(error(rt.call_fn(register, args()).unwrap()), reference);
+            }
+            rt.host.parser_collectors = None;
+        }).unwrap().join().unwrap();
     }
 
     #[test]

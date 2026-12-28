@@ -368,15 +368,23 @@ fn partition_dependency_set(
 }
 
 /// Where Lean looks for the `.olean` of `module`, whether it is there or not (`findOLean`).
-pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
-    let dir = find_root(crate::name::module_parts(module).next().unwrap_or(module), search_path, built)?;
+/// Where Lean looks for a module with extension `ext` (`Lean/Util/Path.lean:findWithExt` — used by both
+/// `findOLean` and `findLean`): the first directory of `search_path` containing `root/` or `root.{ext}`,
+/// or listed in `built` (leap's virtual `.olean` roots), joined with the module's relative path whether or
+/// not the target file itself exists.
+pub(crate) fn find_with_ext(module: &str, ext: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
+    let dir = find_root_with_ext(crate::name::module_parts(module).next().unwrap_or(module), ext, search_path, built)?;
     // Lean's `/` on paths: an entry that ends in one keeps it.
-    Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, "olean").display())))
+    Some(PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, ext).display())))
 }
 
-/// Where Lean looks for the modules of the root `root` (`findRootWithExt`): the first directory of `search_path` that has anything of
-/// it, or would have, were leap's builds in `.olean` files (`built`).
-pub(crate) fn find_root<'a>(root: &str, search_path: &'a [String], built: &[String]) -> Option<&'a str> {
+pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String]) -> Option<PathBuf> {
+    find_with_ext(module, "olean", search_path, built)
+}
+
+/// Where Lean looks for the modules of the root `root` with extension `ext` (`findRootWithExt`): the first
+/// directory of `search_path` that has anything of it, or would have, were leap's builds in `.olean` files (`built`).
+pub(crate) fn find_root_with_ext<'a>(root: &str, ext: &str, search_path: &'a [String], built: &[String]) -> Option<&'a str> {
     search_path.iter().map(String::as_str).find(|dir| {
         // Match Lean's `System.FilePath.join`: an empty `LEAN_PATH` entry joins as `/{name}`, never relative to CWD.
         let join = |name: &str| {
@@ -386,13 +394,17 @@ pub(crate) fn find_root<'a>(root: &str, search_path: &'a [String], built: &[Stri
                 Path::new(dir).join(name)
             }
         };
-        join(root).is_dir() || join(&format!("{root}.olean")).exists() || built.iter().any(|b| b == dir)
+        join(root).is_dir() || join(&format!("{root}.{ext}")).exists() || built.iter().any(|b| b == dir)
     })
 }
 
+pub(crate) fn find_root<'a>(root: &str, search_path: &'a [String], built: &[String]) -> Option<&'a str> {
+    find_root_with_ext(root, "olean", search_path, built)
+}
+
 /// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
-/// built in leap's dependency set (`modules.txt`). Called only on the missing-import error path.
-fn built_root_dirs(ws_roots: Option<&WorkspaceRootIndex>, root: &str) -> Vec<String> {
+/// built in leap's dependency set (`modules.txt`).
+pub(crate) fn built_root_dirs(ws_roots: Option<&WorkspaceRootIndex>, root: &str) -> Vec<String> {
     let Some(ws) = ws_roots else { return Vec::new() };
     let Ok(modules_txt) = std::fs::read_to_string(ws.ws_set_dir.join("modules.txt")) else {
         return Vec::new();

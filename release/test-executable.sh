@@ -216,8 +216,15 @@ TOML
     cat cached-dep.log >&2
     exit 1
   fi
-  grep -Fq 'warning: Main: using the launcher because dependency dep is cached without C output' cached-dep.log
-  launcher
+  if [ "$(uname -s)" = Linux ]; then
+    # Direct-LLVM builds native executables directly over cached dependency artifacts without
+    # rebuilding them or requiring C output.
+    if launcher; then echo 'expected native executable over cached dependency on Linux' >&2; exit 1; fi
+    test ! -e .lake/leap/executables/sources
+  else
+    grep -Fq 'warning: Main: using the launcher because dependency dep is cached without C output' cached-dep.log
+    launcher
+  fi
   test "$("$file")" = '1'
 )
 (
@@ -299,7 +306,13 @@ LEAN
     if launcher; then echo 'expected native external code' >&2; exit 1; fi
     test "$(PATH=/nonexistent "$file")" = "$((84+n))"
   done
-  grep -q '"test_result"' .lake/leap/executables/sources/*/record.json
+  if [ "$(uname -s)" = Linux ]; then
+    test ! -e .lake/leap/executables/sources
+    nm .lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Base.llvm.o >base.syms
+    grep -q ' T test_result$' base.syms
+  else
+    grep -q '"test_result"' .lake/leap/executables/sources/*/record.json
+  fi
   echo 'extern void lean_load_plugin(void); void load(void) { lean_load_plugin(); }' >loader.c
   PATH=/nonexistent "$kit/bin/clang" -c loader.c -o extra.o
   build foreign >external.log 2>&1 || { cat external.log; exit 1; }
@@ -433,7 +446,11 @@ TOML
   file=.lake/build/bin/exe_a
   if launcher; then echo 'expected native exe_a' >&2; exit 1; fi
   test "$("$file")" = 'A:shared-v1'
-  shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.c.o.export"
+  if [ "$(uname -s)" = Linux ]; then
+    shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.llvm.o"
+  else
+    shared_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/Shared.c.o.export"
+  fi
   test -f "$shared_o"
   stamp1=$(stat -c'%i %Y %y' "$shared_o")
   build exe_b
@@ -472,7 +489,11 @@ LEAN
   file=.lake/build/bin/mod_exe
   if launcher; then echo 'expected native mod_exe' >&2; exit 1; fi
   test "$("$file")" = mod-ok
-  meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.c.o.export"
+  if [ "$(uname -s)" = Linux ]; then
+    meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.llvm.o"
+  else
+    meta_o=".lake/leap/executables/$LEAP_TEST_PATCH/objects/MetaLoader.c.o.export"
+  fi
   test -f "$meta_o"
   meta_stamp=$(stat -c'%i %Y %y' "$meta_o")
   build leg_exe >leg_loader.log 2>&1 || { cat leg_loader.log; exit 1; }
