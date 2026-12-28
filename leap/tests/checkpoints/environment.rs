@@ -9660,3 +9660,70 @@ fn lake_builds_of_another_packages_module_are_not_taken() {
         assert!(says(&stock) && says(&ours), "{case}: {stock}\n{ours}");
     }
 }
+
+/// A library with a Lean plugin or a Lean `dynlib` of the workspace builds, though leap doesn't load them, and a change of its
+/// native `dynlib` rebuilds it.
+#[test]
+fn a_library_with_a_lean_plugin_builds() {
+    use std::fs;
+    let fixture = Project::temporary("lean_plugin");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    for lakefile in [
+        ("lakefile.toml", "name = \"app\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"Plugin\"\n[[lean_lib]]\nname = \"Extra\"\n\
+            [[lean_lib]]\nname = \"App\"\nplugins = [\"Plugin:shared\", \"+Plugin.Words:dynlib\"]\ndynlibs = [\"app/Extra:shared\"]\n"),
+        ("lakefile.lean", "import Lake\nopen Lake DSL\npackage app\nlean_lib Plugin\nlean_lib Extra\n\
+            target native pkg : Dynlib := do\n  let c ← inputTextFile (pkg.dir / \"native.c\")\n  \
+              let o ← buildO (pkg.buildDir / \"native.o\") c #[] #[\"-fPIC\"] \"cc\"\n  \
+              buildSharedLib \"native\" (pkg.buildDir / \"libnative.so\") #[o] #[] #[] #[] \"cc\"\n\
+            library_facet other (lib : LeanLib) : Dynlib := do\n  let c ← inputTextFile (lib.pkg.dir / \"other.c\")\n  \
+              let o ← buildO (lib.pkg.buildDir / \"other.o\") c #[] #[\"-fPIC\"] \"cc\"\n  \
+              buildSharedLib \"other\" (lib.pkg.buildDir / \"libother.so\") #[o] #[] #[] #[] \"cc\"\n\
+            @[default_target]\nlean_lib App where\n  plugins := #[`@/Plugin:shared]\n  dynlibs := #[`@app/Extra:shared, `@/Extra:other, `@/+Plugin.Words:dynlib, native]\n"),
+    ] {
+        let app = root.join(lakefile.0.replace('.', "-"));
+        fs::create_dir_all(app.join("Plugin")).unwrap();
+        for (file, text) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            lakefile,
+            ("native.c", "int native_answer(void) { return 1; }\n"),
+            ("other.c", "int other_answer(void) { return 1; }\n"),
+            ("Plugin.lean", "import Plugin.Words\ndef plugin := words\n"),
+            ("Plugin/Words.lean", "def words := 1\n"),
+            ("Extra.lean", "def extra := 1\n"),
+            ("App.lean", "def app := 1\n"),
+        ] {
+            fs::write(app.join(file), text).unwrap();
+        }
+        let run = || {
+            let out = run_fixture_command(Command::new(&leap).current_dir(&app).args(["build", "--no-olean"]).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache()).env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAP_BUILD_LANES").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+            let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            (out.status.success(), text)
+        };
+        let build = || {
+            let (built, text) = run();
+            assert!(built, "{}: {text}", lakefile.0);
+            (text.contains("Built App"), text)
+        };
+        let (built, text) = build();
+        assert!(built && !text.contains("Built Plugin") && !text.contains("Built Extra"), "{text}");
+        let (built, text) = build();
+        assert!(!built, "{text}");
+        // A native target of its own, and a native facet of a Lean library.
+        for name in ["native", "other"] {
+            fs::write(app.join(format!("{name}.c")), format!("int {name}_answer(void) {{ return 2; }}\n")).unwrap();
+            let (built, text) = build();
+            assert_eq!(built, lakefile.0 == "lakefile.lean", "{name}: {text}");
+        }
+        // Lake refuses a target that is not there or is no shared library.
+        if lakefile.0 == "lakefile.toml" {
+            for (target, error) in [("Extra:missing", "unknown facet"), ("Extra:static", "expected 'dynlib'"), ("+NoSuch:dynlib", "not found in workspace")] {
+                fs::write(app.join(lakefile.0), lakefile.1.replace("app/Extra:shared", target)).unwrap();
+                let (built, text) = run();
+                assert!(!built && text.contains(error), "{target}: {text}");
+            }
+        }
+    }
+}

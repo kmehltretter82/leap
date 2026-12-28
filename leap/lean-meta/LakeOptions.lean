@@ -494,21 +494,34 @@ def resolveTargets (ws : Workspace) (specs : List String)
 /-- Whether library `lib` takes something that Lake hashes into the trace of each of its modules (`fetchModuleInputs`). -/
 def hasModuleInputs (lib : LeanLib) : Bool :=
   !lib.config.needs.isEmpty || !lib.extraDepTargets.isEmpty || !lib.pkg.extraDepTargets.isEmpty ||
-    !lib.dynlibs.isEmpty || !lib.plugins.isEmpty
+    !lib.dynlibs.isEmpty
 
 /-- Whether building library `lib` takes more than its modules: targets it needs first (`needs`, `extraDepTargets`,
-its package's), what Lean loads for its modules (`dynlibs`, `plugins`) or what its modules' native code links (`moreLinkObjs`,
+its package's), the libraries Lean loads for its modules (`dynlibs`) or what its modules' native code links (`moreLinkObjs`,
 `moreLinkLibs`, its package's `extern_lib`s). -/
 def hasNatives (lib : LeanLib) : Bool :=
   hasModuleInputs lib || !lib.moreLinkObjs.isEmpty || !lib.moreLinkLibs.isEmpty || !lib.pkg.externLibs.isEmpty
 
+/-- Whether a target of a library of `pkg` is a shared library of the workspace's Lean code: a library's `shared` facet or a
+module's `dynlib` facet. -/
+def isLeanDynlib (ws : Workspace) (pkg : Package) (key : PartialBuildKey) : Bool :=
+  let owner? (name : Name) := if name.isAnonymous then some pkg else
+    ws.packages.find? fun p => p.keyName == name || p.baseName == name
+  match (key : BuildKey) with
+  | .facet (.packageTarget owner lib) `shared => (owner? owner).any fun p => p.leanLibs.any (·.name == lib)
+  | .facet (.packageModule owner mod) `dynlib => (owner? owner).any (·.findTargetModule? mod |>.isSome)
+  | .facet (.module mod) `dynlib => (ws.findModule? mod).isSome
+  | _ => false
+
 /-- What library `lib` takes that Lake hashes into the trace of each of its modules, built (`Module.recFetchPreSetup`): the
-hashes of the traces of its `extraDep` facet, its `dynlibs` and its `plugins`. -/
+hashes of the traces of its `extraDep` facet and its `dynlibs`. leap loads no plugins, and no shared libraries of the workspace's
+Lean code: it doesn't build them. -/
 def fetchModuleInputs (lib : LeanLib) : FetchM (Job String) := do
   let hash {α : Type} (job : Job α) : FetchM (Job String) :=
     job.mapM (sync := true) fun _ => return (← getTrace).hash.toString
-  let hashes := #[← hash (← lib.extraDep.fetch), ← hash (← lib.dynlibs.fetchIn lib.pkg "module dynlibs"),
-    ← hash (← lib.plugins.fetchIn lib.pkg "module plugins")]
+  let ws ← getWorkspace
+  let dynlibs : TargetArray Lake.Dynlib := lib.dynlibs.filter fun target => !isLeanDynlib ws lib.pkg target.key
+  let hashes := #[← hash (← lib.extraDep.fetch), ← hash (← dynlibs.fetchIn lib.pkg "module dynlibs")]
   return (Job.collectArray hashes "module inputs").map (sync := true) (" ".intercalate ·.toList)
 
 /-- The library named `lib` of package `p`, and whether leap loads its native code for its modules: not that of an executable,
