@@ -5688,25 +5688,26 @@ impl Workspace {
             // and compile its parsers to add only a few modules. Run the same joint build as
             // on a cold start, after the no-op path and only if no diagnostics were replayed.
             let packed_count = plan.modules.len() - unbuilt.len();
-            if !is_deps && (1..16).contains(&packed_count) && unbuilt.len() <= WS_PREFIX_MIN_MODULES
-                && replayed_count == 0 && lean_file.is_none() && !cfg.olean_only
+            if !is_deps && (1..=8).contains(&packed_count) && unbuilt.len() <= WS_PREFIX_MIN_MODULES
+                && replayed_count == 0 && !cfg.is_verbose() && lean_file.is_none() && !cfg.olean_only
                 && self.runs_jobs() && slots.is_none() && matches!(exact_set, ExactSet::None)
                 && hits.iter().all(|(_, _, e, iface)| !iface && !e.no_interface && e.stand_in == Some(false))
                 && unbuilt.iter().all(|m| m.package == plan.root)
                 && !plan.modules.iter().any(|m| m.is_ad_hoc_override())
                 && !self.baseline_selection().exists() && !has_snapshot(base)
-                && small_dependency_set(&base_set, packed_count)
+                && small_dependency_set(&base_set, packed_count, &preferred_stand_ins)
             {
                 let mut targets: Vec<_> = plan.dependencies().iter().map(|m| m.name.clone()).collect();
                 for name in requested {
                     if !targets.contains(name) { targets.push(name.clone()); }
                 }
-                drop(base_set);
                 let mut toolchain = self.base.clone();
                 let failed = self.run(plan, native_files, verified_natives, native_keys, &mut toolchain,
                     Vec::new(), out, Some(targets), requested, cfg, exact_set, slots, lean_file, dynlibs);
-                // The joint build can replace a cache entry. Publish over the set it actually built.
-                *base = self.dependency_set(plan, native_keys, cfg.no_olean, true).map_or(toolchain, |p| p.dir);
+                // A concurrent cache replacement can change what the child installs without
+                // changing source stamps. Only put its workspace on the leased set if the
+                // exact rows agree. Otherwise publish the child's own rows over the toolchain.
+                if !replayed_dependencies_match(&base_set, out) { *base = toolchain; }
                 return failed;
             }
             let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, _, _, _)| m.as_str()).collect();
@@ -11800,7 +11801,13 @@ fn load_manifest(dir: &Path) -> std::rc::Rc<crate::build::deps::SetManifest> {
 
 /// Bound both the module lookups and the artifact data restored on each edit. A set
 /// covering other modules or containing stock stand-ins keeps its packed representation.
-fn small_dependency_set(set: &crate::build::deps::SetManifest, count: usize) -> bool {
+fn small_dependency_set(
+    set: &crate::build::deps::SetManifest,
+    count: usize,
+    preferred_stand_ins: &rustc_hash::FxHashMap<String, crate::artifact::Hash>,
+) -> bool {
+    #[derive(serde::Deserialize)]
+    struct ParserEntries { parser: Vec<serde::de::IgnoredAny> }
     let Some(layers) = set.layers else { return false; };
     if layers.base != layers.toolchain
         || layers.toolchain.checked_add(count) != Some(set.len()) || !set.non_toolchain_stand_ins().is_empty()
@@ -11808,13 +11815,30 @@ fn small_dependency_set(set: &crate::build::deps::SetManifest, count: usize) -> 
         return false;
     }
     let store = set.dir.join("artifacts");
-    let mut remaining = 1 << 20;
-    for (_, hash) in &set.modules[layers.toolchain..] {
+    let mut remaining = 800 * 1024;
+    for (name, hash) in &set.modules[layers.toolchain..] {
+        // The workspace can still prefer a stock artifact after the packed set switched to source.
+        if preferred_stand_ins.contains_key(name) { return false; }
         let Ok(file) = std::fs::symlink_metadata(crate::artifact::path(&store, hash)) else { return false; };
         if !file.is_file() || file.len() > remaining { return false; }
         remaining -= file.len();
+        // Keep compiled parser tables for dependencies that introduce syntax. Their
+        // compilation cost depends on the rules, not just the artifact size.
+        let Ok(a) = crate::artifact::Artifact::open(&store, hash) else { return false; };
+        if a.header.origin != crate::artifact::Origin::Built || a.header.module != *name { return false; }
+        let Ok(data) = a.section(crate::artifact::Section::Module) else { return false; };
+        if !serde_json::from_slice::<ParserEntries>(data).is_ok_and(|m| m.parser.is_empty()) { return false; }
     }
     true
+}
+
+fn replayed_dependencies_match(set: &crate::build::deps::SetManifest, out: &Path) -> bool {
+    let (built, earlier) = built_modules(out);
+    let layers = set.layers.expect("a joint build over the toolchain");
+    set.modules[layers.toolchain..].iter().all(|(name, hash)| {
+        let mut rows = built.iter().filter(|(m, _)| m == name);
+        !earlier.contains(name) && rows.next().is_some_and(|(_, h)| h == hash) && rows.next().is_none()
+    })
 }
 
 /// Whether the user's cache has the snapshot of the set `dir`.
@@ -20056,7 +20080,7 @@ package dep
                 base: tc_set.key(),
                 direct: Vec::new(),
             };
-            crate::artifact::store(&build_artifacts, &hdr, &[], &[(Section::Constants, tag)]).unwrap()
+            crate::artifact::store(&build_artifacts, &hdr, &[], &[(Section::Constants, tag), (Section::Module, br#"{"parser":[]}"#)]).unwrap()
         };
         let h_built = store_art(Origin::Built, b"built");
         let h_standin = store_art(Origin::StandIn, b"standin");
@@ -20191,6 +20215,31 @@ package dep
             || UserCache::open_in(cache_dir.clone(), None),
         );
         assert_eq!(cached_leap_only.get("DepA"), Some(&h_built));
+
+        // A file check can record a built dependency without replacing the workspace's stand-in.
+        let packed = dir.join("packed");
+        DependencySet::write(&packed, &tc_set, cache.store(), &[("DepA".into(), h_built)], &head,
+            Some(Layers::over(&tc_set))).unwrap();
+        let memo = serde_json::json!({ "set": packed });
+        std::fs::write(state.join("dependency-set.json"), memo.to_string()).unwrap();
+        let set = crate::build::deps::SetManifest::load(&packed);
+        assert!(super::small_dependency_set(&set, 1, &ws.prior_dep_stand_ins()));
+        assert!(!super::small_dependency_set(&set, 1, &ws.prior_stand_ins(false)));
+
+        // Source stamps alone cannot tell which artifact the child installed.
+        let matches = |hash: &crate::artifact::Hash, iface: bool| {
+            let row = serde_json::json!({"module":"DepA", "artifact":crate::artifact::hex(hash), "ifaceHit":iface});
+            std::fs::write(dir.join("status.jsonl"), row.to_string()).unwrap();
+            super::replayed_dependencies_match(&set, &dir)
+        };
+        assert!(matches(&h_built, false));
+        let row = std::fs::read_to_string(dir.join("status.jsonl")).unwrap();
+        std::fs::write(dir.join("status.jsonl"), format!("{row}\n{row}")).unwrap();
+        assert!(!super::replayed_dependencies_match(&set, &dir));
+        assert!(!matches(&h_standin, false));
+        assert!(!matches(&h_built, true));
+        std::fs::write(dir.join("status.jsonl"), "").unwrap();
+        assert!(!super::replayed_dependencies_match(&set, &dir));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

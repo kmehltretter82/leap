@@ -4348,6 +4348,13 @@ fn tiny_dependency_replays_only_for_an_edit_without_dependency_messages() {
     let log = build(true);
     assert_eq!(log.matches("score : Nat").count(), 1, "{log}");
     assert!(dependency().is_none());
+
+    // Parser contributions stay in the packed set across edits.
+    write("dep/Lib.lean", "def score : Nat := 10\nmacro \"scoreToken\" : term => `(score)\n");
+    build(true);
+    write("App.lean", "import Lib\nexample : scoreToken = 10 := rfl\n");
+    build(true);
+    assert!(dependency().is_none());
 }
 
 /// A dependency image can hold a different order or a strict superset. After
