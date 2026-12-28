@@ -82,7 +82,7 @@ lean_rt::proof_state! {
     fixed:
         waiting_root,
         console_to_process, source, source_text, file_name_obj, native_lib, native_stale, pending_inits,
-        program_inits, initialized_images, initializer_failures, imported_regular_inits,
+        program_inits, parser_collectors, initialized_images, initializer_failures, imported_regular_inits,
         imported_regular_inits_ready, imported_fns_len, pending_at_start, active_image_scope, file_setup,
         frontend_option_decls, im, fns, completion, record_exts, core_macro_kinds, core_tactic_kinds,
         deprecated_args, keyed_attrs, core_modules, diagnostic_file;
