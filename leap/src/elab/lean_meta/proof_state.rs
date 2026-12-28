@@ -80,6 +80,7 @@ lean_rt::proof_state! {
         applied_parser_effects, forwarding_parser_entries, frame_options, outer_scopes, opened, scope_frame,
         expanded_macro_decls, parsing, frozen_mctxs;
     fixed:
+        waiting_root,
         console_to_process, source, source_text, file_name_obj, native_lib, native_stale, pending_inits,
         program_inits, initialized_images, initializer_failures, imported_regular_inits,
         imported_regular_inits_ready, imported_fns_len, pending_at_start, active_image_scope, file_setup,

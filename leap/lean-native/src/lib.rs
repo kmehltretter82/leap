@@ -3,6 +3,10 @@
 //! `rust-lld`), pinned with it.
 #![forbid(unsafe_code)]
 pub mod emit;
+pub mod exe;
+pub mod exe_build;
+pub mod exe_lean_h;
+pub mod exe_meta;
 
 use lean_rt::images::Images;
 use lean_rt::obj::*;

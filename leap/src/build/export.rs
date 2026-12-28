@@ -26,7 +26,9 @@ pub struct Options {
 
 /// Write the export of `targets` (each with its dependency closure) from the environment of `modules`, or of every
 /// non-internal constant when `targets` is `None`, to `out`.
-pub fn run(set_dir: &std::path::Path, modules: &[String], targets: Option<&[String]>, opts: Options, out: &mut dyn Write) -> Result<(), String> {
+/// A module that waits for the kernel is not in the set: it stands for its imports, `waiting` being where the workspace's
+/// builds keep them ([`super::Waits`]).
+pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[String], targets: Option<&[String]>, opts: Options, out: &mut dyn Write) -> Result<(), String> {
     let set = DependencySet::load(set_dir);
     let index: FxHashMap<&str, usize> = set.names().enumerate().map(|(k, n)| (n, k)).collect();
     // The import closure in Lean's import order: each module after its imports, in the order its header lists them,
@@ -46,10 +48,17 @@ pub fn run(set_dir: &std::path::Path, modules: &[String], targets: Option<&[Stri
     let mut module_names = crate::name::Names::new();
     let by_name: FxHashMap<Name, usize> = set.names().enumerate()
         .filter_map(|(k, n)| Some((decode_name_lit(&mut module_names, n).ok()??, k))).collect();
+    let waiting: FxHashMap<Name, super::Waits> = super::Waits::over(waiting, |m| index.get(m).map(|&k| set.modules[k].hash)).into_iter()
+        .filter_map(|root| Some((decode_name_lit(&mut module_names, &root.module).ok()??, root))).collect();
     for m in modules {
-        let k = decode_name_lit(&mut module_names, m)?.and_then(|name| by_name.get(&name).copied())
-            .ok_or_else(|| format!("unknown module '{m}': not built in {}", set_dir.display()))?;
-        visit(&set, &index, k, &mut seen, &mut order)?;
+        let name = decode_name_lit(&mut module_names, m)?;
+        if let Some(&k) = name.and_then(|name| by_name.get(&name)) {
+            visit(&set, &index, k, &mut seen, &mut order)?;
+        } else if let Some(root) = name.and_then(|name| waiting.get(&name)) {
+            for (import, _) in &root.imports { visit(&set, &index, index[import.as_str()], &mut seen, &mut order)?; }
+        } else {
+            return Err(format!("unknown module '{m}': not built in {}", set_dir.display()));
+        }
     }
     // A closure can hold more modules than a process may keep files open.
     let maps = order.iter().map(|&k| set.modules[k].open().into_section(Section::Constants)).collect::<Result<Vec<_>, _>>()?;
