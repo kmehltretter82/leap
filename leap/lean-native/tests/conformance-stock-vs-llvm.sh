@@ -236,6 +236,28 @@ def testContainers : String :=
   ]
   String.intercalate "," s
 
+inductive TwoCell where
+  | pair (a b : Nat)
+  | empty
+
+@[noinline] def resetOrDrop (c : TwoCell) (keep : Bool) : TwoCell :=
+  match c with
+  | .pair a b => if keep then .pair (b + 1) (a + 2) else .empty
+  | .empty => .empty
+
+@[noinline] def cellTag : TwoCell → Nat
+  | .pair a b => a * 100 + b
+  | .empty => 0
+
+def testResetDel : String :=
+  -- Exercise Reset + Reuse and Reset + Del on both exclusive and shared objects.
+  let shared := TwoCell.pair 3 4
+  let r1 := resetOrDrop shared false
+  let r2 := resetOrDrop shared true
+  let r3 := resetOrDrop (TwoCell.pair 5 6) false
+  let r4 := resetOrDrop (TwoCell.pair 7 8) true
+  s!"{cellTag shared},{cellTag r1},{cellTag r2},{cellTag r3},{cellTag r4}"
+
 def main (args : List String) : IO UInt32 := do
   IO.println s!"args={args}"
   IO.println s!"nat={testNat}"
@@ -243,6 +265,7 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"fix={testFixedInts}"
   IO.println s!"flt={testFloats}"
   IO.println s!"cnt={testContainers}"
+  IO.println s!"rdel={testResetDel}"
   let t1 := Task.spawn fun _ => (List.range 100).foldl (· + ·) 0
   let t2 := Task.map (· * 2) t1
   let t3 := Task.bind t2 fun n => Task.pure (n + 1)
@@ -642,8 +665,71 @@ build_stock InterpElab 1 1 "$WORK/out/InterpHelper.c"
   --cache "$CACHE" --out "$WORK/out/InterpElab.llvm" >/dev/null
 run_and_compare InterpElab "$WORK/out/InterpElab.stock" "$WORK/out/InterpElab.llvm"
 
+# ==============================================================================
+# 7. StackProbe: deep recursion on a task thread through a function with a > 4 KB
+#    stack frame must hit the guard page via inline stack probes and report stack
+#    overflow cleanly, matching stock `-fstack-clash-protection`.
+# ==============================================================================
+python3 - "$WORK/src/StackProbe.lean" <<'PY'
+import sys
+# 600 live UInt64 locals across a non-tail recursive call force a > 4800-byte stack frame
+# (> one 4 KB guard page). Without `"probe-stack"="inline-asm"`, a task thread's single guard
+# page can be stepped over instead of triggering stock's stack-overflow handler.
+n = 600
+lines = [
+    "set_option maxRecDepth 2000",
+    "set_option maxHeartbeats 800000",
+    "@[noinline] def mix (x : UInt64) : UInt64 := x * 6364136223846793005 + 1",
+    "@[noinline] def combine (r v : UInt64) : UInt64 := (r ^^^ v) * 3 + 1",
+    "",
+    "partial def bigFrameRecurse (k : Nat) (x : UInt64) : UInt64 :=",
+    "  if k == 0 then x",
+    "  else",
+    "    let v0 := mix x",
+]
+for i in range(1, n):
+    lines.append(f"    let v{i} := mix (v{i-1} + {i})")
+lines.append(f"    let r := bigFrameRecurse (k - 1) v{n-1}")
+for i in range(n):
+    lines.append(f"    let r := combine r v{i}")
+lines += [
+    "    r",
+    "",
+    "def main : IO Unit := do",
+    "  let t := Task.spawn fun _ => bigFrameRecurse 1000000 1",
+    "  IO.println t.get",
+]
+open(sys.argv[1], "w").write("\n".join(lines) + "\n")
+PY
+
+compile_lean_ir StackProbe
+build_stock StackProbe 0 0
+"$BIN" --root StackProbe --search "$WORK/out" --search "$STOCK_LIB" \
+  --stock-toolchain "$STOCK" --cache "$CACHE" --out "$WORK/out/StackProbe.llvm" >/dev/null
+set +e
+"$WORK/out/StackProbe.stock" >"$WORK/out/StackProbe.stock.out" 2>"$WORK/out/StackProbe.stock.err"
+sp_src=$?
+"$WORK/out/StackProbe.llvm" >"$WORK/out/StackProbe.llvm.out" 2>"$WORK/out/StackProbe.llvm.err"
+sp_lrc=$?
+set -e
+if [ "$sp_src" -eq 0 ] || [ "$sp_lrc" -eq 0 ] || [ "$sp_src" -ne "$sp_lrc" ]; then
+  echo "FAIL [StackProbe]: rc stock=$sp_src llvm=$sp_lrc" >&2
+  cat "$WORK/out/StackProbe.stock.err" "$WORK/out/StackProbe.llvm.err" >&2
+  FAILS=$((FAILS + 1))
+elif ! grep -Fq "Stack overflow detected" "$WORK/out/StackProbe.stock.err" || ! grep -Fq "Stack overflow detected" "$WORK/out/StackProbe.llvm.err"; then
+  echo "FAIL [StackProbe]: missing 'Stack overflow detected' message" >&2
+  echo "--- stock stderr ---" >&2; cat "$WORK/out/StackProbe.stock.err" >&2
+  echo "--- llvm stderr ---" >&2; cat "$WORK/out/StackProbe.llvm.err" >&2
+  FAILS=$((FAILS + 1))
+else
+  echo "PASS [StackProbe] (rc=$sp_lrc, stack overflow detected on task thread)"
+fi
+
 if [ "$FAILS" -ne 0 ]; then
   echo "$FAILS CONFORMANCE SUITE(S) FAILED" >&2
   exit 1
 fi
-echo "ALL 6 CONFORMANCE SUITES PASSED"
+
+# Exhaustive FlatBaseWorld parity check over the entire stock base set (Init/Std/Lean/Lake).
+"$BIN" --verify-flat-base --search "$STOCK_LIB"
+echo "ALL 7 CONFORMANCE SUITES PASSED"

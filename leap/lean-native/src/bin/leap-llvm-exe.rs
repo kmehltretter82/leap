@@ -9,7 +9,10 @@
 use lean_native::exe_build::{
     LinkOptions, compile_exe_modules, link_executable, stock_runtime_archives,
 };
-use lean_native::exe_meta::{ExeModuleInfo, ExeName, extract_exe_program};
+use lean_native::exe_meta::{
+    ExeModuleInfo, ExeName, extract_exe_program, extract_world_deltas_from_images,
+    verify_flat_base_parity,
+};
 use lean_rt::images::Images;
 use lean_rt::obj::Obj;
 use lean_rt::views::Name;
@@ -47,6 +50,7 @@ fn main() {
     let mut out_bin: Option<PathBuf> = None;
     let mut extra_inputs: Vec<PathBuf> = Vec::new();
     let mut support_interpreter = false;
+    let mut verify_flat_base = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -79,9 +83,37 @@ fn main() {
                 support_interpreter = true;
                 i += 1;
             }
+            "--verify-flat-base" => {
+                verify_flat_base = true;
+                i += 1;
+            }
             other => {
                 eprintln!("unknown argument: {other}");
                 std::process::exit(2);
+            }
+        }
+    }
+
+    if verify_flat_base {
+        let roots: Vec<lean_rt::obj::Ref<'static, Name>> = ["Init", "Std", "Lean", "Lake"]
+            .into_iter()
+            .map(|s| Obj::<Name>::of_str(s).persist())
+            .collect();
+        let images = Images::imported(search, &roots, &mut |_| None)
+            .unwrap_or_else(|e| panic!("Images::imported(base): {e}"));
+        let entries = extract_world_deltas_from_images(&images);
+        match verify_flat_base_parity(&entries) {
+            Ok((nm, nd, bytes, dur)) => {
+                println!(
+                    "PASS [FlatBaseWorld parity] ({nm} modules, {nd} decls, {:.2} MiB, checksum+load {:.2} ms)",
+                    bytes as f64 / (1024.0 * 1024.0),
+                    dur.as_secs_f64() * 1000.0
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("FAIL [FlatBaseWorld parity]: {e}");
+                std::process::exit(1);
             }
         }
     }
@@ -99,13 +131,20 @@ fn main() {
 
     let (mut world, all_mods) = extract_exe_program(&images, &root_name);
 
-    // Compute runtime-reachable modules from `root_name` (when `root_name` uses the module system,
-    // `meta import` edges are comptime-only and do not pull `libLean.a` / `libLake.a` into the link).
+    // Compute reachable modules from `root_name`. When `root_name` uses the module system and does
+    // not export dynamic symbols (`--support-interpreter`), `main` calls `runtime_initialize_*` so
+    // `meta import` edges of `module` files are unreachable at run time (and do not pull `libLean.a`
+    // or `libLake.a` into the link). A legacy (non-`module`) root calls `initialize_*` (all phases),
+    // which reaches `meta import`s of imported `module` files.
     let by_name: FxHashMap<&ExeName, usize> = all_mods
         .iter()
         .enumerate()
         .map(|(i, m)| (&m.module_name, i))
         .collect();
+    let root_is_module = by_name
+        .get(&root_name)
+        .is_some_and(|&idx| all_mods[idx].is_module);
+    let skip_meta = root_is_module && !support_interpreter;
     let mut runtime_reachable: FxHashSet<ExeName> = FxHashSet::default();
     let mut stack = vec![root_name.clone()];
     while let Some(cur) = stack.pop() {
@@ -115,7 +154,7 @@ fn main() {
         if let Some(&idx) = by_name.get(&cur) {
             let m = &all_mods[idx];
             for imp in &m.imports {
-                if m.is_module && imp.is_meta {
+                if skip_meta && m.is_module && imp.is_meta {
                     continue;
                 }
                 stack.push(imp.module.clone());

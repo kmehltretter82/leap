@@ -25,7 +25,7 @@ options = [
 ]
 try:
     result = subprocess.run(
-        ["lake", "env", "lean", *options, "scripts/gen_pages_rel.lean"],
+        [sys.argv[1], *options, "scripts/gen_pages_rel.lean"],
         cwd=root,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

@@ -87,7 +87,8 @@ def server(target, *expected):
             answer = answers.get(timeout=180)
             assert all(part in answer["error"]["message"] for part in expected), (target, answer)
         deadline = time.monotonic() + 30
-        while not (shown := [d["message"] for d in client.diagnostics.get(file.as_uri())]) and time.monotonic() < deadline:
+        # Until then, the file's one message can be the progress of its loading.
+        while not (all(part in "".join(shown := [d["message"] for d in client.diagnostics.get(file.as_uri())]) for part in expected)) and time.monotonic() < deadline:
             time.sleep(0.02)
         assert len(shown) == 1 and all(part in shown[0] for part in expected), (target, shown)
     finally:

@@ -1040,7 +1040,6 @@ pub(crate) fn in_lane() -> bool { LANE_WIDTH.load(std::sync::atomic::Ordering::R
 /// first unit.
 pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_mem: bool, zygote: &mut super::checkpoint::Zygote) -> Fork {
     leap_sys::allocator::configure_lane_allocator();
-    let main = std::process::id();
     if crate::instr::enabled() {
         let unit = serde_json::json!({"unit": "startup", "module": null, "stage": "startup", "instructions": startup.0,
             "cycles": startup.1, "after": [], "resource": null});
@@ -1442,7 +1441,7 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
         let now = std::time::Instant::now();
         if let Some(recorder) = &mut recorder && now >= next_sample {
             next_sample = now + super::memory::SAMPLE_INTERVAL;
-            recorder.sample(main);
+            recorder.sample(std::process::id());
         }
         // Wait for a lane to publish or end, or for the next sample tick, whichever comes first.
         use std::os::fd::AsRawFd;

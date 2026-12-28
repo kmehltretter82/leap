@@ -50,6 +50,19 @@ pub fn temp_dir(template: CString) -> Result<CString, i32> {
     Ok(CString::from_vec_with_nul(buf).expect("mkdtemp preserves NUL termination"))
 }
 
+/// A part of a name that no other process gives, nor this one again, `PID-NUMBER`: for a file or directory that is written beside its
+/// place and renamed into it, in a directory that other processes write too. The number is random. The PID alone does not do: processes
+/// of two PID namespaces, as two sandboxes over one cache, have the same ones.
+pub fn unique_name() -> String {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Random keys of this process, which a forked child has too: its PID is another, or, of a child after one that ended, its time.
+    let mut number = std::hash::RandomState::new().build_hasher();
+    std::time::SystemTime::now().hash(&mut number);
+    COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed).hash(&mut number);
+    format!("{}-{}", std::process::id(), number.finish())
+}
+
 /// Create a brand-new owner-only (`0700`) temporary directory under `parent` named `<prefix>-XXXXXX`
 /// via `mkdtemp`, failing if it cannot be created.
 pub fn create_private_dir(parent: &Path, prefix: &str) -> io::Result<std::path::PathBuf> {
@@ -221,8 +234,19 @@ pub fn rename_if_new(from: &Path, to: &Path) -> Result<(), i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::create_private_dir;
+    use super::{create_private_dir, unique_name};
     use std::os::unix::fs::PermissionsExt;
+
+    /// A name is `PID-NUMBER`, digits alone, and no two are the same, of one process as of two whose PIDs may be the same.
+    #[test]
+    fn no_two_names_are_the_same() {
+        let of_this = |name: &str| name.split_once('-').is_some_and(|(pid, n)| pid == std::process::id().to_string() && n.bytes().all(|b| b.is_ascii_digit()));
+        let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(|| (0..1000).map(|_| unique_name()).collect::<Vec<_>>())).collect();
+        let names: Vec<String> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        assert!(names.iter().all(|n| of_this(n)));
+        let numbers: std::collections::HashSet<&str> = names.iter().map(|n| n.split_once('-').unwrap().1).collect();
+        assert_eq!(numbers.len(), names.len());
+    }
 
     #[test]
     fn create_private_dir_is_unique_owner_only_and_rejects_bad_parent() {

@@ -56,15 +56,23 @@ def check(record, data, binaries):
         and isinstance(arm.get("pattern"), str)
         and arm["owner"].split("::", 1)[1:] == ["command"]
     }
-    cli_dispatchers = {"leap", "lake", "lean"}
+    cli_dispatchers = {"leap", "lake", "lean", "leanchecker"}
     run_program = 'Some("run-program")'
     kernel_worker = 'Some("kernel-worker")'
     require(run_program in command_patterns and kernel_worker in command_patterns,
             "dispatch command arms missing required run-program or kernel-worker mode")
-    expected_root_modes = sorted(cli_dispatchers | command_patterns)
+    # This child dispatches before command(). Check its presence against the
+    # compiler capture independently of the summary's root and handoff lists.
+    with (capture / "leap-elab/typed.tsv").open() as stream:
+        has_decoder = any(line.startswith("body\t") and line.split("\t", 2)[1].endswith(
+            "::build::leanchecker_stream::decode_child_main") for line in stream)
+    decoder = 'Some("--leanchecker-decode-child")'
+    require(has_decoder == any(p["mode"] == "--leanchecker-decode-child" for p in sites["processArguments"]),
+            "decoder body and process argument disagree")
+    expected_root_modes = sorted(cli_dispatchers | command_patterns | ({decoder} if has_decoder else set()))
     root_modes_list = sites.get("rootModes")
     require(isinstance(root_modes_list, list) and root_modes_list == expected_root_modes,
-            "rootModes differs from CLI dispatchers union dispatch::command arms")
+            "rootModes differs from the CLI, command and decoder entry points")
     root_modes = set(root_modes_list)
     internal_modes = root_modes - cli_dispatchers
     expected_roots_by_consumer = {
@@ -87,6 +95,11 @@ def check(record, data, binaries):
             and set(info["processHandoffs"]).issubset(root_modes),
             f"invalid modeSummary entry for {mode_name}",
         )
+    require(mode_summary["leanchecker"]["reachedNodes"] > 0, "empty leanchecker root")
+    if has_decoder:
+        require(mode_summary[decoder]["reachedNodes"] > 0
+                and decoder in mode_summary["leanchecker"]["processHandoffs"],
+                "missing leanchecker decoder handoff")
     for name in ("cli", "elaborator-worker"):
         manifest = read(record / f"{name}.json")
         require(manifest == read(summary / f"{name}.json"), f"{name}: published manifest differs")

@@ -2,6 +2,8 @@
 
 The elaborator, kernel worker, and CLI all live in the same `leap-elab` executable. Release wrappers select `leap`, `lean`, and `lake` via `argv[0]`, while packaged programs start in `leap-launch` and re-execute the payload runtime in `run-program` mode.
 
+The CLI inventory also covers the `leanchecker` basename of `leap-elab`, even when the distribution installs no wrapper under that name. Its parent checks declarations in process. Builds that spawn `--leanchecker-decode-child` record a handoff to a separate elaborator-worker root for decoding.
+
 Each release directory under `releases/<tag>/` records two logical inventories (`cli.json` and `elaborator-worker.json`), a build record (`release.json`), and a checksum for the archived compiler data.
 
 ## Reading and verifying the data

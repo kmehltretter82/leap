@@ -448,13 +448,10 @@ fn try_read_set_index(path: &Path, toolchain: &Hash, manifest_hash: &Hash, expec
     decode_set_index(&bytes, toolchain, manifest_hash, expected_len, 0).map(|(_, modules)| modules)
 }
 
-static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// A unique sibling path beside `target` for staging or retiring a directory.
 pub(crate) fn sibling_temp(target: &Path, tag: &str) -> PathBuf {
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = target.file_name().expect("a directory path").to_string_lossy();
-    target.with_file_name(format!("{name}.{tag}.{}.{seq}", std::process::id()))
+    target.with_file_name(format!("{name}.{tag}.{}", leap_sys::fs::unique_name()))
 }
 
 /// Move `target` aside to a unique sibling name and remove it so no reader ever sees a half-deleted directory.

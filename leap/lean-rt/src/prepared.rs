@@ -564,7 +564,7 @@ impl<H: Host> Rt<H> {
             file.entries = entries.into_iter().collect();
             file.entries.sort();
             let path = st.path(i);
-            let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+            let tmp = path.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
             let b = file.encode();
             if std::fs::write(&tmp, b).is_ok()
             {
