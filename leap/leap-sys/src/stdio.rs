@@ -30,7 +30,16 @@ pub struct Stream {
     fp: *mut libc::FILE,
     regular: bool,
     tracked: bool,
+    /// The process that opened it, or 0 for the standard input. One forked since shares its position.
+    opener: u32,
+    /// How many streams the process had opened before it.
+    number: u64,
 }
+
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+fn next_number() -> u64 { OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+/// The number of the stream that is opened next.
+pub fn streams_opened() -> u64 { OPENED.load(std::sync::atomic::Ordering::Relaxed) }
 
 unsafe impl Send for Stream {}
 unsafe impl Sync for Stream {}
@@ -56,7 +65,7 @@ impl Stream {
             if tracked {
                 register_output_stream(fp);
             }
-            Ok(Stream { fp, regular, tracked })
+            Ok(Stream { fp, regular, tracked, opener: std::process::id(), number: next_number() })
         }
     }
     /// The stream of descriptor `fd`, which it takes, in mode `mode`; not a regular file's.
@@ -74,11 +83,15 @@ impl Stream {
         if tracked {
             register_output_stream(fp);
         }
-        Ok(Stream { fp, regular: false, tracked })
+        Ok(Stream { fp, regular: false, tracked, opener: std::process::id(), number: next_number() })
     }
+    /// Whether this process opened it, and no other shares its position.
+    pub fn opened_here(&self) -> bool { self.opener == std::process::id() }
+    /// Whether it was open when `next` was the number of the stream to open next ([`streams_opened`]).
+    pub fn opened_before(&self, next: u64) -> bool { self.number < next }
     /// The process's standard input.
     pub fn stdin() -> Stream {
-        Stream { fp: unsafe { stdin }, regular: false, tracked: false }
+        Stream { fp: unsafe { stdin }, regular: false, tracked: false, opener: 0, number: 0 }
     }
     /// Write `b`: whether all of it was written, and `errno`.
     pub fn write(&self, b: &[u8]) -> (bool, i32) {

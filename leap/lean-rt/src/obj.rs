@@ -376,8 +376,35 @@ pub fn after_fork() {
         f.reclaim_at = 8 << 20;
         // Inherited chunks belong to another owner: this thread neither counts nor releases them.
         f.owner = NEXT_OWNER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        FORKED.store(f.owner, std::sync::atomic::Ordering::Relaxed);
         f.permanent = Permanent::new();
     })
+}
+
+/// In a forked process ([`after_fork`]): the owner of its first chunk, and so the least of all chunks it made. Otherwise 0.
+static FORKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The owner of the chunk that has the small cell `p`.
+///
+/// # Safety
+/// `p` is a live or free cell of the small-object allocator.
+#[inline]
+unsafe fn chunk_owner(p: *const u8) -> usize {
+    let chunk_size = CHUNK_LAYOUT.load(std::sync::atomic::Ordering::Relaxed) & !1;
+    // SAFETY: every small cell lies in an aligned chunk whose header, with the immutable owner, starts at its base.
+    unsafe { (*(p.map_addr(|a| a & !(chunk_size - 1)) as *const Chunk)).owner }
+}
+
+/// Memory for a cell that Lean code can change. In a forked process it lies in one of its own chunks, which is how
+/// [`Ref::made_since_fork`] knows it: a free cell of an inherited chunk is left out.
+#[inline]
+fn cell_alloc(sz: usize) -> O {
+    let forked = FORKED.load(std::sync::atomic::Ordering::Relaxed);
+    loop {
+        let p = raw_alloc(sz);
+        // SAFETY: `raw_alloc` gives a cell of the small-object allocator for the size of a cell.
+        if forked == 0 || unsafe { chunk_owner(p.cast()) } >= forked { return p; }
+    }
 }
 
 /// A small object's shape in the structure census: its tag; for a constructor, its object fields, its scalar bytes and
@@ -1087,7 +1114,7 @@ pub fn mark_global_impure() {
 fn alloc_cell(tag: u8, v: Option<Obj>, f: Option<Obj>, context: usize, shared: bool) -> Obj {
     count_object();
     mark_impure();
-    let p = raw_alloc(32) as *mut CellCtxHeader;
+    let p = cell_alloc(32) as *mut CellCtxHeader;
     // SAFETY: `p` is a fresh exclusive 32-byte cell initialized as `CellCtxHeader`, taking ownership of `v` and `f`.
     unsafe {
         p.write(CellCtxHeader {
@@ -5821,6 +5848,13 @@ impl<'a> Ref<'a> {
     #[inline(always)]
     pub fn is_shared_cell(self) -> bool {
         self.ref_count() <= 0
+    }
+    /// Whether this process made this reference, promise or task itself, and not the one it was forked from. A
+    /// persistent one counts as the other's.
+    pub fn made_since_fork(self) -> bool {
+        assert!(matches!(self.object_kind(), ObjKind::Ref | ObjKind::Promise | ObjKind::Task | ObjKind::Thunk), "a cell");
+        // SAFETY: cells that aren't persistent come from `cell_alloc`.
+        self.ref_count() != 0 && unsafe { chunk_owner(self.addr() as *const u8) } >= FORKED.load(std::sync::atomic::Ordering::Relaxed)
     }
     /// Read a `REF` cell's value (`ST.Ref.get` or `ST.Ref.take`), handling both local and shared cells.
     #[inline(always)]

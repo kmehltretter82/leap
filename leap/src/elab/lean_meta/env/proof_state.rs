@@ -25,7 +25,7 @@ lean_rt::proof_state! {
         lane_project_entry_keys, visible, module_error, project, record_module, entries_layer,
         mapped_build_regions, is_artifact_module;
     remade:
-        closure_bind_cache, closure_bind_cache_key, scope_witness, record_takers, headers, imported_modules,
+        adopted_states, closure_bind_cache, closure_bind_cache_key, scope_witness, record_takers, headers, imported_modules,
         build_data, extra_owners, ir_regions, build_ir_cache, dep_dup_owners, shadowed_imported_fids,
         module_idx_memo, previous_idx_memo, ir_states, ir_sources, server_states, server_images,
         ordered_entries, empty_import_entries, checked_extensions, import_states, import_built, envs,

@@ -2088,6 +2088,27 @@ pub struct Info {
     in_lane: bool,
 }
 
+lean_rt::proof_state! {
+    [] Info as Info;
+    given_back:
+        simp_sets, simp_data, simprocs, red, instances, instance_records, default_instance_records,
+        inst_keys, added, inst_trie, inst_view, scoped_instances, default_instances, classes,
+        structures, aux_parent_projections, projections, matchers, sparse_cases_on, congr_kinds,
+        aux_recursors, match_patterns, no_confusion, elab_as_elim, elab_without_expected_type, coes,
+        coe_decls, aliases, protected, namespaces, recursive, structural_rec, extra_mod_uses,
+        extra_mod_use_order, indirect_mod_uses, custom_eliminators, ext_theorems, refl_lemmas,
+        monotone_lemmas, unification_hints, congr_thms, no_index_keys, defeq, backward_defeq, wf_rec,
+        partial_fixpoint, method_specs;
+    ends:;
+    fixed:
+        big_lits, saved_simp, simp_restage_delta, inst_restage_delta, namespace_flat, source_order,
+        in_lane;
+    remade:
+        view, views, entry_rank, namespace_heads, namespace_links, namespace_indexed, inst_private;
+    numbers:
+        instance_version, class_version;
+}
+
 /// The data `@[method_specs]` keeps for an instance (`MethodSpecsAttrData`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MethodSpecsAttr {

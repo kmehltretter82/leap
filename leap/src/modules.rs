@@ -1712,6 +1712,19 @@ pub struct Modules {
     graph_gen: u64,
 }
 
+lean_rt::proof_state! {
+    [] Modules as Modules;
+    given_back:
+        of_const, by_module, form, axioms, adopted, adopted_bits, adopted_exact_ty;
+    ends:;
+    fixed:
+        current, server, names, by_name, imports, is_module, base_lossy_until, lossy_stand_ins;
+    remade:
+        closures, headers;
+    numbers:
+        state_gen, graph_gen;
+}
+
 const MODULE_VIS_FLAT_MAGIC: &[u8; 8] = b"LMVB0001";
 
 #[inline]

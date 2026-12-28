@@ -366,6 +366,19 @@ pub struct Store {
     pub(crate) fork: Option<ForkMark>,
 }
 
+lean_rt::proof_state! {
+    [] Store as Store;
+    given_back:
+        names, lv, ex;
+    ends:
+        fvar_alias, aliased_roots, aliased_root_events, fork;
+    fixed:;
+    remade:
+        pool;
+    numbers:
+        fvar_alias_ver;
+}
+
 /// The lengths of a store's lasting tables when a child process forked. The owner keeps every entry below them.
 #[derive(Clone, Copy)]
 pub(crate) struct ForkMark { names: usize, levels: (usize, usize), exprs: (u32, u32) }
@@ -1728,6 +1741,21 @@ pub struct Env {
     revision: usize,
     /// The latest walk [`Env::enter`] took, which the next entry with the same revisions takes again.
     last_walk: Option<Walk>,
+    /// What proofs taken over from child processes made for themselves: the theorem of each constant, its index and the
+    /// constant's own. An older revision that has the theorem has them too, though its index doesn't.
+    taken_over: rustc_hash::FxHashMap<Name, (Name, usize, usize)>,
+}
+
+lean_rt::proof_state! {
+    [] Env as Env;
+    given_back:
+        consts, index, revisions, revision, taken_over;
+    ends:;
+    fixed:
+        tables, index_base, reader_revision;
+    remade:
+        lane_decoded, lane_memos, lane_wf, lane_structural, last_walk;
+    numbers:;
 }
 
 impl Env {
@@ -1770,7 +1798,7 @@ impl Env {
     fn from_parts(tables: ConstantTables, consts: LocalConstants, index: MapVec<u32>, index_base: Arc<IndexBase>,
         revisions: Journal<ConstantRevision>, revision: usize) -> Self {
         Self {
-            tables, consts, index, index_base, revisions, revision, reader_revision: revision, last_walk: None,
+            tables, consts, index, index_base, revisions, revision, reader_revision: revision, last_walk: None, taken_over: Default::default(),
             lane_decoded: None, lane_memos: Default::default(), lane_wf: None, lane_structural: None,
         }
     }
@@ -2298,6 +2326,14 @@ impl Env {
         // shorter prefix that would otherwise also be a candidate.
         (!exact).then_some((parent, i))
     }
+
+    /// Note that the constant `n`, just added, was made in the proof of the theorem `theorem` at `index`.
+    pub(crate) fn take_over(&mut self, n: Name, theorem: Name, index: usize) {
+        let own = self.index_of(n).expect("an added constant");
+        self.taken_over.insert(n, (theorem, index, own));
+    }
+    /// The theorem in whose proof a child process made `n`, its index, and that of `n`.
+    pub(crate) fn theorem_of(&self, n: Name) -> Option<(Name, usize, usize)> { self.taken_over.get(&n).copied() }
 
     pub(crate) fn nested_constant(&self, st: &Store, index: usize, n: Name, public: bool) -> Option<&Const> {
         let local = index - self.imported_len();

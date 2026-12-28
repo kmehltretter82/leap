@@ -2706,7 +2706,23 @@ impl Meta {
             self.note_find(n);
             return Some(Resolved::Indexed { i, axiom });
         }
-        self.pending_nested(n, exported).map(Resolved::Aux)
+        self.taken_over(n, exported).or_else(|| self.pending_nested(n, exported).map(Resolved::Aux))
+    }
+
+    /// What a proof made for itself that was taken over since: the theorem has it in an older view too.
+    fn taken_over(&self, n: Name, exported: bool) -> Option<Resolved<'_>> {
+        let (theorem, index, own) = self.env.theorem_of(n)?;
+        if self.is_hidden(theorem) || self.seen_form::<false>(theorem)?.0 != index { return None; }
+        if self.searching > 0 { self.searched_hidden.set(true); }
+        self.found.borrow_mut().aux = true;
+        let form = if exported && self.is_export_module() {
+            let modules = self.modules.as_ref()?;
+            modules.exported_form(modules.current?, own)?
+        } else { crate::modules::Exported::AsIs };
+        match form {
+            crate::modules::Exported::Absent => None,
+            form => Some(Resolved::Indexed { i: own, axiom: form == crate::modules::Exported::Axiom }),
+        }
     }
 
     /// Nested constants are part of the proof's installation. An earlier

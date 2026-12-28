@@ -80,6 +80,16 @@ pub struct CommandEffects {
     pub commands: Vec<(HandlerCommand, HandlerScope)>,
 }
 
+lean_rt::proof_state! {
+    [] CommandEffects as CommandEffects;
+    given_back:
+        consts, entries, parser, commands;
+    ends:;
+    fixed:;
+    remade:;
+    numbers:;
+}
+
 /// A command's records in publication order. Each carries the layer that logged it.
 #[derive(Default)]
 pub struct Entries {

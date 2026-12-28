@@ -112,6 +112,8 @@ pub(super) struct Output {
     effects: Effects,
     /// The proof's seconds in a child.
     seconds: f64,
+    /// The cells of the module that it read in a child.
+    seen: Vec<usize>,
 }
 
 /// Only declarations made in the proof. Names and terms in the published
@@ -356,6 +358,10 @@ fn numbered_apart<T>(e: &mut Elab<Native>, f: impl FnOnce(&mut Elab<Native>) -> 
 const LACKS_USES: &str = "it left out a module use that an earlier proof has too";
 /// The same for a proof with a module use that something after it, in the module's process, dropped.
 const DROPPED_AFTER: &str = "something after it left out a module use that it has too";
+/// Why a proof has to run in place that wrote a cell of the module after something that follows the proof had read it.
+const READ_BEFORE: &str = "something after it read a cell that it writes";
+/// Why a proof has to run in place whose child read a cell of the module that then changed.
+const READ_STALE: &str = "a cell that it read was still to change";
 /// Why a proof with code has to run in place.
 const OVERTAKEN: &str = "a definition after it could have used its code";
 
@@ -607,6 +613,7 @@ impl Effects {
                 constants.push(e.effects.consts.pop().expect("published realization"));
             } else {
                 e.m.add_const(c, export);
+                e.m.env.take_over(n, name, index);
                 constants.push(e.m.env.get_eager(n).expect("published auxiliary").clone());
             }
             let limit = a.limit.unwrap_or(limit);
@@ -670,6 +677,8 @@ impl Effects {
             }
             if exports { records.push(record); }
         }
+        let auxiliaries: Vec<Name> = constants.iter().map(|c| c.name).filter(|&n| e.m.env.theorem_of(n).is_some_and(|(theorem, ..)| theorem == name)).collect();
+        env::bind_beside(&mut Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, name, &auxiliaries);
         self.compilation.finish(e, lint, &terms, &constants, owner)?;
         // The header and its attributes were indexed by the owner at
         // command end. Index the auxiliaries as soon as they are visible.
@@ -697,6 +706,8 @@ impl Input {
         let quotation = hygiene::save_quot_scope();
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         let rt = &mut layer.rt;
+        rt.adopt_changed_cells()?;
+        env::adopt_carried_cells(rt)?;
         let frozen = env::freeze_current(rt, module).map_err(|Trap(t)| t)?;
         let frame = Frame {
             command, opts, position, scope, quotation, reference, suppress, parser,
@@ -726,12 +737,15 @@ impl Input {
         }));
         let mut layer = Meta::<C>::enter(e).ok_or("no proof runtime")?;
         let linter_states = super::LinterStates::read(&mut layer.rt).ok();
+        let cells = layer.rt.shared_ref_state().map(|(state, _)| Arc::clone(state)).ok_or("the module's cells")?;
+        cells.set_open(true);
+        let (forked, refused) = (cells.time(), layer.rt.host.proofs.refused);
         let queued = std::mem::take(&mut layer.rt.host.proofs.queued);
         let m = &mut layer.rt.elab().m;
         let mut header: Vec<Name> = queued.into_iter().filter(|&n| m.branch_installation(n).is_some()).collect();
         header.extend(m.engine().kernel_pending.iter());
         let owner = Rc::new(Owner {
-            linter_states, name, index, limit, job, compiled, published: Default::default(), file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
+            linter_states, name, index, limit, job, compiled, published: Default::default(), forked, refused, seen: Default::default(), file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
             header: header.into(), options, completed: RefCell::default(),
             reply: RefCell::new(Some(reply)),
         });
@@ -826,6 +840,12 @@ struct Owner {
     /// How much of [`Elab::compiled`] there was at the statement.
     compiled: usize,
     published: std::cell::Cell<bool>,
+    /// When its child was forked, for the module's cells (`SharedRefState::time`), and how many declarations the kernel had
+    /// refused then.
+    forked: u64,
+    refused: usize,
+    /// The cells of the module that its proof read.
+    seen: RefCell<Vec<usize>>,
 }
 
 impl Owner {
@@ -835,8 +855,13 @@ impl Owner {
         }
         proof_child::note_again(&rt.elab().m.st_ref().names.display(self.name).to_string(), false);
         let previous = rt.host.proofs.running.replace(self.index);
+        let cells = rt.shared_ref_state().map(|(state, _)| Arc::clone(state)).ok_or("the module's cells")?;
+        let outer = cells.begin_late(self.forked);
         let mut result = self.run(rt);
         rt.host.proofs.running = previous;
+        if cells.end_late(outer) {
+            proof_child::again_in_place(rt.elab().m.st_ref().names.display(self.name).to_string(), READ_BEFORE);
+        }
         let value = result.as_mut().ok().and_then(|(out, _)| out.take_proof());
         self.proof.finish_on_owner(value);
         let status = result.as_ref().map(|_| ()).map_err(Clone::clone);
@@ -928,19 +953,28 @@ impl Owner {
     }
 }
 
+fn streams(rt: &mut Runtime) -> Result<[usize; 3]> { lean_rt::prims::io::standard_streams(rt).map_err(|Trap(t)| t) }
+
+/// Whether a child has the standard streams that it began with. No packet carries others.
+fn same_streams(e: &mut Elab<Native>, before: [usize; 3]) -> Result<()> {
+    let now = streams(&mut Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt)?;
+    if now == before { Ok(()) } else { Err("it replaced a standard stream".into()) }
+}
+
 /// The linters' states before a child lints its command.
-pub(crate) struct ChildLint { states: super::LinterStates, quality: usize }
+pub(crate) struct ChildLint { states: super::LinterStates, quality: usize, streams: [usize; 3] }
 
 impl ChildLint {
     pub(crate) fn begin(e: &mut Elab<Native>) -> Result<Self> {
         let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
         let rt = &mut layer.rt;
         let quality = super::frontend_linter_value(rt, super::FRONTEND_LINTER_REFS[2])?.borrow().as_array().map_or(0, |a| a.len());
-        Ok(Self { states: super::LinterStates::read(rt)?, quality })
+        Ok(Self { states: super::LinterStates::read(rt)?, quality, streams: streams(rt)? })
     }
 
     /// The owner keeps what the linters leave for later commands. A child may only leave it as it was.
     fn end(self, e: &mut Elab<Native>) -> Result<()> {
+        same_streams(e, self.streams)?;
         let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
         let rt = &mut layer.rt;
         if !super::LinterStates::read(rt)?.same(&self.states) { return Err("a linter changed its state".into()); }
@@ -951,7 +985,7 @@ impl ChildLint {
 
 /// End a child with its command's messages, unless it did what only the owner may.
 pub(crate) fn end_child(e: &mut Elab<Native>, log: Result<(ChildLint, crate::elab::log::RenderedLog)>) -> ! {
-    let result = log.and_then(|(lint, log)| { lint.end(e)?; may_send(e)?; Ok((log, observed(e))) });
+    let result = log.and_then(|(lint, log)| { lint.end(e)?; may_send(e)?; Ok((log, observed(e), seen_cells(e)?)) });
     proof_child::end(result)
 }
 
@@ -962,6 +996,12 @@ fn may_send(e: &mut Elab<Native>) -> Result<()> {
         Some(reason) => Err(reason.into()),
         None => Ok(()),
     }
+}
+
+/// In a child: the cells of the module that it read.
+fn seen_cells(e: &mut Elab<Native>) -> Result<Vec<usize>> {
+    let layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+    Ok(layer.rt.shared_ref_state().map(|(cells, _)| cells.seen()).ok_or("the module's cells")?)
 }
 
 /// What this process observed since the last time, and observe on.
@@ -980,6 +1020,7 @@ pub(in crate::elab) struct Child {
     realized: rustc_hash::FxHashSet<Name>,
     kernel: rustc_hash::FxHashSet<Name>,
     states: env::CarriedStates,
+    streams: [usize; 3],
 }
 
 impl Child {
@@ -992,13 +1033,14 @@ impl Child {
             let mut layer = Meta::<Native>::enter(e).expect("a proof's runtime");
             let state = layer.rt.shared_ref_state().map(|(state, _)| state.forked()).expect("the module's cells");
             layer.rt.set_shared_refs(state, lean_rt::interp::SharedRefRole::Reader);
-            env::carried_states(&layer.rt)
+            (env::carried_states(&layer.rt), streams(&mut layer.rt).expect("the standard streams"))
         };
+        let (states, streams) = states;
         Self {
             consts: e.effects.consts.len(), entries: e.effects.entries.len(), parser: e.effects.parser.len(),
             commands: e.effects.commands.len(), queue: e.compile_queue.len(), inlines: e.inline_marks.len(),
             implemented: e.implemented_by.len(), own_uses: super::proof_uses_len(), realized: e.unlinted_realizations.clone(),
-            kernel: e.decl_kernel.keys().copied().collect(), states,
+            kernel: e.decl_kernel.keys().copied().collect(), states, streams,
         }
     }
 
@@ -1015,6 +1057,7 @@ impl Child {
     fn take(&self, e: &mut Elab<Native>, proof: &crate::elab::decl::Elaborated) -> Result<Output> {
         let altered = env::altered(&mut Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, &self.states).map_err(|Trap(t)| t)?;
         if let Some(ext) = altered { return Err(format!("{}{ext}", proof_child::ALTERS)); }
+        same_streams(e, self.streams)?;
         if proof_child::none_answers() { return Err("a test wants the owner to run it".into()); }
         e.effects.consts.drain(..self.consts);
         let own = e.effects.entries.split_off(self.entries);
@@ -1044,13 +1087,13 @@ impl Child {
         }
         let value = crate::env::strip_unexported_mdata(&mut e.m.st, proof.value);
         let value = Some(BranchTerms::relative(&e.m.st, &TermRoots { exprs: vec![value], ..Default::default() }));
-        Ok(Output { value, goals_accomplished: false, trees: Vec::new(), messages: LogRoots::default(), effects, seconds: proof_child::sent_time() })
+        Ok(Output { value, goals_accomplished: false, trees: Vec::new(), messages: LogRoots::default(), effects, seconds: proof_child::sent_time(), seen: seen_cells(e)? })
     }
 }
 
 /// Where the messages of a command come from whose proof a child elaborated.
 pub(crate) struct ChildLog {
-    log: Arc<proof_child::Part<(crate::elab::log::RenderedLog, command_runtime::Observations)>>,
+    log: Arc<proof_child::Part<proof_child::Log>>,
     owner: Rc<Owner>,
     tasks_before: usize,
 }
@@ -1058,13 +1101,16 @@ pub(crate) struct ChildLog {
 impl ChildLog {
     pub(crate) fn ready(&self) -> bool { self.log.ready() }
 
-    /// The child's messages, or none when the owner has to lint the command: also when the linters of an earlier
-    /// command left another state than the child started from.
+    /// The child's messages, or none when the owner has to lint the command: when the linters of an earlier command left
+    /// another state than the child started from, a cell changed that the child read, or the kernel refused a declaration
+    /// before the proof that the child took for good.
     pub(crate) fn take(&self, e: &mut Elab<Native>, lint: &PendingCommandLint) -> Option<crate::elab::log::RenderedLog> {
         let mut layer = Meta::<Native>::enter(e)?;
         let rt = &mut layer.rt;
         if !super::LinterStates::read(rt).ok()?.same(self.owner.linter_states.as_ref()?) { return None; }
-        let (log, observed) = self.log.take().ok()?;
+        if rt.host.proofs.refused != self.owner.refused { return None; }
+        let (log, observed, seen) = self.log.take().ok()?;
+        if rt.shared_ref_state()?.0.written_since(&seen, self.owner.forked, false) { return None; }
         // The module's linters run on every command at its end.
         let collected = lint.saved_options.with(|| {
             let opts = options::caller_scope(rt, &lint.command.scope.options)?;
@@ -1080,6 +1126,10 @@ impl ChildLog {
     pub(crate) fn redo(self, e: &mut Elab<Native>, lint: &mut PendingCommandLint) -> Result<()> {
         proof_child::note_again(&e.m.st.names.display(self.owner.name).to_string(), true);
         let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+        // Its messages would tell of cells as they are now.
+        if layer.rt.shared_ref_state().is_some_and(|(cells, _)| cells.written_since(&self.owner.seen.borrow(), self.owner.forked, false)) {
+            proof_child::again_in_place(layer.rt.elab().m.st_ref().names.display(self.owner.name).to_string(), READ_STALE);
+        }
         let (output, values) = self.owner.run(&mut layer.rt)?;
         drop(layer);
         // The tasks of this run have markers of their own.
@@ -1159,6 +1209,13 @@ pub(super) struct Owners {
     running: Option<usize>,
     /// The declarations after the last job that wait behind it in the driver.
     queued: Vec<Name>,
+    /// How many declarations of the module the kernel has refused so far.
+    refused: usize,
+}
+
+/// The kernel refused `n` declarations of a command whose linters are due.
+pub(crate) fn note_refusals(e: &mut Elab<Native>, n: usize) {
+    if n != 0 && let Some(mut layer) = Meta::<Native>::enter(e) { layer.rt.host.proofs.refused += n; }
 }
 
 impl Owners {
@@ -1307,7 +1364,7 @@ impl Output {
         // variable id. The two halves convert in the same command epoch.
         let trees = info::convert_keeping(&mut layer.rt, &trees, &holes, None, info_epoch).map_err(|Trap(t)| t)?;
         let trees = trees.iter().map(|t| roots.add(t.0.borrow().erase())).collect();
-        Ok((Self { value: None, goals_accomplished: false, trees, messages, effects, seconds: 0.0 }, roots))
+        Ok((Self { value: None, goals_accomplished: false, trees, messages, effects, seconds: 0.0, seen: Vec::new() }, roots))
     }
 }
 
@@ -1336,15 +1393,26 @@ impl Pending {
         // The proof's value goes to its readers first, or its owner runs it.
         let packet = match reply {
             Some(reply) if !owner.proof.needs_owner() => reply.proof.take().ok().map(|packet| (packet, Arc::clone(&reply.log))),
-            _ => None,
+            Some(reply) => {
+                if proof_child::every() && let Err(why) = reply.proof.take() {
+                    eprintln!("{} came back: {why}", e.m.st_ref().names.display(owner.name));
+                }
+                None
+            }
+            None => None,
         };
         let (output, values, log) = match packet {
             Some(((output, observed), log)) => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
+                if layer.rt.shared_ref_state().is_some_and(|(cells, _)| cells.written_since(&output.seen, owner.forked, true)) {
+                    proof_child::again_in_place(layer.rt.elab().m.st_ref().names.display(owner.name).to_string(), READ_STALE);
+                }
+                owner.seen.replace(output.seen.clone());
                 observed.merge(&mut layer.rt);
                 proof_child::note_child(&layer.rt.elab().m.st_ref().names.display(owner.name).to_string(), output.seconds);
                 (output, Vec::new(), Some(ChildLog { log, owner: Rc::clone(&self.owner), tasks_before: self.tasks_before }))
             }
+            None if proof_child::in_child() => return Err("a proof before it runs in the module's process".into()),
             None => {
                 let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
                 // The driver publishes only the front command. Its
@@ -1361,6 +1429,7 @@ impl Pending {
         }
         let published = numbered_apart(e, |e| output.effects.install(e, lint, self.index, owner, owner.limit, &values))?;
         owner.published.set(true);
+        if let Some(layer) = Meta::<Native>::enter(e) && let Some((cells, _)) = layer.rt.shared_ref_state() { cells.set_open(layer.rt.host.proofs.any_open()); }
         let tasks = output.messages.read(&values)?.snapshot_tasks;
         let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
         Ok(Report { finished: Finished { published, log }, tasks, trees, goals_accomplished: output.goals_accomplished })

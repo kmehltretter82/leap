@@ -1085,6 +1085,7 @@ impl<'a> Ref<'a, Promise> {
 /// Resolve promise `p` with `v`, unless it is resolved already, and run the tasks waiting on it.
 pub fn resolve<H: Host>(rt: &mut Rt<H>, p: Ref<'_, Promise>, v: Obj) -> R<()> {
     let task = p.task();
+    rt.check_cell_change(task)?;
     if task.task_owner() != rt.tasks.id { task.task_observe(); }
     if task.task_result().is_some() {
         return Ok(());

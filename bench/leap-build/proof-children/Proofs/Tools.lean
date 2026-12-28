@@ -17,12 +17,13 @@ elab "try_count" : tactic => do
   try counter.modify (· + 1) catch _ => logInfo "the counter cannot be written"
 elab "#counter" : command => do logInfo m!"{← counter.get}"
 
-def append (line : String) : IO Unit := do
-  let h ← IO.FS.Handle.mk "journal.txt" .append
+/-- Write a line to the module's journal. -/
+def append (line : String) : CoreM Unit := do
+  let h ← IO.FS.Handle.mk s!"{(← getEnv).mainModule}.journal" .append
   h.putStrLn line; h.flush
 /-- Write to a file. -/
 elab "note " s:str : tactic => append s.getString
-elab "#note " s:str : command => append s.getString
+elab "#note " s:str : command => liftCoreM (append s.getString)
 /-- Log what a file holds. -/
 elab "read_data" : tactic => do logInfo (← IO.FS.readFile "data.txt")
 /-- Run another program. -/
@@ -44,13 +45,9 @@ elab "cheat" : tactic => do (← getMainGoal).assign (mkConst ``True.intro); rep
 initialize owner : IO.Ref UInt32 ← IO.mkRef 0
 /-- Remember this process as the module's own. -/
 elab "#owner" : command => do owner.set (← IO.Process.getPID)
-/-- End the process at once, unless it is the module's own: `getPID` would only answer there. -/
+/-- End the process at once, unless it is the module's own. -/
 elab "crash_in_a_child" : tactic => do
-  let stat ← IO.FS.readFile "/proc/self/stat"
-  if !stat.startsWith s!"{← owner.get} " then IO.Process.forceExit 3
-/-- Prove a disjunction by its left side in the module's own process, and by its right side in another. -/
-elab "by_process" : tactic => do
-  if (← owner.get) == (← IO.Process.getPID) then evalTactic (← `(tactic| exact Or.inl trivial)) else evalTactic (← `(tactic| exact Or.inr trivial))
+  if (← owner.get) != (← IO.Process.getPID) then IO.Process.forceExit 3
 
 /-- Whether the environment has a declaration. -/
 elab "#has " n:ident : command => do logInfo m!"{(← getEnv).contains n.getId}"

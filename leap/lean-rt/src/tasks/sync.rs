@@ -23,8 +23,10 @@ impl Waits {
 fn state(m: Ref) -> usize {
     m.read_scalar_cell()
 }
-fn set_state(m: Ref, v: usize) {
+fn set_state<H: Host>(rt: &mut Rt<H>, m: Ref, v: usize) -> R<()> {
+    rt.check_shared_ref_write(m)?;
     m.write_scalar_cell(v);
+    Ok(())
 }
 /// The running fiber as a holder: never 0, the state of a free mutex.
 fn me<H: Host>(rt: &mut Rt<H>) -> usize {
@@ -73,15 +75,16 @@ fn lock<H: Host>(rt: &mut Rt<H>, m: Ref) -> R<()> {
     loop {
         if state(m) == 0 {
             let me = me(rt);
-            set_state(m, me);
+            set_state(rt, m, me)?;
             return Ok(());
         }
         wait_on(rt, m)?;
     }
 }
-fn unlock<H: Host>(rt: &mut Rt<H>, m: Ref) {
-    set_state(m, 0);
+fn unlock<H: Host>(rt: &mut Rt<H>, m: Ref) -> R<()> {
+    set_state(rt, m, 0)?;
     wake_waiting(rt, m, false);
+    Ok(())
 }
 crate::prim! {
     pub(crate) fn mutex_lock(rt, m: Ref, _w: Erased) -> Obj {
@@ -95,13 +98,13 @@ crate::prim! {
             return Ok(false);
         }
         let me = me(rt);
-        set_state(m, me);
+        set_state(rt, m, me)?;
         Ok(true)
     }
 }
 crate::prim! {
     pub(crate) fn mutex_unlock(rt, m: Ref, _w: Erased) -> Obj {
-        unlock(rt, m);
+        unlock(rt, m)?;
         Ok(Obj::scalar(0))
     }
 }
@@ -116,7 +119,7 @@ crate::prim! {
         loop {
             let v = state(m);
             if v == 0 || rec_holder(v) == me {
-                set_state(m, (me << 32) | ((v & 0xffff_ffff) + 1));
+                set_state(rt, m, (me << 32) | ((v & 0xffff_ffff) + 1))?;
                 return Ok(Obj::scalar(0));
             }
             wait_on(rt, m)?;
@@ -128,7 +131,7 @@ crate::prim! {
         let me = me(rt);
         let v = state(m);
         if v == 0 || rec_holder(v) == me {
-            set_state(m, (me << 32) | ((v & 0xffff_ffff) + 1));
+            set_state(rt, m, (me << 32) | ((v & 0xffff_ffff) + 1))?;
             return Ok(true);
         }
         Ok(false)
@@ -139,9 +142,9 @@ crate::prim! {
         let v = state(m);
         let depth = (v & 0xffff_ffff).saturating_sub(1);
         if depth == 0 {
-            unlock(rt, m);
+            unlock(rt, m)?;
         } else {
-            set_state(m, (v & !0xffff_ffff) | depth);
+            set_state(rt, m, (v & !0xffff_ffff) | depth)?;
         }
         Ok(Obj::scalar(0))
     }
@@ -154,7 +157,7 @@ crate::prim! {
         loop {
             if state(m) == 0 {
                 let me = me(rt);
-                set_state(m, WRITER | me);
+                set_state(rt, m, WRITER | me)?;
                 return Ok(Obj::scalar(0));
             }
             wait_on(rt, m)?;
@@ -167,13 +170,13 @@ crate::prim! {
             return Ok(false);
         }
         let me = me(rt);
-        set_state(m, WRITER | me);
+        set_state(rt, m, WRITER | me)?;
         Ok(true)
     }
 }
 crate::prim! {
     pub(crate) fn shared_unlock_write(rt, m: Ref, _w: Erased) -> Obj {
-        set_state(m, 0);
+        set_state(rt, m, 0)?;
         wake_waiting(rt, m, true);
         Ok(Obj::scalar(0))
     }
@@ -183,7 +186,7 @@ crate::prim! {
         loop {
             let v = state(m);
             if v & WRITER == 0 {
-                set_state(m, v + 1);
+                set_state(rt, m, v + 1)?;
                 return Ok(Obj::scalar(0));
             }
             wait_on(rt, m)?;
@@ -196,14 +199,14 @@ crate::prim! {
         if v & WRITER != 0 {
             return Ok(false);
         }
-        set_state(m, v + 1);
+        set_state(rt, m, v + 1)?;
         Ok(true)
     }
 }
 crate::prim! {
     pub(crate) fn shared_unlock_read(rt, m: Ref, _w: Erased) -> Obj {
         let v = state(m).saturating_sub(1);
-        set_state(m, v);
+        set_state(rt, m, v)?;
         if v == 0 {
             wake_waiting(rt, m, true);
         }
@@ -214,7 +217,7 @@ crate::prim! {
 crate::prim! {
     /// `Std.Condvar.wait (c m : @&)`: release `m`, wait for a notification of `c`, take `m` again.
     pub(crate) fn condvar_wait(rt, c: Ref, m: Ref, _w: Erased) -> Obj {
-        unlock(rt, m);
+        unlock(rt, m)?;
         wait_on(rt, c)?;
         lock(rt, m)?;
         Ok(Obj::scalar(0))

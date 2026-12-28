@@ -1659,6 +1659,14 @@ pub(crate) const UNRESOLVED: u32 = u32::MAX;
 pub struct SharedRefState {
     /// The readers are child processes: each has cells of its own, as they were at its fork.
     forked: bool,
+    /// The host's own cells, which it gives a child as it needs them and takes back what counts.
+    own: rustc_hash::FxHashSet<usize>,
+    /// With child processes: when each cell was read and written.
+    access: std::sync::Mutex<CellAccess>,
+    /// Whether a proof in a child isn't taken over yet.
+    open: std::sync::atomic::AtomicBool,
+    /// The number of the first stream opened after the last child was forked.
+    streams: std::sync::atomic::AtomicU64,
     cells: std::sync::RwLock<rustc_hash::FxHashSet<usize>>,
     registered_roots: std::sync::Mutex<rustc_hash::FxHashSet<usize>>,
     image_count: usize,
@@ -1668,6 +1676,23 @@ pub struct SharedRefState {
     quiesced: std::sync::atomic::AtomicBool,
     active: std::sync::Mutex<usize>,
     idle: std::sync::Condvar,
+}
+
+/// When the module's cells were read and written while child processes had copies of them. The times are numbers of one
+/// clock.
+#[derive(Default)]
+struct CellAccess {
+    clock: u64,
+    /// The last write to each cell, and the last one by a proof that the owner ran late.
+    written: rustc_hash::FxHashMap<usize, (u64, u64)>,
+    /// The last time a command read each cell while a proof before it was open.
+    read: rustc_hash::FxHashMap<usize, u64>,
+    /// In a child: the cells it read that are older than it.
+    seen: rustc_hash::FxHashSet<usize>,
+    /// While the owner runs a proof late: when its child was forked.
+    late: Option<u64>,
+    /// Whether such a proof wrote a cell that a command after it had read.
+    overtaken: bool,
 }
 
 /// Keeps the owner gate live until the reader has finished or unwound.
@@ -1696,21 +1721,74 @@ impl Drop for SharedRefJob {
 }
 
 impl SharedRefState {
+    #[cold]
+    fn cell_read(&self, role: SharedRefRole, cell: Ref<'_>) {
+        match role {
+            SharedRefRole::Reader => if cell.is_shared_cell() && !cell.made_since_fork() && !self.own.contains(&cell.addr()) { self.access().seen.insert(cell.addr()); },
+            SharedRefRole::Owner => if self.open.load(std::sync::atomic::Ordering::Relaxed) && self.contains(cell.addr()) { self.note_read(cell.addr()); },
+        }
+    }
     pub fn new(cells: rustc_hash::FxHashSet<usize>, image_count: usize) -> std::sync::Arc<Self> {
-        Self::make(cells, image_count, false)
+        Self::make(cells, image_count, false, Default::default())
     }
 
-    /// The module's cells, for children.
-    pub fn for_children(cells: rustc_hash::FxHashSet<usize>) -> std::sync::Arc<Self> { Self::make(cells, 0, true) }
+    /// The module's cells, for children, and the host's `own`.
+    pub fn for_children(cells: rustc_hash::FxHashSet<usize>, own: rustc_hash::FxHashSet<usize>) -> std::sync::Arc<Self> {
+        Self::make(cells, 0, true, own)
+    }
     /// The same cells, in a child.
     pub fn forked(&self) -> std::sync::Arc<Self> {
-        Self::for_children(self.cells.read().expect("command reader cells").clone())
+        Self::for_children(self.cells.read().expect("command reader cells").clone(), self.own.clone())
     }
     pub fn is_forked(&self) -> bool { self.forked }
 
-    fn make(cells: rustc_hash::FxHashSet<usize>, image_count: usize, forked: bool) -> std::sync::Arc<Self> {
+    fn access(&self) -> std::sync::MutexGuard<'_, CellAccess> { self.access.lock().expect("the cells' accesses") }
+    /// Tell whether proofs in children are open. Only then do the owner's reads count.
+    pub fn set_open(&self, open: bool) { self.open.store(open, std::sync::atomic::Ordering::Relaxed); }
+    /// The time now, for a child that was just forked.
+    pub fn time(&self) -> u64 {
+        self.streams.store(leap_sys::stdio::streams_opened(), std::sync::atomic::Ordering::Relaxed);
+        let mut a = self.access();
+        a.clock += 1;
+        a.clock
+    }
+    /// In a child: the cells it read so far that are older than it. Their addresses are the owner's too.
+    pub fn seen(&self) -> Vec<usize> { self.access().seen.iter().copied().collect() }
+    /// Whether one of `cells` was written since `time`; with `late`, by a proof that the owner ran late.
+    pub fn written_since(&self, cells: &[usize], time: u64, late: bool) -> bool {
+        let a = self.access();
+        cells.iter().any(|c| a.written.get(c).is_some_and(|&(any, by_late)| if late { by_late } else { any } > time))
+    }
+    /// The owner begins to run a proof whose child was forked at `time`.
+    pub fn begin_late(&self, time: u64) -> Option<u64> { self.access().late.replace(time) }
+    /// It is done, and `outer` goes on: whether it wrote a cell that a command after it had read.
+    pub fn end_late(&self, outer: Option<u64>) -> bool {
+        let mut a = self.access();
+        a.late = outer;
+        std::mem::take(&mut a.overtaken)
+    }
+    fn note_write(&self, cell: usize) {
+        let mut a = self.access();
+        a.clock += 1;
+        let (now, late) = (a.clock, a.late);
+        let last = a.written.entry(cell).or_default();
+        last.0 = now;
+        if let Some(fork) = late {
+            last.1 = now;
+            if a.read.get(&cell).is_some_and(|&read| read > fork) { a.overtaken = true; }
+        }
+    }
+    fn note_read(&self, cell: usize) {
+        let mut a = self.access();
+        if a.late.is_some() { return; }
+        a.clock += 1;
+        let now = a.clock;
+        a.read.insert(cell, now);
+    }
+
+    fn make(cells: rustc_hash::FxHashSet<usize>, image_count: usize, forked: bool, own: rustc_hash::FxHashSet<usize>) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
-            forked,
+            forked, own, access: std::sync::Mutex::default(), open: std::sync::atomic::AtomicBool::new(false), streams: std::sync::atomic::AtomicU64::new(0),
             cells: std::sync::RwLock::new(cells), registered_roots: std::sync::Mutex::new(rustc_hash::FxHashSet::default()),
             image_count, paused: std::sync::atomic::AtomicBool::new(false),
             retired: std::sync::atomic::AtomicBool::new(false),
@@ -2036,21 +2114,36 @@ impl<H: Host> Rt<H> {
         self.shared_refs.as_ref().map(|(state, role)| (state, *role))
     }
 
-    /// Lean code asks which process it runs in.
-    pub fn check_reader_process(&self) -> R<()> {
-        if let Some((state, SharedRefRole::Reader)) = &self.shared_refs {
-            state.interrupt("the process's number");
-            return trap("command reader asked for its process");
-        }
-        Ok(())
-    }
-
-    pub fn check_reader_side_effect(&self) -> R<()> {
+    /// Lean code prints to a standard stream, which the host collects.
+    pub fn check_reader_output(&self) -> R<()> {
         if let Some((state, SharedRefRole::Reader)) = &self.shared_refs {
             state.interrupt("external IO");
             return trap("command reader performed external IO");
         }
         self.host.before_effect();
+        Ok(())
+    }
+
+    /// Lean code reads from `stream` or moves its position. One that was open at a reader's fork goes on in the owner. What
+    /// comes from a pipe or the standard input is gone when it is read.
+    pub fn check_reader_stream(&mut self, stream: &leap_sys::stdio::Stream) -> R<()> {
+        match &self.shared_refs {
+            Some((state, SharedRefRole::Reader)) if !stream.opened_here() => {
+                state.interrupt("a file that was open before it");
+                return trap("command reader read from a file that was open before it");
+            }
+            // The proofs before this may read from it too.
+            Some((state, SharedRefRole::Owner)) if state.forked && state.open.load(std::sync::atomic::Ordering::Relaxed)
+                && stream.opened_before(state.streams.load(std::sync::atomic::Ordering::Relaxed)) => H::readers_interrupted(self)?,
+            _ => {}
+        }
+        self.host.before_effect();
+        if !stream.is_regular() { self.host.before_write(); }
+        Ok(())
+    }
+
+    pub fn check_reader_side_effect(&self) -> R<()> {
+        self.check_reader_output()?;
         self.host.before_write();
         Ok(())
     }
@@ -2070,7 +2163,32 @@ impl<H: Host> Rt<H> {
         Ok(false)
     }
 
+    /// Lean code reads the cell `reference`.
+    #[inline]
+    pub(crate) fn note_cell_read(&self, reference: Ref<'_>) {
+        if let Some((state, role)) = &self.shared_refs && state.forked { state.cell_read(*role, reference); }
+    }
+
+    /// Lean code is about to change a promise or a lock: in a child process only one that it made itself.
+    pub(crate) fn check_cell_change(&mut self, cell: Ref<'_>) -> R<()> {
+        match &self.shared_refs {
+            Some((state, SharedRefRole::Reader)) if state.forked && cell.is_shared_cell() && !cell.made_since_fork() => {
+                state.interrupt("a change of what the module made");
+                trap("a proof's process changed what the module made")
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn check_shared_ref_write(&mut self, reference: Ref<'_>) -> R<()> {
+        if let Some((state, SharedRefRole::Reader)) = &self.shared_refs && state.forked {
+            // A local cell belongs to the running command: what the module can reach is shared.
+            if reference.is_shared_cell() && !reference.made_since_fork() && !state.own.contains(&reference.addr()) {
+                state.interrupt("a write to a cell of the module");
+                return trap("a proof's process wrote a cell that the module made");
+            }
+            return Ok(());
+        }
         if reference.is_shared_cell()
             && let Some((state, role)) = &self.shared_refs
             && state.contains(reference.addr()) {
@@ -2082,7 +2200,12 @@ impl<H: Host> Rt<H> {
                 SharedRefRole::Owner => {
                     let state = std::sync::Arc::clone(state);
                     // A proof that comes back unfinished runs here from the cells as they are now.
-                    if state.forked { return H::readers_interrupted(self); }
+                    if state.forked {
+                        H::readers_interrupted(self)?;
+                        state.note_write(reference.addr());
+                        self.changed_cells.entry(reference.addr()).or_insert_with(|| reference.to_owned());
+                        return Ok(());
+                    }
                     if !state.quiesced() {
                         let active = self.tasks.is_active();
                         self.tasks.set_active(false);
@@ -2111,6 +2234,27 @@ impl<H: Host> Rt<H> {
             Ok(cells) => state.register(cells),
             Err(_) => { state.interrupt("initialized value"); }
         }
+    }
+
+    /// Before a child is forked: the cells that values reach which the host keeps for the module are its cells too.
+    pub fn adopt_cells_of(&mut self, values: &[Obj]) -> Result<(), String> {
+        let Some((state, SharedRefRole::Owner)) = &self.shared_refs else { return Ok(()) };
+        let state = std::sync::Arc::clone(state);
+        for value in values { value.mark_mt(); }
+        let cells = self.reachable_cells(values, true).map_err(|(_, kind)| format!("a value that the module keeps contains {kind:?}"))?;
+        state.register(cells);
+        Ok(())
+    }
+
+    /// Before a child is forked: the cells that the module put into its cells since the last time are its cells too.
+    pub fn adopt_changed_cells(&mut self) -> Result<(), String> {
+        let Some((state, SharedRefRole::Owner)) = &self.shared_refs else { return Ok(()) };
+        if self.changed_cells.is_empty() { return Ok(()); }
+        let state = std::sync::Arc::clone(state);
+        let roots: Vec<_> = self.changed_cells.drain().map(|(_, c)| c).collect();
+        let cells = self.reachable_cells(&roots, true).map_err(|(_, kind)| format!("a changed initialized value contains {kind:?}"))?;
+        state.register(cells);
+        Ok(())
     }
 
     /// Called only at a command boundary. The owner has finished all
@@ -4367,6 +4511,7 @@ impl<H: Host> Rt<H> {
             if take {
                 self.check_shared_ref_write(r)?;
             }
+            if !take { self.note_cell_read(r); }
             let value = r.read_ref_cell(take).into_raw();
             if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
                 self.taken.insert(r.addr(), value as usize);

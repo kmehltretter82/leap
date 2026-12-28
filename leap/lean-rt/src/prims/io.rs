@@ -230,6 +230,22 @@ pub struct Io {
     post_freeze_child_env: Vec<(Vec<u8>, Vec<u8>)>,
 }
 
+crate::proof_state! {
+    [] Io as Io;
+    given_back:
+        streams, exit_on_panic, observed;
+    ends:
+        source_relative_read, linting;
+    fixed:
+        app_path, observed_until, observed_frozen, observed_after_rename, observed_after_sep,
+        observed_after, observed_after_segments, capture_values, capture_bucket_id, after_bucket_id,
+        spawn_captures, opened_reads, path_redirect, post_freeze_child_env_start,
+        post_freeze_child_env_active, post_freeze_child_env;
+    remade:;
+    numbers:
+        child_instructions, child_runs;
+}
+
 /// One file read observed during elaboration: the raw path Lean passed to `IO.FS.Handle.mk`, its cwd-anchored
 /// lexical absolute path, whether it originated from a package-relative read (`include_str` or verified
 /// non-interfering `fileName`-relative read), and (when redirected through `path_redirect`) its pre-redirect
@@ -1294,9 +1310,20 @@ crate::prim! {
         }
     }
 }
+/// Lean code is about to write to handle `h`.
+fn check_write<H: Host>(rt: &Rt<H>, h: Ref<HandleObj>) -> R<()> {
+    if matches!(handle(h), Handle::Std(_)) { rt.check_reader_output() } else { rt.check_reader_side_effect() }
+}
+/// Lean code is about to read from handle `h` or to move its position.
+fn check_read<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>) -> R<()> {
+    match handle(h) {
+        Handle::Std(_) => { rt.host.before_effect(); Ok(()) }
+        Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::HashedRead { stream: fp, .. } | Handle::CapturedPipe { stream: fp, .. } => rt.check_reader_stream(fp),
+    }
+}
 /// Write `b` to handle `h`.
 fn write_bytes<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, b: &[u8]) -> R<Obj> {
-    rt.check_reader_side_effect()?;
+    check_write(rt, h)?;
     match handle(h) {
         Handle::Std(fd) => {
             let fd = *fd;
@@ -1315,7 +1342,7 @@ fn write_bytes<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, b: &[u8]) -> R<Obj> {
 }
 /// Write to the process's own standard output (`fd` 1) or error (2).
 pub fn write_process<H: Host>(rt: &mut Rt<H>, fd: i32, b: &[u8]) -> std::io::Result<()> {
-    rt.check_reader_side_effect().map_err(|error| std::io::Error::other(error.0))?;
+    rt.check_reader_output().map_err(|error| std::io::Error::other(error.0))?;
     let b = b.to_vec();
     crate::tasks::blocking(rt, move || {
         if fd == 1 { std::io::stdout().write_all(&b) } else { std::io::stderr().write_all(&b) }
@@ -1324,7 +1351,7 @@ pub fn write_process<H: Host>(rt: &mut Rt<H>, fd: i32, b: &[u8]) -> std::io::Res
 crate::prim! {
     /// `IO.FS.Handle.putStr (h : @&) (s : @&)`.
     pub(crate) fn put_str(rt, h: Ref<HandleObj>, s: Ref<crate::view::Str>, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
+        check_write(rt, h)?;
         rt.observe_str(s.addr());
         write_bytes(rt, h, s.bytes())
     }
@@ -1332,13 +1359,13 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.write (h : @&) (b : @&)`.
     pub(crate) fn write(rt, h: Ref<HandleObj>, b: Ref<crate::containers::ByteArray>, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
+        check_write(rt, h)?;
         write_bytes(rt, h, b.as_slice())
     }
 }
 crate::prim! {
     pub(crate) fn flush(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
+        check_write(rt, h)?;
         match handle(h) {
             Handle::Std(fd) => {
                 let fd = *fd;
@@ -1435,7 +1462,7 @@ fn ensure_observed_read<H: Host>(
 crate::prim! {
     /// `IO.FS.Handle.read (h : @&) (n : USize)`: at most `n` bytes, none at the end.
     pub(crate) fn read(rt, h: Ref<HandleObj>, n: usize, _w: Erased) -> Obj {
-        rt.host.before_effect();
+        check_read(rt, h)?;
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             if n == 0 {
                 return ok(byte_array(&[]));
@@ -1493,7 +1520,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.getLine (h : @&)`: the next line with its newline, empty at the end.
     pub(crate) fn get_line(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
-        rt.host.before_effect();
+        check_read(rt, h)?;
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let fp = Arc::clone(fp);
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1547,7 +1574,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.rewind (h : @&)`.
     pub(crate) fn rewind(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
-        rt.host.before_effect();
+        check_read(rt, h)?;
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             if st.failed.is_none()
@@ -1679,12 +1706,17 @@ fn std_stream<H: Host>(rt: &mut Rt<H>, fd: i32) -> R<Obj> {
 /// `IO.eprintln s`: the runtime's own messages (panics, `dbgTrace`) go to the current standard error stream, as
 /// stock's `io_eprintln` sends them, so that `#eval` and `IO.FS.withIsolatedStreams` capture them.
 pub fn eprintln<H: Host>(rt: &mut Rt<H>, s: &str) -> R<()> {
-    rt.check_reader_side_effect()?;
+    rt.check_reader_output()?;
     let err = std_stream(rt, 2)?;
     // `IO.FS.Stream.putStr`, the stream's field 4.
     let put = err.borrow().field(4).to_owned();
     let _: Obj = rt.apply_obj(put, [Obj::string(&format!("{s}\n")), Obj::scalar(0)])?;
     Ok(())
+}
+
+/// The identities of the current standard streams.
+pub fn standard_streams<H: Host>(rt: &mut Rt<H>) -> R<[usize; 3]> {
+    Ok([std_stream(rt, 0)?.borrow().addr(), std_stream(rt, 1)?.borrow().addr(), std_stream(rt, 2)?.borrow().addr()])
 }
 
 /// Make `s` the standard stream `fd`; the one it replaces.
@@ -2257,9 +2289,7 @@ crate::prim! {
 // Processes.
 
 crate::prim! {
-    /// `IO.Process.getPID`: only the owner has the module's.
     pub(crate) fn get_pid(rt, _w: Erased) -> u32 {
-        rt.check_reader_process()?;
         Ok(std::process::id())
     }
 }

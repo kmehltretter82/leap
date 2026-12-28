@@ -26,8 +26,11 @@ pub(super) struct Part<T> {
 
 pub(in crate::elab) struct Receiver {
     pub(super) proof: Part<(Output, Observations)>,
-    pub(super) log: Arc<Part<(RenderedLog, Observations)>>,
+    pub(super) log: Arc<Part<Log>>,
 }
+
+/// A command's messages, what its linters observed outside, and the cells of the module that its child read.
+pub(super) type Log = (RenderedLog, Observations, Vec<usize>);
 
 impl<T: serde::de::DeserializeOwned> Part<T> {
     pub(super) fn ready(&self) -> bool {
@@ -149,6 +152,7 @@ pub(crate) fn enter_module(dir: Option<&std::path::Path>, module: &str, in_place
 
 /// End the module, whose times are for the next build when it was built.
 pub(crate) fn leave_module(dir: Option<&std::path::Path>, module: &str, built: bool) {
+    stop_children();
     let Some(mut m) = MODULE.take() else { return };
     let waited = WAITED.take();
     if m.every { let [answered, again, linted] = m.outcomes; eprintln!("{module}: proof children: answered={answered} again={again} linted={linted}"); }
@@ -195,11 +199,19 @@ pub(super) fn before_write(open: bool) {
     if open { build_again("every proof", |_| true, "something changes files or runs a program beside one") }
 }
 
+/// End the children that still run, and wait for them: their slots, their memory and their files are the module's.
+fn stop_children() {
+    for (pid, pidfd) in RUNNING.take() {
+        if recovery::exited(&pidfd) { continue; }
+        let _ = leap_sys::process::kill_force(pid, false, true);
+        ended(pidfd.as_raw_fd(), -1);
+        recovery::exited(&pidfd);
+    }
+}
+
 fn build_again(what: &str, stays: impl Fn(&Proof) -> bool, why: &str) -> ! {
     if in_child() { end(Err("an earlier proof has to run in place".into())) }
-    RUNNING.with_borrow(|r| for (pid, pidfd) in r {
-        if !recovery::exited(pidfd) { let _ = leap_sys::process::kill_force(*pid, false, true); }
-    });
+    stop_children();
     MODULE.with_borrow(|m| if let Some((dir, module)) = m.as_ref().and_then(|m| m.source.as_ref()) && let Some(mut times) = ProofTimes::read(dir, module) {
         for p in &mut times.proofs { p.stays |= stays(p); }
         times.write(dir, module);
@@ -297,7 +309,7 @@ pub(super) fn send(result: Result<(Output, Observations), String>) -> ! {
 }
 
 /// End the child with its command's messages.
-pub(super) fn end(result: Result<(RenderedLog, Observations), String>) -> ! {
+pub(super) fn end(result: Result<Log, String>) -> ! {
     let mut w = WRITER.take().expect("a child");
     if let Some(end) = w.proof.take() {
         let reason = result.as_ref().err().map_or("the command ended before its proof", String::as_str);

@@ -1765,6 +1765,8 @@ pub struct Exts {
     /// The extensions without records whose states commands of the current module changed: the state in `base` is
     /// the module's, whose entries the module exports at its end.
     carried: Shared<rustc_hash::FxHashSet<usize>>,
+    /// The states whose cells the module's children know of ([`adopt_carried_cells`]), by extension.
+    adopted_states: FxHashMap<usize, State>,
     /// The commands Lean code elaborated natively in the running Lean commands, innermost last: the constants epoch
     /// each made and the module's extension states before it, which Lean code that goes back to an earlier
     /// environment goes back to.
@@ -3969,7 +3971,7 @@ pub(super) fn hidden_at_env<C: Core>(rt: &Rt<H<C>>, consts: Ref<'_>, n: Name) ->
                     return false;
                 }
             }
-            if let Some((parent, _)) = m.proof_parent(n)
+            if let Some(parent) = m.proof_parent(n).map(|(parent, _)| parent).or_else(|| m.env().theorem_of(n).map(|(theorem, ..)| theorem))
                 && !m.env().index_of(parent).is_some_and(|pi| pi >= cap)
             {
                 return false;
@@ -4294,6 +4296,21 @@ fn adopt_epoch<C: Core>(rt: &mut Rt<H<C>>, state: CoreRef<'_>, epoch: usize) -> 
         set_state_epoch(rt, state, epoch)?;
     }
     Ok(())
+}
+
+/// The module took over the proof of `theorem`: every environment that has the theorem has what the proof made for itself,
+/// `auxiliaries`, also one from before the proof ran.
+pub(super) fn bind_beside<C: Core>(rt: &mut Rt<H<C>>, theorem: Name, auxiliaries: &[Name]) {
+    let exts = &mut rt.host.exts;
+    let epoch = exts.added_at.get(&theorem.0).map_or(0, |b| b.epoch);
+    let newest = exts.newest_epoch();
+    let mut moved = false;
+    for n in auxiliaries {
+        let Some(binding) = exts.added_at.get(&n.0).filter(|b| !exts.sees_epoch(epoch, b.epoch)).cloned() else { continue };
+        exts.added_at.insert(n.0, Binding { epoch, ..binding }, newest);
+        moved = true;
+    }
+    if moved { exts.clear_envs(); }
 }
 
 /// The constants branch currently selected on `rt`.
@@ -8681,6 +8698,17 @@ pub(super) struct CarriedStates {
 
 pub(super) fn carried_states<C: Core>(rt: &Rt<H<C>>) -> CarriedStates {
     CarriedStates { base: rt.host.exts.base.clone(), carried: rt.host.exts.carried.clone() }
+}
+
+/// Before a child is forked: a state that no record describes can hold cells, which are the module's too.
+pub(super) fn adopt_carried_cells<C: Core>(rt: &mut Rt<H<C>>) -> Result<(), String> {
+    let exts = &rt.host.exts;
+    let fresh: Vec<(usize, State)> = exts.carried.iter().filter_map(|&i| Some((i, exts.base.get(&i)?.clone())))
+        .filter(|(i, state)| exts.adopted_states.get(i) != Some(state)).collect();
+    if fresh.is_empty() { return Ok(()); }
+    rt.adopt_cells_of(&fresh.iter().map(|(_, state)| state.ref_handle().to_owned()).collect::<Vec<_>>())?;
+    rt.host.exts.adopted_states.extend(fresh);
+    Ok(())
 }
 
 /// An extension whose state Lean code changed since `before` without a record of the module to describe it.

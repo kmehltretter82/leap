@@ -352,7 +352,9 @@ impl Lane {
         let rt = &mut layer.rt;
         let private: Vec<u32> = super::frontend_cells().filter_map(|name| rt.find_str(name)).collect();
         // Later values join as they are initialized (`guard_initialized`).
-        let shared_refs = lean_rt::interp::SharedRefState::for_children(rt.module_cells(&private).map_err(Decline::Capture)?);
+        let mut own = rustc_hash::FxHashSet::default();
+        for &f in &private { own.insert(rt.call_objs(f, Vec::new()).map_err(|Trap(t)| Decline::Capture(t))?.borrow().addr()); }
+        let shared_refs = lean_rt::interp::SharedRefState::for_children(rt.module_cells(&private).map_err(Decline::Capture)?, own);
         rt.set_shared_refs(Arc::clone(&shared_refs), lean_rt::interp::SharedRefRole::Owner);
         Ok(Self { verify: false, workers: Vec::new(), file, shared_refs, owner: std::marker::PhantomData })
     }

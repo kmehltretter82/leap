@@ -4814,7 +4814,7 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
             }
             if last_handler && crate::elab::lean_meta::proof_child::in_child() {
                 let all: Vec<_> = cmd_const_names.iter().copied().chain(e.effects.consts.iter().map(|c| c.name)).collect();
-                finish_child(e, stages, &top_ref, &all);
+                finish_child(e, stages, &top_ref, &all, &mut pipeline, &mut consts);
             }
             if last_handler {
                 let lint_in_place = e.lints_in_place();
@@ -4863,7 +4863,8 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
                             last_prepared = Some((fe.file.pos as usize).saturating_sub(start));
                         }
                         let ready = match lint_mode.as_deref() {
-                            _ if scheduled.is_some() || beside => Ok(false),
+                            // Its linters see what the open proofs before it leave.
+                            _ if scheduled.is_some() || !pipeline.proofs.pending.is_empty() => Ok(false),
                             _ if !can_defer => Ok(true),
                             Ok("defer") => Ok(false),
                             Ok("sync") => e.m.kernel.as_mut().expect("a kernel").finish().map(|()| true),
@@ -5418,7 +5419,10 @@ impl Proofs {
                     stage: "check", command: None, line: None, kind: None, reason,
                 })?;
                 e.m.kernel_pending = outer;
-                if let Some(lint) = lint { lints.push(e.m.kernel.as_ref(), heap_start, lint); }
+                if let Some(mut lint) = lint {
+                    lint.target = LintTarget::BehindProof;
+                    lints.push(e.m.kernel.as_ref(), heap_start, lint);
+                }
                 continue;
             };
             let mut lint = lint.expect("a proof's command is linted");
@@ -5434,6 +5438,7 @@ impl Proofs {
             self.order.proof(header, before, crate::elab::lean_meta::record_revision());
             let mut result = finished.published;
             lint.log = finished.log;
+            lint.target = LintTarget::BehindProof;
             e.module_records.append(&mut result.records);
             e.module_records.extend(records);
             e.module_records.extend(result.no_index);
@@ -5487,8 +5492,15 @@ impl Proofs {
 }
 
 /// In a proof's child: lint its command, and end.
-fn finish_child(e: &mut crate::elab::Elab<crate::meta::Meta>, stages: &mut Stages, top_ref: &crate::syntax::Syntax, all: &[crate::name::Name]) -> ! {
+fn finish_child(
+    e: &mut crate::elab::Elab<crate::meta::Meta>, stages: &mut Stages, top_ref: &crate::syntax::Syntax, all: &[crate::name::Name],
+    pipeline: &mut CommandPipeline, consts: &mut Vec<crate::env::Const>,
+) -> ! {
     e.complete_command_info(0, top_ref);
+    // The linters see what the proofs before this one left, as in the module's process.
+    if let Err(Status::Failed { reason, .. }) = pipeline.proofs.finish_due(e, &None, stages, consts, &mut pipeline.pending_lints, true) {
+        crate::elab::lean_meta::proof_worker::end_child(e, Err(reason));
+    }
     let input = crate::elab::lean_meta::LintInput::Recorded(top_ref);
     let log = crate::elab::lean_meta::proof_worker::ChildLint::begin(e).and_then(|lint| {
         lint_command_sync(e, &None, stages, input, all, &mut Vec::new(), false, false, drop)?
@@ -5501,6 +5513,9 @@ fn finish_child(e: &mut crate::elab::Elab<crate::meta::Meta>, stages: &mut Stage
 
 enum LintTarget {
     Owner,
+    /// No reader: the command waited behind a proof, and what a reader captures of its environment lacks what the proof
+    /// made.
+    BehindProof,
     Reader(lint_worker::Input),
 }
 
@@ -5656,6 +5671,7 @@ impl LintResults {
         };
         stages.check += delta(crate::instr::count_with_workers(), i0);
         let refusals = e.filter_realized_kernel_refusals(refusals);
+        crate::elab::lean_meta::proof_worker::note_refusals(e, refusals.len());
         let DriverPendingLint { mut lint, target, report, log } = pending;
         if let Some(log) = log {
             self.drain(e, first_error)?;
@@ -5805,6 +5821,8 @@ pub(super) struct LintedCommand<T> {
 }
 
 pub(super) fn submit_declarations(m: &mut crate::meta::Meta, unloaded: &Option<String>, stages: &mut Stages) -> Result<(), String> {
+    // A proof's child has no kernel. The module submits what it makes.
+    if crate::elab::lean_meta::proof_child::in_child() { return Ok(()) }
     m.select_kernel_branch();
     if m.kernel_pending.is_empty() && !m.kernel.as_ref().is_some_and(|kernel| kernel.has_parked()) { return Ok(()) }
     let i0 = crate::instr::count_with_workers();

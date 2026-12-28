@@ -62,6 +62,7 @@ crate::prim! {
         if r.is_persistent() || r.is_shared_cell() {
             mark_impure();
         }
+        rt.note_cell_read(r);
         Ok(r.read_ref_cell(false))
     }
 }

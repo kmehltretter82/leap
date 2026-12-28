@@ -1471,7 +1471,7 @@ impl Core for Meta {
         res
     }
     fn leave_kernel(&mut self) {
-        std::mem::forget(self.kernel.take());
+        if let Some(kernel) = self.kernel.take() { kernel.close_inherited_in_fork(); }
         self.kernel_missed = false;
     }
     fn missed_kernel(&self) -> bool { self.kernel_missed }

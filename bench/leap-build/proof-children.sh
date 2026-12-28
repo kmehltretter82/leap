@@ -18,20 +18,23 @@ unset LEAP_BUILD_CACHE LEAN_PATH LEAP_LEAN_PATH
 mkdir -p "$HOME/.cache/leap/toolchains" "$work/bin"
 ln -s "$scratch/deps/leap/$name" "$HOME/.cache/leap/toolchains/$LEAN_ELAN"
 ln -s "$leap" "$work/bin/leap"
+ln -s "$leap" "$work/bin/lean"
 cp -r "$here/proof-children" "$work/project"
 echo "$LEAN_TOOLCHAIN" > "$work/project/lean-toolchain"
 python3 -B - "$work" <<'PY'
-import json, os, re, shutil, signal, subprocess, sys, time
+import glob, json, os, re, shutil, signal, subprocess, sys, time
 
 work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
-MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain", "Discarded", "Written", "Process"]
+MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain", "Discarded", "Written",
+           "Lines", "Locked", "Promised", "Seen", "LintNames", "LintRefused", "Kept"]
 # Built again in place, each for one of its proofs: a definition could have used its code, it notes something in the
-# environment, it left out a module use that an earlier proof has too, a definition did so for a use of the proof, and
-# something wrote a file while proofs were open.
-AGAIN = {"Shared": ["kind_le"], "Recorded": ["first_note", "second_note"], "Uses": ["replays_lists"], "Dropped": ["uses_options"], "Writes": ["every proof"]}
+# environment, it left out a module use that an earlier proof has too, a definition did so for a use of the proof,
+# something wrote a file while proofs were open, and it read a cell that a proof before it writes.
+AGAIN = {"Shared": ["kind_le"], "Recorded": ["first_note", "second_note"], "Uses": ["replays_lists"], "Dropped": ["uses_options"], "Writes": ["every proof"], "Order": ["every proof"],
+         "Slot": ["reads_it"]}
 MODULES += AGAIN
 
 
@@ -47,20 +50,22 @@ def build(keep, every=None):
     for entry in os.listdir(cache):
         if entry != "toolchains": shutil.rmtree(f"{cache}/{entry}", ignore_errors=True)
     if keep: shutil.copytree(f"{work}/times", times)
-    with open(f"{project}/journal.txt", "w"): pass
+    for journal in glob.glob(f"{project}/*.journal"): os.remove(journal)
     # One module at a time leaves build slots for the children.
     run = subprocess.run([f"{work}/bin/leap", "build", "--offline", *(["-j", "1"] if keep else [])], cwd=project,
                          env={**os.environ, **({"LEAP_TEST_PROOF_CHILDREN": every} if every else {})}, capture_output=True, text=True, timeout=300)
     rows = {r["module"]: r for r in map(json.loads, open(f"{state}/build/status.jsonl")) if "module" in r}
     messages = {m: open(p).read() if os.path.exists(p := f"{state}/build/Proofs.{m}.messages") else "" for m in MODULES}
-    journal = open(f"{project}/journal.txt").read()
+    journal = {os.path.basename(p): open(p).read() for p in sorted(glob.glob(f"{project}/*.journal"))}
     result = {"exit": run.returncode, "journal": journal, **{f"messages of {m}": messages[m] for m in MODULES},
               **{f"artifact of {m}": rows[f"Proofs.{m}"].get("artifact") for m in MODULES}}
     log = open(f"{state}/build.log").read()
     for m, proofs in AGAIN.items():
         again = [p for p in proofs if f"{p} has to run in the module's process (" in log]
         # With the recorded times, the earlier proof can be taken over before what follows begins.
-        if m in ("Uses", "Dropped", "Writes") and keep and not every: continue
+        if m in ("Uses", "Dropped", "Writes", "Order", "Slot") and keep and not every: continue
+        # Proofs that come back run in source order, so `reads_it` reads what `sets` wrote.
+        if m == "Slot" and every == "unanswered": continue
         if len(again) != bool(every or keep): failed.append(f"{m} built again for {again} (times {keep}, every {every})")
     outcomes = {m: tuple(map(int, found)) for m, *found in re.findall(r"^Proofs\.(\w+): proof children: answered=(\d+) again=(\d+) linted=(\d+)", log, re.M)}
     return result, {m: rows[f"Proofs.{m}"].get("proofChildren", 0) for m in MODULES}, run.stdout + run.stderr, outcomes
@@ -124,7 +129,8 @@ def one_file():
     seen, outputs = [], []
     for k in range(2):
         with open(file, "w") as f: f.write(f"{text}\ntheorem checked{k} : True := trivial\n")
-        run = subprocess.Popen([f"{work}/bin/leap", "env", "lean", "Proofs/Reverse.lean"], cwd=project, stdout=open(f"{work}/check", "w"), stderr=subprocess.STDOUT)
+        run = subprocess.Popen([f"{work}/bin/leap", "env", "lean", "Proofs/Reverse.lean"], cwd=project, stdout=open(f"{work}/check", "w"), stderr=subprocess.STDOUT,
+                               env={**os.environ, "PATH": f"{work}/bin:{os.environ['PATH']}"})
         most = 0
         while run.poll() is None:
             most = max(most, len(processes()))
@@ -136,25 +142,52 @@ def one_file():
     if seen[1] <= seen[0]: return f"a file checked again had no children (processes: {seen})"
 
 
+def one_module():
+    """What is wrong when only an edited module is built, without a lane, and has to start again in place."""
+    file = f"{project}/Proofs/Recorded.lean"
+    text = open(file).read()
+    seen = []
+    for every in (None, "all"):
+        shutil.rmtree(state, ignore_errors=True)
+        for entry in os.listdir(cache := f"{os.environ['HOME']}/.cache/leap"):
+            if entry != "toolchains": shutil.rmtree(f"{cache}/{entry}", ignore_errors=True)
+        env = {k: v for k, v in os.environ.items() if k != "LEAP_TEST_PROOF_CHILDREN"}
+        subprocess.run([f"{work}/bin/leap", "build", "--offline", "Proofs.Recorded"], cwd=project, env=env, capture_output=True, timeout=300)
+        shutil.rmtree(times)
+        with open(file, "w") as f: f.write(f"{text}\ntheorem edited : True := trivial\n")
+        run = subprocess.run([f"{work}/bin/leap", "build", "--offline", "Proofs.Recorded"], cwd=project, capture_output=True, text=True, timeout=300,
+                             env={**env, **({"LEAP_TEST_PROOF_CHILDREN": every} if every else {})})
+        open(file, "w").write(text)
+        rows = [r for r in map(json.loads, open(f"{state}/build/status.jsonl")) if r.get("module") == "Proofs.Recorded"]
+        seen.append((run.returncode, [(r.get("artifact"), r.get("status")) for r in rows], open(f"{state}/build/Proofs.Recorded.messages").read()))
+        again = "first_note has to run in the module's process (" in open(f"{state}/build.log").read() + run.stderr
+        if again != bool(every): return f"an edited module was {'' if again else 'not '}built again with every={every}"
+    if seen[0] != seen[1]: return f"an edited module in place and built again:\n{seen[0]}\n{seen[1]}"
+
+
 failed += [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third), ("every proof given back", fourth))
           for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
-# The proofs of HiddenAgain are short, and Nested has errors: they have children only when every proof has.
-idle = [m for m in MODULES if m not in AGAIN and m != "Written" and not (all_children if m in ("HiddenAgain", "Nested") else children)[m]]
+# These have children only when every proof has: their proofs are short or few, or they have errors.
+RARE = ("HiddenAgain", "Nested", "Lines", "Locked", "Seen", "LintNames", "LintRefused", "Kept")
+# Written has none after it wrote a file, and Promised none because a cell of an import has a promise.
+NEVER = ("Written", "Promised")
+idle = [m for m in MODULES if m not in AGAIN and m not in NEVER and not (all_children if m in RARE else children)[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
-if any(built["Written"] for built in (children, all_children)): failed.append("a module that wrote a file had children")
-# Every child answers, but for the one that ends its process, the one that asks the kernel, the one that asks for its
-# process, and the proofs in Outside that write a cell.
+if any(built[m] for built in (children, all_children) for m in NEVER): failed.append(f"children in one of {NEVER}")
+# Every child answers, but for the one that ends its process, the one that asks the kernel, those that read on in a file or
+# change a cell or a lock of the module, and the proofs in Outside that write a cell.
 for m in MODULES:
     if m in AGAIN: continue
     answered, again, _ = outcomes[m]
-    crashed = int(m in ("Crash", "Waiting", "Process"))
+    crashed = int(m in ("Crash", "Waiting", "Lines", "Locked", "Kept"))
     if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
     if given_back[m][0]: failed.append(f"{m}: {given_back[m][0]} children answered that were to give their proofs back")
 if wrong := interrupted(): failed.append(wrong)
 if wrong := one_file(): failed.append(wrong)
+if wrong := one_module(): failed.append(wrong)
 print("children:", children, "at most:", all_children, "outcomes:", outcomes)
 if failed: sys.exit("\n\n".join(failed))
 PY
