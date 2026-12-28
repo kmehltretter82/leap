@@ -62,6 +62,7 @@ fn main() {
     big_uint_representation();
     classed_properties();
     image_additions();
+    linked_list();
     let unit: () = Default::default();
     check(
         "Tuple.Insts.CoreDefaultDefault.default",
@@ -924,7 +925,30 @@ fn collections() {
     }
 }
 
+fn array_from_fn<const N: usize>() {
+    let name = "core.array.from_fn";
+    for bad in [0, N / 2, N] {
+        let mut count = 0usize;
+        let result = panicked(|| std::array::from_fn::<_, N, _>(|i| {
+            assert_ne!(i, bad);
+            let pair = (i, count);
+            count += 1;
+            pair
+        }));
+        let call = format!("{name} (N := {N}#usize) (arrayElement {bad}#usize) 0#usize");
+        match result {
+            Some(xs) => {
+                let pairs = xs.map(|(i, n)| format!("({i}#usize,{n}#usize)")).join(",");
+                guard(name, format!("returns ({call}) (fun a => a.val == [{pairs}])"));
+            }
+            None => guard(name, format!("panics ({call})")),
+        }
+    }
+}
+
 fn adapters() {
+    array_from_fn::<0>();
+    array_from_fn::<4>();
     let a = [23u32, 13, 22, 11];
     let vec_input = format!("(alloc.vec.Vec.from {} (by scalar_tac))", words(&a));
     let arr = format!("(Array.from {} (by decide) : Array U32 4#usize)", words(&a));
@@ -1850,6 +1874,10 @@ fn basics() {
         with_callback("core.result.Result.is_ok_and", &format!("core.result.Result.is_ok_and CALLBACK {lr} ()"),
             "(callOnce fun (x : U32) => ok (decide (x.val > 2)))", ("U32", "Bool"), called, &format!("· == {got}"));
         let mut called = false;
+        let got = r.is_err_and(|e| { called = true; e > 2 });
+        with_callback("core.result.Result.is_err_and", &format!("core.result.Result.is_err_and CALLBACK {lr} ()"),
+            "(callOnce fun (e : U32) => ok (decide (e.val > 2)))", ("U32", "Bool"), called, &format!("· == {got}"));
+        let mut called = false;
         let got = r.map(|x| { called = true; x + 1 });
         with_callback("core.result.Result.map", &format!("core.result.Result.map CALLBACK {lr} ()"),
             "(callOnce fun (x : U32) => x + 1#u32)", ("U32", "U32"), called,
@@ -1866,7 +1894,9 @@ fn basics() {
     let name = "core.hint.must_use";
     guard(name, format!("returns ({name} 5#u32) (· == {}#u32)", core::hint::must_use(5u32)));
     // u64 << &u32 with overflow checks off: the amount is masked to 0..64.
-    for (x, n) in [(1u64, 0u32), (1, 1), (3, 31), (1, 63), (5, 64), (1, 100), (u64::MAX, 4)] {
+    for (x, n) in [(1u64, 0u32), (1, 1), (3, 31), (1, 63), (5, 64), (1, 65), (1, 100), (u64::MAX, 4)] {
+        let name = "core.num.U64.checked_shl";
+        guard(name, format!("returns ({name} {x}#u64 {n}#u32) (· == {})", option(x.checked_shl(n), |v| format!("{v}#u64"))));
         let name = "U64.Insts.CoreOpsBitShlShared0U32U64.shl";
         guard(name, format!("returns ({name} {x}#u64 {n}#u32) (· == {}#u64)", x << &n));
     }
@@ -3464,5 +3494,42 @@ fn image_additions() {
                     bytes(s), bytes(&buf_init));
             }
         }
+    }
+}
+
+fn linked_list() {
+    use std::collections::LinkedList;
+    let name = "alloc.collections.linked_list.LinkedListTGlobal.Insts.CoreDefaultDefault.default";
+    let empty = LinkedList::<u32>::default();
+    guard(name, format!("returns ({name} U32) (fun q => q.fromBack == {})", words(&empty.into_iter().collect::<Vec<_>>())));
+    for xs in [&[][..], &[1u32][..], &[7, 7, 3][..]] {
+        let q = xs.iter().copied().collect::<LinkedList<_>>();
+        let reversed = |q: &LinkedList<u32>| words(&q.iter().copied().rev().collect::<Vec<_>>());
+        let lq = format!("(⟨{}⟩ : alloc.collections.linked_list.LinkedList U32 alloc.alloc.Global)", reversed(&q));
+        let name = "alloc.collections.linked_list.LinkedList.back";
+        guard(name, format!("returns ({name} {lq}) (· == {})", opt32(q.back().copied())));
+        let mut edited = q.clone();
+        let mut last = edited.back_mut();
+        let seen = opt32(last.as_deref().copied());
+        if let Some(x) = last.as_deref_mut() {
+            *x = 11;
+        }
+        let name = "alloc.collections.linked_list.LinkedList.back_mut";
+        guard(name, format!("returns ({name} {lq}) (fun (x,back) => x == {seen} && (back (some 11#u32)).fromBack == {})", reversed(&edited)));
+        let name = "alloc.collections.linked_list.LinkedList.push_back";
+        let mut pushed = q.clone();
+        pushed.push_back(4);
+        guard(name, format!("returns ({name} {lq} 4#u32) (fun q => q.fromBack == {})", reversed(&pushed)));
+        let name = "alloc.collections.linked_list.LinkedList.pop_back";
+        let mut popped = q.clone();
+        let got = popped.pop_back();
+        guard(name, format!("returns ({name} {lq}) (fun (got,q) => got == {} && q.fromBack == {})", opt32(got), reversed(&popped)));
+        let mut it = q.into_iter();
+        let name = "alloc.collections.linked_list.LinkedList.Insts.CoreIterTraitsCollectIntoIteratorTIntoIter.into_iter";
+        guard(name, format!("returns ({name} {lq}) (fun it => it.remaining == {})", words(&it.clone().collect::<Vec<_>>())));
+        let name = "alloc.collections.linked_list.IntoIter.Insts.CoreIterTraitsIteratorIterator.next";
+        let lit = format!("(⟨{}⟩ : alloc.collections.linked_list.IntoIter U32 alloc.alloc.Global)", words(xs));
+        let next = it.next();
+        guard(name, format!("returns ({name} {lit}) (fun (x,it) => x == {} && it.remaining == {})", opt32(next), words(&it.collect::<Vec<_>>())));
     }
 }

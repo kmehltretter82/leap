@@ -5,16 +5,17 @@ public import LeapRefinement.Host.Twin.Bodies.L009_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
-public import LeapRefinement.Host.Twin.Same.L000_4
+public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L000_9
 public import LeapRefinement.Host.Twin.Same.L001_3
 public import LeapRefinement.Host.Twin.Same.L001_5
 public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_3
+public import LeapRefinement.Host.Twin.Same.L002_7
 public import LeapRefinement.Host.Twin.Same.L003_6
 public import LeapRefinement.Host.Twin.Same.L004_7
-public import LeapRefinement.Host.Twin.Same.L005_4
+public import LeapRefinement.Host.Twin.Same.L004_8
 public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L006_3
 public import LeapRefinement.Host.Twin.Same.L006_4
@@ -26,6 +27,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.nbe.Engine.wide_key
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.dispatch_batch
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.Input.params_within_fast_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L009_1 Kernel.parse.artifact.arena.Encoder.term_loop

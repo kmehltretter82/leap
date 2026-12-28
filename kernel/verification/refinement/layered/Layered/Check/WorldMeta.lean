@@ -350,6 +350,17 @@ theorem world_packedShortBoundLe (hW : ∀ (e : U32) x, termCell en.t.scope e.va
   have := RawTerm.occurs_lt _ _ ((occurs_iff_not_avoids hW hr i).mpr hna)
   omega
 
+theorem world_packedLooseBound (hW : ∀ (e : U32) x, termCell en.t.scope e.val = some x → W.node e = some x)
+    (hok : TermStoreOK en.t.u.levels en.t.scope) (hpo : PackedOverlayOK en) :
+    ∀ (vw : nbe.View) (e : U32) (p : scope_backend.PackedNode) (b : U64),
+      nbe.Engine.view en = Result.ok vw → nbe.View.impl.packed vw e = Result.ok p →
+      scope_backend.Storage.loose_from_packed en.t.scope p = Result.ok b →
+      ∀ i, b.val ≤ i → Avoids W e i := by
+  intro vw e p b hvw hp hb i hi
+  obtain ⟨raw, -, hr, hm⟩ := packed_meta hok hpo hvw hp
+  rw [hm.loose_from_packed hok.store.wide_masks hb] at hi
+  exact avoids_of_raw hW hr i (fun ho => Nat.not_lt_of_ge hi (RawTerm.occurs_lt _ _ ho))
+
 theorem world_packedHasFreeFalse (hW : ∀ (e : U32) x, termCell en.t.scope e.val = some x → W.node e = some x)
     (hok : TermStoreOK en.t.u.levels en.t.scope) (hpo : PackedOverlayOK en) :
     ∀ (vw : nbe.View) (e : U32) (p : scope_backend.PackedNode),

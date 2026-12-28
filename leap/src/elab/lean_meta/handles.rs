@@ -2360,9 +2360,25 @@ pub fn level_data<C: Core>(rt: &mut Rt<MetaHost<C>>, o: Ref) -> R<u64> {
     Ok(v)
 }
 
-/// The store term of a Lean `Expr` (a handle or Lean's object, borrowed). `mdata` is dropped: the engine
-/// has no metadata, and Lean's `whnf`, `isDefEq` and `inferType` look through it.
-pub fn to_expr<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
+/// The store term of a Lean `Expr` (a handle or Lean's object, borrowed), with its free variables
+/// projected into `ctx` (`fvars_in_context`). `mdata` is dropped: the engine has no metadata, and
+/// Lean's `whnf`, `isDefEq` and `inferType` look through it.
+pub fn to_expr<C: Core>(h: &mut MetaHost<C>, ctx: crate::meta::Ctx, o: Ref) -> R<Expr> {
+    let e = to_expr_closed(h, o)?;
+    Ok(h.elab_held().m.fvars_in_context(ctx, e))
+}
+
+/// The store term of a Lean `Expr` projected into the active local context (`m.lctx()`).
+pub fn to_expr_here<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
+    let ctx = h.elab_held().m.lctx();
+    to_expr(h, ctx, o)
+}
+
+/// Raw conversion of a Lean `Expr` without local-context free-variable projection.
+/// Only for closed terms (declarations, `.olean` constants, pure syntax/mvar queries) or callers
+/// that resolve `fvar_root` / `fvar_alts` explicitly; callers working in a local context must use
+/// [`to_expr`] or [`to_expr_here`].
+pub fn to_expr_closed<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
     let _meter = super::meters::enter(super::meters::Kind::Terms);
     if let Some(e) = expr_handle(h, o)? { return Ok(e); }
     if o.is_external() {
@@ -2374,6 +2390,21 @@ pub fn to_expr<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
     }
     let e = to_expr_go(h, o)?;
     Ok(expose_expr(h, e))
+}
+
+/// Like [`to_expr_closed`], but deduplicates shared Lean subterms only in the caller's temporary `memo` instead of retaining
+/// owned Lean objects in `Handles::conversions` or populating `conv_rev`.
+pub(super) fn to_expr_ephemeral<C: Core>(h: &mut MetaHost<C>, o: Ref, memo: &mut FxHashMap<usize, Expr>) -> R<Expr> {
+    let _meter = super::meters::enter(super::meters::Kind::Terms);
+    if let Some(e) = expr_handle(h, o)? { return Ok(e); }
+    if o.is_external() {
+        let (kind, _) = live(o)?;
+        return trap(format!("an external object of kind {kind} as a term"));
+    }
+    let outer_deps = h.hs.conv_deps;
+    let e = to_expr_walk::<C, true>(h, o, Some(memo));
+    h.hs.conv_deps = outer_deps;
+    Ok(expose_expr(h, e?))
 }
 
 /// Observe the result once at the conversion boundary. A shared Lean node or an
@@ -2556,7 +2587,7 @@ pub fn expr_handle<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Option<Expr>> {
 /// variables of their own.
 pub fn known_expr<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Option<Expr>> {
     h.hs.known_only = true;
-    let r = to_expr(h, o);
+    let r = to_expr_closed(h, o);
     h.hs.known_only = false;
     match r {
         Ok(e) => Ok(Some(e)),
@@ -2618,8 +2649,14 @@ pub(super) fn undeclared_lmvar<C: Core>(h: &mut MetaHost<C>, id: Ref<lean_rt::vi
 
 // The memo stays with its owned objects on Handles so rebinding during this walk also discards earlier conversions.
 fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
+    to_expr_walk::<C, false>(h, o, None)
+}
+
+fn to_expr_walk<C: Core, const EPHEMERAL: bool>(h: &mut MetaHost<C>, o: Ref, mut memo: Option<&mut FxHashMap<usize, Expr>>) -> R<Expr> {
     if let Some((k_full, _)) = o.external_word() {
-        h.hs.conv_deps |= CONV_MVAR;
+        if !EPHEMERAL {
+            h.hs.conv_deps |= CONV_MVAR;
+        }
         let k = k_full & 0xff;
         if k == K_EXPR {
             return Ok(remap_external_expr(h, Expr((k_full >> 32) as u32)));
@@ -2635,11 +2672,20 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
     // Count incoming edges, independently of whether reference counts are
     // atomic. A subtree owned only by its parent needs no DAG memo.
     let shared = !o.is_sole_reference();
-    if shared && let Some(&(e, deps)) = h.hs.conv.get(&o.addr()) {
+    if EPHEMERAL {
+        if shared {
+            if let Some(&e) = memo.as_deref().unwrap().get(&o.addr()) {
+                return Ok(e);
+            }
+            if !h.hs.conv.is_empty() && let Some(&(e, _)) = h.hs.conv.get(&o.addr()) {
+                return Ok(e);
+            }
+        }
+    } else if shared && let Some(&(e, deps)) = h.hs.conv.get(&o.addr()) {
         h.hs.conv_deps |= deps;
         return Ok(e);
     }
-    let outer = std::mem::replace(&mut h.hs.conv_deps, 0);
+    let outer = if EPHEMERAL { 0 } else { std::mem::replace(&mut h.hs.conv_deps, 0) };
     let f = |i| o.field(i);
     let t = o.tag() as usize;
     let e = match t {
@@ -2659,10 +2705,12 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
         }
         tags::FVAR => {
             let id = typed::<lean_rt::views::Name>(f(0))?;
-            if h.hs.fvar_alts.contains_key(&NameRef(id)) {
-                h.hs.conv_deps |= CONV_FVAR_ALT;
-            } else {
-                h.hs.conv_deps |= CONV_FVAR;
+            if !EPHEMERAL {
+                if h.hs.fvar_alts.contains_key(&NameRef(id)) {
+                    h.hs.conv_deps |= CONV_FVAR_ALT;
+                } else {
+                    h.hs.conv_deps |= CONV_FVAR;
+                }
             }
             match h.hs.fvar_of.get(&NameRef(id)) {
                 Some(&x) => h.elab_held().m.st().fvar(x),
@@ -2671,7 +2719,9 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
             }
         }
         tags::MVAR => {
-            h.hs.conv_deps |= CONV_MVAR;
+            if !EPHEMERAL {
+                h.hs.conv_deps |= CONV_MVAR;
+            }
             let id = typed::<lean_rt::views::Name>(f(0))?;
             match h.hs.metavariable_names.exprs.get(&NameRef(id)) {
                 Some(&m) => h.elab_held().m.st().mvar(m),
@@ -2698,14 +2748,14 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
             }
         }
         tags::APP => {
-            let a = to_expr_go(h, f(0))?;
-            let b = to_expr_go(h, f(1))?;
+            let a = to_expr_walk::<C, EPHEMERAL>(h, f(0), memo.as_deref_mut())?;
+            let b = to_expr_walk::<C, EPHEMERAL>(h, f(1), memo.as_deref_mut())?;
             h.elab_held().m.st().app(a, b)
         }
         tags::LAM | tags::FORALL => {
             let x = native_name_ref(h, f(0));
-            let ty = to_expr_go(h, f(1))?;
-            let b = to_expr_go(h, f(2))?;
+            let ty = to_expr_walk::<C, EPHEMERAL>(h, f(1), memo.as_deref_mut())?;
+            let b = to_expr_walk::<C, EPHEMERAL>(h, f(2), memo.as_deref_mut())?;
             let bi = match o.scalar_field::<u8>(3, 8) {
                 0 => BI::Default,
                 1 => BI::Implicit,
@@ -2716,9 +2766,9 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
         }
         tags::LET => {
             let x = native_name_ref(h, f(0));
-            let ty = to_expr_go(h, f(1))?;
-            let v = to_expr_go(h, f(2))?;
-            let b = to_expr_go(h, f(3))?;
+            let ty = to_expr_walk::<C, EPHEMERAL>(h, f(1), memo.as_deref_mut())?;
+            let v = to_expr_walk::<C, EPHEMERAL>(h, f(2), memo.as_deref_mut())?;
+            let b = to_expr_walk::<C, EPHEMERAL>(h, f(3), memo.as_deref_mut())?;
             let nd = o.scalar_field::<u8>(4, 8) != 0;
             h.elab_held().m.st().mk(E::Let(x, ty, v, b, nd))
         }
@@ -2741,14 +2791,14 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
             }
         }
         tags::MDATA => {
-            let x = to_expr_go(h, f(1))?;
+            let x = to_expr_walk::<C, EPHEMERAL>(h, f(1), memo.as_deref_mut())?;
             let kv = kv_of(h, f(0))?;
             h.elab_held().m.st().mdata(kv, x)
         }
         tags::PROJ => {
             let idx = f(1);
             let s = native_name_ref(h, f(0));
-            let y = to_expr_go(h, f(2))?;
+            let y = to_expr_walk::<C, EPHEMERAL>(h, f(2), memo.as_deref_mut())?;
             let st = h.elab_held().m.st();
             let index = if idx.is_scalar() {
                 match u32::try_from(idx.unbox()) {
@@ -2766,20 +2816,26 @@ fn to_expr_go<C: Core>(h: &mut MetaHost<C>, o: Ref) -> R<Expr> {
         }
         _ => return trap(format!("an object with tag {t} as a term")),
     };
-    let deps = h.hs.conv_deps;
-    h.hs.conv_deps = outer | deps;
-    if shared {
-        let rev = if deps == 0 && o.is_persistent() {
-            o.downcast::<lean_rt::views::Expr>().ok().map(|typed| ConvRev::Persistent(typed.to_owned()))
-        } else {
-            let bucket = &mut h.hs.conversions[deps as usize];
-            let slot = bucket.len();
-            bucket.push(o.to_owned());
-            Some(ConvRev::Conversion { deps, slot })
-        };
-        h.hs.conv.insert(o.addr(), (e, deps));
-        if h.hs.fvar_alts.is_empty() && let Some(rev) = rev && o.downcast::<lean_rt::views::Expr>().is_ok() {
-            h.hs.conv_rev.insert(e, rev);
+    if EPHEMERAL {
+        if shared {
+            memo.unwrap().insert(o.addr(), e);
+        }
+    } else {
+        let deps = h.hs.conv_deps;
+        h.hs.conv_deps = outer | deps;
+        if shared {
+            let rev = if deps == 0 && o.is_persistent() {
+                o.downcast::<lean_rt::views::Expr>().ok().map(|typed| ConvRev::Persistent(typed.to_owned()))
+            } else {
+                let bucket = &mut h.hs.conversions[deps as usize];
+                let slot = bucket.len();
+                bucket.push(o.to_owned());
+                Some(ConvRev::Conversion { deps, slot })
+            };
+            h.hs.conv.insert(o.addr(), (e, deps));
+            if h.hs.fvar_alts.is_empty() && let Some(rev) = rev && o.downcast::<lean_rt::views::Expr>().is_ok() {
+                h.hs.conv_rev.insert(e, rev);
+            }
         }
     }
     Ok(e)
@@ -3274,7 +3330,7 @@ mod tests {
             let mut layer = Layer::<Native>::enter(&mut second).unwrap();
             let h = &mut layer.rt.host;
             assert_ne!(syntax::native_name_ref(h, spelling), name);
-            let restored = to_expr(h, published.borrow()).unwrap();
+            let restored = to_expr_closed(h, published.borrow()).unwrap();
             let E::Const(n, _) = h.elab_held().m.st_ref().get(restored) else { panic!("published constant") };
             assert_eq!(h.elab_held().m.st_ref().names.display(n), "ReaderUniverse");
             assert!(syntax::same_name(&h.elab_held().m.st_ref().names, name,
@@ -3461,17 +3517,17 @@ mod tests {
                 let expected_leaf = h.elab_held().m.st().bvar(7);
                 let expected_branch = h.elab_held().m.st().app(expected_leaf, expected_leaf);
                 let expected = h.elab_held().m.st().app(expected_branch, arg);
-                assert_eq!(to_expr(h, root.borrow()).unwrap(), expected);
+                assert_eq!(to_expr_closed(h, root.borrow()).unwrap(), expected);
                 assert_eq!(h.hs.conv.len(), 1);
                 assert_eq!(h.hs.conv[&leaf_at], (expected_leaf, 0));
                 assert_eq!(root.borrow().ref_count(), 1);
                 assert_eq!(root.borrow().field(0).ref_count(), 1);
                 assert_eq!(root.borrow().field(0).field(0).ref_count(), 3);
                 let shared = root.clone();
-                assert_eq!(to_expr(h, root.borrow()).unwrap(), expected);
+                assert_eq!(to_expr_closed(h, root.borrow()).unwrap(), expected);
                 assert_eq!(h.hs.conv.len(), 2);
                 assert_eq!(h.hs.conv[&root.borrow().addr()], (expected, CONV_MVAR));
-                assert_eq!(to_expr(h, root.borrow()).unwrap(), expected);
+                assert_eq!(to_expr_closed(h, root.borrow()).unwrap(), expected);
                 drop((root, shared));
                 h.hs.release_conversions();
                 assert!(h.hs.conv.is_empty() && h.hs.conversions[0].is_empty() && h.hs.conversions[CONV_MVAR as usize].is_empty());
@@ -3636,10 +3692,10 @@ mod tests {
                 // The metavariable is reached through a node with a single reference, which the memo does not keep.
                 let through_unique = app(&Obj::ctor(tags::APP as u8, [stable.clone(), mvar.clone()], 8), &leaf);
                 let root = app(&app(&through_unique, &sort), &external);
-                to_expr(h, root.borrow()).unwrap();
+                to_expr_closed(h, root.borrow()).unwrap();
                 let via_hit = app(&stable, &mvar);
                 let held = via_hit.clone();
-                let before = to_expr(h, via_hit.borrow()).unwrap();
+                let before = to_expr_closed(h, via_hit.borrow()).unwrap();
                 let volatile = |conv: &FxHashMap<usize, (Expr, u8)>, o: &Obj| conv[&at(o)].1 & CONV_MVAR != 0;
                 assert!(!volatile(&h.hs.conv, &leaf) && !volatile(&h.hs.conv, &stable));
                 for o in [&mvar, &sort, &external, &through_unique, &via_hit] {
@@ -3657,7 +3713,7 @@ mod tests {
                 assert!(h.hs.conversions[CONV_MVAR as usize].is_empty());
                 assert_eq!(mvar.borrow().ref_count(), 3);
 
-                let after = to_expr(h, held.borrow()).unwrap();
+                let after = to_expr_closed(h, held.borrow()).unwrap();
                 let st = h.elab_held().m.st_ref();
                 let (E::App(f, old), E::App(g, new)) = (st.get(before), st.get(after)) else { panic!("applications") };
                 assert_eq!(f, g);

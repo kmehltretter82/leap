@@ -734,10 +734,10 @@ fn scope_catch_up_keeps_delimiter_changes_in_enclosing_scopes() {
     use ScopeOp::{Activate, DelimitsLocal, Pop, Push};
 
     let ops = [Push, DelimitsLocal(2), Pop, Push, Push, DelimitsLocal(2), Pop, Pop, Push, Activate(Name::ANON)];
-    let needed = pending_scope_ops(&ops);
+    let needed = pending_scope_ops(ops);
     assert!(matches!(needed.as_slice(), [Push, DelimitsLocal(2), Pop, Push, Activate(Name::ANON)]));
 
-    let needed = pending_scope_ops(&[Push, Push, DelimitsLocal(2), Pop]);
+    let needed = pending_scope_ops([Push, Push, DelimitsLocal(2), Pop]);
     assert!(matches!(needed.as_slice(), [Push, Push, DelimitsLocal(2), Pop]));
 }
 
@@ -1581,4 +1581,216 @@ fn sync_command_roots_and_resolve_preserve_heartbeats_with_prior_workspace_modul
             assert_eq!(before, after, "resolve_environment must leave no entries behind in exts");
         });
     }).unwrap().join().unwrap();
+}
+
+#[test]
+fn parser_version_matches_live_scope_rejects_divergent_views() {
+    let mut exts = Exts::default();
+    let v_obj = exts.push_version(ExtensionStates::default(), 0);
+    let v = exts_version(v_obj.borrow()).unwrap();
+
+    // Live module base and an ordinary version sharing it both match when no divergent state is active.
+    assert!(parser_version_matches_live_scope(&exts, 0));
+    assert!(parser_version_matches_live_scope(&exts, v));
+
+    // Frozen LSP command snapshots and checked views can hold older/imported parser scopes even without `parserExtension` in `versions[v - 1]`.
+    exts.frozen_lsp_versions.insert(v);
+    assert!(!parser_version_matches_live_scope(&exts, v));
+    exts.frozen_lsp_versions.remove(&v);
+
+    exts.checked_views.insert(v, 0);
+    assert!(!parser_version_matches_live_scope(&exts, v));
+    exts.checked_views.remove(&v);
+
+    assert!(!parser_version_matches_live_scope(&exts, v | realize::FROZEN));
+
+    // Realization contexts (active or owning `v`) have their own `scope_log`.
+    exts.version_scopes[v - 1] = 1;
+    assert!(!parser_version_matches_live_scope(&exts, v));
+    exts.version_scopes[v - 1] = 0;
+
+    exts.realizations.active = 1;
+    assert!(!parser_version_matches_live_scope(&exts, 0));
+    exts.realizations.active = 0;
+
+    // `LiveEnvironment::with` (`live_reads`) and forwarded commands (`forwarded_exts`) can diverge from `fe`.
+    exts.live_reads = true;
+    assert!(!parser_version_matches_live_scope(&exts, 0));
+    exts.live_reads = false;
+
+    exts.forwarded_exts = Some(State::of(v_obj.borrow()));
+    assert!(!parser_version_matches_live_scope(&exts, 0));
+    exts.forwarded_exts = None;
+
+    // Hidden scope ops diverge from the live frontend even when `selects_for_read` is false.
+    exts.scope_log.push(LoggedScopeOp { op: ScopeOp::Push, layer: 1, visible: false });
+    assert!(!parser_version_matches_live_scope(&exts, 0));
+    exts.scope_log.clear();
+
+    // A rolled-back non-scope layer or read selection over it (e.g. `#eval`'s temporary `_eval` declaration) does not affect parser scope.
+    exts.record_layers.frame_selection = Some((vec![0], vec![(1, true)]));
+    exts.record_layers.bound.push(BoundRecordLayer { layer: 1, epoch: 1, caller: None, visible: false });
+    assert!(parser_version_matches_live_scope(&exts, 0));
+    exts.record_layers.frame_selection = None;
+    exts.record_layers.bound.clear();
+
+    // Lean-side scope changes (`module_changes` / `version_changes`).
+    let lean_change = std::rc::Rc::new(vec![crate::elab::environment_scopes::LeanChange::open(1)]);
+    exts.module_changes = Some(lean_change.clone());
+    assert!(!parser_version_matches_live_scope(&exts, 0));
+    exts.module_changes = None;
+
+    exts.version_changes[v - 1] = Some(lean_change);
+    assert!(!parser_version_matches_live_scope(&exts, v));
+    exts.version_changes[v - 1] = None;
+
+    assert!(parser_version_matches_live_scope(&exts, 0));
+    assert!(parser_version_matches_live_scope(&exts, v));
+    drop(v_obj);
+}
+
+/// The text of the string `state`.
+fn text(state: &State) -> String {
+    state.ref_handle().downcast::<lean_rt::view::Str>().expect("a string").as_str().to_string()
+}
+
+/// The layered state of extension 0 in a module whose layer 1, bound at epoch 1, has the first scope change.
+struct LayeredStates {
+    exts: Exts,
+}
+
+impl LayeredStates {
+    fn new() -> Self {
+        let mut exts = Exts::default();
+        exts.layered_bases.insert(0, LayeredBase::new(State::from(Obj::string("base")), 0, 0));
+        let mut states = LayeredStates { exts };
+        states.bind(1);
+        states
+    }
+
+    fn bind(&mut self, layer: RecordLayer) {
+        close_record_layer(&mut self.exts, layer);
+        self.exts.record_layers.bind(BoundRecordLayer { layer, epoch: layer as usize, caller: None, visible: true });
+    }
+
+    /// The module's state is `text`, which has taken `seen` scope changes.
+    fn set(&mut self, text: &str, seen: usize) {
+        self.exts.base.insert(0, State::from(Obj::string(text)));
+        self.exts.scope_seen.insert(0, seen);
+    }
+
+    /// As `set`, Lean code's state.
+    fn carry(&mut self, text: &str, seen: usize) {
+        self.set(text, seen);
+        self.exts.carried.insert(0);
+        self.exts.carry_layered_state(0);
+    }
+
+    /// Make `layers` visible or not; the first of their scope changes is at `first`.
+    fn select(&mut self, layers: &[(RecordLayer, bool)], first: Option<usize>) {
+        let changed: Vec<_> = layers.iter().map(|&(layer, visible)| (layer, layer as usize, visible)).collect();
+        for &(layer, visible) in layers {
+            let bound = self.exts.record_layers.bound.iter_mut().find(|b| b.layer == layer).expect("a bound layer");
+            assert_ne!(bound.visible, visible);
+            bound.visible = visible;
+        }
+        self.exts.reselect_layered_states(&changed, &[], &[], first);
+    }
+
+    fn state(&self) -> (String, usize) {
+        (text(&self.exts.base[&0]), self.exts.scope_seen[&0])
+    }
+}
+
+#[test]
+fn lean_states_come_back_with_their_layers() {
+    let mut states = LayeredStates::new();
+    states.bind(2);
+    states.carry("lean", 2);
+    for _ in 0..3 {
+        // Layer 2 has no scope change: the state stays as it is without the layer.
+        states.select(&[(2, false)], None);
+        assert_eq!(states.state(), ("lean".into(), 2));
+        states.select(&[(1, false)], Some(0));
+        assert_eq!(states.state(), ("base".into(), 0));
+        states.select(&[(1, true), (2, true)], Some(0));
+        assert_eq!(states.state(), ("lean".into(), 2));
+    }
+    // A state that Lean code changed later replaces those from before.
+    states.select(&[(1, false)], Some(0));
+    states.carry("later", 1);
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("base".into(), 0));
+    states.select(&[(1, false)], Some(0));
+    assert_eq!(states.state(), ("later".into(), 1));
+}
+
+#[test]
+fn a_dropped_layer_stays_in_no_state() {
+    let mut states = LayeredStates::new();
+    states.carry("lean", 1);
+    for dropped in ["first", "second"] {
+        // A layer that is never bound: the state takes its scope change, at 1.
+        states.set(dropped, 2);
+        states.exts.drop_from_layered_states(&[], Some(1));
+        assert_eq!(states.state(), ("lean".into(), 1));
+    }
+    // One that the state has not taken leaves it.
+    states.set("module", 2);
+    states.exts.drop_from_layered_states(&[], Some(2));
+    assert_eq!(states.state(), ("module".into(), 2));
+    // Nor does a later selection bring a dropped layer's state back.
+    states.select(&[(1, false)], Some(0));
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("module".into(), 2));
+
+    // Without a state from Lean code, the state is the layered base's.
+    let mut states = LayeredStates::new();
+    for dropped in ["first", "second"] {
+        states.set(dropped, 2);
+        states.exts.drop_from_layered_states(&[], Some(1));
+        assert_eq!(states.state(), ("base".into(), 0));
+    }
+}
+
+#[test]
+fn a_state_with_an_open_layer_does_not_come_back_without_it() {
+    let mut states = LayeredStates::new();
+    states.carry("lean", 1);
+    // Layer 2 is open, and the state has its scope change.
+    states.exts.open_record_layers.push(2);
+    states.set("lean and open", 2);
+    states.select(&[(1, false)], Some(0));
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("lean and open".into(), 2));
+    // Its environment keeps the state when the layer is bound, and one from before has the earlier state.
+    states.bind(2);
+    states.select(&[(2, false)], Some(1));
+    assert_eq!(states.state(), ("lean".into(), 1));
+    states.select(&[(2, true)], Some(1));
+    assert_eq!(states.state(), ("lean and open".into(), 2));
+}
+
+#[test]
+fn an_open_layer_does_not_hide_the_states_from_before_it() {
+    let mut states = LayeredStates::new();
+    states.carry("lean", 1);
+    states.select(&[(1, false)], Some(0));
+    // A layer entered meanwhile, and another one in it: they have no changes yet.
+    states.exts.open_record_layers.extend([2, 3]);
+    states.select(&[(1, true)], Some(0));
+    assert_eq!(states.state(), ("lean".into(), 1));
+    // The state with the changes of layer 2 is later than the one from before it.
+    states.set("lean and open", 2);
+    for unused in [Some(3), None] {
+        states.select(&[(1, false)], Some(0));
+        // Layer 3 closes without a change while the state is another one.
+        if let Some(layer) = unused { close_unused_record_layer(&mut states.exts, layer); }
+        states.select(&[(1, true)], Some(0));
+        assert_eq!(states.state(), ("lean and open".into(), 2));
+    }
+    // A layer that is bound without a selection in between is not in a state from before it.
+    states.bind(2);
+    states.select(&[(2, false)], Some(1));
+    assert_eq!(states.state(), ("lean".into(), 1));
 }

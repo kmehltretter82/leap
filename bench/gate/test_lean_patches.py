@@ -24,6 +24,19 @@ class LeanPatchesTests(unittest.TestCase):
         self.assertEqual(rows[1][0], "4.37.1")
         self.assertEqual(rows[1][3], 0x40100010)
 
+    def test_parse_prerelease_rc_ordering(self) -> None:
+        h1, h2 = "a" * 40, "b" * 40
+        rows = lp.parse_patches(
+            f"4.38.0-rc2\t{h1}\t0x40100000\n4.38.0\t{h2}\t0x40100010\n",
+            "4.38.0-rc2",
+        )
+        self.assertEqual([r[0] for r in rows], ["4.38.0-rc2", "4.38.0"])
+        with self.assertRaisesRegex(ValueError, "strictly newer"):
+            lp.parse_patches(
+                f"4.38.0\t{h1}\t0x40100000\n4.38.0-rc2\t{h2}\t0x40100010\n",
+                "4.38.0",
+            )
+
     def test_rejects_mismatched_base_or_line_or_order(self) -> None:
         h = "a" * 40
         with self.assertRaisesRegex(ValueError, "must match"):

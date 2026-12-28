@@ -4,7 +4,6 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L001_5
 public import LeapRefinement.Host.Twin.Recovers.L000_0
 public import LeapRefinement.Host.Twin.Recovers.L000_1
-public import LeapRefinement.Host.Twin.Recovers.L000_6
 public import LeapRefinement.Host.Twin.Recovers.L000_7
 public import LeapRefinement.Host.Twin.Recovers.L000_8
 import all Aeneas.Std.Alloc.Vec.IntoIter

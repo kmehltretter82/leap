@@ -35,10 +35,20 @@ name = "Proj"
 name = "Other"
 [[lean_lib]]
 name = "Above"
+[[lean_lib]]
+name = "Mod"
+[[lean_lib]]
+name = "Listed"
+needs = ["data"]
+[[input_file]]
+name = "data"
+path = "data.txt"
 [[lean_exe]]
 name = "app"
 root = "Proj"
 """)
+(proj / "data.txt").write_text("1\n")
+(proj / "Listed.lean").write_text("".join(f"import Proj.M{i}\n" for i in range(7)))
 (proj / "Other.lean").write_text("import Proj.M1\ntheorem other : 1 = 1 := rfl\n")
 (proj / "Above.lean").write_text("import Other\ntheorem above : 1 = 1 := other\n")
 (proj / "Proj.lean").write_text("-- Only imports.\n" + "".join(f"import Proj.{m}\n" for m in modules))
@@ -93,6 +103,21 @@ def whole_again():
 code, out = run(work / "waits", "lean", "Use.lean")
 assert code == 0 and "does not depend on any axioms" in out, out
 whole_again()
+
+# A module below the root is built again and says something else, which is nothing to what imports it: the root waits as before.
+(proj / "say").write_text("one\n")
+write("M10", source["M10"].replace("theorem", "import Lean\nopen Lean Elab Command\nrun_cmd do logInfo (← IO.FS.readFile \"say\")\ntheorem", 1))
+rows, out = build()
+assert rows["Proj"].get("waiting") and not rows["Proj"].get("cached") and "one" in out, (rows["Proj"], out)
+(proj / "say").write_text("two\n")
+rows, out = build()
+assert rows["Proj"].get("waiting") and rows["Proj"].get("cached") and "two" in out and "Built Proj.M10" in out and "Built Proj " not in out, (rows["Proj"], out)
+rows, out = build()
+assert rows["Proj"].get("waiting") and all(row.get("cached") for row in rows.values()), (rows, out)
+code, out = run(work / "waits", "lean", "Use.lean")
+assert code == 0 and "does not depend on any axioms" in out, out
+whole_again()
+print("a root goes on waiting when nothing changed that it sees")
 
 # What takes the workspace's build as it is: `lake env lean`, and the export, which prints nothing else.
 edit("M5", "more")
@@ -241,10 +266,9 @@ assert mixed_script() == (0, "of the new one\n"), mixed_script()
 print("Lake's older build of a root that waited is not taken for its last one")
 
 # A linter that looks for a file at the end of the root, silently, or at the root's own file name, or that has a message: the root is committed, as what needs it
-# later could not build it as it was. The next build asks again whether the file is there. A script runs over the root whatever the linter would
-# say by now.
+# later could not build it as it was. As in Lake's builds, the linter is asked again only when the root is elaborated again, and then what it says
+# is part of the build. A script runs over the root whatever the linter would say by now.
 plain, root = source["M11"], (proj / "Proj.lean").read_text()
-(proj / "Proj.lean").write_text(root + "-- Looks.\n")
 linter = """import Lean
 open Lean Elab Command
 initialize addLinter { run := fun stx => do
@@ -253,18 +277,20 @@ initialize addLinter { run := fun stx => do
 """
 (proj / "Runs.lean").write_text("import Proj\n")
 for question in ('System.FilePath.pathExists "warn"', '(try discard <| IO.FS.realPath "warn"; pure true catch _ => pure false)'):
+    (proj / "Proj.lean").write_text(root + "-- Looks.\n")
     write("M11", linter.replace("QUESTION", question))
     rows, out = build()
     assert "artifact" in rows["Proj"] and "the file is there" not in out, (rows["Proj"], out)
     (proj / "warn").write_text("")
     code, out = script("Runs.lean")
     assert code == 0 and out == "ran\n", (question, out)
-    # What a path leads to is not in a module's key, as it is in none of Lake's traces.
-    if "realPath" not in question:
-        rows, out = build()
-        assert "the file is there" in out, (question, out)
-        code, out = run(work / "waits", "build", "--wfail")
-        assert code == 1 and "the file is there" in out, (question, out)
+    rows, out = build()
+    assert rows["Proj"].get("cached") and "the file is there" not in out, (question, rows["Proj"], out)
+    (proj / "Proj.lean").write_text(root + "-- Looks again.\n")
+    rows, out = build()
+    assert "artifact" in rows["Proj"] and "the file is there" in out, (question, rows["Proj"], out)
+    code, out = run(work / "waits", "build", "--wfail")
+    assert code == 1 and "the file is there" in out, (question, out)
     (proj / "warn").unlink()
 write("M11", linter.replace("QUESTION", 'pure ((← getFileName).endsWith "absent")'))
 rows, out = build()
@@ -277,13 +303,13 @@ write("M11", plain)
 (proj / "Proj.lean").write_text(root)
 rows, _ = build()
 assert "artifact" in rows["Proj"], rows["Proj"]
-print("what a linter reads at the end of the root is read again")
+print("a root whose linter looks outside, or says something, is committed")
 
 # The root changes while the build runs, before it is elaborated: into other imports, whose build is not the first's, and
 # into more than imports, which the kernel gets in this build.
 kept = source["M9"]
-def rewrites(name, text, more=""):
-    return kept + f"""theorem M9.{name} : 1 = 1 := rfl
+def rewrites(name, text, more="", imports=""):
+    return imports + kept + f"""theorem M9.{name} : 1 = 1 := rfl
 #eval show IO Unit from do
   {more}IO.FS.writeFile "Proj.lean" {json.dumps(text)}
 """
@@ -293,12 +319,14 @@ assert rows["Proj"].get("waiting") and (proj / "Proj.lean").read_text() != root,
 (proj / "Proj.lean").write_text(root)
 rows, _ = build()
 assert "artifact" in rows["Proj"] and not rows["Proj"].get("cached"), rows["Proj"]
-# The module lists a directory, so that no cache has it, and says that it ran: the root alone is built again.
+# The module tries to import one that is not there, so that no cache has it, and says that it ran: the root alone is built again.
 write("M9", rewrites("declares", root + "theorem more : 1 = 1 := rfl\n",
-    'let _ ← System.FilePath.readDir "."\n  IO.FS.withFile "ran" .append fun h => h.putStrLn "ran"\n  '))
+    'try discard <| Lean.importModules #[{ module := `Absent }] {} catch _ => pure ()\n  IO.FS.withFile "ran" .append fun h => h.putStrLn "ran"\n  ', "import Lean\n"))
 rows, out = build()
 assert "artifact" in rows["Proj"] and "Proj" in in_set(work / "waits"), (rows["Proj"], out)
 assert (proj / "ran").read_text() == "ran\n", (proj / "ran").read_text()
+rows, out = build()
+assert (proj / "ran").read_text() == "ran\nran\n", (rows["M9"] if "M9" in rows else rows.get("Proj.M9"), out)
 (proj / "Proj.lean").write_text(root)
 write("M9", kept)
 edit("M5", "back")
@@ -362,5 +390,56 @@ code, out = run(work / "waits", "build")
 first, said_first, _ = fresh()
 assert code == first and "waiting" not in (proj / ".lake/leap/build/status.jsonl").read_text(), (out, said_first)
 print("a repeated name that only looks the same is left to the kernel")
+
+# What a library takes besides its modules is part of what they were built from, as in Lake's traces.
+def listed():
+    code, out = run(work / "waits", "build", "Listed")
+    assert code == 0, out
+    rows = [json.loads(line) for line in (proj / ".lake/leap/build/status.jsonl").read_text().splitlines()]
+    return "Built Listed" in out, next(bool(row.get("waiting")) for row in rows if row["module"] == "Listed")
+listed()
+edit("M5", "listed")
+assert listed() == (True, True) and listed() == (False, True)
+# It is a build by which `lean` finds the directory of a module beside it.
+(proj / "Listed").mkdir()
+(proj / "Listed/Missing.lean").write_text("theorem missing : 1 = 1 := rfl\n")
+(proj / "UseMissing.lean").write_text("import Listed.Missing\n")
+code, out = run(work / "waits", "env", "lean", "UseMissing.lean", options=())
+assert code == 1 and "lib/lean/Listed/Missing.olean' of module Listed.Missing does not exist" in out, out
+shutil.rmtree(proj / "Listed")
+(proj / "data.txt").write_text("2\n")
+assert listed() == (True, False) and listed() == (False, False)
+print("a root that waits follows its library's other inputs")
+
+# A root of the module system over other builds of its imports. `Mod.B` is between `Mod.A` and the root: taken from the cache over the
+# earlier build of `Mod.A`, it is not in the set. What needs the root has it all the same.
+(proj / "Mod").mkdir()
+for m in "ABCDEFGH":
+    imports = "public import Mod.A\n" if m == "B" else ""
+    (proj / f"Mod/{m}.lean").write_text(f"module\n{imports}public theorem {m}.t : 1 = 1 := rfl\n")
+(proj / "Mod.lean").write_text("module\n" + "".join(f"public import Mod.{m}\n" for m in "BCDEFGH"))
+(proj / "UseMod.lean").write_text("import Mod\ntheorem useMod : 1 = 1 := A.t\n#print axioms useMod\n")
+def mod(edit):
+    """What a build after `edit` of the text of `Mod.A` says of the root: whether it waits, and whether it was elaborated."""
+    file = proj / "Mod/A.lean"
+    file.write_text(edit(file.read_text()))
+    before = in_set(work / "waits").get("Mod.A")
+    code, out = run(work / "waits", "build", "Mod")
+    assert code == 0 and in_set(work / "waits")["Mod.A"] != before, out
+    rows = {row["module"]: row for row in map(json.loads, (proj / ".lake/leap/build/status.jsonl").read_text().splitlines())}
+    return rows["Mod"].get("waiting"), "Built Mod " in out
+mod(lambda text: text)
+for n, command in enumerate((("env", "lean"), ("lean",))):
+    assert mod(lambda text: text + f"public theorem A.more{n} : 1 = 1 := rfl\n") == (True, True)
+    # The kernel gets the same of `Mod.A`, which has moved in its file.
+    assert mod(lambda text: text.replace("module\n", "module\n\n", 1)) == (True, False) and "Mod.B" not in in_set(work / "waits")
+    code, out = run(work / "waits", *command, "UseMod.lean", options=())
+    assert code == 0 and "does not depend on any axioms" in out, (command, out)
+    # A private theorem is one more for the kernel, over which `Mod.B` is checked again.
+    assert mod(lambda text: text + f"public theorem A.other{n} : 1 = 1 := rfl\n") == (True, True)
+    assert mod(lambda text: text + f"theorem hidden{n} : 1 = 1 := rfl\n")[0]
+    code, out = run(work / "waits", *command, "UseMod.lean", options=())
+    assert code == 0 and "does not depend on any axioms" in out, (command, out)
+print("a root goes on waiting over imports that changed in nothing it sees")
 print("leap-build waiting-root: pass")
 PY

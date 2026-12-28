@@ -212,6 +212,15 @@ impl Budget {
         Budget { left: limits.heartbeats, cancel: limits.cancel, reached: None, #[cfg(test)] frame_limit: limits.frame_limit }
     }
 
+    /// Check cancellation during work that does not consume heartbeats.
+    pub(crate) fn check_cancel(&mut self) -> Result<(), Error> {
+        if self.cancel.poll() {
+            self.reached = Some(Exceeded::Cancelled);
+            return Err(exceeded(Exceeded::Cancelled));
+        }
+        Ok(())
+    }
+
     /// Take a heartbeat: the error that stops the check, if it is cancelled or its budget is spent.
     #[inline]
     pub(crate) fn beat(&mut self) -> Result<(), Error> {

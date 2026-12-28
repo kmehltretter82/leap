@@ -52,7 +52,7 @@ theorem generate_phase2 {cfg : limits.Config} {ctxW : synthetic.Context} {rows1 
     {kn2 : nbe.Known} (hkn : nbe.Known.new inp.env ctx = Result.ok kn2) (hKO : KnownOK inp.env ctx kn2)
     (hreuse : (ck1.en.s.generation = none ∨ ck1.en.s.generation = some ctx.generation) → kn2 = ck1.en.known ∧
       ∀ n, NativeMatch ck1.en.t ck1.en.env ck1.en.context n → NativeMatch ck1.en.t inp.env ctx n)
-    (hsel : parse.Input.stage_store inp ck1.en.s ctx = Result.ok (s, rest))
+    (hsel : parse.Input.stage_store inp (handback ck1.en.s) ctx = Result.ok (s, rest))
     {ck2 : check.Checker}
     (hc2 : check.Checker.continuing cfg ck1.en.t inp.env ctx s v unsafe_ ck1.en.locals
       ck1.en.local_binders = Result.ok ck2)
@@ -130,7 +130,7 @@ theorem generate_phase3 {cfg : limits.Config} {rows1 rows2 : U32 → Option env.
     {kn4 : nbe.Known} (hkn : nbe.Known.new inp.env ctx = Result.ok kn4) (hKO : KnownOK inp.env ctx kn4)
     (hreuse : (ck3.en.s.generation = none ∨ ck3.en.s.generation = some ctx.generation) → kn4 = ck3.en.known ∧
       ∀ n, NativeMatch ck3.en.t ck3.en.env ck3.en.context n → NativeMatch ck3.en.t inp.env ctx n)
-    (hsel : parse.Input.stage_store inp ck3.en.s ctx = Result.ok (s, rest))
+    (hsel : parse.Input.stage_store inp (handback ck3.en.s) ctx = Result.ok (s, rest))
     {ck4 : check.Checker}
     (hc4 : check.Checker.continuing cfg ck3.en.t inp.env ctx s v unsafe_ ck3.en.locals
       ck3.en.local_binders = Result.ok ck4)
@@ -353,7 +353,7 @@ theorem generate_phase4 {cfg : limits.Config} {rows1 rows2 : U32 → Option env.
     {kn7 : nbe.Known} (hkn7 : nbe.Known.new inp.env ctx = Result.ok kn7) (hKO7 : KnownOK inp.env ctx kn7)
     (hreuse : (ck5.en.s.generation = none ∨ ck5.en.s.generation = some ctx.generation) → kn7 = ck5.en.known ∧
       ∀ n, NativeMatch ck5.en.t ck5.en.env ck5.en.context n → NativeMatch inp.t inp.env ctx n)
-    (hsel : parse.Input.stage_store inp ck5.en.s ctx = Result.ok (s, rest))
+    (hsel : parse.Input.stage_store inp (handback ck5.en.s) ctx = Result.ok (s, rest))
     (hws : check.Checker.with_safety cfg inp.t inp.env ctx s v1 unsafe_ = Result.ok ck7)
     (native : NativeOK (engineWorld ck7.en) ⟨s, inp.env⟩)
     (nativeOld : synthetic.Context.impl.known ctx = Result.ok ck5.en.s.verdict_known →
@@ -626,8 +626,8 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
     {recursive reflexive b k : Bool} {decls : alloc.vec.Vec env.Decl}
     {ck0 ck1 ck2 ck3 ck4 ck5 ck7 ck8 : check.Checker} {before2 before3 : parse.Input} {t7 : term.Terms}
     {e7 : env.Environment} {checksIn : nbe.Store} (p1 : PackageCapture { inp with t } checksIn)
-    (p2 : PackageCapture before2 ck1.en.s) (p3 : PackageCapture { before2 with t := ck3.en.t } ck3.en.s)
-    (p4 : PackageCapture { before3 with t := t7, env := e7 } ck5.en.s)
+    (p2 : PackageCapture before2 (handback ck1.en.s)) (p3 : PackageCapture { before2 with t := ck3.en.t } (handback ck3.en.s))
+    (p4 : PackageCapture { before3 with t := t7, env := e7 } (handback ck5.en.s))
     {depCtx : synthetic.Context} {declared checked out : parse.Input} {rulesChecks checksOut : nbe.Store}
     {without : alloc.vec.Vec env.Decl}
     (hi0 : inds.val[0]? = some i0)
@@ -668,7 +668,7 @@ start_proof generate_inner_ok_parts {cfg : limits.Config} {rows : U32 → Option
     (hwr : inductive.without_rules (alloc.vec.Vec.deref decls) = Result.ok without)
     (hdcl : inductive.declare { before3 with t := ck8.en.t, env := e7 } (alloc.vec.Vec.deref without) =
       Result.ok (.Ok (), declared))
-    (hcr : inductive.check_computation_rules declared cfg ck8.en.s (alloc.vec.Vec.deref decls) =
+    (hcr : inductive.check_computation_rules declared cfg (handback ck8.en.s) (alloc.vec.Vec.deref decls) =
       Result.ok (.Ok (), checked, rulesChecks))
     (hir : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref decls) = Result.ok (out, checksOut))
     -- the entry: a fresh capture, its verdict holders and its store at the captured context
@@ -912,7 +912,7 @@ resume_proof generate_inner_ok_parts := by
       (fun text _ read => (resolve_nonlive_env (ev := inp.env) (p1.live entry1.cached) text).trans read)
       (declsKept_of_rows hEL.table hE2Live.table hsub1) hm
   obtain ⟨_, _, _, _, key2, _, selected2⟩ :=
-    stage_store_frame (p2.resolutions tracked2.cached.1) holder2 base2 p2.selectStore
+    stage_store_frame (checks := handback ck1.en.s) (p2.resolutions tracked2.cached.1) holder2 base2 p2.selectStore
   have store2 := checker_continuing_store hc2 (by rw [key2]; exact hK2)
   rw [hb2t] at hc2
   obtain ⟨G3, Δ3, hinv3, ho3, hX13, hev3, hctx3, hk3, hpar3, huns3, hpart3,
@@ -961,7 +961,7 @@ resume_proof generate_inner_ok_parts := by
     rw [hev3, hctx3, sameCtx, hk3]
     exact ⟨rfl, fun _ h => h⟩
   obtain ⟨_, _, _, _, key3, _, selected3⟩ :=
-    stage_store_frame (p3.resolutions tracked3.cached.1) holder3 base3 p3.selectStore
+    stage_store_frame (checks := handback ck3.en.s) (p3.resolutions tracked3.cached.1) holder3 base3 p3.selectStore
   have store3 := checker_continuing_store hc4 (by rw [key3]; exact hK3)
   have hxN13 := hxN1.trans hxN3
   have hxL13 := hxL1.trans hxL3
@@ -1248,7 +1248,7 @@ resume_proof generate_inner_ok_parts := by
   have hE8c := hE7.grow hxN78 hlw7.mem hq8.outer.levels.mem hxL78
   obtain ⟨_, _, _, _, _, _, _, hED8, _⟩ := declare_ok hdcl hE8c hrowsW
   obtain ⟨_, _, _, _, _, valid4, _⟩ :=
-    stage_store_frame (p4.resolutions tracked4.cached.1) holder4 base4 p4.selectStore
+    stage_store_frame (checks := handback ck5.en.s) (p4.resolutions tracked4.cached.1) holder4 base4 p4.selectStore
   have hv8 : VerdictsOK ck8.en.t e7 p4.ctx ck8.en.s.native := by
     rw [← store7.1, ← hq8.native] at valid4
     exact VerdictsOK.grow valid4 hxN78 hxL78 (.refl _) (.refl _) (fun _ _ _ h => h) (rowsKept_refl _)
@@ -1294,7 +1294,7 @@ resume_proof generate_inner_ok_parts := by
     obtain ⟨o, spelled⟩ := spelling_returns hEDLive.table trackedD.total trackedD.route fixed
     have eq := Result.ok_injective ((trackedD.cached.2.2.2 text fixed o spelled).symm.trans resolves)
     exact (spelling_positive hEDLive.table (eq ▸ spelled)).2.1
-  have entryD : GenerationCheckInput declared ck8.en.s
+  have entryD : GenerationCheckInput declared (handback ck8.en.s)
       (((alloc.vec.Vec.deref decls).val.map clearRules).foldl
         (fun r d => Function.update r d.name (some d)) rows3) := by
     rw [← withoutVal]
@@ -1306,7 +1306,7 @@ resume_proof generate_inner_ok_parts := by
     have contextEq : declared.context = p4.ctx := by
       rw [p4.ctx_eq] at genEq ⊢
       exact generation_context_eq progressD tracked4.cached.2.2.1 genEq
-    exact ⟨G8, ck8.en.s.native, by rw [hDt, contextEq]; exact hstD⟩
+    exact ⟨G8, ck8.en.s.native, by rw [hDt, contextEq]; exact hstD.handback⟩
   obtain ⟨hokO, hlwO, hinstO, hxNO, hxLO, hnO, hmO, hkO, hiO, hstO, hpresO, hEO, hfromO, hrecO, hprogO, hSafeO⟩ :=
     generate_phase5 hE9 hrows hwr rfl rfl hdcl entryD hcr hir
   have hDeclRec : ∀ d ∈ decls.val, ∃ np ni nm nmin rules k ind, d.kind = .Recursor np ni nm nmin rules k ind := by
@@ -1419,8 +1419,8 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
     {recursive reflexive b k : Bool} {decls : alloc.vec.Vec env.Decl}
     {ck0 ck1 ck2 ck3 ck4 ck5 ck7 ck8 : check.Checker} {before2 before3 : parse.Input} {t7 : term.Terms}
     {e7 : env.Environment} {checksIn : nbe.Store} (p1 : PackageCapture { inp with t } checksIn)
-    (p2 : PackageCapture before2 ck1.en.s) (p3 : PackageCapture { before2 with t := ck3.en.t } ck3.en.s)
-    (p4 : PackageCapture { before3 with t := t7, env := e7 } ck5.en.s)
+    (p2 : PackageCapture before2 (handback ck1.en.s)) (p3 : PackageCapture { before2 with t := ck3.en.t } (handback ck3.en.s))
+    (p4 : PackageCapture { before3 with t := t7, env := e7 } (handback ck5.en.s))
     {depCtx : synthetic.Context} {declared checked out : parse.Input} {rulesChecks checksOut : nbe.Store}
     {without : alloc.vec.Vec env.Decl}
     (hi0 : inds.val[0]? = some i0)
@@ -1461,7 +1461,7 @@ theorem generate_inner_ok {cfg : limits.Config} {ctx : synthetic.Context}
     (hwr : inductive.without_rules (alloc.vec.Vec.deref decls) = Result.ok without)
     (hdcl : inductive.declare { before3 with t := ck8.en.t, env := e7 } (alloc.vec.Vec.deref without) =
       Result.ok (.Ok (), declared))
-    (hcr : inductive.check_computation_rules declared cfg ck8.en.s (alloc.vec.Vec.deref decls) =
+    (hcr : inductive.check_computation_rules declared cfg (handback ck8.en.s) (alloc.vec.Vec.deref decls) =
       Result.ok (.Ok (), checked, rulesChecks))
     (hir : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref decls) = Result.ok (out, checksOut))
     -- the entry: a fresh capture, its verdict holders and its store at the captured context

@@ -462,6 +462,12 @@ end Leap.Refinement.Terms
 
 namespace Layered.Stateful
 
+open Layered.Nbe.Physical (handback)
+
+theorem StorePhysOK.handback {s sc names} (h : StorePhysOK s sc names) :
+    StorePhysOK (handback s) sc names :=
+  ⟨h.termsIn, h.names.lvlNames, h.names.valNames⟩
+
 /-! ### Shared input/freshness well-formedness helpers -/
 
 /-- Name handle `nm` does not denote any already-accepted row in `Model.allRows k.entries`,
@@ -3365,6 +3371,25 @@ private theorem captureShapesIn {ck : check.Checker} {cap : inductive.check_ctor
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _⟩ := cap
   exact h.2.2
 
+private theorem ctorTelescopeDone {rows : U32 → Option env.Decl} {ck : check.Checker}
+    {body rest : U32} {values : alloc.vec.Vec U32} {cap : inductive.check_ctor.closure}
+    {t : term.Terms} {back back1 : inductive.check_ctor.closure → alloc.vec.Vec U32}
+    {back2 : inductive.check_ctor.closure → Bool} {back3 : inductive.check_ctor.closure → CtorShapeVec}
+    (hp : EnginePhysOK rows ck.en) (hb : body.val < termLen ck.en.t.scope)
+    (hvalues : ∀ v ∈ values.val, v.val < termLen ck.en.t.scope) (hcap : ctorCaptureIn ck cap)
+    (hlen : (capturedShapes cap).val.length = values.val.length - cap.1.val)
+    (sub : term.Terms.subst_many ck.en.t body (alloc.vec.Vec.deref values) = .ok (rest, t))
+    (shape : back3 cap = capturedShapes cap) :
+    ctorTelescopeFrame rows ck cap.1
+      (.Ok (values, rest), { ck with en := { ck.en with t } }, cap, back, back1, back2, back3) := by
+  obtain ⟨phys, namesOK, pre, restBound⟩ := terms_subst_many_phys_frame hp.terms.terms hp.names.tNames hb
+    (fun p mem => hvalues p (by simpa [alloc.vec.Vec.deref] using mem)) sub
+  have step := ckStep_withTerms hp phys namesOK pre
+  refine ⟨step, fun _ _ got => ?_⟩
+  cases got
+  exact ⟨restBound, shape.symm ▸ captureShapesIn (ctorCaptureIn_mono hcap (step.termLen_le hp)),
+    (congrArg (fun v => v.val.length) shape).trans hlen⟩
+
 private theorem checkCtorTelescopeLoopFrame (rows : U32 → Option env.Decl) :
     ∀ (back back1 : inductive.check_ctor.closure → alloc.vec.Vec U32)
       (back2 : inductive.check_ctor.closure → Bool)
@@ -3446,20 +3471,8 @@ private theorem checkCtorTelescopeLoopFrame (rows : U32 → Option env.Decl) :
         exact ⟨total.trans tail, exit⟩
   all_goals
     obtain ⟨⟨rest, t⟩, sub, call⟩ := Leap.Refinement.Fixpoint.bind_eq_ok call
-    obtain ⟨phys, namesOK, pre, restBound⟩ := terms_subst_many_phys_frame hp.terms.terms hp.names.tNames hb
-      (fun p mem => hvalues p (by simpa [alloc.vec.Vec.deref] using mem)) sub
     cases Result.ok_injective call
-    have step := ckStep_withTerms hp phys namesOK pre
-    refine ⟨step, fun _ _ got => ?_⟩
-    cases got
-    refine ⟨restBound, ?_, ?_⟩
-    · change ctorShapesIn _ (back3 (np, params, c, opened, res, fields, inds, levels, earlier, names, reflexive, shapes))
-      erw [hback]
-      exact captureShapesIn (ctorCaptureIn_mono hcap (step.termLen_le hp))
-    · change (back3 (np, params, c, opened, res, fields, inds, levels, earlier, names, reflexive, shapes)).val.length =
-        values.val.length - np.val
-      erw [hback]
-      exact hshLen
+    exact ctorTelescopeDone hp hb hvalues hcap hshLen sub (hback _)
 
 private theorem check_ctor_phys_core {rows : U32 → Option env.Decl} {ck ck' : check.Checker}
     {c : inductive.Ctor} {inds : Slice inductive.Ind}
@@ -7249,7 +7262,7 @@ theorem check_recursor_rules_phys_frame {cfg : limits.Config} {m : LeaseMode} {s
   have packed := BlockPackedFrame.of_terms_growth (s := s) hp.reads.terms finalPhys.terms.terms pre backing bases strings
   have st : StorePhysOK finish.en.s out.t.scope out.env.names :=
     ⟨finalPhys.terms.storeTerms, finalEnv ▸ finalPhys.names.storeNames⟩
-  refine ⟨grow, rfl, hphys, packed, st, ?_⟩
+  refine ⟨grow, rfl, hphys, packed, st.handback, ?_⟩
   intro hold base
   exact HolderOK.of_provenance hold base provenance grow.2.2.1 grow.2.2.2.1
     (IndexExtends.refl _) (IndexExtends.refl _) (rowsKept_refl _)
@@ -8458,7 +8471,7 @@ private theorem nested_new_sim_core {cfg : limits.Config} {s s' : parse.Input} {
   cases answer with
   | Err err =>
     cases Result.ok_injective hcall
-    exact ⟨grow, rfl, phys, frame, storeOut, holderOut, fun _ impossible => by cases impossible⟩
+    exact ⟨grow, rfl, phys, frame, storeOut.handback, holderOut, fun _ impossible => by cases impossible⟩
   | Ok args =>
     obtain ⟨families, familyClone, hcall⟩ := bind_eq_ok hcall
     obtain ⟨iter, iterRead, hcall⟩ := bind_eq_ok hcall
@@ -8471,7 +8484,7 @@ private theorem nested_new_sim_core {cfg : limits.Config} {s s' : parse.Input} {
     obtain ⟨constructors, ctorClone, hcall⟩ := bind_eq_ok hcall
     obtain ⟨memo, memoRun, hcall⟩ := bind_eq_ok hcall
     cases Result.ok_injective hcall
-    refine ⟨grow, rfl, phys, frame, storeOut, holderOut, ?_⟩
+    refine ⟨grow, rfl, phys, frame, storeOut.handback, holderOut, ?_⟩
     intro nested same
     cases same
     have locs := sliceCloneFromEq (fun _ _ h => (Result.ok_injective h).symm) localClone
@@ -11742,7 +11755,7 @@ private theorem check_restored_phys_frame {cfg : limits.Config} {s s' : parse.In
   unfold check.Checker.into_parts nbe.Engine.into_parts at parts
   cases Result.ok_injective parts
   cases Result.ok_injective hcall
-  refine ⟨rfl, grow0, rfl, hcore0, frame0, store0, prov, backing, bases, utf8⟩
+  refine ⟨rfl, grow0, rfl, hcore0, frame0, store0.handback, prov, backing, bases, utf8⟩
 
 private theorem checkAllRestoredLoopPhys {cfg : limits.Config} (rows : U32 → Option env.Decl) :
     ∀ (iter : core.slice.iter.Iter env.Decl) (s : parse.Input) (checks : nbe.Store)
@@ -11946,7 +11959,7 @@ theorem check_original_ctors_sim {nst : inductive.Nested} {s s' : parse.Input}
       prefix1 backing bases utf8
     have store0 : StorePhysOK ck1.en.s ck1.en.t.scope s.env.names :=
       ⟨ck1Phys.terms.storeTerms, finalEnv ▸ ck1Phys.names.storeNames⟩
-    refine ⟨grow0, rfl, hcore0, frame0, store0, ?_⟩
+    refine ⟨grow0, rfl, hcore0, frame0, store0.handback, ?_⟩
     intro hold base
     exact HolderOK.of_provenance hold base prov grow0.2.2.1 grow0.2.2.2.1
       (IndexExtends.refl _) (IndexExtends.refl _) (rowsKept_refl _)
@@ -12003,13 +12016,13 @@ theorem check_original_ctors_sim {nst : inductive.Nested} {s s' : parse.Input}
     cases checked with
     | Ok _ =>
       cases Result.ok_injective hcall
-      refine ⟨grow0, rfl, hcore0, frame0, store0, ?_⟩
+      refine ⟨grow0, rfl, hcore0, frame0, store0.handback, ?_⟩
       intro hold base
       exact HolderOK.of_provenance hold base prov grow0.2.2.1 grow0.2.2.2.1
         (IndexExtends.refl _) (IndexExtends.refl _) (rowsKept_refl _)
     | Err e =>
       cases Result.ok_injective hcall
-      refine ⟨grow0, rfl, hcore0, frame0, store0, ?_⟩
+      refine ⟨grow0, rfl, hcore0, frame0, store0.handback, ?_⟩
       intro hold base
       exact HolderOK.of_provenance hold base prov grow0.2.2.1 grow0.2.2.2.1
         (IndexExtends.refl _) (IndexExtends.refl _) (rowsKept_refl _)
@@ -12111,7 +12124,7 @@ theorem check_occurrences_sim {nst : inductive.Nested} {s s' : parse.Input}
     pre backing bases utf8
   have store0 : StorePhysOK c2.en.s c2.en.t.scope s.env.names :=
     ⟨finalPhys.terms.storeTerms, finalEnv ▸ finalPhys.names.storeNames⟩
-  refine ⟨grow0, rfl, hcore0, frame0, store0, ?_⟩
+  refine ⟨grow0, rfl, hcore0, frame0, store0.handback, ?_⟩
   intro hold base
   exact HolderOK.of_provenance hold base prov grow0.2.2.1 grow0.2.2.2.1
     (IndexExtends.refl _) (IndexExtends.refl _) (rowsKept_refl _)
@@ -16716,7 +16729,7 @@ theorem generate_inner_verdicts_from_phys {cfg : limits.Config} {inp out : parse
   obtain ⟨native3, key3, -⟩ := eliminates_only_into_prop_verdict_fields body3
   obtain ⟨native4, key4, -⟩ := recursor_declarations_verdict_fields body4
   have readParts {ck : check.Checker} {t : term.Terms} {s : nbe.Store} :
-      check.Checker.into_parts ck = .ok (t, s) → s = ck.en.s := by
+      check.Checker.into_parts ck = .ok (t, s) → s = handback ck.en.s := by
     intro h
     exact (Prod.mk.inj (Result.ok_injective h)).2.symm
   have stage1 := stage_store_from p1.selectStore
@@ -18123,6 +18136,33 @@ private theorem BlockStageAt.toCore {mode : BlockStageMode} {s : parse.Input} {g
   cases mode with
   | outer => exact BlockStageNeutral.toBlockStageCore h
   | saved => exact BlockStageNeutralDuringSave.toBlockStageCoreDuringSave h
+
+private theorem BlockStageCoreAt.handback {mode : BlockStageMode} {s cur : parse.Input}
+    {g : RepGhost} {rows : List Model.Row} {ds : List env.Decl} {checks : nbe.Store}
+    (h : BlockStageCoreAt mode s g rows ds cur checks) :
+    BlockStageCoreAt mode s g rows ds cur (handback checks) := by
+  cases mode with
+  | outer =>
+    change BlockStageCore .. at h ⊢
+    exact { h with checksPhys := h.checksPhys.handback }
+  | saved =>
+    change BlockStageCoreDuringSave .. at h ⊢
+    exact { h with checksPhys := h.checksPhys.handback }
+
+private theorem BlockStageAt.handback {mode : BlockStageMode} {s cur : parse.Input}
+    {g : RepGhost} {rows : List Model.Row} {ds : List env.Decl} {checks : nbe.Store}
+    (h : BlockStageAt mode s g rows ds cur checks) :
+    BlockStageAt mode s g rows ds cur (handback checks) := by
+  have core := h.toCore.handback
+  cases mode with
+  | outer =>
+    change BlockStageNeutral .. at h ⊢
+    obtain ⟨W, G, inv, keep⟩ := h.storeInv
+    exact ⟨core, h.fresh, h.stageRows, h.stageFacts, h.stageLive, h.holder, ⟨W, G, inv.handback, keep⟩, h.progress⟩
+  | saved =>
+    change BlockStageNeutralDuringSave .. at h ⊢
+    obtain ⟨W, G, inv, keep⟩ := h.storeInv
+    exact ⟨core, h.stageRows, h.stageFacts, h.stageLive, h.spelling, h.holder, ⟨W, G, inv.handback, keep⟩⟩
 
 def blockFormerRows (first : inductive.Ind) (inds : Slice inductive.Ind)
     (names : alloc.vec.Vec U32) (rec : Bool) (res : U32) (idx : alloc.vec.Vec U32) : List env.Decl :=
@@ -22638,7 +22678,7 @@ private theorem block_continue {cfg : limits.Config} {mode : BlockStageMode} {s 
     (stage : BlockStageAt mode s g rows ds cur prev.en.s)
     (inv : Layered.Nbe.Physical.Inv (engineWorld prev.en) G Δ prev.en)
     (retained : BlockRetainedChecker prev G cur)
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, spare))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, spare))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store params false
       prev.en.locals prev.en.local_binders = .ok ck) :
     ∃ G' Δ', Layered.Nbe.Physical.Inv (engineWorld ck.en) G' Δ' ck.en ∧
@@ -22650,7 +22690,7 @@ private theorem block_continue {cfg : limits.Config} {mode : BlockStageMode} {s 
     simp [nbe.Known.new, synthetic.known, ctx.2.1]
   have resolved := ctx.1 cur.env
   let W := staticWorld cur.t cur.env cur.context cur.context.known
-  have selected := HolderOK.of_provenance hold base (stage_store_from hstore).2
+  have selected := HolderOK.of_provenance (s := handback prev.en.s) hold base (stage_store_from hstore).2
     (TermArenasExtend.refl _) (ArenaExtends.refl _) (IndexExtends.refl _)
     (IndexExtends.refl _) (rowsKept_refl _)
   have native : Layered.Nbe.Physical.NativeOK W ⟨store, cur.env⟩ :=
@@ -22669,13 +22709,13 @@ private theorem block_continue {cfg : limits.Config} {mode : BlockStageMode} {s 
       ∨ Gs = Layered.Nbe.Physical.Ghost.init) := by
     by_cases keep : prev.en.s.generation = none ∨ prev.en.s.generation = some cur.context.generation
     · obtain ⟨valid, ext⟩ := retained keep
-      obtain ⟨Gs, sel, h⟩ := stage_store_inv (ext _ known) valid hstore native old
+      obtain ⟨Gs, sel, h⟩ := stage_store_inv (ext _ known) valid.handback hstore native old
       exact ⟨Gs, sel, h.imp (fun p => ⟨p.1, p.2, ext _ known⟩) And.left⟩
     · cases hg : prev.en.s.generation with
       | none => exact (keep (.inl hg)).elim
       | some gen =>
         have ne : gen ≠ cur.context.generation := fun e => keep (.inr (e ▸ hg))
-        exact ⟨_, (stage_store_inv_reset hg ne hstore native old).1, .inr rfl⟩
+        exact ⟨_, (stage_store_inv_reset (s := handback prev.en.s) hg ne hstore native old).1, .inr rfl⟩
   obtain ⟨Gs, valid, h⟩ := pick
   obtain ⟨G', Δ', valid', outer, -, -, -, -, -, -, loc, -, -, -, gad, ps, safe, part⟩ :=
     start Gs valid (by
@@ -22888,7 +22928,7 @@ private theorem ctor_run {cfg : limits.Config} {mode : BlockStageMode} {s cur : 
     (pden : BlockStageParams cur priv params prev.en.locals P)
     (order : (P.map Prod.fst).Pairwise (· < ·))
     (bound : res.val < arenaLen cur.t.u.levels)
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, spare))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, spare))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store first.d.params false
       prev.en.locals prev.en.local_binders = .ok ck)
     (hrun : inductive.check_ctors ck ctors inds params.deref levels.deref res names.deref .Positive =
@@ -24732,12 +24772,12 @@ private theorem block_continuing_phys {cfg : limits.Config} {mode : BlockStageMo
     {first : inductive.Ind} {u : Bool} (hstage : BlockStageCoreAt mode s₁ g rows ds cur prev.en.s)
     (hinputs : BlockStageInputs cur inds ctors first u)
     (hlocals : LocalsIn prev.en.locals cur.t.scope)
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, rest))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, rest))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store first.d.params u
       prev.en.locals prev.en.local_binders = .ok ck) :
     EnginePhysOK (rowsAfter g.rows ds) ck.en := by
   obtain ⟨phys, ctx, checksPhys⟩ := hstage.checker
-  have storePhys := block_stage_store_phys checksPhys hstore
+  have storePhys := block_stage_store_phys checksPhys.handback hstore
   have paramsIn := (hinputs.1.1 first (List.mem_of_getElem? hinputs.2.1)).2.1.2.1
   exact checker_continuing_phys phys ctx storePhys paramsIn hlocals hstart
 
@@ -24752,7 +24792,7 @@ private theorem block_stage_ctors_phys {cfg : limits.Config} {mode : BlockStageM
     (hparamBounds : ∀ p ∈ params.val, p.val < termLen cur.t.scope)
     (hlevels : BlockStageLevels cur levels ps)
     (hresultBounds : res.val < arenaLen cur.t.u.levels)
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, rest))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, rest))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store first.d.params u
       prev.en.locals prev.en.local_binders = .ok ck)
     (hrun : inductive.check_ctors ck ctors inds (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
@@ -31151,7 +31191,7 @@ private theorem block_stage_ctors {cfg : limits.Config} {mode : BlockStageMode}
       (∃ qs, List.Forall₂ (VarOK cur.t.scope prev.en.locals) params.val qs ∧ TeleScoped (fun _ => False) qs) ∧
       (∀ p ∈ P, (OpenTerm.close priv p.2).toOpen = p.2) ∧
       (P.length = b.params ∧ (P.map Prod.fst).Pairwise (· < ·)) ∧ DenotesLevel cur res result)
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, spare))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, spare))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store first.d.params false
       prev.en.locals prev.en.local_binders = .ok ck)
     (hrun : inductive.check_ctors ck ctors inds (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
@@ -32009,7 +32049,7 @@ private theorem block_elim_run {cfg : limits.Config} {mode : BlockStageMode} {s 
     (inputs : BlockStageInputs cur inds ctors first false)
     (pden : BlockStageParams cur priv params prev.en.locals P)
     (order : (P.map Prod.fst).Pairwise (· < ·))
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, spare))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, spare))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store first.d.params false
       prev.en.locals prev.en.local_binders = .ok ck)
     (hrun : inductive.eliminates_only_into_prop ck inds ctors params.deref res = .ok (.Ok onlyProp, ck')) :
@@ -32322,7 +32362,7 @@ private theorem block_elim_check {cfg : limits.Config} {mode : BlockStageMode} {
     (inputs : BlockStageInputs cur inds ctors first u)
     (locals : LocalsIn prev.en.locals cur.t.scope)
     (bounds : ∀ p ∈ params.val, p.val < termLen cur.t.scope)
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, spare))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, spare))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store first.d.params u
       prev.en.locals prev.en.local_binders = .ok ck)
     (hrun : inductive.eliminates_only_into_prop ck inds ctors params.deref res = .ok (.Ok onlyProp, ck')) :
@@ -33098,12 +33138,12 @@ private theorem block_stage_ctors_elimination {cfg : limits.Config} {mode : Bloc
       (∃ qs, List.Forall₂ (VarOK cur.t.scope prev.en.locals) params.val qs ∧ TeleScoped (fun _ => False) qs) ∧
       (∀ p ∈ P, (OpenTerm.close priv p.2).toOpen = p.2) ∧
       (P.length = b.params ∧ (P.map Prod.fst).Pairwise (· < ·)) ∧ DenotesLevel cur res result)
-    (hstore : parse.Input.stage_store cur prev.en.s cur.context = .ok (store, spare))
+    (hstore : parse.Input.stage_store cur (handback prev.en.s) cur.context = .ok (store, spare))
     (hstart : check.Checker.continuing cfg cur.t cur.env cur.context store first.d.params u
       prev.en.locals prev.en.local_binders = .ok ck)
     (hrun : inductive.check_ctors ck ctors inds (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels)
       res (alloc.vec.Vec.deref names) .Positive = .ok (.Ok (reflexive, shapes), ck'))
-    (select : parse.Input.stage_store { cur with t := ck'.en.t } ck'.en.s cur.context = .ok (store5, spare5))
+    (select : parse.Input.stage_store { cur with t := ck'.en.t } (handback ck'.en.s) cur.context = .ok (store5, spare5))
     (start5 : check.Checker.continuing cfg ck'.en.t cur.env cur.context store5 first.d.params u
       ck'.en.locals ck'.en.local_binders = .ok start)
     (run5 : inductive.eliminates_only_into_prop start inds ctors params.deref res = .ok (.Ok onlyProp, last))
@@ -33833,7 +33873,7 @@ private theorem block_gen_entry {mode : BlockStageMode} {s cur : parse.Input}
     (inv : Layered.Nbe.Physical.Inv (engineWorld ck.en) G Δ ck.en)
     (terms : ck.en.t = cur.t) (ev : ck.en.env = cur.env) (ctx : ck.en.context = cur.context)
     (known : ck.en.known = cur.context.known) :
-    GenerationCheckInput cur ck.en.s (rowsAfter g.rows ds) := by
+    GenerationCheckInput cur (handback ck.en.s) (rowsAfter g.rows ds) := by
   obtain ⟨wf, -, live, held, base, -⟩ := stage.checker
   have phys := stage.toCore.checker.1.terms
   have envOK := stage.envOK
@@ -33844,7 +33884,7 @@ private theorem block_gen_entry {mode : BlockStageMode} {s cur : parse.Input}
   refine ⟨G, ck.en.s.native, ?_⟩
   have valid := inv.toStoreInv
   rw [engineWorld_eq_staticWorld terms ev ctx known, ev] at valid
-  exact valid
+  exact valid.handback
 
 private theorem block_gen_declare {base declared : parse.Input} {checks : nbe.Store}
     {r : U32 → Option env.Decl} {generated without : alloc.vec.Vec env.Decl}
@@ -34128,7 +34168,7 @@ private theorem block_stage_generate_phys {cfg : limits.Config} {mode : BlockSta
     (hwithout : inductive.without_rules (alloc.vec.Vec.deref generated) = .ok without)
     (hdeclare : inductive.declare { cur with t := ck'.en.t } (alloc.vec.Vec.deref without) =
       .ok (.Ok (), declared))
-    (hcheck : inductive.check_computation_rules declared cfg ck'.en.s (alloc.vec.Vec.deref generated) =
+    (hcheck : inductive.check_computation_rules declared cfg (handback ck'.en.s) (alloc.vec.Vec.deref generated) =
       .ok (.Ok (), checked, checkedStore))
     (hinstall : inductive.install_rules checked checkedStore (alloc.vec.Vec.deref generated) =
       .ok (out, outStore)) :
@@ -34168,7 +34208,7 @@ private theorem block_stage_generate_phys {cfg : limits.Config} {mode : BlockSta
     exact block_level_bound phys.terms.levels.mem den
   obtain ⟨mid, grow, bounds⟩ := block_generate_run hcore hinputs hshapeBounds recNames recParams lvls
     (block_level_bound phys.terms.levels.mem helim) hstore hstart hrun
-  obtain ⟨core, ext, raw⟩ := mid.run_recs bounds hwithout hdeclare hcheck hinstall
+  obtain ⟨core, ext, raw⟩ := mid.handback.run_recs bounds hwithout hdeclare hcheck hinstall
   refine ⟨core, grow.trans ext, fun d hd => ⟨((rowsAfter_none_iff _ _ _).mp (raw d hd).1).1,
     (raw d hd).2⟩, ?_⟩
   rintro rfl
@@ -34184,7 +34224,7 @@ private theorem block_stage_generate_phys {cfg : limits.Config} {mode : BlockSta
   have entry := block_gen_entry built post.inv rfl (post.env.trans ev) (post.context.trans ctx)
     (post.known.trans known)
   have tag := post.generation.trans ((checker_with_safety_generation hstart).trans (stage_store_generation hstore))
-  obtain ⟨final, refs⟩ := block_gen_finish built core entry tag ext raw valid hwithout hdeclare hcheck hinstall
+  obtain ⟨final, refs⟩ := block_gen_finish built.handback core entry tag ext raw valid hwithout hdeclare hcheck hinstall
   exact ⟨final, refs, ext, fun d hd => (raw d hd).1, G, Δ, inv, outer, terms, ev, ctx, known, locals,
     params, safe, total, gad⟩
 
@@ -44730,7 +44770,7 @@ private theorem block_stage_generate {cfg : limits.Config} {mode : BlockStageMod
     (hwithout : inductive.without_rules (alloc.vec.Vec.deref generated) = .ok without)
     (hdeclare : inductive.declare { cur with t := ck'.en.t } (alloc.vec.Vec.deref without) =
       .ok (.Ok (), declared))
-    (hcheck : inductive.check_computation_rules declared cfg ck'.en.s (alloc.vec.Vec.deref generated) =
+    (hcheck : inductive.check_computation_rules declared cfg (handback ck'.en.s) (alloc.vec.Vec.deref generated) =
       .ok (.Ok (), checked, checkedStore))
     (hinstall : inductive.install_rules checked checkedStore (alloc.vec.Vec.deref generated) =
       .ok (out, outStore)) :
@@ -51551,7 +51591,9 @@ private theorem nested_new_discover_params {cfg : limits.Config} {s cur mid : pa
       (List.nil : List (U32 × RawTerm)) hscoped ⟨.nil, .nil⟩ (by simp [ValueFree]) trivial
   have known : nbe.Known.new cur.env cur.context = .ok first.en.known := by
     rw [hk]; exact known_new_nonlive hmid.context.2.1
-  have next := block_checker_exit (ck := first) (ck' := last) stage core grow
+  have liveCore : BlockStageCore s g rows List.nil { cur with t := last.en.t } last.en.s :=
+    { core with checksPhys := ⟨core.checksPhys.termsIn, core.checksPhys.names.lvlNames, core.checksPhys.names.valNames⟩ }
+  have next := block_checker_exit (ck := first) (ck' := last) stage liveCore grow
     ((generation_checker_with_safety_verdicts cur.base_verdicts start).trans (stage_store_from store).2)
     ev ctx known post
   have levels := block_former_levels phys hps lv grow (terms ▸ post.xL)
@@ -51559,7 +51601,7 @@ private theorem nested_new_discover_params {cfg : limits.Config} {s cur mid : pa
   have num : nst.locals.val.length = b.params := by
     rw [loc, count, noLocals, List.length_nil, Nat.zero_add, ← List.nil_append tail, ← same, size]
   have gadgets := hgadgets.grow phys.store.terms.store core.store.terms.store.terms.store grow
-  refine ⟨next, wf, grow, rfl, sliceCloneFromEq (fun _ _ => cloneIndEq) is,
+  refine ⟨next.handback, wf, grow, rfl, sliceCloneFromEq (fun _ _ => cloneIndEq) is,
     sliceCloneFromEq (fun _ _ => cloneCtorEq) cs, names, empty, ctorMap, groups, localNames,
     by rw [skip]; rfl, memo, safe.trans sa, ⟨i, hit, psEq⟩, by rw [psEq, ps0], by rw [npEq, np],
     levels, gadgets, num, ?_⟩
@@ -62558,9 +62600,9 @@ private theorem FlatEnvPhys.check_computation_rules {cfg : limits.Config} {s s' 
           hp'.of_terms hfin.terms.terms (hfinE ▸ hfin.names.tNames) hpre'
         have hst1 : StorePhysOK fin.en.s fin.en.t.scope cur.env.names :=
           ⟨hfin.terms.storeTerms, hfinE ▸ hfin.names.storeNames⟩
-        obtain ⟨hpreTail, htTail⟩ := ih next { cur with t := fin.en.t } fin.en.s out run hmidPhys
+        obtain ⟨hpreTail, htTail⟩ := ih next { cur with t := fin.en.t } (handback fin.en.s) out run hmidPhys
           (fun d' hd' => let ⟨hh, hn⟩ := hd d' (sliceRest_tail_mem tail hd');
-            ⟨declHandlesIn_of_prefix hh hp'.terms hfin.terms.terms hpre', hn⟩) hst1 hok
+            ⟨declHandlesIn_of_prefix hh hp'.terms hfin.terms.terms hpre', hn⟩) hst1.handback hok
         exact ⟨hpre'.trans hpreTail, htTail⟩
   unfold inductive.check_computation_rules at hcall
   obtain ⟨it, hi, hcall⟩ := bind_eq_ok hcall
@@ -62627,9 +62669,9 @@ private theorem block_generate_s2_s5_phys {cfg : limits.Config} {cur before2 bef
     {res elim : U32} {recursive reflexive onlyProp : Bool}
     {p1 : PackageCapture { cur with t } checks}
     {ck1 end1 : check.Checker}
-    {p2 : PackageCapture before2 end1.en.s}
+    {p2 : PackageCapture before2 (handback end1.en.s)}
     {ck2 end2 : check.Checker}
-    {p3 : PackageCapture { before2 with t := end2.en.t } end2.en.s}
+    {p3 : PackageCapture { before2 with t := end2.en.t } (handback end2.en.s)}
     {ck3 end3 : check.Checker}
     (hp0 : FlatEnvPhys cur rows₀)
     (hchecks : StorePhysOK checks cur.t.scope cur.env.names)
@@ -62707,7 +62749,7 @@ private theorem block_generate_s2_s5_phys {cfg : limits.Config} {cur before2 bef
     rw [ht2Eq, hn2Eq]; exact ⟨hstep1.1.terms.storeTerms, hEnv1 ▸ hstep1.1.names.storeNames⟩
   obtain ⟨sel2, -, pick2, sh2⟩ := stage_store_fields hSel2
   have hst2 : StorePhysOK p2.selected before2.t.scope before2.env.names := by
-    have pk := storePhysOK_for_context hstEnd1 pick2
+    have pk := storePhysOK_for_context hstEnd1.handback pick2
     rw [sh2]; exact ⟨⟨pk.termsIn.1, pk.termsIn.2⟩, ⟨pk.names.lvlNames, pk.names.valNames⟩⟩
   have hck2 := flat_continuing_engine_phys hp2 hst2 (hn2Eq.symm ▸ hParamNames0)
     (ht2Eq.symm ▸ hstep1.1.terms.locals) hStart2
@@ -62730,7 +62772,7 @@ private theorem block_generate_s2_s5_phys {cfg : limits.Config} {cur before2 bef
     exact ⟨hEnd2.terms.storeTerms, hEnv2' ▸ hEnd2.names.storeNames⟩
   obtain ⟨sel3, -, pick3, sh3⟩ := stage_store_fields hSel3
   have hst3 : StorePhysOK p3.selected end2.en.t.scope before2.env.names := by
-    have pk := storePhysOK_for_context hstEnd2 pick3
+    have pk := storePhysOK_for_context hstEnd2.handback pick3
     rw [sh3]; exact ⟨⟨pk.termsIn.1, pk.termsIn.2⟩, ⟨pk.names.lvlNames, pk.names.valNames⟩⟩
   have hck3 := flat_continuing_engine_phys hp2b hst3 (hn2Eq.symm ▸ hParamNames0)
     (hEnd2.terms.locals) hStart3
@@ -62823,7 +62865,7 @@ private theorem flat_after_recursor_declarations_ext {cfg : limits.Config} {befo
     (hWithout : inductive.without_rules (alloc.vec.Vec.deref generated) = .ok without)
     (hDeclare4 : inductive.declare { before3 with t := end4.en.t, env := e7 }
       (alloc.vec.Vec.deref without) = .ok (.Ok (), declared))
-    (hRules : inductive.check_computation_rules declared cfg end4.en.s (alloc.vec.Vec.deref generated) =
+    (hRules : inductive.check_computation_rules declared cfg (handback end4.en.s) (alloc.vec.Vec.deref generated) =
       .ok (.Ok (), checked, rulesChecks))
     (hInstall : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref generated) =
       .ok (out, outStore)) :
@@ -62848,7 +62890,7 @@ private theorem flat_after_recursor_declarations_ext {cfg : limits.Config} {befo
     (fun d hd => by
       rw [htDeclEq, hnDeclEq]
       obtain ⟨hh, hn⟩ := hGenB d (by simpa only [vec_deref_val] using hd)
-      exact ⟨hh, hEnv4' ▸ hn⟩) hstEnd4 hRules
+      exact ⟨hh, hEnv4' ▸ hn⟩) hstEnd4.handback hRules
   have htInstall : out.t = checked.t := install_rules_keeps_terms hInstall
   rw [htInstall]
   exact (arenasExtend_terms_of_prefix (s := { before3 with t := end4.en.t })
@@ -62983,7 +63025,7 @@ private theorem block_generate_recursor_struct_phys {cfg : limits.Config} {cur o
   have hSel4 := p4.selectStore; rw [p4.ctx_eq] at hSel4 hStart4
   obtain ⟨sel4, -, pick4, sh4⟩ := stage_store_fields hSel4
   have hst4 : StorePhysOK p4.selected t7.scope e7.names := by
-    have pk := storePhysOK_for_context hst5in pick4
+    have pk := storePhysOK_for_context hst5in.handback pick4
     rw [sh4]; exact ⟨⟨pk.termsIn.1, pk.termsIn.2⟩, ⟨pk.names.lvlNames, pk.names.valNames⟩⟩
   have hck4 := checker_with_safety_phys hp5.terms hp5.tNames hp5.envRows hp5.envNames hp5.keys hp5.ctx
     hst4 hRecPsBound hStart4
@@ -63379,7 +63421,7 @@ private theorem checker_with_safety_unsafe {cfg : limits.Config} {t : term.Terms
   cases Result.ok_injective h
   unfold nbe.Engine.new at hnew
   reduce_lets hnew
-  iterate 19 obtain ⟨_, -, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
+  iterate 20 obtain ⟨_, -, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   cases Result.ok_injective hnew; rfl
 
 private theorem block_flat_rows3_facts {s₁ cur out : parse.Input}
@@ -64636,7 +64678,7 @@ private theorem block_flat_reference_post {cfg : limits.Config} {s₁ cur out : 
   have hSel4 := p4.selectStore; rw [p4.ctx_eq] at hSel4
   obtain ⟨sel4, -, pick4, sh4⟩ := stage_store_fields hSel4
   have hst4 : StorePhysOK p4.selected t7.scope e7.names := by
-    have pk := storePhysOK_for_context hst5in pick4
+    have pk := storePhysOK_for_context hst5in.handback pick4
     rw [sh4]; exact ⟨⟨pk.termsIn.1, pk.termsIn.2⟩, ⟨pk.names.lvlNames, pk.names.valNames⟩⟩
   exact block_flat_refs_cone hin hfront hsafe hSafe hinv hsp hstN hpost hgen hStart4 hRun4
     hp5 hpre05 hlenN05 hShB5 hRecPsB5 hlv5 hElimB5 hst4 hShB2 hExtCur4N hGenNames0 hrecBounds hrecLen
@@ -66372,7 +66414,7 @@ private theorem block_route_flat_from_s5 {cfg : limits.Config} {s₁ cur end1 be
         (dim : ∀ j c, (ctor j c).nf = (trees.fields j c).length),
       BlockExpandedReadings host ν ps P trees priv hfront.universes fe hi hf ctor dim →
       BlockEliminationAt trees onlyProp fe ctor dim))
-    (hSel4 : parse.Input.stage_store { before3 with t := t7, env := e7 } end3.en.s before3.context = .ok (store4, spare4))
+    (hSel4 : parse.Input.stage_store { before3 with t := t7, env := e7 } (handback end3.en.s) before3.context = .ok (store4, spare4))
     (hStart4 : check.Checker.with_safety cfg t7 e7 before3.context store4 recPs false = .ok ck4)
     (hRun4 : inductive.recursor_declarations ck4 (alloc.vec.Vec.deref inds) (alloc.vec.Vec.deref ctors)
       (alloc.vec.Vec.deref shapes) (alloc.vec.Vec.deref recnames) (alloc.vec.Vec.deref recPs)
@@ -66380,7 +66422,7 @@ private theorem block_route_flat_from_s5 {cfg : limits.Config} {s₁ cur end1 be
     (hWithout : inductive.without_rules (alloc.vec.Vec.deref generated) = .ok without)
     (hDeclare4 : inductive.declare { before3 with t := end4.en.t, env := e7 } (alloc.vec.Vec.deref without) =
       .ok (.Ok (), declared))
-    (hRules : inductive.check_computation_rules declared cfg end4.en.s (alloc.vec.Vec.deref generated) =
+    (hRules : inductive.check_computation_rules declared cfg (handback end4.en.s) (alloc.vec.Vec.deref generated) =
       .ok (.Ok (), checked, checkedStore))
     (hInstall : inductive.install_rules checked checkedStore (alloc.vec.Vec.deref generated) = .ok (out, outStore)) :
     BlockRouteOk s₁ k g rows sp inds ctors header b first checks generated recursive reflexive 0#usize result idx
@@ -66399,10 +66441,10 @@ private theorem block_route_flat_from_s5 {cfg : limits.Config} {s₁ cur end1 be
   obtain ⟨-, hExt6, hGenRaw, hS6safe⟩ :=
     block_stage_generate (mode := .outer) (Q := True) (rs := rs) (recnames := alloc.vec.Vec.deref recnames)
       (resolve := GenHead.close (fun _ => .anonymous)) (result := res)
-      hfront.universes hsp (BlockStageAt.toCore hS5) hInputs5 hRoots5 hShapeBounds hLv5 hRecPs hElim
+      hfront.universes hsp (BlockStageAt.toCore hS5).handback hInputs5 hRoots5 hShapeBounds hLv5 hRecPs hElim
       ⟨hResolve.1, hResolve.2.1, hResolve.2.2, (fun a => Fin.elim0 a), fun a => Fin.elim0 a⟩
       (by simpa only [memberCountT, List.length_nil, Nat.add_zero, vec_deref_val] using hfront.recnames.1)
-      (fun _ => ⟨hS5, fun _ => hTrees, hShapes, hGad5, hChecked2, hin, hinv,
+      (fun _ => ⟨BlockStageAt.handback hS5, fun _ => hTrees, hShapes, hGad5, hChecked2, hin, hinv,
         by cases hO : onlyProp <;> simp only [hO, ↓reduceIte, Bool.false_eq_true] at hRecUnivs
            · exact Or.inr hRecUnivs
            · exact Or.inl hRecUnivs,
@@ -66525,11 +66567,11 @@ private theorem block_flat_unsafe_closed {cfg : limits.Config}
     {onlyProp kFlag : Bool} {recPs : alloc.vec.Vec U32} {elim : U32}
     {p1 : PackageCapture { cur with t } checks} {ck1 end1 : check.Checker}
     {before2 : parse.Input}
-    {p2 : PackageCapture before2 end1.en.s} {ck2 end2 : check.Checker}
+    {p2 : PackageCapture before2 (handback end1.en.s)} {ck2 end2 : check.Checker}
     {before3 : parse.Input}
-    {p3 : PackageCapture { before2 with t := end2.en.t } end2.en.s} {ck3 end3 : check.Checker}
+    {p3 : PackageCapture { before2 with t := end2.en.t } (handback end2.en.s)} {ck3 end3 : check.Checker}
     {t7 : term.Terms} {e7 : env.Environment}
-    {p4 : PackageCapture { before3 with t := t7, env := e7 } end3.en.s} {ck4 end4 : check.Checker}
+    {p4 : PackageCapture { before3 with t := t7, env := e7 } (handback end3.en.s)} {ck4 end4 : check.Checker}
     {depCtx : alloc.sync.Arc synthetic.Context}
     {without : alloc.vec.Vec env.Decl} {declared checked : parse.Input} {rulesChecks : nbe.Store}
     (hin : BlockInputNeutral s₁ k g rows)
@@ -66581,7 +66623,7 @@ private theorem block_flat_unsafe_closed {cfg : limits.Config}
     (hWithout : inductive.without_rules (alloc.vec.Vec.deref generated) = .ok without)
     (hDeclare4 : inductive.declare { before3 with t := end4.en.t, env := e7 } (alloc.vec.Vec.deref without) =
       .ok (.Ok (), declared))
-    (hRules : inductive.check_computation_rules declared cfg end4.en.s (alloc.vec.Vec.deref generated) =
+    (hRules : inductive.check_computation_rules declared cfg (handback end4.en.s) (alloc.vec.Vec.deref generated) =
       .ok (.Ok (), checked, rulesChecks))
     (hInstall : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref generated) =
       .ok (out, outStore))
@@ -66778,7 +66820,7 @@ private theorem block_route_flat_unsafe {cfg : limits.Config} {s₁ cur out : pa
   obtain ⟨hS6, hExt6, hGenRaw, -⟩ :=
     block_stage_generate (mode := .outer) (Q := True) (k := k) (rs := rs) (trees := dummyTrees) (P := []) (unary := []) (binary := [])
       (recnames := alloc.vec.Vec.deref recnames) (resolve := GenHead.close (fun _ => .anonymous)) (result := .zero)
-      hfront.universes hsp hS5 hInputs5 hRoots5 hShapeBounds hLv5 hRecPs hElim
+      hfront.universes hsp (BlockStageCoreAt.handback hS5) hInputs5 hRoots5 hShapeBounds hLv5 hRecPs hElim
       ⟨hResolve.1, hResolve.2.1, hResolve.2.2, (fun a => Fin.elim0 a), fun a => Fin.elim0 a⟩
       (by simpa only [memberCountT, List.length_nil, Nat.add_zero, vec_deref_val] using hfront.recnames.1)
       (fun h => Bool.noConfusion h) hSel4 hStart4 hRun4 hWithout hDeclare4 hRules hInstall
@@ -67385,7 +67427,7 @@ private theorem block_public_check_ctors_run {s fState cState : parse.Input}
       (shapes : alloc.vec.Vec (alloc.vec.Vec (Option (U32 × Usize))))
       (G2 : Layered.Nbe.Physical.Ghost) (Δ₀ : Layered.Nbe.Ctx) (ul : Layered.Nbe.Lvl)
       (qs : List (U32 × RawTerm)),
-      ck2.en.t = cState.t ∧ ck2.en.s = cStore ∧
+      ck2.en.t = cState.t ∧ handback ck2.en.s = cStore ∧
       ck2.en.env = fState.env ∧ ck2.en.context = fState.context ∧ ck2.en.known = fState.context.known ∧
       Layered.Nbe.Physical.Inv (engineWorld ck2.en) G2 Δ₀ ck2.en ∧
       Δ₀.params = nst.ps.val ∧ Δ₀.unsafe_ = false ∧ Δ₀.partial_ = false ∧
@@ -67579,7 +67621,7 @@ private theorem block_public_check_ctors_run {s fState cState : parse.Input}
       have hparamsC : BlockStageParams cStateTmp priv params ck2.en.locals P := by
         rw [← hmap1, headEqF]
         exact (block_saved_params decodeL denC ck2Phys.terms.locals opened2 free2).1 priv
-      refine ⟨cStage, grow, rfl, BlockStageGadgets.grow hgadgets fPhys.terms.store.terms.store ck2Phys.terms.terms.store.terms.store grow, ck2, params, shapes, G2, Δ₀, ul, qs,
+      refine ⟨cStage.handback, grow, rfl, BlockStageGadgets.grow hgadgets fPhys.terms.store.terms.store ck2Phys.terms.terms.store.terms.store grow, ck2, params, shapes, G2, Δ₀, ul, qs,
         rfl, rfl, post.env.trans startE, post.context.trans startCtx, post.known.trans startKn,
         post.inv, psEq, safeΔ, partΔ, eval1.mono post2.xL, opened2, free2, pids, hparamsC, hcache2, ?_⟩
       exact certs.imp fun _ _ ⟨c0, ec0, cc0, cert⟩ =>
@@ -67597,7 +67639,7 @@ private theorem block_public_check_occurrences_run {s cState oState : parse.Inpu
     oStore.generation = some oState.context.generation ∧
     BlockStageGadgets oState unary binary ∧
     ∃ (c2 : check.Checker) (G2 : Layered.Nbe.Physical.Ghost) (Δ : Layered.Nbe.Ctx),
-      c2.en.t = oState.t ∧ c2.en.s = oStore ∧
+      c2.en.t = oState.t ∧ handback c2.en.s = oStore ∧
       c2.en.env = cState.env ∧ c2.en.context = cState.context ∧ c2.en.known = cState.context.known ∧
       (∃ added, c2.en.locals.val = nst.locals.val ++ added) ∧
       Layered.Nbe.Physical.Inv (engineWorld c2.en) G2 Δ c2.en ∧
@@ -67675,7 +67717,7 @@ private theorem block_public_check_occurrences_run {s cState oState : parse.Inpu
     startE startCtx knownStart post
   have hgen : c2.en.s.generation = some cState.context.generation :=
     post.generation.trans ((checker_with_safety_generation hstart).trans (stage_store_generation hstage))
-  exact ⟨oStage, grow, rfl, hgen, by simpa using BlockStageGadgets.grow hgadgets cPhys.terms.store.terms.store stepL.1.terms.terms.store.terms.store grow, c2, G2, Δ, rfl, rfl,
+  exact ⟨oStage.handback, grow, rfl, hgen, by simpa using BlockStageGadgets.grow hgadgets cPhys.terms.store.terms.store stepL.1.terms.terms.store.terms.store grow, c2, G2, Δ, rfl, rfl,
     post.env.trans startE, post.context.trans startCtx, post.known.trans startKn,
     post.locals, post.inv, psEq, safeΔ, partΔ, fun p hp => hreplays p hp⟩
 
@@ -78967,7 +79009,7 @@ private theorem block_nested_recursive_true {cfg : limits.Config} {s cur entry b
       ∃ a ∈ nst.mapping.val.map Prod.fst, MentionsName cur.t c.d.ty a)
     (hRecursive : inductive.has_recursive_ctor end1.en.t entry.env (alloc.vec.Vec.deref nst.ctors)
       (alloc.vec.Vec.deref names) = .ok recursive)
-    (hSel2 : parse.Input.stage_store before2 end1.en.s before2.context = .ok (store2, spare2))
+    (hSel2 : parse.Input.stage_store before2 (handback end1.en.s) before2.context = .ok (store2, spare2))
     (hStart2 : check.Checker.continuing cfg before2.t before2.env before2.context store2 first.d.params false
       end1.en.locals end1.en.local_binders = .ok ck2)
     (hRun2 : inductive.check_ctors ck2 (alloc.vec.Vec.deref nst.ctors) (alloc.vec.Vec.deref nst.inds)
@@ -79076,13 +79118,13 @@ private theorem block_stage_auxiliary_s4_s5 {cfg : limits.Config} {s cur entry b
     (hDeclare2 : inductive.declare_checked_inductives { entry with t := end1.en.t }
       (alloc.vec.Vec.deref nst.inds) (alloc.vec.Vec.deref nst.ctors) (alloc.vec.Vec.deref names)
       recursive res (alloc.vec.Vec.deref fullIdx) = .ok (.Ok (), before2))
-    (hSel2 : parse.Input.stage_store before2 end1.en.s before2.context = .ok (store2, spare2))
+    (hSel2 : parse.Input.stage_store before2 (handback end1.en.s) before2.context = .ok (store2, spare2))
     (hStart2 : check.Checker.continuing cfg before2.t before2.env before2.context store2 first.d.params false
       end1.en.locals end1.en.local_binders = .ok ck2)
     (hRun2 : inductive.check_ctors ck2 (alloc.vec.Vec.deref nst.ctors) (alloc.vec.Vec.deref nst.inds)
       (alloc.vec.Vec.deref params) (alloc.vec.Vec.deref levels) res (alloc.vec.Vec.deref names) .Positive =
       .ok (.Ok (reflexive, shapes), end2))
-    (hSel3 : parse.Input.stage_store { before2 with t := end2.en.t } end2.en.s before2.context = .ok (store3, spare3))
+    (hSel3 : parse.Input.stage_store { before2 with t := end2.en.t } (handback end2.en.s) before2.context = .ok (store3, spare3))
     (hStart3 : check.Checker.continuing cfg end2.en.t before2.env before2.context store3 first.d.params false
       end2.en.locals end2.en.local_binders = .ok ck3)
     (hRun3 : inductive.eliminates_only_into_prop ck3 (alloc.vec.Vec.deref nst.inds) (alloc.vec.Vec.deref nst.ctors)
@@ -79618,7 +79660,7 @@ private theorem block_stage_auxiliary_s6_restore {cfg : limits.Config} {s cur en
     (hWithout : inductive.without_rules (alloc.vec.Vec.deref generatedRaw) = .ok without)
     (hDeclare4 : inductive.declare { before3 with t := end4.en.t, env := e7 } (alloc.vec.Vec.deref without) =
       .ok (.Ok (), declared))
-    (hRules : inductive.check_computation_rules declared cfg end4.en.s (alloc.vec.Vec.deref generatedRaw) =
+    (hRules : inductive.check_computation_rules declared cfg (handback end4.en.s) (alloc.vec.Vec.deref generatedRaw) =
       .ok (.Ok (), checked, rulesChecks))
     (hInstall : inductive.install_rules checked rulesChecks (alloc.vec.Vec.deref generatedRaw) =
       .ok (generatedAt, scratch))
@@ -80160,7 +80202,7 @@ private theorem block_stage_auxiliary {cfg : limits.Config} {s cur out : parse.I
       hsubmitted.1 horder hps hrec hauxNames hmapLength hmap hDist3a hIdxLen2
       habsent hrootCone hAuxCtorSpell hFirstParamCount hIndNamesNodup
       hChecked2 hLogical2 hLiterals2 hFormersOpen2 hRes2 hLv5
-      hExt2345 hExt345 hS5 hGad5 hShapeBounds5 hLists4 hNc4 hShLen4 hSupport5 hNewCtors hRecPs5 hElim5
+      hExt2345 hExt345 (BlockStageAt.handback hS5) hGad5 hShapeBounds5 hLists4 hNc4 hShLen4 hSupport5 hNewCtors hRecPs5 hElim5
       hUnivDisj5 hCtorAbsent4 hTreesIf hShapes5 hSel4 hStart4 hRun4 hWithout hDeclare4 hRules hInstall
       hgenInner hcheckLvl hIdxSlice hIdxToVec hrestRun hrestore hrefresh
   have hResOut : DenotesLevel out res result := hRes2.mono hExtS2Out
@@ -82764,7 +82806,7 @@ private theorem nested_new_verdicts_from {cfg : limits.Config} {inp out : parse.
   | Err _ => cases Result.ok_injective h
   | Ok _ =>
     iterate 6 obtain ⟨_, _, h⟩ := bind_eq_ok h
-    have hckEq : checks' = ck1.en.s := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
+    have hckEq : checks' = handback ck1.en.s := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
     subst hckEq
     obtain ⟨hn, hk, -⟩ := param_locals_verdict_fields hpl
     have hstFrom : VerdictsFrom store checks inp.base_verdicts := (stage_store_from hstage).2
@@ -82889,7 +82931,7 @@ private theorem check_original_ctors_verdicts_from {nst : inductive.Nested} {inp
     | Ok _ =>
       have hckEq : checks' = checks1 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
       subst checks'
-      have hpartsEq : checks1 = ck2.en.s := (Prod.mk.inj (Result.ok_injective hparts)).2.symm
+      have hpartsEq : checks1 = handback ck2.en.s := (Prod.mk.inj (Result.ok_injective hparts)).2.symm
       obtain ⟨hn1, hk1, -⟩ := param_locals_verdict_fields hpl
       obtain ⟨hn2, hk2, -⟩ := check_ctors_verdict_fields hct
       rw [hpartsEq]
@@ -82955,7 +82997,7 @@ private theorem check_occurrences_verdicts_from {nst : inductive.Nested} {inp ou
   obtain ⟨⟨_, checks2⟩, hparts, h⟩ := bind_eq_ok h
   have hckEq : checks' = checks2 := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
   subst checks'
-  have hpartsEq : checks2 = c2.en.s := (Prod.mk.inj (Result.ok_injective hparts)).2.symm
+  have hpartsEq : checks2 = handback c2.en.s := (Prod.mk.inj (Result.ok_injective hparts)).2.symm
   have hinitS : e.s = ck.en.s := by
     unfold nbe.Engine.initialize_locals at hinit
     obtain ⟨_, _, hinit⟩ := bind_eq_ok hinit
@@ -83035,7 +83077,7 @@ private theorem check_all_restored_verdicts_from {cfg : limits.Config} {inp out 
     obtain ⟨⟨_, checks1⟩, hparts, run⟩ := bind_eq_ok run
     obtain ⟨_, hpair⟩ := Prod.mk.inj (Result.ok_injective run)
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hpair
-    have hpartsEq : checks1 = ck1.en.s := (Prod.mk.inj (Result.ok_injective hparts)).2.symm
+    have hpartsEq : checks1 = handback ck1.en.s := (Prod.mk.inj (Result.ok_injective hparts)).2.symm
     obtain ⟨hn, hk⟩ := hrt hrtCall
     refine ⟨rfl, ?_⟩
     rw [hpartsEq]
@@ -89881,7 +89923,7 @@ private theorem block_generate_during_save_core {cfg : limits.Config} {s₀ s en
   have phys2 := hS3.checker.1
   obtain ⟨_, -, pick2, sh2⟩ := stage_store_fields hSel2
   have hst2 : StorePhysOK p2.selected before2.t.scope before2.env.names := by
-    have pk := storePhysOK_for_context hS3.checksPhys pick2
+    have pk := storePhysOK_for_context hS3.checksPhys.handback pick2
     rw [sh2]; exact ⟨⟨pk.termsIn.1, pk.termsIn.2⟩, ⟨pk.names.lvlNames, pk.names.valNames⟩⟩
   have hck2 := checker_continuing_phys hS3.store.reads hS3.contextNames hst2
     (hn2Eq.symm ▸ hParamNames0) (ht2Eq.symm ▸ hstep1.1.terms.locals) hStart2
@@ -89920,7 +89962,7 @@ private theorem block_generate_during_save_core {cfg : limits.Config} {s₀ s en
   have hEnd3Env : end3.en.env = before2.env := by rw [hEnd3Eq, hck3E]
   obtain ⟨_, -, pick3, sh3⟩ := stage_store_fields hSel3
   have hst3 : StorePhysOK end3.en.s end2.en.t.scope before2.env.names := by
-    have pk := storePhysOK_for_context hS4a.checksPhys pick3
+    have pk := storePhysOK_for_context hS4a.checksPhys.handback pick3
     have hst3p : StorePhysOK p3.selected end2.en.t.scope before2.env.names := by
       rw [sh3]; exact ⟨⟨pk.termsIn.1, pk.termsIn.2⟩, ⟨pk.names.lvlNames, pk.names.valNames⟩⟩
     have hck3 := checker_continuing_phys hS4a.store.reads hS4a.contextNames hst3p
@@ -89990,7 +90032,7 @@ private theorem block_generate_during_save_core {cfg : limits.Config} {s₀ s en
     (terms_prefix_lens hEnd2.terms.terms phys5.terms ((ht3Eq.trans hEnd3T) ▸ hExt35.1)).1
   obtain ⟨_, -, pick4, sh4⟩ := stage_store_fields hSel4
   have hst4 : StorePhysOK p4.selected t7.scope e7.names := by
-    have pk := storePhysOK_for_context hS5.checksPhys pick4
+    have pk := storePhysOK_for_context hS5.checksPhys.handback pick4
     rw [sh4]; exact ⟨⟨pk.termsIn.1, pk.termsIn.2⟩, ⟨pk.names.lvlNames, pk.names.valNames⟩⟩
   have hck4 := checker_with_safety_phys phys5.terms phys5.termNames phys5.envRows phys5.envNames phys5.keys
     hS5.contextNames hst4 hRecPsB hStart4
@@ -90062,7 +90104,7 @@ private theorem block_generate_during_save_core {cfg : limits.Config} {s₀ s en
       BlockStageCoreDuringSave s₀ s saved g entry (rowsAfter g.rows ([] ++ formersRows ++ ctorsRows ++ (alloc.vec.Vec.deref without).val))
         checked rulesChecks ∧ checked.env = declared.env := by
     obtain ⟨hgrowR, henvR, hcoreR, hpackR, hstoreR, -⟩ :=
-      check_computation_rules_phys_frame hS6b.store hS6b.contextNames hGenBoundsDecl hS6b.checksPhys hRules
+      check_computation_rules_phys_frame hS6b.store hS6b.contextNames hGenBoundsDecl hS6b.checksPhys.handback hRules
     have hshapeR : checked = { declared with t := checked.t } := check_computation_rules_frame hRules
     exact ⟨hgrowR, BlockStageCoreDuringSave.of_terms_only hS6b hshapeR hgrowR
       (repStoreCoreDuringSave_iff_in.mpr hcoreR) hpackR hstoreR, henvR⟩
@@ -90941,9 +90983,9 @@ private theorem nested_full_verdicts_from {cfg : limits.Config} {reply : env.Env
     | Ok _ =>
       iterate 6 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
       have hnewEq := Prod.mk.inj (Result.ok_injective hnew)
-      have hck1Eq : fc.checks1 = ck1.en.s := (Prod.mk.inj hnewEq.2).2.symm
+      have hck1Eq : fc.checks1 = handback ck1.en.s := (Prod.mk.inj hnewEq.2).2.symm
       obtain ⟨vn, vk, -⟩ := param_locals_verdict_fields hpl
-      exact (VerdictsFrom.of_eq _ (by rw [hck1Eq, vn]) (by rw [hck1Eq, vk])).trans
+      exact (VerdictsFrom.of_eq _ (by rw [hck1Eq]; exact vn) (by rw [hck1Eq]; exact vk)).trans
         ((generation_checker_with_safety_verdicts cur.base_verdicts hck).trans (stage_store_from hst).2)
   -- 2. generate during save: checks1 -> checks4
   have hbase3 : fc.input3.base_verdicts = cur.base_verdicts := by
@@ -90999,10 +91041,11 @@ private theorem nested_full_verdicts_from {cfg : limits.Config} {reply : env.Env
       | Ok _ =>
         obtain ⟨⟨_, _⟩, hp, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
         unfold check.Checker.into_parts nbe.Engine.into_parts at hp; cases Result.ok_injective hp
-        have hst7Eq : fc.store7 = ck2.en.s := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
+        have hst7Eq : fc.store7 = handback ck2.en.s := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
         obtain ⟨vn1, vk1, -⟩ := param_locals_verdict_fields hpl
         obtain ⟨vn2, vk2, -⟩ := check_ctors_verdict_fields hcc
-        have hprov := (VerdictsFrom.of_eq _ (hst7Eq.symm ▸ vn2) (hst7Eq.symm ▸ vk2)).trans
+        have hprov := (VerdictsFrom.of_eq _ ((congrArg nbe.Store.native hst7Eq).trans vn2)
+          ((congrArg nbe.Store.verdict_known hst7Eq).trans vk2)).trans
           ((VerdictsFrom.of_eq _ vn1 vk1).trans
             ((generation_checker_with_safety_verdicts fc.input6.base_verdicts hck).trans (stage_store_from hst).2))
         rwa [hbase6] at hprov
@@ -91027,7 +91070,7 @@ private theorem nested_full_verdicts_from {cfg : limits.Config} {reply : env.Env
     iterate 2 obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     obtain ⟨⟨_, ck2, rLoop⟩, hloop, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
     simp only [check.Checker.into_parts, nbe.Engine.into_parts, bind_ok] at h
-    have hst8Eq : fc.store8 = ck2.en.s := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
+    have hst8Eq : fc.store8 = handback ck2.en.s := (Prod.mk.inj (Prod.mk.inj (Result.ok_injective h)).2).2.symm
     have hvfLoop : ∀ n i ch c ck it c1 a b d e c2 a' b' d' e' c3 out,
         inductive.Nested.check_occurrences_loop n i ch c ck it c1 a b d e c2 a' b' d' e' c3 = .ok out →
         out.2.1.en.s.native = ck.en.s.native ∧ out.2.1.en.s.verdict_known = ck.en.s.verdict_known := by
@@ -91052,8 +91095,9 @@ private theorem nested_full_verdicts_from {cfg : limits.Config} {reply : env.Env
           obtain ⟨h1, h2⟩ := ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ run
           exact ⟨h1.trans hvInf.1, h2.trans hvInf.2⟩
     obtain ⟨vn, vk⟩ := hvfLoop _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hloop
-    have hprov := (VerdictsFrom.of_eq _ (hst8Eq.symm ▸ vn.trans (congrArg nbe.Store.native hinitS))
-      (hst8Eq.symm ▸ vk.trans (congrArg nbe.Store.verdict_known hinitS))).trans
+    have hprov := (VerdictsFrom.of_eq _
+      ((congrArg nbe.Store.native hst8Eq).trans (vn.trans (congrArg nbe.Store.native hinitS)))
+      ((congrArg nbe.Store.verdict_known hst8Eq).trans (vk.trans (congrArg nbe.Store.verdict_known hinitS)))).trans
       ((generation_checker_with_safety_verdicts fc.input7.base_verdicts hck).trans (stage_store_from hst).2)
     rwa [hbase7] at hprov
   -- 6. check_all_restored: store8 -> store11
@@ -99540,7 +99584,7 @@ private theorem block_generate_inner_leaf {cfg : limits.Config}
   have hxN17 : TermArenasExtend inp.t.scope t7.scope := by
     rw [ht7sc]; exact hxN13Full.trans hxN35
   obtain ⟨hCW, hIndLeaf, hIndName, hCtorLeaf, hCtorName, hRecName, hSafeDefOld⟩ :=
-    hBuild ds names before3 t7 e7 end3.en.s p4 ck4 hNames hdsInd hIdxLen hCtorsLink ho7 hck7t hck7e hck7c
+    hBuild ds names before3 t7 e7 (handback end3.en.s) p4 ck4 hNames hdsInd hIdxLen hCtorsLink ho7 hck7t hck7e hck7c
       hxN17 (ht7sc.symm ▸ hxN5O) hE7OutNames hxKeysIO hntOut hSpAg4 hOldKept3
   obtain ⟨crs, hcrs3, -⟩ := ctorRaw_of_certs (Q := fun ck => ck.en.env = end2.en.env ∧ ck.en.context = p2.ctx)
     (pqs := pqs) (by rw [vec_deref_val]; exact hrun1.1.imp fun _ _ hv => hv.grow hxN13 hloc3) hTP1

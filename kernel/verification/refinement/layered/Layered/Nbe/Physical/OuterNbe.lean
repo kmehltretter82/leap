@@ -273,7 +273,7 @@ private theorem store_clear_levels {s s' : nbe.Store} (h : nbe.Store.clear s = o
     LevelArenaWF s'.u.levels := by
   unfold nbe.Store.clear at h
   obtain ⟨u, hu, h⟩ := bind_eq_ok h
-  iterate 58 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 59 obtain ⟨_, _, h⟩ := bind_eq_ok h
   rcases s.last_scope with ⟨_, _, _, _⟩
   dsimp only at h
   unfold nbe.Store.init at h
@@ -322,7 +322,7 @@ theorem store_clear_pruned {s s' : nbe.Store} (h : nbe.Store.clear s = ok s') :
   unfold nbe.Store.clear at h
   iterate 9 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨pc, hpc, h⟩ := bind_eq_ok h
-  iterate 49 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 50 obtain ⟨_, _, h⟩ := bind_eq_ok h
   rcases s.last_scope with ⟨_, _, _, _⟩
   dsimp only at h
   unfold nbe.Store.init at h
@@ -356,7 +356,7 @@ theorem store_clear_inv {W : World} {G : Ghost} {s s' : nbe.Store} {env : env.En
     (hinv : StoreInv W G s env) (h : nbe.Store.clear s = ok s') :
     StoreInv W Ghost.init s' env ∧ s'.context = 0#u32 ∧
       s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
-  obtain ⟨hpost, hsig, hnat, hgen⟩ := store_clear_spec hinv.clearable h
+  obtain ⟨hpost, hsig, hnat, hgen, _⟩ := store_clear_spec hinv.clearable h
   exact ⟨storeInv_of_post_init hpost (store_clear_pruned h) (store_clear_levels h) (nativeOK_transfer hinv hnat)
     (signaturesOK_reset hinv hsig), hpost.empty.context, hsig, hnat, hgen⟩
 
@@ -368,6 +368,7 @@ theorem store_release_values_inv {W : World} {G : Ghost} {s s' : nbe.Store}
     StoreInv W Ghost.init s' env ∧ s'.context = 0#u32 ∧
       s'.signatures = s.signatures ∧ s'.native = s.native ∧ s'.generation = s.generation := by
   unfold nbe.Store.release_values core.mem.take at h
+  simp only [core.option.Option.take, Aeneas.Std.uncurry_apply_pair] at h
   obtain ⟨⟨hm, _⟩, hhm, h⟩ := bind_eq_ok h
   obtain ⟨_, _, hhm⟩ := bind_eq_ok hhm
   cases Result.ok_injective hhm
@@ -379,6 +380,7 @@ theorem store_release_values_inv {W : World} {G : Ghost} {s s' : nbe.Store}
   obtain ⟨hpost, _, _, _⟩ := store_default_spec hs1
   have hpost' :
       StorePostInit { s1 with
+        seed := s.seed, speculative := s.speculative,
         native := s.native, signatures := s.signatures,
         generation := s.generation, verdict_known := s.verdict_known } := by
     cases hpost with

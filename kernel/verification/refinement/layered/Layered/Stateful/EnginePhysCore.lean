@@ -26,6 +26,8 @@ instance : KeepsPhys nbe.Engine.eval_memo_keyed.closure_1 := ⟨fun t c => Keeps
 instance : KeepsPhys nbe.reduction.Engine.scoped_eval.closure := ⟨fun t c => KeepsPhys.keeps t c.2⟩
 instance : KeepsPhys nbe.Engine.infer.closure :=
   ⟨fun t c => c.2.1.val < termLen t.scope ∧ KeepsPhys.keeps t c.2.2⟩
+instance : KeepsPhys nbe.Engine.infer_wide.closure :=
+  ⟨fun t c => c.2.1.val < termLen t.scope ∧ KeepsPhys.keeps t c.2.2⟩
 instance : KeepsPhys nbe.Engine.infer.closure_1 :=
   ⟨fun t c => c.2.2.1.val < termLen t.scope ∧ KeepsPhys.keeps t c.2.2.2⟩
 instance : KeepsPhys nbe.Engine.infer.closure_2 :=

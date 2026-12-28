@@ -134,6 +134,9 @@ impl Artifacts {
         self.closure(k).into_iter().filter(|&j| j != k).map(|j| Some((self.names[j].as_str(), artifact(j)?))).collect()
     }
 
+    /// The modules that `k` imports, directly or not, in the build's order.
+    pub(super) fn imports_below(&self, k: usize) -> Vec<usize> { self.closure(k).into_iter().filter(|&j| j != k).collect() }
+
     /// The names and artifacts of the modules `imports`.
     pub(super) fn imported(&self, imports: impl Iterator<Item = usize>) -> Vec<(&str, String)> {
         imports.map(|j| (self.names[j].as_str(), crate::artifact::hex(&if j < self.deps { self.dep_artifacts[j].0 } else { self.hash(j) }))).collect()

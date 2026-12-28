@@ -287,6 +287,7 @@ impl Watchdog {
         let mut cmd = Command::new(exe);
         cmd.arg("lsp-worker")
             .env(super::template::WATCHDOG, std::process::id().to_string())
+            .env(super::template::STATE_DIR, super::template::state_dir())
             .env(crate::build::partial::FAILURE_VAR, cache_failure_file(&uri, generation, 0))
             .env(crate::build::partial::EVICT_VAR, cache_evict_file(&uri, generation, 0))
             .stdin(Stdio::piped())
@@ -896,6 +897,14 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
             return 1;
         }
     };
+    let _state_dir = match crate::cli::TempDir::try_new("leap-lsp") {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("leap-lsp: {e}");
+            return 1;
+        }
+    };
+    super::template::set_state_dir(_state_dir.path().to_path_buf());
     let mut stdin = BufReader::new(io::stdin());
 
     // 1. Handshake: wait for `initialize`, rejecting other requests with ServerNotInitialized.
@@ -1566,7 +1575,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                     let cache_failure = std::fs::read_to_string(&failure_file).ok()
                         .filter(|_| exit.is_none_or(|code| code == crate::build::partial::EXIT))
                         .or_else(|| (exit == Some(crate::build::partial::EXIT)).then(|| {
-                            "error: the leap cache: the file's worker ended on a cache failure; `leap cache get --full` downloads every artifact whole".to_string()
+                            "error: the file's worker ended on a failure of the leap cache or at a limit of this system, which its error output names".to_string()
                         }));
                     let _ = std::fs::remove_file(&failure_file);
                     if let Some(message) = cache_failure {
@@ -1646,7 +1655,7 @@ fn template_ended(socket: &str, other: String) -> String {
 /// by its template for it, leaves the message of the cache failure it ended on (`build::partial::fatal`).
 fn cache_failure_file(uri: &str, generation: u64, reader_id: u64) -> std::path::PathBuf {
     let uri = &blake3::hash(uri.as_bytes()).to_hex()[..16];
-    std::env::temp_dir().join(format!("leap-lsp-{}-{uri}-{generation}-{reader_id}.cache-failure", std::process::id()))
+    super::template::state_dir().join(format!("leap-lsp-{}-{uri}-{generation}-{reader_id}.cache-failure", std::process::id()))
 }
 
 /// Choose the document version, text, and build mode for a `$/leap/headerChanged` restart:

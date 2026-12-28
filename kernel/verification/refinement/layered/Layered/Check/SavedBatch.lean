@@ -112,7 +112,7 @@ theorem seed_pool_fresh {base copy : NativeVerdicts} {key : nbe.Known} {s : nbe.
   unfold nbe.Store.with_verdicts at seed
   obtain ⟨fresh, hdef, seed⟩ := bind_eq_ok seed
   cases Result.ok_injective seed
-  refine ⟨(store_default_spec hdef).2.2.2, fun W ev => ?_⟩
+  refine ⟨(store_default_spec hdef).2.2.2.1, fun W ev => ?_⟩
   have inv := (store_default_inv (W := W) (env := ev) hdef).1
   refine ⟨inv.transport (hnat := ?_) (by cases inv.clearable; constructor <;> assumption)
     (fun _ _ h => h) rfl rfl (fun _ _ h => h) inv.cache.scopes inv.scopesValid inv.scopesBound inv.lastScopeValid, fun _ => rfl⟩
@@ -139,7 +139,7 @@ private theorem init_verdict_known {s out : nbe.Store} (h : nbe.Store.init s = R
 private theorem clear_verdict_known {s out : nbe.Store} (h : nbe.Store.clear s = Result.ok out) :
     out.verdict_known = s.verdict_known := by
   unfold nbe.Store.clear at h
-  iterate 59 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 60 obtain ⟨_, _, h⟩ := bind_eq_ok h
   generalize hs : s.last_scope = scope at h
   obtain ⟨_, _, _, _⟩ := scope
   have key := init_verdict_known h
