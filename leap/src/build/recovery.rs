@@ -91,6 +91,8 @@ pub(super) struct Failure {
     pub kernel_lost: bool,
     /// How often its build lost its kernel process ([`KERNEL_LOSSES`]).
     pub kernel_losses: u32,
+    /// Whether proofs in children would change its result ([`again_in_place`]): it builds again without any.
+    pub in_place: bool,
     pub build: Option<Cause>,
     pub restore: Option<Cause>,
     pub stand_in: Option<Cause>,
@@ -451,6 +453,14 @@ fn replay_after(result: ExitStatus, oom_evidence: bool, panic_file: &Path, activ
         let message = fs::read_to_string(panic_file.with_file_name(super::partial::FAILURE_FILE)).ok();
         return Ok(Some(WorkerExit { code, detail: Some(message.unwrap_or_else(|| "a cache failure".into())) }));
     }
+    if result.code() == Some(IN_PLACE) {
+        let Position { module, .. } = serde_json::from_slice(&fs::read(active_file)?)?;
+        remove_outputs(out, &module)?;
+        let failure = failures.entry(module).or_default();
+        assert!(!failure.in_place, "a module without children ended for them");
+        failure.in_place = true;
+        return Ok(None);
+    }
     // A cancellation or an external kill still terminates the entire build.
     let cause = if oom_evidence { Cause::OutOfMemory } else { match (result.signal(), result.code()) {
         (Some(libc::SIGABRT), _) | (None, Some(101)) if panic_file.exists() => Cause::Panic(fs::read_to_string(panic_file)?),
@@ -580,6 +590,15 @@ impl Watch {
 
 /// A lane process's exit status after the module it built: the zygote forks the lane again for its next one.
 pub(super) const NEXT_MODULE: i32 = 75;
+
+/// The exit status of a build process whose module is to be built again without children.
+const IN_PLACE: i32 = 76;
+
+/// End this build process: its module is built again, with every proof in place.
+pub(crate) fn again_in_place(reason: &str) -> ! {
+    eprintln!("{reason}: building the module again with its proofs in place");
+    end_lane(IN_PLACE)
+}
 
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
 /// `std::process::exit` runs, which would free the state the process shares with its zygote and so copy its pages.

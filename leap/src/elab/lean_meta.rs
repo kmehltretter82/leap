@@ -4999,7 +4999,7 @@ fn linted_code_quality<C: Core>(rt: &mut Rt<MetaHost<C>>, from: usize) -> Result
 }
 
 const COMMAND_POS_REF: &str = "_private.LeapMeta.0.Leap.commandPosRef";
-const COMPILER_CELLS: [&str; 2] = ["Leap.closedTermsBefore", "Leap.compileNGenCounts"];
+const COMPILER_CELLS: [&str; 2] = ["Leap.cachesBefore", "Leap.compileNGenCounts"];
 
 fn frontend_cells() -> impl Iterator<Item = &'static str> {
     FRONTEND_LINTER_REFS.into_iter().chain([
@@ -8259,7 +8259,11 @@ impl<C: Core> Elab<C> {
         let fixed = vec![inlines.erase(), impls.erase(), arr.erase()];
         let cmd = partial(&mut meta.rt, f, fixed).map_err(|Trap(t)| crate::meta::Ex::error(format!("compileDecls: {t}")))?;
         let mut status = compilation::Status::default();
+        // A proof's code is compiled in the proof or once the module takes the proof up. The compiler names its variables
+        // itself (`compileNGen`), and its run takes no number of the elaboration's.
+        meta.rt.host.in_diagnostic_run += 1;
         let r = compilation::run(&mut meta, cmd, &mut status, if publish { at } else { CompileAt::Use });
+        meta.rt.host.in_diagnostic_run -= 1;
         drop(meta);
         match r {
             Ok(Some(recs)) => {

@@ -4427,18 +4427,73 @@ def runCompileDeclsSnapshot (decls : Array Name) (logErrors : Bool) : CoreM (Opt
     tryFinally run addTraceAsMessages
   Core.mkSnapshot? output (← read) (← get) (desc := "Lean.compileDecls")
 
-/-- The module whose declarations `closedTermsBefore` holds, and for each of its compiled declarations the closed-term
-cache (`closedTermCacheExt`) before Lean compiled it: the cache of the environment `enableRealizationsForConst` saved
-for it, which Lean saves before it compiles the declaration (`mkMatcherAuxDefinition`). -/
-initialize closedTermsBefore : IO.Ref (Name × NameMap ClosedTermCache) ← IO.mkRef (.anonymous, {})
+/-- What Lean's compiler shares between the definitions of a module: code that a later one takes from an earlier one. -/
+structure CompilerCaches where
+  closedTerms : ClosedTermCache
+  auxDecls : List Compiler.LCNF.AuxDeclCacheKey × PHashMap Compiler.LCNF.AuxDeclCacheKey Name
+  specializations : PersistentEnvExtensionState Compiler.LCNF.Specialize.CacheEntry
+    (List Compiler.LCNF.Specialize.CacheEntry × Compiler.LCNF.Specialize.Cache)
 
-/-- The closed-term caches the module's declarations `names` see as Lean compiles them, now, in `closedTermsBefore`. -/
-def recordClosedTermsBefore (names : Array Name) : CoreM (NameMap ClosedTermCache) := do
+namespace CompilerCaches
+
+private def specExt := Compiler.LCNF.Specialize.specCacheExt.toEnvExtension
+
+def ofEnv (env : Environment) : CompilerCaches where
+  closedTerms := closedTermCacheExt.getState env
+  auxDecls := Compiler.LCNF.auxDeclCacheExt.toEnvExtension.getState env
+  specializations := specExt.getState env
+
+/-- Those of the environment after the imports. -/
+def ofImports (c : CompilerCaches) : CompilerCaches where
+  closedTerms := {}
+  auxDecls := ([], {})
+  specializations := { c.specializations with state := ([], { c.specializations.state.2 with map₂ := {} }) }
+
+def install (c : CompilerCaches) (env : Environment) : Environment :=
+  let env := closedTermCacheExt.setState env c.closedTerms
+  let env := Compiler.LCNF.auxDeclCacheExt.toEnvExtension.setState env c.auxDecls
+  specExt.setState env c.specializations
+
+/-- `c` with what a realization added to the caches `before` to make `after` (`realizeConst`'s `replay?`), and whether
+`c` has any of it under another name: then the code of the definitions compiled in `c` depends on when the realization
+was compiled. -/
+def replay (c before after : CompilerCaches) : CompilerCaches × Bool :=
+  let state {σ} (ext : EnvExtension σ) (get : CompilerCaches → σ) : σ :=
+    match ext.replay? with
+    | some f => f (get before) (get after) [] (get c)
+    | none => get c
+  let other (known : Option Name) (n : Name) := known.any (· != n)
+  let made := {
+    closedTerms := state closedTermCacheExt (·.closedTerms)
+    auxDecls := state Compiler.LCNF.auxDeclCacheExt.toEnvExtension (·.auxDecls)
+    specializations := state specExt (·.specializations) }
+  let fresh {α} (after before : List α) := after.take (after.length - before.length)
+  let collides :=
+    (fresh after.closedTerms.revExprs before.closedTerms.revExprs).any (fun e =>
+      other (c.closedTerms.map.find? e) (after.closedTerms.map.find! e))
+    || (fresh after.auxDecls.1 before.auxDecls.1).any (fun k => other (c.auxDecls.2.find? k) (after.auxDecls.2.find! k))
+    || (fresh after.specializations.state.1 before.specializations.state.1).any (fun e =>
+      other (c.specializations.state.2.find? e.key) e.declName)
+  (made, collides)
+
+end CompilerCaches
+
+/-- The module whose declarations `cachesBefore` holds, and for each of its compiled declarations the compiler's caches
+before Lean compiled it: those of the environment `enableRealizationsForConst` saved for it, which Lean saves before it
+compiles the declaration (`mkMatcherAuxDefinition`). -/
+initialize cachesBefore : IO.Ref (Name × NameMap CompilerCaches) ← IO.mkRef (.anonymous, {})
+
+/-- Whether a realization compiled since this was last cleared made what the caches had under another name
+(`CompilerCaches.replay`). -/
+initialize realizationCollides : IO.Ref Bool ← IO.mkRef false
+
+/-- The compiler's caches the module's declarations `names` see as Lean compiles them, now, in `cachesBefore`. -/
+def recordCachesBefore (names : Array Name) : CoreM (NameMap CompilerCaches) := do
   let module := (← getEnv).mainModule
-  let (owner, cache) ← closedTermsBefore.get
-  let before := closedTermCacheExt.getState (← getEnv)
+  let (owner, cache) ← cachesBefore.get
+  let before := .ofEnv (← getEnv)
   let cache := names.foldl (init := if owner == module then cache else {}) fun c n => c.insert n before
-  closedTermsBefore.set (module, cache)
+  cachesBefore.set (module, cache)
   return cache
 
 /-- The declaration groups compiled in the current module, for giving repeated groups distinct compiler variables. -/
@@ -4465,7 +4520,7 @@ def compileNGen (decls : Array Name) : CoreM NameGenerator := do
 forks the declaration name generator and diagnostic state and publishes its compiler environment and snapshot to the
 calling command. -/
 def compileDeclsInPlace (decls : Array Name) (logErrors : Bool) : CoreM Unit := do
-  let _ ← recordClosedTermsBefore decls
+  let _ ← recordCachesBefore decls
   let compilerNGen ← compileNGen decls
   if !Elab.async.get (← getOptions) then
     let _ ← traceBlock "compiler env" (← getEnv).checked
@@ -4489,26 +4544,23 @@ inductive CompileErrors where
   | ignore
   | metaOnly
 
-/-- `compileDecls names` of a realization for `forConst`, as `realizeConst` compiles it: in the closed-term cache of
-`forConst`'s environment (the imports' for an imported constant, which have none of the module's), the closed terms it
-adds then replayed into the current one (`closedTermCacheExt`'s `replay?`). -/
-def compileRealization (forConst : Name) (names : Array Name) (logErrors : Bool) (cache : NameMap ClosedTermCache) :
+/-- `compileDecls names` of a realization for `forConst`, as `realizeConst` compiles it: with the compiler's caches of
+`forConst`'s environment (the imports' for an imported constant, which have nothing of the module's), and what it adds
+then replayed into the current ones. -/
+def compileRealization (forConst : Name) (names : Array Name) (logErrors : Bool) (cache : NameMap CompilerCaches) :
     CoreM Unit := do
+  let current := CompilerCaches.ofEnv (← getEnv)
   -- A constant of the module's that it never compiled has no code its realization's compilation could use (the
-  -- matcher of a splitter without `bootstrap.genMatcherCode`, compiled without logging errors): the current cache.
-  let saved ← if ((← getEnv).getModuleIdxFor? forConst).isSome then pure {} else
-    pure ((cache.find? forConst).getD (closedTermCacheExt.getState (← getEnv)))
-  let current := closedTermCacheExt.getState (← getEnv)
-  modifyEnv (closedTermCacheExt.setState · saved)
+  -- matcher of a splitter without `bootstrap.genMatcherCode`, compiled without logging errors): the current caches.
+  let saved := if ((← getEnv).getModuleIdxFor? forConst).isSome then current.ofImports else
+    (cache.find? forConst).getD current
+  modifyEnv saved.install
   try
     compileDecls names (logErrors := logErrors)
   finally
-    let after := closedTermCacheExt.getState (← getEnv)
-    let newExprs := after.revExprs.take (after.revExprs.length - saved.revExprs.length)
-    let replayed := newExprs.foldl (init := current) fun s e =>
-      let c := after.map.find! e
-      { s with map := s.map.insert e c, constNames := s.constNames.insert c, revExprs := e :: s.revExprs }
-    modifyEnv (closedTermCacheExt.setState · replayed)
+    let (replayed, collides) := current.replay saved (.ofEnv (← getEnv))
+    if collides then realizationCollides.set true
+    modifyEnv replayed.install
 
 /-- The inline attributes `inlines` (kinds numbered as `InlineAttributeKind`; an attribute application runs the
 attribute's `add`, Lean's own marks `setInlineAttribute`) and the
@@ -4534,7 +4586,7 @@ def compileDeclarations (inlines : Array (Name × Nat × Bool)) (impls : Array (
       | .metaOnly => do
         let env ← getEnv
         pure (names.any (isMarkedMeta env))
-    let cache ← recordClosedTermsBefore names
+    let cache ← recordCachesBefore names
     -- The declaration already reserved this fork when it queued the group.
     -- Give compileDecls the parent at that point, even when the enclosing
     -- command has left the declaration's scope or advanced to another group.
