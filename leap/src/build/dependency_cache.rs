@@ -295,9 +295,9 @@ struct StagedArtifact {
 pub(crate) struct Staged {
     url: String,
     staging: PathBuf,
-    /// The manifest's index entries (`index/KEY` under `staging/files`): none when the user's cache had the manifest's
-    /// packages and this stages what the build derived alone.
-    entries: Vec<PathBuf>,
+    /// The manifest's index entries (`index/KEY` under `staging/files`), each its key and the artifact it names: none when
+    /// the user's cache had the manifest's packages and this stages what the build derived alone.
+    entries: Vec<(Hash, Hash)>,
     artifacts: Vec<StagedArtifact>,
     artifacts_admitted: bool,
     bytes: u64,
@@ -376,9 +376,7 @@ impl Staged {
 
     /// The keys of the manifest's index entries.
     pub(crate) fn index_keys(&self) -> Vec<Hash> {
-        self.entries.iter().filter_map(|rel| rel.strip_prefix("index").ok())
-            .map(|name| crate::artifact::of_hex(name.to_str().expect("an index entry named by its key")).expect("an index entry named by its key"))
-            .collect()
+        self.entries.iter().map(|(key, _)| *key).collect()
     }
 
     /// The modules of the packs' artifacts, as their headers, which their hashes bind, name them.
@@ -409,12 +407,18 @@ impl Staged {
 
     /// Admit the manifest's index entries into the user's cache `cache`, its artifacts there ([`Staged::admit_artifacts`]),
     /// and record it: refused whole when it has an index entry under a key outside `keys`, which its caller computed for
-    /// the package's own modules. `Had` when the cache had the manifest's packages already.
-    pub(crate) fn admit(&mut self, cache: &Path, keys: &std::collections::HashSet<Hash>) -> Result<Got, String> {
+    /// the package's own modules, each with its module, or one that names no artifact of that module among the
+    /// manifest's. `Had` when the cache had the manifest's packages already.
+    pub(crate) fn admit(&mut self, cache: &Path, keys: &std::collections::HashMap<Hash, String>) -> Result<Got, String> {
         assert!(self.artifacts_admitted, "a manifest's artifacts admitted before its entries");
         if self.had { return Ok(Got::Had); }
-        if let Some(key) = self.index_keys().iter().find(|k| !keys.contains(*k)) {
-            return Err(format!("{}: an index entry under {}, not a key of the package's own modules", self.url, crate::artifact::hex(key)));
+        let modules: std::collections::HashMap<Hash, &str> = self.artifacts.iter().map(|a| (a.hash, a.module.as_str())).collect();
+        for (key, artifact) in &self.entries {
+            let hex = crate::artifact::hex(key);
+            let module = keys.get(key).ok_or_else(|| format!("{}: an index entry under {hex}, not a key of the package's own modules", self.url))?;
+            if modules.get(artifact) != Some(&module.as_str()) {
+                return Err(format!("{}: the index entry under {hex}, a key of module {module}, names no artifact of it in the package's packs", self.url));
+            }
         }
         admit_entries(&self.entries, &self.staging.join("files"), cache)?;
         // The marker names the manifest and the artifacts it brought, which `get --full` completes.
@@ -719,14 +723,13 @@ fn download_from(server: &str, key: &Hash, cache: &Path, derived: Option<&Depend
             for (name, entry) in &manifest.index {
                 let key = crate::artifact::of_hex(name).ok().filter(|key| crate::artifact::hex(key) == *name)
                     .ok_or_else(|| format!("{url}: an index entry not named by its key: {name}"))?;
-                let artifact = entry["artifact"].as_str().is_some_and(|h| crate::artifact::of_hex(h).is_ok());
-                if !artifact || !entry["reads"].is_array() || !entry["messages"].is_string() {
-                    return Err(format!("{url}: {name}: not an index entry"));
-                }
+                let artifact = entry["artifact"].as_str().and_then(|h| crate::artifact::of_hex(h).ok())
+                    .filter(|_| entry["reads"].is_array() && entry["messages"].is_string())
+                    .ok_or_else(|| format!("{url}: {name}: not an index entry"))?;
                 let rel = Path::new("index").join(crate::artifact::hex(&key));
                 let to = staging.join("files").join(&rel);
                 std::fs::write(&to, serde_json::to_vec(entry).expect("an index entry")).map_err(|e| format!("{}: {e}", to.display()))?;
-                entries.push(rel);
+                entries.push((key, artifact));
             }
         }
         Ok(Some((entries, artifacts, bytes, derived)))
@@ -1196,15 +1199,16 @@ fn move_artifacts(artifacts: &[StagedArtifact], what: &str, cache: &Path) -> Res
     Ok(())
 }
 
-/// The index entries of a staged manifest's files `files` in `staging`, whose artifacts are in the user's cache `cache`
-/// ([`move_artifacts`]), into it.
-fn admit_entries(files: &[PathBuf], staging: &Path, cache: &Path) -> Result<(), String> {
-    for rel in files.iter().filter(|rel| rel.starts_with("index")) {
+/// The index entries `entries` of a staged manifest, whose files are in `staging` and whose artifacts are in the user's
+/// cache `cache` ([`move_artifacts`]), into it.
+fn admit_entries(entries: &[(Hash, Hash)], staging: &Path, cache: &Path) -> Result<(), String> {
+    for (key, _) in entries {
         super::partial::step(false)?;
-        let to = cache.join(rel);
+        let rel = Path::new("index").join(crate::artifact::hex(key));
+        let to = cache.join(&rel);
         if to.exists() { continue; }
         std::fs::create_dir_all(to.parent().expect("a cache directory")).map_err(|e| format!("{}: {e}", to.display()))?;
-        std::fs::rename(staging.join(rel), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        std::fs::rename(staging.join(&rel), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     Ok(())
 }
@@ -1442,6 +1446,13 @@ pub(super) mod tests {
     /// [`baseline_key`] of `a_baseline_key_is_of_its_inputs`'s inputs.
     const BASELINE_KEY_VECTOR: &str = "675836fe22c37b19d45bad1e8d5700941a7b4c5c3eaeb93127a446fe98694ec3";
 
+    /// The keys `staged` has entries under, each as one of the module whose artifact its entry names: a workspace's that
+    /// takes the whole manifest.
+    fn all_keys(staged: &Staged) -> std::collections::HashMap<Hash, String> {
+        let module = |hash: &Hash| staged.artifacts.iter().find(|a| a.hash == *hash).expect("an entry of an artifact of the manifest's").module.clone();
+        staged.entries.iter().map(|(key, artifact)| (*key, module(artifact))).collect()
+    }
+
     /// A download from `server` admitted with every module its artifacts are of and every index key it stages.
     fn get_from(server: &str, key: &Hash, cache: &Path, derived: bool, downloading: impl FnOnce()) -> Result<Got, String> {
         let none = DependencyGraph(Vec::new());
@@ -1464,7 +1475,7 @@ pub(super) mod tests {
         match download_from(server, key, cache, graph, false, downloading)? {
             Fetched::Staged(mut staged) => {
                 staged.admit_artifacts(cache, |_| true)?;
-                let keys = staged.index_keys().into_iter().collect();
+                let keys = all_keys(&staged);
                 let got = staged.admit(cache, &keys)?;
                 if let Some(derived) = staged.admit_derived(cache, reconstruct, make_toolchain_image) { derived?; }
                 Ok(got)
@@ -1536,7 +1547,7 @@ pub(super) mod tests {
                     // A package comes whole, whatever the workspace imports of it.
                     if let Fetched::Staged(mut staged) = download_from(&self.server, key, cache, None, false, || {}).unwrap() {
                         staged.admit_artifacts(cache, |_| true)?;
-                        staged.admit(cache, &REVISIONS[revision].1.iter().map(|&i| MODULES[i].2).collect())?;
+                        staged.admit(cache, &REVISIONS[revision].1.iter().map(|&i| (MODULES[i].2, MODULES[i].0.to_string())).collect())?;
                     }
                 }
                 Do::Complete(_) => {
@@ -1641,9 +1652,9 @@ pub(super) mod tests {
     }
 
     /// A manifest's packs' artifacts enter only when they are of its package's modules, and its index entries only under
-    /// the keys its caller computed for them: an artifact of another module refuses the manifest, nothing of it entering;
-    /// an entry under another key refuses it, its entries, derived files and marker kept out, its artifacts, which the
-    /// store content-addresses, in. An entry not named by its key, or not of an entry's form, refuses it at download.
+    /// the keys its caller computed for them, each of the artifact of its key's module: an artifact of another module refuses
+    /// the manifest, nothing of it entering; an entry under another key, or under the key of a module whose artifact it does not name,
+    /// refuses it, its entries, derived files and marker kept out, its artifacts, which the store content-addresses, in. An entry not named by its key, or not of an entry's form, refuses it at download.
     #[test]
     fn a_manifest_enters_under_its_keys_alone() {
         let root = std::env::temp_dir().join(format!("leap-dependency-cache-keys-{}", std::process::id()));
@@ -1660,26 +1671,28 @@ pub(super) mod tests {
         // A manifest once written stays: another under its key is refused.
         assert!(write_manifest(&key, &Manifest::default(), &out).is_err());
         let server = serve(out.clone());
-        let admitted = |cache: &Path, module: &str, keys: &[[u8; 32]]| match download_from(&server, &key, cache, Some(&other_graph()), false, || {}).unwrap() {
+        let admitted = |cache: &Path, module: &str, keys: &[([u8; 32], &str)]| match download_from(&server, &key, cache, Some(&other_graph()), false, || {}).unwrap() {
             Fetched::Staged(mut staged) => {
                 assert_eq!(staged.modules().collect::<Vec<_>>(), ["P"]);
                 staged.admit_artifacts(cache, |m| m == module)?;
-                staged.admit(cache, &keys.iter().copied().collect())
+                staged.admit(cache, &keys.iter().map(|(key, module)| (*key, module.to_string())).collect())
             }
             _ => panic!("not staged"),
         };
         let foreign = root.join("foreign");
-        assert!(admitted(&foreign, "Q", &[own, other]).is_err());
+        assert!(admitted(&foreign, "Q", &[(own, "P"), (other, "P")]).is_err());
         assert!(!foreign.join(&artifact).exists());
         assert!(!crate::artifact::partial_record(&foreign, &hash).exists());
         assert!(!foreign.join("index").join(crate::artifact::hex(&own)).exists());
-        let refused = root.join("refused");
-        assert!(admitted(&refused, "P", &[own]).is_err());
-        assert!(!refused.join("index").join(crate::artifact::hex(&own)).exists());
-        assert!(!download_marker(&refused, &key).exists());
-        assert!(refused.join(&artifact).exists());
+        for (what, keys) in [("another-key", vec![(own, "P")]), ("another-module", vec![(own, "P"), (other, "Q")])] {
+            let refused = root.join(what);
+            assert!(admitted(&refused, "P", &keys).is_err(), "{what}");
+            assert!(!refused.join("index").exists(), "{what}");
+            assert!(!download_marker(&refused, &key).exists(), "{what}");
+            assert!(refused.join(&artifact).exists(), "{what}");
+        }
         let taken = root.join("taken");
-        assert!(matches!(admitted(&taken, "P", &[own, other]), Ok(Got::Unpacked { .. })));
+        assert!(matches!(admitted(&taken, "P", &[(own, "P"), (other, "P")]), Ok(Got::Unpacked { .. })));
         assert!(taken.join("index").join(crate::artifact::hex(&other)).exists());
         let lettered = crate::artifact::hex(&[0xab; 32]);
         for (name, value) in [(lettered.to_uppercase(), entry(&hash)), ("k".to_string(), entry(&hash)), ("../../x".to_string(), entry(&hash)), (lettered, serde_json::json!({"artifact": "a"}))] {
@@ -1717,7 +1730,6 @@ pub(super) mod tests {
             let what = pack.display().to_string();
             let files = extract(std::fs::File::open(pack).unwrap(), &what, staging, Role::Artifacts)?;
             admit_artifacts(&files, &what, staging, cache)?;
-            admit_entries(&files, staging, cache)?;
             Ok(files.len())
         };
         // The artifact's prefix, its record and the name of the deferred pack, which is beside the pack.
@@ -2091,7 +2103,7 @@ pub(super) mod tests {
         let into = cache.clone();
         let admitting = std::thread::spawn(move || {
             admitted.admit_artifacts(&into, |_| true).unwrap();
-            assert!(matches!(admitted.admit(&into, &[index_key].into()), Ok(Got::Unpacked { .. })));
+            assert!(matches!(admitted.admit(&into, &all_keys(&admitted)), Ok(Got::Unpacked { .. })));
             let derived = admitted.admit_derived(&into, |_| Err("no set".into()), || panic!("a toolchain image made"));
             assert!(matches!(derived, Some(Err(e)) if e.contains("no set")));
             assert!(admitted.staging.is_dir());
