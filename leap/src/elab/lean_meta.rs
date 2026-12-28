@@ -416,6 +416,8 @@ pub struct MetaHost<C: Core> {
     native_lib: Option<std::path::PathBuf>,
     /// The modules the environment's library has code for but of another image (`LEAP_NATIVE_REPORT`).
     native_stale: Vec<String>,
+    /// Standard grammar closures recognized while registering the builtin parsers.
+    parser_collectors: Option<parser_ext::Collectors>,
     /// The regular `[init]` initializers of each image outside the startup roots' closure ([`STARTUP_ROOTS`]), by
     /// image index: the first import that reaches the image (a module's header, an `importModules` with `loadExts`)
     /// runs them (`env::run_initializers`), as Lean's `runInitAttrs` does at import.
@@ -3101,6 +3103,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         options_memo: FxHashMap::default(),
         native_lib: None,
         native_stale: Vec::new(),
+        parser_collectors: None,
         pending_inits: FxHashMap::default(),
         program_inits: Vec::new(),
         initialized_images: std::sync::Arc::default(),
@@ -3526,7 +3529,9 @@ impl<C: Core> Meta<C> {
             }
             let t = std::time::Instant::now();
             let n = rt.init_order.len();
+            rt.host.parser_collectors = parser_ext::Collectors::lookup(&rt);
             let failed = rt.run_inits();
+            rt.host.parser_collectors = None;
             rt.host.initializer_failures.extend(failed.iter().cloned());
             rt.release_prepared_cache();
             if std::env::var_os("LEAP_TRACE_META").is_some() || crate::cli::is_verbose() {
@@ -6265,6 +6270,12 @@ fn parse_mountinfo_dev(mountinfo: &str, mnt_id: u64) -> Option<(u64, u64)> {
     None
 }
 
+/// Number of `/proc/locks` reads before concluding a lock is absent. Linux's `seq_file` iterator emits
+/// `/proc/locks` one page at a time; concurrent lock releases between pages shift later entries up and
+/// can skip a continuously held lock in a single read, so a match is definitive while a miss is retried.
+const PROC_LOCKS_ATTEMPTS: usize = 8;
+const PROC_LOCKS_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// Kernel-verify via `/proc/locks` (no ptrace access to `holder_pid`, so this works inside a Landlock domain)
 /// that `holder_pid` holds an exclusive `flock` on `lock`. Resolves the mount's superblock `major:minor` and
 /// `ino` from `/proc/self/fdinfo/<fd>` + `/proc/self/mountinfo` (matching `locks_inode(f)->i_sb->s_dev` and
@@ -6273,7 +6284,6 @@ fn parse_mountinfo_dev(mountinfo: &str, mnt_id: u64) -> Option<(u64, u64)> {
 fn pid_holds_flock_via_proc_locks(holder_pid: u32, lock: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
-    let Ok(locks) = std::fs::read_to_string("/proc/locks") else { return false };
     let fdinfo_target = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", lock.as_raw_fd()))
         .ok()
         .and_then(|info| parse_fdinfo_mnt_and_ino(&info))
@@ -6282,19 +6292,36 @@ fn pid_holds_flock_via_proc_locks(holder_pid: u32, lock: &std::fs::File) -> bool
             let (major, minor) = parse_mountinfo_dev(&mi, mnt_id)?;
             Some(format!("{major:02x}:{minor:02x}:{ino}"))
         });
-    if let Some(ref target) = fdinfo_target
-        && proc_locks_has_flock_write(&locks, holder_pid, target)
-    {
-        return true;
+    let fstat_target = lock.metadata().ok().map(|meta| {
+        let (dev, ino) = (meta.dev(), meta.ino());
+        // Linux gnu_dev_major / gnu_dev_minor encoding matching `/proc/locks` `%02x:%02x:%lu`.
+        let major = ((dev & 0x0000_0000_000f_ff00) >> 8) | ((dev & 0xffff_f000_0000_0000) >> 32);
+        let minor = (dev & 0x0000_0000_0000_00ff) | ((dev & 0x0000_0fff_fff0_0000) >> 12);
+        format!("{major:02x}:{minor:02x}:{ino}")
+    });
+    let fstat_extra = fstat_target
+        .as_deref()
+        .filter(|target| fdinfo_target.as_deref() != Some(*target));
+    if fdinfo_target.is_none() && fstat_extra.is_none() {
+        return false;
     }
-    let Ok(meta) = lock.metadata() else { return false };
-    let (dev, ino) = (meta.dev(), meta.ino());
-    // Linux gnu_dev_major / gnu_dev_minor encoding matching `/proc/locks` `%02x:%02x:%lu`.
-    let major = ((dev & 0x0000_0000_000f_ff00) >> 8) | ((dev & 0xffff_f000_0000_0000) >> 32);
-    let minor = (dev & 0x0000_0000_0000_00ff) | ((dev & 0x0000_0fff_fff0_0000) >> 12);
-    let fstat_target = format!("{major:02x}:{minor:02x}:{ino}");
-    fdinfo_target.as_deref() != Some(fstat_target.as_str())
-        && proc_locks_has_flock_write(&locks, holder_pid, &fstat_target)
+    for attempt in 0..PROC_LOCKS_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(PROC_LOCKS_RETRY_PAUSE);
+        }
+        let Ok(locks) = std::fs::read_to_string("/proc/locks") else { return false };
+        if let Some(ref target) = fdinfo_target
+            && proc_locks_has_flock_write(&locks, holder_pid, target)
+        {
+            return true;
+        }
+        if let Some(target) = fstat_extra
+            && proc_locks_has_flock_write(&locks, holder_pid, target)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Secondary verification via `/proc/<holder_pid>/fd` + `fdinfo` when `/proc/locks` did not match and ptrace-read
@@ -6385,13 +6412,32 @@ fn make_run_cache(base: &std::path::Path, workspace: &std::path::Path) -> std::i
         .create(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&lock_path)?;
-    if lock.try_lock().is_err() {
-        let dir = state.join("run-cache");
-        if run_lock_held_by_ancestor(&mut lock, &dir) {
-            return Ok(dir);
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let dir = state.join("run-cache");
+            if run_lock_held_by_ancestor(&mut lock, &dir) {
+                return Ok(dir);
+            }
+            let mut told = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) => {
+                        if run_lock_held_by_ancestor(&mut lock, &dir) {
+                            return Ok(dir);
+                        }
+                        if !told {
+                            eprintln!("waiting for another leap run in {} to end", workspace.display());
+                            told = true;
+                        }
+                    }
+                    Err(std::fs::TryLockError::Error(e)) => return Err(e),
+                }
+            }
         }
-        eprintln!("waiting for another leap run in {} to end", workspace.display());
-        lock.lock()?;
     }
     // Clear any prior holder record while preparing the fresh run-cache so no concurrent reader observes stale identity.
     lock.set_len(0)?;
@@ -6631,6 +6677,54 @@ mod run_cache_tests {
 
         drop(child.stdin.take());
         let _ = child.wait();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn proc_locks_check_survives_concurrent_flock_churn() {
+        use super::pid_holds_flock_via_proc_locks;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = std::env::temp_dir().join(format!("leap-proc-locks-churn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let held = std::fs::File::create(root.join("held")).unwrap();
+        held.lock().unwrap();
+        let pid = std::process::id();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
+        for t in 0..3 {
+            let stop = Arc::clone(&stop);
+            let dir = root.clone();
+            workers.push(std::thread::spawn(move || {
+                let files: Vec<_> = (0..60)
+                    .map(|i| std::fs::File::create(dir.join(format!("{t}-{i}"))).unwrap())
+                    .collect();
+                while !stop.load(Ordering::Relaxed) {
+                    for f in &files {
+                        let _ = f.lock();
+                    }
+                    for f in &files {
+                        let _ = f.unlock();
+                    }
+                }
+            }));
+        }
+
+        for check in 0..500 {
+            assert!(
+                pid_holds_flock_via_proc_locks(pid, &held),
+                "held lock missed in /proc/locks on check #{check}"
+            );
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        for w in workers {
+            w.join().unwrap();
+        }
+        drop(held);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
