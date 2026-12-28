@@ -1792,6 +1792,7 @@ mod tests {
             server_options: None,
             skip_stock_olean: false,
             olean_as_is: None,
+            untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,

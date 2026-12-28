@@ -495,5 +495,250 @@ else
   fi
 fi
 
+# 3i. `--load-dynlib` cache key isolation (#1231): standalone probe both directions (plain fails,
+#     lib1 prints 42, lib2 prints 99, plain fails again) and cached plain file + bad dynlib.
+DYN_HOME="$TMP/dyn-home"
+mkdir -p "$DYN_HOME"
+cat > "$TMP/dynprobe.c" <<'EOF'
+#include <stdint.h>
+uint64_t leap_dynprobe_val(void) { return 42; }
+EOF
+cat > "$TMP/dynprobe99.c" <<'EOF'
+#include <stdint.h>
+uint64_t leap_dynprobe_val(void) { return 99; }
+EOF
+cc -shared -fPIC "$TMP/dynprobe.c" -o "$TMP/libdynprobe.so"
+cc -shared -fPIC "$TMP/dynprobe99.c" -o "$TMP/libdynprobe99.so"
+cat > "$TMP/DynProbe.lean" <<'EOF'
+@[extern "leap_dynprobe_val"] opaque dynprobeVal : Unit → UInt64
+#eval dynprobeVal ()
+EOF
+set +e
+(cd "$TMP" && env HOME="$DYN_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" DynProbe.lean) >"$TMP/dyn-plain0.out" 2>"$TMP/dyn-plain0.err"
+DYN_PLAIN0_RC=$?
+(cd "$TMP" && env HOME="$DYN_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" --load-dynlib "$TMP/libdynprobe.so" DynProbe.lean) >"$TMP/dyn-with.out" 2>"$TMP/dyn-with.err"
+DYN_WITH_RC=$?
+(cd "$TMP" && env HOME="$DYN_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" --load-dynlib "$TMP/libdynprobe99.so" DynProbe.lean) >"$TMP/dyn-with99.out" 2>"$TMP/dyn-with99.err"
+DYN_WITH99_RC=$?
+(cd "$TMP" && env HOME="$DYN_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" DynProbe.lean) >"$TMP/dyn-without.out" 2>"$TMP/dyn-without.err"
+DYN_WITHOUT_RC=$?
+set -e
+if [ "$DYN_PLAIN0_RC" != 0 ] && [ "$DYN_WITH_RC" = 0 ] && [[ "$(cat "$TMP/dyn-with.out")" == *"42"* ]] && [ "$DYN_WITH99_RC" = 0 ] && [[ "$(cat "$TMP/dyn-with99.out")" == *"99"* ]] && [ "$DYN_WITHOUT_RC" != 0 ]; then
+  ok "load-dynlib-standalone-cache-isolation"
+else
+  fail "load-dynlib-standalone-cache-isolation (plain0=$DYN_PLAIN0_RC with=$DYN_WITH_RC:'$(cat "$TMP/dyn-with.out")' with99=$DYN_WITH99_RC:'$(cat "$TMP/dyn-with99.out")' plain1=$DYN_WITHOUT_RC)"
+fi
+
+# Reverse direction: warm cache on a plain file, then pass a nonexistent `--load-dynlib` —
+# because dynlib loading is deferred until the checked file runs, this fails only if cache is bypassed.
+cat > "$TMP/DynPlain.lean" <<'EOF'
+def plainVal : Nat := 7
+#eval plainVal
+EOF
+set +e
+(cd "$TMP" && env HOME="$DYN_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" DynPlain.lean) >"$TMP/dp1.out" 2>"$TMP/dp1.err"
+DP1_RC=$?
+(cd "$TMP" && env HOME="$DYN_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" --load-dynlib "$TMP/no-such-lib.so" DynPlain.lean) >"$TMP/dp2.out" 2>"$TMP/dp2.err"
+DP2_RC=$?
+set -e
+if [ "$DP1_RC" = 0 ] && [ "$DP2_RC" != 0 ] && [[ "$(cat "$TMP/dp2.err")" == *"error loading library"* ]]; then
+  ok "plain-cache-not-replayed-when-load-dynlib-given"
+else
+  fail "plain-cache-not-replayed-when-load-dynlib-given (plain=$DP1_RC dyn=$DP2_RC err='$(cat "$TMP/dp2.err")')"
+fi
+
+# 3j. `lean --setup` LEAN_PATH fallback for modules absent from `setup.importArts` (#1231),
+#     including stock-matching missing-module diagnostics (both unknown prefix and missing child).
+LP_DIR="$TMP/lp-mods"
+mkdir -p "$LP_DIR"
+printf 'leanprover/lean4:v4.37.0\n' > "$LP_DIR/lean-toolchain"
+cat > "$LP_DIR/LpA.lean" <<'EOF'
+def lpAVal : Nat := 19
+EOF
+cat > "$LP_DIR/LpB.lean" <<'EOF'
+import LpA
+def lpBVal : Nat := lpAVal + 23
+EOF
+cat > "$LP_DIR/LpUse.lean" <<'EOF'
+import LpB
+#eval lpBVal
+EOF
+cat > "$LP_DIR/LpMissChild.lean" <<'EOF'
+import Lean.NoSuchChild
+EOF
+cat > "$LP_DIR/lp-partial.json" <<'EOF'
+{"dynlibs":[],"importArts":{},"isModule":false,"name":"LpUse","options":{},"plugins":[]}
+EOF
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" "$STOCK_LEAN" -o "$LP_DIR/LpA.olean" LpA.lean)
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_DIR" "$STOCK_LEAN" -o "$LP_DIR/LpB.olean" LpB.lean)
+set +e
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_DIR" "$STOCK_LEAN" --setup "$LP_DIR/lp-partial.json" LpUse.lean) >"$TMP/lpu-s.out" 2>"$TMP/lpu-s.err"
+LPU_S_RC=$?
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_DIR" "$LEAP_LEAN" --setup "$LP_DIR/lp-partial.json" LpUse.lean) >"$TMP/lpu-l.out" 2>"$TMP/lpu-l.err"
+LPU_L_RC=$?
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="" "$STOCK_LEAN" --setup "$LP_DIR/lp-partial.json" LpUse.lean) >"$TMP/lpu-smiss.out" 2>"$TMP/lpu-smiss.err"
+LPU_SMISS_RC=$?
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="" "$LEAP_LEAN" --setup "$LP_DIR/lp-partial.json" LpUse.lean) >"$TMP/lpu-lmiss.out" 2>"$TMP/lpu-lmiss.err"
+LPU_LMISS_RC=$?
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="" "$STOCK_LEAN" --setup "$LP_DIR/lp-partial.json" LpMissChild.lean) >"$TMP/lpc-smiss.out" 2>"$TMP/lpc-smiss.err"
+LPC_SMISS_RC=$?
+(cd "$LP_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="" "$LEAP_LEAN" --setup "$LP_DIR/lp-partial.json" LpMissChild.lean) >"$TMP/lpc-lmiss.out" 2>"$TMP/lpc-lmiss.err"
+LPC_LMISS_RC=$?
+set -e
+if [ "$LPU_S_RC" = 0 ] && [ "$LPU_L_RC" = 0 ] && [ "$(cat "$TMP/lpu-s.out")" = "$(cat "$TMP/lpu-l.out")" ]; then
+  ok "lean-setup-lean-path-fallback-matches-stock"
+else
+  fail "lean-setup-lean-path-fallback-matches-stock (stock=$LPU_S_RC:'$(cat "$TMP/lpu-s.out")' leap=$LPU_L_RC:'$(cat "$TMP/lpu-l.out")' err='$(cat "$TMP/lpu-l.err")')"
+fi
+if [ "$LPU_SMISS_RC" = "$LPU_LMISS_RC" ] && [ "$LPU_LMISS_RC" = 1 ] \
+  && [ "$(cat "$TMP/lpu-smiss.out")" = "$(cat "$TMP/lpu-lmiss.out")" ] \
+  && [ "$(cat "$TMP/lpu-smiss.err")" = "$(cat "$TMP/lpu-lmiss.err")" ] \
+  && [ "$LPC_SMISS_RC" = "$LPC_LMISS_RC" ] && [ "$LPC_LMISS_RC" = 1 ] \
+  && [ "$(cat "$TMP/lpc-smiss.out")" = "$(cat "$TMP/lpc-lmiss.out")" ] \
+  && [ "$(cat "$TMP/lpc-smiss.err")" = "$(cat "$TMP/lpc-lmiss.err")" ]; then
+  ok "lean-setup-lean-path-missing-errors-match-stock"
+else
+  fail "lean-setup-lean-path-missing-errors-match-stock (prefix stock=$LPU_SMISS_RC:'$(cat "$TMP/lpu-smiss.out")'/'$(cat "$TMP/lpu-smiss.err")' leap=$LPU_LMISS_RC:'$(cat "$TMP/lpu-lmiss.out")'/'$(cat "$TMP/lpu-lmiss.err")'; child stock=$LPC_SMISS_RC:'$(cat "$TMP/lpc-smiss.out")' leap=$LPC_LMISS_RC:'$(cat "$TMP/lpc-lmiss.out")')"
+fi
+
+# 3k. `lean --setup` LEAN_PATH fallback for `module` files (3 `.olean` parts + `.ir.sig`/`.ir`)
+#     and refusal when `.ir` is missing alongside `.ir.sig`.
+LP_MOD_DIR="$TMP/lp-module"
+mkdir -p "$LP_MOD_DIR"
+printf 'leanprover/lean4:v4.37.0\n' > "$LP_MOD_DIR/lean-toolchain"
+cat > "$LP_MOD_DIR/LpModA.lean" <<'EOF'
+module
+public def lpModAVal : Nat := 30
+def lpModAPriv : Nat := 5
+EOF
+cat > "$LP_MOD_DIR/LpModB.lean" <<'EOF'
+module
+public import LpModA
+public def lpModBVal : Nat := lpModAVal + 12
+EOF
+cat > "$LP_MOD_DIR/LpModUse.lean" <<'EOF'
+module
+public meta import LpModB
+#eval lpModBVal
+EOF
+cat > "$LP_MOD_DIR/lp-mod.json" <<'EOF'
+{"dynlibs":[],"importArts":{},"isModule":true,"name":"LpModUse","options":{},"plugins":[]}
+EOF
+(cd "$LP_MOD_DIR" && env ELAN_HOME="$ELAN_DIR" "$STOCK_LEAN" -o "$LP_MOD_DIR/LpModA.olean" LpModA.lean)
+(cd "$LP_MOD_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_MOD_DIR" "$STOCK_LEAN" -o "$LP_MOD_DIR/LpModB.olean" LpModB.lean)
+set +e
+(cd "$LP_MOD_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_MOD_DIR" "$STOCK_LEAN" --setup "$LP_MOD_DIR/lp-mod.json" LpModUse.lean) >"$TMP/lpm-s.out" 2>"$TMP/lpm-s.err"
+LPM_S_RC=$?
+(cd "$LP_MOD_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_MOD_DIR" "$LEAP_LEAN" --setup "$LP_MOD_DIR/lp-mod.json" LpModUse.lean) >"$TMP/lpm-l.out" 2>"$TMP/lpm-l.err"
+LPM_L_RC=$?
+mv "$LP_MOD_DIR/LpModB.ir" "$LP_MOD_DIR/LpModB.ir.bak"
+(cd "$LP_MOD_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_MOD_DIR" "$LEAP_LEAN" --setup "$LP_MOD_DIR/lp-mod.json" LpModUse.lean) >"$TMP/lpm-noir.out" 2>"$TMP/lpm-noir.err"
+LPM_NOIR_RC=$?
+mv "$LP_MOD_DIR/LpModB.ir.bak" "$LP_MOD_DIR/LpModB.ir"
+set -e
+if [ "$LPM_S_RC" = 0 ] && [ "$LPM_L_RC" = 0 ] && [ "$(cat "$TMP/lpm-s.out")" = "$(cat "$TMP/lpm-l.out")" ] && [ "$LPM_NOIR_RC" != 0 ]; then
+  ok "lean-setup-lean-path-module-three-parts-and-ir"
+else
+  fail "lean-setup-lean-path-module-three-parts-and-ir (stock=$LPM_S_RC:'$(cat "$TMP/lpm-s.out")' leap=$LPM_L_RC:'$(cat "$TMP/lpm-l.out")' err='$(cat "$TMP/lpm-l.err")' noir=$LPM_NOIR_RC)"
+fi
+
+# 3l. Stale `.olean.server`/`.olean.private`/`.ir.sig`/`.ir` beside a non-`module` `.olean`:
+#     part 0's `isModule` decides which parts are loaded, matching stock `readModuleDataPartsOfMod`.
+LP_STALE_DIR="$TMP/lp-stale"
+mkdir -p "$LP_STALE_DIR"
+printf 'leanprover/lean4:v4.37.0\n' > "$LP_STALE_DIR/lean-toolchain"
+cat > "$LP_STALE_DIR/LpStale.lean" <<'EOF'
+module
+public def lpStaleVal : Nat := 11
+EOF
+(cd "$LP_STALE_DIR" && env ELAN_HOME="$ELAN_DIR" "$STOCK_LEAN" -o "$LP_STALE_DIR/LpStale.olean" LpStale.lean)
+cat > "$LP_STALE_DIR/LpStale.lean" <<'EOF'
+def lpStaleVal : Nat := 77
+EOF
+(cd "$LP_STALE_DIR" && env ELAN_HOME="$ELAN_DIR" "$STOCK_LEAN" -o "$LP_STALE_DIR/LpStale.olean" LpStale.lean)
+cat > "$LP_STALE_DIR/LpStaleUse.lean" <<'EOF'
+import LpStale
+#eval lpStaleVal
+EOF
+cat > "$LP_STALE_DIR/lp-stale.json" <<'EOF'
+{"dynlibs":[],"importArts":{},"isModule":false,"name":"LpStaleUse","options":{},"plugins":[]}
+EOF
+set +e
+(cd "$LP_STALE_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_STALE_DIR" "$STOCK_LEAN" --setup "$LP_STALE_DIR/lp-stale.json" LpStaleUse.lean) >"$TMP/lps-s.out" 2>"$TMP/lps-s.err"
+LPS_S_RC=$?
+(cd "$LP_STALE_DIR" && env ELAN_HOME="$ELAN_DIR" LEAN_PATH="$LP_STALE_DIR" "$LEAP_LEAN" --setup "$LP_STALE_DIR/lp-stale.json" LpStaleUse.lean) >"$TMP/lps-l.out" 2>"$TMP/lps-l.err"
+LPS_L_RC=$?
+set -e
+if [ "$LPS_S_RC" = 0 ] && [ "$LPS_L_RC" = 0 ] && [ "$(cat "$TMP/lps-s.out")" = "$(cat "$TMP/lps-l.out")" ] && [[ "$(cat "$TMP/lps-l.out")" == *"77"* ]]; then
+  ok "lean-setup-lean-path-ignores-stale-module-parts"
+else
+  fail "lean-setup-lean-path-ignores-stale-module-parts (stock=$LPS_S_RC:'$(cat "$TMP/lps-s.out")' leap=$LPS_L_RC:'$(cat "$TMP/lps-l.out")' err='$(cat "$TMP/lps-l.err")')"
+fi
+
+# 3m. Workspace `--load-dynlib` cache isolation and import caching (#1231):
+#     - running with `--load-dynlib` builds & caches imports (kept in `.lake/leap/set`), does not cache the checked file;
+#     - plain fails before & after; two dynlibs return distinct outputs (82 vs 139);
+#     - warm plain file in workspace + bad dynlib fails cleanly instead of replaying cache.
+DYN_WS="$TMP/dyn-ws"
+DYN_WS_HOME="$TMP/dyn-ws-home"
+mkdir -p "$DYN_WS/DynWs" "$DYN_WS_HOME"
+printf 'leanprover/lean4:v4.37.0\n' > "$DYN_WS/lean-toolchain"
+cat > "$DYN_WS/lakefile.toml" <<'EOF'
+name = "dynws"
+defaultTargets = ["DynWs"]
+
+[[lean_lib]]
+name = "DynWs"
+EOF
+cat > "$DYN_WS/DynWs/Dep.lean" <<'EOF'
+def dynWsDepVal : Nat := 40
+EOF
+cat > "$DYN_WS/DynWs/Probe.lean" <<'EOF'
+import DynWs.Dep
+@[extern "leap_dynprobe_val"] opaque dynprobeVal : Unit → UInt64
+#eval dynWsDepVal + (dynprobeVal ()).toNat
+EOF
+cat > "$DYN_WS/DynWs/Plain.lean" <<'EOF'
+import DynWs.Dep
+#eval dynWsDepVal + 2
+EOF
+cat > "$DYN_WS/DynWs.lean" <<'EOF'
+import DynWs.Dep
+import DynWs.Plain
+EOF
+set +e
+# Build the workspace import `DynWs.Dep` once so `lean` / `lake env lean` runs through `Workspace::run`.
+(cd "$DYN_WS" && env HOME="$DYN_WS_HOME" ELAN_HOME="$ELAN_DIR" "$SHIM_BIN/leap" build DynWs.Dep) >"$TMP/dws-0.out" 2>"$TMP/dws-0.err"
+DWS_0_RC=$?
+# Plain run before dynlib must fail.
+(cd "$DYN_WS" && env HOME="$DYN_WS_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" DynWs/Probe.lean) >"$TMP/dws-plain0.out" 2>"$TMP/dws-plain0.err"
+DWS_PLAIN0_RC=$?
+# Run with `--load-dynlib` in workspace: reuses cached `DynWs.Dep` (not rebuilt), prints 82, keeps `DynWs.Probe` out of cache/set.
+(cd "$DYN_WS" && env HOME="$DYN_WS_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" --load-dynlib "$TMP/libdynprobe.so" DynWs/Probe.lean) >"$TMP/dws-1.out" 2>"$TMP/dws-1.err"
+DWS_1_RC=$?
+DWS_SET_MODS="$(cat "$DYN_WS/.lake/leap/set/modules.txt" 2>/dev/null || true)"
+# Plain run after dynlib must still fail (proves `DynWs.Probe` was not cached by the dynlib run).
+(cd "$DYN_WS" && env HOME="$DYN_WS_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" DynWs/Probe.lean) >"$TMP/dws-2.out" 2>"$TMP/dws-2.err"
+DWS_2_RC=$?
+# Second dynlib returns 99 -> 40 + 99 = 139 via `lake env lean`.
+(cd "$DYN_WS" && env HOME="$DYN_WS_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LAKE" env lean --load-dynlib "$TMP/libdynprobe99.so" DynWs/Probe.lean) >"$TMP/dws-3.out" 2>"$TMP/dws-3.err"
+DWS_3_RC=$?
+# Warm plain workspace file, then pass bad dynlib -> must not replay cached plain result.
+(cd "$DYN_WS" && env HOME="$DYN_WS_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" DynWs/Plain.lean) >"$TMP/dws-p1.out" 2>"$TMP/dws-p1.err"
+DWS_P1_RC=$?
+(cd "$DYN_WS" && env HOME="$DYN_WS_HOME" ELAN_HOME="$ELAN_DIR" "$LEAP_LEAN" --load-dynlib "$TMP/no-such-lib.so" DynWs/Plain.lean) >"$TMP/dws-p2.out" 2>"$TMP/dws-p2.err"
+DWS_P2_RC=$?
+set -e
+if [ "$DWS_0_RC" = 0 ] && [ "$DWS_PLAIN0_RC" != 0 ] \
+  && [ "$DWS_1_RC" = 0 ] && [[ "$(cat "$TMP/dws-1.out")" == *"82"* ]] \
+  && [[ "$DWS_SET_MODS" == *"DynWs.Dep "* ]] && [[ "$DWS_SET_MODS" != *"DynWs.Probe "* ]] \
+  && [ "$DWS_2_RC" != 0 ] \
+  && [ "$DWS_3_RC" = 0 ] && [[ "$(cat "$TMP/dws-3.out")" == *"139"* ]] \
+  && [ "$DWS_P1_RC" = 0 ] && [ "$DWS_P2_RC" != 0 ] && [[ "$(cat "$TMP/dws-p2.err")" == *"error loading library"* ]]; then
+  ok "load-dynlib-workspace-cache-isolation-and-import-caching"
+else
+  fail "load-dynlib-workspace-cache-isolation-and-import-caching (0=$DWS_0_RC plain0=$DWS_PLAIN0_RC 1=$DWS_1_RC:'$(cat "$TMP/dws-1.out")'/'$(cat "$TMP/dws-1.err")' set_has_dep=$([[ "$DWS_SET_MODS" == *"DynWs.Dep "* ]] && echo y || echo n) set_has_probe=$([[ "$DWS_SET_MODS" == *"DynWs.Probe "* ]] && echo y || echo n) 2=$DWS_2_RC 3=$DWS_3_RC:'$(cat "$TMP/dws-3.out")' p1=$DWS_P1_RC p2=$DWS_P2_RC:'$(cat "$TMP/dws-p2.err")')"
+fi
+
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

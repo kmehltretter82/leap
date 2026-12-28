@@ -32,6 +32,10 @@ pub(crate) struct Message {
     pub end: Option<(usize, usize)>,
     /// The error name of the message's kind (`errorNameOfKind?`).
     pub name: Option<String>,
+    /// The raw `Lean.MessageData.kind` tag name (e.g. `linter.unusedVariables`, `lean.unknownIdentifier._namedError`).
+    pub kind: Option<String>,
+    /// `Lean.BaseMessage.caption` when non-empty.
+    pub caption: Option<String>,
     /// `isSilent`: the message is left out of the module's messages, as Lean's `reportMessages` leaves it out.
     pub silent: bool,
     /// Diagnostic metadata extracted from `Lean.Message` (`keepFullRange` and `MessageData` tags).
@@ -66,12 +70,58 @@ pub(crate) fn max_errors_message(limit: usize) -> String {
     format!("maximum number of errors ({limit}; from option `maxErrors`) reached, exiting")
 }
 
+/// Fields needed to emit a stock `Lean.SerialMessage` JSON line (`lean --json`).
+#[derive(Clone, Debug)]
+pub(super) struct SerialEntry {
+    severity: Severity,
+    line: usize,
+    column: usize,
+    end: Option<(usize, usize)>,
+    kind: Option<String>,
+    caption: Option<String>,
+    keep_full_range: bool,
+    text: String,
+}
+
+/// Format one `Lean.SerialMessage` JSON line matching stock `Lean.ToJson SerialMessage` (alphabetical keys).
+pub(crate) fn format_serial_message_json(
+    file: &str,
+    severity: &str,
+    line: usize,
+    column: usize,
+    end: Option<(usize, usize)>,
+    kind: Option<&str>,
+    caption: &str,
+    keep_full_range: bool,
+    text: &str,
+) -> String {
+    let end_pos = end.map(|(el, ec)| serde_json::json!({ "column": ec, "line": el }));
+    let sev = match severity {
+        "info" => "information",
+        other => other,
+    };
+    let val = serde_json::json!({
+        "caption": caption,
+        "data": text,
+        "endPos": end_pos,
+        "fileName": file,
+        "isSilent": false,
+        "keepFullRange": keep_full_range,
+        "kind": kind.unwrap_or("[anonymous]"),
+        "pos": { "column": column, "line": line },
+        "severity": sev,
+    });
+    serde_json::to_string(&val).expect("serialize SerialMessage JSON")
+}
+
 /// One entry in a module's message stream (`M.messages`).
 #[derive(Clone, Debug)]
 pub(super) struct ModuleEntry {
     /// Formatted line (`line:col[-end]: severity[(name)]: text`, or raw console output); `None` for a silent error,
     /// which prints nothing while still counting toward `maxErrors` (`Lean/Language/Basic.lean:423-439`).
     line: Option<String>,
+    /// Structured fields for `--json` (`None` for silent errors and raw console lines).
+    serial: Option<Box<SerialEntry>>,
     /// Start and optional end positions when this entry is an error (`Severity::Error`).
     error: Option<((usize, usize), Option<(usize, usize)>)>,
     /// Whether this entry continues an open console line (`IO.print` without a trailing newline).
@@ -80,7 +130,7 @@ pub(super) struct ModuleEntry {
 
 impl ModuleEntry {
     fn console(line: String) -> Self {
-        Self { line: Some(line), error: None, continues_open: false }
+        Self { line: Some(line), serial: None, error: None, continues_open: false }
     }
 }
 
@@ -121,7 +171,8 @@ impl ModuleMessages {
         }
         if self.open && entry.line.is_some() {
             if entry.error.is_none()
-                && let Some(ModuleEntry { line: Some(last), error: None, .. }) = self.entries.last_mut()
+                && entry.serial.is_none()
+                && let Some(ModuleEntry { line: Some(last), error: None, serial: None, .. }) = self.entries.last_mut()
                 && let Some(text) = entry.line.take()
             {
                 last.push_str(&text);
@@ -176,9 +227,14 @@ impl ModuleMessages {
     }
 
     fn take(&mut self) -> Vec<String> {
+        self.take_with_json(None).0
+    }
+
+    fn take_with_json(&mut self, json_file: Option<&str>) -> (Vec<String>, Option<Vec<String>>) {
         let state = std::mem::take(self);
         let max_errors = state.max_errors;
         let mut out: Vec<String> = Vec::with_capacity(state.entries.len());
+        let mut json_out: Option<Vec<String>> = json_file.map(|_| Vec::with_capacity(state.entries.len()));
         let mut num_errors = 0usize;
         let push_line = |out: &mut Vec<String>, text: String, continues_open: bool| {
             if continues_open && let Some(last) = out.last_mut() {
@@ -192,21 +248,44 @@ impl ModuleMessages {
                 num_errors += 1;
                 if let Some(limit) = max_errors && limit != 0 && num_errors > limit {
                     if entry.line.is_some() {
+                        let msg = max_errors_message(limit);
                         let end_str = end.map_or(String::new(), |(el, ec)| format!("-{el}:{ec}"));
                         push_line(
                             &mut out,
-                            format!("{l}:{c}{end_str}: error: {}", max_errors_message(limit)),
+                            format!("{l}:{c}{end_str}: error: {msg}"),
                             entry.continues_open,
                         );
+                        if let (Some(file), Some(jout)) = (json_file, json_out.as_mut()) {
+                            let caption = entry.serial.as_deref().and_then(|s| s.caption.as_deref()).unwrap_or("");
+                            let keep_full_range = entry.serial.as_deref().is_some_and(|s| s.keep_full_range);
+                            jout.push(format_serial_message_json(file, "error", l, c, end, None, caption, keep_full_range, &msg));
+                        }
                     }
                     break;
                 }
             }
             if let Some(line) = entry.line {
+                if let (Some(file), Some(jout)) = (json_file, json_out.as_mut()) {
+                    if let Some(s) = entry.serial {
+                        jout.push(format_serial_message_json(
+                            file,
+                            s.severity.label(),
+                            s.line,
+                            s.column,
+                            s.end,
+                            s.kind.as_deref(),
+                            s.caption.as_deref().unwrap_or(""),
+                            s.keep_full_range,
+                            &s.text,
+                        ));
+                    } else {
+                        push_line(jout, line.clone(), entry.continues_open);
+                    }
+                }
                 push_line(&mut out, line, entry.continues_open);
             }
         }
-        out
+        (out, json_out)
     }
 
 }
@@ -565,6 +644,8 @@ impl<C: Core> Elab<C> {
             column,
             end,
             name: None,
+            kind: None,
+            caption: None,
             severity: Severity::Error,
             silent: false,
             flags: Default::default(),
@@ -686,12 +767,24 @@ impl<C: Core> Elab<C> {
         messages.iter().filter(|m| !m.reported).filter_map(|m| {
             let error = (m.severity == Severity::Error).then_some(((m.line, m.column), m.end));
             if m.silent {
-                return error.map(|error| ModuleEntry { line: None, error: Some(error), continues_open: false });
+                return error.map(|error| ModuleEntry { line: None, serial: None, error: Some(error), continues_open: false });
             }
             let end = m.end.map_or(String::new(), |(l, c)| format!("-{l}:{c}"));
             let name = m.name.as_ref().map_or(String::new(), |n| format!("({n})"));
-            let line = format!("{}:{}{end}: {}{name}: {}", m.line, m.column, m.severity.label(), m.text());
-            Some(ModuleEntry { line: Some(line), error, continues_open: false })
+            let text = m.text();
+            let line = format!("{}:{}{end}: {}{name}: {text}", m.line, m.column, m.severity.label());
+            let kind = m.kind.clone().or_else(|| m.name.as_ref().map(|n| format!("{n}._namedError")));
+            let serial = Some(Box::new(SerialEntry {
+                severity: m.severity,
+                line: m.line,
+                column: m.column,
+                end: m.end,
+                kind,
+                caption: m.caption.clone(),
+                keep_full_range: m.flags.keep_full_range,
+                text: text.to_owned(),
+            }));
+            Some(ModuleEntry { line: Some(line), serial, error, continues_open: false })
         }).collect()
     }
 
@@ -1079,6 +1172,11 @@ impl<C: Core> Elab<C> {
         self.command_logged_errors();
         self.module_messages.take()
     }
+
+    pub(crate) fn take_module_messages_with_json(&mut self, json_file: Option<&str>) -> (Vec<String>, Option<Vec<String>>) {
+        self.command_logged_errors();
+        self.module_messages.take_with_json(json_file)
+    }
 }
 
 #[cfg(test)]
@@ -1174,17 +1272,19 @@ mod tests {
         messages.push_entry(super::ModuleEntry::console("1:0: info: before".into()));
         messages.push_entry(super::ModuleEntry {
             line: Some("2:4-2:8: error(lean.unknownIdentifier): first".into()),
+            serial: None,
             error: Some(((2, 4), Some((2, 8)))),
             continues_open: false,
         });
         // Silent error counts as error #2 without printing.
-        messages.push_entry(super::ModuleEntry { line: None, error: Some(((3, 0), None)), continues_open: false });
+        messages.push_entry(super::ModuleEntry { line: None, serial: None, error: Some(((3, 0), None)), continues_open: false });
         assert!(!messages.max_errors_reached());
         // Warning does not increment error count.
         messages.push_entry(super::ModuleEntry::console("4:0: warning: warn".into()));
         // Error #3 exceeds maxErrors = 2 and replaces the message with stock's cutoff (preserving range, dropping kind).
         messages.push_entry(super::ModuleEntry {
             line: Some("5:17-5:21: error(lean.unknownIdentifier): third".into()),
+            serial: None,
             error: Some(((5, 17), Some((5, 21)))),
             continues_open: false,
         });
@@ -1206,6 +1306,7 @@ mod tests {
         for i in 1..=3 {
             unlimited.push_entry(super::ModuleEntry {
                 line: Some(format!("{i}:0: error: err {i}")),
+                serial: None,
                 error: Some(((i, 0), None)),
                 continues_open: false,
             });

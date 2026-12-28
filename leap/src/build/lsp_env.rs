@@ -377,8 +377,17 @@ pub(crate) fn find_olean(module: &str, search_path: &[String], built: &[String])
 /// Where Lean looks for the modules of the root `root` (`findRootWithExt`): the first directory of `search_path` that has anything of
 /// it, or would have, were leap's builds in `.olean` files (`built`).
 pub(crate) fn find_root<'a>(root: &str, search_path: &'a [String], built: &[String]) -> Option<&'a str> {
-    search_path.iter().map(String::as_str)
-        .find(|dir| Path::new(dir).join(root).is_dir() || Path::new(dir).join(format!("{root}.olean")).exists() || built.iter().any(|b| b == dir))
+    search_path.iter().map(String::as_str).find(|dir| {
+        // Match Lean's `System.FilePath.join`: an empty `LEAN_PATH` entry joins as `/{name}`, never relative to CWD.
+        let join = |name: &str| {
+            if dir.is_empty() {
+                PathBuf::from(format!("/{name}"))
+            } else {
+                Path::new(dir).join(name)
+            }
+        };
+        join(root).is_dir() || join(&format!("{root}.olean")).exists() || built.iter().any(|b| b == dir)
+    })
 }
 
 /// Compute the Lake `leanLibDir` entries of workspace packages that have a module under `root`
@@ -427,7 +436,7 @@ pub(crate) fn format_import_not_found(first: &str, search_path: &[String], built
 
 /// The fatal error of a file importing the modules `missing`, which its dependency set lacks:
 /// reports at `HeaderSyntax.startPos`, matching stock Lean's `processHeaderCore` and `findOLean`.
-fn unknown_imports(
+pub(crate) fn unknown_imports(
     text: &str,
     search_path: &[String],
     ws_roots: Option<&WorkspaceRootIndex>,

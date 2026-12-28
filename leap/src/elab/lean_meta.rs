@@ -5487,10 +5487,20 @@ pub fn export_stand_in_entries<C: Core>(e: &mut Elab<C>, module: &str, is_module
 /// server, private; one outside the module system) and its `.ir.sig` and `.ir` (none when it has no IR); and the log
 /// of its build, as its trace records it ([`StockFiles::messages`]).
 pub struct StockFiles {
-    pub trace: (std::path::PathBuf, [u8; 32]),
-    pub olean: Vec<(std::path::PathBuf, u64)>,
-    pub ir: Vec<(std::path::PathBuf, u64)>,
+    pub trace: Option<(std::path::PathBuf, [u8; 32])>,
+    pub olean: Vec<(std::path::PathBuf, Option<u64>)>,
+    pub ir: Vec<(std::path::PathBuf, Option<u64>)>,
     log: serde_json::Value,
+}
+
+fn read_stock_image(files: &[(std::path::PathBuf, Option<u64>)], tc: &lean_rt::verified::Toolchain) -> Result<lean_rt::verified::Image, String> {
+    if files.iter().all(|(_, h)| h.is_some()) {
+        let with_hash: Vec<(&std::path::Path, u64)> = files.iter().map(|(p, h)| (p.as_path(), h.unwrap())).collect();
+        lean_rt::verified::Image::read(&with_hash, tc).map_err(|r| r.0)
+    } else {
+        let paths: Vec<&std::path::Path> = files.iter().map(|(p, _)| p.as_path()).collect();
+        lean_rt::verified::Image::read_unhashed(&paths, tc).map_err(|r| r.0)
+    }
 }
 
 impl StockFiles {
@@ -5508,11 +5518,11 @@ impl StockFiles {
         let trace_hash = *blake3::hash(text.as_bytes()).as_bytes();
         let mut json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", trace.display()))?;
         let outputs = &json["outputs"];
-        let file = |v: &serde_json::Value| -> Result<(std::path::PathBuf, u64), String> {
+        let file = |v: &serde_json::Value| -> Result<(std::path::PathBuf, Option<u64>), String> {
             let s = v.as_str().ok_or_else(|| format!("{}: an output that is not a file's hash", trace.display()))?;
             let (hash, ext) = s.split_once('.').ok_or_else(|| format!("{}: output {s}", trace.display()))?;
             let hash = u64::from_str_radix(hash, 16).map_err(|_| format!("{}: output {s}", trace.display()))?;
-            Ok((std::path::PathBuf::from(format!("{}.{ext}", base.display())), hash))
+            Ok((std::path::PathBuf::from(format!("{}.{ext}", base.display())), Some(hash)))
         };
         let olean = match &outputs["o"] {
             serde_json::Value::Array(parts) if (1..=3).contains(&parts.len()) => parts.iter().map(file).collect::<Result<Vec<_>, _>>()?,
@@ -5523,7 +5533,44 @@ impl StockFiles {
             (serde_json::Value::Null, serde_json::Value::Null) => Vec::new(),
             (sig, ir) => vec![file(sig)?, file(ir)?],
         };
-        Ok(StockFiles { trace: (trace, trace_hash), olean, ir, log: json["log"].take() })
+        Ok(StockFiles { trace: Some((trace, trace_hash)), olean, ir, log: json["log"].take() })
+    }
+
+    /// Like [`StockFiles::of`], but when no Lake `.trace` exists beside `olean` (used only by
+    /// `lean --setup`'s `LEAN_PATH` fallback for standalone `.olean` files), reads part 0 to check
+    /// `isModule` (`Lean/Environment.lean:2479-2492`): non-`module` files load `.olean` alone
+    /// (ignoring any leftover `.olean.server`/`.olean.private`/`.ir.sig`/`.ir`), while `module`
+    /// files require all three `.olean` parts and load `.ir.sig`+`.ir` together when `.ir.sig`
+    /// exists (`Lean/Environment.lean:2494-2506`, requiring `.ir`).
+    pub fn of_or_untraced(olean: &std::path::Path) -> Result<StockFiles, String> {
+        let olean = if olean.is_absolute() {
+            olean.to_path_buf()
+        } else {
+            std::env::current_dir().map_err(|e| format!("current_dir: {e}"))?.join(olean)
+        };
+        if olean.with_extension("trace").exists() {
+            return Self::of(&olean);
+        }
+        let main = lean_rt::verified::Image::read_unhashed(&[olean.as_path()], &stock_toolchain())
+            .map_err(|r| r.0)?;
+        let is_module = main.module_data(0)?.is_module();
+        let base = olean.with_extension("");
+        let (parts, ir) = if is_module {
+            let server = std::path::PathBuf::from(format!("{}.olean.server", base.display()));
+            let private = std::path::PathBuf::from(format!("{}.olean.private", base.display()));
+            let parts = vec![(olean, None), (server, None), (private, None)];
+            let ir_sig = std::path::PathBuf::from(format!("{}.ir.sig", base.display()));
+            let ir = if ir_sig.exists() {
+                let ir_file = std::path::PathBuf::from(format!("{}.ir", base.display()));
+                vec![(ir_sig, None), (ir_file, None)]
+            } else {
+                Vec::new()
+            };
+            (parts, ir)
+        } else {
+            (vec![(olean, None)], Vec::new())
+        };
+        Ok(StockFiles { trace: None, olean: parts, ir, log: serde_json::Value::Null })
     }
 
     /// The messages the module's build logged, which Lake replays for it, as a build's `M.messages` holds them
@@ -5569,19 +5616,22 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
 {
     use lean_rt::verified::Image;
     if files.olean.len() > 1 && files.ir.is_empty() {
-        return Err(format!("{name}: stock module `.trace` has no `.ir` outputs (`compiler.postponeCompile`)"));
+        return Err(if files.trace.is_some() {
+            format!("{name}: stock module `.trace` has no `.ir` outputs (`compiler.postponeCompile`)")
+        } else {
+            format!("{name}: stock module has no `.ir` outputs")
+        });
     }
     let tc = stock_toolchain();
-    let read = |files: &[(std::path::PathBuf, u64)]| {
-        let files: Vec<(&std::path::Path, u64)> = files.iter().map(|(p, h)| (p.as_path(), *h)).collect();
-        Image::read(&files, &tc).map_err(|r| r.0)
-    };
+    let read = |files: &[(std::path::PathBuf, Option<u64>)]| read_stock_image(files, &tc);
     // The images live as long as the process, as a mapped image does: their objects are persistent, which the runtime
     // never frees, and caches of persistent objects (names, converted terms) are keyed by their addresses.
     let olean: &'static Image = read(&files.olean)?.into_immortal();
     let ir_image: Option<&'static Image> = if files.ir.is_empty() { None } else { Some(read(&files.ir)?.into_immortal()) };
     let mut consumed = Vec::with_capacity(1 + files.olean.len() + files.ir.len());
-    consumed.push(files.trace.clone());
+    if let Some(trace) = &files.trace {
+        consumed.push(trace.clone());
+    }
     consumed.extend(files.olean.iter().zip(olean.hashes()).map(|((p, _), &h)| (p.clone(), h)));
     if let Some(ir) = ir_image {
         consumed.extend(files.ir.iter().zip(ir.hashes()).map(|((p, _), &h)| (p.clone(), h)));
@@ -5613,15 +5663,26 @@ pub fn stock_module<C: Core>(e: &mut Elab<C>, name: &str, files: &StockFiles, mo
     Ok((stock, ExportedRegions { entries, cold_entries, cold_entries_exts, ir, ir_exts, ir_decls, exported_entries_hash, exported_cold_entries_hash }, StockImages { olean, parts: n, ir_view }, consumed))
 }
 
-/// The header of the module whose `.olean` of stock's build is `olean`, as its build had it: whether it is a `module`, and its imports.
-pub fn stock_header(olean: &std::path::Path) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
-    let files = StockFiles::of(olean)?;
-    let (path, hash) = &files.olean[0];
-    let image = lean_rt::verified::Image::read(&[(path.as_path(), *hash)], &stock_toolchain()).map_err(|r| r.0)?;
+fn header_from_image(image: &lean_rt::verified::Image) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
     let data = image.module_data(0)?;
     let imports = data.imports().iter().map(|i| crate::build::plan::Import {
         module: crate::name::lean_module_text(i.module()), import_all: i.import_all(), is_exported: i.is_exported(), is_meta: i.is_meta() }).collect();
     Ok((data.is_module(), imports))
+}
+
+/// The header of the module whose `.olean` of stock's build is `olean`, as its build had it: whether it is a `module`, and its imports.
+pub fn stock_header(olean: &std::path::Path) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
+    let files = StockFiles::of(olean)?;
+    header_from_image(&read_stock_image(&files.olean[..1], &stock_toolchain())?)
+}
+
+/// Like [`stock_header`], accepting standalone `.olean` files on `LEAN_PATH` without a Lake `.trace`.
+pub fn stock_header_or_untraced(olean: &std::path::Path) -> Result<(bool, Vec<crate::build::plan::Import>), String> {
+    if olean.with_extension("trace").exists() {
+        return stock_header(olean);
+    }
+    let image = lean_rt::verified::Image::read_unhashed(&[olean], &stock_toolchain()).map_err(|r| r.0)?;
+    header_from_image(&image)
 }
 
 /// The `.olean` image of a module of stock's build, kept for the process as [`stock_module`]'s are: names and terms
@@ -5635,8 +5696,7 @@ pub struct StockOlean {
 impl StockOlean {
     /// The image of the module whose files are `files`.
     pub fn read(files: &StockFiles) -> Result<StockOlean, String> {
-        let paths: Vec<(&std::path::Path, u64)> = files.olean.iter().map(|(p, h)| (p.as_path(), *h)).collect();
-        let image = lean_rt::verified::Image::read(&paths, &stock_toolchain()).map_err(|r| r.0)?.into_immortal();
+        let image = read_stock_image(&files.olean, &stock_toolchain())?.into_immortal();
         let last = files.olean.len() - 1;
         let root = image.module_data(last).map_err(|e| format!("part {last}: {e}"))?;
         Ok(StockOlean { root })
@@ -5690,8 +5750,7 @@ pub(crate) struct StockCode {
 impl StockCode {
     pub fn read(files: &StockFiles, definer: Name, phase: HelperPhase) -> Result<Self, String> {
         let parts = if phase == HelperPhase::Ir && !files.ir.is_empty() { &files.ir } else { &files.olean };
-        let paths: Vec<_> = parts.iter().map(|(p, h)| (p.as_path(), *h)).collect();
-        let image = lean_rt::verified::Image::read(&paths, &stock_toolchain()).map_err(|r| r.0)?;
+        let image = read_stock_image(parts, &stock_toolchain())?;
         Ok(Self { definer, phase, image })
     }
 
@@ -9575,7 +9634,7 @@ impl<C: Core> Elab<C> {
             } else { severity };
             let text = msg.formatted().expect("without the meta layer every message is native").to_owned();
             let flags = super::log::MessageFlags { keep_full_range, ..Default::default() };
-            self.messages.push(Message { line, column, end: None, name: None, severity, silent: false, flags, text: text.into(), lean: None, reported: false });
+            self.messages.push(Message { line, column, end: None, name: None, kind: None, caption: None, severity, silent: false, flags, text: text.into(), lean: None, reported: false });
             return Ok(());
         };
         let rt = &mut meta.rt;
