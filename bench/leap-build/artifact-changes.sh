@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # What `leap-elab artifact-changes` says of two builds of a module, for edits of many kinds, at each level at which an importer
-# can have it. Where the two builds have the same
+# can have it, and `leap-elab import-changes` of all that is below two builds of an importer. Where the two builds have the same
 # interface digest for a level, code included, it must say that nothing differs there.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -35,7 +35,7 @@ public structure S where
   x : Nat
 """
 FILE = SOURCE.replace("module\n", "", 1).replace("public ", "").replace("@[expose] ", "")
-none = {"added": [], "changed": [], "proofs": [], "moved": False, "uses": False, "tables": []}
+none = {"added": [], "changed": [], "proofs": [], "moved": False, "uses": False, "imports": False, "tables": []}
 differs = lambda text: {"differs": text}
 # Each edit of `SOURCE`, with what is seen at each level: what is not named is empty. Which tables differ is only looked at where nothing does.
 def end(text): return lambda s: s + text
@@ -58,18 +58,18 @@ EDITS = {
     "a notation": (end('notation "zero" => 0\n'), *both(differs(""))),
 }
 LEVELS = ("exported", "all")
-(proj / "lakefile.toml").write_text('name = "proj"\n[[lean_lib]]\nname = "A"\n')
+(proj / "lakefile.toml").write_text('name = "proj"\n' + "".join(f'[[lean_lib]]\nname = "{name}"\n' for name in ("A", "Dep", "New", "Mid", "Top")))
 
-def build(text):
-    (proj / "A.lean").write_text(text)
-    done = subprocess.run(["leap", "build", "A", "--no-cache", "--offline", "-j", "2"], executable=leap, cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+def build(text, module="A"):
+    (proj / f"{module}.lean").write_text(text)
+    done = subprocess.run(["leap", "build", module, "--no-cache", "--offline", "-j", "2"], executable=leap, cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         env={**os.environ, "HOME": str(work / "home")}, timeout=300)
     assert done.returncode == 0, done.stdout
-    artifact = dict(l.rsplit(" ", 1) for l in (proj / ".lake/leap/set/modules.txt").read_text().splitlines())["A"]
+    artifact = dict(l.rsplit(" ", 1) for l in (proj / ".lake/leap/set/modules.txt").read_text().splitlines())[module]
     return next(p for p in (work / "home/.cache/leap/artifacts" / f"{artifact}.oleap", proj / f".lake/leap/set/artifacts/{artifact}.oleap") if p.exists())
 
-def compare(pairs):
-    done = subprocess.run([leap, "artifact-changes"], input="".join(f"{a} {b}\n" for a, b in pairs), capture_output=True, text=True, env={**os.environ, "HOME": str(work / "home")})
+def compare(pairs, *command):
+    done = subprocess.run([leap, *(command or ("artifact-changes",))], input="".join(f"{a} {b}\n" for a, b in pairs), capture_output=True, text=True, env={**os.environ, "HOME": str(work / "home")})
     assert done.returncode == 0, done.stderr
     return [json.loads(line) for line in done.stdout.splitlines()]
 
@@ -102,6 +102,22 @@ check("the first public definition", found[1], (differs("whether it exports code
 # What a linter or a module's documentation says is a list of the module's, whose entries have other shapes.
 VERSO = "module\nset_option doc.verso true\n/-! One text. -/\npublic theorem t : 1 = 1 := rfl\n"
 check("a module's documentation in Verso", compare([(build(VERSO), build(VERSO.replace("One", "Two")))])[0], ({}, differs("entries of _private.Lean.DocString.Extension.0.Lean.versoModuleDocExt")))
+# What changed below an importer, as it has it. Each time the importer is another too, so that it is built again.
+files = {"Dep": "module\npublic theorem dep : 1 = 1 := rfl\n", "New": "module\npublic theorem fresh : 1 = 1 := rfl\n",
+    "Mid": "module\npublic import Dep\npublic theorem mid : 1 = 1 := dep\n", "Top": "module\npublic import Mid\npublic theorem top : 1 = 1 := mid\n"}
+def closure(n, edited={}, top=files["Top"]):
+    for name, text in {**files, **edited}.items(): (proj / f"{name}.lean").write_text(text)
+    return build(top + f"theorem again{n} : 1 = 1 := rfl\n", "Top")
+first, whole = closure(0), closure(1, top=files["Top"].replace("import Mid", "import Mid\nimport all Mid"))
+private, public = ({"Mid": files["Mid"].replace("import Dep\n", f"import Dep\n{how}import New\n")} for how in ("", "public "))
+pairs = [(first, closure(2, private)), (first, closure(3, public)), (whole, closure(4, private, files["Top"].replace("import Mid", "import Mid\nimport all Mid"))),
+    (first, closure(5, {"Dep": files["Dep"] + "public theorem more : 1 = 1 := rfl\ntheorem hidden : 1 = 1 := rfl\n"}))]
+found = compare(pairs, "import-changes", os.path.realpath(work / "home/.cache/leap/toolchains" / os.environ["LEAN_ELAN"]))
+mid = found[0].get("below", {}).get("Mid")
+if mid != {**none, "imports": True} or len(found[0]["below"]) != 1: bad.append(f"a private import below: {json.dumps(found[0])}")
+if found[1] != {"view": "New is new"}: bad.append(f"a public import below: {json.dumps(found[1])}")
+if found[2] != {"view": "New is new"}: bad.append(f"a private import below `import all`: {json.dumps(found[2])}")
+if found[3].get("below", {}).get("Dep", {}).get("added") != ["more"]: bad.append(f"a theorem two modules below: {json.dumps(found[3])}")
 print("\n".join(bad))
 assert not bad
 print("leap-build artifact-changes: pass")

@@ -1894,3 +1894,10 @@ run_meta do
     assert!(messages.contains("after_ok=true"), "{messages}");
     assert!(messages.contains("forked_probe=true"), "{messages}");
 }
+
+/// A tactic that restores its state forgets the realizations it reused from an earlier proof as well as those it made:
+/// the next request takes a number from the name generator again.
+#[test]
+fn restored_states_forget_reused_realizations() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/reused_realizations_after_restore.lean"))]);
+}

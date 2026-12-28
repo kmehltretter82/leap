@@ -2056,7 +2056,9 @@ theorem native_arithmetic_step {W : World} {fs : Proof.Core.Functions}
                 | true =>
                   simp only [↓reduceIte] at hchoice
                   obtain ⟨⟨aborted, reset⟩, _, hchoice⟩ := bind_eq_ok hchoice
-                  have hpAborted := hp1.inv.withProbeAborted none reset
+                  have hpAborted := hp1.inv.of_control
+                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := reset })
+                    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
                   cases aborted with
                   | false =>
                     cases Result.ok_injective hchoice
@@ -3394,7 +3396,9 @@ theorem native_arithmetic_stepP {W : World} {cl : PureClosures} {own : Option In
                 | true =>
                   simp only [↓reduceIte] at hchoice
                   obtain ⟨⟨aborted, reset⟩, _, hchoice⟩ := bind_eq_ok hchoice
-                  have hpAborted := hp1.inv.withProbeAborted none reset
+                  have hpAborted := hp1.inv.of_control
+                    (en' := { en1 with spine_search := en0.spine_search, probe := none, aborted := reset })
+                    rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp1.inv.trialEvals
                   cases aborted with
                   | false =>
                     cases Result.ok_injective hchoice

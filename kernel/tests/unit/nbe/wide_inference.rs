@@ -285,7 +285,7 @@ fn wide_let_bindings_keep_the_ordinary_depth_threshold() {
             }
             let limits = crate::limits::with_limits(10000, 9, &RUN, crate::limits::Limits::declaring);
             let (store, result) = check_retry_axiom(t, root, limits);
-            assert_eq!(store.first_pass > 0, wrappers == 16, "subterm={subterm}, wrappers={wrappers}");
+            assert_eq!(store.discarded_peak > 0, wrappers == 16, "subterm={subterm}, wrappers={wrappers}");
             assert!(!store.speculative);
             assert_eq!(store.support.peak, 0);
             if wrappers == 15 {
@@ -377,7 +377,7 @@ fn a_declined_wide_key_also_marks_an_ordinary_error_for_retry() {
         fork, &environment, &context, store, &d, None, false, crate::limits::Limits::none(),
     );
     t.retire(lease);
-    assert!(store.first_pass > 0);
+    assert!(store.discarded_peak > 0);
     assert!(!store.speculative);
     assert!(result.unwrap_err().to_string().contains("let value type mismatch"));
 }

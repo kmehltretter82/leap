@@ -1,0 +1,40 @@
+# Direct-LLVM standalone executable conformance on GitHub's hosted x86-64 runners: compiles and
+# compares `CoreOps`, `CInterop`, `LeanKernelElab`, and `InterpElab` against stock Lean of the
+# branch's pinned version whenever `leap/lean-native` changes.
+name: direct-llvm-exe
+on:
+  pull_request:
+    branches: [main, next]
+    paths:
+      - leap/lean-native/**
+      - leap/lean-rt/**
+      - leap/rust-toolchain.toml
+      - leap/lean-meta/lean-toolchain
+      - .github/workflows/direct-llvm-exe.yml
+permissions:
+  contents: read
+concurrency:
+  group: direct-llvm-exe-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  conformance:
+    name: Actions / direct-llvm-exe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/lean
+      - name: Build and test lean-native
+        run: |
+          cd leap
+          cargo test --release -p lean-native --lib
+          cargo build --release -p lean-native --bin leap-llvm-exe
+      - name: Conformance against stock Lean
+        run: |
+          stock=$(cd leap/lean-meta && lean --print-prefix)
+          bash leap/lean-native/tests/conformance-stock-vs-llvm.sh leap/target/release/leap-llvm-exe "$stock" "$RUNNER_TEMP/direct-llvm-cache"

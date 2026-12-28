@@ -1195,7 +1195,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.mk (path : @&) (mode : FS.Mode) (world)`.
     pub(crate) fn handle_mk(rt, path: Ref, mode: u8, _w: Erased) -> Obj {
-        if mode != 0 { rt.check_reader_side_effect()?; }
+        if mode == 0 { rt.host.before_effect(); } else { rt.check_reader_side_effect()?; }
         use std::os::unix::ffi::OsStrExt;
         let (resolved, redirected) = fs_path!(rt, path);
         let p = match CString::new(resolved.as_os_str().as_bytes()) {
@@ -1444,6 +1444,7 @@ fn ensure_observed_read<H: Host>(
 crate::prim! {
     /// `IO.FS.Handle.read (h : @&) (n : USize)`: at most `n` bytes, none at the end.
     pub(crate) fn read(rt, h: Ref<HandleObj>, n: usize, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             if n == 0 {
                 return ok(byte_array(&[]));
@@ -1501,6 +1502,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.getLine (h : @&)`: the next line with its newline, empty at the end.
     pub(crate) fn get_line(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let fp = Arc::clone(fp);
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1554,6 +1556,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.rewind (h : @&)`.
     pub(crate) fn rewind(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             if st.failed.is_none()
@@ -2169,6 +2172,11 @@ const INTERNAL_CHILD_ENV_STRIP: &[&str] = &[
     "LEAP_NATIVES_CHILD_PATH",
     "LEAP_NATIVES_CHILD_NO_CACHE",
     "LEAP_NATIVES_CHILD_TOOLCHAIN",
+    "LEAP_BUILD_ERROR_FD",
+    "LEAP_KERNEL_CTRL_FD",
+    "LEAP_KERNEL_CANCEL_FD",
+    "LEAP_KERNEL_PANIC_FD",
+    "LEAP_KERNEL_PREDECESSOR_FD",
 ];
 
 fn merge_child_env_vars(

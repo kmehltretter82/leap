@@ -42,22 +42,22 @@ private theorem inductive_unannotated_loop_tok (tok₀ : limits.CancelToken) :
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
       (b4 : Bool) (o3 : Option nbe.Failure) (g : inductive.Gadgets) (ty : U32)
       (gadgets : inductive.Gadgets) (e1 out : U32),
       inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3
-        i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 = Result.ok out →
+        i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 = Result.ok out →
       inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-        (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 = Result.ok out := by
+        (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 = Result.ok out := by
   let target := inductive.unannotated_loop
-  change ∀ t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 out,
+  change ∀ t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 out,
       inductive.unannotated_loop t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3
-        i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 = Result.ok out →
+        i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 = Result.ok out →
       target t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 (withTokenBudget tok₀ b2) a b3
-        i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 = Result.ok out
+        i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 = Result.ok out
   partial_induct inductive.unannotated_loop
-  intro go ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty gadgets e1 out hl
+  intro go ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty gadgets e1 out hl
   dsimp only [target]
   rw [inductive.unannotated_loop.eq_def]
   obtain ⟨sc, hsc, hl⟩ := bind_eq_ok hl
@@ -86,7 +86,7 @@ private theorem inductive_unannotated_loop_tok (tok₀ : limits.CancelToken) :
       cases Result.ok_injective hs2
       change Aeneas.Std.bind (Aeneas.Std.bind (Result.ok _) _) _ = _
       rw [bind_ok, bind_ok]
-      exact ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 g ty g1 e2 out hl
+      exact ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 g ty g1 e2 out hl
   | _ =>
     dsimp only at hs2 ⊢
     cases Result.ok_injective hs2
@@ -124,21 +124,21 @@ private theorem checker_consecutive_tok (tok₀ : limits.CancelToken) (ck : chec
         ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native ck.en.wide_inference ck.en.wide_remaining
         ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit ck.en.budget ck.en.admission
         ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
-        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry ck.en.probe ck.en.aborted
+        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry ck.en.probe ck.en.aborted
         ck.en.failure ck.gadgets i5 = Result.ok out →
       check.Checker.consecutive_loop (withTokenChecker tok₀ ck) vars ck.en.t ck.en.s ck.en.params ck.en.locals
         ck.en.local_binders ck.en.local_infer ck.en.local_eval ck.en.local_values ck.en.scope
         ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native ck.en.wide_inference ck.en.wide_remaining
         ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit (withTokenBudget tok₀ ck.en.budget) ck.en.admission
         ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
-        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry ck.en.probe ck.en.aborted
+        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry ck.en.probe ck.en.aborted
         ck.en.failure ck.gadgets i5 = Result.ok out from this 1#usize b
   let target := check.Checker.consecutive_loop (withTokenChecker tok₀ ck) vars ck.en.t ck.en.s ck.en.params ck.en.locals
     ck.en.local_binders ck.en.local_infer ck.en.local_eval ck.en.local_values ck.en.scope
     ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native ck.en.wide_inference ck.en.wide_remaining
     ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit (withTokenBudget tok₀ ck.en.budget) ck.en.admission
     ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
-        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry ck.en.probe ck.en.aborted
+        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry ck.en.probe ck.en.aborted
     ck.en.failure ck.gadgets
   change ∀ i5 out,
     check.Checker.consecutive_loop ck vars ck.en.t ck.en.s ck.en.params ck.en.locals
@@ -146,7 +146,7 @@ private theorem checker_consecutive_tok (tok₀ : limits.CancelToken) (ck : chec
       ck.en.unsafe_ ck.en.known ck.en.config ck.en.string_expansion_supported ck.en.eager ck.en.native ck.en.wide_inference ck.en.wide_remaining
       ck.en.wanted ck.en.d ck.en.depth ck.en.depth_limit ck.en.budget ck.en.admission
       ck.en.in_whnf ck.en.first_trial_env ck.en.trial_evals
-        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry ck.en.probe ck.en.aborted
+        ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry ck.en.probe ck.en.aborted
       ck.en.failure ck.gadgets i5 = Result.ok out → target i5 = Result.ok out
   partial_induct check.Checker.consecutive_loop
   intro go ih i5 out hl
@@ -186,22 +186,22 @@ private theorem checker_bind_loop0_tok (tok₀ : limits.CancelToken)
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
     (b4 : Bool) (o3 : Option nbe.Failure) (o4 : Option inductive.Gadgets)
     (lambda : Bool) (first last first1 last1 lo : U32) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.ops.range.Range U32))
       (t : term.Terms) (body : U32) (out : term.Terms × U32),
       check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
+        b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
       check.Checker.bind_loop0 (withTokenChecker tok₀ self) iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-        (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out := by
+        (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out := by
   let target := fun iter t body =>
     check.Checker.bind_loop0 (withTokenChecker tok₀ self) iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-      (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda first last first1 last1 lo
+      (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo
   change ∀ iter t body out,
       check.Checker.bind_loop0 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
+        b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
       target iter t body = Result.ok out
   partial_induct check.Checker.bind_loop0
   intro go ih iter t body out hl
@@ -241,21 +241,21 @@ private theorem checker_bind_loop1_tok (tok₀ : limits.CancelToken)
     (region : Option nbe.region.RegionFrame)
     (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
     (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
-    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32))
+    (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global) (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32))
     (o2 : Option U32)
     (b4 : Bool) (o3 : Option nbe.Failure) (lambda : Bool) :
     ∀ (iter : core.iter.adapters.rev.Rev (core.slice.iter.Iter U32))
       (t : term.Terms) (body : U32) (out : term.Terms × U32),
       check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda = Result.ok out →
+        b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda = Result.ok out →
       check.Checker.bind_loop1 (withTokenChecker tok₀ self) iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-        (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda = Result.ok out := by
+        (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda = Result.ok out := by
   let target := fun iter t body =>
     check.Checker.bind_loop1 (withTokenChecker tok₀ self) iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-      (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda
+      (withTokenBudget tok₀ b2) a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda
   change ∀ iter t body out,
       check.Checker.bind_loop1 self iter t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wideInference wideRemaining o1 i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o2 b4 o3 body lambda = Result.ok out →
+        b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 body lambda = Result.ok out →
       target iter t body = Result.ok out
   partial_induct check.Checker.bind_loop1
   intro go ih iter t body out hl
@@ -344,7 +344,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
                   (withTokenChecker tok₀ ck).en.admission (withTokenChecker tok₀ ck).en.in_whnf
                   (withTokenChecker tok₀ ck).en.first_trial_env (withTokenChecker tok₀ ck).en.trial_evals
-                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry
+                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry
                   (withTokenChecker tok₀ ck).en.probe (withTokenChecker tok₀ ck).en.aborted
                   (withTokenChecker tok₀ ck).en.failure (withTokenChecker tok₀ ck).gadgets
                   body1 lambda first last first last lo
@@ -394,7 +394,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
                   (withTokenChecker tok₀ ck).en.admission (withTokenChecker tok₀ ck).en.in_whnf
                   (withTokenChecker tok₀ ck).en.first_trial_env (withTokenChecker tok₀ ck).en.trial_evals
-                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry
+                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry
                   (withTokenChecker tok₀ ck).en.probe (withTokenChecker tok₀ ck).en.aborted
                   (withTokenChecker tok₀ ck).en.failure (withTokenChecker tok₀ ck).gadgets
                   body1 lambda first last first last lo
@@ -476,7 +476,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
                   (withTokenChecker tok₀ ck).en.admission (withTokenChecker tok₀ ck).en.in_whnf
                   (withTokenChecker tok₀ ck).en.first_trial_env (withTokenChecker tok₀ ck).en.trial_evals
-                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry
+                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry
                   (withTokenChecker tok₀ ck).en.probe (withTokenChecker tok₀ ck).en.aborted
                   (withTokenChecker tok₀ ck).en.failure (withTokenChecker tok₀ ck).gadgets
                   body1 lambda first last first last lo
@@ -524,7 +524,7 @@ theorem checker_bind_flat_sim_gen
                   (withTokenChecker tok₀ ck).en.depth_limit (withTokenChecker tok₀ ck).en.budget
                   (withTokenChecker tok₀ ck).en.admission (withTokenChecker tok₀ ck).en.in_whnf
                   (withTokenChecker tok₀ ck).en.first_trial_env (withTokenChecker tok₀ ck).en.trial_evals
-                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.pool_probes ck.en.retry
+                  ck.en.region_at ck.en.region ck.en.dropped_whnf_fps ck.en.region_subst_keys ck.en.closures ck.en.spine_search ck.en.retry
                   (withTokenChecker tok₀ ck).en.probe (withTokenChecker tok₀ ck).en.aborted
                   (withTokenChecker tok₀ ck).en.failure (withTokenChecker tok₀ ck).gadgets
                   body1 lambda first last first last lo

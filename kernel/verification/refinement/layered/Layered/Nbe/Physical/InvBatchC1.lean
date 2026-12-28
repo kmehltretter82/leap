@@ -1,3 +1,4 @@
+import Layered.Nbe.EnvPrimitiveBE
 import Layered.Nbe.Physical.Checkpoint
 import Layered.Nbe.Physical.InvBatchB
 import Layered.Nbe.Physical.KeyEnvFrames
@@ -1355,11 +1356,11 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
       {v4 : alloc.vec.Vec nbe.reduction.Evaluation} {threshold : Usize} {region : Option nbe.region.RegionFrame}
       {fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global}
       {keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global}
-      {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {poolProbes : Bool} {retry : Option (nbe.V × nbe.V × U32)}
+      {closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global} {spineSearch : nbe.SpineSearch} {retry : Option (nbe.V × nbe.V × U32)}
       {o1 : Option U32} {b4 : Bool}
       {oFail : Option nbe.Failure} {root : nbe.V} {res : Bool} {s' : nbe.Store},
       nbe.Engine.closed_loop_loop self todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2
-        a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4 oFail root = ok (res, s') →
+        a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4 oFail root = ok (res, s') →
       (∃ cl0, s = { en₀.s with closed := cl0 }) →
       ClosedListOK (EngineRd en₀) s.closed.val →
       PendingOK (EngineRd en₀) s.closed.val todo.val →
@@ -1368,7 +1369,7 @@ private theorem closed_loop_loop_spec {W G Δ} {en₀ : nbe.Engine}
           (∀ (u : nbe.V), s.closed.val[u.val]? = some (some true) → cl'.val[u.val]? = some (some true)) ∧
           (∀ u d, (u, d) ∈ todo.val → cl'.val[u.val]? = some (some true)))) := by
   partial_induct nbe.Engine.closed_loop_loop
-  intro loop ih todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4 oFail root res s'
+  intro loop ih todo t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4 oFail root res s'
     h hsEq hclOK hpendOK
   obtain ⟨cl0, rfl⟩ := hsEq
   dsimp only at h
@@ -1672,28 +1673,13 @@ theorem Inv.of_closed {W G Δ} {en en' : nbe.Engine} {root : nbe.V} {b : Bool}
 theorem Inv.of_charge_probe {W G Δ} {en en' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     (hinv : Inv W G Δ en) (h : nbe.Engine.charge_probe en = ok (r, en')) :
     EnginePost W G Δ en en' G := by
-  unfold nbe.Engine.charge_probe at h
-  obtain ⟨⟨r1, self1⟩, hhb, h⟩ := bind_eq_ok h
-  have h1 : EnginePost W G Δ en self1 G := hinv.of_heartbeat hhb
-  cases r1 with
-  | Err e =>
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact h1
-  | Ok u =>
-    change (match self1.probe with | none => _ | some left => _) = ok (r, en') at h
-    split at h
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact h1
-    · split at h
-      · obtain ⟨d, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨f, self2⟩, hf, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have h1' : EnginePost W G Δ en { self1 with aborted := true } G :=
-          h1.trans (h1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl h1.inv.trialEvals)
-        exact h1'.trans (EnginePost.of_fail h1'.inv hf)
-      · obtain ⟨i, _, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact h1.trans (h1.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl h1.inv.trialEvals)
+  have he := Layered.Nbe.charge_probe_spec h
+  exact hinv.of_control (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+    (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+    (by rw [he]) (by rw [he]; exact hinv.trialEvals)
+    (by rw [he]) (by rw [he])
+    (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he]) (by rw [he])
+    (by rw [he]; exact .growth (.refl _))
 
 theorem Inv.of_string_expansion_supported {W G Δ} {en en' : nbe.Engine} {b : Bool}
     (hinv : Inv W G Δ en) (h : nbe.Engine.impl.string_expansion_supported en = ok (b, en')) :

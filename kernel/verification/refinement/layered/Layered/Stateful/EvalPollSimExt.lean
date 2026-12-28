@@ -274,18 +274,21 @@ theorem charge_probe_false_poll {en en' : nbe.Engine}
       simp only [hpr] at htail
       by_cases hzero : left = 0#u32
       · simp only [hzero, ↓reduceIte] at htail
-        obtain ⟨d, hd, htail⟩ := bind_eq_ok htail
-        obtain ⟨⟨f, self2⟩, hfail, hok⟩ := bind_eq_ok htail
-        cases Result.ok_injective hok
-        obtain ⟨hft, ht2, henv2, hctx2, hs2, -, -, -, -⟩ := engine_fail_withToken _ hfail
-        refine ⟨fun tok₀ => ?_, ht2.trans ht, henv2.trans henv, hctx2.trans hctx, hs2.trans hs, fun h => ?_⟩
-        · unfold nbe.Engine.charge_probe
-          rw [hhb' tok₀, bind_ok]
-          simp only [Aeneas.Std.uncurry_apply_pair]
-          simp only [withToken, hpr, hzero, ↓reduceIte, hd, bind_ok]
-          have hft' := hft tok₀
-          erw [hft', bind_ok]; rfl
-        · exact absurd (hpr.symm.trans (hrec h).2.2.2) (by simp)
+        obtain ⟨⟨mode, expired⟩, search, htail⟩ := bind_eq_ok htail
+        cases expired
+        all_goals
+          obtain ⟨d, hd, htail⟩ := bind_eq_ok htail
+          obtain ⟨⟨f, self2⟩, hfail, hok⟩ := bind_eq_ok htail
+          cases Result.ok_injective hok
+          obtain ⟨hft, ht2, henv2, hctx2, hs2, -, -, -, -⟩ := engine_fail_withToken _ hfail
+          refine ⟨fun tok₀ => ?_, ht2.trans ht, henv2.trans henv, hctx2.trans hctx, hs2.trans hs, fun h => ?_⟩
+          · unfold nbe.Engine.charge_probe
+            rw [hhb' tok₀, bind_ok]
+            simp only [Aeneas.Std.uncurry_apply_pair]
+            simp only [withToken, hpr, hzero, ↓reduceIte, search, bind_ok, hd, Aeneas.Std.uncurry_apply_pair]
+            have hft' := hft tok₀
+            erw [hft', bind_ok]; rfl
+          · exact absurd (hpr.symm.trans (hrec h).2.2.2) (by simp)
       · simp only [hzero, ↓reduceIte] at htail
         obtain ⟨i, hi, hok⟩ := bind_eq_ok htail
         cases Result.ok_injective hok

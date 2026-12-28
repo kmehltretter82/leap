@@ -354,16 +354,17 @@ def pure_closure(bodies, roots, allowed, methods, label):
 
 def check_site_functions(bodies):
     """Check the dependencies and callers of the whole-function sites.
-    `Store::size` reads capacities and layout for the first pass and the completed job.
+    `Store::size` reads capacities and layout for each discarded pass and the completed job.
     `snapshot::pages::decoded_bytes` reads layout, `String::capacity` and `BigUint::bits`
     through the page records' `decoded_bytes` from `Cache::decode_page`.
     `page_cache::unlock` is the drop of its guard."""
     # A sealed stand-in's value is its `source` definition.
     graph = pure_closure(bodies, ["nbe.Store.size.source"], LAYOUT | CAPACITY, set(), "Store::size")
     for target, expected in (
-        ("nbe.Store.size", ["check.check_declaration_loop", "nbe.Store.finish_job_size"]),
+        ("nbe.Store.size", ["check.rewind_pass", "nbe.Store.finish_job_size"]),
+        ("check.rewind_pass", ["check.check_declaration", "check.check_declaration_loop"]),
         ("nbe.Store.finish_job_size", ["parse.check_one"]),
-        ("nbe.Store.record_first_pass", ["check.check_declaration"]),
+        ("nbe.Store.record_discarded_peak", ["check.check_declaration"]),
     ):
         readers = sorted(name for name, called in graph.items() if target in called)
         if readers != expected:
