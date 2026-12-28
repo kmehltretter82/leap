@@ -438,5 +438,5 @@ fn a_proof_goes_on_in_a_saved_state_with_its_mod_uses() {
 /// if an earlier proof recorded it too.
 #[test]
 fn extra_mod_uses_of_a_replayed_environment() {
-    check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_replayed_environment.lean"))]);
+    check_project(&[("Aeneas", include_str!("../fixtures/extra_mod_uses_replayed_environment.lean"))]);
 }
