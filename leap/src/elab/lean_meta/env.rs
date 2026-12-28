@@ -8484,6 +8484,22 @@ impl CheckedChanges {
     }
 }
 
+/// The states of the module's extensions that no record describes ([`altered`]).
+pub(super) struct CarriedStates {
+    base: ExtensionStates,
+    carried: Shared<rustc_hash::FxHashSet<usize>>,
+}
+
+pub(super) fn carried_states<C: Core>(rt: &Rt<H<C>>) -> CarriedStates {
+    CarriedStates { base: rt.host.exts.base.clone(), carried: rt.host.exts.carried.clone() }
+}
+
+/// Whether Lean code changed the state of an extension since `before` that no record of the module describes.
+pub(super) fn altered<C: Core>(rt: &Rt<H<C>>, before: &CarriedStates) -> bool {
+    let exts = &rt.host.exts;
+    exts.carried.iter().any(|i| !before.carried.contains(i) || before.base.get(i) != exts.base.get(i))
+}
+
 /// The persistent extensions (their names, as strings and owned Lean names) whose states environment `env` has
 /// changed from those of `env0` (both borrowed).
 pub(in crate::elab) fn changed_extensions<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env: Env<'_>) -> R<Vec<(String, State, usize)>> {

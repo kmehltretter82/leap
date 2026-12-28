@@ -728,13 +728,17 @@ impl Job {
         Ok(())
     }
 
-    fn run(&self, rt: &mut Runtime, options: &options::SavedOptions) -> Result<(Output, env::reader::Roots)> {
+    fn run(&self, rt: &mut Runtime, name: Name, options: &options::SavedOptions) -> Result<(Output, env::reader::Roots)> {
         let position = Obj::<Nat>::small(self.frame.position as usize);
         drop(lean_rt::calls::set_command_pos(rt, position, Erased).map_err(|Trap(t)| t)?);
         hygiene::with_quot_scope(self.frame.quotation, || options.with(|| {
+            let states = env::carried_states(rt);
             let e = rt.elab();
             let uses_before = super::proof_uses_len();
             let proof = self.body.run(e).map_err(|x| e.failure_text(x))?;
+            if env::altered(&Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, &states) {
+                proof_child::again_in_place(e.m.st_ref().names.display(name).to_string());
+            }
             // A proof's matcher declarations enter the environment before
             // the enclosing clique registers its recursive tags.
             e.commit_aux_info();
@@ -870,7 +874,7 @@ impl Owner {
             // the driver returns to its publication queue.
             if !proof_child::in_child() { Owners::submit_prefix(rt)?; }
             self.job.setup(rt.elab(), &values).map_err(Trap)?;
-            let (out, roots) = self.job.run(rt, &self.options).map_err(Trap)?;
+            let (out, roots) = self.job.run(rt, self.name, &self.options).map_err(Trap)?;
             // Promote every root before closing the proof's handle
             // frame. Retain the graph as a unit to preserve sharing.
             let roots = Obj::array(roots.into_values().into_iter().map(env::State::into_obj));
@@ -932,6 +936,7 @@ pub(in crate::elab) struct Child {
     own_uses: usize,
     realized: rustc_hash::FxHashSet<Name>,
     kernel: rustc_hash::FxHashSet<Name>,
+    states: env::CarriedStates,
 }
 
 impl Child {
@@ -940,16 +945,17 @@ impl Child {
         e.m.leave_kernel();
         e.m.st.mark_fork();
         drop(observed(e));
-        {
+        let states = {
             let mut layer = Meta::<Native>::enter(e).expect("a proof's runtime");
             let state = layer.rt.shared_ref_state().map(|(state, _)| state.forked()).expect("the module's cells");
             layer.rt.set_shared_refs(state, lean_rt::interp::SharedRefRole::Reader);
-        }
+            env::carried_states(&layer.rt)
+        };
         Self {
             consts: e.effects.consts.len(), entries: e.effects.entries.len(), parser: e.effects.parser.len(),
             commands: e.effects.commands.len(), queue: e.compile_queue.len(), inlines: e.inline_marks.len(),
             implemented: e.implemented_by.len(), own_uses: super::proof_uses_len(), realized: e.unlinted_realizations.clone(),
-            kernel: e.decl_kernel.keys().copied().collect(),
+            kernel: e.decl_kernel.keys().copied().collect(), states,
         }
     }
 
@@ -964,6 +970,7 @@ impl Child {
     }
 
     fn take(&self, e: &mut Elab<Native>, proof: &crate::elab::decl::Elaborated) -> Result<Output> {
+        if env::altered(&Meta::<Native>::enter(e).ok_or("no proof runtime")?.rt, &self.states) { return Err(proof_child::ALTERS.into()); }
         if proof_child::none_answers() { return Err("a test wants the owner to run it".into()); }
         e.effects.consts.drain(..self.consts);
         let own = e.effects.entries.split_off(self.entries);
@@ -1266,6 +1273,9 @@ impl Pending {
     fn publish(&self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>) -> Result<Report> {
         let owner = &*self.owner;
         let reply = owner.reply.take();
+        if reply.as_ref().is_some_and(|r| r.proof.with(|r| matches!(r, Err(why) if why == proof_child::ALTERS))) {
+            proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string());
+        }
         // The proof's value goes to its readers first, or its owner runs it.
         let packet = match reply {
             Some(reply) if !owner.proof.needs_owner() => reply.proof.take().ok().map(|packet| (packet, Arc::clone(&reply.log))),

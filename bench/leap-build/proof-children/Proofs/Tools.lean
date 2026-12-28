@@ -59,3 +59,11 @@ initialize registerBuiltinAttribute {
     match (← getEnv).addDeclCore 0 0 (.thmDecl { t with name := n ++ `twin }) none with
     | .ok env => setEnv env
     | .error e => throwError e.toMessageData (← getOptions) }
+
+/-- What tactics and commands note in the environment. -/
+initialize synced : SimplePersistentEnvExtension Name (List Name) ←
+  registerSimplePersistentEnvExtension { addEntryFn := fun s n => n :: s, addImportedFn := fun _ => [], asyncMode := .sync }
+initialize branched : SimplePersistentEnvExtension Name (List Name) ←
+  registerSimplePersistentEnvExtension { addEntryFn := fun s n => n :: s, addImportedFn := fun _ => [], asyncMode := .local }
+elab "record " n:ident : tactic => modifyEnv fun env => branched.addEntry (synced.addEntry env n.getId) n.getId
+elab "#recorded" : command => do logInfo m!"{synced.getState (← getEnv)} {branched.getState (← getEnv)}"

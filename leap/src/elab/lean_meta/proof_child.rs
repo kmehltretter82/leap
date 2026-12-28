@@ -178,10 +178,13 @@ pub(super) fn note_again(name: &str, linters: bool) {
     });
 }
 
-/// Definitions that the module compiled since the statement of `proof` could have used its code: end the process, and
+/// A child's answer when its proof changed the state of an environment extension, which no packet carries.
+pub(super) const ALTERS: &str = "it changed an environment extension";
+
+/// The module's commands went on without something that they would have from `proof` in place: end the process, and
 /// have the module built again with its proofs in place. The proof gets no child any more.
 pub(super) fn again_in_place(proof: String) -> ! {
-    if in_child() { end(Err("a definition could have used an earlier proof's code".into())) }
+    if in_child() { end(Err("an earlier proof has to run in place".into())) }
     RUNNING.with_borrow(|r| for (pid, pidfd) in r {
         if !recovery::exited(pidfd) { let _ = leap_sys::process::kill_force(*pid, false, true); }
     });

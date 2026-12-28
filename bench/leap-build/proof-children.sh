@@ -28,12 +28,13 @@ project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
 MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain"]
-# Built again in place: a definition could have used the code of a proof that was in a child.
-AGAIN = "Shared"
-MODULES.append(AGAIN)
+# Built again in place, each for one of its proofs: a definition could have used its code, and it notes something in the
+# environment.
+AGAIN = {"Shared": ["kind_le"], "Recorded": ["first_note", "second_note"]}
+MODULES += AGAIN
 
 
-failed, stayed = [], set()
+failed = []
 
 
 def build(keep, every=None):
@@ -55,9 +56,9 @@ def build(keep, every=None):
     result = {"exit": run.returncode, "journal": journal, **{f"messages of {m}": messages[m] for m in MODULES},
               **{f"artifact of {m}": rows[f"Proofs.{m}"].get("artifact") for m in MODULES}}
     log = open(f"{state}/build.log").read()
-    again = "the code of kind_le is not the module's own" in log
-    if again != bool(every or keep and f"{AGAIN}" not in stayed): failed.append(f"{AGAIN} built again: {again} (times {keep}, every {every})")
-    if again: stayed.add(AGAIN)
+    for m, proofs in AGAIN.items():
+        again = [p for p in proofs if f"{p} has to run in the module's process" in log]
+        if len(again) != bool(every or keep): failed.append(f"{m} built again for {again} (times {keep}, every {every})")
     outcomes = {m: tuple(map(int, found)) for m, *found in re.findall(r"^Proofs\.(\w+): proof children: answered=(\d+) again=(\d+) linted=(\d+)", log, re.M)}
     return result, {m: rows[f"Proofs.{m}"].get("proofChildren", 0) for m in MODULES}, run.stdout + run.stderr, outcomes
 
@@ -135,15 +136,15 @@ def one_file():
 failed += [f"{k}:\n--- in place\n{first[k]}\n--- with {what}\n{other[k]}" for what, other in (("children", second), ("every proof in a child", third), ("every proof given back", fourth))
           for k in first if first[k] != other[k]]
 if any(none.values()): failed.append(f"a build without recorded times had children: {none}")
-# The proofs of HiddenAgain are short: they have children only when every proof has.
-idle = [m for m in MODULES if m != AGAIN and not (all_children if m == "HiddenAgain" else children)[m]]
+# The proofs of HiddenAgain are short, and Nested has errors: they have children only when every proof has.
+idle = [m for m in MODULES if m not in AGAIN and not (all_children if m in ("HiddenAgain", "Nested") else children)[m]]
 if idle: failed.append(f"no children in {idle}:\n{log2}")
 if "kernel" not in first["messages of Refused"] or "definitions so far: 2" not in first["messages of Readers"]:
     failed.append(f"unexpected messages:\n{log}")
 # Every child answers, but for the one that crashes, the one that asks the kernel, and the proofs in Outside that write a
 # file or a cell or run a program.
 for m in MODULES:
-    if m == AGAIN: continue
+    if m in AGAIN: continue
     answered, again, _ = outcomes[m]
     crashed = int(m in ("Crash", "Waiting"))
     if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
