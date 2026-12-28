@@ -349,6 +349,8 @@ fn numbered_apart<T>(e: &mut Elab<Native>, f: impl FnOnce(&mut Elab<Native>) -> 
     out
 }
 
+/// Why a proof has to run in place whose replay dropped a module use (`note_dropped_uses`).
+const LACKS_USES: &str = "it left out a module use that an earlier proof has too";
 /// Why a proof with code has to run in place.
 const OVERTAKEN: &str = "a definition after it could have used its code";
 
@@ -458,6 +460,8 @@ struct Effects {
     main: usize,
     /// The module uses among the records that only the proof sees.
     own_uses: Vec<(usize, bool, bool)>,
+    /// The module uses that belong in the proof only if an earlier one recorded them too (`note_dropped_uses`).
+    dropped_uses: Vec<(usize, bool, bool)>,
 }
 
 /// Lean can add a dependency, run a native callback that adds another,
@@ -482,7 +486,7 @@ fn proof_records(e: &mut Elab<Native>) -> Result<Vec<serde_json::Value>> {
 }
 
 impl Effects {
-    fn capture(e: &mut Elab<Native>, main: usize, roots: &mut env::reader::Roots, uses_before: usize) -> Result<Self> {
+    fn capture(e: &mut Elab<Native>, main: usize, roots: &mut env::reader::Roots, uses_before: (usize, usize)) -> Result<Self> {
         e.publish_pending_entries();
         if !e.effects.parser.is_empty() || !e.effects.commands.is_empty() {
             return Err("proof branch produced a frontend command".into());
@@ -536,15 +540,24 @@ impl Effects {
                 inherited: pos.inherited_log.as_ref().map(|l| roots.add(l.0.borrow().erase())),
             })
         }).collect();
-        let own_uses = super::proof_uses_since(uses_before).into_iter().map(|(module, exported, meta)| {
+        let mut packed = |uses: Vec<crate::elab::command_state::ModUse>| uses.into_iter().map(|(module, exported, meta)| {
             terms.names.push(module);
             (terms.names.len() - 1, exported, meta)
-        }).collect();
+        }).collect::<Vec<_>>();
+        let (own_uses, dropped_uses) = { let (own, dropped) = super::proof_uses_since(uses_before); (packed(own), packed(dropped)) };
         let records = proof_records(e)?;
         let declarations = Arc::new(BranchDeclarations {
             terms: BranchTerms::relative(&e.m.st, &terms), entries, records, realizations: Arc::clone(&realized.packet),
         });
-        Ok(Self { realized, compilation, declarations, checks, aux, main, own_uses })
+        Ok(Self { realized, compilation, declarations, checks, aux, main, own_uses, dropped_uses })
+    }
+
+    /// Whether the module has a use by now that the proof dropped for want of it.
+    fn lacks_uses(&self, e: &mut Elab<Native>) -> Result<bool> {
+        if self.dropped_uses.is_empty() { return Ok(false); }
+        let there = e.checked_module_uses(usize::MAX).map_err(|ex| e.failure_text(ex))?;
+        let terms = self.declarations.terms.replay(&mut e.m.st);
+        Ok(self.dropped_uses.iter().any(|&(i, exported, meta)| there.contains(&(terms.names[i], exported, meta))))
     }
 
     fn install(self, e: &mut Elab<Native>, mut lint: Option<&mut PendingCommandLint>, index: usize, owner: &Owner,
@@ -954,7 +967,7 @@ fn observed(e: &mut Elab<Native>) -> command_runtime::Observations {
 /// In a proof's child: how far the lists reached at the fork that the proof extends.
 pub(in crate::elab) struct Child {
     consts: usize, entries: usize, parser: usize, commands: usize, queue: usize, inlines: usize, implemented: usize,
-    own_uses: usize,
+    own_uses: (usize, usize),
     realized: rustc_hash::FxHashSet<Name>,
     kernel: rustc_hash::FxHashSet<Name>,
     states: env::CarriedStates,
@@ -1265,7 +1278,7 @@ impl Output {
         Some(crate::env::ProofValue { value, nested })
     }
 
-    fn capture(e: &mut Elab<Native>, info_epoch: usize, main: usize, uses_before: usize) -> Result<(Self, env::reader::Roots)> {
+    fn capture(e: &mut Elab<Native>, info_epoch: usize, main: usize, uses_before: (usize, usize)) -> Result<(Self, env::reader::Roots)> {
         e.freeze_diagnostics();
         let mut roots = env::reader::Roots::default();
         let effects = Effects::capture(e, main, &mut roots, uses_before)?;
@@ -1327,6 +1340,9 @@ impl Pending {
                 (output, values, None)
             }
         };
+        if output.effects.lacks_uses(e)? {
+            proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), LACKS_USES);
+        }
         let published = numbered_apart(e, |e| output.effects.install(e, lint, self.index, owner, owner.limit, &values))?;
         owner.published.set(true);
         let tasks = output.messages.read(&values)?.snapshot_tasks;

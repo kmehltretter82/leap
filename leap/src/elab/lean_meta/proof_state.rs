@@ -111,7 +111,7 @@ mod tests {
     /// changes, as for the fields above.
     const CELLS: &[(&str, &[(&str, &str)])] = &[
         ("given_back: records and module uses in `Output`", &[
-            ("src/elab/lean_meta.rs", "RECORDS RECORD_REVISION PROOF_USES OWN_USES"),
+            ("src/elab/lean_meta.rs", "RECORDS RECORD_REVISION PROOF_USES OWN_USES DROPPED_USES"),
         ]),
         ("ends: of a running call, declaration, quotation or command, or of the child itself", &[
             ("lean-rt/src/capi.rs", "CURRENT TRAPPED"),

@@ -67,3 +67,11 @@ initialize branched : SimplePersistentEnvExtension Name (List Name) ←
   registerSimplePersistentEnvExtension { addEntryFn := fun s n => n :: s, addImportedFn := fun _ => [], asyncMode := .local }
 elab "record " n:ident : tactic => modifyEnv fun env => branched.addEntry (synced.addEntry env n.getId) n.getId
 elab "#recorded" : command => do logInfo m!"{synced.getState (← getEnv)} {branched.getState (← getEnv)}"
+
+/-- Note that the module needs an import. -/
+elab "use_module " n:ident : tactic => recordExtraModUse n.getId false
+/-- Record a module use, go back to the environment before it, and replay what that changed, as Aesop does. -/
+elab "replay_use " n:ident : tactic => do
+  let old ← getEnv
+  recordExtraModUse n.getId false
+  setEnv (← old.replayConsts old (← getEnv) (skipExisting := true))

@@ -8135,27 +8135,29 @@ fn kernel_check_in<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, lctx: Ref<'_, lean:
 
 // `replayConsts (dest oldEnv newEnv) (skipExisting) (world) : BaseIO Environment` (a `BaseIO` result, so not an
 // `EST.Out`): `dest` at a new constants epoch that sees what `newEnv` sees and `oldEnv` does not, as Aesop's proof
-// extraction carries the constants a rule application added (a realization among them) to the final environment.
+// extraction carries the constants a rule application added (a realization among them) to the final environment. The
+// extensions' changes are replayed also when no constant is new.
 lean_rt::prim! {
     fn replay_consts[C: Core](rt: H<C>, dest: Obj, old_env: Obj, new_env: Obj, _skip_existing: u8, _w: Erased) -> Obj {
         let checked_env = Env::of(dest.borrow())?;
         let (old, new) = (old_env.borrow(), new_env.borrow());
         let exts = &rt.host.exts;
         let (dest_epoch, old_epoch, new_epoch) = (checked_env.epoch(), Env::of(old)?.epoch(), Env::of(new)?.epoch());
+        let mut names: Vec<(usize, Name)> = Vec::new();
         // An environment sees what its ancestors see.
-        if exts.sees_epoch(old_epoch, new_epoch) || exts.sees_epoch(dest_epoch, new_epoch) {
-            return Ok(dest);
-        }
-        let (old, new) = (Env::of(old)?.constants(), Env::of(new)?.constants());
-        let bindings = &constants_ref(new).bindings;
-        let mut names: Vec<(usize, Name)> = bindings.iter()
-            .filter(|&(&n, _)| exts.hidden_at(old, Name(n)))
-            .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new_epoch).map(|b| (b.epoch, Name(n)))).collect();
-        if names.is_empty() {
-            return Ok(dest);
+        if !exts.sees_epoch(old_epoch, new_epoch) && !exts.sees_epoch(dest_epoch, new_epoch) {
+            let (old, new) = (Env::of(old)?.constants(), Env::of(new)?.constants());
+            names.extend(constants_ref(new).bindings.iter()
+                .filter(|&(&n, _)| exts.hidden_at(old, Name(n)))
+                .filter_map(|(&n, b)| b.seen_by(&exts.epochs, new_epoch).map(|b| (b.epoch, Name(n)))));
         }
         names.sort_unstable();
         let names: Vec<Name> = names.into_iter().map(|(_, n)| n).collect();
+        let replays = capture_realization_ext_replays(rt, old_env.borrow(), new_env.borrow())?;
+        if names.is_empty() {
+            note_dropped_uses(rt, checked_env, &replays)?;
+            return apply_realization_ext_replays(rt, dest, &names, &replays);
+        }
         let module = rt.elab().module;
         let installations = installed(rt, names.iter().copied());
         let epoch = rt.host.exts.enter_constants_epoch(module, dest_epoch, &installations);
@@ -8174,12 +8176,25 @@ lean_rt::prim! {
             }
         }
         let out = with_epoch(rt, checked_env, epoch);
-        let replays = capture_realization_ext_replays(rt, old_env.borrow(), new_env.borrow())?;
-        if !replays.is_empty() {
-            return apply_realization_ext_replays(rt, out, &names, &replays);
-        }
-        Ok(out)
+        note_dropped_uses(rt, Env::of(out.borrow())?, &replays)?;
+        apply_realization_ext_replays(rt, out, &names, &replays)
     }
+}
+
+/// `extraModUses`' replay keeps only the uses that the module already has, from an earlier proof. A proof that runs
+/// before an earlier one is taken over doesn't know the uses of that: note those dropped from `replays` onto `env`.
+fn note_dropped_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, replays: &[RealizationExtReplay]) -> R<()> {
+    if rt.elab().async_proof.is_none() || lean_states(env.exts()) { return Ok(()); }
+    for r in replays {
+        let ext = r.ext.borrow();
+        if !record_taker(rt, ext_idx(ext))?.is_some_and(|(_, name)| &*name == EXTRA_MOD_USES) { continue; }
+        let module = env_state(rt, ext, exts_version(env.exts())?, env)?;
+        let mut uses = |state: Ref<'_>| recorded_uses(rt, state).map(|uses| uses.into_iter().map(|(key, _)| key).collect::<Vec<_>>());
+        let (old, new, there) = (uses(r.old_state.borrow())?, uses(r.new_state.borrow())?, uses(module.ref_handle())?);
+        let made = new.len().saturating_sub(old.len());
+        super::note_dropped_uses(new[..made].iter().copied().filter(|key| !there.contains(key)));
+    }
+    Ok(())
 }
 
 /// Captured Lean `EnvExtension.replay?` delta for an extension modified during a realization or replay.
@@ -15606,6 +15621,16 @@ fn proof_extension_state<C: Core>(
     Ok(state)
 }
 
+const EXTRA_MOD_USES: &str = "_private.Lean.ExtraModUses.0.Lean.extraModUses";
+
+/// The entries of `extraModUses`' state `state`, newest first.
+fn recorded_uses<C: Core>(rt: &mut Rt<H<C>>, state: Ref<'_>) -> R<Vec<(crate::elab::command_state::ModUse, Obj)>> {
+    let entries = state.field(1).field(0).downcast::<lean_rt::view::List<lean::ExtraModUse>>().map_err(Trap)?;
+    Ok(entries.iter().map(|e| {
+        ((native_name_ref(&mut rt.host, e.module()), e.is_exported(), e.is_meta()), e.erase().to_owned())
+    }).collect())
+}
+
 /// `extraModUses`' state for a read with `asyncMode := .local`, when it is not the one that the engine's environment
 /// `env` holds: that one also has what the asynchronous proofs of earlier declarations recorded, which in Lean stays in
 /// their own branches until all are joined (`.sync`). So each proof, and what follows it, records its uses again.
@@ -15616,7 +15641,7 @@ fn branch_module_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, mo
     let Some(stamp) = elab.command.mod_uses.proofs_stamp() else { return Ok(None) };
     let proof = elab.async_proof;
     let Some((descr, name)) = record_taker(rt, ext_idx(ext))? else { return Ok(None) };
-    if &*name != "_private.Lean.ExtraModUses.0.Lean.extraModUses" { return Ok(None); }
+    if &*name != EXTRA_MOD_USES { return Ok(None); }
     let whole = env_state(rt, ext, exts_version(env.exts())?, env)?;
     if let Some(last) = &rt.host.exts.branch_module_uses
         && last.stamp == stamp && last.proof == proof && last.whole.ref_handle().addr() == whole.ref_handle().addr()
@@ -15624,16 +15649,10 @@ fn branch_module_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, mo
         return Ok(last.seen.clone());
     }
     let module = env_state(rt, ext, 0, env)?;
-    let mut uses = |state: &State| -> R<Vec<(crate::elab::command_state::ModUse, Obj)>> {
-        let entries = state.ref_handle().field(1).field(0).downcast::<lean_rt::view::List<lean::ExtraModUse>>().map_err(Trap)?;
-        Ok(entries.iter().map(|e| {
-            ((native_name_ref(&mut rt.host, e.module()), e.is_exported(), e.is_meta()), e.erase().to_owned())
-        }).collect())
-    };
     // Newest first. What Lean code added to this very environment comes on top of the module's, and it is its own.
-    let mut entries = uses(&whole)?;
+    let mut entries = recorded_uses(rt, whole.ref_handle())?;
     let own = if whole.ref_handle().addr() == module.ref_handle().addr() { 0 } else {
-        let shared = entries.iter().rev().zip(uses(&module)?.iter().rev()).take_while(|(a, b)| a.0 == b.0).count();
+        let shared = entries.iter().rev().zip(recorded_uses(rt, module.ref_handle())?.iter().rev()).take_while(|(a, b)| a.0 == b.0).count();
         entries.len() - shared
     };
     let count = entries.len();

@@ -433,3 +433,10 @@ fn a_proof_searchs_states_have_their_own_mod_uses() {
 fn a_proof_goes_on_in_a_saved_state_with_its_mod_uses() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_of_a_saved_state.lean"))]);
 }
+
+/// A module use that Lean code replays onto an earlier environment (`Environment.replayConsts`, as Aesop does) stays only
+/// if an earlier proof recorded it too.
+#[test]
+fn extra_mod_uses_of_a_replayed_environment() {
+    check_project(&[("CompPoly", include_str!("../fixtures/extra_mod_uses_replayed_environment.lean"))]);
+}
