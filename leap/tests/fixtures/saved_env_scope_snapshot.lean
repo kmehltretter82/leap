@@ -59,3 +59,68 @@ open Lean Meta PrettyPrinter Elab Command in
     s!"topLive={← fmtIn topLive `mySavedEnvTok2}|" ++
     s!"topTokBefore={hasTok envBefore "mySavedEnvTok2"}|" ++
     s!"topTokLive={hasTok topLive "mySavedEnvTok2"}"
+
+-- 3. Multi-stop lazy catch-up: capture environments across multiple `open`s before ANY scoped
+--    extension read occurs, then inspect all captured environments (exercises >1 stop in `scope_catch_up_to`).
+namespace SavedStopA
+scoped notation "stopTokA" => Nat.zero
+end SavedStopA
+
+namespace SavedStopB
+scoped notation "stopTokB" => Nat.zero
+end SavedStopB
+
+namespace SavedStopC
+scoped notation "stopTokC" => Nat.zero
+end SavedStopC
+
+/--
+info: e0=(false,false,false)|eA=(true,false,false)|eAB=(true,true,false)|eABC=(true,true,true)|after=(false,false,false)
+-/
+#guard_msgs in
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let hasTok (e : Environment) (tok : String) :=
+    (Parser.parserExtension.getState e).tokens.find? tok |>.isSome
+  let triple (e : Environment) :=
+    s!"({hasTok e "stopTokA"},{hasTok e "stopTokB"},{hasTok e "stopTokC"})"
+  let e0 ← getEnv
+  elabCommand (← `(command| section))
+  elabCommand (← `(command| open SavedStopA))
+  let eA ← getEnv
+  elabCommand (← `(command| open SavedStopB))
+  let eAB ← getEnv
+  elabCommand (← `(command| open SavedStopC))
+  let eABC ← getEnv
+  elabCommand (← `(command| end))
+  let eAfter ← getEnv
+  -- First read happens only here, after all scope ops have accumulated across 3 opens and an `end`.
+  IO.println s!"e0={triple e0}|eA={triple eA}|eAB={triple eAB}|eABC={triple eABC}|after={triple eAfter}"
+
+-- 4. Scoped entry added between capture and read: adding a `scoped notation` inside an open
+--    namespace after `eBefore` was captured must not leak into `eBefore`, while `eWithEntry` sees it.
+namespace SavedDynScope
+end SavedDynScope
+
+/--
+info: before=false|withEntry=true|afterClose=false|reopened=true
+-/
+#guard_msgs in
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let hasTok (e : Environment) (tok : String) :=
+    (Parser.parserExtension.getState e).tokens.find? tok |>.isSome
+  let ns := mkIdent `SavedDynScope
+  elabCommand (← `(command| namespace $ns))
+  let eBefore ← getEnv
+  elabCommand (← `(command| scoped notation "dynSavedTok" => Nat.zero))
+  let eWithEntry ← getEnv
+  elabCommand (← `(command| end $ns))
+  let eAfterClose ← getEnv
+  elabCommand (← `(command| open SavedDynScope))
+  let eReopened ← getEnv
+  IO.println <|
+    s!"before={hasTok eBefore "dynSavedTok"}|" ++
+    s!"withEntry={hasTok eWithEntry "dynSavedTok"}|" ++
+    s!"afterClose={hasTok eAfterClose "dynSavedTok"}|" ++
+    s!"reopened={hasTok eReopened "dynSavedTok"}"
