@@ -27,7 +27,7 @@ work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
-MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "HiddenAgain"]
+MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "HiddenAgain"]
 
 
 def build(keep, every=None):

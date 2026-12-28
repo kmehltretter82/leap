@@ -2180,14 +2180,6 @@ impl Exts {
         self.version_object(index)
     }
 
-    /// A version of `states`, made of those of version `from`: Lean code's scopes there are its own too.
-    fn push_version_of(&mut self, from: usize, states: ExtensionStates, scope: usize) -> Obj {
-        let changes = self.scope_changes(from);
-        let version = self.push_version(states, scope);
-        self.set_scope_changes(&version, changes);
-        version
-    }
-
     fn scope_changes(&self, version: usize) -> ScopeChanges {
         if version & realize::FROZEN != 0 { return None; }
         if version == 0 { return self.module_changes.clone(); }
@@ -3709,7 +3701,7 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
     }
     if !changed { return Ok(env.get().to_owned()); }
     let scope = realize::extension_scope(rt, v);
-    let exts = rt.host.exts.push_version_of(v, states, scope);
+    let exts = push_version_of(rt, v, states, scope);
     let base = env.get().field(0);
     let kernel = replace_field(base.field(0), 3, exts);
     Ok(replace_field(env.get(), 0, replace_field(base, 0, kernel)))
@@ -8481,7 +8473,7 @@ impl CheckedChanges {
             states.insert(i, State::of(values[slot].borrow()));
         }
         let scope = realize::extension_scope(rt, v);
-        let extension = rt.host.exts.push_version_of(v, states, scope);
+        let extension = push_version_of(rt, v, states, scope);
         let after = with_env_kernel(&mut rt.host.exts, rt.tasks.owner_id(), before.ref_handle(), |kernel| {
             replace_field(kernel, 3, extension)
         });
@@ -9003,7 +8995,7 @@ fn restore_local_exts_mark<C: Core>(rt: &mut Rt<H<C>>, mark: LocalExtsMark, labe
                 }
             }
             let scope = realize::extension_scope(rt, from);
-            rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version_of(from, states, scope)));
+            rt.host.exts.forwarded_exts = Some(State::from(push_version_of(rt, from, states, scope)));
             any_changed = true;
         }
     }
@@ -9528,6 +9520,27 @@ fn add_record_entries<'r, C: Core>(rt: &mut Rt<H<C>>, p: &State, mut st: Obj, en
 /// The key of the Lean name `n` (borrowed), valid while `n` lives.
 fn name_key(n: Ref<'_>) -> NameKey {
     NameKey::of(n.downcast::<lean::Name>().expect("a name"))
+}
+
+/// A version of `states`, made of those of version `from`: Lean code's scopes there are its own too. The states of the
+/// running context's module take its records when they are read, so they can be behind.
+fn push_version_of<C: Core>(rt: &mut Rt<H<C>>, from: usize, states: ExtensionStates, scope: usize) -> Obj {
+    let mut behind = FxHashMap::default();
+    if from == realize::FROZEN | rt.host.exts.realizations.active() {
+        let module = { let e = rt.elab(); e.m.st_ref().names.module_text(e.module) };
+        let last = super::last_record(&module);
+        let applied: Vec<_> = rt.host.exts.applied.iter()
+            .filter(|&(i, &(_, taken))| taken < last && states.get(i).is_some_and(|s| rt.host.exts.base.get(i) == Some(s)))
+            .map(|(&i, (p, taken))| (i, p.clone(), *taken)).collect();
+        for (i, p, taken) in applied {
+            let bucket = ext_record_bucket_for(rt, i, p.ref_handle());
+            if super::last_record_for_bucket(&module, bucket) > taken { behind.insert(i, taken); }
+        }
+    }
+    let changes = rt.host.exts.scope_changes(from);
+    let version = rt.host.exts.push_marked_version(states, scope, Marks::pinned(super::record_revision(), behind));
+    rt.host.exts.set_scope_changes(&version, changes);
+    version
 }
 
 /// Version `v`, an environment whose Lean code changed the states of some extensions, with the module's records logged
@@ -12591,7 +12604,7 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
             states.insert(*i, rt.host.exts.versions[v - 1][i].clone());
         }
         let scope = realize::extension_scope(rt, from);
-        rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version_of(from, states, scope)));
+        rt.host.exts.forwarded_exts = Some(State::from(push_version_of(rt, from, states, scope)));
         rt.host.exts.clear_envs();
         return Ok(());
     }
@@ -15435,7 +15448,7 @@ fn set_version<C: Core>(rt: &mut Rt<H<C>>, exts: Ref<'_>, ext: Ref<'_>, s: Obj) 
     let scope = realize::extension_scope(rt, v);
     let mut m = if v == 0 || v & (1 << 63) != 0 { ExtensionStates::default() } else { rt.host.exts.versions[v - 1].clone() };
     m.insert(ext_idx(ext), State::from(s));
-    Ok(rt.host.exts.push_version_of(v, m, scope))
+    Ok(push_version_of(rt, v, m, scope))
 }
 
 /// Set an owned extension array, reusing a unique version as Lean's `Array.set` does.

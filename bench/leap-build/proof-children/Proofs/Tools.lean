@@ -28,6 +28,9 @@ elab "read_data" : tactic => do logInfo (← IO.FS.readFile "data.txt")
 elab "echo " s:str : tactic => do
   logInfo (← IO.Process.run { cmd := "echo", args := #["-n", s.getString] })
 
+/-- Run the tactics and go back to the state before them. -/
+elab "peek " ts:tacticSeq : tactic => withoutModifyingState (evalTactic ts)
+
 /-- Elaborate the commands and go back to the environment before them. -/
 elab "nothing_of " "{" cs:command* "}" : command => do
   let saved ← getEnv
