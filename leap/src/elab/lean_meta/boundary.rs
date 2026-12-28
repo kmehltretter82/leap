@@ -411,7 +411,7 @@ pub(super) fn commit_command_aux<C: Core>(rt: &mut Rt<H<C>>, core_ctx: Ref<'_, l
     // The compiler opens its own MetaM while the command may still be elaborating a term.
     // Each queued group already reserved its own declaration generator.
     let saved_ngen = core_ref.with_value(rt, |st| st.aux_decl_n_gen().to_owned());
-    let result = state::isolated(rt, |rt| lean_rt::calls::compile_declarations(rt, inlines.borrow(), impls.borrow(), groups.borrow(), core_ctx, core_ref, Erased));
+    let result = state::isolated(rt, |rt| lean_rt::calls::compile_declarations(rt, inlines.borrow(), impls.borrow(), groups.clone(), core_ctx, core_ref, Erased));
     set_core_decl_ngen(rt, core_ref, saved_ngen)?;
     let result = result?;
     match result.into_result() {
