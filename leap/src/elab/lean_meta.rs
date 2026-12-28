@@ -416,6 +416,8 @@ pub struct MetaHost<C: Core> {
     native_lib: Option<std::path::PathBuf>,
     /// The modules the environment's library has code for but of another image (`LEAP_NATIVE_REPORT`).
     native_stale: Vec<String>,
+    /// Standard grammar closures recognized while registering the builtin parsers.
+    parser_collectors: Option<parser_ext::Collectors>,
     /// The regular `[init]` initializers of each image outside the startup roots' closure ([`STARTUP_ROOTS`]), by
     /// image index: the first import that reaches the image (a module's header, an `importModules` with `loadExts`)
     /// runs them (`env::run_initializers`), as Lean's `runInitAttrs` does at import.
@@ -3101,6 +3103,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         options_memo: FxHashMap::default(),
         native_lib: None,
         native_stale: Vec::new(),
+        parser_collectors: None,
         pending_inits: FxHashMap::default(),
         program_inits: Vec::new(),
         initialized_images: std::sync::Arc::default(),
@@ -3526,7 +3529,9 @@ impl<C: Core> Meta<C> {
             }
             let t = std::time::Instant::now();
             let n = rt.init_order.len();
+            rt.host.parser_collectors = parser_ext::Collectors::lookup(&rt);
             let failed = rt.run_inits();
+            rt.host.parser_collectors = None;
             rt.host.initializer_failures.extend(failed.iter().cloned());
             rt.release_prepared_cache();
             if std::env::var_os("LEAP_TRACE_META").is_some() || crate::cli::is_verbose() {

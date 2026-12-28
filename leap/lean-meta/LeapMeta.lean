@@ -9,6 +9,7 @@ import all Lean.Environment
 import all Lean.CoreM
 import all Lean.ExtraModUses
 import all Lean.Namespace
+import all Lean.Parser.Extension
 import all Lean.Elab.StructInst
 import Lean.Meta.Native
 import Lean.Meta.PPBinder
@@ -2375,6 +2376,18 @@ open Parser in
 /-- The first tokens, registered tokens and syntax kinds of a parser. -/
 def parserInfoParts (p : Parser) : FirstTokens × List Token × Array SyntaxNodeKind :=
   (p.info.firstTokens, p.info.collectTokens [], (p.info.collectKinds {}).foldl (fun ks k _ => ks.push k) #[])
+
+open Parser in
+/-- Register the parser itself with its original collectors. Only the two updates to global tables can use the
+distinct contributions of shared grammar nodes, in the order each collector first encounters them. -/
+def addBuiltinParser (catName declName : Name) (leading : Bool) (p : Parser) (prio : Nat)
+    (tokens : List Token) (kinds : Array (SyntaxNodeKindSet → SyntaxNodeKindSet)) : IO Unit := do
+  let p := evalInsideQuot declName p
+  let categories ← builtinParserCategoriesRef.get
+  let categories ← IO.ofExcept (addParser categories catName declName leading p prio)
+  builtinParserCategoriesRef.set categories
+  builtinSyntaxNodeKindSetRef.modify fun s => kinds.foldl (fun s collect => collect s) s
+  updateBuiltinTokens { p.info with collectTokens := (tokens ++ ·) } declName
 
 open Parser in
 /-- The parser aliases registered by initializers, with the information used by syntax elaboration. -/
