@@ -8,7 +8,7 @@ lean_rt::proof_state! {
     [] Elab<Meta> as Elab;
     given_back:
         m, messages, task_logs, task_had_err_or_sorry, command, effects, compile_queue, inline_marks,
-        implemented_by, aux_decls, unlinted_realizations, branch_realized, decl_kernel, realizations_compiled,
+        implemented_by, aux_decls, unlinted_realizations, branch_realized, decl_kernel, realizations_overtaken,
         new_entries;
     ends:
         reference, task_log_depth, core_msg_base, live_add_decl, commands_running, defer_task_logs,

@@ -4454,27 +4454,27 @@ def install (c : CompilerCaches) (env : Environment) : Environment :=
   let env := Compiler.LCNF.auxDeclCacheExt.toEnvExtension.setState env c.auxDecls
   specExt.setState env c.specializations
 
-/-- `c` with what a realization added to the caches `before` to make `after` (`realizeConst`'s `replay?`), and whether
-`c` has any of it under another name: then the code of the definitions compiled in `c` depends on when the realization
-was compiled. -/
-def replay (c before after : CompilerCaches) : CompilerCaches × Bool :=
+/-- `c` with what a realization added to the caches `before` to make `after` (`realizeConst`'s `replay?`), and the names
+that `c` has for any of it, where they are others: code compiled in `c` uses these, and would use the realization's if
+that had been compiled first. -/
+def replay (c before after : CompilerCaches) : CompilerCaches × List Name :=
   let state {σ} (ext : EnvExtension σ) (get : CompilerCaches → σ) : σ :=
     match ext.replay? with
     | some f => f (get before) (get after) [] (get c)
     | none => get c
-  let other (known : Option Name) (n : Name) := known.any (· != n)
+  let other (known : Option Name) (n : Name) := known.filter (· != n)
   let made := {
     closedTerms := state closedTermCacheExt (·.closedTerms)
     auxDecls := state Compiler.LCNF.auxDeclCacheExt.toEnvExtension (·.auxDecls)
     specializations := state specExt (·.specializations) }
   let fresh {α} (after before : List α) := after.take (after.length - before.length)
-  let collides :=
-    (fresh after.closedTerms.revExprs before.closedTerms.revExprs).any (fun e =>
+  let others :=
+    (fresh after.closedTerms.revExprs before.closedTerms.revExprs).filterMap (fun e =>
       other (c.closedTerms.map.find? e) (after.closedTerms.map.find! e))
-    || (fresh after.auxDecls.1 before.auxDecls.1).any (fun k => other (c.auxDecls.2.find? k) (after.auxDecls.2.find! k))
-    || (fresh after.specializations.state.1 before.specializations.state.1).any (fun e =>
+    ++ (fresh after.auxDecls.1 before.auxDecls.1).filterMap (fun k => other (c.auxDecls.2.find? k) (after.auxDecls.2.find! k))
+    ++ (fresh after.specializations.state.1 before.specializations.state.1).filterMap (fun e =>
       other (c.specializations.state.2.find? e.key) e.declName)
-  (made, collides)
+  (made, others)
 
 end CompilerCaches
 
@@ -4483,9 +4483,20 @@ before Lean compiled it: those of the environment `enableRealizationsForConst` s
 compiles the declaration (`mkMatcherAuxDefinition`). -/
 initialize cachesBefore : IO.Ref (Name × NameMap CompilerCaches) ← IO.mkRef (.anonymous, {})
 
-/-- Whether a realization compiled since this was last cleared made what the caches had under another name
-(`CompilerCaches.replay`). -/
-initialize realizationCollides : IO.Ref Bool ← IO.mkRef false
+/-- The definitions compiled since the statement of the first proof that is unfinished. -/
+initialize overtaking : IO.Ref (Array Name) ← IO.mkRef #[]
+
+/-- Whether the code of one of these would use a realization's, compiled since this was last cleared, if that had been
+compiled first (`CompilerCaches.replay`). -/
+initialize realizationOvertaken : IO.Ref Bool ← IO.mkRef false
+
+/-- Whether the code of `owners`, or of what the compiler made for them, uses any of `names`. -/
+def codeUses (env : Environment) (owners : Array Name) (names : List Name) : Bool :=
+  !owners.isEmpty && !names.isEmpty &&
+  let decls := (IR.declMapExt.getEntries env).filter fun d =>
+    owners.any fun o => (privateToUserName o).isPrefixOf (privateToUserName d.name)
+  let used := IR.collectUsedDecls env decls
+  names.any used.contains
 
 /-- The compiler's caches the module's declarations `names` see as Lean compiles them, now, in `cachesBefore`. -/
 def recordCachesBefore (names : Array Name) : CoreM (NameMap CompilerCaches) := do
@@ -4558,8 +4569,8 @@ def compileRealization (forConst : Name) (names : Array Name) (logErrors : Bool)
   try
     compileDecls names (logErrors := logErrors)
   finally
-    let (replayed, collides) := current.replay saved (.ofEnv (← getEnv))
-    if collides then realizationCollides.set true
+    let (replayed, others) := current.replay saved (.ofEnv (← getEnv))
+    if codeUses (← getEnv) (← overtaking.get) others then realizationOvertaken.set true
     modifyEnv replayed.install
 
 /-- The inline attributes `inlines` (kinds numbered as `InlineAttributeKind`; an attribute application runs the

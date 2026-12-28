@@ -5008,7 +5008,8 @@ fn frontend_cells() -> impl Iterator<Item = &'static str> {
         COMMAND_POS_REF,
         "_private.LeapMeta.0.Leap.frontendProfile",
         "_private.LeapMeta.0.Leap.forwardedLazyInfo",
-        compilation::COLLIDES,
+        compilation::OVERTAKING,
+        compilation::OVERTAKEN,
     ]).chain(COMPILER_CELLS)
 }
 
@@ -8230,10 +8231,9 @@ impl<C: Core> Elab<C> {
         // A non-speculative group has passed addDecl. Its metadata is in force
         // inside compileDecls, even when compilation precedes the end of the command.
         if !matches!(at, CompileAt::Recovery) { self.publish_command_entries(); }
-        for group in groups.iter().filter(|g| g.realized_for.is_some()) {
-            self.realizations_compiled.extend(group.names.iter().map(|&n| (n, self.definitions_compiled)));
-        }
-        self.definitions_compiled += usize::from(groups.iter().any(|g| g.realized_for.is_none()));
+        let realizes = groups.iter().any(|g| g.realized_for.is_some());
+        if realizes { self.note_overtaking()?; }
+        self.definitions_compiled.extend(groups.iter().filter(|g| g.realized_for.is_none()).flat_map(|g| g.names.iter().copied()));
         let start = crate::instr::raw();
         let before = run_instructions::<C>();
         // Under `Elab.async`, `compileDecls` compiles in a snapshot task: its messages come after the command's own, and
@@ -8250,7 +8250,24 @@ impl<C: Core> Elab<C> {
         compile.total += elapsed;
         for i in 0..2 { compile.runs[i] += crate::instr::delta(after[i], before[i]); }
         COMPILE_INSTRUCTIONS.set(compile);
+        if realizes { self.take_overtaken(groups)?; }
         r
+    }
+
+    /// Tell the meta layer which definitions were compiled since the statement of the first unfinished proof.
+    fn note_overtaking(&mut self) -> R<()> {
+        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let from = meta.rt.host.proofs.first_compiled();
+        let names: Vec<_> = from.map_or(Vec::new(), |from| meta.rt.elab().definitions_compiled[from..].to_vec());
+        compilation::set_overtaking(&mut meta.rt, &names).map_err(crate::meta::Ex::error)
+    }
+
+    fn take_overtaken(&mut self, groups: &[super::CompileGroup]) -> R<()> {
+        let Some(mut meta) = Meta::enter(self) else { return Ok(()) };
+        let overtaken = compilation::take_overtaken(&mut meta.rt).map_err(crate::meta::Ex::error)?;
+        drop(meta);
+        if overtaken { self.realizations_overtaken.extend(groups.iter().filter(|g| g.realized_for.is_some()).flat_map(|g| g.names.iter().copied())); }
+        Ok(())
     }
 
     fn lean_meta_compile_go(&mut self, groups: &[super::CompileGroup], inlines: &[(Name, u8, bool)], impls: &[(Name, Name)], at: CompileAt<'_>) -> R<()> {

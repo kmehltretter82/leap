@@ -4132,10 +4132,20 @@ fn bind_constants<C: Core>(rt: &mut Rt<H<C>>, names: impl ExactSizeIterator<Item
         return Ok(None);
     }
     let parent = state_epoch(rt, state);
-    // Every environment sees a constant without a binding, such as one that a child's proof realized: a replay does not
-    // give it one, which the environments of before the replay would not see.
-    let names: Vec<(Name, bool)> = names.filter(|&(n, owns)| owns || rt.host.exts.added_at.get(&n.0).is_some()
-        || state.with_value(rt, |st| constants_ref(Env::lean(st.env()).constants()).bindings.get(&n.0).is_some())).collect();
+    let names: Vec<(Name, bool)> = names.collect();
+    // Every environment sees a constant without a binding, such as one that a child's proof realized. A replay's binding
+    // is from the first epoch, so that the environments of before it still do.
+    let unbound: Vec<Name> = names.iter().filter(|&&(n, owns)| !owns && rt.host.exts.added_at.get(&n.0).is_none()
+        && state.with_value(rt, |st| constants_ref(Env::lean(st.env()).constants()).bindings.get(&n.0).is_none())).map(|&(n, _)| n).collect();
+    if !unbound.is_empty() {
+        let module = rt.elab().module;
+        for (n, at) in installed(rt, unbound) {
+            let exts = &mut rt.host.exts;
+            let newest = exts.newest_epoch();
+            exts.added_at.insert(n.0, Binding { owns_installation: false, ..Binding::new(module, 0, at) }, newest);
+        }
+        rt.host.exts.clear_envs();
+    }
     // The environment has them already (the native elaborator put them there for the same Lean code), at the
     // epochs of their bindings.
     let exts = &rt.host.exts;
@@ -8500,6 +8510,9 @@ pub(super) fn altered<C: Core>(rt: &mut Rt<H<C>>, before: &CarriedStates) -> R<O
     let exts = &rt.host.exts;
     let changed: Vec<usize> = exts.carried.iter().copied().filter(|i| !before.carried.contains(i) || before.base.get(i) != exts.base.get(i)).collect();
     for i in changed {
+        // Opening and closing scopes makes other states of a scoped extension. What a proof leaves are new entries.
+        let entries = |s: Option<&State>| s.map(|s| s.ref_handle().field(1).field(2)).filter(|entries| !entries.is_scalar()).map(|entries| entries.addr());
+        if scoped_descr(rt, i)?.is_some() && entries(before.base.get(&i)) == entries(rt.host.exts.base.get(&i)) { continue; }
         let Some(name) = persistent_ext_name(rt, i)? else { return Ok(Some(format!("extension {i}"))) };
         if !super::record_extension(rt, &name)? { return Ok(Some(name.to_string())); }
     }

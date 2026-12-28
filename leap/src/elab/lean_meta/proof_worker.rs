@@ -364,12 +364,10 @@ impl Compilation {
     fn finish(self, e: &mut Elab<Native>, lint: Option<&mut PendingCommandLint>, terms: &TermRoots, made: &[Const], owner: &Owner) -> Result<()> {
         if self.groups.is_empty() && self.inlines.is_empty() && self.implementations.is_empty() { return Ok(()); }
         // The compiler lets a definition use the code of equal terms in earlier ones. The definitions that the module
-        // compiled since the statement did without this proof's code. A realization's own code is the same whenever it
-        // is compiled (`Leap.compileRealization`), unless a definition was compiled before the module made it itself.
-        let overtaken = e.definitions_compiled > owner.compiled;
-        if overtaken && self.groups.iter().any(|(range, _, _, realized, _)| realized.is_none()
-            || terms.names[range.clone()].iter().any(|n| e.realizations_compiled.get(n).is_some_and(|&at| at > owner.compiled)))
-        {
+        // compiled since the statement did without this proof's. A realization's own code is the same whenever it is
+        // compiled (`Leap.compileRealization`), also where the module made it itself.
+        let overtaken = |e: &Elab<Native>| terms.names.iter().any(|n| e.realizations_overtaken.contains(n));
+        if overtaken(e) || e.definitions_compiled.len() > owner.compiled && self.groups.iter().any(|(_, _, _, realized, _)| realized.is_none()) {
             proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), OVERTAKEN);
         }
         // If two proofs realized the same declaration against the same
@@ -413,10 +411,7 @@ impl Compilation {
         e.inline_marks = marks;
         e.implemented_by = implementations;
         result.map_err(|ex| e.failure_text(ex))?;
-        let mut layer = Meta::<Native>::enter(e).ok_or("no proof runtime")?;
-        let collides = super::compilation::take_collision(&mut layer.rt)?;
-        drop(layer);
-        if overtaken && collides { proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), OVERTAKEN); }
+        if overtaken(e) { proof_child::again_in_place(e.m.st_ref().names.display(owner.name).to_string(), OVERTAKEN); }
         Ok(())
     }
 }
@@ -679,7 +674,7 @@ impl Input {
         let epoch = self.frame.info_epoch;
         let job = Rc::new(Job { frame: self.frame, body });
         let options = options::SavedOptions::capture();
-        let compiled = e.definitions_compiled;
+        let compiled = e.definitions_compiled.len();
         let reply = Arc::new(reply);
         let source = Arc::clone(&reply);
         let proof = Proof::remote(move || source.proof.with(|r| match r {
@@ -693,7 +688,7 @@ impl Input {
         let mut header: Vec<Name> = queued.into_iter().filter(|&n| m.branch_installation(n).is_some()).collect();
         header.extend(m.engine().kernel_pending.iter());
         let owner = Rc::new(Owner {
-            linter_states, name, index, limit, job, compiled, file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
+            linter_states, name, index, limit, job, compiled, published: Default::default(), file: Arc::clone(&lane.file), roots: self.roots, proof: proof.clone(),
             header: header.into(), options, completed: RefCell::default(),
             reply: RefCell::new(Some(reply)),
         });
@@ -785,8 +780,9 @@ struct Owner {
     completed: RefCell<Option<Result<(Output, Vec<Obj>)>>>,
     /// The stateful linters' states at the statement, where the child began.
     linter_states: Option<super::LinterStates>,
-    /// [`Elab::definitions_compiled`] at the statement.
+    /// How many of [`Elab::definitions_compiled`] there were at the statement.
     compiled: usize,
+    published: std::cell::Cell<bool>,
 }
 
 impl Owner {
@@ -1143,6 +1139,12 @@ pub(crate) fn queue(e: &mut Elab<Native>, names: &[Name]) {
 }
 
 impl Owners {
+    /// How many definitions had been compiled at the statement of the first proof whose code the module has not taken
+    /// up yet.
+    pub(super) fn first_compiled(&self) -> Option<usize> {
+        self.jobs.iter().filter_map(Weak::upgrade).filter(|owner| !owner.published.get()).map(|owner| owner.compiled).min()
+    }
+
     fn add(&mut self, owner: &Rc<Owner>) {
         while self.jobs.front().is_some_and(|job| job.strong_count() == 0) { self.jobs.pop_front(); }
         self.jobs.push_back(Rc::downgrade(owner));
@@ -1305,6 +1307,7 @@ impl Pending {
             }
         };
         let published = output.effects.install(e, lint, self.index, owner, owner.limit, &values)?;
+        owner.published.set(true);
         let tasks = output.messages.read(&values)?.snapshot_tasks;
         let trees = output.trees.into_iter().map(|i| values[i].clone().downcast()).collect::<Result<Vec<_>>>()?;
         Ok(Report { finished: Finished { published, log }, tasks, trees, goals_accomplished: output.goals_accomplished })
