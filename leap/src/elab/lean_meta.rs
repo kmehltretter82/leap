@@ -1284,8 +1284,9 @@ thread_local! {
     static PROOF_USES: std::cell::RefCell<rustc_hash::FxHashSet<u64>> = Default::default();
     /// The uses of those entries that this process recorded, in order.
     static OWN_USES: std::cell::RefCell<Vec<super::command_state::ModUse>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// The uses that a replay in a proof dropped because the module didn't have them yet, in order.
-    static DROPPED_USES: std::cell::RefCell<Vec<super::command_state::ModUse>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The uses that replays dropped because the module didn't have them yet, in order, each with the number of constants
+    /// that the module had then.
+    static DROPPED_USES: std::cell::RefCell<Vec<(super::command_state::ModUse, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Only the proof that recorded the module use `key`, just logged, sees it.
@@ -1297,9 +1298,15 @@ pub(in crate::elab) fn note_proof_use(key: super::command_state::ModUse) {
 /// The module uses that proofs recorded for themselves, and those that replays in proofs dropped, in this process since
 /// their numbers were `before`.
 pub(in crate::elab) fn proof_uses_since(before: (usize, usize)) -> (Vec<super::command_state::ModUse>, Vec<super::command_state::ModUse>) {
-    (OWN_USES.with_borrow(|s| s.get(before.0..).unwrap_or_default().to_vec()), DROPPED_USES.with_borrow(|s| s.get(before.1..).unwrap_or_default().to_vec()))
+    (OWN_USES.with_borrow(|s| s.get(before.0..).unwrap_or_default().to_vec()), DROPPED_USES.with_borrow(|s| s.get(before.1..).unwrap_or_default().iter().map(|&(key, _)| key).collect()))
 }
-fn note_dropped_uses(uses: impl Iterator<Item = super::command_state::ModUse>) { DROPPED_USES.with_borrow_mut(|s| s.extend(uses)); }
+fn note_dropped_uses(uses: impl Iterator<Item = super::command_state::ModUse>, constants: usize) {
+    DROPPED_USES.with_borrow_mut(|s| s.extend(uses.map(|key| (key, constants))));
+}
+/// Whether a replay after the declaration at `index` dropped the use `key`.
+fn dropped_after(key: super::command_state::ModUse, index: usize) -> bool {
+    DROPPED_USES.with_borrow(|s| s.iter().any(|&(k, constants)| k == key && index < constants))
+}
 pub(in crate::elab) fn proof_uses_len() -> (usize, usize) { (OWN_USES.with_borrow(Vec::len), DROPPED_USES.with_borrow(Vec::len)) }
 
 fn push_record(module: String, rec: &crate::record::Record, layer: crate::record::RecordLayer) -> std::sync::Arc<Logged> {

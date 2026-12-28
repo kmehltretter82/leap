@@ -28,3 +28,9 @@ theorem third : True := by
 theorem fourth : True := by
   use_module Init.Data.Array.Basic
   trivial
+
+/-- On the main branch too. -/
+def fifth : Nat := by
+  replay_use Init.Data.Array.Basic
+  replay_use Init.Data.Option.Basic
+  exact 0

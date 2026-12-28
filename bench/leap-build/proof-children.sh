@@ -29,8 +29,8 @@ state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
 MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain"]
 # Built again in place, each for one of its proofs: a definition could have used its code, it notes something in the
-# environment, and it left out a module use that an earlier proof has too.
-AGAIN = {"Shared": ["kind_le"], "Recorded": ["first_note", "second_note"], "Uses": ["replays_lists"]}
+# environment, it left out a module use that an earlier proof has too, and a definition did so for a use of the proof.
+AGAIN = {"Shared": ["kind_le"], "Recorded": ["first_note", "second_note"], "Uses": ["replays_lists"], "Dropped": ["uses_options"]}
 MODULES += AGAIN
 
 
@@ -58,8 +58,8 @@ def build(keep, every=None):
     log = open(f"{state}/build.log").read()
     for m, proofs in AGAIN.items():
         again = [p for p in proofs if f"{p} has to run in the module's process (" in log]
-        # With the recorded times, the earlier proof can be taken over before the later one begins.
-        if m == "Uses" and keep and not every: continue
+        # With the recorded times, the earlier proof can be taken over before what follows begins.
+        if m in ("Uses", "Dropped") and keep and not every: continue
         if len(again) != bool(every or keep): failed.append(f"{m} built again for {again} (times {keep}, every {every})")
     outcomes = {m: tuple(map(int, found)) for m, *found in re.findall(r"^Proofs\.(\w+): proof children: answered=(\d+) again=(\d+) linted=(\d+)", log, re.M)}
     return result, {m: rows[f"Proofs.{m}"].get("proofChildren", 0) for m in MODULES}, run.stdout + run.stderr, outcomes

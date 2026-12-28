@@ -351,6 +351,8 @@ fn numbered_apart<T>(e: &mut Elab<Native>, f: impl FnOnce(&mut Elab<Native>) -> 
 
 /// Why a proof has to run in place whose replay dropped a module use (`note_dropped_uses`).
 const LACKS_USES: &str = "it left out a module use that an earlier proof has too";
+/// The same for a proof with a module use that something after it, in the module's process, dropped.
+const DROPPED_AFTER: &str = "something after it left out a module use that it has too";
 /// Why a proof with code has to run in place.
 const OVERTAKEN: &str = "a definition after it could have used its code";
 
@@ -641,6 +643,9 @@ impl Effects {
             }
             if let Record::ExtraModUse { module, exported, meta } = record {
                 let key = (module, exported, meta);
+                if super::dropped_after(key, index) {
+                    proof_child::again_in_place(e.m.st_ref().names.display(name).to_string(), DROPPED_AFTER);
+                }
                 let Some(i) = own_uses.iter().position(|&used| used == key) else {
                     // The rest of the file sees what a realization recorded.
                     e.m.log_entry(&record);

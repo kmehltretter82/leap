@@ -8319,10 +8319,10 @@ lean_rt::prim! {
     }
 }
 
-/// `extraModUses`' replay keeps only the uses that the module already has, from an earlier proof. A proof that runs
-/// before an earlier one is taken over doesn't know the uses of that: note those dropped from `replays` onto `env`.
+/// `extraModUses`' replay keeps only the uses that the module already has, from an earlier proof. Before an earlier proof
+/// is taken over, its uses aren't known: note those dropped from `replays` onto `env`.
 fn note_dropped_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, replays: &[RealizationExtReplay]) -> R<()> {
-    if rt.elab().async_proof.is_none() || lean_states(env.exts()) { return Ok(()); }
+    if lean_states(env.exts()) { return Ok(()); }
     for r in replays {
         let ext = r.ext.borrow();
         if !record_taker(rt, ext_idx(ext))?.is_some_and(|(_, name)| &*name == EXTRA_MOD_USES) { continue; }
@@ -8330,7 +8330,7 @@ fn note_dropped_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, replays: &[Realiz
         let mut uses = |state: Ref<'_>| recorded_uses(rt, state).map(|uses| uses.into_iter().map(|(key, _)| key).collect::<Vec<_>>());
         let (old, new, there) = (uses(r.old_state.borrow())?, uses(r.new_state.borrow())?, uses(module.ref_handle())?);
         let made = new.len().saturating_sub(old.len());
-        super::note_dropped_uses(new[..made].iter().copied().filter(|key| !there.contains(key)));
+        super::note_dropped_uses(new[..made].iter().copied().filter(|key| !there.contains(key)), rt.elab().m.env.len());
     }
     Ok(())
 }
