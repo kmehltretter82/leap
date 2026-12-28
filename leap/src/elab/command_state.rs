@@ -253,6 +253,40 @@ pub struct CommandRoots {
     pub(super) realizations_of: PersistentMap<Name, Vec<Name>>,
 }
 
+/// What the environment of a proof's branch has for itself: the module's gets the proof's constants, but neither their
+/// realization contexts nor the equation theorems the proof looked up.
+pub(super) struct BranchOnly {
+    realizations_enabled: PersistentMap<Name, RealizationsEnabled>,
+    realization_env_len: PersistentMap<Name, usize>,
+    realization_offsets: PersistentMap<Name, (usize, usize)>,
+    equation_views: predef::EquationViews,
+    eqn_thm_owner: PersistentMap<Name, Name>,
+    unsafe_cliques: PersistentSet<Name>,
+}
+
+impl CommandRoots {
+    pub(super) fn branch_only(&self) -> BranchOnly {
+        BranchOnly {
+            realizations_enabled: self.realizations_enabled.clone(),
+            realization_env_len: self.realization_env_len.clone(),
+            realization_offsets: self.realization_offsets.clone(),
+            equation_views: self.equation_views.clone(),
+            eqn_thm_owner: self.eqn_thm_owner.clone(),
+            unsafe_cliques: self.unsafe_cliques.clone(),
+        }
+    }
+
+    pub(super) fn leave_branch(&mut self, before: BranchOnly) {
+        let BranchOnly { realizations_enabled, realization_env_len, realization_offsets, equation_views, eqn_thm_owner, unsafe_cliques } = before;
+        self.realizations_enabled = realizations_enabled;
+        self.realization_env_len = realization_env_len;
+        self.realization_offsets = realization_offsets;
+        self.equation_views = equation_views;
+        self.eqn_thm_owner = eqn_thm_owner;
+        self.unsafe_cliques = unsafe_cliques;
+    }
+}
+
 /// The realization contexts of the constants of one name.
 #[derive(Clone)]
 pub(super) struct RealizationsEnabled {

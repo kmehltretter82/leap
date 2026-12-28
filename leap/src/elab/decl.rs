@@ -2411,6 +2411,7 @@ impl<C: Core> Elab<C> {
         let matchers = self.module_matchers.len();
         let saved_namespaces = fork.then(|| self.command.file_namespaces.clone());
         let saved_scope = fork.then(|| self.command.scope.clone());
+        let branch_only = fork.then(|| self.command.branch_only());
         let (parser, syntax) = (self.effects.parser.len(), self.syntax_mark());
         let lean_scopes = if fork { self.lean_scopes_mark() } else { 0 };
         let lean_branch_exts = if fork { self.proof_branch_exts_mark() } else { None };
@@ -2524,6 +2525,9 @@ impl<C: Core> Elab<C> {
             self.truncate_module_lists(self.aux_decls.len(), aux_lemmas, matchers);
             if let Some(ns) = saved_namespaces {
                 self.command.file_namespaces = ns;
+            }
+            if let Some(before) = branch_only {
+                self.command.leave_branch(before);
             }
             if let Some(mark) = lean_branch_exts {
                 self.restore_proof_branch_exts(mark);

@@ -7,9 +7,9 @@ theorem matched (n : Nat) : 0 ≤ n := by
     | 0 => Nat.le_refl 0
     | k + 1 => Nat.zero_le (k + 1)
 
-#check @matched.match_1
-#check @matched.match_1.splitter
-#check @matched.match_1.eq_1
+#check @matched.match_1_1
+#check @matched.match_1_1.splitter
+#check @matched.match_1_1.eq_1
 #print axioms matched
 
 open Lean Elab Command in
