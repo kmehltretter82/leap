@@ -27,7 +27,7 @@ work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
-MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain"]
+MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain", "Discarded"]
 # Built again in place, each for one of its proofs: a definition could have used its code, it notes something in the
 # environment, it left out a module use that an earlier proof has too, and a definition did so for a use of the proof.
 AGAIN = {"Shared": ["kind_le"], "Recorded": ["first_note", "second_note"], "Uses": ["replays_lists"], "Dropped": ["uses_options"]}

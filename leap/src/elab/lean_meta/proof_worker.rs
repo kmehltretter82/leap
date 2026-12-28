@@ -283,7 +283,9 @@ impl Realized {
         Ok(Published { constants: made, reused, no_index: Vec::new(), records: Vec::new() })
     }
 
-    fn install(self, e: &mut Elab<Native>, mut lint: Option<&mut PendingCommandLint>, terms: &TermRoots, values: &[Obj]) -> Result<()> {
+    /// `installed`: the realizations that the module didn't have before this proof.
+    fn install(self, e: &mut Elab<Native>, mut lint: Option<&mut PendingCommandLint>, terms: &TermRoots, values: &[Obj],
+        installed: &rustc_hash::FxHashSet<Name>) -> Result<()> {
         use crate::elab::{Realization, RealizationRecord};
         for (i, branch, private) in self.names {
             let n = terms.names[i];
@@ -295,11 +297,12 @@ impl Realized {
             for command in std::iter::once(&mut e.command).chain(lint.as_deref_mut().map(|l| &mut l.command)) {
                 // A memo survives backtracking independently of branch
                 // membership. Replaying a dropped installation in a proof
-                // makes it visible on that proof's branch alone.
+                // makes it visible on that proof's branch alone. So does
+                // making one again that an `example` discarded.
                 let dropped = command.dropped_realized.remove(&n).is_some();
                 let held = command.held_realizations.remove(&n).is_some();
                 let on_main = command.main_projections.remove(&n).is_some() || (!dropped && !held
-                    && !command.async_realized.contains(&n)
+                    && !command.async_realized.contains(&n) && !installed.contains(&n)
                     && (command.realized_by.contains_key(&n) || command.realized_consts.contains(&n)));
                 if on_main { continue; }
                 command.async_realized.insert(n);
@@ -566,6 +569,7 @@ impl Effects {
         limit: crate::kernel::worker::CheckLimit, values: &[Obj]) -> Result<Published> {
         let name = owner.name;
         let Published { mut constants, reused, mut no_index, mut records } = self.realized.install_constants(e)?;
+        let realized = constants.iter().map(|c| c.name).collect();
         let terms = self.declarations.terms.replay(&mut e.m.st);
         constants.reserve(self.aux.len() + 1);
         let mut aux = self.declarations.entries.iter().zip(self.aux);
@@ -621,7 +625,7 @@ impl Effects {
         };
         place_checks(checks, self.checks, &terms.names, values)?;
         let mut own_uses: Vec<_> = self.own_uses.iter().map(|&(i, exported, meta)| (terms.names[i], exported, meta)).collect();
-        self.realized.install(e, lint.as_deref_mut(), &terms, values)?;
+        self.realized.install(e, lint.as_deref_mut(), &terms, values, &realized)?;
         let branch: std::sync::Arc<[Name]> = constants.iter().map(|c| c.name).collect();
         e.command.proof_branches.insert(name, branch.clone());
         if let Some(lint) = &mut lint { lint.command.proof_branches.insert(name, branch); }
