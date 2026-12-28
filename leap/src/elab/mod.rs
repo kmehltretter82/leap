@@ -3667,7 +3667,7 @@ pub(in crate::elab) struct RealizationStart {
 }
 
 /// A memoized realization whose branch left the environment. Its declaration and compiler work return together on the
-/// first kept replay. The kernel keeps its check until the module ends (`BuildKernel::keep_module`).
+/// first kept replay, and so does its place among the kernel's checks.
 #[derive(Clone, Default)]
 pub(in crate::elab) struct HeldRealization {
     consts: Vec<crate::env::Const>,
@@ -3745,6 +3745,7 @@ impl<C: Core> Elab<C> {
         if !held.aux_decls.is_empty() {
             self.m.retract_pending_decide(&[n]);
         }
+        if !held.consts.is_empty() { self.m.withdraw_check(n); }
         if !(held.consts.is_empty() && held.aux_decls.is_empty() && held.aux_lemmas.is_empty() && held.matchers.is_empty()
             && held.compile.is_empty() && held.inlines.is_empty() && held.implementations.is_empty())
             || !self.command.held_realizations.contains_key(&n)
@@ -3897,6 +3898,7 @@ impl<C: Core> Elab<C> {
                     }
                 }
                 self.effects.consts.extend(held.consts);
+                self.m.queue_check(n);
             }
             if restore_aux { self.aux_decls.extend(held.aux_decls); }
             if !self.module_aux_lemmas.iter().any(|l| l.name == n) { self.module_aux_lemmas.extend(held.aux_lemmas); }

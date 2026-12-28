@@ -322,6 +322,10 @@ pub trait Core: 'static {
     fn check_staged_declaration_batch(&mut self, prefix: &[(Const, crate::kernel::worker::CheckLimit)], cs: &[&Const], mutual: bool, limits: &crate::kernel::worker::Limits) -> R<()>;
     /// Take back declarations `check_declarations` checked that will not be published.
     fn retract_declarations(&mut self, names: &[Name]) -> R<()>;
+    /// Installed constant `name` leaves the module's lists for now: the kernel takes its check back.
+    fn withdraw_check(&mut self, name: Name);
+    /// Installed constant `name` is in the module's lists again: the kernel checks it with the next declarations.
+    fn queue_check(&mut self, name: Name);
     /// The current module's constants `names`, which Lean code that went back from their environments declares again:
     /// the kernel takes them back and does not check them, the native index keeping them for the environments that
     /// have them.
@@ -1404,6 +1408,16 @@ impl Core for Meta {
             kernel.park(retracted.into_iter().filter(|installation| !names.contains(&installation.name)));
         }
         Ok(())
+    }
+    fn withdraw_check(&mut self, name: Name) {
+        if let Some(i) = self.kernel_pending.iter().rposition(|&n| n == name) {
+            self.kernel_pending.remove(i);
+        } else {
+            self.retract_declarations(&[name]).expect("take a check back");
+        }
+    }
+    fn queue_check(&mut self, name: Name) {
+        if self.kernel.is_some() && !self.kernel_pending.contains(&name) { self.kernel_pending.push(name); }
     }
     fn supersede_consts(&mut self, names: &[Name]) -> R<()> {
         let pending = names.iter().filter(|&name| self.kernel_pending.contains(name)).filter_map(|&name| {

@@ -257,6 +257,7 @@ impl Realized {
                 {
                     replayed.push(c.name);
                     made.push(e.adopt_realized_const(&c, export).map_err(|ex| e.failure_text(ex))?);
+                    e.m.queue_check(c.name);
                     continue;
                 }
                 // One that only an import has is adopted below.
