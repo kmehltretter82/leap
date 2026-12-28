@@ -1,23 +1,34 @@
 //! A kernel image as a pack carries it (`kernel.slim`): each section without the prefix it shares with the same section
 //! of a base image, the toolchain set's kernel image, which a consumer of the same binary has, and the rest of each
-//! section byte-transposed by its records where that compresses better; the bytes outside the sections (the header and
+//! section byte-transposed by its records where that compresses better, the registry by its columns
+//! ([`super::columns::encode_registry`]) and the terms by theirs ([`super::columns::encode_terms`]); the bytes outside the sections (the header and
 //! the sections' padding) as they are. [`rebuild`] makes the image again over the same base, which its BLAKE3 names, and
 //! checks the image's BLAKE3.
 //!
 //! The file, little-endian: `MAGIC`, the base's and the image's BLAKE3, the image's length, the number of sections,
 //! then per section its offset in the image, its length, its record width, its offset in the base, the length of the
-//! prefix taken from there and whether the rest is transposed; then the bytes outside the sections in order, then each
+//! prefix taken from there, the form of the rest and its length in the file; then the bytes outside the sections in order, then each
 //! section's rest in order.
 
 use std::io::Write;
 use std::path::Path;
 
-const MAGIC: &[u8; 16] = b"leap-slim-image1";
+const MAGIC: &[u8; 16] = b"leap-slim-image2";
 /// A flat kernel image's envelope (`kernel/src/flat.rs`): its magic, then its version, hash name, fingerprint, length,
 /// stamp, declaration count, section count and file length, then a directory of `(id, width, count, offset)` words.
 const IMAGE_MAGIC: &[u8; 8] = b"leapbase";
 const DIRECTORY: usize = 88;
 const SECTION_COUNT: usize = 72;
+/// The forms of a section's rest: as it is, byte-transposed, or the registry's or the terms' columns.
+const PLAIN: usize = 0;
+const TRANSPOSED: usize = 1;
+const REGISTRY: usize = 2;
+const TERMS: usize = 3;
+/// The places in the directory of the registry and the terms (`BOOTSTRAP` and `PACKED_NODES` in `kernel/src/flat.rs`,
+/// counted from 0), and the size of a term's row.
+const REGISTRY_SECTION: usize = 19;
+const TERMS_SECTION: usize = 0;
+const TERM: usize = 16;
 /// The bytes a section's rest is written out in.
 const CHUNK: usize = 1 << 20;
 
@@ -56,7 +67,7 @@ fn sections(image: &[u8]) -> Result<Vec<Section>, String> {
 }
 
 /// The records of `bytes` (of `width` bytes each) byte-transposed: every record's first byte, then every second byte, ...
-fn transposed(bytes: &[u8], width: usize) -> Vec<u8> {
+fn transpose(bytes: &[u8], width: usize) -> Vec<u8> {
     let n = bytes.len() / width;
     let mut out = Vec::with_capacity(bytes.len());
     for j in 0..width {
@@ -86,19 +97,31 @@ pub(crate) fn write(image: &[u8], base: &[u8], out: &mut impl Write) -> Result<(
     if own.len() != theirs.len() { return Err("the image and the toolchain image have different sections".into()); }
     let mut entries = Vec::with_capacity(own.len());
     let mut rests = Vec::with_capacity(own.len());
-    for (s, b) in own.iter().zip(&theirs) {
+    for (k, (s, b)) in own.iter().zip(&theirs).enumerate() {
         let (mine, from) = (&image[s.offset..s.offset + s.len], &base[b.offset..b.offset + b.len]);
+        if let Some(columns) = (k == REGISTRY_SECTION).then(|| super::columns::encode_registry(mine)).flatten() {
+            entries.push([s.offset, s.len, s.width, b.offset, 0, REGISTRY, columns.len()]);
+            rests.push(columns);
+            continue;
+        }
         let common = mine.iter().zip(from).take_while(|(x, y)| x == y).count();
         let shared = if s.width == b.width { common - common % s.width } else { 0 };
         let rest = &mine[shared..];
-        let swap = s.width > 1 && !rest.is_empty() && {
-            let t = transposed(rest, s.width);
+        let terms = (k == TERMS_SECTION && s.width == TERM).then(|| u32::try_from(shared / TERM).ok()).flatten()
+            .and_then(|first| super::columns::encode_terms(mine, first));
+        if let Some(columns) = terms {
+            entries.push([s.offset, s.len, s.width, b.offset, shared, TERMS, columns.len()]);
+            rests.push(columns);
+            continue;
+        }
+        let transposed = s.width > 1 && !rest.is_empty() && {
+            let t = transpose(rest, s.width);
             let better = compressed_size(&t)? < compressed_size(rest)?;
             if better { rests.push(t); }
             better
         };
-        if !swap { rests.push(rest.to_vec()); }
-        entries.push([s.offset, s.len, s.width, b.offset, shared, usize::from(swap)]);
+        if !transposed { rests.push(rest.to_vec()); }
+        entries.push([s.offset, s.len, s.width, b.offset, shared, if transposed { TRANSPOSED } else { PLAIN }, rest.len()]);
     }
     let mut by_offset: Vec<Section> = own.clone();
     by_offset.sort_by_key(|s| s.offset);
@@ -140,7 +163,7 @@ pub(crate) fn rebuild(slim: &[u8], base: &[u8], out: &mut impl Write) -> Result<
     let count = word(take(8)?)?;
     let mut entries = Vec::with_capacity(count.min(1 << 16));
     for _ in 0..count {
-        let mut e = [0usize; 6];
+        let mut e = [0usize; 7];
         for v in &mut e { *v = word(take(8)?)?; }
         entries.push(e);
     }
@@ -150,8 +173,9 @@ pub(crate) fn rebuild(slim: &[u8], base: &[u8], out: &mut impl Write) -> Result<
     order.sort_by_key(|&k| entries[k][0]);
     let mut rests = Vec::with_capacity(entries.len());
     for e in &entries {
-        let [_, size, _, _, shared, _] = *e;
-        rests.push(take(size.checked_sub(shared).ok_or("a prefix longer than its section")?)?);
+        let [_, size, _, _, shared, form, len] = *e;
+        if matches!(form, PLAIN | TRANSPOSED) && size.checked_sub(shared) != Some(len) { return Err("a rest of another length than its section's".into()); }
+        rests.push(take(len)?);
     }
     if at != slim.len() { return Err("trailing bytes".into()); }
     let mut hasher = blake3::Hasher::new();
@@ -161,15 +185,15 @@ pub(crate) fn rebuild(slim: &[u8], base: &[u8], out: &mut impl Write) -> Result<
     };
     let (mut written, mut from_outside) = (0usize, 0usize);
     for k in order {
-        let [offset, size, width, base_offset, shared, swap] = entries[k];
+        let [offset, size, width, base_offset, shared, form, _] = entries[k];
         let gap = offset.checked_sub(written).ok_or("overlapping sections")?;
         put(outside.get(from_outside..from_outside + gap).ok_or("a truncated slim image")?)?;
         from_outside += gap;
         put(base.get(base_offset..base_offset.checked_add(shared).ok_or("out of range")?).ok_or("a prefix outside the toolchain image")?)?;
         let rest = rests[k];
-        match swap {
-            0 => put(rest)?,
-            1 => {
+        match form {
+            PLAIN => put(rest)?,
+            TRANSPOSED => {
                 if width == 0 || rest.len() % width != 0 { return Err("a transposed section of partial records".into()); }
                 let n = rest.len() / width;
                 let mut buf = Vec::with_capacity(CHUNK);
@@ -179,6 +203,8 @@ pub(crate) fn rebuild(slim: &[u8], base: &[u8], out: &mut impl Write) -> Result<
                 }
                 put(&buf)?;
             }
+            REGISTRY => super::columns::decode_registry(rest, size, &mut put)?,
+            TERMS => super::columns::decode_terms(rest, u32::try_from(shared / TERM).map_err(|_| "a term out of range")?, &mut put)?,
             _ => return Err("an unknown section form".into()),
         }
         written = offset + size;
