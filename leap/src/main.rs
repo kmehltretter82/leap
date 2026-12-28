@@ -36,6 +36,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     cli::configure_release_env();
+    // The kernel's worker reports to the process that started it.
+    if std::env::args_os().nth(1).is_none_or(|command| command != "kernel-worker") { leap_sys::mmap::end_at_limit(build::partial::at_limit); }
     stack::run(command)
 }
 
@@ -102,7 +104,7 @@ fn command() {
             };
             tactic_dump::init(&build::layout::source(p(2), &args[8]), p(7), args[9].parse().expect("START"), args[10].parse().expect("END"), traces);
             let targets = build::Targets { only: args[8..9].to_vec(), parser_bootstrap: bootstrap, lake_workspace: None, toolchain: false,
-                header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None };
+                header_references: false, startup_only: false, run_main: None, app_path: None, lean_file: None, file_name: None, json_messages: None, no_user_cache: false, dynlibs: Vec::new(), check_only: false };
             let (inputs, _) = build::Inputs::parse(&args[2..]);
             build::driver::build(&inputs, p(7), &targets);
         }
@@ -150,6 +152,7 @@ fn command() {
                 std::process::exit(1);
             }
         }
+        Some("artifact-changes") => build::changes::command(),
         Some("cache-identity") => std::process::exit(cli::cache_identity_command()),
         Some("compare-artifacts") => {
             assert_eq!(args.len(), 8, "compare-artifacts SET STATUS STOCK_EXPORT STOCK_META STOCK_PARSE OUT");
