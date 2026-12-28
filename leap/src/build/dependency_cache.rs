@@ -386,6 +386,14 @@ impl Staged {
         self.artifacts.iter().map(|a| a.module.as_str())
     }
 
+    /// The roots of the closure that the derived files are of, when they are staged.
+    pub(crate) fn derived_roots(&self) -> Option<&[String]> {
+        match &self.derived {
+            DerivedDownload::Staged(refs, ..) => Some(&refs.roots),
+            _ => None,
+        }
+    }
+
     /// Admit the packs' artifacts into the user's cache `cache`, which content-addresses them: refused whole, none
     /// entering, when one is of a module that `owns` does not hold, its caller's of the manifest's package. The cache
     /// takes an artifact's prefix with its record, which it checks no further than its hash binds it, from the manifest of
@@ -410,6 +418,7 @@ impl Staged {
         }
         admit_entries(&self.entries, &self.staging.join("files"), cache)?;
         // The marker names the manifest and the artifacts it brought, which `get --full` completes.
+        super::partial::step(false)?;
         let artifacts: String = self.artifacts.iter().map(|a| format!("{}\n", crate::artifact::hex(&a.hash))).collect();
         write_marker(&self.staging, &self.marker, &format!("{}\n{artifacts}", self.url))?;
         Ok(Got::Unpacked { bytes: self.bytes, modules: self.artifacts.len() })
@@ -1174,6 +1183,7 @@ fn stage_pack(files: Vec<PathBuf>, what: &str, root: &Path, server: &str) -> Res
 /// content-addresses them, unless it has them: each prefix with its record, which admits it, first.
 fn move_artifacts(artifacts: &[StagedArtifact], what: &str, cache: &Path) -> Result<(), String> {
     for a in artifacts {
+        super::partial::step(false)?;
         let Some(record) = &a.record else { continue };
         super::partial::admit(cache, &a.hash, record, &a.root.join(&a.rel)).map_err(|e| format!("{what}: {e}"))?;
     }
@@ -1190,6 +1200,7 @@ fn move_artifacts(artifacts: &[StagedArtifact], what: &str, cache: &Path) -> Res
 /// ([`move_artifacts`]), into it.
 fn admit_entries(files: &[PathBuf], staging: &Path, cache: &Path) -> Result<(), String> {
     for rel in files.iter().filter(|rel| rel.starts_with("index")) {
+        super::partial::step(false)?;
         let to = cache.join(rel);
         if to.exists() { continue; }
         std::fs::create_dir_all(to.parent().expect("a cache directory")).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -1486,6 +1497,147 @@ pub(super) mod tests {
         std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
         std::fs::rename(&staging, &pack).unwrap();
         id
+    }
+
+    /// What the gets, completions and builds of [`whatever_the_order_the_cache_keeps_what_it_has`] are of.
+    #[derive(Clone)]
+    struct Orders {
+        /// The modules' artifacts, in the store under `from`.
+        from: PathBuf,
+        hashes: [Hash; 5],
+        server: String,
+        cache: PathBuf,
+    }
+
+    /// The modules by name, each with what its artifact holds and its key: S differs between the revisions, which share the others.
+    const MODULES: [(&str, u8, Hash); 5] = [("P", 4, [1; 32]), ("Q", 5, [2; 32]), ("R", 6, [3; 32]), ("S", 7, [4; 32]), ("S", 8, [5; 32])];
+    /// The package's revisions, each its manifest's key and its modules.
+    const REVISIONS: [(Hash, [usize; 4]); 2] = [([7; 32], [0, 1, 2, 3]), ([8; 32], [0, 1, 2, 4])];
+    /// The workspaces, each the revision it pins and the modules it imports.
+    const WORKSPACES: [(usize, &[usize]); 5] = [(0, &[0]), (0, &[1, 3]), (1, &[1]), (1, &[0, 4]), (0, &[0, 1, 2, 3])];
+
+    /// What a workspace does.
+    #[derive(Clone, Copy, Debug)]
+    enum Do { Get(usize), Complete(usize), Build(usize) }
+
+    impl Orders {
+        fn artifact(&self, i: usize) -> PathBuf { crate::artifact::path(&self.cache.join("artifacts"), &self.hashes[i]) }
+        fn entry(&self, i: usize) -> PathBuf { self.cache.join("index").join(crate::artifact::hex(&MODULES[i].2)) }
+        fn original(&self, i: usize) -> Vec<u8> { std::fs::read(crate::artifact::path(&self.from.join("artifacts"), &self.hashes[i])).unwrap() }
+        fn is_whole(&self, i: usize) -> bool { std::fs::read(self.artifact(i)).is_ok_and(|file| file == self.original(i)) }
+
+        fn run(&self, action: Do) -> Result<(), String> {
+            let cache = &self.cache;
+            let (Do::Get(w) | Do::Complete(w) | Do::Build(w)) = action;
+            let (revision, of) = WORKSPACES[w];
+            let key = &REVISIONS[revision].0;
+            match action {
+                Do::Get(_) => {
+                    // A package comes whole, whatever the workspace imports of it.
+                    if let Fetched::Staged(mut staged) = download_from(&self.server, key, cache, None, false, || {}).unwrap() {
+                        staged.admit_artifacts(cache, |_| true)?;
+                        staged.admit(cache, &REVISIONS[revision].1.iter().map(|&i| MODULES[i].2).collect())?;
+                    }
+                }
+                Do::Complete(_) => {
+                    let mut hashes = admitted(cache, key).unwrap();
+                    hashes.extend(of.iter().filter(|&&i| self.entry(i).exists()).map(|&i| self.hashes[i]));
+                    super::super::partial::complete_all(cache, &hashes).map_err(|e| e.cause)?;
+                }
+                // From source, what the cache lacks: a build stores an artifact without a lock, then its entry.
+                Do::Build(_) => for &i in of.iter().filter(|&&i| !self.entry(i).exists()) {
+                    super::super::partial::tests::artifact_of(MODULES[i].0, &cache.join("artifacts"), b"records", &[MODULES[i].1; 5000]);
+                    std::fs::create_dir_all(cache.join("index")).unwrap();
+                    std::fs::write(self.entry(i), entry(&self.hashes[i]).to_string()).unwrap();
+                },
+            }
+            Ok(())
+        }
+
+        /// What the index has is in the store, whole or as the prefix its record names, and what was `whole` is, and in the index.
+        fn check(&self, whole: &std::sync::Mutex<std::collections::BTreeSet<usize>>, done: &[String]) {
+            let mut whole = whole.lock().unwrap();
+            for i in 0..MODULES.len() {
+                let (is_whole, indexed) = (self.is_whole(i), self.entry(i).exists());
+                let prefix = || super::super::partial::record(&self.cache, &self.hashes[i]).unwrap()
+                    .is_some_and(|r| std::fs::read(self.artifact(i)).is_ok_and(|file| file == self.original(i)[..r.cut as usize]));
+                assert!(!indexed || is_whole || prefix(), "{}: module {i} is in the index and not in the store after {done:?}", self.cache.display());
+                if indexed && is_whole { whole.insert(i); }
+                assert!(!whole.contains(&i) || is_whole && indexed, "{}: module {i} was whole and is not after {done:?}", self.cache.display());
+            }
+        }
+
+        fn one(&self, seed: u64) {
+            let mut state = seed;
+            let mut below = move |n: usize| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (state >> 33) as usize % n
+            };
+            let mut action = || {
+                let w = below(WORKSPACES.len());
+                ([Do::Get(w), Do::Get(w), Do::Complete(w), Do::Build(w)][below(4)], below(12), below(2) == 0)
+            };
+            let (whole, mut done) = (std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new())), Vec::new());
+            for _ in 0..12 {
+                // Stopped at a step, or with another in between there: under an artifact's lock, a build, which takes none.
+                let ((first, mut at, stop), (second, ..)) = (action(), action());
+                done.push(format!("{first:?} {} step {at}", if stop { "stopped at".into() } else { format!("with {second:?} at") }));
+                let (world, whole_there, done_there, mut passed) = (self.clone(), whole.clone(), done.clone(), false);
+                let result = super::super::partial::tests::at_steps(move |locked| {
+                    if passed || at > 0 {
+                        at = at.saturating_sub(1);
+                        return Ok(());
+                    }
+                    passed = true;
+                    if stop { return Err("stopped".into()); }
+                    world.run(match second { Do::Get(w) | Do::Complete(w) if locked => Do::Build(w), second => second }).unwrap();
+                    world.check(&whole_there, &done_there);
+                    Ok(())
+                }, || self.run(first));
+                // A completion of a package that a get brought completes all of it, whatever else wrote its marker.
+                if let (Do::Complete(w), Ok(()), true) = (first, &result, stop) {
+                    let (key, of) = REVISIONS[WORKSPACES[w].0];
+                    let of_package = download_marker(&self.cache, &key).exists();
+                    assert!(!of_package || of.iter().all(|&i| self.is_whole(i)), "{}: a prefix is left after {done:?}", self.cache.display());
+                }
+                assert!(result.is_ok() || stop && result.as_ref().is_err_and(|e| e.ends_with("stopped")), "{}: {result:?} after {done:?}", self.cache.display());
+                self.check(&whole, &done);
+            }
+            // Nothing stands in the way of a workspace: what it wants comes, and whole.
+            for (w, (_, of)) in WORKSPACES.iter().enumerate() {
+                self.run(Do::Get(w)).unwrap();
+                assert!(of.iter().all(|&i| self.entry(i).exists()), "{}: workspace {w} lacks a module after {done:?}", self.cache.display());
+                self.run(Do::Complete(w)).unwrap();
+                assert!(of.iter().all(|&i| self.is_whole(i)), "{}: workspace {w} has a prefix after {done:?}", self.cache.display());
+            }
+            self.check(&whole, &done);
+        }
+    }
+
+    /// The rule of the user's cache under gets, completions and builds of several workspaces, of two revisions of a package, in any
+    /// order, each stopped at any of its steps or with another in between: what the index has is in the store, whole or as the
+    /// prefix its record names; what was whole once stays whole, and in the index; and a module that a workspace wants comes with
+    /// its next get. After a completion that ran to its end, the store has no prefix of the package it is of.
+    #[test]
+    fn whatever_the_order_the_cache_keeps_what_it_has() {
+        let root = std::env::temp_dir().join(format!("leap-dependency-cache-orders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, out) = (root.join("from"), root.join("out"));
+        let hashes = MODULES.map(|(name, part, _)| super::super::partial::tests::artifact_of(name, &from.join("artifacts"), b"records", &[part; 5000]));
+        for (key, of) in REVISIONS {
+            let files = of.map(|i| crate::artifact::path(Path::new("artifacts"), &hashes[i]));
+            let (id, _) = write_pack(&from, &files, &out, 1).unwrap();
+            let index = of.iter().map(|&i| (crate::artifact::hex(&MODULES[i].2), entry(&hashes[i]))).collect();
+            write_manifest(&key, &Manifest { packs: vec![id], index, derived: None }, &out).unwrap();
+        }
+        let server = serve(out);
+        std::thread::scope(|s| for first in 1..=8u64 {
+            let (root, from, server) = (&root, &from, &server);
+            s.spawn(move || for seed in (first..=64).step_by(8) {
+                Orders { from: from.clone(), hashes, server: server.clone(), cache: root.join(format!("cache-{seed}")) }.one(seed);
+            });
+        });
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A manifest's packs' artifacts enter only when they are of its package's modules, and its index entries only under

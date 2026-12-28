@@ -4611,6 +4611,49 @@ impl Workspace {
         self.headers.get() == crate::build::plan::Headers::Sources
     }
 
+    /// The build plan of `targets` made here of the workspace's configuration, which an earlier run of Lake's resolver left or
+    /// `lakefile.toml` holds, and not taken from the plans kept: none when it takes a run of Lake's resolver.
+    fn plan_of_configuration(&self, targets: &[String], cfg: BuildCfg, announced_resolving: &mut bool) -> Option<Result<Plan, PlanError>> {
+        let diag_plan_path = self.state.join("plan.json");
+        // Lake's resolver is a program of leap's own, run as leap-elab (`IO.appPath`).
+        let leap = std::env::current_exe().expect("this executable");
+        let resolver = self.resolver_path();
+        let given = resolver_given(&resolver, &self.base);
+        let entry = self.state.join("plans").join(plan_cache::key(&resolver, &leap, &self.dir, &self.prefix, targets));
+        let is_no_targets = targets == [NO_TARGETS_SPEC];
+        if !cfg.reconfigure
+            && let Some(res) = self.try_plan_from_catalog(
+                &resolver,
+                &leap,
+                &given,
+                targets,
+                &entry,
+                &diag_plan_path,
+                is_no_targets,
+                cfg,
+                announced_resolving,
+            )
+        {
+            return Some(res);
+        }
+        if !cfg.reconfigure
+            && let Some(res) = self.try_plan_from_native_toml(
+                &resolver,
+                &leap,
+                &given,
+                targets,
+                &entry,
+                &diag_plan_path,
+                is_no_targets,
+                cfg,
+                announced_resolving,
+            )
+        {
+            return Some(res);
+        }
+        None
+    }
+
     /// Resolve `targets` into a build plan, distinguishing `unknown target` from other resolver failures.
     /// `announced_resolving` ensures `"Resolving workspace..."` is logged at most once across fallback attempts.
     fn try_plan_inner(
@@ -4676,36 +4719,7 @@ impl Workspace {
             }
             return Ok(plan);
         }
-        if !cfg.reconfigure
-            && let Some(res) = self.try_plan_from_catalog(
-                &resolver,
-                &leap,
-                &given,
-                targets,
-                &entry,
-                &diag_plan_path,
-                is_no_targets,
-                cfg,
-                announced_resolving,
-            )
-        {
-            return res;
-        }
-        if !cfg.reconfigure
-            && let Some(res) = self.try_plan_from_native_toml(
-                &resolver,
-                &leap,
-                &given,
-                targets,
-                &entry,
-                &diag_plan_path,
-                is_no_targets,
-                cfg,
-                announced_resolving,
-            )
-        {
-            return res;
-        }
+        if let Some(planned) = self.plan_of_configuration(targets, cfg, announced_resolving) { return planned; }
         let resolver = self.prepared_resolver(cfg);
         if !*announced_resolving {
             log_progress(cfg, "Resolving workspace...");
@@ -7919,18 +7933,29 @@ impl Workspace {
     {
         use crate::build::dependency_cache::{Fetched, Got};
         let cache = crate::elab::lean_meta::cache_dir();
+        let downloads: Vec<_> = downloads.into_iter().collect();
+        // The modules that the archives hold and the workspace's plan lacks, all under one plan, made here: that of a package's default
+        // targets takes a run of Lake's resolver for each package.
+        let planned: std::collections::HashSet<(&str, &str)> =
+            plan.dependencies().into_iter().filter_map(|m| Some((m.package.as_deref()?, m.name.as_str()))).collect();
+        let others: std::collections::BTreeSet<(&str, &str)> = downloads.iter().flat_map(|(package, fetched)| match fetched {
+            Fetched::Staged(staged) => staged.modules().map(|m| (package.as_str(), m)).filter(|m| !planned.contains(m)).collect(),
+            _ => Vec::new(),
+        }).collect();
+        let others = if others.is_empty() { None } else { self.modules_plan(&others, cfg) };
         let mut got = Got::Missing;
         for (package, fetched) in downloads {
             match fetched {
                 Fetched::Staged(mut staged) => {
-                    // The package's default targets' plan, with its native libraries built, when the workspace's plan
-                    // lacks modules the archive holds.
+                    // The package's default targets' plan, with its native libraries built, when those plans lack modules of
+                    // the package that the archive holds.
                     let mut whole = None;
                     let admitted = (|| -> Result<Got, String> {
                         let own_modules = |plan: &Plan| -> std::collections::HashSet<String> {
                             plan.dependencies().iter().filter(|m| m.package.as_deref() == Some(package.as_str())).map(|m| m.name.clone()).collect()
                         };
                         let mut own = own_modules(plan);
+                        if let Some((others, _)) = &others { own.extend(own_modules(others)); }
                         if staged.modules().any(|m| !own.contains(m)) {
                             let (all, _) = whole.get_or_insert_with(|| self.package_plan(&package, cfg));
                             own.extend(own_modules(all));
@@ -7938,7 +7963,7 @@ impl Workspace {
                         staged.admit_artifacts(&cache, |m| own.contains(m))?;
                         // A staging of the derived pack alone holds no entries to compute keys for.
                         let keys = if staged.index_keys().is_empty() { Default::default() } else {
-                            self.package_index_keys(plan, native_keys, &package, &staged, &mut whole, cfg)
+                            self.package_index_keys(plan, native_keys, others.as_ref(), &package, &staged, &mut whole, cfg)
                         };
                         let got = staged.admit(&cache, &keys)?;
                         // What the build derived from the dependency set, of the top package, once the package is admitted:
@@ -7946,6 +7971,9 @@ impl Workspace {
                         // The derived image is slim over this binary's toolchain image: a release bundles it, and a
                         // home of another binary makes it when it has none.
                         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                        let (plan, native_keys) = others.as_ref().map(|(others, keys)| (others, keys))
+                            .filter(|(others, _)| staged.derived_roots().is_some_and(|roots| !has_roots(plan, &package, roots) && has_roots(others, &package, roots)))
+                            .unwrap_or((plan, native_keys));
                         match staged.admit_derived(&cache, |refs| self.reconstruct_set(plan, native_keys, &package, refs, cfg),
                             || toolchain_startup_snapshots(&self.base, &home)) {
                             Some(Ok(bytes)) => log_line(cfg, &format!("downloaded what a build derived from {package}'s dependency set ({} MB) from the leap cache", bytes / 1_000_000)),
@@ -7997,7 +8025,7 @@ impl Workspace {
         if refs.roots.is_empty() { return Err("a dependency set of no roots".into()); }
         let roots_plan;
         let roots_keys;
-        let (plan, native_keys, closure) = match plan.closure(&refs.roots) {
+        let (plan, native_keys, closure) = match plan.closure(&refs.roots).filter(|_| has_roots(plan, top, &refs.roots)) {
             Some(closure) => (plan, native_keys, closure),
             None => {
                 let targets: Vec<String> = refs.roots.iter().map(|r| format!("@{top}/+{r}")).collect();
@@ -8056,11 +8084,11 @@ impl Workspace {
     /// The keys under which the archive `staged` of the dependency package `package` may enter the user's cache: those
     /// this workspace computes for the package's own modules, from their sources, settings and imports, the imports of
     /// other packages as the user's cache has them and the package's own as the archive's entries resolve them. The
-    /// modules are the workspace's of the package, and when the archive holds more of them, those of its default
-    /// targets (`@PACKAGE`): `whole`, their plan and native fingerprints ([`Workspace::package_plan`]), made when first
-    /// needed.
-    fn package_index_keys(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>, package: &str,
-        staged: &crate::build::dependency_cache::Staged, whole: &mut Option<(Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>)>,
+    /// modules are the workspace's of the package, and when the archive holds more of them, those of the plan `others`
+    /// ([`Workspace::modules_plan`]), and then those of its default targets (`@PACKAGE`): `whole`, their plan and native
+    /// fingerprints ([`Workspace::package_plan`]), made when first needed.
+    fn package_index_keys(&self, plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>, others: Option<&(Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>)>,
+        package: &str, staged: &crate::build::dependency_cache::Staged, whole: &mut Option<(Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>)>,
         cfg: BuildCfg) -> std::collections::HashSet<crate::artifact::Hash>
     {
         let keys_of = |plan: &Plan, native_keys: &std::collections::HashMap<String, crate::build::plan::NativeKey>| -> std::collections::HashSet<crate::artifact::Hash> {
@@ -8076,6 +8104,9 @@ impl Workspace {
                 .into_iter().filter(|(name, ..)| own.contains(name.as_str())).map(|(_, key, _, _)| key).collect()
         };
         let mut keys = keys_of(plan, native_keys);
+        if let Some((others, native_keys)) = others.filter(|_| staged.index_keys().iter().any(|key| !keys.contains(key))) {
+            keys.extend(keys_of(others, native_keys));
+        }
         if staged.index_keys().iter().any(|key| !keys.contains(key)) {
             let (all, all_native_keys) = whole.get_or_insert_with(|| self.package_plan(package, cfg));
             keys.extend(keys_of(all, all_native_keys));
@@ -8086,13 +8117,27 @@ impl Workspace {
     /// The plan of the dependency package `package`'s default targets (`@PACKAGE`), with the native libraries its
     /// modules take built, and its native fingerprints, which its modules' keys take.
     fn package_plan(&self, package: &str, cfg: BuildCfg) -> (Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>) {
-        let mut all = self.plan(&[format!("@{package}")], cfg);
-        let modules: rustc_hash::FxHashSet<String> = all.dependencies().into_iter().map(|m| m.name.clone()).collect();
-        all.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m)));
-        self.natives(&all, cfg);
-        let (rows, verified) = self.available_natives(&all);
-        let native_keys = all.native_fingerprints(&rows, &verified);
-        (all, native_keys)
+        self.with_natives(self.plan(&[format!("@{package}")], cfg), cfg)
+    }
+
+    /// [`Workspace::package_plan`] of the modules `modules` of dependency packages, each with its package: none when the plan would take a
+    /// run of Lake's resolver, as it does when something else of the workspace may have a module of one's name. A plan kept for the same
+    /// targets may be one of Lake's, which tells them apart in another way than the archives' packages were built.
+    fn modules_plan(&self, modules: &std::collections::BTreeSet<(&str, &str)>, cfg: BuildCfg) -> Option<(Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>)> {
+        // The workspace's configuration, which a plan that Lake's resolver made keeps on a thread of its own.
+        self.plan_store.borrow_mut().join();
+        let targets: Vec<String> = modules.iter().map(|(package, module)| format!("@{package}/+{module}")).collect();
+        Some(self.with_natives(self.plan_of_configuration(&targets, cfg, &mut true)?.ok()?, cfg))
+    }
+
+    /// `plan` with the native libraries that its dependency modules take built, and their native fingerprints.
+    fn with_natives(&self, mut plan: Plan, cfg: BuildCfg) -> (Plan, std::collections::HashMap<String, crate::build::plan::NativeKey>) {
+        let modules: rustc_hash::FxHashSet<String> = plan.dependencies().into_iter().map(|m| m.name.clone()).collect();
+        plan.natives.retain(|n| n.modules.iter().any(|m| modules.contains(m)));
+        self.natives(&plan, cfg);
+        let (rows, verified) = self.available_natives(&plan);
+        let native_keys = plan.native_fingerprints(&rows, &verified);
+        (plan, native_keys)
     }
 
     /// The packages, with their revisions, that the dependency package `package`'s own manifest pins: those it
@@ -9503,6 +9548,13 @@ fn download_archives(keys: Vec<(String, crate::artifact::Hash, bool)>, graph: cr
     }).collect();
     drop(ended);
     downloads.into_iter().map(|d| d.join().expect("a download"))
+}
+
+/// Whether the dependency modules of `plan` hold each of `roots`, a module of the package `top`: another package may have one of its name.
+fn has_roots(plan: &Plan, top: &str, roots: &[String]) -> bool {
+    let of_top: std::collections::HashSet<&str> =
+        plan.dependencies().into_iter().filter(|m| m.package.as_deref() == Some(top)).map(|m| m.name.as_str()).collect();
+    roots.iter().all(|r| of_top.contains(r.as_str()))
 }
 
 /// The workspace's dependency modules, of its plan `plan`, in order, each with its imports among them.
