@@ -7,7 +7,7 @@ lean_rt::proof_state! {
         base, applied, carried, added_at, current_epoch;
     ends:
         enclosing_scopes, enclosing_bind_caches, binding_closure_target, realizations, retired_bindings,
-        forwarded_prefix, forwarded_exts, forwarded, frames_epoch, checked_env, record_layers,
+        forwarded_prefix, forwarded_exts, forwarded, frames_epoch, checked_env, record_layers, open_record_layers,
         last_record_layer, live_reads, settled_record_layer, layered_bases, retired, retired_revision,
         retired_views, discarded, live_epochs, reader_live_epochs, lean_ir_self, scope_log, scope_seen,
         module_changes, versions, free_versions, empty_version, version_scopes, version_changes,
