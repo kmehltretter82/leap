@@ -86,6 +86,9 @@ enum Status {
     Incompatible { first_difference: String },
     Failed { stage: &'static str, command: Option<usize>, line: Option<usize>, kind: Option<String>, reason: String },
     Blocked { by: String },
+    /// Elaborated, without declarations, and committed to no kernel yet ([`super::checkpoint::waiting_roots`]). `source` is
+    /// the digest of the file as it was read, if the elaboration depends on nothing else but the imports and the file's path.
+    Waiting { source: Option<crate::artifact::Hash> },
 }
 
 /// How a built module compares with stock's build of it.
@@ -1559,6 +1562,8 @@ fn build_with(
         // Whether the module came from the user's cache, and whether from stock's `.olean` of it.
         let mut from_cache = false;
         let mut from_olean_module = false;
+        // What the imports are to a root that waits.
+        let mut interface = None;
         let prior_fault = failure.and_then(|f| f.build.as_ref().or(f.stand_in.as_ref()));
         let cached_stand_in = cached.as_ref().filter(|r| r["standIn"] == true);
         let s = if let Some(j) = blocker {
@@ -1834,7 +1839,12 @@ fn build_with(
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
                 let s = module(&mut cx, &layout.files[k], display_name, m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, module_check_only, &mut stages);
+                if cx.artifacts.waiting[k] {
+                    set_waiting_root(&mut cx, None);
+                    interface = iface_key.map(|key| super::checkpoint::waiting_interface(&key, native_keys.get(m).and_then(|n| n.inputs.as_deref())));
+                }
                 let mut reads = if mod_cache.is_some() && !dynlib_target { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                let looked_outside = reads.as_ref().is_none_or(|reads| !reads.files.is_empty() || !reads.linter_files.is_empty() || reads.untracked || reads.path_observed || reads.dynamic_imports.is_some());
                 // Built in place of stock's file, which was not usable: another there may be.
                 if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
@@ -1843,6 +1853,8 @@ fn build_with(
                 // The module's messages (`M.messages`, `line:column: severity: text`), as Lean's build prints them.
                 let (msgs, json_msgs) = cx.e.take_module_messages_with_json(json_file);
                 let messages = if msgs.is_empty() { String::new() } else { msgs.join("\n") + "\n" };
+                // A root that waits can be built again as it was: from its file and its imports alone, wherever the file is, without a word.
+                if let Status::Waiting { source } = &s && (looked_outside || !messages.is_empty()) { super::commit_root(m, &source.expect("a waiting root's source")); }
                 publish_messages(&cx.out, top_out, m, &messages);
                 if let Some(jmsgs) = json_msgs && !jmsgs.is_empty() {
                     let jtext = jmsgs.join("\n") + "\n";
@@ -1963,6 +1975,8 @@ fn build_with(
                 json!({"module": m, "status": "built", "compatible": compatible, "firstDifference": first_difference, "irCompatible": ir_compatible, "irDifference": ir_difference,
                     "artifact": crate::artifact::hex(&cx.artifacts.hash(k))})
             }
+            Status::Waiting { source } => json!({"module": m, "status": "built", "waiting": true, "source": source.map(|s| crate::artifact::hex(&s)),
+                "imports": cx.artifacts.imported(layout.imports[k].iter().map(|&(j, _)| j)), "interface": interface}),
             Status::Built { compared: None } => json!({"module": m, "status": "built", "artifact": cx.artifacts.artifact(k).map(|h| crate::artifact::hex(&h))}),
             Status::Incompatible { first_difference } => {
                 json!({"module": m, "status": "built", "compatible": false, "firstDifference": first_difference, "irCompatible": null, "irDifference": null})
@@ -4289,6 +4303,12 @@ pub(super) fn enter_module_lean_meta(cx: &Cx) {
     crate::elab::lean_meta::enter_module(&cx.e, &view, &order);
 }
 
+/// The module being built waits for the kernel, as long as it does without it: `root`, and the digest of its source.
+fn set_waiting_root(cx: &mut Cx, root: Option<(String, crate::artifact::Hash)>) {
+    if let Some(kernel) = &mut cx.e.m.kernel { kernel.set_waiting_root(root.clone()); }
+    crate::elab::lean_meta::set_waiting_root(&mut cx.e, root);
+}
+
 /// Build module `m` of the project: its header, then each command parsed with the parser state the commands
 /// before it left, elaborated, and its constants checked; then its output written and compared with stock's.
 #[allow(clippy::too_many_arguments)]
@@ -4302,7 +4322,10 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
     // `include_str` match stock Lake. Synthetic stock-export layouts canonicalize their symlink farms in `Layout::place`.
     // `lean` reads its file as bytes and decodes them lossily (`decodeLossyUTF8`); `mkInputContext` normalizes its line
     // endings (`String.crlfToLf`, which keeps every character's line and column).
+    let waiting = cx.artifacts.waiting[k];
+    let mut source = None;
     let text = std::fs::read(file).map(|b| {
+        if waiting { source = Some(*blake3::hash(&b).as_bytes()); }
         let s = crlf_to_lf(decode_lossy_utf8(&b));
         match crate::parse::module::strip_hash_lang(&s) {
             Ok(rest) if rest.len() != s.len() => rest.to_owned(),
@@ -4315,6 +4338,10 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
         Ok(t) => t,
         Err(e) => return Status::Failed { stage: "load", command: None, line: None, kind: None, reason: e.to_string() },
     };
+    if let Some(source) = source {
+        if !super::plan::only_imports(&text) { super::commit_root(m, &source); }
+        set_waiting_root(cx, Some((m.to_owned(), source)));
+    }
     let boot = cx.parser_boot.as_deref().map(|(ex, env)| (ex, env));
     let i0 = crate::instr::raw();
     let (fe, header) = {
@@ -4361,7 +4388,7 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
         return Status::Built { compared: None };
     }
     let i0 = crate::instr::count_with_workers();
-    if let Some(kernel) = &mut cx.e.m.kernel {
+    if let Some(kernel) = &mut cx.e.m.kernel && !waiting {
         let modules = cx.e.m.modules.as_ref().expect("the build's modules");
         if let Err(error) = kernel.begin_module_start(cx.e.m.root_kernels.sources.image_module(cx.artifacts.native(k, modules))) {
             let reason = match error {
@@ -4443,6 +4470,7 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
     stages.parse += delta(crate::instr::raw(), i0);
     let i0 = crate::instr::count_with_workers();
     if let Some(kernel) = &mut cx.e.m.kernel
+        && !waiting
         && let Err(error) = kernel.begin_module_finish()
     {
         let reason = match error {
@@ -5124,6 +5152,9 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
         kernel.keep_module(&e.m.env, &own);
         stages.check += delta(crate::instr::count_with_workers(), i0);
     }
+    // A root that waits has no declarations. One of its own is a request to the kernel, but a constant that Lean code realized
+    // for an import, and that the module adopts, is none.
+    if let Some(source) = source && !consts.is_empty() { super::commit_root(m, &source); }
     let refs: Vec<&crate::env::Const> = consts.iter().collect();
     if !refs.is_empty() {
         // The kernel checks while the caller writes the module's persistent-extension entries.
@@ -5217,7 +5248,10 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
             Err(reason) => return Status::Failed { stage: "emit C", command: None, line: None, kind: None, reason },
         }
     } else { None };
-    let s = finish(cx, m, k, stock, start, &refs, &entries, &parser, region, drop_export_after_start, stages);
+    let s = match finish(cx, m, k, stock, start, &refs, &entries, &parser, region, drop_export_after_start, stages) {
+        Status::Waiting { .. } => Status::Waiting { source },
+        s => s,
+    };
     if let Some((slot, code)) = emitted && matches!(s, Status::Built { .. })
         && let Err(reason) = slot.save(cx.artifacts.hash(k), code)
     {
@@ -7137,6 +7171,9 @@ fn finish(cx: &mut Cx, m: &str, k: usize, stock: usize, start: usize, consts: &[
 #[allow(clippy::too_many_arguments)]
 fn commit_module(cx: &mut Cx, m: &str, k: usize, start: usize, consts: &[&crate::env::Const], records: &[crate::record::Record], parser: &crate::parse::state::Module,
     our_parser: &serde_json::Value, our_visibility: &serde_json::Value, region: Option<crate::elab::lean_meta::ExportedRegions>, terminal_single: bool, stages: &mut Stages) -> Result<(), Status> {
+    if cx.artifacts.waiting[k] {
+        return Err(Status::Waiting { source: None });
+    }
     let i0 = crate::instr::count_with_workers();
     let section = match cx.e.m.kernel.as_mut().map(|kernel| kernel.commit_module(crate::kernel::worker::Provenance::Source)) {
         Some(Ok(section)) => section,
