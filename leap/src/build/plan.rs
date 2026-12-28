@@ -337,6 +337,11 @@ pub struct Module {
     /// one that reads another file.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "oleanAsIs")]
     pub olean_as_is: Option<PathBuf>,
+    /// Whether this module's stock `.olean` may be read without a Lake `.trace` (only for
+    /// `lean --setup`'s `LEAN_PATH` fallback; gone-source workspace modules and `take_oleans_as_is`
+    /// keep requiring `.trace`).
+    #[serde(default, skip_serializing_if = "is_false", rename = "untracedOlean")]
+    pub untraced_olean: bool,
     /// Raw CLI `-D name=value` overrides passed to `leap lean` / `lake env lean` / `lean` for this module,
     /// in command-line order. Kept empty on normal plans; when non-empty, every entry is validated against
     /// Lean's option registry and hashed into [`Plan::settings`] so default and overridden cache keys stay disjoint.
@@ -367,8 +372,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0009";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0009";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0010";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0010";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -442,6 +447,7 @@ struct ModuleBin {
     server_options: Option<String>,
     skip_stock_olean: bool,
     olean_as_is: Option<PathBuf>,
+    untraced_olean: bool,
     cli_defines: Vec<(String, String)>,
     raw_lean: bool,
     by_src_owner: bool,
@@ -471,6 +477,7 @@ impl PlanBin {
                     server_options: m.server_options.as_ref().map(|r| r.get().to_owned()),
                     skip_stock_olean: m.skip_stock_olean,
                     olean_as_is: m.olean_as_is.clone(),
+                    untraced_olean: m.untraced_olean,
                     cli_defines: m.cli_defines.clone(),
                     raw_lean: m.raw_lean,
                     by_src_owner: m.by_src_owner,
@@ -539,6 +546,7 @@ impl PlanBin {
                 server_options,
                 skip_stock_olean: m.skip_stock_olean,
                 olean_as_is: m.olean_as_is,
+                untraced_olean: m.untraced_olean,
                 cli_defines: m.cli_defines,
                 raw_lean: m.raw_lean,
                 by_src_owner: m.by_src_owner,
@@ -2757,6 +2765,7 @@ fn resolve_from_meta_with_kept(
             server_options,
             skip_stock_olean: false,
             olean_as_is: None,
+            untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner,
@@ -3714,6 +3723,7 @@ mod tests {
             server_options: None,
             skip_stock_olean: false,
             olean_as_is: None,
+            untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -3867,6 +3877,7 @@ mod tests {
             server_options: None,
             skip_stock_olean: false,
             olean_as_is: None,
+            untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -4059,6 +4070,7 @@ mod tests {
                     server_options: None,
                     skip_stock_olean: false,
                     olean_as_is: None,
+                    untraced_olean: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
@@ -4079,6 +4091,7 @@ mod tests {
                     server_options: Some(server_opts.clone()),
                     skip_stock_olean: false,
                     olean_as_is: None,
+                    untraced_olean: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
@@ -4099,6 +4112,7 @@ mod tests {
                     server_options: None,
                     skip_stock_olean: false,
                     olean_as_is: None,
+                    untraced_olean: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
@@ -5163,6 +5177,7 @@ mod tests {
             server_options: None,
             skip_stock_olean: false,
             olean_as_is: None,
+            untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
@@ -5183,6 +5198,7 @@ mod tests {
             server_options: None,
             skip_stock_olean: false,
             olean_as_is: None,
+            untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,

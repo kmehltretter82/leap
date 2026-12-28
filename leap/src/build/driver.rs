@@ -352,11 +352,9 @@ fn build_with(
         && !toolchain
         && parser_bootstrap.is_none()
         && run_main.is_none();
-    for lib in dynlibs {
-        if let Err(e) = lean_rt::capi::load_global_lazy(lib) {
-            super::output::fatal_message(&format!("error loading library, {}: {e}", lib.display()));
-        }
-    }
+    let is_dynlib_file = |file: &Path| {
+        !dynlibs.is_empty() && lean_file.as_deref().is_none_or(|f| file == f)
+    };
     // `--run-main`'s program's executable: `--app-path`'s, or one that runs this build again up to its OUT argument,
     // with the arguments after it but the program's (run_module_main).
     let app = match app_path { Some(file) => App::File(file.to_path_buf()), None => App::Rerun({
@@ -466,6 +464,7 @@ fn build_with(
     #[derive(serde::Deserialize)]
     struct Precompile { precompile: bool }
     let mut search_path = Vec::new();
+    let mut untraced_oleans: rustc_hash::FxHashSet<String> = Default::default();
     let (settings, plan_precompiled, leap_only, olean_only, skip_precompile, mut native_keys) = match inputs {
         super::Inputs::Stock { project, .. } => {
             let targets: Vec<_> = (full_deps..layout.names.len()).filter(|&k| selected[k]).map(|k| layout.names[k].as_str()).collect();
@@ -491,6 +490,7 @@ fn build_with(
             crate::elab::lean_meta::precompiled::set_natives(resolved.files);
             let plan_precompiled = rows.precompiled_modules(&run_meta.precompiled_deps);
             search_path = rows.search_path();
+            untraced_oleans = rows.modules.iter().filter(|m| m.untraced_olean).map(|m| m.name.clone()).collect();
             let buildable: rustc_hash::FxHashSet<&str> = layout.names[full_deps..].iter().map(String::as_str).collect();
             (rows.settings_for(&buildable), plan_precompiled, rows.leap_only, rows.olean_only, resolved.unverified_modules, resolved.fingerprints)
         }
@@ -499,8 +499,11 @@ fn build_with(
     let mut settings = share_settings(settings);
     // `leap build`'s cache of module artifacts across builds, from which a plan's build takes the modules it has; a
     // program's run builds its one module afresh.
-    let cache = (matches!(inputs, super::Inputs::Plan { .. }) && run_main.is_none() && !no_user_cache)
-        .then(|| super::user_cache::UserCache::open().for_lean_file(*lean_file));
+    let cache = (matches!(inputs, super::Inputs::Plan { .. })
+        && run_main.is_none()
+        && !no_user_cache
+        && !(lean_file.is_none() && !dynlibs.is_empty()))
+        .then(|| super::user_cache::UserCache::open().for_lean_file(*lean_file).bypass_lean_file(!dynlibs.is_empty()));
     if let Some(cache) = &cache { cache.over(&set.dir); }
     let preferred_stand_ins = if cache.is_some() {
         load_preferred_stand_ins(leap_only)
@@ -1501,6 +1504,7 @@ fn build_with(
         1
     };
     let mut lane_batch_done = 0usize;
+    let mut dynlibs_loaded = false;
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
         let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
         let m = &layout.names[k];
@@ -1703,7 +1707,8 @@ fn build_with(
                 Status::Built { compared: None }
             } else {
                 let mut olean_error: Option<OleanError> = None;
-                let stood = if let Some(olean) = layout.oleans[k].clone() {
+                let dynlib_target = is_dynlib_file(&layout.files[k]);
+                let stood = if !dynlib_target && let Some(olean) = layout.oleans[k].clone() {
                     if let Some(cause) = failure.and_then(|f| f.olean.as_ref()) {
                         // A conversion that faulted on an earlier attempt (discarded via clean-process recovery)
                         // leaves this fresh process cleanly ready to build the module from source (or fail in
@@ -1733,7 +1738,7 @@ fn build_with(
                             out
                         };
                         let i0 = crate::instr::count_with_workers();
-                        let r = from_olean(&mut cx, m, k, &olean, &layout.files[k], imports, settings.as_deref().map(|raw| raw.get()),
+                        let r = from_olean(&mut cx, m, k, &olean, &layout.files[k], untraced_oleans.contains(m), imports, settings.as_deref().map(|raw| raw.get()),
                             &leap_built, start, &mut stages, batch_has_more, crate::elab::lean_meta::is_precompiled_module(m));
                         stages.stand_in += delta(crate::instr::count_with_workers(), i0);
                         match r {
@@ -1800,19 +1805,30 @@ fn build_with(
                         },
                     }
                 } else if layout.files[k].extension().is_some_and(|e| e == "olean") {
-                    // The build is all there is of the module ([`super::plan::Headers`]).
+                    // The build is all there is of the module ([`super::plan::Headers`] or untraced `LEAN_PATH` fallback).
                     let reason = match olean_error {
                         Some(OleanError::Retryable { reason, .. } | OleanError::Irreversible { reason, .. }) => reason,
                         None => "not converted".into(),
                     };
-                    Status::Failed { stage: "olean", command: None, line: None, kind: None, reason: format!("{reason} (its source is gone)") }
+                    let suffix = if untraced_oleans.contains(m) { "no source file" } else { "its source is gone" };
+                    Status::Failed { stage: "olean", command: None, line: None, kind: None, reason: format!("{reason} ({suffix})") }
                 } else if lane_batch_len > 1 && lane_batch_done > 0 {
                     break;
                 } else {
+                if dynlib_target && !dynlibs_loaded {
+                    // Load `--load-dynlib` libraries only when the checked file itself starts (after all its
+                    // imports have built and cached cleanly without the library).
+                    for lib in dynlibs {
+                        if let Err(e) = lean_rt::capi::load_global_lazy(lib) {
+                            super::output::fatal_message(&format!("error loading library, {}: {e}", lib.display()));
+                        }
+                    }
+                    dynlibs_loaded = true;
+                }
                 recovery.enter(m, Phase::Build);
                 // Messages Lean code logged outside a module's commands are not the module's.
                 drop(cx.e.take_module_messages());
-                if mod_cache.is_some() { crate::elab::lean_meta::record_file_reads(&mut cx.e); }
+                if mod_cache.is_some() && !dynlib_target { crate::elab::lean_meta::record_file_reads(&mut cx.e); }
                 let drop_export_after_start = !recovery::in_lane()
                     && run_main.is_none()
                     && (in_process_single || stripe.is_none() || lane.is_none())
@@ -1827,7 +1843,7 @@ fn build_with(
                 let s = module(&mut cx, &layout.files[k], display_name, m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, module_check_only, &mut stages);
                 crate::elab::lean_meta::proof_child::end_if_child();
                 crate::elab::lean_meta::proof_child::leave_module(*proof_times, m, matches!(s, Status::Built { .. }));
-                let mut reads = if mod_cache.is_some() { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
+                let mut reads = if mod_cache.is_some() && !dynlib_target { crate::elab::lean_meta::take_file_reads(&mut cx.e) } else { None };
                 // Built in place of stock's file, which was not usable: another there may be.
                 if settings.as_deref().is_some_and(super::plan::is_as_is) { reads = None; }
                 if !(forget_lane_state && matches!(s, Status::Built { .. })) {
@@ -5936,7 +5952,7 @@ fn stand_in(cx: &mut Cx, m: &str, k: usize, stock: usize, visibility: &str, star
 /// On any pre-commit failure with confirmed clean kernel rollback (`OleanError::Retryable`), transactionally rolls back
 /// all stand-in state so a subsequent source build or sibling module on the same worker starts from clean state.
 /// On any post-commit or failed-rollback error (`OleanError::Irreversible`), leaves recovery/failure propagation to the caller.
-fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &std::path::Path,
+fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &std::path::Path, untraced_olean: bool,
     imports: Vec<crate::parse::state::Import>, settings: Option<&str>, leap_built: &[(String, std::path::PathBuf)], start: usize, stages: &mut Stages,
     rollback_after_store: bool, is_precompile: bool)
     -> Result<(String, Vec<(std::path::PathBuf, crate::artifact::Hash)>), OleanError>
@@ -5946,7 +5962,12 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
     let revision = cx.e.m.env.revision();
     let stand_in_mod = enter_stand_in(cx, m, start);
     let attempt = (|| -> Result<(String, Vec<(std::path::PathBuf, crate::artifact::Hash)>), OleanError> {
-        let files = crate::elab::lean_meta::StockFiles::of(olean).map_err(OleanError::retryable)?;
+        let files = if untraced_olean {
+            crate::elab::lean_meta::StockFiles::of_or_untraced(olean)
+        } else {
+            crate::elab::lean_meta::StockFiles::of(olean)
+        }
+        .map_err(OleanError::retryable)?;
         olean_fault("read", m);
         let (mut stock, regions, images, consumed) = crate::elab::lean_meta::stock_module(&mut cx.e, m, &files, stand_in_mod).map_err(OleanError::retryable)?;
         olean_fault("decode", m);

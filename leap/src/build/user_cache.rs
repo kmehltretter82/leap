@@ -237,6 +237,8 @@ pub(crate) struct UserCache {
     staged: Option<PathBuf>,
     /// The file `lean` checks ([`UserCache::for_lean_file`]).
     lean_file: Option<PathBuf>,
+    /// Whether lookups for [`UserCache::lean_file`] must always miss (e.g. `--load-dynlib`, which is not in the cache key).
+    bypass_lean_file: bool,
     /// The dependency set the lookups are over ([`UserCache::over`]).
     set: Mutex<Option<LookupSet>>,
 }
@@ -772,6 +774,7 @@ impl UserCache {
             file_stamps: RwLock::new(None),
             staged: None,
             lean_file: None,
+            bypass_lean_file: false,
             set: Mutex::new(None),
         }
     }
@@ -803,6 +806,13 @@ impl UserCache {
     /// that was observed. Nor is it stock's.
     pub(crate) fn for_lean_file(mut self, file: Option<&Path>) -> UserCache {
         self.lean_file = file.map(normalize_source);
+        self
+    }
+
+    /// Force cache lookups for [`UserCache::lean_file`] to miss while keeping normal caching for its imports
+    /// (used when `--load-dynlib` is passed for the checked file).
+    pub(crate) fn bypass_lean_file(mut self, bypass: bool) -> UserCache {
+        self.bypass_lean_file = bypass;
         self
     }
 
@@ -1013,6 +1023,9 @@ impl UserCache {
     ) -> Option<Entry> {
         let canon_ws = canonical_path(workspace);
         let norm_src = normalize_source(source);
+        if self.bypass_lean_file && self.is_lean_file(&norm_src) {
+            return None;
+        }
         let real_src = canonical_path(&norm_src);
         self.lookup_in_precomputed(key, &norm_src, &real_src, &canon_ws, leap_only, preferred_stand_in, inputs)
     }
@@ -1029,6 +1042,9 @@ impl UserCache {
         preferred_stand_in: Option<&Hash>,
         inputs: Option<&str>,
     ) -> Option<Entry> {
+        if self.bypass_lean_file && self.is_lean_file(norm_src) {
+            return None;
+        }
         let mut stand_in_checked = false;
         if !leap_only
             && let Some(pref) = preferred_stand_in
@@ -1092,6 +1108,9 @@ impl UserCache {
         preferred_stand_in: Option<&Hash>,
         inputs: Option<&str>,
     ) -> Option<CandidateEntry> {
+        if self.bypass_lean_file && self.is_lean_file(norm_src) {
+            return None;
+        }
         let mut other_stand_in = None;
         let mut stand_in_checked = false;
         if !leap_only
@@ -1183,6 +1202,9 @@ impl UserCache {
     ) -> Option<String> {
         let canon_ws = canonical_path(workspace);
         let norm_src = normalize_source(source);
+        if self.bypass_lean_file && self.is_lean_file(&norm_src) {
+            return None;
+        }
         let real_src = canonical_path(&norm_src);
         let ckey = check_only_key(key, &canon_ws, &norm_src, &real_src);
         let (_, entry) = self.read_index_typed(&ckey)?;
@@ -1380,6 +1402,9 @@ impl UserCache {
     #[cfg(test)]
     pub(crate) fn lookup(&self, key: &Hash, source: &Path) -> Option<Entry> {
         let norm_src = normalize_source(source);
+        if self.bypass_lean_file && self.is_lean_file(&norm_src) {
+            return None;
+        }
         self.lookup_with_workspace_precomputed(key, &norm_src, None, None, None, self.is_lean_file(&norm_src))
     }
 
@@ -2851,6 +2876,7 @@ mod tests {
                 file_stamps: std::sync::RwLock::new(None),
                 staged: None,
                 lean_file: None,
+                bypass_lean_file: false,
                 set: std::sync::Mutex::new(None),
             };
             uc.preload_stamps(&ws);
@@ -2918,6 +2944,7 @@ mod tests {
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             lean_file: None,
+            bypass_lean_file: false,
             set: std::sync::Mutex::new(None),
         };
         let build = root.join("build");
@@ -2994,6 +3021,7 @@ mod tests {
             file_stamps: std::sync::RwLock::new(None),
             staged: None,
             lean_file: None,
+            bypass_lean_file: false,
             set: std::sync::Mutex::new(None),
         };
         for d in [&ws.join("Pkg"), &build, &cache.store, &cache.index, &cache.modules] {
