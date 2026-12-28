@@ -3,7 +3,7 @@ import Layered.Nbe.Physical.Contracts
 import LeapRefinement.Host.PureRun
 import LeapRefinement.Host.Twin.Bodies.L015_0
 
-/-! The evaluator group's knot on the twin: each of the 149 members' contract is its `Proof.Core` field's spec read
+/-! The evaluator group's knot on the twin: each of the 151 members' contract is its `Proof.Core` field's spec read
 pointwise (one input, one returning value), and `Body.mutual_spec` gives every member's run its contract from the
 members' step obligations. -/
 
@@ -136,6 +136,10 @@ def Post.Engine_instantiate (W : World) (x : In Engine.instantiate.index) (w : O
 /-- `infer` satisfies `InferSpec` at one call. -/
 def Post.Engine_infer (W : World) (x : In Engine.infer.index) (w : Out Engine.infer.index) : Prop :=
   InferSpec W (fun a1 a2 a3 a4 => point x w (show In Engine.infer.index from (a1, a2, a3, a4)))
+
+/-- `infer_wide` satisfies `InferWideSpec` at one call. -/
+def Post.Engine_infer_wide (W : World) (x : In Engine.infer_wide.index) (w : Out Engine.infer_wide.index) : Prop :=
+  InferWideSpec W (fun a1 a2 a3 a4 a5 => point x w (show In Engine.infer_wide.index from (a1, a2, a3, a4, a5)))
 
 /-- `infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once` satisfies `InferCompoundClosureFnSpec` at one call. -/
 def Post.Engine_infer_closure_1_Insts_CoreOpsFunctionFnOnceTupleMut6EngineResultVFail_call_once (W : World) (x : In Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index) (w : Out Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index) : Prop :=
@@ -449,6 +453,10 @@ def Post.Engine_infer_closure_2_Insts_CoreOpsFunctionFnOnceTupleMut6EngineResult
 def Post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once (W : World) (x : In Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) (w : Out Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) : Prop :=
   InferClosureSpec W (fun a1 a2 => point x w (show In Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2)))
 
+/-- `infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once` satisfies `InferClosureSpec` at one call. -/
+def Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once (W : World) (x : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) (w : Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) : Prop :=
+  InferClosureSpec W (fun a1 a2 => point x w (show In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2)))
+
 /-- `projection_type_loop0_loop0` satisfies `ProjTypeLoop0Loop0Spec` at one call. -/
 def Post.Engine_projection_type_loop0_loop0 (W : World) (x : In Engine.projection_type_loop0_loop0.index) (w : Out Engine.projection_type_loop0_loop0.index) : Prop :=
   ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 => point x w (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57)))
@@ -664,7 +672,7 @@ elab "knot_dispatch " family:ident args:ident* : tactic => withMainContext do
   closeMainGoal `knot_dispatch proof
 
 /-- Each member's contract read at one call. -/
-def memberPost (W : World) : (i : Fin 149) → In i → Out i → Prop := by
+def memberPost (W : World) : (i : Fin 151) → In i → Out i → Prop := by
   knot_dispatch Post W
 
 theorem post_of.reduction_Engine_scoped_whnf {W : World} {F : In reduction.Engine.scoped_whnf.index → Core pureSignature (Out reduction.Engine.scoped_whnf.index)}
@@ -1239,6 +1247,29 @@ theorem of_post.Engine_infer {W : World} {F : In Engine.infer.index → Core pur
   obtain ⟨mid, hF⟩ := of_atCursor hfn
   have hP : Post.Engine_infer W _ _ := h _ _ _ hF
   unfold Post.Engine_infer InferSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_infer_wide {W : World} {F : In Engine.infer_wide.index → Core pureSignature (Out Engine.infer_wide.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.infer_wide.index} {w : Out Engine.infer_wide.index}
+    (hS : InferWideSpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.infer_wide.index from (a1, a2, a3, a4, a5)))) (hF : F x q = ok (w, mid)) : Post.Engine_infer_wide W x w := by
+  unfold Post.Engine_infer_wide InferWideSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_infer_wide {W : World} {F : In Engine.infer_wide.index → Core pureSignature (Out Engine.infer_wide.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.infer_wide.index x w) : InferWideSpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.infer_wide.index from (a1, a2, a3, a4, a5))) := by
+  unfold InferWideSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_infer_wide W _ _ := h _ _ _ hF
+  unfold Post.Engine_infer_wide InferWideSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
@@ -3036,6 +3067,29 @@ theorem of_post.Engine_infer_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineR
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 
+theorem post_of.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once {W : World} {F : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index → Core pureSignature (Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index} {w : Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index}
+    (hS : InferClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once W x w := by
+  unfold Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once InferClosureSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once {W : World} {F : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index → Core pureSignature (Out Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x w) : InferClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index from (a1, a2))) := by
+  unfold InferClosureSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_infer_wide_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultVFail_call_once InferClosureSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
 theorem post_of.Engine_projection_type_loop0_loop0 {W : World} {F : In Engine.projection_type_loop0_loop0.index → Core pureSignature (Out Engine.projection_type_loop0_loop0.index)}
     {q mid : Cursor pureSignature} {x : In Engine.projection_type_loop0_loop0.index} {w : Out Engine.projection_type_loop0_loop0.index}
     (hS : ProjTypeLoop0Loop0Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 a44 a45 a46 a47 a48 a49 a50 a51 a52 a53 a54 a55 a56 a57 => atCursor F q (show In Engine.projection_type_loop0_loop0.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48, a49, a50, a51, a52, a53, a54, a55, a56, a57)))) (hF : F x q = ok (w, mid)) : Post.Engine_projection_type_loop0_loop0 W x w := by
@@ -4089,7 +4143,7 @@ theorem of_post.Engine_constructor_of_family_loop {W : World} {F : In Engine.con
 /-- A member's run specification: it consumes a prefix, and on a legal cursor its value satisfies the member's
 contract. -/
 def memberSpec (W : World) (c : PureClosures)
-    (o : Option InputId) (i : Fin 149) (x : In i) (q : Cursor pureSignature) (w : Out i)
+    (o : Option InputId) (i : Fin 151) (x : In i) (q : Cursor pureSignature) (w : Out i)
     (mid : Cursor pureSignature) : Prop :=
   (∃ u, q = u ++ mid) ∧ (AllReplies (LegalReply c o) q → memberPost W i x w)
 
@@ -4097,7 +4151,7 @@ def memberSpec (W : World) (c : PureClosures)
 theorem evaluator_knot {W : World} {c : PureClosures}
     {o : Option InputId}
     (hstep : ∀ i x, MBodySpec (memberSpec W c o) (memberSpec W c o i x) (members i x))
-    (i : Fin 149) (x : In i) :
+    (i : Fin 151) (x : In i) :
     CoreSpec (memberSpec W c o i x) ((Body.mutual members i x).eval (Body.mutual members i x).entry) :=
   Body.mutual_spec members hstep i x
 

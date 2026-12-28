@@ -654,8 +654,11 @@ theorem stage_store_universes {inp : parse.Input} {checks st rest : nbe.Store} {
   obtain ⟨b, -, select⟩ := bind_eq_ok select
   cases b with
   | true =>
-    obtain ⟨⟨hm, _⟩, -, select⟩ := bind_eq_ok select
-    obtain ⟨fresh, freshAt, select⟩ := bind_eq_ok select
+    obtain ⟨_, reset, select⟩ := bind_eq_ok select
+    unfold nbe.Store.reset_keeping_verdicts at reset
+    obtain ⟨⟨_, _⟩, _, reset⟩ := bind_eq_ok reset
+    obtain ⟨_, freshAt, reset⟩ := bind_eq_ok reset
+    cases Result.ok_injective reset
     obtain ⟨k, -, select⟩ := bind_eq_ok select
     obtain ⟨kept, keptAt, select⟩ := bind_eq_ok select
     cases Result.ok_injective select
@@ -4405,7 +4408,7 @@ private theorem arena_index_arc_str_l000_5_eq (a : verified_arena.Arena (alloc.s
   rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body,
       Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_Str_ArcStr.eq_body,
       Twin.Body.Kernel.verified_arena.Arena.get.i1370184920.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body,
-      Twin.Body.Kernel.verified_arena.Arena.get.i1370184920.LeapRefinement.Host.Twin.Bodies.L000_9.eq_body]
+      Twin.Body.Kernel.verified_arena.Arena.get.i1370184920.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body]
   congr 1
 
 private theorem check_rule_err_str {own : Option InputId} (tok₀ : limits.CancelToken) {ck : check.Checker}

@@ -78,7 +78,7 @@ private theorem Inv.probeEval {W G Δ} {en : nbe.Engine}
       intern := hinv.intern.same hx (.refl _ _) rfl rfl
       binders := hinv.binders.mono hx (.refl _ _) rfl
       reverseKeys := hinv.reverseKeys.same hx rfl rfl rfl
-      cache := hinv.cache.of_cache_only hx rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      cache := hinv.cache.of_cache_only hx hinv.cache.wide rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
         rfl rfl rfl rfl rfl (hinv.cache.constSubstLists.mono hx (fun _ _ h => h)) rfl rfl rfl rfl rfl rfl
         (hinv.cache.keyEnv.mono_same hx (.refl _ _) rfl rfl rfl rfl rfl rfl)
         (fun hne => let ⟨hr, ho⟩ := hinv.cache.propVal hne; ⟨hr.mono hx, ho⟩)
@@ -1567,7 +1567,7 @@ private noncomputable abbrev evalUnderArgsMutMember :=
 /-- The fallback extends the environment over the selected arguments before memoizing evaluation. -/
 private noncomputable abbrev evalUnderArgsFallback (en : nbe.Engine) (env1 : nbe.EnvId)
     (pushed : Slice nbe.V) (n : Usize) (body : U32) (bp : scope_backend.PackedNode) :
-    MBody pureSignature (Fin 149) Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
+    MBody pureSignature (Fin 151) Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
       Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
       (core.result.Result nbe.V nbe.Fail × nbe.Engine × nbe.EnvId × Usize) :=
   (MBody.lift (core.slice.index.Slice.index

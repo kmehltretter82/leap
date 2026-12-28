@@ -261,10 +261,10 @@ private theorem same_opaque_atom_loop_spec {W G Δ} {en : nbe.Engine} :
       Inv W G Δ en → ReadsVal (EngineRd en) x vx → ReadsVal (EngineRd en) y vy →
       nbe.Engine.same_opaque_atom_loop en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
-        en.known en.config en.string_expansion_supported en.eager en.native en.wanted en.d
+        en.known en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d
         en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
         en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys
-        en.closures en.probe en.aborted en.failure x y = ok (b, en') →
+        en.closures en.pool_probes en.retry en.probe en.aborted en.failure x y = ok (b, en') →
       EnginePost W G Δ en en' G := by
   intro x y vx vy b en' hinv hxR hyR h
   have hEq :
@@ -284,10 +284,10 @@ private theorem same_opaque_atom_loop_spec {W G Δ} {en : nbe.Engine} :
       Inv W G Δ en → ReadsVal (EngineRd en) x vx → ReadsVal (EngineRd en) y vy →
       nbe.Engine.same_opaque_atom_loop en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
-        en.known en.config en.string_expansion_supported en.eager en.native en.wanted en.d
+        en.known en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d
         en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
         en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys
-        en.closures en.probe en.aborted en.failure x y = ok res →
+        en.closures en.pool_probes en.retry en.probe en.aborted en.failure x y = ok res →
       EnginePost W G Δ en res.2 G by
     exact hgen x y hinv hxR hyR h
   partial_induct nbe.Engine.same_opaque_atom_loop
@@ -3147,7 +3147,7 @@ open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun Leap.Statement Leap.EndSta
 private abbrev In := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.In
 private abbrev Out := Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out
 private noncomputable abbrev Oracle :=
-  ∀ i : Fin 149, In i → Core pureSignature (Out i)
+  ∀ i : Fin 151, In i → Core pureSignature (Out i)
 
 /-! #### 1. `conv_cold` -/
 
@@ -3157,7 +3157,7 @@ private noncomputable abbrev convColdMember :=
 private abbrev ColdStage := nbe.Engine ⊕ (core.result.Result nbe.Step nbe.Fail × nbe.Engine)
 
 private noncomputable def coldString (en : nbe.Engine) (v : nbe.V) (next : nbe.V → nbe.Step) :
-    MBody pureSignature (Fin 149) In Out ColdStage :=
+    MBody pureSignature (Fin 151) In Out ColdStage :=
   (MBody.call Leap.Host.Twin.Body.Kernel.nbe.Engine.string_constructor.index (en, v)).bind fun a =>
     core.result.Result.casesOn a.1
       (fun opt => Option.casesOn opt (MBody.lift (ok (.inl a.2))) fun val =>
@@ -3229,9 +3229,9 @@ private theorem coldString_spec {W : World} {cl : PureClosures} {own : Option In
         exact ⟨G3, hp23, val2, vc, vc', rfl, hvc'R, hvc'Sc _ (hvcCl _), hvc'Us,
           Evidence.mono_locals hp3.ghost.locals hscEv, hwhEv⟩
 
-private abbrev ColdRun := MBody pureSignature (Fin 149) In Out ColdStage
+private abbrev ColdRun := MBody pureSignature (Fin 151) In Out ColdStage
 
-private noncomputable def coldDone (test : MBody pureSignature (Fin 149) In Out
+private noncomputable def coldDone (test : MBody pureSignature (Fin 151) In Out
     (core.result.Result Bool nbe.Fail × nbe.Engine)) : ColdRun :=
   test.bind fun a => MBody.lift (let (r, en) := a
     do
@@ -3548,7 +3548,7 @@ private theorem coldCases_spec {W : World} {cl : PureClosures} {own : Option Inp
     | Lam _ _ _ | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Nat _ | Str _ | Unused => exact cold_skip hinv hqPi hs
   | Pi _ _ _ | LamType _ _ _ | «Sort» _ | Unused => exact cold_skip hinv hqPi hs
 
-private abbrev StepRun := MBody pureSignature (Fin 149) In Out
+private abbrev StepRun := MBody pureSignature (Fin 151) In Out
   (core.result.Result nbe.Step nbe.Fail × nbe.Engine)
 
 private noncomputable def coldFallback (en : nbe.Engine) (x y : nbe.V) : StepRun :=
@@ -4221,7 +4221,7 @@ private theorem deltaTryR {W : World} {cl : PureClosures} {own : Option InputId}
 private abbrev DeltaPair := nbe.Engine × Option nbe.V × Option nbe.V
 private abbrev DeltaResult := core.result.Result nbe.Step nbe.Fail × nbe.Engine
 private abbrev DeltaChoice := nbe.Engine ⊕ (DeltaResult ⊕ DeltaPair)
-private abbrev DeltaRun := MBody pureSignature (Fin 149) In Out
+private abbrev DeltaRun := MBody pureSignature (Fin 151) In Out
 
 private noncomputable def deltaOne (en : nbe.Engine) (v : nbe.V)
     (pair : nbe.Engine → Option nbe.V → DeltaPair) : DeltaRun DeltaChoice :=
@@ -4685,9 +4685,9 @@ private theorem deltaProjection_spec {W : World} {cl : PureClosures} {own : Opti
   -- Stage 7: `Proj` congruence or fallback `conv_cold`
   have hCold : ∀ {GCur eCur qCur} (hqCur : AllReplies (LegalReply cl own) qCur)
       (hpCur : EnginePost W G Δ en eCur GCur),
-      (MBody.call (I := Fin 149) (In := In) (Out := Out)
+      (MBody.call (I := Fin 151) (In := In) (Out := Out)
         Leap.Host.Twin.Body.Kernel.nbe.Engine.conv_cold.index (eCur, x, y, unfolded)).evalWith cc
-        (MBody.call (I := Fin 149) (In := In) (Out := Out)
+        (MBody.call (I := Fin 151) (In := In) (Out := Out)
           Leap.Host.Twin.Body.Kernel.nbe.Engine.conv_cold.index (eCur, x, y, unfolded)).entry qCur = ok ((r, en'), rest) →
       ∃ G', EnginePost W G Δ en en' G' ∧
         ConvStepPost W G Δ en' x y ax ay r G' := by

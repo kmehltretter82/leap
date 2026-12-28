@@ -1024,8 +1024,8 @@ theorem ctor_tele_loop_ok :
     have := hv.lt_len
     rw [hnil] at this
     simp at this
-  cases nv with
-  | Pi a b1 =>
+  split at h
+  · rename_i a b1
     subst n
     obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
     obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -1120,7 +1120,7 @@ theorem ctor_tele_loop_ok :
         .pi (hxF.cells _ _ hcell) hstep htele, hbF, hrestF, hbkF⟩
       rw [hvsF, hv1v]
       simp
-  | _ =>
+  · rename_i other
     obtain rfl : opened = values := alloc.vec.Vec.ext _ _ hov
     obtain ⟨⟨rest0, t⟩, hsm, h⟩ := bind_eq_ok h
     have h' := Result.ok_injective h
@@ -1131,7 +1131,7 @@ theorem ctor_tele_loop_ok :
       rfl, by simp,
       hopen.grow hqS.xN hqS.locals, .stop (hqS.xN.cells _ _ hcell) (fun a b hp => by
         rw [hp] at hnv
-        simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv), hrb.mono hqS.xN.cells,
+        cases nv <;> first | exact other _ _ rfl | simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv), hrb.mono hqS.xN.cells,
       hrS,
       fun _ _ _ _ _ _ _ _ _ _ _ _ => hB.1 _ _ _ _ _ _ _ _ _ _ _ _,
       fun _ _ _ _ _ _ _ _ _ _ _ _ => hB.2.1 _ _ _ _ _ _ _ _ _ _ _ _,

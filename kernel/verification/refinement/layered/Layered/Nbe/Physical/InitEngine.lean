@@ -154,7 +154,7 @@ theorem store_default_levels_spec {s : nbe.Store}
     LevelArenaWF s.u.levels ∧ ∀ i nd, arenaCell s.u.levels i = some nd → nd = .Zero := by
   unfold nbe.Store.Insts.CoreDefaultDefault.default at h
   obtain ⟨u, hu, h⟩ := bind_eq_ok h
-  iterate 51 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 52 obtain ⟨_, _, h⟩ := bind_eq_ok h
   unfold nbe.Store.init at h
   simp only [nbe.Slot.new, lift, bind_ok] at h
   iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -250,6 +250,7 @@ theorem StoreInv.transport {W : World} {G G' : Ghost} {s s' : nbe.Store}
     (hnat : NativeOK W ⟨s', env'⟩ := by exact hinv.native) (hrules : s'.rules = s.rules := by rfl)
     (hcinf : s'.const_infer = s.const_infer := by rfl) (hclosed : s'.closed = s.closed := by rfl)
     (hsig : s'.signatures = s.signatures := by rfl)
+    (hwide : ∀ t, s'.wide = some t → s.wide = some t := by exact fun _ h => h)
     (hheadsEnv : HeadsTableOK ⟨s', env⟩ → HeadsTableOK ⟨s', env'⟩ := by exact id) :
     StoreInv W G' s' env' := by
   let R : Rd := ⟨s, env⟩
@@ -383,6 +384,7 @@ theorem StoreInv.transport {W : World} {G G' : Ghost} {s s' : nbe.Store}
     substRootsOrigin := ⟨by rw [hGhan]; exact hinv.cache.substRootsOrigin.1,
       fun idx sb hsb => by rw [hGhan]; exact hinv.cache.substRootsOrigin.2 idx sb (hsubsts ▸ hsb)⟩
     scopes := hscopes'
+    wide := hinv.cache.wide.mono hx hg hwide
     keyEnv := hinv.cache.keyEnv.mono_same hx hg hexv hfids henvs hpc hspe hspk
     levelEqs := hinv.cache.levelEqs.mono hx (fun _ _ _ h => hleq ▸ h)
     substIds := hinv.cache.substIds.mono hx (fun _ _ h => hsids ▸ h)
@@ -584,6 +586,7 @@ theorem storeInv_of_post_init {W : World} {s : nbe.Store} {env : env.Environment
       fun idx sb hsb => by rw [hpost.substs] at hsb; simp at hsb⟩
     substRootsOrigin := ⟨rfl, fun _ _ _ => rfl⟩
     scopes := fun key sc hm => by rw [hpost.empty.scopes] at hm; cases hm
+    wide := fun _ h => nomatch hpost.empty.wide.symm.trans h
     keyEnv := {
       exactVars := fun e vars hm => by rw [hpost.empty.exact_vars] at hm; cases hm
       frameIds := fun f hf => absurd hf (hpost.empty.frame_ids f)
@@ -656,7 +659,7 @@ private theorem store_default_pruned_cache {s : nbe.Store}
   unfold nbe.Store.Insts.CoreDefaultDefault.default at h
   iterate 9 obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨pc, hpc, h⟩ := bind_eq_ok h
-  iterate 42 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  iterate 43 obtain ⟨_, _, h⟩ := bind_eq_ok h
   unfold nbe.Store.init at h
   simp only [nbe.Slot.new, lift, bind_ok] at h
   iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -1282,14 +1285,14 @@ theorem Inv.toStoreInv {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.Engine} (h :
   localsContextBound := h.extra.scopeStore.localsContextBound
 
 
-/-- `nbe.Engine.new` preserves the underlying store's `generation` tag verbatim. -/
-theorem engine_new_same_generation {cfg : limits.Config}
+/-- `nbe.Engine.new` preserves the generation tag and the image seed of the handed store. -/
+theorem engine_new_pool_fields {cfg : limits.Config}
     {t : term.Terms} {frozen : Option term.Frozen}
     {env : env.Environment} {context : synthetic.Context}
     {s : nbe.Store} {params : alloc.vec.Vec U32} {unsafe_ partial_ : Bool}
     {en : nbe.Engine}
     (hnew : nbe.Engine.new cfg t frozen env context s params unsafe_ partial_ = ok en) :
-    en.s.generation = s.generation := by
+    en.s.generation = s.generation ∧ en.s.seed = s.seed := by
   unfold nbe.Engine.new at hnew
   rcases hls : s.last_scope with ⟨v, b, b1, scope⟩
   rw [hls] at hnew; dsimp only at hnew
@@ -1315,7 +1318,7 @@ theorem engine_new_same_generation {cfg : limits.Config}
         · obtain ⟨b2, _, hs3a⟩ := bind_eq_ok hs3a
           split at hs3a
           · cases Result.ok_injective hs3a; cases Result.ok_injective hs2a
-            cases Result.ok_injective hs1'; cases hs1C; rfl
+            cases Result.ok_injective hs1'; cases hs1C; exact ⟨rfl, rfl⟩
           · cases Result.ok_injective hs3a; cases Result.ok_injective hs2a
             cases Result.ok_injective hs1'; cases hs1C
         · cases Result.ok_injective hs3a; cases Result.ok_injective hs2a
@@ -1328,7 +1331,7 @@ theorem engine_new_same_generation {cfg : limits.Config}
     rw [hs1C] at hs2'
     iterate 8 obtain ⟨_, _, hs2'⟩ := bind_eq_ok hs2'
     obtain ⟨_, _, _, _, rfl, _⟩ := Prod.mk.inj (Result.ok_injective hs2')
-    rfl
+    exact ⟨rfl, rfl⟩
 
 /-- `engine_new_of_store_inv_grown` for the constructed engine itself. -/
 theorem engine_new_of_store_inv {cfg : limits.Config} {W : World} {G : Ghost}
@@ -1431,7 +1434,7 @@ theorem engine_new_for_context_inv {cfg : limits.Config} {W : World} {G : Ghost}
         locals := G1.locals en.s.context.val, context := en.s.context.val } G'.locals :=
     fun _ => by rw [hGloc]
   have hgenEn : en.s.generation = some context.generation :=
-    (engine_new_same_generation hnew).trans hgen2
+    (engine_new_pool_fields hnew).1.trans hgen2
   exact ⟨G', _, hinv, hsinv', hcur, hgenEn, rfl, rfl, rfl, rfl, rfl, hlocNone, hd0⟩
 
 

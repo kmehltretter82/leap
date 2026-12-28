@@ -425,7 +425,7 @@ theorem checkpoint_restore_spec {W G G1 Δ} {en0 en1 en1' en2 : nbe.Engine}
     {slot : nbe.Slot} {hd : nbe.Head} {sp : U32} {a b : CVal}
     (hinv0 : Inv W G Δ en0)
     (idle : en0.region = none) (outside : en0.in_whnf = false)
-    (inactive : en1'.region = none) (unchanged : en1'.closures = en0.closures)
+    (inactive : en1'.region = none) (unchanged : (en1'.closures, en1'.s.wide) = (en0.closures, en0.s.wide))
     (hcp : nbe.reduction.ReductionCheckpoint.new en0 = ok cp)
     (hpost1 : EnginePost W G Δ en0 en1 G1)
     (hen1' : en1'.s = en1.s ∧ en1'.env = en1.env ∧ en1'.t = en1.t ∧ en1'.packed = en1.packed ∧
@@ -708,6 +708,7 @@ theorem checkpoint_restore_spec {W G G1 Δ} {en0 en1 en1' en2 : nbe.Engine}
         substRootsOrigin := (hinv0.cache.substRoots_mono hx02 hpost1.ghost hsubsEq).2
         scopes := fun key sc hlk => by
           rw [hs1] at hlk; exact hpost1.inv.cache.scopes key sc hlk
+        wide := hinv0.cache.wide.mono hx02 hpost1.ghost (fun _ h => (congrArg Prod.snd unchanged).symm.trans h)
         keyEnv := hinv0.cache.keyEnv.mono hx02 hpost1.ghost
           (fun _ _ h => hcpExVars ▸ h)
           (fun f hf => hcpFids ▸ heiFidsSub f hf)
@@ -742,7 +743,7 @@ theorem checkpoint_restore_spec {W G G1 Δ} {en0 en1 en1' en2 : nbe.Engine}
           (hextra1.trans hpost1.sameExtra) (hdm1.trans hpost1.sameDeclMeta)
           (henv1.trans hpost1.sameEnv) (hknown1.trans hpost1.sameKnown)
           (hlocs1.trans hpost1.sameLocalsVec) (hctx1.trans hpost1.sameSynContext)
-        binders := hinv0.binders.mono hx02 hpost1.ghost unchanged
+        binders := hinv0.binders.mono hx02 hpost1.ghost (congrArg Prod.fst unchanged)
         reverseKeys := by
           intro m active
           change en1'.region.map _ = some m at active

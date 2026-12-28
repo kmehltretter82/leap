@@ -1,3 +1,7 @@
+import Model.ProofParts
+import Layered.Nbe.Physical.WideInferTwin
+import Layered.Nbe.WideDispatch
+import Layered.Nbe.Probe
 import Layered.Stateful.EvalPollSimL014
 import Layered.Stateful.EvalPollSimRecMutual
 import Layered.Stateful.EvalPollSimArbitrary
@@ -30,37 +34,11 @@ open Leap.Host.Twin.Body.Kernel.nbe
 open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun
 open Leap.Statement Leap.EndStatement
 
-/-- The first true cancellation poll in a consumed prefix. The tail contains only the
-replies consumed after that poll, so a no-resumption fact can constrain it directly. -/
-structure FirstTruePoll (used : Cursor pureSignature) where
-  before : Cursor pureSignature
-  token : limits.CancelToken
-  returnedToken : limits.CancelToken
-  ticket : Nat
-  after : Cursor pureSignature
-  cut : used = before ++ ⟨.cancelPoll, token, (true, returnedToken), ticket⟩ :: after
-  beforeFalse : AllFalsePolls before
-
-/-- The consumed prefix has a true cancellation poll and no subsequent cancellation poll. -/
-def TerminalTruePoll (used : Cursor pureSignature) : Prop :=
-  ∃ poll : FirstTruePoll used, AllReplies (fun r => r.site ≠ PureSite.cancelPoll) poll.after
-
 /-- The internal failure that the diagnostic handlers propagate without readback or retry.
 An exhausted argument probe has a different status because it sets `aborted`. -/
 def EngineCancelled (en : nbe.Engine) : Prop :=
   en.aborted = false ∧ en.budget.reached = some .Cancelled ∧
     ∃ diagnostic, en.failure = some (.Error (.Unsupported diagnostic))
-
-/-- A false-poll run before a terminating true poll only lengthens the
-portion of the trace before that poll. -/
-theorem TerminalTruePoll.prepend_false {used pre : Cursor pureSignature}
-    (stopped : TerminalTruePoll used) (before : AllFalsePolls pre) :
-    TerminalTruePoll (pre ++ used) := by
-  obtain ⟨poll, noPoll⟩ := stopped
-  refine ⟨⟨pre ++ poll.before, poll.token, poll.returnedToken, poll.ticket, poll.after, ?_,
-    allFalsePolls_append.mpr ⟨before, poll.beforeFalse⟩⟩, noPoll⟩
-  rw [List.append_assoc]
-  exact congrArg (pre ++ ·) poll.cut
 
 theorem split_consumed_true_poll
     {q mid rest : Cursor pureSignature}
@@ -273,14 +251,9 @@ open Lean Meta Elab Command in
 private partial def cancelExitOf (owner : Name) (type out : Expr) : MetaM Expr := do
   let type ← whnfR type
   if type.isAppOfArity ``Sum 2 then
-    let arms ← type.getAppArgs.mapIdxM fun i ty =>
+    let arms ← type.getAppArgs.mapM fun ty =>
       withLocalDeclD `out ty fun arm => do
-        let post ← if owner == ``Engine.probe_spines_loop && i == 1 then do
-          let fields ← unpackTuple arm 39
-          let refused ← failedOf ty arm
-          let reached ← mkProjection fields[25]! `reached
-          pure (mkApp4 (mkConst ``CancelMemberExit.mk) refused fields[35]! reached fields[36]!)
-        else cancelExitOf owner ty arm
+        let post ← cancelExitOf owner ty arm
         mkLambdaFVars #[arm] post
     return ← mkAppM ``Sum.elim #[arms[0]!, arms[1]!, out]
 
@@ -297,11 +270,11 @@ private partial def cancelExitOf (owner : Name) (type out : Expr) : MetaM Expr :
 open Lean Meta in
 private meta def cancelTable (family result : Name) (extract : Name → Expr → Expr → MetaM Expr) :
     MetaM Expr := do
-  let iTy := mkApp (mkConst ``Fin) (mkNatLit 149)
+  let iTy := mkApp (mkConst ``Fin) (mkNatLit 151)
   let family := mkConst family
   let motive ← withLocalDeclD `i iTy fun i => do
     mkLambdaFVars #[i] (← mkArrow (mkApp family i) (mkConst result))
-  buildFin149 motive fun owner => do
+  buildFin151 motive fun owner => do
     let ty ← withTransparency .default (whnf (mkApp family (mkConst (owner ++ `index))))
     withLocalDeclD `x ty fun x => do
       mkLambdaFVars #[x] (← extract owner ty x)
@@ -321,10 +294,10 @@ local elab "cancel_exit_table" : term =>
   cancelTable ``Leap.Host.Twin.Body.Kernel.nbe.reduction.Engine.scoped_whnf.Out ``CancelMemberExit cancelExitOf
 
 -- Synthesize the live engine projection for each generated member argument.
-private def cancelInputAborted : (i : Fin 149) → In i → Bool := cancel_input_table
+private def cancelInputAborted : (i : Fin 151) → In i → Bool := cancel_input_table
 
 -- Synthesize the result and live state projection for each generated member exit.
-private def cancelMemberExit : (i : Fin 149) → Out i → CancelMemberExit := cancel_exit_table
+private def cancelMemberExit : (i : Fin 151) → Out i → CancelMemberExit := cancel_exit_table
 
 example (en : nbe.Engine) (ck : Bool) (env₁ : nbe.EnvId) (e : U32) :
     cancelInputAborted Engine.infer.index (en, ck, env₁, e) = en.aborted := rfl
@@ -341,7 +314,7 @@ private def CancelMemberPost (exit : CancelMemberExit)
         ∃ diagnostic, limits.exceeded .Cancelled = .ok (.Unsupported diagnostic) ∧
           exit.failure = some (.Error (.Unsupported diagnostic))
 
-private def L014CancelSpec (own : Option InputId) (i : Fin 149) (x : In i)
+private def L014CancelSpec (own : Option InputId) (i : Fin 151) (x : In i)
     (q : Cursor pureSignature) (out : Out i) (rest : Cursor pureSignature) : Prop :=
   (∃ used, q = used ++ rest) ∧
     (AllReplies (LegalReply pureClosures own) q → cancelInputAborted i x = false →
@@ -780,42 +753,55 @@ private theorem l014_cancel_probe_spines_loop_step (own : Option InputId) (x : I
       obtain ⟨_, _, step⟩ := bind_lift_ok step
       obtain ⟨rhs, _, step⟩ := bind_lift_ok step
       obtain ⟨sameArg, _, step⟩ := bind_lift_ok step
+      obtain ⟨choice, current, step, route⟩ := MBody.evalWith_bind_ok step
+      obtain ⟨routeEq, rfl⟩ := MBody.evalWith_lift_ok route
       by_cases equal : sameArg = true
       · replace step := (evalWith_dite_pos equal).symm.trans step
-        obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok step
-        have eq := Result.ok_injective finish
-        subst path
-        subst mid
+        obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok step
+        cases Result.ok_injective finish
+        cases Result.ok_injective routeEq
         exact (ih _ _ _ _ _ (MBody.evalWith_call_ok run)).2 legal ready
       · replace step := (evalWith_dite_neg equal).symm.trans step
+        obtain ⟨⟨_, _⟩, _, step⟩ := bind_lift_ok step
         obtain ⟨⟨r, en₁⟩, after, comparison, step⟩ := bind_call_ok step
         have post : CancelMemberPost (cancelExit (resultFailed r) en₁) q after :=
           (ih _ _ _ _ _ comparison).2 legal ready
-        obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok step
+        obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok step
         have readPrefix := consumed _ _ _ _ _ comparison
-        rw [same] at run
-        clear same
-        simp only [core.mem.take, core.default.DefaultBool.default, bind_ok, Aeneas.Std.uncurry_apply_pair] at finish
-        by_cases exhausted : en₁.aborted = true
-        · erw [ite_eq_left exhausted] at finish
-          have eq := Result.ok_injective finish
-          subst path
-          have tail := MBody.evalWith_call_ok run
+        obtain ⟨_, _, finish⟩ := bind_eq_ok finish
+        obtain ⟨⟨_, _⟩, take_eq, finish⟩ := bind_eq_ok finish
+        simp only [core.mem.take, core.default.DefaultBool.default, bind_ok] at take_eq
+        cases Result.ok_injective take_eq
+        change (if en₁.aborted = true then _ else _) = _ at finish
+        by_cases aborted : en₁.aborted = true
+        · rw [ite_eq_left aborted] at finish
           obtain ⟨pre, cut⟩ := readPrefix
           have falseBefore : AllFalsePolls pre := (allFalsePolls_iff_not_hasTruePoll _).mpr (fun truePoll =>
-            Bool.noConfusion (exhausted.symm.trans (post.2 pre cut truePoll).2.2.1))
+            Bool.noConfusion (aborted.symm.trans (post.2 pre cut truePoll).2.2.1))
+          by_cases pooled : en₁.pool_probes = true
+          · rw [ite_eq_left pooled] at finish
+            rcases Layered.Nbe.pooled_stop finish with rfl | ⟨_, rfl⟩
+            all_goals
+              cases Result.ok_injective routeEq
+              obtain ⟨ret, rfl⟩ := MBody.evalWith_lift_ok run
+              cases Result.ok_injective ret
+              exact cancel_compose_after_false cut falseBefore ⟨[], rfl⟩ (.noReads (fun _ => rfl) rfl)
+          rw [ite_eq_right pooled] at finish
+          cases Result.ok_injective finish
+          cases Result.ok_injective routeEq
+          have tail := MBody.evalWith_call_ok run
           have tailPost := ih _ _ _ _ _ tail
           exact cancel_compose_after_false cut falseBefore tailPost.1
             (tailPost.2 (allReplies_suffix (cut ▸ legal)) rfl)
-        · erw [ite_eq_right exhausted] at finish
+        · rw [ite_eq_right aborted] at finish
           cases r with
           | Err _ =>
-            have eq := Result.ok_injective finish
-            subst path
+            cases Result.ok_injective finish
+            cases Result.ok_injective routeEq
             obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
             rw [← Result.ok_injective finish]
             subst rest
-            change CancelMemberPost ⟨true, false, en₁.budget.reached, en₁.failure⟩ q after
+            change CancelMemberPost ⟨true, false, en₁.budget.reached, en₁.failure⟩ q _
             refine ⟨(fun h => by cases h), ?_⟩
             intro used cursor truePoll
             obtain ⟨done, _, _, reached, plain⟩ := post.2 used cursor truePoll
@@ -824,16 +810,16 @@ private theorem l014_cancel_probe_spines_loop_step (own : Option InputId) (x : I
             dsimp only at finish
             by_cases yes : equal = true
             · rw [ite_eq_left yes] at finish
-              have eq := Result.ok_injective finish
-              subst path
+              cases Result.ok_injective finish
+              cases Result.ok_injective routeEq
               have tail := MBody.evalWith_call_ok run
               obtain ⟨pre, cut⟩ := readPrefix
               have tailPost := ih _ _ _ _ _ tail
               exact cancel_compose_after_false cut (post.false_of_success cut rfl) tailPost.1
                 (tailPost.2 (allReplies_suffix (cut ▸ legal)) rfl)
             · rw [ite_eq_right yes] at finish
-              have eq := Result.ok_injective finish
-              subst path
+              cases Result.ok_injective finish
+              cases Result.ok_injective routeEq
               obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
               rw [← Result.ok_injective finish]
               subst rest
@@ -934,10 +920,7 @@ private theorem l014_cancel_probe_spines_step (own : Option InputId) (x : In Eng
             rw [← Result.ok_injective finish]
             exact post
           | inr w =>
-            rcases w with ⟨r, t, packed, extra, metadata, env₁, ctx, store, params, locals, binders,
-              localInfer, localEval, localValues, scope₁, unsafe_, known, strings, eager, native,
-              wanted, d, depth, depthLimit, budget, admission, inWhnf, firstTrialEnv, trialEvals,
-              threshold, region, fps, keys, closures, aborted, failure, range, rangeBack⟩
+            rcases w with ⟨r, stopped, iter, back⟩
             rw [← Result.ok_injective finish]
             exact post
 
@@ -2128,6 +2111,15 @@ private theorem l014_cancel_infer_closure_step (own : Option InputId)
     member_eq% Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index]
   forward_cancel x.2 via Engine.infer_compound.index (x.2, true, x.1.1, x.1.2.1, x.1.2.2)
 
+private theorem l014_cancel_infer_wide_closure_step (own : Option InputId)
+    (x : In Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index) :
+    MBodySpec (L014CancelSpec own) (L014CancelSpec own Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x)
+      (members Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index x) := by
+  rw [show members Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index =
+      Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.member from
+    member_eq% Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index]
+  forward_cancel x.2 via Engine.infer_compound.index (x.2, true, x.1.1, x.1.2.1, x.1.2.2)
+
 private theorem l014_cancel_infer_closure_1_step (own : Option InputId)
     (x : In Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index) :
     MBodySpec (L014CancelSpec own) (L014CancelSpec own Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index x)
@@ -2474,7 +2466,7 @@ local elab "infer_kind_body" : term => do
 
 private noncomputable def inferKind :
     In Engine.infer.index → nbe.View → scope_backend.PackedNode → scope_backend.PackedKind →
-      MBody pureSignature (Fin 149) In Out (Out Engine.infer.index) := infer_kind_body
+      MBody pureSignature (Fin 151) In Out (Out Engine.infer.index) := infer_kind_body
 
 private theorem infer_free_cancel (own : Option InputId) (x : In Engine.infer.index)
     (view : nbe.View) (packed : scope_backend.PackedNode) :
@@ -2548,7 +2540,7 @@ private theorem infer_bound_cancel (own : Option InputId) (x : In Engine.infer.i
       | _ => exact (checked (MBody.evalWith_call_ok run)).2 legal live
 
 private abbrev InferAnswer := core.result.Result nbe.V nbe.Fail × nbe.Engine
-private abbrev InferBody := MBody pureSignature (Fin 149) In Out InferAnswer
+private abbrev InferBody := MBody pureSignature (Fin 151) In Out InferAnswer
 
 -- The three inference closures share the depth check and restore depth
 -- without changing the result, failure, budget or cancellation flag.
@@ -2591,7 +2583,7 @@ private theorem infer_guard_cancel {en : nbe.Engine} {child : nbe.Engine → Inf
 
 private noncomputable def inferLocal (en : nbe.Engine) (env₁ : nbe.EnvId)
     (e : U32) (packed : scope_backend.PackedNode) (free checked : Bool) (bound : U16) :
-    MBody pureSignature (Fin 149) In Out ((nbe.Engine × Bool) ⊕ InferAnswer) :=
+    MBody pureSignature (Fin 151) In Out ((nbe.Engine × Bool) ⊕ InferAnswer) :=
   if _ : (!free) = true then MBody.lift (.ok (.inl (en, decide (bound = 0#u16))))
   else if _ : checked = true then
     if _ : bound = 0#u16 then
@@ -2721,7 +2713,16 @@ private theorem sparse_key_abort_frame {en next : nbe.Engine} {e : U32}
       cancel_mode finish
     exact mode.2.2.2.1.trans (exact_vars_abort_frame step)
 
-private theorem fast_key_slow_abort_frame {en next : nbe.Engine} {e : U32}
+private theorem shortcut_enabled {α β : Type} {p : Prop} [Decidable p] {x : α} {y : β}
+    {body : Result (α ⊕ β)} (h : (if p then body else Result.ok (.inl x)) = Result.ok (.inr y)) :
+    body = Result.ok (.inr y) := by
+  split at h
+  · exact h
+  · cases Result.ok_injective h
+
+open scoped Model.ProofParts
+
+start_proof fast_key_slow_abort_frame {en next : nbe.Engine} {e : U32}
     {env₁ : nbe.EnvId} {r : core.result.Result nbe.EnvId nbe.Fail} {q rest : Cursor pureSignature}
     (run : (Engine.fast_key_env_slow en env₁ e).eval (Engine.fast_key_env_slow en env₁ e).entry q =
       .ok ((r, next), rest)) :
@@ -2761,6 +2762,9 @@ private theorem fast_key_slow_abort_frame {en next : nbe.Engine} {e : U32}
         obtain ⟨_, _, selected⟩ := bind_eq_ok selected
         split at selected
         · cases Result.ok_injective selected
+          obtain ⟨_, shortcut, run⟩ := body_bind_lift_ok run
+          simp only [full, ↓reduceIte] at shortcut
+          cases Result.ok_injective shortcut
           replace run := (body_dite_pos full).symm.trans run
           replace run := (body_dite_pos binder).symm.trans run
           exact (sparse_key_abort_frame run).trans (exact_vars_abort_frame walk)
@@ -2768,17 +2772,45 @@ private theorem fast_key_slow_abort_frame {en next : nbe.Engine} {e : U32}
           cases Result.ok_injective (body_lift_ok run).1
           exact exact_vars_abort_frame walk
       · cases Result.ok_injective (body_lift_ok ((body_dite_neg binder).symm.trans choose)).1
+        obtain ⟨_, shortcut, run⟩ := body_bind_lift_ok run
+        simp only [full, ↓reduceIte] at shortcut
+        cases Result.ok_injective shortcut
         replace run := (body_dite_pos full).symm.trans run
         cases Result.ok_injective (body_lift_ok ((body_dite_neg binder).symm.trans run)).1
         rfl
     · cases Result.ok_injective (body_lift_ok ((body_dite_neg deep).symm.trans choose)).1
+      obtain ⟨_, shortcut, run⟩ := body_bind_lift_ok run
+      simp only [full, ↓reduceIte] at shortcut
+      cases Result.ok_injective shortcut
       replace run := (body_dite_pos full).symm.trans run
       by_cases binder : isBinder = true
       · exact sparse_key_abort_frame ((body_dite_pos binder).symm.trans run)
       · cases Result.ok_injective (body_lift_ok ((body_dite_neg binder).symm.trans run)).1
         rfl
-  · cases Result.ok_injective (body_lift_ok ((body_dite_neg full).symm.trans choose)).1
-    exact sparse_key_abort_frame ((body_dite_neg full).symm.trans run)
+
+finish_proof fast_key_slow_abort_frame := by
+  cases Result.ok_injective (body_lift_ok ((body_dite_neg full).symm.trans choose)).1
+  obtain ⟨selection, shortcut, run⟩ := body_bind_lift_ok run
+  cases selection with
+  | inl => exact (sparse_key_abort_frame ((body_dite_neg full).symm.trans run)).trans rfl
+  | inr answer =>
+    cases Result.ok_injective (body_lift_ok run).1
+    simp only [full, Bool.false_eq_true, ↓reduceIte] at shortcut
+    replace shortcut := shortcut_enabled shortcut
+    replace shortcut := shortcut_enabled shortcut
+    obtain ⟨_, _, shortcut⟩ := bind_eq_ok shortcut
+    split at shortcut
+    · cases Result.ok_injective shortcut
+    replace shortcut := shortcut_enabled shortcut
+    replace shortcut := shortcut_enabled shortcut
+    iterate 2 obtain ⟨_, _, shortcut⟩ := bind_eq_ok shortcut
+    split at shortcut
+    · cases Result.ok_injective shortcut
+    obtain ⟨⟨_, _⟩, _, shortcut⟩ := bind_eq_ok shortcut
+    replace shortcut := shortcut_enabled shortcut
+    obtain ⟨_, _, shortcut⟩ := bind_eq_ok shortcut
+    split at shortcut <;> cases Result.ok_injective shortcut
+    rfl
 
 private theorem fast_key_abort_frame {en next : nbe.Engine} {e : U32}
     {env₁ : nbe.EnvId} {m : scope_backend.PackedMeta}
@@ -2827,7 +2859,7 @@ private theorem heartbeat_cancel_post {en next : nbe.Engine} {q rest : Cursor pu
   exact ⟨⟨⟨[], _, _, _, [], rfl, fun _ h => nomatch h⟩, fun _ h => nomatch h⟩,
     rfl, aborted.trans ready, reached, plain⟩
 
-private theorem infer_compound_cancel (own : Option InputId) (x : In Engine.infer.index)
+start_proof infer_compound_cancel (own : Option InputId) (x : In Engine.infer.index)
     (view : nbe.View) (packed : scope_backend.PackedNode) :
     MBodySpec (L014CancelSpec own) (L014CancelSpec own Engine.infer.index x)
       (inferKind x view packed .App) := by
@@ -2842,89 +2874,100 @@ private theorem infer_compound_cancel (own : Option InputId) (x : In Engine.infe
   obtain ⟨m, _, run⟩ := bind_lift_ok run
   obtain ⟨⟨beat, live⟩, mid, step, run⟩ := bind_body_ok run
   have post := heartbeat_cancel_post ready step
-  cases beat with
-  | Err _ =>
+  cases beat
+  case Err =>
     obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok run
     cases Result.ok_injective finish
     exact post
-  | Ok _ =>
-    obtain ⟨pre, cut⟩ := body_prefix _ _ step
-    refine cancel_compose_after_false cut (post.false_of_success cut rfl) (member_prefix consumed _ _ run) ?_
-    have legal' := allReplies_suffix (cut ▸ legal)
-    have ready' : live.aborted = false := post.1 rfl
-    obtain ⟨free, _, run⟩ := bind_lift_ok run
-    obtain ⟨bound, _, run⟩ := bind_lift_ok run
-    obtain ⟨s, after, cache, branch⟩ := MBody.evalWith_bind_ok run
-    rcases infer_local_cancel (env₁ := env₁) (e := e) (packed := packed) (free := free)
-        (checked := ck) (bound := bound) ih legal' ready' cache with ⟨rfl, same⟩ | ⟨r, next, rfl, cached⟩
-    · subst after
-      obtain ⟨scope, _, run⟩ := bind_lift_ok branch
-      by_cases closed : (!free) = true
-      · replace run := (evalWith_dite_pos closed).symm.trans run
-        obtain ⟨⟨key, keyed⟩, fork, keyRun, run⟩ := bind_body_ok run
-        refine quiet_read_then_member (fast_key_no_poll _ _ _ _) keyRun (member_prefix consumed _ _ run) ?_
-        have keyedReady := (fast_key_abort_frame keyRun).trans ready'
-        obtain ⟨_, keyCut⟩ := body_prefix _ _ keyRun
-        have keyLegal := allReplies_suffix (keyCut ▸ legal')
-        cases key with
-        | Err _ =>
-          obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
-          cases Result.ok_injective finish
-          exact .noReads (fun _ => keyedReady) same.symm
-        | Ok keyEnv =>
-          obtain ⟨_, _, run⟩ := bind_lift_ok run
-          obtain ⟨hit, _, run⟩ := bind_lift_ok run
-          obtain ⟨route, routed, run⟩ := bind_lift_ok run
-          cases route with
-          | inl _ =>
-            obtain ⟨⟨r, next⟩, cursor, guarded, run⟩ := MBody.evalWith_bind_ok run
-            have child := infer_guard_cancel (en := keyed) (child := fun engine =>
-                MBody.call Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
-                  ((ck, keyEnv, e, packed), engine))
-              (fun engine live result stop childRun =>
-                (ih Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
-                  ((ck, keyEnv, e, packed), engine) fork result stop (MBody.evalWith_call_ok childRun)).2 keyLegal live)
-              keyedReady guarded
-            obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok run
-            cases r with
-            | Err _ =>
-              cases Result.ok_injective finish
-              exact child
-            | Ok _ =>
-              obtain ⟨_, _, finish⟩ := bind_eq_ok finish
-              obtain ⟨_, write, finish⟩ := bind_eq_ok finish
-              cases Result.ok_injective finish
-              have frame := Rec.nbe.region.Engine.insert_infer.rec_mode next.native next.wanted
-                next.aborted next.probe next _ _ _ ⟨rfl, rfl, rfl, rfl⟩ write
-              exact CancelMemberPost.afterSuccess child rfl frame.2.2.1
-          | inr val =>
-            obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
-            cases Result.ok_injective finish
-            cases hit with
-            | none => cases Result.ok_injective routed
-            | some p =>
-              rcases p with ⟨ty, saved⟩
-              dsimp only at routed
-              split at routed
-              · change (if saved = scope then Result.ok (Sum.inr (.Ok ty, keyed))
-                  else Result.ok (Sum.inl ())) = Result.ok (Sum.inr (out : InferAnswer)) at routed
-                split at routed
-                · cases Result.ok_injective routed
-                  exact .noReads (fun _ => keyedReady) same.symm
-                · cases Result.ok_injective routed
-              · cases Result.ok_injective routed
-                exact .noReads (fun _ => keyedReady) same.symm
-      · replace run := (evalWith_dite_neg closed).symm.trans run
-        exact infer_guard_cancel (en := live) (child := fun engine =>
-            MBody.call Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
-              ((ck, env₁, e, packed), engine))
-          (fun engine live result stop childRun =>
-            (ih Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
-              ((ck, env₁, e, packed), engine) mid result stop (MBody.evalWith_call_ok childRun)).2 legal' live)
-          ready' run
-    · obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok branch
+  obtain ⟨pre, cut⟩ := body_prefix _ _ step
+  refine cancel_compose_after_false cut (post.false_of_success cut rfl) (member_prefix consumed _ _ run) ?_
+  have legal' := allReplies_suffix (cut ▸ legal)
+  have ready' : live.aborted = false := post.1 rfl
+  obtain ⟨free, _, run⟩ := bind_lift_ok run
+  obtain ⟨bound, _, run⟩ := bind_lift_ok run
+  obtain ⟨s, after, cache, branch⟩ := MBody.evalWith_bind_ok run
+  rcases infer_local_cancel (env₁ := env₁) (e := e) (packed := packed) (free := free)
+      (checked := ck) (bound := bound) ih legal' ready' cache with ⟨rfl, _same⟩ | ⟨r, next, rfl, cached⟩
+  case inr =>
+    obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok branch
+    cases Result.ok_injective finish
+    exact cached
+
+finish_proof infer_compound_cancel := by
+  subst after
+  obtain ⟨scope, _, run⟩ := bind_lift_ok branch
+  by_cases closed : (!free) = true
+  · replace run := (evalWith_dite_pos closed).symm.trans run
+    obtain ⟨⟨key, keyed⟩, fork, keyRun, run⟩ := bind_body_ok run
+    refine quiet_read_then_member (fast_key_no_poll _ _ _ _) keyRun (member_prefix consumed _ _ run) ?_
+    have keyedReady := (fast_key_abort_frame keyRun).trans ready'
+    obtain ⟨_, keyCut⟩ := body_prefix _ _ keyRun
+    have keyLegal := allReplies_suffix (keyCut ▸ legal')
+    cases key with
+    | Err _ =>
+      obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
       cases Result.ok_injective finish
-      exact cached
+      exact .noReads (fun _ => keyedReady) same.symm
+    | Ok keyEnv =>
+      obtain ⟨_, _, run⟩ := bind_lift_ok run
+      obtain ⟨hit, _, run⟩ := bind_lift_ok run
+      obtain ⟨route, routed, run⟩ := bind_lift_ok run
+      cases route with
+      | inl _ =>
+        obtain ⟨_, dispatchCursor, dispatch, following⟩ := MBody.evalWith_bind_ok run
+        rcases Layered.Nbe.WideDispatch.run (In := In) (Out := Out) (cc := calls) (check := ck) (m := m) (enabled := keyed.wide_inference)
+          (child := MBody.call Engine.infer_wide.index (keyed, keyEnv, e, packed, scope)) dispatch with
+          ⟨rfl, _sameCursor⟩ | ⟨⟨_, _⟩, rfl, _, call⟩
+        case inr =>
+          obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok following
+          cases Result.ok_injective finish
+          exact (ih Engine.infer_wide.index (keyed, keyEnv, e, packed, scope) fork _ _ (MBody.evalWith_call_ok call)).2 keyLegal keyedReady
+        subst dispatchCursor
+        obtain ⟨⟨r, next⟩, cursor, guarded, run⟩ := MBody.evalWith_bind_ok following
+        have child := infer_guard_cancel (en := keyed) (child := fun engine =>
+            MBody.call Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
+              ((ck, keyEnv, e, packed), engine))
+          (fun engine live result stop childRun =>
+            (ih Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
+              ((ck, keyEnv, e, packed), engine) _ result stop (MBody.evalWith_call_ok childRun)).2 keyLegal live)
+          keyedReady guarded
+        obtain ⟨finish, rfl⟩ := MBody.evalWith_lift_ok run
+        cases r with
+        | Err _ =>
+          cases Result.ok_injective finish
+          exact child
+        | Ok _ =>
+          obtain ⟨_, _, finish⟩ := bind_eq_ok finish
+          obtain ⟨_, write, finish⟩ := bind_eq_ok finish
+          cases Result.ok_injective finish
+          have frame := Rec.nbe.region.Engine.insert_infer.rec_mode next.native next.wanted
+            next.aborted next.probe next _ _ _ ⟨rfl, rfl, rfl, rfl⟩ write
+          exact CancelMemberPost.afterSuccess child rfl frame.2.2.1
+      | inr val =>
+        obtain ⟨finish, same⟩ := MBody.evalWith_lift_ok run
+        cases Result.ok_injective finish
+        cases hit with
+        | none => cases Result.ok_injective routed
+        | some p =>
+          rcases p with ⟨ty, saved⟩
+          dsimp only at routed
+          split at routed
+          · change (if saved = scope then Result.ok (Sum.inr (.Ok ty, keyed))
+              else Result.ok (Sum.inl ())) = Result.ok (Sum.inr (out : InferAnswer)) at routed
+            split at routed
+            · cases Result.ok_injective routed
+              exact .noReads (fun _ => keyedReady) same.symm
+            · cases Result.ok_injective routed
+          · cases Result.ok_injective routed
+            exact .noReads (fun _ => keyedReady) same.symm
+  · replace run := (evalWith_dite_neg closed).symm.trans run
+    exact infer_guard_cancel (en := live) (child := fun engine =>
+        MBody.call Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
+          ((ck, env₁, e, packed), engine))
+      (fun engine live result stop childRun =>
+        (ih Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once.index
+          ((ck, env₁, e, packed), engine) mid result stop (MBody.evalWith_call_ok childRun)).2 legal' live)
+      ready' run
 
 private theorem decl_success_frame {en next : nbe.Engine} {n : U32}
     {d : env.Decl} {q rest : Cursor pureSignature}
@@ -3538,6 +3581,39 @@ private theorem infer_kind_cancel (own : Option InputId) (x : In Engine.infer.in
   | Str => exact infer_str_cancel own x view packed
   | App | Lam | Pi | Let | Proj => exact infer_compound_cancel own x view packed
 
+open Layered.Nbe.Physical.WidePoll in
+private theorem l014_cancel_infer_wide_step (own : Option InputId) (x : In Engine.infer_wide.index) :
+    MBodySpec (L014CancelSpec own) (L014CancelSpec own Engine.infer_wide.index x)
+      (members Engine.infer_wide.index x) := by
+  intro calls ih q out rest run
+  have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
+  refine ⟨member_prefix consumed _ _ run, ?_⟩
+  rcases x with ⟨en, env₁, e, p, stamp⟩
+  rcases out with ⟨res, next⟩
+  intro legal ready
+  change en.aborted = false at ready
+  change CancelMemberPost (cancelExit (resultFailed res) next) q rest
+  rw [show members Engine.infer_wide.index = Engine.infer_wide.member from
+    member_eq% Engine.infer_wide.index] at run
+  rcases infer_trace (en := en) (env := env₁) (e := e) (p := p) (stamp := stamp) (cc := calls) run with
+    ⟨same, direct⟩ | ⟨cursor, mid, key, done, ⟨pre, cut, quiet⟩, front, _, call, kept, failure, budget⟩
+  · have active := (fields_aborted same).trans ready
+    refine ⟨fun _ => active, ?_⟩
+    intro used cursor polled
+    rcases direct with ⟨⟨prior, before, quiet⟩, _⟩ | ⟨_, _, rfl, ⟨prior, before, stop, reached, d, diag, rfl⟩, failure⟩
+    · have eq := List.append_cancel_right (cursor.symm.trans before)
+      exact ((allFalsePolls_iff_not_hasTruePoll _).mp quiet (eq ▸ polled)).elim
+    · have eq := List.append_cancel_right (cursor.symm.trans before)
+      exact ⟨eq.symm ▸ stop, rfl, active, reached, d, diag, failure⟩
+  · have child := ih Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once.index
+      ((key, e, p), mid) cursor (res, done) rest call
+    have post : CancelMemberPost (cancelExit (resultFailed res) done) cursor rest :=
+      child.2 (allReplies_suffix (cut ▸ legal)) ((fields_aborted front).trans ready)
+    apply cancel_compose_after_false cut quiet child.1
+    unfold cancelExit
+    rw [fields_aborted kept, failure, budget]
+    exact post
+
 private theorem l014_cancel_infer_step (own : Option InputId) (x : In Engine.infer.index) :
     MBodySpec (L014CancelSpec own) (L014CancelSpec own Engine.infer.index x)
       (members Engine.infer.index x) := by
@@ -3786,7 +3862,7 @@ private theorem l014_cancel_whnf_step (own : Option InputId) (x : In Engine.whnf
         (MBody.evalWith_call_ok ((evalWith_dite_pos nested).symm.trans run))).2 legal ready
     replace run := (evalWith_dite_neg nested).symm.trans run
     let active := { en with in_whnf := true }
-    let walk : MBody pureSignature (Fin 149) In Out (Out Engine.whnf.index) :=
+    let walk : MBody pureSignature (Fin 151) In Out (Out Engine.whnf.index) :=
       (MBody.call Engine.whnf_walk.index (active, v, false)).bind fun pair =>
         MBody.lift (Result.ok (pair.1, { pair.2 with in_whnf := false }))
     have walked : walk.evalWith calls walk.entry q = .ok (out, rest) →
@@ -3893,8 +3969,8 @@ private theorem l014_cancel_whnf_walk_loop_step (own : Option InputId) (x : In E
       rw [evalWith_dite_pos (p := (true = true)) rfl] at gate
       obtain ⟨_, _, gate⟩ := bind_lift_ok gate
       obtain ⟨v3, _, gate⟩ := bind_lift_ok gate
-      have leaf : ∀ {x}, (MBody.lift (I := Fin 149) (In := In) (Out := Out) (Result.ok (Sum.inl x))).evalWith calls
-          (MBody.lift (I := Fin 149) (In := In) (Out := Out) (Result.ok (Sum.inl x))).entry q = .ok (s2, qg) →
+      have leaf : ∀ {x}, (MBody.lift (I := Fin 151) (In := In) (Out := Out) (Result.ok (Sum.inl x))).evalWith calls
+          (MBody.lift (I := Fin 151) (In := In) (Out := Out) (Result.ok (Sum.inl x))).entry q = .ok (s2, qg) →
           s2 = .inl x ∧ qg = q := fun gate => by
         obtain ⟨gv, gq⟩ := MBody.evalWith_lift_ok gate
         exact ⟨(Result.ok_injective gv).symm, gq⟩
@@ -6672,7 +6748,7 @@ local elab "compound_kind_body" : term => do
 
 private noncomputable def compoundKind :
     In Engine.infer_compound.index → scope_backend.PackedKind →
-      MBody pureSignature (Fin 149) In Out (Out Engine.infer_compound.index) := compound_kind_body
+      MBody pureSignature (Fin 151) In Out (Out Engine.infer_compound.index) := compound_kind_body
 
 private def CompoundArm (own : Option InputId) (kind : scope_backend.PackedKind) : Prop :=
   ∀ x : In Engine.infer_compound.index,
@@ -10050,7 +10126,7 @@ private def incrementNext (s : IncrementAnswer ⊕ IncrementInput) :=
   s.elim incrementFinal (fun p => cancelExit false p.1)
 
 private theorem increment_scan_same (x : IncrementInput) (head : nbe.Head) (sp : U32) (slot : nbe.Slot)
-    (calls : (i : Fin 149) → In i → Core pureSignature (Out i)) (q rest : Cursor pureSignature)
+    (calls : (i : Fin 151) → In i → Core pureSignature (Out i)) (q rest : Cursor pureSignature)
     (next : IncrementInput)
     (run : (incrementScan x head sp slot).evalWith calls (incrementScan x head sp slot).entry q =
       .ok (.inr next, rest)) : next.1 = x.1 ∧ rest = q := by
@@ -13143,14 +13219,14 @@ local elab "cancel_dispatch " own:ident " with " entries:(ident " => " ident),+ 
       arms := arms.insert owner (mkApp (mkConst lemmaName) (mkFVar arg))
     let target ← goal.getType
     let motive := mkLambda `i .default target.bindingDomain! target.bindingBody!
-    let table ← buildFin149 motive fun owner => do
+    let table ← buildFin151 motive fun owner => do
       let some arm := arms.find? owner | throwError "missing cancellation proof for {owner}"
       return arm
     goal.assign table
     replaceMainGoal []
 
 private theorem l014_cancel_member_steps (own : Option InputId) :
-    ∀ (i : Fin 149) (x : In i), MBodySpec (L014CancelSpec own) (L014CancelSpec own i x) (members i x) := by
+    ∀ (i : Fin 151) (x : In i), MBodySpec (L014CancelSpec own) (L014CancelSpec own i x) (members i x) := by
   cancel_dispatch own with
     Engine.step.closure.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultOptionVFail.call_once => l014_cancel_step_closure_step,
     Engine.step => l014_cancel_reduction_step,
@@ -13282,6 +13358,8 @@ private theorem l014_cancel_member_steps (own : Option InputId) :
     Engine.eval_memo.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once => l014_cancel_eval_memo_closure_1_step,
     Engine.value_type.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once => l014_cancel_value_type_closure_step,
     Engine.infer.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once => l014_cancel_infer_closure_step,
+    Engine.infer_wide.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultVFail.call_once => l014_cancel_infer_wide_closure_step,
+    Engine.infer_wide => l014_cancel_infer_wide_step,
     Engine.infer.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once => l014_cancel_infer_closure_1_step,
     Engine.infer.closure_2.Insts.CoreOpsFunctionFnOnceTupleMut6EngineResultVFail.call_once => l014_cancel_infer_closure_2_step,
     Engine.conv_inner.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultStepFail.call_once => l014_cancel_conv_closure_step,
@@ -13302,7 +13380,7 @@ private theorem l014_cancel_member_steps (own : Option InputId) :
     Engine.apply => l014_cancel_apply_step,
     Engine.infer_compound_loop1 => l014_cancel_infer_pi_step
 
-private theorem l014_cancel_run {own : Option InputId} (i : Fin 149) (x : In i)
+private theorem l014_cancel_run {own : Option InputId} (i : Fin 151) (x : In i)
     {q rest : Cursor pureSignature} {out : Out i}
     (legal : AllReplies (LegalReply pureClosures own) q) (ready : cancelInputAborted i x = false)
     (run : (Body.mutual members i x).eval (Body.mutual members i x).entry q = .ok (out, rest)) :
@@ -13539,25 +13617,25 @@ private theorem same_opaque_atom_abort {en next : nbe.Engine} {x y : nbe.V}
   let spec (_ : Unit) (p : nbe.Engine × term.Terms × env.Environment × synthetic.Context × nbe.Store ×
       alloc.vec.Vec U32 × alloc.vec.Vec (U32 × Option U32) × alloc.vec.Vec (U32 × U32) ×
       table.Table nbe.V × table.Table nbe.V × alloc.vec.Vec (Option nbe.V) × U32 × Bool ×
-      nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Option U32 × U32 × U32 × U32 ×
+      nbe.Known × limits.Config × Option Bool × Bool × nbe.Native × Bool × U32 × Option U32 × U32 × U32 × U32 ×
       limits.Budget × nbe.reduction.Admission × Bool × U32 × alloc.vec.Vec nbe.reduction.Evaluation ×
       Usize × Option nbe.region.RegionFrame ×
       std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global ×
       std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global ×
-      std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global ×
+      std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global × Bool × Option (nbe.V × nbe.V × U32) ×
       Option U32 × Bool × Option nbe.Failure × nbe.V × nbe.V)
       (_ : Cursor pureSignature) (out : Bool × nbe.Engine) (_ : Cursor pureSignature) :=
-    out.2.aborted = p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+    out.2.aborted = p.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   apply Body.mutual_spec (spec := spec) _ ?_ ()
     (en, en.t, en.env, en.context, en.s, en.params, en.locals, en.local_binders,
      en.local_infer, en.local_eval, en.local_values, en.scope, en.unsafe_, en.known,
-     en.config, en.string_expansion_supported, en.eager, en.native, en.wanted, en.d,
+     en.config, en.string_expansion_supported, en.eager, en.native, en.wide_inference, en.wide_remaining, en.wanted, en.d,
      en.depth, en.depth_limit, en.budget, en.admission, en.in_whnf, en.first_trial_env,
      en.trial_evals, en.region_at, en.region, en.dropped_whnf_fps, en.region_subst_keys,
-     en.closures, en.probe, en.aborted, en.failure, x, y) q (answer, next) rest run
+     en.closures, en.pool_probes, en.retry, en.probe, en.aborted, en.failure, x, y) q (answer, next) rest run
   intro _ p calls ih start value finish run
-  rcases p with ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1, i1, i2, i3,
-    b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, x, y⟩
+  rcases p with ⟨self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wide, countdown, o1, i1, i2, i3,
+    b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, pool, retry, o3, b4, o4, x, y⟩
   rcases value with ⟨rv, en_out⟩
   dsimp only at run ⊢
   obtain ⟨b5, _, run⟩ := bind_lift_ok run
@@ -13585,8 +13663,8 @@ private theorem same_opaque_atom_abort {en next : nbe.Engine} {x y : nbe.V}
                 by_cases hn : nx = ny
                 · have run := (evalWith_dite_pos hn).symm.trans run
                   by_cases hi : ix = iy
-                  · exact ih () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, o1,
-                      i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, o3, b4, o4, sx, sy)
+                  · exact ih () (self, t, e, c, s, v, v1, v2, t1, t2, v3, i, b, k, c1, o, b1, n, wide, countdown, o1,
+                      i1, i2, i3, b2, a, b3, i4, v4, i5, o2, hm, hm1, hm2, pool, retry, o3, b4, o4, sx, sy)
                       start (rv, en_out) finish (MBody.evalWith_call_ok ((evalWith_dite_pos hi).symm.trans run))
                   · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg hi).symm.trans run)).1); rfl
                 · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg hn).symm.trans run)).1); rfl

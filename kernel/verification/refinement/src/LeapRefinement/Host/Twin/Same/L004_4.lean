@@ -5,7 +5,9 @@ public import LeapRefinement.Host.Twin.Bodies.L004_4
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
+public import LeapRefinement.Host.Twin.Same.L000_6
 public import LeapRefinement.Host.Twin.Same.L001_2
+public import LeapRefinement.Host.Twin.Same.L001_4
 public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L002_4
 public import LeapRefinement.Host.Twin.Same.L003_0
@@ -17,7 +19,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.View.view_node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.Syntax.bound
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.matches_schema.closure_2.Insts.CoreOpsFunctionFnTupleShared3DeclBool.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.nbe.string_schema.matches_schema.closure_5.Insts.CoreOpsFunctionFnPairU32U32Bool.call
@@ -29,4 +30,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.params
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.str_name
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.Input.visible_operations
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_4 Kernel.parse.artifact.Input.artifact_commit_imports
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_4

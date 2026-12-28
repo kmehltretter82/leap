@@ -45,6 +45,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.string_schema.matches_schema.closure_5.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.string_schema.matches_schema.closure_6.closure.closure'.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.string_schema.supported.closure.Insts.CoreOpsFunctionFnMutTupleOptionU32OptionShared0ArcDecl.call_mut
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.wide.WideReads.step
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.wide.Words.insert_loop0_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nested_key.same_levels_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once

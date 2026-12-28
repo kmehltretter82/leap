@@ -191,6 +191,7 @@ theorem CacheOK.mono_world (hX : WorldExtends W W') (h : CacheOK W G R) : CacheO
     constLists := ConstListsTableOK.mono_world hX h.constLists
     constSubstLists := ConstSubstListsOK.mono_world hX h.constSubstLists
     keyEnv := KeyEnvCacheOK.mono_world hX h.keyEnv
+    wide := h.wide.mono_world hX
     substIds := SubstIdsOK.mono_world hX h.substIds }
 
 /-- A term avoiding some index lies wholly in `W`, so it has the same free variables in the extension. -/

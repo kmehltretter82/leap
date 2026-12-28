@@ -456,7 +456,7 @@ mod tests {
         // The pooled stores and the base.
         let mut input = Input::new(NonZeroUsize::MIN);
         input.stores.push(recorded(&without_string));
-        input.base_verdicts = (old, [(add, true)].into_iter().collect());
+        input.base_verdicts = std::sync::Arc::new((old, [(add, true)].into_iter().collect()));
         assert!(input.pooled_verdicts(new).is_empty());
         assert_eq!(input.pooled_verdicts(old).get(&add), Some(&true));
         input.stores.clear();
