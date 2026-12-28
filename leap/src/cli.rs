@@ -3205,10 +3205,11 @@ fn run_leap_lean(
         )
     };
     let is_stdin = stdin_src.is_some();
+    let file_display = file.unwrap_or(STDIN_DISPLAY_NAME);
     let (file_lex, file_canon, lean_name) = if let Some(src) = stdin_src {
         let lex = clean_lexical_path(&src.path);
         let canon = std::fs::canonicalize(&src.path).unwrap_or_else(|_| lex.clone());
-        let name = file.unwrap_or(STDIN_DISPLAY_NAME).to_owned();
+        let name = file_display.to_owned();
         (lex, canon, name)
     } else {
         let file = file.expect("file path when not reading stdin");
@@ -3257,10 +3258,10 @@ fn run_leap_lean(
     };
     let standalone_header = |path: &Path| {
         if raw_header.is_some() { return raw_header.clone(); }
-        let source = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{lean_name}: {e}")));
+        let source = std::fs::read_to_string(path).unwrap_or_else(|e| fail(&format!("{file_display}: {e}")));
         crate::build::plan::lake_imports(&source).map_err(|(pos, msg)| {
             let (line, col) = crate::build::plan::line_col(&source, pos);
-            eprintln!("error: {lean_name}:{line}:{col}: {msg}");
+            eprintln!("error: {file_display}:{line}:{col}: {msg}");
         }).ok()
     };
 
