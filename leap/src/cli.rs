@@ -11875,7 +11875,8 @@ struct WsPrefixMinimum {
     pack: usize,
 }
 
-const WS_PREFIX_MIN: WsPrefixMinimum = WsPrefixMinimum { reuse: 16, pack: 128 };
+const WS_PREFIX_MIN_MODULES: usize = 16;
+const WS_PREFIX_MIN: WsPrefixMinimum = WsPrefixMinimum { reuse: WS_PREFIX_MIN_MODULES, pack: 128 };
 
 /// Minimum number of cached dependency modules before packing a partial external dependency set.
 const PARTIAL_DEP_MIN_MODULES: usize = 64;
