@@ -1966,10 +1966,10 @@ local elab "worker_eval_body " phase:ident : term => do
     let left := (``Sum.casesOn, 1)
     let neutral := (``nbe.Val.casesOn, 7)
     let no := (``dite, 0)
-    let typed := [step, step, neutral, step, step, (``dite, 1), step, step, left]
+    let typed := [step, step, neutral, (``dite, 1), step, step, (``dite, 1), step, step, left]
     let induct := typed ++ [step, success, step, step, neutral, (``nbe.Head.casesOn, 0), no, step,
       success, step, success, (``env.Kind.casesOn, 3)]
-    let ctor := induct ++ [step, left, step, left, step, step, success, (``env.Kind.casesOn, 2)]
+    let ctor := induct ++ [step, left, step, step, step, success, (``env.Kind.casesOn, 2)]
     if phase.getId == `etaTyped then return ← workerSelect e typed
     if phase.getId == `etaInduct then return ← workerSelect e induct
     if phase.getId == `etaCtor then return ← workerSelect e ctor
@@ -10315,11 +10315,11 @@ private def workerEtaPost (x : EtaInput) (ctor : U32) (en : nbe.Engine) (out : O
 
 private theorem worker_eta_finish (own : Option InputId) (t : term.Terms) (ev : env.Environment)
     (c : synthetic.Context) (hst : StaticTransferWF t ev) (x : EtaInput) (sp : U32) (ls : nbe.List)
-    (params : Usize) (ctor : U32) (fields : Usize) (en : nbe.Engine) :
+    (frame : nbe.Engine × Usize × U32) (ctor : U32) (fields : Usize) (en : nbe.Engine) :
     MBodySpec (workerSpec own t ev c)
       (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c en →
         workerEtaPost x ctor en out)
-      (workerEtaFinish x sp ls params ctor fields en) := by
+      (workerEtaFinish x sp ls frame ctor fields en) := by
   intro calls ih q out rest run legal fixed
   unfold workerEtaFinish at run
   obtain ⟨⟨_, made⟩, _, mk, run⟩ := bind_body_ok run
@@ -10366,26 +10366,18 @@ local macro "eta_reject " test:term : tactic => `(tactic| (
 
 private theorem worker_eta_test (own : Option InputId) (t : term.Terms) (ev : env.Environment)
     (c : synthetic.Context) (x : EtaInput) (sp : U32) (ls : nbe.List)
-    (prop : Bool) (params : Usize) (result : U32) (en : nbe.Engine) (d : env.Decl)
-    (parent : U32) (arity fields len : Usize) :
+    (frame : nbe.Engine × Usize × U32) (choice : Bool) (en : nbe.Engine) (d : env.Decl)
+    (parent : U32) (arity len : Usize) :
     MBodySpec (workerSpec own t ev c)
       (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c en →
         out.elim (fun p => WorkerKept en p ∧ TEUCFrame.holds t ev c p) (fun p => WorkerKept en p.2))
-      (workerEtaTest x sp ls prop params result (.Ok d, en) d parent arity fields len) := by
+      (workerEtaTest x sp ls frame choice (.Ok d, en) d parent arity len) := by
   intro calls ih q out rest run legal fixed
   unfold workerEtaTest at run
-  eta_require (prop = true)
-  eta_require (x.2.2.2 = true)
-  obtain ⟨stop, _, run⟩ := bind_lift_ok run
-  eta_reject (stop = true)
-  obtain ⟨zero, _, read, run⟩ := bind_body_ok run
-  obtain ⟨_, cut⟩ := body_prefix _ _ read
-  have legal := allReplies_suffix (cut ▸ legal)
-  eta_require (zero = true)
+  eta_require (choice = true)
   eta_reject ((parent != x.2.1) = true)
-  eta_reject ((fields != 2#usize) = true)
-  eta_reject ((arity != params) = true)
-  eta_reject ((len != params) = true)
+  eta_reject ((arity != frame.2.1) = true)
+  eta_reject ((len != frame.2.1) = true)
   obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨levels, _, run⟩ := bind_lift_ok run
   eta_reject ((levels.len != d.params.len) = true)
@@ -10397,22 +10389,22 @@ private theorem worker_eta_test (own : Option InputId) (t : term.Terms) (ev : en
 
 private theorem worker_eta_ctor (own : Option InputId) (t : term.Terms) (ev : env.Environment)
     (c : synthetic.Context) (hst : StaticTransferWF t ev) (x : EtaInput) (sp : U32) (ls : nbe.List)
-    (prop : Bool) (params : Usize) (result ctor : U32) (en : nbe.Engine) (d : env.Decl)
+    (frame : nbe.Engine × Usize × U32) (choice : Bool) (ctor : U32) (en : nbe.Engine) (d : env.Decl)
     (parent : U32) (arity fields : Usize) :
     MBodySpec (workerSpec own t ev c)
       (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c en →
         workerEtaPost x ctor en out)
-      (workerEtaCtor x sp ls prop params result ctor (.Ok d, en) d parent arity fields) := by
+      (workerEtaCtor x sp ls frame choice ctor (.Ok d, en) d parent arity fields) := by
   intro calls ih q out rest run legal fixed
   unfold workerEtaCtor at run
   iterate 2 obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨len, _, run⟩ := bind_lift_ok run
-  by_cases short : len < params
+  by_cases short : len < frame.2.1
   · cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_pos short).symm.trans run)).1
     exact ⟨fun _ _ h => h, fun _ _ _ h _ _ => h, rfl⟩
   replace run := (evalWith_dite_neg short).symm.trans run
   obtain ⟨s, _, test, finish⟩ := MBody.evalWith_bind_ok run
-  have post := worker_eta_test own t ev c x sp ls prop params result en d parent arity fields len
+  have post := worker_eta_test own t ev c x sp ls frame choice en d parent arity len
     calls ih _ _ _ test legal fixed
   rcases s with first | answer
   case inr =>
@@ -10421,7 +10413,7 @@ private theorem worker_eta_ctor (own : Option InputId) (t : term.Terms) (ev : en
     exact ⟨post.1, fun ctx ht hk h _ _ => post.2.1 ctx ht hk h, post.2.2⟩
   change WorkerKept en first ∧ TEUCFrame.holds t ev c first at post
   obtain ⟨_, cut⟩ := member_prefix (fun j y a w b call => (ih j y a w b call).1) _ _ test
-  have tail := worker_eta_finish own t ev c hst x sp ls params ctor fields first calls ih _ _ _ finish
+  have tail := worker_eta_finish own t ev c hst x sp ls frame ctor fields first calls ih _ _ _ finish
     (allReplies_suffix (cut ▸ legal)) post.2
   exact ⟨fun t ht h => tail.1 t ht (post.1.1 t ht h),
     fun ctx ht hk h => tail.2.1 ctx ht hk (post.1.2.1 ctx ht hk h), tail.2.2.trans post.1.2.2⟩
@@ -10443,7 +10435,7 @@ private theorem worker_eta_induct (own : Option InputId) (t : term.Terms) (ev : 
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
   unfold workerEtaInduct at run
   obtain ⟨s, _, test, run⟩ := MBody.evalWith_bind_ok run
-  have post : s.elim id Prod.snd = en := by
+  have post : s.elim Prod.fst Prod.snd = en := by
     by_cases isProp : prop = true
     · cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_pos isProp).symm.trans test)).1
       rfl
@@ -10457,28 +10449,10 @@ private theorem worker_eta_induct (own : Option InputId) (t : term.Terms) (ev : 
     change out.2 = en at post
     rw [post]
     exact ⟨fun _ _ h => h, fun _ _ _ h _ _ => h, rfl⟩
+  rcases first with ⟨first, arityVal, res⟩
   change first = en at post
   subst first
   obtain ⟨choice, _, branch, run⟩ := MBody.evalWith_bind_ok run
-  have post : choice.elim (fun _ => en) Prod.snd = en := by
-    by_cases isProp : prop = true
-    · cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_pos isProp).symm.trans branch)).1
-      rfl
-    obtain ⟨positive, _, _, check⟩ := bind_body_ok ((evalWith_dite_neg isProp).symm.trans branch)
-    obtain ⟨s, _, testPositive, done⟩ := MBody.evalWith_bind_ok check
-    have same : s = choice := by cases s <;> exact Result.ok_injective (MBody.evalWith_lift_ok done).1
-    subst choice
-    by_cases yes : positive = true
-    · cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_pos yes).symm.trans testPositive)).1
-      rfl
-    obtain ⟨instanceOk, _, _, finish⟩ := bind_body_ok ((evalWith_dite_neg yes).symm.trans testPositive)
-    cases instanceOk <;> cases Result.ok_injective (MBody.evalWith_lift_ok finish).1 <;> rfl
-  cases choice
-  case inr =>
-    cases Result.ok_injective (MBody.evalWith_lift_ok run).1
-    change out.2 = en at post
-    rw [post]
-    exact ⟨fun _ _ h => h, fun _ _ _ h _ _ => h, rfl⟩
   obtain ⟨_, cut⟩ := member_prefix consumed _ _ branch
   have legal := allReplies_suffix (cut ▸ legal)
   obtain ⟨ctor, read, run⟩ := bind_lift_ok run
@@ -10486,7 +10460,7 @@ private theorem worker_eta_induct (own : Option InputId) (t : term.Terms) (ev : 
   dsimp only at run
   cases kind : d.kind <;> rw [kind] at run
   case Constructor parent arity fields =>
-    have tail := worker_eta_ctor own t ev c hst x sp ls prop params result ctor first d parent arity fields
+    have tail := worker_eta_ctor own t ev c hst x sp ls (en, arityVal, res) choice ctor first d parent arity fields
       calls ih _ _ _ run legal fixed
     exact ⟨fun t ht h => tail.1 t ht (found.1 t ht h),
       fun ctx ht hk h hn hc => tail.2.1 ctx ht hk (found.2.1 ctx ht hk h) hn (hc ctor (vec_index_name_mem read)),
@@ -10555,6 +10529,11 @@ private theorem Worker.Engine.structure_eta (own : Option InputId) (t : term.Ter
   obtain ⟨v, _, run⟩ := bind_lift_ok run
   cases v
   case Neutral =>
+    by_cases large : x.2.2.2 = true
+    case neg =>
+      replace run := (evalWith_dite_neg large).symm.trans run
+      worker_project_return
+    replace run := (evalWith_dite_pos large).symm.trans run
     obtain ⟨_, _, run⟩ := bind_lift_ok run
     obtain ⟨structureOk, _, read, run⟩ := bind_body_ok run
     obtain ⟨_, cut⟩ := body_prefix _ _ read
@@ -12788,13 +12767,16 @@ local elab "worker_iota_part " phase:ident : term => do
   let success := (``core.result.Result.casesOn, 1)
   let recursor := [step, success, (``env.Kind.casesOn, 1)]
   let initial := recursor ++ [step, step, no] ++ List.replicate 6 step ++ [no, step, step, step]
-  let major := initial ++ [step, left, step, step, step, left, step, step, step, step, left, step, step]
+  let classify := initial ++ [step, left, step, step, step]
+  let major := classify ++ [step, left, step, step, step, step, left, step, step]
   let ctor := major ++ [step, left, step, step, (``nbe.Val.casesOn, 7), (``nbe.Head.casesOn, 0),
     (``nbe.Class.casesOn, 2), step, step, (``Option.casesOn, 0), step, success, (``env.Kind.casesOn, 2)]
   let check := ctor ++ [step, left, no, step, step, step, step, no]
   match phase.getId with
   | `recursor => workerSelect e recursor
   | `major => workerSelect e (initial ++ [step, left])
+  | `classify => workerSelect e (classify ++ [start])
+  | `expand => workerSelect e (major ++ [start, (``nbe.Val.casesOn, 0)])
   | `literal => workerSelect e (major ++ [start])
   | `rule => workerSelect e (major ++ [step, left])
   | `ctor => workerSelect e ctor
@@ -12804,6 +12786,8 @@ local elab "worker_iota_part " phase:ident : term => do
 
 private noncomputable def workerIotaRecursor := worker_iota_part recursor
 private noncomputable def workerIotaMajor := worker_iota_part major
+private noncomputable def workerIotaClassify := worker_iota_part classify
+private noncomputable def workerIotaExpand := worker_iota_part expand
 private noncomputable def workerIotaLiteral := worker_iota_part literal
 private noncomputable def workerIotaRule := worker_iota_part rule
 private noncomputable def workerIotaCtor := worker_iota_part ctor
@@ -13013,20 +12997,52 @@ private def WorkerIotaRoute {α : Type} (t : term.Terms) (ev : env.Environment) 
     (en : nbe.Engine) (s : (nbe.Engine × α) ⊕ QuotAnswer) :=
   s.elim (fun p => WorkerKept en p.1 ∧ TEUCFrame.holds t ev c p.1) (fun err => WorkerKept en err.2)
 
-private theorem worker_iota_literal (own : Option InputId) (t : term.Terms) (ev : env.Environment)
-    (c : synthetic.Context) (hst : StaticTransferWF t ev) (k : Bool) (en : nbe.Engine)
-    (v : nbe.V) (node : nbe.Val) :
+private def WorkerInductName (en : nbe.Engine) (ind : U32) :=
+  ∀ ctx : NamesFrameContext, TermsPhysOK ctx.t → NamesKeyOK ctx.rows ctx.t ctx.key →
+    KeepsNames.keeps ctx en → ind.val < ctx.count
+
+private theorem worker_iota_expand (own : Option InputId) (t : term.Terms) (ev : env.Environment)
+    (c : synthetic.Context) (d : env.Decl) (params : Usize) (ind : U32) (en cur : nbe.Engine) (v : nbe.V) :
     MBodySpec (workerSpec own t ev c)
-      (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c en →
-        WorkerIotaRoute t ev c en out) (workerIotaLiteral k (en, v) node) := by
-  intro calls ih q out rest run legal fixed
+      (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c cur →
+        WorkerKept en cur → WorkerInductName en ind → WorkerIotaRoute t ev c en out)
+      (workerIotaExpand d params ind (cur, v)) := by
+  intro calls ih q out rest run legal fixed kept names
+  unfold workerIotaExpand at run
+  obtain ⟨_, _, run⟩ := bind_lift_ok run
+  obtain ⟨ctor, _, run⟩ := bind_lift_ok run
+  worker_iota_reject (ctor = true)
+  obtain ⟨_, _, run⟩ := bind_lift_ok run
+  obtain ⟨structureOk, _, read, run⟩ := bind_body_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ read
+  have legal := allReplies_suffix (cut ▸ legal)
+  worker_step_require (structureOk = true)
+  obtain ⟨_, _, read, run⟩ := bind_body_ok run
+  obtain ⟨_, cut⟩ := body_prefix _ _ read
+  have legal := allReplies_suffix (cut ▸ legal)
+  obtain ⟨⟨r, last⟩, _, call, run⟩ := bind_call_ok run
+  have post := (ih _ _ _ _ _ call).2 legal ⟨fixed, trivial, trivial, trivial⟩
+  have kept : WorkerKept en last :=
+    ⟨fun t ht h => (post.2.1 t ht (kept.1 t ht h)).2,
+      fun ctx ht hk h => (post.2.2.1 ctx ht hk (kept.2.1 ctx ht hk h) (names ctx ht hk h)).2,
+      (post.2.2.2 _ kept.2.2).2⟩
+  have fixed := post.1.2
+  cases r <;> worker_step_stop
+
+private theorem worker_iota_literal (own : Option InputId) (t : term.Terms) (ev : env.Environment)
+    (c : synthetic.Context) (hst : StaticTransferWF t ev) (d : env.Decl) (params : Usize)
+    (k : Bool) (ind : U32) (en cur : nbe.Engine) (v : nbe.V) (node : nbe.Val) :
+    MBodySpec (workerSpec own t ev c)
+      (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c cur →
+        WorkerKept en cur → WorkerInductName en ind → WorkerIotaRoute t ev c en out)
+      (workerIotaLiteral d params k ind (cur, v) node) := by
+  intro calls ih q out rest run legal fixed kept names
   unfold workerIotaLiteral at run
-  have kept := WorkerKept.refl en
   cases node
   case Nat =>
     obtain ⟨⟨r, last⟩, _, mk, run⟩ := bind_body_ok run
     have src := Ext.nat_constructor_src (evalTransferWF_of_teuc hst fixed) legal mk
-    have kept : WorkerKept en last :=
+    have kept : WorkerKept en last := kept.trans
       ⟨fun t ht h => (nbe.Engine.nat_constructor.phys_kept t _ _ _ src ht h).2,
         fun ctx ht hk h => (nbe.Engine.nat_constructor.names_kept ctx _ _ _ src ht hk h).2,
         (nbe.Engine.nat_constructor.key_kept _ _ _ _ src rfl).2⟩
@@ -13045,11 +13061,7 @@ private theorem worker_iota_literal (own : Option InputId) (t : term.Terms) (ev 
         (post.2.2.2 _ rfl).2⟩
     have fixed := post.1.2
     cases r <;> worker_step_stop
-  all_goals worker_step_stop
-
-private def WorkerInductName (en : nbe.Engine) (ind : U32) :=
-  ∀ ctx : NamesFrameContext, TermsPhysOK ctx.t → NamesKeyOK ctx.rows ctx.t ctx.key →
-    KeepsNames.keeps ctx en → ind.val < ctx.count
+  all_goals exact worker_iota_expand own t ev c d params ind en cur v calls ih _ _ _ run legal fixed kept names
 
 set_option hygiene false in
 local macro "worker_iota_continue" : tactic => `(tactic| (
@@ -13062,33 +13074,64 @@ local macro "worker_iota_continue" : tactic => `(tactic| (
   obtain ⟨child, fixed⟩ := post
   have kept := kept.trans child))
 
+private theorem worker_iota_classify (own : Option InputId) (t : term.Terms) (ev : env.Environment)
+    (c : synthetic.Context) (hst : StaticTransferWF t ev) (ind : U32)
+    (pair : nbe.Engine × nbe.V) (literal : Bool) :
+    MBodySpec (workerSpec own t ev c)
+      (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c pair.1 →
+        WorkerIotaRoute t ev c pair.1 out) (workerIotaClassify ind pair literal) := by
+  intro calls ih q out rest run legal fixed
+  let en := pair.1
+  have kept := WorkerKept.refl en
+  unfold workerIotaClassify at run
+  worker_iota_reject (literal = true)
+  worker_decl_read fixed with (exact found)
+  obtain ⟨s, _, test, run⟩ := MBody.evalWith_bind_ok run
+  have same : s.elim id Prod.fst = first := by
+    dsimp only at test
+    cases kind : d.kind <;> rw [kind] at test
+    case Inductive params indices ctors a b n aux result last =>
+      by_cases zero : result.bv = 0#32
+      · replace test := (evalWith_dite_pos zero).symm.trans test
+        have hz : result = 0#u32 := by rw [UScalar.eq_equiv_bv_eq]; exact zero
+        subst result
+        cases Result.ok_injective (MBody.evalWith_lift_ok test).1
+        rfl
+      obtain ⟨positive, _, _, test⟩ := bind_body_ok ((evalWith_dite_neg zero).symm.trans test)
+      cases positive <;> cases Result.ok_injective (MBody.evalWith_lift_ok test).1 <;> rfl
+    all_goals
+      cases Result.ok_injective (MBody.evalWith_lift_ok test).1
+      rfl
+  obtain ⟨_, cut⟩ := member_prefix (fun j y a w b call => (ih j y a w b call).1) _ _ test
+  have legal := allReplies_suffix (cut ▸ legal)
+  have kept : WorkerKept en (s.elim id Prod.fst) := same.symm ▸ found
+  have fixed : TEUCFrame.holds t ev c (s.elim id Prod.fst) := same.symm ▸ fixed
+  obtain ⟨route, _, inside, done⟩ := MBody.evalWith_bind_ok run
+  have ret : route = out := by cases route <;> exact Result.ok_injective (MBody.evalWith_lift_ok done).1
+  subst out
+  have run := inside
+  cases s
+  case inr => worker_step_stop
+  worker_frame_child (exact kept)
+  worker_frame_child (exact kept)
+  worker_step_stop
+
 private theorem worker_iota_major (own : Option InputId) (t : term.Terms) (ev : env.Environment)
-    (c : synthetic.Context) (hst : StaticTransferWF t ev) (x : WorkerIotaInput)
+    (c : synthetic.Context) (hst : StaticTransferWF t ev) (x : WorkerIotaInput) (d : env.Decl)
     (params motives minors : Usize) (rules : alloc.vec.Vec env.Rule) (k : Bool) (ind : U32)
     (idx : Usize) (pair : nbe.Engine × nbe.V) :
     MBodySpec (workerSpec own t ev c)
       (fun q out _ => AllReplies (LegalReply pureClosures own) q → TEUCFrame.holds t ev c pair.1 →
         WorkerKept x.1 pair.1 → WorkerInductName x.1 ind →
-        ProjectKept x.2.1 x.1 out.2) (workerIotaMajor x params motives minors rules k ind idx pair) := by
+        ProjectKept x.2.1 x.1 out.2) (workerIotaMajor x d params motives minors rules k ind idx pair) := by
   intro calls ih q out rest run legal fixed kept names
   let en := x.1
   have consumed := fun j y q₁ w q₂ r => (ih j y q₁ w q₂ r).1
   unfold workerIotaMajor at run
-  obtain ⟨_, _, run⟩ := bind_lift_ok run
-  obtain ⟨ctor, _, run⟩ := bind_lift_ok run
+  iterate 2 obtain ⟨_, _, run⟩ := bind_lift_ok run
+  obtain ⟨literal, _, run⟩ := bind_lift_ok run
   obtain ⟨route, _, branch, run⟩ := MBody.evalWith_bind_ok run
-  have post : WorkerIotaRoute t ev c en route := by
-    have run := branch
-    worker_iota_reject (ctor = true)
-    obtain ⟨⟨r, last⟩, _, call, run⟩ := bind_call_ok run
-    have post := (ih _ _ _ _ _ call).2 legal ⟨fixed, trivial, trivial, trivial⟩
-    have kept : WorkerKept en last :=
-      ⟨fun t ht h => (post.2.1 t ht (kept.1 t ht h)).2,
-        fun ctx ht hk h => (post.2.2.1 ctx ht hk (kept.2.1 ctx ht hk h) (names ctx ht hk h)).2,
-        (post.2.2.2 _ kept.2.2).2⟩
-    have fixed := post.1.2
-    cases r <;> worker_step_stop
-  have kept := WorkerKept.refl en
+  have post := worker_iota_classify own t ev c hst ind pair literal calls ih _ _ _ branch legal fixed
   worker_iota_continue
   obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨v5, _, run⟩ := bind_lift_ok run
@@ -13136,6 +13179,10 @@ private theorem worker_iota_major (own : Option InputId) (t : term.Terms) (ev : 
     cases e1; cases hkc.1; cases hkc.2; rfl
   obtain ⟨route, _, branch, run⟩ := MBody.evalWith_bind_ok run
   have post : WorkerIotaRoute t ev c p.1 route := by
+    by_cases hp : p.2 = true
+    · cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_pos hp).symm.trans branch)).1
+      rw [hSameEn]; exact ⟨WorkerKept.refl _, fixed⟩
+    have branch := (evalWith_dite_neg hp).symm.trans branch
     by_cases ha : alreadySucc = true
     · cases Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_pos ha).symm.trans branch)).1
       rw [hSameEn]; exact ⟨WorkerKept.refl _, fixed⟩
@@ -13158,7 +13205,9 @@ private theorem worker_iota_major (own : Option InputId) (t : term.Terms) (ev : 
   obtain ⟨_, _, run⟩ := bind_lift_ok run
   obtain ⟨node, _, run⟩ := bind_lift_ok run
   obtain ⟨route, _, branch, run⟩ := MBody.evalWith_bind_ok run
-  have post := worker_iota_literal own t ev c hst k p.1 p.2 node calls ih _ _ _ branch legal fixed
+  have post := worker_iota_literal own t ev c hst d params k ind en p.1 p.2 node
+    calls ih _ _ _ branch legal fixed kept names
+  have kept := WorkerKept.refl en
   worker_iota_continue
   exact kept.thenProject (worker_iota_rule own t ev c hst x params motives minors rules k idx p
     calls ih _ _ _ run legal fixed)
@@ -13202,7 +13251,7 @@ private theorem worker_iota_recursor (own : Option InputId) (t : term.Terms) (ev
     worker_step_stop
   have kept := found
   worker_iota_continue
-  exact worker_iota_major own t ev c hst x params motives minors rules k ind idx p
+  exact worker_iota_major own t ev c hst x d params motives minors rules k ind idx p
     calls ih _ _ _ run legal fixed kept names
 
 private theorem Worker.Engine.iota (own : Option InputId) (t : term.Terms) (ev : env.Environment)

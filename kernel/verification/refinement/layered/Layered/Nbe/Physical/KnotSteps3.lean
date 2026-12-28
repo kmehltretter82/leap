@@ -516,6 +516,7 @@ private theorem contract_iota {W : World} {o : Option InputId}
       (fun q hq => of_post.Engine_string_constructor (fun x w mid h => (hcc Engine.string_constructor.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_major_premise (fun x w mid h => (hcc Engine.major_premise.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_value_type (fun x w mid h => (hcc Engine.value_type.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_is_prop_type (fun x w mid h => (hcc Engine.is_prop_type.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_value_sort_level (fun x w mid h => (hcc Engine.value_sort_level.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_constructor_of_family (fun x w mid h => (hcc Engine.constructor_of_family.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_checked_type (fun x w mid h => (hcc Engine.checked_type.index x q w mid h).2 hq))
@@ -595,8 +596,6 @@ theorem step.Engine_structure_eta {W : World} {o : Option InputId} (x : In Engin
       (fun q hq => of_post.Engine_apply_many (fun x w mid h => (hcc Engine.apply_many.index x q w mid h).2 hq))
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.view_nonrec_structure_src (by assumption) (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.decl_src (by assumption) (by assumption) hb)
-      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.terms_positive_src (by assumption) (by assumption) hb)
-      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.positive_instance_src (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.constant_src (by assumption) (by assumption) hb)
       q
       hleg

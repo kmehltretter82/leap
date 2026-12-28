@@ -35,12 +35,19 @@ private theorem ctx_instL_castEnd_iq {ζ : Sigs} {ℓ₁ ℓ₂ a b c : Nat} (ls
 /-! ### 1. 7 Helper Rules (`iotaPlain`, `iotaKLike`, `etaSame`, `etaExpand`, `litSame`, `litNat`, `litStr`) -/
 
 theorem sound_iotaPlain {W : World} {g : GenContextC} {Δ : Ctx}
-    {induct : Std.U32} {np : Nat} {m : CVal} :
-    SoundnessMotive W g Δ (.iotaK false induct np m m) := by
-  change MotiveWhnf W g Δ m m
-  refine ⟨fun c hc => .ofKey (.inr hc), ?_⟩
-  intro _ _ _ _ _ _ e _ _ _ hmB hr _
-  exact ⟨hmB, e, hr, fun _ h => h⟩
+    {k : Bool} {induct : Std.U32} {np : Nat} {m : CVal} :
+    SoundnessMotive W g Δ (.iotaK k induct np m m) := by
+  cases k with
+  | false =>
+    change MotiveWhnf W g Δ m m
+    refine ⟨fun c hc => .ofKey (.inr hc), ?_⟩
+    intro _ _ _ _ _ _ e _ _ _ hmB hr _
+    exact ⟨hmB, e, hr, fun _ h => h⟩
+  | true =>
+    change MotiveKCtor W g Δ induct np m m
+    refine ⟨fun c hc => .ofKey (.inr (.inr hc)), ?_⟩
+    intro _ _ _ _ _ _ e _ _ _ hmB _ hr _
+    exact ⟨hmB, e, hr, fun _ h => h⟩
 
 theorem sound_iotaKLike {W : World} {g : GenContextC} {Δ : Ctx}
     {induct : Std.U32} {np : Nat} {m c : CVal}
@@ -2110,9 +2117,9 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
     (hlenUs : d.params.length = us.length)
     (hmaj : args[np.val + nm.val + nmin.val + ni.val]? = some m0)
     (ihIotaK : SoundnessMotive W g Δ (.iotaK k induct np.val m0 m1))
-    (ihIotaEta : SoundnessMotive W g Δ (.iotaEta induct m1 m2))
-    (ihWhnf : SoundnessMotive W g Δ (.whnf m2 m3))
-    (ihIotaLit : SoundnessMotive W g Δ (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)))
+    (ihWhnf : SoundnessMotive W g Δ (.whnf m1 m2))
+    (ihIotaLit : SoundnessMotive W g Δ (.iotaLit m2 m3))
+    (ihIotaEta : SoundnessMotive W g Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)))
     (hfind : rules.val.find? (·.ctor == c) = some rule)
     (hdeclC : W.decl c = some cd)
     (hkindC : cd.kind = .Constructor cparent cparams fields)
@@ -2150,31 +2157,31 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
         · exact .ofKey (.inl hy)
         · exact hfoot_ind
         · exact hfoot_m0 y hy) h1
-  have hfoot_eta : ∀ x, Form.inputNames W Δ (.iotaEta induct m1 m2) x →
+  have hfoot_whnf : ∀ x, Form.inputNames W Δ (.whnf m1 m2) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
-    intro x hx; rcases hx with hx | rfl | hx
+    intro x hx; rcases hx with hx | hx
     · exact .ofKey (.inl hx)
-    · exact hfoot_ind
     · exact hfoot_m1 x hx
   have hfoot_m2 : ∀ x, CValNames W.node m2 x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x :=
-    fun x hx => cFootprint_bind hfoot_eta (ihIotaEta.1 x hx)
-  have hfoot_whnf : ∀ x, Form.inputNames W Δ (.whnf m2 m3) x →
+    fun x hx => cFootprint_bind hfoot_whnf (ihWhnf.1 x hx)
+  have hfoot_lit : ∀ x, Form.inputNames W Δ (.iotaLit m2 m3) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
     intro x hx; rcases hx with hx | hx
     · exact .ofKey (.inl hx)
     · exact hfoot_m2 x hx
   have hfoot_m3 : ∀ x, CValNames W.node m3 x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x :=
-    fun x hx => cFootprint_bind hfoot_whnf (ihWhnf.1 x hx)
-  have hfoot_lit : ∀ x, Form.inputNames W Δ (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)) x →
+    fun x hx => cFootprint_bind hfoot_lit (ihIotaLit.1 x hx)
+  have hfoot_eta : ∀ x, Form.inputNames W Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
-    intro x hx; rcases hx with hx | hx
+    intro x hx; rcases hx with hx | rfl | hx
     · exact .ofKey (.inl hx)
+    · exact hfoot_ind
     · exact hfoot_m3 x hx
   have hfoot_cargs : ∀ a ∈ cargs, ∀ x, CValNames W.node a x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x :=
-    fun _ ha x hx => cFootprint_bind hfoot_lit (ihIotaLit.1 x (.neuSpine ha hx))
+    fun _ ha x hx => cFootprint_bind hfoot_eta (ihIotaEta.1 x (.neuSpine ha hx))
   have hfoot_eval : ∀ x, Form.inputNames W Δ (.eval σ₀ rule.rhs rhs) x →
       CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) r)) x := by
     intro x hx; rcases hx with hx | hx | hx
@@ -2262,7 +2269,7 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
         args'[ι.casesEnd + ι.allNindices sSort]'(by omega)
       obtain ⟨hpreWF, hmajTy⟩ := iota_arguments (L := L) (Γ := Γ) (sSort := sSort) (dec := dec)
         (ls₀ := ls₀) (l₀ := l₀) (lsFun_d := lsFun_d) args' hsatLe hxs_rec_wf
-      -- Chain `ihIotaK`, `ihIotaEta`, `ihWhnf`, `ihIotaLit` on `maj_rec`!
+      -- Chain `ihIotaK`, `ihWhnf`, `ihIotaLit`, `ihIotaEta` on `maj_rec`!
       have hm0Rep : RepC W L Γ ρ m0 maj_rec := by
         have h := hargsRep (np.val + nm.val + nmin.val + ni.val) hmajLt
         have hidxEq : ι.casesEnd + ι.allNindices sSort = np.val + nm.val + nmin.val + ni.val := by omega
@@ -2272,13 +2279,13 @@ theorem sound_stepIota {W : World} {g : GenContextC} {Δ : Ctx}
         (fun h => ⟨(hkInfo h).1, (hkInfo h).2.2.1⟩) ihIotaK (hargsB m0 hm0Mem) hm0Rep hmajTy
       obtain ⟨hm1B, m1', hm1Rep, hmaj_m1⟩ := hstepK
       obtain ⟨hm2B, m2', hm2Rep, hm1_m2⟩ :=
-        ihIotaEta.2 L hLeta dep Γ ρ m1' hΓ hρ hloc hm1B hm1Rep ⟨_, hmaj_m1.right⟩
+        ihWhnf.2 L hLwhnf dep Γ ρ m1' hΓ hρ hloc hm1B hm1Rep ⟨_, hmaj_m1.right⟩
       have hmaj_m2 := hmaj_m1.trans (hm1_m2 _ hmaj_m1.right)
       obtain ⟨hm3B, m3', hm3Rep, hm2_m3⟩ :=
-        ihWhnf.2 L hLwhnf dep Γ ρ m2' hΓ hρ hloc hm2B hm2Rep ⟨_, hmaj_m2.right⟩
+        ihIotaLit.2 L hLlit dep Γ ρ m2' hΓ hρ hloc hm2B hm2Rep ⟨_, hmaj_m2.right⟩
       have hmaj_m3 := hmaj_m2.trans (hm2_m3 _ hmaj_m2.right)
       obtain ⟨hctorB, ctorApp', hctorRep, hm3_ctor⟩ :=
-        ihIotaLit.2 L hLlit dep Γ ρ m3' hΓ hρ hloc hm3B hm3Rep ⟨_, hmaj_m3.right⟩
+        ihIotaEta.2 L hLeta dep Γ ρ m3' hΓ hρ hloc hm3B hm3Rep ⟨_, hmaj_m3.right⟩
       have hmaj_ctor : L.E[Γ] ⊢ maj_rec ≡ ctorApp' :
           (L.E.get η).block.sortType η sSort (ls₀{lsFun_d}) ps_rec is_rec :=
         hmaj_m3.trans (hm3_ctor _ hmaj_m3.right)

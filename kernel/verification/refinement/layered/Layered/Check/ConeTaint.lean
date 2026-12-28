@@ -819,24 +819,6 @@ private theorem goodEnvFor_proj {W : World} {K P_proj : U32 → Prop} {AllowNat 
 
 /-! ### Operational inversion helpers for `eval` / `applySpine` / `whnf` -/
 
-private theorem derives_whnf_ctor_or_opaque_eq {W : World} {Δ : Ctx} {c : U32} {us : List Lvl}
-    {cls : nbe.Class} {args : List CVal} {r : CVal}
-    (hcls : cls = .Constructor ∨ cls = .Opaque)
-    (h : Derives W Δ (.whnf (.neutral (.const c us cls) args) r)) :
-    r = .neutral (.const c us cls) args ∨ (∃ k, r = .nat k ∧ W.known.nat_succ = some c) := by
-  cases h with
-  | whnfRefl => exact .inl rfl
-  | whnfStep hst hw =>
-    cases hst with
-    | stepNative _ _ _ _ _ _ => rcases hcls with h | h <;> cases h
-    | stepSucc hns _ _ _ _ =>
-      cases hw with
-      | whnfRefl => exact .inr ⟨_, rfl, hns⟩
-      | whnfStep hst2 _ => cases hst2
-    | stepDelta _ _ _ _ _ _ _ => rcases hcls with h | h <;> cases h
-    | stepIota _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => rcases hcls with h | h <;> cases h
-    | stepQuot hc _ _ _ _ _ _ _ _ => rcases hcls with h | h <;> rcases hc with hc | hc <;> cases h.symm.trans hc
-
 private theorem derives_applySpine_const_noNat {W : World} {Δ : Ctx} {c : U32} {us : List Lvl} {cls : nbe.Class}
     {base args : List CVal} {r : CVal}
     (h : Derives W Δ (.applySpine (.neutral (.const c us cls) base) args r)) :
@@ -1298,17 +1280,15 @@ private theorem case_stepIota {W : World} {K P_proj : U32 → Prop} {AllowNat Al
     (hW : ConeEvalWorld W K P_proj AllowNat AllowStr)
     (hd : W.decl n = some d) (hk : d.kind = .Recursor np ni nm nmin rules k induct)
     (hmaj : args[np.val + nm.val + nmin.val + ni.val]? = some m0)
-    (hw23 : Derives W Δ (.whnf m2 m3))
-    (hlit : Derives W Δ (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)))
     (hfind : rules.val.find? (·.ctor == c) = some rule)
     (hcd : W.decl c = some cd) (hck : cd.kind = .Constructor cparent cparams fields)
     (hfeq : fields = rule.nfields) (hclen : cargs.length = cparams.val + fields.val)
     (hroot : σ₀.IsRoot d.params us)
     (hev : Derives W Δ (.eval σ₀ rule.rhs rhs))
     (ihK : GoodForm W K P_proj AllowNat AllowStr F (.iotaK k induct np.val m0 m1))
-    (ihEta : GoodForm W K P_proj AllowNat AllowStr F (.iotaEta induct m1 m2))
-    (ihW : GoodForm W K P_proj AllowNat AllowStr F (.whnf m2 m3))
-    (ihLit : GoodForm W K P_proj AllowNat AllowStr F (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)))
+    (ihW : GoodForm W K P_proj AllowNat AllowStr F (.whnf m1 m2))
+    (ihLit : GoodForm W K P_proj AllowNat AllowStr F (.iotaLit m2 m3))
+    (ihEta : GoodForm W K P_proj AllowNat AllowStr F (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)))
     (ihe : GoodForm W K P_proj AllowNat AllowStr F (.eval σ₀ rule.rhs rhs))
     (ihsp : GoodForm W K P_proj AllowNat AllowStr F (.applySpine rhs (args.take (np.val + nm.val + nmin.val) ++
       cargs.drop (cargs.length - rule.nfields.val) ++
@@ -1349,17 +1329,15 @@ private theorem case_stepIota {W : World} {K P_proj : U32 → Prop} {AllowNat Al
     | false =>
       subst hkB
       have hm1G : GoodVal W K P_proj AllowNat AllowStr F m1 := ihK hm0G rfl
-      rcases ihEta (.inr (hW.recOwner n d np ni nm nmin rules false induct hd hk)) hm1G with hm2G | ⟨ctor, ls, cls, ps0, ps, hcls, hNotSucc, rfl, hpsG, hpsLen⟩
-      · have hcG := ihLit (ihW hm2G)
-        exact goodSpine_drop (goodVal_of_ctor_const hcG hcd hck) _
-      · rcases derives_whnf_ctor_or_opaque_eq hcls hw23 with rfl | ⟨k', rfl, hns⟩
-        · cases hlit with
-          | litSame =>
-            have hlen := hpsLen cd cparent cparams fields hcd hck
-            rw [← hfeq, List.length_append, hlen, Nat.add_sub_cancel, List.drop_left]
-            exact hpsG
-        · have hAllow : AllowNat := hNotSucc.resolve_right (fun hne => hne hns)
-          exact goodSpine_drop (goodVal_of_ctor_const (ihLit hAllow) hcd hck) _
+      have hm2G : GoodVal W K P_proj AllowNat AllowStr F m2 := ihW hm1G
+      have hm3G : GoodVal W K P_proj AllowNat AllowStr F m3 := ihLit hm2G
+      rcases ihEta (.inr (hW.recOwner n d np ni nm nmin rules false induct hd hk)) hm3G with
+          hcG | ⟨ctor, ls, cls, ps0, ps, _, _, hcEq, hpsG, hpsLen⟩
+      · exact goodSpine_drop (goodVal_of_ctor_const hcG hcd hck) _
+      · cases hcEq
+        have hlen := hpsLen cd cparent cparams fields hcd hck
+        rw [← hfeq, List.length_append, hlen, Nat.add_sub_cancel, List.drop_left]
+        exact hpsG
   have hallG : GoodSpine W K P_proj AllowNat AllowStr F (args.take (np.val + nm.val + nmin.val) ++
       cargs.drop (cargs.length - rule.nfields.val) ++
       args.drop (np.val + nm.val + nmin.val + ni.val + 1)) :=
@@ -1525,9 +1503,9 @@ theorem derives_goodVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr
     intro hv
     exact (ihsp hLoc).1 ((ihe hLoc).1 (allowed_mono_free (fun _ h => h.elim) (hW.defVal _ _ _ _ hd hsafe (hv.1.1 ⟨_, hd, hsafe⟩) hk))
       (goodEnvFor_of_isRoot hroot)) (goodVal_of_safe_const hv ⟨_, hd, hsafe⟩)
-  | stepIota hd hk _ hmaj _ _ hw23 hlit hfind hcd hck hfeq hclen _ hroot hev _ ihK ihEta ihW ihLit _ ihe ihsp =>
-    exact case_stepIota hW hd hk hmaj hw23 hlit hfind hcd hck hfeq hclen hroot hev (ihK hLoc) (ihEta hLoc)
-      (ihW hLoc) (ihLit hLoc) (ihe hLoc) (ihsp hLoc)
+  | stepIota hd hk _ hmaj _ _ _ _ hfind hcd hck hfeq hclen _ hroot hev _ ihK ihW ihLit ihEta _ ihe ihsp =>
+    exact case_stepIota hW hd hk hmaj hfind hcd hck hfeq hclen hroot hev (ihK hLoc) (ihW hLoc)
+      (ihLit hLoc) (ihEta hLoc) (ihe hLoc) (ihsp hLoc)
   | stepQuot hc hcls hmaj _ _ hf _ _ hmc ihw _ ihap ihsp =>
     intro hv
     have hargs := goodVal_of_classIs_nonRec hv hcls (by rcases hc with rfl | rfl <;> simp)
@@ -1542,7 +1520,7 @@ theorem derives_goodVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr
   | litSame => exact fun hm => hm
   | litNat hnc => exact fun hallow => case_litNat hW hnc hallow
   | litStr _ _ ihc ihw => exact fun hm => ihw hLoc (ihc hLoc hm)
-  | structEta hns _ _ _ _ hd hk _ hctor hcd hck _ hcc hap hef _ _ _ _ ihef =>
+  | structEta hns _ _ _ _ hd hk hctor hcd hck _ hcc hap hef _ _ _ _ ihef =>
     exact case_structEta hW hns hd hk hctor hcd hck hcc hap hef (ihef hLoc)
   | etaFieldsDone => exact fun _ _ _ _ _ _ _ hacc _ => .inr ⟨[], by simpa using hacc, by simp, trivial⟩
   | etaFieldsNext hlt _ hap hef ihp _ ihef => exact case_etaFieldsNext hlt hap hef (ihp hLoc) (ihef hLoc)

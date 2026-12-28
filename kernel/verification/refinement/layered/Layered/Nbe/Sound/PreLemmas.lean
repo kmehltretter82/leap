@@ -508,7 +508,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     · exact .ofKey (.inr (.neuSpine hv hxv))
   | @stepIota Δ n us args d np ni nm nmin rules k induct m0 m1 m2 m3 c0 cus cargs
       rule cd cparent cparams fields σ₀ rhs res hdecl hkind _ hm0 _ _ _ _ hrule _ _ _ _ _ hroot _ _
-      ihK ihE ihW ihL _ ihRhs ihS =>
+      ihK ihW ihL ihE _ ihRhs ihS =>
     intro c hc
     have hRec : CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) res)) n :=
       .ofKey (.inr (.neuHead .const))
@@ -518,16 +518,16 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     have hCargs : ∀ a ∈ cargs, ∀ y, CValNames W.node a y →
         CFootprint W g (Form.inputNames W Δ (.step (.neutral (.const n us .Recursor) args) res)) y := by
       intro a ha y hy
-      refine (ihL y (.neuSpine ha hy)).mono ?_
-      rintro z (hz | hz)
+      refine (ihE y (.neuSpine ha hy)).mono ?_
+      rintro z (hz | rfl | hz)
       · exact .ofKey (.inl hz)
-      · refine (ihW z hz).mono ?_
+      · exact hInd
+      · refine (ihL z hz).mono ?_
         rintro w (hw | hw)
         · exact .ofKey (.inl hw)
-        · refine (ihE w hw).mono ?_
-          rintro u (hu | rfl | hu)
+        · refine (ihW w hw).mono ?_
+          rintro u (hu | hu)
           · exact .ofKey (.inl hu)
-          · exact hInd
           · refine (ihK u hu).mono ?_
             rintro q (hq | rfl | hq)
             · exact .ofKey (.inl hq)
@@ -591,7 +591,7 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
       · exact .ofKey (.inl hy)
       · exact (ihV y hy).of_sub (fun z hz => by
           rcases hz with hz | hz; exact .inl hz; exact .inr (.inr hz))
-  | structEta _ _ _ _ _ hdecl hkind _ hctor _ _ _ hnamed _ _ ihV ihW _ ihS ihF =>
+  | structEta _ _ _ _ _ hdecl hkind hctor _ _ _ hnamed _ _ ihV ihW _ ihS ihF =>
     intro c hc
     have hCtorMem : _ ∈ _ := List.mem_of_getElem? hctor
     refine (ihF c hc).mono ?_

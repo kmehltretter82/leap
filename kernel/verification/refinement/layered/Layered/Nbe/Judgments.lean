@@ -532,12 +532,12 @@ inductive Derives (W : World) : Ctx → Form → Prop
       W.decl n = some d → d.kind = .Recursor np ni nm nmin rules k induct →
       d.params.length = us.length →
       args[np.val + nm.val + nmin.val + ni.val]? = some m0 →
-      Derives W Δ (.iotaK k induct np.val m0 m1) → Derives W Δ (.iotaEta induct m1 m2) →
-      Derives W Δ (.whnf m2 m3) → Derives W Δ (.iotaLit m3 (.neutral (.const c cus .Constructor) cargs)) →
+      Derives W Δ (.iotaK k induct np.val m0 m1) → Derives W Δ (.whnf m1 m2) →
+      Derives W Δ (.iotaLit m2 m3) → Derives W Δ (.iotaEta induct m3 (.neutral (.const c cus .Constructor) cargs)) →
       rules.val.find? (·.ctor == c) = some rule →
       W.decl c = some cd → cd.kind = .Constructor cparent cparams fields → fields = rule.nfields →
       cargs.length = cparams.val + fields.val →
-      Derives W Δ (.iotaCheck k (match m3 with | .str _ => true | _ => false) n us
+      Derives W Δ (.iotaCheck k (match m2 with | .str _ => true | _ => false) n us
         (args.take (np.val + nm.val + nmin.val + ni.val))
         (.neutral (.const c cus .Constructor) cargs)) →
       σ₀.IsRoot d.params us →
@@ -556,7 +556,7 @@ inductive Derives (W : World) : Ctx → Form → Prop
       W.ClassIs mc .QuotMk →
       Derives W Δ (.step (.neutral (.const n us c) args) r)
   /- Iota and quotient checks -/
-  | iotaPlain {Δ induct np m} : Derives W Δ (.iotaK false induct np m m)
+  | iotaPlain {Δ k induct np m} : Derives W Δ (.iotaK k induct np m m)
   | iotaKLike {Δ induct np m c} : Derives W Δ (.kCtor induct np m c) →
       Derives W Δ (.iotaK true induct np m c)
   | etaSame {Δ induct m} : Derives W Δ (.iotaEta induct m m)
@@ -603,7 +603,6 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.whnf ty (.neutral (.const induct ls ci) targs)) →
       Derives W Δ (.etaProp (.neutral (.const induct ls ci) targs) induct ls targs isProp) →
       W.decl induct = some d → d.kind = .Inductive params ni ctors rec refl nst all res idx →
-      (isProp = true ∨ ∃ lv, W.level res = some lv ∧ (lv.under (CEnv.root d.params ls)).Positive) →
       ctors.val[0]? = some ctor → W.decl ctor = some cd →
       cd.kind = .Constructor cparent cparams fields → params.val ≤ targs.length →
       W.Named ctor ls cc → Derives W Δ (.applySpine cc (targs.take params.val) r0) →
@@ -1121,8 +1120,8 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
   | quotFamily _ _ _ ih1 ih2 ih3 => intro _ hE; exact .quotFamily (ih1 hE) (ih2 hE) (ih3 hE)
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     intro _ hE; exact .kCtor (ih1 hE) (ih2 hE) h3 h4 h5 h6 h7 h8 (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE)
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    intro _ hE; exact .structEta h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) h6 h7 h8 h9 h10 h11 h12 h13 (ih4 hE) (ih5 hE)
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    intro _ hE; exact .structEta h1 h2 (ih1 hE) (ih2 hE) (ih3 hE) h6 h7 h9 h10 h11 h12 h13 (ih4 hE) (ih5 hE)
   | etaNotProp _ ih => intro _ hE; exact .etaNotProp (ih hE)
   | etaProofOnly _ _ ih1 ih2 => intro _ hE; exact .etaProofOnly (ih1 hE) (ih2 hE)
   | etaFieldsDone => intro _ _; exact .etaFieldsDone

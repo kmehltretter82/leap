@@ -2055,7 +2055,6 @@ private theorem strengthen_structEta
     {S_new : U32 → Bool}
     {F_ok : Nat → Prop}
     (hSub : WorldSubClosed W₀ W S_new)
-    (hl : W₀.level = W.level)
     {Δ : Ctx}
     {induct : U32}
     {m : CVal}
@@ -2091,7 +2090,6 @@ private theorem strengthen_structEta
     (h2 : m.EtaGrade g)
     (h6 : W.decl induct = some dx9)
     (h7 : dx9.kind = env.Kind.Inductive paramsx10 ni ctors rec refl nst all res idx)
-    (h8 : isProp = true ∨ ∃ lv, W.level res = some lv ∧ (lv.under (CEnv.root dx9.params ls)).Positive)
     (h9 : ctors.val[OfNat.ofNat 0]? = some ctor)
     (h10 : W.decl ctor = some cd)
     (h11 : cd.kind = env.Kind.Constructor cparent cparams fields)
@@ -2147,9 +2145,6 @@ private theorem strengthen_structEta
     (by obtain ⟨d, p, cts, rfl_, ns, al, rs, ix, hd, hk_, hlen⟩ := h1
         exact ⟨d, p, cts, rfl_, ns, al, rs, ix, (hSub.decl_clean _ hfi).trans hd, hk_, hlen⟩)
     (mask_etaGrade h2) d1 d2 d3 hd0 h7
-    (by rcases h8 with h | ⟨lv, hlv, hpos⟩
-        · exact .inl h
-        · exact .inr ⟨lv, hl.symm ▸ hlv, hpos⟩)
     h9 hcd0 h11 (by rw [maskSpine_length]; exact h12) h13' d4 d5⟩
 
 private theorem strengthen_proofOnly
@@ -4405,15 +4400,15 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
   | stepDelta h1 h2 h3 h4 h5 _ _ ih1 ih2 =>
     exact strengthen_stepDelta hSub h1 h2 h3 h4 h5 ih1 ih2 hLoc hin
   | stepIota h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
-    rename_i m3 _ _ _ _ _ _ _ _ _ _ _
+    rename_i m2 _ _ _ _ _ _ _ _ _ _ _ _
     have hfn : S_new _ = false := hin.1
     have hd0 := (hSub.decl_clean _ hfn).trans h1
     have hfi := hSub.row_closed _ _ _ hd0 (.recInduct hd0 h2)
     have cm0 := cleanSpine_getElem? hin.2 h4
     obtain ⟨cm1, d1⟩ := ih1 hLoc ⟨hfi, cm0⟩
-    obtain ⟨cm2, d2⟩ := ih2 hLoc ⟨hfi, cm1⟩
+    obtain ⟨cm2, d2⟩ := ih2 hLoc cm1
     obtain ⟨cm3, d3⟩ := ih3 hLoc cm2
-    obtain ⟨cc, d4⟩ := ih4 hLoc cm3
+    obtain ⟨cc, d4⟩ := ih4 hLoc ⟨hfi, cm3⟩
     have hfc : S_new _ = false := cc.1
     have hcd0 := (hSub.decl_clean _ hfc).trans h10
     have hruleMem : _ ∈ _ := List.mem_of_find?_eq_some h9
@@ -4426,7 +4421,7 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     rw [maskForm, maskSpine_take] at d5
     rw [maskForm, maskSpine_append, maskSpine_append, maskSpine_take, maskSpine_drop, maskSpine_drop] at d7
     exact ⟨cr, .stepIota hd0 h2 h3 (maskSpine_getElem? W₀ S_new F_ok h4) d1 d2 d3 d4 h9 hcd0 h11
-      h12 (by rw [maskSpine_length]; exact h13) (by cases m3 <;> exact d5) (maskEnv_isRoot h15) d6
+      h12 (by rw [maskSpine_length]; exact h13) (by cases m2 <;> exact d5) (maskEnv_isRoot h15) d6
       (by rw [maskSpine_length]; exact d7)⟩
   | stepQuot h1 h2 h3 _ _ h6 _ _ h9 ih1 ih2 ih3 ih4 =>
     exact strengthen_stepQuot hSub h1 h2 h3 h6 h9 ih1 ih2 ih3 ih4 hLoc hin
@@ -4464,8 +4459,8 @@ theorem derives_strengthen_stage1 {W₀ W : World} {S_new : Std.U32 → Bool} {F
     exact ⟨trivial, .quotFamily d1 d2 d3⟩
   | kCtor _ _ h3 h4 h5 h6 h7 h8 _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 =>
     exact strengthen_kCtor hSub h3 h4 h5 h6 h7 h8 ih1 ih2 ih3 ih4 ih5 ih6 hLoc hin
-  | structEta h1 h2 _ _ _ h6 h7 h8 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
-    exact strengthen_structEta hSub hl h1 h2 h6 h7 h8 h9 h10 h11 h12 h13 ih1 ih2 ih3 ih4 ih5 hLoc
+  | structEta h1 h2 _ _ _ h6 h7 h9 h10 h11 h12 h13 _ _ ih1 ih2 ih3 ih4 ih5 =>
+    exact strengthen_structEta hSub h1 h2 h6 h7 h9 h10 h11 h12 h13 ih1 ih2 ih3 ih4 ih5 hLoc
       hin
   | etaNotProp _ ih => exact ⟨trivial, .etaNotProp (ih hLoc hin.1).2⟩
   | etaProofOnly _ _ ih1 ih2 =>

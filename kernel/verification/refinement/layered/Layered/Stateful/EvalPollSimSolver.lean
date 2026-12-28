@@ -667,7 +667,7 @@ private meta def solveSimBind (parts : ProofParts) (recurse : SimContinuation) (
 private meta def closeScalarMismatch (goal : MVarId) (guardName : Name) : MetaM (Option Bool) :=
   goal.withContext do
     let some guard := (← getLCtx).findFromUserName? guardName | return none
-    let ty := guard.type.consumeMData
+    let ty := (← instantiateMVars guard.type).consumeMData
     let negated := ty.isAppOfArity ``Not 1
     let proposition := if negated then ty.appArg! else ty
     let some (_, lhs, rhs) := proposition.eq? | return none
@@ -681,6 +681,9 @@ private meta def closeScalarMismatch (goal : MVarId) (guardName : Name) : MetaM 
     let guardProof := guard.toExpr
     let target ← goal.getType
     if !proposition.hasFVar && !proposition.hasMVar then
+      if negated && (← withDefault <| isDefEq lhs rhs) then
+        goal.assign (← mkFalseElim target (mkApp guardProof (← mkEqRefl lhs)))
+        return some true
       let opposite := if negated then proposition else mkApp (mkConst ``Not) proposition
       let decision ← mkAppM ``decide #[opposite]
       unless ← isDefEq decision (mkConst ``Bool.true) do return some false
@@ -689,10 +692,12 @@ private meta def closeScalarMismatch (goal : MVarId) (guardName : Name) : MetaM 
       goal.assign (← mkFalseElim target impossible)
       return some true
     for premise in ← getLCtx do
-      let premiseTy := premise.type.consumeMData
+      let premiseTy := (← instantiateMVars premise.type).consumeMData
       unless premiseTy.isForall && premiseTy.bindingBody!.isConstOf ``False do continue
       let some (scalarTy, left, literal) := premiseTy.bindingDomain!.eq? | continue
-      unless left == scalar && scalarTy.isAppOfArity ``UScalar 1 && !literal.hasFVar do continue
+      unless left == scalar && !literal.hasFVar do continue
+      let scalarTy ← whnfR scalarTy
+      unless scalarTy.isAppOfArity ``UScalar 1 do continue
       let tag := scalarTy.appArg!
       if ← withReducible (isDefEq rhs (mkApp2 (mkConst ``UScalar.bv) tag literal)) then
         if negated then return some false

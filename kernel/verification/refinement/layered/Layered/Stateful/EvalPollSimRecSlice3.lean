@@ -26,8 +26,10 @@ split_l014_rec Engine.iota 40
 split_l014_rec Engine.iota 24
 split_l014_rec Engine.iota 24
 split_l014_rec Engine.iota 32
-split_l014_rec Engine.iota 40
-split_l014_rec Engine.iota 32
+split_l014_rec Engine.iota 48
+split_l014_rec Engine.iota 48
+split_l014_rec Engine.iota 48
+split_l014_rec Engine.iota 48
 derive_l014_rec Engine.iota
 derive_l014_rec Engine.constructor_of_family
 derive_l014_rec Engine.constructor_of_family_loop

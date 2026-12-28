@@ -14,29 +14,30 @@ derive_l014_teuc Engine.same_family_instance
 derive_l014_teuc Engine.same_family_instance_loop
 derive_l014_teuc Engine.major_premise
 derive_l014_teuc Engine.major_premise_loop
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
-split_l014_teuc Engine.iota 12
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
+split_l014_teuc Engine.iota 14
 derive_l014_teuc Engine.iota
 derive_l014_teuc Engine.constructor_of_family
 derive_l014_teuc Engine.constructor_of_family_loop
-split_l014_teuc Engine.structure_eta 12
 split_l014_teuc Engine.structure_eta 12
 split_l014_teuc Engine.structure_eta 12
 split_l014_teuc Engine.structure_eta 12
