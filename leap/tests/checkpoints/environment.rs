@@ -4304,6 +4304,52 @@ fn bundled_programs_lake_configs_hit_on_cold_build_and_first_rebuild() {
     );
 }
 
+#[test]
+fn tiny_dependency_replays_only_for_an_edit_without_dependency_messages() {
+    use std::fs;
+    use std::os::unix::process::CommandExt;
+
+    let project = Project::temporary("App");
+    let dir = &project.0;
+    let write = |path: &str, body: &str| fs::write(dir.join(path), body).unwrap();
+    fs::create_dir(dir.join("dep")).unwrap();
+    write("lean-toolchain", include_str!("../../lean-meta/lean-toolchain"));
+    write("lakefile.toml", "name = \"App\"\n[[require]]\nname = \"lib\"\npath = \"dep\"\n[[lean_lib]]\nname = \"App\"\n");
+    write("dep/lakefile.toml", "name = \"lib\"\n[[lean_lib]]\nname = \"Lib\"\n");
+    let build = |ok: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_leap-elab"));
+        cmd.arg0("leap").args(["build", "--offline", "--no-olean", "App"]).current_dir(dir)
+            .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR");
+        let output = run_fixture_command(&mut cmd);
+        let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.success(), ok, "{text}");
+        text
+    };
+    let dependency = || {
+        fs::read_to_string(dir.join(".lake/leap/build/status.jsonl")).unwrap().lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|row| row["module"] == "Lib")
+    };
+    write("dep/Lib.lean", "def score : Nat := 9\n");
+    write("App.lean", "import Lib\n");
+    build(true);
+    let lib = dependency().unwrap();
+    build(true);
+    assert!(dependency().is_none());
+    write("App.lean", "import Lib\nexample : score = 9 := rfl\n");
+    build(true);
+    let replayed = dependency().unwrap();
+    assert_eq!(replayed["cached"], true);
+    assert_eq!(replayed["artifact"], lib["artifact"]);
+    write("dep/Lib.lean", "def score : Nat := 10\n#check score\n");
+    assert!(build(false).contains("score = 9"));
+    write("App.lean", "import Lib\nexample : score = 10 := rfl\n");
+    let log = build(true);
+    assert_eq!(log.matches("score : Nat").count(), 1, "{log}");
+    assert!(dependency().is_none());
+}
+
 /// A dependency image can hold a different order or a strict superset. After
 /// a refused load, only this build's dependencies belong in the kernel.
 #[test]

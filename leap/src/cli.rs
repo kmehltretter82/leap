@@ -5212,7 +5212,7 @@ impl Workspace {
             // in one process over either the cached dependency prefix set (when a substantial downward-closed
             // subset of dependencies is already cached, e.g. Mathlib behind fresh downstream deps) or `self.base`.
             // The complete dependency set is packed from `UserCache` afterwards for subsequent builds and LSP.
-            let (base_path, packed_msgs, cached_covered) = match dep_match {
+            let (mut base_path, packed_msgs, cached_covered) = match dep_match {
                 DependencySetMatch::Partial { packed, covered } => (packed.dir, packed.messages, Some(covered)),
                 DependencySetMatch::None => (toolchain.to_path_buf(), Vec::new(), None),
                 DependencySetMatch::Complete(_) => unreachable!(),
@@ -5245,7 +5245,7 @@ impl Workspace {
             drop(dep_names);
             all_targets.extend(extra);
             let warm_natives = native_files.clone();
-            failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &base_path, packed_msgs, &run_out, Some(all_targets), modules, cfg, &exact_set, slots, lean_file, dynlibs);
+            failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &mut base_path, packed_msgs, &run_out, Some(all_targets), modules, cfg, &exact_set, slots, lean_file, dynlibs);
             let full = self.dependency_set(plan, &native_keys, cfg.no_olean, true);
             if full.is_some() && !has_ad_hoc {
                 let dep_mods = plan.dependencies_unordered();
@@ -5272,11 +5272,11 @@ impl Workspace {
                 let dep_mods = plan.dependencies_unordered();
                 self.keep(&dep_mods);
             }
-            let (base_dir, packed_msgs): (PathBuf, Vec<(String, String)>) = match base {
+            let (mut base_dir, packed_msgs): (PathBuf, Vec<(String, String)>) = match base {
                 Some(p) => (p.dir, p.messages),
                 None => (toolchain.to_path_buf(), Vec::new()),
             };
-            let own_failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &base_dir, packed_msgs, &run_out, None, modules, cfg, &exact_set, slots, lean_file, dynlibs);
+            let own_failed = self.run(plan, native_files, &verified_natives, &mut native_keys, &mut base_dir, packed_msgs, &run_out, None, modules, cfg, &exact_set, slots, lean_file, dynlibs);
             for m in own_failed {
                 if !failed.contains(&m) {
                     failed.push(m);
@@ -5531,7 +5531,8 @@ impl Workspace {
     /// Build the requested modules over `base`, scheduling the remaining dependencies with them
     /// when `with_dependencies` supplies the combined target list. Replay a fully cached build in
     /// plan order, otherwise stream the child build's progress. Streaming consumes the plan's
-    /// modules and native keys unless dependency packing needs them. Return failed module names.
+    /// modules and native keys unless dependency packing needs them. Leave the base for publication
+    /// in `base` and return failed module names.
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -5539,7 +5540,7 @@ impl Workspace {
         native_files: Vec<crate::build::plan::NativeFile>,
         verified_natives: &rustc_hash::FxHashSet<(String, String)>,
         native_keys: &mut std::collections::HashMap<String, crate::build::plan::NativeKey>,
-        base: &Path,
+        base: &mut PathBuf,
         packed_msgs: Vec<(String, String)>,
         out: &Path,
         with_dependencies: Option<Vec<String>>,
@@ -5683,6 +5684,31 @@ impl Workspace {
             }
             dep_failed
         } else {
+            // The first edit over a small dependency set would copy the toolchain snapshot
+            // and compile its parsers to add only a few modules. Run the same joint build as
+            // on a cold start, after the no-op path and only if no diagnostics were replayed.
+            let packed_count = plan.modules.len() - unbuilt.len();
+            if !is_deps && (1..16).contains(&packed_count) && unbuilt.len() <= WS_PREFIX_MIN_MODULES
+                && replayed_count == 0 && lean_file.is_none() && !cfg.olean_only
+                && self.runs_jobs() && slots.is_none() && matches!(exact_set, ExactSet::None)
+                && hits.iter().all(|(_, _, e, iface)| !iface && !e.no_interface && e.stand_in == Some(false))
+                && unbuilt.iter().all(|m| m.package == plan.root)
+                && !plan.modules.iter().any(|m| m.is_ad_hoc_override())
+                && !self.baseline_selection().exists() && !has_snapshot(base)
+                && small_dependency_set(&base_set, packed_count)
+            {
+                let mut targets: Vec<_> = plan.dependencies().iter().map(|m| m.name.clone()).collect();
+                for name in requested {
+                    if !targets.contains(name) { targets.push(name.clone()); }
+                }
+                drop(base_set);
+                let mut toolchain = self.base.clone();
+                let failed = self.run(plan, native_files, verified_natives, native_keys, &mut toolchain,
+                    Vec::new(), out, Some(targets), requested, cfg, exact_set, slots, lean_file, dynlibs);
+                // The joint build can replace a cache entry. Publish over the set it actually built.
+                *base = self.dependency_set(plan, native_keys, cfg.no_olean, true).map_or(toolchain, |p| p.dir);
+                return failed;
+            }
             let cached: rustc_hash::FxHashSet<&str> = hits.iter().map(|(m, _, _, _)| m.as_str()).collect();
             let from_stock: Vec<_> = unbuilt.iter().copied().filter(|m| Some(m.file.as_path()) != checked).collect();
             let oleans = self.compute_plan_oleans(&plan.workspace, &from_stock, &cached, cfg);
@@ -11770,6 +11796,25 @@ fn load_set(dir: &Path) -> std::rc::Rc<crate::build::deps::DependencySet> {
 fn load_manifest(dir: &Path) -> std::rc::Rc<crate::build::deps::SetManifest> {
     LOADED_MANIFESTS.with_borrow_mut(|loaded| loaded.entry(dir.to_path_buf())
         .or_insert_with(|| std::rc::Rc::new(crate::build::deps::SetManifest::load(dir))).clone())
+}
+
+/// Bound both the module lookups and the artifact data restored on each edit. A set
+/// covering other modules or containing stock stand-ins keeps its packed representation.
+fn small_dependency_set(set: &crate::build::deps::SetManifest, count: usize) -> bool {
+    let Some(layers) = set.layers else { return false; };
+    if layers.base != layers.toolchain
+        || layers.toolchain.checked_add(count) != Some(set.len()) || !set.non_toolchain_stand_ins().is_empty()
+    {
+        return false;
+    }
+    let store = set.dir.join("artifacts");
+    let mut remaining = 1 << 20;
+    for (_, hash) in &set.modules[layers.toolchain..] {
+        let Ok(file) = std::fs::symlink_metadata(crate::artifact::path(&store, hash)) else { return false; };
+        if !file.is_file() || file.len() > remaining { return false; }
+        remaining -= file.len();
+    }
+    true
 }
 
 /// Whether the user's cache has the snapshot of the set `dir`.
