@@ -616,7 +616,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Thm { all, .. } => {
-                push_u32(&mut const_records, 2 | unsafe_bit);
+                push_u32(&mut const_records, 2);
                 push_u32(&mut const_records, thm_val.unwrap());
                 push_u32s(&mut const_records, &all);
             }
@@ -626,7 +626,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Quot(k) => {
-                push_u32(&mut const_records, 4 | unsafe_bit | (u32::from(k) << 16));
+                push_u32(&mut const_records, 4 | (u32::from(k) << 16));
             }
             PreKind::Induct { nparams, nindices, all, ctors, is_rec, reflexive, nnested } => {
                 push_u32(&mut const_records, 5 | unsafe_bit | (u32::from(is_rec) << 9) | (u32::from(reflexive) << 10));
@@ -1919,5 +1919,34 @@ mod tests {
             }
         }
         assert_eq!(st2.names.display(sec.decode_const(2, Some(0), &mut SharedStoreSink { st: &st2 }, &mut memo).name), "_private.M.0.d");
+    }
+
+    #[test]
+    fn write_never_sets_unsafe_bit_on_theorem_or_quotient() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let thm = Const {
+            name: st.names.of("M.thm"),
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Thm { value: LazyExpr::ready(prop), all: Block::Alone },
+            unsafe_: true,
+        };
+        let quot = Const {
+            name: st.names.of("Quot"),
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Quot(0),
+            unsafe_: true,
+        };
+        let bytes = write(&st, &[&thm, &quot], &Env::new(Vec::new()));
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let st2 = Store::empty();
+        let mut memo = DecodeMemo::default();
+        let mut sink = SharedStoreSink { st: &st2 };
+        let dec_thm = sec.decode_const(0, None, &mut sink, &mut memo);
+        let dec_quot = sec.decode_const(1, None, &mut sink, &mut memo);
+        assert!(!dec_thm.unsafe_, "theorem record must not carry unsafe bit");
+        assert!(!dec_quot.unsafe_, "quotient record must not carry unsafe bit");
     }
 }
