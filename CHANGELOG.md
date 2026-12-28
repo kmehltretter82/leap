@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A script that runs with `leap env lean --run FILE` sees Lake's environment variables, such as `LEAN_PATH`, as with stock's `lake env`. Before, a script that looked for `.olean` files through them found none (#1108).
+- `lean` no longer finds Lean's own modules when the project's build directory has a folder of their name, such as `Lake`, before them on the search path. Stock's `lean` doesn't either (#1108).
+
 ## 4.37-0.17, 4.36-0.17
 
 - After an edit, `leap build` no longer loads the whole project into the kernel for a root file that only imports. The kernel checks such a file when something first needs it: a file that imports it, or an executable. That first use takes longer. Imports that clash still fail in the build itself (#987).

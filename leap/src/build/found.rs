@@ -18,6 +18,7 @@
 
 use super::plan::{WorkspaceLayout, WorkspacePkg};
 use crate::artifact::Hash;
+use crate::modules::{Broken, OLeanLevel, Presence};
 use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -386,12 +387,12 @@ pub(crate) fn record(set: &Path, earlier: &Earlier, made: &Made<'_>) -> Result<(
     Part::new(key, &packages, own, lost).write(set, PLACES)
 }
 
-/// Whether what `dir` has of the module root `root` is Lean's own: the files in the toolchain's `lib`, or `dir` is where another installation of
+/// Whether what `dir` has of the module root `root` is Lean's own: the files in one of `libs`, the directories of the toolchain's installations, or `dir` is where another installation of
 /// the same Lean has its modules.
-fn has_root_of_lean(dir: &Path, root: &str, lib: &Path) -> bool {
+fn has_root_of_lean(dir: &Path, root: &str, libs: &[PathBuf]) -> bool {
     let real = |path: PathBuf| path.canonicalize().ok();
-    let is_same = |file: &str| real(dir.join(file)) == real(lib.join(file));
-    is_same(root) && is_same(&format!("{root}.olean"))
+    let olean = format!("{root}.olean");
+    libs.iter().any(|lib| [root, &olean].iter().all(|file| real(dir.join(file)) == real(lib.join(file))))
         || real(dir.to_path_buf()).is_some_and(|dir| dir.ends_with("lib/lean") && dir.join("../../bin/lean").is_file()) && crate::cli::is_stock_build(&dir.join("Init.olean"))
 }
 
@@ -498,25 +499,19 @@ impl FoundBuilds {
         self.lost.iter().any(|(m, l)| m == module && l == lib)
     }
 
-    /// The toolchain's modules, of its set `toolchain`, that `lean` does not find: it looks for a root in one directory, and one before the
-    /// toolchain's, `lib`, has something else of theirs, or of what they import.
-    pub fn hidden_of_toolchain<'a>(&self, toolchain: &'a super::deps::DependencySet, lib: &Path) -> rustc_hash::FxHashSet<&'a str> {
-        let mut is_hidden: FxHashMap<&str, bool> = FxHashMap::default();
-        for module in toolchain.names() {
-            is_hidden.entry(root_of(module)).or_insert_with_key(|root| {
-                let dir = super::lsp_env::find_root(root, &self.search_path, self.dirs_with_root_of(root));
-                dir.is_some_and(|dir| !has_root_of_lean(Path::new(dir), root, lib))
-            });
-        }
-        let mut hidden = rustc_hash::FxHashSet::default();
-        if is_hidden.values().any(|hidden| *hidden) {
+    /// Lean's own modules, of the toolchain's set `toolchain`, that `lean` does not find ([`Elsewhere`]), and those over them. `libs` are
+    /// the directories of the toolchain's installations.
+    pub fn hidden_of_toolchain<'a>(&self, toolchain: &'a super::deps::DependencySet, libs: &[PathBuf]) -> Hidden<'a> {
+        let elsewhere = Elsewhere::new(self.search_path.clone(), |root| self.dirs_with_root_of(root), libs, toolchain.names());
+        let mut modules = rustc_hash::FxHashSet::default();
+        if let Some(elsewhere) = &elsewhere {
             // Each comes after what it imports.
             for m in &toolchain.modules {
                 let name = m.header.module.as_str();
-                if is_hidden[root_of(name)] || m.header.direct.iter().any(|i| hidden.contains(i.module.as_str())) { hidden.insert(name); }
+                if !matches!(elsewhere.presence(name), None | Some(Presence::Found)) || m.header.direct.iter().any(|i| modules.contains(i.module.as_str())) { modules.insert(name); }
             }
         }
-        hidden
+        Hidden { elsewhere, modules }
     }
 
     /// The directories of the search path that have builds of the set of the root of `module`.
@@ -530,6 +525,116 @@ impl FoundBuilds {
     }
 }
 
+/// Lean's own modules that `lean` does not find ([`FoundBuilds::hidden_of_toolchain`]), and those over them.
+pub(crate) struct Hidden<'a> {
+    pub elsewhere: Option<Elsewhere>,
+    pub modules: rustc_hash::FxHashSet<&'a str>,
+}
+
+/// An import of a module: which, and whether it is public, `import all` and `meta`.
+pub(crate) type ImportEdge = (String, bool, bool, bool);
+
+/// The imports of a header as those edges.
+pub(crate) fn edges(imports: &[super::plan::Import]) -> Vec<ImportEdge> {
+    imports.iter().map(|i| (i.module.clone(), i.is_exported, i.import_all, i.is_meta)).collect()
+}
+
+/// The same of an artifact's header.
+pub(crate) fn edges_of(header: &crate::artifact::Header) -> Vec<ImportEdge> {
+    header.direct.iter().map(|i| (i.module.clone(), i.public, i.all, i.meta)).collect()
+}
+
+/// Lean's own module roots that `lean` looks for in another directory than the toolchain's: it looks for a root in one directory, the
+/// first of the search path that has anything of it.
+pub(crate) struct Elsewhere {
+    /// Each root with that directory.
+    roots: FxHashMap<String, String>,
+    /// Lean's own modules.
+    own: rustc_hash::FxHashSet<String>,
+    /// The directories of the toolchain's installations.
+    libs: Vec<PathBuf>,
+    search_path: Vec<String>,
+}
+
+impl Elsewhere {
+    /// Those on `search_path`, where a directory can have a root in files or in builds of leap's (`built`): none when it finds all in the
+    /// toolchain, whose modules are `own` and which is installed in `libs`, if anywhere.
+    pub fn new<'a>(
+        search_path: Vec<String>, built: impl Fn(&str) -> &'a [String], libs: &[PathBuf], own: impl Iterator<Item = &'a str> + Clone,
+    ) -> Option<Elsewhere> {
+        let roots: FxHashMap<String, String> = super::lean_path::roots(own.clone()).into_iter().filter_map(|root| {
+            let dir = super::lsp_env::find_root(root, &search_path, built(root)).filter(|dir| !has_root_of_lean(Path::new(dir), root, libs))?;
+            Some((root.to_owned(), dir.to_owned()))
+        }).collect();
+        (!roots.is_empty()).then(|| Elsewhere { roots, own: own.map(str::to_owned).collect(), libs: libs.to_vec(), search_path })
+    }
+
+    /// What `lean` has of `module` when it is one of Lean's own and `lean` looks for its root in another directory. A project can have
+    /// modules of its own below such a root.
+    pub fn presence(&self, module: &str) -> Option<Presence> {
+        let dir = self.roots.get(root_of(module)).filter(|_| self.own.contains(module))?;
+        // Lean's `/` on paths, as in [`super::lsp_env::find_olean`].
+        let file = |extension: &str| PathBuf::from(format!("{dir}/{}", crate::name::module_file(module, extension).display()));
+        let olean = file("olean");
+        if !olean.exists() {
+            let has_ir = ["ir.sig", "ir"].iter().all(|extension| file(extension).exists());
+            return Some(if has_ir { Presence::NoData(super::lsp_env::format_unknown_import(module, &self.search_path, None)) } else { Presence::Missing });
+        }
+        let Some(own) = self.file_of_lean(&olean, module) else { return Some(Presence::Replaced) };
+        // Lean reads all files of a `module`'s data.
+        for extension in ["olean.server", "olean.private"] {
+            let (file, own) = (file(extension), own.with_extension(extension));
+            if !own.exists() || is_same_file(&file, &own) { continue; }
+            return Some(if file.exists() { Presence::Replaced } else { Presence::NoData(format!("failed to open file '{}': No such file or directory", file.display())) });
+        }
+        Some(Presence::Found)
+    }
+
+    /// The `.olean` file of `module` in an installation of Lean that `file` is a link to or a copy of.
+    fn file_of_lean(&self, file: &Path, module: &str) -> Option<PathBuf> {
+        let name = crate::name::module_file(module, "olean");
+        let is_installed = |file: &PathBuf| {
+            file.ancestors().nth(name.components().count()).is_some_and(|lib|
+                lib.join(&name) == *file && lib.ends_with("lib/lean") && lib.join("../../bin/lean").is_file()) && crate::cli::is_stock_build(file)
+        };
+        file.canonicalize().ok().filter(is_installed).or_else(|| self.libs.iter().map(|lib| lib.join(&name)).find(|own| is_same_file(file, own)))
+    }
+
+    /// `lean`'s import of `imports` at `level`: the modules that they lead to, or why it fails. `toolchain` has Lean's own modules, and
+    /// `project` gives the imports of the project's that are known.
+    pub fn walk(
+        &self, toolchain: &super::deps::DependencySet, level: OLeanLevel, imports: Vec<ImportEdge>, project: impl Fn(&str) -> Option<Vec<ImportEdge>>,
+    ) -> Result<Vec<String>, Broken<String>> {
+        let headers: FxHashMap<&str, &crate::artifact::Header> = toolchain.modules.iter().map(|m| (m.header.module.as_str(), &m.header)).collect();
+        let look = |module: &String| {
+            let imports = headers.get(module.as_str()).map(|header| edges_of(header)).or_else(|| project(module));
+            let presence = self.presence(module).unwrap_or(if imports.is_some() { Presence::Found } else { Presence::Unknown });
+            (presence, imports.unwrap_or_default())
+        };
+        crate::modules::walk_imports(level, imports, look)
+    }
+
+    /// Lean's error for the import that is `broken` at one of its own modules, whose name `text` gives, or leap's for a project's module of
+    /// such a name.
+    pub fn message<M>(&self, broken: Broken<M>, text: impl Fn(M) -> String) -> Option<String> {
+        match broken {
+            Broken::Data(module) => Some(super::lsp_env::format_unknown_import(&text(module), &self.search_path, None)),
+            Broken::Ir(module) => Some(format!("missing data file for module {}", text(module))),
+            Broken::NoData(error) => Some(error),
+            Broken::Replaced(module) => {
+                let module = text(module);
+                Some(format!("{} has a `{module}` before Lean's own, and leap has only Lean's own", self.roots[root_of(&module)]))
+            }
+            Broken::Unknown => None,
+        }
+    }
+}
+
+/// Whether the files `a` and `b` are there and are one, or have the same bytes.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b)) || std::fs::read(a).is_ok_and(|a| std::fs::read(b).is_ok_and(|b| a == b))
+}
+
 fn root_of(module: &str) -> &str {
     crate::name::module_parts(module).next().unwrap_or(module)
 }
@@ -538,6 +643,34 @@ fn root_of(module: &str) -> &str {
 mod tests {
     use super::*;
     use crate::build::plan::{GlobMeta, WorkspaceLib};
+
+    #[test]
+    fn a_copy_of_leans_file_is_leans_wherever_it_is() {
+        let root = crate::cli::TempDir::new("leap-copy");
+        let at = std::fs::canonicalize(root.path()).unwrap();
+        // More directories than the path of any temporary file has.
+        let module = format!("Std.{}", vec!["A"; at.components().count() + 5].join("."));
+        let file = crate::name::module_file(&module, "olean");
+        let (lib, own) = (at.join("lib"), at.join("own"));
+        for dir in [&lib, &own] { std::fs::create_dir_all(dir.join(&file).parent().unwrap()).unwrap(); }
+        std::fs::write(lib.join(&file), "Lean's").unwrap();
+        let presence = |text: &str| {
+            std::fs::write(at.join("copy"), text).unwrap();
+            Elsewhere::new(vec![own.display().to_string()], |_| &[], &[lib.clone()], [module.as_str()].into_iter()).unwrap().presence(&module).unwrap()
+        };
+        assert!(matches!(presence("Lean's"), Presence::Missing));
+        std::os::unix::fs::symlink(at.join("copy"), own.join(&file)).unwrap();
+        assert!(matches!(presence("Lean's"), Presence::Found));
+        assert!(matches!(presence("another"), Presence::Replaced));
+        // A `module` has more files, each of which counts.
+        for extension in ["olean.server", "olean.private"] { std::fs::write(lib.join(&file).with_extension(extension), extension).unwrap(); }
+        for extension in ["olean.server", "olean.private"] {
+            let part = own.join(&file).with_extension(extension);
+            assert!(matches!(presence("Lean's"), Presence::NoData(error) if error.contains(&*part.to_string_lossy())));
+            std::fs::write(&part, extension).unwrap();
+        }
+        assert!(matches!(presence("Lean's"), Presence::Found));
+    }
 
     /// The root `module` that waits, built at `place` over `imports`.
     fn waits(module: &str, place: &Place, imports: &[(&str, &str)]) -> crate::build::Waits {

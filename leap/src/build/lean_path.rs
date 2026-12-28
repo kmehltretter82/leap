@@ -40,8 +40,10 @@ pub(crate) fn changed_since_built(project: &Path) -> String {
         server can't use such a build: run `lake build` there", project.display())
 }
 
-/// The names that Lean's own modules are below.
-const TOOLCHAIN_ROOTS: [&str; 4] = ["Init", "Std", "Lean", "Lake"];
+/// The names that `modules` are below.
+pub(super) fn roots<'a>(modules: impl Iterator<Item = &'a str>) -> FxHashSet<&'a str> {
+    modules.map(|module| crate::name::module_parts(module).next().unwrap_or(module)).collect()
+}
 
 /// Whether one of the directories `dirs` has files below a name of the toolchain's, which Lean's search then takes there.
 fn first_with<'a>(dirs: impl IntoIterator<Item = &'a PathBuf>, root: &str) -> Option<usize> {
@@ -59,10 +61,10 @@ fn shadow(dirs: &[PathBuf], libs: &[PathBuf], root: &str) -> Option<usize> {
     first_with(dirs, root).filter(|&at| !libs.contains(&dirs[at]))
 }
 
-/// Whether the search finds one of the names of Lean's own modules in one of `dirs` before the toolchain's directory, one
+/// Whether the search finds one of the names of Lean's own modules `toolchain` in one of `dirs` before the toolchain's directory, one
 /// of `libs`.
-pub(crate) fn shadows_toolchain(dirs: &[PathBuf], libs: &[PathBuf]) -> bool {
-    TOOLCHAIN_ROOTS.iter().any(|root| shadow(dirs, libs, root).is_some())
+pub(crate) fn shadows_toolchain(dirs: &[PathBuf], libs: &[PathBuf], toolchain: &FxHashSet<String>) -> bool {
+    roots(toolchain.iter().map(String::as_str)).iter().any(|root| shadow(dirs, libs, root).is_some())
 }
 
 pub(crate) struct Search<'a> {
@@ -104,7 +106,7 @@ impl<'a> Search<'a> {
         let mut todo: Vec<String> = imports.iter().rev().cloned().collect();
         let mut changed = None;
         // Lean's own modules import only each other, and need no look where the search finds them all with the toolchain.
-        let toolchain_imports = shadows_toolchain(&self.dirs, &self.libs).then(self.toolchain_imports);
+        let toolchain_imports = shadows_toolchain(&self.dirs, &self.libs, self.toolchain).then(self.toolchain_imports);
         while let Some(module) = todo.pop() {
             if !seen.insert(module.clone()) { continue; }
             if self.toolchain.contains(&module) {
@@ -290,7 +292,7 @@ mod tests {
         std::os::unix::fs::symlink(at.join("lib"), at.join("link")).unwrap();
         let shadows = |entries: &[&str]| {
             let entries: Vec<String> = entries.iter().map(|e| at.join(e).display().to_string()).collect();
-            shadows_toolchain(&directories(&entries), &[at.join("lib/lean")])
+            shadows_toolchain(&directories(&entries), &[at.join("lib/lean")], &["Init.Core", "Lean"].map(String::from).into_iter().collect())
         };
         for entries in [&["own"][..], &["own", "lib/lean"], &["own", "link/lean"], &["lib/lean", "copy"]] { assert!(!shadows(entries), "{entries:?}"); }
         for entries in [&["copy"][..], &["own", "copy", "lib/lean"]] { assert!(shadows(entries), "{entries:?}"); }
