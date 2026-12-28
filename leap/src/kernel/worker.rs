@@ -375,6 +375,8 @@ enum Request {
     BeginModule(WireModule),
     /// Commit the entered module and answer its kernel section (BLAKE3, then the bytes).
     CommitModule(Provenance),
+    /// Validate and flush the entered module without encoding or installing a kernel section.
+    VerifyModule,
     RollbackModule,
     /// Check a batch. The reply acknowledges completion with an empty body or CHECK_DETAILS.
     Check(#[serde(with = "bytes")] Vec<u8>, Vec<CheckLimit>),
@@ -2580,6 +2582,30 @@ impl BuildKernel {
         }
     }
 
+    /// Settle, validate, and flush an entered module without encoding or installing a kernel artifact.
+    pub fn verify_module(&mut self) -> Result<(), RequestError> {
+        match self {
+            Self::Background(w) => {
+                w.settle_transaction()?;
+                if !w.absent.is_empty() {
+                    return Err(RequestError::Refused(format!("{} declarations the module's environment does not have are still in the kernel", w.absent.len())));
+                }
+                let pending_decide = w.kept.unresolved.iter().filter(|u| u.kind == TentativeKind::Decide).count();
+                if pending_decide > 0 {
+                    return Err(RequestError::Refused(format!("{pending_decide} pending decide +kernel declarations were never published to the module's environment")));
+                }
+                w.request(&Request::VerifyModule);
+                w.transaction_reply()?;
+                w.active_module = None;
+                w.kept.rollback_module();
+                w.limits.clear();
+                Ok(())
+            }
+            #[cfg(test)]
+            Self::Local(_) => unreachable!("file builds use the kernel process"),
+        }
+    }
+
     pub fn rollback_module(&mut self) -> Result<(), String> {
         match self {
             Self::Background(w) => {
@@ -4041,7 +4067,7 @@ impl Kept {
 fn settles(request: &Request) -> bool {
     matches!(request, Request::RegisterModule { .. } | Request::RegisterModules(..) | Request::RegisterUnexposedDefs(..) | Request::ImportSection(..) | Request::ImportCachedSection(..)
         | Request::AllowPreexisting(..) | Request::WriteBootstrapImage(..) | Request::LoadBootstrapImage(..) | Request::LoadAndReplayBootstrap(..)
-        | Request::LoadRootImage(..) | Request::NewRoot | Request::EnterRoot { .. } | Request::BeginModule(_) | Request::CommitModule(_) | Request::RollbackModule | Request::Fork(..)
+        | Request::LoadRootImage(..) | Request::NewRoot | Request::EnterRoot { .. } | Request::BeginModule(_) | Request::CommitModule(_) | Request::VerifyModule | Request::RollbackModule | Request::Fork(..)
         | Request::WriteImage(..) | Request::StartWriteImage(..) | Request::AwaitWriteImage(..) | Request::PublishFrozen | Request::Retire | Request::Quit)
 }
 
@@ -5556,6 +5582,7 @@ fn requests(
             request,
             Request::BeginModule(_)
                 | Request::CommitModule(_)
+                | Request::VerifyModule
                 | Request::RollbackModule
                 | Request::LoadBootstrapImage(..)
                 | Request::LoadAndReplayBootstrap(..)
@@ -5802,6 +5829,11 @@ fn requests(
                     bytes.splice(0..0, hash);
                     bytes
                 })
+            },
+            Request::VerifyModule => if endpoint.root_only || is_root {
+                Err("cannot verify a module in an import-root session".into())
+            } else {
+                module.verify(kernel, &mut endpoint.wire_axioms)?.map(|()| Vec::new())
             },
             Request::RollbackModule => module.rollback(kernel).map(|()| Vec::new()),
             Request::CheckDetails => {
@@ -6417,6 +6449,20 @@ impl ModuleTransaction {
             }
         };
         Ok((module.index, section.hash, section.bytes))
+    }
+    /// Validate and flush the module without encoding or installing a kernel section.
+    /// Outer `Err` is terminal (failed rollback or memory-release failure); inner `Err` is a recoverable refusal.
+    fn verify(&mut self, kernel: &mut Kernel, axioms: &mut AxiomNames<'_>) -> Result<Result<(), String>, String> {
+        let (module, checkpoint, memo) = self.0.take().expect("active module");
+        let flush = match axioms.seen(kernel, &module) {
+            Ok(_) => kernel.input.flush().map_err(|e| kernel.to.input_error(e)),
+            Err(e) => Err(e),
+        };
+        kernel.input.rollback_module_artifact(checkpoint).map_err(|e| e.to_string())?;
+        kernel.to.rollback(memo);
+        kernel.invalidate_handles();
+        release_checking_memory(kernel)?;
+        Ok(flush)
     }
     /// A refused commit already discarded the module. An installed module cannot reach rollback on failure.
     fn rollback(&mut self, kernel: &mut Kernel) -> Result<(), String> {
@@ -12971,6 +13017,47 @@ mod tests {
         assert!(trust_path.is_file(), "close_inherited_in_fork must not delete the parent's trust log");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_module_request_checks_and_leaves_no_committed_artifact() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let good = Const { name: st.names.of("Verify.ok"), lparams: vec![], ty: prop, kind: Kind::Axiom, unsafe_: false };
+        let pkt = Writer::transport(&st, &[&good]);
+        let mut reqs = Vec::new();
+        for r in [
+            register(1),
+            Request::BeginModule(wire_mod(native(1))),
+            check(pkt.clone()),
+            Request::VerifyModule,
+            Request::Declared(name(&st, good.name)),
+            // Re-entering the same module and checking the same declaration name must succeed cleanly.
+            Request::BeginModule(wire_mod(native(1))),
+            check(pkt),
+            Request::VerifyModule,
+            Request::Declared(name(&st, good.name)),
+            Request::Quit,
+        ] {
+            send(&mut reqs, &r).unwrap();
+        }
+        let mut out = Vec::new();
+        let trust = std::sync::Mutex::new(TrustState::new());
+        requests(&mut test_kernel(), &mut reqs.as_slice(), &mut out, &mut Endpoint::local(), &mut None, &trust).unwrap();
+        let mut cur = out.as_slice();
+        for _ in 0..4 {
+            assert!(receive::<Response>(&mut cur).unwrap().result.is_ok());
+        }
+        let declared = receive::<Response>(&mut cur).unwrap().result.unwrap();
+        assert_eq!(declared, vec![0], "VerifyModule must roll back module declarations and earn no Installed::Commit");
+        for _ in 0..3 {
+            assert!(receive::<Response>(&mut cur).unwrap().result.is_ok(), "second BeginModule/check/VerifyModule must succeed after rollback");
+        }
+        let declared2 = receive::<Response>(&mut cur).unwrap().result.unwrap();
+        assert_eq!(declared2, vec![0]);
+        let t = trust.lock().unwrap();
+        assert!(t.begun.contains(&1), "BeginModule must retain index 1 in TrustState::begun across VerifyModule rollback");
+        assert!(t.committed.is_empty(), "VerifyModule must earn no committed digest in TrustState");
     }
 
     #[test]
