@@ -567,8 +567,8 @@ pub(crate) struct Store {
     /// Keep the mark with the store, including across clears that retain
     /// signatures or native decisions.
     pub(crate) speculative: bool,
-    /// Capacity of the discarded first pass, charged at job completion.
-    first_pass: usize,
+    /// Peak capacity of discarded passes, charged at job completion.
+    discarded_peak: usize,
     /// Support belongs to one declaration, including its native retries.
     wide: Option<Box<WideReads>>,
     /// Live allocation and the high-water mark over this job.
@@ -664,7 +664,7 @@ impl Default for Store {
             complete_envs: Default::default(),
             sparse_bytes: 0,
             speculative: false,
-            first_pass: 0,
+            discarded_peak: 0,
             wide: None,
             support: wide::Usage::default(),
             lists: Default::default(),
@@ -720,8 +720,8 @@ impl Default for Store {
 
 impl Store {
     pub(crate) fn finish_job_size(&mut self) -> usize {
-        let bytes = self.size().max(self.first_pass);
-        self.first_pass = 0;
+        let bytes = self.size().max(self.discarded_peak);
+        self.discarded_peak = 0;
         self.support = wide::Usage::default();
         bytes
     }
@@ -748,7 +748,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
-            first_pass,
+            discarded_peak,
             wide,
             support,
             lists,
@@ -812,7 +812,7 @@ impl Store {
         sparse_keys.clear();
         complete_envs.clear();
         *sparse_bytes = 0;
-        *first_pass = 0;
+        *discarded_peak = 0;
         *wide = None;
         *support = wide::Usage::default();
         lists.clear();
@@ -901,8 +901,8 @@ impl Store {
         self.seed
     }
 
-    pub(crate) fn record_first_pass(&mut self, capacity: usize) {
-        self.first_pass = capacity;
+    pub(crate) fn record_discarded_peak(&mut self, capacity: usize) {
+        self.discarded_peak = capacity;
     }
 
     /// A fresh store holding `verdicts`, checked with the engine-known names `known`.
@@ -1022,7 +1022,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
-            first_pass: _,
+            discarded_peak: _,
             wide: _,
             support,
             lists,
@@ -1167,7 +1167,7 @@ impl Store {
             complete_envs,
             sparse_bytes,
             speculative: _,
-            first_pass: _,
+            discarded_peak: _,
             wide: _,
             support,
             lists,
@@ -1412,6 +1412,16 @@ enum Step {
     Unfolded(V, V),
 }
 
+/// How an attempt compares arguments of equally headed definitions.
+/// Only a bounded comparison can request a full comparison on a new pass.
+#[derive(Clone, Copy)]
+enum SpineSearch {
+    Pooled,
+    Bounded,
+    Exhausted,
+    Full,
+}
+
 pub(crate) struct Engine<'a> {
     pub t: Terms,
     /// The frozen packed terms, indexed directly; later terms are read through `t`.
@@ -1472,15 +1482,14 @@ pub(crate) struct Engine<'a> {
     /// reused after rollback receives its new key before any evacuation.
     region_subst_keys: FxHashMap<u32, u64>,
     closures: FxHashMap<(bool, Expr, EnvId, Expr), V>,
-    pool_probes: bool,
+    spine_search: SpineSearch,
     /// Last argument pair to exhaust its local probe, and the steps
     /// available for a repeated pair in this attempt. Never a verdict.
     retry: Option<(V, V, u32)>,
     /// Remaining conversion and reduction steps of the current argument
     /// probe.
     probe: Option<u32>,
-    /// Whether the current probe ran out of steps inside a reduction, which
-    /// it then abandons with an error.
+    /// Whether the current probe abandoned reduction due to a cycle or its step limit.
     aborted: bool,
     /// The failure payload recorded by the most recent `Err(Fail)` return.
     failure: Option<Failure>,
@@ -2082,7 +2091,7 @@ impl<'a> Engine<'a> {
             dropped_whnf_fps: FxHashMap::default(),
             region_subst_keys: FxHashMap::default(),
             closures: FxHashMap::default(),
-            pool_probes: false,
+            spine_search: SpineSearch::Bounded,
             retry: None,
             probe: None,
             aborted: false,
@@ -2139,7 +2148,15 @@ impl<'a> Engine<'a> {
     /// Only for a declaration pass whose limit refusals are retried from
     /// scratch. Both the allowance and stopping early can affect that limit.
     pub(crate) fn enable_probe_pool(&mut self) {
-        self.pool_probes = true;
+        self.spine_search = SpineSearch::Pooled;
+    }
+
+    pub(crate) fn compare_full_spines(&mut self) {
+        self.spine_search = SpineSearch::Full;
+    }
+
+    pub(crate) fn spine_probe_exhausted(&self) -> bool {
+        matches!(self.spine_search, SpineSearch::Exhausted)
     }
 
     pub(crate) fn limit_recursion(&mut self, max_rec_depth: u32) {
@@ -4683,6 +4700,11 @@ impl<'a> Engine<'a> {
         self.heartbeat()?;
         if let Some(left) = self.probe {
             if left == 0 {
+                // Refusing a charge is distinct from completing on the last
+                // step or abandoning a cyclic reduction.
+                if matches!(self.spine_search, SpineSearch::Bounded) {
+                    self.spine_search = SpineSearch::Exhausted;
+                }
                 self.aborted = true;
                 return Err(self.fail(Error::Unsupported("argument probe exhausted".into())));
             }
@@ -4846,8 +4868,12 @@ impl<'a> Engine<'a> {
         if probed {
             self.probe = Some(PROBE_BUDGET);
         }
+        let search = self.spine_search;
         let operands = self.native_operands(op, n, arg0, arg1, whnf);
         if probed {
+            // This allowance belonged to the operation, not an enclosing
+            // argument comparison.
+            self.spine_search = search;
             self.probe = None;
             if std::mem::take(&mut self.aborted) {
                 self.failure = None;
@@ -7123,11 +7149,13 @@ impl<'a> Engine<'a> {
     }
 
     /// Compare the spines of two equally headed terms before deciding to
-    /// unfold them, each pair of arguments under its own step budget: true
-    /// only when every pair is decided equal. Inside a probe, the spines are
-    /// compared under the probe's remaining budget.
+    /// unfold them. Each pair gets a local step budget except for regular
+    /// definitions in the recovery pass. A surrounding probe's remaining
+    /// budget always applies. Only equality of every relevant pair suffices.
     fn probe_spines(&mut self, x: V, y: V) -> Result<bool> {
-        if self.probe.is_some() {
+        if self.probe.is_some()
+            || (matches!(self.spine_search, SpineSearch::Full) && self.view().delta_rank(self.context, x).0 == 1)
+        {
             return self.conv_spines(x, y);
         }
         let ((_, sx), (_, sy)) = (self.view().spine(x), self.view().spine(y));
@@ -7178,7 +7206,7 @@ impl<'a> Engine<'a> {
             let exhausted = self.probe.take() == Some(0);
             if std::mem::take(&mut self.aborted) {
                 self.failure = None;
-                if !self.pool_probes {
+                if !matches!(self.spine_search, SpineSearch::Pooled) {
                     decided = false;
                     continue;
                 }
@@ -7240,9 +7268,8 @@ impl<'a> Engine<'a> {
         }
         // Equally headed definitions: compare the arguments first, as equal
         // arguments make equal applications. Arguments of the same structure
-        // are found without reducing them; regular definitions, which may be
-        // costly to unfold, then have their arguments compared in full, both
-        // under a budget.
+        // are found without reducing them. For the remaining pairs, the
+        // argument search decides whether to impose a local step bound.
         let same = self.same_head(x, y);
         let rank = self.view().delta_rank(self.context, x).0;
         let mut budget = PROBE_BUDGET;
