@@ -2084,11 +2084,8 @@ impl Exts {
     fn record_scope_base(&mut self, i: usize, pos: usize, state: &State) {
         let g = if pos == 0 { 0 } else { self.scope_vis_gen };
         let entries = self.scope_bases.entry(i).or_default();
-        if let Some(last) = entries.last_mut()
-            && last.0 == pos
-            && last.1 == g
-        {
-            last.2 = state.clone();
+        if let Some(existing) = entries.iter_mut().rev().find(|e| e.0 == pos && e.1 == g) {
+            existing.2 = state.clone();
         } else {
             entries.push((pos, g, state.clone()));
         }
@@ -9819,7 +9816,7 @@ fn catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
         let state = State::from(Obj::ctor(0, [s.ref_handle().field(0).to_owned(), st], 0));
         let installed = install_state(rt, i, state, "catch_up")?;
         let seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
-        if seen > 0 && rt.host.exts.scoped_descrs.as_ref().is_some_and(|m| m.contains_key(&i)) {
+        if seen > 0 && scoped_ext(rt, i)?.is_some() {
             rt.host.exts.record_scope_base(i, seen, &installed);
         }
         installed
@@ -12943,7 +12940,6 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
     let n = rt.host.exts.scope_log.len();
     let preserve_scopes = n > 0 && rt.host.exts.has_live_scope_point_before(n);
     for &i in idxs {
-        let is_scoped = rt.host.exts.scoped_descrs.as_ref().is_some_and(|m| m.contains_key(&i));
         if preserve_scopes && !rt.host.exts.has_scope_base_zero(i) && let Some(ext_state) = scoped_ext(rt, i)? {
             let prev_seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
             if prev_seen == 0 {
@@ -12974,7 +12970,7 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
         }
         let new_seen = rt.host.exts.scope_log.len();
         rt.host.exts.scope_seen.insert(i, new_seen);
-        if new_seen > 0 && (is_scoped || rt.host.exts.scoped_descrs.as_ref().is_some_and(|m| m.contains_key(&i))) {
+        if new_seen > 0 && scoped_ext(rt, i)?.is_some() {
             rt.host.exts.record_scope_base(i, new_seen, &installed);
         }
         rt.host.exts.carried.insert(i);
@@ -13151,8 +13147,8 @@ fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: Sco
     // Live path: advance `exts.base[i]` directly from `seen` to `log_len` in one shot.
     if target.2 == cur_vis_gen && target_len == log_len {
         let exts = &mut rt.host.exts;
-        if seen == 0 && !exts.has_scope_base_zero(i) {
-            exts.record_scope_base(i, 0, &s);
+        if (seen == 0 && !exts.has_scope_base_zero(i)) || !exts.scope_bases.contains_key(&i) {
+            exts.record_scope_base(i, seen, &s);
         }
         // The state before the first scope change of a layer Lean code can still drop, as `catch_up` keeps it for records.
         if !exts.layered_bases.contains_key(&i)
