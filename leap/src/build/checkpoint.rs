@@ -1284,7 +1284,7 @@ impl Stripe {
             self.publish_cached(&[(k, row.clone())]);
             return;
         }
-        let tmp = dir.join(format!(".status.{}.tmp", std::process::id()));
+        let tmp = dir.join(format!(".status.{}.tmp", leap_sys::fs::unique_name()));
         output::write(&tmp, format!("{row}\n"));
         fs::rename(&tmp, dir.join("status.json")).required("replace", || dir.join("status.json"));
     }
@@ -5796,9 +5796,7 @@ fn published(dir: &Path, k: usize) -> bool { dir.join(k.to_string()).join("statu
 /// Publish module `k`'s status row in the checkpoints `dir`: staged under a name of this publisher's own, then renamed
 /// into place. A module another publisher made first keeps that checkpoint, and this one's is dropped.
 fn publish(dir: &Path, k: usize, row: &Value) {
-    static STAGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let staging = dir.join(format!(".{k}.{}.{n}", std::process::id()));
+    let staging = dir.join(format!(".{k}.{}", leap_sys::fs::unique_name()));
     if staging.exists() { fs::remove_dir_all(&staging).required("discard", || staging.clone()); }
     fs::create_dir(&staging).unwrap_or_else(|e| output::fatal(format_args!("stage module checkpoint {}", staging.display()), e));
     if let Err(e) = fs::write(staging.join("status.json"), format!("{row}\n")) {

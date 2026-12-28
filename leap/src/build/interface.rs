@@ -264,12 +264,7 @@ fn write_dep_digests_file(path: &std::path::Path, cache_key: &Hash, digests: &[M
         buf.extend_from_slice(&md.trans_d.all_hash);
         buf.extend_from_slice(&md.trans_d.legacy_hash);
     }
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let tmp = path.with_extension(format!(
-        "tmp.{}.{}",
-        std::process::id(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let tmp = path.with_extension(format!("tmp.{}", leap_sys::fs::unique_name()));
     if std::fs::write(&tmp, &buf).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return false;

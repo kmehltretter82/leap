@@ -1103,7 +1103,12 @@ impl Conv {
         Ok(out)
     }
 
-    fn context<C: Core>(&mut self, rt: &mut Rt<H<C>>, c: &Context) -> R<Obj<lean::PartialContextInfo>> {
+    fn context<C: Core>(
+        &mut self,
+        rt: &mut Rt<H<C>>,
+        c: &Context,
+        is_command: bool,
+    ) -> R<Obj<lean::PartialContextInfo>> {
         let out = match c {
             Context::Command => {
                 let opts = super::options::caller(rt)?;
@@ -1112,15 +1117,25 @@ impl Conv {
                 let opens = super::open_decls(&mut rt.host);
                 let file_map = file_map_obj(rt)?;
                 let ngen = Obj::<lean::NameGenerator>::new(self.ngen_prefix.clone(), Obj::small(1));
+                let cmd_env = if is_command {
+                    Obj::<Opt<Any>>::some(self.env.clone())
+                } else {
+                    Obj::none()
+                };
                 Obj::<lean::PartialContextInfo>::command_ctx(Obj::<lean::CommandContextInfo>::new(
-                    self.env.clone(), Obj::none(), file_map, self.trees_mctx(), opts, ns, opens, ngen,
+                    self.env.clone(), cmd_env, file_map, self.trees_mctx(), opts, ns, opens, ngen,
                 ))
             }
             Context::SavedCommand(context) => {
                 let file_map = file_map_obj(rt)?;
                 let ngen = Obj::<lean::NameGenerator>::new(self.ngen_prefix.clone(), Obj::small(1));
+                let cmd_env = if is_command {
+                    Obj::<Opt<Any>>::some(context.env.clone())
+                } else {
+                    Obj::none()
+                };
                 Obj::<lean::PartialContextInfo>::command_ctx(Obj::<lean::CommandContextInfo>::new(
-                    context.env.clone(), Obj::none(), file_map, self.trees_mctx(),
+                    context.env.clone(), cmd_env, file_map, self.trees_mctx(),
                     context.options.clone(), context.namespace.clone(), context.opens.clone(), ngen,
                 ))
             }
@@ -1888,10 +1903,11 @@ fn tree<C: Core>(rt: &mut Rt<H<C>>, t: &Tree) -> R<Obj<lean::InfoTree>> {
 fn tree_now<C: Core>(rt: &mut Rt<H<C>>, t: &Tree) -> R<Obj<lean::InfoTree>> {
     match t {
         Tree::Context(c, t) => {
+            let is_command = matches!(t.as_ref(), Tree::Node(Info::Command { .. }, _));
             let outer = if matches!(c, Context::Command | Context::SavedCommand(_)) {
                 with_conv(rt, |cv, _| Ok(cv.tactic_roots.take()))?
             } else { None };
-            let c = with_conv(rt, |cv, rt| cv.context(rt, c))?;
+            let c = with_conv(rt, |cv, rt| cv.context(rt, c, is_command))?;
             let t = tree(rt, t)?;
             if outer.is_some() {
                 with_conv(rt, |cv, _| { cv.tactic_roots = outer; Ok(()) })?;

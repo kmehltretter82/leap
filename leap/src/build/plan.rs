@@ -1381,6 +1381,41 @@ pub fn parse_imports(input: &str) -> Result<(bool, Vec<Import>), (usize, String)
     })
 }
 
+/// Imports parsed from a module header, matching stock `Lean.Elab.printImports` / `printImportSrcs`
+/// (`Parser.parseHeader` + `HeaderSyntax.imports`): bad modifiers (`public`/`meta`/`all` without
+/// `module`) do not stop the loop, an error inside an `import` clause yields `[anonymous]` (which
+/// `findOLean` / `findLean` rejects with exit 1), and an error before the header yields no imports.
+pub fn parse_imports_lossy(input: &str) -> Vec<Import> {
+    let mut s = HeaderState::read_raw(input, true, true, |parts, import_all, is_exported, is_meta| {
+        let module = module_name(parts).expect("an identifier's part has no closing quote");
+        Import { module, import_all, is_exported, is_meta }
+    });
+    if s.failed_import {
+        s.imports.push(Import {
+            module: "[anonymous]".into(),
+            import_all: false,
+            is_exported: true,
+            is_meta: false,
+        });
+    }
+    s.imports
+}
+
+/// Only the explicit `import` statements of a module header (without implicit `Init`), matching
+/// `Lean.Server.collectImports` (`headerToImports headerStx (includeInit := false)`).
+pub fn parse_explicit_imports(input: &str) -> Result<Vec<Import>, (usize, String)> {
+    parse_header_raw(input, false, |parts, import_all, is_exported, is_meta| {
+        let module = module_name(parts).expect("an identifier's part has no closing quote");
+        Import { module, import_all, is_exported, is_meta }
+    })
+    .0
+    .map(|(_, imports)| imports)
+    .map_err(|(pos, msg)| {
+        let msg = if msg == HEADER_EOI { "unexpected end of input; expected identifier" } else { msg };
+        (pos, msg.to_owned())
+    })
+}
+
 /// The module name of the parts `parts` as a plan writes it: a part that is no identifier is quoted (`«a-b»`). None when a
 /// part has the closing quote, which no name can be written with.
 pub(crate) fn module_name(parts: &[&str]) -> Option<String> {
@@ -1418,13 +1453,21 @@ pub(crate) fn same_header_input(a: &[u8], b: &[u8], examined: usize) -> bool {
 pub(crate) fn parse_header<'a, I>(
     input: &'a str, import: impl FnMut(&[&'a str], bool, bool, bool) -> I,
 ) -> Result<(bool, Vec<I>, usize), (usize, &'static str)> {
-    let s = HeaderState::read(input, import);
-    let bytes = s.examined.max(s.pos.saturating_add(1)).min(input.len());
+    let (res, bytes) = parse_header_raw(input, true, import);
     crate::units::blocks(crate::units::Path::Scan, bytes);
-    match s.error {
+    res.map(|(is_module, imports)| (is_module, imports, bytes))
+}
+
+fn parse_header_raw<'a, I>(
+    input: &'a str, include_init: bool, import: impl FnMut(&[&'a str], bool, bool, bool) -> I,
+) -> (Result<(bool, Vec<I>), (usize, &'static str)>, usize) {
+    let s = HeaderState::read_raw(input, include_init, false, import);
+    let bytes = s.examined.max(s.pos.saturating_add(1)).min(input.len());
+    let res = match s.error {
         Some(e) => Err((s.pos, e)),
-        None => Ok((s.is_module, s.imports, bytes)),
-    }
+        None => Ok((s.is_module, s.imports)),
+    };
+    (res, bytes)
 }
 
 /// Whether `input` is a header that imports a module other than Init, with comments, and nothing else.
@@ -1446,6 +1489,7 @@ struct HeaderState<'a, F, I> {
     prefix: &'a str,
     parts: smallvec::SmallVec<[&'a str; 8]>,
     bad_modifier: bool,
+    failed_import: bool,
     error: Option<&'static str>,
     is_module: bool,
     // The current import's modifiers, which `module_ident` consumes.
@@ -1457,12 +1501,16 @@ struct HeaderState<'a, F, I> {
 impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
     /// The state after the header of `input`.
     fn read(input: &'a str, import: F) -> Self {
+        Self::read_raw(input, true, false, import)
+    }
+
+    fn read_raw(input: &'a str, include_init: bool, lossy: bool, import: F) -> Self {
         let mut s = HeaderState {
             input, import, pos: 0, examined: 0, imports: Vec::new(), prefix: "", parts: smallvec::SmallVec::new(),
-            bad_modifier: false, error: None, is_module: false, is_meta: false, is_exported: false, import_all: false,
+            bad_modifier: false, failed_import: false, error: None, is_module: false, is_meta: false, is_exported: false, import_all: false,
         };
         s.whitespace();
-        if s.error.is_none() { s.header(); }
+        if s.error.is_none() { s.header(include_init, lossy); }
         s
     }
 
@@ -1556,7 +1604,7 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
     }
 
     /// `moduleIdent`: a module name, the import of it with the modifiers read, and the whitespace after it.
-    fn module_ident(&mut self) {
+    fn module_ident(&mut self, lossy: bool) {
         use crate::parse::chars::{ID_BEGIN_ESCAPE, ID_END_ESCAPE, is_id_first, is_id_rest};
         // A byte-identical namespace has the same components, even with escapes. The last dot
         // belongs to the name only if another identifier follows it.
@@ -1599,6 +1647,9 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
                 return self.fail("expected identifier");
             }
             if self.input.as_bytes().get(self.pos) != Some(&b'.') || !self.starts_component(self.pos + 1) {
+                if lossy && self.input.as_bytes().get(self.pos) == Some(&b'.') {
+                    return self.fail("expected identifier");
+                }
                 self.prefix = &self.input[start..i];
                 break;
             }
@@ -1618,13 +1669,13 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
     }
 
     /// `ParseImports.main`.
-    fn header(&mut self) {
+    fn header(&mut self, include_init: bool, lossy: bool) {
         self.is_module = self.keyword("module");
         self.is_exported = !self.is_module;
         if self.error.is_some() { return; }
         let prelude = self.keyword("prelude");
         if self.error.is_some() { return; }
-        if !prelude {
+        if !prelude && include_init {
             for meta in [false, true] {
                 self.imports.push((self.import)(&["Init"], false, true, meta));
             }
@@ -1644,18 +1695,25 @@ impl<'a, F: FnMut(&[&'a str], bool, bool, bool) -> I, I> HeaderState<'a, F, I> {
                 self.examined = self.examined.max(self.pos + 1);
                 self.pos = start;
             } else {
+                let before = self.imports.len();
                 if self.modifier("all") { self.import_all = true; }
-                if self.error.is_none() { self.module_ident(); }
+                if self.error.is_none() { self.module_ident(lossy); }
+                if lossy && self.error.is_some() {
+                    self.imports.truncate(before);
+                    self.failed_import = true;
+                }
             }
             if self.error.is_some() {
                 if self.pos == start { self.error = None; self.bad_modifier = false; }
                 return;
             }
             if self.bad_modifier {
-                self.examined = self.examined.max(self.pos + 1);
-                self.pos = start;
                 self.bad_modifier = false;
-                return self.fail("cannot use 'public', 'meta', or 'all' without 'module'");
+                if !lossy {
+                    self.examined = self.examined.max(self.pos + 1);
+                    self.pos = start;
+                    return self.fail("cannot use 'public', 'meta', or 'all' without 'module'");
+                }
             }
         }
     }

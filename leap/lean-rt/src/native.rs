@@ -127,7 +127,7 @@ impl HashCache {
         for (p, (id, h)) in &self.known {
             out += &format!("{id} {} {p}\n", hex(h));
         }
-        let tmp = self.file.with_extension(format!("tmp{}", std::process::id()));
+        let tmp = self.file.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
         if std::fs::write(&tmp, out).is_ok() {
             let _ = std::fs::rename(&tmp, &self.file);
         }
@@ -278,7 +278,7 @@ fn write_resolved(path: &std::path::Path, resolved: &[Box<[u32]>]) {
         return;
     }
     let payload = bincode::serialize(resolved).expect("encode resolved slots");
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let tmp = path.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
     let mut bytes = blake3::hash(&payload).as_bytes().to_vec();
     bytes.extend(payload);
     if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_ok() {
