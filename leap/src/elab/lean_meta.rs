@@ -5429,8 +5429,8 @@ impl ExportOrder {
         self.uses = order;
     }
 
-    /// Proofs that ran beside each other each record a use that the later one would have seen after the earlier. Drop
-    /// those that the file has by then, in source order.
+    /// A proof records a use again that it did not see: one of a proof beside it, or one of its own from before a tactic
+    /// went back. Drop those that the file has by then, in source order.
     fn drop_seen_uses(&mut self, uses: &mut Vec<super::command_state::ModUse>, logged: &[(usize, super::command_state::ModUse)]) {
         if logged.len() != uses.len() { return; }
         let order = if self.uses.is_empty() { (0..uses.len()).collect() } else { std::mem::take(&mut self.uses) };
@@ -10695,7 +10695,7 @@ impl<C: Core> Elab<C> {
     pub(crate) fn extra_mod_uses_for_export(&mut self, order: &mut ExportOrder) -> R<Vec<super::command_state::ModUse>> {
         let mut uses = if file_build() { self.checked_module_uses(usize::MAX)? } else { self.m.extra_mod_uses() };
         uses.reverse();
-        if !order.proofs.is_empty() && uses.len() > 1 {
+        if uses.len() > 1 {
             let module = self.m.st_ref().names.module_text(self.module);
             let log = records_of(&module, 0);
             let logged: Vec<_> = log.iter().filter_map(|r| Some((r.id as usize, r.record.module_use()?))).collect();
