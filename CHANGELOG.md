@@ -9,6 +9,7 @@
 - The kernel can compare deeply nested applications of the same definition that used to hit the heartbeat limit in leap and pass in stock Lean (#1021).
 - When running a program through leap (`leap exe`, a launcher executable, or `lean --run`) in a terminal falls back to a long one-time dependency kernel replay, leap prints a short notice on stderr after two seconds instead of waiting silently (#1249).
 - A project of many thousands of modules builds within Linux's usual limit on the memory mappings of a process (`vm.max_map_count`), also with `LEAP_NO_REGION_PACK`. When leap cannot map a file or open a built module because of a limit of the system, on mappings, open files or memory, the build ends with an error that says what to do, and nothing is deleted from the cache (#1277).
+- Lean panics and internal runtime panics honor `LEAN_ABORT_ON_PANIC` (aborting the process, taking precedence over `Lean.Internal.setExitOnPanic`), and `Lean.Internal.setExitOnPanic` sets a process-wide exit-on-panic flag, matching stock Lean.
 
 ## 4.37-0.16, 4.36-0.16
 

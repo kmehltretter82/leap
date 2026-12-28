@@ -29,6 +29,9 @@ rc-check = []
 # Free-list integrity: a freed small cell holds a check word and a fill pattern, and freeing a cell that holds them (a
 # double free) or taking one from a free list that no longer does (a write to a freed cell) reports it and aborts.
 heap-check = []
+# Route every object allocation and free directly through the global allocator (mimalloc in standalone executables)
+# instead of thread-local chunk free lists, giving one unified allocation contract across Rust, LLVM, and C (`lean.h`).
+direct-alloc = []
 
 [profile.release]
 debug = 1

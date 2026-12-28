@@ -42,19 +42,56 @@ pub extern "C" fn lean_register_external_class(finalize: FinalizeFn, foreach: Fo
     CLASSES[i].get_or_init(|| ExternalClass { finalize, foreach }) as *const ExternalClass
 }
 
+#[cfg(feature = "direct-alloc")]
+fn trace_c_external(kind: usize, data: usize, cb_fn: extern "C" fn(O) -> O) {
+    if let Some(class) = c_class(kind) {
+        let cb = Obj::closure_from_ptr(cb_fn as *const () as usize, 1, 0, |_| unreachable!());
+        // SAFETY: `class` is a registered C `lean_external_class`; `foreach` borrows `cb`.
+        unsafe { (class.foreach)(data as *mut c_void, cb.borrow().addr() as *mut _) };
+        drop(cb);
+    }
+}
+
+/// Trace children of a C `EXTERNAL` object during `mark_mt` using its registered `foreach` callback.
+#[cfg(feature = "direct-alloc")]
+pub(crate) fn trace_c_external_mt(kind: usize, data: usize) {
+    extern "C" fn mark_mt_cb(child: O) -> O {
+        mark_mt(child);
+        // `m_foreach` passes an owned child reference (`lean_inc(child); lean_apply_1(fn, child)`).
+        drop(unsafe { Obj::from_word(child as u64) });
+        bx(0)
+    }
+    trace_c_external(kind, data, mark_mt_cb);
+}
+
+/// Trace children of a C `EXTERNAL` object during `mark_persistent` using its registered `foreach` callback.
+#[cfg(feature = "direct-alloc")]
+pub(crate) fn trace_c_external_persistent(kind: usize, data: usize) {
+    extern "C" fn mark_persistent_cb(child: O) -> O {
+        mark_persistent(child);
+        bx(0)
+    }
+    trace_c_external(kind, data, mark_persistent_cb);
+}
+
 /// An object of `sz` bytes whose header the caller sets (`lean_set_st_header`), with its size in `m_cs_sz` as `lean.h`
-/// under mimalloc keeps it.
+/// under mimalloc keeps it (`0` for non-small `lean_alloc_object` under `direct-alloc`, matching stock `object.cpp:365`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_alloc_object(sz: usize) -> O {
     let sz = sz.next_multiple_of(8);
     unsafe {
         let o = raw_alloc(sz);
-        (*o).cs_sz = std::sync::atomic::AtomicU16::new(u16::try_from(sz).unwrap_or(0));
+        #[cfg(feature = "direct-alloc")]
+        let cs_sz = 0u16;
+        #[cfg(not(feature = "direct-alloc"))]
+        let cs_sz = u16::try_from(sz).unwrap_or(0);
+        (*o).cs_sz = std::sync::atomic::AtomicU16::new(cs_sz);
         o
     }
 }
 
 /// `lean_alloc_small_object`'s allocation, counted as Lean's runtime counts it (`lean_alloc_object` is not).
+#[cfg(not(feature = "direct-alloc"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_alloc_small_object_core(sz: u32) -> O {
     crate::obj::count_object();
@@ -77,15 +114,11 @@ pub unsafe extern "C" fn lean_dec_ref_cold(o: O) {
     drop(unsafe { Obj::from_word(o as u64) })
 }
 
-/// `lean_inc_ref_n` beyond `LEAN_RC_INC_MAX` references (`lean_mk_array`'s of its element): all `n` of them, and a
-/// count they would overflow an internal panic.
+/// `lean_inc_ref_n` beyond `LEAN_RC_INC_MAX` references (`lean_mk_array`'s of its element): follows
+/// Lean 4.37's sticky RC protocol (`object.cpp:450-469`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_inc_ref_huge_n(o: O, n: usize) {
-    let count = unsafe { Ref::from_word(o as u64) }.ref_count().unsigned_abs() as u64;
-    match u32::try_from(n) {
-        Ok(n) if count + n as u64 <= i32::MAX as u64 => inc_n(o, n),
-        _ => lean_internal_panic_rc_overflow(),
-    }
+    inc_ref_huge_n(o, n);
 }
 
 /// The heartbeat of a `lean_alloc_small_object` beyond the small sizes, which `lean.h` counts before allocating.
@@ -102,6 +135,9 @@ pub unsafe extern "C" fn lean_internal_panic(msg: *const c_char) -> ! {
 
 fn internal_panic(msg: &str) -> ! {
     eprintln!("INTERNAL PANIC: {msg}");
+    if std::env::var_os("LEAN_ABORT_ON_PANIC").is_some() {
+        std::process::abort();
+    }
     leap_sys::process::exit_now(1)
 }
 
@@ -149,6 +185,7 @@ pub unsafe extern "C" fn lean_array_push(a: O, v: O) -> O {
 }
 
 /// `Array.get!` out of bounds: the default, `d`, owned, as stock's panic returns it with panics not aborting.
+#[cfg(not(feature = "direct-alloc"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn lean_array_get_panic(d: O) -> O {
     eprintln!("PANIC: index out of bounds");
@@ -326,11 +363,8 @@ pub struct DynlibSymbol(#[allow(dead_code)] *mut c_void);
 
 /// Load a shared library with global symbol visibility (`RTLD_GLOBAL`), lazily when `lazy` is true.
 fn load_library(lib: &std::path::Path, lazy: bool) -> Result<(), String> {
-    let path = std::ffi::CString::new(lib.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
     let flags = (if lazy { libc::RTLD_LAZY } else { libc::RTLD_NOW }) | libc::RTLD_GLOBAL;
-    if unsafe { libc::dlopen(path.as_ptr(), flags) }.is_null() {
-        return Err(format!("loading {}: {}", lib.display(), dlerror_string()));
-    }
+    std::mem::forget(Dynlib::open_path(lib, flags)?);
     Ok(())
 }
 
@@ -370,6 +404,7 @@ pub fn symbol_address(name: &str) -> Option<usize> {
     (!p.is_null()).then_some(p as usize)
 }
 
+#[cfg(not(feature = "direct-alloc"))]
 macro_rules! lean_apply_fns {
     ($( $name:ident ( $($arg:ident),+ ) );* $(;)?) => {
         $(
@@ -381,12 +416,14 @@ macro_rules! lean_apply_fns {
     };
 }
 
+#[cfg(not(feature = "direct-alloc"))]
 lean_apply_fns! {
     lean_apply_1(a1);
     lean_apply_2(a1, a2);
     lean_apply_3(a1, a2, a3);
     lean_apply_4(a1, a2, a3, a4);
 }
+#[cfg(not(feature = "direct-alloc"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_apply_n(f: O, n: u32, args: *const O) -> O {
     unsafe { apply(f, std::slice::from_raw_parts(args, n as usize)) }

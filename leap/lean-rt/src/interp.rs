@@ -1342,6 +1342,9 @@ pub trait Host: Sized {
     /// [`Host::task_context`] gave it when it was created). The next runs on the stack whose highest address is
     /// `stack_top` (`None`: the thread's own).
     fn switch_task(_: &mut Rt<Self>, _out: &mut crate::tasks::HostState, _into: &mut crate::tasks::HostState, _finished: bool, _stack_top: Option<usize>) {}
+    /// Standalone executable closure dispatch: when `Some`, `apply_words` invokes the native C-ABI
+    /// function pointer stored in `CLOSURE_FUN` directly instead of an interpreter function id.
+    fn call_closure_ptr(_rt: &mut Rt<Self>, _fun: usize, _args: &[u64]) -> Option<R<u64>> { None }
     /// The IR of function `f`, which the runtime does not have, added with [`Rt::add_decl`]: whether it was.
     fn resolve(_: &mut Rt<Self>, _f: u32) -> R<bool> {
         Ok(false)
@@ -2393,6 +2396,31 @@ impl<H: Host> Rt<H> {
         assert!(self.fns.is_empty(), "primitive {name} registered after the IR");
         self.register_suffixes(name);
         self.prims.insert(name, f, own);
+    }
+
+    /// Install a standalone primitive directly into the function table with an explicit signature
+    /// (for compiled executables calling Lean runtime helpers without loading `.ir` modules).
+    pub fn register_standalone_prim(
+        &mut self,
+        name: &str,
+        params: Vec<Param>,
+        ret: Ty,
+        f: Prim<H>,
+        own: Own,
+    ) -> u32 {
+        let mut n = crate::name::anonymous().to_owned();
+        for comp in name.split('.') {
+            n = match comp.parse::<u64>() {
+                Ok(num) => crate::name::mk_num(n, num),
+                Err(_) => crate::name::mk_str(n, comp),
+            };
+        }
+        let lasting = n.borrow().lasting();
+        let i = self.fns.len() as u32;
+        let head = Head::from(DeclHead::new(lasting, params, ret, None));
+        self.install_head(lasting, Some(head), Kind::prim(f, own), false);
+        self.by_name.insert(NameKey::of(lasting), i);
+        i
     }
 
     fn register_suffixes(&mut self, name: &str) {
@@ -5092,13 +5120,13 @@ impl<H: Host> Rt<H> {
     ///
     /// # Safety
     /// Every word in `args` must be an owned Lean object value (boxed scalar or live heap object) transferred to this call.
-    pub(crate) unsafe fn apply_words(&mut self, c: Obj, args: &[u64]) -> R<Obj> {
+    pub unsafe fn apply_words(&mut self, c: Obj, args: &[u64]) -> R<Obj> {
         if c.borrow().is_scalar() {
             // SAFETY: caller transferred ownership of every word in `args`.
             for &a in args { drop(unsafe { Obj::from_word(a) }); }
             return Ok(c);
         }
-        let Some((fun, arity, fixed)) = c.borrow().closure_info() else {
+        let Some((fun, arity, fixed)) = c.borrow().closure_info_ptr() else {
             return trap("application of a value that is not a closure");
         };
         let n = args.len();
@@ -5109,12 +5137,18 @@ impl<H: Host> Rt<H> {
         let take = arity - fixed;
         let result = if fixed == 0 {
             drop(c);
-            self.call_applied(fun, &args[..take])?
+            match H::call_closure_ptr(self, fun, &args[..take]) {
+                Some(r) => r?,
+                None => self.call_applied(fun as u32, &args[..take])?,
+            }
         } else {
             with_closure_args(
                 c,
                 |dst| dst.copy_from_slice(&args[..take]),
-                |values| self.call_applied(fun, values),
+                |values| match H::call_closure_ptr(self, fun, values) {
+                    Some(r) => r,
+                    None => self.call_applied(fun as u32, values),
+                },
             )?
         };
         // SAFETY: `call_applied` returns an owned Lean value.

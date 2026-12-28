@@ -682,48 +682,62 @@ pub mod heap_check {
 #[inline(always)]
 pub(crate) fn raw_alloc(sz: usize) -> O {
     debug_assert!(sz > 0);
-    if sz > SMALL {
+    #[cfg(feature = "direct-alloc")]
+    {
         return big_alloc(sz);
     }
-    let c = (sz + 7) / 8;
-    with_free(|f| {
-        let h = f.heads[c];
-        if !h.is_null() {
-            // SAFETY: `h` is the head of size-class `c`'s free list, exclusively owned by this thread;
-            // its first word holds the next free-list link and its memory is `8 * c` bytes, 8-byte aligned.
-            unsafe {
-                #[cfg(feature = "heap-check")]
-                heap_check::taking(h, c);
-                f.heads[c] = *(h as *mut *mut u8);
-            }
-            return h.cast();
+    #[cfg(not(feature = "direct-alloc"))]
+    {
+        if sz > SMALL {
+            return big_alloc(sz);
         }
-        carve(f, 8 * c)
-    })
+        let c = (sz + 7) / 8;
+        with_free(|f| {
+            let h = f.heads[c];
+            if !h.is_null() {
+                // SAFETY: `h` is the head of size-class `c`'s free list, exclusively owned by this thread;
+                // its first word holds the next free-list link and its memory is `8 * c` bytes, 8-byte aligned.
+                unsafe {
+                    #[cfg(feature = "heap-check")]
+                    heap_check::taking(h, c);
+                    f.heads[c] = *(h as *mut *mut u8);
+                }
+                return h.cast();
+            }
+            carve(f, 8 * c)
+        })
+    }
 }
 
 /// Allocate a cache object from bump-allocated process-lifetime storage.
 fn permanent_alloc(sz: usize) -> O {
     debug_assert!(sz > 0);
-    if sz > SMALL { return big_alloc(sz); }
-    with_free(|f| {
-        let p = &mut f.permanent;
-        let bytes = align8(sz);
-        // SAFETY: `p.next..p.end` is a valid bump slice of an 8-byte aligned `CHUNK`-byte allocation.
-        unsafe {
-            if p.end as usize - (p.next as usize) < bytes {
-                let chunk = alloc(Layout::from_size_align_unchecked(CHUNK, 8));
-                if chunk.is_null() { panic!("out of memory"); }
-                p.next = chunk;
-                p.end = chunk.add(CHUNK);
-                p.reserved += CHUNK;
+    #[cfg(feature = "direct-alloc")]
+    {
+        return big_alloc(sz);
+    }
+    #[cfg(not(feature = "direct-alloc"))]
+    {
+        if sz > SMALL { return big_alloc(sz); }
+        with_free(|f| {
+            let p = &mut f.permanent;
+            let bytes = align8(sz);
+            // SAFETY: `p.next..p.end` is a valid bump slice of an 8-byte aligned `CHUNK`-byte allocation.
+            unsafe {
+                if p.end as usize - (p.next as usize) < bytes {
+                    let chunk = alloc(Layout::from_size_align_unchecked(CHUNK, 8));
+                    if chunk.is_null() { panic!("out of memory"); }
+                    p.next = chunk;
+                    p.end = chunk.add(CHUNK);
+                    p.reserved += CHUNK;
+                }
+                let object = p.next;
+                p.next = object.add(bytes);
+                p.live += bytes;
+                object.cast()
             }
-            let object = p.next;
-            p.next = object.add(bytes);
-            p.live += bytes;
-            object.cast()
-        }
-    })
+        })
+    }
 }
 
 #[cold]
@@ -782,8 +796,8 @@ unsafe fn raw_free(o: O, sz: usize, free: Option<&mut Free>) {
         (*o).rc.store(POISON, Ordering::Relaxed);
     }
     #[cfg(not(feature = "rc-check"))]
-    if sz > SMALL {
-        let layout = Layout::from_size_align(align8(sz), 8).expect("valid Lean object layout");
+    if cfg!(feature = "direct-alloc") || sz > SMALL {
+        let layout = Layout::from_size_align(align8(sz.max(8)), 8).expect("valid Lean object layout");
         // SAFETY: `o` was allocated by `big_alloc(sz)` with `layout` and has no remaining references.
         unsafe { dealloc(o as *mut u8, layout); }
     } else {
@@ -839,7 +853,7 @@ fn alloc_ctor_cell(tag: u8, num_objs: usize, scalar_sz: usize, permanent: bool) 
 /// # Safety
 /// The returned constructor's `num_objs` object slots are uninitialized; the caller must initialize all of them
 /// before exposing the object to GC/RC or dropping it.
-pub(crate) unsafe fn alloc_ctor(tag: u8, num_objs: usize, scalar_sz: usize) -> O {
+pub unsafe fn alloc_ctor(tag: u8, num_objs: usize, scalar_sz: usize) -> O {
     alloc_ctor_cell(tag, num_objs, scalar_sz, false)
 }
 
@@ -1391,9 +1405,14 @@ impl Obj {
     }
     /// A closure of function `f` of `arity` parameters with `fixed` captured arguments produced by `arg(0..fixed)`.
     #[inline(always)]
-    pub fn closure_from_fn(f: u32, arity: u16, fixed: u16, mut arg: impl FnMut(usize) -> Obj) -> Obj {
+    pub fn closure_from_fn(f: u32, arity: u16, fixed: u16, arg: impl FnMut(usize) -> Obj) -> Obj {
+        Self::closure_from_ptr(f as usize, arity, fixed, arg)
+    }
+    /// A closure whose function slot holds the full word `fun` (either a runtime function id or a native C-ABI entry pointer).
+    #[inline(always)]
+    pub fn closure_from_ptr(fun: usize, arity: u16, fixed: u16, mut arg: impl FnMut(usize) -> Obj) -> Obj {
         assert!(fixed <= arity, "closure fixed arguments exceed arity");
-        let p = alloc_closure_raw(f as usize, arity, fixed);
+        let p = alloc_closure_raw(fun, arity, fixed);
         // SAFETY: `p` is a fresh exclusive closure cell with room for `fixed` captured arguments.
         unsafe {
             let slots = std::slice::from_raw_parts_mut((p as *mut u8).add(layout::CLOSURE_ARGS as usize) as *mut O, fixed as usize);
@@ -1445,11 +1464,11 @@ impl Obj {
     #[inline]
     pub fn extend_closure(self, mut extra: impl ExactSizeIterator<Item = Obj>) -> Obj {
         let (ch, args) = self.borrow().closure_parts().expect("a closure");
-        let (fun, arity, fixed) = (ch.fun as u32, ch.arity, ch.fixed as usize);
+        let (fun, arity, fixed) = (ch.fun, ch.arity, ch.fixed as usize);
         let n = extra.len();
         assert!(fixed + n < arity as usize, "extended closure must remain undersaturated");
         let unique = self.is_exclusive();
-        let next = Self::closure_from_fn(fun, arity, (fixed + n) as u16, |i| {
+        let next = Self::closure_from_ptr(fun, arity, (fixed + n) as u16, |i| {
             if i < fixed {
                 let a = args[i];
                 if unique { Obj(a.0, std::marker::PhantomData) } else { a.to_owned() }
@@ -2747,7 +2766,60 @@ impl<'a, T> Ref<'a, T> {
     }
 }
 
-// Reference counting.
+// Reference counting (Lean 4.37 sticky-RC protocol, `lean.h:671-746` & `object.cpp:450-700`).
+
+/// Reference count threshold at or below which increments stop adjusting a shared count.
+pub const RC_STICKY: i32 = i32::MIN + 0x1000_0000;
+/// Reference count threshold at or below which drops stop adjusting a shared count.
+pub const RC_STICKY_DROP: i32 = i32::MIN + 0x2000_0000;
+/// Largest single increment adjusted inline before delegating to `inc_ref_huge_n`.
+pub const RC_INC_MAX: usize = 0x1_0000;
+/// Upper bound of overflowed single-threaded counts (`[i32::MIN, RC_STUCK_ST]`).
+pub const RC_STUCK_ST: i32 = i32::MIN + (RC_INC_MAX as i32);
+
+#[inline(always)]
+pub const fn is_unshared_rc(rc: i32) -> bool {
+    rc > 0 || rc <= RC_STUCK_ST
+}
+
+#[inline(always)]
+pub const fn is_unstuck_mt_rc(rc: i32) -> bool {
+    (rc as u32) > (RC_STICKY as u32)
+}
+
+#[inline(always)]
+pub const fn is_never_freed_rc(rc: i32) -> bool {
+    (rc as u32) <= (RC_STICKY_DROP as u32)
+}
+
+#[inline(always)]
+pub const fn mark_mt_rc(rc: i32) -> i32 {
+    if rc < 0 || rc.saturating_neg() <= RC_STICKY_DROP {
+        RC_STICKY
+    } else {
+        -rc
+    }
+}
+
+/// Cold path of `lean_inc_ref_n` for increments above `RC_INC_MAX` (`object.cpp:450-469`).
+pub fn inc_ref_huge_n(o: O, mut n: usize) {
+    let r = Ref(o, std::marker::PhantomData::<(&Obj, fn() -> Any)>);
+    let Some(h) = r.header() else { return; };
+    let rc = h.rc.load(Ordering::Relaxed);
+    if rc > 0 {
+        if n > (i32::MAX - rc) as usize {
+            h.rc.store(RC_STUCK_ST, Ordering::Relaxed);
+        } else {
+            h.rc.store(rc + n as i32, Ordering::Relaxed);
+        }
+    } else {
+        while n > 0 && is_unstuck_mt_rc(h.rc.load(Ordering::Relaxed)) {
+            let chunk = n.min(RC_INC_MAX);
+            h.rc.fetch_sub(chunk as i32, Ordering::Relaxed);
+            n -= chunk;
+        }
+    }
+}
 
 /// Increment the reference count of `o` by `n` (for C ABI shims and internal wrappers; prefers `Ref::retain_n`).
 #[inline(always)]
@@ -2759,16 +2831,42 @@ pub(crate) fn inc_n(o: O, n: u32) {
 #[cold]
 #[inline(never)]
 fn increase_shared(h: &Header, n: u32) {
-    h.rc.fetch_sub(n as i32, Ordering::Relaxed);
+    if is_unstuck_mt_rc(h.rc.load(Ordering::Relaxed)) {
+        h.rc.fetch_sub(n as i32, Ordering::Relaxed);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn increase_huge(h: &Header, n: u32) {
+    let rc = h.rc.load(Ordering::Relaxed);
+    if rc > 0 {
+        if (n as usize) > (i32::MAX - rc) as usize {
+            h.rc.store(RC_STUCK_ST, Ordering::Relaxed);
+        } else {
+            h.rc.store(rc + n as i32, Ordering::Relaxed);
+        }
+    } else {
+        let mut rem = n as usize;
+        while rem > 0 && is_unstuck_mt_rc(h.rc.load(Ordering::Relaxed)) {
+            let chunk = rem.min(RC_INC_MAX);
+            h.rc.fetch_sub(chunk as i32, Ordering::Relaxed);
+            rem -= chunk;
+        }
+    }
 }
 
 #[inline(always)]
 fn increase_count(h: &Header, n: u32) {
+    if (n as usize) > RC_INC_MAX {
+        increase_huge(h, n);
+        return;
+    }
     let count = h.rc.load(Ordering::Relaxed);
     if count > 0 {
-        // A positive count is owned by this thread.
-        h.rc.store(count + n as i32, Ordering::Relaxed);
-    } else if count < 0 {
+        // A positive count is owned by this thread; overflow wraps into `[i32::MIN, RC_STUCK_ST)`.
+        h.rc.store(count.wrapping_add(n as i32), Ordering::Relaxed);
+    } else if is_unstuck_mt_rc(count) {
         increase_shared(h, n);
     }
 }
@@ -2801,7 +2899,10 @@ fn release_ref(h: &Header) -> bool {
         h.rc.store(count - 1, Ordering::Relaxed);
         return false;
     }
-    count < 0 && release_shared(h)
+    if is_never_freed_rc(count) {
+        return false;
+    }
+    release_shared(h)
 }
 
 /// Share `o` and everything it reaches between threads (`lean_mark_mt`): their counts become atomic. The traversal
@@ -3131,12 +3232,12 @@ fn mark_mt_inner(o: O) {
     let root_r = Ref(o, std::marker::PhantomData::<(&Obj, fn() -> Any)>);
     let root_h = root_r.header().expect("heap object");
     let root_count = root_h.rc.load(Ordering::Relaxed);
-    if root_count <= 0 && !matches!(root_h.tag, TASK | PROMISE) { return; }
+    if !is_unshared_rc(root_count) && !matches!(root_h.tag, TASK | PROMISE) { return; }
     let root_t = root_h.tag;
-    if root_count > 0 && ((root_t <= MAX_CTOR_TAG && root_h.other == 0)
+    if is_unshared_rc(root_count) && ((root_t <= MAX_CTOR_TAG && root_h.other == 0)
         || matches!(root_t, STRING | MPZ | SCALAR_ARRAY))
     {
-        root_h.rc.store(-root_count, Ordering::Relaxed);
+        root_h.rc.store(mark_mt_rc(root_count), Ordering::Relaxed);
         return;
     }
     #[inline(always)]
@@ -3162,7 +3263,7 @@ fn mark_mt_inner(o: O) {
         let r = Ref(cur, std::marker::PhantomData::<(&Obj, fn() -> Any)>);
         let h = r.header().expect("heap object");
         let count = h.rc.load(Ordering::Relaxed);
-        if count <= 0 {
+        if !is_unshared_rc(count) {
             match h.tag {
                 TASK => mark_task_result(r, &mut todo, &mut seen_tasks),
                 PROMISE => mark_promise_shared(r, &mut todo),
@@ -3183,7 +3284,7 @@ fn mark_mt_inner(o: O) {
                         if imm.is_immutable(p as usize) { continue; }
                         let ch = c.header().expect("heap object");
                         let cc = ch.rc.load(Ordering::Relaxed);
-                        if cc <= 0 {
+                        if !is_unshared_rc(cc) {
                             if matches!(ch.tag, TASK | PROMISE) {
                                 if next.is_null() { next = p; } else { todo.push(p); }
                             }
@@ -3191,7 +3292,7 @@ fn mark_mt_inner(o: O) {
                         }
                         let ct = ch.tag;
                         if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | MPZ | SCALAR_ARRAY) {
-                            ch.rc.store(-cc, Ordering::Relaxed);
+                            ch.rc.store(mark_mt_rc(cc), Ordering::Relaxed);
                             continue;
                         }
                         if next.is_null() { next = p; } else { todo.push(p); }
@@ -3209,6 +3310,15 @@ fn mark_mt_inner(o: O) {
             }
             EXTERNAL => {
                 r.clear_external_fields(true);
+                #[cfg(feature = "direct-alloc")]
+                if let Some((kind, data)) = r.external_word() {
+                    h.forget_children();
+                    h.rc.store(mark_mt_rc(count), Ordering::Relaxed);
+                    crate::capi::trace_c_external_mt(kind, data);
+                    let Some(p) = pop_heap(&mut todo) else { return; };
+                    cur = p;
+                    continue;
+                }
             }
             PROMISE => {
                 mark_promise_shared(r, &mut todo);
@@ -3223,7 +3333,7 @@ fn mark_mt_inner(o: O) {
                         if imm.is_immutable(p as usize) { continue; }
                         let ch = c.header().expect("heap object");
                         let cc = ch.rc.load(Ordering::Relaxed);
-                        if cc <= 0 {
+                        if !is_unshared_rc(cc) {
                             if matches!(ch.tag, TASK | PROMISE) {
                                 if next.is_null() { next = p; } else { todo.push(p); }
                             }
@@ -3231,7 +3341,7 @@ fn mark_mt_inner(o: O) {
                         }
                         let ct = ch.tag;
                         if (ct <= MAX_CTOR_TAG && ch.other == 0) || matches!(ct, STRING | MPZ | SCALAR_ARRAY) {
-                            ch.rc.store(-cc, Ordering::Relaxed);
+                            ch.rc.store(mark_mt_rc(cc), Ordering::Relaxed);
                             continue;
                         }
                         if next.is_null() { next = p; } else { todo.push(p); }
@@ -3243,7 +3353,7 @@ fn mark_mt_inner(o: O) {
             _ => {}
         }
         h.forget_children();
-        h.rc.store(-count, Ordering::Relaxed);
+        h.rc.store(mark_mt_rc(count), Ordering::Relaxed);
         if !next.is_null() {
             cur = next;
             cur_checked = true;
@@ -3313,7 +3423,7 @@ pub fn mark_persistent(o: O) {
             }
             continue;
         }
-        if count < 0 {
+        if !is_unshared_rc(count) {
             let t = h.tag;
             if t == TASK && seen_tasks.contains(&(cur as usize)) {
                 loop {
@@ -3329,7 +3439,9 @@ pub fn mark_persistent(o: O) {
                 }
                 continue;
             }
-            h.rc.fetch_sub(1, Ordering::Relaxed);
+            if is_unstuck_mt_rc(count) {
+                h.rc.fetch_sub(1, Ordering::Relaxed);
+            }
             match t {
                 TASK => mark_task_result(r, &mut todo, &mut seen_tasks),
                 PROMISE => mark_promise_shared(r, &mut todo),
@@ -3346,6 +3458,18 @@ pub fn mark_persistent(o: O) {
         if tag == TASK {
             mark_task_result(r, &mut todo, &mut seen_tasks);
             todo.push(r.cell_fun_atomic().load(Ordering::Acquire));
+        } else if tag == EXTERNAL {
+            #[cfg(feature = "direct-alloc")]
+            if let Some((kind, data)) = r.external_word() {
+                h.forget_children();
+                h.rc.store(0, Ordering::Relaxed);
+                crate::capi::trace_c_external_persistent(kind, data);
+                loop {
+                    let Some(p) = todo.pop() else { return; };
+                    if !is_scalar(p) && !p.is_null() { cur = p; break; }
+                }
+                continue;
+            }
         } else if tag <= MAX_CTOR_TAG || tag == ARRAY || tag == CLOSURE {
             if let GraphNode::Compound(fields) = r.graph_node() {
                 for &c in fields {
@@ -3450,13 +3574,44 @@ fn spill_all(o: O, extra: &[O]) {
     });
 }
 
+#[cfg(feature = "direct-alloc")]
+type DestroyFree<'a> = &'a mut ();
+#[cfg(not(feature = "direct-alloc"))]
+type DestroyFree<'a> = &'a mut Free;
+
+#[inline(always)]
+fn with_destroy_free<T>(k: impl FnOnce(DestroyFree<'_>) -> T) -> T {
+    #[cfg(feature = "direct-alloc")]
+    {
+        let mut unit = ();
+        k(&mut unit)
+    }
+    #[cfg(not(feature = "direct-alloc"))]
+    {
+        with_free(k)
+    }
+}
+
+#[inline(always)]
+fn destroy_free_opt<'a>(free: &'a mut DestroyFree<'_>) -> Option<&'a mut Free> {
+    #[cfg(feature = "direct-alloc")]
+    {
+        let _ = free;
+        None
+    }
+    #[cfg(not(feature = "direct-alloc"))]
+    {
+        Some(*free)
+    }
+}
+
 /// # Safety
 /// The final reference to heap object `o` has just been released; no other references to `o` remain.
 #[inline(never)]
 unsafe fn destroy(o: O) {
     // Constructors, strings, scalar arrays, closures, and arrays have no finalizer: drain them on an uninitialized
     // stack buffer local to `with_free` unless an object with a finalizer/cell protocol is reached or the buffer spills.
-    let needs_drain = with_free(|free| {
+    let needs_drain = with_destroy_free(|mut free| {
         let mut o = o;
         let mut stack = [std::mem::MaybeUninit::<O>::uninit(); 64];
         let mut len: usize = 0;
@@ -3487,7 +3642,7 @@ unsafe fn destroy(o: O) {
                         });
                     }
                     if size > 0 && size <= SMALL {
-                        #[cfg(not(any(feature = "rc-check", feature = "heap-check")))]
+                        #[cfg(not(any(feature = "rc-check", feature = "heap-check", feature = "direct-alloc")))]
                         {
                             let c = (size + 7) >> 3;
                             *(o as *mut *mut u8) = free.heads[c];
@@ -3503,7 +3658,7 @@ unsafe fn destroy(o: O) {
                             }
                             return spilled;
                         }
-                        #[cfg(any(feature = "rc-check", feature = "heap-check"))]
+                        #[cfg(any(feature = "rc-check", feature = "heap-check", feature = "direct-alloc"))]
                         Some(size)
                     } else {
                         let r = Ref(o, std::marker::PhantomData::<(&Obj, fn() -> Any)>);
@@ -3558,16 +3713,16 @@ unsafe fn destroy(o: O) {
                     None
                 };
                 if let Some(sz) = free_sz {
-                    #[cfg(not(any(feature = "rc-check", feature = "heap-check")))]
+                    #[cfg(not(any(feature = "rc-check", feature = "heap-check", feature = "direct-alloc")))]
                     if sz <= SMALL {
                         let c = (sz + 7) >> 3;
                         *(o as *mut *mut u8) = free.heads[c];
                         free.heads[c] = o as *mut u8;
                     } else {
-                        raw_free(o, sz, Some(free));
+                        raw_free(o, sz, destroy_free_opt(&mut free));
                     }
-                    #[cfg(any(feature = "rc-check", feature = "heap-check"))]
-                    raw_free(o, sz, Some(free));
+                    #[cfg(any(feature = "rc-check", feature = "heap-check", feature = "direct-alloc"))]
+                    raw_free(o, sz, destroy_free_opt(&mut free));
                     if !next.is_null() {
                         o = next;
                         continue;
@@ -3621,7 +3776,7 @@ fn drain_releases() {
                     cell.borrow_mut().draining = false;
                     return;
                 }
-                let fin: Option<O> = with_free(|free| {
+                let fin: Option<O> = with_destroy_free(|mut free| {
                     len -= 1;
                     let mut o = stack[len].assume_init();
                     loop {
@@ -3686,16 +3841,16 @@ fn drain_releases() {
                             None
                         };
                         if let Some(sz) = free_sz {
-                            #[cfg(not(any(feature = "rc-check", feature = "heap-check")))]
+                            #[cfg(not(any(feature = "rc-check", feature = "heap-check", feature = "direct-alloc")))]
                             if sz <= SMALL {
                                 let c = (sz + 7) >> 3;
                                 *(o as *mut *mut u8) = free.heads[c];
                                 free.heads[c] = o as *mut u8;
                             } else {
-                                raw_free(o, sz, Some(free));
+                                raw_free(o, sz, destroy_free_opt(&mut free));
                             }
-                            #[cfg(any(feature = "rc-check", feature = "heap-check"))]
-                            raw_free(o, sz, Some(free));
+                            #[cfg(any(feature = "rc-check", feature = "heap-check", feature = "direct-alloc"))]
+                            raw_free(o, sz, destroy_free_opt(&mut free));
                             if !next.is_null() { o = next; continue; }
                             if len > 0 { len -= 1; o = stack[len].assume_init(); continue; }
                             return None;
@@ -3804,6 +3959,55 @@ mod tests {
 
     /// `Ref::cell_size` is the bytes the allocator took for the object: for each kind, what this thread's live
     /// small-object bytes grew by when it was allocated.
+    #[test]
+    fn sticky_rc_protocol_matches_lean_437() {
+        // Constants and predicates match lean.h:671-746.
+        assert!(is_unshared_rc(1));
+        assert!(is_unshared_rc(i32::MAX));
+        assert!(is_unshared_rc(i32::MIN));
+        assert!(is_unshared_rc(RC_STUCK_ST));
+        assert!(!is_unshared_rc(0));
+        assert!(!is_unshared_rc(-1));
+        assert!(!is_unshared_rc(RC_STICKY));
+        assert!(is_never_freed_rc(0));
+        assert!(is_never_freed_rc(i32::MIN));
+        assert!(is_never_freed_rc(RC_STUCK_ST));
+        assert!(is_never_freed_rc(RC_STICKY));
+        assert!(is_never_freed_rc(RC_STICKY_DROP));
+        assert!(!is_never_freed_rc(RC_STICKY_DROP + 1));
+        assert!(!is_never_freed_rc(-1));
+        assert!(is_unstuck_mt_rc(-1));
+        assert!(is_unstuck_mt_rc(RC_STICKY + 1));
+        assert!(!is_unstuck_mt_rc(RC_STICKY));
+        assert!(!is_unstuck_mt_rc(0));
+        assert_eq!(mark_mt_rc(5), -5);
+        assert_eq!(mark_mt_rc(RC_STUCK_ST), RC_STICKY);
+        assert_eq!(mark_mt_rc(i32::MAX), RC_STICKY);
+
+        // ST overflow via inc_ref_huge_n transitions to RC_STUCK_ST and release_ref never frees it.
+        let o = Obj::string("sticky-st");
+        let h = o.borrow().header().expect("string header");
+        inc_ref_huge_n(o.borrow().0, i32::MAX as usize);
+        assert_eq!(h.rc.load(Ordering::Relaxed), RC_STUCK_ST);
+        assert!(!release_ref(h));
+        assert_eq!(h.rc.load(Ordering::Relaxed), RC_STUCK_ST);
+        // mark_mt on a stuck ST object transitions to RC_STICKY.
+        mark_mt(o.borrow().0);
+        assert_eq!(h.rc.load(Ordering::Relaxed), RC_STICKY);
+        assert!(!release_ref(h));
+        std::mem::forget(o);
+
+        // MT huge increment stops at/below RC_STICKY and never frees on drop.
+        let m = Obj::string("sticky-mt");
+        let mh = m.borrow().header().expect("string header");
+        mh.rc.store(RC_STICKY + 10, Ordering::Relaxed);
+        inc_ref_huge_n(m.borrow().0, RC_INC_MAX * 2);
+        assert!(!is_unstuck_mt_rc(mh.rc.load(Ordering::Relaxed)));
+        assert!(is_never_freed_rc(mh.rc.load(Ordering::Relaxed)));
+        assert!(!release_ref(mh));
+        std::mem::forget(m);
+    }
+
     #[test]
     fn mark_mt_and_persistent_traverse_ref_and_thunk_cells() {
         let ref_mt = Obj::new_cell(Obj::string("ref-mt-val"));
@@ -4814,6 +5018,9 @@ impl<'a> Ref<'a> {
     #[inline(always)]
     pub fn closure_info(self) -> Option<(u32, usize, usize)> {
         self.closure_parts().map(|(ch, _)| (ch.fun as u32, ch.arity as usize, ch.fixed as usize))
+    }
+    pub fn closure_info_ptr(self) -> Option<(usize, usize, usize)> {
+        self.closure_parts().map(|(ch, _)| (ch.fun, ch.arity as usize, ch.fixed as usize))
     }
 }
 
@@ -6085,7 +6292,7 @@ impl Shell {
         } else if let Some((ah, _)) = r.array_parts() {
             Obj::array((0..ah.size).map(|_| Obj::scalar(0)))
         } else if let Some((ch, _)) = r.closure_parts() {
-            Obj::closure_from_fn(ch.fun as u32, ch.arity, ch.fixed, |_| Obj::scalar(0))
+            Obj::closure_from_ptr(ch.fun, ch.arity, ch.fixed, |_| Obj::scalar(0))
         } else {
             misuse(&format!("a shell of {:?}", r.object_kind()), r.0)
         };

@@ -2059,12 +2059,13 @@ fn deep_copy_rec<H: Host>(rt: &Rt<H>, src: Ref<'_>, copies: &mut rustc_hash::FxH
         ObjKind::BigNum => Obj::big_int(src.big_number().expect("mpz big number")),
         ObjKind::Closure => {
             let c = src.closure().expect("closure view");
-            let (fun, arity, fixed) = (c.fun_id(), c.arity(), c.fixed());
+            let (fun, arity, fixed) = src.closure_info_ptr().expect("closure info");
             let mut args = Vec::with_capacity(fixed);
             for i in 0..fixed {
                 args.push(deep_copy_rec(rt, c.arg(i).expect("closure arg"), copies)?);
             }
-            Obj::closure_of(fun, arity, args)
+            let mut it = args.into_iter();
+            Obj::closure_from_ptr(fun, arity as u16, fixed as u16, |_| it.next().expect("closure arg"))
         }
         ObjKind::External => return Err("external objects cannot be copied"),
         ObjKind::Thunk => {

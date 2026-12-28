@@ -300,16 +300,66 @@ crate::prim! {
         Ok(0)
     }
 }
+static PANIC_MESSAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static EXIT_ON_PANIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_panic_messages(flag: bool) {
+    PANIC_MESSAGES.store(flag, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn set_exit_on_panic_flag(flag: bool) {
+    EXIT_ON_PANIC.store(flag, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn should_abort_on_panic() -> bool {
+    std::env::var_os("LEAN_ABORT_ON_PANIC").is_some()
+}
+
+/// Stock Lean 4.37 panic handler (`src/runtime/object.cpp:119-206`):
+/// - prints message (and backtrace unless `LEAN_BACKTRACE=0`) when `PANIC_MESSAGES` is true,
+///   using process stderr when `force_stderr || exit_on_panic || abort_on_panic`, and Lean's
+///   current stderr stream (`IO.withStderr`) otherwise;
+/// - `LEAN_ABORT_ON_PANIC` takes precedence over `exit_on_panic`;
+/// - `exit_on_panic` exits with status 1.
+pub fn panic_impl<H: Host>(rt: &mut Rt<H>, msg: &str, force_stderr: bool) -> R<()> {
+    let abort = should_abort_on_panic();
+    let exit = rt.io.exit_on_panic || EXIT_ON_PANIC.load(std::sync::atomic::Ordering::Relaxed);
+    if PANIC_MESSAGES.load(std::sync::atomic::Ordering::Relaxed) {
+        let to_proc_stderr = force_stderr || exit || abort;
+        if to_proc_stderr {
+            eprintln!("{msg}");
+        } else {
+            super::io::eprintln(rt, msg)?;
+        }
+        #[cfg(feature = "direct-alloc")]
+        {
+            let bt_disabled = std::env::var_os("LEAN_BACKTRACE").is_some_and(|v| v == "0");
+            if !bt_disabled {
+                let bt = std::backtrace::Backtrace::force_capture();
+                let bt_text = format!("backtrace:\n{bt}");
+                if to_proc_stderr {
+                    eprintln!("{bt_text}");
+                } else {
+                    super::io::eprintln(rt, &bt_text)?;
+                }
+            }
+        }
+    }
+    if abort {
+        std::process::abort();
+    }
+    if exit {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 crate::prim! {
     /// `panicCore [@& Inhabited α] (msg)`: `msg` on the standard error stream, the default value; with
     /// `setExitOnPanic`, `msg` on the process's standard error and the process ends.
     pub(crate) fn panic_fn(rt, _t: Erased, default: Ref, msg: Obj) -> Obj {
         rt.observe_str(msg.borrow().addr());
-        if rt.io.exit_on_panic {
-            eprintln!("{}", msg.borrow().str());
-            std::process::exit(1);
-        }
-        super::io::eprintln(rt, msg.borrow().str())?;
+        panic_impl(rt, msg.borrow().str(), false)?;
         Ok(default.to_owned())
     }
 }
@@ -492,6 +542,7 @@ crate::prim! {
     pub(crate) fn set_exit_on_panic(rt, exit: u8, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
         rt.io.exit_on_panic = exit != 0;
+        set_exit_on_panic_flag(exit != 0);
         Ok(Obj::scalar(0))
     }
 }
@@ -655,5 +706,69 @@ crate::prim! {
     /// are not this runtime's.
     pub(crate) fn dynlib_run_as_init(rt, _lib: Ref, _sym: Ref, _w: Erased) -> Obj {
         crate::interp::trap("running a native module initializer of a shared library: it is compiled against stock Lean's C runtime")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interp::{Host, Rt};
+
+    struct TestHost;
+    impl Host for TestHost {
+        fn can_hold_local_handles(&self) -> bool { false }
+        fn ext_tag(_: &mut Rt<Self>, _: Ref<'_>) -> R<usize> { unreachable!() }
+        fn ext_proj<'a>(_: &mut Rt<Self>, _: Ref<'a>, _: usize) -> R<Ref<'a>> { unreachable!() }
+        fn ext_sproj(_: &mut Rt<Self>, _: Ref<'_>, _: usize, _: usize) -> R<u64> { unreachable!() }
+    }
+
+    #[test]
+    fn panic_exit_on_panic_exits_with_status_1() {
+        const ENV_CHILD: &str = "LEAP_TEST_EXIT_ON_PANIC_CHILD";
+        if std::env::var_os(ENV_CHILD).is_some() {
+            let mut rt = Rt::new(TestHost);
+            set_exit_on_panic_flag(true);
+            let _ = panic_impl(&mut rt, "boom-exit", false);
+            return;
+        }
+        let exe = std::env::current_exe().expect("test executable");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", "prims::sys::tests::panic_exit_on_panic_exits_with_status_1", "--nocapture"])
+            .env(ENV_CHILD, "1")
+            .env_remove("LEAN_ABORT_ON_PANIC")
+            .output()
+            .expect("spawn child test");
+        assert_eq!(out.status.code(), Some(1), "expected exit code 1, got {:?}", out.status);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("boom-exit"), "missing panic message in stderr: {stderr:?}");
+    }
+
+    #[test]
+    fn panic_abort_on_panic_aborts_and_overrides_exit_on_panic() {
+        const ENV_CHILD: &str = "LEAP_TEST_ABORT_ON_PANIC_CHILD";
+        if std::env::var_os(ENV_CHILD).is_some() {
+            let mut rt = Rt::new(TestHost);
+            set_exit_on_panic_flag(true);
+            let _ = panic_impl(&mut rt, "boom-abort", false);
+            return;
+        }
+        let exe = std::env::current_exe().expect("test executable");
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "prims::sys::tests::panic_abort_on_panic_aborts_and_overrides_exit_on_panic",
+                "--nocapture",
+            ])
+            .env(ENV_CHILD, "1")
+            .env("LEAN_ABORT_ON_PANIC", "1")
+            .output()
+            .expect("spawn child test");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(out.status.signal(), Some(libc::SIGABRT), "expected SIGABRT, got {:?}", out.status);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("boom-abort"), "missing panic message in stderr: {stderr:?}");
     }
 }
