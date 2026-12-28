@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 pub(crate) use crate::meta::ErrMsg as MessageData;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Severity { Information, Warning, Error }
 
 impl Severity {
@@ -71,7 +71,7 @@ pub(crate) fn max_errors_message(limit: usize) -> String {
 }
 
 /// Fields needed to emit a stock `Lean.SerialMessage` JSON line (`lean --json`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct SerialEntry {
     severity: Severity,
     line: usize,

@@ -27,7 +27,7 @@ work = sys.argv[1]
 project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
-MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "HiddenAgain"]
+MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain"]
 # Built again in place: a definition could have used the code of a proof that was in a child.
 AGAIN = "Shared"
 MODULES.append(AGAIN)
