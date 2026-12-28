@@ -1627,9 +1627,13 @@ pub struct Exts {
     scope_vis_gen: usize,
     /// Saved states of scoped extensions at earlier `ScopePoint`s that live `Version`s still reference.
     scope_snapshots: Shared<FxHashMap<(usize, ScopePoint), State>>,
+    /// Base states `(scope_seen, scope_vis_gen, state)` of scoped extensions captured lazily before advancing
+    /// `base[i]` past `scope_seen == 0` (or after records/carries mutate `base[i]` at `scope_seen > 0`), so reads of
+    /// earlier `ScopePoint`s replay on demand without splitting the live path's `Leap.scopeOps` calls.
+    scope_bases: Shared<FxHashMap<usize, Vec<(usize, usize, State)>>>,
     /// Reference counts of live `Version` objects pinned to each `ScopePoint`.
     live_scope_points: FxHashMap<ScopePoint, usize>,
-    /// Visibility flags of `scope_log[..len]` at the moment each live `ScopePoint` was created (when `len > 0`).
+    /// Visibility flags of `scope_log[..len]` snapshotted lazily in `select_scope_ops` before visibility flips.
     live_scope_visibility: FxHashMap<ScopePoint, Vec<bool>>,
     /// Each extension's state with the scope changes it lacked, as the last deferred diagnostic that pinned the
     /// extension took it (`caught_up_pins`), with what it was made from. A native backtracking point restores the
@@ -2073,6 +2077,19 @@ impl Exts {
         }
     }
 
+    fn record_scope_base(&mut self, i: usize, pos: usize, state: &State) {
+        let g = if pos == 0 { 0 } else { self.scope_vis_gen };
+        let entries = self.scope_bases.entry(i).or_default();
+        if let Some(last) = entries.last_mut()
+            && last.0 == pos
+            && last.1 == g
+        {
+            last.2 = state.clone();
+        } else {
+            entries.push((pos, g, state.clone()));
+        }
+    }
+
     fn has_live_scope_point_before(&mut self, n: usize) -> bool {
         self.drain_dead_scope_points();
         let (view, vis_gen) = (self.scope_view, self.scope_vis_gen);
@@ -2225,11 +2242,6 @@ impl Exts {
         lean_rt::obj::mark_impure();
         if let Some(point) = scope_point {
             *self.live_scope_points.entry(point).or_insert(0) += 1;
-            if point.0 == self.scope_view && point.1 > 0 && point.2 == self.scope_vis_gen && point.1 == self.scope_log.len() {
-                self.live_scope_visibility
-                    .entry(point)
-                    .or_insert_with(|| self.scope_log.iter().map(|l| l.visible).collect());
-            }
         }
         let scope = if index & (1 << 63) != 0 { index & !(1 << 63) }
             else if index != 0 { self.version_scopes[index - 1] } else { 0 };
@@ -4711,13 +4723,15 @@ pub struct ForwardedStart {
     carried: Shared<rustc_hash::FxHashSet<usize>>,
     scope_seen: Shared<FxHashMap<usize, usize>>,
     scope_snapshots: Shared<FxHashMap<(usize, ScopePoint), State>>,
+    scope_bases: Shared<FxHashMap<usize, Vec<(usize, usize, State)>>>,
     layered_bases: Shared<FxHashMap<usize, LayeredBase>>,
 }
 
 pub fn forwarded_start<C: Core>(rt: &Rt<H<C>>) -> ForwardedStart {
     let exts = &rt.host.exts;
     ForwardedStart { base: exts.base.clone(), applied: exts.applied.clone(), carried: exts.carried.clone(),
-        scope_seen: exts.scope_seen.clone(), scope_snapshots: exts.scope_snapshots.clone(), layered_bases: exts.layered_bases.clone() }
+        scope_seen: exts.scope_seen.clone(), scope_snapshots: exts.scope_snapshots.clone(),
+        scope_bases: exts.scope_bases.clone(), layered_bases: exts.layered_bases.clone() }
 }
 
 /// How many commands Lean code elaborated natively in the running Lean commands.
@@ -4743,6 +4757,7 @@ pub fn end_forwarded<C: Core>(rt: &mut Rt<H<C>>, mark: usize, env: Env<'_>) {
         select_scope_ops(exts, &|layer| kept.get(&layer).copied());
         exts.scope_seen = start.scope_seen;
         exts.scope_snapshots = start.scope_snapshots;
+        exts.scope_bases = start.scope_bases;
         // A state saved before a layer the command's work took up has that work's scope changes and records.
         exts.layered_bases = start.layered_bases;
         exts.clear_envs();
@@ -9798,7 +9813,12 @@ fn catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
         s
     } else {
         let state = State::from(Obj::ctor(0, [s.ref_handle().field(0).to_owned(), st], 0));
-        install_state(rt, i, state, "catch_up")?
+        let installed = install_state(rt, i, state, "catch_up")?;
+        let seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
+        if seen > 0 && rt.host.exts.scoped_descrs.as_ref().is_some_and(|m| m.contains_key(&i)) {
+            rt.host.exts.record_scope_base(i, seen, &installed);
+        }
+        installed
     };
     rt.host.exts.applied.insert(i, (p, last));
     Ok(out)
@@ -12865,6 +12885,7 @@ fn forget_states<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.scope_view = rt.host.exts.alloc_scope_view();
     rt.host.exts.scope_vis_gen = 0;
     rt.host.exts.scope_snapshots.clear();
+    rt.host.exts.scope_bases.clear();
     rt.host.exts.live_scope_points.clear();
     rt.host.exts.live_scope_visibility.clear();
     rt.host.exts.dead_versions.borrow_mut().scope_points.clear();
@@ -12916,37 +12937,42 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
     }
     rt.host.exts.module_changes = rt.host.exts.scope_changes(v);
     let n = rt.host.exts.scope_log.len();
-    let preserve_scopes = rt.host.exts.has_live_scope_point_before(n);
+    let preserve_scopes = n > 0 && rt.host.exts.has_live_scope_point_before(n);
     for &i in idxs {
-        if preserve_scopes && let Some(ext_state) = scoped_ext(rt, i)? {
-            let base_s = match rt.host.exts.base.get(&i).cloned() {
-                Some(s) => s,
-                None => {
-                    let ext_base = ext_state
-                        .ref_handle()
-                        .downcast::<lean::ScopedEnvExtension<Any, Any, Any>>()
-                        .map_err(Trap)?
-                        .ext()
-                        .to_env_extension()
-                        .erase()
-                        .to_owned();
-                    let s = import_built(rt, ext_base.borrow(), i)?;
-                    rt.host.exts.base.insert(i, s.clone());
-                    s
-                }
-            };
-            let cur = rt.host.exts.current_scope_point();
-            scope_catch_up_to(rt, i, base_s, cur)?;
+        let is_scoped = rt.host.exts.scoped_descrs.as_ref().is_some_and(|m| m.contains_key(&i));
+        if preserve_scopes && !rt.host.exts.scope_bases.contains_key(&i) && let Some(ext_state) = scoped_ext(rt, i)? {
+            let prev_seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
+            if prev_seen == 0 {
+                let base_s = match rt.host.exts.base.get(&i).cloned() {
+                    Some(s) => s,
+                    None => {
+                        let ext_base = ext_state
+                            .ref_handle()
+                            .downcast::<lean::ScopedEnvExtension<Any, Any, Any>>()
+                            .map_err(Trap)?
+                            .ext()
+                            .to_env_extension()
+                            .erase()
+                            .to_owned();
+                        import_built(rt, ext_base.borrow(), i)?
+                    }
+                };
+                rt.host.exts.record_scope_base(i, 0, &base_s);
+            }
         }
         let s = rt.host.exts.versions[v - 1][&i].clone();
-        install_state(rt, i, s, "carry")?;
+        let installed = install_state(rt, i, s, "carry")?;
         // The carried state has already taken the journal through this version's mark
         // and all scope operations through the current scope log.
         let through = rt.host.exts.version_records[v - 1].of(i);
         if let Some((_, taken)) = rt.host.exts.applied.get_mut(&i) {
             *taken = through;
         }
-        rt.host.exts.scope_seen.insert(i, rt.host.exts.scope_log.len());
+        let new_seen = rt.host.exts.scope_log.len();
+        rt.host.exts.scope_seen.insert(i, new_seen);
+        if new_seen > 0 && (is_scoped || rt.host.exts.scoped_descrs.as_ref().is_some_and(|m| m.contains_key(&i))) {
+            rt.host.exts.record_scope_base(i, new_seen, &installed);
+        }
         rt.host.exts.carried.insert(i);
         rt.host.exts.carry_layered_state(i);
     }
@@ -13090,47 +13116,87 @@ fn scope_catch_up<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State) -> R<State> {
     scope_catch_up_to(rt, i, s, cur)
 }
 
-/// The module state `s` of extension `i` with the scope changes through `target` (`(scope_view, scope_log_len, vis_gen)`),
-/// preserving snapshots for any live `Version`s pinned to earlier `ScopePoint`s.
+/// The module state `s` of extension `i` with the scope changes through `target` (`(scope_view, scope_log_len, vis_gen)`).
+/// The live current path advances `exts.base[i]` in a single `Leap.scopeOps` call (cancelling balanced push/pop
+/// pairs via `pending_scope_ops`) after recording `scope_bases[i]` once at `scope_seen == 0`. Reads at an earlier
+/// `ScopePoint` replay lazily from `scope_bases[i]` / `layered_bases[i]` without mutating live `exts.base[i]`.
 fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: ScopePoint) -> R<State> {
     let (cur_view, cur_vis_gen) = (rt.host.exts.scope_view, rt.host.exts.scope_vis_gen);
     if target.0 != cur_view {
         return Ok(s);
     }
-    let target_len = target.1.min(rt.host.exts.scope_log.len());
+    let log_len = rt.host.exts.scope_log.len();
+    let target_len = target.1.min(log_len);
     let target = (target.0, target_len, target.2);
     let seen = rt.host.exts.scope_seen.get(&i).copied().unwrap_or(0);
     if target.2 == cur_vis_gen && seen == target_len {
         return Ok(s);
     }
     let Some(ext_state) = scoped_ext(rt, i)? else {
-        if target.2 == cur_vis_gen && target_len == rt.host.exts.scope_log.len() {
+        if target.2 == cur_vis_gen && target_len == log_len {
             rt.host.exts.scope_seen.insert(i, target_len);
         }
         return Ok(s);
     };
-    rt.host.exts.drain_dead_scope_points();
-    if let Some(snap) = rt.host.exts.scope_snapshots.get(&(i, target)).cloned() {
-        return Ok(snap);
-    }
     let ext = ext_state
         .ref_handle()
         .downcast::<lean::ScopedEnvExtension<Any, Any, Any>>()
         .map_err(Trap)?
         .to_owned();
-    // A `Version` captured before `select_scope_ops` hid or revealed layers (e.g. a message logged inside
-    // `#guard_msgs in open Foo in ...` and formatted after `withoutModifyingEnv`) sees its own creation-time
-    // visibility on `scope_log[..target_len]` without mutating the live `exts.base[i]`.
-    if target.2 != cur_vis_gen {
-        let (base_state, base_pos) = match rt.host.exts.layered_bases.get(&i) {
-            Some(lb) if lb.base.seen < seen && lb.base.seen <= target_len => (lb.base.state.clone(), lb.base.seen),
-            _ => (s, seen),
-        };
-        if target_len < base_pos {
-            return Ok(base_state);
+
+    // Live path: advance `exts.base[i]` directly from `seen` to `log_len` in one shot.
+    if target.2 == cur_vis_gen && target_len == log_len {
+        let exts = &mut rt.host.exts;
+        if seen == 0 && !exts.scope_bases.contains_key(&i) {
+            exts.record_scope_base(i, 0, &s);
         }
+        // The state before the first scope change of a layer Lean code can still drop, as `catch_up` keeps it for records.
+        if !exts.layered_bases.contains_key(&i)
+            && exts.scope_log[seen..target_len].iter().any(|logged| logged.layer > exts.settled_record_layer)
+        {
+            let taken = exts.applied.get(&i).map_or(0, |&(_, taken)| taken);
+            exts.layered_bases.insert(i, LayeredBase::new(s.clone(), taken, seen));
+        }
+        let cur_state = apply_scope_ops_to_state(rt, i, &ext, s, seen, target_len)?;
+        let installed = install_state(rt, i, cur_state, "scope")?;
+        rt.host.exts.scope_seen.insert(i, target_len);
+        return Ok(installed);
+    }
+
+    // Saved / non-current `ScopePoint`: replay lazily on demand without mutating live `exts.base[i]`.
+    rt.host.exts.drain_dead_scope_points();
+    if let Some(snap) = rt.host.exts.scope_snapshots.get(&(i, target)).cloned() {
+        return Ok(snap);
+    }
+    let mut best: Option<(usize, State)> = if target.2 == cur_vis_gen && seen <= target_len {
+        Some((seen, s.clone()))
+    } else if seen == 0 {
+        Some((0, s.clone()))
+    } else {
+        None
+    };
+    if let Some(lb) = rt.host.exts.layered_bases.get(&i)
+        && lb.base.seen <= target_len
+        && best.as_ref().is_none_or(|&(p, _)| lb.base.seen > p)
+    {
+        best = Some((lb.base.seen, lb.base.state.clone()));
+    }
+    if let Some(entries) = rt.host.exts.scope_bases.get(&i) {
+        for &(pos, g, ref st) in entries {
+            if pos <= target_len && (pos == 0 || g == target.2) && best.as_ref().is_none_or(|&(p, _)| pos > p) {
+                best = Some((pos, st.clone()));
+            }
+        }
+    }
+    let (base_pos, base_state) = match best {
+        Some(b) => b,
+        None => return Ok(s),
+    };
+    let pending = if target.2 == cur_vis_gen {
+        pending_scope_ops(visible_scope_ops(&rt.host.exts.scope_log[base_pos..target_len]))
+    } else {
         let vis = rt.host.exts.live_scope_visibility.get(&target).cloned();
-        let pending = match vis {
+        match vis {
             Some(ref vis) if vis.len() >= target_len => pending_scope_ops(
                 rt.host.exts.scope_log[base_pos..target_len]
                     .iter()
@@ -13139,65 +13205,18 @@ fn scope_catch_up_to<C: Core>(rt: &mut Rt<H<C>>, i: usize, s: State, target: Sco
                     .map(|(logged, _)| logged.op),
             ),
             _ => pending_scope_ops(visible_scope_ops(&rt.host.exts.scope_log[base_pos..target_len])),
-        };
-        let state = if pending.is_empty() {
-            base_state
-        } else {
-            let applied = apply_scope_ops_list(rt, i, &ext, base_state.clone(), &pending)?;
-            State::from(realize::updated_state(rt, applied.ref_handle(), base_state.ref_handle())?.0)
-        };
-        if rt.host.exts.live_scope_points.contains_key(&target) {
-            rt.host.exts.scope_snapshots.insert((i, target), state.clone());
         }
-        return Ok(state);
+    };
+    let state = if pending.is_empty() {
+        base_state
+    } else {
+        let applied = apply_scope_ops_list(rt, i, &ext, base_state.clone(), &pending)?;
+        State::from(realize::updated_state(rt, applied.ref_handle(), base_state.ref_handle())?.0)
+    };
+    if rt.host.exts.live_scope_points.contains_key(&target) {
+        rt.host.exts.scope_snapshots.insert((i, target), state.clone());
     }
-    if target_len < seen {
-        // Fallback when no snapshot was recorded at `target` (e.g. a non-live version handle).
-        return Ok(s);
-    }
-    let exts = &mut rt.host.exts;
-    // The state before the first scope change of a layer Lean code can still drop, as `catch_up` keeps it for records.
-    if !exts.layered_bases.contains_key(&i)
-        && exts.scope_log[seen..target_len].iter().any(|logged| logged.layer > exts.settled_record_layer)
-    {
-        let taken = exts.applied.get(&i).map_or(0, |&(_, taken)| taken);
-        exts.layered_bases.insert(i, LayeredBase::new(s.clone(), taken, seen));
-    }
-    let mut stops: smallvec::SmallVec<[usize; 4]> = exts
-        .live_scope_points
-        .keys()
-        .copied()
-        .filter_map(|(v, len, g)| (v == cur_view && g == cur_vis_gen && len >= seen && len < target_len).then_some(len))
-        .collect();
-    stops.sort_unstable();
-    let mut cur_pos = seen;
-    let mut cur_state = s;
-    let mut prev_published = cur_state.clone();
-    for stop in stops {
-        if stop > cur_pos {
-            cur_state = apply_scope_ops_to_state(rt, i, &ext, cur_state, cur_pos, stop)?;
-            cur_pos = stop;
-            let published = if cur_state.ref_handle().same(prev_published.ref_handle()) {
-                prev_published.clone()
-            } else {
-                let p = State::from(realize::updated_state(rt, cur_state.ref_handle(), prev_published.ref_handle())?.0);
-                prev_published = p.clone();
-                p
-            };
-            rt.host.exts.scope_snapshots.insert((i, (cur_view, stop, cur_vis_gen)), published);
-        } else {
-            rt.host.exts.scope_snapshots.insert((i, (cur_view, stop, cur_vis_gen)), cur_state.clone());
-        }
-    }
-    if target_len > cur_pos {
-        cur_state = apply_scope_ops_to_state(rt, i, &ext, cur_state, cur_pos, target_len)?;
-    }
-    let installed = install_state(rt, i, cur_state, "scope")?;
-    rt.host.exts.scope_seen.insert(i, target_len);
-    if target_len < rt.host.exts.scope_log.len() && rt.host.exts.live_scope_points.contains_key(&target) {
-        rt.host.exts.scope_snapshots.insert((i, target), installed.clone());
-    }
-    Ok(installed)
+    Ok(state)
 }
 
 /// An extension only needs a scope it observed or one still open. In a suffix it has not read,
@@ -13245,6 +13264,19 @@ fn visible_scope_ops(ops: &[LoggedScopeOp]) -> impl Iterator<Item = ScopeOp> + '
 pub(super) fn select_scope_ops(exts: &mut Exts, visibility: &dyn Fn(RecordLayer) -> Option<bool>) -> Option<usize> {
     let changes = |logged: &LoggedScopeOp| visibility(logged.layer).is_some_and(|visible| visible != logged.visible);
     let first = exts.scope_log.iter().position(changes)?;
+    exts.drain_dead_scope_points();
+    let cur_view = exts.scope_view;
+    let to_snapshot: Vec<ScopePoint> = exts
+        .live_scope_points
+        .keys()
+        .copied()
+        .filter(|sp| sp.0 == cur_view && sp.1 > first && !exts.live_scope_visibility.contains_key(sp))
+        .collect();
+    for sp in to_snapshot {
+        let len = sp.1.min(exts.scope_log.len());
+        let mask: Vec<bool> = exts.scope_log[..len].iter().map(|l| l.visible).collect();
+        exts.live_scope_visibility.insert(sp, mask);
+    }
     for logged in &mut exts.scope_log[first..] {
         if let Some(visible) = visibility(logged.layer) { logged.visible = visible; }
     }
