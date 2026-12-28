@@ -16,10 +16,11 @@ impl<C: Core> crate::elab::Elab<C> {
         let reference = self.get_ref().clone();
         let mut meta = super::Meta::enter(self).filter(|_| super::file_build())?;
         let rt = &mut meta.rt;
-        let result = super::messages::run_frame(rt, &reference, crate::meta::Ctx(0), &[], |rt, spec| {
+        // The module asks again for what a proof's process found out: the question takes no number.
+        let result = super::with_diagnostic_run(rt, |rt| super::messages::run_frame(rt, &reference, crate::meta::Ctx(0), &[], |rt, spec| {
             let name = super::syntax::lean_name_owned(&mut rt.host, name);
             lean_rt::calls::query_eqns(rt, spec, name, lean_rt::typed::Erased)
-        }).map(|out| out.borrow().get().map(|names| names.iter().map(|n| super::syntax::native_name_ref(&mut rt.host, n)).collect()));
+        })).map(|out| out.borrow().get().map(|names| names.iter().map(|n| super::syntax::native_name_ref(&mut rt.host, n)).collect()));
         drop(meta);
         Some(result)
     }
