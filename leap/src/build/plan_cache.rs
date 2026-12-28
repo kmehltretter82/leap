@@ -23,20 +23,12 @@ use std::fs::File;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many entries a workspace keeps: the most recently used.
 const KEEP: usize = 8;
 
 /// How many keys a single keyed cache entry keeps, the most recently written, each with at most [`KEEP`] rows.
 const MAX_KEYED_ROWS: usize = 256;
-
-/// Monotonic per-process sequence so concurrent threads in one process never share staging paths.
-static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn unique_suffix() -> String {
-    format!("{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed))
-}
 
 /// Advisory lock on `dir/.lock` (`LOCK_SH` or `LOCK_EX`), retrying on `EINTR`.
 /// Each call opens a fresh file description so `flock` serializes both threads and processes.
@@ -470,7 +462,7 @@ fn write_cache_bin_parts(
     out.extend_from_slice(&read_bytes);
     out.extend_from_slice(&plan_len.to_le_bytes());
     out.extend_from_slice(&plan_bytes);
-    let staging = entry.join(format!("{CACHE_BIN_FILE}.tmp-{}", unique_suffix()));
+    let staging = entry.join(format!("{CACHE_BIN_FILE}.tmp-{}", leap_sys::fs::unique_name()));
     if std::fs::write(&staging, &out).is_ok() {
         if std::fs::rename(&staging, entry.join(CACHE_BIN_FILE)).is_err() {
             let _ = std::fs::remove_file(&staging);
@@ -1894,7 +1886,7 @@ fn validate_and_touch_unsettled(
         && let Ok(_guard) = lock_dir(plans, true)
         && entry_json_stamps(entry) == Some(loaded_stamps)
     {
-        let staging = entry.join(format!("snapshot.json.tmp-{}", unique_suffix()));
+        let staging = entry.join(format!("snapshot.json.tmp-{}", leap_sys::fs::unique_name()));
         if std::fs::write(&staging, &snap_bytes).is_ok() {
             if std::fs::rename(&staging, entry.join("snapshot.json")).is_err() {
                 let _ = std::fs::remove_file(&staging);
@@ -2217,7 +2209,7 @@ pub(crate) fn store_snapshot_in_context(
     let snapshot_bytes = serde_json::to_vec(snapshot).expect("a snapshot as JSON");
     // Written beside its place in a process+thread-unique staging directory and published under `plans/.lock`
     // so concurrent same-key stores, lookups, refreshes, and eviction never collide or panic.
-    let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+    let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     let _ = std::fs::remove_dir_all(&work);
     if std::fs::create_dir_all(&work).is_err()
         || std::fs::write(work.join("plan.json"), plan_bytes).is_err()
@@ -2383,7 +2375,7 @@ pub fn refresh_file(entry: &Path, path: &Path, expected_bytes: &[u8], expected_p
         && std::fs::read(entry.join("plan.json")).ok().as_deref() == Some(plan_bytes.as_slice())
         && std::fs::read(entry.join("snapshot.json")).ok().as_deref() == Some(prev_snap_bytes.as_slice())
     {
-        let staging = entry.join(format!("snapshot.json.tmp-{}", unique_suffix()));
+        let staging = entry.join(format!("snapshot.json.tmp-{}", leap_sys::fs::unique_name()));
         if std::fs::write(&staging, &snap_bytes).is_ok() {
             if std::fs::rename(&staging, entry.join("snapshot.json")).is_err() {
                 let _ = std::fs::remove_file(&staging);
@@ -2459,7 +2451,7 @@ pub(crate) fn store_rows_snapshot(
     let observed_bytes = serde_json::to_vec(obs_ref).expect("observations as JSON");
     let snapshot_bytes = serde_json::to_vec(snapshot).expect("a snapshot as JSON");
     // Written beside its place in a unique staging directory and published under `.lock`.
-    let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+    let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     let _ = std::fs::remove_dir_all(&work);
     if std::fs::create_dir_all(&work).is_err()
         || std::fs::write(work.join("rows.json"), &rows_bytes).is_err()
@@ -2519,7 +2511,7 @@ pub(crate) fn lookup_value_with_snapshot(entry: &Path, given: &[(&str, String)])
             && std::fs::read(entry.join("observed.json")).ok().as_deref() == Some(observed_bytes.as_slice())
             && std::fs::read(entry.join("value.json")).ok().as_deref() == Some(value_bytes.as_slice())
         {
-            let staging = entry.join(format!("snapshot.json.tmp-{}", unique_suffix()));
+            let staging = entry.join(format!("snapshot.json.tmp-{}", leap_sys::fs::unique_name()));
             if std::fs::write(&staging, &snap_bytes).is_ok() {
                 if std::fs::rename(&staging, entry.join("snapshot.json")).is_err() {
                     let _ = std::fs::remove_file(&staging);
@@ -2588,7 +2580,7 @@ pub(crate) fn store_value_snapshot(entry: &Path, value_bytes: &[u8], observed: &
     };
     let observed_bytes = serde_json::to_vec(obs_ref).expect("observations as JSON");
     let snapshot_bytes = serde_json::to_vec(snapshot).expect("a snapshot as JSON");
-    let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+    let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     let _ = std::fs::remove_dir_all(&work);
     if std::fs::create_dir_all(&work).is_err()
         || std::fs::write(work.join("value.json"), value_bytes).is_err()
@@ -2727,7 +2719,7 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
                 && let Ok(_guard) = lock_dir(dir, true)
                 && std::fs::read(&table_path).ok().as_deref() == Some(raw.as_slice())
             {
-                let staging = entry.join(format!("table.json.tmp-{}", unique_suffix()));
+                let staging = entry.join(format!("table.json.tmp-{}", leap_sys::fs::unique_name()));
                 if std::fs::write(&staging, &new_bytes).is_ok() {
                     if std::fs::rename(&staging, &table_path).is_err() {
                         let _ = std::fs::remove_file(&staging);
@@ -2887,13 +2879,13 @@ fn store_keyed_values_snapshots_capped(
     }
     let Ok(bytes) = serde_json::to_vec(&table) else { return false };
     if entry.is_dir() {
-        let staging = entry.join(format!("table.json.tmp-{}", unique_suffix()));
+        let staging = entry.join(format!("table.json.tmp-{}", leap_sys::fs::unique_name()));
         if std::fs::write(&staging, &bytes).is_err() || std::fs::rename(&staging, &table_path).is_err() {
             let _ = std::fs::remove_file(&staging);
             return false;
         }
     } else {
-        let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+        let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&work);
         if std::fs::create_dir_all(&work).is_err() || std::fs::write(work.join("table.json"), &bytes).is_err() {
             let _ = std::fs::remove_dir_all(&work);
@@ -3053,6 +3045,7 @@ pub(crate) fn merge_with_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     /// A directory of its own for test `name`, removed when dropped.
     struct Dir(PathBuf);

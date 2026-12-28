@@ -418,16 +418,8 @@ pub fn store_refs_prehashed(dir: &Path, header: &Header, manifest: &[ImportRef<'
     let path = path(dir, &hash);
     if path.try_exists()? { return Ok(hash); }
     std::fs::create_dir_all(dir)?;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let (temp, file) = loop {
-        let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp = dir.join(format!(".module-{}-{i}", std::process::id()));
-        match std::fs::File::create_new(&temp) {
-            Ok(file) => break (temp, file),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
+    let temp = dir.join(format!(".module-{}", leap_sys::fs::unique_name()));
+    let file = std::fs::File::create_new(&temp)?;
     let result = write_image_prehashed(&mut io::BufWriter::with_capacity(256 << 10, file), &header, &entries, &ordered)
         .and_then(|()| std::fs::rename(&temp, path));
     if let Err(e) = result {

@@ -88,10 +88,12 @@ struct Template {
 }
 
 impl Template {
-    /// The abstract socket the template listens at: one per watchdog and template.
+    /// The abstract socket the template listens at: one per watchdog and template. The watchdog's PID is not its alone, as the processes of
+    /// two PID namespaces may share a network namespace, which these names are of: its state directory, of a random name, is.
     fn socket(&self) -> String {
-        let key = blake3::hash(&serde_json::to_vec(self).expect("serialize a template"));
-        format!("leap-lsp-template-{}-{}", self.watchdog, &key.to_hex()[..32])
+        let mut key = blake3::Hasher::new();
+        key.update(&serde_json::to_vec(self).expect("serialize a template")).update(state_dir().as_os_str().as_encoded_bytes());
+        format!("leap-lsp-template-{}-{}", self.watchdog, &key.finalize().to_hex()[..32])
     }
 }
 
@@ -258,7 +260,7 @@ pub fn serve() -> i32 {
     drop(lease);
     base.prepare_forks();
     listener.set_nonblocking(true).expect("a nonblocking listener");
-    let watchdog = template.watchdog;
+    let watchdog = leap_sys::process::pidfd_open(template.watchdog as libc::pid_t);
     let mut workers: Vec<std::os::fd::OwnedFd> = Vec::new();
     let mut idle_since = Instant::now();
     let mut forks = 0usize;
@@ -312,20 +314,13 @@ pub fn serve() -> i32 {
         if !workers.is_empty() {
             idle_since = Instant::now();
         }
-        if !alive(watchdog) || idle_since.elapsed() > IDLE {
+        if watchdog.as_ref().map_or(true, leap_sys::process::pidfd_ended) || idle_since.elapsed() > IDLE {
             base.absorb_learned();
             crate::elab::lean_meta::finish_run::<crate::meta::Meta>();
             return 0;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-/// Whether the process `pid` runs: it exists and has not ended (an ended process its parent has not reaped yet is a
-/// zombie, state `Z`).
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().chars().next() != Some('Z')))
 }
 
 /// Fail the waiting connections. When the watchdog can evict a failed artifact it will immediately

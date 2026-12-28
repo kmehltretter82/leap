@@ -417,7 +417,7 @@ impl Index {
         let digest = *blake3::hash(&bytes[TABLES..]).as_bytes();
         bytes[16..TABLES].copy_from_slice(&digest);
         bytes.extend(declarations);
-        let new = path.with_extension(format!("new-{}", std::process::id()));
+        let new = path.with_extension(format!("new-{}", leap_sys::fs::unique_name()));
         std::fs::write(&new, &bytes).and_then(|()| std::fs::rename(&new, path)).map_err(|e| format!("{}: {e}", path.display()))
     }
 }

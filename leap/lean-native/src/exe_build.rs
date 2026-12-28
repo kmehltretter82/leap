@@ -88,7 +88,7 @@ pub fn compile_exe_modules(
         let key = hex(&h.finalize().as_bytes()[..16]);
         let obj = objects_dir.join(format!("{key}.o"));
         if !crate::used(&obj) {
-            let ll_path = work_dir.join(format!("{key}-{}.ll", std::process::id()));
+            let ll_path = work_dir.join(format!("{key}-{}.ll", leap_sys::fs::unique_name()));
             std::fs::write(&ll_path, &ll).map_err(|e| e.to_string())?;
             jobs.push((m.module_name.to_string(), ll_path, obj.clone()));
         }
@@ -136,7 +136,7 @@ pub fn compile_exe_modules(
 
 fn compile_ll_to_o(bin: &Path, ll: &Path, obj: &Path) -> Result<(), String> {
     let bc = ll.with_extension("bc");
-    let tmp = obj.with_extension(format!("o.tmp{}", std::process::id()));
+    let tmp = obj.with_extension(format!("o.tmp{}", leap_sys::fs::unique_name()));
     crate::run(Command::new(bin.join("opt")).args(EXE_OPT).arg(ll).arg("-o").arg(&bc))?;
     crate::run(Command::new(bin.join("llc")).args(EXE_LLC).arg(&bc).arg("-o").arg(&tmp))?;
     std::fs::rename(&tmp, obj).map_err(|e| e.to_string())?;
@@ -249,7 +249,7 @@ pub fn link_executable(
 ) -> Result<(), String> {
     let bin = crate::tools();
     let lld = bin.join("rust-lld");
-    let tmp = output.with_extension(format!("tmp.{}", std::process::id()));
+    let tmp = output.with_extension(format!("tmp.{}", leap_sys::fs::unique_name()));
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
