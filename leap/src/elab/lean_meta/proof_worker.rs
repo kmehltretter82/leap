@@ -854,11 +854,9 @@ impl Owner {
             return result.as_ref().map(|_| ()).map_err(Clone::clone);
         }
         proof_child::note_again(&rt.elab().m.st_ref().names.display(self.name).to_string(), false);
-        let previous = rt.host.proofs.running.replace(self.index);
         let cells = rt.shared_ref_state().map(|(state, _)| Arc::clone(state)).ok_or("the module's cells")?;
         let outer = cells.begin_late(self.forked);
         let mut result = self.run(rt);
-        rt.host.proofs.running = previous;
         if cells.end_late(outer) {
             proof_child::again_in_place(rt.elab().m.st_ref().names.display(self.name).to_string(), READ_BEFORE);
         }
@@ -927,7 +925,15 @@ impl Owner {
         m.kernel.as_mut().expect("proof kernel").submit_proof(&mut m.st, &m.env, &header, &realized, &staged)
     }
 
+    /// Run the proof here. What it asks of the kernel comes after the proofs before it, and before the later ones.
     fn run(&self, rt: &mut Runtime) -> Result<(Output, Vec<Obj>)> {
+        let outer = rt.host.proofs.running.replace(self.index);
+        let result = self.run_body(rt);
+        rt.host.proofs.running = outer;
+        result
+    }
+
+    fn run_body(&self, rt: &mut Runtime) -> Result<(Output, Vec<Obj>)> {
         // An initialized cell cannot change until the speculative
         // readers, including jobs awaiting this proof, have released it.
         let (gate, _) = rt.shared_ref_state().ok_or("proof outside its reader pool")?;

@@ -29,7 +29,7 @@ project = f"{work}/project"
 state = f"{project}/.lake/leap"
 times = f"{state}/proof-times"
 MODULES = ["Reverse", "Names", "Environment", "Outside", "Messages", "Readers", "Counters", "Refused", "Crash", "Grind", "After", "Waiting", "Peek", "Nested", "HiddenAgain", "Discarded", "Written",
-           "Lines", "Locked", "Promised", "Seen", "LintNames", "LintRefused", "Kept"]
+           "Lines", "Locked", "Promised", "Seen", "LintNames", "LintRefused", "Kept", "Relinted"]
 # Built again in place, each for one of its proofs: a definition could have used its code, it notes something in the
 # environment, it left out a module use that an earlier proof has too, a definition did so for a use of the proof,
 # something wrote a file while proofs were open, and it read a cell that a proof before it writes.
@@ -183,7 +183,7 @@ if any(built[m] for built in (children, all_children) for m in NEVER): failed.ap
 for m in MODULES:
     if m in AGAIN: continue
     answered, again, _ = outcomes[m]
-    crashed = int(m in ("Crash", "Waiting", "Lines", "Locked"))
+    crashed = int(m in ("Crash", "Waiting", "Lines", "Locked", "Relinted"))
     if m != "Outside" and (again != crashed or answered != all_children[m] - crashed): failed.append(f"{m}: {answered} of {all_children[m]} children answered, {again} proofs ran again")
     if given_back[m][0]: failed.append(f"{m}: {given_back[m][0]} children answered that were to give their proofs back")
 if wrong := interrupted(): failed.append(wrong)
