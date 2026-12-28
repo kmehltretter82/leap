@@ -2845,6 +2845,9 @@ fn run_standalone_plan_build(
     for lib in dynlibs {
         build.arg("--load-dynlib").arg(lib);
     }
+    if !cfg.olean_only {
+        build.arg("--check-only");
+    }
     build
         .arg(module_name)
         .env("LEAP_BUILD_LANES", cfg.jobs.unwrap_or(1).to_string());
