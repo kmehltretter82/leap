@@ -3964,11 +3964,19 @@ impl<H: Host> Rt<H> {
     }
 
     /// Run the initializers, as stock Lean does at startup and import: the names of those that fail.
-    ///
-    /// They are the toolchain's own, so what they read from outside the process is not noted. One that did gave its declaration
-    /// a reference, whose readers are noted instead ([`crate::externs::taint`]); if it gave another value, or none, nothing says
-    /// where it went, and the initializer itself is noted.
     pub fn run_inits(&mut self) -> Vec<String> {
+        let mut failed = Vec::new();
+        for f in std::mem::take(&mut self.init_order) {
+            let done = self.run_init(f);
+            self.end_init(f, done, &mut failed);
+        }
+        failed
+    }
+
+    /// [`Rt::run_inits`] of the toolchain, at the start of the process and before any module. What they read from outside the
+    /// process is not noted. One that did gave its declaration a reference, whose readers are noted instead
+    /// ([`crate::externs::taint`]). If it gave another value, or none, nothing says where it went, and it counts for every module.
+    pub fn run_toolchain_inits(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
         for f in std::mem::take(&mut self.init_order) {
             let (done, reached) = crate::externs::unnoted(self, |rt| rt.run_init(f));
@@ -3980,16 +3988,21 @@ impl<H: Host> Rt<H> {
                     _ => crate::externs::note_start(),
                 }
             }
-            match done {
-                Ok(Ok(())) => self.initialized_startup.push(f),
-                Ok(Err(e)) => failed.push(format!("{}: {}", self.name_of(f), Self::io_error_text(e.borrow()))),
-                Err(Trap(t)) => {
-                    self.trapped_frames.clear();
-                    failed.push(format!("{}: {t}", self.name_of(f)));
-                }
-            }
+            self.end_init(f, done, &mut failed);
         }
         failed
+    }
+
+    /// Initializer `f` has run, with the result `done` of [`Rt::run_init`].
+    fn end_init(&mut self, f: u32, done: R<Result<(), Obj>>, failed: &mut Vec<String>) {
+        match done {
+            Ok(Ok(())) => self.initialized_startup.push(f),
+            Ok(Err(e)) => failed.push(format!("{}: {}", self.name_of(f), Self::io_error_text(e.borrow()))),
+            Err(Trap(t)) => {
+                self.trapped_frames.clear();
+                failed.push(format!("{}: {t}", self.name_of(f)));
+            }
+        }
     }
 
     /// Note from here on who reads the reference that constant `name` holds ([`crate::externs::taint`]).
