@@ -3776,7 +3776,7 @@ fn checker_thread_failure_is_an_internal_error() {
     let mut cmd = Command::new("python3");
     cmd.args(["-B", "tests/fixtures/checker_failure.py"]).arg(env!("CARGO_BIN_EXE_leap-elab")).arg(dir).arg(&shim).arg(&marker)
         .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET").env_remove("LEAP_RUN_CACHE_DIR");
+        .env_remove("LEAP_BUILD_ERROR_FD").env_remove("LEAP_RUN_CACHE_DIR");
     let output = run_fixture_command(&mut cmd);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
@@ -3928,7 +3928,7 @@ fn lsp_template_reports_startup_failures() {
     let mut cmd = Command::new("python3");
     cmd.arg("tests/fixtures/template_failures.py").arg(env!("CARGO_BIN_EXE_leap-elab")).arg(template).arg(socket)
         .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET").env_remove("LEAP_RUN_CACHE_DIR");
+        .env_remove("LEAP_BUILD_ERROR_FD").env_remove("LEAP_RUN_CACHE_DIR");
     let output = run_fixture_command(&mut cmd);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
@@ -4661,7 +4661,7 @@ fn lsp_edited_elaborators_run_their_current_code() {
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -4687,7 +4687,7 @@ fn lsp_elaborators_of_the_end_of_the_file_run_after_each_edit() {
     cmd.args(["-B", "tests/fixtures/lsp_end_of_file.py"]).arg(&leap).arg(&project)
         .env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET").env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAP_BUILD_ERROR_FD").env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
     let out = run_fixture_command(&mut cmd);
     assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -5012,7 +5012,7 @@ end AppHelper
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5054,7 +5054,7 @@ fn lsp_tactic_binders_match_stock() {
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5138,7 +5138,7 @@ end IleanTest
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5179,7 +5179,7 @@ fn lsp_code_actions_match_stock() {
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5220,7 +5220,7 @@ fn lsp_diagnostics_and_nav_match_stock() {
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5262,7 +5262,7 @@ fn lsp_inlay_hints_match_stock() {
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5360,7 +5360,7 @@ end RenameNs
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5403,7 +5403,7 @@ fn lsp_viewport_streaming_match_stock() {
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5497,7 +5497,7 @@ name = \"Main\"
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -5536,7 +5536,7 @@ name = \"Main\"
         .env("LEAP_BUILD_CACHE", run_cache())
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");

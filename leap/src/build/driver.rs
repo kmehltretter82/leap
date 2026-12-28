@@ -1422,14 +1422,15 @@ fn build_with(
         cx.supervised = recovery.active();
         let track_lane_mem = std::env::var_os("LEAP_PROFILE_BUILD").is_some() || !matches!(inputs, super::Inputs::Plan { .. });
         memory = track_lane_mem.then(|| super::memory::Tracker::start_after_fork(&lane_out));
-        // The zygote's kernel worker stays the zygote's: close its inherited pipe fds in this lane
-        // and connect to the session the zygote opened on that worker.
+        // The zygote's kernel worker stays the zygote's: close its inherited pipe/control fds in this lane
+        // and adopt the pre-connected session socketpair the zygote opened on that worker.
         if let Some(zygote_kernel) = cx.e.m.kernel.take() {
             let worker_pid = zygote_kernel.worker_pid().expect("the zygote kernel's PID");
+            let cancel = zygote_kernel.cancel_pipe();
             zygote_kernel.close_inherited_in_fork();
             let kernel_start = crate::instr::count_with_workers();
-            let name = std::env::var("LEAP_BUILD_KERNEL").expect("the lane's kernel worker");
-            match crate::kernel::worker::BuildKernel::connect(&name, worker_pid) {
+            let stream = super::recovery::take_lane_kernel_stream().expect("the lane's kernel stream");
+            match crate::kernel::worker::BuildKernel::from_stream(stream, worker_pid, cancel) {
                 Ok(mut kernel) => {
                     let extra = std::mem::take(&mut cx.e.m.kernel_lane_extra);
                     for (native, at, from_cache) in extra {

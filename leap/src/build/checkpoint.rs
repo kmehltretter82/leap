@@ -3346,7 +3346,7 @@ impl<'a> Zygote<'a> {
         };
 
         struct Prepared {
-            sock_name: String,
+            stream: std::os::unix::net::UnixStream,
             worker_pid: u32,
             extra_imports: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)>,
             native: crate::kernel::worker::NativeModule,
@@ -3367,12 +3367,11 @@ impl<'a> Zygote<'a> {
                 crate::kernel::worker::Provenance::Source
             };
             self.kernels += 1;
-            let sock_name = format!("leap-repack-{}-{k}-{}", std::process::id(), self.kernels);
-            let (ep, frozen_count) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&sock_name, threads))
+            let (ep, frozen_count, stream) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(threads))
                 .expect("repack uses live kernel")
                 .unwrap_or_else(|e| panic!("{module}: open kernel repack session: {e}"));
             let extra_imports = self.extra_imports_for(&[k], frozen_count);
-            prepared.push(Prepared { sock_name, worker_pid: ep.pid(), extra_imports, native, provenance, skip_indices });
+            prepared.push(Prepared { stream, worker_pid: ep.pid(), extra_imports, native, provenance, skip_indices });
         }
 
         let results: Vec<Result<crate::kernel::worker::RepackSession, String>> = if wave.len() == 1 {
@@ -3381,14 +3380,15 @@ impl<'a> Zygote<'a> {
             let bytes = artifact.section_lazy(Section::Constants)
                 .unwrap_or_else(|e| panic!("{}: {e}", self.layout.names[wave[0].k]));
             let packet = encode_repack_packet(bytes, artifact.header.origin, &p.skip_indices);
-            vec![crate::kernel::worker::BuildKernel::start_repack_session(&p.sock_name, p.worker_pid, &p.extra_imports, p.native, packet, p.provenance)]
+            vec![crate::kernel::worker::BuildKernel::start_repack_session(p.stream, p.worker_pid, &p.extra_imports, p.native, packet, p.provenance)]
         } else {
             let workers = cores.min(8).min(wave.len());
             let mut out: Vec<Option<Result<crate::kernel::worker::RepackSession, String>>> = (0..wave.len()).map(|_| None).collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let out_mutex = std::sync::Mutex::new(&mut out);
+            let prep_slots: Vec<std::sync::Mutex<Option<Prepared>>> = prepared.into_iter().map(|p| std::sync::Mutex::new(Some(p))).collect();
             let wave_ref = &wave;
-            let prep_ref = &prepared;
+            let prep_ref = &prep_slots;
             let names_ref = &self.layout.names;
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(workers);
@@ -3400,13 +3400,13 @@ impl<'a> Zygote<'a> {
                         if i >= wave_ref.len() {
                             return;
                         }
-                        let p = &prep_ref[i];
+                        let p = prep_ref[i].lock().unwrap().take().expect("repack prepared slot");
                         let artifact = wave_ref[i].prefetched.artifact();
                         let bytes = artifact.section_lazy(Section::Constants)
                             .unwrap_or_else(|e| panic!("{}: {e}", names_ref[wave_ref[i].k]));
                         let packet = encode_repack_packet(bytes, artifact.header.origin, &p.skip_indices);
                         let res = crate::kernel::worker::BuildKernel::start_repack_session(
-                            &p.sock_name, p.worker_pid, &p.extra_imports, p.native.clone(), packet, p.provenance,
+                            p.stream, p.worker_pid, &p.extra_imports, p.native, packet, p.provenance,
                         );
                         out_mutex.lock().unwrap()[i] = Some(res);
                     }));
@@ -5539,7 +5539,7 @@ impl<'a> Zygote<'a> {
         }
     }
 
-    pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<(String, crate::kernel::worker::EndpointId)>, String> {
+    pub(super) fn fork_kernel(&mut self, lane: usize, threads: usize) -> Result<Option<(std::os::unix::net::UnixStream, crate::kernel::worker::EndpointId)>, String> {
         for k in self.lane_modules[lane].clone() { self.settle_waiting(k); }
         // Each checker owns a separate term store. On short source files the batches
         // are small, so budget one store per 32 KiB of input, up to the idle cores.
@@ -5557,12 +5557,11 @@ impl<'a> Zygote<'a> {
         self.maybe_publish_frozen(16);
         self.cx.e.m.kernel_lane_extra.clear();
         self.kernels += 1;
-        let name = format!("leap-kernel-{}-{lane}-{}", std::process::id(), self.kernels);
-        let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(&name, threads)) else { return Ok(None) };
-        let (session, frozen_count) = forked.map_err(|e| format!("open a kernel session for lane {lane}: {e}"))?;
+        let Some(forked) = self.cx.e.m.with_live_kernel(|kernel| kernel.fork_async(threads)) else { return Ok(None) };
+        let (session, frozen_count, stream) = forked.map_err(|e| format!("open a kernel session for lane {lane}: {e}"))?;
         let committed: Vec<usize> = self.lane_modules[lane].iter().copied().filter(|&k| !self.cx.artifacts.waiting[k]).collect();
         self.cx.e.m.kernel_lane_extra = self.extra_imports_for(&committed, frozen_count);
-        Ok(Some((name, session)))
+        Ok(Some((stream, session)))
     }
 
     pub(super) fn clear_kernel_lane_extra(&mut self) {
