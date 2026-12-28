@@ -6859,14 +6859,14 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
         use crate::elab::{PrettyMode, PrettyOut};
         use crate::elab::command::ParserEffect;
         let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
+        // If a forwarded Lean command already applied parser effects to `self.fe` (`journal.is_some()`),
+        // `self.fe` may hold scopes from a forwarded command that a saved environment does not see; fall back to Lean.
+        if self.journal.is_some() {
+            return None;
+        }
         let scope = if e.effects.parser.is_empty() {
             self.fe.scope().clone()
         } else {
-            // If a forwarded Lean command already applied parser effects to `self.fe` (`journal.is_some()`),
-            // `e.effects.parser` is no longer a clean suffix of `self.fe`; fall back to Lean.
-            if self.journal.is_some() {
-                return None;
-            }
             let mut ops = Vec::with_capacity(e.effects.parser.len());
             for p in &e.effects.parser {
                 match *p {
