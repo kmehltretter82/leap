@@ -4131,7 +4131,10 @@ fn bind_constants<C: Core>(rt: &mut Rt<H<C>>, names: impl ExactSizeIterator<Item
         return Ok(None);
     }
     let parent = state_epoch(rt, state);
-    let names: Vec<(Name, bool)> = names.collect();
+    // Every environment sees a constant without a binding, such as one that a child's proof realized: a replay does not
+    // give it one, which the environments of before the replay would not see.
+    let names: Vec<(Name, bool)> = names.filter(|&(n, owns)| owns || rt.host.exts.added_at.get(&n.0).is_some()
+        || state.with_value(rt, |st| constants_ref(Env::lean(st.env()).constants()).bindings.get(&n.0).is_some())).collect();
     // The environment has them already (the native elaborator put them there for the same Lean code), at the
     // epochs of their bindings.
     let exts = &rt.host.exts;
