@@ -53,6 +53,15 @@ impl Child {
         self.exited.wait_while(self.exit.lock().unwrap(), |s| s.is_none()).unwrap().unwrap().1
     }
 
+    pub fn wait_timeout(&self, dur: std::time::Duration) -> Option<Result<Exit, i32>> {
+        let guard = self.exit.lock().unwrap();
+        if let Some((_, exit)) = *guard {
+            return Some(exit);
+        }
+        let (guard, _) = self.exited.wait_timeout_while(guard, dur, |s| s.is_none()).unwrap();
+        guard.map(|(_, exit)| exit)
+    }
+
     pub fn try_wait(&self) -> Option<Result<Exit, i32>> {
         self.exit.lock().unwrap().map(|(_, exit)| exit)
     }

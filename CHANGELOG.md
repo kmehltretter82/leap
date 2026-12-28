@@ -10,6 +10,9 @@
 - The kernel can compare deeply nested applications of the same definition that used to hit the heartbeat limit in leap and pass in stock Lean (#1021).
 - When running a program through leap (`leap exe`, a launcher executable, or `lean --run`) in a terminal falls back to a long one-time dependency kernel replay, leap prints a short notice on stderr after two seconds instead of waiting silently (#1249).
 - A project of many thousands of modules builds within Linux's usual limit on the memory mappings of a process (`vm.max_map_count`), also with `LEAP_NO_REGION_PACK`. When leap cannot map a file or open a built module because of a limit of the system, on mappings, open files or memory, the build ends with an error that says what to do, and nothing is deleted from the cache (#1277).
+- `leap cache get` in a project that depends on Mathlib uses less time and memory: it no longer resolves each dependency on its own (#1330).
+- An executable no longer takes the native libraries of another package that has a module named like the executable's root, such as `Main` (#1344).
+- `leap cache get` refuses a downloaded package in which the entry of one module names the build of another (#1332).
 
 ## 4.37-0.16, 4.36-0.16
 
