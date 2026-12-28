@@ -13,8 +13,8 @@ use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::process::{Child, Command, Stdio};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
-pub(crate) enum Component { Str(String), Num(u64) }
-pub(crate) type WireName = Vec<Component>;
+pub(crate) enum Component<S> { Str(S), Num(u64) }
+pub(crate) type WireName = Vec<Component<String>>;
 
 /// Keep the dependency registry in its wire format. Forks, image loads and retries can
 /// forward a module's names without retaining a separate allocation per component.
@@ -45,9 +45,33 @@ impl HiddenNames {
 
     fn register(&self, input: &mut leap_kernel::parse::Input, module: u32) -> Result<(), String> {
         if self.is_empty() { return Ok(()); }
-        let names: Vec<WireName> = bincode::deserialize(&self.0).map_err(|e| format!("exported names for module {module}: {e}"))?;
-        let keys: Vec<_> = names.iter().map(|n| kernel_name(input, n)).collect();
+        let keys = self.intern(input, module)?;
         input.register_unexposed_defs(module, &keys).map_err(|e| e.to_string())
+    }
+
+    fn intern(&self, input: &mut leap_kernel::parse::Input, module: u32) -> Result<Vec<leap_kernel::term::Name>, String> {
+        // Finish validating the wire data before interning any component.
+        let names: Vec<Vec<Component<&str>>> = bincode::deserialize(&self.0)
+            .map_err(|e| format!("exported names for module {module}: {e}"))?;
+        // Adjacent exported names often share a namespace. Keep its handles only for this batch.
+        let mut path = vec![0];
+        let mut previous: &[Component<&str>] = &[];
+        let mut keys = Vec::with_capacity(names.len());
+        for name in &names {
+            let shared = previous.iter().zip(name).take_while(|(a, b)| a == b).count();
+            path.truncate(shared + 1);
+            let mut prefix = path[shared];
+            for part in &name[shared..] {
+                prefix = match part {
+                    Component::Str(s) => input.str_name(prefix, s),
+                    Component::Num(n) => input.num_name(prefix, (*n).into()),
+                };
+                path.push(prefix);
+            }
+            keys.push(prefix);
+            previous = name;
+        }
+        Ok(keys)
     }
 }
 
@@ -9684,6 +9708,41 @@ mod tests {
         for reply in &replies { send(&mut peer, reply).unwrap(); }
         let fd = client.as_raw_fd();
         (Worker::ready(None, Box::new(client.try_clone().unwrap()), Box::new(client), fd).unwrap(), peer)
+    }
+
+    #[test]
+    fn hidden_names_preserve_structural_paths_and_validate_before_interning() {
+        use Component::{Num, Str};
+        use leap_kernel::parse::Input;
+        let names: Vec<WireName> = vec![
+            vec![Str("a.b".into()), Num(4), Str("δ".into())],
+            vec![Str("a.b".into()), Num(4), Str("x".into())],
+            vec![Str("a.b".into()), Num(4)],
+            vec![Str("a.b".into()), Str("4".into())],
+            vec![Str("a".into()), Str("b".into())],
+            vec![Str("a".into()), Str("b".into())],
+            vec![], vec![Num(u64::MAX)], vec![Num(u64::MAX), Str(String::new())],
+        ];
+        let hidden = HiddenNames::from(names.clone());
+        let mut reference = Input::new(std::num::NonZeroUsize::MIN);
+        let expected: Vec<_> = names.iter().map(|name| kernel_name(&mut reference, name)).collect();
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        assert_eq!(hidden.intern(&mut input, 7).unwrap(), expected);
+        assert_eq!(input.name_count(), reference.name_count());
+        for (name, n) in names.iter().zip(expected) {
+            assert_eq!(kernel_name(&mut input, name), n);
+        }
+        let mut fresh = Input::new(std::num::NonZeroUsize::MIN);
+        let count = fresh.name_count();
+        HiddenNames::default().register(&mut fresh, 7).unwrap();
+        let encoded_empty = bincode::serialize(&Vec::<WireName>::new()).unwrap();
+        HiddenNames(encoded_empty.into()).register(&mut fresh, 7).unwrap();
+        for end in 1..hidden.0.len() {
+            let truncated = HiddenNames(hidden.0[..end].into());
+            let err = truncated.register(&mut fresh, 7).unwrap_err();
+            assert!(err.starts_with("exported names for module 7: "));
+            assert_eq!(fresh.name_count(), count);
+        }
     }
 
     fn hidden(name: &str) -> HiddenNames { vec![vec![Component::Str(name.into())]].into() }
