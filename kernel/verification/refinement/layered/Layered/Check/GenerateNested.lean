@@ -264,7 +264,7 @@ private theorem GenerationCheckInput.afterChecker {inp : parse.Input} {checks st
     (nodes : TermArenasExtend inp.t.scope en.t.scope) (levels : ArenaExtends inp.t.u.levels en.t.u.levels)
     (native : en.s.native = store.native) (key : en.s.verdict_known = store.verdict_known)
     (provenance : VerdictsFrom store checks inp.base_verdicts) :
-    GenerationCheckInput { inp with t := en.t } en.s rows := by
+    GenerationCheckInput { inp with t := en.t } (handback en.s) rows := by
   have finalEnv := entry.envOK.grow nodes entry.levelWF.mem outer.levels.mem levels
   have finalLive := entry.liveEnvOK.grow nodes entry.levelWF.mem outer.levels.mem levels
   have worldEq := engineWorld_eq_staticWorld rfl env ctx known
@@ -279,8 +279,8 @@ private theorem GenerationCheckInput.afterChecker {inp : parse.Input} {checks st
   · intro _
     have store := inv.toStoreInv
     rw [worldEq, env] at store
-    exact ⟨G, en.s.native, by simpa using store⟩
-  · rw [native, key]
+    exact ⟨G, en.s.native, store.handback⟩
+  · simp only [native, key]
     have held : HolderOK inp.t inp.env store.verdict_known store.native := by
       intro context h n hn
       rcases provenance n hn with ⟨hm, hk⟩ | ⟨hm, hk⟩

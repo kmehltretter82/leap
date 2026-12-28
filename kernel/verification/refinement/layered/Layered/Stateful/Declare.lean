@@ -6178,19 +6178,22 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
   have bq1 := bq.apps (by qmem) hq1
   obtain ⟨isType, -, run⟩ := bind_eq_ok run
   obtain ⟨⟨ck6, expected⟩, build, run⟩ := bind_eq_ok run
-  have ready : ∃ roots, QuotBuild rows ck ck6 roots ∧ d.ty ∈ roots := by
+  revert mkBound eqBound bq1 build run
+
+resume_proof quotientTypePhysicalFrame := by
+  have ready : ∃ roots, QuotBuild rows ck ck6 roots := by
     by_cases atType : isType = true
     · simp only [atType, ↓reduceIte] at build
       obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
       cases Result.ok_injective build
-      exact ⟨_, bq1.bind (by qmem) (by quot_vars) h, by qmem⟩
+      exact ⟨_, bq1.bind (by qmem) (by quot_vars) h⟩
     · simp only [atType] at build
       obtain ⟨isCtor, -, build⟩ := bind_eq_ok build
       by_cases atCtor : isCtor = true
       · simp only [atCtor, ↓reduceIte] at build
         obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
         cases Result.ok_injective build
-        exact ⟨_, bq1.bind (by qmem) (by quot_vars) h, by qmem⟩
+        exact ⟨_, bq1.bind (by qmem) (by quot_vars) h⟩
       · simp only [atCtor] at build
         obtain ⟨isLift, hLift, build⟩ := bind_eq_ok build
         by_cases atLift : isLift = true
@@ -6224,7 +6227,7 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
           have bx := bH1.local_ (by qmem) hx
           obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
           cases Result.ok_injective build
-          exact ⟨_, bx.bind (by qmem) (by quot_vars) h, by qmem⟩
+          exact ⟨_, bx.bind (by qmem) (by quot_vars) h⟩
         · simp only [atLift] at build
           obtain ⟨isInd, _, build⟩ := bind_eq_ok build
           obtain ⟨_, _, build⟩ := bind_eq_ok build
@@ -6250,11 +6253,11 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
           have bBx := bX1.app hBx
           obtain ⟨⟨_,_⟩, h, build⟩ := bind_eq_ok build
           cases Result.ok_injective build
-          exact ⟨_, bBx.bind (by qmem) (by quot_vars) h, by qmem⟩
+          exact ⟨_, bBx.bind (by qmem) (by quot_vars) h⟩
   clear * - ready run
 
 finish_proof quotientTypePhysicalFrame := by
-  obtain ⟨roots, ready, -⟩ := ready
+  obtain ⟨roots, ready⟩ := ready
   obtain ⟨sameShape, _, run⟩ := bind_eq_ok run
   cases sameShape with
   | false =>

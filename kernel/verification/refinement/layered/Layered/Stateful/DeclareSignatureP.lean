@@ -415,14 +415,14 @@ private noncomputable def bindLoop0WithBudget := check.Checker.bind_loop0
 private noncomputable def bindLoop1WithBudget := check.Checker.bind_loop1
 
 private theorem bind_loop0_budget
-    {self ev ctx st ps ls lbs li le lv scope unsafeFlag known cfgv str eager native wanted
-      depth inDepth limit budget adm whnf trial trials threshold region fps keys closures probe aborted failure gadgets lam first last first1 last1 lo} :
+    {self ev ctx st ps ls lbs li le lv scope unsafeFlag known cfgv str eager native wideInference wideRemaining wanted
+      depth inDepth limit budget adm whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure gadgets lam first last first1 last1 lo} :
     ∀ iter t body out,
       check.Checker.bind_loop0 self iter t ev ctx st ps ls lbs li le lv scope unsafeFlag known cfgv str
-        eager native wanted depth inDepth limit budget adm whnf trial trials threshold region fps keys closures probe aborted failure
+        eager native wideInference wideRemaining wanted depth inDepth limit budget adm whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
         gadgets body lam first last first1 last1 lo = Result.ok out →
       ∀ newBudget, bindLoop0WithBudget (withBudget self newBudget) iter t ev ctx st ps ls lbs li le lv
-        scope unsafeFlag known cfgv str eager native wanted depth inDepth limit newBudget adm whnf trial trials threshold region fps keys closures
+        scope unsafeFlag known cfgv str eager native wideInference wideRemaining wanted depth inDepth limit newBudget adm whnf trial trials threshold region fps keys closures poolProbes retry
         probe aborted failure gadgets body lam first last first1 last1 lo = Result.ok out := by
   partial_induct check.Checker.bind_loop0
   intro loop ih iter t body out call newBudget
@@ -437,14 +437,14 @@ private theorem bind_loop0_budget
 
 
 private theorem bind_loop1_budget
-    {self ev ctx st ps ls lbs li le lv scope unsafeFlag known cfgv str eager native wanted
-      depth inDepth limit budget adm whnf trial trials threshold region fps keys closures probe aborted failure  lam } :
+    {self ev ctx st ps ls lbs li le lv scope unsafeFlag known cfgv str eager native wideInference wideRemaining wanted
+      depth inDepth limit budget adm whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure  lam } :
     ∀ iter t body out,
       check.Checker.bind_loop1 self iter t ev ctx st ps ls lbs li le lv scope unsafeFlag known cfgv str
-        eager native wanted depth inDepth limit budget adm whnf trial trials threshold region fps keys closures probe aborted failure
+        eager native wideInference wideRemaining wanted depth inDepth limit budget adm whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
          body lam  = Result.ok out →
       ∀ newBudget, bindLoop1WithBudget (withBudget self newBudget) iter t ev ctx st ps ls lbs li le lv
-        scope unsafeFlag known cfgv str eager native wanted depth inDepth limit newBudget adm whnf trial trials threshold region fps keys closures
+        scope unsafeFlag known cfgv str eager native wideInference wideRemaining wanted depth inDepth limit newBudget adm whnf trial trials threshold region fps keys closures poolProbes retry
         probe aborted failure  body lam  = Result.ok out := by
   partial_induct check.Checker.bind_loop1
   intro loop ih iter t body out call newBudget
@@ -460,14 +460,14 @@ private theorem bind_loop1_budget
 private noncomputable def consecutiveLoopWithBudget := check.Checker.consecutive_loop
 
 private theorem consecutive_loop_budget
-    {self vars t st ps ls lbs li le lv scope unsafeFlag known cfgv str eager native wanted
-      depth inDepth limit budget adm whnf trial trials threshold region fps keys closures probe aborted failure gadgets} :
+    {self vars t st ps ls lbs li le lv scope unsafeFlag known cfgv str eager native wideInference wideRemaining wanted
+      depth inDepth limit budget adm whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure gadgets} :
     ∀ index out,
       check.Checker.consecutive_loop self vars t st ps ls lbs li le lv scope unsafeFlag known cfgv str
-        eager native wanted depth inDepth limit budget adm whnf trial trials threshold region fps keys closures probe aborted failure
+        eager native wideInference wideRemaining wanted depth inDepth limit budget adm whnf trial trials threshold region fps keys closures poolProbes retry probe aborted failure
         gadgets index = Result.ok out →
       ∀ newBudget, consecutiveLoopWithBudget (withBudget self newBudget) vars t st ps ls lbs li le lv
-        scope unsafeFlag known cfgv str eager native wanted depth inDepth limit newBudget adm whnf trial trials threshold region fps keys closures
+        scope unsafeFlag known cfgv str eager native wideInference wideRemaining wanted depth inDepth limit newBudget adm whnf trial trials threshold region fps keys closures poolProbes retry
         probe aborted failure gadgets index = Result.ok out := by
   partial_induct check.Checker.consecutive_loop
   intro loop ih index out call newBudget

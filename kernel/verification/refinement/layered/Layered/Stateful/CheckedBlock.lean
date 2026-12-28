@@ -1079,10 +1079,7 @@ private theorem nestedWF_grow_bounds {a b : parse.Input} {nst : inductive.Nested
 private theorem reset_keeping_verdicts_universes {st st' : nbe.Store}
     (h : nbe.Store.reset_keeping_verdicts st = .ok st') :
     ArenaWF st'.u.levels ∧ Layered.Nbe.LevelMapFlatOK st'.u := by
-  unfold nbe.Store.reset_keeping_verdicts at h
-  obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-  obtain ⟨fresh, hfresh, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-  cases Result.ok_injective h
+  obtain ⟨fresh, hfresh, rfl⟩ := (Layered.Check.reset_keeping_verdicts_spec h).1
   have hu0 := Layered.Stateful.EvalPollSim.store_default_universes hfresh
   exact ⟨(Layered.Nbe.Physical.universes_default_spec hu0).1.mem, Layered.Nbe.universes_default_uFlat hu0⟩
 

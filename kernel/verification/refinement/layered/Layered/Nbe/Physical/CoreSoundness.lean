@@ -149,6 +149,8 @@ theorem core_body_step (W : World)
   projection_type_loop0 := projection_type_loop0_step hc
   projection_type_loop0_0 := projection_type_loop0_loop0_step hc
   infer_c := infer_c_step hc
+  infer_wide := infer_wide_step hc
+  infer_wide_c := infer_wide_c_step hc
   infer_c1 := infer_c1_step hc
   infer_c2 := infer_c2_step hc
   infer_compound_loop0 := infer_compound_loop0_step hc

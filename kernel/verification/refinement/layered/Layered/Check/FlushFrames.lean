@@ -581,25 +581,43 @@ theorem retire_snapshot_framing {ev ev' : env.Environment} {lease : env.Snapshot
   obtain ⟨hkb, _, hlk, hck⟩ := arena_retire_ok ha1
   exact ⟨rfl, rfl, rfl, rfl, hnb, hkb, hln, hlk, hcn, hck⟩
 
-/-- `pooled_store` pops the pool's last store, or seeds a fresh store with a copy of the base verdicts when
-the pool is empty; it changes nothing else. -/
+/-- A fresh worker store clones the native verdicts in the supplied image. -/
+theorem pooled_fresh_frame {image : alloc.sync.Arc (nbe.Known × NativeVerdicts)} {s : nbe.Store}
+    (run : nbe.Store.pooled none image = Result.ok s) :
+    ∃ prior, s = { prior with seed := some image } ∧
+      ∃ hm, std.collections.hash.map.HashMap.Insts.CoreCloneClone.clone core.clone.CloneU32
+        core.clone.CloneBool rustc_hash.FxBuildHasher.Insts.CoreCloneClone core.clone.CloneGlobal
+        image.2 = Result.ok hm ∧ nbe.Store.with_verdicts image.1 hm = Result.ok prior := by
+  unfold nbe.Store.pooled at run
+  obtain ⟨prior, init, run⟩ := bind_eq_ok run
+  refine ⟨prior, (Result.ok_injective run).symm, ?_⟩
+  simp only [core.option.Option.unwrap_or_else,
+    nbe.Store.pooled.closure.Insts.CoreOpsFunctionFnOnceTupleStore.call_once,
+    lift, alloc.sync.Arc.deref, bind_ok] at init
+  exact bind_eq_ok init
+
+/-- The selected store carries the input's seed, whether it came from the pool or
+was freshly allocated with a clone of the image verdicts. -/
 theorem pooled_store_frame {inp rest : parse.Input} {s : nbe.Store} (h : inp.pooled_store = Result.ok (s, rest)) :
     rest = { inp with stores := rest.stores } ∧ rest.stores.val = inp.stores.val.dropLast ∧
-      (s ∈ inp.stores.val ∨ ∃ hm, std.collections.hash.map.HashMap.Insts.CoreCloneClone.clone core.clone.CloneU32
+      ∃ prior, s = { prior with seed := some inp.base_verdicts } ∧
+      (prior ∈ inp.stores.val ∨ ∃ hm, std.collections.hash.map.HashMap.Insts.CoreCloneClone.clone core.clone.CloneU32
         core.clone.CloneBool rustc_hash.FxBuildHasher.Insts.CoreCloneClone core.clone.CloneGlobal
-        inp.base_verdicts.2 = Result.ok hm ∧ nbe.Store.with_verdicts inp.base_verdicts.1 hm = Result.ok s) := by
+        inp.base_verdicts.2 = Result.ok hm ∧ nbe.Store.with_verdicts inp.base_verdicts.1 hm = Result.ok prior) := by
   unfold parse.Input.pooled_store at h
   obtain ⟨⟨o, v⟩, hpop, h⟩ := bind_eq_ok h
   obtain ⟨hv, ho⟩ := vec_pop_last hpop
+  obtain ⟨_, cloned, h⟩ := bind_eq_ok h
+  cases Result.ok_injective cloned
+  obtain ⟨_, pooled, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  refine ⟨rfl, hv, ?_⟩
   cases o with
   | none =>
-    obtain ⟨hm, hclone, h⟩ := bind_eq_ok h
-    obtain ⟨st, hst, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    exact ⟨rfl, hv, .inr ⟨hm, hclone, hst⟩⟩
+    obtain ⟨prior, eq, fresh⟩ := pooled_fresh_frame pooled
+    exact ⟨prior, eq, .inr fresh⟩
   | some st =>
-    cases Result.ok_injective h
-    exact ⟨rfl, hv, .inl (List.mem_of_getLast? ho.symm)⟩
-
+    simp only [nbe.Store.pooled, core.option.Option.unwrap_or_else, bind_ok] at pooled
+    exact ⟨st, (Result.ok_injective pooled).symm, .inl (List.mem_of_getLast? ho.symm)⟩
 
 end Layered.Check

@@ -293,3 +293,13 @@ mod tests {
     }
 
 }
+
+#[test]
+fn retry_distinguishes_frame_exhaustion_from_other_memory_errors() {
+    let error = Error::Unsupported(crate::error::Diagnostic::resource(
+        KernelException::ExcessiveMemory,
+        "excessive memory consumption detected",
+    ));
+    assert!(!retry_limit(&error, false));
+    assert!(retry_limit(&error, true));
+}

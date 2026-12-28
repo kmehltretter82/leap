@@ -2020,7 +2020,7 @@ theorem inputDefaultFingerprints {threads : NonZeroUsize} {init : parse.Input}
     (made : parse.Input.new threads = .ok init) :
     declaration.identical.Fingerprints.Insts.CoreDefaultDefault.default = .ok init.fingerprints := by
   unfold parse.Input.new at made
-  iterate 16 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
+  iterate 17 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨f, hf, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   cases Result.ok_injective made
@@ -2030,7 +2030,7 @@ theorem inputDefaultViews {threads : NonZeroUsize} {init : parse.Input}
     (made : parse.Input.new threads = .ok init) :
     parse.views.ModuleViews.Insts.CoreDefaultDefault.default = .ok init.views := by
   unfold parse.Input.new at made
-  iterate 16 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
+  iterate 17 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨views, hv, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   cases Result.ok_injective made
@@ -2041,7 +2041,7 @@ theorem inputDefaultViews {threads : NonZeroUsize} {init : parse.Input}
 theorem inputCliqueAndDeps {threads : NonZeroUsize} {init : parse.Input}
     (hnew : parse.Input.new threads = .ok init) : init.clique = none ∧ DepClosed init := by
   unfold parse.Input.new at hnew
-  iterate 10 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
+  iterate 11 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   obtain ⟨nm, hnm, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   iterate 7 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   cases Result.ok_injective hnew
@@ -2547,7 +2547,7 @@ theorem repCaches_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Inp
     have ⟨hspF, hdpEmpty⟩ : init.string_package = false ∧ init.dependencies.pages.val = [] := by
       have hn := hnew
       unfold parse.Input.new at hn
-      iterate 10 obtain ⟨_, _, hn⟩ := bind_eq_ok hn
+      iterate 11 obtain ⟨_, _, hn⟩ := bind_eq_ok hn
       obtain ⟨memo, hm, hn⟩ := bind_eq_ok hn
       iterate 7 obtain ⟨_, _, hn⟩ := bind_eq_ok hn
       cases Result.ok_injective hn
@@ -37469,11 +37469,11 @@ private theorem freeze_base_share_strs {o : Option InputId} {b out : storage.Bas
 
 private theorem freeze_base_share_level {o : Option InputId} {b out : storage.Base level_ast.Univ}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_4 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_5 b) q out rest) :
     ∃ bSrc, storage.Base.share b = .ok bSrc ∧ BaseSamePages bSrc out := by
   freeze_replay_base_share using
-    Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body and
-    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i753219589.LeapRefinement.Host.Twin.Bodies.L006_4.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.share.i3373905221.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body and
+    Leap.Host.Twin.Body.Kernel.storage.page_cache.Pages.share.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPages.call_once.i753219589.LeapRefinement.Host.Twin.Bodies.L006_5.eq_body
 
 private theorem freeze_base_share_name_L000_0 {o : Option InputId} {b out : storage.Base (alloc.sync.Arc Str)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
@@ -38470,6 +38470,8 @@ theorem thaw_body_before_refresh {fr : snapshot.thaw.Frozen} {k : Model.FrozenK}
   obtain ⟨fr25, hfr25, run⟩ := body_bind_lift_ok run
   have hfr25Eq : fr25 = fr := (Result.ok_injective hfr25).symm; subst fr25
   obtain ⟨verd, hverdict, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, arc, run⟩ := body_bind_lift_ok run
+  cases Result.ok_injective arc
   let frOut : snapshot.thaw.Frozen :=
     { fr with
       storage :=
@@ -38606,6 +38608,7 @@ private theorem thawSeedFields {threads : NonZeroUsize} {init : parse.Input}
   unfold parse.Input.new at call
   iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨package, hp, call⟩ := bind_eq_ok call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨ctx, hc, call⟩ := bind_eq_ok call
   obtain ⟨arc, ha, call⟩ := bind_eq_ok call
@@ -43699,7 +43702,7 @@ private theorem loadedHintFields {all : Slice U8} {d : Directory} {img : flat.Im
 private theorem freshOwnerMapOK {init : parse.Input} {threads : NonZeroUsize}
     (call : parse.Input.new threads = .ok init) : OwnerMapOK init.views.owners := by
   unfold parse.Input.new at call
-  iterate 16 obtain ⟨_, _, call⟩ := bind_eq_ok call
+  iterate 17 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨views, madeViews, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
@@ -45335,7 +45338,7 @@ theorem from_image_sim (w64 : System.Platform.numBits = 64)
     have rootFalse : init.root = false := by
       have made := hi
       unfold parse.Input.new at made
-      iterate 18 obtain ⟨_, _, made⟩ := bind_eq_ok made
+      iterate 19 obtain ⟨_, _, made⟩ := bind_eq_ok made
       cases Result.ok_injective made
       rfl
     exact ⟨init, ctx, gen, hi, rfl, rootFalse, EnvJournaled.nil
@@ -50491,6 +50494,9 @@ private theorem bootstrapInputSeedFields {threads : NonZeroUsize} {init : parse.
   iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨package, hp, call⟩ := bind_eq_ok call
   obtain ⟨base, hb, call⟩ := bind_eq_ok call
+  obtain ⟨_, seed, call⟩ := bind_eq_ok call
+  simp only [lift, alloc.sync.Arc.new] at seed
+  cases Result.ok_injective seed
   obtain ⟨ctx, hc, call⟩ := bind_eq_ok call
   obtain ⟨arc, ha, call⟩ := bind_eq_ok call
   obtain ⟨memo, hm, call⟩ := bind_eq_ok call
