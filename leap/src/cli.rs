@@ -10707,12 +10707,11 @@ fn run_build_streaming(
     check_received_signal();
     prepare_managed_child(build);
     let log_file = std::fs::File::create(log_path).unwrap_or_else(|e| fail(&format!("{}: {e}", log_path.display())));
-    let errors = crate::build::output::Errors::for_build(build).unwrap_or_else(|e| fail(&format!("open abstract Unix socket for build diagnostics: {e}")));
-    let mut child = build
+    build
         .stdout(log_file.try_clone().expect("the build's log"))
-        .stderr(log_file)
-        .spawn()
-        .expect("run the build");
+        .stderr(log_file);
+    let (errors, mut child) = crate::build::output::Errors::spawn_build(build)
+        .unwrap_or_else(|e| fail(&format!("run the build: {e}")));
     let mut guard = ActiveChildGuard::arm(child.id());
 
     let plan_warnings: rustc_hash::FxHashMap<&str, &[String]> = stream_warnings
@@ -13245,11 +13244,10 @@ fn quiet_build_with_poll(
     for v in crate::build::recovery::LANE_VARIABLES { build.env_remove(v); }
     build.env("LEAP_BUILD_LANES", "1");
     let log_file = std::fs::File::create(log).map_err(|e| format!("{}: {e}", log.display()))?;
-    let errors = crate::build::output::Errors::for_build(build).map_err(|e| format!("open abstract Unix socket for build diagnostics: {e}"))?;
-    let mut child = build
+    build
         .stdout(log_file.try_clone().map_err(|e| format!("{}: {e}", log.display()))?)
-        .stderr(log_file)
-        .spawn()
+        .stderr(log_file);
+    let (errors, mut child) = crate::build::output::Errors::spawn_build(build)
         .map_err(|e| format!("run the build: {e}"))?;
     let mut stdin = child.stdin.take();
     let mut guard = ActiveChildGuard::arm(child.id());

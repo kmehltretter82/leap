@@ -3,7 +3,8 @@
 //! (the parser graph walked as Lean's combinator parenthesizers walk it), collecting for each Pratt parser call the
 //! precedences that decide whether its syntax is parenthesized.
 use crate::name::{Name, Names};
-use crate::parse::engine::{Graph, P, Pid};
+use crate::parse::engine::{Graph, Pid};
+use crate::parse::flat_parsers::PView;
 use crate::parse::parsers::{Parsers, Src};
 use crate::parse::stx::{Info, Stx};
 use crate::syntax::Pre;
@@ -23,12 +24,20 @@ fn err<T>(m: impl Into<String>) -> R<T> {
     Err(Fail::Error(m.into()))
 }
 
-/// `Syntax.Traverser`.
 #[derive(Clone)]
+struct Frame {
+    stx: Stx,
+    idx: usize,
+    /// Whether `stx` was modified relative to its own parent's child slot.
+    dirty: bool,
+}
+
+/// `Syntax.Traverser` with dirty-tracked copy-on-write so unmodified subtrees never reallocate their parent arrays.
 struct Trav {
     cur: Stx,
-    parents: Vec<Stx>,
-    idxs: Vec<usize>,
+    /// Whether `cur` was modified relative to `parents.last().stx.args()[idx]`.
+    cur_dirty: bool,
+    parents: Vec<Frame>,
 }
 
 fn set_arg(s: &Stx, i: usize, x: Stx) -> Stx {
@@ -43,40 +52,70 @@ fn set_arg(s: &Stx, i: usize, x: Stx) -> Stx {
 }
 
 impl Trav {
+    fn new(cur: Stx) -> Self {
+        Self { cur, cur_dirty: false, parents: Vec::new() }
+    }
+    fn mark_dirty(&mut self) {
+        self.cur_dirty = true;
+    }
+    fn flush_into_top(&mut self) {
+        if !self.cur_dirty {
+            return;
+        }
+        if let Some(frame) = self.parents.last_mut()
+            && frame.idx < frame.stx.args().len()
+        {
+            let cur = std::mem::replace(&mut self.cur, Stx::Missing);
+            frame.stx = set_arg(&frame.stx, frame.idx, cur);
+            frame.dirty = true;
+        }
+        self.cur_dirty = false;
+    }
     fn down(&mut self, i: usize) {
-        let n = self.cur.args().len();
+        let dirty = std::mem::replace(&mut self.cur_dirty, false);
         let parent = std::mem::replace(&mut self.cur, Stx::Missing);
-        if i < n {
+        if i < parent.args().len() {
             self.cur = parent.args()[i].clone();
         }
-        self.parents.push(parent);
-        self.idxs.push(i);
+        self.parents.push(Frame { stx: parent, idx: i, dirty });
     }
     fn up(&mut self) {
-        if let (Some(p), Some(i)) = (self.parents.pop(), self.idxs.pop()) {
+        if let Some(frame) = self.parents.pop() {
             let cur = std::mem::replace(&mut self.cur, Stx::Missing);
-            self.cur = if i < p.args().len() { set_arg(&p, i, cur) } else { p };
+            let child_dirty = std::mem::replace(&mut self.cur_dirty, false);
+            if child_dirty && frame.idx < frame.stx.args().len() {
+                self.cur = set_arg(&frame.stx, frame.idx, cur);
+                self.cur_dirty = true;
+            } else {
+                self.cur = frame.stx;
+                self.cur_dirty = frame.dirty;
+            }
         }
     }
     fn left(&mut self) {
-        if let Some(&i) = self.idxs.last() {
-            self.up();
-            self.down(i.saturating_sub(1));
+        if self.parents.is_empty() {
+            return;
         }
+        self.flush_into_top();
+        let frame = self.parents.last_mut().expect("non-empty parents");
+        frame.idx = frame.idx.saturating_sub(1);
+        self.cur = frame.stx.args().get(frame.idx).cloned().unwrap_or(Stx::Missing);
     }
     fn right(&mut self) {
-        if let Some(&i) = self.idxs.last() {
-            self.up();
-            self.down(i + 1);
+        if self.parents.is_empty() {
+            return;
         }
+        self.flush_into_top();
+        let frame = self.parents.last_mut().expect("non-empty parents");
+        frame.idx += 1;
+        self.cur = frame.stx.args().get(frame.idx).cloned().unwrap_or(Stx::Missing);
     }
     fn idx(&self) -> usize {
-        self.idxs.last().copied().unwrap_or(0)
+        self.parents.last().map_or(0, |f| f.idx)
     }
 }
 
 /// `Parenthesizer.State`.
-#[derive(Clone)]
 struct State {
     trav: Trav,
     cont_prec: Option<u32>,
@@ -168,6 +207,7 @@ pub struct Parenthesizer<'a, 'b, 'c> {
     /// The category of the Pratt parser call being parenthesized (`Context.cat`).
     cat: Name,
     allow_kind: &'c mut dyn FnMut(Name) -> bool,
+    hygiene_cache: Option<Stx>,
     st: State,
 }
 
@@ -179,15 +219,15 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
         allow_kind: &'c mut dyn FnMut(Name) -> bool,
     ) -> Parenthesizer<'a, 'b, 'c> {
         let k = KindIds::new(src.names_mut());
-        let st = State { trav: Trav { cur: Stx::Missing, parents: Vec::new(), idxs: Vec::new() }, cont_prec: None, cont_cat: Name::ANON, min_prec: None, trail_prec: None, trail_cat: Name::ANON, visited_token: false };
-        Parenthesizer { ps, src, cats: FxHashSet::default(), k, force_parens, cat: Name::ANON, allow_kind, st }
+        let st = State { trav: Trav::new(Stx::Missing), cont_prec: None, cont_cat: Name::ANON, min_prec: None, trail_prec: None, trail_cat: Name::ANON, visited_token: false };
+        Parenthesizer { ps, src, cats: FxHashSet::default(), k, force_parens, cat: Name::ANON, allow_kind, hygiene_cache: None, st }
     }
 
     /// `parenthesizeCategory cat stx`.
     pub fn parenthesize_category(&mut self, cat: Name, stx: &Stx) -> Result<Stx, String> {
-        self.st = State { trav: Trav { cur: stx.clone(), parents: Vec::new(), idxs: Vec::new() }, cont_prec: None, cont_cat: Name::ANON, min_prec: None, trail_prec: None, trail_cat: Name::ANON, visited_token: false };
+        self.st = State { trav: Trav::new(stx.clone()), cont_prec: None, cont_cat: Name::ANON, min_prec: None, trail_prec: None, trail_cat: Name::ANON, visited_token: false };
         match self.category(cat, 0) {
-            Ok(()) => Ok(self.st.trav.cur.clone()),
+            Ok(()) => Ok(std::mem::replace(&mut self.st.trav.cur, Stx::Missing)),
             Err(Fail::Backtrack) => Err("parenthesize: uncaught backtrack exception".into()),
             Err(Fail::Error(m)) => Err(m),
         }
@@ -247,10 +287,33 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
         Ok(())
     }
     fn orelse(&mut self, p1: impl FnOnce(&mut Self) -> R<()>, p2: impl FnOnce(&mut Self) -> R<()>) -> R<()> {
-        let saved = self.st.clone();
+        // `p1` only descends/ascends within its own subtrees (`visit_args`) and moves horizontally at the
+        // current depth, so `parents[..saved_len - 1]` is untouched; saving only `cur` and the top frame
+        // avoids cloning the ancestor stack on every `orelse`.
+        let saved_cur = self.st.trav.cur.clone();
+        let saved_cur_dirty = self.st.trav.cur_dirty;
+        let saved_len = self.st.trav.parents.len();
+        let saved_top = self.st.trav.parents.last().cloned();
+        let saved_cont_prec = self.st.cont_prec;
+        let saved_cont_cat = self.st.cont_cat;
+        let saved_min_prec = self.st.min_prec;
+        let saved_trail_prec = self.st.trail_prec;
+        let saved_trail_cat = self.st.trail_cat;
+        let saved_visited_token = self.st.visited_token;
         match p1(self) {
             Err(Fail::Backtrack) => {
-                self.st = saved;
+                self.st.trav.parents.truncate(saved_len);
+                if let (Some(slot), Some(top)) = (self.st.trav.parents.last_mut(), saved_top) {
+                    *slot = top;
+                }
+                self.st.trav.cur = saved_cur;
+                self.st.trav.cur_dirty = saved_cur_dirty;
+                self.st.cont_prec = saved_cont_prec;
+                self.st.cont_cat = saved_cont_cat;
+                self.st.min_prec = saved_min_prec;
+                self.st.trail_prec = saved_trail_prec;
+                self.st.trail_cat = saved_trail_cat;
+                self.st.visited_token = saved_visited_token;
                 p2(self)
             }
             r => r,
@@ -275,27 +338,26 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
                 return self.binder_default();
             }
         }
-        let node = self.g().node_owned(p);
-        match node {
-            P::Hole(n) => err(format!("parenthesizer of {} while it is being defined", self.names().display(n))),
-            P::Alias(q) => self.run(q),
-            P::AndThen(a, b) => {
+        match self.g().node_view(p) {
+            PView::Hole(n) => err(format!("parenthesizer of {} while it is being defined", self.names().display(n))),
+            PView::Alias(q) => self.run(q),
+            PView::AndThen(a, b) => {
                 self.run(b)?;
                 self.run(a)
             }
-            P::OrElse(a, b) => self.orelse_par(a, b),
-            P::Node(k, q) => {
+            PView::OrElse(a, b) => self.orelse_par(a, b),
+            PView::Node(k, q) => {
                 self.check_kind(k)?;
                 self.visit_args(|f| f.run(q))
             }
-            P::LeadingNode { kind, prec, p: q, .. } => {
+            PView::LeadingNode { kind, prec, p: q, .. } => {
                 self.check_kind(kind)?;
                 self.visit_args(|f| f.run(q))?;
                 self.add_prec_check(prec);
                 self.st.cont_prec = Some((MAX_PREC - 1).min(prec));
                 Ok(())
             }
-            P::TrailingNode { kind, prec, lhs_prec, p: q, .. } => {
+            PView::TrailingNode { kind, prec, lhs_prec, p: q, .. } => {
                 self.check_kind(kind)?;
                 self.visit_args(|f| {
                     f.run(q)?;
@@ -305,28 +367,28 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
                     f.category(cat, lhs_prec)
                 })
             }
-            P::TrailingNodeAux(k, q) => {
+            PView::TrailingNodeAux(k, q) => {
                 self.check_kind(k)?;
                 self.visit_args(|f| f.run(q))
             }
-            P::CheckPrec(prec) => {
+            PView::CheckPrec(prec) => {
                 self.add_prec_check(prec);
                 Ok(())
             }
-            P::Error(_) | P::ErrorAtSavedPos(..) | P::CheckLhsPrec(_) | P::SetLhsPrec(_) | P::Lookahead(_) | P::NotFollowedBy(..) | P::CheckWsBefore(_) | P::CheckNoWsBefore(_) => Ok(()),
-            P::CheckLinebreakBefore(_) | P::CheckColEq(_) | P::CheckColGe(_) | P::CheckColGt(_) | P::CheckLineEq(_) | P::CheckNoImmediateColon | P::Eoi | P::Skip | P::CheckStackTop(..) | P::Pp(_) => Ok(()),
-            P::WithPosition(q) | P::WithPositionAfterLinebreak(q) => {
+            PView::Error(_) | PView::ErrorAtSavedPos(..) | PView::CheckLhsPrec(_) | PView::SetLhsPrec(_) | PView::Lookahead(_) | PView::NotFollowedBy(..) | PView::CheckWsBefore(_) | PView::CheckNoWsBefore(_) => Ok(()),
+            PView::CheckLinebreakBefore(_) | PView::CheckColEq(_) | PView::CheckColGe(_) | PView::CheckColGt(_) | PView::CheckLineEq(_) | PView::CheckNoImmediateColon | PView::Eoi | PView::Skip | PView::CheckStackTop(..) | PView::Pp(_) => Ok(()),
+            PView::WithPosition(q) | PView::WithPositionAfterLinebreak(q) => {
                 self.st.cont_prec = None;
                 self.run(q)
             }
-            P::AddQuotDepth(_, q) | P::SuppressInsideQuot(q) | P::Atomic(q) | P::WithoutPosition(q) | P::WithForbidden(_, q) | P::WithoutForbidden(q) | P::WithCache(_, q) | P::WithResetCache(q) | P::SetExpected(_, q) | P::WithoutInfo(q) | P::WithForbiddens(_, q) | P::WithoutVerso(q) | P::WithOpen(q, _) | P::Recover(q, _) | P::Mk(q, _) | P::PpWrap(_, q) => self.run(q),
-            P::SepByIndent { inner, .. } => self.run(inner),
-            P::OptionalNoAntiquot(q) => self.visit_args(|f| f.run(q)),
-            P::ManyNoAntiquot(q) | P::Many1NoAntiquot(q) => self.many(q),
-            P::Many1Unbox(q) => {
+            PView::AddQuotDepth(_, q) | PView::SuppressInsideQuot(q) | PView::Atomic(q) | PView::WithoutPosition(q) | PView::WithForbidden(_, q) | PView::WithoutForbidden(q) | PView::WithCache(_, q) | PView::WithResetCache(q) | PView::SetExpected(_, q) | PView::WithoutInfo(q) | PView::WithForbiddens(_, q) | PView::WithoutVerso(q) | PView::WithOpen(q, _) | PView::Recover(q, _) | PView::Mk(q, _) | PView::PpWrap(_, q) => self.run(q),
+            PView::SepByIndent { inner, .. } => self.run(inner),
+            PView::OptionalNoAntiquot(q) => self.visit_args(|f| f.run(q)),
+            PView::ManyNoAntiquot(q) | PView::Many1NoAntiquot(q) => self.many(q),
+            PView::Many1Unbox(q) => {
                 if self.cur_kind_name() == self.k.null { self.many(q) } else { self.run(q) }
             }
-            P::SepByNoAntiquot { p: q, sep, .. } => {
+            PView::SepByNoAntiquot { p: q, sep, .. } => {
                 let n = self.cur().args().len();
                 self.visit_args(|f| {
                     for i in (0..n).rev() {
@@ -335,30 +397,31 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
                     Ok(())
                 })
             }
-            P::SymbolNoAntiquot(sym) | P::NonReservedSymbolNoAntiquot(sym, _) | P::DocCommentOpen(sym) => {
-                if self.is_token(&sym) { self.visit_token() } else { Err(Fail::Backtrack) }
+            PView::SymbolNoAntiquot(sym) | PView::NonReservedSymbolNoAntiquot(sym, _) | PView::DocCommentOpen(sym) => {
+                let ok = self.is_token(sym);
+                if ok { self.visit_token() } else { Err(Fail::Backtrack) }
             }
-            P::UnicodeSymbolNoAntiquot(pair) => {
-                let (sym, ascii) = &*pair;
-                if self.is_token(sym) || self.is_token(ascii) { self.visit_token() } else { Err(Fail::Backtrack) }
+            PView::UnicodeSymbolNoAntiquot(sym, ascii) => {
+                let ok = self.is_token(sym) || self.is_token(ascii);
+                if ok { self.visit_token() } else { Err(Fail::Backtrack) }
             }
-            P::Ch(..) | P::Lit(..) | P::HexnumNoAntiquot | P::FieldIdxFn | P::CommentBody | P::RawIdentNoAntiquot | P::IdentEq(_) => self.visit_token(),
-            P::IdentNoAntiquot => {
+            PView::Ch(..) | PView::Lit { .. } | PView::HexnumNoAntiquot | PView::FieldIdxFn | PView::CommentBody | PView::RawIdentNoAntiquot | PView::IdentEq(_) => self.visit_token(),
+            PView::IdentNoAntiquot => {
                 self.check_kind(self.k.ident)?;
                 self.visit_token()
             }
-            P::TokenWithAntiquot(q) => {
+            PView::TokenWithAntiquot(q) => {
                 if self.cur_kind_name() == self.k.token_antiquot { self.visit_args(|f| f.run(q)) } else { self.run(q) }
             }
-            P::HygieneInfoNoAntiquot(_) | P::PushNone => {
+            PView::HygieneInfoNoAntiquot(_) | PView::PushNone => {
                 self.st.trav.left();
                 Ok(())
             }
-            P::Category(cat, prec) => self.category(cat, prec),
-            P::WithAntiquot(anti, q, _) => {
+            PView::Category(cat, prec) => self.category(cat, prec),
+            PView::WithAntiquot(anti, q, _) => {
                 if self.cur_ends_with_antiquot() { self.orelse_par(anti, q) } else { self.run(q) }
             }
-            P::WithAntiquotSuffixSplice(_, q, suffix) => {
+            PView::WithAntiquotSuffixSplice(_, q, suffix) => {
                 if self.cur_ends_with_antiquot_suffix_splice() {
                     self.visit_args(|f| {
                         f.run(suffix)?;
@@ -368,7 +431,7 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
                     self.run(q)
                 }
             }
-            P::InterpolatedStr(q) => {
+            PView::InterpolatedStr(q) => {
                 let k = self.k.interpolated_str_lit;
                 let chunks: Vec<bool> = self.cur().args().iter().rev().map(|c| c.node_kind() == Some(k)).collect();
                 self.visit_args(|f| {
@@ -382,16 +445,20 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
                     Ok(())
                 })
             }
-            P::ParserOfStack(offset, _) => {
-                let (parent, idx) = (self.st.trav.parents.last().cloned(), self.st.trav.idxs.last().copied());
-                let (Some(parent), Some(idx)) = (parent, idx) else { return err("parserOfStack at the root") };
-                let stx = parent.args().get(idx.wrapping_sub(offset as usize)).cloned().unwrap_or(Stx::Missing);
-                let k = stx.node_kind().unwrap_or(Name::ANON);
+            PView::ParserOfStack(offset, _) => {
+                let Some(frame) = self.st.trav.parents.last() else { return err("parserOfStack at the root") };
+                let target = frame.idx.wrapping_sub(offset as usize);
+                let k = if target == frame.idx {
+                    self.st.trav.cur.node_kind()
+                } else {
+                    frame.stx.args().get(target).and_then(Stx::node_kind)
+                }
+                .unwrap_or(Name::ANON);
                 self.for_kind(k)
             }
-            P::IfVerso(_, q, _) => self.run(q),
-            P::Unsupported(n) => err(format!("no parenthesizer for the unsupported parser {}", self.names().display(n))),
-            P::Lean(_, n, _) => err(format!("the parenthesizer of the Lean parser {}", self.names().display(n))),
+            PView::IfVerso(_, q, _) => self.run(q),
+            PView::Unsupported(n) => err(format!("no parenthesizer for the unsupported parser {}", self.names().display(n))),
+            PView::Lean(_, n, _) => err(format!("the parenthesizer of the Lean parser {}", self.names().display(n))),
             other => err(format!("no parenthesizer for parser node {:?}", std::mem::discriminant(&other))),
         }
     }
@@ -551,6 +618,7 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
                 wrapped = wrapped.set_tail_info(Info::Orig { lead: pos, pos, trail, end });
             }
             self.st.trav.cur = wrapped;
+            self.st.trav.mark_dirty();
             self.st.trav.left();
             self.st.cont_prec = Some(MAX_PREC);
             self.st.cont_cat = cat;
@@ -598,6 +666,9 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
     /// The `hygieneInfo` of the parentheses `wrapParens` makes: the identifier of the quotation's context with
     /// the namespaces open where it is.
     fn hygiene_info(&mut self) -> Stx {
+        if let Some(cached) = &self.hygiene_cache {
+            return cached.clone();
+        }
         let n = {
             let names = self.src.names_mut();
             let at = names.str(Name::ANON, "_@");
@@ -606,7 +677,9 @@ impl<'a, 'b, 'c> Parenthesizer<'a, 'b, 'c> {
             names.num(h, 1)
         };
         let pre = ["Lean.PrettyPrinter.Parenthesizer.term", "Lean.Syntax.MonadTraverser", "Std.Format", "Lean.Parser", "Lean.Core"].iter().map(|s| Pre::Namespace(self.n(s))).collect();
-        Stx::node(self.k.hygiene_info, vec![Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, n, pre)])
+        let stx = Stx::node(self.k.hygiene_info, vec![Stx::Ident(Info::None, crate::parse::stx::IdentRaw::EMPTY, n, pre)]);
+        self.hygiene_cache = Some(stx.clone());
+        stx
     }
 
     /// `(tacticSeq| $stx)` as the tactic parentheses hold it.
