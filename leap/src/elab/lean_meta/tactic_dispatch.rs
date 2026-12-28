@@ -221,10 +221,11 @@ impl<C: Core> Elab<C> {
             return Ok(entries.clone());
         }
         let rt = &mut meta.rt;
-        let result = messages::run_frame(rt, &reference, lctx, &[], |rt, spec| {
+        // The answer is kept: whoever asks first takes no number.
+        let result = super::with_diagnostic_run(rt, |rt| messages::run_frame(rt, &reference, lctx, &[], |rt, spec| {
             let d = syntax::lean_name_owned(&mut rt.host, decl);
             lean_rt::calls::deprecated_args_of(rt, spec, d, lean_rt::typed::Erased)
-        }).map(|out| out.borrow().iter().map(|pair| {
+        })).map(|out| out.borrow().iter().map(|pair| {
             let new = pair.snd().get().map(|n| syntax::native_name_ref(&mut rt.host, n));
             (syntax::native_name_ref(&mut rt.host, pair.fst()), new)
         }).collect::<Vec<_>>());
