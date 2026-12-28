@@ -1012,7 +1012,7 @@ impl Meta {
             let mut count = 0usize;
             for &raw in copies {
                 let j = raw as usize;
-                if loaded.contains(modules.of_const(j)) {
+                if modules.holds_const(loaded, j) {
                     single = Some(j);
                     count += 1;
                     if count > 1 {
@@ -1025,7 +1025,7 @@ impl Meta {
             }
             let rank = modules.import_rank(m);
             self.select_loaded_copy(modules, loaded, Some(visible), &rank, copies)
-        } else if loaded.contains(modules.of_const(i)) {
+        } else if modules.holds_const(loaded, i) {
             Some(i)
         } else {
             None
@@ -1041,13 +1041,13 @@ impl Meta {
             return Some(i);
         };
         let Some(copies) = self.env.copies(n) else {
-            return loaded.contains(modules.of_const(i)).then_some(i);
+            return modules.holds_const(loaded, i).then_some(i);
         };
         let mut single = None;
         let mut count = 0usize;
         for &raw in copies {
             let j = raw as usize;
-            if loaded.contains(modules.of_const(j)) {
+            if modules.holds_const(loaded, j) {
                 single = Some(j);
                 count += 1;
                 if count > 1 {

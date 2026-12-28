@@ -2640,6 +2640,11 @@ impl Modules {
     pub fn of_const(&self, i: usize) -> u32 {
         self.of_const[i]
     }
+    /// Whether the module that has the `i`-th constant is one of `loaded`. No module has a constant yet that an
+    /// unpublished proof realized: its slot is outside the directory.
+    pub(crate) fn holds_const(&self, loaded: &ModuleSet, i: usize) -> bool {
+        self.of_const.get(i).is_some_and(|&m| loaded.contains(m))
+    }
     /// The owner and adopters whose loaded module data contains constant `i`. A private
     /// realization contributes to `const2ModIdx` only when the import loads its private part.
     pub fn holders<'a>(&'a self, v: Option<&'a ModuleSet>, i: usize) -> impl Iterator<Item = u32> + 'a {
