@@ -15,7 +15,7 @@ use crate::{name::Name, shared::Shared, syntax::Syntax};
 /// Lean environment. An editor restart has its own parser and kernel checkpoints.
 #[derive(Clone, Default)]
 pub struct CommandState {
-    roots: CommandRoots,
+    pub(super) roots: CommandRoots,
     pub(super) realized_by: Realizations,
 }
 
