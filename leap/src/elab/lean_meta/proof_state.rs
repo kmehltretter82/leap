@@ -28,7 +28,7 @@ lean_rt::proof_state! {
         command_heartbeats, arith_atom_zeta, in_example, command_records, command_exporting, pending_matcher,
         in_pattern, holes_as_synthetic_opaque, ignore_tc_failures, save_rec_app_syntax, suppress_elab_errors,
         incremental_by, tac_incremental, pattern_refinement, sorry_marker_decls, task_made,
-        realization_barriers, scheduled_proof, takes_up_code, module_marks, module_matchers, module_aux_lemmas;
+        realization_barriers, reused_at, scheduled_proof, takes_up_code, module_marks, module_matchers, module_aux_lemmas;
     fixed:
         proof_readers, k, project_options, in_file, command_aux_name_idx, environment_scopes, module_records,
         module_messages, parser_view, file_text, file_lines, parser_frontend, module, module_file, trace,

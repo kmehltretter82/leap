@@ -8355,7 +8355,7 @@ fn note_dropped_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, replays: &[Realiz
         let mut uses = |state: Ref<'_>| recorded_uses(rt, state).map(|uses| uses.into_iter().map(|(key, _)| key).collect::<Vec<_>>());
         let (old, new, there) = (uses(r.old_state.borrow())?, uses(r.new_state.borrow())?, uses(module.ref_handle())?);
         let made = new.len().saturating_sub(old.len());
-        super::note_dropped_uses(new[..made].iter().copied().filter(|key| !there.contains(key)), rt.elab().m.env.len());
+        super::note_dropped_uses(new[..made].iter().copied().filter(|key| !there.contains(key)), rt.elab().m.env().len());
     }
     Ok(())
 }
