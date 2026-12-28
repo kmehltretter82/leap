@@ -1317,7 +1317,7 @@ impl BuildKernel {
             let name = env.name_at(index);
             if let Some(candidate) = w.kept.unresolved.iter().position(|u| u.name == name) {
                 if w.kept.unresolved[candidate].constant.as_ref().is_some_and(|checked| same(st, env.at(st, index), checked)) {
-                    let entry = w.kept.unresolved.swap_remove(candidate);
+                    let entry = w.kept.unresolved.remove(candidate);
                     w.kept.bind(entry, Confirmed::At(index), &mut w.refused);
                     w.revision = Some(env.revision());
                 } else {
@@ -1338,7 +1338,7 @@ impl BuildKernel {
             if let Some(candidate) = w.kept.unresolved.iter().position(|u| u.name == name) {
                 let held = &w.kept.held[&index];
                 if w.kept.unresolved[candidate].constant.as_ref().is_some_and(|checked| same(st, held, checked)) {
-                    let entry = w.kept.unresolved.swap_remove(candidate);
+                    let entry = w.kept.unresolved.remove(candidate);
                     w.kept.bind(entry, Confirmed::Held(index), &mut w.refused);
                     w.revision = Some(env.revision());
                 } else {
@@ -1515,9 +1515,10 @@ impl BuildKernel {
         let view = Declarations::branch(env, w.branch.as_ref(), w.own_from);
         let mut found = false;
         for u in &w.kept.unresolved {
-            // Let submit settle a changed installation or a pending decide
-            // layer before relying on any check above it.
-            if u.kind == TentativeKind::Decide || u.checked_at != view.index_of(u.name) { return false; }
+            // Let submit settle a pending decide layer before relying on any
+            // check above it. A proof below stays as it is.
+            if u.kind == TentativeKind::Decide { break; }
+            if u.checked_at != view.index_of(u.name) { return false; }
             found |= u.kind == TentativeKind::Proof && u.name == name && u.checked_at == Some(index);
         }
         found
