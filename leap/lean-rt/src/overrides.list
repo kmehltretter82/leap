@@ -429,3 +429,4 @@ Lean.Meta.Tactic.BVDecide.External.runInterruptible as BvRunInterruptible
 Lean.PrettyPrinter.ppCategory as PrettyPrinterPpCategory
 Lean.PrettyPrinter.parenthesizeCategory as PrettyPrinterParenthesizeCategory
 Lean.PrettyPrinter.formatCategory as PrettyPrinterFormatCategory
+Lean.Parser.addBuiltinParser as AddBuiltinParser

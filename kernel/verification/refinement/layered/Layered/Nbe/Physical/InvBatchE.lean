@@ -831,35 +831,7 @@ theorem conv_loop_spec {W G Δ} {eager : Usize} {verdict : Bool} :
 theorem charge_probe_step_spec {W G Δ} {en en' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     (hinv : Inv W G Δ en) (h : nbe.Engine.charge_probe en = ok (r, en')) :
     EnginePost W G Δ en en' G := by
-  unfold nbe.Engine.charge_probe at h
-  obtain ⟨⟨r1, en1⟩, hhb, h⟩ := bind_eq_ok h
-  have hp1 := Inv.of_heartbeat hinv hhb
-  cases r1 with
-  | Err _ =>
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact hp1
-  | Ok _ =>
-    change (match en1.probe with
-      | none => ok (core.result.Result.Ok (), en1)
-      | some left => _) = ok (r, en') at h
-    cases hp : en1.probe with
-    | none =>
-      rw [hp] at h
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      exact hp1
-    | some left =>
-      rw [hp] at h
-      by_cases h0 : left = 0#u32
-      · simp only [h0, ↓reduceIte] at h
-        obtain ⟨d, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨f, en2⟩, hf, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have hpa := hp1.trans (hp1.inv.withProbeAborted (some 0#u32) true)
-        exact hpa.trans (EnginePost.of_fail hpa.inv hf)
-      · simp only [h0, ↓reduceIte] at h
-        obtain ⟨i, _, h⟩ := bind_eq_ok h
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        exact hp1.trans (hp1.inv.withProbe (some i))
+  exact hinv.of_charge_probe h
 
 theorem guarded_step_spec {T T2 : Type}
     {inst : core.ops.function.FnOnce T2 nbe.Engine ((core.result.Result T nbe.Fail) × nbe.Engine)}
@@ -1835,14 +1807,14 @@ private theorem absent_arguments_loop0_spec {W G Δ} {en : nbe.Engine}
       nbe.Engine.absent_arguments_loop0 en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
         en.known en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit
-        en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.pool_probes en.retry en.probe
+        en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.spine_search en.retry en.probe
         en.aborted en.failure body arity = ok (body', arity') →
       0 ≤ arity'.val ∧ arity'.val ≤ 64 ∧ LamsTo W val0 arity'.val.toNat body' := by
   have hP : ∀ (body : U32) (arity : I32) (res : U32 × I32),
       nbe.Engine.absent_arguments_loop0 en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
         en.known en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit
-        en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.pool_probes en.retry en.probe
+        en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.spine_search en.retry en.probe
         en.aborted en.failure body arity = ok res →
       0 ≤ arity.val → arity.val ≤ 64 →
       LamsTo W val0 arity.val.toNat body →
@@ -1928,7 +1900,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
       nbe.Engine.absent_arguments_loop1 en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
         en.known en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit
-        en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.pool_probes en.retry en.probe
+        en.budget en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.spine_search en.retry en.probe
         en.aborted en.failure n i5 v5 ty value hints b5 b6 o2 value body arity used ty1 absent iter i6
         en.packed en.extra en.decl_meta en.env = ok absent' →
       ∀ i < 64, absent'.val.testBit i = true → AbsentArg W n i := by
@@ -1942,14 +1914,14 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
       (fps : std.collections.hash.map.HashMap U64 Unit rustc_hash.FxBuildHasher alloc.alloc.Global)
       (keys : std.collections.hash.map.HashMap U32 U64 rustc_hash.FxBuildHasher alloc.alloc.Global)
       (closures : std.collections.hash.map.HashMap (Bool × U32 × nbe.EnvId × U32) nbe.V rustc_hash.FxBuildHasher alloc.alloc.Global)
-      (poolProbes : Bool) (retry : Option (nbe.V × nbe.V × U32)) (o1 : Option U32) (b4 : Bool)
+      (spineSearch : nbe.SpineSearch) (retry : Option (nbe.V × nbe.V × U32)) (o1 : Option U32) (b4 : Bool)
       (fo : Option nbe.Failure) (n0 i5 : U32) (v5 : alloc.vec.Vec U32) (ty0 val0 : U32) (h0 : env.Hints)
       (b5 b6 : Bool) (o2 : Option (alloc.sync.Arc env.Identity)) (val1 bd : U32)
       (ar : I32) (us : U64) (ty1 : U32) (absent : U64) (iter : core.ops.range.Range I32)
       (i6 : U64) (s1 : Slice scope_backend.PackedNode) (s2 : Slice (Array U32 2#usize))
       (s3 : Slice env.DeclMeta) (e1 : env.Environment) (absent' : U64),
       nbe.Engine.absent_arguments_loop1 en t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3
-        b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4 fo n0 i5 v5 ty0 val0 h0 b5 b6 o2 val1 bd ar us ty1 absent iter i6
+        b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4 fo n0 i5 v5 ty0 val0 h0 b5 b6 o2 val1 bd ar us ty1 absent iter i6
         s1 s2 s3 e1 = ok absent' →
       t = en.t → e = en.env → c = en.context → s = en.s → v = en.params →
       v1 = en.locals → v2 = en.local_binders → t1 = en.local_infer → t2 = en.local_eval →
@@ -1957,7 +1929,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
       o = en.string_expansion_supported → b1 = en.eager → mode = en.native → wideInference = en.wide_inference → wideRemaining = en.wide_remaining → wanted = en.wanted → i1 = en.d → i2 = en.depth →
       i3 = en.depth_limit → b2 = en.budget → a = en.admission → b3 = en.in_whnf →
       i4 = en.first_trial_env → v4 = en.trial_evals → threshold = en.region_at → region = en.region →
-      fps = en.dropped_whnf_fps → keys = en.region_subst_keys → closures = en.closures → poolProbes = en.pool_probes → retry = en.retry → o1 = en.probe → b4 = en.aborted →
+      fps = en.dropped_whnf_fps → keys = en.region_subst_keys → closures = en.closures → spineSearch = en.spine_search → retry = en.retry → o1 = en.probe → b4 = en.aborted →
       fo = en.failure → n0 = n → val0 = value → h0 = hints → val1 = value → bd = body → ar = arity → us = used →
       s1 = en.packed → s2 = en.extra → s3 = en.decl_meta → e1 = en.env →
       0 ≤ iter.start.val → iter.end = arity →
@@ -1965,7 +1937,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
       (∀ idx < 64, absent.val.testBit idx = true → AbsentArg W n idx) →
       ∀ idx < 64, absent'.val.testBit idx = true → AbsentArg W n idx := by
     partial_induct nbe.Engine.absent_arguments_loop1
-    · intro loop ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures poolProbes retry o1 b4
+    · intro loop ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4 v4 threshold region fps keys closures spineSearch retry o1 b4
         fo n0 i5 v5 ty0 val0 h0 b5 b6 o2 val1 bd ar us ty1 absent iter i6 s1 s2 s3 e1 absent'
         h ht he hc hs hv hv1 hv2 ht1 ht2 hv3 hi hb hk hcf ho hb1 hmode hwide hremaining hwanted hi1 hi2 hi3 hb2 ha hb3
         hi4 hv4 hth hreg hfps hkeys hclosures hpool hretry ho1 hb4 hfo hn0 hval0 hh0 hval1 hbd har hus hs1 hs2 hs3 he1
@@ -2066,7 +2038,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
               exact ih en.t en.env en.context en.s en.params en.locals en.local_binders
                 en.local_infer en.local_eval en.local_values en.scope en.unsafe_ en.known
                 en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit en.budget
-                en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.pool_probes en.retry en.probe en.aborted en.failure
+                en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.spine_search en.retry en.probe en.aborted en.failure
                 n i5 v5 ty0 value hints b5 b6 o2 value body arity used rest (absent ||| i14) iter1 i6
                 en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl rfl rfl rfl rfl
                 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -2077,7 +2049,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
               exact ih en.t en.env en.context en.s en.params en.locals en.local_binders
                 en.local_infer en.local_eval en.local_values en.scope en.unsafe_ en.known
                 en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit en.budget
-                en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.pool_probes en.retry en.probe en.aborted en.failure
+                en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.spine_search en.retry en.probe en.aborted en.failure
                 n i5 v5 ty0 value hints b5 b6 o2 value body arity used rest absent iter1 i6
                 en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl rfl rfl rfl rfl
                 rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -2088,7 +2060,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
             exact ih en.t en.env en.context en.s en.params en.locals en.local_binders
               en.local_infer en.local_eval en.local_values en.scope en.unsafe_ en.known
               en.config en.string_expansion_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit en.budget
-              en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.pool_probes en.retry en.probe en.aborted en.failure
+              en.admission en.in_whnf en.first_trial_env en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.spine_search en.retry en.probe en.aborted en.failure
               n i5 v5 ty0 value hints b5 b6 o2 value body arity used rest absent iter1 i6
               en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl rfl rfl rfl rfl
               rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -2098,7 +2070,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
   exact hP en.t en.env en.context en.s en.params en.locals en.local_binders en.local_infer
     en.local_eval en.local_values en.scope en.unsafe_ en.known en.config en.string_expansion_supported
     en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
-    en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.pool_probes en.retry en.probe en.aborted en.failure n i5 v5 ty value hints b5 b6 o2 value body arity used
+    en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys en.closures en.spine_search en.retry en.probe en.aborted en.failure n i5 v5 ty value hints b5 b6 o2 value body arity used
     ty1 absent iter i6 en.packed en.extra en.decl_meta en.env absent' h rfl rfl rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
     rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hge hend hpis habs

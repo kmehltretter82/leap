@@ -75,7 +75,7 @@ mod tests {
         assert_eq!(store.recorded_verdicts().get(&10), Some(&false));
         assert_eq!(
             store.recorded_verdicts().contains_key(&11),
-            store.first_pass == 0
+            store.discarded_peak == 0
         );
         (store, r)
     }
@@ -112,7 +112,7 @@ mod tests {
                 "{case}: {error:?}"
             );
             let capacity = store.size();
-            let first = store.first_pass;
+            let first = store.discarded_peak;
             assert_eq!(first != 0, matches!(case, "heartbeat" | "frame"));
             assert_eq!(store.finish_job_size(), capacity.max(first));
             assert_eq!(store.finish_job_size(), capacity);
@@ -158,7 +158,7 @@ mod tests {
             crate::check::check_declaration(fork, &input.env, &context, Store::default(), &d, None, false, limits);
         t.retire(lease);
         assert!(matches!(r.unwrap_err().exception(), KernelException::DeepRecursion));
-        assert!(store.first_pass > 0);
+        assert!(store.discarded_peak > 0);
         assert_eq!(store.recorded_verdicts().get(&add), Some(&true));
     }
 
@@ -958,9 +958,11 @@ mod tests {
         assert_eq!(en.probe_spines(x, y).ok(), Some(false));
         assert!(en.retry.is_none());
         assert!(!en.s.speculative);
+        assert!(en.spine_probe_exhausted());
         en.enable_probe_pool();
         assert_eq!(en.probe_spines(x, y).ok(), Some(false));
         assert_eq!(en.retry, Some((a, b, PROBE_BUDGET)));
+        assert!(!en.spine_probe_exhausted());
         assert!(en.s.speculative);
         // A linear succession of the same pair does not earn more work.
         assert_eq!(en.probe_spines(x, y).ok(), Some(false));
@@ -991,6 +993,75 @@ mod tests {
     }
 
     #[test]
+    fn only_a_refused_argument_charge_marks_exhaustion() {
+        let env = Environment::new();
+        let mut en = engine(&env);
+        en.probe = Some(1);
+        assert!(en.charge_probe().is_ok());
+        assert_eq!(en.probe, Some(0));
+        assert!(!en.spine_probe_exhausted());
+        en.budget = crate::limits::Budget::fixed(0);
+        assert!(en.charge_probe().is_err());
+        assert!(!en.spine_probe_exhausted());
+    }
+
+    #[test]
+    fn full_comparison_distinguishes_different_open_operands() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let [nat, sub] = ["Nat", "Nat.sub"].map(|s| input.env.name_map()[s]);
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), None, &input.env,
+            &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
+        );
+        en.compare_full_spines();
+        let ty = en.named(nat, &[]);
+        let x = en.fresh(0, ty);
+        let y = en.fresh(1, ty);
+        en.d = 2;
+        let sub = en.named(sub, &[]);
+        let one = en.nat(BigUint::one());
+        let sx = en.neutral_apply(sub, x);
+        let sy = en.neutral_apply(sub, y);
+        let a = en.neutral_apply(sx, one);
+        let b = en.neutral_apply(sy, one);
+        assert_eq!(en.probe_spines(a, b).ok(), Some(false));
+        assert_eq!(en.conv(a, b).ok(), Some(false));
+    }
+
+    #[test]
+    fn native_operand_allowance_is_separate_from_argument_exhaustion() {
+        let mut input = crate::parse::Input::new(std::num::NonZeroUsize::MIN);
+        input.read(crate::fixtures::text!("tests/nat-init").as_bytes(), None).unwrap();
+        let [nat, succ, add] = ["Nat", "Nat.succ", "Nat.add"].map(|s| input.env.name_map()[s]);
+        let mut en = Engine::new(
+            crate::limits::Config::DEFAULT, std::mem::take(&mut input.t), None, &input.env,
+            &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false,
+        );
+        assert!(crate::native::authorized(&mut en.t, &input.env, en.context, &mut en.s.native, add));
+        let ty = en.named(nat, &[]);
+        let x = en.fresh(0, ty);
+        let s = en.named(succ, &[]);
+        let mut n = en.nat(BigUint::zero());
+        for _ in 0..PROBE_BUDGET + 2 {
+            n = en.neutral_apply(s, n);
+        }
+        let plus = en.named(add, &[]);
+        let partial = en.neutral_apply(plus, n);
+        let sum = en.neutral_apply(partial, x);
+        let (_, sp) = en.view().spine(sum);
+        assert!(matches!(en.native_arithmetic(add, sp, true), Ok(None)));
+        assert!(!en.spine_probe_exhausted());
+        assert!(!en.aborted);
+        assert!(en.probe.is_none());
+        // The same scan inside an argument trial spends that trial's allowance.
+        en.probe = Some(PROBE_BUDGET);
+        assert!(en.native_arithmetic(add, sp, true).is_err());
+        assert!(en.aborted);
+        assert!(en.spine_probe_exhausted());
+    }
+
+    #[test]
     fn nested_type_comparison_aborts_an_exhausted_argument_probe() {
         let env = Environment::new();
         let mut en = Engine::new(crate::limits::Config::DEFAULT, Terms::new(), None, &env, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
@@ -1002,6 +1073,7 @@ mod tests {
         en.probe = Some(0);
         assert!(en.conv_types(prop, type_).is_err());
         assert!(en.aborted);
+        assert!(en.spine_probe_exhausted());
         assert_eq!(en.probe, Some(0));
         assert!(en.s.unequal[0].get(key).is_none());
 
@@ -2799,9 +2871,11 @@ mod tests {
         }
         // Direct probe check: with `self.probe = Some(_)`, a detected cycle sets `self.aborted`.
         let loop1_v = en.eval(ROOT, loop1_e).ok().unwrap();
-        en.probe = Some(PROBE_BUDGET);
+        // The cyclic edge is already cached, so a zero balance suffices.
+        en.probe = Some(0);
         assert!(en.whnf(loop1_v).is_err());
         assert!(en.aborted);
+        assert!(!en.spine_probe_exhausted());
         en.aborted = false;
         en.probe = None;
         let _ = en.take_failure();

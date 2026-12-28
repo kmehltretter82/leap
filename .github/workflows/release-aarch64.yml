@@ -28,6 +28,25 @@ jobs:
       # leap's tests start the leap-elab beside them.
       - run: (cd leap && cargo build --release -q && cd lean-meta && lake build -q)
       - run: bash bench/gate/unit-tests.sh "$RUNNER_TEMP/unit" || { grep -hE '^test .*FAILED$|panicked at|^error' -A 3 "$RUNNER_TEMP"/unit/*.log; exit 1; }
+      - name: Check builtin parser collectors against every supported Lean patch
+        working-directory: leap
+        run: |
+          test_name=elab::lean_meta::parser_ext::tests::builtin_collectors_match_the_parser_ir
+          patches=$(awk '!/^[[:space:]]*(#|$)/ {print $1}' lean-meta/lean-patches.tsv)
+          test -n "$patches"
+          for patch in $patches; do
+            echo "Testing builtin parser collectors against Lean $patch"
+            toolchain=leanprover/lean4:v$patch
+            lib=$(elan run --install "$toolchain" lean --print-libdir)
+            meta=$(mktemp -d)
+            cp -R lean-meta/{lakefile.toml,lake-manifest.json,LeapMeta,LeapMeta.lean} "$meta/"
+            (cd "$meta" && elan run "$toolchain" lake build -q LeapMeta)
+            image=$meta/.lake/build/lib/lean
+            LEAP_TEST_LEAN_VERSION=$patch LEAP_NATIVE=off LEAP_VERIFY_LIB="$image" LEAP_LEAN_PATH="$lib:$image" \
+              cargo test --release -q --bin leap-elab -- --ignored --exact "$test_name" --format pretty | tee "$RUNNER_TEMP/collectors.log"
+            grep -Fx "test $test_name ... ok" "$RUNNER_TEMP/collectors.log"
+            rm -rf "$meta"
+          done
   set:
     name: Toolchain set
     runs-on: ubuntu-24.04-arm

@@ -278,6 +278,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.term
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.term.Terms.spine
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.check.Checker.is_whnf
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.check.Checker.new
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.check.rewind_pass
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.declaration.Input.valid_expr
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.declaration.identical.Equal.signature
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L004 Kernel.declaration.identical.Fingerprints.expr_loop
