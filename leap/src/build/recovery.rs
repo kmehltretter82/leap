@@ -581,6 +581,25 @@ impl Watch {
 /// A lane process's exit status after the module it built: the zygote forks the lane again for its next one.
 pub(super) const NEXT_MODULE: i32 = 75;
 
+/// The exit status of a lane process whose module, a root that was to wait for the kernel, is built again with a kernel that
+/// takes it. Lean code can end the process with it too: it says so only beside [`FOR_KERNEL_FILE`].
+const FOR_KERNEL: i32 = 77;
+
+/// The file that a lane leaves in its recovery directory when it ends with [`FOR_KERNEL`].
+const FOR_KERNEL_FILE: &str = "for-kernel";
+
+/// End this lane's process, whose module waits for the kernel and needs it ([`super::checkpoint::commit_root`]).
+pub(super) fn end_for_kernel() -> ! {
+    let file = PathBuf::from(std::env::var_os(RECOVERY).expect("a lane's recovery directory")).join(FOR_KERNEL_FILE);
+    fs::write(&file, "").required("write", || file);
+    end_lane(FOR_KERNEL)
+}
+
+/// Whether a lane with the recovery directory `work` ended with `result` for the kernel ([`end_for_kernel`]).
+fn ended_for_kernel(result: ExitStatus, work: &Path) -> bool {
+    fs::remove_file(work.join(FOR_KERNEL_FILE)).is_ok() && result.code() == Some(FOR_KERNEL)
+}
+
 /// End a lane's process with `code`, its output flushed: without the thread-local destructors and exit handlers that
 /// `std::process::exit` runs, which would free the state the process shares with its zygote and so copy its pages.
 pub(super) fn end_lane(code: i32) -> ! {
@@ -1539,16 +1558,20 @@ pub(super) fn fork_lanes(lanes: &Lanes, out: &Path, startup: (u64, u64), track_m
             }
             zygote.lane_ended(i);
             let outside = outside_kernel_losses.entry(k).or_insert(0);
-            let replay = replay_after(
-                result,
-                oom_evidence,
-                &works[i].join("panic.txt"),
-                &works[i].join("active.json"),
-                &mut failures,
-                outside,
-                &lanes.root.join(i.to_string()),
-                running::directory().as_deref(),
-            ).expect("supervise a lane");
+            let replay = if ended_for_kernel(result, &works[i]) && zygote.needs_kernel_after_all(k) {
+                None
+            } else {
+                replay_after(
+                    result,
+                    oom_evidence,
+                    &works[i].join("panic.txt"),
+                    &works[i].join("active.json"),
+                    &mut failures,
+                    outside,
+                    &lanes.root.join(i.to_string()),
+                    running::directory().as_deref(),
+                ).expect("supervise a lane")
+            };
             match replay {
                 Some(WorkerExit { code: NEXT_MODULE, .. }) => { outside_kernel_losses.remove(&k); let _ = zygote.unclaim_all(i); idle.insert(i); }
                 Some(WorkerExit { code: super::partial::EXIT, detail }) => {
@@ -2233,6 +2256,26 @@ mod tests {
         assert_eq!(plan_oom_retry(false, 0), OomAction::FailPermanent);
         assert_eq!(plan_oom_retry(false, 1), OomAction::FailPermanent);
         assert_eq!(plan_oom_retry(false, 2), OomAction::FailPermanent);
+    }
+
+    /// Lean code can end the process with the status that a lane ends with for the kernel.
+    #[test]
+    fn only_a_lane_that_says_so_ended_for_the_kernel() {
+        let exit = |code: i32| Command::new("sh").arg("-c").arg(format!("exit {code}")).status().unwrap();
+        let work = std::env::temp_dir().join(format!("leap-for-kernel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        let (ended, other) = (exit(FOR_KERNEL), exit(1));
+        assert!(!ended_for_kernel(ended, &work));
+        let mut failures = Failures::new();
+        let build = replay_after(ended, false, &work.join("panic.txt"), &work.join("active.json"), &mut failures, &mut 0, &work, None).unwrap();
+        assert_eq!(build.map(|build| build.code), Some(FOR_KERNEL), "the build ends");
+        for (result, expected) in [(ended, true), (ended, false), (other, false)] {
+            if expected || result == other { fs::write(work.join(FOR_KERNEL_FILE), "").unwrap(); }
+            assert_eq!(ended_for_kernel(result, &work), expected);
+            assert!(!work.join(FOR_KERNEL_FILE).exists());
+        }
+        let _ = fs::remove_dir_all(&work);
     }
 
     /// A build process that ended on a cache failure ends the build: no replay, no stand-in, the failure's message as
