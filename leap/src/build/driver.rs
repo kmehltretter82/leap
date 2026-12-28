@@ -2911,7 +2911,7 @@ fn deps_snapshot_with_hook(
     let target = std::fs::canonicalize(&lease.path).map_err(|e| snapshot_error(&lease.path, e))?;
     let target = crate::elab::lean_meta::writable_snapshot(&target, lease.is_bundled())?;
     if !std::fs::read_link(snap).is_ok_and(|p| p == target) {
-        let link = snap.with_extension(format!("{}.tmp", std::process::id()));
+        let link = snap.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         std::os::unix::fs::symlink(target, &link).map_err(|e| snapshot_error(&link, e))?;
         let publish = || {
             if snap.is_dir() && !snap.is_symlink() { std::fs::remove_dir_all(snap)?; }

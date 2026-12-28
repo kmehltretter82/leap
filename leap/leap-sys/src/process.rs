@@ -471,6 +471,11 @@ pub fn terminate(pid: i32) -> Result<(), i32> {
     kill_signal(pid, false, libc::SIGTERM)
 }
 
+/// Whether there is a process `pid`, ended or not, that is not reaped.
+pub fn exists(pid: u32) -> bool {
+    libc::pid_t::try_from(pid).is_ok_and(|pid| pid > 0 && kill_signal(pid, false, 0) != Err(libc::ESRCH))
+}
+
 /// End child `pid` and reap it.
 pub fn kill_and_reap(pid: i32) {
     let _ = kill(pid, false);
@@ -509,12 +514,10 @@ pub fn clock_ticks_per_sec() -> u64 {
 
 /// Assert that only this thread (and optionally the main thread waiting on it in `stack::run`) exists in this process.
 fn assert_no_extra_threads(what: &str) {
-    let main = std::process::id() as libc::pid_t;
-    let me: libc::pid_t = std::fs::read_link("/proc/thread-self")
-        .expect("this thread's id")
-        .file_name()
-        .and_then(|t| t.to_str()?.parse().ok())
-        .expect("this thread's id");
+    // `PID/task/TID`, in the numbers of `/proc/self/task`.
+    let link = std::fs::read_link("/proc/thread-self").expect("this thread's id");
+    let mut numbers = link.iter().filter_map(|part| part.to_str()?.parse::<libc::pid_t>().ok());
+    let (main, me) = numbers.next().zip(numbers.next()).expect("this thread's id");
     let read_threads = || -> Vec<libc::pid_t> {
         std::fs::read_dir("/proc/self/task")
             .expect("this process's threads")
@@ -619,6 +622,11 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
         }
         Ok(OwnedFd::from_raw_fd(fd as i32))
     }
+}
+
+/// Whether the process referenced by `pidfd`, a child or not, has exited.
+pub fn pidfd_ended(pidfd: &OwnedFd) -> bool {
+    poll_read(pidfd.as_raw_fd(), 0).expect("poll a pidfd")
 }
 
 /// Non-blocking check whether the child referenced by `pidfd` has exited (reaping it if so).
@@ -773,14 +781,22 @@ static ATEXIT_INSTALLED: Once = Once::new();
 /// Run any directory removals registered with [`remove_dir_at_exit`] now, draining the list so a
 /// later `atexit` run or repeated call does not remove them twice.
 pub fn run_registered_dir_cleanups() {
-    let dirs = std::mem::take(&mut *ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()));
-    for dir in dirs {
+    // Held during the removals: [`forget_dir_at_exit`] returns once its directory is removed.
+    for dir in ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
 
 extern "C" fn remove_registered_dirs() {
     run_registered_dir_cleanups();
+}
+
+/// Take back [`remove_dir_at_exit`] of `dir`, for the caller to remove it: false when the exit has removed it.
+pub fn forget_dir_at_exit(dir: &std::path::Path) -> bool {
+    let mut dirs = ATEXIT_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    let before = dirs.len();
+    dirs.retain(|d| d != dir);
+    dirs.len() < before
 }
 
 /// Register `dir` to be removed recursively when the process exits normally (`atexit`).
@@ -1253,6 +1269,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         run_registered_dir_cleanups();
         assert!(dir.exists());
+        // Nor one that was taken back.
+        remove_dir_at_exit(dir.clone());
+        assert!(forget_dir_at_exit(&dir));
+        run_registered_dir_cleanups();
+        assert!(dir.exists() && !forget_dir_at_exit(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

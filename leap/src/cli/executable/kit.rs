@@ -2,7 +2,7 @@
 //! digest, so a failed update cannot disturb a running compiler or linker.
 #![forbid(unsafe_code)]
 use crate::artifact::{Hash, hex};
-use crate::cli::{TOOLCHAIN, TempPath, distribution_root, fail, lock_file, release_tag, unique_suffix};
+use crate::cli::{TOOLCHAIN, TempPath, distribution_root, fail, lock_file, release_tag};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -93,7 +93,7 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
 }
 
 fn install(dir: &Path, kit: &Path, url: &str, sum: &str) -> std::io::Result<()> {
-    let stage = TempPath::new(dir.join(format!(".tmp-{}", unique_suffix())));
+    let stage = TempPath::new(dir.join(format!(".tmp-{}", leap_sys::fs::unique_name())));
     std::fs::create_dir(stage.path())?;
     let archive = stage.path().join("kit.tar.zst");
     let status = std::process::Command::new("curl")

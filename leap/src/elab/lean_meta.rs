@@ -2089,7 +2089,7 @@ impl RegionHeaderCache {
             Self::decode_into(&raw, &mut merged);
         }
         let bytes = Self::encode(&merged);
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
             return;
         }
@@ -2528,8 +2528,8 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
         planned.push((hash, path, off, len, cursor));
         cursor += len.next_multiple_of(4096);
     }
-    let pack_tmp = dir.join(format!("{stem}.pack.tmp.{}", std::process::id()));
-    let idx_tmp = dir.join(format!("{stem}.idx.tmp.{}", std::process::id()));
+    let pack_tmp = dir.join(format!("{stem}.pack.tmp.{}", leap_sys::fs::unique_name()));
+    let idx_tmp = dir.join(format!("{stem}.idx.tmp.{}", leap_sys::fs::unique_name()));
     let out_file = std::fs::File::create(&pack_tmp).ok()?;
     // Cap individual write(2) calls at 64 KiB so filesystems with large folios (e.g. ext4 on Linux 7.0)
     // do not allocate 1-2 MiB folios in the page cache that inflate the PSS of later mappings.
@@ -4691,7 +4691,7 @@ fn merge_learned_file(path: &std::path::Path, rows: &[(Vec<u8>, bool)]) {
     out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let Ok(bytes) = bincode::serialize(&out) else { return };
     if std::fs::create_dir_all(dir).is_err() { return; }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let tmp = path.with_extension(format!("tmp.{}", leap_sys::fs::unique_name()));
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
@@ -6133,7 +6133,7 @@ pub(crate) fn writable(dir: &std::path::Path) -> std::io::Result<bool> {
     }
     let named_probe = || {
         // A filesystem or OS without O_TMPFILE: a named probe no other process picks.
-        let probe = dir.join(format!(".write-probe-{}-{}", std::process::id(), unique_suffix()));
+        let probe = dir.join(format!(".write-probe-{}", leap_sys::fs::unique_name()));
         match std::fs::File::create_new(&probe) {
             Ok(_) => std::fs::remove_file(&probe).map(|()| true),
             Err(e) if refused(&e) => Ok(false),
@@ -6151,11 +6151,6 @@ pub(crate) fn writable(dir: &std::path::Path) -> std::io::Result<bool> {
     named_probe()
 }
 
-fn unique_suffix() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    format!("{nanos:x}")
-}
-
 /// Parse `(ppid, starttime)` from a Linux `/proc/<pid>/stat` line (`comm` may contain spaces or parentheses).
 fn parse_proc_stat_parent_and_start(stat: &str) -> Option<(u32, u64)> {
     let rest = stat.rsplit_once(')')?.1;
@@ -6171,9 +6166,10 @@ fn proc_parent_and_start(pid: u32) -> Option<(u32, u64)> {
     parse_proc_stat_parent_and_start(&stat)
 }
 
-/// Whether `target_pid` (with exact process start time `target_start`) is a strict ancestor of this process.
+/// Whether `target_pid` (with exact process start time `target_start`) is a strict ancestor of this process. The run
+/// lock's holder and the processes here have the numbers of `/proc` ([`leap_sys::procfs`]).
 fn is_strict_ancestor(target_pid: u32, target_start: u64) -> bool {
-    let self_pid = std::process::id();
+    let Ok(self_pid) = leap_sys::procfs::own_number() else { return false };
     let Some((mut cur, _)) = proc_parent_and_start(self_pid) else { return false };
     for _ in 0..256 {
         if cur == 0 || cur == self_pid {
@@ -6193,7 +6189,7 @@ fn is_strict_ancestor(target_pid: u32, target_start: u64) -> bool {
 
 fn write_run_lock_holder(lock: &mut std::fs::File) -> std::io::Result<()> {
     use std::io::{Seek, SeekFrom, Write};
-    let pid = std::process::id();
+    let pid = leap_sys::procfs::own_number()?;
     let start = proc_parent_and_start(pid).map_or(0, |(_, s)| s);
     lock.set_len(0)?;
     lock.seek(SeekFrom::Start(0))?;
@@ -6361,8 +6357,8 @@ fn pid_holds_flock_on(holder_pid: u32, lock: &std::fs::File) -> bool {
 
 /// Whether `.lake/leap/run.lock` is held by a strict ancestor of this process (e.g. an enclosing `lake env`
 /// whose `LEAP_RUN_CACHE_DIR` was stripped by a sandbox), with an initialized non-symlink `run-cache` directory.
-/// Requires the ancestor to be visible in `/proc`; inside a separate PID namespace, after a double-forking
-/// wrapper, or on macOS, this returns `false` and the caller waits on `run.lock`.
+/// Requires the ancestor to be visible in `/proc`; inside a PID namespace with a `/proc` of its own, after a
+/// double-forking wrapper, or on macOS, this returns `false` and the caller waits on `run.lock`.
 fn run_lock_held_by_ancestor(lock: &mut std::fs::File, run_cache_dir: &std::path::Path) -> bool {
     if !std::fs::symlink_metadata(run_cache_dir).is_ok_and(|m| m.is_dir()) {
         return false;
@@ -6375,7 +6371,7 @@ fn run_lock_held_by_ancestor(lock: &mut std::fs::File, run_cache_dir: &std::path
 /// `base` ([`link_tree`]). The run holds `.lake/leap/run.lock` until it exits, waiting for another run in the workspace
 /// to end, and first removes everything else in `.lake/leap`. If the lock is already held by a strict ancestor of this
 /// process visible in `/proc` (such as an enclosing `lake env` whose `LEAP_RUN_CACHE_DIR` did not pass through an
-/// env-stripping or Landlock sandbox; does not apply across a separate PID namespace, a double-forking wrapper, or on
+/// env-stripping or Landlock sandbox; does not apply across a PID namespace with a `/proc` of its own, a double-forking wrapper, or on
 /// macOS), this process joins that ancestor's existing `.lake/leap/run-cache` rather than deadlocking on it. The project
 /// can write `.lake`, so nothing found there before a new run is read: not a cache, a dependency set or its memo, a
 /// plan, or a module's checkpoint from an earlier build. A `.lake` that is a link is refused, so the removal stays in
@@ -6489,7 +6485,7 @@ pub(crate) fn writable_snapshot(snapshot: &std::path::Path, always_mirror: bool)
         return Ok(mirror);
     }
     // Made beside its place and renamed into it; a concurrent process of the run may have made it first.
-    let staging = mirror.with_extension(format!("tmp-{}-{}", std::process::id(), unique_suffix()));
+    let staging = mirror.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     let made = std::fs::create_dir_all(mirror.parent().expect("the mirrors' directory"))
         .and_then(|()| link_tree(snapshot, &staging))
         .and_then(|()| match std::fs::rename(&staging, &mirror) {
@@ -6521,7 +6517,7 @@ fn link_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()
         std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
     } else if from.extension().is_some_and(|x| x == "lock" || x == "lease" || x == "build") {
         // Written beside its place and renamed into it, so an interrupted copy is never taken for the file.
-        let staging = to.with_extension(format!("tmp-{}", std::process::id()));
+        let staging = to.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
         std::fs::copy(from, &staging)?;
         let mut perms = std::fs::metadata(&staging)?.permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o644);
@@ -6648,7 +6644,7 @@ mod run_cache_tests {
         let run_cache = root.join(".lake/leap/run-cache");
         std::fs::create_dir_all(&run_cache).unwrap();
         let lock_path = root.join(".lake/leap/run.lock");
-        let (ppid, _) = proc_parent_and_start(std::process::id()).expect("self stat");
+        let (ppid, _) = proc_parent_and_start(leap_sys::procfs::own_number().unwrap()).expect("self stat");
         let (_, pstart) = proc_parent_and_start(ppid).expect("parent stat");
         {
             let mut f = std::fs::File::create(&lock_path).unwrap();
@@ -6661,7 +6657,7 @@ mod run_cache_tests {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let child_pid = child.id();
+        let child_pid = leap_sys::procfs::number(child.id()).unwrap();
         let mut line = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
         assert_eq!(line.trim(), "locked");
@@ -6691,7 +6687,7 @@ mod run_cache_tests {
         std::fs::create_dir_all(&root).unwrap();
         let held = std::fs::File::create(root.join("held")).unwrap();
         held.lock().unwrap();
-        let pid = std::process::id();
+        let pid = leap_sys::procfs::own_number().unwrap();
 
         let stop = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::new();
@@ -7733,7 +7729,7 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
                     && std::fs::create_dir_all(parent).is_ok()
                     && let Ok(bytes) = bincode::serialize(&flags)
                 {
-                    let tmp = cache_path.with_extension(format!("bin.tmp.{}", std::process::id()));
+                    let tmp = cache_path.with_extension(format!("bin.tmp.{}", leap_sys::fs::unique_name()));
                     if std::fs::write(&tmp, &bytes).is_ok() {
                         let _ = std::fs::rename(&tmp, &cache_path);
                     }

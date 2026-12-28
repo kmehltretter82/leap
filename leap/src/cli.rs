@@ -1896,7 +1896,7 @@ fn write_latest_check(latest: &str) {
         return;
     }
     let body = serde_json::json!({ "checked_at": unix_now_secs(), "latest": latest }).to_string();
-    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let tmp = path.with_extension(format!("json.tmp.{}", leap_sys::fs::unique_name()));
     if std::fs::write(&tmp, body).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
@@ -2473,7 +2473,7 @@ fn maybe_hint_update(as_lake: bool, quiet: bool, offline: bool) {
         let Some(parent) = path.parent() else { return };
         let _ = std::fs::create_dir_all(parent);
         let url = format!("{}/release/versions.txt", release_url());
-        let tmp = path.with_extension(format!("json.bg.{}", std::process::id()));
+        let tmp = path.with_extension(format!("json.bg.{}", leap_sys::fs::unique_name()));
         // Detached best-effort refresh: never blocks the current command.
         let _ = Command::new("sh")
             .args([
@@ -3109,7 +3109,7 @@ fn write_kept_dependencies(path: &Path, dependencies: &[&crate::build::plan::Mod
         return None;
     }
     let bytes = lines.into_bytes();
-    let staging = path.with_extension(format!("tmp-{}", unique_suffix()));
+    let staging = path.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     std::fs::write(&staging, &bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", staging.display())));
     std::fs::rename(&staging, path).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
     Some(bytes)
@@ -3591,12 +3591,6 @@ fn plan_modules(plan: &Plan) -> Vec<String> {
 
 /// When the command opened its workspace, before it looked at any source.
 static COMMAND_BEGUN: std::sync::LazyLock<std::time::SystemTime> = std::sync::LazyLock::new(std::time::SystemTime::now);
-static CLI_TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-fn unique_suffix() -> String {
-    format!("{}-{}", std::process::id(), CLI_TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-}
-
 /// The paths of the live [`TempPath`]s, which [`exit_clean`] removes too.
 static TEMP_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
@@ -3636,7 +3630,7 @@ fn remove_temp_path(p: &Path) {
 /// Publish the cached diagnostic plan through a private sibling. Keep the guard armed:
 /// if another writer publishes the same inode first, rename succeeds but leaves both links.
 fn publish_cached_plan(cached: &Path, path: &Path) -> std::io::Result<()> {
-    let staging = TempPath::new(path.with_extension(format!("tmp-{}", unique_suffix())));
+    let staging = TempPath::new(path.with_extension(format!("tmp-{}", leap_sys::fs::unique_name())));
     if std::fs::hard_link(cached, staging.path()).is_err() {
         std::fs::copy(cached, staging.path())?;
     }
@@ -3646,7 +3640,7 @@ fn publish_cached_plan(cached: &Path, path: &Path) -> std::io::Result<()> {
 /// Publish a file only after its writer has finished, including a copy across filesystems.
 pub(crate) fn publish_file(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = path.with_file_name(format!("{name}.tmp-{}", unique_suffix()));
+    let tmp = path.with_file_name(format!("{name}.tmp-{}", leap_sys::fs::unique_name()));
     let result = write(&tmp).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() { let _ = std::fs::remove_file(&tmp); }
     result
@@ -3692,7 +3686,7 @@ fn publish_dir_preserving_old(src: &Path, dest: &Path) -> Result<(), String> {
     let parent = dest.parent().ok_or_else(|| format!("{}: missing parent directory", dest.display()))?;
     let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("build");
     let backup = if dest.exists() {
-        let old = parent.join(format!("{name}-old-{}", unique_suffix()));
+        let old = parent.join(format!("{name}-old-{}", leap_sys::fs::unique_name()));
         std::fs::rename(dest, &old)
             .map_err(|e| format!("retire {} -> {}: {e}", dest.display(), old.display()))?;
         Some(old)
@@ -3809,7 +3803,7 @@ fn sweep_abandoned_build_dirs_in(state: &Path) {
                 }
             }
         } else if let Some(pid) = parse_build_run_pid(&name)
-            && !crate::build::cache::pid_alive(pid)
+            && !leap_sys::process::exists(pid)
             && matches!(crate::build::cache::process_holds(&dir), Ok(false))
         {
             remove_dir_all_parallel(&dir);
@@ -3838,7 +3832,7 @@ fn sweep_abandoned_build_dirs_in(state: &Path) {
             let lock_path = state.join(format!("{stem}.lock"));
             if !dir.exists()
                 && !lock_path.exists()
-                && !crate::build::cache::pid_alive(pid)
+                && !leap_sys::process::exists(pid)
                 && matches!(crate::build::cache::process_holds(&path), Ok(false))
             {
                 let _ = std::fs::remove_file(&path);
@@ -4725,7 +4719,7 @@ impl Workspace {
             log_progress(cfg, "Resolving workspace...");
             *announced_resolving = true;
         }
-        let run_tag = unique_suffix();
+        let run_tag = leap_sys::fs::unique_name();
         // Under `--olean-only` or `--no-targets`, never prepare a native sysroot or trigger inline native builds in `LakeOptions meta`.
         let (natives_sysroot_arg, natives_search_opt, natives_out_opt) = if cfg.olean_only || is_no_targets {
             (String::new(), None, None)
@@ -5440,7 +5434,7 @@ impl Workspace {
         crate::build::cache::sweep_ws_kernel_staging(&crate::elab::lean_meta::cache_dir());
         // Per-invocation build directory so concurrent CLI and LSP builds never remove or overwrite each other's
         // in-flight `status.jsonl`, `artifacts/`, `lanes/`, `.targets`, or `.log`.
-        let run_out = self.state.join(format!("build-{}", unique_suffix()));
+        let run_out = self.state.join(format!("build-{}", leap_sys::fs::unique_name()));
         let _run_lock = BuildRunLock::acquire(&run_out);
         let mut run_out_guard = TempPath::new(run_out.clone());
         let mut run_log_guard = TempPath::new(run_out.with_extension("log"));
@@ -5691,7 +5685,7 @@ impl Workspace {
         if dep_roots.is_empty() {
             return;
         }
-        let work = self.state.join(format!("warm-{}", unique_suffix()));
+        let work = self.state.join(format!("warm-{}", leap_sys::fs::unique_name()));
         let _work_guard = TempPath::new(work.clone());
         if std::fs::create_dir_all(&work).is_err() {
             return;
@@ -6322,7 +6316,7 @@ impl Workspace {
                     let mut combined = String::with_capacity(ws_status_lines.len() + existing.len());
                     combined.push_str(&ws_status_lines);
                     combined.push_str(&existing);
-                    let tmp = out.join(format!("status.jsonl.tmp.{}", unique_suffix()));
+                    let tmp = out.join(format!("status.jsonl.tmp.{}", leap_sys::fs::unique_name()));
                     std::fs::write(&tmp, combined).unwrap_or_else(|e| fail(&format!("{}: {e}", tmp.display())));
                     std::fs::rename(&tmp, &status_path).unwrap_or_else(|e| fail(&format!("{}: {e}", status_path.display())));
                 }
@@ -6518,7 +6512,7 @@ impl Workspace {
             }
             (full, None, Vec::new())
         };
-        let path = self.state.join(format!("plan-run-{}.bin", unique_suffix()));
+        let path = self.state.join(format!("plan-run-{}.bin", leap_sys::fs::unique_name()));
         let guard = TempPath::new(path.clone());
         let bytes = run_plan.to_run_bin(kept_native_keys.as_ref(), &precompiled_deps);
         std::fs::write(&path, bytes).unwrap_or_else(|e| fail(&format!("{}: {e}", path.display())));
@@ -6554,7 +6548,7 @@ impl Workspace {
             .filter(|m| fresh.contains(m.name.as_str()))
             .collect();
         if modules.is_empty() { return Default::default(); }
-        let tag = unique_suffix();
+        let tag = leap_sys::fs::unique_name();
         let list = self.state.join(format!("stock-modules-{tag}.txt"));
         let out = self.state.join(format!("stock-oleans-{tag}.json"));
         let _list_guard = TempPath::new(list.clone());
@@ -6737,7 +6731,7 @@ impl Workspace {
         }
         let mut standalone = Self::single_standalone_pkg(&missing);
         let missing_lines: Vec<String> = missing.iter().map(|n| format!("{} {}", n.package, n.library)).collect();
-        let tag = unique_suffix();
+        let tag = leap_sys::fs::unique_name();
         let list = self.state.join(format!("natives-check-list-{tag}.txt"));
         let out = self.state.join(format!("natives-check-out-{tag}.json"));
         let out_tmp = PathBuf::from(format!("{}.tmp", out.display()));
@@ -7000,7 +6994,7 @@ impl Workspace {
         std::fs::create_dir_all(&bin).unwrap_or_else(|e| fail(&format!("{}: {e}", bin.display())));
         let lean = bin.join("lean");
         if std::fs::read_link(&lean).ok().as_deref() != Some(leap) {
-            let tmp_link = bin.join(format!("lean.tmp-{}", unique_suffix()));
+            let tmp_link = bin.join(format!("lean.tmp-{}", leap_sys::fs::unique_name()));
             let _ = std::fs::remove_file(&tmp_link);
             std::os::unix::fs::symlink(leap, &tmp_link).unwrap_or_else(|e| fail(&format!("{}: {e}", tmp_link.display())));
             std::fs::rename(&tmp_link, &lean).unwrap_or_else(|e| {
@@ -7043,7 +7037,7 @@ impl Workspace {
 
     /// The root package's `kind` driver (`test` or `lint`), as Lake resolves it (LakeOptions' `driver`).
     fn driver(&self, kind: &str) -> Driver {
-        let out = self.state.join(format!("{kind}-driver-{}.json", unique_suffix()));
+        let out = self.state.join(format!("{kind}-driver-{}.json", leap_sys::fs::unique_name()));
         let _out_guard = TempPath::new(out.clone());
         let leap = std::env::current_exe().expect("this executable");
         let args = [String::from("driver"), kind.into(), out.display().to_string(), self.prefix.display().to_string()];
@@ -7082,7 +7076,7 @@ impl Workspace {
         if self.inline_custom_targets.borrow_mut().take().as_deref() == Some(plan.custom_targets.as_slice()) {
             return;
         }
-        let list = self.state.join(format!("custom-targets-{}.txt", unique_suffix()));
+        let list = self.state.join(format!("custom-targets-{}.txt", leap_sys::fs::unique_name()));
         let env_start = PathBuf::from(format!("{}.env-start", list.display()));
         let env_start_tmp = PathBuf::from(format!("{}.env-start.tmp", list.display()));
         let _list_guard = TempPath::new(list.clone());
@@ -7126,7 +7120,7 @@ impl Workspace {
         checkouts: &[(String, PathBuf)],
         cfg: BuildCfg,
     ) -> Vec<BuiltNative> {
-        let tag = unique_suffix();
+        let tag = leap_sys::fs::unique_name();
         let list = self.state.join(format!("natives-list-{tag}.txt"));
         let built = self.state.join(format!("natives-built-{tag}.json"));
         let built_tmp = PathBuf::from(format!("{}.tmp", built.display()));
@@ -8005,7 +7999,7 @@ impl Workspace {
         // tells a completion that started before it from one that saw it ([`Workspace::complete_dependencies`]).
         if matches!(got, Got::Unpacked { .. }) {
             let pending = self.completion_pending();
-            if let Err(e) = std::fs::create_dir_all(&self.state).and_then(|()| write_atomic(&pending, unique_suffix().as_bytes())) {
+            if let Err(e) = std::fs::create_dir_all(&self.state).and_then(|()| write_atomic(&pending, leap_sys::fs::unique_name().as_bytes())) {
                 log_warn(cfg, &format!("warning: {}: {e}", pending.display()));
             }
         }
@@ -8288,7 +8282,7 @@ impl Workspace {
                 if std::fs::create_dir_all(&dir).is_err() { return; }
                 let mut ok = true;
                 for f in ["lakefile.olean", "lakefile.olean.trace"] {
-                    let staging = dir.join(format!("{f}.tmp-{}", unique_suffix()));
+                    let staging = dir.join(format!("{f}.tmp-{}", leap_sys::fs::unique_name()));
                     if !copy_writable(&entry.join(f), &staging) || std::fs::rename(&staging, dir.join(f)).is_err() {
                         let _ = std::fs::remove_file(&staging);
                         ok = false;
@@ -8321,7 +8315,7 @@ impl Workspace {
             .join(Self::lake_config_key(githash, "[anonymous]", &source_bytes))
             .join(Self::lake_config_opts_subdir(idx, &opts));
         if std::fs::read(entry.join("lakefile.olean.trace")).ok() == std::fs::read(&trace).ok() { return; }
-        let staging = entry.with_extension(format!("tmp-{}", unique_suffix()));
+        let staging = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&staging);
         let written = std::fs::create_dir_all(&staging).is_ok()
             && copy_writable(&olean, &staging.join("lakefile.olean"))
@@ -8349,7 +8343,7 @@ impl Workspace {
                 .map(|base| base.join(idx.to_string())) else { continue };
             if std::fs::read(entry.join("lakefile.olean.trace")).ok() == std::fs::read(&trace).ok() { continue; }
             // Written beside its place and renamed into it, so that an entry exists only whole.
-            let staging = entry.with_extension(format!("tmp-{}", unique_suffix()));
+            let staging = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
             let _ = std::fs::remove_dir_all(&staging);
             let written = std::fs::create_dir_all(&staging).is_ok()
                 && copy_writable(&olean, &staging.join("lakefile.olean")) && copy_writable(&trace, &staging.join("lakefile.olean.trace"));
@@ -8392,7 +8386,7 @@ impl Workspace {
                     if std::fs::create_dir_all(&dir).is_err() { continue; }
                     let mut ok = true;
                     for f in ["lakefile.olean", "lakefile.olean.trace"] {
-                        let staging = dir.join(format!("{f}.tmp-{}", unique_suffix()));
+                        let staging = dir.join(format!("{f}.tmp-{}", leap_sys::fs::unique_name()));
                         if !copy_writable(&entry.join(f), &staging) || std::fs::rename(&staging, dir.join(f)).is_err() {
                             let _ = std::fs::remove_file(&staging);
                             ok = false;
@@ -9133,7 +9127,7 @@ impl Workspace {
     fn own_set(&self) -> PathBuf {
         self.own_set.borrow_mut().get_or_insert_with(|| {
             loop {
-                let dir = self.state.join(format!("build-{}", unique_suffix()));
+                let dir = self.state.join(format!("build-{}", leap_sys::fs::unique_name()));
                 let lock = BuildRunLock::acquire(&dir);
                 // Else a killed command that had this one's process ID left it.
                 if std::fs::symlink_metadata(&dir).is_err() { return OwnSet { dir: TempPath::new(dir), _lock: lock, _lease: None }; }
@@ -12500,7 +12494,7 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
             (resolved, captured)
         } else {
             let resolver = resolver(&toolchain);
-            let list = entry.with_extension(format!("modules-{}", unique_suffix()));
+            let list = entry.with_extension(format!("modules-{}", leap_sys::fs::unique_name()));
             std::fs::create_dir_all(entry.parent().expect("the options' directory")).expect("create the options' directory");
             std::fs::write(&list, missing.join("\n")).expect("write the modules to resolve");
             let args = [String::from("options"), list.display().to_string(), prefix.display().to_string()];
@@ -13808,7 +13802,7 @@ fn link_natives_coherent(
                 .ok_or_else(|| format!("{}: missing native link input", p.display()))?;
             pre_stamps.push((p.clone(), st));
         }
-        let work = dest_dir.join(format!("link-work-{}", unique_suffix()));
+        let work = dest_dir.join(format!("link-work-{}", leap_sys::fs::unique_name()));
         let _work_guard = TempPath::new(work.clone());
         if !objects.is_empty() {
             std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -13863,7 +13857,7 @@ fn link_natives_coherent(
         let lib = dest_dir.join(format!("{hex}.so"));
         let mut pending_tmp: Option<(PathBuf, TempPath)> = None;
         if !lib.is_file() {
-            let tmp = dest_dir.join(format!("{hex}.so.tmp-{}", unique_suffix()));
+            let tmp = dest_dir.join(format!("{hex}.so.tmp-{}", leap_sys::fs::unique_name()));
             let tmp_guard = TempPath::new(tmp.clone());
             link_fn(&staged_objects, &runtime_libraries, &tmp)?;
             pending_tmp = Some((tmp, tmp_guard));
@@ -16472,7 +16466,7 @@ mod tests {
 
     #[test]
     fn link_natives_coherent_retries_on_mid_link_replacement_and_fails_closed() {
-        let root = std::env::temp_dir().join(format!("leap-link-coherent-{}", super::unique_suffix()));
+        let root = std::env::temp_dir().join(format!("leap-link-coherent-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&root);
         let dest = root.join("libs");
         std::fs::create_dir_all(&dest).unwrap();
@@ -16557,7 +16551,7 @@ mod tests {
 
     #[test]
     fn link_natives_preserves_nosoname_shared_lib_dt_needed_and_distinct_path_cache_keys() {
-        let root = std::env::temp_dir().join(format!("leap-link-nosoname-{}", super::unique_suffix()));
+        let root = std::env::temp_dir().join(format!("leap-link-nosoname-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&root);
         let dir_a = root.join("dir_a");
         let dir_b = root.join("dir_b");
@@ -16664,7 +16658,7 @@ mod tests {
 
     #[test]
     fn publish_dir_preserving_old_restores_previous_on_failure() {
-        let root = std::env::temp_dir().join(format!("leap-publish-rollback-{}", super::unique_suffix()));
+        let root = std::env::temp_dir().join(format!("leap-publish-rollback-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&root);
         let dest = root.join("build");
         std::fs::create_dir_all(&dest).unwrap();
@@ -16697,7 +16691,7 @@ mod tests {
 
     #[test]
     fn remove_dir_all_parallel_preserves_symlink_targets() {
-        let root = std::env::temp_dir().join(format!("leap-rm-par-{}", super::unique_suffix()));
+        let root = std::env::temp_dir().join(format!("leap-rm-par-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&root);
         let keep = root.join("keep");
         std::fs::create_dir_all(&keep).unwrap();
@@ -17466,7 +17460,7 @@ package dep
             _query_scope: super::plan_cache::QueryScope::enter(),
         };
 
-        let githash = format!("leap-test-{}", super::unique_suffix());
+        let githash = format!("leap-test-{}", leap_sys::fs::unique_name());
         let leap1 = ws.lake_config_dir().join("1");
         std::fs::create_dir_all(&leap1).unwrap();
         let leap_olean1 = b"LEAP-OLEAN-1";
@@ -17776,7 +17770,7 @@ package dep
 
     #[test]
     fn nested_build_preserves_cache_status_and_message() {
-        let log = super::TempPath::new(std::env::temp_dir().join(format!("leap-cache-log-{}", super::unique_suffix())));
+        let log = super::TempPath::new(std::env::temp_dir().join(format!("leap-cache-log-{}", leap_sys::fs::unique_name())));
         std::fs::write(log.path(), "other output\nerror: the leap cache: missing proof\n").unwrap();
         assert!(super::check_cache_failure(Some(1), log.path()).is_ok());
         let err = super::check_cache_failure(Some(crate::build::partial::EXIT), log.path()).unwrap_err();
@@ -18869,7 +18863,7 @@ package dep
 
     #[test]
     fn try_cached_lsp_plan_reuses_srcdir_cross_target_and_default_plans() {
-        let root = std::env::temp_dir().join(format!("leap-lsp-plan-cache-{}", super::unique_suffix()));
+        let root = std::env::temp_dir().join(format!("leap-lsp-plan-cache-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&root);
         let plans_dir = root.join("plans");
         let ws_dir = root.join("ws");
@@ -19522,7 +19516,7 @@ package dep
         // 3. Abandoned lock-protected build directory (unlocked .lock, nested temp file inside).
         // PID above Linux's PID_MAX_LIMIT (4,194,304) can never collide with a live process.
         let dead_pid = 10_000_011u32;
-        assert!(!crate::build::cache::pid_alive(dead_pid));
+        assert!(!leap_sys::process::exists(dead_pid));
         let abandoned_locked = state.join(format!("build-{dead_pid}-1"));
         std::fs::create_dir_all(abandoned_locked.join("lanes")).unwrap();
         std::fs::write(abandoned_locked.join("lanes/kernel-2.image.10000012.tmp"), b"stale").unwrap();
@@ -20370,7 +20364,7 @@ package dep
     #[test]
     fn lsp_setup_import_analysis_and_formatting_cover_transitive_self_and_dep_failures() {
         let tmp = super::TempPath::new(
-            std::env::temp_dir().join(format!("leap-lsp-setup-edges-{}", super::unique_suffix())),
+            std::env::temp_dir().join(format!("leap-lsp-setup-edges-{}", leap_sys::fs::unique_name())),
         );
         let dir = tmp.path();
         let app_dir = dir.join("App");

@@ -402,9 +402,7 @@ pub(crate) fn record(cache: &Path, hash: &Hash) -> Result<Option<Record>, String
 /// A name for a file written beside its place in `dir` and renamed into it, of the artifact `hash`: one of its own in
 /// this process, so that two writers of the same artifact never share one.
 fn temp(dir: &Path, what: &str, hash: &Hash) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dir.join(format!(".{what}-{}-{}-{n}", crate::artifact::hex(hash), std::process::id()))
+    dir.join(format!(".{what}-{}-{}", crate::artifact::hex(hash), leap_sys::fs::unique_name()))
 }
 
 /// Write `record`, the record of the partial artifact `hash`, into the user's cache `cache`, replacing it by rename.

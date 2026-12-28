@@ -519,10 +519,8 @@ pub struct RegionArena {
 impl RegionArena {
     fn open_inner(dir: &std::path::Path, base: usize, cap: usize, register_immutable: bool) -> Result<Self, Error> {
         std::fs::create_dir_all(dir)?;
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let owner_pid = std::process::id();
-        let path = dir.join(format!(".zygote-pack-{owner_pid}-{id}.tmp"));
+        let path = dir.join(format!(".zygote-pack-{}.tmp", leap_sys::fs::unique_name()));
         let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
         let _ = std::fs::remove_file(&path);
         let mapped = map_file_range(&file, 0, cap, base, true)?;
@@ -1081,7 +1079,7 @@ impl Compactor {
             Error::Format(e) => Error::Format(format!("{}: {e}", path.display())),
             e => e,
         })?;
-        let temp = path.with_extension(format!("tmp{}", std::process::id()));
+        let temp = path.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
         let mut file = File::options().write(true).create(true).truncate(true).open(&temp)?;
         file.write_all(&part.bytes)?;
         std::fs::rename(&temp, path)?;

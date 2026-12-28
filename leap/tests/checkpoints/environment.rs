@@ -3923,11 +3923,12 @@ fn lsp_template_reports_startup_failures() {
     let watchdog = std::process::id();
     let lean_version = serde_json::to_string(lean_rt::patches::base().version).unwrap();
     let template = format!(r#"{{"spec":{{"set_dir":{set},"base":{{"Excluding":[]}},"base_key":{base_key},"roots":["Init"],"build_modules":[],"natives":{{}},"precompiled":[]}},"toolchain":{set},"src_search_path":null,"watchdog":{watchdog},"lean_version":{lean_version}}}"#);
-    let key = blake3::hash(template.as_bytes());
-    let socket = format!("leap-lsp-template-{watchdog}-{}", &key.to_hex()[..32]);
+    let mut key = blake3::Hasher::new();
+    key.update(template.as_bytes()).update(dir.as_os_str().as_encoded_bytes());
+    let socket = format!("leap-lsp-template-{watchdog}-{}", &key.finalize().to_hex()[..32]);
     let mut cmd = Command::new("python3");
     cmd.arg("tests/fixtures/template_failures.py").arg(env!("CARGO_BIN_EXE_leap-elab")).arg(template).arg(socket)
-        .env("HOME", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+        .env("HOME", dir).env("LEAP_LSP_STATE_DIR", dir).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_ERROR_FD").env_remove("LEAP_RUN_CACHE_DIR");
     let output = run_fixture_command(&mut cmd);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
