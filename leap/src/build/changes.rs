@@ -46,7 +46,7 @@ const EFFECTS: [&str; 3] = ["Lean.regularInitAttr", "Lean.builtinInitAttr", "Lea
 
 /// The other extensions that have entries of declarations, each found by its declaration's name. The lists of a module as a whole are not
 /// among them: its documentation, what linters say of it, the modules it uses, its package and what it has postponed.
-const BY_NAME: [&str; 49] = [
+const BY_NAME: [&str; 48] = [
     "Lean.declRangeExt", "Lean.docStringExt", "Lean.versoDocStringExt", "Lean.Linter.deprecatedAttr", "Lean.IR.declMapExt",
     "Lean.Compiler.LCNF.baseExt", "Lean.Compiler.LCNF.monoExt", "Lean.Compiler.LCNF.impureSigExt",
     "Lean.Compiler.LCNF.UnreachableBranches.functionSummariesExt",
@@ -56,7 +56,7 @@ const BY_NAME: [&str; 49] = [
     "Lean.Compiler.LCNF.ctorLayoutExt", "_private.Lean.Compiler.LCNF.ToImpureType.0.Lean.Compiler.LCNF.ctorLayoutExt", "Lean.Compiler.inlineAttrs",
     "Lean.Compiler.specializeAttr", "Lean.externAttr", "Lean.Compiler.implementedByAttr", "Lean.exportAttr", "Lean.regularInitAttr",
     "Lean.builtinInitAttr", "Lean.Server.userRpcProcedures", "Lean.Meta.completionBlackListExt", "Lean.Meta.congrKindsExt", "Lean.Meta.funIndInfoExt",
-    "Lean.Meta.eqnOptionsExt", "Lean.Meta.structuralRecArgPosExt", "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr", "recExt",
+    "Lean.Meta.eqnOptionsExt", "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr", "recExt",
     "Lean.Meta.recursorAttribute", "reducibilityCore", "Lean.projectionFnInfoExt", "Lean.auxParentProjInfoExt",
     "_private.Lean.OriginalConstKind.0.Lean.privateConstKindsExt", "Lean.protectedExt", "_private.Lean.Structure.0.Lean.structureExt",
     "Lean.auxRecExt", "Lean.noConfusionExt", "_private.Lean.AuxRecursor.0.Lean.sparseCasesOnExt",
