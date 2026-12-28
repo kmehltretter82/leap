@@ -5693,6 +5693,8 @@ impl Workspace {
                 && self.runs_jobs() && slots.is_none() && matches!(exact_set, ExactSet::None)
                 && hits.iter().all(|(_, _, e, iface)| !iface && !e.no_interface && e.stand_in == Some(false))
                 && unbuilt.iter().all(|m| m.package == plan.root)
+                // A Git package's cache archive includes the snapshot built over its dependencies.
+                && plan.git_checkouts.is_empty()
                 && !plan.modules.iter().any(|m| m.is_ad_hoc_override())
                 && !self.baseline_selection().exists() && !has_snapshot(base)
                 && small_dependency_set(&base_set, packed_count, &preferred_stand_ins)
