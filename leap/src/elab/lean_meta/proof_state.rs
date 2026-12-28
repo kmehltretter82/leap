@@ -117,7 +117,7 @@ mod tests {
         ("ends: of a running call, declaration, quotation or command, or of the child itself", &[
             ("lean-rt/src/capi.rs", "CURRENT TRAPPED"),
             ("lean-rt/src/interp.rs", "FILE_NAME_CAPI COMMAND_RUNTIME"),
-            ("lean-rt/src/obj.rs", "FREE FREE_IN_USE RELEASES DROPPED_PROMISES WATCH"),
+            ("lean-rt/src/obj.rs", "FORKED OWN_CHUNKS FREE FREE_IN_USE RELEASES DROPPED_PROMISES WATCH"),
             ("lean-rt/src/patches.rs", "ACTIVE"),
             ("lean-rt/src/prims/io.rs", "DROPPED_BUFFERS"),
             ("lean-rt/src/prims/uv/handles.rs", "CURRENT FAILURE"),
