@@ -42879,6 +42879,446 @@ impl<T0, T1> Obj<LratAction<T0, T1>> {
     }
 }
 
+/// `Std.Sat.CNF.Clause`
+pub struct CnfClause<T0>(PhantomData<fn() -> (T0, )>);
+
+impl<T0: Shape> Shape for CnfClause<T0> {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 2, size } if size >= 24 => { todo.push::<Array<T0>>(o, 0); todo.push::<crate::containers::ByteArray>(o, 1); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Std.Sat.CNF.Clause", c)),
+        }
+    }
+}
+
+impl<T0: Erasable> Erasable for CnfClause<T0> {}
+
+impl<'a, T0> Ref<'a, CnfClause<T0>> {
+    /// `atoms : Array α`
+    #[inline(always)]
+    pub fn atoms(self) -> Ref<'a, Array<T0>> { unsafe { self.obj_field(0, 2, 0) } }
+    /// `polarities : ByteArray`
+    #[inline(always)]
+    pub fn polarities(self) -> Ref<'a, crate::containers::ByteArray> { unsafe { self.obj_field(0, 2, 1) } }
+}
+
+impl<T0> Obj<CnfClause<T0>> {
+    /// `Std.Sat.CNF.Clause.mk`
+    pub fn new(atoms: Obj<Array<T0>>, polarities: Obj<crate::containers::ByteArray>) -> Self {
+        let mut o = Obj::ctor::<2>(0, [atoms.erase_any(), polarities.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Std.Sat.CNF.Clause.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct CnfClauseMut<T0>(Obj<CnfClause<T0>>);
+
+impl<T0> CnfClauseMut<T0> {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, CnfClause<T0>> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<CnfClause<T0>> { self.0 }
+    /// `atoms : Array α`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_atoms(&mut self, v: Obj<Array<T0>>) -> Obj<Array<T0>> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `atoms : Array α`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_atoms(&mut self, f: impl FnOnce(Obj<Array<T0>>) -> Obj<Array<T0>>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `atoms : Array α`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_atoms<E>(mut self, f: impl FnOnce(Obj<Array<T0>>) -> Result<Obj<Array<T0>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_atoms(&mut self, v: Obj<Array<T0>>) { self.0.set_field(0, v.erase_any()) }
+    /// `polarities : ByteArray`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_polarities(&mut self, v: Obj<crate::containers::ByteArray>) -> Obj<crate::containers::ByteArray> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `polarities : ByteArray`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_polarities(&mut self, f: impl FnOnce(Obj<crate::containers::ByteArray>) -> Obj<crate::containers::ByteArray>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `polarities : ByteArray`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_polarities<E>(mut self, f: impl FnOnce(Obj<crate::containers::ByteArray>) -> Result<Obj<crate::containers::ByteArray>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_polarities(&mut self, v: Obj<crate::containers::ByteArray>) { self.0.set_field(1, v.erase_any()) }
+}
+
+impl<T0> Obj<CnfClause<T0>> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> CnfClauseMut<T0> { CnfClauseMut(self.unshared_obj()) }
+}
+
+/// `IO.Process.StdioConfig`
+pub enum IoStdioConfig {}
+
+impl Shape for IoStdioConfig {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, _todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 0, size } if size >= 11 => { Ok(()) }
+            c => Err(crate::verified::bad_shape("a IO.Process.StdioConfig", c)),
+        }
+    }
+}
+
+impl Erasable for IoStdioConfig {}
+
+impl<'a> Ref<'a, IoStdioConfig> {
+    /// `stdin : IO.Process.Stdio`
+    #[inline(always)]
+    pub fn stdin(self) -> u8 { self.scalar_at(0, 0, 0, 0) }
+    /// `stdout : IO.Process.Stdio`
+    #[inline(always)]
+    pub fn stdout(self) -> u8 { self.scalar_at(0, 0, 0, 1) }
+    /// `stderr : IO.Process.Stdio`
+    #[inline(always)]
+    pub fn stderr(self) -> u8 { self.scalar_at(0, 0, 0, 2) }
+}
+
+impl Obj<IoStdioConfig> {
+    /// `IO.Process.StdioConfig.mk`
+    pub fn new(stdin: u8, stdout: u8, stderr: u8) -> Self {
+        let mut o = Obj::ctor::<0>(0, [], 3);
+        o.set_scalar_field(0, 0, stdin);
+        o.set_scalar_field(0, 1, stdout);
+        o.set_scalar_field(0, 2, stderr);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `IO.Process.StdioConfig.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct IoStdioConfigMut(Obj<IoStdioConfig>);
+
+impl IoStdioConfigMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, IoStdioConfig> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<IoStdioConfig> { self.0 }
+    #[inline(always)]
+    pub fn set_stdin(&mut self, v: u8) { self.0.set_scalar_at(0, 0, v) }
+    #[inline(always)]
+    pub fn set_stdout(&mut self, v: u8) { self.0.set_scalar_at(0, 1, v) }
+    #[inline(always)]
+    pub fn set_stderr(&mut self, v: u8) { self.0.set_scalar_at(0, 2, v) }
+}
+
+impl Obj<IoStdioConfig> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> IoStdioConfigMut { IoStdioConfigMut(self.unshared_obj()) }
+}
+
+/// `IO.Process.SpawnArgs`
+pub enum IoSpawnArgs {}
+
+impl Shape for IoSpawnArgs {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 5, size } if size >= 50 => { todo.push::<IoStdioConfig>(o, 0); todo.push::<Str>(o, 1); todo.push::<Array<Str>>(o, 2); todo.push::<Opt<Str>>(o, 3); todo.push::<Array<Prod<Str, Opt<Str>>>>(o, 4); Ok(()) }
+            c => Err(crate::verified::bad_shape("a IO.Process.SpawnArgs", c)),
+        }
+    }
+}
+
+impl Erasable for IoSpawnArgs {}
+
+impl<'a> Ref<'a, IoSpawnArgs> {
+    /// `to_stdio_config : IO.Process.StdioConfig`
+    #[inline(always)]
+    pub fn to_stdio_config(self) -> Ref<'a, IoStdioConfig> { unsafe { self.obj_field(0, 5, 0) } }
+    /// `cmd : String`
+    #[inline(always)]
+    pub fn cmd(self) -> Ref<'a, Str> { unsafe { self.obj_field(0, 5, 1) } }
+    /// `args : Array String`
+    #[inline(always)]
+    pub fn args(self) -> Ref<'a, Array<Str>> { unsafe { self.obj_field(0, 5, 2) } }
+    /// `cwd : Option System.FilePath`
+    #[inline(always)]
+    pub fn cwd(self) -> Ref<'a, Opt<Str>> { unsafe { self.obj_field(0, 5, 3) } }
+    /// `env : Array (Prod String (Option String))`
+    #[inline(always)]
+    pub fn env(self) -> Ref<'a, Array<Prod<Str, Opt<Str>>>> { unsafe { self.obj_field(0, 5, 4) } }
+    /// `inherit_env : Bool`
+    #[inline(always)]
+    pub fn inherit_env(self) -> bool { self.scalar_at(0, 5, 5, 0) }
+    /// `setsid : Bool`
+    #[inline(always)]
+    pub fn setsid(self) -> bool { self.scalar_at(0, 5, 5, 1) }
+}
+
+impl Obj<IoSpawnArgs> {
+    /// `IO.Process.SpawnArgs.mk`
+    pub fn new(to_stdio_config: Obj<IoStdioConfig>, cmd: Obj<Str>, args: Obj<Array<Str>>, cwd: Obj<Opt<Str>>, env: Obj<Array<Prod<Str, Opt<Str>>>>, inherit_env: bool, setsid: bool) -> Self {
+        let mut o = Obj::ctor::<5>(0, [to_stdio_config.erase_any(), cmd.erase_any(), args.erase_any(), cwd.erase_any(), env.erase_any()], 2);
+        o.set_scalar_field(5, 0, inherit_env);
+        o.set_scalar_field(5, 1, setsid);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `IO.Process.SpawnArgs.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct IoSpawnArgsMut(Obj<IoSpawnArgs>);
+
+impl IoSpawnArgsMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, IoSpawnArgs> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<IoSpawnArgs> { self.0 }
+    /// `to_stdio_config : IO.Process.StdioConfig`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_to_stdio_config(&mut self, v: Obj<IoStdioConfig>) -> Obj<IoStdioConfig> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `to_stdio_config : IO.Process.StdioConfig`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_to_stdio_config(&mut self, f: impl FnOnce(Obj<IoStdioConfig>) -> Obj<IoStdioConfig>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `to_stdio_config : IO.Process.StdioConfig`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_to_stdio_config<E>(mut self, f: impl FnOnce(Obj<IoStdioConfig>) -> Result<Obj<IoStdioConfig>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_to_stdio_config(&mut self, v: Obj<IoStdioConfig>) { self.0.set_field(0, v.erase_any()) }
+    /// `cmd : String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_cmd(&mut self, v: Obj<Str>) -> Obj<Str> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `cmd : String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_cmd(&mut self, f: impl FnOnce(Obj<Str>) -> Obj<Str>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `cmd : String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_cmd<E>(mut self, f: impl FnOnce(Obj<Str>) -> Result<Obj<Str>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_cmd(&mut self, v: Obj<Str>) { self.0.set_field(1, v.erase_any()) }
+    /// `args : Array String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_args(&mut self, v: Obj<Array<Str>>) -> Obj<Array<Str>> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    /// `args : Array String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_args(&mut self, f: impl FnOnce(Obj<Array<Str>>) -> Obj<Array<Str>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    /// `args : Array String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_args<E>(mut self, f: impl FnOnce(Obj<Array<Str>>) -> Result<Obj<Array<Str>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_args(&mut self, v: Obj<Array<Str>>) { self.0.set_field(2, v.erase_any()) }
+    /// `cwd : Option System.FilePath`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_cwd(&mut self, v: Obj<Opt<Str>>) -> Obj<Opt<Str>> { unsafe { self.0.replace_field(3, v.erase_any()).cast() } }
+    /// `cwd : Option System.FilePath`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_cwd(&mut self, f: impl FnOnce(Obj<Opt<Str>>) -> Obj<Opt<Str>>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase_any()) } }
+    /// `cwd : Option System.FilePath`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_cwd<E>(mut self, f: impl FnOnce(Obj<Opt<Str>>) -> Result<Obj<Opt<Str>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_cwd(&mut self, v: Obj<Opt<Str>>) { self.0.set_field(3, v.erase_any()) }
+    /// `env : Array (Prod String (Option String))`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_env(&mut self, v: Obj<Array<Prod<Str, Opt<Str>>>>) -> Obj<Array<Prod<Str, Opt<Str>>>> { unsafe { self.0.replace_field(4, v.erase_any()).cast() } }
+    /// `env : Array (Prod String (Option String))`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_env(&mut self, f: impl FnOnce(Obj<Array<Prod<Str, Opt<Str>>>>) -> Obj<Array<Prod<Str, Opt<Str>>>>) { unsafe { self.0.update_field(4, |old| f(old.cast()).erase_any()) } }
+    /// `env : Array (Prod String (Option String))`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_env<E>(mut self, f: impl FnOnce(Obj<Array<Prod<Str, Opt<Str>>>>) -> Result<Obj<Array<Prod<Str, Opt<Str>>>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(4, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_env(&mut self, v: Obj<Array<Prod<Str, Opt<Str>>>>) { self.0.set_field(4, v.erase_any()) }
+    #[inline(always)]
+    pub fn set_inherit_env(&mut self, v: bool) { self.0.set_scalar_at(5, 0, v) }
+    #[inline(always)]
+    pub fn set_setsid(&mut self, v: bool) { self.0.set_scalar_at(5, 1, v) }
+}
+
+impl Obj<IoSpawnArgs> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> IoSpawnArgsMut { IoSpawnArgsMut(self.unshared_obj()) }
+}
+
+/// `IO.Process.Output`
+pub enum IoProcessOutput {}
+
+impl Shape for IoProcessOutput {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 2, size } if size >= 28 => { todo.push::<Str>(o, 0); todo.push::<Str>(o, 1); Ok(()) }
+            c => Err(crate::verified::bad_shape("a IO.Process.Output", c)),
+        }
+    }
+}
+
+impl Erasable for IoProcessOutput {}
+
+impl<'a> Ref<'a, IoProcessOutput> {
+    /// `exit_code : UInt32`
+    #[inline(always)]
+    pub fn exit_code(self) -> u32 { self.scalar_at(0, 2, 2, 0) }
+    /// `stdout : String`
+    #[inline(always)]
+    pub fn stdout(self) -> Ref<'a, Str> { unsafe { self.obj_field(0, 2, 0) } }
+    /// `stderr : String`
+    #[inline(always)]
+    pub fn stderr(self) -> Ref<'a, Str> { unsafe { self.obj_field(0, 2, 1) } }
+}
+
+impl Obj<IoProcessOutput> {
+    /// `IO.Process.Output.mk`
+    pub fn new(exit_code: u32, stdout: Obj<Str>, stderr: Obj<Str>) -> Self {
+        let mut o = Obj::ctor::<2>(0, [stdout.erase_any(), stderr.erase_any()], 4);
+        o.set_scalar_field(2, 0, exit_code);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `IO.Process.Output.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct IoProcessOutputMut(Obj<IoProcessOutput>);
+
+impl IoProcessOutputMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, IoProcessOutput> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<IoProcessOutput> { self.0 }
+    #[inline(always)]
+    pub fn set_exit_code(&mut self, v: u32) { self.0.set_scalar_at(2, 0, v) }
+    /// `stdout : String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_stdout(&mut self, v: Obj<Str>) -> Obj<Str> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `stdout : String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_stdout(&mut self, f: impl FnOnce(Obj<Str>) -> Obj<Str>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `stdout : String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_stdout<E>(mut self, f: impl FnOnce(Obj<Str>) -> Result<Obj<Str>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_stdout(&mut self, v: Obj<Str>) { self.0.set_field(0, v.erase_any()) }
+    /// `stderr : String`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_stderr(&mut self, v: Obj<Str>) -> Obj<Str> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `stderr : String`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_stderr(&mut self, f: impl FnOnce(Obj<Str>) -> Obj<Str>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `stderr : String`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_stderr<E>(mut self, f: impl FnOnce(Obj<Str>) -> Result<Obj<Str>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_stderr(&mut self, v: Obj<Str>) { self.0.set_field(1, v.erase_any()) }
+}
+
+impl Obj<IoProcessOutput> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> IoProcessOutputMut { IoProcessOutputMut(self.unshared_obj()) }
+}
+
+/// `Lean.Meta.Tactic.BVDecide.External.TimedOut`
+pub struct BvTimedOut<T0>(PhantomData<fn() -> (T0, )>);
+
+impl<T0: Shape> Shape for BvTimedOut<T0> {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 1, size } if size >= 16 => { todo.push::<T0>(o, 0); Ok(()) }
+            Ctor::Scalar(1) => Ok(()),
+            c => Err(crate::verified::bad_shape("a Lean.Meta.Tactic.BVDecide.External.TimedOut", c)),
+        }
+    }
+}
+
+impl<T0: Erasable> Erasable for BvTimedOut<T0> {}
+
+/// A `Lean.Meta.Tactic.BVDecide.External.TimedOut` by its constructor.
+pub enum BvTimedOutView<'a, T0> {
+    Success(BvTimedOutSuccess<'a, T0>),
+    Timeout,
+}
+
+impl<'a, T0> Clone for BvTimedOutView<'a, T0> {
+    #[inline(always)]
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, T0> Copy for BvTimedOutView<'a, T0> {}
+
+/// A `Lean.Meta.Tactic.BVDecide.External.TimedOut.success`.
+pub struct BvTimedOutSuccess<'a, T0>(Ref<'a, BvTimedOut<T0>>);
+
+impl<'a, T0> Clone for BvTimedOutSuccess<'a, T0> {
+    #[inline(always)]
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, T0> Copy for BvTimedOutSuccess<'a, T0> {}
+
+impl<'a, T0> BvTimedOutSuccess<'a, T0> {
+    #[inline(always)]
+    pub fn this(self) -> Ref<'a, BvTimedOut<T0>> { self.0 }
+    /// `x : α`
+    #[inline(always)]
+    pub fn x(self) -> Ref<'a, T0> { unsafe { self.0.obj_field(0, 1, 0) } }
+}
+
+impl<'a, T0> Ref<'a, BvTimedOut<T0>> {
+    /// The value by its constructor.
+    #[inline(always)]
+    pub fn view(self) -> BvTimedOutView<'a, T0> {
+        match self.obj_tag() {
+            0 => BvTimedOutView::Success(BvTimedOutSuccess(self)),
+            1 => BvTimedOutView::Timeout,
+            t => unreachable!("a Lean.Meta.Tactic.BVDecide.External.TimedOut of constructor index {t}"),
+        }
+    }
+}
+
+impl<T0> Obj<BvTimedOut<T0>> {
+    /// `Lean.Meta.Tactic.BVDecide.External.TimedOut.success`
+    pub fn success(x: Obj<T0>) -> Self {
+        let mut o = Obj::ctor::<1>(0, [x.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+    /// `Lean.Meta.Tactic.BVDecide.External.TimedOut.timeout`
+    pub fn timeout() -> Self {
+        unsafe { Obj::scalar(1).cast() }
+    }
+}
+
+/// A `Lean.Meta.Tactic.BVDecide.External.TimedOut`, owned and exclusive, by its constructor.
+pub enum BvTimedOutMut<T0> {
+    Success(BvTimedOutSuccessMut<T0>),
+    Timeout,
+}
+
+/// A `Lean.Meta.Tactic.BVDecide.External.TimedOut.success`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct BvTimedOutSuccessMut<T0>(Obj<BvTimedOut<T0>>);
+
+impl<T0> BvTimedOutSuccessMut<T0> {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, BvTimedOut<T0>> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<BvTimedOut<T0>> { self.0 }
+    /// `x : α`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_x(&mut self, v: Obj<T0>) -> Obj<T0> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `x : α`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_x(&mut self, f: impl FnOnce(Obj<T0>) -> Obj<T0>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `x : α`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_x<E>(mut self, f: impl FnOnce(Obj<T0>) -> Result<Obj<T0>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_x(&mut self, v: Obj<T0>) { self.0.set_field(0, v.erase_any()) }
+}
+
+impl<T0> Obj<BvTimedOut<T0>> {
+    /// The value by its constructor, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> BvTimedOutMut<T0> {
+        match self.borrow().obj_tag() {
+            0 => BvTimedOutMut::Success(BvTimedOutSuccessMut(self.unshared_obj())),
+            1 => { drop(self); BvTimedOutMut::Timeout }
+            t => unreachable!("a Lean.Meta.Tactic.BVDecide.External.TimedOut of constructor index {t}"),
+        }
+    }
+}
+
 /// The constructors these views read, as every compiled use must build them.
 pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Name.anonymous._impl", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -43478,4 +43918,10 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Std.Tactic.BVDecide.LRAT.Action.addRup", cidx: 1, size: 3, usize: 0, ssize: 0 },
     Layout { name: "Std.Tactic.BVDecide.LRAT.Action.addRat", cidx: 2, size: 5, usize: 0, ssize: 0 },
     Layout { name: "Std.Tactic.BVDecide.LRAT.Action.del", cidx: 3, size: 1, usize: 0, ssize: 0 },
+    Layout { name: "Std.Sat.CNF.Clause.mk", cidx: 0, size: 2, usize: 0, ssize: 0 },
+    Layout { name: "IO.Process.StdioConfig.mk", cidx: 0, size: 0, usize: 0, ssize: 3 },
+    Layout { name: "IO.Process.SpawnArgs.mk", cidx: 0, size: 5, usize: 0, ssize: 2 },
+    Layout { name: "IO.Process.Output.mk", cidx: 0, size: 2, usize: 0, ssize: 4 },
+    Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.success", cidx: 0, size: 1, usize: 0, ssize: 0 },
+    Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.timeout", cidx: 1, size: 0, usize: 0, ssize: 0 },
 ];
