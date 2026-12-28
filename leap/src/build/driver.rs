@@ -30,6 +30,29 @@ use serde_json::json;
 use std::io::Write;
 use std::path::Path;
 
+/// Status file written under `OUT` while a `--run-main` invocation is replaying a dependency kernel image,
+/// holding the count of dependency modules being replayed; removed as soon as the replay finishes.
+pub(crate) const REPLAY_NOTICE_FILE: &str = "kernel-replay";
+
+struct ReplayNoticeGuard(Option<std::path::PathBuf>);
+
+impl ReplayNoticeGuard {
+    fn arm(path: Option<std::path::PathBuf>, count: usize) -> Self {
+        if let Some(p) = &path {
+            let _ = std::fs::write(p, format!("{count}\n"));
+        }
+        Self(path)
+    }
+}
+
+impl Drop for ReplayNoticeGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 /// Environment variable naming a newline-delimited `<module> <artifact_hex>` file of prior workspace stand-in
 /// artifacts (`Origin::StandIn`) that default mixed builds should preserve when still valid.
 pub(crate) const PREFERRED_STAND_INS_ENV: &str = "LEAP_PREFERRED_STAND_INS";
@@ -759,11 +782,12 @@ fn build_with(
         None
     } else if kernel_worker.is_ok() {
         let can_project = set.layers.is_some() && layout.dep_end == full_deps && stripe.is_none();
+        let replay_notice = run_main.is_some().then(|| out.join(REPLAY_NOTICE_FILE));
         let prep = if is_ws_set && can_project && run_main.is_none() {
             packed_kernel_image(&set, &layout, &[], cache_source, true, &mut m.root_kernels.sources, &mut artifacts, &mut bound_program_extra)
-                .unwrap_or_else(|| start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, &[], cache_source, false, &mut m.root_kernels.sources, &mut bound_program_extra))
+                .unwrap_or_else(|| start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, &[], cache_source, false, &mut m.root_kernels.sources, &mut bound_program_extra, None))
         } else {
-            start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, &program_extra, cache_source, can_project, &mut m.root_kernels.sources, &mut bound_program_extra)
+            start_prepare_dependencies(&mut artifacts, &modules, &set, &layout, &program_extra, cache_source, can_project, &mut m.root_kernels.sources, &mut bound_program_extra, replay_notice)
         };
         let start_early = expect_kernel_work && ((lanes.is_none() && prep.is_cached())
             || (preselected_ws_kernel.is_none()
@@ -989,7 +1013,7 @@ fn build_with(
     };
     startup_phase("parser tables", &mut phase);
     let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), search_path, stock_auxiliaries: FxHashMap::default(),
-        out: out.to_path_buf(), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
+        out: out.to_path_buf(), replay_notice: run_main.is_some().then(|| out.join(REPLAY_NOTICE_FILE)), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
     if !toolchain {
@@ -3643,6 +3667,7 @@ fn start_prepare_dependencies(
     allow_project: bool,
     sources: &mut crate::kernel::worker::KernelSources,
     bound_extra: &mut Vec<(usize, crate::artifact::Hash)>,
+    replay_notice: Option<std::path::PathBuf>,
 ) -> KernelImagePrep {
     use crate::artifact::Section;
     let mut placed = Vec::with_capacity(set.modules.len());
@@ -3662,10 +3687,12 @@ fn start_prepare_dependencies(
     {
         return projected;
     }
+    let replay_count = set.modules.len().saturating_sub(set.layers.map_or(0, |l| l.toolchain));
     let sections = artifacts.bootstrap_sections(&placed, modules);
     let write_image = dependency_image_writer(set, source, &placed, sections);
     let source_bg = source.to_path_buf();
     let bg = std::thread::spawn(move || {
+        let _notice = ReplayNoticeGuard::arm(replay_notice, replay_count);
         prepare_dependency_image(&source_bg, &key, &placed, |staging| write_image(staging).map_err(build_image_error))
             .unwrap_or_else(|e| output::fatal("prepare dependency kernel image", e))
     });
@@ -3741,6 +3768,7 @@ impl RecoveryImage {
         artifacts: &super::artifacts::Artifacts,
         modules: &crate::modules::Modules,
         kernel: &mut crate::kernel::worker::BuildKernel,
+        notice: Option<std::path::PathBuf>,
     ) -> (std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>) {
         use super::cache::Lease;
         let source = crate::elab::lean_meta::cache_dir();
@@ -3755,6 +3783,8 @@ impl RecoveryImage {
             Some((lease.path.join("kernel.image"), sections))
         });
         let bootstrap = artifacts.bootstrap_sections_prefix(&placed, modules, self.partial_axioms_len);
+        let replay_count = placed.len().saturating_sub(artifacts.toolchain_prefix().map_or(0, |(len, _)| len));
+        let _notice = ReplayNoticeGuard::arm(notice, replay_count);
         let staging = super::cache::WsDepStaging::create(&self.source)
             .unwrap_or_else(|e| output::fatal("create dependency image staging directory", e));
         let path = staging.dir.join("kernel.image");
@@ -3787,7 +3817,8 @@ pub(super) fn install_dependencies(cx: &mut Cx, image: DependencyImage) -> Optio
             eprintln!("dependency kernel image unreadable ({e}); replaying dependencies");
             sources.image_slots = None;
             let modules = cx.e.m.modules.as_ref().expect("the build's modules");
-            let (path, sections) = cx.recovery_image.rebuild(&cx.artifacts, modules, kernel);
+            let notice = cx.replay_notice.clone();
+            let (path, sections) = cx.recovery_image.rebuild(&cx.artifacts, modules, kernel, notice);
             let hidden = sources.image_hidden(cx.artifacts.unexposed_defs(), &sections);
             kernel.load_bootstrap_image(&path, sections.clone(), hidden)
                 .unwrap_or_else(|e| output::fatal("load rebuilt dependency kernel image", std::io::Error::other(e)));
@@ -3897,6 +3928,8 @@ pub(super) struct Cx {
     /// and name: none when neither build has one; else none when stock's is leap's, or how it differs.
     pub(super) stock_auxiliaries: FxHashMap<(Name, Name), Option<Option<String>>>,
     pub(super) out: std::path::PathBuf,
+    /// Status file written while a `--run-main` invocation replays a dependency kernel image.
+    pub(super) replay_notice: Option<std::path::PathBuf>,
     pub(super) recovery_image: RecoveryImage,
     /// The build's module artifacts.
     pub(super) artifacts: super::artifacts::Artifacts,
@@ -6542,6 +6575,52 @@ impl crate::elab::ParserFrontend<crate::meta::Meta> for CommandParser {
         self.replay(e)
     }
 
+    fn pretty_print_category(
+        &mut self,
+        e: &mut crate::elab::Elab<crate::meta::Meta>,
+        cat: Name,
+        stx: &crate::parse::stx::Stx,
+        mode: crate::elab::PrettyMode,
+        opts: crate::elab::PrettyOpts,
+        text: &str,
+        allow_par: &mut dyn FnMut(Name) -> bool,
+        allow_fmt: &mut dyn FnMut(Name) -> bool,
+    ) -> Option<Result<crate::elab::PrettyOut, String>> {
+        use crate::elab::{PrettyMode, PrettyOut};
+        let boot = self.boot.as_deref().map(|(ex, env)| (ex, env));
+        let mut src = crate::parse::parsers::Src::new(e, boot);
+        let tokens = &self.fe.scope().tokens;
+        let fmt_opts = crate::pretty::formatter::Opts { unicode: opts.pp_unicode, indent: opts.indent };
+        let res = match mode {
+            PrettyMode::All => {
+                let sanitized = if opts.sanitize_names {
+                    Some(crate::pretty::sanitize::Sanitizer::new(opts.format_unicode).sanitize_syntax(src.names_mut(), stx))
+                } else {
+                    None
+                };
+                let input = sanitized.as_ref().unwrap_or(stx);
+                crate::pretty::parenthesizer::Parenthesizer::new(&mut self.ps, &mut src, opts.force_parens, allow_par)
+                    .parenthesize_category(cat, input)
+                    .and_then(|parenthesized| {
+                        crate::pretty::formatter::Formatter::new(&mut self.ps, &mut src, tokens, fmt_opts, text, allow_fmt)
+                            .format_category(cat, &parenthesized)
+                            .map(PrettyOut::Format)
+                    })
+            }
+            PrettyMode::Parenthesize => {
+                crate::pretty::parenthesizer::Parenthesizer::new(&mut self.ps, &mut src, opts.force_parens, allow_par)
+                    .parenthesize_category(cat, stx)
+                    .map(PrettyOut::Stx)
+            }
+            PrettyMode::Format => {
+                crate::pretty::formatter::Formatter::new(&mut self.ps, &mut src, tokens, fmt_opts, text, allow_fmt)
+                    .format_category(cat, stx)
+                    .map(PrettyOut::Format)
+            }
+        };
+        Some(res)
+    }
+
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self
     }
@@ -8072,5 +8151,16 @@ mod tests {
         super::seed_dep_stand_ins_from(&mut held_ws, 1, 6, is_si, &imports);
         assert_eq!(held_ws.stand_in, vec![false, true, false, false, false, false]);
         assert_eq!(held_ws.on_stand_ins, vec![false, true, true, false, true, false]);
+    }
+
+    #[test]
+    fn replay_notice_guard_writes_count_and_removes_on_drop() {
+        let dir = crate::cli::TempDir::new("leap-replay-guard");
+        let path = dir.path().join(super::REPLAY_NOTICE_FILE);
+        {
+            let _guard = super::ReplayNoticeGuard::arm(Some(path.clone()), 517);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "517\n");
+        }
+        assert!(!path.exists());
     }
 }
