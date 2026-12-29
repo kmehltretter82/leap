@@ -3392,12 +3392,11 @@ impl<'a> Zygote<'a> {
             let wave_ref = &wave;
             let prep_ref = &prep_slots;
             let names_ref = &self.layout.names;
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(workers);
+            leap_sys::process::scope(|s| {
                 for _ in 0..workers {
                     let next = &next;
                     let out_mutex = &out_mutex;
-                    handles.push(s.spawn(move || loop {
+                    s.spawn(move || loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if i >= wave_ref.len() {
                             return;
@@ -3411,10 +3410,7 @@ impl<'a> Zygote<'a> {
                             p.stream, p.worker_pid, &p.extra_imports, p.native, packet, p.provenance,
                         );
                         out_mutex.lock().unwrap()[i] = Some(res);
-                    }));
-                }
-                for h in handles {
-                    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+                    });
                 }
             });
             out.into_iter().map(|r| r.expect("repack dispatch slot")).collect()
@@ -4069,12 +4065,21 @@ impl<'a> Zygote<'a> {
             let batch_ref = &batch;
             let names_ref = &self.layout.names;
 
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(workers);
+            struct CancelOnDrop<'a>(&'a std::sync::Mutex<Shared>, &'a std::sync::Condvar);
+            impl Drop for CancelOnDrop<'_> {
+                fn drop(&mut self) {
+                    let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                    g.cancel = true;
+                    for slot in &mut g.slots { *slot = None; }
+                    self.1.notify_all();
+                }
+            }
+            leap_sys::process::scope(|s| {
+                let _cancel = CancelOnDrop(&shared, &cv);
                 for _ in 0..workers {
                     let shared = &shared;
                     let cv = &cv;
-                    handles.push(s.spawn(move || {
+                    s.spawn(move || {
                         let mut buf = vec![0u8; crate::artifact::VERIFY_BUF];
                         loop {
                             let idx = {
@@ -4114,7 +4119,7 @@ impl<'a> Zygote<'a> {
                             g.slots[idx % window] = Some(prefetched);
                             cv.notify_all();
                         }
-                    }));
+                    });
                 }
 
                 let phase_start = std::time::Instant::now();
@@ -4163,9 +4168,6 @@ impl<'a> Zygote<'a> {
                         }
                         break;
                     }
-                }
-                for h in handles {
-                    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
                 }
             });
         }
@@ -4760,12 +4762,21 @@ impl<'a> Zygote<'a> {
         let names_ref = &self.layout.names;
         let missing_ref = &missing;
         let mut first_err: Option<String> = None;
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
+        struct CancelOnDrop<'a>(&'a std::sync::Mutex<Shared>, &'a std::sync::Condvar);
+        impl Drop for CancelOnDrop<'_> {
+            fn drop(&mut self) {
+                let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.cancel = true;
+                for slot in &mut g.slots { *slot = None; }
+                self.1.notify_all();
+            }
+        }
+        leap_sys::process::scope(|s| {
+            let _cancel = CancelOnDrop(&shared, &cv);
             for _ in 0..workers {
                 let shared = &shared;
                 let cv = &cv;
-                handles.push(s.spawn(move || {
+                s.spawn(move || {
                     let mut buf = Vec::new();
                     loop {
                         let idx = {
@@ -4791,7 +4802,7 @@ impl<'a> Zygote<'a> {
                         g.slots[idx % window] = Some(loaded);
                         cv.notify_all();
                     }
-                }));
+                });
             }
 
             for (idx, &(k, hash, _, from_cache, need_verify)) in missing.iter().enumerate() {
@@ -4820,9 +4831,6 @@ impl<'a> Zygote<'a> {
                     last_phase_report = std::time::Instant::now();
                     self.emit_phase_progress("dep-kernel", idx + 1, total);
                 }
-            }
-            for h in handles {
-                h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
             }
         });
         if let Some(e) = first_err {
