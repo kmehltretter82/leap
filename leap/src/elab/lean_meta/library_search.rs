@@ -55,7 +55,7 @@ enum SearchKind {
 }
 
 /// Compact 8-byte reference to a constant in `env.header.moduleData`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct BucketEntry {
     mod_idx: u32,
     /// Bit 31: 1 = plain `.olean` `ModuleData` (bits 0..30 = index in `mdata.constants`);
@@ -4555,9 +4555,9 @@ mod tests {
 
     #[test]
     fn stage1_classifies_dep_pi_projection_chains_and_max_levels() {
-        use crate::env::{Const, Kind};
+        use crate::env::{Block, Const, Kind};
         use crate::expr::BI;
-        use crate::info::Proj;
+        use crate::info::ProjInfo;
         use crate::level::Level;
 
         let mut st = Store::empty();
@@ -4581,8 +4581,8 @@ mod tests {
         let sort_max = st.sort(lmax);
         let eq = st.names.of("Eq");
         let iff = st.names.of("Iff");
-        let cls_a = st.names.of("ClsA");
-        let cls_b = st.names.of("ClsB");
+        let cls_a = st.names.of("ClsA.mk");
+        let cls_b = st.names.of("ClsB.mk");
         let proj_to_a = st.names.of("ClsB.toClsA");
         let proj_coe = st.names.of("ClsA.coe");
         let inst_def = st.names.of("myInst");
@@ -4593,21 +4593,20 @@ mod tests {
         let env = Env::new(vec![
             mk_const(eq, prop, Kind::Induct { nparams: 2, nindices: 1, all: Default::default(), ctors: Default::default(), is_rec: false, reflexive: false, nnested: 0 }),
             mk_const(iff, prop, Kind::Induct { nparams: 2, nindices: 0, all: Default::default(), ctors: Default::default(), is_rec: false, reflexive: false, nnested: 0 }),
-            mk_const(proj_to_a, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
-            mk_const(proj_coe, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
-            mk_const(inst_def, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
-            mk_const(semi_def, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
+            mk_const(proj_to_a, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false }),
+            mk_const(proj_coe, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false }),
+            mk_const(inst_def, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false }),
+            mk_const(semi_def, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false }),
             mk_const(rigid_p, prop, Kind::Axiom),
         ]);
         let mut info = crate::info::Info::default();
-        info.red.insert_source(proj_to_a, 0, Red::Reducible);
-        info.red.insert_source(proj_coe, 0, Red::Reducible);
-        info.red.insert_source(inst_def, 0, Red::InstanceReducible);
-        info.projections.insert(proj_to_a, Proj { struct_name: cls_b, nparams: 0, idx: 0, from_class: true });
-        info.projections.insert(proj_coe, Proj { struct_name: cls_a, nparams: 0, idx: 0, from_class: true });
+        info.red.insert(proj_to_a, Red::Reducible);
+        info.red.insert(proj_coe, Red::Reducible);
+        info.red.insert(inst_def, Red::InstanceReducible);
+        info.projections.insert(proj_to_a, ProjInfo { ctor: cls_b, nparams: 0, i: 0, from_class: true });
+        info.projections.insert(proj_coe, ProjInfo { ctor: cls_a, nparams: 0, i: 0, from_class: true });
         let wk = WellKnown::lookup(&st.names);
         let mut caches = Stage1Caches::default();
-        let mut backend = StoreExpr { st: &st, env: &env, info: &info, wk: &wk, caches: &mut caches };
 
         let b0 = st.bvar(0);
         let coe_c = st.cnst(proj_coe, &[]);
@@ -4619,6 +4618,14 @@ mod tests {
         let coe_chain = st.app(coe_c, to_a_bvar);
         let coe_inst = st.app(coe_c, inst_c);
         let coe_semi = st.app(coe_c, semi_c);
+        let dep_pi = st.pi(Name::ANON, BI::Default, prop, b0);
+        let eq_c = st.cnst(eq, &[]);
+        let eq_ty = st.app(eq_c, b0);
+        let eq_lhs = st.app(eq_ty, p_c);
+        let eq_full = st.app(eq_lhs, p_c);
+        let thm_ty = st.pi(Name::ANON, BI::Implicit, sort_max, eq_full);
+
+        let mut backend = StoreExpr { st: &st, env: &env, info: &info, wk: &wk, caches: &mut caches };
 
         // Class projection chain ending in BVar or semireducible non-ctor is stuck at `.instances`;
         // an `InstanceReducible` instance is NOT stuck and must fall back.
@@ -4639,7 +4646,6 @@ mod tests {
         assert_eq!(buckets.root_fallback, vec![e3]);
 
         // Dependent Pi (DepMaybeBeta in StoreExpr) indexes into Arrow + Other, never root_fallback.
-        let dep_pi = st.pi(Name::ANON, BI::Default, prop, b0);
         let e4 = BucketEntry::env(0, 4, false);
         buckets.root_fallback.clear();
         classify_root(&mut backend, &mut buckets, e4, dep_pi, &pi_doms, false, &mut scratch);
@@ -4648,11 +4654,6 @@ mod tests {
         assert_eq!(buckets.root_buckets.get(&RootKey::Other).map(Vec::as_slice), Some(&[e4][..]));
 
         // `Eq (α : Sort (max u v)) (P) (P)` is non-Prop and classifies under `(TyKey::Star, Const(P, 0))`.
-        let eq_c = st.cnst(eq, &[]);
-        let eq_ty = st.app(eq_c, b0);
-        let eq_lhs = st.app(eq_ty, p_c);
-        let eq_full = st.app(eq_lhs, p_c);
-        let thm_ty = st.pi(Name::ANON, BI::Implicit, sort_max, eq_full);
         let e5 = BucketEntry::env(0, 5, false);
         classify_constant_type(&mut backend, &mut buckets, e5, thm_ty, &mut pi_doms, &mut scratch);
         assert!(buckets.eq_fallback.is_empty());
