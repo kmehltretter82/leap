@@ -1750,16 +1750,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             let env_vars = resolve_lake_env(&workspace, &opts);
             let mut command = std::process::Command::new(prog);
             command.args(prog_args);
-            for (var, val) in &env_vars {
-                match val {
-                    Some(v) => {
-                        command.env(var, v);
-                    }
-                    None => {
-                        command.env_remove(var);
-                    }
-                }
-            }
+            change_env(&mut command, &env_vars);
             let status = command
                 .status()
                 .unwrap_or_else(|e| fail(&format!("{prog}: {e}")));
@@ -2820,9 +2811,7 @@ fn run_exe(ws: &Workspace, name: &str, rest: &[String], cfg: BuildCfg, reuse_nat
             use std::os::unix::process::CommandExt;
             clear_any_transient();
             let mut command = std::process::Command::new(&file);
-            for (name, value) in &env {
-                if let Some(value) = value { command.env(name, value); } else { command.env_remove(name); }
-            }
+            change_env(&mut command, &env);
             let err = command.args(rest).exec();
             fail(&format!("{}: {err}", file.display()));
         }
@@ -3139,6 +3128,7 @@ fn run_standalone_plan_build(
     if let Some(path) = lean_file.and_then(|lf| lf.emit_ilean) {
         build.arg("--emit-ilean").arg(path);
     }
+    if let Some(lf) = lean_file { lend_env(&mut build, lf.env); }
     if no_user_cache {
         build.arg("--no-user-cache");
     }
@@ -3235,45 +3225,34 @@ fn find_cached_exe_target<'a>(plan: &'a Plan, name: &str) -> Option<&'a crate::b
     })
 }
 
+/// Keep of `plan`'s modules `targets`, what they import, and those that `keeps` says, and of its native parts those of a module kept. Whether
+/// any module went.
+fn retain_modules_below(plan: &mut Plan, targets: &[String], keeps: impl Fn(&crate::build::plan::Module) -> bool) -> bool {
+    let by_name: rustc_hash::FxHashMap<&str, usize> = plan.modules.iter().enumerate().map(|(i, m)| (m.name.as_str(), i)).collect();
+    let mut stack: Vec<usize> = targets.iter().filter_map(|t| by_name.get(t.as_str()).copied()).collect();
+    let mut below = vec![false; plan.modules.len()];
+    while let Some(i) = stack.pop() {
+        if std::mem::replace(&mut below[i], true) { continue; }
+        stack.extend(plan.modules[i].imports.iter().filter_map(|imp| by_name.get(imp.module.as_str()).copied()).filter(|&j| !below[j]));
+    }
+    let before = plan.modules.len();
+    let mut below = below.into_iter();
+    plan.modules.retain(|m| below.next().expect("a mark for each module") || keeps(m));
+    plan.source_hash = None;
+    let kept: rustc_hash::FxHashSet<&str> = plan.modules.iter().map(|m| m.name.as_str()).collect();
+    for n in &mut plan.natives { n.modules.retain(|m| kept.contains(m.as_str())); }
+    plan.natives.retain(|n| !n.modules.is_empty());
+    plan.modules.len() < before
+}
+
 /// Restrict `plan` to a single module (`target_name`) and its transitive import closure, also keeping all
 /// external dependency modules when `keep_external_deps` is true (preserving the workspace's shared
 /// dependency set). Drops unrelated custom targets, executables, native libraries, stale `native_files` and the
 /// requested module facets.
 fn restrict_plan_to_module(plan: &mut Plan, target_name: &str, keep_external_deps: bool) {
-    let by_name: rustc_hash::FxHashMap<&str, usize> = plan
-        .modules
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.name.as_str(), i))
-        .collect();
-    let Some(&root_idx) = by_name.get(target_name) else { return };
-    let mut keep: Vec<bool> = plan
-        .modules
-        .iter()
-        .map(|m| keep_external_deps && m.package != plan.root)
-        .collect();
-    let mut stack = vec![root_idx];
-    while let Some(i) = stack.pop() {
-        if keep[i] {
-            continue;
-        }
-        keep[i] = true;
-        for imp in &plan.modules[i].imports {
-            if let Some(&j) = by_name.get(imp.module.as_str())
-                && !keep[j]
-            {
-                stack.push(j);
-            }
-        }
-    }
-    let mut keep_iter = keep.into_iter();
-    plan.modules.retain(|_| keep_iter.next().unwrap_or(false));
-    plan.source_hash = None;
-    let kept_names: rustc_hash::FxHashSet<&str> = plan.modules.iter().map(|m| m.name.as_str()).collect();
-    for n in &mut plan.natives {
-        n.modules.retain(|m| kept_names.contains(m.as_str()));
-    }
-    plan.natives.retain(|n| !n.modules.is_empty());
+    if !plan.modules.iter().any(|m| m.name == target_name) { return; }
+    let root = plan.root.clone();
+    retain_modules_below(plan, &[target_name.to_owned()], |m| keep_external_deps && m.package != root);
     plan.custom_targets.clear();
     plan.elab_only_targets.clear();
     plan.native_files = None;
@@ -3354,6 +3333,7 @@ fn run_leap_lean(
         emit_c: outputs.emit_c,
         emit_ilean: outputs.emit_ilean,
         root_dir: outputs.root_dir,
+        env: lake_env,
     });
     let ws_lex = clean_lexical_path(workspace);
     let ws_abs = std::fs::canonicalize(workspace).unwrap_or_else(|e| fail(&format!("{}: {e}", workspace.display())));
@@ -5532,10 +5512,22 @@ impl Workspace {
         let (native_files, verified_natives) = if cfg.olean_only || !self.runs_jobs() {
             self.available_natives(plan)
         } else {
-            let nf = self.natives(plan, cfg);
+            // A file's jobs are those of what it imports. The plan's other libraries, whose modules it keeps when they are built, have the
+            // native parts linked last: to ask Lake whether these are up to date runs their jobs.
+            let of_file = (lean_file.is_some() && !plan.natives.is_empty()).then(|| {
+                let mut own = plan.clone();
+                retain_modules_below(&mut own, modules, |_| false);
+                own
+            });
+            let mut nf = self.natives(of_file.as_ref().unwrap_or(plan), cfg);
             self.custom_targets(plan, cfg);
-            let verified: rustc_hash::FxHashSet<(String, String)> =
+            let mut verified: rustc_hash::FxHashSet<(String, String)> =
                 nf.iter().map(|r| (r.package.clone(), r.library.clone())).collect();
+            if of_file.is_some() {
+                let (linked, verified_linked) = self.natives_as_linked(plan);
+                nf.extend(linked.into_iter().filter(|r| !verified.contains(&(r.package.clone(), r.library.clone()))));
+                verified.extend(verified_linked);
+            }
             (nf, verified)
         };
         let mut native_keys = plan.native_fingerprints(&native_files, &verified_natives);
@@ -5543,12 +5535,17 @@ impl Workspace {
             return finish_report(&[], cfg);
         }
         let has_ad_hoc = plan.modules.iter().any(|m| m.is_ad_hoc_override());
-        let dep_count = plan.dependencies_unordered().len();
         let mut failed: Vec<String> = Vec::new();
         let roots: Vec<_> = if link_exes && !cfg.olean_only {
             plan.targets.iter().filter_map(|t| t.exe.as_ref().map(|e| e.root.clone())).collect()
         } else { Vec::new() };
         let mut dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only, lean_file.map(|_| cfg));
+        // A file takes the set of all the workspace's dependencies, which serves the next file too, when they are built. It has none built
+        // that it does not import.
+        if lean_file.is_some() && !matches!(dep_match, DependencySetMatch::Complete(_)) && retain_modules_below(plan, modules, |_| false) {
+            dep_match = self.dependency_set_match(plan, &native_keys, cfg.no_olean, true, !cfg.olean_only, lean_file.map(|_| cfg));
+        }
+        let dep_count = plan.dependencies_unordered().len();
         if !cfg.no_cache && !cfg.olean_only {
             if over.is_some() && dep_count == 0 {
                 // What it takes is there.
@@ -6315,6 +6312,7 @@ impl Workspace {
             if let Some(path) = scope.lean_file.and_then(|lf| lf.emit_ilean) {
                 build.arg("--emit-ilean").arg(path);
             }
+            if let Some(lf) = scope.lean_file { lend_env(&mut build, lf.env); }
             for lib in dynlibs { build.arg("--load-dynlib").arg(lib); }
             if targets.len() > 16 {
                 let targets_file = out.with_extension("targets");
@@ -10166,6 +10164,9 @@ struct LeanFile<'a> {
     emit_ilean: Option<&'a Path>,
     /// `-R DIR`: override root directory for module name calculation.
     root_dir: Option<&'a Path>,
+    /// What `lake env` changes in the environment, which the file's commands see. For `lake lean` it has nothing: its result is the module's
+    /// build.
+    env: &'a [(String, Option<String>)],
 }
 
 /// User-requested target scope for diagnostic reporting and failure gating, kept distinct from
@@ -13336,7 +13337,7 @@ fn program_set(base: &Path, kind: &str, module: &str, source: &str, env: &[(&str
 }
 
 /// The set of the base set `base` and leap's build of the script `file` as `module`, as `lean` elaborates a file by itself, with
-/// its messages. The build is the user's cache's when what it read outside the process is as it was, else a new one; a set is
+/// its messages. Its commands see the changes `lake_env` of the environment. The build is the user's cache's when what it read outside the process is as it was, else a new one; a set is
 /// kept for each artifact, in `~/.cache/leap/lean-run/KEY`.
 #[allow(clippy::too_many_arguments)]
 fn script_set(
@@ -13349,6 +13350,7 @@ fn script_set(
     file_name_override: Option<&str>,
     json_file: Option<&str>,
     emit_ilean: Option<&Path>,
+    lake_env: &[(String, Option<String>)],
 ) -> Result<(PathBuf, String, Option<String>), ProgramError> {
     let base_set = load_set(base);
     let file = std::path::absolute(file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -13371,7 +13373,7 @@ fn script_set(
         None => {
             std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
             let plan = serde_json::to_value(&plan).expect("a script's plan");
-            let built = build_program(&base_set.dir, &work, module, Some(&file), file_name_override, json_file, emit_ilean, &plan, &[]).inspect_err(|e| e.keep_log(&mut cleanup))?;
+            let built = build_program(&base_set.dir, &work, module, Some(&file), file_name_override, json_file, emit_ilean, lake_env, &plan, &[]).inspect_err(|e| e.keep_log(&mut cleanup))?;
             let msgs = std::fs::read_to_string(work.join("build").join(format!("{module}.messages"))).unwrap_or_default();
             let jmsgs = json_file.and_then(|_| std::fs::read_to_string(work.join("build").join(format!("{module}.messages.json"))).ok());
             (built, msgs, jmsgs)
@@ -13397,7 +13399,7 @@ fn build_program_set(
         "isExported": i.is_exported, "isMeta": i.is_meta})).collect();
     let plan = serde_json::json!({"targets": [], "env": [], "natives": [], "leanVersion": lean_ver, "modules": [{"name": module, "file": file, "package": null, "module": is_module,
         "imports": imports, "settings": [], "precompile": false}]});
-    let built = build_program(&base_set.dir, &work, module, None, None, None, None, &plan, env).inspect_err(|e| e.keep_log(&mut cleanup))?;
+    let built = build_program(&base_set.dir, &work, module, None, None, None, None, &[], &plan, env).inspect_err(|e| e.keep_log(&mut cleanup))?;
     write_program_set(base_set, &work, &built, dir)?;
     Ok(dir.join("set"))
 }
@@ -13412,7 +13414,7 @@ fn write_program_set(base_set: &crate::build::deps::DependencySet, work: &Path, 
 
 /// Build `module`, the one of `plan`, over the set `base` into `work`/build: its artifact. `script` is its source when `lean` runs it.
 #[allow(clippy::too_many_arguments)]
-fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, file_name_override: Option<&str>, json_messages: Option<&str>, emit_ilean: Option<&Path>, plan: &serde_json::Value, env: &[(&str, String)]) -> Result<Vec<(String, crate::artifact::Hash)>, ProgramError> {
+fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, file_name_override: Option<&str>, json_messages: Option<&str>, emit_ilean: Option<&Path>, lake_env: &[(String, Option<String>)], plan: &serde_json::Value, env: &[(&str, String)]) -> Result<Vec<(String, crate::artifact::Hash)>, ProgramError> {
     let plan_path = work.join("plan.json");
     std::fs::write(&plan_path, plan.to_string()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
     let out = work.join("build");
@@ -13436,6 +13438,7 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     if let Some(name) = file_name_override { build.arg("--file-name").arg(name); }
     if let Some(name) = json_messages { build.arg("--json-messages").arg(name); }
     if let Some(path) = emit_ilean { build.arg("--emit-ilean").arg(path); }
+    lend_env(&mut build, lake_env);
     build.arg(module).envs(env.iter().map(|(k, v)| (k, v))).env_remove("LEAP_LEAN_PATH");
     let log = work.join("build.log");
     let status = quiet_build_with_poll(build.stdin(Stdio::null()), &log, None, false, |_| {})?;
@@ -13709,6 +13712,21 @@ fn built_modules(out: &Path) -> (Vec<(String, crate::artifact::Hash)>, rustc_has
     (built, earlier)
 }
 
+/// Start `cmd` with the changes `env` of the environment: a variable's value, or none for one to remove.
+fn change_env(cmd: &mut Command, env: &[(String, Option<String>)]) {
+    for (name, value) in env {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
+/// Let the commands of the target of `build`, and those of no other module, see the changes `env` of the environment.
+fn lend_env(build: &mut Command, env: &[(String, Option<String>)]) {
+    if !env.is_empty() { build.arg("--lean-env").arg(serde_json::to_string(env).expect("the changes of the environment")); }
+}
+
 /// `cmd`, a build of leap's own that this process starts, as a build of its own: without the variables that make a
 /// process a lane of a build (`recovery::LANE_VARIABLES`), which this process may have, as a lane or as a build over a
 /// dependency run's checkpoint store, and which would make the started build join that build, and without the leave to let
@@ -13918,12 +13936,7 @@ fn run_program_core(
         .env_remove("LEAP_NATIVES_CHILD_PATH")
         .env_remove("LEAP_NATIVES_CHILD_NO_CACHE")
         .env_remove("LEAP_NATIVES_CHILD_TOOLCHAIN");
-    for (k, v) in env {
-        match v {
-            Some(v) => { build.env(k, v); }
-            None => { build.env_remove(k); }
-        }
-    }
+    change_env(&mut build, env);
     if isolate_lake_config {
         // Structurally isolate Leap's internal LakeOptions resolver from stock Lake's `.lake/config`: every internal
         // resolver invocation uses Leap's own `LEAN_GITHASH` and redirects `<ws>/.lake/config` into
@@ -14307,7 +14320,7 @@ fn run_lean_script(
         raw_lean_module_name(&disk_path, in_base)
     };
     let file_name_override = is_stdin.then_some(display_name.as_str());
-    let lean_file = LeanFile { name: &display_name, include_end_pos, json, file_name_override, emit_c: None, emit_ilean, root_dir };
+    let lean_file = LeanFile { name: &display_name, include_end_pos, json, file_name_override, emit_c: None, emit_ilean, root_dir, env: lake_env };
     let print = |messages: &str, json_messages: Option<&str>| {
         if json && let Some(jtext) = json_messages {
             print!("{jtext}");
@@ -14317,7 +14330,7 @@ fn run_lean_script(
         std::io::Write::flush(&mut std::io::stdout()).expect("print the file's messages");
     };
     let json_file = json.then_some(display_name.as_str());
-    let (set, messages, json_messages) = match script_set(&base, &module, &disk_path, is_module, imports, defines, file_name_override, json_file, emit_ilean) {
+    let (set, messages, json_messages) = match script_set(&base, &module, &disk_path, is_module, imports, defines, file_name_override, json_file, emit_ilean, lake_env) {
         Ok(built) => built,
         Err(ProgramError::Rejected { work, messages, json_messages, .. }) => {
             remove_temp_path(&work);
@@ -14484,11 +14497,11 @@ fn run_lean_shim_check(
         return rerun_past_cache_misses_with_stdin(inv.stdin);
     }
     let stdin_src = inv.stdin.then(take_stdin_source);
+    let lake_env = ws_ctx.map_or_else(Vec::new, |(ws, _, opts)| resolve_lake_env(ws, opts));
     if inv.setup.is_some() {
         let setup_cwd = ws_ctx.map(|(ws, _, _)| ws).unwrap_or(dir);
-        return setup_file::run_lean_with_setup(&inv, stdin_src.as_ref(), setup_cwd);
+        return setup_file::run_lean_with_setup(&inv, &lake_env, stdin_src.as_ref(), setup_cwd);
     }
-    let lake_env = ws_ctx.map_or_else(Vec::new, |(ws, _, opts)| resolve_lake_env(ws, opts));
     if let Some(run_args) = inv.run {
         let start = if let Some((ws, _, _)) = ws_ctx {
             ws.to_path_buf()
@@ -18994,8 +19007,8 @@ package dep
         assert!(filtered.needed.contains("App.UsesA"));
         let scope_a = super::ReportScope::new(&plan, &req_a, None).for_stream(&files);
         let scope_b = super::ReportScope::new(&plan, &req_b, None);
-        let scope_a_raw = super::ReportScope::new(&plan, &req_a, Some(super::LeanFile { name: "./App/UsesA.lean", include_end_pos: false, json: false, file_name_override: None, emit_c: None, emit_ilean: None, root_dir: None }));
-        let scope_b_raw = super::ReportScope::new(&plan, &req_b, Some(super::LeanFile { name: "/tmp/App/UsesB.lean", include_end_pos: false, json: false, file_name_override: None, emit_c: None, emit_ilean: None, root_dir: None }));
+        let scope_a_raw = super::ReportScope::new(&plan, &req_a, Some(super::LeanFile { name: "./App/UsesA.lean", include_end_pos: false, json: false, file_name_override: None, emit_c: None, emit_ilean: None, root_dir: None, env: &[] }));
+        let scope_b_raw = super::ReportScope::new(&plan, &req_b, Some(super::LeanFile { name: "/tmp/App/UsesB.lean", include_end_pos: false, json: false, file_name_override: None, emit_c: None, emit_ilean: None, root_dir: None, env: &[] }));
         let emit_captured = |row, msg, idx, total, cfg, is_deps, scope| -> (Vec<String>, String, String) {
             let mut out_buf = Vec::new();
             let mut err_buf = Vec::new();

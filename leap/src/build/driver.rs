@@ -372,7 +372,7 @@ fn build_with(
         Option<(super::plan::Plan, super::plan::RunPlanMeta)>,
     )>,
 ) -> Option<i32> {
-    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, file_name, json_messages, emit_c_path, emit_ilean_path, no_user_cache, dynlibs, check_only } = targets;
+    let super::Targets { only, parser_bootstrap, lake_workspace, toolchain, header_references, startup_only, run_main, app_path, lean_file, file_name, json_messages, emit_c_path, emit_ilean_path, lean_env, no_user_cache, dynlibs, check_only } = targets;
     let (only, parser_bootstrap, lake_workspace, toolchain, header_references, run_main, app_path, file_name, json_messages, emit_c_path, emit_ilean_path, no_user_cache, check_only) =
         (only.as_slice(), *parser_bootstrap, *lake_workspace, *toolchain, *header_references, *run_main, *app_path, *file_name, *json_messages, *emit_c_path, *emit_ilean_path, *no_user_cache, *check_only);
     let check_only = check_only
@@ -384,6 +384,12 @@ fn build_with(
         && emit_ilean_path.is_none();
     let is_dynlib_file = |file: &Path| {
         !dynlibs.is_empty() && lean_file.as_deref().is_none_or(|f| file == f)
+    };
+    // Whether module `m` of `file` is the target whose messages and outputs are asked for: the file that `lean` checks, which can come after
+    // dependencies that are built with it, or the first target.
+    let is_checked_target = |file: &Path, m: &str| match lean_file {
+        Some(checked) => file == *checked && only.iter().any(|t| t == m),
+        None => only.first().is_some_and(|t| t == m),
     };
     // `--run-main`'s program's executable: `--app-path`'s, or one that runs this build again up to its OUT argument,
     // with the arguments after it but the program's (run_module_main).
@@ -574,7 +580,7 @@ fn build_with(
             let inputs = native_keys.get(m).and_then(|n| n.inputs.as_deref());
             let reject_stand_in = native_keys.get(m).is_some_and(|n| n.is_unverified()) && layout.oleans[k].is_none();
             let pref = (!reject_stand_in).then(|| preferred_stand_ins.get(m)).flatten();
-            let is_only_target = only.first().is_some_and(|t| t == m);
+            let is_only_target = is_checked_target(&layout.files[k], m);
             let hit_messages = lookup_check_only_hit(
                 cache_ref,
                 &key,
@@ -1628,7 +1634,7 @@ fn build_with(
             Status::Failed { stage: "stand-in", command: None, line: None, kind: None, reason: "a probe's import without source: stock's".into() }
         } else {
             let settings = settings.remove(m);
-            let is_only_target = only.first().is_some_and(|t| t == m);
+            let is_only_target = is_checked_target(&layout.files[k], m);
             let display_name = file_name.filter(|_| is_only_target);
             let json_file = json_messages.filter(|_| is_only_target);
             let target_emit_c = emit_c_path.filter(|_| is_only_target);
@@ -1874,7 +1880,9 @@ fn build_with(
                     && run_main.is_none()
                     && cx.reference.is_none();
                 let defer_program_inits = run_main.is_some() && only.first().is_some_and(|t| t == m);
+                if is_only_target && !lean_env.is_empty() { lean_rt::prims::io::change_environment(lean_env.clone()); }
                 let s = module(&mut cx, &layout.files[k], display_name, m, k, layout.stock[k], start, settings.as_deref().map(|raw| raw.get()), drop_export_after_start, forget_lane_state, defer_program_inits, module_check_only, target_emit_c, target_emit_ilean, &mut stages);
+                if is_only_target && !lean_env.is_empty() { lean_rt::prims::io::change_environment(Vec::new()); }
                 if cx.artifacts.waiting[k] {
                     set_waiting_root(&mut cx, None);
                     interface = iface_key.map(|key| super::checkpoint::waiting_interface(&key, native_keys.get(m).and_then(|n| n.inputs.as_deref())));
