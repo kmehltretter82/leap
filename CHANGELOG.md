@@ -15,6 +15,7 @@
 - `leap cache get` refuses a downloaded package in which the entry of one module names the build of another (#1332).
 - leap works in a sandbox that has a PID namespace of its own but still the outer `/proc`, as some sandboxes for agents do. Before, builds, `leap lean` and the editor's server aborted there at their start with "threads besides the main one when updating environment variables" (#1376).
 - Several leap processes in sandboxes that share `~/.cache/leap` can start at the same time. Before, two that each had a PID namespace of their own could take the same name for a temporary cache file, and both builds ended with "save dependency view: File exists" or "No such file or directory" (#1377).
+- The first command in a new Mathlib project without a `lake-manifest.json` works. Since 0.16, `leap cache get`, `leap build` and `lake update` ended there with "failed to execute" or an error of `lean`'s options: Mathlib's update hook built its own cache tool, which leap's users don't need. leap now leaves the hook out unless you set `MATHLIB_NO_CACHE_ON_UPDATE` yourself (#1464).
 
 ## 4.37-0.16, 4.36-0.16
 
