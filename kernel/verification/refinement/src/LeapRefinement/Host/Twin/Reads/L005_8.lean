@@ -3,12 +3,17 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L005_8
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L001_7
+public import LeapRefinement.Host.Twin.Reads.L002_2
+public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L004_7
 public import LeapRefinement.Host.Twin.Reads.L004_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.nbe.Engine.scan_step
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.term.Terms.subst_level
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.universe.Terms.level_eq
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L005_8 Kernel.verified_structural.head_arity

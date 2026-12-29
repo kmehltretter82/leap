@@ -36,7 +36,7 @@ derive_transfer_source Leap.Host.Transfer.verified_arena.Arena.index_packed_L000
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.verified_arena.Arena.index_nats_L000_9_encode_src
-  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i2805640494.LeapRefinement.Host.Twin.Bodies.L000_8
+  from Leap.Host.Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i2805640494.LeapRefinement.Host.Twin.Bodies.L000_9
   with "0.0"
 
 derive_transfer_source Leap.Host.Transfer.verified_arena.Arena.index_strs_L000_10_encode_src

@@ -602,6 +602,7 @@ def generate(root: Path) -> None:
     # Valid Lean sources exported natively with stock Lean 4.38 + leanexport (no tree rewriting).
     _write(tests / "api/quotient.ndjson", export(SOURCES / "Quotient.lean", ["quotMkType"]))
     _write(tests / "conleche/nat_div_declined.ndjson", export(SOURCES / "NatDivDeclined.lean", ["t"]))
+    _write(tests / "limits/probe-depth.ndjson", export(SOURCES / "ProbeDepth.lean", ["depthControl", "depthControlSwapped"]))
     _write(tests / "reserved/prelude.ndjson", export(SOURCES / "Prelude.lean", PRELUDE_ROOTS))
     _write(tests / "unsafe-inductive/ml-list.ndjson", export(SOURCES / "MlList.lean", ["MLList"], unsafe=True))
     _write(

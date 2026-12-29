@@ -78,7 +78,7 @@ private theorem Inv.probeEval {W G Δ} {en : nbe.Engine}
       intern := hinv.intern.same hx (.refl _ _) rfl rfl
       binders := hinv.binders.mono hx (.refl _ _) rfl
       reverseKeys := hinv.reverseKeys.same hx rfl rfl rfl
-      cache := hinv.cache.of_cache_only hx rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
+      cache := hinv.cache.of_cache_only hx hinv.cache.wide rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
         rfl rfl rfl rfl rfl (hinv.cache.constSubstLists.mono hx (fun _ _ h => h)) rfl rfl rfl rfl rfl rfl
         (hinv.cache.keyEnv.mono_same hx (.refl _ _) rfl rfl rfl rfl rfl rfl)
         (fun hne => let ⟨hr, ho⟩ := hinv.cache.propVal hne; ⟨hr.mono hx, ho⟩)

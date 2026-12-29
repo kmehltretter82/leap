@@ -7,7 +7,6 @@ public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_11
-public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L000_8
 public import LeapRefinement.Host.Twin.Same.L000_9
 import all Aeneas.Std.Alloc.Vec.IntoIter

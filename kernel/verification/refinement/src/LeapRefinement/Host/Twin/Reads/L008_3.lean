@@ -9,5 +9,6 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.nbe.Engine.read_word
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.scope_backend.Storage.push_node_slow
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L008_3

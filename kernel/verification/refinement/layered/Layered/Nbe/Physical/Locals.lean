@@ -101,7 +101,7 @@ private theorem alloc_local_cache {W G G' Δ} {en self2 : nbe.Engine} {slot : nb
   (hx : StoreExtends (EngineRd en) (EngineRd (allocLocalEngine self2 v1 hm)))
   (hg : GhostExtends G G' (EngineRd en)) :
   CacheOK W G' (EngineRd (allocLocalEngine self2 v1 hm)) :=
-  hinv.cache.of_growth hx hg (by dsimp only [allocLocalEngine]; rw [heq])
+  hinv.cache.of_growth (hwide := by dsimp only [allocLocalEngine]; rw [heq]) hx hg (by dsimp only [allocLocalEngine]; rw [heq])
     (whnf_memo_push_blank hinv.cache hx hg hvalsEq hblankW)
     (dom_memo_push_blank hinv.cache hx hg hvalsEq hblankD)
     (red_memo_push_blank hinv.cache hx hg hvalsEq hblankR)

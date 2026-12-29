@@ -165,7 +165,7 @@ private theorem ctor_fields_cb_false_poll_sim
     cases Result.ok_injective fin
     exact ⟨rfl, hwf2, hck1en ▸ hfr2, hck1en ▸ hrec2⟩
 
-theorem checker_telescope_ctor_fields_false_poll_sim_gen
+start_proof checker_telescope_ctor_fields_false_poll_sim_gen_parts
     {own : Option InputId} {q rest : Cursor pureSignature}
     {ck ck' : check.Checker} {e : U32} {cl : inductive.ctor_fields.closure_1}
     {res : core.result.Result (alloc.vec.Vec U32 × U32) (error_ast.Error error.Diagnostic)}
@@ -214,6 +214,9 @@ theorem checker_telescope_ctor_fields_false_poll_sim_gen
   have hfalse1 := allFalsePolls_split_right hfalse0 pre0
   erw [show term.Terms.Insts.CoreOpsDerefDerefStorage.deref c0.en.t = Result.ok c0.en.t.scope from rfl, bind_ok,
     hv, bind_ok]
+  revert run hwf0 hleg1 hfalse1
+
+finish_proof checker_telescope_ctor_fields_false_poll_sim_gen_parts := by
   cases nv with
   | Pi a b =>
     dsimp only at run ⊢
@@ -273,6 +276,22 @@ theorem checker_telescope_ctor_fields_false_poll_sim_gen
             hwf2 hleg3 hfalse3
         exact ⟨ihSrc, hwf3, (hfr1.trans hfr2).trans hfr3, fun h => hrec3 (hrec2 h)⟩
   | _ => exact checker_telescope_non_pi_finish hwf0 hleg1 run
+
+theorem checker_telescope_ctor_fields_false_poll_sim_gen
+    {own : Option InputId} {q rest : Cursor pureSignature}
+    {ck ck' : check.Checker} {e : U32} {cl : inductive.ctor_fields.closure_1}
+    {res : core.result.Result (alloc.vec.Vec U32 × U32) (error_ast.Error error.Diagnostic)}
+    (tok₀ : limits.CancelToken) (hwf : EvalTransferWF ck.en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (hfalse : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (hrun : (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L027_0 ck e cl).eval
+      (Leap.Host.Twin.Body.Kernel.check.Checker.telescope.i317632985.LeapRefinement.Host.Twin.Bodies.L027_0 ck e cl).entry q =
+      .ok ((res, ck'), rest)) :
+    check.Checker.telescope
+        inductive.ctor_fields.closure_1.Insts.CoreOpsFunctionFnMutTupleMut1CheckerUsizeU32U32ResultOptionU32ErrorDiagnostic
+        (withTokenChecker tok₀ ck) e cl = .ok (res, withTokenChecker tok₀ ck') ∧
+      EvalTransferWF ck'.en ∧ EngineStepFrame ck.en ck'.en ∧ (RecordedModeOK ck.en → RecordedModeOK ck'.en) :=
+  checker_telescope_ctor_fields_false_poll_sim_gen_parts tok₀ hwf hleg hfalse hrun
 
 theorem checker_telescope_ctor_fields_false_poll_sim
     {own : Option InputId} {used : Cursor pureSignature}

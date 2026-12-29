@@ -204,6 +204,27 @@ axiom core.str.error.Utf8Error : Type
 axiom std.collections.hash.map.OccupiedEntry (K : Type _) (V : Type _) (A :
   Type _) : Type
 
+/-- [alloc::collections::linked_list::LinkedList]
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 51:0-54:1
+    Name pattern: [alloc::collections::linked_list::LinkedList]
+    Visibility: public -/
+@[rust_type "alloc::collections::linked_list::LinkedList"]
+axiom alloc.collections.linked_list.LinkedList (T : Type _) (A : Type _) : Type
+
+/-- [std::collections::hash::map::Iter]
+    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 1575:0-1575:33
+    Name pattern: [std::collections::hash::map::Iter]
+    Visibility: public -/
+@[rust_type "std::collections::hash::map::Iter"]
+axiom std.collections.hash.map.Iter (K : Type _) (V : Type _) : Type
+
+/-- [alloc::collections::linked_list::IntoIter]
+    Source: '/rustc/library/alloc/src/collections/linked_list.rs', lines 142:0-145:1
+    Name pattern: [alloc::collections::linked_list::IntoIter]
+    Visibility: public -/
+@[rust_type "alloc::collections::linked_list::IntoIter"]
+axiom alloc.collections.linked_list.IntoIter (T : Type _) (A : Type _) : Type
+
 /-- [smallvec::IntoIter]
     Source: '/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/smallvec-1.16.4/src/lib.rs', lines 2460:0-2460:29
     Name pattern: [smallvec::IntoIter]
@@ -217,13 +238,6 @@ axiom smallvec.IntoIter (A : Type _) (Clause0_Item : Type _) : Type
     Visibility: public -/
 @[rust_type "alloc::vec::drain::Drain"]
 axiom alloc.vec.drain.Drain (T : Type _) (A : Type _) : Type
-
-/-- [std::collections::hash::map::Iter]
-    Source: '/rustc/library/std/src/collections/hash/map.rs', lines 1575:0-1575:33
-    Name pattern: [std::collections::hash::map::Iter]
-    Visibility: public -/
-@[rust_type "std::collections::hash::map::Iter"]
-axiom std.collections.hash.map.Iter (K : Type _) (V : Type _) : Type
 
 /-- [std::collections::hash::set::Iter]
     Source: '/rustc/library/std/src/collections/hash/set.rs', lines 1440:0-1440:26

@@ -14,6 +14,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.nbe.wide.Words.insert
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.snapshot.encode.new_hint_entries
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.snapshot.encode.order_hint_bucket_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_7 Kernel.synthetic.known

@@ -3,17 +3,11 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L006_4
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_5
 public import LeapRefinement.Host.Twin.Reads.L000_7
-public import LeapRefinement.Host.Twin.Reads.L001_1
-public import LeapRefinement.Host.Twin.Reads.L001_5
-public import LeapRefinement.Host.Twin.Reads.L002_4
-public import LeapRefinement.Host.Twin.Reads.L003_0
+public import LeapRefinement.Host.Twin.Reads.L003_4
 public import LeapRefinement.Host.Twin.Reads.L003_5
 public import LeapRefinement.Host.Twin.Reads.L004_5
-public import LeapRefinement.Host.Twin.Reads.L004_6
-public import LeapRefinement.Host.Twin.Reads.L005_4
 public import LeapRefinement.Host.Twin.Reads.L005_5
 public import LeapRefinement.Host.Twin.Reads.L005_6
 public import LeapRefinement.Host.Twin.Reads.L005_7
@@ -22,6 +16,8 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.artifact.arena.Encoder.term_key
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.artifact.arena.Encoder.write_term
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.artifact.decls.BlockReader.term
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.artifact.decls.valid_universes
@@ -32,6 +28,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.reorde
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.check_quotient_bucket
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.quotient_member_among
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.register_installed_loop2
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.restore_partial_definitions
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_4 Kernel.parse.views.Input.view_declaration_name
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_4

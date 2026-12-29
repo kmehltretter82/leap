@@ -9,6 +9,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.snapshot.STAGING_LOCK
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.snapshot.Staged.discard
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.snapshot.encode.write_hints_fresh_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.Context.is_hidden_native_call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.synthetic.is_protected
@@ -19,6 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.term.Universes.fr
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_cache.Cache.release
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_scope.allowed
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_store.intern
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_store.rewind_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_10 Kernel.verified_level_subst.identity_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_10

@@ -585,14 +585,14 @@ theorem verified_interner.Interner.remove.i704839353_src
     (hfm : ∀ fm, (alloc.sync.Arc.deref self.base).flat = some fm →
       FlatBaseOK PairUnivU32.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10
+    (h : (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11
         self key).eval
-      (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10
+      (Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11
         self key).entry q = ok (r, rest)) :
     verified_interner.Interner.remove level_ast.Univ.Insts.CoreHashHash level_ast.Univ.Insts.CoreCmpEq
       level_ast.Univ.Insts.Leap_kernelStorageStableHash level_ast.Univ.Insts.CoreCloneClone
       PairUnivU32.Insts.Leap_kernelStoragePageRecord self key = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body] at h
+  rw [Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at h
   unfold verified_interner.Interner.remove
   obtain ⟨⟨o, hm⟩, hrm, h⟩ := body_bind_lift_ok h
   rw [hrm, bind_ok]

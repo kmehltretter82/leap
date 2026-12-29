@@ -18,6 +18,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.find_nested_key_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.may_have_nested_loop0_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.inductive.reject_block_nested_names
@@ -29,5 +30,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.native.Closu
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.native.fix_functional
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.levels_eq
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.sparse_key
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_2 Kernel.nbe.Engine.subst_list
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L007_2

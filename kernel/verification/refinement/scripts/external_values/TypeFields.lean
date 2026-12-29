@@ -9,9 +9,10 @@ compared operation that observes it, under the statement's premises. An observer
 reads; it does not make one observation identify the field (`finish` does not distinguish every `writes` transcript,
 and `get` at one key does not identify a whole owner base):
 
-* The `remaining` sequence of an owning iterator (`Drain`, array and `SmallVec` `IntoIter`, `HashMap` `Iter`,
+* The `remaining` sequence of an owning iterator (`Drain`, array, linked list and `SmallVec` `IntoIter`, `HashMap` `Iter`,
   `HashSet` `IntoIter`) is exactly what successive `next` calls yield. For the two hash iterators the initial
   sequence is an unspecified permutation of the entries (the order contract rows).
+* `LinkedList.fromBack` is the sequence of elements in the order that `pop_back` removes them.
 * `HashMap.contents` and its `FiniteMap.entries` are read by `len` (their number) and `get` (`FiniteMap.lookup` of the entries at every key,
   under `EqSpec` and identity borrow); their order is the order contract. `HashSet.map` is read by `len` (the map's
   `len`) and `contains` (presence in the map's entries, under `EqSpec` and identity borrow).
@@ -38,6 +39,17 @@ theorem array_remaining {T : Type} {N : Usize} (xs : List T) :
 
 theorem smallvec_remaining {A T : Type} (inst : smallvec.Array A T) (xs : List T) :
     smallvec.IntoIter.Insts.CoreIterTraitsIteratorIterator.next inst (⟨xs⟩ : smallvec.IntoIter A T) =
+      ok (xs.head?, ⟨xs.tail⟩) := by
+  cases xs <;> rfl
+
+theorem linked_list_back {T A : Type} (xs : List T) :
+    alloc.collections.linked_list.LinkedList.pop_back (⟨xs⟩ : alloc.collections.linked_list.LinkedList T A) =
+      ok (xs.head?, ⟨xs.tail⟩) := by
+  cases xs <;> rfl
+
+theorem linked_list_remaining {T A : Type} (xs : List T) :
+    alloc.collections.linked_list.IntoIter.Insts.CoreIterTraitsIteratorIterator.next
+        (⟨xs⟩ : alloc.collections.linked_list.IntoIter T A) =
       ok (xs.head?, ⟨xs.tail⟩) := by
   cases xs <;> rfl
 

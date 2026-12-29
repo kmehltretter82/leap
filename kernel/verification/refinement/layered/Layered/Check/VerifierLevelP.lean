@@ -56,11 +56,11 @@ theorem levelMap_insert_flatP {m m' : LevelMap} {key : level_ast.Univ} {value : 
 /-- `storage.Map.remove` on the level interner map preserves `.flat` without `FlatBaseOK`. -/
 theorem levelMap_remove_flatP {m m' : LevelMap} {key : level_ast.Univ} {removed : Bool}
     {q rest : Cursor pureSignature}
-    (run : (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_10 m key).eval
-      (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_10 m key).entry q =
+    (run : (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_11 m key).eval
+      (Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_11 m key).entry q =
         .ok ((removed, m'), rest)) :
     m'.flat = m.flat := by
-  rw [Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body] at run
+  rw [Twin.Body.Kernel.storage.Map.remove.i3869475355.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
   obtain ⟨step, choose, run⟩ := body_bind_lift_ok run
   cases step with
   | inr out =>
@@ -156,12 +156,12 @@ without requiring `LevelMapBaseOK`. -/
 theorem levelInterner_remove_frameP {self out : LevelInterner} {key : level_ast.Univ} {removed : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10
+    (run : (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11
         self key).eval
-      (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10
+      (Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11
         self key).entry q = .ok ((removed, out), rest)) :
     out.base.flat = self.base.flat ∧ out.leases = self.leases ∧ out.private = self.private := by
-  rw [Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body] at run
+  rw [Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11.eq_body] at run
   obtain ⟨⟨old, _⟩, _, run⟩ := body_bind_lift_ok run
   by_cases wasLocal : core.option.Option.is_some old = true
   · replace run := (body_dite_pos wasLocal).symm.trans run

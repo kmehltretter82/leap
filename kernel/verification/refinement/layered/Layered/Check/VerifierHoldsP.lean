@@ -940,6 +940,27 @@ private theorem workerQuote_local {o : Option InputId} {rows : U32 → Option en
       subst hli2
       exact hP.1
 
+private theorem quoteProjSubject {G : Ghost} {Δ : Ctx} {en : nbe.Engine}
+    {sp : U32} {v : nbe.V} {n i : U32} {s1 : nbe.V} {es : List CVal} {ch : CHead}
+    (hinv : Inv (worldIn none en) G Δ en)
+    (hsv : (EngineRd en).slotVal v = some (.Neutral (.Proj n i s1) sp))
+    (hhr : Reads (EngineRd en) .head (.Proj n i s1) ch) (hspr : Reads (EngineRd en) .spine sp es)
+    (hbh : ch.Below en.d.val) (ha : (G.handles.val v).Allows Δ) :
+    ∃ r0, ch = .proj n i.val r0 ∧ ReadsVal (EngineRd en) s1 r0 ∧
+        r0.Below en.d.val ∧ (G.handles.val s1).Allows Δ := by
+  obtain ⟨r0, rfl, hrs⟩ : ∃ r0, ch = .proj n i.val r0 ∧ ReadsVal (EngineRd en) s1 r0 := by
+    cases hhr with
+    | proj hrs => exact ⟨_, rfl, hrs⟩
+  have hbs : r0.Below en.d.val := by
+    cases hbh with
+    | proj h0 => exact h0
+  have has : (G.handles.val s1).Allows Δ := by
+    obtain ⟨vs, hsph, _⟩ := SpineHandles.of_reads hspr
+    obtain ⟨hGv, _⟩ := hinv.neuOrigin v (.Proj n i s1) sp vs hsv hsph
+    rw [hGv] at ha
+    exact LocalOrigin.join_allows_left ha
+  exact ⟨r0, rfl, hrs, hbs, has⟩
+
 private theorem workerQuote_proj {o : Option InputId} {rows : U32 → Option env.Decl}
     {calls : ∀ i, QuoteIn i → Core pureSignature (QuoteResult i)}
     {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {sp : U32} {v : nbe.V} {n i : U32} {s1 : nbe.V} {es : List CVal}
@@ -953,17 +974,7 @@ private theorem workerQuote_proj {o : Option InputId} {rows : U32 → Option env
     (hs : let body := quoteProjBody en n i s1 sp; body.evalWith calls body.entry q = .ok (s, mid)) :
     QuoteHeadPost rows G Δ en sp ch es s := by
   unfold QuoteHeadPost
-  obtain ⟨r0, rfl, hrs⟩ : ∃ r0, ch = .proj n i.val r0 ∧ ReadsVal (EngineRd en) s1 r0 := by
-    cases hhr with
-    | proj hrs => exact ⟨_, rfl, hrs⟩
-  have hbs : r0.Below en.d.val := by
-    cases hbh with
-    | proj h0 => exact h0
-  have has : (G.handles.val s1).Allows Δ := by
-    obtain ⟨vs, hsph, _⟩ := SpineHandles.of_reads hspr
-    obtain ⟨hGv, _⟩ := hinv.neuOrigin v (.Proj n i s1) sp vs hsv hsph
-    rw [hGv] at ha
-    exact LocalOrigin.join_allows_left ha
+  obtain ⟨r0, rfl, hrs, hbs, has⟩ := quoteProjSubject hinv hsv hhr hspr hbh ha
   dsimp only [quoteProjBody] at hs
   obtain ⟨⟨r1, en1⟩, after, hq, hs⟩ := bind_call_ok hs
   obtain ⟨⟨_, cut⟩, post⟩ := ih 0 (en, s1) q (r1, en1) after hq

@@ -3865,10 +3865,14 @@ resume_proof verifier_fix_measure_schemas_soundP_parts := by
 
 resume_proof verifier_fix_measure_schemas_soundP_parts := by
   dsimp only at hprop hsig hh1 hh2 hpair hty0 hh3 hh4 hms he1 hty1 hh5 hh6 hh7 hmn hmmn hlhs hrhs hhold2
-  obtain ⟨G20, hst20, hx20, hn20, hrN20, hPairCongr, hLtCongr, hLtMeas⟩ :=
-    fix_meas_check1_3P hst hW hF hX (by omega)
+  have checks :=
+    fix_meas_check1_3P hst hW hF hX (Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 11 ≤ 13) _) hnext)
       legal l1 l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 l12 l13 l14 l15 l16 l17 l18 l19
       hnat hprop hsig hh1 hh2 hpair hty0 hh3 hh4 hms he1 hty1 hh5 hh6 hh7 hmn hmmn hlhs hrhs hhold2
+  revert checks
+
+resume_proof verifier_fix_measure_schemas_soundP_parts := by
+  obtain ⟨G20, hst20, hx20, hn20, hrN20, hPairCongr, hLtCongr, hLtMeas⟩ := checks
   -- Check 4: eagerUnfold (1 hole)
   revert hst20 hx20 hn20 hrN20 hPairCongr hLtCongr hLtMeas
 
@@ -5019,11 +5023,14 @@ resume_proof verifier_fix_step_schemas_soundP_parts := by
   obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
   revert hfuTy l34 hh13 l35 hh14 l36 hh15 l37 hh16 l38 hst1_ l39 he1 l40 htyp3
 
-finish_proof verifier_fix_step_schemas_soundP_parts := by
+resume_proof verifier_fix_step_schemas_soundP_parts := by
   obtain ⟨G41, hst41, hx21_41, hn41, hGoLamBeta, hFuelCongr⟩ :=
     fix_step_check3_4P hst21 (hst.vworld_mono hW hx21) (hF.of_vext hx21) (hX.of_vext hx21) hrN21 hrFty21 (by omega)
       l21 l22 l23 l24 l25 l26 l27 l28 l29 l30 l31 l32 l33 l34 l35 l36 l37 l38 l39 l40
       hh9 hh10 hh11 hh12 hst_ hgl hlhs1 hsm hfu hmn2 hrhs1 hhold2 hfuTy hh13 hh14 hh15 hh16 hst1_ he1 htyp3
+  revert hst41 hx21_41 hn41 hGoLamBeta hFuelCongr
+
+finish_proof verifier_fix_step_schemas_soundP_parts := by
   exact ⟨G41, hst41, hx21.trans hx21_41, by rw [hn41, hn21], hStepBeta, hStepCongr, hGoLamBeta, hFuelCongr⟩
 
 /-- Twin `Verifier.fix_step_schemas` (`native.rs:1615-1662`, 4 schemas). Consumes 56 holes. -/

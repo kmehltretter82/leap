@@ -9,6 +9,13 @@ import sys
 
 from replay import TARGETS, checksum
 
+CLI_ROOTS = {
+    "leap": "cli::main",
+    "lake": "cli::lake_main",
+    "lean": "cli::lean_main",
+    "leanchecker": "build::leanchecker::main",
+}
+
 
 def rows(path):
     with path.open() as stream:
@@ -224,10 +231,17 @@ def summarize(target, local, source, output, library_addresses, other_crate_addr
         raise ValueError(f"{target}: kernel call arguments lack a corresponding typed call")
     if target == "leap-elab":
         # argv[0] wrappers and non-wrapper dispatch live in the same image.
-        for mode, name in (("leap", "cli::main"), ("lake", "cli::lake_main"), ("lean", "cli::lean_main")):
+        for mode, name in CLI_ROOTS.items():
             if not by_name[name]:
                 raise ValueError(f"missing compiler root {name}")
             roots[mode].update(by_name[name])
+        # The decoder starts in main, before the command match. Keep its process
+        # separate from the parent that checks the decoded declarations.
+        decoder = by_name["build::leanchecker_stream::decode_child_main"]
+        if bool(decoder) != any(p["mode"] == "--leanchecker-decode-child" for p in process):
+            raise ValueError("leanchecker decoder entry and process argument disagree")
+        if decoder:
+            roots['Some("--leanchecker-decode-child")'] = decoder
         if not dispatch:
             raise ValueError("the compiler emitted no dispatcher arms")
         seeds = mode_seeds(dispatch, calls)
@@ -302,11 +316,11 @@ def summarize(target, local, source, output, library_addresses, other_crate_addr
 def consumer_records(build, results, output):
     main = results["leap-elab"]
     launcher = results["leap-launch"]
-    internal_modes = set(main["rootModes"]) - {"leap", "lake", "lean"}
+    internal_modes = set(main["rootModes"]) - CLI_ROOTS.keys()
     if not any(row["mode"] == "run-program" for row in launcher["processArguments"]):
         raise ValueError("the launcher does not identify its run-program handoff")
     mode_summary = main["modeSummary"]
-    for mode, roots in [("elaborator-worker", internal_modes), ("cli", {"leap", "lake", "lean"})]:
+    for mode, roots in [("elaborator-worker", internal_modes), ("cli", CLI_ROOTS.keys())]:
         # Include the packaged program runtime reached through the launcher. Each mode
         # walks same-address-space MIR references; cross-process re-execs stay separate.
         selected = roots | {'Some("run-program")'}
