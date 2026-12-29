@@ -1,6 +1,6 @@
 # Kernel correctness proof
 
-> **Kernel proof pending.** The proof of soundness and consistency described below is incomplete for the Lean 4.39 kernel on this branch.
+> **Kernel proof pending.** The machine-checked proof of soundness and consistency described below does not yet cover the Lean 4.39 kernel on this branch.
 
 `leap-kernel` has a machine-checked Lean 4.36.0 proof of soundness and consistency for its typed checking engine, with zero admitted proof steps (`sorryAx`) in either end theorem or anywhere in the proof library.
 

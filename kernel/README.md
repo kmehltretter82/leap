@@ -1,6 +1,6 @@
 # leap-kernel
 
-> **Kernel proof pending.** The proof of soundness and consistency described below is incomplete for the Lean 4.39 kernel on this branch.
+> **Kernel proof pending.** The machine-checked proof of soundness and consistency described below does not yet cover the Lean 4.39 kernel on this branch.
 
 `leap-kernel` is Leap's kernel: a fast Lean 4 kernel in safe Rust, with a [machine-checked proof](verification/README.md) that it is sound and consistent. Leap uses it to check every declaration it builds and every `.olean` it converts.
 
