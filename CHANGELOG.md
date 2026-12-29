@@ -10,6 +10,7 @@
 - `leap env lean --run` runs a script again when a module below its imports has got another build that its imports don't see the difference of, as after an edit of a proof in a file with the module system. Before, it said that the object file of an import does not exist, and another `leap build` didn't help. When the imports have to be built again, the error now says that and names `leap build` (#1312).
 - **leap loads a library's `plugins`,** as `lake build` does: linters, attributes and options of a plugin work in the library's modules, in `leap build`, in `leap lean FILE` and in the editor, and a changed plugin rebuilds the library. Until now leap ignored plugins. **A build that passed with leap can fail now, with the lint errors that `lake build` reports too**, for example in ArkLib. A plugin has to be a Lean library or module of the workspace (`Lib:shared`, `+Module:dynlib`); for any other, leap prints a warning and builds the library without it (#1260).
 - `leap export` needs less than half the memory and is twice as fast: an export of all of ArkLib takes 6.2 GB and 1:25 minutes instead of 14.4 GB and 2:54 (#1429).
+- `leap setup-file` works right after a change that a file's imports don't see, such as one of a private definition. Before, it ended with "missing built artifact for import" in projects that use Lean's module system (#1422).
 
 ## 4.37-0.17, 4.36-0.17
 

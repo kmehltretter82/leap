@@ -9901,6 +9901,60 @@ fn lsp_files_opened_together_each_open_over_their_own_imports() {
     assert!(serde_json::from_str::<serde_json::Value>(&leap_manifest).is_ok(), "invalid leap manifest: {leap_manifest}");
 }
 
+/// `lake setup-file` names the build of every import also after a change that none of them sees, for which a build keeps them as they
+/// are: right after the change and after a build. A file checked with its output has stock's messages.
+#[test]
+fn setup_file_names_the_builds_of_kept_imports() {
+    use std::fs;
+    let fixture = Project::temporary("setup_file_kept");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let shims = root.join("shims");
+    fs::create_dir(&shims).unwrap();
+    for name in ["lake", "lean"] { std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_leap-elab"), shims.join(name)).unwrap(); }
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin");
+    let messages = |bin: &std::path::Path, name: &str| {
+        let app = root.join(name);
+        let base = |hidden: u32| format!("module\n@[expose] public def base : Nat := 1\ndef hidden : Nat := {hidden}\n");
+        for (file, text) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+            ("lakefile.toml", "name = \"app\"\ndefaultTargets = [\"App\"]\n[[lean_lib]]\nname = \"App\"\n"),
+            ("App.lean", "module\npublic import App.Top\n"),
+            ("App/Base.lean", &base(1)),
+            ("App/Mid.lean", "module\npublic import App.Base\n@[expose] public def mid : Nat := base + 1\n"),
+            ("App/Top.lean", "module\npublic import App.Mid\n@[expose] public def top : Nat := mid + 1\n"),
+            ("Scratch.lean", "import App.Top\n#eval top\n#print axioms top\n"),
+        ] {
+            let file = app.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let run = |program: &str, args: &[&str]| {
+            let mut command = Command::new(bin.join(program));
+            command.current_dir(&app).args(args).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAP_BUILD_LANES").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH");
+            if bin == shims { command.env("HOME", &leap_home).env("LEAP_BUILD_CACHE", root.join("cache")); }
+            let out = run_fixture_command(&mut command);
+            let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned());
+            assert!(out.status.success(), "{name}, {program} {args:?}:\n{stdout}\n{stderr}");
+            stdout
+        };
+        let check = || {
+            fs::write(app.join("setup.json"), run("lake", &["setup-file", "Scratch.lean"])).unwrap();
+            run("lake", &["env", "lean", "--setup", "setup.json", "Scratch.lean"])
+        };
+        run("lake", &["build"]);
+        let built = check();
+        fs::write(app.join("App/Base.lean"), base(2)).unwrap();
+        let changed = check();
+        fs::write(app.join("App/Base.lean"), base(3)).unwrap();
+        run("lake", &["build"]);
+        [built, changed, check()]
+    };
+    assert_eq!(messages(&shims, "leap"), messages(&stock, "stock"));
+    drop(leap);
+}
+
 /// `leap build` takes Lake's builds from the directory that each package configures (#1131): the project's here, and that of a
 /// package beside it.
 #[test]

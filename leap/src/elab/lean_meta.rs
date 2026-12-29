@@ -2833,11 +2833,25 @@ fn visit_startup_pack_sections(
     mod_count
 }
 
+/// Whether a build may create a new shared region pack in `~/.cache/leap/region-packs/`.
+///
+/// On 4 KiB-page hosts, individual `.oleap` sections (`artifact::PAGE = 4096`) already fixed-map
+/// read-only without CoW relocation, so pack creation is limited to multi-module builds and shared
+/// workspace-prefix sets. On hosts with larger pages (e.g. Apple Silicon macOS at 16 KiB or 64 KiB
+/// aarch64 Linux), most 4 KiB-aligned sections cannot fixed-map and would otherwise be displaced and
+/// CoW-relocated into ~1.2 GiB of private anonymous memory on every small-project build, so creating
+/// the pack once pays off immediately even for single-module builds.
+fn should_create_startup_pack(multi_module: bool, allow_ws_prefix: bool, page_size: usize) -> bool {
+    multi_module || allow_ws_prefix || page_size > crate::artifact::PAGE
+}
+
 fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
     if region_packs_off() { return StartupPackMatch::None; }
-    // Only write a new pack when building enough modules that lane forking amortizes pack creation,
-    // or when building over a cached workspace-prefix set shared across incremental edits.
-    let allow_create = is_multi_module_build() || ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get);
+    let allow_create = should_create_startup_pack(
+        is_multi_module_build(),
+        ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get),
+        leap_sys::mmap::page_size(),
+    );
     let partials = partial_record_hashes();
     let mut keys: Vec<([u8; 32], usize)> = Vec::new();
     let mut total_bytes = 0usize;
@@ -12404,5 +12418,14 @@ mod region_header_cache_tests {
         elab.command.mod_uses.settle();
         assert!(elab.command.mod_uses.hidden(key, None));
         assert!(!elab.command.mod_uses.hidden(key, Some(proof)));
+    }
+
+    #[test]
+    fn startup_pack_creation_enabled_when_host_page_exceeds_artifact_page() {
+        assert!(!should_create_startup_pack(false, false, 4096));
+        assert!(should_create_startup_pack(true, false, 4096));
+        assert!(should_create_startup_pack(false, true, 4096));
+        assert!(should_create_startup_pack(false, false, 16384));
+        assert!(should_create_startup_pack(false, false, 65536));
     }
 }
