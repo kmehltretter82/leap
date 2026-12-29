@@ -757,14 +757,69 @@ fn carve(f: &mut Free, sz: usize) -> O {
     }
 }
 
+/// Live bytes allocated through `big_alloc` (objects larger than `SMALL`), used to trigger
+/// `handles::Objects` sweeps when dead wrappers pin large arrays even if total node count has not doubled.
+/// Per-thread deltas are batched up to 1 MiB to avoid cross-thread atomic contention on hot allocation paths.
+static BIG_LIVE_BYTES: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+const BIG_LIVE_FLUSH_BYTES: isize = 1 << 20;
+
+struct BigLiveDelta(std::cell::Cell<isize>);
+
+impl Drop for BigLiveDelta {
+    fn drop(&mut self) {
+        let d = self.0.get();
+        if d != 0 {
+            BIG_LIVE_BYTES.fetch_add(d, Ordering::Relaxed);
+        }
+    }
+}
+
+thread_local! {
+    static BIG_LIVE_DELTA: BigLiveDelta = const { BigLiveDelta(std::cell::Cell::new(0)) };
+}
+
+#[inline]
+fn adjust_big_live_bytes(delta: isize) {
+    let _ = BIG_LIVE_DELTA.try_with(|cell| {
+        let next = cell.0.get().wrapping_add(delta);
+        if next.unsigned_abs() >= BIG_LIVE_FLUSH_BYTES as usize {
+            cell.0.set(0);
+            BIG_LIVE_BYTES.fetch_add(next, Ordering::Relaxed);
+        } else {
+            cell.0.set(next);
+        }
+    });
+}
+
+/// Lock-free approximate live bytes in objects larger than `SMALL` (accurate within the 1 MiB per-thread batch).
+#[inline]
+pub fn big_object_bytes_approx() -> usize {
+    BIG_LIVE_BYTES.load(Ordering::Relaxed).max(0) as usize
+}
+
+/// Approximate live bytes currently allocated in objects larger than `SMALL`, flushing this thread's pending delta.
+#[inline]
+pub fn big_object_bytes() -> usize {
+    let _ = BIG_LIVE_DELTA.try_with(|cell| {
+        let d = cell.0.replace(0);
+        if d != 0 {
+            BIG_LIVE_BYTES.fetch_add(d, Ordering::Relaxed);
+        }
+    });
+    BIG_LIVE_BYTES.load(Ordering::Relaxed).max(0) as usize
+}
+
 #[cold]
 fn big_alloc(sz: usize) -> O {
-    let layout = Layout::from_size_align(align8(sz), 8).expect("valid Lean object layout");
+    let asz = align8(sz);
+    let layout = Layout::from_size_align(asz, 8).expect("valid Lean object layout");
     // SAFETY: `layout` has non-zero size (`sz > SMALL`) and 8-byte alignment.
     let p = unsafe { alloc(layout).cast::<Header>() };
     if p.is_null() {
         panic!("out of memory");
     }
+    adjust_big_live_bytes(asz as isize);
     p
 }
 
@@ -783,7 +838,9 @@ unsafe fn raw_free(o: O, sz: usize, free: Option<&mut Free>) {
     }
     #[cfg(not(feature = "rc-check"))]
     if sz > SMALL {
-        let layout = Layout::from_size_align(align8(sz), 8).expect("valid Lean object layout");
+        let asz = align8(sz);
+        adjust_big_live_bytes(-(asz as isize));
+        let layout = Layout::from_size_align(asz, 8).expect("valid Lean object layout");
         // SAFETY: `o` was allocated by `big_alloc(sz)` with `layout` and has no remaining references.
         unsafe { dealloc(o as *mut u8, layout); }
     } else {

@@ -937,7 +937,7 @@ impl UserCache {
         Self::module_key_with_natives_from_digest(base, module, &source_digest, settings, native_key)
     }
 
-    fn module_key_with_natives_from_digest(
+    pub(crate) fn module_key_with_natives_from_digest(
         base: &Hash,
         module: &str,
         source_digest: &Hash,

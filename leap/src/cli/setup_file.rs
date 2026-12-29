@@ -834,6 +834,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String
         };
 
     let is_module = setup.is_module || header_is_module;
+    let given_imports = setup.imports.is_some();
     let imports: Vec<Import> = match setup.imports {
         Some(override_imps) => override_imps.into_iter().map(Import::from).collect(),
         None => header_imports,
@@ -928,6 +929,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String
     module.settings = settings_raw;
     module.cli_defines = args.defines.clone();
     module.raw_lean = false;
+    (module.given_imports, module.given_module) = (given_imports, setup.is_module);
     module.skip_stock_olean = true;
 
     let mut plan: Plan = file_plan(module, false, false);
