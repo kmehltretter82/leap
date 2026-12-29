@@ -3516,7 +3516,7 @@ pub fn add_builtin_parser<H: Host>(rt: &mut Rt<H>, cat_name: Obj<Name>, decl_nam
 /// `Leap.nativeInitOrder : Lean.Environment → Nat → Array Lean.Name → Array Lean.Name → Array Lean.Name`
 #[inline(always)]
 pub fn native_init_order<H: Host>(rt: &mut Rt<H>, env: Ref<'_, Any>, mod_idx: Ref<'_, Nat>, regular: Ref<'_, Array<Name>>, builtin: Obj<Array<Name>>) -> R<Obj<Array<Name>>> {
-    rt.call_stub(593, (env, mod_idx, regular, builtin, ))
+    rt.call_stub(584, (env, mod_idx, regular, builtin, ))
 }
 
 /// Each function's name and signature, by its index.
