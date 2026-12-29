@@ -38,11 +38,9 @@ struct Rec {
     d: Decl,
     all: Vec<Name>,
 }
-/// Type `e` of a container member copied for a nested occurrence at levels `ls`, its universe parameters `ps` replaced
-/// as stock Lean's `instantiate` replaces them: every sort and constant level argument of `e` is visited, a level
-/// subtree with no replaced parameter stays as it is, and every ancestor of a replaced parameter is rebuilt with stock's
-/// level constructors ([`LevelCopy::level`]), even where the rebuilt level equals the original. An occurrence whose
-/// levels do not match the parameters in number is refused.
+/// Specialize a nested occurrence at the supplied universe levels. A complete identity
+/// substitution preserves raw level syntax. Otherwise every ancestor of a substituted
+/// parameter is rebuilt, including those above individual parameters mapped to themselves.
 fn copy_levels(t: &mut Terms, e: Expr, ps: &[Name], ls: &[Level]) -> Result<Expr> {
     fn go(t: &mut Terms, e: Expr, copy: &mut LevelCopy<'_>, cache: &mut FxHashMap<Expr, Expr>) -> Expr {
         if let Some(&r) = cache.get(&e) {
@@ -76,8 +74,7 @@ fn copy_levels(t: &mut Terms, e: Expr, ps: &[Name], ls: &[Level]) -> Result<Expr
     if ps.len() != ls.len() {
         return Err("nested occurrence's universe levels do not match its container's parameters".into());
     }
-    // Without parameters no level has a replaced parameter, so every level, and `e`, stays as it is.
-    if ps.is_empty() {
+    if crate::verified_level_subst::identity(&t.u.levels, ps, ls) {
         return Ok(e);
     }
     let mut copy = LevelCopy::new(ps, ls);
