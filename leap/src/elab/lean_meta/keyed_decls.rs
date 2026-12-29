@@ -400,7 +400,7 @@ mod tests {
             let add = descr.borrow().field(4).to_owned();
             let out = lean_rt::calls::scoped_env_extension_mk_initial(rt, Erased, Erased, Erased, descr.clone(), Erased).unwrap();
             let template = out.into_result().unwrap_or_else(|_| panic!("mkInitial")).erase();
-            let init_state = template.borrow().field(0).field(0).field(0).to_owned();
+            let init_state = lean_rt::prims::sys::thunk_force(rt, template.borrow().field(0).field(0).field(0)).unwrap();
 
             // Stage 1: test 40 inserts across unique keys, repeated keys, and DHashMap expansions.
             let mut lean_s = init_state.clone();

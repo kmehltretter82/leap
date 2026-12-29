@@ -8963,8 +8963,7 @@ fn default_instance_state_in<C: Core>(rt: &mut Rt<H<C>>, pext: Ref<'_>, env: Ref
             let th = state.ref_handle().field(1).field(1).to_owned();
             return lean_rt::prims::sys::thunk_force(rt, th.borrow());
         }
-        let th = simple_state_of(rt, pext, checked, async_mode)?;
-        return lean_rt::prims::sys::thunk_force(rt, th.borrow());
+        return simple_state_of(rt, pext, checked, async_mode);
     }
     let persistent = pext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
     let s = lean_rt::calls::pext_get_state(
@@ -10520,7 +10519,8 @@ fn ensure_scoped_imports<C: Core>(rt: &mut Rt<H<C>>, i: usize, p: Ref<'_>, descr
     let out = lean_rt::calls::scoped_env_extension_mk_initial(rt, Erased, Erased, Erased, init_descr, Erased)?;
     let template = State::from(super::io_value(rt, out, "scoped extension initial state")?);
     let t = template.ref_handle();
-    let (state, scoped) = (State::of(t.field(0).field(0).field(0)), State::of(t.field(1)));
+    let init_state = lean_rt::prims::sys::thunk_force(rt, t.field(0).field(0).field(0))?;
+    let (state, scoped) = (State::from(init_state), State::of(t.field(1)));
     let active = State::of(t.field(0).field(0).field(1));
     let pure_closures = realize::is_immutable_graph(rt, state.ref_handle())
         && realize::is_immutable_graph(rt, scoped.ref_handle())
@@ -18096,7 +18096,7 @@ fn refresh_parser_aliases<C: Core>(rt: &mut Rt<H<C>>, pi: usize, new_aliases: Op
     ).erase();
     let t = old_template.ref_handle();
     let mut new_head = t.field(0).field(0).copy_ctor();
-    new_head.set(0, new_global.clone());
+    new_head.set(0, lean_rt::prims::sys::thunk_pure_obj(rt, new_global.clone()));
     let new_stack = Obj::ctor(1, [new_head, t.field(0).field(1).to_owned()], 0);
     let mut new_template = t.copy_ctor();
     new_template.set(0, new_stack);
@@ -20848,7 +20848,8 @@ mod import_tests {
                 let c = Obj::array(parsers.into_iter()).persist();
                 let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), third,
                     |_, m, _| Ok([a, b, c][m])).unwrap();
-                let state = got.ref_handle().field(0).field(0).field(0).downcast::<lean::ParserExtensionState>().unwrap();
+                let state_obj = lean_rt::prims::sys::thunk_force(rt, got.ref_handle().field(0).field(0).field(0)).unwrap();
+                let state = state_obj.borrow().downcast::<lean::ParserExtensionState>().unwrap();
                 let (_, category) = super::super::phm::phm_find(state.categories(), lean_rt::name::hash(cat.borrow()),
                     |k| Ok::<_, std::convert::Infallible>(lean_rt::name::eq(cat.borrow(), k))).unwrap().unwrap();
                 assert_eq!(captures(category.tables().leading_parsers().erase(), previous.unwrap().borrow()), 2);
@@ -21009,16 +21010,20 @@ mod import_tests {
                 let _pub2 = ImportState { entries: None, payload: s2.clone(), scoped_layer: Some(layer_id), is_scoped: true, previous: None, purity: purity2 }.publish(rt, i).unwrap();
 
                 let extract_thunks = |root: Ref<'_>, want_opts: Ref<'_>| -> FxHashSet<usize> {
+                    let holder = lean_rt::obj::Holder::default();
                     let mut todo = vec![root];
                     let mut out = FxHashSet::default();
                     while let Some(n) = todo.pop() {
                         if let GraphNode::Thunk = n.graph_node() {
-                            assert_eq!(n.cell_context(), lean_rt::obj::ESCAPED_CONTEXT);
-                            let (_, fun) = n.cell_contents().unwrap();
-                            let f = fun.unwrap();
-                            assert!(n.is_imported_thunk());
-                            assert!(f.borrow().children().any(|c| c.same(want_opts)));
-                            out.insert(n.addr());
+                            let (val, fun) = n.cell_contents().unwrap();
+                            if let Some(f) = fun {
+                                assert_eq!(n.cell_context(), lean_rt::obj::ESCAPED_CONTEXT);
+                                assert!(n.is_imported_thunk());
+                                assert!(f.borrow().children().any(|c| c.same(want_opts)));
+                                out.insert(n.addr());
+                            } else if let Some(v) = val {
+                                todo.push(holder.keep(v));
+                            }
                         } else {
                             todo.extend(n.children());
                         }
@@ -21138,28 +21143,39 @@ mod import_tests {
                 assert_eq!(rt.host.exts.scoped_imports[&i].states.len(), 1);
                 assert!(rt.host.exts.scoped_imports[&i].finalized.is_empty());
                 assert!(rt.host.exts.scoped_imports[&i].pure_closures);
-                assert!(rt.host.exts.scoped_imports[&i].template.ref_handle()
-                    .field(0).field(0).field(0)
+                let tpl = rt.host.exts.scoped_imports[&i].template.clone();
+                let tpl_state = lean_rt::prims::sys::thunk_force(
+                    rt,
+                    tpl.ref_handle().field(0).field(0).field(0),
+                ).unwrap();
+                assert!(tpl_state.borrow()
                     .downcast::<lean::ParserExtensionState>().unwrap()
                     .aliases().erase().same(pure_aliases.borrow()));
 
                 let (s_after, purity_after) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), layer_parser, image).unwrap();
                 assert_eq!(purity_after, ImportPurity::EscapedWithRefs);
-                let st_after = s_after.ref_handle().field(0).field(0).field(0)
+                let st_after_obj = lean_rt::prims::sys::thunk_force(rt, s_after.ref_handle().field(0).field(0).field(0)).unwrap();
+                let st_after = st_after_obj.borrow()
                     .downcast::<lean::ParserExtensionState>().unwrap();
                 assert!(st_after.aliases().erase().same(pure_aliases.borrow()));
-                let st_before = s_before.ref_handle().field(0).field(0).field(0)
+                let st_before_obj = lean_rt::prims::sys::thunk_force(rt, s_before.ref_handle().field(0).field(0).field(0)).unwrap();
+                let st_before = st_before_obj.borrow()
                     .downcast::<lean::ParserExtensionState>().unwrap();
                 assert!(st_before.aliases().erase().same(old_aliases.borrow().erase()));
 
                 let count_thunks_capturing = |root: Ref<'_>, want: Ref<'_>| -> usize {
+                    let holder = lean_rt::obj::Holder::default();
                     let mut todo = vec![root];
                     let mut thunks = FxHashSet::default();
                     while let Some(n) = todo.pop() {
                         if let GraphNode::Thunk = n.graph_node() {
-                            let (_, fun) = n.cell_contents().unwrap();
-                            assert!(fun.unwrap().borrow().children().any(|c| c.same(want)));
-                            thunks.insert(n.addr());
+                            let (val, fun) = n.cell_contents().unwrap();
+                            if let Some(f) = fun {
+                                assert!(f.borrow().children().any(|c| c.same(want)));
+                                thunks.insert(n.addr());
+                            } else if let Some(v) = val {
+                                todo.push(holder.keep(v));
+                            }
                         } else {
                             todo.extend(n.children());
                         }
@@ -21205,7 +21221,8 @@ mod import_tests {
                 assert!(rt.host.exts.scoped_imports[&i].parser_prefixes[&key_tok2].pure);
                 let (s_tok2_pure, purity_tok2_pure) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), layer_tok2, image3).unwrap();
                 assert_eq!(purity_tok2_pure, ImportPurity::Pure);
-                assert!(s_tok2_pure.ref_handle().field(0).field(0).field(0)
+                let st_tok2_obj = lean_rt::prims::sys::thunk_force(rt, s_tok2_pure.ref_handle().field(0).field(0).field(0)).unwrap();
+                assert!(st_tok2_obj.borrow()
                     .downcast::<lean::ParserExtensionState>().unwrap()
                     .aliases().erase().same(pure_aliases.borrow()));
                 let (_, purity_restored) = scoped_state(rt, p, descr.ref_handle(), ctx.borrow(), layer_parser, image3).unwrap();
