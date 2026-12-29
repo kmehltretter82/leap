@@ -2,9 +2,12 @@
 
 ## Unreleased
 
+- `leap cache get` in a project that depends on Mathlib is about 1 s faster: 13.4 s instead of 14.5 s for a new project (#1408).
+- `leap cache pack` ends with an error when another process changes a module's entry while its package is packed (#1369).
 - A file or script that runs with `leap env lean` sees Lake's environment variables, such as `LEAN_PATH`, as with stock's `lake env`: in its commands and in a script's `main`. Before, a script that looked for `.olean` files through them found none (#1108, #1399).
 - `lean` no longer finds Lean's own modules when the project's build directory has a folder of their name, such as `Lake`, before them on the search path. Stock's `lean` doesn't either (#1108).
 - `leap env lean FILE` and `leap lean FILE` no longer build modules of dependencies that the file doesn't import, when the leap cache doesn't have them. In Clean, which uses two packages that the cache lacks, a first file over parts of Mathlib takes 10.6 s instead of 21.4 s. `leap lean FILE` also runs no more jobs of libraries that the file doesn't import, such as those that a library `needs` (#1403).
+- **leap loads a library's `plugins`,** as `lake build` does: linters, attributes and options of a plugin work in the library's modules, in `leap build`, in `leap lean FILE` and in the editor, and a changed plugin rebuilds the library. Until now leap ignored plugins. **A build that passed with leap can fail now, with the lint errors that `lake build` reports too**, for example in ArkLib. A plugin has to be a Lean library or module of the workspace (`Lib:shared`, `+Module:dynlib`); for any other, leap prints a warning and builds the library without it (#1260).
 
 ## 4.37-0.17, 4.36-0.17
 
