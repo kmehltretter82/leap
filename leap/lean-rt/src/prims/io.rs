@@ -288,7 +288,7 @@ pub struct Observed {
     /// `IO.Process.setCurrentDir`): the checkout path itself, outside any file it read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cwd: bool,
-    /// Whether Lean code read a clock (`IO.monoNanosNow`, `Std.Time.Timestamp.now`).
+    /// Whether Lean code read a clock (`IO.monoNanosNow`, `Std.Time.Timestamp.now`) or random bytes (`IO.getRandomBytes`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clock: bool,
     /// Exact values captured at the moment each observation occurred (populated only when value capture is active,

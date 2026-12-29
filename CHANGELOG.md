@@ -15,6 +15,8 @@
 - `leap cache get` refuses a downloaded package in which the entry of one module names the build of another (#1332).
 - leap works in a sandbox that has a PID namespace of its own but still the outer `/proc`, as some sandboxes for agents do. Before, builds, `leap lean` and the editor's server aborted there at their start with "threads besides the main one when updating environment variables" (#1376).
 - Several leap processes in sandboxes that share `~/.cache/leap` can start at the same time. Before, two that each had a PID namespace of their own could take the same name for a temporary cache file, and both builds ended with "save dependency view: File exists" or "No such file or directory" (#1377).
+- **`IO.getRandomBytes` returns random bytes.** In all releases until now, it returned the same bytes in every call and every run where leap itself runs the code. **If you made keys, tokens or other secrets with `lean --run`, a script of the lakefile, `#eval` or a program that got a launcher (before 0.16, any program) under leap, replace them:** see [#1552](https://github.com/zksecurity/leap/issues/1552). Programs that leap compiles to native code were fine. `IO.rand` starts from a new seed in each run of a program, and still repeats where leap elaborates a file.
+- `IO.monoNanosNow` and `IO.monoMsNow` read the system's clock where leap runs the code, instead of counting from their first call, and `IO.getTID` returns the thread's id instead of 0 (#1552).
 
 ## 4.37-0.16, 4.36-0.16
 
