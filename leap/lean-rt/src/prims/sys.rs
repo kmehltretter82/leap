@@ -185,6 +185,7 @@ crate::prim! {
     /// `IO.getRandomBytes (n)`: bytes from the system's random source.
     pub(crate) fn random_bytes(rt, n: usize, _w: Erased) -> Obj {
         rt.check_reader_side_effect()?;
+        differs_between_processes(rt)?;
         super::io::observe(rt, |o| o.clock = true);
         let mut bytes = vec![0u8; n];
         match system_random(&mut bytes) {
@@ -192,6 +193,13 @@ crate::prim! {
             Err(e) => super::io::fail(super::io::io_error(e.raw_os_error().unwrap_or(libc::EIO), None)),
         }
     }
+}
+/// The running function gives what is another in each process or at each call: random bytes, a time, an id. A constant made from it
+/// is not computed ahead for the processes forked later, which would all have the one value.
+pub(crate) fn differs_between_processes<H: Host>(rt: &mut Rt<H>) -> R<()> {
+    crate::obj::mark_impure();
+    if rt.absorbing { return crate::interp::trap("a constant computed ahead uses what differs between processes"); }
+    Ok(())
 }
 /// Fill `bytes` from the system's random source, `/dev/urandom` as in stock Lean.
 fn system_random(bytes: &mut [u8]) -> std::io::Result<()> {
@@ -284,12 +292,14 @@ pub fn nanos() -> u64 {
 }
 crate::prim! {
     pub(crate) fn mono_nanos(rt, _w: Erased) -> Obj {
+        differs_between_processes(rt)?;
         super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos()).erase())
     }
 }
 crate::prim! {
     pub(crate) fn mono_ms(rt, _w: Erased) -> Obj {
+        differs_between_processes(rt)?;
         super::io::observe(rt, |o| o.clock = true);
         Ok(Obj::<Nat>::of_u64(nanos() / 1_000_000).erase())
     }
@@ -297,6 +307,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.getTID`: the system's id of the thread that runs the code.
     pub(crate) fn get_tid(rt, _w: Erased) -> u64 {
+        differs_between_processes(rt)?;
         Ok(leap_sys::uv::thread_id())
     }
 }

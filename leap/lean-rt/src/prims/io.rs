@@ -2132,6 +2132,7 @@ crate::prim! {
 
 crate::prim! {
     pub(crate) fn get_pid(rt, _w: Erased) -> u32 {
+        super::sys::differs_between_processes(rt)?;
         Ok(std::process::id())
     }
 }
@@ -2439,6 +2440,7 @@ crate::prim! {
 crate::prim! {
     /// `Std.Time.Timestamp.now`: { second, nano : Int } since the epoch.
     pub(crate) fn current_time(rt, _w: Erased) -> Obj {
+        super::sys::differs_between_processes(rt)?;
         observe(rt, |o| o.clock = true);
         let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         let int = |x: i64| Obj::<crate::containers::Int>::of_i64(x).erase();
