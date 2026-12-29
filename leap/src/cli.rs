@@ -1128,6 +1128,7 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
     for patch in lean_rt::patches::PATCHES {
         let v = patch.version;
         let matches = tc == v
+            || tc == patch.toolchain()
             || tc.strip_prefix("leanprover/lean4:v") == Some(v)
             || tc.strip_prefix("leanprover/lean4:") == Some(v)
             || tc.strip_prefix("leanprover/lean4:v").and_then(|s| s.strip_suffix("-leap")) == Some(v)
@@ -1798,9 +1799,14 @@ pub(crate) fn toolchain_prefix() -> PathBuf {
     try_toolchain_prefix().unwrap_or_else(|e| fail(&e))
 }
 
-/// elan's directory name for Lean version `version` (`4.37.1` is `leanprover--lean4---v4.37.1`).
+/// elan's directory name for Lean version `version` (`4.37.1` is `leanprover--lean4---v4.37.1`,
+/// `4.39.0-nightly-2026-12-29` is `leanprover--lean4-nightly---nightly-2026-12-29`).
 fn toolchain_name_for(version: &str) -> String {
-    format!("leanprover--lean4---v{version}")
+    if let Some((_, nightly)) = version.split_once("-nightly-") {
+        format!("leanprover--lean4-nightly---nightly-{nightly}")
+    } else {
+        format!("leanprover--lean4---v{version}")
+    }
 }
 
 /// elan's directory name of the active Lean patch.
@@ -17008,9 +17014,9 @@ mod tests {
         assert!(line.starts_with("leap "));
         let pin = include_str!("../lean-meta/lean-toolchain").trim();
         assert_eq!(super::TOOLCHAIN, pin);
-        let version = pin.strip_prefix("leanprover/lean4:v").unwrap();
-        assert_eq!(lean_rt::patches::base().version, version);
-        assert!(line.contains(&format!(", Lean {version}, artifact format ")));
+        let base = lean_rt::patches::base();
+        assert_eq!(base.toolchain(), pin);
+        assert!(line.contains(&format!(", Lean {}, artifact format ", base.version)));
     }
 
     /// A library as it was linked last holds its objects and loads its shared libraries: it stands while the latter are as they were.

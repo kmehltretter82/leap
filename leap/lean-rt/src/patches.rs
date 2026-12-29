@@ -32,7 +32,9 @@ impl LeanPatch {
     /// `Lean.toolchain` for this patch (`Init/Meta/Defs.lean`).
     pub fn toolchain(&self) -> String {
         if !self.special_desc.is_empty() {
-            if self.is_release {
+            if self.special_desc.starts_with("nightly-") {
+                format!("leanprover/lean4-nightly:{}", self.special_desc)
+            } else if self.is_release {
                 format!("leanprover/lean4:v{}", self.version)
             } else {
                 format!("leanprover/lean4:{}", self.special_desc)
