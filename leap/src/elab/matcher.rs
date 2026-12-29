@@ -2547,7 +2547,7 @@ impl<C: Core> Elab<C> {
     fn register_splitter(&mut self, for_const: Name, as_theorem: bool) -> R<()> {
         let Some((d, red)) = self.pending_matcher.take() else { return err("match: no splitter to add") };
         if as_theorem {
-            self.add_realized_const(for_const, crate::env::Const { name: d.name, lparams: d.lparams, ty: d.ty, kind: Kind::Thm { value: d.value, all: Block::Alone }, unsafe_: false })?;
+            self.add_realized_const(for_const, crate::env::Const { name: d.name, lparams: d.lparams, ty: d.ty, kind: Kind::Thm { value: crate::env::LazyExpr::Ready(d.value), all: Block::Alone }, unsafe_: false })?;
             self.fork_on_add(d.kind, false);
             self.enable_realizations(d.name);
             return Ok(());
