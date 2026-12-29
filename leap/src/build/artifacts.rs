@@ -617,10 +617,15 @@ impl Artifacts {
 }
 
 /// The artifact `hash`, from the first of `stores` that has it.
-pub(super) fn open_in(stores: &[PathBuf], hash: &Hash) -> Result<crate::artifact::Artifact, String> {
+pub(crate) fn open_in(stores: &[PathBuf], hash: &Hash) -> Result<crate::artifact::Artifact, String> {
     let store = stores.iter().find(|store| crate::artifact::path(store, hash).is_file())
         .ok_or_else(|| format!("no artifact {}", crate::artifact::hex(hash)))?;
     crate::artifact::Artifact::open(store, hash)
+}
+
+/// Whether the artifacts `a` and `b`, which `stores` have, are of the same elaboration ([`crate::artifact::Artifact::is_elaborated_as`]).
+pub(crate) fn is_same_elaboration(stores: &[PathBuf], a: &Hash, b: &Hash) -> bool {
+    a == b || matches!((open_in(stores, a), open_in(stores, b)), (Ok(a), Ok(b)) if a.is_elaborated_as(&b))
 }
 
 /// The constants prefix contains every name and declaration header, including in an artifact

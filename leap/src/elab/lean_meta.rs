@@ -1273,10 +1273,16 @@ pub fn note_record(names: &crate::name::Names, r: &crate::record::Record) {
 }
 
 /// A record Lean code made, with its entries of the extensions whose module states take the module's records
-/// (`LeapMeta.newRecords`).
-struct LeanRecord {
-    record: String,
-    entries: Obj<lean_rt::view::Array<Any>>,
+/// (`LeapMeta.newRecords`), or a `defaultInstanceExtension` state view from a direct `setState`.
+enum LeanRecord {
+    Entry {
+        record: String,
+        entries: Obj<lean_rt::view::Array<Any>>,
+    },
+    DefaultInstances {
+        view: std::sync::Arc<crate::info::DefaultInstanceView>,
+        carry: Option<(usize, env::State)>,
+    },
 }
 
 /// Log a record the native elaborator made for module `module` of a file build (or stock's, for a module that
@@ -1410,6 +1416,7 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     // record will replay that change. Keep the state until the corresponding scope pops.
     let mut registered_hints = 0;
     let mut registered_instances = 0;
+    let mut registered_default_instances = 0;
     if let Some(out) = &out {
         for record in out.borrow().iter() {
             for entry in record.snd().iter() {
@@ -1417,7 +1424,36 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
                 replayed.retain(|(name, _)| *name != ext);
                 registered_hints += usize::from(ext == overlay::UNIFICATION_HINT_EXTENSION);
                 registered_instances += usize::from(ext == instances::EXTENSION);
+                registered_default_instances += usize::from(ext == env::DEFAULT_INSTANCE_EXT);
             }
+        }
+    }
+    let mut recs = out.as_ref().map_or_else(Vec::new, lean_records);
+    if let Some(&(_, _, di_idx)) = taken.iter().find(|(n, _, _)| n == env::DEFAULT_INSTANCE_EXT)
+        && let Some((mut expected, after)) = env::default_instance_views_diff(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?
+    {
+        if registered_default_instances > 0 {
+            let names = &mut rt.elab().m.st().names;
+            for r in &recs {
+                let LeanRecord::Entry { record, .. } = r else { continue };
+                if !record.contains("\"defaultInstance\"") { continue; }
+                if let Ok(crate::record::Record::DefaultInstance { name, class, priority }) =
+                    crate::record::Record::from_json(names, &crate::json::J::parse(record))
+                {
+                    expected.push(class, name, priority);
+                }
+            }
+        }
+        if expected != after {
+            let carry = if registered_default_instances == 0 {
+                if !replayed.iter().any(|(_, idx)| *idx == di_idx) && !carried.contains(&di_idx) {
+                    carried.push(di_idx);
+                }
+                None
+            } else {
+                env::snapshot_extension_state(rt, checked, di_idx).map_err(tr)?.map(|s| (di_idx, s))
+            };
+            recs.push(LeanRecord::DefaultInstances { view: std::sync::Arc::new(after), carry });
         }
     }
     if hints {
@@ -1491,7 +1527,7 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     overlay::take_up_local_simp(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?;
     carried.extend(replayed.into_iter().map(|(_, idx)| idx));
     env::carry(rt, checked, &carried).map_err(tr)?;
-    Ok(out.as_ref().map_or_else(Vec::new, lean_records))
+    Ok(recs)
 }
 
 fn extra_mod_uses_name<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<String> {
@@ -1581,7 +1617,7 @@ type NewRecords = lean_rt::view::Array<lean_rt::view::Prod<lean_rt::view::Str, l
 /// The records of `newRecords`' array `arr`.
 fn lean_records(arr: &Obj<NewRecords>) -> Vec<LeanRecord> {
     arr.borrow().iter().map(|pair| {
-        LeanRecord { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned() }
+        LeanRecord::Entry { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned() }
     }).collect()
 }
 
@@ -9729,15 +9765,29 @@ impl<C: Core> Elab<C> {
     /// The records a dependency's command or attribute made, taken up with the command's other records when it ends.
     fn take_records(&mut self, recs: Vec<LeanRecord>) -> R<()> {
         for r in recs {
-            let rec = crate::record::Record::from_json(&mut self.m.st().names, &crate::json::J::parse(&r.record))
-                .map_err(|e| crate::meta::Ex::error(format!("meta layer: a record {}: {e}", r.record)))?;
-            self.take_lean_structural_info(&rec, &r.entries)?;
-            if let Some(logged) = self.take_lean_record(rec, &r.entries) {
-                // Retaining the entries' terms reads this elaborator's store.
-                let mut meta = Meta::enter(self).expect("records come from the meta layer");
-                let cached = env::retain_record_entries(&mut meta.rt, &logged, r.entries);
-                drop(meta);
-                cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+            match r {
+                LeanRecord::Entry { record, entries } => {
+                    let rec = crate::record::Record::from_json(&mut self.m.st().names, &crate::json::J::parse(&record))
+                        .map_err(|e| crate::meta::Ex::error(format!("meta layer: a record {record}: {e}")))?;
+                    self.take_lean_structural_info(&rec, &entries)?;
+                    if let Some(logged) = self.take_lean_record(rec, &entries) {
+                        // Retaining the entries' terms reads this elaborator's store.
+                        let mut meta = Meta::enter(self).expect("records come from the meta layer");
+                        let cached = env::retain_record_entries(&mut meta.rt, &logged, entries);
+                        drop(meta);
+                        cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+                    }
+                }
+                LeanRecord::DefaultInstances { view, carry } => {
+                    self.m.set_default_instance_view(view);
+                    if let Some((idx, state)) = carry {
+                        let rev = record_revision();
+                        let mut meta = Meta::enter(self).expect("records come from the meta layer");
+                        let res = env::carry_extension_state_at_rev(&mut meta.rt, idx, state, rev);
+                        drop(meta);
+                        res.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+                    }
+                }
             }
         }
         Ok(())

@@ -937,6 +937,7 @@ impl LspBase {
             let info = &mut cx.e.m.info;
             info.red = Default::default();
             info.default_instances = Default::default();
+            info.default_instances_override = None;
             info.custom_eliminators = Default::default();
             info.ext_theorems = Default::default();
             info.congr_thms = Default::default();
