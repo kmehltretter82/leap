@@ -1721,6 +1721,7 @@ pub struct Exts {
     pub(super) fun_ind_info_ext: Option<Ref<'static>>,
     congr_kinds_ext: Option<Ref<'static>>,
     namespaces_ext: Option<Ref<'static>>,
+    default_instance_ext: Option<Ref<'static>>,
     env_exts_ref_fn: Option<u32>,
     /// Number of entries in `Lean.EnvExtension.envExtensionsRef` already classified into `local_exts`.
     local_exts_scanned: usize,
@@ -8931,6 +8932,117 @@ fn aux_lemmas_ext_index<C: Core>(rt: &mut Rt<H<C>>) -> R<usize> {
     Ok(ext_idx(ext.borrow().erase()))
 }
 
+pub(super) const DEFAULT_INSTANCE_EXT: &str = "Lean.Meta.defaultInstanceExtension";
+
+/// The persistent extension object for `Lean.Meta.defaultInstanceExtension`, if loaded.
+fn default_instance_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
+    if let Some(p) = rt.host.exts.default_instance_ext {
+        return Ok(Some(p));
+    }
+    let Some(f) = rt.find_str(DEFAULT_INSTANCE_EXT) else { return Ok(None) };
+    let p = rt.call_values(f, Vec::new())?.persist();
+    rt.host.exts.default_instance_ext = Some(p);
+    Ok(Some(p))
+}
+
+fn default_instance_state_in<C: Core>(rt: &mut Rt<H<C>>, pext: Ref<'_>, env: Ref<'_>) -> R<Obj> {
+    let checked = Env::resolve(rt, env)?;
+    let async_mode = pext.field(0).field(2);
+    if !lean_states(checked.exts()) {
+        if let Some(state) = proof_extension_state(
+            rt, checked, pext.field(0), async_mode, Obj::<lean::Name>::anonymous_impl().borrow().erase(),
+        )? {
+            return Ok(state.ref_handle().field(1).field(1).to_owned());
+        }
+        return simple_state_of(rt, pext, checked, async_mode);
+    }
+    let persistent = pext.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(Trap)?;
+    let s = lean_rt::calls::pext_get_state(
+        rt, Obj::scalar(0), persistent, env.to_owned(),
+        persistent.to_env_extension().async_mode(), Obj::<lean::Name>::anonymous_impl(), false,
+    )?;
+    Ok(s.borrow().field(1).to_owned())
+}
+
+fn decode_default_instances<C: Core>(rt: &mut Rt<H<C>>, s: Ref<'_>) -> R<crate::info::DefaultInstanceView> {
+    let map = s.field(0)
+        .downcast::<lean::TreeImpl<lean::Name, lean_rt::view::List<lean_rt::view::Prod<lean::Name, lean_rt::view::Nat>>>>()
+        .map_err(Trap)?;
+    let mut by_class = FxHashMap::default();
+    let mut stack = vec![map];
+    while let Some(node) = stack.pop() {
+        let lean::TreeImplView::Inner(inner) = node.view() else { continue };
+        stack.push(inner.r());
+        stack.push(inner.l());
+        let class = super::syntax::native_name_ref(&mut rt.host, inner.k());
+        let mut entries: Vec<(crate::name::Name, u32)> = inner.v().iter().map(|pair| {
+            let inst = super::syntax::native_name_ref(&mut rt.host, pair.fst());
+            let prio = pair.snd().to_machine::<u64>().unwrap_or(u32::MAX as u64).min(u32::MAX as u64) as u32;
+            (inst, prio)
+        }).collect();
+        // Lean prepends newer default instances; `Info::default_instances_of` stores oldest first.
+        entries.reverse();
+        if !entries.is_empty() {
+            by_class.insert(class, entries);
+        }
+    }
+    let prio_tree = s.field(1)
+        .downcast::<lean::TreeImpl<lean_rt::view::Nat, Any>>()
+        .map_err(Trap)?;
+    let mut priorities = Vec::new();
+    let mut pstack = vec![prio_tree];
+    while let Some(node) = pstack.pop() {
+        let lean::TreeImplView::Inner(inner) = node.view() else { continue };
+        pstack.push(inner.r());
+        pstack.push(inner.l());
+        let prio = inner.k().to_machine::<u64>().unwrap_or(u32::MAX as u64).min(u32::MAX as u64) as u32;
+        priorities.push(prio);
+    }
+    priorities.sort_unstable();
+    priorities.dedup();
+    priorities.reverse();
+    Ok(crate::info::DefaultInstanceView { by_class, priorities })
+}
+
+/// If `env1`'s `Lean.Meta.defaultInstanceExtension` state (`DefaultInstances`) differs from `env0`'s,
+/// decode `env1`'s full state (covering both `addEntry` and direct `setState` mutations).
+pub(super) fn default_instance_view_diff<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env0: Ref<'_>,
+    env1: Ref<'_>,
+) -> R<Option<crate::info::DefaultInstanceView>> {
+    let Some(pext) = default_instance_pext(rt)? else {
+        return Ok(None);
+    };
+    let s0 = default_instance_state_in(rt, pext, env0)?;
+    let s1 = default_instance_state_in(rt, pext, env1)?;
+    if s0.borrow().same(s1.borrow()) {
+        return Ok(None);
+    }
+    Ok(Some(decode_default_instances(rt, s1.borrow())?))
+}
+
+/// If `env1`'s `Lean.Meta.defaultInstanceExtension` state (`DefaultInstances`) differs from `env0`'s,
+/// decode both `env0`'s and `env1`'s full states so `take_up_environment` can detect direct `setState`
+/// mutations even when the same command also emitted `addEntry` records.
+pub(super) fn default_instance_views_diff<C: Core>(
+    rt: &mut Rt<H<C>>,
+    env0: Ref<'_>,
+    env1: Ref<'_>,
+) -> R<Option<(crate::info::DefaultInstanceView, crate::info::DefaultInstanceView)>> {
+    let Some(pext) = default_instance_pext(rt)? else {
+        return Ok(None);
+    };
+    let s0 = default_instance_state_in(rt, pext, env0)?;
+    let s1 = default_instance_state_in(rt, pext, env1)?;
+    if s0.borrow().same(s1.borrow()) {
+        return Ok(None);
+    }
+    let before = decode_default_instances(rt, s0.borrow())?;
+    let after = decode_default_instances(rt, s1.borrow())?;
+    Ok(Some((before, after)))
+}
+
 /// The persistent extension object for `Lean.namespacesExt`, if loaded.
 fn namespaces_pext<C: Core>(rt: &mut Rt<H<C>>) -> R<Option<Ref<'static>>> {
     if let Some(p) = rt.host.exts.namespaces_ext {
@@ -12777,6 +12889,37 @@ pub fn carry<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idxs: &[usize]) -> R<()> 
         rt.host.exts.carried.insert(i);
         rt.host.exts.carry_layered_state(i);
     }
+    Ok(())
+}
+
+/// Snapshot extension `idx`'s state in `env` for carrying after records are logged (`carry_extension_state_at_rev`).
+pub(super) fn snapshot_extension_state<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, idx: usize) -> R<Option<State>> {
+    let v = exts_version(env.exts())?;
+    if v == 0 { return Ok(None); }
+    sync_version(rt, v)?;
+    Ok(rt.host.exts.versions[v - 1].get(&idx).cloned())
+}
+
+/// Install a previously snapshotted extension state `s` for extension `idx` and mark records through `rev` as
+/// already reflected in it, so `catch_up` does not replay the command's own records onto a `setState` result.
+pub(super) fn carry_extension_state_at_rev<C: Core>(rt: &mut Rt<H<C>>, idx: usize, s: State, rev: usize) -> R<()> {
+    if let Some(exts) = &rt.host.exts.forwarded_exts {
+        let from = exts_version(exts.ref_handle())?;
+        sync_version(rt, from)?;
+        let mut states = realize::version_states(rt, from);
+        states.insert(idx, s);
+        let scope = realize::extension_scope(rt, from);
+        rt.host.exts.forwarded_exts = Some(State::from(rt.host.exts.push_version_of(from, states, scope)));
+        rt.host.exts.clear_envs();
+        return Ok(());
+    }
+    install_state(rt, idx, s, "carry")?;
+    if let Some((_, taken)) = rt.host.exts.applied.get_mut(&idx) {
+        *taken = (*taken).max(rev);
+    }
+    rt.host.exts.scope_seen.insert(idx, rt.host.exts.scope_log.len());
+    rt.host.exts.carried.insert(idx);
+    rt.host.exts.carry_layered_state(idx);
     Ok(())
 }
 

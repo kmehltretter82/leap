@@ -759,6 +759,13 @@ impl Artifact {
         &self.directory
     }
 
+    /// Whether `other` is of the same elaboration as this one: both have the same imports and the same in every section but the kernel's, which a
+    /// module gets anew when it is checked again over other builds of its imports.
+    pub fn is_elaborated_as(&self, other: &Artifact) -> bool {
+        let sections = |a: &Artifact| -> Vec<(u32, Hash)> { a.directory.entries.iter().filter(|e| e.section != Section::Kernel).map(|e| (e.section as u32, e.hash)).collect() };
+        self.header.module == other.header.module && self.header.direct == other.header.direct && sections(self) == sections(other)
+    }
+
     /// Whether the file is a partial artifact's prefix, which lacks the sections past its cut.
     pub fn is_partial(&self) -> bool {
         self.map.len() < self.directory.end()
