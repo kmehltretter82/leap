@@ -142,7 +142,7 @@ pub fn thaw(base: &Arc<Frozen>, threads: NonZeroUsize) -> Input {
     );
     input.count = base.count;
     input.thaw_views(&base.views);
-    input.base_verdicts = base.verdicts.clone();
+    input.base_verdicts = Arc::new(base.verdicts.clone());
     input.refresh_context(false);
     input
 }
