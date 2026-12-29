@@ -468,8 +468,8 @@ impl<C: Core> Elab<C> {
         };
         match (h.as_str(), args.len()) {
             ("Eq", 3) if self.is_const_named(args[0], "Nat") => Some(mk(self, true, args[1], args[2], false, atoms)),
-            ("Nat.le", 2) => Some(mk(self, false, args[0], args[1], false, atoms)),
-            ("Nat.lt", 2) => Some(mk(self, false, args[0], args[1], true, atoms)),
+            ("Nat.LE", 2) => Some(mk(self, false, args[0], args[1], false, atoms)),
+            ("Nat.LT", 2) => Some(mk(self, false, args[0], args[1], true, atoms)),
             ("LE.le", 4) => {
                 let ty = self.cleanup_annotations(args[0]);
                 let i = self.nat_inst("le");
@@ -1188,8 +1188,8 @@ impl<C: Core> Elab<C> {
         let (h, args) = self.int_head(e);
         let add_one = |a: IExpr| IExpr::Add(Box::new(a), Box::new(IExpr::Num(BigInt::one())));
         let (a, b, lt) = match (h.as_str(), args.len()) {
-            ("Int.le", 2) => (args[0], args[1], false),
-            ("Int.lt", 2) => (args[0], args[1], true),
+            ("Int.LE", 2) => (args[0], args[1], false),
+            ("Int.LT", 2) => (args[0], args[1], true),
             ("LE.le", 4) if { let ty = self.cleanup_annotations(args[0]); self.is_const_named(ty, "Int") } && self.is_int_inst(args[1], IntInst::Le) => (args[2], args[3], false),
             ("LT.lt", 4) if { let ty = self.cleanup_annotations(args[0]); self.is_const_named(ty, "Int") } && self.is_int_inst(args[1], IntInst::Lt) => (args[2], args[3], true),
             ("GE.ge", 4) if { let ty = self.cleanup_annotations(args[0]); self.is_const_named(ty, "Int") } && self.is_int_inst(args[1], IntInst::Le) => (args[3], args[2], false),
