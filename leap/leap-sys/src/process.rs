@@ -106,6 +106,10 @@ unsafe extern "C" {
     fn uv_spawn(l: *mut uv::uv_loop_t, h: *mut uv::uv_handle_t, options: *const ProcessOptions) -> i32;
     fn uv_process_get_pid(h: *mut uv::uv_handle_t) -> i32;
     fn uv_loop_close(l: *mut uv::uv_loop_t) -> i32;
+    #[cfg(target_os = "linux")]
+    safe fn gettid() -> libc::pid_t;
+    #[cfg(not(target_os = "linux"))]
+    safe fn pthread_self() -> libc::pthread_t;
     #[cfg(target_os = "macos")]
     fn task_set_exception_ports(
         task: libc::mach_port_t,
@@ -135,6 +139,14 @@ unsafe extern "C" {
     #[cfg(target_os = "macos")]
     fn leap_main_thread_port() -> u32;
 }
+
+/// The system's id of the calling thread.
+#[cfg(target_os = "linux")]
+pub fn thread_id() -> u64 { gettid() as u64 }
+
+/// An id of the calling thread that no other running thread of the process has.
+#[cfg(not(target_os = "linux"))]
+pub fn thread_id() -> u64 { pthread_self() as u64 }
 
 /// libuv starts the children. A Linux pidfd stays readable from exit to reap, even if the
 /// observer has to stop for a build fork. Only the original parent resumes observation.

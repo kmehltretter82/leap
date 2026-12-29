@@ -1013,7 +1013,7 @@ def verified_exclusive.arc_exclusive_mut
   _root_.Aeneas.Std.Result.ok (t, back)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::insert::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::storage::MapUndo<K, V>,), K> for leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::insert::{closure}<'_0, '_1, K, V>}::call_once]:
-    Source: 'src/storage.rs', lines 638:46-638:61 -/
+    Source: 'src/storage.rs', lines 671:46-671:61 -/
 def
   storage.Map.insert.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MapUndoK.call_once
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
@@ -1025,7 +1025,7 @@ def
   corecloneCloneInst.clone c
 
 /-- Trait implementation: [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::insert::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::storage::MapUndo<K, V>,), K> for leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::insert::{closure}<'_0, '_1, K, V>}]
-    Source: 'src/storage.rs', lines 638:46-638:61 -/
+    Source: 'src/storage.rs', lines 671:46-671:61 -/
 @[reducible]
 def storage.Map.insert.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MapUndoK
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
@@ -1596,7 +1596,7 @@ def storage.packed.HashSlots.as_slice
     U64.Insts.BytemuckPodPod) s
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::get_base]: loop 0:
-    Source: 'src/storage.rs', lines 601:8-617:5 -/
+    Source: 'src/storage.rs', lines 634:8-635:5 -/
 @[rust_loop]
 def storage.Map.get_base_loop
   {K : Type _} {V : Type _} {Q : Type _} (corehashHashInst : core.hash.Hash K)
@@ -1658,7 +1658,7 @@ def storage.Map.get_base_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::get_base]:
-    Source: 'src/storage.rs', lines 580:4-617:5 -/
+    Source: 'src/storage.rs', lines 628:4-635:5 -/
 def storage.Map.get_base
   {K : Type _} {V : Type _} {Q : Type _} (corehashHashInst : core.hash.Hash K)
   (_ : core.cmp.Eq K) (_ : storage.StableHash K) (_ : core.hash.Hash Q)
@@ -1716,7 +1716,7 @@ def storage.Map.get_base
   | none => _root_.Aeneas.Std.Result.ok none
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::get]:
-    Source: 'src/storage.rs', lines 566:4-578:5 -/
+    Source: 'src/storage.rs', lines 614:4-626:5 -/
 def storage.Map.get
   {K : Type _} {V : Type _} {Q : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -1751,7 +1751,7 @@ def storage.Map.get
   | some _ => _root_.Aeneas.Std.Result.ok o
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::contains_key]:
-    Source: 'src/storage.rs', lines 618:4-624:5 -/
+    Source: 'src/storage.rs', lines 651:4-657:5 -/
 def storage.Map.contains_key
   {K : Type _} {V : Type _} {Q : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -1768,7 +1768,7 @@ def storage.Map.contains_key
   _root_.Aeneas.Std.Result.ok (core.option.Option.is_some o)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::insert]:
-    Source: 'src/storage.rs', lines 626:4-644:5 -/
+    Source: 'src/storage.rs', lines 659:4-677:5 -/
 def storage.Map.insert
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -8270,7 +8270,7 @@ def parse.Input.is_root (self : parse.Input) : Result Bool := do
   _root_.Aeneas.Std.Result.ok self.root
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::len]:
-    Source: 'src/storage.rs', lines 544:4-546:5 -/
+    Source: 'src/storage.rs', lines 592:4-594:5 -/
 def storage.Map.impl.len
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
   storage.StableHash K) (self : storage.Map K V) :
@@ -8617,7 +8617,7 @@ def env.format_str_display
       _root_.Aeneas.Std.Result.ok (a, buf4)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::overlay_entry]:
-    Source: 'src/storage.rs', lines 497:4-502:5 -/
+    Source: 'src/storage.rs', lines 545:4-550:5 -/
 def storage.Map.overlay_entry
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K) (_ :
@@ -8645,7 +8645,7 @@ def storage.Map.overlay_entry
     _root_.Aeneas.Std.Result.ok (storage.Entry.Occupied t, back)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::local_entry]:
-    Source: 'src/storage.rs', lines 490:4-495:5 -/
+    Source: 'src/storage.rs', lines 538:4-543:5 -/
 def storage.Map.local_entry
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (_ : storage.StableHash K) (_ :
@@ -8676,7 +8676,7 @@ def storage.Map.local_entry
       (storage.VacantEntry.Local entry), back)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::entry]:
-    Source: 'src/storage.rs', lines 482:4-488:5 -/
+    Source: 'src/storage.rs', lines 530:4-536:5 -/
 def storage.Map.entry
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -9504,7 +9504,7 @@ def synthetic.is_tracked_display (text : Str) : Result Bool := do
   else _root_.Aeneas.Std.Result.ok false
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::insert_if_absent]:
-    Source: 'src/storage.rs', lines 648:4-667:5 -/
+    Source: 'src/storage.rs', lines 681:4-700:5 -/
 def storage.Map.insert_if_absent
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -56477,7 +56477,7 @@ def quotient.declare
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, input)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::remove]:
-    Source: 'src/storage.rs', lines 668:4-689:5 -/
+    Source: 'src/storage.rs', lines 701:4-722:5 -/
 def storage.Map.remove
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -62424,6 +62424,11 @@ def parse.Input.install
         | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r1, self)
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok (r, self)
 
+/-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::in_module]:
+    Source: 'src/parse/views.rs', lines 1170:4-1172:5 -/
+def parse.views.Input.in_module (self : parse.Input) : Result Bool := do
+  _root_.Aeneas.Std.Result.ok (core.option.Option.is_some self.views.current)
+
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::typed_theorem]:
     Source: 'src/parse.rs', lines 1796:4-1798:5 -/
 def parse.Input.typed_theorem
@@ -62431,7 +62436,8 @@ def parse.Input.typed_theorem
   Result ((core.result.Result Unit (error_ast.Error error.Diagnostic)) ×
     parse.Input)
   := do
-  parse.Input.install self d (some value) true true
+  let b ← parse.views.Input.in_module self
+  parse.Input.install self d (some value) true b
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::declaration]:
     Source: 'src/parse.rs', lines 1791:4-1793:5 -/
@@ -77961,7 +77967,7 @@ def parse.Input.guarded0TupleBoolBoolU32VecU32VecDeclgenerate_nestedclosure_1
     (c, s2, n, s, s1, v, v1))
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::commit]:
-    Source: 'src/storage.rs', lines 697:4-702:5 -/
+    Source: 'src/storage.rs', lines 730:4-735:5 -/
 def storage.Map.commit
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
   storage.StableHash K) (self : storage.Map K V) :
@@ -78027,7 +78033,7 @@ def env.Environment.discard_decls
     _root_.Aeneas.Std.Result.ok { self with decls_ledger := ml }
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::rollback]: loop 0:
-    Source: 'src/storage.rs', lines 707:8-715:9 -/
+    Source: 'src/storage.rs', lines 740:8-748:9 -/
 @[rust_loop]
 def storage.Map.rollback_loop
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
@@ -78089,7 +78095,7 @@ def storage.Map.rollback_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::rollback]:
-    Source: 'src/storage.rs', lines 703:4-720:5 -/
+    Source: 'src/storage.rs', lines 736:4-753:5 -/
 def storage.Map.rollback
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (_ : storage.StableHash K)
@@ -78163,7 +78169,7 @@ def env.Environment.restore_decls
       { self with decls := map, checking_cache := none, decls_ledger := ml }
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::begin]:
-    Source: 'src/storage.rs', lines 690:4-696:5 -/
+    Source: 'src/storage.rs', lines 723:4-729:5 -/
 def storage.Map.begin
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
   storage.StableHash K) (self : storage.Map K V) :
@@ -89183,7 +89189,7 @@ def parse.views.Input.is_opaque_def
   parse.views.ModuleViews.is_opaque_def self.views «name»
 
 /-- [leap_kernel::storage::{impl core::ops::index::Index<&'_0 Q, V> for leap_kernel::storage::Map<K, V>}::index]:
-    Source: 'src/storage.rs', lines 729:4-731:5
+    Source: 'src/storage.rs', lines 762:4-764:5
     Visibility: public -/
 def storage.Map.Insts.CoreOpsIndexIndexShared0QV.index
   {K : Type _} {Q : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
@@ -108194,7 +108200,7 @@ def check.recovery_result
   | core.result.Result.Err _ => _root_.Aeneas.Std.Result.ok poll
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::capacity::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::storage::FlatMap<K, V>>,), usize> for leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::capacity::{closure}<'_0, K, V>}::call_once]:
-    Source: 'src/storage.rs', lines 560:43-563:13 -/
+    Source: 'src/storage.rs', lines 608:43-611:13 -/
 def
   storage.Map.capacity.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcFlatMapUsize.call_once
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
@@ -108212,7 +108218,7 @@ def
     _root_.Aeneas.Std.Result.ok (Slice.len s1)
 
 /-- Trait implementation: [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::capacity::{impl core::ops::function::FnOnce<(&'_0 alloc::sync::Arc<leap_kernel::storage::FlatMap<K, V>>,), usize> for leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::capacity::{closure}<'_0, K, V>}]
-    Source: 'src/storage.rs', lines 560:43-563:13 -/
+    Source: 'src/storage.rs', lines 608:43-611:13 -/
 @[reducible]
 def
   storage.Map.capacity.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcFlatMapUsize
@@ -108226,7 +108232,7 @@ def
 }
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::capacity]:
-    Source: 'src/storage.rs', lines 558:4-564:5 -/
+    Source: 'src/storage.rs', lines 606:4-612:5 -/
 def storage.Map.capacity
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -110135,7 +110141,7 @@ def parse.StreamMemo.Insts.CoreDefaultDefault.default
   _root_.Aeneas.Std.Result.ok { param_ok := v, deps_ok := v1 }
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::local_entries]:
-    Source: 'src/storage.rs', lines 554:4-557:5 -/
+    Source: 'src/storage.rs', lines 602:4-605:5 -/
 def storage.Map.local_entries
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
   storage.StableHash K) (self : storage.Map K V) :
@@ -110146,7 +110152,7 @@ def storage.Map.local_entries
   std.collections.hash.map.HashMap.iter self.local
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::is_local_only]:
-    Source: 'src/storage.rs', lines 550:4-552:5 -/
+    Source: 'src/storage.rs', lines 598:4-600:5 -/
 def storage.Map.is_local_only
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
   storage.StableHash K) (self : storage.Map K V) :
@@ -111186,11 +111192,6 @@ def parse.IndexMap.commit (self : parse.IndexMap) : Result parse.IndexMap := do
     let o2 := expect_back { undo with dense, checkpoints := v }
     let o3 := as_mut_back o2
     _root_.Aeneas.Std.Result.ok { self with undo := o3 }
-
-/-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::in_module]:
-    Source: 'src/parse/views.rs', lines 1170:4-1172:5 -/
-def parse.views.Input.in_module (self : parse.Input) : Result Bool := do
-  _root_.Aeneas.Std.Result.ok (core.option.Option.is_some self.views.current)
 
 /-- [leap_kernel::env::{leap_kernel::env::Environment}::replace_view_declaration]:
     Source: 'src/env.rs', lines 813:4-818:5 -/
@@ -115430,7 +115431,7 @@ def verified_arena.Arena.reserve
     else _root_.Aeneas.Std.Result.ok self
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::reserve]:
-    Source: 'src/storage.rs', lines 547:4-549:5 -/
+    Source: 'src/storage.rs', lines 595:4-597:5 -/
 def storage.Map.reserve
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (_ : storage.StableHash K)
@@ -125290,6 +125291,150 @@ def parse.views.TheoremPairs.Insts.CoreDefaultDefault : core.default.Default
   default := parse.views.TheoremPairs.Insts.CoreDefaultDefault.default
 }
 
+/-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::get_uncached]: loop 0:
+    Source: 'src/storage.rs', lines 649:8-650:5 -/
+@[rust_loop]
+def storage.Map.get_uncached_loop
+  {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
+  (corecmpEqInst : core.cmp.Eq K) (PageRecordPairInst : storage.PageRecord (K ×
+  V)) (corecloneCloneInst : core.clone.Clone V) (m : storage.Map K V) 
+  (key : K) (val : alloc.sync.Arc (storage.FlatMap K V))
+  (slots : Slice Std.U64) (hash : Std.U32) (s : Std.Usize)
+  (remaining : Std.Usize) (b : storage.Base (K × V))
+  (slots1 : storage.packed.HashSlots) :
+  Result (_root_.Sum (Option V) Unit)
+  := do
+  if remaining > 0#usize
+  then
+    let entry ← Slice.index_usize slots s
+    let s1 : _root_.Sum (Option V) _ ←
+      if entry = 0#u64
+      then _root_.Aeneas.Std.Result.ok (Sum.inl none)
+      else
+        do
+        let i ← lift (Std.UScalar.wrapping_shr_IScalar entry 32#i32)
+        let i1 ← lift (UScalar.cast .U32 i)
+        let s2 : _root_.Sum _ (Option V) ←
+          if i1 = hash
+          then
+            do
+            let i2 ← lift (UScalar.cast .U32 entry)
+            let o ← lift (U32.checked_sub i2 1#u32)
+            let id ← core.option.Option.expect o (toStr "invalid flat slot")
+            let fm ← lift (alloc.sync.Arc.deref val)
+            let i3 ← lift (UScalar.cast .Usize id)
+            let row ←
+              storage.producer.Base.get_uncached PageRecordPairInst fm.entries
+                i3
+            let (k, v) ← storage.producer.EntryRef.as_ref row
+            let t ← core.borrow.Borrow.Blanket.borrow' k
+            let b1 ←
+              core.cmp.impls.PartialEqShared.eq corecmpEqInst.partialEqInst t
+                key
+            if b1
+            then
+              let t1 ← corecloneCloneInst.clone v
+              _root_.Aeneas.Std.Result.ok (Sum.inr (some t1))
+            else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+          else _root_.Aeneas.Std.Result.ok (Sum.inl ())
+        match s2 with
+        | Sum.inl _ =>
+          let i2 ← lift (Std.Usize.wrapping_add s 1#usize)
+          let i3 := Slice.len slots
+          let i4 ← lift (Std.Usize.wrapping_sub i3 1#usize)
+          let s3 ← lift (i2 &&& i4)
+          let remaining1 ← lift (Std.Usize.wrapping_sub remaining 1#usize)
+          _root_.Aeneas.Std.Result.ok (Sum.inr (m, key, val, slots, hash, s3,
+            remaining1, b, slots1))
+        | Sum.inr o => _root_.Aeneas.Std.Result.ok (Sum.inl o)
+    match s1 with
+    | Sum.inl o => _root_.Aeneas.Std.Result.ok (Sum.inl o)
+    | Sum.inr t =>
+      let (m1, t1, a, s2, i, i1, i2, b1, hs) := t
+      storage.Map.get_uncached_loop corehashHashInst corecmpEqInst
+        PageRecordPairInst corecloneCloneInst m1 t1 a s2 i i1 i2 b1 hs
+  else _root_.Aeneas.Std.Result.ok (Sum.inr ())
+partial_fixpoint monotonicity by kernel_monotonicity
+
+/-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::get_uncached]:
+    Source: 'src/storage.rs', lines 637:4-650:5 -/
+def storage.Map.get_uncached
+  {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
+  (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
+  (PageRecordPairInst : storage.PageRecord (K × V)) (corecloneCloneInst :
+  core.clone.Clone V) (self : storage.Map K V) (key : K) :
+  Result (Option V)
+  := do
+  let o ←
+    std.collections.hash.map.HashMap.get corecmpEqInst corehashHashInst
+      rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+      (core.borrow.Borrow.Blanket K) corehashHashInst corecmpEqInst self.local
+      key
+  match o with
+  | none =>
+    let o1 ← core.option.Option.as_ref self.flat
+    match o1 with
+    | some val =>
+      let b ←
+        std.collections.hash.set.HashSet.contains corecmpEqInst
+          corehashHashInst
+          rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher
+          (core.borrow.Borrow.Blanket K) corehashHashInst corecmpEqInst
+          self.removed key
+      if b
+      then _root_.Aeneas.Std.Result.ok none
+      else
+        let fm ← lift (alloc.sync.Arc.deref val)
+        match fm.lookup with
+        | storage.Lookup.MappedHash slots =>
+          let slots1 ← storage.packed.HashSlots.as_slice slots
+          let hash ← StableHashInst.stable_hash key
+          let i := Slice.len slots1
+          let s ← storage.slot hash i
+          let remaining := Slice.len slots1
+          let s1 : _root_.Sum (Option V) Unit ←
+            storage.Map.get_uncached_loop corehashHashInst corecmpEqInst
+              PageRecordPairInst corecloneCloneInst self key val slots1 hash s
+              remaining fm.entries slots
+          match s1 with
+          | Sum.inl o2 => _root_.Aeneas.Std.Result.ok o2
+          | Sum.inr _ => _root_.Aeneas.Std.Result.ok none
+        | storage.Lookup.MappedDense index =>
+          let s ← storage.packed.DenseIndex.as_slice index
+          let o2 ← StableHashInst.dense_id key
+          match o2 with
+          | some val1 =>
+            let o3 ←
+              core.slice.Slice.get (core.slice.index.SliceIndexUsizeSlice
+                Std.U32) s val1
+            match o3 with
+            | some val2 =>
+              if val2 = 0#u32
+              then _root_.Aeneas.Std.Result.ok none
+              else
+                let fm1 ← lift (alloc.sync.Arc.deref val)
+                let i ← lift (UScalar.cast .Usize val2)
+                let i1 ← lift (Std.Usize.wrapping_sub i 1#usize)
+                let row ←
+                  storage.producer.Base.get_uncached PageRecordPairInst
+                    fm1.entries i1
+                let (k, v) ← storage.producer.EntryRef.as_ref row
+                let t ← core.borrow.Borrow.Blanket.borrow' k
+                let b1 ←
+                  core.cmp.impls.PartialEqShared.eq corecmpEqInst.partialEqInst
+                    t key
+                if b1
+                then
+                  let t1 ← corecloneCloneInst.clone v
+                  _root_.Aeneas.Std.Result.ok (some t1)
+                else _root_.Aeneas.Std.Result.ok none
+            | none => _root_.Aeneas.Std.Result.ok none
+          | none => _root_.Aeneas.Std.Result.ok none
+    | none => _root_.Aeneas.Std.Result.ok none
+  | some value =>
+    let t ← corecloneCloneInst.clone value
+    _root_.Aeneas.Std.Result.ok (some t)
+
 /-- [leap_kernel::parse::views::{leap_kernel::parse::Input}::resolve_unexposed]: loop 0:
     Source: 'src/parse/views.rs', lines 841:8-865:5 -/
 @[rust_loop]
@@ -125332,11 +125477,10 @@ def parse.views.Input.resolve_unexposed_loop
           do
           let m ← env.Environment.impl.decls i.env
           let o2 ←
-            storage.Map.get U32.Insts.CoreHashHash core.cmp.EqU32
-              U32.Insts.Leap_kernelStorageStableHash U32.Insts.CoreHashHash
-              core.cmp.EqU32 U32.Insts.Leap_kernelStorageStableHash
-              (core.borrow.Borrow.Blanket Std.U32)
-              PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord m val1
+            storage.Map.get_uncached U32.Insts.CoreHashHash core.cmp.EqU32
+              U32.Insts.Leap_kernelStorageStableHash
+              PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord
+              (core.clone.CloneArc env.Decl) m val1
           let r1 ←
             core.option.Option.ok_or o2 (toStr
               "unexposed definition has no installed declaration")
@@ -125347,9 +125491,7 @@ def parse.views.Input.resolve_unexposed_loop
               match d.kind with
               | env.Kind.Definition _ _ => _root_.Aeneas.Std.Result.ok true
               | _ => _root_.Aeneas.Std.Result.ok false
-            let s3 : _root_.Sum _ (_root_.Sum _ (core.result.Result (Std.U32 ×
-              (alloc.vec.Vec (Std.U32 × Bool)) × Std.Usize) (error_ast.Error
-              error.Diagnostic))) ←
+            let s3 ←
               if b
               then
                 do
@@ -125379,8 +125521,7 @@ def parse.views.Input.resolve_unexposed_loop
                         core.convert.IntoFrom.into
                           error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
                           (toStr "unexposed definition is already registered")
-                      _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr
-                        (core.result.Result.Err e)))
+                      _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr e))
                     else
                       let i3 ← lift (UScalar.cast .Usize val1)
                       let max_name1 ←
@@ -125393,10 +125534,11 @@ def parse.views.Input.resolve_unexposed_loop
                           do
                           let a ← env.Environment.impl.names i.env
                           let i4 ← lift (UScalar.cast .Usize val1)
-                          let a1 ←
-                            verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
+                          let er ←
+                            storage.producer.Arena.get_uncached
                               alloc.sync.ArcStr.Insts.Leap_kernelStoragePageRecord
                               a i4
+                          let a1 ← storage.producer.EntryRef.as_ref er
                           let s5 ← lift (alloc.sync.Arc.deref a1)
                           let o5 ← native.Op.of s5
                           _root_.Aeneas.Std.Result.ok
@@ -125409,21 +125551,26 @@ def parse.views.Input.resolve_unexposed_loop
                       core.convert.IntoFrom.into
                         error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
                         (toStr "duplicate unexposed definition")
-                    _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr
-                      (core.result.Result.Err e)))
+                    _root_.Aeneas.Std.Result.ok (Sum.inr (Sum.inr e))
               else _root_.Aeneas.Std.Result.ok (Sum.inl ())
-            match s3 with
-            | Sum.inl _ =>
-              let e ←
-                core.convert.IntoFrom.into
-                  error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
-                  (toStr
-                  "unexposed definition must name a non-partial definition")
+            let s4 ←
+              match s3 with
+              | Sum.inl _ =>
+                do
+                let e ←
+                  core.convert.IntoFrom.into
+                    error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str
+                    (toStr
+                    "unexposed definition must name a non-partial definition")
+                _root_.Aeneas.Std.Result.ok (Sum.inl e)
+              | Sum.inr s5 =>
+                match s5 with
+                | Sum.inl t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
+                | Sum.inr e => _root_.Aeneas.Std.Result.ok (Sum.inl e)
+            match s4 with
+            | Sum.inl e =>
               _root_.Aeneas.Std.Result.ok (Sum.inl (core.result.Result.Err e))
-            | Sum.inr s4 =>
-              match s4 with
-              | Sum.inl t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
-              | Sum.inr r2 => _root_.Aeneas.Std.Result.ok (Sum.inl r2)
+            | Sum.inr t => _root_.Aeneas.Std.Result.ok (Sum.inr t)
           | core.result.Result.Err e =>
             let e1 ←
               error_ast.ErrorDiagnostic.Insts.CoreConvertFromShared0Str.«from»
@@ -137121,7 +137268,7 @@ def storage.Lookup.Insts.CoreCloneClone.clone
     _root_.Aeneas.Std.Result.ok (storage.Lookup.MappedDense di)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::renew_pages]:
-    Source: 'src/storage.rs', lines 517:4-527:5 -/
+    Source: 'src/storage.rs', lines 565:4-575:5 -/
 def storage.Map.renew_pages
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
   storage.StableHash K) (self : storage.Map K V) :
@@ -137186,7 +137333,7 @@ def snapshot.thaw.Frozen.renew_pages
     }
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::shared_page_bytes::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::storage::page_cache::Pages<(K, V)>,), usize> for leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::shared_page_bytes::{closure}<'_0, K, V>}::call_once]:
-    Source: 'src/storage.rs', lines 510:88-510:109 -/
+    Source: 'src/storage.rs', lines 558:88-558:109 -/
 def
   storage.Map.shared_page_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPairUsize.call_once
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
@@ -137197,7 +137344,7 @@ def
   storage.page_cache.Pages.bytes tupled_args
 
 /-- Trait implementation: [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::shared_page_bytes::{impl core::ops::function::FnOnce<(&'_0 leap_kernel::storage::page_cache::Pages<(K, V)>,), usize> for leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::shared_page_bytes::{closure}<'_0, K, V>}]
-    Source: 'src/storage.rs', lines 510:88-510:109 -/
+    Source: 'src/storage.rs', lines 558:88-558:109 -/
 @[reducible]
 def
   storage.Map.shared_page_bytes.closure.Insts.CoreOpsFunctionFnOnceTupleShared0PagesPairUsize
@@ -137211,7 +137358,7 @@ def
 }
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::shared_page_bytes]:
-    Source: 'src/storage.rs', lines 507:4-514:5 -/
+    Source: 'src/storage.rs', lines 555:4-562:5 -/
 def storage.Map.shared_page_bytes
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -137539,7 +137686,7 @@ def snapshot.thaw.thaw'
   parse.views.Input.refresh_context { input1 with base_verdicts := a3 } false
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::from_lookup]:
-    Source: 'src/storage.rs', lines 534:4-543:5 -/
+    Source: 'src/storage.rs', lines 582:4-591:5 -/
 def storage.Map.from_lookup
   {K : Type _} {V : Type _} (_ : core.hash.Hash K) (_ : core.cmp.Eq K) (_ :
   storage.StableHash K) (entries : storage.Base (K × V))
@@ -137558,7 +137705,7 @@ def storage.Map.from_lookup
     { flat := (some a), «local» := hm, removed := hs, len, undo := none }
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::from_mapped_dense]:
-    Source: 'src/storage.rs', lines 531:4-533:5 -/
+    Source: 'src/storage.rs', lines 579:4-581:5 -/
 def storage.Map.from_mapped_dense
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -137569,7 +137716,7 @@ def storage.Map.from_mapped_dense
     (storage.Lookup.MappedDense index)
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::from_mapped_hash]:
-    Source: 'src/storage.rs', lines 528:4-530:5 -/
+    Source: 'src/storage.rs', lines 576:4-578:5 -/
 def storage.Map.from_mapped_hash
   {K : Type _} {V : Type _} (corehashHashInst : core.hash.Hash K)
   (corecmpEqInst : core.cmp.Eq K) (StableHashInst : storage.StableHash K)
@@ -138125,7 +138272,7 @@ def storage.Lookup.Insts.CoreCloneClone : core.clone.Clone storage.Lookup := {
 }
 
 /-- Trait implementation: [leap_kernel::storage::{impl core::ops::index::Index<&'_0 Q, V> for leap_kernel::storage::Map<K, V>}]
-    Source: 'src/storage.rs', lines 723:0-732:1 -/
+    Source: 'src/storage.rs', lines 756:0-765:1 -/
 @[reducible]
 def storage.Map.Insts.CoreOpsIndexIndexShared0QV {K : Type _} {Q : Type _} {V :
   Type _} (corehashHashInst : core.hash.Hash K) (corecmpEqInst : core.cmp.Eq K)
@@ -138139,7 +138286,7 @@ def storage.Map.Insts.CoreOpsIndexIndexShared0QV {K : Type _} {Q : Type _} {V :
 }
 
 /-- [leap_kernel::storage::{impl core::iter::traits::collect::FromIterator<(K, V)> for leap_kernel::storage::Map<K, V>}::from_iter]: loop 0:
-    Source: 'src/storage.rs', lines 739:8-741:9
+    Source: 'src/storage.rs', lines 772:8-774:9
     Visibility: public -/
 @[rust_loop]
 def storage.Map.Insts.CoreIterTraitsCollectFromIteratorPair.from_iter_loop
@@ -138169,7 +138316,7 @@ def storage.Map.Insts.CoreIterTraitsCollectFromIteratorPair.from_iter_loop
 partial_fixpoint monotonicity by kernel_monotonicity
 
 /-- [leap_kernel::storage::{impl core::iter::traits::collect::FromIterator<(K, V)> for leap_kernel::storage::Map<K, V>}::from_iter]:
-    Source: 'src/storage.rs', lines 737:4-743:5
+    Source: 'src/storage.rs', lines 770:4-776:5
     Visibility: public -/
 def storage.Map.Insts.CoreIterTraitsCollectFromIteratorPair.from_iter
   {K : Type _} {V : Type _} {I : Type _} {Clause5_IntoIter : Type _}
@@ -138191,7 +138338,7 @@ def storage.Map.Insts.CoreIterTraitsCollectFromIteratorPair.from_iter
     coreitertraitscollectIntoIteratorIPairClause5_IntoIterInst iter map
 
 /-- Trait implementation: [leap_kernel::storage::{impl core::iter::traits::collect::FromIterator<(K, V)> for leap_kernel::storage::Map<K, V>}]
-    Source: 'src/storage.rs', lines 733:0-744:1 -/
+    Source: 'src/storage.rs', lines 766:0-777:1 -/
 @[reducible]
 def storage.Map.Insts.CoreIterTraitsCollectFromIteratorPair {K : Type _} {V :
   Type _} (corehashHashInst : core.hash.Hash K) (corecmpEqInst : core.cmp.Eq K)

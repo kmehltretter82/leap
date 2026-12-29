@@ -5292,6 +5292,26 @@ mod tests {
         assert!(!rt.has_value(printing) && rt.fns[printing as usize].const_failed);
         rt.absorbing = true;
         assert_eq!(rt.call(print, &[]).unwrap_err().0, "a constant computed ahead uses a standard stream");
+        rt.absorbing = false;
+        // Nor is one made from what differs between processes learned, or, learned wrongly, computed.
+        fn draw(rt: &mut Rt<TestHost>, _: &[u64]) -> R<u64> { extern_of("IO.getRandomBytes")(rt, &[8, bx(0) as u64]) }
+        fn extern_of(name: &str) -> Prim<TestHost> { crate::externs::table::<TestHost>().into_iter().find(|e| e.lean == name).unwrap().imp }
+        let drawing = constant(&mut rt, "drawing", Some("draw"));
+        let drawn = rt.fun_id_of(Obj::<Name>::of_str("draw").borrow());
+        rt.fns[drawn as usize].kind = Kind::prim(draw, Own::Decl);
+        rt.fns[drawn as usize].host = true;
+        rt.absorb(&[learned("drawing"), learned("draw")]);
+        assert!(!rt.has_value(drawing) && rt.fns[drawing as usize].const_failed);
+        for name in ["IO.getRandomBytes", "IO.getTID", "IO.monoMsNow", "IO.monoNanosNow", "IO.Process.getPID", "Std.Time.Timestamp.now",
+            "Std.Internal.UV.System.hrtime", "Std.Internal.UV.System.uptime", "Std.Internal.UV.System.osGetPid", "Std.Internal.UV.System.osGetPpid"] {
+            let args: &[u64] = if name == "IO.getRandomBytes" { &[8, bx(0) as u64] } else { &[bx(0) as u64] };
+            let before = crate::obj::impure_epoch();
+            assert!(extern_of(name)(&mut rt, args).is_ok(), "{name}");
+            assert_ne!(crate::obj::impure_epoch(), before, "{name}: a constant made from it is not learned");
+            rt.absorbing = true;
+            assert_eq!(extern_of(name)(&mut rt, args).unwrap_err().0, "a constant computed ahead uses what differs between processes", "{name}");
+            rt.absorbing = false;
+        }
     }
 
     #[test]
