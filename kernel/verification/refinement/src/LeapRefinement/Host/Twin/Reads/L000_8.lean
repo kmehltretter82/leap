@@ -8,6 +8,8 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.parse.views.bootstrap.Input.restore_bootstrap_copy
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.FrozenStorage.renew_pages
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.FrozenStorage.shared_page_bytes
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.byte_array_literal_at
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.byte_array_uncached
@@ -18,6 +20,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.from_image_parts_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.image_prefix_all.closure.Insts.CoreOpsFunctionFnOnceTupleShared0ArcHintIndexBool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.level_args_uncached
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.nat_literal_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L000_8 Kernel.scope_backend.Storage.nat_uncached
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L000_8

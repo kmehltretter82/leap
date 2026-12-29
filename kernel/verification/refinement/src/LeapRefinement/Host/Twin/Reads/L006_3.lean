@@ -3,10 +3,10 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L006_3
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L003_2
 public import LeapRefinement.Host.Twin.Reads.L003_4
 public import LeapRefinement.Host.Twin.Reads.L003_6
 public import LeapRefinement.Host.Twin.Reads.L004_4
-public import LeapRefinement.Host.Twin.Reads.L004_5
 public import LeapRefinement.Host.Twin.Reads.L005_3
 public import LeapRefinement.Host.Twin.Reads.L005_4
 public import LeapRefinement.Host.Twin.Reads.L005_5
@@ -16,6 +16,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.nbe.string_schema.byte_shape.closure_6.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.nbe.string_schema.byte_shape.closure_7.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.nbe.string_schema.byte_shape.closure_8.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.nbe.string_schema.of_list_shape
@@ -26,6 +27,5 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.parse.Input.
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.parse.Input.insert_decl
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.parse.Input.new_root
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.parse.Input.release_checking_memory
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.parse.artifact.arena.Encoder.term_key
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.parse.artifact.arena.Encoder.write_term
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_3 Kernel.parse.Input.stage_store
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_3

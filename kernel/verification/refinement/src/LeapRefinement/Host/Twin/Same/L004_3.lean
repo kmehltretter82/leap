@@ -18,7 +18,6 @@ meta import LeapRefinement.Host.SameCores
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Engine.nat_constructor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Known.new
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.for_context
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.release_values
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.reset_keeping_verdicts
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.Store.with_verdicts
@@ -28,4 +27,5 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.quot_fami
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.universe_args
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.View.view_node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.Syntax.bound
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_3 Kernel.nbe.string_schema.Syntax.type_one
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_3

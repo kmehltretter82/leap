@@ -28,6 +28,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.inductive.zero_rank_scan_ctor_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.eval_const_head
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.fast_key_env_slow
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.read_word
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.same_head
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.string_schema.byte_shape.closure_12.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.string_schema.byte_shape.closure_14.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
@@ -57,6 +58,7 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.indu
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.absent_pair
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.fast_key_env_inline
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.same_opaque_atom_loop
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.Engine.wide_key
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.string_schema.byte_shape.closure_12.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.string_schema.byte_shape.closure_15.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L008 Kernel.nbe.string_schema.string_shape

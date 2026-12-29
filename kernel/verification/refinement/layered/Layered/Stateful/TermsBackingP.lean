@@ -1272,8 +1272,8 @@ theorem Specialized.Kernel.verified_interner.Interner.insert.i1971364621.LeapRef
   rw [hl, hf]
   exact held
 
-theorem Specialized.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10.backing_body_frame :
-    body_backing_spec Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_10 := by
+theorem Specialized.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11.backing_body_frame :
+    body_backing_spec Leap.Host.Twin.Body.Kernel.verified_interner.Interner.remove.i704839353.LeapRefinement.Host.Twin.Bodies.L000_11 := by
   intro o key self k q rest out legal run held
   obtain ⟨removed, out'⟩ := out
   obtain ⟨hf, hl, _⟩ := Layered.Check.levelInterner_remove_frameP legal run

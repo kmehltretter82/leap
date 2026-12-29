@@ -671,7 +671,7 @@ private theorem Encoder.level_loop_agree {own : Option InputId}
     refine AgreePost.mbind (AgreePost.mlift fun _ _ => trivial) fun _ _ => ?_
     refine AgreePost.mbind
       (AgreePost.membed (AgreePost.of_agree (by
-        rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i432752367.LeapRefinement.Host.Twin.Bodies.L000_4.eq_body]
+        rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i432752367.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body]
         exact verified_arena.Arena.get_univ_encode_src.agreement (hst ▸ hlevels))))
       fun node _ => ?_
     refine AgreePost.mdite (fun _ => ?_) fun _ => ?_

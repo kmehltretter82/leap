@@ -25,10 +25,31 @@ if [[ -n $previous ]]; then
   [[ -s $previous/contracts.tsv && -s $previous/premises.txt.gz ]] &&
     gzip -t -- "$previous/premises.txt.gz" || fail "Incomplete previous audit inventories" 2
 fi
+# Resolve the proof toolchain before Lake adds workspace binaries to PATH.
+# leanchecker also needs its own sysroot when it loads the Lean libraries.
+cmp -s lean-toolchain ../metalean/lean-toolchain || fail "Proof toolchains differ" 2
+toolchain=$(cat lean-toolchain) || fail "Cannot read lean-toolchain" 2
+[[ $toolchain == leanprover/lean4:v* ]] || fail "Expected a pinned Lean release" 2
+unset LD_LIBRARY_PATH LD_PRELOAD
+export ELAN_TOOLCHAIN="$toolchain"
+lean=$(elan which lean) || fail "Cannot resolve $toolchain with elan" 2
+[[ $lean == /*/bin/lean ]] || fail "Expected an absolute toolchain path" 2
+stock=${lean%/lean}
+for tool in lean lake leanchecker; do
+  [[ -x $stock/$tool ]] || fail "Missing $stock/$tool" 2
+done
+unset LEAN_PATH LEAN_SRC_PATH LAKE_HOME LAKE_OVERRIDE_LEAN
+export PATH="$stock:$PATH" LEAN_SYSROOT="${stock%/bin}" LEAN="$lean" LAKE="$stock/lake"
+{
+  echo "$toolchain" &&
+  "$lean" --version &&
+  sha256sum "$stock"/{lean,lake,leanchecker} "$LEAN_SYSROOT"/lib/lean/{libInit_shared,libLake_shared,libleanshared*}.so
+} >"$out/build/toolchain.log" || fail "Cannot record stock tools" 2
+
 message=$(bash ../audit/prebuild.sh "$out/build")
 status=$?
 [[ $status == 0 ]] || fail "$message" "$status"
-lake build >"$log" 2>&1
+"$stock/lake" build >"$log" 2>&1
 build_status=$?
 fresh=.lake/build/release-audit/expected.tsv
 if [[ $build_status == 0 ]]; then
@@ -68,9 +89,9 @@ python3 ../audit/premises.py "$log" "$out" "$previous" || fail "Incomplete premi
 if grep -Eq '^warning: (audit|layered|models|src|generated|theory)/' "$log"; then
   fail "Refinement emitted a warning" 1
 fi
-python3 -I ../audit/fixtures/pages-rel.py >"$out/build/pages-rel.log" 2>&1 ||
+"$stock/lake" env /usr/bin/env PATH="$PATH" python3 -I ../audit/fixtures/pages-rel.py "$lean" >"$out/build/pages-rel.log" 2>&1 ||
   fail "Page-relation generator output differs from the committed files; see build/pages-rel.log" 1
-lake env python3 -B ../audit/fixtures/check.py "$out/build/fixtures" >"$out/build/fixtures.log" 2>&1 ||
+"$stock/lake" env /usr/bin/env PATH="$PATH" python3 -B ../audit/fixtures/check.py "$out/build/fixtures" >"$out/build/fixtures.log" 2>&1 ||
   fail "Release-audit fixture failed" 1
 replay_targets_out=$(
   python3 -I -c "import tomllib; print('\n'.join(tomllib.load(open('lakefile.toml', 'rb'))['defaultTargets']))"
@@ -80,14 +101,14 @@ mapfile -t replay_targets <<< "$replay_targets_out"
 replay_pids=()
 replay_names=()
 for tgt in "${replay_targets[@]}"; do
-  lake env leanchecker --fresh "$tgt" >"$out/build/leanchecker-$tgt.log" 2>&1 &
+  "$stock/lake" env "$stock/leanchecker" --fresh "$tgt" >"$out/build/leanchecker-$tgt.log" 2>&1 &
   replay_pids+=("$!")
   replay_names+=("$tgt")
 done
 (
   cd "$root/kernel/verification/metalean" &&
-    lake build >"$out/build/metalean-build.log" 2>&1 &&
-    lake env leanchecker --fresh Metalean >"$out/build/leanchecker-Metalean.log" 2>&1
+    "$stock/lake" build >"$out/build/metalean-build.log" 2>&1 &&
+    "$stock/lake" env "$stock/leanchecker" --fresh Metalean >"$out/build/leanchecker-Metalean.log" 2>&1
 ) &
 replay_pids+=("$!")
 replay_names+=("Metalean")

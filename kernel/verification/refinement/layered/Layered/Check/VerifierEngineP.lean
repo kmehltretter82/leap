@@ -68,6 +68,7 @@ theorem engine_new_fresh_budget_normalizedP {cfg : limits.Config} {t : term.Term
   have sameTable : eval = infer := Result.ok_injective (mkEval.symm.trans mkInfer)
   subst eval
   rw [mkInfer, bind_ok]
+  obtain ⟨_, threshold, run⟩ := body_bind_lift_ok run
   obtain ⟨_, _, _, run⟩ := body_bind_ok run
   erw [sourceBudget_eq]
   have finish := (body_lift_ok run).1
@@ -76,7 +77,7 @@ theorem engine_new_fresh_budget_normalizedP {cfg : limits.Config} {t : term.Term
   obtain ⟨_, closures, finish⟩ := bind_eq_ok finish
   cases Result.ok_injective finish
   refine ⟨?_, rfl, rfl, keptUniverses.trans universes⟩
-  erw [bind_ok, bind_ok, hm, bind_ok, keys, bind_ok, closures, bind_ok]
+  erw [bind_ok, threshold, bind_ok, bind_ok, hm, bind_ok, keys, bind_ok, closures, bind_ok]
 
 private def verifierBudget (hb : U64) : limits.Budget := {sourceBudget with left := hb}
 

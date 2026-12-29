@@ -186,6 +186,34 @@ structure CellMetaOK (L : verified_arena.Arena level_ast.Univ) (s : scope_backen
     p.b = 0#u32
   constEmpty : ∀ n, raw = .const n [] → p.b = 0#u32
 
+/-- The loose bound read through either the inline count or the wide arena is exact. -/
+theorem CellMetaOK.loose_from_packed {L : verified_arena.Arena level_ast.Univ}
+    {s : scope_backend.Storage} {e : U32} {p : scope_backend.PackedNode} {raw : RawTerm} {b : U64}
+    (hm : CellMetaOK L s e p raw) (hw : ArenaWF s.wide_masks)
+    (h : scope_backend.Storage.loose_from_packed s p = ok b) : b.val = raw.looseBound := by
+  unfold scope_backend.Storage.loose_from_packed at h
+  obtain ⟨mt, hmt, h⟩ := bind_eq_ok h
+  unfold scope_backend.PackedNode.decode_meta_tag at hmt
+  simp only [wide_bit_eq, lift, bind_ok, not_wide_mask] at hmt
+  split at hmt
+  · rename_i hmax
+    cases Result.ok_injective hmt
+    simp only at h
+    obtain ⟨-, w0, hw0, hwv, -⟩ := hm.wideBound hmax
+    have hcw := hw.arenaCell_of_wide_masks_uncached h
+    rw [cast_usize_val, hw0] at hcw
+    cases hcw
+    exact hwv
+  · rename_i hmax
+    have hfin : b = core.convert.num.FromU64U16.from p.rng := by
+      split at hmt
+      · cases Result.ok_injective hmt; simp only at h; exact (Result.ok_injective h).symm
+      · split at hmt
+        · cases Result.ok_injective hmt; simp only at h; exact (Result.ok_injective h).symm
+        · cases Result.ok_injective hmt; simp only at h; exact (Result.ok_injective h).symm
+    subst hfin
+    rw [u16_to_u64_val, hm.short hmax]
+
 /-- The saturated free-bound read of `Storage::meta_slow` is `Storage::free_slow`. -/
 theorem free_bound_lookup_expect {s : scope_backend.Storage} {e : U32} {p : scope_backend.PackedNode}
     (hpwf : ArenaWF s.packed)

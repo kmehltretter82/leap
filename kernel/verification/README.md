@@ -161,7 +161,7 @@ bash ../audit/run.sh OUT ""
 
 - **Axiom and sorry audit:** `ReleaseAudit` and `scripts/end_walk.lean` check every theorem across the proof libraries against the permitted library boundary and confirm zero `sorryAx` dependencies.
 - **Pinned statement manifest:** the build compares elaborated types, predicate bodies, and constructor fields reachable from exported claims against the reviewed manifest (`audit/contracts/expected.tsv`), catching unintended statement drift.
-- **Independent replay and negative fixtures:** `audit/run.sh` runs prebuild integrity checks (`check-image.py`, import checks, statement-file checks), `lake build`, negative audit fixtures, and `leanchecker --fresh` replay.
+- **Independent replay and negative fixtures:** `audit/run.sh` runs prebuild integrity checks (`check-image.py`, import checks, statement-file checks), `lake build`, negative audit fixtures, and `leanchecker --fresh` replay. It resolves the matching proof toolchain pins through elan, runs the stock checker by absolute path, clears inherited `LD_LIBRARY_PATH` and `LD_PRELOAD`, and records the Lean version and hashes of the executables and Lean shared libraries in `OUT/build/toolchain.log`.
 - **Release coverage:** production coverage helpers verify supplied call lists against the modeled session and multi-process alphabets, while [release consumer inventories](consumer-inventory/README.md) pair compiler captures with executable digests. See [REFERENCE.md](REFERENCE.md) for registered audit claims and library boundaries, and [Assumptions and evidence](ASSUMPTIONS.md) for applying the theorems to a shipped build.
 
 ## Design notes

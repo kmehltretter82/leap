@@ -760,8 +760,11 @@ theorem stage_store_universes {inp : parse.Input} {checks st rest : nbe.Store} {
   obtain ⟨b, -, select⟩ := bind_eq_ok select
   cases b with
   | true =>
-    obtain ⟨⟨hm, _⟩, -, select⟩ := bind_eq_ok select
-    obtain ⟨fresh, freshAt, select⟩ := bind_eq_ok select
+    obtain ⟨_, reset, select⟩ := bind_eq_ok select
+    unfold nbe.Store.reset_keeping_verdicts at reset
+    obtain ⟨⟨_, _⟩, _, reset⟩ := bind_eq_ok reset
+    obtain ⟨_, freshAt, reset⟩ := bind_eq_ok reset
+    cases Result.ok_injective reset
     obtain ⟨k, -, select⟩ := bind_eq_ok select
     obtain ⟨kept, keptAt, select⟩ := bind_eq_ok select
     cases Result.ok_injective select
@@ -4310,13 +4313,13 @@ theorem checker_instantiate_levels_rel {own : Option InputId} {ck : check.Checke
     terms_instantiate_levels_flat_src (TermsFlatWF.of_evalTransferWF hwf) hwf.termLevelMapFlat legal run
   exact ⟨r, src, rfl, evalTransferWF_withTerms_levels hwf ht hlm, ⟨rfl, rfl, hp⟩, fun h => h⟩
 
-private theorem arena_index_arc_str_l000_5_eq (a : verified_arena.Arena (alloc.sync.Arc Str)) (i : Usize) :
-    Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_5 a i =
+private theorem arena_index_arc_str_l000_4_eq (a : verified_arena.Arena (alloc.sync.Arc Str)) (i : Usize) :
+    Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_4 a i =
     Leap.Host.Accessors.twinArenaIndex .ArcStr a i := by
   simp only [Leap.Host.Accessors.twinArenaIndex]
-  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body,
+  rw [Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.i1832015985.LeapRefinement.Host.Twin.Bodies.L000_4.eq_body,
       Twin.Body.Kernel.verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index.Arc_Str_ArcStr.eq_body,
-      Twin.Body.Kernel.verified_arena.Arena.get.i1370184920.LeapRefinement.Host.Twin.Bodies.L000_5.eq_body,
+      Twin.Body.Kernel.verified_arena.Arena.get.i1370184920.LeapRefinement.Host.Twin.Bodies.L000_4.eq_body,
       Twin.Body.Kernel.verified_arena.Arena.get.i1370184920.LeapRefinement.Host.Twin.Bodies.L000_10.eq_body]
   congr 1
 
@@ -4471,7 +4474,7 @@ theorem inductive_check_rule_false_poll_sim {own : Option InputId} (tok₀ : lim
                           refine BodySim.bind_lift_same fun i => ?_
                           refine BodySim.bind (R := Eq) (fun q args rest ixRun legal _ =>
                             ⟨args, Leap.Host.Accessors.arena_index_transfer .ArcStr post12.1.namesWF.base legal
-                              (arena_index_arc_str_l000_5_eq _ _ ▸ ixRun), rfl⟩) fun args args' hargs => ?_
+                              (arena_index_arc_str_l000_4_eq _ _ ▸ ixRun), rfl⟩) fun args args' hargs => ?_
                           subst hargs
                           refine BodySim.lift fun x hx => ?_
                           obtain ⟨a1, ha1, hx⟩ := bind_eq_ok hx

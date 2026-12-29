@@ -866,6 +866,16 @@ theorem string_list_schemas {rows Δ} {self out : native.Verifier} {k : nbe.Know
     Step self out ∧ (res = some () → VS rows Δ out) := by
   finish_verifier_frameP string_list_schemas
 
+begin_verifier_frameP string_schemas 16 :
+    ∀ {rows Δ} {self out : native.Verifier} {env1 : env.Environment} {k : nbe.Known} {c : native.Closure}
+      {res : Option Unit} {o : Option InputId} {q rest : Cursor pureSignature},
+      VS rows Δ self → AllReplies (LegalReply pureSessionProgram.closures o) q →
+      (Twin.Body.Kernel.native.literals.Verifier.string_schemas self env1 k c).eval
+        (Twin.Body.Kernel.native.literals.Verifier.string_schemas self env1 k c).entry q = Result.ok ((res, out), rest) →
+      Step self out ∧ (res = some () → VS rows Δ out) =>
+  intro rows Δ self out env1 k c res o q rest hv legal call
+  vstartP Twin.Body.Kernel.native.literals.Verifier.string_schemas.eq_body
+
 theorem string_schemas {rows Δ} {self out : native.Verifier} {env1 : env.Environment} {k : nbe.Known} {c :
     native.Closure} {res : Option Unit}
     {o : Option InputId} {q rest : Cursor pureSignature}
@@ -874,8 +884,7 @@ theorem string_schemas {rows Δ} {self out : native.Verifier} {env1 : env.Enviro
       (Twin.Body.Kernel.native.literals.Verifier.string_schemas self env1 k c).entry q = Result.ok ((res, out),
         rest)) :
     Step self out ∧ (res = some () → VS rows Δ out) := by
-  vstartP Twin.Body.Kernel.native.literals.Verifier.string_schemas.eq_body
-  vrunP
+  finish_verifier_frameP string_schemas
 
 end Layered.Check.VFP
 

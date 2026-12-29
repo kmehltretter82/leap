@@ -19,6 +19,7 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.l
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.pi_uses_binder
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.subst_list_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Engine.without_native
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.Store.pooled
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.Syntax.applied.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_10.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_11.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
@@ -26,5 +27,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_s
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_13.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_2.Insts.CoreOpsFunctionFnTupleU32U32U32Bool.call
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_5.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_2 Kernel.nbe.string_schema.byte_shape.closure_6.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_2

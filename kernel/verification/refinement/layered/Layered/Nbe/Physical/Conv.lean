@@ -291,10 +291,10 @@ private theorem same_opaque_atom_loop_spec {W G Δ} {en : nbe.Engine} :
       Inv W G Δ en → ReadsVal (EngineRd en) x vx → ReadsVal (EngineRd en) y vy →
       nbe.Engine.same_opaque_atom_loop en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
-        en.known en.config en.string_shape_supported en.eager en.native en.wanted en.d
+        en.known en.config en.string_shape_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d
         en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
         en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys
-        en.closures en.probe en.aborted en.failure x y = ok (b, en') →
+        en.closures en.spine_search en.retry en.probe en.aborted en.failure x y = ok (b, en') →
       EnginePost W G Δ en en' G := by
   intro x y vx vy b en' hinv hxR hyR h
   have hEq :
@@ -314,10 +314,10 @@ private theorem same_opaque_atom_loop_spec {W G Δ} {en : nbe.Engine} :
       Inv W G Δ en → ReadsVal (EngineRd en) x vx → ReadsVal (EngineRd en) y vy →
       nbe.Engine.same_opaque_atom_loop en en.t en.env en.context en.s en.params en.locals
         en.local_binders en.local_infer en.local_eval en.local_values en.scope en.unsafe_
-        en.known en.config en.string_shape_supported en.eager en.native en.wanted en.d
+        en.known en.config en.string_shape_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d
         en.depth en.depth_limit en.budget en.admission en.in_whnf en.first_trial_env
         en.trial_evals en.region_at en.region en.dropped_whnf_fps en.region_subst_keys
-        en.closures en.probe en.aborted en.failure x y = ok res →
+        en.closures en.spine_search en.retry en.probe en.aborted en.failure x y = ok res →
       EnginePost W G Δ en res.2 G by
     exact hgen x y hinv hxR hyR h
   partial_induct nbe.Engine.same_opaque_atom_loop
@@ -1397,25 +1397,26 @@ private theorem prod_bind_eq_ok_cv {α β γ : Type} {x : Result (α × β)}
   obtain ⟨⟨a, b⟩, hx, hf⟩ := bind_eq_ok h
   exact ⟨a, b, hx, hf⟩
 
-private noncomputable def deltaWrapFinishCore (self9 : nbe.Engine)
+private noncomputable def deltaWrapFinishCore (search : nbe.SpineSearch) (self9 : nbe.Engine)
     (attempt : core.result.Result Bool nbe.Fail) :
     Result (nbe.Engine ⊕ (core.result.Result nbe.Step nbe.Fail × nbe.Engine)) := do
-  let s9 : _root_.Sum (Option nbe.Failure) ((core.result.Result nbe.Step nbe.Fail) × nbe.Engine) ←
+  let s9 : _root_.Sum (nbe.SpineSearch × Option nbe.Failure) ((core.result.Result nbe.Step nbe.Fail) × nbe.Engine) ←
     match attempt with
     | core.result.Result.Ok b10 =>
       if b10 = true then
         ok (Sum.inr (core.result.Result.Ok (nbe.Step.Done true),
-          { self9 with probe := none, aborted := false }))
-      else ok (Sum.inl self9.failure)
+          { self9 with spine_search := search, probe := none, aborted := false }))
+      else ok (Sum.inl (search, self9.failure))
     | core.result.Result.Err e => do
       let b10 ← limits.Budget.spent self9.budget
       if b10 = true then
         ok (Sum.inr (core.result.Result.Err e,
-          { self9 with probe := none, aborted := false }))
-      else ok (Sum.inl none)
+          { self9 with spine_search := search, probe := none, aborted := false }))
+      else ok (Sum.inl (search, none))
   match s9 with
-  | Sum.inl o =>
-    ok (Sum.inl { self9 with probe := none, aborted := false, failure := o })
+  | Sum.inl p =>
+    let (ss, o) := p
+    ok (Sum.inl { self9 with spine_search := ss, probe := none, aborted := false, failure := o })
   | Sum.inr p => ok (Sum.inr p)
 
 private noncomputable def deltaWrapProbe (fs : Proof.Core.Functions) (self7 : nbe.Engine)
@@ -1435,7 +1436,7 @@ private noncomputable def deltaWrapProbe (fs : Proof.Core.Functions) (self7 : nb
           let (attempt1, self10) ← Proof.Core.conv fs self8 v10 other
           ok (self10, attempt1)
       | core.result.Result.Err e => ok (self8, core.result.Result.Err e)
-    deltaWrapFinishCore self9 attempt
+    deltaWrapFinishCore self7.spine_search self9 attempt
   else ok (Sum.inl self7)
 
 private noncomputable def deltaWrap (fs : Proof.Core.Functions) (self7 : nbe.Engine)
@@ -1491,7 +1492,7 @@ private theorem deltaWrap_probe_spec {W : World} {fs : Proof.Core.Functions}
     have hG7y : G7.handles.val y = G.handles.val y := hpPr.ghost.valOrigin hyR
     have hFinish : ∀ {G9} {e9 : nbe.Engine} {attempt : core.result.Result Bool nbe.Fail}
         (hp9 : EnginePost W G Δ en e9 G9)
-        (hrun : deltaWrapFinishCore e9 attempt = ok s8)
+        (hrun : deltaWrapFinishCore e7.spine_search e9 attempt = ok s8)
         (hAtt : match attempt with
           | .Err f => FailureIn W G9 Δ e9 f
           | .Ok b => b = true → ConversionEvidence W G9.locals ((G.handles.val x).join (G.handles.val y)) ax ay),
@@ -1501,7 +1502,7 @@ private theorem deltaWrap_probe_spec {W : World} {fs : Proof.Core.Functions}
       intro G9 e9 attempt hp9 hrun hAtt
       unfold deltaWrapFinishCore at hrun
       obtain ⟨s9, hs9, hrun⟩ := bind_eq_ok hrun
-      have hCtrl : ∀ o, EnginePost W G Δ en { e9 with probe := none, aborted := false, failure := o } G9 :=
+      have hCtrl : ∀ o, EnginePost W G Δ en { e9 with spine_search := e7.spine_search, probe := none, aborted := false, failure := o } G9 :=
         fun o => hp9.trans (hp9.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp9.inv.trialEvals)
       cases attempt with
       | Ok b10 =>
@@ -1509,7 +1510,7 @@ private theorem deltaWrap_probe_spec {W : World} {fs : Proof.Core.Functions}
         | true =>
           cases Result.ok_injective hs9
           cases Result.ok_injective hrun
-          exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hp9.trans (hp9.inv.withProbeAborted none false), hAtt⟩)⟩
+          exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hCtrl e9.failure, hAtt⟩)⟩
         | false =>
           cases Result.ok_injective hs9
           cases Result.ok_injective hrun
@@ -1520,7 +1521,7 @@ private theorem deltaWrap_probe_spec {W : World} {fs : Proof.Core.Functions}
         | true =>
           cases Result.ok_injective hs9
           cases Result.ok_injective hrun
-          exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hp9.trans (hp9.inv.withProbeAborted none false), hAtt⟩)⟩
+          exact ⟨(fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hCtrl e9.failure, hAtt⟩)⟩
         | false =>
           cases Result.ok_injective hs9
           cases Result.ok_injective hrun
@@ -4621,25 +4622,26 @@ private noncomputable def deltaRetry (en : nbe.Engine) (x y : nbe.V) : ColdRun :
 
 private abbrev WrapOut := (nbe.Engine × (U8 × U32) × (U8 × U32)) ⊕ DeltaResult
 
-private noncomputable def deltaWrapFinish (e9 : nbe.Engine)
+private noncomputable def deltaWrapFinish (search : nbe.SpineSearch) (e9 : nbe.Engine)
     (attempt : core.result.Result Bool nbe.Fail) : ColdRun :=
   MBody.lift (do
-    let s9 : _root_.Sum (Option nbe.Failure) DeltaResult ←
+    let s9 : _root_.Sum (nbe.SpineSearch × Option nbe.Failure) DeltaResult ←
       match attempt with
       | core.result.Result.Ok b10 =>
         if b10 = true then
           ok (Sum.inr (core.result.Result.Ok (nbe.Step.Done true),
-            { e9 with probe := none, aborted := false }))
-        else ok (Sum.inl e9.failure)
+            { e9 with spine_search := search, probe := none, aborted := false }))
+        else ok (Sum.inl (search, e9.failure))
       | core.result.Result.Err e => do
         let b10 ← limits.Budget.spent e9.budget
         if b10 = true then
           ok (Sum.inr (core.result.Result.Err e,
-            { e9 with probe := none, aborted := false }))
-        else ok (Sum.inl none)
+            { e9 with spine_search := search, probe := none, aborted := false }))
+        else ok (Sum.inl (search, none))
     match s9 with
-    | Sum.inl o =>
-      ok (Sum.inl { e9 with probe := none, aborted := false, failure := o })
+    | Sum.inl p =>
+      let (ss, o) := p
+      ok (Sum.inl { e9 with spine_search := ss, probe := none, aborted := false, failure := o })
     | Sum.inr pr => ok (Sum.inr pr))
 
 private noncomputable def deltaWrapInner (en : nbe.Engine) (x y : nbe.V) (rx ry : U8 × U32) : ColdRun :=
@@ -4661,7 +4663,7 @@ private noncomputable def deltaWrapInner (en : nbe.Engine) (x y : nbe.V) (rx ry 
                           (MBody.call Leap.Host.Twin.Body.Kernel.nbe.Engine.conv.index (a.2, v10, p.2)).bind fun c =>
                             MBody.lift (ok (c.2, c.1))))
                       (fun e => MBody.lift (ok (a.2, core.result.Result.Err e)))).bind fun res =>
-                      deltaWrapFinish res.1 res.2
+                      deltaWrapFinish en.spine_search res.1 res.2
                 else skip
       else skip
   else skip
@@ -4750,13 +4752,13 @@ private theorem deltaWrapP_spec {W : World} {cl : PureClosures} {own : Option In
           (hAtt : match attempt with
             | .Err f => FailureIn W G9 Δ e9 f
             | .Ok b => b = true → ConversionEvidence W G9.locals ((G.handles.val x).join (G.handles.val y)) ax ay),
-          (deltaWrapFinish e9 attempt).evalWith cc (deltaWrapFinish e9 attempt).entry q9 = ok (s8, q8) →
+          (deltaWrapFinish e7.spine_search e9 attempt).evalWith cc (deltaWrapFinish e7.spine_search e9 attempt).entry q9 = ok (s8, q8) →
           ColdPost W cl own G Δ en x y ax ay q8 s8 := by
         intro G9 e9 attempt q9 hp9 hq9 hAtt hrun
         unfold deltaWrapFinish at hrun
         obtain ⟨hrun', rfl⟩ := MBody.evalWith_lift_ok hrun
         obtain ⟨s9, hs9, hrun'⟩ := bind_eq_ok hrun'
-        have hCtrl : ∀ o, EnginePost W G Δ en { e9 with probe := none, aborted := false, failure := o } G9 :=
+        have hCtrl : ∀ o, EnginePost W G Δ en { e9 with spine_search := e7.spine_search, probe := none, aborted := false, failure := o } G9 :=
           fun o => hp9.trans (hp9.inv.of_control rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl hp9.inv.trialEvals)
         cases attempt with
         | Ok b10 =>
@@ -4764,7 +4766,7 @@ private theorem deltaWrapP_spec {W : World} {cl : PureClosures} {own : Option In
           | true =>
             cases Result.ok_injective hs9
             cases Result.ok_injective hrun'
-            exact ⟨hq9, (fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hp9.trans (hp9.inv.withProbeAborted none false), hAtt⟩)⟩
+            exact ⟨hq9, (fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hCtrl e9.failure, hAtt⟩)⟩
           | false =>
             cases Result.ok_injective hs9
             cases Result.ok_injective hrun'
@@ -4775,7 +4777,7 @@ private theorem deltaWrapP_spec {W : World} {cl : PureClosures} {own : Option In
           | true =>
             cases Result.ok_injective hs9
             cases Result.ok_injective hrun'
-            exact ⟨hq9, (fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hp9.trans (hp9.inv.withProbeAborted none false), hAtt⟩)⟩
+            exact ⟨hq9, (fun _ hc => by cases hc), (fun _ _ hc => by cases hc; exact ⟨G9, hCtrl e9.failure, hAtt⟩)⟩
           | false =>
             cases Result.ok_injective hs9
             cases Result.ok_injective hrun'

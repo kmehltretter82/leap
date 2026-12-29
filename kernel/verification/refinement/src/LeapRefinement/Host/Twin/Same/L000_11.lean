@@ -9,6 +9,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.verified_level_store.rewind_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.verified_level_subst.identity_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.verified_universe.definitely_positive
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_11 Kernel.verified_universe.normalize
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_11

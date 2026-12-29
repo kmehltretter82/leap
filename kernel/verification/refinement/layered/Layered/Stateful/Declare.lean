@@ -6352,6 +6352,9 @@ start_proof quotientTypePhysicalFrame {rows : U32 → Option env.Decl} {ck ck' :
   have bq1 := bq.apps (by qmem) hq1
   obtain ⟨isType, -, run⟩ := bind_eq_ok run
   obtain ⟨⟨ck6, expected⟩, build, run⟩ := bind_eq_ok run
+  revert mkBound eqBound bq1 build run
+
+resume_proof quotientTypePhysicalFrame := by
   have ready : ∃ roots, QuotBuild rows ck ck6 roots := by
     by_cases atType : isType = true
     · simp only [atType, ↓reduceIte] at build

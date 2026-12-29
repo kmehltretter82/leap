@@ -775,9 +775,9 @@ private abbrev copyChain (e : nbe.Engine) (scratch : Bool)
     (iter : core.ops.range.Range U32) (s : nbe.Store) (cur : nbe.EnvId) :=
   nbe.Engine.extend_inner_loop iter e.t e.env e.context s e.params e.locals
     e.local_binders e.local_infer e.local_eval e.local_values e.scope e.unsafe_
-    e.known e.config e.string_shape_supported e.eager e.native e.wanted e.d e.depth
+    e.known e.config e.string_shape_supported e.eager e.native e.wide_inference e.wide_remaining e.wanted e.d e.depth
     e.depth_limit e.budget e.admission e.in_whnf e.first_trial_env e.trial_evals
-    e.region_at e.region e.dropped_whnf_fps e.region_subst_keys e.closures e.probe
+    e.region_at e.region e.dropped_whnf_fps e.region_subst_keys e.closures e.spine_search e.retry e.probe
     e.aborted e.failure scratch parent value hash slot slot p len base bn run id
     start cur (toStr "environment length overflow") limit (toStr "dense frame fits")
 
@@ -2500,7 +2500,9 @@ theorem heartbeat_spec {e e' : nbe.Engine} {r : core.result.Result Unit nbe.Fail
 
 theorem charge_probe_spec {e e' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     (h : nbe.Engine.charge_probe e = ok (r, e')) :
-    e' = { e with budget := e'.budget, probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
+    e' = { e with
+      budget := e'.budget, spine_search := e'.spine_search,
+      probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
   unfold nbe.Engine.charge_probe at h
   obtain ⟨⟨r1, e1⟩, hhb, h⟩ := bind_eq_ok h
   have he1 := (heartbeat_spec hhb).1
@@ -2517,21 +2519,25 @@ theorem charge_probe_spec {e e' : nbe.Engine} {r : core.result.Result Unit nbe.F
     | some left =>
       simp [hp] at h
       split at h
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
-        obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have hf := engine_fail_spec _ hfail
-        rw [hf, he1]
+      · obtain ⟨⟨_, expired⟩, _, h⟩ := bind_eq_ok h
+        cases expired
+        all_goals
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
+          obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          rw [engine_fail_spec _ hfail, he1]
       · simp only [lift, bind_ok] at h
         obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         rw [he1]
 
 /-- `charge_probe_spec` over the twin's pure core: its heartbeat (a poll site) enters through
-`heartbeat_specP`, and the engine moves only in budget, probe, aborted and failure. -/
+`heartbeat_specP`, and only the budget, spine search, probe, abort flag and failure can change. -/
 theorem charge_probe_specP {q : Cursor pureSignature}
     {e e' : nbe.Engine} {r : core.result.Result Unit nbe.Fail}
     (h : bodyAt (Leap.Host.Twin.Body.Kernel.nbe.Engine.charge_probe e) q = ok (r, e')) :
-    e' = { e with budget := e'.budget, probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
+    e' = { e with
+      budget := e'.budget, spine_search := e'.spine_search,
+      probe := e'.probe, aborted := e'.aborted, failure := e'.failure } := by
   obtain ⟨rest, h⟩ := of_bodyAt h
   unfold Leap.Host.Twin.Body.Kernel.nbe.Engine.charge_probe at h
   obtain ⟨⟨r1, e1⟩, q1, hhbT, h⟩ := body_bind_ok h
@@ -2550,11 +2556,13 @@ theorem charge_probe_specP {q : Cursor pureSignature}
     | some left =>
       simp [hp] at h
       split at h
-      · obtain ⟨_, _, h⟩ := bind_eq_ok h
-        obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
-        obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-        have hf := engine_fail_spec _ hfail
-        rw [hf, he1]
+      · obtain ⟨⟨_, expired⟩, _, h⟩ := bind_eq_ok h
+        cases expired
+        all_goals
+          obtain ⟨_, _, h⟩ := bind_eq_ok h
+          obtain ⟨⟨_, e2⟩, hfail, h⟩ := bind_eq_ok h
+          obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+          rw [engine_fail_spec _ hfail, he1]
       · simp only [lift, bind_ok] at h
         obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         rw [he1]

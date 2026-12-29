@@ -4,19 +4,23 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L007_4
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_6
-public import LeapRefinement.Host.Twin.Same.L000_9
+public import LeapRefinement.Host.Twin.Same.L000_10
+public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L001_8
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L003_4
 public import LeapRefinement.Host.Twin.Same.L004_5
 public import LeapRefinement.Host.Twin.Same.L006_4
 public import LeapRefinement.Host.Twin.Same.L006_5
+public import LeapRefinement.Host.Twin.Same.L006_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.Engine.scan_word
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.artifact.decls.validate_inductive_links_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.reorder_jobs_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.check_quotient_members_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.declaration_name

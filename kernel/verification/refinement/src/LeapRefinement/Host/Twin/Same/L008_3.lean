@@ -10,5 +10,6 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.nbe.Engine.read_word
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.scope_backend.Storage.push_node_slow
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L008_3

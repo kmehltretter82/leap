@@ -48,6 +48,8 @@ derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.string_schema.byte_shape.closure_4.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.string_schema.ground_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.string_schema.structure
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.wide.WideReads.step
+derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nbe.wide.Words.insert_loop0_loop0
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.nested_key.same_levels_loop
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.Input.dispatch_batch.closure_2.Insts.CoreOpsFunctionFnOnceTupleUsizeMutexPairUsizeUsize.call_once
 derive_reads_for Generated LeapRefinement.Host.Generated.Bodies.L001 Kernel.parse.Input.flush_with_order.closure.Insts.CoreOpsFunctionFnOnceTupleTupleResultTupleErrorDiagnostic.call_once

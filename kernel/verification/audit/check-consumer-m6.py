@@ -36,7 +36,7 @@ Design:
        `capture/leap-kernel/typed.tsv` `body` rows (rejects missing or ambiguous joins).
   4. Mode-manifest, root, site-index, reference, and closed-world completeness checks:
      - Requires both `elaborator-worker.json` and `cli.json` with exact sorted unique `roots`
-       (`cli`: `leap`, `lake`, `lean`, `Some("run-program")`; `elaborator-worker`: all internal
+       (`cli`: `leap`, `lake`, `lean`, `leanchecker`, `Some("run-program")`; `elaborator-worker`: all internal
        modes including `Some("run-program")`), verified `siteIndex.sha256`, mandatory
        `modeSummary` / `processHandoffModes` / `unresolvedByMode` (exact integer counts; any
        nonzero per-mode `withoutCandidates` blocks acceptance unless zero), non-empty
@@ -1616,7 +1616,7 @@ def load_cross_crate_evidence(
     foreign_count = sum(len(v) for v in foreign_items.values())
 
     client_roots_summary = {}
-    for cr in ("leap", "lake", "lean", 'Some("build")', 'Some("build-worker")', 'Some("lsp-worker")'):
+    for cr in ("leap", "lake", "lean", "leanchecker", 'Some("--leanchecker-decode-child")', 'Some("build")', 'Some("build-worker")', 'Some("lsp-worker")'):
         if cr in sm and isinstance(sm[cr], dict):
             cs = sm[cr]
             client_roots_summary[cr] = {
@@ -1725,7 +1725,7 @@ def analyze_worker_and_client_processes(
     if elab_si is not None and isinstance(elab_si.get("modeSummary"), dict):
         ms = elab_si["modeSummary"]
         summary["mode_summary_per_process"] = {
-            k: ms[k] for k in ('Some("kernel-worker")', 'Some("build")', 'Some("build-worker")', 'Some("run-program")', "leap", "lake", "lean")
+            k: ms[k] for k in ('Some("kernel-worker")', 'Some("build")', 'Some("build-worker")', 'Some("run-program")', "leap", "lake", "lean", "leanchecker", 'Some("--leanchecker-decode-child")')
             if k in ms
         }
     summary["summarize_py_cross_process_contamination"] = contam
@@ -2076,7 +2076,7 @@ def validate_and_classify_mode(
     tsites = site_index.get("typedKernelSites", []) if site_index else []
     csites = site_index.get("monoBoundary", []) if site_index else []
 
-    cli_dispatchers = {"leap", "lake", "lean"}
+    cli_dispatchers = {"leap", "lake", "lean", "leanchecker"}
     run_program = 'Some("run-program")'
     kernel_worker = 'Some("kernel-worker")'
     handoff_schema_valid = False
@@ -2098,7 +2098,23 @@ def validate_and_classify_mode(
             }
             if run_program not in cmd_patterns or kernel_worker not in cmd_patterns:
                 mode_errs.append(f"{mode_name}: siteIndex.dispatch::command missing required run-program or kernel-worker arm")
-        expected_root_modes = sorted(cli_dispatchers | cmd_patterns) if cmd_patterns else []
+        # The decoder enters before the command match. Require evidence in the
+        # compiler capture even if every published mode table omits the child.
+        decoder = 'Some("--leanchecker-decode-child")'
+        typed = capture_root / "capture/leap-elab/typed.tsv"
+        has_decoder = False
+        if not typed.is_file():
+            mode_errs.append(f"{mode_name}: missing {typed}")
+        else:
+            with typed.open() as stream:
+                has_decoder = any(line.startswith("body\t") and line.split("\t", 2)[1].endswith(
+                    "::build::leanchecker_stream::decode_child_main") for line in stream)
+        arguments = site_index.get("processArguments")
+        if not isinstance(arguments, list) or has_decoder != any(
+            isinstance(arg, dict) and arg.get("mode") == "--leanchecker-decode-child" for arg in arguments
+        ):
+            mode_errs.append(f"{mode_name}: missing process arguments or decoder body and argument disagree")
+        expected_root_modes = sorted(cli_dispatchers | cmd_patterns | ({decoder} if has_decoder else set()))
         if (
             not isinstance(rm_list, list)
             or not all(isinstance(m, str) for m in rm_list)
@@ -2110,7 +2126,7 @@ def validate_and_classify_mode(
             rm_set = set(rm_list)
             if expected_root_modes and rm_list != expected_root_modes:
                 mode_errs.append(
-                    f"{mode_name}: siteIndex.rootModes differs from CLI dispatchers union dispatch::command arms "
+                    f"{mode_name}: siteIndex.rootModes differs from CLI, decoder and dispatch::command arms "
                     f"(missing={sorted(set(expected_root_modes) - rm_set)}, extra={sorted(rm_set - set(expected_root_modes))})"
                 )
             if not (cli_dispatchers | {run_program, kernel_worker}).issubset(rm_set):
@@ -2142,6 +2158,13 @@ def validate_and_classify_mode(
                 ):
                     mode_errs.append(f"{mode_name}: invalid siteIndex.modeSummary entry for {mn}")
                     ms_ok = False
+            if ms_ok:
+                checker = ms.get("leanchecker", {})
+                if not checker.get("reachedNodes"):
+                    mode_errs.append(f"{mode_name}: missing or empty leanchecker root")
+                if has_decoder and (not ms.get(decoder, {}).get("reachedNodes")
+                                    or decoder not in checker.get("processHandoffs", [])):
+                    mode_errs.append(f"{mode_name}: missing leanchecker decoder handoff")
             handoff_modes = manifest.get("processHandoffModes")
             unres_by_mode = manifest.get("unresolvedByMode")
             if not isinstance(handoff_modes, list) or not all(isinstance(h, str) for h in handoff_modes):
@@ -2653,22 +2676,26 @@ def run_self_test(repo: Path) -> int:
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        for d in ("summary/leap-elab", "summary/leap-elab-lib", "summary/leap-launch", "capture/leap-kernel", "release-record"):
+        for d in ("summary/leap-elab", "summary/leap-elab-lib", "summary/leap-launch", "capture/leap-kernel", "capture/leap-elab", "release-record"):
             (root / d).mkdir(parents=True)
 
+        typed = root / "capture/leap-elab/typed.tsv"
+        typed.write_text("body\tleap_elab[8e78]::build::leanchecker::main\t1\ts:1\n")
         si = {
+            "processArguments": [],
             "dispatch": [
                 {"owner": "leap_elab[8e78]::command", "pattern": 'Some("build")', "body": "src/main.rs:60:1: 60:20"},
                 {"owner": "leap_elab[8e78]::command", "pattern": 'Some("kernel-worker")', "body": "src/main.rs:64:1: 64:20"},
                 {"owner": "leap_elab[8e78]::command", "pattern": 'Some("run-program")', "body": "src/main.rs:68:1: 68:20"},
             ],
-            "rootModes": ['Some("build")', 'Some("kernel-worker")', 'Some("run-program")', "lake", "lean", "leap"],
+            "rootModes": ['Some("build")', 'Some("kernel-worker")', 'Some("run-program")', "lake", "lean", "leanchecker", "leap"],
             "modeSummary": {
                 'Some("build")': {"reachedNodes": 20, "indirectSites": 2, "withoutCandidates": 0, "processHandoffs": ['Some("kernel-worker")']},
                 'Some("kernel-worker")': {"reachedNodes": 10, "indirectSites": 1, "withoutCandidates": 0, "processHandoffs": []},
                 'Some("run-program")': {"reachedNodes": 5, "indirectSites": 0, "withoutCandidates": 0, "processHandoffs": []},
                 "lake": {"reachedNodes": 15, "indirectSites": 1, "withoutCandidates": 0, "processHandoffs": ['Some("kernel-worker")']},
                 "lean": {"reachedNodes": 15, "indirectSites": 1, "withoutCandidates": 0, "processHandoffs": ['Some("kernel-worker")']},
+                "leanchecker": {"reachedNodes": 5, "indirectSites": 0, "withoutCandidates": 0, "processHandoffs": []},
                 "leap": {"reachedNodes": 15, "indirectSites": 1, "withoutCandidates": 0, "processHandoffs": ['Some("kernel-worker")']},
             },
             "typedKernelSites": [
@@ -2723,9 +2750,9 @@ def run_self_test(repo: Path) -> int:
         base_cli_manifest = {
             "consumer": "cli",
             "coverage": "established",
-            "roots": ['Some("run-program")', "lake", "lean", "leap"],
+            "roots": ['Some("run-program")', "lake", "lean", "leanchecker", "leap"],
             "processHandoffModes": ['Some("kernel-worker")'],
-            "unresolvedByMode": {'Some("run-program")': 0, "lake": 0, "lean": 0, "leap": 0},
+            "unresolvedByMode": {'Some("run-program")': 0, "lake": 0, "lean": 0, "leanchecker": 0, "leap": 0},
             "siteIndex": {"path": "summary/leap-elab/sites.json", "sha256": si_sha},
             "otherCompiledOperations": [],
             "operationsWithReferences": copy.deepcopy(base_manifest["operationsWithReferences"]),
@@ -2757,8 +2784,8 @@ def run_self_test(repo: Path) -> int:
             ("empty_ops", lambda m: m.__setitem__("operationsWithReferences", {}), "missing or empty operationsWithReferences"),
             ("other_compiled", lambda m: m.__setitem__("otherCompiledOperations", ["x"]), "otherCompiledOperations"),
             ("empty_roots", lambda m: m.__setitem__("roots", []), "roots"),
-            ("dropped_lean_root", lambda m: (m.__setitem__("roots", ['Some("run-program")', "lake", "leap"]), m["unresolvedByMode"].pop("lean")), "exact required mode set"),
-            ("dup_root", lambda m: m.__setitem__("roots", ['Some("run-program")', "lake", "lake", "lean", "leap"]), "duplicate roots"),
+            ("dropped_lean_root", lambda m: (m["roots"].remove("lean"), m["unresolvedByMode"].pop("lean")), "exact required mode set"),
+            ("dup_root", lambda m: m.__setitem__("roots", ['Some("run-program")', "lake", "lake", "lean", "leanchecker", "leap"]), "duplicate roots"),
             ("omitted_handoff_and_unres", lambda m: (m.pop("processHandoffModes"), m.pop("unresolvedByMode")), "missing or invalid processHandoffModes"),
             ("bool_false_as_zero", lambda m: m["unresolvedByMode"].__setitem__("leap", False), "missing or non-int unresolvedByMode"),
             ("coverage", lambda m: m.__setitem__("coverage", "unestablished"), "coverage"),
@@ -2851,9 +2878,9 @@ def run_self_test(repo: Path) -> int:
         cli_clean = {
             "consumer": "cli",
             "coverage": "established",
-            "roots": ['Some("run-program")', "lake", "lean", "leap"],
+            "roots": ['Some("run-program")', "lake", "lean", "leanchecker", "leap"],
             "processHandoffModes": ['Some("kernel-worker")'],
-            "unresolvedByMode": {'Some("run-program")': 0, "lake": 0, "lean": 0, "leap": 0},
+            "unresolvedByMode": {'Some("run-program")': 0, "lake": 0, "lean": 0, "leanchecker": 0, "leap": 0},
             "siteIndex": {"path": "summary/leap-elab/sites.json", "sha256": si_sha},
             "operationsWithReferences": {
                 "leap_kernel[435e]::snapshot::path": {"typedSites": [1], "compiledSites": [1]},
@@ -2910,9 +2937,9 @@ def run_self_test(repo: Path) -> int:
             ew_omit = {
                 "consumer": "elaborator-worker",
                 "coverage": "established",
-                "roots": sorted(set(si_omit["rootModes"]) - {"lake", "lean", "leap"}),
+                "roots": sorted(set(si_omit["rootModes"]) - {"lake", "lean", "leanchecker", "leap"}),
                 "processHandoffModes": [],
-                "unresolvedByMode": {m: 0 for m in sorted(set(si_omit["rootModes"]) - {"lake", "lean", "leap"})},
+                "unresolvedByMode": {m: 0 for m in sorted(set(si_omit["rootModes"]) - {"lake", "lean", "leanchecker", "leap"})},
                 "siteIndex": {"path": f"summary/leap-elab/{si_omit_path.name}", "sha256": si_omit_sha},
                 "otherCompiledOperations": [],
                 "operationsWithReferences": {
@@ -2922,6 +2949,45 @@ def run_self_test(repo: Path) -> int:
             c_om, b_om = [], []
             _, _, _, comp_om = validate_and_classify_mode("elaborator-worker", ew_omit, root, op_to_abi, c_om, b_om)
             assert (not comp_om) and any("dispatch::command arms" in x for x in b_om), f"4i omitted {omitted} accepted: {b_om}"
+
+        # The decoder is a separate process even though it has no command arm.
+        decoder = 'Some("--leanchecker-decode-child")'
+        with typed.open("a") as stream:
+            stream.write("body\tleap_elab[8e78]::build::leanchecker_stream::decode_child_main\t1\ts:2\n")
+        child_si = copy.deepcopy(si)
+        child_si["processArguments"] = [{"mode": "--leanchecker-decode-child"}]
+        child_si["rootModes"].insert(0, decoder)
+        child_si["modeSummary"][decoder] = dict(child_si["modeSummary"]["leanchecker"])
+        child_si["modeSummary"]["leanchecker"]["processHandoffs"] = [decoder]
+        child_cli = copy.deepcopy(cli_clean)
+        child_cli["processHandoffModes"].insert(0, decoder)
+        child_worker = copy.deepcopy(base_manifest)
+        child_worker["roots"].insert(0, decoder)
+        child_worker["unresolvedByMode"][decoder] = 0
+
+        def check_decoder(index, manifest, expected_error):
+            path = root / "summary/leap-elab/decoder.json"
+            path.write_text(json.dumps(index))
+            sample = dict(manifest, siteIndex={"path": str(path.relative_to(root)), "sha256": sha256_file(path)})
+            errors = []
+            _, _, _, complete = validate_and_classify_mode(
+                sample["consumer"], sample, root, op_to_abi, [], errors,
+                peer_ops=set(base_manifest["operationsWithReferences"]),
+            )
+            if expected_error:
+                assert not complete and any(expected_error in err for err in errors), errors
+            else:
+                assert complete and not errors, errors
+
+        check_decoder(child_si, child_cli, None)
+        check_decoder(child_si, child_worker, None)
+        check_decoder(si, cli_clean, "decoder body and argument disagree")
+        check_decoder(child_si, base_manifest, "exact required mode set")
+        check_decoder(child_si, cli_clean, "processHandoffModes")
+        child_si["modeSummary"]["leanchecker"]["processHandoffs"] = []
+        check_decoder(child_si, cli_clean, "missing leanchecker decoder handoff")
+        child_si["modeSummary"]["leanchecker"]["reachedNodes"] = 0
+        check_decoder(child_si, cli_clean, "empty leanchecker root")
 
         # 5. Corrupted archive.sha256, tampered files.json, wrong kernelTree, wrong KERNEL_BASE_ABI
         arch = root / "fake.tar.zst"

@@ -2039,7 +2039,7 @@ theorem inputDefaultFingerprints {threads : NonZeroUsize} {init : parse.Input}
     (made : parse.Input.new threads = .ok init) :
     declaration.identical.Fingerprints.Insts.CoreDefaultDefault.default = .ok init.fingerprints := by
   unfold parse.Input.new at made
-  iterate 16 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
+  iterate 17 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨f, hf, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   cases Result.ok_injective made
@@ -2049,7 +2049,7 @@ theorem inputDefaultViews {threads : NonZeroUsize} {init : parse.Input}
     (made : parse.Input.new threads = .ok init) :
     parse.views.ModuleViews.Insts.CoreDefaultDefault.default = .ok init.views := by
   unfold parse.Input.new at made
-  iterate 16 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
+  iterate 17 obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨views, hv, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   obtain ⟨_, _, made⟩ := Leap.Refinement.Fixpoint.bind_eq_ok made
   cases Result.ok_injective made
@@ -2060,7 +2060,7 @@ theorem inputDefaultViews {threads : NonZeroUsize} {init : parse.Input}
 theorem inputCliqueAndDeps {threads : NonZeroUsize} {init : parse.Input}
     (hnew : parse.Input.new threads = .ok init) : init.clique = none ∧ DepClosed init := by
   unfold parse.Input.new at hnew
-  iterate 10 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
+  iterate 11 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   obtain ⟨nm, hnm, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   iterate 7 obtain ⟨_, _, hnew⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hnew
   cases Result.ok_injective hnew
@@ -2566,7 +2566,7 @@ theorem repCaches_new (isRoot : Bool) {threads : NonZeroUsize} {init : parse.Inp
     have ⟨hspF, hdpEmpty⟩ : packageFlags init = (false, false) ∧ init.dependencies.pages.val = [] := by
       have hn := hnew
       unfold parse.Input.new at hn
-      iterate 10 obtain ⟨_, _, hn⟩ := bind_eq_ok hn
+      iterate 11 obtain ⟨_, _, hn⟩ := bind_eq_ok hn
       obtain ⟨memo, hm, hn⟩ := bind_eq_ok hn
       iterate 7 obtain ⟨_, _, hn⟩ := bind_eq_ok hn
       cases Result.ok_injective hn
@@ -38423,52 +38423,52 @@ private theorem freeze_views_twin {o : Option InputId} {inp outInp : parse.Input
 
 private theorem freeze_base_renew_packed {o : Option InputId} {b out : storage.Base scope_backend.PackedNode}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931630206.LeapRefinement.Host.Twin.Bodies.L000_7 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931630206.LeapRefinement.Host.Twin.Bodies.L000_8 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931630206.LeapRefinement.Host.Twin.Bodies.L000_7.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2931630206.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem freeze_base_renew_pair {o : Option InputId} {b out : storage.Base (Array U32 2#usize)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1659446564.LeapRefinement.Host.Twin.Bodies.L000_7 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1659446564.LeapRefinement.Host.Twin.Bodies.L000_8 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1659446564.LeapRefinement.Host.Twin.Bodies.L000_7.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1659446564.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem freeze_base_renew_u32 {o : Option InputId} {b out : storage.Base U32}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i789212184.LeapRefinement.Host.Twin.Bodies.L000_7 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i789212184.LeapRefinement.Host.Twin.Bodies.L000_8 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i789212184.LeapRefinement.Host.Twin.Bodies.L000_7.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i789212184.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem freeze_base_renew_u64 {o : Option InputId} {b out : storage.Base U64}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i779744424.LeapRefinement.Host.Twin.Bodies.L000_7 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i779744424.LeapRefinement.Host.Twin.Bodies.L000_8 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i779744424.LeapRefinement.Host.Twin.Bodies.L000_7.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i779744424.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem freeze_base_renew_nats {o : Option InputId} {b out : storage.Base (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2090780786.LeapRefinement.Host.Twin.Bodies.L000_7 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2090780786.LeapRefinement.Host.Twin.Bodies.L000_8 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2090780786.LeapRefinement.Host.Twin.Bodies.L000_7.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i2090780786.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem freeze_base_renew_strs {o : Option InputId} {b out : storage.Base (alloc.sync.Arc String)}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i621573868.LeapRefinement.Host.Twin.Bodies.L000_7 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i621573868.LeapRefinement.Host.Twin.Bodies.L000_8 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i621573868.LeapRefinement.Host.Twin.Bodies.L000_7.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i621573868.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem freeze_base_renew_byteArrays {o : Option InputId} {b out : storage.Base (alloc.sync.Arc (alloc.vec.Vec U8))}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1121088260.LeapRefinement.Host.Twin.Bodies.L000_7 b) q out rest) :
+    (run : FreezeCall (Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1121088260.LeapRefinement.Host.Twin.Bodies.L000_8 b) q out rest) :
     BaseSamePages b out := by
   freeze_replay_base_renew using
-    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1121088260.LeapRefinement.Host.Twin.Bodies.L000_7.eq_body
+    Leap.Host.Twin.Body.Kernel.storage.Base.renew_pages.i1121088260.LeapRefinement.Host.Twin.Bodies.L000_8.eq_body
 
 private theorem freeze_base_renew_level {o : Option InputId} {b out : storage.Base level_ast.Univ}
     {q rest : Cursor pureSignature} (legal : AllReplies (LegalReply pureClosures o) q)
@@ -38841,6 +38841,8 @@ theorem thaw_body_before_refresh {fr : snapshot.thaw.Frozen} {k : Model.FrozenK}
   obtain ⟨fr25, hfr25, run⟩ := body_bind_lift_ok run
   have hfr25Eq : fr25 = fr := (Result.ok_injective hfr25).symm; subst fr25
   obtain ⟨verd, hverdict, run⟩ := body_bind_lift_ok run
+  obtain ⟨_, arc, run⟩ := body_bind_lift_ok run
+  cases Result.ok_injective arc
   let frOut : snapshot.thaw.Frozen :=
     { fr with
       storage :=
@@ -38977,6 +38979,7 @@ private theorem thawSeedFields {threads : NonZeroUsize} {init : parse.Input}
   unfold parse.Input.new at call
   iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨package, hp, call⟩ := bind_eq_ok call
+  obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨ctx, hc, call⟩ := bind_eq_ok call
   obtain ⟨arc, ha, call⟩ := bind_eq_ok call
@@ -44167,7 +44170,7 @@ private theorem loadedHintFields {all : Slice U8} {d : Directory} {img : flat.Im
 private theorem freshOwnerMapOK {init : parse.Input} {threads : NonZeroUsize}
     (call : parse.Input.new threads = .ok init) : OwnerMapOK init.views.owners := by
   unfold parse.Input.new at call
-  iterate 16 obtain ⟨_, _, call⟩ := bind_eq_ok call
+  iterate 17 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨views, madeViews, call⟩ := bind_eq_ok call
   obtain ⟨_, _, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
@@ -45828,7 +45831,7 @@ theorem from_image_sim (w64 : System.Platform.numBits = 64)
     have rootFalse : init.root = false := by
       have made := hi
       unfold parse.Input.new at made
-      iterate 18 obtain ⟨_, _, made⟩ := bind_eq_ok made
+      iterate 19 obtain ⟨_, _, made⟩ := bind_eq_ok made
       cases Result.ok_injective made
       rfl
     exact ⟨init, ctx, gen, hi, rfl, rootFalse, EnvJournaled.nil
@@ -50984,6 +50987,9 @@ private theorem bootstrapInputSeedFields {threads : NonZeroUsize} {init : parse.
   iterate 6 obtain ⟨_, _, call⟩ := bind_eq_ok call
   obtain ⟨package, hp, call⟩ := bind_eq_ok call
   obtain ⟨base, hb, call⟩ := bind_eq_ok call
+  obtain ⟨_, seed, call⟩ := bind_eq_ok call
+  simp only [lift, alloc.sync.Arc.new] at seed
+  cases Result.ok_injective seed
   obtain ⟨ctx, hc, call⟩ := bind_eq_ok call
   obtain ⟨arc, ha, call⟩ := bind_eq_ok call
   obtain ⟨memo, hm, call⟩ := bind_eq_ok call

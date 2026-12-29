@@ -9,6 +9,8 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.nat_literal_at
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.nat_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.packed_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.str_literal_at
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.str_uncached
@@ -19,6 +21,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.wide_masks_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.TermHints.insert
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.TermHints.pop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.snapshot.STAGING_LOCK
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.snapshot.Staged.discard
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L000_9
