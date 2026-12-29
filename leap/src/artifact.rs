@@ -25,7 +25,10 @@ const LEAN: &[u8; 32] = &{
     a
 };
 const ALIGN: usize = 64;
-const PAGE: usize = 4096;
+/// Page alignment of mapped `.oleap` sections (`4096` bytes). Hosts with a larger OS page size
+/// (such as Apple Silicon macOS at 16 KiB) cannot fixed-map individual sections at 4 KiB boundaries
+/// without CoW relocation, and instead use a shared region pack (`lean_meta::prepare_startup_pack`).
+pub const PAGE: usize = 4096;
 
 pub type Hash = [u8; 32];
 

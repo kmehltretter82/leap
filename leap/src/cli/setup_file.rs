@@ -433,12 +433,12 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
         if opts.no_build {
             let (native_rows, verified_natives) = ws.available_natives(&dep_plan);
             let native_keys = dep_plan.native_fingerprints(&native_rows, &verified_natives);
-            if !ws_imports_up_to_date(&ws, &dep_plan, &trans_ws_set, &verified_natives, &native_keys, true, true) {
+            if !ws_imports_up_to_date(&ws, &dep_plan, &trans_ws_set, &verified_natives, &native_keys, true, false) {
                 return NO_BUILD_CODE;
             }
         } else {
             ws.allow(ProjectWork::Jobs);
-            if ws.build_with_exes(&mut dep_plan, &direct_ws_imports, cfg, true, false) {
+            if ws.build_into_set(&mut dep_plan, &direct_ws_imports, cfg) {
                 eprint!("Failed to build module dependencies.\n");
                 return 1;
             }
