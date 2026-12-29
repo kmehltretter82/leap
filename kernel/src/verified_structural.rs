@@ -7,9 +7,9 @@ pub(crate) fn same(storage: &Storage, a: u32, b: u32) -> bool {
     }
     match (storage.view_node(a), storage.view_node(b)) {
         (NodeView::App(x, y), NodeView::App(u, v))
-        | (NodeView::Lam(x, y), NodeView::Lam(u, v))
-        | (NodeView::Pi(x, y), NodeView::Pi(u, v)) => same(storage, x, u) && same(storage, y, v),
-        (NodeView::Let(x, y, z), NodeView::Let(u, v, w)) => {
+        | (NodeView::Lam(x, y, ..), NodeView::Lam(u, v, ..))
+        | (NodeView::Pi(x, y, ..), NodeView::Pi(u, v, ..)) => same(storage, x, u) && same(storage, y, v),
+        (NodeView::Let(x, y, z, ..), NodeView::Let(u, v, w, ..)) => {
             same(storage, x, u) && same(storage, y, v) && same(storage, z, w)
         }
         (NodeView::Proj(n, i, x), NodeView::Proj(m, j, y)) => n == m && i == j && same(storage, x, y),
@@ -23,7 +23,7 @@ pub(crate) fn sort_telescope(storage: &Storage, e: u32) -> Option<(usize, u32)> 
     let mut count = 0usize;
     while (body as usize) < storage.node_len() {
         match storage.view_node(body) {
-            NodeView::Pi(_, tail) => {
+            NodeView::Pi(_, tail, ..) => {
                 count += 1;
                 body = tail;
             }

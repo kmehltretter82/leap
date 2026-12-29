@@ -368,9 +368,9 @@ impl<'a> Checker<'a> {
                     ty
                 };
                 body = self.en.t.node(if lambda {
-                    Node::Lam(ty, body)
+                    Node::lam(ty, body)
                 } else {
-                    Node::Pi(ty, body)
+                    Node::pi(ty, body)
                 });
             }
             return body;
@@ -382,9 +382,9 @@ impl<'a> Checker<'a> {
             body = self.en.t.abstract_free(body, i, 0);
             let ty = self.en.locals()[i as usize].0;
             body = self.en.t.node(if lambda {
-                Node::Lam(ty, body)
+                Node::lam(ty, body)
             } else {
-                Node::Pi(ty, body)
+                Node::pi(ty, body)
             });
         }
         body
@@ -400,7 +400,7 @@ impl<'a> Checker<'a> {
     ) -> Result<(Vec<Expr>, Expr)> {
         let mut values = Vec::new();
         let mut body = e;
-        while let NodeView::Pi(a, b) = self.en.t.view_node(body) {
+        while let NodeView::Pi(a, b, ..) = self.en.t.view_node(body) {
             let domain = self.en.t.subst_many(a, &values);
             let Some(v) = next(self, values.len(), domain, body)? else {
                 break;
@@ -441,7 +441,7 @@ impl<'a> Checker<'a> {
     /// The source node, domain and body (with loose bound variable 0) of a function type.
     pub(crate) fn pi(&mut self, e: Expr) -> Result<(Expr, Expr, Expr)> {
         let w = self.whnf(e)?;
-        if let NodeView::Pi(a, b) = self.en.t.view_node(w) {
+        if let NodeView::Pi(a, b, ..) = self.en.t.view_node(w) {
             Ok((w, a, b))
         } else {
             let lctx = self.local_context();

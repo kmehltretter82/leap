@@ -26,7 +26,7 @@ fn apps(input: &mut Input, f: Expr, args: &[Expr]) -> Expr {
 }
 
 fn pi(input: &mut Input, dom: Expr, body: Expr) -> Expr {
-    input.node(Node::Pi(dom, body))
+    input.node(Node::pi(dom, body))
 }
 
 fn bvar(input: &mut Input, i: u32) -> Expr {

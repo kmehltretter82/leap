@@ -19,7 +19,7 @@ use std::sync::Arc;
 pub(crate) fn key(node: &Node, nodes: u32, names: u32) -> Option<u32> {
     let child = |c: u32| (c < nodes).then_some(c);
     match node {
-        Node::App(f, _) | Node::Lam(f, _) | Node::Pi(f, _) | Node::Let(f, _, _) | Node::Proj(_, _, f) => child(*f),
+        Node::App(f, _) | Node::Lam(f, _, ..) | Node::Pi(f, _, ..) | Node::Let(f, _, _, ..) | Node::Proj(_, _, f) => child(*f),
         Node::Const(c, _) => if *c < names { nodes.checked_add(*c) } else { None },
         _ => nodes.checked_add(names),
     }

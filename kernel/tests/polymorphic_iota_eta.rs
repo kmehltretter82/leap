@@ -61,7 +61,7 @@ fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(),
     let poly = constant(&mut input, name, &[instance]);
     let recursor = input.str_name(name, "rec");
     let recursor = constant(&mut input, recursor, &[one, instance]);
-    let motive = input.node(Node::Lam(poly, carrier));
+    let motive = input.node(Node::lam(poly, carrier));
     let applied = input.node(Node::App(recursor, motive));
     let applied = input.node(Node::App(applied, point));
     let major = input.node(Node::Bound(2));
@@ -70,13 +70,13 @@ fn recursor_at_variable(instance: fn(&mut Input, u32, u32) -> u32) -> Result<(),
     let open_type = input.node(Node::App(family, result));
     let bound = input.node(Node::Bound(0));
     let domain = input.node(Node::App(bound, point));
-    let predicate = input.node(Node::Pi(carrier, type0));
-    let ty = input.node(Node::Pi(domain, open_type));
-    let ty = input.node(Node::Pi(predicate, ty));
-    let ty = input.node(Node::Pi(poly, ty));
-    let value = input.node(Node::Lam(domain, bound));
-    let value = input.node(Node::Lam(predicate, value));
-    let value = input.node(Node::Lam(poly, value));
+    let predicate = input.node(Node::pi(carrier, type0));
+    let ty = input.node(Node::pi(domain, open_type));
+    let ty = input.node(Node::pi(predicate, ty));
+    let ty = input.node(Node::pi(poly, ty));
+    let value = input.node(Node::lam(domain, bound));
+    let value = input.node(Node::lam(predicate, value));
+    let value = input.node(Node::lam(poly, value));
     let name = input.str_name(0, "polyRecursorAtVariable");
     input.declare(Declaration::Definition {
         signature: Signature { name, params: vec![u], ty },

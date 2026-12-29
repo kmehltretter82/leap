@@ -663,12 +663,12 @@ impl TheoremPairs {
         work.push(FinishExpression(a, b));
         match (t.view_node(a), t.view_node(b)) {
             (NodeView::App(x, y), NodeView::App(u, v))
-            | (NodeView::Lam(x, y), NodeView::Lam(u, v))
-            | (NodeView::Pi(x, y), NodeView::Pi(u, v)) => {
+            | (NodeView::Lam(x, y, ..), NodeView::Lam(u, v, ..))
+            | (NodeView::Pi(x, y, ..), NodeView::Pi(u, v, ..)) => {
                 work.push(Expression(y, v));
                 work.push(Expression(x, u));
             }
-            (NodeView::Let(x, y, z), NodeView::Let(u, v, w)) => {
+            (NodeView::Let(x, y, z, ..), NodeView::Let(u, v, w, ..)) => {
                 work.push(Expression(z, w));
                 work.push(Expression(y, v));
                 work.push(Expression(x, u));
@@ -728,7 +728,7 @@ fn subsumes(
 /// Stock's `isPropCheap`: `ty = ∀ ..., p xs...` where `p : ∀ args..., Prop` has as many binders as `xs`.
 fn prop_cheap(t: &Terms, env: &Environment, ty: Expr) -> bool {
     let mut e = ty;
-    while let crate::term::NodeView::Pi(_, body) = t.view_node(e) {
+    while let crate::term::NodeView::Pi(_, body, ..) = t.view_node(e) {
         e = body;
     }
     let mut args = 0usize;
@@ -740,7 +740,7 @@ fn prop_cheap(t: &Terms, env: &Environment, ty: Expr) -> bool {
     let Ok(p) = env.get(p) else { return false };
     let mut p = p.ty;
     while args > 0 {
-        let crate::term::NodeView::Pi(_, body) = t.view_node(p) else { return false };
+        let crate::term::NodeView::Pi(_, body, ..) = t.view_node(p) else { return false };
         p = body;
         args -= 1;
     }

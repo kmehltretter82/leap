@@ -55,14 +55,14 @@ mod tests {
         }
         let name = i.env.name("String.ofList");
         let Kind::Definition { value, .. } = i.env.get(name).unwrap().kind else { panic!() };
-        let NodeView::Lam(domain, body) = i.t.view_node(value) else { panic!() };
+        let NodeView::Lam(domain, body, ..) = i.t.view_node(value) else { panic!() };
         let nil = i.t.constant(i.env.name("List.nil"), &[0]);
         let char_ = i.t.constant(i.env.name("Char"), &[]);
         let empty = i.t.app(nil, char_);
         let body = i.t.subst(body, empty);
         replace(&mut i, "String.ofList", |t, decl| {
             let Kind::Definition { hints, .. } = decl.kind else { panic!() };
-            decl.kind = Kind::Definition { value: t.node(Node::Lam(domain, body)), hints };
+            decl.kind = Kind::Definition { value: t.node(Node::lam(domain, body)), hints };
         });
         // The constructor-headed body and signature still match. The flatMap
         // equation with an arbitrary input list must detect this constant result.
@@ -122,13 +122,13 @@ mod tests {
     fn constant_body(t: &mut Terms, decl: &mut crate::env::Decl, body: Expr) {
         let mut domains = Vec::new();
         let mut ty = decl.ty;
-        while let crate::term::NodeView::Pi(d, b) = t.view_node(ty) {
+        while let crate::term::NodeView::Pi(d, b, ..) = t.view_node(ty) {
             domains.push(d);
             ty = b;
         }
         let mut value = body;
         while let Some(d) = domains.pop() {
-            value = t.node(Node::Lam(d, value));
+            value = t.node(Node::lam(d, value));
         }
         let Kind::Definition { hints, .. } = decl.kind else { panic!("not a definition") };
         decl.kind = Kind::Definition { value, hints };
@@ -187,16 +187,16 @@ mod tests {
         let mut input = init();
         replace(&mut input, "Nat.gcd", |t, d| {
             let Kind::Definition { value, hints } = d.kind else { panic!() };
-            let crate::term::NodeView::Lam(a, inner) = t.view_node(value) else { panic!() };
-            let crate::term::NodeView::Lam(b, body) = t.view_node(inner) else { panic!() };
+            let crate::term::NodeView::Lam(a, inner, ..) = t.view_node(value) else { panic!() };
+            let crate::term::NodeView::Lam(b, body, ..) = t.view_node(inner) else { panic!() };
             let crate::term::NodeView::App(unary, pair) = t.view_node(body) else { panic!() };
             let (mk, args) = t.spine(pair);
             let args: Vec<Expr> = args.to_vec();
             let x = t.node(Node::Bound(1));
             let pair = t.apps(mk, &[args[0], args[1], args[2], x]);
             let body = t.node(Node::App(unary, pair));
-            let inner = t.node(Node::Lam(b, body));
-            let value = t.node(Node::Lam(a, inner));
+            let inner = t.node(Node::lam(b, body));
+            let value = t.node(Node::lam(a, inner));
             d.kind = Kind::Definition { value, hints };
         });
         assert_eq!(native(&mut input), except(&["gcd"]));
@@ -240,7 +240,7 @@ mod tests {
         let type_ = input.t.node(Node::Sort(one));
         let list = input.env.name("List");
         let lt = input.t.constant(list, &[]);
-        let cons = input.t.node(Node::Pi(lt, lt));
+        let cons = input.t.node(Node::pi(lt, lt));
         block(&mut input, "List", 0, type_, &[("nil", lt, 0), ("cons", cons, 1)]).unwrap();
         assert_eq!(schema_checks(), 0);
         assert_ne!(input.package_verdicts.0, front);
@@ -256,14 +256,14 @@ mod tests {
         let mut input = init();
         let one = input.t.succ(0);
         let type_ = input.t.node(Node::Sort(one));
-        let family = input.t.node(Node::Pi(type_, type_));
+        let family = input.t.node(Node::pi(type_, type_));
         let boxed = input.env.name("Box");
         let bf = input.t.constant(boxed, &[]);
         let b0 = input.t.node(Node::Bound(0));
         let b1 = input.t.node(Node::Bound(1));
         let box_b1 = input.t.app(bf, b1);
-        let field = input.t.node(Node::Pi(b0, box_b1));
-        let mk = input.t.node(Node::Pi(type_, field));
+        let field = input.t.node(Node::pi(b0, box_b1));
+        let mk = input.t.node(Node::pi(type_, field));
         block(&mut input, "Box", 1, family, &[("mk", mk, 1)]).unwrap();
         let store = input.take_package_store();
         input.return_package_verdicts(store);
@@ -273,7 +273,7 @@ mod tests {
         let tree = input.env.name("Tree");
         let tt = input.t.constant(tree, &[]);
         let children = input.t.app(bf, tt);
-        let node = input.t.node(Node::Pi(children, tt));
+        let node = input.t.node(Node::pi(children, tt));
         block(&mut input, "Tree", 0, type_, &[("leaf", tt, 0), ("node", node, 1)]).unwrap();
         assert_eq!(schema_checks(), 0);
         assert_eq!(input.package_verdicts.0, front_known);
@@ -348,21 +348,21 @@ mod tests {
                 let a = lift_bounds(t, a, cutoff);
                 t.node(Node::App(f, a))
             }
-            crate::term::NodeView::Lam(d, b) => {
+            crate::term::NodeView::Lam(d, b, ..) => {
                 let d = lift_bounds(t, d, cutoff);
                 let b = lift_bounds(t, b, cutoff + 1);
-                t.node(Node::Lam(d, b))
+                t.node(Node::lam(d, b))
             }
-            crate::term::NodeView::Pi(d, b) => {
+            crate::term::NodeView::Pi(d, b, ..) => {
                 let d = lift_bounds(t, d, cutoff);
                 let b = lift_bounds(t, b, cutoff + 1);
-                t.node(Node::Pi(d, b))
+                t.node(Node::pi(d, b))
             }
-            crate::term::NodeView::Let(ty, v, b) => {
+            crate::term::NodeView::Let(ty, v, b, ..) => {
                 let ty = lift_bounds(t, ty, cutoff);
                 let v = lift_bounds(t, v, cutoff);
                 let b = lift_bounds(t, b, cutoff + 1);
-                t.node(Node::Let(ty, v, b))
+                t.node(Node::let_(ty, v, b))
             }
             crate::term::NodeView::Proj(n, i, s) => {
                 let s = lift_bounds(t, s, cutoff);
@@ -400,21 +400,21 @@ mod tests {
                 let h = rewrite_rec_lemma_to_unary_proof(t, h, rec_lemma, proof_1, replaced);
                 t.node(Node::App(f, h))
             }
-            crate::term::NodeView::Lam(d, b) => {
+            crate::term::NodeView::Lam(d, b, ..) => {
                 let d = rewrite_rec_lemma_to_unary_proof(t, d, rec_lemma, proof_1, replaced);
                 let b = rewrite_rec_lemma_to_unary_proof(t, b, rec_lemma, proof_1, replaced);
-                t.node(Node::Lam(d, b))
+                t.node(Node::lam(d, b))
             }
-            crate::term::NodeView::Pi(d, b) => {
+            crate::term::NodeView::Pi(d, b, ..) => {
                 let d = rewrite_rec_lemma_to_unary_proof(t, d, rec_lemma, proof_1, replaced);
                 let b = rewrite_rec_lemma_to_unary_proof(t, b, rec_lemma, proof_1, replaced);
-                t.node(Node::Pi(d, b))
+                t.node(Node::pi(d, b))
             }
-            crate::term::NodeView::Let(ty, v, b) => {
+            crate::term::NodeView::Let(ty, v, b, ..) => {
                 let ty = rewrite_rec_lemma_to_unary_proof(t, ty, rec_lemma, proof_1, replaced);
                 let v = rewrite_rec_lemma_to_unary_proof(t, v, rec_lemma, proof_1, replaced);
                 let b = rewrite_rec_lemma_to_unary_proof(t, b, rec_lemma, proof_1, replaced);
-                t.node(Node::Let(ty, v, b))
+                t.node(Node::let_(ty, v, b))
             }
             crate::term::NodeView::Proj(n, i, s) => {
                 let s = rewrite_rec_lemma_to_unary_proof(t, s, rec_lemma, proof_1, replaced);
@@ -430,13 +430,13 @@ mod tests {
         let mut input = init();
         let rec_lemma = input.env.name_map()["Nat.bitwise_rec_lemma"];
         let rec_ty = input.env.decls()[&rec_lemma].ty;
-        let crate::term::NodeView::Pi(n_ty, rest) = input.t.view_node(rec_ty) else { panic!() };
-        let crate::term::NodeView::Pi(h_ty, ret) = input.t.view_node(rest) else { panic!() };
+        let crate::term::NodeView::Pi(n_ty, rest, ..) = input.t.view_node(rec_ty) else { panic!() };
+        let crate::term::NodeView::Pi(h_ty, ret, ..) = input.t.view_node(rest) else { panic!() };
         let h_ty_lifted = lift_bounds(&mut input.t, h_ty, 0);
         let ret_lifted = lift_bounds(&mut input.t, ret, 1);
-        let inner = input.t.node(Node::Pi(h_ty_lifted, ret_lifted));
-        let over_m = input.t.node(Node::Pi(n_ty, inner));
-        let proof_ty = input.t.node(Node::Pi(n_ty, over_m));
+        let inner = input.t.node(Node::pi(h_ty_lifted, ret_lifted));
+        let over_m = input.t.node(Node::pi(n_ty, inner));
+        let proof_ty = input.t.node(Node::pi(n_ty, over_m));
         let mut proof_1 = 0;
         for part in ["_private", "Init", "Data", "Nat", "Bitwise", "0", "Nat", "bitwise", "_unary", "_proof_1"] {
             proof_1 = match part.parse::<u32>() {
@@ -488,12 +488,12 @@ mod tests {
         assert_eq!(native(&mut wrong_arity.0), except(&["land", "lor", "xor"]));
         // Mistyping `_proof_1` (3 arguments, wrong conclusion) disables bitwise ops.
         let mut decl = (*input.env.decls()[&proof_1]).clone();
-        let crate::term::NodeView::Pi(n_ty, rest1) = input.t.view_node(decl.ty) else { panic!() };
-        let crate::term::NodeView::Pi(m_ty, rest2) = input.t.view_node(rest1) else { panic!() };
-        let crate::term::NodeView::Pi(h_ty, _) = input.t.view_node(rest2) else { panic!() };
-        let inner = input.t.node(Node::Pi(h_ty, n_ty));
-        let over_m = input.t.node(Node::Pi(m_ty, inner));
-        decl.ty = input.t.node(Node::Pi(n_ty, over_m));
+        let crate::term::NodeView::Pi(n_ty, rest1, ..) = input.t.view_node(decl.ty) else { panic!() };
+        let crate::term::NodeView::Pi(m_ty, rest2, ..) = input.t.view_node(rest1) else { panic!() };
+        let crate::term::NodeView::Pi(h_ty, _, ..) = input.t.view_node(rest2) else { panic!() };
+        let inner = input.t.node(Node::pi(h_ty, n_ty));
+        let over_m = input.t.node(Node::pi(m_ty, inner));
+        decl.ty = input.t.node(Node::pi(n_ty, over_m));
         input.env.decls_mut().insert(proof_1, Arc::new(decl));
         assert_eq!(native(&mut input), except(&["land", "lor", "xor"]));
         // Removing `_proof_1` too (neither lemma present) disables bitwise ops.
@@ -506,13 +506,13 @@ mod tests {
     fn wrong_arity_bitwise_rec_lemma_disables_bitwise_ops() {
         let mut input = init();
         replace(&mut input, "Nat.bitwise_rec_lemma", |t, d| {
-            let crate::term::NodeView::Pi(n_ty, rest) = t.view_node(d.ty) else { panic!() };
-            let crate::term::NodeView::Pi(h_ty, ret) = t.view_node(rest) else { panic!() };
+            let crate::term::NodeView::Pi(n_ty, rest, ..) = t.view_node(d.ty) else { panic!() };
+            let crate::term::NodeView::Pi(h_ty, ret, ..) = t.view_node(rest) else { panic!() };
             let h_ty_lifted = lift_bounds(t, h_ty, 0);
             let ret_lifted = lift_bounds(t, ret, 1);
-            let inner = t.node(Node::Pi(h_ty_lifted, ret_lifted));
-            let over_m = t.node(Node::Pi(n_ty, inner));
-            d.ty = t.node(Node::Pi(n_ty, over_m));
+            let inner = t.node(Node::pi(h_ty_lifted, ret_lifted));
+            let over_m = t.node(Node::pi(n_ty, inner));
+            d.ty = t.node(Node::pi(n_ty, over_m));
         });
         assert_eq!(native(&mut input), except(&["land", "lor", "xor"]));
     }
@@ -550,13 +550,13 @@ mod tests {
             );
             replace(&mut input, "Nat.bitwise._unary", |t, d| {
                 let Kind::Definition { value, hints } = d.kind else { panic!() };
-                let crate::term::NodeView::Lam(dom, body) = t.view_node(value) else { panic!() };
+                let crate::term::NodeView::Lam(dom, body, ..) = t.view_node(value) else { panic!() };
                 let crate::term::NodeView::App(head, g) = t.view_node(body) else { panic!() };
                 let p1_c = t.constant(proof_1, &[]);
                 let g_lifted = lift_bounds(t, g, 0);
-                let wrapped_g = t.node(Node::Let(rec_ty, p1_c, g_lifted));
+                let wrapped_g = t.node(Node::let_(rec_ty, p1_c, g_lifted));
                 let new_body = t.node(Node::App(head, wrapped_g));
-                let new_value = t.node(Node::Lam(dom, new_body));
+                let new_value = t.node(Node::lam(dom, new_body));
                 d.kind = Kind::Definition { value: new_value, hints };
             });
             (input, proof_1)
@@ -570,21 +570,21 @@ mod tests {
         let rec_lemma = input.env.name_map()["Nat.bitwise_rec_lemma"];
         // Malform `Nat.bitwise_rec_lemma` to return `Nat`.
         replace(&mut input, "Nat.bitwise_rec_lemma", |t, d| {
-            let crate::term::NodeView::Pi(n_ty, rest) = t.view_node(d.ty) else { panic!() };
-            let crate::term::NodeView::Pi(h_ty, _) = t.view_node(rest) else { panic!() };
-            let inner = t.node(Node::Pi(h_ty, n_ty));
-            d.ty = t.node(Node::Pi(n_ty, inner));
+            let crate::term::NodeView::Pi(n_ty, rest, ..) = t.view_node(d.ty) else { panic!() };
+            let crate::term::NodeView::Pi(h_ty, _, ..) = t.view_node(rest) else { panic!() };
+            let inner = t.node(Node::pi(h_ty, n_ty));
+            d.ty = t.node(Node::pi(n_ty, inner));
         });
         let bad_ty = input.env.decls()[&rec_lemma].ty;
         replace(&mut input, "Nat.bitwise._unary", |t, d| {
             let Kind::Definition { value, hints } = d.kind else { panic!() };
-            let crate::term::NodeView::Lam(dom, body) = t.view_node(value) else { panic!() };
+            let crate::term::NodeView::Lam(dom, body, ..) = t.view_node(value) else { panic!() };
             let crate::term::NodeView::App(head, g) = t.view_node(body) else { panic!() };
             let rec_c = t.constant(rec_lemma, &[]);
             let g_lifted = lift_bounds(t, g, 0);
-            let wrapped_g = t.node(Node::Let(bad_ty, rec_c, g_lifted));
+            let wrapped_g = t.node(Node::let_(bad_ty, rec_c, g_lifted));
             let new_body = t.node(Node::App(head, wrapped_g));
-            let new_value = t.node(Node::Lam(dom, new_body));
+            let new_value = t.node(Node::lam(dom, new_body));
             d.kind = Kind::Definition { value: new_value, hints };
         });
         assert_eq!(native(&mut input), except(&["land", "lor", "xor"]));
@@ -596,10 +596,10 @@ mod tests {
         let mut input = init();
         replace(&mut input, "Nat.bitwise_rec_lemma", |t, d| {
             // Keep `(n : Nat) (h : ¬(n = 0))` binders, replace the descent conclusion with `Nat`.
-            let crate::term::NodeView::Pi(n_ty, rest) = t.view_node(d.ty) else { panic!() };
-            let crate::term::NodeView::Pi(h_ty, _) = t.view_node(rest) else { panic!() };
-            let inner = t.node(Node::Pi(h_ty, n_ty));
-            d.ty = t.node(Node::Pi(n_ty, inner));
+            let crate::term::NodeView::Pi(n_ty, rest, ..) = t.view_node(d.ty) else { panic!() };
+            let crate::term::NodeView::Pi(h_ty, _, ..) = t.view_node(rest) else { panic!() };
+            let inner = t.node(Node::pi(h_ty, n_ty));
+            d.ty = t.node(Node::pi(n_ty, inner));
         });
         assert_eq!(native(&mut input), except(&["land", "lor", "xor"]));
     }

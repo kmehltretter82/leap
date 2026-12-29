@@ -113,7 +113,7 @@ fn answer(ck: &mut Checker<'_>, query: Query, n: usize) -> Result<Answer> {
         }
         Query::Infer(e) => {
             let (locals, bodies) = open(ck, &[e], n)?;
-            let ty = ck.infer(bodies[0], true)?;
+            let ty = ck.en.infer_query(bodies[0])?;
             check_levels(ck, ty)?;
             Ok(Answer::Term(if locals.is_empty() { ty } else { ck.bind(&locals, ty, false) }))
         }
@@ -133,18 +133,18 @@ fn open(ck: &mut Checker<'_>, es: &[Expr], n: usize) -> Result<(Vec<Expr>, Vec<E
         let mut i = 0;
         while i < n {
             body = match ck.en.t.view_node(body) {
-                crate::term::NodeView::Lam(ty, b) => {
+                crate::term::NodeView::Lam(ty, b, ..) => {
                     if q == 0 {
                         let ty = ck.en.t.subst_many(ty, &locals);
                         locals.push(ck.local(ty, None, None));
                     }
                     b
                 }
-                crate::term::NodeView::Let(ty, v, b) => {
+                crate::term::NodeView::Let(ty, v, b, _, nd) => {
                     if q == 0 {
                         let ty = ck.en.t.subst_many(ty, &locals);
-                        let v = ck.en.t.subst_many(v, &locals);
-                        locals.push(ck.local(ty, Some(v), None));
+                        let val = if nd { None } else { Some(ck.en.t.subst_many(v, &locals)) };
+                        locals.push(ck.local(ty, val, None));
                     }
                     b
                 }
@@ -186,13 +186,13 @@ fn check_levels(ck: &Checker<'_>, root: Expr) -> Result<()> {
                     }
                 }
             }
-            crate::term::NodeView::Pi(a, b)
-            | crate::term::NodeView::Lam(a, b)
+            crate::term::NodeView::Pi(a, b, ..)
+            | crate::term::NodeView::Lam(a, b, ..)
             | crate::term::NodeView::App(a, b) => {
                 todo.push(a);
                 todo.push(b);
             }
-            crate::term::NodeView::Let(a, b, c) => {
+            crate::term::NodeView::Let(a, b, c, ..) => {
                 todo.push(a);
                 todo.push(b);
                 todo.push(c);

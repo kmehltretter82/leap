@@ -45,7 +45,7 @@ mod tests {
         let succ = input.env.str_name(nat, "succ");
         let ty = type_zero(input);
         let nat_type = input.t.constant(nat, &[]);
-        let succ_type = input.t.node(Node::Pi(nat_type, nat_type));
+        let succ_type = input.t.node(Node::pi(nat_type, nat_type));
         let constructor = |name, ty, fields| Constructor {
             signature: Signature { name, params: vec![], ty },
             fields,

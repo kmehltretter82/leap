@@ -61,15 +61,15 @@ fn rejected(input: &Input, result: Result<(), Error>, name: &str, expr: Expr) {
 /// local the type-former check introduces for `α`) or, canonically, `α` itself.
 fn parameter_field_block(input: &mut Input, open: bool) -> (InductiveBlock, Expr) {
     let ty = type0(input);
-    let former = input.t.node(Node::Pi(ty, ty));
+    let former = input.t.node(Node::pi(ty, ty));
     let a = input.env.name("A");
     let mk = input.env.name("A.mk");
     let at = input.t.constant(a, &[]);
     let alpha = input.t.node(Node::Bound(1));
     let target = input.t.app(at, alpha);
     let field = input.t.node(if open { Node::Free(0) } else { Node::Bound(0) });
-    let field = input.t.node(Node::Pi(field, target));
-    let ctor = input.t.node(Node::Pi(ty, field));
+    let field = input.t.node(Node::pi(field, target));
+    let ctor = input.t.node(Node::pi(ty, field));
     let block = InductiveBlock {
         params: 1,
         types: vec![inductive(a, former, 0, vec![constructor(mk, ctor, 1)])],
@@ -81,17 +81,17 @@ fn parameter_field_block(input: &mut Input, open: bool) -> (InductiveBlock, Expr
 /// introduced for `A`'s parameter or, canonically, `α` itself.
 fn later_former_block(input: &mut Input, open: bool) -> (InductiveBlock, Expr) {
     let ty = type0(input);
-    let a_ty = input.t.node(Node::Pi(ty, ty));
+    let a_ty = input.t.node(Node::pi(ty, ty));
     let a = input.env.name("A");
     let b = input.env.name("B");
     let mk = input.env.name("A.mk");
     let at = input.t.constant(a, &[]);
     let alpha = input.t.node(Node::Bound(0));
     let target = input.t.app(at, alpha);
-    let ctor = input.t.node(Node::Pi(ty, target));
+    let ctor = input.t.node(Node::pi(ty, target));
     let index = input.t.node(if open { Node::Free(0) } else { Node::Bound(0) });
-    let index = input.t.node(Node::Pi(index, ty));
-    let b_ty = input.t.node(Node::Pi(ty, index));
+    let index = input.t.node(Node::pi(index, ty));
+    let b_ty = input.t.node(Node::pi(ty, index));
     let block = InductiveBlock {
         params: 1,
         types: vec![
@@ -138,7 +138,7 @@ fn inductive_former_with_a_free_local_is_rejected() {
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
     let free = input.t.node(Node::Free(0));
-    let former = input.t.node(Node::Pi(free, ty));
+    let former = input.t.node(Node::pi(free, ty));
     let a = input.env.name("A");
     let result = input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
@@ -182,7 +182,7 @@ fn plain_declarations_with_a_free_local_are_rejected() {
             }
             6 => (Declaration::Theorem { signature: sig(free), value: prop }, free),
             7 => {
-                let value = input.t.node(Node::Pi(prop, free));
+                let value = input.t.node(Node::pi(prop, free));
                 (Declaration::Theorem { signature: sig(prop), value }, value)
             }
             8 => (Declaration::Opaque { signature: sig(ty), value: free, unsafe_: false }, free),

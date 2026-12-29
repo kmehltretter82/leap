@@ -33,14 +33,14 @@ impl Flags {
 
 fn pi(input: &mut Input, domains: &[Expr], mut body: Expr) -> Expr {
     for &dom in domains.iter().rev() {
-        body = input.node(Node::Pi(dom, body));
+        body = input.node(Node::pi(dom, body));
     }
     body
 }
 
 fn lam(input: &mut Input, domains: &[Expr], mut body: Expr) -> Expr {
     for &dom in domains.iter().rev() {
-        body = input.node(Node::Lam(dom, body));
+        body = input.node(Node::lam(dom, body));
     }
     body
 }
@@ -417,7 +417,7 @@ fn issue_16649_constructor_sees_former_only_as_axiom() {
     let q_y = apps(&mut input, b1, &[b2]);
     let let_ty = pi(&mut input, &[bad_c, bad_c, q_ty, q_x], q_y);
     let let_val = lam(&mut input, &[bad_c, bad_c, q_ty, q_x], b0);
-    let mk_ty = input.node(Node::Let(let_ty, let_val, bad_c));
+    let mk_ty = input.node(Node::let_(let_ty, let_val, bad_c));
 
     let cp = input.checkpoint().unwrap();
     let err = input
@@ -462,7 +462,7 @@ fn issue_16649_constructor_sees_former_only_as_axiom() {
     let proj_expr = input.node(Node::Proj(bad_proj, 0, b0));
     let lam_proj_ty = pi(&mut input, &[bad_proj_c], type0);
     let lam_proj_val = lam(&mut input, &[bad_proj_c], proj_expr);
-    let bad_proj_mk_ty = input.node(Node::Let(lam_proj_ty, lam_proj_val, bad_proj_c));
+    let bad_proj_mk_ty = input.node(Node::let_(lam_proj_ty, lam_proj_val, bad_proj_c));
     let cp2 = input.checkpoint().unwrap();
     let err2 = input
         .declare(Declaration::Inductive(InductiveBlock {

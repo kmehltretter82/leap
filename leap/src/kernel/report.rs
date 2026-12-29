@@ -1,7 +1,5 @@
-//! A kernel exception as data that outlives the kernel input it came from: Lean 4.35's `Kernel.Exception` with
-//! its terms, names and levels in tables of their own and its local context in order. The kernel's terms keep no
-//! binder names or kinds; those of a binder the elaborator gave the kernel are the elaborator's, read back through
-//! the translation memo, and a local the kernel opened itself is anonymous.
+//! A kernel exception that outlives its input, with terms, names and levels in tables of their own
+//! and its local context in order. Binder labels come from the corresponding kernel terms.
 use leap_kernel::error::KernelException;
 use leap_kernel::parse::Input;
 use leap_kernel::term::{self as kt, Node, Univ};
@@ -45,7 +43,7 @@ pub enum Term {
     App(u32, u32),
     Lam(Binder, u32, u32),
     Pi(Binder, u32, u32),
-    Let(Binder, u32, u32, u32),
+    Let(Binder, u32, u32, u32, bool),
     Proj(u32, u32, u32),
     Nat(String),
     Str(String),
@@ -117,12 +115,8 @@ impl Report {
     }
 }
 
-/// The elaborator's binder name and `BinderInfo` of a kernel binder node, read back through the translation memo.
-pub type Binders<'a> = &'a dyn Fn(kt::Expr) -> Option<(Vec<Part>, u8)>;
-
 struct Builder<'a> {
     k: &'a Input,
-    binders: Binders<'a>,
     names: FxHashMap<kt::Name, u32>,
     levels: FxHashMap<kt::Level, u32>,
     terms: FxHashMap<kt::Expr, u32>,
@@ -131,14 +125,12 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn binder(&mut self, x: kt::Expr) -> Binder {
-        match (self.binders)(x) {
-            Some((parts, info)) => {
-                let i = self.out.names.len() as u32;
-                self.out.names.push(parts);
-                Binder { name: Some(i), info, origin: None }
-            }
-            None => Binder { name: None, info: 0, origin: None },
-        }
+        let (name, info) = match self.k.get_node(x) {
+            Node::Lam(_, _, n, info) | Node::Pi(_, _, n, info) => (n, info),
+            Node::Let(_, _, _, n, _) => (n, 0),
+            _ => (0, 0),
+        };
+        Binder { name: (name != 0).then(|| self.name(name)), info, origin: None }
     }
 
     fn name(&mut self, n: kt::Name) -> u32 {
@@ -193,8 +185,8 @@ impl Builder<'_> {
             }
             let node = self.k.get_node(x);
             let kids: Vec<kt::Expr> = match &node {
-                Node::App(f, a) | Node::Lam(f, a) | Node::Pi(f, a) => vec![*f, *a],
-                Node::Let(t, v, b) => vec![*t, *v, *b],
+                Node::App(f, a) | Node::Lam(f, a, ..) | Node::Pi(f, a, ..) => vec![*f, *a],
+                Node::Let(t, v, b, ..) => vec![*t, *v, *b],
                 Node::Proj(_, _, y) => vec![*y],
                 _ => vec![],
             };
@@ -214,9 +206,9 @@ impl Builder<'_> {
                     Term::Const(n, us)
                 }
                 Node::App(f, a) => Term::App(at(self, f), at(self, a)),
-                Node::Lam(t, b) => Term::Lam(self.binder(x), at(self, t), at(self, b)),
-                Node::Pi(t, b) => Term::Pi(self.binder(x), at(self, t), at(self, b)),
-                Node::Let(t, v, b) => Term::Let(self.binder(x), at(self, t), at(self, v), at(self, b)),
+                Node::Lam(t, b, ..) => Term::Lam(self.binder(x), at(self, t), at(self, b)),
+                Node::Pi(t, b, ..) => Term::Pi(self.binder(x), at(self, t), at(self, b)),
+                Node::Let(t, v, b, _, nd) => Term::Let(self.binder(x), at(self, t), at(self, v), at(self, b), nd),
                 Node::Proj(s, i, y) => Term::Proj(self.name(s), i, at(self, y)),
                 Node::Nat(n) => Term::Nat(n.to_string()),
                 Node::Str(s) => Term::Str(s.as_str().to_string()),
@@ -243,10 +235,10 @@ impl Builder<'_> {
     }
 }
 
-/// The report of the refusal `e`, whose handles are `k`'s, the elaborator's binders read back by `binders`.
-pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) -> Report {
+/// The report of the refusal `e`, whose handles are `k`'s.
+pub fn of_error(k: &Input, e: &leap_kernel::error::Error) -> Report {
     let out = Report::without_terms(Exception::Interrupted);
-    let mut b = Builder { k, binders, names: FxHashMap::default(), levels: FxHashMap::default(), terms: FxHashMap::default(), out };
+    let mut b = Builder { k, names: FxHashMap::default(), levels: FxHashMap::default(), terms: FxHashMap::default(), out };
     for s in e.provisional_constants() {
         let c = (b.name(s.name), s.params.iter().map(|&p| b.name(p)).collect(), b.term(s.ty));
         b.out.provisional.push(c);
@@ -299,7 +291,7 @@ pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) 
             // The binder of a `LetTypeMismatch` is always a `Node::Let`; the fallback arm avoids
             // panicking in the kernel worker process if a malformed node were ever reported.
             let (let_type, let_value) = match k.get_node(*binder) {
-                Node::Let(t, v, _) => (Some(b.term(t)), Some(b.term(v))),
+                Node::Let(t, v, _, ..) => (Some(b.term(t)), Some(b.term(v))),
                 _ => (None, None),
             };
             Exception::LetTypeMismatch {

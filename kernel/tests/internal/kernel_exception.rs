@@ -88,7 +88,7 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     let zero = input.env.name("Nat.zero");
     let succ = input.env.name("Nat.succ");
     let nt = input.t.constant(nat, &[]);
-    let st = input.t.node(Node::Pi(nt, nt));
+    let st = input.t.node(Node::pi(nt, nt));
     inductive(
         &mut input,
         nat,
@@ -101,7 +101,7 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     let list = input.env.name("List");
     let nil = input.env.name("List.nil");
     let cons = input.env.name("List.cons");
-    let lt = input.t.node(Node::Pi(ty, ty));
+    let lt = input.t.node(Node::pi(ty, ty));
     let lf = input.t.constant(list, &[]);
     let b0 = input.t.node(Node::Bound(0));
     let b1 = input.t.node(Node::Bound(1));
@@ -109,10 +109,10 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     let l0 = input.t.app(lf, b0);
     let l1 = input.t.app(lf, b1);
     let l2 = input.t.app(lf, b2);
-    let nilt = input.t.node(Node::Pi(ty, l0));
-    let ct = input.t.node(Node::Pi(l1, l2));
-    let ct = input.t.node(Node::Pi(b0, ct));
-    let ct = input.t.node(Node::Pi(ty, ct));
+    let nilt = input.t.node(Node::pi(ty, l0));
+    let ct = input.t.node(Node::pi(l1, l2));
+    let ct = input.t.node(Node::pi(b0, ct));
+    let ct = input.t.node(Node::pi(ty, ct));
     inductive(
         &mut input,
         list,
@@ -123,15 +123,15 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     )
     .unwrap();
     let length = input.env.name("List.length");
-    let lengtht = input.t.node(Node::Pi(l0, nt));
-    let lengtht = input.t.node(Node::Pi(ty, lengtht));
+    let lengtht = input.t.node(Node::pi(l0, nt));
+    let lengtht = input.t.node(Node::pi(ty, lengtht));
     axiom(&mut input, length, lengtht);
     let bad_slice = input.env.name("BadSlice");
     let bad_slice_mk = input.env.name("BadSlice.mk");
     let bad_slice_type = input.t.constant(bad_slice, &[]);
     if existing_constructor {
         let predicate = input.env.name("P");
-        let predicate_type = input.t.node(Node::Pi(nt, ty));
+        let predicate_type = input.t.node(Node::pi(nt, ty));
         axiom(&mut input, predicate, predicate_type);
         let predicate = input.t.constant(predicate, &[]);
         let lengthf = input.t.constant(length, &[]);
@@ -139,17 +139,17 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
         let lengthapp = input.t.app(lengthf, b0);
         let evidence = input.t.app(predicate, lengthapp);
         let result = input.t.app(bad_slice_type, b2);
-        let ctor_type = input.t.node(Node::Pi(evidence, result));
-        let ctor_type = input.t.node(Node::Pi(l0, ctor_type));
-        let ctor_type = input.t.node(Node::Pi(ty, ctor_type));
+        let ctor_type = input.t.node(Node::pi(evidence, result));
+        let ctor_type = input.t.node(Node::pi(l0, ctor_type));
+        let ctor_type = input.t.node(Node::pi(ty, ctor_type));
         inductive(&mut input, bad_slice, lt, 1, 0,
             vec![constructor(bad_slice_mk, ctor_type, 2)]).unwrap();
     }
     input.flush().unwrap();
     let listn = input.env.name("ListN");
     let mk = input.env.name("ListN.mk");
-    let familyt = input.t.node(Node::Pi(nt, ty));
-    let familyt = if parameterized { input.t.node(Node::Pi(ty, familyt)) } else { familyt };
+    let familyt = input.t.node(Node::pi(nt, ty));
+    let familyt = if parameterized { input.t.node(Node::pi(ty, familyt)) } else { familyt };
     let universe_params = if parameterized { vec![input.env.name("u")] } else { vec![] };
     let universe_levels = input.t.param_levels(&universe_params);
     let family = input.t.constant(listn, &universe_levels);
@@ -163,8 +163,8 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     let lengthf = input.t.app(lengthf, inner_element);
     let lengthapp = input.t.app(lengthf, b0);
     let result = input.t.app(family_inner, if existing_constructor { z } else { lengthapp });
-    let field_binder = input.t.node(Node::Pi(field, result));
-    let cty = if parameterized { input.t.node(Node::Pi(ty, field_binder)) } else { field_binder };
+    let field_binder = input.t.node(Node::pi(field, result));
+    let cty = if parameterized { input.t.node(Node::pi(ty, field_binder)) } else { field_binder };
     let error = input.declare(Declaration::Inductive(InductiveBlock {
         params: u32::from(parameterized),
         types: vec![Inductive {
@@ -194,7 +194,7 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
         panic!("applied length")
     };
     assert!(matches!(input.t.unpack(head), Node::Const(n, _) if n == length));
-    let Node::Pi(domain, codomain) = input.t.unpack(*fn_type) else {
+    let Node::Pi(domain, codomain, ..) = input.t.unpack(*fn_type) else {
         panic!("whole function type")
     };
     assert!(matches!(input.t.unpack(domain), Node::App(f, _) if f == lf));
@@ -235,7 +235,7 @@ fn listn_nested_error(parameterized: bool, existing_constructor: bool) {
     assert_eq!(provisional[0].ty, familyt);
     assert!(provisional.iter().all(|d| d.params == universe_params));
     assert!(input.env.decls().get(&aux).is_none(), "temporary axiom formers must be restored on failure");
-    let expected_aux_ty = if parameterized { input.t.node(Node::Pi(ty, ty)) } else { ty };
+    let expected_aux_ty = if parameterized { input.t.node(Node::pi(ty, ty)) } else { ty };
     assert_eq!(provisional.last().unwrap().ty, expected_aux_ty);
     // This signature lets Lean print `List E2 → Nat` using its exception environment.
     let Node::App(_, element) = input.t.unpack(domain) else { unreachable!() };
@@ -259,7 +259,7 @@ fn worker_readback_handles_survive_parser_suffix_collisions_and_rollback() {
     axiom(&mut input, x, bt);
     let xt = input.t.constant(x, &[]);
     let f = input.env.name("f");
-    let ft = input.t.node(Node::Pi(at, at));
+    let ft = input.t.node(Node::pi(at, at));
     axiom(&mut input, f, ft);
     input.flush().unwrap();
     let checkpoint = input.checkpoint().unwrap();
@@ -268,7 +268,7 @@ fn worker_readback_handles_survive_parser_suffix_collisions_and_rollback() {
     // A let forces the worker to read back syntax beyond the frozen prefix.
     let local = input.t.node(Node::Bound(0));
     let under_let = input.t.app(fun, local);
-    let value = input.t.node(Node::Let(bt, xt, under_let));
+    let value = input.t.node(Node::let_(bt, xt, under_let));
     let bad = input.env.name("bad");
     definition(&mut input, bad, at, value);
     // Freeze starts checking asynchronously when the batch is large; in either
@@ -307,14 +307,14 @@ fn bound_context_and_whole_function_type_are_exported_without_rendering() {
     axiom(&mut input, a, ty);
     let at = input.t.constant(a, &[]);
     let f = input.env.name("f");
-    let ft = input.t.node(Node::Pi(at, at));
+    let ft = input.t.node(Node::pi(at, at));
     axiom(&mut input, f, ft);
     input.flush().unwrap();
     let fterm = input.t.constant(f, &[]);
     let b0 = input.t.node(Node::Bound(0));
     let bad_app = input.t.app(fterm, b0);
-    let value = input.t.node(Node::Lam(ty, bad_app));
-    let expected = input.t.node(Node::Pi(ty, at));
+    let value = input.t.node(Node::lam(ty, bad_app));
+    let expected = input.t.node(Node::pi(ty, at));
     let bad = input.env.name("bad");
     definition(&mut input, bad, expected, value);
     let error = input.flush().unwrap_err();
@@ -347,14 +347,14 @@ fn deep_mismatch_text(before: u32) -> String {
         let name = input.env.name(&format!("before{i}"));
         let param = input.t.level(Univ::Param(name));
         let sort = input.t.node(Node::Sort(param));
-        input.t.node(Node::Pi(sort, sort));
+        input.t.node(Node::pi(sort, sort));
     }
     let ty = type0(&mut input);
     let a = input.env.name("A");
     axiom(&mut input, a, ty);
     let at = input.t.constant(a, &[]);
     let f = input.env.name("f");
-    let ft = input.t.node(Node::Pi(at, at));
+    let ft = input.t.node(Node::pi(at, at));
     axiom(&mut input, f, ft);
     let u = input.env.name("u");
     let v = input.env.name("v");
@@ -363,10 +363,10 @@ fn deep_mismatch_text(before: u32) -> String {
     let max = input.t.level(Univ::Max(lu, next));
     let mut deep = input.t.node(Node::Sort(max));
     for _ in 0..20 {
-        deep = input.t.node(Node::Pi(at, deep));
+        deep = input.t.node(Node::pi(at, deep));
     }
     let wide = input.t.node(Node::Sort(max));
-    let pt = input.t.node(Node::Pi(wide, deep));
+    let pt = input.t.node(Node::pi(wide, deep));
     let p = input.env.name("p");
     input
         .declare(Declaration::Axiom {
@@ -437,7 +437,7 @@ fn declaration_and_expression_failures_keep_their_lean_payloads() {
             }
             4 => {
                 let body = input.t.node(Node::Bound(0));
-                let bad = input.t.node(Node::Let(at, prop, body));
+                let bad = input.t.node(Node::let_(at, prop, body));
                 definition(&mut input, name, at, bad);
                 input.flush().unwrap_err()
             }
@@ -488,7 +488,7 @@ fn declaration_and_expression_failures_keep_their_lean_payloads() {
                     ..
                 },
             ) => {
-                assert!(matches!(input.t.unpack(*binder), Node::Let(t, v, _) if t == at && v == prop));
+                assert!(matches!(input.t.unpack(*binder), Node::Let(t, v, _, ..) if t == at && v == prop));
                 assert_eq!(*given_type, ty);
                 assert_eq!(*expected_type, at);
             }
@@ -572,8 +572,8 @@ fn mismatch_identifies_the_failing_application_prefix() {
     axiom(&mut input, x, at);
     let xt = input.t.constant(x, &[]);
     let f = input.env.name("f");
-    let tail = input.t.node(Node::Pi(at, at));
-    let ft = input.t.node(Node::Pi(at, tail));
+    let tail = input.t.node(Node::pi(at, at));
+    let ft = input.t.node(Node::pi(at, tail));
     axiom(&mut input, f, ft);
     input.flush().unwrap();
     let fun = input.t.constant(f, &[]);
@@ -605,13 +605,13 @@ fn pi_body_failure_retains_its_source_binder() {
     axiom(&mut input, a, ty);
     let at = input.t.constant(a, &[]);
     let f = input.env.name("f");
-    let ft = input.t.node(Node::Pi(at, at));
+    let ft = input.t.node(Node::pi(at, at));
     axiom(&mut input, f, ft);
     input.flush().unwrap();
     let function = input.t.constant(f, &[]);
     let argument = input.t.node(Node::Bound(0));
     let app = input.t.app(function, argument);
-    let binder = input.t.node(Node::Pi(ty, app));
+    let binder = input.t.node(Node::pi(ty, app));
     let bad = input.env.name("bad");
     axiom(&mut input, bad, binder);
     let error = input.flush().unwrap_err();
@@ -632,14 +632,14 @@ fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_path
     let expected = "arg #1 of 'Aeneas.Data.ListN.Test.E3.V' contains a non valid occurrence of the datatypes being declared";
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
-    let former = input.t.node(Node::Pi(ty, ty));
+    let former = input.t.node(Node::pi(ty, ty));
     let name = input.env.name("Aeneas.Data.ListN.Test.E3");
     let ctor = input.env.str_name(name, "V");
     let family = input.t.constant(name, &[]);
     let prop = input.t.node(Node::Sort(0));
     let result = input.t.app(family, prop);
     let field = input.t.app(family, result);
-    let ctor_type = input.t.node(Node::Pi(field, result));
+    let ctor_type = input.t.node(Node::pi(field, result));
     assert_other(inductive(&mut input, name, former, 0, 1,
         vec![constructor(ctor, ctor_type, 1)]).unwrap_err(), expected);
 
@@ -668,17 +668,17 @@ fn listn_invalid_occurrence_has_leans_constructor_and_argument_text_on_both_path
 fn negative_occurrence_numbers_parameters_in_the_constructor_telescope() {
     let mut input = Input::new(NonZeroUsize::MIN);
     let ty = type0(&mut input);
-    let former = input.t.node(Node::Pi(ty, ty));
+    let former = input.t.node(Node::pi(ty, ty));
     let name = input.env.name("Negative");
     let ctor = input.env.str_name(name, "mk");
     let family = input.t.constant(name, &[]);
     let b0 = input.t.node(Node::Bound(0));
     let b1 = input.t.node(Node::Bound(1));
     let instance = input.t.app(family, b0);
-    let negative = input.t.node(Node::Pi(instance, b1));
+    let negative = input.t.node(Node::pi(instance, b1));
     let result = input.t.app(family, b1);
-    let fields = input.t.node(Node::Pi(negative, result));
-    let ctor_type = input.t.node(Node::Pi(ty, fields));
+    let fields = input.t.node(Node::pi(negative, result));
+    let ctor_type = input.t.node(Node::pi(ty, fields));
     assert_other(inductive(&mut input, name, former, 1, 0,
         vec![constructor(ctor, ctor_type, 1)]).unwrap_err(),
         "arg #2 of 'Negative.mk' has a non positive occurrence of the datatypes being declared");
@@ -691,7 +691,7 @@ fn constructor_universe_and_return_type_errors_use_leans_names() {
     let name = input.env.name("TooLarge");
     let ctor = input.env.str_name(name, "mk");
     let family = input.t.constant(name, &[]);
-    let ctor_type = input.t.node(Node::Pi(ty, family));
+    let ctor_type = input.t.node(Node::pi(ty, family));
     assert_other(inductive(&mut input, name, ty, 0, 0,
         vec![constructor(ctor, ctor_type, 1)]).unwrap_err(),
         "universe level of type_of(arg #1) of 'TooLarge.mk' is too big for the corresponding inductive datatype");
@@ -766,7 +766,7 @@ fn partial_definitions_reject_projections_of_unsafe_structures() {
     let prop = input.t.node(Node::Sort(0));
     let [owner, mk, field] = ["U", "U.mk", "field"].map(|n| input.env.name(n));
     let former = input.t.constant(owner, &[]);
-    let ctor_ty = input.t.node(Node::Pi(prop, former));
+    let ctor_ty = input.t.node(Node::pi(prop, former));
     input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
         signature: signature(owner, ty), indices: 0, unsafe_: true,
         constructors: vec![Constructor { unsafe_: true, ..constructor(mk, ctor_ty, 1) }], is_impredicative: false, is_k: false, has_projections: false, has_eta: false, has_large_elim: true

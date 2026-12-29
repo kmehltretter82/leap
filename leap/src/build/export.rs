@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
-//! `leap export`: a built module's environment as lean4export NDJSON (format 3.1.0), ported from the exporter dean pins
-//! (dean-monorepo `lean4export/Export.lean`) so that the same environment gives the same bytes after the header. That
-//! matters because dean's declaration cache addresses what the export says, binder names included. Two of stock's
-//! choices are easy to miss: terms are numbered up to Lean's `Expr` equality, which ignores binder names and infos, so
-//! the first occurrence of a term decides the names every later equal one is written with; and an inductive's
-//! recursors come in `NameSet` order, which is `Name.quickCmp`, by name hash first.
+//! `leap export` writes a module's environment as lean4export NDJSON. Terms are numbered by full equality
+//! after metadata erasure. An inductive's recursors come in `NameSet` order, by name hash first.
 use super::const_section::{ConstSection, DecodeMemo, MutStoreSink};
 use super::deps::DependencySet;
 use crate::artifact::Section;
@@ -298,17 +294,16 @@ fn quick_cmp_aux(names: &crate::name::Names, a: Name, b: Name) -> std::cmp::Orde
     last.then_with(|| quick_cmp_aux(names, names.prefix(a), names.prefix(b)))
 }
 
-/// A term's class under Lean's `Expr` equality with metadata removed and `nondep` cleared, as lean4export's
-/// `removeMData` leaves it: binder names and binder infos do not count.
+/// Full expression identity after recursive metadata removal.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Class {
     BVar(u32),
     Sort(Level),
     Const(Name, crate::level::Levels),
     App(u32, u32),
-    Lam(u32, u32),
-    Pi(u32, u32),
-    Let(u32, u32, u32),
+    Lam(Name, crate::expr::BI, u32, u32),
+    Pi(Name, crate::expr::BI, u32, u32),
+    Let(Name, u32, u32, u32, bool),
     Nat(u32),
     Str(u32),
     ByteArray(u32),
@@ -403,9 +398,9 @@ impl<'a, 'w> Exporter<'a, 'w> {
             E::Sort(l) => Class::Sort(l),
             E::Const(n, ls) => Class::Const(n, ls),
             E::App(f, a) => Class::App(self.class(f), self.class(a)),
-            E::Lam(_, _, d, b) => Class::Lam(self.class(d), self.class(b)),
-            E::Pi(_, _, d, b) => Class::Pi(self.class(d), self.class(b)),
-            E::Let(_, t, v, b, _) => Class::Let(self.class(t), self.class(v), self.class(b)),
+            E::Lam(n, bi, d, b) => Class::Lam(n, bi, self.class(d), self.class(b)),
+            E::Pi(n, bi, d, b) => Class::Pi(n, bi, self.class(d), self.class(b)),
+            E::Let(n, t, v, b, nd) => Class::Let(n, self.class(t), self.class(v), self.class(b), nd),
             E::Nat(_) | E::BigNat(_) => {
                 let v = self.nat_value(e);
                 let next = self.nats.len() as u32;
@@ -485,12 +480,12 @@ impl<'a, 'w> Exporter<'a, 'w> {
                 let inner = self.binder(n, bi, d, b)?;
                 (format!("\"forallE\":{inner},"), String::new())
             }
-            E::Let(n, t, v, b, _) => {
+            E::Let(n, t, v, b, nd) => {
                 let n = self.name(n)?;
                 let t = self.expr(t)?;
                 let v = self.expr(v)?;
                 let b = self.expr(b)?;
-                (String::new(), format!(",\"letE\":{{\"body\":{b},\"name\":{n},\"nondep\":false,\"type\":{t},\"value\":{v}}}"))
+                (String::new(), format!(",\"letE\":{{\"body\":{b},\"name\":{n},\"nondep\":{nd},\"type\":{t},\"value\":{v}}}"))
             }
             E::Proj(s, i, b) => {
                 let s = self.name(s)?;
@@ -782,27 +777,35 @@ mod tests {
     }
 
     #[test]
-    fn terms_are_numbered_up_to_binder_names_and_infos_and_metadata() {
+    fn numbering_removes_only_metadata() {
         let mut st = Store::empty();
         let prop = st.prop();
         let b0 = st.bvar(0);
         let (a, b) = (st.names.of("a"), st.names.of("b"));
-        // `∀ a : Prop, a` and `∀ {b : Prop}, b`: one term to Lean's `Expr` equality.
-        let first = st.pi(a, BI::Default, prop, b0);
-        let second = st.pi(b, BI::Implicit, prop, b0);
         let kv = st.ex.kvs.intern(Vec::new().into_boxed_slice());
-        let second = st.mdata(crate::expr::KV(kv), second);
-        let axiom = |st: &mut Store, n: &str, ty| Const { name: st.names.of(n), lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false };
-        let (x, y) = (axiom(&mut st, "X", first), axiom(&mut st, "Y", second));
-        let lines = export(&st, &[&x, &y], &["X", "Y"]);
-        let terms: Vec<_> = lines.iter().filter(|l| l.contains("\"forallE\"")).collect();
-        assert_eq!(terms.len(), 1, "{lines:?}");
-        assert!(terms[0].contains("\"binderInfo\":\"default\""));
-        let axioms: Vec<_> = lines.iter().filter(|l| l.starts_with("{\"axiom\"")).collect();
-        assert_eq!(axioms.len(), 2);
-        let ty = |l: &str| l.rsplit("\"type\":").next().unwrap().trim_end_matches('}').to_owned();
-        assert_eq!(ty(axioms[0]), ty(axioms[1]));
-        assert!(!lines.iter().any(|l| l.contains("\"str\":\"b\"")), "the second binder name is never written");
+        let wrapped = st.mdata(crate::expr::KV(kv), prop);
+        let types = [
+            st.pi(a, BI::Default, prop, b0),
+            st.pi(b, BI::Default, prop, b0),
+            st.pi(a, BI::Implicit, prop, b0),
+            st.pi(a, BI::Default, wrapped, b0),
+            st.mk(E::Let(a, prop, prop, b0, false)),
+            st.mk(E::Let(a, prop, prop, b0, true)),
+        ];
+        let names = ["A", "B", "C", "D", "E", "F"];
+        let decls = names.iter().zip(types).map(|(n, ty)| Const {
+            name: st.names.of(n), lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false,
+        }).collect::<Vec<_>>();
+        let mut roots = names;
+        for _ in 0..2 {
+            let lines = export(&st, &decls.iter().collect::<Vec<_>>(), &roots);
+            let count = |key: &str| lines.iter().filter(|l| l.contains(key)).count();
+            assert_eq!(count("\"forallE\""), 3);
+            assert_eq!(count("\"binderInfo\":\"implicit\""), 1);
+            assert_eq!(count("\"nondep\":true"), 1);
+            assert_eq!(count("\"nondep\":false"), 1);
+            roots.reverse();
+        }
     }
 
     #[test]

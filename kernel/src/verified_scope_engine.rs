@@ -21,18 +21,18 @@ pub fn shift<S: Store>(store: &mut S, e: u32, cutoff: u32, amount: u32) -> Optio
             let y = shift(store, b, cutoff, amount)?;
             Shape::App(x, y)
         }
-        Shape::Bind(k, a, b) => {
+        Shape::Bind(k, a, b, name, info) => {
             let next = cutoff.checked_add(1)?;
             let x = shift(store, a, cutoff, amount)?;
             let y = shift(store, b, next, amount)?;
-            Shape::Bind(k, x, y)
+            Shape::Bind(k, x, y, name, info)
         }
-        Shape::Let(a, v, b) => {
+        Shape::Let(a, v, b, name, info) => {
             let next = cutoff.checked_add(1)?;
             let x = shift(store, a, cutoff, amount)?;
             let z = shift(store, v, cutoff, amount)?;
             let y = shift(store, b, next, amount)?;
-            Shape::Let(x, z, y)
+            Shape::Let(x, z, y, name, info)
         }
         Shape::Proj(n, i, a) => {
             let x = shift(store, a, cutoff, amount)?;
@@ -68,18 +68,18 @@ pub fn subst<S: Store>(store: &mut S, e: u32, value: u32, depth: u32) -> Option<
             let y = subst(store, b, value, depth)?;
             Shape::App(x, y)
         }
-        Shape::Bind(k, a, b) => {
+        Shape::Bind(k, a, b, name, info) => {
             let next = depth.checked_add(1)?;
             let x = subst(store, a, value, depth)?;
             let y = subst(store, b, value, next)?;
-            Shape::Bind(k, x, y)
+            Shape::Bind(k, x, y, name, info)
         }
-        Shape::Let(a, v, b) => {
+        Shape::Let(a, v, b, name, info) => {
             let next = depth.checked_add(1)?;
             let x = subst(store, a, value, depth)?;
             let z = subst(store, v, value, depth)?;
             let y = subst(store, b, value, next)?;
-            Shape::Let(x, z, y)
+            Shape::Let(x, z, y, name, info)
         }
         Shape::Proj(n, i, a) => {
             let x = subst(store, a, value, depth)?;
@@ -121,18 +121,18 @@ pub fn block<S: Store>(store: &mut S, e: u32, depth: u32) -> Option<u32> {
             let y = block(store, b, depth)?;
             Shape::App(x, y)
         }
-        Shape::Bind(k, a, b) => {
+        Shape::Bind(k, a, b, name, info) => {
             let next = depth.checked_add(1)?;
             let x = block(store, a, depth)?;
             let y = block(store, b, next)?;
-            Shape::Bind(k, x, y)
+            Shape::Bind(k, x, y, name, info)
         }
-        Shape::Let(a, v, b) => {
+        Shape::Let(a, v, b, name, info) => {
             let next = depth.checked_add(1)?;
             let x = block(store, a, depth)?;
             let z = block(store, v, depth)?;
             let y = block(store, b, next)?;
-            Shape::Let(x, z, y)
+            Shape::Let(x, z, y, name, info)
         }
         Shape::Proj(n, i, a) => {
             let x = block(store, a, depth)?;
@@ -167,18 +167,18 @@ pub fn close_atom<S: Store>(store: &mut S, e: u32, target: u32, depth: u32) -> O
             let y = close_atom(store, b, target, depth)?;
             Shape::App(x, y)
         }
-        Shape::Bind(k, a, b) => {
+        Shape::Bind(k, a, b, name, info) => {
             let next = depth.checked_add(1)?;
             let x = close_atom(store, a, target, depth)?;
             let y = close_atom(store, b, target, next)?;
-            Shape::Bind(k, x, y)
+            Shape::Bind(k, x, y, name, info)
         }
-        Shape::Let(a, v, b) => {
+        Shape::Let(a, v, b, name, info) => {
             let next = depth.checked_add(1)?;
             let x = close_atom(store, a, target, depth)?;
             let z = close_atom(store, v, target, depth)?;
             let y = close_atom(store, b, target, next)?;
-            Shape::Let(x, z, y)
+            Shape::Let(x, z, y, name, info)
         }
         Shape::Proj(n, i, a) => {
             let x = close_atom(store, a, target, depth)?;

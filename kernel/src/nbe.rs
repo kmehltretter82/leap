@@ -1570,7 +1570,7 @@ impl<'v, 'a> View<'v, 'a> {
             if p.kind() != PackedKind::Pi {
                 return None;
             }
-            e = p.binary().1;
+            e = self.binder(p).1;
         }
         if domain {
             let p = self.packed(e);
@@ -1764,6 +1764,11 @@ impl<'v, 'a> View<'v, 'a> {
             Some(&p) => p,
             None => self.t.scope.packed_ref(e),
         }
+    }
+
+    #[inline(always)]
+    fn binder(self, p: PackedNode) -> (Expr, Expr) {
+        (p.unary(), self.extra(p.extra_index())[0])
     }
 
     #[inline(always)]
@@ -2850,11 +2855,11 @@ impl<'a> Engine<'a> {
             } else if !ready {
                 todo.push((e, true));
                 match self.view().view_node(e) {
-                    NodeView::App(a, b) | NodeView::Lam(a, b) | NodeView::Pi(a, b) => {
+                    NodeView::App(a, b) | NodeView::Lam(a, b, ..) | NodeView::Pi(a, b, ..) => {
                         todo.push((b, false));
                         todo.push((a, false));
                     }
-                    NodeView::Let(a, v, b) => {
+                    NodeView::Let(a, v, b, ..) => {
                         todo.push((b, false));
                         todo.push((v, false));
                         todo.push((a, false));
@@ -2872,13 +2877,13 @@ impl<'a> Engine<'a> {
                         vars = a.clone();
                         union_vars(&mut vars, b, 0);
                     }
-                    NodeView::Lam(a, b) | NodeView::Pi(a, b) => {
+                    NodeView::Lam(a, b, ..) | NodeView::Pi(a, b, ..) => {
                         let a = self.s.exact_vars.get(&a).expect("cached variable set");
                         let b = self.s.exact_vars.get(&b).expect("cached variable set");
                         vars = a.clone();
                         union_vars(&mut vars, b, 1);
                     }
-                    NodeView::Let(a, v, b) => {
+                    NodeView::Let(a, v, b, ..) => {
                         let a = self.s.exact_vars.get(&a).expect("cached variable set");
                         let v = self.s.exact_vars.get(&v).expect("cached variable set");
                         let b = self.s.exact_vars.get(&b).expect("cached variable set");
@@ -3740,7 +3745,7 @@ impl<'a> Engine<'a> {
                 if self.depth >= self.depth_limit {
                     return Err(self.fail_depth_limit());
                 }
-                let (d, b) = p.binary();
+                let (d, b) = self.view().binder(p);
                 let is_pi = p.kind() == PackedKind::Pi;
                 if let Some(found) = self.lookup_closure(is_pi, d, key, b) {
                     found
@@ -3767,7 +3772,7 @@ impl<'a> Engine<'a> {
                     if self.depth >= self.depth_limit {
                         return Err(self.fail_depth_limit());
                     }
-                    let (d, b) = p.binary();
+                    let (d, b) = self.view().binder(p);
                     let is_pi = p.kind() == PackedKind::Pi;
                     let v = if !self.closures.is_empty()
                         && let Some(&found) = self.closures.get(&(is_pi, d, key, b))
@@ -3948,11 +3953,11 @@ impl<'a> Engine<'a> {
                 self.eval_app(env, f, a)
             }
             PackedKind::Lam => {
-                let (d, b) = p.binary();
+                let (d, b) = self.view().binder(p);
                 Ok(self.push(Val::Lam(d, env, b)))
             }
             PackedKind::Pi => {
-                let (d, b) = p.binary();
+                let (d, b) = self.view().binder(p);
                 Ok(self.push(Val::Pi(d, env, b)))
             }
             PackedKind::Let => {
@@ -4138,7 +4143,7 @@ impl<'a> Engine<'a> {
             if p.kind() != PackedKind::Lam {
                 break;
             }
-            let b = p.binary().1;
+            let b = self.view().binder(p).1;
             i -= 1;
             let a = self.eval(env, args[i])?;
             if n == SPINE {
@@ -4183,7 +4188,7 @@ impl<'a> Engine<'a> {
                         if p.kind() != PackedKind::Lam {
                             break;
                         }
-                        cur_body = p.binary().1;
+                        cur_body = self.view().binder(p).1;
                         i += 1;
                     }
                     f = self.eval_under_args(env, &args[start..i], cur_body)?;
@@ -4324,7 +4329,7 @@ impl<'a> Engine<'a> {
         if let Ty::Term(env, e) = t {
             let p = self.view().packed(e);
             if p.kind() == PackedKind::Pi {
-                let (d, b) = p.binary();
+                let (d, b) = self.view().binder(p);
                 return Ok(Some(Pi::Term(env, d, b)));
             }
         }
@@ -6222,12 +6227,12 @@ impl<'a> Engine<'a> {
                 stack.push(Visit(a), usage);
                 stack.push(Visit(b), usage);
             }
-            NodeView::Pi(a, b) | NodeView::Lam(a, b) => {
+            NodeView::Pi(a, b, ..) | NodeView::Lam(a, b, ..) => {
                 stack.push(Visit(a), usage);
                 stack.push(Shift(b), usage);
                 stack.push(Visit(b), usage);
             }
-            NodeView::Let(a, v, b) => {
+            NodeView::Let(a, v, b, ..) => {
                 stack.push(Visit(a), usage);
                 stack.push(Visit(v), usage);
                 stack.push(Shift(b), usage);
@@ -6259,7 +6264,7 @@ impl<'a> Engine<'a> {
                         if hp.kind() != PackedKind::Lam {
                             break;
                         }
-                        let (dom, body) = hp.binary();
+                        let (dom, body) = self.view().binder(hp);
                         let arg = args[args_len - 1];
                         let _ = self.eval(head_env, dom)?;
                         let av = if self.view().mask(body) & 1 != 0 {
@@ -6277,7 +6282,7 @@ impl<'a> Engine<'a> {
                         return self.infer(false, head_env, head);
                     }
                 } else if args.len() == 1 && hp.kind() == PackedKind::Lam {
-                    let (dom, body) = hp.binary();
+                    let (dom, body) = self.view().binder(hp);
                     // Direct checking of a single beta-redex `(fun x : dom => body) arg`:
                     // checks `dom`, checks `body` under fresh `x : dom`, and checks `arg : dom`.
                     // When the inferred body type `bt` is closed, it cannot mention `x`, so
@@ -6459,7 +6464,7 @@ impl<'a> Engine<'a> {
                                 }
                                 if idx > 0 && bp.kind() == PackedKind::Pi {
                                     cur_pi_expr = Some(body);
-                                    let (nd, nb) = bp.binary();
+                                    let (nd, nb) = self.view().binder(bp);
                                     dom = nd;
                                     body = nb;
                                     continue;
@@ -6477,7 +6482,7 @@ impl<'a> Engine<'a> {
                 self.ty_value(t)
             }
             PackedKind::Lam => {
-                let (dom, body) = p.binary();
+                let (dom, body) = self.view().binder(p);
                 if check {
                     let dt = self.infer(true, env, dom)?;
                     self.source_sort_level(dt, env, dom)?;
@@ -6495,7 +6500,7 @@ impl<'a> Engine<'a> {
                 Ok(self.push(Val::LamType(dv, env, body)))
             }
             PackedKind::Pi => {
-                let (dom, body) = p.binary();
+                let (dom, body) = self.view().binder(p);
                 let dt = self.infer(check, env, dom)?;
                 let l1 = self.source_sort_level(dt, env, dom)?;
                 let dv = self.eval(env, dom)?;
@@ -6514,16 +6519,23 @@ impl<'a> Engine<'a> {
                 let ty = p.unary();
                 let [value, body] = self.view().extra(p.extra_index());
                 let let_ty = if check {
-                    let tt = self.infer(true, env, ty)?;
-                    self.source_sort_level(tt, env, ty)?;
-                    let vt = self.infer(true, env, value)?;
-                    let tv = self.eval(env, ty)?;
-                    if !self.conv_types(tv, vt)? {
-                        return Err(self.diagnostic(DiagnosticKind::LetTypeMismatch {
-                            binder: e,
-                            given_type: vt,
-                            expected_type: tv,
-                        }));
+                    let tv = self.check_let_value(env, e, ty, value)?;
+                    if p.binder_info() != 0 {
+                        // A have checks like a beta redex, with the value checked first.
+                        let bt = match self.under(tv, |en, x| {
+                            let inner = en.extend(env, x);
+                            en.infer(true, inner, body)
+                        }) {
+                            Ok(bt) => bt,
+                            Err(Fail) => return Err(self.source_binder(e)),
+                        };
+                        if self.closed(bt) {
+                            return Ok(bt);
+                        }
+                        // Instantiate the result only after the rigid check succeeds.
+                        let v = self.eval(env, value)?;
+                        let inner = self.extend(env, v);
+                        return self.infer(false, inner, body);
                     }
                     Some(tv)
                 } else {
@@ -6552,6 +6564,21 @@ impl<'a> Engine<'a> {
             }
             _ => unreachable!("infer_compound of a leaf"),
         }
+    }
+
+    fn check_let_value(&mut self, env: EnvId, e: Expr, ty: Expr, value: Expr) -> Result<V> {
+        let tt = self.infer(true, env, ty)?;
+        self.source_sort_level(tt, env, ty)?;
+        let vt = self.infer(true, env, value)?;
+        let tv = self.eval(env, ty)?;
+        if !self.conv_types(tv, vt)? {
+            return Err(self.diagnostic(DiagnosticKind::LetTypeMismatch {
+                binder: e,
+                given_type: vt,
+                expected_type: tv,
+            }));
+        }
+        Ok(tv)
     }
 
     /// Check argument `a` of application `e` against domain `dom`.
@@ -7507,7 +7534,7 @@ impl<'a> Engine<'a> {
             if p.kind() != PackedKind::Lam {
                 break;
             }
-            body = p.binary().1;
+            body = self.view().binder(p).1;
             arity += 1;
         }
         let used = self.view().mask(body);
@@ -7520,7 +7547,7 @@ impl<'a> Engine<'a> {
             if p.kind() != PackedKind::Pi {
                 break;
             }
-            let rest = p.binary().1;
+            let rest = self.view().binder(p).1;
             if used >> (arity - 1 - i) & 1 == 0 && self.view().mask(rest) & 1 == 0 {
                 absent |= 1 << i;
             }
@@ -7942,9 +7969,9 @@ impl<'a> Engine<'a> {
                     Err(Fail) => return Err(en.binder_failure(dom)),
                 };
                 Ok(en.t.node(if matches!(en.view().val(v), Val::Lam(..)) {
-                    Node::Lam(de, be)
+                    Node::lam(de, be)
                 } else {
-                    Node::Pi(de, be)
+                    Node::pi(de, be)
                 }))
             }
             Val::Neutral(h, sp) => {
@@ -8013,7 +8040,7 @@ impl<'a> Engine<'a> {
             if p.kind() != PackedKind::Pi {
                 break;
             }
-            let (dom, body) = p.binary();
+            let (dom, body) = self.view().binder(p);
             if self.depth + (self.d - saved_d) >= self.depth_limit {
                 return Err(self.fail_depth_limit());
             }
@@ -8113,8 +8140,8 @@ impl<'a> Engine<'a> {
                 if pv.kind() != PackedKind::Lam || pt.kind() != PackedKind::Pi {
                     break;
                 }
-                let (a, body) = pv.binary();
-                let (b, tb) = pt.binary();
+                let (a, body) = self.view().binder(pv);
+                let (b, tb) = self.view().binder(pt);
                 (a, body, b, tb)
             };
             if self.depth + (self.d - saved_d) >= self.depth_limit {
@@ -8155,6 +8182,75 @@ impl<'a> Engine<'a> {
     pub(crate) fn eval_term(&mut self, e: Expr) -> crate::check::Result<V> {
         let r = self.eval(ROOT, e);
         diagnostic::verdict(self, r)
+    }
+
+    /// Infer a query in its written binder context. Quote the result before
+    /// leaving a have so references to its variable survive readback.
+    pub(crate) fn infer_query(&mut self, e: Expr) -> crate::check::Result<Expr> {
+        let r = self.infer_written(ROOT, e);
+        diagnostic::verdict(self, r)
+    }
+
+    fn infer_written(&mut self, env: EnvId, e: Expr) -> Result<Expr> {
+        match self.view().view_node(e) {
+            NodeView::Lam(ty, body, name, info) => {
+                self.heartbeat()?;
+                self.guarded(|en| {
+                    let dt = en.infer(true, env, ty)?;
+                    en.source_sort_level(dt, env, ty)?;
+                    let dom = en.eval(env, ty)?;
+                    let result = en.under(dom, |en, x| {
+                        let inner = en.extend(env, x);
+                        en.infer_written(inner, body)
+                    });
+                    match result {
+                        Ok(bt) => Ok(en.t.node(Node::Pi(ty, bt, name, info))),
+                        Err(Fail) => Err(en.source_binder(e)),
+                    }
+                })
+            }
+            NodeView::Let(ty, value, body, name, nd) => {
+                self.heartbeat()?;
+                self.guarded(|en| {
+                    let tv = en.check_let_value(env, e, ty, value)?;
+                    let bound = if nd {
+                        en.fresh(en.d, tv)
+                    } else {
+                        let v = en.eval(env, value)?;
+                        en.neutral_apply_head(Head::Let(v, tv), &[])
+                    };
+                    // Keep the written types and values at their original depths,
+                    // including inside a mixture of visible and hidden bindings.
+                    let inner = en.extend(env, bound);
+                    en.d += 1;
+                    let result = en.infer_written(inner, body);
+                    en.d -= 1;
+                    let bt = match result {
+                        Ok(bt) => bt,
+                        Err(Fail) => {
+                            en.binder_failure(tv);
+                            return Err(en.source_binder(e));
+                        }
+                    };
+                    let mask = en.view().mask(bt);
+                    let used = if mask == ALL_VARIABLES {
+                        en.exact_vars(bt, false);
+                        en.s.exact_vars.get(&bt).expect("exact variable set").first() == Some(&0)
+                    } else {
+                        mask & 1 != 0
+                    };
+                    if used {
+                        Ok(en.t.node(Node::Let(ty, value, bt, name, nd)))
+                    } else {
+                        Ok(en.t.subst(bt, value))
+                    }
+                })
+            }
+            _ => {
+                let t = self.infer(true, env, e)?;
+                self.quote(t)
+            }
+        }
     }
 
     /// The type of a term without loose bound variables.

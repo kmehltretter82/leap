@@ -184,7 +184,7 @@ mod tests {
         let prop = t.node(Node::Sort(0));
         let ty = t.node(Node::Sort(one));
         let far = t.node(Node::Bound(129));
-        let term = t.node(Node::Let(ty, prop, far));
+        let term = t.node(Node::let_(ty, prop, far));
         t.freeze();
         let mut en = Engine::new(
             crate::limits::Config::DEFAULT,

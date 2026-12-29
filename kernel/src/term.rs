@@ -47,7 +47,7 @@ mod symbolic_verification {
         let mut terms = Terms::new();
         let sort = terms.node(Node::Sort(0));
         let variable = terms.node(Node::Bound(i));
-        let body = terms.node(Node::Lam(sort, variable));
+        let body = terms.node(Node::lam(sort, variable));
         let value = terms.node(Node::Bound(j));
         let result = terms.subst(body, value);
         let expected_index = match i {
@@ -56,7 +56,7 @@ mod symbolic_verification {
             _ => i - 1,
         };
         let expected_variable = terms.node(Node::Bound(expected_index));
-        let expected = terms.node(Node::Lam(sort, expected_variable));
+        let expected = terms.node(Node::lam(sort, expected_variable));
         assert_eq!(result, expected);
     }
 }
@@ -209,15 +209,7 @@ impl Terms {
     }
     #[inline(always)]
     pub(crate) fn import_app(&mut self, f: Expr, a: Expr) -> Expr {
-        self.scope.import_binary(crate::scope_backend::PackedKind::App, f, a, false)
-    }
-    #[inline(always)]
-    pub(crate) fn import_pi(&mut self, d: Expr, b: Expr) -> Expr {
-        self.scope.import_binary(crate::scope_backend::PackedKind::Pi, d, b, true)
-    }
-    #[inline(always)]
-    pub(crate) fn import_lam(&mut self, d: Expr, b: Expr) -> Expr {
-        self.scope.import_binary(crate::scope_backend::PackedKind::Lam, d, b, true)
+        self.scope.import_app(f, a)
     }
     /// Make room for `n` more nodes.
     pub(crate) fn reserve(&mut self, n: usize) {
@@ -234,7 +226,11 @@ impl Terms {
     /// Whether `a` and `b` are the same nested auxiliary key: structurally
     /// equal, with levels compared by structure.
     pub(crate) fn same_nested_key(&self, a: Expr, b: Expr) -> bool {
-        crate::nested_key::same_key(&self.scope, &self.u.levels, a, b)
+        crate::nested_key::same_key(&self.scope, &self.u.levels, a, b, true)
+    }
+    /// The order check on a recursive occurrence ignores binder annotations.
+    pub(crate) fn same_prefix(&self, a: Expr, b: Expr) -> bool {
+        crate::nested_key::same_key(&self.scope, &self.u.levels, a, b, false)
     }
     pub(crate) fn level(&mut self, n: Univ) -> Level {
         self.u.level(n)
@@ -311,18 +307,21 @@ impl Terms {
                     go(t, a, (lo, hi), depth, cache),
                     go(t, b, (lo, hi), depth, cache),
                 ),
-                NodeView::Lam(a, b) => Node::Lam(
+                NodeView::Lam(a, b, name, info) => Node::Lam(
                     go(t, a, (lo, hi), depth, cache),
                     go(t, b, (lo, hi), depth.checked_add(1).expect("binder depth overflow"), cache),
+                    name, info,
                 ),
-                NodeView::Pi(a, b) => Node::Pi(
+                NodeView::Pi(a, b, name, info) => Node::Pi(
                     go(t, a, (lo, hi), depth, cache),
                     go(t, b, (lo, hi), depth.checked_add(1).expect("binder depth overflow"), cache),
+                    name, info,
                 ),
-                NodeView::Let(a, v, b) => Node::Let(
+                NodeView::Let(a, v, b, name, info) => Node::Let(
                     go(t, a, (lo, hi), depth, cache),
                     go(t, v, (lo, hi), depth, cache),
                     go(t, b, (lo, hi), depth.checked_add(1).expect("binder depth overflow"), cache),
+                    name, info,
                 ),
                 NodeView::Proj(n, i, a) => Node::Proj(n, i, go(t, a, (lo, hi), depth, cache)),
                 _ => return e,
@@ -359,12 +358,13 @@ impl Terms {
                     Node::Const(n, ls)
                 }
                 NodeView::App(a, b) => Node::App(go(t, a, ps, us, cache), go(t, b, ps, us, cache)),
-                NodeView::Pi(a, b) => Node::Pi(go(t, a, ps, us, cache), go(t, b, ps, us, cache)),
-                NodeView::Lam(a, b) => Node::Lam(go(t, a, ps, us, cache), go(t, b, ps, us, cache)),
-                NodeView::Let(a, b, c) => Node::Let(
+                NodeView::Pi(a, b, name, info) => Node::Pi(go(t, a, ps, us, cache), go(t, b, ps, us, cache), name, info),
+                NodeView::Lam(a, b, name, info) => Node::Lam(go(t, a, ps, us, cache), go(t, b, ps, us, cache), name, info),
+                NodeView::Let(a, b, c, name, info) => Node::Let(
                     go(t, a, ps, us, cache),
                     go(t, b, ps, us, cache),
                     go(t, c, ps, us, cache),
+                    name, info,
                 ),
                 NodeView::Proj(n, i, a) => Node::Proj(n, i, go(t, a, ps, us, cache)),
                 _ => return e,

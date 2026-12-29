@@ -22,7 +22,7 @@ mod tests {
         let ty = input.t.node(Node::Sort(one));
         let [nat, zero, succ, two, pn, p, q] = ["Nat", "Nat.zero", "Nat.succ", "two", "P", "p", "q"].map(|n| input.env.name(n));
         let nt = input.t.constant(nat, &[]);
-        let st = input.t.node(Node::Pi(nt, nt));
+        let st = input.t.node(Node::pi(nt, nt));
         let signature = |name, ty| Signature { name, params: vec![], ty };
         input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
             signature: signature(nat, ty), indices: 0, unsafe_: false,
@@ -33,7 +33,7 @@ mod tests {
         let literal = input.t.app(s, z);
         let literal = input.t.app(s, literal);
         input.declare(Declaration::Definition { signature: signature(two, nt), value: literal, hints: Hints::Regular(1), safety: Safety::Safe }).unwrap();
-        let family = input.t.node(Node::Pi(nt, ty));
+        let family = input.t.node(Node::pi(nt, ty));
         input.declare(Declaration::Axiom { signature: signature(pn, family), unsafe_: false }).unwrap();
         let (pf, tf) = (input.t.constant(pn, &[]), input.t.constant(two, &[]));
         let pt = input.t.app(pf, tf);
@@ -88,7 +88,7 @@ mod tests {
         let ty = input.t.node(Node::Sort(one));
         let [nat, zero, succ, f, result] = ["Nat", "Nat.zero", "Nat.succ", "f", "result"].map(|n| input.env.name(n));
         let nt = input.t.constant(nat, &[]);
-        let st = input.t.node(Node::Pi(nt, nt));
+        let st = input.t.node(Node::pi(nt, nt));
         let signature = |name, ty| Signature { name, params: vec![], ty };
         input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
             signature: signature(nat, ty), indices: 0, unsafe_: false,
@@ -98,7 +98,7 @@ mod tests {
         let z = input.t.constant(zero, &[]);
         let value = if wide_spine {
             let mut ft = nt;
-            for _ in 0..32 { ft = input.t.node(Node::Pi(nt, ft)); }
+            for _ in 0..32 { ft = input.t.node(Node::pi(nt, ft)); }
             input.declare(Declaration::Axiom { signature: signature(f, ft), unsafe_: false })?;
             let mut value = input.t.constant(f, &[]);
             for _ in 0..32 { value = input.t.app(value, z); }

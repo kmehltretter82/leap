@@ -184,14 +184,14 @@ impl Env {
 
 fn pi(input: &mut Input, domains: &[Expr], mut body: Expr) -> Expr {
     for &dom in domains.iter().rev() {
-        body = input.node(Node::Pi(dom, body));
+        body = input.node(Node::pi(dom, body));
     }
     body
 }
 
 fn lam(input: &mut Input, domains: &[Expr], mut body: Expr) -> Expr {
     for &dom in domains.iter().rev() {
-        body = input.node(Node::Lam(dom, body));
+        body = input.node(Node::lam(dom, body));
     }
     body
 }
@@ -492,16 +492,16 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(exprs.len(), 1); exprs.push(input.node(Node::Bound(0)));
     assert_eq!(exprs.len(), 2); exprs.push(input.node(Node::Bound(1)));
     assert_eq!(exprs.len(), 3); exprs.push(input.node(Node::Sort(levels[0])));
-    assert_eq!(exprs.len(), 4); exprs.push(input.node(Node::Pi(exprs[2], exprs[3])));
-    assert_eq!(exprs.len(), 5); exprs.push(input.node(Node::Pi(exprs[1], exprs[4])));
-    assert_eq!(exprs.len(), 6); exprs.push(input.node(Node::Pi(exprs[0], exprs[5])));
+    assert_eq!(exprs.len(), 4); exprs.push(input.node(Node::pi(exprs[2], exprs[3])));
+    assert_eq!(exprs.len(), 5); exprs.push(input.node(Node::pi(exprs[1], exprs[4])));
+    assert_eq!(exprs.len(), 6); exprs.push(input.node(Node::pi(exprs[0], exprs[5])));
     assert_eq!(names.len(), 9); names.push(input.str_name(names[1], "refl"));
     assert_eq!(exprs.len(), 7); exprs.push(input.node(Node::Const(names[1], universe_args(&[levels[1]]))));
     assert_eq!(exprs.len(), 8); exprs.push(input.node(Node::App(exprs[7], exprs[2])));
     assert_eq!(exprs.len(), 9); exprs.push(input.node(Node::App(exprs[8], exprs[1])));
     assert_eq!(exprs.len(), 10); exprs.push(input.node(Node::App(exprs[9], exprs[1])));
-    assert_eq!(exprs.len(), 11); exprs.push(input.node(Node::Pi(exprs[1], exprs[10])));
-    assert_eq!(exprs.len(), 12); exprs.push(input.node(Node::Pi(exprs[0], exprs[11])));
+    assert_eq!(exprs.len(), 11); exprs.push(input.node(Node::pi(exprs[1], exprs[10])));
+    assert_eq!(exprs.len(), 12); exprs.push(input.node(Node::pi(exprs[0], exprs[11])));
     assert_eq!(names.len(), 10); names.push(input.str_name(names[1], "rec"));
     assert_eq!(names.len(), 11); names.push(input.str_name(names[0], "u"));
     assert_eq!(levels.len(), 2); levels.push(input.level(Univ::Param(names[11])));
@@ -512,8 +512,8 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(exprs.len(), 15); exprs.push(input.node(Node::App(exprs[14], exprs[2])));
     assert_eq!(exprs.len(), 16); exprs.push(input.node(Node::App(exprs[15], exprs[1])));
     assert_eq!(exprs.len(), 17); exprs.push(input.node(Node::Sort(levels[2])));
-    assert_eq!(exprs.len(), 18); exprs.push(input.node(Node::Pi(exprs[16], exprs[17])));
-    assert_eq!(exprs.len(), 19); exprs.push(input.node(Node::Pi(exprs[2], exprs[18])));
+    assert_eq!(exprs.len(), 18); exprs.push(input.node(Node::pi(exprs[16], exprs[17])));
+    assert_eq!(exprs.len(), 19); exprs.push(input.node(Node::pi(exprs[2], exprs[18])));
     assert_eq!(names.len(), 14); names.push(input.str_name(names[0], "refl"));
     assert_eq!(exprs.len(), 20); exprs.push(input.node(Node::App(exprs[1], exprs[2])));
     assert_eq!(exprs.len(), 21); exprs.push(input.node(Node::Const(names[9], universe_args(&[levels[1]]))));
@@ -527,16 +527,16 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(exprs.len(), 29); exprs.push(input.node(Node::App(exprs[28], exprs[1])));
     assert_eq!(exprs.len(), 30); exprs.push(input.node(Node::App(exprs[25], exprs[2])));
     assert_eq!(exprs.len(), 31); exprs.push(input.node(Node::App(exprs[30], exprs[1])));
-    assert_eq!(exprs.len(), 32); exprs.push(input.node(Node::Pi(exprs[29], exprs[31])));
-    assert_eq!(exprs.len(), 33); exprs.push(input.node(Node::Pi(exprs[25], exprs[32])));
-    assert_eq!(exprs.len(), 34); exprs.push(input.node(Node::Pi(exprs[24], exprs[33])));
-    assert_eq!(exprs.len(), 35); exprs.push(input.node(Node::Pi(exprs[19], exprs[34])));
-    assert_eq!(exprs.len(), 36); exprs.push(input.node(Node::Pi(exprs[1], exprs[35])));
-    assert_eq!(exprs.len(), 37); exprs.push(input.node(Node::Pi(exprs[0], exprs[36])));
-    assert_eq!(exprs.len(), 38); exprs.push(input.node(Node::Lam(exprs[24], exprs[1])));
-    assert_eq!(exprs.len(), 39); exprs.push(input.node(Node::Lam(exprs[19], exprs[38])));
-    assert_eq!(exprs.len(), 40); exprs.push(input.node(Node::Lam(exprs[1], exprs[39])));
-    assert_eq!(exprs.len(), 41); exprs.push(input.node(Node::Lam(exprs[0], exprs[40])));
+    assert_eq!(exprs.len(), 32); exprs.push(input.node(Node::pi(exprs[29], exprs[31])));
+    assert_eq!(exprs.len(), 33); exprs.push(input.node(Node::pi(exprs[25], exprs[32])));
+    assert_eq!(exprs.len(), 34); exprs.push(input.node(Node::pi(exprs[24], exprs[33])));
+    assert_eq!(exprs.len(), 35); exprs.push(input.node(Node::pi(exprs[19], exprs[34])));
+    assert_eq!(exprs.len(), 36); exprs.push(input.node(Node::pi(exprs[1], exprs[35])));
+    assert_eq!(exprs.len(), 37); exprs.push(input.node(Node::pi(exprs[0], exprs[36])));
+    assert_eq!(exprs.len(), 38); exprs.push(input.node(Node::lam(exprs[24], exprs[1])));
+    assert_eq!(exprs.len(), 39); exprs.push(input.node(Node::lam(exprs[19], exprs[38])));
+    assert_eq!(exprs.len(), 40); exprs.push(input.node(Node::lam(exprs[1], exprs[39])));
+    assert_eq!(exprs.len(), 41); exprs.push(input.node(Node::lam(exprs[0], exprs[40])));
     input.declare(Declaration::Inductive(InductiveBlock {
         params: 2,
         types: vec![Inductive {
@@ -560,8 +560,8 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(levels.len(), 3); levels.push(input.level(Univ::Succ(levels[0])));
     assert_eq!(levels.len(), 4); levels.push(input.level(Univ::Max(levels[3], levels[2])));
     assert_eq!(exprs.len(), 42); exprs.push(input.node(Node::Sort(levels[4])));
-    assert_eq!(exprs.len(), 43); exprs.push(input.node(Node::Pi(exprs[5], exprs[42])));
-    assert_eq!(exprs.len(), 44); exprs.push(input.node(Node::Pi(exprs[17], exprs[43])));
+    assert_eq!(exprs.len(), 43); exprs.push(input.node(Node::pi(exprs[5], exprs[42])));
+    assert_eq!(exprs.len(), 44); exprs.push(input.node(Node::pi(exprs[17], exprs[43])));
     input.declare(Declaration::Quotient {
         signature: Signature { name: names[15], params: vec![names[11]], ty: exprs[44] },
         kind: QuotientKind::Type,
@@ -570,9 +570,9 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(exprs.len(), 45); exprs.push(input.node(Node::Const(names[15], universe_args(&[levels[2]]))));
     assert_eq!(exprs.len(), 46); exprs.push(input.node(Node::App(exprs[45], exprs[13])));
     assert_eq!(exprs.len(), 47); exprs.push(input.node(Node::App(exprs[46], exprs[2])));
-    assert_eq!(exprs.len(), 48); exprs.push(input.node(Node::Pi(exprs[2], exprs[47])));
-    assert_eq!(exprs.len(), 49); exprs.push(input.node(Node::Pi(exprs[5], exprs[48])));
-    assert_eq!(exprs.len(), 50); exprs.push(input.node(Node::Pi(exprs[17], exprs[49])));
+    assert_eq!(exprs.len(), 48); exprs.push(input.node(Node::pi(exprs[2], exprs[47])));
+    assert_eq!(exprs.len(), 49); exprs.push(input.node(Node::pi(exprs[5], exprs[48])));
+    assert_eq!(exprs.len(), 50); exprs.push(input.node(Node::pi(exprs[17], exprs[49])));
     input.declare(Declaration::Quotient {
         signature: Signature { name: names[17], params: vec![names[11]], ty: exprs[50] },
         kind: QuotientKind::Constructor,
@@ -583,7 +583,7 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(names.len(), 20); names.push(input.str_name(names[0], "β"));
     assert_eq!(exprs.len(), 51); exprs.push(input.node(Node::Sort(levels[5])));
     assert_eq!(names.len(), 21); names.push(input.str_name(names[0], "f"));
-    assert_eq!(exprs.len(), 52); exprs.push(input.node(Node::Pi(exprs[13], exprs[2])));
+    assert_eq!(exprs.len(), 52); exprs.push(input.node(Node::pi(exprs[13], exprs[2])));
     assert_eq!(names.len(), 22); names.push(input.str_name(names[0], "b"));
     assert_eq!(exprs.len(), 53); exprs.push(input.node(Node::App(exprs[26], exprs[2])));
     assert_eq!(exprs.len(), 54); exprs.push(input.node(Node::App(exprs[53], exprs[1])));
@@ -592,17 +592,17 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(exprs.len(), 57); exprs.push(input.node(Node::App(exprs[25], exprs[13])));
     assert_eq!(exprs.len(), 58); exprs.push(input.node(Node::App(exprs[56], exprs[57])));
     assert_eq!(exprs.len(), 59); exprs.push(input.node(Node::App(exprs[58], exprs[30])));
-    assert_eq!(exprs.len(), 60); exprs.push(input.node(Node::Pi(exprs[54], exprs[59])));
-    assert_eq!(exprs.len(), 61); exprs.push(input.node(Node::Pi(exprs[26], exprs[60])));
-    assert_eq!(exprs.len(), 62); exprs.push(input.node(Node::Pi(exprs[25], exprs[61])));
+    assert_eq!(exprs.len(), 60); exprs.push(input.node(Node::pi(exprs[54], exprs[59])));
+    assert_eq!(exprs.len(), 61); exprs.push(input.node(Node::pi(exprs[26], exprs[60])));
+    assert_eq!(exprs.len(), 62); exprs.push(input.node(Node::pi(exprs[25], exprs[61])));
     assert_eq!(exprs.len(), 63); exprs.push(input.node(Node::App(exprs[45], exprs[26])));
     assert_eq!(exprs.len(), 64); exprs.push(input.node(Node::App(exprs[63], exprs[25])));
-    assert_eq!(exprs.len(), 65); exprs.push(input.node(Node::Pi(exprs[64], exprs[25])));
-    assert_eq!(exprs.len(), 66); exprs.push(input.node(Node::Pi(exprs[62], exprs[65])));
-    assert_eq!(exprs.len(), 67); exprs.push(input.node(Node::Pi(exprs[52], exprs[66])));
-    assert_eq!(exprs.len(), 68); exprs.push(input.node(Node::Pi(exprs[51], exprs[67])));
-    assert_eq!(exprs.len(), 69); exprs.push(input.node(Node::Pi(exprs[5], exprs[68])));
-    assert_eq!(exprs.len(), 70); exprs.push(input.node(Node::Pi(exprs[17], exprs[69])));
+    assert_eq!(exprs.len(), 65); exprs.push(input.node(Node::pi(exprs[64], exprs[25])));
+    assert_eq!(exprs.len(), 66); exprs.push(input.node(Node::pi(exprs[62], exprs[65])));
+    assert_eq!(exprs.len(), 67); exprs.push(input.node(Node::pi(exprs[52], exprs[66])));
+    assert_eq!(exprs.len(), 68); exprs.push(input.node(Node::pi(exprs[51], exprs[67])));
+    assert_eq!(exprs.len(), 69); exprs.push(input.node(Node::pi(exprs[5], exprs[68])));
+    assert_eq!(exprs.len(), 70); exprs.push(input.node(Node::pi(exprs[17], exprs[69])));
     input.declare(Declaration::Quotient {
         signature: Signature { name: names[18], params: vec![names[11], names[19]], ty: exprs[70] },
         kind: QuotientKind::Lift,
@@ -610,23 +610,23 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(names.len(), 23); names.push(input.str_name(names[15], "ind"));
     assert_eq!(exprs.len(), 71); exprs.push(input.node(Node::App(exprs[45], exprs[2])));
     assert_eq!(exprs.len(), 72); exprs.push(input.node(Node::App(exprs[71], exprs[1])));
-    assert_eq!(exprs.len(), 73); exprs.push(input.node(Node::Pi(exprs[72], exprs[3])));
+    assert_eq!(exprs.len(), 73); exprs.push(input.node(Node::pi(exprs[72], exprs[3])));
     assert_eq!(names.len(), 24); names.push(input.str_name(names[0], "mk"));
     assert_eq!(exprs.len(), 74); exprs.push(input.node(Node::Const(names[17], universe_args(&[levels[2]]))));
     assert_eq!(exprs.len(), 75); exprs.push(input.node(Node::App(exprs[74], exprs[25])));
     assert_eq!(exprs.len(), 76); exprs.push(input.node(Node::App(exprs[75], exprs[13])));
     assert_eq!(exprs.len(), 77); exprs.push(input.node(Node::App(exprs[76], exprs[1])));
     assert_eq!(exprs.len(), 78); exprs.push(input.node(Node::App(exprs[2], exprs[77])));
-    assert_eq!(exprs.len(), 79); exprs.push(input.node(Node::Pi(exprs[13], exprs[78])));
+    assert_eq!(exprs.len(), 79); exprs.push(input.node(Node::pi(exprs[13], exprs[78])));
     assert_eq!(names.len(), 25); names.push(input.str_name(names[0], "q"));
     assert_eq!(exprs.len(), 80); exprs.push(input.node(Node::App(exprs[45], exprs[25])));
     assert_eq!(exprs.len(), 81); exprs.push(input.node(Node::App(exprs[80], exprs[13])));
     assert_eq!(exprs.len(), 82); exprs.push(input.node(Node::App(exprs[13], exprs[1])));
-    assert_eq!(exprs.len(), 83); exprs.push(input.node(Node::Pi(exprs[81], exprs[82])));
-    assert_eq!(exprs.len(), 84); exprs.push(input.node(Node::Pi(exprs[79], exprs[83])));
-    assert_eq!(exprs.len(), 85); exprs.push(input.node(Node::Pi(exprs[73], exprs[84])));
-    assert_eq!(exprs.len(), 86); exprs.push(input.node(Node::Pi(exprs[5], exprs[85])));
-    assert_eq!(exprs.len(), 87); exprs.push(input.node(Node::Pi(exprs[17], exprs[86])));
+    assert_eq!(exprs.len(), 83); exprs.push(input.node(Node::pi(exprs[81], exprs[82])));
+    assert_eq!(exprs.len(), 84); exprs.push(input.node(Node::pi(exprs[79], exprs[83])));
+    assert_eq!(exprs.len(), 85); exprs.push(input.node(Node::pi(exprs[73], exprs[84])));
+    assert_eq!(exprs.len(), 86); exprs.push(input.node(Node::pi(exprs[5], exprs[85])));
+    assert_eq!(exprs.len(), 87); exprs.push(input.node(Node::pi(exprs[17], exprs[86])));
     input.declare(Declaration::Quotient {
         signature: Signature { name: names[23], params: vec![names[11]], ty: exprs[87] },
         kind: QuotientKind::Induction,
@@ -642,11 +642,11 @@ fn stock_438_rc1_quotient_export_trees_accepted() {
     assert_eq!(exprs.len(), 95); exprs.push(input.node(Node::App(exprs[91], exprs[94])));
     assert_eq!(exprs.len(), 96); exprs.push(input.node(Node::App(exprs[93], exprs[2])));
     assert_eq!(exprs.len(), 97); exprs.push(input.node(Node::App(exprs[95], exprs[96])));
-    assert_eq!(exprs.len(), 98); exprs.push(input.node(Node::Pi(exprs[89], exprs[97])));
-    assert_eq!(exprs.len(), 99); exprs.push(input.node(Node::Pi(exprs[13], exprs[98])));
-    assert_eq!(exprs.len(), 100); exprs.push(input.node(Node::Pi(exprs[2], exprs[99])));
-    assert_eq!(exprs.len(), 101); exprs.push(input.node(Node::Pi(exprs[5], exprs[100])));
-    assert_eq!(exprs.len(), 102); exprs.push(input.node(Node::Pi(exprs[17], exprs[101])));
+    assert_eq!(exprs.len(), 98); exprs.push(input.node(Node::pi(exprs[89], exprs[97])));
+    assert_eq!(exprs.len(), 99); exprs.push(input.node(Node::pi(exprs[13], exprs[98])));
+    assert_eq!(exprs.len(), 100); exprs.push(input.node(Node::pi(exprs[2], exprs[99])));
+    assert_eq!(exprs.len(), 101); exprs.push(input.node(Node::pi(exprs[5], exprs[100])));
+    assert_eq!(exprs.len(), 102); exprs.push(input.node(Node::pi(exprs[17], exprs[101])));
     input.declare(Declaration::Axiom {
         signature: Signature { name: names[26], params: vec![names[11]], ty: exprs[102] },
         unsafe_: false,

@@ -91,11 +91,11 @@ impl DependencyWalk<'_> {
                     self.names.push(n);
                     self.terms_todo.push(a);
                 }
-                NodeView::App(a, b) | NodeView::Pi(a, b) | NodeView::Lam(a, b) => {
+                NodeView::App(a, b) | NodeView::Pi(a, b, ..) | NodeView::Lam(a, b, ..) => {
                     self.terms_todo.push(a);
                     self.terms_todo.push(b);
                 }
-                NodeView::Let(a, b, c) => {
+                NodeView::Let(a, b, c, ..) => {
                     self.terms_todo.push(a);
                     self.terms_todo.push(b);
                     self.terms_todo.push(c);
@@ -134,11 +134,11 @@ impl DependencyWalk<'_> {
                     record_name(&mut self.names, seen_names, needed, missing, n);
                     self.terms_todo.push(a);
                 }
-                NodeView::App(a, b) | NodeView::Pi(a, b) | NodeView::Lam(a, b) => {
+                NodeView::App(a, b) | NodeView::Pi(a, b, ..) | NodeView::Lam(a, b, ..) => {
                     self.terms_todo.push(a);
                     self.terms_todo.push(b);
                 }
-                NodeView::Let(a, b, c) => {
+                NodeView::Let(a, b, c, ..) => {
                     self.terms_todo.push(a);
                     self.terms_todo.push(b);
                     self.terms_todo.push(c);

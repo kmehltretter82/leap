@@ -280,11 +280,11 @@ impl Diagnostic {
                             names.insert(n, Arc::clone(env.names().get_uncached(n as usize).as_ref()));
                         }
                     }
-                    Node::App(a, b) | Node::Lam(a, b) | Node::Pi(a, b) => {
+                    Node::App(a, b) | Node::Lam(a, b, ..) | Node::Pi(a, b, ..) => {
                         todo.push(a);
                         todo.push(b);
                     }
-                    Node::Let(a, b, c) => {
+                    Node::Let(a, b, c, ..) => {
                         todo.push(a);
                         todo.push(b);
                         todo.push(c);
@@ -456,9 +456,9 @@ impl Storage {
             Node::Sort(_) => "Sort".to_owned(),
             Node::Const(n, _) => self.names[n].to_string(),
             Node::App(a, b) => format!("({} {})", sub(*a), sub(*b)),
-            Node::Lam(a, b) => format!("(fun {} {})", sub(*a), sub(*b)),
-            Node::Pi(a, b) => format!("(Pi {} {})", sub(*a), sub(*b)),
-            Node::Let(a, b, c) => format!("(let {} := {}; {})", sub(*a), sub(*b), sub(*c)),
+            Node::Lam(a, b, ..) => format!("(fun {} {})", sub(*a), sub(*b)),
+            Node::Pi(a, b, ..) => format!("(Pi {} {})", sub(*a), sub(*b)),
+            Node::Let(a, b, c, ..) => format!("(let {} := {}; {})", sub(*a), sub(*b), sub(*c)),
             Node::Proj(n, i, a) => format!("{}.{}({})", self.names[n], i, sub(*a)),
             Node::Nat(n) => n.to_string(),
             Node::Str(s) => format!("{s:?}"),
@@ -514,11 +514,11 @@ impl Importer<'_> {
             if !ready {
                 todo.push((e, true));
                 match node {
-                    Node::App(a, b) | Node::Pi(a, b) | Node::Lam(a, b) => {
+                    Node::App(a, b) | Node::Pi(a, b, ..) | Node::Lam(a, b, ..) => {
                         todo.push((a, false));
                         todo.push((b, false));
                     }
-                    Node::Let(a, b, c) => {
+                    Node::Let(a, b, c, ..) => {
                         todo.push((a, false));
                         todo.push((b, false));
                         todo.push((c, false));
@@ -541,9 +541,9 @@ impl Importer<'_> {
                     continue;
                 }
                 Node::App(a, b) => Node::App(self.exprs[&a], self.exprs[&b]),
-                Node::Lam(a, b) => Node::Lam(self.exprs[&a], self.exprs[&b]),
-                Node::Pi(a, b) => Node::Pi(self.exprs[&a], self.exprs[&b]),
-                Node::Let(a, b, c) => Node::Let(self.exprs[&a], self.exprs[&b], self.exprs[&c]),
+                Node::Lam(a, b, name, info) => Node::Lam(self.exprs[&a], self.exprs[&b], name, info),
+                Node::Pi(a, b, name, info) => Node::Pi(self.exprs[&a], self.exprs[&b], name, info),
+                Node::Let(a, b, c, name, info) => Node::Let(self.exprs[&a], self.exprs[&b], self.exprs[&c], name, info),
                 Node::Proj(n, i, a) => Node::Proj(n, i, self.exprs[&a]),
                 n => n,
             };

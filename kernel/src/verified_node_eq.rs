@@ -24,9 +24,9 @@ pub fn fingerprint(node: &Node) -> u64 {
             hash
         }
         Node::App(a, b) => mix_hint(mix_hint(5, *a as u64), *b as u64),
-        Node::Lam(a, b) => mix_hint(mix_hint(6, *a as u64), *b as u64),
-        Node::Pi(a, b) => mix_hint(mix_hint(7, *a as u64), *b as u64),
-        Node::Let(a, v, b) => mix_hint(mix_hint(mix_hint(8, *a as u64), *v as u64), *b as u64),
+        Node::Lam(a, b, name, info) => mix_hint(mix_hint(mix_hint(mix_hint(6, *a as u64), *b as u64), u64::from(*name)), u64::from(*info)),
+        Node::Pi(a, b, name, info) => mix_hint(mix_hint(mix_hint(mix_hint(7, *a as u64), *b as u64), u64::from(*name)), u64::from(*info)),
+        Node::Let(a, v, b, name, info) => mix_hint(mix_hint(mix_hint(mix_hint(mix_hint(8, *a as u64), *v as u64), *b as u64), u64::from(*name)), u64::from(*info)),
         Node::Proj(n, i, a) => mix_hint(mix_hint(mix_hint(9, *n as u64), *i as u64), *a as u64),
         Node::Nat(n) => {
             let digits = n.to_u32_digits();
@@ -79,10 +79,10 @@ pub fn same(a: &Node, b: &Node) -> bool {
         | (Node::Free(a), Node::Free(b))
         | (Node::Sort(a), Node::Sort(b)) => a == b,
         (Node::Const(a, x), Node::Const(b, y)) => a == b && x.same(y),
-        (Node::App(a, b), Node::App(c, d))
-        | (Node::Lam(a, b), Node::Lam(c, d))
-        | (Node::Pi(a, b), Node::Pi(c, d)) => a == c && b == d,
-        (Node::Let(a, v, b), Node::Let(c, w, d)) => a == c && v == w && b == d,
+        (Node::App(a, b), Node::App(c, d)) => a == c && b == d,
+        (Node::Lam(a, b, n, i), Node::Lam(c, d, m, j))
+        | (Node::Pi(a, b, n, i), Node::Pi(c, d, m, j)) => a == c && b == d && n == m && i == j,
+        (Node::Let(a, v, b, n, i), Node::Let(c, w, d, m, j)) => a == c && v == w && b == d && n == m && i == j,
         (Node::Proj(n, i, a), Node::Proj(m, j, b)) => n == m && i == j && a == b,
         (Node::Nat(a), Node::Nat(b)) => <BigUint as PartialEq>::eq(a, b),
         (Node::ByteArray(a), Node::ByteArray(b)) => a.as_slice() == b.as_slice(),
@@ -93,8 +93,8 @@ pub fn same(a: &Node, b: &Node) -> bool {
 
 pub fn children_before(node: &Node, length: usize) -> bool {
     match node {
-        Node::App(a, b) | Node::Lam(a, b) | Node::Pi(a, b) => (*a as usize) < length && (*b as usize) < length,
-        Node::Let(a, v, b) => (*a as usize) < length && (*v as usize) < length && (*b as usize) < length,
+        Node::App(a, b) | Node::Lam(a, b, ..) | Node::Pi(a, b, ..) => (*a as usize) < length && (*b as usize) < length,
+        Node::Let(a, v, b, ..) => (*a as usize) < length && (*v as usize) < length && (*b as usize) < length,
         Node::Proj(_, _, a) => (*a as usize) < length,
         _ => true,
     }
@@ -108,9 +108,9 @@ pub fn clone_hint(node: &Node) -> Node {
         Node::Sort(i) => Node::Sort(*i),
         Node::Const(n, levels) => Node::Const(*n, levels.clone()),
         Node::App(a, b) => Node::App(*a, *b),
-        Node::Lam(a, b) => Node::Lam(*a, *b),
-        Node::Pi(a, b) => Node::Pi(*a, *b),
-        Node::Let(a, v, b) => Node::Let(*a, *v, *b),
+        Node::Lam(a, b, name, info) => Node::Lam(*a, *b, *name, *info),
+        Node::Pi(a, b, name, info) => Node::Pi(*a, *b, *name, *info),
+        Node::Let(a, v, b, name, info) => Node::Let(*a, *v, *b, *name, *info),
         Node::Proj(n, i, a) => Node::Proj(*n, *i, *a),
         Node::Nat(n) => Node::Nat(n.clone()),
         Node::Str(s) => Node::Str(s.clone()),

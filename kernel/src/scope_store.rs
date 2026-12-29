@@ -5,8 +5,8 @@ pub enum Shape {
     Bound(u32),
     Rigid(u32),
     App(u32, u32),
-    Bind(bool, u32, u32),
-    Let(u32, u32, u32),
+    Bind(bool, u32, u32, u32, u8),
+    Let(u32, u32, u32, u32, bool),
     Proj(u32, u32, u32),
 }
 

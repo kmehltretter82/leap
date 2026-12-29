@@ -84,10 +84,10 @@ impl Reader<'_> {
                 let (t, body) = (self.term(m, t), self.term(m, body));
                 m.st().pi(n, bi, t, body)
             }
-            Term::Let(b, t, v, body) => {
+            Term::Let(b, t, v, body, nd) => {
                 let (n, _) = self.binder(m, b, i as usize);
                 let (t, v, body) = (self.term(m, t), self.term(m, v), self.term(m, body));
-                m.st().mk(E::Let(n, t, v, body, false))
+                m.st().mk(E::Let(n, t, v, body, nd))
             }
             Term::Proj(s, j, y) => {
                 let y = self.term(m, y);

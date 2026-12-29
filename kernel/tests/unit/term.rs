@@ -57,17 +57,17 @@ mod tests {
     fn appending_and_freezing_preserve_active_worker_prefixes() {
         let mut t = Terms::new();
         let sort = t.import_node(Node::Sort(0));
-        let first = t.import_node(Node::Pi(sort, sort));
+        let first = t.import_node(Node::pi(sort, sort));
         t.freeze();
         let (worker, lease) = t.fork_leased();
-        let second = t.import_node(Node::Lam(sort, first));
+        let second = t.import_node(Node::lam(sort, first));
         assert_eq!(worker.node_len(), 2);
-        assert!(matches!(worker.view_node(first), NodeView::Pi(a, b) if a == sort && b == sort));
+        assert!(matches!(worker.view_node(first), NodeView::Pi(a, b, ..) if a == sort && b == sort));
         drop(worker);
         t.retire(lease);
         t.freeze();
         let (worker, lease) = t.fork_leased();
-        assert!(matches!(worker.view_node(second), NodeView::Lam(a, b) if a == sort && b == first));
+        assert!(matches!(worker.view_node(second), NodeView::Lam(a, b, ..) if a == sort && b == first));
         let checkpoint = t.checkpoint();
         let _temporary = t.node(Node::Free(40));
         t.rewind(checkpoint);
@@ -109,9 +109,40 @@ mod tests {
         }
     }
     #[test]
+    fn nested_keys_preserve_labels_through_substitution() {
+        let mut t = Terms::new();
+        let prop = t.node(Node::Sort(0));
+        let b0 = t.node(Node::Bound(0));
+        let b1 = t.node(Node::Bound(1));
+        for (a, b) in [
+            (Node::Lam(prop, b1, 1, 0), Node::Lam(prop, b1, 2, 0)),
+            (Node::Lam(prop, b1, 1, 0), Node::Lam(prop, b1, 1, 2)),
+            (Node::Pi(prop, b1, 1, 1), Node::Pi(prop, b1, 2, 1)),
+            (Node::Pi(prop, b1, 1, 1), Node::Pi(prop, b1, 1, 3)),
+            (Node::Let(prop, b0, b1, 1, false), Node::Let(prop, b0, b1, 1, true)),
+            (Node::Let(prop, b0, b1, 1, true), Node::Let(prop, b0, b1, 2, true)),
+        ] {
+            let a = t.node(a);
+            let b = t.node(b);
+            let x = t.subst(a, prop);
+            let y = t.subst(b, prop);
+            for (u, v) in [(a, b), (x, y)] {
+                assert_ne!(u, v);
+                assert!(t.same_structure(u, v));
+                assert!(t.same_prefix(u, v));
+                assert!(!t.same_nested_key(u, v));
+                assert!(!t.same_nested_key(v, u));
+            }
+        }
+    }
+
+    #[test]
     fn node_layout_stays_compact() {
         if cfg!(target_pointer_width = "64") {
-            assert_eq!(std::mem::size_of::<Node>(), 16);
+            // An unpacked let carries four handles and a flag. The resident
+            // arena node still fits in four words.
+            assert_eq!(std::mem::size_of::<Node>(), 24);
+            assert_eq!(std::mem::size_of::<crate::scope_backend::PackedNode>(), 16);
         }
     }
     #[test]
@@ -121,13 +152,13 @@ mod tests {
         let inner = terms.node(Node::Bound(1));
         let outer = terms.node(Node::Bound(2));
         let app = terms.app(outer, inner);
-        let body = terms.node(Node::Lam(sort, app));
+        let body = terms.node(Node::lam(sort, app));
         let loose = terms.node(Node::Bound(0));
         let free = terms.node(Node::Free(0));
         let result = terms.subst_many(body, &[loose, free]);
         let shifted = terms.node(Node::Bound(1));
         let app = terms.app(shifted, free);
-        let expected = terms.node(Node::Lam(sort, app));
+        let expected = terms.node(Node::lam(sort, app));
         assert_eq!(result, expected);
     }
     #[test]
@@ -135,11 +166,11 @@ mod tests {
         let mut terms = Terms::new();
         let domain = terms.node(Node::Sort(0));
         let variable = terms.node(Node::Bound(u32::MAX));
-        let body = terms.node(Node::Lam(domain, variable));
+        let body = terms.node(Node::lam(domain, variable));
         assert_eq!(terms.meta_at(variable).loose(), u64::from(u32::MAX) + 1);
         assert_eq!(terms.meta_at(body).loose(), u64::from(u32::MAX));
         let result = terms.subst_at(body, domain, u32::MAX - 1);
-        let expected = terms.node(Node::Lam(domain, domain));
+        let expected = terms.node(Node::lam(domain, domain));
         assert_eq!(result, expected);
     }
     #[test]
@@ -148,8 +179,8 @@ mod tests {
         let mut terms = Terms::new();
         let domain = terms.node(Node::Sort(0));
         let local = terms.node(Node::Free(0));
-        let inner = terms.node(Node::Lam(domain, local));
-        let outer = terms.node(Node::Lam(domain, inner));
+        let inner = terms.node(Node::lam(domain, local));
+        let outer = terms.node(Node::lam(domain, inner));
         terms.abstract_range(outer, 0, u32::MAX - 1);
     }
     #[test]

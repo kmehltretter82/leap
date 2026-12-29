@@ -41,23 +41,25 @@ pub(crate) fn same_levels(levels: &Arena<Univ>, a: &[u32], b: &[u32]) -> bool {
 
 /// Lean's structural `Expr` equality on `a` and `b`, with `same_level` on the
 /// levels of sorts and constants.
-pub(crate) fn same_key(storage: &Storage, levels: &Arena<Univ>, a: u32, b: u32) -> bool {
+pub(crate) fn same_key(storage: &Storage, levels: &Arena<Univ>, a: u32, b: u32, full: bool) -> bool {
     if a == b {
         return true;
     }
     match (storage.view_node(a), storage.view_node(b)) {
-        (NodeView::App(x, y), NodeView::App(u, v))
-        | (NodeView::Lam(x, y), NodeView::Lam(u, v))
-        | (NodeView::Pi(x, y), NodeView::Pi(u, v)) => {
-            same_key(storage, levels, x, u) && same_key(storage, levels, y, v)
+        (NodeView::App(x, y), NodeView::App(u, v)) => {
+            same_key(storage, levels, x, u, full) && same_key(storage, levels, y, v, full)
         }
-        (NodeView::Let(x, y, z), NodeView::Let(u, v, w)) => {
-            same_key(storage, levels, x, u)
-                && same_key(storage, levels, y, v)
-                && same_key(storage, levels, z, w)
+        (NodeView::Lam(x, y, n, i), NodeView::Lam(u, v, m, j))
+        | (NodeView::Pi(x, y, n, i), NodeView::Pi(u, v, m, j)) => {
+            (!full || (n == m && i == j)) && same_key(storage, levels, x, u, full) && same_key(storage, levels, y, v, full)
+        }
+        (NodeView::Let(x, y, z, n, i), NodeView::Let(u, v, w, m, j)) => {
+            (!full || (n == m && i == j)) && same_key(storage, levels, x, u, full)
+                && same_key(storage, levels, y, v, full)
+                && same_key(storage, levels, z, w, full)
         }
         (NodeView::Proj(n, i, x), NodeView::Proj(m, j, y)) => {
-            n == m && i == j && same_key(storage, levels, x, y)
+            n == m && i == j && same_key(storage, levels, x, y, full)
         }
         (NodeView::Sort(x), NodeView::Sort(y)) => same_level(levels, x, y),
         (NodeView::Const(n, empty_a), NodeView::Const(m, empty_b)) => {

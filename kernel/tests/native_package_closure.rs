@@ -31,10 +31,10 @@ fn zero_field_pprod_rejects_native_packages() {
         let family = input.env.name_map()["PProd"];
         let constructor = input.env.name_map()["PProd.mk"];
         let mut declaration = (*input.env.decls()[&constructor]).clone();
-        let Node::Pi(alpha, tail) = input.t.unpack(declaration.ty) else {
+        let Node::Pi(alpha, tail, ..) = input.t.unpack(declaration.ty) else {
             panic!("PProd.mk lacks its first parameter");
         };
-        let Node::Pi(beta, _) = input.t.unpack(tail) else {
+        let Node::Pi(beta, _, ..) = input.t.unpack(tail) else {
             panic!("PProd.mk lacks its second parameter");
         };
         let levels = input.t.param_levels(&declaration.params);
@@ -42,8 +42,8 @@ fn zero_field_pprod_rejects_native_packages() {
         let a = input.t.node(Node::Bound(1));
         let b = input.t.node(Node::Bound(0));
         let result = input.t.apps(head, &[a, b]);
-        let tail = input.t.node(Node::Pi(beta, result));
-        declaration.ty = input.t.node(Node::Pi(alpha, tail));
+        let tail = input.t.node(Node::pi(beta, result));
+        declaration.ty = input.t.node(Node::pi(alpha, tail));
         declaration.kind = env::Kind::Constructor {
             induct: family,
             params: 2,

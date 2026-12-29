@@ -144,7 +144,7 @@ mod tests {
             unsafe_: false,
         }).unwrap();
         let domain_ref = input.t.constant(domain, &[]);
-        let arity = input.t.node(Node::Pi(domain_ref, type_zero));
+        let arity = input.t.node(Node::pi(domain_ref, type_zero));
         input.declare(Declaration::Definition {
             signature: signature(alias, type_one),
             value: arity,
@@ -173,8 +173,8 @@ mod tests {
         let one = input.t.succ(0);
         let ty = input.t.node(Node::Sort(one));
         let family = input.t.constant(name, &[]);
-        let field = input.t.node(Node::Pi(family, family));
-        let ctor_ty = input.t.node(Node::Pi(field, family));
+        let field = input.t.node(Node::pi(family, family));
+        let ctor_ty = input.t.node(Node::pi(field, family));
         InductiveBlock {
             params: 0,
             types: vec![Inductive {
@@ -253,14 +253,14 @@ mod tests {
             let mut block = negative_block(&mut input, true);
             let datatype = &mut block.types[0];
             let ctor = &mut datatype.constructors[0];
-            let crate::term::NodeView::Pi(field, family) = input.t.view_node(ctor.signature.ty) else {
+            let crate::term::NodeView::Pi(field, family, ..) = input.t.view_node(ctor.signature.ty) else {
                 unreachable!()
             };
             let ty = datatype.signature.ty;
             ctor.signature.ty = if bad_result {
-                input.t.node(Node::Pi(field, ty))
+                input.t.node(Node::pi(field, ty))
             } else {
-                input.t.node(Node::Pi(ty, family))
+                input.t.node(Node::pi(ty, family))
             };
             let error = input.declare(Declaration::Inductive(block)).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
@@ -431,7 +431,7 @@ mod tests {
         let mut domains = Vec::new();
         let mut body = rule.rhs;
         for _ in 0..4 {
-            let crate::term::NodeView::Lam(a, b) = input.t.view_node(body) else {
+            let crate::term::NodeView::Lam(a, b, ..) = input.t.view_node(body) else {
                 panic!("rule binder expected");
             };
             domains.push(a);
@@ -439,23 +439,23 @@ mod tests {
         }
         let t = &mut input.t;
         let ty = t.constant(n, &[]);
-        let motive = t.node(Node::Lam(ty, sort_u));
+        let motive = t.node(Node::lam(ty, sort_u));
         let var = |t: &mut Terms, i| t.node(Node::Bound(i));
         let (n0, m3) = (var(t, 0), var(t, 3));
         let succ = t.constant(s, &[]);
         let succ_n = t.app(succ, n0);
         let minor_z = t.app(m3, succ_n);
         let ih = var(t, 0);
-        let minor_s = t.node(Node::Lam(sort_u, ih));
-        let minor_s = t.node(Node::Lam(ty, minor_s));
+        let minor_s = t.node(Node::lam(sort_u, ih));
+        let minor_s = t.node(Node::lam(ty, minor_s));
         let zero = t.constant(z, &[]);
         let r = t.constant(rec, &[large]);
         let r = t.apps(r, &[motive, minor_z, minor_s, zero]);
         let x = var(t, 0);
-        let cast = t.node(Node::Lam(r, x));
+        let cast = t.node(Node::lam(r, x));
         let mut rhs = t.app(cast, body);
         for &a in domains.iter().rev() {
-            rhs = t.node(Node::Lam(a, rhs));
+            rhs = t.node(Node::lam(a, rhs));
         }
         rule.rhs = rhs;
         let recs = [d];
@@ -602,7 +602,7 @@ mod tests {
         let type_ = input.t.node(Node::Sort(one));
         let prop = input.t.node(Node::Sort(0));
         let n = input.t.constant(inds[0].d.name, &[]);
-        let lam = input.t.node(Node::Lam(type_, prop));
+        let lam = input.t.node(Node::lam(type_, prop));
         let erased = input.t.app(lam, n);
         let mut ck = Checker::new(
             crate::limits::Config::DEFAULT,
@@ -652,7 +652,7 @@ mod tests {
         }
         /// `Type → Type`.
         fn family(&mut self) -> Expr {
-            self.input.t.node(Node::Pi(self.type_, self.type_))
+            self.input.t.node(Node::pi(self.type_, self.type_))
         }
         /// `T : Type` with `T.mk : fields T → T`; the number of its recursive fields, the induction hypotheses of
         /// `T.rec`'s minor premise.
@@ -661,7 +661,7 @@ mod tests {
             let mk = self.input.env.str_name(n, "mk");
             let t = self.input.t.constant(n, &[]);
             let fields = fields(&mut self.input, t);
-            let ty = fields.iter().rev().fold(t, |b, &f| self.input.t.node(Node::Pi(f, b)));
+            let ty = fields.iter().rev().fold(t, |b, &f| self.input.t.node(Node::pi(f, b)));
             let block = InductiveBlock {
                 params: 0,
                 types: vec![Inductive {
@@ -673,10 +673,10 @@ mod tests {
             };
             self.input.declare(Declaration::Inductive(block)).and_then(|()| self.input.flush())?;
             let rec = self.input.env.str_name(n, "rec");
-            let crate::term::NodeView::Pi(_, minors) = self.input.t.view_node(self.input.env.get(rec).unwrap().ty) else { unreachable!() };
-            let crate::term::NodeView::Pi(mut minor, _) = self.input.t.view_node(minors) else { unreachable!() };
+            let crate::term::NodeView::Pi(_, minors, ..) = self.input.t.view_node(self.input.env.get(rec).unwrap().ty) else { unreachable!() };
+            let crate::term::NodeView::Pi(mut minor, _, ..) = self.input.t.view_node(minors) else { unreachable!() };
             let mut binders = 0;
-            while let crate::term::NodeView::Pi(_, b) = self.input.t.view_node(minor) {
+            while let crate::term::NodeView::Pi(_, b, ..) = self.input.t.view_node(minor) {
                 binders += 1;
                 minor = b;
             }
@@ -689,10 +689,10 @@ mod tests {
         let mut w = Exposure::new();
         // `Ignore _ := A` and `Id X := X`: `Ignore (T p)` is ordinary and `Id T` recursive, by δβ.
         let family = w.family();
-        let ignore_value = w.input.t.node(Node::Lam(w.type_, w.a));
+        let ignore_value = w.input.t.node(Node::lam(w.type_, w.a));
         let ignore = w.def("Ignore", &[], family, ignore_value);
         let x = w.input.t.node(Node::Bound(0));
-        let id_value = w.input.t.node(Node::Lam(w.type_, x));
+        let id_value = w.input.t.node(Node::lam(w.type_, x));
         let id = w.def("Id", &[], family, id_value);
         let ignored = w.block("I", |input, t| {
             let ignore = input.t.constant(ignore, &[]);
@@ -708,16 +708,16 @@ mod tests {
         let (type_, a) = (w.type_, w.a);
         let beta = w.block("K", |input, t| {
             let x = input.t.node(Node::Bound(0));
-            let lam = input.t.node(Node::Lam(type_, x));
+            let lam = input.t.node(Node::lam(type_, x));
             vec![input.t.app(lam, t), a]
         });
         assert_eq!(beta.unwrap(), 1);
         // `outParam.{u} α := α`, a gadget unfolded by δ and one β.
         let u = w.input.env.name("u");
         let sort_u = { let p = w.input.t.param_levels(&[u])[0]; w.input.t.node(Node::Sort(p)) };
-        let gadget_ty = w.input.t.node(Node::Pi(sort_u, sort_u));
+        let gadget_ty = w.input.t.node(Node::pi(sort_u, sort_u));
         let x = w.input.t.node(Node::Bound(0));
-        let gadget_value = w.input.t.node(Node::Lam(sort_u, x));
+        let gadget_value = w.input.t.node(Node::lam(sort_u, x));
         let out = w.def("outParam", &[u], gadget_ty, gadget_value);
         let annotated = w.block("L", |input, t| {
             let one = input.t.succ(0);
@@ -734,10 +734,10 @@ mod tests {
         let family = w.family();
         let (type_, a) = (w.type_, w.a);
         let x = w.input.t.node(Node::Bound(0));
-        let domain = w.input.t.node(Node::Let(type_, x, a));
+        let domain = w.input.t.node(Node::let_(type_, x, a));
         let x = w.input.t.node(Node::Bound(1));
-        let body = w.input.t.node(Node::Pi(domain, x));
-        let value = w.input.t.node(Node::Lam(type_, body));
+        let body = w.input.t.node(Node::pi(domain, x));
+        let value = w.input.t.node(Node::lam(type_, body));
         let wrap = w.def("Wrap", &[], family, value);
         let error = w.block("T", |input, t| {
             let wrap = input.t.constant(wrap, &[]);
@@ -770,11 +770,11 @@ mod tests {
         let two = { let one = w.input.t.succ(0); w.input.t.succ(one) };
         let rec = w.input.env.str_name(b, "rec");
         let rec = w.input.t.constant(rec, &[two]);
-        let motive = w.input.t.node(Node::Lam(bty, type_));
+        let motive = w.input.t.node(Node::lam(bty, type_));
         let x = w.input.t.node(Node::Bound(0));
         let major = w.input.t.constant(bt, &[]);
         let body = w.input.t.apps(rec, &[motive, x, a, major]);
-        let value = w.input.t.node(Node::Lam(type_, body));
+        let value = w.input.t.node(Node::lam(type_, body));
         let r = w.def("R", &[], family, value);
         let error = w.block("T", |input, t| {
             let r = input.t.constant(r, &[]);
@@ -798,7 +798,7 @@ mod tests {
         );
         let ty = ck.en.t.constant(inds[0].d.name, &[]);
         let prop = ck.en.t.node(Node::Sort(0));
-        let rty = ck.en.t.node(Node::Pi(prop, prop));
+        let rty = ck.en.t.node(Node::pi(prop, prop));
         let r = ck.local(rty, None, None);
         let p = ck.local(prop, None, None);
         let earlier = [r];
@@ -806,8 +806,8 @@ mod tests {
         // An ordinary field `r p`, a recursive field `r p → N`, and an
         // ordinary field `(fun _ => Prop) r`, which reduces to `Prop`.
         let uses_r = ck.en.t.app(r, p);
-        let domain = ck.en.t.node(Node::Pi(uses_r, ty));
-        let constant = ck.en.t.node(Node::Lam(rty, prop));
+        let domain = ck.en.t.node(Node::pi(uses_r, ty));
+        let constant = ck.en.t.node(Node::lam(rty, prop));
         let reduced = ck.en.t.app(constant, r);
         for (field, recursive) in [(uses_r, false), (domain, true)] {
             assert_eq!(positive(&mut ck, field, &inds, &[], &[], &[], Vec::new(), (0, 0)).unwrap().is_some(), recursive);
@@ -856,7 +856,7 @@ mod tests {
                     has_large_elim: true,
                 };
                 let family = input.t.constant(nm, &[]);
-                let field = input.t.node(Node::Pi(literal, prop));
+                let field = input.t.node(Node::pi(literal, prop));
                 let indexed = input.t.app(family, literal);
                 let mut ck = Checker::new(
                     crate::limits::Config::DEFAULT,
@@ -895,8 +895,8 @@ mod tests {
             let u = input.env.name("u");
             let ul = input.t.level(Univ::Param(u));
             let sort_u = input.t.node(Node::Sort(ul));
-            let tail = input.t.node(Node::Pi(sort_u, sort_u));
-            let ty = input.t.node(Node::Pi(sort_u, tail));
+            let tail = input.t.node(Node::pi(sort_u, sort_u));
+            let ty = input.t.node(Node::pi(sort_u, tail));
             let c = input.env.name("C");
             input.declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -924,7 +924,7 @@ mod tests {
             let cc = input.t.constant(c, &[one]);
             let prop = input.t.node(Node::Sort(0));
             let field = input.t.apps(cc, &[tc, prop]);
-            let ctor_ty = input.t.node(Node::Pi(field, tc));
+            let ctor_ty = input.t.node(Node::pi(field, tc));
             let ctor = input.env.name("T.mk");
             let checked = input.declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
@@ -962,14 +962,14 @@ mod tests {
         let ty = input.t.node(Node::Sort(one));
         let l = input.env.name("L");
         let lc = input.t.constant(l, &[]);
-        let former = input.t.node(Node::Pi(ty, ty));
+        let former = input.t.node(Node::pi(ty, ty));
         let var = |t: &mut Terms, i| t.node(Node::Bound(i));
         let (a0, a1, a2) = (var(&mut input.t, 0), var(&mut input.t, 1), var(&mut input.t, 2));
         let (l_a0, l_a1, l_a2) = (input.t.app(lc, a0), input.t.app(lc, a1), input.t.app(lc, a2));
-        let nil = input.t.node(Node::Pi(ty, l_a0));
-        let cons_tail = input.t.node(Node::Pi(l_a1, l_a2));
-        let cons_fields = input.t.node(Node::Pi(a0, cons_tail));
-        let cons = input.t.node(Node::Pi(ty, cons_fields));
+        let nil = input.t.node(Node::pi(ty, l_a0));
+        let cons_tail = input.t.node(Node::pi(l_a1, l_a2));
+        let cons_fields = input.t.node(Node::pi(a0, cons_tail));
+        let cons = input.t.node(Node::pi(ty, cons_fields));
         let ctor = |input: &mut Input, name: &str, ty, fields| Constructor {
             signature: Signature { name: input.env.name(name), params: vec![], ty },
             fields,
@@ -989,7 +989,7 @@ mod tests {
         let tree = input.env.name("Tree");
         let tc = input.t.constant(tree, &[]);
         let l_tree = input.t.app(lc, tc);
-        let node = input.t.node(Node::Pi(l_tree, tc));
+        let node = input.t.node(Node::pi(l_tree, tc));
         let constructors = vec![ctor(&mut input, "Tree.node", node, 1)];
         input.declare(Declaration::Inductive(InductiveBlock {
             params: 0,
@@ -1018,7 +1018,7 @@ mod tests {
             has_eta: false,
             has_large_elim: true,
         };
-        let big = input.t.node(Node::Pi(ty, tc));
+        let big = input.t.node(Node::pi(ty, tc));
         let original = |ty| Ctor {
             d: Decl { name: node_name, params: vec![], ty, kind: Kind::Axiom, unsafe_: false, partial: false, identity: None },
             induct: tree,
@@ -1041,7 +1041,10 @@ mod tests {
     /// The nested count of `T.{ps} | mk : PC.{a} T → PC.{b} T → T`, where
     /// `PC.{u} (α : Type) : Type | mk : α → PC α` and `keys` gives `a` and `b`
     /// from `ps`'s levels.
-    fn nested_level_keys(ps: &[&str], keys: fn(&mut Terms, &[Level]) -> (Level, Level)) -> usize {
+    fn nested_key_count(
+        ps: &[&str],
+        keys: impl FnOnce(&mut Input, &[Level], Expr) -> ((Level, Expr), (Level, Expr)),
+    ) -> usize {
         let mut input = Input::new(NonZeroUsize::MIN);
         let one = input.t.succ(0);
         let ty = input.t.node(Node::Sort(one));
@@ -1049,13 +1052,13 @@ mod tests {
         let pc_mk = input.env.str_name(pc, "mk");
         let u = input.env.name("u");
         let ul = input.t.level(Univ::Param(u));
-        let pc_ty = input.t.node(Node::Pi(ty, ty));
+        let pc_ty = input.t.node(Node::pi(ty, ty));
         let pc_u = input.t.constant(pc, &[ul]);
         let alpha = input.t.node(Node::Bound(1));
         let pc_alpha = input.t.app(pc_u, alpha);
         let field = input.t.node(Node::Bound(0));
-        let pc_mk_ty = input.t.node(Node::Pi(field, pc_alpha));
-        let pc_mk_ty = input.t.node(Node::Pi(ty, pc_mk_ty));
+        let pc_mk_ty = input.t.node(Node::pi(field, pc_alpha));
+        let pc_mk_ty = input.t.node(Node::pi(ty, pc_mk_ty));
         let block = InductiveBlock {
             params: 1,
             types: vec![Inductive {
@@ -1076,14 +1079,14 @@ mod tests {
         let t_mk = input.env.str_name(t, "mk");
         let ps: Vec<Name> = ps.iter().map(|p| input.env.name(p)).collect();
         let pls = input.t.param_levels(&ps);
-        let (a, b) = keys(&mut input.t, &pls);
         let tt = input.t.constant(t, &pls);
+        let ((a, x), (b, y)) = keys(&mut input, &pls, tt);
         let pca = input.t.constant(pc, &[a]);
-        let pca = input.t.app(pca, tt);
+        let pca = input.t.app(pca, x);
         let pcb = input.t.constant(pc, &[b]);
-        let pcb = input.t.app(pcb, tt);
-        let mk_ty = input.t.node(Node::Pi(pcb, tt));
-        let mk_ty = input.t.node(Node::Pi(pca, mk_ty));
+        let pcb = input.t.app(pcb, y);
+        let mk_ty = input.t.node(Node::pi(pcb, tt));
+        let mk_ty = input.t.node(Node::pi(pca, mk_ty));
         let block = InductiveBlock {
             params: 0,
             types: vec![Inductive {
@@ -1108,17 +1111,44 @@ mod tests {
     #[test]
     fn nested_keys_compare_levels_by_structure() {
         // Two handles that both read `succ zero`: one key, one auxiliary group.
-        let count = nested_level_keys(&[], |t, _| {
+        let count = nested_key_count(&[], |input, _, tt| {
+            let t = &mut input.t;
             let a = t.succ(0);
             t.u.levels.push(Univ::Succ(0));
             let b = (t.u.levels.len() - 1) as Level;
             assert_ne!(a, b);
-            (a, b)
+            ((a, tt), (b, tt))
         });
         assert_eq!(count, 1);
         // `max u v` and `max v u` are different keys.
-        let count = nested_level_keys(&["u", "v"], |t, ps| (t.max(ps[0], ps[1]), t.max(ps[1], ps[0])));
+        let count = nested_key_count(&["u", "v"], |input, ps, tt| {
+            ((input.t.max(ps[0], ps[1]), tt), (input.t.max(ps[1], ps[0]), tt))
+        });
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn nested_families_split_on_binder_annotations_in_both_orders() {
+        for reverse in [false, true] {
+            for case in 0..4 {
+                let count = nested_key_count(&[], |input, _, tt| {
+                    let x = input.env.name("x");
+                    let y = input.env.name("y");
+                    let one = input.t.succ(0);
+                    let ty = input.node(Node::Sort(one));
+                    let prop = input.node(Node::Sort(0));
+                    let (a, b) = match case {
+                        0 => (Node::Pi(prop, tt, x, 0), Node::Pi(prop, tt, x, 1)),
+                        1 => (Node::Pi(prop, tt, x, 0), Node::Pi(prop, tt, y, 0)),
+                        2 => (Node::Let(ty, prop, tt, x, false), Node::Let(ty, prop, tt, x, true)),
+                        _ => (Node::Let(ty, prop, tt, x, true), Node::Let(ty, prop, tt, x, true)),
+                    };
+                    let (a, b) = if reverse { (b, a) } else { (a, b) };
+                    ((one, input.node(a)), (one, input.node(b)))
+                });
+                assert_eq!(count, if case == 3 { 1 } else { 2 }, "case {case}, reverse {reverse}");
+            }
+        }
     }
 
     #[test]
@@ -1279,7 +1309,7 @@ mod tests {
             let prop = input.t.node(Node::Sort(0));
             let q_const = input.t.constant(q, &[]);
             let p_const = input.t.constant(p, &[]);
-            let ctor_ty = input.t.node(Node::Pi(q_const, p_const));
+            let ctor_ty = input.t.node(Node::pi(q_const, p_const));
             let block = InductiveBlock {
                 params: 0,
                 types: vec![Inductive {
@@ -1370,7 +1400,7 @@ mod group_order_tests {
                 K::Arrow(a, b) => {
                     let a = self.kind(a);
                     let b = self.kind(b);
-                    self.input.t.node(Node::Pi(a, b))
+                    self.input.t.node(Node::pi(a, b))
                 }
             }
         }
@@ -1400,13 +1430,13 @@ mod group_order_tests {
             }
             for (j, f) in fields.iter().enumerate().rev() {
                 let d = self.term(f, np + j as u32);
-                cty = self.input.t.node(Node::Pi(d, cty));
+                cty = self.input.t.node(Node::pi(d, cty));
             }
             let mut ity = self.ty;
             for p in params.iter().rev() {
                 let k = self.kind(p);
-                cty = self.input.t.node(Node::Pi(k, cty));
-                ity = self.input.t.node(Node::Pi(k, ity));
+                cty = self.input.t.node(Node::pi(k, cty));
+                ity = self.input.t.node(Node::pi(k, ity));
             }
             InductiveBlock {
                 params: np,
@@ -1519,10 +1549,10 @@ mod group_order_tests {
                 let rec = w.input.env.get(w.input.env.name_map()["Tree.rec"]).unwrap();
                 assert!(rec.params.is_empty());
                 assert!(matches!(&rec.kind, Kind::Recursor { rules, .. } if rules.is_empty()));
-                let crate::term::NodeView::Pi(motive, _) = w.input.t.view_node(rec.ty) else {
+                let crate::term::NodeView::Pi(motive, _, ..) = w.input.t.view_node(rec.ty) else {
                     panic!("expected a motive");
                 };
-                let crate::term::NodeView::Pi(_, target) = w.input.t.view_node(motive) else {
+                let crate::term::NodeView::Pi(_, target, ..) = w.input.t.view_node(motive) else {
                     panic!("expected a motive over Tree");
                 };
                 assert!(matches!(w.input.t.view_node(target), crate::term::NodeView::Sort(0)));
@@ -1644,13 +1674,13 @@ mod group_order_tests {
         let mk = input.env.str_name(nn, "mk");
         let ps: Vec<Name> = ups.iter().map(|p| input.env.name(p)).collect();
         let pls = input.t.param_levels(&ps);
-        let ity = input.t.node(Node::Pi(ty, ty));
+        let ity = input.t.node(Node::pi(ty, ty));
         let f = field(input, &pls);
         let head = input.t.constant(nn, &pls);
         let a1 = input.t.node(Node::Bound(1));
         let res = input.t.app(head, a1);
-        let cty = input.t.node(Node::Pi(f, res));
-        let cty = input.t.node(Node::Pi(ty, cty));
+        let cty = input.t.node(Node::pi(f, res));
+        let cty = input.t.node(Node::pi(ty, cty));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -1678,7 +1708,7 @@ mod group_order_tests {
         let fs = fields(input, tt, &pls);
         let mut cty = tt;
         for &f in fs.iter().rev() {
-            cty = input.t.node(Node::Pi(f, cty));
+            cty = input.t.node(Node::pi(f, cty));
         }
         input
             .declare(Declaration::Inductive(InductiveBlock {
@@ -1757,10 +1787,10 @@ mod group_order_tests {
         let f2 = applied(&mut input, "PC", &[ul], a1);
         let a2 = input.t.node(Node::Bound(2));
         let res = applied(&mut input, "D", &[ul], a2);
-        let cty = input.t.node(Node::Pi(f2, res));
-        let cty = input.t.node(Node::Pi(f1, cty));
-        let cty = input.t.node(Node::Pi(ty, cty));
-        let ity = input.t.node(Node::Pi(ty, ty));
+        let cty = input.t.node(Node::pi(f2, res));
+        let cty = input.t.node(Node::pi(f1, cty));
+        let cty = input.t.node(Node::pi(ty, cty));
+        let ity = input.t.node(Node::pi(ty, ty));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -1876,11 +1906,11 @@ mod group_order_tests {
         let lp_b0 = input.t.app(lp_c, b0);
         let lp_b1 = input.t.app(lp_c, b1);
         let lp_b2 = input.t.app(lp_c, b2);
-        let ity = input.t.node(Node::Pi(prop, prop));
-        let nil_ty = input.t.node(Node::Pi(prop, lp_b0));
-        let cons_ty = input.t.node(Node::Pi(lp_b1, lp_b2));
-        let cons_ty = input.t.node(Node::Pi(b0, cons_ty));
-        let cons_ty = input.t.node(Node::Pi(prop, cons_ty));
+        let ity = input.t.node(Node::pi(prop, prop));
+        let nil_ty = input.t.node(Node::pi(prop, lp_b0));
+        let cons_ty = input.t.node(Node::pi(lp_b1, lp_b2));
+        let cons_ty = input.t.node(Node::pi(b0, cons_ty));
+        let cons_ty = input.t.node(Node::pi(prop, cons_ty));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -1921,10 +1951,10 @@ mod group_order_tests {
             let wc = input.t.constant(w, &[]);
             children = input.t.app(wc, children);
         }
-        let ity = input.t.node(Node::Pi(prop, prop));
-        let node_ty = input.t.node(Node::Pi(children, rp_b2));
-        let node_ty = input.t.node(Node::Pi(b0, node_ty));
-        let node_ty = input.t.node(Node::Pi(prop, node_ty));
+        let ity = input.t.node(Node::pi(prop, prop));
+        let node_ty = input.t.node(Node::pi(children, rp_b2));
+        let node_ty = input.t.node(Node::pi(b0, node_ty));
+        let node_ty = input.t.node(Node::pi(prop, node_ty));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -1962,7 +1992,7 @@ mod group_order_tests {
         let p_c = input.t.constant(p, &[]);
         let rp_c = input.t.constant(rp, &[]);
         let rp_p = input.t.app(rp_c, p_c);
-        let mk_ty = input.t.node(Node::Pi(rp_p, p_c));
+        let mk_ty = input.t.node(Node::pi(rp_p, p_c));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
@@ -1998,8 +2028,8 @@ mod group_order_tests {
         let rlp_c = input.t.constant(rlp, &[]);
         let rlp_tlp = input.t.app(rlp_c, tlp_c);
         let plf_rlp_tlp = input.t.app(plf_c, rlp_tlp);
-        let mk_ty = input.t.node(Node::Pi(rlp_tlp, tlp_c));
-        let mk_ty = input.t.node(Node::Pi(plf_rlp_tlp, mk_ty));
+        let mk_ty = input.t.node(Node::pi(rlp_tlp, tlp_c));
+        let mk_ty = input.t.node(Node::pi(plf_rlp_tlp, mk_ty));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
@@ -2031,8 +2061,8 @@ mod group_order_tests {
         let lp = declare_prop_list(&mut input, "LP");
         let id_prop = input.env.name("IdProp");
         let b0 = input.t.node(Node::Bound(0));
-        let id_ty = input.t.node(Node::Pi(prop, prop));
-        let id_val = input.t.node(Node::Lam(prop, b0));
+        let id_ty = input.t.node(Node::pi(prop, prop));
+        let id_val = input.t.node(Node::lam(prop, b0));
         input
             .declare(Declaration::Definition {
                 signature: Signature { name: id_prop, params: vec![], ty: id_ty },
@@ -2050,7 +2080,7 @@ mod group_order_tests {
         let p_c = input.t.constant(p, &[]);
         let rp_c = input.t.constant(rp, &[]);
         let rp_p = input.t.app(rp_c, p_c);
-        let mk_ty = input.t.node(Node::Pi(rp_p, p_c));
+        let mk_ty = input.t.node(Node::pi(rp_p, p_c));
         let err = input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
@@ -2089,12 +2119,12 @@ mod group_order_tests {
         // Declare container `Box (α : Type) : Type` (1 param) and `Pair (α β : Type) : Type` (2 params).
         let box_n = input.env.name("Box");
         let box_mk = input.env.str_name(box_n, "mk");
-        let box_ty = input.t.node(Node::Pi(type0, type0));
+        let box_ty = input.t.node(Node::pi(type0, type0));
         let box_c = input.t.constant(box_n, &[]);
         let box_b0 = input.t.app(box_c, b0);
         let box_b1 = input.t.app(box_c, b1);
-        let box_mk_inner = input.t.node(Node::Pi(b0, box_b1));
-        let box_mk_ty = input.t.node(Node::Pi(type0, box_mk_inner));
+        let box_mk_inner = input.t.node(Node::pi(b0, box_b1));
+        let box_mk_ty = input.t.node(Node::pi(type0, box_mk_inner));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -2114,16 +2144,16 @@ mod group_order_tests {
 
         let pair_n = input.env.name("Pair");
         let pair_mk = input.env.str_name(pair_n, "mk");
-        let pair_ty_inner = input.t.node(Node::Pi(type0, type0));
-        let pair_ty = input.t.node(Node::Pi(type0, pair_ty_inner));
+        let pair_ty_inner = input.t.node(Node::pi(type0, type0));
+        let pair_ty = input.t.node(Node::pi(type0, pair_ty_inner));
         let pair_c = input.t.constant(pair_n, &[]);
         let b2 = input.t.node(Node::Bound(2));
         let b3 = input.t.node(Node::Bound(3));
         let pair_ret = input.t.apps(pair_c, &[b3, b2]);
-        let pair_mk_3 = input.t.node(Node::Pi(b1, pair_ret));
-        let pair_mk_2 = input.t.node(Node::Pi(b1, pair_mk_3));
-        let pair_mk_1 = input.t.node(Node::Pi(type0, pair_mk_2));
-        let pair_mk_ty = input.t.node(Node::Pi(type0, pair_mk_1));
+        let pair_mk_3 = input.t.node(Node::pi(b1, pair_ret));
+        let pair_mk_2 = input.t.node(Node::pi(b1, pair_mk_3));
+        let pair_mk_1 = input.t.node(Node::pi(type0, pair_mk_2));
+        let pair_mk_ty = input.t.node(Node::pi(type0, pair_mk_1));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 2,
@@ -2191,29 +2221,29 @@ mod group_order_tests {
 
         // Ordinary recursive inductive with `Box α` (mentions param, not `T`) and direct `T α` field -> false.
         let t_b2 = input.t.app(t_c, b2);
-        let ord_2 = input.t.node(Node::Pi(t_b1, t_b2));
-        let ord_1 = input.t.node(Node::Pi(box_b0, ord_2));
-        let ord_ctor_ty = input.t.node(Node::Pi(type0, ord_1));
+        let ord_2 = input.t.node(Node::pi(t_b1, t_b2));
+        let ord_1 = input.t.node(Node::pi(box_b0, ord_2));
+        let ord_ctor_ty = input.t.node(Node::pi(type0, ord_1));
         let (inds, ctors) = make_block(box_ty, 1, 0, ord_ctor_ty);
         assert!(!may_have_nested(&input, &inds, &ctors, &BlockRecords::Generated));
 
         // Nested in 1-param container `Box (T α)` -> true.
         let box_t = input.t.app(box_c, t_b0);
-        let nested_box_inner = input.t.node(Node::Pi(box_t, t_b1));
-        let nested_box_ty = input.t.node(Node::Pi(type0, nested_box_inner));
+        let nested_box_inner = input.t.node(Node::pi(box_t, t_b1));
+        let nested_box_ty = input.t.node(Node::pi(type0, nested_box_inner));
         let (inds, ctors) = make_block(box_ty, 1, 0, nested_box_ty);
         assert!(may_have_nested(&input, &inds, &ctors, &BlockRecords::Generated));
 
         // Nested in first or second param of 2-param container `Pair (T α) α` and `Pair α (T α)` -> true.
         let pair_first = input.t.apps(pair_c, &[t_b0, b0]);
-        let ctor_first_inner = input.t.node(Node::Pi(pair_first, t_b1));
-        let ctor_first = input.t.node(Node::Pi(type0, ctor_first_inner));
+        let ctor_first_inner = input.t.node(Node::pi(pair_first, t_b1));
+        let ctor_first = input.t.node(Node::pi(type0, ctor_first_inner));
         let (inds, ctors) = make_block(box_ty, 1, 0, ctor_first);
         assert!(may_have_nested(&input, &inds, &ctors, &BlockRecords::Generated));
 
         let pair_second = input.t.apps(pair_c, &[b0, t_b0]);
-        let ctor_second_inner = input.t.node(Node::Pi(pair_second, t_b1));
-        let ctor_second = input.t.node(Node::Pi(type0, ctor_second_inner));
+        let ctor_second_inner = input.t.node(Node::pi(pair_second, t_b1));
+        let ctor_second = input.t.node(Node::pi(type0, ctor_second_inner));
         let (inds, ctors) = make_block(box_ty, 1, 0, ctor_second);
         assert!(may_have_nested(&input, &inds, &ctors, &BlockRecords::Generated));
 
@@ -2265,7 +2295,7 @@ mod group_order_tests {
         let d_mk = input.env.str_name(d_n, "mk");
         let d_rec = input.env.str_name(d_n, "rec");
         let d_c = input.t.constant(d_n, &[]);
-        let mk_ty = input.t.node(Node::Pi(mid_c, d_c));
+        let mk_ty = input.t.node(Node::pi(mid_c, d_c));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
@@ -2480,10 +2510,10 @@ mod group_order_tests {
         assert_eq!(gen_before, gen_after, "non-spelling Foo must leave context.generation unchanged");
 
         // Reuse the EXACT SAME `checks` store returned by `generate_inner` (same generation).
-        let lhs_inner = input.t.node(Node::Lam(foo_c, b1));
-        let lhs = input.t.node(Node::Lam(foo_c, lhs_inner));
-        let rhs_inner = input.t.node(Node::Lam(foo_c, b0));
-        let rhs = input.t.node(Node::Lam(foo_c, rhs_inner));
+        let lhs_inner = input.t.node(Node::lam(foo_c, b1));
+        let lhs = input.t.node(Node::lam(foo_c, lhs_inner));
+        let rhs_inner = input.t.node(Node::lam(foo_c, b0));
+        let rhs = input.t.node(Node::lam(foo_c, rhs_inner));
         let context = input.context();
         let store = input.stage_store(&mut checks, &context);
         let mut ck = Checker::new(
@@ -2521,9 +2551,9 @@ mod group_order_tests {
         let foo_c = input.t.constant(foo, &[]);
         // Field type `((fun (_ : Type) => Prop) Foo)` reduces to `Prop : Type 0` while evaluating
         // temporary axiom `Foo` directly into `checks`.
-        let const_prop = input.t.node(Node::Lam(type0, prop));
+        let const_prop = input.t.node(Node::lam(type0, prop));
         let field_ty = input.t.node(Node::App(const_prop, foo_c));
-        let ctor_ty = input.t.node(Node::Pi(field_ty, foo_c));
+        let ctor_ty = input.t.node(Node::pi(field_ty, foo_c));
 
         let ind = Ind {
             d: Decl {

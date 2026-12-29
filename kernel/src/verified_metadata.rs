@@ -12,9 +12,9 @@ pub fn shape(node: &Node, key: u32) -> crate::scope_store::Shape {
     match node {
         Node::Bound(i) => Shape::Bound(*i),
         Node::App(a, b) => Shape::App(*a, *b),
-        Node::Lam(a, b) => Shape::Bind(true, *a, *b),
-        Node::Pi(a, b) => Shape::Bind(false, *a, *b),
-        Node::Let(a, v, b) => Shape::Let(*a, *v, *b),
+        Node::Lam(a, b, name, info) => Shape::Bind(true, *a, *b, *name, *info),
+        Node::Pi(a, b, name, info) => Shape::Bind(false, *a, *b, *name, *info),
+        Node::Let(a, v, b, name, info) => Shape::Let(*a, *v, *b, *name, *info),
         Node::Proj(n, i, a) => Shape::Proj(*n, *i, *a),
         _ => Shape::Rigid(key),
     }

@@ -2,8 +2,7 @@
 //! (`leap_kernel::declaration`): interned into a kernel `Input` with its own constructors, so that nothing is written
 //! out and read back. Two memos map ours to the kernel's handles: a lasting one for what outlives a declaration
 //! (names, and the levels and terms `is_lasting` holds), and the declaration's own, cleared at [`ToKernel::reset`].
-//! The kernel's terms leave out binder names and kinds and
-//! `let`'s non-dependence flag; metadata, free and meta variables never reach it. Lasting entries are logged, so
+//! Metadata, free and meta variables never reach the kernel. Lasting entries are logged, so
 //! that a rollback of the kernel's input to a checkpoint drops the ones made after it, whose handles it voids.
 use crate::env::{Const, Hints, Block, Kind, Store};
 use crate::expr::{E, Expr};
@@ -58,15 +57,6 @@ impl ExprPages {
         self.0[off >> 10].as_mut().unwrap()[off & 1023] = Self::EMPTY;
     }
 
-    fn record_binders(&self, base: u32, ours: &mut FxHashMap<kt::Expr, Expr>) {
-        for (i, page) in self.0.iter().enumerate() {
-            for (j, &h) in page.iter().flat_map(|p| p.iter().enumerate()) {
-                if h != Self::EMPTY {
-                    ours.entry(h).or_insert(Expr(base + (i * 1024 + j) as u32));
-                }
-            }
-        }
-    }
 }
 
 /// Split base and persisted segments so persisted IDs never allocate an 8 MiB gap table.
@@ -347,24 +337,24 @@ impl ToKernel {
                 view = vf | va;
                 Node::App(hf, ha)
             }
-            E::Lam(_, _, t, b) => {
+            E::Lam(n, bi, t, b) => {
                 let (ht, vt) = self.expr_rec(st, k, t, depth + 1);
                 let (hb, vb) = self.expr_rec(st, k, b, depth + 1);
                 view = vt | vb;
-                Node::Lam(ht, hb)
+                Node::Lam(ht, hb, self.name(st, k, n), bi.code())
             }
-            E::Pi(_, _, t, b) => {
+            E::Pi(n, bi, t, b) => {
                 let (ht, vt) = self.expr_rec(st, k, t, depth + 1);
                 let (hb, vb) = self.expr_rec(st, k, b, depth + 1);
                 view = vt | vb;
-                Node::Pi(ht, hb)
+                Node::Pi(ht, hb, self.name(st, k, n), bi.code())
             }
-            E::Let(_, t, v, b, _) => {
+            E::Let(n, t, v, b, nd) => {
                 let (ht, vt) = self.expr_rec(st, k, t, depth + 1);
                 let (hv, vv) = self.expr_rec(st, k, v, depth + 1);
                 let (hb, vb) = self.expr_rec(st, k, b, depth + 1);
                 view = vt | vv | vb;
-                Node::Let(ht, hv, hb)
+                Node::Let(ht, hv, hb, self.name(st, k, n), nd)
             }
             E::MData(_, y) => {
                 let (hy, vy) = self.expr_rec(st, k, y, depth + 1);
@@ -439,13 +429,13 @@ impl ToKernel {
                         }
                     }
                 }
-                E::Lam(_, _, t, b) => {
+                E::Lam(n, bi, t, b) => {
                     match (self.get(st, t), self.get(st, b)) {
                         (Some(ht), Some(hb)) => {
                             if !self.view_terms.is_empty() {
                                 view = self.view_terms.contains(&t) || self.view_terms.contains(&b);
                             }
-                            Node::Lam(ht, hb)
+                            Node::Lam(ht, hb, self.name(st, k, n), bi.code())
                         }
                         (ht, hb) => {
                             stack.push((x, true));
@@ -455,13 +445,13 @@ impl ToKernel {
                         }
                     }
                 }
-                E::Pi(_, _, t, b) => {
+                E::Pi(n, bi, t, b) => {
                     match (self.get(st, t), self.get(st, b)) {
                         (Some(ht), Some(hb)) => {
                             if !self.view_terms.is_empty() {
                                 view = self.view_terms.contains(&t) || self.view_terms.contains(&b);
                             }
-                            Node::Pi(ht, hb)
+                            Node::Pi(ht, hb, self.name(st, k, n), bi.code())
                         }
                         (ht, hb) => {
                             stack.push((x, true));
@@ -471,13 +461,13 @@ impl ToKernel {
                         }
                     }
                 }
-                E::Let(_, t, v, b, _) => {
+                E::Let(n, t, v, b, nd) => {
                     match (self.get(st, t), self.get(st, v), self.get(st, b)) {
                         (Some(ht), Some(hv), Some(hb)) => {
                             if !self.view_terms.is_empty() {
                                 view = self.view_terms.contains(&t) || self.view_terms.contains(&v) || self.view_terms.contains(&b);
                             }
-                            Node::Let(ht, hv, hb)
+                            Node::Let(ht, hv, hb, self.name(st, k, n), nd)
                         }
                         (ht, hv, hb) => {
                             stack.push((x, true));
@@ -579,7 +569,7 @@ impl ToKernel {
         let memo = self.checkpoint();
         // Committing finishes the checks: a typing failure found then has its structured exception too.
         let r = self.declare_batch(st, k, cs, mutual)
-            .and_then(|()| k.commit_checkpoint(&cp).map_err(|e| self.check_error(st, k, e)));
+            .and_then(|()| k.commit_checkpoint(&cp).map_err(|e| self.check_error(k, e)));
         if r.is_err() {
             k.rollback(cp).expect("rollback to the checkpoint");
             self.rollback(memo);
@@ -593,7 +583,7 @@ impl ToKernel {
         let (prefix, block) = cs.split_at(cs.len().checked_sub(count).ok_or("missing mutual definitions in kernel batch")?);
         self.declare(st, k, prefix)?;
         let block = self.mutual_definitions(st, k, block)?;
-        k.declare(block).map_err(|e| self.check_error(st, k, e))
+        k.declare(block).map_err(|e| self.check_error(k, e))
     }
 
     /// Declare the constants `cs` in order: an inductive type with its block (its types and constructors, by name
@@ -683,7 +673,7 @@ impl ToKernel {
                 Kind::Ctor { .. } => continue,
             };
             if let Err(e) = k.declare(d) {
-                let message = self.check_error(st, k, e);
+                let message = self.check_error(k, e);
                 if matches!(self.diagnostic, Some(Diagnostic::Internal)) { return Err(message); }
                 return Err(format!("{}: {message}", st.names.display(c.name)));
             }
@@ -702,53 +692,11 @@ impl ToKernel {
         }
     }
 
-    fn check_error(&mut self, st: &Store, k: &Input, e: leap_kernel::error::Error) -> String {
+    fn check_error(&mut self, k: &Input, e: leap_kernel::error::Error) -> String {
         if !matches!(e, leap_kernel::error::Error::Internal(_)) {
-            self.diagnostic = Some(Diagnostic::Refused(self.report_of(st, k, &e)));
+            self.diagnostic = Some(Diagnostic::Refused(report::of_error(k, &e)));
         }
         self.input_error(e)
-    }
-
-    /// The report of the kernel's refusal `e`, made before its input rolls back: a binder the kernel's terms
-    /// share with ours has our binder name and kind.
-    fn report_of(&self, st: &Store, k: &Input, e: &leap_kernel::error::Error) -> report::Report {
-        let mut ours: FxHashMap<kt::Expr, Expr> = FxHashMap::default();
-        for (&x, &h) in &self.local_exprs {
-            ours.entry(h).or_insert(x);
-        }
-        if self.local_gen != 0 {
-            self.local_tail.record_binders(self.local_base + Self::LOCAL_DENSE_LIMIT as u32, &mut ours);
-            for (idx, &(g, h)) in self.local_dense.iter().enumerate() {
-                if g == self.local_gen {
-                    ours.entry(h).or_insert(Expr(self.local_base + idx as u32));
-                }
-            }
-        }
-        self.exprs.base_pages.record_binders(0, &mut ours);
-        self.exprs.persist_pages.record_binders(crate::expr::PERSIST_BASE, &mut ours);
-        let binders = |h: kt::Expr| {
-            let mut x = *ours.get(&h)?;
-            while let E::MData(_, y) = st.get(x) {
-                x = y;
-            }
-            let (n, bi) = match st.get(x) {
-                E::Lam(n, bi, ..) | E::Pi(n, bi, ..) => (n, bi),
-                E::Let(n, ..) => (n, crate::expr::BI::Default),
-                _ => return None,
-            };
-            let parts = st.names.parts(n).into_iter().map(|p| match p {
-                Part::Str(s) => report::Part::Str(st.names.sym_str(s).into()),
-                Part::Num(i) => report::Part::Num(i),
-            }).collect();
-            let info = match bi {
-                crate::expr::BI::Default => 0,
-                crate::expr::BI::Implicit => 1,
-                crate::expr::BI::StrictImplicit => 2,
-                crate::expr::BI::Inst => 3,
-            };
-            Some((parts, info))
-        };
-        report::of_error(k, e, &binders)
     }
 
     /// The structured exception of the last declaration the kernel refused, once.
@@ -837,8 +785,7 @@ pub enum Answer {
     Checked,
 }
 
-/// Our names, levels and terms from the kernel's handles: names by their keys, levels and terms by their nodes. The
-/// kernel's terms keep no binder names or kinds: binders come back anonymous and explicit.
+/// Recover names by their keys and levels and annotated terms by their nodes.
 #[derive(Default)]
 pub struct FromKernel {
     names: FxHashMap<kt::Name, Name>,
@@ -910,8 +857,8 @@ impl FromKernel {
             }
             let node = k.get_node(x);
             let kids: Vec<kt::Expr> = match &node {
-                Node::App(f, a) | Node::Lam(f, a) | Node::Pi(f, a) => vec![*f, *a],
-                Node::Let(t, v, b) => vec![*t, *v, *b],
+                Node::App(f, a) | Node::Lam(f, a, ..) | Node::Pi(f, a, ..) => vec![*f, *a],
+                Node::Let(t, v, b, ..) => vec![*t, *v, *b],
                 Node::Proj(_, _, y) => vec![*y],
                 _ => vec![],
             };
@@ -933,9 +880,21 @@ impl FromKernel {
                     st.cnst(n, &us)
                 }
                 Node::App(f, a) => st.app(at(&f), at(&a)),
-                Node::Lam(t, b) => st.lam(Name::ANON, crate::expr::BI::Default, at(&t), at(&b)),
-                Node::Pi(t, b) => st.pi(Name::ANON, crate::expr::BI::Default, at(&t), at(&b)),
-                Node::Let(t, v, b) => st.mk(E::Let(Name::ANON, at(&t), at(&v), at(&b), false)),
+                Node::Lam(t, b, n, info) => {
+                    let (t, b) = (at(&t), at(&b));
+                    let name = self.name(st, k, n);
+                    st.lam(name, crate::expr::BI::of_code(info), t, b)
+                }
+                Node::Pi(t, b, n, info) => {
+                    let (t, b) = (at(&t), at(&b));
+                    let name = self.name(st, k, n);
+                    st.pi(name, crate::expr::BI::of_code(info), t, b)
+                }
+                Node::Let(t, v, b, n, nd) => {
+                    let (t, v, b) = (at(&t), at(&v), at(&b));
+                    let name = self.name(st, k, n);
+                    st.mk(E::Let(name, t, v, b, nd))
+                }
                 Node::Proj(s, i, y) => {
                     let y = at(&y);
                     let s = self.name(st, k, s);
@@ -1338,7 +1297,7 @@ impl Kernel {
 
     fn check_finished_batch(&mut self, st: &Store, cs: &[&Const], mutual: Option<usize>) -> Result<(), String> {
         let r = self.to.constants(st, &mut self.input, cs, mutual)
-            .and_then(|()| self.input.flush().map_err(|e| self.to.check_error(st, &self.input, e)));
+            .and_then(|()| self.input.flush().map_err(|e| self.to.check_error(&self.input, e)));
         self.to.reset();
         r
     }
@@ -1385,7 +1344,7 @@ impl Kernel {
                 _ => return Err(format!("a kernel query of {} terms for {op:?}", terms.len())),
             };
             // A refusal has its structured exception for `take_report`, made before the rollback.
-            answer.map_err(|e| self.to.check_error(st, &self.input, e))
+            answer.map_err(|e| self.to.check_error(&self.input, e))
         })();
         let back = self.input.rollback(cp).map_err(|e| e.to_string());
         self.to.rollback(memo);
@@ -1573,7 +1532,6 @@ impl crate::meta::Meta {
         // container's with the occurrence's parameters.
         let mut minors: Vec<Minor> = Vec::new();
         let mut minor_ranges: Vec<std::ops::Range<usize>> = Vec::new();
-        let mut ctor_types = Vec::new();
         for t in &types {
             let Kind::Induct { ctors, .. } = &t.kind else { unreachable!() };
             let start = minors.len();
@@ -1581,7 +1539,6 @@ impl crate::meta::Meta {
                 let ctor = by_name[c];
                 let Kind::Ctor { nfields, .. } = ctor.kind else { unreachable!() };
                 minors.push(self.recursor_minor(ctor.name, ctor.ty, nparams, nfields as usize, t.name, minor_doms[minors.len()], None)?);
-                ctor_types.push((ctor.ty, nparams as u32));
             }
             minor_ranges.push(start..minors.len());
         }
@@ -1592,7 +1549,6 @@ impl crate::meta::Meta {
                 continue;
             };
             // The same named arguments specialize the container's former and constructors, including their indices.
-            occurrence.params = name_nested_params(&mut self.st, occurrence, &ctor_types);
             let source = self.recursor_telescope(occurrence.ty)?;
             let ty = self.st.instantiate_lparams(source, &occurrence.lparams, &occurrence.levels);
             occurrence.ty = instantiate_params(&mut self.st, ty, &occurrence.params);
@@ -1600,7 +1556,6 @@ impl crate::meta::Meta {
                 let Some(Const { ty, lparams, kind: Kind::Ctor { nfields, .. }, .. }) = self.env.get(&self.st, k).cloned() else { continue };
                 let ty = self.st.instantiate_lparams(ty, &lparams, &occurrence.levels);
                 let ty = instantiate_params(&mut self.st, ty, &occurrence.params);
-                ctor_types.push((ty, 0));
                 minors.push(self.recursor_minor(k, ty, 0, nfields as usize, occurrence.container, minor_doms[minors.len()], Some((headers[0], nparams)))?);
             }
             minor_ranges.push(start..minors.len());
@@ -1621,42 +1576,6 @@ impl crate::meta::Meta {
         }
         Ok(())
     }
-}
-
-/// Find the occurrence that supplied an auxiliary's parameters. Compare in the context of the block's parameters,
-/// erasing binders as the kernel does. A nested mutual group shares those arguments across its members.
-fn name_nested_params(st: &mut Store, occurrence: &NestedOccurrence, ctors: &[(Expr, u32)]) -> Vec<Expr> {
-    let expected = &occurrence.params;
-    for &(ty, nparams) in ctors {
-        let mut found = None;
-        st.replace(ty, &mut |st, e, depth| {
-            if found.is_some() {
-                return Some(e);
-            }
-            let fields = depth.checked_sub(nparams)?;
-            let (head, nargs) = st.app_head(e);
-            let E::Const(container, levels) = st.get(head) else { return None };
-            if !occurrence.family.contains(&container) || (nargs as usize) < expected.len()
-                || st.lv.list_get(levels) != occurrence.levels.as_slice()
-            {
-                return None;
-            }
-            let (_, args) = st.app_args(e);
-            let args = &args[..expected.len()];
-            if args.iter().any(|&a| st.has_loose_bvar_below(a, fields)) {
-                return None;
-            }
-            let params: Vec<_> = args.iter().map(|&a| st.lower_loose(a, 0, fields)).collect();
-            if params.iter().zip(expected).all(|(&a, &b)| crate::meta::alpha_eq(st, a, b, &mut Default::default())) {
-                found = Some(params);
-            }
-            None
-        });
-        if let Some(params) = found {
-            return params;
-        }
-    }
-    occurrence.params.clone()
 }
 
 /// A recursor's type `ty` (as the kernel made it) with its binders named and kinded as `mk_rec_infos` and
@@ -1792,7 +1711,6 @@ fn name_motive(st: &mut Store, d: Expr, ty: Expr, np: usize, major: Name, params
 
 struct NestedOccurrence {
     container: Name,
-    family: Vec<Name>,
     ctors: Vec<Name>,
     ty: Expr,
     lparams: Vec<Name>,
@@ -1823,7 +1741,7 @@ fn nested_occurrences(st: &mut Store, mut ty: Expr, np: usize, nm: usize, ntypes
         let (f, args) = st.app_args(major);
         let occurrence = (|| {
             let E::Const(container, levels) = st.get(f) else { return None };
-            let Const { ty, lparams, kind: Kind::Induct { nparams, all, ctors, .. }, .. } = env.get(st, container)?.clone() else { return None };
+            let Const { ty, lparams, kind: Kind::Induct { nparams, ctors, .. }, .. } = env.get(st, container)?.clone() else { return None };
             let args = args.get(..nparams as usize)?;
             // The major premise's domain is under earlier motives and this motive's indices.
             let extra = (i - np) as u32 + binders.checked_sub(1)?;
@@ -1832,7 +1750,7 @@ fn nested_occurrences(st: &mut Store, mut ty: Expr, np: usize, nm: usize, ntypes
             }
             let params = args.iter().map(|&a| st.lower_loose(a, 0, extra)).collect();
             let levels = st.lv.list_get(levels).to_vec();
-            Some(NestedOccurrence { container, family: all, ctors, ty, lparams, levels, params })
+            Some(NestedOccurrence { container, ctors, ty, lparams, levels, params })
         })();
         out.push(occurrence);
     }
@@ -1895,7 +1813,7 @@ impl crate::meta::Meta {
                     locals.insert(i);
                     let d = &self.fvars[i as usize];
                     roots.push(d.ty);
-                    roots.extend(d.val);
+                    if !d.nondep { roots.extend(d.val); }
                 }
                 _ => {}
             }
@@ -1990,8 +1908,7 @@ impl crate::meta::Meta {
     }
 
     /// Lean's `Kernel.check` in the current local context: `e` checked by the kernel (`Op::Check`), independently of
-    /// the engine's unifier, and its type as the engine infers it, since the kernel's terms keep no binder names or
-    /// binder infos for a type to read back with.
+    /// the engine's unifier, and its type as the engine infers it with the checked axioms.
     pub fn check_with_kernel(&mut self, e: Expr) -> crate::meta::R<Expr> {
         let (_, staged) = self.kernel_query_with_aux(&[e], Op::Check)?;
         let mut axioms = self.kernel.as_mut().expect("completed kernel query").checked_axioms(&mut self.st, &self.env);
@@ -2001,7 +1918,7 @@ impl crate::meta::Meta {
     }
 
     /// Lean's `Kernel.whnf`, `Kernel.isDefEq` or `Kernel.check` (`op`) in the current local context: the terms closed
-    /// over the locals they reach, let values kept, and a reduct opened over them again.
+    /// over the locals they reach, visible definitions kept, and a reduct opened over them again.
     pub fn kernel_query(&mut self, terms: &[Expr], op: Op) -> crate::meta::R<Answer> {
         self.kernel_query_with_aux(terms, op).map(|(answer, _)| answer)
     }
@@ -2012,7 +1929,9 @@ impl crate::meta::Meta {
         let (xs, params, aux) = self.kernel_inputs(&terms)?;
         let mut closed = Vec::with_capacity(terms.len());
         for &t in &terms {
-            let c = self.mk_binding_ext(true, &xs, t, false, true, false)?;
+            // All operands share one telescope. Hidden locals are assumptions,
+            // so their values need not be closed or even instantiated.
+            let c = self.mk_binding_ext(true, &xs, t, false, false, true)?;
             let c = self.instantiate_mvars(c);
             let c = self.st.strip_mdata(c);
             if self.st.ex.has_fvar(c) || self.st.ex.has_any_mvar(c) {
@@ -2055,7 +1974,7 @@ impl crate::meta::Meta {
             for &id in &xs {
                 let d = self.fvars[id as usize].clone();
                 let ty = self.instantiate_mvars(d.ty);
-                let value = d.val.map(|v| self.instantiate_mvars(v));
+                let value = d.val.filter(|_| !d.nondep).map(|v| self.instantiate_mvars(v));
                 query_locals.push(crate::core::QueryLocal { fvar_id: id, name: d.name, bi: d.bi, ty, value });
             }
             self.refusal_source = Some(crate::core::RefusalSource {
@@ -2310,6 +2229,27 @@ mod kernel_query_tests {
     }
 
     #[test]
+    fn kernel_roundtrip_keeps_annotated_binders() {
+        let mut st = Store::empty();
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let n = st.names.of("label");
+        let prop = st.prop();
+        let var = st.bvar(0);
+        let mut to = ToKernel::new();
+        let mut from = FromKernel::default();
+        for nd in [true, false] {
+            let value = st.mk(E::Let(n, prop, prop, var, nd));
+            let lam = st.lam(n, BI::Inst, prop, value);
+            let pi = st.pi(n, BI::StrictImplicit, prop, lam);
+            let h = to.expr(&st, &mut input, pi);
+            assert_eq!(from.expr(&mut st, &mut input, h), pi);
+            to.reset();
+            let h = to.expr_iter(&st, &mut input, pi);
+            assert_eq!(from.expr(&mut st, &mut input, h), pi);
+        }
+    }
+
+    #[test]
     fn conversion_memo_pages_are_local_to_a_generation() {
         let mut st = Store::empty();
         let mut to = ToKernel::new();
@@ -2325,11 +2265,8 @@ mod kernel_query_tests {
         assert!(to.local_exprs.is_empty());
         assert_eq!(to.get(&st, Expr(start + 1)), None);
         assert_eq!(to.get(&st, Expr(last - 1024)), None);
-        let mut ours = FxHashMap::default();
-        to.local_tail.record_binders(start, &mut ours);
         for (h, x) in offsets.into_iter().enumerate() {
             assert_eq!(to.get(&st, Expr(x)), Some(h as u32));
-            if x >= start { assert_eq!(ours[&(h as u32)], Expr(x)); }
         }
         to.rollback(cp);
         for x in offsets { assert_eq!(to.get(&st, Expr(x)), None); }
@@ -2509,6 +2446,29 @@ mod kernel_query_tests {
     }
 
     #[test]
+    fn kernel_query_keeps_one_context_and_hides_have_values() {
+        let mut m = meta();
+        let prop = m.st.prop();
+        let one = m.st.lv.succ(Level(0));
+        let ty = m.st.sort(one);
+        let x = m.push_local_raw(Name::ANON, ty, Some(prop), BI::Default);
+        for nd in [false, true, false] {
+            let id = m.fvar_id(x);
+            m.fvars[id as usize].nondep = nd;
+            for terms in [[x, prop], [prop, x]] {
+                let Answer::IsDefEq(equal) = m.kernel_query(&terms, Op::IsDefEq).unwrap() else { panic!() };
+                assert_eq!(equal, !nd);
+            }
+        }
+        let unknown = m.new_mvar(ty, MKind::Natural);
+        let hidden = m.push_local_raw(Name::ANON, ty, Some(unknown), BI::Default);
+        let id = m.fvar_id(hidden);
+        m.fvars[id as usize].nondep = true;
+        let Answer::Whnf(result) = m.kernel_query(&[hidden], Op::Whnf).unwrap() else { panic!() };
+        assert_eq!(result, hidden);
+    }
+
+    #[test]
     fn kernel_query_checks_locals_and_dependent_let_values() {
         let mut m = meta();
         let prop = m.st.prop();
@@ -2516,7 +2476,7 @@ mod kernel_query_tests {
         let h = m.push_local_raw(Name::ANON, p, None, BI::Default);
         let good = m.push_local_raw(Name::ANON, p, Some(h), BI::Default);
         assert_eq!(m.check_with_kernel(good).unwrap(), p);
-        // The local context is not checked, as in Lean: an ill-typed let value is the local's definition.
+        // A hidden local contributes only its declared type.
         let saved = m.lctx;
         let bad = m.push_local_raw(Name::ANON, p, Some(prop), BI::Default);
         let id = m.fvar_id(bad);

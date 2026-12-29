@@ -106,19 +106,19 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
     assert!(matches!(k_decl.kind, Kind::Recursor { k: true, .. }));
     let k_levels = vec![one_u; k_decl.params.len()];
     let k_head = constant(&mut input, k_rec, &k_levels);
-    let k_motive = input.t.node(Node::Lam(one_ty, two_ty));
+    let k_motive = input.t.node(Node::lam(one_ty, two_ty));
     let left_value = constant(&mut input, left, &[]);
     let partial = apps(&mut input, k_head, &[k_motive, left_value]);
     let inner = input.t.node(Node::App(partial, proof));
-    let partial_type = input.t.node(Node::Pi(one_ty, two_ty));
+    let partial_type = input.t.node(Node::pi(one_ty, two_ty));
     let bound = input.t.node(Node::Bound(0));
     let captured_call = input.t.node(Node::App(bound, proof));
     let through_let = input
         .t
-        .node(Node::Let(partial_type, partial, captured_call));
+        .node(Node::let_(partial_type, partial, captured_call));
 
-    let function_motive = input.t.node(Node::Lam(one_ty, partial_type));
-    let function_minor = input.t.node(Node::Lam(one_ty, left_value));
+    let function_motive = input.t.node(Node::lam(one_ty, partial_type));
+    let function_minor = input.t.node(Node::lam(one_ty, left_value));
     let oversaturated = apps(
         &mut input,
         k_head,
@@ -130,7 +130,7 @@ fn point_k_firing_as_the_major_of_a_non_k_recursor() {
     assert!(matches!(rec_decl.kind, Kind::Recursor { k: false, .. }));
     let rec_levels = vec![0; rec_decl.params.len()];
     let head = constant(&mut input, rec, &rec_levels);
-    let motive = input.t.node(Node::Lam(two_ty, one_ty));
+    let motive = input.t.node(Node::lam(two_ty, one_ty));
     let outer = apps(&mut input, head, &[motive, one_value, proof, inner]);
 
     let checked = input.env.str_name(0, "kPointChecked");

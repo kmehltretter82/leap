@@ -684,9 +684,9 @@ fn valid_universes(
                 levels.extend_from_slice(&input.t.const_universe_args(expr));
             }
             crate::term::NodeView::App(a, b)
-            | crate::term::NodeView::Lam(a, b)
-            | crate::term::NodeView::Pi(a, b) => terms.extend_from_slice(&[a, b]),
-            crate::term::NodeView::Let(a, b, c) => terms.extend_from_slice(&[a, b, c]),
+            | crate::term::NodeView::Lam(a, b, ..)
+            | crate::term::NodeView::Pi(a, b, ..) => terms.extend_from_slice(&[a, b]),
+            crate::term::NodeView::Let(a, b, c, ..) => terms.extend_from_slice(&[a, b, c]),
             crate::term::NodeView::Proj(_, _, child) => terms.push(child),
             _ => {}
         }

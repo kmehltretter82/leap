@@ -160,11 +160,11 @@ fn subsumed_copies_are_one_declaration() {
 /// A dependent predicate D : P → Prop and a proof f : ∀ h : P, D h.
 fn predicate(b: &mut Base) -> (Expr, Expr) {
     let prop = b.input.t.node(Node::Sort(0));
-    let ty = b.input.t.node(Node::Pi(b.p, prop));
+    let ty = b.input.t.node(Node::pi(b.p, prop));
     let d = axiom(&mut b.input, "D", ty);
     let var = b.input.t.node(Node::Bound(0));
     let body = b.input.t.app(d, var);
-    let ty = b.input.t.node(Node::Pi(b.p, body));
+    let ty = b.input.t.node(Node::pi(b.p, body));
     let f = axiom(&mut b.input, "f", ty);
     b.input.flush().unwrap();
     (d, f)
@@ -394,11 +394,11 @@ fn subsumption_compares_statements_by_structure() {
     let mut b = base();
     let n = b.input.env.name("not_or._simp_2");
     let p = b.p;
-    let implication = b.input.t.node(Node::Pi(p, p));
+    let implication = b.input.t.node(Node::pi(p, p));
     let identity = b.input.t.node(Node::Bound(0));
-    let proof = b.input.t.node(Node::Lam(p, identity));
+    let proof = b.input.t.node(Node::lam(p, identity));
     // An imported statement is stored apart from the equal one built here, as a base declaration's is.
-    let imported = b.input.t.import_compound(Node::Pi(p, p));
+    let imported = b.input.t.import_compound(Node::pi(p, p));
     assert_ne!(imported, implication);
     module(&mut b.input, 0, &[], |input| theorem(input, n, implication, proof)).unwrap();
     let mut copy = 0;
@@ -691,7 +691,7 @@ fn a_copied_native_package_reduces_to_its_own_constructors() {
         let two = input.t.succ(one);
         let own_ty = input.t.constant(own, &[]);
         let type_ = input.t.node(Node::Sort(one));
-        let motive = input.t.node(Node::Lam(own_ty, type_));
+        let motive = input.t.node(Node::lam(own_ty, type_));
         let nat_ty = input.t.constant(nat, &[]);
         let [zero, one_] = [0u32, 1].map(|k| input.t.node(Node::Nat(std::sync::Arc::new(k.into()))));
         let beq = input.t.constant(beq, &[]);
@@ -929,8 +929,8 @@ fn propext_is_not_validated_against_a_views_copies() {
         let prop = input.t.node(Node::Sort(0));
         let iff = input.env.name("Iff");
         let iff = input.declaration_name(iff);
-        let binary = input.t.node(Node::Pi(prop, prop));
-        let binary = input.t.node(Node::Pi(prop, binary));
+        let binary = input.t.node(Node::pi(prop, prop));
+        let binary = input.t.node(Node::pi(prop, binary));
         input.declare(Declaration::Axiom { signature: Signature { name: iff, params: vec![], ty: binary }, unsafe_: false })?;
         let eq = input.env.name("Eq");
         let eq = input.declaration_name(eq);
@@ -938,18 +938,18 @@ fn propext_is_not_validated_against_a_views_copies() {
         let ul = input.t.level(crate::level_ast::Univ::Param(u));
         let sort_u = input.t.node(Node::Sort(ul));
         let (b0, b1) = (input.t.node(Node::Bound(0)), input.t.node(Node::Bound(1)));
-        let relation = input.t.node(Node::Pi(b1, prop));
-        let relation = input.t.node(Node::Pi(b0, relation));
-        let eq_ty = input.t.node(Node::Pi(sort_u, relation));
+        let relation = input.t.node(Node::pi(b1, prop));
+        let relation = input.t.node(Node::pi(b0, relation));
+        let eq_ty = input.t.node(Node::pi(sort_u, relation));
         input.declare(Declaration::Axiom { signature: Signature { name: eq, params: vec![u], ty: eq_ty }, unsafe_: false })?;
         let one = input.t.succ(0);
         let (iffc, eqc) = (input.t.constant(iff, &[]), input.t.constant(eq, &[one]));
         let b2 = input.t.node(Node::Bound(2));
         let hypothesis = input.t.apps(iffc, &[b1, b0]);
         let conclusion = input.t.apps(eqc, &[prop, b2, b1]);
-        let ty = input.t.node(Node::Pi(hypothesis, conclusion));
-        let ty = input.t.node(Node::Pi(prop, ty));
-        let ty = input.t.node(Node::Pi(prop, ty));
+        let ty = input.t.node(Node::pi(hypothesis, conclusion));
+        let ty = input.t.node(Node::pi(prop, ty));
+        let ty = input.t.node(Node::pi(prop, ty));
         let propext = input.env.name("propext");
         assert_eq!(input.declaration_name(propext), propext);
         input.declare(Declaration::Axiom { signature: Signature { name: propext, params: vec![], ty }, unsafe_: false })?;
@@ -1147,11 +1147,11 @@ fn copied_inductive_can_be_nested() {
         let box_mk = input.env.str_name(box_name, "mk");
         let box_name = input.declaration_name(box_name);
         let box_mk = input.declaration_name(box_mk);
-        let box_ty = input.t.node(Node::Pi(type0, type0));
+        let box_ty = input.t.node(Node::pi(type0, type0));
         let b0 = input.t.node(Node::Bound(0));
         let box_c = input.t.constant(box_name, &[]);
         let box_a = input.t.app(box_c, b0);
-        let mk_ty = input.t.node(Node::Pi(type0, box_a));
+        let mk_ty = input.t.node(Node::pi(type0, box_a));
         input.declare(Declaration::Inductive(InductiveBlock {
             params: 1,
             types: vec![Inductive {
@@ -1182,15 +1182,15 @@ fn copied_inductive_can_be_nested() {
         assert_eq!(input.env.names()[box_name as usize].as_ref(), "Box._leap_copy.#1");
         assert_eq!(input.env.names()[box_mk as usize].as_ref(), "Box._leap_copy.#1.mk");
         assert_eq!(input.env.names()[box_val as usize].as_ref(), "Box._leap_copy.#1.val");
-        let box_ty = input.t.node(Node::Pi(type0, type0));
+        let box_ty = input.t.node(Node::pi(type0, type0));
         let b0 = input.t.node(Node::Bound(0));
         let b1 = input.t.node(Node::Bound(1));
         let box_c = input.t.constant(box_name, &[]);
         let box_a0 = input.t.app(box_c, b0);
         let box_a1 = input.t.app(box_c, b1);
-        let mk_ty = input.t.node(Node::Pi(type0, box_a0));
-        let val_inner = input.t.node(Node::Pi(b0, box_a1));
-        let val_ty = input.t.node(Node::Pi(type0, val_inner));
+        let mk_ty = input.t.node(Node::pi(type0, box_a0));
+        let val_inner = input.t.node(Node::pi(b0, box_a1));
+        let val_ty = input.t.node(Node::pi(type0, val_inner));
         input.declare(Declaration::Inductive(InductiveBlock {
             params: 1,
             types: vec![Inductive {
@@ -1208,7 +1208,7 @@ fn copied_inductive_can_be_nested() {
         let node_name = input.env.str_name(tree_name, "node");
         let tree_c = input.t.constant(tree_name, &[]);
         let box_tree = input.t.app(box_c, tree_c);
-        let node_ty = input.t.node(Node::Pi(box_tree, tree_c));
+        let node_ty = input.t.node(Node::pi(box_tree, tree_c));
         input.declare(Declaration::Inductive(InductiveBlock {
             params: 0,
             types: vec![Inductive {
@@ -1236,9 +1236,9 @@ fn exact_key_after_prefix_relocated_copy_tracks_clashes_and_partial_masks() {
     for b_first in [true, false] {
         let mut input = Input::new(NonZeroUsize::MIN);
         let prop = input.t.node(Node::Sort(0));
-        let p_type = input.t.node(Node::Pi(prop, prop));
+        let p_type = input.t.node(Node::pi(prop, prop));
         let b0 = input.t.node(Node::Bound(0));
-        let p_val = input.t.node(Node::Lam(prop, b0));
+        let p_val = input.t.node(Node::lam(prop, b0));
         // Module 0 takes exact `Box`.
         module(&mut input, 0, &[], |input| {
             let box_name = input.env.name("Box");
@@ -1553,16 +1553,16 @@ fn and_type(input: &mut Input) -> Result<Name> {
     let and = input.declaration_name(display);
     let intro = input.declaration_name(intro);
     let prop = input.t.node(Node::Sort(0));
-    let pp = input.t.node(Node::Pi(prop, prop));
-    let ty = input.t.node(Node::Pi(prop, pp));
+    let pp = input.t.node(Node::pi(prop, prop));
+    let ty = input.t.node(Node::pi(prop, pp));
     let former = input.t.constant(and, &[]);
     let (a, b) = (input.t.node(Node::Bound(3)), input.t.node(Node::Bound(2)));
     let result = input.t.apps(former, &[a, b]);
     let b1 = input.t.node(Node::Bound(1));
-    let hb = input.t.node(Node::Pi(b1, result));
-    let ha = input.t.node(Node::Pi(b1, hb));
-    let over_b = input.t.node(Node::Pi(prop, ha));
-    let ctor = input.t.node(Node::Pi(prop, over_b));
+    let hb = input.t.node(Node::pi(b1, result));
+    let ha = input.t.node(Node::pi(b1, hb));
+    let over_b = input.t.node(Node::pi(prop, ha));
+    let ctor = input.t.node(Node::pi(prop, over_b));
     input.declare(Declaration::Inductive(InductiveBlock {
         params: 2,
         types: vec![Inductive {
@@ -1634,16 +1634,16 @@ fn a_numeral_in_the_block_declaring_nat_is_an_inductive_occurrence() {
     let one = input.t.succ(0);
     let type_ = input.t.node(Node::Sort(one));
     let b0 = input.t.node(Node::Bound(0));
-    let pred = input.t.node(Node::Pi(b0, prop));
-    let f_ty = input.t.node(Node::Pi(type_, pred));
+    let pred = input.t.node(Node::pi(b0, prop));
+    let f_ty = input.t.node(Node::pi(type_, pred));
     let f = axiom(&mut input, "F", f_ty);
     let nat = input.env.name("Nat");
     let [zero, succ, bad] = ["zero", "succ", "bad"].map(|c| input.env.str_name(nat, c));
     let nt = input.t.constant(nat, &[]);
-    let st = input.t.node(Node::Pi(nt, nt));
+    let st = input.t.node(Node::pi(nt, nt));
     let five = input.t.node(Node::Nat(Arc::new(5u32.into())));
     let premise = input.t.apps(f, &[nt, five]);
-    let bt = input.t.node(Node::Pi(premise, nt));
+    let bt = input.t.node(Node::pi(premise, nt));
     let constructor = |name, ty, fields| Constructor { signature: Signature { name, params: vec![], ty }, fields, unsafe_: false };
     let result = input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
@@ -1668,15 +1668,15 @@ fn a_string_literal_in_the_block_declaring_list_is_refused() {
     let type_ = input.t.node(Node::Sort(one));
     let string = axiom(&mut input, "String", type_);
     let b0 = input.t.node(Node::Bound(0));
-    let pred = input.t.node(Node::Pi(b0, prop));
-    let f_ty = input.t.node(Node::Pi(type_, pred));
+    let pred = input.t.node(Node::pi(b0, prop));
+    let f_ty = input.t.node(Node::pi(type_, pred));
     let f = axiom(&mut input, "F", f_ty);
     let list = input.env.name("List");
     let [nil, lit] = ["nil", "lit"].map(|c| input.env.str_name(list, c));
     let lt = input.t.constant(list, &[]);
     let text = input.t.node(Node::Str(Arc::new("s".to_string())));
     let premise = input.t.apps(f, &[string, text]);
-    let with_literal = input.t.node(Node::Pi(premise, lt));
+    let with_literal = input.t.node(Node::pi(premise, lt));
     let constructor = |name, ty, fields| Constructor { signature: Signature { name, params: vec![], ty }, fields, unsafe_: false };
     let result = input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
@@ -1724,16 +1724,16 @@ fn unexposed_def_three_module_bridge_and_direct_query_isolation() {
     let refl_n = b.input.env.name("MyEq.refl");
     let eq_c = b.input.t.constant(eq_n, &[]);
     let eq_ty = {
-        let t1 = b.input.t.node(Node::Pi(b1, prop));
-        let t2 = b.input.t.node(Node::Pi(b0, t1));
-        b.input.t.node(Node::Pi(type0, t2))
+        let t1 = b.input.t.node(Node::pi(b1, prop));
+        let t2 = b.input.t.node(Node::pi(b0, t1));
+        b.input.t.node(Node::pi(type0, t2))
     };
     let refl_ty = {
         let app1 = b.input.t.app(eq_c, b1);
         let app2 = b.input.t.app(app1, b0);
         let app3 = b.input.t.app(app2, b0);
-        let t1 = b.input.t.node(Node::Pi(b0, app3));
-        b.input.t.node(Node::Pi(type0, t1))
+        let t1 = b.input.t.node(Node::pi(b0, app3));
+        b.input.t.node(Node::pi(type0, t1))
     };
     b.input.declare(Declaration::Inductive(InductiveBlock {
         params: 2,
@@ -1760,8 +1760,8 @@ fn unexposed_def_three_module_bridge_and_direct_query_isolation() {
     b.input.enter_module_view(0, "M0", &[], &[], false, &[]).unwrap();
     let d0_n = b.input.env.name("d0");
     let d_fn_n = b.input.env.name("d_fn");
-    let a_to_a = b.input.t.node(Node::Pi(a_ty, a_ty));
-    let id_a = b.input.t.node(Node::Lam(a_ty, b0));
+    let a_to_a = b.input.t.node(Node::pi(a_ty, a_ty));
+    let id_a = b.input.t.node(Node::lam(a_ty, b0));
     b.input.declare(Declaration::Definition {
         signature: Signature { name: d0_n, params: vec![], ty: a_ty },
         value: a_val,
@@ -1953,16 +1953,16 @@ fn masked_native_op_verifies_cold_and_warm_in_non_live_context() {
         let refl_n = input.env.name("TestEq.refl");
         let eq_const = input.t.constant(eq_n, &[]);
         let eq_ty = {
-            let t1 = input.t.node(Node::Pi(b1, prop));
-            let t2 = input.t.node(Node::Pi(b0, t1));
-            input.t.node(Node::Pi(type0, t2))
+            let t1 = input.t.node(Node::pi(b1, prop));
+            let t2 = input.t.node(Node::pi(b0, t1));
+            input.t.node(Node::pi(type0, t2))
         };
         let refl_ty = {
             let a1 = input.t.app(eq_const, b1);
             let a2 = input.t.app(a1, b0);
             let a3 = input.t.app(a2, b0);
-            let t1 = input.t.node(Node::Pi(b0, a3));
-            input.t.node(Node::Pi(type0, t1))
+            let t1 = input.t.node(Node::pi(b0, a3));
+            input.t.node(Node::pi(type0, t1))
         };
         input.declare(Declaration::Inductive(InductiveBlock {
             params: 2,
@@ -2016,12 +2016,12 @@ fn masked_native_op_verifies_cold_and_warm_in_non_live_context() {
             let e1 = input.t.app(eq_const, nat_e);
             let e2 = input.t.app(e1, sum_x_0);
             let e3 = input.t.app(e2, b0);
-            input.t.node(Node::Pi(nat_e, e3))
+            input.t.node(Node::pi(nat_e, e3))
         };
         let open_val = {
             let r1 = input.t.app(refl_const, nat_e);
             let r2 = input.t.app(r1, b0);
-            input.t.node(Node::Lam(nat_e, r2))
+            input.t.node(Node::lam(nat_e, r2))
         };
 
         let stages = if cold_masked_first {
@@ -2143,11 +2143,11 @@ fn denied_byte_operations_respect_the_import_mask() {
     let bytes = i.t.constant(i.env.name("ByteArray"), &[]);
     let nat = i.t.constant(i.env.name("Nat"), &[]);
     let sentinel = i.node(Node::Nat(Arc::new(999u32.into())));
-    let get_body = i.node(Node::Lam(nat, sentinel));
+    let get_body = i.node(Node::lam(nat, sentinel));
     for (n, body) in [(size, sentinel), (get, get_body)] {
         let mut d = (*i.env.decls()[&n]).clone();
         let Kind::Definition { hints, .. } = d.kind else { panic!() };
-        d.kind = Kind::Definition { value: i.node(Node::Lam(bytes, body)), hints };
+        d.kind = Kind::Definition { value: i.node(Node::lam(bytes, body)), hints };
         i.env.decls_mut().insert(n, Arc::new(d));
         assert!(!crate::native::verdict(&mut i.t, &i.env, &crate::synthetic::Context::LIVE, n));
     }
