@@ -864,6 +864,14 @@ fn public_scope_skips_privately_imported_default_instances() {
     ]);
 }
 
+/// Direct `defaultInstanceExtension.setState` mutations (temporary inside elaborators or persistent across commands)
+/// are observed by native default-instance synthesis and restored on exit.
+#[test]
+fn default_instance_set_state_overlay() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/default_instance_set_state.lean"))]);
+    check_project(&[("AeneasMeta", include_str!("../fixtures/default_instance_set_state_module.lean"))]);
+}
+
 /// A source with CRLF line endings parses as its LF form.
 #[test]
 fn crlf_sources_parse_as_lf() {
@@ -1950,7 +1958,7 @@ fn a_files_commands_see_lakes_environment() {
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
     };
     for bin in [&stock, &leap] { let (code, out, err) = run(bin, &["build", "A"]); assert_eq!(code, Some(0), "{out}\n{err}"); }
-    for args in [&["env", "lean", "Env.lean"][..], &["env", "lean", "--run", "Env.lean"], &["env", "lean", "--stdin"], &["env", "lean", "--setup", "setup.json", "Env.lean"]] {
+    for args in [&["env", "lean", "Env.lean"][..], &["env", "lean", "--run", "Env.lean"], &["env", "lean", "--stdin"], &["env", "lean", "--setup", "setup.json", "Env.lean"], &["lean", "Env.lean"]] {
         let theirs = run(&stock, args);
         assert!(theirs.0 == Some(0) && theirs.1.contains("LEAN_PATH=(some ") && theirs.1.contains("/p/.lake/build/lib/lean:"), "{args:?}: {theirs:?}");
         // Again as the first run left the caches.
@@ -1962,16 +1970,51 @@ fn a_files_commands_see_lakes_environment() {
     fs::create_dir(dir.join("B")).unwrap();
     let dep = |version: u32| fs::write(dir.join("B/Dep.lean"), format!("import Lean\nopen Lean Elab Term\nelab \"seen\" : term => do return toExpr s!\"{{← IO.getEnv \"LEAN_SRC_PATH\"}}\"\n\
         def dep : String := seen\n-- {version}\n")).unwrap();
-    for (version, args) in [(1, &["build", "B"][..]), (2, &["env", "lean", "B.lean"]), (2, &["build", "B"])] {
+    for (version, args) in [(1, &["lean", "B.lean"][..]), (2, &["env", "lean", "B.lean"]), (2, &["build", "B"]), (3, &["lean", "B.lean"]), (3, &["build", "B"])] {
         dep(version);
         let (code, out, err) = run(&leap, args);
         assert!(code == Some(0) && out.contains("(\"none\", 1)"), "{version} {args:?}: {out}\n{err}");
     }
-    // Nor does the build of a library's own module see what `lean` made of its file.
-    fs::write(dir.join("A.lean"), "#eval show IO Bool from return (← IO.getEnv \"LEAN_SRC_PATH\").isSome\n").unwrap();
-    for (args, seen) in [(&["env", "lean", "A.lean"][..], "true"), (&["build", "A"], "false"), (&["env", "lean", "A.lean"], "true"), (&["build", "A"], "false")] {
-        let (code, out, err) = run(&leap, args);
-        assert!(code == Some(0) && out.contains(seen), "{args:?}: {out}\n{err}");
+    // Nor does the build of a library's own module see what a check made of its file, whichever comes first.
+    for (version, order) in [(1, ["lean", "build"]), (2, ["build", "lean"]), (3, ["env lean", "build"])] {
+        fs::write(dir.join("A.lean"), format!("import Lean\nopen Lean Elab Term\nelab \"seen\" : term => do return toExpr (← IO.getEnv \"LEAN_SRC_PATH\").isSome\n\
+            def saw : Bool := seen\n#eval s!\"saw {{saw}}\"\n-- {version}\n")).unwrap();
+        for command in [order, order].concat() {
+            let args = [command.split(' ').collect::<Vec<_>>(), vec![if command == "build" { "A" } else { "A.lean" }]].concat();
+            let (code, out, err) = run(&leap, &args);
+            assert!(code == Some(0) && out.contains(&format!("saw {}", command != "build")), "{version} {args:?}: {out}\n{err}");
+        }
+    }
+    // A dependency that is built with the file doesn't either.
+    fs::create_dir(root.join("dep")).unwrap();
+    for (file, text) in [
+        ("dep/lakefile.toml", "name = \"dep\"\n[[lean_lib]]\nname = \"Far\"\n"), ("dep/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("p/lakefile.toml", "name = \"p\"\n[[require]]\nname = \"dep\"\npath = \"../dep\"\n[[lean_lib]]\nname = \"Near\"\n"),
+        ("p/Near.lean", "import Far\n#eval show IO Unit from do IO.println s!\"{far}, {(← IO.getEnv \"LEAN_SRC_PATH\").isSome}\"\n"),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+    fs::write(root.join("dep/Far.lean"), fs::read_to_string(dir.join("B/Dep.lean")).unwrap().replace("def dep", "def far")).unwrap();
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    for _ in 0..2 {
+        let (code, out, err) = run(&leap, &["lean", "Near.lean"]);
+        assert!(code == Some(0) && out.contains("none, true"), "{out}\n{err}");
+    }
+    // Nor does a dependency's build, and a check of its file takes nothing from that.
+    fs::create_dir(dir.join("within")).unwrap();
+    for (file, text) in [
+        ("within/lakefile.toml", "name = \"within\"\n[[lean_lib]]\nname = \"Inner\"\n"), ("within/lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n")),
+        ("within/Inner.lean", "#eval show IO Bool from return (← IO.getEnv \"LEAN_SRC_PATH\").isSome\n"), ("Outer.lean", "import Inner\n"),
+        ("lakefile.toml", "name = \"p\"\n[[require]]\nname = \"within\"\npath = \"within\"\n[[lean_lib]]\nname = \"Outer\"\n"),
+    ] {
+        fs::write(dir.join(file), text).unwrap();
+    }
+    assert_eq!(run(&stock, &["update"]).0, Some(0));
+    for (args, seen) in [(["build", "Outer"], "false"), (["lean", "within/Inner.lean"], "true"), (["lean", "within/Inner.lean"], "true"), (["build", "Inner"], "false")] {
+        for bin in [&stock, &leap] {
+            let (code, out, err) = run(bin, &args);
+            assert!(code == Some(0) && out.contains(seen), "{bin:?} {args:?}: {out}\n{err}");
+        }
     }
 }
 
@@ -9933,6 +9976,59 @@ fn lake_builds_of_another_packages_module_are_not_taken() {
         assert!(dir.join("app/artifacts/lib/lean/Shared.olean").is_file() && dir.join("lib/objects/lib/lean/Shared.olean").is_file());
         let (stock, ours) = (build(&lake, target), build(&leap, target));
         assert!(says(&stock) && says(&ours), "{case}: {stock}\n{ours}");
+    }
+}
+
+/// Lake reads the first build's lakefiles, when a dependency has no manifest entry yet, and leap may read them itself later. Both lead to
+/// the same keys for a library or package with `plugins` or `dynlibs`: nothing is built again after a change of the workspace's lakefile,
+/// from a terminal with another PATH, by `lake env lean`, or by `lake exe`.
+#[test]
+fn a_dependency_with_plugins_stays_built() {
+    use std::fs;
+    let fixture = Project::temporary("dependency_plugin");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let app_lakefile = "name = \"app\"\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_lib]]\nname = \"App\"\n[[lean_exe]]\nname = \"main\"\nroot = \"Main\"\n";
+    for (case, package, library) in [
+        ("plugins", "", "plugins = [\"Plugin:shared\"]\n"),
+        ("dynlibs", "", "dynlibs = [\"Plugin:shared\"]\n"),
+        ("package", "plugins = [\"other/Other:shared\"]\n", ""),
+    ] {
+        let app = root.join(case);
+        for (file, text) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+            ("lakefile.toml", app_lakefile.to_owned()),
+            ("App.lean", format!("import Low\ndef app := low\n-- {case}\n")),
+            ("Main.lean", "import App\ndef main : IO Unit := IO.println app\n".to_owned()),
+            ("dep/lakefile.toml", format!("name = \"dep\"\n{package}[[require]]\nname = \"other\"\npath = \"../other\"\n[[lean_lib]]\nname = \"Plugin\"\n[[lean_lib]]\nname = \"Low\"\n{library}")),
+            ("dep/Plugin.lean", "def plugin := 1\n".to_owned()),
+            ("dep/Low.lean", format!("def low := 1\n-- {case}\n")),
+            ("other/lakefile.toml", "name = \"other\"\n[[lean_lib]]\nname = \"Other\"\n".to_owned()),
+            ("other/Other.lean", "def other := 1\n".to_owned()),
+        ] {
+            let file = app.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let run = |more_path: &str, args: &[&str]| {
+            let path = format!("{}{more_path}", std::env::var("PATH").unwrap());
+            let out = run_fixture_command(Command::new(&leap).current_dir(&app).args(args).env("PATH", path).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache()).env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAP_BUILD_LANES").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+            let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{case}, {args:?}: {text}");
+            text
+        };
+        let text = run("", &["build", "App"]);
+        assert!(text.contains("Built Low") && text.contains("Built App"), "{case}: {text}");
+        let stays = |what: &str, text: String| assert!(!text.contains("Built Low") && !text.contains("Built App"), "{case}, {what}: {text}");
+        stays("again", run("", &["build", "App"]));
+        stays("another PATH", run(":/opt/elsewhere", &["build", "App"]));
+        fs::write(app.join("lakefile.toml"), format!("{app_lakefile}[[lean_lib]]\nname = \"Later\"\n")).unwrap();
+        stays("a new library", run("", &["build", "App"]));
+        run("", &["env", "lean", "App.lean"]);
+        run("", &["exe", "main"]);
+        stays("after lake env lean and lake exe", run("", &["build", "App"]));
     }
 }
 
