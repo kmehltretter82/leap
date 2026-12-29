@@ -236,7 +236,6 @@ pub fn stock_runtime_archives(
     out.push(req(lib_lean.join("libleanrt.a"))?);
     out.push(req(lib_lean.join("libcadical.a"))?);
     for name in [
-        "libgmp.a",
         "libuv.a",
         "libssl.a",
         "libcrypto.a",

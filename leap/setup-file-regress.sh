@@ -10,7 +10,9 @@ if [ -z "$BIN" ]; then
 fi
 BIN="$(realpath "$BIN")"
 
-STOCK_PREFIX="$(elan run leanprover/lean4:v4.37.0 lean --print-prefix)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TOOLCHAIN="$(tr -d '[:space:]' < "$SCRIPT_DIR/lean-meta/lean-toolchain")"
+STOCK_PREFIX="$(elan run "$TOOLCHAIN" lean --print-prefix)"
 STOCK_LAKE="$STOCK_PREFIX/bin/lake"
 STOCK_LEAN="$STOCK_PREFIX/bin/lean"
 
@@ -50,7 +52,7 @@ run_cmd() {
   set -e
 }
 
-echo "=== setup-file regression suite (stock 4.37.0 vs leap) ==="
+echo "=== setup-file regression suite (stock $TOOLCHAIN vs leap) ==="
 
 # ---------------------------------------------------------------------------
 # 1. CLI argument & pre-workspace checks (no lakefile)
@@ -104,7 +106,7 @@ fi
 make_proj() {
   local dir="$1"
   mkdir -p "$dir/Pkg"
-  printf 'leanprover/lean4:v4.37.0\n' > "$dir/lean-toolchain"
+  printf '%s\n' "$TOOLCHAIN" > "$dir/lean-toolchain"
   cat > "$dir/lakefile.toml" <<'EOF'
 name = "pkg"
 defaultTargets = ["Pkg"]
@@ -551,7 +553,7 @@ fi
 #     including stock-matching missing-module diagnostics (both unknown prefix and missing child).
 LP_DIR="$TMP/lp-mods"
 mkdir -p "$LP_DIR"
-printf 'leanprover/lean4:v4.37.0\n' > "$LP_DIR/lean-toolchain"
+printf '%s\n' "$TOOLCHAIN" > "$LP_DIR/lean-toolchain"
 cat > "$LP_DIR/LpA.lean" <<'EOF'
 def lpAVal : Nat := 19
 EOF
@@ -605,7 +607,7 @@ fi
 #     and refusal when `.ir` is missing alongside `.ir.sig`.
 LP_MOD_DIR="$TMP/lp-module"
 mkdir -p "$LP_MOD_DIR"
-printf 'leanprover/lean4:v4.37.0\n' > "$LP_MOD_DIR/lean-toolchain"
+printf '%s\n' "$TOOLCHAIN" > "$LP_MOD_DIR/lean-toolchain"
 cat > "$LP_MOD_DIR/LpModA.lean" <<'EOF'
 module
 public def lpModAVal : Nat := 30
@@ -646,7 +648,7 @@ fi
 #     part 0's `isModule` decides which parts are loaded, matching stock `readModuleDataPartsOfMod`.
 LP_STALE_DIR="$TMP/lp-stale"
 mkdir -p "$LP_STALE_DIR"
-printf 'leanprover/lean4:v4.37.0\n' > "$LP_STALE_DIR/lean-toolchain"
+printf '%s\n' "$TOOLCHAIN" > "$LP_STALE_DIR/lean-toolchain"
 cat > "$LP_STALE_DIR/LpStale.lean" <<'EOF'
 module
 public def lpStaleVal : Nat := 11
@@ -682,7 +684,7 @@ fi
 DYN_WS="$TMP/dyn-ws"
 DYN_WS_HOME="$TMP/dyn-ws-home"
 mkdir -p "$DYN_WS/DynWs" "$DYN_WS_HOME"
-printf 'leanprover/lean4:v4.37.0\n' > "$DYN_WS/lean-toolchain"
+printf '%s\n' "$TOOLCHAIN" > "$DYN_WS/lean-toolchain"
 cat > "$DYN_WS/lakefile.toml" <<'EOF'
 name = "dynws"
 defaultTargets = ["DynWs"]

@@ -2624,14 +2624,17 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
             let _ = writeln!(body_out, "  %unb = lshr i64 %val, 1");
             let _ = writeln!(body_out, "  %code = trunc i64 %unb to i32");
             let _ = writeln!(body_out, "  call void @lean_dec(ptr %res)");
+            let _ = writeln!(body_out, "  call void @lean_finalize_for_exit_with_code(i32 %code)");
             let _ = writeln!(body_out, "  ret i32 %code");
         } else {
             let _ = writeln!(body_out, "  call void @lean_dec(ptr %res)");
+            let _ = writeln!(body_out, "  call void @lean_finalize_for_exit_with_code(i32 0)");
             let _ = writeln!(body_out, "  ret i32 0");
         }
         let _ = writeln!(body_out, "exit_err:");
         let _ = writeln!(body_out, "  call void @lean_io_result_show_error(ptr %res)");
         let _ = writeln!(body_out, "  call void @lean_dec(ptr %res)");
+        let _ = writeln!(body_out, "  call void @lean_finalize_for_exit_with_code(i32 1)");
         let _ = writeln!(body_out, "  ret i32 1\n}}");
     }
 
@@ -2706,6 +2709,7 @@ pub fn emit_exe_module_with_refs(info: &ExeModuleInfo<'_>, world: &ExeWorld) -> 
         "lean_init_task_manager",
         "lean_run_main",
         "lean_finalize_task_manager",
+        "lean_finalize_for_exit_with_code",
         "lean_io_result_show_error",
         "lean_obj_once_cold",
         "lean_uint8_once_cold",
@@ -3467,6 +3471,7 @@ declare void @lean_io_mark_end_initialization() nounwind
 declare void @lean_init_task_manager() nounwind
 declare ptr @lean_run_main(ptr, i32, ptr) nounwind
 declare void @lean_finalize_task_manager() nounwind
+declare void @lean_finalize_for_exit_with_code(i32) nounwind
 declare void @lean_io_result_show_error(ptr) nounwind
 declare ptr @lean_obj_once_cold(ptr, ptr, ptr) cold nounwind
 declare zeroext i8 @lean_uint8_once_cold(ptr, ptr, ptr) cold nounwind

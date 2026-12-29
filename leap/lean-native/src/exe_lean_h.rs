@@ -246,6 +246,36 @@ fn emit_uint_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Optio
             f.line(&format!("{r} = mul i64 {}, {}", vs[0], vs[1]));
             mask_bits(f, &r, bits)
         }
+        "mul_hi" if bits == 64 => {
+            let (a128, b128, p, hi, r) = (f.t(), f.t(), f.t(), f.t(), f.t());
+            f.line(&format!("{a128} = zext i64 {} to i128", vs[0]));
+            f.line(&format!("{b128} = zext i64 {} to i128", vs[1]));
+            f.line(&format!("{p} = mul nuw i128 {a128}, {b128}"));
+            f.line(&format!("{hi} = lshr i128 {p}, 64"));
+            f.line(&format!("{r} = trunc i128 {hi} to i64"));
+            r
+        }
+        "div_wide" if bits == 64 => {
+            let (hi, lo, d) = (&vs[0], &vs[1], &vs[2]);
+            let is_z = f.t();
+            f.line(&format!("{is_z} = icmp eq i64 {d}, 0"));
+            let (l_z, l_nz, done) = (f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {is_z}, label %{l_z}, label %{l_nz}"));
+            f.begin(&l_z);
+            f.line(&format!("br label %{done}"));
+            f.begin(&l_nz);
+            let (hi128, sh, lo128, num, d128, q128, q64) = (f.t(), f.t(), f.t(), f.t(), f.t(), f.t(), f.t());
+            f.line(&format!("{hi128} = zext i64 {hi} to i128"));
+            f.line(&format!("{sh} = shl nuw i128 {hi128}, 64"));
+            f.line(&format!("{lo128} = zext i64 {lo} to i128"));
+            f.line(&format!("{num} = or disjoint i128 {sh}, {lo128}"));
+            f.line(&format!("{d128} = zext i64 {d} to i128"));
+            f.line(&format!("{q128} = udiv i128 {num}, {d128}"));
+            f.line(&format!("{q64} = trunc i128 {q128} to i64"));
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            f.phi(("0", &l_z), (&q64, &l_nz))
+        }
         "mul_mod" if bits == 64 => {
             let (a, b, m) = (&vs[0], &vs[1], &vs[2]);
             let is_m0 = f.t();
@@ -1683,10 +1713,15 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             let in_end = f.cur();
             f.line(&format!("br label %{done}"));
             f.begin(&l_oob);
-            f.inc_n(def_val, 1);
-            f.declare_c("lean_array_get_panic", "declare ptr @lean_array_get_panic(ptr)");
             let vo = f.t();
-            f.line(&format!("{vo} = call ptr @lean_array_get_panic(ptr {def_val})"));
+            if owned {
+                f.inc_n(def_val, 1);
+                f.declare_c("lean_array_get_panic", "declare ptr @lean_array_get_panic(ptr)");
+                f.line(&format!("{vo} = call ptr @lean_array_get_panic(ptr {def_val})"));
+            } else {
+                f.declare_c("lean_array_get_borrowed_panic", "declare ptr @lean_array_get_borrowed_panic(ptr)");
+                f.line(&format!("{vo} = call ptr @lean_array_get_borrowed_panic(ptr {def_val})"));
+            }
             let oob_end = f.cur();
             f.line(&format!("br label %{done}"));
             f.begin(&done);
@@ -1898,7 +1933,7 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.line(&format!("{z} = zext i8 {b} to i64"));
             z
         }
-        "lean_byte_array_get" => {
+        "lean_byte_array_get" | "lean_byte_array_get_as_nat" => {
             let sc = f.is_scalar(&vs[1]);
             let (l_sc, l_in, l_oob, done) = (f.l(), f.l(), f.l(), f.l());
             f.line(&format!("br i1 {sc}, label %{l_sc}, label %{l_oob}, !prof !2"));
@@ -1918,9 +1953,73 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.line(&format!("{z} = zext i8 {b} to i64"));
             f.line(&format!("br label %{done}"));
             f.begin(&l_oob);
+            f.declare_c("lean_byte_array_get_panic", "declare zeroext i8 @lean_byte_array_get_panic()");
+            let pb = f.t();
+            f.line(&format!("{pb} = call zeroext i8 @lean_byte_array_get_panic()"));
+            let pz = f.t();
+            f.line(&format!("{pz} = zext i8 {pb} to i64"));
             f.line(&format!("br label %{done}"));
             f.begin(&done);
-            f.phi((&z, &l_in), ("0", &l_oob))
+            let byte = f.phi((&z, &l_in), (&pz, &l_oob));
+            if c_sym == "lean_byte_array_get_as_nat" { f.bx(&byte) } else { byte }
+        }
+        "lean_byte_array_shrink" => {
+            let sc = f.is_scalar(&vs[1]);
+            let (l_sc, l_sh, l_keep, done) = (f.l(), f.l(), f.l(), f.l());
+            f.line(&format!("br i1 {sc}, label %{l_sc}, label %{l_keep}, !prof !2"));
+            f.begin(&l_sc);
+            let n = f.unbx(&vs[1]);
+            let sz = f.load("i64", &vs[0], layout::ARRAY_SIZE);
+            let lt = f.t();
+            f.line(&format!("{lt} = icmp ult i64 {n}, {sz}"));
+            f.line(&format!("br i1 {lt}, label %{l_sh}, label %{l_keep}"));
+            f.begin(&l_sh);
+            let r = ensure_exclusive_sarray(f, &vs[0]);
+            f.store("i64", &r, layout::ARRAY_SIZE, &n);
+            let sh_end = f.cur();
+            f.line(&format!("br label %{done}"));
+            f.begin(&l_keep);
+            f.line(&format!("br label %{done}"));
+            f.begin(&done);
+            f.phi_ptr((&r, &sh_end), (&vs[0], &l_keep))
+        }
+        "lean_byte_array_uget_uint16_le" | "lean_byte_array_uget_uint32_le" | "lean_byte_array_uget_uint64_le" => {
+            let bits: u8 = match c_sym {
+                "lean_byte_array_uget_uint16_le" => 16,
+                "lean_byte_array_uget_uint32_le" => 32,
+                _ => 64,
+            };
+            let base = f.at(&vs[0], layout::ARRAY_DATA);
+            let ep = f.t();
+            f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {}", vs[1]));
+            let v = f.t();
+            f.line(&format!("{v} = load i{bits}, ptr {ep}, align 1"));
+            if bits < 64 {
+                let z = f.t();
+                f.line(&format!("{z} = zext i{bits} {v} to i64"));
+                z
+            } else {
+                v
+            }
+        }
+        "lean_byte_array_uset_uint16_le" | "lean_byte_array_uset_uint32_le" | "lean_byte_array_uset_uint64_le" => {
+            let bits: u8 = match c_sym {
+                "lean_byte_array_uset_uint16_le" => 16,
+                "lean_byte_array_uset_uint32_le" => 32,
+                _ => 64,
+            };
+            let r = ensure_exclusive_sarray(f, &vs[0]);
+            let base = f.at(&r, layout::ARRAY_DATA);
+            let ep = f.t();
+            f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {}", vs[1]));
+            if bits < 64 {
+                let v = f.t();
+                f.line(&format!("{v} = trunc i64 {} to i{bits}", vs[2]));
+                f.line(&format!("store i{bits} {v}, ptr {ep}, align 1"));
+            } else {
+                f.line(&format!("store i64 {}, ptr {ep}, align 1", vs[2]));
+            }
+            r
         }
         "lean_byte_array_uset" | "lean_byte_array_fset" => {
             let idx = if c_sym == "lean_byte_array_fset" { f.unbx(&vs[1]) } else { vs[1].clone() };
@@ -1954,9 +2053,13 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             let in_end = f.cur();
             f.line(&format!("br label %{done}"));
             f.begin(&l_oob);
+            f.declare_c("lean_byte_array_set_panic", "declare ptr @lean_byte_array_set_panic(ptr)");
+            let po = f.t();
+            f.line(&format!("{po} = call ptr @lean_byte_array_set_panic(ptr {})", vs[0]));
+            let oob_end = f.cur();
             f.line(&format!("br label %{done}"));
             f.begin(&done);
-            f.phi_ptr((&r, &in_end), (&vs[0], &l_oob))
+            f.phi_ptr((&r, &in_end), (&po, &oob_end))
         }
         "lean_byte_array_dec_lt" => call_big_bin(f, "lean_byte_array_lt", &vs[0], &vs[1], true),
         "lean_float_array_uget" | "lean_float_array_fget" => {
@@ -1986,9 +2089,14 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.line(&format!("{r} = load i64, ptr {ep}, align 8"));
             f.line(&format!("br label %{done}"));
             f.begin(&l_oob);
+            f.declare_c("lean_float_array_get_panic", "declare double @lean_float_array_get_panic()");
+            let pd = f.t();
+            f.line(&format!("{pd} = call double @lean_float_array_get_panic()"));
+            let pb = f.t();
+            f.line(&format!("{pb} = bitcast double {pd} to i64"));
             f.line(&format!("br label %{done}"));
             f.begin(&done);
-            f.phi((&r, &l_in), ("0", &l_oob))
+            f.phi((&r, &l_in), (&pb, &l_oob))
         }
         "lean_float_array_uset" | "lean_float_array_fset" => {
             let idx = if c_sym == "lean_float_array_fset" { f.unbx(&vs[1]) } else { vs[1].clone() };
@@ -2018,9 +2126,13 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             let in_end = f.cur();
             f.line(&format!("br label %{done}"));
             f.begin(&l_oob);
+            f.declare_c("lean_float_array_set_panic", "declare ptr @lean_float_array_set_panic(ptr)");
+            let po = f.t();
+            f.line(&format!("{po} = call ptr @lean_float_array_set_panic(ptr {})", vs[0]));
+            let oob_end = f.cur();
             f.line(&format!("br label %{done}"));
             f.begin(&done);
-            f.phi_ptr((&r, &in_end), (&vs[0], &l_oob))
+            f.phi_ptr((&r, &in_end), (&po, &oob_end))
         }
         _ => return None,
     };

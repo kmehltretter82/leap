@@ -99,7 +99,9 @@ run_and_compare() {
     FAILS=$((FAILS + 1))
     return
   fi
-  if ! diff -u "$s_err" "$l_err"; then
+  sed -E 's/\+0x[0-9a-fA-F]+/+0xADDR/g; s/\[0x[0-9a-fA-F]+\]/[0xADDR]/g; s/\.(stock|llvm)\b/.BIN/g' "$s_err" > "$s_err.norm"
+  sed -E 's/\+0x[0-9a-fA-F]+/+0xADDR/g; s/\[0x[0-9a-fA-F]+\]/[0xADDR]/g; s/\.(stock|llvm)\b/.BIN/g' "$l_err" > "$l_err.norm"
+  if ! diff -u "$s_err.norm" "$l_err.norm"; then
     echo "FAIL [$name]: stderr mismatch" >&2
     FAILS=$((FAILS + 1))
     return
@@ -564,7 +566,8 @@ def testEmptyEnvAndDecls : IO Unit := do
     ctors := [
       { name := `MyNat.zero, type := .const `MyNat [] },
       { name := `MyNat.succ, type := .forallE `n (.const `MyNat []) (.const `MyNat []) .default }
-    ]
+    ],
+    isImpredicative := false, isK := false, hasProjections := false, hasEta := false, hasLargeElim := true
   }] false) none
   let env ← unwrapKernel <| env.addDeclCore 0 0 (.defnDecl {
     name := `MyId, levelParams := [],
