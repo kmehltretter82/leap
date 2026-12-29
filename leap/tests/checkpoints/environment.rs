@@ -9936,6 +9936,59 @@ fn lake_builds_of_another_packages_module_are_not_taken() {
     }
 }
 
+/// Lake reads the first build's lakefiles, when a dependency has no manifest entry yet, and leap may read them itself later. Both lead to
+/// the same keys for a library or package with `plugins` or `dynlibs`: nothing is built again after a change of the workspace's lakefile,
+/// from a terminal with another PATH, by `lake env lean`, or by `lake exe`.
+#[test]
+fn a_dependency_with_plugins_stays_built() {
+    use std::fs;
+    let fixture = Project::temporary("dependency_plugin");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let app_lakefile = "name = \"app\"\n[[require]]\nname = \"dep\"\npath = \"dep\"\n[[lean_lib]]\nname = \"App\"\n[[lean_exe]]\nname = \"main\"\nroot = \"Main\"\n";
+    for (case, package, library) in [
+        ("plugins", "", "plugins = [\"Plugin:shared\"]\n"),
+        ("dynlibs", "", "dynlibs = [\"Plugin:shared\"]\n"),
+        ("package", "plugins = [\"other/Other:shared\"]\n", ""),
+    ] {
+        let app = root.join(case);
+        for (file, text) in [
+            ("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n").to_owned()),
+            ("lakefile.toml", app_lakefile.to_owned()),
+            ("App.lean", format!("import Low\ndef app := low\n-- {case}\n")),
+            ("Main.lean", "import App\ndef main : IO Unit := IO.println app\n".to_owned()),
+            ("dep/lakefile.toml", format!("name = \"dep\"\n{package}[[require]]\nname = \"other\"\npath = \"../other\"\n[[lean_lib]]\nname = \"Plugin\"\n[[lean_lib]]\nname = \"Low\"\n{library}")),
+            ("dep/Plugin.lean", "def plugin := 1\n".to_owned()),
+            ("dep/Low.lean", format!("def low := 1\n-- {case}\n")),
+            ("other/lakefile.toml", "name = \"other\"\n[[lean_lib]]\nname = \"Other\"\n".to_owned()),
+            ("other/Other.lean", "def other := 1\n".to_owned()),
+        ] {
+            let file = app.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let run = |more_path: &str, args: &[&str]| {
+            let path = format!("{}{more_path}", std::env::var("PATH").unwrap());
+            let out = run_fixture_command(Command::new(&leap).current_dir(&app).args(args).env("PATH", path).env("HOME", &leap_home).env("ELAN_HOME", &elan)
+                .env("LEAP_BUILD_CACHE", run_cache()).env("LAKE_NO_CACHE", "1").env("LEAP_NATIVE", "off").env("LEAP_NO_INSTR", "1")
+                .env_remove("LEAP_BUILD_LANES").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH"));
+            let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{case}, {args:?}: {text}");
+            text
+        };
+        let text = run("", &["build", "App"]);
+        assert!(text.contains("Built Low") && text.contains("Built App"), "{case}: {text}");
+        let stays = |what: &str, text: String| assert!(!text.contains("Built Low") && !text.contains("Built App"), "{case}, {what}: {text}");
+        stays("again", run("", &["build", "App"]));
+        stays("another PATH", run(":/opt/elsewhere", &["build", "App"]));
+        fs::write(app.join("lakefile.toml"), format!("{app_lakefile}[[lean_lib]]\nname = \"Later\"\n")).unwrap();
+        stays("a new library", run("", &["build", "App"]));
+        run("", &["env", "lean", "App.lean"]);
+        run("", &["exe", "main"]);
+        stays("after lake env lean and lake exe", run("", &["build", "App"]));
+    }
+}
+
 /// The plugins of a library run before each of its modules, as with Lake: what they register (linters, attributes, options) works
 /// though the module imports none of them, a changed plugin builds the library's modules again and those of no other library,
 /// `lake lean` of a file loads them and `lean` does not. A module and a plugin that declare a function of one name have each
