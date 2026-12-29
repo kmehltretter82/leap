@@ -855,8 +855,11 @@ HOME_NAME=ps-shared build ps-B "$w/ps-checkout-B" --no-olean; c_ps_b=$?
 cp "$w/ps-checkout-B/.lake/leap/build/status.jsonl" "$out/ps-B.status.jsonl"
 rm -rf "$w/ps-checkout-B/.lake/leap" "$w/ps-A/.lake/leap"
 HOME_NAME=ps-shared build ps-B-warm "$w/ps-checkout-B" --no-olean; c_ps_bw=$?
+cp "$w/ps-checkout-B/.lake/leap/build/status.jsonl" "$out/ps-B-warm.status.jsonl"
+rm -rf "$w/ps-checkout-B/.lake/leap"
+HOME_NAME=ps-shared build ps-B-cached "$w/ps-checkout-B" --no-olean; c_ps_bc=$?
 HOME_NAME=ps-shared build ps-A-warm "$w/ps-A" --no-olean; c_ps_aw=$?
-ps_detail=$(python3 - "$w" "$out" "$c_ps_a" "$c_ps_b" "$c_ps_bw" "$c_ps_aw" <<'PY'
+ps_detail=$(python3 - "$w" "$out" "$c_ps_a" "$c_ps_b" "$c_ps_bw" "$c_ps_bc" "$c_ps_aw" <<'PY'
 import json, sys
 from pathlib import Path
 w, out = Path(sys.argv[1]), Path(sys.argv[2])
@@ -871,9 +874,14 @@ for m in ["Pure", "Macro", *mods]:
 assert not sb["PathSrc.UsePath"].get("cached"), "PathSrc.UsePath holds A's path and must miss in B"
 want_a, want_b = (f"src.vals={','.join(map(str, la))},11,{w / d / 'PathSrc/UsePath.lean'}" for d in ("ps-A", "ps-checkout-B"))
 assert want_b in (out / "ps-B.log").read_text(), f"ps-B missing {want_b}"
-assert want_b in (out / "ps-B-warm.log").read_text(), f"ps-B-warm missing {want_b}"
+for name in ("ps-B-warm", "ps-B-cached"): assert want_b in (out / f"{name}.log").read_text(), f"{name} missing {want_b}"
 assert want_a in (out / "ps-A-warm.log").read_text(), f"ps-A-warm thrashed (missing {want_a})"
-assert "Workspace modules up to date" in (out / "ps-B-warm.log").read_text() and "Workspace modules up to date" in (out / "ps-A-warm.log").read_text()
+for name in ("ps-B-cached", "ps-A-warm"): assert "Workspace modules up to date" in (out / f"{name}.log").read_text(), name
+# B's root only imports, and few modules were built with it: it waits for the kernel and is in no cache. Without B's records it is built again, now
+# as the only module, for which nothing waits.
+sw = {r["module"]: r for r in (json.loads(l) for l in (out / "ps-B-warm.status.jsonl").read_text().splitlines() if l.strip())}
+again = {m for m, r in sw.items() if not r.get("cached")}
+assert len(sw) == 9 and again == {"PathSrc"} and sb["PathSrc"].get("waiting") and sw["PathSrc"].get("artifact"), f"ps-B-warm built {sorted(again)} again: {sw.get('PathSrc')}"
 print("the module that holds its checkout's path is each checkout's own without thrash, the others are shared")
 PY
 )
