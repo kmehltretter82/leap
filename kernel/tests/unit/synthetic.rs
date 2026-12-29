@@ -16,6 +16,17 @@ pub(crate) const FIXED: [&str; 31] = [
     "outParam", "semiOutParam", "optParam", "autoParam",
 ];
 
+/// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 58
+/// in all. Each protected recursor's inductive is protected too.
+pub(crate) const FIXED_ARTIFACT_NAMES: [&str; 53] = [
+    "Array", "Array.mk", "ByteArray", "ByteArray.mk", "UInt8", "UInt8.ofNat", "ByteArray.size", "ByteArray.getAsNat!",
+    "False", "True", "True.intro", "Eq", "Eq.refl", "Nat", "Nat.zero", "Nat.succ", "Bool", "Bool.false", "Bool.true",
+    "Nonempty", "Nonempty.intro", "Iff", "Iff.intro", "propext", "Classical.choice", "Quot", "Quot.mk", "Quot.lift",
+    "Quot.ind", "Quot.sound", "Lean.trustCompiler", "String", "String.ofList", "Char", "Char.ofNat", "List",
+    "List.nil", "List.cons", "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd", "Nat.beq",
+    "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight", "eagerReduce",
+];
+
 mod tests {
     /// Each spelling is dotted components, none empty, without quoting or numeric components, so its display string
     /// is that of exactly one structural name.
@@ -45,17 +56,6 @@ mod tests {
         fixed.sort();
         assert_eq!(fixed, super::SPELLINGS);
     }
-
-    /// The names `fixed_artifact_name` accepts today, which the protected names are with the context spellings: 58
-    /// in all. Each protected recursor's inductive is protected too.
-    const FIXED_ARTIFACT_NAMES: [&str; 53] = [
-        "Array", "Array.mk", "ByteArray", "ByteArray.mk", "UInt8", "UInt8.ofNat", "ByteArray.size", "ByteArray.getAsNat!",
-        "False", "True", "True.intro", "Eq", "Eq.refl", "Nat", "Nat.zero", "Nat.succ", "Bool", "Bool.false", "Bool.true",
-        "Nonempty", "Nonempty.intro", "Iff", "Iff.intro", "propext", "Classical.choice", "Quot", "Quot.mk", "Quot.lift",
-        "Quot.ind", "Quot.sound", "Lean.trustCompiler", "String", "String.ofList", "Char", "Char.ofNat", "List",
-        "List.nil", "List.cons", "Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.div", "Nat.mod", "Nat.gcd", "Nat.beq",
-        "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight", "eagerReduce",
-    ];
 
     #[test]
     fn protected_names_are_the_spellings_and_the_fixed_artifact_names() {

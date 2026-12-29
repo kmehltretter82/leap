@@ -202,6 +202,34 @@ mod tests {
         assert_eq!(native(&mut input), except(&["gcd"]));
     }
 
+    /// Keep the helper names, measure, fallback and fuel but replace the successor step by the identity.
+    #[test]
+    fn a_tampered_outer_fix_step_is_not_native() {
+        let mut input = init();
+        replace(&mut input, "WellFounded.Nat.fix", |t, d| {
+            let Kind::Definition { mut value, hints } = d.kind else { panic!() };
+            let mut binders = Vec::new();
+            while let NodeView::Lam(domain, body, ..) = t.view_node(value) {
+                binders.push(domain);
+                value = body;
+            }
+            let (rec, args) = t.spine(value);
+            let mut args = args.to_vec();
+            assert_eq!(args.len(), 5);
+            let NodeView::Lam(k, step, ..) = t.view_node(args[2]) else { panic!() };
+            let NodeView::Lam(ih, _, ..) = t.view_node(step) else { panic!() };
+            let bound = t.node(Node::Bound(0));
+            let id = t.node(Node::lam(ih, bound));
+            args[2] = t.node(Node::lam(k, id));
+            value = t.apps(rec, &args);
+            for domain in binders.into_iter().rev() {
+                value = t.node(Node::lam(domain, value));
+            }
+            d.kind = Kind::Definition { value, hints };
+        });
+        assert_eq!(native(&mut input), except(&["gcd", "land", "lor", "xor"]));
+    }
+
     /// Declare the inductive type `name : ty` with `params` parameters and constructors `(suffix, type, fields)`.
     fn block(input: &mut Input, name: &str, params: u32, ty: crate::term::Expr, ctors: &[(&str, crate::term::Expr, u32)]) -> crate::check::Result<()> {
         use crate::declaration::{Constructor, Declaration, Inductive, InductiveBlock, Signature};

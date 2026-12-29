@@ -382,7 +382,7 @@ struct Logic {
     reflects_decide: Name,
 }
 
-/// The constants of a fuel recursion's schemas: `Nat.le`, `Nat.decLe`, `Nat.sub`, `Nat.lt_succ_self` and
+/// The constants of a fuel recursion's schemas: `Nat.LE`, `Nat.decLe`, `Nat.sub`, `Nat.lt_succ_self` and
 /// `Nat.div_rec_fuel_lemma`.
 #[derive(Clone, Copy)]
 struct Fuel {
@@ -410,7 +410,9 @@ struct Fix {
     cases: Name,
     go: Name,
     eager: Name,
-    /// `WellFounded.Nat.fix._proof_1`, the proof `fix.go` gives a recursive call.
+    rec: Name,
+    initial: Name,
+    /// `WellFounded.Nat.fix.go._proof_2`, the proof `fix.go` gives a recursive call.
     descent: Name,
     eq: Name,
     dec_eq_nat: Name,
@@ -924,7 +926,7 @@ impl Verifier<'_> {
 
     fn fuel(&self, c: &Closure) -> Option<Fuel> {
         Some(Fuel {
-            le: c.get("Nat.le")?,
+            le: c.get("Nat.LE")?,
             dec_le: c.get("Nat.decLe")?,
             sub: c.get("Nat.sub")?,
             lt_succ_self: c.get("Nat.lt_succ_self")?,
@@ -1300,7 +1302,9 @@ impl Verifier<'_> {
             cases: c.get("PSigma.casesOn")?,
             go: c.get("WellFounded.Nat.fix.go")?,
             eager: c.get("WellFounded.Nat.eager")?,
-            descent: c.get("WellFounded.Nat.fix._proof_1")?,
+            rec: c.get("Nat.rec")?,
+            initial: c.get("WellFounded.Nat.fix._proof_1")?,
+            descent: c.get("WellFounded.Nat.fix.go._proof_2")?,
             eq: c.get("Eq")?,
             dec_eq_nat: c.get("instDecidableEqNat")?,
             dec_eq_bool: c.get("instDecidableEqBool")?,
@@ -1371,7 +1375,7 @@ impl Verifier<'_> {
         let measure = self.measure(x);
         self.app(go, &[sig, motive, measure, g, fuel, s, h])
     }
-    /// `WellFounded.Nat.fix._proof_1 sig μ k s hs y hy : μ y < k`.
+    /// `WellFounded.Nat.fix.go._proof_2 sig μ k s hs y hy : μ y < k`.
     fn descent(&mut self, x: Fix, args: [Expr; 5]) -> Expr {
         let d = self.c1(x.descent, 1);
         let sig = self.sig(x);
@@ -1410,12 +1414,6 @@ impl Verifier<'_> {
         let nat = self.nat();
         self.eq(x.eq, nat, m, n)
     }
-    /// `m < eager (succ m)`, the hypothesis of `fix`'s first call.
-    fn start(&mut self, x: Fix, f: Fuel, m: Expr) -> Expr {
-        let sm = self.succ(m);
-        let e = self.eager(x, sm);
-        self.lt(f, m, e)
-    }
     /// `fun m n (R : recTy ⟨m, n⟩) => G ⟨m, n⟩ R`.
     fn step_lam(&mut self, x: Fix, f: Fuel, g: Expr) -> Expr {
         let nat = self.nat();
@@ -1440,41 +1438,44 @@ impl Verifier<'_> {
         let body = self.pi(pn, nat, body);
         self.pi(pm, nat, body)
     }
-    /// `(m n : Nat) → m < eager (succ m) → Nat`.
-    fn fuel_ty(&mut self, x: Fix, f: Fuel) -> Expr {
-        let nat = self.nat();
-        let (pm, m) = self.hole();
-        let (pn, _) = self.hole();
-        let st = self.start(x, f, m);
-        let body = self.arrow(st, nat);
-        let body = self.pi(pn, nat, body);
-        self.pi(pm, nat, body)
+    /// The zero branch of the outer recursion starts the proof-carrying fallback.
+    fn fix_base(&mut self, x: Fix, g: Expr, s: Expr) -> Expr {
+        let sig = self.sig(x);
+        let measure = self.measure(x);
+        let ms = self.mu(x, s);
+        let fuel = self.succ(ms);
+        let proof = self.c1(x.initial, 1);
+        let h = self.app(proof, &[sig, measure, s]);
+        self.fix_go(x, g, fuel, s, h)
     }
-    /// `fun m n _ => op m n`.
-    fn op_lam(&mut self, x: Fix, f: Fuel, op: Name) -> Expr {
-        let nat = self.nat();
-        let (pm, m) = self.hole();
-        let (pn, n) = self.hole();
-        let st = self.start(x, f, m);
-        let body = self.app2(op, m, n);
-        let body = self.konst(st, body);
-        let body = self.lam(pn, nat, body);
-        self.lam(pm, nat, body)
+    /// `fun y (_ : μ y < μ s) => ih y`. Only the outer loop discards the proof.
+    fn fix_call(&mut self, x: Fix, f: Fuel, ih: Expr, s: Expr) -> Expr {
+        let sig = self.sig(x);
+        let (py, y) = self.hole();
+        let my = self.mu(x, y);
+        let ms = self.mu(x, s);
+        let lt = self.lt(f, my, ms);
+        let next = self.app(ih, &[y]);
+        let body = self.konst(lt, next);
+        self.lam(py, sig, body)
     }
-    /// `fun m n π => go G (eager (succ m)) ⟨m, n⟩ π`.
-    fn go_lam(&mut self, x: Fix, f: Fuel, g: Expr) -> Expr {
+    /// `Nat.rec (motive := fun _ => sig → Nat) base (fun _ ih s => G s (fun y _ => ih y)) fuel`.
+    fn fix_loop(&mut self, x: Fix, f: Fuel, g: Expr, fuel: Expr) -> Expr {
         let nat = self.nat();
-        let (pm, m) = self.hole();
-        let (pn, n) = self.hole();
-        let (pp, p) = self.hole();
-        let st = self.start(x, f, m);
-        let sm = self.succ(m);
-        let fuel = self.eager(x, sm);
-        let mn = self.pair(x, m, n);
-        let body = self.fix_go(x, g, fuel, mn, p);
-        let body = self.lam(pp, st, body);
-        let body = self.lam(pn, nat, body);
-        self.lam(pm, nat, body)
+        let sig = self.sig(x);
+        let ty = self.arrow(sig, nat);
+        let motive = self.konst(nat, ty);
+        let (ps, s) = self.hole();
+        let base = self.fix_base(x, g, s);
+        let zero = self.lam(ps, sig, base);
+        let (pi, ih) = self.hole();
+        let call = self.fix_call(x, f, ih, s);
+        let body = self.app(g, &[s, call]);
+        let body = self.lam(ps, sig, body);
+        let step = self.lam(pi, ty, body);
+        let step = self.konst(nat, step);
+        let rec = self.c1(x.rec, 1);
+        self.app(rec, &[motive, zero, step, fuel])
     }
 
     /// The context `(G : funTy) (k : Nat) (s : sig) (hs : μ s < succ k)` of a `fix.go` step, and its variables.
@@ -1635,7 +1636,7 @@ impl Verifier<'_> {
         Some(())
     }
 
-    /// The step and fuel functions `fix` is applied to.
+    /// The step function `fix` is applied to.
     fn fix_step_schemas(&mut self, f: Fuel, x: Fix) -> Option<()> {
         let nat = self.nat();
         let fun_ty = self.fun_ty(x, f);
@@ -1660,34 +1661,46 @@ impl Verifier<'_> {
         let rt = self.rec_ty(x, f, mn);
         let e = self.app(h, &[m, n, r]);
         self.typed(&[(ph, step_ty), (pm, nat), (pn, nat), (pr, rt)], nat, e)?;
-        // (G) (m n) (π : m < eager (succ m)) ⊢ goLam G m n π ≡ go G (eager (succ m)) ⟨m, n⟩ π : Nat
-        let (pg, g) = self.hole();
-        let (pm, m) = self.hole();
-        let (pn, n) = self.hole();
-        let (pp, p) = self.hole();
-        let st = self.start(x, f, m);
-        let gl = self.go_lam(x, f, g);
-        let lhs = self.app(gl, &[m, n, p]);
-        let sm = self.succ(m);
-        let fuel = self.eager(x, sm);
-        let mn = self.pair(x, m, n);
-        let rhs = self.fix_go(x, g, fuel, mn, p);
-        self.holds(&[(pg, fun_ty), (pm, nat), (pn, nat), (pp, st)], nat, lhs, rhs)?;
-        // (h : fuelTy) (m n π) ⊢ h m n π : Nat
-        let fuel_ty = self.fuel_ty(x, f);
-        let (ph, h) = self.hole();
-        let (pm, m) = self.hole();
-        let (pn, n) = self.hole();
-        let (pp, p) = self.hole();
-        let st = self.start(x, f, m);
-        let e = self.app(h, &[m, n, p]);
-        self.typed(&[(ph, fuel_ty), (pm, nat), (pn, nat), (pp, st)], nat, e)?;
         Some(())
     }
 
-    /// The schemas of `WellFounded.Nat.fix.go` over `(_ : Nat) ×' Nat` measured by the first component.
+    /// Check the outer recursion with arbitrary fuel, input and step function.
+    fn fix_loop_schemas(&mut self, f: Fuel, x: Fix) -> Option<()> {
+        let nat = self.nat();
+        let sig = self.sig(x);
+        let fun_ty = self.fun_ty(x, f);
+        let (pg, g) = self.hole();
+        let (pk, k) = self.hole();
+        let (ps, s) = self.hole();
+        let zero = self.zero();
+        let base = self.fix_loop(x, f, g, zero);
+        let lhs = self.app(base, &[s]);
+        let rhs = self.fix_base(x, g, s);
+        self.holds(&[(pg, fun_ty), (ps, sig)], nat, lhs, rhs)?;
+        let ctx = [(pg, fun_ty), (pk, nat), (ps, sig)];
+        let sk = self.succ(k);
+        let step = self.fix_loop(x, f, g, sk);
+        let lhs = self.app(step, &[s]);
+        let ih = self.fix_loop(x, f, g, k);
+        let call = self.fix_call(x, f, ih, s);
+        let rhs = self.app(g, &[s, call]);
+        self.holds(&ctx, nat, lhs, rhs)?;
+        let ty = self.rec_ty(x, f, s);
+        self.typed(&ctx, ty, call)?;
+        let (py, y) = self.hole();
+        let (ph, h) = self.hole();
+        let my = self.mu(x, y);
+        let ms = self.mu(x, s);
+        let lt = self.lt(f, my, ms);
+        let lhs = self.app(call, &[y, h]);
+        let rhs = self.app(ih, &[y]);
+        self.holds(&[ctx[0], ctx[1], ctx[2], (py, sig), (ph, lt)], nat, lhs, rhs)
+    }
+
+    /// The schemas of `WellFounded.Nat.fix` over `(_ : Nat) ×' Nat` measured by the first component.
     fn fix_schemas(&mut self, l: Logic, f: Fuel, x: Fix) -> Option<()> {
         self.fix_recursion_schemas(f, x)?;
+        self.fix_loop_schemas(f, x)?;
         self.fix_measure_schemas(l, f, x)?;
         self.fix_logic_schemas(l, x)?;
         self.fix_step_schemas(f, x)
@@ -1698,18 +1711,15 @@ impl Verifier<'_> {
         let nat = self.nat();
         let fun_ty = self.fun_ty(x, f);
         self.typed(&[], fun_ty, g)?;
-        let fuel_ty = self.fuel_ty(x, f);
-        let lhs = self.op_lam(x, f, op);
-        let rhs = self.go_lam(x, f, g);
-        self.holds(&[], fuel_ty, lhs, rhs)?;
         let (pm, m) = self.hole();
         let (pn, n) = self.hole();
-        let (pp, p) = self.hole();
-        let st = self.start(x, f, m);
-        let ol = self.op_lam(x, f, op);
-        let lhs = self.app(ol, &[m, n, p]);
-        let rhs = self.app2(op, m, n);
-        self.holds(&[(pm, nat), (pn, nat), (pp, st)], nat, lhs, rhs)?;
+        let sm = self.succ(m);
+        let fuel = self.eager(x, sm);
+        let rec = self.fix_loop(x, f, g, fuel);
+        let mn = self.pair(x, m, n);
+        let lhs = self.app2(op, m, n);
+        let rhs = self.app(rec, &[mn]);
+        self.holds(&[(pm, nat), (pn, nat)], nat, lhs, rhs)?;
         let step_ty = self.step_ty(x, f);
         let lhs = self.step_lam(x, f, g);
         self.holds(&[], step_ty, lhs, body)

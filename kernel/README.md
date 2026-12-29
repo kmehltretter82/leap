@@ -43,7 +43,9 @@ The command-line checker reads a [lean4export](https://github.com/leanprover/lea
 
 Unsafe and partial definition records whose `all` list names several constants form one mutual block (like `Declaration::MutualDefinitions`), with their records following each other consecutively in `all` order. Safe definition records sharing an `all` list are separate declarations, as in Lean.
 
-The tests require Python 3.10+ and the stock Lean toolchain installed by `elan toolchain install "$(cat verification/refinement/lean-toolchain)"`. The bundled `leanexport` writes declaration closures for `tests/`, and Python builds malformed records and mutations. Both `cargo test` and the regression oracle cache generated inputs under `target/fixtures/`, keyed by the generator and source contents. The PGO build uses the same toolchain to export `Init.Prelude`, while an ordinary `cargo build` needs only Rust.
+The tests require Python 3.10+ and the stock Lean toolchain installed by `elan toolchain install "$(cat tests/fixtures/lean-toolchain)"`. The bundled `leanexport` writes declaration closures for `tests/`, and Python builds malformed records and mutations. Both `cargo test` and the regression oracle cache generated inputs under `target/fixtures/`, keyed by the generator and source contents. The PGO build uses the same toolchain to export `Init.Prelude`, while an ordinary `cargo build` needs only Rust.
+
+When porting to a new Lean version, set `tests/fixtures/lean-toolchain` to that version and run `cargo test --locked --lib init_kernel_contract`. This exports the protected declarations from `Init`, checks their installation, and tests the binder annotations, `eagerReduce`, and every native arithmetic and literal schema.
 
 | Path | Contents |
 | --- | --- |
