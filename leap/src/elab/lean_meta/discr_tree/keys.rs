@@ -53,10 +53,10 @@ pub(super) fn key_args_in<C: Core>(
                 && (super::super::handles::expr_flags(rt, e.erase())? >> 41) & 1 != 0
             {
                 let env = m.core_state.get(rt).env().to_owned();
-                if calls::get_reducibility_status_core(rt, env.clone(), name.to_owned())? == 0 {
+                if calls::get_reducibility_status_core(rt, env.borrow(), name.to_owned())? == 0 {
                     return stuck(rt);
                 }
-                let info = calls::is_matcher_app_core(rt, env.clone(), e)?;
+                let info = calls::is_matcher_app_core(rt, env.borrow(), e)?;
                 if let Some(info) = info.borrow().get() {
                     let start = info
                         .num_params()
@@ -78,7 +78,7 @@ pub(super) fn key_args_in<C: Core>(
                         }
                     }
                 } else {
-                    if calls::is_rec_core(rt, env.clone(), name.to_owned())? {
+                    if calls::is_rec_core(rt, env.borrow(), name)? {
                         return stuck(rt);
                     }
                 }

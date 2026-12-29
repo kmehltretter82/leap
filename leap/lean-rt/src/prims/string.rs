@@ -536,6 +536,126 @@ crate::prim! {
     }
 }
 crate::prim! {
+    pub(crate) fn ba_uget_u16_be(rt, b: Ref<ByteArray>, i: usize, _h: Erased) -> u16 {
+        Ok(u16::from_be_bytes(b.as_slice()[i..i + 2].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_uget_u32_be(rt, b: Ref<ByteArray>, i: usize, _h: Erased) -> u32 {
+        Ok(u32::from_be_bytes(b.as_slice()[i..i + 4].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_uget_u64_be(rt, b: Ref<ByteArray>, i: usize, _h: Erased) -> u64 {
+        Ok(u64::from_be_bytes(b.as_slice()[i..i + 8].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_uset_u16_be(rt, b: Obj<ByteArray>, i: usize, v: u16, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        b.make_mut()[i..i + 2].copy_from_slice(&v.to_be_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_uset_u32_be(rt, b: Obj<ByteArray>, i: usize, v: u32, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        b.make_mut()[i..i + 4].copy_from_slice(&v.to_be_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_uset_u64_be(rt, b: Obj<ByteArray>, i: usize, v: u64, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        b.make_mut()[i..i + 8].copy_from_slice(&v.to_be_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fget_u16_le(rt, b: Ref<ByteArray>, i: Ref, _h: Erased) -> u16 {
+        let i = i.unbox();
+        Ok(u16::from_le_bytes(b.as_slice()[i..i + 2].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fget_u32_le(rt, b: Ref<ByteArray>, i: Ref, _h: Erased) -> u32 {
+        let i = i.unbox();
+        Ok(u32::from_le_bytes(b.as_slice()[i..i + 4].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fget_u64_le(rt, b: Ref<ByteArray>, i: Ref, _h: Erased) -> u64 {
+        let i = i.unbox();
+        Ok(u64::from_le_bytes(b.as_slice()[i..i + 8].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fset_u16_le(rt, b: Obj<ByteArray>, i: Ref, v: u16, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        let i = i.unbox();
+        b.make_mut()[i..i + 2].copy_from_slice(&v.to_le_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fset_u32_le(rt, b: Obj<ByteArray>, i: Ref, v: u32, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        let i = i.unbox();
+        b.make_mut()[i..i + 4].copy_from_slice(&v.to_le_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fset_u64_le(rt, b: Obj<ByteArray>, i: Ref, v: u64, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        let i = i.unbox();
+        b.make_mut()[i..i + 8].copy_from_slice(&v.to_le_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fget_u16_be(rt, b: Ref<ByteArray>, i: Ref, _h: Erased) -> u16 {
+        let i = i.unbox();
+        Ok(u16::from_be_bytes(b.as_slice()[i..i + 2].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fget_u32_be(rt, b: Ref<ByteArray>, i: Ref, _h: Erased) -> u32 {
+        let i = i.unbox();
+        Ok(u32::from_be_bytes(b.as_slice()[i..i + 4].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fget_u64_be(rt, b: Ref<ByteArray>, i: Ref, _h: Erased) -> u64 {
+        let i = i.unbox();
+        Ok(u64::from_be_bytes(b.as_slice()[i..i + 8].try_into().unwrap()))
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fset_u16_be(rt, b: Obj<ByteArray>, i: Ref, v: u16, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        let i = i.unbox();
+        b.make_mut()[i..i + 2].copy_from_slice(&v.to_be_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fset_u32_be(rt, b: Obj<ByteArray>, i: Ref, v: u32, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        let i = i.unbox();
+        b.make_mut()[i..i + 4].copy_from_slice(&v.to_be_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
+    pub(crate) fn ba_fset_u64_be(rt, b: Obj<ByteArray>, i: Ref, v: u64, _h: Erased) -> Obj<ByteArray> {
+        let mut b = b;
+        let i = i.unbox();
+        b.make_mut()[i..i + 8].copy_from_slice(&v.to_be_bytes());
+        Ok(b)
+    }
+}
+crate::prim! {
     /// `ByteArray.copySlice (src : @& ByteArray) (srcOff : @& Nat) (dest) (destOff : @& Nat) (len : @& Nat) (exact)`:
     /// `dest` with `len` bytes of `src` from `srcOff` on written at `destOff`, both clamped to the arrays; `exact` asks
     /// for no spare capacity when `dest` grows.

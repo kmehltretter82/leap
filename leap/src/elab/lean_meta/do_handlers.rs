@@ -206,7 +206,7 @@ fn do_elem_overrides_builtin<C: Core>(rt: &mut Rt<MetaHost<C>>, kind: Name) -> R
     let env = env::environment(rt, module)?;
     let name = syntax::lean_name_owned(&mut rt.host, kind);
     let builtins = rt.host.do_builtins.clone().expect("builtin do elaborators");
-    calls::do_elem_overrides_builtin(rt, builtins.borrow(), env.into_obj(), name.borrow())
+    calls::do_elem_overrides_builtin(rt, builtins.borrow(), env.ref_handle(), name.borrow())
 }
 
 fn decode_expr<C: Core>(rt: &mut Rt<MetaHost<C>>, value: Ref<'_, lean_rt::views::Expr>) -> RuntimeResult<Expr> {

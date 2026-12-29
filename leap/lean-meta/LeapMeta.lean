@@ -2267,8 +2267,8 @@ their priorities: Lean code's new ones, local ones (`classical`: `pushScope`, th
 def addedInstances (env₀ env : Environment) : Array (Name × Nat) :=
   match (Meta.instanceExtension.ext.getState env).stateStack, (Meta.instanceExtension.ext.getState env₀).stateStack with
   | top :: _, top₀ :: _ =>
-    top.state.instanceNames.fold (init := #[]) fun acc n e =>
-      if !top₀.state.instanceNames.contains n then acc.push (n, e.priority) else acc
+    top.state.get.instanceNames.fold (init := #[]) fun acc n e =>
+      if !top₀.state.get.instanceNames.contains n then acc.push (n, e.priority) else acc
   | _, _ => #[]
 
 /-- Overlay the native run's additions and erasures on its first theorem set. Return the original sets
@@ -2614,6 +2614,7 @@ private unsafe def instanceLeafChanges (keys : Array DiscrTree.Key)
   let empty : DiscrTree.Trie InstanceEntry := .node #[] #[]
   let rec unpack : DiscrTree.Trie InstanceEntry → Array InstanceEntry × Array (DiscrTree.Key × DiscrTree.Trie InstanceEntry)
     | .node vs cs => (vs, cs)
+    | .wide vs cs => (vs, cs.toArray)
     | .chain k c => (#[], #[(k, c)])
     | .lazy t => unpack t.get
     | .suffix ks i v => if h : i < ks.size then (#[], #[(ks[i], .suffix ks (i + 1) v)]) else (#[v], #[])
@@ -2633,18 +2634,23 @@ private unsafe def instanceLeafChanges (keys : Array DiscrTree.Key)
   return changes
 
 private unsafe def changedInstanceView (before after : ScopedEnvExtension.State Instances) : Option InstanceViewChange := do
-  let oldRoot := before.state.discrTree.root
-  let root := after.state.discrTree.root
   let mut leaves := #[]
-  if ptrAddrUnsafe oldRoot != ptrAddrUnsafe root then
-    leaves := root.foldl (init := leaves) fun leaves key child =>
-      instanceLeafChanges #[key] (oldRoot.find? key) (some child) leaves
-    leaves := oldRoot.foldl (init := leaves) fun leaves key child =>
-      if root.contains key then leaves else instanceLeafChanges #[key] (some child) none leaves
+  let mut erased := []
+  let mut restored := []
+  if ptrAddrUnsafe before.state != ptrAddrUnsafe after.state then
+    let oldState := before.state.get
+    let newState := after.state.get
+    let oldRoot := oldState.discrTree.root
+    let root := newState.discrTree.root
+    if ptrAddrUnsafe oldRoot != ptrAddrUnsafe root then
+      leaves := root.foldl (init := leaves) fun leaves key child =>
+        instanceLeafChanges #[key] (oldRoot.find? key) (some child) leaves
+      leaves := oldRoot.foldl (init := leaves) fun leaves key child =>
+        if root.contains key then leaves else instanceLeafChanges #[key] (some child) none leaves
+    erased := newState.erased.toList.filter (!oldState.erased.contains ·)
+    restored := oldState.erased.toList.filter (!newState.erased.contains ·)
   let opened := after.activeScopes.toList.filter (!before.activeScopes.contains ·)
   let closed := before.activeScopes.toList.filter (!after.activeScopes.contains ·)
-  let erased := after.state.erased.toList.filter (!before.state.erased.contains ·)
-  let restored := before.state.erased.toList.filter (!after.state.erased.contains ·)
   if leaves.isEmpty && opened.isEmpty && closed.isEmpty && erased.isEmpty && restored.isEmpty then
     failure
   return ⟨leaves, opened.toArray, closed.toArray, erased.toArray, restored.toArray⟩
@@ -3112,7 +3118,7 @@ unsafe def grindVisibleState (env : Environment) (name : Name) (value : EnvExten
   -- Rules may name private declarations available through `import all`, including in public proofs.
   let env := env.setExporting false
   let state : ScopedEnvExtension.StateStack Grind.Entry Grind.Entry Grind.ExtensionState := unsafeCast value
-  let stateStack := state.stateStack.map fun s => { s with state := visibleGrindState env s.state }
+  let stateStack := state.stateStack.map fun s => { s with state := .pure (visibleGrindState env s.state.get) }
   let mut scopedEntries := state.scopedEntries
   for (ns, entries) in state.scopedEntries.map.toList do
     if entries.any (fun entry => !visibleGrindEntry env entry) then
@@ -3588,10 +3594,9 @@ unsafe def matcherEntries (n : Name) (info : Meta.MatcherInfo) : IO (Array Recor
   let e : Meta.Match.Extension.Entry := { name := n, info }
   return #[recordEntry Meta.Match.Extension.extension.name e]
 
-/-- Lean's `MatchEqns` of the native elaborator's equations of a matcher: their names, the splitter and the splitter's
-`MatcherInfo`. -/
-def matchEqnsOf (eqnNames : Array Name) (splitterName : Name) (info : Meta.MatcherInfo) : Meta.Match.MatchEqns :=
-  { eqnNames, splitterName, splitterMatchInfo := info }
+/-- Lean's `MatchEqns` of the native elaborator's equations of a matcher. -/
+def matchEqnsOf (eqnNames : Array Name) : Meta.Match.MatchEqns :=
+  { eqnNames }
 
 /-- A class with its out-parameters and out-universe-parameters. `classExtension` exports every entry, a private
 class's too. -/
@@ -4025,7 +4030,7 @@ private unsafe def changedUnificationHintView
     if ptrAddrUnsafe before.state == ptrAddrUnsafe after.state &&
         ptrAddrUnsafe before.activeScopes == ptrAddrUnsafe after.activeScopes then
       failure
-  let hints := after.state.discrTree.toArray.map fun (keys, n) => (n, keys.map keyToString)
+  let hints := after.state.get.discrTree.toArray.map fun (keys, n) => (n, keys.map keyToString)
   return (hints, after.activeScopes.toList.toArray)
 
 /-- The active hint view of a changed environment passed to a native callback. -/
@@ -4054,6 +4059,9 @@ partial def simpTrieValues (names₀ : SimpLemmaNames) (t : DiscrTree.Trie SimpT
   | .node vs cs =>
     let out := vs.foldl (fun out v => if names₀.contains v.origin then out else out.push v) out
     cs.foldl (fun out (_, c) => simpTrieValues names₀ c out) out
+  | .wide vs cs =>
+    let out := vs.foldl (fun out v => if names₀.contains v.origin then out else out.push v) out
+    cs.foldlM (m := Id) (fun out _ c => simpTrieValues names₀ c out) out
 
 /-- `simpTrieValues names₀ t`, visiting only the subtries `t` does not share with `t₀`, whose theorems `names₀` holds. -/
 unsafe def simpTrieAdded (names₀ : SimpLemmaNames) (t₀ t : DiscrTree.Trie SimpTheorem) (out : Array SimpTheorem) :
@@ -4061,6 +4069,7 @@ unsafe def simpTrieAdded (names₀ : SimpLemmaNames) (t₀ t : DiscrTree.Trie Si
   if ptrAddrUnsafe t₀ == ptrAddrUnsafe t then out else
   let rec unpack : DiscrTree.Trie SimpTheorem → Array SimpTheorem × Array (DiscrTree.Key × DiscrTree.Trie SimpTheorem)
     | .node vs cs => (vs, cs)
+    | .wide vs cs => (vs, cs.toArray)
     | .chain k c => (#[], #[(k, c)])
     | .lazy t => unpack t.get
     | .suffix ks i v => if h : i < ks.size then (#[], #[(ks[i], .suffix ks (i + 1) v)]) else (#[v], #[])
@@ -4692,12 +4701,12 @@ private def resetCompilerForLeanIR (env : Environment) : Environment :=
   let env := Compiler.LCNF.impureTransparentDeclsExt.setState env ([], {})
   let env := Compiler.LCNF.declOrderExt.setState env ([], {})
   let env := Compiler.LCNF.Specialize.specCacheExt.setState env {}
-  let env := PersistentEnvExtension.setState Compiler.LCNF.specExtension env ([], {})
-  let env := PersistentEnvExtension.setState Compiler.LCNF.UnreachableBranches.functionSummariesExt env ([], {})
+  let env := PersistentEnvExtension.setState Compiler.LCNF.specExtension env ([], .pure {})
+  let env := PersistentEnvExtension.setState Compiler.LCNF.UnreachableBranches.functionSummariesExt env ([], .pure {})
   let env := Lean.closedTermCacheExt.setState env {}
   let env := Compiler.LCNF.simpleGroundDeclExt.setState env {}
   let env := Compiler.LCNF.auxDeclCacheExt.toEnvExtension.setState env ([], {})
-  let env := PersistentEnvExtension.setState Lean.IR.declMapExt env ([], {})
+  let env := PersistentEnvExtension.setState Lean.IR.declMapExt env ([], .pure {})
   externIr.foldl (fun env d => Lean.IR.declMapExt.addEntry env d) env
 
 /-- Rebuild a scoped extension's state from imported entries plus this module's global/scoped
@@ -4880,7 +4889,7 @@ unsafe def runModuleInits (env : Environment) (opts : Options) (mod : EffectiveI
       let initFn ← IO.ofExcept <| env.evalConst (checkMeta := false) (IO Unit) opts decl
       initFn
     else
-      runInit env opts decl initDecl
+      runInit env opts mod.module decl initDecl
 
 
 /-- The main module's own initializers, as the executable's `initialize` function for it runs them before `main`
@@ -4894,7 +4903,7 @@ unsafe def runMainModuleInits (env : Environment) (opts : Options) : IO Unit := 
       initFn
     else if decl.params.isEmpty then
       if let some initFn := getBuiltinInitFnNameFor? env n <|> getInitFnNameFor? env n then
-        runInit env opts n initFn
+        runInit env opts env.header.mainModule n initFn
 
 /-- The functions the IR declaration `d` of `env` calls (`IR.collectUsedDecls`). -/
 def irUses (env : Environment) (d : IR.Decl) : Array Name :=
@@ -5065,8 +5074,10 @@ def fvarAliasInfo (userName : Name) (id baseId : FVarId) : Elab.Info := .ofFVarA
 
 def bodyInfo (stx : Syntax) (value? : Option Expr) : Elab.Info := Term.mkBodyInfo stx value?
 
-def declValueInfo (stx : Syntax) (declName : Name) (headerRef : Syntax) (isProof : Bool) : Elab.Info :=
-  .ofCustomInfo { stx, value := .mk ({ declName, headerRef, isProof } : Term.DeclValueInfo) }
+def declInfo (stx : Syntax) (declName : Name) (headerRef : Syntax) (isPublic : Bool)
+    (valueRef? : Option Syntax) (isProof isExposed : Bool) : Elab.Info :=
+  let value? := valueRef?.map fun ref => ({ ref, isProof, isExposed } : Term.DeclInfo.Value)
+  .ofCustomInfo { stx, value := .mk ({ declName, headerRef, isPublic, value? } : Term.DeclInfo) }
 
 def asyncBodyInfo (stx : Syntax) : Elab.Info :=
   .ofCustomInfo { stx, value := Dynamic.mk (α := Term.AsyncBodyInfo) {} }

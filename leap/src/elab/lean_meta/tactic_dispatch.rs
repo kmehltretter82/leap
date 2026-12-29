@@ -28,7 +28,7 @@ impl<C: Core> Meta<C> {
         let env = env::environment(rt, module).map_err(|Trap(t)| Ex::error(t))?;
         let attr = lean_rt::calls::no_fallback_attr(rt).map_err(|Trap(t)| Ex::error(t))?;
         let decl = syntax::lean_name_owned(&mut rt.host, decl);
-        lean_rt::calls::has_tag(rt, attr.borrow(), env.into_obj(), decl).map_err(|Trap(t)| Ex::error(t))
+        lean_rt::calls::has_tag(rt, attr.borrow(), env.ref_handle(), decl).map_err(|Trap(t)| Ex::error(t))
     }
 
     fn tactic_handler(&mut self, kind: &str, f: u32, core: bool, stx: &Stx, goals: &mut Goals) -> R<Option<R<()>>> {
@@ -247,7 +247,7 @@ impl<C: Core> Elab<C> {
         let Some(mut meta) = Meta::enter(self) else { return Ok(Default::default()) };
         let rt = &mut meta.rt;
         let env = env::environment(rt, module).map_err(Ex::trap)?;
-        let kinds = lean_rt::calls::deprecated_syntax_kinds(rt, env.into_obj()).map_err(Ex::trap)?;
+        let kinds = lean_rt::calls::deprecated_syntax_kinds(rt, env.ref_handle()).map_err(Ex::trap)?;
         Ok(kinds.borrow().iter().map(|kind| syntax::native_name_ref(&mut rt.host, kind)).collect())
     }
 

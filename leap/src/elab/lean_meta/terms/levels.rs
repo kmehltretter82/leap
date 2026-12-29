@@ -426,7 +426,7 @@ lean_rt::prim! {
 }
 lean_rt::prim! {
     fn list_no_cache[C: Core](rt: H<C>) for lean_rt::overrides::ExprInstantiateLevelParamsNoCache => (e, ps, us) -> Obj<lean::Expr> {
-        instantiate_list::<C, false>(rt, e.borrow(), ps.borrow(), us.borrow())
+        instantiate_list::<C, false>(rt, e.borrow(), ps, us)
     }
 }
 lean_rt::prim! {
@@ -437,7 +437,7 @@ lean_rt::prim! {
 }
 lean_rt::prim! {
     fn list_core_no_cache[C: Core](rt: H<C>) for lean_rt::overrides::InstantiateLevelParamsNoCacheReplace => (ps, us, e) -> Obj<lean::Expr> {
-        instantiate_list::<C, false>(rt, e.borrow(), ps.borrow(), us.borrow())
+        instantiate_list::<C, false>(rt, e.borrow(), ps, us)
     }
 }
 lean_rt::prim! {

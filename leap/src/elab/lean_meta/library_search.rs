@@ -2375,8 +2375,8 @@ fn populate_batch<C: Core>(
         {
             let name = rt.host.elab_ref().m.env().name_at(e.idx());
             let name = super::syntax::lean_name_owned(&mut rt.host, name);
-            if calls::lazy_discr_blacklist(rt, env.clone(), name.clone())?
-                || calls::library_deprecated(rt, env.clone(), name.clone())?
+            if calls::lazy_discr_blacklist(rt, env.borrow(), name.clone())?
+                || calls::library_deprecated(rt, env.borrow(), name.clone())?
             {
                 continue;
             }

@@ -272,7 +272,7 @@ fn prescan_has_candidate<C: Core>(
                             if has_entry {
                                 let inst_red = lean_rt::calls::is_instance_reducible_core(
                                     rt,
-                                    env_obj.clone(),
+                                    env_obj.borrow(),
                                     dn.to_owned(),
                                 )?;
                                 if !inst_red {
@@ -936,6 +936,24 @@ fn lit_value_to_native<C: Core>(rt: &mut Rt<H<C>>, lit: Ref<'_, LcnfLitValue>) -
             let c = st.cnst(fn_name, &[]);
             let v = st.nat_lit(x.val() as u64);
             Ok(st.app(c, v))
+        }
+        LcnfLitValueView::Float(x) => {
+            let of_bits = st.names.of("Float.ofBits");
+            let of_nat = st.names.of("UInt64.ofNat");
+            let c_bits = st.cnst(of_bits, &[]);
+            let c_nat = st.cnst(of_nat, &[]);
+            let v = st.nat_lit(x.bits());
+            let u = st.app(c_nat, v);
+            Ok(st.app(c_bits, u))
+        }
+        LcnfLitValueView::Float32(x) => {
+            let of_bits = st.names.of("Float32.ofBits");
+            let of_nat = st.names.of("UInt32.ofNat");
+            let c_bits = st.cnst(of_bits, &[]);
+            let c_nat = st.cnst(of_nat, &[]);
+            let v = st.nat_lit(x.bits() as u64);
+            let u = st.app(c_nat, v);
+            Ok(st.app(c_bits, u))
         }
         LcnfLitValueView::Uint32(x) => {
             let fn_name = st.names.of("UInt32.ofNat");
@@ -1886,7 +1904,7 @@ impl<'a> SpecializeRunner<'a> {
                 };
                 (entry.params_info().to_owned(), entry.already_specialized())
             };
-        if lean_rt::calls::is_instance_reducible_core(rt, self.env_obj.clone(), dn.to_owned())? {
+        if lean_rt::calls::is_instance_reducible_core(rt, self.env_obj.borrow(), dn.to_owned())? {
             return Ok(Ok(None));
         }
         if !self.should_specialize(rt, params_info_obj.borrow(), already_spec, args)? {

@@ -216,7 +216,7 @@ pub(super) fn defer<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, child: Option<Obj<
         };
         let folding = std::mem::replace(&mut rt.host.exts.lazy_tries.folding, false);
         let built = match before {
-            Some(b) => insert::<C, V>(rt, keys, value, 1, b.to_owned()),
+            Some(b) => insert::<C, V>(rt, keys, value, 1, b.to_owned(), false),
             None => Ok(create::<C, V>(rt, keys, value, 1)),
         };
         rt.host.exts.lazy_tries.folding = folding;
@@ -388,7 +388,7 @@ fn force<C: Core, V: LazyValue>(rt: &mut Rt<H<C>>, l: Lazy<'_, V>) -> R<Ref<'sta
         for &(keys, value) in &entries {
             node = Some(match node {
                 None => create::<C, V>(rt, keys, value, 1),
-                Some(n) => insert::<C, V>(rt, keys, value, 1, n)?,
+                Some(n) => insert::<C, V>(rt, keys, value, 1, n, false)?,
             });
         }
         Ok(node.expect("a lazy subtree's entry"))
@@ -590,6 +590,16 @@ fn descend_values<C: Core, T: lean_rt::verified::Shape + 'static>(
                 t = next.snd();
                 pos += 1;
             }
+            lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children } => {
+                if pos == path.len() {
+                    return Ok(vs.iter().collect());
+                }
+                let Some(next) = super::wide_find(children, path[pos]) else {
+                    return Ok(Vec::new());
+                };
+                t = next;
+                pos += 1;
+            }
         }
     }
 }
@@ -720,6 +730,19 @@ fn simp_trie_values_concrete<C: Core>(
             }
             Ok(())
         }
+        lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children } => {
+            for v in vs.iter() {
+                if !super::map::decl_keyed_origin_contains(rt, names, v.origin())? {
+                    out.push(v.to_owned());
+                }
+            }
+            let mut kids = Vec::new();
+            super::wide_for_each(children, |_, c| kids.push(c.to_owned()));
+            for c in kids {
+                simp_trie_values_concrete(rt, names, c, out)?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -731,7 +754,8 @@ fn unpack_one_step<C: Core>(
         let r = resolved(rt, node.borrow())?;
         match r.try_concrete().expect("resolved simp trie") {
             lean_rt::containers::ConcreteDiscrTrie::Chain { .. }
-            | lean_rt::containers::ConcreteDiscrTrie::Node { .. } => return Ok(r.to_owned()),
+            | lean_rt::containers::ConcreteDiscrTrie::Node { .. }
+            | lean_rt::containers::ConcreteDiscrTrie::Wide { .. } => return Ok(r.to_owned()),
             lean_rt::containers::ConcreteDiscrTrie::Lazy { t: thunk } => {
                 node = lean_rt::prims::sys::thunk_force(rt, thunk)?
                     .downcast::<SimpTrie>()
@@ -770,11 +794,13 @@ fn simp_trie_added_concrete<C: Core>(
     enum OldChildren<'b> {
         Chain(Ref<'b, DiscrKey>, Ref<'b, SimpTrie>),
         Many(Ref<'b, Array<lean_rt::view::Prod<DiscrKey, SimpTrie>>>),
+        Wide(Ref<'b, lean::DiscrWideChildren<SimpTrie>>),
     }
     let old_cs = match old.borrow().try_concrete().expect("unpacked old simp trie") {
         lean_rt::containers::ConcreteDiscrTrie::Chain { key, child } => OldChildren::Chain(key, child),
         lean_rt::containers::ConcreteDiscrTrie::Node { children, .. } => OldChildren::Many(children),
-        _ => unreachable!("unpack_one_step yields chain or node"),
+        lean_rt::containers::ConcreteDiscrTrie::Wide { children, .. } => OldChildren::Wide(children),
+        _ => unreachable!("unpack_one_step yields chain, node, or wide"),
     };
     let find_old = |k: Ref<'_, DiscrKey>| -> Option<Obj<SimpTrie>> {
         match old_cs {
@@ -787,6 +813,7 @@ fn simp_trie_added_concrete<C: Core>(
                 let found = arr.bin_search(0, n - 1, |entry| super::key_cmp_typed(entry.fst(), k))?;
                 Some(found.snd().to_owned())
             }
+            OldChildren::Wide(w) => super::wide_find(w, k).map(Ref::to_owned),
         }
     };
     match new.borrow().try_concrete().expect("unpacked new simp trie") {
@@ -809,7 +836,23 @@ fn simp_trie_added_concrete<C: Core>(
             }
             Ok(())
         }
-        _ => unreachable!("unpack_one_step yields chain or node"),
+        lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children } => {
+            for v in vs.iter() {
+                if !super::map::decl_keyed_origin_contains(rt, names, v.origin())? {
+                    out.push(v.to_owned());
+                }
+            }
+            let mut kids = Vec::new();
+            super::wide_for_each(children, |k, c| kids.push((k, c)));
+            for (k, c) in kids {
+                match find_old(k) {
+                    Some(oc) => simp_trie_added_concrete(rt, names, oc, c.to_owned(), out)?,
+                    None => simp_trie_values_concrete(rt, names, c.to_owned(), out)?,
+                }
+            }
+            Ok(())
+        }
+        _ => unreachable!("unpack_one_step yields chain, node, or wide"),
     }
 }
 

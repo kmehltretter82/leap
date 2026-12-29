@@ -42,7 +42,7 @@ pub(crate) fn emit_c<C: Core>(e: &mut Elab<C>) -> Result<Option<Emitted>, String
             rt,
             Obj::scalar(0),
             ext,
-            env.clone(),
+            env.borrow(),
             ext.to_env_extension().async_mode(),
             Obj::<Name>::anonymous_impl(),
             false,

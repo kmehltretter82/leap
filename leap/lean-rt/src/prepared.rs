@@ -334,9 +334,10 @@ pub(crate) fn literals(code: &Code) -> Vec<usize> {
     fn block(b: &Block, out: &mut Vec<usize>) {
         for i in &b.instrs {
             if let Instr::VDecl(_, _, Expr::Lit(l)) = i
-                && !l.object().is_scalar()
+                && let Some(o) = l.object()
+                && !o.is_scalar()
             {
-                out.push(l.object().addr());
+                out.push(o.addr());
             }
         }
         if let Term::Case(_, _, _, alts) = &*b.term {

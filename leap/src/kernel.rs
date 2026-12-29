@@ -1277,6 +1277,7 @@ pub const fn kernel_rules() -> leap_kernel::limits::Rules {
         [b'4', b'.', b'3', b'6', b'.', ..] => leap_kernel::limits::Rules {},
         [b'4', b'.', b'3', b'7', b'.', ..] => leap_kernel::limits::Rules {},
         [b'4', b'.', b'3', b'8', b'.', ..] => leap_kernel::limits::Rules {},
+        [b'4', b'.', b'3', b'9', b'.', ..] => leap_kernel::limits::Rules {},
         _ => panic!("unsupported LEAN_VERSION for kernel rules"),
     }
 }

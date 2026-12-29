@@ -1165,7 +1165,7 @@ fn async_extension_reads_use_the_exported_constants_and_selected_task_states() {
             for exporting in [false, true] {
                 env.set_scalar_field::<u8>(13, 0, exporting.into());
                 assert!(has_lean_async(super::Env::of(env.borrow()).unwrap()));
-                let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, env.clone(), mode, name.clone().erase(), 0).unwrap();
+                let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, env.borrow(), mode, name.clone().erase(), 0).unwrap();
                 assert!(got.borrow().same(if exporting { reported.ref_handle() } else { local.borrow() }));
             }
 
@@ -1192,7 +1192,7 @@ fn async_extension_reads_use_the_exported_constants_and_selected_task_states() {
                     let checked = super::Env::of(eng_env.borrow()).unwrap();
                     assert!(!lean_states(checked.exts()));
                     assert!(has_lean_async(checked));
-                    let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, eng_env.clone(), mode, name.clone().erase(), 0).unwrap();
+                    let got = get_state_unsafe_in(rt, false, Ref::scalar(0), ext, eng_env.borrow(), mode, name.clone().erase(), 0).unwrap();
                     assert!(got.borrow().same(if exporting { local.borrow() } else { reported.ref_handle() }));
                 }
             }

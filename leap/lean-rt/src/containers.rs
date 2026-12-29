@@ -546,7 +546,7 @@ impl<'a, T> Ref<'a, crate::views::DiscrTrie<T>> {
             return None;
         }
         // SAFETY: `self` is a non-external `DiscrTrie` (`chain` = tag 0 with 2 objs, `node` = tag 1 with 2 objs,
-        // `lazy` = tag 2 with 1 obj, `suffix` = tag 3 with 3 objs).
+        // `lazy` = tag 2 with 1 obj, `suffix` = tag 3 with 3 objs, `wide` = tag 4 with 2 objs).
         unsafe {
             match self.obj_tag() {
                 0 => Some(ConcreteDiscrTrie::Chain {
@@ -564,6 +564,10 @@ impl<'a, T> Ref<'a, crate::views::DiscrTrie<T>> {
                     keys: self.obj_field(3, 3, 0),
                     i: self.obj_field(3, 3, 1),
                     v: self.obj_field(3, 3, 2),
+                }),
+                4 => Some(ConcreteDiscrTrie::Wide {
+                    vs: self.obj_field(4, 2, 0),
+                    children: self.obj_field(4, 2, 1),
                 }),
                 t => unreachable!("a Lean.Meta.DiscrTree.Trie of constructor index {t}"),
             }
@@ -588,6 +592,10 @@ pub enum ConcreteDiscrTrie<'a, T> {
         keys: Ref<'a, Array<crate::views::DiscrKey>>,
         i: Ref<'a, crate::view::Nat>,
         v: Ref<'a, T>,
+    },
+    Wide {
+        vs: Ref<'a, Array<T>>,
+        children: Ref<'a, crate::views::DiscrWideChildren<crate::views::DiscrTrie<T>>>,
     },
 }
 

@@ -79,16 +79,24 @@ fn prepared_src_hash() {
     println!("cargo:rustc-env=LEAP_PREPARED_SRC_HASH={}", h.finalize().to_hex());
 }
 
-/// Parse `LEAN_VERSION_IS_RELEASE` (`0` or `1`) and `LEAN_SPECIAL_VERSION_DESC` (`"..."`) from stock Lean's
-/// `include/lean/version.h`.
-fn parse_version_h(path: &std::path::Path) -> (bool, String) {
+/// Parse `LEAN_VERSION_STRING`, `LEAN_VERSION_IS_RELEASE` (`0` or `1`) and `LEAN_SPECIAL_VERSION_DESC` (`"..."`)
+/// from stock Lean's `include/lean/version.h`.
+fn parse_version_h(path: &std::path::Path) -> (String, bool, String) {
     println!("cargo:rerun-if-changed={}", path.display());
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut version_string: Option<String> = None;
     let mut is_release: Option<bool> = None;
     let mut special_desc: Option<String> = None;
     for raw in text.lines() {
         let line = raw.trim();
-        if let Some(rest) = line.strip_prefix("#define LEAN_VERSION_IS_RELEASE ") {
+        if let Some(rest) = line.strip_prefix("#define LEAN_VERSION_STRING ") {
+            let trimmed = rest.trim();
+            let unquoted = trimmed
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("{}: unexpected LEAN_VERSION_STRING value {trimmed:?}", path.display()));
+            version_string = Some(unquoted.to_owned());
+        } else if let Some(rest) = line.strip_prefix("#define LEAN_VERSION_IS_RELEASE ") {
             is_release = Some(match rest.trim() {
                 "1" => true,
                 "0" => false,
@@ -104,32 +112,40 @@ fn parse_version_h(path: &std::path::Path) -> (bool, String) {
         }
     }
     (
+        version_string.unwrap_or_else(|| panic!("{}: missing #define LEAN_VERSION_STRING", path.display())),
         is_release.unwrap_or_else(|| panic!("{}: missing #define LEAN_VERSION_IS_RELEASE", path.display())),
         special_desc.unwrap_or_else(|| panic!("{}: missing #define LEAN_SPECIAL_VERSION_DESC", path.display())),
     )
 }
 
-/// The Lean version leap targets, from its one source, `leap/lean-meta/lean-toolchain` (`leanprover/lean4:vX.Y.Z[-special]`),
-/// as the crate's environment: LEAN_TOOLCHAIN, LEAN_VERSION (X.Y.Z[-special]), LEAN_VERSION_MAJOR, _MINOR, _PATCH,
-/// LEAN_VERSION_IS_RELEASE, LEAN_VERSION_SPECIAL_DESC, LEAN_ELAN (elan's directory of the toolchain) and LEAN_GITHASH
-/// (the toolchain's `lean --githash`), plus the patch table generated from `leap/lean-meta/lean-patches.tsv` into
-/// `$OUT_DIR/lean_patches.rs`. Returns LEAN_ELAN.
+/// The Lean version leap targets, from its one source, `leap/lean-meta/lean-toolchain` (`leanprover/lean4:vX.Y.Z[-special]`
+/// or `leanprover/lean4-nightly:nightly-YYYY-MM-DD`), as the crate's environment: LEAN_TOOLCHAIN, LEAN_VERSION
+/// (X.Y.Z[-special]), LEAN_VERSION_MAJOR, _MINOR, _PATCH, LEAN_VERSION_IS_RELEASE, LEAN_VERSION_SPECIAL_DESC,
+/// LEAN_ELAN (elan's directory of the toolchain) and LEAN_GITHASH (the toolchain's `lean --githash`), plus the patch
+/// table generated from `leap/lean-meta/lean-patches.tsv` into `$OUT_DIR/lean_patches.rs`. Returns LEAN_ELAN.
 fn lean_version(file: &std::path::Path) -> String {
     println!("cargo:rerun-if-changed={}", file.display());
     let toolchain = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).trim().to_string();
-    let version = toolchain.strip_prefix("leanprover/lean4:v").unwrap_or_else(|| panic!("{}: not leanprover/lean4:vX.Y.Z", file.display())).to_string();
-    let (numeric, special) = version.split_once('-').unwrap_or((&version, ""));
-    let parts: Vec<&str> = numeric.split('.').collect();
-    assert!(parts.len() == 3 && parts.iter().all(|p| p.parse::<u64>().is_ok()), "{}: not a Lean release X.Y.Z[-special]: {version}", file.display());
-    let elan = format!("leanprover--lean4---v{version}");
+    let elan = toolchain.replace('/', "--").replace(':', "---");
     let elan_home = elan_home();
     let tc_dir = elan_home.join("toolchains").join(&elan);
+    let (hdr_version, base_is_release, base_special) = parse_version_h(&tc_dir.join("include/lean/version.h"));
+    let version = if let Some(v) = toolchain.strip_prefix("leanprover/lean4:v") {
+        v.to_string()
+    } else if let Some(nightly) = toolchain.strip_prefix("leanprover/lean4-nightly:") {
+        assert_eq!(base_special, nightly, "{}: LEAN_SPECIAL_VERSION_DESC ({base_special:?}) does not match lean-toolchain nightly ({nightly:?})", tc_dir.display());
+        hdr_version
+    } else {
+        panic!("{}: not leanprover/lean4:vX.Y.Z or leanprover/lean4-nightly:...", file.display());
+    };
+    let (numeric, special) = version.split_once('-').unwrap_or((&version, ""));
+    let parts: Vec<&str> = numeric.split('.').collect();
+    assert!(parts.len() == 3 && parts.iter().all(|p| p.parse::<u64>().is_ok()), "{}: not a Lean version X.Y.Z[-special]: {version}", file.display());
     let lean = tc_dir.join("bin/lean");
     let githash = std::process::Command::new(&lean).arg("--githash").output().unwrap_or_else(|e| panic!("{}: {e}", lean.display()));
     assert!(githash.status.success(), "{} --githash failed", lean.display());
     let githash = String::from_utf8(githash.stdout).unwrap().trim().to_string();
     println!("cargo:rerun-if-changed={}", lean.display());
-    let (base_is_release, base_special) = parse_version_h(&tc_dir.join("include/lean/version.h"));
     assert_eq!(base_special, special, "{}: LEAN_SPECIAL_VERSION_DESC ({base_special:?}) does not match lean-toolchain suffix ({special:?})", tc_dir.display());
     let is_release_str = if base_is_release { "true" } else { "false" };
     for (name, value) in [
@@ -180,9 +196,13 @@ fn lean_patches(file: &std::path::Path, elan_home: &std::path::Path, base_versio
         // Every tagged `leanprover/lean4:vX.Y.Z` release and `vX.Y.Z-rcN` release candidate sets
         // `LEAN_VERSION_IS_RELEASE = 1`; nightlies set `0`. Verify against the installed stock `version.h` whenever present.
         let derived_is_release = !vspecial.starts_with("nightly");
-        let version_h = elan_home.join("toolchains").join(format!("leanprover--lean4---v{ver}")).join("include/lean/version.h");
+        let version_h = if vspecial.starts_with("nightly") {
+            elan_home.join("toolchains").join(format!("leanprover--lean4-nightly---{vspecial}")).join("include/lean/version.h")
+        } else {
+            elan_home.join("toolchains").join(format!("leanprover--lean4---v{ver}")).join("include/lean/version.h")
+        };
         let is_release = if version_h.is_file() {
-            let (hdr_rel, hdr_special) = parse_version_h(&version_h);
+            let (_, hdr_rel, hdr_special) = parse_version_h(&version_h);
             assert_eq!(hdr_special, vspecial, "{}: LEAN_SPECIAL_VERSION_DESC ({hdr_special:?}) != {vspecial:?}", version_h.display());
             assert_eq!(hdr_rel, derived_is_release, "{}: LEAN_VERSION_IS_RELEASE ({hdr_rel}) != derived ({derived_is_release}) for {ver}", version_h.display());
             hdr_rel

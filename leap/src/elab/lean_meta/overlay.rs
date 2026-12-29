@@ -461,14 +461,22 @@ fn simp_set_erased_diff<C: Core>(
     let s0 = s0.downcast::<SimpStack>().map_err(Trap)?;
     let s1 = s1.downcast::<SimpStack>().map_err(Trap)?;
     let Some((top1, _)) = s1.borrow().state_stack().uncons() else { return Ok(Vec::new()) };
-    let t1 = top1.state();
-    let t0 = s0.borrow().state_stack().uncons().map(|(top0, _)| top0.state());
-    if let Some(t0) = t0 && (t0.same(t1) || t0.erased().same(t1.erased())) {
+    let th1 = top1.state();
+    let th0 = s0.borrow().state_stack().uncons().map(|(top0, _)| top0.state());
+    if let Some(th0) = th0 && th0.same(th1) {
+        return Ok(Vec::new());
+    }
+    let t1: Obj<lean::MetaSimpTheorems> = lean_rt::prims::sys::thunk_force(rt, th1)?.downcast().map_err(Trap)?;
+    let t0: Option<Obj<lean::MetaSimpTheorems>> = match th0 {
+        Some(th) => Some(lean_rt::prims::sys::thunk_force(rt, th)?.downcast().map_err(Trap)?),
+        None => None,
+    };
+    if let Some(t0) = &t0 && (t0.borrow().same(t1.borrow()) || t0.borrow().erased().same(t1.borrow().erased())) {
         return Ok(Vec::new());
     }
     let mut diff = Vec::new();
     let mut removed = false;
-    super::phm::phm_diff(t0.map(|t| t.erased()), t1.erased(), &super::simp::origin_eq, &mut diff, &mut removed);
+    super::phm::phm_diff(t0.as_ref().map(|t| t.borrow().erased()), t1.borrow().erased(), &super::simp::origin_eq, &mut diff, &mut removed);
     let mut out = Vec::new();
     for (o, _, _) in diff {
         if let lean::SimpOriginView::Decl(d) = o.view() {
@@ -762,7 +770,7 @@ fn record_entries(entries: State) -> R<Obj<Array<Any>>> {
 }
 
 fn reducibility_changes<C: Core>(rt: &mut Rt<H<C>>, base: Ref<'_>, caller: Ref<'_>) -> R<Vec<(Name, Red)>> {
-    let changes = calls::reducibility_scope_changes(rt, base.to_owned(), caller.to_owned())?;
+    let changes = calls::reducibility_scope_changes(rt, base, caller)?;
     changes.borrow().iter().map(|pair| {
         let name = super::syntax::native_name_ref(&mut rt.host, pair.fst());
         let status = match pair.snd().erase().unbox() {
@@ -803,7 +811,7 @@ pub(super) fn take_up_local_simp<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env:
     let compare = super::env::differing_extension_states(rt, env0, super::env::Env::of(env)?, &sets)?;
     if compare.is_empty() { return Ok(()); }
     let compare = Obj::array_of(compare.iter().map(|&i| Obj::<Nat>::small(i)));
-    let out = calls::local_simp_records(rt, env0.to_owned(), env.to_owned(), compare.borrow(), Erased)?;
+    let out = calls::local_simp_records(rt, env0, env, compare.borrow(), Erased)?;
     let out = super::io_value(rt, out, "Leap.localSimpRecords")?;
     let records = decode_records(rt, out.borrow(), "Leap.localSimpRecords")?;
     let e = rt.elab();
@@ -827,14 +835,14 @@ pub(super) fn take_up_local_simp<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, env:
 type HintView = Prod<Array<Prod<lean::Name, Array<Str>>>, Array<lean::Name>>;
 
 fn hint_overlay<C: Core>(rt: &mut Rt<H<C>>, base: Ref<'_>, env: Ref<'_>) -> R<Option<crate::info::UnificationHintView>> {
-    let view = calls::unification_hint_overlay(rt, base.to_owned(), env.to_owned())?;
+    let view = calls::unification_hint_overlay(rt, base, env)?;
     Ok(view.borrow().get().map(|v| decode_hint_view(rt, v)))
 }
 
 pub(super) fn hint_scope_views<C: Core>(
     rt: &mut Rt<H<C>>, base: Ref<'_>, env: Ref<'_>,
 ) -> R<Vec<(usize, crate::info::UnificationHintView)>> {
-    let views = calls::unification_hint_scope_views(rt, base.to_owned(), env.to_owned())?;
+    let views = calls::unification_hint_scope_views(rt, base, env)?;
     views.borrow().iter().map(|pair| {
         let depth = pair.fst().to_machine().ok_or_else(|| Trap("unification hint scope depth out of range".into()))?;
         Ok((depth, decode_hint_view(rt, pair.snd())))

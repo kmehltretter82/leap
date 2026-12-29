@@ -640,7 +640,7 @@ impl<'a> ToLcnfRunner<'a> {
             return Ok(None);
         }
         let name = syntax::lean_name_owned(&mut rt.host, decl_name);
-        let found = lean_rt::calls::get_matcher_info_core(rt, self.env.clone(), name)?;
+        let found = lean_rt::calls::get_matcher_info_core(rt, self.env.borrow(), name)?;
         let Some(info) = found.borrow().get().map(|i| i.to_owned()) else { return Ok(None) };
         let arity = lean_rt::calls::matcher_arity(rt, info.borrow())?;
         let Some(arity) = arity.borrow().small() else { return Err(ToLcnfErr::BailToLean) };
@@ -656,21 +656,21 @@ impl<'a> ToLcnfRunner<'a> {
         let mut flags = 0u8;
         let compiler_builtin = decl_name == self.special.quot_mk || decl_name == self.special.quot_lift
             || decl_name == self.special.with_ptr_eq;
-        let is_ext = lean_rt::calls::is_extern(rt, self.env.clone(), lean_name.clone())?;
-        let has_imp = lean_rt::calls::lcnf_get_implemented_by(rt, self.env.clone(), lean_name.clone())?
+        let is_ext = lean_rt::calls::is_extern(rt, self.env.borrow(), lean_name.clone())?;
+        let has_imp = lean_rt::calls::lcnf_get_implemented_by(rt, self.env.borrow(), lean_name.clone())?
             .borrow()
             .get()
             .is_some();
         let computable_ok = if compiler_builtin || is_ext || has_imp {
             true
         } else {
-            let nc1 = lean_rt::calls::is_noncomputable_decl(rt, self.env.clone(), lean_name.clone())?;
+            let nc1 = lean_rt::calls::is_noncomputable_decl(rt, self.env.borrow(), lean_name.clone())?;
             if nc1 {
                 false
             } else {
                 let unsafe_rec_native = rt.elab().m.st().names.str(decl_name, "_unsafe_rec");
                 let unsafe_rec = syntax::lean_name_owned(&mut rt.host, unsafe_rec_native);
-                let nc2 = lean_rt::calls::is_noncomputable_decl(rt, self.env.clone(), unsafe_rec)?;
+                let nc2 = lean_rt::calls::is_noncomputable_decl(rt, self.env.borrow(), unsafe_rec)?;
                 if nc2 {
                     false
                 } else {
@@ -686,19 +686,19 @@ impl<'a> ToLcnfRunner<'a> {
         if computable_ok {
             flags |= FLAG_COMPUTABLE_OK;
         }
-        if lean_rt::calls::lcnf_has_macro_inline(rt, self.env.clone(), lean_name.clone())? {
+        if lean_rt::calls::lcnf_has_macro_inline(rt, self.env.borrow(), lean_name.clone())? {
             flags |= FLAG_MACRO_INLINE;
         }
         if smap_contains_name(self.csimp_smap.borrow(), lean_name.borrow()) {
             flags |= FLAG_CSIMP;
         }
-        if lean_rt::calls::lcnf_is_matcher_like_core(rt, self.env.clone(), lean_name.clone())? {
+        if lean_rt::calls::lcnf_is_matcher_like_core(rt, self.env.borrow(), lean_name.clone())? {
             flags |= FLAG_MATCHER_LIKE;
         }
-        if lean_rt::calls::lcnf_is_cases_on_like(rt, self.env.clone(), lean_name.clone())? {
+        if lean_rt::calls::lcnf_is_cases_on_like(rt, self.env.borrow(), lean_name.clone())? {
             flags |= FLAG_CASES_ON_LIKE;
         }
-        if lean_rt::calls::lcnf_is_no_confusion(rt, self.env.clone(), lean_name.clone())? {
+        if lean_rt::calls::lcnf_is_no_confusion(rt, self.env.borrow(), lean_name.clone())? {
             flags |= FLAG_NO_CONFUSION;
         }
         if env::compiler::has_never_extract(rt, self.env.borrow(), lean_name.borrow().erase())? {
@@ -828,7 +828,7 @@ impl<'a> ToLcnfRunner<'a> {
                 let (c_ctx, c_st, core_ctx, core_st) = (self.c_ctx, self.c_st, self.core_ctx, self.core_st);
                 let ty = self.with_lean(rt, |rt| {
                     unwrap_est(lean_rt::calls::lcnf_infer_const_type(
-                        rt, name, levels, c_ctx, c_st, core_ctx, core_st, Erased,
+                        rt, name, levels.borrow(), c_ctx, c_st, core_ctx, core_st, Erased,
                     )?)
                 })?;
                 let fty = boundary::to_expr_here(rt, ty.borrow())?;
@@ -1643,7 +1643,7 @@ impl<'a> ToLcnfRunner<'a> {
             let repl_opt = self.flush_and_reload(rt, |rt, _cc, _cs, coc, cos| {
                 unwrap_est(lean_rt::calls::lcnf_csimp_replace_const(
                     rt,
-                    env_c,
+                    env_c.borrow(),
                     fn_lean.borrow(),
                     coc,
                     cos,
@@ -2766,9 +2766,9 @@ lean_rt::prim! {
                 (raw_native, decl_name_arg.clone())
             }
         };
-        if lean_rt::calls::is_extern(rt, env_obj.clone(), decl_name.clone())?
+        if lean_rt::calls::is_extern(rt, env_obj.borrow(), decl_name.clone())?
             || lean_rt::calls::lcnf_has_init_attr(rt, env_obj.borrow(), decl_name.borrow())?
-            || lean_rt::calls::lcnf_is_export(rt, env_obj.clone(), decl_name.clone())?
+            || lean_rt::calls::lcnf_is_export(rt, env_obj.borrow(), decl_name.clone())?
         {
             return rt.fallback_fn((decl_name_arg, c_ctx, c_st, core_ctx, core_st, w));
         }
@@ -2808,7 +2808,7 @@ lean_rt::prim! {
             return rt.fallback_fn((decl_name_arg, c_ctx, c_st, core_ctx, core_st, w));
         }
 
-        let inline_attr = lean_rt::calls::get_inline_attribute(rt, env_obj.clone(), decl_name.clone())?;
+        let inline_attr = lean_rt::calls::get_inline_attribute(rt, env_obj.borrow(), decl_name.clone())?;
         env::to_lcnf_flags_begin(rt, checked_env)?;
         let Some(csimp_smap) = env::csimp_smap_in(rt, checked_env)? else {
             return rt.fallback_fn((decl_name_arg, c_ctx, c_st, core_ctx, core_st, w));

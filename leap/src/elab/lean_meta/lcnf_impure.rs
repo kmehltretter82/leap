@@ -603,6 +603,8 @@ impl<'a, 'e> ToImpureCtx<'a, 'e> {
             LcnfLitValueView::Uint32(_) => self.consts.uint32(rt),
             LcnfLitValueView::Uint64(_) => self.consts.uint64(rt),
             LcnfLitValueView::Usize(_) => self.consts.usize_(rt),
+            LcnfLitValueView::Float(_) => self.consts.float(rt),
+            LcnfLitValueView::Float32(_) => self.consts.float32(rt),
         }
     }
 
@@ -1269,7 +1271,7 @@ lean_rt::prim! {
         let tagged_return = lean_rt::calls::has_tag(
             rt,
             tagged_attr.borrow(),
-            env_obj.clone(),
+            env_obj.borrow(),
             sig.borrow().name().to_owned(),
         )?;
         let res: ImpR<(Obj<Expr>, Obj<Array<LcnfParam>>, Obj<LcnfDeclValue>)> = (|| {
@@ -1681,7 +1683,7 @@ impl TopoCtx {
         }
         let dname = decl.borrow().to_signature().name().to_owned();
         let init_opt =
-            lean_rt::calls::lcnf_get_builtin_init_fn_name_for(rt, self.env_obj.clone(), dname.clone())?;
+            lean_rt::calls::lcnf_get_builtin_init_fn_name_for(rt, self.env_obj.borrow(), dname.clone())?;
         if let Some(init_name) = init_opt.borrow().get() {
             let n = init_name.to_owned();
             self.visit_const(rt, n.borrow())?;
@@ -1771,7 +1773,7 @@ fn requires_boxed_version<C: Core>(
             return Ok(true);
         }
     }
-    lean_rt::calls::lcnf_is_extern(rt, env_obj.clone(), sig.name().to_owned())
+    lean_rt::calls::lcnf_is_extern(rt, env_obj.borrow(), sig.name().to_owned())
 }
 
 struct ExplicitBoxingCtx<'a> {

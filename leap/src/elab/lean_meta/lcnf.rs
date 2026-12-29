@@ -6479,7 +6479,7 @@ impl<C: Core> super::phm::Keys<Expr> for ExprEqvKeys<'_, C> {
 lean_rt::prim! {
     fn lcnf_simp_get_ind_info[C: Core](rt: MetaHost<C>) for lean_rt::overrides::LcnfSimpGetIndInfo => (ty, ind, core_ctx, core_st, w) -> Obj<EstOut<Any, Any, Opt<Prod<List<Level>, Array<LcnfArg>>>>> {
         let env = core_st.with_value(rt, |st| st.env().to_owned());
-        let Some(res) = get_ind_info_fast(rt, env.borrow(), ty.borrow(), ind)? else {
+        let Some(res) = get_ind_info_fast(rt, env.borrow(), ty, ind)? else {
             return rt.fallback_fn((ty, ind, core_ctx, core_st, w));
         };
         let opt = match res {

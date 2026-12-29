@@ -169,7 +169,9 @@ fn keyed_ext_state<C: Core>(
 ) -> R<Option<Obj>> {
     let stack = env::persistent_state_default_in(rt, pext, checked_env)?;
     let stack = stack.borrow().downcast::<ScopedStateStack<Any, Any, Any>>().map_err(Trap)?;
-    Ok(stack.state_stack().uncons().map(|(top, _)| top.state().to_owned()))
+    let Some((top, _)) = stack.state_stack().uncons() else { return Ok(None) };
+    let th = top.state().to_owned();
+    Ok(Some(lean_rt::prims::sys::thunk_force(rt, th.borrow())?))
 }
 
 /// First non-erased `AttributeEntry` in a `KeyedDeclsAttribute.ExtensionState` for `key`.

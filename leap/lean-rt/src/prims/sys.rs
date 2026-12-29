@@ -129,9 +129,13 @@ crate::prim! {
         Ok(if rt.import_thunks { Obj::new_imported_thunk(f, context) } else { Obj::new_thunk_in(f, context) })
     }
 }
+/// A pure `Thunk α` holding `v` already evaluated.
+pub fn thunk_pure_obj<H: Host>(rt: &mut Rt<H>, v: Obj) -> Obj {
+    cell(rt, THUNK, v, Obj::scalar(0))
+}
 crate::prim! {
     pub(crate) fn thunk_pure(rt, _t: Erased, v: Obj) -> Obj {
-        Ok(cell(rt, THUNK, v, Obj::scalar(0)))
+        Ok(thunk_pure_obj(rt, v))
     }
 }
 pub fn thunk_force<H: Host>(rt: &mut Rt<H>, t: Ref<'_>) -> R<Obj> {
@@ -456,6 +460,13 @@ crate::prim! {
 crate::prim! {
     /// `Runtime.markPersistent (a)`: `a`, never released.
     pub(crate) fn runtime_mark_persistent(rt, _t: Erased, a: Obj, _w: Erased) -> Obj {
+        a.mark_persistent();
+        Ok(a)
+    }
+}
+crate::prim! {
+    /// `Runtime.markPersistentUnshared (a)`: `a`, never released.
+    pub(crate) fn runtime_mark_persistent_unshared(rt, _t: Erased, a: Obj, _w: Erased) -> Obj {
         a.mark_persistent();
         Ok(a)
     }

@@ -133,6 +133,32 @@ fn match_loop_in<'a, C: Core>(
                     work.push((todo, first.snd().to_owned()));
                 }
             }
+            lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children } => {
+                if todo.is_empty() {
+                    result = result.extend_from(vs);
+                    continue;
+                }
+                if super::simp::trie::wide_is_empty(children) {
+                    continue;
+                }
+                let e = todo.pop().unwrap();
+                let reduced = meta_call!(rt, calls::get_key_args, m, e, true, false)?;
+                let Some(pair) = reduced.borrow().ok() else {
+                    return Ok(reduced.rethrow());
+                };
+                let (key, extra) = (pair.fst(), pair.snd());
+                if !matches!(key.view(), DiscrKeyView::Star) {
+                    if let Some(child) = super::simp::trie::wide_find(children, key) {
+                        let mut next = todo.clone();
+                        next.extend(extra.iter().map(Ref::to_owned));
+                        work.push((next, child.to_owned()));
+                    }
+                }
+                let star = Obj::<lean::DiscrKey>::star();
+                if let Some(child) = super::simp::trie::wide_find(children, star.borrow()) {
+                    work.push((todo, child.to_owned()));
+                }
+            }
         }
     }
     Ok(Obj::<IoResult<Array<Any>>>::ok(result))
@@ -175,7 +201,8 @@ fn match_core_in<C: Core>(
                         .downcast::<Trie>()
                         .map_err(lean_rt::interp::Trap)?;
                 }
-                lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. } => {
+                lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. }
+                | lean_rt::containers::ConcreteDiscrTrie::Wide { vs, .. } => {
                     result = result.extend_from(vs);
                     break;
                 }

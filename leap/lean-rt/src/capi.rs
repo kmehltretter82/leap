@@ -61,6 +61,38 @@ pub unsafe extern "C" fn lean_alloc_small_object_core(sz: u32) -> O {
     unsafe { lean_alloc_object(sz as usize) }
 }
 
+/// `lean_ctor_header`: packed header passed to `lean_alloc_small_ctor`.
+#[repr(C)]
+pub struct CtorHeader {
+    pub size: u16,
+    pub num_objs: u8,
+    pub tag: u8,
+}
+
+/// `lean_alloc_ctor`'s fast path for small constructors (`lean.h`), counted as Lean's runtime counts it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lean_alloc_small_ctor(header: CtorHeader) -> O {
+    crate::obj::count_object();
+    unsafe {
+        let o = raw_alloc((header.size as usize).next_multiple_of(8));
+        (*o).rc = std::sync::atomic::AtomicI32::new(1);
+        (*o).cs_sz = std::sync::atomic::AtomicU16::new(header.size);
+        (*o).other = header.num_objs;
+        (*o).tag = header.tag;
+        o
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lean_mark_persistent_shared(o: O) {
+    mark_persistent(o);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lean_name_eq_cold(n1: O, n2: O) -> u8 {
+    unsafe { crate::name::eq_any(Ref::from_word(n1 as u64), Ref::from_word(n2 as u64)) as u8 }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lean_free_object(o: O) {
     unsafe { free_cell(o) }

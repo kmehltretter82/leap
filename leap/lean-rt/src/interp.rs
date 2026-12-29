@@ -6152,7 +6152,7 @@ mod tests {
                         1 => (Ty::Object, Lit::number(7), bx(7) as u64),
                         _ => {
                             let s = Lit::string("literal");
-                            (Ty::Object, s, s.object().addr() as u64)
+                            (Ty::Object, s, s.object().unwrap().addr() as u64)
                         }
                     };
                     let mut rt = Rt::new(TestHost);

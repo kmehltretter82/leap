@@ -91,8 +91,40 @@ crate::prim! {
     }
 }
 crate::prim! {
+    /// `Array.ensureExclusive (xs : Array α)`.
+    pub(crate) fn a_ensure_exclusive(rt, _t: Erased, arr: Obj<Array<Any>>) -> Obj<Array<Any>> {
+        Ok(arr.reserve(0))
+    }
+}
+crate::prim! {
+    /// `Array.usetExclusiveNoDec (xs : Array α) (i : USize) (v : α) (h)`: overwrite slot `i` of an exclusive array
+    /// without decrementing the displaced element (whose reference `CoalesceRC` transferred to a prior borrowed read).
+    pub(crate) fn a_uset_exclusive_no_dec(rt, _t: Erased, arr: Obj<Array<Any>>, i: usize, v: Obj, _h: Erased) -> Obj<Array<Any>> {
+        let mut arr = arr;
+        let old = std::mem::replace(&mut arr.make_mut()[i], v);
+        std::mem::forget(old);
+        Ok(arr)
+    }
+}
+crate::prim! {
+    /// `Array.setExclusiveNoDec (xs : Array α) (i : @& Nat) (v : α) (h)`.
+    pub(crate) fn a_fset_exclusive_no_dec(rt, _t: Erased, arr: Obj<Array<Any>>, i: Ref, v: Obj, _h: Erased) -> Obj<Array<Any>> {
+        let mut arr = arr;
+        let idx = i.index();
+        let old = std::mem::replace(&mut arr.make_mut()[idx], v);
+        std::mem::forget(old);
+        Ok(arr)
+    }
+}
+crate::prim! {
     pub(crate) fn a_pop(rt, _t: Erased, x: Obj<Array<Any>>) -> Obj<Array<Any>> {
         Ok(x.pop())
+    }
+}
+crate::prim! {
+    /// `uswap (xs) (i j : USize) (hi) (hj)`.
+    pub(crate) fn a_uswap(rt, _t: Erased, arr: Obj<Array<Any>>, i: usize, j: usize, _hi: Erased, _hj: Erased) -> Obj<Array<Any>> {
+        Ok(arr.swap(i, j))
     }
 }
 crate::prim! {

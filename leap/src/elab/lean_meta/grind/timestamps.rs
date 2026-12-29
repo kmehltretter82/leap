@@ -13,7 +13,7 @@ lean_rt::prim! {
             let time = goal.borrow().to_goal_state().ematch().gmt().to_owned();
             let mut untouched = Some(goal);
             let mut writable: Option<lean::GrindGoalMut> = None;
-            let mut list = nodes::entry(parent_map.borrow(), root);
+            let mut list = nodes::entry(parent_map.borrow(), root).map(|ps| ps.parents());
             let mut pending = Vec::new();
             let mut missing = None;
             loop {
@@ -49,7 +49,7 @@ lean_rt::prim! {
                 });
                 if let Some(ancestors) = nodes::entry(parent_map.borrow(), parent) {
                     if tail.uncons().is_some() { pending.push(tail); }
-                    list = Some(ancestors);
+                    list = Some(ancestors.parents());
                 }
             }
             let goal = match writable {

@@ -90,8 +90,13 @@ def parse_patches(text: str, base_version: str) -> list[tuple[str, int, str, int
     return rows
 
 
-def elan_toolchain_dir(version: str) -> Path:
+def elan_toolchain_dir(version: str, tc: str | None = None) -> Path:
     elan_home = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan")
+    if tc is not None and tc.startswith("leanprover/lean4-nightly:"):
+        return elan_home / "toolchains" / tc.replace("/", "--").replace(":", "---")
+    if "-nightly-" in version:
+        nightly = version.split("-", 1)[1]
+        return elan_home / "toolchains" / f"leanprover--lean4-nightly---{nightly}"
     return elan_home / "toolchains" / f"leanprover--lean4---v{version}"
 
 
@@ -203,10 +208,21 @@ def main(argv: list[str]) -> int:
         print(f"lean-patches: missing {TOOLCHAIN_FILE}", file=sys.stderr)
         return 1
     tc = tc_text.strip()
-    if not tc.startswith("leanprover/lean4:v"):
+    if tc.startswith("leanprover/lean4:v"):
+        base_version = tc.removeprefix("leanprover/lean4:v")
+    elif tc.startswith("leanprover/lean4-nightly:nightly-"):
+        ver_h = elan_toolchain_dir("", tc) / "include/lean/version.h"
+        if ver_h.is_file():
+            m = re.search(r'#define\s+LEAN_VERSION_STRING\s+"([^"]+)"', ver_h.read_text())
+            base_version = m.group(1) if m else tc.removeprefix("leanprover/lean4-nightly:")
+        else:
+            nightly = tc.removeprefix("leanprover/lean4-nightly:")
+            patches_tmp = read_blob(args.rev, PATCHES_FILE) or ""
+            first = next((l.split("\t")[0] for l in patches_tmp.splitlines() if l.strip() and not l.startswith("#")), nightly)
+            base_version = first if first.endswith(f"-{nightly}") else nightly
+    else:
         print(f"lean-patches: unexpected {TOOLCHAIN_FILE}: {tc!r}", file=sys.stderr)
         return 1
-    base_version = tc.removeprefix("leanprover/lean4:v")
 
     patches_text = read_blob(args.rev, PATCHES_FILE)
     if patches_text is None:

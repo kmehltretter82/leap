@@ -23,7 +23,7 @@ fn instance_state_stack<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Obj> {
     let extension = calls::instance_extension(rt)?;
     let persistent = extension.borrow().ext().erase().downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().map_err(lean_rt::interp::Trap)?;
     let mode = persistent.to_env_extension().async_mode();
-    calls::pext_get_state(rt, Obj::scalar(0), persistent, env.to_owned(), mode, Obj::<lean::Name>::anonymous_impl(), false)
+    calls::pext_get_state(rt, Obj::scalar(0), persistent, env, mode, Obj::<lean::Name>::anonymous_impl(), false)
 }
 
 /// The instance map of the innermost scope of the instance extension's state in `env`, when `env` has a scope.
@@ -31,7 +31,8 @@ fn top_instances<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>) -> R<Option<Obj<PhmNo
     let state = instance_state_stack(rt, env)?;
     let stack = state.borrow().field(0);
     if stack.is_scalar() { return Ok(None); }
-    let map = stack.field(0).field(0).field(1).downcast::<PhmNode<Any, Any>>().map_err(lean_rt::interp::Trap)?;
+    let inst = lean_rt::prims::sys::thunk_force(rt, stack.field(0).field(0))?;
+    let map = inst.borrow().field(1).downcast::<PhmNode<Any, Any>>().map_err(lean_rt::interp::Trap)?;
     Ok(Some(map.to_owned()))
 }
 
@@ -230,7 +231,8 @@ fn instance_leaf_changes_concrete<C: Core>(
             let r = super::simp::trie::lazy::resolved_instance(rt, node.borrow())?;
             match r.try_concrete().expect("resolved instance trie") {
                 lean_rt::containers::ConcreteDiscrTrie::Chain { .. }
-                | lean_rt::containers::ConcreteDiscrTrie::Node { .. } => return Ok(Some(r.to_owned())),
+                | lean_rt::containers::ConcreteDiscrTrie::Node { .. }
+                | lean_rt::containers::ConcreteDiscrTrie::Wide { .. } => return Ok(Some(r.to_owned())),
                 lean_rt::containers::ConcreteDiscrTrie::Lazy { t: thunk } => {
                     node = lean_rt::prims::sys::thunk_force(rt, thunk)?
                         .downcast::<InstanceTrie>()
@@ -259,14 +261,16 @@ fn instance_leaf_changes_concrete<C: Core>(
         Empty,
         Chain(Ref<'a, DiscrKey>, Ref<'a, InstanceTrie>),
         Many(Ref<'a, Array<Prod<DiscrKey, InstanceTrie>>>),
+        Wide(Ref<'a, lean::DiscrWideChildren<InstanceTrie>>),
     }
     fn unpack<'a>(t: Option<Ref<'a, InstanceTrie>>) -> (Option<Ref<'a, Array<lean::MetaInstanceEntry>>>, Children<'a>) {
         match t.and_then(|t| t.try_concrete()) {
             None => (None, Children::Empty),
             Some(lean_rt::containers::ConcreteDiscrTrie::Chain { key, child }) => (None, Children::Chain(key, child)),
             Some(lean_rt::containers::ConcreteDiscrTrie::Node { vs, children }) => (Some(vs), Children::Many(children)),
+            Some(lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children }) => (Some(vs), Children::Wide(children)),
             Some(lean_rt::containers::ConcreteDiscrTrie::Lazy { .. } | lean_rt::containers::ConcreteDiscrTrie::Suffix { .. }) => {
-                unreachable!("unpack_instance_step yields chain or node")
+                unreachable!("unpack_instance_step yields chain, node, or wide")
             }
         }
     }
@@ -292,6 +296,7 @@ fn instance_leaf_changes_concrete<C: Core>(
             Children::Empty => None,
             Children::Chain(k, c) => super::simp::trie::map::same_key(k, key).then_some(c),
             Children::Many(arr) => find_child(arr, key),
+            Children::Wide(w) => super::simp::trie::wide_find(w, key),
         }
     }
     match new_cs {
@@ -304,6 +309,15 @@ fn instance_leaf_changes_concrete<C: Core>(
         Children::Many(arr) => {
             for pair in arr.iter() {
                 let (k, c) = (pair.fst(), pair.snd());
+                keys.push(k.to_owned());
+                instance_leaf_changes_concrete(rt, keys, lookup_in(&old_cs, k), Some(c), leaves)?;
+                keys.pop();
+            }
+        }
+        Children::Wide(w) => {
+            let mut items = Vec::new();
+            super::simp::trie::wide_for_each(w, |k, c| items.push((k, c)));
+            for (k, c) in items {
                 keys.push(k.to_owned());
                 instance_leaf_changes_concrete(rt, keys, lookup_in(&old_cs, k), Some(c), leaves)?;
                 keys.pop();
@@ -322,6 +336,17 @@ fn instance_leaf_changes_concrete<C: Core>(
         Children::Many(arr) => {
             for pair in arr.iter() {
                 let (k, c) = (pair.fst(), pair.snd());
+                if lookup_in(&new_cs, k).is_none() {
+                    keys.push(k.to_owned());
+                    instance_leaf_changes_concrete(rt, keys, Some(c), None, leaves)?;
+                    keys.pop();
+                }
+            }
+        }
+        Children::Wide(w) => {
+            let mut items = Vec::new();
+            super::simp::trie::wide_for_each(w, |k, c| items.push((k, c)));
+            for (k, c) in items {
                 if lookup_in(&new_cs, k).is_none() {
                     keys.push(k.to_owned());
                     instance_leaf_changes_concrete(rt, keys, Some(c), None, leaves)?;
@@ -362,38 +387,68 @@ fn changed_instance_view<C: Core>(
     if before.same(after) {
         return Ok(None);
     }
-    let before_inst = before.field(0);
-    let after_inst = after.field(0);
+    let before_th = before.field(0);
+    let after_th = after.field(0);
     let mut leaves = Vec::new();
-    let old_root = before_inst.field(0).downcast::<PhmNode<DiscrKey, InstanceTrie>>().map_err(lean_rt::interp::Trap)?;
-    let new_root = after_inst.field(0).downcast::<PhmNode<DiscrKey, InstanceTrie>>().map_err(lean_rt::interp::Trap)?;
-    if !old_root.same(new_root) {
-        let mut ch = Vec::new();
-        let mut removed = false;
-        super::phm::phm_diff(Some(old_root), new_root, &super::simp::trie::map::same_key, &mut ch, &mut removed);
-        for (key, new_trie, old_trie) in ch {
-            if let Some(lazy_leaves) = super::simp::trie::lazy::instance_leaf_changes_lazy(rt, old_trie, new_trie)? {
-                let root_str = key_to_string(key);
-                for (subpath, entries) in lazy_leaves {
-                    let mut key_strs = Vec::with_capacity(1 + subpath.len());
-                    key_strs.push(root_str.clone());
-                    key_strs.extend(subpath.iter().map(|&k| key_to_string(k)));
-                    let values = decode_entry_values(rt, entries)?;
-                    leaves.push(crate::info::InstanceLeafChange { keys: key_strs, values });
+    let mut erased = Vec::new();
+    let mut restored = Vec::new();
+    if !before_th.same(after_th) {
+        let before_inst_obj = lean_rt::prims::sys::thunk_force(rt, before_th)?;
+        let after_inst_obj = lean_rt::prims::sys::thunk_force(rt, after_th)?;
+        let before_inst = before_inst_obj.borrow();
+        let after_inst = after_inst_obj.borrow();
+        let old_root = before_inst.field(0).downcast::<PhmNode<DiscrKey, InstanceTrie>>().map_err(lean_rt::interp::Trap)?;
+        let new_root = after_inst.field(0).downcast::<PhmNode<DiscrKey, InstanceTrie>>().map_err(lean_rt::interp::Trap)?;
+        if !old_root.same(new_root) {
+            let mut ch = Vec::new();
+            let mut removed = false;
+            super::phm::phm_diff(Some(old_root), new_root, &super::simp::trie::map::same_key, &mut ch, &mut removed);
+            for (key, new_trie, old_trie) in ch {
+                if let Some(lazy_leaves) = super::simp::trie::lazy::instance_leaf_changes_lazy(rt, old_trie, new_trie)? {
+                    let root_str = key_to_string(key);
+                    for (subpath, entries) in lazy_leaves {
+                        let mut key_strs = Vec::with_capacity(1 + subpath.len());
+                        key_strs.push(root_str.clone());
+                        key_strs.extend(subpath.iter().map(|&k| key_to_string(k)));
+                        let values = decode_entry_values(rt, entries)?;
+                        leaves.push(crate::info::InstanceLeafChange { keys: key_strs, values });
+                    }
+                } else {
+                    let mut path = vec![key.to_owned()];
+                    instance_leaf_changes_concrete(rt, &mut path, old_trie, Some(new_trie), &mut leaves)?;
                 }
-            } else {
-                let mut path = vec![key.to_owned()];
-                instance_leaf_changes_concrete(rt, &mut path, old_trie, Some(new_trie), &mut leaves)?;
+            }
+            if removed {
+                let mut rem_ch = Vec::new();
+                let mut dummy = false;
+                super::phm::phm_diff(Some(new_root), old_root, &super::simp::trie::map::same_key, &mut rem_ch, &mut dummy);
+                for (key, old_trie, in_new) in rem_ch {
+                    if in_new.is_none() {
+                        let mut path = vec![key.to_owned()];
+                        instance_leaf_changes_concrete(rt, &mut path, Some(old_trie), None, &mut leaves)?;
+                    }
+                }
             }
         }
-        if removed {
-            let mut rem_ch = Vec::new();
-            let mut dummy = false;
-            super::phm::phm_diff(Some(new_root), old_root, &super::simp::trie::map::same_key, &mut rem_ch, &mut dummy);
-            for (key, old_trie, in_new) in rem_ch {
-                if in_new.is_none() {
-                    let mut path = vec![key.to_owned()];
-                    instance_leaf_changes_concrete(rt, &mut path, Some(old_trie), None, &mut leaves)?;
+        let old_erased = before_inst.field(2).downcast::<PhmNode<lean::Name, Any>>().map_err(lean_rt::interp::Trap)?;
+        let new_erased = after_inst.field(2).downcast::<PhmNode<lean::Name, Any>>().map_err(lean_rt::interp::Trap)?;
+        if !old_erased.same(new_erased) {
+            let mut ch = Vec::new();
+            let mut removed = false;
+            super::phm::phm_diff(Some(old_erased), new_erased, &lean_rt::name::eq, &mut ch, &mut removed);
+            for (name, _, old) in ch {
+                if old.is_none() {
+                    erased.push(super::syntax::native_name_ref(&mut rt.host, name));
+                }
+            }
+            if removed {
+                let mut rem_ch = Vec::new();
+                let mut dummy = false;
+                super::phm::phm_diff(Some(new_erased), old_erased, &lean_rt::name::eq, &mut rem_ch, &mut dummy);
+                for (name, _, in_new) in rem_ch {
+                    if in_new.is_none() {
+                        restored.push(super::syntax::native_name_ref(&mut rt.host, name));
+                    }
                 }
             }
         }
@@ -406,30 +461,6 @@ fn changed_instance_view<C: Core>(
         name_tree_added(rt, new_scopes, old_scopes, &mut opened);
         name_tree_added(rt, old_scopes, new_scopes, &mut closed);
     }
-    let mut erased = Vec::new();
-    let mut restored = Vec::new();
-    let old_erased = before_inst.field(2).downcast::<PhmNode<lean::Name, Any>>().map_err(lean_rt::interp::Trap)?;
-    let new_erased = after_inst.field(2).downcast::<PhmNode<lean::Name, Any>>().map_err(lean_rt::interp::Trap)?;
-    if !old_erased.same(new_erased) {
-        let mut ch = Vec::new();
-        let mut removed = false;
-        super::phm::phm_diff(Some(old_erased), new_erased, &lean_rt::name::eq, &mut ch, &mut removed);
-        for (name, _, old) in ch {
-            if old.is_none() {
-                erased.push(super::syntax::native_name_ref(&mut rt.host, name));
-            }
-        }
-        if removed {
-            let mut rem_ch = Vec::new();
-            let mut dummy = false;
-            super::phm::phm_diff(Some(new_erased), old_erased, &lean_rt::name::eq, &mut rem_ch, &mut dummy);
-            for (name, _, in_new) in rem_ch {
-                if in_new.is_none() {
-                    restored.push(super::syntax::native_name_ref(&mut rt.host, name));
-                }
-            }
-        }
-    }
     if leaves.is_empty() && opened.is_empty() && closed.is_empty() && erased.is_empty() && restored.is_empty() {
         return Ok(None);
     }
@@ -437,9 +468,9 @@ fn changed_instance_view<C: Core>(
 }
 
 lean_rt::prim! {
-    /// `Leap.addedInstances (env₀ env)`.
-    fn added_instances[C: Core](rt: H<C>, env0: Obj, env: Obj) -> Obj {
-        added_instances_of(rt, env0.borrow(), env.borrow()).map(Obj::erase)
+    /// `Leap.addedInstances (env₀ env : @&)`.
+    fn added_instances[C: Core](rt: H<C>, env0: Ref, env: Ref) -> Obj {
+        added_instances_of(rt, env0, env).map(Obj::erase)
     }
 }
 
@@ -486,7 +517,7 @@ mod tests {
                 let persistent = extension.borrow().erase().field(1);
                 let mode = persistent.field(0).field(2);
                 let persistent_ref = persistent.downcast::<lean::PersistentEnvExtension<Any, Any, Any>>().unwrap();
-                let state = calls::pext_get_state(rt, Obj::scalar(0), persistent_ref, env.clone(), mode,
+                let state = calls::pext_get_state(rt, Obj::scalar(0), persistent_ref, env.borrow(), mode,
                     Obj::<lean::Name>::anonymous_impl(), false).unwrap();
                 let instance = Obj::scalar(0);
                 let empty = calls::phm_empty(rt, Erased, Erased, instance.borrow(), instance.borrow()).unwrap()
@@ -500,7 +531,7 @@ mod tests {
                     let mut stack = Obj::scalar(0);
                     for &map in maps.iter().rev() {
                         let instances = Obj::ctor(0, [Obj::scalar(0), map.clone().erase(), empty.clone().erase()], 0);
-                        let frame = Obj::ctor(0, [instances, empty.clone().erase()], 1);
+                        let frame = Obj::ctor(0, [lean_rt::prims::sys::pure_thunk(instances), empty.clone().erase()], 1);
                         stack = Obj::ctor(1, [frame, stack], 0);
                     }
                     let mut payload = state.borrow().copy_ctor();

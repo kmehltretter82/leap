@@ -448,7 +448,16 @@ fn lookup_ext<C: Core>(
             return Ok(Obj::scalar(0));
         }
         let state = state(rt, env_ext, version)?;
-        let local_raw = if simple_local { state.ref_handle().field(1).field(1) } else { state.ref_handle().field(1) };
+        let forced = if simple_local {
+            let th = state.ref_handle().field(1).field(1).to_owned();
+            Some(lean_rt::prims::sys::thunk_force(rt, th.borrow())?)
+        } else {
+            None
+        };
+        let local_raw = match &forced {
+            Some(o) => o.borrow(),
+            None => state.ref_handle().field(1),
+        };
         let local = local_raw.downcast::<lean::PersistentHashMap<lean::Name, Any>>().map_err(Trap)?;
         let name_typed = name.downcast::<lean::Name>().map_err(Trap)?;
         let entry = super::super::phm::phm_find(local, lean_rt::name::hash(name_typed), |other| {
@@ -1058,7 +1067,7 @@ pub(in crate::elab::lean_meta) fn lookup_spec_cache_in_env<C: Core>(
 
 lean_rt::prim! {
     fn lcnf_get_spec_entry_core[C: Core](rt: H<C>) for lean_rt::overrides::LcnfGetSpecEntryCore => (env, name) -> Obj<lean_rt::view::Opt<lean::LcnfSpecEntry>> {
-        if let Some(opt) = lookup_spec_entry_in_env(rt, env.borrow(), name.borrow())? {
+        if let Some(opt) = lookup_spec_entry_in_env(rt, env, name.borrow())? {
             return Ok(opt);
         }
         rt.fallback_fn((env, name))
@@ -1132,7 +1141,7 @@ lean_rt::prim! {
 lean_rt::prim! {
     fn ir_find_env_decl[C: Core](rt: H<C>) for lean_rt::overrides::IrFindEnvDecl => (env, name) -> Obj<lean_rt::view::Opt<lean::IrDecl>> {
         let ext = cached_ext(rt, |e| &mut e.ir_decl_map_ext, "Lean.IR.declMapExt")?;
-        if let Some(o) = lookup_ext(rt, env.borrow(), ext, name.borrow().erase(), true, true)? {
+        if let Some(o) = lookup_ext(rt, env, ext, name.erase(), true, true)? {
             return Ok(o.downcast().map_err(Trap)?);
         }
         rt.fallback_fn((env, name))
@@ -1479,9 +1488,9 @@ fn declaration<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> { lookup(rt, a, 
 fn signature<C: Core>(rt: &mut Rt<H<C>>, a: &[u64]) -> R<u64> { lookup(rt, a, true) }
 
 lean_rt::prim! {
-    /// `hasNeverExtractAttribute (env) (n)`, and its `visit`.
-    fn never_extract[C: Core](rt: H<C>, env: Obj, name: Obj) -> bool {
-        has_never_extract(rt, env.borrow(), name.borrow())
+    /// `hasNeverExtractAttribute (env : @&) (n)`, and its `visit`.
+    fn never_extract[C: Core](rt: H<C>, env: Ref, name: Obj) -> bool {
+        has_never_extract(rt, env, name.borrow())
     }
 }
 
@@ -1498,7 +1507,7 @@ pub(in crate::elab::lean_meta) fn has_never_extract<C: Core>(rt: &mut Rt<H<C>>, 
     let attribute = lean_rt::calls::never_extract_attr(rt)?;
     loop {
         let n = name.downcast::<lean::Name>().map_err(Trap)?.to_owned();
-        if lean_rt::calls::has_tag(rt, attribute.borrow(), env.to_owned(), n)? { return Ok(true); }
+        if lean_rt::calls::has_tag(rt, attribute.borrow(), env, n)? { return Ok(true); }
         if name.same(stop) { return Ok(false); }
         name = name.field(0);
     }

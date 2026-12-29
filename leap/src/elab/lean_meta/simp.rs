@@ -243,7 +243,8 @@ fn unpack_trie_step<C: Core, T: lean_rt::verified::Shape + 'static>(
     loop {
         match node.borrow().try_concrete().expect("a concrete trie node") {
             lean_rt::containers::ConcreteDiscrTrie::Chain { .. }
-            | lean_rt::containers::ConcreteDiscrTrie::Node { .. } => return Ok(node),
+            | lean_rt::containers::ConcreteDiscrTrie::Node { .. }
+            | lean_rt::containers::ConcreteDiscrTrie::Wide { .. } => return Ok(node),
             lean_rt::containers::ConcreteDiscrTrie::Lazy { t: thunk } => {
                 let rt = rt.as_deref_mut().expect("runtime to force lazy trie");
                 node = lean_rt::prims::sys::thunk_force(rt, thunk)?
@@ -295,15 +296,17 @@ fn trie_added<C: Core, T: lean_rt::verified::Shape + 'static>(
             let old_child = old.as_ref().and_then(|o| match o.borrow().try_concrete().expect("an unpacked trie node") {
                 lean_rt::containers::ConcreteDiscrTrie::Chain { key: okey, child: ochild } => (TreeKey(okey) == nk).then(|| ochild.to_owned()),
                 lean_rt::containers::ConcreteDiscrTrie::Node { children: ocs, .. } => ocs.iter().find(|c| TreeKey(c.fst()) == nk).map(|c| c.snd().to_owned()),
-                _ => unreachable!("unpack_trie_step yields chain or node"),
+                lean_rt::containers::ConcreteDiscrTrie::Wide { children: ocs, .. } => trie::wide_find(ocs, nkey).map(Ref::to_owned),
+                _ => unreachable!("unpack_trie_step yields chain, node, or wide"),
             });
             trie_added(rt.as_deref_mut(), old_child, nchild.to_owned(), out)?;
         }
         lean_rt::containers::ConcreteDiscrTrie::Node { vs, children: cs } => {
             let ovs = old.as_ref().and_then(|o| match o.borrow().try_concrete().expect("an unpacked trie node") {
-                lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. } => Some(vs),
+                lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. }
+                | lean_rt::containers::ConcreteDiscrTrie::Wide { vs, .. } => Some(vs),
                 lean_rt::containers::ConcreteDiscrTrie::Chain { .. } => None,
-                _ => unreachable!("unpack_trie_step yields chain or node"),
+                _ => unreachable!("unpack_trie_step yields chain, node, or wide"),
             });
             if !ovs.is_some_and(|o| o.same(vs)) {
                 for v in vs.iter() {
@@ -331,15 +334,70 @@ fn trie_added<C: Core, T: lean_rt::verified::Shape + 'static>(
                         trie_added(rt.as_deref_mut(), oc, c.snd().to_owned(), out)?;
                     }
                 }
+                Some(lean_rt::containers::ConcreteDiscrTrie::Wide { children: ocs, .. }) => {
+                    for c in cs.iter() {
+                        let oc = trie::wide_find(ocs, c.fst()).map(Ref::to_owned);
+                        trie_added(rt.as_deref_mut(), oc, c.snd().to_owned(), out)?;
+                    }
+                }
                 None => {
                     for c in cs.iter() {
                         trie_added(rt.as_deref_mut(), None, c.snd().to_owned(), out)?;
                     }
                 }
-                _ => unreachable!("unpack_trie_step yields chain or node"),
+                _ => unreachable!("unpack_trie_step yields chain, node, or wide"),
             }
         }
-        _ => unreachable!("unpack_trie_step yields chain or node"),
+        lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children: cs } => {
+            let ovs = old.as_ref().and_then(|o| match o.borrow().try_concrete().expect("an unpacked trie node") {
+                lean_rt::containers::ConcreteDiscrTrie::Node { vs, .. }
+                | lean_rt::containers::ConcreteDiscrTrie::Wide { vs, .. } => Some(vs),
+                lean_rt::containers::ConcreteDiscrTrie::Chain { .. } => None,
+                _ => unreachable!("unpack_trie_step yields chain, node, or wide"),
+            });
+            if !ovs.is_some_and(|o| o.same(vs)) {
+                for v in vs.iter() {
+                    if !ovs.is_some_and(|ovs| ovs.iter().any(|w| w.same(v))) {
+                        out.push(v.to_owned());
+                    }
+                }
+            }
+            if trie::wide_is_empty(cs) { return Ok(()); }
+            let mut kids = Vec::new();
+            trie::wide_for_each(cs, |k, c| kids.push((k, c)));
+            match old.as_ref().map(|o| o.borrow().try_concrete().expect("an unpacked trie node")) {
+                Some(lean_rt::containers::ConcreteDiscrTrie::Chain { key: okey, child: ochild }) => {
+                    let ok = TreeKey(okey);
+                    for (k, c) in kids {
+                        let oc_match = (TreeKey(k) == ok).then(|| ochild.to_owned());
+                        trie_added(rt.as_deref_mut(), oc_match, c.to_owned(), out)?;
+                    }
+                }
+                Some(lean_rt::containers::ConcreteDiscrTrie::Node { children: ocs, .. }) => {
+                    let mut old_children = FxHashMap::default();
+                    for child in ocs.iter() {
+                        old_children.entry(TreeKey(child.fst())).or_insert(child.snd());
+                    }
+                    for (k, c) in kids {
+                        let oc = old_children.get(&TreeKey(k)).map(|x| (*x).to_owned());
+                        trie_added(rt.as_deref_mut(), oc, c.to_owned(), out)?;
+                    }
+                }
+                Some(lean_rt::containers::ConcreteDiscrTrie::Wide { children: ocs, .. }) => {
+                    for (k, c) in kids {
+                        let oc = trie::wide_find(ocs, k).map(Ref::to_owned);
+                        trie_added(rt.as_deref_mut(), oc, c.to_owned(), out)?;
+                    }
+                }
+                None => {
+                    for (_, c) in kids {
+                        trie_added(rt.as_deref_mut(), None, c.to_owned(), out)?;
+                    }
+                }
+                _ => unreachable!("unpack_trie_step yields chain, node, or wide"),
+            }
+        }
+        _ => unreachable!("unpack_trie_step yields chain, node, or wide"),
     }
     Ok(())
 }
@@ -396,7 +454,10 @@ fn scoped_state<C: Core, A: lean_rt::verified::Shape + lean_rt::obj::Erasable, B
     let Some(ps) = env::built_state(rt, ext.erase(), super::env::Env::of(env)?)? else { return Ok(None) };
     let ps: Ref<'_, lean::PersistentEnvExtensionState<lean::ScopedEntry<A>, lean::ScopedStateStack<A, B, S>>> =
         ps.ref_handle().downcast().map_err(lean_rt::interp::Trap)?;
-    Ok(ps.state().state_stack().uncons().map(|(top, _)| top.state().to_owned()))
+    let Some((top, _)) = ps.state().state_stack().uncons() else { return Ok(None) };
+    let th = top.state().to_owned();
+    let forced = lean_rt::prims::sys::thunk_force(rt, th.borrow())?;
+    Ok(Some(forced.downcast::<S>().map_err(lean_rt::interp::Trap)?))
 }
 
 /// The scoped extensions by name an `IO.Ref (Std.HashMap Name ScopedEnvExtension)` holds (`simpExtensionMapRef`,
@@ -1386,6 +1447,10 @@ fn trie_entries<C: Core, T: lean_rt::verified::Shape + 'static>(
                 out.extend(vs.iter().map(|v| (v.to_owned(), true)));
                 stack.extend(children.iter().map(|c| c.snd().to_owned()));
             }
+            lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children } => {
+                out.extend(vs.iter().map(|v| (v.to_owned(), true)));
+                trie::wide_for_each(children, |_, c| stack.push(c.to_owned()));
+            }
             lean_rt::containers::ConcreteDiscrTrie::Suffix { v, .. } => out.push((v.to_owned(), false)),
             lean_rt::containers::ConcreteDiscrTrie::Lazy { t: thunk } => {
                 let forced = lean_rt::prims::sys::thunk_force(rt, thunk)?
@@ -1440,8 +1505,8 @@ fn main_core_in<C: Core>(rt: &mut Rt<H<C>>, args: &MainCore<'_>) -> R<MainOut> {
     }
     // Configuration checks need no native state. Unsupported runs enter their original IR directly.
     let (context, simp_state, meta_ctx) = (args.ctx.borrow(), args.s.borrow(), args.m.ctx);
-    if context.in_d_simp() {
-        return main_ir(rt, args, "inDSimp".into());
+    if context.in_d_simp() || context.prevent_mistyped_instances() || context.guard_args() {
+        return main_ir(rt, args, "inDSimp or guarded dsimp".into());
     }
     let cfg = SimpCfg { max_discharge_depth: context.max_discharge_depth(), ..read_config(context.config()) };
     // The context shared by the callbacks: `Simp.State` for them is a fresh reference to `s`.
@@ -2243,7 +2308,7 @@ impl<C: Core> Elab<C> {
             let module = rt.elab().module;
             let env_root = env::environment(rt, module)?;
             if ctx.user_congr {
-                let state = lean_rt::calls::simp_congr_theorems_in(rt, env_root.ref_handle().to_owned())?;
+                let state = lean_rt::calls::simp_congr_theorems_in(rt, env_root.ref_handle())?;
                 ctx.congr_view = Some(congr_view(rt, state)?);
             }
             let opts = super::options::caller(rt)?;
@@ -2604,6 +2669,9 @@ fn record_used_in_sref<C: Core>(
 lean_rt::prim! {
     /// `Simp.simp e` (`simpImpl`) in `SimpM`: the native run's simp when the methods are a native run's, else Lean's.
     fn simp_impl[C: Core](rt: H<C>) for lean_rt::overrides::SimpImpl => (e, methods, ctx, sref, mctx, msref, cctx, csref, w) -> Obj<lean_rt::views::EstOut<Any, Any, lean::MetaSimpResult>> {
+        if ctx.prevent_mistyped_instances() || ctx.guard_args() {
+            return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
+        }
         let Some(run) = active_run(rt, methods) else {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         };
@@ -2642,6 +2710,9 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Simp.dsimp e` (`dsimpImpl`), as `simp_impl`.
     fn dsimp_impl[C: Core](rt: H<C>) for lean_rt::overrides::DsimpImpl => (e, methods, ctx, sref, mctx, msref, cctx, csref, w) -> Obj<lean_rt::views::EstOut<Any, Any, lean::Expr>> {
+        if ctx.prevent_mistyped_instances() || ctx.guard_args() {
+            return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
+        }
         let Some(run) = active_run(rt, methods) else {
             return rt.fallback_fn((e, methods, ctx, sref, mctx, msref, cctx, csref, w));
         };
@@ -2771,11 +2842,17 @@ fn decl_only_simp_state<C: Core>(
     let num_steps = s.num_steps().to_owned();
     let empty_state = Obj::<lean::MetaSimpState>::new(
         s.cache().to_owned(),
+        s.hyp_cache().to_owned(),
         s.congr_cache().to_owned(),
         s.dsimp_cache().to_owned(),
         empty_used,
         num_steps.clone(),
         s.diag().to_owned(),
+        s.num_refused().to_owned(),
+        s.refusal().to_owned(),
+        s.resume_rewrite().to_owned(),
+        s.last_rewrite().to_owned(),
+        s.next_guard().to_owned(),
     );
     let empty_used_counts = Obj::<Array<Prod<lean::SimpOrigin, Nat>>>::empty();
     let empty_tried = Obj::<Array<Prod<lean::SimpOrigin, Nat>>>::empty();
@@ -2854,6 +2931,25 @@ fn decode_symm_trie<C: Core>(
                 }
             }
         }
+        lean_rt::containers::ConcreteDiscrTrie::Wide { vs, children } => {
+            for v in vs.iter() {
+                let name = native_name_ref(&mut rt.host, v);
+                let idx = names.len() as u32;
+                names.push(name);
+                out.insert(path, idx);
+            }
+            let mut kids = Vec::new();
+            trie::wide_for_each(children, |k, c| kids.push((k, c)));
+            for (ck, c) in kids {
+                let Ok(k) = native_key(rt, ck) else { return Ok(false) };
+                path.push(k);
+                let ok = decode_symm_trie(rt, c, path, out, names)?;
+                path.pop();
+                if !ok {
+                    return Ok(false);
+                }
+            }
+        }
         lean_rt::containers::ConcreteDiscrTrie::Lazy { t } => {
             let forced = lean_rt::prims::sys::thunk_force(rt, t)?
                 .downcast::<DiscrTrie<lean::Name>>()
@@ -2905,7 +3001,10 @@ fn active_symm_trie<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<SymmLookup> {
     )?;
     let stack = stack.downcast::<ScopedStateStack<Any, Any, Tree>>().map_err(Trap)?;
     let Some((top, _)) = stack.borrow().state_stack().uncons() else { return Ok(SymmLookup::Missing) };
-    let tree = top.state();
+    let th = top.state().to_owned();
+    let tree_obj = lean_rt::prims::sys::thunk_force(rt, th.borrow())?
+        .downcast::<Tree>().map_err(Trap)?;
+    let tree = tree_obj.borrow();
     if let Some((cached, val)) = &rt.host.exts.symm_trie_cache
         && cached.ref_handle().same(tree.erase())
     {
@@ -3670,6 +3769,7 @@ mod tests {
                     Obj::<lean::HashMapRaw<lean::Expr, lean::MetaSimpResult>>::new(Obj::<Nat>::small(0), Obj::empty()),
                     Obj::collision(Obj::empty(), Obj::empty()),
                 );
+                let empty_hyp_hm = Obj::<lean::HashMapRaw<lean::Expr, lean::MetaSimpResult>>::new(Obj::<Nat>::small(0), Obj::empty());
                 let empty_hm = Obj::<lean::HashMapRaw<lean::Expr, Opt<Any>>>::new(Obj::<Nat>::small(0), Obj::empty());
                 let empty_dhm = Obj::<lean::HashMapRaw<lean::Expr, lean::Expr>>::new(Obj::<Nat>::small(0), Obj::empty());
                 let empty_diag_phm = || Obj::<PhmNode<Any, Any>>::entries(
@@ -3692,11 +3792,17 @@ mod tests {
                     let arr = Obj::<Array<lean::SimpOrigin>>::array_of(mixed.into_iter());
                     let s0 = Obj::<lean::MetaSimpState>::new(
                         empty_smap.clone(),
+                        empty_hyp_hm.clone(),
                         empty_hm.clone(),
                         empty_dhm.clone(),
                         empty_used(),
                         Obj::<Nat>::small(0),
                         empty_diag.clone(),
+                        Obj::<Nat>::small(0),
+                        Obj::<Opt<lean::MessageData>>::none(),
+                        Obj::<Opt<Prod<Nat, Nat>>>::none(),
+                        Obj::<Opt<Prod<Nat, Prod<Nat, lean::SimpOrigin>>>>::none(),
+                        Obj::<Opt<Any>>::none(),
                     );
                     let with_fvars = lean_rt::calls::simp_state_with(
                         rt, s0, arr.borrow(), empty_uc.borrow(), empty_tc.borrow(), empty_cc.borrow(), empty_bk.borrow(), Obj::<Nat>::small(0),

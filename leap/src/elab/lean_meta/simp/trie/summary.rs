@@ -625,6 +625,20 @@ fn merge_tries_rust<C: Core, V: Value>(
                     push_child(pair.fst(), pair.snd().to_owned(), &mut owned_keys, &mut group_tries, &mut key_buckets);
                 }
             }
+            ConcreteDiscrTrie::Wide { vs: tvs, children } => {
+                if !tvs.is_empty() {
+                    if vs.is_none() {
+                        vs = Some(tvs.to_owned());
+                    } else {
+                        for v in tvs.iter() {
+                            merge_val(rt, &mut vs, v)?;
+                        }
+                    }
+                }
+                super::wide_for_each(children, |k, c| {
+                    push_child(k, c.to_owned(), &mut owned_keys, &mut group_tries, &mut key_buckets);
+                });
+            }
             ConcreteDiscrTrie::Suffix { keys, i, v } => {
                 let idx = i.to_machine::<usize>().unwrap_or(usize::MAX);
                 if idx < keys.len() {
@@ -1686,8 +1700,9 @@ pub(in crate::elab::lean_meta) fn build_summary_scoped_state<C: Core>(
     }
 
     let active = Obj::<lean::TreeImpl<lean::Name, Any>>::leaf();
+    let finalized_thunk = lean_rt::prims::sys::thunk_pure_obj(rt, finalized);
     let layer = Obj::<lean::ScopedState<Any>>::new(
-        finalized,
+        finalized_thunk,
         active,
         true,
         false,
@@ -1703,7 +1718,7 @@ lean_rt::prim! {
     /// Override `mergeGroup._lam_0` for `SimpModuleSummary` lazy tries.
     fn merge_group_simp_lam[C: Core](rt: H<C>) for lean_rt::overrides::DiscrTreeMergeGroupSimpLam => (ts, unit) -> Obj<DiscrTrie<lean::MetaSimpTheorem>> {
         let Some(lam) = rt.find_str(
-            "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.mergeGroup._at_.Lean.Meta.DiscrTree.ofModuleRoots._at_.Lean.Meta.SimpModuleSummary.addImported.spec_8.spec_13._lam_0",
+            <lean_rt::overrides::DiscrTreeMergeGroupSimpLam as lean_rt::typed::Signature>::NAME,
         ) else {
             return rt.fallback_fn((ts, unit));
         };
@@ -1718,7 +1733,7 @@ lean_rt::prim! {
     /// Override `mergeTries` for `SimpModuleSummary` lazy tries.
     fn merge_tries_simp[C: Core](rt: H<C>) for lean_rt::overrides::DiscrTreeMergeTriesSimp => (ts) -> Obj<DiscrTrie<lean::MetaSimpTheorem>> {
         let Some(lam) = rt.find_str(
-            "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.mergeGroup._at_.Lean.Meta.DiscrTree.ofModuleRoots._at_.Lean.Meta.SimpModuleSummary.addImported.spec_8.spec_13._lam_0",
+            <lean_rt::overrides::DiscrTreeMergeGroupSimpLam as lean_rt::typed::Signature>::NAME,
         ) else {
             return rt.fallback_fn((ts,));
         };
@@ -1824,6 +1839,34 @@ mod tests {
                     })
                     .collect();
                 Obj::<DiscrTrie<lean::MetaSimpTheorem>>::node(vs.to_owned(), Obj::array_of(cs.into_iter()))
+            }
+            ConcreteDiscrTrie::Wide { vs, children } => {
+                fn force_tree<C: Core>(
+                    rt: &mut Rt<H<C>>,
+                    t: Ref<'_, lean::TreeImpl<DiscrKey, DiscrTrie<lean::MetaSimpTheorem>>>,
+                    expect_zero_thunk_beats: bool,
+                ) -> Obj<lean::TreeImpl<DiscrKey, DiscrTrie<lean::MetaSimpTheorem>>> {
+                    match t.view() {
+                        lean::TreeImplView::Leaf => Obj::<lean::TreeImpl<DiscrKey, DiscrTrie<lean::MetaSimpTheorem>>>::leaf(),
+                        lean::TreeImplView::Inner(n) => {
+                            let l = force_tree(rt, n.l(), expect_zero_thunk_beats);
+                            let r = force_tree(rt, n.r(), expect_zero_thunk_beats);
+                            let v = force_trie_check_heartbeats(rt, n.v(), expect_zero_thunk_beats);
+                            Obj::<lean::TreeImpl<DiscrKey, DiscrTrie<lean::MetaSimpTheorem>>>::inner(n.size().to_owned(), n.k().to_owned(), v, l, r)
+                        }
+                    }
+                }
+                let base: Vec<_> = children
+                    .base()
+                    .iter()
+                    .map(|p| {
+                        let c = force_trie_check_heartbeats(rt, p.snd(), expect_zero_thunk_beats);
+                        Obj::<Prod<DiscrKey, DiscrTrie<lean::MetaSimpTheorem>>>::pair(p.fst().to_owned(), c)
+                    })
+                    .collect();
+                let updates = force_tree(rt, children.updates(), expect_zero_thunk_beats);
+                let w = Obj::<lean::DiscrWideChildren<DiscrTrie<lean::MetaSimpTheorem>>>::new(Obj::array_of(base.into_iter()), updates);
+                Obj::<DiscrTrie<lean::MetaSimpTheorem>>::wide(vs.to_owned(), w)
             }
             ConcreteDiscrTrie::Suffix { .. } => t.to_owned(),
         }

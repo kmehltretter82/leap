@@ -1484,6 +1484,14 @@ impl Fl<'_> {
                 let v = b.addr() as u64;
                 if let Some(x) = u16_opt(x) { Op::Val { x, v } } else { self.wide(WideOp::Val { x, v }) }
             }
+            Expr::Lit(Lit::Float(bits)) => {
+                let v = *bits;
+                if let Some(x) = u16_opt(x) { Op::Val { x, v } } else { self.wide(WideOp::Val { x, v }) }
+            }
+            Expr::Lit(Lit::Float32(bits)) => {
+                let v = *bits as u64;
+                if let Some(x) = u16_opt(x) { Op::Val { x, v } } else { self.wide(WideOp::Val { x, v }) }
+            }
         };
         self.op(o);
     }

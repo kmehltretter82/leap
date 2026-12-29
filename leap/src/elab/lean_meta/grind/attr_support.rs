@@ -142,7 +142,9 @@ fn symbol_prios_in<C: Core>(rt: &mut Rt<H<C>>) -> R<Rc<FxHashMap<Name, u32>>> {
         return Ok(Rc::new(FxHashMap::default()));
     };
     // `SymbolPriorities` is a single-field structure wrapping `PHashMap Name Nat`, unboxed to the PHashMap.
-    let map_ref = top.state();
+    let th = top.state().to_owned();
+    let map_obj = lean_rt::prims::sys::thunk_force(rt, th.borrow())?;
+    let map_ref = map_obj.borrow();
     if let Some(cached) = &rt.host.grind_symbol_prios
         && cached.root.borrow().same(map_ref)
     {

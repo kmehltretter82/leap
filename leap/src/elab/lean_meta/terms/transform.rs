@@ -22,7 +22,7 @@ type UnfoldStepFn = Fun<(Obj<lean::Expr>, Ref<'static, lean::MetaContext>, Ref<'
 /// its cache insertion.
 pub(super) struct Visit {
     component: Fun<(), Obj<Str>>,
-    body: Fun<(Obj<Str>, Obj, Obj<lean::Expr>, Obj, bool, bool, bool, Ref<'static, Cache>, Ref<'static, lean::MetaContext>, Ref<'static, StRef<lean::MetaState>>, Ref<'static, lean::CoreContext>, Ref<'static, StRef<lean::CoreState>>, Erased), Obj<IoResult<lean::Expr>>>,
+    body: Fun<(bool, Obj, Obj, bool, bool, Obj<Str>, Obj<lean::Expr>, Ref<'static, Cache>, Ref<'static, lean::MetaContext>, Ref<'static, StRef<lean::MetaState>>, Ref<'static, lean::CoreContext>, Ref<'static, StRef<lean::CoreState>>, Erased), Obj<IoResult<lean::Expr>>>,
     save: Fun<(Ref<'static, Cache>, Obj<lean::Expr>, Obj<lean::Expr>, Erased), Obj>,
     unfold_step_ids: smallvec::SmallVec<[u32; 2]>,
     unfold_step: Option<UnfoldStepFn>,
@@ -210,13 +210,13 @@ impl UnfoldReducible<'_> {
             let io = rt.call_fn(
                 body,
                 (
-                    self.component.clone(),
+                    false,
                     self.pre.to_owned(),
-                    e.to_owned(),
                     self.post.to_owned(),
                     false,
                     false,
-                    false,
+                    self.component.clone(),
+                    e.to_owned(),
                     self.lean_cache,
                     self.mctx,
                     self.ms,
@@ -343,13 +343,13 @@ impl UnfoldReducible<'_> {
                 let io = rt.call_fn(
                     body,
                     (
-                        self.component.clone(),
+                        false,
                         self.pre.to_owned(),
-                        cur.to_owned(),
                         self.post.to_owned(),
                         false,
                         false,
-                        false,
+                        self.component.clone(),
+                        cur.to_owned(),
                         self.lean_cache,
                         self.mctx,
                         self.ms,
@@ -457,7 +457,7 @@ lean_rt::prim! {
         let component = rt.call_fn(component, ())?;
         // The body checks cancellation and heartbeats, calls the supplied pre- and post-steps,
         // opens binders in MetaM, and reenters this visitor with the same cache reference.
-        let io = rt.call_fn(body, (component, pre, e.clone(), post, f1, f2, f3, cache, mctx, ms, next.borrow(), cs, w))?;
+        let io = rt.call_fn(body, (f3, pre, post, f1, f2, component, e.clone(), cache, mctx, ms, next.borrow(), cs, w))?;
         if let Some(value) = io.borrow().ok() {
             rt.call_fn(save, (cache, e, value.to_owned(), Erased))?;
         }

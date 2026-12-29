@@ -97,9 +97,30 @@ lean_rt::prim! {
         let map = goal.borrow().to_goal_state().parents();
         let hash = (root.borrow().addr() >> 3) as u64;
         let old = super::phm::phm_find(map, hash, |other| Ok::<_, std::convert::Infallible>(root.borrow().same(other)))
-            .unwrap().map(|(_, value)| value.to_owned()).unwrap_or_else(|| Obj::<List<lean::Expr>>::list_of(std::iter::empty()));
-        let parents = parent_insert(rt, root.borrow().addr(), old.borrow(), parent.borrow())?;
-        drop(old);
+            .unwrap().map(|(_, value)| value.to_owned());
+        let p_hash = (parent.borrow().addr() >> 3) as u64;
+        let parents = match old {
+            Some(ps) => {
+                if super::phm::phm_find(ps.borrow().elem_set(), p_hash, |other| Ok::<_, std::convert::Infallible>(parent.borrow().same(other.erase()))).unwrap().is_some() {
+                    return Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(0)));
+                }
+                let mut ps = ps.into_mut();
+                let p = parent.clone();
+                ps.update_parents(|list| Obj::<List<lean::Expr>>::cons(p, list));
+                let p_key = parent.erase().downcast::<lean::ExprPtr>().unwrap_or_else(|_| unreachable!("ExprPtr is Expr"));
+                ps.update_elem_set(|set| super::phm::phm_insert(&mut ExprKeys, set, p_hash, 1, p_key, Obj::scalar(0)).unwrap());
+                ps.into_obj()
+            }
+            None => {
+                let empty_set = Obj::<lean::PhmNode<lean::ExprPtr, Any>>::entries(
+                    Obj::array_of((0..32).map(|_| Obj::<lean::PhmEntry<lean::ExprPtr, Any, lean::PhmNode<lean::ExprPtr, Any>>>::null())),
+                );
+                let p_key = parent.clone().erase().downcast::<lean::ExprPtr>().unwrap_or_else(|_| unreachable!("ExprPtr is Expr"));
+                let elem_set = super::phm::phm_insert(&mut ExprKeys, empty_set, p_hash, 1, p_key, Obj::scalar(0)).unwrap();
+                let list = Obj::<List<lean::Expr>>::cons(parent, Obj::<List<lean::Expr>>::list_of(std::iter::empty()));
+                Obj::<lean::GrindParentSet>::new(list, elem_set)
+            }
+        };
         drop(found);
         drop(goal);
         goal_ref.modify(rt, |goal| {

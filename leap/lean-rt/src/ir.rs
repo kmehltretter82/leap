@@ -75,12 +75,14 @@ pub struct CtorInfo {
     pub ssize: u32,
 }
 
-/// A literal, persistent: an instruction borrows it on every execution.
+/// A literal, persistent when heap-allocated: an instruction borrows it on every execution.
 #[derive(Clone, Copy)]
 pub enum Lit {
     Num(Ref<'static, crate::view::Nat>),
     Str(Ref<'static, crate::view::Str>),
     ByteArray(Ref<'static, ByteArray>),
+    Float(u64),
+    Float32(u32),
 }
 
 impl std::fmt::Debug for Lit {
@@ -89,6 +91,8 @@ impl std::fmt::Debug for Lit {
             Lit::Num(n) => write!(f, "Num({})", n.big()),
             Lit::Str(s) => write!(f, "Str({:?})", s.as_str()),
             Lit::ByteArray(b) => write!(f, "ByteArray({:?})", b.as_slice()),
+            Lit::Float(bits) => write!(f, "Float({:?})", f64::from_bits(*bits)),
+            Lit::Float32(bits) => write!(f, "Float32({:?})", f32::from_bits(*bits)),
         }
     }
 }
@@ -106,12 +110,13 @@ impl Lit {
     pub fn number(n: u64) -> Lit {
         Lit::Num(Obj::<Nat>::of_u64(n).persist())
     }
-    /// The literal's object.
-    pub fn object(self) -> Ref<'static> {
+    /// The literal's object, if it is represented as a Lean object.
+    pub fn object(self) -> Option<Ref<'static>> {
         match self {
-            Lit::Num(n) => n.erase(),
-            Lit::Str(s) => s.erase(),
-            Lit::ByteArray(b) => b.erase(),
+            Lit::Num(n) => Some(n.erase()),
+            Lit::Str(s) => Some(s.erase()),
+            Lit::ByteArray(b) => Some(b.erase()),
+            Lit::Float(_) | Lit::Float32(_) => None,
         }
     }
 }
@@ -823,6 +828,8 @@ impl<R: Resolve> Dec<'_, R> {
                 IrLitValView::Num(n) => Lit::Num(lasting_nat(n.v())),
                 IrLitValView::Str(t) => Lit::Str(lasting_str(t.v())),
                 IrLitValView::ByteArray(b) => Lit::ByteArray(lasting_byte_array(b.v())),
+                IrLitValView::Float(v) => Lit::Float(v.bits()),
+                IrLitValView::Float32(v) => Lit::Float32(v.bits()),
             }),
             IrExprView::IsShared(x) => Expr::IsShared(self.var(x.x())),
         }

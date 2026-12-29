@@ -895,7 +895,7 @@ impl<C: Core> Host for MetaHost<C> {
         if rt.arity(f) == Some(0) { return Ok(Some(Trap::missing_constant(&name.borrow().to_string()))); }
         let env = env.into_obj();
         let mod_idx = lean_rt::calls::get_module_idx_for(rt, env.borrow(), name.borrow())?;
-        let symbol = lean_rt::calls::get_symbol_stem(rt, env, name.borrow(), mod_idx.borrow())?;
+        let symbol = lean_rt::calls::get_symbol_stem(rt, env.borrow(), name.borrow(), mod_idx.borrow())?;
         let boxed = lean_rt::calls::mk_mangled_boxed_name(rt, symbol.clone())?;
         Ok(Some(Trap::missing_extern(&name.borrow().to_string(), boxed.borrow().as_str(), symbol.borrow().as_str())))
     }
@@ -1561,7 +1561,7 @@ fn extra_mod_uses_environment<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::int
 }
 
 fn extra_mod_uses_in<C: Core>(rt: &mut Rt<MetaHost<C>>, env: env::State) -> lean_rt::interp::R<Vec<(crate::name::Name, bool, bool)>> {
-    let out = lean_rt::calls::extra_mod_uses_in(rt, env.into_obj())?;
+    let out = lean_rt::calls::extra_mod_uses_in(rt, env.ref_handle())?;
     Ok(module_uses(rt, out.borrow(), usize::MAX))
 }
 
@@ -3773,7 +3773,7 @@ impl<C: Core> Meta<C> {
         let kind = kind.0;
         let decls = env::environment(rt, module).and_then(|env| {
             let table = Obj::<lean_rt::view::Nat>::small(which as usize);
-            let out = lean_rt::calls::keyed_decls(rt, env.into_obj(), table.borrow(), kind, lean_rt::typed::Erased)?;
+            let out = lean_rt::calls::keyed_decls(rt, env.ref_handle(), table.borrow(), kind, lean_rt::typed::Erased)?;
             io_value(rt, out, "an attribute's entries")
         }).unwrap_or_else(|Trap(t)| panic!("meta layer: keyedDecls: {t}"));
         let mut fs = Vec::new();
@@ -5864,7 +5864,7 @@ pub fn is_extern<C: Core>(e: &mut Elab<C>, n: crate::name::Name) -> Result<bool,
     let rt = &mut meta.rt;
     let env = env::environment(rt, module).map_err(|t| t.0)?;
     let name = syntax::lean_name_owned(&mut rt.host, n);
-    lean_rt::calls::is_extern(rt, env.into_obj(), name).map_err(|t| t.0)
+    lean_rt::calls::is_extern(rt, env.ref_handle(), name).map_err(|t| t.0)
 }
 
 /// Where the current module's imports define function `f`, which its compiled code may call ([`env::ir_definer`]): the
@@ -10507,7 +10507,7 @@ impl<C: Core> Elab<C> {
         let result = (|| {
             let env = env::environment(rt, module)?;
             let opts = options::caller(rt)?;
-            let out = lean_rt::calls::simp_loop_linter_enabled(rt, env.into_obj(), opts, lean_rt::typed::Erased)?;
+            let out = lean_rt::calls::simp_loop_linter_enabled(rt, env.ref_handle(), opts, lean_rt::typed::Erased)?;
             Ok(io_value(rt, out, "loopingSimpArgs linter option")?.borrow().obj_tag() != 0)
         })();
         drop(meta);
@@ -10679,7 +10679,7 @@ impl<C: Core> Elab<C> {
         let r = (|| {
             let module = rt.elab().module;
             let env = env::environment(rt, module)?;
-            let out = lean_rt::calls::cbv_data(rt, env.into_obj())?;
+            let out = lean_rt::calls::cbv_data(rt, env.ref_handle())?;
             let data = out.borrow();
             let mut d = super::cbv::CbvData::default();
             for n in data.fst().iter() {
@@ -11235,7 +11235,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = extra_mod_uses_environment(rt).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, module);
-            lean_rt::calls::has_extra_mod_use(rt, env.into_obj(), name, exported, is_meta)
+            lean_rt::calls::has_extra_mod_use(rt, env.ref_handle(), name, exported, is_meta)
         });
         result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
     }
@@ -11271,7 +11271,7 @@ impl<C: Core> Elab<C> {
         let mut meta = Meta::enter(self).expect("a file's extra module uses have a Lean extension state");
         let rt = &mut meta.rt;
         extra_mod_uses_environment(rt).and_then(|env| {
-            let out = lean_rt::calls::extra_mod_uses_in_sync(rt, env.into_obj())?;
+            let out = lean_rt::calls::extra_mod_uses_in_sync(rt, env.ref_handle())?;
             Ok(module_uses(rt, out.borrow(), limit))
         }).map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
     }
@@ -11308,7 +11308,7 @@ impl<C: Core> Elab<C> {
         let result = env::environment(rt, module).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, n);
             let none_mod: Obj<lean_rt::view::Opt<lean_rt::view::Nat>> = Obj::none();
-            lean_rt::calls::is_marked_meta(rt, env.into_obj(), name, none_mod.borrow())
+            lean_rt::calls::is_marked_meta(rt, env.ref_handle(), name, none_mod.borrow())
         });
         drop(meta);
         result.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
@@ -11332,7 +11332,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let env = state.borrow().with_value(rt, |s| s.env().to_owned());
         let name = syntax::lean_name_owned(&mut rt.host, name);
-        lean_rt::calls::is_noncomputable_decl(rt, env, name)
+        lean_rt::calls::is_noncomputable_decl(rt, env.borrow(), name)
             .map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))
     }
 
@@ -11352,7 +11352,7 @@ impl<C: Core> Elab<C> {
         let entries = (|| {
             let environment = env::environment(rt, module)?;
             let name = syntax::lean_name_owned(&mut rt.host, decl);
-            let out = lean_rt::calls::equation_options(rt, environment.into_obj(), name)?;
+            let out = lean_rt::calls::equation_options(rt, environment.ref_handle(), name)?;
             Ok(out.borrow().iter().map(|pair| (pair.fst().as_str().to_owned(), pair.snd().as_str().to_owned())).collect::<Vec<_>>())
         })();
         drop(meta);
@@ -11385,7 +11385,7 @@ impl<C: Core> Elab<C> {
         let r = (|| {
             let env = env::environment(rt, module)?;
             let name = syntax::lean_name_owned(&mut rt.host, n);
-            let out = lean_rt::calls::get_inline_attribute(rt, env.into_obj(), name)?;
+            let out = lean_rt::calls::get_inline_attribute(rt, env.ref_handle(), name)?;
             let Some(kind) = out.borrow().get() else { return Ok(None) };
             let kind = u8::try_from(kind.obj_tag()).map_err(|_| Trap("inline attribute kind out of range".into()))?;
             Ok(Some(kind))
@@ -11588,7 +11588,7 @@ impl<C: Core> Elab<C> {
         let result = env::environment(rt, module).and_then(|env| {
             let category = syntax::lean_name_owned(&mut rt.host, category);
             let kind = syntax::lean_name_owned(&mut rt.host, kind);
-            lean_rt::calls::parser_category_contains(rt, env.into_obj(), category.borrow(), kind.borrow())
+            lean_rt::calls::parser_category_contains(rt, env.ref_handle(), category.borrow(), kind.borrow())
         });
         drop(meta);
         result.map_err(|Trap(t)| crate::meta::Ex::error(t))
@@ -11825,7 +11825,7 @@ impl<C: Core> Elab<C> {
         let module = rt.elab().module;
         let r = env::environment(rt, module).and_then(|env| {
             let ln = syntax::lean_name_owned(&mut rt.host, n);
-            let out = lean_rt::calls::attribute_handlers(rt, env.into_obj(), ln.clone(), lean_rt::typed::Erased)?;
+            let out = lean_rt::calls::attribute_handlers(rt, env.ref_handle(), ln.clone(), lean_rt::typed::Erased)?;
             let handlers = io_value(rt, out, "the attribute handlers")?;
             let Some(registered) = handlers.borrow().get() else { return Ok(None); };
             let Some(set) = registered.get() else { return Ok(Some(AttrKind::Other)); };
@@ -11854,7 +11854,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = env::environment(rt, module).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, name);
-            let out = lean_rt::calls::error_explanation_version(rt, env.into_obj(), name.borrow())?;
+            let out = lean_rt::calls::error_explanation_version(rt, env.ref_handle(), name.borrow())?;
             Ok(out.borrow().get().map(|version| version.get().map(|v| v.as_str().to_owned())))
         });
         drop(meta);
@@ -11868,7 +11868,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = env::environment(rt, module).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, name);
-            let out = lean_rt::calls::regular_attribute_ref(rt, env.into_obj(), name)?;
+            let out = lean_rt::calls::regular_attribute_ref(rt, env.ref_handle(), name)?;
             Ok(out.borrow().get().map(|decl| syntax::native_name_ref(&mut rt.host, decl)))
         });
         drop(meta);
@@ -11885,7 +11885,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let result = env::environment(rt, module).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, name);
-            let out = lean_rt::calls::attribute_use_error(rt, env.into_obj(), name)?;
+            let out = lean_rt::calls::attribute_use_error(rt, env.ref_handle(), name)?;
             Ok(out.borrow().get().map(|error| error.as_str().to_owned()))
         });
         drop(meta);
@@ -11903,7 +11903,7 @@ impl<C: Core> Elab<C> {
         let result = env::environment(rt, module).and_then(|env| {
             let name = syntax::lean_name_owned(&mut rt.host, name);
             let stx = syntax::to_lean_owned(&mut rt.host, stx);
-            let out = lean_rt::calls::attribute_forwarded_attrs(rt, env.into_obj(), name, stx)?;
+            let out = lean_rt::calls::attribute_forwarded_attrs(rt, env.ref_handle(), name, stx)?;
             let arr = out.borrow();
             let mut forwarded = Vec::with_capacity(arr.len());
             for elem in arr.iter() {
@@ -11922,7 +11922,7 @@ impl<C: Core> Elab<C> {
         let module = rt.elab().module;
         let r = env::environment(rt, module).and_then(|env| {
             let ln = syntax::lean_name_owned(&mut rt.host, n);
-            let out = lean_rt::calls::attribute_application_time(rt, env.into_obj(), ln, lean_rt::typed::Erased)?;
+            let out = lean_rt::calls::attribute_application_time(rt, env.ref_handle(), ln, lean_rt::typed::Erased)?;
             Ok(io_value(rt, out, "an attribute's application time")?.borrow().obj_tag())
         });
         drop(meta);

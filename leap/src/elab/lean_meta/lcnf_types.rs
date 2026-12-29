@@ -360,7 +360,7 @@ fn other_decl_base_type<C: Core>(
     let name = syntax::lean_name_owned(&mut rt.host, name);
     let levels = Obj::list_of(levels.iter().map(|&u| handles::level(&mut rt.host, u)));
     let result = lean_rt::calls::lcnf_get_other_decl_base_type(
-        rt, name, levels, core.ctx, core.state, lean_rt::typed::Erased,
+        rt, name, levels.borrow(), core.ctx, core.state, lean_rt::typed::Erased,
     )?;
     result.borrow().ok().map(|ty| boundary::to_expr_here(rt, ty)).transpose()
 }
@@ -707,7 +707,7 @@ lean_rt::prim! {
             return rt.fallback_fn((ty, core_ctx, core_st, w));
         }
         let triv_ext = env::compiler::trivial_struct_ext(rt)?;
-        if let Some(out) = to_mono_type_lean(rt, checked_env, CoreArgs { ctx: core_ctx, state: core_st }, triv_ext, ty.borrow())? {
+        if let Some(out) = to_mono_type_lean(rt, checked_env, CoreArgs { ctx: core_ctx, state: core_st }, triv_ext, ty)? {
             return Ok(Obj::<EstOut<Any, Any, lean::Expr>>::ok(out));
         }
         rt.fallback_fn((ty, core_ctx, core_st, w))

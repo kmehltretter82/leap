@@ -51,7 +51,7 @@ impl Normalize<'_> {
             matches!(head.view(rt)?, ExprView::Lam(_))
         };
         let out = if beta_head {
-            let reduced = lean_rt::calls::head_beta(rt, e.to_owned())?;
+            let reduced = lean_rt::calls::head_beta(rt, e)?;
             let out = self.visit(rt, reduced.borrow(), budget - 1);
             drop(reduced);
             match out? { Step::Expr(e) => e, out => return Ok(out) }
@@ -272,7 +272,7 @@ impl DeltaExpand<'_> {
         }
         let res = lean_rt::calls::core_instantiate_value_level_params(
             rt,
-            info.borrow(),
+            info,
             lvls.to_owned(),
             self.allow_opaque,
             self.core.ctx,

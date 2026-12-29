@@ -1395,7 +1395,7 @@ pub(super) fn get_arrow_arity<C: Core>(rt: &mut Rt<MetaHost<C>>, mut ty: Obj<Exp
     let mut arity = 0;
     loop {
         if matches!(ty.borrow().view(rt)?, ExprView::App(_)) {
-            ty = lean_rt::calls::head_beta(rt, ty)?;
+            ty = lean_rt::calls::head_beta(rt, ty.borrow())?;
         }
         let ExprView::ForallE(binder) = ty.borrow().view(rt)? else { return Ok(arity) };
         ty = binder.body(rt)?.to_owned();
@@ -3520,7 +3520,7 @@ impl<'a> SimpRunner<'a> {
                     } else {
                         let imp = lean_rt::calls::lcnf_get_implemented_by(
                             rt,
-                            self.env.clone(),
+                            self.env.borrow(),
                             c.decl_name().to_owned(),
                         )?;
                         let val = imp.borrow().get().map(|n| n.to_owned());
@@ -3567,7 +3567,7 @@ impl<'a> SimpRunner<'a> {
         let Some(const_ty) = const_ty_opt else {
             return Ok(None);
         };
-        let is_ir = lean_rt::calls::is_instance_reducible_core(rt, self.env.clone(), decl_name.to_owned())?;
+        let is_ir = lean_rt::calls::is_instance_reducible_core(rt, self.env.borrow(), decl_name.to_owned())?;
         if is_ir {
             return Ok(None);
         }
@@ -4134,6 +4134,8 @@ impl<'a> SimpRunner<'a> {
                 LcnfLitValueView::Uint32(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("UInt32"), Obj::list_of(std::iter::empty()))?),
                 LcnfLitValueView::Uint64(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("UInt64"), Obj::list_of(std::iter::empty()))?),
                 LcnfLitValueView::Usize(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("USize"), Obj::list_of(std::iter::empty()))?),
+                LcnfLitValueView::Float(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("Float"), Obj::list_of(std::iter::empty()))?),
+                LcnfLitValueView::Float32(_) => Ok(terms::mk_const(rt, Obj::<Name>::of_str("Float32"), Obj::list_of(std::iter::empty()))?),
             },
             LcnfLetValueView::Fvar(f) => {
                 let Some(f_ty) = self.overlay.get_type(f.fvar_id()) else {
@@ -6547,6 +6549,8 @@ fn hash_lit_cse(v: Ref<'_, LcnfLitValue>) -> u64 {
         LcnfLitValueView::Uint32(x) => hash_mix(0x5005, x.val() as u64),
         LcnfLitValueView::Uint64(x) => hash_mix(0x5006, x.val()),
         LcnfLitValueView::Usize(x) => hash_mix(0x5007, x.val()),
+        LcnfLitValueView::Float(x) => hash_mix(0x5009, x.bits()),
+        LcnfLitValueView::Float32(x) => hash_mix(0x500a, x.bits() as u64),
     }
 }
 

@@ -3815,7 +3815,7 @@ fn binder_info(b: u8) -> crate::expr::BI {
 
 /// `Match.getEquationsForImpl matchDeclName` in the caller's `MetaM` (`m`): the native elaborator's equations and
 /// splitter of the matcher, realized on demand as Lean's, as Lean's `MatchEqns`.
-fn get_match_equations_of<C: Core>(rt: &mut Rt<H<C>>, name: Ref<'_, lean::Name>, m: MetaRefs<'_>) -> R<Obj<IoResult<lean::MetaMatchMatchEqns>>> {
+fn get_match_equations_of<C: Core>(rt: &mut Rt<H<C>>, name: Ref<'_, lean::Name>, m: MetaRefs<'_>) -> R<Obj<IoResult<Array<lean::Name>>>> {
     let old = enter_independent(rt, m)?;
     let n = super::syntax::native_name_ref(&mut rt.host, name);
     // `match_eqns` is the `realizeConst` keyed on the splitter.
@@ -3825,10 +3825,8 @@ fn get_match_equations_of<C: Core>(rt: &mut Rt<H<C>>, name: Ref<'_, lean::Name>,
         Ok(x) => x,
         Err(e) => return caller.ex_result(rt, e),
     };
-    let info = super::records::matcher_info(rt, &eqns.splitter_info)?;
     let names = Obj::array_of(eqns.eqn_names.iter().map(|&x| super::syntax::lean_name_owned(&mut rt.host, x)).collect::<Vec<_>>().into_iter());
-    let splitter = super::syntax::lean_name_owned(&mut rt.host, eqns.splitter);
-    Ok(Obj::<IoResult<lean::MetaMatchMatchEqns>>::ok(lean_rt::calls::match_eqns_of(rt, names, splitter, info)?))
+    Ok(Obj::<IoResult<Array<lean::Name>>>::ok(lean_rt::calls::match_eqns_of(rt, names.borrow())?))
 }
 
 /// The head `mkAppM` (a constant's name) or `mkAppM'` (a term) applies.
@@ -4026,7 +4024,7 @@ pub(super) fn reducibility_status_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_
     if let Some(&value) = rt.host.reducibility.values.get(&lean_rt::name::NameRef(name)) {
         return Ok(value as u8);
     }
-    lean_rt::calls::get_reducibility_status_core(rt, env.to_owned(), name.to_owned())
+    lean_rt::calls::get_reducibility_status_core(rt, env, name.to_owned())
 }
 
 /// Cached `getProjectionFnInfo? (env) (name)` (isSome check) in `rt.host.reducibility`, avoiding dispatch on hit.
@@ -4035,18 +4033,18 @@ pub(super) fn is_projection_fn_cached<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, 
     if let Some(value) = rt.host.reducibility.projections.get(&lean_rt::name::NameRef(name)) {
         return Ok(value.borrow().get().is_some());
     }
-    Ok(lean_rt::calls::get_projection_fn_info(rt, env.to_owned(), name.to_owned())?.borrow().get().is_some())
+    Ok(lean_rt::calls::get_projection_fn_info(rt, env, name.to_owned())?.borrow().get().is_some())
 }
 
 lean_rt::prim! {
     /// Memoize `getReducibilityStatusCore (env) (declName)` in the caller's environment.
     fn reducibility_status[C: Core](rt: H<C>) for lean_rt::overrides::GetReducibilityStatusCore => (env, name) -> u8 {
-        reducibility_at(rt, env.borrow());
+        reducibility_at(rt, env);
         if let Some(&value) = rt.host.reducibility.values.get(&lean_rt::name::NameRef(name.borrow())) {
             return Ok(value as u8);
         }
-        let value: u8 = rt.fallback_fn((env.clone(), name.clone()))?;
-        reducibility_at(rt, env.borrow());
+        let value: u8 = rt.fallback_fn((env, name.clone()))?;
+        reducibility_at(rt, env);
         rt.host.reducibility.values.insert(lean_rt::name::NameKey::from_owned(name), value as u64);
         Ok(value)
     }
@@ -4345,12 +4343,6 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
-    fn instantiate_core_st[C: Core](rt: H<C>) for lean_rt::overrides::InstantiateMVarsCoreST => (mctx, e, sigma, world) -> Obj<Prod<lean::Expr, lean::MetavarContext>> {
-        instantiate_core(rt, mctx, e)
-    }
-}
-
-lean_rt::prim! {
     /// `instantiateLevelMVarsImp (mctx) (l)`.
     pub(super) fn instantiate_lmvars[C: Core](rt: H<C>) for lean_rt::overrides::InstantiateLevelMVarsImp => (mctx, l) -> Obj<Prod<lean::MetavarContext, lean::Level>> {
         instantiate_lmvars_of(rt, mctx.borrow(), l.borrow())
@@ -4367,14 +4359,14 @@ lean_rt::prim! {
 lean_rt::prim! {
     /// `Match.Extension.getMatcherInfo? (env) (declName)`.
     fn matcher_info[C: Core](rt: H<C>) for lean_rt::overrides::MatchGetMatcherInfo => (env, name) -> Obj<Opt<lean::MatcherInfo>> {
-        matcher_info_of(rt, env, name)
+        matcher_info_of(rt, env.to_owned(), name)
     }
 }
 
 lean_rt::prim! {
     /// `Environment.getProjectionFnInfo? (env) (projName)`.
     fn projection_info[C: Core](rt: H<C>) for lean_rt::overrides::EnvironmentGetProjectionFnInfo => (env, name) -> Obj<Opt<Any>> {
-        projection_info_of(rt, env, name)
+        projection_info_of(rt, env.to_owned(), name)
     }
 }
 
@@ -4477,7 +4469,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     /// `Match.getEquationsForImpl (matchDeclName)` in `MetaM`.
-    fn get_match_equations[C: Core](rt: H<C>) for lean_rt::overrides::MatchGetEquationsForImpl => (name, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::MetaMatchMatchEqns>> {
+    fn get_match_equations[C: Core](rt: H<C>) for lean_rt::overrides::MatchGetEquationsForImpl => (name, ctx, sref, cctx, csref, w) -> Obj<IoResult<Array<lean::Name>>> {
         let m = MetaRefs { ctx, sref, cctx, csref };
         if !m.native(rt) {
             return rt.fallback_fn((name, ctx, sref, cctx, csref, w));
@@ -4920,7 +4912,6 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_specialized("Lean.MessageData.hasSyntheticSorry", super::messages::observe_has_synthetic_sorry::<C>, lean_rt::interp::Own::Borrow);
     rt.over_specialized("Lean.MessageData.hasTag", super::messages::observe_has_tag::<C>, lean_rt::interp::Own::Borrow);
     rt.over_sig(instantiate_core_prim::<C>());
-    rt.over_sig(instantiate_core_st::<C>());
     rt.over_sig(term_state_root::<C>());
     rt.over_sig(matcher_info::<C>());
     if super::file_build() { rt.over_sig(projection_info::<C>()); }
@@ -5885,9 +5876,9 @@ mod expression_tests {
                 let extended = lean_rt::calls::add_projection_fn_info(rt, env.clone(), projection.clone(), ctor, Obj::<Nat>::small(2), Obj::<Nat>::small(1), true).unwrap();
                 let ir = rt.ir_fn::<lean_rt::overrides::EnvironmentGetProjectionFnInfo>().unwrap();
                 for source in [&env, &env, &extended, &extended, &env, &extended] {
-                    let expected = rt.call_ir_sig(ir, (source.clone(), projection.clone())).unwrap();
+                    let expected = rt.call_ir_sig(ir, (source.borrow(), projection.clone())).unwrap();
                     // Through the runtime's dispatch, which runs the native replacement as Lean code calls it.
-                    let actual = lean_rt::calls::get_projection_fn_info(rt, source.clone(), projection.clone()).unwrap();
+                    let actual = lean_rt::calls::get_projection_fn_info(rt, source.borrow(), projection.clone()).unwrap();
                     let (expected, actual) = (expected.borrow().get().map(|i| i.addr()), actual.borrow().get().map(|i| i.addr()));
                     assert_eq!(expected, actual);
                     assert_eq!(actual.is_none(), source.borrow().addr() == env.borrow().addr());
@@ -5925,12 +5916,12 @@ mod expression_tests {
                 let imp = rt.typed_fn::<(Context, Term), ResultPair>(imp);
                 let run = rt.find_str("Lean.instantiateMVarsCore._lam_0").unwrap();
                 let run = rt.typed_fn::<(Context, Term, Erased, Erased), ResultPair>(run);
-                let ir = rt.ir_fn::<lean_rt::overrides::InstantiateMVarsCoreST>().unwrap();
+                let ir = rt.ir_fn::<lean_rt::overrides::InstantiateMVarsCore>().unwrap();
                 for (mc, term, expected) in [
                     (&initial, &a, &a), (&one, &a, &b), (&two, &a, &value),
                     (&two, &value, &value), (&initial, &a, &a),
                 ] {
-                    let reference = rt.call_ir_sig(ir, (mc.clone(), term.clone(), Erased, Erased)).unwrap();
+                    let reference = rt.call_ir_sig(ir, (mc.clone(), term.clone())).unwrap();
                     for output in [
                         rt.call_fn(imp, (mc.clone(), term.clone())).unwrap(),
                         rt.call_fn(run, (mc.clone(), term.clone(), Erased, Erased)).unwrap(),

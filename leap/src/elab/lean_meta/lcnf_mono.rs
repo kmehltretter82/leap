@@ -625,7 +625,7 @@ impl<'e> ToMonoCtx<'e> {
             return Ok(hit);
         }
         let cases_on_name = Obj::<Name>::str(induct_name_lean.to_owned(), Obj::string_of("casesOn"));
-        let opt = lean_rt::calls::lcnf_get_implemented_by(rt, self.env_obj.clone(), cases_on_name)?;
+        let opt = lean_rt::calls::lcnf_get_implemented_by(rt, self.env_obj.borrow(), cases_on_name)?;
         let has = opt.borrow().get().is_some();
         env::impl_by_cases_on_insert(rt, native_name, has);
         Ok(has)
@@ -2167,7 +2167,7 @@ impl<'a> ExtractClosedCtx<'a> {
             lean_rt::calls::lcnf_code_to_expr(rt, 0, closed_code.clone(), self.empty_name_arr.borrow())?;
         let existing = lean_rt::calls::lcnf_get_closed_term_name(
             rt,
-            self.env_obj.clone(),
+            self.env_obj.borrow(),
             closed_expr.borrow(),
         )?;
         if let Some(closed_name) = existing.borrow().get() {

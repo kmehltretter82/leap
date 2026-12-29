@@ -1724,6 +1724,14 @@ crate::prim! {
         set_std_stream(rt, 2, s)
     }
 }
+crate::prim! {
+    /// `Lean.Server.FileWorker.setDefaultStdinStdout (stdin stdout : IO.FS.Stream) : BaseIO Unit`.
+    pub(crate) fn set_default_stdin_stdout(rt, stdin: Obj, stdout: Obj, _w: Erased) -> Obj {
+        rt.io.streams[0] = Some(stdin);
+        rt.io.streams[1] = Some(stdout);
+        Ok(Obj::scalar(0))
+    }
+}
 
 // Files and directories.
 
@@ -2522,26 +2530,36 @@ fn reaped<H: Host>(rt: &mut Rt<H>, p: &Process, exit: Exit) -> Obj {
 }
 
 crate::prim! {
-    /// `Child.wait (cfg : @&) (child : @&)`.
-    pub(crate) fn child_wait(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
+    /// `Child.exitCode? (cfg : @&) (child : @&) : BaseIO (Task (Option (Except IO.Error UInt32)))`.
+    pub(crate) fn child_exit_code(rt, _cfg: Ref, child: Ref, _w: Erased) -> Obj {
         let p = process(child);
-        let exit = match crate::tasks::event_callback_epoch(rt) {
-            Some(epoch) => match p.child.try_wait_before(epoch) {
-                Some(exit) => exit,
-                None => return user_fail("cannot wait for a child process on the event loop thread"),
-            },
-            None => match p.child.try_wait() {
-                Some(exit) => exit,
-                None => {
-                    let c = p.child.clone();
-                    crate::tasks::blocking(rt, move || c.wait())?
-                }
-            },
+        let ready = match crate::tasks::event_callback_epoch(rt) {
+            Some(epoch) => p.child.try_wait_before(epoch),
+            None => p.child.try_wait(),
         };
-        match exit {
-            Ok(exit) => ok(reaped(rt, p, exit)),
-            Err(e) => fail(io_error(e, None)),
+        if let Some(exit) = ready {
+            let ex = match exit {
+                Ok(exit) => Obj::ctor(1, [reaped(rt, p, exit)], 0),
+                Err(e) => Obj::ctor(0, [io_error(e, None)], 0),
+            };
+            return Ok(crate::tasks::pure_task(rt, some(ex)));
         }
+        let child_owned = child.to_owned();
+        let c = p.child.clone();
+        let (send, task) = crate::tasks::background_task(rt, move |rt, exit| {
+            let p = process(child_owned.borrow());
+            let ex = match exit {
+                Ok(exit) => Obj::ctor(1, [reaped(rt, p, exit)], 0),
+                Err(e) => Obj::ctor(0, [io_error(e, None)], 0),
+            };
+            Ok(some(ex))
+        })?;
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
+            send.finish(c.wait());
+        }) {
+            return crate::interp::trap(format!("starting child wait worker: {e}"));
+        }
+        Ok(task)
     }
 }
 crate::prim! {

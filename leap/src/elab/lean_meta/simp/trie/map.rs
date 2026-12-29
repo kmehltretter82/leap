@@ -226,12 +226,12 @@ pub(in crate::elab::lean_meta) fn find_typed<'a, T>(root: Ref<'a, lean::DiscrTre
 
 /// The subtree under a value's first key with the value inserted, into `child`, the one there before if any: a [`lazy`]
 /// subtree with the value appended where the trie defers, else built as Lean's `insertAux` and `createNodes` do.
-fn grow<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>, child: Option<Obj<DiscrTrie<V::Lean>>>) -> R<Obj<DiscrTrie<V::Lean>>> {
+fn grow<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>, persistent: bool, child: Option<Obj<DiscrTrie<V::Lean>>>) -> R<Obj<DiscrTrie<V::Lean>>> {
     if V::LAZY && V::defers(rt, child.as_ref().map(|c| c.borrow())) {
         return V::defer(rt, child, keys, value);
     }
     match child {
-        Some(child) => insert::<C, V>(rt, keys, value, 1, child),
+        Some(child) => insert::<C, V>(rt, keys, value, 1, child, persistent),
         None => Ok(create::<C, V>(rt, keys, value, 1)),
     }
 }
@@ -259,7 +259,7 @@ fn try_append_open_root<C: Core, V: lazy::LazyValue>(
 }
 
 /// The callback's trie update. A collision hit moves its key to the end, as Lean's `alterAux` does.
-fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>, node: Obj<lean::DiscrTree<V::Lean>>, hash: u64, depth: u64, key: Ref<lean::DiscrKey>) -> R<Obj<lean::DiscrTree<V::Lean>>> {
+fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>, persistent: bool, node: Obj<lean::DiscrTree<V::Lean>>, hash: u64, depth: u64, key: Ref<lean::DiscrKey>) -> R<Obj<lean::DiscrTree<V::Lean>>> {
     if let PhmNodeView::Collision(c) = node.borrow().view() {
         let found = c.ks().iter().position(|old| DiscrKeyKey::eq_key(key, old));
         if let Some(j) = found {
@@ -268,12 +268,12 @@ fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>,
             let (ks, old_key) = ks.remove(j);
             let (vs, child) = vs.remove(j);
             drop(old_key);
-            let child = grow::<C, V>(rt, keys, value, Some(child))?;
+            let child = grow::<C, V>(rt, keys, value, persistent, Some(child))?;
             c.set_ks(ks.push(key.to_owned()));
             c.set_vs(vs.push(child));
             return Ok(c.into_obj());
         }
-        let child = grow::<C, V>(rt, keys, value, None)?;
+        let child = grow::<C, V>(rt, keys, value, persistent, None)?;
         return Ok(phm::phm_insert(&mut DiscrKeyKey, node, hash, depth, key.to_owned(), child)
             .unwrap_or_else(|never| match never {}));
     }
@@ -285,18 +285,18 @@ fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>,
             drop(entry);
             return Ok(Obj::<Entry<lean::DiscrKey, DiscrTrie<V::Lean>>>::ref_(Obj::<PhmNode<lean::DiscrKey, DiscrTrie<V::Lean>>>::collision(
                 Obj::array_of([old_key, key.to_owned()].into_iter()),
-                Obj::array_of([child, grow::<C, V>(rt, keys, value, None)?].into_iter()))));
+                Obj::array_of([child, grow::<C, V>(rt, keys, value, persistent, None)?].into_iter()))));
         }
         Ok(match entry.into_mut() {
-            PhmEntryMut::Null => Obj::<Entry<lean::DiscrKey, DiscrTrie<V::Lean>>>::entry(key.to_owned(), grow::<C, V>(rt, keys, value, None)?),
+            PhmEntryMut::Null => Obj::<Entry<lean::DiscrKey, DiscrTrie<V::Lean>>>::entry(key.to_owned(), grow::<C, V>(rt, keys, value, persistent, None)?),
             PhmEntryMut::Entry(e) => {
-                let mut e = e.try_update_val(|child| grow::<C, V>(rt, keys, value, Some(child)))?;
+                let mut e = e.try_update_val(|child| grow::<C, V>(rt, keys, value, persistent, Some(child)))?;
                 e.set_key(key.to_owned());
                 e.into_obj()
             }
             PhmEntryMut::Ref(r) => {
                 // `grow` only inserts (never removes), so a `Ref` child can never shrink to unary here.
-                r.try_update_node(|node| alter::<C, V>(rt, keys, value, node, hash >> 5, depth + 1, key))?.into_obj()
+                r.try_update_node(|node| alter::<C, V>(rt, keys, value, persistent, node, hash >> 5, depth + 1, key))?.into_obj()
             }
         })
     })).map(|n| n.into_obj())
@@ -305,7 +305,7 @@ fn alter<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>,
 /// Top-level `alter` wrapper: during a lazy import fold (`!checking`), when `key` maps to an open `LazyTrie` that an
 /// insertion leaves in place (`phm_find_last`), append to it without mutating any `PhmNode` / `Array`.
 fn alter_root_lazy<C: Core, V: super::lazy::LazyValue>(
-    rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>,
+    rt: &mut Rt<H<C>>, keys: Ref<Array<lean::DiscrKey>>, value: Ref<V::Lean>, persistent: bool,
     node: Obj<lean::DiscrTree<V::Lean>>, hash: u64, key: Ref<lean::DiscrKey>,
 ) -> R<Obj<lean::DiscrTree<V::Lean>>> {
     if rt.host.exts.lazy_tries.folding && !super::lazy::checking(rt) {
@@ -317,15 +317,15 @@ fn alter_root_lazy<C: Core, V: super::lazy::LazyValue>(
             return Ok(node);
         }
     }
-    alter::<C, V>(rt, keys, value, node, hash, 1, key)
+    alter::<C, V>(rt, keys, value, persistent, node, hash, 1, key)
 }
 
 macro_rules! alter_prim {
     ($name:ident, $value:ty, $marker:ty, $sig:ident) => {
         lean_rt::prim! {
             /// `PersistentHashMap.alterAux`, specialized to this trie value type.
-            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (keys, value, node, hash, depth, key) -> Obj<lean::DiscrTree<$value>> {
-                alter::<C, $marker>(rt, keys.borrow(), value.borrow(), node, hash as u64, depth as u64, key.borrow())
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (keys, value, persistent, node, hash, depth, key) -> Obj<lean::DiscrTree<$value>> {
+                alter::<C, $marker>(rt, keys.borrow(), value.borrow(), persistent, node, hash as u64, depth as u64, key.borrow())
             }
         }
     };
@@ -347,7 +347,7 @@ lean_rt::prim! {
         let entry = Obj::<lean::MetaSimpSimprocEntry>::new(olean, proc);
         let keys = entry.borrow().to_simproc_o_lean_entry().keys();
         let add = |root| if let Some(key) = keys.get(0) {
-            alter::<C, Simproc>(rt, keys, entry.borrow(), root, DiscrKeyKey::hash_key(key), 1, key)
+            alter::<C, Simproc>(rt, keys, entry.borrow(), false, root, DiscrKeyKey::hash_key(key), 1, key)
         } else {
             eprintln!("PANIC: invalid key sequence");
             Ok(empty())
@@ -383,7 +383,7 @@ pub(in crate::elab::lean_meta::simp) fn add_theorem_ref<C: Core>(
     let keys = theorem.keys();
     let mut state = state.into_mut();
     let add = |root| if let Some(key) = keys.get(0) {
-        alter_root_lazy::<C, SimpTheorem>(rt, keys, theorem, root, DiscrKeyKey::hash_key(key), key)
+        alter_root_lazy::<C, SimpTheorem>(rt, keys, theorem, true, root, DiscrKeyKey::hash_key(key), key)
     } else {
         eprintln!("PANIC: invalid key sequence");
         Ok(empty())
@@ -430,7 +430,7 @@ pub(in crate::elab::lean_meta) fn add_imported_instance_entry_ref<C: Core>(
     let keys = entry.keys();
     let state = state.into_mut();
     let mut state = state.try_update_discr_tree(|root| if let Some(key) = keys.get(0) {
-        alter_root_lazy::<C, InstanceEntry>(rt, keys, entry, root, DiscrKeyKey::hash_key(key), key)
+        alter_root_lazy::<C, InstanceEntry>(rt, keys, entry, false, root, DiscrKeyKey::hash_key(key), key)
     } else {
         eprintln!("PANIC: invalid key sequence");
         Ok(empty())

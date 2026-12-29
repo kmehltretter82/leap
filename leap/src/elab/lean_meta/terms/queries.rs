@@ -587,7 +587,7 @@ fn contains_fvar_of<C: Core>(rt: &mut Rt<H<C>>, root: E, fvar: Ref<lean::FVarId>
 lean_rt::prim! {
     /// `Expr.containsFVar e fvarId`.
     fn contains_fvar[C: Core](rt: H<C>) for lean_rt::overrides::ExprContainsFVar => (e, fvar) -> bool {
-        contains_fvar_of(rt, e, fvar)
+        contains_fvar_of(rt, e, fvar.borrow())
     }
 }
 
@@ -740,16 +740,6 @@ pub(in super::super) fn expr_eq<C: Core>(rt: &mut Rt<H<C>>, a: E, b: E, binders:
     match (x, y) {
         (Some(x), Some(y)) => Ok(rt.elab().m.st_ref().expr_equal(x, y, binders)),
         _ => eq(rt, a, b, binders),
-    }
-}
-
-lean_rt::prim! {
-    /// `List.elem` on a grind parent set.
-    fn parent_contains[C: Core](rt: H<C>) for lean_rt::overrides::ListElemAtSpec0 => (e, xs) -> bool {
-        for x in xs.iter() {
-            if expr_eq(rt, e, x, false)? { return Ok(true); }
-        }
-        Ok(false)
     }
 }
 
@@ -1341,7 +1331,6 @@ pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(name_quick_cmp::<C>());
     rt.over_sig(levels_normalized_in::<C>());
     rt.over_sig(level_list_eq::<C>());
-    rt.over_sig(parent_contains::<C>());
     rt.over_sig(alpha_eq::<C>());
     rt.over_sig(alpha_find_key::<C>());
     rt.over_sig(alpha_find_entry::<C>());

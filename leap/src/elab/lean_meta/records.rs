@@ -300,7 +300,7 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
             let backward_rfl = *rfl || proof.is_some_and(|p| rt.elab().m.info().backward_defeq.contains(&p));
             let (set, thm, proof, level_params, ks) = (nm(rt, *set), opt(rt, *thm), opt(rt, *proof), names(rt, level_params), keys(rt, ks)?);
             let scope = opt(rt, *scope);
-            let out = calls::simp_thm_entries(rt, env.to_owned(), set, thm, proof, level_params, ks, nat(*priority), *post, *perm, *inv, *rfl, backward_rfl, scope, Erased);
+            let out = calls::simp_thm_entries(rt, env, set, thm, proof, level_params, ks, nat(*priority), *post, *perm, *inv, *rfl, backward_rfl, scope, Erased);
             entries(rt, out, "Leap.simpThmEntries")?
         }
         Record::GrindCases { set, cases, eager, scope } => grind(rt, env, *set, 0, *cases, *eager, Obj::<LName>::anonymous_impl(), Vec::new(), &[], *scope)?,
@@ -399,7 +399,7 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
                 crate::record::InstancePriority::Small(n) => nat(*n),
                 crate::record::InstancePriority::Wide(_) => Obj::<Nat>::of_big(priority.nat().into()),
             };
-            let out = calls::instance_entries(rt, env.to_owned(), name, ks, priority, nats(synth_order.iter().copied()), scope, Erased);
+            let out = calls::instance_entries(rt, env, name, ks, priority, nats(synth_order.iter().copied()), scope, Erased);
             entries(rt, out, "Leap.instanceEntries")?
         }
         Record::NoConfusion { name, arity, shape } => {
@@ -418,12 +418,12 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
         }
         Record::CongrKinds { name, kinds } => {
             let name = nm(rt, *name);
-            let out = calls::congr_kinds_entries(rt, env.to_owned(), name, strings(kinds), Erased);
+            let out = calls::congr_kinds_entries(rt, env, name, strings(kinds), Erased);
             entries(rt, out, "Leap.congrKindsEntries")?
         }
         Record::FunIndInfo { name, fun_name, level_mask, params } => {
             let (name, fun_name) = (nm(rt, *name), nm(rt, *fun_name));
-            let out = calls::fun_ind_info_entries(rt, env.to_owned(), name, fun_name, bools(level_mask.iter().copied()), strings(params), Erased);
+            let out = calls::fun_ind_info_entries(rt, env, name, fun_name, bools(level_mask.iter().copied()), strings(params), Erased);
             entries(rt, out, "Leap.funIndInfoEntries")?
         }
         Record::Structure { name, field_names, fields, parents, .. } => {
@@ -586,7 +586,7 @@ pub(super) fn local_entry<C: Core>(rt: &mut Rt<H<C>>, record: &Record, add_local
 #[allow(clippy::too_many_arguments)]
 fn grind<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, set: Name, kind: usize, decl: Name, eager: bool, proof: Obj<LName>, symbols: Vec<Obj<LName>>, levels: &[Name], scope: Option<Name>) -> R<Entries> {
     let (set, decl, levels, scope) = (nm(rt, set), nm(rt, decl), names(rt, levels), opt(rt, scope));
-    let out = calls::grind_entries(rt, env.to_owned(), set, Obj::<Nat>::small(kind).borrow(), decl, eager, proof, Obj::array_of(symbols.into_iter()), levels, scope, Erased);
+    let out = calls::grind_entries(rt, env, set, Obj::<Nat>::small(kind).borrow(), decl, eager, proof, Obj::array_of(symbols.into_iter()), levels, scope, Erased);
     entries(rt, out, "Leap.grindEntries")
 }
 
@@ -704,7 +704,8 @@ fn active_eliminator<C: Core>(rt: &mut Rt<H<C>>, module: Name, induction: bool, 
     let stack = super::env::persistent_state_default_in(rt, ext.borrow().ext().erase(), super::env::Env::of(env.ref_handle())?)?;
     let stack = stack.downcast::<ScopedStateStack<Any, Any, Map>>().map_err(Trap)?;
     let Some((top, _)) = stack.borrow().state_stack().uncons() else { return Ok(None) };
-    let active = top.state().field2();
+    let forced: Obj<Map> = lean_rt::prims::sys::thunk_force(rt, top.state())?.downcast().map_err(Trap)?;
+    let active = forced.borrow().field2();
     if super::phm::phm_empty(active) { return Ok(None) }
     let names = &rt.elab().m.st_ref().names;
     let types = key.iter().fold(7, |h, &n| mix_hash(h, names.lean_hash(n)));

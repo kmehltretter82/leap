@@ -93,7 +93,7 @@ fn matcher_name(mut name: Ref<lean::Name>) -> bool {
     matches!(name.view(), NameView::Str(n) if n.str().bytes().starts_with(b"match_"))
 }
 
-fn matcher<C: Core>(rt: &mut Rt<H<C>>, env: Obj, e: E) -> R<Option<Obj<Opt<lean::MatcherInfo>>>> {
+fn matcher<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, e: E) -> R<Option<Obj<Opt<lean::MatcherInfo>>>> {
     let (ExprView::Const(head), count) = head_arity::<C, false>(rt, e)? else { return Ok(None) };
     let name = head.decl_name(rt)?;
     if !matcher_name(name) { return Ok(None); }
@@ -647,9 +647,9 @@ fn arrow_prop_ref_in<C: Core>(
                 exit_session(rt, session)?;
                 let empty_subst = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0)], 0);
                 if in_entry {
-                    return rt.fallback_fn((empty_subst, cursor.to_owned(), Obj::small(0)).meta(ctx));
+                    return rt.fallback_fn((empty_subst.borrow(), cursor.to_owned(), Obj::small(0)).meta(ctx));
                 }
-                return meta_call!(rt, calls::is_arrow_prop, ctx, empty_subst, cursor.to_owned(), Obj::small(0));
+                return meta_call!(rt, calls::is_arrow_prop, ctx, empty_subst.borrow(), cursor.to_owned(), Obj::small(0));
             }
             ExprView::ForallE(_) if arity == 0 => return Ok(io_ok(Obj::<LBool>::false_())),
             ExprView::ForallE(v) => { cursor = v.body(rt)?; arity -= 1; }
@@ -1201,7 +1201,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     fn prop_quick_app[C: Core](rt: H<C>) for lean_rt::overrides::MetaIsPropQuickApp => (sigma, e, n, mctx, ms, cctx, cs, w) -> Io<lean::LBool> {
-        if !sigma.borrow().field(0).is_scalar() {
+        if !sigma.field(0).is_scalar() {
             return rt.fallback_fn((sigma, e, n, mctx, ms, cctx, cs, w));
         }
         let Some(arity) = n.borrow().small() else {
@@ -1222,7 +1222,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     fn arrow_prop_entry[C: Core](rt: H<C>) for lean_rt::overrides::MetaIsArrowProp => (sigma, e, n, mctx, ms, cctx, cs, w) -> Io<lean::LBool> {
-        if !sigma.borrow().field(0).is_scalar() {
+        if !sigma.field(0).is_scalar() {
             return rt.fallback_fn((sigma, e, n, mctx, ms, cctx, cs, w));
         }
         let Some(arity) = n.borrow().small() else {
@@ -1234,7 +1234,7 @@ lean_rt::prim! {
 
 lean_rt::prim! {
     fn arrow_proposition_entry[C: Core](rt: H<C>) for lean_rt::overrides::MetaIsArrowProposition => (sigma, e, n, mctx, ms, cctx, cs, w) -> Io<lean::LBool> {
-        if !sigma.borrow().field(0).is_scalar() {
+        if !sigma.field(0).is_scalar() {
             return rt.fallback_fn((sigma, e, n, mctx, ms, cctx, cs, w));
         }
         let Some(arity) = n.small() else {

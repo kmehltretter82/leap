@@ -192,16 +192,30 @@ fn toolchain(hash: &mut blake3::Hasher) {
 fn lean_version(file: &std::path::Path) -> String {
     println!("cargo:rerun-if-changed={}", file.display());
     let toolchain = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).trim().to_string();
-    let version = toolchain.strip_prefix("leanprover/lean4:v").unwrap_or_else(|| panic!("{}: not leanprover/lean4:vX.Y.Z", file.display())).to_string();
-    let (numeric, special) = version.split_once('-').unwrap_or((&version, ""));
-    let parts: Vec<&str> = numeric.split('.').collect();
-    assert!(parts.len() == 3 && parts.iter().all(|p| p.parse::<u64>().is_ok()), "{}: not a Lean release X.Y.Z[-special]: {version}", file.display());
-    let elan = format!("leanprover--lean4---v{version}");
+    let elan = toolchain.replace('/', "--").replace(':', "---");
     println!("cargo:rerun-if-env-changed=ELAN_HOME");
     let elan_home = std::env::var_os("ELAN_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap()).join(".elan"));
-    let lean = elan_home.join("toolchains").join(&elan).join("bin/lean");
+    let tc_dir = elan_home.join("toolchains").join(&elan);
+    let version = if let Some(v) = toolchain.strip_prefix("leanprover/lean4:v") {
+        v.to_string()
+    } else if toolchain.starts_with("leanprover/lean4-nightly:") {
+        let vh = tc_dir.join("include/lean/version.h");
+        println!("cargo:rerun-if-changed={}", vh.display());
+        let text = std::fs::read_to_string(&vh).unwrap_or_else(|e| panic!("{}: {e}", vh.display()));
+        text.lines()
+            .find_map(|l| l.trim().strip_prefix("#define LEAN_VERSION_STRING "))
+            .and_then(|v| v.trim().strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+            .unwrap_or_else(|| panic!("{}: missing LEAN_VERSION_STRING", vh.display()))
+            .to_string()
+    } else {
+        panic!("{}: not leanprover/lean4:vX.Y.Z or leanprover/lean4-nightly:...", file.display());
+    };
+    let (numeric, special) = version.split_once('-').unwrap_or((&version, ""));
+    let parts: Vec<&str> = numeric.split('.').collect();
+    assert!(parts.len() == 3 && parts.iter().all(|p| p.parse::<u64>().is_ok()), "{}: not a Lean version X.Y.Z[-special]: {version}", file.display());
+    let lean = tc_dir.join("bin/lean");
     let githash = std::process::Command::new(&lean).arg("--githash").output().unwrap_or_else(|e| panic!("{}: {e}", lean.display()));
     assert!(githash.status.success(), "{} --githash failed", lean.display());
     let githash = String::from_utf8(githash.stdout).unwrap().trim().to_string();

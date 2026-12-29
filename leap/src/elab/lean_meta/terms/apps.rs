@@ -4,46 +4,27 @@ use super::*;
 use lean_rt::view::Array;
 use num_traits::{ToPrimitive, Zero};
 
-/// `getAppArgsAux` (`bounded` false) and `getBoundedAppArgsAux`: the arguments of `e`'s spine written into `array`
-/// from `index` down, those beyond its size dropped.
-fn arguments<C: Core>(rt: &mut Rt<H<C>>, mut e: Obj<lean::Expr>, mut array: Obj<Array<lean::Expr>>, index: Ref<Nat>, bounded: bool) -> R<Obj<Array<lean::Expr>>> {
-    let mut small = index.small();
-    let mut big = if small.is_none() { index.big() } else { Default::default() };
-    loop {
-        if bounded && small.map_or_else(|| big.is_zero(), |n| n == 0) { break; }
-        let ExprView::App(app) = e.borrow().view(rt)? else { break };
-        let (f, value) = (app.fn_(rt)?.to_owned(), app.arg(rt)?.to_owned());
-        e = f;
-        if bounded {
-            if let Some(n) = &mut small { *n -= 1; } else { big -= 1; }
-        }
-        if let Some(i) = small.or_else(|| big.to_usize()) && i < array.borrow().len() {
-            array = array.set(i, value);
-        }
-        if !bounded {
-            if let Some(n) = &mut small { *n = n.saturating_sub(1); }
-            else if !big.is_zero() { big -= 1; }
-        }
+/// `getAppArgsAux (cap) (e)`: the arguments of `e`'s spine in application order.
+fn arguments<C: Core>(rt: &mut Rt<H<C>>, cap: Ref<Nat>, mut e: Ref<lean::Expr>) -> R<Obj<Array<lean::Expr>>> {
+    let mut rev = Vec::with_capacity(cap.small().unwrap_or(0).min(1024));
+    while let ExprView::App(app) = e.view(rt)? {
+        rev.push(app.arg(rt)?.to_owned());
+        e = app.fn_(rt)?;
     }
-    Ok(array)
+    Ok(Obj::array_of(rev.into_iter().rev()))
 }
 
 lean_rt::prim! {
-    fn app_args[C: Core](rt: H<C>) for lean_rt::overrides::ExprGetAppArgsAux => (e, array, index) -> Obj<Array<lean::Expr>> {
-        arguments(rt, e, array, index.borrow(), false)
-    }
-}
-lean_rt::prim! {
-    fn bounded_app_args[C: Core](rt: H<C>) for lean_rt::overrides::ExprGetBoundedAppArgsAux => (e, array, index) -> Obj<Array<lean::Expr>> {
-        arguments(rt, e, array, index.borrow(), true)
+    fn app_args[C: Core](rt: H<C>) for lean_rt::overrides::ExprGetAppArgsAux => (cap, e) -> Obj<Array<lean::Expr>> {
+        arguments(rt, cap, e)
     }
 }
 lean_rt::prim! {
     /// `getAppRevArgsAux`: the arguments of `e`'s spine pushed onto `array`, last first.
     fn app_rev_args[C: Core](rt: H<C>) for lean_rt::overrides::ExprGetAppRevArgsAux => (e, array) -> Obj<Array<lean::Expr>> {
         let (mut e, mut array) = (e, array);
-        while let ExprView::App(app) = e.borrow().view(rt)? {
-            let (f, value) = (app.fn_(rt)?.to_owned(), app.arg(rt)?.to_owned());
+        while let ExprView::App(app) = e.view(rt)? {
+            let (f, value) = (app.fn_(rt)?, app.arg(rt)?.to_owned());
             e = f;
             array = array.push(value);
         }
@@ -78,7 +59,6 @@ lean_rt::prim! {
 pub(super) fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(app_pair::<C>());
     rt.over_sig(app_args::<C>());
-    rt.over_sig(bounded_app_args::<C>());
     rt.over_sig(app_rev_args::<C>());
 }
 

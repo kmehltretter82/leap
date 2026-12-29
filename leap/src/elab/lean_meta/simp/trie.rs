@@ -25,6 +25,11 @@ pub(super) trait Value: 'static {
     }
     /// A root value as insertion takes it: a lazy subtree built.
     fn resolve<C: Core>(_: &mut Rt<H<C>>, node: Obj<DiscrTrie<Self::Lean>>) -> R<Obj<DiscrTrie<Self::Lean>>> { Ok(node) }
+    /// The specialized `DiscrTree.insertAux` IR signature for fallback on `Wide` nodes.
+    type InsertSig: lean_rt::typed::Signature<
+        Params<'static> = (Obj<Array<DiscrKey>>, Obj<Self::Lean>, Obj<Nat>, Obj<DiscrTrie<Self::Lean>>, bool),
+        Result = Obj<DiscrTrie<Self::Lean>>,
+    >;
     fn eq<C: Core>(rt: &mut Rt<H<C>>, a: Ref<Self::Lean>, b: Ref<Self::Lean>) -> R<bool>;
 }
 
@@ -34,6 +39,7 @@ pub(super) struct InstanceEntry;
 
 impl Value for SimpTheorem {
     type Lean = lean::MetaSimpTheorem;
+    type InsertSig = lean_rt::overrides::DiscrTreeInsertAuxSimpTheorem;
     const LAZY: bool = true;
     fn defers<C: Core>(rt: &mut Rt<H<C>>, child: Option<Ref<DiscrTrie<Self::Lean>>>) -> bool { lazy::defers::<Self>(&rt.host.exts.lazy_tries, child) }
     fn defer<C: Core>(rt: &mut Rt<H<C>>, child: Option<Obj<DiscrTrie<Self::Lean>>>, keys: Ref<Array<DiscrKey>>, value: Ref<Self::Lean>) -> R<Obj<DiscrTrie<Self::Lean>>> {
@@ -45,6 +51,7 @@ impl Value for SimpTheorem {
 
 impl Value for Simproc {
     type Lean = lean::MetaSimpSimprocEntry;
+    type InsertSig = lean_rt::overrides::DiscrTreeInsertAuxSimproc;
     fn eq<C: Core>(_: &mut Rt<H<C>>, a: Ref<Self::Lean>, b: Ref<Self::Lean>) -> R<bool> {
         Ok(a.to_simproc_o_lean_entry().decl_name().eq(b.to_simproc_o_lean_entry().decl_name()))
     }
@@ -52,6 +59,7 @@ impl Value for Simproc {
 
 impl Value for InstanceEntry {
     type Lean = lean::MetaInstanceEntry;
+    type InsertSig = lean_rt::overrides::DiscrTreeInsertAuxInstance;
     const LAZY: bool = true;
     fn defers<C: Core>(rt: &mut Rt<H<C>>, child: Option<Ref<DiscrTrie<Self::Lean>>>) -> bool { lazy::defers::<Self>(&rt.host.exts.lazy_tries, child) }
     fn defer<C: Core>(rt: &mut Rt<H<C>>, child: Option<Obj<DiscrTrie<Self::Lean>>>, keys: Ref<Array<DiscrKey>>, value: Ref<Self::Lean>) -> R<Obj<DiscrTrie<Self::Lean>>> {
@@ -59,6 +67,83 @@ impl Value for InstanceEntry {
     }
     fn resolve<C: Core>(rt: &mut Rt<H<C>>, node: Obj<DiscrTrie<Self::Lean>>) -> R<Obj<DiscrTrie<Self::Lean>>> { lazy::resolved_owned::<C, Self>(rt, node) }
     fn eq<C: Core>(rt: &mut Rt<H<C>>, a: Ref<Self::Lean>, b: Ref<Self::Lean>) -> R<bool> { super::super::terms::eq(rt, a.val(), b.val(), false) }
+}
+
+/// Look up `key` in a `DiscrTree.WideChildren`, checking `updates` before `base`.
+pub(in crate::elab::lean_meta) fn wide_find<'a, T>(
+    cs: Ref<'a, lean::DiscrWideChildren<T>>,
+    key: Ref<'_, DiscrKey>,
+) -> Option<Ref<'a, T>> {
+    let mut tree = cs.updates();
+    while let lean::TreeImplView::Inner(n) = tree.view() {
+        let other = n.k();
+        if key_lt_typed(key, other) {
+            tree = n.l();
+        } else if key_lt_typed(other, key) {
+            tree = n.r();
+        } else {
+            return Some(n.v());
+        }
+    }
+    let base = cs.base();
+    if base.is_empty() {
+        return None;
+    }
+    base.bin_search(0, base.len() - 1, |entry| {
+        let other = entry.fst();
+        if key_lt_typed(other, key) {
+            std::cmp::Ordering::Less
+        } else if key_lt_typed(key, other) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    })
+    .map(|entry| entry.snd())
+}
+
+/// Visit every `(key, child)` in `cs` in ascending key order, with `updates` shadowing `base`.
+pub(in crate::elab::lean_meta) fn wide_for_each<'a, T>(
+    cs: Ref<'a, lean::DiscrWideChildren<T>>,
+    mut f: impl FnMut(Ref<'a, DiscrKey>, Ref<'a, T>),
+) {
+    fn walk_updates<'a, T>(
+        tree: Ref<'a, lean::TreeImpl<DiscrKey, T>>,
+        base: Ref<'a, Array<Prod<DiscrKey, T>>>,
+        i: &mut usize,
+        f: &mut impl FnMut(Ref<'a, DiscrKey>, Ref<'a, T>),
+    ) {
+        let lean::TreeImplView::Inner(n) = tree.view() else { return };
+        walk_updates(n.l(), base, i, f);
+        let k = n.k();
+        while *i < base.len() {
+            let entry = base.get(*i).unwrap();
+            let k_base = entry.fst();
+            if key_lt_typed(k, k_base) {
+                break;
+            }
+            *i += 1;
+            if !key_lt_typed(k_base, k) {
+                break;
+            }
+            f(k_base, entry.snd());
+        }
+        f(k, n.v());
+        walk_updates(n.r(), base, i, f);
+    }
+    let base = cs.base();
+    let mut i = 0usize;
+    walk_updates(cs.updates(), base, &mut i, &mut f);
+    while i < base.len() {
+        let entry = base.get(i).unwrap();
+        f(entry.fst(), entry.snd());
+        i += 1;
+    }
+}
+
+/// Whether `cs` has no children in either `base` or `updates`.
+pub(in crate::elab::lean_meta) fn wide_is_empty<T>(cs: Ref<'_, lean::DiscrWideChildren<T>>) -> bool {
+    cs.base().is_empty() && matches!(cs.updates().view(), lean::TreeImplView::Leaf)
 }
 
 /// Lean's `DiscrTree.Key.lt`, including the name hash order and literal/arity tie breakers.
@@ -169,7 +254,8 @@ fn force_trie<C: Core, V: Value>(rt: &mut Rt<H<C>>, node: Obj<DiscrTrie<V::Lean>
     loop {
         match node.borrow().try_concrete().expect("a concrete trie node") {
             lean_rt::containers::ConcreteDiscrTrie::Chain { .. }
-            | lean_rt::containers::ConcreteDiscrTrie::Node { .. } => return Ok(node),
+            | lean_rt::containers::ConcreteDiscrTrie::Node { .. }
+            | lean_rt::containers::ConcreteDiscrTrie::Wide { .. } => return Ok(node),
             lean_rt::containers::ConcreteDiscrTrie::Lazy { t } => {
                 let forced = lean_rt::prims::sys::thunk_force(rt, t)?
                     .downcast::<DiscrTrie<V::Lean>>()
@@ -194,8 +280,17 @@ fn force_trie<C: Core, V: Value>(rt: &mut Rt<H<C>>, node: Obj<DiscrTrie<V::Lean>
     }
 }
 
-fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, value: Ref<V::Lean>, i: usize, node: Obj<DiscrTrie<V::Lean>>) -> R<Obj<DiscrTrie<V::Lean>>> {
+fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, value: Ref<V::Lean>, i: usize, node: Obj<DiscrTrie<V::Lean>>, persistent: bool) -> R<Obj<DiscrTrie<V::Lean>>> {
     let node = force_trie::<C, V>(rt, node)?;
+    let needs_wide_fallback = match node.borrow().try_concrete().expect("forced trie") {
+        lean_rt::containers::ConcreteDiscrTrie::Wide { .. } => i < keys.len(),
+        lean_rt::containers::ConcreteDiscrTrie::Node { children, .. } => i < keys.len() && persistent && children.len() >= 256,
+        _ => false,
+    };
+    if needs_wide_fallback {
+        let ir = rt.ir_fn::<V::InsertSig>().expect("DiscrTree.insertAux IR");
+        return rt.call_ir_sig(ir, (keys.to_owned(), value.to_owned(), Obj::<Nat>::of_u64(i as u64), node, persistent));
+    }
     match node.into_mut() {
         lean::DiscrTrieMut::Chain(c) => {
             if i < keys.len() {
@@ -207,7 +302,7 @@ fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, valu
                     _ => unreachable!(),
                 };
                 if same {
-                    let c = c.try_update_child(|child| insert::<C, V>(rt, keys, value, i + 1, child))?;
+                    let c = c.try_update_child(|child| insert::<C, V>(rt, keys, value, i + 1, child, persistent))?;
                     return Ok(c.into_obj());
                 }
                 let (ck, cchild) = match c.get().try_concrete().expect("a concrete chain") {
@@ -253,7 +348,7 @@ fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, valu
                 }
                 if let Some(j) = found {
                     children = children.try_update(j, |pair| {
-                        let mut pair = pair.into_mut().try_update_snd(|child| insert::<C, V>(rt, keys, value, i + 1, child))?;
+                        let mut pair = pair.into_mut().try_update_snd(|child| insert::<C, V>(rt, keys, value, i + 1, child, persistent))?;
                         pair.set_fst(key.to_owned());
                         Ok(pair.into_obj())
                     })?;
@@ -265,16 +360,27 @@ fn insert<C: Core, V: Value>(rt: &mut Rt<H<C>>, keys: Ref<Array<DiscrKey>>, valu
             }
             Ok(node.into_obj())
         }
-        lean::DiscrTrieMut::Lazy(_) | lean::DiscrTrieMut::Suffix(_) => unreachable!("force_trie yields chain or node"),
+        lean::DiscrTrieMut::Wide(mut node) => {
+            debug_assert!(i >= keys.len());
+            let mut values = node.replace_vs(Obj::empty());
+            let mut found = None;
+            for (j, old) in values.borrow().iter().enumerate() {
+                if V::eq(rt, value, old)? { found = Some(j); break; }
+            }
+            values = if let Some(j) = found { values.set(j, value.to_owned()) } else { values.push(value.to_owned()) };
+            node.set_vs(values);
+            Ok(node.into_obj())
+        }
+        lean::DiscrTrieMut::Lazy(_) | lean::DiscrTrieMut::Suffix(_) => unreachable!("force_trie yields chain, node, or wide"),
     }
 }
 
 macro_rules! insert_prim {
     ($name:ident, $value:ty, $marker:ty, $sig:ident) => {
         lean_rt::prim! {
-            /// `insertAux (keys) (v) (i) (node)`, specialized to one value type.
-            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (keys, value, i, node) -> Obj<DiscrTrie<$value>> {
-                insert::<C, $marker>(rt, keys.borrow(), value.borrow(), i.to_machine::<usize>().unwrap_or(usize::MAX), node)
+            /// `insertAux (keys) (v) (i) (node) (persistent)`, specialized to one value type.
+            fn $name[C: Core](rt: H<C>) for lean_rt::overrides::$sig => (keys, value, i, node, persistent) -> Obj<DiscrTrie<$value>> {
+                insert::<C, $marker>(rt, keys.borrow(), value.borrow(), i.borrow().to_machine::<usize>().unwrap_or(usize::MAX), node, persistent)
             }
         }
     };

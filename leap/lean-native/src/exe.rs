@@ -1328,6 +1328,8 @@ impl ExeFun<'_, '_> {
             }
             Expr::Lit(Lit::Str(s)) => (self.static_str_ptr(s.as_str()), true),
             Expr::Lit(Lit::ByteArray(b)) => (self.static_byte_array_ptr(b.as_slice()), true),
+            Expr::Lit(Lit::Float(bits)) => (bits.to_string(), false),
+            Expr::Lit(Lit::Float32(bits)) => (bits.to_string(), false),
             Expr::IsShared(x) => {
                 // Match `EmitC.lean:693`: `!lean_is_exclusive(x)` (always a heap object).
                 let o = self.rd_ptr(*x);

@@ -1727,6 +1727,15 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.begin(&done);
             f.phi_ptr((&vf, &in_end), (&vo, &oob_end))
         }
+        "lean_ensure_exclusive_array" => ensure_exclusive_array(f, &vs[0]),
+        "lean_array_uset_exclusive_no_dec" | "lean_array_fset_exclusive_no_dec" => {
+            let idx = if c_sym == "lean_array_fset_exclusive_no_dec" { f.unbx(&vs[1]) } else { vs[1].clone() };
+            let base = f.at(&vs[0], layout::ARRAY_DATA);
+            let ep = f.t();
+            f.line(&format!("{ep} = getelementptr ptr, ptr {base}, i64 {idx}"));
+            f.line(&format!("store ptr {}, ptr {ep}, align 8", vs[2]));
+            vs[0].clone()
+        }
         "lean_array_uset" | "lean_array_fset" => {
             let idx = if c_sym == "lean_array_fset" { f.unbx(&vs[1]) } else { vs[1].clone() };
             let r = ensure_exclusive_array(f, &vs[0]);
@@ -1791,7 +1800,7 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.begin(&done);
             r
         }
-        "lean_array_fswap" | "lean_array_swap" => {
+        "lean_array_uswap" | "lean_array_fswap" | "lean_array_swap" => {
             let (arr, i_obj, j_obj) = (&vs[0], &vs[1], &vs[2]);
             let checked = c_sym == "lean_array_swap";
             if checked {
@@ -1828,8 +1837,8 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
                 f.begin(&done);
                 f.phi_ptr((&r, &in_end), (arr, &l_noop))
             } else {
-                let ui = f.unbx(i_obj);
-                let uj = f.unbx(j_obj);
+                let ui = if c_sym == "lean_array_uswap" { i_obj.clone() } else { f.unbx(i_obj) };
+                let uj = if c_sym == "lean_array_uswap" { j_obj.clone() } else { f.unbx(j_obj) };
                 let r = ensure_exclusive_array(f, arr);
                 let base = f.at(&r, layout::ARRAY_DATA);
                 let pi = f.t();
@@ -1983,17 +1992,35 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
             f.begin(&done);
             f.phi_ptr((&r, &sh_end), (&vs[0], &l_keep))
         }
-        "lean_byte_array_uget_uint16_le" | "lean_byte_array_uget_uint32_le" | "lean_byte_array_uget_uint64_le" => {
-            let bits: u8 = match c_sym {
-                "lean_byte_array_uget_uint16_le" => 16,
-                "lean_byte_array_uget_uint32_le" => 32,
-                _ => 64,
-            };
+        "lean_byte_array_uget_uint16_le"
+        | "lean_byte_array_uget_uint32_le"
+        | "lean_byte_array_uget_uint64_le"
+        | "lean_byte_array_uget_uint16_be"
+        | "lean_byte_array_uget_uint32_be"
+        | "lean_byte_array_uget_uint64_be"
+        | "lean_byte_array_fget_uint16_le"
+        | "lean_byte_array_fget_uint32_le"
+        | "lean_byte_array_fget_uint64_le"
+        | "lean_byte_array_fget_uint16_be"
+        | "lean_byte_array_fget_uint32_be"
+        | "lean_byte_array_fget_uint64_be" => {
+            let bits: u8 = if c_sym.contains("16") { 16 } else if c_sym.contains("32") { 32 } else { 64 };
+            let is_be = c_sym.ends_with("_be");
+            let idx = if c_sym.contains("_fget_") { f.unbx(&vs[1]) } else { vs[1].clone() };
             let base = f.at(&vs[0], layout::ARRAY_DATA);
             let ep = f.t();
-            f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {}", vs[1]));
-            let v = f.t();
-            f.line(&format!("{v} = load i{bits}, ptr {ep}, align 1"));
+            f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {idx}"));
+            let raw = f.t();
+            f.line(&format!("{raw} = load i{bits}, ptr {ep}, align 1"));
+            let v = if is_be {
+                let intr = format!("llvm.bswap.i{bits}");
+                f.declare_c(&intr, &format!("declare i{bits} @{intr}(i{bits})"));
+                let swapped = f.t();
+                f.line(&format!("{swapped} = call i{bits} @{intr}(i{bits} {raw})"));
+                swapped
+            } else {
+                raw
+            };
             if bits < 64 {
                 let z = f.t();
                 f.line(&format!("{z} = zext i{bits} {v} to i64"));
@@ -2002,23 +2029,42 @@ fn emit_array_inline(f: &mut ExeFun<'_, '_>, c_sym: &str, vs: &[String]) -> Opti
                 v
             }
         }
-        "lean_byte_array_uset_uint16_le" | "lean_byte_array_uset_uint32_le" | "lean_byte_array_uset_uint64_le" => {
-            let bits: u8 = match c_sym {
-                "lean_byte_array_uset_uint16_le" => 16,
-                "lean_byte_array_uset_uint32_le" => 32,
-                _ => 64,
-            };
+        "lean_byte_array_uset_uint16_le"
+        | "lean_byte_array_uset_uint32_le"
+        | "lean_byte_array_uset_uint64_le"
+        | "lean_byte_array_uset_uint16_be"
+        | "lean_byte_array_uset_uint32_be"
+        | "lean_byte_array_uset_uint64_be"
+        | "lean_byte_array_fset_uint16_le"
+        | "lean_byte_array_fset_uint32_le"
+        | "lean_byte_array_fset_uint64_le"
+        | "lean_byte_array_fset_uint16_be"
+        | "lean_byte_array_fset_uint32_be"
+        | "lean_byte_array_fset_uint64_be" => {
+            let bits: u8 = if c_sym.contains("16") { 16 } else if c_sym.contains("32") { 32 } else { 64 };
+            let is_be = c_sym.ends_with("_be");
+            let idx = if c_sym.contains("_fset_") { f.unbx(&vs[1]) } else { vs[1].clone() };
             let r = ensure_exclusive_sarray(f, &vs[0]);
             let base = f.at(&r, layout::ARRAY_DATA);
             let ep = f.t();
-            f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {}", vs[1]));
-            if bits < 64 {
+            f.line(&format!("{ep} = getelementptr i8, ptr {base}, i64 {idx}"));
+            let val = if bits < 64 {
                 let v = f.t();
                 f.line(&format!("{v} = trunc i64 {} to i{bits}", vs[2]));
-                f.line(&format!("store i{bits} {v}, ptr {ep}, align 1"));
+                v
             } else {
-                f.line(&format!("store i64 {}, ptr {ep}, align 1", vs[2]));
-            }
+                vs[2].clone()
+            };
+            let stored = if is_be {
+                let intr = format!("llvm.bswap.i{bits}");
+                f.declare_c(&intr, &format!("declare i{bits} @{intr}(i{bits})"));
+                let swapped = f.t();
+                f.line(&format!("{swapped} = call i{bits} @{intr}(i{bits} {val})"));
+                swapped
+            } else {
+                val
+            };
+            f.line(&format!("store i{bits} {stored}, ptr {ep}, align 1"));
             r
         }
         "lean_byte_array_uset" | "lean_byte_array_fset" => {

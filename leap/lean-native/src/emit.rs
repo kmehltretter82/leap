@@ -3225,6 +3225,8 @@ impl Fun<'_> {
                 };
                 self.lit(j)
             }
+            Expr::Lit(Lit::Float(bits)) => bits.to_string(),
+            Expr::Lit(Lit::Float32(bits)) => bits.to_string(),
             Expr::Lit(Lit::Num(n)) => {
                 if ty.is_obj() {
                     if n.is_scalar() {

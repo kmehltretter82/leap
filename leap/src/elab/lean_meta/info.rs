@@ -937,7 +937,7 @@ impl Conv {
             }
             let k = syntax::lean_name_owned(&mut rt.host, kind);
             let category = Obj::<lean_rt::view::Nat>::small(cat as usize);
-            let o = lean_rt::calls::elaborator_of(rt, self.env.clone(), category.borrow(), k.borrow())?;
+            let o = lean_rt::calls::elaborator_of(rt, self.env.borrow(), category.borrow(), k.borrow())?;
             o.mark_persistent();
             rt.host.info_elaborators.insert((cat, kind.0), o.clone());
             self.elaborators.insert((cat, kind.0), o.clone());
@@ -945,14 +945,14 @@ impl Conv {
         }
         let k = syntax::lean_name_owned(&mut rt.host, kind);
         let category = Obj::<lean_rt::view::Nat>::small(cat as usize);
-        let o = lean_rt::calls::elaborator_of(rt, self.env.clone(), category.borrow(), k.borrow())?;
+        let o = lean_rt::calls::elaborator_of(rt, self.env.borrow(), category.borrow(), k.borrow())?;
         o.mark_persistent();
         self.elaborators.insert((cat, kind.0), o.clone());
         Ok(o)
     }
 
     fn info<C: Core>(&mut self, rt: &mut Rt<H<C>>, i: &Info, roots: TacticRoots) -> R<Obj<lean::Info>> {
-        use lean_rt::calls::{async_body_info, choice_resolution_info, coe_expansion_info, decl_value_info, unused_simp_args_info};
+        use lean_rt::calls::{async_body_info, choice_resolution_info, coe_expansion_info, decl_info, unused_simp_args_info};
         let name = |rt: &mut Rt<H<C>>, n: crate::name::Name| syntax::lean_name_owned(&mut rt.host, n);
         let out = match i {
             Info::Term { elaborator, stx, lctx, expected, expr, is_binder, displayable } => {
@@ -1068,9 +1068,11 @@ impl Conv {
             }
             Info::DeclValue { stx, decl_name, header_ref, is_proof } => {
                 let stx = self.syntax(rt, stx);
+                let is_public = !rt.elab().m.st_ref().names.is_private(*decl_name);
                 let decl_name = name(rt, *decl_name);
                 let header_ref = self.syntax(rt, header_ref);
-                decl_value_info(rt, stx, decl_name, header_ref, *is_proof)?
+                let value_ref = Obj::some(stx.clone());
+                decl_info(rt, stx, decl_name, header_ref, is_public, value_ref, *is_proof, !*is_proof)?
             }
             Info::Body { stx, value } => {
                 let stx = self.syntax(rt, stx);

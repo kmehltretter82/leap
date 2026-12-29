@@ -587,7 +587,7 @@ pub(super) fn header<C: Core>(rt: &mut Rt<MetaHost<C>>) -> R<Obj<lean::Options>>
 /// Configure the module only after its imported initializers have registered their options.
 pub(super) fn apply_module<C: Core>(rt: &mut Rt<MetaHost<C>>, environment: &env::State) -> R<()> {
     let setup = rt.host.file_setup.as_ref().expect("prepared file options").1.clone();
-    let out = lean_rt::calls::module_options(rt, environment.ref_handle().to_owned(), setup.borrow(), Erased)?;
+    let out = lean_rt::calls::module_options(rt, environment.ref_handle(), setup.borrow(), Erased)?;
     let entries = super::io_value(rt, out, "module options")?;
     rt.elab().project_options = entries.borrow().iter().map(|pair| (pair.fst().as_str().to_owned(), pair.snd().as_str().to_owned())).collect();
     Ok(())

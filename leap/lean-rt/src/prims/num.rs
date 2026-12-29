@@ -733,8 +733,17 @@ libm1!(fasinh, asinh);
 libm1!(facosh, acosh);
 libm1!(fatanh, atanh);
 libm1!(fexp2, exp2);
+libm1!(fexpm1, expm1);
 libm1!(flog1p, log1p);
 libm1!(fcbrt, cbrt);
+libm1!(ferf, erf);
+libm1!(ferfc, erfc);
+libm1!(ftgamma, tgamma);
+libm1!(ftrunc, trunc);
+crate::prim! { pub(crate) fn ffmod(rt, x: f64, y: f64) -> f64 { Ok(fmod(x, y)) } }
+crate::prim! { pub(crate) fn fhypot(rt, x: f64, y: f64) -> f64 { Ok(hypot(x, y)) } }
+crate::prim! { pub(crate) fn fnextafter(rt, x: f64, y: f64) -> f64 { Ok(nextafter(x, y)) } }
+crate::prim! { pub(crate) fn fremainder(rt, x: f64, y: f64) -> f64 { Ok(remainder(x, y)) } }
 crate::prim! {
     pub(crate) fn fatan2(rt, y: f64, x: f64) -> f64 {
         Ok(atan2(y, x))
@@ -915,17 +924,26 @@ libm1f!(f32_acosh, acoshf);
 libm1f!(f32_atanh, atanhf);
 libm1f!(f32_exp, expf);
 libm1f!(f32_exp2, exp2f);
+libm1f!(f32_expm1, expm1f);
 libm1f!(f32_log, logf);
 libm1f!(f32_log1p, log1pf);
 libm1f!(f32_log2, log2f);
 libm1f!(f32_log10, log10f);
 libm1f!(f32_sqrt, sqrtf);
 libm1f!(f32_cbrt, cbrtf);
+libm1f!(f32_erf, erff);
+libm1f!(f32_erfc, erfcf);
+libm1f!(f32_tgamma, tgammaf);
+libm1f!(f32_trunc, truncf);
 libm1f!(f32_ceil, ceilf);
 libm1f!(f32_floor, floorf);
 libm1f!(f32_round, roundf);
 libm1f!(f32_abs, fabsf);
 crate::prim! { pub(crate) fn f32_atan2(rt, y: f32, x: f32) -> f32 { Ok(atan2f(y, x)) } }
+crate::prim! { pub(crate) fn f32_fmod(rt, x: f32, y: f32) -> f32 { Ok(fmodf(x, y)) } }
+crate::prim! { pub(crate) fn f32_hypot(rt, x: f32, y: f32) -> f32 { Ok(hypotf(x, y)) } }
+crate::prim! { pub(crate) fn f32_nextafter(rt, x: f32, y: f32) -> f32 { Ok(nextafterf(x, y)) } }
+crate::prim! { pub(crate) fn f32_remainder(rt, x: f32, y: f32) -> f32 { Ok(remainderf(x, y)) } }
 crate::prim! { pub(crate) fn f32_pow(rt, x: f32, y: f32) -> f32 { Ok(powf(x, y)) } }
 crate::prim! { pub(crate) fn f32_fma(rt, x: f32, y: f32, z: f32) -> f32 { Ok(fmaf(x, y, z)) } }
 
