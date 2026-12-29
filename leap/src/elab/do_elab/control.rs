@@ -376,7 +376,7 @@ impl<C: Core> Elab<C> {
     fn validate_do_forward(&mut self, head: &Syntax, slot: Expr, probe: Expr) -> R<()> {
         let ty = self.m.infer(probe)?;
         let ty = self.m.instantiate_mvars(ty);
-        let ty = self.whnf_d(ty)?;
+        let ty = self.m.with_transparency(crate::meta::Transparency::Reducible, |m| m.whnf(ty))?;
         let E::App(_, alpha) = self.m.st_ref().get(ty) else {
             return self.reject_forwarder(head, crate::md!["its return type `", ty, "` is not of the form `m α`"]);
         };
@@ -386,17 +386,25 @@ impl<C: Core> Elab<C> {
         let outer = self.m.lctx();
         let result = (|| {
             let slot_ty = self.m.infer(slot)?;
-            let (inputs, body) = self.m.forall_telescope_reducing(slot_ty)?;
-            let body = self.m.instantiate_mvars(body);
-            let body = self.whnf_d(body)?;
-            if !self.m.is_def_eq(ty, body)? {
-                return self.reject_forwarder(head, "the forwarded body's `α` differs from the wrapper's return `α`".into());
-            }
-            for input in inputs {
-                if let Some(ty) = self.forward_input_type(input, alpha)? {
-                    return self.reject_forwarder(head, crate::md!["`α` appears in the forwarded body's input type `", ty, "`"]);
+            // Reducible transparency keeps monads such as `IO`, which unfold to function types, folded.
+            let (inputs, body) = self.m.with_transparency(crate::meta::Transparency::Reducible, |m| m.forall_telescope_reducing(slot_ty))?;
+            let saved_t = self.m.transparency;
+            self.m.transparency = crate::meta::Transparency::Default;
+            let check = (|| {
+                let body = self.m.instantiate_mvars(body);
+                let body = self.m.with_transparency(crate::meta::Transparency::Reducible, |m| m.whnf(body))?;
+                if !self.m.is_def_eq(ty, body)? {
+                    return self.reject_forwarder(head, "the forwarded body's `α` differs from the wrapper's return `α`".into());
                 }
-            }
+                for input in inputs {
+                    if let Some(ty) = self.forward_input_type(input, alpha)? {
+                        return self.reject_forwarder(head, crate::md!["`α` appears in the forwarded body's input type `", ty, "`"]);
+                    }
+                }
+                Ok(())
+            })();
+            self.m.transparency = saved_t;
+            check?;
             self.m.set_lctx(outer);
             let (f, args) = self.m.st().app_args(probe);
             let f_ty = self.m.infer(f)?;

@@ -1522,7 +1522,7 @@ impl<C: Core> Elab<C> {
             return Ok(None);
         }
         let ctor_name = ctors[0];
-        let rec_name = self.m.st().names.str(struct_name, "rec");
+        let rec_name = self.m.st().names.str(struct_name, "casesOn");
         let nparams = nparams as usize;
         if e_args.len() < nparams {
             return Ok(None);
@@ -1575,8 +1575,8 @@ impl<C: Core> Elab<C> {
                 let rec = me.m.st().cnst_l(rec_name, struct_lvls);
                 let mut rec_args: Vec<Expr> = e_args.to_vec();
                 rec_args.push(motive);
-                rec_args.push(minor);
                 rec_args.push(e);
+                rec_args.push(minor);
                 Ok(Some(me.m.st().apps(rec, &rec_args)))
             };
             for i in 0..=idx {
