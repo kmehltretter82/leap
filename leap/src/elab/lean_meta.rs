@@ -1286,10 +1286,16 @@ pub fn note_record(names: &crate::name::Names, r: &crate::record::Record) {
 }
 
 /// A record Lean code made, with its entries of the extensions whose module states take the module's records
-/// (`LeapMeta.newRecords`).
-struct LeanRecord {
-    record: String,
-    entries: Obj<lean_rt::view::Array<Any>>,
+/// (`LeapMeta.newRecords`), or a `defaultInstanceExtension` state view from a direct `setState`.
+enum LeanRecord {
+    Entry {
+        record: String,
+        entries: Obj<lean_rt::view::Array<Any>>,
+    },
+    DefaultInstances {
+        view: std::sync::Arc<crate::info::DefaultInstanceView>,
+        carry: Option<(usize, env::State)>,
+    },
 }
 
 /// Log a record the native elaborator made for module `module` of a file build (or stock's, for a module that
@@ -1423,6 +1429,7 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     // record will replay that change. Keep the state until the corresponding scope pops.
     let mut registered_hints = 0;
     let mut registered_instances = 0;
+    let mut registered_default_instances = 0;
     if let Some(out) = &out {
         for record in out.borrow().iter() {
             for entry in record.snd().iter() {
@@ -1430,7 +1437,36 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
                 replayed.retain(|(name, _)| *name != ext);
                 registered_hints += usize::from(ext == overlay::UNIFICATION_HINT_EXTENSION);
                 registered_instances += usize::from(ext == instances::EXTENSION);
+                registered_default_instances += usize::from(ext == env::DEFAULT_INSTANCE_EXT);
             }
+        }
+    }
+    let mut recs = out.as_ref().map_or_else(Vec::new, lean_records);
+    if let Some(&(_, _, di_idx)) = taken.iter().find(|(n, _, _)| n == env::DEFAULT_INSTANCE_EXT)
+        && let Some((mut expected, after)) = env::default_instance_views_diff(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?
+    {
+        if registered_default_instances > 0 {
+            let names = &mut rt.elab().m.st().names;
+            for r in &recs {
+                let LeanRecord::Entry { record, .. } = r else { continue };
+                if !record.contains("\"defaultInstance\"") { continue; }
+                if let Ok(crate::record::Record::DefaultInstance { name, class, priority }) =
+                    crate::record::Record::from_json(names, &crate::json::J::parse(record))
+                {
+                    expected.push(class, name, priority);
+                }
+            }
+        }
+        if expected != after {
+            let carry = if registered_default_instances == 0 {
+                if !replayed.iter().any(|(_, idx)| *idx == di_idx) && !carried.contains(&di_idx) {
+                    carried.push(di_idx);
+                }
+                None
+            } else {
+                env::snapshot_extension_state(rt, checked, di_idx).map_err(tr)?.map(|s| (di_idx, s))
+            };
+            recs.push(LeanRecord::DefaultInstances { view: std::sync::Arc::new(after), carry });
         }
     }
     if hints {
@@ -1504,7 +1540,7 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     overlay::take_up_local_simp(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?;
     carried.extend(replayed.into_iter().map(|(_, idx)| idx));
     env::carry(rt, checked, &carried).map_err(tr)?;
-    Ok(out.as_ref().map_or_else(Vec::new, lean_records))
+    Ok(recs)
 }
 
 fn extra_mod_uses_name<C: Core>(rt: &mut Rt<MetaHost<C>>) -> lean_rt::interp::R<String> {
@@ -1594,7 +1630,7 @@ type NewRecords = lean_rt::view::Array<lean_rt::view::Prod<lean_rt::view::Str, l
 /// The records of `newRecords`' array `arr`.
 fn lean_records(arr: &Obj<NewRecords>) -> Vec<LeanRecord> {
     arr.borrow().iter().map(|pair| {
-        LeanRecord { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned() }
+        LeanRecord::Entry { record: pair.fst().as_str().to_owned(), entries: pair.snd().to_owned() }
     }).collect()
 }
 
@@ -2381,12 +2417,38 @@ pub(super) fn startup_pack_range() -> Option<(usize, usize)> {
     STARTUP_PACK.with(|cell| cell.borrow().as_ref().map(|p| (p.range.begin(), p.range.size())))
 }
 
+/// Retention budget for `~/.cache/leap/region-packs/`.
+///
+/// On 4 KiB-page hosts, only multi-module builds and workspace-prefix sets write packs, so keeping at
+/// most 2 packs suffices. On `> 4 KiB` hosts (e.g. Apple Silicon macOS at 16 KiB), standalone and
+/// single-module builds also rely on packs to avoid CoW-relocating 4 KiB-aligned sections; a fixed
+/// count of 2 thrashes whenever a user switches between two Mathlib projects plus a toolchain-only
+/// build or prewarm. An 8 GiB byte budget walks packs newest-first and keeps each pack that fits in
+/// the remaining budget (so an older smaller pack, such as the toolchain pack, can stay when a larger
+/// older pack is evicted), keeping two Mathlib packs (~2.3 GiB each) plus a toolchain pack (~1.5 GiB)
+/// resident together (~6.1 GiB) while capping disk usage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegionPackBudget {
+    Count(usize),
+    Bytes(u64),
+}
+
+const REGION_PACK_MAX_BYTES_LARGE_PAGE: u64 = 8 << 30;
+
+fn region_pack_budget_for_page_size(page_size: usize) -> RegionPackBudget {
+    if page_size > crate::artifact::PAGE {
+        RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE)
+    } else {
+        RegionPackBudget::Count(2)
+    }
+}
+
 /// Pack all immutable reachable artifact sections (`Entries`, `ColdEntries`, `Ir`) into a single cached read-only
 /// `MAP_SHARED` file at `STARTUP_PACK_BASE`, collapsing thousands of per-module `rw-p` VMAs into one VMA.
-fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, max_packs: usize) {
+fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, budget: RegionPackBudget) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let now = std::time::SystemTime::now();
-    let mut packs: Vec<(std::time::SystemTime, String)> = Vec::new();
+    let mut packs: Vec<(std::time::SystemTime, u64, String)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
@@ -2400,20 +2462,43 @@ fn prune_region_packs(dir: &std::path::Path, keep_stem: &str, max_packs: usize) 
             continue;
         }
         if let Some(stem) = name.strip_suffix(".pack") {
-            let mtime = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            packs.push((mtime, stem.to_string()));
+            let meta = entry.metadata().ok();
+            let mtime = meta.as_ref().and_then(|m| m.modified().ok()).unwrap_or(std::time::UNIX_EPOCH);
+            let size = meta.map_or(0, |m| m.len());
+            packs.push((mtime, size, stem.to_string()));
         }
     }
-    if packs.len() <= max_packs { return; }
     packs.sort_by(|a, b| b.0.cmp(&a.0));
-    let mut kept = 0usize;
-    for (_, stem) in packs {
-        if stem == keep_stem || kept + 1 < max_packs {
-            kept += 1;
-            continue;
+    match budget {
+        RegionPackBudget::Count(max_packs) => {
+            if packs.len() <= max_packs { return; }
+            let mut kept = 0usize;
+            for (_, _, stem) in packs {
+                if stem == keep_stem || kept + 1 < max_packs {
+                    kept += 1;
+                    continue;
+                }
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
+            }
         }
-        let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
-        let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
+        RegionPackBudget::Bytes(max_bytes) => {
+            let mut used: u64 = packs
+                .iter()
+                .find(|(_, _, stem)| stem == keep_stem)
+                .map_or(0, |(_, size, _)| *size);
+            for (_, size, stem) in packs {
+                if stem == keep_stem {
+                    continue;
+                }
+                if used.saturating_add(size) <= max_bytes {
+                    used = used.saturating_add(size);
+                    continue;
+                }
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.pack")));
+                let _ = std::fs::remove_file(dir.join(format!("{stem}.idx")));
+            }
+        }
     }
 }
 
@@ -2598,7 +2683,7 @@ fn write_startup_pack_if_missing(mut raw: Vec<([u8; 32], std::path::PathBuf, usi
     } else {
         let _ = std::fs::remove_file(&idx_tmp);
     }
-    prune_region_packs(&dir, &stem, 2);
+    prune_region_packs(&dir, &stem, region_pack_budget_for_page_size(leap_sys::mmap::page_size()));
     Some((key, pack_path, idx_path))
 }
 
@@ -2804,11 +2889,25 @@ fn visit_startup_pack_sections(
     mod_count
 }
 
+/// Whether a build may create a new shared region pack in `~/.cache/leap/region-packs/`.
+///
+/// On 4 KiB-page hosts, individual `.oleap` sections (`artifact::PAGE = 4096`) already fixed-map
+/// read-only without CoW relocation, so pack creation is limited to multi-module builds and shared
+/// workspace-prefix sets. On hosts with larger pages (e.g. Apple Silicon macOS at 16 KiB or 64 KiB
+/// aarch64 Linux), most 4 KiB-aligned sections cannot fixed-map and would otherwise be displaced and
+/// CoW-relocated into ~1.2 GiB of private anonymous memory on every small-project build, so creating
+/// the pack once pays off immediately even for single-module builds.
+fn should_create_startup_pack(multi_module: bool, allow_ws_prefix: bool, page_size: usize) -> bool {
+    multi_module || allow_ws_prefix || page_size > crate::artifact::PAGE
+}
+
 fn prepare_startup_pack(roots: &[String]) -> StartupPackMatch {
     if region_packs_off() { return StartupPackMatch::None; }
-    // Only write a new pack when building enough modules that lane forking amortizes pack creation,
-    // or when building over a cached workspace-prefix set shared across incremental edits.
-    let allow_create = is_multi_module_build() || ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get);
+    let allow_create = should_create_startup_pack(
+        is_multi_module_build(),
+        ALLOW_STARTUP_PACK_CREATE.with(std::cell::Cell::get),
+        leap_sys::mmap::page_size(),
+    );
     let partials = partial_record_hashes();
     let mut keys: Vec<([u8; 32], usize)> = Vec::new();
     let mut total_bytes = 0usize;
@@ -9745,15 +9844,29 @@ impl<C: Core> Elab<C> {
     /// The records a dependency's command or attribute made, taken up with the command's other records when it ends.
     fn take_records(&mut self, recs: Vec<LeanRecord>) -> R<()> {
         for r in recs {
-            let rec = crate::record::Record::from_json(&mut self.m.st().names, &crate::json::J::parse(&r.record))
-                .map_err(|e| crate::meta::Ex::error(format!("meta layer: a record {}: {e}", r.record)))?;
-            self.take_lean_structural_info(&rec, &r.entries)?;
-            if let Some(logged) = self.take_lean_record(rec, &r.entries) {
-                // Retaining the entries' terms reads this elaborator's store.
-                let mut meta = Meta::enter(self).expect("records come from the meta layer");
-                let cached = env::retain_record_entries(&mut meta.rt, &logged, r.entries);
-                drop(meta);
-                cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+            match r {
+                LeanRecord::Entry { record, entries } => {
+                    let rec = crate::record::Record::from_json(&mut self.m.st().names, &crate::json::J::parse(&record))
+                        .map_err(|e| crate::meta::Ex::error(format!("meta layer: a record {record}: {e}")))?;
+                    self.take_lean_structural_info(&rec, &entries)?;
+                    if let Some(logged) = self.take_lean_record(rec, &entries) {
+                        // Retaining the entries' terms reads this elaborator's store.
+                        let mut meta = Meta::enter(self).expect("records come from the meta layer");
+                        let cached = env::retain_record_entries(&mut meta.rt, &logged, entries);
+                        drop(meta);
+                        cached.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+                    }
+                }
+                LeanRecord::DefaultInstances { view, carry } => {
+                    self.m.set_default_instance_view(view);
+                    if let Some((idx, state)) = carry {
+                        let rev = record_revision();
+                        let mut meta = Meta::enter(self).expect("records come from the meta layer");
+                        let res = env::carry_extension_state_at_rev(&mut meta.rt, idx, state, rev);
+                        drop(meta);
+                        res.map_err(|Trap(t)| crate::meta::Ex::error(format!("meta layer: {t}")))?;
+                    }
+                }
             }
         }
         Ok(())
@@ -12438,5 +12551,64 @@ mod region_header_cache_tests {
         elab.command.mod_uses.settle();
         assert!(elab.command.mod_uses.hidden(key, None));
         assert!(!elab.command.mod_uses.hidden(key, Some(proof)));
+    }
+
+    #[test]
+    fn startup_pack_creation_enabled_when_host_page_exceeds_artifact_page() {
+        assert!(!should_create_startup_pack(false, false, 4096));
+        assert!(should_create_startup_pack(true, false, 4096));
+        assert!(should_create_startup_pack(false, true, 4096));
+        assert!(should_create_startup_pack(false, false, 16384));
+        assert!(should_create_startup_pack(false, false, 65536));
+    }
+
+    #[test]
+    fn region_pack_budget_uses_byte_cap_on_large_pages_and_count_on_4k() {
+        assert_eq!(region_pack_budget_for_page_size(4096), RegionPackBudget::Count(2));
+        assert_eq!(
+            region_pack_budget_for_page_size(16384),
+            RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE),
+        );
+        assert_eq!(
+            region_pack_budget_for_page_size(65536),
+            RegionPackBudget::Bytes(REGION_PACK_MAX_BYTES_LARGE_PAGE),
+        );
+    }
+
+    #[test]
+    fn prune_region_packs_byte_budget_keeps_two_mathlib_plus_toolchain_and_evicts_lru() {
+        let dir = crate::cli::TempDir::new("leap-region-pack-prune");
+        let write_pack = |stem: &str, bytes: usize, age_secs: u64| {
+            let p = dir.path().join(format!("{stem}.pack"));
+            let i = dir.path().join(format!("{stem}.idx"));
+            std::fs::write(&p, vec![0u8; bytes]).unwrap();
+            std::fs::write(&i, b"idx").unwrap();
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        };
+
+        // Two Mathlib packs (2300 each) + toolchain pack (1500) = 6100 <= 8000: all three stay.
+        write_pack("mathlib-a", 2300, 300);
+        write_pack("mathlib-b", 2300, 200);
+        write_pack("toolchain", 1500, 100);
+        prune_region_packs(dir.path(), "toolchain", RegionPackBudget::Bytes(8000));
+        assert!(dir.path().join("mathlib-a.pack").exists());
+        assert!(dir.path().join("mathlib-b.pack").exists());
+        assert!(dir.path().join("toolchain.pack").exists());
+
+        // Adding a fourth 2300-byte pack (8400 > 8000) evicts only the oldest (mathlib-a).
+        write_pack("mathlib-c", 2300, 10);
+        prune_region_packs(dir.path(), "mathlib-c", RegionPackBudget::Bytes(8000));
+        assert!(!dir.path().join("mathlib-a.pack").exists());
+        assert!(!dir.path().join("mathlib-a.idx").exists());
+        assert!(dir.path().join("mathlib-b.pack").exists());
+        assert!(dir.path().join("toolchain.pack").exists());
+        assert!(dir.path().join("mathlib-c.pack").exists());
+
+        // keep_stem always survives even when it alone exceeds max_bytes.
+        prune_region_packs(dir.path(), "mathlib-c", RegionPackBudget::Bytes(1000));
+        assert!(dir.path().join("mathlib-c.pack").exists());
+        assert!(!dir.path().join("mathlib-b.pack").exists());
+        assert!(!dir.path().join("toolchain.pack").exists());
     }
 }

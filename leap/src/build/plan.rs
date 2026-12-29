@@ -54,6 +54,9 @@ pub struct Plan {
     /// Materialized Git dependencies in Lake traversal order, including packages outside the target closure.
     #[serde(default, rename = "gitCheckouts", skip_serializing_if = "Vec::is_empty")]
     pub git_checkouts: Vec<(String, PathBuf)>,
+    /// The modules that a script's build takes for the workspace's own, each with the package it is of: its settings and key name that one.
+    #[serde(skip)]
+    pub package_of: rustc_hash::FxHashMap<String, Option<String>>,
     /// Active Lean patch version (`leap/lean-meta/lean-patches.tsv`) selected by the parent process for this plan.
     #[serde(rename = "leanVersion")]
     pub lean_version: String,
@@ -386,8 +389,8 @@ impl Module {
     }
 }
 
-const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0010";
-const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0010";
+const PLAN_BIN_MAGIC: &[u8; 8] = b"LPBN0011";
+const RUN_PLAN_BIN_MAGIC: &[u8; 8] = b"LPRN0011";
 
 /// Extra metadata carried alongside a per-invocation run plan (`RUN_PLAN_BIN_MAGIC`) so trimmed workspace run plans
 /// preserve precomputed native keys and precompiled dependency module names without shipping full dependency rows.
@@ -443,6 +446,7 @@ pub(crate) struct PlanBin {
     git_checkouts: Vec<(String, PathBuf)>,
     lean_version: String,
     workspace: WorkspaceLayout,
+    package_of: Vec<(String, Option<String>)>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -539,6 +543,7 @@ impl PlanBin {
             git_checkouts: plan.git_checkouts.clone(),
             lean_version: plan.lean_version.clone(),
             workspace: plan.workspace.clone(),
+            package_of: plan.package_of.iter().map(|(m, package)| (m.clone(), package.clone())).collect(),
         }
     }
 
@@ -571,6 +576,7 @@ impl PlanBin {
             });
         }
         Ok(Plan {
+            package_of: self.package_of.into_iter().collect(),
             root: self.root,
             targets: self.targets,
             modules,
@@ -1033,12 +1039,13 @@ impl Plan {
         sync: bool,
         memo: &'b mut rustc_hash::FxHashMap<SettingsMemoKey<'a>, Box<RawValue>>,
     ) -> &'b RawValue {
-        let sync_root = sync && !m.raw_lean && m.package == self.root;
+        let package = self.package_of.get(&m.name).unwrap_or(&m.package);
+        let sync_root = sync && !m.raw_lean && *package == self.root;
         let key = SettingsMemoKey {
             raw_lean: m.raw_lean,
             precompile: m.precompile,
             sync_root,
-            package: m.package.as_deref(),
+            package: package.as_deref(),
             settings: m.settings.get(),
             weak_lean_args: m.weak_lean_args.as_slice(),
             lean_args: m.lean_args.as_slice(),
@@ -1076,7 +1083,7 @@ impl Plan {
                         defs
                     })
                 };
-                let row = settings_row_json(&m.settings, m.package.as_deref(), m.precompile, defines);
+                let row = settings_row_json(&m.settings, package.as_deref(), m.precompile, defines);
                 if m.lean_args.is_empty() { row } else { with_lean_args(&row, &m.lean_args) }
             };
             let row = if sync_root { synchronous(Some(&row)) } else { row };
@@ -1157,22 +1164,19 @@ impl Plan {
 
     /// Match stock `lake lean` (`Lake/Build/Module.lean:1733`, `prepareLeanCommand`) for the target module: pass
     /// `mod.leanArgs` without `mod.weakLeanArgs` (while keeping `weakLeanArgs` on imported dependencies).
-    /// Returns `true` iff `weakLeanArgs` contained `-D` options (or a malformed `-D`), in which case `skip_stock_olean`
-    /// is also set on the target module so it is elaborated cleanly rather than reusing a `weakLeanArgs` `.olean`.
+    /// Returns whether the module is then not the one that a build makes: when `weakLeanArgs` contained `-D` options (or a malformed
+    /// `-D`), or in a dependency, whose builds are shared and taken as they are, though the file is checked with Lake's variables in its
+    /// environment. `skip_stock_olean` is set on it so that it is elaborated rather than taken from a build.
     pub fn strip_target_weak_lean_args(&mut self, module: &str) -> bool {
         let Some(m) = self.modules.iter_mut().find(|m| m.name == module) else {
             return false;
         };
-        if m.weak_lean_args.is_empty() {
-            return false;
-        }
         let had_defines = !matches!(extract_lean_arg_defines(&m.weak_lean_args, true), Ok(ref v) if v.is_empty());
+        let is_apart = had_defines || m.package != self.root;
+        if is_apart || !m.weak_lean_args.is_empty() { self.source_hash = None; }
         m.weak_lean_args.clear();
-        if had_defines {
-            m.skip_stock_olean = true;
-        }
-        self.source_hash = None;
-        had_defines
+        m.skip_stock_olean |= is_apart;
+        is_apart
     }
 }
 
@@ -2975,6 +2979,7 @@ fn resolve_from_meta_with_kept(
     let workspace = WorkspaceLayout::from_meta(&meta);
 
     let plan = Plan {
+        package_of: Default::default(),
         root: meta.root,
         targets: meta.targets,
         modules: rows,
@@ -3934,6 +3939,7 @@ mod tests {
         // 1. olean_only with no natives.json must not panic, returns empty files, marks unverified,
         // and only assigns fingerprints to modules reaching NatLib (not NatPure).
         let mut plan = Plan {
+            package_of: Default::default(),
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -4098,6 +4104,7 @@ mod tests {
         // Diamond: Top -> {Left, Right} -> Base, with Base + Left + Right owning native libs, plus an isolated pure branch.
         // Deliberately placed out of topological order to verify order-independence.
         let plan = Plan {
+            package_of: Default::default(),
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -4171,6 +4178,7 @@ mod tests {
             big_mods.push(mk_mod(&format!("P{i}"), &[&prev]));
         }
         let big_plan = Plan {
+            package_of: Default::default(),
             root: Some("r".into()),
             targets: Vec::new(),
             modules: big_mods,
@@ -4254,6 +4262,7 @@ mod tests {
         )
         .unwrap();
         let mut plan = Plan {
+            package_of: Default::default(),
             root: Some("r".into()),
             targets: Vec::new(),
             modules: vec![
@@ -5366,6 +5375,7 @@ mod tests {
             lake_opts: vec![("errorOnBuild".into(), "msg".into())],
         };
         let plan = Plan {
+            package_of: Default::default(),
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: Vec::new(),
@@ -5395,6 +5405,26 @@ mod tests {
         assert_eq!(decoded.natives[0].standalone, None);
         assert_eq!(decoded.natives[1].standalone, Some(s_empty));
         assert_eq!(decoded.natives[2].standalone, Some(s_opts));
+    }
+
+    /// A dependency's module that a build takes for the workspace's own keeps its settings, and so its key, there and in the build's own process.
+    #[test]
+    fn a_module_taken_for_the_workspaces_own_keeps_the_settings_of_its_package() {
+        let module = |package: &str| super::Module { package: Some(package.into()), raw_lean: false, ..crate::cli::file_module("Dep.A", std::path::Path::new("/tmp/dep/Dep/A.lean"), false, Vec::new()) };
+        let plan = |package: &str, package_of: rustc_hash::FxHashMap<String, Option<String>>| super::Plan {
+            package_of,
+            root: Some("app".into()), targets: Vec::new(), modules: vec![module(package)], env: Vec::new(), natives: Vec::new(), leap_only: false, olean_only: false,
+            custom_targets: Vec::new(), elab_only_targets: Vec::new(), native_files: None, root_lean_options: None, root_lean_args: Vec::new(),
+            more_global_server_args: Vec::new(), root_server_options: None, git_checkouts: Vec::new(), lean_version: lean_rt::patches::base().version.to_owned(),
+            workspace: super::WorkspaceLayout::default(), source_hash: None,
+        };
+        let settings = |plan: &super::Plan| plan.settings()["Dep.A"].get().to_owned();
+        let of_dep = settings(&plan("dep", Default::default()));
+        let taken = plan("app", [("Dep.A".to_owned(), Some("dep".to_owned()))].into_iter().collect());
+        assert_ne!(settings(&plan("app", Default::default())), of_dep);
+        assert_eq!(settings(&taken), of_dep);
+        assert_eq!(settings(&super::Plan::from_bin(&taken.to_bin()).expect("a plan")), of_dep);
+        assert_eq!(settings(&super::Plan::from_run_bin(&taken.to_run_bin(None, &[])).expect("a run plan").0), of_dep);
     }
 
     #[test]
@@ -5458,6 +5488,7 @@ mod tests {
             trace: None,
         };
         let full = Plan {
+            package_of: Default::default(),
             root: Some("ws".into()),
             targets: Vec::new(),
             modules: vec![dep_mod, leaf_mod.clone()],
@@ -5577,6 +5608,7 @@ mod tests {
         use std::path::PathBuf;
 
         let plan = Plan {
+            package_of: Default::default(),
             root: Some("app".into()),
             targets: Vec::new(),
             modules: Vec::new(),

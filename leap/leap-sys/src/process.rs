@@ -921,6 +921,95 @@ impl Drop for PidFd {
     }
 }
 
+/// Handle returned by [`ForkSafeScope::spawn_join`] that explicitly joins via `pthread_join` on
+/// [`ScopedHandle::join`] or on drop (so early returns or panics still join before `std::thread::scope`
+/// can call `Thread::park()`).
+#[must_use = "dropping a ScopedHandle immediately joins the spawned thread"]
+pub struct ScopedHandle<'scope, T>(Option<std::thread::ScopedJoinHandle<'scope, T>>);
+
+impl<'scope, T> ScopedHandle<'scope, T> {
+    /// Wait for the spawned thread to exit and return its result.
+    pub fn join(mut self) -> std::thread::Result<T> {
+        self.0.take().expect("scoped handle already joined").join()
+    }
+}
+
+impl<T> Drop for ScopedHandle<'_, T> {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            if let Err(panic) = h.join() && !std::thread::panicking() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+}
+
+/// Scoped thread spawner for [`scope`] whose threads are always joined explicitly via `pthread_join`
+/// before the underlying [`std::thread::scope`] returns.
+///
+/// On macOS, `std::thread::scope`'s implicit wait calls `Thread::park()`, which lazily allocates a
+/// `dispatch_semaphore_t` (Mach semaphore port) in the calling thread's `std::thread::Thread`. Mach
+/// ports are not inherited across `fork()`, so any process forked from a thread that ever parked traps
+/// with `SIGTRAP` (`Abort Cause 15`) the first time it parks (for example in `mpsc::Receiver::recv` or
+/// another `std::thread::scope`). Joining every handle before the closure returns ensures
+/// `num_running_threads` is already `0`, so `std::thread::scope` never parks the calling thread and
+/// every spawned OS thread has completely exited before [`fork_child_pidfd`].
+pub struct ForkSafeScope<'scope, 'env: 'scope> {
+    inner: &'scope std::thread::Scope<'scope, 'env>,
+    handles: Mutex<Vec<std::thread::ScopedJoinHandle<'scope, ()>>>,
+}
+
+impl<'scope, 'env: 'scope> ForkSafeScope<'scope, 'env> {
+    /// Spawn a scoped thread that will be joined explicitly before [`scope`] returns.
+    pub fn spawn<F>(&self, f: F)
+    where
+        F: FnOnce() + Send + 'scope,
+    {
+        self.handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(self.inner.spawn(f));
+    }
+
+    /// Spawn a scoped thread returning `T` whose [`ScopedHandle`] joins explicitly on `.join()` or drop.
+    pub fn spawn_join<F, T>(&self, f: F) -> ScopedHandle<'scope, T>
+    where
+        F: FnOnce() -> T + Send + 'scope,
+        T: Send + 'scope,
+    {
+        ScopedHandle(Some(self.inner.spawn(f)))
+    }
+
+    fn join_all(self) -> Option<Box<dyn std::any::Any + Send>> {
+        let mut first_panic = None;
+        for h in self.handles.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            if let Err(p) = h.join() && first_panic.is_none() {
+                first_panic = Some(p);
+            }
+        }
+        first_panic
+    }
+}
+
+/// Like [`std::thread::scope`], except every thread spawned via [`ForkSafeScope::spawn`] is joined
+/// explicitly via `pthread_join` before the inner scope finishes so the calling thread never parks
+/// (keeping its `Thread` parker fork-safe on macOS) and no worker OS thread outlives the scope.
+pub fn scope<'env, F, T>(f: F) -> T
+where
+    F: for<'scope> FnOnce(&ForkSafeScope<'scope, 'env>) -> T,
+{
+    std::thread::scope(|inner| {
+        let s = ForkSafeScope { inner, handles: Mutex::new(Vec::new()) };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&s)));
+        let panic = s.join_all();
+        match result {
+            Err(e) => std::panic::resume_unwind(e),
+            Ok(_) if let Some(p) = panic => std::panic::resume_unwind(p),
+            Ok(v) => v,
+        }
+    })
+}
+
 /// Fork a build worker child after verifying no extra threads exist; in the child sets `PR_SET_PDEATHSIG(SIGKILL)`
 /// (exiting if the parent already died) and returns `Ok(None)`; in the parent returns `Ok(Some((pid, pidfd)))`.
 pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, PidFd)>> {
@@ -2339,20 +2428,98 @@ mod fork_thread_tests {
     #[test]
     fn joined_scoped_threads_finish_before_fork_check() {
         for _ in 0..20 {
-            std::thread::scope(|s| {
-                let handles: Vec<_> = (0..8)
-                    .map(|_| {
-                        s.spawn(|| {
-                            let buf = vec![0u8; 4096];
-                            std::hint::black_box(&buf);
-                        })
-                    })
-                    .collect();
-                for h in handles {
-                    h.join().unwrap();
+            scope(|s| {
+                for _ in 0..8 {
+                    s.spawn(|| {
+                        let buf = vec![0u8; 4096];
+                        std::hint::black_box(&buf);
+                    });
                 }
             });
             assert_no_extra_threads("test-fork");
         }
+    }
+
+    #[test]
+    fn scope_then_fork_then_park_survives() {
+        // Run on a fresh thread so its `std::thread::Thread` parker starts uninitialized regardless of
+        // any earlier tests on the runner thread. A slow scoped worker outlives the closure body; an
+        // unjoined `std::thread::scope` would call `Thread::park()`, poisoning the macOS
+        // `dispatch_semaphore_t` across `fork()` and causing `SIGTRAP` (`Abort Cause 15`) in the child.
+        std::thread::spawn(|| {
+            scope(|s| {
+                s.spawn(|| std::thread::sleep(std::time::Duration::from_millis(25)));
+            });
+            match fork_process().unwrap() {
+                None => {
+                    std::thread::park_timeout(std::time::Duration::from_millis(5));
+                    let (_tx, rx) = std::sync::mpsc::channel::<()>();
+                    let _ = rx.recv_timeout(std::time::Duration::from_millis(5));
+                    exit_now(0);
+                }
+                Some(pid) => {
+                    let st = wait(pid).unwrap();
+                    assert!(
+                        libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0,
+                        "forked child must survive parking after process::scope, got status {st:#x}"
+                    );
+                }
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn scope_propagates_worker_panic_and_joins_all() {
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    done.store(true, Ordering::Release);
+                });
+                s.spawn(|| panic!("expected worker panic"));
+            });
+        }));
+        assert!(res.is_err(), "worker panic must propagate out of process::scope");
+        assert!(done.load(Ordering::Acquire), "all scoped workers must be joined before scope unwinds");
+        assert_no_extra_threads("test-scope-panic");
+    }
+
+    #[test]
+    fn scope_spawn_join_drops_early_without_parking_before_fork() {
+        std::thread::spawn(|| {
+            let val: Result<usize, &str> = scope(|s| {
+                let h1 = s.spawn_join(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    42usize
+                });
+                let _h2 = s.spawn_join(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    99usize
+                });
+                if true {
+                    return Err("early return");
+                }
+                Ok(h1.join().unwrap())
+            });
+            assert_eq!(val, Err("early return"));
+            match fork_process().unwrap() {
+                None => {
+                    std::thread::park_timeout(std::time::Duration::from_millis(5));
+                    exit_now(0);
+                }
+                Some(pid) => {
+                    let st = wait(pid).unwrap();
+                    assert!(
+                        libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0,
+                        "forked child must survive parking after early-dropped ScopedHandle, got {st:#x}"
+                    );
+                }
+            }
+        })
+        .join()
+        .unwrap();
     }
 }

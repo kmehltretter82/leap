@@ -937,6 +937,7 @@ impl LspBase {
             let info = &mut cx.e.m.info;
             info.red = Default::default();
             info.default_instances = Default::default();
+            info.default_instances_override = None;
             info.custom_eliminators = Default::default();
             info.ext_theorems = Default::default();
             info.congr_thms = Default::default();
@@ -1328,8 +1329,20 @@ impl LspSession {
                 slots: (0..WINDOW).map(|_| None).collect(),
             });
             let cv = std::sync::Condvar::new();
+            struct CancelOnDrop<'a>(&'a std::sync::Mutex<Shared>, &'a std::sync::Condvar);
+            impl Drop for CancelOnDrop<'_> {
+                fn drop(&mut self) {
+                    let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                    g.cancel = true;
+                    for slot in &mut g.slots {
+                        *slot = None;
+                    }
+                    self.1.notify_all();
+                }
+            }
             let mut restore_err: Option<(usize, String)> = None;
-            std::thread::scope(|s| {
+            leap_sys::process::scope(|s| {
+                let _cancel = CancelOnDrop(&shared, &cv);
                 for _ in 0..workers {
                     let shared = &shared;
                     let cv = &cv;
