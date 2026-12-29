@@ -32,6 +32,10 @@ The only changes that specifically target old-version branches are when they nee
 
 Each branch's kernel implements the kernel rules of that branch's Lean version, and only those: every leap release ships its own kernel build for its Lean version. `next` carries its Lean version's kernel rule changes on top of `main`'s kernel until it becomes `main`, and when `main` moves to a new Lean version, the previous version's branch keeps the kernel rules of its version.
 
+Work for the next Lean version goes straight onto `next`. When `main` moves to a new Lean version, `next` starts on the one after it the same day and follows Lean's `master` in small steps. While `next` holds a version that is ready but not yet released by Lean, work for the version after it goes onto a temporary branch, which moves to `next` when `main` moves.
+
+Changes to the kernel may land on `next` before their proof is finished. The proof has to be finished before `main` moves to that version.
+
 ## Compatibility
 
 What works with stock Lean should work with leap: projects build, proofs check, programs and tools run. A difference is worth fixing when it breaks a project or affects soundness; differing from stock Lean isn't a bug by itself. leap doesn't match Lean's internal details, such as the unique IDs of free variables, metavariables and universe names, auxiliary declaration numbering, private name mangling and the shapes of proof terms, unless a difference breaks building a project.
