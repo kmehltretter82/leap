@@ -5,10 +5,11 @@
 # profile: a new dependency would leave a crate without any.
 set -u
 args=("$@")
-# Other crates keep cargo's identity: a build can have two versions of one.
-case ${CARGO_MANIFEST_DIR:-} in
-  '' | */registry/src/* | */git/checkouts/*) ;;
-  *)
+# leap's packages, by their directories in this checkout. Others keep cargo's identity: a build can have two versions of one.
+leap=${BASH_SOURCE[0]%/*}/..
+if manifest=$(cd -P "${CARGO_MANIFEST_DIR:-/}" && pwd); then
+  for package in . lean-native lean-rt leap-sys ../kernel; do
+    [[ $manifest = "$(cd -P "$leap/$package" && pwd)" ]] || continue
     crate= type=
     for ((i = 1; i < ${#args[@]}; i++)); do
       case ${args[i - 1]} in
@@ -19,6 +20,6 @@ case ${CARGO_MANIFEST_DIR:-} in
     for ((i = 1; i < ${#args[@]}; i++)); do
       [[ ${args[i - 1]} != -C || ${args[i]} != metadata=* ]] || args[i]=metadata=$CARGO_PKG_NAME-$crate-$type
     done
-    ;;
-esac
+  done
+fi
 exec "${args[@]}"
