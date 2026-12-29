@@ -16153,8 +16153,8 @@ pub(super) fn eval_const_at<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, n: Ref<'_,
 /// `IO.setRandSeed seed`.
 pub(super) fn set_rand_seed<C: Core>(rt: &mut Rt<H<C>>, seed: u64) -> R<()> {
     let set = super::fun(rt, "IO.setRandSeed");
-    let _: Obj = rt.call_fn(rt.typed_fn(set), (Obj::<lean_rt::view::Nat>::of_u64(seed), Erased))?;
-    Ok(())
+    let values = vec![lean_rt::typed::Value::Obj(Obj::<lean_rt::view::Nat>::of_u64(seed).erase()), lean_rt::typed::Value::Obj(Obj::scalar(0))];
+    rt.call_values(set, values).map(drop)
 }
 
 /// A program begins: `IO.rand` gives other numbers than in its last run, as `IO.stdGenRef`'s initializer sees to in stock.
