@@ -422,6 +422,7 @@ pub struct Sync<C: Core> {
     base_watermark: u64,
     /// Floors owned by active in-frame native-to-Lean calls, innermost last.
     floors: Vec<CallFloor>,
+    diagnostics: DiagnosticContexts,
 }
 
 /// A cached projection of a version's universe maps. Reuse requires the exact
@@ -777,6 +778,7 @@ impl<C: Core> Sync<C> {
             base_floor: 0,
             base_watermark: 0,
             floors: Vec::new(),
+            diagnostics: Default::default(),
         }
     }
 
@@ -1166,6 +1168,7 @@ impl<C: Core> Sync<C> {
         self.active_ctx_alts = None;
         self.active_rc_alts = None;
         self.callbacks.entries.clear();
+        self.diagnostics = Default::default();
     }
 }
 
@@ -1994,56 +1997,133 @@ fn same_decl<C: Core>(
 }
 
 
-/// A diagnostic projects the native variables its terms reach. Sibling trace nodes often
-/// describe the same declarations, including their assignments at the point of the trace.
-/// Only one emission shares these projections, while the caller's indices and names are live.
+/// The Lean context of the last diagnostic, whose first variables the next one's context usually starts with: a tactic
+/// that tries steps fails in one state many times, and each failure adds only the variables of its own step. Both
+/// contexts have their variables in the order of their IDs, so one continued here is the one built from the start.
+///
+/// It belongs to the declaration's names and indices ([`Sync`]).
 #[derive(Default)]
-pub(super) struct TraceProjection(Option<RetainedProjection>);
-
-struct RetainedProjection {
+struct DiagnosticContexts {
     variables: crate::meta::projection::Metavariables,
-    counters: (usize, usize),
     recursive: Rc<Vec<(u32, crate::name::Name)>>,
-    context: Obj<lean::MetavarContext>,
+    /// The context, owned, of the first `kept` variables of `variables` (terms' and universes'), and the counters past
+    /// their indices. Its own depths and counters are the last diagnostic's.
+    context: Option<Obj<lean::MetavarContext>>,
+    kept: (usize, usize),
+    counters: (usize, usize),
+    /// What Lean calls the kept variables, with their indices.
+    names: (Vec<(Obj<lean::Name>, Option<usize>)>, Vec<(Obj<lean::Name>, Option<usize>)>),
+    /// The local contexts and instances of the kept declarations.
+    locals: FxHashMap<Ctx, (Obj<lean::LocalContext>, Obj<Array<lean::LocalInstance>>)>,
 }
 
-impl TraceProjection {
-    pub(super) fn capture<C: Core>(
-        &mut self, rt: &mut Rt<MetaHost<C>>, variables: crate::meta::projection::Metavariables,
-    ) -> R<Obj<lean::MetavarContext>> {
-        let counters = projection_counters(rt);
-        let recursive = &rt.elab().aux_rec_decls;
-        if let Some(old) = &self.0 && old.counters == counters
-            && Rc::ptr_eq(&old.recursive, recursive) && old.variables == variables
-        {
-            return Ok(old.context.clone());
+/// The context of the variables a diagnostic reaches (`variables`), as they were when it arose: its own copy, which
+/// outlives the declaration.
+pub(super) fn diagnostic_context<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, variables: crate::meta::projection::Metavariables,
+) -> R<Obj<lean::MetavarContext>> {
+    let counters = projection_counters(rt);
+    let recursive = rt.elab().aux_rec_decls.clone();
+    let mut last = std::mem::take(&mut rt.host.sync.diagnostics);
+    let same = |a: usize, b: usize, eq: &dyn Fn(usize) -> bool| (0..a.min(b)).take_while(|&k| eq(k)).count();
+    let shared = if Rc::ptr_eq(&last.recursive, &recursive) {
+        (same(last.variables.exprs.len(), variables.exprs.len(), &|k| last.variables.exprs[k] == variables.exprs[k]),
+            same(last.variables.levels.len(), variables.levels.len(), &|k| last.variables.levels[k] == variables.levels[k]))
+    } else { (0, 0) };
+    if last.context.is_none() || last.kept.0 > shared.0 || last.kept.1 > shared.1 || !last.current(rt)? {
+        let empty = with_counters(rt.host.sync.f.empty_mctx(), 0, 0);
+        last = DiagnosticContexts { context: Some(super::env::retain_value(rt, empty.borrow())?), ..Default::default() };
+    }
+    // The variables this diagnostic and the last one have in common are kept, for the next one, or all of a first one.
+    let every = (variables.exprs.len(), variables.levels.len());
+    last.extend(rt, &variables, if shared == (0, 0) { every } else { shared })?;
+    let kept = last.context.clone().expect("the kept context");
+    let mut all = kept.clone();
+    let mut top = last.counters;
+    if last.kept != every {
+        all = extend_context(rt, all, &variables.exprs[last.kept.0..], &variables.levels[last.kept.1..], &mut top)?;
+    }
+    let all = with_depth(all, variables.depth, variables.level_assign_depth);
+    let mut all = with_counters(all, top.0.max(counters.0), top.1.max(counters.1));
+    if !all.borrow().same(kept.borrow()) {
+        all = super::env::retain_value(rt, all.borrow())?;
+        // The next diagnostic of the same variables shares this context.
+        if last.kept == every { last.context = Some(all.clone()); }
+    }
+    last.variables = variables;
+    last.recursive = recursive;
+    rt.host.sync.diagnostics = last;
+    Ok(all)
+}
+
+impl DiagnosticContexts {
+    /// Whether the kept variables and local contexts are still what Lean knows them as.
+    fn current<C: Core>(&self, rt: &mut Rt<MetaHost<C>>) -> R<bool> {
+        for (k, (name, index)) in self.names.0.iter().enumerate() {
+            let i = self.variables.exprs[k].0;
+            if !mvar_name(&mut rt.host, i).borrow().eq(name.borrow()) || rt.host.sync.expr_indices.get(i) != *index { return Ok(false); }
         }
-        let recursive = recursive.clone();
-        let base = with_counters(rt.host.sync.f.empty_mctx(), counters.0, counters.1);
-        let context = extend_captured_context(rt, base, &variables)?;
-        let context = super::env::retain_value(rt, context.borrow())?;
-        self.0 = Some(RetainedProjection { variables, counters, recursive, context: context.clone() });
-        Ok(context)
+        for (k, (name, index)) in self.names.1.iter().enumerate() {
+            let i = self.variables.levels[k].0;
+            if !super::handles::level_name(&mut rt.host, i).borrow().eq(name.borrow()) || rt.host.sync.level_indices.get(i) != *index { return Ok(false); }
+        }
+        for (c, (lctx, insts)) in &self.locals {
+            if !lean_lctx(rt, *c)?.borrow().same(lctx.borrow()) || !lean_insts(rt, *c)?.borrow().same(insts.borrow()) { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    /// Keep the first `to` of `variables`, which begin with those kept so far.
+    fn extend<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, variables: &crate::meta::projection::Metavariables, to: (usize, usize)) -> R<()> {
+        if to == self.kept { return Ok(()); }
+        let (exprs, levels) = (&variables.exprs[self.kept.0..to.0], &variables.levels[self.kept.1..to.1]);
+        let context = self.context.take().expect("the kept context");
+        let context = extend_context(rt, context, exprs, levels, &mut self.counters)?;
+        self.context = Some(super::env::retain_value(rt, context.borrow())?);
+        for (i, decl, ..) in exprs {
+            let index = rt.host.sync.expr_indices.get(*i);
+            self.names.0.push((mvar_name(&mut rt.host, *i), index));
+            if decl.declared() && !self.locals.contains_key(&decl.lctx) {
+                let local = (lean_lctx(rt, decl.lctx)?, lean_insts(rt, decl.lctx)?);
+                self.locals.insert(decl.lctx, local);
+            }
+        }
+        for (i, ..) in levels {
+            let index = rt.host.sync.level_indices.get(*i);
+            self.names.1.push((super::handles::level_name(&mut rt.host, *i), index));
+        }
+        self.kept = to;
+        Ok(())
     }
 }
 
+/// Context `m` with the variables of `ctx`.
 pub(super) fn extend_captured_context<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<lean::MetavarContext>, ctx: &crate::meta::projection::Metavariables) -> R<Obj<lean::MetavarContext>> {
     let mut m = with_depth(m, ctx.depth, ctx.level_assign_depth);
-    let (mut counter, mut lcounter) = (
+    let mut counters = (
         nat_of(m.borrow().mvar_counter(), "metavariable index out of range")?,
         nat_of(m.borrow().lmvar_counter(), "metavariable index out of range")?,
     );
-    for &(i, depth, value) in &ctx.levels {
+    m = extend_context(rt, m, &ctx.exprs, &ctx.levels, &mut counters)?;
+    Ok(with_counters(m, counters.0, counters.1))
+}
+
+/// Context `m` with the captured variables `exprs` and `levels`, in this order, whose indices move `counters` past them.
+fn extend_context<C: Core>(
+    rt: &mut Rt<MetaHost<C>>, mut m: Obj<lean::MetavarContext>, exprs: &[crate::meta::projection::ExprVariable],
+    levels: &[crate::meta::projection::LevelVariable], counters: &mut (usize, usize),
+) -> R<Obj<lean::MetavarContext>> {
+    for &(i, depth, value) in levels {
         let id = super::handles::level_name(&mut rt.host, i);
-        m = project_level_decl(m, id.borrow(), depth, || rt.host.sync.level_indices.declare(i, &mut lcounter));
+        m = project_level_decl(m, id.borrow(), depth, || rt.host.sync.level_indices.declare(i, &mut counters.1));
         if let Some(v) = value {
             let value = super::handles::level(&mut rt.host, v);
             m = assign_level(m, id.borrow(), value);
         }
     }
-    for (i, decl, value, delayed) in &ctx.exprs {
+    for (i, decl, value, delayed) in exprs {
         if decl.declared() {
-            let index = rt.host.sync.expr_indices.declare(*i, &mut counter);
+            let index = rt.host.sync.expr_indices.declare(*i, &mut counters.0);
             m = add_captured_decl(rt, m, *i, decl, index)?;
         } else {
             let id = mvar_name(&mut rt.host, *i);
@@ -2058,7 +2138,7 @@ pub(super) fn extend_captured_context<C: Core>(rt: &mut Rt<MetaHost<C>>, m: Obj<
             m = assign_expr(m, id.borrow(), value);
         }
     }
-    Ok(with_counters(m, counter, lcounter))
+    Ok(m)
 }
 
 /// The counters of a frame's base context: every native metavariable made so far has its index.
