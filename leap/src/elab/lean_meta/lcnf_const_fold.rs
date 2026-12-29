@@ -181,6 +181,28 @@ fn get_usize_lit(overlay: &PureOverlay, fv: Ref<'_, FVarId>) -> Option<u64> {
 }
 
 #[inline]
+fn get_float_lit(overlay: &PureOverlay, fv: Ref<'_, FVarId>) -> Option<u64> {
+    match get_let_val(overlay, fv)?.view() {
+        LcnfLetValueView::Lit(l) => match l.value().view() {
+            LcnfLitValueView::Float(v) => Some(v.bits()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[inline]
+fn get_float32_lit(overlay: &PureOverlay, fv: Ref<'_, FVarId>) -> Option<u32> {
+    match get_let_val(overlay, fv)?.view() {
+        LcnfLetValueView::Lit(l) => match l.value().view() {
+            LcnfLitValueView::Float32(v) => Some(v.bits()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[inline]
 fn mk_nat_lv(n: Obj<Nat>) -> Obj<LcnfLetValue> {
     Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::nat(n))
 }
@@ -213,6 +235,16 @@ fn mk_u64_lv(v: u64) -> Obj<LcnfLetValue> {
 #[inline]
 fn mk_usize_lv(v: u64) -> Obj<LcnfLetValue> {
     Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::usize(v))
+}
+
+#[inline]
+fn mk_float_lv(bits: u64) -> Obj<LcnfLetValue> {
+    Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::float(bits))
+}
+
+#[inline]
+fn mk_float32_lv(bits: u32) -> Obj<LcnfLetValue> {
+    Obj::<LcnfLetValue>::lit(Obj::<LcnfLitValue>::float32(bits))
 }
 
 #[inline]
@@ -1325,6 +1357,78 @@ fn fold_char(phase: u8, overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<
     ConstFoldOut::None
 }
 
+fn fold_float(overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<LcnfArg>>) -> ConstFoldOut {
+    let n_args = args.len();
+    match leaf {
+        b"ofBits" if n_args == 1 => {
+            if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_u64_lit(overlay, f)) {
+                return folded(mk_float_lv(bits));
+            }
+        }
+        b"toBits" if n_args == 1 => {
+            if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_float_lit(overlay, f)) {
+                return folded(mk_u64_lv(bits));
+            }
+        }
+        b"neg" if n_args == 1 => {
+            if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_float_lit(overlay, f)) {
+                return folded(mk_float_lv((-f64::from_bits(bits)).to_bits()));
+            }
+        }
+        b"ofNat" if n_args == 1 => {
+            if arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)).is_some() {
+                return ConstFoldOut::FallbackToLean;
+            }
+        }
+        b"ofScientific" if n_args == 3 => {
+            if arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)).is_some()
+                && arg_fvar(args, 1).and_then(|f| get_bool_lit(overlay, f)).is_some()
+                && arg_fvar(args, 2).and_then(|f| get_nat_lit(overlay, f)).is_some()
+            {
+                return ConstFoldOut::FallbackToLean;
+            }
+        }
+        _ => {}
+    }
+    ConstFoldOut::None
+}
+
+fn fold_float32(overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<LcnfArg>>) -> ConstFoldOut {
+    let n_args = args.len();
+    match leaf {
+        b"ofBits" if n_args == 1 => {
+            if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_u32_lit(overlay, f)) {
+                return folded(mk_float32_lv(bits));
+            }
+        }
+        b"toBits" if n_args == 1 => {
+            if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_float32_lit(overlay, f)) {
+                return folded(mk_u32_lv(bits));
+            }
+        }
+        b"neg" if n_args == 1 => {
+            if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_float32_lit(overlay, f)) {
+                return folded(mk_float32_lv((-f32::from_bits(bits)).to_bits()));
+            }
+        }
+        b"ofNat" if n_args == 1 => {
+            if arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)).is_some() {
+                return ConstFoldOut::FallbackToLean;
+            }
+        }
+        b"ofScientific" if n_args == 3 => {
+            if arg_fvar(args, 0).and_then(|f| get_nat_lit(overlay, f)).is_some()
+                && arg_fvar(args, 1).and_then(|f| get_bool_lit(overlay, f)).is_some()
+                && arg_fvar(args, 2).and_then(|f| get_nat_lit(overlay, f)).is_some()
+            {
+                return ConstFoldOut::FallbackToLean;
+            }
+        }
+        _ => {}
+    }
+    ConstFoldOut::None
+}
+
 fn fold_get_obj_tag_nat<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     env_obj: Ref<'_, Any>,
@@ -1396,6 +1500,8 @@ fn try_builtin_constant_fold_with<E: FoldEnv>(
             b"Bool" => Ok(fold_bool(phase, overlay, leaf, args)),
             b"String" => Ok(fold_string(phase, overlay, leaf, args)),
             b"Char" => Ok(fold_char(phase, overlay, leaf, args)),
+            b"Float" => Ok(fold_float(overlay, leaf, args)),
+            b"Float32" => Ok(fold_float32(overlay, leaf, args)),
             b"List" if leaf == b"toArray" && args.len() == 2 => {
                 if let Some(fv) = arg_fvar(args, 1)
                     && let Some(LcnfLetValueView::Const(c)) = get_let_val(overlay, fv).map(|v| v.view())
