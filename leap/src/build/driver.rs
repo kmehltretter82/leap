@@ -4390,6 +4390,7 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
         // imports. Wait before forking so a dynamic import on a separate kernel
         // session sees the committed sections even if it runs ahead of the parent.
         if let Some(kernel) = &mut cx.e.m.kernel && let Err(reason) = kernel.flush_imports() {
+            if !kernel.alive() { cx.retire_kernel(reason.clone()); }
             return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
         }
         if let Err(reason) = crate::elab::lean_meta::prepare_program_module(&mut cx.e, &display, &text, settings) {
