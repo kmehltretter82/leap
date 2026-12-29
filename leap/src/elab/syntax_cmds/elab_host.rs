@@ -123,6 +123,19 @@ impl<C: Core> Host for ElabHost<'_, C> {
         let info = self.e.enter_parent_decl_info_context();
         (quot, info, decl)
     }
+    fn take_decl_context(&mut self, name: Name) {
+        let id = match self.e.decl_namespace(name) {
+            Some(ns) => {
+                let (base, scopes) = self.e.split_macro_scopes(name);
+                let short = self.e.m.st().names.strip_prefix(ns, base).expect("the name's namespace");
+                self.e.review(short, scopes)
+            }
+            None => name,
+        };
+        let hint = crate::elab::hygiene::names_hash(&self.e.m.st_ref().names, &[id]);
+        let outer = self.e.enter_decl_quot_context(hint);
+        self.e.leave_decl_quot_context(outer);
+    }
     fn leave_decl_context(&mut self, (outer, info, decl): Self::DeclContext) {
         let _ = self.e.leave_parent_decl_info_context(info, decl);
         self.e.leave_decl_quot_context(outer);
@@ -133,10 +146,10 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn is_node_kind(&self, n: Name) -> bool {
         self.view.scope.kinds.contains(&n)
     }
-    fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
+    fn elab_value(&mut self, v: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.e.syntax_value(v, ty, decl, attrs)
     }
-    fn decl_export(&self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+    fn decl_export(&mut self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
         self.e.syntax_export(c, attrs)
     }
     fn regular_hints(&self, value: crate::expr::Expr) -> crate::env::Hints {
@@ -157,9 +170,13 @@ impl<C: Core> Host for ElabHost<'_, C> {
     fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
         Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
-    fn precheck_notation(&mut self, qrhs: &Stx, local: bool) -> R<()> {
-        let decl = if local { "Leap.precheckLocalNotationCommand" } else { "Leap.precheckNotationCommand" };
-        self.e.lean_builtin_command(decl, "notation", false, qrhs).map_err(|e| format!("{e:?}").into())
+    fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let opts = *self.e.m.opts();
+        self.e.command.scope.options.push(("quotPrecheck.allowSectionVars".into(), "true".into()));
+        let r = f(self);
+        self.e.command.scope.options.pop();
+        *self.e.m.opts_mut() = opts;
+        r
     }
     fn set_exporting(&mut self, exporting: bool) -> bool {
         let old = self.e.exporting();
@@ -233,13 +250,12 @@ impl<C: Core> Elab<C> {
 
     /// The definition `decl : ty := value` as `meta def` elaborates it: the auxiliary declarations the elaboration
     /// makes (matchers), then the definition, metavariables instantiated, with the regular hints Lean gives it.
-    /// Term macros expand after quotation compilation, as in an ordinary definition. The elaboration's terms
-    /// are discarded by the next elaboration unless persisted; auxiliary metadata stays as the command commits it.
-    pub(super) fn syntax_value(&mut self, value: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
+    /// The elaboration's terms are discarded by the next elaboration unless persisted; auxiliary metadata stays as the command commits it.
+    pub(super) fn syntax_value(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.with_fresh_aux_name_base(decl, |me| me.syntax_value_inner(value, ty, decl, attrs))
     }
 
-    fn syntax_value_inner(&mut self, value: &crate::syntax::Syntax, ty: Name, decl: Name, attrs: &Stx) -> R<super::Definition> {
+    fn syntax_value_inner(&mut self, value: &crate::syntax::Syntax, ty: &crate::syntax::Syntax, decl: Name, attrs: &Stx) -> R<super::Definition> {
         self.reset();
         self.command.scope.sync(&mut self.m);
         // `elabMutualDef`'s context: the declaration name for auxiliary names, exported unless private or the body
@@ -248,19 +264,36 @@ impl<C: Core> Elab<C> {
         // Generated syntax definitions are meta, including auxiliary code emitted while elaborating their bodies.
         self.mark_meta(decl);
         self.let_recs_to_lift.clear();
-        let private = self.m.st_ref().names.display(self.m.st_ref().names.root(decl)) == "_private";
-        self.set_exporting(!private && self.syntax_exposed(attrs));
-        let ty = self.m.st().cnst(ty, &[]);
-        let value = self.expand_term_macros(value)?;
+        let private = self.m.st_ref().names.is_private(decl);
+        let exposed = self.syntax_exposed(attrs);
+        self.set_exporting(self.module_file && !private && exposed);
         // Retain the instantiated body (`mkBodyInfo`) for consumers of the info tree, as `elabFunValues` does.
-        let r: crate::meta::R<_> = self.with_body_info(&value, |me| {
-            let x = me.elab(&value, Some(ty))?;
-            // `elabMutualDef`'s `synthesizeSyntheticMVarsNoPostponing`.
-            me.synthesize(crate::elab::Postpone::No)?;
-            Ok(me.m.instantiate_mvars(x))
-        });
-        let mut x = match r {
-            Ok(x) => x,
+        let elab = |me: &mut Self| {
+            let ty = me.elab_type(ty)?;
+            let x = me.with_body_info(value, |me| {
+                let x = me.elab(value, Some(ty))?;
+                // `elabMutualDef`'s `synthesizeSyntheticMVarsNoPostponing`.
+                me.synthesize(crate::elab::Postpone::No)?;
+                Ok(me.m.instantiate_mvars(x))
+            })?;
+            Ok((ty, x))
+        };
+        // `runTermElabM` elaborates the section variables first. The check of a local notation's quotation can name them.
+        let vars = self.command.scope.vars.clone();
+        let r: crate::meta::R<_> = if vars.is_empty() { elab(self) } else {
+            let lctx = self.m.lctx();
+            let univs = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
+            let r = self.with_section_vars(&vars, |me, locals| {
+                me.section_fvars = vars.iter().map(|v| v.uid).zip(locals[locals.len() - vars.len()..].iter().copied()).collect();
+                elab(me)
+            });
+            self.section_fvars.clear();
+            self.level_names = univs;
+            self.m.set_lctx(lctx);
+            r
+        };
+        let (ty, mut x) = match r {
+            Ok(r) => r,
             Err(e) => return Err(match e.report_message() {
                 Ok(m) => format!("elaboration: {}", self.error_text(&m)),
                 Err(_) => "elaboration: postponed or out of fuel".into(),
@@ -269,6 +302,9 @@ impl<C: Core> Elab<C> {
         // `elabMutualDef` instantiates elaborated values again after `elabFunValues` (`MutualDef.lean:1404`),
         // resolving delayed metavariables whose pending values became mvar-free during the first pass's write-back.
         x = self.m.instantiate_mvars(x);
+        if !vars.is_empty() && self.m.st_ref().has_fvar(x) {
+            return Err("elaboration: the value depends on a section variable".into());
+        }
         let (mut lparams, mut ty, mut aux_before, mut custom_hints) = (Vec::new(), ty, None, None);
         let mut groups = Vec::new();
         if !self.let_recs_to_lift.is_empty() {
@@ -308,8 +344,7 @@ impl<C: Core> Elab<C> {
             x = self.m.instantiate_mvars(x);
         }
         let mut out = Vec::new();
-        let aux_all = self.aux_decls.take();
-        let split = aux_before.unwrap_or(aux_all.len()).min(aux_all.len());
+        let [before, after] = self.drain_aux_decls_around(aux_before.unwrap_or(usize::MAX));
         let mut kernel_replacements = Vec::new();
         let mut check_limits = rustc_hash::FxHashMap::default();
         let mut push_aux = |me: &mut Self, a: crate::elab::decl::AuxDecl, out: &mut Vec<(Const, crate::modules::Exported)>| -> R<()> {
@@ -340,8 +375,7 @@ impl<C: Core> Elab<C> {
             out.push((c, a.exported));
             Ok(())
         };
-        let mut aux_iter = aux_all.into_iter();
-        for a in aux_iter.by_ref().take(split) {
+        for a in before {
             push_aux(self, a, &mut out)?;
         }
         self.commit_aux_info();
@@ -352,7 +386,7 @@ impl<C: Core> Elab<C> {
             return Err("elaboration: the value has metavariables left".into());
         }
         let probe = Const { name: decl, lparams, ty, kind: crate::env::Kind::Def { value: x, hints: crate::env::Hints::Opaque, all: crate::env::Block::Alone, partial: false }, unsafe_: false };
-        let exported = self.syntax_export(&probe, attrs);
+        let exported = self.syntax_export_with_exposed(&probe, exposed);
         let hints = custom_hints.unwrap_or_else(|| {
             let outer = self.replace_exporting(exported == crate::modules::Exported::AsIs);
             let h = self.regular_hints(x);
@@ -363,27 +397,51 @@ impl<C: Core> Elab<C> {
         let reference = self.get_ref().clone();
         self.warn_if_uses_sorry(&reference, &[&c])?;
         out.push((c, exported));
-        for a in aux_iter {
+        for a in after {
             push_aux(self, a, &mut out)?;
         }
-        Ok(super::Definition { consts: out, kernel_replacements, check_limits, groups })
+        Ok(super::Definition { consts: out, kernel_replacements, check_limits, groups, has_error: self.has_sorry(x) })
     }
 
     /// The generated `meta def`'s body exposure, including its explicit declaration attributes.
-    fn syntax_exposed(&self, attrs: &Stx) -> bool {
+    fn syntax_exposed(&mut self, attrs: &Stx) -> bool {
         let attrs = attrs.to_syntax();
-        let attrs = attrs.arg(0).arg(1);
-        let has = |name: &str| attrs.args().iter().any(|a| self.attr_named(a, name));
-        if has("no_expose") { false } else if has("expose") { true } else { self.command.scope.expose && self.command.scope.meta }
+        let list = attrs.arg(0).arg(1);
+        let mut expose = false;
+        let mut no_expose = false;
+        for a in list.args() {
+            if a.atom_val().is_some() {
+                continue;
+            }
+            if a.arg(0).has_atom("scoped") && self.command.scope.ns.is_anon() {
+                continue;
+            }
+            let body = a.arg(1);
+            let Ok(attr) = self.with_exporting(false, |me| me.expand_attr_macros(&body, 0)) else {
+                continue;
+            };
+            let inst = if std::sync::Arc::ptr_eq(&attr.0, &body.0) { a.clone() } else { a.set_arg(1, attr) };
+            if self.attr_named(&inst, "no_expose") {
+                no_expose = true;
+            } else if self.attr_named(&inst, "expose") {
+                expose = true;
+            }
+        }
+        !no_expose && (expose || (self.command.scope.expose && self.command.scope.meta))
     }
 
-    pub(super) fn syntax_export(&self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+    pub(super) fn syntax_export(&mut self, c: &Const, attrs: &Stx) -> crate::modules::Exported {
+        let exposed = self.syntax_exposed(attrs);
+        self.syntax_export_with_exposed(c, exposed)
+    }
+
+    fn syntax_export_with_exposed(&self, c: &Const, exposed: bool) -> crate::modules::Exported {
         use crate::modules::Exported;
         if let Some(export) = self.private_decl_export(c.name) {
             export
         } else if !self.module_file {
             Exported::AsIs
-        } else if matches!(c.kind, crate::env::Kind::Thm { .. }) || !self.syntax_exposed(attrs) {
+        } else if matches!(c.kind, crate::env::Kind::Thm { .. }) || !exposed {
             Exported::Axiom
         } else {
             Exported::AsIs
@@ -539,7 +597,11 @@ impl<C: Core> Elab<C> {
         let mut after_attrs = Vec::new();
         for (decl, attrs) in out.attrs {
             let attrs = attrs.to_syntax();
-            let insts = self.elab_decl_attrs(&attrs)?;
+            let mut insts = self.elab_decl_attrs(&attrs)?;
+            let private = self.m.st_ref().names.is_private(decl);
+            let default_exposed = self.command.scope.expose && self.command.scope.meta;
+            self.with_exporting(!private, |me| me.warn_expose_attributes(&insts, default_exposed))?;
+            insts.retain(|a| !self.attr_named(a, "expose") && !self.attr_named(a, "no_expose"));
             let deprecated = insts.iter().any(|a| self.attr_marks_deprecated(a));
             for inst in insts {
                 let attr = self.attr_inst_name(&inst);
@@ -766,6 +828,7 @@ impl<C: Core> Elab<C> {
 
     /// Expand the first applicable local or module macro in registration order.
     pub(in crate::elab) fn module_macro_expand(&mut self, stx: &crate::syntax::Syntax) -> Option<crate::syntax::Syntax> {
-        self.module_macros_for(stx.kind()).into_iter().find_map(|m| self.expand_module_macro(&m, stx))
+        let k = self.syntax_kind(stx);
+        self.module_macros_for(k).into_iter().find_map(|m| self.expand_module_macro(&m, stx))
     }
 }

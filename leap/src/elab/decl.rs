@@ -1041,7 +1041,7 @@ impl<C: Core> Elab<C> {
         &mut self, kind: DeclKind, ty: Expr, modifiers: &mut super::predef::Modifiers,
     ) -> R<bool> {
         let default = self.default_decl_exposure(kind, ty, modifiers)?;
-        self.warn_expose_attributes(modifiers, default)?;
+        self.warn_expose_attributes(&modifiers.attrs, default)?;
         let mut expose = false;
         let mut no_expose = false;
         modifiers.attrs.retain(|attr| {
@@ -1058,12 +1058,12 @@ impl<C: Core> Elab<C> {
         Ok(!no_expose && (expose || default))
     }
 
-    pub(super) fn warn_expose_attributes(&mut self, modifiers: &super::predef::Modifiers, exposed: bool) -> R<()> {
-        if modifiers.attrs.is_empty() { return Ok(()); }
+    pub(super) fn warn_expose_attributes(&mut self, attrs: &[Syntax], exposed: bool) -> R<()> {
+        if attrs.is_empty() { return Ok(()); }
         let warn_private = self.scope_option("warn.exposeOnPrivate").as_deref() != Some("false");
         let warn_redundant = self.scope_option("warn.redundantExpose").as_deref() != Some("false");
-        let has_expose = modifiers.attrs.iter().any(|a| self.attr_named(a, "expose"));
-        for attr in &modifiers.attrs {
+        let has_expose = attrs.iter().any(|a| self.attr_named(a, "expose"));
+        for attr in attrs {
             let reference = attr.arg(1);
             if !matches!(reference.head_info(), Some(crate::syntax::Info::Orig { .. })) {
                 continue;
@@ -1204,6 +1204,7 @@ impl<C: Core> Elab<C> {
             for id in o.arg(2).args() {
                 if let Some(x) = id.ident_name() {
                     let full = self.resolve_name_using_namespaces(&nss, id)?;
+                    self.add_const_info(id, full)?;
                     self.lean_check_deprecated_opened_name(id, full)?;
                     std::sync::Arc::make_mut(&mut self.command.scope.opens).push(OpenDecl::Explicit(x, full));
                 }
@@ -1215,7 +1216,8 @@ impl<C: Core> Elab<C> {
             // `resolveId` of each hidden name: it must name a declaration of `ns` (an alias included).
             for i in o.arg(2).args() {
                 if i.ident_name().is_some() {
-                    self.resolve_name_using_namespaces(&[ns], i)?;
+                    let hidden = self.resolve_name_using_namespaces(&[ns], i)?;
+                    self.add_const_info(i, hidden)?;
                 }
             }
             let hidden: Vec<Name> = o.arg(2).args().iter().filter_map(|i| i.ident_name()).collect();
@@ -1230,6 +1232,7 @@ impl<C: Core> Elab<C> {
                     // `resolveId`: the declaration `ns ++ from`, or what it resolves to (an alias).
                     let to = item.arg(2).ident_name().unwrap_or(Name::ANON);
                     let full = self.resolve_name_using_namespaces(&[ns], &item.arg(0))?;
+                    for id in [item.arg(0), item.arg(2)] { self.add_const_info(&id, full)?; }
                     self.lean_check_deprecated_opened_name(&item.arg(0), full)?;
                     std::sync::Arc::make_mut(&mut self.command.scope.opens).push(OpenDecl::Explicit(to, full));
                 }
@@ -1364,7 +1367,7 @@ impl<C: Core> Elab<C> {
         let lparams = k.lparams.clone();
         let us: Vec<_> = lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
         let e = self.m.st().cnst(c, &us);
-        self.add_term_info(stx, e, None, Some(crate::meta::Ctx::default()), super::info_tree::Elaborator::Anonymous, false);
+        self.push_term_info(stx, e, None, Some(crate::meta::Ctx::default()), super::info_tree::Elaborator::Anonymous, false);
         Ok(())
     }
 
@@ -1615,7 +1618,7 @@ impl<C: Core> Elab<C> {
     /// Publish the auxiliary declarations queued since `before` (`aux_decls[before..]`) into the command's
     /// environment, as `runTermElabM` does for `variable`, `example`, and `replaceBinderAnnotation`.
     pub(super) fn publish_aux_decls_from(&mut self, before: usize) -> R<()> {
-        let made: Vec<AuxDecl> = self.aux_decls.drain_from(before).collect();
+        let made = self.drain_aux_decls(before);
         for a in made {
             let kind = a.const_kind(a.value);
             let c = crate::env::Const { name: a.name, lparams: a.lparams, ty: a.ty, kind, unsafe_: a.unsafe_ };

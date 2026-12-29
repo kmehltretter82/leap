@@ -410,3 +410,26 @@ fn proof_mod_uses_follow_environment_rollback() {
     let uses = exported_mod_uses(include_str!("../fixtures/proof_mod_uses_rollback.lean"));
     assert_eq!(uses.iter().filter(|m| *m == "Init.Omega").count(), 2, "{uses:?}");
 }
+
+/// Lean code that records a use in a proof doesn't see those of earlier proofs, which are in branches of their own: each
+/// proof by `grind` has its uses. The same when readers elaborate the proofs.
+#[test]
+fn each_proofs_lean_code_records_its_mod_uses() {
+    let project = check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_of_each_proof.lean"))]);
+    let out = project.0.join("readers");
+    let log = run_build(&project, &out, "AeneasMeta", &[("LEAP_TEST_PROOF_WORKERS", "2".into())]);
+    assert_eq!(statuses(&out, &log), ["AeneasMeta"], "{log}");
+    assert!(!std::fs::exists(out.join("AeneasMeta.messages")).unwrap(), "{log}");
+}
+
+/// A proof search goes back and forth between saved states (as `aesop` does), whose environments hold different uses.
+#[test]
+fn a_proof_searchs_states_have_their_own_mod_uses() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_in_a_proof_search.lean"))]);
+}
+
+/// A proof goes on in a state saved before others: its environment has the uses recorded before that one, each once.
+#[test]
+fn a_proof_goes_on_in_a_saved_state_with_its_mod_uses() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/module_uses_of_a_saved_state.lean"))]);
+}

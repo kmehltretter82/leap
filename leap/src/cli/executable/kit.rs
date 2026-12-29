@@ -2,7 +2,7 @@
 //! digest, so a failed update cannot disturb a running compiler or linker.
 #![forbid(unsafe_code)]
 use crate::artifact::{Hash, hex};
-use crate::cli::{TOOLCHAIN, TempPath, distribution_root, fail, lock_file, release_tag, unique_suffix};
+use crate::cli::{TOOLCHAIN, TempPath, distribution_root, fail, lock_file, release_tag};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,17 @@ pub(super) struct Obtained {
     pub loaders_bytes: Vec<u8>,
 }
 
+fn release_platform() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        format!("darwin-{}", std::env::consts::ARCH)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        format!("linux-{}", std::env::consts::ARCH)
+    }
+}
+
 pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
     let missing = "no native ABI record for this build";
     let root = distribution_root().ok_or(missing)?;
@@ -28,10 +39,11 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
     let sum = entry["sha256"].as_str().ok_or(missing)?;
     let abi = entry["abi"].as_str().ok_or(missing)?;
     let loaders = entry["loaders"].as_str().ok_or(missing)?;
+    let platform = release_platform();
     if sum.len() != 64
         || !sum.bytes().all(|b| b.is_ascii_hexdigit())
         || meta["toolchain"] != TOOLCHAIN
-        || meta["platform"] != format!("linux-{}", std::env::consts::ARCH)
+        || meta["platform"] != platform
         || !meta["revision"]
             .as_str()
             .is_some_and(|s| s.starts_with(super::super::LEAP_COMMIT))
@@ -48,7 +60,7 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
             return Err("the native kit is not installed. Run leap build online to fetch it".into());
         }
         let tag = release_tag(&root).ok_or(missing)?;
-        let name = format!("leap-kit-{tag}-{patch}-linux-{}.tar.zst", std::env::consts::ARCH);
+        let name = format!("leap-kit-{tag}-{patch}-{platform}.tar.zst");
         let url = format!("https://github.com/zksecurity/leap/releases/download/{tag}/{name}");
         install(&dir, &kit, &url, sum).unwrap_or_else(|e| fail(&format!("installing {name}: {e}")));
     }
@@ -81,7 +93,7 @@ pub(super) fn obtain(base: &Hash, offline: bool) -> Result<Obtained, String> {
 }
 
 fn install(dir: &Path, kit: &Path, url: &str, sum: &str) -> std::io::Result<()> {
-    let stage = TempPath::new(dir.join(format!(".tmp-{}", unique_suffix())));
+    let stage = TempPath::new(dir.join(format!(".tmp-{}", leap_sys::fs::unique_name())));
     std::fs::create_dir(stage.path())?;
     let archive = stage.path().join("kit.tar.zst");
     let status = std::process::Command::new("curl")

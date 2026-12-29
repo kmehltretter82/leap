@@ -138,8 +138,7 @@ struct Writer<'a> {
     bignat_bytes: Vec<u8>,
 
     str_map: FxHashMap<u32, u32>,
-    str_offsets: Vec<u32>,
-    str_bytes: Vec<u8>,
+    strings: Vec<&'a [u8]>,
 
     byte_array_map: FxHashMap<u32, u32>,
     byte_array_offsets: Vec<u32>,
@@ -176,8 +175,7 @@ impl<'a> Writer<'a> {
             bignat_offsets: Vec::new(),
             bignat_bytes: Vec::new(),
             str_map: FxHashMap::default(),
-            str_offsets: Vec::new(),
-            str_bytes: Vec::new(),
+            strings: Vec::new(),
             byte_array_map: FxHashMap::default(),
             byte_array_offsets: Vec::new(),
             byte_array_bytes: Vec::new(),
@@ -311,12 +309,8 @@ impl<'a> Writer<'a> {
         if let Some(&local) = self.str_map.get(&i) {
             return local;
         }
-        let bytes = self.st.ex.strs[i as usize].as_bytes();
-        let off = u32::try_from(self.str_bytes.len()).expect("str bytes");
-        self.str_bytes.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-        self.str_bytes.extend_from_slice(bytes);
-        let local = u32::try_from(self.str_offsets.len()).expect("local str count");
-        self.str_offsets.push(off);
+        let local = u32::try_from(self.strings.len()).expect("local str count");
+        self.strings.push(self.st.ex.strs[i as usize].as_bytes());
         self.str_map.insert(i, local);
         local
     }
@@ -647,7 +641,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Thm { all, .. } => {
-                push_u32(&mut const_records, 2 | unsafe_bit);
+                push_u32(&mut const_records, 2);
                 push_u32(&mut const_records, thm_val.unwrap());
                 push_u32s(&mut const_records, &all);
             }
@@ -657,7 +651,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
                 push_u32s(&mut const_records, &all);
             }
             PreKind::Quot(k) => {
-                push_u32(&mut const_records, 4 | unsafe_bit | (u32::from(k) << 16));
+                push_u32(&mut const_records, 4 | (u32::from(k) << 16));
             }
             PreKind::Induct { nparams, nindices, all, ctors, is_rec, flags, nnested } => {
                 push_u32(&mut const_records, 5 | unsafe_bit | (u32::from(is_rec) << 9) | (u32::from(flags.to_bits()) << 10));
@@ -691,6 +685,8 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         }
     }
 
+    // No more expressions to intern. Release the index before allocating the output copy of the nodes.
+    drop(w.expr_map);
     let mut out = vec![0u8; HEADER_LEN];
     let emit = |out: &mut Vec<u8>, align: usize, data: &[u8]| -> u32 {
         pad(out, align);
@@ -716,22 +712,41 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
     let off_level_lists = emit(&mut out, 4, bytemuck::cast_slice(&w.level_lists));
     let off_level_list_data = emit(&mut out, 4, bytemuck::cast_slice(&w.level_list_data));
 
-    // Pools blob: bignat, str, kv, byte_array (offsets + bytes each) with a 32-byte subheader.
-    let mut pools = Vec::new();
+    // Pool offsets are relative to the eight-word subheader (bignat, str, kv, byte_array). Write
+    // straight into the section so large literals stay borrowed from the store until their final copy.
+    let off_pools = emit(&mut out, 4, &[0; 32]);
+    let pool = |out: &mut Vec<u8>, data: &[u8]| emit(out, 4, data) - off_pools;
     let mut psub = [0u32; 8];
-    pools.resize(32, 0);
-    psub[0] = emit(&mut pools, 4, bytemuck::cast_slice(&w.bignat_offsets));
-    psub[1] = emit(&mut pools, 4, &w.bignat_bytes);
-    psub[2] = emit(&mut pools, 4, bytemuck::cast_slice(&w.str_offsets));
-    psub[3] = emit(&mut pools, 4, &w.str_bytes);
-    psub[4] = emit(&mut pools, 4, bytemuck::cast_slice(&w.kv_offsets));
-    psub[5] = emit(&mut pools, 4, &w.kv_bytes);
-    psub[6] = emit(&mut pools, 4, bytemuck::cast_slice(&w.byte_array_offsets));
-    psub[7] = emit(&mut pools, 4, &w.byte_array_bytes);
-    pools[..32].copy_from_slice(bytemuck::cast_slice(&psub));
-    let off_pools = emit(&mut out, 4, &pools);
+    psub[0] = pool(&mut out, bytemuck::cast_slice(&w.bignat_offsets));
+    psub[1] = pool(&mut out, &w.bignat_bytes);
+    psub[2] = pool(&mut out, &[]);
+    let mut len = 0usize;
+    for bytes in &w.strings {
+        push_u32(&mut out, u32::try_from(len).expect("str bytes"));
+        len += 4 + bytes.len();
+    }
+    psub[3] = pool(&mut out, &[]);
+    let nodes = bytemuck::cast_slice(&w.nodes);
+    out.reserve_exact(
+        len.next_multiple_of(4)
+            + 4 * w.kv_offsets.len()
+            + w.kv_bytes.len().next_multiple_of(4)
+            + 4 * w.byte_array_offsets.len()
+            + w.byte_array_bytes.len().next_multiple_of(4)
+            + nodes.len(),
+    );
+    for bytes in &w.strings {
+        push_u32(&mut out, u32::try_from(bytes.len()).expect("literal under 4 GiB"));
+        out.extend_from_slice(bytes);
+    }
+    psub[4] = pool(&mut out, bytemuck::cast_slice(&w.kv_offsets));
+    psub[5] = pool(&mut out, &w.kv_bytes);
+    psub[6] = pool(&mut out, bytemuck::cast_slice(&w.byte_array_offsets));
+    psub[7] = pool(&mut out, &w.byte_array_bytes);
+    let start = off_pools as usize;
+    out[start..start + 32].copy_from_slice(bytemuck::cast_slice(&psub));
 
-    let off_nodes = emit(&mut out, 4, bytemuck::cast_slice(&w.nodes));
+    let off_nodes = emit(&mut out, 4, nodes);
     pad(&mut out, 4);
 
     // Fill 128-byte header.
@@ -747,7 +762,7 @@ pub(crate) fn write_in(st: &Store, cs: &[&Const], env: &Env, module: Option<u32>
         w.level_lists.len() as u32,
         w.level_list_data.len() as u32,
         w.bignat_offsets.len() as u32,
-        w.str_offsets.len() as u32,
+        w.strings.len() as u32,
         w.kv_offsets.len() as u32,
         num_non_proof_nodes,
         w.nodes.len() as u32,
@@ -1668,6 +1683,12 @@ impl InternSink for SharedStoreSink<'_> {
     }
 }
 
+/// Of each constant of a `Section::Constants` payload, the node of its proof, if it is a theorem.
+pub(crate) fn proof_nodes(bytes: &[u8]) -> Vec<Option<u32>> {
+    let sec = ConstSection::parse(bytes).expect("random-access constants section");
+    (0..sec.const_count()).map(|i| sec.record_head(i)).map(|mut head| (head.flags & 0xff == 2).then(|| head.rest.u32())).collect()
+}
+
 /// Decode all constants, `wf` and `structural` entries from a random-access `Section::Constants` payload.
 pub(crate) fn read_all(
     st: &mut Store,
@@ -1699,6 +1720,31 @@ pub(crate) fn read_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn string_pool_offsets_count_bytes_and_include_each_length_prefix() {
+        let mut st = Store::empty();
+        let texts = ["", "α", "a\0b", "α", "z"];
+        let consts: Vec<_> = texts.iter().enumerate().map(|(i, s)| {
+            let id = st.ex.strs.intern((*s).into());
+            Const {
+                name: st.names.of(&format!("s{i}")), lparams: vec![], ty: st.mk(E::Str(id)),
+                kind: Kind::Axiom, unsafe_: false,
+            }
+        }).collect();
+        let bytes = write(&st, &consts.iter().collect::<Vec<_>>(), &Env::new(Vec::new()));
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let offsets = &bytes[sec.pool_base(2)..sec.pool_base(3)];
+        assert_eq!(offsets, bytemuck::cast_slice::<u32, u8>(&[0, 4, 10, 17]));
+        assert_eq!(sec.pool_base(4) - sec.pool_base(3), 24); // 22 bytes and two padding bytes
+        let reader = Store::empty();
+        let mut memo = DecodeMemo::default();
+        for (i, expected) in texts.into_iter().enumerate() {
+            let c = sec.decode_const(i, None, &mut SharedStoreSink { st: &reader }, &mut memo);
+            let E::Str(id) = reader.ex.get(c.ty) else { panic!("expected a string literal") };
+            assert_eq!(reader.ex.strs[id as usize].as_ref(), expected);
+        }
+    }
 
     #[test]
     fn mapped_fold_visits_projection_then_child_and_deduplicates_names_and_nodes() {
@@ -1924,5 +1970,34 @@ mod tests {
             }
         }
         assert_eq!(st2.names.display(sec.decode_const(2, Some(0), &mut SharedStoreSink { st: &st2 }, &mut memo).name), "_private.M.0.d");
+    }
+
+    #[test]
+    fn write_never_sets_unsafe_bit_on_theorem_or_quotient() {
+        let mut st = Store::empty();
+        let prop = st.prop();
+        let thm = Const {
+            name: st.names.of("M.thm"),
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Thm { value: LazyExpr::ready(prop), all: Block::Alone },
+            unsafe_: true,
+        };
+        let quot = Const {
+            name: st.names.of("Quot"),
+            lparams: vec![],
+            ty: prop,
+            kind: Kind::Quot(0),
+            unsafe_: true,
+        };
+        let bytes = write(&st, &[&thm, &quot], &Env::new(Vec::new()));
+        let sec = ConstSection::parse(&bytes).unwrap();
+        let st2 = Store::empty();
+        let mut memo = DecodeMemo::default();
+        let mut sink = SharedStoreSink { st: &st2 };
+        let dec_thm = sec.decode_const(0, None, &mut sink, &mut memo);
+        let dec_quot = sec.decode_const(1, None, &mut sink, &mut memo);
+        assert!(!dec_thm.unsafe_, "theorem record must not carry unsafe bit");
+        assert!(!dec_quot.unsafe_, "quotient record must not carry unsafe bit");
     }
 }

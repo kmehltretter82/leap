@@ -23,20 +23,12 @@ use std::fs::File;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// How many entries a workspace keeps: the most recently used.
 const KEEP: usize = 8;
 
 /// How many keys a single keyed cache entry keeps, the most recently written, each with at most [`KEEP`] rows.
 const MAX_KEYED_ROWS: usize = 256;
-
-/// Monotonic per-process sequence so concurrent threads in one process never share staging paths.
-static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn unique_suffix() -> String {
-    format!("{}-{}", std::process::id(), STAGING_SEQ.fetch_add(1, Ordering::Relaxed))
-}
 
 /// Advisory lock on `dir/.lock` (`LOCK_SH` or `LOCK_EX`), retrying on `EINTR`.
 /// Each call opens a fresh file description so `flock` serializes both threads and processes.
@@ -470,7 +462,7 @@ fn write_cache_bin_parts(
     out.extend_from_slice(&read_bytes);
     out.extend_from_slice(&plan_len.to_le_bytes());
     out.extend_from_slice(&plan_bytes);
-    let staging = entry.join(format!("{CACHE_BIN_FILE}.tmp-{}", unique_suffix()));
+    let staging = entry.join(format!("{CACHE_BIN_FILE}.tmp-{}", leap_sys::fs::unique_name()));
     if std::fs::write(&staging, &out).is_ok() {
         if std::fs::rename(&staging, entry.join(CACHE_BIN_FILE)).is_err() {
             let _ = std::fs::remove_file(&staging);
@@ -660,6 +652,105 @@ pub(crate) fn snapshot_from_observed(o: &Observed, given: &[(&str, String)]) -> 
     }
     let taken = if cap.taken != 0 { cap.taken } else { now() };
     Some(Snapshot { taken, stamps, read, listed, stat, lstat, real, env, spawned, metas: Some(LookedAt::captured(o)) })
+}
+
+/// On a missing configuration trace, Lake.importConfigFile calls IO.FS.createDirAll
+/// on the package's .lake directory. Its isDir probe is internal to creating the
+/// directory. Keep the resulting directory as a plan input only when no other
+/// observation could depend on its absence.
+pub(crate) fn refresh_config_dir(o: &mut Observed, dir: &Path, trace: &Path) {
+    let cap = &mut o.captured;
+    if !cap.created_after_probe.contains(dir) || cap.stat.get(trace) != Some(&0) || !cap.changed_paths.contains(trace)
+        || !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+    {
+        return;
+    }
+    // Lake resolves package paths, but a lakefile can observe the same directory
+    // through a symlink or a path containing "..". Only Lake's own stat may match.
+    let Ok(real) = std::fs::canonicalize(dir) else { return };
+    let other = o.stat.iter().filter(|p| p.as_path() != dir)
+        .chain(&o.read).chain(&o.lstat).chain(&o.real).chain(&o.listed);
+    for p in other {
+        let path = match std::fs::canonicalize(p) {
+            Ok(path) => path,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return,
+        };
+        if path == real {
+            return;
+        }
+        // Lake's module glob can list the package after creation. A listing
+        // from before creation lacks .lake and cannot describe the current plan.
+        if o.listed.contains(p) && Some(path.as_path()) == real.parent() {
+            let Some(Some(seen)) = cap.listed.get(p) else { return };
+            if directory_digest(p).as_ref() != Some(seen) {
+                return;
+            }
+        }
+    }
+    cap.stat.insert(dir.to_path_buf(), 2);
+    cap.changed_paths.remove(dir);
+}
+
+fn directory_digest(dir: &Path) -> Option<String> {
+    let mut names = std::fs::read_dir(dir).ok()?.map(|e| e.map(|e| e.file_name())).collect::<Result<Vec<_>, _>>().ok()?;
+    Some(hash_dir_entries(&mut names))
+}
+
+/// When Lake created `manifest` (`lake-manifest.json`, absent before the run) during a workspace load without
+/// spawning any non-query process, refresh `manifest`'s captured observations from disk and clear it from
+/// `changed_paths` so the resulting plan and catalog can be cached without running a second `LakeOptions meta`
+/// pass. Returns `false` if any other path changed or `manifest` cannot be read coherently as a regular file.
+pub(crate) fn refresh_created_manifest(o: &mut Observed, manifest: &Path) -> bool {
+    if o.captured.incomplete || !can_cache(o) || o.captured.changed_paths.is_empty() {
+        return false;
+    }
+    let abs = std::path::absolute(manifest).unwrap_or_else(|_| manifest.to_path_buf());
+    let canon = std::fs::canonicalize(manifest).ok();
+    let is_manifest = |p: &Path| {
+        p == manifest || p == abs.as_path() || canon.as_deref().is_some_and(|c| p == c)
+    };
+    if !o.captured.changed_paths.iter().all(|p| is_manifest(p)) {
+        return false;
+    }
+    if std::fs::symlink_metadata(manifest).is_err_and(|_| true)
+        || std::fs::symlink_metadata(manifest).is_ok_and(|m| !m.file_type().is_file())
+    {
+        return false;
+    }
+    let s1 = stamp(manifest);
+    let Ok(bytes) = std::fs::read(manifest) else { return false };
+    let s2 = stamp(manifest);
+    let Some(st) = (if s1 == s2 { s1 } else { None }) else { return false };
+    let cap_stamp = lean_rt::prims::io::CapturedStamp {
+        len: st.len,
+        modified: st.modified,
+        dev: st.dev,
+        ino: st.ino,
+    };
+    let hash = lean_rt::prims::io::CapturedReadContent::Hash(blake3::hash(&bytes).to_hex().to_string());
+    let changed: Vec<PathBuf> = std::mem::take(&mut o.captured.changed_paths).into_iter().collect();
+    let mut to_refresh: std::collections::BTreeSet<PathBuf> = changed.into_iter().collect();
+    for p in o.read.iter().chain(o.stat.iter()).chain(o.lstat.iter()).chain(o.real.iter()) {
+        if is_manifest(p) {
+            to_refresh.insert(p.clone());
+        }
+    }
+    for p in &to_refresh {
+        o.read.insert(p.clone());
+        o.stat.insert(p.clone());
+        o.captured.read.insert(p.clone(), (Some(cap_stamp), hash.clone()));
+        o.captured.stat.insert(p.clone(), 1);
+        o.captured.stat_meta.insert(p.clone(), Some((st.len, st.modified)));
+        if o.lstat.contains(p) || o.captured.lstat.contains_key(p) {
+            o.captured.lstat.insert(p.clone(), 1);
+            o.captured.lstat_meta.insert(p.clone(), Some((st.len, st.modified)));
+        }
+        if o.real.contains(p) || o.captured.real.contains_key(p) {
+            o.captured.real.insert(p.clone(), canon.clone());
+        }
+    }
+    true
 }
 
 /// Captures exact filesystem, environment, and git-query observations as a pure-Rust resolver performs them,
@@ -1321,11 +1412,7 @@ fn snapshot_with_captured(
         }
     }
     let computed_dirs: Vec<(usize, Option<String>)> = super::par::map_paths(&pending_dirs, |&(i, dir)| {
-        let digest = std::fs::read_dir(dir)
-            .ok()
-            .and_then(|rd| rd.map(|e| e.map(|e| e.file_name())).collect::<Result<Vec<_>, _>>().ok())
-            .map(|mut names| hash_dir_entries(&mut names));
-        (i, digest)
+        (i, directory_digest(dir))
     });
     for (i, digest) in computed_dirs {
         pre_listed[i] = Some(digest);
@@ -1799,7 +1886,7 @@ fn validate_and_touch_unsettled(
         && let Ok(_guard) = lock_dir(plans, true)
         && entry_json_stamps(entry) == Some(loaded_stamps)
     {
-        let staging = entry.join(format!("snapshot.json.tmp-{}", unique_suffix()));
+        let staging = entry.join(format!("snapshot.json.tmp-{}", leap_sys::fs::unique_name()));
         if std::fs::write(&staging, &snap_bytes).is_ok() {
             if std::fs::rename(&staging, entry.join("snapshot.json")).is_err() {
                 let _ = std::fs::remove_file(&staging);
@@ -2122,7 +2209,7 @@ pub(crate) fn store_snapshot_in_context(
     let snapshot_bytes = serde_json::to_vec(snapshot).expect("a snapshot as JSON");
     // Written beside its place in a process+thread-unique staging directory and published under `plans/.lock`
     // so concurrent same-key stores, lookups, refreshes, and eviction never collide or panic.
-    let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+    let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     let _ = std::fs::remove_dir_all(&work);
     if std::fs::create_dir_all(&work).is_err()
         || std::fs::write(work.join("plan.json"), plan_bytes).is_err()
@@ -2288,7 +2375,7 @@ pub fn refresh_file(entry: &Path, path: &Path, expected_bytes: &[u8], expected_p
         && std::fs::read(entry.join("plan.json")).ok().as_deref() == Some(plan_bytes.as_slice())
         && std::fs::read(entry.join("snapshot.json")).ok().as_deref() == Some(prev_snap_bytes.as_slice())
     {
-        let staging = entry.join(format!("snapshot.json.tmp-{}", unique_suffix()));
+        let staging = entry.join(format!("snapshot.json.tmp-{}", leap_sys::fs::unique_name()));
         if std::fs::write(&staging, &snap_bytes).is_ok() {
             if std::fs::rename(&staging, entry.join("snapshot.json")).is_err() {
                 let _ = std::fs::remove_file(&staging);
@@ -2364,7 +2451,7 @@ pub(crate) fn store_rows_snapshot(
     let observed_bytes = serde_json::to_vec(obs_ref).expect("observations as JSON");
     let snapshot_bytes = serde_json::to_vec(snapshot).expect("a snapshot as JSON");
     // Written beside its place in a unique staging directory and published under `.lock`.
-    let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+    let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     let _ = std::fs::remove_dir_all(&work);
     if std::fs::create_dir_all(&work).is_err()
         || std::fs::write(work.join("rows.json"), &rows_bytes).is_err()
@@ -2424,7 +2511,7 @@ pub(crate) fn lookup_value_with_snapshot(entry: &Path, given: &[(&str, String)])
             && std::fs::read(entry.join("observed.json")).ok().as_deref() == Some(observed_bytes.as_slice())
             && std::fs::read(entry.join("value.json")).ok().as_deref() == Some(value_bytes.as_slice())
         {
-            let staging = entry.join(format!("snapshot.json.tmp-{}", unique_suffix()));
+            let staging = entry.join(format!("snapshot.json.tmp-{}", leap_sys::fs::unique_name()));
             if std::fs::write(&staging, &snap_bytes).is_ok() {
                 if std::fs::rename(&staging, entry.join("snapshot.json")).is_err() {
                     let _ = std::fs::remove_file(&staging);
@@ -2493,7 +2580,7 @@ pub(crate) fn store_value_snapshot(entry: &Path, value_bytes: &[u8], observed: &
     };
     let observed_bytes = serde_json::to_vec(obs_ref).expect("observations as JSON");
     let snapshot_bytes = serde_json::to_vec(snapshot).expect("a snapshot as JSON");
-    let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+    let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
     let _ = std::fs::remove_dir_all(&work);
     if std::fs::create_dir_all(&work).is_err()
         || std::fs::write(work.join("value.json"), value_bytes).is_err()
@@ -2632,7 +2719,7 @@ pub fn lookup_keyed_values(entry: &Path, keys: &[&str], given: &[(&str, String)]
                 && let Ok(_guard) = lock_dir(dir, true)
                 && std::fs::read(&table_path).ok().as_deref() == Some(raw.as_slice())
             {
-                let staging = entry.join(format!("table.json.tmp-{}", unique_suffix()));
+                let staging = entry.join(format!("table.json.tmp-{}", leap_sys::fs::unique_name()));
                 if std::fs::write(&staging, &new_bytes).is_ok() {
                     if std::fs::rename(&staging, &table_path).is_err() {
                         let _ = std::fs::remove_file(&staging);
@@ -2792,13 +2879,13 @@ fn store_keyed_values_snapshots_capped(
     }
     let Ok(bytes) = serde_json::to_vec(&table) else { return false };
     if entry.is_dir() {
-        let staging = entry.join(format!("table.json.tmp-{}", unique_suffix()));
+        let staging = entry.join(format!("table.json.tmp-{}", leap_sys::fs::unique_name()));
         if std::fs::write(&staging, &bytes).is_err() || std::fs::rename(&staging, &table_path).is_err() {
             let _ = std::fs::remove_file(&staging);
             return false;
         }
     } else {
-        let work = entry.with_extension(format!("tmp-{}", unique_suffix()));
+        let work = entry.with_extension(format!("tmp-{}", leap_sys::fs::unique_name()));
         let _ = std::fs::remove_dir_all(&work);
         if std::fs::create_dir_all(&work).is_err() || std::fs::write(work.join("table.json"), &bytes).is_err() {
             let _ = std::fs::remove_dir_all(&work);
@@ -2958,6 +3045,7 @@ pub(crate) fn merge_with_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     /// A directory of its own for test `name`, removed when dropped.
     struct Dir(PathBuf);
@@ -3311,7 +3399,10 @@ mod tests {
         let untouched = [
             cache.join(format!("{old}.tmp-123-4")),
             cache.join(format!("{key}-pkg-short")),
+            #[cfg(target_os = "linux")]
             cache.join(format!("{}-pkg-{key}", key.to_uppercase())),
+            #[cfg(not(target_os = "linux"))]
+            cache.join(format!("{:032X}-pkg-{key}", 0xABCDu32)),
             dir.path().join("catalog").join(&old),
         ];
         for path in &untouched {
@@ -3699,9 +3790,10 @@ mod tests {
     fn lookup_for_file_reuses_target_plan_with_exact_lexical_and_context_isolation() {
         let dir = Dir::new("lookup-for-file");
         let d = dir.path();
-        let real_file = d.join("A.lean");
+        let raw_file = d.join("A.lean");
         let sym_file = d.join("SymA.lean");
-        std::fs::write(&real_file, "def a := 1\n").unwrap();
+        std::fs::write(&raw_file, "def a := 1\n").unwrap();
+        let real_file = std::fs::canonicalize(&raw_file).unwrap();
         std::os::unix::fs::symlink(&real_file, &sym_file).unwrap();
 
         let mut p = plan(d);
@@ -4461,6 +4553,7 @@ mod tests {
         let refs: Vec<&PathBuf> = dot_paths.iter().collect();
         let resolved = canonicalize_paths(&refs);
         assert_eq!(resolved.last().unwrap(), &std::fs::canonicalize(&dot_path).ok());
+        #[cfg(target_os = "linux")]
         assert!(resolved.last().unwrap().is_none(), "regular file with trailing `/.` must not canonicalize");
 
         // 11. Normalized-equal spellings (`p/` vs `p`) in `obs.read` and `obs.real` must NOT be paired:
@@ -4565,5 +4658,114 @@ mod tests {
             let expected = std::fs::canonicalize(p).ok();
             assert_eq!(actual, expected, "canonicalize_parents mismatch for {}", p.display());
         }
+    }
+
+    #[test]
+    fn created_config_directory_stays_a_plan_input() {
+        let tmp = Dir::new("created-config-dir");
+        let dir = tmp.path().join(".lake");
+        let trace = tmp.path().join("lakefile.olean.trace");
+        std::fs::create_dir(&dir).unwrap();
+        let mut obs = Observed::default();
+        obs.stat.insert(dir.clone());
+        obs.captured.stat.insert(dir.clone(), 0);
+        obs.captured.created_after_probe.insert(dir.clone());
+        obs.captured.changed_paths.insert(dir.clone());
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(snapshot_from_observed(&obs, &[]).is_none());
+        obs.captured.stat.insert(trace.clone(), 0);
+        obs.captured.changed_paths.insert(trace.clone());
+        let mut seen = obs.clone();
+        seen.listed.insert(dir.clone());
+        refresh_config_dir(&mut seen, &dir, &trace);
+        assert!(seen.captured.changed_paths.contains(&dir));
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(obs.captured.changed_paths.remove(&trace));
+        let snap = snapshot_from_observed(&obs, &[]).unwrap();
+        obs.clear_captured();
+        let entry = tmp.path().join("plans/entry");
+        assert!(store_value_snapshot(&entry, b"cached", &obs, &snap));
+        assert!(lookup_value(&entry, &[]).is_some());
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(lookup_value(&entry, &[]).is_none());
+    }
+
+    #[test]
+    fn config_directory_aliases_and_prior_parent_listings_require_a_retry() {
+        let tmp = Dir::new("config-dir-aliases");
+        let pkg = tmp.path().join("pkg");
+        std::fs::create_dir(&pkg).unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&pkg, &alias).unwrap();
+        let dir = pkg.join(".lake");
+        let trace = tmp.path().join("lakefile.olean.trace");
+        let before = directory_digest(&pkg);
+        std::fs::create_dir(&dir).unwrap();
+        let mut obs = Observed::default();
+        obs.stat.insert(dir.clone());
+        obs.captured.stat.insert(dir.clone(), 0);
+        obs.captured.created_after_probe.insert(dir.clone());
+        obs.captured.changed_paths.insert(dir.clone());
+        obs.captured.stat.insert(trace.clone(), 0);
+        obs.captured.changed_paths.insert(trace.clone());
+        for other in [pkg.join("../pkg/.lake"), alias.join(".lake")] {
+            let mut probe = obs.clone();
+            probe.stat.insert(other.clone());
+            probe.captured.stat.insert(other, 0);
+            refresh_config_dir(&mut probe, &dir, &trace);
+            assert!(probe.captured.changed_paths.contains(&dir));
+        }
+        obs.listed.insert(alias.clone());
+        obs.captured.listed.insert(alias.clone(), before);
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(obs.captured.changed_paths.contains(&dir));
+        obs.captured.listed.insert(alias, directory_digest(&pkg));
+        refresh_config_dir(&mut obs, &dir, &trace);
+        assert!(!obs.captured.changed_paths.contains(&dir));
+    }
+
+    #[test]
+    fn refresh_created_manifest_recovers_only_manifest_changes() {
+        let dir = Dir::new("refresh-created-manifest");
+        let d = dir.path();
+        let cfg = d.join("lakefile.lean");
+        let manifest = d.join("lake-manifest.json");
+        std::fs::write(&cfg, b"import Lake\n").unwrap();
+
+        // Simulate pass 1: manifest was absent at start, then written by Lake during the run.
+        let mut obs = Observed::default();
+        obs.read.insert(cfg.clone());
+        obs.stat.insert(cfg.clone());
+        obs.stat.insert(manifest.clone());
+        obs.captured.taken = now();
+        let cfg_hash = blake3::hash(b"import Lake\n").to_hex().to_string();
+        obs.captured.read.insert(cfg.clone(), (None, lean_rt::prims::io::CapturedReadContent::Hash(cfg_hash)));
+        obs.captured.stat.insert(cfg.clone(), 1);
+        obs.captured.stat.insert(manifest.clone(), 0);
+        obs.captured.changed_paths.insert(manifest.clone());
+
+        std::fs::write(&manifest, b"{\"version\":\"1.1.0\"}\n").unwrap();
+        assert!(snapshot_from_observed(&obs, &[]).is_none());
+
+        // An extra changed path besides the manifest must still be refused.
+        let mut bad = obs.clone();
+        bad.captured.changed_paths.insert(cfg.clone());
+        assert!(!refresh_created_manifest(&mut bad, &manifest));
+        assert!(snapshot_from_observed(&bad, &[]).is_none());
+
+        // Manifest-only change refreshes coherently and invalidates on subsequent edits or removal.
+        assert!(refresh_created_manifest(&mut obs, &manifest));
+        let snap = snapshot_from_observed(&obs, &[]).expect("refreshed snapshot");
+        let mut stored_obs = obs.clone();
+        stored_obs.clear_captured();
+        let entry = d.join("meta").join("e1");
+        assert!(store_value_snapshot(&entry, b"ok", &stored_obs, &snap));
+        assert!(lookup_value(&entry, &[]).is_some(), "matching created manifest must hit");
+
+        std::fs::write(&manifest, b"{\"version\":\"1.1.0\",\"packages\":[]}\n").unwrap();
+        assert!(lookup_value(&entry, &[]).is_none(), "edited manifest must invalidate");
+
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(lookup_value(&entry, &[]).is_none(), "deleted manifest must invalidate");
     }
 }

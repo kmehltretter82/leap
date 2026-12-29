@@ -125,7 +125,7 @@ theorem kernel_sound (b : BuildIdentity) (host : StdLibAndImagePremises b) :
           EnvExtends e₀.env e₀.roles e₁.env e₁.roles)
 ```
 
-**Host base (`StdLibAndImagePremises b`).** Pins `b.kernel = extractedImage` (`kernelImage`) and extends `StdLibraryLaws`, the Rust library externals and 64-bit target facts of [stateful-layer-premises.md](stateful-layer-premises.md) §0 (`Statement/BuildPremises.lean`). `StdLibraryLaws` names no build. Pure soundness (`pure_kernel_sound` in `Layered/Stateful/PureSim.lean`) is proved under it alone. The release check of §1.1 is separate from the hypotheses and conclusion of `kernel_sound`.
+**Host base (`StdLibAndImagePremises b`).** Pins `b.kernel = extractedImage` (`kernelImage`) and extends `StdLibraryLaws`, the Rust library and 64-bit target laws in `Statement/BuildPremises.lean`. The extracted image also links [models of standard library operations](stateful-layer-premises.md#linked-standard-library-models), including `LinkedList` and its owning iterator, `Result::is_err_and`, `array::from_fn` and `u64::checked_shl`. `StdLibraryLaws` names no build. Pure soundness (`pure_kernel_sound` in `Layered/Stateful/PureSim.lean`) is proved under it alone. The release check of §1.1 is separate from the hypotheses and conclusion of `kernel_sound`.
 
 **0. Non-vacuity (`AdmitsAcceptingAndRejectingRuns (Runs b)`).** There exists a run `Runs b tr₁` that builds `D : Type := Prop`, declares it `Ok`, and flushes `Ok`, and a run `Runs b tr₂` that builds `D : Prop := Prop`, declares it `Ok`, and gets `Err` from `flush`. Both witnesses use the reference host. They establish that the run predicate is inhabited and the kernel can accept a declaration. They impose no progress requirement on every host.
 
@@ -158,7 +158,7 @@ This is the form a theorem's user reads: a declaration whose dependencies use on
 
 ### 1.5 What the theorem assumes
 
-Nothing about the kernel's behaviour and nothing about how leap calls it. It rests on the base named in [stateful-layer-premises.md](stateful-layer-premises.md), section 0: the toolchain and the extraction, the laws of the Rust library code the kernel calls, the thread and atomic primitives, and the metatheory's axioms.
+Nothing about the kernel's behaviour and nothing about how leap calls it. The [trusted base](stateful-layer-premises.md) covers the toolchain and extraction, the laws and linked models of Rust library code, the thread and atomic primitives, and the metatheory's axioms.
 
 Two conditions do appear, and both are about what is asked, not about the kernel. Every query answer is claimed for a well-formed local context (the first `n` binders of the input), and a `whnfUnder` or `defEqUnder` answer for input that is well typed under it, because the kernel, like Lean's, does not check a query's local context (`kernel/src/parse/query.rs`).
 

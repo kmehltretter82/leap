@@ -453,14 +453,21 @@ fn worker_count(cap: usize, gib_per_worker: usize) -> usize {
 }
 
 fn mem_available_gib() -> Option<usize> {
-    let text = fs::read_to_string("/proc/meminfo").ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            let kib: usize = rest.split_whitespace().next()?.parse().ok()?;
-            return Some(kib / (1024 * 1024));
+    #[cfg(target_os = "linux")]
+    {
+        let text = fs::read_to_string("/proc/meminfo").ok()?;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                let kib: usize = rest.split_whitespace().next()?.parse().ok()?;
+                return Some(kib / (1024 * 1024));
+            }
         }
+        None
     }
-    None
+    #[cfg(not(target_os = "linux"))]
+    {
+        leap_sys::memory::try_available_memory().map(|b| (b >> 30) as usize)
+    }
 }
 
 /// The elaboration data the importers of each of the modules `indices` of `set` read, by module: `meta-export`'s records
@@ -494,7 +501,7 @@ fn importer_records(set_dir: &Path, set: &DependencySet, indices: &[usize], dir:
         return FxHashMap::default();
     }
 
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     // Materialize `Leap.TermElab` and warm its dependency snapshot once before spawning parallel `meta-export` workers.
     let prep = std::process::Command::new(&exe)
         .arg("meta-export").arg("--prepare").arg(set_dir)

@@ -99,7 +99,7 @@ lean_rt::prim! {
             drop(core_env);
             return rt.fallback_fn((lname, cctx, csref, w));
         }
-        if let Some(made) = rt.elab().realization_of(name) && super::env::hidden(rt, checked_env, name) {
+        if let Some(made) = rt.elab().realization_of(name) && super::env::off_branch(rt, checked_env, name) {
             drop(core_env);
             super::layers::prepare_caller(rt, csref)?;
             super::env::replayed_constants(rt, &made, csref)?;

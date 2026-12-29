@@ -1310,7 +1310,8 @@ impl Obj {
     /// A string object for `s`.
     #[inline(always)]
     pub fn string(s: &str) -> Obj {
-        Obj(alloc_string_cap(s.as_bytes(), s.len() + 1, s.chars().count()), std::marker::PhantomData)
+        let chars = if s.is_ascii() { s.len() } else { s.chars().count() };
+        Obj(alloc_string_cap(s.as_bytes(), s.len() + 1, chars), std::marker::PhantomData)
     }
     /// A big-number object (`SCALAR_ARRAY` byte representation) holding `v`.
     #[inline(always)]
@@ -3783,6 +3784,30 @@ pub(crate) unsafe fn free_cell(o: O) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn plain_data_of_any_kinds_compares() {
+        let big = |n: u32| Obj::big_int(BigInt::from(n) << 200);
+        let same = |a: &Obj, b: &Obj| a.borrow().same_plain_data(b.borrow(), &mut rustc_hash::FxHashSet::default());
+        assert!(same(&big(3), &big(3)));
+        assert!(!same(&big(3), &big(4)));
+        for other in [Obj::string("3").erase(), Obj::array_of([Obj::<Any>::scalar(3)].into_iter()).erase(), Obj::new_cell(Obj::scalar(3))] {
+            assert!(!same(&big(3), &other) && !same(&other, &big(3)));
+        }
+    }
+
+    #[test]
+    fn a_failed_comparison_leaves_no_pair_as_equal() {
+        let array = |n: usize| Obj::array_of([Obj::<Any>::scalar(n)].into_iter()).erase();
+        let outer = |n: usize| Obj::array_of([array(7), array(n)].into_iter()).erase();
+        let (a, b, c) = (outer(1), outer(2), outer(1));
+        let mut equal = rustc_hash::FxHashSet::default();
+        for _ in 0..2 { assert!(!a.borrow().same_plain_data(b.borrow(), &mut equal)); }
+        assert!(equal.is_empty());
+        for _ in 0..2 { assert!(a.borrow().same_plain_data(c.borrow(), &mut equal)); }
+        assert!(!equal.is_empty());
+        assert!(!a.borrow().same_plain_data(b.borrow(), &mut equal));
+    }
+
     /// `Ref::cell_size` is the bytes the allocator took for the object: for each kind, what this thread's live
     /// small-object bytes grew by when it was allocated.
     #[test]
@@ -4759,58 +4784,43 @@ impl<'a> Ref<'a> {
         go(self, other, 256)
     }
 
-    /// Feed the value's structure to `h`, the same in any process for equal plain data: constructors, scalars, strings,
-    /// numbers, arrays, and the values of evaluated thunks and completed tasks. Returns `false` (the digest is not the
-    /// value's) on closures, whose code is numbered per process, mutable cells, external objects, unevaluated thunks,
-    /// incomplete tasks, or graphs deeper than the depth bound or larger than the node bound.
-    pub fn plain_digest(self, h: &mut blake3::Hasher) -> bool {
-        fn go(a: Ref<'_>, h: &mut blake3::Hasher, depth: usize, budget: &mut usize) -> bool {
-            if *budget == 0 || depth == 0 {
-                return false;
-            }
-            *budget -= 1;
-            if a.is_scalar() {
-                h.update(&[0]);
-                h.update(&(a.unbox() as u64).to_le_bytes());
-                return true;
-            }
-            let Some(ha) = a.header() else { return false };
-            h.update(&[1, ha.tag]);
-            let next = depth - 1;
-            if ha.tag <= MAX_CTOR_TAG {
-                let Some((_, objs, scalars)) = a.ctor_parts() else { return false };
-                h.update(&(objs.len() as u64).to_le_bytes());
-                h.update(&(scalars.len() as u64).to_le_bytes());
-                h.update(scalars);
-                return objs.iter().all(|&x| go(x, h, next, budget));
-            }
-            match ha.tag {
-                ARRAY => {
-                    let Some((_, elems)) = a.array_parts() else { return false };
-                    h.update(&(elems.len() as u64).to_le_bytes());
-                    elems.iter().all(|&x| go(x, h, next, budget))
-                }
-                SCALAR_ARRAY => {
-                    let Some((_, elem, bytes)) = a.sarray_parts() else { return false };
-                    h.update(&(elem as u64).to_le_bytes());
-                    h.update(&(bytes.len() as u64).to_le_bytes());
-                    h.update(bytes);
-                    true
-                }
-                STRING => {
-                    let Some((_, text)) = a.string_parts() else { return false };
-                    h.update(&(text.len() as u64).to_le_bytes());
-                    h.update(text.as_bytes());
-                    true
-                }
-                THUNK => a.thunk_value_ref().is_some_and(|v| go(v, h, next, budget)),
-                TASK => a.task_result().is_some_and(|v| go(v, h, next, budget)),
-                _ => false,
-            }
+    /// Whether two values are the same plain data, of any depth: constructors, scalars, strings, numbers, arrays, and the
+    /// values of evaluated thunks and completed tasks. `equal` holds the pairs of addresses of earlier values that were the same,
+    /// for values that stay where they are; a comparison adds its pairs only if it ends with `true`. Returns `false` on
+    /// everything else, unless it is one object.
+    pub fn same_plain_data(self, other: Ref<'_>, equal: &mut rustc_hash::FxHashSet<(usize, usize)>) -> bool {
+        let mut left = vec![(self, other)];
+        let mut met = rustc_hash::FxHashSet::default();
+        while let Some((a, b)) = left.pop() {
+            if a.same(b) { continue; }
+            if a.is_scalar() || b.is_scalar() { return false; }
+            let pair = (a.addr(), b.addr());
+            if equal.contains(&pair) || !met.insert(pair) { continue; }
+            let same = if let (Some((_, xs, p)), Some((_, ys, q))) = (a.ctor_parts(), b.ctor_parts()) {
+                left.extend(xs.iter().copied().zip(ys.iter().copied()));
+                a.header().zip(b.header()).is_some_and(|(x, y)| x.tag == y.tag) && xs.len() == ys.len() && p == q
+            } else if let (Some((_, xs)), Some((_, ys))) = (a.array_parts(), b.array_parts()) {
+                left.extend(xs.iter().copied().zip(ys.iter().copied()));
+                xs.len() == ys.len()
+            } else if let (Some((_, m, x)), Some((_, n, y))) = (a.sarray_parts(), b.sarray_parts()) {
+                m == n && x == y
+            } else if let (Some((_, x)), Some((_, y))) = (a.string_parts(), b.string_parts()) {
+                x == y
+            } else {
+                let evaluated = match (a.heap_tag(), b.heap_tag()) {
+                    (Some(THUNK), Some(THUNK)) => a.thunk_value_ref().zip(b.thunk_value_ref()),
+                    (Some(TASK), Some(TASK)) => a.task_result().zip(b.task_result()),
+                    _ => None,
+                };
+                left.extend(evaluated);
+                evaluated.is_some()
+            };
+            if !same { return false; }
         }
-        let mut budget = 1 << 20;
-        go(self, h, 256, &mut budget)
+        equal.extend(met);
+        true
     }
+
     /// Read the whole value of a nonnegative, one-word big number without allocating.
     #[cold]
     pub(crate) fn mpz_to_u64(self) -> Option<u64> {
@@ -5055,12 +5065,19 @@ impl Obj<crate::view::Str> {
             let end = len + s.len();
             buf[len..end].write_copy_of_slice(s.as_bytes());
             len = end;
-            header.length += s.chars().count();
+            header.length += if s.is_ascii() { s.len() } else { s.chars().count() };
         });
         assert_eq!(len, bytes);
         buf[len].write(0);
         header.size = len + 1;
         out
+    }
+
+    /// Build a Lean string from an ASCII byte slice without re-counting Unicode scalar values.
+    pub fn string_of_ascii(bytes: &[u8]) -> Self {
+        assert!(bytes.is_ascii(), "string_of_ascii requires ASCII bytes");
+        assert!(bytes.len() < isize::MAX as usize - std::mem::size_of::<StringHeader>());
+        Obj(alloc_string_cap(bytes, bytes.len() + 1, bytes.len()), std::marker::PhantomData)
     }
 
     /// Ensure a string is exclusive, copying it (and preserving its linearity mark) if shared.

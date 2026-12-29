@@ -36,7 +36,7 @@ leap ports a Lean component whole, from Lean's source: every branch, option and 
 
 ## Deliberate differences from stock Lean
 
-Where leap differs from stock Lean on purpose, it is for soundness or for an honest measure of work. Any other observable difference is a bug.
+Where leap differs from stock Lean on purpose, it is for soundness or for an honest measure of work. We aim to match stock Lean everywhere else too, but fix a difference first when it breaks a project or affects soundness.
 
 - **Theorems are opaque to the kernel, and projections out of indexed families are refused.** Stock Lean 4.36 and 4.37 unfold theorems in the kernel and allow projections out of single-constructor inductive types with indices. Upstream Lean has merged both changes for 4.38 ([lean4#14896](https://github.com/leanprover/lean4/pull/14896), [lean4#16595](https://github.com/leanprover/lean4/pull/16595)), and leap follows them.
 - **Published definitions are always kernel checked.** Stock Lean can skip the kernel check of a definition through `debug.skipKernelTC` or `addDeclWithoutChecking`. leap still checks every safe, total definition it publishes, so nothing unchecked enters an environment.

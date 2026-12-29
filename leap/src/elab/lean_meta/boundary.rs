@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 use crate::elab::Elab;
 use crate::elab::lean_meta::lend::Lend as _;
-use super::handles::{self, expr, level, to_expr, to_level};
+use super::handles::{self, expr, level, to_expr_closed, to_level};
 use super::{MetaHost, state, terms};
 use crate::core::Core;
 use crate::expr::{E, Expr};
@@ -840,10 +840,9 @@ fn enter_aux_decls<C: Core>(rt: &mut Rt<H<C>>, mctx: Ref<'_, lean::MetaContext>)
     Ok(before)
 }
 
-/// The engine term of Lean code's `o` (borrowed) in the current context (`in_context`).
+/// The engine term of Lean code's `o` (borrowed) in the current context (`handles::to_expr_here`).
 pub(super) fn to_expr_here<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_, lean::Expr>) -> R<Expr> {
-    let e = to_expr(&mut rt.host, o.erase())?;
-    Ok(in_context(rt, e))
+    handles::to_expr_here(&mut rt.host, o.erase())
 }
 
 
@@ -1869,7 +1868,7 @@ fn synth_instance_of<C: Core>(rt: &mut Rt<H<C>>, ty: Ref<'_, lean::Expr>, max: R
     // while keeping their fvars in `lctx` (where `ty` and metavariables may still reference them).
     let mut lean_insts: Vec<(crate::name::Name, u32)> = Vec::new();
     for inst in m.ctx.local_instances().iter() {
-        let fv = entered_try!(rt, old, to_expr(&mut rt.host, inst.fvar().erase()));
+        let fv = entered_try!(rt, old, to_expr_closed(&mut rt.host, inst.fvar().erase()));
         let cls = super::syntax::native_name_ref(&mut rt.host, inst.class_name());
         let st = rt.elab().m.st_ref();
         let E::FVar(x) = st.get(fv) else {
@@ -2523,7 +2522,7 @@ fn find_of<C: Core>(rt: &mut Rt<H<C>>, p: Ref<'_>, e: Ref<'_, lean::Expr>, ext: 
         }
         return terms::find(rt, e, p, ext);
     }
-    let e_native = to_expr(&mut rt.host, e.erase())?;
+    let e_native = to_expr_closed(&mut rt.host, e.erase())?;
     if let Some(pred) = fast_pred {
         let bit = 1u16 << (pred as u8);
         let shared = e.is_shared();
@@ -2744,6 +2743,85 @@ fn hand_mvar_errors<C: Core>(rt: &mut Rt<H<C>>, mark: &crate::elab::mvar_errors:
     }
     let (objs, pairs) = (Obj::array_of(objs.into_iter()), Obj::array_of(pairs.into_iter()));
     tsref.take_with(rt, |rt, state| Ok((lean_rt::calls::add_mvar_error_infos(rt, state, objs.borrow(), pairs.borrow())?, ())))
+}
+
+/// Snapshot native pending metavariable IDs before a native `TermElabM` call so newly registered
+/// typeclass metavariables can be mirrored into Lean's `Term.State`.
+fn snapshot_pending<C: Core>(rt: &Rt<H<C>>) -> rustc_hash::FxHashSet<u32> {
+    rt.host.elab_ref().pending.iter().copied().collect()
+}
+
+/// Unassigned, declared native `SynthKind::TypeClass` metavariables in `elab.pending` (oldest first),
+/// excluding IDs in `excluded`.
+fn pending_typeclasses<C: Core>(
+    rt: &mut Rt<H<C>>,
+    excluded: &rustc_hash::FxHashSet<u32>,
+) -> Vec<(u32, crate::syntax::Syntax, Option<Obj>)> {
+    let e = rt.elab();
+    let mut out = Vec::new();
+    for &id in &e.pending {
+        if excluded.contains(&id) {
+            continue;
+        }
+        if e.m.is_assigned(id) || !e.m.mdecl(id).declared() {
+            continue;
+        }
+        if let Some(crate::elab::SynthKind::TypeClass { note }) = e.synth.get(&id) {
+            let stx = e.synth_refs.get(&id).cloned().unwrap_or_else(crate::syntax::Syntax::missing);
+            let extra = match note {
+                Some(crate::meta::InstanceNote::Lean(obj)) => Some(obj.clone()),
+                _ => None,
+            };
+            out.push((id, stx, extra));
+        }
+    }
+    out
+}
+
+/// Mirror native pending typeclass metavariables into Lean's `Term.State.syntheticMVars` and
+/// `pendingMVars` (LIFO, matching `Term.registerSyntheticMVar`). When `after_take` is `false`,
+/// entries already in `syntheticMVars` are skipped; when `after_take` is `true` (after
+/// `Leap.takePending` cleared `pendingMVars`), all remaining entries are pushed back onto
+/// `pendingMVars` and inserted into `syntheticMVars` only if absent.
+fn hand_pending_typeclasses<C: Core>(
+    rt: &mut Rt<H<C>>,
+    entries: &[(u32, crate::syntax::Syntax, Option<Obj>)],
+    tsref: Ref<'_, StRef<lean::TermState>>,
+    after_take: bool,
+) -> R<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut prepared: Vec<(Obj<lean::MVarId>, Obj<lean::Syntax>, Obj<Opt<Any>>)> = Vec::with_capacity(entries.len());
+    for (id, stx, extra) in entries {
+        let mvar_id = handles::mvar_name(&mut rt.host, *id);
+        let l_stx = super::syntax::to_lean_owned(&mut rt.host, stx);
+        let l_extra = match extra {
+            Some(obj) => Obj::some(obj.clone()),
+            None => Obj::none(),
+        };
+        prepared.push((mvar_id, l_stx, l_extra));
+    }
+    tsref.take_with(rt, |_rt, state| {
+        let mut st = state.into_mut();
+        let mut synth = st.replace_synthetic_m_vars(Obj::<lean::TreeImpl<lean::MVarId, Any>>::leaf());
+        let mut pending = st.replace_pending_m_vars(Obj::<lean_rt::view::List<lean::MVarId>>::list_of(std::iter::empty()));
+        for (mvar_id, l_stx, l_extra) in prepared {
+            let exists = super::terms::name_tree_value(synth.borrow(), mvar_id.borrow()).is_some();
+            if !after_take && exists {
+                continue;
+            }
+            if !exists {
+                let kind = Obj::ctor::<1>(0, [l_extra.erase()], 0);
+                let decl = Obj::ctor::<2>(0, [l_stx.erase(), kind], 0);
+                synth = super::terms::name_tree_insert(synth, mvar_id.clone(), decl)?;
+            }
+            pending = Obj::<lean_rt::view::List<lean::MVarId>>::cons(mvar_id, pending);
+        }
+        st.set_synthetic_m_vars(synth);
+        st.set_pending_m_vars(pending);
+        Ok((st.into_obj(), ()))
+    })
 }
 
 /// Where the native elaborator's realizations stood when a Lean caller's term elaboration began: its constants and
@@ -3186,7 +3264,7 @@ fn elab_command_of<C: Core>(rt: &mut Rt<H<C>>, syntax: Ref<'_, lean::Syntax>, cc
     state::resume_command(rt, outer);
     // The scopes the elaborator leaves are the caller's.
     let scopes = super::scopes::all(rt);
-    super::scopes::leave_state(rt, csref, caller_scopes, scopes.as_ref().ok());
+    super::scopes::leave_state(rt, csref, caller_scopes);
     rt.elab().resume_declaration(outer_declaration);
     let (scopes, set) = match scopes {
         Ok(l) => (Ok(()), Some(l)),
@@ -3241,6 +3319,7 @@ fn forwarded_command<C: Core>(rt: &mut Rt<H<C>>, _syntax: Ref<'_, lean::Syntax>,
     if let Err(e) = super::scopes::set_native(rt, state.borrow().scopes())? {
         return Ok(Err(e));
     }
+    super::scopes::follow(rt, env.borrow());
     drop(state);
     let opts = command_options(rt, csref)?;
     let consts0 = rt.elab().effects.consts.len();
@@ -3381,7 +3460,7 @@ fn enter_auto_bound<C: Core>(rt: &mut Rt<H<C>>, tctx: Ref<'_, lean::TermContext>
         Some(ctx) => {
             let mut xs = Vec::new();
             state::pa_elems(ctx.bound_variables(), &mut xs);
-            Some(xs.into_iter().map(|x| to_expr(&mut rt.host, x.erase())).collect::<R<Vec<_>>>()?)
+            Some(xs.into_iter().map(|x| to_expr_here(rt, x)).collect::<R<Vec<_>>>()?)
         }
     };
     Ok(std::mem::replace(&mut rt.elab().auto_bound, bound))
@@ -3414,7 +3493,7 @@ fn elab_term_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, expected
     let stx = entered_try!(rt, old, super::syntax::of_lean(&mut rt.host, stx.erase()));
     let expected = match expected.get() {
         None => None,
-        Some(x) => Some(entered_try!(rt, old, to_expr(&mut rt.host, x.erase()))),
+        Some(x) => Some(entered_try!(rt, old, to_expr_here(rt, x))),
     };
     // `Term.Context.mayPostpone` and `holesAsSyntheticOpaque`: the caller's, as Lean's `elabTerm` runs under them.
     let (may_postpone, holes_opaque) = (t.tctx.may_postpone(), t.tctx.holes_as_synthetic_opaque());
@@ -3432,6 +3511,7 @@ fn elab_term_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, expected
     let errors0 = rt.elab().mvar_errors.mark();
     let realized0 = realization_marks(rt);
     let let_recs0 = rt.elab().let_recs_to_lift.len();
+    let pending0 = snapshot_pending(rt);
     let r = super::term_reader::with_caller(rt, t.tctx, t.m.cctx, |rt|
         with_error_recovery(rt, t.tctx, |rt| with_term_levels(rt, t.tsref, |rt|
             super::traces::with_core_traces(rt, t.m.csref, |rt|
@@ -3484,10 +3564,15 @@ fn elab_term_of<C: Core>(rt: &mut Rt<H<C>>, stx: Ref<'_, lean::Syntax>, expected
         roots.extend([l.ty, l.val, mvar]);
         state::local_roots(&rt.elab().m, l.lctx, |term| roots.push(term));
     }
+    let pending_tc = pending_typeclasses(rt, &pending0);
+    for &(id, _, _) in &pending_tc {
+        roots.push(rt.elab().m.st().mvar(id));
+    }
     let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
     hand_realizations(rt, realized0, t.m.csref)?;
     hand_mvar_errors(rt, &errors0, t.tsref)?;
+    hand_pending_typeclasses(rt, &pending_tc, t.tsref, false)?;
     if !let_recs.is_empty() {
         let registered = hand_let_recs(rt, let_recs, t)?;
         if let lean::EstOutView::Error(e) = registered.borrow().view() {
@@ -3543,7 +3628,7 @@ fn term_callback_body<C: Core>(rt: &mut Rt<H<C>>, expected: Ref<'_, Opt<lean::Ex
     let old = t.enter(rt)?;
     let expected = match expected.get() {
         None => None,
-        Some(x) => Some(entered_try!(rt, old, to_expr(&mut rt.host, x.erase()))),
+        Some(x) => Some(entered_try!(rt, old, to_expr_here(rt, x))),
     };
     let may_postpone = t.tctx.may_postpone();
     let aux0 = entered_try!(rt, old, enter_aux_decls(rt, t.m.ctx));
@@ -3556,6 +3641,7 @@ fn term_callback_body<C: Core>(rt: &mut Rt<H<C>>, expected: Ref<'_, Opt<lean::Ex
     let trees0 = info_mark(rt);
     let errors0 = rt.elab().mvar_errors.mark();
     let realized0 = realization_marks(rt);
+    let pending0 = snapshot_pending(rt);
     let r = super::term_reader::with_caller(rt, t.tctx, t.m.cctx, |rt| with_error_recovery(rt, t.tctx, |rt| with_term_levels(rt, t.tsref, |rt|
         super::options::with_core_rt(rt, t.m.cctx, t.m.csref, |rt| call(rt, expected))))).and_then(|r| r);
     std::rc::Rc::make_mut(&mut rt.elab().aux_rec_decls).truncate(aux0);
@@ -3563,10 +3649,16 @@ fn term_callback_body<C: Core>(rt: &mut Rt<H<C>>, expected: Ref<'_, Opt<lean::Ex
     rt.elab().may_postpone = outer;
     rt.elab().auto_bound = outer_auto;
     let r = entered_try!(rt, old, r);
-    let caller = leave(rt, old, r.as_ref().ok().copied().as_slice())?;
+    let pending_tc = pending_typeclasses(rt, &pending0);
+    let mut roots: Vec<Expr> = r.as_ref().ok().copied().into_iter().collect();
+    for &(id, _, _) in &pending_tc {
+        roots.push(rt.elab().m.st().mvar(id));
+    }
+    let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
     hand_realizations(rt, realized0, t.m.csref)?;
     hand_mvar_errors(rt, &errors0, t.tsref)?;
+    hand_pending_typeclasses(rt, &pending_tc, t.tsref, false)?;
     match r {
         Ok(e) => Ok(Obj::<IoResult<lean::Expr>>::ok(lean_expr(&mut rt.host, e))),
         Err(e) => caller.ex_result(rt, e),
@@ -3591,7 +3683,12 @@ fn synthesize_of<C: Core>(
     };
     let old = t.enter(rt)?;
     let outer_ignore = enter_ignore_tc_failures(rt, t.tctx);
-    let r = super::register_pending(rt, pending);
+    let mut pending0 = snapshot_pending(rt);
+    let r = super::register_pending(rt, pending).map(|taken| {
+        for id in taken {
+            pending0.remove(&id);
+        }
+    });
     drop(out);
     let trees0 = info_mark(rt);
     let r = r.and_then(|()| super::term_reader::with_caller(rt, t.tctx, t.m.cctx, |rt| with_error_recovery(rt, t.tctx, |rt|
@@ -3599,8 +3696,11 @@ fn synthesize_of<C: Core>(
     let r = r.and_then(|r| commit_command_aux(rt, t.m.cctx, t.m.csref).map(|k| r.and_then(|x| k.map(|()| x))));
     rt.elab().ignore_tc_failures = outer_ignore;
     let r = entered_try!(rt, old, r);
-    let caller = leave(rt, old, &[])?;
+    let pending_tc = pending_typeclasses(rt, &pending0);
+    let roots: Vec<Expr> = pending_tc.iter().map(|&(id, _, _)| rt.elab().m.st().mvar(id)).collect();
+    let caller = leave(rt, old, &roots)?;
     hand_info_trees(rt, trees0, t.m)?;
+    hand_pending_typeclasses(rt, &pending_tc, t.tsref, true)?;
     match r {
         Ok(value) => Ok(Obj::<IoResult<Any>>::ok(Obj::scalar(value))),
         Err(e) => caller.ex_result(rt, e),
@@ -5090,7 +5190,7 @@ mod expression_tests {
                 });
                 // A handle to a from the first context is also a valid Lean term in the second.
                 state::to_ctx_typed(rt, vars[0].borrow()).unwrap();
-                let original = to_expr(&mut rt.host, var.borrow().erase()).unwrap();
+                let original = to_expr_closed(&mut rt.host, var.borrow().erase()).unwrap();
                 let handle = lean_expr(&mut rt.host, original);
                 assert!(handle.borrow().is_external());
                 // LocalDecl.setNondep changes a while retaining both dependents by pointer.
@@ -5133,7 +5233,7 @@ mod expression_tests {
                     }
                     // Types and let values both refer to the current declaration of a.
                     let c = state::to_ctx_typed(rt, ctx.borrow().lctx()).unwrap();
-                    let xv = to_expr(&mut rt.host, xvar.borrow().erase()).unwrap();
+                    let xv = to_expr_closed(&mut rt.host, xvar.borrow().erase()).unwrap();
                     let xv = rt.elab().m.fvars_in_context(c, xv);
                     let a = rt.elab().m.fvars_in_context(c, original);
                     let idx = rt.elab().m.fvar_id(xv);
@@ -5620,7 +5720,7 @@ mod expression_tests {
                 }
                 let mut invalid = Obj::ctor(tags::BVAR as u8, [Obj::scalar(wide)], 8);
                 invalid.set_scalar_field::<u64>(1, 0, 1 << 44);
-                assert!(matches!(handles::to_expr(&mut rt.host, invalid.borrow()), Err(Trap(message)) if message == "too many bound variables"));
+                assert!(matches!(handles::to_expr_closed(&mut rt.host, invalid.borrow()), Err(Trap(message)) if message == "too many bound variables"));
                 let invalid = invalid.borrow().downcast::<lean::Expr>().expect("a bound variable");
                 assert!(!terms::has_loose_bvar(rt, invalid, 0).unwrap());
                 assert!(terms::lift(rt, invalid, 0, 1).unwrap().borrow().same(invalid));

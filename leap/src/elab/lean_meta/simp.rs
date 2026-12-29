@@ -4,7 +4,7 @@
 //! that the native simp does not implement are Lean functions it calls back. A context that does not map (other
 //! methods, a configuration the native simp lacks) runs from IR, and the run log counts why.
 use crate::elab::lean_meta::lend::Lend as _;
-use super::handles::to_expr;
+use super::boundary::to_expr_here;
 use super::syntax::native_name_ref;
 use super::{MetaHost, boundary, env, state};
 use crate::core::Core;
@@ -1749,7 +1749,7 @@ fn install_mapped_theorems<C: Core>(rt: &mut Rt<H<C>>, m: &mut Mapped) -> crate:
                     rt.elab().add_local_thms(&mut m.ctx, &decls)?;
                     decls.clear();
                 }
-                let h = to_expr(&mut rt.host, proof.borrow().erase()).map_err(tr)?;
+                let h = to_expr_here(rt, proof.borrow()).map_err(tr)?;
                 // `SimpTheorem.getValue` freshens the declaration's own universes for a bare constant.
                 let proof = if levels.is_empty() && let Some(n) = rt.elab().m.st_ref().const_name(h) {
                     crate::elab::simp::LocalProof::Const(n)
@@ -1789,7 +1789,7 @@ fn native_simp<C: Core>(rt: &mut Rt<H<C>>, m: &mut Mapped, senv: &Rc<SimpEnv>, e
     rt.elab().m.opts_mut().simp_rfl_check_transparency = check_rfl;
     installed?;
     m.ctx.lean_env = Some(LeanEnv { run: senv.clone(), initial_locals: m.ctx.local.len() });
-    let e = to_expr(&mut rt.host, e.erase())
+    let e = to_expr_here(rt, e)
         .map_err(|e| crate::meta::Ex::error(format!("meta layer: {}", e.0)))?;
     rt.elab().simp_catching_runtime(&mut m.ctx, e)
 }
@@ -2204,8 +2204,11 @@ fn native_origin<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_, lean::SimpOrigin>) -> R<
     use crate::elab::simp_stats::Origin;
     Ok(match o.view() {
         SimpOriginView::Decl(d) => Origin::Decl { name: native_name_ref(&mut rt.host, d.decl_name()), post: d.post() != 0, inv: d.inv() != 0 },
-        SimpOriginView::Fvar(x) => match rt.host.hs.fvar_of.get(&NameRef(x.fvar_id())) {
-            Some(&id) => Origin::Fvar(id),
+        SimpOriginView::Fvar(x) => match rt.host.hs.fvar_of.get(&NameRef(x.fvar_id())).copied() {
+            Some(id) => {
+                let m = &rt.elab().m;
+                Origin::Fvar(m.local_fvar(m.lctx(), id).unwrap_or(id))
+            }
             None => Origin::Other(native_name_ref(&mut rt.host, x.fvar_id())),
         },
         SimpOriginView::Stx(x) => Origin::Stx { id: native_name_ref(&mut rt.host, x.id_()), stx: super::syntax::of_lean(&mut rt.host, x.ref_().erase())? },
@@ -2223,7 +2226,7 @@ impl<C: Core> Elab<C> {
         let rt = &mut meta.rt;
         let r = engine::<C, _>(callback::<C, Opt<lean::Expr>>(rt, &h.0, ctx, ty))?;
         match r.borrow().get() {
-            Some(p) => Ok(Some(engine::<C, _>(to_expr(&mut rt.host, p.erase()).map(Ok))?)),
+            Some(p) => Ok(Some(engine::<C, _>(to_expr_here(rt, p).map(Ok))?)),
             None => Ok(None),
         }
     }
@@ -2381,9 +2384,9 @@ impl<C: Core> Elab<C> {
             let r = engine::<C, _>(callback::<C, lean::MetaSimpStep>(rt, &h.h, ctx, e))?;
             let s = (|| -> R<Step> {
                 let res = |rt: &mut Rt<H<C>>, o: Ref<'_, lean::MetaSimpResult>| -> R<SRes> {
-                    let ex = to_expr(&mut rt.host, o.expr().erase())?;
+                    let ex = to_expr_here(rt, o.expr())?;
                     let proof = match o.proof().get() {
-                        Some(p) => Some(to_expr(&mut rt.host, p.erase())?),
+                        Some(p) => Some(to_expr_here(rt, p)?),
                         None => None,
                     };
                     // `SimprocEntry.try` applies `Result.addExtraArgs`, which makes a cacheable result.
@@ -2429,9 +2432,9 @@ impl<C: Core> Elab<C> {
             let r = engine::<C, _>(callback::<C, lean::MetaSimpStep>(rt, h, ctx, e))?;
             let s = (|| -> R<Step> {
                 let res = |rt: &mut Rt<H<C>>, o: Ref<'_, lean::MetaSimpResult>| -> R<SRes> {
-                    let ex = to_expr(&mut rt.host, o.expr().erase())?;
+                    let ex = to_expr_here(rt, o.expr())?;
                     let proof = match o.proof().get() {
-                        Some(p) => Some(to_expr(&mut rt.host, p.erase())?),
+                        Some(p) => Some(to_expr_here(rt, p)?),
                         None => None,
                     };
                     let mut sr = SRes::new(ex, proof);
@@ -2456,7 +2459,7 @@ impl<C: Core> Elab<C> {
 
 /// A `TransformStep` as a step without proofs.
 fn transform_step<C: Core>(rt: &mut Rt<H<C>>, r: Ref<'_, lean::TransformStep>) -> R<Step> {
-    let same = |rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>| -> R<SRes> { Ok(SRes::same(to_expr(&mut rt.host, e.erase())?)) };
+    let same = |rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>| -> R<SRes> { Ok(SRes::same(to_expr_here(rt, e)?)) };
     Ok(match r.view() {
         lean::TransformStepView::Done(d) => Step::Done(same(rt, d.e())?),
         lean::TransformStepView::Visit(v) => Step::Visit(same(rt, v.e())?),
@@ -2508,7 +2511,7 @@ fn continue_run<'a, C: Core, T>(rt: &mut Rt<H<C>>, e: Ref<'_, lean::Expr>, m: bo
     let r = super::overlay::with_core(rt, m.csref, |rt| {
         Ok(match boundary::enter_core(rt, m.cctx, m.csref) {
             Ok(reader) => {
-                let r = match to_expr(&mut rt.host, e.erase()) {
+                let r = match to_expr_here(rt, e) {
                     Ok(e) => f(rt.elab(), &mut ctx, e),
                     Err(t) => Err(crate::meta::Ex::error(format!("meta layer: {}", t.0))),
                 };

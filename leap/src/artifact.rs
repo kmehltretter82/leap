@@ -61,22 +61,53 @@ fn format_digest() -> blake3::Hash {
 /// A test checks it against [`format_digest`].
 pub const FORMAT_DIGEST: &str = "f449fa3d41b6f0a4ce6797923f11c7a1d1ff302e80a8c8a4d811bcbccef23b9e";
 
-/// The toolchain identity every kernel section of the build names and every dependency set records: its format's
-/// digest, on x86-64; on another architecture that digest with the architecture's name, so that no artifact, set or
-/// server directory (`build::dependency_cache`) of one architecture is another's, whatever they hold.
+/// Derive the toolchain identity for a format digest on `(os, arch)`.
+fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {
+    if os == "linux" {
+        if arch == "x86_64" { return *digest; }
+        let mut h = blake3::Hasher::new_derive_key("leap artifact format of an architecture");
+        h.update(digest);
+        h.update(arch.as_bytes());
+        return *h.finalize().as_bytes();
+    }
+    let mut h = blake3::Hasher::new_derive_key("leap artifact format of a platform");
+    h.update(digest);
+    h.update(os.as_bytes());
+    h.update(b"-");
+    h.update(arch.as_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// The toolchain identity every kernel section of the build names and every dependency set records: on Linux, its
+/// format's digest on x86-64 and that digest keyed with the architecture on other Linux architectures; on non-Linux
+/// platforms, keyed with `OS-ARCH` (e.g. `macos-aarch64`), so that no artifact, set or server directory
+/// (`build::dependency_cache`) of one platform is another's, whatever they hold.
 pub fn toolchain() -> Hash {
     let digest = format_digest();
-    if cfg!(target_arch = "x86_64") { return *digest.as_bytes(); }
-    let mut h = blake3::Hasher::new_derive_key("leap artifact format of an architecture");
-    h.update(digest.as_bytes());
-    h.update(std::env::consts::ARCH.as_bytes());
-    *h.finalize().as_bytes()
+    if cfg!(target_os = "linux") {
+        if cfg!(target_arch = "x86_64") { return *digest.as_bytes(); }
+        return toolchain_for(digest.as_bytes(), "linux", std::env::consts::ARCH);
+    }
+    toolchain_for(digest.as_bytes(), std::env::consts::OS, std::env::consts::ARCH)
 }
 
 #[test]
 fn the_format_digest_is_recorded() {
     let digest = format_digest().to_hex().to_string();
     assert_eq!(FORMAT_DIGEST, digest, "FORMAT changed: set FORMAT_DIGEST to {digest}");
+}
+
+#[test]
+fn toolchain_key_preserves_linux_values_and_separates_platforms() {
+    let sample = [0x42u8; 32];
+    let linux_x86_64 = toolchain_for(&sample, "linux", "x86_64");
+    let linux_aarch64 = toolchain_for(&sample, "linux", "aarch64");
+    let macos_aarch64 = toolchain_for(&sample, "macos", "aarch64");
+    // Pin both Linux values and macOS aarch64 as fixed bytes so existing caches cannot drift silently.
+    assert_eq!(hex(&linux_x86_64), "4242424242424242424242424242424242424242424242424242424242424242");
+    assert_eq!(hex(&linux_aarch64), "4f192130357ccd5d7b1f0268cb277894a040cedd7b545b86da51353f6092c9e4");
+    assert_eq!(hex(&macos_aarch64), "24b6370cd66418708f7f54df94bc784b2fb8071cec4c0c51f3e137daeebebdcd");
+    assert_eq!(toolchain(), toolchain_for(format_digest().as_bytes(), std::env::consts::OS, std::env::consts::ARCH));
 }
 
 /// Check the fixture bytes of `encoding` against [`FORMAT`].
@@ -387,16 +418,8 @@ pub fn store_refs_prehashed(dir: &Path, header: &Header, manifest: &[ImportRef<'
     let path = path(dir, &hash);
     if path.try_exists()? { return Ok(hash); }
     std::fs::create_dir_all(dir)?;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let (temp, file) = loop {
-        let i = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp = dir.join(format!(".module-{}-{i}", std::process::id()));
-        match std::fs::File::create_new(&temp) {
-            Ok(file) => break (temp, file),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
+    let temp = dir.join(format!(".module-{}", leap_sys::fs::unique_name()));
+    let file = std::fs::File::create_new(&temp)?;
     let result = write_image_prehashed(&mut io::BufWriter::with_capacity(256 << 10, file), &header, &entries, &ordered)
         .and_then(|()| std::fs::rename(&temp, path));
     if let Err(e) = result {
@@ -420,13 +443,18 @@ pub fn partial_record(cache: &Path, hash: &Hash) -> PathBuf {
 /// artifact is a prefix of its file, which the record admits wherever the prefix lies (the user's store, a build's, a
 /// dependency set's); none for an artifact the cache has no record of.
 pub fn recorded_cut(hash: &Hash) -> Result<Option<usize>, String> {
+    recorded_cut_by(hash, leap_sys::mmap::unless_limit)
+}
+
+/// [`recorded_cut`], an error of reading the record passed through `met`.
+pub fn recorded_cut_by(hash: &Hash, met: fn(io::Error) -> io::Error) -> Result<Option<usize>, String> {
     #[derive(serde::Deserialize)]
     struct Cut { cut: u64 }
     let path = partial_record(&user_cache(), hash);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {}", path.display(), met(e))),
     };
     let Cut { cut } = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     usize::try_from(cut).map(Some).map_err(|_| format!("{}: cut {cut}", path.display()))
@@ -575,6 +603,11 @@ pub fn map_immutable(file: &std::fs::File) -> io::Result<memmap2::Mmap> {
     leap_sys::mmap::map_immutable(file)
 }
 
+/// Map a file of a snapshot: an optional one for a caller that goes on without it, also at a limit.
+pub fn map_snapshot(file: &std::fs::File, is_optional: bool) -> io::Result<memmap2::Mmap> {
+    if is_optional { leap_sys::mmap::try_map_immutable(file) } else { leap_sys::mmap::map_immutable(file) }
+}
+
 /// Map a byte range of an immutable file read-only from the host page it starts in, returning `(mmap, prefix)`
 /// where `&mmap[prefix..prefix + len]` is the requested slice.
 pub fn map_immutable_range(file: &std::fs::File, offset: usize, len: usize) -> io::Result<(memmap2::Mmap, usize)> {
@@ -611,7 +644,7 @@ impl Artifact {
     /// bytes are taken as named ([`Artifact::verify`] checks them).
     pub fn map(path: &Path, hash: &Hash) -> Result<Artifact, String> {
         let fail = |e: String| format!("{}: {e}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
         advise(&map).map_err(|e| fail(e.to_string()))?;
         let (header, manifest_at, entries, header_len) = Self::read_header_of(hash, &map, &map, 0, map.len()).map_err(fail)?;
@@ -623,7 +656,7 @@ impl Artifact {
     pub fn read_origin(path: &Path) -> Result<Origin, String> {
         use std::io::Read;
         let fail = |e: String| format!("{}: {e}", path.display());
-        let mut file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let mut file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         let file_len = file.metadata().map_err(|e| fail(e.to_string()))?.len() as usize;
         let prefix_len = 16 + LEAN.len() + 8;
         let mut buf = vec![0u8; prefix_len];
@@ -650,7 +683,7 @@ impl Artifact {
     pub fn header(path: &Path, hash: &Hash) -> Result<(Header, Directory), String> {
         use std::os::unix::fs::FileExt;
         let fail = |e: String| format!("{}: {e}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         // Only the pages read: readahead around them would read the artifact's first sections into the page cache.
         lean_rt::region::try_advise_random(&file, 0, 0).map_err(|e| fail(e.to_string()))?;
         let len = file.metadata().map_err(|e| fail(e.to_string()))?.len() as usize;
@@ -677,7 +710,7 @@ impl Artifact {
     /// [`Artifact::directory`]).
     pub fn remap(path: &Path, hash: &Hash, header: &Header, directory: &Directory) -> Result<Artifact, String> {
         let fail = |e: String| format!("{}: {e}", path.display());
-        let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+        let file = std::fs::File::open(path).map_err(|e| fail(leap_sys::mmap::unless_limit(e).to_string()))?;
         let map = map_immutable(&file).map_err(|e| fail(e.to_string()))?;
         advise(&map).map_err(|e| fail(e.to_string()))?;
         directory.readable(hash, map.len()).map_err(fail)?;
@@ -1013,20 +1046,9 @@ impl Artifact {
         if needle.is_empty() {
             return Ok(false);
         }
-        Ok(self.directory.entries.iter().any(|e| contains_bytes(&self.map[e.offset..e.offset + e.len], needle)))
+        let finder = memchr::memmem::Finder::new(needle);
+        Ok(self.directory.entries.iter().any(|e| finder.find(&self.map[e.offset..e.offset + e.len]).is_some()))
     }
-}
-
-fn contains_bytes(mut haystack: &[u8], needle: &[u8]) -> bool {
-    let Some((&first, rest)) = needle.split_first() else { return false };
-    while let Some(i) = haystack.iter().position(|&b| b == first) {
-        let after = &haystack[i + 1..];
-        if after.starts_with(rest) {
-            return true;
-        }
-        haystack = after;
-    }
-    false
 }
 
 impl Directory {
@@ -1372,12 +1394,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let sections: [(Section, &[u8]); 2] = [
             (Section::Module, b"{\"module\":\"A.B\"}"),
-            (Section::Constants, b"prefix /checkout-a/Src/Foo.lean suffix"),
+            (Section::Constants, b"\xffprefix /checkout-a/Src/Foo.lean suffix\x00"),
         ];
         let hash = store(&dir, &header(), &manifest(), &sections).unwrap();
         let a = Artifact::open(&dir, &hash).unwrap();
         assert!(a.contains_bytes(b"/checkout-a/Src/Foo.lean").unwrap());
         assert!(!a.contains_bytes(b"/checkout-b/Src/Foo.lean").unwrap());
+        assert!(a.contains_bytes(b"\xffprefix").unwrap());
+        assert!(a.contains_bytes(b"suffix\x00").unwrap());
+        assert!(!a.contains_bytes(b"}\xffprefix").unwrap());
         assert!(!a.contains_bytes(b"").unwrap());
         assert!(!a.contains_bytes(b"leapmod\0").unwrap(), "must scan section bodies, not container header");
         std::fs::remove_dir_all(&dir).unwrap();

@@ -1729,7 +1729,7 @@ def withGenuineUnused (e : E) : Std.Format :=
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -1854,7 +1854,7 @@ declare_config_elab readBigConfig BigCfg
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -2333,7 +2333,7 @@ end OuterLayerTest
         .env("LEAP_NATIVE", "off")
         .env("LEAP_NO_INSTR", "1")
         .env_remove("LEAP_BUILD_CACHE")
-        .env_remove("LEAP_BUILD_ERROR_SOCKET")
+        .env_remove("LEAP_BUILD_ERROR_FD")
         .env_remove("LEAP_RUN_CACHE_DIR")
         .env_remove("LEAN_PATH")
         .env_remove("LEAP_LEAN_PATH");
@@ -2360,4 +2360,487 @@ end OuterLayerTest
             "missing `{expected}` in stock output:\n{stock_stdout}"
         );
     }
+}
+
+/// The definitions that `macro_rules`, `elab_rules`, `notation` and their like make have stock's macro scopes (#969).
+#[test]
+fn generated_syntax_definitions_have_stocks_scopes() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/generated_definition_scopes.lean"))]);
+}
+
+/// Commands that declare a helper take a quotation context for it, as stock's do (#940).
+#[test]
+fn syntax_commands_take_stocks_quotation_contexts() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/quotation_contexts_of_commands.lean"))]);
+}
+
+#[test]
+fn syntax_command_expose_attributes_match_stock() {
+    // 1. Minimal module-file repro (#1147) plus all syntax-extending commands with @[expose]/@[no_expose],
+    //    warning parity across module sections/local/options, attribute macro expansion, and error parity.
+    let minimal = r##"module
+public meta import Lean.Elab.Command
+
+@[expose] elab "#hello" : command => pure ()
+"##;
+
+    let mod_defs = r##"module
+public meta import Lean.Elab.Command
+
+private meta def secretCmd : Lean.Elab.Command.CommandElab := fun _ => pure ()
+macro "my_expose" : attr => `(attr| expose)
+
+@[expose] syntax (name := expStx) "#expStx" : command
+syntax (name := hidStx) "#hidStx" : command
+@[no_expose] syntax (name := noExpStx) "#noExpStx" : command
+@[expose] local syntax (name := locExpStx) "#locExpStx" : command
+@[no_expose] local syntax (name := locNoExpStx) "#locNoExpStx" : command
+
+@[expose] elab (name := expElab) "#expElab" : command => do
+  secretCmd (← pure Lean.Syntax.missing)
+elab (name := hidElab) "#hidElab" : command => pure ()
+@[no_expose] elab (name := noExpElab) "#noExpElab" : command => pure ()
+@[expose] local elab "#locExpElab" : command => pure ()
+@[my_expose] elab (name := macExpElab) "#macExpElab" : command => pure ()
+
+@[expose] macro (name := expMac) "#expMac" : command => `(def _m1 := 1)
+macro (name := hidMac) "#hidMac" : command => `(def _m2 := 1)
+@[no_expose] macro (name := noExpMac) "#noExpMac" : command => `(def _m3 := 1)
+@[expose] local macro "#locExpMac" : command => `(def _m4 := 1)
+
+@[expose] notation (name := expNot) "⟪" x "⟫" => x
+notation (name := hidNot) "⟨⟨" x "⟩⟩" => x
+@[no_expose] notation (name := noExpNot) "⦃" x "⦄" => x
+@[expose] local notation "⟦" x "⟧" => x
+
+@[expose] infixl:65 (name := expInf) " ⊕₁ " => Nat.add
+infixl:65 (name := hidInf) " ⊕₂ " => Nat.add
+@[no_expose] infixl:65 (name := noExpInf) " ⊕₃ " => Nat.add
+@[expose] prefix:75 (name := expPref) "♯₁" => Nat.succ
+
+@[expose] elab_rules : command | `(expStx| #expStx) => pure ()
+@[no_expose] elab_rules : command | `(hidStx| #hidStx) => pure ()
+@[expose] local elab_rules : command | `(locExpStx| #locExpStx) => pure ()
+elab_rules : command | `(noExpStx| #noExpStx) => do
+  secretCmd (← pure Lean.Syntax.missing)
+
+/--
+error: Unknown identifier `secretCmd`
+
+Note: A private declaration `secretCmd` (from the current module) exists but would need to be public to access here.
+-/
+#guard_msgs in
+@[expose] elab_rules : command | `(expStx| #expStx) => do
+  secretCmd (← pure Lean.Syntax.missing)
+
+@[expose] macro_rules | `(expStx| #expStx) => `(def _r1 := 1)
+@[no_expose] macro_rules | `(hidStx| #hidStx) => `(def _r2 := 1)
+@[expose] local macro_rules | `(locExpStx| #locExpStx) => `(def _r3 := 1)
+@[expose] macro_rules (kind := expStx) | _x => `(def _r4 := 1)
+@[no_expose] macro_rules (kind := hidStx) | _x => `(def _r5 := 1)
+@[expose] local macro_rules (kind := expStx) | _x => `(def _r6 := 1)
+
+@[expose] public meta section
+@[expose] elab (name := secExpElab) "#secExpElab" : command => pure ()
+@[no_expose] elab (name := secNoExpElab) "#secNoExpElab" : command => pure ()
+@[expose, no_expose] elab (name := secBothElab) "#secBothElab" : command => pure ()
+elab (name := secDefElab) "#secDefElab" : command => pure ()
+end
+
+@[expose] public section
+@[expose] elab "#pubSecExpElab" : command => pure ()
+@[no_expose] elab "#pubSecNoExpElab" : command => pure ()
+end
+
+set_option warn.exposeOnPrivate false in
+@[expose] local elab "#optPriv" : command => pure ()
+
+set_option warn.redundantExpose false in
+@[no_expose] elab "#optRed" : command => pure ()
+
+/-- error: Scoped attributes must be used inside namespaces -/
+#guard_msgs in
+@[scoped expose] elab "#scopedOutside" : command => pure ()
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] axiom badAx : Nat
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] theorem badThm : True := trivial
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] inductive BadInd where | mk
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+@[expose] structure BadStr where x : Nat
+
+def badTarget : Nat := 1
+
+/-- error: Cannot add attribute `[expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+attribute [expose] badTarget
+
+/-- error: Cannot add attribute `[no_expose]`: This attribute can only be added when declaring a `def` -/
+#guard_msgs in
+attribute [no_expose] badTarget
+"##;
+
+    // 2. Non-module file: @[expose]/@[no_expose] warn outside a `module` file on all syntax commands.
+    let non_module = r##"import Lean.Elab.Command
+
+@[expose] syntax (name := nmStx) "#nmStx" : command
+@[no_expose] syntax (name := nmStx2) "#nmStx2" : command
+@[expose] elab "#nmElab" : command => pure ()
+@[no_expose] elab "#nmElab2" : command => pure ()
+@[expose] macro "#nmMac" : command => `(def _nm1 := 1)
+@[expose] notation "⟪" x "⟫" => x
+@[expose] infixl:65 " ⊕₄ " => Nat.add
+@[expose] elab_rules : command | `(nmStx| #nmStx) => pure ()
+@[expose] macro_rules
+  | `(nmStx| #nmStx) => `(def _nm2 := 1)
+  | `(nmStx2| #nmStx2) => `(def _nm3 := 1)
+"##;
+
+    // 3. Consumer module checking which generated definitions actually exposed their bodies.
+    let consumer = r##"module
+public meta import CompPoly.Fields.BLS12_377
+public meta import CompPoly.Fields.BLS12_381
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  let names := [
+    `expStx, `hidStx, `noExpStx,
+    `expElab, `hidElab, `noExpElab, `macExpElab,
+    `expMac, `hidMac, `noExpMac,
+    `expNot, `hidNot, `noExpNot,
+    `expInf, `hidInf, `noExpInf, `expPref,
+    `secExpElab, `secNoExpElab, `secBothElab, `secDefElab
+  ]
+  for n in names do
+    let hasVal : Bool := match env.find? n with
+      | some (.defnInfo _) => true
+      | _ => false
+    logInfo m!"{n}={hasVal}"
+"##;
+
+    let project = check_project(&[
+        ("CompPoly.Fields.BLS12_377", minimal),
+        ("CompPoly.Fields.BLS12_381", mod_defs),
+        ("CompPoly", consumer),
+    ]);
+    check_project(&[("CompPoly", non_module)]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    for expected in [
+        "expStx=true",
+        "hidStx=false",
+        "noExpStx=false",
+        "expElab=true",
+        "hidElab=false",
+        "macExpElab=true",
+        "expMac=true",
+        "hidMac=false",
+        "expNot=true",
+        "hidNot=false",
+        "expInf=true",
+        "hidInf=false",
+        "expPref=true",
+        "secExpElab=true",
+        "secNoExpElab=false",
+        "secBothElab=false",
+        "secDefElab=true",
+    ] {
+        assert!(messages.contains(expected), "missing `{expected}` in:\n{messages}");
+    }
+}
+
+/// Leaf-kind syntax handlers (`@[term_elab ident]`, `@[macro ident]`, `macro_rules (kind := ident)`,
+/// and `expandMacro?` on leaf syntax) dispatch on Lean's `Syntax.getKind` rather than `Name::ANON`
+/// (#1164). Covers both imported/scoped handlers (as in Iris's `local stepindex`) and same-module
+/// handlers.
+#[test]
+fn leaf_syntax_kind_elaborators_and_macros_match_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/leaf_syntax_kind_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/leaf_syntax_kind_user.lean")),
+    ]);
+}
+
+/// Expressions returned from Lean frames (`run_term`, `register_pending` coercions, `simp`/`cbv`
+/// callbacks, `do` handlers, `native_decide_proof`, and `term_reader` section variables) must
+/// project aliased free variables into the active local context rather than returning stale root
+/// `FVarId`s (#1168).
+#[test]
+fn run_term_aliased_fvar_in_context_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/run_term_aliased_fvar_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/run_term_aliased_fvar_user.lean")),
+    ]);
+}
+
+/// Native `TermElabM` entries (`elabTerm`, `elabDo`, `runFixedTerm`, `synthesizeSyntheticMVars`)
+/// mirror newly registered and still-postponed typeclass metavariables into Lean's
+/// `Term.State.pendingMVars` and `syntheticMVars` so Lean term elaborators (such as Iris's
+/// `fillStepIndex`) observe them as in stock Lean (#1169).
+#[test]
+fn pending_typeclass_mvars_sync_across_elab_term_matches_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/pending_typeclass_mvars_defs.lean")),
+        ("AeneasMeta", include_str!("../fixtures/pending_typeclass_mvars_user.lean")),
+    ]);
+}
+
+/// Formatting messages logged inside rolled-back Verso docstring blocks, `withoutModifyingEnv`
+/// commands, or backtracking tactics (`LiveEnvironment::with`) must not re-select the rolled-back
+/// record layers (`DeclRanges`, `SimpThm`, etc.) onto the module's native record stores (#1204).
+#[test]
+fn verso_doc_rollback_records_match_stock() {
+    check_project(&[
+        ("Aeneas", include_str!("../fixtures/verso_doc_rollback_records.lean")),
+    ]);
+}
+
+/// Nested commands (`variable ... in cmd`, macro-expanded command sequences, and their forwarded
+/// forms under `#guard_msgs`) discard scratch metavariables before the next sibling runs so
+/// `MetavarContext.mvarCounter` matches stock Lean (#1170), without clobbering exceptions logged
+/// outside `elab_nested_command` or outer state during `liftCommandElabM`.
+#[test]
+fn nested_command_mvar_reset_matches_stock() {
+    check_project(&[(
+        "Aeneas",
+        include_str!("../fixtures/nested_command_mvar_reset.lean"),
+    )]);
+
+    // Also test non-forwarded throwing nested commands (`variable (n : Nat) in #check (n : String)`
+    // and a macro expanding to a failing `#check` over a local followed by `#my_synth`): the
+    // error message must still render local `n` cleanly and the following sibling must see `c0=2 c1=9`.
+    let non_forwarded_fail = r##"
+import Lean
+open Lean Elab Command Meta
+
+class MyBI (P : Type u)
+class MyEmbed (P1 P2 : Type u) [MyBI P1] [MyBI P2]
+inductive MyIO | in | out
+@[reducible] def mySemi (_ : MyIO) (α : Sort u) : Sort u := α
+class MyFrom (io : MyIO) {P1 : mySemi io (Type u)} {P2 : Type u} {α : outParam (Type u)}
+    [mySemi io (MyBI P1)] [MyBI P2] (M : mySemi io Nat) (φ : outParam Prop) (sel : outParam α) (x : P2) (y : outParam P1)
+
+syntax (name := my_synth) "#my_synth " term : command
+@[command_elab my_synth]
+def mySynthElab : CommandElab
+  | `(#my_synth $t) =>
+    withoutModifyingEnv <| Command.runTermElabM fun _ => Term.withDeclName `_my_synth do
+      let mc0 ← getMCtx
+      let _ ← Term.elabTerm t none
+      let mc1 ← getMCtx
+      logInfo m!"c0={mc0.mvarCounter} c1={mc1.mvarCounter}"
+  | _ => throwUnsupportedSyntax
+
+macro "pair_fail_then_synth " p1:ident p2:ident : command => `(
+  variable (n : Nat) in #check (n : String)
+  #my_synth MyFrom (P1 := $p1) .out _ _ (sorry : $p2) (sorry : $p1) _
+)
+
+variable (n : Nat) in #check (n : String)
+
+section S
+variable {P1 P2 : Type u} [MyBI P1] [MyBI P2] [MyEmbed P1 P2]
+pair_fail_then_synth P1 P2
+end S
+"##;
+    let project = fixture_failing(&[("Aeneas", non_forwarded_fail)]);
+    let out = project.0.join("out");
+    let _ = build(&project, &out, "Aeneas", &[]);
+    let messages = std::fs::read_to_string(out.join("Aeneas.messages")).unwrap();
+    assert!(
+        messages.contains("Type mismatch\n  n\nhas type\n  Nat\nbut is expected to have type\n  String"),
+        "expected intact local-n Type mismatch diagnostic in:\n{messages}"
+    );
+    assert!(
+        messages.contains("Type mismatch\n  n✝\nhas type\n  Nat\nbut is expected to have type\n  String"),
+        "expected intact macro-local Type mismatch diagnostic in:\n{messages}"
+    );
+    assert!(messages.contains("c0=2 c1=9"), "expected reset mvarCounter c0=2 c1=9 after failing sibling in:\n{messages}");
+}
+
+/// Native `deriving Ord` matches stock Lean's `Lean.Elab.Deriving.Ord` across enums, structures,
+/// proof/dependent fields, recursive/mutual/nested/empty inductives, linear construction, private
+/// constructors under `@[expose]`, and non-inductive rejection.
+#[test]
+fn deriving_ord_matches_stock() {
+    check_project(&[("CompPoly", include_str!("../fixtures/deriving_ord_native.lean"))]);
+}
+
+/// A `Prop`-valued `unsafe instance` matches stock Lean (`thmInfo`, `isUnsafe = false`), rejects
+/// an unsafe proof body like stock Lean, and serializes without the unsafe bit in `.oleap`.
+#[test]
+fn unsafe_prop_instance_matches_stock_and_oleap() {
+    let fixture = Project::temporary("unsafe_prop_instance");
+    let root = &fixture.0;
+    let (leap, home, elan) = leap_install(root);
+    let toolchain = env!("LEAN_ELAN");
+    let stock_lean = elan.join("toolchains").join(toolchain).join("bin/lean");
+    let tc_str = format!("leanprover/lean4:v{}\n", env!("LEAN_VERSION"));
+    std::fs::write(root.join("lean-toolchain"), &tc_str).unwrap();
+
+    let ok_src = "\
+import Lean
+set_option linter.defProp false
+class P : Prop where
+unsafe instance instSafe : P := ⟨⟩
+unsafe def defProp : True := trivial
+
+#eval show Lean.CoreM Unit from do
+  let env ← Lean.getEnv
+  for nm in [`instSafe, `defProp] do
+    let some c := env.find? nm | throwError \"missing\"
+    let k := match c with
+      | .axiomInfo _ => \"axiom\" | .defnInfo _ => \"defn\" | .thmInfo _ => \"thm\"
+      | .opaqueInfo _ => \"opaque\" | .quotInfo _ => \"quot\" | .inductInfo _ => \"induct\"
+      | .ctorInfo _ => \"ctor\" | .recInfo _ => \"rec\"
+    IO.println s!\"{nm}: kind={k} isUnsafe={c.isUnsafe}\"
+";
+    std::fs::write(root.join("Ok.lean"), ok_src).unwrap();
+
+    let mut stock_cmd = Command::new(&stock_lean);
+    stock_cmd
+        .current_dir(root)
+        .arg("Ok.lean")
+        .env("ELAN_HOME", &elan)
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let stock_out = run_fixture_command(&mut stock_cmd);
+    assert!(
+        stock_out.status.success(),
+        "stock lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&stock_out.stdout),
+        String::from_utf8_lossy(&stock_out.stderr)
+    );
+
+    let mut leap_cmd = Command::new(&leap);
+    leap_cmd
+        .current_dir(root)
+        .args(["lean", "Ok.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let leap_out = run_fixture_command(&mut leap_cmd);
+    assert!(
+        leap_out.status.success(),
+        "leap lean failed:\n{}\n{}",
+        String::from_utf8_lossy(&leap_out.stdout),
+        String::from_utf8_lossy(&leap_out.stderr)
+    );
+    let stock_stdout = String::from_utf8_lossy(&stock_out.stdout);
+    let leap_stdout = String::from_utf8_lossy(&leap_out.stdout);
+    assert_eq!(leap_stdout, stock_stdout, "declaration kind/isUnsafe must match stock");
+    assert!(leap_stdout.contains("instSafe: kind=thm isUnsafe=false"), "{leap_stdout}");
+    assert!(leap_stdout.contains("defProp: kind=defn isUnsafe=true"), "{leap_stdout}");
+
+    // An `unsafe instance` of a `Prop` class whose body uses an unsafe axiom must still be rejected by the kernel.
+    let bad_src = "\
+class P : Prop where
+unsafe axiom u : P
+unsafe instance instUsesUnsafe : P := u
+";
+    std::fs::write(root.join("Bad.lean"), bad_src).unwrap();
+    let mut leap_bad = Command::new(&leap);
+    leap_bad
+        .current_dir(root)
+        .args(["lean", "Bad.lean"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let bad_out = run_fixture_command(&mut leap_bad);
+    assert!(
+        !bad_out.status.success(),
+        "unsafe Prop instance referencing unsafe axiom must fail kernel check"
+    );
+
+    // Build a tiny package with `leap build` and verify the `.oleap` `Section::Constants` theorem
+    // record has bit 8 (`unsafe`) cleared.
+    let pkg = root.join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let tc_str = format!("leanprover/lean4:v{}\n", env!("LEAN_VERSION"));
+    std::fs::write(pkg.join("lean-toolchain"), &tc_str).unwrap();
+    std::fs::write(
+        pkg.join("lakefile.toml"),
+        "name = \"unsafe_prop_pkg\"\ndefaultTargets = [\"Pkg\"]\n\n[[lean_lib]]\nname = \"Pkg\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("Pkg.lean"),
+        "class P : Prop where\nunsafe instance instSafe : P := ⟨⟩\n",
+    )
+    .unwrap();
+    let mut build_cmd = Command::new(&leap);
+    build_cmd
+        .current_dir(&pkg)
+        .args(["build", "Pkg"])
+        .env("HOME", &home)
+        .env("ELAN_HOME", &elan)
+        .env("LEAP_NATIVE", "off")
+        .env("LEAP_NO_INSTR", "1")
+        .env_remove("LEAP_BUILD_CACHE")
+        .env_remove("LEAP_BUILD_ERROR_FD")
+        .env_remove("LEAP_RUN_CACHE_DIR")
+        .env_remove("LEAN_PATH")
+        .env_remove("LEAP_LEAN_PATH");
+    let build_out = run_fixture_command(&mut build_cmd);
+    assert!(
+        build_out.status.success(),
+        "leap build Pkg failed:\n{}\n{}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+
+    // Read the built `.oleap` artifact's `Section::Constants` directly and inspect every theorem record's flags.
+    let leap_dir = pkg.join(".lake/leap");
+    let mut found = None;
+    for entry in std::fs::read_dir(&leap_dir).unwrap().filter_map(Result::ok) {
+        if entry.path().join("status.jsonl").is_file() {
+            if let Some(row) = rows(&entry.path()).into_iter().find(|r| r["module"] == "Pkg") {
+                let hash_hex = row["artifact"].as_str().expect("Pkg artifact hash").to_owned();
+                found = Some((entry.path().join("artifacts"), hash_hex));
+                break;
+            }
+        }
+    }
+    let (artifacts_dir, hash_hex) = found.expect("Pkg artifact row in .lake/leap/*/status.jsonl");
+    let hash = leap_elab::artifact::of_hex(&hash_hex).expect("artifact hash hex");
+    let art = leap_elab::artifact::Artifact::open(&artifacts_dir, &hash).unwrap();
+    let sec = art.section(leap_elab::artifact::Section::Constants).unwrap();
+    let u32_at = |off: usize| u32::from_le_bytes(sec[off..off + 4].try_into().unwrap()) as usize;
+    let num_consts = u32_at(8 + 1 * 4);
+    let off_const_offsets = u32_at(8 + 20 * 4);
+    let off_const_records = u32_at(8 + 21 * 4);
+    let mut thm_count = 0usize;
+    for i in 0..num_consts {
+        let rec_off = off_const_records + u32_at(off_const_offsets + i * 4);
+        let n_lparams = u32_at(rec_off + 4);
+        let flags = u32_at(rec_off + 8 + (n_lparams + 1) * 4);
+        let kind_tag = flags & 0xff;
+        let unsafe_bit = (flags & (1 << 8)) != 0;
+        if kind_tag == 2 {
+            thm_count += 1;
+            assert!(!unsafe_bit, "theorem record {i} in Pkg .oleap unexpectedly has unsafe bit set (flags={flags:#x})");
+        }
+    }
+    assert!(thm_count >= 1, "expected at least one theorem record (instSafe) in Pkg .oleap");
 }

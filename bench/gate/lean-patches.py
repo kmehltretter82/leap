@@ -65,7 +65,8 @@ def parse_patches(text: str, base_version: str) -> list[tuple[str, int, str, int
         ver, gh, ssl = cols
         if len(ver) >= 33:
             raise ValueError(f"{PATCHES_FILE}:{lineno}: Lean version {ver!r} exceeds 32-byte .olean header slot")
-        vparts = ver.split("-", 1)[0].split(".")
+        vnumeric, vspecial = ver.split("-", 1) if "-" in ver else (ver, "")
+        vparts = vnumeric.split(".")
         if len(vparts) != 3 or vparts[0] != major or vparts[1] != minor or not vparts[2].isdigit():
             raise ValueError(f"{PATCHES_FILE}:{lineno}: {ver!r} is not a patch on Lean line {major}.{minor}")
         patch = int(vparts[2])
@@ -73,8 +74,14 @@ def parse_patches(text: str, base_version: str) -> list[tuple[str, int, str, int
             raise ValueError(f"{PATCHES_FILE}:{lineno}: invalid 40-char hex githash {gh!r}")
         if not re.fullmatch(r"0x[0-9a-fA-F]+", ssl):
             raise ValueError(f"{PATCHES_FILE}:{lineno}: invalid hex openssl_version {ssl!r}")
-        if rows and patch <= rows[-1][1]:
-            raise ValueError(f"{PATCHES_FILE}:{lineno}: patch {ver} must be strictly newer than {rows[-1][0]}")
+        if rows:
+            prev_ver, prev_patch, _, _ = rows[-1]
+            prev_special = prev_ver.split("-", 1)[1] if "-" in prev_ver else ""
+            strictly_newer = patch > prev_patch or (
+                patch == prev_patch and bool(prev_special) and (not vspecial or vspecial > prev_special)
+            )
+            if not strictly_newer:
+                raise ValueError(f"{PATCHES_FILE}:{lineno}: patch {ver} must be strictly newer than {prev_ver}")
         rows.append((ver, patch, gh, int(ssl, 16)))
     if not rows:
         raise ValueError(f"{PATCHES_FILE}: no patch rows listed")

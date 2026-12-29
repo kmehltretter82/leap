@@ -1376,6 +1376,162 @@ pub struct EffectiveImport {
     pub needs_ir_trans: bool,
 }
 
+/// What Lean finds of a module as its import reads it.
+enum Load {
+    Found,
+    /// Neither its data nor its IR, of which the import needs only this: it goes on, without what the module imports.
+    Missing,
+    /// Not its data, which ends the import.
+    Stop,
+}
+
+/// The direct imports of each module of a graph, by its number.
+trait ImportLists { fn of(&self, module: u32) -> &[Import]; }
+
+impl ImportLists for crate::shared::AppendVec<crate::shared::Shared<Vec<Import>>> {
+    fn of(&self, module: u32) -> &[Import] { &self[module as usize] }
+}
+
+impl ImportLists for Vec<Vec<Import>> {
+    fn of(&self, module: u32) -> &[Import] { &self[module as usize] }
+}
+
+/// `importModulesCore`'s `go` at a level that is the private one (`private_level`) or above the exported one
+/// (`above_exported`). `load` tells what Lean finds of each module as it reads it, given whether it needs its data or only its IR.
+/// Whether the walk came to its end.
+#[allow(clippy::too_many_arguments)]
+fn import_go<I: ImportLists>(lists: &I, from: u32, import_all: bool, is_exported: bool, needs_data: bool, needs_ir_trans: bool,
+    private_level: bool, above_exported: bool, load: &mut impl FnMut(u32, bool) -> Load, out: &mut Vec<EffectiveImport>, at: &mut [u32]) -> bool {
+    for &i in lists.of(from) {
+        let needs_data = needs_data && (i.public || import_all);
+        let import_all = private_level || import_all && i.all;
+        let is_exported = is_exported && i.public;
+        let needs_ir_trans = needs_ir_trans || needs_data && i.meta;
+        let needs_ir = needs_ir_trans || import_all || above_exported;
+        if !needs_data && !needs_ir {
+            continue;
+        }
+        let ir_phases = if import_all {
+            IrPhases::All
+        } else if needs_ir_trans {
+            IrPhases::Comptime
+        } else {
+            IrPhases::Runtime
+        };
+        let k = at[i.module as usize];
+        if k != u32::MAX {
+            let k = k as usize;
+            // Already imported: bump its flags, and its closure's when they change.
+            let e = out[k];
+            let bumped = EffectiveImport {
+                import_all: import_all || e.import_all,
+                is_exported: is_exported || e.is_exported,
+                has_data: needs_data || e.has_data,
+                needs_ir_trans: needs_ir_trans || e.needs_ir_trans,
+                ir_phases: if ir_phases == e.ir_phases { ir_phases } else { IrPhases::All },
+                ..e
+            };
+            if (bumped.import_all, bumped.is_exported, bumped.needs_ir_trans, bumped.has_data, bumped.ir_phases)
+                != (e.import_all, e.is_exported, e.needs_ir_trans, e.has_data, e.ir_phases)
+            {
+                out[k] = bumped;
+                match load(i.module, bumped.has_data) {
+                    Load::Stop => return false,
+                    Load::Missing => {}
+                    // Lean's `goRec` closes over this import's own flags, not the bumped ones.
+                    Load::Found => if !import_go(lists, i.module, import_all, is_exported, needs_data, needs_ir_trans, private_level, above_exported, load, out, at) { return false; }
+                }
+            }
+            continue;
+        }
+        let e = EffectiveImport { module: i.module, import_all, is_exported, is_meta: i.meta, ir_phases, has_data: needs_data, needs_ir_trans };
+        match load(i.module, needs_data) {
+            Load::Stop => return false,
+            Load::Missing => {}
+            // Its imports come first; Lean numbers a module after them.
+            Load::Found => if !import_go(lists, i.module, import_all, is_exported, needs_data, needs_ir_trans, private_level, above_exported, load, out, at) { return false; }
+        }
+        at[i.module as usize] = out.len() as u32;
+        out.push(e);
+    }
+    true
+}
+
+/// How much of the modules Lean imports: `OLeanLevel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum OLeanLevel { Exported, Server, Private }
+
+impl OLeanLevel {
+    /// That of a file, with or without a `module` header, whose options are the language server's or not (`Elab.inServer`).
+    pub fn of_file(is_module: bool, in_server: bool) -> OLeanLevel {
+        match (is_module, in_server) { (false, _) => Self::Private, (true, true) => Self::Server, (true, false) => Self::Exported }
+    }
+}
+
+/// What Lean has of a module where it looks for it.
+pub(crate) enum Presence {
+    Found,
+    Missing,
+    /// The module's IR without all files of its data, to read which is this error.
+    NoData(String),
+    /// Another module than leap has by this name.
+    Replaced,
+    Unknown,
+}
+
+/// Why an import doesn't come to its end.
+pub(crate) enum Broken<M> {
+    /// It needs the data of this missing module: `importModulesCore` ends at the first such one.
+    Data(M),
+    /// It needs only the IR of this missing module: `finalizeImport` ends at the first one.
+    Ir(M),
+    /// It needs the data of a module that is without all files of it, which is this error.
+    NoData(String),
+    /// It comes to this module, of which leap has only another one.
+    Replaced(M),
+    /// It comes to a module of which nothing is known.
+    Unknown,
+}
+
+/// Lean's import of `imports` (each a module, whether it is public, `import all` and `meta`) at `level`: all modules that the imports lead
+/// to. `look` gives what there is of a module, and its own imports.
+pub(crate) fn walk_imports<M: Clone + Eq + std::hash::Hash>(
+    level: OLeanLevel, imports: Vec<(M, bool, bool, bool)>, mut look: impl FnMut(&M) -> (Presence, Vec<(M, bool, bool, bool)>),
+) -> Result<Vec<M>, Broken<M>> {
+    // The root is 0.
+    let (mut modules, mut numbers): (Vec<M>, FxHashMap<M, u32>) = Default::default();
+    let (mut lists, mut presences): (Vec<Vec<Import>>, Vec<Presence>) = Default::default();
+    let mut next = Some((Presence::Found, imports));
+    while let Some((presence, imports)) = next {
+        let list = imports.into_iter().map(|(module, public, all, meta)| {
+            let number = *numbers.entry(module).or_insert_with_key(|module| { modules.push(module.clone()); modules.len() as u32 });
+            Import { module: number, public, all, meta }
+        }).collect();
+        lists.push(list);
+        presences.push(presence);
+        next = modules.get(lists.len() - 1).map(&mut look);
+    }
+    let is_missing = |m: u32| matches!(presences[m as usize], Presence::Missing);
+    let name = |m: u32| modules[m as usize - 1].clone();
+    let (mut broken, mut out, mut at) = (None, Vec::new(), vec![u32::MAX; lists.len()]);
+    import_go(&lists, 0, true, level != OLeanLevel::Private, true, false, level == OLeanLevel::Private, level != OLeanLevel::Exported, &mut |m, needs_data| {
+        match &presences[m as usize] {
+            Presence::Found => return Load::Found,
+            Presence::NoData(_) if !needs_data => return Load::Found,
+            Presence::Missing if !needs_data => return Load::Missing,
+            Presence::Missing => broken = Some(Broken::Data(name(m))),
+            Presence::NoData(error) => broken = Some(Broken::NoData(error.clone())),
+            Presence::Replaced => broken = Some(Broken::Replaced(name(m))),
+            Presence::Unknown => broken = Some(Broken::Unknown),
+        }
+        Load::Stop
+    }, &mut out, &mut at);
+    match broken.or_else(|| out.iter().map(|e| e.module).find(|&m| is_missing(m)).map(|m| Broken::Ir(name(m)))) {
+        Some(broken) => Err(broken),
+        None => Ok(modules),
+    }
+}
+
 /// How a constant of a `module` file appears in its module's exported part, which importers that do not see the
 /// module's private part see.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -1942,6 +2098,20 @@ fn decode_flat_modules(bytes: &[u8]) -> Option<FlatModules> {
 }
 
 impl Modules {
+    /// A graph of modules without their constants: [`Modules::add_module`] adds to the empty one.
+    pub(crate) fn without_constants() -> Modules {
+        Modules {
+            current: None, closures: Default::default(), headers: Default::default(), server: Default::default(),
+            by_module: Default::default(), names: vec![].into(), by_name: FxHashMap::default().into(),
+            imports: vec![].into(), is_module: vec![].into(), of_const: vec![].into(),
+            form: vec![].into(), axioms: Default::default(), adopted: FxHashMap::default().into(),
+            adopted_bits: Vec::new().into(),
+            base_lossy_until: 0,
+            lossy_stand_ins: Default::default(), adopted_exact_ty: Default::default(),
+            state_gen: next_module_id(), graph_gen: next_module_id(),
+        }
+    }
+
     /// Dependency visibility cached inside the build's binary- and input-keyed snapshot lease.
     pub(crate) fn load_cached(dir: &Path, names: &mut Names, env: &Env) -> Modules {
         Self::cached(&dir.join(VISIBILITY_CACHE), dir, names, env)
@@ -2496,58 +2666,8 @@ impl Modules {
         // Imports use dense module numbers. Index directly as edges revisit the
         // same imports and upgrade their flags in the original traversal order.
         let mut at = vec![u32::MAX; self.imports.len()];
-        self.import_go(m, true, !private_level, true, false, private_level, above_exported, &mut out, &mut at);
+        import_go(&self.imports, m, true, !private_level, true, false, private_level, above_exported, &mut |_, _| Load::Found, &mut out, &mut at);
         out
-    }
-    /// `importModulesCore`'s `go` at a level that is the private one (`private_level`) or above the exported one
-    /// (`above_exported`).
-    #[allow(clippy::too_many_arguments)]
-    fn import_go(&self, from: u32, import_all: bool, is_exported: bool, needs_data: bool, needs_ir_trans: bool,
-        private_level: bool, above_exported: bool, out: &mut Vec<EffectiveImport>, at: &mut [u32]) {
-        for &i in &self.imports[from as usize] {
-            let needs_data = needs_data && (i.public || import_all);
-            let import_all = private_level || import_all && i.all;
-            let is_exported = is_exported && i.public;
-            let needs_ir_trans = needs_ir_trans || needs_data && i.meta;
-            let needs_ir = needs_ir_trans || import_all || above_exported;
-            if !needs_data && !needs_ir {
-                continue;
-            }
-            let ir_phases = if import_all {
-                IrPhases::All
-            } else if needs_ir_trans {
-                IrPhases::Comptime
-            } else {
-                IrPhases::Runtime
-            };
-            let k = at[i.module as usize];
-            if k != u32::MAX {
-                let k = k as usize;
-                // Already imported: bump its flags, and its closure's when they change.
-                let e = out[k];
-                let bumped = EffectiveImport {
-                    import_all: import_all || e.import_all,
-                    is_exported: is_exported || e.is_exported,
-                    has_data: needs_data || e.has_data,
-                    needs_ir_trans: needs_ir_trans || e.needs_ir_trans,
-                    ir_phases: if ir_phases == e.ir_phases { ir_phases } else { IrPhases::All },
-                    ..e
-                };
-                if (bumped.import_all, bumped.is_exported, bumped.needs_ir_trans, bumped.has_data, bumped.ir_phases)
-                    != (e.import_all, e.is_exported, e.needs_ir_trans, e.has_data, e.ir_phases)
-                {
-                    out[k] = bumped;
-                    // Lean's `goRec` closes over this import's own flags, not the bumped ones.
-                    self.import_go(i.module, import_all, is_exported, needs_data, needs_ir_trans, private_level, above_exported, out, at);
-                }
-                continue;
-            }
-            let e = EffectiveImport { module: i.module, import_all, is_exported, is_meta: i.meta, ir_phases, has_data: needs_data, needs_ir_trans };
-            // Its imports come first; Lean numbers a module after them.
-            self.import_go(i.module, import_all, is_exported, needs_data, needs_ir_trans, private_level, above_exported, out, at);
-            at[i.module as usize] = out.len() as u32;
-            out.push(e);
-        }
     }
     pub fn index(&self, module: Name) -> Option<u32> {
         self.by_name.get(&module).copied()

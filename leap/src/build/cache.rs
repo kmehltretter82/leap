@@ -66,7 +66,7 @@ pub(crate) struct Lease {
 
 /// Lock `file` as `flock`'s `operation` says: shared (`LOCK_SH`) or exclusive (`LOCK_EX`), failing at once on a
 /// conflict with `LOCK_NB` instead of waiting.
-fn lock(file: &File, operation: i32) -> std::io::Result<()> {
+pub(crate) fn lock(file: &File, operation: i32) -> std::io::Result<()> {
     let shared = operation & libc::LOCK_SH != 0;
     if operation & libc::LOCK_NB != 0 {
         let taken = if shared { file.try_lock_shared() } else { file.try_lock() };
@@ -133,6 +133,22 @@ pub(crate) fn try_lock_existing_exclusive(path: &Path) -> std::io::Result<Option
     }
 }
 
+/// The file or directory at `path`, locked, when a process that ended left it behind: whoever writes one holds its lock, in
+/// whichever PID namespace. It is to be removed under the lock, since another process can take the path from then on.
+pub(crate) fn left_over(path: &Path) -> io::Result<Option<File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match File::options().read(true).custom_flags(libc::O_NOFOLLOW).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match lock(&file, libc::LOCK_EX | libc::LOCK_NB) {
+        Ok(()) => Ok(same_inode(&file, path)?.then_some(file)),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn same_inode(file: &File, path: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let fm = file.metadata()?;
@@ -141,11 +157,6 @@ pub(crate) fn same_inode(file: &File, path: &Path) -> std::io::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
-}
-
-/// Whether `pid` currently has an entry in `/proc`.
-pub(crate) fn pid_alive(pid: u32) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
 }
 
 fn process_gone(error: &std::io::Error) -> bool {
@@ -728,7 +739,7 @@ fn sweep_legacy_ws_staging_files(ws_root: &Path) {
     let _sweep_lock = ExclusiveLock::from_locked(sweep_lock);
     for (path, name) in candidates {
         let pids = staging_file_pids(&name);
-        if pids.is_empty() || pids.iter().any(|&p| pid_alive(p)) {
+        if pids.is_empty() || pids.iter().any(|&p| leap_sys::process::exists(p)) {
             continue;
         }
         if matches!(process_holds(&path), Ok(false)) {
@@ -866,10 +877,17 @@ impl SnapshotFiles {
 const MAKER_MEMORY: u64 = 8 << 30;
 
 fn maker_slot_count() -> io::Result<u64> {
-    let meminfo = fs::read_to_string("/proc/meminfo")?;
-    let total: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))
-        .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemTotal");
-    Ok(((total << 10) / MAKER_MEMORY).max(1))
+    #[cfg(target_os = "linux")]
+    {
+        let meminfo = fs::read_to_string("/proc/meminfo")?;
+        let total: u64 = meminfo.lines().find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|v| v.split_whitespace().next()?.parse().ok()).expect("MemTotal");
+        Ok(((total << 10) / MAKER_MEMORY).max(1))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok((leap_sys::memory::total_memory() / MAKER_MEMORY).max(1))
+    }
 }
 
 fn try_maker_slot(root: &Path) -> io::Result<Option<ExclusiveLock>> {
@@ -925,6 +943,12 @@ fn mapped_matches(mut line: &[u8], prefix: &[u8]) -> bool {
 
 /// Mappings and open files also protect consumers that do not acquire a lease (for directories or regular files).
 pub(crate) fn process_holds(path: &Path) -> std::io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        return leap_sys::process::process_holds_macos(path);
+    }
+    #[cfg(target_os = "linux")]
+    {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::ffi::OsStrExt;
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -960,6 +984,7 @@ pub(crate) fn process_holds(path: &Path) -> std::io::Result<bool> {
         }
     }
     Ok(false)
+    }
 }
 
 /// An opened proc fd directory can outlive its process. Iterating it then reports that the process is gone.
@@ -978,6 +1003,26 @@ fn open_files_below(fds: fs::ReadDir, path: &Path) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Remove the entry `name` of `root` that `prune` listed and found idle, with its lease file.
+fn remove_idle(root: &Path, name: &str, lease_path: &Path) -> std::io::Result<()> {
+    // A writer that finished since the entries were listed has published its transaction under the set's name.
+    match std::fs::remove_dir_all(root.join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        removed => removed?,
+    }
+    // A transaction may share its key with the published set.
+    if !name.ends_with(".tmp") {
+        std::fs::remove_file(lease_path)?;
+        // The set's writer lock goes with it unless a process holds it (or waits for it: lock_path).
+        let writer = root.join(format!("{name}.build"));
+        if let Ok(file) = open_lock(&writer) && lock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
+            let _writer = ExclusiveLock::from_locked(file);
+            std::fs::remove_file(&writer)?;
+        }
+    }
+    Ok(())
 }
 
 /// Keep at most `retention.keep` sets per project, plus any held by running processes; idle sets expire after
@@ -1022,17 +1067,7 @@ fn prune(root: &Path, current: &str, now: SystemTime, retention: Retention) -> s
     for (used, name, lease_path, _lease) in idle {
         let expired = retention.idle.is_some_and(|idle| now.duration_since(used).unwrap_or_default() >= idle);
         if expired || retained >= retention.keep || name.ends_with(".tmp") {
-            std::fs::remove_dir_all(root.join(&name))?;
-            // A transaction may share its key with the published set.
-            if !name.ends_with(".tmp") {
-                std::fs::remove_file(lease_path)?;
-                // The set's writer lock goes with it unless a process holds it (or waits for it: lock_path).
-                let writer = root.join(format!("{}.build", name));
-                if let Ok(file) = open_lock(&writer) && lock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
-                    let _writer = ExclusiveLock::from_locked(file);
-                    std::fs::remove_file(&writer)?;
-                }
-            }
+            remove_idle(root, &name, &lease_path)?;
             continue;
         }
         retained += 1;
@@ -1146,6 +1181,12 @@ pub(crate) fn dependency_set(set: &crate::artifact::Hash) -> String {
     let mut key = Key::new(b"dependency set snapshot with repeated declarations and packed unexposed defs");
     key.bytes(set);
     key.finish()
+}
+
+/// Whether the user's cache `cache` has the kernel image of the dependency set `set` (its key).
+pub(crate) fn has_kernel_image(cache: &Path, set: &crate::artifact::Hash) -> bool {
+    let key = KernelImageKeys::dependencies().key(set);
+    snapshot_complete(&cache_root(cache).join(&key), &key)
 }
 
 /// Kernel images, keyed by the dependency set they replay with a version: the binary that replays them (whose kernel
@@ -1572,6 +1613,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn prune_leaves_a_set_published_after_it_listed_the_transaction() {
+        let project = Project::new();
+        let root = &project.0;
+        let lease = root.join("made.lease");
+        drop(open_lock(&lease).unwrap());
+        // `prune` listed the transaction, which its writer has published since.
+        fs::create_dir_all(root.join("made.tmp")).unwrap();
+        fs::rename(root.join("made.tmp"), root.join("made")).unwrap();
+        remove_idle(root, "made.tmp", &lease).unwrap();
+        assert!(root.join("made").is_dir() && lease.is_file());
+        remove_idle(root, "made", &lease).unwrap();
+        assert!(!root.join("made").exists() && !lease.exists());
+    }
+
+    #[test]
     fn ws_dep_staging_cleans_abandoned_and_protects_active() {
         let project = Project::new();
         let parent = project.0.join("ws-dep-staging");
@@ -1663,11 +1719,12 @@ pub(crate) mod tests {
         assert!(SnapshotFiles::complete(&root.join("optional-new"), "optional-new").unwrap());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn exited_process_does_not_hold_open_files() {
         use std::process::{Command, Stdio};
         let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-        let fds = fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap();
+        let fds = fs::read_dir(format!("/proc/{}/fd", leap_sys::procfs::number(child.id()).unwrap())).unwrap();
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         assert!(!open_files_below(fds, Path::new("/")).unwrap());
@@ -1829,7 +1886,7 @@ pub(crate) mod tests {
         // PIDs above Linux's PID_MAX_LIMIT (4,194,304) can never collide with a live process.
         let dead_pid_a = 10_000_003u32;
         let dead_pid_b = 10_000_004u32;
-        assert!(!pid_alive(dead_pid_a) && !pid_alive(dead_pid_b));
+        assert!(!leap_sys::process::exists(dead_pid_a) && !leap_sys::process::exists(dead_pid_b));
         let legacy_double_tmp = ws_root.join(format!("ws-staging-{dead_pid_a}-1.tmp.{dead_pid_b}.tmp"));
         let legacy_img_tmp = ws_root.join(format!("ws-staging-{dead_pid_a}-2.image.{dead_pid_b}.tmp"));
         let legacy_err = ws_root.join(format!("ws-staging-{dead_pid_a}-3.err"));

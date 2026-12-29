@@ -261,10 +261,10 @@ pub fn pexts_ref<H: Host>(rt: &mut Rt<H>) -> R<Obj<StRef<Array<PersistentEnvExte
     rt.call_stub(41, ())
 }
 
-/// `Leap.runModuleInits : Lean.Environment → Lean.Options → Lean.EffectiveImport → Nat → IO Unit`
+/// `Leap.runModuleInits : Lean.Environment → Lean.Options → Lean.EffectiveImport → Nat → Bool → IO Unit`
 #[inline(always)]
-pub fn run_module_inits<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, opts: Ref<'_, Options>, mod_: Ref<'_, EffectiveImport>, mod_idx: Ref<'_, Nat>, field4: Erased) -> R<Obj<EstOut<Any, Any, Any>>> {
-    rt.call_stub(42, (env, opts, mod_, mod_idx, field4, ))
+pub fn run_module_inits<H: Host>(rt: &mut Rt<H>, env: Obj<Any>, opts: Ref<'_, Options>, mod_: Ref<'_, EffectiveImport>, mod_idx: Ref<'_, Nat>, plugin: bool, field5: Erased) -> R<Obj<EstOut<Any, Any, Any>>> {
+    rt.call_stub(42, (env, opts, mod_, mod_idx, plugin, field5, ))
 }
 
 /// `Leap.setFile : String → String → IO (Prod String Lean.FileMap)`
@@ -3579,6 +3579,24 @@ pub fn name_set_insert<H: Host>(rt: &mut Rt<H>, s: Obj<TreeImpl<Name, Any>>, n: 
     rt.call_stub(594, (s, n, ))
 }
 
+/// `IO.FS.readBinFile : System.FilePath → IO ByteArray`
+#[inline(always)]
+pub fn io_fs_read_bin_file<H: Host>(rt: &mut Rt<H>, fname: Ref<'_, Str>, field1: Erased) -> R<Obj<EstOut<Any, Any, crate::containers::ByteArray>>> {
+    rt.call_stub(595, (fname, field1, ))
+}
+
+/// `Leap.addBuiltinParser : Lean.Name → Lean.Name → Bool → Lean.Parser.Parser → Nat → List Lean.Parser.Token → Array (Lean.Parser.SyntaxNodeKindSet → Lean.Parser.SyntaxNodeKindSet) → IO Unit`
+#[inline(always)]
+pub fn add_builtin_parser<H: Host>(rt: &mut Rt<H>, cat_name: Obj<Name>, decl_name: Obj<Name>, leading: bool, p: Obj<Any>, prio: Obj<Nat>, tokens: Obj<List<Str>>, kinds: Ref<'_, Array<Any>>, field7: Erased) -> R<Obj<EstOut<Any, Any, Any>>> {
+    rt.call_stub(596, (cat_name, decl_name, leading, p, prio, tokens, kinds, field7, ))
+}
+
+/// `Leap.nativeInitOrder : Lean.Environment → Nat → Array Lean.Name → Array Lean.Name → Array Lean.Name`
+#[inline(always)]
+pub fn native_init_order<H: Host>(rt: &mut Rt<H>, env: Ref<'_, Any>, mod_idx: Ref<'_, Nat>, regular: Ref<'_, Array<Name>>, builtin: Obj<Array<Name>>) -> R<Obj<Array<Name>>> {
+    rt.call_stub(597, (env, mod_idx, regular, builtin, ))
+}
+
 /// Each function's name and signature, by its index.
 pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.nativeFixedTerm", Sig { params: &[<Obj<Nat> as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
@@ -3623,7 +3641,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.commandOptions", Sig { params: &[<Ref<'static, CommandState> as Param>::PASS], result: <Obj<Options> as Param>::PASS }),
     ("Lean.PersistentHashMap.empty", Sig { params: &[<Erased as Param>::PASS, <Erased as Param>::PASS, <Ref<'static, Any> as Param>::PASS, <Ref<'static, Any> as Param>::PASS], result: <Obj<PhmNode<Any, Any>> as Param>::PASS }),
     ("Lean.persistentEnvExtensionsRef", Sig { params: &[], result: <Obj<StRef<Array<PersistentEnvExtension<Any, Any, Any>>>> as Param>::PASS }),
-    ("Leap.runModuleInits", Sig { params: &[<Obj<Any> as Param>::PASS, <Ref<'static, Options> as Param>::PASS, <Ref<'static, EffectiveImport> as Param>::PASS, <Ref<'static, Nat> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
+    ("Leap.runModuleInits", Sig { params: &[<Obj<Any> as Param>::PASS, <Ref<'static, Options> as Param>::PASS, <Ref<'static, EffectiveImport> as Param>::PASS, <Ref<'static, Nat> as Param>::PASS, <bool as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
     ("Leap.setFile", Sig { params: &[<Obj<Str> as Param>::PASS, <Obj<Str> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Prod<Str, FileMap>>> as Param>::PASS }),
     ("Leap.setCommandPos", Sig { params: &[<Obj<Nat> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<Any> as Param>::PASS }),
     ("Leap.keyedDecls", Sig { params: &[<Obj<Any> as Param>::PASS, <Ref<'static, Nat> as Param>::PASS, <Ref<'static, Name> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Array<Name>>> as Param>::PASS }),
@@ -4176,4 +4194,7 @@ pub const CALLS: &[(&str, Sig)] = &[
     ("Leap.tagNospecialize", Sig { params: &[<Ref<'static, Array<Name>> as Param>::PASS, <Ref<'static, CoreContext> as Param>::PASS, <Ref<'static, StRef<CoreState>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
     ("Lean.Environment.getModuleIdxFor?", Sig { params: &[<Ref<'static, Any> as Param>::PASS, <Ref<'static, Name> as Param>::PASS], result: <Obj<Opt<Nat>> as Param>::PASS }),
     ("Lean.NameSet.insert", Sig { params: &[<Obj<TreeImpl<Name, Any>> as Param>::PASS, <Obj<Name> as Param>::PASS], result: <Obj<TreeImpl<Name, Any>> as Param>::PASS }),
+    ("IO.FS.readBinFile", Sig { params: &[<Ref<'static, Str> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, crate::containers::ByteArray>> as Param>::PASS }),
+    ("Leap.addBuiltinParser", Sig { params: &[<Obj<Name> as Param>::PASS, <Obj<Name> as Param>::PASS, <bool as Param>::PASS, <Obj<Any> as Param>::PASS, <Obj<Nat> as Param>::PASS, <Obj<List<Str>> as Param>::PASS, <Ref<'static, Array<Any>> as Param>::PASS, <Erased as Param>::PASS], result: <Obj<EstOut<Any, Any, Any>> as Param>::PASS }),
+    ("Leap.nativeInitOrder", Sig { params: &[<Ref<'static, Any> as Param>::PASS, <Ref<'static, Nat> as Param>::PASS, <Ref<'static, Array<Name>> as Param>::PASS, <Obj<Array<Name>> as Param>::PASS], result: <Obj<Array<Name>> as Param>::PASS }),
 ];

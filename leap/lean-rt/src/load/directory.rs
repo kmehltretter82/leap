@@ -1162,9 +1162,7 @@ impl Cache {
             extern_links: rt.extern_links.clone(),
         };
         let payload = bincode::serialize(&dir).expect("serialize imported IR directory");
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = self.path.with_extension(format!("{}.{}.tmp", std::process::id(), sequence));
+        let tmp = self.path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         let write = || -> io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
             file.write_all(self.key.as_bytes())?;
@@ -1232,7 +1230,7 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
     let hash = *hasher.finalize().as_bytes();
     let path = sidecar_path_beside(dir_path, prefix, &hash);
     if !path.exists() {
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+        let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         let write = || -> io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
             for part in parts {
@@ -1268,7 +1266,7 @@ fn map_readonly_file(path: &std::path::Path, len: u64, random: bool) -> Result<O
     // SAFETY: the file is named by its content and replaced only by rename; the mapping lives for the process.
     unsafe {
         let at = libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0);
-        if at == libc::MAP_FAILED { return Err(io::Error::last_os_error().into()); }
+        if at == libc::MAP_FAILED { return Err(leap_sys::mmap::unless_limit(io::Error::last_os_error()).into()); }
         let advice = if random { libc::MADV_RANDOM } else { libc::MADV_SEQUENTIAL };
         if libc::madvise(at, size, advice) != 0 { return Err(io::Error::last_os_error().into()); }
         Ok(Some(std::slice::from_raw_parts(at as *const u8, size)))

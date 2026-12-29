@@ -205,6 +205,8 @@ pub struct Io {
     observed_after_segments: Vec<Observed>,
     /// True while builtin static-relative `include_str` is resolving and reading its file relative to `ctx.fileName`.
     source_relative_read: bool,
+    /// Whether the running task is one of a module's linters.
+    linting: bool,
     /// When true (set by `run_main` for resolver runs like `LakeOptions`), record the exact observed values
     /// alongside paths in [`Observed::captured`] and capture regular reads / child stdout lazily.
     capture_values: bool,
@@ -251,6 +253,9 @@ pub struct Observed {
     /// Detailed read records preserving raw vs cwd-anchored paths and builtin `include_str` provenance.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub read_details: std::collections::BTreeSet<ObservedRead>,
+    /// The files that a module's linters read ([`Io::set_linting`]), as [`Self::read_details`].
+    #[serde(skip)]
+    pub linter_reads: std::collections::BTreeSet<ObservedRead>,
     /// Directories listed (`System.FilePath.readDir`).
     pub listed: std::collections::BTreeSet<std::path::PathBuf>,
     /// Paths whose metadata was read following a final symbolic link (`System.FilePath.metadata`), or not
@@ -315,6 +320,12 @@ pub struct CapturedValues {
     pub listed: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
     pub stat: std::collections::BTreeMap<std::path::PathBuf, u8>,
     pub lstat: std::collections::BTreeMap<std::path::PathBuf, u8>,
+    /// Directories made after a single metadata probe found them missing. A second
+    /// probe means the absence may also be an input to the program.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub created_after_probe: std::collections::BTreeSet<std::path::PathBuf>,
+    #[serde(skip)]
+    repeated_probe: std::collections::BTreeSet<std::path::PathBuf>,
     /// The size and modification time (nanoseconds since the epoch) that a `stat` or `lstat` of a file or link gave, or
     /// `None` when repeated ones in the same run differed.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -339,6 +350,7 @@ impl CapturedValues {
             && self.listed.is_empty()
             && self.stat.is_empty()
             && self.lstat.is_empty()
+            && self.created_after_probe.is_empty()
             && self.stat_meta.is_empty()
             && self.lstat_meta.is_empty()
             && self.real.is_empty()
@@ -359,7 +371,7 @@ impl CapturedValues {
         for (p, v) in other.read {
             if let Some(prev) = self.read.get(&p) {
                 if prev.1 != v.1 {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.read.insert(p, v);
@@ -368,25 +380,24 @@ impl CapturedValues {
         for (p, v) in other.listed {
             if let Some(prev) = self.listed.get(&p) {
                 if prev != &v {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.listed.insert(p, v);
             }
         }
+        // A creation is eligible only when no other capture saw a change to that path.
+        self.created_after_probe.retain(|p| !other.changed_paths.contains(p) && !other.repeated_probe.contains(p));
+        self.created_after_probe.extend(other.created_after_probe.into_iter()
+            .filter(|p| !self.changed_paths.contains(p) && !self.repeated_probe.contains(p)));
+        self.repeated_probe.extend(other.repeated_probe);
         for (p, v) in other.stat {
-            if let Some(&prev) = self.stat.get(&p) {
-                if prev != v {
-                    self.changed_paths.insert(p);
-                }
-            } else {
-                self.stat.insert(p, v);
-            }
+            self.record_stat(p, v);
         }
         for (p, v) in other.lstat {
             if let Some(&prev) = self.lstat.get(&p) {
                 if prev != v {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.lstat.insert(p, v);
@@ -397,7 +408,7 @@ impl CapturedValues {
         for (p, v) in other.real {
             if let Some(prev) = self.real.get(&p) {
                 if prev != &v {
-                    self.changed_paths.insert(p);
+                    self.record_change(p);
                 }
             } else {
                 self.real.insert(p, v);
@@ -420,7 +431,7 @@ impl CapturedValues {
     fn record_read(&mut self, abs: std::path::PathBuf, stamp: Option<CapturedStamp>, content: CapturedReadContent) {
         if let Some(prev) = self.read.get(&abs) {
             if prev.1 != content {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.read.insert(abs, (stamp, content));
@@ -430,7 +441,7 @@ impl CapturedValues {
     fn record_listed(&mut self, abs: std::path::PathBuf, digest: Option<String>) {
         if let Some(prev) = self.listed.get(&abs) {
             if prev != &digest {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.listed.insert(abs, digest);
@@ -439,18 +450,33 @@ impl CapturedValues {
 
     fn record_stat(&mut self, abs: std::path::PathBuf, kind: u8) {
         if let Some(&prev) = self.stat.get(&abs) {
+            if prev == 0 || kind == 0 {
+                self.repeated_probe.insert(abs.clone());
+                self.created_after_probe.remove(&abs);
+            }
             if prev != kind {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.stat.insert(abs, kind);
         }
     }
 
+    fn record_change(&mut self, abs: std::path::PathBuf) -> bool {
+        self.created_after_probe.remove(&abs);
+        self.changed_paths.insert(abs)
+    }
+
+    fn record_mkdir(&mut self, abs: std::path::PathBuf) {
+        if self.record_change(abs.clone()) && self.stat.get(&abs) == Some(&0) && !self.repeated_probe.contains(&abs) {
+            self.created_after_probe.insert(abs);
+        }
+    }
+
     fn record_lstat(&mut self, abs: std::path::PathBuf, kind: u8) {
         if let Some(&prev) = self.lstat.get(&abs) {
             if prev != kind {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.lstat.insert(abs, kind);
@@ -468,7 +494,7 @@ impl CapturedValues {
     fn record_real(&mut self, abs: std::path::PathBuf, real: Option<std::path::PathBuf>) {
         if let Some(prev) = self.real.get(&abs) {
             if prev != &real {
-                self.changed_paths.insert(abs);
+                self.record_change(abs);
             }
         } else {
             self.real.insert(abs, real);
@@ -556,11 +582,19 @@ pub(super) fn observe<H: Host>(rt: &mut Rt<H>, f: impl FnOnce(&mut Observed)) {
     rt.io.record(f);
 }
 
+/// Record the read of the file `abs`, named `raw`, by the running task.
+fn observe_read<H: Host>(rt: &mut Rt<H>, raw: std::path::PathBuf, abs: std::path::PathBuf, redirected_from: Option<std::path::PathBuf>) {
+    let read = ObservedRead { raw, abs, source_relative: rt.io.source_relative_read, redirected_from };
+    let linting = rt.io.linting;
+    observe(rt, |o| { if linting { &mut o.linter_reads } else { &mut o.read_details }.insert(read); });
+}
+
 impl Observed {
     /// Merge all observations from `other` into `self`.
     pub fn extend_from(&mut self, other: Observed) {
         self.read.extend(other.read);
         self.read_details.extend(other.read_details);
+        self.linter_reads.extend(other.linter_reads);
         self.listed.extend(other.listed);
         self.stat.extend(other.stat);
         self.lstat.extend(other.lstat);
@@ -585,6 +619,7 @@ impl Observed {
     pub fn is_empty(&self) -> bool {
         self.read.is_empty()
             && self.read_details.is_empty()
+            && self.linter_reads.is_empty()
             && self.listed.is_empty()
             && self.stat.is_empty()
             && self.lstat.is_empty()
@@ -638,7 +673,7 @@ impl Io {
     /// Lean observed the file `abs` without a record of its contents in `obs`.
     fn note_unrecorded(&self, obs: &mut Observed, abs: &std::path::Path) {
         if self.is_contained_in_redirect_target(abs) {
-            obs.captured.changed_paths.insert(lexical_abs(abs));
+            obs.captured.record_change(lexical_abs(abs));
         } else {
             obs.captured.incomplete = true;
         }
@@ -726,6 +761,7 @@ impl Io {
         self.forget_reads(|_| true);
         self.after_bucket_id = 0;
         self.source_relative_read = false;
+        self.linting = false;
         self.capture_values = capture_values;
     }
     /// Finish recording and return the observations collected before `until`.
@@ -740,6 +776,7 @@ impl Io {
         self.observed_after_rename = None;
         self.observed_after_sep = None;
         self.source_relative_read = false;
+        self.linting = false;
         self.capture_values = false;
         obs
     }
@@ -759,24 +796,11 @@ impl Io {
     pub fn set_source_relative_read(&mut self, on: bool) -> bool {
         std::mem::replace(&mut self.source_relative_read, on)
     }
-    /// Total count of recorded filesystem, environment, and process observations in the active observation bucket.
-    pub fn observed_count(&self) -> usize {
-        let bucket = if !self.observed_frozen {
-            self.observed.as_ref()
-        } else {
-            self.observed_after.as_ref()
-        };
-        bucket.map_or(0, |o| {
-            o.read.len()
-                + o.read_details.len()
-                + o.listed.len()
-                + o.stat.len()
-                + o.lstat.len()
-                + o.real.len()
-                + o.env.len()
-                + o.spawned.len()
-        })
+    /// Mark whether the running task's reads are a linter's ([`Observed::linter_reads`]), returning the previous value.
+    pub fn set_linting(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.linting, on)
     }
+    pub fn is_linting(&self) -> bool { self.linting }
     fn record(&mut self, f: impl FnOnce(&mut Observed)) {
         if !self.observed_frozen {
             if let Some(o) = &mut self.observed {
@@ -799,10 +823,6 @@ impl Io {
     /// Whether filesystem/world observations are currently being recorded.
     pub fn is_observing_active(&self) -> bool {
         !self.observed_frozen && self.observed.is_some()
-    }
-    /// Temporarily replace the primary observation bucket, returning the previous one.
-    pub fn swap_observed(&mut self, next: Option<Observed>) -> Option<Observed> {
-        std::mem::replace(&mut self.observed, next)
     }
     fn note_rename(&mut self, dst: &std::path::Path) {
         let abs = absolute_path(dst);
@@ -1166,7 +1186,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.mk (path : @&) (mode : FS.Mode) (world)`.
     pub(crate) fn handle_mk(rt, path: Ref, mode: u8, _w: Erased) -> Obj {
-        if mode != 0 { rt.check_reader_side_effect()?; }
+        if mode == 0 { rt.host.before_effect(); } else { rt.check_reader_side_effect()?; }
         use std::os::unix::ffi::OsStrExt;
         let (resolved, redirected) = fs_path!(rt, path);
         let p = match CString::new(resolved.as_os_str().as_bytes()) {
@@ -1183,12 +1203,9 @@ crate::prim! {
         if matches!(mode, 0 | 3) {
             let raw = if redirected { resolved.clone() } else { std::path::PathBuf::from(path.str()) };
             let abs = absolute_path(&resolved);
-            let source_relative = rt.io.source_relative_read;
             let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-            observe(rt, |o| {
-                o.read.insert(abs.clone());
-                o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-            });
+            observe(rt, |o| { o.read.insert(abs.clone()); });
+            observe_read(rt, raw, abs, redirected_from);
         }
         if mode != 0 {
             let abs = lexical_abs(&resolved);
@@ -1236,7 +1253,7 @@ crate::prim! {
                     let abs = absolute_path(&resolved);
                     observe(rt, |o| {
                         if !o.is_created_temp(&lex) {
-                            o.captured.changed_paths.insert(abs);
+                            o.captured.record_change(abs);
                         }
                     });
                 }
@@ -1343,7 +1360,11 @@ crate::prim! {
 }
 /// Whether `stream` is of a directory, which opens for reading like a file.
 fn is_directory(stream: &Stream) -> bool {
-    std::fs::metadata(format!("/proc/self/fd/{}", stream.fileno())).is_ok_and(|m| m.is_dir())
+    #[cfg(target_os = "macos")]
+    let path = format!("/dev/fd/{}", stream.fileno());
+    #[cfg(not(target_os = "macos"))]
+    let path = format!("/proc/self/fd/{}", stream.fileno());
+    std::fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
 /// Tell the capture of handle `h`, when it is of a large file, of an operation on it. One after the bucket that observes
@@ -1357,7 +1378,7 @@ fn on_large_read<H: Host>(rt: &mut Rt<H>, h: Ref<HandleObj>, f: impl FnOnce(&mut
 /// Lean observes the file `abs` without a record of its contents in the current bucket.
 fn unrecorded<H: Host>(rt: &mut Rt<H>, abs: &std::path::Path) {
     let redirected = rt.io.is_contained_in_redirect_target(abs);
-    observe(rt, |o| if redirected { o.captured.changed_paths.insert(lexical_abs(abs)); } else { o.captured.incomplete = true; });
+    observe(rt, |o| if redirected { o.captured.record_change(lexical_abs(abs)); } else { o.captured.incomplete = true; });
 }
 
 /// Read all bytes from `fp` (from its current position to EOF) and record their BLAKE3 digest with `stamp = None`
@@ -1414,6 +1435,7 @@ fn ensure_observed_read<H: Host>(
 crate::prim! {
     /// `IO.FS.Handle.read (h : @&) (n : USize)`: at most `n` bytes, none at the end.
     pub(crate) fn read(rt, h: Ref<HandleObj>, n: usize, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             if n == 0 {
                 return ok(byte_array(&[]));
@@ -1471,6 +1493,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.getLine (h : @&)`: the next line with its newline, empty at the end.
     pub(crate) fn get_line(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let fp = Arc::clone(fp);
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1524,6 +1547,7 @@ crate::prim! {
 crate::prim! {
     /// `IO.FS.Handle.rewind (h : @&)`.
     pub(crate) fn rewind(rt, h: Ref<HandleObj>, _w: Erased) -> Obj {
+        rt.host.before_effect();
         if let Handle::ObservedRead { stream: fp, state } = handle(h) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
             if st.failed.is_none()
@@ -1829,11 +1853,8 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     // content-hashes them (deduplicating with `Handle.mk` for `readFile`/`include_str`) and
                     // invalidates on deletion, edit, or replacement by a directory while preserving warm hits.
                     let raw = if redirected { p.clone() } else { std::path::PathBuf::from(path.str()) };
-                    let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-                    observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-                    });
+                    observe_read(rt, raw, abs, redirected_from);
                 } else {
                     observe(rt, |o| {
                         if !o.is_created_temp(&abs) {
@@ -1852,11 +1873,8 @@ fn metadata_of<H: Host>(rt: &mut Rt<H>, path: Ref, follow: bool) -> R<Obj> {
                     // absence. `symlinkMetadata` (`follow = false`) is tracked via `o.lstat` instead so a dangling
                     // symlink replacing an absent path is never conflated with `ENOENT`.
                     let raw = if redirected { p.clone() } else { std::path::PathBuf::from(path.str()) };
-                    let source_relative = rt.io.source_relative_read;
                     let redirected_from = redirected.then(|| lexical_abs(std::path::Path::new(path.str())));
-                    observe(rt, |o| {
-                        o.read_details.insert(ObservedRead { raw, abs, source_relative, redirected_from });
-                    });
+                    observe_read(rt, raw, abs, redirected_from);
                 } else {
                     observe(rt, |o| {
                         if !o.is_created_temp(&abs) {
@@ -1908,7 +1926,7 @@ crate::prim! {
             let cap_abs = absolute_path(&p);
             observe(rt, |o| {
                 if !o.is_created_temp(&abs) {
-                    o.captured.changed_paths.insert(cap_abs);
+                    o.captured.record_mkdir(cap_abs);
                 }
             });
         }
@@ -1926,7 +1944,7 @@ crate::prim! {
             let cap_abs = absolute_path(&p);
             observe(rt, |o| {
                 if !o.is_created_temp(&abs) {
-                    o.captured.changed_paths.insert(cap_abs);
+                    o.captured.record_change(cap_abs);
                 }
             });
         }
@@ -1951,10 +1969,10 @@ crate::prim! {
                 let cap_to = absolute_path(&to_p);
                 observe(rt, |o| {
                     if !o.is_created_temp(&from_abs) {
-                        o.captured.changed_paths.insert(cap_from);
+                        o.captured.record_change(cap_from);
                     }
                     if !o.is_created_temp(&to_abs) {
-                        o.captured.changed_paths.insert(cap_to);
+                        o.captured.record_change(cap_to);
                     }
                 });
             }
@@ -1983,10 +2001,10 @@ crate::prim! {
                 let cap_to = absolute_path(&to_p);
                 observe(rt, |o| {
                     if !o.is_created_temp(&from_abs) {
-                        o.captured.changed_paths.insert(cap_from);
+                        o.captured.record_change(cap_from);
                     }
                     if !o.is_created_temp(&to_abs) {
-                        o.captured.changed_paths.insert(cap_to);
+                        o.captured.record_change(cap_to);
                     }
                 });
             }
@@ -2109,7 +2127,7 @@ crate::prim! {
             let cap_link = absolute_path(&link_p);
             observe(rt, |o| {
                 if !o.is_created_temp(&link_abs) {
-                    o.captured.changed_paths.insert(cap_link);
+                    o.captured.record_change(cap_link);
                 }
             });
         }
@@ -2127,7 +2145,7 @@ crate::prim! {
             let cap_abs = absolute_path(&p);
             observe(rt, |o| {
                 if !o.is_created_temp(&abs) {
-                    o.captured.changed_paths.insert(cap_abs);
+                    o.captured.record_change(cap_abs);
                 }
             });
         }
@@ -2217,7 +2235,7 @@ crate::prim! {
             return Ok(Obj::scalar(0));
         }
         observe(rt, |o| { o.env.insert(name.str().to_owned()); });
-        let val = std::env::var_os(name.str());
+        let val = variable(name.str());
         if rt.io.is_capturing_values() {
             let key = name.str().to_owned();
             match &val {
@@ -2313,6 +2331,11 @@ const INTERNAL_CHILD_ENV_STRIP: &[&str] = &[
     "LEAP_NATIVES_CHILD_PATH",
     "LEAP_NATIVES_CHILD_NO_CACHE",
     "LEAP_NATIVES_CHILD_TOOLCHAIN",
+    "LEAP_BUILD_ERROR_FD",
+    "LEAP_KERNEL_CTRL_FD",
+    "LEAP_KERNEL_CANCEL_FD",
+    "LEAP_KERNEL_PANIC_FD",
+    "LEAP_KERNEL_PREDECESSOR_FD",
 ];
 
 fn merge_child_env_vars(
@@ -2339,11 +2362,33 @@ fn merge_child_env_vars(
     }).collect()
 }
 
-/// The environment a child starts with: the process's when `inherit` (plus any active post-freeze overrides),
+/// The changes of the process's environment that Lean code sees: a variable's value, or none for one that is not there.
+pub type EnvironmentChanges = Vec<(String, Option<String>)>;
+
+static ENVIRONMENT: std::sync::RwLock<EnvironmentChanges> = std::sync::RwLock::new(Vec::new());
+
+/// From here on Lean code, in all of the process's runtimes, sees the environment with `changes` in place of any earlier ones.
+pub fn change_environment(changes: EnvironmentChanges) {
+    *ENVIRONMENT.write().expect("no reader panics") = changes;
+}
+
+/// The environment variable `name` as Lean code sees it.
+fn variable(name: &str) -> Option<std::ffi::OsString> {
+    let changes = ENVIRONMENT.read().expect("no writer panics");
+    match changes.iter().rev().find(|(changed, _)| changed == name) {
+        Some((_, value)) => value.as_ref().map(Into::into),
+        None => std::env::var_os(name),
+    }
+}
+
+/// The environment a child starts with: the one that Lean code sees when `inherit` (plus any active post-freeze overrides),
 /// then `env`'s entries set (`some v`) or removed (`none`).
 fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec<CString> {
     use std::os::unix::ffi::OsStrExt;
+    let mut explicit = Vec::with_capacity(env.array_size());
     let base: Vec<(Vec<u8>, Vec<u8>)> = if inherit {
+        let bytes = |text: &String| text.as_bytes().to_vec();
+        explicit.extend(ENVIRONMENT.read().expect("no writer panics").iter().map(|(name, value)| (bytes(name), value.as_ref().map(bytes))));
         std::env::vars_os()
             .filter(|(k, _)| !INTERNAL_CHILD_ENV_STRIP.iter().any(|s| k == s))
             .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
@@ -2351,7 +2396,6 @@ fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec
     } else {
         Vec::new()
     };
-    let mut explicit = Vec::with_capacity(env.array_size());
     for i in 0..env.array_size() {
         let entry = env.array_get(i);
         let key = entry.field(0).str().as_bytes().to_vec();
@@ -2361,94 +2405,94 @@ fn child_env(inherit: bool, env: Ref, post_freeze: &[(Vec<u8>, Vec<u8>)]) -> Vec
     }
     merge_child_env_vars(base, if inherit { post_freeze } else { &[] }, explicit)
 }
+fn spawn_inner<H: Host>(rt: &mut Rt<H>, spawn_args: Obj) -> R<Obj> {
+    rt.check_reader_side_effect()?;
+    let sa = spawn_args.borrow();
+    if let Some(bad) = spawn_nul(sa) { return fail(embedded_nul_error(bad)); }
+    let cfg = sa.field(0);
+    let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
+    if modes[0] == leap_sys::process::Stdio::Inherit {
+        let _ = std::io::stdout().flush();
+    }
+    let c_text = |s: Ref| CString::new(s.str()).unwrap();
+    let args_arr = sa.field(2);
+    let mut argv: Vec<CString> = vec![c_text(sa.field(1))];
+    argv.extend((0..args_arr.array_size()).map(|i| c_text(args_arr.array_get(i))));
+    let cwd = sa.field(3);
+    let cwd = if cwd.is_scalar() { None } else { Some(c_text(cwd.field(0))) };
+    let inherit_env = sa.scalar_field::<u8>(5, 0) != 0;
+    let setsid = sa.scalar_field::<u8>(5, 1) != 0;
+    let all_null = modes == [leap_sys::process::Stdio::Null; 3];
+    let capture_stdout = !all_null;
+    if rt.io.is_observing() {
+        let string = |o: Ref| o.str().to_owned();
+        let vars = sa.field(4);
+        let spawn = Spawn {
+            cmd: string(sa.field(1)),
+            args: (0..args_arr.array_size()).map(|i| string(args_arr.array_get(i))).collect(),
+            cwd: cwd.as_ref().map_or_else(|| std::env::current_dir().unwrap_or_default(), |c| absolute(&String::from_utf8_lossy(c.as_bytes()))),
+            env: (0..vars.array_size()).map(|i| {
+                let entry = vars.array_get(i);
+                let value = entry.field(1);
+                (string(entry.field(0)), (!value.is_scalar()).then(|| string(value.field(0))))
+            }).collect(),
+            inherit_env,
+            capture_stdout,
+        };
+        observe(rt, |o| {
+            o.spawned.push(spawn);
+            if o.captured.taken != 0 {
+                o.captured.spawned.push(None);
+            }
+        });
+    }
+    let capture_spawn = rt.io.is_capturing_values().then(|| {
+        let bid = rt.io.active_bucket_id();
+        let mut idx = None;
+        observe(rt, |o| {
+            idx = o.spawned.len().checked_sub(1);
+        });
+        idx.map(|i| (i, bid))
+    }).flatten();
+    let env = child_env(inherit_env, sa.field(4), rt.io.active_post_freeze_child_env());
+    let spawned = match leap_sys::process::spawn(argv, env, cwd, setsid, modes) {
+        Ok(spawned) => spawned,
+        Err(e) => {
+            if let Some((idx, _)) = capture_spawn {
+                observe(rt, |o| {
+                    if let Some(slot) = o.captured.spawned.get_mut(idx) {
+                        *slot = Some((None, String::new()));
+                    }
+                });
+            }
+            return fail(spawn_error(e, sa));
+        }
+    };
+    let capture = capture_spawn.and_then(|(idx, bid)| {
+        if !all_null && spawned.ours[1].is_none() { return None; }
+        let cap = Arc::new(std::sync::Mutex::new(SpawnCapture {
+            hasher: blake3::Hasher::new(), capture_stdout, eof: all_null, read_err: false, exit_status: None,
+        }));
+        rt.io.spawn_captures.push((cap.clone(), idx, bid));
+        Some(cap)
+    });
+    let mut streams = spawned.ours.into_iter();
+    let [stdin, stdout, stderr] = [0, 1, 2].map(|fd| streams.next().unwrap().map_or_else(|| Obj::scalar(0), |st| {
+        let h = if fd == 1 && let Some(ref cap) = capture {
+            Handle::CapturedPipe { stream: Arc::new(st), cap: Arc::clone(cap) }
+        } else {
+            file_handle(st)
+        };
+        wrap(h).erase()
+    }));
+    let process = Process { child: spawned.child, capture, counted: false.into() };
+    ok(Obj::ctor(0, [stdin, stdout, stderr, Obj::external_owned_sync(Process::KIND, process)], 0))
+}
+
 crate::prim! {
     /// `IO.Process.spawn (args)`: `SpawnArgs` { stdio config; cmd, args, cwd, env; inheritEnv, setsid }.
     pub(crate) fn spawn(rt, spawn_args: Obj, _w: Erased) -> Obj {
-        rt.check_reader_side_effect()?;
-        let sa = spawn_args.borrow();
-        if let Some(bad) = spawn_nul(sa) { return fail(embedded_nul_error(bad)); }
-        let cfg = sa.field(0);
-        let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
-        if modes[0] == leap_sys::process::Stdio::Inherit {
-            let _ = std::io::stdout().flush();
-        }
-        let c_text = |s: Ref| CString::new(s.str()).unwrap();
-        let args_arr = sa.field(2);
-        let mut argv: Vec<CString> = vec![c_text(sa.field(1))];
-        argv.extend((0..args_arr.array_size()).map(|i| c_text(args_arr.array_get(i))));
-        let cwd = sa.field(3);
-        let cwd = if cwd.is_scalar() { None } else { Some(c_text(cwd.field(0))) };
-        let inherit_env = sa.scalar_field::<u8>(5, 0) != 0;
-        let setsid = sa.scalar_field::<u8>(5, 1) != 0;
-        let all_null = modes == [leap_sys::process::Stdio::Null; 3];
-        let capture_stdout = !all_null;
-        if rt.io.is_observing() {
-            let string = |o: Ref| o.str().to_owned();
-            let vars = sa.field(4);
-            let spawn = Spawn {
-                cmd: string(sa.field(1)),
-                args: (0..args_arr.array_size()).map(|i| string(args_arr.array_get(i))).collect(),
-                cwd: cwd.as_ref().map_or_else(|| std::env::current_dir().unwrap_or_default(), |c| absolute(&String::from_utf8_lossy(c.as_bytes()))),
-                env: (0..vars.array_size()).map(|i| {
-                    let entry = vars.array_get(i);
-                    let value = entry.field(1);
-                    (string(entry.field(0)), (!value.is_scalar()).then(|| string(value.field(0))))
-                }).collect(),
-                inherit_env,
-                capture_stdout,
-            };
-            observe(rt, |o| {
-                o.spawned.push(spawn);
-                if o.captured.taken != 0 {
-                    o.captured.spawned.push(None);
-                }
-            });
-        }
-        let capture_spawn = rt.io.is_capturing_values().then(|| {
-            let bid = rt.io.active_bucket_id();
-            let mut idx = None;
-            observe(rt, |o| {
-                idx = o.spawned.len().checked_sub(1);
-            });
-            idx.map(|i| (i, bid))
-        }).flatten();
-        let env = child_env(inherit_env, sa.field(4), rt.io.active_post_freeze_child_env());
-        let spawned = match leap_sys::process::spawn(argv, env, cwd, setsid, modes) {
-            Ok(spawned) => spawned,
-            Err(e) => {
-                if let Some((idx, _)) = capture_spawn {
-                    observe(rt, |o| {
-                        if let Some(slot) = o.captured.spawned.get_mut(idx) {
-                            *slot = Some((None, String::new()));
-                        }
-                    });
-                }
-                return fail(spawn_error(e, sa));
-            }
-        };
-        let capture = capture_spawn.and_then(|(idx, bid)| {
-            if !all_null && spawned.ours[1].is_none() { return None; }
-            let cap = Arc::new(std::sync::Mutex::new(SpawnCapture {
-                hasher: blake3::Hasher::new(), capture_stdout, eof: all_null, read_err: false, exit_status: None,
-            }));
-            rt.io.spawn_captures.push((cap.clone(), idx, bid));
-            Some(cap)
-        });
-        let mut streams = spawned.ours.into_iter();
-        let [stdin, stdout, stderr] = [0, 1, 2].map(|fd| streams.next().unwrap().map_or_else(|| Obj::scalar(0), |st| {
-            let h = if fd == 1 && let Some(ref cap) = capture {
-                Handle::CapturedPipe { stream: Arc::new(st), cap: Arc::clone(cap) }
-            } else {
-                file_handle(st)
-            };
-            wrap(h).erase()
-        }));
-        let process = Process {
-            child: spawned.child,
-            capture,
-            counted: false.into(),
-        };
-        ok(Obj::ctor(0, [stdin, stdout, stderr, Obj::external_owned_sync(Process::KIND, process)], 0))
+        spawn_inner(rt, spawn_args)
     }
 }
 
@@ -2541,6 +2585,166 @@ crate::prim! {
     }
 }
 
+/// Result of running a spawned child with instant exit notification, timeout, and cancellation.
+pub enum InterruptibleOutcome {
+    Exited { exit_code: u32, stdout: String, stderr: String },
+    TimedOut,
+    Cancelled,
+    SpawnFailed,
+    IoError(Obj),
+    Fallback,
+}
+
+fn drain_pipe_to_end(
+    fp: Arc<leap_sys::stdio::Stream>,
+    cap: Option<Arc<std::sync::Mutex<SpawnCapture>>>,
+) -> Result<Vec<u8>, i32> {
+    let mut out = Vec::new();
+    let mut chunk = Vec::with_capacity(65536);
+    loop {
+        chunk.clear();
+        let (eof, err) = fp.read(&mut chunk, 65536);
+        if let Some(ref c) = cap {
+            let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+            if !chunk.is_empty() {
+                g.hasher.update(&chunk);
+            }
+            if eof {
+                g.eof = true;
+            } else if chunk.is_empty() {
+                g.read_err = true;
+            }
+        }
+        if !chunk.is_empty() {
+            out.extend_from_slice(&chunk);
+        }
+        if eof {
+            return Ok(out);
+        }
+        if chunk.is_empty() {
+            return Err(err);
+        }
+    }
+}
+
+fn pipe_stream_and_cap(
+    h_obj: Ref<'_>,
+) -> Option<(Arc<leap_sys::stdio::Stream>, Option<Arc<std::sync::Mutex<SpawnCapture>>>)> {
+    let h = h_obj.external::<Handle>().map(|e| e.get())?;
+    match h {
+        Handle::File(fp) | Handle::ObservedRead { stream: fp, .. } | Handle::HashedRead { stream: fp, .. } => {
+            Some((Arc::clone(fp), None))
+        }
+        Handle::CapturedPipe { stream: fp, cap } => Some((Arc::clone(fp), Some(Arc::clone(cap)))),
+        _ => None,
+    }
+}
+
+/// Spawn `spawn_args` (whose stdio config must be `stdin=.null, stdout=.piped, stderr=.piped`) and wait
+/// for exit without sleep polling, checking `timeout` and `is_cancelled`.
+pub fn run_interruptible_process<H: Host>(
+    rt: &mut Rt<H>,
+    spawn_args: Obj,
+    timeout: std::time::Duration,
+    mut is_cancelled: impl FnMut(&mut Rt<H>) -> bool,
+) -> crate::interp::R<InterruptibleOutcome> {
+    if crate::tasks::event_callback_epoch(rt).is_some() {
+        return Ok(InterruptibleOutcome::Fallback);
+    }
+    {
+        let cfg = spawn_args.borrow().field(0);
+        let modes = [0, 1, 2].map(|k| stdio(cfg.scalar_field::<u8>(0, k)));
+        if modes != [leap_sys::process::Stdio::Null, leap_sys::process::Stdio::Piped, leap_sys::process::Stdio::Piped] {
+            return Ok(InterruptibleOutcome::Fallback);
+        }
+    }
+    let spawned = spawn_inner(rt, spawn_args)?;
+    if spawned.borrow().obj_tag() != 0 {
+        return Ok(InterruptibleOutcome::SpawnFailed);
+    }
+    let child_obj = spawned.borrow().field(0).to_owned();
+    let child_ref = child_obj.borrow();
+    let p = process(child_ref);
+    let Some((out_fp, out_cap)) = pipe_stream_and_cap(child_ref.field(1)) else {
+        let _ = p.child.kill(false);
+        let c = p.child.clone();
+        if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+            let _ = reaped(rt, p, exit);
+        }
+        return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None)));
+    };
+    let Some((err_fp, err_cap)) = pipe_stream_and_cap(child_ref.field(2)) else {
+        let _ = p.child.kill(false);
+        let c = p.child.clone();
+        if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+            let _ = reaped(rt, p, exit);
+        }
+        return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None)));
+    };
+    let out_handle = std::thread::spawn(move || drain_pipe_to_end(out_fp, out_cap));
+    let err_handle = std::thread::spawn(move || drain_pipe_to_end(err_fp, err_cap));
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if is_cancelled(rt) {
+            let _ = p.child.kill(false);
+            let c = p.child.clone();
+            if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+                let _ = reaped(rt, p, exit);
+            }
+            return Ok(InterruptibleOutcome::Cancelled);
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            let _ = p.child.kill(false);
+            let c = p.child.clone();
+            if let Ok(exit) = crate::tasks::blocking(rt, move || c.wait())? {
+                let _ = reaped(rt, p, exit);
+            }
+            return Ok(InterruptibleOutcome::TimedOut);
+        }
+        let step = (deadline - now).min(std::time::Duration::from_millis(50));
+        let c = p.child.clone();
+        if let Some(exit_res) = crate::tasks::blocking(rt, move || c.wait_timeout(step))? {
+            let exit = match exit_res {
+                Ok(exit) => exit,
+                Err(e) => return Ok(InterruptibleOutcome::IoError(io_error(e, None))),
+            };
+            let _ = reaped(rt, p, exit);
+            let out_bytes = match out_handle.join() {
+                Ok(Ok(b)) => b,
+                Ok(Err(e)) => return Ok(InterruptibleOutcome::IoError(io_error(e, None))),
+                Err(_) => return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None))),
+            };
+            let err_bytes = match err_handle.join() {
+                Ok(Ok(b)) => b,
+                Ok(Err(e)) => return Ok(InterruptibleOutcome::IoError(io_error(e, None))),
+                Err(_) => return Ok(InterruptibleOutcome::IoError(io_error(libc::EIO, None))),
+            };
+            let stdout = match String::from_utf8(out_bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return Ok(InterruptibleOutcome::IoError(Obj::ctor(
+                        18,
+                        [Obj::string("Tried to read from stream containing non UTF-8 data.")],
+                        0,
+                    )));
+                }
+            };
+            let stderr = match String::from_utf8(err_bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return Ok(InterruptibleOutcome::IoError(Obj::ctor(
+                        18,
+                        [Obj::string("Tried to read from stream containing non UTF-8 data.")],
+                        0,
+                    )));
+                }
+            };
+            return Ok(InterruptibleOutcome::Exited { exit_code: exit.code, stdout, stderr });
+        }
+    }
+}
+
 // Time and profiling.
 
 crate::prim! {
@@ -2607,6 +2811,50 @@ crate::prim! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_missing_probe_can_belong_to_mkdir() {
+        let path = std::path::PathBuf::from("/example");
+        let mut once = CapturedValues::default();
+        once.record_stat(path.clone(), 0);
+        let mut twice = once.clone();
+        twice.record_stat(path.clone(), 0);
+        twice.record_mkdir(path.clone());
+        assert!(twice.created_after_probe.is_empty());
+        let probe = once.clone();
+        once.record_mkdir(path.clone());
+        assert!(once.created_after_probe.contains(&path));
+        assert!(once.changed_paths.contains(&path));
+        let mut merged = probe.clone();
+        merged.extend_from(once.clone());
+        assert!(merged.created_after_probe.is_empty());
+        let mut present = CapturedValues::default();
+        present.record_stat(path.clone(), 2);
+        present.extend_from(once.clone());
+        assert!(present.created_after_probe.is_empty());
+        once.extend_from(probe);
+        assert!(once.created_after_probe.is_empty());
+    }
+
+    #[test]
+    fn another_mutation_disqualifies_mkdir_in_either_capture_order() {
+        let path = std::path::PathBuf::from("/example");
+        let mut created = CapturedValues::default();
+        created.record_stat(path.clone(), 0);
+        created.record_mkdir(path.clone());
+        let mut change = CapturedValues::default();
+        change.record_change(path.clone());
+        let mut merged = CapturedValues::default();
+        merged.extend_from(created.clone());
+        assert!(merged.created_after_probe.contains(&path));
+        merged.extend_from(change.clone());
+        change.extend_from(created.clone());
+        created.record_change(path.clone());
+        for capture in [created, merged, change] {
+            assert!(capture.created_after_probe.is_empty());
+            assert!(capture.changed_paths.contains(&path));
+        }
+    }
 
     #[test]
     fn children_are_reaped_without_wait_and_share_exit_status() {

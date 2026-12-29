@@ -9,6 +9,9 @@ pub struct Layout {
     pub names: Vec<String>,
     /// Each module's imports, as build-order indices with `imports.txt`'s flags (`p` public, `a` import all, `m` meta).
     pub imports: Vec<Vec<(usize, &'static str)>>,
+    /// The modules of the plugins of a module's library, whose initializers run, as build-order indices in the order in which Lean loads them, for
+    /// each module that has any. It does not import them.
+    pub plugins: rustc_hash::FxHashMap<usize, Vec<usize>>,
     /// Each project module's index in the stock export (the dependencies and a plan's modules have none: `usize::MAX`).
     pub stock: Vec<usize>,
     /// Each module's source file: a project module's, and in a plan's layout a dependency's the plan lists (the others
@@ -25,6 +28,9 @@ pub struct Layout {
     /// The project's modules that cannot be built, each with why: it imports a module that is neither a project module
     /// before it nor in the dependency set, or one of these. They are not in the layout; a build that selects one fails.
     pub unbuildable: rustc_hash::FxHashMap<String, String>,
+    /// The modules, by build-order index, of a plan that import what no package of the workspace and no toolchain has, each with the
+    /// first such import. Each fails with Lean's error on it, and what imports it is blocked.
+    pub missing: rustc_hash::FxHashMap<usize, String>,
     /// Whether each module, by build-order index, is one of a probe's modules without source ([`Layout::probe`]).
     pub sourceless: Vec<bool>,
     /// Each module's `.olean` of stock's build that is up to date for it (its plan row's `olean`), which the build
@@ -108,12 +114,12 @@ impl Layout {
         }
         let oleans = vec![None; names.len()];
         let deps_len = deps.modules.len();
-        Layout { deps: deps_len, dep_end: deps_len, names, imports, stock, files, module, unbuildable, sourceless, oleans }
+        Layout { deps: deps_len, dep_end: deps_len, names, imports, plugins: Default::default(), stock, files, module, unbuildable, missing: Default::default(), sourceless, oleans }
     }
 
     /// The layout of a build of the Lake plan `plan` over the dependency set `deps`: the set's modules in its order, then
     /// the plan's modules the set does not have in its order, an import order. A plan module imports plan modules before
-    /// it and the set's modules; one that imports anything else is unbuildable.
+    /// it and the set's modules; one that imports anything else fails ([`Layout::missing`]).
     pub fn plan(deps: &super::deps::DependencySet, plan: &super::plan::Plan) -> Layout {
         let mut names: Vec<String> = deps.names().map(String::from).collect();
         let mut imports = deps.imports();
@@ -121,7 +127,8 @@ impl Layout {
         let (mut stock, mut files, mut module, mut sourceless) = (vec![usize::MAX; n], vec![PathBuf::new(); n], vec![false; n], vec![false; n]);
         let mut oleans = vec![None; n];
         let mut index: rustc_hash::FxHashMap<&str, usize> = deps.names().enumerate().map(|(k, n)| (n, k)).collect();
-        let mut unbuildable = rustc_hash::FxHashMap::default();
+        let mut missing = rustc_hash::FxHashMap::default();
+        let mut plugins = rustc_hash::FxHashMap::default();
         // Trimmed workspace run plans omit modules already in `deps`, leaving their `files[k]` empty;
         // trimming is disabled whenever stock `.olean` conversions need set-module source paths.
         for m in &plan.modules {
@@ -141,14 +148,14 @@ impl Layout {
                     remaining.iter().copied().filter(|m| !dep_set_names.contains(m.name.as_str())).collect();
                 let root_names: rustc_hash::FxHashSet<&str> = root_mods.iter().map(|m| m.name.as_str()).collect();
                 let canonical_deps = !dep_mods.is_empty()
-                    && dep_mods.iter().all(|m| m.imports.iter().all(|i| !root_names.contains(i.module.as_str())));
+                    && dep_mods.iter().all(|m| m.dependencies().all(|d| !root_names.contains(d)));
                 if canonical_deps {
                     let dep_mods_len = dep_mods.len();
                     let dep_index: rustc_hash::FxHashMap<&str, usize> =
                         dep_mods.iter().enumerate().map(|(k, m)| (m.name.as_str(), k)).collect();
                     let order = crate::artifact::canonical_order(
                         &(0..dep_mods_len).collect::<Vec<_>>(),
-                        &|k| dep_mods[k].imports.iter().filter_map(|i| dep_index.get(i.module.as_str()).copied()).collect(),
+                        &|k| dep_mods[k].dependencies().filter_map(|d| dep_index.get(d).copied()).collect(),
                         &|k| dep_mods[k].name.clone(),
                     );
                     (true, dep_mods_len, order.into_iter().map(|k| dep_mods[k]).chain(root_mods).collect())
@@ -161,33 +168,28 @@ impl Layout {
         let mut dep_end = deps.modules.len();
         let mut dep_all_buildable = canonical_deps;
         for (pos, m) in ordered.into_iter().enumerate() {
-            let own: Result<Vec<_>, String> = m.imports.iter().map(|i| match (index.get(i.module.as_str()), unbuildable.get(&i.module)) {
-                (Some(&j), _) => Ok((j, i.flags())),
-                (None, Some(why)) => Err(format!("{} imports {}, which cannot be built: {why}", m.name, i.module)),
-                (None, None) => Err(format!("{} imports {}, which is neither a module of the workspace nor of the toolchain", m.name, i.module)),
-            }).collect();
-            match own {
-                Ok(own) => {
-                    index.insert(m.name.as_str(), names.len());
-                    names.push(m.name.clone());
-                    imports.push(own);
-                    stock.push(usize::MAX);
-                    files.push(m.file.clone());
-                    module.push(m.module);
-                    sourceless.push(false);
-                    oleans.push(m.olean.clone());
-                    if dep_all_buildable && pos < dep_mods_len {
-                        dep_end = names.len();
-                    }
-                }
-                Err(why) => {
-                    if pos < dep_mods_len { dep_all_buildable = false; }
-                    unbuildable.insert(m.name.clone(), why);
-                }
+            let own = m.imports.iter().filter_map(|i| Some((*index.get(i.module.as_str())?, i.flags()))).collect();
+            if !m.plugins.is_empty() {
+                plugins.insert(names.len(), m.plugins.iter().filter_map(|p| index.get(p.as_str()).copied()).collect());
+            }
+            if let Some(import) = m.dependencies().find(|d| !index.contains_key(d)) {
+                missing.insert(names.len(), import.to_owned());
+                if pos < dep_mods_len { dep_all_buildable = false; }
+            }
+            index.insert(m.name.as_str(), names.len());
+            names.push(m.name.clone());
+            imports.push(own);
+            stock.push(usize::MAX);
+            files.push(m.file.clone());
+            module.push(m.module);
+            sourceless.push(false);
+            oleans.push(m.olean.clone());
+            if dep_all_buildable && pos < dep_mods_len {
+                dep_end = names.len();
             }
         }
         if !dep_all_buildable { dep_end = deps.modules.len(); }
-        Layout { deps: deps.modules.len(), dep_end, names, imports, stock, files, module, unbuildable, sourceless, oleans }
+        Layout { deps: deps.modules.len(), dep_end, names, imports, plugins, stock, files, module, unbuildable: Default::default(), missing, sourceless, oleans }
     }
 
     /// Stock's visibility rows of the project's modules (the stock export's `visibility.jsonl`), by stock index, to
@@ -215,7 +217,7 @@ impl Layout {
         while let Some(k) = todo.pop() {
             if !take[k] {
                 take[k] = true;
-                todo.extend(self.imports[k].iter().map(|&(j, _)| j).filter(|&j| j >= self.deps));
+                todo.extend(self.dependencies(k).filter(|&j| j >= self.deps));
             }
         }
         take
@@ -320,6 +322,7 @@ impl Layout {
             oleans.push(self.oleans[old_k].clone());
             new_selected.push(selected[old_k]);
         }
+        let mut plugins = rustc_hash::FxHashMap::default();
         for old_k in self.deps..old_n {
             let Some(new_k) = old_to_new[old_k] else { continue };
             if !new_selected[new_k] {
@@ -334,23 +337,38 @@ impl Layout {
                 remapped.push((nj, flags));
             }
             imports[new_k] = remapped;
+            if let Some(own) = self.plugins.get(&old_k) {
+                plugins.insert(new_k, own.iter().map(|&j| old_to_new[j].filter(|&nj| nj < new_k)).collect::<Option<_>>()?);
+            }
         }
         self.names = names;
         self.imports = imports;
+        self.plugins = plugins;
         self.stock = stock;
         self.files = files;
         self.module = module;
         self.sourceless = sourceless;
         self.oleans = oleans;
+        self.missing = std::mem::take(&mut self.missing).into_iter().filter_map(|(k, import)| Some((old_to_new[k]?, import))).collect();
         *selected = new_selected;
         Some(old_to_new)
     }
 
-    /// The dependency modules the selected build imports directly, in build order.
+    /// The modules that are built before module `k`: those it imports, and its library's plugins.
+    pub fn dependencies(&self, k: usize) -> impl Iterator<Item = usize> + '_ {
+        self.imports[k].iter().map(|&(j, _)| j).chain(self.plugins.get(&k).into_iter().flatten().copied())
+    }
+
+    /// The plugins of module `k`'s library with their digests, none while `digests` has not those of one.
+    pub(super) fn plugin_digests(&self, k: usize, digests: impl Fn(usize) -> Option<super::interface::ModuleDigests>) -> Option<Vec<(&str, super::interface::ModuleDigests)>> {
+        self.plugins.get(&k).into_iter().flatten().map(|&j| Some((self.names[j].as_str(), digests(j)?))).collect()
+    }
+
+    /// The dependency modules the selected build imports directly or has as plugins, in build order.
     pub fn roots(&self, order: &[usize]) -> Vec<&str> {
         let mut is_root = vec![false; self.deps];
         for &k in order {
-            for &(j, _) in &self.imports[k] {
+            for j in self.dependencies(k) {
                 if j < self.deps {
                     is_root[j] = true;
                 }
@@ -371,7 +389,7 @@ impl Layout {
             }
         }
         while let Some(k) = stack.pop() {
-            for &(j, _) in &self.imports[k] {
+            for j in self.dependencies(k) {
                 if j < seen.len() && !seen[j] {
                     seen[j] = true;
                     stack.push(j);
@@ -401,7 +419,7 @@ impl Layout {
         let mut seen_ws = Vec::new();
         let mut stack = Vec::new();
         for &k in order {
-            for &(j, _) in &self.imports[k] {
+            for j in self.dependencies(k) {
                 if j < self.deps {
                     is_root[j] = true;
                     if j >= toolchain_len && !reaches_ext {
@@ -422,7 +440,7 @@ impl Layout {
             }
         }
         while !reaches_ext && let Some(k) = stack.pop() {
-            for &(j, _) in &self.imports[k] {
+            for j in self.dependencies(k) {
                 if j >= toolchain_len && j < self.deps {
                     if j < dep_layer_end {
                         reaches_ext = true;
@@ -442,7 +460,7 @@ impl Layout {
         let ext_len = dep_layer_end - toolchain_len;
         let mut imported_in_ext = vec![false; ext_len];
         for k in toolchain_len..dep_layer_end {
-            for &(j, _) in &self.imports[k] {
+            for j in self.dependencies(k) {
                 if j >= toolchain_len && j < dep_layer_end {
                     imported_in_ext[j - toolchain_len] = true;
                 }
@@ -491,7 +509,7 @@ mod tests {
             imports.push(imps.iter().map(|&j| (j, "")).collect());
         }
         let n = names.len();
-        Layout {
+        Layout { plugins: Default::default(),
             deps,
             dep_end: deps,
             names,
@@ -499,7 +517,7 @@ mod tests {
             stock: vec![usize::MAX; n],
             files: (0..n).map(|i| PathBuf::from(format!("m{i}.lean"))).collect(),
             module: vec![false; n],
-            unbuildable: Default::default(),
+            unbuildable: Default::default(), missing: Default::default(),
             sourceless: vec![false; n],
             oleans: vec![None; n],
         }
@@ -511,9 +529,11 @@ mod tests {
         // Sibling build has [A, B, Target] at indices [2, 3, 4].
         let mut layout = test_layout(2, &[("A", &[0]), ("B", &[2]), ("Target", &[3])]);
         let mut selected = layout.closure(&["Target".into()]);
+        layout.missing.insert(4, "Gone".into());
         let ws_entries: Vec<(u32, String)> = [(2, "Extra"), (3, "A"), (4, "B")]
             .into_iter().map(|(i, s)| (i, String::from(s))).collect();
         let remap = layout.align_to_ws_kernel(&ws_entries, &mut selected).expect("superset alignment");
+        assert_eq!(layout.missing, [(5, "Gone".into())].into_iter().collect(), "Target's");
         assert_eq!(layout.names, vec!["Dep0", "Dep1", "Extra", "A", "B", "Target"]);
         assert_eq!(selected, vec![false, false, false, true, true, true]);
         assert_eq!(layout.imports[2], vec![]);

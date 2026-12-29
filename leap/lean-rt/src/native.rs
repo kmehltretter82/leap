@@ -127,7 +127,7 @@ impl HashCache {
         for (p, (id, h)) in &self.known {
             out += &format!("{id} {} {p}\n", hex(h));
         }
-        let tmp = self.file.with_extension(format!("tmp{}", std::process::id()));
+        let tmp = self.file.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
         if std::fs::write(&tmp, out).is_ok() {
             let _ = std::fs::rename(&tmp, &self.file);
         }
@@ -278,7 +278,7 @@ fn write_resolved(path: &std::path::Path, resolved: &[Box<[u32]>]) {
         return;
     }
     let payload = bincode::serialize(resolved).expect("encode resolved slots");
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let tmp = path.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
     let mut bytes = blake3::hash(&payload).as_bytes().to_vec();
     bytes.extend(payload);
     if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, path).is_ok() {
@@ -464,23 +464,42 @@ pub fn decls_eligible<H: Host>(rt: &Rt<H>, decls: &[Ref<'_, crate::views::IrDecl
 
 /// The process's resident bytes.
 pub fn resident() -> usize {
-    std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<usize>().ok()).unwrap_or(0) * leap_sys::mmap::page_size()
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<usize>().ok()).unwrap_or(0) * leap_sys::mmap::page_size()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        leap_sys::memory::process_memory(std::process::id()).map(|m| m.rss as usize).unwrap_or(0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        0
+    }
 }
 
 /// The resident bytes of the mappings of the file `lib` (native code and data the run touched).
 pub fn mapped_resident(lib: &std::path::Path) -> usize {
-    let name = lib.canonicalize().unwrap_or(lib.to_path_buf()).display().to_string();
-    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
-    let mut ours = false;
-    let mut kb = 0;
-    for l in smaps.lines() {
-        if let Some(first) = l.split_whitespace().next() && first.contains('-') && !first.ends_with(':') {
-            ours = l.ends_with(&name);
-        } else if ours && let Some(v) = l.strip_prefix("Rss:") {
-            kb += v.trim().trim_end_matches(" kB").trim().parse::<usize>().unwrap_or(0);
+    #[cfg(target_os = "linux")]
+    {
+        let name = lib.canonicalize().unwrap_or(lib.to_path_buf()).display().to_string();
+        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap_or_default();
+        let mut ours = false;
+        let mut kb = 0;
+        for l in smaps.lines() {
+            if let Some(first) = l.split_whitespace().next() && first.contains('-') && !first.ends_with(':') {
+                ours = l.ends_with(&name);
+            } else if ours && let Some(v) = l.strip_prefix("Rss:") {
+                kb += v.trim().trim_end_matches(" kB").trim().parse::<usize>().unwrap_or(0);
+            }
         }
+        kb * 1024
     }
-    kb * 1024
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = lib;
+        0
+    }
 }
 
 /// What [`Rt::load_native`] did.

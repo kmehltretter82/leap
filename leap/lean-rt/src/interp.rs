@@ -392,11 +392,10 @@ pub(crate) struct Stack {
 impl Stack {
     pub(crate) fn new() -> Stack {
         let cap = if cfg!(miri) { 1usize << 16 } else { 1usize << 27 };
-        let flags = if cfg!(miri) {
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS
-        } else {
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE
-        };
+        #[cfg(all(target_os = "linux", not(miri)))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        #[cfg(any(not(target_os = "linux"), miri))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
         // SAFETY: anonymous private mapping of `cap * 8` bytes; checked against `MAP_FAILED` below.
         let base = unsafe { libc::mmap(std::ptr::null_mut(), cap * 8, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
         assert!(base != libc::MAP_FAILED, "reserving the interpreter's stack");
@@ -410,9 +409,13 @@ impl Stack {
     pub(crate) fn release(&mut self) {
         self.top = 0;
         if !self.base.is_null() {
+            #[cfg(all(not(miri), target_os = "macos"))]
+            let advice = libc::MADV_FREE_REUSABLE;
+            #[cfg(all(not(miri), not(target_os = "macos")))]
+            let advice = libc::MADV_DONTNEED;
             #[cfg(not(miri))]
             // SAFETY: `self.base..self.base + self.cap * 8` is our exclusive `mmap` reservation with no live frames (`top == 0`).
-            unsafe { libc::madvise(self.base as *mut libc::c_void, self.cap * 8, libc::MADV_DONTNEED) };
+            unsafe { libc::madvise(self.base as *mut libc::c_void, self.cap * 8, advice) };
         }
     }
     /// A frame of `n` variables.
@@ -1307,6 +1310,9 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
 pub trait Host: Sized {
     /// Resolve effects deferred to the owner before changing any shared cell.
     fn readers_interrupted(_: &mut Rt<Self>) -> R<()> { Ok(()) }
+    /// Lean code is about to do something that can be seen outside the process, open a file, or read from a handle, which
+    /// moves on. A host that may discard what the process does ends it here.
+    fn before_effect(&self) {}
     /// Whether values returned by host primitives can contain handles local to the current elaboration.
     fn can_hold_local_handles(&self) -> bool;
     /// Native context in which newly allocated mutable cells may retain external handles: where the host keeps it, so
@@ -1859,33 +1865,11 @@ pub struct Rt<H: Host> {
     pub(crate) file_name_ptr: usize,
     /// Whether Lean code inspected the content, length, hash, or equality of the current module's `fileName`.
     pub(crate) file_name_observed: bool,
-    /// Whether `ST.Ref` undo tracking is active for a perturbed-prefix non-interference probe.
-    pub(crate) ref_undo_active: bool,
-    /// Optional `[min, max)` cell-context range identifying `ST.Ref`s allocated inside the active
-    /// probe scope (including natively allocated cells via `Form::RefMk`), which are local state
-    /// and excluded from pre-existing `ST.Ref` undo tracking.
-    pub(crate) ref_undo_local_context: Option<(usize, usize)>,
-    /// Pre-existing `ST.Ref` snapshots and newly-created ref/promise addresses for the active probe scope.
-    pub(crate) ref_undo: Option<RefUndoLog>,
-    /// The enclosing probe scopes' `(local_context, log)`, innermost last, while a probe scope is nested in another.
-    pub(crate) ref_undo_stack: Vec<(Option<(usize, usize)>, Option<RefUndoLog>)>,
     shared_refs: Option<(std::sync::Arc<SharedRefState>, SharedRefRole)>,
-}
-
-/// Undo log of pre-existing `ST.Ref` mutations during a single non-interference probe scope.
-#[derive(Default)]
-pub struct RefUndoLog {
-    /// Addresses of `ST.Ref` / `IO.Promise` cells allocated inside the scope (excluded as local state).
-    pub created: rustc_hash::FxHashSet<usize>,
-    /// Pre-mutation `(ref_obj, original_value)` for each pre-existing `ST.Ref` modified in the scope.
-    pub originals: rustc_hash::FxHashMap<usize, (Obj, Obj)>,
-    /// True if a non-undoable side effect occurred (e.g. resolving a pre-existing `IO.Promise`).
-    pub non_undoable: bool,
 }
 
 thread_local! {
     static FILE_NAME_CAPI: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
-    static REF_UNDO_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static COMMAND_RUNTIME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1898,10 +1882,6 @@ pub(crate) fn ref_cross_runtime() -> bool { COMMAND_RUNTIME.get() != 0 }
 /// when waiting for a worker's reply with the runtime borrowed mutably.
 pub fn wait_for_command<T>(wait: impl FnOnce() -> T) -> T {
     crate::tasks::while_parked(COMMAND_RUNTIME.get(), wait)
-}
-
-pub(crate) fn ref_undo_watching() -> bool {
-    REF_UNDO_WATCH.with(|c| c.get())
 }
 
 /// Record C-ABI string operations touching the active module's `fileName` object.
@@ -1917,7 +1897,7 @@ pub(crate) fn observe_str_capi(addr: usize) {
 
 impl<H: Host> Rt<H> {
     pub fn new(host: H) -> Self {
-        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, ref_undo_active: false, ref_undo_local_context: None, ref_undo: None, ref_undo_stack: Vec::new(), shared_refs: None }
+        Rt { linked: Default::default(), registered_suffixes: Default::default(), fns: Functions::new(), signature_errors: Vec::new(), calls: Vec::new(), imported_names: Default::default(), by_name: Default::default(), inherited_by_name: Default::default(), prims: ByText(FxHashMap::default()), overrides: ByText(FxHashMap::default()), specialized: ByText(FxHashMap::default()), reduced_original: FxHashMap::default(), exported_original: FxHashMap::default(), export_symbols: std::sync::Arc::new(FxHashMap::default()), inits: FxHashMap::default(), ir_dup_collisions: Vec::new(), extern_links: Vec::new(), uninitialized: FxHashMap::default(), stack: Stack::new(), entry: Entries::new(), host, externs_reached: Default::default(), trace: false, check_ownership: false, trace_frames: false, profile: None, meter: None, categories: None, inline_bodies: FxHashMap::default(), primitive_builtins: Default::default(), frames: Vec::new(), import_thunks: false, trapped_frames: Vec::new(), initializing: 0, init_order: Vec::new(), initialized_startup: Vec::new(), init_origins: Vec::new(), io: Default::default(), tasks: crate::tasks::Tasks::new(), background_tasks: Vec::new(), native: None, fallback_native: FxHashMap::default(), prepared: None, taken: Default::default(), shared_init_roots: FxHashMap::default(), changed_cells: FxHashMap::default(), learning: None, pure_constants: Default::default(), absorbing: false, directory_key: None, slots_cache: Default::default(), file_name_ptr: 0, file_name_observed: false, shared_refs: None }
     }
 
     /// Configure where resolved native call-slot sidecars are read from and persisted.
@@ -2022,72 +2002,6 @@ impl<H: Host> Rt<H> {
         }
     }
 
-    /// Begin recording pre-existing `ST.Ref` mutations and `IO.Promise` resolutions for rollback and
-    /// non-interference comparison. When `local_context` is `Some((min, max))`, non-persistent,
-    /// non-shared `ST.Ref`s whose `cell_context()` lies in `[min, max)` were allocated inside this
-    /// scope (including inline native `Form::RefMk` allocations) and are excluded as local state.
-    /// A scope begun inside another is nested in it: the enclosing scope resumes when it ends.
-    pub fn begin_ref_undo(&mut self, local_context: Option<(usize, usize)>) {
-        if self.ref_undo_active {
-            let outer = (self.ref_undo_local_context.take(), self.ref_undo.take());
-            self.ref_undo_stack.push(outer);
-        }
-        self.ref_undo_active = true;
-        self.ref_undo_local_context = local_context;
-        self.ref_undo = None;
-        REF_UNDO_WATCH.with(|c| c.set(true));
-    }
-
-    /// End `ST.Ref` mutation recording and return the collected undo log. When the scope was nested, the enclosing
-    /// scope resumes and takes what the nested one recorded that it would have recorded itself: the original values of
-    /// references that are pre-existing for it, the references created since it began, and whether anything was not
-    /// undoable.
-    pub fn end_ref_undo(&mut self) -> RefUndoLog {
-        let log = self.ref_undo.take().unwrap_or_default();
-        let Some((outer_context, outer_log)) = self.ref_undo_stack.pop() else {
-            self.ref_undo_active = false;
-            self.ref_undo_local_context = None;
-            REF_UNDO_WATCH.with(|c| c.set(false));
-            return log;
-        };
-        self.ref_undo_local_context = outer_context;
-        let mut outer = outer_log.unwrap_or_default();
-        for (&addr, (reference, original)) in &log.originals {
-            if let Some((min_ctx, max_ctx)) = outer_context {
-                let r = reference.borrow();
-                let ctx = r.cell_context();
-                if !r.is_persistent() && !r.is_shared_cell() && ctx >= min_ctx && ctx < max_ctx {
-                    continue;
-                }
-            }
-            if !outer.created.contains(&addr) && !outer.originals.contains_key(&addr) {
-                outer.originals.insert(addr, (reference.clone(), original.clone()));
-            }
-        }
-        outer.created.extend(log.created.iter().copied());
-        outer.non_undoable |= log.non_undoable;
-        self.ref_undo = Some(outer);
-        log
-    }
-
-    /// Run `f` with `ST.Ref` undo recording paused, for writes that restore recorded values.
-    pub fn without_ref_undo<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let active = std::mem::replace(&mut self.ref_undo_active, false);
-        let watch = REF_UNDO_WATCH.with(|c| c.replace(false));
-        let result = f(self);
-        self.ref_undo_active = active;
-        REF_UNDO_WATCH.with(|c| c.set(watch));
-        result
-    }
-
-    /// Record a freshly allocated `ST.Ref` or `IO.Promise` inside the active undo scope.
-    #[inline(always)]
-    pub(crate) fn note_ref_created(&mut self, addr: usize) {
-        if self.ref_undo_active {
-            self.ref_undo.get_or_insert_with(RefUndoLog::default).created.insert(addr);
-        }
-    }
-
     pub fn set_shared_refs(&mut self, state: std::sync::Arc<SharedRefState>, role: SharedRefRole) {
         COMMAND_RUNTIME.set(self.tasks.owner_id());
         self.shared_refs = Some((state, role));
@@ -2109,6 +2023,7 @@ impl<H: Host> Rt<H> {
             state.interrupt("external IO");
             return trap("command reader performed external IO");
         }
+        self.host.before_effect();
         Ok(())
     }
 
@@ -2174,58 +2089,6 @@ impl<H: Host> Rt<H> {
                 Err(format!("changed initialized value contains {kind:?}"))
             }
         }
-    }
-
-    /// Record the pre-mutation value of `reference` if it is a pre-existing `ST.Ref` in the active undo scope.
-    #[inline(always)]
-    pub(crate) fn note_ref_before_write(&mut self, reference: Ref<'_>) {
-        if !self.ref_undo_active {
-            return;
-        }
-        if let Some((min_ctx, max_ctx)) = self.ref_undo_local_context {
-            let ctx = reference.cell_context();
-            if !reference.is_persistent() && !reference.is_shared_cell() && ctx >= min_ctx && ctx < max_ctx {
-                return;
-            }
-        }
-        let log = self.ref_undo.get_or_insert_with(RefUndoLog::default);
-        let addr = reference.addr();
-        if log.created.contains(&addr) || log.originals.contains_key(&addr) {
-            return;
-        }
-        if reference.cell_value_addr() == 0 {
-            log.non_undoable = true;
-        } else {
-            log.originals.insert(addr, (reference.to_owned(), reference.read_ref_cell(false)));
-        }
-    }
-
-    /// Record that a pre-existing `IO.Promise` was resolved inside the active undo scope.
-    #[inline(always)]
-    pub(crate) fn note_promise_resolve(&mut self, promise: Ref<'_>) {
-        if !self.ref_undo_active {
-            return;
-        }
-        if let Some((min_ctx, max_ctx)) = self.ref_undo_local_context {
-            let ctx = promise.cell_context();
-            if !promise.is_persistent() && !promise.is_shared_cell() && ctx >= min_ctx && ctx < max_ctx {
-                return;
-            }
-        }
-        let log = self.ref_undo.get_or_insert_with(RefUndoLog::default);
-        if !log.created.contains(&promise.addr()) {
-            log.non_undoable = true;
-        }
-    }
-
-    /// Restore every pre-existing `ST.Ref` recorded in `log` to its pre-scope value.
-    pub fn rollback_ref_undo(&mut self, log: &RefUndoLog) -> R<()> {
-        self.without_ref_undo(|rt| {
-            for (ref_obj, orig_val) in log.originals.values() {
-                let _ = crate::prims::sys::swap_ref(rt, ref_obj.borrow(), orig_val.clone())?;
-            }
-            Ok(())
-        })
     }
 
     /// Replace the temporary cold-load name hash map with a compact imported `FunctionIndex` and trim slack.
@@ -4444,7 +4307,6 @@ impl<H: Host> Rt<H> {
         if !self.trace {
             if take {
                 self.check_shared_ref_write(r)?;
-                self.note_ref_before_write(r);
             }
             let value = r.read_ref_cell(take).into_raw();
             if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
@@ -5530,7 +5392,7 @@ mod tests {
         // Each scenario: whether it is an overflow, and whether the kernel raised it (and the handler reports it).
         for (scenario, overflow, reported) in [("null", false, true), ("kill", false, false), ("overflow", true, true), ("fiber guard", true, true)] {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "interp::tests::segmentation_faults_other_than_stack_overflows_take_their_default_action", "--nocapture"])
+                .args(["--exact", "interp::tests::segmentation_faults_other_than_stack_overflows_take_their_default_action", "--test-threads=1", "--nocapture"])
                 .env("LEAN_RT_SEGV", scenario).output().unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
             let signal = if overflow { libc::SIGABRT } else { libc::SIGSEGV };
@@ -5539,7 +5401,16 @@ mod tests {
             for line in ["[segv] fault at ", "[segv] ip 0x", "[segv] Lean frames: ", "[segv] backtrace:"] {
                 assert_eq!(stderr.contains(line), reported, "{scenario}: {line}: {stderr}");
             }
-            if scenario == "null" { assert!(stderr.contains("[segv] fault at 0x0 (si_code 1)"), "{stderr}"); }
+            if scenario == "null" {
+                // On macOS arm64, `__PAGEZERO` maps address 0 with `PROT_NONE`, so a null deref
+                // reports `SEGV_ACCERR` (2) rather than Linux's `SEGV_MAPERR` (1).
+                let expected = if cfg!(target_os = "macos") {
+                    "[segv] fault at 0x0 (si_code 2)"
+                } else {
+                    "[segv] fault at 0x0 (si_code 1)"
+                };
+                assert!(stderr.contains(expected), "{stderr}");
+            }
         }
     }
 
@@ -5891,7 +5762,7 @@ mod tests {
                 let mut rt = Rt::new(TestHost);
                 let f = ir(&mut rt, "join_transfers", 4, vec![], vec![]);
                 let params = (0..arity).map(|i| Param { x: 4 + i, borrow: true, ty: Ty::U64 }).collect();
-                let alts = (0..=1).map(|tag| (Some(tag), false, Block {
+                let alts = (0..=1).map(|tag| (Some(tag), None, Block {
                     instrs: vec![],
                     term: Box::new(Term::Jmp(0, (0..arity).map(|i| Arg::Var(if tag == 0 { i + 1 } else { 3 - i })).collect())),
                 })).collect();
@@ -7061,8 +6932,8 @@ mod tests {
             let code = Code { params: vec![0, 1, 2, 3], nvars: 7, jps: vec![], body: Block {
                 instrs: vec![],
                 term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 0, Ty::U64, vec![
-                    (Some(0), false, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(result))) }),
-                    (None, false, Block {
+                    (Some(0), None, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(result))) }),
+                    (None, None, Block {
                         instrs: vec![
                             Instr::VDecl(4, Ty::U64, Expr::Lit(Lit::number(1))),
                             Instr::VDecl(5, Ty::U64, Expr::Fap(plus, vec![Arg::Var(0), Arg::Var(4)])),
@@ -7132,7 +7003,7 @@ mod tests {
         rt.prim("check_literals", check, Own::Borrow);
         let check = named(&mut rt, "check_literals");
         let (number, text) = (Lit::number(u64::MAX), Lit::string("literal pair"));
-        let alts = (0..2).map(|branch| (Some(branch), false, Block {
+        let alts = (0..2).map(|branch| (Some(branch), None, Block {
             instrs: vec![
                 Instr::VDecl(1, Ty::U64, Expr::Lit(number)),
                 Instr::VDecl(2, Ty::Object, Expr::Lit(text)),
@@ -7225,7 +7096,7 @@ mod tests {
                 let selected = Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(1))) };
                 let default = Block { instrs: vec![Instr::VDecl(2, Ty::U64, Expr::Lit(Lit::number(17)))],
                     term: Box::new(Term::Ret(Arg::Var(2))) };
-                let mut alts = vec![(Some(explicit), false, selected), (None, false, default)];
+                let mut alts = vec![(Some(explicit), None, selected), (None, None, default)];
                 if default_first { alts.reverse(); }
                 let code = Code { params: vec![0], nvars: 3, jps: vec![], body: Block {
                     instrs: vec![Instr::VDecl(1, Ty::U8, Expr::IsShared(0))],
@@ -7265,8 +7136,8 @@ mod tests {
                 body: Block {
                     instrs: vec![Instr::VDecl(2, Ty::U8, Expr::Fap(cmp, vec![Arg::Var(0), Arg::Var(1)]))],
                     term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 2, Ty::U8, vec![
-                        (Some(explicit), false, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(2))) }),
-                        (None, false, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(0))) }),
+                        (Some(explicit), None, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(2))) }),
+                        (None, None, Block { instrs: vec![], term: Box::new(Term::Ret(Arg::Var(0))) }),
                     ])),
                 },
                 jps: vec![],
@@ -8118,10 +7989,10 @@ mod tests {
                         instrs: vec![Instr::VDecl(1, Ty::U64, Expr::Lit(Lit::number(value as u64)))],
                         term: Box::new(Term::Ret(Arg::Var(1))),
                     };
-                    let mut alternatives = vec![(Some(1), false, ret(11))];
+                    let mut alternatives = vec![(Some(1), None, ret(11))];
                     if has_default {
-                        if default_first { alternatives.insert(0, (None, false, ret(22))); }
-                        else { alternatives.push((None, false, ret(22))); }
+                        if default_first { alternatives.insert(0, (None, None, ret(22))); }
+                        else { alternatives.push((None, None, ret(22))); }
                     }
                     let code = Code { params: vec![0], nvars: 2, jps: vec![], body: Block {
                         instrs: vec![], term: Box::new(Term::Case(Obj::<crate::views::Name>::anonymous_impl(), 0,
@@ -8539,8 +8410,8 @@ mod tests {
                     0,
                     Ty::Object,
                     vec![
-                        (Some(99), false, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
-                        (None, false, Block {
+                        (Some(99), None, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
+                        (None, None, Block {
                             instrs: vec![
                                 Instr::VDecl(hi, Ty::Object, Expr::Ctor(CtorInfo { cidx: 1, size: 1, usize: 0, ssize: 0 }, vec![Arg::Var(0)])),
                                 Instr::VDecl(hi + 1, Ty::Object, Expr::Proj(0, hi)),
@@ -8552,11 +8423,11 @@ mod tests {
                                 hi + 1,
                                 Ty::Object,
                                 vec![
-                                    (Some(0), false, Block {
+                                    (Some(0), None, Block {
                                         instrs: vec![Instr::VDecl(hi + 2, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(10).persist())))],
                                         term: Box::new(Term::Ret(Arg::Var(hi + 2))),
                                     }),
-                                    (None, false, Block {
+                                    (None, None, Block {
                                         instrs: vec![Instr::VDecl(hi + 3, Ty::Object, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(20).persist())))],
                                         term: Box::new(Term::Ret(Arg::Var(hi + 3))),
                                     }),
@@ -8610,8 +8481,8 @@ mod tests {
                     0,
                     Ty::U8,
                     vec![
-                        (Some(0), false, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(3), Arg::Var(4)])) }),
-                        (Some(1), false, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(4), Arg::Var(3)])) }),
+                        (Some(0), None, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(3), Arg::Var(4)])) }),
+                        (Some(1), None, Block { instrs: vec![], term: Box::new(Term::Jmp(0, vec![Arg::Var(4), Arg::Var(3)])) }),
                     ],
                 )),
             },
@@ -8692,7 +8563,7 @@ mod tests {
                             2,
                             Ty::U8,
                             vec![
-                                (Some(1), false, Block {
+                                (Some(1), None, Block {
                                     instrs: vec![
                                         Instr::VDecl(3, Ty::U64, Expr::Lit(Lit::Num(Obj::<crate::view::Nat>::small(1).persist()))),
                                         Instr::VDecl(4, Ty::U64, Expr::Fap(add_f, vec![Arg::Var(0), Arg::Var(3)])),
@@ -8700,15 +8571,15 @@ mod tests {
                                     ],
                                     term: Box::new(Term::Ret(Arg::Var(5))),
                                 }),
-                                (Some(0), false, Block {
+                                (Some(0), None, Block {
                                     instrs: vec![],
                                     term: Box::new(Term::Case(
                                         Obj::<crate::views::Name>::anonymous_impl(),
                                         2,
                                         Ty::U8,
                                         vec![
-                                            (Some(9), false, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
-                                            (None, false, Block {
+                                            (Some(9), None, Block { instrs: pad_instrs, term: Box::new(Term::Ret(Arg::Var(0))) }),
+                                            (None, None, Block {
                                                 instrs: vec![Instr::VDecl(hi_var, Ty::U64, Expr::Fap(id_f, vec![Arg::Var(0)]))],
                                                 term: Box::new(Term::Ret(Arg::Var(hi_var))),
                                             }),

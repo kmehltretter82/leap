@@ -176,8 +176,50 @@ pub trait ParserFrontend<C: crate::core::Core> {
     fn since(&self, mark: usize) -> Vec<command::ParserEffect>;
     /// Take back the effects applied from position `mark` on, whose environment is dropped.
     fn restore(&mut self, e: &mut Elab<C>, mark: usize) -> Result<(), String>;
+    /// Run native sanitizer/parenthesizer/formatter using the live parser graph and token table.
+    /// Returns `None` when this frontend cannot serve pretty-printing directly.
+    #[allow(clippy::too_many_arguments)]
+    fn pretty_print_category(
+        &mut self,
+        _e: &mut Elab<C>,
+        _cat: Name,
+        _stx: &crate::parse::stx::Stx,
+        _mode: PrettyMode,
+        _opts: PrettyOpts,
+        _text: &str,
+        _allow_par: &mut dyn FnMut(Name) -> bool,
+        _allow_fmt: &mut dyn FnMut(Name) -> bool,
+    ) -> Option<Result<PrettyOut, String>> {
+        None
+    }
     /// Recover the concrete frontend after the command finishes.
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any>;
+}
+
+/// Options for native category pretty-printing (`ppCategory` / `parenthesizeCategory` / `formatCategory`).
+#[derive(Clone, Copy)]
+pub struct PrettyOpts {
+    pub sanitize_names: bool,
+    pub force_parens: bool,
+    /// `format.unicode`, used by name sanitization (`Lean/Hygiene.lean`, `Lean/Data/Format.lean`).
+    pub format_unicode: bool,
+    /// `pp.unicode`, used by the formatter (`Lean/PrettyPrinter/Formatter.lean`).
+    pub pp_unicode: bool,
+    pub indent: i64,
+}
+
+/// Which pretty-printer stages [`ParserFrontend::pretty_print_category`] runs.
+#[derive(Clone, Copy)]
+pub enum PrettyMode {
+    All,
+    Parenthesize,
+    Format,
+}
+
+/// Result of [`ParserFrontend::pretty_print_category`].
+pub enum PrettyOut {
+    Stx(crate::parse::stx::Stx),
+    Format(crate::pretty::format::Format),
 }
 
 /// The local attribute entries of a scope (Lean's local entries of scoped environment extensions).
@@ -629,6 +671,8 @@ pub struct Elab<C: Core> {
     pub next_scope_id: u64,
     /// The scopes open in the environment, which can be others than the command's (`command.scopes`).
     pub environment_scopes: environment_scopes::EnvironmentScopes,
+    /// The scope that the change of scopes being made closes (`OuterScope::opening`).
+    closed_opening: Option<u64>,
     /// The effects of the commands since `take_effects`.
     pub effects: command::CommandEffects,
     /// Records committed by earlier commands of this module, in publication order.
@@ -751,6 +795,8 @@ pub struct Elab<C: Core> {
     pub auto_bound_forbidden: Vec<Name>,
     /// The auxiliary declarations the current declaration's elaboration added, in order.
     pub aux_decls: ModuleList<decl::AuxDecl>,
+    /// What tasks that ended made, for the environments that have it.
+    pub(crate) task_made: app::TaskMade,
     /// Entries drained by `commit_command_aux` while a Lean command runs, so `restore_env` / `env_forward` can undo
     /// or replay commits that happened inside a speculative checkpoint.
     pub(super) command_aux_commits: Vec<CommandAuxCommit>,
@@ -786,6 +832,9 @@ pub struct Elab<C: Core> {
     /// The macros of a kind that apply, by module, kind, the active namespaces' hash and the exporting view
     /// (`macro_candidates`).
     pub macro_candidates_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), std::rc::Rc<[(u32, bool, Name)]>>,
+    /// Whether a dependency or the module declares an applicable macro of a kind, by module, kind, active
+    /// namespaces' hash, and exporting view (`has_dependency_macro_of`).
+    pub(in crate::elab) dep_macro_of: rustc_hash::FxHashMap<(Name, Name, u64, bool), bool>,
     /// Last `lend::meta_epoch()` and `MetaHost::handler_state_version` at which `lean_handlers` and
     /// `macro_candidates_of` were synchronized.
     pub(in crate::elab) handler_meta_epoch: u64,
@@ -830,6 +879,10 @@ pub struct Elab<C: Core> {
     pub(in crate::elab) linter_realized: rustc_hash::FxHashSet<Name>,
     /// The realizations on the current declaration's branch.
     pub(in crate::elab) branch_realized: rustc_hash::FxHashSet<Name>,
+    /// Where Lean code's environments got a constant of `branch_realized` that an earlier declaration's proof had
+    /// realized: the constants epochs of its replays, one for each branch that asked. An environment that sees none of
+    /// them does not have it yet.
+    pub(in crate::elab) reused_at: rustc_hash::FxHashMap<Name, smallvec::SmallVec<[usize; 1]>>,
     /// Inside `realize_const` for an imported constant (`importRealizationCtx?.env`): module-local caches start empty
     /// at the floor and non-imported constants realized earlier in this module are not yet on this realization branch.
     pub(in crate::elab) in_imported_realization: bool,
@@ -1118,6 +1171,7 @@ impl<C: Core> Elab<C> {
             end_of_input: false,
             next_scope_id: 1,
             environment_scopes: Default::default(),
+            closed_opening: None,
             new_entries: Default::default(),
             in_file: false,
             decl_short: Name::ANON,
@@ -1176,6 +1230,7 @@ impl<C: Core> Elab<C> {
             auto_bound: None,
             auto_bound_forbidden: Vec::new(),
             aux_decls: ModuleList::new(&module_marks, ListKind::Declarations),
+            task_made: Default::default(),
             command_aux_commits: Vec::new(),
             compile_queue: Vec::new(),
             after_compile: Vec::new(),
@@ -1190,6 +1245,7 @@ impl<C: Core> Elab<C> {
             lean_handlers: Default::default(),
             native_tactic_unhandled: false,
             macro_candidates_of: Default::default(),
+            dep_macro_of: Default::default(),
             handler_meta_epoch: 0,
             handler_state_version: 0,
             aux_restore: Vec::new(),
@@ -1208,6 +1264,7 @@ impl<C: Core> Elab<C> {
             unlinted_realizations: Default::default(),
             linter_realized: Default::default(),
             branch_realized: Default::default(),
+            reused_at: Default::default(),
             in_imported_realization: false,
             realization_local_consts: Default::default(),
             realization_matcher_skip: (0, 0),
@@ -1601,6 +1658,7 @@ impl<C: Core> Elab<C> {
         } else {
             self.m.reset();
             self.reset_generation += 1;
+            self.task_made.clear();
         }
         // A file's declaration elaborates with its scope's options.
         if self.in_file {
@@ -1612,6 +1670,7 @@ impl<C: Core> Elab<C> {
         self.branch_decls.clear();
         self.proof_branch_starts.clear();
         self.branch_realized.clear();
+        self.reused_at.clear();
         self.realized_undo.clear();
         self.replayed.clear();
         self.pending.clear();
@@ -2575,14 +2634,23 @@ impl<C: Core> Elab<C> {
         }
     }
 
+    /// Lean's `Syntax.getKind` on `stx`, reusing pre-interned names for `ident` and `missing`.
+    /// Atoms intern their text on each call, so avoid calling this in hot loops over atoms.
+    pub(in crate::elab) fn syntax_kind(&mut self, stx: &Syntax) -> Name {
+        match &*stx.0 {
+            crate::syntax::Node::Node(k, _) => *k,
+            crate::syntax::Node::Ident(..) => self.k.ident,
+            crate::syntax::Node::Missing => self.k.missing,
+            crate::syntax::Node::Atom(value) => self.m.st().names.str(Name::ANON, value),
+        }
+    }
+
     /// The expansion of the term `stx` by the latest macro of its kind that applies when the module or a dependency
     /// declares one for it (Lean's own macros of a kind are the native elaborator's fallback); `None` for `by`
     /// blocks and the kinds the native elaborator takes as written (parentheses and type ascriptions).
     fn term_macro_expansion(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
-        let kind = stx.kind();
-        if !matches!(&*stx.0, crate::syntax::Node::Node(..))
-            || kind == self.k.by_tactic || kind == self.k.by_tactic_
-        {
+        let kind = self.syntax_kind(stx);
+        if kind == self.k.by_tactic || kind == self.k.by_tactic_ {
             return Ok(None);
         }
         if kind == self.k.paren || kind == self.k.type_ascription {
@@ -2591,6 +2659,9 @@ impl<C: Core> Elab<C> {
         }
         if let Some(result) = self.lean_meta_expand_dependency_macro(stx) {
             return result;
+        }
+        if !matches!(&*stx.0, crate::syntax::Node::Node(..)) {
+            return Ok(None);
         }
 
         // A builtin macro that rewrites a binder or a show term must surround elaboration

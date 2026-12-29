@@ -137,7 +137,7 @@ impl CompactedMapping {
     /// Map `path`, whose pointers may also point into `deps`, and resolve each closure's function: the image holds its
     /// function's name, which `fun_of_name` resolves to this process's function.
     pub fn read(path: &std::path::Path, deps: &[Region], mut fun_of_name: impl FnMut(Ref<'_, crate::views::Name>) -> usize) -> Result<CompactedMapping, Error> {
-        let r = read(path, deps)?;
+        let r = read_mapped(path, deps, map_private)?;
         for c in closures(&r) {
             // SAFETY: a closure object of the region's private writable mapping, whose function field holds the
             // address of its function's name.
@@ -209,12 +209,17 @@ impl std::fmt::Display for Error {
 }
 
 /// Map external `.olean`/`.ir` image `path`, whose pointers may also point into the regions `deps`,
-/// validating its header against the active Lean patch version.
+/// validating its header against the active Lean patch version. The process keeps it ([`keep_file_range`]).
 pub fn read(path: &std::path::Path, deps: &[Region]) -> Result<Region, Error> {
+    read_mapped(path, deps, keep_file_range)
+}
+
+/// [`read`], with the file's bytes where `map` puts them.
+fn read_mapped(path: &std::path::Path, deps: &[Region], map: MapRange) -> Result<Region, Error> {
     let f = File::open(path)?;
     let metadata = f.metadata()?;
     let fingerprint = file_fingerprint(&metadata, deps);
-    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps, crate::patches::active().version)
+    map_file(path, &f, 0, metadata.len() as usize, fingerprint, deps, crate::patches::active().version, map)
 }
 
 /// Cached header metadata for a single compacted-region artifact section, keyed by its 32-byte
@@ -228,10 +233,19 @@ pub struct CachedHeader {
 
 /// Advise the kernel against sequential readahead on `[offset, offset + size)` of `file` before
 /// header probes (`read_at` / `read_exact_at`).
+#[cfg(target_os = "linux")]
 pub fn try_advise_random(file: &File, offset: usize, size: usize) -> std::io::Result<()> {
     // SAFETY: `file.as_raw_fd()` is an open descriptor; `posix_fadvise` is advisory.
     let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), offset as libc::off_t, size as libc::off_t, libc::POSIX_FADV_RANDOM) };
     if rc == 0 { Ok(()) } else { Err(std::io::Error::from_raw_os_error(rc)) }
+}
+
+/// Advise the kernel against sequential readahead on `file` before header probes (`F_RDAHEAD`).
+#[cfg(target_os = "macos")]
+pub fn try_advise_random(file: &File, _offset: usize, _size: usize) -> std::io::Result<()> {
+    // SAFETY: `file.as_raw_fd()` is an open descriptor; `fcntl(F_RDAHEAD, 0)` is advisory.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 0) };
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// Advise the kernel against sequential readahead on `[offset, offset + size)` of `file`, ignoring errors.
@@ -300,10 +314,10 @@ pub fn map_section_cached(
     {
         let probe = Region { base: hdr.base, begin: hdr.base, size, map_begin: hdr.base, map_len: size, root: std::ptr::null_mut(), fingerprint };
         if let Some(root) = decode_ptr(&probe, hdr.root_rel) {
-            return map_region_bytes(path, file, offset, size, hdr.base, root, fingerprint, &[]);
+            return region_of(path, keep_file_range(file, offset, size, hdr.base)?, size, hdr.base, root, fingerprint, &[]);
         }
     }
-    map_file(path, file, offset, size, fingerprint, &[], BASE_LEAN_VERSION)
+    map_file(path, file, offset, size, fingerprint, &[], BASE_LEAN_VERSION, keep_file_range)
 }
 
 struct FileMap {
@@ -313,6 +327,38 @@ struct FileMap {
     map_begin: usize,
     /// Length passed to `mmap`.
     map_len: usize,
+}
+
+/// How a region's bytes get into memory, given the file, their offset and size there, and the address that their pointers assume.
+type MapRange = fn(&File, usize, usize, usize) -> Result<FileMap, Error>;
+
+/// A mapping of its own, which can be unmapped: a [`CompactedMapping`]'s.
+fn map_private(f: &File, offset: usize, size: usize, base: usize) -> Result<FileMap, Error> {
+    map_file_range(f, offset, size, base, false)
+}
+
+/// The bytes of a region that this process keeps, which is never unmapped: mapped from the file while there is a place for one more mapping
+/// ([`leap_sys::mmap::Kept`]), else copied.
+fn keep_file_range(f: &File, offset: usize, size: usize, base: usize) -> Result<FileMap, Error> {
+    if let Some(place) = leap_sys::mmap::Kept::place() {
+        match map_file_range(f, offset, size, base, false) {
+            Err(Error::Io(e)) if leap_sys::mmap::is_limit(&e) => {}
+            mapped => {
+                // Regions stay while the process runs.
+                std::mem::forget(place);
+                return mapped;
+            }
+        }
+    }
+    copy_file_range(f, offset, size).map_err(|e| match e {
+        Error::Io(e) => leap_sys::mmap::unless_limit(e).into(),
+        e => e,
+    })
+}
+
+fn copy_file_range(f: &File, offset: usize, size: usize) -> Result<FileMap, Error> {
+    let begin = leap_sys::mmap::copy_kept(f, offset, size)?.as_mut_ptr().expose_provenance();
+    Ok(FileMap { begin, map_begin: begin, map_len: size })
 }
 
 fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_shared: bool) -> Result<FileMap, Error> {
@@ -330,10 +376,14 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
     let fixed = if prefix == 0 && base != 0 && base.is_multiple_of(page) { base } else { 0 };
     // SAFETY: `fd` is an open file descriptor; `mmap` establishes a process-lifetime mapping.
     unsafe {
+        #[cfg(target_os = "linux")]
+        let fixed_flags = flags | libc::MAP_FIXED_NOREPLACE;
+        #[cfg(not(target_os = "linux"))]
+        let fixed_flags = flags;
         let mut map_begin = if fixed == 0 {
             libc::MAP_FAILED
         } else {
-            libc::mmap(fixed as *mut libc::c_void, map_len, prot, flags | libc::MAP_FIXED_NOREPLACE, fd, map_off as libc::off_t)
+            libc::mmap(fixed as *mut libc::c_void, map_len, prot, fixed_flags, fd, map_off as libc::off_t)
         };
         if map_begin == libc::MAP_FAILED || map_begin as usize != fixed {
             if map_begin != libc::MAP_FAILED {
@@ -357,11 +407,10 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
     }
 }
 
-fn map_region_bytes(
-    path: &std::path::Path, f: &File, offset: usize, size: usize,
-    base: usize, unrelocated_root: O, fingerprint: [u8; 32], deps: &[Region],
+/// The region whose bytes, of the file at `path` with the preferred address `base`, are at `mapped`, its pointers those of its place.
+fn region_of(
+    path: &std::path::Path, mapped: FileMap, size: usize, base: usize, unrelocated_root: O, fingerprint: [u8; 32], deps: &[Region],
 ) -> Result<Region, Error> {
-    let mapped = map_file_range(f, offset, size, base, false)?;
     let begin = mapped.begin;
     let mut r = Region { base, begin, size, map_begin: mapped.map_begin, map_len: mapped.map_len, root: std::ptr::null_mut(), fingerprint };
     if begin == base && deps.iter().all(|d| d.begin == d.base) {
@@ -470,10 +519,8 @@ pub struct RegionArena {
 impl RegionArena {
     fn open_inner(dir: &std::path::Path, base: usize, cap: usize, register_immutable: bool) -> Result<Self, Error> {
         std::fs::create_dir_all(dir)?;
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let owner_pid = std::process::id();
-        let path = dir.join(format!(".zygote-pack-{owner_pid}-{id}.tmp"));
+        let path = dir.join(format!(".zygote-pack-{}.tmp", leap_sys::fs::unique_name()));
         let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
         let _ = std::fs::remove_file(&path);
         let mapped = map_file_range(&file, 0, cap, base, true)?;
@@ -561,7 +608,8 @@ pub fn release_arena_slice(bytes: &[u8]) {
     RegionRange { begin: bytes.as_ptr() as usize, size: aligned }.release_pages();
 }
 
-fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region], expected_version: &str) -> Result<Region, Error> {
+fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, fingerprint: [u8; 32], deps: &[Region], expected_version: &str,
+    map: MapRange) -> Result<Region, Error> {
     if size < FIRST_OBJ {
         return Err(Error::Format(format!("{}: too short", path.display())));
     }
@@ -584,7 +632,7 @@ fn map_file(path: &std::path::Path, f: &File, offset: usize, size: usize, finger
     }
     validate_trailer(f, offset + trailer_off, size - trailer_off, data_size)?;
     let root = std::ptr::with_exposed_provenance_mut(usize::from_le_bytes(hdr[DATA_OFFSET..FIRST_OBJ].try_into().unwrap()));
-    map_region_bytes(path, f, offset, size, base, root, fingerprint, deps)
+    region_of(path, map(f, offset, size, base)?, size, base, root, fingerprint, deps)
 }
 
 /// Validate the v4/v5 `.olean` trailer (`num_closure_offsets`, data-relative closure `m_fun` offsets, and the
@@ -1021,8 +1069,10 @@ pub struct Compactor {
     deps_span: usize,
     /// The objects written for externals, kept so that their addresses keep standing for them.
     replacements: Vec<crate::obj::Obj>,
-    /// Lean version and githash stamped into written headers: active patch for external `.olean` files
-    /// ([`Compactor::new`]), base version for internal `.leap` sections ([`Compactor::new_internal`]).
+    /// Flags, Lean version and githash stamped into written headers: stock's flags and the active patch for external
+    /// `.olean` files ([`Compactor::new`]), no flags and the base version for internal `.leap` sections
+    /// ([`Compactor::new_internal`]).
+    header_flags: u8,
     header_version: &'static str,
     header_githash: &'static str,
 }
@@ -1033,15 +1083,15 @@ impl Compactor {
     /// A compactor for external `.olean` / `CompactedRegion` files, stamping the active Lean patch header.
     pub fn new(base: usize, deps: Vec<Region>) -> Compactor {
         let active = crate::patches::active();
-        Self::with_header(base, deps, active.version, active.githash)
+        Self::with_header(base, deps, crate::verified::GMP, active.version, active.githash)
     }
 
     /// A compactor for leap's own internal `.leap` artifact sections, stamping the base Lean version header.
     fn new_internal(base: usize, deps: Vec<Region>) -> Compactor {
-        Self::with_header(base, deps, BASE_LEAN_VERSION, BASE_LEAN_GITHASH)
+        Self::with_header(base, deps, 0, BASE_LEAN_VERSION, BASE_LEAN_GITHASH)
     }
 
-    fn with_header(base: usize, deps: Vec<Region>, header_version: &'static str, header_githash: &'static str) -> Compactor {
+    fn with_header(base: usize, deps: Vec<Region>, header_flags: u8, header_version: &'static str, header_githash: &'static str) -> Compactor {
         let (deps_min, deps_span) = if deps.is_empty() {
             (0, 0)
         } else {
@@ -1049,7 +1099,7 @@ impl Compactor {
             let max = deps.iter().map(|d| d.begin.saturating_add(d.size)).max().unwrap_or(min);
             (min, max - min)
         };
-        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_version, header_githash }
+        Compactor { base, size: 0, at: AddrMap::new(), deps, deps_min, deps_span, replacements: Vec::new(), header_flags, header_version, header_githash }
     }
 
     /// Sentinel stored in `self.at` while an object's children are on the traversal stack (cycle detection).
@@ -1075,7 +1125,7 @@ impl Compactor {
             Error::Format(e) => Error::Format(format!("{}: {e}", path.display())),
             e => e,
         })?;
-        let temp = path.with_extension(format!("tmp{}", std::process::id()));
+        let temp = path.with_extension(format!("tmp{}", leap_sys::fs::unique_name()));
         let mut file = File::options().write(true).create(true).truncate(true).open(&temp)?;
         file.write_all(&part.bytes)?;
         std::fs::rename(&temp, path)?;
@@ -1511,6 +1561,7 @@ impl Compactor {
         let data_size = out.len() - DATA_OFFSET;
         out[..5].copy_from_slice(b"olean");
         out[5] = if has_closures { CLOSURE_VERSION } else { OLEAN_VERSION };
+        out[6] = self.header_flags;
         out[7..7 + self.header_version.len()].copy_from_slice(self.header_version.as_bytes());
         let gh = self.header_githash.as_bytes();
         out[40..40 + gh.len().min(40)].copy_from_slice(&gh[..gh.len().min(40)]);
@@ -1928,6 +1979,63 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A region that Lean code reads and frees has a mapping of its own, also when the regions that the process keeps are copied,
+    /// and takes none of their places.
+    #[test]
+    fn freed_regions_have_their_own_mappings() {
+        const CHILD: &str = "LEAP_TEST_FREED_REGIONS";
+        if std::env::var_os(CHILD).is_none() {
+            // Every place is taken, which other tests would notice.
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "region::tests::freed_regions_have_their_own_mappings", "--nocapture"]).env(CHILD, "1").output().unwrap();
+            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("leap-region-free-{}.olean", std::process::id()));
+        // Larger than a page, so that unmapping a part of a shared block would reach its neighbours.
+        let long = "entry".repeat(5000);
+        let root = Obj::ctor(1, [Obj::string(&long)], 0);
+        let image = compact(root.borrow(), 0x5a5b_0000_0000, &mut |_| Ok(Obj::scalar(0))).unwrap();
+        std::fs::write(&path, &image.bytes).unwrap();
+        let read_and_free = || {
+            let r = CompactedMapping::read(&path, &[], |_| unreachable!()).unwrap();
+            assert_eq!(r.root().field(0).str(), long);
+            let begin = r.0.map_begin;
+            #[cfg(target_os = "linux")]
+            {
+                let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+                assert!(maps.lines().any(|l| l.starts_with(&format!("{begin:x}-")) && l.ends_with(path.to_str().unwrap())), "{maps}");
+            }
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(begin % page_size(), 0, "freed region must have its own page-aligned mapping");
+                let lsof = if std::path::Path::new("/usr/sbin/lsof").is_file() { "/usr/sbin/lsof" } else { "lsof" };
+                let out = std::process::Command::new(lsof)
+                    .args(["-Fn", "-p", &std::process::id().to_string()])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "lsof failed: {}", String::from_utf8_lossy(&out.stderr));
+                let files = String::from_utf8_lossy(&out.stdout);
+                let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                assert!(files.lines().any(|l| l.strip_prefix('n').is_some_and(|p| p == path.to_str().unwrap() || p == canon.to_str().unwrap())), "{files}");
+            }
+            let (size, base, offset) = r.layout();
+            let mut object = Obj::ctor(0, [Obj::string("file"), r.root().to_owned()], 25);
+            object.set_scalar_field(2, 0, size);
+            object.set_scalar_field(2, 8, base);
+            object.set_scalar_field(2, 16, offset);
+            CompactedMapping::of_object(object.borrow()).free(object.borrow());
+        };
+        let mut places = vec![leap_sys::mmap::Kept::place().expect("a place")];
+        for _ in 0..3 { read_and_free(); }
+        places.extend(std::iter::from_fn(leap_sys::mmap::Kept::place));
+        assert_eq!(places.len(), leap_sys::mmap::max_mappings() / 2, "a freed region kept a place");
+        let kept: Vec<Region> = (0..3).map(|_| { let kept = read(&path, &[]).unwrap(); read_and_free(); kept }).collect();
+        for r in &kept { assert_eq!(r.root().field(0).str(), long); }
+        assert!(kept.iter().all(|r| r.begin % page_size() != 0), "the kept regions were not copied");
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn written_region_reads_back() {
         let dir = std::env::temp_dir().join(format!("leap-region-write-{}", std::process::id()));
@@ -1957,6 +2065,13 @@ mod tests {
         let displaced = map_section_cached(&path, &File::open(&path).unwrap(), page, entries.bytes.len(), &content, Some(cached)).unwrap();
         assert_ne!(displaced.begin, displaced.base);
         assert_eq!(displaced.root().field(0).array_get(0).str(), "entry");
+        // Copied, without a mapping of its own, it is the same.
+        let copy = copy_file_range(&File::open(&path).unwrap(), page, entries.bytes.len()).unwrap();
+        let copied = region_of(&path, copy, r.size, r.base, r.root, r.fingerprint, &[]).unwrap();
+        assert_ne!(copied.begin, copied.base);
+        assert_eq!(copied.root().field(0).array_get(0).str(), "entry");
+        assert!(copied.root().is_persistent() && copied.root().field(0).array_get(0).same(copied.root().field(1)));
+        crate::obj::unregister_immutable_range(copied.begin, copied.size);
         let root = r.root();
         let a = root.field(0);
         assert_eq!(a.array_size(), 4);
@@ -2043,9 +2158,14 @@ mod tests {
         let mut name_of = |f: usize| { assert_eq!(f, 7); name.borrow().erase() };
         // Mapped elsewhere than its base, so that the closure's fields are relocated too.
         unsafe {
+            #[cfg(target_os = "linux")]
+            let blocker_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE;
+            #[cfg(not(target_os = "linux"))]
+            let blocker_flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
             let blocker = libc::mmap(0x5a5a_4000_0000 as *mut libc::c_void, 1 << 16, libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED_NOREPLACE, -1, 0);
-            Compactor::new(0x5a5a_4000_0000, Vec::new()).save(&path, closure.borrow(), &mut |_| unreachable!(), Some(&mut name_of)).unwrap();
+                blocker_flags, -1, 0);
+            assert_ne!(blocker, libc::MAP_FAILED);
+            Compactor::new(blocker as usize, Vec::new()).save(&path, closure.borrow(), &mut |_| unreachable!(), Some(&mut name_of)).unwrap();
             drop(closure);
             let image = read(&path, &[]).unwrap();
             assert_ne!(image.begin, image.base);

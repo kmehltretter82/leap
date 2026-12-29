@@ -593,3 +593,6 @@ Leap.computedFieldsInfo as computed_fields_info
 Leap.tagNospecialize as tag_nospecialize
 Lean.Environment.getModuleIdxFor? as get_module_idx_for
 Lean.NameSet.insert as name_set_insert
+IO.FS.readBinFile as io_fs_read_bin_file
+Leap.addBuiltinParser as add_builtin_parser
+Leap.nativeInitOrder as native_init_order

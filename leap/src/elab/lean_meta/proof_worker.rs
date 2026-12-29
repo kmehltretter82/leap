@@ -168,7 +168,8 @@ struct Realized {
     packet: Arc<BranchRealizations>,
     memos: Vec<Memo>,
     owners: Vec<(usize, usize)>,
-    names: Vec<(usize, bool, bool)>,
+    /// Each name, whether it is of the branch only, and what `private_realizations` has for it.
+    names: Vec<(usize, bool, Option<Option<usize>>)>,
 }
 
 struct Memo {
@@ -198,7 +199,8 @@ impl Realized {
             {
                 continue;
             }
-            names.push((name(*n), e.command.branch_only_realized.contains(n), e.command.private_realizations.contains(n)));
+            let private = e.command.private_realizations.get(n).map(|owner| owner.map(&mut name));
+            names.push((name(*n), e.command.branch_only_realized.contains(n), private));
             if let Some(owner) = e.realization_owner(*n, e.m.env.index_of(*n)) {
                 owners.push((name(*n), name(owner.name)));
             }
@@ -313,7 +315,7 @@ impl Realized {
                 if on_main { continue; }
                 command.async_realized.insert(n);
                 if branch { command.branch_only_realized.insert(n); }
-                if private { command.private_realizations.insert(n); }
+                if let Some(owner) = private { command.private_realizations.insert(n, owner.map(|i| terms.names[i])); }
             }
         }
         for memo in self.memos {
@@ -464,7 +466,9 @@ impl Effects {
         let compilation = Compilation::capture(e, &mut terms);
         let mut aux = Vec::new();
         let mut entries = Vec::new();
-        for mut a in e.aux_decls.take() {
+        let [before, after] = e.drain_aux_decls_around(main);
+        let main = before.len();
+        for mut a in before.into_iter().chain(after) {
             a.ty = crate::env::strip_unexported_mdata(&mut e.m.st, a.ty);
             a.value = crate::env::strip_unexported_mdata(&mut e.m.st, a.value);
             let (c, refusal) = e.prepare_publication(a.constant(), a.kernel_replacement.take().map(|r| *r))
@@ -744,7 +748,7 @@ impl Job {
                     e.begin_predef_group(group).map_err(|ex| e.failure_text(ex))?;
                 }
             }
-            let main = proof.as_ref().map_or(e.aux_decls.len(), |p| p.aux_before);
+            let main = proof.as_ref().map_or(usize::MAX, |p| p.aux_before);
             let (mut output, roots) = Output::capture(e, self.frame.info_epoch, main)?;
             if let Some(proof) = proof {
                 output.goals_accomplished = self.frame.opts.in_server && !e.task_had_err_or_sorry

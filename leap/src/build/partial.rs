@@ -53,6 +53,9 @@ pub(crate) struct CacheError {
 /// build` and the language server find it in a process's error output.
 pub(crate) const MESSAGE: &str = "error: the leap cache: ";
 
+/// The beginning of the message a process leaves when it ends at a limit ([`at_limit`]).
+const LIMIT_MESSAGE: &str = "error: leap reached a limit of this system: ";
+
 impl std::fmt::Display for CacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let module = self.module.as_deref().map_or_else(|| format!("artifact {}", crate::artifact::hex(&self.artifact)),
@@ -96,7 +99,7 @@ pub(crate) fn fatal(e: &CacheError) -> ! {
 /// them ([`EVICT_VAR`]): failures a batch of completions met together, so that one run again builds all their modules.
 pub(crate) fn fatal_all(errors: &[CacheError]) -> ! {
     let failures: Vec<Failed> = errors.iter()
-        .map(|e| Failed { artifact: crate::artifact::hex(&e.artifact), module: e.module.clone(), cause: e.cause.clone(), message: format!("error: {e}"), refused: false }).collect();
+        .map(|e| Failed { artifact: crate::artifact::hex(&e.artifact), module: e.module.clone(), cause: e.cause.clone(), message: format!("error: {e}"), refused: false, limit: false }).collect();
     end(&failures)
 }
 
@@ -114,9 +117,15 @@ pub(crate) fn refused_all(artifacts: &[(Hash, Option<String>, String)]) -> ! {
         let artifact = crate::artifact::hex(artifact);
         let of = module.as_ref().map_or_else(|| format!("artifact {artifact}"), |m| format!("module {m} (artifact {artifact})"));
         let message = format!("{MESSAGE}{of} cannot be used: {cause}");
-        Failed { artifact, module: module.clone(), cause: cause.clone(), message, refused: true }
+        Failed { artifact, module: module.clone(), cause: cause.clone(), message, refused: true, limit: false }
     }).collect();
     end(&failures)
+}
+
+/// End the process at a limit of the process or the system ([`leap_sys::mmap::unless_limit`]), as [`fatal`] does: the command that runs
+/// this build ends with what `cause` tells the user. It says nothing of the artifact that was read, which stays in the user's cache.
+pub(crate) fn at_limit(cause: String) -> ! {
+    end(&[Failed { artifact: String::new(), module: None, message: format!("{LIMIT_MESSAGE}{cause}"), cause, refused: false, limit: true }])
 }
 
 /// End the process on the cache failures `failures`, told and recorded as [`fatal`] says.
@@ -186,6 +195,8 @@ pub(crate) struct Failed {
     pub message: String,
     /// Whether the artifact cannot be used as it is ([`refused`]), rather than not be completed.
     pub refused: bool,
+    /// Whether the process or the system had no more of something ([`at_limit`]): no artifact is meant, and the build ends.
+    pub limit: bool,
 }
 
 /// Append `failed` to the file `file` of recorded failures, one JSON line each, under its lock.
@@ -321,7 +332,7 @@ pub(crate) fn evictions(cache: &Path) -> u64 {
 /// Evict the artifacts of the failures recorded in `file` ([`take_failures`], [`evict`], [`forget`]) that `retried` does not hold yet,
 /// telling of each marked one with `tell`: whether any was evicted or settled, which `retried` then holds, so that
 /// running again makes progress; else the message of the last failure, which stands. Each artifact counts once, so that
-/// running again ends.
+/// running again ends. A limit ([`at_limit`]) stands at once, and nothing is evicted.
 pub(crate) fn evict_failed(file: &Path, retried: &mut std::collections::BTreeSet<String>, tell: impl FnMut(&str)) -> Result<(), Option<String>> {
     let failures = take_failures(file).map_err(|e| Some(format!("error: the leap cache: {e}")))?;
     evict_failures(&failures, retried, tell)
@@ -329,6 +340,7 @@ pub(crate) fn evict_failed(file: &Path, retried: &mut std::collections::BTreeSet
 
 /// [`evict_failed`] of the failures `failures`.
 pub(crate) fn evict_failures(failures: &[Failed], retried: &mut std::collections::BTreeSet<String>, mut tell: impl FnMut(&str)) -> Result<(), Option<String>> {
+    if let Some(f) = failures.iter().find(|f| f.limit) { return Err(Some(f.message.clone())); }
     let cache = crate::artifact::user_cache();
     let mut progress = false;
     for f in failures {
@@ -349,9 +361,9 @@ pub(crate) fn evict_failures(failures: &[Failed], retried: &mut std::collections
     if progress { Ok(()) } else { Err(failures.last().map(|f| f.message.clone())) }
 }
 
-/// The cache failure's message a process left in its error output `text` ([`fatal`]).
+/// The message a process left in its error output `text` when it ended on a cache failure ([`fatal`]) or at a limit ([`at_limit`]).
 pub(crate) fn failure_in(text: &str) -> Option<&str> {
-    text.lines().rev().find(|l| l.starts_with(MESSAGE))
+    text.lines().rev().find(|l| l.starts_with(MESSAGE) || l.starts_with(LIMIT_MESSAGE))
 }
 
 /// Check `bytes`, the prefix of the partial artifact `hash` its record names ([`crate::artifact::Artifact::check_prefix`]).
@@ -382,7 +394,7 @@ pub(crate) fn record(cache: &Path, hash: &Hash) -> Result<Option<Record>, String
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Err(e) => return Err(format!("{}: {}", path.display(), leap_sys::mmap::unless_limit(e))),
     };
     serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -390,9 +402,7 @@ pub(crate) fn record(cache: &Path, hash: &Hash) -> Result<Option<Record>, String
 /// A name for a file written beside its place in `dir` and renamed into it, of the artifact `hash`: one of its own in
 /// this process, so that two writers of the same artifact never share one.
 fn temp(dir: &Path, what: &str, hash: &Hash) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    dir.join(format!(".{what}-{}-{}-{n}", crate::artifact::hex(hash), std::process::id()))
+    dir.join(format!(".{what}-{}-{}", crate::artifact::hex(hash), leap_sys::fs::unique_name()))
 }
 
 /// Write `record`, the record of the partial artifact `hash`, into the user's cache `cache`, replacing it by rename.
@@ -427,8 +437,21 @@ pub(crate) fn admit(cache: &Path, hash: &Hash, record: &Record, staged: &Path) -
     if path.try_exists().map_err(|e| format!("{}: {e}", path.display()))? { return Ok(()); }
     write(cache, hash, record)?;
     std::fs::create_dir_all(path.parent().expect("the store")).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::rename(staged, &path).map_err(|e| format!("{}: {e}", path.display()))
+    step(true)?;
+    // Linked, not renamed: a build stores the artifact whole without the lock, and a link never replaces it.
+    match std::fs::hard_link(staged, &path) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
+
+/// A place between two changes to the user's cache, where the process may end or another change it: a test does either there
+/// ([`tests::at_steps`]). `locked` when an artifact's lock is held.
+#[cfg(not(test))]
+#[inline(always)]
+pub(crate) fn step(_locked: bool) -> Result<(), String> { Ok(()) }
+#[cfg(test)]
+pub(crate) fn step(locked: bool) -> Result<(), String> { tests::at_step(locked) }
 
 /// The variable that forbids this process and those it starts to download from the leap cache (`--offline`,
 /// `--no-cache`): a deferred part it needs is then a cache failure.
@@ -539,6 +562,7 @@ fn complete_locked<F: AsRef<[u8]>>(cache: &Path, hash: &Hash, prefix_from: &Path
         std::io::Write::write_all(&mut file, suffix).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         Artifact::map(&temp, hash).and_then(|a| a.verify())?;
+        step(true)?;
         std::fs::rename(&temp, &path).map_err(|e| format!("{}: {e}", path.display()))
     })();
     if let Err(e) = written {
@@ -600,6 +624,7 @@ pub(crate) fn complete_all(cache: &Path, hashes: &[Hash]) -> Result<usize, Cache
                 file.read_exact_at(&mut compressed, at - start).map_err(|e| fail(&hashes[0], format!("{url}: {e}")))?;
                 let bytes = decode_frame(&url, &compressed).map_err(|e| fail(&hashes[0], e))?;
                 for hash in hashes {
+                    step(false).map_err(|e| fail(hash, e))?;
                     let _lock = lock(cache, hash).map_err(|e| fail(hash, e))?;
                     let path = crate::artifact::path(&cache.join("artifacts"), hash);
                     complete_locked(cache, hash, &path, |_| Ok(&bytes[..]))?;
@@ -742,7 +767,30 @@ pub(crate) mod tests {
     }
 
     /// [`artifact`] with the ColdEntries section `cold`, which its deferred part holds.
-    pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash {
+    pub(in crate::build) fn artifact_with(store: &Path, records: &[u8], cold: &[u8]) -> Hash { artifact_of("P", store, records, cold) }
+
+    thread_local! {
+        /// What this thread does at each step ([`step`]).
+        static AT_STEPS: std::cell::RefCell<Option<Box<dyn FnMut(bool) -> Result<(), String>>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// `run`, with `at` at each of its steps ([`step`]), but for those of `at` itself.
+    pub(in crate::build) fn at_steps<T>(at: impl FnMut(bool) -> Result<(), String> + 'static, run: impl FnOnce() -> T) -> T {
+        AT_STEPS.set(Some(Box::new(at)));
+        let result = run();
+        AT_STEPS.set(None);
+        result
+    }
+
+    pub(super) fn at_step(locked: bool) -> Result<(), String> {
+        let Some(mut at) = AT_STEPS.take() else { return Ok(()) };
+        let result = at(locked);
+        AT_STEPS.set(Some(at));
+        result
+    }
+
+    /// [`artifact_with`] of the module `module`.
+    pub(in crate::build) fn artifact_of(module: &str, store: &Path, records: &[u8], cold: &[u8]) -> Hash {
         let mut st = Store::empty();
         let (name, proof) = (st.names.of("thm"), st.names.of("proof"));
         let c = Const { name, lparams: vec![], ty: st.prop(), unsafe_: false, kind: Kind::Thm { value: st.cnst(proof, &[]).into(), all: Block::Alone } };
@@ -752,7 +800,7 @@ pub(crate) mod tests {
             kind: Kind::Def { value: st.nat_lit(0), hints: crate::env::Hints::Abbrev, all: Block::Alone, partial: false },
         };
         let constants = super::super::const_section::write(&st, &[&c, &hidden], &Env::new(vec![]));
-        let header = crate::artifact::Header { module: "P".into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
+        let header = crate::artifact::Header { module: module.into(), origin: crate::artifact::Origin::Built, base: [0; 32], direct: vec![] };
         crate::artifact::store(store, &header, &[], &[(Section::Constants, &constants), (Section::Records, records),
             (Section::Module, br#"{"cold_entries_exts":["Lean.declRangeExt"]}"#), (Section::Kernel, b"kernel"), (Section::ColdEntries, cold)]).unwrap()
     }
@@ -857,7 +905,7 @@ pub(crate) mod tests {
 
     /// A partial artifact in the user's store (`artifact`, cut), with its record, whose deferred suffix the frame at
     /// `url` holds, `offset` bytes into it: its path, the whole file's bytes and the frame.
-    fn install(cache: &Path, hash: &Hash, url: &str, corrupt: bool) -> (PathBuf, Vec<u8>, Vec<u8>) {
+    pub(in crate::build) fn install(cache: &Path, hash: &Hash, url: &str, corrupt: bool) -> (PathBuf, Vec<u8>, Vec<u8>) {
         let path = crate::artifact::path(&cache.join("artifacts"), hash);
         let whole = std::fs::read(&path).unwrap();
         let at = cut(&Artifact::map(&path, hash).unwrap()).unwrap();
@@ -872,6 +920,76 @@ pub(crate) mod tests {
         }).unwrap();
         std::fs::write(&path, prefix).unwrap();
         (path, whole, frame)
+    }
+
+    /// A limit of the system ends the build with what to do about it, and the artifact it was met on stays: the command neither
+    /// evicts it nor runs again. An error of the artifact's own is given back.
+    #[test]
+    fn a_limit_ends_the_build_and_evicts_nothing() {
+        let error = std::io::Error::from_raw_os_error;
+        let name = "build::partial::tests::a_limit_ends_the_build_and_evicts_nothing";
+        let Some(stderr) = in_home(name, EXIT, &[], || {
+            let (cache, hash) = user_cache_with_artifact();
+            leap_sys::mmap::end_at_limit(at_limit);
+            assert_eq!(leap_sys::mmap::unless_limit(error(libc::ENOENT)).raw_os_error(), Some(libc::ENOENT));
+            // The failures as the command that runs the build reads them, beside one of another artifact.
+            let file = cache.join("failures");
+            report_failures_to(cache.join("message"), file.clone());
+            let recorded = |limit| Failed { artifact: crate::artifact::hex(&hash), module: None, cause: "cause".into(), message: "message".into(), refused: true, limit };
+            record_failure(&file, &recorded(false)).unwrap();
+            record_failure(&file, &recorded(true)).unwrap();
+            let told = evict_failed(&file, &mut Default::default(), |line| panic!("{line}"));
+            assert_eq!(told, Err(Some("message".into())));
+            assert!(is_whole(&crate::artifact::path(&cache.join("artifacts"), &hash), &hash));
+            // Without a command to record it for, its message goes to standard error.
+            *FAILURE_FILE_OF.lock().unwrap() = None;
+            leap_sys::mmap::unless_limit(error(libc::ENOMEM));
+        }) else { return };
+        assert!(stderr.lines().any(|l| l.starts_with(LIMIT_MESSAGE) && l.contains("no memory left")), "{stderr}");
+    }
+
+    /// A process that has as many files open as it may still leaves its message, and records the failure, for the command and the
+    /// language server.
+    #[test]
+    fn a_limit_on_open_files_is_reported() {
+        const DIR: &str = "LEAP_TEST_LIMIT_REPORT";
+        let dir = std::env::temp_dir().join(format!("leap-limit-report-{}", std::process::id()));
+        let of_child = std::env::var_os(DIR).map(PathBuf::from);
+        if of_child.is_none() { std::fs::create_dir_all(&dir).unwrap(); }
+        let name = "build::partial::tests::a_limit_on_open_files_is_reported";
+        let stderr = in_home(name, EXIT, &[(DIR, dir.to_str().unwrap())], || {
+            let dir = of_child.clone().expect("the directory");
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("LEAP_TEST_NOFILE_LOWERED").is_none() {
+                let exe = std::env::current_exe().unwrap();
+                let status = std::process::Command::new("/bin/sh")
+                    .args(["-c", "ulimit -n 64 && exec \"$@\"", "sh"])
+                    .arg(&exe)
+                    .args([name, "--exact", "--nocapture", "--test-threads=1"])
+                    .env("LEAP_TEST_NOFILE_LOWERED", "1")
+                    .status()
+                    .unwrap();
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            leap_sys::mmap::end_at_limit(at_limit);
+            report_failures_to(dir.join("message"), dir.join("failures"));
+            #[cfg(not(target_os = "macos"))]
+            {
+                let lowered = std::process::Command::new("prlimit").args(["--pid", &std::process::id().to_string(), "--nofile=64:64"]).status().unwrap();
+                assert!(lowered.success());
+            }
+            let mut open = Vec::new();
+            let e = loop {
+                match std::fs::File::open("/dev/null") { Ok(f) => open.push(f), Err(e) => break e }
+            };
+            leap_sys::mmap::unless_limit(e);
+        });
+        let Some(stderr) = stderr else { return };
+        assert!(!stderr.contains(LIMIT_MESSAGE), "{stderr}");
+        let message = std::fs::read_to_string(dir.join("message")).unwrap();
+        assert!(message.starts_with(LIMIT_MESSAGE) && message.contains("ulimit -n"), "{message}");
+        assert_eq!(evict_failed(&dir.join("failures"), &mut Default::default(), |line| panic!("{line}")), Err(Some(message)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The user's cache of the test's home, with the artifact `artifact` in its store.
@@ -1047,7 +1165,7 @@ pub(crate) mod tests {
             let link = crate::artifact::path(&set, &hash);
             std::fs::hard_link(&path, &link).unwrap();
             let failures = cache.join("evict");
-            let failed = Failed { artifact: crate::artifact::hex(&hash), module: Some("P".into()), cause: "offline".into(), message: "error: the leap cache: P".into(), refused: false };
+            let failed = Failed { artifact: crate::artifact::hex(&hash), module: Some("P".into()), cause: "offline".into(), message: "error: the leap cache: P".into(), refused: false, limit: false };
             record_failure(&failures, &failed).unwrap();
             record_failure(&failures, &failed).unwrap();
             let (mut told, mut retried) = (Vec::new(), std::collections::BTreeSet::new());
@@ -1082,7 +1200,7 @@ pub(crate) mod tests {
             let (path, elsewhere) = (crate::artifact::path(&cache.join("artifacts"), &hash), cache.join("elsewhere"));
             std::fs::rename(&path, &elsewhere).unwrap();
             std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-            let failed = Failed { artifact: crate::artifact::hex(&hash), module: Some("P".into()), cause: "outside".into(), message: "error: the leap cache: P".into(), refused: true };
+            let failed = Failed { artifact: crate::artifact::hex(&hash), module: Some("P".into()), cause: "outside".into(), message: "error: the leap cache: P".into(), refused: true, limit: false };
             let (mut told, mut retried) = (Vec::new(), std::collections::BTreeSet::new());
             evict_failures(std::slice::from_ref(&failed), &mut retried, |l| told.push(l.to_string())).unwrap();
             assert!(told.len() == 1 && told[0].contains("cannot be used (outside): building it from source"), "{told:?}");
@@ -1120,7 +1238,7 @@ pub(crate) mod tests {
             std::fs::write(&path, &prefix[..prefix.len() - 1]).unwrap();
             for (_, at) in &sections[..2] {
                 let e = try_kernel_section(at).unwrap_err();
-                let failed = Failed { artifact: crate::artifact::hex(&e.artifact), module: None, cause: e.cause, message: "error".into(), refused: false };
+                let failed = Failed { artifact: crate::artifact::hex(&e.artifact), module: None, cause: e.cause, message: "error".into(), refused: false, limit: false };
                 evict_failures(&[failed], &mut Default::default(), |_| {}).unwrap();
                 assert!(!at.path.exists() && given_up(&cache).contains(&e.artifact));
             }

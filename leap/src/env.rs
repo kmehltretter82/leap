@@ -920,16 +920,18 @@ fn zygote_const_used_range() -> Option<lean_rt::region::RegionRange> {
 }
 
 enum MappedSlice {
-    Mmap { mmap: memmap2::Mmap, prefix: usize, len: usize },
+    Mmap { mmap: memmap2::Mmap, prefix: usize, len: usize, _kept: leap_sys::mmap::Kept },
     Arena(&'static [u8]),
+    /// In memory of its own, without a place for a mapping of its own.
+    Copied(&'static [u8]),
 }
 
 impl MappedSlice {
     #[inline]
     fn data(&self) -> &[u8] {
         match self {
-            Self::Mmap { mmap, prefix, len } => &mmap[*prefix..*prefix + *len],
-            Self::Arena(bytes) => bytes,
+            Self::Mmap { mmap, prefix, len, .. } => &mmap[*prefix..*prefix + *len],
+            Self::Arena(bytes) | Self::Copied(bytes) => bytes,
         }
     }
 
@@ -937,6 +939,7 @@ impl MappedSlice {
         match self {
             Self::Mmap { mmap, .. } => { let _ = crate::expr::release_mmap_pages(mmap); }
             Self::Arena(bytes) => lean_rt::region::release_arena_slice(bytes),
+            Self::Copied(_) => {}
         }
     }
 }
@@ -946,9 +949,17 @@ fn map_const_slice(file: &std::fs::File, offset: usize, len: usize) -> std::io::
     if let Some(bytes) = zygote_const_append(file, offset, len) {
         return Ok(MappedSlice::Arena(bytes));
     }
-    let (mmap, prefix) = crate::artifact::map_immutable_range(file, offset, len)?;
-    let _ = mmap.advise(leap_sys::mmap::scattered_reads());
-    Ok(MappedSlice::Mmap { mmap, prefix, len })
+    if let Some(kept) = leap_sys::mmap::Kept::place() {
+        match leap_sys::mmap::try_map_immutable_range(file, offset, len) {
+            Ok((mmap, prefix)) => {
+                let _ = mmap.advise(leap_sys::mmap::scattered_reads());
+                return Ok(MappedSlice::Mmap { mmap, prefix, len, _kept: kept });
+            }
+            Err(e) if leap_sys::mmap::is_limit(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    leap_sys::mmap::copy_kept(file, offset, len).map(|bytes| MappedSlice::Copied(bytes))
 }
 
 /// A module's `Section::Constants` as mapped: whole, or a partial artifact's prefix up to its first theorem-proof node
@@ -1007,9 +1018,8 @@ impl ConstantDemand {
             if index as usize >= env.mapped_len() { continue; }
             let m = env.mapped_module(index);
             if m.artifact != hash || m.mapped.get().is_some() || !self.record(index as usize, m.len) { continue; }
-            if let Ok(section) = map_constants(&m.path, m.offset, m.len, &m.artifact)
-                && matches!(section.slice, MappedSlice::Arena(_))
-            {
+            let arena = |file: &std::fs::File, offset, len| Ok(zygote_const_append(file, offset, len).map(MappedSlice::Arena));
+            if let Ok(Some(section)) = constants_by(&m.path, m.offset, m.len, &m.artifact, |e| e, arena) {
                 let _ = m.mapped.set(section);
             }
         }
@@ -1041,23 +1051,33 @@ pub struct MappedModule {
 /// A file that is neither, shorter with no record of its cut (one removed meanwhile), is refused: a mapping past a file's
 /// end reads zeros or faults.
 fn map_constants(path: &Path, offset: usize, len: usize, artifact: &crate::artifact::Hash) -> Result<MappedConstants, String> {
+    let slice = |file: &std::fs::File, offset, len| map_const_slice(file, offset, len).map(Some);
+    Ok(constants_by(path, offset, len, artifact, leap_sys::mmap::unless_limit, slice)?.expect("a slice"))
+}
+
+/// [`map_constants`] with the bytes that `slice` gives, if it does, and each error of the system passed through `met`.
+fn constants_by(
+    path: &Path, offset: usize, len: usize, artifact: &crate::artifact::Hash, met: fn(std::io::Error) -> std::io::Error,
+    slice: impl FnOnce(&std::fs::File, usize, usize) -> std::io::Result<Option<MappedSlice>>,
+) -> Result<Option<MappedConstants>, String> {
     let fail = |e: String| format!("{}: the constants section of the dependency artifact: {e}", path.display());
-    let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
-    let file_len = file.metadata().map_err(|e| fail(e.to_string()))?.len() as usize;
+    let io = |e: std::io::Error| fail(met(e).to_string());
+    let file = std::fs::File::open(path).map_err(io)?;
+    let file_len = file.metadata().map_err(io)?.len() as usize;
     let end = offset.checked_add(len).ok_or_else(|| fail("past memory".into()))?;
     let partial = end > file_len;
-    if partial && !(file_len > offset && crate::artifact::recorded_cut(artifact).map_err(fail)? == Some(file_len)) {
+    if partial && !(file_len > offset && crate::artifact::recorded_cut_by(artifact, met).map_err(fail)? == Some(file_len)) {
         return Err(fail(format!("{file_len} bytes, which end before the section's {end} and are no partial artifact's prefix")));
     }
     let readable = if partial { file_len - offset } else { len };
-    let slice = map_const_slice(&file, offset, readable).map_err(|e| fail(e.to_string()))?;
+    let Some(slice) = slice(&file, offset, readable).map_err(io)? else { return Ok(None) };
     let parsed = if partial {
         crate::build::const_section::ConstSectionLayout::parse_prefix(slice.data(), len)
     } else {
         crate::build::const_section::ConstSectionLayout::parse(slice.data())
     };
     let layout = parsed.map_err(fail)?;
-    Ok(MappedConstants { slice, layout, partial })
+    Ok(Some(MappedConstants { slice, layout, partial }))
 }
 
 /// End the process on `cause`, a cache failure of the artifact `artifact` (`build::partial::fatal`).
@@ -3003,16 +3023,23 @@ pub(crate) fn replace_parts(path: &Path, parts: &[&[u8]]) -> std::io::Result<()>
     })
 }
 
+/// Write `path` anew with `write`: a temporary beside it (`NAME.PID.NUMBER.writing`), renamed over it. Its writer has the
+/// temporary locked until then, which tells [`remove_abandoned`] that it is in use. A `NAME.PID.SERIAL.new` is a
+/// temporary of leap 0.16 or before, which locks none and removes those of PIDs that it doesn't find.
 pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
-    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.{}.new", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let (tmp, mut f) = loop {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.writing", leap_sys::fs::unique_name().replace('-', ".")));
+        let tmp = std::path::PathBuf::from(tmp);
+        let f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
+        crate::build::cache::lock(&f, libc::LOCK_EX)?;
+        // Unless it was removed before it was locked.
+        if crate::build::cache::same_inode(&f, &tmp)? { break (tmp, f); }
+    };
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp)?;
         let value = write(&mut f)?;
         // A cache file whose rename survives a reboot must contain the complete payload.
         f.sync_data()?;
-        drop(f);
         std::fs::rename(&tmp, path)?;
         Ok(value)
     })();
@@ -3022,14 +3049,16 @@ pub(crate) fn replace_with<T>(path: &Path, write: impl FnOnce(&mut std::fs::File
     result
 }
 
-/// Whether `tmp` is a temporary of `replace_with` (`NAME.PID.SERIAL.new`) whose process has exited, so that no rename
-/// will publish it.
-fn abandoned(tmp: &Path) -> bool {
-    let Some(name) = tmp.file_name().and_then(|n| n.to_str()) else { return false };
-    let mut parts = name.rsplitn(4, '.');
-    let (Some("new"), Some(serial), Some(pid), Some(_)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
-    let (Ok(_), Ok(pid)) = (serial.parse::<u64>(), pid.parse::<u32>()) else { return false };
-    pid > 0 && Path::new("/proc").is_dir() && !Path::new(&format!("/proc/{pid}")).exists()
+/// Remove `tmp` if it is a temporary of [`replace_with`] whose writer left it behind.
+fn remove_abandoned(tmp: &Path) -> std::io::Result<()> {
+    let mut parts = tmp.file_name().and_then(|n| n.to_str()).unwrap_or_default().rsplitn(4, '.');
+    let number = |part: Option<&str>| part.is_some_and(|p| p.parse::<u64>().is_ok());
+    if parts.next() != Some("writing") || !number(parts.next()) || !number(parts.next()) || parts.next().is_none() { return Ok(()); }
+    let Some(_lock) = crate::build::cache::left_over(tmp)? else { return Ok(()) };
+    match std::fs::remove_file(tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 #[repr(align(64))]

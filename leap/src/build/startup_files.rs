@@ -154,7 +154,7 @@ fn identity(meta: &std::fs::Metadata) -> [u64; 3] {
 /// Hasher seeded with this executable as it is on disk and `LEAP_TOOLCHAIN`.
 fn exe_toolchain_hasher() -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     h.update(exe.as_os_str().as_encoded_bytes());
     if let Ok(meta) = std::fs::metadata(&exe) {
         for x in identity(&meta) {
@@ -215,7 +215,7 @@ fn is_toolchain_file(path: &Path, exe: &Path, toolchain: Option<&Path>) -> bool 
     path.starts_with("/usr/lib") || path.starts_with("/lib")
 }
 
-/// Process `pid` and its descendants.
+/// Process `pid` and its descendants, in the numbers of `/proc` ([`leap_sys::procfs`]).
 fn tree(pid: u32, out: &mut Vec<u32>) {
     out.push(pid);
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else { return };
@@ -729,7 +729,7 @@ pub(crate) fn snapshot_before_release() {
     SNAPSHOTS.with(|cell| {
         let mut slot = cell.borrow_mut();
         let Some(by_path) = slot.as_mut() else { return };
-        present_mappings(std::process::id(), leap_sys::mmap::page_size() as u64, by_path);
+        if let Ok(me) = leap_sys::procfs::own_number() { present_mappings(me, leap_sys::mmap::page_size() as u64, by_path); }
     });
 }
 
@@ -744,7 +744,7 @@ pub(super) fn record(inputs: &super::Inputs, started: &mut Started) {
     }
     let page = leap_sys::mmap::page_size() as u64;
     let mut pids = Vec::new();
-    tree(std::process::id(), &mut pids);
+    if let Ok(me) = leap_sys::procfs::own_number() { tree(me, &mut pids); }
     let mut by_path = pre.unwrap_or_default();
     for &p in &pids {
         present_mappings(p, page, &mut by_path);
@@ -777,7 +777,7 @@ pub(super) fn record(inputs: &super::Inputs, started: &mut Started) {
     }
     write_list(&file, &files);
 
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     let tc_env = std::env::var_os("LEAP_TOOLCHAIN").map(PathBuf::from);
     let tc_added: Vec<Listed> = files
         .into_iter()
@@ -960,6 +960,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn pagemap_records_only_faulted_pages_even_when_file_is_warm_in_page_cache() {
         let dir = scratch("pagemap");
@@ -973,13 +974,13 @@ mod tests {
         let (untouched, 0) = crate::artifact::map_immutable_range(&file, 0, page).unwrap() else { panic!("aligned") };
         let (touched, 0) = crate::artifact::map_immutable_range(&file, page * 20, page).unwrap() else { panic!("aligned") };
         let mut before = std::collections::BTreeMap::new();
-        present_mappings(std::process::id(), page as u64, &mut before);
+        present_mappings(leap_sys::procfs::own_number().unwrap(), page as u64, &mut before);
         assert!(before.get(&path).is_none_or(Vec::is_empty), "untouched warm mappings should have no present PTEs");
         // Touch page 20 and verify it is recorded while page 0 in the separate untouched mapping remains absent.
         let val = std::hint::black_box(touched[0]);
         assert_eq!(val, 42);
         let mut after = std::collections::BTreeMap::new();
-        present_mappings(std::process::id(), page as u64, &mut after);
+        present_mappings(leap_sys::procfs::own_number().unwrap(), page as u64, &mut after);
         let ranges = merge(after.get_mut(&path).expect("touched mapping present"), bytes.len() as u64);
         assert!(ranges.iter().any(|&(off, len)| off <= (page * 20) as u64 && off + len >= (page * 21) as u64));
         assert!(ranges.iter().all(|&(off, _)| off > 0), "untouched page 0 should not be recorded");
@@ -1031,20 +1032,23 @@ mod tests {
     #[test]
     fn snapshot_before_release_preserves_unmapped_ranges_and_pieces_coalesce_small_gaps() {
         let dir = scratch("snap-coalesce");
-        let page = leap_sys::mmap::page_size();
-        let path = dir.join("snap.bin");
-        let bytes = vec![11u8; page * 40];
-        std::fs::write(&path, &bytes).unwrap();
-        let file = std::fs::File::open(&path).unwrap();
-        let (map, 0) = crate::artifact::map_immutable_range(&file, 0, bytes.len()).unwrap() else { panic!("aligned") };
-        assert_eq!(std::hint::black_box(map[page * 10]), 11);
-        // Arm snapshot recording, snapshot before dropping the mapping, then drop the mapping.
-        SNAPSHOTS.with(|cell| *cell.borrow_mut() = Some(std::collections::BTreeMap::new()));
-        snapshot_before_release();
-        drop(map);
-        let snap = SNAPSHOTS.with(|cell| cell.borrow_mut().take()).unwrap();
-        let ranges = merge(&mut snap.get(&path).cloned().unwrap_or_default(), bytes.len() as u64);
-        assert!(ranges.iter().any(|&(off, len)| off <= (page * 10) as u64 && off + len >= (page * 11) as u64));
+        #[cfg(target_os = "linux")]
+        {
+            let page = leap_sys::mmap::page_size();
+            let path = dir.join("snap.bin");
+            let bytes = vec![11u8; page * 40];
+            std::fs::write(&path, &bytes).unwrap();
+            let file = std::fs::File::open(&path).unwrap();
+            let (map, 0) = crate::artifact::map_immutable_range(&file, 0, bytes.len()).unwrap() else { panic!("aligned") };
+            assert_eq!(std::hint::black_box(map[page * 10]), 11);
+            // Arm snapshot recording, snapshot before dropping the mapping, then drop the mapping.
+            SNAPSHOTS.with(|cell| *cell.borrow_mut() = Some(std::collections::BTreeMap::new()));
+            snapshot_before_release();
+            drop(map);
+            let snap = SNAPSHOTS.with(|cell| cell.borrow_mut().take()).unwrap();
+            let ranges = merge(&mut snap.get(&path).cloned().unwrap_or_default(), bytes.len() as u64);
+            assert!(ranges.iter().any(|&(off, len)| off <= (page * 10) as u64 && off + len >= (page * 11) as u64));
+        }
 
         // Adjacent ranges separated by <= GAP_COALESCE merge into one read piece; larger gaps stay split.
         let mut f = listed(&dir, "gap.bin", 128 * 1024);
