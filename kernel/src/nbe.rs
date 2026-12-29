@@ -7274,12 +7274,15 @@ impl<'a> Engine<'a> {
                 if self.probe.is_none() && rx.0 == 1 && ry.0 == 1 && rx != ry {
                     let (wrapper, other) = if rx > ry { (y, x) } else { (x, y) };
                     if self.view().wraps(wrapper, other) {
+                        let search = self.spine_search;
                         self.probe = Some(PROBE_BUDGET);
                         let attempt = match self.step(wrapper, false) {
                             Ok(Some(v)) => self.conv(v, other),
                             Ok(None) => Ok(false),
                             Err(e) => Err(e),
                         };
+                        // The wrapper's own limit cannot justify a full argument retry.
+                        self.spine_search = search;
                         self.probe = None;
                         self.aborted = false;
                         match attempt {

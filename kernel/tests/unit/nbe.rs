@@ -954,8 +954,7 @@ mod tests {
         assert!(!Store::pooled(None, seed).speculative);
     }
 
-    #[test]
-    fn repeated_argument_probe_can_finish_without_waiving_limits() {
+    fn long_alias_chain() -> (Environment, Terms, Expr, Expr, Expr) {
         let mut env = Environment::new();
         let mut t = Terms::new();
         let one = t.succ(0);
@@ -977,6 +976,48 @@ mod tests {
             .unwrap();
             body = t.constant(name, &[]);
         }
+        (env, t, ty, prop, body)
+    }
+
+    #[test]
+    fn wrapper_limit_preserves_argument_exhaustion() {
+        for exhausted in [false, true] {
+            let (mut env, mut t, ty, prop, alias) = long_alias_chain();
+            let name = env.name("wrap");
+            let value = t.node(Node::Lam(ty, prop));
+            env.insert(Decl {
+                name,
+                params: vec![],
+                ty: t.node(Node::Pi(ty, ty)),
+                kind: Kind::Definition { value, hints: Hints::Regular(1) },
+                unsafe_: false,
+                partial: false,
+                identity: None,
+            }).unwrap();
+            let wrap = t.constant(name, &[]);
+            let wrapped = t.app(wrap, alias);
+            t.freeze();
+            let mut en = Engine::new(
+                crate::limits::Config::DEFAULT, t, None, &env, &crate::synthetic::Context::LIVE,
+                Store::default(), vec![], false, false,
+            );
+            if exhausted {
+                en.spine_search = SpineSearch::Exhausted;
+            }
+            // Only the wrapper trial runs out of steps. Height order can finish.
+            let a = en.eval(ROOT, alias).unwrap();
+            let b = en.eval(ROOT, wrapped).unwrap();
+            assert!(en.view().wraps(b, a));
+            assert!(en.conv(a, b).unwrap());
+            assert_eq!(en.spine_probe_exhausted(), exhausted);
+            assert!(en.probe.is_none() && !en.aborted && en.retry.is_none());
+            assert!(!en.s.speculative);
+        }
+    }
+
+    #[test]
+    fn repeated_argument_probe_can_finish_without_waiving_limits() {
+        let (env, mut t, ty, prop, body) = long_alias_chain();
         let fn_ty = t.node(Node::Pi(ty, ty));
         t.freeze();
         let mut en = Engine::new(
