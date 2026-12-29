@@ -1407,20 +1407,8 @@ impl Objects {
             }));
         // A task or a thunk is written once, and nothing would release the parts of its value.
         self.parts = (target != 0 && replaces).then(Vec::new);
-        let t0 = crate::instr::count();
         let copied = self.copy_graph::<_, true, false>(rt, root, previous.as_ref().map_or_else(|| Ref::scalar(0), Obj::borrow));
-        let parts_added = self.parts.as_ref().map_or(0, Vec::len);
         if let Some(parts) = self.parts.take() { self.keep_parts(target, parts); }
-        let dt = crate::instr::count() - t0;
-        if dt > 2_000_000 && std::env::var_os("LEAP_DEBUG_LS").is_some() {
-            static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n < 15 || n % 500 == 0 {
-                let cp_len = self.cell_parts.get(&target).map_or(0, Vec::len);
-                eprintln!("[DBG copy_cell #{n}] target={target:#x} raw_prev={raw_previous:#x} replaces={replaces} had_prev={} dt={:.2}M parts_added={parts_added} cp_len={cp_len} pub_len={} root_tag={} root_rc={}",
-                    previous.is_some(), dt as f64 / 1e6, self.published.nodes.len(), root.tag(), root.ref_count());
-            }
-        }
         let (value, _, escaped_kind) = copied?;
         drop(previous);
         if replaces && !value.borrow().is_scalar() && value.borrow().addr() != raw_previous
@@ -1747,18 +1735,8 @@ impl Objects {
                     return Ok((root.to_owned(), true, EscapedKind::ThunksOnly));
                 }
             } else if previous.is_scalar() {
-                let t_im = crate::instr::count();
                 if self.published.immutable::<false>(root, Ref::scalar(0), images, &mut self.persistent) {
                     return Ok((root.to_owned(), true, EscapedKind::ThunksOnly));
-                }
-                let dt_im = crate::instr::count() - t_im;
-                if dt_im > 1_000_000 && std::env::var_os("LEAP_DEBUG_LS").is_some() {
-                    static IM_LOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                    let n = IM_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if n < 15 || n % 200 == 0 {
-                        eprintln!("[DBG immut_fresh FAIL #{n}] dt={:.2}M root_tag={} root_rc={} parts_some={} pub_len={}",
-                            dt_im as f64 / 1e6, root.tag(), root.ref_count(), self.parts.is_some(), self.published.nodes.len());
-                    }
                 }
             } else if prior_escaped {
                 if let Some(class) = self.escaped_delta::<false>(root, previous, images) {
@@ -2449,25 +2427,6 @@ impl Objects {
             }
             for ext in deferred_extensions.drain(..) {
                 super::super::env::own_extension_version(rt, self, ext.borrow())?;
-            }
-            if opened > 500 && std::env::var_os("LEAP_DEBUG_LS").is_some() {
-                static CG_LOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-                let n = CG_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if n < 15 || n % 500 == 0 {
-                    let st = match values.get(&root.addr()) {
-                        Some(Out::DoneStable(_)) => "DoneStable",
-                        Some(Out::DoneEscaped(_)) => "DoneEscaped",
-                        Some(Out::DoneEscapedRef(_)) => "DoneEscapedRef",
-                        Some(Out::DoneUnstable(_)) => "DoneUnstable",
-                        Some(Out::UnchangedEscaped) => "UnchEsc",
-                        Some(Out::UnchangedEscapedRef) => "UnchEscRef",
-                        Some(Out::UnchangedUnstable) => "UnchUnst",
-                        Some(Out::Shell(_)) => "Shell",
-                        _ => "OtherStable",
-                    };
-                    eprintln!("[DBG copy_graph #{n}] opened={opened} out={st} parts_some={} parts_len={} values_len={} pub_len={} root_tag={} root_rc={}",
-                        self.parts.is_some(), self.parts.as_ref().map_or(0, Vec::len), values.len(), self.published.nodes.len(), root.tag(), root.ref_count());
-                }
             }
             let out = match values.get(&root.addr()) {
                 Some(Out::DoneStable(v)) => (v.clone(), true, EscapedKind::ThunksOnly),

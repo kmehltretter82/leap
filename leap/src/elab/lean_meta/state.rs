@@ -3292,8 +3292,6 @@ fn base_of<'m, C: Core>(
         return Ok(found);
     }
     let mut live_pos = rt.host.sync.live_versions.len();
-    let mut scans = 0usize;
-    let mut empties = 0usize;
     while live_pos > 0 {
         live_pos -= 1;
         let i = rt.host.sync.live_versions[live_pos];
@@ -3306,24 +3304,15 @@ fn base_of<'m, C: Core>(
         }
         let v = &rt.host.sync.versions[i];
         // Every context extends an empty one: skip detached empty versions above the floor.
-        if i > floor && v.is_empty { empties += 1; continue; }
+        if i > floor && v.is_empty { continue; }
         // An empty-maps context `m` cannot monotonically extend any version with non-empty maps.
         if m_maps_empty && !v.maps_empty { continue; }
         let Some(base) = v.obj.as_ref() else { continue };
-        scans += 1;
         if let Some(mut a) = extension(base.borrow(), m) {
             if !a.reassigns() || equal_reassignments(rt, &mut a)? {
                 return Ok(Base::Extend(i, a));
             }
             sibling = true;
-        }
-    }
-    if scans > 500 && std::env::var_os("LEAP_DEBUG_LS").is_some() {
-        static BO_LOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = BO_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if n < 10 || n % 1000 == 0 {
-            eprintln!("[DBG base_of #{n}] scans={scans} empties={empties} live={} vers={} floor={floor} top={top} m_empty={m_empty}",
-                rt.host.sync.live_versions.len(), rt.host.sync.versions.len());
         }
     }
     if sibling {

@@ -139,10 +139,18 @@ enum SubKey {
 #[derive(Clone, Copy)]
 enum SubClass {
     Exact(SubKey),
+    ArrowAndOther,
     Star,
     ConstAndLit(Name, u32),
     LitAndStar,
     ConstAndStar(Name, u32),
+    Fallback,
+}
+
+#[derive(Clone, Copy)]
+enum TyClass {
+    Exact(TyKey),
+    ArrowAndOther,
     Fallback,
 }
 
@@ -278,7 +286,8 @@ struct ConstSubPlan {
 /// `HMul.hMul/6`, `LE.le/4`, `Membership.mem/5`), generalizing `Eq`'s `(ty, lhs, rhs)` split.
 struct ConstSubIndex {
     plan: ConstSubPlan,
-    by_ty_v0: FxHashMap<(TyKey, SubKey), Vec<BucketEntry>>,
+    by_ty_v0_v1: FxHashMap<(TyKey, SubKey, SubKey), Vec<BucketEntry>>,
+    by_ty_v0_star: FxHashMap<(TyKey, SubKey), Vec<BucketEntry>>,
     by_ty_star_v1: FxHashMap<(TyKey, SubKey), Vec<BucketEntry>>,
     by_ty_star_star: FxHashMap<TyKey, Vec<BucketEntry>>,
     fallback: Vec<BucketEntry>,
@@ -288,7 +297,8 @@ impl ConstSubIndex {
     fn new(plan: ConstSubPlan) -> Self {
         Self {
             plan,
-            by_ty_v0: FxHashMap::default(),
+            by_ty_v0_v1: FxHashMap::default(),
+            by_ty_v0_star: FxHashMap::default(),
             by_ty_star_v1: FxHashMap::default(),
             by_ty_star_star: FxHashMap::default(),
             fallback: Vec::new(),
@@ -296,8 +306,13 @@ impl ConstSubIndex {
     }
 
     #[inline]
-    fn push_ty_v0(&mut self, ty: TyKey, k0: SubKey, e: BucketEntry) {
-        self.by_ty_v0.entry((ty, k0)).or_default().push(e);
+    fn push_ty_v0_v1(&mut self, ty: TyKey, k0: SubKey, k1: SubKey, e: BucketEntry) {
+        self.by_ty_v0_v1.entry((ty, k0, k1)).or_default().push(e);
+    }
+
+    #[inline]
+    fn push_ty_v0_star(&mut self, ty: TyKey, k0: SubKey, e: BucketEntry) {
+        self.by_ty_v0_star.entry((ty, k0)).or_default().push(e);
     }
 
     #[inline]
@@ -311,6 +326,43 @@ impl ConstSubIndex {
     }
 }
 
+/// On-demand `rhs` sub-index for a high-fanout `eq_ty_lhs[(ty, lhs)]` bucket.
+#[derive(Default)]
+struct EqRhsSubIndex {
+    by_rhs: FxHashMap<SubKey, Vec<BucketEntry>>,
+    rhs_star: Vec<BucketEntry>,
+}
+
+impl EqRhsSubIndex {
+    #[inline]
+    fn push_rhs(&mut self, rk: SubKey, e: BucketEntry) {
+        self.by_rhs.entry(rk).or_default().push(e);
+    }
+
+    fn push_class(&mut self, cls: SubClass, e: BucketEntry) {
+        match cls {
+            SubClass::Exact(rk) => self.push_rhs(rk, e),
+            SubClass::ArrowAndOther => {
+                self.push_rhs(SubKey::Arrow, e);
+                self.push_rhs(SubKey::Other, e);
+            }
+            SubClass::ConstAndLit(c, n) => {
+                self.push_rhs(SubKey::Const(c, n), e);
+                self.push_rhs(SubKey::Lit, e);
+            }
+            SubClass::LitAndStar => {
+                self.push_rhs(SubKey::Lit, e);
+                self.rhs_star.push(e);
+            }
+            SubClass::ConstAndStar(c, n) => {
+                self.push_rhs(SubKey::Const(c, n), e);
+                self.rhs_star.push(e);
+            }
+            SubClass::Star | SubClass::Fallback => self.rhs_star.push(e),
+        }
+    }
+}
+
 /// Two-level Stage 1 bucket storage shared by `LibrarySearch` and `Rewrites`.
 #[derive(Default)]
 struct BucketStore {
@@ -320,6 +372,7 @@ struct BucketStore {
     terminal_stars: FxHashSet<BucketEntry>,
     root_fallback: Vec<BucketEntry>,
     eq_ty_lhs: FxHashMap<(TyKey, SubKey), Vec<BucketEntry>>,
+    eq_rhs_sub: FxHashMap<(TyKey, SubKey), EqRhsSubIndex>,
     eq_star_rhs: FxHashMap<(TyKey, SubKey), Vec<BucketEntry>>,
     eq_star_star_ty: FxHashMap<TyKey, Vec<BucketEntry>>,
     eq_star_star_star: Vec<BucketEntry>,
@@ -795,6 +848,7 @@ fn compute_phm_ranks(names: &Names, mod_consts: &[Name]) -> FxHashMap<Name, u32>
 #[derive(Clone, Copy)]
 struct ConstStaticInfo {
     rigid: bool,
+    rigid_at_instances: bool,
     is_ctor: bool,
     non_class_proj_nparams: Option<u32>,
     class_proj_nparams: Option<u32>,
@@ -825,10 +879,22 @@ fn compute_const_static_info(
         || info.matchers.contains_key(&c)
         || info.aux_recursors.contains(&c)
     {
-        return ConstStaticInfo { rigid: false, is_ctor: false, non_class_proj_nparams, class_proj_nparams };
+        return ConstStaticInfo {
+            rigid: false,
+            rigid_at_instances: false,
+            is_ctor: false,
+            non_class_proj_nparams,
+            class_proj_nparams,
+        };
     }
     let Some(idx) = env.index_of(c) else {
-        return ConstStaticInfo { rigid: false, is_ctor: false, non_class_proj_nparams, class_proj_nparams };
+        return ConstStaticInfo {
+            rigid: false,
+            rigid_at_instances: false,
+            is_ctor: false,
+            non_class_proj_nparams,
+            class_proj_nparams,
+        };
     };
     let tag = env.kind_tag(st, idx);
     let rigid = match tag {
@@ -836,7 +902,13 @@ fn compute_const_static_info(
         1 => !matches!(info.red.get(&c), Some(Red::Reducible)),
         _ => false,
     };
-    ConstStaticInfo { rigid, is_ctor: tag == 6, non_class_proj_nparams, class_proj_nparams }
+    let rigid_at_instances = match tag {
+        0 | 2 | 3 | 5 | 6 => true,
+        1 => !matches!(info.red.get(&c), Some(Red::Reducible | Red::InstanceReducible))
+            && class_proj_nparams.is_none(),
+        _ => false,
+    };
+    ConstStaticInfo { rigid, rigid_at_instances, is_ctor: tag == 6, non_class_proj_nparams, class_proj_nparams }
 }
 
 fn compute_const_not_prop(st: &Store, env: &Env, c: Name) -> bool {
@@ -868,6 +940,21 @@ fn level_maybe_zero_store(st: &Store, l: Level) -> bool {
         return true;
     }
     matches!(st.lv.get(l), LNode::Max(_, _) | LNode::IMax(_, _))
+}
+
+fn level_is_always_zero_store(st: &Store, l: Level, depth: u8) -> bool {
+    if l == LevelStore::ZERO {
+        return true;
+    }
+    if depth >= 16 {
+        return true;
+    }
+    match st.lv.get(l) {
+        LNode::Zero => true,
+        LNode::Max(a, b) => level_is_always_zero_store(st, a, depth + 1) && level_is_always_zero_store(st, b, depth + 1),
+        LNode::IMax(_, b) => level_is_always_zero_store(st, b, depth + 1),
+        _ => false,
+    }
 }
 
 /// True when `c`'s resulting sort is syntactically `Type _` (`Sort (Succ _)`) under every universe
@@ -1022,24 +1109,55 @@ fn index_const_sub_app<B: StaticExpr>(
     }
     let arg = |pos: u32| scratch[(nargs - 1 - pos) as usize];
     let plan = sub.plan;
-    let ty_key = match plan.ty_pos {
-        Some(tp) => {
-            let Some(tk) = classify_eq_ty(b, arg(tp), sub_scratch) else {
+    let ty_keys: smallvec::SmallVec<[TyKey; 2]> = match plan.ty_pos {
+        Some(tp) => match classify_eq_ty(b, arg(tp), sub_scratch) {
+            TyClass::Exact(tk) => smallvec::smallvec![tk],
+            TyClass::ArrowAndOther => smallvec::smallvec![TyKey::Arrow, TyKey::Other],
+            TyClass::Fallback => {
                 sub.fallback.push(entry);
                 return true;
-            };
-            tk
-        }
-        None => TyKey::Star,
+            }
+        },
+        None => smallvec::smallvec![TyKey::Star],
     };
-    let push_v1 = |b: &mut B, sub: &mut ConstSubIndex, sub_scratch: &mut Vec<B::Id>| {
-        let Some(p1) = plan.val_pos[1] else {
-            sub.push_ty_star_star(ty_key, entry);
-            return;
+    let Some(p0) = plan.val_pos[0] else {
+        for tk in ty_keys {
+            sub.push_ty_star_star(tk, entry);
+        }
+        return true;
+    };
+    let v0_cls = classify_subterm(b, arg(p0), sub_scratch);
+    let v1_cls = match plan.val_pos[1] {
+        Some(p1) => classify_subterm(b, arg(p1), sub_scratch),
+        None => SubClass::Star,
+    };
+    for ty_key in ty_keys {
+        let push_with_v0 = |sub: &mut ConstSubIndex, k0: SubKey| match v1_cls {
+            SubClass::Exact(k1) => sub.push_ty_v0_v1(ty_key, k0, k1, entry),
+            SubClass::ArrowAndOther => {
+                sub.push_ty_v0_v1(ty_key, k0, SubKey::Arrow, entry);
+                sub.push_ty_v0_v1(ty_key, k0, SubKey::Other, entry);
+            }
+            SubClass::ConstAndLit(rc, rn) => {
+                sub.push_ty_v0_v1(ty_key, k0, SubKey::Const(rc, rn), entry);
+                sub.push_ty_v0_v1(ty_key, k0, SubKey::Lit, entry);
+            }
+            SubClass::LitAndStar => {
+                sub.push_ty_v0_v1(ty_key, k0, SubKey::Lit, entry);
+                sub.push_ty_v0_star(ty_key, k0, entry);
+            }
+            SubClass::ConstAndStar(rc, rn) => {
+                sub.push_ty_v0_v1(ty_key, k0, SubKey::Const(rc, rn), entry);
+                sub.push_ty_v0_star(ty_key, k0, entry);
+            }
+            SubClass::Star | SubClass::Fallback => sub.push_ty_v0_star(ty_key, k0, entry),
         };
-        match classify_subterm(b, arg(p1), sub_scratch) {
-            SubClass::Fallback | SubClass::Star => sub.push_ty_star_star(ty_key, entry),
-            SubClass::Exact(rk) => sub.push_ty_star_v1(ty_key, rk, entry),
+        let push_with_star_v0 = |sub: &mut ConstSubIndex| match v1_cls {
+            SubClass::Exact(k1) => sub.push_ty_star_v1(ty_key, k1, entry),
+            SubClass::ArrowAndOther => {
+                sub.push_ty_star_v1(ty_key, SubKey::Arrow, entry);
+                sub.push_ty_star_v1(ty_key, SubKey::Other, entry);
+            }
             SubClass::ConstAndLit(rc, rn) => {
                 sub.push_ty_star_v1(ty_key, SubKey::Const(rc, rn), entry);
                 sub.push_ty_star_v1(ty_key, SubKey::Lit, entry);
@@ -1052,28 +1170,28 @@ fn index_const_sub_app<B: StaticExpr>(
                 sub.push_ty_star_v1(ty_key, SubKey::Const(rc, rn), entry);
                 sub.push_ty_star_star(ty_key, entry);
             }
+            SubClass::Star | SubClass::Fallback => sub.push_ty_star_star(ty_key, entry),
+        };
+        match v0_cls {
+            SubClass::Fallback | SubClass::Star => push_with_star_v0(sub),
+            SubClass::Exact(lk) => push_with_v0(sub, lk),
+            SubClass::ArrowAndOther => {
+                push_with_v0(sub, SubKey::Arrow);
+                push_with_v0(sub, SubKey::Other);
+            }
+            SubClass::ConstAndLit(lc, ln) => {
+                push_with_v0(sub, SubKey::Const(lc, ln));
+                push_with_v0(sub, SubKey::Lit);
+            }
+            SubClass::LitAndStar => {
+                push_with_v0(sub, SubKey::Lit);
+                push_with_star_v0(sub);
+            }
+            SubClass::ConstAndStar(lc, ln) => {
+                push_with_v0(sub, SubKey::Const(lc, ln));
+                push_with_star_v0(sub);
+            }
         }
-    };
-    let Some(p0) = plan.val_pos[0] else {
-        sub.push_ty_star_star(ty_key, entry);
-        return true;
-    };
-    match classify_subterm(b, arg(p0), sub_scratch) {
-        SubClass::Fallback => sub.push_ty_star_star(ty_key, entry),
-        SubClass::Exact(lk) => sub.push_ty_v0(ty_key, lk, entry),
-        SubClass::ConstAndLit(lc, ln) => {
-            sub.push_ty_v0(ty_key, SubKey::Const(lc, ln), entry);
-            sub.push_ty_v0(ty_key, SubKey::Lit, entry);
-        }
-        SubClass::LitAndStar => {
-            sub.push_ty_v0(ty_key, SubKey::Lit, entry);
-            push_v1(b, sub, sub_scratch);
-        }
-        SubClass::ConstAndStar(lc, ln) => {
-            sub.push_ty_v0(ty_key, SubKey::Const(lc, ln), entry);
-            push_v1(b, sub, sub_scratch);
-        }
-        SubClass::Star => push_v1(b, sub, sub_scratch),
     }
     true
 }
@@ -1134,6 +1252,195 @@ fn index_const_sub_entry<B: StaticExpr>(
 }
 
 const CONST_SUB_THRESHOLD: usize = 64;
+const EQ_RHS_SUB_THRESHOLD: usize = 32;
+
+fn index_eq_rhs_app<B: StaticExpr>(
+    b: &mut B,
+    sub: &mut EqRhsSubIndex,
+    entry: BucketEntry,
+    id: B::Id,
+    app_scratch: &mut Vec<B::Id>,
+    sub_scratch: &mut Vec<B::Id>,
+) -> bool {
+    let head = unwind_app(b, id, app_scratch);
+    if app_scratch.len() != 3 || !matches!(b.head_kind(head), HeadKind::Const(Some(h)) if b.wk().eq == Some(h)) {
+        return false;
+    }
+    let rhs = app_scratch[0];
+    let cls = classify_subterm(b, rhs, sub_scratch);
+    sub.push_class(cls, entry);
+    true
+}
+
+fn index_eq_rhs_entry<B: StaticExpr>(
+    b: &mut B,
+    sub: &mut EqRhsSubIndex,
+    entry: BucketEntry,
+    mut ty: B::Id,
+    outer_scratch: &mut Vec<B::Id>,
+    app_scratch: &mut Vec<B::Id>,
+    sub_scratch: &mut Vec<B::Id>,
+) {
+    while let Some((_, body)) = b.peel_pi(ty) {
+        ty = body;
+    }
+    if index_eq_rhs_app(b, sub, entry, ty, app_scratch, sub_scratch) {
+        return;
+    }
+    let head = unwind_app(b, ty, outer_scratch);
+    if outer_scratch.len() == 2 && matches!(b.head_kind(head), HeadKind::Const(Some(h)) if b.wk().iff == Some(h)) {
+        let q = outer_scratch[0];
+        let p = outer_scratch[1];
+        let mut matched = false;
+        if index_eq_rhs_app(b, sub, entry, p, app_scratch, sub_scratch) {
+            matched = true;
+        }
+        if index_eq_rhs_app(b, sub, entry, q, app_scratch, sub_scratch) {
+            matched = true;
+        }
+        if matched {
+            return;
+        }
+    }
+    sub.rhs_star.push(entry);
+}
+
+fn ensure_eq_rhs_sub_indices<C: Core>(
+    rt: &mut Rt<H<C>>,
+    kind: SearchKind,
+    header: Ref<'_, lean::EnvironmentHeader>,
+    ty_q: QuerySubKey,
+    lhs_q: QuerySubKey,
+) {
+    let ty_keys = matching_ty_keys(ty_q);
+    let lhs_keys = matching_sub_keys(lhs_q);
+    let mut todo: smallvec::SmallVec<[(TyKey, SubKey); 4]> = smallvec::SmallVec::new();
+    {
+        let buckets = &index_ref(rt, kind).buckets;
+        for tk in ty_keys.into_iter().flatten() {
+            for lk in lhs_keys.into_iter().flatten() {
+                if !buckets.eq_rhs_sub.contains_key(&(tk, lk))
+                    && buckets.eq_ty_lhs.get(&(tk, lk)).is_some_and(|v| v.len() >= EQ_RHS_SUB_THRESHOLD)
+                {
+                    todo.push((tk, lk));
+                }
+            }
+        }
+    }
+    if todo.is_empty() {
+        return;
+    }
+    let wk = WellKnown::lookup(&rt.host.elab_ref().m.st_ref().names);
+    let mut caches = Stage1Caches::default();
+    let mut sec_outer: Vec<u32> = Vec::new();
+    let mut sec_app: Vec<u32> = Vec::new();
+    let mut sec_sub: Vec<u32> = Vec::new();
+    let mut store_outer: Vec<Expr> = Vec::new();
+    let mut store_app: Vec<Expr> = Vec::new();
+    let mut store_sub: Vec<Expr> = Vec::new();
+    let mut lean_outer: Vec<Ref<'_, lean::Expr>> = Vec::new();
+    let mut lean_app: Vec<Ref<'_, lean::Expr>> = Vec::new();
+    let mut lean_sub: Vec<Ref<'_, lean::Expr>> = Vec::new();
+    let mut cur_mapped: Option<(u32, FxHashMap<u32, Option<Name>>)> = None;
+    let mut lean_name_cache: FxHashMap<usize, Option<Name>> = FxHashMap::default();
+    let module_data = header.module_data();
+
+    for (tk, lk) in todo {
+        let Some(entries_copy) = index_ref(rt, kind).buckets.eq_ty_lhs.get(&(tk, lk)).cloned() else {
+            continue;
+        };
+        let mut sub = EqRhsSubIndex::default();
+        for entry in entries_copy {
+            if entry.is_olean() {
+                let cinfo = module_data
+                    .get(entry.mod_idx as usize)
+                    .expect("module_data index")
+                    .constants()
+                    .get(entry.idx())
+                    .expect("mdata.constants index");
+                let cval = match cinfo.view() {
+                    ConstantInfoView::AxiomInfo(v) => v.val().to_constant_val(),
+                    ConstantInfoView::DefnInfo(v) => v.val().to_constant_val(),
+                    ConstantInfoView::ThmInfo(v) => v.val().to_constant_val(),
+                    ConstantInfoView::OpaqueInfo(v) => v.val().to_constant_val(),
+                    ConstantInfoView::QuotInfo(v) => v.val().to_constant_val(),
+                    ConstantInfoView::InductInfo(v) => v.val().to_constant_val(),
+                    ConstantInfoView::CtorInfo(v) => v.val().to_constant_val(),
+                    ConstantInfoView::RecInfo(v) => v.val().to_constant_val(),
+                };
+                let mut backend = OleanExpr {
+                    rt,
+                    wk: &wk,
+                    caches: &mut caches,
+                    name_cache: &mut lean_name_cache,
+                    _marker: std::marker::PhantomData,
+                };
+                index_eq_rhs_entry(
+                    &mut backend,
+                    &mut sub,
+                    entry,
+                    cval.type_(),
+                    &mut lean_outer,
+                    &mut lean_app,
+                    &mut lean_sub,
+                );
+            } else {
+                let meta = &rt.host.elab_ref().m;
+                let st = meta.st_ref();
+                let env = meta.env();
+                let info = meta.info();
+                match env.unmaterialized_source(entry.idx()) {
+                    Some((mapped_mod, row)) => {
+                        let sec = env.mapped_module(mapped_mod).section();
+                        let (ty_node, _) = sec.const_type_and_flags(row as usize);
+                        if cur_mapped.as_ref().is_none_or(|(m, _)| *m != mapped_mod) {
+                            cur_mapped = Some((mapped_mod, FxHashMap::default()));
+                        }
+                        let name_cache = &mut cur_mapped.as_mut().unwrap().1;
+                        let mut backend = SectionExpr {
+                            sec,
+                            st,
+                            env,
+                            info,
+                            wk: &wk,
+                            caches: &mut caches,
+                            name_cache,
+                        };
+                        index_eq_rhs_entry(
+                            &mut backend,
+                            &mut sub,
+                            entry,
+                            ty_node,
+                            &mut sec_outer,
+                            &mut sec_app,
+                            &mut sec_sub,
+                        );
+                    }
+                    None => {
+                        let c_info = env.at(st, entry.idx());
+                        let mut backend = StoreExpr {
+                            st,
+                            env,
+                            info,
+                            wk: &wk,
+                            caches: &mut caches,
+                        };
+                        index_eq_rhs_entry(
+                            &mut backend,
+                            &mut sub,
+                            entry,
+                            c_info.ty,
+                            &mut store_outer,
+                            &mut store_app,
+                            &mut store_sub,
+                        );
+                    }
+                }
+            }
+        }
+        index_mut(rt, kind).buckets.eq_rhs_sub.insert((tk, lk), sub);
+    }
+}
 
 fn ensure_const_sub_index<C: Core>(
     rt: &mut Rt<H<C>>,
@@ -1307,12 +1614,22 @@ trait StaticExpr {
         i.rigid && !i.is_ctor
     }
     #[inline]
+    fn is_rigid_non_ctor_at_instances(&mut self, c: Name) -> bool {
+        let i = self.const_static_info(c);
+        i.rigid_at_instances && !i.is_ctor
+    }
+    #[inline]
     fn non_class_proj_nparams(&mut self, c: Name) -> Option<u32> {
         self.const_static_info(c).non_class_proj_nparams
     }
     #[inline]
     fn class_proj_nparams(&mut self, c: Name) -> Option<u32> {
         self.const_static_info(c).class_proj_nparams
+    }
+    #[inline]
+    fn any_proj_nparams(&mut self, c: Name) -> Option<u32> {
+        let i = self.const_static_info(c);
+        i.non_class_proj_nparams.or(i.class_proj_nparams)
     }
     fn const_definitely_not_prop(&mut self, c: Name) -> bool;
     fn peel_pi(&mut self, id: Self::Id) -> Option<(Self::Id, Self::Id)>;
@@ -1496,7 +1813,7 @@ impl StaticExpr for SectionExpr<'_, '_> {
 
     #[inline]
     fn is_definitely_non_zero_sort(&mut self, id: u32) -> bool {
-        matches!(self.sec.expr_view(id), E::Sort(l) if !self.sec.level_maybe_zero(l.0))
+        matches!(self.sec.expr_view(id), E::Sort(l) if !self.sec.level_is_always_zero(l.0))
     }
 }
 
@@ -1596,7 +1913,7 @@ impl StaticExpr for StoreExpr<'_, '_> {
 
     #[inline]
     fn is_definitely_non_zero_sort(&mut self, id: Expr) -> bool {
-        matches!(self.st.ex.get(id), E::Sort(l) if !level_maybe_zero_store(self.st, l))
+        matches!(self.st.ex.get(id), E::Sort(l) if !level_is_always_zero_store(self.st, l, 0))
     }
 }
 
@@ -1981,7 +2298,7 @@ fn is_special_nat_ty(wk: &WellKnown, c: Name, nargs: u32) -> bool {
         || (wk.hadd_hadd == Some(c) && nargs == 6)
 }
 
-fn classify_eq_ty<B: StaticExpr>(b: &mut B, id: B::Id, scratch: &mut Vec<B::Id>) -> Option<TyKey> {
+fn classify_eq_ty<B: StaticExpr>(b: &mut B, id: B::Id, scratch: &mut Vec<B::Id>) -> TyClass {
     classify_eq_ty_depth(b, id, scratch, 0)
 }
 
@@ -1990,81 +2307,86 @@ fn classify_eq_ty_depth<B: StaticExpr>(
     id: B::Id,
     scratch: &mut Vec<B::Id>,
     depth: u8,
-) -> Option<TyKey> {
+) -> TyClass {
     if depth >= 8 {
-        return None;
+        return TyClass::Fallback;
     }
     let head = unwind_app(b, id, scratch);
     let nargs = scratch.len() as u32;
     match b.head_kind(head) {
-        HeadKind::BVar(_) => Some(TyKey::Star),
-        HeadKind::Sort => Some(TyKey::Other),
+        HeadKind::BVar(_) => TyClass::Exact(TyKey::Star),
+        HeadKind::Sort => TyClass::Exact(TyKey::Other),
         HeadKind::Pi if nargs == 0 => {
-            let (_, body) = b.peel_pi(head)?;
+            let Some((_, body)) = b.peel_pi(head) else {
+                return TyClass::Fallback;
+            };
             match b.classify_pi_body(body) {
-                PiBody::NonDep => Some(TyKey::Arrow),
-                PiBody::DepNoLam => Some(TyKey::Other),
-                PiBody::DepMaybeBeta => None,
+                PiBody::NonDep => TyClass::Exact(TyKey::Arrow),
+                PiBody::DepNoLam => TyClass::Exact(TyKey::Other),
+                PiBody::DepMaybeBeta => TyClass::ArrowAndOther,
             }
         }
         HeadKind::Fallback => {
-            if let Some(s_arg) = b.proj_struct(head) {
-                let s_head = unwind_app(b, s_arg, scratch);
-                if matches!(b.head_kind(s_head), HeadKind::BVar(_)) {
-                    return Some(TyKey::Proj);
-                }
+            if let Some(s_arg) = b.proj_struct(head)
+                && is_stuck_non_ctor(b, s_arg, 0)
+            {
+                return TyClass::Exact(TyKey::Proj);
             }
-            None
+            TyClass::Fallback
         }
         HeadKind::Const(Some(c)) => {
             if b.is_rigid_const(c) {
-                return (!is_special_nat_ty(b.wk(), c, nargs)).then_some(TyKey::Const(c, nargs));
+                return if is_special_nat_ty(b.wk(), c, nargs) {
+                    TyClass::Fallback
+                } else {
+                    TyClass::Exact(TyKey::Const(c, nargs))
+                };
             }
             if let Some(nparams) = b.non_class_proj_nparams(c)
                 && nargs > nparams
             {
                 let struct_arg = scratch[(nargs - 1 - nparams) as usize];
-                let s_head = unwind_app(b, struct_arg, scratch);
-                let stuck = match b.head_kind(s_head) {
-                    HeadKind::BVar(_) => true,
-                    HeadKind::Const(Some(sc)) => b.is_rigid_non_ctor_const(sc),
-                    _ => false,
-                };
-                if stuck {
-                    return Some(TyKey::Proj);
+                if is_stuck_non_ctor(b, struct_arg, 0) {
+                    return TyClass::Exact(TyKey::Proj);
                 }
             } else if let Some(nparams) = b.class_proj_nparams(c)
                 && nargs > nparams
             {
                 let struct_arg = scratch[(nargs - 1 - nparams) as usize];
-                let s_head = unwind_app(b, struct_arg, scratch);
-                if matches!(b.head_kind(s_head), HeadKind::BVar(_)) {
-                    return Some(TyKey::Proj);
+                if is_stuck_at_instances(b, struct_arg, 0) {
+                    return TyClass::Exact(TyKey::Proj);
                 }
             }
             let mut cur_c = c;
             let mut cur_n = nargs;
             for step in 0..8 {
-                match alias_ty_result(b, cur_c, cur_n)? {
+                let Some(res) = alias_ty_result(b, cur_c, cur_n) else {
+                    return TyClass::Fallback;
+                };
+                match res {
                     AliasTy::Const(n, k) => {
                         if b.is_rigid_const(n) {
-                            return (!is_special_nat_ty(b.wk(), n, k)).then_some(TyKey::Const(n, k));
+                            return if is_special_nat_ty(b.wk(), n, k) {
+                                TyClass::Fallback
+                            } else {
+                                TyClass::Exact(TyKey::Const(n, k))
+                            };
                         }
                         cur_c = n;
                         cur_n = k;
                     }
-                    AliasTy::Arrow => return Some(TyKey::Arrow),
-                    AliasTy::Other => return Some(TyKey::Other),
+                    AliasTy::Arrow => return TyClass::Exact(TyKey::Arrow),
+                    AliasTy::Other => return TyClass::Exact(TyKey::Other),
                     AliasTy::Arg(k) if step == 0 => {
                         let arg_id = scratch[k as usize];
                         return classify_eq_ty_depth(b, arg_id, scratch, depth + 1);
                     }
-                    AliasTy::Arg(_) => return None,
+                    AliasTy::Arg(_) => return TyClass::Fallback,
                 }
             }
-            None
+            TyClass::Fallback
         }
-        _ => None,
+        _ => TyClass::Fallback,
     }
 }
 
@@ -2097,7 +2419,7 @@ fn classify_subterm<B: StaticExpr>(b: &mut B, id: B::Id, scratch: &mut Vec<B::Id
                 match b.classify_pi_body(body) {
                     PiBody::NonDep => SubClass::Exact(SubKey::Arrow),
                     PiBody::DepNoLam => SubClass::Exact(SubKey::Other),
-                    PiBody::DepMaybeBeta => SubClass::Fallback,
+                    PiBody::DepMaybeBeta => SubClass::ArrowAndOther,
                 }
             } else {
                 SubClass::Fallback
@@ -2148,24 +2470,59 @@ fn classify_subterm<B: StaticExpr>(b: &mut B, id: B::Id, scratch: &mut Vec<B::Id
             }
             if !b.is_rigid_const(c) {
                 // Non-class `@[reducible]` structure projection (e.g. `Array.toList`, `Fin.val`, `Prod.fst`, `Subtype.val`):
-                // unfolds to `.proj S i s` and does NOT reduce further when `s` is `BVar` or rigid non-ctor `Const`.
-                if let Some(nparams) = b.non_class_proj_nparams(c)
-                    && nargs > nparams
-                {
-                    let struct_arg = scratch[(nargs - 1 - nparams) as usize];
-                    let s_head = unwind_app(b, struct_arg, scratch);
-                    let stuck = match b.head_kind(s_head) {
-                        HeadKind::BVar(_) => true,
-                        HeadKind::Const(Some(sc)) => b.is_rigid_non_ctor_const(sc),
-                        _ => false,
-                    };
-                    if stuck {
-                        return SubClass::Exact(SubKey::Proj);
+                // unfolds to `.proj S i s` and does NOT reduce further when `s` is stuck.
+                if let Some(nparams) = b.non_class_proj_nparams(c) {
+                    if nargs > nparams {
+                        let struct_arg = scratch[(nargs - 1 - nparams) as usize];
+                        if is_stuck_non_ctor(b, struct_arg, 0) {
+                            return SubClass::Exact(SubKey::Proj);
+                        }
                     }
+                    return SubClass::Fallback;
+                }
+                if let Some(nparams) = b.class_proj_nparams(c) {
+                    if nargs > nparams {
+                        let struct_arg = scratch[(nargs - 1 - nparams) as usize];
+                        if is_stuck_at_instances(b, struct_arg, 0) {
+                            return SubClass::Exact(SubKey::Proj);
+                        }
+                    }
+                    return SubClass::Fallback;
+                }
+                match alias_result(b, c, nargs) {
+                    Some(AliasRoot::StopHere) => return SubClass::Exact(SubKey::Other),
+                    Some(AliasRoot::Key(RootKey::Const(n, k))) if b.is_rigid_const(n) => {
+                        let wk = b.wk();
+                        let special = (wk.nat_zero == Some(n) && k == 0)
+                            || (wk.nat_succ == Some(n) && k == 1)
+                            || (wk.of_nat == Some(n) && k == 3)
+                            || (wk.add_add == Some(n) && k == 4)
+                            || (wk.hadd_hadd == Some(n) && k == 6)
+                            || (wk.nat_add == Some(n) && k == 2);
+                        if !special {
+                            return SubClass::Exact(SubKey::Const(n, k));
+                        }
+                    }
+                    Some(AliasRoot::ArgApp { arg_idx, .. }) if (arg_idx as usize) < scratch.len() => {
+                        let arg = scratch[scratch.len() - 1 - arg_idx as usize];
+                        let a_head = unwind_app(b, arg, scratch);
+                        if matches!(b.head_kind(a_head), HeadKind::BVar(_)) {
+                            return SubClass::Star;
+                        }
+                    }
+                    _ => {}
                 }
                 return SubClass::Fallback;
             }
             SubClass::Exact(SubKey::Const(c, nargs))
+        }
+        HeadKind::Fallback => {
+            if let Some(s_arg) = b.proj_struct(head)
+                && is_stuck_non_ctor(b, s_arg, 0)
+            {
+                return SubClass::Exact(SubKey::Proj);
+            }
+            SubClass::Fallback
         }
         _ => SubClass::Fallback,
     }
@@ -2181,19 +2538,33 @@ fn classify_eq<B: StaticExpr>(
     pi_doms: &[B::Id],
     scratch: &mut Vec<B::Id>,
 ) {
-    let Some(ty_key) = classify_eq_ty(b, ty_id, scratch) else {
-        buckets.eq_fallback.push(entry);
-        return;
+    let ty_keys: smallvec::SmallVec<[TyKey; 2]> = match classify_eq_ty(b, ty_id, scratch) {
+        TyClass::Exact(tk) => smallvec::smallvec![tk],
+        TyClass::ArrowAndOther => smallvec::smallvec![TyKey::Arrow, TyKey::Other],
+        TyClass::Fallback => {
+            buckets.eq_fallback.push(entry);
+            return;
+        }
     };
     if !eq_type_definitely_not_prop(b, ty_id, pi_doms, scratch) {
-        buckets.push_eq_unknown_sides(ty_key, entry);
+        for tk in ty_keys {
+            buckets.push_eq_unknown_sides(tk, entry);
+        }
         return;
     }
 
-    let push_rhs_as_star_lhs = |b: &mut B, buckets: &mut BucketStore, scratch: &mut Vec<B::Id>| {
-        match classify_subterm(b, rhs_id, scratch) {
+    let lhs_cls = classify_subterm(b, lhs_id, scratch);
+    let rhs_cls = matches!(lhs_cls, SubClass::Star | SubClass::LitAndStar | SubClass::ConstAndStar(_, _))
+        .then(|| classify_subterm(b, rhs_id, scratch));
+
+    for ty_key in ty_keys {
+        let push_rhs_as_star_lhs = |buckets: &mut BucketStore| match rhs_cls.unwrap() {
             SubClass::Fallback => buckets.push_eq_unknown_sides(ty_key, entry),
             SubClass::Exact(rk) => buckets.push_eq_star_rhs(ty_key, rk, entry),
+            SubClass::ArrowAndOther => {
+                buckets.push_eq_star_rhs(ty_key, SubKey::Arrow, entry);
+                buckets.push_eq_star_rhs(ty_key, SubKey::Other, entry);
+            }
             SubClass::ConstAndLit(c, n) => {
                 buckets.push_eq_star_rhs(ty_key, SubKey::Const(c, n), entry);
                 buckets.push_eq_star_rhs(ty_key, SubKey::Lit, entry);
@@ -2207,25 +2578,29 @@ fn classify_eq<B: StaticExpr>(
                 buckets.push_eq_star_star(ty_key, entry);
             }
             SubClass::Star => buckets.push_eq_star_star(ty_key, entry),
-        }
-    };
+        };
 
-    match classify_subterm(b, lhs_id, scratch) {
-        SubClass::Fallback => buckets.push_eq_unknown_sides(ty_key, entry),
-        SubClass::Exact(lk) => buckets.push_eq_ty_lhs(ty_key, lk, entry),
-        SubClass::ConstAndLit(c, n) => {
-            buckets.push_eq_ty_lhs(ty_key, SubKey::Const(c, n), entry);
-            buckets.push_eq_ty_lhs(ty_key, SubKey::Lit, entry);
+        match lhs_cls {
+            SubClass::Fallback => buckets.push_eq_unknown_sides(ty_key, entry),
+            SubClass::Exact(lk) => buckets.push_eq_ty_lhs(ty_key, lk, entry),
+            SubClass::ArrowAndOther => {
+                buckets.push_eq_ty_lhs(ty_key, SubKey::Arrow, entry);
+                buckets.push_eq_ty_lhs(ty_key, SubKey::Other, entry);
+            }
+            SubClass::ConstAndLit(c, n) => {
+                buckets.push_eq_ty_lhs(ty_key, SubKey::Const(c, n), entry);
+                buckets.push_eq_ty_lhs(ty_key, SubKey::Lit, entry);
+            }
+            SubClass::LitAndStar => {
+                buckets.push_eq_ty_lhs(ty_key, SubKey::Lit, entry);
+                push_rhs_as_star_lhs(buckets);
+            }
+            SubClass::ConstAndStar(c, n) => {
+                buckets.push_eq_ty_lhs(ty_key, SubKey::Const(c, n), entry);
+                push_rhs_as_star_lhs(buckets);
+            }
+            SubClass::Star => push_rhs_as_star_lhs(buckets),
         }
-        SubClass::LitAndStar => {
-            buckets.push_eq_ty_lhs(ty_key, SubKey::Lit, entry);
-            push_rhs_as_star_lhs(b, buckets, scratch);
-        }
-        SubClass::ConstAndStar(c, n) => {
-            buckets.push_eq_ty_lhs(ty_key, SubKey::Const(c, n), entry);
-            push_rhs_as_star_lhs(b, buckets, scratch);
-        }
-        SubClass::Star => push_rhs_as_star_lhs(b, buckets, scratch),
     }
 }
 
@@ -2246,7 +2621,13 @@ fn fixed_result(mut value: Expr, mut nargs: u32, get: impl Fn(Expr) -> E) -> Opt
     let mut peeled = 0u32;
     while let E::Lam(_, _, _, body) = get(value) {
         if nargs == 0 {
-            let maybe_eta = matches!(get(body), E::App(_, arg) if matches!(get(arg), E::BVar(0)));
+            // `Expr.etaExpandedStrict?` strips all leading lambdas then requires the innermost
+            // body to end in `App(_, BVar(0))`.
+            let mut inner = body;
+            while let E::Lam(_, _, _, b2) = get(inner) {
+                inner = b2;
+            }
+            let maybe_eta = matches!(get(inner), E::App(_, arg) if matches!(get(arg), E::BVar(0)));
             return (!maybe_eta).then_some(AliasRoot::StopHere);
         }
         nargs -= 1;
@@ -2385,10 +2766,44 @@ fn index_alias<B: StaticExpr>(
     }
 }
 
+/// True when `id` cannot reduce to a structure constructor even at `TransparencyMode.instances`
+/// (used by `unfoldDefault` when `backward.whnf.reducibleClassField` unfolds a `@[reducible]` class
+/// field), so projecting from `id` stays stuck at `Proj`.
+fn is_stuck_at_instances<B: StaticExpr>(b: &mut B, id: B::Id, depth: u8) -> bool {
+    if depth >= 6 {
+        return false;
+    }
+    let mut local_scratch: Vec<B::Id> = Vec::new();
+    let head = unwind_app(b, id, &mut local_scratch);
+    let nargs = local_scratch.len() as u32;
+    match b.head_kind(head) {
+        HeadKind::BVar(_) => true,
+        HeadKind::Const(Some(sc)) => {
+            if b.is_rigid_non_ctor_at_instances(sc) {
+                return true;
+            }
+            if let Some(np) = b.any_proj_nparams(sc)
+                && nargs > np
+            {
+                let inner = local_scratch[(nargs - 1 - np) as usize];
+                return is_stuck_at_instances(b, inner, depth + 1);
+            }
+            false
+        }
+        HeadKind::Fallback => {
+            if let Some(inner) = b.proj_struct(head) {
+                return is_stuck_at_instances(b, inner, depth + 1);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// True when `id` cannot reduce to a structure constructor under reducible transparency, so a
 /// non-class projection applied to `id` stays stuck at `RootKey::Proj`.
 fn is_stuck_non_ctor<B: StaticExpr>(b: &mut B, id: B::Id, depth: u8) -> bool {
-    if depth >= 4 {
+    if depth >= 6 {
         return false;
     }
     let mut local_scratch: Vec<B::Id> = Vec::new();
@@ -2406,8 +2821,7 @@ fn is_stuck_non_ctor<B: StaticExpr>(b: &mut B, id: B::Id, depth: u8) -> bool {
             }
             if let Some(np) = b.class_proj_nparams(sc) && nargs > np {
                 let inner = local_scratch[(nargs - 1 - np) as usize];
-                let ih = unwind_app(b, inner, &mut local_scratch);
-                return matches!(b.head_kind(ih), HeadKind::BVar(_));
+                return is_stuck_at_instances(b, inner, depth + 1);
             }
             false
         }
@@ -2546,7 +2960,10 @@ fn classify_root<B: StaticExpr>(
                 match b.classify_pi_body(body) {
                     PiBody::NonDep => buckets.push_root(RootKey::Arrow, entry),
                     PiBody::DepNoLam => buckets.push_root(RootKey::Other, entry),
-                    PiBody::DepMaybeBeta => buckets.root_fallback.push(entry),
+                    PiBody::DepMaybeBeta => {
+                        buckets.push_root(RootKey::Arrow, entry);
+                        buckets.push_root(RootKey::Other, entry);
+                    }
                 }
             } else {
                 buckets.root_fallback.push(entry);
@@ -2568,8 +2985,7 @@ fn classify_root<B: StaticExpr>(
                 if let Some(nparams) = b.class_proj_nparams(c) {
                     if nargs > nparams {
                         let struct_arg = scratch[(nargs - 1 - nparams) as usize];
-                        let s_head = unwind_app(b, struct_arg, scratch);
-                        if matches!(b.head_kind(s_head), HeadKind::BVar(_)) {
+                        if is_stuck_at_instances(b, struct_arg, 0) {
                             buckets.push_root(RootKey::Proj, entry);
                             return;
                         }
@@ -2658,6 +3074,16 @@ fn classify_rewrites_constant_type<B: StaticExpr>(
                 classify_root(b, buckets, entry, rhs_id, pi_doms, false, sub_scratch);
             } else if b.is_rigid_const(c) {
                 // Rigid non-Eq/non-Iff constant cannot unfold under withReducible.
+            } else if let Some(nparams) = b.non_class_proj_nparams(c)
+                && nargs > nparams
+                && is_stuck_non_ctor(b, scratch[(nargs - 1 - nparams) as usize], 0)
+            {
+                // Stuck non-class projection reduces to `.proj`, never `Eq` or `Iff`.
+            } else if let Some(nparams) = b.class_proj_nparams(c)
+                && nargs > nparams
+                && is_stuck_at_instances(b, scratch[(nargs - 1 - nparams) as usize], 0)
+            {
+                // Stuck class projection reduces to `.proj`, never `Eq` or `Iff`.
             } else if !alias_chain_skips_rewrites(b, c, nargs) {
                 buckets.root_fallback.push(entry);
             }
@@ -2704,7 +3130,6 @@ fn ensure_stage1<C: Core>(
     {
         return Ok(());
     }
-    let t_s1 = crate::instr::count();
 
     let is_module_env = header.is_module();
     let eff_modules = header.modules();
@@ -2878,64 +3303,6 @@ fn ensure_stage1<C: Core>(
         }
     }
 
-    if std::env::var_os("LEAP_DEBUG_LS").is_some() {
-        eprintln!("[DBG stage1] kind={} n_mods={n_mods} dt={:.2}M root_star={} term_star={} eq_sss={} eq_fb={} root_fb={}",
-            if kind == SearchKind::LibrarySearch { "ls" } else { "rw" },
-            (crate::instr::count() - t_s1) as f64 / 1e6,
-            index.buckets.root_star.len(), index.buckets.terminal_stars.len(),
-            index.buckets.eq_star_star_star.len(), index.buckets.eq_fallback.len(), index.buckets.root_fallback.len());
-        let meta = &rt.host.elab_ref().m;
-        let st = meta.st_ref();
-        let env = meta.env();
-        let dump_fb = |label: &str, list: &[BucketEntry], inspect_eq_ty: bool| {
-            let mut counts: FxHashMap<String, usize> = FxHashMap::default();
-            for &e in list {
-                if e.is_olean() { *counts.entry("<olean>".to_string()).or_default() += 1; continue; }
-                let label_k = match env.unmaterialized_source(e.idx()) {
-                    Some((m, row)) => {
-                        let sec = env.mapped_module(m).section();
-                        let (mut cur, _) = sec.const_type_and_flags(row as usize);
-                        while let E::Pi(_, _, _, b) = sec.expr_view(cur) { cur = b.0; }
-                        let mut args = Vec::new();
-                        while let E::App(f, a) = sec.expr_view(cur) { args.push(a.0); cur = f.0; }
-                        let desc = |expr: u32| -> String {
-                            let mut t = expr;
-                            let mut tn = 0u32;
-                            while let E::App(f, _) = sec.expr_view(t) { t = f.0; tn += 1; }
-                            match sec.expr_view(t) {
-                                E::Const(n, _) => format!("Const({}/{tn})", sec.find_name(n.0, &st.names).map_or_else(|| "?".into(), |nm| st.names.display(nm))),
-                                E::Proj(s, i, _) => format!("Proj({}.{i:?}/{tn})", sec.find_name(s.0, &st.names).map_or_else(|| "?".into(), |nm| st.names.display(nm))),
-                                E::BVar(_) => format!("BVar/{tn}"),
-                                E::Lam(..) => format!("Lam/{tn}"),
-                                E::Pi(..) => format!("Pi/{tn}"),
-                                E::Let(..) => format!("Let/{tn}"),
-                                E::MData(..) => format!("MData/{tn}"),
-                                other => format!("{other:?}/{tn}"),
-                            }
-                        };
-                        if inspect_eq_ty && args.len() == 3 {
-                            desc(args[2])
-                        } else if !inspect_eq_ty && kind == SearchKind::Rewrites && (args.len() == 3 || args.len() == 2) {
-                            format!("L={} R={}", desc(args[1]), desc(args[0]))
-                        } else if !inspect_eq_ty && args.len() == 2 && matches!(sec.expr_view(cur), E::Const(n, _) if sec.find_name(n.0, &st.names) == wk.iff) {
-                            format!("Iff(P={}, Q={})", desc(args[1]), desc(args[0]))
-                        } else {
-                            desc(cur)
-                        }
-                    }
-                    None => "<store>".to_string(),
-                };
-                *counts.entry(label_k).or_default() += 1;
-            }
-            let mut v: Vec<_> = counts.into_iter().collect();
-            v.sort_by(|a, b| b.1.cmp(&a.1));
-            for (k, c) in v.into_iter().take(15) {
-                eprintln!("[DBG fb] {label} {c:6} {k}");
-            }
-        };
-        dump_fb(if kind == SearchKind::LibrarySearch { "ls_eq_fb" } else { "rw_eq_fb" }, &index.buckets.eq_fallback, true);
-        dump_fb(if kind == SearchKind::LibrarySearch { "ls_root_fb" } else { "rw_root_fb" }, &index.buckets.root_fallback, false);
-    }
     match kind {
         SearchKind::LibrarySearch => {
             rt.host.exts.library_search = Some(LibrarySearchCache { index, stars: Stars::default() });
@@ -2985,13 +3352,19 @@ fn collect_entries_for_query(buckets: &BucketStore, qk: QueryKey) -> Vec<BucketE
             out.extend_from_slice(&buckets.root_fallback);
         }
         QueryKey::ConstSub { c, nargs, ty, v0, v1 } => {
-            if let Some(Some(sub)) = buckets.const_sub.get(&(c, nargs)) {
+            if let Some(Some(sub)) = buckets.const_sub.get(&(c, nargs))
+                && !(sub.plan.val_pos[0].is_some() && v0 == QuerySubKey::Star)
+                && !(sub.plan.val_pos[1].is_some() && v1 == QuerySubKey::Star)
+            {
                 let ty_keys = matching_ty_keys(ty);
                 let v0_keys = matching_sub_keys(v0);
                 let v1_keys = matching_sub_keys(v1);
                 for tk in ty_keys.into_iter().flatten() {
                     for k0 in v0_keys.into_iter().flatten() {
-                        extend_opt(sub.by_ty_v0.get(&(tk, k0)));
+                        for k1 in v1_keys.into_iter().flatten() {
+                            extend_opt(sub.by_ty_v0_v1.get(&(tk, k0, k1)));
+                        }
+                        extend_opt(sub.by_ty_v0_star.get(&(tk, k0)));
                     }
                     for k1 in v1_keys.into_iter().flatten() {
                         extend_opt(sub.by_ty_star_v1.get(&(tk, k1)));
@@ -3034,7 +3407,16 @@ fn collect_entries_for_query(buckets: &BucketStore, qk: QueryKey) -> Vec<BucketE
             let rhs_keys = matching_sub_keys(rhs);
             for tk in ty_keys.into_iter().flatten() {
                 for lk in lhs_keys.into_iter().flatten() {
-                    extend_opt(buckets.eq_ty_lhs.get(&(tk, lk)));
+                    if rhs != QuerySubKey::Star
+                        && let Some(sub) = buckets.eq_rhs_sub.get(&(tk, lk))
+                    {
+                        for rk in rhs_keys.into_iter().flatten() {
+                            extend_opt(sub.by_rhs.get(&rk));
+                        }
+                        extend_opt(Some(&sub.rhs_star));
+                    } else {
+                        extend_opt(buckets.eq_ty_lhs.get(&(tk, lk)));
+                    }
                 }
                 for rk in rhs_keys.into_iter().flatten() {
                     extend_opt(buckets.eq_star_rhs.get(&(tk, rk)));
@@ -3215,23 +3597,14 @@ fn populate<C: Core>(
     index_mut(rt, kind).context.as_mut().expect("first search").ngen = pair.borrow().snd().to_owned();
     let child = pair.borrow().fst().to_owned();
     env.with(rt, |rt, env| {
-        let t0 = crate::instr::count();
         let (extra, failures) = populate_batch(rt, kind, entries, header, env, act, child, ctx)?;
-        let t1 = crate::instr::count();
         let prev = base.as_ref().map_or_else(|| Ref::scalar(0), |b| b.borrow().erase());
         let base_opt = base.as_ref().map_or_else(Obj::none, |b| Obj::some(b.clone()));
         let tree = calls::extend_library_tree(rt, Erased, base_opt, extra.borrow())?;
-        let t2 = crate::instr::count();
         // Imported pending entries can hold local variables opened by
         // forallTelescope. Own them before leaving the import's context.
         let tree = super::env::retain_updated_value(rt, tree.borrow(), prev)?;
         let failures = super::env::retain_value(rt, failures.borrow())?;
-        let t3 = crate::instr::count();
-        if std::env::var_os("LEAP_DEBUG_LS").is_some() && entries.len() >= 100 {
-            eprintln!("[DBG populate] kind={} entries={} batch={:.2}M extend={:.2}M retain={:.2}M",
-                if kind == SearchKind::LibrarySearch { "ls" } else { "rw" },
-                entries.len(), (t1 - t0) as f64 / 1e6, (t2 - t1) as f64 / 1e6, (t3 - t2) as f64 / 1e6);
-        }
         Ok((tree, failures))
     })
 }
@@ -3471,6 +3844,7 @@ fn classify_query<C: Core>(
                     Ok(k) => k,
                     Err(exc) => return Ok(Err(exc)),
                 };
+                ensure_eq_rhs_sub_indices(rt, kind, header, ty_q, lhs_q);
                 QueryKey::Eq { ty: ty_q, lhs: lhs_q, rhs: rhs_q }
             } else if let Some(cn) = cname
                 && root_args.borrow().len() == nargs as usize
@@ -3608,7 +3982,6 @@ fn query_import_matches<C: Core>(
     entries.retain(|e| !matches.inserted.contains(e));
     let mut prev_retained = matches.tree.clone();
     let base = prev_retained.clone();
-    let t_batch = crate::instr::count();
     let tree = if entries.is_empty() && base.is_some() {
         base.unwrap().erase().downcast::<lean::LazyDiscrTree<Any>>().map_err(Trap)?
     } else {
@@ -3660,11 +4033,9 @@ fn query_import_matches<C: Core>(
             }
         }
     };
-    let t_match = crate::instr::count();
     let import_match_out = calls::lazy_discr_get_match(
         rt, Erased, tree, ty, mctx, mstate, cctx, cstate, Erased,
     )?;
-    let t_ret = crate::instr::count();
     match import_match_out.into_result() {
         Ok(pair) => {
             let buckets = pair.borrow().fst().to_owned();
@@ -3675,12 +4046,6 @@ fn query_import_matches<C: Core>(
                 let prev = prev_retained.as_ref().map_or_else(|| Ref::scalar(0), |p| p.borrow().erase());
                 super::env::retain_updated_value(rt, new_tree, prev)?.erase().downcast().map_err(Trap)?
             };
-            let t_end = crate::instr::count();
-            if std::env::var_os("LEAP_DEBUG_LS").is_some() {
-                eprintln!("[DBG ls_query] kind={} entries={} pop={:.2}M match={:.2}M retain={:.2}M",
-                    if kind == SearchKind::LibrarySearch { "ls" } else { "rw" },
-                    entries.len(), (t_match - t_batch) as f64 / 1e6, (t_ret - t_match) as f64 / 1e6, (t_end - t_ret) as f64 / 1e6);
-            }
             let matches = &mut index_mut(rt, kind).matches;
             matches.tree = Some(updated_tree);
             matches.queries.insert(query_key);
@@ -3954,8 +4319,13 @@ mod tests {
         let comp = st.lam(Name::ANON, crate::expr::BI::Default, ty, fgx);
         let comp = st.lam(Name::ANON, crate::expr::BI::Default, ty, comp);
         let comp = st.lam(Name::ANON, crate::expr::BI::Default, ty, comp);
+        let fb1 = st.app(f, b1);
+        let eta2_body = st.app(fb1, b0);
+        let eta2 = st.lam(Name::ANON, crate::expr::BI::Default, ty, eta2_body);
+        let eta2 = st.lam(Name::ANON, crate::expr::BI::Default, ty, eta2);
         let result = |e, n| fixed_result(e, n, |x| st.get(x));
         assert!(result(fixed, 0).is_none());
+        assert!(result(eta2, 0).is_none());
         assert_eq!(result(fixed, 2), Some(AliasRoot::Key(RootKey::Const(add, 2))));
         assert_eq!(result(id, 1), Some(AliasRoot::ArgApp { arg_idx: 0, extra: 0 }));
         assert_eq!(result(id, 2), Some(AliasRoot::ArgApp { arg_idx: 0, extra: 1 }));
@@ -4181,5 +4551,122 @@ mod tests {
         let p_nat = build_const_sub_plan(&st, &env, &info, &wk, nat_add, 2).expect("Nat.add plan");
         assert_eq!(p_nat.ty_pos, None);
         assert_eq!(p_nat.val_pos, [Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn stage1_classifies_dep_pi_projection_chains_and_max_levels() {
+        use crate::env::{Const, Kind};
+        use crate::expr::BI;
+        use crate::info::Proj;
+        use crate::level::Level;
+
+        let mut st = Store::empty();
+        let u = st.names.of("u");
+        let v = st.names.of("v");
+        let lu = st.lv.param(u);
+        let lv = st.lv.param(v);
+        let lmax = st.lv.max(lu, lv);
+        let lzero = Level(0);
+        let lmax0 = st.lv.max(lzero, lzero);
+        let limax0 = st.lv.imax(lu, lzero);
+        let limaxu = st.lv.imax(lzero, lu);
+        assert!(level_is_always_zero_store(&st, lzero, 0));
+        assert!(level_is_always_zero_store(&st, lmax0, 0));
+        assert!(level_is_always_zero_store(&st, limax0, 0));
+        assert!(!level_is_always_zero_store(&st, lu, 0));
+        assert!(!level_is_always_zero_store(&st, lmax, 0));
+        assert!(!level_is_always_zero_store(&st, limaxu, 0));
+
+        let prop = st.prop();
+        let sort_max = st.sort(lmax);
+        let eq = st.names.of("Eq");
+        let iff = st.names.of("Iff");
+        let cls_a = st.names.of("ClsA");
+        let cls_b = st.names.of("ClsB");
+        let proj_to_a = st.names.of("ClsB.toClsA");
+        let proj_coe = st.names.of("ClsA.coe");
+        let inst_def = st.names.of("myInst");
+        let semi_def = st.names.of("mySemi");
+        let rigid_p = st.names.of("P");
+
+        let mk_const = |name, ty, kind| Const { name, lparams: Default::default(), ty, kind, unsafe_: false };
+        let env = Env::new(vec![
+            mk_const(eq, prop, Kind::Induct { nparams: 2, nindices: 1, all: Default::default(), ctors: Default::default(), is_rec: false, reflexive: false, nnested: 0 }),
+            mk_const(iff, prop, Kind::Induct { nparams: 2, nindices: 0, all: Default::default(), ctors: Default::default(), is_rec: false, reflexive: false, nnested: 0 }),
+            mk_const(proj_to_a, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
+            mk_const(proj_coe, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
+            mk_const(inst_def, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
+            mk_const(semi_def, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Default::default(), partial: false }),
+            mk_const(rigid_p, prop, Kind::Axiom),
+        ]);
+        let mut info = crate::info::Info::default();
+        info.red.insert_source(proj_to_a, 0, Red::Reducible);
+        info.red.insert_source(proj_coe, 0, Red::Reducible);
+        info.red.insert_source(inst_def, 0, Red::InstanceReducible);
+        info.projections.insert(proj_to_a, Proj { struct_name: cls_b, nparams: 0, idx: 0, from_class: true });
+        info.projections.insert(proj_coe, Proj { struct_name: cls_a, nparams: 0, idx: 0, from_class: true });
+        let wk = WellKnown::lookup(&st.names);
+        let mut caches = Stage1Caches::default();
+        let mut backend = StoreExpr { st: &st, env: &env, info: &info, wk: &wk, caches: &mut caches };
+
+        let b0 = st.bvar(0);
+        let coe_c = st.cnst(proj_coe, &[]);
+        let to_a_c = st.cnst(proj_to_a, &[]);
+        let inst_c = st.cnst(inst_def, &[]);
+        let semi_c = st.cnst(semi_def, &[]);
+        let p_c = st.cnst(rigid_p, &[]);
+        let to_a_bvar = st.app(to_a_c, b0);
+        let coe_chain = st.app(coe_c, to_a_bvar);
+        let coe_inst = st.app(coe_c, inst_c);
+        let coe_semi = st.app(coe_c, semi_c);
+
+        // Class projection chain ending in BVar or semireducible non-ctor is stuck at `.instances`;
+        // an `InstanceReducible` instance is NOT stuck and must fall back.
+        assert!(is_stuck_at_instances(&mut backend, to_a_bvar, 0));
+        assert!(is_stuck_at_instances(&mut backend, semi_c, 0));
+        assert!(!is_stuck_at_instances(&mut backend, inst_c, 0));
+
+        let mut buckets = BucketStore::default();
+        let mut scratch = Vec::new();
+        let mut pi_doms = Vec::new();
+        let e1 = BucketEntry::env(0, 1, false);
+        let e2 = BucketEntry::env(0, 2, false);
+        let e3 = BucketEntry::env(0, 3, false);
+        classify_root(&mut backend, &mut buckets, e1, coe_chain, &pi_doms, false, &mut scratch);
+        classify_root(&mut backend, &mut buckets, e2, coe_semi, &pi_doms, false, &mut scratch);
+        classify_root(&mut backend, &mut buckets, e3, coe_inst, &pi_doms, false, &mut scratch);
+        assert_eq!(buckets.root_buckets.get(&RootKey::Proj).map(Vec::as_slice), Some(&[e1, e2][..]));
+        assert_eq!(buckets.root_fallback, vec![e3]);
+
+        // Dependent Pi (DepMaybeBeta in StoreExpr) indexes into Arrow + Other, never root_fallback.
+        let dep_pi = st.pi(Name::ANON, BI::Default, prop, b0);
+        let e4 = BucketEntry::env(0, 4, false);
+        buckets.root_fallback.clear();
+        classify_root(&mut backend, &mut buckets, e4, dep_pi, &pi_doms, false, &mut scratch);
+        assert!(buckets.root_fallback.is_empty());
+        assert_eq!(buckets.root_buckets.get(&RootKey::Arrow).map(Vec::as_slice), Some(&[e4][..]));
+        assert_eq!(buckets.root_buckets.get(&RootKey::Other).map(Vec::as_slice), Some(&[e4][..]));
+
+        // `Eq (α : Sort (max u v)) (P) (P)` is non-Prop and classifies under `(TyKey::Star, Const(P, 0))`.
+        let eq_c = st.cnst(eq, &[]);
+        let eq_ty = st.app(eq_c, b0);
+        let eq_lhs = st.app(eq_ty, p_c);
+        let eq_full = st.app(eq_lhs, p_c);
+        let thm_ty = st.pi(Name::ANON, BI::Implicit, sort_max, eq_full);
+        let e5 = BucketEntry::env(0, 5, false);
+        classify_constant_type(&mut backend, &mut buckets, e5, thm_ty, &mut pi_doms, &mut scratch);
+        assert!(buckets.eq_fallback.is_empty());
+        assert_eq!(
+            buckets.eq_ty_lhs.get(&(TyKey::Star, SubKey::Const(rigid_p, 0))).map(Vec::as_slice),
+            Some(&[e5][..]),
+        );
+
+        // Stuck class projection as outer head in Rewrites produces no Eq/Iff entry and skips fallback.
+        let mut rw_buckets = BucketStore::default();
+        let mut sub_scratch = Vec::new();
+        let e6 = BucketEntry::env(0, 6, false);
+        classify_rewrites_constant_type(&mut backend, &mut rw_buckets, e6, coe_chain, &mut pi_doms, &mut scratch, &mut sub_scratch);
+        assert!(rw_buckets.root_fallback.is_empty());
+        assert!(rw_buckets.root_buckets.is_empty());
     }
 }
