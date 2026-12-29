@@ -484,17 +484,10 @@ fn partial_recursor_rejects_mismatched_domains_else_if_and_disabled_flags() {
     assert!(!input.is_def_eq_under(vec![], no_eta_rec_1, f_no_eta_a, 0).unwrap());
 }
 
-/// Nested auxiliary recursor container gate vs generated rule count:
-/// - `BoxNoLarge (α : Type) | mk : α → BoxNoLarge α` has `has_eta = true, has_large_elim = false`;
-///   `TreeBad | leaf : TreeBad | node : BoxNoLarge TreeBad → TreeBad` has `has_large_elim = true`,
-///   so `TreeBad.rec_1` has NON-EMPTY `rules` (`[BoxNoLarge.mk]`) while its restored container
-///   `rec.induct = BoxNoLarge` has `has_large_elim = false`. Partial recursor eta-iota MUST NOT
-///   fire on `TreeBad.rec_1` (matching stock `inductive.h:83`).
-/// - Contrast `BoxLarge` (`has_eta = true, has_large_elim = true`) with `TreeGood`: `TreeGood.rec_1`
-///   has BOTH non-empty `rules` AND `BoxLarge.has_large_elim = true`, so partial recursor eta-iota
-///   fires cleanly in both orientations.
+/// A large-eliminating tree needs a large-eliminating container. Only an
+/// admitted block may install the auxiliary recursor used for partial eta-iota.
 #[test]
-fn nested_aux_recursor_container_has_large_elim_gate_vs_rules() {
+fn nested_aux_recursor_requires_large_elimination_for_a_large_tree() {
     use leap_kernel::env::Kind;
 
     let mut input = Input::new(NonZeroUsize::MIN);
@@ -546,7 +539,7 @@ fn nested_aux_recursor_container_has_large_elim_gate_vs_rules() {
         let tree_c = c(input, tree_n, &[]);
         let box_tree = app(input, box_c, tree_c);
         let tree_node_ty = pi(input, box_tree, tree_c);
-        input
+        let result = input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
                 types: vec![Inductive {
@@ -563,72 +556,52 @@ fn nested_aux_recursor_container_has_large_elim_gate_vs_rules() {
                     has_eta: false,
                     has_large_elim: true,
                 }],
-            }))
-            .unwrap();
+            }));
         let rec1_n = input.str_name(tree_n, "rec_1");
-        (box_n, box_mk, box_tree, tree_c, rec1_n)
+        result.map(|_| (box_n, box_mk, box_tree, tree_c, rec1_n))
     };
 
-    let (box_bad, box_bad_mk, box_bad_tree, tree_bad_c, rec1_bad_n) =
-        declare_box_and_tree(&mut input, "BoxNoLarge", "TreeBad", false);
-    let (box_good, box_good_mk, box_good_tree, tree_good_c, rec1_good_n) =
-        declare_box_and_tree(&mut input, "BoxLarge", "TreeGood", true);
     input.flush().unwrap();
+    let cp = input.checkpoint().unwrap();
+    let error = declare_box_and_tree(&mut input, "BoxNoLarge", "TreeBad", false).unwrap_err();
+    assert!(error.to_string().contains("same large elimination tag"), "{error}");
+    let tree_bad = input.str_name(0, "TreeBad");
+    let bad_rec = input.str_name(tree_bad, "rec_1");
+    assert!(input.get_decl(tree_bad).is_err());
+    assert!(input.get_decl(bad_rec).is_err());
+    input.rollback(cp).unwrap();
 
-    // Confirm BOTH `TreeBad.rec_1` and `TreeGood.rec_1` have non-empty `rules` and restored `induct = Box*`.
-    match &input.get_decl(rec1_bad_n).unwrap().kind {
-        Kind::Recursor { rules, induct, .. } => {
-            assert!(!rules.is_empty(), "TreeBad.rec_1 must have generated rules");
-            assert_eq!(*induct, box_bad);
-        }
-        other => panic!("expected Recursor for TreeBad.rec_1, got {other:?}"),
-    }
-    match &input.get_decl(rec1_good_n).unwrap().kind {
+    let (box_n, box_mk, box_tree, tree_c, rec1_n) =
+        declare_box_and_tree(&mut input, "BoxLarge", "TreeGood", true).unwrap();
+    input.flush().unwrap();
+    match &input.get_decl(rec1_n).unwrap().kind {
         Kind::Recursor { rules, induct, .. } => {
             assert!(!rules.is_empty(), "TreeGood.rec_1 must have generated rules");
-            assert_eq!(*induct, box_good);
+            assert_eq!(*induct, box_n);
         }
         other => panic!("expected Recursor for TreeGood.rec_1, got {other:?}"),
     }
 
-    // Build neutral `f : Box Tree → A` and compare against partial `Tree.rec_1 m1 m2 leaf_m node_m mk_m`
-    // where `mk_m := fun (t : Tree) (_ : A) => f (Box.mk Tree t)`:
-    // - On `TreeGood.rec_1` (`BoxLarge.has_large_elim = true`): expands major `x : BoxLarge TreeGood`,
-    //   reduces to `f (BoxLarge.mk TreeGood x.0)`, and `f x =?= f (BoxLarge.mk TreeGood x.0)` -> TRUE!
-    // - On `TreeBad.rec_1` (`BoxNoLarge.has_large_elim = false`): container gate blocks partial recursor
-    //   eta-iota -> FALSE in both orientations!
-    for (label, box_mk, box_tree, tree_c, rec1_n, expected) in [
-        ("bad", box_bad_mk, box_bad_tree, tree_bad_c, rec1_bad_n, false),
-        ("good", box_good_mk, box_good_tree, tree_good_c, rec1_good_n, true),
-    ] {
-        let f_n = input.str_name(0, &format!("f_{label}"));
-        let f_ty = pi(&mut input, box_tree, a_c);
-        input.declare(Declaration::Axiom { signature: sig(f_n, vec![], f_ty), unsafe_: false }).unwrap();
-        let f_c = c(&mut input, f_n, &[]);
-        input.flush().unwrap();
+    // The partial recursor sends x to f (BoxLarge.mk TreeGood x.0), definitionally f x.
+    let f_n = input.str_name(0, "f");
+    let f_ty = pi(&mut input, box_tree, a_c);
+    input.declare(Declaration::Axiom { signature: sig(f_n, vec![], f_ty), unsafe_: false }).unwrap();
+    let f_c = c(&mut input, f_n, &[]);
+    input.flush().unwrap();
 
-        let rec1_c = c(&mut input, rec1_n, &[one]);
-        let m1 = lam(&mut input, tree_c, a_c);
-        let m2 = lam(&mut input, box_tree, a_c);
-        let leaf_m = a0;
-        let node_m_inner = lam(&mut input, a_c, a0);
-        let node_m = lam(&mut input, box_tree, node_m_inner);
-        let box_mk_c = c(&mut input, box_mk, &[]);
-        let mk_arg = apps(&mut input, box_mk_c, &[tree_c, b1]);
-        let f_mk_arg = app(&mut input, f_c, mk_arg);
-        let mk_m_inner = lam(&mut input, a_c, f_mk_arg);
-        let mk_m = lam(&mut input, tree_c, mk_m_inner);
-        let partial_rec1 = apps(&mut input, rec1_c, &[m1, m2, leaf_m, node_m, mk_m]);
+    let rec1_c = c(&mut input, rec1_n, &[one]);
+    let m1 = lam(&mut input, tree_c, a_c);
+    let m2 = lam(&mut input, box_tree, a_c);
+    let leaf_m = a0;
+    let node_m_inner = lam(&mut input, a_c, a0);
+    let node_m = lam(&mut input, box_tree, node_m_inner);
+    let box_mk_c = c(&mut input, box_mk, &[]);
+    let mk_arg = apps(&mut input, box_mk_c, &[tree_c, b1]);
+    let f_mk_arg = app(&mut input, f_c, mk_arg);
+    let mk_m_inner = lam(&mut input, a_c, f_mk_arg);
+    let mk_m = lam(&mut input, tree_c, mk_m_inner);
+    let partial_rec1 = apps(&mut input, rec1_c, &[m1, m2, leaf_m, node_m, mk_m]);
 
-        assert_eq!(
-            input.is_def_eq_under(vec![], f_c, partial_rec1, 0).unwrap(),
-            expected,
-            "{label}: forward orientation mismatch"
-        );
-        assert_eq!(
-            input.is_def_eq_under(vec![], partial_rec1, f_c, 0).unwrap(),
-            expected,
-            "{label}: reverse orientation mismatch"
-        );
-    }
+    assert!(input.is_def_eq_under(vec![], f_c, partial_rec1, 0).unwrap());
+    assert!(input.is_def_eq_under(vec![], partial_rec1, f_c, 0).unwrap());
 }

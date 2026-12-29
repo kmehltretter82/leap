@@ -3244,14 +3244,15 @@ impl Nested {
         let Kind::Inductive {
             indices,
             ctors: cs,
+            is_impredicative,
             is_k,
-            has_projections,
+            has_large_elim,
             ..
         } = &jd.kind
         else {
             return Err("nested mutual group is not inductive".into());
         };
-        let (indices, is_k, has_projections) = (*indices, *is_k, *has_projections);
+        let (indices, is_k) = (*indices, *is_k);
         let aux = self.auxiliary_name(input, j)?;
         let jf = input.t.constant(j, us);
         let nested = input.t.apps(jf, params);
@@ -3264,8 +3265,10 @@ impl Nested {
             auxctors.push(self.add_auxiliary_ctor(input, j, aux, idx, cn, us, params)?);
         }
         self.ind_names.push(aux);
-        let outer_impredicative = self.inds[0].is_impredicative;
-        let outer_large_elim = self.inds[0].has_large_elim;
+        // Uniformity of the expanded block rejects an impredicative copy in a
+        // predicative family or a small container in a large-eliminating family.
+        let is_impredicative = self.inds[0].is_impredicative || *is_impredicative;
+        let has_large_elim = self.inds[0].has_large_elim && *has_large_elim;
         self.inds.push(Ind {
             d: Decl {
                 name: aux,
@@ -3282,11 +3285,11 @@ impl Nested {
             nested: 0,
             recursive: false,
             all: Vec::new(),
-            is_impredicative: outer_impredicative,
+            is_impredicative,
             is_k,
-            has_projections,
+            has_projections: false,
             has_eta: false,
-            has_large_elim: outer_large_elim,
+            has_large_elim,
         });
         Ok(aux)
     }

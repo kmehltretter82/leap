@@ -1484,6 +1484,85 @@ mod group_order_tests {
         }
     }
 
+    fn nested_tree(w: &mut World) -> InductiveBlock {
+        let mut tree = w.block("Tree", &[], &[app(c("Box"), &[c("Tree")])]);
+        let root = &mut tree.types[0];
+        let name = w.input.env.str_name(root.signature.name, "leaf");
+        let ty = w.input.t.constant(root.signature.name, &[]);
+        root.constructors.push(Constructor {
+            signature: Signature { name, params: vec![], ty },
+            fields: 0,
+            unsafe_: false,
+        });
+        tree
+    }
+
+    #[test]
+    fn nested_flags_small_container_requires_small_elimination() {
+        for large in [false, true] {
+            let mut input = Input::new(NonZeroUsize::MIN);
+            let one = input.t.succ(0);
+            let ty = input.t.node(Node::Sort(one));
+            let mut w = World { input, ty };
+            let mut container = w.block("Box", &[K::Type], &[Tm::P(0)]);
+            container.types[0].has_large_elim = false;
+            w.input.declare(Declaration::Inductive(container)).unwrap();
+            let mut tree = nested_tree(&mut w);
+            tree.types[0].has_large_elim = large;
+            let result = w.input.declare(Declaration::Inductive(tree));
+            if large {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("same large elimination tag"), "{error}");
+            } else {
+                result.unwrap();
+                w.input.flush().unwrap();
+                let rec = w.input.env.get(w.input.env.name_map()["Tree.rec"]).unwrap();
+                assert!(rec.params.is_empty());
+                assert!(matches!(&rec.kind, Kind::Recursor { rules, .. } if rules.is_empty()));
+                let crate::term::NodeView::Pi(motive, _) = w.input.t.view_node(rec.ty) else {
+                    panic!("expected a motive");
+                };
+                let crate::term::NodeView::Pi(_, target) = w.input.t.view_node(motive) else {
+                    panic!("expected a motive over Tree");
+                };
+                assert!(matches!(w.input.t.view_node(target), crate::term::NodeView::Sort(0)));
+            }
+        }
+    }
+
+    #[test]
+    fn nested_flags_impredicative_tree_can_use_a_projecting_container() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let ty = input.t.node(Node::Sort(0));
+        let mut w = World { input, ty };
+        let mut container = w.block("Box", &[K::Type], &[Tm::P(0)]);
+        container.types[0].has_large_elim = false;
+        container.types[0].has_projections = true;
+        w.input.declare(Declaration::Inductive(container)).unwrap();
+        let mut tree = nested_tree(&mut w);
+        tree.types[0].is_impredicative = true;
+        tree.types[0].has_large_elim = false;
+        w.input.declare(Declaration::Inductive(tree)).unwrap();
+        w.input.flush().unwrap();
+        let public = w.input.env.get(w.input.env.name_map()["Box"]).unwrap();
+        assert!(matches!(public.kind, Kind::Inductive { has_projections: true, is_impredicative: false, .. }));
+    }
+
+    #[test]
+    fn nested_flags_predicative_tree_cannot_hide_impredicativity() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let ty = input.t.node(Node::Sort(0));
+        let mut w = World { input, ty };
+        let mut container = w.block("Box", &[K::Type], &[Tm::P(0)]);
+        container.types[0].is_impredicative = true;
+        container.types[0].has_large_elim = false;
+        w.input.declare(Declaration::Inductive(container)).unwrap();
+        let mut tree = nested_tree(&mut w);
+        tree.types[0].has_large_elim = false;
+        let error = w.input.declare(Declaration::Inductive(tree)).unwrap_err();
+        assert!(error.to_string().contains("same impredicativity tag"), "{error}");
+    }
+
     #[test]
     fn own_prefix_compares_siblings_and_prefix_arguments() {
         let mut w = World::new();
