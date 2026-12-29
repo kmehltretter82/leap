@@ -1129,6 +1129,8 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
         let v = patch.version;
         let matches = tc == v
             || tc == patch.toolchain()
+            || (!patch.special_desc.is_empty()
+                && tc.strip_prefix("leanprover/lean4-nightly:") == Some(patch.special_desc))
             || tc.strip_prefix("leanprover/lean4:v") == Some(v)
             || tc.strip_prefix("leanprover/lean4:") == Some(v)
             || tc.strip_prefix("leanprover/lean4:v").and_then(|s| s.strip_suffix("-leap")) == Some(v)
@@ -17015,7 +17017,11 @@ mod tests {
         let pin = include_str!("../lean-meta/lean-toolchain").trim();
         assert_eq!(super::TOOLCHAIN, pin);
         let base = lean_rt::patches::base();
-        assert_eq!(base.toolchain(), pin);
+        assert!(
+            pin == base.toolchain()
+                || (!base.special_desc.is_empty()
+                    && pin == format!("leanprover/lean4-nightly:{}", base.special_desc))
+        );
         assert!(line.contains(&format!(", Lean {}, artifact format ", base.version)));
     }
 
