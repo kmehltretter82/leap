@@ -97,7 +97,7 @@ impl<C: Core> Elab<C> {
             let c = self.cnst(so, &[u]);
             let g = self.m.st().app(c, t);
             let Some(soi) = self.m.synth_instance(g)? else { return Ok(ParamWfRel::Unusable) };
-            let sw = self.m.n("sizeOfWFRel");
+            let sw = self.m.n("WellFoundedRelation.sizeOf");
             let c = self.cnst(sw, &[u]);
             let r = self.m.st().apps(c, &[t, soi]);
             Ok(if self.m.is_def_eq(wfi, r)? { ParamWfRel::SizeOf } else { ParamWfRel::Custom })
@@ -570,7 +570,7 @@ impl<C: Core> Elab<C> {
                 let wfr_c = self.cnst(wfr, &[u]);
                 let goal = self.m.st().app(wfr_c, alpha);
                 let Some(inst) = self.m.synth_instance(goal)? else { return err("no WellFoundedRelation instance") };
-                let rel_n = self.m.n("WellFoundedRelation.rel");
+                let rel_n = self.m.n("WellFoundedRelation.Rel");
                 let rel_c = self.cnst(rel_n, &[u]);
                 Ok(self.m.st().apps(rel_c, &[alpha, inst, a, b]))
             }

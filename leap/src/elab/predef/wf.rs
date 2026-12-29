@@ -189,15 +189,15 @@ impl<C: Core> Elab<C> {
                 types.push(self.fixed_instantiate_forall(perm, p.ty, &ys)?);
                 vals.push(self.fixed_instantiate_lambda(perm, p.value, &ys)?);
             }
-            let ty = self.args_uncurry_type(ap, &types)?;
-            let ty = self.m.mk_forall(&ys, ty)?;
+            let packed_ty = self.args_uncurry_type(ap, &types)?;
+            let ty = self.m.mk_forall(&ys, packed_ty)?;
             let exported = self.aux_export(new_fn, super::super::decl::AuxKind::Axiom);
             self.m.add_aux(Const { name: new_fn, lparams: preds[0].lparams.clone(), ty, kind: Kind::Axiom, unsafe_: false }, exported);
             self.fork_on_add_axioms(1);
             let us: Vec<Level> = preds[0].lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
             let c = self.cnst(new_fn, &us);
             let f = self.m.st().apps(c, &ys);
-            let value = self.args_uncurry(ap, &vals)?;
+            let value = self.args_uncurry_with_type(ap, packed_ty, &vals)?;
             let names: Vec<Name> = preds.iter().map(|p| p.name).collect();
             let value = self.pack_calls(perms, ap, &names, f, value)?;
             let value = self.m.mk_lambda(&ys, value)?;
@@ -257,16 +257,16 @@ impl<C: Core> Elab<C> {
         let Some(inst) = self.m.synth_instance(goal)? else {
             return self.throw_failed_to_synthesize(goal);
         };
-        let ii = self.m.n("invImage");
+        let ii = self.m.n("WellFoundedRelation.invImage");
         let f = self.cnst(ii, &[u, v]);
         let rel = self.m.st().apps(f, &[arg_type, beta, packed, inst]);
         Ok(self.m.instantiate_mvars(rel))
     }
 
-    /// Lean's `isNatLtWF`: the measure `f` when the relation is `invImage f Nat.lt_wfRel`.
+    /// Lean's `isNatLtWF`: the measure `f` when the relation is `WellFoundedRelation.invImage f Nat.wellFoundedRelation`.
     fn is_nat_lt_wf(&mut self, rel: Expr) -> R<Option<Expr>> {
         let (h, args) = self.m.st_ref().app_args(rel);
-        let ii = self.m.n("invImage");
+        let ii = self.m.n("WellFoundedRelation.invImage");
         if self.m.st_ref().const_name(h) != Some(ii) || args.len() != 4 {
             return Ok(None);
         }
@@ -275,7 +275,7 @@ impl<C: Core> Elab<C> {
         if !self.m.is_def_eq(args[1], nat)? {
             return Ok(None);
         }
-        let lt = self.m.n("Nat.lt_wfRel");
+        let lt = self.m.n("Nat.wellFoundedRelation");
         let lt = self.cnst(lt, &[]);
         if !self.m.is_def_eq(args[3], lt)? {
             return Ok(None);
@@ -303,7 +303,7 @@ impl<C: Core> Elab<C> {
                 return Ok(self.m.st().apps(c, &[alpha, motive, measure]));
             }
             let wfr = self.m.n("WellFoundedRelation");
-            let wfr_rel = self.m.n("WellFoundedRelation.rel");
+            let wfr_rel = self.m.n("WellFoundedRelation.Rel");
             let wfr_rel = self.cnst(wfr_rel, &[u]);
             let r = self.m.st().apps(wfr_rel, &[alpha, rel]);
             let wf = self.m.st().proj(wfr, 1, rel);
