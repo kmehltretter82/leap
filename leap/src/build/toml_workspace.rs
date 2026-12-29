@@ -2880,10 +2880,10 @@ pub fn resolve_workspace(
             let mut weak_lean_args = pkg.lean.weak_lean_args.clone();
             weak_lean_args.extend(lib.lean.weak_lean_args.iter().cloned());
 
+            // Lake says what they are.
+            if pkg.lean.has_loaded_libs || lib.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
             let has_natives = lib.has_extra_deps
                 || pkg.has_extra_dep_targets
-                || pkg.lean.has_loaded_libs
-                || lib.lean.has_loaded_libs
                 || pkg.has_extern_libs
                 || pkg.lean.has_link_objs_or_libs
                 || lib.lean.has_link_objs_or_libs;
@@ -2937,10 +2937,9 @@ pub fn resolve_workspace(
             let mut weak_lean_args = pkg.lean.weak_lean_args.clone();
             weak_lean_args.extend(exe.lean.weak_lean_args.iter().cloned());
 
-            let has_module_inputs = exe.has_extra_deps
-                || pkg.has_extra_dep_targets
-                || pkg.lean.has_loaded_libs
-                || exe.lean.has_loaded_libs;
+            // Lake says what they are.
+            if pkg.lean.has_loaded_libs || exe.lean.has_loaded_libs { return NativeTomlResult::Fallback; }
+            let has_module_inputs = exe.has_extra_deps || pkg.has_extra_dep_targets;
             let has_natives = has_module_inputs
                 || pkg.has_extern_libs
                 || pkg.lean.has_link_objs_or_libs
