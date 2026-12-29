@@ -291,6 +291,7 @@ impl<C: Core> Elab<C> {
             discr_infos: discrs.iter().map(Discr::info).collect(),
             lhss: lhss.clone(),
             is_splitter: None,
+            as_theorem: false,
         })?;
         self.report_matcher_result_errors(&lhss, &res)?;
         self.add_matcher(&mut res)?;

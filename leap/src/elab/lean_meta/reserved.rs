@@ -359,6 +359,7 @@ pub(in crate::elab) fn could_match_builtin_reserved_suffix(s: &[u8]) -> bool {
             | b"eq_unfold"
             | b"else_eq"
             | b"splitter"
+            | b"psplitter"
             | b"induct"
             | b"induct_unfolding"
             | b"mutual_induct"

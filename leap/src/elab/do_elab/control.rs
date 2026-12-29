@@ -388,8 +388,8 @@ impl<C: Core> Elab<C> {
             let slot_ty = self.m.infer(slot)?;
             // Reducible transparency keeps monads such as `IO`, which unfold to function types, folded.
             let (inputs, body) = self.m.with_transparency(crate::meta::Transparency::Reducible, |m| m.forall_telescope_reducing(slot_ty))?;
-            let saved_t = self.m.transparency;
-            self.m.transparency = crate::meta::Transparency::Default;
+            let saved_t = self.m.transparency();
+            self.m.set_transparency(crate::meta::Transparency::Default);
             let check = (|| {
                 let body = self.m.instantiate_mvars(body);
                 let body = self.m.with_transparency(crate::meta::Transparency::Reducible, |m| m.whnf(body))?;
@@ -403,7 +403,7 @@ impl<C: Core> Elab<C> {
                 }
                 Ok(())
             })();
-            self.m.transparency = saved_t;
+            self.m.set_transparency(saved_t);
             check?;
             self.m.set_lctx(outer);
             let (f, args) = self.m.st().app_args(probe);

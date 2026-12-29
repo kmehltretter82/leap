@@ -51,12 +51,12 @@ impl<C: Core> Elab<C> {
                 "Internal error in `split` tactic: Match application expected", MsgData::indent_expr(e),
             ]).into());
         };
-        let eqns = self.match_eqns(app.matcher_name)?;
         let gs = self.apply_match_splitter(g, app.matcher_name, &app.matcher_levels, &app.params, &app.discrs)?;
         let arity = app.params.len() + 1 + app.discrs.len() + app.alts.len();
         let mut out = Vec::new();
         for (i, g) in gs.into_iter().enumerate() {
-            out.push(self.simp_match_target_with(g, UnfoldPre::Match { matcher: app.matcher_name, eqn: eqns.eqn_names[i], arity })?);
+            let eqn = self.match_eqn_for(app.matcher_name, i)?;
+            out.push(self.simp_match_target_with(g, UnfoldPre::Match { matcher: app.matcher_name, eqn, arity })?);
         }
         Ok(out)
     }
@@ -93,11 +93,10 @@ impl<C: Core> Elab<C> {
                 "` is not an auxiliary declaration used to encode `match`-expressions",
             ]).into());
         };
-        let eqns = self.match_eqns(matcher)?;
         self.goal_type(g);
-        let splitter_pre = self.m.st().cnst(eqns.splitter, us);
-        let splitter_pre = self.m.st().apps(splitter_pre, params);
-        let t = self.m.infer(splitter_pre)?;
+        let matcher_pre = self.m.st().cnst(matcher, us);
+        let matcher_pre = self.m.st().apps(matcher_pre, params);
+        let t = self.m.infer(matcher_pre)?;
         let t = self.m.whnf_forall(t)?;
         let E::Pi(_, _, motive_type, _) = self.m.st_ref().get(t) else {
             return Err(Ex::error("split: the splitter takes no motive").into());
@@ -157,13 +156,14 @@ impl<C: Core> Elab<C> {
             None => {
                 if elim_univ != crate::level::LevelStore::ZERO {
                     return Err(Ex::error(self.msg(crate::md![
-                        "`split` tactic failed to split a match-expression: The splitter auxiliary theorem `",
-                        MsgData::ConstName(eqns.splitter), "` can only eliminate into `Prop`",
+                        "`split` tactic failed to split a match-expression: The matcher `",
+                        MsgData::ConstName(matcher), "` can only eliminate into `Prop`",
                     ])).into());
                 }
             }
         }
-        let splitter = self.m.st().cnst(eqns.splitter, &us);
+        let splitter_info = self.match_splitter(matcher, &us)?;
+        let splitter = self.m.st().cnst(splitter_info.name, &splitter_info.levels);
         let splitter = self.m.st().apps(splitter, params);
         let motive = self.m.mk_lambda(&discrs_new, mvar_type)?;
         let splitter = self.m.st().app(splitter, motive);
@@ -172,11 +172,11 @@ impl<C: Core> Elab<C> {
         if debug {
             self.capture_trace("split.debug", &[TracePart::Text("after check splitter")])?;
         }
-        let gs = self.apply_n(g, splitter, eqns.eqn_names.len(), true)?;
+        let gs = self.apply_n(g, splitter, info.alt_num_params.len(), true)?;
         let num_discr_eqs = info.discr_hnames.iter().filter(|h| h.is_some()).count();
         let mut out = Vec::new();
         for (i, g) in gs.into_iter().enumerate() {
-            let ai = &eqns.splitter_info.alt_infos[i];
+            let ai = &splitter_info.alt_infos[i];
             let g = if ai.has_unit_thunk {
                 if debug {
                     let message = format!("introducing unit param for alt {i}");

@@ -9,15 +9,19 @@ use crate::meta::{R, Transparency, err};
 use crate::name::Name;
 
 
-/// A matcher's equations and splitter (Lean's `MatchEqns`).
+/// A matcher's equations (Lean 4.39 `MatchEqns`).
 #[derive(Clone, Debug)]
 pub struct MatchEqns {
     pub eqn_names: Vec<Name>,
-    /// The splitter: the matcher itself, or with overlapping alternatives or named patterns a matcher of its own.
-    pub splitter: Name,
-    pub splitter_info: MatcherInfo,
-    /// The splitter's type.
-    pub splitter_type: Expr,
+}
+
+/// A matcher's splitter (Lean 4.39 `Match.Splitter`).
+#[derive(Clone, Debug)]
+pub struct Splitter {
+    pub name: Name,
+    pub levels: Vec<crate::level::Level>,
+    pub uelim_pos: Option<usize>,
+    pub alt_infos: Vec<crate::info::AltInfo>,
 }
 
 impl<C: Core> Elab<C> {
@@ -187,24 +191,84 @@ impl<C: Core> Elab<C> {
         false
     }
 
-    /// Lean's `getEquationsFor`: the equations and splitter of the matcher `m`, realized when missing, at default
-    /// transparency whatever the caller's (`realizeConst`'s own context).
-    pub fn match_eqns(&mut self, m: Name) -> R<MatchEqns> {
+    /// Lean 4.39 `getEquationForImpl`: realize the match equation `eq_{alt_idx+1}` of matcher `m` if missing.
+    pub fn match_eqn_for(&mut self, m: Name, alt_idx: usize) -> R<Name> {
+        let Some(mi) = self.m.info().matchers.get(&m).map(|m| m.to_owned()) else {
+            return err(format!("`{}` is not a matcher function", self.m.st_ref().names.display(m)));
+        };
+        if alt_idx >= mi.alt_num_params.len() {
+            return err(format!("`{}` does not have alternative {}", self.m.st_ref().names.display(m), alt_idx + 1));
+        }
+        let base = self.mk_private_name(m);
+        let thm_name = self.m.st().names.str(base, &format!("eq_{}", alt_idx + 1));
+        if self.m.find(thm_name).is_some() {
+            if !self.contains_on_branch(thm_name) {
+                self.replay_found_realization(thm_name);
+            }
+            return Ok(thm_name);
+        }
         let old = self.m.transparency();
         self.m.set_transparency(Transparency::Default);
-        // `realizeConst` keyed on the splitter makes the equations and the splitter.
+        let r = self.realize_const(m, thm_name, |me| {
+            let eta = me.m.enter_eta_struct(false);
+            let r = me.match_eqn_realize(m, &mi, alt_idx, thm_name);
+            me.m.exit_eta_struct(eta);
+            r
+        });
+        self.m.set_transparency(old);
+        r?;
+        Ok(thm_name)
+    }
+
+    /// Lean 4.39 `getEquationsForImpl`: the equations of the matcher `m`, each realized when missing.
+    pub fn match_eqns(&mut self, m: Name) -> R<MatchEqns> {
+        let Some(mi) = self.m.info().matchers.get(&m).map(|m| m.to_owned()) else {
+            return err(format!("`{}` is not a matcher function", self.m.st_ref().names.display(m)));
+        };
+        let n_alts = mi.alt_num_params.len();
+        let mut eqn_names = Vec::with_capacity(n_alts);
+        for i in 0..n_alts {
+            eqn_names.push(self.match_eqn_for(m, i)?);
+        }
+        Ok(MatchEqns { eqn_names })
+    }
+
+    fn match_eqn_realize(&mut self, m: Name, mi: &MatcherInfo, alt_idx: usize, thm_name: Name) -> R<()> {
+        if self.m.find(thm_name).is_some() {
+            return Ok(());
+        }
+        let Some(c) = self.m.find(m).cloned() else { return err("unknown matcher") };
+        let (types, alt_infos) = self.match_eqns_types_and_infos(m, mi)?;
+        self.add_match_eqn(
+            m,
+            alt_idx,
+            mi.num_discrs as usize,
+            alt_infos[alt_idx].num_overlaps as usize,
+            thm_name,
+            c.lparams,
+            types[alt_idx],
+        )
+    }
+
+    /// Lean 4.39 `getSplitterForImpl`: realize `splitter` (`prop = true`) or `psplitter` (`prop = false`) for `m`.
+    pub fn match_splitter_for(&mut self, m: Name, prop: bool) -> R<(Name, Vec<crate::info::AltInfo>)> {
+        let Some(mi) = self.m.info().matchers.get(&m).map(|m| m.to_owned()) else {
+            return err(format!("`{}` is not a matcher function", self.m.st_ref().names.display(m)));
+        };
         let base = self.mk_private_name(m);
-        let splitter = self.m.st().names.str(base, "splitter");
-        let mut out = None;
+        let splitter = self.m.st().names.str(base, if prop { "splitter" } else { "psplitter" });
+        let old = self.m.transparency();
+        self.m.set_transparency(Transparency::Default);
+        let mut out_alt_infos = None;
         let r = self.realize_const(m, splitter, |me| {
             let eta = me.m.enter_eta_struct(false);
-            let r = me.match_eqns_core(m);
+            let r = me.match_splitter_realize(m, &mi, splitter, prop);
             me.m.exit_eta_struct(eta);
-            out = Some(r?);
+            out_alt_infos = Some(r?);
             Ok(())
         });
-        let r = match (r, out) {
-            (Ok(()), Some(eqns)) => Ok(eqns),
+        let alt_infos = match (r, out_alt_infos) {
+            (Ok(()), Some(infos)) => Ok(infos),
             (Ok(()), None) => {
                 let suppressed = std::mem::take(&mut self.suppress_tactic_hygiene);
                 let real_exp = self.realization_exporting(m, splitter);
@@ -214,7 +278,16 @@ impl<C: Core> Elab<C> {
                 let hb = self.m.enter_realization_heartbeats();
                 let eta = self.m.enter_eta_struct(false);
                 let r = self.as_realization_of(m, |me| {
-                    me.in_realization_scope(|me| me.match_eqns_existing(m, base, splitter))
+                    me.in_realization_scope(|me| {
+                        let Some(c) = me.m.find(m).cloned() else { return err("unknown matcher") };
+                        let np = me.m.n("namedPattern");
+                        if !mi.overlaps.is_empty() || me.mentions_any(c.ty, &[np]) {
+                            let (_, alt_infos) = me.match_eqns_types_and_infos(m, &mi)?;
+                            Ok(alt_infos)
+                        } else {
+                            Ok(mi.alt_infos.clone())
+                        }
+                    })
                 });
                 self.m.exit_eta_struct(eta);
                 self.m.leave_realization_heartbeats(hb);
@@ -227,63 +300,67 @@ impl<C: Core> Elab<C> {
             (Err(e), _) => Err(e),
         };
         self.m.set_transparency(old);
-        r
+        Ok((splitter, alt_infos?))
     }
 
-    /// Reconstruct `MatchEqns` for a matcher whose equations and splitter are already present in `self.m`
-    /// without re-running realization or emitting any constants.
-    fn match_eqns_existing(&mut self, m: Name, base: Name, splitter: Name) -> R<MatchEqns> {
-        let Some(mi) = self.m.info().matchers.get(&m).map(|m| m.to_owned()) else { return err("not a matcher") };
-        let n_alts = mi.alt_num_params.len();
-        let eqn_names: Vec<Name> = (1..=n_alts).map(|i| self.m.st().names.str(base, &format!("eq_{i}"))).collect();
-        let Some(c) = self.m.find(m).cloned() else { return err("unknown matcher") };
-        let (_, alt_infos) = self.match_eqns_types_and_infos(m, &mi)?;
-        let splitter_info = MatcherInfo { alt_infos, ..mi.clone() };
-        let np = self.m.n("namedPattern");
-        let splitter_type = if !mi.overlaps.is_empty() || self.mentions_any(c.ty, &[np]) {
-            let Some(ty) = self.m.find(splitter).map(|k| k.ty) else { return err("the splitter was not made") };
-            ty
-        } else {
-            c.ty
+    /// Lean 4.39 `Match.getSplitter`: the splitter theorem (`splitter`, eliminating into `Prop`)
+    /// or definition (`psplitter`, eliminating into `Sort u`) of matcher `m` at levels `us`.
+    pub fn match_splitter(&mut self, m: Name, us: &[crate::level::Level]) -> R<Splitter> {
+        let Some(mi) = self.m.info().matchers.get(&m).map(|m| m.to_owned()) else {
+            return err(format!("`{}` is not a matcher function", self.m.st_ref().names.display(m)));
         };
-        Ok(MatchEqns { eqn_names, splitter, splitter_info, splitter_type })
+        let (prop, levels, uelim_pos) = match mi.uelim_pos {
+            None => (true, us.to_vec(), None),
+            Some(pos) => {
+                let pos = pos as usize;
+                let u = self.m.instantiate_level(us[pos]);
+                let u = self.m.normalize_level(u);
+                if self.m.st_ref().lv.is_zero(u) {
+                    let mut ls = us.to_vec();
+                    ls.remove(pos);
+                    (true, ls, None)
+                } else {
+                    (false, us.to_vec(), Some(pos))
+                }
+            }
+        };
+        let (name, alt_infos) = self.match_splitter_for(m, prop)?;
+        Ok(Splitter { name, levels, uelim_pos, alt_infos })
     }
 
-    fn match_eqns_core(&mut self, m: Name) -> R<MatchEqns> {
-        let Some(mi) = self.m.info().matchers.get(&m).map(|m| m.to_owned()) else { return err("not a matcher") };
-        let base = self.mk_private_name(m);
-        let splitter = self.m.st().names.str(base, "splitter");
-        let n_alts = mi.alt_num_params.len();
-        let eqn_names: Vec<Name> = (1..=n_alts).map(|i| self.m.st().names.str(base, &format!("eq_{i}"))).collect();
+    fn match_splitter_realize(&mut self, m: Name, mi: &MatcherInfo, splitter: Name, prop: bool) -> R<Vec<crate::info::AltInfo>> {
         let Some(c) = self.m.find(m).cloned() else { return err("unknown matcher") };
-        let us: Vec<crate::level::Level> = c.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
-        let (types, alt_infos) = self.match_eqns_types_and_infos(m, &mi)?;
-        for (i, (n, t)) in eqn_names.iter().zip(types).enumerate() {
-            if self.m.find(*n).is_some() {
-                continue;
-            }
-            self.add_match_eqn(m, i, mi.num_discrs as usize, alt_infos[i].num_overlaps as usize, *n, c.lparams.clone(), t)?;
-        }
-        // Without overlaps or named patterns the matcher is its own splitter.
         let np = self.m.n("namedPattern");
-        let splitter_info = MatcherInfo { alt_infos, ..mi.clone() };
         if !mi.overlaps.is_empty() || self.mentions_any(c.ty, &[np]) {
-            if self.m.find(splitter).is_none() {
-                self.mk_splitter(m, splitter)?;
+            if self.m.find(splitter).is_some() {
+                let (_, alt_infos) = self.match_eqns_types_and_infos(m, mi)?;
+                return Ok(alt_infos);
             }
-            let Some(splitter_type) = self.m.find(splitter).map(|k| k.ty) else { return err("the splitter was not made") };
-            return Ok(MatchEqns { eqn_names, splitter, splitter_info, splitter_type });
+            return self.mk_splitter(m, splitter, prop);
         }
         if self.m.find(splitter).is_some() {
-            return Ok(MatchEqns { eqn_names, splitter, splitter_info, splitter_type: c.ty });
+            return Ok(mi.alt_infos.clone());
         }
-        let value = self.cnst(m, &us);
-        self.add_realized_const(m, Const { name: splitter, lparams: c.lparams.clone(), ty: c.ty, kind: Kind::Def { value, hints: crate::env::Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: false })?;
-        self.fork_on_add(super::super::decl::AuxKind::Def(crate::env::Hints::Abbrev), false);
-        // `setInlineAttribute`, and `compileDecl (logErrors := false)`.
-        self.set_inline(splitter, 0);
-        self.queue_realization_compile(vec![splitter], CompileErrors::Ignore, m);
-        Ok(MatchEqns { eqn_names, splitter, splitter_info, splitter_type: c.ty })
+        let mut us: Vec<crate::level::Level> = c.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
+        if prop {
+            let mut lparams = c.lparams.clone();
+            if let Some(pos) = mi.uelim_pos {
+                let pos = pos as usize;
+                lparams.remove(pos);
+                us[pos] = crate::level::LevelStore::ZERO;
+            }
+            let ty = self.m.st().instantiate_lparams(c.ty, &c.lparams, &us);
+            let value = self.cnst(m, &us);
+            self.add_realized_const(m, Const { name: splitter, lparams, ty, kind: Kind::Thm { value }, unsafe_: false })?;
+            self.fork_on_add(super::super::decl::AuxKind::Thm, false);
+        } else {
+            let value = self.cnst(m, &us);
+            self.add_realized_const(m, Const { name: splitter, lparams: c.lparams.clone(), ty: c.ty, kind: Kind::Def { value, hints: crate::env::Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: false })?;
+            self.fork_on_add(super::super::decl::AuxKind::Def(crate::env::Hints::Abbrev), false);
+            self.set_inline(splitter, 0);
+            self.queue_realization_compile(vec![splitter], CompileErrors::Ignore, m);
+        }
+        Ok(mi.alt_infos.clone())
     }
 
     fn match_eqns_types_and_infos(&mut self, m: Name, mi: &MatcherInfo) -> R<(Vec<Expr>, Vec<crate::info::AltInfo>)> {

@@ -909,7 +909,8 @@ pub(in crate::elab) enum Reserved {
     Eqn(Name),
     UnfoldEqn(Name),
     ConstUnfoldEqn(Name),
-    MatchEqn(Name),
+    MatchEqn(Name, usize),
+    MatchSplitter(Name, bool),
     MatchCongrEq(Name, usize),
     FunInd(Name, bool),
     FunCases(Name, bool),
@@ -982,15 +983,23 @@ impl<C: Core> Elab<C> {
         if let Some(idx) = s.strip_prefix("congr_eq_").and_then(slice_to_nat) {
             return self.m.info().matchers.contains_key(&p).then_some(Reserved::MatchCongrEq(p, idx));
         }
-        let eqn = s.strip_prefix("eq_").is_some_and(|idx| slice_to_nat(idx).is_some());
-        if !eqn && !matches!(s.as_str(), "eq_def" | "eq_unfold" | "splitter") {
+        let eqn_idx = s.strip_prefix("eq_").and_then(slice_to_nat);
+        if eqn_idx.is_none() && !matches!(s.as_str(), "eq_def" | "eq_unfold" | "splitter" | "psplitter") {
             return None;
         }
         let user = self.private_to_user(p);
-        if (eqn || s == "splitter") && p != user && self.m.info().matchers.contains_key(&user) {
-            return Some(Reserved::MatchEqn(user));
+        if p != user && self.m.info().matchers.contains_key(&user) {
+            if let Some(idx) = eqn_idx {
+                return Some(Reserved::MatchEqn(user, idx));
+            }
+            if s == "splitter" {
+                return Some(Reserved::MatchSplitter(user, true));
+            }
+            if s == "psplitter" {
+                return Some(Reserved::MatchSplitter(user, false));
+            }
         }
-        if s == "splitter" { return None; }
+        if matches!(s.as_str(), "splitter" | "psplitter") { return None; }
         for d in [p, user] {
             // The body of an unexposed public definition is visible to the predicate.
             // Its equation theorem belongs to the module requesting it.
@@ -1043,8 +1052,14 @@ impl<C: Core> Elab<C> {
             Some(Reserved::ConstUnfoldEqn(d)) => {
                 self.const_unfold_eqn_for(d)?;
             }
-            Some(Reserved::MatchEqn(m)) => {
-                self.match_eqns(m)?;
+            Some(Reserved::MatchEqn(m, idx)) => {
+                let num_alts = self.m.info().matchers.get(&m).map_or(0, |mi| mi.alt_num_params.len());
+                if 0 < idx && idx <= num_alts {
+                    self.match_eqn_for(m, idx - 1)?;
+                }
+            }
+            Some(Reserved::MatchSplitter(m, prop)) => {
+                self.match_splitter_for(m, prop)?;
             }
             Some(Reserved::MatchCongrEq(m, idx)) => {
                 // `registerReservedNameAction`'s: a name past the matcher's alternatives is not realized.

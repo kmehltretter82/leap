@@ -87,6 +87,8 @@ pub(super) struct MkMatcherInput {
     /// For a splitter, the matcher's overlaps (as `MatcherInfo.overlaps`): its alternatives take the hypotheses that
     /// the earlier alternatives overlapping them do not match.
     pub is_splitter: Option<Vec<(u32, Vec<u32>)>>,
+    /// Add the splitter as a theorem eliminating only into `Prop` (Lean 4.39 `asTheorem`).
+    pub as_theorem: bool,
 }
 
 /// Lean's `MatcherResult`, with the matcher already added.
@@ -95,6 +97,7 @@ pub(super) struct MatcherResult {
     pub matcher: Expr,
     pub counter_examples: Vec<Vec<Example>>,
     pub unused_alts: Vec<usize>,
+    pub alt_infos: Vec<crate::info::AltInfo>,
     /// The info of a new matcher, which `add_matcher` adds it with (`MatcherResult.addMatcher`).
     pending: Option<crate::info::MatcherInfo>,
 }
@@ -2132,8 +2135,9 @@ impl<C: Core> Elab<C> {
 
     /// The splitter of the matcher `m` (Lean's `getEquationsFor` when `m` has overlaps or named patterns): the
     /// matcher made again from its type with named patterns unfolded, its alternatives taking the hypotheses that the
-    /// overlapping earlier ones do not match, realized as `name`.
-    pub fn mk_splitter(&mut self, m: Name, name: Name) -> R<()> {
+    /// overlapping earlier ones do not match, realized as `name`. With `prop_motive`, the splitter is a theorem that
+    /// eliminates only into `Prop` (omitting any elimination universe parameter).
+    pub fn mk_splitter(&mut self, m: Name, name: Name, prop_motive: bool) -> R<Vec<crate::info::AltInfo>> {
         let Some(mi) = self.m.info().matchers.get(&m).map(|m| m.to_owned()) else { return err("mk_splitter: not a matcher") };
         let Some(c) = self.m.find(m).cloned() else { return err("mk_splitter: unknown matcher") };
         let arity = (mi.num_params + 1 + mi.num_discrs) as usize + mi.alt_num_params.len();
@@ -2153,11 +2157,23 @@ impl<C: Core> Elab<C> {
             let app = self.m.st().apps(f, &xs);
             let Some(app) = self.match_matcher_app(app, false) else { return err("mk_splitter: not a matcher application") };
             let mut input = self.mk_matcher_input_in_context(&app, true)?;
+            if prop_motive {
+                let saved_mt = self.m.lctx();
+                let mt_res = (|| {
+                    let (discrs, _) = self.forall_bounded(input.match_type, mi.num_discrs as usize)?;
+                    let punit = self.m.n("PUnit");
+                    let punit_zero = self.m.st().cnst(punit, &[crate::level::LevelStore::ZERO]);
+                    self.m.mk_forall(&discrs, punit_zero)
+                })();
+                self.m.set_lctx(saved_mt);
+                input.match_type = mt_res?;
+            }
             input.name = name;
             input.is_splitter = Some(mi.overlaps.clone());
-            self.mk_matcher(input)?;
-            self.register_splitter(m)?;
-            Ok(())
+            input.as_theorem = prop_motive;
+            let res = self.mk_matcher(input)?;
+            self.register_splitter(m, prop_motive)?;
+            Ok(res.alt_infos)
         })();
         self.m.set_lctx(saved);
         r
@@ -2223,6 +2239,7 @@ impl<C: Core> Elab<C> {
                 discr_infos: mi.discr_hnames.iter().map(|&h_name| DiscrInfo { h_name }).collect(),
                 lhss,
                 is_splitter: None,
+                as_theorem: false,
             })
         })();
         self.m.set_lctx(saved);
@@ -2368,7 +2385,7 @@ impl<C: Core> Elab<C> {
         let ty = self.m.mk_forall(&args, result_ty)?;
         let val = self.m.mk_lambda(&args, body)?;
         let splitter = input.is_splitter.is_some();
-        let (matcher, added) = self.mk_matcher_aux_definition(input.name, ty, val, splitter)?;
+        let (matcher, added) = self.mk_matcher_aux_definition(input.name, ty, val, splitter, input.as_theorem)?;
         let (mf, margs) = self.m.st_ref().app_args(matcher);
         let num_params = margs.len();
         let E::Const(mname, mlevels) = self.m.st_ref().get(mf) else { unreachable!() };
@@ -2387,6 +2404,14 @@ impl<C: Core> Elab<C> {
         };
         let (s1, s2) = (self.m.st().sort(u_elim_gen), self.m.st().sort(u_elim));
         self.m.is_def_eq(s1, s2)?;
+        let alt_infos_out: Vec<crate::info::AltInfo> = alt_infos
+            .iter()
+            .map(|a| crate::info::AltInfo {
+                num_fields: a.num_fields as u32,
+                num_overlaps: a.num_overlaps as u32,
+                has_unit_thunk: a.has_unit_thunk,
+            })
+            .collect();
         let mut pending = None;
         if added && !splitter {
             let mi = crate::info::MatcherInfo {
@@ -2397,13 +2422,7 @@ impl<C: Core> Elab<C> {
                     let num_discr_eqs = input.discr_infos.iter().filter(|i| i.h_name.is_some()).count();
                     alt_infos.iter().map(|a| (a.num_fields + a.num_overlaps + a.has_unit_thunk as usize + num_discr_eqs) as u32).collect()
                 },
-                alt_infos: (alt_infos.iter())
-                    .map(|a| crate::info::AltInfo {
-                        num_fields: a.num_fields as u32,
-                        num_overlaps: a.num_overlaps as u32,
-                        has_unit_thunk: a.has_unit_thunk,
-                    })
-                    .collect(),
+                alt_infos: alt_infos_out.clone(),
                 uelim_pos,
                 discr_hnames: input.discr_infos.iter().map(|i| i.h_name).collect(),
                 overlaps: {
@@ -2424,7 +2443,7 @@ impl<C: Core> Elab<C> {
         }
         let counter_examples = st.counter_examples;
         let unused_alts = (0..input.lhss.len()).filter(|i| !st.used.contains(i)).collect();
-        Ok(MatcherResult { matcher, counter_examples, unused_alts, pending })
+        Ok(MatcherResult { matcher, counter_examples, unused_alts, alt_infos: alt_infos_out, pending })
     }
 
     /// `MatcherResult.addMatcher`: the new matcher `mk_matcher` prepared, added with its info. Lean's `match`
@@ -2489,7 +2508,7 @@ impl<C: Core> Elab<C> {
 
     /// Lean's `mkMatcherAuxDefinition`: the matcher closed over its variables and universes, reusing an identical one
     /// the module made (never for a splitter), else prepared for adding; whether it is new.
-    fn mk_matcher_aux_definition(&mut self, name: Name, ty: Expr, value: Expr, splitter: bool) -> R<(Expr, bool)> {
+    fn mk_matcher_aux_definition(&mut self, name: Name, ty: Expr, value: Expr, splitter: bool, as_theorem: bool) -> R<(Expr, bool)> {
         let c = self.mk_value_type_closure(ty, value, false)?;
         let mk = |me: &mut Self, n: Name| {
             let f = me.m.st().cnst(n, &c.level_args);
@@ -2504,6 +2523,11 @@ impl<C: Core> Elab<C> {
         let compile = self.m.opts().bootstrap_gen_matcher_code;
         if !splitter && let Some(n) = self.find_module_matcher(c.value, self.module_file && private, compile) {
             return Ok((mk(self, n), false));
+        }
+        if as_theorem {
+            let d = super::decl::AuxDecl { name, lparams: c.level_params.clone(), ty: c.ty, value: c.value, kind: super::decl::AuxKind::Thm, exported: false, unsafe_: false, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone };
+            self.pending_matcher = Some((d, None));
+            return Ok((mk(self, name), true));
         }
         let exporting = self.replace_exporting(false);
         let unsafe_ = self.mentions_unsafe(c.ty) || self.mentions_unsafe(c.value);
@@ -2520,8 +2544,14 @@ impl<C: Core> Elab<C> {
 
     /// Realizes the splitter `mk_matcher_aux_definition` prepared, without matcher info (Lean's `addMatcher` for a
     /// splitter).
-    fn register_splitter(&mut self, for_const: Name) -> R<()> {
+    fn register_splitter(&mut self, for_const: Name, as_theorem: bool) -> R<()> {
         let Some((d, red)) = self.pending_matcher.take() else { return err("match: no splitter to add") };
+        if as_theorem {
+            self.add_realized_const(for_const, crate::env::Const { name: d.name, lparams: d.lparams, ty: d.ty, kind: Kind::Thm { value: d.value }, unsafe_: false })?;
+            self.fork_on_add(d.kind, false);
+            self.enable_realizations(d.name);
+            return Ok(());
+        }
         self.add_realized_const(for_const, crate::env::Const { name: d.name, lparams: d.lparams, ty: d.ty, kind: Kind::Def { value: d.value, hints: crate::env::Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: d.unsafe_ })?;
         self.fork_on_add(d.kind, false);
         if let Some(r) = red {

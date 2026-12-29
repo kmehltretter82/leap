@@ -279,24 +279,27 @@ impl<C: Core> Elab<C> {
                 extra += 1;
             }
         }
-        let aux_of = |me: &mut Self, name: Name| {
-            let f = me.m.st().cnst(name, &levels);
+        let aux_of = |me: &mut Self, name: Name, ls: &[Level]| {
+            let f = me.m.st().cnst(name, ls);
             let mut x = me.m.st().apps(f, &params);
             x = me.m.st().app(x, motive);
             me.m.st().apps(x, &discrs)
         };
         let mut alts = Vec::new();
         let mut name = a.matcher_name;
+        let mut uelim_pos = a.uelim_pos;
         if use_splitter && !is_cases_on {
-            let aux1 = aux_of(self, a.matcher_name);
+            let aux1 = aux_of(self, a.matcher_name, &levels);
             self.prepend_error(crate::md![
                 "failed to transform matcher, type error when constructing new pre-splitter motive:",
                 MsgData::indent_expr(aux1), "\nfailed with",
             ], |me| me.m.check(aux1))?;
             let orig_alt_types = self.infer_argument_types_n(a.alts.len(), aux1)?;
-            let eqns = self.match_eqns(a.matcher_name)?;
-            name = eqns.splitter;
-            let aux2 = aux_of(self, name);
+            let splitter = self.match_splitter(a.matcher_name, &levels)?;
+            name = splitter.name;
+            levels = splitter.levels;
+            uelim_pos = splitter.uelim_pos;
+            let aux2 = aux_of(self, name, &levels);
             self.prepend_error(crate::md![
                 "failed to transform matcher, type error when constructing splitter motive:",
                 MsgData::indent_expr(aux2), "\nfailed with",
@@ -304,7 +307,7 @@ impl<C: Core> Elab<C> {
             let alt_types = self.infer_argument_types_n(a.alts.len(), aux2)?;
             for i in 0..a.alts.len() {
                 let info = a.alt_infos[i].clone();
-                let sinfo = eqns.splitter_info.alt_infos[i].clone();
+                let sinfo = splitter.alt_infos[i].clone();
                 let saved = self.m.lctx();
                 let r = (|| {
                     let (ys, _, args, _) = self.forall_alt_telescope(orig_alt_types[i], info.num_fields as usize, info.has_unit_thunk, 0)?;
@@ -345,7 +348,7 @@ impl<C: Core> Elab<C> {
                 alts.push(r?);
             }
         } else {
-            let aux = aux_of(self, a.matcher_name);
+            let aux = aux_of(self, a.matcher_name, &levels);
             self.prepend_error(crate::md![
                 "failed to transform matcher, type error when constructing new motive:",
                 MsgData::indent_expr(aux),
@@ -375,7 +378,7 @@ impl<C: Core> Elab<C> {
             }
         }
         remaining.extend(on_remaining(self, &a.remaining)?);
-        Ok(MatcherApp { matcher_name: name, matcher_levels: levels, params, motive, discrs, discr_eqs, alts, remaining, ..a.clone() })
+        Ok(MatcherApp { matcher_name: name, matcher_levels: levels, uelim_pos, params, motive, discrs, discr_eqs, alts, remaining, ..a.clone() })
     }
 
     /// Lean's `MatcherApp.inferMatchType`: the motive replaced by one inferred from the alternatives' types, as a
