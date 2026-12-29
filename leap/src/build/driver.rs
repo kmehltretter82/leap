@@ -395,7 +395,7 @@ fn build_with(
     // with the arguments after it but the program's (run_module_main).
     let app = match app_path { Some(file) => App::File(file.to_path_buf()), None => App::Rerun({
         let path = |p: &Path| std::path::absolute(p).expect("an absolute path").display().to_string();
-        let exe = std::env::current_exe().expect("this executable").display().to_string();
+        let exe = leap_sys::process::current_exe().expect("this executable").display().to_string();
         let mut head = vec![exe, "build".into()];
         head.extend(inputs.args());
         let mut tail: Vec<String> = parser_bootstrap.iter().flat_map(|p| ["--parser-bootstrap".into(), path(p)]).collect();
@@ -557,7 +557,7 @@ fn build_with(
         && selected_build_count == 1
         && (full_deps..layout.names.len())
             .find(|&k| selected[k])
-            .is_some_and(|k| layout.imports[k].iter().all(|&(j, _)| j < layout.deps));
+            .is_some_and(|k| layout.dependencies(k).all(|j| j < layout.deps));
     // The bundled working set also applies to a program split off its toolchain above.
     let mut started_list = super::startup_files::prefetch(inputs, &set, &base, selected_build_count);
     if check_only
@@ -566,7 +566,7 @@ fn build_with(
         && !started_list.is_capture()
         && let Some(cache_ref) = cache.as_ref()
         && let Some(k) = (full_deps..layout.names.len()).find(|&k| selected[k])
-        && layout.imports[k].iter().all(|&(j, _)| j < layout.deps)
+        && layout.dependencies(k).all(|j| j < layout.deps)
     {
         let m = &layout.names[k];
         let module_key = module_cache_key(
@@ -710,7 +710,7 @@ fn build_with(
         } else {
             let mut imported = vec![false; full_deps];
             for &k in &order {
-                for &(j, _) in &layout.imports[k] {
+                for j in layout.dependencies(k) {
                     if j < full_deps { imported[j] = true; }
                 }
             }
@@ -721,7 +721,7 @@ fn build_with(
         let mut seen = vec![false; full_deps];
         let mut out = Vec::new();
         for &k in &order {
-            for &(j, _) in &layout.imports[k] {
+            for j in layout.dependencies(k) {
                 if j < full_deps && !std::mem::replace(&mut seen[j], true) {
                     out.push(layout.names[j].clone());
                 }
@@ -1068,6 +1068,7 @@ fn build_with(
             layout.imports[k].iter().map(|(j, f)| (*j as u32, f.contains('p'), f.contains('a'), f.contains('m'))).collect();
         modules.add_module(name, &imports, layout.module[k]);
     }
+    let plugin_modules = add_plugin_modules(&layout, &mut m.st.names, &mut modules);
     m.modules = Some(modules);
     m.info.cache_views(&snap);
     let planned_modules: Vec<u32> = if program_extra.is_empty() {
@@ -1169,7 +1170,7 @@ fn build_with(
     };
     startup_phase("parser tables", &mut phase);
     let mut cx = Cx { e, ps: Lent::new(ps), parser_boot, export: pexport, unloaded: None, supervised: recovery.active(), reference, set_renamed, set_renamed_stock, renamed: FxHashMap::default(), stock_ir_heads: FxHashMap::default(), stock_helpers: FxHashMap::default(), stock_oleans: FxHashMap::default(), search_path, stock_auxiliaries: FxHashMap::default(),
-        out: out.to_path_buf(), replay_notice: run_main.is_some().then(|| out.join(REPLAY_NOTICE_FILE)), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts };
+        out: out.to_path_buf(), replay_notice: run_main.is_some().then(|| out.join(REPLAY_NOTICE_FILE)), recovery_image: RecoveryImage::new(&set.dir, cache_source, &artifacts), artifacts, plugin_modules };
     // From here on the parser reads the elaborator, whose meta layer runs the parsers written in Lean.
     let defer_dep_parsers = lanes.is_some() && parser_cache.is_none() && !toolchain;
     if !toolchain {
@@ -1545,9 +1546,9 @@ fn build_with(
     while let Some(k) = match (&stripe, &mut lane) { (Some(stripe), Some(lane)) => lane.next(stripe), _ => sequential.next() } {
         let batch_has_more = lane_batch_len > 1 && lane_batch_done + 1 < lane_batch_len;
         let m = &layout.names[k];
-        let project_imports = || layout.imports[k].iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps);
+        let project_imports = || layout.dependencies(k).filter(|&j| j >= layout.deps);
         let blocker = project_imports().find(|&j| !held.present[j]);
-        let upstream = layout.imports[k].iter().any(|&(j, _)| held.on_stand_ins[j]);
+        let upstream = layout.dependencies(k).any(|j| held.on_stand_ins[j]);
         let failure = recovery.failure(m);
         // A module of another lane's: its checkpoint, waited for. A lane the zygote forked waits for none: the zygote forks
         // it only once the imports of its module are published, so a missing one would never come.
@@ -1653,7 +1654,7 @@ fn build_with(
                 && cx.reference.is_none()
                 && super::executable::slot(m).is_none()
                 && only.iter().any(|t| t == m)
-                && !(full_deps..layout.names.len()).any(|j| j != k && layout.imports[j].iter().any(|&(imp, _)| imp == k));
+                && !(full_deps..layout.names.len()).any(|j| j != k && layout.dependencies(j).any(|d| d == k));
             let check_only_hit = if module_check_only
                 && let (Some(cache), Some(key)) = (mod_cache, &key)
             {
@@ -4190,6 +4191,27 @@ pub(super) struct Cx {
     pub(super) recovery_image: RecoveryImage,
     /// The build's module artifacts.
     pub(super) artifacts: super::artifacts::Artifacts,
+    /// For each module whose library has plugins, the module that imports them ([`add_plugin_modules`]).
+    pub(super) plugin_modules: FxHashMap<usize, Name>,
+}
+
+/// Add to `modules` a module without contents for each list of plugins of the libraries, which imports them: the plugins'
+/// initializers run in its environment, and the library's modules see nothing of them. By module of the build.
+pub(super) fn add_plugin_modules(layout: &Layout, names: &mut crate::name::Names, modules: &mut crate::modules::Modules) -> FxHashMap<usize, Name> {
+    let mut made: FxHashMap<&[usize], Name> = FxHashMap::default();
+    let mut users: Vec<_> = layout.plugins.iter().collect();
+    users.sort_unstable_by_key(|&(k, _)| k);
+    users.into_iter().map(|(&k, plugins)| {
+        let count = made.len();
+        (k, *made.entry(plugins).or_insert_with(|| {
+            // No file has a module of this name.
+            let root = names.str(Name::ANON, "_plugins");
+            let name = names.num(root, count as u64);
+            let imports: Vec<(u32, bool, bool, bool)> = plugins.iter().map(|&j| (j as u32, true, false, false)).collect();
+            modules.add_module(name, &imports, false);
+            name
+        }))
+    }).collect()
 }
 
 impl Cx {
@@ -4248,8 +4270,8 @@ pub(super) fn module_cache_key(
 pub(super) fn cache_key(layout: &Layout, module: &crate::artifact::Hash, set_hashes: &[crate::artifact::Hash], k: usize,
     mut artifact: impl FnMut(usize) -> Option<crate::artifact::Hash>) -> Option<crate::artifact::Hash>
 {
-    let imports: Vec<crate::artifact::Hash> = layout.imports[k].iter()
-        .map(|&(j, _)| if j < layout.deps { Some(set_hashes[j]) } else { artifact(j) }).collect::<Option<_>>()?;
+    let imports: Vec<crate::artifact::Hash> = layout.dependencies(k)
+        .map(|j| if j < layout.deps { Some(set_hashes[j]) } else { artifact(j) }).collect::<Option<_>>()?;
     Some(super::user_cache::UserCache::key(module, &imports))
 }
 
@@ -4476,7 +4498,7 @@ fn module(cx: &mut Cx, file: &Path, display_name: Option<&str>, m: &str, k: usiz
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
-    if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &display, &text, settings) {
+    if let Err(reason) = crate::elab::lean_meta::begin_module(&mut cx.e, &display, &text, settings, cx.plugin_modules.get(&k).copied()) {
         drain_pending_begin(cx);
         return Status::Failed { stage: "import", command: None, line: None, kind: None, reason };
     }
@@ -6096,6 +6118,10 @@ fn from_olean(cx: &mut Cx, m: &str, k: usize, olean: &std::path::Path, file: &st
         olean_fault("read", m);
         let (mut stock, regions, images, consumed) = crate::elab::lean_meta::stock_module(&mut cx.e, m, &files, stand_in_mod).map_err(OleanError::retryable)?;
         olean_fault("decode", m);
+        // A plugin alone needs the order, and has a source.
+        if file.extension().is_none_or(|e| e != "olean") && images.mixes_initializers() {
+            return Err(OleanError::retryable("Lake's files don't tell the order of its `builtin_initialize` and `initialize` commands".into()));
+        }
         // The module starts as its header starts it ([`module`]), Lake's settings and its imports' initializers included:
         // what those register (simp, simproc and grind sets, options) is what its records' Lean code finds.
         // There is none when the source is gone, and the build stands in the plan for it ([`super::plan::Headers`]).

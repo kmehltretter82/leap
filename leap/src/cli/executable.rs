@@ -5,7 +5,7 @@ mod kit;
 #[cfg(target_os = "linux")]
 mod llvm;
 
-use super::{BuildCfg, Plan, Workspace, fail, load_manifest, lock_file, log_warn, transitive_module_closure};
+use super::{BuildCfg, Plan, Workspace, fail, load_manifest, lock_file, linked_modules, log_warn};
 use crate::artifact::{Hash, hex};
 use crate::build::{
     executable::{FileStamp, RecordState, Slot, Slots, file_stamp},
@@ -911,7 +911,7 @@ impl Programs {
         let mut record_cache: FxHashMap<&str, RecordState> = FxHashMap::default();
         let mut active: Vec<(String, rustc_hash::FxHashSet<&str>, bool)> = Vec::with_capacity(roots.len());
         for root in roots {
-            let needed = transitive_module_closure(plan, std::slice::from_ref(&root));
+            let needed = linked_modules(plan, &root);
             if needed.is_empty() {
                 this.refused.insert(root, "no current native build plan".into());
                 continue;
@@ -2050,7 +2050,7 @@ impl Programs {
         let input = dir.join("request.json");
         let output = dir.join("result.json");
         let _ = std::fs::remove_file(dir.join("stamp.json"));
-        let me = std::env::current_exe().expect("this executable");
+        let me = leap_sys::process::current_exe().expect("this executable");
         let jobs = cfg
             .jobs
             .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
@@ -2409,6 +2409,7 @@ mod tests {
             cli_defines: Vec::new(),
             raw_lean: false,
             by_src_owner: false,
+            plugins: Vec::new(),
             native: None,
         };
         let plan = Plan {
@@ -2529,6 +2530,7 @@ mod tests {
                     cli_defines: Vec::new(),
                     raw_lean: false,
                     by_src_owner: false,
+                    plugins: Vec::new(),
                     native: Some(spec),
                 }],
                 env: Vec::new(),

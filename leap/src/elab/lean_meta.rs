@@ -423,6 +423,9 @@ pub struct MetaHost<C: Core> {
     /// image index: the first import that reaches the image (a module's header, an `importModules` with `loadExts`)
     /// runs them (`env::run_initializers`), as Lean's `runInitAttrs` does at import.
     pending_inits: FxHashMap<usize, Vec<u32>>,
+    /// The `[builtin_init]` initializers of those images, each its declaration and its initializing function: only a library's
+    /// plugin runs them.
+    builtin_inits: FxHashMap<usize, Vec<(u32, Option<u32>)>>,
     /// The static imports of a `--run-main` program outside [`STARTUP_ROOTS`] and `LeapMeta`, in stock
     /// `EmitC.emitInitFn` / `emitLegacyInitFn` order, with the phase-filtered initializers (`[builtin_init]` and
     /// `[init]`) that run for each image entry. They run inside the forked program process (`env::run_module_main`)
@@ -961,6 +964,7 @@ impl<C: Core> Host for MetaHost<C> {
                         Some(decl) => (decl, 0),
                         None => match env::visible_build_ir_decl(rt, raw)
                             .or_else(|| env::visible_dep_ir_decl(rt, id, raw))
+                            .or_else(|| env::plugin_ir_decl(rt, raw))
                         {
                             Some(decl) => (decl, 0),
                             None => match env::enclosing_local_ir_decl(rt, raw) {
@@ -3106,6 +3110,7 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         native_stale: Vec::new(),
         parser_collectors: None,
         pending_inits: FxHashMap::default(),
+        builtin_inits: FxHashMap::default(),
         program_inits: Vec::new(),
         initialized_images: std::sync::Arc::default(),
         initializer_failures: Vec::new(),
@@ -3453,14 +3458,14 @@ impl<C: Core> Meta<C> {
                 .filter_map(|d| d.parent().and_then(|p| p.parent()).map(|p| p.join("bin/lean")))
                 .find(|p| p.exists())
                 .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| std::env::current_exe().expect("the toolchain executable").display().to_string())
+                .unwrap_or_else(|| leap_sys::process::current_exe().expect("the toolchain executable").display().to_string())
         };
         {
             let runs = startup_runs;
             // The images of the startup roots' closure run their initializers now ([`STARTUP_ROOTS`]). The regular
             // ones of the others wait for an import that reaches them, their declarations uninitialized until then;
-            // their builtin ones never run, as an executable's unlinked modules' do not: such a declaration is its
-            // body's value, as in stock's interpreter.
+            // their builtin ones run for a library's plugin alone, as an executable's unlinked modules' do not: such a
+            // declaration is its body's value, as in stock's interpreter.
             let origins = std::mem::take(&mut rt.init_origins);
             if !origins.is_empty() {
                 assert_eq!(origins.len(), rt.init_order.len(), "an origin for each imported initializer");
@@ -3503,6 +3508,8 @@ impl<C: Core> Meta<C> {
                     } else if regular {
                         if let Some(init) = init { rt.uninitialized.insert(f, init); }
                         rt.host.pending_inits.entry(image).or_default().push(f);
+                    } else {
+                        rt.host.builtin_inits.entry(image).or_default().push((f, init));
                     }
                 }
                 if let Some(program_order) = &program_order {
@@ -5103,7 +5110,7 @@ pub fn prepare_program_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, 
     prepare_module_header(&mut meta.rt, module, file, text, settings).map_err(|Trap(t)| format!("meta layer: {t}"))
 }
 
-pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>) -> Result<(), String> {
+pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: Option<&str>, plugins: Option<crate::name::Name>) -> Result<(), String> {
     let module = e.module;
     e.deprecated_syntax = None;
     let settings = settings.unwrap_or(NO_LAKE_SETTINGS);
@@ -5116,13 +5123,13 @@ pub fn begin_module<C: Core>(e: &mut Elab<C>, file: &str, text: &str, settings: 
     let rt = &mut meta.rt;
     prepare_module_header(rt, module, file, text, settings)
         .and_then(|()| traces::begin_profile(rt))
-        .and_then(|()| match env::run_initializers(rt, module)? {
-            Ok(()) => {
-                rt.release_prepared_cache();
-                crate::elab::return_freed_memory();
-                Ok(())
-            }
-            Err(e) => env::io_error_trap(rt, e, "the imports' initializers"),
+        .and_then(|()| {
+            // `runFrontend` loads the plugins before it processes the header.
+            if let Err(e) = env::start_plugins(rt, plugins)? { return env::io_error_trap(rt, e, "the plugins' initializers"); }
+            if let Err(e) = env::run_initializers(rt, module, false)? { return env::io_error_trap(rt, e, "the imports' initializers"); }
+            rt.release_prepared_cache();
+            crate::elab::return_freed_memory();
+            Ok(())
         })
         .and_then(|()| env::environment(rt, module))
         .and_then(|env| {
@@ -5194,7 +5201,7 @@ pub fn begin_stand_in_module<C: Core>(
         .and_then(|()| {
             let need_inits = has_noindex || env::first_unregistered_stock_ext(rt, private_data)?.is_some();
             if need_inits {
-                match env::run_initializers(rt, module)? {
+                match env::run_initializers(rt, module, false)? {
                     Ok(()) => {}
                     Err(e) => env::io_error_trap(rt, e, "the imports' initializers")?,
                 }
@@ -5206,7 +5213,7 @@ pub fn begin_stand_in_module<C: Core>(
                 match options::apply_module(rt, &env) {
                     Ok(()) => Ok(env),
                     Err(_) => {
-                        match env::run_initializers(rt, module)? {
+                        match env::run_initializers(rt, module, false)? {
                             Ok(()) => {}
                             Err(e) => env::io_error_trap(rt, e, "the imports' initializers")?,
                         }
@@ -5821,6 +5828,18 @@ pub struct StockImages {
 }
 
 impl StockImages {
+    /// Whether the module has both `[builtin_init]` and `[init]` declarations, whose common order stock's files don't have. Their places
+    /// in the source don't tell it either: a macro can give its commands any.
+    pub fn mixes_initializers(&self) -> bool {
+        use lean_native::exe_meta::read_init_attr_from_entries;
+        let private = self.olean.root(self.parts - 1).downcast::<lean_rt::views::ModuleData>().expect("a part `stock::read` checked");
+        ["Lean.builtinInitAttr", "Lean.regularInitAttr"].iter().all(|attribute| {
+            let mut inits = Vec::new();
+            for data in [private, self.ir_view] { read_init_attr_from_entries(data.entries().erase(), attribute, false, &mut inits); }
+            !inits.is_empty()
+        })
+    }
+
     /// Populate `ir_uses`, `own_ir`, and `compiler_uses` on `stock` after `begin_stand_in_module` has prepared the
     /// module's `Environment`, avoiding a redundant `env::environment` build before `options::prepare_import`.
     pub fn populate_mixing<C: Core>(&self, e: &mut Elab<C>, stock: &mut stock::StockModule) -> Result<(), String> {
@@ -6637,6 +6656,7 @@ mod run_cache_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn flock_holder_checks_each_succeed_and_reject_spoofed_parent() {
         use super::{
             pid_holds_flock_via_proc_fdinfo, pid_holds_flock_via_proc_locks, proc_parent_and_start,
@@ -7053,7 +7073,7 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
     }
     #[cfg(not(test))]
     {
-        let exe = std::env::current_exe().expect("this executable");
+        let exe = leap_sys::process::current_exe().expect("this executable");
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("native-env")
             .args(in_cache.then_some("--cache"))
@@ -7068,7 +7088,7 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
 }
 
 fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, profile: bool) -> String {
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     let binary = hashes.file(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
     let images = toolchain_images(path).into_iter().map(|(name, p)| {
         let hash = artifact_ir_hash(&name).unwrap_or_else(|| hashes.hash(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())));
@@ -7078,7 +7098,7 @@ fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, pr
 }
 
 fn bundled_toolchain_library_path(key: &str) -> std::path::PathBuf {
-    let exe = std::env::current_exe().expect("this executable");
+    let exe = leap_sys::process::current_exe().expect("this executable");
     exe.parent().expect("the binary's directory").join("native").join(format!("{key}.so"))
 }
 

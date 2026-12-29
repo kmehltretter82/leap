@@ -57,6 +57,8 @@ pub(crate) struct SessionConfig {
     pub natives: std::collections::HashMap<String, PathBuf>,
     /// Precompiled module names from the Lake plan.
     pub precompiled: Vec<String>,
+    /// The modules of the plugins of the file's library, whose initializers run, in the order in which Lean loads them.
+    pub plugins: Vec<String>,
     /// Lean `.olean` search path (`Lean.initSearchPath`: `LEAN_PATH` + `<toolchain>/lib/lean`).
     pub olean_search_path: Vec<String>,
     /// Workspace dependency set and layout for lazy built-root lookup on missing-import errors.
@@ -292,13 +294,14 @@ fn base_set(mut set: DependencySet, of: &BaseOf) -> (DependencySet, Vec<super::d
     }
 }
 
-/// Partition `set` for the session of `target_module` importing `direct_imports`: its base ([`BaseOf`]), the strict
-/// transitive import closure of `direct_imports` among the set's modules after the base (which the session restores),
+/// Partition `set` for the session of `target_module` importing `direct_imports`, with the plugins `plugins`: its base
+/// ([`BaseOf`]), the strict transitive import closure of both among the set's modules after the base (which the session restores),
 /// and the others of them.
 fn partition_dependency_set(
     set: DependencySet,
     target_module: &str,
     direct_imports: &[plan::Import],
+    plugins: &[String],
 ) -> Result<(DependencySet, BaseOf, Vec<super::deps::Module>, Vec<super::deps::Module>), Vec<String>> {
     let all_index: FxHashMap<String, usize> = set
         .modules
@@ -307,7 +310,7 @@ fn partition_dependency_set(
         .map(|(i, m)| (m.header.module.clone(), i))
         .collect();
 
-    let missing: Vec<String> = direct_imports.iter().filter(|i| !all_index.contains_key(&i.module)).map(|i| i.module.clone()).collect();
+    let missing: Vec<String> = direct_imports.iter().map(|i| &i.module).chain(plugins).filter(|m| !all_index.contains_key(*m)).cloned().collect();
     if !missing.is_empty() {
         return Err(missing);
     }
@@ -321,12 +324,12 @@ fn partition_dependency_set(
     let prefix_hashes: FxHashMap<&str, Hash> = set.modules[..prefix_len].iter().map(|m| (m.header.module.as_str(), m.hash)).collect();
     let suffix = &set.modules[prefix_len..];
 
-    // Collect the strict transitive import closure of `direct_imports` that lives in `suffix`.
+    // Collect the strict transitive import closure of `direct_imports` and `plugins` that lives in `suffix`.
     let suffix_map: FxHashMap<&str, usize> = suffix.iter().enumerate().map(|(i, m)| (m.header.module.as_str(), i)).collect();
     let mut needed = vec![false; suffix.len()];
     let mut stack: Vec<usize> = Vec::new();
-    for imp in direct_imports {
-        if let Some(&idx) = suffix_map.get(imp.module.as_str())
+    for name in direct_imports.iter().map(|i| &i.module).chain(plugins) {
+        if let Some(&idx) = suffix_map.get(name.as_str())
             && !needed[idx]
         {
             needed[idx] = true;
@@ -468,6 +471,7 @@ fn build_session_layout(
     target_file: &Path,
     is_module: bool,
     direct_imports: &[plan::Import],
+    target_plugins: &[String],
     search_path: &[String],
     ws_roots: Option<&WorkspaceRootIndex>,
 ) -> Result<Layout, String> {
@@ -506,6 +510,10 @@ fn build_session_layout(
         })?;
         target_imports.push((j, imp.flags()));
     }
+    let mut plugins = FxHashMap::default();
+    if !target_plugins.is_empty() {
+        plugins.insert(names.len(), target_plugins.iter().map(|p| index[p.as_str()]).collect::<Vec<usize>>());
+    }
     names.push(target_module.to_owned());
     imports.push(target_imports);
     stock.push(usize::MAX);
@@ -514,6 +522,7 @@ fn build_session_layout(
     sourceless.push(false);
 
     Ok(Layout {
+        plugins,
         names,
         imports,
         stock,
@@ -866,6 +875,7 @@ impl LspBase {
             out: work_dir.0.clone(),
             replay_notice: None,
             recovery_image: driver::RecoveryImage::new(&base.dir, &cache_source, &artifacts),
+            plugin_modules: Default::default(),
             artifacts,
         };
         if restored {
@@ -1045,7 +1055,7 @@ impl Drop for WorkDir {
 fn base_layout(base: &DependencySet) -> Layout {
     let names: Vec<String> = base.names().map(String::from).collect();
     let deps = names.len();
-    Layout {
+    Layout { plugins: Default::default(),
         imports: base.imports(),
         stock: vec![usize::MAX; deps],
         files: vec![PathBuf::new(); deps],
@@ -1071,7 +1081,7 @@ impl LspSession {
     pub(crate) fn opening(config: &SessionConfig, text: &str) -> Result<Opening, (usize, String)> {
         let (_, direct_imports) = plan::parse_imports(text)?;
         let (set, set_text) = DependencySet::load_with_text(&config.set_dir);
-        let (mut base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports)
+        let (mut base, of, extra, rest) = partition_dependency_set(set, &config.module_name, &direct_imports, &config.plugins)
             .map_err(|missing| unknown_imports(text, &config.olean_search_path, config.workspace_roots.as_ref(), missing))?;
         // When `base` is a project dependency layer above the toolchain, compute roots from `base` itself
         // (all leaf modules in `base`) so the template specification depends only on `base` and never misses
@@ -1097,7 +1107,7 @@ impl LspSession {
                 &base,
                 suffix()
                     .map(|m| m.header.direct.iter().map(|d| d.module.as_str()).collect::<Vec<_>>())
-                    .chain([direct_imports.iter().map(|i| i.module.as_str()).collect()]),
+                    .chain([direct_imports.iter().map(|i| i.module.as_str()).chain(config.plugins.iter().map(String::as_str)).collect()]),
             )
         };
         // `BUILD_MODULES` only excludes base/stock modules from extension entries when building modules
@@ -1164,6 +1174,7 @@ impl LspSession {
             &config.file_path,
             is_module,
             &direct_imports,
+            &config.plugins,
             &config.olean_search_path,
             config.workspace_roots.as_ref(),
         )
@@ -1266,6 +1277,7 @@ impl LspSession {
                     .collect();
                 modules.add_module(name, &imports, layout.module[k]);
             }
+            cx.plugin_modules = driver::add_plugin_modules(&layout, &mut cx.e.m.st.names, modules);
         }
         cx.e.m.info.plan_views(
             cx.e.m.modules.as_ref().expect("session modules"),
@@ -1456,7 +1468,7 @@ impl LspSession {
         cx.e.file_text = fe.file.src.clone();
         (*cx.e.file_lines).clone_from(&fe.file.lines);
         let server_settings = with_in_server_setting(config.settings.as_deref());
-        lean_meta::begin_module(&mut cx.e, &file_path_str, text, Some(&server_settings))
+        lean_meta::begin_module(&mut cx.e, &file_path_str, text, Some(&server_settings), cx.plugin_modules.get(&target_k).copied())
             .map_err(|e| (0, e))?;
 
         let aliases = lean_meta::parser::registered_aliases(&mut cx.e).map_err(|e| (0, e))?;
@@ -3719,6 +3731,7 @@ mod tests {
             settings: None,
             natives: Default::default(),
             precompiled: Vec::new(),
+            plugins: Vec::new(),
             olean_search_path: Vec::new(),
             workspace_roots: None,
             silent_diagnostic_support: false,
