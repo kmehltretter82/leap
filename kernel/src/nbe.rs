@@ -6521,10 +6521,7 @@ impl<'a> Engine<'a> {
                 let let_ty = if check {
                     let tv = self.check_let_value(env, e, ty, value)?;
                     if p.binder_info() != 0 {
-                        let bt = self.check_have_body(env, e, tv, body)?;
-                        if self.closed(bt) {
-                            return Ok(bt);
-                        }
+                        self.check_have_body(env, e, tv, body)?;
                         // Instantiate the result only after the rigid check succeeds.
                         let v = self.eval(env, value)?;
                         let inner = self.extend(env, v);
@@ -6559,27 +6556,38 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Check consecutive haves under fresh variables. Only the outermost
-    /// caller instantiates the result, so an open type does not cause a
-    /// separate inference-only traversal of every suffix.
-    fn check_have_body(&mut self, env: EnvId, e: Expr, tv: V, body: Expr) -> Result<V> {
+    /// Keep a have rigid for the entire check of its body. The caller
+    /// infers the instantiated type once, after leaving the rigid scope.
+    fn check_have_body(&mut self, env: EnvId, e: Expr, tv: V, body: Expr) -> Result<()> {
         let checked = self.under(tv, |en, x| {
             let inner = en.extend(env, x);
-            let p = en.view().packed(body);
-            if p.kind() != PackedKind::Let || p.binder_info() == 0 {
-                return en.infer(true, inner, body);
-            }
-            en.heartbeat()?;
-            en.guarded(|en| {
-                let [value, rest] = en.view().extra(p.extra_index());
-                let ty = en.check_let_value(inner, body, p.unary(), value)?;
-                en.check_have_body(inner, body, ty, rest)
-            })
+            en.check_let_tail(inner, body)
         });
         match checked {
-            Ok(bt) => Ok(bt),
+            Ok(()) => Ok(()),
             Err(Fail) => Err(self.source_binder(e)),
         }
+    }
+
+    /// Check a mixed run without inferring the type of every suffix.
+    fn check_let_tail(&mut self, env: EnvId, e: Expr) -> Result<()> {
+        let p = self.view().packed(e);
+        if p.kind() != PackedKind::Let {
+            self.infer(true, env, e)?;
+            return Ok(());
+        }
+        self.heartbeat()?;
+        self.guarded(|en| {
+            let [value, body] = en.view().extra(p.extra_index());
+            let tv = en.check_let_value(env, e, p.unary(), value)?;
+            if p.binder_info() != 0 {
+                return en.check_have_body(env, e, tv, body);
+            }
+            let v = en.eval(env, value)?;
+            let bound = en.neutral_apply_head(Head::Let(v, tv), &[]);
+            let inner = en.extend(env, bound);
+            en.check_let_tail(inner, body)
+        })
     }
 
     fn check_let_value(&mut self, env: EnvId, e: Expr, ty: Expr, value: Expr) -> Result<V> {

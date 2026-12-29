@@ -46,6 +46,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mixed_let_run_keeps_only_the_ordinary_value_visible() {
+        let mut i = Input::new(NonZeroUsize::MIN);
+        let name = i.env.name("mixed");
+        let x = i.env.name("X");
+        let y = i.env.name("Y");
+        let z = i.env.name("Z");
+        let one = i.t.succ(0);
+        let two = i.t.succ(one);
+        let prop = i.node(Node::Sort(0));
+        let ty = i.node(Node::Sort(one));
+        let ty1 = i.node(Node::Sort(two));
+        let b0 = i.node(Node::Bound(0));
+        // have X := Type; let Y := Type; have Z := Y; (fun p : D => p) Prop
+        // The application needs D to reduce to Type.
+        for index in [1, 0, 2, 1] {
+            let cp = i.checkpoint().unwrap();
+            let dom = i.node(Node::Bound(index));
+            let id = i.node(Node::lam(dom, b0));
+            let app = i.t.app(id, prop);
+            let inner = i.node(Node::Let(ty1, b0, app, z, true));
+            let mid = i.node(Node::Let(ty1, ty, inner, y, false));
+            let value = i.node(Node::Let(ty1, ty, mid, x, true));
+            i.declare(Declaration::Definition {
+                signature: Signature { name, params: vec![], ty },
+                value,
+                hints: Hints::Abbrev,
+                safety: Safety::Safe,
+            }).unwrap();
+            let verdict = i.flush();
+            if index == 1 {
+                verdict.unwrap();
+            } else {
+                assert!(matches!(verdict.unwrap_err().exception(), crate::error::KernelException::AppTypeMismatch { .. }));
+            }
+            i.rollback(cp).unwrap();
+        }
+    }
+
     /// Lean's kernelHaveNondep example. Only a visible local can make
     /// Eq.refl 0 an argument of type x = 0.
     #[test]

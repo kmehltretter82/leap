@@ -1,7 +1,7 @@
 //! Lean's `Kernel.whnf`, `Kernel.isDefEq` and `Kernel.check`: reduction, conversion and type inference of terms in a
 //! local context, outside any declaration. A query term carries its local context as its first `n` λ/let binders;
-//! let values stay definitions of their locals. The context is not type checked, as in Lean; inference checks the
-//! term itself, and a refusal is the kernel's structured exception.
+//! a visible let defines its local, while a have contributes only its declared type. The kernel assumes
+//! the context is well formed and checks the query term itself during inference.
 use super::Input;
 use crate::check::{Checker, Result};
 use crate::nbe::Store;
