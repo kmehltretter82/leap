@@ -2525,7 +2525,7 @@ impl<C: Core> Elab<C> {
             return Ok((mk(self, n), false));
         }
         if as_theorem {
-            let d = super::decl::AuxDecl { name, lparams: c.level_params.clone(), ty: c.ty, value: c.value, kind: super::decl::AuxKind::Thm, exported: false, unsafe_: false, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone };
+            let d = super::decl::AuxDecl { name, lparams: c.level_params.clone(), ty: c.ty, value: c.value, kind: super::decl::AuxKind::Thm, exported: self.aux_export(name, super::decl::AuxKind::Thm), unsafe_: false, partial: false, check_limit: None, kernel_replacement: None, all: crate::env::Block::Alone };
             self.pending_matcher = Some((d, None));
             return Ok((mk(self, name), true));
         }
@@ -2547,7 +2547,7 @@ impl<C: Core> Elab<C> {
     fn register_splitter(&mut self, for_const: Name, as_theorem: bool) -> R<()> {
         let Some((d, red)) = self.pending_matcher.take() else { return err("match: no splitter to add") };
         if as_theorem {
-            self.add_realized_const(for_const, crate::env::Const { name: d.name, lparams: d.lparams, ty: d.ty, kind: Kind::Thm { value: d.value }, unsafe_: false })?;
+            self.add_realized_const(for_const, crate::env::Const { name: d.name, lparams: d.lparams, ty: d.ty, kind: Kind::Thm { value: d.value, all: Block::Alone }, unsafe_: false })?;
             self.fork_on_add(d.kind, false);
             self.enable_realizations(d.name);
             return Ok(());
@@ -3059,7 +3059,7 @@ pub fn splitter_check<C: Core>(e: &mut Elab<C>) {
     for (m, stock) in ms {
         e.reset();
         let name = e.m.n("_splitter_check");
-        if let Err(x) = e.mk_splitter(m, name) {
+        if let Err(x) = e.mk_splitter(m, name, false) {
             failed += 1;
             let r = format!("{x:?}");
             if show {

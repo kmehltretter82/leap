@@ -351,7 +351,7 @@ impl<C: Core> Elab<C> {
             }
             let ty = self.m.st().instantiate_lparams(c.ty, &c.lparams, &us);
             let value = self.cnst(m, &us);
-            self.add_realized_const(m, Const { name: splitter, lparams, ty, kind: Kind::Thm { value }, unsafe_: false })?;
+            self.add_realized_const(m, Const { name: splitter, lparams, ty, kind: Kind::Thm { value, all: Block::Alone }, unsafe_: false })?;
             self.fork_on_add(super::super::decl::AuxKind::Thm, false);
         } else {
             let value = self.cnst(m, &us);
