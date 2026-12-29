@@ -6100,6 +6100,15 @@ impl<'a> Ref<'a> {
         assert!(self.heap_tag() == Some(TASK), "a task");
         let _ = self.cell_val_atomic().compare_exchange(ptr::null_mut(), OBSERVED_PENDING_TASK, Ordering::AcqRel, Ordering::Acquire);
     }
+    /// Mark a pending task as observed so completion converts and shares its result.
+    /// Returns `true` if the task is still pending (now observed), `false` if it already completed.
+    pub fn task_observe_pending(self) -> bool {
+        assert!(self.heap_tag() == Some(TASK), "a task");
+        match self.cell_val_atomic().compare_exchange(ptr::null_mut(), OBSERVED_PENDING_TASK, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => true,
+            Err(current) => current == OBSERVED_PENDING_TASK,
+        }
+    }
     /// Whether this pending task has been observed by a foreign runtime.
     pub fn task_has_foreign_observer(self) -> bool {
         assert!(self.heap_tag() == Some(TASK), "a task");

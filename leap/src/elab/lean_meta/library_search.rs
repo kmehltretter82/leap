@@ -106,7 +106,7 @@ impl BucketEntry {
 }
 
 /// Root-level bucket key for Stage 1 (excluding `Eq 3`, which uses 2-level buckets, and `Star`/`Fallback`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum RootKey {
     Const(Name, u32),
     Arrow,
@@ -122,6 +122,7 @@ enum TyKey {
     Star,
     Arrow,
     Other,
+    Proj,
 }
 
 /// Non-star subterm key for `lhs` / `rhs` of `Eq α lhs rhs`.
@@ -162,6 +163,7 @@ enum QuerySubKey {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum QueryKey {
     Const(Option<Name>, u32),
+    ConstSub { c: Name, nargs: u32, ty: QuerySubKey, v0: QuerySubKey, v1: QuerySubKey },
     Eq { ty: QuerySubKey, lhs: QuerySubKey, rhs: QuerySubKey },
     Arrow,
     Other,
@@ -264,10 +266,56 @@ impl Stars {
     }
 }
 
+/// Argument positions used to lazily sub-bucket a large `RootKey::Const(c, nargs)` bucket on
+/// demand, matching the exact arguments `LazyDiscrTree.pushArgs` indexes.
+#[derive(Clone, Copy)]
+struct ConstSubPlan {
+    ty_pos: Option<u32>,
+    val_pos: [Option<u32>; 2],
+}
+
+/// On-demand sub-index for a high-fanout rigid `Const(c, nargs)` bucket (e.g. `HAdd.hAdd/6`,
+/// `HMul.hMul/6`, `LE.le/4`, `Membership.mem/5`), generalizing `Eq`'s `(ty, lhs, rhs)` split.
+struct ConstSubIndex {
+    plan: ConstSubPlan,
+    by_ty_v0: FxHashMap<(TyKey, SubKey), Vec<BucketEntry>>,
+    by_ty_star_v1: FxHashMap<(TyKey, SubKey), Vec<BucketEntry>>,
+    by_ty_star_star: FxHashMap<TyKey, Vec<BucketEntry>>,
+    fallback: Vec<BucketEntry>,
+}
+
+impl ConstSubIndex {
+    fn new(plan: ConstSubPlan) -> Self {
+        Self {
+            plan,
+            by_ty_v0: FxHashMap::default(),
+            by_ty_star_v1: FxHashMap::default(),
+            by_ty_star_star: FxHashMap::default(),
+            fallback: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push_ty_v0(&mut self, ty: TyKey, k0: SubKey, e: BucketEntry) {
+        self.by_ty_v0.entry((ty, k0)).or_default().push(e);
+    }
+
+    #[inline]
+    fn push_ty_star_v1(&mut self, ty: TyKey, k1: SubKey, e: BucketEntry) {
+        self.by_ty_star_v1.entry((ty, k1)).or_default().push(e);
+    }
+
+    #[inline]
+    fn push_ty_star_star(&mut self, ty: TyKey, e: BucketEntry) {
+        self.by_ty_star_star.entry(ty).or_default().push(e);
+    }
+}
+
 /// Two-level Stage 1 bucket storage shared by `LibrarySearch` and `Rewrites`.
 #[derive(Default)]
 struct BucketStore {
     root_buckets: FxHashMap<RootKey, Vec<BucketEntry>>,
+    const_sub: FxHashMap<(Name, u32), Option<ConstSubIndex>>,
     root_star: Vec<BucketEntry>,
     terminal_stars: FxHashSet<BucketEntry>,
     root_fallback: Vec<BucketEntry>,
@@ -749,6 +797,7 @@ struct ConstStaticInfo {
     rigid: bool,
     is_ctor: bool,
     non_class_proj_nparams: Option<u32>,
+    class_proj_nparams: Option<u32>,
 }
 
 #[derive(Default)]
@@ -768,14 +817,18 @@ fn compute_const_static_info(
         .projections
         .get(&c)
         .and_then(|p| (!p.from_class).then_some(p.nparams));
+    let class_proj_nparams = info
+        .projections
+        .get(&c)
+        .and_then(|p| p.from_class.then_some(p.nparams));
     if wk.native_ops.contains(&c)
         || info.matchers.contains_key(&c)
         || info.aux_recursors.contains(&c)
     {
-        return ConstStaticInfo { rigid: false, is_ctor: false, non_class_proj_nparams };
+        return ConstStaticInfo { rigid: false, is_ctor: false, non_class_proj_nparams, class_proj_nparams };
     }
     let Some(idx) = env.index_of(c) else {
-        return ConstStaticInfo { rigid: false, is_ctor: false, non_class_proj_nparams };
+        return ConstStaticInfo { rigid: false, is_ctor: false, non_class_proj_nparams, class_proj_nparams };
     };
     let tag = env.kind_tag(st, idx);
     let rigid = match tag {
@@ -783,7 +836,7 @@ fn compute_const_static_info(
         1 => !matches!(info.red.get(&c), Some(Red::Reducible)),
         _ => false,
     };
-    ConstStaticInfo { rigid, is_ctor: tag == 6, non_class_proj_nparams }
+    ConstStaticInfo { rigid, is_ctor: tag == 6, non_class_proj_nparams, class_proj_nparams }
 }
 
 fn compute_const_not_prop(st: &Store, env: &Env, c: Name) -> bool {
@@ -815,6 +868,411 @@ fn level_maybe_zero_store(st: &Store, l: Level) -> bool {
         return true;
     }
     matches!(st.lv.get(l), LNode::Max(_, _) | LNode::IMax(_, _))
+}
+
+/// True when `c`'s resulting sort is syntactically `Type _` (`Sort (Succ _)`) under every universe
+/// instantiation, so values of type `c ...` are never proofs (`isProof` is always false).
+fn compute_const_always_type(st: &Store, env: &Env, c: Name) -> bool {
+    let Some(idx) = env.index_of(c) else {
+        return false;
+    };
+    match env.unmaterialized_source(idx) {
+        Some((m, row)) => {
+            let sec = env.mapped_module(m).section();
+            let (mut cur, _) = sec.const_type_and_flags(row as usize);
+            while let E::Pi(_, _, _, body) = sec.expr_view(cur) {
+                cur = body.0;
+            }
+            matches!(sec.expr_view(cur), E::Sort(l) if sec.level_is_succ(l.0))
+        }
+        None => {
+            let mut cur = env.at(st, idx).ty;
+            while let E::Pi(_, _, _, body) = st.ex.get(cur) {
+                cur = body;
+            }
+            matches!(st.ex.get(cur), E::Sort(l) if matches!(st.lv.get(l), LNode::Succ(_)))
+        }
+    }
+}
+
+/// Determine which argument positions of rigid constant `c` (at arity `nargs`) are guaranteed to
+/// be indexed (never ignored as instances or proofs) by `LazyDiscrTree.pushArgs`.
+fn build_const_sub_plan(
+    st: &Store,
+    env: &Env,
+    info: &crate::info::Info,
+    wk: &WellKnown,
+    c: Name,
+    nargs: u32,
+) -> Option<ConstSubPlan> {
+    if nargs == 0 || !compute_const_static_info(st, env, info, wk, c).rigid {
+        return None;
+    }
+    let idx = env.index_of(c)?;
+    let mut ty_pos: Option<u32> = None;
+    let mut is_succ_sort: Vec<bool> = Vec::with_capacity(nargs as usize);
+    let mut val_candidates: Vec<u32> = Vec::new();
+
+    match env.unmaterialized_source(idx) {
+        Some((m, row)) => {
+            let sec = env.mapped_module(m).section();
+            let (mut cur, _) = sec.const_type_and_flags(row as usize);
+            for i in 0..nargs {
+                let E::Pi(_, bi, dom, body) = sec.expr_view(cur) else {
+                    break;
+                };
+                let (dom_is_sort, dom_is_succ_sort) = match sec.expr_view(dom.0) {
+                    E::Sort(l) => (true, sec.level_is_succ(l.0)),
+                    _ => (false, false),
+                };
+                is_succ_sort.push(dom_is_succ_sort);
+                if ty_pos.is_none() && bi != crate::expr::BI::Inst && dom_is_sort {
+                    ty_pos = Some(i);
+                } else if bi == crate::expr::BI::Default {
+                    let not_prop = if dom_is_sort {
+                        true
+                    } else {
+                        let mut head = dom.0;
+                        let mut app_args = 0u32;
+                        while let E::App(f, _) = sec.expr_view(head) {
+                            head = f.0;
+                            app_args += 1;
+                        }
+                        match sec.expr_view(head) {
+                            E::BVar(k) if app_args == 0 => (i as usize)
+                                .checked_sub(1 + k as usize)
+                                .is_some_and(|j| is_succ_sort[j]),
+                            E::Const(dc, _) => sec
+                                .find_name(dc.0, &st.names)
+                                .is_some_and(|dn| compute_const_static_info(st, env, info, wk, dn).rigid && compute_const_always_type(st, env, dn)),
+                            _ => false,
+                        }
+                    };
+                    if not_prop {
+                        val_candidates.push(i);
+                    }
+                }
+                cur = body.0;
+            }
+        }
+        None => {
+            let mut cur = env.at(st, idx).ty;
+            for i in 0..nargs {
+                let E::Pi(_, bi, dom, body) = st.ex.get(cur) else {
+                    break;
+                };
+                let (dom_is_sort, dom_is_succ_sort) = match st.ex.get(dom) {
+                    E::Sort(l) => (true, matches!(st.lv.get(l), LNode::Succ(_))),
+                    _ => (false, false),
+                };
+                is_succ_sort.push(dom_is_succ_sort);
+                if ty_pos.is_none() && bi != crate::expr::BI::Inst && dom_is_sort {
+                    ty_pos = Some(i);
+                } else if bi == crate::expr::BI::Default {
+                    let not_prop = if dom_is_sort {
+                        true
+                    } else {
+                        let mut head = dom;
+                        let mut app_args = 0u32;
+                        while let E::App(f, _) = st.ex.get(head) {
+                            head = f;
+                            app_args += 1;
+                        }
+                        match st.ex.get(head) {
+                            E::BVar(k) if app_args == 0 => (i as usize)
+                                .checked_sub(1 + k as usize)
+                                .is_some_and(|j| is_succ_sort[j]),
+                            E::Const(dn, _) => compute_const_static_info(st, env, info, wk, dn).rigid && compute_const_always_type(st, env, dn),
+                            _ => false,
+                        }
+                    };
+                    if not_prop {
+                        val_candidates.push(i);
+                    }
+                }
+                cur = body;
+            }
+        }
+    }
+
+    let val_pos = match val_candidates.len() {
+        0 => [None, None],
+        1 => [Some(val_candidates[0]), None],
+        n => [Some(val_candidates[n - 2]), Some(val_candidates[n - 1])],
+    };
+    if ty_pos.is_none() && val_pos[0].is_none() {
+        return None;
+    }
+    Some(ConstSubPlan { ty_pos, val_pos })
+}
+
+fn index_const_sub_app<B: StaticExpr>(
+    b: &mut B,
+    sub: &mut ConstSubIndex,
+    entry: BucketEntry,
+    c: Name,
+    nargs: u32,
+    expr_id: B::Id,
+    scratch: &mut Vec<B::Id>,
+    sub_scratch: &mut Vec<B::Id>,
+) -> bool {
+    let head = unwind_app(b, expr_id, scratch);
+    if scratch.len() as u32 != nargs || !matches!(b.head_kind(head), HeadKind::Const(Some(h)) if h == c) {
+        return false;
+    }
+    let arg = |pos: u32| scratch[(nargs - 1 - pos) as usize];
+    let plan = sub.plan;
+    let ty_key = match plan.ty_pos {
+        Some(tp) => {
+            let Some(tk) = classify_eq_ty(b, arg(tp), sub_scratch) else {
+                sub.fallback.push(entry);
+                return true;
+            };
+            tk
+        }
+        None => TyKey::Star,
+    };
+    let push_v1 = |b: &mut B, sub: &mut ConstSubIndex, sub_scratch: &mut Vec<B::Id>| {
+        let Some(p1) = plan.val_pos[1] else {
+            sub.push_ty_star_star(ty_key, entry);
+            return;
+        };
+        match classify_subterm(b, arg(p1), sub_scratch) {
+            SubClass::Fallback | SubClass::Star => sub.push_ty_star_star(ty_key, entry),
+            SubClass::Exact(rk) => sub.push_ty_star_v1(ty_key, rk, entry),
+            SubClass::ConstAndLit(rc, rn) => {
+                sub.push_ty_star_v1(ty_key, SubKey::Const(rc, rn), entry);
+                sub.push_ty_star_v1(ty_key, SubKey::Lit, entry);
+            }
+            SubClass::LitAndStar => {
+                sub.push_ty_star_v1(ty_key, SubKey::Lit, entry);
+                sub.push_ty_star_star(ty_key, entry);
+            }
+            SubClass::ConstAndStar(rc, rn) => {
+                sub.push_ty_star_v1(ty_key, SubKey::Const(rc, rn), entry);
+                sub.push_ty_star_star(ty_key, entry);
+            }
+        }
+    };
+    let Some(p0) = plan.val_pos[0] else {
+        sub.push_ty_star_star(ty_key, entry);
+        return true;
+    };
+    match classify_subterm(b, arg(p0), sub_scratch) {
+        SubClass::Fallback => sub.push_ty_star_star(ty_key, entry),
+        SubClass::Exact(lk) => sub.push_ty_v0(ty_key, lk, entry),
+        SubClass::ConstAndLit(lc, ln) => {
+            sub.push_ty_v0(ty_key, SubKey::Const(lc, ln), entry);
+            sub.push_ty_v0(ty_key, SubKey::Lit, entry);
+        }
+        SubClass::LitAndStar => {
+            sub.push_ty_v0(ty_key, SubKey::Lit, entry);
+            push_v1(b, sub, sub_scratch);
+        }
+        SubClass::ConstAndStar(lc, ln) => {
+            sub.push_ty_v0(ty_key, SubKey::Const(lc, ln), entry);
+            push_v1(b, sub, sub_scratch);
+        }
+        SubClass::Star => push_v1(b, sub, sub_scratch),
+    }
+    true
+}
+
+fn index_const_sub_entry<B: StaticExpr>(
+    kind: SearchKind,
+    b: &mut B,
+    sub: &mut ConstSubIndex,
+    entry: BucketEntry,
+    c: Name,
+    nargs: u32,
+    mut ty: B::Id,
+    outer_scratch: &mut Vec<B::Id>,
+    app_scratch: &mut Vec<B::Id>,
+    sub_scratch: &mut Vec<B::Id>,
+) {
+    while let Some((_, body)) = b.peel_pi(ty) {
+        ty = body;
+    }
+    let mut matched = false;
+    match kind {
+        SearchKind::LibrarySearch => {
+            if index_const_sub_app(b, sub, entry, c, nargs, ty, app_scratch, sub_scratch) {
+                matched = true;
+            }
+            let head = unwind_app(b, ty, outer_scratch);
+            if outer_scratch.len() == 2 && matches!(b.head_kind(head), HeadKind::Const(Some(h)) if b.wk().iff == Some(h)) {
+                let q = outer_scratch[0];
+                let p = outer_scratch[1];
+                if index_const_sub_app(b, sub, entry, c, nargs, p, app_scratch, sub_scratch) {
+                    matched = true;
+                }
+                if index_const_sub_app(b, sub, entry, c, nargs, q, app_scratch, sub_scratch) {
+                    matched = true;
+                }
+            }
+        }
+        SearchKind::Rewrites => {
+            let head = unwind_app(b, ty, outer_scratch);
+            let outer_nargs = outer_scratch.len();
+            if matches!(b.head_kind(head), HeadKind::Const(Some(h))
+                if (b.wk().eq == Some(h) && outer_nargs == 3) || (b.wk().iff == Some(h) && outer_nargs == 2))
+            {
+                let rhs = outer_scratch[0];
+                let lhs = outer_scratch[1];
+                if index_const_sub_app(b, sub, entry, c, nargs, lhs, app_scratch, sub_scratch) {
+                    matched = true;
+                }
+                if index_const_sub_app(b, sub, entry, c, nargs, rhs, app_scratch, sub_scratch) {
+                    matched = true;
+                }
+            }
+        }
+    }
+    if !matched {
+        sub.fallback.push(entry);
+    }
+}
+
+const CONST_SUB_THRESHOLD: usize = 64;
+
+fn ensure_const_sub_index<C: Core>(
+    rt: &mut Rt<H<C>>,
+    kind: SearchKind,
+    header: Ref<'_, lean::EnvironmentHeader>,
+    c: Name,
+    nargs: u32,
+) -> Option<ConstSubPlan> {
+    if let Some(existing) = index_ref(rt, kind).buckets.const_sub.get(&(c, nargs)) {
+        return existing.as_ref().map(|s| s.plan);
+    }
+    let entries = index_ref(rt, kind).buckets.root_buckets.get(&RootKey::Const(c, nargs))?;
+    if entries.len() < CONST_SUB_THRESHOLD {
+        return None;
+    }
+    let wk = WellKnown::lookup(&rt.host.elab_ref().m.st_ref().names);
+    let plan = {
+        let meta = &rt.host.elab_ref().m;
+        build_const_sub_plan(meta.st_ref(), meta.env(), meta.info(), &wk, c, nargs)
+    };
+    let Some(plan) = plan else {
+        index_mut(rt, kind).buckets.const_sub.insert((c, nargs), None);
+        return None;
+    };
+    let entries_copy = entries.clone();
+    let mut sub = ConstSubIndex::new(plan);
+    let mut caches = Stage1Caches::default();
+    let mut sec_outer: Vec<u32> = Vec::new();
+    let mut sec_app: Vec<u32> = Vec::new();
+    let mut sec_sub: Vec<u32> = Vec::new();
+    let mut store_outer: Vec<Expr> = Vec::new();
+    let mut store_app: Vec<Expr> = Vec::new();
+    let mut store_sub: Vec<Expr> = Vec::new();
+    let mut lean_outer: Vec<Ref<'_, lean::Expr>> = Vec::new();
+    let mut lean_app: Vec<Ref<'_, lean::Expr>> = Vec::new();
+    let mut lean_sub: Vec<Ref<'_, lean::Expr>> = Vec::new();
+    let mut cur_mapped: Option<(u32, FxHashMap<u32, Option<Name>>)> = None;
+    let mut lean_name_cache: FxHashMap<usize, Option<Name>> = FxHashMap::default();
+    let module_data = header.module_data();
+
+    for entry in entries_copy {
+        if entry.is_olean() {
+            let cinfo = module_data
+                .get(entry.mod_idx as usize)
+                .expect("module_data index")
+                .constants()
+                .get(entry.idx())
+                .expect("mdata.constants index");
+            let cval = match cinfo.view() {
+                ConstantInfoView::AxiomInfo(v) => v.val().to_constant_val(),
+                ConstantInfoView::DefnInfo(v) => v.val().to_constant_val(),
+                ConstantInfoView::ThmInfo(v) => v.val().to_constant_val(),
+                ConstantInfoView::OpaqueInfo(v) => v.val().to_constant_val(),
+                ConstantInfoView::QuotInfo(v) => v.val().to_constant_val(),
+                ConstantInfoView::InductInfo(v) => v.val().to_constant_val(),
+                ConstantInfoView::CtorInfo(v) => v.val().to_constant_val(),
+                ConstantInfoView::RecInfo(v) => v.val().to_constant_val(),
+            };
+            let mut backend = OleanExpr {
+                rt,
+                wk: &wk,
+                caches: &mut caches,
+                name_cache: &mut lean_name_cache,
+                _marker: std::marker::PhantomData,
+            };
+            index_const_sub_entry(
+                kind,
+                &mut backend,
+                &mut sub,
+                entry,
+                c,
+                nargs,
+                cval.type_(),
+                &mut lean_outer,
+                &mut lean_app,
+                &mut lean_sub,
+            );
+        } else {
+            let meta = &rt.host.elab_ref().m;
+            let st = meta.st_ref();
+            let env = meta.env();
+            let info = meta.info();
+            match env.unmaterialized_source(entry.idx()) {
+                Some((mapped_mod, row)) => {
+                    let sec = env.mapped_module(mapped_mod).section();
+                    let (ty_node, _) = sec.const_type_and_flags(row as usize);
+                    if cur_mapped.as_ref().is_none_or(|(m, _)| *m != mapped_mod) {
+                        cur_mapped = Some((mapped_mod, FxHashMap::default()));
+                    }
+                    let name_cache = &mut cur_mapped.as_mut().unwrap().1;
+                    let mut backend = SectionExpr {
+                        sec,
+                        st,
+                        env,
+                        info,
+                        wk: &wk,
+                        caches: &mut caches,
+                        name_cache,
+                    };
+                    index_const_sub_entry(
+                        kind,
+                        &mut backend,
+                        &mut sub,
+                        entry,
+                        c,
+                        nargs,
+                        ty_node,
+                        &mut sec_outer,
+                        &mut sec_app,
+                        &mut sec_sub,
+                    );
+                }
+                None => {
+                    let c_info = env.at(st, entry.idx());
+                    let mut backend = StoreExpr {
+                        st,
+                        env,
+                        info,
+                        wk: &wk,
+                        caches: &mut caches,
+                    };
+                    index_const_sub_entry(
+                        kind,
+                        &mut backend,
+                        &mut sub,
+                        entry,
+                        c,
+                        nargs,
+                        c_info.ty,
+                        &mut store_outer,
+                        &mut store_app,
+                        &mut store_sub,
+                    );
+                }
+            }
+        }
+    }
+    index_mut(rt, kind).buckets.const_sub.insert((c, nargs), Some(sub));
+    Some(plan)
 }
 
 #[derive(Clone, Copy)]
@@ -852,9 +1310,14 @@ trait StaticExpr {
     fn non_class_proj_nparams(&mut self, c: Name) -> Option<u32> {
         self.const_static_info(c).non_class_proj_nparams
     }
+    #[inline]
+    fn class_proj_nparams(&mut self, c: Name) -> Option<u32> {
+        self.const_static_info(c).class_proj_nparams
+    }
     fn const_definitely_not_prop(&mut self, c: Name) -> bool;
     fn peel_pi(&mut self, id: Self::Id) -> Option<(Self::Id, Self::Id)>;
     fn peel_app(&mut self, id: Self::Id) -> Option<(Self::Id, Self::Id)>;
+    fn proj_struct(&mut self, id: Self::Id) -> Option<Self::Id>;
     fn head_kind(&mut self, id: Self::Id) -> HeadKind;
     fn classify_pi_body(&mut self, id: Self::Id) -> PiBody;
     fn is_definitely_non_zero_sort(&mut self, id: Self::Id) -> bool;
@@ -917,6 +1380,15 @@ impl StaticExpr for SectionExpr<'_, '_> {
     fn peel_app(&mut self, id: u32) -> Option<(u32, u32)> {
         if let E::App(f, a) = self.sec.expr_view(id) {
             Some((f.0, a.0))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn proj_struct(&mut self, id: u32) -> Option<u32> {
+        if let E::Proj(_, _, a) = self.sec.expr_view(id) {
+            Some(a.0)
         } else {
             None
         }
@@ -1089,6 +1561,15 @@ impl StaticExpr for StoreExpr<'_, '_> {
     }
 
     #[inline]
+    fn proj_struct(&mut self, id: Expr) -> Option<Expr> {
+        if let E::Proj(_, _, a) = self.st.ex.get(id) {
+            Some(a)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
     fn head_kind(&mut self, id: Expr) -> HeadKind {
         match self.st.ex.get(id) {
             E::BVar(i) => HeadKind::BVar(i),
@@ -1176,6 +1657,14 @@ impl<'a, C: Core> StaticExpr for OleanExpr<'a, '_, C> {
     fn peel_app(&mut self, id: Ref<'a, lean::Expr>) -> Option<(Ref<'a, lean::Expr>, Ref<'a, lean::Expr>)> {
         match id.view(self.rt).ok()? {
             ExprView::App(v) => Some((v.fn_(self.rt).ok()?, v.arg(self.rt).ok()?)),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn proj_struct(&mut self, id: Ref<'a, lean::Expr>) -> Option<Ref<'a, lean::Expr>> {
+        match id.view(self.rt).ok()? {
+            ExprView::Proj(p) => p.struct_(self.rt).ok(),
             _ => None,
         }
     }
@@ -1334,7 +1823,7 @@ fn eq_type_definitely_not_prop<B: StaticExpr>(
             }
             nargs <= n_pi && b.is_definitely_non_zero_sort(dom)
         }
-        HeadKind::Const(Some(c)) => b.is_rigid_const(c) && b.const_definitely_not_prop(c),
+        HeadKind::Const(Some(c)) => b.const_definitely_not_prop(c),
         HeadKind::Pi => {
             let mut cur = ty_id;
             let mut extra = 0usize;
@@ -1345,7 +1834,7 @@ fn eq_type_definitely_not_prop<B: StaticExpr>(
             let inner_head = unwind_app(b, cur, scratch);
             match b.head_kind(inner_head) {
                 HeadKind::Sort => true,
-                HeadKind::Const(Some(c)) => b.is_rigid_const(c) && b.const_definitely_not_prop(c),
+                HeadKind::Const(Some(c)) => b.const_definitely_not_prop(c),
                 HeadKind::BVar(idx) => {
                     let Some(orig_idx) = (idx as usize).checked_sub(extra) else {
                         return false;
@@ -1362,7 +1851,149 @@ fn eq_type_definitely_not_prop<B: StaticExpr>(
     }
 }
 
+enum AliasTy {
+    Const(Name, u32),
+    Arrow,
+    Other,
+    Arg(u32),
+}
+
+fn pi_body_is_nondep(root: Expr, get: &impl Fn(Expr) -> E) -> Option<bool> {
+    let mut stack = [(root, 0u32); 64];
+    let mut sp = 1usize;
+    let mut steps = 0usize;
+    let mut has_bvar0 = false;
+    let mut has_lam = false;
+    while sp > 0 {
+        steps += 1;
+        if steps > 256 {
+            return None;
+        }
+        sp -= 1;
+        let (cur, depth) = stack[sp];
+        match get(cur) {
+            E::BVar(i) if i == depth => {
+                has_bvar0 = true;
+                if has_lam {
+                    return None;
+                }
+            }
+            E::App(f, a) => {
+                if sp + 2 > stack.len() { return None; }
+                stack[sp] = (a, depth);
+                stack[sp + 1] = (f, depth);
+                sp += 2;
+            }
+            E::Pi(_, _, d, b) => {
+                if sp + 2 > stack.len() { return None; }
+                stack[sp] = (b, depth + 1);
+                stack[sp + 1] = (d, depth);
+                sp += 2;
+            }
+            E::Lam(_, _, d, b) => {
+                has_lam = true;
+                if has_bvar0 || sp + 2 > stack.len() { return None; }
+                stack[sp] = (b, depth + 1);
+                stack[sp + 1] = (d, depth);
+                sp += 2;
+            }
+            E::Let(_, t, v, b, _) => {
+                if sp + 3 > stack.len() { return None; }
+                stack[sp] = (b, depth + 1);
+                stack[sp + 1] = (v, depth);
+                stack[sp + 2] = (t, depth);
+                sp += 3;
+            }
+            E::Proj(_, _, y) | E::MData(_, y) => {
+                if sp + 1 > stack.len() { return None; }
+                stack[sp] = (y, depth);
+                sp += 1;
+            }
+            _ => {}
+        }
+    }
+    Some(!has_bvar0)
+}
+
+fn fixed_ty_result(mut value: Expr, nargs: u32, get: impl Fn(Expr) -> E) -> Option<AliasTy> {
+    let mut rem = nargs;
+    let mut peeled = 0u32;
+    while let E::Lam(_, _, _, body) = get(value) {
+        rem = rem.checked_sub(1)?;
+        peeled += 1;
+        value = body;
+    }
+    let mut extra = rem;
+    while let E::App(f, _) = get(value) {
+        extra = extra.checked_add(1)?;
+        value = f;
+    }
+    match get(value) {
+        E::Const(c, _) => Some(AliasTy::Const(c, extra)),
+        E::Sort(_) if extra == 0 => Some(AliasTy::Other),
+        E::Pi(_, _, _, body) if extra == 0 => {
+            if pi_body_is_nondep(body, &get)? {
+                Some(AliasTy::Arrow)
+            } else {
+                Some(AliasTy::Other)
+            }
+        }
+        E::BVar(k) if extra == 0 && k < peeled => Some(AliasTy::Arg(k)),
+        _ => None,
+    }
+}
+
+fn alias_ty_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<AliasTy> {
+    let (st, env, info) = b.sources();
+    if !matches!(info.red.get(&c), Some(Red::Reducible))
+        || info.projections.contains_key(&c)
+        || info.matchers.contains_key(&c)
+        || info.aux_recursors.contains(&c)
+        || b.wk().native_ops.contains(&c)
+    {
+        return None;
+    }
+    let i = env.index_of(c)?;
+    if let Some((m, row)) = env.unmaterialized_source(i) {
+        let sec = env.mapped_module(m).section();
+        let body = Expr(sec.definition_node(row as usize)?);
+        match fixed_ty_result(body, nargs, |e| sec.expr_view(e.0))? {
+            AliasTy::Const(n, k) => Some(AliasTy::Const(sec.find_name(n.0, &st.names)?, k)),
+            other => Some(other),
+        }
+    } else {
+        let d = env.at(st, i);
+        match d.kind {
+            Kind::Def { value, partial: false, .. } if !d.unsafe_ => {
+                fixed_ty_result(value, nargs, |e| st.ex.get(e))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn is_special_nat_ty(wk: &WellKnown, c: Name, nargs: u32) -> bool {
+    (wk.nat_zero == Some(c) && nargs == 0)
+        || (wk.nat_succ == Some(c) && nargs == 1)
+        || (wk.of_nat == Some(c) && nargs == 3)
+        || (wk.nat_add == Some(c) && nargs == 2)
+        || (wk.add_add == Some(c) && nargs == 4)
+        || (wk.hadd_hadd == Some(c) && nargs == 6)
+}
+
 fn classify_eq_ty<B: StaticExpr>(b: &mut B, id: B::Id, scratch: &mut Vec<B::Id>) -> Option<TyKey> {
+    classify_eq_ty_depth(b, id, scratch, 0)
+}
+
+fn classify_eq_ty_depth<B: StaticExpr>(
+    b: &mut B,
+    id: B::Id,
+    scratch: &mut Vec<B::Id>,
+    depth: u8,
+) -> Option<TyKey> {
+    if depth >= 8 {
+        return None;
+    }
     let head = unwind_app(b, id, scratch);
     let nargs = scratch.len() as u32;
     match b.head_kind(head) {
@@ -1376,21 +2007,62 @@ fn classify_eq_ty<B: StaticExpr>(b: &mut B, id: B::Id, scratch: &mut Vec<B::Id>)
                 PiBody::DepMaybeBeta => None,
             }
         }
+        HeadKind::Fallback => {
+            if let Some(s_arg) = b.proj_struct(head) {
+                let s_head = unwind_app(b, s_arg, scratch);
+                if matches!(b.head_kind(s_head), HeadKind::BVar(_)) {
+                    return Some(TyKey::Proj);
+                }
+            }
+            None
+        }
         HeadKind::Const(Some(c)) => {
-            if !b.is_rigid_const(c) {
-                return None;
+            if b.is_rigid_const(c) {
+                return (!is_special_nat_ty(b.wk(), c, nargs)).then_some(TyKey::Const(c, nargs));
             }
-            let wk = b.wk();
-            if (wk.nat_zero == Some(c) && nargs == 0)
-                || (wk.nat_succ == Some(c) && nargs == 1)
-                || (wk.of_nat == Some(c) && nargs == 3)
-                || (wk.nat_add == Some(c) && nargs == 2)
-                || (wk.add_add == Some(c) && nargs == 4)
-                || (wk.hadd_hadd == Some(c) && nargs == 6)
+            if let Some(nparams) = b.non_class_proj_nparams(c)
+                && nargs > nparams
             {
-                return None;
+                let struct_arg = scratch[(nargs - 1 - nparams) as usize];
+                let s_head = unwind_app(b, struct_arg, scratch);
+                let stuck = match b.head_kind(s_head) {
+                    HeadKind::BVar(_) => true,
+                    HeadKind::Const(Some(sc)) => b.is_rigid_non_ctor_const(sc),
+                    _ => false,
+                };
+                if stuck {
+                    return Some(TyKey::Proj);
+                }
+            } else if let Some(nparams) = b.class_proj_nparams(c)
+                && nargs > nparams
+            {
+                let struct_arg = scratch[(nargs - 1 - nparams) as usize];
+                let s_head = unwind_app(b, struct_arg, scratch);
+                if matches!(b.head_kind(s_head), HeadKind::BVar(_)) {
+                    return Some(TyKey::Proj);
+                }
             }
-            Some(TyKey::Const(c, nargs))
+            let mut cur_c = c;
+            let mut cur_n = nargs;
+            for step in 0..8 {
+                match alias_ty_result(b, cur_c, cur_n)? {
+                    AliasTy::Const(n, k) => {
+                        if b.is_rigid_const(n) {
+                            return (!is_special_nat_ty(b.wk(), n, k)).then_some(TyKey::Const(n, k));
+                        }
+                        cur_c = n;
+                        cur_n = k;
+                    }
+                    AliasTy::Arrow => return Some(TyKey::Arrow),
+                    AliasTy::Other => return Some(TyKey::Other),
+                    AliasTy::Arg(k) if step == 0 => {
+                        let arg_id = scratch[k as usize];
+                        return classify_eq_ty_depth(b, arg_id, scratch, depth + 1);
+                    }
+                    AliasTy::Arg(_) => return None,
+                }
+            }
+            None
         }
         _ => None,
     }
@@ -1557,26 +2229,44 @@ fn classify_eq<B: StaticExpr>(
     }
 }
 
+#[derive(PartialEq, Eq, Debug)]
+enum AliasRoot {
+    Key(RootKey),
+    StopHere,
+    /// Unfolds to argument `arg_idx` (0-indexed from the first argument of the call)
+    /// applied to `extra` arguments.
+    ArgApp { arg_idx: u32, extra: u32 },
+}
+
 /// A definition whose result head is independent of every argument.
 /// Substitution cannot change a constant head or the outer Pi. A Pi can
 /// become nondependent, so use the bucket visited for both Pi keys.
-fn fixed_result(mut value: Expr, mut nargs: u32, get: impl Fn(Expr) -> E) -> Option<RootKey> {
+/// A non-eta lambda stops `reduceUntilBadKey` at the alias itself.
+fn fixed_result(mut value: Expr, mut nargs: u32, get: impl Fn(Expr) -> E) -> Option<AliasRoot> {
+    let mut peeled = 0u32;
     while let E::Lam(_, _, _, body) = get(value) {
-        nargs = nargs.checked_sub(1)?;
+        if nargs == 0 {
+            let maybe_eta = matches!(get(body), E::App(_, arg) if matches!(get(arg), E::BVar(0)));
+            return (!maybe_eta).then_some(AliasRoot::StopHere);
+        }
+        nargs -= 1;
+        peeled += 1;
         value = body;
     }
+    let mut extra = nargs;
     while let E::App(f, _) = get(value) {
-        nargs = nargs.checked_add(1)?;
+        extra = extra.checked_add(1)?;
         value = f;
     }
     match get(value) {
-        E::Const(c, _) => Some(RootKey::Const(c, nargs)),
-        E::Pi(..) if nargs == 0 => Some(RootKey::Other),
+        E::Const(c, _) => Some(AliasRoot::Key(RootKey::Const(c, extra))),
+        E::Pi(..) if extra == 0 => Some(AliasRoot::Key(RootKey::Other)),
+        E::BVar(k) if k < peeled => Some(AliasRoot::ArgApp { arg_idx: peeled - 1 - k, extra }),
         _ => None,
     }
 }
 
-fn alias_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<RootKey> {
+fn alias_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<AliasRoot> {
     let (st, env, info) = b.sources();
     if !matches!(info.red.get(&c), Some(Red::Reducible))
         || info.projections.contains_key(&c)
@@ -1591,8 +2281,8 @@ fn alias_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<RootKey> {
         let sec = env.mapped_module(m).section();
         let body = Expr(sec.definition_node(row as usize)?);
         match fixed_result(body, nargs, |e| sec.expr_view(e.0))? {
-            RootKey::Const(n, k) => Some(RootKey::Const(sec.find_name(n.0, &st.names)?, k)),
-            k => Some(k),
+            AliasRoot::Key(RootKey::Const(n, k)) => Some(AliasRoot::Key(RootKey::Const(sec.find_name(n.0, &st.names)?, k))),
+            other => Some(other),
         }
     } else {
         let d = env.at(st, i);
@@ -1607,11 +2297,22 @@ fn alias_result<B: StaticExpr>(b: &B, c: Name, nargs: u32) -> Option<RootKey> {
 /// direct constant heads in safe definitions. Eq and Iff need their
 /// argument keys too, so leave those and computed heads unclassified.
 fn index_alias<B: StaticExpr>(
-    b: &mut B, buckets: &mut BucketStore, e: BucketEntry, mut c: Name, mut nargs: u32,
+    b: &mut B,
+    buckets: &mut BucketStore,
+    e: BucketEntry,
+    mut c: Name,
+    mut nargs: u32,
+    init_args: &[B::Id],
+    scratch: &mut Vec<B::Id>,
 ) {
+    let mut step = 0usize;
     loop {
         match alias_result(b, c, nargs) {
-            Some(RootKey::Const(n, k)) if b.wk().eq != Some(n) && b.wk().iff != Some(n) => {
+            Some(AliasRoot::StopHere) => {
+                buckets.push_root(RootKey::Const(c, nargs), e);
+                break;
+            }
+            Some(AliasRoot::Key(RootKey::Const(n, k))) if b.wk().eq != Some(n) && b.wk().iff != Some(n) => {
                 buckets.push_root(RootKey::Const(c, nargs), e);
                 if b.is_rigid_const(n) {
                     buckets.push_root(RootKey::Const(n, k), e);
@@ -1619,9 +2320,56 @@ fn index_alias<B: StaticExpr>(
                 }
                 (c, nargs) = (n, k);
             }
-            Some(RootKey::Other) => {
+            Some(AliasRoot::Key(RootKey::Other)) => {
                 buckets.push_root(RootKey::Const(c, nargs), e);
                 buckets.push_root(RootKey::Other, e);
+                break;
+            }
+            Some(AliasRoot::ArgApp { arg_idx, extra })
+                if step == 0 && (arg_idx as usize) < init_args.len() =>
+            {
+                let arg = init_args[init_args.len() - 1 - arg_idx as usize];
+                let a_head = unwind_app(b, arg, scratch);
+                let a_nargs = scratch.len() as u32;
+                match b.head_kind(a_head) {
+                    HeadKind::BVar(_) => {
+                        buckets.push_root(RootKey::Const(c, nargs), e);
+                        buckets.root_star.push(e);
+                    }
+                    HeadKind::Const(Some(n))
+                        if b.is_rigid_const(n)
+                            && b.wk().eq != Some(n)
+                            && b.wk().iff != Some(n) =>
+                    {
+                        if let Some(total) = a_nargs.checked_add(extra) {
+                            buckets.push_root(RootKey::Const(c, nargs), e);
+                            buckets.push_root(RootKey::Const(n, total), e);
+                        } else {
+                            buckets.root_fallback.push(e);
+                        }
+                    }
+                    HeadKind::Lit if a_nargs == 0 && extra == 0 => {
+                        buckets.push_root(RootKey::Const(c, nargs), e);
+                        buckets.push_root(RootKey::Lit, e);
+                    }
+                    HeadKind::Sort | HeadKind::Pi if a_nargs == 0 && extra == 0 => {
+                        buckets.push_root(RootKey::Const(c, nargs), e);
+                        buckets.push_root(RootKey::Other, e);
+                    }
+                    HeadKind::Fallback => {
+                        if let Some(s_arg) = b.proj_struct(a_head)
+                            && is_stuck_non_ctor(b, s_arg, 0)
+                        {
+                            buckets.push_root(RootKey::Const(c, nargs), e);
+                            buckets.push_root(RootKey::Proj, e);
+                        } else {
+                            buckets.root_fallback.push(e);
+                        }
+                    }
+                    _ => {
+                        buckets.root_fallback.push(e);
+                    }
+                }
                 break;
             }
             _ => {
@@ -1629,6 +2377,47 @@ fn index_alias<B: StaticExpr>(
                 break;
             }
         }
+        step += 1;
+        if step >= 16 {
+            buckets.root_fallback.push(e);
+            break;
+        }
+    }
+}
+
+/// True when `id` cannot reduce to a structure constructor under reducible transparency, so a
+/// non-class projection applied to `id` stays stuck at `RootKey::Proj`.
+fn is_stuck_non_ctor<B: StaticExpr>(b: &mut B, id: B::Id, depth: u8) -> bool {
+    if depth >= 4 {
+        return false;
+    }
+    let mut local_scratch: Vec<B::Id> = Vec::new();
+    let head = unwind_app(b, id, &mut local_scratch);
+    let nargs = local_scratch.len() as u32;
+    match b.head_kind(head) {
+        HeadKind::BVar(_) => true,
+        HeadKind::Const(Some(sc)) => {
+            if b.is_rigid_non_ctor_const(sc) {
+                return true;
+            }
+            if let Some(np) = b.non_class_proj_nparams(sc) && nargs > np {
+                let inner = local_scratch[(nargs - 1 - np) as usize];
+                return is_stuck_non_ctor(b, inner, depth + 1);
+            }
+            if let Some(np) = b.class_proj_nparams(sc) && nargs > np {
+                let inner = local_scratch[(nargs - 1 - np) as usize];
+                let ih = unwind_app(b, inner, &mut local_scratch);
+                return matches!(b.head_kind(ih), HeadKind::BVar(_));
+            }
+            false
+        }
+        HeadKind::Fallback => {
+            if let Some(inner) = b.proj_struct(head) {
+                return is_stuck_non_ctor(b, inner, depth + 1);
+            }
+            false
+        }
+        _ => false,
     }
 }
 
@@ -1765,22 +2554,31 @@ fn classify_root<B: StaticExpr>(
         }
         HeadKind::Const(Some(c)) => {
             if !b.is_rigid_const(c) {
-                if let Some(nparams) = b.non_class_proj_nparams(c)
-                    && nargs > nparams
-                {
-                    let struct_arg = scratch[(nargs - 1 - nparams) as usize];
-                    let s_head = unwind_app(b, struct_arg, scratch);
-                    let stuck = match b.head_kind(s_head) {
-                        HeadKind::BVar(_) => true,
-                        HeadKind::Const(Some(sc)) => b.is_rigid_non_ctor_const(sc),
-                        _ => false,
-                    };
-                    if stuck {
-                        buckets.push_root(RootKey::Proj, entry);
-                        return;
+                if let Some(nparams) = b.non_class_proj_nparams(c) {
+                    if nargs > nparams {
+                        let struct_arg = scratch[(nargs - 1 - nparams) as usize];
+                        if is_stuck_non_ctor(b, struct_arg, 0) {
+                            buckets.push_root(RootKey::Proj, entry);
+                            return;
+                        }
                     }
+                    buckets.root_fallback.push(entry);
+                    return;
                 }
-                index_alias(b, buckets, entry, c, nargs);
+                if let Some(nparams) = b.class_proj_nparams(c) {
+                    if nargs > nparams {
+                        let struct_arg = scratch[(nargs - 1 - nparams) as usize];
+                        let s_head = unwind_app(b, struct_arg, scratch);
+                        if matches!(b.head_kind(s_head), HeadKind::BVar(_)) {
+                            buckets.push_root(RootKey::Proj, entry);
+                            return;
+                        }
+                    }
+                    buckets.root_fallback.push(entry);
+                    return;
+                }
+                let init_args: smallvec::SmallVec<[B::Id; 8]> = scratch.iter().copied().collect();
+                index_alias(b, buckets, entry, c, nargs, &init_args, scratch);
                 return;
             }
             let is_eq = b.wk().eq == Some(c) && nargs == 3;
@@ -1799,6 +2597,15 @@ fn classify_root<B: StaticExpr>(
                 classify_root(b, buckets, entry, p, pi_doms, false, scratch);
                 classify_root(b, buckets, entry, q, pi_doms, false, scratch);
             }
+        }
+        HeadKind::Fallback => {
+            if let Some(s_arg) = b.proj_struct(head) {
+                if is_stuck_non_ctor(b, s_arg, 0) {
+                    buckets.push_root(RootKey::Proj, entry);
+                    return;
+                }
+            }
+            buckets.root_fallback.push(entry);
         }
         _ => buckets.root_fallback.push(entry),
     }
@@ -1897,6 +2704,7 @@ fn ensure_stage1<C: Core>(
     {
         return Ok(());
     }
+    let t_s1 = crate::instr::count();
 
     let is_module_env = header.is_module();
     let eff_modules = header.modules();
@@ -2070,6 +2878,64 @@ fn ensure_stage1<C: Core>(
         }
     }
 
+    if std::env::var_os("LEAP_DEBUG_LS").is_some() {
+        eprintln!("[DBG stage1] kind={} n_mods={n_mods} dt={:.2}M root_star={} term_star={} eq_sss={} eq_fb={} root_fb={}",
+            if kind == SearchKind::LibrarySearch { "ls" } else { "rw" },
+            (crate::instr::count() - t_s1) as f64 / 1e6,
+            index.buckets.root_star.len(), index.buckets.terminal_stars.len(),
+            index.buckets.eq_star_star_star.len(), index.buckets.eq_fallback.len(), index.buckets.root_fallback.len());
+        let meta = &rt.host.elab_ref().m;
+        let st = meta.st_ref();
+        let env = meta.env();
+        let dump_fb = |label: &str, list: &[BucketEntry], inspect_eq_ty: bool| {
+            let mut counts: FxHashMap<String, usize> = FxHashMap::default();
+            for &e in list {
+                if e.is_olean() { *counts.entry("<olean>".to_string()).or_default() += 1; continue; }
+                let label_k = match env.unmaterialized_source(e.idx()) {
+                    Some((m, row)) => {
+                        let sec = env.mapped_module(m).section();
+                        let (mut cur, _) = sec.const_type_and_flags(row as usize);
+                        while let E::Pi(_, _, _, b) = sec.expr_view(cur) { cur = b.0; }
+                        let mut args = Vec::new();
+                        while let E::App(f, a) = sec.expr_view(cur) { args.push(a.0); cur = f.0; }
+                        let desc = |expr: u32| -> String {
+                            let mut t = expr;
+                            let mut tn = 0u32;
+                            while let E::App(f, _) = sec.expr_view(t) { t = f.0; tn += 1; }
+                            match sec.expr_view(t) {
+                                E::Const(n, _) => format!("Const({}/{tn})", sec.find_name(n.0, &st.names).map_or_else(|| "?".into(), |nm| st.names.display(nm))),
+                                E::Proj(s, i, _) => format!("Proj({}.{i:?}/{tn})", sec.find_name(s.0, &st.names).map_or_else(|| "?".into(), |nm| st.names.display(nm))),
+                                E::BVar(_) => format!("BVar/{tn}"),
+                                E::Lam(..) => format!("Lam/{tn}"),
+                                E::Pi(..) => format!("Pi/{tn}"),
+                                E::Let(..) => format!("Let/{tn}"),
+                                E::MData(..) => format!("MData/{tn}"),
+                                other => format!("{other:?}/{tn}"),
+                            }
+                        };
+                        if inspect_eq_ty && args.len() == 3 {
+                            desc(args[2])
+                        } else if !inspect_eq_ty && kind == SearchKind::Rewrites && (args.len() == 3 || args.len() == 2) {
+                            format!("L={} R={}", desc(args[1]), desc(args[0]))
+                        } else if !inspect_eq_ty && args.len() == 2 && matches!(sec.expr_view(cur), E::Const(n, _) if sec.find_name(n.0, &st.names) == wk.iff) {
+                            format!("Iff(P={}, Q={})", desc(args[1]), desc(args[0]))
+                        } else {
+                            desc(cur)
+                        }
+                    }
+                    None => "<store>".to_string(),
+                };
+                *counts.entry(label_k).or_default() += 1;
+            }
+            let mut v: Vec<_> = counts.into_iter().collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            for (k, c) in v.into_iter().take(15) {
+                eprintln!("[DBG fb] {label} {c:6} {k}");
+            }
+        };
+        dump_fb(if kind == SearchKind::LibrarySearch { "ls_eq_fb" } else { "rw_eq_fb" }, &index.buckets.eq_fallback, true);
+        dump_fb(if kind == SearchKind::LibrarySearch { "ls_root_fb" } else { "rw_root_fb" }, &index.buckets.root_fallback, false);
+    }
     match kind {
         SearchKind::LibrarySearch => {
             rt.host.exts.library_search = Some(LibrarySearchCache { index, stars: Stars::default() });
@@ -2090,6 +2956,7 @@ fn matching_ty_keys(q: QuerySubKey) -> [Option<TyKey>; 3] {
         QuerySubKey::Const(c, n) => [Some(TyKey::Star), Some(TyKey::Const(c, n)), None],
         QuerySubKey::Arrow => [Some(TyKey::Star), Some(TyKey::Arrow), Some(TyKey::Other)],
         QuerySubKey::Other => [Some(TyKey::Star), Some(TyKey::Other), None],
+        QuerySubKey::Proj => [Some(TyKey::Star), Some(TyKey::Proj), None],
         _ => [Some(TyKey::Star), None, None],
     }
 }
@@ -2115,6 +2982,26 @@ fn collect_entries_for_query(buckets: &BucketStore, qk: QueryKey) -> Vec<BucketE
     match qk {
         QueryKey::Const(Some(c), n) => {
             extend_opt(buckets.root_buckets.get(&RootKey::Const(c, n)));
+            out.extend_from_slice(&buckets.root_fallback);
+        }
+        QueryKey::ConstSub { c, nargs, ty, v0, v1 } => {
+            if let Some(Some(sub)) = buckets.const_sub.get(&(c, nargs)) {
+                let ty_keys = matching_ty_keys(ty);
+                let v0_keys = matching_sub_keys(v0);
+                let v1_keys = matching_sub_keys(v1);
+                for tk in ty_keys.into_iter().flatten() {
+                    for k0 in v0_keys.into_iter().flatten() {
+                        extend_opt(sub.by_ty_v0.get(&(tk, k0)));
+                    }
+                    for k1 in v1_keys.into_iter().flatten() {
+                        extend_opt(sub.by_ty_star_v1.get(&(tk, k1)));
+                    }
+                    extend_opt(sub.by_ty_star_star.get(&tk));
+                }
+                out.extend_from_slice(&sub.fallback);
+            } else {
+                extend_opt(buckets.root_buckets.get(&RootKey::Const(c, nargs)));
+            }
             out.extend_from_slice(&buckets.root_fallback);
         }
         QueryKey::Const(None, _) => {
@@ -2328,13 +3215,23 @@ fn populate<C: Core>(
     index_mut(rt, kind).context.as_mut().expect("first search").ngen = pair.borrow().snd().to_owned();
     let child = pair.borrow().fst().to_owned();
     env.with(rt, |rt, env| {
+        let t0 = crate::instr::count();
         let (extra, failures) = populate_batch(rt, kind, entries, header, env, act, child, ctx)?;
-        let base = base.map_or_else(Obj::none, Obj::some);
-        let tree = calls::extend_library_tree(rt, Erased, base, extra.borrow())?;
+        let t1 = crate::instr::count();
+        let prev = base.as_ref().map_or_else(|| Ref::scalar(0), |b| b.borrow().erase());
+        let base_opt = base.as_ref().map_or_else(Obj::none, |b| Obj::some(b.clone()));
+        let tree = calls::extend_library_tree(rt, Erased, base_opt, extra.borrow())?;
+        let t2 = crate::instr::count();
         // Imported pending entries can hold local variables opened by
         // forallTelescope. Own them before leaving the import's context.
-        let tree = super::env::retain_value(rt, tree.borrow())?;
+        let tree = super::env::retain_updated_value(rt, tree.borrow(), prev)?;
         let failures = super::env::retain_value(rt, failures.borrow())?;
+        let t3 = crate::instr::count();
+        if std::env::var_os("LEAP_DEBUG_LS").is_some() && entries.len() >= 100 {
+            eprintln!("[DBG populate] kind={} entries={} batch={:.2}M extend={:.2}M retain={:.2}M",
+                if kind == SearchKind::LibrarySearch { "ls" } else { "rw" },
+                entries.len(), (t1 - t0) as f64 / 1e6, (t2 - t1) as f64 / 1e6, (t3 - t2) as f64 / 1e6);
+        }
         Ok((tree, failures))
     })
 }
@@ -2510,6 +3407,8 @@ fn push_rw_import_matches<C: Core>(
 
 fn classify_query<C: Core>(
     rt: &mut Rt<H<C>>,
+    kind: SearchKind,
+    header: Ref<'_, lean::EnvironmentHeader>,
     ty: Obj<lean::Expr>,
     mctx: Ref<'_, lean::MetaContext>,
     mstate: Ref<'_, StRef<lean::MetaState>>,
@@ -2573,6 +3472,44 @@ fn classify_query<C: Core>(
                     Err(exc) => return Ok(Err(exc)),
                 };
                 QueryKey::Eq { ty: ty_q, lhs: lhs_q, rhs: rhs_q }
+            } else if let Some(cn) = cname
+                && root_args.borrow().len() == nargs as usize
+                && let Some(plan) = ensure_const_sub_index(rt, kind, header, cn, nargs)
+            {
+                let mut sub = |pos: Option<u32>| -> R<Result<QuerySubKey, Obj<Any>>> {
+                    let Some(p) = pos else {
+                        return Ok(Ok(QuerySubKey::Star));
+                    };
+                    let expr = root_args.borrow().get((nargs - 1 - p) as usize).expect("arg").to_owned();
+                    let out = calls::lazy_discr_get_key_args(
+                        rt,
+                        expr,
+                        true,
+                        false,
+                        mctx_red.borrow(),
+                        mstate,
+                        cctx,
+                        cstate,
+                        Erased,
+                    )?;
+                    match out.into_result() {
+                        Ok(pair) => Ok(Ok(key_to_query_subkey(rt, pair.borrow().fst()))),
+                        Err(exc) => Ok(Err(exc)),
+                    }
+                };
+                let ty_q = match sub(plan.ty_pos)? {
+                    Ok(k) => k,
+                    Err(exc) => return Ok(Err(exc)),
+                };
+                let v0_q = match sub(plan.val_pos[0])? {
+                    Ok(k) => k,
+                    Err(exc) => return Ok(Err(exc)),
+                };
+                let v1_q = match sub(plan.val_pos[1])? {
+                    Ok(k) => k,
+                    Err(exc) => return Ok(Err(exc)),
+                };
+                QueryKey::ConstSub { c: cn, nargs, ty: ty_q, v0: v0_q, v1: v1_q }
             } else {
                 QueryKey::Const(cname, nargs)
             }
@@ -2650,7 +3587,7 @@ fn query_import_matches<C: Core>(
 ) -> R<Result<Obj<MatchBuckets>, Obj<Any>>> {
     begin_search(rt, kind, env, cctx, cstate)?;
 
-    let query_key = match classify_query(rt, ty.clone(), mctx, mstate, cctx, cstate)? {
+    let query_key = match classify_query(rt, kind, header, ty.clone(), mctx, mstate, cctx, cstate)? {
         Ok(qk) => qk,
         Err(exc) => return Ok(Err(exc)),
     };
@@ -2669,7 +3606,9 @@ fn query_import_matches<C: Core>(
         entries.extend(collect_entries_for_star_lemmas(&index.buckets));
     }
     entries.retain(|e| !matches.inserted.contains(e));
-    let base = matches.tree.clone();
+    let mut prev_retained = matches.tree.clone();
+    let base = prev_retained.clone();
+    let t_batch = crate::instr::count();
     let tree = if entries.is_empty() && base.is_some() {
         base.unwrap().erase().downcast::<lean::LazyDiscrTree<Any>>().map_err(Trap)?
     } else {
@@ -2678,6 +3617,7 @@ fn query_import_matches<C: Core>(
         let (tree, failures) = super::env::import_work(rt, |rt| {
             populate(rt, kind, &entries, header, act, base)
         })?;
+        prev_retained = Some(tree.clone());
         if !failures.borrow().is_empty() {
             let out = calls::log_library_failures(rt, failures.borrow(), mctx, mstate, cctx, cstate, Erased)?;
             if let Err(exc) = out.into_result() {
@@ -2720,14 +3660,27 @@ fn query_import_matches<C: Core>(
             }
         }
     };
+    let t_match = crate::instr::count();
     let import_match_out = calls::lazy_discr_get_match(
         rt, Erased, tree, ty, mctx, mstate, cctx, cstate, Erased,
     )?;
+    let t_ret = crate::instr::count();
     match import_match_out.into_result() {
         Ok(pair) => {
             let buckets = pair.borrow().fst().to_owned();
-            let updated_tree = super::env::retain_value(rt, pair.borrow().snd())?;
-            let updated_tree = updated_tree.erase().downcast().map_err(Trap)?;
+            let new_tree = pair.borrow().snd();
+            let updated_tree = if prev_retained.as_ref().is_some_and(|p| p.borrow().erase().same(new_tree.erase())) {
+                prev_retained.unwrap()
+            } else {
+                let prev = prev_retained.as_ref().map_or_else(|| Ref::scalar(0), |p| p.borrow().erase());
+                super::env::retain_updated_value(rt, new_tree, prev)?.erase().downcast().map_err(Trap)?
+            };
+            let t_end = crate::instr::count();
+            if std::env::var_os("LEAP_DEBUG_LS").is_some() {
+                eprintln!("[DBG ls_query] kind={} entries={} pop={:.2}M match={:.2}M retain={:.2}M",
+                    if kind == SearchKind::LibrarySearch { "ls" } else { "rw" },
+                    entries.len(), (t_match - t_batch) as f64 / 1e6, (t_ret - t_match) as f64 / 1e6, (t_end - t_ret) as f64 / 1e6);
+            }
             let matches = &mut index_mut(rt, kind).matches;
             matches.tree = Some(updated_tree);
             matches.queries.insert(query_key);
@@ -2991,10 +3944,24 @@ mod tests {
         let body = st.app(f, var);
         let fixed = st.lam(Name::ANON, crate::expr::BI::Default, ty, body);
         let id = st.lam(Name::ANON, crate::expr::BI::Default, ty, var);
+        let nested = st.app(f, body);
+        let non_eta = st.lam(Name::ANON, crate::expr::BI::Default, ty, nested);
+        let b2 = st.bvar(2);
+        let b1 = st.bvar(1);
+        let b0 = st.bvar(0);
+        let gx = st.app(b1, b0);
+        let fgx = st.app(b2, gx);
+        let comp = st.lam(Name::ANON, crate::expr::BI::Default, ty, fgx);
+        let comp = st.lam(Name::ANON, crate::expr::BI::Default, ty, comp);
+        let comp = st.lam(Name::ANON, crate::expr::BI::Default, ty, comp);
         let result = |e, n| fixed_result(e, n, |x| st.get(x));
         assert!(result(fixed, 0).is_none());
-        assert!(result(fixed, 2) == Some(RootKey::Const(add, 2)));
-        assert!(result(id, 1).is_none());
+        assert_eq!(result(fixed, 2), Some(AliasRoot::Key(RootKey::Const(add, 2))));
+        assert_eq!(result(id, 1), Some(AliasRoot::ArgApp { arg_idx: 0, extra: 0 }));
+        assert_eq!(result(id, 2), Some(AliasRoot::ArgApp { arg_idx: 0, extra: 1 }));
+        assert_eq!(result(comp, 3), Some(AliasRoot::ArgApp { arg_idx: 0, extra: 1 }));
+        assert_eq!(result(comp, 4), Some(AliasRoot::ArgApp { arg_idx: 0, extra: 2 }));
+        assert_eq!(result(non_eta, 0), Some(AliasRoot::StopHere));
     }
 
     #[test]
@@ -3137,5 +4104,82 @@ mod tests {
         assert!(!e2.is_olean() && e2.is_axiom() && e2.idx() == 999_999 && e2.mod_idx == 7);
         let e3 = BucketEntry::olean(3, 55_555);
         assert!(e3.is_olean() && e3.idx() == 55_555 && e3.mod_idx == 3);
+    }
+
+    #[test]
+    fn const_sub_plan_identifies_type_and_non_prop_explicit_args() {
+        use crate::env::{Const, Kind};
+        use crate::expr::BI;
+        use crate::level::Level;
+
+        let mut st = Store::empty();
+        let u = st.names.of("u");
+        let lu = st.lv.param(u);
+        let succ_u = st.lv.succ(lu);
+        let type_u = st.sort(succ_u);
+        let sort_u = st.sort(lu);
+        let succ_0 = st.lv.succ(Level(0));
+        let type_0 = st.sort(succ_0);
+        let prop = st.prop();
+
+        let nat = st.names.of("Nat");
+        let hadd_cls = st.names.of("HAdd");
+        let hadd = st.names.of("HAdd.hAdd");
+        let poly_rel = st.names.of("PolyRel");
+        let nat_add = st.names.of("Nat.add");
+
+        // HAdd.hAdd : {α : Type u} -> {β : Type u} -> {γ : Type u} -> [HAdd α β γ] -> α -> β -> γ
+        let hadd_cls_e = st.cnst(hadd_cls, &[lu, lu, lu]);
+        let hadd_inst = {
+            let b2 = st.bvar(2);
+            let b1 = st.bvar(1);
+            let b0 = st.bvar(0);
+            let a = st.app(hadd_cls_e, b2);
+            let a = st.app(a, b1);
+            st.app(a, b0)
+        };
+        let b2_ret = st.bvar(2);
+        let b4_arg = st.bvar(4);
+        let b3_arg = st.bvar(3);
+        let t = st.pi(Name::ANON, BI::Default, b4_arg, b2_ret);
+        let t = st.pi(Name::ANON, BI::Default, b3_arg, t);
+        let t = st.pi(Name::ANON, BI::Inst, hadd_inst, t);
+        let t = st.pi(Name::ANON, BI::Implicit, type_u, t);
+        let t = st.pi(Name::ANON, BI::Implicit, type_u, t);
+        let hadd_ty = st.pi(Name::ANON, BI::Implicit, type_u, t);
+
+        // PolyRel : {α : Sort u} -> α -> α -> Prop (Sort u may instantiate to Prop, so value args are NOT guaranteed non-proof)
+        let b1 = st.bvar(1);
+        let b0 = st.bvar(0);
+        let t = st.pi(Name::ANON, BI::Default, b1, prop);
+        let t = st.pi(Name::ANON, BI::Default, b0, t);
+        let poly_ty = st.pi(Name::ANON, BI::Implicit, sort_u, t);
+
+        // Nat.add : Nat -> Nat -> Nat
+        let nat_e = st.cnst(nat, &[]);
+        let t = st.pi(Name::ANON, BI::Default, nat_e, nat_e);
+        let nat_add_ty = st.pi(Name::ANON, BI::Default, nat_e, t);
+
+        let mk_const = |name, ty, kind| Const { name, lparams: Default::default(), ty, kind, unsafe_: false };
+        let env = Env::new(vec![
+            mk_const(nat, type_0, Kind::Axiom),
+            mk_const(hadd, hadd_ty, Kind::Axiom),
+            mk_const(poly_rel, poly_ty, Kind::Axiom),
+            mk_const(nat_add, nat_add_ty, Kind::Axiom),
+        ]);
+        let info = crate::info::Info::default();
+        let wk = WellKnown::lookup(&st.names);
+
+        let p_hadd = build_const_sub_plan(&st, &env, &info, &wk, hadd, 6).expect("HAdd plan");
+        assert_eq!(p_hadd.ty_pos, Some(0));
+        assert_eq!(p_hadd.val_pos, [Some(4), Some(5)]);
+
+        let p_poly = build_const_sub_plan(&st, &env, &info, &wk, poly_rel, 3).expect("PolyRel plan");
+        assert_eq!(p_poly.ty_pos, Some(0));
+        assert_eq!(p_poly.val_pos, [None, None]);
+
+        let p_nat = build_const_sub_plan(&st, &env, &info, &wk, nat_add, 2).expect("Nat.add plan");
+        assert_eq!(p_nat.ty_pos, None);
+        assert_eq!(p_nat.val_pos, [Some(0), Some(1)]);
     }
 }

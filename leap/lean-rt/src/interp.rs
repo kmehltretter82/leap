@@ -1873,10 +1873,6 @@ thread_local! {
     static COMMAND_RUNTIME: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether `ST.Ref` undo tracking is currently armed on this thread (disables the `Bi::RefTake` fast path).
-#[inline(always)]
-pub(crate) fn ref_cross_runtime() -> bool { COMMAND_RUNTIME.get() != 0 }
-
 /// A native environment lookup can await another command while it
 /// borrows the runtime. Park its task manager for the duration, just as
 /// when waiting for a worker's reply with the runtime borrowed mutably.
@@ -4309,7 +4305,7 @@ impl<H: Host> Rt<H> {
                 self.check_shared_ref_write(r)?;
             }
             let value = r.read_ref_cell(take).into_raw();
-            if take && (r.is_shared_cell() || r.cell_context() == crate::obj::ESCAPED_CONTEXT) {
+            if take && (r.is_shared_cell() || r.cell_context() != *H::cell_context(self)) {
                 self.taken.insert(r.addr(), value as usize);
             }
             return Ok(value as u64);

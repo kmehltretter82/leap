@@ -1364,6 +1364,13 @@ impl<'a> ConstSection<'a> {
         id == 0 || matches!(self.level_node(id).tag, 2 | 3)
     }
 
+    /// Whether level node `id` is syntactically `Level.succ _`, hence strictly positive under every
+    /// universe instantiation.
+    #[inline]
+    pub(crate) fn level_is_succ(&self, id: u32) -> bool {
+        id != 0 && self.level_node(id).tag == 1
+    }
+
     /// Canonical structural key of name `id` for duplicate-name detection without interning into `Names`.
     pub(crate) fn name_key(&self, id: u32) -> Vec<(bool, u64, &[u8])> {
         let mut chain = Vec::new();

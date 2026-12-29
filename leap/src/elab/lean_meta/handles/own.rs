@@ -1194,12 +1194,19 @@ impl Objects {
                 lean_rt::obj::GraphNode::Promise => panic!("verify_escaped_graph saw Promise"),
                 lean_rt::obj::GraphNode::Task => {
                     let st = n.task_state();
-                    assert!(st.completed && st.converted, "verify_escaped_graph saw incomplete/unconverted Task");
-                    if pure_only {
-                        assert!(st.stable, "verify_escaped_graph saw unstable Task in pure graph");
-                    }
-                    if let Some(res) = n.task_result_owned() {
-                        stack.push(holder.keep(res));
+                    if !st.completed {
+                        assert!(!pure_only, "verify_escaped_graph saw pending Task in pure graph");
+                        assert!(allow_refs, "verify_escaped_graph saw pending Task in thunk-only graph");
+                        assert!(n.task_has_foreign_observer(), "verify_escaped_graph saw unobserved pending Task");
+                        assert!(self.escaped_ref_cells.contains(&n.addr()), "verify_escaped_graph saw untracked pending Task");
+                    } else {
+                        assert!(st.converted, "verify_escaped_graph saw unconverted Task");
+                        if pure_only {
+                            assert!(st.stable, "verify_escaped_graph saw unstable Task in pure graph");
+                        }
+                        if let Some(res) = n.task_result_owned() {
+                            stack.push(holder.keep(res));
+                        }
                     }
                 }
                 lean_rt::obj::GraphNode::External => {
@@ -1389,6 +1396,7 @@ impl Objects {
     /// have been freed unless certified). A value the cell kept without converting it (written before the cell escaped)
     /// can hold local handles, so the previous value is a predecessor only with a certificate.
     pub(crate) fn copy_cell<C: Core>(&mut self, rt: &mut Rt<MetaHost<C>>, target: usize, root: Ref, previous: usize) -> R<Obj> {
+        let raw_previous = previous;
         // An object's address is even, and a scalar is odd.
         let replaces = previous != 0 && previous % 2 == 0;
         let previous = self.published.get(previous)
@@ -1399,9 +1407,31 @@ impl Objects {
             }));
         // A task or a thunk is written once, and nothing would release the parts of its value.
         self.parts = (target != 0 && replaces).then(Vec::new);
+        let t0 = crate::instr::count();
         let copied = self.copy_graph::<_, true, false>(rt, root, previous.as_ref().map_or_else(|| Ref::scalar(0), Obj::borrow));
+        let parts_added = self.parts.as_ref().map_or(0, Vec::len);
         if let Some(parts) = self.parts.take() { self.keep_parts(target, parts); }
+        let dt = crate::instr::count() - t0;
+        if dt > 2_000_000 && std::env::var_os("LEAP_DEBUG_LS").is_some() {
+            static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 15 || n % 500 == 0 {
+                let cp_len = self.cell_parts.get(&target).map_or(0, Vec::len);
+                eprintln!("[DBG copy_cell #{n}] target={target:#x} raw_prev={raw_previous:#x} replaces={replaces} had_prev={} dt={:.2}M parts_added={parts_added} cp_len={cp_len} pub_len={} root_tag={} root_rc={}",
+                    previous.is_some(), dt as f64 / 1e6, self.published.nodes.len(), root.tag(), root.ref_count());
+            }
+        }
         let (value, _, escaped_kind) = copied?;
+        drop(previous);
+        if replaces && !value.borrow().is_scalar() && value.borrow().addr() != raw_previous
+            && let Some(prev_id) = ObjId::from_addr(raw_previous)
+        {
+            if self.escaped_with_refs.get(&prev_id).is_some_and(|r| r.ref_handle().is_sole_reference()) {
+                self.escaped_with_refs.remove(&prev_id);
+            } else if self.escaped.get(&prev_id).is_some_and(|r| r.ref_handle().is_sole_reference()) {
+                self.escaped.remove(&prev_id);
+            }
+        }
         if target != 0 {
             if escaped_kind != EscapedKind::ThunksOnly && self.escaped_cells.contains(&target) {
                 // A `Thunk` reachable from `escaped` now holds an `ST.Ref`, incomplete task, promise,
@@ -1549,7 +1579,17 @@ impl Objects {
             lean_rt::obj::GraphNode::Promise => return None,
             lean_rt::obj::GraphNode::Task => {
                 let state = o.task_state();
-                if !state.completed || !state.converted {
+                if !state.completed {
+                    if ALLOW_REFS && o.task_observe_pending() {
+                        self.escaped_ref_cells.insert(o.addr());
+                        if is_root || o.ref_count() != 1 {
+                            self.escaped_with_refs.insert(Root::of(o));
+                        }
+                        return Some(DeltaClass::EscapedRef);
+                    }
+                    return None;
+                }
+                if !state.converted {
                     return None;
                 }
                 if state.stable {
@@ -1707,8 +1747,18 @@ impl Objects {
                     return Ok((root.to_owned(), true, EscapedKind::ThunksOnly));
                 }
             } else if previous.is_scalar() {
+                let t_im = crate::instr::count();
                 if self.published.immutable::<false>(root, Ref::scalar(0), images, &mut self.persistent) {
                     return Ok((root.to_owned(), true, EscapedKind::ThunksOnly));
+                }
+                let dt_im = crate::instr::count() - t_im;
+                if dt_im > 1_000_000 && std::env::var_os("LEAP_DEBUG_LS").is_some() {
+                    static IM_LOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                    let n = IM_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 15 || n % 200 == 0 {
+                        eprintln!("[DBG immut_fresh FAIL #{n}] dt={:.2}M root_tag={} root_rc={} parts_some={} pub_len={}",
+                            dt_im as f64 / 1e6, root.tag(), root.ref_count(), self.parts.is_some(), self.published.nodes.len());
+                    }
                 }
             } else if prior_escaped {
                 if let Some(class) = self.escaped_delta::<false>(root, previous, images) {
@@ -1888,10 +1938,21 @@ impl Objects {
                             (Shape::Promise, Children::Owned(owned))
                         }
                         lean_rt::obj::GraphNode::Task => {
-                            let state = o.task_state();
+                            let mut state = o.task_state();
                             if !state.completed {
-                                values.insert(key, Out::UnchangedUnstable);
-                                continue;
+                                if PUBLISH && !defer_mutations && o.task_observe_pending() {
+                                    self.escaped_ref_cells.insert(key);
+                                    if o.same(root) || rc != 1 {
+                                        self.escaped_with_refs.insert(Root::of(o));
+                                    }
+                                    values.insert(key, Out::UnchangedEscapedRef);
+                                    continue;
+                                }
+                                state = o.task_state();
+                                if !state.completed {
+                                    values.insert(key, Out::UnchangedUnstable);
+                                    continue;
+                                }
                             }
                             let convert = !state.converted;
                             if !convert && state.stable {
@@ -2388,6 +2449,25 @@ impl Objects {
             }
             for ext in deferred_extensions.drain(..) {
                 super::super::env::own_extension_version(rt, self, ext.borrow())?;
+            }
+            if opened > 500 && std::env::var_os("LEAP_DEBUG_LS").is_some() {
+                static CG_LOG: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let n = CG_LOG.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 15 || n % 500 == 0 {
+                    let st = match values.get(&root.addr()) {
+                        Some(Out::DoneStable(_)) => "DoneStable",
+                        Some(Out::DoneEscaped(_)) => "DoneEscaped",
+                        Some(Out::DoneEscapedRef(_)) => "DoneEscapedRef",
+                        Some(Out::DoneUnstable(_)) => "DoneUnstable",
+                        Some(Out::UnchangedEscaped) => "UnchEsc",
+                        Some(Out::UnchangedEscapedRef) => "UnchEscRef",
+                        Some(Out::UnchangedUnstable) => "UnchUnst",
+                        Some(Out::Shell(_)) => "Shell",
+                        _ => "OtherStable",
+                    };
+                    eprintln!("[DBG copy_graph #{n}] opened={opened} out={st} parts_some={} parts_len={} values_len={} pub_len={} root_tag={} root_rc={}",
+                        self.parts.is_some(), self.parts.as_ref().map_or(0, Vec::len), values.len(), self.published.nodes.len(), root.tag(), root.ref_count());
+                }
             }
             let out = match values.get(&root.addr()) {
                 Some(Out::DoneStable(v)) => (v.clone(), true, EscapedKind::ThunksOnly),
@@ -2917,11 +2997,19 @@ mod tests {
                 assert!(!objects.escaped.contains(&with_ref.borrow().id()));
                 assert!(objects.escaped_with_refs.contains(&with_ref.borrow().id()));
                 assert!(objects.escaped_ref_cells.contains(&rf.borrow().addr()));
+                // Writing a pending task marks it observed and tracks it in `escaped_ref_cells` so
+                // `escaped_with_refs` stays valid; writing a `Promise` (`EscapedKind::None`) through a
+                // tracked `ST.Ref` clears only `escaped_with_refs` while preserving thunk-only `escaped` roots.
                 let pending_task = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
-                let _ = objects.copy_cell(rt, other_rf.borrow().addr(), pending_task.borrow(), 0).unwrap();
+                let promise = lean_rt::tasks::new_promise(rt).erase();
+                let _ = objects.copy_cell(rt, other_rf.borrow().addr(), promise.borrow(), 0).unwrap();
                 assert!(objects.escaped_with_refs.contains(&with_ref.borrow().id()));
                 assert!(objects.escaped.contains(&pub1.borrow().id()));
                 let _ = objects.copy_cell(rt, rf.borrow().addr(), pending_task.borrow(), 0).unwrap();
+                assert!(pending_task.borrow().task_has_foreign_observer());
+                assert!(objects.escaped_ref_cells.contains(&pending_task.borrow().addr()));
+                assert!(objects.escaped_with_refs.contains(&with_ref.borrow().id()));
+                let _ = objects.copy_cell(rt, rf.borrow().addr(), promise.borrow(), 0).unwrap();
                 assert!(objects.escaped_with_refs.is_empty());
                 assert!(objects.escaped_ref_cells.is_empty());
                 assert!(objects.escaped.contains(&pub1.borrow().id()));
@@ -3264,6 +3352,54 @@ mod tests {
             assert!(objects.owned_versions.contains_key(&v));
 
             ref_cell.borrow().set_cell(Obj::scalar(0));
+        });
+    }
+
+    #[test]
+    fn copy_cell_observes_pending_tasks_uses_escaped_delta_and_evicts_replaced_prior() {
+        type Native = crate::meta::Meta;
+        let (mut rt, _) = crate::elab::lean_meta::load_rt::<Native>(lean_rt::images::Images::new(Vec::new()), None);
+        let mut elab = crate::elab::Elab::new(Native::new(
+            crate::env::Store::empty(),
+            crate::env::Env::new(Vec::new()),
+            crate::info::Info::default(),
+        ));
+        rt.with_test_elab(&mut elab, |rt| {
+            let mut objects = Objects::default();
+            let cell = Obj::new_cell(Obj::scalar(0));
+            let cell_addr = cell.borrow().addr();
+            let shared_branch = Obj::ctor(0, [Obj::string("unchanged-subtree")], 0);
+
+            // First write: map holding a pending task (like `realizeMapRef`'s `prom.result!`).
+            let task1 = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            let map1 = Obj::ctor(0, [shared_branch.clone(), task1.clone()], 0);
+            let map1_addr = map1.borrow().addr();
+            let map1_id = map1.borrow().id();
+            let out1 = objects.copy_cell(rt, cell_addr, map1.borrow(), 0).unwrap();
+            assert!(out1.borrow().same(map1.borrow()));
+            assert!(task1.borrow().task_has_foreign_observer());
+            assert!(objects.escaped_ref_cells.contains(&task1.borrow().addr()));
+            assert!(objects.escaped_with_refs.contains(&map1_id));
+
+            // Second write: path-copied map reusing `shared_branch` and adding `task2`.
+            // Drop `map1`/`out1` before replacing so `map1` becomes sole-referenced and is evicted.
+            drop(out1);
+            drop(map1);
+            let task2 = Obj::pending_task(Obj::scalar(0), rt.tasks.owner_id());
+            let map2 = Obj::ctor(0, [shared_branch.clone(), task2.clone()], 0);
+            let map2_id = map2.borrow().id();
+            let out2 = objects.copy_cell(rt, cell_addr, map2.borrow(), map1_addr).unwrap();
+            assert!(out2.borrow().same(map2.borrow()));
+            assert!(task2.borrow().task_has_foreign_observer());
+            assert!(objects.escaped_ref_cells.contains(&task2.borrow().addr()));
+            assert!(objects.escaped_with_refs.contains(&map2_id));
+            assert!(!objects.escaped_with_refs.contains(&map1_id), "replaced sole-ref prior must be evicted");
+
+            // Resolving a tracked pending task with an `EscapedKind::None` value (`Promise`) invalidates `escaped_with_refs`.
+            let promise = lean_rt::tasks::new_promise(rt).erase();
+            let _ = objects.copy_cell(rt, task2.borrow().addr(), promise.borrow(), 0).unwrap();
+            assert!(objects.escaped_with_refs.is_empty());
+            assert!(objects.escaped_ref_cells.is_empty());
         });
     }
 }
