@@ -90,7 +90,7 @@ impl Verifier<'_> {
         let l = self.logic(c)?;
         self.decides(
             l,
-            Relation::Le(c.get("Nat.le")?),
+            Relation::Le(c.get("Nat.LE")?),
             c.get("Nat.decLe")?,
             c.get("Nat.ble")?,
         )?;
@@ -277,7 +277,7 @@ impl Verifier<'_> {
         }
         let (pn, n) = self.hole();
         let (ph, h) = self.hole();
-        let le = c.get("Nat.le")?;
+        let le = c.get("Nat.LE")?;
         let dec = c.get("Nat.decLe")?;
         let succ = self.succ(n);
         let lo = self.lit(0xd800);
