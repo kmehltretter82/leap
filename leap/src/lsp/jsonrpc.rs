@@ -174,8 +174,17 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Message>> {
 pub fn write_message<W: Write>(writer: &mut W, msg: &Message) -> io::Result<()> {
     let body = serde_json::to_vec(&msg.to_value())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    write_body(writer, &body)
+}
+
+/// A notification whose `params` are JSON already.
+pub fn write_raw_notification<W: Write>(writer: &mut W, method: &str, params: &str) -> io::Result<()> {
+    write_body(writer, format!(r#"{{"jsonrpc":"2.0","method":"{method}","params":{params}}}"#).as_bytes())
+}
+
+fn write_body<W: Write>(writer: &mut W, body: &[u8]) -> io::Result<()> {
     write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
-    writer.write_all(&body)?;
+    writer.write_all(body)?;
     writer.flush()
 }
 

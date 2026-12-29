@@ -297,22 +297,13 @@ pub(crate) fn handle_inlay_hints<C: Core>(
     Ok((json, new_state))
 }
 
-pub(crate) fn collect_snap_refs<C: Core>(rt: &mut Rt<H<C>>, file_map: Ref<'_>, snap: Ref<'_>) -> Result<Obj, String> {
-    call_io(rt, "LeapServer.collectSnapRefs", vec![held(file_map), held(snap)])
+pub(crate) fn encode_snap_refs<C: Core>(rt: &mut Rt<H<C>>, file_map: Ref<'_>, snap: Ref<'_>) -> Result<String, String> {
+    let out = call_io(rt, "LeapServer.encodeSnapRefs", vec![held(file_map), held(snap)])?;
+    Ok(out.borrow().str().to_owned())
 }
 
-pub(crate) fn encode_module_refs<C: Core>(
-    rt: &mut Rt<H<C>>,
-    version: i64,
-    mod_name: &str,
-    header: Ref<'_>,
-    parts: &[Ref<'_>],
-) -> Result<String, String> {
-    let out = call_io(
-        rt,
-        "LeapServer.encodeModuleRefs",
-        vec![nat(version.max(0) as usize), string(mod_name), held(header), array(parts)],
-    )?;
+pub(crate) fn encode_direct_imports<C: Core>(rt: &mut Rt<H<C>>, header: Ref<'_>) -> Result<String, String> {
+    let out = call_io(rt, "LeapServer.encodeDirectImports", vec![held(header)])?;
     Ok(out.borrow().str().to_owned())
 }
 
