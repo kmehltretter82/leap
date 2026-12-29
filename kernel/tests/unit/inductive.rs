@@ -1746,8 +1746,35 @@ mod group_order_tests {
         input.t.app(c, arg)
     }
 
-    /// The nested-copy cases measured against Lean 4.35.0's kernel (`numNested`): a container specialized at the levels
-    /// of a nested occurrence is copied with stock's level instantiation, so the auxiliaries are stock's.
+    #[test]
+    fn identity_specialization_preserves_raw_template_keys() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let u = input.env.name("u");
+        let v = input.env.name("v");
+        let lu = input.t.level(Univ::Param(u));
+        let lv = input.t.level(Univ::Param(v));
+        input.t.u.levels.push(Univ::Param(u));
+        let other_u = (input.t.u.levels.len() - 1) as Level;
+        assert_ne!(other_u, lu);
+        let raw = input.t.level(Univ::Max(lu, 0));
+        let a = input.t.node(Node::Bound(0));
+        let template = applied(&mut input, "PC", &[raw], a);
+        let simple = applied(&mut input, "PC", &[lu], a);
+        let mapping = [(input.env.name("simple"), simple), (input.env.name("raw"), template)];
+        let specialized = copy_levels(&mut input.t, template, &[u, v], &[other_u, lv]).unwrap();
+        assert_eq!(specialized, template);
+        assert_eq!(find_nested_key(&mapping, &input.t, specialized), Some(mapping[1].0));
+        // A self-map in a nonidentity list still rebuilds max u 0.
+        let mixed = copy_levels(&mut input.t, template, &[u, v], &[other_u, 0]).unwrap();
+        assert_eq!(find_nested_key(&mapping, &input.t, mixed), Some(mapping[0].0));
+        let swapped = copy_levels(&mut input.t, template, &[u, v], &[lv, lu]).unwrap();
+        let other = applied(&mut input, "PC", &[lv], a);
+        assert!(input.t.same_nested_key(swapped, other));
+        assert!(copy_levels(&mut input.t, template, &[u, v], &[lu]).is_err());
+        assert!(copy_levels(&mut input.t, template, &[u], &[lu, lv]).is_err());
+    }
+
+    /// The number of auxiliary types depends on raw levels in the specialized container.
     #[test]
     fn nested_copies_instantiate_levels_as_stock_does() {
         let d_max_uv = |input: &mut Input| {
@@ -1827,7 +1854,12 @@ mod group_order_tests {
             applied(i, "PC", &[m], a)
         });
         let nested = copy_block(&mut input, "T", &["u"], |i, tt, ls| vec![applied(i, "D", &[ls[0]], tt), applied(i, "PC", &[ls[0]], tt)]);
-        assert_eq!(nested, 2, "case 1e");
+        assert_eq!(nested, 3, "the identity copy keeps the raw maximum distinct from the parameter");
+        // Renaming u to v rebuilds the max and merges the two keys.
+        let nested = copy_block(&mut input, "U", &["v"], |i, tt, ls| {
+            vec![applied(i, "D", &[ls[0]], tt), applied(i, "PC", &[ls[0]], tt)]
+        });
+        assert_eq!(nested, 2);
         // Case 2: `W α | mk : α → W α`, a public `_aux_0`, `T | mk : W T → W _aux_0 → T`.
         let mut input = Input::new(NonZeroUsize::MIN);
         pc(&mut input, "W", &[]);
@@ -1975,6 +2007,66 @@ mod group_order_tests {
             .and_then(|()| input.flush())
             .unwrap();
         rp
+    }
+
+    /// Rose.{u} contains Box.{max u 0} (Rose.{u} α). The Prop block forces
+    /// the zero-rank check to specialize Rose's template and find that same key.
+    #[test]
+    fn zero_rank_specializes_nested_templates_at_identity_levels() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let prop = input.t.node(Node::Sort(0));
+        let ty = input.t.node(Node::pi(prop, prop));
+        let u = input.env.name("u");
+        let lu = input.t.level(Univ::Param(u));
+        let raw = input.t.level(Univ::Max(lu, 0));
+        let alpha = input.t.node(Node::Bound(0));
+        let arg = input.t.node(Node::Bound(1));
+        let declare = |input: &mut Input, name, params, fields, ity, cty| {
+            let mk = input.env.str_name(name, "mk");
+            input.declare(Declaration::Inductive(InductiveBlock {
+                params,
+                types: vec![Inductive {
+                    signature: Signature { name, params: vec![u], ty: ity },
+                    indices: 0,
+                    constructors: vec![Constructor {
+                        signature: Signature { name: mk, params: vec![u], ty: cty },
+                        fields,
+                        unsafe_: false,
+                    }],
+                    unsafe_: false,
+                    is_impredicative: false,
+                    is_k: false,
+                    has_projections: false,
+                    has_eta: false,
+                    has_large_elim: false,
+                }],
+            })).unwrap();
+            input.flush().unwrap();
+        };
+        let box_name = input.env.name("Box");
+        let result = applied(&mut input, "Box", &[lu], arg);
+        let body = input.t.node(Node::pi(alpha, result));
+        let ctor = input.t.node(Node::pi(prop, body));
+        declare(&mut input, box_name, 1, 1, ty, ctor);
+
+        let rose = input.env.name("Rose");
+        let result = applied(&mut input, "Rose", &[lu], arg);
+        let child = applied(&mut input, "Rose", &[lu], alpha);
+        let field = applied(&mut input, "Box", &[raw], child);
+        let body = input.t.node(Node::pi(field, result));
+        let ctor = input.t.node(Node::pi(prop, body));
+        declare(&mut input, rose, 1, 1, ty, ctor);
+
+        // Only the raw key is present. Simplifying during template lookup
+        // would miss it, and simplifying during discovery would add a third group.
+        let tree = input.env.name("Tree");
+        let t = input.t.constant(tree, &[lu]);
+        let rose_t = applied(&mut input, "Rose", &[lu], t);
+        let direct = applied(&mut input, "Box", &[raw], rose_t);
+        let tail = input.t.node(Node::pi(direct, t));
+        let ctor = input.t.node(Node::pi(rose_t, tail));
+        declare(&mut input, tree, 0, 2, prop, ctor);
+        assert!(matches!(input.env.get(tree).unwrap().kind, Kind::Inductive { nested: 2, .. }));
     }
 
     // The two tests below cover acceptance (both ordinary and nested containers inside
