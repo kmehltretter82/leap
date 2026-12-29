@@ -6156,9 +6156,10 @@ pub(super) fn is_instance_in_env<C: Core>(
         if stack.is_scalar() {
             return Ok(false);
         }
-        let instance_names = stack
-            .field(0)
-            .field(0)
+        let inst_th = stack.field(0).field(0).to_owned();
+        let inst = lean_rt::prims::sys::thunk_force(rt, inst_th.borrow())?;
+        let instance_names = inst
+            .borrow()
             .field(1)
             .downcast::<lean::DeclKeyedMap<lean::Name, lean::MetaInstanceEntry>>()
             .map_err(Trap)?;
@@ -15980,7 +15981,7 @@ fn branch_module_uses<C: Core>(rt: &mut Rt<H<C>>, env: Env<'_>, ext: Ref<'_>, mo
         // Neither instance is read.
         let instance = Obj::scalar(0);
         let none = lean_rt::calls::phm_empty(rt, Erased, Erased, instance.borrow(), instance.borrow())?;
-        let mut state = Obj::ctor(0, [Obj::scalar(0), none.erase()], 0);
+        let mut state = Obj::ctor(0, [Obj::scalar(0), lean_rt::prims::sys::thunk_pure_obj(rt, none.erase())], 0);
         for (_, entry) in entries.into_iter().rev() {
             state = rt.apply_obj(descr.ref_handle().field(3).to_owned(), [state, entry])?;
         }
