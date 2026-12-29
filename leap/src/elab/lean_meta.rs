@@ -9454,28 +9454,18 @@ impl<C: Core> Elab<C> {
         lsp_server::handle_inlay_hints(&mut meta.rt, doc, init_params, state, params_json, is_complete)
     }
 
-    pub(crate) fn lean_meta_lsp_collect_snap_refs(
-        &mut self,
-        file_map: Ref<'_>,
-        snap: Ref<'_>,
-    ) -> Result<lean_rt::obj::Obj, String> {
+    pub(crate) fn lean_meta_lsp_encode_snap_refs(&mut self, file_map: Ref<'_>, snap: Ref<'_>) -> Result<String, String> {
         let Some(mut meta) = Meta::enter(self) else {
             return Err("meta layer unavailable".into());
         };
-        lsp_server::collect_snap_refs(&mut meta.rt, file_map, snap)
+        lsp_server::encode_snap_refs(&mut meta.rt, file_map, snap)
     }
 
-    pub(crate) fn lean_meta_lsp_encode_module_refs(
-        &mut self,
-        version: i64,
-        mod_name: &str,
-        header: Ref<'_>,
-        parts: &[Ref<'_>],
-    ) -> Result<String, String> {
+    pub(crate) fn lean_meta_lsp_encode_direct_imports(&mut self, header: Ref<'_>) -> Result<String, String> {
         let Some(mut meta) = Meta::enter(self) else {
             return Err("meta layer unavailable".into());
         };
-        lsp_server::encode_module_refs(&mut meta.rt, version, mod_name, header, parts)
+        lsp_server::encode_direct_imports(&mut meta.rt, header)
     }
 
     /// Freeze native trees and keep async proof bodies behind their holes in `info.lazy`.

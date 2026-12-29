@@ -89,9 +89,9 @@ pub(crate) enum CooperativeAction {
 /// Result of one resumable step of background `$/leap/moduleRefs` collection.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ModuleRefsStep {
-    /// Collected references for one snapshot; more snapshots or final encoding remain.
+    /// Encoded the references of one snapshot; more snapshots or the message remain.
     Pending,
-    /// All snapshots collected and encoded into the `$/leap/moduleRefs` JSON payload.
+    /// The `$/leap/moduleRefs` JSON payload of all snapshots.
     Ready(String),
 }
 
@@ -170,8 +170,9 @@ struct CommandSnapshot {
     snap_input: Option<lean_meta::EditorInput>,
     /// Prebuilt `LeapServer.PreparedCmdSnap` cached across incremental `ensure_document` calls.
     prepared_snap: Option<lean_rt::obj::Obj>,
-    /// Cached `(Lsp.ModuleRefs × Server.Decls)` extracted from `snap_input` for incremental `step_module_refs`.
-    cached_refs: Option<lean_rt::obj::Obj>,
+    /// The command's entry of the `parts` of `$/leap/moduleRefs`, encoded once: the message for a long file is then only
+    /// put together after an edit, and the next edit doesn't wait for it.
+    cached_refs: Option<String>,
     /// Cached raw semantic tokens (`LeanSemanticToken`s) extracted from `snap_input` for
     /// incremental `semanticTokens/full` and `semanticTokens/range`; cleared wherever the
     /// snapshot's syntax or info trees change (same sites as `cached_refs`).
@@ -3120,14 +3121,14 @@ impl LspSession {
 
     /// Advance background `$/leap/moduleRefs` collection by at most one uncached snapshot so
     /// interactive requests and edits can preempt between snapshots; once every snapshot is cached,
-    /// encode and return the notification JSON for `version`.
+    /// put together and return the notification JSON for `version`.
     pub(crate) fn step_module_refs(&mut self, version: i64) -> Result<ModuleRefsStep, String> {
         let fm = self.lean_file_map.clone().ok_or_else(|| "fileMap unavailable".to_owned())?;
         for i in 0..self.snapshots.len() {
             if self.snapshots[i].cached_refs.is_none()
                 && let Some(snap) = self.snapshots[i].input(&mut self.cx.e)
             {
-                let refs = self.cx.e.lean_meta_lsp_collect_snap_refs(fm.borrow(), snap.borrow())?;
+                let refs = self.cx.e.lean_meta_lsp_encode_snap_refs(fm.borrow(), snap.borrow())?;
                 self.snapshots[i].cached_refs = Some(refs);
                 return Ok(ModuleRefsStep::Pending);
             }
@@ -3137,16 +3138,13 @@ impl LspSession {
             .first_mut()
             .and_then(|s| s.input(&mut self.cx.e))
             .ok_or_else(|| "header snapshot unavailable".to_owned())?;
-        let cached: Vec<lean_rt::obj::Obj> = self
-            .snapshots
-            .iter()
-            .filter_map(|s| s.cached_refs.clone())
-            .collect();
-        let part_refs: Vec<lean_rt::obj::Ref<'_>> = cached.iter().map(|o| o.borrow()).collect();
-        self.cx
-            .e
-            .lean_meta_lsp_encode_module_refs(version, &self.module_name, header.borrow(), &part_refs)
-            .map(ModuleRefsStep::Ready)
+        let imports = self.cx.e.lean_meta_lsp_encode_direct_imports(header.borrow())?;
+        let module = serde_json::Value::from(self.module_name.as_str());
+        let parts: Vec<&str> = self.snapshots.iter().filter_map(|s| s.cached_refs.as_deref()).collect();
+        Ok(ModuleRefsStep::Ready(format!(
+            r#"{{"version":{version},"module":{module},"isSetupFailure":false,"directImports":{imports},"parts":[{}]}}"#,
+            parts.join(",")
+        )))
     }
 
     pub(crate) fn dispatch_request(

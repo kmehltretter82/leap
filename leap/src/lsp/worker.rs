@@ -476,10 +476,8 @@ impl WorkerIo {
     }
 
     fn emit_module_refs_json(&self, json_str: &str) -> io::Result<()> {
-        if let Ok(val) = serde_json::from_str::<Value>(json_str) {
-            return self.write_msg(&Message::notification("$/leap/moduleRefs", val));
-        }
-        Ok(())
+        let mut guard = self.out.lock().expect("stdout lock");
+        jsonrpc::write_raw_notification(&mut *guard, "$/leap/moduleRefs", json_str)
     }
 
     fn emit_module_refs_failure(&self, version: i64, module: &str) -> io::Result<()> {
@@ -490,8 +488,7 @@ impl WorkerIo {
                 "module": module,
                 "isSetupFailure": true,
                 "directImports": [],
-                "references": [],
-                "decls": {}
+                "parts": []
             }),
         ))
     }
@@ -2354,8 +2351,7 @@ mod tests {
                         "module": "Test",
                         "isSetupFailure": false,
                         "directImports": [],
-                        "references": [],
-                        "decls": {}
+                        "parts": []
                     })
                     .to_string(),
                 ))
@@ -2684,7 +2680,7 @@ mod tests {
         fn kernel_failure(&self) -> Option<&str> { None }
         fn save_learned(&self) {}
         fn step_module_refs(&mut self, _version: i64) -> Result<ModuleRefsStep, String> {
-            Ok(ModuleRefsStep::Ready(json!({"version": 0, "module": "Test", "isSetupFailure": false, "directImports": [], "references": [], "decls": {}}).to_string()))
+            Ok(ModuleRefsStep::Ready(json!({"version": 0, "module": "Test", "isSetupFailure": false, "directImports": [], "parts": []}).to_string()))
         }
         fn add_sticky_diagnostic(&mut self, _msg: String) {}
         fn rpc_keep_alive(&mut self, _params_json: &str) -> Result<(), String> { Ok(()) }
