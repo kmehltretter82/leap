@@ -58,7 +58,7 @@ impl LocalDeclaration {
 
 /// Lean 4.35's `Lean.Kernel.Exception`. The returning `Input` supplies the
 /// environment; expressions and names use that input's public storage handles.
-/// Binders are the source binder nodes; the kernel keeps no binder names.
+/// Binders refer to the annotated source nodes.
 #[derive(Clone, Debug)]
 pub enum KernelException {
     UnknownConstant {

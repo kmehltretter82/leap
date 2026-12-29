@@ -46,6 +46,49 @@ mod tests {
         }
     }
 
+    /// Lean's kernelHaveNondep example. Only a visible local can make
+    /// Eq.refl 0 an argument of type x = 0.
+    #[test]
+    fn have_refl_checks_the_variable_and_retains_the_dependent_result() {
+        use crate::error::KernelException;
+        use std::sync::Arc;
+        let mut i = Input::new(NonZeroUsize::MIN);
+        i.read(crate::fixtures::text!("verification/counterexamples/string-ordinary").as_bytes(), None).unwrap();
+        let name = i.env.name("testHave");
+        let x = i.env.name("x");
+        let one = i.t.succ(0);
+        let nat = i.t.constant(i.env.name("Nat"), &[]);
+        let eq = i.t.constant(i.env.name("Eq"), &[one]);
+        let refl = i.t.constant(i.env.name("Eq.refl"), &[one]);
+        let zero = i.node(Node::Nat(Arc::new(0u32.into())));
+        let var = i.node(Node::Bound(0));
+        let ty = i.t.apps(eq, &[nat, zero, zero]);
+        let eq_x_zero = i.t.apps(eq, &[nat, var, zero]);
+        let eq_x_x = i.t.apps(eq, &[nat, var, var]);
+        let id = i.node(Node::lam(eq_x_zero, var));
+        let refl_zero = i.t.apps(refl, &[nat, zero]);
+        let refl_x = i.t.apps(refl, &[nat, var]);
+        let needs_value = i.t.app(id, refl_zero);
+        let visible = i.node(Node::Let(nat, zero, needs_value, x, false));
+        let hidden = i.node(Node::Let(nat, zero, needs_value, x, true));
+        let good = i.node(Node::Let(nat, zero, refl_x, x, true));
+        let expected = i.node(Node::Let(nat, zero, eq_x_x, x, true));
+        assert_eq!(i.infer_under(vec![], good, 0).unwrap(), expected);
+        // The inner have must stay rigid when checked together with the outer one.
+        let nested = i.node(Node::Let(nat, zero, hidden, x, true));
+        for value in [visible, hidden, nested, good] {
+            let cp = i.checkpoint().unwrap();
+            i.declare(Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value }).unwrap();
+            let result = i.flush();
+            if value == hidden || value == nested {
+                assert!(matches!(result.unwrap_err().exception(), KernelException::AppTypeMismatch { .. }));
+            } else {
+                result.unwrap();
+            }
+            i.rollback(cp).unwrap();
+        }
+    }
+
     #[test]
     fn inferred_have_closes_dependent_types_and_lowers_dead_binders() {
         let mut i = Input::new(NonZeroUsize::MIN);

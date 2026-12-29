@@ -1549,6 +1549,38 @@ fn value_fingerprints_are_forgotten_on_rollback() {
 }
 
 #[test]
+fn theorem_identity_distinguishes_have_but_ignores_binder_labels() {
+    for module in [false, true] {
+        let mut i = input();
+        if module {
+            i.name_native_module(0, "M").unwrap();
+            let _cp = i.checkpoint().unwrap();
+            i.enter_module(0, "M", &[]).unwrap();
+        }
+        let name = i.env.name("proof");
+        let x = i.env.name("x");
+        let y = i.env.name("y");
+        let prop = i.t.node(Node::Sort(0));
+        let b0 = i.t.node(Node::Bound(0));
+        let b1 = i.t.node(Node::Bound(1));
+        let implication = i.t.node(Node::pi(b0, b1));
+        let ty = i.t.node(Node::pi(prop, implication));
+        for (label, nd) in [(x, false), (y, false), (y, true)] {
+            let body = i.t.node(Node::Let(b1, b0, b0, label, nd));
+            let inner = i.t.node(Node::lam(b0, body));
+            let value = i.t.node(Node::lam(prop, inner));
+            let result = i.declare(Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value });
+            if nd {
+                assert!(result.unwrap_err().to_string().contains("conflicting duplicate"));
+            } else {
+                result.unwrap();
+                i.flush().unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn typed_theorems_redeclare_by_body_outside_modules() {
     check_theorem_redeclaration(&mut input());
 }

@@ -326,7 +326,7 @@ fn same_term(t: &Terms, a: Expr, b: Expr, seen: &mut FxHashSet<(Expr, Expr)>) ->
         | (crate::term::NodeView::Pi(x, y, ..), crate::term::NodeView::Pi(u, v, ..)) => {
             same_term(t, x, u, seen) && same_term(t, y, v, seen)
         }
-        (crate::term::NodeView::Let(x, y, z, ..), crate::term::NodeView::Let(u, v, w, ..)) => {
+        (crate::term::NodeView::Let(x, y, z, _, nd), crate::term::NodeView::Let(u, v, w, _, other)) if nd == other => {
             same_term(t, x, u, seen) && same_term(t, y, v, seen) && same_term(t, z, w, seen)
         }
         (crate::term::NodeView::Proj(n, i, x), crate::term::NodeView::Proj(m, j, y)) => {
@@ -3213,8 +3213,8 @@ impl Nested {
                 self.replace(input, a)?,
                 self.replace(input, b)?,
                 self.replace(input, c)?,
-                    name, info,
-                ),
+                name, info,
+            ),
             crate::term::NodeView::Proj(n, i, a) => Node::Proj(n, i, self.replace(input, a)?),
             _ => input.t.unpack(e),
         };
@@ -3459,19 +3459,19 @@ impl Nested {
             crate::term::NodeView::Pi(a, b, name, info) => Node::Pi(
                 self.restore(input, a, recmap)?,
                 self.restore(input, b, recmap)?,
-                    name, info,
-                ),
+                name, info,
+            ),
             crate::term::NodeView::Lam(a, b, name, info) => Node::Lam(
                 self.restore(input, a, recmap)?,
                 self.restore(input, b, recmap)?,
-                    name, info,
-                ),
+                name, info,
+            ),
             crate::term::NodeView::Let(a, b, c, name, info) => Node::Let(
                 self.restore(input, a, recmap)?,
                 self.restore(input, b, recmap)?,
                 self.restore(input, c, recmap)?,
-                    name, info,
-                ),
+                name, info,
+            ),
             crate::term::NodeView::Proj(n, i, a) => Node::Proj(n, i, self.restore(input, a, recmap)?),
             _ => input.t.unpack(e),
         };

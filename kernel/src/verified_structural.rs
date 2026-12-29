@@ -9,7 +9,7 @@ pub(crate) fn same(storage: &Storage, a: u32, b: u32) -> bool {
         (NodeView::App(x, y), NodeView::App(u, v))
         | (NodeView::Lam(x, y, ..), NodeView::Lam(u, v, ..))
         | (NodeView::Pi(x, y, ..), NodeView::Pi(u, v, ..)) => same(storage, x, u) && same(storage, y, v),
-        (NodeView::Let(x, y, z, ..), NodeView::Let(u, v, w, ..)) => {
+        (NodeView::Let(x, y, z, _, nd), NodeView::Let(u, v, w, _, other)) if nd == other => {
             same(storage, x, u) && same(storage, y, v) && same(storage, z, w)
         }
         (NodeView::Proj(n, i, x), NodeView::Proj(m, j, y)) => n == m && i == j && same(storage, x, y),

@@ -122,13 +122,14 @@ mod tests {
             (Node::Let(prop, b0, b1, 1, false), Node::Let(prop, b0, b1, 1, true)),
             (Node::Let(prop, b0, b1, 1, true), Node::Let(prop, b0, b1, 2, true)),
         ] {
+            let same = !matches!((&a, &b), (Node::Let(_, _, _, _, x), Node::Let(_, _, _, _, y)) if x != y);
             let a = t.node(a);
             let b = t.node(b);
             let x = t.subst(a, prop);
             let y = t.subst(b, prop);
             for (u, v) in [(a, b), (x, y)] {
                 assert_ne!(u, v);
-                assert!(t.same_structure(u, v));
+                assert_eq!(t.same_structure(u, v), same);
                 assert!(t.same_prefix(u, v));
                 assert!(!t.same_nested_key(u, v));
                 assert!(!t.same_nested_key(v, u));

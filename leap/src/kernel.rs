@@ -56,7 +56,6 @@ impl ExprPages {
     fn remove(&mut self, off: usize) {
         self.0[off >> 10].as_mut().unwrap()[off & 1023] = Self::EMPTY;
     }
-
 }
 
 /// Split base and persisted segments so persisted IDs never allocate an 8 MiB gap table.
@@ -1478,7 +1477,7 @@ impl crate::meta::Meta {
         result
     }
 
-    /// Restore the binder annotations the kernel erases, using the elaborated signatures in
+    /// Name the generated recursor binders using the elaborated signatures in
     /// the current environment, including the original families underlying nested recursors.
     pub(crate) fn name_inductive_recursors(&mut self, checked: &mut [Const]) -> Result<(), String> {
         let start = checked.iter().position(|c| matches!(c.kind, Kind::Rec { .. })).expect("inductive recursor");

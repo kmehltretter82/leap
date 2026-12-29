@@ -6521,14 +6521,7 @@ impl<'a> Engine<'a> {
                 let let_ty = if check {
                     let tv = self.check_let_value(env, e, ty, value)?;
                     if p.binder_info() != 0 {
-                        // A have checks like a beta redex, with the value checked first.
-                        let bt = match self.under(tv, |en, x| {
-                            let inner = en.extend(env, x);
-                            en.infer(true, inner, body)
-                        }) {
-                            Ok(bt) => bt,
-                            Err(Fail) => return Err(self.source_binder(e)),
-                        };
+                        let bt = self.check_have_body(env, e, tv, body)?;
                         if self.closed(bt) {
                             return Ok(bt);
                         }
@@ -6563,6 +6556,29 @@ impl<'a> Engine<'a> {
                 }
             }
             _ => unreachable!("infer_compound of a leaf"),
+        }
+    }
+
+    /// Check consecutive haves under fresh variables. Only the outermost
+    /// caller instantiates the result, so an open type does not cause a
+    /// separate inference-only traversal of every suffix.
+    fn check_have_body(&mut self, env: EnvId, e: Expr, tv: V, body: Expr) -> Result<V> {
+        let checked = self.under(tv, |en, x| {
+            let inner = en.extend(env, x);
+            let p = en.view().packed(body);
+            if p.kind() != PackedKind::Let || p.binder_info() == 0 {
+                return en.infer(true, inner, body);
+            }
+            en.heartbeat()?;
+            en.guarded(|en| {
+                let [value, rest] = en.view().extra(p.extra_index());
+                let ty = en.check_let_value(inner, body, p.unary(), value)?;
+                en.check_have_body(inner, body, ty, rest)
+            })
+        });
+        match checked {
+            Ok(bt) => Ok(bt),
+            Err(Fail) => Err(self.source_binder(e)),
         }
     }
 

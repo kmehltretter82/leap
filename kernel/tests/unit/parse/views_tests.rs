@@ -2213,6 +2213,13 @@ fn theorem_pair_walk_preserves_exact_payloads_and_rejects_cycles() {
         y = input.t.import_node_with_hints(Node::App(y, y), false);
     }
     assert_eq!(compare(input, x, y), (true, 81));
+    let visible = input.t.node(Node::Let(x, x, x, a, false));
+    let renamed = input.t.node(Node::Let(y, y, y, c, false));
+    let hidden = input.t.node(Node::Let(y, y, y, c, true));
+    for (other, expected) in [(renamed, true), (hidden, false)] {
+        assert_eq!(compare(input, visible, other).0, expected);
+        assert_eq!(crate::declaration::same_replay_type(&input.t, visible, other), expected);
+    }
     let bytes = |last| Node::ByteArray(Arc::new(vec![0, 255, last]));
     let x = input.t.import_node_with_hints(bytes(1), false);
     let y = input.t.import_node_with_hints(bytes(1), false);

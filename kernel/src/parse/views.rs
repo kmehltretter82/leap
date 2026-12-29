@@ -668,7 +668,7 @@ impl TheoremPairs {
                 work.push(Expression(y, v));
                 work.push(Expression(x, u));
             }
-            (NodeView::Let(x, y, z, ..), NodeView::Let(u, v, w, ..)) => {
+            (NodeView::Let(x, y, z, _, nd), NodeView::Let(u, v, w, _, other)) if nd == other => {
                 work.push(Expression(z, w));
                 work.push(Expression(y, v));
                 work.push(Expression(x, u));
