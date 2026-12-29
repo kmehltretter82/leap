@@ -2907,6 +2907,7 @@ pub fn resolve_workspace(
                 allow_non_modules: lib.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: lib.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
+                plugins: Vec::new(),
                 elab_only_default: lib.elab_only_default,
                 native: make_native_spec(pkg, eff_bt, &lib.lean, &lib.custom_native_facet),
             });
@@ -2986,6 +2987,7 @@ pub fn resolve_workspace(
                 allow_non_modules: exe.lean.allow_non_modules || pkg.lean.allow_non_modules,
                 requires_module_system: exe.lean.requires_module_system || pkg.lean.requires_module_system,
                 has_natives,
+                plugins: Vec::new(),
                 exe_inputs: has_module_inputs,
                 native: root_native,
             };

@@ -131,9 +131,10 @@ pub enum Instr {
 #[derive(Clone)]
 pub enum Term {
     /// The inductive type cased on (from an alternative's constructor; else the IR's type name, which the impure phase
-    /// can leave as `obj` or `tobj`), the scrutinee and its type, and the alternatives: a constructor index (and
-    /// whether the constructor has no fields, so that its value is a scalar) or the default.
-    Case(Obj<lean::Name>, u32, Ty, Vec<(Option<u32>, bool, Block)>),
+    /// can leave as `obj` or `tobj`), the scrutinee and its type, and the alternatives: a constructor index (or `None`
+    /// for the default), the object-field count when the constructor is heap-allocated (`None` for a scalar constructor
+    /// or the default), and the arm's block.
+    Case(Obj<lean::Name>, u32, Ty, Vec<(Option<u32>, Option<u32>, Block)>),
     Ret(Arg),
     Jmp(u32, Vec<Arg>),
     Unreachable,
@@ -882,10 +883,15 @@ impl<R: Resolve> Dec<'_, R> {
                                     tid = pre;
                                     if implemented && let Some((pre, _)) = prefix(tid) { tid = pre; }
                                 }
-                                let scalar = [info.size(), info.usize(), info.ssize()].into_iter().all(|k| idx(k) == 0);
-                                alts.push((Some(idx(info.cidx())), scalar, self.block(c.b())));
+                                let objs = idx(info.size());
+                                let heap_objs = if objs == 0 && idx(info.usize()) == 0 && idx(info.ssize()) == 0 {
+                                    None
+                                } else {
+                                    Some(objs)
+                                };
+                                alts.push((Some(idx(info.cidx())), heap_objs, self.block(c.b())));
                             }
-                            IrAltView::Default(d) => alts.push((None, false, self.block(d.b()))),
+                            IrAltView::Default(d) => alts.push((None, None, self.block(d.b()))),
                         }
                     }
                     break Term::Case(tid.to_owned(), v, ty, alts);

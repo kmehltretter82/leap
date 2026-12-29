@@ -433,12 +433,12 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
         if opts.no_build {
             let (native_rows, verified_natives) = ws.available_natives(&dep_plan);
             let native_keys = dep_plan.native_fingerprints(&native_rows, &verified_natives);
-            if !ws_imports_up_to_date(&ws, &dep_plan, &trans_ws_set, &verified_natives, &native_keys, true, true) {
+            if !ws_imports_up_to_date(&ws, &dep_plan, &trans_ws_set, &verified_natives, &native_keys, true, false) {
                 return NO_BUILD_CODE;
             }
         } else {
             ws.allow(ProjectWork::Jobs);
-            if ws.build_with_exes(&mut dep_plan, &direct_ws_imports, cfg, true, false) {
+            if ws.build_into_set(&mut dep_plan, &direct_ws_imports, cfg) {
                 eprint!("Failed to build module dependencies.\n");
                 return 1;
             }
@@ -743,7 +743,7 @@ fn resolve_lean_path_fallback_oleans(
 }
 
 /// `bin/lean --setup <setup.json> [--load-dynlib ...] [--plugin ...] [--stdin] [--json] [-D ...] [file]`.
-pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&StdinSource>, cwd: &Path) -> i32 {
+pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, lake_env: &[(String, Option<String>)], stdin_src: Option<&StdinSource>, cwd: &Path) -> i32 {
     if !args.plugins.is_empty() {
         eprintln!(
             "error: `--plugin` ({}) is not supported by leap (leap compiles precompiled Lean modules against its own runtime)",
@@ -859,7 +859,7 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
         .chain(ordered_extra.iter().map(|(n, _)| n.as_str()))
         .collect();
     let fallback_modules = if imports.iter().any(|imp| !available.contains(imp.module.as_str())) {
-        let search_path = super::plan_olean_search_path(None, None);
+        let search_path = super::olean_search_path(Some(lake_env), None);
         match resolve_lean_path_fallback_oleans(&imports, &available, &search_path) {
             Ok(mods) => mods,
             Err(FallbackError::Missing(missing)) => {
@@ -886,9 +886,19 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
         .chain(fallback_modules.iter().map(|m| m.name.as_str()))
         .collect();
 
+    let root_dir_abs = args.root_dir.as_deref().map(|r| {
+        std::path::absolute(Path::new(r)).unwrap_or_else(|e| fail(&format!("{r}: {e}")))
+    });
+    let emit_c_abs = args.emit_c.as_deref().map(|p| {
+        std::path::absolute(Path::new(p)).unwrap_or_else(|e| fail(&format!("{p}: {e}")))
+    });
+    let emit_ilean_abs = args.emit_ilean.as_deref().map(|p| {
+        std::path::absolute(Path::new(p)).unwrap_or_else(|e| fail(&format!("{p}: {e}")))
+    });
+
     let module_name = if setup.name.is_empty() {
         if is_stdin {
-            stdin_module_name(args.file.as_deref(), |n| all_available.contains(n))
+            stdin_module_name(args.file.as_deref(), root_dir_abs.as_deref(), |n| all_available.contains(n))
         } else {
             super::raw_lean_module_name(&file_lex, |n| all_available.contains(n))
         }
@@ -935,6 +945,9 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
 
     let opts = CliOptions::default();
     let mut cfg = BuildCfg::new(LogStream::Other, &opts);
+    if let Some(j) = args.threads {
+        cfg.jobs = Some((j as usize).max(1));
+    }
     cfg.replay_deps = false;
     cfg.use_ansi = false;
     cfg.output = OutputMode::RawLean;
@@ -943,6 +956,10 @@ pub(super) fn run_lean_with_setup(args: &LeanShimInvocation, stdin_src: Option<&
         include_end_pos,
         json: args.json,
         file_name_override: is_stdin.then_some(lean_name.as_str()),
+        emit_c: emit_c_abs.as_deref(),
+        emit_ilean: emit_ilean_abs.as_deref(),
+        root_dir: root_dir_abs.as_deref(),
+        env: lake_env,
     });
     super::run_standalone_plan_build(
         &effective_set_dir,

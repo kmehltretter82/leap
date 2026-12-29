@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `leap cache get` in a project that depends on Mathlib is about 1 s faster: 13.4 s instead of 14.5 s for a new project (#1408).
+- `leap cache pack` ends with an error when another process changes a module's entry while its package is packed (#1369).
+- A file or script that runs with `leap env lean` or `leap lean` sees Lake's environment variables, such as `LEAN_PATH`, as with stock's `lake env lean` and `lake lean`: in its commands and in a script's `main`. Before, a script that looked for `.olean` files through them found none (#1108, #1399, #1412).
+- `lean` no longer finds Lean's own modules when the project's build directory has a folder of their name, such as `Lake`, before them on the search path. Stock's `lean` doesn't either (#1108).
+- `leap env lean FILE` and `leap lean FILE` no longer build modules of dependencies that the file doesn't import, when the leap cache doesn't have them. In Clean, which uses two packages that the cache lacks, a first file over parts of Mathlib takes 10.6 s instead of 21.4 s. `leap lean FILE` also runs no more jobs of libraries that the file doesn't import, such as those that a library `needs` (#1403).
+- `leap env lean --run` runs a script again when a module below its imports has got another build that its imports don't see the difference of, as after an edit of a proof in a file with the module system. Before, it said that the object file of an import does not exist, and another `leap build` didn't help. When the imports have to be built again, the error now says that and names `leap build` (#1312).
+- **leap loads a library's `plugins`,** as `lake build` does: linters, attributes and options of a plugin work in the library's modules, in `leap build`, in `leap lean FILE` and in the editor, and a changed plugin rebuilds the library. Until now leap ignored plugins. **A build that passed with leap can fail now, with the lint errors that `lake build` reports too**, for example in ArkLib. A plugin has to be a Lean library or module of the workspace (`Lib:shared`, `+Module:dynlib`); for any other, leap prints a warning and builds the library without it (#1260).
+- `leap export` needs less than half the memory and is twice as fast: an export of all of ArkLib takes 6.2 GB and 1:25 minutes instead of 14.4 GB and 2:54 (#1429).
+- `leap setup-file` works right after a change that a file's imports don't see, such as one of a private definition. Before, it ended with "missing built artifact for import" in projects that use Lean's module system (#1422).
+- Functions and projections in the patterns of a `match` have info as in stock Lean: hovers and go to definition find them, and Mathlib's linters see them (#1243).
+
+## 4.37-0.17, 4.36-0.17
+
 - After an edit, `leap build` no longer loads the whole project into the kernel for a root file that only imports. The kernel checks such a file when something first needs it: a file that imports it, or an executable. That first use takes longer. Imports that clash still fail in the build itself (#987).
 - A module stays built whenever Lake would keep it, in the same checkout and, as with Lake's artifact cache, between checkouts. Before, projects that use Mathlib's linters rebuilt every module that their root file imports when a file was added to the root: Mathlib's header linter reads that file in each module. Now only the new file and the root build (#547).
 - leap still notices more than Lake: it rebuilds a module when a file that one of its commands read has changed, such as a file of `include_str`. It no longer notices, as Lake doesn't, a change of a file that only a linter read, of a listed directory, of the environment or of the checkout's path. A module's messages can then be those of an earlier build or of another checkout. `leap lean FILE` always checks for these, and `leap clean` makes the next build build all of the project's own modules again (#547).
@@ -15,6 +28,11 @@
 - `leap cache get` refuses a downloaded package in which the entry of one module names the build of another (#1332).
 - leap works in a sandbox that has a PID namespace of its own but still the outer `/proc`, as some sandboxes for agents do. Before, builds, `leap lean` and the editor's server aborted there at their start with "threads besides the main one when updating environment variables" (#1376).
 - Several leap processes in sandboxes that share `~/.cache/leap` can start at the same time. Before, two that each had a PID namespace of their own could take the same name for a temporary cache file, and both builds ended with "save dependency view: File exists" or "No such file or directory" (#1377).
+- leap no longer rejects some proofs by reflexivity that Lean accepts. Before, it could hit the recursion depth or the heartbeat limit on them, even when both sides subtracted the same number. An example that subtracts 107,100 on both sides now checks, with both limits as they were (#1322).
+- A `leap` that is started inside another one, such as under `lake env`, no longer waits forever for the other's lock in a sandbox that removes leap's environment variables or restricts `/proc/PID/fdinfo` (#1323, #1381).
+- Pretty-printing terms and syntax is faster, also inside `open … in`: a file that does little else builds in 4.1 s instead of 9.6 s (#1283, #1315, #1357).
+- `bv_decide` is as fast as in stock Lean on problems that need a large SAT certificate: two such files take 11.6 s and 6.9 s with Lean 4.37, the same as with stock. With 0.16 they took about 40% longer than stock, measured with Lean 4.36. The certificate is still checked by Lean's own proved checker (#1352, #1384).
+- Builds no longer need named (abstract) Unix sockets, which some sandboxes forbid: leap's processes talk to each other through inherited pipes and socket pairs (#1303).
 
 ## 4.37-0.16, 4.36-0.16
 

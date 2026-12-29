@@ -56,7 +56,9 @@ mod tests {
         assert_eq!(super::pid(of_child).unwrap(), child.id());
         assert_eq!(super::pid(super::own_number().unwrap()).unwrap(), std::process::id());
         assert_eq!(super::number(std::process::id()).unwrap(), super::own_number().unwrap());
-        assert_eq!(std::fs::read_to_string(format!("/proc/{of_child}/comm")).unwrap().trim(), "sleep");
+        let stat = std::fs::read_to_string(format!("/proc/{of_child}/stat")).unwrap();
+        let parent = stat.rsplit_once(") ").unwrap().1.split(' ').nth(1).unwrap();
+        assert_eq!(parent, super::own_number().unwrap().to_string());
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(super::number(child.id()).is_err());
