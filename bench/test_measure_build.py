@@ -41,5 +41,35 @@ class Fits(unittest.TestCase):
                 self.assertIn(f'is of another {crate.lstrip("0123456789")} than', why)
 
 
+class Identities(unittest.TestCase):
+    """leap/pgo/rustc, the compiler's wrapper, with a compiler that prints its arguments."""
+
+    def ran(self, manifest, *args, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            rustc = Path(tmp) / 'rustc'
+            rustc.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            rustc.chmod(0o755)
+            env = {'PATH': os.environ['PATH'], **({'CARGO_MANIFEST_DIR': manifest, 'CARGO_PKG_NAME': 'leap-elab'} if manifest else {}), **env}
+            return subprocess.run([HERE.parent / 'leap/pgo/rustc', rustc, *args], capture_output=True, text=True, env=env, check=True).stdout.splitlines()
+
+    def crate(self, metadata, kind='lib', name='leap_elab'):
+        return ['--crate-name', name, 'src/a b.rs', '--crate-type', kind, '-C', 'opt-level=3', '-C', f'metadata={metadata}', '-C', f'extra-filename=-{metadata}']
+
+    def test_leap_s_crates_have_an_identity_that_is_not_cargo_s(self):
+        given = [self.ran('/x/leap', *self.crate(m)) for m in ('one', 'two')]
+        self.assertEqual(given[0], self.crate('one')[:8] + ['metadata=leap-elab-leap_elab-lib', '-C', 'extra-filename=-one'])
+        self.assertEqual(given[0][:10], given[1][:10])
+        # The library, the program of its name, and each package's build script are crates of their own.
+        others = [self.ran('/x/leap', *self.crate('one', 'bin')), self.ran('/x/leap', *self.crate('one', 'bin', 'build_script_build')),
+                  self.ran('/x/leap/lean-rt', *self.crate('one', 'bin', 'build_script_build'), CARGO_PKG_NAME='lean-rt')]
+        self.assertEqual(len({ran[8] for ran in [given[0], *others]}), 4)
+
+    def test_everything_else_reaches_the_compiler_as_it_is(self):
+        for manifest in ('/home/x/.cargo/registry/src/index/serde-1.0.0', '/home/x/.cargo/git/checkouts/a/b'):
+            self.assertEqual(self.ran(manifest, *self.crate('one')), self.crate('one'))
+        for manifest in (None, '/x/leap'):
+            self.assertEqual(self.ran(manifest, '-vV'), ['-vV'])
+
+
 if __name__ == '__main__':
     unittest.main()
