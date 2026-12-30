@@ -29,7 +29,7 @@ pub struct Options {
 /// non-internal constant when `targets` is `None`, to `out`.
 /// A module that waits for the kernel is not in the set: it stands for its imports, `waiting` being where the workspace's
 /// builds keep them ([`super::Waits`]).
-pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[String], targets: Option<&[String]>, opts: Options, out: &mut dyn Write) -> Result<(), String> {
+pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[String], targets: Option<&[String]>, opts: Options, out: &mut dyn Write) -> Result<(), Failure> {
     let set = DependencySet::load(set_dir);
     let index: FxHashMap<&str, usize> = set.names().enumerate().map(|(k, n)| (n, k)).collect();
     // The import closure in Lean's import order: each module after its imports, in the order its header lists them,
@@ -58,7 +58,7 @@ pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[Stri
         } else if let Some(root) = name.and_then(|name| waiting.get(&name)) {
             for (import, _) in &root.imports { visit(&set, &index, index[import.as_str()], &mut seen, &mut order)?; }
         } else {
-            return Err(format!("unknown module '{m}': not built in {}", set_dir.display()));
+            return Err(Failure::Unknown(unknown(m, set_dir)));
         }
     }
     // Complete any partial dependency artifacts in batch and link them whole into the set before mapping Constants.
@@ -69,7 +69,32 @@ pub fn run(set_dir: &std::path::Path, waiting: &std::path::Path, modules: &[Stri
     let names: Vec<String> = order.iter().map(|&k| set.modules[k].header.module.clone()).collect();
     let sections = maps.iter().map(|(map, range)| section(&map[range.clone()])).collect::<Vec<_>>();
     let sources = sections.iter().map(|bytes| ConstSection::parse(bytes).map(Source::new)).collect::<Result<Vec<_>, _>>()?;
-    export(Env::new(sources, &names)?, targets, opts, out)
+    Ok(export(Env::new(sources, &names)?, targets, opts, out)?)
+}
+
+/// The error for the module `module`, which has no build.
+pub fn unknown(module: &str, set_dir: &std::path::Path) -> String { format!("unknown module '{module}': not built in {}", set_dir.display()) }
+
+/// Why there is no export.
+#[derive(Debug)]
+pub enum Failure {
+    /// The set lacks a module that is asked for.
+    Unknown(String),
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self { Failure::Other(message) }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self { match failure { Failure::Unknown(message) | Failure::Other(message) => message } }
+}
+
+/// The module that lean4export's argument `s` names, as a build names it.
+pub fn module_name(s: &str) -> Result<String, String> {
+    let mut names = crate::name::Names::new();
+    Ok(decode_name_lit(&mut names, s)?.map_or_else(|| s.to_owned(), |name| names.module_text(name)))
 }
 
 /// [`run`] over stock's environment instead of an artifact set: `dir` holds the per-module binary export of a module's
@@ -753,6 +778,14 @@ mod tests {
     use super::*;
     use crate::env::{Env as KernelEnv, LazyExpr};
     use crate::expr::BI;
+
+    /// A module keeps the quotes that its name needs, and no others.
+    #[test]
+    fn modules_are_named_as_a_build_names_them() {
+        for (written, name) in [("Top.Low", "Top.Low"), ("Top.«x-y»", "Top.«x-y»"), ("«Top».«x-y»", "Top.«x-y»"), ("Top.«A.B»", "Top.«A.B»"), ("«Top».«Low»", "Top.Low")] {
+            assert_eq!(module_name(written).unwrap(), name, "{written}");
+        }
+    }
 
     /// Export `consts` (one module) for `targets`, without the header line.
     fn export(st: &Store, consts: &[&Const], targets: &[&str]) -> Vec<String> {
