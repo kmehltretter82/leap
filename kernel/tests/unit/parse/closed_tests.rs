@@ -83,10 +83,10 @@ fn safe_definitions_must_be_closed_before_queueing() {
     let name = input.env.name("bad");
     let ty = input.t.node(Node::Sort(0));
     let var = input.t.node(Node::Bound(0));
-    let pi = input.t.node(Node::Pi(ty, ty));
+    let pi = input.t.node(Node::pi(ty, ty));
     let loose = input.t.node(Node::Bound(1));
-    let open_body = input.t.node(Node::Lam(ty, loose));
-    let identity = input.t.node(Node::Lam(ty, var));
+    let open_body = input.t.node(Node::lam(ty, loose));
+    let identity = input.t.node(Node::lam(ty, var));
     let definition = |ty, value| Declaration::Definition {
         signature: Signature { name, params: vec![], ty },
         value,

@@ -88,12 +88,14 @@ impl Equal {
                     }
                 }
                 (crate::term::NodeView::App(a, b), crate::term::NodeView::App(c, d))
-                | (crate::term::NodeView::Lam(a, b), crate::term::NodeView::Lam(c, d))
-                | (crate::term::NodeView::Pi(a, b), crate::term::NodeView::Pi(c, d)) => {
+                | (crate::term::NodeView::Lam(a, b, ..), crate::term::NodeView::Lam(c, d, ..))
+                | (crate::term::NodeView::Pi(a, b, ..), crate::term::NodeView::Pi(c, d, ..)) => {
                     todo.push((a, c));
                     todo.push((b, d));
                 }
-                (crate::term::NodeView::Let(a, b, c), crate::term::NodeView::Let(d, e, f)) => {
+                (crate::term::NodeView::Let(a, b, c, _, nd), crate::term::NodeView::Let(d, e, f, _, other))
+                    if nd == other =>
+                {
                     todo.push((a, d));
                     todo.push((b, e));
                     todo.push((c, f));
@@ -298,12 +300,12 @@ impl Fingerprints {
                 todo.push((e, true));
                 match view {
                     crate::term::NodeView::App(a, b)
-                    | crate::term::NodeView::Lam(a, b)
-                    | crate::term::NodeView::Pi(a, b) => {
+                    | crate::term::NodeView::Lam(a, b, ..)
+                    | crate::term::NodeView::Pi(a, b, ..) => {
                         todo.push((a, false));
                         todo.push((b, false));
                     }
-                    crate::term::NodeView::Let(a, b, c) => {
+                    crate::term::NodeView::Let(a, b, c, ..) => {
                         todo.push((a, false));
                         todo.push((b, false));
                         todo.push((c, false));
@@ -326,10 +328,10 @@ impl Fingerprints {
                     }
                 }
                 crate::term::NodeView::App(a, b) => absorb_wide(absorb_wide(absorb(SEED, 14), self.exprs[&a]), self.exprs[&b]),
-                crate::term::NodeView::Lam(a, b) => absorb_wide(absorb_wide(absorb(SEED, 15), self.exprs[&a]), self.exprs[&b]),
-                crate::term::NodeView::Pi(a, b) => absorb_wide(absorb_wide(absorb(SEED, 16), self.exprs[&a]), self.exprs[&b]),
-                crate::term::NodeView::Let(a, b, c) => absorb_wide(
-                    absorb_wide(absorb_wide(absorb(SEED, 17), self.exprs[&a]), self.exprs[&b]),
+                crate::term::NodeView::Lam(a, b, ..) => absorb_wide(absorb_wide(absorb(SEED, 15), self.exprs[&a]), self.exprs[&b]),
+                crate::term::NodeView::Pi(a, b, ..) => absorb_wide(absorb_wide(absorb(SEED, 16), self.exprs[&a]), self.exprs[&b]),
+                crate::term::NodeView::Let(a, b, c, _, nd) => absorb_wide(
+                    absorb_wide(absorb_wide(absorb(SEED, if nd { 22 } else { 17 }), self.exprs[&a]), self.exprs[&b]),
                     self.exprs[&c],
                 ),
                 crate::term::NodeView::Proj(n, i, a) => {

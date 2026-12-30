@@ -29,8 +29,8 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
     let string = input.env.str_name(0, "String");
     definition(&mut input, string, vec![], type1, type0);
     let of_list = input.env.str_name(string, "ofList");
-    let identity_type = input.t.node(Node::Pi(type0, type0));
-    let identity_value = input.t.node(Node::Lam(type0, bound));
+    let identity_type = input.t.node(Node::pi(type0, type0));
+    let identity_value = input.t.node(Node::lam(type0, bound));
     definition(&mut input, of_list, vec![], identity_type, identity_value);
     let list = input.env.str_name(0, "List");
     let nil = input.env.str_name(list, "nil");
@@ -39,8 +39,8 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
     let level = input.t.level(crate::term::Univ::Param(u));
     let successor = input.t.succ(level);
     let universe = input.t.node(Node::Sort(successor));
-    let nil_type = input.t.node(Node::Pi(universe, universe));
-    let nil_value = input.t.node(Node::Lam(universe, bound));
+    let nil_type = input.t.node(Node::pi(universe, universe));
+    let nil_value = input.t.node(Node::lam(universe, bound));
     definition(&mut input, nil, vec![u], nil_type, nil_value);
     definition(&mut input, cons, vec![u], type1, type0);
     let char_ = input.env.str_name(0, "Char");
@@ -50,7 +50,7 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
     let zero = input.env.str_name(nat, "zero");
     let succ = input.env.str_name(nat, "succ");
     let nat_type = input.t.constant(nat, &[]);
-    let successor_type = input.t.node(Node::Pi(nat_type, nat_type));
+    let successor_type = input.t.node(Node::pi(nat_type, nat_type));
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 0,
@@ -104,7 +104,7 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
     input.flush().unwrap();
     let literal = input.t.node(Node::Str(Arc::new(String::new())));
     let empty_type = input.t.constant(empty, &[]);
-    let negative = input.t.node(Node::Pi(literal, empty_type));
+    let negative = input.t.node(Node::pi(literal, empty_type));
     let family_name = if recursive {
         char_
     } else {
@@ -113,7 +113,7 @@ fn literal_block(recursive: bool) -> Result<(), crate::error::Error> {
     };
     let family = input.t.constant(family_name, &[]);
     let mk = input.env.str_name(family_name, "mk");
-    let constructor_type = input.t.node(Node::Pi(negative, family));
+    let constructor_type = input.t.node(Node::pi(negative, family));
     input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
         types: vec![Inductive {

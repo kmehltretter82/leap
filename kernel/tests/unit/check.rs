@@ -26,9 +26,9 @@ impl<'a> Checker<'a> {
             Node::Sort(l) => format!("Sort({:?})", self.en.t.u.levels[l as usize]),
             Node::Const(n, us) => format!("{}.{us:?}", self.en.env.names()[n as usize]),
             Node::App(f, a) => format!("({} {})", sub(f), sub(a)),
-            Node::Pi(a, b) => format!("(Pi {} {})", sub(a), sub(b)),
-            Node::Lam(a, b) => format!("(fun {} {})", sub(a), sub(b)),
-            Node::Let(a, v, b) => format!("(let {} := {}; {})", sub(a), sub(v), sub(b)),
+            Node::Pi(a, b, ..) => format!("(Pi {} {})", sub(a), sub(b)),
+            Node::Lam(a, b, ..) => format!("(fun {} {})", sub(a), sub(b)),
+            Node::Let(a, v, b, ..) => format!("(let {} := {}; {})", sub(a), sub(v), sub(b)),
             Node::Proj(n, i, a) => format!("{}.{}({})", self.en.env.names()[n as usize], i, sub(a)),
             Node::Nat(n) => n.to_string(),
             Node::ByteArray(b) => format!("ByteArray {b:?}"),
@@ -136,7 +136,7 @@ mod tests {
         let u_name = env.name("u");
         let u = t.level(Univ::Param(u_name));
         let sort_u = t.node(Node::Sort(u));
-        let family_type = t.node(Node::Pi(nat, sort_u));
+        let family_type = t.node(Node::pi(nat, sort_u));
         let family_name = env.name("P");
         env.insert(Decl {
             name: family_name,
@@ -200,8 +200,8 @@ mod tests {
             identity: None,
         })
         .unwrap();
-        let tail = t.node(Node::Pi(q, both_expr));
-        let ctor_type = t.node(Node::Pi(p, tail));
+        let tail = t.node(Node::pi(q, both_expr));
+        let ctor_type = t.node(Node::pi(p, tail));
         env.insert(Decl {
             name: ctor,
             params: vec![],
@@ -219,7 +219,7 @@ mod tests {
         let h = axiom(&mut env, "h", both_expr);
         let h = t.constant(h, &[]);
         let mut ck = Checker::new(crate::limits::Config::DEFAULT, t, &env, &crate::synthetic::Context::LIVE, crate::nbe::Store::default(), vec![]);
-        let motive_type = ck.en.t.node(Node::Pi(both_expr, type_));
+        let motive_type = ck.en.t.node(Node::pi(both_expr, type_));
         let motive = ck.local(motive_type, None, None);
         let x = ck.local(p, None, None);
         let y = ck.local(q, None, None);
@@ -256,10 +256,10 @@ mod tests {
             identity: None,
         })
         .unwrap();
-        let motive = t.node(Node::Lam(both_expr, nat));
+        let motive = t.node(Node::lam(both_expr, nat));
         let zero = t.node(Node::Nat(BigUint::zero().into()));
-        let tail = t.node(Node::Lam(q, zero));
-        let minor = t.node(Node::Lam(p, tail));
+        let tail = t.node(Node::lam(q, zero));
+        let minor = t.node(Node::lam(p, tail));
         let rf = t.constant(rec, &[]);
         let call = t.apps(rf, &[motive, minor, h]);
         let mut ck = Checker::new(crate::limits::Config::DEFAULT, t, &env, &crate::synthetic::Context::LIVE, crate::nbe::Store::default(), vec![]);
@@ -279,10 +279,10 @@ mod tests {
         let q = terms.constant(q, &[]);
         let h = axiom(&mut env, "h", p);
         let h = terms.constant(h, &[]);
-        let function_type = terms.node(Node::Pi(q, p));
+        let function_type = terms.node(Node::pi(q, p));
         let g = axiom(&mut env, "g", function_type);
         let g = terms.constant(g, &[]);
-        let lambda = terms.node(Node::Lam(p, h));
+        let lambda = terms.node(Node::lam(p, h));
         let mut checker = Checker::new(crate::limits::Config::DEFAULT, terms, &env, &crate::synthetic::Context::LIVE, crate::nbe::Store::default(), vec![]);
         checker.infer(lambda, true).unwrap();
         assert!(!checker.defeq(lambda, g).unwrap());
@@ -297,7 +297,7 @@ mod tests {
         let one = ck.en.t.succ(0);
         let ty = ck.en.t.node(Node::Sort(one));
         ck.local(ty, None, None);
-        let binder = ck.en.t.node(Node::Pi(ty, ty));
+        let binder = ck.en.t.node(Node::pi(ty, ty));
         let (locals, _) = ck.telescope(binder, |ck, _, domain, source| {
             Ok(Some(ck.local(domain, None, Some(source))))
         }).unwrap();

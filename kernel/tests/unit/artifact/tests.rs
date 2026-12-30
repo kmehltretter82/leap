@@ -432,7 +432,7 @@ fn bootstrap_unsafe_inductives_replay_as_unsafe_axioms() {
     let mk_name = producer.env.str_name(box_name, "mk");
     let rec_name = producer.env.str_name(box_name, "rec");
     let box_ty = producer.t.constant(box_name, &[]);
-    let rec_ty = producer.t.node(Node::Pi(box_ty, box_ty));
+    let rec_ty = producer.t.node(Node::pi(box_ty, box_ty));
     let rows = [
         Decl {
             name: box_name,
@@ -595,6 +595,36 @@ fn axiom(input: &mut Input, display: &str, ty: Expr) -> Name {
         })
         .unwrap();
     name
+}
+
+#[test]
+fn module_artifacts_relocate_annotated_binder_names() {
+    let mut producer = input();
+    let m = module(1, "Labels", &[]);
+    let cp = begin(&mut producer, &m);
+    let name = producer.env.name("X");
+    let one = producer.t.succ(0);
+    let ty = producer.node(Node::Sort(one));
+    let prop = producer.node(Node::Sort(0));
+    let b0 = producer.node(Node::Bound(0));
+    let id = producer.node(Node::Lam(ty, b0, name, 2));
+    let val = producer.node(Node::App(id, prop));
+    let body = producer.node(Node::Pi(b0, prop, name, 3));
+    let have = producer.node(Node::Let(ty, val, body, name, true));
+    axiom(&mut producer, "LabelTest", have);
+    let section = producer.commit_module_artifact(cp, &m, Provenance::Source).unwrap();
+    let mut replay = input();
+    replay.env.name("offset");
+    import(&mut replay, &m, &section);
+    let label = replay.env.name("X");
+    assert_ne!(name, label);
+    let d = replay.env.name("LabelTest");
+    let result = replay.env.get(replay.visible_constant(d)).unwrap().ty;
+    let Node::Let(_, v, b, x, true) = replay.get_node(result) else { panic!() };
+    assert_eq!(x, label);
+    assert!(matches!(replay.get_node(b), Node::Pi(_, _, n, 3) if n == label));
+    let Node::App(f, _) = replay.get_node(v) else { panic!() };
+    assert!(matches!(replay.get_node(f), Node::Lam(_, _, n, 2) if n == label));
 }
 
 fn foundation(input: &mut Input, module: &Module<'_>) -> Section {
@@ -1919,7 +1949,7 @@ fn a_bootstrap_image_has_its_golden_digest() {
     write_bootstrap(&replay, &file.0, &[(1, f.hash), (2, d.hash)], TOOLCHAIN).unwrap();
     let mut bytes = std::fs::read(&file.0).unwrap();
     bytes[40..48].fill(0);
-    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "42841c9edf4a037b065997f426a994011b79edd30ec2c37abb9eab86ebcca01c");
+    assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "c765b6a037589a36c8442607013dd55f6eb426e09517542b7e38ba5c28bca7d9");
 }
 
 /// The writer's layout check refuses an input with a module view entered, whatever else holds.
@@ -1963,8 +1993,8 @@ fn an_import_roots_input_declares_protected_spellings_under_copies() {
     assert_ne!(nat_key, nat);
     assert_eq!(root.visible_constant(nat), nat_key);
     let nat_ty = root.t.constant(nat_key, &[]);
-    let succ_ty = root.t.node(Node::Pi(nat_ty, nat_ty));
-    let add_ty = root.t.node(Node::Pi(nat_ty, succ_ty));
+    let succ_ty = root.t.node(Node::pi(nat_ty, nat_ty));
+    let add_ty = root.t.node(Node::pi(nat_ty, succ_ty));
     for (text, ty) in [("Nat.zero", nat_ty), ("Nat.succ", succ_ty), ("propext", prop), ("Nat.add", add_ty)] {
         let (display, key, declared) = root_axiom(&mut root, text, ty);
         declared.unwrap_or_else(|e| panic!("{text}: {e}"));
@@ -2140,7 +2170,7 @@ fn an_import_roots_inductive_blocks_are_copies() {
     let nat = root.env.name("Nat");
     let nat_key = root.declaration_name(nat);
     let former = root.t.constant(nat_key, &[]);
-    let succ_ty = root.t.node(Node::Pi(former, former));
+    let succ_ty = root.t.node(Node::pi(former, former));
     let constructors = [("zero", former, 0), ("succ", succ_ty, 1)].map(|(c, ty, fields)| {
         let display = root.env.str_name(nat, c);
         let name = root.declaration_name(display);
@@ -2284,7 +2314,7 @@ fn an_import_roots_input_over_an_image_sees_its_imports_builtins() {
 }
 
 /// Terms of the quotient tests: `Π dom, body`, bound variable `k`, an application, a constant.
-fn pi(input: &mut Input, dom: Expr, body: Expr) -> Expr { input.t.node(Node::Pi(dom, body)) }
+fn pi(input: &mut Input, dom: Expr, body: Expr) -> Expr { input.t.node(Node::pi(dom, body)) }
 fn var(input: &mut Input, k: u32) -> Expr { input.t.node(Node::Bound(k)) }
 fn apps(input: &mut Input, f: Expr, args: &[Expr]) -> Expr {
     args.iter().fold(f, |f, &a| input.t.node(Node::App(f, a)))
@@ -2785,7 +2815,7 @@ fn root_input_can_nest_its_own_copied_protected_container() {
     assert_eq!(root.env.names()[list_name as usize].as_ref(), "List._leap_copy.#1");
     assert_eq!(root.env.names()[nil_name as usize].as_ref(), "List._leap_copy.#1.nil");
     assert_eq!(root.env.names()[cons_name as usize].as_ref(), "List._leap_copy.#1.cons");
-    let list_ty = root.t.node(Node::Pi(type0, type0));
+    let list_ty = root.t.node(Node::pi(type0, type0));
     let b0 = root.t.node(Node::Bound(0));
     let b1 = root.t.node(Node::Bound(1));
     let b2 = root.t.node(Node::Bound(2));
@@ -2793,10 +2823,10 @@ fn root_input_can_nest_its_own_copied_protected_container() {
     let list_a0 = root.t.app(list_c, b0);
     let list_a1 = root.t.app(list_c, b1);
     let list_a2 = root.t.app(list_c, b2);
-    let nil_ty = root.t.node(Node::Pi(type0, list_a0));
-    let cons_inner = root.t.node(Node::Pi(list_a1, list_a2));
-    let cons_mid = root.t.node(Node::Pi(b0, cons_inner));
-    let cons_ty = root.t.node(Node::Pi(type0, cons_mid));
+    let nil_ty = root.t.node(Node::pi(type0, list_a0));
+    let cons_inner = root.t.node(Node::pi(list_a1, list_a2));
+    let cons_mid = root.t.node(Node::pi(b0, cons_inner));
+    let cons_ty = root.t.node(Node::pi(type0, cons_mid));
     root.declare(Declaration::Inductive(InductiveBlock {
         params: 1,
         types: vec![Inductive {
@@ -2816,7 +2846,7 @@ fn root_input_can_nest_its_own_copied_protected_container() {
     let node_name = root.declaration_name(node_disp);
     let tree_c = root.t.constant(tree_name, &[]);
     let list_tree = root.t.app(list_c, tree_c);
-    let node_ty = root.t.node(Node::Pi(list_tree, tree_c));
+    let node_ty = root.t.node(Node::pi(list_tree, tree_c));
     root.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
         types: vec![Inductive {
@@ -2849,13 +2879,13 @@ fn replayed_copied_container_nests_and_bootstrap_tracks_later_exact_key() {
         let val_disp = producer.env.str_name(box_disp, "val");
         let box_name = producer.declaration_name(box_disp);
         let val_name = producer.declaration_name(val_disp);
-        let box_ty = producer.t.node(Node::Pi(type0, type0));
+        let box_ty = producer.t.node(Node::pi(type0, type0));
         let b0 = producer.t.node(Node::Bound(0));
         let b1 = producer.t.node(Node::Bound(1));
         let box_c = producer.t.constant(box_name, &[]);
         let box_a1 = producer.t.app(box_c, b1);
-        let val_inner = producer.t.node(Node::Pi(b0, box_a1));
-        let val_ty = producer.t.node(Node::Pi(type0, val_inner));
+        let val_inner = producer.t.node(Node::pi(b0, box_a1));
+        let val_ty = producer.t.node(Node::pi(type0, val_inner));
         producer.declare(Declaration::Inductive(InductiveBlock {
             params: 1,
             types: vec![Inductive {
@@ -2911,7 +2941,7 @@ fn replayed_copied_container_nests_and_bootstrap_tracks_later_exact_key() {
     let box_c = replayed.t.constant(box_vis, &[]);
     let tree_c = replayed.t.constant(tree_name, &[]);
     let box_tree = replayed.t.app(box_c, tree_c);
-    let node_ty = replayed.t.node(Node::Pi(box_tree, tree_c));
+    let node_ty = replayed.t.node(Node::pi(box_tree, tree_c));
     replayed.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
         types: vec![Inductive {
@@ -3052,7 +3082,7 @@ fn concurrent_thaws_commit_what_separate_loads_commit() {
         let alias = input.visible_constant(alias);
         let mut ty = input.t.constant(alias, &[]);
         for _ in 0..i {
-            ty = input.t.node(Node::Pi(ty, ty));
+            ty = input.t.node(Node::pi(ty, ty));
         }
         let inner = input.checkpoint().unwrap();
         axiom(input, "Discarded", ty);
@@ -3149,17 +3179,17 @@ fn a_quot_has_its_primitives_from_its_own_module() {
     root.import_module_artifact(&c_module, &c.bytes, c.hash).unwrap();
 }
 
-/// Module wire v4 negative matrix for explicit inductive flags:
+/// Module wire v5 negative matrix for explicit inductive flags:
 /// - round-trip preserves disabled (`false`) and enabled (`true`) flags on an eligible 1-ctor structure;
 /// - mutating EVERY boolean byte singly to `2` on BOTH tag-3 records (`Kind::Inductive` and
 ///   `Identity::Inductive`, including retained `recursive` and `unsafe_`) is rejected at wire flag decode;
 /// - truncating the last wire flag byte on tag-3 `Identity` (with valid preceding fields) is rejected;
 /// - well-encoded (`0`/`1`) UNEQUAL `Kind::Inductive` vs `Identity::Inductive` flag pairs (each of
 ///   `recursive` and the 5 new flags singly) are rejected separately from invalid flag `2`;
-/// - off-diagonal module wire versions `2` and `3` are rejected separately from toolchain mismatch,
-///   while diagonal `4` succeeds.
+/// - off-diagonal module wire versions `2`, `3`, `4` and `6` are rejected separately from toolchain mismatch,
+///   while diagonal `5` succeeds.
 #[test]
-fn inductive_wire_v4_flags_strict_validation_and_version_matrix() {
+fn inductive_wire_v5_flags_strict_validation_and_version_matrix() {
     let mut producer = input();
     let m = module(1, "FlagWire", &[]);
     let cp = begin(&mut producer, &m);
@@ -3194,7 +3224,7 @@ fn inductive_wire_v4_flags_strict_validation_and_version_matrix() {
     producer.flush().unwrap();
     let section = producer.commit_module_artifact(cp, &m, Provenance::Source).unwrap();
 
-    // 1. Valid diagonal control (v4 -> v4) preserves all five flags including disabled false bits.
+    // 1. Valid diagonal control (v5 -> v5) preserves all five flags including disabled false bits.
     let mut consumer = input();
     import(&mut consumer, &m, &section);
     let imported = consumer.env.get(consumer.env.name_map()["BoxDisabled"]).unwrap();
@@ -3231,11 +3261,11 @@ fn inductive_wire_v4_flags_strict_validation_and_version_matrix() {
         lane.import_module_artifact(&m, bytes, hash)
     };
 
-    // 2. Off-diagonal module wire versions (2 and 3) rejected separately from toolchain mismatch.
+    // 2. Off-diagonal module wire versions (2, 3, 4 and 6) rejected separately from toolchain mismatch.
     let mlen = wire::MAGIC.len();
     assert_eq!(&section.bytes[0..mlen], wire::MAGIC);
-    assert_eq!(u32::from_le_bytes(section.bytes[mlen..mlen + 4].try_into().unwrap()), 4);
-    for bad_ver in [2u32, 3u32, 5u32] {
+    assert_eq!(u32::from_le_bytes(section.bytes[mlen..mlen + 4].try_into().unwrap()), 5);
+    for bad_ver in [2u32, 3u32, 4u32, 6u32] {
         let mut mutated = section.bytes.clone();
         mutated[mlen..mlen + 4].copy_from_slice(&bad_ver.to_le_bytes());
         let err = try_import(&mutated).unwrap_err().to_string();
@@ -3408,12 +3438,12 @@ fn matching_theorem_helpers_replay_with_reversed_keys() {
     let p = producer.t.constant(p, &[]);
     let hp = axiom(&mut producer, "hp", p);
     let hp = producer.t.constant(hp, &[]);
-    let ty = producer.t.node(Node::Pi(p, prop));
+    let ty = producer.t.node(Node::pi(p, prop));
     let d = axiom(&mut producer, "D", ty);
     let d = producer.t.constant(d, &[]);
     let var = producer.t.node(Node::Bound(0));
     let body = producer.t.app(d, var);
-    let ty = producer.t.node(Node::Pi(p, body));
+    let ty = producer.t.node(Node::pi(p, body));
     let f = axiom(&mut producer, "f", ty);
     let f = producer.t.constant(f, &[]);
     let foundation = producer.commit_module_artifact(cp, &base, Provenance::Source).unwrap();
@@ -3506,10 +3536,10 @@ fn replay_shares_exact_theorem_types_across_freeze_and_image_reload() {
         let prop = producer.t.node(Node::Sort(0));
         let p = producer.t.node(Node::Bound(0));
         let q = producer.t.node(Node::Bound(1));
-        let ty = producer.t.node(Node::Pi(p, q));
-        let ty = producer.t.node(Node::Pi(prop, ty));
-        let value = producer.t.node(Node::Lam(p, p));
-        let value = producer.t.node(Node::Lam(prop, value));
+        let ty = producer.t.node(Node::pi(p, q));
+        let ty = producer.t.node(Node::pi(prop, ty));
+        let value = producer.t.node(Node::lam(p, p));
+        let value = producer.t.node(Node::lam(prop, value));
         let name = producer.env.name("proof");
         producer.declare(Declaration::Theorem {
             signature: Signature { name, params: vec![], ty }, value,

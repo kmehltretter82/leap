@@ -77,12 +77,17 @@ pub(super) fn decode_packed_node(image: &Image, i: usize) -> PackedNode {
     }
     match node.kind() {
         PackedKind::Bound | PackedKind::Free | PackedKind::Sort => {}
-        PackedKind::App | PackedKind::Lam | PackedKind::Pi => {}
-        PackedKind::Let | PackedKind::Proj => {
-            assert!(
-                (node.extra_index() as usize) < image.records(EXTRA),
-                "extra payload index out of bounds"
-            );
+        PackedKind::App => {}
+        PackedKind::Lam | PackedKind::Pi => {
+            let pair = record(image, EXTRA, 2, node.extra_index() as usize);
+            assert!((pair[1] as usize) < image.records(NAMES), "binder name out of bounds");
+        }
+        PackedKind::Let => {
+            let pair = record(image, EXTRA, 2, node.extra_index() as usize + 1);
+            assert!((pair[0] as usize) < image.records(NAMES) && pair[1] == 0, "invalid let name");
+        }
+        PackedKind::Proj => {
+            assert!((node.extra_index() as usize) < image.records(EXTRA), "extra payload index out of bounds");
         }
         PackedKind::Const => match node.decode_const_levels() {
             ConstLevelsTag::Empty | ConstLevelsTag::Single(_) => {}

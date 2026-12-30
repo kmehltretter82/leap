@@ -47,10 +47,10 @@ fn string_shape(t: &Terms, env: &Environment, k: Known) -> Option<()> {
     let of_list = safe(env, k.string_of_list)?;
     let (list, nat, bytes) = (k.list?, k.nat?, k.byte_array?);
     let s = Syntax(t);
-    let NodeView::Pi(first, rest) = t.view_node(ctor.ty) else {
+    let NodeView::Pi(first, rest, ..) = t.view_node(ctor.ty) else {
         return None;
     };
-    let NodeView::Pi(_, result) = t.view_node(rest) else {
+    let NodeView::Pi(_, result, ..) = t.view_node(rest) else {
         return None;
     };
     // The UTF-8 verifier checks the second field's dependent proposition.
@@ -81,7 +81,7 @@ fn of_list_shape(t: &Terms, env: &Environment, of_list: &Decl) -> bool {
     let Kind::Definition { value, .. } = of_list.kind else {
         return false;
     };
-    let crate::term::NodeView::Lam(_, body) = t.view_node(value) else {
+    let crate::term::NodeView::Lam(_, body, ..) = t.view_node(value) else {
         return false;
     };
     let mut head = body;
@@ -270,7 +270,7 @@ impl Syntax<'_> {
         }
     }
     fn pi(&self, e: Expr, a: impl FnOnce(Expr) -> bool, b: impl FnOnce(Expr) -> bool) -> bool {
-        matches!(self.0.view_node(e), crate::term::NodeView::Pi(x, y) if a(x) && b(y))
+        matches!(self.0.view_node(e), crate::term::NodeView::Pi(x, y, ..) if a(x) && b(y))
     }
     fn app(&self, e: Expr, f: impl FnOnce(Expr) -> bool, a: impl FnOnce(Expr) -> bool) -> bool {
         matches!(self.0.view_node(e), crate::term::NodeView::App(x, y) if f(x) && a(y))

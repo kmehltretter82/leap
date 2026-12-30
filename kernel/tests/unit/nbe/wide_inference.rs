@@ -9,8 +9,8 @@ fn support_masks_shift_binders_and_keep_the_complete_suffix() {
     let bound = en.t.node(Node::Bound(0));
     let body = en.t.node(Node::App(first, outer));
     let body = en.t.node(Node::App(bound, body));
-    let body = en.t.node(Node::Lam(sort, body));
-    let term = en.t.node(Node::Let(sort, middle, body));
+    let body = en.t.node(Node::lam(sort, body));
+    let term = en.t.node(Node::let_(sort, middle, body));
     en.t.freeze();
     let one = en.nat(BigUint::one());
     let x = en.fresh(0, one);
@@ -188,7 +188,7 @@ fn wide_unused_capture_in_a_beta_redex() {
         let one = en.t.succ(0);
         let prop = en.t.node(Node::Sort(0));
         let ty = en.t.node(Node::Sort(one));
-        let expected = en.t.node(Node::Pi(prop, ty));
+        let expected = en.t.node(Node::pi(prop, ty));
         // In the lambda environment, slots 1..=65 are read. Slot 0
         // belongs to the beta binder and never occurs in the body.
         // With one read per domain the high carry reaches slot 0
@@ -200,12 +200,12 @@ fn wide_unused_capture_in_a_beta_redex() {
             let mut domain = en.t.node(Node::Bound(index));
             if paired && j < 64 {
                 let next = en.t.node(Node::Bound(index + 2));
-                domain = en.t.node(Node::Let(ty, domain, next));
+                domain = en.t.node(Node::let_(ty, domain, next));
             }
-            tail = en.t.node(Node::Pi(domain, tail));
+            tail = en.t.node(Node::pi(domain, tail));
         }
-        let lam = en.t.node(Node::Lam(prop, tail));
-        let head = en.t.node(Node::Lam(ty, lam));
+        let lam = en.t.node(Node::lam(prop, tail));
+        let head = en.t.node(Node::lam(ty, lam));
         let redex = en.t.node(Node::App(head, prop));
         en.t.freeze();
         let pv = en.eval(ROOT, prop).unwrap();
@@ -262,18 +262,18 @@ fn wide_let_bindings_keep_the_ordinary_depth_threshold() {
             let one = t.succ(0);
             let prop = t.node(Node::Sort(0));
             let ty = t.node(Node::Sort(one));
-            let other = t.node(Node::Pi(prop, prop));
+            let other = t.node(Node::pi(prop, prop));
             let far = t.node(Node::Bound(129));
-            let child = t.node(Node::Let(ty, prop, far));
-            let inner = t.node(Node::Let(ty, child, far));
+            let child = t.node(Node::let_(ty, prop, far));
+            let inner = t.node(Node::let_(ty, child, far));
             let zero = t.node(Node::Bound(0));
-            let warm = t.node(Node::Let(ty, inner, prop));
+            let warm = t.node(Node::let_(ty, inner, prop));
             let last = if subterm { child } else { inner };
-            let deep = (0..wrappers).fold(last, |v, _| t.node(Node::Let(ty, v, zero)));
+            let deep = (0..wrappers).fold(last, |v, _| t.node(Node::let_(ty, v, zero)));
             let mut bind = |first, last, body| {
-                let body = t.node(Node::Let(ty, last, body));
-                let body = (0..127).fold(body, |v, _| t.node(Node::Let(ty, prop, v)));
-                t.node(Node::Let(ty, first, body))
+                let body = t.node(Node::let_(ty, last, body));
+                let body = (0..127).fold(body, |v, _| t.node(Node::let_(ty, prop, v)));
+                t.node(Node::let_(ty, first, body))
             };
             let a = bind(prop, other, inner);
             let b = bind(prop, prop, warm);
@@ -281,7 +281,7 @@ fn wide_let_bindings_keep_the_ordinary_depth_threshold() {
             let deep_b = bind(prop, prop, deep);
             let mut root = deep_b;
             for x in [c, b, a] {
-                root = t.node(Node::Pi(x, root));
+                root = t.node(Node::pi(x, root));
             }
             let limits = crate::limits::with_limits(10000, 9, &RUN, crate::limits::Limits::declaring);
             let (store, result) = check_retry_axiom(t, root, limits);
@@ -334,9 +334,9 @@ fn the_binder_carry_covers_index_64_without_shifting_its_domain() {
     let domain = en.t.node(Node::Bound(3));
     let value = en.t.node(Node::Bound(8));
     let body = en.t.node(Node::App(far, domain));
-    let lam = en.t.node(Node::Lam(domain, body));
-    let pi = en.t.node(Node::Pi(domain, body));
-    let term = en.t.node(Node::Let(domain, value, body));
+    let lam = en.t.node(Node::lam(domain, body));
+    let pi = en.t.node(Node::pi(domain, body));
+    let term = en.t.node(Node::let_(domain, value, body));
     en.t.freeze();
     en.s.wide = Some(WideReads::new(&mut en.s.support));
     let common = (1 << 63) | (1 << 3) | (1 << 2);
@@ -353,8 +353,8 @@ fn a_declined_wide_key_also_marks_an_ordinary_error_for_retry() {
     let mut en = engine(&environment);
     let prop = en.t.node(Node::Sort(0));
     let far = en.t.node(Node::Bound(129));
-    let term = en.t.node(Node::Let(prop, prop, far));
-    let bad = en.t.node(Node::Let(prop, prop, prop));
+    let term = en.t.node(Node::let_(prop, prop, far));
+    let bad = en.t.node(Node::let_(prop, prop, prop));
     en.t.freeze();
     en.enable_wide_inference();
     let pv = en.eval(ROOT, prop).unwrap();

@@ -28,11 +28,11 @@ fn let_before_a_parameter_binder_is_a_parameter_count_error() {
     let family = input.str_name(0, "C");
     let constructor = input.str_name(family, "mk");
     let head = input.node(Node::Const(family, universe_args(&[])));
-    let family_type = input.node(Node::Pi(type0, type0));
+    let family_type = input.node(Node::pi(type0, type0));
     let x = input.node(Node::Bound(1));
     let result = input.node(Node::App(head, x));
-    let field = input.node(Node::Pi(type0, result));
-    let constructor_type = input.node(Node::Let(type0, nc, field));
+    let field = input.node(Node::pi(type0, result));
+    let constructor_type = input.node(Node::let_(type0, nc, field));
     let error = input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 1,

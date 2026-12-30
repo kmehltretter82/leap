@@ -364,7 +364,7 @@ fn closed_untyped_unsafe_axioms_are_accepted_but_safe_uses_in_erased_terms_are_r
             let name = i.env.str_name(0, "SafeUse");
             let ty = if erased { expr(&i, 1) } else { flagged };
             let value = if erased {
-                let f = i.t.node(Node::Lam(prop, prop));
+                let f = i.t.node(Node::lam(prop, prop));
                 i.t.app(f, flagged)
             } else {
                 prop
@@ -560,7 +560,7 @@ fn quotient_type_rejects_an_unused_numeral_without_nat_constructors() {
 
     let nat_type = input.t.constant(nat, &[]);
     let numeral = input.t.node(Node::Nat(std::sync::Arc::new(0u32.into())));
-    signature.ty = input.t.node(Node::Let(nat_type, numeral, signature.ty));
+    signature.ty = input.t.node(Node::let_(nat_type, numeral, signature.ty));
     reject_quotient_type(&mut input, signature, "quotient declaration type mismatch");
 }
 
@@ -570,7 +570,7 @@ fn quotient_type_rejects_an_unused_free_local() {
     let universe = input.t.level(Univ::Param(signature.params[0]));
     let sort = input.t.node(Node::Sort(universe));
     let local = input.t.node(Node::Free(0));
-    signature.ty = input.t.node(Node::Let(sort, local, signature.ty));
+    signature.ty = input.t.node(Node::let_(sort, local, signature.ty));
     // The closedness check at declaration entry rejects it before the quotient check.
     let message = format!("declaration has free variables '{}'", input.env.names()[signature.name as usize]);
     reject_quotient_type(&mut input, signature, &message);
@@ -610,7 +610,7 @@ fn nat_block(input: &mut Input) -> (InductiveBlock, Name, Name, Name, Expr) {
     let one = input.t.succ(0);
     let ty = input.t.node(Node::Sort(one));
     let nt = input.t.constant(n, &[]);
-    let st = input.t.node(Node::Pi(nt, nt));
+    let st = input.t.node(Node::pi(nt, nt));
     (
         InductiveBlock {
             params: 0,
@@ -640,13 +640,13 @@ fn generated_recursors_and_their_terms_survive_and_reduce() {
     ));
     let one = input.t.succ(0);
     let rec = input.t.constant(rec, &[one]);
-    let motive = input.t.node(Node::Lam(nt, nt));
+    let motive = input.t.node(Node::lam(nt, nt));
     let z = input.t.constant(z, &[]);
     let s = input.t.constant(s, &[]);
     let b = input.t.node(Node::Bound(0));
     let step = input.t.app(s, b);
-    let step = input.t.node(Node::Lam(nt, step));
-    let step = input.t.node(Node::Lam(nt, step));
+    let step = input.t.node(Node::lam(nt, step));
+    let step = input.t.node(Node::lam(nt, step));
     let major = input.t.app(s, z);
     let rec = input.t.apps(rec, &[motive, z, step, major]);
     let mut ck = Checker::new(
@@ -672,14 +672,14 @@ fn annotated_parameter_recursor_binder(canonical: bool) -> (bool, bool) {
     let u = input.env.name("u");
     let lu = input.t.level(Univ::Param(u));
     let su = input.t.node(Node::Sort(lu));
-    let gadget_ty = input.t.node(Node::Pi(su, su));
+    let gadget_ty = input.t.node(Node::pi(su, su));
     let bound0 = input.t.node(Node::Bound(0));
-    let identity = input.t.node(Node::Lam(su, bound0));
+    let identity = input.t.node(Node::lam(su, bound0));
     let value = if canonical {
         identity
     } else {
         let applied = input.t.app(identity, bound0);
-        input.t.node(Node::Lam(su, applied))
+        input.t.node(Node::lam(su, applied))
     };
     input.declare(Declaration::Definition {
         signature: sig(out, &[u], gadget_ty), value,
@@ -692,12 +692,12 @@ fn annotated_parameter_recursor_binder(canonical: bool) -> (bool, bool) {
     let ty = input.t.node(Node::Sort(one));
     let gadget = input.t.constant(out, &[two]);
     let annotated = input.t.app(gadget, ty);
-    let box_ty = input.t.node(Node::Pi(annotated, ty));
+    let box_ty = input.t.node(Node::pi(annotated, ty));
     let bound1 = input.t.node(Node::Bound(1));
     let box_const = input.t.constant(b, &[]);
     let boxed = input.t.app(box_const, bound1);
-    let field = input.t.node(Node::Pi(bound0, boxed));
-    let mk_ty = input.t.node(Node::Pi(annotated, field));
+    let field = input.t.node(Node::pi(bound0, boxed));
+    let mk_ty = input.t.node(Node::pi(annotated, field));
     let r = input.declare(Declaration::Inductive(InductiveBlock {
         params: 1,
         types: vec![ind(sig(b, &[], box_ty), vec![ctor(mk, &[], mk_ty, 1)])],
@@ -706,7 +706,7 @@ fn annotated_parameter_recursor_binder(canonical: bool) -> (bool, bool) {
         panic!("{e}");
     }
     let rec = input.env.str_name(b, "rec");
-    let crate::term::NodeView::Pi(first, _) = input.t.view_node(input.env.get(rec).unwrap().ty) else {
+    let crate::term::NodeView::Pi(first, _, ..) = input.t.view_node(input.env.get(rec).unwrap().ty) else {
         panic!("recursor type is not a Π");
     };
     (first == ty, first == annotated)
@@ -730,8 +730,8 @@ fn mutual_inductives_generate_each_recursor() {
     let ty = input.t.node(Node::Sort(one));
     let at = input.t.constant(a, &[]);
     let bt = input.t.constant(b, &[]);
-    let st = input.t.node(Node::Pi(bt, at));
-    let tt = input.t.node(Node::Pi(at, bt));
+    let st = input.t.node(Node::pi(bt, at));
+    let tt = input.t.node(Node::pi(at, bt));
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 0,
@@ -766,8 +766,8 @@ fn typed_inductives_reject_negative_occurrences_and_bad_metadata() {
                 block.types[0].constructors[1].fields = 2;
             }
             _ => {
-                let negative = input.t.node(Node::Pi(nt, nt));
-                block.types[0].constructors[1].signature.ty = input.t.node(Node::Pi(negative, nt));
+                let negative = input.t.node(Node::pi(nt, nt));
+                block.types[0].constructors[1].signature.ty = input.t.node(Node::pi(negative, nt));
             }
         }
         assert!(
@@ -804,7 +804,7 @@ fn nested_inductives_retain_auxiliary_recursors() {
     let ul = input.t.level(Univ::Param(u));
     let ul1 = input.t.succ(ul);
     let sort = input.t.node(Node::Sort(ul1));
-    let list_ty = input.t.node(Node::Pi(sort, sort));
+    let list_ty = input.t.node(Node::pi(sort, sort));
     let lf = input.t.constant(list, &[ul]);
     let b0 = input.t.node(Node::Bound(0));
     let b1 = input.t.node(Node::Bound(1));
@@ -812,10 +812,10 @@ fn nested_inductives_retain_auxiliary_recursors() {
     let l0 = input.t.app(lf, b0);
     let l1 = input.t.app(lf, b1);
     let l2 = input.t.app(lf, b2);
-    let nil_ty = input.t.node(Node::Pi(sort, l0));
-    let cons_ty = input.t.node(Node::Pi(l1, l2));
-    let cons_ty = input.t.node(Node::Pi(b0, cons_ty));
-    let cons_ty = input.t.node(Node::Pi(sort, cons_ty));
+    let nil_ty = input.t.node(Node::pi(sort, l0));
+    let cons_ty = input.t.node(Node::pi(l1, l2));
+    let cons_ty = input.t.node(Node::pi(b0, cons_ty));
+    let cons_ty = input.t.node(Node::pi(sort, cons_ty));
     input
         .declare(Declaration::Inductive(InductiveBlock {
             params: 1,
@@ -833,7 +833,7 @@ fn nested_inductives_retain_auxiliary_recursors() {
     let tree_term = input.t.constant(tree, &[]);
     let lf = input.t.constant(list, &[0]);
     let children = input.t.app(lf, tree_term);
-    let node_ty = input.t.node(Node::Pi(children, tree_term));
+    let node_ty = input.t.node(Node::pi(children, tree_term));
     let tree_info = ind(
         sig(tree, &[], sort),
         vec![ctor(node, &[], node_ty, 1)],
@@ -1062,11 +1062,11 @@ fn snapshot_duplicate_comparison_walks_unshared_terms_and_retains_erased_source(
     assert!(crate::snapshot::load_bootstrap_mapped(backing(4), &sections, TOOLCHAIN, NonZeroUsize::MIN).is_err());
     let b0 = loaded.t.node(Node::Bound(0));
     let prop = loaded.t.node(Node::Sort(0));
-    let body = loaded.t.node(Node::Lam(b0, b0));
-    let value = loaded.t.node(Node::Lam(prop, body));
+    let body = loaded.t.node(Node::lam(b0, b0));
+    let value = loaded.t.node(Node::lam(prop, body));
     let b1 = loaded.t.node(Node::Bound(1));
-    let ty = loaded.t.node(Node::Pi(b0, b1));
-    let ty = loaded.t.node(Node::Pi(prop, ty));
+    let ty = loaded.t.node(Node::pi(b0, b1));
+    let ty = loaded.t.node(Node::pi(prop, ty));
     assert_ne!(
         ty,
         expr(&i, 5),
@@ -1172,7 +1172,7 @@ fn separately_existing_types_cannot_be_redeclared_as_a_mutual_group() {
     let mut b = a.clone();
     let n = i.env.name("M");
     let nt = i.t.constant(n, &[]);
-    let st = i.t.node(Node::Pi(nt, nt));
+    let st = i.t.node(Node::pi(nt, nt));
     b.types[0].signature.name = n;
     b.types[0].constructors[0].signature.name = i.env.str_name(n, "z");
     b.types[0].constructors[0].signature.ty = nt;
@@ -1349,7 +1349,7 @@ fn quotient_lift_requires_quotient_constructor() {
         let one = input.t.succ(0);
         let type_ = input.t.node(Node::Sort(one));
         let natural_type = input.t.constant(natural, &[]);
-        let successor_type = input.t.node(Node::Pi(natural_type, natural_type));
+        let successor_type = input.t.node(Node::pi(natural_type, natural_type));
         let nat = InductiveBlock {
             params: 0,
             types: vec![ind(sig(natural, &[], type_), vec![
@@ -1510,7 +1510,7 @@ fn value_fingerprints_follow_declaration_identities() {
         let c = i.env.name("C");
         let one = i.t.succ(0);
         let sort1 = i.t.node(Node::Sort(one));
-        let pi = i.t.node(Node::Pi(sort1, prop));
+        let pi = i.t.node(Node::pi(sort1, prop));
         i.declare(Declaration::Axiom { signature: Signature { name: c, params: vec![], ty: pi }, unsafe_: false }).unwrap();
         let u = i.env.name("u");
         let level = i.t.level(Univ::Param(u));
@@ -1518,7 +1518,7 @@ fn value_fingerprints_follow_declaration_identities() {
         let constant = i.t.constant(c, &[]);
         let x = i.t.node(Node::Bound(0));
         let body = i.t.app(constant, x);
-        let value = i.t.node(Node::Lam(sort, body));
+        let value = i.t.node(Node::lam(sort, body));
         let unknown = i.env.name("D");
         let missing = i.t.constant(unknown, &[]);
         (fingerprint_of(&mut i, value).unwrap(), fingerprint_of(&mut i, missing).is_err(), fingerprint_of(&mut i, constant).unwrap())
@@ -1549,6 +1549,38 @@ fn value_fingerprints_are_forgotten_on_rollback() {
 }
 
 #[test]
+fn theorem_identity_distinguishes_have_but_ignores_binder_labels() {
+    for module in [false, true] {
+        let mut i = input();
+        if module {
+            i.name_native_module(0, "M").unwrap();
+            let _cp = i.checkpoint().unwrap();
+            i.enter_module(0, "M", &[]).unwrap();
+        }
+        let name = i.env.name("proof");
+        let x = i.env.name("x");
+        let y = i.env.name("y");
+        let prop = i.t.node(Node::Sort(0));
+        let b0 = i.t.node(Node::Bound(0));
+        let b1 = i.t.node(Node::Bound(1));
+        let implication = i.t.node(Node::pi(b0, b1));
+        let ty = i.t.node(Node::pi(prop, implication));
+        for (label, nd) in [(x, false), (y, false), (y, true)] {
+            let body = i.t.node(Node::Let(b1, b0, b0, label, nd));
+            let inner = i.t.node(Node::lam(b0, body));
+            let value = i.t.node(Node::lam(prop, inner));
+            let result = i.declare(Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value });
+            if nd {
+                assert!(result.unwrap_err().to_string().contains("conflicting duplicate"));
+            } else {
+                result.unwrap();
+                i.flush().unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn typed_theorems_redeclare_by_body_outside_modules() {
     check_theorem_redeclaration(&mut input());
 }
@@ -1567,13 +1599,13 @@ fn check_theorem_redeclaration(i: &mut Input) {
 
     let prop = i.t.node(Node::Sort(0));
     let (b0, b1) = (i.t.node(Node::Bound(0)), i.t.node(Node::Bound(1)));
-    let implication = i.t.node(Node::Pi(b0, b1));
-    let ty = i.t.node(Node::Pi(prop, implication));
-    let id = i.t.node(Node::Lam(b0, b0));
-    let value = i.t.node(Node::Lam(prop, id));
+    let implication = i.t.node(Node::pi(b0, b1));
+    let ty = i.t.node(Node::pi(prop, implication));
+    let id = i.t.node(Node::lam(b0, b0));
+    let value = i.t.node(Node::lam(prop, id));
     let applied = i.t.app(id, b0);
-    let inner = i.t.node(Node::Lam(b0, applied));
-    let other = i.t.node(Node::Lam(prop, inner));
+    let inner = i.t.node(Node::lam(b0, applied));
+    let other = i.t.node(Node::lam(prop, inner));
     let name = i.env.name("T");
     let theorem = |value| Declaration::Theorem { signature: Signature { name, params: vec![], ty }, value };
     i.declare(theorem(value)).unwrap();
@@ -1586,7 +1618,7 @@ fn check_theorem_redeclaration(i: &mut Input) {
     }
     let count = i.count;
     i.declare(theorem(value)).unwrap();
-    let copy = i.t.import_node_with_hints(Node::Lam(prop, id), false);
+    let copy = i.t.import_node_with_hints(Node::lam(prop, id), false);
     assert_ne!(copy, value);
     i.declare(theorem(copy)).unwrap();
     assert_eq!(i.count, count, "an identical proof is a no-op");
@@ -1639,7 +1671,7 @@ fn tree_over_stuck_parameter(nested: bool, applied: bool) -> (i32, String) {
     let q = input.env.name("Q");
     let q_mk = input.env.str_name(q, "mk");
     let qt = input.t.constant(q, &[]);
-    let q_ty = input.t.node(Node::Pi(ut, prop));
+    let q_ty = input.t.node(Node::pi(ut, prop));
     let q_n = input.t.app(qt, b0);
     let q_u = input.t.app(qt, u_mk);
     let mut q_ind = ind(sig(q, &[], q_ty), vec![ctor(q_mk, &[], q_u, 0)]);
@@ -1662,15 +1694,15 @@ fn tree_over_stuck_parameter(nested: bool, applied: bool) -> (i32, String) {
     let q_rec = input.t.constant(q_rec, &[three]);
     let proof = input.t.constant(q_mk, &[]);
 
-    let motive = input.t.node(Node::Lam(q_n, ty1));
-    let motive = input.t.node(Node::Lam(ut, motive));
-    let arrow = input.t.node(Node::Pi(ty, ty));
+    let motive = input.t.node(Node::lam(q_n, ty1));
+    let motive = input.t.node(Node::lam(ut, motive));
+    let arrow = input.t.node(Node::pi(ty, ty));
     let minor = arrow;
     let g_value = input.t.apps(q_rec, &[motive, minor, u_mk, b0]);
-    let g_value = input.t.node(Node::Lam(q_u, g_value));
-    let g_ty = input.t.node(Node::Pi(q_u, ty1));
+    let g_value = input.t.node(Node::lam(q_u, g_value));
+    let g_ty = input.t.node(Node::pi(q_u, ty1));
     let g = input.env.name("G");
-    let k_value = input.t.node(Node::Lam(ty, ut));
+    let k_value = input.t.node(Node::lam(ty, ut));
     let k = input.env.name("K");
     for (name, ty, value) in [(g, g_ty, g_value), (k, arrow, k_value)] {
         input
@@ -1689,8 +1721,8 @@ fn tree_over_stuck_parameter(nested: bool, applied: bool) -> (i32, String) {
     let cell_mk = input.env.str_name(cell, "mk");
     let ct = input.t.constant(cell, &[]);
     let cell_mk_ty = input.t.app(ct, b1);
-    let cell_mk_ty = input.t.node(Node::Pi(b0, cell_mk_ty));
-    let cell_mk_ty = input.t.node(Node::Pi(ty, cell_mk_ty));
+    let cell_mk_ty = input.t.node(Node::pi(b0, cell_mk_ty));
+    let cell_mk_ty = input.t.node(Node::pi(ty, cell_mk_ty));
     input
         .declare(block(1, vec![ind(sig(cell, &[], arrow), vec![ctor(cell_mk, &[], cell_mk_ty, 1)])]))
         .unwrap();
@@ -1700,23 +1732,23 @@ fn tree_over_stuck_parameter(nested: bool, applied: bool) -> (i32, String) {
     let tree_mk = input.env.str_name(tree, "mk");
     let tt = input.t.constant(tree, &[]);
     let g_q = input.t.app(g, b0);
-    let tree_ty = input.t.node(Node::Pi(ut, ty));
-    let tree_ty = input.t.node(Node::Pi(g_q, tree_ty));
-    let tree_ty = input.t.node(Node::Pi(q_u, tree_ty));
+    let tree_ty = input.t.node(Node::pi(ut, ty));
+    let tree_ty = input.t.node(Node::pi(g_q, tree_ty));
+    let tree_ty = input.t.node(Node::pi(q_u, tree_ty));
     let result = if nested {
         let own = input.t.apps(tt, &[b2, b1, b0]);
         let children = input.t.app(ct, own);
         let result = input.t.apps(tt, &[b3, b2, b1]);
-        input.t.node(Node::Pi(children, result))
+        input.t.node(Node::pi(children, result))
     } else {
         input.t.apps(tt, &[b2, b1, b0])
     };
     let third = if applied { input.t.app(b0, ut) } else { ut };
     let third = input.t.app(k, third);
     let second = input.t.app(g, proof);
-    let mk_ty = input.t.node(Node::Pi(third, result));
-    let mk_ty = input.t.node(Node::Pi(second, mk_ty));
-    let mk_ty = input.t.node(Node::Pi(q_u, mk_ty));
+    let mk_ty = input.t.node(Node::pi(third, result));
+    let mk_ty = input.t.node(Node::pi(second, mk_ty));
+    let mk_ty = input.t.node(Node::pi(q_u, mk_ty));
     let declared = input.declare(block(
         3,
         vec![ind(

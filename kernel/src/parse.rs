@@ -831,7 +831,9 @@ impl Input {
     }
     #[inline]
     pub fn node(&mut self, node: Node) -> Expr {
-        if let Node::Const(name, _) | Node::Proj(name, _, _) = node {
+        if let Node::Const(name, _) | Node::Proj(name, _, _)
+            | Node::Lam(_, _, name, _) | Node::Pi(_, _, name, _) | Node::Let(_, _, _, name, _) = node
+        {
             assert!((name as usize) < self.name_count(), "unknown name handle");
         }
         self.t.node(node)
@@ -1220,16 +1222,16 @@ impl Input {
             }
             Some(b'f') => {
                 if c.literal(b"{\"forallE\":{\"binderInfo\":").is_none()
-                    || c.binder_info().is_none()
                 {
                     return FastStep::Reject;
                 }
-                let Some((d, b)) = self.binder_fields(c) else { return FastStep::Reject; };
+                let Some(info) = c.binder_info() else { return FastStep::Reject; };
+                let Some((d, b, name)) = self.binder_fields(c) else { return FastStep::Reject; };
                 if c.literal(b",\"ie\":").is_none() {
                     return FastStep::Reject;
                 }
                 let Some(more) = next_ie.match_with_brace_eol(c) else { return FastStep::Reject; };
-                let e = self.t.import_pi(d, b);
+                let e = self.t.import_binder(false, d, b, name, info);
                 if recording_deps {
                     self.stream_memo.propagate_pair(e, d, b);
                 }
@@ -1246,15 +1248,16 @@ impl Input {
                 if c.peek(2) != Some(b'l') || c.peek(3) != Some(b'a') {
                     return FastStep::TryOther;
                 }
-                if c.literal(b",\"lam\":{\"binderInfo\":").is_none() || c.binder_info().is_none() {
+                if c.literal(b",\"lam\":{\"binderInfo\":").is_none() {
                     return FastStep::Reject;
                 }
-                let Some((d, b)) = self.binder_fields(c) else { return FastStep::Reject; };
+                let Some(info) = c.binder_info() else { return FastStep::Reject; };
+                let Some((d, b, name)) = self.binder_fields(c) else { return FastStep::Reject; };
                 if c.literal(b"}").is_none() {
                     return FastStep::Reject;
                 }
                 let Some(more) = c.end_of_line(start_len) else { return FastStep::Reject; };
-                let e = self.t.import_lam(d, b);
+                let e = self.t.import_binder(true, d, b, name, info);
                 if recording_deps {
                     self.stream_memo.propagate_pair(e, d, b);
                 }
@@ -1284,11 +1287,10 @@ impl Input {
                         c.literal(b",\"letE\":{\"body\":")?;
                         let b = self.exprs.next(c.natural()?)?;
                         c.literal(b",\"name\":")?;
-                        self.names.next(c.natural()?)?;
+                        let name = self.names.next(c.natural()?)?;
                         c.literal(b",\"nondep\":")?;
-                        if c.literal(b"false").is_none() {
-                            c.literal(b"true")?;
-                        }
+                        let nd = c.literal(b"false").is_none();
+                        if nd { c.literal(b"true")?; }
                         c.literal(b",\"type\":")?;
                         let ty = self.exprs.next(c.natural()?)?;
                         c.literal(b",\"value\":")?;
@@ -1296,7 +1298,7 @@ impl Input {
                         c.literal(b"}}")?;
                         let more = c.end_of_line(rest.len())?;
                         self.exprs.fresh(id)?;
-                        let e = self.t.import_node_with_hints(Node::Let(ty, val, b), use_hints);
+                        let e = self.t.import_node_with_hints(Node::Let(ty, val, b, name, nd), use_hints);
                         if self.recording_deps
                             && self.stream_memo.deps_ok(ty)
                             && self.stream_memo.deps_ok(val)
@@ -1476,15 +1478,15 @@ impl Input {
     /// The `,"body":…,"name":…,"type":…}` tail of a binder: its domain and
     /// body.
     #[inline(always)]
-    fn binder_fields(&self, c: &mut Exact<'_>) -> Option<(Expr, Expr)> {
+    fn binder_fields(&self, c: &mut Exact<'_>) -> Option<(Expr, Expr, Name)> {
         c.literal(b",\"body\":")?;
         let b = self.exprs.next(c.natural()?)?;
         c.literal(b",\"name\":")?;
-        self.names.next(c.natural()?)?;
+        let name = self.names.next(c.natural()?)?;
         c.literal(b",\"type\":")?;
         let d = self.exprs.next(c.natural()?)?;
         c.literal(b"}")?;
-        Some((d, b))
+        Some((d, b, name))
     }
     fn name_index(&self, i: &Index) -> Result<Name> {
         self.names
@@ -1577,21 +1579,22 @@ impl Input {
                 Node::Const(n, levels.into())
             }
             ExprRecord::App(f, a) => Node::App(self.expr_index(&f)?, self.expr_index(&a)?),
-            ExprRecord::Binder(name, lambda, d, b) => {
-                self.name_index(&name)?;
+            ExprRecord::Binder(name, lambda, d, b, info) => {
+                let name = self.name_index(&name)?;
                 let (d, b) = (self.expr_index(&d)?, self.expr_index(&b)?);
                 if lambda {
-                    Node::Lam(d, b)
+                    Node::Lam(d, b, name, info)
                 } else {
-                    Node::Pi(d, b)
+                    Node::Pi(d, b, name, info)
                 }
             }
-            ExprRecord::Let(name, t, v, b) => {
-                self.name_index(&name)?;
+            ExprRecord::Let(name, t, v, b, nd) => {
+                let name = self.name_index(&name)?;
                 Node::Let(
                     self.expr_index(&t)?,
                     self.expr_index(&v)?,
                     self.expr_index(&b)?,
+                    name, nd,
                 )
             }
             ExprRecord::Proj(n, i, e) => {
@@ -2100,8 +2103,8 @@ impl Input {
                             break;
                         }
                         crate::term::NodeView::App(a, b)
-                        | crate::term::NodeView::Pi(a, b)
-                        | crate::term::NodeView::Lam(a, b) => {
+                        | crate::term::NodeView::Pi(a, b, ..)
+                        | crate::term::NodeView::Lam(a, b, ..) => {
                             let pa = view.polymorphic_at(a);
                             let pb = view.polymorphic_at(b);
                             if pa && pb {
@@ -2115,7 +2118,7 @@ impl Input {
                                 break;
                             }
                         }
-                        crate::term::NodeView::Let(a, b, c) => {
+                        crate::term::NodeView::Let(a, b, c, ..) => {
                             if view.polymorphic_at(a) { self.param_todo.push(a); }
                             if view.polymorphic_at(b) { self.param_todo.push(b); }
                             if view.polymorphic_at(c) {
@@ -2218,12 +2221,12 @@ impl Input {
                     }
                 }
                 crate::term::NodeView::App(a, b)
-                | crate::term::NodeView::Pi(a, b)
-                | crate::term::NodeView::Lam(a, b) => {
+                | crate::term::NodeView::Pi(a, b, ..)
+                | crate::term::NodeView::Lam(a, b, ..) => {
                     if view.polymorphic_at(a) { self.param_todo.push(a); }
                     if view.polymorphic_at(b) { self.param_todo.push(b); }
                 }
-                crate::term::NodeView::Let(a, b, c) => {
+                crate::term::NodeView::Let(a, b, c, ..) => {
                     if view.polymorphic_at(a) { self.param_todo.push(a); }
                     if view.polymorphic_at(b) { self.param_todo.push(b); }
                     if view.polymorphic_at(c) { self.param_todo.push(c); }
@@ -2326,13 +2329,13 @@ impl Input {
                         }
                     }
                 }
-                crate::term::NodeView::Pi(a, b)
-                | crate::term::NodeView::Lam(a, b)
+                crate::term::NodeView::Pi(a, b, ..)
+                | crate::term::NodeView::Lam(a, b, ..)
                 | crate::term::NodeView::App(a, b) => {
                     todo.push(a);
                     todo.push(b);
                 }
-                crate::term::NodeView::Let(a, b, c) => {
+                crate::term::NodeView::Let(a, b, c, ..) => {
                     todo.push(a);
                     todo.push(b);
                     todo.push(c);
@@ -2484,8 +2487,8 @@ impl Input {
     fn check_dependencies_monotonic_loop(&mut self, todo: &mut Vec<Expr>) -> Result<()> {
         while let Some(e) = todo.pop() {
             match self.t.view_node(e) {
-                crate::term::NodeView::Pi(a, b)
-                | crate::term::NodeView::Lam(a, b)
+                crate::term::NodeView::Pi(a, b, ..)
+                | crate::term::NodeView::Lam(a, b, ..)
                 | crate::term::NodeView::App(a, b) => {
                     if !self.stream_memo.test_and_set_deps_ok(a) {
                         todo.push(a);
@@ -2494,7 +2497,7 @@ impl Input {
                         todo.push(b);
                     }
                 }
-                crate::term::NodeView::Let(a, b, c) => {
+                crate::term::NodeView::Let(a, b, c, ..) => {
                     if !self.stream_memo.test_and_set_deps_ok(a) {
                         todo.push(a);
                     }
@@ -2527,8 +2530,8 @@ impl Input {
         while let Some(e) = todo.pop() {
             let transactional = self.transaction.is_some();
             match self.t.view_node(e) {
-                crate::term::NodeView::Pi(a, b)
-                | crate::term::NodeView::Lam(a, b)
+                crate::term::NodeView::Pi(a, b, ..)
+                | crate::term::NodeView::Lam(a, b, ..)
                 | crate::term::NodeView::App(a, b) => {
                     if !self.dependencies.replace(a as usize, true) {
                         if transactional { self.dependency_undo.push(a as usize); }
@@ -2539,7 +2542,7 @@ impl Input {
                         todo.push(b);
                     }
                 }
-                crate::term::NodeView::Let(a, b, c) => {
+                crate::term::NodeView::Let(a, b, c, ..) => {
                     if !self.dependencies.replace(a as usize, true) {
                         if transactional { self.dependency_undo.push(a as usize); }
                         todo.push(a);
@@ -2636,13 +2639,13 @@ impl Input {
                 continue;
             }
             match self.t.view_node(e) {
-                crate::term::NodeView::Pi(a, b)
-                | crate::term::NodeView::Lam(a, b)
+                crate::term::NodeView::Pi(a, b, ..)
+                | crate::term::NodeView::Lam(a, b, ..)
                 | crate::term::NodeView::App(a, b) => {
                     todo.push(a);
                     todo.push(b);
                 }
-                crate::term::NodeView::Let(a, b, c) => {
+                crate::term::NodeView::Let(a, b, c, ..) => {
                     todo.push(a);
                     todo.push(b);
                     todo.push(c);
@@ -3296,8 +3299,8 @@ fn reorder_jobs(jobs: &[Job], t: &Terms) -> Vec<usize> {
                     todo.push(s);
                 }
                 crate::term::NodeView::App(a, b)
-                | crate::term::NodeView::Lam(a, b)
-                | crate::term::NodeView::Pi(a, b) => {
+                | crate::term::NodeView::Lam(a, b, ..)
+                | crate::term::NodeView::Pi(a, b, ..) => {
                     if prev != u32::MAX {
                         if prev < iu && dep_stamp[prev as usize] != iu {
                             dep_stamp[prev as usize] = iu;
@@ -3311,7 +3314,7 @@ fn reorder_jobs(jobs: &[Job], t: &Terms) -> Vec<usize> {
                     todo.push(a);
                     todo.push(b);
                 }
-                crate::term::NodeView::Let(a, v, b) => {
+                crate::term::NodeView::Let(a, v, b, ..) => {
                     if prev != u32::MAX {
                         if prev < iu && dep_stamp[prev as usize] != iu {
                             dep_stamp[prev as usize] = iu;

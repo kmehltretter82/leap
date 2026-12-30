@@ -359,8 +359,8 @@ fn computed_reflexive_metadata_survives_a_snapshot_and_redeclaration() {
         let ty = input.node(Node::Sort(one));
         let prop = input.node(Node::Sort(0));
         let self_ty = input.node(Node::Const(n, universe_args(&[])));
-        let field = input.node(Node::Pi(prop, self_ty));
-        let ctor_ty = input.node(Node::Pi(field, self_ty));
+        let field = input.node(Node::pi(prop, self_ty));
+        let ctor_ty = input.node(Node::pi(field, self_ty));
         let b = InductiveBlock {
             params: 0,
             types: vec![Inductive {

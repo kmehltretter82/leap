@@ -28,11 +28,11 @@ const U_ALL: u32 = u32::MAX;
 /// Bit 0 of `PackedNode::flags`: whether any sort or constant in the subtree is polymorphic.
 const FLAG_POLY: u8 = 1 << 0;
 
-/// Bit shift of the 7-bit saturated `free` bound in `PackedNode::flags` (bits 1..8).
-const FREE_SHIFT: u8 = 1;
+/// Bit shift of the saturated `free` bound in bits 3..8. Bits 1 and 2 hold binder information.
+const FREE_SHIFT: u8 = 3;
 
-/// Saturated inline `free` value (`127`). Values `>= 127` are stored in `Storage::free_bounds`.
-const FREE_SAT: u8 = 127;
+/// Saturated inline `free` value (`31`). Values `>= 31` are stored in `Storage::free_bounds`.
+const FREE_SAT: u8 = 31;
 
 /// The index the next stored node gets, if the store has room. `u32::MAX` is
 /// never a node index: the engine's tables key on pairs packed with
@@ -41,6 +41,14 @@ const FREE_SAT: u8 = 127;
 #[inline(always)]
 fn next_index(len: usize) -> Option<u32> {
     u32::try_from(len).ok().filter(|&index| index != u32::MAX)
+}
+
+/// The image directory counts extra records in a u32. A let needs
+/// both the value/body pair and the following name pair.
+#[inline(always)]
+fn next_let_index(len: usize) -> Option<u32> {
+    let i = next_index(len)?;
+    if i == u32::MAX - 1 { None } else { Some(i) }
 }
 
 /// Which environment projection the evaluation key requires.
@@ -269,8 +277,9 @@ impl PackedMeta {
 /// Payload layout by `kind`:
 /// - `Bound(i)` / `Free(i)` / `Sort(l)`: `a = i/l`, `b = 0`
 /// - `Const(n, us)`: `a = n`, `b` decoded via [`Self::decode_const_levels`]
-/// - `App(f, x)` / `Lam(d, b)` / `Pi(d, b)`: `a = f/d`, `b = x/b`
-/// - `Let(t, v, b)`: `a = t`, `b = extra_idx` where `extra[b] = [v, b]`
+/// - `App(f, x)`: `a = f`, `b = x`
+/// - `Lam` / `Pi`: `a` is the body, `extra[b] = [domain, name]`, binder info in flags
+/// - `Let(t, v, b)`: `a = t`, `b = extra_idx` where `extra[b] = [v, b]`, `extra[b+1] = [name, 0]`, nondep in flags
 /// - `Proj(n, i, s)`: `a = s`, `b = extra_idx` where `extra[b] = [n, i]`
 /// - `Nat(idx)` / `Str(idx)` / `ByteArray(idx)`: `a = idx` into `nats`/`strs`/`byte_arrays`, `b = 0`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,13 +321,24 @@ impl PackedNode {
         self.a
     }
 
-    /// Pair payload for `App`, `Lam`, and `Pi`.
+    /// Body of a lambda or product.
+    #[inline(always)]
+    pub(crate) fn binder_body(&self) -> u32 {
+        self.a
+    }
+
+    /// Function and argument of an application.
     #[inline(always)]
     pub(crate) fn binary(&self) -> (u32, u32) {
         (self.a, self.b)
     }
 
-    /// Index into `Storage::extra` for `Let` and `Proj`.
+    #[inline(always)]
+    pub(crate) fn binder_info(&self) -> u8 {
+        (self.flags >> 1) & 3
+    }
+
+    /// Index into `Storage::extra` for binders and projections.
     #[inline(always)]
     pub(crate) fn extra_index(&self) -> u32 {
         self.b
@@ -398,18 +418,25 @@ impl PackedNode {
 
     /// Single canonical projection of a packed node into a [`NodeView`].
     #[inline(always)]
-    pub(crate) fn decode_view(&self, extra_at: impl FnOnce(u32) -> [u32; 2]) -> NodeView {
+    pub(crate) fn decode_view(&self, extra_at: impl Fn(u32) -> [u32; 2]) -> NodeView {
         match self.kind {
             PackedKind::Bound => NodeView::Bound(self.a),
             PackedKind::Free => NodeView::Free(self.a),
             PackedKind::Sort => NodeView::Sort(self.a),
             PackedKind::Const => NodeView::Const(self.a, self.b == 0),
             PackedKind::App => NodeView::App(self.a, self.b),
-            PackedKind::Lam => NodeView::Lam(self.a, self.b),
-            PackedKind::Pi => NodeView::Pi(self.a, self.b),
+            PackedKind::Lam | PackedKind::Pi => {
+                let [domain, name] = extra_at(self.b);
+                if self.kind == PackedKind::Lam {
+                    NodeView::Lam(domain, self.a, name, self.binder_info())
+                } else {
+                    NodeView::Pi(domain, self.a, name, self.binder_info())
+                }
+            }
             PackedKind::Let => {
                 let [v, b] = extra_at(self.b);
-                NodeView::Let(self.a, v, b)
+                let [name, _] = extra_at(self.b + 1);
+                NodeView::Let(self.a, v, b, name, self.binder_info() != 0)
             }
             PackedKind::Proj => {
                 let [n, i] = extra_at(self.b);
@@ -449,6 +476,14 @@ impl PackedNode {
             | PackedKind::Let
             | PackedKind::Proj => {}
         }
+        let info = (flags >> 1) & 3;
+        match kind {
+            PackedKind::Lam | PackedKind::Pi => {}
+            PackedKind::Let if info <= 1 && b != u32::MAX => {}
+            PackedKind::Let => return Err("invalid let payload"),
+            _ if info != 0 => return Err("unexpected binder flags"),
+            _ => {}
+        }
         Ok(Self { a, b, u, kind, flags, rng })
     }
 
@@ -474,9 +509,9 @@ pub(crate) enum NodeView {
     /// Constant name and whether its universe argument list is empty.
     Const(u32, bool),
     App(u32, u32),
-    Lam(u32, u32),
-    Pi(u32, u32),
-    Let(u32, u32, u32),
+    Lam(u32, u32, u32, u8),
+    Pi(u32, u32, u32, u8),
+    Let(u32, u32, u32, u32, bool),
     Proj(u32, u32, u32),
     Nat,
     Str,
@@ -596,7 +631,7 @@ pub(crate) struct Storage {
     nats: Arena<Arc<BigUint>>,
     strs: Arena<Arc<String>>,
     byte_arrays: Arena<Arc<Vec<u8>>>,
-    /// Exact `[node_id, free]` bounds for the rare nodes where `free >= FREE_SAT` (`127`),
+    /// Exact `[node_id, free]` bounds for the rare nodes where `free >= FREE_SAT` (`31`),
     /// kept sorted by strictly increasing `node_id`.
     free_bounds: Arena<[u32; 2]>,
     /// Lazy flat direct-index store for saturated unfrozen nodes (`free_tail_base..len`),
@@ -757,9 +792,9 @@ pub(crate) fn make_node(shape: Shape) -> Option<Node> {
     match shape {
         Shape::Bound(i) => Some(Node::Bound(i)),
         Shape::App(a, b) => Some(Node::App(a, b)),
-        Shape::Bind(true, a, b) => Some(Node::Lam(a, b)),
-        Shape::Bind(false, a, b) => Some(Node::Pi(a, b)),
-        Shape::Let(a, v, b) => Some(Node::Let(a, v, b)),
+        Shape::Bind(true, a, b, name, info) => Some(Node::Lam(a, b, name, info)),
+        Shape::Bind(false, a, b, name, info) => Some(Node::Pi(a, b, name, info)),
+        Shape::Let(a, v, b, name, info) => Some(Node::Let(a, v, b, name, info)),
         Shape::Proj(n, i, a) => Some(Node::Proj(n, i, a)),
         Shape::Rigid(_) => None,
     }
@@ -771,9 +806,9 @@ impl Store for Storage {
         match self.view_packed(&p) {
             NodeView::Bound(i) => Shape::Bound(i),
             NodeView::App(a, b) => Shape::App(a, b),
-            NodeView::Lam(a, b) => Shape::Bind(true, a, b),
-            NodeView::Pi(a, b) => Shape::Bind(false, a, b),
-            NodeView::Let(t, v, b) => Shape::Let(t, v, b),
+            NodeView::Lam(a, b, name, info) => Shape::Bind(true, a, b, name, info),
+            NodeView::Pi(a, b, name, info) => Shape::Bind(false, a, b, name, info),
+            NodeView::Let(t, v, b, name, info) => Shape::Let(t, v, b, name, info),
             NodeView::Proj(n, i, s) => Shape::Proj(n, i, s),
             _ => Shape::Rigid(e),
         }
@@ -827,9 +862,7 @@ impl Store for Storage {
     }
     fn intern(&mut self, shape: Shape) -> Option<u32> {
         match shape {
-            Shape::App(a, b) => self.intern_binary(PackedKind::App, false, 5, a, b),
-            Shape::Bind(true, a, b) => self.intern_binary(PackedKind::Lam, true, 6, a, b),
-            Shape::Bind(false, a, b) => self.intern_binary(PackedKind::Pi, true, 7, a, b),
+            Shape::App(a, b) => self.intern_app(a, b),
             Shape::Bound(i) => self.intern_bound(i),
             Shape::Rigid(key) => match self.try_packed_uncached(key as usize) {
                 Some(p)
@@ -1250,9 +1283,9 @@ impl Storage {
                 Node::Const(n, UniverseArgs::new(us.into_vec()))
             }
             NodeView::App(f, x) => Node::App(f, x),
-            NodeView::Lam(d, b) => Node::Lam(d, b),
-            NodeView::Pi(d, b) => Node::Pi(d, b),
-            NodeView::Let(t, v, b) => Node::Let(t, v, b),
+            NodeView::Lam(d, b, name, info) => Node::Lam(d, b, name, info),
+            NodeView::Pi(d, b, name, info) => Node::Pi(d, b, name, info),
+            NodeView::Let(t, v, b, name, info) => Node::Let(t, v, b, name, info),
             NodeView::Proj(n, i, s) => Node::Proj(n, i, s),
             NodeView::Nat => Node::Nat(self.nats[p.a as usize].clone()),
             NodeView::Str => Node::Str(self.strs[p.a as usize].clone()),
@@ -1291,9 +1324,9 @@ impl Storage {
                 Node::Const(n, UniverseArgs::new(us))
             }
             NodeView::App(f, x) => Node::App(f, x),
-            NodeView::Lam(d, b) => Node::Lam(d, b),
-            NodeView::Pi(d, b) => Node::Pi(d, b),
-            NodeView::Let(t, v, b) => Node::Let(t, v, b),
+            NodeView::Lam(d, b, name, info) => Node::Lam(d, b, name, info),
+            NodeView::Pi(d, b, name, info) => Node::Pi(d, b, name, info),
+            NodeView::Let(t, v, b, name, info) => Node::Let(t, v, b, name, info),
             NodeView::Proj(n, i, s) => Node::Proj(n, i, s),
             NodeView::Nat => Node::Nat(Arc::clone(self.nats.get_uncached(p.a as usize).as_ref())),
             NodeView::Str => Node::Str(Arc::clone(self.strs.get_uncached(p.a as usize).as_ref())),
@@ -1538,11 +1571,15 @@ impl Storage {
             (PackedKind::Bound, Node::Bound(i))
             | (PackedKind::Free, Node::Free(i))
             | (PackedKind::Sort, Node::Sort(i)) => p.a == *i,
-            (PackedKind::App, Node::App(a, b))
-            | (PackedKind::Lam, Node::Lam(a, b))
-            | (PackedKind::Pi, Node::Pi(a, b)) => p.a == *a && p.b == *b,
-            (PackedKind::Let, Node::Let(t, v, b)) => {
-                p.a == *t && self.extra_uncached(p.b as usize) == [*v, *b]
+            (PackedKind::App, Node::App(a, b)) => p.a == *a && p.b == *b,
+            (PackedKind::Lam, Node::Lam(a, b, name, info))
+            | (PackedKind::Pi, Node::Pi(a, b, name, info)) => {
+                p.a == *b && p.binder_info() == *info && self.extra_uncached(p.b as usize) == [*a, *name]
+            }
+            (PackedKind::Let, Node::Let(t, v, b, name, nd)) => {
+                p.a == *t && p.binder_info() == u8::from(*nd)
+                    && self.extra_uncached(p.b as usize) == [*v, *b]
+                    && self.extra_uncached(p.b as usize + 1)[0] == *name
             }
             (PackedKind::Proj, Node::Proj(n, i, s)) => {
                 p.a == *s && self.extra_uncached(p.b as usize) == [*n, *i]
@@ -1597,8 +1634,9 @@ impl Storage {
         }
         match pa.kind {
             PackedKind::Bound | PackedKind::Free | PackedKind::Sort => pa.a == pb.a,
-            PackedKind::App | PackedKind::Lam | PackedKind::Pi => pa.a == pb.a && pa.b == pb.b,
-            PackedKind::Let | PackedKind::Proj => {
+            PackedKind::App => pa.a == pb.a && pa.b == pb.b,
+            PackedKind::Lam | PackedKind::Pi | PackedKind::Let => self.view_packed(&pa) == self.view_packed(&pb),
+            PackedKind::Proj => {
                 pa.a == pb.a && self.extra_uncached(pa.b as usize) == self.extra_uncached(pb.b as usize)
             }
             PackedKind::Const => {
@@ -1656,6 +1694,13 @@ impl Storage {
     pub(crate) fn pack_and_push(&mut self, node: Node, meta: Meta) -> Option<u32> {
         let index = next_index(self.packed.len())?;
 
+        let info = match &node {
+            Node::Lam(_, _, _, bi) | Node::Pi(_, _, _, bi) => *bi,
+            Node::Let(_, _, _, _, nd) => u8::from(*nd),
+            _ => 0,
+        };
+        if info > 3 { return None; }
+        let mut let_name = None;
         // Check side-pool capacities before pushing anything.
         let (kind, a, b, push_extra, push_levels, push_nat, push_str, push_bytes): (
             PackedKind,
@@ -1671,14 +1716,21 @@ impl Storage {
             Node::Free(i) => (PackedKind::Free, i, 0, None, None, None, None, None),
             Node::Sort(l) => (PackedKind::Sort, l, 0, None, None, None, None, None),
             Node::App(f, x) => (PackedKind::App, f, x, None, None, None, None, None),
-            Node::Lam(d, body) => (PackedKind::Lam, d, body, None, None, None, None, None),
-            Node::Pi(d, body) => (PackedKind::Pi, d, body, None, None, None, None, None),
-            Node::Let(t, v, body) => {
-                let idx = u32::try_from(self.extra.len()).ok()?;
+            Node::Lam(d, body, name, _) => {
+                let idx = next_index(self.extra.len())?;
+                (PackedKind::Lam, body, idx, Some([d, name]), None, None, None, None)
+            }
+            Node::Pi(d, body, name, _) => {
+                let idx = next_index(self.extra.len())?;
+                (PackedKind::Pi, body, idx, Some([d, name]), None, None, None, None)
+            }
+            Node::Let(t, v, body, name, _) => {
+                let idx = next_let_index(self.extra.len())?;
+                let_name = Some(name);
                 (PackedKind::Let, t, idx, Some([v, body]), None, None, None, None)
             }
             Node::Proj(n, i, s) => {
-                let idx = u32::try_from(self.extra.len()).ok()?;
+                let idx = next_index(self.extra.len())?;
                 (PackedKind::Proj, s, idx, Some([n, i]), None, None, None, None)
             }
             Node::Const(n, us) => {
@@ -1737,6 +1789,7 @@ impl Storage {
         // All bounds verified — commit pushes atomically.
         if let Some(pair) = push_extra {
             self.extra.push(pair);
+            if let Some(name) = let_name { self.extra.push([name, 0]); }
         }
         if let Some(us) = push_levels {
             let slice = us.as_slice();
@@ -1759,7 +1812,7 @@ impl Storage {
         if let Some(w) = push_wide {
             self.wide_masks.push(w);
         }
-        let flags = PackedNode::pack_flags(meta.polymorphic, meta.free);
+        let flags = PackedNode::pack_flags(meta.polymorphic, meta.free) | (info << 1);
         self.packed.push(PackedNode { a, b, u, kind, flags, rng });
         if meta.free >= u32::from(FREE_SAT) {
             self.record_free_bound(index, meta.free);
@@ -1767,10 +1820,28 @@ impl Storage {
         Some(index)
     }
 
-    /// Append an imported binary compound node (`App`, `Lam`, `Pi`) directly
-    /// without constructing a `Node` enum or copying child `PackedNode`s by value.
+    /// Imported binders are unhinted. Keep the name and information code when
+    /// writing the body inline and the domain beside the name.
     #[inline(always)]
-    pub(crate) fn import_binary(&mut self, kind: PackedKind, a: u32, b: u32, binder: bool) -> u32 {
+    pub(crate) fn import_binder(&mut self, lam: bool, a: u32, b: u32, name: u32, info: u8) -> Option<u32> {
+        let len = self.packed.len();
+        if (a as usize) >= len || (b as usize) >= len {
+            return None;
+        }
+        let kind = if lam { PackedKind::Lam } else { PackedKind::Pi };
+        match self.push_binary_inline(kind, a, b, name, info) {
+            Some(result) => result,
+            None => {
+                let node = if lam { Node::Lam(a, b, name, info) } else { Node::Pi(a, b, name, info) };
+                self.push_node_slow(node, false)
+            }
+        }
+    }
+
+    /// Append an imported application without constructing a `Node`.
+    #[inline(always)]
+    pub(crate) fn import_app(&mut self, a: u32, b: u32) -> u32 {
+        let kind = PackedKind::App;
         let tail = self.packed.unfrozen_tail();
         let (pa, pb): (PackedNode, PackedNode) = if !tail.is_empty() {
             (tail[a as usize], tail[b as usize])
@@ -1782,10 +1853,8 @@ impl Storage {
         let (pa_flags, pb_flags) = (pa.flags, pb.flags);
         // Fast path 1: `(u & WIDE_BIT) == 0` implies `rng < u16::MAX` and an inline 31-bit mask.
         if ((pa_u | pb_u) & WIDE_BIT) == 0 {
-            let right_mask = if binder { pb_u >> 1 } else { pb_u };
-            let right_bound = pb_rng.saturating_sub(u16::from(binder));
-            let rng = pa_rng.max(right_bound);
-            let u = pa_u | right_mask;
+            let rng = pa_rng.max(pb_rng);
+            let u = pa_u | pb_u;
             let flags = (pa_flags | pb_flags) & FLAG_POLY;
             let index = next_index(self.packed.len()).expect("expression store exhausted");
             self.packed.push(PackedNode { a, b, u, kind, flags, rng });
@@ -1798,32 +1867,30 @@ impl Storage {
             && ((pa_u & WIDE_BIT) == 0 || pa_u == U_ALL)
             && ((pb_u & WIDE_BIT) == 0 || pb_u == U_ALL)
         {
-            let right_bound = pb_rng.saturating_sub(u16::from(binder));
-            let rng = pa_rng.max(right_bound);
+            let rng = pa_rng.max(pb_rng);
             let flags = (pa_flags | pb_flags) & FLAG_POLY;
             let index = next_index(self.packed.len()).expect("expression store exhausted");
             self.packed.push(PackedNode { a, b, u: U_ALL, kind, flags, rng });
             return index;
         }
-        self.import_compound_slow(kind, a, b, pa, pb, binder)
+        self.import_app_slow(a, b, pa, pb)
     }
 
     #[cold]
     #[inline(never)]
-    fn import_compound_slow(
+    fn import_app_slow(
         &mut self,
-        kind: PackedKind,
         a: u32,
         b: u32,
         pa: PackedNode,
         pb: PackedNode,
-        binder: bool,
     ) -> u32 {
+        let kind = PackedKind::App;
         // Wide-mask fast path: both children have `rng < u16::MAX` and `free == 0`.
         // Combines two 64-bit masks directly without `meta_slow` / `pack_and_push`,
         // and reuses an existing immutable `wide_masks` entry when the combined mask
         // equals either child's wide mask.
-        if pa.rng < u16::MAX && pb.rng < u16::MAX && (pa.flags | pb.flags) <= FLAG_POLY {
+        if pa.rng < u16::MAX && pb.rng < u16::MAX && !pa.has_free() && !pb.has_free() {
             let u = if pa.u == U_ALL || pb.u == U_ALL {
                 U_ALL
             } else {
@@ -1840,7 +1907,7 @@ impl Storage {
                     let idx = (pb.u & !WIDE_BIT) as usize;
                     if !wide.is_empty() { wide[idx] } else { self.wide_masks_uncached(idx) }
                 };
-                let combined = ma | if binder { mb >> 1 } else { mb };
+                let combined = ma | mb;
                 if combined < (1u64 << 31) {
                     combined as u32
                 } else if combined == ALL_VARIABLES {
@@ -1857,23 +1924,16 @@ impl Storage {
                     WIDE_BIT | wide_idx
                 }
             };
-            let right_bound = pb.rng.saturating_sub(u16::from(binder));
-            let rng = pa.rng.max(right_bound);
+            let rng = pa.rng.max(pb.rng);
             let flags = (pa.flags | pb.flags) & FLAG_POLY;
             let index = next_index(self.packed.len()).expect("expression store exhausted");
             self.packed.push(PackedNode { a, b, u, kind, flags, rng });
             return index;
         }
-        let n = match kind {
-            PackedKind::App => Node::App(a, b),
-            PackedKind::Lam => Node::Lam(a, b),
-            PackedKind::Pi => Node::Pi(a, b),
-            _ => unreachable!("import_compound_slow of a leaf"),
-        };
         let meta = self
             .meta_from_packed(a, pa)
-            .combine(self.meta_from_packed(b, pb), binder, 0);
-        self.pack_and_push(n, meta)
+            .combine(self.meta_from_packed(b, pb), false, 0);
+        self.pack_and_push(Node::App(a, b), meta)
             .expect("expression store exhausted")
     }
 
@@ -1946,11 +2006,11 @@ impl Storage {
                 let (a, b) = (m(a), m(b));
                 a.combine(b, false, max_free(a.free, b.free))
             }
-            Node::Lam(a, b) | Node::Pi(a, b) => {
+            Node::Lam(a, b, ..) | Node::Pi(a, b, ..) => {
                 let (a, b) = (m(a), m(b));
                 a.combine(b, true, max_free(a.free, b.free))
             }
-            Node::Let(a, v, b) => {
+            Node::Let(a, v, b, ..) => {
                 let (a, v, b) = (m(a), m(v), m(b));
                 Meta::new(
                     verified_scope::let_bound(a.loose(), v.loose(), b.loose()),
@@ -2003,11 +2063,8 @@ impl Storage {
                 }
             }
             PackedKind::App => mix_hint(mix_hint(5, u64::from(p.a)), u64::from(p.b)),
-            PackedKind::Lam => mix_hint(mix_hint(6, u64::from(p.a)), u64::from(p.b)),
-            PackedKind::Pi => mix_hint(mix_hint(7, u64::from(p.a)), u64::from(p.b)),
-            PackedKind::Let => {
-                let [v, b] = self.extra_uncached(p.b as usize);
-                mix_hint(mix_hint(mix_hint(8, u64::from(p.a)), u64::from(v)), u64::from(b))
+            PackedKind::Lam | PackedKind::Pi | PackedKind::Let => {
+                crate::verified_node_eq::fingerprint(&self.unpack_uncached(id))
             }
             PackedKind::Proj => {
                 let [n, i] = self.extra_uncached(p.b as usize);
@@ -2072,16 +2129,11 @@ impl Storage {
         None
     }
 
-    /// Direct interning for `App` / `Lam` / `Pi` shapes without building a `Node`.
+    /// Direct interning of applications without building a `Node`.
     #[inline(always)]
-    fn intern_binary(
-        &mut self,
-        kind: PackedKind,
-        binder: bool,
-        tag_word: u64,
-        a: u32,
-        b: u32,
-    ) -> Option<u32> {
+    fn intern_app(&mut self, a: u32, b: u32) -> Option<u32> {
+        let kind = PackedKind::App;
+        let tag_word = 5;
         let len = self.packed.len();
         if (a as usize) >= len || (b as usize) >= len {
             return None;
@@ -2109,11 +2161,7 @@ impl Storage {
             next = self.hints.previous.get(&id).copied();
         }
         if include_base && let Some(packed_hints) = self.hints.packed.as_ref() {
-            let node = match kind {
-                PackedKind::App => Node::App(a, b),
-                PackedKind::Lam => Node::Lam(a, b),
-                _ => Node::Pi(a, b),
-            };
+            let node = Node::App(a, b);
             for id in packed_hints.candidates(&node, hash) {
                 if let Some(p) = self.try_packed_uncached(id as usize)
                     && p.kind == kind
@@ -2124,14 +2172,10 @@ impl Storage {
                 }
             }
         }
-        let index = match self.push_binary_inline(kind, binder, a, b) {
+        let index = match self.push_binary_inline(kind, a, b, 0, 0) {
             Some(res) => res?,
             None => {
-                let node = match kind {
-                    PackedKind::App => Node::App(a, b),
-                    PackedKind::Lam => Node::Lam(a, b),
-                    _ => Node::Pi(a, b),
-                };
+                let node = Node::App(a, b);
                 self.push_node_slow(node, false)?
             }
         };
@@ -2214,10 +2258,19 @@ impl Storage {
     fn push_binary_inline(
         &mut self,
         kind: PackedKind,
-        binder: bool,
         a: u32,
         b: u32,
+        name: u32,
+        info: u8,
     ) -> Option<Option<u32>> {
+        let binder = kind != PackedKind::App;
+        if info > 3 { return Some(None); }
+        let payload = if binder {
+            let Some(offset) = next_index(self.extra.len()) else { return Some(None) };
+            offset
+        } else {
+            b
+        };
         let pa = self.packed_uncached(a as usize);
         let pb = self.packed_uncached(b as usize);
         let u = if ((pa.u | pb.u) & WIDE_BIT) == 0 {
@@ -2260,19 +2313,21 @@ impl Storage {
                     let fb = pb.inline_free();
                     let right_bound = pb.rng.saturating_sub(u16::from(binder));
                     let rng = pa.rng.max(right_bound);
-                    let poly = (pa.flags | pb.flags) & FLAG_POLY;
+                    let poly = ((pa.flags | pb.flags) & FLAG_POLY) | (info << 1);
                     self.wide_masks.push(combined);
                     let u_wide = WIDE_BIT | wide_idx;
                     if fa < FREE_SAT && fb < FREE_SAT {
                         let flags = (fa.max(fb) << FREE_SHIFT) | poly;
-                        self.packed.push(PackedNode { a, b, u: u_wide, kind, flags, rng });
+                        if binder { self.extra.push([a, name]); }
+                        self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u: u_wide, kind, flags, rng });
                         return Some(Some(index));
                     }
                     let free_a = if fa < FREE_SAT { u32::from(fa) } else { self.free_slow(a) };
                     let free_b = if fb < FREE_SAT { u32::from(fb) } else { self.free_slow(b) };
                     let free = free_a.max(free_b);
                     let flags = (FREE_SAT << FREE_SHIFT) | poly;
-                    self.packed.push(PackedNode { a, b, u: u_wide, kind, flags, rng });
+                    if binder { self.extra.push([a, name]); }
+                    self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u: u_wide, kind, flags, rng });
                     self.record_free_bound(index, free);
                     return Some(Some(index));
                 }
@@ -2287,17 +2342,19 @@ impl Storage {
         let fb = pb.inline_free();
         let right_bound = pb.rng.saturating_sub(u16::from(binder));
         let rng = pa.rng.max(right_bound);
-        let poly = (pa.flags | pb.flags) & FLAG_POLY;
+        let poly = ((pa.flags | pb.flags) & FLAG_POLY) | (info << 1);
         if fa < FREE_SAT && fb < FREE_SAT {
             let flags = (fa.max(fb) << FREE_SHIFT) | poly;
-            self.packed.push(PackedNode { a, b, u, kind, flags, rng });
+            if binder { self.extra.push([a, name]); }
+            self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u, kind, flags, rng });
             return Some(Some(index));
         }
         let free_a = if fa < FREE_SAT { u32::from(fa) } else { self.free_slow(a) };
         let free_b = if fb < FREE_SAT { u32::from(fb) } else { self.free_slow(b) };
         let free = free_a.max(free_b);
         let flags = (FREE_SAT << FREE_SHIFT) | poly;
-        self.packed.push(PackedNode { a, b, u, kind, flags, rng });
+        if binder { self.extra.push([a, name]); }
+        self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u, kind, flags, rng });
         self.record_free_bound(index, free);
         Some(Some(index))
     }
@@ -2371,10 +2428,12 @@ impl Storage {
                     rng: 0,
                 }
             }
-            Node::App(a, b) => return self.push_binary_inline(PackedKind::App, false, a, b),
-            Node::Lam(a, b) => return self.push_binary_inline(PackedKind::Lam, true, a, b),
-            Node::Pi(a, b) => return self.push_binary_inline(PackedKind::Pi, true, a, b),
-            Node::Let(t, v, b) => {
+            Node::App(a, b) => return self.push_binary_inline(PackedKind::App, a, b, 0, 0),
+            Node::Lam(a, b, name, info) | Node::Pi(a, b, name, info) => {
+                let kind = if matches!(node, Node::Lam(..)) { PackedKind::Lam } else { PackedKind::Pi };
+                return self.push_binary_inline(kind, a, b, name, info);
+            }
+            Node::Let(t, v, b, name, nd) => {
                 let pt = self.packed_uncached(t as usize);
                 let pv = self.packed_uncached(v as usize);
                 let pb = self.packed_uncached(b as usize);
@@ -2394,17 +2453,18 @@ impl Storage {
                 let Some(index) = next_index(self.packed.len()) else {
                     return Some(None);
                 };
-                let Ok(extra_idx) = u32::try_from(self.extra.len()) else {
+                let Some(extra_idx) = next_let_index(self.extra.len()) else {
                     return Some(None);
                 };
                 let ft = pt.inline_free();
                 let fv = pv.inline_free();
                 let fb = pb.inline_free();
                 let rng = pt.rng.max(pv.rng).max(pb.rng.saturating_sub(1));
-                let poly = (pt.flags | pv.flags | pb.flags) & FLAG_POLY;
+                let poly = ((pt.flags | pv.flags | pb.flags) & FLAG_POLY) | (u8::from(nd) << 1);
                 if ft < FREE_SAT && fv < FREE_SAT && fb < FREE_SAT {
                     let flags = (ft.max(fv).max(fb) << FREE_SHIFT) | poly;
                     self.extra.push([v, b]);
+                    self.extra.push([name, 0]);
                     self.packed.push(PackedNode { a: t, b: extra_idx, u, kind: PackedKind::Let, flags, rng });
                     return Some(Some(index));
                 }
@@ -2414,6 +2474,7 @@ impl Storage {
                 let free = free_t.max(free_v).max(free_b);
                 let flags = (FREE_SAT << FREE_SHIFT) | poly;
                 self.extra.push([v, b]);
+                self.extra.push([name, 0]);
                 self.packed.push(PackedNode { a: t, b: extra_idx, u, kind: PackedKind::Let, flags, rng });
                 self.record_free_bound(index, free);
                 return Some(Some(index));
@@ -2426,7 +2487,7 @@ impl Storage {
                 let Some(index) = next_index(self.packed.len()) else {
                     return Some(None);
                 };
-                let Ok(extra_idx) = u32::try_from(self.extra.len()) else {
+                let Some(extra_idx) = next_index(self.extra.len()) else {
                     return Some(None);
                 };
                 self.extra.push([n, i]);
@@ -2435,7 +2496,7 @@ impl Storage {
                     b: extra_idx,
                     u: ps.u,
                     kind: PackedKind::Proj,
-                    flags: ps.flags,
+                    flags: ps.flags & !6,
                     rng: ps.rng,
                 });
                 if ps.inline_free() == FREE_SAT {

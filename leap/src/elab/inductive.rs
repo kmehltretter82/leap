@@ -2027,12 +2027,14 @@ impl<C: Core> Elab<C> {
             return err("Internal error: inductive type header is not a type family");
         };
 
+        let nested_occs = self.collect_nested_occs(ind_ids, ctors_of);
+
         // inferImpredicative
         let is_impred = if !self.m.st_ref().lv.is_zero(ind_sort0) {
             false
         } else {
             let mut impred = false;
-            for nested_occ in self.collect_nested_occs(ind_ids, ctors_of) {
+            for &nested_occ in &nested_occs {
                 if let Some(c) = self.m.find(nested_occ)
                     && let Kind::Induct { flags: nf, .. } = &c.kind
                     && nf.is_impredicative
@@ -2139,7 +2141,13 @@ impl<C: Core> Elab<C> {
         }
 
         // inferLargeElim
-        let has_large_elim = if self.m.st_ref().lv.is_never_zero(ind_sort0) {
+        // A nested family shares its elimination universe with every copied container.
+        let small_container = nested_occs.iter().any(|&name| {
+            matches!(self.m.find(name).map(|c| &c.kind), Some(Kind::Induct { flags, .. }) if !flags.has_large_elim)
+        });
+        let has_large_elim = if small_container {
+            false
+        } else if self.m.st_ref().lv.is_never_zero(ind_sort0) {
             true
         } else if headers.len() == 1 && !flags[0].is_impredicative {
             ctors_of[0].is_empty() || flags[0].has_eta || flags[0].is_k
@@ -2153,5 +2161,53 @@ impl<C: Core> Elab<C> {
         }
 
         Ok(flags)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::{Env, InductFlags, Store};
+    use crate::meta::Meta;
+
+    #[test]
+    fn nested_flags_in_type_follow_the_container_eliminator() {
+        for large in [false, true] {
+            let mut m = Meta::new(Store::empty(), Env::new(vec![]), Default::default());
+            let one = m.st.lv.of_nat(1);
+            let ty = m.st.sort(one);
+            let name = m.n("Box");
+            let param = m.n("A");
+            let box_ty = m.st.pi(param, BI::Default, ty, ty);
+            let mk = m.n("Box.mk");
+            m.env.push(Const {
+                name,
+                lparams: vec![],
+                ty: box_ty,
+                kind: Kind::Induct {
+                    nparams: 1,
+                    nindices: 0,
+                    all: vec![name],
+                    ctors: vec![mk],
+                    is_rec: false,
+                    flags: InductFlags { has_large_elim: large, ..Default::default() },
+                    nnested: 0,
+                },
+                unsafe_: false,
+            });
+            let tree_name = m.n("Tree");
+            let tree = m.push_local_raw(tree_name, ty, None, BI::Default);
+            let id = m.fvar_id(tree);
+            let box_head = m.st.cnst(name, &[]);
+            let field = m.st.apps(box_head, &[tree]);
+            let node_ty = m.st.pi(param, BI::Default, field, tree);
+            let ctors = vec![
+                Constructor { name: m.n("Tree.node"), ty: node_ty, binders: vec![], reference: Syntax::missing() },
+                Constructor { name: m.n("Tree.leaf"), ty: tree, binders: vec![], reference: Syntax::missing() },
+            ];
+            let mut elab = Elab::new(m);
+            let flags = elab.infer_inductive_flags(0, 0, &[id], &[ty], &[ctors]).unwrap();
+            assert_eq!(flags[0].has_large_elim, large);
+        }
     }
 }

@@ -78,10 +78,10 @@ impl Verifier<'_> {
         let char_ = self.c(k.char_?);
         let prop = self.prop();
         let ctor = constructor(env, k.string?, 0)?;
-        let NodeView::Pi(_, rest) = self.en.t.view_node(env.decls().get(&ctor)?.ty) else {
+        let NodeView::Pi(_, rest, ..) = self.en.t.view_node(env.decls().get(&ctor)?.ty) else {
             return None;
         };
-        let NodeView::Pi(pred, _) = self.en.t.view_node(rest) else {
+        let NodeView::Pi(pred, _, ..) = self.en.t.view_node(rest) else {
             return None;
         };
         let (pb, v) = self.hole();
@@ -332,7 +332,7 @@ impl Verifier<'_> {
     /// No pre-existing locals may alias the fresh placeholder for n.
     fn open_else(&mut self, value: Expr, dite: Name, n: Expr) -> Option<Expr> {
         let t = &mut self.en.t;
-        let NodeView::Lam(_, body) = t.view_node(value) else {
+        let NodeView::Lam(_, body, ..) = t.view_node(value) else {
             return None;
         };
         let NodeView::App(mut head, other) = t.view_node(body) else {

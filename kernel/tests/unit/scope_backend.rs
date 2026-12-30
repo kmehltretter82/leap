@@ -40,13 +40,11 @@ impl Storage {
     /// with the metadata `import` computes for it.
     #[inline(always)]
     pub(crate) fn import_compound(&mut self, n: Node) -> u32 {
-        let (kind, a, b, binder) = match n {
-            Node::App(a, b) => (PackedKind::App, a, b, false),
-            Node::Lam(a, b) => (PackedKind::Lam, a, b, true),
-            Node::Pi(a, b) => (PackedKind::Pi, a, b, true),
+        match n {
+            Node::App(a, b) => self.import_app(a, b),
+            Node::Lam(..) | Node::Pi(..) => self.node(n, false, false).unwrap(),
             _ => unreachable!("import_compound of a leaf"),
-        };
-        self.import_binary(kind, a, b, binder)
+        }
     }
 }
 
@@ -189,6 +187,62 @@ mod tests {
     }
 
     #[test]
+    fn packed_binder_offsets_fit_the_image_count() {
+        let limit = u32::MAX as usize;
+        assert_eq!(next_index(limit - 1), Some(u32::MAX - 1));
+        assert_eq!(next_index(limit), None);
+        assert_eq!(next_let_index(limit - 2), Some(u32::MAX - 2));
+        assert_eq!(next_let_index(limit - 1), None);
+        assert_eq!(next_let_index(limit), None);
+        assert_eq!(next_let_index(usize::MAX), None);
+    }
+
+    #[test]
+    fn packed_binders_keep_body_inline_and_domain_with_name() {
+        let mut store = Storage::default();
+        for (domain, body) in [
+            (Node::Sort(0), Node::Bound(0)),
+            (Node::Free(61), Node::Bound(2)),
+            (Node::Bound(34), Node::Bound(38)),
+            (Node::Free(63), Node::Bound(42)),
+            (Node::Bound(u32::from(u16::MAX)), Node::Bound(1)),
+        ] {
+            let d = store.node(domain, false, false).unwrap();
+            let b = store.node(body, false, false).unwrap();
+            for lam in [false, true] {
+                for info in 0..=3 {
+                    let name = 101 + u32::from(info);
+                    let node = if lam { Node::Lam(d, b, name, info) } else { Node::Pi(d, b, name, info) };
+                    let checkpoint = store.checkpoint();
+                    let i = store.import_binder(lam, d, b, name, info).unwrap();
+                    let j = store.push_node_slow(node.clone(), false).unwrap();
+                    assert!(store.nodes_equal(i, j));
+                    assert_eq!(store.meta_at(i), store.meta_at(j));
+                    assert!(store.freeze());
+                    for id in [i, j] {
+                        let p = store.packed_uncached(id as usize);
+                        assert_eq!(p.binder_body(), b);
+                        assert_eq!(store.extra_uncached(p.extra_index() as usize), [d, name]);
+                        assert_eq!(p.binder_info(), info);
+                        assert_eq!(store.unpack(id), node);
+                        assert_eq!(store.unpack_uncached(id), node);
+                        assert!(store.same_node(id, &node));
+                        assert_eq!(store.fingerprint_packed(id), crate::verified_node_eq::fingerprint(&node));
+                    }
+                    assert!(store.rewind(checkpoint));
+                    let len = store.extra_len();
+                    assert_eq!(store.import_binder(lam, d, b, name, 4), None);
+                    assert_eq!(store.import_binder(lam, i, b, name, info), None);
+                    assert_eq!(store.extra_len(), len);
+                    assert_eq!(store.import_binder(lam, b, d, name + 1, info), Some(i));
+                    assert!(!store.same_node(i, &node));
+                    assert_eq!(store.packed_uncached(i as usize).binder_body(), d);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn packed_roundtrip_covers_all_meta_regimes_const_levels_and_free_boundaries() {
         let mut store = Storage::default();
         let base = store.pack_and_push(Node::Sort(0), Meta::default()).unwrap();
@@ -198,9 +252,9 @@ mod tests {
             Node::Bound(63),
             Node::Bound(u32::MAX),
             Node::Free(0),
-            Node::Free(125),
-            Node::Free(126),
-            Node::Free(127),
+            Node::Free(29),
+            Node::Free(30),
+            Node::Free(31),
             Node::Free(1000),
             Node::Sort(0),
             Node::Sort(u32::MAX),
@@ -210,9 +264,12 @@ mod tests {
             Node::Const(7, UniverseArgs::new(vec![WIDE_BIT])),
             Node::Const(7, UniverseArgs::new(vec![1, 2, 3, 4, 5])),
             Node::App(base, base),
-            Node::Lam(base, base),
-            Node::Pi(base, base),
-            Node::Let(base, base, base),
+            Node::Lam(base, base, 42, 3),
+            Node::Pi(base, base, 41, 2),
+            Node::Let(base, base, base, 40, true),
+            Node::lam(base, base),
+            Node::pi(base, base),
+            Node::let_(base, base, base),
             Node::Proj(42, 3, base),
             Node::Nat(Arc::new(BigUint::from(0u32))),
             Node::Nat(Arc::new(BigUint::from(1u32) << 128)),
@@ -227,18 +284,18 @@ mod tests {
             assert_eq!(store.fingerprint_packed(id), crate::verified_node_eq::fingerprint(n));
         }
 
-        // All 4 Meta regimes + free boundary values (0, 1, 126, 127, 128, u32::MAX).
+        // All 4 Meta regimes + free boundary values (0, 1, 30, 31, 32, u32::MAX).
         let metas = [
             Meta::new(0, 0, 0, false),
             Meta::new(0, ALL_VARIABLES, 0, true), // rng == 0 && mask == ALL_VARIABLES
             Meta::new(1, 1, 1, false),
-            Meta::new(31, 1 << 30, 126, true),
-            Meta::new(32, 1u64 << 31, 127, false), // wide mask + first saturated free (FREE_SAT)
-            Meta::new(64, (1u64 << 0) | (1u64 << 63), 128, true),
+            Meta::new(31, 1 << 30, 30, true),
+            Meta::new(32, 1u64 << 31, 31, false), // wide mask + first saturated free (FREE_SAT)
+            Meta::new(64, (1u64 << 0) | (1u64 << 63), 32, true),
             Meta::new(100, ALL_VARIABLES, 1000, false),
             Meta::new(u64::from(u16::MAX) - 1, ALL_VARIABLES, u32::MAX, true),
             Meta::new(u64::from(u16::MAX), ALL_VARIABLES, 0, false),
-            Meta::new(u64::from(u32::MAX) + 1, ALL_VARIABLES, 127, true),
+            Meta::new(u64::from(u32::MAX) + 1, ALL_VARIABLES, 31, true),
         ];
         for m in metas {
             let id = store.pack_and_push(Node::Sort(0), m).unwrap();
@@ -256,12 +313,12 @@ mod tests {
         // Rewind removes side-arena entries and saturated free_bounds cleanly; reuse at same id works.
         let cp = store.checkpoint();
         let sat = store.pack_and_push(
-            Node::Let(base, base, base),
+            Node::let_(base, base, base),
             Meta::new(u64::from(u16::MAX) + 5, ALL_VARIABLES, 500, true),
         ).unwrap();
         let _multi = store.pack_and_push(
             Node::Const(9, UniverseArgs::new(vec![10, 20, 30])),
-            Meta::new(40, 1u64 << 35, 127, false),
+            Meta::new(40, 1u64 << 35, 31, false),
         ).unwrap();
         let _nat = store.pack_and_push(Node::Nat(Arc::new(BigUint::from(99u32))), Meta::default()).unwrap();
         let _str = store.pack_and_push(Node::Str(Arc::new("tmp".into())), Meta::default()).unwrap();
@@ -283,12 +340,12 @@ mod tests {
     #[test]
     fn checkpoint_freeze_rewind_preserves_unfrozen_saturated_nodes() {
         let mut store = Storage::default();
-        let f125 = store.free_variable(125).unwrap(); // free == 126 (inline max)
-        let f126 = store.free_variable(126).unwrap(); // free == 127 (first saturated)
+        let f29 = store.free_variable(29).unwrap(); // free == 30 (inline max)
+        let f30 = store.free_variable(30).unwrap(); // free == 31 (first saturated)
         let f200 = store.free_variable(200).unwrap(); // free == 201 (saturated)
-        let kept_app = store.node(Node::App(f126, f200), false, true).unwrap();
+        let kept_app = store.node(Node::App(f30, f200), false, true).unwrap();
 
-        // Take checkpoint while `f126`, `f200`, `kept_app` are still unfrozen in `free_tail`.
+        // Take checkpoint while `f30`, `f200`, `kept_app` are still unfrozen in `free_tail`.
         let cp = store.checkpoint();
         let f300 = store.free_variable(300).unwrap(); // free == 301 (above checkpoint)
         let dropped_app = store.node(Node::App(kept_app, f300), false, true).unwrap();
@@ -298,16 +355,16 @@ mod tests {
         assert!(store.rewind(cp));
 
         // Every surviving saturated node below `cp` still resolves its exact free bound.
-        assert_eq!(store.free_at(f125), 126);
-        assert_eq!(store.free_at(f126), 127);
+        assert_eq!(store.free_at(f29), 30);
+        assert_eq!(store.free_at(f30), 31);
         assert_eq!(store.free_at(f200), 201);
         assert_eq!(store.free_at(kept_app), 201);
-        assert_eq!(store.meta_at(f126).free, 127);
+        assert_eq!(store.meta_at(f30).free, 31);
         assert_eq!(store.meta_at(f200).free, 201);
         assert_eq!(store.meta_at(kept_app).free, 201);
-        assert!(store.may_contain_atom(kept_app, f126));
+        assert!(store.may_contain_atom(kept_app, f30));
         assert!(store.may_contain_atom(kept_app, f200));
-        assert!(!store.may_contain_atom(f126, f200));
+        assert!(!store.may_contain_atom(f30, f200));
         assert!(store.free_bound_lookup(f300).is_none());
         assert!(store.free_bound_lookup(dropped_app).is_none());
 
@@ -316,7 +373,7 @@ mod tests {
         assert_eq!(f400, f300);
         assert_eq!(store.free_at(f400), 401);
         assert!(store.freeze());
-        assert_eq!(store.free_at(f126), 127);
+        assert_eq!(store.free_at(f30), 31);
         assert_eq!(store.free_at(kept_app), 201);
         assert_eq!(store.free_at(f400), 401);
     }
@@ -330,9 +387,9 @@ mod tests {
                 Node::Sort(l) => NodeView::Sort(*l),
                 Node::Const(n, us) => NodeView::Const(*n, us.as_slice().is_empty()),
                 Node::App(a, b) => NodeView::App(*a, *b),
-                Node::Lam(a, b) => NodeView::Lam(*a, *b),
-                Node::Pi(a, b) => NodeView::Pi(*a, *b),
-                Node::Let(t, v, b) => NodeView::Let(*t, *v, *b),
+                Node::Lam(a, b, name, info) => NodeView::Lam(*a, *b, *name, *info),
+                Node::Pi(a, b, name, info) => NodeView::Pi(*a, *b, *name, *info),
+                Node::Let(t, v, b, name, info) => NodeView::Let(*t, *v, *b, *name, *info),
                 Node::Proj(n, i, s) => NodeView::Proj(*n, *i, *s),
                 Node::Nat(_) => NodeView::Nat,
                 Node::Str(_) => NodeView::Str,
@@ -342,7 +399,7 @@ mod tests {
 
         let mut store = Storage::default();
 
-        // Leaves across all 4 MaskTag regimes, free boundaries (0, 126, 127, 128, 1000), poly false/true.
+        // Leaves across all 4 MaskTag regimes, free boundaries (0, 30, 31, 32, 1000), poly false/true.
         let sort_mono = store.node(Node::Sort(0), false, true).unwrap();
         let sort_poly = store.node(Node::Sort(1), true, true).unwrap();
         assert_eq!(store.meta_at(sort_mono), store.meta_of(&Node::Sort(0), false).unwrap());
@@ -383,14 +440,14 @@ mod tests {
             bound_ids.push(id_intern);
         }
 
-        // Free-variable nodes at 125 (free=126), 126 (free=127), 127 (free=128), 999 (free=1000).
-        let f125 = store.free_variable(125).unwrap();
-        let f126 = store.free_variable(126).unwrap();
-        let f127 = store.free_variable(127).unwrap();
+        // Free-variable nodes at 29 (free=30), 30 (free=31), 31 (free=32), 999 (free=1000).
+        let f29 = store.free_variable(29).unwrap();
+        let f30 = store.free_variable(30).unwrap();
+        let f31 = store.free_variable(31).unwrap();
         let f999 = store.free_variable(999).unwrap();
-        assert_eq!(store.free_at(f125), 126);
-        assert_eq!(store.free_at(f126), 127);
-        assert_eq!(store.free_at(f127), 128);
+        assert_eq!(store.free_at(f29), 30);
+        assert_eq!(store.free_at(f30), 31);
+        assert_eq!(store.free_at(f31), 32);
         assert_eq!(store.free_at(f999), 1000);
 
         // Representative child set spanning all 4 MaskTags × poly × free regimes.
@@ -400,11 +457,11 @@ mod tests {
         let wide_bound = bound_ids[7]; // Bound(u16::MAX - 1): WideBound (u16::MAX), under binder becomes AllShort!
         let inline_b = bound_ids[1]; // Bound(30): Inline (1 << 30)
         let poly_wide = store.node(Node::App(sort_poly, wide_hi), false, false).unwrap();
-        let free_wide = store.node(Node::App(f126, wide_low), false, false).unwrap();
+        let free_wide = store.node(Node::App(f30, wide_low), false, false).unwrap();
 
         let children = [
             sort_mono, sort_poly, inline_b, wide_low, wide_hi, all_short, wide_bound,
-            f125, f126, f127, f999, poly_wide, free_wide,
+            f29, f30, f31, f999, poly_wide, free_wide,
         ];
 
         // Test `node` and `Store::intern` on App, Lam, Pi for every pair of children.
@@ -412,8 +469,8 @@ mod tests {
             for &b in &children {
                 for (n, shape) in [
                     (Node::App(a, b), Shape::App(a, b)),
-                    (Node::Lam(a, b), Shape::Bind(true, a, b)),
-                    (Node::Pi(a, b), Shape::Bind(false, a, b)),
+                    (Node::lam(a, b), Shape::Bind(true, a, b, 0, 0)),
+                    (Node::pi(a, b), Shape::Bind(false, a, b, 0, 0)),
                 ] {
                     let expected = store.meta_of(&n, false).unwrap();
                     let id_node = store.node(n.clone(), false, false).unwrap();
@@ -434,7 +491,7 @@ mod tests {
         let closed_free_children = [sort_mono, sort_poly, inline_b, wide_low, wide_hi, all_short, wide_bound, poly_wide];
         for &a in &closed_free_children {
             for &b in &closed_free_children {
-                for n in [Node::App(a, b), Node::Lam(a, b), Node::Pi(a, b)] {
+                for n in [Node::App(a, b), Node::lam(a, b), Node::pi(a, b)] {
                     let expected = store.meta_of(&n, false).unwrap();
                     let id = store.import_compound(n.clone());
                     assert_eq!(store.meta_at(id), expected, "import_compound mismatch for {n:?}");
@@ -445,14 +502,14 @@ mod tests {
         }
 
         // Test `Let` and `Proj` via both `node` and `Store::intern` across regimes.
-        let let_children = [sort_mono, inline_b, wide_low, all_short, wide_bound, f125, f126, f999, poly_wide];
+        let let_children = [sort_mono, inline_b, wide_low, all_short, wide_bound, f29, f30, f999, poly_wide];
         for &t in &let_children {
-            for &v in &[sort_mono, wide_hi, f127, all_short] {
-                for &b in &[sort_poly, wide_low, all_short, wide_bound, f126] {
-                    let n = Node::Let(t, v, b);
+            for &v in &[sort_mono, wide_hi, f31, all_short] {
+                for &b in &[sort_poly, wide_low, all_short, wide_bound, f30] {
+                    let n = Node::let_(t, v, b);
                     let expected = store.meta_of(&n, false).unwrap();
                     let id_node = store.node(n.clone(), false, false).unwrap();
-                    let id_intern = store.intern(Shape::Let(t, v, b)).unwrap();
+                    let id_intern = store.intern(Shape::Let(t, v, b, 0, false)).unwrap();
                     for id in [id_node, id_intern] {
                         assert_eq!(store.meta_at(id), expected, "Let meta mismatch for {n:?}");
                         assert_eq!(store.unpack(id), n);
@@ -499,7 +556,7 @@ mod tests {
         assert_eq!(store.wide_masks_len(), 3);
         assert_eq!(store.meta_at(both).mask(), (1u64 << 40) | (1u64 << 45));
         let b31 = store.node(Node::Bound(31), false, false).unwrap();
-        let lam_drop = store.import_compound(Node::Lam(closed, b31));
+        let lam_drop = store.import_compound(Node::lam(closed, b31));
         assert_eq!(store.meta_at(lam_drop).mask(), 1u64 << 30);
 
         store.rewind(cp);

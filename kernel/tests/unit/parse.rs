@@ -61,8 +61,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         for k in 0..10_000u32 {
             input.t.node(Node::Nat(std::sync::Arc::new(k.into())));
         }
@@ -100,7 +100,7 @@ mod tests {
     fn the_dependency_memo_is_sized_by_what_a_module_reaches() {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let arrow = input.t.node(Node::pi(prop, prop));
         for k in 0..100_000u32 {
             input.t.node(Node::Nat(std::sync::Arc::new(k.into())));
         }
@@ -111,7 +111,7 @@ mod tests {
         assert!(input.dependencies.get(arrow as usize));
         assert_eq!(input.dependencies.len(), input.t.node_len());
         assert_eq!(input.dependencies.pages_held(), 1);
-        let twice = input.t.node(Node::Pi(arrow, arrow));
+        let twice = input.t.node(Node::pi(arrow, arrow));
         axiom_named(&mut input, "b", twice);
         assert!(input.dependencies.get(twice as usize));
         assert_eq!(input.dependencies.pages_held(), 2);
@@ -224,7 +224,7 @@ mod tests {
             let lu = input.t.level(Univ::Param(u));
             let su = input.t.node(Node::Sort(lu));
             let prop = input.t.node(Node::Sort(0));
-            let shared = input.t.node(Node::Pi(su, prop));
+            let shared = input.t.node(Node::pi(su, prop));
 
             // Check under [u, v]: `su` records exact `{u}`, `shared` records `{u, v}`.
             assert!(input.params_within_fast(shared, &[u, v]));
@@ -631,8 +631,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let value = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let value = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let name = input.env.name("above_base");
         input.declare(Declaration::Definition {
             signature: Signature { name, params: vec![], ty: arrow }, value,
@@ -652,7 +652,7 @@ mod tests {
         input.t.retire(at_base);
         let (mut t, above_base) = input.t.fork_leased();
         // Terms a read-back added during an earlier attempt of the check.
-        t.node(Node::Pi(arrow, arrow));
+        t.node(Node::pi(arrow, arrow));
         assert_ne!(t.checkpoint(), base);
         let (t, store, r) = check_one(t, &input.env, store, job, base, &mut unlimited());
         r.unwrap();
@@ -669,8 +669,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let value = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let value = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let name = input.env.name("id");
         input.declare(Declaration::Definition {
             signature: Signature { name, params: vec![], ty: arrow }, value,
@@ -756,8 +756,8 @@ mod tests {
         use crate::env::Hints;
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let value = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let value = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         for &(name, accepted) in names {
             let name = input.env.name(name);
             let ty = if accepted { arrow } else { prop };
@@ -775,10 +775,10 @@ mod tests {
             let mut input = input_with(threads);
             let prop = input.t.node(Node::Sort(0));
             let a = input.t.node(Node::Bound(2));
-            let arrow = input.t.node(Node::Pi(a, a));
-            let mut ty = input.t.node(Node::Pi(arrow, prop));
+            let arrow = input.t.node(Node::pi(a, a));
+            let mut ty = input.t.node(Node::pi(arrow, prop));
             for _ in 0..3 {
-                ty = input.t.node(Node::Pi(prop, ty));
+                ty = input.t.node(Node::pi(prop, ty));
             }
             // Under A B C : Prop the domain A → B uses two of the three cells.
             let mark = input.checkpoint().unwrap();
@@ -826,8 +826,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let a = input.env.name("a");
         let uses_a = input.t.constant(a, &[]);
         let mut batch = vec![("first", arrow, identity), ("a", arrow, identity), ("first_wrong", prop, identity), ("worker panic", prop, uses_a)];
@@ -853,8 +853,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let declare = |input: &mut Input, name: &str, ty, value| {
             let name = input.env.name(name);
             input.declare(Declaration::Definition {
@@ -908,8 +908,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let value = input.t.node(Node::Lam(prop, bound));
-        let ty = input.t.node(Node::Pi(prop, prop));
+        let value = input.t.node(Node::lam(prop, bound));
+        let ty = input.t.node(Node::pi(prop, prop));
         for name in ["before", PANIC_PROBE, "after"] {
             let name = input.env.name(name);
             input.declare(Declaration::Definition {
@@ -951,8 +951,8 @@ mod tests {
         use crate::env::Hints;
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let value = input.t.node(Node::Lam(prop, bound));
-        let ty = input.t.node(Node::Pi(prop, prop));
+        let value = input.t.node(Node::lam(prop, bound));
+        let ty = input.t.node(Node::pi(prop, prop));
         for name in names {
             let name = input.env.name(name);
             input.declare(Declaration::Definition {
@@ -1016,8 +1016,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let a = input.env.name("rc_a");
         let uses_a = input.t.constant(a, &[]);
         let mut batch = vec![("rc_first", arrow, identity), ("rc_a", arrow, identity), (PANIC_PROBE, arrow, identity), ("rc_late", prop, uses_a)];
@@ -1045,8 +1045,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let value = input.t.node(Node::Lam(prop, bound));
-        let ty = input.t.node(Node::Pi(prop, prop));
+        let value = input.t.node(Node::lam(prop, bound));
+        let ty = input.t.node(Node::pi(prop, prop));
         for i in 0..10 {
             let name = input.env.name(&format!("stolen{i}"));
             input.declare(Declaration::Definition {
@@ -1079,8 +1079,8 @@ mod tests {
         let mut input = input_with(1);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let a = input.env.name("cov_a");
         let uses_a = input.t.constant(a, &[]);
         let mut batch = vec![("cov_first", arrow, identity), ("cov_a", arrow, identity), ("cov_wrong", prop, identity), ("cov_late", prop, uses_a)];
@@ -1127,8 +1127,8 @@ mod tests {
         };
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let define = |input: &mut Input, name: &str, ty, value| {
             let name = input.env.name(name);
             input.declare(Declaration::Definition {
@@ -1188,8 +1188,8 @@ mod tests {
         use crate::env::Hints;
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         for i in 0..count {
             let name = input.env.name(&format!("fd_{tag}{i}"));
             input.declare(Declaration::Definition {
@@ -1459,8 +1459,8 @@ mod tests {
         let mut input = input_with(2);
         let prop = input.t.node(Node::Sort(0));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(prop, bound));
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let identity = input.t.node(Node::lam(prop, bound));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let declare = |input: &mut Input, name: &str, ty, value| {
             let name = input.env.name(name);
             input.declare(Declaration::Definition {
@@ -1495,9 +1495,9 @@ mod tests {
         use crate::env::Hints;
         let mut input = input_with(2);
         let prop = input.t.node(Node::Sort(0));
-        let ty = input.t.node(Node::Pi(prop, prop));
+        let ty = input.t.node(Node::pi(prop, prop));
         let bound = input.t.node(Node::Bound(0));
-        let value = input.t.node(Node::Lam(prop, bound));
+        let value = input.t.node(Node::lam(prop, bound));
         let first = input.env.name("first");
         input.declare(Declaration::Definition {
             signature: Signature { name: first, params: vec![], ty }, value,
@@ -1529,8 +1529,8 @@ mod tests {
             let mut input = input_with(1);
             let prop = input.t.node(Node::Sort(0));
             let bound = input.t.node(Node::Bound(0));
-            let value = input.t.node(Node::Lam(prop, bound));
-            let ty = if accepted { input.t.node(Node::Pi(prop, prop)) } else { prop };
+            let value = input.t.node(Node::lam(prop, bound));
+            let ty = if accepted { input.t.node(Node::pi(prop, prop)) } else { prop };
             let name = input.env.name("f");
             input.declare(Declaration::Definition {
                 signature: Signature { name, params: vec![], ty }, value,
@@ -1554,9 +1554,9 @@ mod tests {
         let one = input.t.succ(0);
         let sort = input.t.node(Node::Sort(one));
         let bound = input.t.node(Node::Bound(0));
-        let body = input.t.node(Node::Let(prop, bound, bound));
-        let value = input.t.node(Node::Lam(prop, body));
-        let ty = input.t.node(Node::Pi(prop, prop));
+        let body = input.t.node(Node::let_(prop, bound, bound));
+        let value = input.t.node(Node::lam(prop, body));
+        let ty = input.t.node(Node::pi(prop, prop));
         let name = input.env.name("first");
         input.declare(Declaration::Definition {
             signature: Signature { name, params: vec![], ty }, value,
@@ -1577,16 +1577,16 @@ mod tests {
         let evaluated = worker.eval_term(value).unwrap();
         let scratch = worker.read_back(evaluated).unwrap();
         assert_eq!(scratch as usize, frozen_len);
-        assert!(matches!(worker.t.view_node(scratch), crate::term::NodeView::Lam(d, b)
+        assert!(matches!(worker.t.view_node(scratch), crate::term::NodeView::Lam(d, b, ..)
             if d == prop && b == bound));
         let (_, store) = worker.into_parts();
         input.stores.push(store);
         drop(frozen);
         input.t.retire(lease);
 
-        let value = input.t.node(Node::Lam(sort, bound));
+        let value = input.t.node(Node::lam(sort, bound));
         assert_eq!(value, scratch);
-        let ty = input.t.node(Node::Pi(sort, sort));
+        let ty = input.t.node(Node::pi(sort, sort));
         let name = input.env.name("second");
         input.declare(Declaration::Definition {
             signature: Signature { name, params: vec![], ty }, value,
@@ -1670,8 +1670,8 @@ mod tests {
     fn saturated_compounds_fall_back_to_general_reader() {
         for (line, expected) in [
             (r#"{"app":{"arg":0,"fn":0},"ie":18446744073709551615}"#, Node::App(0, 0)),
-            (r#"{"forallE":{"binderInfo":"default","body":0,"name":0,"type":0},"ie":18446744073709551615}"#, Node::Pi(0, 0)),
-            (r#"{"ie":18446744073709551615,"lam":{"binderInfo":"default","body":0,"name":0,"type":0}}"#, Node::Lam(0, 0)),
+            (r#"{"forallE":{"binderInfo":"default","body":0,"name":0,"type":0},"ie":18446744073709551615}"#, Node::pi(0, 0)),
+            (r#"{"ie":18446744073709551615,"lam":{"binderInfo":"default","body":0,"name":0,"type":0}}"#, Node::lam(0, 0)),
         ] {
             let mut input = input_with(1);
             let mut reader = Reader {
@@ -2051,9 +2051,9 @@ mod tests {
         let dep_src = input.env.name("DepSrc");
         let dep_use = input.env.name("DepUse");
         let dep_src_const = input.t.constant(dep_src, &[]);
-        let arrow = input.t.node(Node::Pi(prop, prop));
+        let arrow = input.t.node(Node::pi(prop, prop));
         let bound = input.t.node(Node::Bound(0));
-        let id = input.t.node(Node::Lam(prop, bound));
+        let id = input.t.node(Node::lam(prop, bound));
         input.declare(crate::declaration::Declaration::Definition {
             signature: crate::declaration::Signature { name: dep_src, params: vec![], ty: arrow },
             value: id,
@@ -2079,7 +2079,7 @@ mod tests {
         let missing = mono.env.name("Uninstalled");
         let missing_const = mono.t.constant(missing, &[]);
         let sort0 = mono.t.node(Node::Sort(0));
-        let bad_pi = mono.t.node(Node::Pi(sort0, missing_const));
+        let bad_pi = mono.t.node(Node::pi(sort0, missing_const));
         mono.recording_deps = true;
         assert!(mono.check_dependencies(bad_pi).is_err());
         assert!(!mono.stream_memo.deps_ok(bad_pi));
@@ -2347,6 +2347,12 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(fast_lines, lines.len());
+        let names = fast.names.dense_values();
+        let es = fast.exprs.dense_values();
+        assert_eq!(fast.get_node(es[5]), Node::Pi(es[0], es[4], names[3], 3));
+        assert_eq!(fast.get_node(es[7]), Node::Lam(es[2], es[6], names[1], 2));
+        assert_eq!(fast.get_node(es[9]), Node::Let(es[0], es[7], es[8], names[1], false));
+        assert_eq!(fast.get_node(es[10]), Node::Let(es[5], es[6], es[9], names[2], true));
         let (f, g) = (&mut fast.t, &mut general.t);
         let n = g.node_len();
         assert_eq!(f.node_len(), n);
@@ -2630,7 +2636,7 @@ mod tests {
             let literal = input.node(Node::Str(std::sync::Arc::new(String::new())));
             let string = input.t.constant(input.env.name("String"), &[]);
             let prop = input.node(Node::Sort(0));
-            let closed = input.node(Node::Let(string, literal, prop));
+            let closed = input.node(Node::let_(string, literal, prop));
             // Opening the binder or reducing the unused let would discard the literal.
             for error in [
                 input.whnf_under(vec![], closed, 1).unwrap_err(),
@@ -3011,10 +3017,10 @@ mod redeclaration_tests {
         let type0 = t.node(Node::Sort(l1));
         let nat_c = t.constant(nat, &[]);
         let b0 = t.node(Node::Bound(0));
-        let nat_to_prop = t.node(Node::Pi(nat_c, prop));
+        let nat_to_prop = t.node(Node::pi(nat_c, prop));
         let p_c = t.constant(p_name, &[]);
         let p_b0 = t.node(Node::App(p_c, b0));
-        let mk_ty = t.node(Node::Pi(nat_c, p_b0));
+        let mk_ty = t.node(Node::pi(nat_c, p_b0));
         for (name, ty) in [(nat, type0), (p_name, nat_to_prop), (mk_name, mk_ty)] {
             env.insert(Decl {
                 name,
@@ -3034,7 +3040,7 @@ mod redeclaration_tests {
         let big_nat = t.node(Node::Nat(std::sync::Arc::new(
             num_bigint::BigUint::from(1u32) << (512 * 1024 * 8),
         )));
-        let id_nat = t.node(Node::Lam(nat_c, b0));
+        let id_nat = t.node(Node::lam(nat_c, b0));
         let redex_nat = t.node(Node::App(id_nat, big_nat));
         let mk_c = t.constant(mk_name, &[]);
         let big_ty = t.node(Node::App(p_c, big_nat));

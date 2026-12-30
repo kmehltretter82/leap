@@ -82,9 +82,9 @@ impl World {
                 let tb = self.tm(b, ctx);
                 ctx.pop();
                 self.input.node(if matches!(e, E::Pi(..)) {
-                    Node::Pi(ta, tb)
+                    Node::pi(ta, tb)
                 } else {
-                    Node::Lam(ta, tb)
+                    Node::lam(ta, tb)
                 })
             }
         }

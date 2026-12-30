@@ -229,12 +229,12 @@ impl<'a> Encoder<'a> {
                 pending.push((expr, true));
                 match view {
                     crate::term::NodeView::App(a, b)
-                    | crate::term::NodeView::Lam(a, b)
-                    | crate::term::NodeView::Pi(a, b) => {
+                    | crate::term::NodeView::Lam(a, b, ..)
+                    | crate::term::NodeView::Pi(a, b, ..) => {
                         pending.push((b, false));
                         pending.push((a, false));
                     }
-                    crate::term::NodeView::Let(a, b, c) => {
+                    crate::term::NodeView::Let(a, b, c, ..) => {
                         pending.push((c, false));
                         pending.push((b, false));
                         pending.push((a, false));
@@ -273,9 +273,9 @@ impl<'a> Encoder<'a> {
         let index = |expr| self.term_ids[&expr];
         match view {
             crate::term::NodeView::App(a, b) => Node::App(index(a), index(b)),
-            crate::term::NodeView::Lam(a, b) => Node::Lam(index(a), index(b)),
-            crate::term::NodeView::Pi(a, b) => Node::Pi(index(a), index(b)),
-            crate::term::NodeView::Let(a, b, c) => Node::Let(index(a), index(b), index(c)),
+            crate::term::NodeView::Lam(a, b, name, info) => Node::Lam(index(a), index(b), name, info),
+            crate::term::NodeView::Pi(a, b, name, info) => Node::Pi(index(a), index(b), name, info),
+            crate::term::NodeView::Let(a, b, c, name, info) => Node::Let(index(a), index(b), index(c), name, info),
             crate::term::NodeView::Proj(name, field, child) => Node::Proj(name, field, index(child)),
             _ => self.input.t.unpack(expr),
         }
@@ -305,20 +305,27 @@ impl<'a> Encoder<'a> {
                     i += 1;
                 }
             }
-            Node::App(a, b) | Node::Lam(a, b) | Node::Pi(a, b) => {
-                self.terms.byte(match node {
-                    Node::App(..) => 3,
-                    Node::Lam(..) => 4,
-                    _ => 5,
-                });
+            Node::App(a, b) => {
+                self.terms.byte(3);
                 self.terms.row(local(*a));
                 self.terms.row(local(*b));
             }
-            Node::Let(a, b, c) => {
+            Node::Lam(a, b, name, info) | Node::Pi(a, b, name, info) => {
+                let name = self.name(*name)?;
+                self.terms.byte(if matches!(node, Node::Lam(..)) { 4 } else { 5 });
+                self.terms.row(local(*a));
+                self.terms.row(local(*b));
+                self.terms.row(name);
+                self.terms.byte(*info);
+            }
+            Node::Let(a, b, c, name, nd) => {
+                let name = self.name(*name)?;
                 self.terms.byte(6);
                 self.terms.row(local(*a));
                 self.terms.row(local(*b));
                 self.terms.row(local(*c));
+                self.terms.row(name);
+                self.terms.byte(u8::from(*nd));
             }
             Node::Proj(name, field, child) => {
                 let name = self.declaration(*name)?;
@@ -597,16 +604,25 @@ pub(super) fn read_terms(
             3..=5 => {
                 let left = read_child(reader, rows, imported, &needs, &mut required)?;
                 let right = read_child(reader, rows, imported, &needs, &mut required)?;
-                match tag {
-                    3 => Node::App(left, right),
-                    4 => Node::Lam(left, right),
-                    _ => Node::Pi(left, right),
+                if tag == 3 {
+                    Node::App(left, right)
+                } else {
+                    let name = resolve(reader.row()?, rows, imported, Table::Names)?;
+                    let info = reader.byte()?;
+                    if info > 3 { return Err("invalid binder information".into()); }
+                    if tag == 4 { Node::Lam(left, right, name, info) } else { Node::Pi(left, right, name, info) }
                 }
             }
             6 => Node::Let(
                 read_child(reader, rows, imported, &needs, &mut required)?,
                 read_child(reader, rows, imported, &needs, &mut required)?,
                 read_child(reader, rows, imported, &needs, &mut required)?,
+                resolve(reader.row()?, rows, imported, Table::Names)?,
+                match reader.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err("invalid let nondep flag".into()),
+                },
             ),
             7 => {
                 let row = reader.row()?;

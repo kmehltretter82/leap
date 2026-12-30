@@ -53,7 +53,7 @@ mod tests {
         let name = i.env.name("Box");
         let ctor = i.env.str_name(name, "mk");
         let former = i.t.constant(name, &[]);
-        let ctor_ty = i.t.node(Node::Pi(prop, former));
+        let ctor_ty = i.t.node(Node::pi(prop, former));
         i.declare(Declaration::Inductive(InductiveBlock {
             params: 0,
             types: vec![Inductive {
@@ -432,7 +432,7 @@ mod tests {
         let one = i.t.succ(0);
         let type0 = i.t.node(Node::Sort(one));
         let nat_t = i.t.constant(nat, &[]);
-        let succ_t = i.t.node(Node::Pi(nat_t, nat_t));
+        let succ_t = i.t.node(Node::pi(nat_t, nat_t));
         i.check_dependencies(prop).unwrap();
         assert!((literal as usize) < i.dependencies.len());
         assert!(!i.dependencies.get(literal as usize));

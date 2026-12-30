@@ -89,15 +89,15 @@ mod tests {
             let mut t = Terms::new();
             let prop = t.node(Node::Sort(0));
             let a = t.node(Node::Bound(2));
-            let arrow = t.node(Node::Pi(a, a));
-            let body = t.node(Node::Pi(arrow, prop));
-            let mut ty = (0..3).fold(body, |v, _| t.node(Node::Pi(prop, v)));
+            let arrow = t.node(Node::pi(a, a));
+            let body = t.node(Node::pi(arrow, prop));
+            let mut ty = (0..3).fold(body, |v, _| t.node(Node::pi(prop, v)));
             let mut limits = Limits::none();
             match case {
                 "heartbeat" => limits = Limits::spent(),
                 "frame" => limits.frame_limit = 0,
                 "interrupt" => limits = with_limits(0, 0, &STOP, Limits::declaring),
-                _ => ty = t.node(Node::Lam(prop, prop)),
+                _ => ty = t.node(Node::lam(prop, prop)),
             }
             let (mut store, r) = check_retry_axiom(t, ty, limits);
             let error = r.unwrap_err();
@@ -139,8 +139,8 @@ mod tests {
         let refl = t.constant(refl, &[one]);
         let proof = t.apps(refl, &[nt, zero]);
         let prop = t.node(Node::Sort(0));
-        let deep = (0..32).fold(prop, |v, _| t.node(Node::Pi(prop, v)));
-        let ty = t.node(Node::Let(equality, proof, deep));
+        let deep = (0..32).fold(prop, |v, _| t.node(Node::pi(prop, v)));
+        let ty = t.node(Node::let_(equality, proof, deep));
         let name = input.env.name("nativeRetry");
         let d = Decl {
             name,
@@ -266,10 +266,10 @@ mod tests {
         let mut t = Terms::new();
         let prop = t.node(Node::Sort(0));
         let a = t.node(Node::Bound(2));
-        let arrow = t.node(Node::Pi(a, a));
-        let mut ty = t.node(Node::Pi(arrow, prop));
+        let arrow = t.node(Node::pi(a, a));
+        let mut ty = t.node(Node::pi(arrow, prop));
         for _ in 0..3 {
-            ty = t.node(Node::Pi(prop, ty));
+            ty = t.node(Node::pi(prop, ty));
         }
         let name = env.name("family");
         env.insert(Decl {
@@ -335,7 +335,7 @@ mod tests {
         let ty = input.t.node(Node::Sort(one));
         let [nat, zero, succ, two] = ["Nat", "Nat.zero", "Nat.succ", "two"].map(|n| input.env.name(n));
         let nt = input.t.constant(nat, &[]);
-        let st = input.t.node(Node::Pi(nt, nt));
+        let st = input.t.node(Node::pi(nt, nt));
         let signature = |name, ty| Signature { name, params: vec![], ty };
         input.declare(Declaration::Inductive(InductiveBlock { params: 0, types: vec![Inductive {
             signature: signature(nat, ty), indices: 0, unsafe_: false,
@@ -548,16 +548,16 @@ mod tests {
         let mut family = t.constant(carrier, &[]);
         let family_ty = if ctor_params == 0 { sort } else {
             family = t.app(family, char_);
-            t.node(Node::Pi(type_, sort))
+            t.node(Node::pi(type_, sort))
         };
         let ctor_ty = if ctor_params == 0 { family } else {
             let former = t.constant(carrier, &[]);
             let bound = t.node(Node::Bound(0));
             let result = t.app(former, bound);
-            t.node(Node::Pi(type_, result))
+            t.node(Node::pi(type_, result))
         };
         let nat = t.constant(env.name("Nat"), &[]);
-        let rec_ty = t.node(Node::Pi(family, nat));
+        let rec_ty = t.node(Node::pi(family, nat));
         let rhs = t.node(Node::Nat(BigUint::from(37u32).into()));
         for (name, ty, kind) in [
             (carrier, family_ty, Kind::Inductive { params: ctor_params, indices: 0,
@@ -577,10 +577,10 @@ mod tests {
         env.decls_mut().insert(string, Arc::new(d));
         let of_list = env.name("String.ofList");
         let mut d = env.get(of_list).unwrap().clone();
-        let NodeView::Pi(list, _) = t.view_node(d.ty) else { unreachable!() };
+        let NodeView::Pi(list, _, ..) = t.view_node(d.ty) else { unreachable!() };
         let mut body = t.constant(ctor, &[]);
         if ctor_params != 0 { body = t.app(body, char_); }
-        let value = t.node(Node::Lam(list, body));
+        let value = t.node(Node::lam(list, body));
         d.kind = Kind::Definition { value, hints: Hints::Abbrev };
         env.decls_mut().insert(of_list, Arc::new(d));
         let literal = t.node(Node::Str(Arc::new(String::new())));
@@ -903,8 +903,8 @@ mod tests {
         let mut terms = Terms::new();
         let ty = terms.node(Node::Sort(0));
         let seven = terms.node(Node::Nat(BigUint::from(7u32).into()));
-        let body = terms.node(Node::Lam(ty, seven));
-        let function = terms.node(Node::Lam(ty, body));
+        let body = terms.node(Node::lam(ty, seven));
+        let function = terms.node(Node::lam(ty, body));
         let mut en = Engine::new(crate::limits::Config::DEFAULT, terms, None, &environment, &crate::synthetic::Context::LIVE, Store::default(), vec![], false, false);
         let fallback = en.eval(ROOT, function).ok().unwrap();
         en.s.unfolded.insert((add, List(0)), fallback);
@@ -984,11 +984,11 @@ mod tests {
         for exhausted in [false, true] {
             let (mut env, mut t, ty, prop, alias) = long_alias_chain();
             let name = env.name("wrap");
-            let value = t.node(Node::Lam(ty, prop));
+            let value = t.node(Node::lam(ty, prop));
             env.insert(Decl {
                 name,
                 params: vec![],
-                ty: t.node(Node::Pi(ty, ty)),
+                ty: t.node(Node::pi(ty, ty)),
                 kind: Kind::Definition { value, hints: Hints::Regular(1) },
                 unsafe_: false,
                 partial: false,
@@ -1018,7 +1018,7 @@ mod tests {
     #[test]
     fn repeated_argument_probe_can_finish_without_waiving_limits() {
         let (env, mut t, ty, prop, body) = long_alias_chain();
-        let fn_ty = t.node(Node::Pi(ty, ty));
+        let fn_ty = t.node(Node::pi(ty, ty));
         t.freeze();
         let mut en = Engine::new(
             crate::limits::Config::DEFAULT,
@@ -1183,8 +1183,8 @@ mod tests {
         let prop = engine.t.node(Node::Sort(0));
         let one = engine.t.succ(0);
         let type_ = engine.t.node(Node::Sort(one));
-        let left = engine.t.node(Node::Lam(prop, prop));
-        let right = engine.t.node(Node::Lam(prop, type_));
+        let left = engine.t.node(Node::lam(prop, prop));
+        let right = engine.t.node(Node::lam(prop, type_));
         let left = engine.eval(ROOT, left).ok().unwrap();
         let right = engine.eval(ROOT, right).ok().unwrap();
         let x = engine.sort(0);
@@ -1208,8 +1208,8 @@ mod tests {
         let ty = terms.node(Node::Sort(one));
         let bound = terms.node(Node::Bound(0));
         let app = terms.app(bound, bound);
-        let body = terms.node(Node::Lam(bound, app));
-        let source = terms.node(Node::Lam(ty, body));
+        let body = terms.node(Node::lam(bound, app));
+        let source = terms.node(Node::lam(ty, body));
         terms.freeze();
         let (fork, lease) = terms.fork_leased();
         let frozen = fork.frozen();
@@ -1374,7 +1374,7 @@ mod tests {
         let sort = engine.t.node(Node::Sort(one));
         let high = engine.fresh(100, sort_value);
         let outer = engine.t.node(Node::Bound(65));
-        let pi = engine.t.node(Node::Pi(prop, outer));
+        let pi = engine.t.node(Node::pi(prop, outer));
         let mut cached = ROOT;
         for index in (0..65).rev() {
             cached = engine.extend(cached, if index == 0 { high } else { sort_value });
@@ -1382,7 +1382,7 @@ mod tests {
         let prior = engine.eval(cached, pi).ok().unwrap();
         let mut closed = pi;
         for _ in 0..65 {
-            closed = engine.t.node(Node::Let(sort, prop, closed));
+            closed = engine.t.node(Node::let_(sort, prop, closed));
         }
         assert_eq!(engine.view().meta(closed).loose(), 0);
         assert!(engine.infer(true, ROOT, closed).is_ok());
@@ -1536,9 +1536,9 @@ mod tests {
         let high = engine.t.node(Node::Bound(64));
         let far = engine.t.node(Node::Bound(129));
         let pair = engine.t.node(Node::App(zero, far));
-        let lambda = engine.t.node(Node::Lam(high, pair));
-        let pi = engine.t.node(Node::Pi(low, lambda));
-        let binding = engine.t.node(Node::Let(high, far, pi));
+        let lambda = engine.t.node(Node::lam(high, pair));
+        let pi = engine.t.node(Node::pi(low, lambda));
+        let binding = engine.t.node(Node::let_(high, far, pi));
         let projection = engine.t.node(Node::Proj(0, 0, binding));
         engine.exact_vars(projection, false);
         assert_eq!(engine.s.exact_vars[&lambda], vec![64, 128]);
@@ -1547,7 +1547,7 @@ mod tests {
         let sort = engine.t.node(Node::Sort(0));
         let mut closed = engine.t.node(Node::Bound(20_000));
         for _ in 0..20_001 {
-            closed = engine.t.node(Node::Lam(sort, closed));
+            closed = engine.t.node(Node::lam(sort, closed));
         }
         assert_eq!(engine.view().mask(closed), ALL_VARIABLES);
         engine.exact_vars(closed, false);
@@ -1564,7 +1564,7 @@ mod tests {
         for depth in [128, 129, 200] {
             let outer = en.t.node(Node::Bound(depth));
             let loose = en.t.node(Node::Bound(depth + 1));
-            let bad = en.t.node(Node::Lam(sort, loose));
+            let bad = en.t.node(Node::lam(sort, loose));
             let mut left = ROOT;
             let mut right = ROOT;
             let mut changed = ROOT;
@@ -1573,7 +1573,7 @@ mod tests {
                 right = en.extend(right, if i == 0 { one } else { two });
                 changed = en.extend(changed, if i == 0 { two } else { one });
             }
-            for node in [Node::Lam(sort, outer), Node::Pi(sort, outer)] {
+            for node in [Node::lam(sort, outer), Node::pi(sort, outer)] {
                 let term = en.t.node(node);
                 let key = en.fast_key_env(left, term).ok().unwrap();
                 assert_eq!(en.fast_key_env(right, term).ok(), Some(key));
@@ -1598,7 +1598,7 @@ mod tests {
         let extra = en.t.node(Node::Bound(130));
         let wide = en.t.node(Node::App(fits, extra));
         let sort = en.t.node(Node::Sort(0));
-        let binder = en.t.node(Node::Lam(sort, wide));
+        let binder = en.t.node(Node::lam(sort, wide));
         let one = en.nat(BigUint::one());
         let mut env = ROOT;
         for _ in 0..200 {
@@ -1633,7 +1633,7 @@ mod tests {
             }
             // Discovery and completion of the lambda, projections and bound
             // take 128 tasks. A cold domain needs one more.
-            let binder = en.t.node(Node::Lam(sort, body));
+            let binder = en.t.node(Node::lam(sort, body));
             if warm_domain {
                 en.exact_vars(sort, false);
             } else {
@@ -1677,7 +1677,7 @@ mod tests {
         );
         let sort = engine.t.node(Node::Sort(0));
         let variable = engine.t.node(Node::Bound(65));
-        let term = engine.t.node(Node::Lam(sort, variable));
+        let term = engine.t.node(Node::lam(sort, variable));
         let one = engine.nat(BigUint::one());
         let two = engine.nat(BigUint::from(2u32));
         let mut left = ROOT;
@@ -1925,7 +1925,7 @@ mod tests {
             let n = input.env.name(name);
             let mk = input.env.str_name(n, "mk");
             let target = input.t.constant(n, &[]);
-            let ctor_ty = input.t.node(Node::Pi(field, target));
+            let ctor_ty = input.t.node(Node::pi(field, target));
             input
                 .declare(Declaration::Inductive(InductiveBlock {
                     params: 0,
@@ -1988,13 +1988,13 @@ mod tests {
         let u = input.env.name("u");
         let param = input.t.level(Univ::Param(u));
         let sort = input.t.node(Node::Sort(param));
-        let ex_ty = input.t.node(Node::Pi(sort, prop));
+        let ex_ty = input.t.node(Node::pi(sort, prop));
         let alpha = input.t.node(Node::Bound(0));
         let family = input.t.constant(ex, &[param]);
         let outer = input.t.node(Node::Bound(1));
         let target = input.t.app(family, outer);
-        let fields = input.t.node(Node::Pi(alpha, target));
-        let mk_ty = input.t.node(Node::Pi(sort, fields));
+        let fields = input.t.node(Node::pi(alpha, target));
+        let mk_ty = input.t.node(Node::pi(sort, fields));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -2018,11 +2018,11 @@ mod tests {
         // Predicative Prop structure `PBox (α : Prop) : Prop | mk : α → PBox α` allows projections.
         let pbox = input.env.name("PBox");
         let pbox_mk = input.env.str_name(pbox, "mk");
-        let pbox_ty = input.t.node(Node::Pi(prop, prop));
+        let pbox_ty = input.t.node(Node::pi(prop, prop));
         let pbox_fam = input.t.constant(pbox, &[]);
         let pbox_target = input.t.app(pbox_fam, outer);
-        let pbox_fields = input.t.node(Node::Pi(alpha, pbox_target));
-        let pbox_mk_ty = input.t.node(Node::Pi(prop, pbox_fields));
+        let pbox_fields = input.t.node(Node::pi(alpha, pbox_target));
+        let pbox_mk_ty = input.t.node(Node::pi(prop, pbox_fields));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 1,
@@ -2046,9 +2046,9 @@ mod tests {
         input.flush().unwrap();
         // Impredicative `Ex` has `has_projections = false`, so both instances reject projection.
         let mk_one = input.t.constant(mk, &[one]);
-        let function = input.t.node(Node::Pi(data, data));
+        let function = input.t.node(Node::pi(data, data));
         let bound = input.t.node(Node::Bound(0));
-        let identity = input.t.node(Node::Lam(data, bound));
+        let identity = input.t.node(Node::lam(data, bound));
         let forged = input.t.apps(mk_one, &[function, identity]);
         let mk_zero = input.t.constant(mk, &[0]);
         let ex_proved = input.t.apps(mk_zero, &[truth, proof]);
@@ -2096,7 +2096,7 @@ mod tests {
         let boxed = input.env.name("Box");
         let mk = input.env.str_name(boxed, "mk");
         let target = input.t.constant(boxed, &[]);
-        let ctor_ty = input.t.node(Node::Pi(field, target));
+        let ctor_ty = input.t.node(Node::pi(field, target));
         input
             .declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
@@ -2135,10 +2135,10 @@ mod tests {
         let b0 = t.node(Node::Bound(0));
         // Untyped Ω = (fun (y : Prop) => y y) (fun (y : Prop) => y y)
         let yy = t.node(Node::App(b0, b0));
-        let half = t.node(Node::Lam(prop, yy));
+        let half = t.node(Node::lam(prop, yy));
         let omega = t.node(Node::App(half, half));
-        let ty = t.node(Node::Pi(prop, prop));
-        let val = t.node(Node::Lam(omega, b0));
+        let ty = t.node(Node::pi(prop, prop));
+        let val = t.node(Node::lam(omega, b0));
         t.freeze();
         let bad = env.name("bad");
         let decl = Decl {
@@ -2296,7 +2296,7 @@ mod tests {
         let type0 = t.node(Node::Sort(one));
         let b0 = t.node(Node::Bound(0));
         let p_name = env.name("P");
-        let p_ty = t.node(Node::Pi(prop, type0));
+        let p_ty = t.node(Node::pi(prop, type0));
         env.insert(Decl {
             name: p_name,
             params: vec![],
@@ -2321,7 +2321,7 @@ mod tests {
         let f_name = env.name("f");
         let p_const = t.constant(p_name, &[]);
         let p_b0 = t.node(Node::App(p_const, b0));
-        let f_ty = t.node(Node::Pi(prop, p_b0));
+        let f_ty = t.node(Node::pi(prop, p_b0));
         env.insert(Decl {
             name: f_name,
             params: vec![],
@@ -2335,21 +2335,21 @@ mod tests {
         let f_const = t.constant(f_name, &[]);
         let a_const = t.constant(a_name, &[]);
         // Closed-body redex: `(fun x : Prop => x) A : Prop`
-        let id_lam = t.node(Node::Lam(prop, b0));
+        let id_lam = t.node(Node::lam(prop, b0));
         let closed_redex = t.node(Node::App(id_lam, a_const));
         // Ill-typed argument: `(fun x : Prop => x) Prop` must fail
         let bad_arg_redex = t.node(Node::App(id_lam, prop));
         // Ill-typed domain: `(fun x : (A A) => x) A` (domain is ill-typed, not a Sort) must fail
         let bad_dom_app = t.node(Node::App(a_const, a_const));
-        let bad_dom_lam = t.node(Node::Lam(bad_dom_app, b0));
+        let bad_dom_lam = t.node(Node::lam(bad_dom_app, b0));
         let bad_dom_redex = t.node(Node::App(bad_dom_lam, a_const));
         // Ill-typed body: `(fun x : Prop => A x) A` (A : Prop is not a function) must fail
         let bad_body_app = t.node(Node::App(a_const, b0));
-        let bad_body_lam = t.node(Node::Lam(prop, bad_body_app));
+        let bad_body_lam = t.node(Node::lam(prop, bad_body_app));
         let bad_body_redex = t.node(Node::App(bad_body_lam, a_const));
         // Dependent-body redex: `(fun x : Prop => f x) A : P A` (non-closed `bt = P x`)
         let f_b0 = t.node(Node::App(f_const, b0));
-        let dep_lam = t.node(Node::Lam(prop, f_b0));
+        let dep_lam = t.node(Node::lam(prop, f_b0));
         let dep_redex = t.node(Node::App(dep_lam, a_const));
         let expected_dep_ty = t.node(Node::App(p_const, a_const));
         t.freeze();
@@ -2396,8 +2396,8 @@ mod tests {
         // R : Nat → Nat → Prop
         let r_name = i.str_name(0, "R");
         let r_ty = {
-            let t = i.node(Node::Pi(nat_e, prop));
-            i.node(Node::Pi(nat_e, t))
+            let t = i.node(Node::pi(nat_e, prop));
+            i.node(Node::pi(nat_e, t))
         };
         i.declare(Declaration::Axiom {
             signature: Signature { name: r_name, params: vec![], ty: r_ty },
@@ -2410,7 +2410,7 @@ mod tests {
         let acc_n = i.str_name(0, "Acc");
         let intro_n = i.str_name(acc_n, "intro");
         let acc_e = i.node(Node::Const(acc_n, universe_args(&[])));
-        let acc_ty = i.node(Node::Pi(nat_e, prop));
+        let acc_ty = i.node(Node::pi(nat_e, prop));
         let intro_ty = i.node(Node::App(acc_e, n_e));
         i.declare(Declaration::Inductive(InductiveBlock {
             params: 0,
@@ -2441,23 +2441,23 @@ mod tests {
         // C (a : Nat) (h : Acc a) : Type 0 := Acc.rec.{1} (fun _ _ => Type 0) (Nat → Nat) a h
         let c_name = i.str_name(0, "C");
         let acc_rec = i.node(Node::Const(acc_rec_n, universe_args(&[u2])));
-        let nat_to_nat = i.node(Node::Pi(nat_e, nat_e));
+        let nat_to_nat = i.node(Node::pi(nat_e, nat_e));
         let c_ty = {
             let acc_a = i.node(Node::App(acc_e, b0));
-            let t = i.node(Node::Pi(acc_a, type0));
-            i.node(Node::Pi(nat_e, t))
+            let t = i.node(Node::pi(acc_a, type0));
+            i.node(Node::pi(nat_e, t))
         };
         let c_val = {
             let acc_a = i.node(Node::App(acc_e, b0));
-            let m1 = i.node(Node::Lam(acc_a, type0));
-            let motive = i.node(Node::Lam(nat_e, m1));
+            let m1 = i.node(Node::lam(acc_a, type0));
+            let motive = i.node(Node::lam(nat_e, m1));
             let minor = nat_to_nat;
             let a1 = i.node(Node::App(acc_rec, motive));
             let a2 = i.node(Node::App(a1, minor));
             let a3 = i.node(Node::App(a2, b1));
             let body = i.node(Node::App(a3, b0));
-            let l_h = i.node(Node::Lam(acc_a, body));
-            i.node(Node::Lam(nat_e, l_h))
+            let l_h = i.node(Node::lam(acc_a, body));
+            i.node(Node::lam(nat_e, l_h))
         };
         i.declare(Declaration::Definition {
             signature: Signature { name: c_name, params: vec![], ty: c_ty },
@@ -2496,7 +2496,7 @@ mod tests {
             i.node(Node::App(t, intro_e))
         };
         let y_n = i.node(Node::App(b0, n_e));
-        let lam = i.node(Node::Lam(c_n_intro, y_n));
+        let lam = i.node(Node::lam(c_n_intro, y_n));
         let redex = i.node(Node::App(lam, z_e));
         let ok_name = i.str_name(0, "ok");
         i.declare(Declaration::Definition {
@@ -2612,7 +2612,7 @@ mod tests {
                 })
                 .unwrap();
                 let ind_e = t.constant(ind, &[]);
-                let ctor_ty = t.node(Node::Pi(type0, ind_e));
+                let ctor_ty = t.node(Node::pi(type0, ind_e));
                 env.insert(Decl {
                     name: ctor,
                     params: vec![],
@@ -2688,7 +2688,7 @@ mod tests {
         })
         .unwrap();
         let ind_e = t.constant(ind, &[]);
-        let pi_ty = t.node(Node::Pi(type0, ind_e));
+        let pi_ty = t.node(Node::pi(type0, ind_e));
         env.insert(Decl {
             name: ctor_ty_def,
             params: vec![],
@@ -2794,15 +2794,15 @@ mod tests {
         let b0 = t.node(Node::Bound(0));
         // `f (x : Type 0) : Type 0 := (fun _ => Prop) x` mentions `x` so argument 0 is not
         // marked absent, forcing `conv`'s argument probe to inspect `loop1 =?= Prop` before unfolding `f`.
-        let inner_lam = t.node(Node::Lam(type0, prop));
+        let inner_lam = t.node(Node::lam(type0, prop));
         let ignore_body = t.node(Node::App(inner_lam, b0));
         let ignore_f = env.str_name(0, "ignore_f");
         env.insert(Decl {
             name: ignore_f,
             params: vec![],
-            ty: t.node(Node::Pi(type0, type0)),
+            ty: t.node(Node::pi(type0, type0)),
             kind: Kind::Definition {
-                value: t.node(Node::Lam(type0, ignore_body)),
+                value: t.node(Node::lam(type0, ignore_body)),
                 hints: Hints::Regular(0),
             },
             unsafe_: false,
@@ -2949,12 +2949,12 @@ mod tests {
             let one = t.succ(0);
             let prop = t.node(Node::Sort(0));
             let ty = t.node(Node::Sort(one));
-            let arrow = t.node(Node::Pi(ty, ty));
-            let rest = t.node(Node::Pi(arrow, ty));
-            let signature = t.node(Node::Pi(ty, rest));
+            let arrow = t.node(Node::pi(ty, ty));
+            let rest = t.node(Node::pi(arrow, ty));
+            let signature = t.node(Node::pi(ty, rest));
             let x = t.node(Node::Bound(1));
             let captured = t.node(Node::Bound(2));
-            let arg = t.node(Node::Lam(ty, captured));
+            let arg = t.node(Node::lam(ty, captured));
             let constants: Vec<_> = (0..17).map(|i| {
                 let name = env.str_name(0, &format!("cycle{i}"));
                 (name, t.constant(name, &[]))
@@ -2963,8 +2963,8 @@ mod tests {
                 let next = constants[(i + 1) % constants.len()].1;
                 let with_x = t.app(next, x);
                 let body = t.app(with_x, arg);
-                let inner = t.node(Node::Lam(arrow, body));
-                let value = t.node(Node::Lam(ty, inner));
+                let inner = t.node(Node::lam(arrow, body));
+                let value = t.node(Node::lam(ty, inner));
                 env.insert(Decl {
                     name,
                     params: vec![],
@@ -2976,7 +2976,7 @@ mod tests {
                 }).unwrap();
             }
             let start = t.app(constants[0].1, prop);
-            let initial_arg = t.node(Node::Lam(ty, prop));
+            let initial_arg = t.node(Node::lam(ty, prop));
             let term = t.app(start, initial_arg);
             t.freeze();
             let mut en = Engine::new(
@@ -3721,8 +3721,8 @@ mod tests {
         let prop = t.node(Node::Sort(0));
         let type0 = t.node(Node::Sort(one));
         let pair_n = env.str_name(0, "PairC");
-        let pair_ty_inner = t.node(Node::Pi(type0, type0));
-        let pair_ty = t.node(Node::Pi(type0, pair_ty_inner));
+        let pair_ty_inner = t.node(Node::pi(type0, type0));
+        let pair_ty = t.node(Node::pi(type0, pair_ty_inner));
         env.insert(Decl {
             name: pair_n,
             params: vec![],
@@ -3747,7 +3747,7 @@ mod tests {
         // table can retain the final result independently of the stamp.
         for k in 0..COST {
             let body = if k + 1 < COST { t.app(c_exprs[k + 1].1, x) } else { post_target_e };
-            let rhs = t.node(Node::Lam(type0, body));
+            let rhs = t.node(Node::lam(type0, body));
             env.insert(Decl {
                 name: c_exprs[k].0,
                 params: vec![],
@@ -3817,10 +3817,10 @@ mod tests {
             let one = t.succ(0);
             let ty = t.node(Node::Sort(one));
             let prop = t.node(Node::Sort(0));
-            let other = t.node(Node::Pi(prop, prop));
+            let other = t.node(Node::pi(prop, prop));
             let b0 = t.node(Node::Bound(0));
-            let id = t.node(Node::Lam(ty, b0));
-            let arrow = t.node(Node::Pi(ty, ty));
+            let id = t.node(Node::lam(ty, b0));
+            let arrow = t.node(Node::pi(ty, ty));
             let mut define = |name, height| {
                 let name = env.name(name);
                 env.insert(Decl {
@@ -3884,7 +3884,7 @@ mod tests {
                 let box_nm = env.name("Box");
                 let box_mk = env.name("Box.mk");
                 let box_e = t.constant(box_nm, &[]);
-                let box_mk_ty = t.node(Node::Pi(a_e, box_e));
+                let box_mk_ty = t.node(Node::pi(a_e, box_e));
                 env.insert(Decl {
                     name: box_nm,
                     params: vec![],
@@ -3956,9 +3956,9 @@ mod tests {
                 .unwrap();
                 let red_e = t.constant(red_nm, &[]);
                 let binder_e = if is_pi {
-                    t.node(Node::Pi(bval_e, bval_e))
+                    t.node(Node::pi(bval_e, bval_e))
                 } else {
-                    t.node(Node::Lam(bval_e, b0))
+                    t.node(Node::lam(bval_e, b0))
                 };
                 t.freeze();
 
@@ -4075,7 +4075,7 @@ mod tests {
         let deep_e = t.constant(deep, &[]);
         let mut ctor_ty = deep_e;
         for _ in 0..20 {
-            ctor_ty = t.node(Node::Pi(p_e, ctor_ty));
+            ctor_ty = t.node(Node::pi(p_e, ctor_ty));
         }
         env.insert(Decl {
             name: deep,
@@ -4184,9 +4184,9 @@ mod tests {
             let ind = env.name(name);
             let mk = env.str_name(ind, "mk");
             let ind_e = t.constant(ind, &[]);
-            let mut ctor_ty = t.node(Node::Pi(last_field, ind_e));
+            let mut ctor_ty = t.node(Node::pi(last_field, ind_e));
             for _ in 0..19 {
-                ctor_ty = t.node(Node::Pi(p_e, ctor_ty));
+                ctor_ty = t.node(Node::pi(p_e, ctor_ty));
             }
             env.insert(Decl {
                 name: ind,
@@ -4308,7 +4308,7 @@ mod tests {
         let s_mk = input.env.str_name(s_n, "mk");
         let mut s_ty = type0;
         for _ in 0..5 {
-            s_ty = input.t.node(Node::Pi(type0, s_ty));
+            s_ty = input.t.node(Node::pi(type0, s_ty));
         }
         let s_c = input.t.constant(s_n, &[]);
         let mut s_ret = s_c;
@@ -4318,7 +4318,7 @@ mod tests {
         }
         let mut s_mk_ty = s_ret;
         for _ in 0..5 {
-            s_mk_ty = input.t.node(Node::Pi(type0, s_mk_ty));
+            s_mk_ty = input.t.node(Node::pi(type0, s_mk_ty));
         }
         input
             .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
@@ -4454,8 +4454,8 @@ mod tests {
         })
         .unwrap();
         let a_ty = t.constant(a_ty_n, &[]);
-        let a_to_a = t.node(Node::Pi(a_ty, a_ty));
-        let a_to_a_to_a = t.node(Node::Pi(a_ty, a_to_a));
+        let a_to_a = t.node(Node::pi(a_ty, a_ty));
+        let a_to_a_to_a = t.node(Node::pi(a_ty, a_to_a));
 
         let z_n = env.name("z");
         let d_n = env.name("d");
@@ -4497,7 +4497,7 @@ mod tests {
         let g_c = t.constant(g_n, &[]);
 
         let fam_n = env.name("P");
-        let fam_ty = t.node(Node::Pi(a_ty, type0));
+        let fam_ty = t.node(Node::pi(a_ty, type0));
         env.insert(Decl {
             name: fam_n,
             params: vec![],
@@ -4530,10 +4530,10 @@ mod tests {
         let pb_c = t.constant(pb_n, &[]);
 
         // `f (x y : A) : A := (fun _ => x) y` (both args used: `ignorable == 0`).
-        let lam_ignore_b1 = t.node(Node::Lam(a_ty, b2));
+        let lam_ignore_b1 = t.node(Node::lam(a_ty, b2));
         let f_inner = t.node(Node::App(lam_ignore_b1, b0));
-        let f_l1 = t.node(Node::Lam(a_ty, f_inner));
-        let f_body = t.node(Node::Lam(a_ty, f_l1));
+        let f_l1 = t.node(Node::lam(a_ty, f_inner));
+        let f_body = t.node(Node::lam(a_ty, f_l1));
         let f_n = env.name("f");
         env.insert(Decl {
             name: f_n,
@@ -4548,8 +4548,8 @@ mod tests {
         let f_c = t.constant(f_n, &[]);
 
         // `c (d _ : A) : A := d` (arg 0 used, arg 1 syntactically absent -> `absent == 2`).
-        let c_l1 = t.node(Node::Lam(a_ty, b1));
-        let c_body = t.node(Node::Lam(a_ty, c_l1));
+        let c_l1 = t.node(Node::lam(a_ty, b1));
+        let c_body = t.node(Node::lam(a_ty, c_l1));
         let c_n = env.name("c");
         env.insert(Decl {
             name: c_n,
@@ -4564,8 +4564,8 @@ mod tests {
         let c_c = t.constant(c_n, &[]);
 
         // `c_used (d x : A) : A := x` (arg 1 used -> `absent == 1` only for arg 0, NOT arg 1).
-        let c_used_l1 = t.node(Node::Lam(a_ty, b0));
-        let c_used_body = t.node(Node::Lam(a_ty, c_used_l1));
+        let c_used_l1 = t.node(Node::lam(a_ty, b0));
+        let c_used_body = t.node(Node::lam(a_ty, c_used_l1));
         let c_used_n = env.name("c_used");
         env.insert(Decl {
             name: c_used_n,
@@ -4582,10 +4582,10 @@ mod tests {
         // `dep_c (x : A) (_ : P x) : A := z`: `x` is absent from body `z`, YET mentioned in
         // residual type `P x -> A`, so bit 0 must NOT be marked absent.
         let fam_b0 = t.node(Node::App(fam_c, b0));
-        let dep_c_ty_inner = t.node(Node::Pi(fam_b0, a_ty));
-        let dep_c_ty = t.node(Node::Pi(a_ty, dep_c_ty_inner));
-        let dep_c_l1 = t.node(Node::Lam(fam_b0, z_c));
-        let dep_c_body = t.node(Node::Lam(a_ty, dep_c_l1));
+        let dep_c_ty_inner = t.node(Node::pi(fam_b0, a_ty));
+        let dep_c_ty = t.node(Node::pi(a_ty, dep_c_ty_inner));
+        let dep_c_l1 = t.node(Node::lam(fam_b0, z_c));
+        let dep_c_body = t.node(Node::lam(a_ty, dep_c_l1));
         let dep_c_n = env.name("dep_c");
         env.insert(Decl {
             name: dep_c_n,
@@ -4618,10 +4618,10 @@ mod tests {
         let c_partial_c = t.constant(c_partial_n, &[]);
 
         // Universe-polymorphic `cu.{u} (α : Sort u) (_ : α) : A := z` (arg 1 absent).
-        let cu_ty_inner = t.node(Node::Pi(b0, a_ty));
-        let cu_ty = t.node(Node::Pi(sort_u, cu_ty_inner));
-        let cu_l1 = t.node(Node::Lam(b0, z_c));
-        let cu_body = t.node(Node::Lam(sort_u, cu_l1));
+        let cu_ty_inner = t.node(Node::pi(b0, a_ty));
+        let cu_ty = t.node(Node::pi(sort_u, cu_ty_inner));
+        let cu_l1 = t.node(Node::lam(b0, z_c));
+        let cu_body = t.node(Node::lam(sort_u, cu_l1));
         let cu_n = env.name("cu");
         env.insert(Decl {
             name: cu_n,
@@ -4753,8 +4753,8 @@ mod tests {
         let mut c65_ty = a_ty;
         let mut c65_body = z_c;
         for _ in 0..65 {
-            c65_ty = t.node(Node::Pi(a_ty, c65_ty));
-            c65_body = t.node(Node::Lam(a_ty, c65_body));
+            c65_ty = t.node(Node::pi(a_ty, c65_ty));
+            c65_body = t.node(Node::lam(a_ty, c65_body));
         }
         let c65_n = env.name("c65");
         env.insert(Decl {
@@ -5009,7 +5009,7 @@ mod tests {
         let zero_n = input.env.str_name(nat_n, "zero");
         let succ_n = input.env.str_name(nat_n, "succ");
         let nat_e = input.t.constant(nat_n, &[]);
-        let succ_ty = input.t.node(Node::Pi(nat_e, nat_e));
+        let succ_ty = input.t.node(Node::pi(nat_e, nat_e));
         input
             .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
                 params: 0,
@@ -5043,15 +5043,15 @@ mod tests {
         let nat_rec_c = input.t.constant(nat_rec_n, &[one]);
         let zero_e = input.t.constant(zero_n, &[]);
         let succ_c = input.t.constant(succ_n, &[]);
-        let nat_to_nat = input.t.node(Node::Pi(nat_e, nat_e));
-        let nat_to_nat_to_nat = input.t.node(Node::Pi(nat_e, nat_to_nat));
-        let nat3_ty = input.t.node(Node::Pi(nat_e, nat_to_nat_to_nat));
-        let motive = input.t.node(Node::Lam(nat_e, nat_e));
+        let nat_to_nat = input.t.node(Node::pi(nat_e, nat_e));
+        let nat_to_nat_to_nat = input.t.node(Node::pi(nat_e, nat_to_nat));
+        let nat3_ty = input.t.node(Node::pi(nat_e, nat_to_nat_to_nat));
+        let motive = input.t.node(Node::lam(nat_e, nat_e));
 
         let pow_n = input.env.str_name(nat_n, "pow");
         let pow_body = {
-            let l1 = input.t.node(Node::Lam(nat_e, zero_e));
-            input.t.node(Node::Lam(nat_e, l1))
+            let l1 = input.t.node(Node::lam(nat_e, zero_e));
+            input.t.node(Node::lam(nat_e, l1))
         };
         input
             .declare(crate::declaration::Declaration::Definition {
@@ -5065,8 +5065,8 @@ mod tests {
 
         let slow_n = input.env.name("slow");
         let slow_body = {
-            let step = input.t.node(Node::Lam(nat_e, b0));
-            let step2 = input.t.node(Node::Lam(nat_e, step));
+            let step = input.t.node(Node::lam(nat_e, b0));
+            let step2 = input.t.node(Node::lam(nat_e, step));
             let n3000 = input.t.node(Node::Nat(Arc::new(BigUint::from(3000u64))));
             let e1 = input.t.node(Node::App(nat_rec_c, motive));
             let e2 = input.t.node(Node::App(e1, zero_e));
@@ -5090,7 +5090,7 @@ mod tests {
             let e1 = input.t.node(Node::App(pow_c, two));
             input.t.node(Node::App(e1, huge))
         };
-        let k_body = input.t.node(Node::Lam(nat_e, pow_boom));
+        let k_body = input.t.node(Node::lam(nat_e, pow_boom));
         input
             .declare(crate::declaration::Declaration::Definition {
                 signature: crate::declaration::Signature { name: k_n, params: vec![], ty: nat_to_nat },
@@ -5102,7 +5102,7 @@ mod tests {
         let k_c = input.t.constant(k_n, &[]);
 
         let pass_n = input.env.name("passNat");
-        let pass_body = input.t.node(Node::Lam(nat_e, b0));
+        let pass_body = input.t.node(Node::lam(nat_e, b0));
         input
             .declare(crate::declaration::Declaration::Definition {
                 signature: crate::declaration::Signature { name: pass_n, params: vec![], ty: nat_to_nat },
@@ -5116,13 +5116,13 @@ mod tests {
         let one_lit = input.t.node(Node::Nat(Arc::new(BigUint::from(1u64))));
         let inspect_n = input.env.name("inspect");
         let inspect_body = {
-            let step = input.t.node(Node::Lam(nat_e, b1));
-            let step2 = input.t.node(Node::Lam(nat_e, step));
+            let step = input.t.node(Node::lam(nat_e, b1));
+            let step2 = input.t.node(Node::lam(nat_e, step));
             let e1 = input.t.node(Node::App(nat_rec_c, motive));
             let e2 = input.t.node(Node::App(e1, one_lit));
             let e3 = input.t.node(Node::App(e2, step2));
             let e4 = input.t.node(Node::App(e3, b0));
-            input.t.node(Node::Lam(nat_e, e4))
+            input.t.node(Node::lam(nat_e, e4))
         };
         input
             .declare(crate::declaration::Declaration::Definition {
@@ -5140,7 +5140,7 @@ mod tests {
                 inner = input.t.node(Node::App(pass_c, inner));
             }
             let ikx = input.t.node(Node::App(inspect_c, inner));
-            let body = input.t.node(Node::Lam(nat_e, ikx));
+            let body = input.t.node(Node::lam(nat_e, ikx));
             let nm = input.env.name(name);
             input
                 .declare(crate::declaration::Declaration::Definition {
@@ -5157,10 +5157,10 @@ mod tests {
         let outer_pass16_c = make_outer(&mut input, "outer_pass16", 16);
 
         let kfun_n = input.env.name("kFun");
-        let kfun_ty = input.t.node(Node::Pi(nat_to_nat, nat_e));
+        let kfun_ty = input.t.node(Node::pi(nat_to_nat, nat_e));
         let kfun_body = {
             let app = input.t.node(Node::App(b0, pow_boom));
-            input.t.node(Node::Lam(nat_to_nat, app))
+            input.t.node(Node::lam(nat_to_nat, app))
         };
         input
             .declare(crate::declaration::Declaration::Definition {
@@ -5171,9 +5171,9 @@ mod tests {
             })
             .unwrap();
         let kfun_c = input.t.constant(kfun_n, &[]);
-        let id_lam = input.t.node(Node::Lam(nat_e, b0));
+        let id_lam = input.t.node(Node::lam(nat_e, b0));
         let beta_id_body = input.t.node(Node::App(id_lam, b0));
-        let beta_id_lam = input.t.node(Node::Lam(nat_e, beta_id_body));
+        let beta_id_lam = input.t.node(Node::lam(nat_e, beta_id_body));
         let mut left_body = input.t.node(Node::App(kfun_c, beta_id_lam));
         let mut right_body = input.t.node(Node::App(kfun_c, id_lam));
         for _ in 0..2100 {
@@ -5214,8 +5214,8 @@ mod tests {
         let same_head_n = input.env.name("same_head");
         let same_head_c = input.t.constant(same_head_n, &[]);
         let same_head_body = {
-            let base_step = input.t.node(Node::Lam(nat_e, b1));
-            let base_step2 = input.t.node(Node::Lam(nat_e, base_step));
+            let base_step = input.t.node(Node::lam(nat_e, b1));
+            let base_step2 = input.t.node(Node::lam(nat_e, base_step));
             let r1 = input.t.node(Node::App(nat_rec_c, motive));
             let r2 = input.t.node(Node::App(r1, one_lit));
             let r3 = input.t.node(Node::App(r2, base_step2));
@@ -5223,14 +5223,14 @@ mod tests {
             let kx = input.t.node(Node::App(k_c, b2));
             let sh_m = input.t.node(Node::App(same_head_c, b1));
             let sh_step = input.t.node(Node::App(sh_m, kx));
-            let step1 = input.t.node(Node::Lam(nat_e, sh_step));
-            let step2 = input.t.node(Node::Lam(nat_e, step1));
+            let step1 = input.t.node(Node::lam(nat_e, sh_step));
+            let step2 = input.t.node(Node::lam(nat_e, step1));
             let e1 = input.t.node(Node::App(nat_rec_c, motive));
             let e2 = input.t.node(Node::App(e1, base));
             let e3 = input.t.node(Node::App(e2, step2));
             let e4 = input.t.node(Node::App(e3, b1));
-            let l1 = input.t.node(Node::Lam(nat_e, e4));
-            input.t.node(Node::Lam(nat_e, l1))
+            let l1 = input.t.node(Node::lam(nat_e, e4));
+            input.t.node(Node::lam(nat_e, l1))
         };
         input
             .env
@@ -5248,8 +5248,8 @@ mod tests {
         let same_alias_n = input.env.name("same_alias");
         let same_alias_c = input.t.constant(same_alias_n, &[]);
         let same_alias_body = {
-            let base_step = input.t.node(Node::Lam(nat_e, b1));
-            let base_step2 = input.t.node(Node::Lam(nat_e, base_step));
+            let base_step = input.t.node(Node::lam(nat_e, b1));
+            let base_step2 = input.t.node(Node::lam(nat_e, base_step));
             let r1 = input.t.node(Node::App(nat_rec_c, motive));
             let r2 = input.t.node(Node::App(r1, pow_boom));
             let r3 = input.t.node(Node::App(r2, base_step2));
@@ -5257,15 +5257,15 @@ mod tests {
             let sa1 = input.t.node(Node::App(same_alias_c, b1));
             let sa2 = input.t.node(Node::App(sa1, b2));
             let sa3 = input.t.node(Node::App(sa2, b2));
-            let step1 = input.t.node(Node::Lam(nat_e, sa3));
-            let step2 = input.t.node(Node::Lam(nat_e, step1));
+            let step1 = input.t.node(Node::lam(nat_e, sa3));
+            let step2 = input.t.node(Node::lam(nat_e, step1));
             let e1 = input.t.node(Node::App(nat_rec_c, motive));
             let e2 = input.t.node(Node::App(e1, base));
             let e3 = input.t.node(Node::App(e2, step2));
             let e4 = input.t.node(Node::App(e3, b2));
-            let l1 = input.t.node(Node::Lam(nat_e, e4));
-            let l2 = input.t.node(Node::Lam(nat_e, l1));
-            input.t.node(Node::Lam(nat_e, l2))
+            let l1 = input.t.node(Node::lam(nat_e, e4));
+            let l2 = input.t.node(Node::lam(nat_e, l1));
+            input.t.node(Node::lam(nat_e, l2))
         };
         input
             .env
@@ -5413,7 +5413,7 @@ mod tests {
         let t_n = input.env.name("T");
         let t_mk = input.env.str_name(t_n, "mk");
         let t_e = input.t.constant(t_n, &[]);
-        let t_mk_ty = input.t.node(Node::Pi(chain_e, t_e));
+        let t_mk_ty = input.t.node(Node::pi(chain_e, t_e));
         input
             .declare(crate::declaration::Declaration::Inductive(crate::declaration::InductiveBlock {
                 params: 0,
@@ -5438,15 +5438,15 @@ mod tests {
 
         let t_rec_n = input.env.str_name(t_n, "rec");
         let t_rec_c = input.t.constant(t_rec_n, &[one]);
-        let motive = input.t.node(Node::Lam(t_e, data_e));
-        let minor = input.t.node(Node::Lam(chain_e, d0_e));
+        let motive = input.t.node(Node::lam(t_e, data_e));
+        let minor = input.t.node(Node::lam(chain_e, d0_e));
         let use_t_body = {
             let e1 = input.t.node(Node::App(t_rec_c, motive));
             let e2 = input.t.node(Node::App(e1, minor));
             let e3 = input.t.node(Node::App(e2, b0));
-            input.t.node(Node::Lam(t_e, e3))
+            input.t.node(Node::lam(t_e, e3))
         };
-        let use_t_ty = input.t.node(Node::Pi(t_e, data_e));
+        let use_t_ty = input.t.node(Node::pi(t_e, data_e));
         let use_t_n = input.env.name("use_t");
         input
             .declare(crate::declaration::Declaration::Definition {
@@ -5723,8 +5723,8 @@ mod tests {
         let zero = input.t.constant(input.env.name_map()["Nat.zero"], &[]);
         let add = input.env.name_map()["Nat.add"];
         let c = input.env.name("discard");
-        let ty = input.t.node(Node::Pi(nat, nat));
-        let value = input.t.node(Node::Lam(nat, zero));
+        let ty = input.t.node(Node::pi(nat, nat));
+        let value = input.t.node(Node::lam(nat, zero));
         input.declare(crate::declaration::Declaration::Definition {
             signature: crate::declaration::Signature { name: c, params: vec![], ty },
             value,
@@ -5861,8 +5861,8 @@ mod tests {
         let a0 = t.constant(a0_nm, &[]);
 
         let id_ty_nm = env.name("idTy");
-        let id_ty_ty = t.node(Node::Pi(a_ty, type0));
-        let id_ty_val = t.node(Node::Lam(a_ty, a_ty));
+        let id_ty_ty = t.node(Node::pi(a_ty, type0));
+        let id_ty_val = t.node(Node::lam(a_ty, a_ty));
         env.insert(Decl {
             name: id_ty_nm,
             params: vec![],
@@ -5880,8 +5880,8 @@ mod tests {
 
         // `fun (x : A) => let h : idTy x := a0 in h`
         let id_ty_x = t.app(id_ty, b0);
-        let let_e = t.node(Node::Let(id_ty_x, a0, b0));
-        let lam_e = t.node(Node::Lam(a_ty, let_e));
+        let let_e = t.node(Node::let_(id_ty_x, a0, b0));
+        let lam_e = t.node(Node::lam(a_ty, let_e));
         t.freeze();
 
         let mut en = Engine::new(
@@ -5956,8 +5956,8 @@ mod tests {
         let a0 = t.constant(a0_nm, &[]);
 
         let id_ty_nm = env.name("idTy");
-        let id_ty_ty = t.node(Node::Pi(a_ty, type0));
-        let id_ty_val = t.node(Node::Lam(a_ty, a_ty));
+        let id_ty_ty = t.node(Node::pi(a_ty, type0));
+        let id_ty_val = t.node(Node::lam(a_ty, a_ty));
         env.insert(Decl {
             name: id_ty_nm,
             params: vec![],
@@ -5975,7 +5975,7 @@ mod tests {
 
         let loc0 = t.node(Node::Free(0));
         let id_ty_loc0 = t.app(id_ty, loc0);
-        let let_e = t.node(Node::Let(id_ty_loc0, a0, b0));
+        let let_e = t.node(Node::let_(id_ty_loc0, a0, b0));
         t.freeze();
 
         let mut store = Store::default();
@@ -6075,10 +6075,10 @@ mod tests {
         let t2 = t.constant(t2_nm, &[]);
 
         // `let h1 : T1 := a0 in let h2 : T2 := a0 in h1` vs `... in h2`
-        let inner_h1 = t.node(Node::Let(t2, a0, b1));
-        let inner_h2 = t.node(Node::Let(t2, a0, b0));
-        let ret_h1 = t.node(Node::Let(t1, a0, inner_h1));
-        let ret_h2 = t.node(Node::Let(t1, a0, inner_h2));
+        let inner_h1 = t.node(Node::let_(t2, a0, b1));
+        let inner_h2 = t.node(Node::let_(t2, a0, b0));
+        let ret_h1 = t.node(Node::let_(t1, a0, inner_h1));
+        let ret_h2 = t.node(Node::let_(t1, a0, inner_h2));
         t.freeze();
 
         let mut en = Engine::new(
@@ -6137,8 +6137,8 @@ mod tests {
         .unwrap();
         let a0 = t.constant(a0_nm, &[]);
 
-        let fn_ty = t.node(Node::Pi(a_ty, a_ty));
-        let id_lam = t.node(Node::Lam(a_ty, b0));
+        let fn_ty = t.node(Node::pi(a_ty, a_ty));
+        let id_lam = t.node(Node::lam(a_ty, b0));
         t.freeze();
 
         let mut en = Engine::new(
@@ -6230,7 +6230,7 @@ mod tests {
         env.insert(Decl {
             name: fam_nm,
             params: vec![],
-            ty: t.node(Node::Pi(a_ty, type0)),
+            ty: t.node(Node::pi(a_ty, type0)),
             kind: Kind::Axiom,
             unsafe_: false,
             partial: false,
@@ -6241,7 +6241,7 @@ mod tests {
 
         let mk_nm = env.name("mkFam");
         let fam_b0 = t.app(fam, b0);
-        let dep_pi = t.node(Node::Pi(a_ty, fam_b0));
+        let dep_pi = t.node(Node::pi(a_ty, fam_b0));
         env.insert(Decl {
             name: mk_nm,
             params: vec![],
@@ -6256,11 +6256,11 @@ mod tests {
 
         // `let f : ∀ (x : A), Fam x := fun x => mkFam x in f a0`
         let mk_fam_b0 = t.app(mk_fam, b0);
-        let f_val = t.node(Node::Lam(a_ty, mk_fam_b0));
+        let f_val = t.node(Node::lam(a_ty, mk_fam_b0));
         let b0_a0 = t.app(b0, a0);
         let b0_b0c = t.app(b0, b0_c);
-        let good = t.node(Node::Let(dep_pi, f_val, b0_a0));
-        let bad_arg = t.node(Node::Let(dep_pi, f_val, b0_b0c));
+        let good = t.node(Node::let_(dep_pi, f_val, b0_a0));
+        let bad_arg = t.node(Node::let_(dep_pi, f_val, b0_b0c));
         let expected_fam_a0 = t.app(fam, a0);
         t.freeze();
 
@@ -6350,8 +6350,8 @@ mod tests {
             .unwrap();
             prev = t.constant(nm, &[]);
         }
-        let good = t.node(Node::Let(prev, a0, b0));
-        let bad = t.node(Node::Let(b_ty, a0, b0));
+        let good = t.node(Node::let_(prev, a0, b0));
+        let bad = t.node(Node::let_(b_ty, a0, b0));
         t.freeze();
 
         let mut en = Engine::new(
@@ -6417,17 +6417,17 @@ mod tests {
         // `cleanPred n := Nat.rec (fun _ => Prop) baseProp (fun _ _ => baseProp) n` (height 2);
         // `messyPred n := cleanPred n` (height 1). Unfolding `cleanPred` before `messyPred`
         // at concrete `heavy` forces `Nat.rec` to reduce `heavy`.
-        let motive = t.node(Node::Lam(nat_ty, prop));
-        let succ_inner = t.node(Node::Lam(prop, base_prop));
-        let succ_case = t.node(Node::Lam(nat_ty, succ_inner));
+        let motive = t.node(Node::lam(nat_ty, prop));
+        let succ_inner = t.node(Node::lam(prop, base_prop));
+        let succ_case = t.node(Node::lam(nat_ty, succ_inner));
         let r1 = t.app(nat_rec, motive);
         let r2 = t.app(r1, base_prop);
         let r3 = t.app(r2, succ_case);
         let rec_body = t.app(r3, b0);
 
         let clean_nm = env.name("cleanPred");
-        let clean_ty = t.node(Node::Pi(nat_ty, prop));
-        let clean_val = t.node(Node::Lam(nat_ty, rec_body));
+        let clean_ty = t.node(Node::pi(nat_ty, prop));
+        let clean_val = t.node(Node::lam(nat_ty, rec_body));
         env.insert(Decl {
             name: clean_nm,
             params: vec![],
@@ -6444,9 +6444,9 @@ mod tests {
         let clean_pred = t.constant(clean_nm, &[]);
 
         let messy_nm = env.name("messyPred");
-        let messy_ty = t.node(Node::Pi(nat_ty, prop));
+        let messy_ty = t.node(Node::pi(nat_ty, prop));
         let clean_b0 = t.app(clean_pred, b0);
-        let messy_val = t.node(Node::Lam(nat_ty, clean_b0));
+        let messy_val = t.node(Node::lam(nat_ty, clean_b0));
         env.insert(Decl {
             name: messy_nm,
             params: vec![],
@@ -6464,7 +6464,7 @@ mod tests {
 
         let mk_messy_nm = env.name("mkMessy");
         let messy_b0 = t.app(messy_pred, b0);
-        let mk_messy_ty = t.node(Node::Pi(nat_ty, messy_b0));
+        let mk_messy_ty = t.node(Node::pi(nat_ty, messy_b0));
         env.insert(Decl {
             name: mk_messy_nm,
             params: vec![],
@@ -6479,8 +6479,8 @@ mod tests {
 
         // `useClean : ∀ (p : Nat), cleanPred p → Nat`
         let use_clean_nm = env.name("useClean");
-        let use_clean_inner = t.node(Node::Pi(clean_b0, nat_ty));
-        let use_clean_ty = t.node(Node::Pi(nat_ty, use_clean_inner));
+        let use_clean_inner = t.node(Node::pi(clean_b0, nat_ty));
+        let use_clean_ty = t.node(Node::pi(nat_ty, use_clean_inner));
         env.insert(Decl {
             name: use_clean_nm,
             params: vec![],
@@ -6494,14 +6494,14 @@ mod tests {
         let use_clean = t.constant(use_clean_nm, &[]);
 
         // `let P : Nat := heavy in let cont : ∀ p, cleanPred p := fun p => mkMessy p in useClean P (cont P)`
-        let cont_ty = t.node(Node::Pi(nat_ty, clean_b0));
+        let cont_ty = t.node(Node::pi(nat_ty, clean_b0));
         let mk_messy_b0 = t.app(mk_messy, b0);
-        let cont_val = t.node(Node::Lam(nat_ty, mk_messy_b0));
+        let cont_val = t.node(Node::lam(nat_ty, mk_messy_b0));
         let use_p = t.app(use_clean, b1);
         let cont_p = t.app(b0, b1);
         let call = t.app(use_p, cont_p);
-        let inner_let = t.node(Node::Let(cont_ty, cont_val, call));
-        let expr = t.node(Node::Let(nat_ty, heavy, inner_let));
+        let inner_let = t.node(Node::let_(cont_ty, cont_val, call));
+        let expr = t.node(Node::let_(nat_ty, heavy, inner_let));
         t.freeze();
 
         let mut en = Engine::new(

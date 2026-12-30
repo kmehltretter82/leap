@@ -36,9 +36,9 @@ pub(crate) enum ExprRecord {
     Const(Index, Box<[Index]>),
     App(Index, Index),
     /// A binder: its name, whether it is a lambda, domain and body.
-    Binder(Index, bool, Index, Index),
+    Binder(Index, bool, Index, Index, u8),
     /// A let: its name, type, value and body.
-    Let(Index, Index, Index, Index),
+    Let(Index, Index, Index, Index, bool),
     Proj(Index, u32, Index),
     Nat(BigUint),
     Str(Box<str>),
@@ -169,17 +169,19 @@ fn expression(v: json::Value<'_>) -> Result<ExprRecord> {
     let binder = |a: json::Value<'_>, lambda: bool| -> Result<ExprRecord> {
         let a = exactly(a, &["name", "type", "body", "binderInfo"])?;
         let info = a.field("binderInfo")?.as_str()?;
-        if !matches!(
-            &*info,
-            "default" | "implicit" | "strictImplicit" | "instImplicit"
-        ) {
-            return Err("unknown binder info".into());
-        }
+        let info = match &*info {
+            "default" => 0,
+            "implicit" => 1,
+            "strictImplicit" => 2,
+            "instImplicit" => 3,
+            _ => return Err("unknown binder info".into()),
+        };
         Ok(ExprRecord::Binder(
             index_field(a, "name")?,
             lambda,
             index_field(a, "type")?,
             index_field(a, "body")?,
+            info,
         ))
     };
     Ok(if let Some(a) = v.get("bvar") {
@@ -202,12 +204,13 @@ fn expression(v: json::Value<'_>) -> Result<ExprRecord> {
         binder(a, false)?
     } else if let Some(a) = v.get("letE") {
         let a = exactly(a, &["name", "type", "value", "body", "nondep"])?;
-        a.field("nondep")?.as_bool()?;
+        let nondep = a.field("nondep")?.as_bool()?;
         ExprRecord::Let(
             index_field(a, "name")?,
             index_field(a, "type")?,
             index_field(a, "value")?,
             index_field(a, "body")?,
+            nondep,
         )
     } else if let Some(a) = v.get("proj") {
         let a = exactly(a, &["typeName", "idx", "struct"])?;
@@ -302,13 +305,13 @@ impl<'a> Exact<'a> {
         self.rest.get(offset).copied()
     }
     #[inline(always)]
-    pub(crate) fn binder_info(&mut self) -> Option<()> {
+    pub(crate) fn binder_info(&mut self) -> Option<u8> {
         match self.peek(1)? {
-            b'd' => self.literal(b"\"default\""),
-            b's' => self.literal(b"\"strictImplicit\""),
+            b'd' => self.literal(b"\"default\"").map(|_| 0),
+            b's' => self.literal(b"\"strictImplicit\"").map(|_| 2),
             b'i' => match self.peek(2)? {
-                b'm' => self.literal(b"\"implicit\""),
-                b'n' => self.literal(b"\"instImplicit\""),
+                b'm' => self.literal(b"\"implicit\"").map(|_| 1),
+                b'n' => self.literal(b"\"instImplicit\"").map(|_| 3),
                 _ => None,
             },
             _ => None,

@@ -27,7 +27,7 @@ mod tests {
         let ty = worker.node(Node::Sort(one));
         let function = worker.constant(name, &[one]);
         let app = worker.app(function, prop);
-        let fn_type = worker.node(Node::Pi(ty, ty));
+        let fn_type = worker.node(Node::pi(ty, ty));
         // The parser reuses both kinds of worker-private ids for other syntax.
         let parameter = env.name("u");
         let parameter = input.level(Univ::Param(parameter));
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(provisional[0].ty, *arg_type);
         assert_eq!(
             input.unpack(*fn_type),
-            Node::Pi(*arg_type, *arg_type)
+            Node::pi(*arg_type, *arg_type)
         );
         let Node::App(function, arg) = input.unpack(*app) else {
             panic!("application")

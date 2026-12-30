@@ -50,18 +50,18 @@ fn accepts(stuck_control: bool, has_eta: bool) -> bool {
     let mk = input.str_name(both, "mk");
     let head = constant(&mut input, both, &[]);
     let both_type = {
-        let inner = input.node(Node::Pi(prop, prop));
-        input.node(Node::Pi(prop, inner))
+        let inner = input.node(Node::pi(prop, prop));
+        input.node(Node::pi(prop, inner))
     };
     let mk_type = {
         let a3 = input.node(Node::Bound(3));
         let b2 = input.node(Node::Bound(2));
         let result = apps(&mut input, head, &[a3, b2]);
         let b1 = input.node(Node::Bound(1));
-        let r = input.node(Node::Pi(b1, result));
-        let l = input.node(Node::Pi(b1, r));
-        let b = input.node(Node::Pi(prop, l));
-        input.node(Node::Pi(prop, b))
+        let r = input.node(Node::pi(b1, result));
+        let l = input.node(Node::pi(b1, r));
+        let b = input.node(Node::pi(prop, l));
+        input.node(Node::pi(prop, b))
     };
     input
         .declare(Declaration::Inductive(InductiveBlock {
@@ -105,9 +105,9 @@ fn accepts(stuck_control: bool, has_eta: bool) -> bool {
         let a1 = input.node(Node::Bound(1));
         let a0 = input.node(Node::Bound(0));
         let subject = apps(&mut input, head, &[a1, a0]);
-        let arrow = input.node(Node::Pi(subject, t));
-        let b = input.node(Node::Pi(prop, arrow));
-        input.node(Node::Pi(prop, b))
+        let arrow = input.node(Node::pi(subject, t));
+        let b = input.node(Node::pi(prop, arrow));
+        input.node(Node::pi(prop, b))
     };
     input.declare(Declaration::Axiom { signature: plain(g_name, g_type), unsafe_: false }).unwrap();
     let opaque = constant(&mut input, g_name, &[]);
@@ -121,13 +121,13 @@ fn accepts(stuck_control: bool, has_eta: bool) -> bool {
     let b3 = input.node(Node::Bound(3));
     let b4 = input.node(Node::Bound(4));
     let h_type = apps(&mut input, head, &[b1, b0]);
-    let p_type = input.node(Node::Pi(t, type0));
+    let p_type = input.node(Node::pi(t, type0));
     let x_type = input.node(Node::App(b0, t0));
     let subject = apps(&mut input, head, &[b4, b3]);
-    let motive = input.node(Node::Lam(subject, t));
+    let motive = input.node(Node::lam(subject, t));
     let minor = {
-        let r = input.node(Node::Lam(b4, t0));
-        input.node(Node::Lam(b4, r))
+        let r = input.node(Node::lam(b4, t0));
+        input.node(Node::lam(b4, r))
     };
     let reduced = if stuck_control {
         apps(&mut input, opaque, &[b4, b3, b2])
@@ -136,18 +136,18 @@ fn accepts(stuck_control: bool, has_eta: bool) -> bool {
     };
     let result = input.node(Node::App(b1, reduced));
     let ty = {
-        let x = input.node(Node::Pi(x_type, result));
-        let p = input.node(Node::Pi(p_type, x));
-        let h = input.node(Node::Pi(h_type, p));
-        let b = input.node(Node::Pi(prop, h));
-        input.node(Node::Pi(prop, b))
+        let x = input.node(Node::pi(x_type, result));
+        let p = input.node(Node::pi(p_type, x));
+        let h = input.node(Node::pi(h_type, p));
+        let b = input.node(Node::pi(prop, h));
+        input.node(Node::pi(prop, b))
     };
     let value = {
-        let x = input.node(Node::Lam(x_type, b0));
-        let p = input.node(Node::Lam(p_type, x));
-        let h = input.node(Node::Lam(h_type, p));
-        let b = input.node(Node::Lam(prop, h));
-        input.node(Node::Lam(prop, b))
+        let x = input.node(Node::lam(x_type, b0));
+        let p = input.node(Node::lam(p_type, x));
+        let h = input.node(Node::lam(h_type, p));
+        let b = input.node(Node::lam(prop, h));
+        input.node(Node::lam(prop, b))
     };
     let name = input.str_name(0, "k");
     input

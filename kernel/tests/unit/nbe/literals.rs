@@ -106,9 +106,9 @@ fn literal_majors_reduce_through_the_actual_recursor_rules() {
     let s = i.node(Node::Str(Arc::new("λ\0".into())));
     let valid = i.t.constant(i.env.name("ByteArray.IsValidUTF8"), &[]);
     let proof_ty = i.t.app(valid, x);
-    let body = i.node(Node::Lam(proof_ty, y));
-    let minor = i.node(Node::Lam(bytes_ty, body));
-    let motive = i.node(Node::Lam(string_ty, bytes_ty));
+    let body = i.node(Node::lam(proof_ty, y));
+    let minor = i.node(Node::lam(bytes_ty, body));
+    let motive = i.node(Node::lam(string_ty, bytes_ty));
     let rec = i.t.constant(i.env.name("String.rec"), &[one]);
     let call = i.t.apps(rec, &[motive, minor, s]);
     i.infer_under(vec![], call, 0).unwrap();
@@ -117,8 +117,8 @@ fn literal_majors_reduce_through_the_actual_recursor_rules() {
 
     let raw = &[0xff, 0, 1];
     let bs = bytes(&mut i, raw);
-    let motive = i.node(Node::Lam(bytes_ty, array_ty));
-    let minor = i.node(Node::Lam(array_ty, x));
+    let motive = i.node(Node::lam(bytes_ty, array_ty));
+    let minor = i.node(Node::lam(array_ty, x));
     let rec = i.t.constant(i.env.name("ByteArray.rec"), &[one]);
     let call = i.t.apps(rec, &[motive, minor, bs]);
     i.infer_under(vec![], call, 0).unwrap();
@@ -270,10 +270,10 @@ fn string_recursor_returns_the_stuck_validity_proof() {
     let x = i.node(Node::Bound(0));
     let p = i.node(Node::Proj(string, 0, x));
     let result_ty = i.t.app(valid, p);
-    let motive = i.node(Node::Lam(ty, result_ty));
+    let motive = i.node(Node::lam(ty, result_ty));
     let proof_ty = i.t.app(valid, x);
-    let body = i.node(Node::Lam(proof_ty, x));
-    let minor = i.node(Node::Lam(bytes, body));
+    let body = i.node(Node::lam(proof_ty, x));
+    let minor = i.node(Node::lam(bytes, body));
     let s = i.node(Node::Str(Arc::new("a\0b".into())));
     let rec = i.t.constant(i.env.name("String.rec"), &[0]);
     let call = i.t.apps(rec, &[motive, minor, s]);

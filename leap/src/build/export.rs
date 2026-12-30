@@ -1,10 +1,6 @@
 #![forbid(unsafe_code)]
-//! `leap export`: a built module's environment as lean4export NDJSON (format 3.1.0), ported from the exporter dean pins
-//! (dean-monorepo `lean4export/Export.lean`) so that the same environment gives the same bytes after the header. That
-//! matters because dean's declaration cache addresses what the export says, binder names included. Two of stock's
-//! choices are easy to miss: terms are numbered up to Lean's `Expr` equality, which ignores binder names and infos, so
-//! the first occurrence of a term decides the names every later equal one is written with; and an inductive's
-//! recursors come in `NameSet` order, which is `Name.quickCmp`, by name hash first.
+//! `leap export` writes a module's environment as lean4export NDJSON. Terms are numbered by full equality
+//! after metadata erasure. An inductive's recursors come in `NameSet` order, by name hash first.
 use super::const_section::{ConstSection, DecodeMemo, MutStoreSink};
 use super::deps::DependencySet;
 use crate::artifact::Section;
@@ -311,18 +307,17 @@ fn quick_cmp_aux(names: &crate::name::Names, a: Name, b: Name) -> std::cmp::Orde
     last.then_with(|| quick_cmp_aux(names, names.prefix(a), names.prefix(b)))
 }
 
-/// The terms up to Lean's `Expr` equality with metadata removed and `nondep` cleared, as lean4export's `removeMData`
-/// leaves them: binder names and binder infos do not count. A class is numbered when a term of it is first met.
+/// Full expression identity after recursive metadata removal. A class is numbered when a term of it is first met.
 #[derive(Default)]
 struct Classes {
-    /// What each class is: a tag, and the classes, names, levels and literals it has.
-    keys: Vec<[u32; 4]>,
+    /// What each class is: a tag, and the classes, names, levels, binder metadata and literals it has.
+    keys: Vec<[u32; 5]>,
     by_key: hashbrown::HashTable<u32>,
 }
 
 impl Classes {
-    fn of(&mut self, key: [u32; 4]) -> u32 {
-        let hash = |key: &[u32; 4]| FxBuildHasher.hash_one(key);
+    fn of(&mut self, key: [u32; 5]) -> u32 {
+        let hash = |key: &[u32; 5]| FxBuildHasher.hash_one(key);
         let Classes { keys, by_key } = self;
         *by_key.entry(hash(&key), |&c| keys[c as usize] == key, |&c| hash(&keys[c as usize])).or_insert_with(|| {
             let c = u32::try_from(keys.len()).ok().filter(|&c| c < u32::MAX - 1).expect("fewer than 2^32 - 2 terms");
@@ -418,25 +413,25 @@ impl<'a, 'w> Exporter<'a, 'w> {
                 self.env.sources[m as usize].classes[node as usize] = c + 1;
                 return c;
             }
-            E::BVar(i) => [0, i, 0, 0],
-            E::Sort(l) => [1, self.env.read(m, |sec, sink, memo| sec.decode_level(l.0, sink, memo)).0, 0, 0],
-            E::Const(n, us) => [2, self.env.name(m, n).0, self.env.read(m, |sec, sink, memo| sec.decode_level_list(us.0, sink, memo)).0, 0],
-            E::App(f, a) => [3, self.class(m, f.0), self.class(m, a.0), 0],
-            E::Lam(_, _, d, b) => [4, self.class(m, d.0), self.class(m, b.0), 0],
-            E::Pi(_, _, d, b) => [5, self.class(m, d.0), self.class(m, b.0), 0],
-            E::Let(_, t, v, b, _) => [6, self.class(m, t.0), self.class(m, v.0), self.class(m, b.0)],
-            E::Nat(v) => [7, v as u32, (v >> 32) as u32, 0],
+            E::BVar(i) => [0, i, 0, 0, 0],
+            E::Sort(l) => [1, self.env.read(m, |sec, sink, memo| sec.decode_level(l.0, sink, memo)).0, 0, 0, 0],
+            E::Const(n, us) => [2, self.env.name(m, n).0, self.env.read(m, |sec, sink, memo| sec.decode_level_list(us.0, sink, memo)).0, 0, 0],
+            E::App(f, a) => [3, self.class(m, f.0), self.class(m, a.0), 0, 0],
+            E::Lam(n, bi, d, b) => [4, self.env.name(m, n).0, bi as u32, self.class(m, d.0), self.class(m, b.0)],
+            E::Pi(n, bi, d, b) => [5, self.env.name(m, n).0, bi as u32, self.class(m, d.0), self.class(m, b.0)],
+            E::Let(n, t, v, b, nd) => [if nd { 13 } else { 6 }, self.env.name(m, n).0, self.class(m, t.0), self.class(m, v.0), self.class(m, b.0)],
+            E::Nat(v) => [7, v as u32, (v >> 32) as u32, 0, 0],
             E::BigNat(i) => {
                 let i = self.bignat(m, i);
                 match u64::try_from(&self.env.st.ex.bignats[i as usize]) {
-                    Ok(v) => [7, v as u32, (v >> 32) as u32, 0],
-                    Err(_) => [8, i, 0, 0],
+                    Ok(v) => [7, v as u32, (v >> 32) as u32, 0, 0],
+                    Err(_) => [8, i, 0, 0, 0],
                 }
             }
-            E::Str(s) => [9, self.str_lit(m, s), 0, 0],
-            E::ByteArray(b) => [12, self.byte_array_lit(m, b), 0, 0],
-            E::Proj(s, ProjIndex::Small(i), b) => [10, self.env.name(m, s).0, i, self.class(m, b.0)],
-            E::Proj(s, ProjIndex::Big(i), b) => [11, self.env.name(m, s).0, self.bignat(m, i), self.class(m, b.0)],
+            E::Str(s) => [9, self.str_lit(m, s), 0, 0, 0],
+            E::ByteArray(b) => [12, self.byte_array_lit(m, b), 0, 0, 0],
+            E::Proj(s, ProjIndex::Small(i), b) => [10, self.env.name(m, s).0, i, self.class(m, b.0), 0],
+            E::Proj(s, ProjIndex::Big(i), b) => [11, self.env.name(m, s).0, self.bignat(m, i), self.class(m, b.0), 0],
             E::FVar(_) | E::MVar(_) => unreachable!("no variable in a module's constants"),
         };
         let c = self.classes.of(key);
@@ -511,13 +506,13 @@ impl<'a, 'w> Exporter<'a, 'w> {
                 let (n, d, b) = self.binder(m, n, d, b)?;
                 put(&mut self.out, format_args!("{{\"forallE\":{{\"binderInfo\":\"{}\",\"body\":{b},\"name\":{n},\"type\":{d}}},\"ie\":{}}}", binder_info(bi), self.terms))
             }
-            E::Let(n, t, v, b, _) => {
+            E::Let(n, t, v, b, nd) => {
                 let n = self.env.name(m, n);
                 let n = self.name(n)?;
                 let t = self.expr(m, t.0)?;
                 let v = self.expr(m, v.0)?;
                 let b = self.expr(m, b.0)?;
-                put(&mut self.out, format_args!("{{\"ie\":{},\"letE\":{{\"body\":{b},\"name\":{n},\"nondep\":false,\"type\":{t},\"value\":{v}}}}}", self.terms))
+                put(&mut self.out, format_args!("{{\"ie\":{},\"letE\":{{\"body\":{b},\"name\":{n},\"nondep\":{nd},\"type\":{t},\"value\":{v}}}}}", self.terms))
             }
             E::Proj(s, i, b) => {
                 let s = self.env.name(m, s);
@@ -783,27 +778,35 @@ mod tests {
     }
 
     #[test]
-    fn terms_are_numbered_up_to_binder_names_and_infos_and_metadata() {
+    fn numbering_removes_only_metadata() {
         let mut st = Store::empty();
         let prop = st.prop();
         let b0 = st.bvar(0);
         let (a, b) = (st.names.of("a"), st.names.of("b"));
-        // `∀ a : Prop, a` and `∀ {b : Prop}, b`: one term to Lean's `Expr` equality.
-        let first = st.pi(a, BI::Default, prop, b0);
-        let second = st.pi(b, BI::Implicit, prop, b0);
         let kv = st.ex.kvs.intern(Vec::new().into_boxed_slice());
-        let second = st.mdata(crate::expr::KV(kv), second);
-        let axiom = |st: &mut Store, n: &str, ty| Const { name: st.names.of(n), lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false };
-        let (x, y) = (axiom(&mut st, "X", first), axiom(&mut st, "Y", second));
-        let lines = export(&st, &[&x, &y], &["X", "Y"]);
-        let terms: Vec<_> = lines.iter().filter(|l| l.contains("\"forallE\"")).collect();
-        assert_eq!(terms.len(), 1, "{lines:?}");
-        assert!(terms[0].contains("\"binderInfo\":\"default\""));
-        let axioms: Vec<_> = lines.iter().filter(|l| l.starts_with("{\"axiom\"")).collect();
-        assert_eq!(axioms.len(), 2);
-        let ty = |l: &str| l.rsplit("\"type\":").next().unwrap().trim_end_matches('}').to_owned();
-        assert_eq!(ty(axioms[0]), ty(axioms[1]));
-        assert!(!lines.iter().any(|l| l.contains("\"str\":\"b\"")), "the second binder name is never written");
+        let wrapped = st.mdata(crate::expr::KV(kv), prop);
+        let types = [
+            st.pi(a, BI::Default, prop, b0),
+            st.pi(b, BI::Default, prop, b0),
+            st.pi(a, BI::Implicit, prop, b0),
+            st.pi(a, BI::Default, wrapped, b0),
+            st.mk(E::Let(a, prop, prop, b0, false)),
+            st.mk(E::Let(a, prop, prop, b0, true)),
+        ];
+        let names = ["A", "B", "C", "D", "E", "F"];
+        let decls = names.iter().zip(types).map(|(n, ty)| Const {
+            name: st.names.of(n), lparams: vec![], ty, kind: Kind::Axiom, unsafe_: false,
+        }).collect::<Vec<_>>();
+        let mut roots = names;
+        for _ in 0..2 {
+            let lines = export(&st, &decls.iter().collect::<Vec<_>>(), &roots);
+            let count = |key: &str| lines.iter().filter(|l| l.contains(key)).count();
+            assert_eq!(count("\"forallE\""), 3);
+            assert_eq!(count("\"binderInfo\":\"implicit\""), 1);
+            assert_eq!(count("\"nondep\":true"), 1);
+            assert_eq!(count("\"nondep\":false"), 1);
+            roots.reverse();
+        }
     }
 
     /// A term of one module is that of another, and so is a number whichever way its module keeps it.

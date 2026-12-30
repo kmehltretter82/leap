@@ -54,20 +54,20 @@ fn string_alias_prefix(extra_constructor_universe: bool) -> StringAliasPrefix {
     let successor = input.t.succ(level);
     let universe = input.t.node(Node::Sort(successor));
     let list = input.env.str_name(0, "List");
-    let list_type = input.t.node(Node::Pi(universe, type_));
-    let list_value = input.t.node(Node::Lam(universe, unit_type));
+    let list_type = input.t.node(Node::pi(universe, type_));
+    let list_value = input.t.node(Node::lam(universe, unit_type));
     define(&mut input, list, vec![u], list_type, list_value);
     let nil = input.env.str_name(list, "nil");
-    let nil_type = input.t.node(Node::Pi(universe, unit_type));
-    let nil_value = input.t.node(Node::Lam(universe, star_value));
+    let nil_type = input.t.node(Node::pi(universe, unit_type));
+    let nil_value = input.t.node(Node::lam(universe, star_value));
     define(&mut input, nil, vec![u], nil_type, nil_value);
     let cons = input.env.str_name(list, "cons");
-    let unary_type = input.t.node(Node::Pi(unit_type, unit_type));
-    let binary_type = input.t.node(Node::Pi(unit_type, unary_type));
-    let cons_type = input.t.node(Node::Pi(universe, binary_type));
-    let unary_value = input.t.node(Node::Lam(unit_type, star_value));
-    let binary_value = input.t.node(Node::Lam(unit_type, unary_value));
-    let cons_value = input.t.node(Node::Lam(universe, binary_value));
+    let unary_type = input.t.node(Node::pi(unit_type, unit_type));
+    let binary_type = input.t.node(Node::pi(unit_type, unary_type));
+    let cons_type = input.t.node(Node::pi(universe, binary_type));
+    let unary_value = input.t.node(Node::lam(unit_type, star_value));
+    let binary_value = input.t.node(Node::lam(unit_type, unary_value));
+    let cons_value = input.t.node(Node::lam(universe, binary_value));
     define(&mut input, cons, vec![u], cons_type, cons_value);
     let of_list = input.env.str_name(string, "ofList");
     let of_list_params = if extra_constructor_universe { vec![u] } else { vec![] };
@@ -76,7 +76,7 @@ fn string_alias_prefix(extra_constructor_universe: bool) -> StringAliasPrefix {
     let zero = input.env.str_name(nat, "zero");
     let succ = input.env.str_name(nat, "succ");
     let nat_type = input.t.constant(nat, &[]);
-    let succ_type = input.t.node(Node::Pi(nat_type, nat_type));
+    let succ_type = input.t.node(Node::pi(nat_type, nat_type));
     input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
         types: vec![Inductive {
@@ -123,7 +123,7 @@ fn string_alias_input(erased_axiom: bool, extra_constructor_universe: bool) -> I
             unsafe_: false,
         }).unwrap();
         let bad_value = input.t.constant(bad, &[]);
-        input.t.node(Node::Let(prop, bad_value, type_))
+        input.t.node(Node::let_(prop, bad_value, type_))
     } else {
         type_
     };
@@ -157,7 +157,7 @@ fn literal_in_an_inductive_field_over_the_regression_prefix_is_rejected() {
     let string = input.env.str_name(0, "String");
     let string_type = input.t.constant(string, &[]);
     let p = input.env.str_name(0, "P");
-    let p_type = input.t.node(Node::Pi(string_type, type_));
+    let p_type = input.t.node(Node::pi(string_type, type_));
     input.declare(Declaration::Axiom {
         signature: Signature { name: p, params: vec![], ty: p_type },
         unsafe_: false,
@@ -168,7 +168,7 @@ fn literal_in_an_inductive_field_over_the_regression_prefix_is_rejected() {
     let t = input.env.str_name(0, "T");
     let mk = input.env.str_name(t, "mk");
     let t_type = input.t.constant(t, &[]);
-    let constructor_type = input.t.node(Node::Pi(field_type, t_type));
+    let constructor_type = input.t.node(Node::pi(field_type, t_type));
     let error = input.declare(Declaration::Inductive(InductiveBlock {
         params: 0,
         types: vec![Inductive {

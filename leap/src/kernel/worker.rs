@@ -10172,11 +10172,10 @@ mod tests {
     fn internal_error_is_not_a_declaration_refusal() {
         use leap_kernel::error::Error;
         let mut k = test_kernel();
-        let st = Store::empty();
         let reason = "cannot create checker thread";
-        assert_eq!(k.to.check_error(&st, &k.input, Error::Invalid(reason.into())), reason);
+        assert_eq!(k.to.check_error(&k.input, Error::Invalid(reason.into())), reason);
         assert!(k.take_report().is_some());
-        let message = k.to.check_error(&st, &k.input, Error::Internal(reason.into()));
+        let message = k.to.check_error(&k.input, Error::Internal(reason.into()));
         assert_eq!(message, format!("unexpected internal error: kernel: {reason}"));
 
         // An editor can catch a synchronous failure, but cannot publish the module.

@@ -328,12 +328,12 @@ impl Closure {
                 match t.view_node(e) {
                     crate::term::NodeView::Const(c, _) => todo.push(c),
                     crate::term::NodeView::App(a, b)
-                    | crate::term::NodeView::Lam(a, b)
-                    | crate::term::NodeView::Pi(a, b) => {
+                    | crate::term::NodeView::Lam(a, b, ..)
+                    | crate::term::NodeView::Pi(a, b, ..) => {
                         terms.push(a);
                         terms.push(b);
                     }
-                    crate::term::NodeView::Let(a, b, c) => {
+                    crate::term::NodeView::Let(a, b, c, ..) => {
                         terms.push(a);
                         terms.push(b);
                         terms.push(c);
@@ -410,7 +410,7 @@ struct Fix {
     cases: Name,
     go: Name,
     eager: Name,
-    rec: Name,
+    nat_rec: Name,
     initial: Name,
     /// `WellFounded.Nat.fix.go._proof_2`, the proof `fix.go` gives a recursive call.
     descent: Name,
@@ -518,21 +518,21 @@ impl Verifier<'_> {
     }
     /// `dom → body`, for `body` without loose bound variables.
     fn arrow(&mut self, dom: Expr, body: Expr) -> Expr {
-        self.en.t.node(Node::Pi(dom, body))
+        self.en.t.node(Node::pi(dom, body))
     }
     /// `fun _ : dom => body`, for `body` without loose bound variables.
     fn konst(&mut self, dom: Expr, body: Expr) -> Expr {
-        self.en.t.node(Node::Lam(dom, body))
+        self.en.t.node(Node::lam(dom, body))
     }
     /// `fun p : dom => body`.
     fn lam(&mut self, p: u32, dom: Expr, body: Expr) -> Expr {
         let body = self.en.t.abstract_free(body, p, 0);
-        self.en.t.node(Node::Lam(dom, body))
+        self.en.t.node(Node::lam(dom, body))
     }
     /// `(p : dom) → body`.
     fn pi(&mut self, p: u32, dom: Expr, body: Expr) -> Expr {
         let body = self.en.t.abstract_free(body, p, 0);
-        self.en.t.node(Node::Pi(dom, body))
+        self.en.t.node(Node::pi(dom, body))
     }
 
     // ------------------------------------------------------------ checks
@@ -1302,7 +1302,7 @@ impl Verifier<'_> {
             cases: c.get("PSigma.casesOn")?,
             go: c.get("WellFounded.Nat.fix.go")?,
             eager: c.get("WellFounded.Nat.eager")?,
-            rec: c.get("Nat.rec")?,
+            nat_rec: c.get("Nat.rec")?,
             initial: c.get("WellFounded.Nat.fix._proof_1")?,
             descent: c.get("WellFounded.Nat.fix.go._proof_2")?,
             eq: c.get("Eq")?,
@@ -1474,7 +1474,7 @@ impl Verifier<'_> {
         let body = self.lam(ps, sig, body);
         let step = self.lam(pi, ty, body);
         let step = self.konst(nat, step);
-        let rec = self.c1(x.rec, 1);
+        let rec = self.c1(x.nat_rec, 1);
         self.app(rec, &[motive, zero, step, fuel])
     }
 
@@ -2041,7 +2041,7 @@ impl Verifier<'_> {
             proof_takes_m,
         };
         let (domain, functional) = fix_functional(&self.en.t, env, unary, true)?;
-        let functional = self.en.t.node(Node::Lam(domain?, functional));
+        let functional = self.en.t.node(Node::lam(domain?, functional));
         let function = bitwise_function(&self.en.t, env, op, bitwise)?;
         let g = self.app(functional, &[function]);
         let body = self.bits_lam(b, function)?;
@@ -2060,7 +2060,7 @@ fn fix_functional(t: &Terms, env: &Environment, unary: Name, over_function: bool
     let mut domain = None;
     let mut body = value;
     if over_function {
-        let crate::term::NodeView::Lam(d, b) = t.view_node(value) else {
+        let crate::term::NodeView::Lam(d, b, ..) = t.view_node(value) else {
             return None;
         };
         domain = Some(d);

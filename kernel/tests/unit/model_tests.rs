@@ -127,14 +127,14 @@ impl Reading {
                 let a = self.eval(t, a, ctx, fuel)?;
                 self.application(f, a)
             }
-            crate::term::NodeView::Let(_, v, b) => {
+            crate::term::NodeView::Let(_, v, b, ..) => {
                 let v = self.eval(t, v, ctx, fuel)?;
                 ctx.push(v);
                 let result = self.eval(t, b, ctx, fuel);
                 ctx.pop();
                 result
             }
-            crate::term::NodeView::Lam(a, b) | crate::term::NodeView::Pi(a, b) => {
+            crate::term::NodeView::Lam(a, b, ..) | crate::term::NodeView::Pi(a, b, ..) => {
                 let a = self.eval(t, a, ctx, fuel)?;
                 let domain = self.sets.elements[a].clone();
                 if domain.len() > 6 {
@@ -225,15 +225,15 @@ fn generate(t: &mut Terms, leaves: &[Expr], state: &mut u64, depth: usize, bound
     let a = generate(t, leaves, state, depth - 1, bound);
     let b = generate(t, leaves, state, depth - 1, bound + 1);
     match random(state, 4) {
-        0 => t.node(Node::Lam(a, b)),
-        1 => t.node(Node::Pi(a, b)),
+        0 => t.node(Node::lam(a, b)),
+        1 => t.node(Node::pi(a, b)),
         2 => {
             let b = generate(t, leaves, state, depth - 1, bound);
             t.app(a, b)
         }
         _ => {
             let v = generate(t, leaves, state, depth - 1, bound);
-            t.node(Node::Let(a, v, b))
+            t.node(Node::let_(a, v, b))
         }
     }
 }
@@ -257,10 +257,10 @@ fn accepted_inference_and_conversion_obey_finite_set_reading() {
     let q = constant(&mut t, &mut env, &mut model, "Q", prop, z);
     let proof = model.proof;
     let h = constant(&mut t, &mut env, &mut model, "h", p, proof);
-    let aa = t.node(Node::Pi(a, a));
+    let aa = t.node(Node::pi(a, a));
     let graph = model.sets.graph(&[(z, o), (o, z)]);
     let f = constant(&mut t, &mut env, &mut model, "f", aa, graph);
-    let ap = t.node(Node::Pi(a, prop));
+    let ap = t.node(Node::pi(a, prop));
     let graph = model.sets.graph(&[(z, z), (o, p_value)]);
     let family = constant(&mut t, &mut env, &mut model, "family", ap, graph);
     let leaves = [a, az, ao, p, q, h, f, family, prop];
@@ -269,12 +269,12 @@ fn accepted_inference_and_conversion_obey_finite_set_reading() {
     let bound = t.node(Node::Bound(0));
     for domain in [a, p, q, prop] {
         for body in leaves.into_iter().chain([bound]) {
-            candidates.push(t.node(Node::Lam(domain, body)));
-            candidates.push(t.node(Node::Pi(domain, body)));
+            candidates.push(t.node(Node::lam(domain, body)));
+            candidates.push(t.node(Node::pi(domain, body)));
         }
     }
     let dep = t.app(family, bound);
-    candidates.push(t.node(Node::Pi(a, dep)));
+    candidates.push(t.node(Node::pi(a, dep)));
     let mut state = 0x6a09e667f3bcc909;
     for _ in 0..12_000 {
         candidates.push(generate(&mut t, &leaves, &mut state, 4, 0));
@@ -358,7 +358,7 @@ fn accepted_inference_and_conversion_obey_finite_set_reading() {
     for &(e, ty, value) in &typed {
         // Checking a lambda/application/let expansion guards more than identities.
         let shifted = ck.en.t.node(Node::Bound(0));
-        let identity = ck.en.t.node(Node::Lam(ty, shifted));
+        let identity = ck.en.t.node(Node::lam(ty, shifted));
         let expanded = ck.en.t.app(identity, e);
         assert!(ck.defeq(e, expanded).unwrap());
         match model.closed(&ck.en.t, expanded) {
@@ -366,7 +366,7 @@ fn accepted_inference_and_conversion_obey_finite_set_reading() {
             Err(Outside::HigherUniverse | Outside::TooLarge) => skipped += 1,
             error => panic!("unexpected expansion error: {error:?}"),
         }
-        let zeta = ck.en.t.node(Node::Let(ty, e, shifted));
+        let zeta = ck.en.t.node(Node::let_(ty, e, shifted));
         assert!(ck.defeq(e, zeta).unwrap());
         assert_eq!(model.closed(&ck.en.t, zeta).unwrap(), value);
         for _ in 0..12 {
@@ -396,12 +396,12 @@ fn reused_locals_stay_fresh_for_open_terms_and_nested_binders() {
     let prop = terms.node(Node::Sort(0));
     let zero = terms.node(Node::Bound(0));
     let one = terms.node(Node::Bound(1));
-    let inner_type = terms.node(Node::Pi(one, one));
-    let middle_type = terms.node(Node::Pi(prop, inner_type));
-    let impossible = terms.node(Node::Pi(prop, middle_type));
-    let inner_value = terms.node(Node::Lam(one, zero));
-    let middle_value = terms.node(Node::Lam(prop, inner_value));
-    let value = terms.node(Node::Lam(prop, middle_value));
+    let inner_type = terms.node(Node::pi(one, one));
+    let middle_type = terms.node(Node::pi(prop, inner_type));
+    let impossible = terms.node(Node::pi(prop, middle_type));
+    let inner_value = terms.node(Node::lam(one, zero));
+    let middle_value = terms.node(Node::lam(prop, inner_value));
+    let value = terms.node(Node::lam(prop, middle_value));
     let mut reading = Reading::new();
     assert_eq!(reading.closed(&terms, impossible).unwrap(), reading.false_);
     let denotation = reading.closed(&terms, value).unwrap();
@@ -411,8 +411,8 @@ fn reused_locals_stay_fresh_for_open_terms_and_nested_binders() {
     checker.infer(value, true).unwrap();
     assert!(!checker.check_type(value, impossible).unwrap_or(false));
     let outer = checker.local(prop, None, None);
-    let constant = checker.en.t.node(Node::Lam(prop, outer));
-    let identity = checker.en.t.node(Node::Lam(prop, zero));
+    let constant = checker.en.t.node(Node::lam(prop, outer));
+    let identity = checker.en.t.node(Node::lam(prop, zero));
     checker.infer(constant, true).unwrap();
     checker.infer(identity, true).unwrap();
     assert!(!checker.defeq(constant, identity).unwrap_or(false));
@@ -438,7 +438,7 @@ fn lambda_conversion_matches_stock_on_untyped_beta_while_infer_rejects() {
     let a = constant(&mut t, &mut env, &mut model, "BoundaryA", type_, domain);
     let az = constant(&mut t, &mut env, &mut model, "BoundaryZero", a, zero);
     let ao = constant(&mut t, &mut env, &mut model, "BoundaryOne", a, one);
-    let family_type = t.node(Node::Pi(a, type_));
+    let family_type = t.node(Node::pi(a, type_));
     let family_graph = model.sets.graph(&[(zero, zero), (one, one)]);
     let family = constant(
         &mut t,
@@ -450,12 +450,12 @@ fn lambda_conversion_matches_stock_on_untyped_beta_while_infer_rejects() {
     );
     let x = t.node(Node::Bound(0));
     let fibre = t.app(family, x);
-    let inner = t.node(Node::Lam(fibre, ao));
+    let inner = t.node(Node::lam(fibre, ao));
     let applied = t.app(inner, az);
-    let left = t.node(Node::Lam(a, applied));
-    let right = t.node(Node::Lam(a, ao));
-    let nested_left = t.node(Node::Lam(a, left));
-    let nested_right = t.node(Node::Lam(a, right));
+    let left = t.node(Node::lam(a, applied));
+    let right = t.node(Node::lam(a, ao));
+    let nested_left = t.node(Node::lam(a, left));
+    let nested_right = t.node(Node::lam(a, right));
     let left_value = model.closed(&t, left).unwrap();
     let right_value = model.closed(&t, right).unwrap();
     let nested_left_value = model.closed(&t, nested_left).unwrap();
@@ -501,11 +501,11 @@ fn checked_lambda_proofs_still_require_a_common_proposition() {
         data_set,
     );
     let datum = constant(&mut t, &mut env, &mut reading, "DataMember", data, empty);
-    let left = t.node(Node::Lam(p, witness));
-    let right = t.node(Node::Lam(p, datum));
+    let left = t.node(Node::lam(p, witness));
+    let right = t.node(Node::lam(p, datum));
     let bound = t.node(Node::Bound(0));
-    let body = t.node(Node::Let(p, witness, bound));
-    let same_proof = t.node(Node::Lam(p, body));
+    let body = t.node(Node::let_(p, witness, bound));
+    let same_proof = t.node(Node::lam(p, body));
     assert_eq!(reading.closed(&t, left).unwrap(), marker);
     assert_eq!(reading.closed(&t, same_proof).unwrap(), marker);
     assert_ne!(reading.closed(&t, right).unwrap(), marker);

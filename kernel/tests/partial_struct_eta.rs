@@ -103,8 +103,8 @@ impl Env {
     fn t(&mut self) -> (Name, Expr, Expr) {
         let (a, p0_type, type0) = (self.a, self.p0_type, self.type0);
         self.structure("T", 0, 2, |_| type0, |input, head| {
-            let proof = input.node(Node::Pi(p0_type, head));
-            input.node(Node::Pi(a, proof))
+            let proof = input.node(Node::pi(p0_type, head));
+            input.node(Node::pi(a, proof))
         })
     }
 
@@ -117,7 +117,7 @@ impl Env {
         r: impl FnOnce(&mut Input, Expr) -> Expr,
     ) -> Result<(), Error> {
         let input = &mut self.input;
-        let p_type = input.node(Node::Pi(x_type, self.prop));
+        let p_type = input.node(Node::pi(x_type, self.prop));
         let x1 = bound(input, 1);
         let l = l(input, x1);
         let p0 = bound(input, 0);
@@ -126,13 +126,13 @@ impl Env {
         let r = r(input, x2);
         let p1 = bound(input, 1);
         let result = input.node(Node::App(p1, r));
-        let ty = input.node(Node::Pi(h_type, result));
-        let ty = input.node(Node::Pi(p_type, ty));
-        let ty = input.node(Node::Pi(x_type, ty));
+        let ty = input.node(Node::pi(h_type, result));
+        let ty = input.node(Node::pi(p_type, ty));
+        let ty = input.node(Node::pi(x_type, ty));
         let h = bound(input, 0);
-        let value = input.node(Node::Lam(h_type, h));
-        let value = input.node(Node::Lam(p_type, value));
-        let value = input.node(Node::Lam(x_type, value));
+        let value = input.node(Node::lam(h_type, h));
+        let value = input.node(Node::lam(p_type, value));
+        let value = input.node(Node::lam(x_type, value));
         let name = input.str_name(0, "conversion");
         input.declare(Declaration::Theorem { signature: plain(name, ty), value })?;
         input.flush()
@@ -150,7 +150,7 @@ fn assert_mismatch(result: Result<(), Error>) {
 fn under_applied_constructor_against_a_neutral() {
     let mut env = Env::new();
     let (t_name, t, mk) = env.t();
-    let x_type = env.input.node(Node::Pi(env.p0_type, t));
+    let x_type = env.input.node(Node::pi(env.p0_type, t));
     let p0 = env.p0;
     env.convertible(
         x_type,
@@ -182,15 +182,15 @@ fn under_applied_constructor_with_a_different_field_is_rejected() {
         let eq_type = {
             let b0 = bound(input, 0);
             let b1 = bound(input, 1);
-            let index = input.node(Node::Pi(b1, env.prop));
-            let a = input.node(Node::Pi(b0, index));
-            input.node(Node::Pi(sort, a))
+            let index = input.node(Node::pi(b1, env.prop));
+            let a = input.node(Node::pi(b0, index));
+            input.node(Node::pi(sort, a))
         };
         let refl_type = {
             let (b0, b1) = (bound(input, 0), bound(input, 1));
             let result = apps(input, eq_u, &[b1, b0, b0]);
-            let a = input.node(Node::Pi(b0, result));
-            input.node(Node::Pi(sort, a))
+            let a = input.node(Node::pi(b0, result));
+            input.node(Node::pi(sort, a))
         };
         input
             .declare(Declaration::Inductive(InductiveBlock {
@@ -215,10 +215,10 @@ fn under_applied_constructor_with_a_different_field_is_rejected() {
         input.flush().unwrap();
         let (a, type0) = (env.a, env.type0);
         let (_, boxed, mk) = env.structure("EtaAdmissionBox", 0, 1, |_| type0, |input, head| {
-            input.node(Node::Pi(a, head))
+            input.node(Node::pi(a, head))
         });
         let input = &mut env.input;
-        let explicit = input.node(Node::Pi(a, boxed));
+        let explicit = input.node(Node::pi(a, boxed));
         let domain = if alias {
             let name = input.str_name(0, "EtaAdmissionAlias");
             input
@@ -240,9 +240,9 @@ fn under_applied_constructor_with_a_different_field_is_rejected() {
         let refl1 = constant(input, refl_name, &[one]);
         let f = bound(input, 0);
         let statement = apps(input, eq1, &[domain, f, mk]);
-        let ty = input.node(Node::Pi(domain, statement));
+        let ty = input.node(Node::pi(domain, statement));
         let proof = apps(input, refl1, &[domain, f]);
-        let value = input.node(Node::Lam(domain, proof));
+        let value = input.node(Node::lam(domain, proof));
         let name = input.str_name(0, if alias { "etaAliasMustReject" } else { "etaExplicitMustReject" });
         let declared = input.declare(Declaration::Theorem { signature: plain(name, ty), value });
         assert_mismatch(declared.and_then(|_| input.flush()));
@@ -255,18 +255,18 @@ fn under_applied_constructor_with_a_different_field_is_rejected() {
 fn constructor_missing_all_parameters() {
     let mut env = Env::new();
     let (prop, type0) = (env.prop, env.type0);
-    let (_, q, mk) = env.structure("Q", 1, 1, |input| input.node(Node::Pi(prop, type0)), |input, head| {
+    let (_, q, mk) = env.structure("Q", 1, 1, |input| input.node(Node::pi(prop, type0)), |input, head| {
         let (b0, b1) = (bound(input, 0), bound(input, 1));
         let result = input.node(Node::App(head, b1));
-        let h = input.node(Node::Pi(b0, result));
-        input.node(Node::Pi(prop, h))
+        let h = input.node(Node::pi(b0, result));
+        input.node(Node::pi(prop, h))
     });
     let input = &mut env.input;
     let x_type = {
         let (b0, b1) = (bound(input, 0), bound(input, 1));
         let result = input.node(Node::App(q, b1));
-        let h = input.node(Node::Pi(b0, result));
-        input.node(Node::Pi(prop, h))
+        let h = input.node(Node::pi(b0, result));
+        input.node(Node::pi(prop, h))
     };
     env.convertible(x_type, |_, _| mk, |_, x| x).unwrap();
 }
@@ -277,15 +277,15 @@ fn constructor_missing_all_parameters() {
 fn field_free_constructor_missing_its_parameter() {
     let mut env = Env::new();
     let type0 = env.type0;
-    let (_, z, mk) = env.structure("Z", 1, 0, |input| input.node(Node::Pi(type0, type0)), |input, head| {
+    let (_, z, mk) = env.structure("Z", 1, 0, |input| input.node(Node::pi(type0, type0)), |input, head| {
         let b0 = bound(input, 0);
         let result = input.node(Node::App(head, b0));
-        input.node(Node::Pi(type0, result))
+        input.node(Node::pi(type0, result))
     });
     let input = &mut env.input;
     let b0 = bound(input, 0);
     let result = input.node(Node::App(z, b0));
-    let x_type = input.node(Node::Pi(type0, result));
+    let x_type = input.node(Node::pi(type0, result));
     env.convertible(x_type, |_, _| mk, |_, x| x).unwrap();
 }
 
@@ -295,18 +295,18 @@ fn field_free_constructor_missing_its_parameter() {
 fn constructor_missing_a_dependent_field() {
     let mut env = Env::new();
     let (p0_type, prop, type0) = (env.p0_type, env.prop, env.type0);
-    let r_type = env.input.node(Node::Pi(p0_type, prop));
+    let r_type = env.input.node(Node::pi(p0_type, prop));
     let r = env.axiom("R", r_type);
     let (_, s, mk) = env.structure("S", 0, 2, |_| type0, |input, head| {
         let b0 = bound(input, 0);
         let pf = input.node(Node::App(r, b0));
-        let rest = input.node(Node::Pi(pf, head));
-        input.node(Node::Pi(p0_type, rest))
+        let rest = input.node(Node::pi(pf, head));
+        input.node(Node::pi(p0_type, rest))
     });
     let p0 = env.p0;
     let input = &mut env.input;
     let r_p0 = input.node(Node::App(r, p0));
-    let x_type = input.node(Node::Pi(r_p0, s));
+    let x_type = input.node(Node::pi(r_p0, s));
     env.convertible(x_type, |input, _| input.node(Node::App(mk, p0)), |_, x| x).unwrap();
 }
 
@@ -318,7 +318,7 @@ fn under_applied_constructor_against_a_lambda() {
     let mut env = Env::new();
     let (t_name, t, mk) = env.t();
     let p0_type = env.p0_type;
-    let x_type = env.input.node(Node::Pi(p0_type, t));
+    let x_type = env.input.node(Node::pi(p0_type, t));
     let p0 = env.p0;
     env.convertible(
         x_type,
@@ -331,7 +331,7 @@ fn under_applied_constructor_against_a_lambda() {
             // `x` is `Bound(2)` beside the lambda and `Bound(3)` under its binder.
             let (x, h) = (bound(input, 3), bound(input, 0));
             let body = input.node(Node::App(x, h));
-            input.node(Node::Lam(p0_type, body))
+            input.node(Node::lam(p0_type, body))
         },
     )
     .unwrap();

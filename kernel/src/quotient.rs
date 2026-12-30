@@ -139,11 +139,11 @@ fn single_constant(input: &Input, ty: Expr, wanted: impl Fn(&Kind) -> bool) -> O
                     found = Some(n);
                 }
             }
-            NodeView::App(a, b) | NodeView::Pi(a, b) | NodeView::Lam(a, b) => {
+            NodeView::App(a, b) | NodeView::Pi(a, b, ..) | NodeView::Lam(a, b, ..) => {
                 todo.push(a);
                 todo.push(b);
             }
-            NodeView::Let(a, b, c) => {
+            NodeView::Let(a, b, c, ..) => {
                 todo.push(a);
                 todo.push(b);
                 todo.push(c);

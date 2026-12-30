@@ -8,8 +8,8 @@ mod tests {
             let mut terms = Terms::new();
             let prop = terms.node(Node::Sort(0));
             let bound = terms.node(Node::Bound(1));
-            let inner = terms.node(Node::Let(prop, prop, bound));
-            let rhs = terms.node(Node::Let(prop, prop, inner));
+            let inner = terms.node(Node::let_(prop, prop, bound));
+            let rhs = terms.node(Node::let_(prop, prop, inner));
             let name = environment.name("testReduction");
             environment
                 .insert(Decl {
@@ -71,7 +71,7 @@ mod tests {
         let prop = t.node(Node::Sort(0));
         let temporary = t.node(Node::Nat(Arc::new(123_u32.into())));
         let seven = t.node(Node::Nat(Arc::new(7_u32.into())));
-        let body = t.node(Node::Let(prop, temporary, seven));
+        let body = t.node(Node::let_(prop, temporary, seven));
         let mut en = Engine::new(
             crate::limits::Config::DEFAULT,
             t,
@@ -121,7 +121,7 @@ mod tests {
         let param = environment.name("u");
         let u = t.level(Univ::Param(param));
         let sort_u = t.node(Node::Sort(u));
-        let function_ty = t.node(Node::Pi(sort_u, sort_u));
+        let function_ty = t.node(Node::pi(sort_u, sort_u));
         let f = environment.name("f");
         environment
             .insert(Decl {
@@ -136,7 +136,7 @@ mod tests {
             .unwrap();
         let head = t.constant(f, &[one]);
         let application = t.app(head, prop);
-        let body = t.node(Node::Let(sort_u, application, prop));
+        let body = t.node(Node::let_(sort_u, application, prop));
         t.freeze();
         let mut en = Engine::new(
             crate::limits::Config::DEFAULT,
@@ -183,19 +183,19 @@ mod tests {
         let one = t.succ(0);
         let ty = t.node(Node::Sort(one));
         let prop = t.node(Node::Sort(0));
-        let unary = t.node(Node::Pi(ty, ty));
+        let unary = t.node(Node::pi(ty, ty));
         let arg = t.node(Node::Bound(0));
 
         // f := fun g => let _ := g Prop; Prop
         let ignored = t.app(arg, prop);
-        let body = t.node(Node::Let(ty, ignored, prop));
-        let f_value = t.node(Node::Lam(unary, body));
+        let body = t.node(Node::let_(ty, ignored, prop));
+        let f_value = t.node(Node::lam(unary, body));
         let f = environment.name("f");
         environment
             .insert(Decl {
                 name: f,
                 params: vec![],
-                ty: t.node(Node::Pi(unary, ty)),
+                ty: t.node(Node::pi(unary, ty)),
                 kind: Kind::Definition {
                     value: f_value,
                     hints: Hints::Abbrev,
@@ -213,9 +213,9 @@ mod tests {
         let mut body = arg;
         const APPLICATIONS: usize = 16 * 1024;
         for _ in 0..APPLICATIONS {
-            body = t.node(Node::Let(ty, step, body));
+            body = t.node(Node::let_(ty, step, body));
         }
-        let g = t.node(Node::Lam(ty, body));
+        let g = t.node(Node::lam(ty, body));
         let f = t.constant(f, &[]);
         let application = t.app(f, g);
         t.freeze();

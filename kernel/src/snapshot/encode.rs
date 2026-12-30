@@ -375,7 +375,7 @@ fn write_packed_nodes<W: Write + Seek>(
     Ok((free_names, free_bounds))
 }
 
-/// Section 2: EXTRA (`[u32; 2]` pairs for `Let` and `Proj`).
+/// Section 2: EXTRA (`[u32; 2]` pairs for binders and projections).
 fn write_extra<W: Write + Seek>(
     out: &mut flat::Writer<W>,
     input: &Input,
@@ -605,7 +605,8 @@ fn new_hint_entries(input: &Input, node_count: u32, name_count: u32) -> Vec<(u32
         let mut next = Some(head);
         while let Some(id) = next {
             let p = input.t.packed_uncached(id as usize);
-            let key = packed_hint_key(p, node_count, name_count).expect("a hinted node of the image");
+            let key = packed_hint_key(&input.t.scope, p, node_count, name_count)
+                .expect("a hinted node of the image");
             new_entries.push((key, id));
             next = input.t.hints.previous.get(&id).copied();
         }
@@ -613,11 +614,21 @@ fn new_hint_entries(input: &Input, node_count: u32, name_count: u32) -> Vec<(u32
     new_entries
 }
 
-/// The hint index uses only the primary payload of a packed node. For projections this is the structure.
-fn packed_hint_key(p: crate::scope_backend::PackedNode, nodes: u32, names: u32) -> Option<u32> {
+/// Lambdas and products are indexed by their domain, stored alongside
+/// the binder name. Other hint buckets use the inline payload.
+fn packed_hint_key(
+    storage: &crate::scope_backend::Storage,
+    p: crate::scope_backend::PackedNode,
+    nodes: u32,
+    names: u32,
+) -> Option<u32> {
     use crate::scope_backend::PackedKind;
     match p.kind() {
-        PackedKind::App | PackedKind::Lam | PackedKind::Pi | PackedKind::Let | PackedKind::Proj =>
+        PackedKind::Lam | PackedKind::Pi => {
+            let domain = storage.extra_uncached(p.extra_index() as usize)[0];
+            (domain < nodes).then_some(domain)
+        }
+        PackedKind::App | PackedKind::Let | PackedKind::Proj =>
             (p.unary() < nodes).then_some(p.unary()),
         PackedKind::Const => if p.unary() < names { nodes.checked_add(p.unary()) } else { None },
         _ => nodes.checked_add(names),

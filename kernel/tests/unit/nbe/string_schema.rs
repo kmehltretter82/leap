@@ -59,7 +59,7 @@ mod tests {
         let one = i.t.succ(0);
         let type_ = i.t.node(Node::Sort(one));
         let prop = i.t.node(Node::Sort(0));
-        let wrapped = i.t.node(Node::Let(type_, prop, original));
+        let wrapped = i.t.node(Node::let_(type_, prop, original));
         let mut d = i.env.get(n).unwrap().clone();
         d.ty = wrapped;
         i.env.decls_mut().insert(n, Arc::new(d));
@@ -100,11 +100,11 @@ mod tests {
     fn of_list_with(i: &mut Input, body: impl FnOnce(&mut Input) -> Expr) {
         let n = i.env.name("String.ofList");
         let mut d = i.env.get(n).unwrap().clone();
-        let crate::term::NodeView::Pi(list_ty, _) = i.t.view_node(d.ty) else {
+        let crate::term::NodeView::Pi(list_ty, _, ..) = i.t.view_node(d.ty) else {
             unreachable!()
         };
         let body = body(i);
-        let value = i.t.node(Node::Lam(list_ty, body));
+        let value = i.t.node(Node::lam(list_ty, body));
         d.kind = Kind::Definition {
             value,
             hints: Hints::Abbrev,
@@ -228,13 +228,13 @@ mod tests {
             let cons = i.env.name("List.cons");
             let list = i.env.name("List");
             let mut d = i.env.get(cons).unwrap().clone();
-            let crate::term::NodeView::Pi(domain, body) = i.t.view_node(d.ty) else {
+            let crate::term::NodeView::Pi(domain, body, ..) = i.t.view_node(d.ty) else {
                 unreachable!()
             };
-            let crate::term::NodeView::Pi(head, body) = i.t.view_node(body) else {
+            let crate::term::NodeView::Pi(head, body, ..) = i.t.view_node(body) else {
                 unreachable!()
             };
-            let crate::term::NodeView::Pi(tail, result) = i.t.view_node(body) else {
+            let crate::term::NodeView::Pi(tail, result, ..) = i.t.view_node(body) else {
                 unreachable!()
             };
             let crate::term::NodeView::App(former, _) = i.t.view_node(result) else {
@@ -269,9 +269,9 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
-            let body = i.t.node(Node::Pi(tail, result));
-            let body = i.t.node(Node::Pi(head, body));
-            d.ty = i.t.node(Node::Pi(domain, body));
+            let body = i.t.node(Node::pi(tail, result));
+            let body = i.t.node(Node::pi(head, body));
+            d.ty = i.t.node(Node::pi(domain, body));
             i.env.decls_mut().insert(cons, Arc::new(d));
             assert!(
                 !supported(&i.t, &i.env, Known::new(&i.env, &crate::synthetic::Context::LIVE)),
@@ -347,7 +347,7 @@ mod tests {
             let mk_name = i.env.name("Box.mk");
             let box_ty = i.t.constant(box_name, &[]);
             let nat = i.t.constant(i.env.name("Nat"), &[]);
-            let mk_ty = i.t.node(Node::Pi(nat, box_ty));
+            let mk_ty = i.t.node(Node::pi(nat, box_ty));
             i.declare(Declaration::Inductive(InductiveBlock {
                 params: 0,
                 types: vec![Inductive {
@@ -386,13 +386,13 @@ mod tests {
             i.env.decls_mut().insert(string, Arc::new(d));
             let of_list = i.env.name("String.ofList");
             let mut d = i.env.get(of_list).unwrap().clone();
-            let crate::term::NodeView::Pi(list_ty, _) = i.t.view_node(d.ty) else {
+            let crate::term::NodeView::Pi(list_ty, _, ..) = i.t.view_node(d.ty) else {
                 unreachable!()
             };
             let zero = i.t.constant(i.env.name("Nat.zero"), &[]);
             let mk = i.t.constant(mk_name, &[]);
             let body = i.t.app(mk, zero);
-            let value = i.t.node(Node::Lam(list_ty, body));
+            let value = i.t.node(Node::lam(list_ty, body));
             d.kind = Kind::Definition {
                 value,
                 hints: Hints::Abbrev,
