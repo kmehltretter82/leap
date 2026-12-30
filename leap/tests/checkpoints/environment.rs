@@ -4859,6 +4859,7 @@ fn asynchronous_lint_timing_preserves_heartbeat_reads() {
     assert_eq!(expected, read("defer"));
     assert_eq!(expected, read("worker"));
 }
+
 /// A packaged distribution's `programs/lake-config` entries must carry the resolver's real `leap-<key>`
 /// githash so cold builds reuse the shipped `mathlib`/`proofwidgets` configurations, seed `.lake/leap/natives-check`
 /// on the cold build, and skip native rebuilds on the first edit.
@@ -11077,10 +11078,6 @@ fn a_library_builds_without_what_leap_does_not_load() {
 #[test]
 fn staged_add_decl_rejects_already_declared_under_async() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/add_decl_already_declared_async.lean"))]);
-/// A goal about a variable declared again as a `let` finds the instances of the value it has there (#1534).
-#[test]
-fn instances_of_a_variable_declared_again_follow_its_value() {
-    check_project(&[("AeneasMeta", include_str!("../fixtures/redeclared_let_instances.lean"))]);
 }
 
 /// A goal about a variable declared again as a `let` finds the instances of the value it has there (#1534).
