@@ -1974,6 +1974,9 @@ impl<C: Core> Elab<C> {
         let before_aux = self.aux_decls.len();
         let command_lctx = self.m.lctx();
         let r = (|| {
+            for (cmd, &user) in cmds.iter().zip(&users) {
+                self.add_decl_info_without_value(user, &cmd.arg(0), &cmd.arg(1));
+            }
             self.check_no_inductive_name_conflicts(&views, coinductive)?;
             for ((&user, a), d) in users.iter().zip(&mut attrs).zip(&ds) {
                 if d.kind() == self.k.coinductive && self.m.st_ref().names.has_macro_scopes(user) {

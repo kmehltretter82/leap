@@ -329,7 +329,7 @@ impl<C: Core> Elab<C> {
             alt_num_params: alt_infos.iter().map(|a| a.num_fields + a.has_unit_thunk as u32).collect(),
             alt_infos,
             uelim_pos: Some(0),
-            discr_hnames: vec![None; 3],
+            discr_hnames: vec![None; ind.nindices + 3],
             overlaps: Default::default(),
         };
         let rec = self.matcher_record(decl, &mi);

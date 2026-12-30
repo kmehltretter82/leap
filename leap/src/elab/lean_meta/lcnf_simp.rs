@@ -35,6 +35,103 @@ use lean_rt::views::{
 };
 use smallvec::SmallVec;
 
+/// Lean 4.39's `InlineProj.pruneCode`: keep only the dependencies of the projected field chain
+/// before `beta_reduce` copies the instance. `projs` is stored outermost-last (matching
+/// `follow_proj_chain_to_const` and `pure_follow_proj_chain_to_const`), so `projs.iter().rev()`
+/// gives the projection order into `code`.
+pub(super) fn prune_inline_proj_code<C: Core>(
+    rt: &mut Rt<MetaHost<C>>,
+    env_obj: Ref<'_>,
+    code: Ref<'_, LcnfCode>,
+    projs: &[usize],
+) -> R<Obj<LcnfCode>> {
+    let mut decls: Vec<Obj<LcnfCodeDecl>> = Vec::new();
+    let mut cur = code;
+    let ret_fv = loop {
+        match cur.view() {
+            LcnfCodeView::Let(x) => {
+                decls.push(Obj::<LcnfCodeDecl>::let_(x.decl().to_owned()));
+                cur = x.k();
+            }
+            LcnfCodeView::Fun(x) => {
+                decls.push(Obj::<LcnfCodeDecl>::fun(x.decl().to_owned()));
+                cur = x.k();
+            }
+            LcnfCodeView::Return(r) => break r.fvar_id().to_owned(),
+            _ => return Ok(code.to_owned()),
+        }
+    };
+    let mut used = FVarSet::new();
+    used.insert(ret_fv.borrow());
+    let mut proj_iter = projs.iter().rev().copied().peekable();
+    let mut result = Obj::<LcnfCode>::return_(ret_fv.clone());
+    for decl in decls.into_iter().rev() {
+        let dfv = match decl.borrow().view() {
+            LcnfCodeDeclView::Let(x) => x.decl().fvar_id(),
+            LcnfCodeDeclView::Fun(x) => x.decl().fvar_id(),
+            _ => unreachable!(),
+        };
+        if !used.contains(dfv) {
+            continue;
+        }
+        let mut decl = decl;
+        if let Some(proj_i) = proj_iter.peek().copied() {
+            let mut pruned = None;
+            if let LcnfCodeDeclView::Let(x) = decl.borrow().view() {
+                let ld = x.decl();
+                if let LcnfLetValueView::Const(c) = ld.value().view()
+                    && let Some(Some(num_params)) = env::ctor_num_params_in_env(rt, env_obj, c.decl_name())?
+                {
+                    let keep = num_params + proj_i;
+                    let new_args: Vec<Obj<LcnfArg>> = c
+                        .args()
+                        .iter()
+                        .enumerate()
+                        .map(|(j, arg)| if j == keep { arg.to_owned() } else { Obj::<LcnfArg>::erased() })
+                        .collect();
+                    let new_val = Obj::<LcnfLetValue>::const_(
+                        c.decl_name().to_owned(),
+                        c.us().to_owned(),
+                        Obj::array_of(new_args.into_iter()),
+                    );
+                    pruned = Some(Obj::<LcnfLetDecl>::new(
+                        ld.fvar_id().to_owned(),
+                        ld.binder_name().to_owned(),
+                        ld.type_().to_owned(),
+                        new_val,
+                    ));
+                }
+            }
+            if let Some(ctor) = pruned {
+                decl = Obj::<LcnfCodeDecl>::let_(ctor);
+                proj_iter.next();
+            } else {
+                let dfv = match decl.borrow().view() {
+                    LcnfCodeDeclView::Let(x) => x.decl().fvar_id(),
+                    LcnfCodeDeclView::Fun(x) => x.decl().fvar_id(),
+                    _ => unreachable!(),
+                };
+                if dfv.same(ret_fv.borrow()) || lean_rt::name::eq(dfv, ret_fv.borrow()) {
+                    return Ok(code.to_owned());
+                }
+                while proj_iter.next().is_some() {}
+            }
+        }
+        match decl.borrow().view() {
+            LcnfCodeDeclView::Let(x) => {
+                super::lcnf::visit_used_let_value(x.decl().value(), &mut |id| { used.insert(id); });
+                result = Obj::<LcnfCode>::let_(x.decl().to_owned(), result);
+            }
+            LcnfCodeDeclView::Fun(x) => {
+                super::lcnf::visit_used_code(x.decl().value(), &mut |id| { used.insert(id); });
+                result = Obj::<LcnfCode>::fun(x.decl().to_owned(), result);
+            }
+            _ => unreachable!(),
+        }
+    }
+    Ok(result)
+}
+
 // ---------------------------------------------------------------------------
 // Zero-RC-bump FVarId maps and sets
 // ---------------------------------------------------------------------------
@@ -4627,13 +4724,14 @@ impl<'a> SimpRunner<'a> {
                         erase_decls(self, None, &decls);
                         return Ok(None);
                     }
+                    let pruned_code = prune_inline_proj_code(rt, self.env.borrow(), code_wrap.code(), &projs)?;
                     let (inst_params, inst_code) =
                         if us.borrow().uncons().is_some() && sig.level_params().uncons().is_some() {
                             let ip = instantiate_pure_params_levels(rt, sig.params(), sig.level_params(), us.borrow())?;
-                            let ic = instantiate_pure_code_levels(rt, code_wrap.code(), sig.level_params(), us.borrow())?;
+                            let ic = instantiate_pure_code_levels(rt, pruned_code.borrow(), sig.level_params(), us.borrow())?;
                             (ip, ic)
                         } else {
-                            (sig.params().to_owned(), code_wrap.code().to_owned())
+                            (sig.params().to_owned(), pruned_code)
                         };
                     let arg_vec: SmallVec<[Obj<LcnfArg>; 8]> = args.borrow().iter().map(|a| a.to_owned()).collect();
                     let reduced = self.beta_reduce(rt, inst_params.borrow(), inst_code.borrow(), &arg_vec, true)?;

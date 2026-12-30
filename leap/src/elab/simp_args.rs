@@ -183,7 +183,161 @@ impl<C: Core> Elab<C> {
                 }
             }
         }
+        self.warn_blanket_simp_args(&args)?;
         Ok(args)
+    }
+
+    /// Lean 4.39's `warnBlanketSimpArgs`: warns when a user-written `simp` argument has a variable LHS
+    /// with instance-implicit arguments or propositional hypotheses.
+    fn warn_blanket_simp_args(&mut self, args: &[(Syntax, SimpArgResult)]) -> R<()> {
+        let enabled = self.scope_option("linter.blanketSimpArgs")
+            .or_else(|| self.scope_option("linter.all"))
+            .as_deref() != Some("false");
+        if !enabled {
+            return Ok(());
+        }
+        let opt_name = self.m.n("linter.blanketSimpArgs");
+        let opt_key = "linter.blanketSimpArgs";
+        for (ref_stx, arg) in args {
+            if !matches!(ref_stx.head_info(), Some(crate::syntax::Info::Orig { .. })) {
+                continue;
+            }
+            let SimpArgResult::AddEntries(entries) = arg else { continue };
+            let mut found = None;
+            for entry in entries {
+                if let SimpEntry::Thm(thm) = entry
+                    && let Some(b) = self.is_blanket_simp_theorem(thm)?
+                {
+                    found = Some(b);
+                    break;
+                }
+            }
+            let Some((has_instances, has_hypotheses, binder_name)) = found else { continue };
+            let pos = ref_stx.head_pos().map(|p| {
+                let src = self.parser_view.as_ref().map_or("", |v| &v.src);
+                let p = p as usize;
+                let prefix = &src[..src.floor_char_boundary(p.min(src.len()))];
+                let line = 1 + prefix.bytes().filter(|&b| b == b'\n').count();
+                let column = if p > src.len() { p - src.len() } else { prefix.rsplit('\n').next().unwrap_or("").chars().count() };
+                (line, column)
+            });
+            let already_reported = self.messages.iter().any(|m| {
+                !m.reported
+                    && pos == Some((m.line, m.column))
+                    && m.kind.as_deref() == Some(opt_key)
+            });
+            if already_reported {
+                continue;
+            }
+            let work = if has_instances && has_hypotheses {
+                "synthesizes its instance arguments and tries to discharge its hypotheses"
+            } else if has_instances {
+                "synthesizes its instance arguments"
+            } else {
+                "tries to discharge its hypotheses"
+            };
+            let example_str = match binder_name {
+                Some(n) => format!(", as in `({} := …)`,", self.m.st_ref().names.display(n)),
+                None => String::new(),
+            };
+            let remedy = if has_instances {
+                format!("Fixing the implicit arguments{example_str} or applying the theorem to a term synthesizes those instances once instead, while the theorem is elaborated.")
+            } else {
+                format!("Fixing the left-hand side{example_str} or applying the theorem to proofs of its hypotheses restricts it to the subterms it is meant for. If `simp` does not need the theorem, remove it.")
+            };
+            let msg = self.with_ref(ref_stx, |me| {
+                Ok(me.msg(crate::md![
+                    "The left-hand side of this theorem is a variable, so `simp` retrieves the theorem at every visited subterm and ",
+                    work,
+                    " at each match:",
+                    crate::meta::msg_data::MsgData::Nest(2, Box::new(crate::meta::msg_data::MsgData::Compose(vec![
+                        crate::meta::msg_data::MsgData::Line,
+                        crate::meta::msg_data::MsgData::Syntax(ref_stx.clone()),
+                    ]))),
+                    "\n",
+                    remedy,
+                ]))
+            })?;
+            self.log_lint(opt_name, ref_stx, msg)?;
+        }
+        Ok(())
+    }
+
+    fn is_blanket_simp_theorem(&mut self, thm: &LocalThm) -> R<Option<(bool, bool, Option<Name>)>> {
+        if thm.keys.as_slice() != [crate::meta::discr::Key::Star] {
+            return Ok(None);
+        }
+        let saved_m = self.m.save();
+        let saved = self.m.lctx();
+        let res = (|| -> R<Option<(bool, bool, Option<Name>)>> {
+            let val = self.local_proof(thm.proof)?;
+            let ty = self.m.infer(val)?;
+            let (xs, concl) = self.forall_telescope_pure(ty);
+            let iff_n = self.m.n("Iff");
+            let lhs = if let Some((_, lhs, _)) = self.match_eq(concl)? {
+                lhs
+            } else if let Some(args) = self.match_app(concl, iff_n, 2) {
+                args[0]
+            } else if let Some((_, lhs, _, _)) = self.match_heq(concl)? {
+                lhs
+            } else {
+                return Ok(None);
+            };
+            let E::FVar(lhs_id) = self.m.st_ref().get(lhs) else { return Ok(None) };
+            if !xs.contains(&lhs_id) {
+                return Ok(None);
+            }
+            let lhs_ty = self.m.fdecl(lhs_id).ty;
+            let lhs_ty_ok = match self.m.st_ref().get(lhs_ty) {
+                E::Sort(_) => true,
+                E::FVar(tid) => xs.contains(&tid),
+                _ => false,
+            };
+            if !lhs_ty_ok {
+                return Ok(None);
+            }
+            let mut has_instances = false;
+            let mut has_hypotheses = false;
+            for &id in &xs {
+                let d = self.m.fdecl(id);
+                if d.bi == crate::expr::BI::Inst {
+                    has_instances = true;
+                } else if self.m.is_prop(d.ty)? {
+                    has_hypotheses = true;
+                }
+            }
+            if !has_instances && !has_hypotheses {
+                return Ok(None);
+            }
+            let binder_id = if has_instances
+                && let E::FVar(tid) = self.m.st_ref().get(lhs_ty)
+            {
+                tid
+            } else {
+                lhs_id
+            };
+            let name = self.m.fdecl(binder_id).name;
+            let names = &self.m.st_ref().names;
+            let binder_name = if names.has_macro_scopes(name) || names.is_internal(name) {
+                None
+            } else {
+                Some(name)
+            };
+            Ok(Some((has_instances, has_hypotheses, binder_name)))
+        })();
+        self.m.set_lctx(saved);
+        self.m.restore(saved_m);
+        res
+    }
+
+    fn forall_telescope_pure(&mut self, mut e: Expr) -> (Vec<u32>, Expr) {
+        let mut xs = Vec::new();
+        while let E::Pi(n, bi, d, b) = self.m.st_ref().get(e) {
+            let fv = self.m.push_local(n, d, None, bi, false);
+            xs.push(self.m.fvar_id(fv));
+            e = self.m.st().instantiate1(b, fv);
+        }
+        (xs, e)
     }
 
     /// Lean's `elabSimpArg`: what the argument `arg` adds or erases. A local hypothesis is erased as such only with

@@ -279,34 +279,70 @@ impl<C: Core> Elab<C> {
             E::Nat(_) | E::BigNat(_) => true,
             _ => {
                 let (f, args) = st.app_args(n);
-                st.is_const_of(f, self.m.k().of_nat)
+                if st.is_const_of(f, self.m.k().of_nat)
                     && args.len() == 3
                     && st.is_const_of(args[0], self.m.k().nat)
                     && matches!(st.get(args[1]), E::Nat(_) | E::BigNat(_))
+                {
+                    let (ifn, iargs) = st.app_args(args[2]);
+                    iargs.len() == 1
+                        && iargs[0] == args[1]
+                        && st.const_name(ifn).is_some_and(|c| st.names.display(c) == "instOfNatNat")
+                } else {
+                    false
+                }
             }
         }
     }
 
+    fn rw_is_signed_of_nat_inst(&self, inst: Expr) -> bool {
+        let st = self.m.st_ref();
+        let (ifn, iargs) = st.app_args(inst);
+        iargs.len() == 1
+            && st.const_name(ifn).is_some_and(|c| {
+                matches!(
+                    st.names.display(c).as_str(),
+                    "instOfNat" | "Int8.instOfNat" | "Int16.instOfNat" | "Int32.instOfNat" | "Int64.instOfNat"
+                )
+            })
+    }
+
     fn rw_is_lit_candidate(&mut self, e: Expr) -> bool {
-        let (f, args) = self.m.st_ref().app_args(e);
-        let Some(head) = self.m.st_ref().const_name(f) else { return false };
-        let head_name = self.m.st_ref().names.display(head);
+        let st = self.m.st_ref();
+        let (f, args) = st.app_args(e);
+        let Some(head) = st.const_name(f) else { return false };
+        let head_name = st.names.display(head);
         match (head_name.as_str(), args.as_slice()) {
-            ("OfNat.ofNat", &[ty, _, _]) => {
-                let (tf, targs) = self.m.st_ref().app_args(ty);
-                let Some(tn) = self.m.st_ref().const_name(tf) else { return false };
-                let tn = self.m.st_ref().names.display(tn);
-                match (tn.as_str(), targs.as_slice()) {
-                    ("Nat" | "Int" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64", &[]) => true,
-                    ("Fin" | "BitVec", &[n]) => self.rw_is_numeral(n),
+            ("OfNat.ofNat", &[_, n, inst]) => {
+                if !matches!(st.get(n), E::Nat(_) | E::BigNat(_)) {
+                    return false;
+                }
+                let (ifn, iargs) = st.app_args(inst);
+                let Some(iname) = st.const_name(ifn) else { return false };
+                match (st.names.display(iname).as_str(), iargs.as_slice()) {
+                    ("instOfNatNat" | "UInt8.instOfNat" | "UInt16.instOfNat" | "UInt32.instOfNat" | "UInt64.instOfNat"
+                     | "instOfNat" | "Int8.instOfNat" | "Int16.instOfNat" | "Int32.instOfNat" | "Int64.instOfNat", &[_]) => true,
+                    ("Fin.instOfNat", &[w, _, _]) => self.rw_is_numeral(w),
+                    ("BitVec.instOfNat", &[w, _]) => self.rw_is_numeral(w),
                     _ => false,
                 }
             }
-            ("Neg.neg", &[ty, _, _]) => self.m.st_ref().const_name(ty).is_some_and(|n| {
-                matches!(self.m.st_ref().names.display(n).as_str(), "Int" | "Int8" | "Int16" | "Int32" | "Int64")
-            }),
-            ("Char.ofNat", &[_]) => true,
-            ("BitVec.ofNat", &[n, _]) => self.rw_is_numeral(n),
+            ("Neg.neg", &[_, inst, a]) => {
+                let Some(iname) = st.const_name(inst) else { return false };
+                if !matches!(
+                    st.names.display(iname).as_str(),
+                    "Int.instNegInt" | "Int8.instNeg" | "Int16.instNeg" | "Int32.instNeg" | "Int64.instNeg"
+                ) {
+                    return false;
+                }
+                let (af, aargs) = st.app_args(a);
+                st.is_const_of(af, self.m.k().of_nat)
+                    && aargs.len() == 3
+                    && matches!(st.get(aargs[1]), E::Nat(_) | E::BigNat(_))
+                    && self.rw_is_signed_of_nat_inst(aargs[2])
+            }
+            ("Char.ofNat", &[n]) => self.rw_is_numeral(n),
+            ("BitVec.ofNat", &[w, v]) | ("BitVec.ofNatLT", &[w, v, _]) => self.rw_is_numeral(w) && self.rw_is_numeral(v),
             _ => false,
         }
     }

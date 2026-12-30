@@ -23,6 +23,7 @@ impl<C: Core> Elab<C> {
         self.decl_name = name;
         self.set_exporting(!private);
         self.add_builtin_declaration_ranges(name, c);
+        self.add_decl_info_without_value(name, &mods, &d);
         let decl_id = d.arg(1);
         let id = decl_id.arg(0).ident_name().unwrap_or(Name::ANON);
         let short = self.short_decl_name(&decl_id, id, mods.arg(3).has_atom("protected"))?;

@@ -899,7 +899,24 @@ impl<C: Core> Elab<C> {
         }
         let (f, args) = self.m.st_ref().app_args(e);
         if args.contains(&old) {
-            // `mkFix` may abstract over `old_ih` in a proof definition: unfolded, theorems included.
+            // `mkFix` may abstract over `old_ih` in a proof definition. If possible, instantiate that argument
+            // with the folded `old_ih` rather than unfolding the proof (which can blow up exponentially as a tree
+            // and leak extra induction hypotheses from proof terms).
+            if matches!(self.m.st_ref().get(f), E::Const(..))
+                && self.m.is_proof(e)?
+                && let Some(old_folded) = self.folded_old_ih(old, new, rc)?
+            {
+                let mut new_args = Vec::with_capacity(args.len());
+                for &a in &args {
+                    if a == old {
+                        new_args.push(old_folded);
+                    } else {
+                        new_args.push(self.fold_and_collect(st, old, new, rc, a)?);
+                    }
+                }
+                return Ok(self.m.st().apps(f, &new_args));
+            }
+            // Else delta-beta-reduce that definition, theorems included.
             if let E::Const(c, us) = self.m.st_ref().get(f)
                 && let Some(k) = self.m.find(c).cloned()
                 && let Some(v) = self.m.const_value(&k)
@@ -932,6 +949,34 @@ impl<C: Core> Elab<C> {
             _ => self.fold_and_collect(st, old, new, rc, f)?,
         };
         self.fold_and_collect_finish_app(st, old, new, rc, f2, &args)
+    }
+
+    /// Lean 4.39's `foldAndCollect.foldedOldIH?`: the eta-expansion of `old` with its recursive call folded,
+    /// e.g. `fun y h => f y` for well-founded recursion. Returns `None` if `old` is not a function returning
+    /// a recursive call (as with structural recursion).
+    fn folded_old_ih(&mut self, old: Expr, new: Expr, rc: &RecCall) -> R<Option<Expr>> {
+        let old_ty = self.m.infer(old)?;
+        let new_ty = self.m.infer(new)?;
+        self.scoped(|me| {
+            let (xs, _) = me.m.forall_telescope_reducing(old_ty)?;
+            if xs.is_empty() {
+                return Ok(None);
+            }
+            let saved = me.m.save();
+            let new_body = match me.instantiate_forall(new_ty, &xs) {
+                Ok(b) => b,
+                Err(ex) if !ex.is_runtime() => {
+                    me.m.restore(saved);
+                    return Ok(None);
+                }
+                Err(ex) => return Err(ex),
+            };
+            let new_body = me.m.whnf(new_body)?;
+            let Some(call) = me.is_rec_call(rc, new_body) else {
+                return Ok(None);
+            };
+            Ok(Some(me.m.mk_lambda(&xs, call)?))
+        })
     }
 
     /// Lean 4.38 `foldAndCollect.finishApp`.

@@ -429,6 +429,7 @@ impl<C: Core> Elab<C> {
 
     /// Elaborate the type and value of a `letIdDecl` in `do` notation.
     fn elab_do_let_id_tv(&mut self, d: &Syntax, nondep: bool) -> R<(Expr, Expr)> {
+        self.check_let_id_decl_paren_binder(d)?;
         let binders: Vec<Syntax> = d.arg(1).args().to_vec();
         let ty_stx = if d.arg(2).nargs() > 0 { d.arg(2).arg(0).arg(1) } else { self.do_hole() };
         let val_stx = d.arg(4);

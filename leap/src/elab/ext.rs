@@ -13,6 +13,11 @@ impl<C: Core> Elab<C> {
     /// `ext pats* (: depth)?`, the depth 100 by default; `linter.unusedRCasesPattern` on the patterns no branch
     /// consumed.
     pub(super) fn tac_ext(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+        if super::lean_meta::options::trace_enabled(self, "Elab.tactic.ext")
+            && let Some(r) = self.lean_meta_tactic(stx, goals)
+        {
+            return r;
+        }
         let pats = self.expand_rintro_patterns(&Syntax::missing(), stx.arg(1).args(), None)?;
         let depth = if stx.arg(2).nargs() > 0 {
             stx.arg(2).arg(1).arg(0).atom_val().and_then(|n| n.parse().ok()).ok_or_else(|| crate::meta::Ex::error("ext: depth expected"))?

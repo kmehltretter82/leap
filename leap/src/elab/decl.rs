@@ -1036,6 +1036,36 @@ impl<C: Core> Elab<C> {
         })
     }
 
+    /// Whether a declaration is exposed (accounting for explicit `@[expose]`/`@[no_expose]` attributes),
+    /// without consuming those attributes or logging warnings.
+    pub(super) fn peek_decl_exposure(
+        &mut self, kind: DeclKind, ty: Expr, modifiers: &super::predef::Modifiers,
+    ) -> R<bool> {
+        let default = self.default_decl_exposure(kind, ty, modifiers)?;
+        let expose = modifiers.attrs.iter().any(|attr| self.attr_named(attr, "expose"));
+        let no_expose = modifiers.attrs.iter().any(|attr| self.attr_named(attr, "no_expose"));
+        Ok(!no_expose && (expose || default))
+    }
+
+    /// Lean 4.39's `Term.addDeclInfoWithoutValue`: records a `DeclInfo` node with `value? := none`
+    /// for declarations without a value (`axiom`, `structure`, `inductive`).
+    pub(super) fn add_decl_info_without_value(&mut self, decl_name: Name, mods_stx: &Syntax, decl_stx: &Syntax) {
+        if !self.info.enabled {
+            return;
+        }
+        let stx = Syntax::node(self.k.null, vec![mods_stx.clone(), decl_stx.clone()]);
+        let is_public = !self.m.st_ref().names.is_private(decl_name);
+        self.push_info_leaf(super::info_tree::Info::DeclInfo {
+            stx,
+            decl_name,
+            header_ref: decl_stx.clone(),
+            is_public,
+            value_ref: None,
+            is_proof: false,
+            is_exposed: false,
+        });
+    }
+
     /// The synchronous declaration view consumes exposure attributes before handler application.
     pub(super) fn take_decl_exposure(
         &mut self, kind: DeclKind, ty: Expr, modifiers: &mut super::predef::Modifiers,
@@ -1787,8 +1817,9 @@ impl<C: Core> Elab<C> {
         self.mark_compute_kind(self.decl_name, modifiers.compute_kind);
         let abbrev = matches!(kind, DeclKind::Abbrev);
         let private_exports = (kind == DeclKind::Theorem && self.m.opts().private_in_public).then(|| self.command.scope.options.clone());
+        let mods_stx = source.arg(0);
         let r = self.with_section_vars(vars, |me, var_fvars| {
-            me.elab_decl_with_section_vars(kind, &d, &sig, &val, header_ref, vars, &decl_id, termination, modifiers, var_fvars)
+            me.elab_decl_with_section_vars(kind, &mods_stx, &d, &sig, &val, header_ref, vars, &decl_id, termination, modifiers, var_fvars)
         });
         if let Some(options) = private_exports {
             self.command.scope.options = options;
@@ -2045,7 +2076,8 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    fn elab_decl_with_section_vars(&mut self, kind: DeclKind, decl: &Syntax, sig: &Syntax, val: &Syntax, header_ref: Syntax, vars: &[Var], decl_id: &Syntax, termination: super::predef::TerminationHints, mut modifiers: super::predef::Modifiers, var_fvars: Vec<Expr>) -> R<Declaration> {
+    #[allow(clippy::too_many_arguments)]
+    fn elab_decl_with_section_vars(&mut self, kind: DeclKind, mods_stx: &Syntax, decl: &Syntax, sig: &Syntax, val: &Syntax, header_ref: Syntax, vars: &[Var], decl_id: &Syntax, termination: super::predef::TerminationHints, mut modifiers: super::predef::Modifiers, var_fvars: Vec<Expr>) -> R<Declaration> {
         // `expandDeclId` inside `runTermElabM`: the declaration's own universes after the scope's and those the section
         // variables bound.
         self.scope_level_names = self.level_names.clone();
@@ -2092,8 +2124,19 @@ impl<C: Core> Elab<C> {
         let checked = HeaderCheck::new(kind, &modifiers, self.level_names.clone(), self.in_example);
         self.check_def_header(&header_ref, &checked, None)?;
         if self.info.enabled {
-            self.push_info_leaf(super::info_tree::Info::DeclValue {
-                stx: val.clone(), decl_name, header_ref, is_proof: is_prop,
+            let is_opaque_without_value = kind == DeclKind::Opaque && decl.arg(3).nargs() == 0;
+            let is_block_value_exposed = self.exporting() && self.peek_decl_exposure(kind, header, &modifiers)?;
+            let is_exposed = !self.module_file || (is_block_value_exposed && kind != DeclKind::Theorem);
+            let is_public = !self.in_example && !self.m.st_ref().names.is_private(decl_name);
+            let full_stx = Syntax::node(self.k.null, vec![mods_stx.clone(), decl.clone()]);
+            self.push_info_leaf(super::info_tree::Info::DeclInfo {
+                stx: full_stx,
+                decl_name,
+                header_ref,
+                is_public,
+                value_ref: (!is_opaque_without_value).then(|| val.clone()),
+                is_proof: is_prop,
+                is_exposed,
             });
         }
         self.instance_header_reducibility(kind, decl_name, header, &modifiers.attrs)?;

@@ -371,8 +371,70 @@ impl<C: Core> Elab<C> {
         cfg
     }
 
+    /// Lean 4.39's `checkLetIdDeclParenBinder`: throws an error on `let (x : T) := v` when `x` is a local variable.
+    pub(super) fn check_let_id_decl_paren_binder(&mut self, d: &Syntax) -> R<()> {
+        if d.arg(0).arg(0).kind() != self.k.hygiene_info || d.arg(2).nargs() > 0 {
+            return Ok(());
+        }
+        let binders_node = d.arg(1);
+        let binders = binders_node.args();
+        if binders.len() != 1 || binders[0].kind() != self.k.explicit_binder {
+            return Ok(());
+        }
+        let binder = &binders[0];
+        let ids_node = binder.arg(1);
+        let ids = ids_node.args();
+        if ids.len() != 1 || !ids[0].is_ident() || binder.arg(2).nargs() == 0 || binder.arg(3).nargs() > 0 {
+            return Ok(());
+        }
+        let x = &ids[0];
+        let Some(x_name) = x.ident_name() else { return Ok(()) };
+        let lctx = self.m.lctx();
+        let has_local = self.m.ctx_fvars(lctx).iter().any(|&id| self.m.fdecl(id).name == x_name);
+        if !has_local {
+            return Ok(());
+        }
+        let x_str = self.m.st_ref().names.display(x_name);
+        let msg = self.with_ref(binder, |me| {
+            let mut msg = me.msg(crate::md![
+                "This declaration declares a local function `this` with parameter `",
+                x_str.clone(),
+                "`, and `",
+                x_str.clone(),
+                "` in its body refers to the outer local variable `",
+                x_str.clone(),
+                "`.",
+            ]);
+            msg.set_ref(binder);
+            let hint_msg = if matches!(binder.head_info(), Some(crate::syntax::Info::Orig { .. }))
+                && let (Some(start), Some(stop), Some(b_start), Some(b_stop)) =
+                    (x.head_pos(), binder.arg(2).tail_end(), binder.head_pos(), binder.tail_end())
+            {
+                let src = me.parser_view.as_ref().map_or("", |v| &v.src);
+                let text = src.get(start as usize..stop as usize).unwrap_or("").to_owned();
+                let edit = crate::meta::HintSuggestion::text(text, b_start..b_stop);
+                me.with_message_hint(
+                    msg,
+                    binder.clone(),
+                    format!("Remove the parentheses to declare the local variable `{x_str}`:").into(),
+                    vec![edit],
+                )
+            } else {
+                me.with_message_hint(
+                    msg,
+                    binder.clone(),
+                    format!("Remove the parentheses to declare the local variable `{x_str}`.").into(),
+                    Vec::new(),
+                )
+            };
+            Ok(hint_msg)
+        })?;
+        Err(crate::meta::Ex::error(msg))
+    }
+
     /// Elaborate the identifier, binders, optional type, and value of a `let_id_decl` in the current local context.
     fn elab_let_id_decl_tv(&mut self, d: &Syntax, nondep: bool, postpone_value: bool) -> R<(Name, Syntax, Expr, Expr, Vec<Syntax>, Syntax)> {
+        self.check_let_id_decl_paren_binder(d)?;
         let id_stx = d.arg(0);
         // `let _ := …` gets a fresh inaccessible identifier. A missing name denotes `this` with the hygiene of the
         // declaration (`HygieneInfo.mkIdent`).

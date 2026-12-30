@@ -627,7 +627,14 @@ impl<C: Core> Elab<C> {
                 }
                 let ac = self.constructor_app(a)?;
                 let bc = self.constructor_app(b)?;
-                if ac.is_some() && bc.is_some() {
+                if let Some((a_ctor, _)) = ac
+                    && let Some(crate::env::Const { kind: crate::env::Kind::Ctor { induct, .. }, .. }) = self.m.find(a_ctor)
+                    && {
+                        let induct = *induct;
+                        self.is_large_eliminating(induct)
+                    }
+                    && bc.is_some()
+                {
                     return Ok(self.injection_core(g, h)?.map(|(g, k)| (g, fsub, k)));
                 }
                 if invert_bijections

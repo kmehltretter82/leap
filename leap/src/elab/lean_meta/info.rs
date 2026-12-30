@@ -1066,13 +1066,15 @@ impl Conv {
                 let (id, base) = (self.fvar(rt, *id), self.fvar(rt, *base));
                 Obj::<lean::Info>::of_f_var_alias_info(Obj::<lean::FVarAliasInfo>::new(un, id, base))
             }
-            Info::DeclValue { stx, decl_name, header_ref, is_proof } => {
+            Info::DeclInfo { stx, decl_name, header_ref, is_public, value_ref, is_proof, is_exposed } => {
                 let stx = self.syntax(rt, stx);
-                let is_public = !rt.elab().m.st_ref().names.is_private(*decl_name);
                 let decl_name = name(rt, *decl_name);
                 let header_ref = self.syntax(rt, header_ref);
-                let value_ref = Obj::some(stx.clone());
-                decl_info(rt, stx, decl_name, header_ref, is_public, value_ref, *is_proof, !*is_proof)?
+                let value_ref = match value_ref {
+                    Some(v) => Obj::some(self.syntax(rt, v)),
+                    None => Obj::none(),
+                };
+                decl_info(rt, stx, decl_name, header_ref, *is_public, value_ref, *is_proof, *is_exposed)?
             }
             Info::Body { stx, value } => {
                 let stx = self.syntax(rt, stx);

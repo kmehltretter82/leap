@@ -20,6 +20,7 @@ pub(super) struct MutualView {
     pub example: bool,
     pub kind: DeclKind,
     short: Name,
+    mods_stx: Syntax,
     decl: Syntax,
     header_ref: Syntax,
     sig: Syntax,
@@ -172,7 +173,7 @@ impl<C: Core> Elab<C> {
             attrs,
             doc: (mods.arg(0).nargs() > 0).then(|| mods.arg(0).arg(0)),
         };
-        Ok(MutualView { name, private, example, kind, short, decl: d, header_ref, sig, decl_id, val, modifiers, termination })
+        Ok(MutualView { name, private, example, kind, short, mods_stx: source.arg(0), decl: d, header_ref, sig, decl_id, val, modifiers, termination })
     }
 
     /// Lean's `elabMutualDef` on the views of a `mutual` block: the block's definitions, the first returned and the
@@ -278,10 +279,25 @@ impl<C: Core> Elab<C> {
         }
         self.in_example = block_example;
         if self.info.enabled {
+            let mut block_exposed = false;
+            for (v, &(header, _)) in views.iter().zip(&headers) {
+                block_exposed |= self.peek_decl_exposure(v.kind, header, &v.modifiers)?;
+            }
+            let is_block_value_exposed = self.exporting() && block_exposed;
             for (v, &(header, _)) in views.iter().zip(&headers) {
                 let is_proof = self.m.is_prop(header)?;
-                self.push_info_leaf(super::info_tree::Info::DeclValue {
-                    stx: v.val.clone(), decl_name: v.name, header_ref: v.header_ref.clone(), is_proof,
+                let is_opaque_without_value = v.kind == DeclKind::Opaque && v.decl.arg(3).nargs() == 0;
+                let is_exposed = !self.module_file || (is_block_value_exposed && v.kind != DeclKind::Theorem);
+                let is_public = !v.example && !self.m.st_ref().names.is_private(v.name);
+                let full_stx = Syntax::node(self.k.null, vec![v.mods_stx.clone(), v.decl.clone()]);
+                self.push_info_leaf(super::info_tree::Info::DeclInfo {
+                    stx: full_stx,
+                    decl_name: v.name,
+                    header_ref: v.header_ref.clone(),
+                    is_public,
+                    value_ref: (!is_opaque_without_value).then(|| v.val.clone()),
+                    is_proof,
+                    is_exposed,
                 });
             }
         }

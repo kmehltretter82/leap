@@ -857,10 +857,11 @@ lean_rt::prim! {
                         }
                         return Ok(none_ok());
                     }
+                    let pruned_code = super::lcnf_simp::prune_inline_proj_code(rt, env_obj.borrow(), code_wrap.code(), &projs)?;
                     let Some(reduced) = lcnf::beta_reduce_inline_proj(
                         rt,
                         sig.params(),
-                        code_wrap.code(),
+                        pruned_code.borrow(),
                         args.borrow(),
                         sig.level_params(),
                         us.borrow(),

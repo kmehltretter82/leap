@@ -2922,12 +2922,21 @@ impl BuildKernel {
                 let old = std::mem::replace(st, Store::empty());
                 let (new, mut out) = crate::ingest::read_module(old, &bytes);
                 *st = new;
-                // The kernel determines inductive flags and recursors. Original signatures retain all metadata.
+                // The kernel determines inductive flags and recursors. Original signatures retain all metadata,
+                // except that nested inductive parameter arguments strip `mdata` (Lean 4.39 #17268).
+                let has_nested = out.iter().any(|c| matches!(c.kind, Kind::Induct { nnested, .. } if nnested > 0));
+                let block_inds: Vec<Name> = block.iter()
+                    .filter(|c| matches!(c.kind, Kind::Induct { .. }))
+                    .map(|c| c.name)
+                    .collect();
                 for c in &mut out {
                     if let Some(original) = block.iter().find(|o| o.name == c.name) {
                         let kind = c.kind.clone();
                         *c = original.clone();
                         if matches!(kind, Kind::Induct { .. }) { c.kind = kind; }
+                        else if has_nested && matches!(c.kind, Kind::Ctor { .. }) {
+                            c.ty = strip_nested_ctor_mdata(st, env, &block_inds, c.ty);
+                        }
                     }
                 }
                 // A layer, confirmed by position once the caller has added them.
@@ -2946,6 +2955,153 @@ impl BuildKernel {
             Self::Local(k) => k.inductive(st, block),
         }
     }
+}
+
+/// Strip `MData` from the parameter arguments of nested inductive occurrences in a constructor type
+/// (Lean 4.39 #17268, matching `elim_nested_inductive_fn::replace_if_nested` in `kernel/inductive.cpp`).
+fn strip_nested_ctor_mdata(st: &mut Store, env: &Env, block_inds: &[Name], e: Expr) -> Expr {
+    fn strip_all_mdata(st: &mut Store, e: Expr, cache: &mut FxHashMap<Expr, Expr>) -> Expr {
+        if let Some(&r) = cache.get(&e) {
+            return r;
+        }
+        let r = match st.get(e) {
+            crate::expr::E::MData(_, b) => strip_all_mdata(st, b, cache),
+            crate::expr::E::App(f, a) => {
+                let f2 = strip_all_mdata(st, f, cache);
+                let a2 = strip_all_mdata(st, a, cache);
+                if f2 == f && a2 == a { e } else { st.app(f2, a2) }
+            }
+            crate::expr::E::Lam(n, bi, d, b) => {
+                let d2 = strip_all_mdata(st, d, cache);
+                let b2 = strip_all_mdata(st, b, cache);
+                if d2 == d && b2 == b { e } else { st.lam(n, bi, d2, b2) }
+            }
+            crate::expr::E::Pi(n, bi, d, b) => {
+                let d2 = strip_all_mdata(st, d, cache);
+                let b2 = strip_all_mdata(st, b, cache);
+                if d2 == d && b2 == b { e } else { st.pi(n, bi, d2, b2) }
+            }
+            crate::expr::E::Let(n, t, v, b, nondep) => {
+                let t2 = strip_all_mdata(st, t, cache);
+                let v2 = strip_all_mdata(st, v, cache);
+                let b2 = strip_all_mdata(st, b, cache);
+                if t2 == t && v2 == v && b2 == b { e } else { st.mk(crate::expr::E::Let(n, t2, v2, b2, nondep)) }
+            }
+            crate::expr::E::Proj(s, i, x) => {
+                let x2 = strip_all_mdata(st, x, cache);
+                if x2 == x { e } else { st.mk(crate::expr::E::Proj(s, i, x2)) }
+            }
+            _ => e,
+        };
+        cache.insert(e, r);
+        r
+    }
+
+    fn mentions_any(st: &Store, block_inds: &[Name], root: Expr) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut todo = vec![root];
+        while let Some(cur) = todo.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            match st.get(cur) {
+                crate::expr::E::Const(n, _) if block_inds.contains(&n) => return true,
+                crate::expr::E::App(a, b) | crate::expr::E::Lam(_, _, a, b) | crate::expr::E::Pi(_, _, a, b) => {
+                    todo.push(a);
+                    todo.push(b);
+                }
+                crate::expr::E::Let(_, t, v, b, _) => {
+                    todo.push(t);
+                    todo.push(v);
+                    todo.push(b);
+                }
+                crate::expr::E::Proj(_, _, x) | crate::expr::E::MData(_, x) => todo.push(x),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn go(
+        st: &mut Store,
+        env: &Env,
+        block_inds: &[Name],
+        e: Expr,
+        cache: &mut FxHashMap<Expr, Expr>,
+        mdata_cache: &mut FxHashMap<Expr, Expr>,
+    ) -> Expr {
+        if let Some(&r) = cache.get(&e) {
+            return r;
+        }
+        let r = match st.get(e) {
+            crate::expr::E::App(..) => {
+                let (f, args) = st.app_args(e);
+                let args: Vec<Expr> = args.to_vec();
+                let nested_nparams = st
+                    .const_name(f)
+                    .filter(|n| !block_inds.contains(n))
+                    .and_then(|n| env.get(st, n))
+                    .and_then(|c| match c.kind {
+                        Kind::Induct { nparams, .. } => Some(nparams as usize),
+                        _ => None,
+                    })
+                    .filter(|&np| np <= args.len() && args[..np].iter().any(|&a| mentions_any(st, block_inds, a)));
+                if let Some(np) = nested_nparams {
+                    let mut changed = false;
+                    let mut new_args = Vec::with_capacity(args.len());
+                    for (i, &a) in args.iter().enumerate() {
+                        let a2 = if i < np {
+                            strip_all_mdata(st, a, mdata_cache)
+                        } else {
+                            go(st, env, block_inds, a, cache, mdata_cache)
+                        };
+                        changed |= a2 != a;
+                        new_args.push(a2);
+                    }
+                    if changed { st.apps(f, &new_args) } else { e }
+                } else {
+                    let f2 = go(st, env, block_inds, f, cache, mdata_cache);
+                    let mut changed = f2 != f;
+                    let mut new_args = Vec::with_capacity(args.len());
+                    for &a in &args {
+                        let a2 = go(st, env, block_inds, a, cache, mdata_cache);
+                        changed |= a2 != a;
+                        new_args.push(a2);
+                    }
+                    if changed { st.apps(f2, &new_args) } else { e }
+                }
+            }
+            crate::expr::E::Lam(n, bi, d, b) => {
+                let d2 = go(st, env, block_inds, d, cache, mdata_cache);
+                let b2 = go(st, env, block_inds, b, cache, mdata_cache);
+                if d2 == d && b2 == b { e } else { st.lam(n, bi, d2, b2) }
+            }
+            crate::expr::E::Pi(n, bi, d, b) => {
+                let d2 = go(st, env, block_inds, d, cache, mdata_cache);
+                let b2 = go(st, env, block_inds, b, cache, mdata_cache);
+                if d2 == d && b2 == b { e } else { st.pi(n, bi, d2, b2) }
+            }
+            crate::expr::E::Let(n, t, v, b, nondep) => {
+                let t2 = go(st, env, block_inds, t, cache, mdata_cache);
+                let v2 = go(st, env, block_inds, v, cache, mdata_cache);
+                let b2 = go(st, env, block_inds, b, cache, mdata_cache);
+                if t2 == t && v2 == v && b2 == b { e } else { st.mk(crate::expr::E::Let(n, t2, v2, b2, nondep)) }
+            }
+            crate::expr::E::Proj(s, i, x) => {
+                let x2 = go(st, env, block_inds, x, cache, mdata_cache);
+                if x2 == x { e } else { st.mk(crate::expr::E::Proj(s, i, x2)) }
+            }
+            crate::expr::E::MData(kv, x) => {
+                let x2 = go(st, env, block_inds, x, cache, mdata_cache);
+                if x2 == x { e } else { st.mk(crate::expr::E::MData(kv, x2)) }
+            }
+            _ => e,
+        };
+        cache.insert(e, r);
+        r
+    }
+
+    go(st, env, block_inds, e, &mut FxHashMap::default(), &mut FxHashMap::default())
 }
 
 enum CheckFailure {
