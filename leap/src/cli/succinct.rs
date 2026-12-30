@@ -2,7 +2,7 @@
 //!
 //! `prove` builds the modules of the theorems it is told, exports what those rest on ([`crate::build::export`]) and has
 //! vlean prove what no earlier proof covers ([`prover`]). `open` takes a claim from what is proved already. The design is
-//! in `vlean/succinct.md` of leap-internal's branch `vlean-integration`.
+//! in `lab/ideas/vlean/succinct.md`.
 #![forbid(unsafe_code)]
 mod graph;
 mod prover;
