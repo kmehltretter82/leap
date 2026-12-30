@@ -4893,7 +4893,11 @@ impl TrustState {
     fn from_env() -> Self {
         let mut state = match std::env::var_os("LEAP_KERNEL_TRUST_LOG") {
             Some(path) => Self::with_log(std::path::Path::new(&path))
-                .unwrap_or_else(|e| panic!("{e}")),
+                .unwrap_or_else(|e| {
+                    // Another kernel would meet the same disk.
+                    crate::build::output::fail_if_supervised(&e);
+                    panic!("{e}")
+                }),
             None => Self::new(),
         };
         if let Some(store) = std::env::var_os("LEAP_KERNEL_TRUSTED_STORE") {
