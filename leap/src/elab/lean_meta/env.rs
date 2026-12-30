@@ -17598,11 +17598,26 @@ fn prepare_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_
         eprintln!("uncaught exception: {}", message.borrow().as_str());
         return Ok(MainPrepared::Exit(1));
     }
-    let (action, arity, returns_uint32) = prepare_main(rt, env, main)?;
+    let (action, arity, returns_uint32) = prepare_main(rt, env, main, true)?;
     Ok(MainPrepared::Ready { action, arity, returns_uint32 })
 }
 
-fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>) -> R<(Obj, usize, bool)> {
+/// Whether `main` returns `IO UInt32` (matching `Leap.mainReturnsUInt32` in `LeapMeta.lean`),
+/// checked directly against `rt.elab().m` so preparing `main` allocates no `K_EXPR` handles.
+fn main_returns_uint32_native<C: Core>(rt: &mut Rt<H<C>>) -> bool {
+    let m = &mut rt.elab().m;
+    let main_name = crate::meta::discr::parse_name(&mut m.st().names, "main");
+    let Some(ty) = m.find(main_name).map(|c| c.ty) else { return false };
+    let ty = match m.st_ref().get(ty) {
+        crate::expr::E::Pi(_, _, _, body) => body,
+        _ => ty,
+    };
+    let crate::expr::E::App(_, arg) = m.st_ref().get(ty) else { return false };
+    let crate::expr::E::Const(name, _) = m.st_ref().get(arg) else { return false };
+    m.st_ref().names.module_text(name) == "UInt32"
+}
+
+fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, native_check: bool) -> R<(Obj, usize, bool)> {
     let value = eval_const_in(rt, env, main)?;
     if value.borrow().tag() == 0 {
         return trap(value.borrow().field(0).str().to_owned());
@@ -17610,7 +17625,11 @@ fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Na
     let f = rt.fun_id_of(main);
     let arity = rt.arity(f).expect("main's loaded IR");
     let action = value.borrow().field(0).to_owned();
-    let returns_uint32 = lean_rt::calls::main_returns_uint32(rt, env.to_owned())?;
+    let returns_uint32 = if native_check {
+        main_returns_uint32_native(rt)
+    } else {
+        lean_rt::calls::main_returns_uint32(rt, env.to_owned())?
+    };
     Ok((action, arity, returns_uint32))
 }
 
@@ -17638,7 +17657,7 @@ fn execute_main<C: Core>(rt: &mut Rt<H<C>>, action: Obj, arity: usize, returns_u
 }
 
 fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
-    let (action, arity, returns_uint32) = prepare_main(rt, env, main)?;
+    let (action, arity, returns_uint32) = prepare_main(rt, env, main, false)?;
     execute_main(rt, action, arity, returns_uint32, args)
 }
 
@@ -20257,10 +20276,9 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.realizations.evict_unused_empty_import_roots();
     rt.host.exts.collect_realizations();
     rt.host.hs.collect_lasting();
-    let program_module = rt.elab().module;
     let can_replace_world = !rt.host.hs.has_live_handles()
         && !rt.host.exts.realizations.has_import_roots()
-        && rt.host.exts.realizations.retained_contexts_outside(program_module) == 0
+        && rt.host.exts.realizations.retained_contexts() == 0
         && rt.host.exts.realizations.active() == 0;
     if can_replace_world {
         module_indices(rt);
