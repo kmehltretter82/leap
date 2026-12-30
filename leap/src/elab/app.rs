@@ -61,6 +61,7 @@ pub(crate) struct CommandElabSnapshot {
     command_aux_name_idx: usize,
     module_records_len: usize,
     refused_consts: Vec<Name>,
+    quotation: super::hygiene::SavedQuotation,
 }
 
 /// The elaboration state saved for overloaded alternatives.
@@ -586,13 +587,15 @@ impl<C: Core> Elab<C> {
     }
 
     pub(crate) fn save_command_snapshot(&self) -> CommandElabSnapshot {
+        let command_aux_name_idx = if self.is_at_command_aux_names() { self.aux_name_idx } else { self.command_aux_name_idx };
         CommandElabSnapshot {
             command: self.command.clone(),
             env: self.save_env(),
             environment_scopes: self.environment_scopes.clone(),
-            command_aux_name_idx: self.command_aux_name_idx,
+            command_aux_name_idx,
             module_records_len: self.module_records.len(),
             refused_consts: self.refused_consts.clone(),
+            quotation: super::hygiene::save_quotation(),
         }
     }
 
@@ -600,9 +603,13 @@ impl<C: Core> Elab<C> {
         self.environment_scopes.clone_from(&s.environment_scopes);
         self.note_command_left();
         self.command_aux_name_idx = s.command_aux_name_idx;
+        self.aux_name_base = self.mk_private_name(Name::ANON);
+        self.aux_name_idx = s.command_aux_name_idx;
+        self.aux_name_parents.clear();
         self.module_records.truncate(s.module_records_len);
         self.clear_command_tasks();
         self.refused_consts = s.refused_consts.clone();
+        super::hygiene::restore_quotation(&s.quotation);
 
         self.restore_environment_storage(&s.env);
         self.realized_undo.clear();
@@ -1519,9 +1526,9 @@ impl<C: Core> Elab<C> {
         let n = lvals.len();
         for (i, lval) in lvals.into_iter().enumerate() {
             let last = i + 1 == n;
-            if let LVal::Field(_, _, _, reference, _) = &lval {
-                let lctx = self.m.lctx();
-                self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx: reference.clone(), lctx, expr: f, expected });
+            if let LVal::Field(_, _, _, reference, component) = &lval && self.info.enabled {
+                let (stx, lctx) = (self.ident_component_syntax(reference, *component), self.m.lctx());
+                self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx, lctx, expr: f, expected });
             }
             let has_args = !named.is_empty() || !args.is_empty();
             let (f2, res) = self.resolve_lval(f, &lval, has_args)?;

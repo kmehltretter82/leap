@@ -80,6 +80,10 @@ def StepSessionNonCpM6 (c : Call) (pre : MultiProcess.HostState) (ret : CallRetu
       ∃ inp inp', pre.inputs iid = some inp ∧
         parse.Input.node inp e = .ok (h, inp') ∧
         post = pre.updateInput iid inp'
+  | .appendNode iid e, h =>
+      ∃ inp inp', pre.inputs iid = some inp ∧
+        parse.Input.append_node inp e = .ok (h, inp') ∧
+        post = pre.updateInput iid inp'
   | .declare iid d, r =>
       ∃ inp inp', pre.inputs iid = some inp ∧
         declaration.Input.declare inp d = .ok (r, inp') ∧
@@ -640,6 +644,7 @@ derive_tx_frame Kernel.parse.Input.str_name
 derive_tx_frame Kernel.parse.Input.num_name
 derive_tx_frame Kernel.parse.Input.level
 derive_tx_frame Kernel.parse.Input.node
+derive_tx_frame Kernel.parse.Input.append_node
 derive_tx_frame Kernel.parse.Input.into_root
 derive_tx_frame Kernel.parse.Input.take_large_checking_release
 derive_tx_frame Kernel.parse.Input.thaw_views
@@ -1028,6 +1033,7 @@ structure NonCpTxFrames where
   num_name : ∀ s pfx k out, parse.Input.num_name s pfx k = Result.ok out → out.2.transaction = s.transaction
   level : ∀ s u out, parse.Input.level s u = Result.ok out → out.2.transaction = s.transaction
   node : ∀ s e out, parse.Input.node s e = Result.ok out → out.2.transaction = s.transaction
+  appendNode : ∀ s e out, parse.Input.append_node s e = Result.ok out → out.2.transaction = s.transaction
   declare : ∀ s d out, declaration.Input.declare s d = Result.ok out → out.2.transaction = s.transaction
   flush : ∀ s out, parse.Input.flush s = Result.ok out → out.2.transaction = s.transaction
   whnf_under : ∀ s ps e n out, parse.query.Input.whnf_under s ps e n = Result.ok out → out.2.transaction = s.transaction
@@ -1965,6 +1971,10 @@ private theorem held_owners_inv_step
       obtain ⟨inp, inp', hi, hc, rfl⟩ := hbody
       exact hpre.updateInput iid inp' (fun o ho =>
         hpre.2.2.2.2.2.1 iid inp o hi ((F.node _ _ _ hc).symm.trans ho))
+    | appendNode iid e =>
+      obtain ⟨inp, inp', hi, hc, rfl⟩ := hbody
+      exact hpre.updateInput iid inp' (fun o ho =>
+        hpre.2.2.2.2.2.1 iid inp o hi ((F.appendNode _ _ _ hc).symm.trans ho))
     | declare iid d =>
       obtain ⟨inp, inp', hi, hc, rfl⟩ := hbody
       exact hpre.updateInput iid inp' (fun o ho =>
@@ -2196,6 +2206,7 @@ private theorem nonCpTxFramesInst : NonCpTxFrames := {
   num_name s pfx k out h := (TxFrames.Kernel.parse.Input.num_name.kept s pfx k out h).2
   level s u out h := (TxFrames.Kernel.parse.Input.level.kept s u out h).2
   node s e out h := (TxFrames.Kernel.parse.Input.node.kept s e out h).2
+  appendNode s e out h := (TxFrames.Kernel.parse.Input.append_node.kept s e out h).2
   declare s d out h := (TxFrames.Kernel.declaration.Input.declare.kept s d out h).2
   flush s out h := (TxFrames.Kernel.parse.Input.flush.kept s out h).2
   whnf_under s ps e n out h := (TxFrames.Kernel.parse.query.Input.whnf_under.kept s ps e n out h).2
@@ -2640,7 +2651,7 @@ private theorem stepOwn_saved_map (m : HandleInterp) (iid : InputId) (ev : Multi
   | .loadBootstrapMapped bs secs tc th, .Ok j => exact absurd rfl (hother.2.1 bs secs tc th j)
   | .loadBootstrapMappedRoot bs secs tc th, .Ok j => exact absurd rfl (hother.2.2 bs secs tc th j)
   | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
-  | .session (.level ..), _ | .session (.node ..), _ | .session (.declare ..), .Err _
+  | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), .Err _
   | .session (.flush _), .Err _ | .session (.checkpoint _), .Err _
   | .session (.commitCheckpoint ..), .Err _ | .session (.rollbackCheckpoint ..), .Err _
   | .session (.whnfUnder ..), .Err _ | .session (.inferUnder ..), .Err _ | .session (.defEqUnder ..), .Err _
@@ -2697,7 +2708,7 @@ theorem acceptedDagState_saved (F : List MultiProcess.Transcript) (W : MultiProc
           · split <;> exact ih
           · exact ih
         | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
-        | .session (.level ..), _ | .session (.node ..), _ | .session (.declare ..), _
+        | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
         | .session (.flush _), _ | .session (.checkpoint _), _ | .session (.commitCheckpoint ..), _
         | .session (.rollbackCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
         | .session (.defEqUnder ..), _ | .session (.inspect ..), _ | .session (.viewOp ..), _
@@ -3661,7 +3672,7 @@ private theorem acceptedDagState_succ_of_lt {F : List MultiProcess.Transcript} {
           · exact ihStep
         · exact ihStep
       | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
-      | .session (.level ..), _ | .session (.node ..), _ | .session (.declare ..), _
+      | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
       | .session (.flush _), _ | .session (.checkpoint _), _ | .session (.commitCheckpoint ..), _
       | .session (.rollbackCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
       | .session (.defEqUnder ..), _ | .session (.inspect ..), _ | .session (.viewOp ..), _
@@ -4838,7 +4849,7 @@ private theorem cpStep_modPaired (iid : InputId) (ev : MultiProcess.Event) {s : 
       | modPair hrest => dsimp only; split <;> [exact hrest; exact .modPair hrest]
     | .thaw _ _, _ | .loadBootstrapMapped .., .Ok _ | .loadBootstrapMappedRoot .., .Ok _ => exact .nil
     | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
-    | .session (.level ..), _ | .session (.node ..), _ | .session (.declare ..), _
+    | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
     | .session (.flush _), _ | .session (.checkpoint _), .Err _
     | .session (.commitCheckpoint ..), .Err _ | .session (.rollbackCheckpoint ..), .Err _
     | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
@@ -8860,7 +8871,7 @@ private theorem dag_step_local_session_inspect {F : List MultiProcess.Transcript
     · intro _ _ _ _ _ _ h; cases h
     · intro _ _ _ _ _ h; cases h
 
-/-- Shared post-step assembly for session builder calls (`strName`, `numName`, `level`, `node`),
+/-- Shared post-step assembly for session builder calls (`strName`, `numName`, `level`, `node`, `appendNode`),
 which preserve `kPre`, `gPre`, `cpStackPre`, and extend `s` to `out`. -/
 private theorem dag_step_local_session_builder_finish {F : List MultiProcess.Transcript} {W : MultiProcess.ArtifactProvenance F}
     {ms : Nat → Nat → InputId → HandleInterp} {ren : Model.EventPos → Model.Renaming}
@@ -8873,7 +8884,7 @@ private theorem dag_step_local_session_builder_finish {F : List MultiProcess.Tra
     (hFk : F[k]? = some tr) (hevAt : tr[i]? = some ⟨.session c, ret⟩)
     (htgt : Call.targetInput c = some j)
     (hbCall : (∃ pfx str, c = .mkStrName j pfx str) ∨ (∃ pfx num, c = .mkNumName j pfx num) ∨
-      (∃ u, c = .level j u) ∨ (∃ e, c = .node j e))
+      (∃ u, c = .level j u) ∨ (∃ e, c = .node j e) ∨ (∃ e, c = .appendNode j e))
     (hlive : pre.inputs j = some s) (hpost : post = pre.updateInput j out)
     (hdrawsSub : ∀ q, q ∈ draws → q ∈ draws')
     (hsim : HostSimM6 (MultiProcess.emittedSections F) pre draws kPre gPre cpStackPre ctrPre fmPre fmsPre)
@@ -8892,7 +8903,7 @@ private theorem dag_step_local_session_builder_finish {F : List MultiProcess.Tra
     funext site; by_cases h : site = ⟨k, i⟩ <;> simp [h]
   have hcpEq : ∀ x, MultiProcess.cpStep x ⟨.session c, ret⟩ (cpStackPre x) = cpStackPre x := by
     intro x
-    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
       (unfold MultiProcess.cpStep; split <;> rfl)
   have hmsOther : ∀ x, x ≠ j → ms k (i + 1) x = ms k i x := by
     intro x hne; rw [hmsPost, hpost]
@@ -8904,13 +8915,13 @@ private theorem dag_step_local_session_builder_finish {F : List MultiProcess.Tra
     rw [hmsPost, hpost]; simp only [Layered.Host.SimpleStateM6.updateInput, MultiProcess.setFn, ↓reduceIte]
   have haccEq : ∀ x, MultiProcess.settledDeclsState F W ms ren k (i + 1) x = MultiProcess.settledDeclsState F W ms ren k i x := by
     intro x; conv_lhs => rw [MultiProcess.settledDeclsState]
-    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
       (simp only [hFk, Option.bind_some, hevAt, MultiProcess.Event.input?, MultiProcess.Call.targetInput, Call.targetInput, MultiProcess.stepOwn];
        by_cases h : ¬ (some j = some x) <;> simp [h])
   have hnoRollTo : ∀ j0, ¬ MultiProcess.RollsBackTo tr i j0 := by
     intro j0 ⟨ev', hev', h⟩
     rw [hevAt] at hev'; cases Option.some.inj hev'
-    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
       (rcases h with ⟨_, _, h, _⟩ | ⟨_, _, _, h | ⟨_, _, _, h, _⟩, _⟩ <;> cases h)
   refine ⟨ren ⟨k, i⟩, kPre, gPre, cpStackPre, ctrPre, fmPre, fmsPre,
     ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -8921,7 +8932,7 @@ private theorem dag_step_local_session_builder_finish {F : List MultiProcess.Tra
   · intro x; exact (hcpEq x).symm
   · intro x; rw [hrenEq, haccEq x]; exact hsync x
   · intro x; unfold ModelEventSimM6
-    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+    rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
       (split
        · rfl
        · exact ⟨[], [], by simp [ModelEventSim, Call.targetInput]⟩)
@@ -8929,21 +8940,21 @@ private theorem dag_step_local_session_builder_finish {F : List MultiProcess.Tra
       { built := fun _ _ h => by cases h; exact hbuilt
         inspected := fun _ _ h => by
           cases h
-          rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> trivial
+          rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> trivial
         named := fun _ _ _ h => by
-          rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases h
+          rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases h
         kept := fun x _ => by
           by_cases hxj : x = j
           · subst x; rw [hmsJ, hmsPre.1 j s hlive]; exact meaningOfInput_le_of_arenasExtend hExt
           · rw [hmsOther x hxj]; exact HandleInterp.le_refl _
         otherInput := fun x hx => by
           have hne : x ≠ j := fun heq => hx (by
-            rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
+            rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;>
               simp [MultiProcess.Event.input?, MultiProcess.Call.targetInput, Call.targetInput, heq])
           exact hmsOther x hne
         restored := fun j0 _ _ h => (hnoRollTo j0 h).elim
         declared := fun _ _ h => by
-          rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases h
+          rcases hbCall with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases h
         thawInherits := fun _ _ _ _ _ h => by cases h
         loadInherits := fun _ _ _ _ _ _ _ _ _ _ _ h => by rcases h with h | h <;> cases h }
   · intro x pos m hm
@@ -9300,9 +9311,9 @@ private theorem dag_step_local_session_node {F : List MultiProcess.Transcript} {
         hpacked.terms.phys.levels.mem
         (Leap.Host.PureRun.SimpleReplies.allLegal replies) hrun'
     have hda : DenotationArenasOK s := ⟨hpacked.keys.keys, hpacked.terms.phys, hpacked.termNames⟩
-    obtain ⟨hnd, htn, hshape⟩ := input_node_nodeNamesIn hda hop
+    obtain ⟨hnd, hshape, _, htn, strings⟩ := input_node_nodeNamesIn hda hop
     obtain ⟨ht', hpre, hkept, hbases, hutf8, htermNames, _⟩ :=
-      terms_node_storage_frame hpacked.terms.phys htn
+      node_write_storage_frame hpacked.terms.phys htn strings
     obtain ⟨hExt0, hrep0⟩ := repM_of_terms_growth (hsim.liveInv j s hlive) ht' hpre hkept hbases
       hutf8 (htermNames hpacked.termNames hnd)
     have hExt : ArenasExtend s out := hshape.symm ▸ hExt0
@@ -9313,7 +9324,68 @@ private theorem dag_step_local_session_node {F : List MultiProcess.Transcript} {
       rw [hmsPre.1 j s hlive, hmsPost, hpost]
       simp only [Layered.Host.SimpleStateM6.updateInput, MultiProcess.setFn, ↓reduceIte]
       exact terms_node_builder_agrees hda hExt hnd htn
-    exact dag_step_local_session_builder_finish hFk hevAt rfl (.inr (.inr (.inr ⟨nd, rfl⟩)))
+    exact dag_step_local_session_builder_finish hFk hevAt rfl (.inr (.inr (.inr (.inl ⟨nd, rfl⟩))))
+      hlive hpost (simpleReplies_draws_sub replies) hsim hmsPre hmsPost hsync hmarks hfrozens
+      hExt hrep' hbuilt
+
+/-- Simple-host single-step proof for `.session (.appendNode j nd)` (healthy or poisoned). -/
+private theorem dag_step_local_session_appendNode {F : List MultiProcess.Transcript} {W : MultiProcess.ArtifactProvenance F}
+    {ms : Nat → Nat → InputId → HandleInterp} {ren : Model.EventPos → Model.Renaming}
+    {k i : Nat} {tr : MultiProcess.Transcript} {j : InputId} {nd : expr_ast.Node}
+    {ret : MultiProcess.CallReturn (.session (.appendNode j nd))}
+    {pre post : Layered.Host.SimpleStateM6} {draws draws' : Draws}
+    (hFk : F[k]? = some tr) (hevAt : tr[i]? = some ⟨.session (.appendNode j nd), ret⟩)
+    (hstep : Layered.Host.SimpleStepM6 pureM6Program (MultiProcess.UsedSnapshotWrite W k i) draws pre
+      ⟨.session (.appendNode j nd), ret⟩ post draws')
+    {kPre : InputId → Model.KM} {gPre : InputId → RepGhost}
+    {cpStackPre : InputId → List MultiProcess.OpenCheckpoint} {ctrPre : InputId → Nat}
+    {fmPre : MultiProcess.FrozenId → Model.FrozenK} {fmsPre : MultiProcess.FrozenId → HandleInterp}
+    (hsim : HostSimM6 (MultiProcess.emittedSections F) pre draws kPre gPre cpStackPre ctrPre fmPre fmsPre)
+    (hmsPre : MeaningMatchesStateM6 pre (ms k i))
+    (hmsPost : ms k (i + 1) = fun iid => match post.inputs iid with
+      | some inp => meaningOfInput inp | none => ms k i iid)
+    (hsync : ∀ iid, AcceptedSyncM6 (kPre iid) (MultiProcess.settledDeclsState F W ms ren k i iid))
+    (hmarks : MarksMatchTranscriptM6 tr (ms k) gPre cpStackPre i)
+    (hfrozens : FrozensMatchTranscriptM6 F W ms ren k tr pre fmPre fmsPre i) :
+    DagStepPost F W ms ren k i tr ⟨.session (.appendNode j nd), ret⟩ post draws' kPre cpStackPre := by
+  classical
+  cases hstep with
+  | writeBootstrapUnrelied _ _ _ _ hcall _ _ _ _ _ => cases hcall
+  | intro args used out staged published live run replies _ leave =>
+    rcases args with ⟨s⟩
+    have hlive : pre.inputs j = some s := live
+    have hpost : post = pre.updateInput j out := by
+      simp only [Layered.Host.simpleLeaveStateM6, simpleLeaveState, Option.map_some, Option.some.injEq] at leave
+      exact leave.symm
+    have hpacked : RepPacked s (gPre j).rows := by
+      have hl := hsim.liveInv j s hlive
+      cases hf : (kPre j).failed <;> simp only [hf, Bool.false_eq_true, ↓reduceIte] at hl
+      · exact hl.packed
+      · exact hl.packed
+    have hrun' : (Leap.Host.Twin.Body.Kernel.parse.Input.append_node s nd).eval
+        (Leap.Host.Twin.Body.Kernel.parse.Input.append_node s nd).entry used = .ok ((ret, out), []) := by
+      simpa only [pureM6Program, pureM6Impl, pureSessionImpl,
+        Leap.Host.Occurrence.BodyImplementation.implementation, Leap.Host.Implementation.core,
+        Layered.Host.simplePackM6, Layered.Host.SimpleOutputM6, simplePack, SimpleOutput] using run
+    have hop : parse.Input.append_node s nd = .ok (ret, out) :=
+      Leap.Host.Transfer.parse.Input.append_node_src hpacked.terms.phys.store.terms.store
+        hpacked.terms.phys.levels.mem
+        (Leap.Host.PureRun.SimpleReplies.allLegal replies) hrun'
+    have hda : DenotationArenasOK s := ⟨hpacked.keys.keys, hpacked.terms.phys, hpacked.termNames⟩
+    obtain ⟨hnd, hshape, _, htn, strings⟩ := input_append_nodeNamesIn hda hop
+    obtain ⟨ht', hpre, hkept, hbases, hutf8, htermNames, _⟩ :=
+      node_write_storage_frame hpacked.terms.phys htn strings
+    obtain ⟨hExt0, hrep0⟩ := repM_of_terms_growth (hsim.liveInv j s hlive) ht' hpre hkept hbases
+      hutf8 (htermNames hpacked.termNames hnd)
+    have hExt : ArenasExtend s out := hshape.symm ▸ hExt0
+    have hrep' : if (kPre j).failed then RepMFailed out (kPre j) (gPre j) (ctrPre j)
+        else RepM out (kPre j) (gPre j) (ctrPre j) := hshape.symm ▸ hrep0
+    have hbuilt : BuilderAgrees (ms k i) ⟨.appendNode j nd, ret⟩ (ms k (i + 1)) := by
+      dsimp only [BuilderAgrees]
+      rw [hmsPre.1 j s hlive, hmsPost, hpost]
+      simp only [Layered.Host.SimpleStateM6.updateInput, MultiProcess.setFn, ↓reduceIte]
+      exact terms_node_builder_agrees hda hExt hnd htn
+    exact dag_step_local_session_builder_finish hFk hevAt rfl (.inr (.inr (.inr (.inr ⟨nd, rfl⟩))))
       hlive hpost (simpleReplies_draws_sub replies) hsim hmsPre hmsPost hsync hmarks hfrozens
       hExt hrep' hbuilt
 
@@ -12726,6 +12798,9 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
     by_cases isNode : ∃ j nd ret, ev = ⟨.session (.node j nd), ret⟩
     · obtain ⟨j, nd, ret, rfl⟩ := isNode
       exact dag_step_local_session_node hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
+    by_cases isAppendNode : ∃ j nd ret, ev = ⟨.session (.appendNode j nd), ret⟩
+    · obtain ⟨j, nd, ret, rfl⟩ := isAppendNode
+      exact dag_step_local_session_appendNode hFk hevAt hstep hsim hmsPre hmsPost hsync hmarks hfrozens
     by_cases isRbCp : ∃ j tid ret, ev = ⟨.session (.rollbackCheckpoint j tid), ret⟩
     · obtain ⟨j, tid, ret, rfl⟩ := isRbCp
       exact dag_step_local_session_rollbackCp hFk hevAt hstep hsim hmsPre hmsPost hsync hcp hmarks hfrozens huniqRoll
@@ -12756,6 +12831,7 @@ theorem dag_step_local_simple {F : List MultiProcess.Transcript} {W : MultiProce
       | mkNumName j pfx num => exact isNumName ⟨j, pfx, num, ret, rfl⟩
       | level j u => exact isLevel ⟨j, u, ret, rfl⟩
       | node j nd => exact isNode ⟨j, nd, ret, rfl⟩
+      | appendNode j nd => exact isAppendNode ⟨j, nd, ret, rfl⟩
       | declare j raw => exact isDeclare ⟨j, raw, ret, rfl⟩
       | flush j => exact isFlush ⟨j, ret, rfl⟩
       | checkpoint j => exact isCp ⟨j, ret, rfl⟩
@@ -13741,7 +13817,7 @@ private theorem acceptedDagState_succ_congr {F : List MultiProcess.Transcript} {
           · exact ihStep
         · exact ihStep
       | .session (.newInput _), _ | .session (.mkStrName ..), _ | .session (.mkNumName ..), _
-      | .session (.level ..), _ | .session (.node ..), _ | .session (.declare ..), _
+      | .session (.level ..), _ | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.declare ..), _
       | .session (.flush _), _ | .session (.checkpoint _), _ | .session (.commitCheckpoint ..), _
       | .session (.rollbackCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
       | .session (.defEqUnder ..), _ | .session (.inspect ..), _ | .session (.viewOp ..), _
@@ -14067,7 +14143,7 @@ private theorem simpleStepM6_input_lt_post {relied : Prop} {draws draws' : Draws
           have hi : i = iid := by simpa [MultiProcess.Event.input?, MultiProcess.Call.targetInput, Call.targetInput] using hinp
           subst hi; simp only [Layered.Host.simpleArgsAtM6, simpleArgsAt, Layered.Host.SimpleStateM6.toSession] at hargs
           cases hpi : pre.inputs i with | none => simp [hpi] at hargs | some inp => exact ⟨inp, rfl⟩
-        | mkNumName i _ _ | level i _ | node i _ | declare i _ | flush i
+        | mkNumName i _ _ | level i _ | node i _ | appendNode i _ | declare i _ | flush i
         | checkpoint i | inspect i _ | viewOp i _ | releaseCheckingMemory i | takeRelease i =>
           have hi : i = iid := by simpa [MultiProcess.Event.input?, MultiProcess.Call.targetInput, Call.targetInput] using hinp
           subst hi; exact ⟨_, hargs⟩
@@ -14157,7 +14233,7 @@ private theorem simpleStepM6_inputs_lt_post {relied : Prop} {draws draws' : Draw
       cases hpi : pre.inputs i with
       | none => simp [hpi] at hargs
       | some old => exact hupdLive i out old hpi (by rw [hpostIn, ← hsEq]; rfl)
-    | mkNumName i _ _ | level i _ | node i _ | declare i _ | flush i
+    | mkNumName i _ _ | level i _ | node i _ | appendNode i _ | declare i _ | flush i
     | viewOp i _ | releaseCheckingMemory i | takeRelease i =>
       simp only [simpleLeaveState] at hs'
       exact hupdLive i out args.down hargs (by rw [hpostIn, ← Option.some.inj hs']; rfl)
@@ -15950,7 +16026,7 @@ private theorem modelEventSimM6_allRows {tr : MultiProcess.Transcript} {ms : Nat
     | .session (.inspect _ (.getDecl _)), .Ok _ =>
       rw [hsim.1]; exact fun _ h => h
     | .session (.mkStrName ..), _ | .session (.mkNumName ..), _ | .session (.level ..), _
-    | .session (.node ..), _ | .session (.flush _), _ | .session (.checkpoint _), _
+    | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.flush _), _ | .session (.checkpoint _), _
     | .session (.commitCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
     | .session (.defEqUnder ..), _ | .session (.inspect _ (.getDecl _)), .Err _
     | .session (.inspect _ (.nameKey _)), _ | .session (.inspect _ (.nameText _)), _
@@ -16044,7 +16120,7 @@ private theorem modelEventSimM6_failed_frozen {tr : MultiProcess.Transcript} {ms
     | .session (.inspect _ (.getDecl _)), .Ok _ =>
       rw [hsim.1]; exact ⟨hf, rfl⟩
     | .session (.mkStrName ..), _ | .session (.mkNumName ..), _ | .session (.level ..), _
-    | .session (.node ..), _ | .session (.flush _), _ | .session (.checkpoint _), _
+    | .session (.node ..), _ | .session (.appendNode ..), _ | .session (.flush _), _ | .session (.checkpoint _), _
     | .session (.commitCheckpoint ..), _ | .session (.whnfUnder ..), _ | .session (.inferUnder ..), _
     | .session (.defEqUnder ..), _ | .session (.inspect _ (.getDecl _)), .Err _
     | .session (.inspect _ (.nameKey _)), _ | .session (.inspect _ (.nameText _)), _

@@ -199,7 +199,7 @@ fn remove_parens<H: Host>(h: &mut H, stx: &Stx) -> R<Stx> {
     if kind_is(h, stx, "Lean.Parser.Term.paren") {
         let info = ident(&arg(&arg(&arg(stx, 0), 1), 0));
         let e = arg(stx, 1);
-        let e = h.expand_cdot(&e, info)?.unwrap_or(e);
+        let e = h.expand_cdot(stx, &e, info)?.unwrap_or(e);
         let body = remove_parens(h, &e)?;
         return Ok(remove_parens_aux(stx, body));
     }

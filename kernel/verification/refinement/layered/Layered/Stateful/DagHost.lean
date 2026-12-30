@@ -58,7 +58,7 @@ private theorem m6SessionLeaveState_pools {st post : Leap.Statement.MultiProcess
     cases ret <;> rcases out with ⟨inp', raw⟩ <;> cases raw <;>
       simp only [Leap.Statement.MultiProcess.sessionLeaveState] at h <;> try cases h
     all_goals (split at h <;> cases h; exact ⟨rfl, rfl⟩)
-  | commitCheckpoint _ _ | rollbackCheckpoint _ _ | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _
+  | commitCheckpoint _ _ | rollbackCheckpoint _ _ | mkStrName _ _ _ | mkNumName _ _ _ | level _ _ | node _ _ | appendNode _ _
   | declare _ _ | flush _ | whnfUnder _ _ _ _ | inferUnder _ _ _ _ | defEqUnder _ _ _ _ _
   | viewOp _ _ | releaseCheckingMemory _ | takeRelease _ =>
     simp only [Leap.Statement.MultiProcess.sessionLeaveState, Option.some.injEq] at h; cases h; exact ⟨rfl, rfl⟩

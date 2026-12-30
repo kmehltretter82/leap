@@ -5004,9 +5004,9 @@ impl<C: Core> Elab<C> {
         // `expandCDotArg?`, then `expandMacros`.
         let f = if stx.kind() == self.k.paren {
             let info = self.hygiene_info_of(&stx.arg(0));
-            self.expand_cdot(&stx.arg(1), info)
+            self.expand_cdot(stx, &stx.arg(1), info)
         } else {
-            self.expand_cdot(stx, None)
+            self.expand_cdot(stx, stx, None)
         };
         let Ok(Some(f)) = f else { return None };
         let stx = &self.expand_term_macros(&f).ok()?;

@@ -17,6 +17,37 @@ mod tests {
     }
 
     #[test]
+    fn appended_nodes_survive_freeze_and_reload_but_not_rollback() {
+        let mut input = image_backed();
+        let prop = input.node(Node::Sort(0));
+        let literal = Node::Str(Arc::new("λ\0é".into()));
+        let text = input.append_node(literal.clone());
+        assert_eq!(input.node(literal.clone()), text);
+        let copy = input.append_node(Node::Sort(0));
+        assert_ne!(prop, copy);
+        let cp = input.checkpoint().unwrap();
+        let dropped = input.append_node(Node::App(prop, copy));
+        let inner = input.checkpoint().unwrap();
+        input.node(Node::Pi(dropped, copy));
+        input.commit_checkpoint(&inner).unwrap();
+        input.rollback(cp).unwrap();
+        let wide = input.append_node(Node::Bound(70_000));
+        assert_eq!(wide, dropped);
+        let lam = input.append_node(Node::Lam(copy, wide));
+        let frozen = freeze(input).unwrap_or_else(|(e, _)| panic!("{e}"));
+        let mut thawed = thaw(&frozen, NonZeroUsize::MIN);
+        let pi = thawed.node(Node::Pi(lam, prop));
+        let app = thawed.append_node(Node::App(pi, copy));
+        let loaded = from_image(encoded(&thawed), NonZeroUsize::MIN).unwrap();
+        assert_eq!(loaded.get_node(text), literal);
+        assert_eq!(loaded.get_node(copy), Node::Sort(0));
+        assert_eq!(loaded.get_node(wide), Node::Bound(70_000));
+        assert_eq!(loaded.get_node(lam), Node::Lam(copy, wide));
+        assert_eq!(loaded.get_node(pi), Node::Pi(lam, prop));
+        assert_eq!(loaded.get_node(app), Node::App(pi, copy));
+    }
+
+    #[test]
     fn freezing_refuses_a_root_and_an_open_transaction_and_hands_the_input_back() {
         let frozen = freeze(image_backed()).unwrap_or_else(|(e, _)| panic!("{e}"));
         let (_, root) = freeze(thaw(&frozen, NonZeroUsize::MIN).into_root()).map(|_| ()).unwrap_err();

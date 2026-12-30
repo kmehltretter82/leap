@@ -2236,30 +2236,29 @@ pub fn extract_world_delta(
     )
 }
 
-/// Extract a finalized `ModuleWorldDelta` including `orig_borrow`, whole-function `FnExcl`,
-/// nullary `closed_pap`, and `ownership::check`-verified `borrow_workers` resolved strictly
-/// against `world` restricted to `allowed_mods` (this module's transitive import closure).
-/// Matches `exe.rs`'s `last_idx` deduplication for duplicate IR declarations.
-pub fn extract_world_delta_with_borrow(
+/// Extract a finalized `ModuleWorldDelta` from pre-extracted module metadata (`is_module`, `pkg`,
+/// `exports`, `externs`) and decoded IR declarations, resolving `FnExcl`, `closed_pap`, and
+/// `ownership::check`-verified `borrow_workers` strictly against `world` restricted to
+/// `allowed_mods`. Matches `exe.rs`'s `last_idx` deduplication for duplicate IR declarations.
+#[allow(clippy::too_many_arguments)]
+pub fn extract_world_delta_from_meta(
     module_name: ExeName,
     is_module: bool,
-    entry_tables: &[Ref<'_>],
+    pkg: Option<String>,
+    exports: &[(ExeName, String)],
+    externs: &[(ExeName, ExternEntryKind)],
     ir_decls: &[Ref<'_, IrDecl>],
     world: &ExeWorld,
     allowed_mods: Option<&ModSet>,
     is_stock_core: bool,
 ) -> ModuleWorldDelta {
-    let mut pkg = None;
     let mut export_map: FxHashMap<ExeName, String> = FxHashMap::default();
+    for (d, s) in exports {
+        export_map.insert(d.clone(), s.clone());
+    }
     let mut extern_map: FxHashMap<ExeName, ExternEntryKind> = FxHashMap::default();
-    for &tbl in entry_tables {
-        if pkg.is_none() {
-            pkg = read_mod_pkg_from_entries(tbl);
-        }
-        for (d, s) in read_export_attr_from_entries(tbl) {
-            export_map.insert(d, s);
-        }
-        read_extern_attr_from_entries(tbl, &mut extern_map);
+    for (d, k) in externs {
+        extern_map.insert(d.clone(), k.clone());
     }
 
     // Match `exe.rs` `last_idx` deduplication so world summaries match emitted definitions.
@@ -2338,6 +2337,43 @@ pub fn extract_world_delta_with_borrow(
         closed_pap: analysis.closed_pap,
         borrow_workers: analysis.workers,
     }
+}
+
+/// Extract a finalized `ModuleWorldDelta` including `orig_borrow`, whole-function `FnExcl`,
+/// nullary `closed_pap`, and `ownership::check`-verified `borrow_workers` resolved strictly
+/// against `world` restricted to `allowed_mods` (this module's transitive import closure).
+/// Matches `exe.rs`'s `last_idx` deduplication for duplicate IR declarations.
+pub fn extract_world_delta_with_borrow(
+    module_name: ExeName,
+    is_module: bool,
+    entry_tables: &[Ref<'_>],
+    ir_decls: &[Ref<'_, IrDecl>],
+    world: &ExeWorld,
+    allowed_mods: Option<&ModSet>,
+    is_stock_core: bool,
+) -> ModuleWorldDelta {
+    let mut pkg = None;
+    let mut exports: Vec<(ExeName, String)> = Vec::new();
+    let mut extern_map: FxHashMap<ExeName, ExternEntryKind> = FxHashMap::default();
+    for &tbl in entry_tables {
+        if pkg.is_none() {
+            pkg = read_mod_pkg_from_entries(tbl);
+        }
+        exports.extend(read_export_attr_from_entries(tbl));
+        read_extern_attr_from_entries(tbl, &mut extern_map);
+    }
+    let externs: Vec<(ExeName, ExternEntryKind)> = extern_map.into_iter().collect();
+    extract_world_delta_from_meta(
+        module_name,
+        is_module,
+        pkg,
+        &exports,
+        &externs,
+        ir_decls,
+        world,
+        allowed_mods,
+        is_stock_core,
+    )
 }
 
 /// Detect whether `main` in the root module returns `IO UInt32`.

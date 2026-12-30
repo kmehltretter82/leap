@@ -599,7 +599,7 @@ pub trait Core: 'static {
     fn assign_delayed(&mut self, m: u32, fvars: Vec<u32>, pending: u32);
     fn clear_delayed(&mut self, m: u32);
     /// Replace a metavariable's direct assignment by an equivalent one (path compression).
-    fn reassign_pub(&mut self, m: u32, v: Expr);
+    fn reassign_given(&mut self, m: u32, v: Expr);
     /// Replace a universe metavariable's assignment by an equivalent one (path compression).
     fn lreassign_pub(&mut self, m: u32, l: Level);
     /// Current length of the metavariable undo trail.
@@ -1287,6 +1287,8 @@ impl Core for Meta {
     fn register_structural_eqn(&mut self, name: Name, mut info: crate::env::StructuralEqnInfo) {
         info.ty = self.instantiate_mvars(info.ty);
         info.value = self.instantiate_mvars(info.value);
+        // Nothing unfolds a definition with an open term, which the kernel refuses.
+        if self.st.is_open(info.ty) || self.st.is_open(info.value) { return; }
         info.ty = self.st.persist(info.ty).expect("persistent structural type");
         info.value = self.st.persist(info.value).expect("persistent structural value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
@@ -1296,6 +1298,8 @@ impl Core for Meta {
     fn register_wf_eqn(&mut self, name: Name, mut info: crate::env::WfEqnInfo) {
         info.ty = self.instantiate_mvars(info.ty);
         info.value = self.instantiate_mvars(info.value);
+        // Nothing unfolds a definition with an open term, which the kernel refuses.
+        if self.st.is_open(info.ty) || self.st.is_open(info.value) { return; }
         info.ty = self.st.persist(info.ty).expect("persistent well-founded recursion type");
         info.value = self.st.persist(info.value).expect("persistent well-founded recursion value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
@@ -2117,8 +2121,8 @@ impl Core for Meta {
     fn clear_delayed(&mut self, m: u32) {
         Meta::clear_delayed(self, m)
     }
-    fn reassign_pub(&mut self, m: u32, v: Expr) {
-        Meta::reassign_pub(self, m, v)
+    fn reassign_given(&mut self, m: u32, v: Expr) {
+        Meta::reassign_given(self, m, v)
     }
     fn lreassign_pub(&mut self, m: u32, l: Level) {
         Meta::lreassign_pub(self, m, l)

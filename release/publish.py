@@ -206,7 +206,7 @@ def check(release: Release) -> None:
                 raise Refused(f"{build}'s metadata.json does not match {kit}")
             if lacks := licenses.kit_wrong(build / kit, digests(licenses.kit_pinned(listed))):
                 raise Refused(f"{build / kit} lacks license texts, or has others than its commit: {', '.join(lacks)}")
-            if others := kit_sources.wrong(build / kit, platform):
+            if others := kit_sources.wrong(build / kit, platform, patch):
                 raise Refused(f"{build / kit} has GNU libraries whose source release/kit-sources does not have: {', '.join(others)}")
         kit_sources.rows(platform, release.patches)
         with tarfile.open(archive) as tar:
@@ -393,7 +393,7 @@ def listed(releases: list[Release]) -> dict[str, str]:
     for release in releases:
         active_patch = release.patches[-1] if release.line == "main" else None
         for patch in release.patches:
-            status = "active" if patch == active_patch else "maintenance"
+            status = "active" if patch == active_patch else "-"
             if f"{release.tag} {patch}" not in lists["tags.txt"].splitlines() or not re.search(
                     rf"^{re.escape(patch)} {re.escape(release.tag)} {status}$", lists["versions.txt"], re.M):
                 raise Refused(f"the lists of releases would not offer {release.tag} for Lean {patch} ({status})")

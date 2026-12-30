@@ -294,6 +294,7 @@ fn is_defeq_overlay_ext(name: &str) -> bool {
     matches!(name,
         "Lean.classExtension"
         | "Lean.Elab.Structural.eqnInfoExt"
+        | "Lean.Meta.structuralRecArgPosExt"
         | "Lean.Elab.WF.eqnInfoExt"
         | "Lean.Elab.PartialFixpoint.eqnInfoExt"
         | "Lean.Meta.unificationHintExtension"

@@ -402,15 +402,43 @@ theorem BlockPackedFrame.of_terms_growth {s : parse.Input} {t : term.Terms}
     exact extendingBase_of_arena_growth entry.store.terms.store terms.store.terms.store
       grow.2.2.1 grow.2.2.2.1 (ArenaExtends.refl _) (ArenaExtends.refl _) levelsLe le_rfl rfl
 
+private theorem unhinted_strs {s sc : scope_backend.Storage} {nd : expr_ast.Node}
+    {leaf : Bool} {i : U32} (other : ∀ str, nd ≠ .Str str)
+    (made : s.node nd leaf false = .ok (some i, sc)) : sc.strs = s.strs := by
+  have same : ∀ {a b}, ModuleCodec.StrArenaStep a nd b → b = a := by
+    rintro a b (eq | ⟨str, h, _⟩)
+    · exact eq
+    · exact (other str h).elim
+  unfold scope_backend.Storage.node at made
+  split at made
+  · exact ModuleCodec.freeVariable_strs made
+  · obtain ⟨_, _, made⟩ := bind_eq_ok made
+    obtain ⟨_, _, made⟩ := bind_eq_ok made
+    split at made
+    · simp only [Bool.false_eq_true, ↓reduceIte, bind_ok] at made
+      obtain ⟨⟨o, mid⟩, hi, made⟩ := bind_eq_ok made
+      have hk := same (ModuleCodec.tryPushInline_strs hi)
+      obtain ⟨sm, hs, made⟩ := bind_eq_ok made
+      cases o with
+      | none =>
+        obtain ⟨⟨o', sc'⟩, hp, hs⟩ := bind_eq_ok hs
+        cases o' <;> cases Result.ok_injective hs <;> cases Result.ok_injective made
+        exact (same (ModuleCodec.pushSlow_strs hp)).trans hk
+      | some o' =>
+        cases o' <;> cases Result.ok_injective hs <;> cases Result.ok_injective made
+        exact hk
+    · cases Result.ok_injective made
+
 /-- A node write preserves the term-store backing and transports its name and string bounds. -/
-theorem terms_node_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out : U32}
-    (phys : TermsPhysOK t) (call : term.Terms.node t node = .ok (out, t')) :
+theorem node_write_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out : U32}
+    (phys : TermsPhysOK t)  {hints : Bool} (call : NodeWrite t node out t' hints)
+    (strings : ∀ str, node = .Str str → hints = true) :
     TermsPhysOK t' ∧ TermsPrefix t t' ∧ TermsBackingKept t t' ∧
       Layered.Session.TermsFlatBasesKept t t' ∧ (StrsUtf8 t → StrsUtf8 t') ∧
       (∀ {names}, TermNamesIn t names → NodeNamesIn (arenaLen names) node → TermNamesIn t' names) ∧
       out.val < termLen t'.scope := by
-  obtain ⟨store, growth, sameU, ⟨_, value, _⟩⟩ := terms_node_store_ok phys.store call
-  have shape : ScopeOnly t t' := terms_node_scope call
+  obtain ⟨store, sameU, _, growth, ⟨_, value, _⟩, _⟩ := call.store phys.store
+  have shape : ScopeOnly t t' := call.1
   have levels : LevelArenaWF t'.u.levels := sameU.symm ▸ phys.levels
   have terms : TermsPhysOK t' := ⟨store, levels, phys.inst.scope_grow shape growth⟩
   have a := phys.store.terms.store
@@ -422,17 +450,32 @@ theorem terms_node_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out
       arenaVals_prefix_of_extends a.wide_masks b.wide_masks growth.wide_masks,
       arenaVals_prefix_of_extends a.nats b.nats growth.nats,
       arenaVals_prefix_of_extends a.strs b.strs growth.strs, by rw [sameU]⟩
-  have bases := terms_node_page_bases call
+  obtain ⟨backing, bases⟩ := node_write_backing call
   have exactBases : Layered.Session.TermsFlatBasesKept t t' :=
     ⟨congrArg (·.flat) bases.packed, congrArg (·.flat) bases.extra,
       congrArg (·.flat) bases.levelArgs, congrArg (·.flat) bases.wideMasks,
       congrArg (·.flat) bases.nats, congrArg (·.flat) bases.strs, congrArg (·.flat) bases.freeBounds,
       congrArg (fun u : term.Universes => u.levels.base.flat) sameU,
       congrArg (fun u : term.Universes => u.map.base.flat) sameU⟩
-  obtain ⟨_, made⟩ := terms_node_storage_call call
-  exact ⟨terms, pre, (terms_node_backing call).2, exactBases,
-    fun old => Layered.Check.ModuleCodec.storage_node_strs_utf8 a old made,
-    fun old nodeNames => (terms_node_phys_frame phys old nodeNames call).2.1, termCell_some_lt b.packed value⟩
+  refine ⟨terms, pre, backing, exactBases, ?_,
+    fun old names => (node_write_phys_frame phys old names call).2.1, termCell_some_lt b.packed value⟩
+  obtain ⟨_, _, _, _, _, _, made⟩ := call
+  intro old
+  cases hints with
+  | true => exact Layered.Check.ModuleCodec.storage_node_strs_utf8 a old made
+  | false =>
+    have same := unhinted_strs (fun str h => Bool.false_ne_true (strings str h)) made
+    unfold StrsUtf8 at *
+    rwa [same]
+
+/-- A node write preserves the term-store backing and transports its name and string bounds. -/
+theorem terms_node_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out : U32}
+    (phys : TermsPhysOK t) (call : term.Terms.node t node = .ok (out, t')) :
+    TermsPhysOK t' ∧ TermsPrefix t t' ∧ TermsBackingKept t t' ∧
+      Layered.Session.TermsFlatBasesKept t t' ∧ (StrsUtf8 t → StrsUtf8 t') ∧
+      (∀ {names}, TermNamesIn t names → NodeNamesIn (arenaLen names) node → TermNamesIn t' names) ∧
+      out.val < termLen t'.scope := by
+  exact node_write_storage_frame phys (node_write call) (fun _ _ => rfl)
 
 theorem terms_node_store_core {s : parse.Input} {t' : term.Terms} {node : expr_ast.Node} {out : U32}
     {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)

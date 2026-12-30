@@ -41,6 +41,10 @@ local macro "prepareNodeLookup" : tactic => `(tactic| (
     exact (body_lift_ok ((body_dite_neg childrenBefore).symm.trans run)).1
   rw [ite_eq_left childrenBefore]
   replace run := (body_dite_pos childrenBefore).symm.trans run
+))
+
+set_option hygiene false in
+local macro "probeNodeHints" : tactic => `(tactic| (
   obtain ⟨_, hashRun, run⟩ := body_bind_lift_ok run
   rw [hashRun, bind_ok]
   obtain ⟨lookup, _, search, run⟩ := body_bind_ok run
@@ -57,12 +61,20 @@ local macro "prepareNodeLookup" : tactic => `(tactic| (
 ))
 
 set_option hygiene false in
-/-- The non-free branch of `Storage.node`: the hinted lookup, then the inline or slow write. -/
+/-- The non-free branch of `Storage.node`: optional hint lookup followed by the inline or slow write. -/
 local macro "nodeArm" : tactic => `(tactic| (
   rw [Twin.Body.Kernel.scope_backend.Storage.node.eq_body] at run
   rw [scope_backend.Storage.node.eq_def]
   dsimp only [↓reduceIte, ↓reduceDIte] at run ⊢
   prepareNodeLookup
+  first
+  | probeNodeHints
+  | (obtain ⟨_, hashRun, run⟩ := body_bind_lift_ok run
+     cases Result.ok_injective hashRun
+     obtain ⟨_, _, search, run⟩ := body_bind_ok run
+     obtain ⟨lookupRun, rfl⟩ := body_lift_ok ((body_dite_neg (by decide : false ≠ true)).symm.trans search)
+     cases Result.ok_injective lookupRun
+     simp only [Bool.false_eq_true, ↓reduceIte, bind_ok])
   all_goals
     dsimp only at run ⊢
     obtain ⟨⟨inlineResult, sc⟩, midInline, pushInline, run⟩ := body_bind_ok run
@@ -92,7 +104,7 @@ local macro "nodeArm" : tactic => `(tactic| (
         subst phase
         simp only [bind_ok, ite_true, Aeneas.Std.uncurry_apply_pair]
       · exact (body_lift_ok run).1
-      · nodeInsert
+      · first | exact (body_lift_ok ((body_dite_neg (by decide : false ≠ true)).symm.trans run)).1 | nodeInsert
     | some res =>
       dsimp only at push ⊢
       cases res
@@ -102,128 +114,128 @@ local macro "nodeArm" : tactic => `(tactic| (
         subst phase
         simp only [bind_ok, ite_true, Aeneas.Std.uncurry_apply_pair]
       · exact (body_lift_ok run).1
-      · nodeInsert
+      · first | exact (body_lift_ok ((body_dite_neg (by decide : false ≠ true)).symm.trans run)).1 | nodeInsert
 ))
 
 private theorem scope_backend.Storage.node_bound_src {a : U32}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Bound a) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Bound a) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Bound a) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Bound a) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Bound a) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Bound a) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_sort_src {a : U32}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Sort a) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Sort a) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Sort a) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Sort a) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Sort a) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Sort a) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_const_src {a : U32} {us : expr_ast.universe_args.UniverseArgs}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Const a us) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Const a us) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Const a us) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Const a us) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Const a us) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Const a us) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_app_src {a b : U32}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.App a b) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.App a b) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.App a b) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.App a b) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.App a b) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.App a b) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_lam_src {a b : U32}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Lam a b) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Lam a b) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_pi_src {a b : U32}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Pi a b) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Pi a b) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_let_src {a b c : U32}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Let a b c) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Let a b c) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_proj_src {a b c : U32}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Proj a b c) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Proj a b c) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Proj a b c) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Proj a b c) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Proj a b c) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Proj a b c) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_nat_src {a : alloc.sync.Arc num_bigint.biguint.BigUint}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Nat a) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Nat a) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Nat a) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Nat a) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Nat a) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Nat a) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
 private theorem scope_backend.Storage.node_str_src {a : alloc.sync.Arc String}
-    {s : scope_backend.Storage} {leaf : Bool}
+    {s : scope_backend.Storage} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Str a) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Str a) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Str a) leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Str a) leaf hints).entry q =
         Result.ok (out, rest)) :
-    s.node (.Str a) leaf true = Result.ok out := by
-  nodeArm
+    s.node (.Str a) leaf hints = Result.ok out := by
+  cases hints <;> nodeArm
 
-/-- Replay a node write: the free-variable branch, or the shared hinted write path. -/
+/-- Replay a node write: the free-variable branch, or the shared inline or slow write path. -/
 private theorem scope_backend.Storage.node_src
-    {s : scope_backend.Storage} {node : expr_ast.Node} {leaf : Bool}
+    {s : scope_backend.Storage} {node : expr_ast.Node} {leaf hints : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s node leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s node leaf true).entry q = Result.ok (out, rest)) :
-    s.node node leaf true = Result.ok out := by
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s node leaf hints).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s node leaf hints).entry q = Result.ok (out, rest)) :
+    s.node node leaf hints = Result.ok out := by
   cases node
   case Free _ =>
     rw [Twin.Body.Kernel.scope_backend.Storage.node.eq_body] at run
@@ -288,6 +300,44 @@ theorem term.Terms.node_src {t : term.Terms} {node : expr_ast.Node}
   rw [term.Terms.node.eq_def]
   obtain ⟨⟨_, _⟩, _, construct, run⟩ := body_bind_ok run
   rw [scope_backend.Storage.construct_src terms levels legal construct, bind_ok]
+  exact (body_lift_ok run).1
+
+private theorem scope_backend.Storage.import_unhinted_src {s : scope_backend.Storage} {node : expr_ast.Node}
+    {source : verified_arena.Arena level_ast.Univ}
+    {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
+    (terms : TermStoreWF s) (levels : ArenaWF source)
+    (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (run : (Twin.Body.Kernel.scope_backend.Storage.import s node source false).eval
+      (Twin.Body.Kernel.scope_backend.Storage.import s node source false).entry q = Result.ok (out, rest)) :
+    s.import node source false = Result.ok out := by
+  rw [Twin.Body.Kernel.scope_backend.Storage.import.eq_body] at run
+  rw [scope_backend.Storage.import.eq_def]
+  obtain ⟨_, length, run⟩ := body_bind_lift_ok run
+  obtain ⟨valid, bounds, run⟩ := body_bind_lift_ok run
+  rw [length, bind_ok, bounds, bind_ok]
+  by_cases inRange : valid = true
+  · rw [ite_eq_left inRange]
+    replace run := (body_dite_pos inRange).symm.trans run
+    obtain ⟨_, _, params, run⟩ := body_bind_ok run
+    rw [verified_leaf_scope.parameters_src levels legal params, bind_ok]
+    obtain ⟨_, pre⟩ := body_prefix _ _ params
+    dsimp only [↓reduceIte, ↓reduceDIte] at run ⊢
+    exact scope_backend.Storage.node_src terms (allReplies_suffix (pre ▸ legal)) run
+  · rw [ite_eq_right inRange]
+    exact (body_lift_ok ((body_dite_neg inRange).symm.trans run)).1
+
+/-- Replay a checked import without hint probes. -/
+theorem term.Terms.import_unhinted_src {t : term.Terms} {node : expr_ast.Node}
+    {out : U32 × term.Terms} {o : Option InputId} {q rest : Cursor pureSignature}
+    (terms : TermStoreWF t.scope) (levels : ArenaWF t.u.levels)
+    (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
+    (run : (Twin.Body.Kernel.term.Terms.import_node_with_hints t node false).eval
+      (Twin.Body.Kernel.term.Terms.import_node_with_hints t node false).entry q = Result.ok (out, rest)) :
+    t.import_node_with_hints node false = Result.ok out := by
+  rw [Twin.Body.Kernel.term.Terms.import_node_with_hints.eq_body] at run
+  rw [term.Terms.import_node_with_hints.eq_def]
+  obtain ⟨⟨_, _⟩, _, construct, run⟩ := body_bind_ok run
+  rw [scope_backend.Storage.import_unhinted_src terms levels legal construct, bind_ok]
   exact (body_lift_ok run).1
 
 /-- Replay the write of a constant expression with its universe arguments. -/
