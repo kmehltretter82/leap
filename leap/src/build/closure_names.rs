@@ -22,7 +22,7 @@ use std::path::Path;
 /// What a reference to the section's own rows has in place of a slot.
 const SELF: u32 = u32::MAX;
 const SECTION_MAGIC: &[u8] = b"leap-kernel-section";
-const SECTION_VERSION: u32 = 2;
+const SECTION_VERSION: u32 = 3;
 
 type Read<T> = Result<T, String>;
 
