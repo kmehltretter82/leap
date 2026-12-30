@@ -30,7 +30,7 @@ pub(crate) fn cell<H: Host>(rt: &mut Rt<H>, tag: u8, value: Obj, function: Obj) 
 
 /// A forced `Thunk` holding `value`, in no native context.
 pub fn pure_thunk(value: Obj) -> Obj {
-    Obj::new_cell_in(THUNK, value, Obj::scalar(0), 0)
+    Obj::new_pure_thunk_in(value, 0)
 }
 
 /// Consume a value for storage in a cell that can outlive this native invocation.
@@ -485,6 +485,7 @@ crate::prim! {
 crate::prim! {
     /// `Runtime.markPersistent (a)`: `a`, never released.
     pub(crate) fn runtime_mark_persistent(rt, _t: Erased, a: Obj, _w: Erased) -> Obj {
+        let a = retain_stored(rt, 0, a, 0)?;
         a.mark_persistent();
         Ok(a)
     }
@@ -492,6 +493,7 @@ crate::prim! {
 crate::prim! {
     /// `Runtime.markPersistentUnshared (a)`: `a`, never released.
     pub(crate) fn runtime_mark_persistent_unshared(rt, _t: Erased, a: Obj, _w: Erased) -> Obj {
+        let a = retain_stored(rt, 0, a, 0)?;
         a.mark_persistent();
         Ok(a)
     }

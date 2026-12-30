@@ -378,7 +378,10 @@ impl<C: Core> Elab<C> {
         let raw = self.m.mdecl(g).ty;
         let target = self.goal_type(g);
         let lctx = self.m.lctx();
-        let x = self.m.local_fvar(lctx, x).unwrap_or(x);
+        let Some(x) = self.m.local_fvar(lctx, x) else {
+            let xe = self.m.st().fvar(x);
+            return self.throw_tactic_ex("clear", g, crate::md!["unknown variable '", xe, "'"]);
+        };
         for y in self.m.ctx_fvars(lctx) {
             if y != x && self.decl_depends_on(y, x) {
                 let (ye, xe) = (self.m.st().fvar(y), self.m.st().fvar(x));

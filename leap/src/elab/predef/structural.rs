@@ -635,7 +635,7 @@ impl<C: Core> Elab<C> {
         };
         let num_type_formers = all.len() + nnested as usize;
         let positions: Positions = (0..num_type_formers).map(|y| (0..infos.len()).filter(|&i| infos[i].ind_idx == y).collect()).collect();
-        if self.is_inductive_predicate(ind_ty)? {
+        if self.uses_ind_pred_below(ind0)? {
             return self.elim_mutual_recursion_ind_pred(preds, perms, xs, infos, &values, &positions, nindices);
         }
         let mut motives = Vec::new();
@@ -967,7 +967,8 @@ impl<C: Core> Elab<C> {
                         return self.replace_ind_pred_rec_apps_app(infos, positions, params, ctx, e);
                     }
                     let nreal = infos[0].group.params.len();
-                    let new_app = self.mk_below_matcher(&ma, params, nreal, ctx, &mut |me, ctx, t| {
+                    let below_levels = infos[0].group.levels.clone();
+                    let new_app = self.mk_below_matcher(&ma, &below_levels, params, nreal, ctx, &mut |me, ctx, t| {
                         me.replace_ind_pred_rec_apps(infos, positions, params, ctx, t)
                     })?;
                     // Recursive applications may still hide in the discriminants.

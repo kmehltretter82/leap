@@ -54,9 +54,8 @@ impl<C: Core> Elab<C> {
         let gs = self.apply_match_splitter(g, app.matcher_name, &app.matcher_levels, &app.params, &app.discrs)?;
         let arity = app.params.len() + 1 + app.discrs.len() + app.alts.len();
         let mut out = Vec::new();
-        for (i, g) in gs.into_iter().enumerate() {
-            let eqn = self.match_eqn_for(app.matcher_name, i)?;
-            out.push(self.simp_match_target_with(g, UnfoldPre::Match { matcher: app.matcher_name, eqn, arity })?);
+        for (alt_idx, g) in gs.into_iter().enumerate() {
+            out.push(self.simp_match_target_with(g, UnfoldPre::Match { matcher: app.matcher_name, alt_idx, arity })?);
         }
         Ok(out)
     }

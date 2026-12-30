@@ -2145,11 +2145,13 @@ impl<C: Core> Elab<C> {
         self.m.set_lctx(section_lctx);
         let constructions = self.with_ref(&view_ref, |me| {
             me.add_constructions(&types, constructions_export, exported)?;
-            if !coinductive && !class {
-                me.add_size_of_instances(name, constructions_export, exported)?;
+            if !coinductive {
                 me.add_ind_pred_below(name, constructions_export)?;
-                for &t in &types {
-                    me.add_injective_theorems(t)?;
+                if !class {
+                    me.add_size_of_instances(name, constructions_export, exported)?;
+                    for &t in &types {
+                        me.add_injective_theorems(t)?;
+                    }
                 }
             }
             Ok(())

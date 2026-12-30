@@ -109,7 +109,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `isLargeEliminating`: the recursor has a universe parameter more than the type.
-    fn is_large_eliminating(&mut self, t: Name) -> bool {
+    pub(in crate::elab) fn is_large_eliminating(&mut self, t: Name) -> bool {
         let rec = self.m.st().names.str(t, "rec");
         match (self.m.find(t), self.m.find(rec)) {
             (Some(i), Some(r)) => r.lparams.len() > i.lparams.len(),

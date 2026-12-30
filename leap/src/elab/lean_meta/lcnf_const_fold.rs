@@ -1357,17 +1357,25 @@ fn fold_char(phase: u8, overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<
     ConstFoldOut::None
 }
 
+fn canonical_float_bits(bits: u64) -> u64 {
+    if f64::from_bits(bits).is_nan() { 0x7ff8_0000_0000_0000 } else { bits }
+}
+
+fn canonical_float32_bits(bits: u32) -> u32 {
+    if f32::from_bits(bits).is_nan() { 0x7fc0_0000 } else { bits }
+}
+
 fn fold_float(overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<LcnfArg>>) -> ConstFoldOut {
     let n_args = args.len();
     match leaf {
         b"ofBits" if n_args == 1 => {
             if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_u64_lit(overlay, f)) {
-                return folded(mk_float_lv(bits));
+                return folded(mk_float_lv(canonical_float_bits(bits)));
             }
         }
         b"toBits" if n_args == 1 => {
             if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_float_lit(overlay, f)) {
-                return folded(mk_u64_lv(bits));
+                return folded(mk_u64_lv(canonical_float_bits(bits)));
             }
         }
         b"neg" if n_args == 1 => {
@@ -1398,12 +1406,12 @@ fn fold_float32(overlay: &PureOverlay, leaf: &[u8], args: Ref<'_, Array<LcnfArg>
     match leaf {
         b"ofBits" if n_args == 1 => {
             if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_u32_lit(overlay, f)) {
-                return folded(mk_float32_lv(bits));
+                return folded(mk_float32_lv(canonical_float32_bits(bits)));
             }
         }
         b"toBits" if n_args == 1 => {
             if let Some(bits) = arg_fvar(args, 0).and_then(|f| get_float32_lit(overlay, f)) {
-                return folded(mk_u32_lv(bits));
+                return folded(mk_u32_lv(canonical_float32_bits(bits)));
             }
         }
         b"neg" if n_args == 1 => {

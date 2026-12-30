@@ -277,3 +277,5 @@ IO.Process.StdioConfig as IoStdioConfig
 IO.Process.SpawnArgs as IoSpawnArgs
 IO.Process.Output as IoProcessOutput
 Lean.Meta.Tactic.BVDecide.External.TimedOut as BvTimedOut
+Lean.Meta.Match.AltParamInfo as MatchAltParamInfo
+Lean.Meta.Match.Splitter as MatchSplitter

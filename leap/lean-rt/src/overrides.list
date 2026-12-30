@@ -432,3 +432,4 @@ Lean.PrettyPrinter.ppCategory as PrettyPrinterPpCategory
 Lean.PrettyPrinter.parenthesizeCategory as PrettyPrinterParenthesizeCategory
 Lean.PrettyPrinter.formatCategory as PrettyPrinterFormatCategory
 Lean.Parser.addBuiltinParser as AddBuiltinParser
+Lean.Meta.Match.getSplitter as MatchGetSplitter

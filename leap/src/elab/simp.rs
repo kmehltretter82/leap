@@ -59,6 +59,39 @@ pub(crate) enum Step {
     Continue(Option<SRes>),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum MatchValueKey {
+    Nat(num_bigint::BigUint),
+    Int(num_bigint::BigInt),
+    Str(String),
+    Char(u32),
+    UInt(u8, u64),
+    IntN(u8, u64),
+    Fin(num_bigint::BigUint, num_bigint::BigUint),
+    BitVec(num_bigint::BigUint, num_bigint::BigUint),
+    Float(u64),
+    Float32(u32),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum MatchKey {
+    Value(MatchValueKey),
+    Ctor(Name),
+    Neutral,
+    Other,
+}
+
+impl MatchKey {
+    fn incompatible(&self, discr: &MatchKey) -> bool {
+        match (self, discr) {
+            (MatchKey::Value(v), MatchKey::Value(w)) => v != w,
+            (MatchKey::Ctor(c), MatchKey::Ctor(d)) => c != d,
+            (MatchKey::Ctor(_) | MatchKey::Value(_), MatchKey::Neutral) => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct SimpCfg {
     pub max_steps: u32,
@@ -190,7 +223,7 @@ pub enum UnfoldPre {
     /// SplitIf reduces a conditional before visiting its branches.
     Conditionals { use_decide: bool },
     /// `split`'s `simpMatchCore`: an application of the matcher reduced, or else rewritten by its equation.
-    Match { matcher: Name, eqn: Name, arity: usize },
+    Match { matcher: Name, alt_idx: usize, arity: usize },
     /// `WF.mkUnfoldProof`'s `matcherPushArg`, a pre simproc of the default methods (after `rewritePre` and
     /// `simpMatch`): an extra argument moved into the matcher's alternatives.
     MatcherPushArg,
@@ -1127,15 +1160,16 @@ impl<C: Core> Elab<C> {
                     }
                     return Ok(Step::Continue(None));
                 }
-                UnfoldPre::Match { matcher, eqn, arity } => {
+                UnfoldPre::Match { matcher, alt_idx, arity } => {
                     let f = self.m.st_ref().app_fn(e);
                     if self.m.st_ref().const_name(f) != Some(matcher) {
                         return Ok(Step::Continue(None));
                     }
-                    // `reduceRecMatcher?`, then the equation at reducible transparency.
+                    // `reduceRecMatcher?`, then realize and try the alternative's equation at reducible transparency.
                     if let crate::meta::whnf::Matcher::Reduced(r) = self.m.reduce_matcher(e)? {
                         return Ok(Step::Done(SRes::same(r)));
                     }
+                    let eqn = self.match_eqn_for(matcher, alt_idx)?;
                     let old = self.m.transparency();
                     self.m.set_transparency(T::Reducible);
                     let extra = self.m.st_ref().app_args(e).1.len().saturating_sub(arity);
@@ -1210,13 +1244,74 @@ impl<C: Core> Elab<C> {
         self.try_match_equations(ctx, e, c, Some(&mi), args.len() - arity)
     }
 
+    /// Lean 4.39's `Simp.simpMatchCore`: inspects patterns in the matcher's type to skip
+    /// alternatives that cannot unify with the discriminants before realizing their equations.
     fn try_match_equations(&mut self, ctx: &mut SimpCtx, e: Expr, c: Name, mi: Option<&crate::info::MatcherInfo>, extra: usize) -> R<Option<SRes>> {
-        let eqns = self.match_eqns(c)?.eqn_names;
+        let Some(mi) = mi else {
+            let eqns = self.match_eqns(c)?.eqn_names;
+            let old = self.m.transparency();
+            self.m.set_transparency(T::Reducible);
+            let mut out = None;
+            for eqn in eqns {
+                match self.try_match_equation(ctx, e, eqn, None, extra) {
+                    Ok(None) => {}
+                    r => {
+                        out = Some(r);
+                        break;
+                    }
+                }
+            }
+            self.m.set_transparency(old);
+            return out.transpose().map(Option::flatten);
+        };
+        let n_alts = mi.alt_num_params.len();
+        let (_, args) = self.m.st_ref().app_args(e);
+        let first_discr = mi.num_params as usize + 1;
+        let num_discrs = mi.num_discrs as usize;
+        let discr_exprs: Vec<Expr> = args[first_discr..first_discr + num_discrs].to_vec();
+        let mut discr_keys: Vec<Option<MatchKey>> = vec![None; num_discrs];
+        let mut ty = self.m.find(c).map(|ci| ci.ty);
+        if let Some(t) = ty {
+            ty = Some(self.skip_matcher_params(t, first_discr + num_discrs));
+        }
         let old = self.m.transparency();
         self.m.set_transparency(T::Reducible);
         let mut out = None;
-        for eqn in eqns {
-            match self.try_match_equation(ctx, e, eqn, mi, extra) {
+        for alt_idx in 0..n_alts {
+            let mut skip = false;
+            if let Some(t) = ty
+                && let E::Pi(_, _, d, b) = self.m.st_ref().get(t)
+            {
+                ty = Some(b);
+                let mut body = d;
+                while let E::Pi(_, _, _, inner) = self.m.st_ref().get(body) {
+                    body = inner;
+                }
+                let (_, pat_args) = self.m.st_ref().app_args(body);
+                let pat_args: Vec<Expr> = pat_args.to_vec();
+                for (pat, (d_expr, d_slot)) in pat_args.iter().zip(discr_exprs.iter().zip(discr_keys.iter_mut())) {
+                    if matches!(self.m.st_ref().get(*pat), E::BVar(_)) {
+                        continue;
+                    }
+                    let pat_key = self.match_key(*pat);
+                    let discr_key = d_slot.get_or_insert_with(|| self.match_key(*d_expr));
+                    if pat_key.incompatible(discr_key) {
+                        skip = true;
+                        break;
+                    }
+                }
+            }
+            if skip {
+                continue;
+            }
+            let eqn = match self.match_eqn_for(c, alt_idx) {
+                Ok(eqn) => eqn,
+                Err(err) => {
+                    out = Some(Err(err));
+                    break;
+                }
+            };
+            match self.try_match_equation(ctx, e, eqn, Some(mi), extra) {
                 Ok(None) => {}
                 r => {
                     out = Some(r);
@@ -1226,6 +1321,303 @@ impl<C: Core> Elab<C> {
         }
         self.m.set_transparency(old);
         out.transpose().map(Option::flatten)
+    }
+
+    fn skip_matcher_params(&self, mut ty: Expr, mut n: usize) -> Expr {
+        loop {
+            match self.m.st_ref().get(ty) {
+                E::Let(_, _, _, b, _) => ty = b,
+                E::Pi(_, _, _, b) if n > 0 => {
+                    ty = b;
+                    n -= 1;
+                }
+                _ => return ty,
+            }
+        }
+    }
+
+    fn match_key(&mut self, e: Expr) -> MatchKey {
+        let e = self.m.st().strip_mdata(e);
+        let mut head = e;
+        loop {
+            match self.m.st_ref().get(head) {
+                E::App(f, _) => head = f,
+                E::MData(_, b) => head = b,
+                _ => break,
+            }
+        }
+        match self.m.st_ref().get(head) {
+            E::FVar(id) => {
+                let lctx = self.m.lctx();
+                let local = self.m.local_fvar(lctx, id).unwrap_or(id);
+                if self.m.fdecl(local).val.is_none() {
+                    return MatchKey::Neutral;
+                }
+                return MatchKey::Other;
+            }
+            E::Const(name, _) => {
+                if let Some(ci) = self.m.find(name).cloned() {
+                    match ci.kind {
+                        crate::env::Kind::Ctor { induct, .. } => {
+                            let Some(ind_ci) = self.m.find(induct).cloned() else { return MatchKey::Other };
+                            let crate::env::Kind::Induct { flags, .. } = ind_ci.kind else { return MatchKey::Other };
+                            let mut ind_ty = ind_ci.ty;
+                            while let E::Pi(_, _, _, b) = self.m.st_ref().get(ind_ty) {
+                                ind_ty = b;
+                            }
+                            let never_zero = match self.m.st_ref().get(ind_ty) {
+                                E::Sort(l) => self.m.st_ref().lv.is_never_zero(l),
+                                _ => false,
+                            };
+                            if flags.has_eta || !never_zero {
+                                return MatchKey::Other;
+                            }
+                            return MatchKey::Ctor(name);
+                        }
+                        crate::env::Kind::Axiom | crate::env::Kind::Opaque { .. } => {
+                            let orig_neutral = match self.m.env_get(name) {
+                                Some(o) => matches!(o.kind, crate::env::Kind::Axiom | crate::env::Kind::Opaque { .. }),
+                                None => true,
+                            };
+                            if orig_neutral {
+                                return MatchKey::Neutral;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(v) = self.match_value_key(e) {
+            return MatchKey::Value(v);
+        }
+        MatchKey::Other
+    }
+
+    fn match_raw_nat_lit(&self, e: Expr) -> Option<num_bigint::BigUint> {
+        match self.m.st_ref().get(e) {
+            E::Nat(n) => Some(num_bigint::BigUint::from(n)),
+            E::BigNat(i) => Some(self.m.st_ref().ex.bignats[i as usize].clone()),
+            _ => None,
+        }
+    }
+
+    fn match_nat_lit(&mut self, e: Expr) -> Option<num_bigint::BigUint> {
+        if let Some(n) = self.match_raw_nat_lit(e) {
+            return Some(n);
+        }
+        let (f, args) = self.m.st_ref().app_args(e);
+        if args.len() == 3 && self.m.st_ref().const_name(f) == Some(self.m.k().of_nat) {
+            let nat_ty = self.m.n("Nat");
+            let inst_nat = self.m.n("instOfNatNat");
+            if self.m.st_ref().const_name(args[0]) == Some(nat_ty)
+                && let Some(n) = self.match_raw_nat_lit(args[1])
+            {
+                let (ifn, iargs) = self.m.st_ref().app_args(args[2]);
+                if iargs.len() == 1 && self.m.st_ref().const_name(ifn) == Some(inst_nat) && iargs[0] == args[1] {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+
+    fn match_signed_key(&mut self, inst: Expr, i: num_bigint::BigInt) -> Option<MatchValueKey> {
+        use num_traits::ToPrimitive;
+        let (ifn, iargs) = self.m.st_ref().app_args(inst);
+        let name = self.m.st_ref().const_name(ifn)?;
+        if iargs.len() != 1 {
+            return None;
+        }
+        if name == self.m.n("instOfNat") {
+            return Some(MatchValueKey::Int(i));
+        }
+        let wrap = |bits: u8| -> MatchValueKey {
+            let modulus = num_bigint::BigInt::from(1u128 << bits);
+            let m = ((&i % &modulus) + &modulus) % &modulus;
+            MatchValueKey::IntN(bits, m.to_u64().unwrap_or(0))
+        };
+        if name == self.m.n("Int8.instOfNat") { return Some(wrap(8)); }
+        if name == self.m.n("Int16.instOfNat") { return Some(wrap(16)); }
+        if name == self.m.n("Int32.instOfNat") { return Some(wrap(32)); }
+        if name == self.m.n("Int64.instOfNat") { return Some(wrap(64)); }
+        None
+    }
+
+    fn match_bitvec_key(w: num_bigint::BigUint, n: num_bigint::BigUint) -> MatchValueKey {
+        use num_traits::ToPrimitive;
+        let reduced = if n.bits() == 0 {
+            n
+        } else if let Some(wu) = w.to_u64() {
+            if n.bits() <= wu {
+                n
+            } else {
+                let m = num_bigint::BigUint::from(1u8) << wu;
+                n % m
+            }
+        } else {
+            n
+        };
+        MatchValueKey::BitVec(w, reduced)
+    }
+
+    fn match_norm_literal(&mut self, e: Expr) -> Option<MatchValueKey> {
+        use num_traits::ToPrimitive;
+        match self.m.st_ref().get(e) {
+            E::Nat(n) => return Some(MatchValueKey::Nat(num_bigint::BigUint::from(n))),
+            E::BigNat(i) => return Some(MatchValueKey::Nat(self.m.st_ref().ex.bignats[i as usize].clone())),
+            E::Str(i) => return Some(MatchValueKey::Str(self.m.st_ref().ex.strs[i as usize].to_string())),
+            _ => {}
+        }
+        let (f, args) = self.m.st_ref().app_args(e);
+        let args: Vec<Expr> = args.to_vec();
+        let fname = self.m.st_ref().const_name(f)?;
+        if fname == self.m.n("Char.ofNat") && args.len() == 1 {
+            let n = self.match_nat_lit(args[0])?;
+            let c = n.to_u32().and_then(char::from_u32).unwrap_or('\0') as u32;
+            return Some(MatchValueKey::Char(c));
+        }
+        if (fname == self.m.n("BitVec.ofNat") && args.len() == 2)
+            || (fname == self.m.n("BitVec.ofNatLT") && args.len() == 3)
+        {
+            let w = self.match_nat_lit(args[0])?;
+            let v = self.match_nat_lit(args[1])?;
+            return Some(Self::match_bitvec_key(w, v));
+        }
+        if fname == self.m.k().neg_neg && args.len() == 3 {
+            let inst_name = self.m.st_ref().const_name(args[1])?;
+            let ok = inst_name == self.m.n("Int.instNegInt")
+                || inst_name == self.m.n("Int8.instNeg")
+                || inst_name == self.m.n("Int16.instNeg")
+                || inst_name == self.m.n("Int32.instNeg")
+                || inst_name == self.m.n("Int64.instNeg");
+            if !ok {
+                return None;
+            }
+            let (af, aargs) = self.m.st_ref().app_args(args[2]);
+            let aargs: Vec<Expr> = aargs.to_vec();
+            if aargs.len() != 3 || self.m.st_ref().const_name(af) != Some(self.m.k().of_nat) {
+                return None;
+            }
+            let n = self.match_raw_nat_lit(aargs[1])?;
+            return self.match_signed_key(aargs[2], -num_bigint::BigInt::from(n));
+        }
+        if fname == self.m.k().of_nat && args.len() == 3 {
+            let n = self.match_raw_nat_lit(args[1])?;
+            let (ifn, iargs) = self.m.st_ref().app_args(args[2]);
+            let iargs: Vec<Expr> = iargs.to_vec();
+            let iname = self.m.st_ref().const_name(ifn)?;
+            if iargs.len() == 1 {
+                if iname == self.m.n("instOfNatNat") { return Some(MatchValueKey::Nat(n)); }
+                let mask = |bits: u8| -> MatchValueKey {
+                    let m = num_bigint::BigUint::from(1u128 << bits);
+                    MatchValueKey::UInt(bits, (&n % m).to_u64().unwrap_or(0))
+                };
+                if iname == self.m.n("UInt8.instOfNat") { return Some(mask(8)); }
+                if iname == self.m.n("UInt16.instOfNat") { return Some(mask(16)); }
+                if iname == self.m.n("UInt32.instOfNat") { return Some(mask(32)); }
+                if iname == self.m.n("UInt64.instOfNat") { return Some(mask(64)); }
+            }
+            if iargs.len() == 3 && iname == self.m.n("Fin.instOfNat") {
+                let w = self.match_nat_lit(iargs[0])?;
+                if w.bits() > 0 {
+                    let r = n % &w;
+                    return Some(MatchValueKey::Fin(w, r));
+                }
+                return None;
+            }
+            if iargs.len() == 2 && iname == self.m.n("BitVec.instOfNat") {
+                let w = self.match_nat_lit(iargs[0])?;
+                return Some(Self::match_bitvec_key(w, n));
+            }
+            return self.match_signed_key(args[2], num_bigint::BigInt::from(n));
+        }
+        None
+    }
+
+    fn match_value_key(&mut self, e: Expr) -> Option<MatchValueKey> {
+        if let Some(v) = self.match_norm_literal(e) {
+            return Some(v);
+        }
+        let (neg, a) = {
+            let (f, args) = self.m.st_ref().app_args(e);
+            if args.len() == 3 && self.m.st_ref().const_name(f) == Some(self.m.k().neg_neg) {
+                let inst = args[1];
+                let a = args[2];
+                let ok = self.m.st_ref().const_name(inst) == Some(self.m.n("instNegFloat"))
+                    || self.m.st_ref().const_name(inst) == Some(self.m.n("instNegFloat32"));
+                if !ok {
+                    return None;
+                }
+                (true, a)
+            } else {
+                (false, e)
+            }
+        };
+        let (f, args) = self.m.st_ref().app_args(a);
+        let args: Vec<Expr> = args.to_vec();
+        let fname = self.m.st_ref().const_name(f)?;
+        let sci_f64 = |m: &num_bigint::BigUint, neg_exp: bool, exp: &num_bigint::BigUint| -> f64 {
+            if m.bits() == 0 { return 0.0; }
+            let ms = m.to_str_radix(10);
+            if neg_exp {
+                if exp > &num_bigint::BigUint::from(ms.len() + 400) { return 0.0; }
+                format!("{ms}e-{exp}").parse::<f64>().unwrap_or(0.0)
+            } else {
+                if exp > &num_bigint::BigUint::from(400u32) { return f64::INFINITY; }
+                format!("{ms}e{exp}").parse::<f64>().unwrap_or(f64::INFINITY)
+            }
+        };
+        let sci_f32 = |m: &num_bigint::BigUint, neg_exp: bool, exp: &num_bigint::BigUint| -> f32 {
+            if m.bits() == 0 { return 0.0; }
+            let ms = m.to_str_radix(10);
+            if neg_exp {
+                if exp > &num_bigint::BigUint::from(ms.len() + 100) { return 0.0; }
+                format!("{ms}e-{exp}").parse::<f32>().unwrap_or(0.0)
+            } else {
+                if exp > &num_bigint::BigUint::from(100u32) { return f32::INFINITY; }
+                format!("{ms}e{exp}").parse::<f32>().unwrap_or(f32::INFINITY)
+            }
+        };
+        if fname == self.m.k().of_nat && args.len() == 3 {
+            let n = self.match_raw_nat_lit(args[1])?;
+            let (ifn, iargs) = self.m.st_ref().app_args(args[2]);
+            let iname = self.m.st_ref().const_name(ifn)?;
+            if iargs.len() == 1 {
+                let zero = num_bigint::BigUint::default();
+                if iname == self.m.n("instOfNatFloat") {
+                    let v = sci_f64(&n, false, &zero);
+                    return Some(MatchValueKey::Float((if neg { -v } else { v }).to_bits()));
+                }
+                if iname == self.m.n("instOfNatFloat32") {
+                    let v = sci_f32(&n, false, &zero);
+                    return Some(MatchValueKey::Float32((if neg { -v } else { v }).to_bits()));
+                }
+            }
+            return None;
+        }
+        if fname == self.m.k().of_scientific && args.len() == 5 {
+            let inst_name = self.m.st_ref().const_name(args[1])?;
+            let m = self.match_nat_lit(args[2])?;
+            let s = if self.m.st_ref().const_name(args[3]) == Some(self.m.k().bool_true) {
+                true
+            } else if self.m.st_ref().const_name(args[3]) == Some(self.m.k().bool_false) {
+                false
+            } else {
+                return None;
+            };
+            let exp = self.match_nat_lit(args[4])?;
+            if inst_name == self.m.n("instOfScientificFloat") {
+                let v = sci_f64(&m, s, &exp);
+                return Some(MatchValueKey::Float((if neg { -v } else { v }).to_bits()));
+            }
+            if inst_name == self.m.n("instOfScientificFloat32") {
+                let v = sci_f32(&m, s, &exp);
+                return Some(MatchValueKey::Float32((if neg { -v } else { v }).to_bits()));
+            }
+        }
+        None
     }
 
     /// Lean 4.38's `Simp.tryMatchEqTheorem?`: instantiates parameters, motive, and alternatives
@@ -2921,7 +3313,8 @@ impl<C: Core> Elab<C> {
                     let q = motive(self, rhs)?;
                     let hl = self.m.mk_lambda(&[xv], h)?;
                     let u = self.m.get_level(d)?;
-                    Ok(SRes::new(e_new, Some(self.mk_const_app("forall_congr", &[u], &[d, p, q, hl]))))
+                    let v = self.m.get_level(lhs)?;
+                    Ok(SRes::new(e_new, Some(self.mk_const_app("pi_congr", &[u, v], &[d, p, q, hl]))))
                 }
             }
         })();

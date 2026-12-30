@@ -15,7 +15,9 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let uv = tc.join("lib/libuv.a");
-    std::fs::copy(&uv, out.join("libuv.a")).unwrap_or_else(|e| panic!("{}: {e}", uv.display()));
+    let uv_out = out.join("libuv.a");
+    let _ = std::fs::remove_file(&uv_out);
+    std::fs::copy(&uv, &uv_out).unwrap_or_else(|e| panic!("{}: {e}", uv.display()));
 
     // Link stock Lean's CaDiCaL C++ binding (`cadical.cpp.o` from `libleanrt.a`) and `libcadical.a`
     // against leap's C ABI (`capi.rs`), keeping `cadical.cpp.o` whole so `dlsym` resolves every `lean_cadical_*`.
@@ -41,7 +43,9 @@ fn main() {
     }
     for (src_rel, dst_name) in static_libs {
         let src = tc.join(src_rel);
-        std::fs::copy(&src, out.join(dst_name)).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+        let dst = out.join(dst_name);
+        let _ = std::fs::remove_file(&dst);
+        std::fs::copy(&src, &dst).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
         println!("cargo:rerun-if-changed={}", src.display());
     }
 

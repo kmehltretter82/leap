@@ -3829,6 +3829,53 @@ fn get_match_equations_of<C: Core>(rt: &mut Rt<H<C>>, name: Ref<'_, lean::Name>,
     Ok(Obj::<IoResult<Array<lean::Name>>>::ok(lean_rt::calls::match_eqns_of(rt, names.borrow())?))
 }
 
+/// `Match.getSplitter matchDeclName us` in the caller's `MetaM` (`m`): returns the matcher's `splitter`
+/// (eliminating into `Prop`) or `psplitter` (eliminating into `Sort u`) together with its `AltParamInfo`s,
+/// realizing it on demand through the native matcher compiler so Lean callers (`split`, `grind`, `vcgen`)
+/// see splitters realized natively even when `matchEqnsExt` was not populated by Lean's `getSplitterForImpl`.
+fn get_match_splitter_of<C: Core>(
+    rt: &mut Rt<H<C>>,
+    name: Ref<'_, lean::Name>,
+    us: Obj<List<lean::Level>>,
+    m: MetaRefs<'_>,
+) -> R<Obj<IoResult<lean::MatchSplitter>>> {
+    let old = m.enter(rt)?;
+    let n = super::syntax::native_name_ref(&mut rt.host, name);
+    let mut levels = Vec::new();
+    for u in us.borrow().iter() {
+        levels.push(entered_try!(rt, old, to_level(&mut rt.host, u.erase())));
+    }
+    let erased_pos = rt.elab().m.info().matchers.get(&n).and_then(|mi| mi.uelim_pos).map(|p| p as usize);
+    let r = entered_try!(rt, old, super::reserved::realize(rt, m.cctx, m.csref, |e| e.match_splitter(n, &levels)));
+    let caller = leave(rt, old, &[])?;
+    let splitter = match r {
+        Ok(x) => x,
+        Err(e) => return caller.ex_result(rt, e),
+    };
+    let sname = super::syntax::lean_name_owned(&mut rt.host, splitter.name);
+    let slevels = if splitter.levels.len() < levels.len()
+        && let Some(pos) = erased_pos
+    {
+        Obj::list_of(us.borrow().iter().enumerate().filter(|&(i, _)| i != pos).map(|(_, u)| u.to_owned()).collect::<Vec<_>>().into_iter())
+    } else {
+        us
+    };
+    let uelim = match splitter.uelim_pos {
+        Some(pos) => Obj::some(Obj::<Nat>::small(pos)),
+        None => Obj::none(),
+    };
+    let alts = Obj::array_of(
+        splitter.alt_infos.iter().map(|a| {
+            Obj::<lean::MatchAltParamInfo>::new(
+                Obj::<Nat>::small(a.num_fields as usize),
+                Obj::<Nat>::small(a.num_overlaps as usize),
+                a.has_unit_thunk,
+            )
+        }).collect::<Vec<_>>().into_iter(),
+    );
+    Ok(Obj::<IoResult<lean::MatchSplitter>>::ok(Obj::<lean::MatchSplitter>::new(sname, slevels, uelim, alts)))
+}
+
 /// The head `mkAppM` (a constant's name) or `mkAppM'` (a term) applies.
 enum AppHead<'a> {
     Const(Ref<'a, lean::Name>),
@@ -4479,6 +4526,17 @@ lean_rt::prim! {
 }
 
 lean_rt::prim! {
+    /// `Match.getSplitter (matchDeclName) (us)` in `MetaM`.
+    fn get_match_splitter[C: Core](rt: H<C>) for lean_rt::overrides::MatchGetSplitter => (name, us, ctx, sref, cctx, csref, w) -> Obj<IoResult<lean::MatchSplitter>> {
+        let m = MetaRefs { ctx, sref, cctx, csref };
+        if !m.native(rt) {
+            return rt.fallback_fn((name, us, ctx, sref, cctx, csref, w));
+        }
+        get_match_splitter_of(rt, name.borrow(), us, m)
+    }
+}
+
+lean_rt::prim! {
     /// `canUnfoldDefault (cfg : @&) (info : @&)` in `CoreM`.
     fn can_unfold_default[C: Core](rt: H<C>) for lean_rt::overrides::MetaCanUnfoldDefault => (cfg, info, cctx, csref, w) -> Obj<IoResult<Any>> {
         if !elaborates_in(rt, csref) { return rt.fallback_fn((cfg, info, cctx, csref, w)); }
@@ -4974,6 +5032,7 @@ pub fn register<C: Core>(rt: &mut Rt<H<C>>) {
     rt.over_sig(log_unassigned_using_error_infos::<C>());
     rt.over_sig(log_unassigned_levels::<C>());
     rt.over_sig(get_match_equations::<C>());
+    rt.over_sig(get_match_splitter::<C>());
     rt.over_sig(frame_options::<C>());
     rt.over_sig(keyed_config::<C>());
     rt.over_sig(aux_decl_ngen::<C>());

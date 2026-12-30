@@ -407,7 +407,8 @@ impl<C: Core> Elab<C> {
                 let rhs2 = self.m.mk_forall(&[a], qa)?;
                 self.conv_resolve_rhs("ext", rhs, rhs2)?;
                 let u = self.m.get_level(d)?;
-                let proof = self.mk_const_app("forall_congr", &[u], &[d, p, q, h]);
+                let v = self.m.get_level(pa)?;
+                let proof = self.mk_const_app("pi_congr", &[u, v], &[d, p, q, h]);
                 self.m.assign(g, proof);
                 goals[0] = self.mvar_id(ng);
                 Ok(())

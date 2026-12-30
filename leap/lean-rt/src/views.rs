@@ -6148,7 +6148,7 @@ impl Shape for MatcherInfo {
     #[inline]
     fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
         match Ctor::of(o) {
-            Ctor::Heap { tag: 0, objs: 6, size } if size >= 56 => { todo.push::<Nat>(o, 0); todo.push::<Nat>(o, 1); todo.push::<Array<Any>>(o, 2); todo.push::<Opt<Nat>>(o, 3); todo.push::<Array<Opt<Name>>>(o, 4); todo.push::<HashMapRaw<Nat, TreeImpl<Nat, Any>>>(o, 5); Ok(()) }
+            Ctor::Heap { tag: 0, objs: 6, size } if size >= 56 => { todo.push::<Nat>(o, 0); todo.push::<Nat>(o, 1); todo.push::<Array<MatchAltParamInfo>>(o, 2); todo.push::<Opt<Nat>>(o, 3); todo.push::<Array<Opt<Name>>>(o, 4); todo.push::<HashMapRaw<Nat, TreeImpl<Nat, Any>>>(o, 5); Ok(()) }
             c => Err(crate::verified::bad_shape("a Lean.Meta.Match.MatcherInfo", c)),
         }
     }
@@ -6165,7 +6165,7 @@ impl<'a> Ref<'a, MatcherInfo> {
     pub fn num_discrs(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 6, 1) } }
     /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`
     #[inline(always)]
-    pub fn alt_infos(self) -> Ref<'a, Array<Any>> { unsafe { self.obj_field(0, 6, 2) } }
+    pub fn alt_infos(self) -> Ref<'a, Array<MatchAltParamInfo>> { unsafe { self.obj_field(0, 6, 2) } }
     /// `u_elim_pos : Option Nat`
     #[inline(always)]
     pub fn u_elim_pos(self) -> Ref<'a, Opt<Nat>> { unsafe { self.obj_field(0, 6, 3) } }
@@ -6179,7 +6179,7 @@ impl<'a> Ref<'a, MatcherInfo> {
 
 impl Obj<MatcherInfo> {
     /// `Lean.Meta.Match.MatcherInfo.mk`
-    pub fn new(num_params: Obj<Nat>, num_discrs: Obj<Nat>, alt_infos: Obj<Array<Any>>, u_elim_pos: Obj<Opt<Nat>>, discr_infos: Obj<Array<Opt<Name>>>, overlaps: Obj<HashMapRaw<Nat, TreeImpl<Nat, Any>>>) -> Self {
+    pub fn new(num_params: Obj<Nat>, num_discrs: Obj<Nat>, alt_infos: Obj<Array<MatchAltParamInfo>>, u_elim_pos: Obj<Opt<Nat>>, discr_infos: Obj<Array<Opt<Name>>>, overlaps: Obj<HashMapRaw<Nat, TreeImpl<Nat, Any>>>) -> Self {
         let mut o = Obj::ctor::<6>(0, [num_params.erase_any(), num_discrs.erase_any(), alt_infos.erase_any(), u_elim_pos.erase_any(), discr_infos.erase_any(), overlaps.erase_any()], 0);
         unsafe { o.cast() }
     }
@@ -6218,15 +6218,15 @@ impl MatcherInfoMut {
     pub fn set_num_discrs(&mut self, v: Obj<Nat>) { self.0.set_field(1, v.erase_any()) }
     /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`, replaced by `v`: the old value.
     #[inline(always)]
-    pub fn replace_alt_infos(&mut self, v: Obj<Array<Any>>) -> Obj<Array<Any>> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    pub fn replace_alt_infos(&mut self, v: Obj<Array<MatchAltParamInfo>>) -> Obj<Array<MatchAltParamInfo>> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
     /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`, given to `f`, which gives the new value.
     #[inline(always)]
-    pub fn update_alt_infos(&mut self, f: impl FnOnce(Obj<Array<Any>>) -> Obj<Array<Any>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    pub fn update_alt_infos(&mut self, f: impl FnOnce(Obj<Array<MatchAltParamInfo>>) -> Obj<Array<MatchAltParamInfo>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
     /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`, given to `f`, which gives the new value or an error, which drops the whole value.
     #[inline(always)]
-    pub fn try_update_alt_infos<E>(mut self, f: impl FnOnce(Obj<Array<Any>>) -> Result<Obj<Array<Any>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    pub fn try_update_alt_infos<E>(mut self, f: impl FnOnce(Obj<Array<MatchAltParamInfo>>) -> Result<Obj<Array<MatchAltParamInfo>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
     #[inline(always)]
-    pub fn set_alt_infos(&mut self, v: Obj<Array<Any>>) { self.0.set_field(2, v.erase_any()) }
+    pub fn set_alt_infos(&mut self, v: Obj<Array<MatchAltParamInfo>>) { self.0.set_field(2, v.erase_any()) }
     /// `u_elim_pos : Option Nat`, replaced by `v`: the old value.
     #[inline(always)]
     pub fn replace_u_elim_pos(&mut self, v: Obj<Opt<Nat>>) -> Obj<Opt<Nat>> { unsafe { self.0.replace_field(3, v.erase_any()).cast() } }
@@ -43953,6 +43953,180 @@ impl<T0> Obj<BvTimedOut<T0>> {
     }
 }
 
+/// `Lean.Meta.Match.AltParamInfo`
+pub enum MatchAltParamInfo {}
+
+impl Shape for MatchAltParamInfo {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 2, size } if size >= 25 => { todo.push::<Nat>(o, 0); todo.push::<Nat>(o, 1); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Lean.Meta.Match.AltParamInfo", c)),
+        }
+    }
+}
+
+impl Erasable for MatchAltParamInfo {}
+
+impl<'a> Ref<'a, MatchAltParamInfo> {
+    /// `num_fields : Nat`
+    #[inline(always)]
+    pub fn num_fields(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 2, 0) } }
+    /// `num_overlaps : Nat`
+    #[inline(always)]
+    pub fn num_overlaps(self) -> Ref<'a, Nat> { unsafe { self.obj_field(0, 2, 1) } }
+    /// `has_unit_thunk : Bool`
+    #[inline(always)]
+    pub fn has_unit_thunk(self) -> bool { self.scalar_at(0, 2, 2, 0) }
+}
+
+impl Obj<MatchAltParamInfo> {
+    /// `Lean.Meta.Match.AltParamInfo.mk`
+    pub fn new(num_fields: Obj<Nat>, num_overlaps: Obj<Nat>, has_unit_thunk: bool) -> Self {
+        let mut o = Obj::ctor::<2>(0, [num_fields.erase_any(), num_overlaps.erase_any()], 1);
+        o.set_scalar_field(2, 0, has_unit_thunk);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Lean.Meta.Match.AltParamInfo.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct MatchAltParamInfoMut(Obj<MatchAltParamInfo>);
+
+impl MatchAltParamInfoMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, MatchAltParamInfo> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<MatchAltParamInfo> { self.0 }
+    /// `num_fields : Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_num_fields(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `num_fields : Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_num_fields(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `num_fields : Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_num_fields<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_num_fields(&mut self, v: Obj<Nat>) { self.0.set_field(0, v.erase_any()) }
+    /// `num_overlaps : Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_num_overlaps(&mut self, v: Obj<Nat>) -> Obj<Nat> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `num_overlaps : Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_num_overlaps(&mut self, f: impl FnOnce(Obj<Nat>) -> Obj<Nat>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `num_overlaps : Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_num_overlaps<E>(mut self, f: impl FnOnce(Obj<Nat>) -> Result<Obj<Nat>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_num_overlaps(&mut self, v: Obj<Nat>) { self.0.set_field(1, v.erase_any()) }
+    #[inline(always)]
+    pub fn set_has_unit_thunk(&mut self, v: bool) { self.0.set_scalar_at(2, 0, v) }
+}
+
+impl Obj<MatchAltParamInfo> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> MatchAltParamInfoMut { MatchAltParamInfoMut(self.unshared_obj()) }
+}
+
+/// `Lean.Meta.Match.Splitter`
+pub enum MatchSplitter {}
+
+impl Shape for MatchSplitter {
+    #[inline]
+    fn shape<'a>(o: Ref<'a>, todo: &mut Shapes<'a>) -> Result<(), String> {
+        match Ctor::of(o) {
+            Ctor::Heap { tag: 0, objs: 4, size } if size >= 40 => { todo.push::<Name>(o, 0); todo.push::<List<Level>>(o, 1); todo.push::<Opt<Nat>>(o, 2); todo.push::<Array<MatchAltParamInfo>>(o, 3); Ok(()) }
+            c => Err(crate::verified::bad_shape("a Lean.Meta.Match.Splitter", c)),
+        }
+    }
+}
+
+impl Erasable for MatchSplitter {}
+
+impl<'a> Ref<'a, MatchSplitter> {
+    /// `name : Lean.Name`
+    #[inline(always)]
+    pub fn name(self) -> Ref<'a, Name> { unsafe { self.obj_field(0, 4, 0) } }
+    /// `levels : List Lean.Level`
+    #[inline(always)]
+    pub fn levels(self) -> Ref<'a, List<Level>> { unsafe { self.obj_field(0, 4, 1) } }
+    /// `u_elim_pos : Option Nat`
+    #[inline(always)]
+    pub fn u_elim_pos(self) -> Ref<'a, Opt<Nat>> { unsafe { self.obj_field(0, 4, 2) } }
+    /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`
+    #[inline(always)]
+    pub fn alt_infos(self) -> Ref<'a, Array<MatchAltParamInfo>> { unsafe { self.obj_field(0, 4, 3) } }
+}
+
+impl Obj<MatchSplitter> {
+    /// `Lean.Meta.Match.Splitter.mk`
+    pub fn new(name: Obj<Name>, levels: Obj<List<Level>>, u_elim_pos: Obj<Opt<Nat>>, alt_infos: Obj<Array<MatchAltParamInfo>>) -> Self {
+        let mut o = Obj::ctor::<4>(0, [name.erase_any(), levels.erase_any(), u_elim_pos.erase_any(), alt_infos.erase_any()], 0);
+        unsafe { o.cast() }
+    }
+}
+
+/// A `Lean.Meta.Match.Splitter.mk`, owned and exclusive: its fields are replaced, updated and set in place.
+pub struct MatchSplitterMut(Obj<MatchSplitter>);
+
+impl MatchSplitterMut {
+    /// The value, borrowed.
+    #[inline(always)]
+    pub fn get(&self) -> Ref<'_, MatchSplitter> { self.0.borrow() }
+    #[inline(always)]
+    pub fn into_obj(self) -> Obj<MatchSplitter> { self.0 }
+    /// `name : Lean.Name`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_name(&mut self, v: Obj<Name>) -> Obj<Name> { unsafe { self.0.replace_field(0, v.erase_any()).cast() } }
+    /// `name : Lean.Name`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_name(&mut self, f: impl FnOnce(Obj<Name>) -> Obj<Name>) { unsafe { self.0.update_field(0, |old| f(old.cast()).erase_any()) } }
+    /// `name : Lean.Name`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_name<E>(mut self, f: impl FnOnce(Obj<Name>) -> Result<Obj<Name>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(0, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_name(&mut self, v: Obj<Name>) { self.0.set_field(0, v.erase_any()) }
+    /// `levels : List Lean.Level`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_levels(&mut self, v: Obj<List<Level>>) -> Obj<List<Level>> { unsafe { self.0.replace_field(1, v.erase_any()).cast() } }
+    /// `levels : List Lean.Level`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_levels(&mut self, f: impl FnOnce(Obj<List<Level>>) -> Obj<List<Level>>) { unsafe { self.0.update_field(1, |old| f(old.cast()).erase_any()) } }
+    /// `levels : List Lean.Level`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_levels<E>(mut self, f: impl FnOnce(Obj<List<Level>>) -> Result<Obj<List<Level>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(1, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_levels(&mut self, v: Obj<List<Level>>) { self.0.set_field(1, v.erase_any()) }
+    /// `u_elim_pos : Option Nat`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_u_elim_pos(&mut self, v: Obj<Opt<Nat>>) -> Obj<Opt<Nat>> { unsafe { self.0.replace_field(2, v.erase_any()).cast() } }
+    /// `u_elim_pos : Option Nat`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_u_elim_pos(&mut self, f: impl FnOnce(Obj<Opt<Nat>>) -> Obj<Opt<Nat>>) { unsafe { self.0.update_field(2, |old| f(old.cast()).erase_any()) } }
+    /// `u_elim_pos : Option Nat`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_u_elim_pos<E>(mut self, f: impl FnOnce(Obj<Opt<Nat>>) -> Result<Obj<Opt<Nat>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(2, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_u_elim_pos(&mut self, v: Obj<Opt<Nat>>) { self.0.set_field(2, v.erase_any()) }
+    /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`, replaced by `v`: the old value.
+    #[inline(always)]
+    pub fn replace_alt_infos(&mut self, v: Obj<Array<MatchAltParamInfo>>) -> Obj<Array<MatchAltParamInfo>> { unsafe { self.0.replace_field(3, v.erase_any()).cast() } }
+    /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`, given to `f`, which gives the new value.
+    #[inline(always)]
+    pub fn update_alt_infos(&mut self, f: impl FnOnce(Obj<Array<MatchAltParamInfo>>) -> Obj<Array<MatchAltParamInfo>>) { unsafe { self.0.update_field(3, |old| f(old.cast()).erase_any()) } }
+    /// `alt_infos : Array Lean.Meta.Match.AltParamInfo`, given to `f`, which gives the new value or an error, which drops the whole value.
+    #[inline(always)]
+    pub fn try_update_alt_infos<E>(mut self, f: impl FnOnce(Obj<Array<MatchAltParamInfo>>) -> Result<Obj<Array<MatchAltParamInfo>>, E>) -> Result<Self, E> { unsafe { self.0.try_update_field(3, |old| f(old.cast()).map(Obj::erase_any))?; } Ok(self) }
+    #[inline(always)]
+    pub fn set_alt_infos(&mut self, v: Obj<Array<MatchAltParamInfo>>) { self.0.set_field(3, v.erase_any()) }
+}
+
+impl Obj<MatchSplitter> {
+    /// The value, exclusive: itself when it is, else a copy sharing its fields.
+    pub fn into_mut(self) -> MatchSplitterMut { MatchSplitterMut(self.unshared_obj()) }
+}
+
 /// The constructors these views read, as every compiled use must build them.
 pub const LAYOUTS: &[Layout] = &[
     Layout { name: "Lean.Name.anonymous._impl", cidx: 0, size: 0, usize: 0, ssize: 0 },
@@ -44567,4 +44741,6 @@ pub const LAYOUTS: &[Layout] = &[
     Layout { name: "IO.Process.Output.mk", cidx: 0, size: 2, usize: 0, ssize: 4 },
     Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.success", cidx: 0, size: 1, usize: 0, ssize: 0 },
     Layout { name: "Lean.Meta.Tactic.BVDecide.External.TimedOut.timeout", cidx: 1, size: 0, usize: 0, ssize: 0 },
+    Layout { name: "Lean.Meta.Match.AltParamInfo.mk", cidx: 0, size: 2, usize: 0, ssize: 1 },
+    Layout { name: "Lean.Meta.Match.Splitter.mk", cidx: 0, size: 4, usize: 0, ssize: 0 },
 ];
