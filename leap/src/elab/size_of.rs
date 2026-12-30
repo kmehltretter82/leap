@@ -74,7 +74,7 @@ impl<C: Core> Elab<C> {
             rec_map.insert(rec, name);
         }
         for (&t, &f) in all.iter().zip(&fns) {
-            self.mk_size_of_inst(t, f, exported)?;
+            self.mk_size_of_inst(t, f, exported, exporting)?;
         }
         if !self.m.opts().gen_size_of_spec {
             return Ok(());
@@ -336,7 +336,7 @@ impl<C: Core> Elab<C> {
     }
 
     /// `T._sizeOf_inst : ∀ params indices insts, SizeOf (T params indices)`, `SizeOf.mk` of `fn`, an instance.
-    fn mk_size_of_inst(&mut self, t: Name, f: Name, exported: Exported) -> R<()> {
+    fn mk_size_of_inst(&mut self, t: Name, f: Name, exported: Exported, exporting: bool) -> R<()> {
         let Some(k) = self.m.find(t).cloned() else { return err("unknown inductive type") };
         let Kind::Induct { nparams, .. } = k.kind else { return err("not an inductive type") };
         let np = nparams as usize;
@@ -370,6 +370,7 @@ impl<C: Core> Elab<C> {
             let value = self.inst_as_implicit(value, np);
             Ok(Const { name, lparams: k.lparams.clone(), ty, kind: Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: false })
         })();
+        self.m.leave_view(view);
         self.m.set_lctx(saved);
         // The instance is exposed, so that the spec theorems are definitional publicly.
         let exported = if exported == Exported::Absent { Exported::Absent } else { Exported::AsIs };
