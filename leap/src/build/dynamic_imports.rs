@@ -419,11 +419,14 @@ fn convert_stock_oleans(
         .map_err(|e| format!("{}: {e}", stderr_path.display()))?;
     let mut cmd = Command::new(leap_sys::process::current_exe().map_err(|e| e.to_string())?);
     crate::cli::own_build(&mut cmd);
+    // Running programs inherit `LEAP_BUILD_LANES=1` from their launcher build; clear it so
+    // stock `.olean` conversion uses parallel lanes like a normal build.
     cmd.arg("build")
         .arg("--plan")
         .arg(&plan_path)
         .arg(base_dir)
         .arg(&out_dir)
+        .env_remove("LEAP_BUILD_LANES")
         .env("LEAP_EXACT_SET", "1")
         .env_remove("LEAP_EXACT_TARGETS")
         .stdin(Stdio::null())
@@ -442,11 +445,17 @@ fn convert_stock_oleans(
     let mut announced = false;
     let mut last_report = started;
     let total = targets.len();
+    let progress_path = out_dir.join("progress.jsonl");
     let status_path = out_dir.join("status.jsonl");
     let count_done = || -> usize {
-        std::fs::read(&status_path)
-            .map(|b| b.iter().filter(|&&c| c == b'\n').count())
-            .unwrap_or(0)
+        // Multi-lane builds stream completed modules to `progress.jsonl`; single-module builds write `status.jsonl`.
+        let Ok(bytes) = std::fs::read(&progress_path).or_else(|_| std::fs::read(&status_path)) else {
+            return 0;
+        };
+        bytes
+            .split(|&c| c == b'\n')
+            .filter(|line| memchr::memmem::find(line, b"\"module\":").is_some())
+            .count()
     };
     loop {
         match child.try_wait().map_err(|e| format!("wait for stock .olean conversion: {e}"))? {
