@@ -1665,7 +1665,7 @@ impl Objects {
                     if depth >= 512 || !self.published.path.push(addr) {
                         return None;
                     }
-                    let inner = self.escaped_delta_rec::<ALLOW_REFS>(v, Ref::scalar(0), false, depth + 1, images);
+                    let inner = self.escaped_delta_rec::<ALLOW_REFS>(v, Ref::scalar(0), false, depth + 1, owner_id, images);
                     self.published.path.pop(addr);
                     let inner = inner?;
                     if is_root || rc != 1 {
