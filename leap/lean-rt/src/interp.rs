@@ -774,26 +774,22 @@ impl<H: Host> ImportedFunctions<H> {
 
     #[inline]
     fn get(&self, id: usize) -> &Fun<H> {
-        if let ImportedStorage::Mapped { src, registered, chunks } = &self.storage {
-            let chunk_idx = id / FN_CHUNK;
-            let chunk = chunks[chunk_idx].get_or_init(|| decode_mapped_chunk(src, registered, chunk_idx));
-            &chunk[id % FN_CHUNK]
-        } else {
-            self.get_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { src, registered, chunks } => {
+                let chunk_idx = id / FN_CHUNK;
+                let chunk = chunks[chunk_idx].get_or_init(|| decode_mapped_chunk(src, registered, chunk_idx));
+                &chunk[id % FN_CHUNK]
+            }
+            ImportedStorage::Eager(fns) => &fns[id],
+            ImportedStorage::Segmented { segments } => Self::get_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn get_slow(&self, id: usize) -> &Fun<H> {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => &fns[id],
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.get(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn get_segmented(segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)], id: usize) -> &Fun<H> {
+        let (seg, local) = find_segment(segments, id);
+        seg.get(local)
     }
 
     #[inline]
@@ -807,187 +803,171 @@ impl<H: Host> ImportedFunctions<H> {
                 }
                 Some(&mut chunks[chunk_idx].get_mut().expect("decoded imported chunk")[id % FN_CHUNK])
             }
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment_mut(segments, id)?;
-                seg.try_get_mut(local)
-            }
+            ImportedStorage::Segmented { segments } => Self::try_get_mut_segmented(segments, id),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn try_get_mut_segmented(
+        segments: &mut [(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<&mut Fun<H>> {
+        let (seg, local) = find_segment_mut(segments, id)?;
+        seg.try_get_mut(local)
     }
 
     #[inline(always)]
     fn name_at(&self, id: usize) -> Ref<'static, crate::views::Name> {
-        if let ImportedStorage::Mapped { src, .. } = &self.storage {
-            src.name_at(id)
-        } else {
-            self.name_at_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { src, .. } => src.name_at(id),
+            ImportedStorage::Eager(fns) => fns[id].name(),
+            ImportedStorage::Segmented { segments } => Self::name_at_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn name_at_slow(&self, id: usize) -> Ref<'static, crate::views::Name> {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => fns[id].name(),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.name_at(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn name_at_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Ref<'static, crate::views::Name> {
+        let (seg, local) = find_segment(segments, id);
+        seg.name_at(local)
     }
 
     #[inline(always)]
     fn quick_decl_addr(&self, id: usize) -> Option<usize> {
-        if let ImportedStorage::Mapped { src, .. } = &self.storage {
-            src.decl_addr_at(id)
-        } else {
-            self.quick_decl_addr_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { src, .. } => src.decl_addr_at(id),
+            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::source_addr),
+            ImportedStorage::Segmented { segments } => Self::quick_decl_addr_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_decl_addr_slow(&self, id: usize) -> Option<usize> {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::source_addr),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_decl_addr(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn quick_decl_addr_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<usize> {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_decl_addr(local)
     }
 
     #[inline(always)]
     fn quick_is_pure_ir(&self, id: usize) -> Option<bool> {
-        if let ImportedStorage::Mapped { src, .. } = &self.storage {
-            Some(src.is_pure_ir_at(id))
-        } else {
-            self.quick_is_pure_ir_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { src, .. } => Some(src.is_pure_ir_at(id)),
+            ImportedStorage::Eager(_) => None,
+            ImportedStorage::Segmented { segments } => Self::quick_is_pure_ir_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_is_pure_ir_slow(&self, id: usize) -> Option<bool> {
-        match &self.storage {
-            ImportedStorage::Eager(_) => None,
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_is_pure_ir(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn quick_is_pure_ir_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<bool> {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_is_pure_ir(local)
     }
 
     #[inline(always)]
     fn quick_is_expand_to(&self, id: usize, target: u32) -> bool {
-        if let ImportedStorage::Mapped { src, .. } = &self.storage {
-            src.is_expand_to_at(id, target)
-        } else {
-            self.quick_is_expand_to_slow(id, target)
+        match &self.storage {
+            ImportedStorage::Mapped { src, .. } => src.is_expand_to_at(id, target),
+            ImportedStorage::Eager(fns) => matches!(fns[id].kind, Kind::Expand(t) if t == target),
+            ImportedStorage::Segmented { segments } => Self::quick_is_expand_to_segmented(segments, id, target),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_is_expand_to_slow(&self, id: usize, target: u32) -> bool {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => matches!(fns[id].kind, Kind::Expand(t) if t == target),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_is_expand_to(local, target)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn quick_is_expand_to_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+        target: u32,
+    ) -> bool {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_is_expand_to(local, target)
     }
 
     #[inline(always)]
     fn quick_native(&self, id: usize) -> Option<crate::native::NativeFn> {
-        if let ImportedStorage::Mapped { chunks, .. } = &self.storage {
-            chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].native)
-        } else {
-            self.quick_native_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { chunks, .. } => chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].native),
+            ImportedStorage::Eager(fns) => fns[id].native,
+            ImportedStorage::Segmented { segments } => Self::quick_native_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_native_slow(&self, id: usize) -> Option<crate::native::NativeFn> {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => fns[id].native,
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_native(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn quick_native_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<crate::native::NativeFn> {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_native(local)
     }
 
     #[inline(always)]
     fn quick_code(&self, id: usize) -> Option<&'static crate::prog::Prog> {
-        if let ImportedStorage::Mapped { chunks, .. } = &self.storage {
-            chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].code)
-        } else {
-            self.quick_code_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { chunks, .. } => chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].code),
+            ImportedStorage::Eager(fns) => fns[id].code,
+            ImportedStorage::Segmented { segments } => Self::quick_code_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_code_slow(&self, id: usize) -> Option<&'static crate::prog::Prog> {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => fns[id].code,
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_code(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn quick_code_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<&'static crate::prog::Prog> {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_code(local)
     }
 
     #[inline(always)]
     fn quick_return_type(&self, id: usize) -> Option<crate::ir::Ty> {
-        if let ImportedStorage::Mapped { src, .. } = &self.storage {
-            src.quick_ret_code(id).map(crate::ir::ty_of_code)
-        } else {
-            self.quick_return_type_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { src, .. } => src.quick_ret_code(id).map(crate::ir::ty_of_code),
+            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::return_type),
+            ImportedStorage::Segmented { segments } => Self::quick_return_type_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_return_type_slow(&self, id: usize) -> Option<crate::ir::Ty> {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::return_type),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_return_type(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn quick_return_type_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<crate::ir::Ty> {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_return_type(local)
     }
 
     #[inline(always)]
     fn quick_arity(&self, id: usize) -> Option<usize> {
-        if let ImportedStorage::Mapped { src, .. } = &self.storage {
-            src.quick_arity(id)
-        } else {
-            self.quick_arity_slow(id)
+        match &self.storage {
+            ImportedStorage::Mapped { src, .. } => src.quick_arity(id),
+            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::params_len),
+            ImportedStorage::Segmented { segments } => Self::quick_arity_segmented(segments, id),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_arity_slow(&self, id: usize) -> Option<usize> {
-        match &self.storage {
-            ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::params_len),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_arity(local)
-            }
-            ImportedStorage::Mapped { .. } => unreachable!(),
-        }
+    fn quick_arity_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<usize> {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_arity(local)
     }
 
     #[inline]
@@ -995,11 +975,18 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().and_then(Head::sorry_dep),
             ImportedStorage::Mapped { src, .. } => src.quick_sorry_dep(id),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_sorry_dep(local)
-            }
+            ImportedStorage::Segmented { segments } => Self::quick_sorry_dep_segmented(segments, id),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_sorry_dep_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> Option<String> {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_sorry_dep(local)
     }
 
     #[inline]
@@ -1007,35 +994,42 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(|h| h.check_sig(sig)),
             ImportedStorage::Mapped { src, .. } => src.quick_sig_bytes(id).map(|b| sig.check_packed(b)),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.check_sig(local, sig)
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn quick_slot_meta(&self, id: usize) -> (u16, bool, bool, bool) {
-        if let ImportedStorage::Mapped { src, registered, .. } = &self.storage {
-            let (arity, is_extern, is_registered, is_missing) = src.quick_slot_info(id);
-            let is_prim = is_registered && registered.get(&(id as u32)).is_some_and(|(k, _)| k.is_prim());
-            (arity, is_extern, is_prim, is_missing)
-        } else {
-            self.quick_slot_meta_slow(id)
+            ImportedStorage::Segmented { segments } => Self::check_sig_segmented(segments, id, sig),
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn quick_slot_meta_slow(&self, id: usize) -> (u16, bool, bool, bool) {
+    fn check_sig_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+        sig: &crate::typed::Sig,
+    ) -> Option<Result<(), String>> {
+        let (seg, local) = find_segment(segments, id);
+        seg.check_sig(local, sig)
+    }
+
+    #[inline(always)]
+    fn quick_slot_meta(&self, id: usize) -> (u16, bool, bool, bool) {
         match &self.storage {
-            ImportedStorage::Eager(fns) => fun_slot_meta(&fns[id]),
-            ImportedStorage::Segmented { segments, .. } => {
-                let (seg, local) = find_segment(segments, id);
-                seg.quick_slot_meta(local)
+            ImportedStorage::Mapped { src, registered, .. } => {
+                let (arity, is_extern, is_registered, is_missing) = src.quick_slot_info(id);
+                let is_prim = is_registered && registered.get(&(id as u32)).is_some_and(|(k, _)| k.is_prim());
+                (arity, is_extern, is_prim, is_missing)
             }
-            ImportedStorage::Mapped { .. } => unreachable!(),
+            ImportedStorage::Eager(fns) => fun_slot_meta(&fns[id]),
+            ImportedStorage::Segmented { segments } => Self::quick_slot_meta_segmented(segments, id),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn quick_slot_meta_segmented(
+        segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)],
+        id: usize,
+    ) -> (u16, bool, bool, bool) {
+        let (seg, local) = find_segment(segments, id);
+        seg.quick_slot_meta(local)
     }
 
     fn collect_mapped_primitives(&self, base: u32, out: &mut Vec<u32>) -> bool {

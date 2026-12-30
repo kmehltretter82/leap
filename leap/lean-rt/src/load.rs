@@ -357,8 +357,11 @@ pub fn prepare_dynamic<H: Host>(
     Ok(PreparedDynamic(PreparedDynamicInner::Direct { im: im.clone() }))
 }
 
-/// Commit a [`PreparedDynamic`] into `rt` infallibly, returning `(global_fn_id, local_image_idx, is_regular)`
+/// Commit a [`PreparedDynamic`] into `rt`, returning `(global_fn_id, local_image_idx, is_regular)`
 /// for every `[builtin_init]` and `[init]` declaration not already present in `rt`.
+///
+/// The mapped path is strictly infallible; the uncached direct fallback was validated on a scratch
+/// runtime in [`prepare_dynamic`] and panics only if `rt` disagrees with that validation.
 pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> Vec<(u32, usize, bool)> {
     match prepared.0 {
         PreparedDynamicInner::Mapped(mapped) => mapped.apply(rt),
