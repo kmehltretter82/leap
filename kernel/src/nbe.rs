@@ -8259,7 +8259,8 @@ impl<'a> Engine<'a> {
                     let mask = en.view().mask(bt);
                     let used = if mask == ALL_VARIABLES {
                         en.exact_vars(bt, false);
-                        en.s.exact_vars.get(&bt).expect("exact variable set").first() == Some(&0)
+                        let vars = en.s.exact_vars.get(&bt).expect("exact variable set");
+                        !vars.is_empty() && vars[0] == 0
                     } else {
                         mask & 1 != 0
                     };

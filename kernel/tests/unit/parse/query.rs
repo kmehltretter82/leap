@@ -129,6 +129,35 @@ mod tests {
     }
 
     #[test]
+    fn inferred_have_checks_exact_support_when_the_mask_saturates() {
+        let mut i = Input::new(NonZeroUsize::MIN);
+        let name = i.env.str_name(0, "X");
+        let one = i.t.succ(0);
+        let prop = i.node(Node::Sort(0));
+        let ty = i.node(Node::Sort(one));
+        let b0 = i.node(Node::Bound(0));
+        let b1 = i.node(Node::Bound(1));
+        let b2 = i.node(Node::Bound(2));
+        let b64 = i.node(Node::Bound(64));
+        let b65 = i.node(Node::Bound(65));
+        let inner = i.node(Node::lam(b1, b0));
+        let inner_ty = i.node(Node::pi(b1, b2));
+        let used_ty = i.node(Node::pi(b65, inner_ty));
+        let retained = i.node(Node::Let(ty, prop, used_ty, name, true));
+        let lowered = i.node(Node::pi(b64, b65));
+        // The distant domain saturates both masks. Only the inner lambda needs X.
+        for (body, mut expected) in [(inner, retained), (b0, lowered)] {
+            let outer = i.node(Node::lam(b65, body));
+            let mut term = i.node(Node::Let(ty, prop, outer, name, true));
+            for _ in 0..65 {
+                term = i.node(Node::lam(ty, term));
+                expected = i.node(Node::pi(ty, expected));
+            }
+            assert_eq!(i.infer_under(vec![], term, 0).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn inferred_have_closes_dependent_types_and_lowers_dead_binders() {
         let mut i = Input::new(NonZeroUsize::MIN);
         let name = i.env.str_name(0, "X");
