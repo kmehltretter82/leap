@@ -28,6 +28,15 @@ impl Meta {
         self.cfg.whnf_bits() | ((!self.opts.reducible_class_field as u32) << 31) | ((self.at_matcher as u32) << 30)
     }
 
+    /// `whnfMatcher`'s settings, returning whether they were in force. Below default transparency a match unfolds as
+    /// `canUnfoldAtMatcher` says. That holds for all that its reduction does, also at a higher transparency within it, and
+    /// no custom unfolding predicate is asked (`withCanUnfoldAtMatcherPred`).
+    fn enter_match(&mut self) -> bool {
+        let old = self.at_matcher;
+        self.at_matcher |= matches!(self.transparency, T::Reducible | T::Instances | T::Implicit);
+        old
+    }
+
     /// Lean's `canUnfold`: whether a constant may be unfolded at the current transparency. Match reduction
     /// (`withCanUnfoldAtMatcherPred`) uses `canUnfoldAtMatcher` in place of any custom predicate.
     pub fn can_unfold_name(&mut self, n: Name) -> bool {
@@ -38,6 +47,10 @@ impl Meta {
                 p(self, n)
             }
         }
+    }
+    /// Whether the settings alone decide what unfolds, so that a result can be kept.
+    fn unfolding_settled(&self) -> bool {
+        self.at_matcher || self.can_unfold_custom.is_none()
     }
     /// `can_unfold_name` when the settings decide it, `None` when the custom predicate does.
     fn can_unfold_settled(&self, n: Name) -> Option<bool> {
@@ -845,8 +858,8 @@ impl Meta {
         }
         let key = (head, self.transparency, self.whnf_cache_bits());
         // Lean reduces an auxiliary application with fresh locals for the alternatives.
-        // Its whnf cache cannot reuse that reduction across calls.
-        let plain = !self.opts.diagnostics && !self.st.ex.has_any_mvar(head);
+        // Its whnf cache cannot reuse that reduction across calls. A custom unfolding predicate can answer differently each time.
+        let plain = !self.opts.diagnostics && self.unfolding_settled() && !self.st.ex.has_any_mvar(head);
         self.sync_reducibility();
         if plain && let Some(r) = self.caches.matcher.get(&key) {
             return Ok(match r {
@@ -1136,16 +1149,14 @@ impl Meta {
                     return Ok(Some(Err(None)));
                 }
             }
-            let old = self.at_matcher;
-            self.at_matcher = matches!(self.transparency, T::Reducible | T::Instances | T::Implicit);
+            let old = self.enter_match();
             let d2 = self.whnf(major_val);
             self.at_matcher = old;
             let d2 = self.to_ctor_if_lit(d2?)?;
             let mut d2 = self.cleanup_nat_offset(d2)?;
             let mut ctor_name = self.is_constructor_app(d2);
             if ctor_name.is_none() && info.k {
-                let old = self.at_matcher;
-                self.at_matcher = matches!(self.transparency, T::Reducible | T::Instances | T::Implicit);
+                let old = self.enter_match();
                 let k2 = self.to_ctor_when_k(info.rec_name, info.nparams as u32, Some(info.induct), d2);
                 self.at_matcher = old;
                 d2 = k2?;
@@ -1280,8 +1291,7 @@ impl Meta {
             self.st.apps(fv, &all_args)
         };
         // `whnfMatcher`: below default transparency, with `canUnfoldAtMatcher`.
-        let old = self.at_matcher;
-        self.at_matcher = matches!(self.transparency, T::Reducible | T::Instances | T::Implicit);
+        let old = self.enter_match();
         let r = self.whnf(app);
         self.at_matcher = old;
         self.lctx = saved;
@@ -1401,7 +1411,7 @@ impl Meta {
     }
 
     pub fn unfold_definition(&mut self, e: Expr) -> R<Option<Expr>> {
-        if self.opts.diagnostics || self.st.ex.has_any_mvar(e) {
+        if self.opts.diagnostics || !self.unfolding_settled() || self.st.ex.has_any_mvar(e) {
             return self.unfold_definition_core(e, false);
         }
         let key = (e, self.transparency, self.whnf_cache_bits());
@@ -1468,8 +1478,7 @@ impl Meta {
                                 }
                             }
                             // `whnfMatcher`: below default transparency, with `canUnfoldAtMatcher`.
-                            let old = self.at_matcher;
-                            self.at_matcher = matches!(self.transparency, T::Reducible | T::Instances | T::Implicit);
+                            let old = self.enter_match();
                             let a = self.whnf(arg);
                             self.at_matcher = old;
                             crate::or_none!(self.is_constructor_app(a?));
@@ -1480,8 +1489,7 @@ impl Meta {
                     let r = crate::or_none!(self.smart_unfolding_reduce(r)?);
                     if !checked_rec && let Some(pos) = self.info.structural_rec.get(&c) {
                         let pos = pos as usize;
-                        let old = self.at_matcher;
-                        self.at_matcher = matches!(self.transparency, T::Reducible | T::Instances | T::Implicit);
+                        let old = self.enter_match();
                         let a = self.whnf(args[pos]);
                         self.at_matcher = old;
                         crate::or_none!(self.is_constructor_app(a?));
@@ -1934,7 +1942,7 @@ impl Meta {
         let diagnostics = self.opts.diagnostics;
         let bits = self.whnf_cache_bits();
         let variant = bits != 0 || self.can_unfold_custom.is_some() || diagnostics;
-        let use_cache = (self.can_unfold_custom.is_none() || self.at_matcher) && if diagnostics {
+        let use_cache = self.unfolding_settled() && if diagnostics {
             !self.st.ex.has_mvar(e) && !self.st.ex.has_fvar(e)
         } else {
             !self.st.has_mvar(e)

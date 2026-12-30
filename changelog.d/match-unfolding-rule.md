@@ -1,0 +1,1 @@
+- A match within a match is reduced at reducible transparency where stock reduces it, also under a metaprogram's own unfolding rule (`withCanUnfoldPred`), which is asked anew each time ([#1661](https://github.com/zksecurity/leap/issues/1661)).

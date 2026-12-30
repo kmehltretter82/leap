@@ -943,3 +943,9 @@ fn big_numbers_are_offsets() {
 fn big_numbers_are_literals() {
     check_project(&[("CompPoly", include_str!("../fixtures/big_nat_literals.lean"))]);
 }
+
+/// Within a match below default transparency only the match's own rule says what unfolds, and a caller's rule is asked anew each time.
+#[test]
+fn matches_unfold_by_their_own_rule() {
+    check_project(&[("CompPoly", include_str!("../fixtures/match_unfolding.lean"))]);
+}
