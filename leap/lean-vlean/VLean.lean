@@ -63,6 +63,8 @@ inductive Unhashable where
   /-- It rests on this axiom, which is not one of Lean's standard ones. -/
   | otherAxiom (name : Name)
   | tooLarge
+  /-- It rests on this constant, which vlean knows by another definition. -/
+  | otherDefinition (name : Name)
   deriving Inhabited
 
 /-- Why a claim does not prove a theorem. -/
@@ -280,6 +282,9 @@ def Problem.message (sig : Signature) (path : String) (problem : Problem) : Mess
     m!"No claim can prove {thm}: its statement uses the axiom `{.ofConstName name}`. Claims permit only Lean's standard axioms."
   | .unhashable .tooLarge =>
     m!"No claim can prove {thm}: its statement has a number, text or name that is too large for vlean."
+  | .unhashable (.otherDefinition name) =>
+    m!"No claim can prove {thm} here: its statement rests on `{.ofConstName name}`, which is not defined here as in Lean 4.36, \
+      the version that vlean is made for."
   | .noVerifier _ => m!"leap could not verify the claim {claim}: its verifier is missing. If leap was updated \
       while this editor was open, restart the editor. Otherwise install leap again."
   | .failed _ => m!"leap could not verify the claim {claim}. `set_option trace.vlean true` before the theorem shows why."

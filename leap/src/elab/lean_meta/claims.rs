@@ -129,6 +129,7 @@ lean_rt::prim! {
                     Unhashable::Unsafe(n) => Obj::ctor(0, [named(rt, n)], 0),
                     Unhashable::Axiom(n) => Obj::ctor(1, [named(rt, n)], 0),
                     Unhashable::TooLarge => Obj::scalar(2),
+                    Unhashable::OtherDefinition(n) => Obj::ctor(3, [named(rt, n)], 0),
                 };
                 Reply::Unhashable.with([why])
             }

@@ -102,6 +102,8 @@ pub enum Unhashable {
     /// It rests on this axiom, which is not one of Lean's standard ones.
     Axiom(u32),
     TooLarge,
+    /// It rests on this constant, which vlean knows by another definition.
+    OtherDefinition(u32),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -365,6 +367,10 @@ pub fn of_error(k: &Input, e: &leap_kernel::error::Error, binders: Binders<'_>) 
             if standard { Certificate::NotFor(refusal.detail.clone()) } else { Certificate::Unhashable(Unhashable::Axiom(name)) }
         }
         (_, _, Some(HashError::SmallFieldTooLarge(_))) => Certificate::Unhashable(Unhashable::TooLarge),
+        (_, _, Some(HashError::PinMismatch(pin))) => {
+            b.out.names.push(pin.spelling().split('.').map(|part| Part::Str(part.into())).collect());
+            Certificate::Unhashable(Unhashable::OtherDefinition(b.out.names.len() as u32 - 1))
+        }
         (_, _, Some(HashError::ForbiddenAxiom(_) | HashError::TargetNameCollision(_) | HashError::ReservedTarget(_)
             | HashError::ReservedCopyName(0) | HashError::AnonymousName)) => Certificate::NotFor(refusal.detail.clone()),
         _ => Certificate::Other(refusal.detail.clone()),

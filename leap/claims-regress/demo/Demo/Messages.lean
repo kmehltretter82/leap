@@ -13,6 +13,7 @@ run_meta
   say (.absent #["A", "B", "C", "D", "E", "F", "G"])
   say (.unhashable (.unsafeConstant ``Nat.add))
   say (.unhashable .tooLarge)
+  say (.unhashable (.otherDefinition ``Nat.gcd))
   say (.otherKind "publication")
   say .otherName
   say (.noVerifier "/opt/leap/bin/leap-claim-verifier")

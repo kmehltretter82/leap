@@ -4075,7 +4075,7 @@ mod tests {
             let lib = |name: &str| serde_json::json!({
                 "pkgId": package, "pkgBaseName": package, "pkgKeyName": format!("{package}.0"), "pkgPrettyName": package, "pkgDir": &ws, "name": name, "srcDir": &ws,
                 "roots": [name], "globs": [{"kind": "one", "name": name}], "settings": [], "precompile": false, "precompileImports": false,
-                "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "exeInputs": false, "elabOnlyDefault": false, "native": null
+                "plugins": [], "allowNonModules": false, "requiresModuleSystem": false, "hasNatives": false, "exeInputs": false, "elabOnlyDefault": false, "native": null
             });
             let meta: WorkspaceMeta = serde_json::from_value(serde_json::json!({
                 "root": package, "rootBaseName": package, "seedModules": [], "rootModules": [], "exes": [], "env": [], "customTargets": [],

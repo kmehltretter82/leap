@@ -94,6 +94,7 @@ info: Demo/Messages.lean:6:0: The proof in `main.vclaim` builds on declarations 
 info: Demo/Messages.lean:6:0: `main.vclaim` does not prove `Sample.main`. It proves `A`, `B`, `C`, `D`, `E`, 2 more. Use the claim that was made for `Sample.main`, or make one.
 info: Demo/Messages.lean:6:0: No claim can prove `Sample.main`: its statement uses `Nat.add`, which is `unsafe` or `partial`.
 info: Demo/Messages.lean:6:0: No claim can prove `Sample.main`: its statement has a number, text or name that is too large for vlean.
+info: Demo/Messages.lean:6:0: No claim can prove `Sample.main` here: its statement rests on `Nat.gcd`, which is not defined here as in Lean 4.36, the version that vlean is made for.
 info: Demo/Messages.lean:6:0: `main.vclaim` is not a claim, although it is called one: it holds other data of vlean. Give the claim for `Sample.main` here.
 info: Demo/Messages.lean:6:0: `main.vclaim` is not a claim. Give the claim for `Sample.main` here, a small file whose name ends in `.vclaim`.
 info: Demo/Messages.lean:6:0: leap could not verify the claim `main.vclaim`: its verifier is missing. If leap was updated while this editor was open, restart the editor. Otherwise install leap again.

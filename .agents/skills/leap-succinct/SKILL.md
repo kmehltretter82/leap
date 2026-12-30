@@ -78,4 +78,4 @@ Errors say what to do. With `--json`, stdout is `{"error": {"code", "message", "
 | `prover` | vlean failed, or leap does not accept what it made. The message names the log |
 | `state` | `.lake/succinct` is incomplete or damaged. Move it away: the next run takes in the project's claims and proves the rest again |
 
-Claims work with Lean 4.36 and permit only the axioms `propext`, `Classical.choice` and `Quot.sound`.
+Claims permit only the axioms `propext`, `Classical.choice` and `Quot.sound`. vlean is made for Lean 4.36: no claim can prove a statement that rests on one of the definitions it has built in, such as `Nat.gcd` or `String`, where this version of Lean defines it differently. The error names the definition.
