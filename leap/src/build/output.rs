@@ -325,11 +325,13 @@ pub(crate) fn cache_folder_error(dir: &Path, error: io::Error) -> ! {
 
 /// Why `dir` cannot be used, and what to do about what stands in the way: `dir` itself, or the nearest thing above it
 /// that exists, a broken link among them. Removing it is advised only in leap's own cache `cache`, which leap makes
-/// again: above that, or beside leap's binary, it can hold anything.
+/// again: above that, or beside leap's binary, it can hold anything. On a full disk the error says it all.
 pub(crate) fn cache_folder_message(dir: &Path, error: &io::Error, cache: &Path) -> String {
+    let what = format!("cannot use leap's folder {}: {error}", dir.display());
+    if matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) { return what; }
     let at = dir.ancestors().find(|p| p.symlink_metadata().is_ok()).unwrap_or(dir);
     let remove = if at.starts_with(cache) { ", or remove it: leap makes it again when it needs it" } else { "" };
-    format!("cannot use leap's folder {}: {error}. Make {} a folder your user can read and write{remove}", dir.display(), at.display())
+    format!("{what}. Make {} a folder your user can read and write{remove}", at.display())
 }
 
 /// Whether a child leap process ended with `status` after it reported why, as [`fatal`] and [`cache_folder_error`] do.
@@ -414,6 +416,7 @@ mod tests {
         ends(&cache, ", or remove it: leap makes it again when it needs it");
         std::os::unix::fs::symlink(home.join("missing"), cache.join("native")).unwrap();
         ends(&cache.join("native"), ", or remove it: leap makes it again when it needs it");
+        assert!(cache_folder_message(&dir, &io::Error::from_raw_os_error(28), &cache).ends_with(": No space left on device (os error 28)"));
         std::fs::remove_dir_all(&home).unwrap();
     }
 

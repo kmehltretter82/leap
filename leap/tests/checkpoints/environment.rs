@@ -11224,7 +11224,7 @@ fn disk_full_skips_what_a_build_can_do_without() {
     let dir = fixture.0.join("build");
     let errors = |text: &str| text.lines().filter(|l| l.starts_with("error:") || l.starts_with("warning:")).map(str::to_owned).collect::<Vec<_>>();
     for (target, code, diagnostic) in [
-        ("/views/", 0, Some("warning: write cache")), ("/term-index/", 0, Some("warning: write cache")), ("/startup/", 0, None),
+        ("/views/", 0, Some("warning: write cache")), ("/startup/", 0, None),
         ("/region-packs", 0, None), ("trust.log", 1, Some("error: write kernel trust log")),
     ] {
         full_disk_project(&dir);

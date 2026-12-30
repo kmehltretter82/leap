@@ -660,10 +660,12 @@ fn populate(images: &mut Images) -> Result<(), lean_rt::region::Error> {
         ir_directory,
     };
     let payload = encode_index(&cached);
-    // A pruning process may have removed the directory meanwhile: the next process then builds the index again.
-    match crate::env::replace_parts(path, &[key.as_bytes(), blake3::hash(&payload).as_bytes(), &payload]) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        r => r?,
+    // Without it the next process builds the index again, as when a pruning process removed the directory meanwhile.
+    if !crate::build::output::skip_cache_writes() {
+        match crate::env::replace_parts(path, &[key.as_bytes(), blake3::hash(&payload).as_bytes(), &payload]) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::build::output::cache_failure(path, e),
+            _ => {}
+        }
     }
     Ok(())
 }
