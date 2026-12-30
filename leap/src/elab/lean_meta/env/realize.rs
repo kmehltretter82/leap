@@ -381,6 +381,11 @@ pub(in crate::elab::lean_meta) fn owned<C: Core, T: lean_rt::verified::Shape + l
     owned_state(rt, value.erase())?.0.downcast::<T>().map_err(Trap)
 }
 
+/// Like [`owned`], diffing against an already-certified predecessor `previous` (or scalar `0` if none).
+pub(in crate::elab::lean_meta) fn owned_delta<C: Core, T: lean_rt::verified::Shape + lean_rt::obj::Erasable>(rt: &mut Rt<H<C>>, value: Ref<'_, T>, previous: Ref<'_>) -> R<Obj<T>> {
+    updated_state(rt, value.erase(), previous)?.0.downcast::<T>().map_err(Trap)
+}
+
 fn owned_state<C: Core>(rt: &mut Rt<H<C>>, o: Ref<'_>) -> R<(Obj, bool)> {
     let mut objects = std::mem::take(&mut rt.host.exts.realizations.objects);
     let r = objects.copy_immutable_indexed(rt, o);
