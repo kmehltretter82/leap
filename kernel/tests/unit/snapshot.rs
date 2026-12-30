@@ -141,7 +141,7 @@ mod tests {
     fn the_fixture_image_has_its_golden_digest() {
         let mut bytes = encode(&fixture(), b"registry", &[], (3, 4), io::Cursor::new(Vec::new())).unwrap().into_inner();
         bytes[40..48].fill(0);
-        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "ee704936a43a219c6e13a72c9c408d7ada8a5ca1ead99d71541369634cfb24ac");
+        assert_eq!(blake3::hash(&bytes).to_hex().as_str(), "d1b569ad78c9368b0174a39a9571f86baa4077db391ed9a3179e5a3633d52719");
     }
 
     /// An input loaded from an image encodes to the image's own bytes.
@@ -351,6 +351,27 @@ mod tests {
         assert_eq!(input.t.node(Node::Bound(0)), second);
         assert_eq!(input.t.node(sort), first);
         assert_ne!(input.t.node(bound), second);
+    }
+
+    #[test]
+    fn binder_hint_buckets_survive_image_extension_and_reload() {
+        let mut input = Input::new(NonZeroUsize::MIN);
+        let domain = input.t.node(Node::Sort(0));
+        let body = input.t.node(Node::Bound(0));
+        assert_ne!(domain, body);
+        let x = input.env.name("x");
+        let y = input.env.name("y");
+        let mut extended = from_image(encoded(&input), NonZeroUsize::MIN).unwrap();
+        let lam = Node::Lam(domain, body, x, 3);
+        let pi = Node::Pi(domain, body, x, 2);
+        let first = extended.t.node(lam.clone());
+        let second = extended.t.node(pi.clone());
+        let third = extended.t.node(Node::Lam(domain, body, y, 3));
+        assert_ne!(third, first);
+        let mut reloaded = from_image(encoded(&extended), NonZeroUsize::MIN).unwrap();
+        assert_eq!(reloaded.t.node(lam), first);
+        assert_eq!(reloaded.t.node(pi), second);
+        assert_eq!(reloaded.t.node(Node::Lam(domain, body, y, 3)), third);
     }
 
     #[test]
@@ -1346,16 +1367,16 @@ mod tests {
         assert!(Image::load(flat::owned(&bad), (7, 9)).is_err());
     }
 
-    /// Snapshot v13 negative matrix for explicit inductive flags:
+    /// Snapshot v14 negative matrix for explicit inductive flags:
     /// - round-trip preserves disabled (`false`) and enabled (`true`) flags on both `Kind` and `Identity`;
-    /// - off-diagonal versions 10, 11, 12 and 14 fail up front at `Image::load` as Format (separate from ABI/identity);
+    /// - off-diagonal versions 10 through 13 and 15 fail up front at `Image::load` as Format (separate from ABI/identity);
     /// - single-flag mutation to `2` on every tag-3 boolean word panics in `decode_decl_entry`;
     /// - `DECLS r[7]` length matrix: `14` (short kind), `15` (missing identity tag), `16` (`p[15]=0` control),
     ///   `29` (`p[15]=3` short identity), `30` (complete pair);
     /// - cold page reads of bad row 63 and valid neighbor 62 panic, good row 64 succeeds, and direct
     ///   `decode_uncached` of 62 succeeds while 63 panics.
     #[test]
-    fn snapshot_v13_inductive_flags_malformed_lengths_cold_pages_and_versions() {
+    fn snapshot_v14_inductive_flags_malformed_lengths_cold_pages_and_versions() {
         use crate::storage::page_cache::Pages;
 
         // Build an input with 65 declarations where row 63 (last row of page 15) is a tag-3
@@ -1461,9 +1482,9 @@ mod tests {
             })
         ));
 
-        // 2. Off-diagonal snapshot versions (10, 11, 12 and 14) fail up front at `Image::load` as Format,
+        // 2. Off-diagonal snapshot versions (10 through 13 and 15) fail up front at `Image::load` as Format,
         //    separately from ABI/hash mismatch and export identity mismatch.
-        for bad_version in [10u64, 11u64, 12u64, 14u64] {
+        for bad_version in [10u64, 11, 12, 13, 15] {
             let mut mutated = raw.clone();
             mutated[8..16].copy_from_slice(&bad_version.to_le_bytes());
             let err = Image::load(flat::owned(&mutated), (7, 9)).err().expect("bad version must fail");
