@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 mod kit;
 #[cfg(target_os = "linux")]
-mod llvm;
+pub(super) mod llvm;
 
 use super::{BuildCfg, Plan, Workspace, fail, load_manifest, lock_file, linked_modules, log_warn};
 use crate::artifact::{Hash, hex};
@@ -1890,8 +1890,8 @@ impl Programs {
             });
             for &prev_idx in &topo_indices {
                 if !applied_to_world[prev_idx] {
-                    if let Some(prev_delta) = &deltas[prev_idx] {
-                        world.apply_delta(prev_delta, false);
+                    if let Some(prev_delta) = deltas[prev_idx].take() {
+                        world.apply_delta(&prev_delta, false);
                         applied_to_world[prev_idx] = true;
                     } else if cached_world_info[prev_idx].is_some() {
                         let t = &tasks[prev_idx];
@@ -1904,7 +1904,6 @@ impl Programs {
                         )
                         .unwrap_or_else(|e| fail(&format!("building {}: {e}", file.display())));
                         world.apply_delta(&d, false);
-                        deltas[prev_idx] = Some(d);
                         applied_to_world[prev_idx] = true;
                     }
                 }
@@ -2086,6 +2085,30 @@ impl Programs {
                 &cached_world_info,
                 &tasks,
             );
+            // Release Phase 1/2 scratch structures before parallel emission and `opt`/`llc`.
+            drop(deltas);
+            drop(cached_world_info);
+            drop(cached_headers);
+            drop(mod_world_hash);
+            drop(waves);
+            drop(levels);
+            drop(task_idx_by_name);
+
+            // Schedule largest artifacts first (LPT) so heavy modules start immediately instead of
+            // forming a serial tail at the end of parallel compilation.
+            if dirty_indices.len() > 1 {
+                let mut sized: Vec<(u64, usize)> = dirty_indices
+                    .iter()
+                    .map(|&idx| {
+                        let sz = std::fs::metadata(&tasks[idx].art_path)
+                            .map_or(0, |m| m.len());
+                        (sz, idx)
+                    })
+                    .collect();
+                sized.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                dirty_indices = sized.into_iter().map(|(_, idx)| idx).collect();
+            }
+
             let world = lazy_world.as_ref().expect("world initialized");
             let mut uses_lean: FxHashMap<lean_native::exe_meta::ExeName, bool> = FxHashMap::default();
 
@@ -2283,6 +2306,13 @@ impl Programs {
                 }
             }
         }
+        drop(lazy_world);
+        drop(import_closures);
+        drop(direct_imports);
+        drop(task_exe_names);
+        drop(topo_indices);
+        drop(base_modules);
+        drop(applied_to_world);
         drop(manifest);
 
         if needs_lake {

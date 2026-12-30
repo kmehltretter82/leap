@@ -590,15 +590,16 @@ impl Meta {
     /// Lean's `cleanupNatOffsetMajor`: `n + k` becomes `Nat.succ (n + (k-1))`, and `n + 0` its base `n`.
     fn cleanup_nat_offset(&mut self, e: Expr) -> R<Expr> {
         if let Some((a, k)) = self.is_nat_offset(e)? {
-            if k == 0 {
+            if k == BigUint::ZERO {
                 return Ok(a);
             }
             let s = self.k.nat_succ;
             let s = self.st.cnst(s, &[]);
-            let inner = if k == 1 {
+            let k = k - 1u32;
+            let inner = if k == BigUint::ZERO {
                 a
             } else {
-                let lit = self.mk_nat_lit(BigUint::from(k - 1));
+                let lit = self.mk_nat_lit(k);
                 crate::core::Core::mk_nat_add(self, a, lit)
             };
             return Ok(self.st.app(s, inner));
@@ -608,15 +609,15 @@ impl Meta {
 
     /// Lean's `isOffset?`: `e` as `a + k` for a ground `k` (`Nat.succ`, `Nat.add`, and `Add.add` and `HAdd.hAdd` with
     /// `Nat`'s instances).
-    pub fn is_nat_offset(&mut self, e: Expr) -> R<Option<(Expr, u64)>> {
+    pub fn is_nat_offset(&mut self, e: Expr) -> R<Option<(Expr, BigUint)>> {
         let c = crate::or_none!(self.match_expr_const(e));
         if c != self.k.nat_succ && c != self.k.nat_add && c != self.k.hadd && c != self.k.add_add {
             return Ok(None);
         }
         let (_, args) = self.match_expr(e);
         if c == self.k.nat_succ && args.len() == 1 {
-            let (a, k) = self.is_nat_offset(args[0])?.unwrap_or((args[0], 0));
-            return Ok(k.checked_add(1).map(|k| (a, k)));
+            let (a, k) = self.is_nat_offset(args[0])?.unwrap_or((args[0], BigUint::ZERO));
+            return Ok(Some((a, k + 1u32)));
         }
         let (a, b) = if c == self.k.nat_add && args.len() == 2 {
             (args[0], args[1])
@@ -639,9 +640,9 @@ impl Meta {
             return Ok(None);
         };
         // `isOffset?`'s `evalNat`: a ground `Nat` expression (`2 * 1 + 1`), not only a literal.
-        let k = crate::or_none!(u64::try_from(crate::or_none!(self.eval_nat(b))).ok());
-        let (a2, k2) = self.is_nat_offset(a)?.unwrap_or((a, 0));
-        Ok(k2.checked_add(k).map(|k| (a2, k)))
+        let k = crate::or_none!(self.eval_nat(b));
+        let (a, k2) = self.is_nat_offset(a)?.unwrap_or((a, BigUint::ZERO));
+        Ok(Some((a, k2 + k)))
     }
     /// Lean's `matchesInstance`: `e` defeq to `inst` at instances transparency, assigning no metavariable.
     fn matches_instance(&mut self, e: Expr, inst: Expr) -> R<bool> {
@@ -2736,26 +2737,27 @@ mod tests {
     }
 
     #[test]
-    fn nat_succ_offset_respects_u64_boundary() {
+    fn a_nat_succ_offset_can_exceed_u64() {
         let (mut m, n) = nat_variable();
         let succ = m.st.cnst(m.k.nat_succ, &[]);
         let near = add(&mut m, n, u64::MAX - 1);
         let last = m.st.app(succ, near);
-        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX)));
-        let overflow = m.st.app(succ, last);
-        assert_eq!(m.is_nat_offset(overflow).unwrap(), None);
-        assert_eq!(m.cleanup_nat_offset(overflow).unwrap(), overflow);
+        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX.into())));
+        let beyond = m.st.app(succ, last);
+        assert_eq!(m.is_nat_offset(beyond).unwrap(), Some((n, BigUint::from(u64::MAX) + 1u32)));
     }
 
     #[test]
-    fn nested_nat_add_offset_respects_u64_boundary() {
+    fn a_nested_nat_add_offset_can_exceed_u64() {
         let (mut m, n) = nat_variable();
         let near = add(&mut m, n, u64::MAX - 1);
         let last = add(&mut m, near, 1);
-        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX)));
-        let overflow = add(&mut m, last, 1);
-        assert_eq!(m.is_nat_offset(overflow).unwrap(), None);
-        assert_eq!(m.cleanup_nat_offset(overflow).unwrap(), overflow);
+        assert_eq!(m.is_nat_offset(last).unwrap(), Some((n, u64::MAX.into())));
+        let beyond = add(&mut m, last, 1);
+        assert_eq!(m.is_nat_offset(beyond).unwrap(), Some((n, BigUint::from(u64::MAX) + 1u32)));
+        let succ = m.cleanup_nat_offset(beyond).unwrap();
+        assert_eq!(m.is_nat_offset(succ).unwrap(), Some((n, BigUint::from(u64::MAX) + 1u32)));
+        assert!(m.st.is_const_of(m.st.app_fn(succ), m.k.nat_succ));
     }
 
     #[test]
