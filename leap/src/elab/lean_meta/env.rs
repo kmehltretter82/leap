@@ -17577,7 +17577,7 @@ fn run_program_inits<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Option<u32>>
 
 enum MainPrepared {
     Exit(u32),
-    Ready { action: Obj, arity: u32, returns_uint32: bool },
+    Ready { action: Obj, arity: usize, returns_uint32: bool },
 }
 
 fn prepare_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>) -> R<MainPrepared> {
@@ -17595,7 +17595,7 @@ fn prepare_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_
     Ok(MainPrepared::Ready { action, arity, returns_uint32 })
 }
 
-fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>) -> R<(Obj, u32, bool)> {
+fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>) -> R<(Obj, usize, bool)> {
     let value = eval_const_in(rt, env, main)?;
     if value.borrow().tag() == 0 {
         return trap(value.borrow().field(0).str().to_owned());
@@ -17607,7 +17607,7 @@ fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Na
     Ok((action, arity, returns_uint32))
 }
 
-fn execute_main<C: Core>(rt: &mut Rt<H<C>>, action: Obj, arity: u32, returns_uint32: bool, args: Ref<'_>) -> R<u32> {
+fn execute_main<C: Core>(rt: &mut Rt<H<C>>, action: Obj, arity: usize, returns_uint32: bool, args: Ref<'_>) -> R<u32> {
     let result: Obj = match arity {
         1 => rt.apply_obj(action, [Obj::scalar(0)])?,
         2 => rt.apply_obj(action, [args.to_owned(), Obj::scalar(0)])?,
