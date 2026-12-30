@@ -160,11 +160,11 @@ class Licenses(unittest.TestCase):
             tar.add(root, "leap")
         packed.seek(0)
         with tarfile.open(fileobj=packed) as tar:
-            return licenses.wrong(tar, "leap", inventory, commit)
+            return licenses.wrong(tar, "leap", "linux-x86_64", inventory, commit)
 
     def test_an_archive_has_the_texts_of_its_build_and_commit(self) -> None:
         root = self.t / "root"
-        for binary in licenses.BINARIES:
+        for binary in licenses.binaries("linux-x86_64"):
             (root / binary).parent.mkdir(parents=True, exist_ok=True)
             (root / binary).write_bytes(IM if binary == "bin/leantar" else b"ELF")
         whole = license_files(root)
@@ -193,10 +193,13 @@ class Licenses(unittest.TestCase):
         (root / "bin/leantar").unlink()
         self.assertEqual(self.wrong(root, whole, commit), ["bin/leantar"])
 
+    def test_only_linux_s_releases_have_a_claim_verifier(self) -> None:
+        self.assertEqual(set(licenses.binaries("linux-aarch64")) - set(licenses.binaries("darwin-aarch64")), {"bin/leap-claim-verifier"})
+
     def test_only_one_file_in_the_release_directory_counts(self) -> None:
         root = self.t / "root"
         whole = license_files(root)
-        for binary in licenses.BINARIES:
+        for binary in licenses.binaries("linux-x86_64"):
             (root / binary).parent.mkdir(parents=True, exist_ok=True)
             (root / binary).write_bytes(b"ELF")
         musl = "third-party/musl/COPYRIGHT"
@@ -208,7 +211,7 @@ class Licenses(unittest.TestCase):
                 change(tar)
             packed.seek(0)
             with tarfile.open(fileobj=packed) as tar:
-                return licenses.wrong(tar, "leap", whole, {})
+                return licenses.wrong(tar, "leap", "linux-x86_64", whole, {})
 
         def link(tar: tarfile.TarFile) -> None:
             member = tarfile.TarInfo("leap/LICENSE")
@@ -237,12 +240,12 @@ class Licenses(unittest.TestCase):
         """Whatever the order of its files: each step back in a compressed archive reads all before it again."""
         root = self.t / "root"
         whole = license_files(root)
-        for binary in licenses.BINARIES:
+        for binary in licenses.binaries("linux-x86_64"):
             (root / binary).parent.mkdir(parents=True, exist_ok=True)
             (root / binary).write_bytes(b"ELF")
         packed = io.BytesIO()
         with tarfile.open(fileobj=packed, mode="w") as tar:
-            for f in sorted([*whole, *licenses.BINARIES], reverse=True):
+            for f in sorted([*whole, *licenses.binaries("linux-x86_64")], reverse=True):
                 tar.add(root / f, f"leap/{f}")
         read: list[int] = []
 
@@ -253,7 +256,7 @@ class Licenses(unittest.TestCase):
         with tarfile.open(fileobj=Archive(packed.getvalue())) as tar:
             tar.getmembers()  # the publisher has looked for others already
             read.clear()
-            self.assertEqual(licenses.wrong(tar, "leap", whole, {}), [])
+            self.assertEqual(licenses.wrong(tar, "leap", "linux-x86_64", whole, {}), [])
         self.assertEqual(read, sorted(read))
         self.assertGreaterEqual(len(read), len(whole))
 

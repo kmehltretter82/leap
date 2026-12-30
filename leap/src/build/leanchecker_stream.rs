@@ -38,6 +38,9 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent};
+use claims::{Certificates, Rows, checkable, with_original_names};
+
+mod claims;
 
 // ---------------------------------------------------------------------------
 // IPC request & binary wire format constants
@@ -47,6 +50,10 @@ use super::leanchecker::{STOCK_TOOLCHAIN, kernel_threads, println_unless_silent}
 pub(super) struct DecodeRequest {
     pub(super) fresh: bool,
     pub(super) skip_import_thm_proofs: bool,
+    /// Every declaration of every module, for the check of a project with vlean claims, and not only those of imports that the targets
+    /// reach.
+    #[serde(default)]
+    pub(super) all_rows: bool,
     pub(super) targets: Vec<String>,
     pub(super) oleap_set_dir: Option<PathBuf>,
     pub(super) lean_path: Vec<PathBuf>,
@@ -3602,6 +3609,21 @@ fn run_decode_child_cone<W: Write>(
     Ok(())
 }
 
+/// The imports with a theorem that another import has too. Views take them for one by their proofs, which are not left out then.
+fn imports_with_theorems_twice(topo: &[ChildTopoNode]) -> Result<FxHashSet<usize>, String> {
+    let imports: Vec<usize> = (0..topo.len()).filter(|&i| !topo[i].is_target).collect();
+    let scanned = super::par::map(&imports, |&i| scan_import_index_child(&topo[i].name, &topo[i].source, &mut OleanBufPool::default()));
+    let mut first: FxHashMap<NameKey, usize> = FxHashMap::default();
+    let mut twice = FxHashSet::default();
+    for (&i, entries) in imports.iter().zip(scanned) {
+        for entry in entries?.into_iter().filter(|entry| entry.is_thm) {
+            let at = *first.entry(entry.name).or_insert(i);
+            if at != i { twice.extend([at, i]); }
+        }
+    }
+    Ok(twice)
+}
+
 fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) -> Result<(), String> {
     let t_disc = Instant::now();
     let mut resolver = ChildResolver::new(&req)?;
@@ -3623,13 +3645,14 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
     let n = topo.len();
     let n_imports = topo.iter().filter(|m| !m.is_target).count();
 
-    if skip_import_proofs && n_imports > 0 {
+    let twice = if skip_import_proofs && req.all_rows { imports_with_theorems_twice(&topo)? } else { FxHashSet::default() };
+    let skips_proofs = |i: usize| skip_import_proofs && !topo[i].is_target && !twice.contains(&i);
+    if skip_import_proofs && n_imports > 0 && !req.all_rows {
         run_decode_child_cone(writer, &mut topo, true, n_threads)?;
     } else if n <= 2 {
         let mut olean_pool = OleanBufPool::default();
         for (i, node) in topo.iter().enumerate() {
-            let skip_proofs = skip_import_proofs && !node.is_target;
-            let dm = decode_module_child(&node.name, &node.source, skip_proofs, &mut olean_pool)?;
+            let dm = decode_module_child(&node.name, &node.source, skips_proofs(i), &mut olean_pool)?;
             writer.write_module(i as u32, &dm).map_err(|e| format!("child pipe write: {e}"))?;
         }
     } else {
@@ -3647,6 +3670,7 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
                 let want_idx = &want_idx;
                 let cancelled = &cancelled;
                 let topo_ref = &topo;
+                let skips_proofs = &skips_proofs;
                 s.spawn(move || {
                     let mut olean_pool = OleanBufPool::default();
                     loop {
@@ -3666,8 +3690,7 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
                         break;
                     }
                     let node = &topo_ref[i];
-                    let skip_proofs = skip_import_proofs && !node.is_target;
-                    let res = decode_module_child(&node.name, &node.source, skip_proofs, &mut olean_pool);
+                    let res = decode_module_child(&node.name, &node.source, skips_proofs(i), &mut olean_pool);
                     if tx.send((i, res)).is_err() {
                         break;
                     }
@@ -5623,12 +5646,15 @@ fn kill_child(mut child: std::process::Child) {
 /// when a non-theorem sibling collision occurs). Skips empty non-cone import modules so large Mathlib
 /// closures only open/commit the small active cone, passing each active module's minimal direct active
 /// import frontier to `begin_module_artifact` so kernel views match Lean's exact import closure.
+///
+/// A request for all rows is for a project with vlean claims, and holds their theorems to what [`claims`] says. Another one ends at the first
+/// certificate, which [`Views::Certificate`] tells.
 fn replay_views_isolated(
     req: &DecodeRequest,
     verbose: bool,
     silent: bool,
     k_threads: std::num::NonZeroUsize,
-) -> Result<bool, String> {
+) -> Result<Views, String> {
     let t_total = Instant::now();
     let emit_timing = std::env::var_os("LEAP_CHECKER_TIMING").is_some();
     let (child, mut reader) = spawn_decoder_child(req)?;
@@ -5642,6 +5668,13 @@ fn replay_views_isolated(
     replay_views_isolated_from(child, reader, header, req, verbose, silent, t_total, emit_timing, k_threads)
 }
 
+/// What the check of the modules in their own views came to, when nothing is wrong.
+enum Views {
+    Checked { used_release_core: bool },
+    /// The module named has a vlean certificate, and the request was not for all rows.
+    Certificate(String),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn replay_views_isolated_from(
     child: std::process::Child,
@@ -5653,8 +5686,8 @@ fn replay_views_isolated_from(
     t_total: Instant,
     emit_timing: bool,
     k_threads: std::num::NonZeroUsize,
-) -> Result<bool, String> {
-    let mut input = Input::new(k_threads);
+) -> Result<Views, String> {
+    let mut input = Input::new(k_threads, crate::claims::enabled());
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
@@ -5664,6 +5697,11 @@ fn replay_views_isolated_from(
     let char_of_nat = input.str_name(char_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
     let quot_name = input.str_name(0, "Quot");
+
+    let certificates = Certificates::new(&mut input);
+    let mut rows = req.all_rows.then(Rows::new);
+    // A copy of a name in a view is the kernel's own doing.
+    let said = |module: &str, e: String| if req.all_rows { format!("{module}: {}", with_original_names(&e)) } else { e };
 
     let n_mods = header.mods.len();
     for (i, m) in header.mods.iter().enumerate() {
@@ -5761,6 +5799,14 @@ fn replay_views_isolated_from(
         }
         active_mods += 1;
 
+        match &mut rows {
+            Some(rows) => rows.record(idx as u32, &pm, &k_names, &certificates),
+            None => if !certificates.of(&pm, &k_names).is_empty() {
+                kill_child(child);
+                checkable(&m.name, std::env::consts::OS)?;
+                return Ok(Views::Certificate(m.name.clone()));
+            }
+        }
         compute_pipe_used_consts(&mut pm, &k_names, &owners, Some(&trans_imports[idx]));
         if let Some(t) = t_r {
             timings.read_and_deps += t.elapsed();
@@ -5839,7 +5885,7 @@ fn replay_views_isolated_from(
             if m.is_target {
                 eprintln!("leanchecker found a problem in {}", m.name);
             }
-            return Err(e);
+            return Err(said(&m.name, e));
         }
 
         let t_fl = emit_timing.then(Instant::now);
@@ -5860,6 +5906,15 @@ fn replay_views_isolated_from(
             if m.is_target {
                 eprintln!("leanchecker found a problem in {}", m.name);
             }
+            return Err(said(&m.name, e));
+        }
+
+        // While the names are there.
+        if idx + 1 == n_mods
+            && let Some(rows) = &rows
+            && let Err(e) = rows.refuse_unlike_files(&mut input, &header, &trans_imports)
+        {
+            kill_child(child);
             return Err(e);
         }
 
@@ -5932,7 +5987,7 @@ fn replay_views_isolated_from(
         );
     }
 
-    Ok(header.used_release_core)
+    Ok(Views::Checked { used_release_core: header.used_release_core })
 }
 
 /// Result of `run_isolated_check_for_lake_check` (`leap check` / `lake check` over `.oleap` / `.olean`).
@@ -5944,6 +5999,19 @@ pub(super) struct AxiomCheckResult {
     pub(super) illegal_axioms: Vec<(String, String)>,
     /// `Some(msg)` if the kernel rejected the environment (only meaningful when `illegal_axioms.is_empty()`).
     pub(super) kernel_error: Option<String>,
+    /// A module with a vlean certificate. With `--fresh` everything is checked, but not yet each module in its own view
+    /// ([`check_views_with_claims`]). Without it nothing is.
+    certificate: Option<String>,
+}
+
+impl AxiomCheckResult {
+    fn of_views(views: Views) -> Self {
+        let (used_release_core, certificate) = match views {
+            Views::Checked { used_release_core } => (used_release_core, None),
+            Views::Certificate(module) => (false, Some(module)),
+        };
+        AxiomCheckResult { used_release_core, used_axioms: Vec::new(), illegal_axioms: Vec::new(), kernel_error: None, certificate }
+    }
 }
 
 /// Exact Lean 4 `Name.cmp` (`Lean/Data/Name.lean:67-80`): `anonymous < num < str`, comparing prefixes first
@@ -6120,7 +6188,22 @@ pub(super) fn run_isolated_check(
     if let Some(err) = res.kernel_error {
         return Err(err);
     }
-    Ok(res.used_release_core)
+    match res.certificate {
+        Some(module) => check_views_with_claims(req, &module, verbose, silent),
+        None => Ok(res.used_release_core),
+    }
+}
+
+/// Check a project whose module `module` has a vlean certificate, each module in its own view and with all that it declares
+/// ([`claims`]). A merged environment can have other declarations under the names below a claim's statement than its module sees.
+fn check_views_with_claims(req: &DecodeRequest, module: &str, verbose: bool, silent: bool) -> Result<bool, String> {
+    eprintln!("leanchecker: Found a vlean certificate in {module}. Checking each module against its own imports.");
+    leap_sys::allocator::collect(true);
+    let req = DecodeRequest { all_rows: true, decode_threads: None, ..req.clone() };
+    match replay_views_isolated(&req, verbose, silent, kernel_threads())? {
+        Views::Checked { used_release_core } => Ok(used_release_core),
+        Views::Certificate(_) => unreachable!("a check of all rows goes on"),
+    }
 }
 
 /// Parallel sharding for multi-target default-mode runs (e.g. `leanchecker Init`, `leanchecker Std`,
@@ -6212,6 +6295,8 @@ fn run_isolated_check_sharded(
     let failed = AtomicBool::new(false);
     let first_err: Mutex<Option<String>> = Mutex::new(None);
     let used_core = AtomicBool::new(false);
+    // The rest is checked at once with it.
+    let certificate: Mutex<Option<String>> = Mutex::new(None);
 
     std::thread::scope(|s| {
         for _ in 0..n_workers {
@@ -6219,6 +6304,7 @@ fn run_isolated_check_sharded(
             let failed = &failed;
             let first_err = &first_err;
             let used_core = &used_core;
+            let certificate = &certificate;
             s.spawn(move || {
                 loop {
                     if failed.load(Ordering::Acquire) {
@@ -6242,6 +6328,11 @@ fn run_isolated_check_sharded(
                                 if g.is_none() {
                                     *g = Some(err);
                                 }
+                                return;
+                            }
+                            if let Some(module) = res.certificate {
+                                failed.store(true, Ordering::Release);
+                                certificate.lock().unwrap().get_or_insert(module);
                                 return;
                             }
                             if res.used_release_core {
@@ -6268,6 +6359,9 @@ fn run_isolated_check_sharded(
     if let Some(e) = first_err.into_inner().unwrap() {
         return Err(e);
     }
+    if let Some(module) = certificate.into_inner().unwrap() {
+        return check_views_with_claims(req, &module, verbose, silent);
+    }
     if emit_timing {
         let parent_rss_mib = current_vm_hwm_kib() as f64 / 1024.0;
         eprintln!(
@@ -6287,7 +6381,14 @@ pub(super) fn run_isolated_check_for_lake_check(
     if !req.fresh || req.skip_import_thm_proofs {
         return Err("leap check requires fresh mode with all theorem proofs checked".into());
     }
-    run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())
+    let mut res = run_isolated_check_inner(req, false, true, Some(allowed_axioms), kernel_threads())?;
+    if res.illegal_axioms.is_empty()
+        && res.kernel_error.is_none()
+        && let Some(module) = &res.certificate
+    {
+        res.kernel_error = check_views_with_claims(req, module, false, true).err();
+    }
+    Ok(res)
 }
 
 fn intern_dotted_kname(input: &mut Input, dotted: &str) -> kt::Name {
@@ -6326,7 +6427,7 @@ fn run_isolated_check_inner(
     // Module-system targets use exact per-module views directly (reusing the already-spawned
     // decoder child) so hidden definitions and `import all` visibility are checked in one pass.
     if allowed_axioms_opt.is_none() && any_module_target {
-        let used_core = replay_views_isolated_from(
+        return Ok(AxiomCheckResult::of_views(replay_views_isolated_from(
             child,
             reader,
             header,
@@ -6336,13 +6437,7 @@ fn run_isolated_check_inner(
             t_total,
             emit_timing,
             k_threads,
-        )?;
-        return Ok(AxiomCheckResult {
-            used_release_core: used_core,
-            used_axioms: Vec::new(),
-            illegal_axioms: Vec::new(),
-            kernel_error: None,
-        });
+        )?));
     }
 
     let mut mod_trans_imports: Vec<ModBitSet> = Vec::new();
@@ -6358,7 +6453,7 @@ fn run_isolated_check_inner(
         }
     }
 
-    let mut input = Input::new(k_threads);
+    let mut input = Input::new(k_threads, crate::claims::enabled());
     let mut k_names: Vec<kt::Name> = vec![0];
     let mut k_levels: Vec<kt::Level> = vec![input.level(KUniv::Zero)];
 
@@ -6367,6 +6462,9 @@ fn run_isolated_check_inner(
     let char_n = input.str_name(0, "Char");
     let char_of_nat = input.str_name(char_n, "ofNat");
     let eq_name = input.str_name(0, "Eq");
+
+    let certificates = Certificates::new(&mut input);
+    let mut certificate: Option<String> = None;
 
     let allowed_axiom_knames: FxHashSet<kt::Name> = allowed_axioms_opt
         .map(|list| list.iter().map(|s| intern_dotted_kname(&mut input, s)).collect())
@@ -6405,6 +6503,17 @@ fn run_isolated_check_inner(
                 return Err(e);
             }
         };
+        if certificate.is_none() && !certificates.of(&pm, &k_names).is_empty() {
+            certificate = Some(m.name.clone());
+            if let Err(e) = checkable(&m.name, std::env::consts::OS) {
+                kill_child(child);
+                return Err(e);
+            }
+            if !req.fresh {
+                kill_child(child);
+                return Ok(AxiomCheckResult::of_views(Views::Certificate(m.name.clone())));
+            }
+        }
         if allowed_axioms_opt.is_some() {
             record_module_used_axioms(
                 &pm,
@@ -6515,13 +6624,7 @@ fn run_isolated_check_inner(
         if req.fresh {
             return Err("fresh replay encountered conflicting non-theorem declarations across modules".into());
         }
-        let used_core = replay_views_isolated(req, verbose, silent, k_threads)?;
-        return Ok(AxiomCheckResult {
-            used_release_core: used_core,
-            used_axioms: Vec::new(),
-            illegal_axioms: Vec::new(),
-            kernel_error: None,
-        });
+        return Ok(AxiomCheckResult::of_views(replay_views_isolated(req, verbose, silent, k_threads)?));
     }
 
     let (discover_ms, decode_ms, child_rss_kib) =
@@ -6562,6 +6665,7 @@ fn run_isolated_check_inner(
                 used_axioms,
                 illegal_axioms,
                 kernel_error: None,
+                certificate,
             });
         }
         if let Some(err) = deferred_kernel_err {
@@ -6570,6 +6674,7 @@ fn run_isolated_check_inner(
                 used_axioms,
                 illegal_axioms,
                 kernel_error: Some(err),
+                certificate,
             });
         }
     }
@@ -6592,6 +6697,7 @@ fn run_isolated_check_inner(
                 used_axioms,
                 illegal_axioms,
                 kernel_error: Some(e),
+                certificate,
             });
         }
         if !req.fresh && let Some(t) = req.targets.first() {
@@ -6609,6 +6715,7 @@ fn run_isolated_check_inner(
                 used_axioms,
                 illegal_axioms,
                 kernel_error: Some(e),
+                certificate,
             });
         }
         if !req.fresh && let Some(t) = req.targets.first() {
@@ -6643,6 +6750,7 @@ fn run_isolated_check_inner(
         used_axioms,
         illegal_axioms,
         kernel_error: None,
+        certificate,
     })
 }
 
@@ -6727,7 +6835,7 @@ mod tests {
 
         // Disallowed (`--fresh` or target module): omitted proof must be refused.
         let one = std::num::NonZeroUsize::new(1).unwrap();
-        let mut input = Input::new(one);
+        let mut input = Input::new(one, true);
         let mut k_names = vec![0u32];
         let mut k_levels = vec![input.level(KUniv::Zero)];
         let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, false) {
@@ -6737,7 +6845,7 @@ mod tests {
         assert!(err.contains("omit a required theorem proof"), "{err}");
 
         // Allowed (default-mode non-target import): omitted proof is accepted.
-        let mut input2 = Input::new(one);
+        let mut input2 = Input::new(one, true);
         let mut k_names2 = vec![0u32];
         let mut k_levels2 = vec![input2.level(KUniv::Zero)];
         match WireReader::new(&bytes[..]).next_module(&mut input2, &mut k_names2, &mut k_levels2, 0, true) {
@@ -6816,7 +6924,7 @@ mod tests {
             };
             let mut bytes = Vec::new();
             WireWriter::new(&mut bytes).write_module(0, &dm).unwrap();
-            let mut input = Input::new(one);
+            let mut input = Input::new(one, true);
             let mut k_names = vec![0u32];
             let mut k_levels = vec![input.level(KUniv::Zero)];
             let err = match WireReader::new(&bytes[..]).next_module(&mut input, &mut k_names, &mut k_levels, 0, true) {

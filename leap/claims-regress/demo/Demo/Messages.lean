@@ -17,6 +17,7 @@ run_meta
   say .otherName
   say (.noVerifier "/opt/leap/bin/leap-claim-verifier")
   say (.failed "leap-claim-verifier: no answer after 30 s")
+  say (.otherSystem "leap cannot check claims on macOS yet")
 /-! How names are written for vlean. -/
 #guard spelling? `A.b' == some "A.b'"
 #guard spelling? (.str (.num (.str (.str .anonymous "a.b") "1") 2) "") == some "«a.b».«1».2.«»"

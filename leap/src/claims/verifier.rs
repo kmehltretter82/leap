@@ -61,6 +61,13 @@ pub enum Failure {
     Failed(String),
 }
 
+/// Why no claim can be checked on the system `os` ([`std::env::consts::OS`]), if that is so. The verifier runs only confined, with what
+/// Linux has for that.
+pub fn unsupported(os: &str) -> Option<String> {
+    let name = match os { "linux" => return None, "macos" => "macOS", other => other };
+    Some(format!("leap cannot check claims on {name} yet"))
+}
+
 /// Check the proof in `claim`, unless `cancelled` says meanwhile that nobody wants the answer.
 pub fn check(claim: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Arc<Answer>, Failure> {
     let key = blake3::hash(claim);
@@ -148,6 +155,13 @@ mod tests {
             assert!(since.elapsed() < Duration::from_secs(20));
             std::fs::remove_file(program).unwrap();
         }
+    }
+
+    #[test]
+    fn claims_are_checked_on_linux_alone() {
+        assert_eq!(unsupported("linux"), None);
+        assert_eq!(unsupported("macos").as_deref(), Some("leap cannot check claims on macOS yet"));
+        assert!(unsupported("freebsd").is_some());
     }
 
     #[test]

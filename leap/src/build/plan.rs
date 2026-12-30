@@ -2102,7 +2102,7 @@ pub(crate) mod brought {
             roots: lib.roots.clone(), globs: lib.globs.clone(),
             settings: RawValue::from_string("[]".into()).expect("JSON"), lean_args: Vec::new(), weak_lean_args: Vec::new(), server_options: None,
             precompile: false, precompile_imports: false, allow_non_modules: false, requires_module_system: false,
-            has_natives: false, elab_only_default: false, native: None,
+            has_natives: false, plugins: Vec::new(), elab_only_default: false, native: None,
         }
     }
 
@@ -2612,6 +2612,7 @@ enum ModRef {
 fn plugin_module<'a>(
     plugin: &'a PluginMeta,
     meta: &WorkspaceMeta,
+    libs: &Libs<'_>,
     cwd: &Path,
     seed_idx: &rustc_hash::FxHashMap<&str, usize>,
     find_ws_lib: &mut dyn FnMut(&str) -> Option<usize>,
@@ -2621,7 +2622,7 @@ fn plugin_module<'a>(
         return Err("a Lean library without a module of the library's name, whose initializer Lean would run".into());
     };
     // A plan has one module of a name.
-    let of_lib = find_ws_lib(name).map(|i| mod_to_file_path(&meta.libs[i].src_dir, name, "lean"));
+    let of_lib = find_ws_lib(name).map(|i| mod_to_file_path(&libs[i].src_dir, name, "lean"));
     let of_seed = seed_idx.get(name.as_str()).map(|&i| meta.seed_modules[i].file.clone());
     let own = clean_lexical_path(cwd, file);
     if of_lib.is_none() || of_lib.into_iter().chain(of_seed).any(|other| clean_lexical_path(cwd, &other) != own) {
@@ -2841,9 +2842,9 @@ fn resolve_from_meta_with_kept(
             if let Scanned::Ok { ref imports, .. } = res {
                 let plugins = match seed_idx.get(name.as_str()) {
                     Some(&i) => &meta.seed_modules[i].plugins[..],
-                    None => find_ws_lib(&name).map_or(&[][..], |i| &meta.libs[i].plugins),
+                    None => find_ws_lib(&name).map_or(&[][..], |i| &libs[i].plugins),
                 };
-                let plugins: Vec<&String> = plugins.iter().filter_map(|p| plugin_module(p, &meta, cwd, &seed_idx, &mut find_ws_lib).ok()).collect();
+                let plugins: Vec<&String> = plugins.iter().filter_map(|p| plugin_module(p, &meta, &libs, cwd, &seed_idx, &mut find_ws_lib).ok()).collect();
                 for module in imports.iter().map(|i| &i.module).chain(plugins) {
                     if !discovered.contains(module)
                         && let Some(lib_i) = find_ws_lib(module)
@@ -3022,10 +3023,10 @@ fn resolve_from_meta_with_kept(
         }
         let mut loaded = Vec::new();
         for p in plugins {
-            match plugin_module(p, meta, cwd, seed_idx, find_ws_lib) {
+            match plugin_module(p, meta, libs, cwd, seed_idx, find_ws_lib) {
                 Ok(module) => loaded.push(module.clone()),
                 Err(why) => {
-                    let library = match mref { ModRef::Seed(i) => &meta.seed_modules[i].lib_name, ModRef::Lib(i) => &meta.libs[i].name };
+                    let library = match mref { ModRef::Seed(i) => &meta.seed_modules[i].lib_name, ModRef::Lib(i) => &libs[i].name };
                     let warning = format!("warning: {library}: leap can't load the plugin `{}`, {why}; the library is built without it", p.name);
                     // Once for the library, at the first of its modules.
                     if !rows.iter().any(|m| m.warnings.contains(&warning)) { warnings.push(warning); }
@@ -3034,7 +3035,7 @@ fn resolve_from_meta_with_kept(
         }
         let plugins = loaded;
         for root in &plugins {
-            visit(root, false, meta, parsed_libs, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
+            visit(root, false, meta, libs, parsed_libs, cwd, seed_idx, find_ws_lib, scanned, visiting, done, rows, row_natives)?;
         }
         visiting.remove(name);
         done.insert(name.to_owned());

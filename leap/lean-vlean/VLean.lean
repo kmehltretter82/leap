@@ -88,6 +88,8 @@ inductive Problem where
   | noVerifier (place : String)
   /-- The verifier gave no answer, or leap-kernel says no where it says yes. -/
   | failed (detail : String)
+  /-- leap checks no claims on this system, for the reason `why`. -/
+  | otherSystem (why : String)
   /-- The hidden proof rests on these axioms, besides the standard ones. -/
   | axioms (others : Array String)
   /-- The claim has another statement for the theorem's name. -/
@@ -281,6 +283,7 @@ def Problem.message (sig : Signature) (path : String) (problem : Problem) : Mess
   | .noVerifier _ => m!"leap could not verify the claim {claim}: its verifier is missing. If leap was updated \
       while this editor was open, restart the editor. Otherwise install leap again."
   | .failed _ => m!"leap could not verify the claim {claim}. `set_option trace.vlean true` before the theorem shows why."
+  | .otherSystem why => m!"{why}, so {claim} cannot stand for a proof here."
 
 /-- The hover of a claim's path: what the claim shows. -/
 private def addClaimInfo (path : TSyntax `str) (sig : Signature) (claim : Claim) (used : Opening) (axioms : Array Name) :

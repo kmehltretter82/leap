@@ -98,6 +98,7 @@ info: Demo/Messages.lean:6:0: `main.vclaim` is not a claim, although it is calle
 info: Demo/Messages.lean:6:0: `main.vclaim` is not a claim. Give the claim for `Sample.main` here, a small file whose name ends in `.vclaim`.
 info: Demo/Messages.lean:6:0: leap could not verify the claim `main.vclaim`: its verifier is missing. If leap was updated while this editor was open, restart the editor. Otherwise install leap again.
 info: Demo/Messages.lean:6:0: leap could not verify the claim `main.vclaim`. `set_option trace.vlean true` before the theorem shows why.
+info: Demo/Messages.lean:6:0: leap cannot check claims on macOS yet, so `main.vclaim` cannot stand for a proof here.
 == Demo/Ordinary.lean
 info: Demo/Ordinary.lean:5:0: 'same' depends on axioms: [VLean.sound]
 info: Demo/Ordinary.lean:6:0: 'same_by' depends on axioms: [VLean.sound]

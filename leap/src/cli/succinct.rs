@@ -184,9 +184,19 @@ pub(super) fn command(args: &[String], mut opts: CliOptions) -> i32 {
     let given = std::path::absolute(&output).unwrap_or(output);
     let output = Output { path: resolved(&given).unwrap_or_else(|| fail_usage(&format!("{shown}: too many links"))), given, shown };
     let args = Arguments { theorems, modules, files, excluded, output, is_dry };
+    if let Some(refusal) = refused_on(std::env::consts::OS) { return report(Err(refusal), is_json); }
     let ws = workspace_at(&opts.workspace_dir().0);
     if let Err(refusal) = is_kept(&ws, &args.output) { fail_usage(&refusal.message); }
-    let done = if verb == "prove" { prove(&ws, &args, &opts) } else { open(&ws, &args) };
+    report(if verb == "prove" { prove(&ws, &args, &opts) } else { open(&ws, &args) }, is_json)
+}
+
+/// The refusal of the command on the system `os` ([`std::env::consts::OS`]), where its claims could not be checked.
+fn refused_on(os: &str) -> Option<Refusal> {
+    crate::claims::verifier::unsupported(os).map(|why| Refusal { code: "system", message: format!("{why}, so `leap succinct` makes none there."), names: Vec::new() })
+}
+
+/// Tell what the command came to: the exit status.
+fn report(done: Result<Report, Refusal>, is_json: bool) -> i32 {
     let status = if done.is_ok() { 0 } else { 1 };
     match done {
         Ok(report) if is_json => println!("{}", report.json()),
@@ -515,4 +525,16 @@ fn open(ws: &Workspace, args: &Arguments) -> Result<Report, Refusal> {
     notes.push("The proof is verified. `leap build` compares the statements with the sources.".into());
     Ok(Report { files: Vec::new(), theorems: Vec::new(), unused: Vec::new(), counts: None, written: Some(written(&claim, old.is_none())),
         output: args.output.clone(), seconds: since.elapsed().as_secs_f64(), notes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_says_at_once_where_claims_are_not_checked() {
+        assert!(refused_on("linux").is_none());
+        let refusal = refused_on("macos").expect("a refusal");
+        assert_eq!((refusal.code, &*refusal.message), ("system", "leap cannot check claims on macOS yet, so `leap succinct` makes none there."));
+    }
 }

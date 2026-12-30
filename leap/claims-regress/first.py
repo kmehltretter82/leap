@@ -22,7 +22,7 @@ class Project:
         self.dir, home = out / case / 'p', out / case / 'home'
         home.mkdir(parents=True)
         self.env = {**os.environ, 'HOME': str(home), 'ELAN_HOME': real}
-        for path, text in {'lakefile.lean' if lakefile == LEAN else 'lakefile.toml': lakefile, 'lean-toolchain': 'leanprover/lean4:v4.36.0\n', **files}.items():
+        for path, text in {'lakefile.lean' if lakefile == LEAN else 'lakefile.toml': lakefile, 'lean-toolchain': 'leanprover/lean4:v4.37.0\n', **files}.items():
             (self.dir / path).parent.mkdir(parents=True, exist_ok=True)
             (self.dir / path).write_text(text)
         for folder in [self.dir, self.dir / 'P']: folder.mkdir(exist_ok=True); shutil.copy(claim, folder / 'double_even.vclaim')

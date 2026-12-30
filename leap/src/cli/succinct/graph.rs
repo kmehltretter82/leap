@@ -1,7 +1,7 @@
 //! What the selected theorems rest on, in the environment that the build made.
 use super::source::{File, Selection, waiting};
 use super::{Refusal, Workspace};
-use crate::build::export::{Env, Options, export_names, with_env};
+use crate::build::export::{Decl, Env, Options, export_names, with_env};
 use crate::elab::decl_places::FullName;
 use crate::env::Kind;
 use crate::name::Name;
@@ -101,14 +101,11 @@ impl Reached {
         self.from.insert(root, None);
         let mut queue = std::collections::VecDeque::from([root]);
         while let Some(n) = queue.pop_front() {
-            let Some(c) = env.find(n) else { return Err(format!("{} is not in the environment", env.st.names.display(n))) };
+            let Some(Decl { c, module, values, .. }) = env.find(n) else { return Err(format!("{} is not in the environment", env.st.names.display(n))) };
             if matches!(c.kind, Kind::Axiom) && !standard.contains(&n) { self.axioms.push(n); }
-            if let Kind::Thm { value, .. } = &c.kind {
-                let sound = env.st.names.of("VLean.sound");
-                if let Some((name, claim)) = crate::claims::certificate(&env.st, value.expect_ready(), sound) {
-                    if !self.claims.iter().any(|(known, text)| known == name && text == claim) { self.claims.push((name.to_owned(), claim.to_owned())); }
-                    self.claimed.insert(n);
-                }
+            if matches!(c.kind, Kind::Thm { .. }) && let Some(certificate) = env.certificate(module, values[0]) {
+                if !self.claims.contains(&certificate) { self.claims.push(certificate); }
+                self.claimed.insert(n);
             }
             for used in uses(env, n, self.claimed.contains(&n)) {
                 if let std::collections::hash_map::Entry::Vacant(slot) = self.from.entry(used) {
@@ -130,11 +127,11 @@ impl Reached {
 
 /// The constants that the declaration `n` names, without its value when `of_type_alone`.
 fn uses(env: &mut Env, n: Name, of_type_alone: bool) -> Vec<Name> {
-    let Some(c) = env.find(n) else { return Vec::new() };
-    let mut used = env.used_constants(c.ty);
+    let Some(Decl { c, module, ty, values }) = env.find(n) else { return Vec::new() };
+    let mut used = env.used_constants(module, ty);
     match &c.kind {
-        Kind::Thm { value, .. } if !of_type_alone => used.extend(env.used_constants(value.expect_ready())),
-        Kind::Def { value, .. } | Kind::Opaque { value, .. } => used.extend(env.used_constants(*value)),
+        Kind::Thm { .. } if !of_type_alone => used.extend(env.used_constants(module, values[0])),
+        Kind::Def { .. } | Kind::Opaque { .. } => used.extend(env.used_constants(module, values[0])),
         Kind::Induct { all, ctors, .. } => { used.extend(all); used.extend(ctors); }
         Kind::Ctor { induct, .. } => used.push(*induct),
         Kind::Rec { all, .. } => used.extend(all),

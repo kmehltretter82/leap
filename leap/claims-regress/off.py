@@ -32,7 +32,7 @@ class Case:
         for path, text in FILES.items():
             (self.dir / path).parent.mkdir(parents=True, exist_ok=True)
             (self.dir / path).write_text(text)
-        for project in 'dep', 'claims', 'free': (self.dir / project / 'lean-toolchain').write_text('leanprover/lean4:v4.36.0\n')
+        for project in 'dep', 'claims', 'free': (self.dir / project / 'lean-toolchain').write_text('leanprover/lean4:v4.37.0\n')
         for folder in 'claims', 'claims/P': shutil.copy(claim, self.dir / folder / 'double_even.vclaim')
 
     def run(self, wants, project, *args):
@@ -109,7 +109,7 @@ def named_as_a_library(c):
     def project(name, value):
         for path, text in {'lakefile.toml': 'name = "example"\ndefaultTargets = ["P"]\n\n[[lean_lib]]\nname = "P"\nglobs = ["P", "P.+"]\n', 'P.lean': f'def result := {value}\n',
                 'P/Claim.lean': 'import VLean\n', 'P/quoted-name.lean': f'def quoted := {value}\n',
-                'Loose.lean': 'import P\nimport P.«quoted-name»\n#eval result + quoted\n' + READ, 'Bad.lean': 'import P.Claim\n', 'lean-toolchain': 'leanprover/lean4:v4.36.0\n'}.items():
+                'Loose.lean': 'import P\nimport P.«quoted-name»\n#eval result + quoted\n' + READ, 'Bad.lean': 'import P.Claim\n', 'lean-toolchain': 'leanprover/lean4:v4.37.0\n'}.items():
             (c.dir / name / path).parent.mkdir(parents=True, exist_ok=True)
             (c.dir / name / path).write_text(text)
         return name

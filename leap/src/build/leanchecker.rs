@@ -54,6 +54,7 @@ Usage:
 Options:
   --fresh          Replay the module and all transitive imports into a fresh kernel environment
   --from-export    Verify a Lean 4 NDJSON export file
+  --no-vlean       Refuse the axiom that theorems proved by vlean claims rely on
   -v, --verbose    Print each module replayed and each import checked
   --silent         Suppress informational stdout messages
   -h, --help       Show this help text
@@ -70,6 +71,7 @@ pub fn main(args: &[String]) -> i32 {
         println!("{HELP}");
         return 0;
     }
+    if args.iter().any(|a| a == "--no-vlean") { leap_sys::process::set_env_var(crate::claims::OFF, "1"); }
     eprintln!("leanchecker: using leap's kernel");
     let res = std::panic::catch_unwind(|| run(args));
     match res {
@@ -1264,6 +1266,7 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
         let req = super::leanchecker_stream::DecodeRequest {
             fresh: true,
             skip_import_thm_proofs: false,
+            all_rows: false,
             targets: vec![m.clone()],
             oleap_set_dir: if use_oleap_set { set_dir } else { None },
             lean_path: sp,
@@ -1286,6 +1289,7 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
     let req = super::leanchecker_stream::DecodeRequest {
         fresh: false,
         skip_import_thm_proofs: true,
+        all_rows: false,
         targets: target_modules,
         oleap_set_dir: if use_oleap_set { set_dir } else { None },
         lean_path: sp,
@@ -1752,7 +1756,7 @@ fn check_export(args: &[String], silent: bool) -> Result<i32, String> {
         .map(|(_, c)| c.clone())
         .collect();
 
-    let mut input = Input::new(kernel_threads());
+    let mut input = Input::new(kernel_threads(), crate::claims::enabled());
     let mut to = ToKernel::new();
     if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
         println_unless_silent(&format!("Lean default kernel rejects the solution: {e}"), silent);
@@ -1946,7 +1950,7 @@ fn check_export_reader_for_lake_check<R: BufRead>(
         .map(|(_, c)| c.clone())
         .collect();
 
-    let mut input = Input::new(kernel_threads());
+    let mut input = Input::new(kernel_threads(), crate::claims::enabled());
     let mut to = ToKernel::new();
     if let Err(e) = replay_consts(&mut st, &mut input, &mut to, &replay_list, false) {
         return Ok(ExportAxiomCheckResult {
@@ -2055,7 +2059,7 @@ mod tests {
         let mut st = Store::empty();
         let cs = parse_export_reader(&mut st, good.as_bytes()).unwrap();
         let list: Vec<Const> = cs.into_values().collect();
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new(NonZeroUsize::MIN, true);
         let mut to = ToKernel::new();
         replay_consts(&mut st, &mut input, &mut to, &list, true).expect("good proof");
 
@@ -2071,7 +2075,7 @@ mod tests {
         let mut st2 = Store::empty();
         let cs2 = parse_export_reader(&mut st2, bad.as_bytes()).unwrap();
         let list2: Vec<Const> = cs2.into_values().collect();
-        let mut input2 = Input::new(NonZeroUsize::MIN);
+        let mut input2 = Input::new(NonZeroUsize::MIN, true);
         let mut to2 = ToKernel::new();
         assert!(replay_consts(&mut st2, &mut input2, &mut to2, &list2, true).is_err());
     }
@@ -2127,7 +2131,7 @@ mod tests {
                 unsafe_: false,
             },
         ];
-        let mut inp = Input::new(NonZeroUsize::MIN);
+        let mut inp = Input::new(NonZeroUsize::MIN, true);
         let mut to = ToKernel::new();
         let err = replay_consts(&mut st3, &mut inp, &mut to, &consts, true).unwrap_err();
         assert!(err.contains("not listed in its own `all`"), "unexpected error: {err}");

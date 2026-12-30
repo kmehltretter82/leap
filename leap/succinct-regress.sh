@@ -13,11 +13,11 @@ cp "$here"/claims-regress/demo/Demo/several*.vclaim "$out/demo/Demo/"
 real=$HOME; export HOME=$out/home
 mkdir -p "$HOME/.cache/leap/succinct"
 for entry in "$real"/.elan "$real"/.cache/leap/*; do [ "${entry##*/}" = succinct ] || ln -s "$entry" "$HOME/${entry#"$real"/}"; done
-tools=$(cd "$real"/.cache/leap/succinct/v4.36.0 && pwd -P)
-mkdir "$HOME/.cache/leap/succinct/v4.36.0"
-ln -s "$tools/Mathlib.vlean" "$HOME/.cache/leap/succinct/v4.36.0/"
-[ ! -d "$tools/cache" ] || ln -s "$tools/cache" "$HOME/.cache/leap/succinct/v4.36.0/"
-cat > "$HOME/.cache/leap/succinct/v4.36.0/vlean" <<SH
+tools=$(cd "$real"/.cache/leap/succinct/v4.37.0 && pwd -P)
+mkdir "$HOME/.cache/leap/succinct/v4.37.0"
+ln -s "$tools/Mathlib.vlean" "$HOME/.cache/leap/succinct/v4.37.0/"
+[ ! -d "$tools/cache" ] || ln -s "$tools/cache" "$HOME/.cache/leap/succinct/v4.37.0/"
+cat > "$HOME/.cache/leap/succinct/v4.37.0/vlean" <<SH
 #!/bin/bash
 echo "\$*" >> "$out/calls"
 case "\$WRONG \$2" in
@@ -30,7 +30,7 @@ case "\$WRONG \$2" in
 esac
 exec "$tools/vlean" "\$@"
 SH
-chmod +x "$HOME/.cache/leap/succinct/v4.36.0/vlean"
+chmod +x "$HOME/.cache/leap/succinct/v4.37.0/vlean"
 export WRONG=
 cd "$out/demo"
 fail() { echo "FAILED: $*" >&2; exit 1; }

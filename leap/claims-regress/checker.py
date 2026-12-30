@@ -5,7 +5,7 @@ import os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 here, leap, claim, out = Path(__file__).parent, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3])
-stock = Path(os.environ.get('ELAN_HOME') or Path.home() / '.elan') / 'toolchains/leanprover--lean4---v4.36.0'
+stock = Path(os.environ.get('ELAN_HOME') or Path.home() / '.elan') / 'toolchains/leanprover--lean4---v4.37.0'
 (out / 'VLean').mkdir(parents=True)
 out = out.resolve()
 env = {**os.environ, 'LEAN_PATH': f'{out}:{stock}/lib/lean'}

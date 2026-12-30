@@ -37,6 +37,7 @@ lean_rt::prim! {
     /// `VLean.openClaim (path : @& String) (cancel : @& Option IO.CancelToken) : BaseIO (Except Problem Claim)`
     fn open_claim[C: Core](rt: H<C>, path: Ref, cancel: Ref, _w: Erased) -> Obj {
         let path = path.downcast::<Str>().map_err(Trap)?.as_str();
+        if let Some(why) = verifier::unsupported(std::env::consts::OS) { return Ok(Obj::ctor(0, [Problem::OtherSystem.with([text(&why)])], 0)); }
         // A cached build of the module serves every checkout of it, each of which has to read its own claim.
         if Path::new(path).is_absolute() { return Ok(Obj::ctor(0, [Problem::Absolute.alone()], 0)); }
         // The path of the source file is no input of the module's result, as it is for Lean code that asks for it.
@@ -141,7 +142,7 @@ lean_rt::prim! {
 /// The constructors of `VLean.Problem` that leap makes, in its order, after the first, which Lean makes.
 #[derive(Clone, Copy)]
 #[repr(u8)]
-enum Problem { Absolute = 1, Missing, Unreadable, Pointer, NotAClaim, OtherKind, OtherFormat, OtherVersion, Damaged, Conditional, Unproven, NoVerifier, Failed }
+enum Problem { Absolute = 1, Missing, Unreadable, Pointer, NotAClaim, OtherKind, OtherFormat, OtherVersion, Damaged, Conditional, Unproven, NoVerifier, Failed, OtherSystem }
 
 /// The constructors of `VLean.Reply`, in its order.
 #[derive(Clone, Copy)]

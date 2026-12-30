@@ -161,7 +161,7 @@ class Publish(unittest.TestCase):
         meta = json.dumps(meta_obj)
         for f in (d / "metadata.json", d / name / "metadata.json"):
             f.write_text(meta)
-        binaries = {b: f"{b} {lean} {platform}".encode() for b in ("leap-elab", "leap-launch", "leap-unpack", "leap-claim-verifier")}
+        binaries = {b: f"{b} {lean} {platform}".encode() for b in ("leap-elab", "leap-launch", "leap-unpack", *([] if platform.startswith("darwin-") else ["leap-claim-verifier"]))}
         for binary, content in binaries.items():
             (d / name / "bin" / binary).write_bytes(content)
             (d / name / "bin" / binary).chmod(0o755)

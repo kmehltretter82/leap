@@ -144,6 +144,8 @@ fn plan(ws: &Workspace, targets: &[String], cfg: BuildCfg) -> Result<Option<Plan
         Ok(plan) => Ok(Some(plan)),
         Err(PlanError::UnknownTarget) => Ok(None),
         Err(PlanError::Failed(output)) => refuse("build", format!("the project's configuration does not load:\n{}", format_resolver_output(&output).trim_end())),
+        // Lake has said why already when there is no output.
+        Err(PlanError::Update(output)) => refuse("build", format!("the project's dependencies could not be fetched. {}", format_resolver_output(&output).trim_end()).trim_end()),
     }
 }
 
