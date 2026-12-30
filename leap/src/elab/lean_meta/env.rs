@@ -801,6 +801,7 @@ struct Version {
     index: usize,
     dead: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
     _scope: Option<realize::Root>,
+    _world_pin: Option<std::rc::Rc<()>>,
 }
 
 impl lean_rt::containers::ExternalKind for Version {
@@ -1740,7 +1741,7 @@ pub struct Exts {
     /// The `ModuleData` objects Lean code gets for artifact images ([`artifact_module_data`]): each view's image, level
     /// and fields made so far, and the object of each image and level.
     module_data_views: Vec<ModuleDataView>,
-    module_data_objects: FxHashMap<(usize, bool), Ref<'static>>,
+    module_data_objects: FxHashMap<(usize, bool), State>,
     /// Lazy value roots made and read ([`super::lazy_value`]).
     pub(super) lazy_values: super::lazy_value::LazyValues,
     /// This runtime’s lasting `K_EXPR` handle for each lazy constant-type root it resolved.
@@ -1897,6 +1898,10 @@ pub struct Exts {
     /// How many live constants objects are at each epoch: the environments that can still read retired records and
     /// discarded constants.
     live_epochs: LiveEpochs,
+    /// Counts live `K_EXTS` (`Version`) objects in running programs (`running_program()`), including
+    /// scope-0 and index-0 versions, so a one-shot dynamic world install cannot recycle version
+    /// indices while any earlier `Version` survives.
+    world_pin: std::cell::OnceCell<std::rc::Rc<()>>,
     /// Published constants count against the owner's immutable epoch
     /// prefix. Private descendants belong to one invocation on a reader,
     /// where the same numeric epoch can mean something else in the next job.
@@ -2004,13 +2009,14 @@ impl Exts {
             import_roots,
             eval_scopes,
             resolved_ir,
-            dep_dup_owners,
             env_exts_ref_fn,
             // Dropped with the old world (only `realizations.next_invocation()` and
             // `artifacts.owners_revision + 1` carry over; the old world's own build-module
-            // entries and initializer records leave with `artifacts`):
+            // entries and initializer records leave with `artifacts`; `dep_dup_owners` is
+            // rebuilt for the active dynamic image set):
             realizations,
             artifacts,
+            dep_dup_owners: _,
             // World/module/store-scoped fields dropped and replaced by `Exts::default()`:
             is_build_image: _,
             compiler_entries: _,
@@ -2205,6 +2211,7 @@ impl Exts {
             discarded_seen: _,
             discards: _,
             live_epochs: _,
+            world_pin: _,
             reader_live_epochs: _,
             lean_ir_self: _,
             branch_module_uses: _,
@@ -2214,7 +2221,6 @@ impl Exts {
         self.import_roots = import_roots;
         self.eval_scopes = eval_scopes;
         self.resolved_ir = resolved_ir;
-        self.dep_dup_owners = dep_dup_owners;
         self.env_exts_ref_fn = env_exts_ref_fn;
         self.realizations.set_next_invocation(realizations.next_invocation());
         self.artifacts.owners_revision = artifacts.owners_revision.wrapping_add(1);
@@ -2393,8 +2399,13 @@ impl Exts {
         lean_rt::obj::mark_impure();
         let scope = if index & (1 << 63) != 0 { index & !(1 << 63) }
             else if index != 0 { self.version_scopes[index - 1] } else { 0 };
+        let _world_pin = if super::running_program() {
+            Some(self.world_pin.get_or_init(|| std::rc::Rc::new(())).clone())
+        } else {
+            None
+        };
         Obj::<lean_rt::containers::External<Version>>::new(Version { index, dead: self.dead_versions.clone(),
-            _scope: (scope != 0).then(|| self.realizations.root(scope)) }).erase()
+            _scope: (scope != 0).then(|| self.realizations.root(scope)), _world_pin }).erase()
     }
 
     fn push_version(&mut self, states: ExtensionStates, scope: usize) -> Obj {
@@ -3264,7 +3275,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                             let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
                             let root = parts[if e.import_all { 2 } else { 0 }].root();
                             let target_is_module = root.scalar_field::<u8>(7, 0) != 0;
-                            let d = if rt.host.exts.is_artifact_module[i] { artifact_module_data(rt, i, e.import_all, root).to_owned() } else { root.to_owned() };
+                            let d = if rt.host.exts.is_artifact_module[i] { artifact_module_data(rt, i, e.import_all, root).into_obj() } else { root.to_owned() };
                             (d, target_is_module, has_ir_part)
                         } else {
                             let root = rt.host.im.modules()[i].ir.root();
@@ -3300,7 +3311,7 @@ fn build_imported<C: Core>(rt: &mut Rt<H<C>>, module: Name) -> R<Imported> {
                 let parts = rt.host.im.olean(i).map_err(|err| lean_rt::interp::Trap(format!("{err}")))?;
                 let root = parts[2].root();
                 ir_loaded.push(rt.host.im.modules()[i].has_ir_part && root.scalar_field::<u8>(7, 0) != 0);
-                data.push(if rt.host.exts.is_artifact_module[i] { artifact_module_data(rt, i, true, root).to_owned() } else { root.to_owned() });
+                data.push(if rt.host.exts.is_artifact_module[i] { artifact_module_data(rt, i, true, root).into_obj() } else { root.to_owned() });
             }
             (true, Vec::new())
         }
@@ -3335,7 +3346,7 @@ fn build_module_data<C: Core>(rt: &mut Rt<H<C>>, m: Name, id: ModuleId, level: O
     let mut root = Obj::ctor(0, [empty(), empty(), empty(), empty(), empty(), Obj::scalar(0), Obj::scalar(0)], 1);
     root.set_scalar_field::<u8>(7, 0, is_module as u8);
     let source = if level.is_some() { ModuleDataSource::Build(m) } else { ModuleDataSource::Ir(m, id) };
-    let d = State::of(module_data_external(rt, source, level == Some(OLeanLevel::Private), root.persist()));
+    let d = module_data_external(rt, source, level == Some(OLeanLevel::Private), root.persist());
     let text = rt.elab().m.st_ref().names.module_text(m);
     let content = rt.host.exts.artifacts.module_names.ids.get(text.as_str())
         .and_then(|id| rt.host.exts.artifacts.module_entries_content.get(id))
@@ -7413,13 +7424,34 @@ impl ImportedLookup {
     }
 }
 
+/// Resolve the import position of an auxiliary IR owner image `i` in `module`'s header.
+/// When a dynamic world install appends a second mapping of an overlapping startup module,
+/// already-linked `FnId`s still point into the startup IR region `i`; map `i` to the active
+/// world's image position only when both module name and IR region fingerprint match.
+fn extra_owner_pos<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>) -> Option<usize> {
+    let i = extra_owner(rt, module, n)?;
+    let imp = &rt.host.exts.headers[&module.0];
+    if let Some(&pos) = imp.image_pos.get(&i) {
+        return Some(pos);
+    }
+    let im_name = rt.host.im.module_name(i);
+    let native = super::syntax::native_name_ref(&mut rt.host, im_name);
+    let imp = &rt.host.exts.headers[&module.0];
+    let &pos = imp.by_native_module.get(&native)?;
+    let (Src::Image(active_i), _) = imp.srcs.get(pos).copied()? else { return None };
+    let active_i = active_i as usize;
+    if rt.host.im.modules()[active_i].ir.fingerprint == rt.host.im.modules()[i].ir.fingerprint {
+        Some(pos)
+    } else {
+        None
+    }
+}
+
 /// The module index of an imported auxiliary IR constant (in `importedExtraConsts`), or `None`.
 fn imported_extra_mod_idx<C: Core>(rt: &mut Rt<H<C>>, n: Ref<'_>) -> R<Option<usize>> {
     let module = rt.elab().module;
     imported(rt, module)?;
-    if let Some(i) = extra_owner(rt, module, n)
-        && let Some(&pos) = rt.host.exts.headers[&module.0].image_pos.get(&i)
-    {
+    if let Some(pos) = extra_owner_pos(rt, module, n) {
         return Ok(Some(pos));
     }
     let c = super::syntax::native_name_ref(&mut rt.host, n);
@@ -7562,9 +7594,7 @@ fn module_idx_of<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>, c: Name) 
     // A name no import whose data the module loads has: the module whose IR declares it (`extraConstNames`), an
     // auxiliary declaration of the compiler, or a declaration of an import loaded for its IR only, whose IR data names
     // every declaration it compiled.
-    if let Some(i) = extra_owner(rt, module, n)
-        && let Some(&pos) = rt.host.exts.headers[&module.0].image_pos.get(&i)
-    {
+    if let Some(pos) = extra_owner_pos(rt, module, n) {
         return Ok(Some(pos));
     }
     Ok(build_ir_owner(rt, module, n, c))
@@ -7881,6 +7911,10 @@ struct ModuleDataView {
     private: bool,
     root: Ref<'static>,
     fields: [Option<Ref<'static>>; 7],
+    /// Table-owned reference to the `K_MODULE_DATA` object in running programs (`running_program()`),
+    /// where views stay refcounted instead of persistent so a one-shot dynamic world install can
+    /// prove no detached `ModuleData` escaped before dropping `module_data_views`.
+    owner: Option<Obj>,
 }
 
 /// Where a `ModuleData`'s module comes from: an artifact image, by its index, or the build, by the module's name.
@@ -7889,19 +7923,26 @@ enum ModuleDataSource { Image(usize), Build(Name), Ir(Name, ModuleId) }
 
 /// The `ModuleData` Lean code gets for artifact image `i` at the level imported (private or exported), `root` its
 /// part: an external object whose fields are made on first projection ([`module_data_field`]), so that a module whose
-/// Lean code reads no import's constants pays nothing for them. One per image and level, persistent.
-fn artifact_module_data<C: Core>(rt: &mut Rt<H<C>>, i: usize, private: bool, root: Ref<'static>) -> Ref<'static> {
-    if let Some(&o) = rt.host.exts.module_data_objects.get(&(i, private)) { return o; }
+/// Lean code reads no import's constants pays nothing for them. One per image and level (persistent in builds;
+/// refcounted and table-owned in running programs).
+fn artifact_module_data<C: Core>(rt: &mut Rt<H<C>>, i: usize, private: bool, root: Ref<'static>) -> State {
+    if let Some(o) = rt.host.exts.module_data_objects.get(&(i, private)) { return o.clone(); }
     let o = super::handles::uncounted(|| module_data_external(rt, ModuleDataSource::Image(i), private, root));
-    rt.host.exts.module_data_objects.insert((i, private), o);
+    rt.host.exts.module_data_objects.insert((i, private), o.clone());
     o
 }
 
-/// A persistent `ModuleData` external object of `source` at level `private`, `root` its part.
-fn module_data_external<C: Core>(rt: &mut Rt<H<C>>, source: ModuleDataSource, private: bool, root: Ref<'static>) -> Ref<'static> {
+/// A `ModuleData` external object of `source` at level `private`, `root` its part.
+fn module_data_external<C: Core>(rt: &mut Rt<H<C>>, source: ModuleDataSource, private: bool, root: Ref<'static>) -> State {
     let k = rt.host.exts.module_data_views.len();
-    rt.host.exts.module_data_views.push(ModuleDataView { source, private, root, fields: [None; 7] });
-    Obj::external_fields(K_MODULE_DATA, k, 0).persist()
+    if super::running_program() {
+        let obj = Obj::external_fields(K_MODULE_DATA, k, 0);
+        rt.host.exts.module_data_views.push(ModuleDataView { source, private, root, fields: [None; 7], owner: Some(obj.clone()) });
+        State::from(obj)
+    } else {
+        rt.host.exts.module_data_views.push(ModuleDataView { source, private, root, fields: [None; 7], owner: None });
+        State::of(Obj::external_fields(K_MODULE_DATA, k, 0).persist())
+    }
 }
 
 /// Field `i` of the `ModuleData` external `o` (borrowed; [`artifact_module_data`]), made on first projection, as Lean's
@@ -14308,8 +14349,12 @@ pub(super) fn note_extern_resolved<C: Core>(rt: &mut Rt<H<C>>, f: u32) {
 /// single-owner dependency functions.
 pub(super) fn register_dep_dup_fids<C: Core>(rt: &mut Rt<H<C>>) {
     let pairs = rt.ir_dup_collisions.clone();
+    register_dep_dup_fids_for_pairs(rt, &pairs);
+}
+
+fn register_dep_dup_fids_for_pairs<C: Core>(rt: &mut Rt<H<C>>, pairs: &[(u32, u32)]) {
     let mut entries: Vec<(u32, usize, usize)> = Vec::new();
-    for (a, b) in pairs {
+    for &(a, b) in pairs {
         let (Some(da), Some(db)) = (
             Images::ir_decls(&rt.host.im.modules()[a as usize]),
             Images::ir_decls(&rt.host.im.modules()[b as usize]),
@@ -15286,7 +15331,7 @@ fn prepopulate_build_header_entries<C: Core>(rt: &mut Rt<H<C>>, module: &str, id
             if rt.host.exts.build_data.get(&(native.0, Some(OLeanLevel::declaration(private)))).is_none() {
                 let mut root = Obj::ctor(0, [empty(), empty(), empty(), empty(), empty(), Obj::scalar(0), Obj::scalar(0)], 1);
                 root.set_scalar_field::<u8>(7, 0, is_module as u8);
-                let d = State::of(module_data_external(rt, ModuleDataSource::Build(native), private, root.persist()));
+                let d = module_data_external(rt, ModuleDataSource::Build(native), private, root.persist());
                 rt.host.exts.build_data.insert((native.0, Some(OLeanLevel::declaration(private))), d);
             }
         }
@@ -17648,6 +17693,9 @@ pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_p
         match prep? {
             MainPrepared::Exit(code) => Ok(code),
             MainPrepared::Ready { action, arity, returns_uint32 } => {
+                if rt.host.dynamic_world_phase == super::DynamicWorldPhase::Startup {
+                    rt.host.dynamic_world_phase = super::DynamicWorldPhase::Eligible;
+                }
                 execute_main(rt, action, arity, returns_uint32, list.borrow())
             }
         }
@@ -20397,8 +20445,41 @@ fn ensure_dynamic_imports_loaded<C: Core>(
         return Ok(Ok(()));
     }
 
-    // Release transient caches and sweep unreferenced startup/empty-root objects before
-    // checking whether the Meta world can be replaced cleanly. Never retires live handles.
+    // Non-evictable pre-sweep guards: refuse BEFORE clearing any cache or runtime state.
+    let names = missing.join(", ");
+    match rt.host.dynamic_world_phase {
+        super::DynamicWorldPhase::Startup => {
+            return Ok(Err(user_error_raw(&format!(
+                "importModules: cannot dynamically import {names} during program startup or initialization; call importModules from main before creating any other environment"
+            ))));
+        }
+        super::DynamicWorldPhase::Sealed => {
+            return Ok(Err(user_error_raw(&format!(
+                "importModules: cannot dynamically import {names} after an environment has already been created in this session; import the union of needed modules first, or start a new session"
+            ))));
+        }
+        super::DynamicWorldPhase::Eligible => {}
+    }
+    if rt.initializing != 0 {
+        return Ok(Err(user_error_raw(&format!(
+            "importModules: cannot dynamically import {names} while module initializers are running"
+        ))));
+    }
+    if rt.has_pending_tasks() {
+        return Ok(Err(user_error_raw(&format!(
+            "importModules: cannot dynamically import {names} while tasks are queued or running; import before spawning tasks, or start a new session"
+        ))));
+    }
+    if rt.host.has_work_in_flight() || !rt.host.exts.preliminary_consts.is_empty() {
+        return Ok(Err(user_error_raw(&format!(
+            "importModules: cannot dynamically import {names} while an elaboration or command is in flight; import from top-level main before creating an environment, or start a new session"
+        ))));
+    }
+
+    // Release purely derived caches and sweep unreferenced startup objects before verifying the
+    // ownership proof that no handle, environment, constants, version, or detached `ModuleData`
+    // escaped from startup. Never clears active stacks (`overlays`, `unfold_reducible_caches`),
+    // `preliminary_consts`, or `module_data_views`, so a refusal leaves every surviving object usable.
     rt.host.clear_dynamic_world_check_caches();
     rt.host.exts.published_declarations = Default::default();
     rt.host.exts.published_extensions = Default::default();
@@ -20409,13 +20490,15 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.resolve_env = None;
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.envs.clear();
+    rt.host.exts.headers.clear();
+    rt.host.exts.build_data = Default::default();
+    rt.host.exts.module_data_objects.clear();
     rt.host.exts.imported_consts.clear();
     rt.host.exts.imported_consts_cache.clear();
     rt.host.exts.module_constant_map = None;
     rt.host.exts.imported_constant_map.get_mut().take();
     rt.host.exts.imported_const2modidx = None;
     rt.host.exts.async_cache = Default::default();
-    rt.host.exts.preliminary_consts.clear();
     rt.host.exts.public_axioms.clear();
     rt.host.exts.lazy_type_handles.clear();
     rt.host.exts.symm_trie_cache = None;
@@ -20432,16 +20515,23 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.realizations.evict_unused_import_roots();
     rt.host.exts.collect_realizations();
     rt.host.hs.collect_unreferenced();
+    let has_live_constants = !rt.host.exts.live_epochs.borrow().is_empty()
+        || rt.host.exts.reader_live_epochs.as_ref().is_some_and(|m| !m.borrow().is_empty());
+    let has_live_versions = rt.host.exts.world_pin.get().is_some_and(|pin| std::rc::Rc::strong_count(pin) > 1);
+    let has_live_module_data = rt.host.exts.module_data_views.iter()
+        .any(|v| v.owner.as_ref().is_none_or(|o| !o.borrow().is_sole_reference()));
     let can_replace_world = !rt.host.has_work_in_flight()
+        && !has_live_constants
+        && !has_live_versions
+        && !has_live_module_data
         && !rt.host.hs.has_live_handles()
         && rt.host.exts.lazy_values.made == [0; 4]
         && !rt.host.exts.realizations.has_import_roots()
         && rt.host.exts.realizations.retained_contexts() == 0
         && rt.host.exts.realizations.active() == 0;
     if !can_replace_world {
-        let names = missing.join(", ");
         return Ok(Err(user_error_raw(&format!(
-            "importModules: cannot dynamically import {names} while an earlier environment, term handle, or elaboration is still live; import the union of needed modules first, or start a new process"
+            "importModules: cannot dynamically import {names} while an earlier environment, module data, term handle, or elaboration is still live; import the union of needed modules first, or start a new session"
         ))));
     }
 
@@ -20466,9 +20556,18 @@ fn ensure_dynamic_imports_loaded<C: Core>(
         Ok(v) => v,
         Err(e) => return Ok(Err(user_error_raw(&e))),
     };
-    let (img_base, mod_names) = super::commit_dynamic_images(rt, prepared_images);
+    // One-shot commit: seal before mutating the runtime or Meta world so no second replace can run.
+    rt.host.dynamic_world_phase = super::DynamicWorldPhase::Sealed;
+    let (img_base, mod_names, dyn_dup_pairs) = super::commit_dynamic_images(rt, prepared_images);
     rt.elab().replace_meta_world(world.meta, world.base_recursion);
     rt.host.rebuild_for_dynamic_world_replace();
+    if !dyn_dup_pairs.is_empty() {
+        let active_dup_pairs: Vec<(u32, u32)> = dyn_dup_pairs
+            .into_iter()
+            .map(|(a, b)| (img_base as u32 + a, img_base as u32 + b))
+            .collect();
+        register_dep_dup_fids_for_pairs(rt, &active_dup_pairs);
+    }
     let new_idx_by_name: FxHashMap<String, usize> = mod_names
         .iter()
         .enumerate()
@@ -20548,8 +20647,19 @@ fn user_error_raw(message: &str) -> O {
 /// The environment of import root `key` (`import_modules`): its context's again, or a new root's; an import Lean
 /// reports as an error, as its `IO.Error`, owned.
 fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref<'_>) -> R<Result<Obj, O>> {
+    // Any non-empty import or `loadExts := true` seals the one-shot dynamic world phase.
+    // Empty, initializer-free environments (`mkEmptyEnvironment`, used transiently by
+    // `Lean.Parser.parseHeader` right before `processHeader` calls `importModules`) leave the
+    // phase unsealed; if any reference to one survives, the ownership proof (`live_epochs`,
+    // `world_pin`, `import_roots`, `Handles`) still refuses replacement.
+    let seals_world = !key.0.is_empty() || key.3;
     let env = match realize::reused_import_root(rt, &key, opts)? {
-        Some(env) => env,
+        Some(env) => {
+            if seals_world {
+                rt.host.dynamic_world_phase = super::DynamicWorldPhase::Sealed;
+            }
+            env
+        }
         None => {
             rt.host.exts.import_roots += 1;
             let root_name = Obj::<lean::Name>::of_str(&format!("_leap_import_root_{}", rt.host.exts.import_roots));
@@ -20580,6 +20690,12 @@ fn import_root_of<C: Core>(rt: &mut Rt<H<C>>, key: realize::ImportKey, opts: Ref
             let root_text = rt.elab().m.st_ref().names.module_text(root);
             if let Some((m, _)) = view.iter().find(|(m, _)| *m != root_text && !rt.host.exts.module_indices.contains_key(m) && !super::is_build_module(m)) {
                 return Ok(Err(user_error_raw(&format!("importModules: {m} is not loaded in this process, which imports only its own modules' dependencies"))));
+            }
+            // Seal before entering `import_root_environment`, even if initializers or callbacks
+            // later fail, so no foreign world install can recycle indices after an imported
+            // environment has been constructed.
+            if seals_world {
+                rt.host.dynamic_world_phase = super::DynamicWorldPhase::Sealed;
             }
             match realize::import_root_environment(rt, root, import_root.environment, &view, &order, key, import_root.uses_workspace, opts)? {
                 Ok(env) => env,

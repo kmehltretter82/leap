@@ -1142,11 +1142,13 @@ pub struct Functions<H: Host> {
     changed_bits: Box<[u64]>,
     changed: FxHashMap<u32, Box<Fun<H>>>,
     added: Vec<Fun<H>>,
+    /// Any headless placeholder IDs that lived in `added` when `append_mapped_segment` froze it.
+    frozen_headless: Vec<u32>,
 }
 
 impl<H: Host> Functions<H> {
     fn new() -> Self { Self { imported: std::sync::Arc::new(ImportedFunctions::empty()),
-        changed_bits: Box::default(), changed: FxHashMap::default(), added: Vec::new() } }
+        changed_bits: Box::default(), changed: FxHashMap::default(), added: Vec::new(), frozen_headless: Vec::new() } }
 
     /// Freeze any runtime-linked `added` tail into an eager segment and append a lazy mapped segment
     /// inside `self.imported`, returning the new segment's base ID. Preserves every existing `FnId`,
@@ -1162,6 +1164,11 @@ impl<H: Host> Functions<H> {
         if !self.added.is_empty() {
             let prev = std::mem::take(&mut self.added).into_boxed_slice();
             let prev_len = prev.len();
+            for (i, fun) in prev.iter().enumerate() {
+                if fun.head.is_none() {
+                    self.frozen_headless.push(next_base as u32 + i as u32);
+                }
+            }
             let prev_shared: Vec<u32> = prev
                 .iter()
                 .enumerate()
@@ -1326,6 +1333,33 @@ impl<H: Host> Functions<H> {
     #[inline]
     pub(crate) fn added_slice(&self) -> &[Fun<H>] {
         &self.added
+    }
+
+    /// Function IDs in `self` that currently hold a headless placeholder (`head.is_none()`),
+    /// allocated via `fun_id_of` or cleared via `reset_fun_for_rebind`.
+    pub(crate) fn headless_ids(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        let base = self.imported.len();
+        for (i, fun) in self.added.iter().enumerate() {
+            if fun.head.is_none() {
+                out.push((base + i) as u32);
+            }
+        }
+        for (&id, fun) in &self.changed {
+            if fun.head.is_none() {
+                out.push(id);
+            }
+        }
+        for &id in &self.frozen_headless {
+            if !self.has_head(id as usize) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    fn clear_frozen_headless(&mut self, id: u32) {
+        self.frozen_headless.retain(|&x| x != id);
     }
 
     #[inline(always)]
@@ -2144,6 +2178,11 @@ impl<H: Host> Rt<H> {
     /// Configure where resolved native call-slot sidecars are read from and persisted.
     pub fn set_slots_cache(&mut self, cache: crate::native::SlotsCache) {
         self.slots_cache = cache;
+    }
+
+    /// Whether any scheduler-owned task context or background task is queued or running.
+    pub fn has_pending_tasks(&self) -> bool {
+        self.tasks.has_any_work() || !self.background_tasks.is_empty()
     }
 
     /// Hide imported IR declarations and `@[export]` symbols belonging to images outside `in_scope`
@@ -3309,6 +3348,19 @@ impl<H: Host> Rt<H> {
         self.entry.resize_slow(self.fns.len());
         self.extra_names.push((base, names));
         base
+    }
+
+    /// Fill an existing headless placeholder slot `id` (allocated earlier by `fun_id_of`) with a
+    /// freshly linked declaration `fun`, preserving `id` and clearing any cached dispatch entries.
+    pub(crate) fn fill_placeholder(&mut self, id: u32, fun: Fun<H>, decl_addr: Option<usize>) {
+        self.fns[id as usize] = fun;
+        self.fns.clear_frozen_headless(id);
+        self.fallback_native.remove(&id);
+        self.primitive_builtins.borrow_mut().remove(&id);
+        self.reset_entry(id);
+        if let Some(addr) = decl_addr {
+            self.native_for_added(id, addr);
+        }
     }
 
     pub fn find_name(&self, name: Ref<'_, crate::views::Name>) -> Option<u32> {

@@ -429,9 +429,14 @@ impl Handles {
         self.level_data_fn = level_data_fn;
     }
 
-    /// Whether any live `K_EXPR` / `K_LEVEL` handle has been handed out against the current `Store`.
+    /// Whether any live `K_EXPR` / `K_LEVEL` handle has been handed out against the current `Store`,
+    /// checking actual occupied slots (including inherited/zygote and duplicate slots) as well as
+    /// retired handles and reverse maps.
     pub(super) fn has_live_handles(&self) -> bool {
-        !self.lasting.is_empty()
+        self.entries.iter().any(Option::is_some)
+            || self.local_entries.iter().any(Option::is_some)
+            || !self.retired.is_empty()
+            || !self.lasting.is_empty()
             || !self.local.is_empty()
             || !self.lasting_lv.is_empty()
             || !self.local_lv.is_empty()
@@ -858,6 +863,9 @@ impl Handles {
     }
     /// Sweep unreferenced local and lasting handles to a fixpoint without retiring any handle
     /// still held by Lean.
+    /// Sweep all unreferenced cached handles, conversions, alpha-sharing entries, and retired
+    /// handles across actual occupied slots (including inherited/zygote and older duplicate slots)
+    /// to a fixpoint without disturbing any externally referenced handle.
     pub(super) fn collect_unreferenced(&mut self) {
         self.equal_apps = None;
         self.alpha_shared.clear();
@@ -868,16 +876,52 @@ impl Handles {
             bucket.clear();
         }
         loop {
-            let before = (self.local.len(), self.local_lv.len(), self.lasting.len(), self.lasting_lv.len());
+            let before = (
+                self.entries.iter().filter(|e| e.is_some()).count(),
+                self.local_entries.iter().filter(|e| e.is_some()).count(),
+                self.retired.len(),
+            );
             self.collect_unused();
+            // Sweep any unused local slot whose reverse-map entry was overwritten by a duplicate.
+            let mut extra_local: Vec<usize> = self.local_entries.iter().enumerate()
+                .filter_map(|(i, e)| e.as_ref().is_some_and(ExternalEntry::is_unused).then_some(i))
+                .collect();
+            while let Some(i) = extra_local.pop() {
+                if !self.local_entries[i].as_ref().is_some_and(ExternalEntry::is_unused) {
+                    continue;
+                }
+                let id = self.local_slots[i].id;
+                let mut entry = self.local_entries[i].take().expect("an unused local handle");
+                if self.local.get(&id) == Some(&(i | LOCAL)) { self.local.remove(&id); }
+                if self.local_lv.get(&id) == Some(&(i | LOCAL)) { self.local_lv.remove(&id); }
+                self.free_slots.push(i);
+                for field in entry.take_fields().into_iter().flatten() {
+                    let mut children = vec![field.borrow()];
+                    while let Some(child) = children.pop() {
+                        if child.is_scalar() { continue; }
+                        match kind_of(child) {
+                            Some((K_EXPR | K_LEVEL, HandleSlot::Local(j))) => extra_local.push(j),
+                            _ if child.is_sole_reference() => children.extend(child.children()),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             let live_lasting = |entries: &[Option<ExternalEntry>], d: usize| {
                 d & LOCAL != 0 || entries.get(d).and_then(Option::as_ref).is_some_and(|e| !e.is_unused())
             };
             let entries = &self.entries;
             self.local.retain(|_, &mut d| live_lasting(entries, d));
             self.local_lv.retain(|_, &mut d| live_lasting(entries, d));
-            self.collect_lasting();
-            let after = (self.local.len(), self.local_lv.len(), self.lasting.len(), self.lasting_lv.len());
+            self.collect_lasting_from(0);
+            self.lasting_live = self.entries[self.zygote_entries_len..].iter().filter(|e| e.is_some()).count();
+            self.lasting_since_sweep = 0;
+            self.sweep_retired();
+            let after = (
+                self.entries.iter().filter(|e| e.is_some()).count(),
+                self.local_entries.iter().filter(|e| e.is_some()).count(),
+                self.retired.len(),
+            );
             if after == before {
                 break;
             }
@@ -4241,5 +4285,22 @@ mod tests {
         assert!(reused >= 2);
         assert_eq!(h.entries.len(), entries_len);
         drop(external_ref);
+    }
+
+    #[test]
+    fn has_live_handles_detects_older_duplicate_lasting_handle() {
+        let mut h = Handles::default();
+        let older_slot = new_handle(&mut h, K_LEVEL, 1, true, 0);
+        let original = h.entry(older_slot).object().to_owned();
+        let newer_slot = new_handle(&mut h, K_LEVEL, 1, true, 0);
+        assert_ne!(older_slot, newer_slot);
+        // Newer slot overwrote `lasting_lv[1]`; after collecting the unused newer slot,
+        // `lasting_lv` is empty, but `original` still occupies `older_slot`.
+        h.collect_unreferenced();
+        assert!(h.lasting_lv.is_empty());
+        assert!(h.has_live_handles(), "older duplicate lasting handle must still be detected as live");
+        drop(original);
+        h.collect_unreferenced();
+        assert!(!h.has_live_handles(), "after dropping the older handle, sweep must leave zero live handles");
     }
 }

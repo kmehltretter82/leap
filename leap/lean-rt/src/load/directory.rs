@@ -265,6 +265,26 @@ impl FunctionIndex {
             i = (i + 1) & mask;
         }
     }
+
+    fn find_in_rows(&self, name: Ref<'_, crate::views::Name>, mapped: &MappedRows) -> Option<u32> {
+        let len = self.slots.len();
+        if len == 0 { return None; }
+        let hash = FxBuildHasher.hash_one(crate::name::hash(name));
+        let mask = len - 1;
+        let mut i = hash as usize & mask;
+        let fingerprint = (hash >> 32) as u32 & !self.id_mask;
+        loop {
+            let word = self.slots.get(i);
+            if word == 0 { return None; }
+            if word & !self.id_mask == fingerprint {
+                let local_id = (word & self.id_mask) - 1;
+                if crate::name::eq(name, mapped.name_at(local_id as usize)) {
+                    return Some(local_id);
+                }
+            }
+            i = (i + 1) & mask;
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -710,16 +730,25 @@ pub(super) struct PreparedMappedDynamic<H: Host> {
     mapped: MappedRows,
     registered: FxHashMap<u32, (Kind<H>, bool)>,
     names: FunctionIndex,
+    placeholder_fills: Vec<(u32, u32)>,
     inits: Vec<(u32, u32)>,
     reduced: Vec<(u32, u32)>,
     exported: Vec<(u32, u32)>,
     exports: Vec<(String, u32)>,
     new_inits: Vec<(u32, usize, bool)>,
+    ir_dup_collisions: Vec<(u32, u32)>,
 }
 
 impl<H: Host> PreparedMappedDynamic<H> {
-    pub(super) fn apply(self, rt: &mut Rt<H>) -> Vec<(u32, usize, bool)> {
+    pub(super) fn apply(self, rt: &mut Rt<H>) -> (Vec<(u32, usize, bool)>, Vec<(u32, u32)>) {
         debug_assert_eq!(rt.fns.len(), self.base_fn as usize, "rt.fns changed between prepare_dynamic and apply_dynamic");
+        let mut filled_ids = Vec::with_capacity(self.placeholder_fills.len());
+        for (existing_id, local_id) in self.placeholder_fills {
+            let fun = self.mapped.decode_fun(local_id as usize, &self.registered);
+            let decl_addr = fun.head.as_ref().map(|h| h.source_addr());
+            rt.fill_placeholder(existing_id, fun, decl_addr);
+            filled_ids.push(existing_id);
+        }
         for (d, i) in self.inits {
             rt.inits.insert(d, i);
         }
@@ -735,8 +764,22 @@ impl<H: Host> PreparedMappedDynamic<H> {
                 exports.entry(sym).or_insert(imp);
             }
         }
+        for f in filled_ids {
+            if !rt.fns.quick_slot_meta(f as usize).1 {
+                continue;
+            }
+            let syms = match &rt.fns[f as usize].head {
+                Some(h) => h.extern_symbols().unwrap_or_default().to_vec(),
+                None => continue,
+            };
+            for s in syms {
+                if let Some(&imp) = rt.export_symbols.get(&s) {
+                    rt.export(f, imp);
+                }
+            }
+        }
         rt.append_mapped_segment(self.mapped, self.registered, self.names);
-        self.new_inits
+        (self.new_inits, self.ir_dup_collisions)
     }
 }
 
@@ -859,8 +902,7 @@ impl Cache {
         {
             return Ok(None);
         }
-        let sig_path = sidecar_path_beside(dir_path, "ir-signatures", &dir.signatures.0);
-        let Some(signatures) = map_readonly_file(&sig_path, dir.signatures.1, true)? else { return Ok(None) };
+        let Some(signatures) = map_packed_signatures_cached(dir_path, &dir.signatures.0, dir.signatures.1, true)? else { return Ok(None) };
         let rows_path = sidecar_path_beside(dir_path, "ir-rows", &dir.rows_file.0);
         let Some(rows_bytes) = map_readonly_file(&rows_path, dir.rows_file.1, true)? else { return Ok(None) };
         let slots_path = sidecar_path_beside(dir_path, "ir-slots", &dir.slots_file.0);
@@ -876,7 +918,7 @@ impl Cache {
             let Ok(name) = raw_name.downcast::<crate::views::Name>() else { return Ok(None) };
             registered.insert(id, rt.registered_kind(name));
         }
-        let sig_table = crate::ir::register_packed_signatures(signatures);
+        let Some(sig_table) = crate::ir::try_register_packed_signatures(signatures) else { return Ok(None) };
         let base_fn = u32::try_from(rt.fns.len()).expect("dynamic function base fits u32");
         let mut mapped = MappedRows {
             rows: Bytes::Mapped(rows_bytes),
@@ -888,11 +930,24 @@ impl Cache {
             id_offset: base_fn,
             target_remap: FxHashMap::default(),
         };
+        let names = FunctionIndex::from_bytes(Bytes::Mapped(slots_bytes), dir.slots_file.2);
+        // Any preallocated headless placeholder in `rt` whose declaration lives in `mapped` keeps
+        // its existing `FnId` and is populated in `apply`, including its metadata and initializers.
+        let mut placeholder_fills: Vec<(u32, u32)> = Vec::new();
+        let mut filled_placeholders: FxHashSet<u32> = FxHashSet::default();
+        let mut target_remap = FxHashMap::default();
+        for existing_id in rt.fns.headless_ids() {
+            let existing_name = rt.fns.imported_name(existing_id as usize);
+            if let Some(local_id) = names.find_in_rows(existing_name, &mapped) {
+                placeholder_fills.push((existing_id, local_id));
+                filled_placeholders.insert(existing_id);
+                target_remap.insert(local_id, existing_id);
+            }
+        }
         let resolve_local = |rt: &Rt<H>, mapped: &MappedRows, local_id: u32| -> u32 {
             let name = mapped.name_at(local_id as usize);
             rt.find_name(name).unwrap_or(base_fn + local_id)
         };
-        let mut target_remap = FxHashMap::default();
         for local_id in dir.registered_ids.iter().copied()
             .chain(dir.exports.iter().map(|&(_, id)| id))
             .chain(dir.reduced.values().copied())
@@ -908,10 +963,11 @@ impl Cache {
         let mut new_inits = Vec::new();
         for (&local_d, &(local_img, is_regular)) in dir.init_order.iter().zip(&dir.init_origins) {
             let name = mapped.name_at(local_d as usize);
-            if rt.find_name(name).is_some() {
-                continue;
-            }
-            let d = base_fn + local_d;
+            let d = match rt.find_name(name) {
+                Some(existing) if filled_placeholders.contains(&existing) => existing,
+                Some(_) => continue,
+                None => base_fn + local_d,
+            };
             if let Some(&local_i) = dir.inits.get(&local_d) {
                 let i = resolve_local(rt, &mapped, local_i);
                 inits.push((d, i));
@@ -920,31 +976,38 @@ impl Cache {
         }
         let mut reduced = Vec::new();
         for (&local_a, &local_b) in &dir.reduced {
-            if rt.find_name(mapped.name_at(local_a as usize)).is_none() {
-                reduced.push((base_fn + local_a, resolve_local(rt, &mapped, local_b)));
-            }
+            let a = match rt.find_name(mapped.name_at(local_a as usize)) {
+                Some(existing) if filled_placeholders.contains(&existing) => existing,
+                Some(_) => continue,
+                None => base_fn + local_a,
+            };
+            reduced.push((a, resolve_local(rt, &mapped, local_b)));
         }
         let mut exported = Vec::new();
         for (&local_a, &local_b) in &dir.exported {
-            if rt.find_name(mapped.name_at(local_a as usize)).is_none() {
-                exported.push((base_fn + local_a, resolve_local(rt, &mapped, local_b)));
-            }
+            let a = match rt.find_name(mapped.name_at(local_a as usize)) {
+                Some(existing) if filled_placeholders.contains(&existing) => existing,
+                Some(_) => continue,
+                None => base_fn + local_a,
+            };
+            exported.push((a, resolve_local(rt, &mapped, local_b)));
         }
         let exports: Vec<(String, u32)> = dir.exports.iter()
             .filter(|(sym, _)| !rt.export_symbols.contains_key(sym))
             .map(|(sym, imp)| (sym.clone(), resolve_local(rt, &mapped, *imp)))
             .collect();
-        let names = FunctionIndex::from_bytes(Bytes::Mapped(slots_bytes), dir.slots_file.2);
         Ok(Some(PreparedMappedDynamic {
             base_fn,
             mapped,
             registered,
             names,
+            placeholder_fills,
             inits,
             reduced,
             exported,
             exports,
             new_inits,
+            ir_dup_collisions: dir.ir_dup_collisions,
         }))
     }
 
@@ -1081,8 +1144,7 @@ impl Cache {
         {
             return Ok(None);
         }
-        let sig_path = sidecar_path_beside(dir_path, "ir-signatures", &dir.signatures.0);
-        let Some(signatures) = map_readonly_file(&sig_path, dir.signatures.1, !need_prefix)? else { return Ok(None) };
+        let Some(signatures) = map_packed_signatures_cached(dir_path, &dir.signatures.0, dir.signatures.1, !need_prefix)? else { return Ok(None) };
         let rows_path = sidecar_path_beside(dir_path, "ir-rows", &dir.rows_file.0);
         let Some(rows_bytes) = map_readonly_file(&rows_path, dir.rows_file.1, !need_prefix)? else { return Ok(None) };
         let slots_path = sidecar_path_beside(dir_path, "ir-slots", &dir.slots_file.0);
@@ -1143,7 +1205,7 @@ impl Cache {
             registered.insert(id, rt.registered_kind(name));
         }
         // The process registers a signatures mapping once: another install of the same mapping reuses its table.
-        let sig_table = crate::ir::register_packed_signatures(parts.signatures);
+        let Some(sig_table) = crate::ir::try_register_packed_signatures(parts.signatures) else { return false };
         let mapped = MappedRows {
             rows: parts.rows,
             regions,
@@ -1191,8 +1253,7 @@ impl Cache {
         else {
             return Ok(None);
         };
-        let sig_path = sidecar_path_beside(&self.path, "ir-signatures", &sig_hash);
-        let Some(signatures) = map_readonly_file(&sig_path, sig_len, true)? else { return Ok(None) };
+        let Some(signatures) = map_packed_signatures_cached(&self.path, &sig_hash, sig_len, true)? else { return Ok(None) };
         drop(scanned.signatures);
         let n = prefix_fns + scanned.hashes.len();
         let mut rows = Vec::with_capacity(n * FLAT_ROW_BYTES);
@@ -1220,7 +1281,7 @@ impl Cache {
             registered.insert(id, (kind, host));
         }
         let rows: std::sync::Arc<[u8]> = rows.into();
-        let sig_table = crate::ir::register_packed_signatures(signatures);
+        let Some(sig_table) = crate::ir::try_register_packed_signatures(signatures) else { return Ok(None) };
         let mapped = MappedRows {
             rows: Bytes::Own(rows.clone()),
             regions: Regions::new(im).ordered.into_boxed_slice(),
@@ -1463,6 +1524,28 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
         }
     }
     Ok(Some((hash, len)))
+}
+
+/// Cache mapped `ir-signatures-<hash>.bin` slices process-wide by `(hash, len)` so repeated
+/// loads of the same sidecar reuse one mapping and one packed-signature table slot.
+fn map_packed_signatures_cached(
+    dir_path: &std::path::Path,
+    hash: &[u8; 32],
+    len: u64,
+    random: bool,
+) -> Result<Option<&'static [u8]>, Error> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<FxHashMap<([u8; 32], u64), &'static [u8]>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(FxHashMap::default()));
+    if let Some(&mapped) = cache.lock().unwrap().get(&(*hash, len)) {
+        return Ok(Some(mapped));
+    }
+    let path = sidecar_path_beside(dir_path, "ir-signatures", hash);
+    let Some(mapped) = map_readonly_file(&path, len, random)? else {
+        return Ok(None);
+    };
+    let mut guard = cache.lock().unwrap();
+    Ok(Some(*guard.entry((*hash, len)).or_insert(mapped)))
 }
 
 /// Map a content-addressed read-only sidecar file of exact length `len` for the process.
@@ -2242,6 +2325,69 @@ mod tests {
         assert!(rt.fns[added_id as usize].head.is_none());
         assert!(rt.fns[dyn_id as usize].head.is_none());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn test_link_dynamic_fills_headless_placeholder(mapped: bool) {
+        let dir = std::env::temp_dir().join(format!("leap-dyn-placeholder-{}-{mapped}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let regions = fixture_regions(&dir, 0x6100_0000, false);
+        let mut im = fixture_images(&regions, &dir.join("dyn"), &[]);
+        if !mapped {
+            im.registration_cache = None;
+        }
+        let mut rt = Rt::new(NoHost);
+        crate::prims::register(&mut rt);
+        fixture_setup(&mut rt);
+        let f = rt.fun_id_of(Obj::<crate::views::Name>::of_str("Test.regA").borrow());
+        assert!(!rt.fns.has_head(f as usize));
+        let inits = super::super::link_dynamic(&mut rt, &im, || NoHost, fixture_setup).unwrap();
+        let found = rt.find_str("Test.regA").unwrap();
+        assert_eq!(found, f, "existing placeholder FnId must be preserved");
+        assert!(rt.fns.has_head(found as usize), "placeholder slot must receive its IR declaration");
+        assert!(inits.contains(&(found, 0, true)), "missing regular initializer for filled placeholder {found}: {inits:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn link_dynamic_fills_headless_placeholder_mapped() {
+        test_link_dynamic_fills_headless_placeholder(true);
+    }
+
+    #[test]
+    fn link_dynamic_fills_headless_placeholder_uncached() {
+        test_link_dynamic_fills_headless_placeholder(false);
+    }
+
+    #[test]
+    fn link_dynamic_repeat_alternating_reuses_signature_tables() {
+        let dir = std::env::temp_dir().join(format!("leap-dyn-repeat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let build = |name: &str, base: usize| {
+            let r = module_image(
+                &dir.join(name),
+                base,
+                Fixture { decls: vec![mk_test_fdecl(name)], exports: &[], builtin_inits: &[], regular_inits: &[] },
+            );
+            let key = blake3::hash(name.as_bytes());
+            let mut im = Images::from_test_ir_regions(&[(name, r, *key.as_bytes())]);
+            let cache = dir.join(format!("{name}-cache"));
+            std::fs::create_dir_all(&cache).unwrap();
+            im.registration_cache = Some((cache.join("ir-functions.bin"), key));
+            im
+        };
+        let a = build("ModA", 0x6200_0000);
+        let b = build("ModB", 0x6400_0000);
+        let mut rt = Rt::new(NoHost);
+        crate::prims::register(&mut rt);
+        fixture_setup(&mut rt);
+        for i in 0..70 {
+            super::super::link_dynamic(&mut rt, if i % 2 == 0 { &a } else { &b }, || NoHost, fixture_setup).unwrap();
+        }
+        assert!(rt.find_str("ModA").is_some());
+        assert!(rt.find_str("ModB").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

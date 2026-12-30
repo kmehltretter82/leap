@@ -217,6 +217,14 @@ impl Tasks {
             || !self.sched.runnable.is_empty()
             || self.sched.fibers.iter().enumerate().any(|(i, f)| i != self.sched.current && i != 0 && f.is_some())
     }
+    /// Whether the scheduler has any queued, dependent, waiting, suspended, non-root, or
+    /// host-context-retaining tasks.
+    pub fn has_any_work(&self) -> bool {
+        self.has_pending()
+            || !self.contexts.is_empty()
+            || self.sched.current != 0
+            || self.sched.fibers.iter().enumerate().any(|(i, f)| i != 0 && f.is_some())
+    }
     /// Discard queued tasks and suspended fibers whose elaboration context is ending.
     pub fn end_declaration(&mut self) {
         for queue in &mut self.ready {

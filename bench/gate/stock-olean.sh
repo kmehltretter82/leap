@@ -6568,13 +6568,68 @@ unsafe def main (args : List String) : IO Unit := do
     searchPathRef.set (System.FilePath.mk p :: cur)
   enableInitializersExecution
   match rest with
-  | "--two" :: m1 :: e1 :: m2 :: e2 :: _ =>
+  | "--two" :: m1 :: e1 :: m2 :: _ =>
     let has1 ← do
       let env1 ← loadModEnv m1
       pure (env1.contains e1.toName)
     IO.println s!"CONTAINS:{m1}:{has1}"
     enableInitializersExecution
-    checkMod m2 e2
+    let rejected ← try
+      let _ ← importModules #[{ module := m2.toName }] {} (loadExts := true)
+      pure "UNEXPECTED_OK"
+    catch e =>
+      pure (toString e)
+    IO.println s!"REJECTED:{rejected}"
+  | "--after-known" :: kind :: m :: _ =>
+    if kind == "empty" then
+      let env ← mkEmptyEnvironment
+      let envRef ← IO.mkRef env
+      IO.println s!"KNOWN:{kind}:{!env.contains `Nat.add}"
+      enableInitializersExecution
+      let rejected ← try
+        let _ ← importModules #[{ module := m.toName }] {} (loadExts := true)
+        pure "UNEXPECTED_OK"
+      catch e =>
+        pure (toString e)
+      IO.println s!"REJECTED:{rejected}"
+      let env2 ← envRef.get
+      IO.println s!"EMPTY_INTACT:{!env2.contains `Nat.mul}"
+    else
+      let ok ← do
+        let env ← importModules #[{ module := `Init }] {}
+        pure (env.contains `Nat.add)
+      IO.println s!"KNOWN:{kind}:{ok}"
+      enableInitializersExecution
+      let rejected ← try
+        let _ ← importModules #[{ module := m.toName }] {} (loadExts := true)
+        pure "UNEXPECTED_OK"
+      catch e =>
+        pure (toString e)
+      IO.println s!"REJECTED:{rejected}"
+  | "--missing-then-ok" :: miss :: m :: e :: _ =>
+    let missErr ← try
+      let _ ← importModules #[{ module := miss.toName }] {} (loadExts := true)
+      pure "UNEXPECTED_OK"
+    catch err =>
+      pure (toString err)
+    IO.println s!"MISSING:{missErr}"
+    enableInitializersExecution
+    checkMod m e
+  | "--task-before-import" :: m :: _ =>
+    let t ← IO.asTask (prio := .dedicated) do
+      IO.sleep 150
+      pure 77
+    let rejected ← try
+      let _ ← importModules #[{ module := m.toName }] {} (loadExts := true)
+      pure "UNEXPECTED_OK"
+    catch e =>
+      pure (toString e)
+    let res ← IO.wait t
+    let v ← match res with
+      | .ok n => pure n
+      | .error e => throw e
+    IO.println s!"REJECTED:{rejected}"
+    IO.println s!"TASK:{v}"
   | "--same-and-subset" :: fullMod :: fullExpr :: subMod :: subExpr :: _ =>
     let env1 ← loadModEnv fullMod
     checkInEnv env1 fullMod fullExpr
@@ -6818,12 +6873,25 @@ TOML
     "$tool_exe" --search-path "$dim_dir/standalone" Solo soloVal)
   [ "$o_sp" = "OK:Solo:true" ]
 
-  # 12a. Sequential disjoint `importModules` after dropping an earlier environment without retained handles succeeds via world replace.
+  # 12a. One-shot policy: a second disjoint foreign import after dropping an earlier environment,
+  # a foreign import after `importModules #[Init]` (even dropped), or a foreign import while a
+  # `mkEmptyEnvironment` stays live is cleanly refused; a plain missing-module error before any
+  # imported environment stays retryable (and transient `mkEmptyEnvironment` in `parseHeader` works).
   multi_lp="$dim_dir/target-stock/.lake/build/lib/lean:$dim_dir/standalone"
   o_two=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$multi_lp" PATH="$TC:$PATH" \
-    "$tool_exe" --two Target.Lib Target.answer2 Solo soloVal)
-  expected_two=$(printf 'CONTAINS:Target.Lib:true\nOK:Solo:true')
-  [ "$o_two" = "$expected_two" ]
+    "$tool_exe" --two Target.Lib Target.answer2 Solo)
+  grep -q '^CONTAINS:Target\.Lib:true$' <<< "$o_two"
+  grep -q '^REJECTED:.*start a new session' <<< "$o_two"
+  o_init=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --after-known init Target.Lib)
+  grep -q '^KNOWN:init:true$' <<< "$o_init"
+  grep -q '^REJECTED:.*start a new session' <<< "$o_init"
+  o_empty=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --after-known empty Target.Lib)
+  grep -q '^KNOWN:empty:true$' <<< "$o_empty"
+  grep -q '^REJECTED:.*start a new session' <<< "$o_empty"
+  grep -q '^EMPTY_INTACT:true$' <<< "$o_empty"
+  o_retry=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --missing-then-ok Target.DoesNotExist Target.Lib Target.answer2)
+  grep -q '^MISSING:.*Target\.DoesNotExist' <<< "$o_retry"
+  grep -q '^OK:Target\.Lib:true$' <<< "$o_retry"
 
   # 12b. Repeated same header and strict-subset header while earlier environments remain live.
   o_sub=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --same-and-subset Target.Lib Target.answer2 Target.Base 'Target.baseVal + Target.baseVal')
@@ -6834,12 +6902,12 @@ TOML
   o_disj=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$multi_lp" PATH="$TC:$PATH" \
     "$tool_exe" --disjoint-live Target.Lib Target.answer2 Solo)
   grep -q '^OK:Target\.Lib:true$' <<< "$o_disj"
-  grep -q '^REJECTED:.*start a new process' <<< "$o_disj"
+  grep -q '^REJECTED:.*start a new session' <<< "$o_disj"
   [ "$(grep -c '^OK:Target\.Lib:true$' <<< "$o_disj")" = 2 ]
 
   # 12d. Holding a live `Expr` handle before the first foreign import returns an actionable IO.Error and leaves the handle intact.
   o_expr=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --live-expr Target.Lib)
-  grep -q '^REJECTED:.*start a new process' <<< "$o_expr"
+  grep -q '^REJECTED:.*start a new session' <<< "$o_expr"
   grep -q '^EXPR_INTACT:true$' <<< "$o_expr"
 
   # 12e. Runtime-linked script functions in `Functions.added` before foreign import remain callable after world replace.
@@ -6889,7 +6957,10 @@ name = "toolown"
 root = "Main"
 supportInterpreter = true
 TOML
-  printf 'def toolHelperVal : Nat := 21\n' > "$dim_dir/tool-own/ToolHelper.lean"
+  cat > "$dim_dir/tool-own/ToolHelper.lean" <<'LEAN'
+def toolHelperVal : Nat := 21
+def toolHelperExtra (xs : List Nat) : List Nat := xs.map (fun x => x + 1)
+LEAN
   cat > "$dim_dir/tool-own/Main.lean" <<'LEAN'
 import Lean
 import ToolHelper
@@ -6901,7 +6972,12 @@ unsafe def main (args : List String) : IO Unit := do
   | ["both"] =>
     let res ← try
       let env ← importModules #[{ module := `Target.Lib }, { module := `ToolHelper }] {} (loadExts := true)
-      pure s!"BOTH:{env.contains `Target.answer2}:{env.contains `toolHelperVal}"
+      let extraOk := match env.getModuleIdx? `ToolHelper with
+        | none => false
+        | some idx =>
+          let extras := env.header.moduleData[idx.toNat]!.extraConstNames
+          !extras.isEmpty && extras.all (fun n => env.getModuleIdxFor? n == some idx)
+      pure s!"BOTH:{env.contains `Target.answer2}:{env.contains `toolHelperVal}:EXTRA:{extraOk}"
     catch e =>
       pure s!"ERR:{e}"
     IO.println s!"{res}:OWN:{toolHelperVal}"
@@ -6929,7 +7005,137 @@ LEAN
   both_lp="$dim_dir/target-stock/.lake/build/lib/lean:$dim_dir/tool-own/.lake/build/lib/lean"
   o_own_both_ok=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$both_lp" PATH="$TC:$PATH" \
     "$own_exe" both)
-  [ "$o_own_both_ok" = "BOTH:true:true:OWN:21" ]
+  [ "$o_own_both_ok" = "BOTH:true:true:EXTRA:true:OWN:21" ]
+
+  # 12g. Queued/running `IO.asTask` before foreign import is cleanly refused and the task still finishes.
+  o_task=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --task-before-import Target.Lib)
+  grep -q '^REJECTED:.*tasks are queued or running' <<< "$o_task"
+  grep -q '^TASK:77$' <<< "$o_task"
+
+  # 12h. A dependency `initialize` action attempting a foreign `importModules` is cleanly refused and `main` still runs.
+  mkdir -p "$dim_dir/init-guard"
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/init-guard/lean-toolchain"
+  cat > "$dim_dir/init-guard/lakefile.toml" <<'TOML'
+name = "initguard"
+defaultTargets = ["initguard"]
+[[lean_lib]]
+name = "InitDep"
+[[lean_exe]]
+name = "initguard"
+root = "Main"
+supportInterpreter = true
+TOML
+  cat > "$dim_dir/init-guard/InitDep.lean" <<'LEAN'
+import Lean
+open Lean
+initialize depImportRes : IO.Ref String ← do
+  if (← IO.getEnv "TEST_INIT_IMPORT") != some "1" then
+    return ← IO.mkRef "SKIPPED"
+  initSearchPath (← findSysroot)
+  let msg ← try
+    let _ ← importModules #[{ module := `Target.Lib }] {}
+    pure "UNEXPECTED_OK"
+  catch e =>
+    pure (toString e)
+  IO.mkRef msg
+LEAN
+  cat > "$dim_dir/init-guard/Main.lean" <<'LEAN'
+import InitDep
+def main : IO Unit := do
+  IO.println s!"INIT_REFUSED:{← depImportRes.get}"
+LEAN
+  (cd "$dim_dir/init-guard" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"' "$BIN" build initguard) >"$dim_dir/init-guard-build.log" 2>&1 || {
+    echo "initguard build failed:"; cat "$dim_dir/init-guard-build.log"; exit 1;
+  }
+  o_initguard=$(TEST_INIT_IMPORT=1 run_lake_env "$dim_dir/target-stock" "$dim_dir/init-guard/.lake/build/bin/initguard")
+  grep -q '^INIT_REFUSED:.*startup or initialization' <<< "$o_initguard"
+
+  # 12i. A detached `ModuleData` saved in an imported helper's `IO.Ref` during `run_cmd` (forked
+  # directly into `--run-main` via `driver.rs`) refuses foreign world replacement and remains
+  # readable afterwards (`imports`, `isModule`, `constNames`).
+  mkdir -p "$dim_dir/carry-ref"
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/carry-ref/lean-toolchain"
+  cat > "$dim_dir/carry-ref/CarryRef.lean" <<'LEAN'
+import Lean
+initialize savedData : IO.Ref (Option Lean.ModuleData) ← IO.mkRef none
+LEAN
+  cat > "$dim_dir/carry-ref/CheckRef.lean" <<'LEAN'
+import CarryRef
+open Lean
+run_cmd do
+  savedData.set (some (← getEnv).header.moduleData.back!)
+
+def main : IO Unit := do
+  initSearchPath (← findSysroot)
+  let some d ← savedData.get | throw (IO.userError "no startup view")
+  let status ← try
+    let _ ← importModules #[{ module := `Target.Lib }] {}
+    pure "UNEXPECTED_OK"
+  catch e =>
+    pure s!"REFUSED:{e}"
+  IO.println status
+  IO.println s!"CARRIED:imp={d.imports.any (·.module == `Lean)}:mod={d.isModule}:consts={!d.constNames.isEmpty}"
+LEAN
+  cat > "$dim_dir/carry-ref/plan.json" <<JSON
+{
+  "targets": [],
+  "env": [],
+  "natives": [],
+  "leanVersion": "$LEAN_VERSION",
+  "modules": [
+    {
+      "name": "CarryRef",
+      "file": "$dim_dir/carry-ref/CarryRef.lean",
+      "package": null,
+      "module": false,
+      "imports": [
+        {"module": "Init", "importAll": false, "isExported": true, "isMeta": false},
+        {"module": "Init", "importAll": false, "isExported": true, "isMeta": true},
+        {"module": "Lean", "importAll": false, "isExported": true, "isMeta": false}
+      ],
+      "settings": [],
+      "precompile": false
+    },
+    {
+      "name": "CheckRef",
+      "file": "$dim_dir/carry-ref/CheckRef.lean",
+      "package": null,
+      "module": false,
+      "imports": [
+        {"module": "Init", "importAll": false, "isExported": true, "isMeta": false},
+        {"module": "Init", "importAll": false, "isExported": true, "isMeta": true},
+        {"module": "CarryRef", "importAll": false, "isExported": true, "isMeta": false}
+      ],
+      "settings": [],
+      "precompile": false
+    }
+  ]
+}
+JSON
+  carry_lp="$dim_dir/target-stock/.lake/build/lib/lean"
+  (cd "$dim_dir/carry-ref" && HOME="$dim_home" LEAP_TOOLCHAIN="$set" LEAP_CACHE_URL=http://127.0.0.1:9 LEAP_BUILD_LANES=1 LEAN_PATH="$carry_lp" PATH="$TC:$PATH" \
+    "$BIN" build --plan "$dim_dir/carry-ref/plan.json" "$set" "$dim_dir/carry-ref/out" CheckRef --run-main) >"$dim_dir/carry-ref/build.log" 2>&1
+  [ "$(cat "$dim_dir/carry-ref/out/CheckRef.run-exit")" = "0" ]
+  o_carry=$(cat "$dim_dir/carry-ref/out/CheckRef.run")
+  grep -q '^REFUSED:.*still live' <<< "$o_carry"
+  grep -q '^CARRIED:imp=true:mod=false:consts=true$' <<< "$o_carry"
+
+  # 12j. Single-foreign-root linter driver (`runLinter`-style: imports `[Target.Lib]` and inspects its declarations).
+  cat > "$dim_dir/run_single_linter.lean" <<'LEAN'
+import Lean
+open Lean
+unsafe def main (args : List String) : IO Unit := do
+  let modName := (args.headD "Target.Lib").toName
+  initSearchPath (← findSysroot)
+  enableInitializersExecution
+  let env ← importModules #[{ module := modName }] {} (trustLevel := 1024) (loadExts := true)
+  let some idx := env.getModuleIdx? modName | throw (IO.userError s!"missing {modName}")
+  let names := env.header.moduleData[idx.toNat]!.constNames
+  IO.println s!"LINT:{modName}:hasAnswer2={names.contains `Target.answer2}:count={names.size}"
+LEAN
+  o_lint=$(run_lake_env "$dim_dir/target-stock" bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/run_single_linter.lean" Target.Lib)
+  grep -q '^LINT:Target\.Lib:hasAnswer2=true:count=[1-9]' <<< "$o_lint"
   echo "ok"
 ) 2>&1
 dim_rc=$?

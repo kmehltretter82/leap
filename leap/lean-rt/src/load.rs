@@ -321,19 +321,30 @@ pub fn load_shared<H: Host>(host: H, im: Images, shared: SharedImports<H>, setup
     (rt, im)
 }
 
-/// Pre-validated dynamic IR link ready to commit infallibly into `rt` via [`apply_dynamic`].
+/// Pre-validated dynamic IR link ready to commit into `rt` via [`apply_dynamic`].
 pub struct PreparedDynamic<H: Host>(PreparedDynamicInner<H>);
+
+/// Result of committing a [`PreparedDynamic`] into `rt`.
+pub struct AppliedDynamic {
+    /// `(global_fn_id, local_image_idx, is_regular)` for every `[builtin_init]` and `[init]`
+    /// declaration newly bound in `rt` (including any previously headless placeholders filled).
+    pub new_inits: Vec<(u32, usize, bool)>,
+    /// Colliding `(local_mod_a, local_mod_b)` image pairs within the newly linked `Images`
+    /// (for rebuilding `dep_dup_owners` across the active dynamic set).
+    pub ir_dup_collisions: Vec<(u32, u32)>,
+}
 
 enum PreparedDynamicInner<H: Host> {
     Mapped(directory::PreparedMappedDynamic<H>),
     Direct {
         im: Images,
+        ir_dup_collisions: Vec<(u32, u32)>,
     },
 }
 
 /// Prepare additional modules from `im` for linking into a running `rt` without mutating `rt` or
 /// disturbing any existing `FnId`s (`0..base_fn`). All I/O, validation, and cold directory builds
-/// happen here; committing the returned [`PreparedDynamic`] via [`apply_dynamic`] is infallible.
+/// happen here; committing the returned [`PreparedDynamic`] via [`apply_dynamic`] updates `rt`.
 pub fn prepare_dynamic<H: Host>(
     rt: &Rt<H>,
     im: &Images,
@@ -346,27 +357,38 @@ pub fn prepare_dynamic<H: Host>(
         }
         // Cold miss: build and publish `ir-functions.bin` once via a scratch runtime (reusing any
         // matching toolchain prefix cache), then map the published directory against `&rt`.
-        let _ = load(scratch_host(), im.clone(), &[], &mut setup)?;
+        let (scratch_rt, _) = load(scratch_host(), im.clone(), &[], &mut setup)?;
         if let Some(prepared) = cache.prepare_dynamic(rt, im)? {
             return Ok(PreparedDynamic(PreparedDynamicInner::Mapped(prepared)));
         }
+        return Ok(PreparedDynamic(PreparedDynamicInner::Direct {
+            im: im.clone(),
+            ir_dup_collisions: scratch_rt.ir_dup_collisions,
+        }));
     }
     // Uncached fallback: validate IR declarations, signatures, exports, and initializers on a
     // disposable scratch runtime before committing anything to `rt`.
-    let _ = load(scratch_host(), im.clone(), &[], &mut setup)?;
-    Ok(PreparedDynamic(PreparedDynamicInner::Direct { im: im.clone() }))
+    let (scratch_rt, _) = load(scratch_host(), im.clone(), &[], &mut setup)?;
+    Ok(PreparedDynamic(PreparedDynamicInner::Direct {
+        im: im.clone(),
+        ir_dup_collisions: scratch_rt.ir_dup_collisions,
+    }))
 }
 
-/// Commit a [`PreparedDynamic`] into `rt`, returning `(global_fn_id, local_image_idx, is_regular)`
-/// for every `[builtin_init]` and `[init]` declaration not already present in `rt`.
+/// Commit a [`PreparedDynamic`] into `rt`, returning newly bound initializers and colliding image
+/// pairs within `im`.
 ///
 /// The mapped path is strictly infallible; the uncached direct fallback was validated on a scratch
 /// runtime in [`prepare_dynamic`] and panics only if `rt` disagrees with that validation.
-pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> Vec<(u32, usize, bool)> {
+pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> AppliedDynamic {
     match prepared.0 {
-        PreparedDynamicInner::Mapped(mapped) => mapped.apply(rt),
-        PreparedDynamicInner::Direct { im } => {
+        PreparedDynamicInner::Mapped(mapped) => {
+            let (new_inits, ir_dup_collisions) = mapped.apply(rt);
+            AppliedDynamic { new_inits, ir_dup_collisions }
+        }
+        PreparedDynamicInner::Direct { im, ir_dup_collisions } => {
             let base_fn = rt.fns.len() as u32;
+            let headless_before: FxHashSet<u32> = rt.fns.headless_ids().into_iter().collect();
             for m in im.modules() {
                 if let Some(ds) = Images::ir_decls(m) {
                     for d in ds.iter() {
@@ -374,6 +396,10 @@ pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> V
                     }
                 }
             }
+            let filled_placeholders: FxHashSet<u32> = headless_before
+                .into_iter()
+                .filter(|&id| rt.fns.has_head(id as usize))
+                .collect();
             rt.refuse_signature_errors();
             rt.link_reduced();
             let mut new_exports: Vec<(String, u32)> = Vec::new();
@@ -393,7 +419,7 @@ pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> V
                     exports.entry(sym.clone()).or_insert(*imp);
                 }
             }
-            for f in (base_fn as usize)..rt.fns.len() {
+            for f in ((base_fn as usize)..rt.fns.len()).chain(filled_placeholders.iter().map(|&id| id as usize)) {
                 if !rt.fns.quick_slot_meta(f).1 {
                     continue;
                 }
@@ -413,7 +439,7 @@ pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> V
                     .expect("validated during prepare_dynamic")
                 {
                     let d = rt.find_name(decl).expect("validated init decl");
-                    if d < base_fn {
+                    if d < base_fn && !filled_placeholders.contains(&d) {
                         continue;
                     }
                     if !init.is_scalar() {
@@ -424,7 +450,7 @@ pub fn apply_dynamic<H: Host>(rt: &mut Rt<H>, prepared: PreparedDynamic<H>) -> V
                     new_inits.push((d, image, is_regular));
                 }
             }
-            new_inits
+            AppliedDynamic { new_inits, ir_dup_collisions }
         }
     }
 }
@@ -438,5 +464,5 @@ pub fn link_dynamic<H: Host>(
     setup: impl FnMut(&mut Rt<H>),
 ) -> Result<Vec<(u32, usize, bool)>, region::Error> {
     let prepared = prepare_dynamic(rt, im, scratch_host, setup)?;
-    Ok(apply_dynamic(rt, prepared))
+    Ok(apply_dynamic(rt, prepared).new_inits)
 }

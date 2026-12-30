@@ -677,7 +677,7 @@ impl Reader<'_> {
                 Handle::InteractiveDiagnostics => Obj::<lean_rt::view::StRef<Any>>::unattached(Obj::scalar(0)).erase(),
                 Handle::Header(module) => header(self.rt, *module).map_err(|Trap(t)| t)?.into_obj(),
                 Handle::ModuleData(source, private, root) => match source {
-                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, *private, root.get()).to_owned(),
+                    ModuleDataSource::Image(i) => artifact_module_data(self.rt, *i, *private, root.get()).into_obj(),
                     ModuleDataSource::Build(m) => build_module_data(
                         self.rt, *m, ModuleId(0), Some(OLeanLevel::declaration(*private)),
                     ).map_err(|Trap(t)| t)?.into_obj(),
