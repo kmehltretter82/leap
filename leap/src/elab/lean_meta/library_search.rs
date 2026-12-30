@@ -4837,8 +4837,8 @@ mod tests {
 
         let mk_const = |name, ty, kind| Const { name, lparams: Default::default(), ty, kind, unsafe_: false };
         let env = Env::new(vec![
-            mk_const(eq, prop, Kind::Induct { nparams: 2, nindices: 1, all: Default::default(), ctors: Default::default(), is_rec: false, reflexive: false, nnested: 0 }),
-            mk_const(iff, prop, Kind::Induct { nparams: 2, nindices: 0, all: Default::default(), ctors: Default::default(), is_rec: false, reflexive: false, nnested: 0 }),
+            mk_const(eq, prop, Kind::Induct { nparams: 2, nindices: 1, all: Default::default(), ctors: Default::default(), is_rec: false, flags: Default::default(), nnested: 0 }),
+            mk_const(iff, prop, Kind::Induct { nparams: 2, nindices: 0, all: Default::default(), ctors: Default::default(), is_rec: false, flags: Default::default(), nnested: 0 }),
             mk_const(proj_to_a, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false }),
             mk_const(proj_coe, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false }),
             mk_const(inst_def, prop, Kind::Def { value: prop, hints: crate::env::Hints::Opaque, all: Block::Alone, partial: false }),
