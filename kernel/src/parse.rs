@@ -1231,7 +1231,7 @@ impl Input {
                     return FastStep::Reject;
                 }
                 let Some(more) = next_ie.match_with_brace_eol(c) else { return FastStep::Reject; };
-                let e = self.t.import_node_with_hints(Node::Pi(d, b, name, info), false);
+                let e = self.t.import_binder(false, d, b, name, info);
                 if recording_deps {
                     self.stream_memo.propagate_pair(e, d, b);
                 }
@@ -1257,7 +1257,7 @@ impl Input {
                     return FastStep::Reject;
                 }
                 let Some(more) = c.end_of_line(start_len) else { return FastStep::Reject; };
-                let e = self.t.import_node_with_hints(Node::Lam(d, b, name, info), false);
+                let e = self.t.import_binder(true, d, b, name, info);
                 if recording_deps {
                     self.stream_memo.propagate_pair(e, d, b);
                 }

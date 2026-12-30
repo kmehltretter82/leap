@@ -1570,14 +1570,14 @@ impl<'v, 'a> View<'v, 'a> {
             if p.kind() != PackedKind::Pi {
                 return None;
             }
-            e = self.binder(p).1;
+            e = p.binder_body();
         }
         if domain {
             let p = self.packed(e);
             if p.kind() != PackedKind::Pi {
                 return None;
             }
-            e = p.binary().0;
+            e = self.binder(p).0;
         }
         loop {
             let p = self.packed(e);
@@ -1768,7 +1768,7 @@ impl<'v, 'a> View<'v, 'a> {
 
     #[inline(always)]
     fn binder(self, p: PackedNode) -> (Expr, Expr) {
-        (p.unary(), self.extra(p.extra_index())[0])
+        (self.extra(p.extra_index())[0], p.binder_body())
     }
 
     #[inline(always)]
@@ -4143,7 +4143,7 @@ impl<'a> Engine<'a> {
             if p.kind() != PackedKind::Lam {
                 break;
             }
-            let b = self.view().binder(p).1;
+            let b = p.binder_body();
             i -= 1;
             let a = self.eval(env, args[i])?;
             if n == SPINE {
@@ -4188,7 +4188,7 @@ impl<'a> Engine<'a> {
                         if p.kind() != PackedKind::Lam {
                             break;
                         }
-                        cur_body = self.view().binder(p).1;
+                        cur_body = p.binder_body();
                         i += 1;
                     }
                     f = self.eval_under_args(env, &args[start..i], cur_body)?;
@@ -7558,7 +7558,7 @@ impl<'a> Engine<'a> {
             if p.kind() != PackedKind::Lam {
                 break;
             }
-            body = self.view().binder(p).1;
+            body = p.binder_body();
             arity += 1;
         }
         let used = self.view().mask(body);
@@ -7571,7 +7571,7 @@ impl<'a> Engine<'a> {
             if p.kind() != PackedKind::Pi {
                 break;
             }
-            let rest = self.view().binder(p).1;
+            let rest = p.binder_body();
             if used >> (arity - 1 - i) & 1 == 0 && self.view().mask(rest) & 1 == 0 {
                 absent |= 1 << i;
             }

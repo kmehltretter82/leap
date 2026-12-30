@@ -211,6 +211,11 @@ impl Terms {
     pub(crate) fn import_app(&mut self, f: Expr, a: Expr) -> Expr {
         self.scope.import_app(f, a)
     }
+    #[inline(always)]
+    pub(crate) fn import_binder(&mut self, lam: bool, d: Expr, b: Expr, name: Name, info: u8) -> Expr {
+        self.scope.import_binder(lam, d, b, name, info)
+            .expect("expression import exhausted its representation or used an invalid child")
+    }
     /// Make room for `n` more nodes.
     pub(crate) fn reserve(&mut self, n: usize) {
         self.scope.reserve(n);

@@ -43,6 +43,14 @@ fn next_index(len: usize) -> Option<u32> {
     u32::try_from(len).ok().filter(|&index| index != u32::MAX)
 }
 
+/// The image directory counts extra records in a u32. A let needs
+/// both the value/body pair and the following name pair.
+#[inline(always)]
+fn next_let_index(len: usize) -> Option<u32> {
+    let i = next_index(len)?;
+    if i == u32::MAX - 1 { None } else { Some(i) }
+}
+
 /// Which environment projection the evaluation key requires.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum KeySupport {
@@ -270,7 +278,7 @@ impl PackedMeta {
 /// - `Bound(i)` / `Free(i)` / `Sort(l)`: `a = i/l`, `b = 0`
 /// - `Const(n, us)`: `a = n`, `b` decoded via [`Self::decode_const_levels`]
 /// - `App(f, x)`: `a = f`, `b = x`
-/// - `Lam` / `Pi`: `a` is the domain, `extra[b] = [body, name]`, binder info in flags
+/// - `Lam` / `Pi`: `a` is the body, `extra[b] = [domain, name]`, binder info in flags
 /// - `Let(t, v, b)`: `a = t`, `b = extra_idx` where `extra[b] = [v, b]`, `extra[b+1] = [name, 0]`, nondep in flags
 /// - `Proj(n, i, s)`: `a = s`, `b = extra_idx` where `extra[b] = [n, i]`
 /// - `Nat(idx)` / `Str(idx)` / `ByteArray(idx)`: `a = idx` into `nats`/`strs`/`byte_arrays`, `b = 0`
@@ -310,6 +318,12 @@ impl PackedNode {
     /// `Proj` struct, or literal pool index).
     #[inline(always)]
     pub(crate) fn unary(&self) -> u32 {
+        self.a
+    }
+
+    /// Body of a lambda or product.
+    #[inline(always)]
+    pub(crate) fn binder_body(&self) -> u32 {
         self.a
     }
 
@@ -412,11 +426,11 @@ impl PackedNode {
             PackedKind::Const => NodeView::Const(self.a, self.b == 0),
             PackedKind::App => NodeView::App(self.a, self.b),
             PackedKind::Lam | PackedKind::Pi => {
-                let [body, name] = extra_at(self.b);
+                let [domain, name] = extra_at(self.b);
                 if self.kind == PackedKind::Lam {
-                    NodeView::Lam(self.a, body, name, self.binder_info())
+                    NodeView::Lam(domain, self.a, name, self.binder_info())
                 } else {
-                    NodeView::Pi(self.a, body, name, self.binder_info())
+                    NodeView::Pi(domain, self.a, name, self.binder_info())
                 }
             }
             PackedKind::Let => {
@@ -1560,7 +1574,7 @@ impl Storage {
             (PackedKind::App, Node::App(a, b)) => p.a == *a && p.b == *b,
             (PackedKind::Lam, Node::Lam(a, b, name, info))
             | (PackedKind::Pi, Node::Pi(a, b, name, info)) => {
-                p.a == *a && p.binder_info() == *info && self.extra_uncached(p.b as usize) == [*b, *name]
+                p.a == *b && p.binder_info() == *info && self.extra_uncached(p.b as usize) == [*a, *name]
             }
             (PackedKind::Let, Node::Let(t, v, b, name, nd)) => {
                 p.a == *t && p.binder_info() == u8::from(*nd)
@@ -1703,20 +1717,20 @@ impl Storage {
             Node::Sort(l) => (PackedKind::Sort, l, 0, None, None, None, None, None),
             Node::App(f, x) => (PackedKind::App, f, x, None, None, None, None, None),
             Node::Lam(d, body, name, _) => {
-                let idx = u32::try_from(self.extra.len()).ok()?;
-                (PackedKind::Lam, d, idx, Some([body, name]), None, None, None, None)
+                let idx = next_index(self.extra.len())?;
+                (PackedKind::Lam, body, idx, Some([d, name]), None, None, None, None)
             }
             Node::Pi(d, body, name, _) => {
-                let idx = u32::try_from(self.extra.len()).ok()?;
-                (PackedKind::Pi, d, idx, Some([body, name]), None, None, None, None)
+                let idx = next_index(self.extra.len())?;
+                (PackedKind::Pi, body, idx, Some([d, name]), None, None, None, None)
             }
             Node::Let(t, v, body, name, _) => {
-                let idx = next_index(self.extra.len())?;
+                let idx = next_let_index(self.extra.len())?;
                 let_name = Some(name);
                 (PackedKind::Let, t, idx, Some([v, body]), None, None, None, None)
             }
             Node::Proj(n, i, s) => {
-                let idx = u32::try_from(self.extra.len()).ok()?;
+                let idx = next_index(self.extra.len())?;
                 (PackedKind::Proj, s, idx, Some([n, i]), None, None, None, None)
             }
             Node::Const(n, us) => {
@@ -1804,6 +1818,24 @@ impl Storage {
             self.record_free_bound(index, meta.free);
         }
         Some(index)
+    }
+
+    /// Imported binders are unhinted. Keep the name and information code when
+    /// writing the body inline and the domain beside the name.
+    #[inline(always)]
+    pub(crate) fn import_binder(&mut self, lam: bool, a: u32, b: u32, name: u32, info: u8) -> Option<u32> {
+        let len = self.packed.len();
+        if (a as usize) >= len || (b as usize) >= len {
+            return None;
+        }
+        let kind = if lam { PackedKind::Lam } else { PackedKind::Pi };
+        match self.push_binary_inline(kind, a, b, name, info) {
+            Some(result) => result,
+            None => {
+                let node = if lam { Node::Lam(a, b, name, info) } else { Node::Pi(a, b, name, info) };
+                self.push_node_slow(node, false)
+            }
+        }
     }
 
     /// Append an imported application without constructing a `Node`.
@@ -2234,7 +2266,7 @@ impl Storage {
         let binder = kind != PackedKind::App;
         if info > 3 { return Some(None); }
         let payload = if binder {
-            let Ok(offset) = u32::try_from(self.extra.len()) else { return Some(None) };
+            let Some(offset) = next_index(self.extra.len()) else { return Some(None) };
             offset
         } else {
             b
@@ -2286,16 +2318,16 @@ impl Storage {
                     let u_wide = WIDE_BIT | wide_idx;
                     if fa < FREE_SAT && fb < FREE_SAT {
                         let flags = (fa.max(fb) << FREE_SHIFT) | poly;
-                        if binder { self.extra.push([b, name]); }
-                        self.packed.push(PackedNode { a, b: payload, u: u_wide, kind, flags, rng });
+                        if binder { self.extra.push([a, name]); }
+                        self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u: u_wide, kind, flags, rng });
                         return Some(Some(index));
                     }
                     let free_a = if fa < FREE_SAT { u32::from(fa) } else { self.free_slow(a) };
                     let free_b = if fb < FREE_SAT { u32::from(fb) } else { self.free_slow(b) };
                     let free = free_a.max(free_b);
                     let flags = (FREE_SAT << FREE_SHIFT) | poly;
-                    if binder { self.extra.push([b, name]); }
-                    self.packed.push(PackedNode { a, b: payload, u: u_wide, kind, flags, rng });
+                    if binder { self.extra.push([a, name]); }
+                    self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u: u_wide, kind, flags, rng });
                     self.record_free_bound(index, free);
                     return Some(Some(index));
                 }
@@ -2313,16 +2345,16 @@ impl Storage {
         let poly = ((pa.flags | pb.flags) & FLAG_POLY) | (info << 1);
         if fa < FREE_SAT && fb < FREE_SAT {
             let flags = (fa.max(fb) << FREE_SHIFT) | poly;
-            if binder { self.extra.push([b, name]); }
-            self.packed.push(PackedNode { a, b: payload, u, kind, flags, rng });
+            if binder { self.extra.push([a, name]); }
+            self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u, kind, flags, rng });
             return Some(Some(index));
         }
         let free_a = if fa < FREE_SAT { u32::from(fa) } else { self.free_slow(a) };
         let free_b = if fb < FREE_SAT { u32::from(fb) } else { self.free_slow(b) };
         let free = free_a.max(free_b);
         let flags = (FREE_SAT << FREE_SHIFT) | poly;
-        if binder { self.extra.push([b, name]); }
-        self.packed.push(PackedNode { a, b: payload, u, kind, flags, rng });
+        if binder { self.extra.push([a, name]); }
+        self.packed.push(PackedNode { a: if binder { b } else { a }, b: payload, u, kind, flags, rng });
         self.record_free_bound(index, free);
         Some(Some(index))
     }
@@ -2421,14 +2453,13 @@ impl Storage {
                 let Some(index) = next_index(self.packed.len()) else {
                     return Some(None);
                 };
-                let Ok(extra_idx) = u32::try_from(self.extra.len()) else {
+                let Some(extra_idx) = next_let_index(self.extra.len()) else {
                     return Some(None);
                 };
                 let ft = pt.inline_free();
                 let fv = pv.inline_free();
                 let fb = pb.inline_free();
                 let rng = pt.rng.max(pv.rng).max(pb.rng.saturating_sub(1));
-                if extra_idx == u32::MAX { return Some(None); }
                 let poly = ((pt.flags | pv.flags | pb.flags) & FLAG_POLY) | (u8::from(nd) << 1);
                 if ft < FREE_SAT && fv < FREE_SAT && fb < FREE_SAT {
                     let flags = (ft.max(fv).max(fb) << FREE_SHIFT) | poly;
@@ -2456,7 +2487,7 @@ impl Storage {
                 let Some(index) = next_index(self.packed.len()) else {
                     return Some(None);
                 };
-                let Ok(extra_idx) = u32::try_from(self.extra.len()) else {
+                let Some(extra_idx) = next_index(self.extra.len()) else {
                     return Some(None);
                 };
                 self.extra.push([n, i]);

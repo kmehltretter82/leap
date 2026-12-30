@@ -187,6 +187,62 @@ mod tests {
     }
 
     #[test]
+    fn packed_binder_offsets_fit_the_image_count() {
+        let limit = u32::MAX as usize;
+        assert_eq!(next_index(limit - 1), Some(u32::MAX - 1));
+        assert_eq!(next_index(limit), None);
+        assert_eq!(next_let_index(limit - 2), Some(u32::MAX - 2));
+        assert_eq!(next_let_index(limit - 1), None);
+        assert_eq!(next_let_index(limit), None);
+        assert_eq!(next_let_index(usize::MAX), None);
+    }
+
+    #[test]
+    fn packed_binders_keep_body_inline_and_domain_with_name() {
+        let mut store = Storage::default();
+        for (domain, body) in [
+            (Node::Sort(0), Node::Bound(0)),
+            (Node::Free(61), Node::Bound(2)),
+            (Node::Bound(34), Node::Bound(38)),
+            (Node::Free(63), Node::Bound(42)),
+            (Node::Bound(u32::from(u16::MAX)), Node::Bound(1)),
+        ] {
+            let d = store.node(domain, false, false).unwrap();
+            let b = store.node(body, false, false).unwrap();
+            for lam in [false, true] {
+                for info in 0..=3 {
+                    let name = 101 + u32::from(info);
+                    let node = if lam { Node::Lam(d, b, name, info) } else { Node::Pi(d, b, name, info) };
+                    let checkpoint = store.checkpoint();
+                    let i = store.import_binder(lam, d, b, name, info).unwrap();
+                    let j = store.push_node_slow(node.clone(), false).unwrap();
+                    assert!(store.nodes_equal(i, j));
+                    assert_eq!(store.meta_at(i), store.meta_at(j));
+                    assert!(store.freeze());
+                    for id in [i, j] {
+                        let p = store.packed_uncached(id as usize);
+                        assert_eq!(p.binder_body(), b);
+                        assert_eq!(store.extra_uncached(p.extra_index() as usize), [d, name]);
+                        assert_eq!(p.binder_info(), info);
+                        assert_eq!(store.unpack(id), node);
+                        assert_eq!(store.unpack_uncached(id), node);
+                        assert!(store.same_node(id, &node));
+                        assert_eq!(store.fingerprint_packed(id), crate::verified_node_eq::fingerprint(&node));
+                    }
+                    assert!(store.rewind(checkpoint));
+                    let len = store.extra_len();
+                    assert_eq!(store.import_binder(lam, d, b, name, 4), None);
+                    assert_eq!(store.import_binder(lam, i, b, name, info), None);
+                    assert_eq!(store.extra_len(), len);
+                    assert_eq!(store.import_binder(lam, b, d, name + 1, info), Some(i));
+                    assert!(!store.same_node(i, &node));
+                    assert_eq!(store.packed_uncached(i as usize).binder_body(), d);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn packed_roundtrip_covers_all_meta_regimes_const_levels_and_free_boundaries() {
         let mut store = Storage::default();
         let base = store.pack_and_push(Node::Sort(0), Meta::default()).unwrap();

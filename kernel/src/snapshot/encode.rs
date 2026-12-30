@@ -375,7 +375,7 @@ fn write_packed_nodes<W: Write + Seek>(
     Ok((free_names, free_bounds))
 }
 
-/// Section 2: EXTRA (`[u32; 2]` pairs for `Let` and `Proj`).
+/// Section 2: EXTRA (`[u32; 2]` pairs for binders and projections).
 fn write_extra<W: Write + Seek>(
     out: &mut flat::Writer<W>,
     input: &Input,
