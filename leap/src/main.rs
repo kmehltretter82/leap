@@ -35,6 +35,7 @@ mod units;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    leap_sys::process::raise_open_file_limit();
     cli::configure_release_env();
     kernel::configure_rules();
     // Isolated decoder child process spawned by `leanchecker` / `leap check`: dispatch before
