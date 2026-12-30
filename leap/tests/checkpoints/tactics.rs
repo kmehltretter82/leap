@@ -932,3 +932,9 @@ fn contexts_built_from_released_versions_keep_their_goals() {
 fn big_numbers_are_offsets() {
     check_project(&[("CompPoly", include_str!("../fixtures/big_nat_offsets.lean"))]);
 }
+
+/// Patterns, `cases` and `injection` read a literal of 2^64 or more like a small one, and a sum of offsets doesn't wrap around.
+#[test]
+fn big_numbers_are_literals() {
+    check_project(&[("CompPoly", include_str!("../fixtures/big_nat_literals.lean"))]);
+}

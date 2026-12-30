@@ -1977,10 +1977,12 @@ impl Meta {
                 let (f, args) = self.st.app_args(e);
                 let c = self.st.const_name(f)?;
                 if c == self.k.nat_succ && args.len() == 1 {
-                    return match self.numeral_key(args[0])? {
-                        Key::Lit(k) => k.checked_add(1).map(Key::Lit),
-                        _ => None,
-                    };
+                    if let Key::Lit(k) = self.numeral_key(args[0])? && let Some(k) = k.checked_add(1) {
+                        return Some(Key::Lit(k));
+                    }
+                    let n = self.eval_nat(e)?;
+                    let n = self.mk_nat_big(n);
+                    return self.numeral_key(n);
                 }
                 if c == self.k.of_nat && args.len() == 3 {
                     return self.numeral_key(args[1]);
