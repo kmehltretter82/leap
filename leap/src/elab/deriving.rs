@@ -482,7 +482,7 @@ impl<C: Core> Elab<C> {
         let ty = self.ds_app(inhabited, vec![t]);
         let v = self.ds_cident(aux);
         let v = self.ds_anon_ctor(v);
-        let cmd = self.ds_instance(Some(inst), binders, ty, v);
+        let cmd = self.ds_instance(Some(inst), binders, ty, v, false);
         self.deriving_trace("Elab.Deriving.inhabited", Part::Syntax(&cmd))?;
         Ok(Some(cmd))
     }
@@ -791,7 +791,7 @@ impl<C: Core> Elab<C> {
 
     /// The `instance` command of `mkInstanceCmds`: `instance inst {a…} [class aᵢ]… : class (@T a…) := ⟨fn⟩`, `inst`
     /// named after the rest (`mkInstName`).
-    pub(super) fn instance_cmd(&mut self, class: &str, ind: &Induct, aux: Name, anon_ctor: bool) -> R<Syntax> {
+    pub(super) fn instance_cmd(&mut self, class: &str, ind: &Induct, aux: Name, anon_ctor: bool, method_specs: bool) -> R<Syntax> {
         let args = self.induct_arg_names(ind)?;
         let mut binders: Vec<Syntax> = args.iter().map(|a| self.ds_implicit_binder(a.clone())).collect();
         binders.extend(self.inst_implicit_binders(class, ind, &args)?);
@@ -803,7 +803,7 @@ impl<C: Core> Elab<C> {
         let v = Syntax::ident(aux);
         let v = if anon_ctor { self.ds_anon_ctor(v) } else { v };
         let inst = self.derived_inst_name(class, ind)?;
-        Ok(self.ds_instance(Some(inst), binders, ty, v))
+        Ok(self.ds_instance(Some(inst), binders, ty, v, method_specs))
     }
 
     /// Lean's `ReflBEq` and `LawfulBEq` handlers (`mkReflBEqInstanceCmds`, `mkLawfulBEqInstanceCmds`): the instance
@@ -832,7 +832,7 @@ impl<C: Core> Elab<C> {
             let proof = self.ds_paren(proof);
             let mk = self.ds_q("LawfulBEq.mk", &["LawfulBEq.mk"]);
             let v = self.ds_app(mk, vec![proof]);
-            (self.ds_instance(None, binders, ty, v), "Elab.Deriving.lawfulBEq")
+            (self.ds_instance(None, binders, ty, v, false), "Elab.Deriving.lawfulBEq")
         };
         self.deriving_trace(trace, Part::Syntaxes(std::slice::from_ref(&cmd)))?;
         self.ds_command(cmd);
@@ -881,22 +881,11 @@ impl<C: Core> Elab<C> {
             if !block.contains(&ind_i.name) {
                 continue;
             }
-            cmds.push(self.instance_cmd("BEq", ind_i, aux_i, true)?);
+            cmds.push(self.instance_cmd("BEq", ind_i, aux_i, true, !ctx.partial)?);
         }
         self.deriving_trace("Elab.Deriving.beq", Part::Syntaxes(&cmds))?;
-        // `mkBEqInstance` names the instances again for their attribute: names still free, before it adds them.
-        let inst_names = block.iter().map(|&t| {
-            let ind = self.induct(t)?;
-            self.derived_inst_name("BEq", &ind)
-        }).collect::<R<Vec<_>>>()?;
         for cmd in cmds {
             self.ds_command(cmd);
-        }
-        if !ctx.partial {
-            for inst_i in inst_names {
-                let attr = self.ds_method_specs_attribute(Syntax::ident(inst_i));
-                self.ds_command(attr);
-            }
         }
         Ok(true)
     }
@@ -1041,6 +1030,9 @@ impl<C: Core> Elab<C> {
     /// target for a recursive type), each field of a block type compared by its function, and the instance. Whether
     /// the handler applied.
     fn derive_dec_eq(&mut self, t: Name) -> R<bool> {
+        if matches!(self.m.find(t).map(|c| &c.kind), Some(crate::env::Kind::Induct { flags, .. }) if !flags.has_large_elim) {
+            return Ok(false);
+        }
         let ind = self.induct(t)?;
         if self.is_enum_type(t) {
             self.dec_eq_enum(&ind)?;
@@ -1058,7 +1050,7 @@ impl<C: Core> Elab<C> {
         // `mkAuxFunctions`: a `mutual` block, also of one function.
         let block = self.ds_mutual(defs);
         let aux = ctx.aux_of(Some(t)).expect("the type in its block");
-        let cmd = self.instance_cmd("DecidableEq", &ind, aux, false)?;
+        let cmd = self.instance_cmd("DecidableEq", &ind, aux, false, false)?;
         self.dec_eq_trace(Part::Syntaxes(&[block.clone(), cmd.clone()]))?;
         self.ds_command(block);
         self.ds_command(cmd);
@@ -1440,7 +1432,7 @@ impl<C: Core> Elab<C> {
         let body = self.ds_dep_if(h, cond, yes, no);
         let val = self.ds_fun(vec![x, y], body);
         let ty = self.ds_app(dec_eq, vec![t]);
-        let cmd = self.ds_instance(None, Vec::new(), ty, val);
+        let cmd = self.ds_instance(None, Vec::new(), ty, val, false);
         self.dec_eq_trace(Part::Syntax(&cmd))?;
         self.ds_command(cmd);
         Ok(())
@@ -1475,7 +1467,7 @@ impl<C: Core> Elab<C> {
             if !block.contains(&ind_i.name) {
                 continue;
             }
-            cmds.push(self.instance_cmd("Repr", ind_i, aux_i, true)?);
+            cmds.push(self.instance_cmd("Repr", ind_i, aux_i, true, false)?);
         }
         self.deriving_trace("Elab.Deriving.repr", Part::Syntaxes(&cmds))?;
         for cmd in cmds {
@@ -1660,7 +1652,7 @@ impl<C: Core> Elab<C> {
             if !block.contains(&ind_i.name) {
                 continue;
             }
-            cmds.push(self.instance_cmd("Hashable", ind_i, aux_i, true)?);
+            cmds.push(self.instance_cmd("Hashable", ind_i, aux_i, true, false)?);
         }
         self.deriving_trace("Elab.Deriving.hashable", Part::Syntaxes(&cmds))?;
         for cmd in cmds {
@@ -1690,7 +1682,7 @@ impl<C: Core> Elab<C> {
             let body = self.ds_app(cmp, vec![xi, yi]);
             let ordering = self.ds_q("Ordering", &["Ordering"]);
             let fun = self.ds_def(false, false, ctx.aux[0], vec![binder], ordering, body, None);
-            vec![fun, self.instance_cmd("Ord", &ind, aux, true)?]
+            vec![fun, self.instance_cmd("Ord", &ind, aux, true, false)?]
         } else {
             let mut defs = vec![self.ds_set_option_cmd("match.ignoreUnusedAlts", "true")];
             for (ind_i, &aux_i) in ctx.types.clone().iter().zip(&ctx.aux.clone()) {
@@ -1704,11 +1696,7 @@ impl<C: Core> Elab<C> {
                 let ordering = self.ds_q("Ordering", &["Ordering"]);
                 defs.push(self.ds_def(false, ctx.partial, aux_i, h.binders, ordering, body, None));
             }
-            let mut cmds = vec![self.ds_mutual(defs), self.instance_cmd("Ord", &ind, aux, true)?];
-            if !ctx.partial {
-                cmds.push(self.ds_method_specs_attribute(Syntax::ident(ctx.inst)));
-            }
-            cmds
+            vec![self.ds_mutual(defs), self.instance_cmd("Ord", &ind, aux, true, !ctx.partial)?]
         };
         self.deriving_trace("Elab.Deriving.ord", Part::Syntaxes(&cmds))?;
         for cmd in cmds.drain(..) {

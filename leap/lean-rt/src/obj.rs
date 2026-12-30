@@ -1459,6 +1459,10 @@ impl Obj {
     pub fn new_thunk_in(fun: Obj, context: usize) -> Obj {
         alloc_cell(THUNK, None, Some(fun), context, false)
     }
+    /// An evaluated thunk holding `value` in native `context`, with no closure (`lean_thunk_pure`).
+    pub fn new_pure_thunk_in(value: Obj, context: usize) -> Obj {
+        alloc_cell(THUNK, Some(value), None, context, false)
+    }
     /// An unevaluated thunk constructed by an import.
     pub fn new_imported_thunk(fun: Obj, context: usize) -> Obj {
         Self::new_thunk_in(fun, context | IMPORT_THUNK)

@@ -296,16 +296,17 @@ impl<C: Core> Elab<C> {
         self.stx(r#"(Lean.Parser.Term.explicitBinder "(" (null $x) (null ":" $t) (null) ")")"#, &[("x", One(x)), ("t", One(t))])
     }
 
-    /// `@[no_expose]` when `no_expose`, the declaration modifiers otherwise empty.
-    fn ds_modifiers(&mut self, no_expose: bool, partial: bool) -> Syntax {
-        let attrs = if no_expose {
-            let no_expose = self.ds_q("no_expose", &[]);
-            vec![self.stx(
-                r#"(Lean.Parser.Term.attributes "@[" (null (Lean.Parser.Term.attrInstance (Lean.Parser.Term.attrKind (null)) (Lean.Parser.Attr.simple $ne (null)))) "]")"#,
-                &[("ne", One(no_expose))],
-            )]
-        } else {
-            Vec::new()
+    /// Declaration modifiers with an optional single attribute (e.g. `@[no_expose]` or `@[method_specs]`) and optional `partial`.
+    fn ds_modifiers(&mut self, attr: Option<&str>, partial: bool) -> Syntax {
+        let attrs = match attr {
+            Some(a) => {
+                let a = self.ds_q(a, &[]);
+                vec![self.stx(
+                    r#"(Lean.Parser.Term.attributes "@[" (null (Lean.Parser.Term.attrInstance (Lean.Parser.Term.attrKind (null)) (Lean.Parser.Attr.simple $a (null)))) "]")"#,
+                    &[("a", One(a))],
+                )]
+            }
+            None => Vec::new(),
         };
         let p: Vec<Syntax> = if partial { vec![self.stx(r#"(Lean.Parser.Command.partial "partial")"#, &[])] } else { Vec::new() };
         self.stx("(Lean.Parser.Command.declModifiers (null) (null $attrs*) (null) (null) (null) (null) (null $p*))", &[("attrs", Many(attrs)), ("p", Many(p))])
@@ -313,7 +314,7 @@ impl<C: Core> Elab<C> {
 
     /// `def name binders : ty := val`, with `termination_by structural x` when `structural` is `x`.
     pub(super) fn ds_def(&mut self, no_expose: bool, partial: bool, name: Name, binders: Vec<Syntax>, ty: Syntax, val: Syntax, structural: Option<Syntax>) -> Syntax {
-        let mods = self.ds_modifiers(no_expose, partial);
+        let mods = self.ds_modifiers(no_expose.then_some("no_expose"), partial);
         let term = match structural {
             Some(x) => vec![self.stx(r#"(Lean.Parser.Termination.terminationBy "termination_by" (null "structural") (null) $x)"#, &[("x", One(x))])],
             None => Vec::new(),
@@ -324,9 +325,9 @@ impl<C: Core> Elab<C> {
         )
     }
 
-    /// `instance name binders : ty := val`, anonymous without `name`.
-    pub(super) fn ds_instance(&mut self, name: Option<Name>, binders: Vec<Syntax>, ty: Syntax, val: Syntax) -> Syntax {
-        let mods = self.ds_modifiers(false, false);
+    /// `@[method_specs]? instance name binders : ty := val`, anonymous without `name`.
+    pub(super) fn ds_instance(&mut self, name: Option<Name>, binders: Vec<Syntax>, ty: Syntax, val: Syntax, method_specs: bool) -> Syntax {
+        let mods = self.ds_modifiers(method_specs.then_some("method_specs"), false);
         let id: Vec<Syntax> = name.map(|n| self.stx("(Lean.Parser.Command.declId $n (null))", &[("n", One(Syntax::ident(n)))])).into_iter().collect();
         self.stx(
             r#"(Lean.Parser.Command.declaration $mods (Lean.Parser.Command.instance (Lean.Parser.Term.attrKind (null)) "instance" (null) (null $id*) (Lean.Parser.Command.declSig (null $binders*) (Lean.Parser.Term.typeSpec ":" $ty)) (Lean.Parser.Command.declValSimple ":=" $val (Lean.Parser.Termination.suffix (null) (null)) (null))))"#,
@@ -336,7 +337,7 @@ impl<C: Core> Elab<C> {
 
     /// `instance binders : ty where f := v …`, anonymous.
     pub(super) fn ds_instance_where(&mut self, binders: Vec<Syntax>, ty: Syntax, fields: Vec<(Syntax, Syntax)>) -> Syntax {
-        let mods = self.ds_modifiers(false, false);
+        let mods = self.ds_modifiers(None, false);
         let mut fs = Vec::new();
         for (i, (x, v)) in fields.into_iter().enumerate() {
             if i > 0 {
@@ -380,14 +381,6 @@ impl<C: Core> Elab<C> {
         self.stx(
             r#"(Lean.Parser.Term.attrInstance (Lean.Parser.Term.attrKind (null)) (Lean.Parser.Attr.grind "grind" (null (Lean.Parser.Attr.grindMod (Lean.Parser.Attr.grindEq "=" (null))))))"#,
             &[],
-        )
-    }
-
-    /// `attribute [method_specs] c`.
-    pub(super) fn ds_method_specs_attribute(&mut self, c: Syntax) -> Syntax {
-        self.stx(
-            r#"(Lean.Parser.Command.attribute "attribute" "[" (null (Lean.Parser.Term.attrInstance (Lean.Parser.Term.attrKind (null)) (Lean.Parser.Attr.simple `method_specs (null)))) "]" (null $c))"#,
-            &[("c", One(c))],
         )
     }
 

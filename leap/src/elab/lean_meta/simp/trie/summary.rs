@@ -40,10 +40,10 @@ impl SummaryMergeFns {
             inst_add_imported: rt.find_str("Lean.Meta.InstanceModuleSummary.addImported")?,
             inst_add_imported_boxed: rt.find_str("Lean.Meta.InstanceModuleSummary.addImported._boxed")?,
             simp_merge_group_lam: rt.find_str(
-                "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.mergeGroup._at_.Lean.Meta.DiscrTree.ofModuleRoots._at_.Lean.Meta.SimpModuleSummary.addImported.spec_8.spec_13._lam_0",
+                <lean_rt::overrides::DiscrTreeMergeGroupSimpLam as lean_rt::typed::Signature>::NAME,
             )?,
             inst_merge_group_lam: rt.find_str(
-                "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.mergeGroup._at_.Lean.Meta.DiscrTree.ofModuleRoots._at_.Lean.Meta.InstanceModuleSummary.addImported.spec_2.spec_3._lam_0",
+                <lean_rt::overrides::DiscrTreeMergeGroupInstLam as lean_rt::typed::Signature>::NAME,
             )?,
             scoped_insert: rt.find_str("Lean.ScopedEnvExtension.ScopedEntries.insert")?,
         })
@@ -1748,7 +1748,7 @@ lean_rt::prim! {
     /// Override `mergeGroup._lam_0` for `InstanceModuleSummary` lazy tries.
     fn merge_group_inst_lam[C: Core](rt: H<C>) for lean_rt::overrides::DiscrTreeMergeGroupInstLam => (ts, unit) -> Obj<DiscrTrie<lean::MetaInstanceEntry>> {
         let Some(lam) = rt.find_str(
-            "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.mergeGroup._at_.Lean.Meta.DiscrTree.ofModuleRoots._at_.Lean.Meta.InstanceModuleSummary.addImported.spec_2.spec_3._lam_0",
+            <lean_rt::overrides::DiscrTreeMergeGroupInstLam as lean_rt::typed::Signature>::NAME,
         ) else {
             return rt.fallback_fn((ts, unit));
         };
@@ -1763,7 +1763,7 @@ lean_rt::prim! {
     /// Override `mergeTries` for `InstanceModuleSummary` lazy tries.
     fn merge_tries_inst[C: Core](rt: H<C>) for lean_rt::overrides::DiscrTreeMergeTriesInst => (ts) -> Obj<DiscrTrie<lean::MetaInstanceEntry>> {
         let Some(lam) = rt.find_str(
-            "_private.Lean.Meta.DiscrTree.Basic.0.Lean.Meta.DiscrTree.mergeGroup._at_.Lean.Meta.DiscrTree.ofModuleRoots._at_.Lean.Meta.InstanceModuleSummary.addImported.spec_2.spec_3._lam_0",
+            <lean_rt::overrides::DiscrTreeMergeGroupInstLam as lean_rt::typed::Signature>::NAME,
         ) else {
             return rt.fallback_fn((ts,));
         };

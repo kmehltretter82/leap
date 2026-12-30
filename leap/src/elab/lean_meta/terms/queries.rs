@@ -478,12 +478,12 @@ lean_rt::prim! {
     }
 }
 
-/// `NameSet.append`: `TreeSet.merge` folds the right tree in order into the left.
-/// `Const.alter` replaces equal keys with the key from the right tree.
+/// `NameSet.append`: folds the right tree in order into the left using `TreeSet.insert`,
+/// leaving existing keys and their search paths untouched.
 fn append_name_set(left: Obj<NameTree>, right: Ref<'_, NameTree>) -> R<Obj<NameTree>> {
     let TreeImplView::Inner(n) = right.view() else { return Ok(left) };
     let left = append_name_set(left, n.l())?;
-    let left = name_tree_insert(left, n.k().to_owned(), n.v().to_owned())?;
+    let left = name_set_insert_obj(left, n.k().to_owned())?;
     append_name_set(left, n.r())
 }
 
@@ -544,26 +544,27 @@ lean_rt::prim! {
     fn collect_deps[C: Core](rt: H<C>) for lean_rt::overrides::FunInfoCollectDeps => (fvars, root) -> Obj<Array<Nat>> {
         let root = root.borrow();
         if !has_fvar(rt, root)? { return Ok(Obj::<Array<Nat>>::array_of(std::iter::empty())); }
-        let mut indices = FxHashMap::default();
-        for (i, e) in fvars.iter().enumerate() {
-            if let ExprView::Fvar(v) = e.view(rt)? {
-                indices.entry(NameKey(v.fvar_id(rt)?)).or_insert(i);
-            }
-        }
-        let mut deps = FxHashSet::default();
+        let mut found = FxHashSet::default();
         let mut seen = FxHashSet::default();
         let mut todo = vec![root];
         while let Some(e) = todo.pop() {
             if !seen.insert(e.addr()) || !has_fvar(rt, e)? { continue; }
             let v = e.view(rt)?;
             if let ExprView::Fvar(f) = v {
-                if let Some(&i) = indices.get(&NameKey(f.fvar_id(rt)?)) { deps.insert(i); }
+                found.insert(NameKey(f.fvar_id(rt)?));
             }
             todo.extend(children(rt, v)?);
         }
-        let mut deps: Vec<_> = deps.into_iter().collect();
-        deps.sort_unstable();
-        Ok(Obj::<Array<Nat>>::array_of(deps.into_iter().map(Obj::small)))
+        if found.is_empty() { return Ok(Obj::<Array<Nat>>::array_of(std::iter::empty())); }
+        let mut deps = Vec::new();
+        for (i, e) in fvars.iter().enumerate() {
+            if let ExprView::Fvar(v) = e.view(rt)?
+                && found.contains(&NameKey(v.fvar_id(rt)?))
+            {
+                deps.push(Obj::small(i));
+            }
+        }
+        Ok(Obj::<Array<Nat>>::array_of(deps.into_iter()))
     }
 }
 
@@ -923,6 +924,9 @@ lean_rt::prim! {
 /// `Core.instantiateTypeLevelParams c us` from the Core state's cache: the cached type when its levels are `us`, else
 /// Lean's code, which instantiates the type and caches it.
 pub(in super::super) fn core_type_cache<C: Core>(rt: &mut Rt<H<C>>, info: Ref<lean::ConstantVal>, us: Ref<List<lean::Level>>, state: Ref<StRef<lean::CoreState>>) -> R<Option<Obj<IoResult<lean::Expr>>>> {
+    if us.uncons().is_none() {
+        return Ok(Some(io_ok(info.type_().to_owned())));
+    }
     let name = info.name();
     let map = state.get(rt).cache().inst_level_type().to_owned();
     let found = super::super::phm::phm_find(map.borrow(), name.hash(), |other| Ok::<_, lean_rt::interp::Trap>(name.eq(other)))?;
@@ -1636,10 +1640,9 @@ mod tests {
             let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
             layer.rt.with_test_elab(&mut elab, |rt| {
                 let alpha: Fun<(Ref<lean::Expr>, Ref<lean::Expr>), bool> = typed(rt, "_private.Lean.Meta.Sym.AlphaShareCommon.0.Lean.Meta.Sym.alphaEq");
-                let member: Fun<(Ref<lean::Expr>, Ref<List<lean::Expr>>), bool> = typed(rt, "List.elem._at_.Lean.Meta.Grind.ParentSet.insert.spec_0");
                 let levels: Fun<(Ref<List<lean::Level>>, Ref<List<lean::Level>>), bool> = typed(rt, "List.beq._at_.Lean.Core.instantiateTypeLevelParams.spec_2");
                 let normalized: Fun<(Ref<lean::Expr>,), bool> = typed(rt, "_private.Lean.Meta.Sym.Util.0.Lean.Meta.Sym.levelsAlreadyNormalized");
-                let dependencies: Fun<(Ref<Array<lean::Expr>>, Ref<lean::Expr>), Obj<Array<Nat>>> = typed(rt, "_private.Lean.Meta.FunInfo.0.Lean.Meta.collectDeps");
+                let dependencies: Fun<(Ref<Array<lean::Expr>>, Obj<lean::Expr>), Obj<Array<Nat>>> = typed(rt, "_private.Lean.Meta.FunInfo.0.Lean.Meta.collectDeps");
                 let (x, y) = (Obj::<lean::Name>::of_str("x"), Obj::<lean::Name>::of_str("y"));
                 let mut pool = vec![mk_bvar(rt, 0).unwrap(), mk_bvar(rt, 0).unwrap(), mk_bvar(rt, 1).unwrap()];
                 pool.push(constructors::mk_sort(rt, Obj::<lean::Level>::zero_impl()).unwrap());
@@ -1664,7 +1667,7 @@ mod tests {
                     for a in &pool { applications.push(mk_app(rt, e.clone(), a.clone()).unwrap()); }
                 }
                 for e in pool.iter().chain(&applications) {
-                    let (expected, actual) = lean_and_host(rt, dependencies, &[], (vars.borrow(), e.borrow())).unwrap();
+                    let (expected, actual) = lean_and_host(rt, dependencies, &[], (vars.borrow(), e.clone())).unwrap();
                     assert_eq!(expected.borrow().iter().map(|n| n.to_machine::<usize>().unwrap()).collect::<Vec<_>>(), actual.borrow().iter().map(|n| n.to_machine::<usize>().unwrap()).collect::<Vec<_>>());
                 }
                 for a in &pool {
@@ -1711,14 +1714,6 @@ mod tests {
                         assert!(same_option(expected.borrow(), actual.borrow()));
                     }
                 }
-                let mut xs = Obj::<List<lean::Expr>>::list_of(std::iter::empty());
-                for a in &pool {
-                    xs = Obj::<List<lean::Expr>>::cons(a.clone(), xs);
-                    for b in &pool {
-                        let (expected, actual) = lean_and_host(rt, member, &[], (b.borrow(), xs.borrow())).unwrap();
-                        assert_eq!(expected, actual);
-                    }
-                }
                 let (u, v) = (constructors::mk_level_param(x.clone()), constructors::mk_level_param(y.clone()));
                 let max = constructors::mk_level_max(rt, false, u.clone(), v.clone()).unwrap();
                 let mut lists = vec![Obj::<List<lean::Level>>::list_of(std::iter::empty())];
@@ -1739,11 +1734,13 @@ mod tests {
                 let (expected_state, actual_state) = (core_state(rt, Obj::scalar(0), cache.clone()), core_state(rt, Obj::scalar(0), cache));
                 let ty = constructors::mk_sort(rt, u.clone()).unwrap();
                 let cv = Obj::<lean::ConstantVal>::new(x.clone(), Obj::list_of([x.clone()].into_iter()), ty);
+                let mut cached_any = false;
                 for us in lists.iter().chain(lists.iter().rev()).chain(lists.iter()) {
                     let expected = lean(rt, instantiate, &[], (cv.clone(), us.clone(), expected_state.borrow(), Erased)).unwrap();
                     let actual = rt.call_fn(instantiate, (cv.clone(), us.clone(), actual_state.borrow(), Erased)).unwrap();
                     let (e, a) = (expected.borrow().ok().unwrap(), actual.borrow().ok().unwrap());
                     assert!(eq(rt, a, e, true).unwrap());
+                    if us.borrow().uncons().is_some() { cached_any = true; }
                     let cached = |rt: &Rt<H<Native>>, state: &Obj<StRef<lean::CoreState>>| {
                         let mut out = Vec::new();
                         let map = state.borrow().get(rt).cache().inst_level_type();
@@ -1751,7 +1748,8 @@ mod tests {
                         out.len()
                     };
                     let (a, e) = (cached(rt, &actual_state), cached(rt, &expected_state));
-                    assert_eq!(a, 1); assert_eq!(e, 1);
+                    let want = usize::from(cached_any);
+                    assert_eq!(a, want); assert_eq!(e, want);
                 }
             });
         }).unwrap().join().unwrap();

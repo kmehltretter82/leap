@@ -23,6 +23,7 @@ struct InjShape {
     field_eq: Vec<Option<Expr>>,
     lhs: Expr,
     rhs: Expr,
+    use_congr: bool,
 }
 
 impl<C: Core> Elab<C> {
@@ -74,6 +75,8 @@ impl<C: Core> Elab<C> {
         let ci = self.m.find(c).cloned().ok_or_else(|| crate::meta::Ex::error("unknown constructor"))?;
         let Kind::Ctor { nparams, .. } = ci.kind else { return err("not a constructor") };
         let ty = self.elim_opt_param(ci.ty);
+        // An optional parameter's default can depend on an earlier field in the actual constructor.
+        let mut nondep = ty == ci.ty;
         let mut params = Vec::new();
         let mut t = ty;
         for _ in 0..nparams {
@@ -93,12 +96,14 @@ impl<C: Core> Elab<C> {
             let E::Pi(x, _, d, b) = self.m.st_ref().get(tw) else { return err("unexpected constructor type") };
             if self.occurs_or_in_type(a1, result) {
                 args2.push(a1);
+                nondep = false;
                 t = self.m.st().instantiate1(b, a1);
             } else {
                 let bi = if use_eq { BI::Default } else { BI::Implicit };
                 let v = self.m.push_local(x, d, None, bi, false);
                 args2.push(v);
                 fresh.push(v);
+                nondep = nondep && !self.m.st_ref().has_loose_bvar(b, 0);
                 t = self.m.st().instantiate1(b, v);
             }
         }
@@ -123,7 +128,8 @@ impl<C: Core> Elab<C> {
         if eqs.is_empty() {
             return Ok(None);
         }
-        Ok(Some(InjShape { params, args1, args2, fresh, eqs, field_eq, lhs, rhs }))
+        let use_congr = nondep && eqs.len() == args1.len();
+        Ok(Some(InjShape { params, args1, args2, fresh, eqs, field_eq, lhs, rhs, use_congr }))
     }
 
     /// `mkAnd?`: right-nested.
@@ -150,9 +156,10 @@ impl<C: Core> Elab<C> {
         }
     }
 
-    /// `C.inj`, and the macro scopes Lean's proof of it and of `C.injEq` take after its statement's: one for each
-    /// equated field, one more when a field's type depends on an earlier field, and one for each further equated field
-    /// a later field's type depends on.
+    /// `C.inj`, and the macro scopes Lean's proof of it and of `C.injEq` take after its statement's `mkArrow`:
+    /// one for `withLocalDeclD (← mkFreshUserName \`x)` in `mkInjectiveTheorem`, plus when `!use_congr`
+    /// (`mkCtorEqBySubst`) one for `mkArrow` and one for each equated field depended on by a later field (`introSubstEq`
+    /// falling back to `intro1` and `substEq`).
     fn mk_injective_theorem(&mut self, c: Name) -> R<Option<(Const, usize)>> {
         let saved = self.m.lctx();
         let r = (|| {
@@ -161,22 +168,20 @@ impl<C: Core> Elab<C> {
             let conj = self.mk_and(&s.eqs);
             // `mkArrow`, its binder named by `mkFreshUserName`: the statement's scope, the first.
             let xn = self.fresh_size_of_name("x");
-            // One more when a field's type depends on an earlier field, and one for each further equated field a
-            // later field's type depends on: `introSubstEq` reverts more than that field and falls back to `intro1`
-            // and `substEq`.
-            let types = s.args1.iter().map(|&a| self.m.infer(a)).collect::<R<Vec<_>>>()?;
-            let mut dependent = false;
-            let mut depended = 0usize;
-            for (i, (&a1, &a2)) in s.args1.iter().zip(&s.args2).enumerate() {
-                if !types[i + 1..].iter().any(|&t| self.occurs_or_in_type(a1, t)) {
-                    continue;
+            let scopes = if s.use_congr {
+                1
+            } else {
+                let types = s.args1.iter().map(|&a| self.m.infer(a)).collect::<R<Vec<_>>>()?;
+                let mut depended = 0usize;
+                for (i, (&a1, &a2)) in s.args1.iter().zip(&s.args2).enumerate() {
+                    if a1 != a2 && !self.m.is_prop(types[i])?
+                        && types[i + 1..].iter().any(|&t| self.occurs_or_in_type(a1, t))
+                    {
+                        depended += 1;
+                    }
                 }
-                dependent = true;
-                if a1 != a2 && !self.m.is_prop(types[i])? {
-                    depended += 1;
-                }
-            }
-            let scopes = s.eqs.len() + usize::from(dependent) + depended.saturating_sub(1);
+                2 + depended
+            };
             // The proof's hypothesis is the statement's binder, as Lean's `forallTelescopeReducing` over it makes it.
             let h = self.m.push_local(xn, eq, None, BI::Default, false);
             let proof = self.inj_proof(c, &s, conj, h)?;

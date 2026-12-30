@@ -337,7 +337,6 @@ pub struct MetaHost<C: Core> {
     grind_symbol_prios: Option<grind::SymbolPrioCache>,
     grind_attr_simprocs: Option<grind::GrindAttrSimprocsCache>,
     grind_ext_names: FxHashMap<crate::name::Name, Obj<lean_rt::views::Name>>,
-    grind_parents: FxHashMap<usize, grind::ParentIndex>,
     /// Instructions synchronizing the engine and Lean's metavariable contexts in the declaration.
     sync_instr: u64,
     /// The parsing calls in progress and `LeapMeta`'s parser helpers.
@@ -3129,7 +3128,6 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         grind_symbol_prios: None,
         grind_attr_simprocs: None,
         grind_ext_names: FxHashMap::default(),
-        grind_parents: FxHashMap::default(),
         sync_instr: 0,
         core_state: Default::default(),
         overlays: Default::default(),
@@ -8093,7 +8091,6 @@ pub fn forget_terms<C: Core>() {
         m.rt.host.simp_bases_cache = None;
         crate::shared::clear_map(&mut m.rt.host.simp_closest_cache);
         m.rt.host.simproc_bases_cache = None;
-        crate::shared::clear_map(&mut m.rt.host.grind_parents);
         // Retire declaration handles after all host tables above have released their references.
         m.rt.host.hs.end_declaration();
     }

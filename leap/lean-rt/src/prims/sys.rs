@@ -131,7 +131,7 @@ crate::prim! {
 }
 /// A pure `Thunk α` holding `v` already evaluated.
 pub fn thunk_pure_obj<H: Host>(rt: &mut Rt<H>, v: Obj) -> Obj {
-    cell(rt, THUNK, v, Obj::scalar(0))
+    Obj::new_pure_thunk_in(v, *H::cell_context(rt))
 }
 crate::prim! {
     pub(crate) fn thunk_pure(rt, _t: Erased, v: Obj) -> Obj {
