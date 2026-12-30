@@ -23,7 +23,7 @@ The [results below](#6-what-each-result-means) depend on the caller and host che
 
 ## 1. Which sources and calls the check covers
 
-Application source paths are relative to `leap/src/` unless noted otherwise. The `Production-source` trailer identifies the source for the call inventory, replay paths and descriptions of worker and editor behavior. The `Production-lines` trailer identifies the source for the numbered references in the worker and build analysis. From the repository root, print both revisions with
+Application source paths are relative to `leap/src/` unless noted otherwise. The `Production-source` trailer identifies the source for the call inventory, replay paths and descriptions of worker and editor behavior. Numbered references under `kernel/src/` use that same revision. The `Production-lines` trailer identifies the application source for the numbered references in the worker and build analysis. From the repository root, print both revisions with
 
 ```sh
 git log -1 --no-merges --grep='^Production-source: ' --format='%(trailers:key=Production-source,key=Production-lines)' -- lab/ideas/kernel-soundness/production-applicability.md
@@ -39,7 +39,7 @@ All 20 packages in `kernel/Cargo.lock` match `leap/Cargo.lock` by version, sourc
 
 ### Do the build settings agree?
 
-The release builds `leap-elab` for x86-64 or AArch64 with the `measure` profile, which inherits `panic = "abort"` from `release` (`release/build.sh`, `leap/Cargo.toml`). The kernel’s `diagnostic` feature, debug assertions and overflow checks are off, matching `kernel/verification/aeneas/translate.sh`. At startup, `main.rs` calls `kernel::configure_rules`. It dispatches the decoder child before `stack::run(command)`. The function `command` recognizes the executable name `leanchecker` even when the release installs no command by that name.
+The release builds `leap-elab` for x86-64 or AArch64 with the `measure` profile, which inherits `panic = "abort"` from `release` (`release/build.sh`, `leap/Cargo.toml`). The kernel’s `diagnostic` feature, debug assertions and overflow checks are off, matching `kernel/verification/aeneas/translate.sh`. The kernel initializes its process configuration on first access to the thread-local declaration limits. At startup, `main.rs` dispatches the decoder child before `stack::run(command)`. The function `command` recognizes the executable name `leanchecker` even when the release installs no command by that name.
 
 ### Which code calls the kernel?
 
@@ -53,7 +53,7 @@ Seven files under `leap/src/` call the kernel outside tests.
 
 Across these modes the application uses 44 modeled operations. Of these, 28 belong to the session alphabet `Call` and 16 are additional operations in `MultiProcess.Call`. The streaming checker uses `name_text` for diagnostics. Only tests call `term_counts` and the unmodeled `Input::count`.
 
-Account separately for `snapshot::path`, `is_special_name`, `universe_args`, `UniverseArgs::as_slice` (also through dereferencing), `Error::exception`, `Error::provisional_constants`, and `limits::with_limits`. `kernel::configure_rules` sets the process configuration through `limits::configure` (§3).
+Account separately for `snapshot::path`, `is_special_name`, `universe_args`, `UniverseArgs::as_slice` (also through dereferencing), `Error::exception`, `Error::provisional_constants`, and `limits::with_limits`. The kernel calls `limits::configure(Rules {})` when it first initializes `DECLARING` on each thread (§3).
 
 The worker’s `select_branch` uses `is_special_name` to decide which hidden declarations to retract immediately. The kernel can look up those names even when the declaration being checked does not mention them. The `display_name` operation belongs to the session trace. It may intern a name for display without installing a declaration.
 
@@ -156,7 +156,7 @@ Export replay (`replay_consts`) and streaming replay flush before comparing gene
 
 **Background checks.** Each worker slot holds a pool handle. Session slots share a pool unless instruction counting is enabled. Other slots have their own pools (`slot_checkers` in `kernel/worker.rs`). The worker binds a clone of the slot’s handle to each input it uses for checking. An idle checking thread may retain its own handle even after an input is discarded. Each thread runs one task at a time and sends the result back on that task’s reply channel (`kernel/src/parse/checkers.rs:25–50,116–159`).
 
-**Cancellation.** Each connection’s request thread stores its connection in thread-local storage so `with_limits` reads the right cancellation flag for each batch. The worker clears the flag before reuse, and the cancellation listener sets it for the targeted connection. The kernel notices cancellation when it checks that flag (`worker.rs:3179,3209,3260,3680,3995,4034,4217`, `kernel/src/limits.rs:129–131`).
+**Cancellation.** Each connection’s request thread stores its connection in thread-local storage so `with_limits` reads the right cancellation flag for each batch. The worker clears the flag before reuse, and the cancellation listener sets it for the targeted connection. The kernel notices cancellation when it checks that flag (`worker.rs:3179,3209,3260,3680,3995,4034,4217`, `kernel/src/limits.rs:130–133`).
 
 **Creating and ending sessions.** When a build forks a lane or the editor forks a worker from its template, the child closes its copies of the inherited worker descriptors without flushing buffered requests. It takes over a separate session that the parent connected before the fork (`close_inherited_in_fork` and `BuildKernel::from_stream` in `kernel/worker.rs`, called from `build/driver.rs` and `build/lsp_env.rs`).
 
@@ -166,7 +166,7 @@ On retirement, the main worker drops its kernel before waiting for active sessio
 
 A background image writer receives its own input from the frozen state and counts as active until it finishes. Its helper thread only releases clean pages and exits before the writer finishes (`worker.rs:3223–3245,3397–3470`).
 
-**Numeral size limit.** The process reads `LEAN_NAT_MAX_SIZE` once into a process-wide `OnceLock` via `limits::configure` (called explicitly by the host or on first initialization of the `DECLARING` thread-local limits while `Rules` is empty), and `kernel-worker` inherits the variable from its parent process environment (`kernel/src/limits.rs:11–95`). Parsing follows stock Lean 4.36's base-10 `strtoull` end-check rules: an unset or malformed value gives 128 MiB, `0` sets a zero-byte ceiling, a representable negative value wraps modulo `2^64`, and overflow saturates to `u64::MAX`. Each checking entry reads `Limits::declaring()` once and threads its `Config`, `with_limits` preserves the config (`kernel/src/limits.rs:103–116`), and the two isolated checks (`builtins::validate`, `kernel/src/builtins.rs:127–135`, and native schema verification in `Engine::without_native`, `kernel/src/nbe.rs:1939–1951`) stay fixed at `Config::DEFAULT` (128 MiB). The proof allows an arbitrary `Config` at each read of the limits, including reads by different jobs and processes. Like Lake, Leap leaves `LEAN_NAT_MAX_SIZE` out of its build cache keys. Raising the ceiling can let the kernel or worker run out of memory.
+**Numeral size limit.** The process reads `LEAN_NAT_MAX_SIZE` once into a process-wide `OnceLock` via `limits::configure` on first access to the `DECLARING` thread-local limits, and `kernel-worker` inherits the variable from its parent process environment (`kernel/src/limits.rs:11–95`). Parsing follows stock Lean 4.36's base-10 `strtoull` end-check rules: an unset or malformed value gives 128 MiB, `0` sets a zero-byte ceiling, a representable negative value wraps modulo `2^64`, and overflow saturates to `u64::MAX`. Each checking entry reads `Limits::declaring()` once and threads its `Config`, `with_limits` preserves the config (`kernel/src/limits.rs:103–116`), and the two isolated checks (`builtins::validate`, `kernel/src/builtins.rs:127–135`, and native schema verification in `Engine::without_native`, `kernel/src/nbe.rs:2105–2117`) stay fixed at `Config::DEFAULT` (128 MiB). The proof allows an arbitrary `Config` at each read of the limits, including reads by different jobs and processes. Like Lake, Leap leaves `LEAN_NAT_MAX_SIZE` out of its build cache keys. Raising the ceiling can let the kernel or worker run out of memory.
 
 ## 4. Where the bytes came from
 
@@ -220,7 +220,7 @@ For packed images, the client maps module indices to the image it uses. It can s
 
 If a live worker refuses a synchronous import from the user cache, the build can roll back and rebuild from source (`build/checkpoint.rs:587–614`).
 
-**Publishing an image.** The proof requires that no other writer modify a staged file before it is published (`MultiProcess.ExternalStagingUnmodified`). The kernel serializes writes within a process, creates a fresh temporary file, and renames it into place (`kernel/src/snapshot.rs:49–90,119–140`).
+**Publishing an image.** The proof requires that no other writer modify a staged file before it is published (`MultiProcess.ExternalStagingUnmodified`). The kernel serializes writes within a process, creates a fresh temporary file, and renames it into place (`kernel/src/snapshot.rs:51–92,125–150`).
 
 Background writers use distinct numbered destinations (`build/checkpoint.rs:2913,3182,3319`). A cache writer holds exclusive access while publishing a directory and can write an image directly, link an existing file, or copy its bytes into that directory (`build/cache.rs:203–219`, `build/checkpoint.rs:3441–3455,4504–4513,5098–5110`). Replacing a directory entry leaves an already-mapped file intact.
 
