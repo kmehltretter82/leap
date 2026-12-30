@@ -6524,6 +6524,9 @@ import Lean
 open Lean Elab
 
 unsafe def main (args : List String) : IO Unit := do
+  if args.head? == some "--ping" then
+    IO.println "PING"
+    return
   let modName := args.headD "Target.Lib"
   let expr := args.getD 1 "Target.answer"
   initSearchPath (← findSysroot)
@@ -6648,30 +6651,84 @@ PY
     echo "tampered foreign artifact unexpectedly succeeded in fresh home"; cat "$dim_dir/tamper-fresh.log"; exit 1
   fi
   [ ! -e "$tamper_home/.cache/leap/artifacts/${tamper_hash}.oleap" ]
+  # A program that does not import from the tampered workspace still runs on its own set without polluting the store:
+  ping_tamper=$(cd "$dim_dir/target-tampered" && HOME="$tamper_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a lake "$0" "$@"' "$BIN" env "$tool_exe" --ping 2>"$dim_dir/tamper-ping.err")
+  [ "$ping_tamper" = "PING" ]
+  [ ! -e "$tamper_home/.cache/leap/artifacts/${tamper_hash}.oleap" ]
   # Shared home that already has the honest copy of `$tamper_hash` in `~/.cache/leap/artifacts/` must still reject:
   if run_lake_env "$dim_dir/target-tampered" "$tool_exe" Target.Lib Target.answer >"$dim_dir/tamper-shared.log" 2>&1; then
     echo "tampered foreign artifact unexpectedly succeeded in shared home"; cat "$dim_dir/tamper-shared.log"; exit 1
   fi
   rm -rf "$tamper_home"
 
-  # 8. Same-name module with differing artifact hash between program and `LEAN_PATH` workspace fails with a clear error.
+  # 8. Same-name module with differing artifact hash warns and falls back to the program's own set:
+  # non-importing invocations still run, while importing from the refused workspace fails.
   mkdir -p "$dim_dir/clash-ws"
   cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/clash-ws/lean-toolchain"
   cat > "$dim_dir/clash-ws/lakefile.toml" <<'TOML'
 name = "clash"
-defaultTargets = ["Main"]
+defaultTargets = ["Main", "Other"]
 [[lean_lib]]
 name = "Main"
+[[lean_lib]]
+name = "Other"
 TOML
   printf 'def otherMainVal : Nat := 99\n' > "$dim_dir/clash-ws/Main.lean"
+  printf 'def otherVal : Nat := 42\n' > "$dim_dir/clash-ws/Other.lean"
   (cd "$dim_dir/clash-ws" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a leap "$0" "$@"' "$BIN" build) >"$dim_dir/clash-build.log" 2>&1 || {
     echo "clash-ws build failed:"; cat "$dim_dir/clash-build.log"; exit 1;
   }
-  if run_lake_env "$dim_dir/clash-ws" "$tool_exe" Main otherMainVal >"$dim_dir/clash.log" 2>&1; then
-    echo "same-name differing module unexpectedly succeeded"; cat "$dim_dir/clash.log"; exit 1
+  ping_clash=$(run_lake_env "$dim_dir/clash-ws" "$tool_exe" --ping 2>"$dim_dir/clash-ping.err")
+  [ "$ping_clash" = "PING" ]
+  grep -q 'differs from the version in this program' "$dim_dir/clash-ping.err"
+  if run_lake_env "$dim_dir/clash-ws" "$tool_exe" Other otherVal >"$dim_dir/clash.log" 2>&1; then
+    echo "importing from clashing workspace unexpectedly succeeded"; cat "$dim_dir/clash.log"; exit 1
   fi
   grep -q 'differs from the version in this program' "$dim_dir/clash.log"
+
+  # 9. Two Leap-built sets on `LEAN_PATH` that share a module built differently do not mix incompatible builds.
+  mkdir -p "$dim_dir/set-a" "$dim_dir/set-b"
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/set-a/lean-toolchain"
+  cat > "$dim_dir/set-a/lakefile.toml" <<'TOML'
+name = "seta"
+defaultTargets = ["Shared", "OnlyA"]
+[[lean_lib]]
+name = "Shared"
+[[lean_lib]]
+name = "OnlyA"
+TOML
+  printf 'def sharedVal : Nat := 21\n' > "$dim_dir/set-a/Shared.lean"
+  printf 'import Shared\ndef onlyAVal : Nat := sharedVal + 21\n' > "$dim_dir/set-a/OnlyA.lean"
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/set-b/lean-toolchain"
+  cat > "$dim_dir/set-b/lakefile.toml" <<'TOML'
+name = "setb"
+defaultTargets = ["Shared", "OnlyB", "IndepB"]
+[[lean_lib]]
+name = "Shared"
+[[lean_lib]]
+name = "OnlyB"
+[[lean_lib]]
+name = "IndepB"
+TOML
+  printf 'def sharedVal : Nat := 100\n' > "$dim_dir/set-b/Shared.lean"
+  printf 'import Shared\ndef onlyBVal : Nat := sharedVal - 58\n' > "$dim_dir/set-b/OnlyB.lean"
+  printf 'def indepBVal : Nat := 42\n' > "$dim_dir/set-b/IndepB.lean"
+  for sd in set-a set-b; do
+    (cd "$dim_dir/$sd" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+      bash -c 'exec -a leap "$0" "$@"' "$BIN" build) >"$dim_dir/$sd-build.log" 2>&1 || {
+      echo "$sd build failed:"; cat "$dim_dir/$sd-build.log"; exit 1;
+    }
+  done
+  dual_lp="$dim_dir/set-a/.lake/build/lib/lean:$dim_dir/set-b/.lake/build/lib/lean"
+  oa=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$dual_lp" PATH="$TC:$PATH" "$tool_exe" OnlyA onlyAVal)
+  oib=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$dual_lp" PATH="$TC:$PATH" "$tool_exe" IndepB indepBVal)
+  [ "$oa" = "OK:OnlyA:true" ] && [ "$oib" = "OK:IndepB:true" ]
+  if (cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$dual_lp" PATH="$TC:$PATH" "$tool_exe" OnlyB onlyBVal) >"$dim_dir/onlyb.log" 2>&1; then
+    echo "OnlyB built over a different Shared unexpectedly succeeded"; cat "$dim_dir/onlyb.log"; exit 1
+  fi
+  grep -q 'OnlyB' "$dim_dir/onlyb.log"
   echo "ok"
 ) 2>&1
 dim_rc=$?

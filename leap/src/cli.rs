@@ -14789,7 +14789,10 @@ fn run_lean_script(
                     match crate::build::dynamic_imports::resolve_lean_path_set(&tc_set, &lp) {
                         Ok(Some(ws_dir)) => ws_dir,
                         Ok(None) => toolchain,
-                        Err(e) => fail(&e),
+                        Err(e) => {
+                            eprintln!("warning: ignoring LEAN_PATH workspace: {e}");
+                            toolchain
+                        }
                     }
                 } else {
                     toolchain
@@ -14810,7 +14813,10 @@ fn run_lean_script(
                         imports.iter().all(|i| ws_set.contains(i.module.as_str())).then_some(ws_dir)
                     }
                     Ok(None) => None,
-                    Err(e) => fail(&e),
+                    Err(e) => {
+                        eprintln!("warning: ignoring LEAN_PATH workspace: {e}");
+                        None
+                    }
                 }
             } else {
                 None

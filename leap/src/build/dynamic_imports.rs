@@ -1,6 +1,11 @@
 //! Resolve `LEAN_PATH` workspaces and standalone `.olean` directories into verified [`DependencySet`]s
 //! for running Lean programs (launcher executables and `lean --run`) so `Lean.importModules` reuses
 //! Leap's standard snapshot, `Images`, and kernel-image pipeline without custom mid-process loading.
+//!
+//! Resolution reads `LEAN_PATH` at process launch (programs that mutate `Lean.searchPathRef` after
+//! startup without setting `LEAN_PATH` run on their own set). Stock `.olean` files are converted with
+//! `untraced_olean: true` (matching stock `Lean.importModules`, which does not require Lake `.trace`
+//! files; when a `.trace` is present, `StockFiles::of_or_untraced` still validates it via `StockFiles::of`).
 #![forbid(unsafe_code)]
 
 use crate::artifact::{Artifact, Hash, hex, of_hex};
@@ -530,6 +535,9 @@ fn convert_stock_oleans(
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
     std::fs::write(&plan_path, plan.to_bin()).map_err(|e| format!("{}: {e}", plan_path.display()))?;
 
+    let stderr_path = work.path().join("convert.stderr");
+    let stderr_file = std::fs::File::create(&stderr_path)
+        .map_err(|e| format!("{}: {e}", stderr_path.display()))?;
     let mut cmd = Command::new(leap_sys::process::current_exe().map_err(|e| e.to_string())?);
     crate::cli::own_build(&mut cmd);
     cmd.arg("build")
@@ -541,7 +549,7 @@ fn convert_stock_oleans(
         .env_remove("LEAP_EXACT_TARGETS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::from(stderr_file));
     if targets.len() > 16 {
         let targets_file = work.path().join("targets.txt");
         std::fs::write(&targets_file, format!("{}\n", targets.join("\n")))
@@ -550,14 +558,51 @@ fn convert_stock_oleans(
     } else {
         cmd.args(&targets);
     }
-    let output = cmd.output().map_err(|e| format!("run stock .olean conversion: {e}"))?;
-    if !out_dir.join("status.jsonl").is_file() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let mut child = cmd.spawn().map_err(|e| format!("run stock .olean conversion: {e}"))?;
+    let started = std::time::Instant::now();
+    let mut announced = false;
+    let mut last_report = started;
+    let total = targets.len();
+    let status_path = out_dir.join("status.jsonl");
+    let count_done = || -> usize {
+        std::fs::read(&status_path)
+            .map(|b| b.iter().filter(|&&c| c == b'\n').count())
+            .unwrap_or(0)
+    };
+    loop {
+        match child.try_wait().map_err(|e| format!("wait for stock .olean conversion: {e}"))? {
+            Some(_) => break,
+            None => {
+                let now = std::time::Instant::now();
+                if (!announced && now.duration_since(started) >= std::time::Duration::from_secs(2))
+                    || (announced && now.duration_since(last_report) >= std::time::Duration::from_secs(10))
+                {
+                    let done = count_done().min(total);
+                    eprintln!(
+                        "leap: converting stock .olean modules on LEAN_PATH ({done}/{total}, {} s)...",
+                        now.duration_since(started).as_secs()
+                    );
+                    announced = true;
+                    last_report = now;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+    if announced {
+        let done = count_done().min(total);
+        eprintln!(
+            "leap: converted {done}/{total} stock .olean modules on LEAN_PATH in {} s.",
+            started.elapsed().as_secs()
+        );
+    }
+    if !status_path.is_file() {
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
         return Err(format!("converting stock .olean files on LEAN_PATH failed: {}", stderr.trim()));
     }
     let (built_raw, _) = crate::cli::built_modules(&out_dir);
     if built_raw.is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
         return Err(format!("converting stock .olean files on LEAN_PATH produced no modules: {}", stderr.trim()));
     }
     let built_map: FxHashMap<String, Hash> = built_raw.into_iter().collect();
@@ -583,6 +628,71 @@ fn convert_stock_oleans(
     Ok(result)
 }
 
+/// Select the maximal subset of `candidates` (in topological order) whose direct imports are all
+/// present with the exact artifact hashes they were built over in their own `.lake/leap/set`.
+/// Returns `(ordered_accepted, rejected_names)`.
+fn filter_consistent_leap_modules(
+    tc_hashes: &FxHashMap<String, Hash>,
+    set_hashes: &[FxHashMap<String, Hash>],
+    candidates: &[(String, Hash, PathBuf, Vec<String>, usize)],
+) -> (Vec<(String, Hash, PathBuf)>, Vec<String>) {
+    let mut by_name: FxHashMap<&str, (Hash, &PathBuf, &[String], usize)> = FxHashMap::default();
+    for (name, hash, path, direct, set_idx) in candidates {
+        by_name.insert(name.as_str(), (*hash, path, direct.as_slice(), *set_idx));
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Visiting,
+        Ok,
+        Bad,
+    }
+    let mut states: FxHashMap<String, State> = FxHashMap::default();
+    let mut chosen_hashes: FxHashMap<String, Hash> = tc_hashes.clone();
+    let mut ordered = Vec::new();
+    fn visit(
+        name: &str,
+        tc_hashes: &FxHashMap<String, Hash>,
+        set_hashes: &[FxHashMap<String, Hash>],
+        by_name: &FxHashMap<&str, (Hash, &PathBuf, &[String], usize)>,
+        states: &mut FxHashMap<String, State>,
+        chosen_hashes: &mut FxHashMap<String, Hash>,
+        ordered: &mut Vec<(String, Hash, PathBuf)>,
+    ) -> bool {
+        if tc_hashes.contains_key(name) {
+            return true;
+        }
+        if let Some(&s) = states.get(name) {
+            return s == State::Ok;
+        }
+        let Some(&(hash, path, direct, set_idx)) = by_name.get(name) else {
+            return false;
+        };
+        states.insert(name.to_owned(), State::Visiting);
+        let own_set = &set_hashes[set_idx];
+        for dep in direct {
+            if !visit(dep, tc_hashes, set_hashes, by_name, states, chosen_hashes, ordered) {
+                states.insert(name.to_owned(), State::Bad);
+                return false;
+            }
+            if chosen_hashes.get(dep) != own_set.get(dep) {
+                states.insert(name.to_owned(), State::Bad);
+                return false;
+            }
+        }
+        states.insert(name.to_owned(), State::Ok);
+        chosen_hashes.insert(name.to_owned(), hash);
+        ordered.push((name.to_owned(), hash, path.clone()));
+        true
+    }
+    let mut rejected = Vec::new();
+    for (name, _, _, _, _) in candidates {
+        if !visit(name, tc_hashes, set_hashes, &by_name, &mut states, &mut chosen_hashes, &mut ordered) {
+            rejected.push(name.clone());
+        }
+    }
+    (ordered, rejected)
+}
+
 /// Resolve all non-toolchain modules reachable on `lean_path` (from `.lake/leap/set` workspaces and/or
 /// stock `.olean` directories) into a verified, cached [`DependencySet`] in `~/.cache/leap/sets/<key>`.
 /// Returns `Ok(None)` when `lean_path` has no non-toolchain entries or no resolvable modules.
@@ -604,12 +714,17 @@ pub(crate) fn resolve_lean_path_set(
     }
 
     let tc_names: FxHashSet<&str> = toolchain.names().collect();
+    let tc_hashes: FxHashMap<String, Hash> = toolchain
+        .modules
+        .iter()
+        .map(|m| (m.header.module.clone(), m.hash))
+        .collect();
     let mut project_dirs: Vec<PathBuf> = Vec::new();
     let mut seen_projects: FxHashSet<PathBuf> = FxHashSet::default();
     let mut leases = Vec::new();
-    let mut leap_order: Vec<(String, Hash, PathBuf, Option<std::time::SystemTime>)> = Vec::new();
+    let mut leap_set_hashes: Vec<FxHashMap<String, Hash>> = Vec::new();
+    let mut leap_order: Vec<(String, Hash, PathBuf, Option<std::time::SystemTime>, usize)> = Vec::new();
     let mut leap_seen: FxHashSet<String> = FxHashSet::default();
-    let mut leap_set_count = 0usize;
     let mut watched_dirs: Vec<PathBuf> = Vec::new();
     let mut olean_order: Vec<(String, PathBuf)> = Vec::new();
     let mut olean_seen: FxHashMap<String, PathBuf> = FxHashMap::default();
@@ -625,10 +740,15 @@ pub(crate) fn resolve_lean_path_set(
             if DependencySet::is_complete(&set_dir) {
                 leases.push(acquire_reader_lease(&set_dir));
                 if let Some((mods, mtime)) = read_leap_set_entries(toolchain, &set_dir)? {
-                    leap_set_count += 1;
+                    let set_idx = leap_set_hashes.len();
+                    let mut this_set = tc_hashes.clone();
+                    for (name, hash, _) in &mods {
+                        this_set.insert(name.clone(), *hash);
+                    }
+                    leap_set_hashes.push(this_set);
                     for (name, hash, path) in mods {
                         if !tc_names.contains(name.as_str()) && leap_seen.insert(name.clone()) {
-                            leap_order.push((name, hash, path, mtime));
+                            leap_order.push((name, hash, path, mtime, set_idx));
                         }
                     }
                 }
@@ -659,9 +779,9 @@ pub(crate) fn resolve_lean_path_set(
     };
 
     // Fast path: single `.lake/leap/set` with no `.olean` files on `LEAN_PATH` — already in topological order.
-    if olean_order.is_empty() && leap_set_count == 1 {
+    if olean_order.is_empty() && leap_set_hashes.len() == 1 {
         let triples: Vec<(String, Hash, PathBuf)> =
-            leap_order.into_iter().map(|(n, h, p, _)| (n, h, p)).collect();
+            leap_order.into_iter().map(|(n, h, p, _, _)| (n, h, p)).collect();
         let foreign_files: Vec<PathBuf> = triples
             .iter()
             .filter(|(_, h, p)| is_foreign(p, h))
@@ -674,11 +794,11 @@ pub(crate) fn resolve_lean_path_set(
     }
 
     // Decide per module whether `.lake/leap/set` or a newer stock `.olean` wins.
-    let mut leap_candidates: Vec<(String, Hash, PathBuf)> = Vec::new();
+    let mut leap_candidates: Vec<(String, Hash, PathBuf, usize)> = Vec::new();
     let mut leap_candidate_names: FxHashSet<String> = FxHashSet::default();
     let mut oleans_to_convert: Vec<(String, PathBuf)> = Vec::new();
     let mut olean_queued: FxHashSet<String> = FxHashSet::default();
-    for (name, hash, path, set_mtime) in leap_order {
+    for (name, hash, path, set_mtime, set_idx) in leap_order {
         let olean_is_newer = olean_seen.get(&name).is_some_and(|op| {
             let om = std::fs::metadata(op).ok().and_then(|m| m.modified().ok());
             match (om, set_mtime) {
@@ -693,7 +813,7 @@ pub(crate) fn resolve_lean_path_set(
             }
         } else {
             leap_candidate_names.insert(name.clone());
-            leap_candidates.push((name, hash, path));
+            leap_candidates.push((name, hash, path, set_idx));
         }
     }
     for (name, path) in olean_order {
@@ -702,64 +822,27 @@ pub(crate) fn resolve_lean_path_set(
         }
     }
 
-    // Topologically order `leap_candidates` whose transitive imports all lie in `toolchain ∪ leap_base`.
+    // Topologically order `leap_candidates` whose transitive imports all lie in `toolchain ∪ leap_base`
+    // with the exact artifact hashes each module was built over in its own `.lake/leap/set`.
     let leap_base: Vec<(String, Hash, PathBuf)> = if leap_candidates.is_empty() {
         Vec::new()
     } else {
-        let mapped: Vec<Result<(String, Hash, PathBuf, Vec<String>), String>> =
-            par::map(&leap_candidates, |(name, hash, path)| {
+        let mapped: Vec<Result<(String, Hash, PathBuf, Vec<String>, usize), String>> =
+            par::map(&leap_candidates, |(name, hash, path, set_idx)| {
                 let art = Artifact::map(path, hash).map_err(|e| format!("{name}: {e}"))?;
                 let direct = art.header.direct.iter().map(|i| i.module.clone()).collect();
-                Ok((name.clone(), *hash, path.clone(), direct))
+                Ok((name.clone(), *hash, path.clone(), direct, *set_idx))
             });
-        let mut by_name: FxHashMap<String, (Hash, PathBuf, Vec<String>)> = FxHashMap::default();
-        let mut names = Vec::with_capacity(mapped.len());
+        let mut parsed = Vec::with_capacity(mapped.len());
         for res in mapped {
-            let (name, hash, path, direct) = res?;
-            names.push(name.clone());
-            by_name.insert(name, (hash, path, direct));
+            parsed.push(res?);
         }
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum State {
-            Visiting,
-            Ok,
-            Bad,
-        }
-        let mut states: FxHashMap<String, State> = FxHashMap::default();
-        let mut ordered = Vec::new();
-        fn visit_leap(
-            name: &str,
-            tc: &FxHashSet<&str>,
-            by_name: &FxHashMap<String, (Hash, PathBuf, Vec<String>)>,
-            states: &mut FxHashMap<String, State>,
-            ordered: &mut Vec<(String, Hash, PathBuf)>,
-        ) -> bool {
-            if tc.contains(name) {
-                return true;
-            }
-            if let Some(&s) = states.get(name) {
-                return s == State::Ok;
-            }
-            let Some((hash, path, direct)) = by_name.get(name) else {
-                return false;
-            };
-            states.insert(name.to_owned(), State::Visiting);
-            for dep in direct {
-                if !visit_leap(dep, tc, by_name, states, ordered) {
-                    states.insert(name.to_owned(), State::Bad);
-                    return false;
-                }
-            }
-            states.insert(name.to_owned(), State::Ok);
-            ordered.push((name.to_owned(), *hash, path.clone()));
-            true
-        }
-        for name in &names {
-            if !visit_leap(name, &tc_names, &by_name, &mut states, &mut ordered)
-                && let Some(op) = olean_seen.get(name)
+        let (ordered, rejected) = filter_consistent_leap_modules(&tc_hashes, &leap_set_hashes, &parsed);
+        for name in rejected {
+            if let Some(op) = olean_seen.get(&name)
                 && olean_queued.insert(name.clone())
             {
-                oleans_to_convert.push((name.clone(), op.clone()));
+                oleans_to_convert.push((name, op.clone()));
             }
         }
         ordered
@@ -921,5 +1004,36 @@ mod tests {
         assert_eq!(find_project_root(&dep_lib), Some(ws.clone()));
         assert_eq!(find_project_root(&ws.join(".lake/build/lib/lean")), Some(ws));
         assert_eq!(find_project_root(&standalone), None);
+    }
+
+    #[test]
+    fn filter_consistent_leap_modules_rejects_mismatched_import_hashes_across_sets() {
+        let mut tc_hashes = FxHashMap::default();
+        tc_hashes.insert("Init".to_owned(), [0u8; 32]);
+        let shared_v1 = [1u8; 32];
+        let shared_v2 = [2u8; 32];
+        let only_a_h = [3u8; 32];
+        let only_b_h = [4u8; 32];
+        let indep_b_h = [5u8; 32];
+
+        let mut set_a = tc_hashes.clone();
+        set_a.insert("Shared".to_owned(), shared_v1);
+        set_a.insert("OnlyA".to_owned(), only_a_h);
+
+        let mut set_b = tc_hashes.clone();
+        set_b.insert("Shared".to_owned(), shared_v2);
+        set_b.insert("OnlyB".to_owned(), only_b_h);
+        set_b.insert("IndepB".to_owned(), indep_b_h);
+
+        let candidates = vec![
+            ("Shared".to_owned(), shared_v1, PathBuf::from("/a/shared"), vec!["Init".to_owned()], 0),
+            ("OnlyA".to_owned(), only_a_h, PathBuf::from("/a/onlya"), vec!["Shared".to_owned()], 0),
+            ("OnlyB".to_owned(), only_b_h, PathBuf::from("/b/onlyb"), vec!["Shared".to_owned()], 1),
+            ("IndepB".to_owned(), indep_b_h, PathBuf::from("/b/indepb"), vec!["Init".to_owned()], 1),
+        ];
+        let (accepted, rejected) = filter_consistent_leap_modules(&tc_hashes, &[set_a, set_b], &candidates);
+        let accepted_names: Vec<&str> = accepted.iter().map(|(n, _, _)| n.as_str()).collect();
+        assert_eq!(accepted_names, vec!["Shared", "OnlyA", "IndepB"]);
+        assert_eq!(rejected, vec!["OnlyB".to_owned()]);
     }
 }
