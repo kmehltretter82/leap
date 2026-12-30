@@ -72,7 +72,7 @@ impl<C: Core> Elab<C> {
     /// The axiom's type, its own name `short` not bound implicitly in it (`withAutoBoundImplicitForbiddenPred`).
     fn axiom_type(&mut self, decl_id: &Syntax, sig: &Syntax, short: Name, user_univs: &[Name], attrs: &[Syntax]) -> R<(Vec<Name>, Expr)> {
         let vars = self.command.scope.vars.clone();
-        let (var_fvars, var_autos) = self.elab_section_vars(&vars, vars.len(), None)?;
+        let (var_fvars, var_autos) = self.with_command_aux_names(|me| me.elab_section_vars(&vars, vars.len(), None))?;
         // After all of them (`sectionFVars`): the type of one that a notation makes of another has `sorry` for it, as in stock.
         self.section_fvars.extend(vars.iter().map(|v| v.uid).zip(var_fvars.iter().copied()));
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
@@ -109,28 +109,8 @@ impl<C: Core> Elab<C> {
         let c = self.example_as_def(source);
         // `expandDeclId`'s `mkDeclName`: private in a module file unless `public` (`applyVisibility`).
         let name = self.file_decl_name_ex(&c, true)?;
-        // `runTermElabM` elaborates the section variables before `elabMutualDef`'s `withoutModifyingEnv`, under
-        // `elabDeclaration`'s `withExporting (isExporting := scope.isPublic)`: what they record is kept. An error is the
-        // declaration's, reported where it elaborates them again.
-        self.reset();
-        let vars = self.command.scope.vars.clone();
-        let lctx = self.m.lctx();
-        let messages = self.messages.clone();
-        // `runTermElabM`'s universe names: the scope's.
-        let level_names = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
-        let saved = self.save_elab();
-        let before = self.aux_decls.len();
-        let var_res = self.with_command_aux_names(|me| {
-            me.with_exporting(me.command.scope.public, |me| me.elab_section_vars(&vars, vars.len(), None))
-        });
-        if var_res.is_ok() {
-            self.publish_aux_decls_from(before)?;
-        } else {
-            self.restore_elab(&saved);
-            self.messages = messages;
-        }
-        self.level_names = level_names;
-        self.m.set_lctx(lctx);
+        // `runTermElabM` elaborates the section variables before `elabMutualDef`'s `withoutModifyingEnv`: what they record is kept.
+        self.elab_section_vars_ahead()?;
         self.reset();
         self.m.set_hidden(&[]);
         self.decl_name = name;

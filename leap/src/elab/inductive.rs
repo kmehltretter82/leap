@@ -262,7 +262,7 @@ impl<C: Core> Elab<C> {
         // (`expandDeclId` inside `runTermElabM`), the same for every type.
         self.level_names = self.command.scope.univs.clone();
         // Section variables (Lean's `runTermElabM`), auto-bound implicits first.
-        let (var_fvars, var_autos) = self.elab_section_vars(vars, vars.len(), None)?;
+        let (var_fvars, var_autos) = self.with_command_aux_names(|me| me.elab_section_vars(vars, vars.len(), None))?;
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
         let save_rec_app_syntax = std::mem::replace(&mut self.save_rec_app_syntax, false);
         let result = self.with_save_parent_decl_info_context(views[0].name, |me| {

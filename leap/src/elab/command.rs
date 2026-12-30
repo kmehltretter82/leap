@@ -1881,6 +1881,8 @@ impl<C: Core> Elab<C> {
                 return err("Invalid modifier: Inductive declarations cannot be marked as `partial`");
             }
         }
+        // `elabInductives` makes the views in a `runTermElabM` of their own.
+        self.elab_section_vars_ahead()?;
         let users = names.clone();
         if coinductive {
             let mut hidden = users.clone();
