@@ -121,6 +121,14 @@ pub(super) fn supervise() -> io::Result<()> {
         .set(Supervisor { pid: std::process::id(), errors, parent: Mutex::new(parent) })
         .ok()
         .expect("one build supervisor");
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        // The log can be on the disk whose failure this is.
+        if let Some(s) = supervisor() && writeln!(io::stderr()).is_err() {
+            report_to_parent(s, &format!("the build panicked: {info}"));
+        }
+    }));
     Ok(())
 }
 
