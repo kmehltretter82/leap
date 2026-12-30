@@ -52,3 +52,4 @@
 {"grind":["grind"],"ematch":["IsSelfAdjoint","of_nonneg"],"proof":["IsSelfAdjoint","of_nonneg"],"kind":"←","minIndexable":false,"numParams":7,"patterns":[{"app":[{"app":[{"app":[{"const":["IsSelfAdjoint"],"us":[{"param":["u_1"]}]},{"bvar":6}]},{"const":["[grind_dontcare]"],"us":[]}]},{"bvar":1}]}],"symbols":[{"const":["IsSelfAdjoint"]}],"levelParams":[],"cnstrs":[],"scope":null}
 {"grind":["grind"],"ematch":["Fin","pos'"],"proof":["Fin","pos'"],"kind":"→","minIndexable":false,"numParams":2,"patterns":[{"app":[{"const":["Nonempty"],"us":[{"succ":"zero"}]},{"app":[{"const":["Fin"],"us":[]},{"bvar":1}]}]}],"symbols":[{"const":["Nonempty"]},{"const":["Fin"]}],"levelParams":[],"cnstrs":[],"scope":null}
 {"completionBlackList":["Nat","ctorIdx"]}
+{"tolerateMistypedInstances":["Decidable"],"scope":null}

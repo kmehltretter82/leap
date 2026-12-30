@@ -58,3 +58,4 @@
 {"simproc":["reduceDIte"],"set":["simp"],"builtin":true,"post":false,"keys":["const:dite:5","*","*","*","*","*"],"scope":null}
 {"auxParentProjection":["E","toD"],"nparams":1,"fromClass":true}
 {"methodSpecs":["instBEqBranchTag"],"class":["BEq"],"privateSpecs":false}
+{"tolerateMistypedInstances":["Decidable"],"scope":null}

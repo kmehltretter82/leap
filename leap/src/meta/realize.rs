@@ -109,6 +109,7 @@ pub struct Environment {
     aux: super::aux::Snapshot,
     opts: Opts,
     active: Vec<Name>,
+    local_tolerate_mistyped: Vec<Name>,
     unification_hint_scope: UnificationHintScopes,
     hint_overlay: Option<std::sync::Arc<super::unification_hint::Overlay>>,
     overlay_red_changes: smallvec::SmallVec<[(Name, crate::info::Red); 4]>,
@@ -177,6 +178,7 @@ pub struct Checkpoint {
     active: Vec<Name>,
     /// The instance view (`synth::State::view`) of these tables.
     view: u64,
+    local_tolerate_mistyped: Vec<Name>,
     unification_hint_scope: UnificationHintScopes,
     hint_overlay: Option<std::sync::Arc<super::unification_hint::Overlay>>,
     overlay_red_changes: smallvec::SmallVec<[(Name, crate::info::Red); 4]>,
@@ -294,6 +296,7 @@ impl Meta {
             entries_version: self.entries_version, tables,
             xcache_stored: self.xcache_stored(),
             active: self.active_ns.clone(), view: self.synth.view, instances: self.local_insts.clone(), erased: self.erased_insts.clone(),
+            local_tolerate_mistyped: self.local_tolerate_mistyped.clone(),
             unification_hint_scope: self.unification_hint_scope.clone(),
             hint_overlay: self.hint_overlay.clone(),
             overlay_red_changes: self.overlay_red_changes.clone(),
@@ -367,6 +370,7 @@ impl Meta {
             && self.info.instances.len() == saved.tables.info.instances.len()
             && self.info.red.version() == saved.tables.info.red.version()
             && self.info.unification_hints.version() == saved.tables.info.unification_hints.version()
+            && self.local_tolerate_mistyped == saved.local_tolerate_mistyped
             && self.unification_hint_scope == saved.unification_hint_scope
             && self.hint_overlay.as_ref().map(std::sync::Arc::as_ptr) == saved.hint_overlay.as_ref().map(std::sync::Arc::as_ptr);
         self.env.select(saved.revision);
@@ -389,6 +393,7 @@ impl Meta {
         self.xcache.red_version = self.info.red.version();
         self.xcands = super::xcands::XCands::with_parameters(saved.tables.parameters.clone());
         self.active_ns = saved.active.clone();
+        self.local_tolerate_mistyped.clone_from(&saved.local_tolerate_mistyped);
         self.unification_hint_scope.clone_from(&saved.unification_hint_scope);
         self.hint_overlay.clone_from(&saved.hint_overlay);
         self.overlay_hints_sig = Self::compute_overlay_hints_sig(self.hint_overlay.as_deref());
@@ -461,6 +466,7 @@ impl Meta {
             aux,
             opts: if imported { self.project_opts } else { self.opts },
             active: if imported { Vec::new() } else { self.active_ns.clone() },
+            local_tolerate_mistyped: if imported { Vec::new() } else { self.local_tolerate_mistyped.clone() },
             unification_hint_scope: if imported { Default::default() } else { self.unification_hint_scope.clone() },
             hint_overlay: if imported { None } else { self.hint_overlay.clone() },
             overlay_red_changes: if imported { smallvec::SmallVec::new() } else { self.overlay_red_changes.clone() },
@@ -506,6 +512,7 @@ impl Meta {
             visible: Some(visible), loaded: Some(loaded),
             hidden: Vec::new(), hidden_instances: Default::default(), import_all_modules,
             aux: super::aux::Snapshot::default(), opts: self.project_opts, active: Vec::new(),
+            local_tolerate_mistyped: Vec::new(),
             unification_hint_scope: Default::default(), hint_overlay: None,
             overlay_red_changes: smallvec::SmallVec::new(), overlay_red_hash: 0, local_instances: Vec::new(), erased: Vec::new(),
         }
@@ -557,6 +564,7 @@ impl Meta {
         self.opts = env.opts;
         self.project_opts = env.opts;
         self.active_ns = env.active.clone();
+        self.local_tolerate_mistyped.clone_from(&env.local_tolerate_mistyped);
         self.unification_hint_scope.clone_from(&env.unification_hint_scope);
         self.hint_overlay.clone_from(&env.hint_overlay);
         self.overlay_hints_sig = Self::compute_overlay_hints_sig(self.hint_overlay.as_deref());

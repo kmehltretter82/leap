@@ -205,6 +205,7 @@ pub enum Record {
     Coe { name: Name, ty: String, num_args: u32, coercee: u32, scope: Scope },
     CustomEliminator { name: Name, induction: bool, type_names: Vec<Name>, scope: Scope },
     UnificationHint { name: Name, scope: Scope, keys: Vec<String> },
+    TolerateMistypedInstances { name: Name, scope: Scope },
     Macro { name: Name, decl: Name, scope: Scope },
     TermElab { name: Name, decl: Name, scope: Scope },
     Alias { name: Name, target: Name },
@@ -449,6 +450,7 @@ impl Record {
             "coe" => Record::Coe { name: r.name("coe")?, ty: r.string("type")?, num_args: r.nat("numArgs")?, coercee: r.nat("coercee")?, scope: r.scope()? },
             "customEliminator" => Record::CustomEliminator { name: r.name("customEliminator")?, induction: r.bool("induction")?, type_names: r.names("typeNames")?, scope: r.scope()? },
             "unificationHint" => Record::UnificationHint { name: r.name("unificationHint")?, scope: r.scope()?, keys: r.strings("keys")? },
+            "tolerateMistypedInstances" => Record::TolerateMistypedInstances { name: r.name("tolerateMistypedInstances")?, scope: r.scope()? },
             "macro" => Record::Macro { name: r.name("macro")?, decl: r.name("decl")?, scope: r.scope()? },
             "termElab" => Record::TermElab { name: r.name("termElab")?, decl: r.name("decl")?, scope: r.scope()? },
             "alias" => Record::Alias { name: r.name("alias")?, target: r.name("target")? },
@@ -564,6 +566,7 @@ impl Record {
                 put("customEliminator", n(*name)); put("induction", json!(induction)); put("typeNames", ns(type_names)); put("scope", on(*scope));
             }
             Record::UnificationHint { name, scope, keys } => { put("unificationHint", n(*name)); put("scope", on(*scope)); put("keys", json!(keys)); }
+            Record::TolerateMistypedInstances { name, scope } => { put("tolerateMistypedInstances", n(*name)); put("scope", on(*scope)); }
             Record::Macro { name, decl, scope } => { put("macro", n(*name)); put("decl", n(*decl)); put("scope", on(*scope)); }
             Record::TermElab { name, decl, scope } => { put("termElab", n(*name)); put("decl", n(*decl)); put("scope", on(*scope)); }
             Record::Alias { name, target } => { put("alias", n(*name)); put("target", n(*target)); }

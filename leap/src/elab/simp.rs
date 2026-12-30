@@ -6052,6 +6052,11 @@ impl<C: Core> Elab<C> {
 
     /// `simp … at loc` on the main goal (Lean's `simpLocation`).
     pub(super) fn tac_simp(&mut self, stx: &Syntax, goals: &mut Vec<u32>) -> R<()> {
+        if super::lean_meta::options::read_bool_option(self, "backward.dsimp.preventMistypedInstances", false)
+            && let Some(r) = self.lean_meta_tactic(stx, goals)
+        {
+            return r;
+        }
         let g = self.main_goal_pub(goals)?;
         let only = stx.arg(3).nargs() > 0;
         let simp = self.m.n("simp");
@@ -6317,6 +6322,11 @@ impl<C: Core> Elab<C> {
     /// until nothing changes, then the target. The changed hypotheses (and those after the first
     /// changed one) are asserted anew and the old ones cleared where possible.
     pub(super) fn tac_simp_all(&mut self, stx: &Syntax, goals: &mut Vec<u32>) -> R<()> {
+        if super::lean_meta::options::read_bool_option(self, "backward.dsimp.preventMistypedInstances", false)
+            && let Some(r) = self.lean_meta_tactic(stx, goals)
+        {
+            return r;
+        }
         let g = self.main_goal_pub(goals)?;
         self.with_goal_type_check_note(g, |me| me.tac_simp_all_at(stx, g, goals))
     }
@@ -6671,6 +6681,11 @@ impl<C: Core> Elab<C> {
     }
 
     pub(super) fn tac_dsimp(&mut self, stx: &Syntax, goals: &mut Vec<u32>) -> R<()> {
+        if super::lean_meta::options::read_bool_option(self, "backward.dsimp.preventMistypedInstances", false)
+            && let Some(r) = self.lean_meta_tactic(stx, goals)
+        {
+            return r;
+        }
         self.main_goal_pub(goals)?;
         let only = stx.arg(3).nargs() > 0;
         if stx.arg(2).nargs() > 0 {

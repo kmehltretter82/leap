@@ -42,7 +42,7 @@ pub const FORMAT: [(&str, &str); 6] = [
     ("container", "e8680d4e5b872d199e0b1f0eddfaf5f7a8d1a9a9940fd805c262c4e60992a7a1"),
     ("entries", "8e939d92fbedb85063d4702de16aa541e18047fbdb08c185c093b28cc86faea1"),
     ("constants", "6b2a31c29f9dcf8a450ac95f5e9363e9b2341c88d92b1248f56d5c940dc99968"),
-    ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
+    ("records", "cbf733e7c0295fa7918dbcb9a255a022c0e8638ecde9cf126a2cd02ab7867d70"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
     ("kernel", "bc627a049a9877a517c39d42030fc8aaafc107f49bd5b6b4acbfdb4e75e18f0f"),
 ];
@@ -62,7 +62,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "ee66553518a295a8feff997d8224b00596f26186a82b467fdb530622159ba569";
+pub const FORMAT_DIGEST: &str = "6ab765f5d91404c27c38bf0688e0eaff16a32a4f15d2be32ca07224931e0913f";
 
 /// Derive the toolchain identity for a format digest on `(os, arch)`.
 fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {

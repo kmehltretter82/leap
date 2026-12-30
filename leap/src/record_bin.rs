@@ -297,6 +297,9 @@ impl<'a> Encoder<'a> {
             Record::MethodSpecs { name, class, private_specs } => {
                 self.body.push(41); self.name(*name); self.name(*class); self.bool(*private_specs);
             }
+            Record::TolerateMistypedInstances { name, scope } => {
+                self.body.push(42); self.name(*name); self.opt_name(*scope);
+            }
         }
     }
 }
@@ -584,6 +587,7 @@ impl<'a> Decoder<'a> {
                 synth_order: self.u32s()?, scope: self.opt_name()?, keys: self.strings()?,
             },
             41 => Record::MethodSpecs { name: self.name()?, class: self.name()?, private_specs: self.bool()? },
+            42 => Record::TolerateMistypedInstances { name: self.name()?, scope: self.opt_name()? },
             k => return Err(format!("unknown binary record kind {k}")),
         })
     }

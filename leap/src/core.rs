@@ -400,6 +400,7 @@ pub trait Core: 'static {
     /// erased instances.
     fn set_instance_scope(&mut self, scope: &crate::info::InstanceScope);
     fn set_unification_hint_scope(&mut self, hints: &crate::info::UnificationHintScopes);
+    fn set_local_tolerate_mistyped(&mut self, names: &[Name]);
     /// Install an in-memory `defaultInstanceExtension` state view (`DefaultInstances`).
     fn set_default_instance_view(&mut self, view: std::sync::Arc<crate::info::DefaultInstanceView>);
     fn set_reducibility_scope(&mut self, scope: &crate::info::RedScope);
@@ -1635,6 +1636,15 @@ impl Core for Meta {
                 self.environment_generation += 1;
                 self.unification_hints_changed();
             }
+        }
+    }
+    fn set_local_tolerate_mistyped(&mut self, names: &[Name]) {
+        if self.local_tolerate_mistyped != names {
+            self.promote_simp_only();
+            self.local_tolerate_mistyped.clear();
+            self.local_tolerate_mistyped.extend_from_slice(names);
+            self.environment_generation += 1;
+            self.unification_hints_changed();
         }
     }
     fn set_default_instance_view(&mut self, view: std::sync::Arc<crate::info::DefaultInstanceView>) {

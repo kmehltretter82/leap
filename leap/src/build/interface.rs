@@ -412,6 +412,7 @@ pub(super) fn record_is_private_only(names: &Names, rec: &Record, exported_names
         | Record::Coe { name: n, .. }
         | Record::CustomEliminator { name: n, .. }
         | Record::UnificationHint { name: n, .. }
+        | Record::TolerateMistypedInstances { name: n, .. }
         | Record::Macro { decl: n, .. }
         | Record::TermElab { decl: n, .. }
         | Record::Alias { target: n, .. }
@@ -1538,7 +1539,7 @@ enum RecordBucketKind {
 
 const ORDERED_BUCKETS: usize = 22;
 const MAP_BUCKETS: usize = 13;
-const SET_BUCKETS: usize = 3;
+const SET_BUCKETS: usize = 4;
 
 fn classify_record(r: &Record) -> RecordBucketKind {
     match r {
@@ -1581,6 +1582,7 @@ fn classify_record(r: &Record) -> RecordBucketKind {
         Record::Tag(..) => RecordBucketKind::UnorderedSet(0),
         Record::ExtraModUse { .. } => RecordBucketKind::UnorderedSet(1),
         Record::IndirectModUse { .. } => RecordBucketKind::UnorderedSet(2),
+        Record::TolerateMistypedInstances { .. } => RecordBucketKind::UnorderedSet(3),
         Record::DeclRanges { .. } => unreachable!("DeclRanges is filtered as private-only"),
     }
 }

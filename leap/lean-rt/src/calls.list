@@ -417,7 +417,9 @@ Leap.sparseCasesOnEntries as sparse_cases_on_entries
 Leap.structuralEqnEntries as structural_eqn_entries
 Leap.structureEntries as structure_entries
 Leap.tagEntries as tag_entries
+Leap.tolerateMistypedInstancesEntries as tolerate_mistyped_instances_entries
 Leap.unificationHintEntries as unification_hint_entries
+Leap.tolerateMistypedInstancesScopeViews as tolerate_mistyped_instances_scope_views
 Leap.wfEqnEntries as wf_eqn_entries
 Leap.addLocalInstanceEntry as add_local_instance_entry
 Leap.addLocalExtEntry as add_local_ext_entry

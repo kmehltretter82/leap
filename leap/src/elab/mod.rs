@@ -129,6 +129,7 @@ pub struct Scope {
     /// Namespaces whose scoped entries are active.
     pub active: LocalEntries<Name>,
     pub unification_hint_scope: LocalEntries<crate::info::UnificationHintScope>,
+    pub local_tolerate_mistyped: Vec<Name>,
     pub(crate) instance_scope: LocalEntries<crate::info::InstanceScopeEvent>,
     /// `local` `@[ext]` theorems, in the order they were added.
     pub local_ext: LocalEntries<crate::info::ExtEntry>,
@@ -285,6 +286,7 @@ impl Scope {
     pub(crate) fn sync<C: crate::core::Core>(&self, m: &mut C) {
         m.set_instance_scope(self.instance_scope.shared());
         m.set_unification_hint_scope(self.unification_hint_scope.shared());
+        m.set_local_tolerate_mistyped(&self.local_tolerate_mistyped);
         m.set_reducibility_scope(self.red_scope.shared());
     }
 
@@ -343,6 +345,7 @@ impl Scope {
     pub(crate) fn take_local_entries(&mut self, other: &Scope) {
         self.active.clone_from(&other.active);
         self.unification_hint_scope.clone_from(&other.unification_hint_scope);
+        self.local_tolerate_mistyped.clone_from(&other.local_tolerate_mistyped);
         self.instance_scope.clone_from(&other.instance_scope);
         self.simproc_erasures.clone_from(&other.simproc_erasures);
         self.red_scope.clone_from(&other.red_scope);

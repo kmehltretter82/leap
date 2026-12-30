@@ -4,6 +4,11 @@ use crate::{core::Core, expr::E, name::Name, meta::{ErrMsg, Ex, HintSuggestion, 
 
 impl<C: Core> Elab<C> {
     pub(super) fn tac_simpa(&mut self, stx: &Syntax, goals: &mut Goals) -> R<()> {
+        if super::lean_meta::options::read_bool_option(self, "backward.dsimp.preventMistypedInstances", false)
+            && let Some(r) = self.lean_meta_tactic(stx, goals)
+        {
+            return r;
+        }
         self.prune(goals);
         let g = self.main_goal(goals)?;
         let tail = goals.split_off(1);

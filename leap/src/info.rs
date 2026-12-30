@@ -1877,6 +1877,7 @@ pub enum Added {
     Alias(Name, Name),
     Namespace(Name),
     UnificationHint(Box<UnificationHintEntry>),
+    TolerateMistypedInstances(Name, Option<Name>),
 }
 
 const _: () = assert!(std::mem::size_of::<Added>() <= 16);
@@ -2072,6 +2073,8 @@ pub struct Info {
     pub monotone_lemmas: im::Vector<(Name, Vec<crate::meta::discr::Key>, u32)>,
     /// The entries from Lean's `unificationHintExtension`.
     pub unification_hints: UnificationHints,
+    /// Classes marked `@[tolerate_mistyped_instances]` (`Lean.tolerateMistypedInstancesExt`), with optional scope.
+    pub tolerate_mistyped_instances: im::Vector<(Name, Option<Name>)>,
     /// `@[congr]` theorems (Lean's `congrExtension`) by the function they are for, with their modules, in load order;
     /// `Meta::congr_theorems` orders them as simp tries them.
     pub congr_thms: SharedMap<Name, Vec<(CongrThm, u32)>>,
@@ -2304,6 +2307,7 @@ struct View {
     refl_lemmas: im::Vector<(Name, Vec<crate::meta::discr::Key>, u32)>,
     monotone_lemmas: im::Vector<(Name, Vec<crate::meta::discr::Key>, u32)>,
     unification_hints: UnificationHints,
+    tolerate_mistyped_instances: im::Vector<(Name, Option<Name>)>,
     match_patterns: crate::name::NameSet,
     coes: SharedMap<Name, CoeInfo>,
     aliases: SharedMap<Name, Vec<(Name, u32)>>,
@@ -2872,6 +2876,7 @@ impl Info {
             refl_lemmas: self.refl_lemmas.clone(),
             monotone_lemmas: self.monotone_lemmas.clone(),
             unification_hints: self.unification_hints.clone(),
+            tolerate_mistyped_instances: self.tolerate_mistyped_instances.clone(),
             match_patterns: self.match_patterns.clone(),
             coes: self.coes.clone(),
             aliases: self.aliases.clone(),
@@ -2892,6 +2897,7 @@ impl Info {
         self.refl_lemmas = view.refl_lemmas.clone();
         self.monotone_lemmas = view.monotone_lemmas.clone();
         self.unification_hints = view.unification_hints.clone();
+        self.tolerate_mistyped_instances = view.tolerate_mistyped_instances.clone();
         self.match_patterns = view.match_patterns.clone();
         self.coes = view.coes.clone();
         self.aliases = view.aliases.clone();

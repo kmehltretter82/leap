@@ -754,15 +754,43 @@ impl<C: Core> Elab<C> {
         Ok(self.m.st().apps(r, &indices_major))
     }
 
-    /// `mkSizeOfAuxLemmaProof.mkSizeOf`: the first of the block's `_sizeOf_<i>` that type-checks applied to `base` and
-    /// `ys` (indices and major premise).
+    /// `mkSizeOfAuxLemmaProof.mkSizeOf`: the first of the block's `_sizeOf_<i>` whose parameter types are
+    /// structurally equal (`Expr.equal`) to the inferred types of `base ++ ys`. Using structural equality rather
+    /// than `isDefEq` preserves distinctions between nested occurrences that differ only in `let` vs `have`
+    /// (`nondep`, Lean 4.39 #17268).
     fn size_of_candidate(&mut self, cx: &NestedCx, us: &[Level], base: &[Expr], ys: &[Expr]) -> R<Expr> {
+        let mut args = Vec::with_capacity(base.len() + ys.len());
+        args.extend_from_slice(base);
+        args.extend_from_slice(ys);
+        let mut arg_tys = Vec::with_capacity(args.len());
+        for &a in &args {
+            arg_tys.push(self.m.infer(a)?);
+        }
         for &f in &cx.fns.fns {
-            let c = self.m.st().cnst(f, us);
-            let c = self.m.st().apps(c, base);
-            let c = self.m.st().apps(c, ys);
-            if self.m.is_type_correct(c) {
-                return Ok(c);
+            let Some(ci) = self.m.find(f).cloned() else { continue };
+            let fn_ty = self.m.st().instantiate_lparams(ci.ty, &ci.lparams, us);
+            let saved = self.m.lctx();
+            let matches = (|| -> R<bool> {
+                let (xs, _) = self.forall_bounded(fn_ty, args.len())?;
+                if xs.len() != args.len() {
+                    return Ok(false);
+                }
+                for (i, &x) in xs.iter().enumerate() {
+                    let mut tyx = self.m.infer(x)?;
+                    for (&xi, &ai) in xs.iter().zip(&args) {
+                        let xid = self.m.fvar_id(xi);
+                        tyx = self.replace_fvar(tyx, xid, ai);
+                    }
+                    if tyx != arg_tys[i] {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })();
+            self.m.set_lctx(saved);
+            if matches? {
+                let c = self.m.st().cnst(f, us);
+                return Ok(self.m.st().apps(c, &args));
             }
         }
         self.size_of_failed(cx)

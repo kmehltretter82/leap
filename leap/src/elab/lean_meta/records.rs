@@ -200,11 +200,12 @@ const FIXED_NON_DYNAMIC_EXTS: &[&str] = &[
     "Lean.Meta.coeDeclAttr",
     "Lean.Meta.completionBlackListExt",
     "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr",
+    "Lean.tolerateMistypedInstancesExt",
 ];
 
 /// Number of record target buckets: one per `FIXED_NON_DYNAMIC_EXTS` entry plus one dynamic simp/grind bucket.
-pub(super) const RECORD_BUCKET_COUNT: usize = 45;
-const DYNAMIC_RECORD_BUCKET: u8 = 44;
+pub(super) const RECORD_BUCKET_COUNT: usize = 46;
+const DYNAMIC_RECORD_BUCKET: u8 = 45;
 
 /// Map a persistent extension name to its record target bucket (`0..44` for fixed extensions, `44` for dynamic simp/grind).
 pub(super) fn ext_record_bucket(ext: &str) -> u8 {
@@ -232,6 +233,7 @@ pub(super) fn record_bucket_mask(r: &Record) -> u64 {
         Record::IndirectModUse { .. } => 1u64 << 13,
         Record::StructuralRec { .. } => 1u64 << 14,
         Record::MethodSpecs { .. } => 1u64 << 43,
+        Record::TolerateMistypedInstances { .. } => 1u64 << 44,
         Record::CustomEliminator { .. } => 1u64 << 17,
         Record::UnificationHint { .. } => 1u64 << 18,
         Record::NoConfusion { .. } => 1u64 << 19,
@@ -263,7 +265,8 @@ pub(super) fn record_bucket_mask(r: &Record) -> u64 {
             Tag::PartialFixpoint => 1u64 << 16,
             _ => 0,
         },
-        Record::NoIndex { .. } | Record::Macro { .. } | Record::TermElab { .. } | Record::DeprecatedArg { .. } => 0,
+        Record::NoIndex { .. } | Record::Macro { .. } | Record::TermElab { .. }
+        | Record::DeprecatedArg { .. } => 0,
         Record::SimpThm { .. } | Record::SimpUnfold { .. } | Record::SimpUnfoldThms { .. } | Record::Simproc { .. }
         | Record::GrindCases { .. } | Record::GrindExt { .. } | Record::GrindFunCC { .. } | Record::GrindInj { .. }
         | Record::GrindEmatch { .. } => 1u64 << DYNAMIC_RECORD_BUCKET,
@@ -392,6 +395,11 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
             let (name, ks, scope) = (nm(rt, *name), keys(rt, ks)?, opt(rt, *scope));
             let out = calls::unification_hint_entries(rt, name, ks, scope, Erased);
             entries(rt, out, "Leap.unificationHintEntries")?
+        }
+        Record::TolerateMistypedInstances { name, scope } => {
+            let (name, scope) = (nm(rt, *name), opt(rt, *scope));
+            let out = calls::tolerate_mistyped_instances_entries(rt, name, scope, Erased);
+            entries(rt, out, "Leap.tolerateMistypedInstancesEntries")?
         }
         Record::Instance { name, priority, synth_order, scope, keys: ks, .. } => {
             let (name, ks, scope) = (nm(rt, *name), keys(rt, ks)?, opt(rt, *scope));
@@ -530,7 +538,7 @@ pub(super) fn native<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, r: &Record) -> R<
             entries(rt, out, "Leap.declRangeEntries")?
         }
         Record::NoIndex { .. } | Record::Macro { .. } | Record::TermElab { .. }
-        | Record::DeprecatedArg { .. } => none(),
+        | Record::DeprecatedArg { .. } | Record::TolerateMistypedInstances { .. } => none(),
     };
     let made = !out.borrow().is_empty();
     Ok((out, made || !env_dependent))
@@ -648,6 +656,7 @@ mod tests {
                     (json!({"alias": ["RecordTest", "a"], "target": ["Nat", "add"]}), 1),
                     // A reducibility status is made before its declaration exists: an instance's applies from its header on.
                     (json!({"reducibility": ["Nat", "add"], "status": "reducible", "scope": ["RecordTest"]}), 1),
+                    (json!({"tolerateMistypedInstances": ["Decidable"], "scope": null}), 1),
                 ];
                 let record = |rt: &mut Rt<H<Native>>, v: &Value| Record::from_json(&mut rt.elab().m.st().names, &crate::json::J::parse(&v.to_string())).unwrap();
                 for (v, count) in cases {

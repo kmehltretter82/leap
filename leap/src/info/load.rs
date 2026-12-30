@@ -76,6 +76,7 @@ impl Info {
         self.refl_lemmas.clear();
         self.monotone_lemmas.clear();
         self.unification_hints = UnificationHints::default();
+        self.tolerate_mistyped_instances.clear();
         self.match_patterns.clear();
         self.coes.clear();
         self.aliases.clear();
@@ -161,6 +162,7 @@ impl Info {
                 self.monotone_lemmas.push_back((n, keys, m));
             }
             Added::UnificationHint(entry) => self.unification_hints.push(*entry),
+            Added::TolerateMistypedInstances(n, scope) => self.tolerate_mistyped_instances.push_back((n, scope)),
             Added::MatchPattern(n) => {
                 self.match_patterns.insert(n);
             }
@@ -512,6 +514,9 @@ impl Info {
                 let keys = keys(names, &mut self.big_lits, ks);
                 let entry = UnificationHintEntry { name: *name, scope: *scope, keys, module };
                 self.added.push((module, Added::UnificationHint(Box::new(entry))));
+            }
+            Record::TolerateMistypedInstances { name, scope } => {
+                self.added.push((module, Added::TolerateMistypedInstances(*name, *scope)));
             }
             Record::NoIndex { name, inv, keys: kss } => {
                 let keys = kss.iter().map(|ks| keys(names, &mut self.big_lits, ks)).collect();
@@ -1292,6 +1297,7 @@ impl Clone for Info {
             refl_lemmas: self.refl_lemmas.clone(),
             monotone_lemmas: self.monotone_lemmas.clone(),
             unification_hints: self.unification_hints.clone(),
+            tolerate_mistyped_instances: self.tolerate_mistyped_instances.clone(),
             congr_thms: self.congr_thms.clone(),
             no_index_keys: self.no_index_keys.clone(),
             defeq: self.defeq.clone(),

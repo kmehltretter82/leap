@@ -78,6 +78,7 @@ pub(crate) fn affects_synth(r: &Record) -> bool {
         | Record::Class { .. }
         | Record::Reducibility { .. }
         | Record::UnificationHint { .. }
+        | Record::TolerateMistypedInstances { .. }
     )
 }
 

@@ -537,6 +537,7 @@ struct InfoTail {
     refl_lemmas: im::Vector<(Name, Vec<Key>, u32)>,
     monotone_lemmas: im::Vector<(Name, Vec<Key>, u32)>,
     unification_hints: UnificationHints,
+    tolerate_mistyped_instances: im::Vector<(Name, Option<Name>)>,
     congr_thms: SharedMap<Name, Vec<(CongrThm, u32)>>,
     method_specs: MethodSpecsTail,
 }
@@ -4162,6 +4163,7 @@ pub(super) fn save_elab(info: &Info, path: &Path, stamp: u64, schema: u64, full_
             refl_lemmas: info.refl_lemmas.clone(),
             monotone_lemmas: info.monotone_lemmas.clone(),
             unification_hints: info.unification_hints.clone(),
+            tolerate_mistyped_instances: info.tolerate_mistyped_instances.clone(),
             congr_thms: info.congr_thms.clone(),
             method_specs: info.method_specs.to_tail(),
         };
@@ -4872,6 +4874,7 @@ pub(super) fn try_read_elab(dir: &Path, stamp: u64, schema: u64, validate_conten
         refl_lemmas: tail.refl_lemmas,
         monotone_lemmas: tail.monotone_lemmas,
         unification_hints: tail.unification_hints,
+        tolerate_mistyped_instances: tail.tolerate_mistyped_instances,
         congr_thms: tail.congr_thms,
         no_index_keys: NoIndexMap::from_mapped(flat.clone()),
         defeq: InfoNameSet::from_mapped(flat.clone(), SET_DEFEQ),

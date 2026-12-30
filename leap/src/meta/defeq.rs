@@ -753,13 +753,13 @@ impl Meta {
             return Ok(false);
         };
         let mt = self.mvar_ty_here(m);
-        if self.opts.respect_instance_search_types && self.mvars[m as usize].instance_typed {
+        if self.is_instance_mvar(m)? {
             // The value must have the instance's type up to instances transparency, or be the synthesized
-            // instance (`backward.isDefEq.respectTransparency.instanceSearchTypes`).
+            // instance (`backward.isDefEq.preventMistypedInstances` / `respectTransparency.instanceSearchTypes`).
             let v = self.instantiate_mvars(v);
-            if self.spine_mvars_admissible(v) {
+            if self.spine_mvars_admissible(v)? {
                 let vt = self.infer(v)?;
-                if self.check_types_for_instance_typed(mt, vt, v)? {
+                if self.check_types_for_instance_typed(mt, vt)? {
                     if !self.is_assigned(m) {
                         self.assign(m, v);
                     }
@@ -767,7 +767,24 @@ impl Meta {
                 }
             }
             return self.checkpoint_defeq(true, |me| {
-                if !me.synth_pending(m)? {
+                let synthesized = if me.mvars[m as usize].kind == MKind::SyntheticOpaque {
+                    let (decl_lctx, decl_ty) = (me.mvars[m as usize].lctx, me.mvars[m as usize].ty);
+                    let saved_lctx = me.lctx;
+                    me.lctx = decl_lctx;
+                    let aux = me.new_mvar(decl_ty, MKind::Synthetic);
+                    me.lctx = saved_lctx;
+                    let E::MVar(aux_m) = me.st.get(aux) else { unreachable!() };
+                    if me.synth_pending(aux_m)? {
+                        let val = me.instantiate_mvars(aux);
+                        me.assign(m, val);
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    me.synth_pending(m)?
+                };
+                if !synthesized {
                     return Ok(false);
                 }
                 let inst = me.instantiate_mvars(mvar);
@@ -803,49 +820,97 @@ impl Meta {
     pub(crate) fn respect_transparency_at_types(&self) -> bool {
         self.opts.respect_transparency && self.opts.respect_transparency_types
     }
-    /// Lean's `checkTypesForInstanceTypedMVarAssignment`.
-    fn check_types_for_instance_typed(&mut self, mt: Expr, vt: Expr, v: Expr) -> R<bool> {
+    /// Lean 4.39's `toleratesMistypedInstances`: whether `cls` is marked `@[tolerate_mistyped_instances]`
+    /// in an active scope.
+    pub(crate) fn tolerates_mistyped_instances(&self, cls: Name) -> bool {
+        self.local_tolerate_mistyped.contains(&cls)
+            || self.info.tolerate_mistyped_instances.iter().any(|&(n, scope)| {
+                n == cls && scope.is_none_or(|ns| self.active_ns.contains(&ns))
+            })
+    }
+
+    /// Lean 4.39's `toleratesMistypedInstanceType`: exempts `@[tolerate_mistyped_instances]` classes
+    /// and propositional class types (`isProp type`).
+    pub(crate) fn tolerates_mistyped_instance_type(&mut self, cls: Name, ty: Expr) -> R<bool> {
+        if self.tolerates_mistyped_instances(cls) {
+            return Ok(true);
+        }
+        self.is_prop(ty)
+    }
+
+    /// Lean 4.39's `isInstanceMVar`: whether assignments to `m` take the strict instance check path.
+    fn is_instance_mvar(&mut self, m: u32) -> R<bool> {
+        if !self.opts.prevent_mistyped_instances {
+            return Ok(self.opts.respect_instance_search_types && self.mvars[m as usize].instance_typed);
+        }
+        if self.cfg.in_tc && !self.opts.respect_instance_search_types {
+            return Ok(false);
+        }
+        let (decl_lctx, ty) = (self.mvars[m as usize].lctx, self.mvars[m as usize].ty);
+        let saved_lctx = self.lctx;
+        if self.st.has_fvar(ty) && decl_lctx != saved_lctx {
+            self.lctx = decl_lctx;
+        }
+        let r = (|| -> R<bool> {
+            let Some(cls) = self.is_class(ty)? else { return Ok(false) };
+            Ok(!self.tolerates_mistyped_instance_type(cls, ty)?)
+        })();
+        self.lctx = saved_lctx;
+        r
+    }
+
+    /// Lean 4.39's `isInstanceTypeDefEqWith Meta.isExprDefEqAux`: class applications must agree at
+    /// `.instances` transparency; instance families must agree at ordinary type transparency with
+    /// codomains agreeing at `.instances` transparency.
+    fn check_types_for_instance_typed(&mut self, mt: Expr, vt: Expr) -> R<bool> {
         if self.with_trans(T::Instances, |me| me.defeq(mt, vt))? {
             return Ok(true);
         }
         if !matches!(self.st.get(mt), E::Pi(..)) {
             return Ok(false);
         }
-        let t = if self.respect_transparency_at_types() { T::Implicit } else { T::Default };
-        if !self.with_at_least(t, |me| me.defeq(mt, vt))? {
+        let ok_higher = if self.respect_transparency_at_types() {
+            self.with_implicit_config(|me| me.defeq(mt, vt))?
+        } else {
+            self.with_infer_type_config(|me| me.defeq(mt, vt))?
+        };
+        if !ok_higher {
             return Ok(false);
         }
         let saved = self.lctx;
         let r = (|| {
             let (xs, body) = self.forall_telescope(mt);
-            let vx = self.st.apps(v, &xs);
-            let vxt = self.infer(vx)?;
-            self.with_trans(T::Instances, |me| me.defeq(body, vxt))
+            let v_body = self.with_infer_type_config(|me| me.instantiate_forall(vt, &xs))?;
+            self.with_trans(T::Instances, |me| me.defeq(body, v_body))
         })();
         self.lctx = saved;
         r
     }
-    fn mvar_admissible(&self, m: u32) -> bool {
+    fn mvar_admissible(&mut self, m: u32) -> R<bool> {
         if let Some(d) = self.dassign.get(&m) {
-            return self.mvar_admissible(d.pending);
+            let pending = d.pending;
+            return self.mvar_admissible(pending);
         }
-        // `isInstanceTyped <||> isReadOnlyOrSyntheticOpaque`.
+        // `isReadOnlyOrSyntheticOpaque <||> isInstanceMVar`.
         let d = &self.mvars[m as usize];
-        d.instance_typed || d.depth != self.depth || d.kind == MKind::SyntheticOpaque && !self.cfg.assign_synthetic_opaque
+        if d.depth != self.depth || (d.kind == MKind::SyntheticOpaque && !self.cfg.assign_synthetic_opaque) {
+            return Ok(true);
+        }
+        self.is_instance_mvar(m)
     }
     /// Lean's `spineMVarsAdmissible`.
-    pub(crate) fn spine_mvars_admissible(&self, e: Expr) -> bool {
+    pub(crate) fn spine_mvars_admissible(&mut self, e: Expr) -> R<bool> {
         if !self.st.has_mvar(e) {
-            return true;
+            return Ok(true);
         }
         match self.st.get(e) {
             E::MVar(m) => self.mvar_admissible(m),
             E::App(f, _) => self.spine_mvars_admissible(f),
             E::Lam(_, _, _, b) => self.spine_mvars_admissible(b),
-            E::Let(_, _, v, b, _) => self.spine_mvars_admissible(v) && self.spine_mvars_admissible(b),
+            E::Let(_, _, v, b, _) => Ok(self.spine_mvars_admissible(v)? && self.spine_mvars_admissible(b)?),
             E::Proj(_, _, x) => self.spine_mvars_admissible(x),
             E::MData(_, x) => self.spine_mvars_admissible(x),
-            _ => true,
+            _ => Ok(true),
         }
     }
 

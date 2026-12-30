@@ -980,7 +980,7 @@ impl<C: Core> Elab<C> {
                 } else {
                     pending.extend(gs.into_iter().rev());
                 }
-            } else if let Some(next) = self.rw_matcher_lhs(g)? {
+            } else if structural.is_none() && let Some(next) = self.rw_matcher_lhs(g)? {
                 pending.push(next);
             } else if structural.is_none() && self.eqn_goal_refl(g, &[])? {
                 continue;

@@ -797,6 +797,7 @@ pub struct Opts {
     pub implicit_bump: bool,
     pub throw_on_stuck_after_app: bool,
     pub respect_instance_search_types: bool,
+    pub prevent_mistyped_instances: bool,
     pub reducible_class_field: bool,
     pub canon_instances: bool,
     /// `maxSynthPendingDepth`
@@ -933,6 +934,7 @@ impl Default for Opts {
             implicit_bump: true,
             throw_on_stuck_after_app: false,
             respect_instance_search_types: true,
+            prevent_mistyped_instances: false,
             reducible_class_field: true,
             canon_instances: true,
             max_synth_pending_depth: 1,
@@ -1023,19 +1025,20 @@ fn nat_option(name: &str, value: &str) -> u64 {
 
 impl Opts {
     /// Reader options that can change unification or reduction under the same Meta configuration.
-    pub(crate) fn defeq_options_key(&self) -> u8 {
-        self.respect_transparency as u8
-            | (self.respect_transparency_types as u8) << 1
-            | (!self.lazy_whnf_core as u8) << 2
-            | (!self.lazy_proj_delta as u8) << 3
-            | (!self.implicit_bump as u8) << 4
-            | (self.throw_on_stuck_after_app as u8) << 5
-            | (!self.respect_instance_search_types as u8) << 6
-            | (!self.reducible_class_field as u8) << 7
+    pub(crate) fn defeq_options_key(&self) -> u16 {
+        self.respect_transparency as u16
+            | (self.respect_transparency_types as u16) << 1
+            | (!self.lazy_whnf_core as u16) << 2
+            | (!self.lazy_proj_delta as u16) << 3
+            | (!self.implicit_bump as u16) << 4
+            | (self.throw_on_stuck_after_app as u16) << 5
+            | (!self.respect_instance_search_types as u16) << 6
+            | (!self.reducible_class_field as u16) << 7
+            | (self.prevent_mistyped_instances as u16) << 8
     }
 
     pub(crate) fn synth_options_key(&self) -> u16 {
-        self.defeq_options_key() as u16 | (!self.canon_instances as u16) << 8
+        self.defeq_options_key() | (!self.canon_instances as u16) << 9
     }
 
     /// Set option `name` to `value` as `set_option` does; options that don't change elaboration are ignored.
@@ -1052,6 +1055,7 @@ impl Opts {
             "backward.isDefEq.implicitBump" => self.implicit_bump = on,
             "backward.isDefEq.throwOnStuckAfterApp" => self.throw_on_stuck_after_app = on,
             "backward.isDefEq.respectTransparency.instanceSearchTypes" => self.respect_instance_search_types = on,
+            "backward.isDefEq.preventMistypedInstances" => self.prevent_mistyped_instances = on,
             "backward.whnf.reducibleClassField" => self.reducible_class_field = on,
             "backward.synthInstance.canonInstances" => self.canon_instances = on,
             "maxSynthPendingDepth" => self.max_synth_pending_depth = value.parse().expect("maxSynthPendingDepth: number expected"),
@@ -1943,6 +1947,7 @@ pub struct Meta {
     refused_exponents: Vec<SafeOpWarning>,
     /// Namespaces whose scoped instances are active.
     pub active_ns: Vec<Name>,
+    pub local_tolerate_mistyped: Vec<Name>,
     pub(crate) unification_hint_scope: crate::info::UnificationHintScopes,
     hint_index: unification_hint::Index,
     pub(crate) hint_overlay: Option<std::sync::Arc<unification_hint::Overlay>>,
@@ -2308,6 +2313,7 @@ impl Meta {
             trace_journal: Default::default(),
             refused_exponents: Vec::new(),
             active_ns: Vec::new(),
+            local_tolerate_mistyped: Vec::new(),
             unification_hint_scope: Default::default(),
             hint_index: Default::default(),
             hint_overlay: None,

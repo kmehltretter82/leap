@@ -90,6 +90,8 @@ pub(super) struct EnvSaved {
     lean_environment: super::lean_meta::EnvironmentCheckpoint,
     hint_scope: super::local_entries::LocalEntries<crate::info::UnificationHintScope>,
     outer_hint_scopes: smallvec::SmallVec<[super::local_entries::LocalEntries<crate::info::UnificationHintScope>; 4]>,
+    local_tolerate_mistyped: Vec<Name>,
+    outer_local_tolerate_mistyped: smallvec::SmallVec<[Vec<Name>; 4]>,
     aux_decls: usize,
     command_aux_commits: usize,
     aux_lemmas: usize,
@@ -353,6 +355,8 @@ impl<C: Core> Elab<C> {
             lean_environment: super::lean_meta::environment_checkpoint::<C>(),
             hint_scope: self.command.scope.unification_hint_scope.clone(),
             outer_hint_scopes: self.command.scopes.iter().map(|s| s.saved.unification_hint_scope.clone()).collect(),
+            local_tolerate_mistyped: self.command.scope.local_tolerate_mistyped.clone(),
+            outer_local_tolerate_mistyped: self.command.scopes.iter().map(|s| s.saved.local_tolerate_mistyped.clone()).collect(),
             aux_decls: self.aux_decls.len(),
             command_aux_commits: self.command_aux_commits.len(),
             aux_lemmas: self.module_aux_lemmas.len(),
@@ -489,6 +493,14 @@ impl<C: Core> Elab<C> {
         for (i, hints) in saved.outer_hint_scopes.iter().take(self.command.scopes.len()).enumerate() {
             if !self.command.scopes[i].saved.unification_hint_scope.same(hints) {
                 self.command.scopes[i].saved.unification_hint_scope.clone_from(hints);
+            }
+        }
+        if self.command.scope.local_tolerate_mistyped != saved.local_tolerate_mistyped {
+            self.command.scope.local_tolerate_mistyped.clone_from(&saved.local_tolerate_mistyped);
+        }
+        for (i, names) in saved.outer_local_tolerate_mistyped.iter().take(self.command.scopes.len()).enumerate() {
+            if self.command.scopes[i].saved.local_tolerate_mistyped != *names {
+                self.command.scopes[i].saved.local_tolerate_mistyped.clone_from(names);
             }
         }
     }

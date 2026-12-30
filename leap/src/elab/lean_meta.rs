@@ -1412,6 +1412,7 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
     // the module's records (`env::catch_up`), whose entries come back that way. Those with records give the
     // native elaborator theirs first (`newRecords`, which reads the entries `env0` had).
     let hints = taken.iter().any(|(n, _, _)| n == overlay::UNIFICATION_HINT_EXTENSION);
+    let tolerate_mistyped = taken.iter().any(|(n, _, _)| n == overlay::TOLERATE_MISTYPED_EXTENSION);
     let instances = taken.iter().any(|(n, _, _)| n == instances::EXTENSION);
     let mut replayed = Vec::new();
     let mut carried: Vec<usize> = rest.iter().map(|c| c.2).chain(plain).collect();
@@ -1486,6 +1487,20 @@ fn take_up_environment<C: Core>(rt: &mut Rt<MetaHost<C>>, env0_root: &env::State
             }]);
         }
         e.m.set_unification_hint_scope(e.command.scope.unification_hint_scope.shared());
+    }
+    if tolerate_mistyped {
+        let views = overlay::tolerate_mistyped_scope_views(rt, env0_root.ref_handle(), env1_held.ref_handle()).map_err(tr)?;
+        let e = rt.elab();
+        let depth = e.command.scopes.len();
+        for (i, names) in views {
+            let scope = if i == depth { &mut e.command.scope } else if let Some(outer) = e.command.scopes.get_mut(i) {
+                &mut outer.saved
+            } else {
+                continue;
+            };
+            scope.local_tolerate_mistyped = names;
+        }
+        e.m.set_local_tolerate_mistyped(&e.command.scope.local_tolerate_mistyped);
     }
     if instances {
         use crate::info::{InstanceScopeAction, InstanceScopeEvent};

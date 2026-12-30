@@ -1072,6 +1072,9 @@ def emitModuleEntries (o : MetaOut) (env : Environment) (i : ModuleIdx) : IO Uni
     let (scope, e) := scopeOf e
     o.emit [("unificationHint", nameToJson e.val), ("scope", scope),
       ("keys", toJson (e.keys.map keyToString))]
+  for e in tolerateMistypedInstancesExt.ext.getModuleEntries env i do
+    let (scope, n) := scopeOf e
+    o.emit [("tolerateMistypedInstances", nameToJson n), ("scope", scope)]
   for e in PersistentEnvExtension.getModuleEntries Elab.deprecatedArgExt env i do
     o.emit [("deprecatedArg", nameToJson e.declName), ("oldArg", nameToJson e.oldArg),
       ("newArg", optName e.newArg?)]

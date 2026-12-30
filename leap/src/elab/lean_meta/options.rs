@@ -38,7 +38,9 @@ fn inherited() -> Option<(Obj<lean::Options>, usize, u64)> {
 /// `Lean.OptionFlags` bits (see `Lean.OptionFlags.ofOptions` in `Lean/CoreM.lean`).
 pub(super) const OPT_FLAG_SMART_UNFOLDING: u16 = 0x080;
 pub(super) const OPT_FLAG_DIAG: u16 = 0x200;
-/// `OptionFlags.ofOptions {}`: bits 0..=7 default `true`; `throwOnStuckAfterApp` (0x100) and `diag` (0x200) default `false`.
+pub(super) const OPT_FLAG_PREVENT_MISTYPED_INSTANCES: u16 = 0x400;
+/// `OptionFlags.ofOptions {}`: bits 0..=7 default `true`; `throwOnStuckAfterApp` (0x100), `diag` (0x200),
+/// and `preventMistypedInstances` (0x400) default `false`.
 pub(super) const OPT_FLAGS_DEFAULT: u16 = 0x0ff;
 
 /// `Core.Context.optionFlags.diag`.

@@ -739,6 +739,7 @@ impl<C: Core> Elab<C> {
 
     fn elab_command_core(&mut self, stx: &Stx, syntax: &Syntax, schedule: Schedule<'_, C>) -> R<()> {
         self.m.set_unification_hint_scope(self.command.scope.unification_hint_scope.shared());
+        self.m.set_local_tolerate_mistyped(&self.command.scope.local_tolerate_mistyped);
         self.m.set_reducibility_scope(self.command.scope.red_scope.shared());
         // `elabCommand` runs every command, a macro's expansion and each command of a sequence too, under
         // `withFreshMacroScope`: the command's quotations take that scope.

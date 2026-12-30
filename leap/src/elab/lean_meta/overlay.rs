@@ -16,6 +16,7 @@ use std::rc::Rc;
 type H<C> = MetaHost<C>;
 
 pub(super) const UNIFICATION_HINT_EXTENSION: &str = "Lean.Meta.unificationHintExtension";
+pub(super) const TOLERATE_MISTYPED_EXTENSION: &str = "Lean.tolerateMistypedInstancesExt";
 const REDUCIBILITY_SCOPE_EXTENSION: &str = "reducibilityExtra";
 
 /// The calling environments whose additions the cache holds, at most.
@@ -297,6 +298,7 @@ fn is_defeq_overlay_ext(name: &str) -> bool {
         | "Lean.Elab.WF.eqnInfoExt"
         | "Lean.Elab.PartialFixpoint.eqnInfoExt"
         | "Lean.Meta.unificationHintExtension"
+        | "Lean.tolerateMistypedInstancesExt"
         | "reducibilityExtra"
         | "reducibilityCore"
         | "Lean.matchPatternAttr"
@@ -373,6 +375,7 @@ fn is_defeq_overlay_record(r: &crate::record::Record) -> bool {
         | Record::Matcher { .. }
         | Record::StructuralRec { .. }
         | Record::UnificationHint { .. }
+        | Record::TolerateMistypedInstances { .. }
         | Record::Tag(Tag::AuxRecursor | Tag::MatchPattern | Tag::Recursive | Tag::WfRec | Tag::PartialFixpoint, _)
     )
 }
@@ -846,6 +849,17 @@ pub(super) fn hint_scope_views<C: Core>(
     views.borrow().iter().map(|pair| {
         let depth = pair.fst().to_machine().ok_or_else(|| Trap("unification hint scope depth out of range".into()))?;
         Ok((depth, decode_hint_view(rt, pair.snd())))
+    }).collect()
+}
+
+pub(super) fn tolerate_mistyped_scope_views<C: Core>(
+    rt: &mut Rt<H<C>>, base: Ref<'_>, env: Ref<'_>,
+) -> R<Vec<(usize, Vec<Name>)>> {
+    let views = calls::tolerate_mistyped_instances_scope_views(rt, base, env)?;
+    views.borrow().iter().map(|pair| {
+        let depth = pair.fst().to_machine().ok_or_else(|| Trap("tolerateMistypedInstances scope depth out of range".into()))?;
+        let names = pair.snd().iter().map(|n| super::syntax::native_name_ref(&mut rt.host, n)).collect();
+        Ok((depth, names))
     }).collect()
 }
 

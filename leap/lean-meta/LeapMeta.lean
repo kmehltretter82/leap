@@ -1367,16 +1367,16 @@ def throwRewriteMotive (base : MetaM Unit) (goal motive : Expr) : MetaM Unit := 
     throwTacticEx `rewrite goal.mvarId! m!"\
       motive is not type correct:{indentD motive}\nError: {ex.toMessageData}\
       \n\n\
-      Explanation: The rewrite tactic rewrites an expression 'e' using an equality 'a = b' by the following process. \
-      First, it looks for all 'a' in 'e'. Second, it tries to abstract these occurrences of 'a' to create a function 'm := fun _a => ...', called the *motive*, \
-      with the property that 'm a' is definitionally equal to 'e'. \
-      Third, we observe that '{.ofConstName ``congrArg}' implies that 'm a = m b', which can be used with lemmas such as '{.ofConstName ``Eq.mpr}' to change the goal. \
-      However, if 'e' depends on specific properties of 'a', then the motive 'm' might not typecheck.\
+      Explanation: The `rewrite` tactic rewrites an expression `e` using an equality `a = b` by the following process. \
+      First, it looks for all `a` in `e`. Second, it tries to abstract these occurrences of `a` to create a function `m := fun _a => ...`, called the *motive*, \
+      with the property that `m a` is definitionally equal to `e`. \
+      Third, we observe that `{.ofConstName ``congrArg}` implies that `m a = m b`, which can be used with lemmas such as `{.ofConstName ``Eq.mpr}` to change the goal. \
+      However, if `e` depends on specific properties of `a`, then the motive `m` might not typecheck.\
       \n\n\
-      Possible solutions: use rewrite's 'occs' configuration option to limit which occurrences are rewritten, \
-      or use 'simp' or 'conv' mode, which have strategies for certain kinds of dependencies \
-      (these tactics can handle proofs and '{.ofConstName ``Decidable}' instances whose types depend on the rewritten term, \
-      and 'simp' can apply user-defined '@[congr]' theorems as well)."
+      Possible solutions: use the `occs` configuration option of `rewrite` to limit which occurrences are rewritten, \
+      or use `simp` or `conv` mode, which have strategies for certain kinds of dependencies \
+      (these tactics can handle proofs and `{.ofConstName ``Decidable}` instances whose types depend on the rewritten term, \
+      and `simp` can apply user-defined `@[congr]` theorems as well)."
 
 def throwRewriteInvalid (heq type : Expr) : MetaM Unit := do
   let valueDescr := if ← Meta.isProp type then "a proof of" else "a value of type"
@@ -1391,7 +1391,7 @@ def throwRewriteNoOccurrence (goal e lhs : Expr) : MetaM Unit := do
 
 def throwRewriteDependent (goal motive e lhs : Expr) : MetaM Unit :=
   throwTacticEx `rewrite goal.mvarId! <| m!"Motive is dependent:{indentD motive}"
-    ++ MessageData.note m!"The rewrite tactic cannot substitute terms on which the type of the target expression depends. \
+    ++ MessageData.note m!"The `rewrite` tactic cannot substitute terms on which the type of the target expression depends. \
       The type of the expression{indentExpr e}\ndepends on the value{indentExpr lhs}"
 
 def throwRewriteAssigned (goal : Expr) : MetaM Unit :=
@@ -3196,7 +3196,7 @@ def decodedExtensions : IO (Array Name) := do
       classExtension.name,
       defeqAttr.ext.name, backwardDefeqAttr.ext.name, coeExt.ext.name, instanceExtension.ext.name, protectedExt.name,
       namespacesExt.name, Elab.Term.elabAsElim.ext.name, matchPatternAttr.ext.name, customEliminatorExt.ext.name,
-      unificationHintExtension.ext.name, Elab.Term.elabWithoutExpectedTypeAttr.ext.name,
+      unificationHintExtension.ext.name, tolerateMistypedInstancesExt.ext.name, Elab.Term.elabWithoutExpectedTypeAttr.ext.name,
       Rfl.reflExt.ext.name, Monotonicity.monotoneExt.ext.name, congrExtension.ext.name, defaultInstanceExtension.name,
       aliasExtension.name, Meta.recExt.name, Structural.eqnInfoExt.name, WF.eqnInfoExt.name,
       PartialFixpoint.eqnInfoExt.name, declRangeExt.name, extraModUses.name, indirectModUseExt.name, Meta.coeDeclAttr.ext.name]
@@ -3436,6 +3436,10 @@ unsafe def unificationHintEntries (n : Name) (keys : Array DiscrTree.Key) (scope
   let e : UnificationHintEntry := { keys, val := n }
   return #[recordEntry unificationHintExtension.ext.name (scopedEntry scope e)]
 
+/-- `@[tolerate_mistyped_instances]` on class `n`, global when `scope` is anonymous. -/
+unsafe def tolerateMistypedInstancesEntries (n : Name) (scope : Name) : IO (Array RecordEntry) :=
+  return #[recordEntry tolerateMistypedInstancesExt.ext.name (scopedEntry scope n)]
+
 /-- Instance `n` as `addInstance` adds it: the constant at its universe parameters, global when `scope` is anonymous,
 else scoped to it. None for a declaration `env` lacks. -/
 unsafe def instanceEntries (env : Environment) (n : Name) (keys : Array DiscrTree.Key) (priority : Nat)
@@ -3630,7 +3634,7 @@ def recordExtensions : IO (Array Name) := do
     #[classExtension.name, instanceExtension.ext.name, customEliminatorExt.ext.name, Ext.extExtension.ext.name,
       reducibilityExtraExt.ext.name, reducibilityCoreExt.name, protectedExt.name,
       namespacesExt.name, grindSymbolPrioExtName, congrKindsExt.name, funIndInfoExt.name, methodSpecsExtName, metaExtName,
-      noncomputableExt.name, defeqAttr.ext.name, backwardDefeqAttr.ext.name, matchPatternAttr.ext.name, unificationHintExtension.ext.name,
+      noncomputableExt.name, defeqAttr.ext.name, backwardDefeqAttr.ext.name, matchPatternAttr.ext.name, unificationHintExtension.ext.name, tolerateMistypedInstancesExt.ext.name,
       Elab.Term.elabAsElim.ext.name, Elab.Term.elabWithoutExpectedTypeAttr.ext.name, Meta.Match.Extension.extension.name,
       sparseCasesOnInfoExtName,
       coeExt.ext.name, Rfl.reflExt.ext.name, Monotonicity.monotoneExt.ext.name, congrExtension.ext.name,
@@ -3895,6 +3899,11 @@ unsafe def newRecords (env₀ env : Environment) (changed : Array Name) (recent 
       let (scope, e) := scopeOf entry
       (record [("unificationHint", nameToJson e.val), ("scope", scope),
         ("keys", toJson (e.keys.map keyToString))], #[recordEntry unificationHintExtension.ext.name entry]))
+  if changed.contains tolerateMistypedInstancesExt.ext.name then
+    out := out ++ (← scopedRecords tolerateMistypedInstancesExt fun es => return es.toArray.map fun entry =>
+      let (scope, n) := scopeOf entry
+      (record [("tolerateMistypedInstances", nameToJson n), ("scope", scope)],
+        #[recordEntry tolerateMistypedInstancesExt.ext.name entry]))
   if changed.contains Term.termElabAttribute.ext.ext.name then
     out := out ++ (← scopedRecords Term.termElabAttribute.ext fun es => return es.toArray.map fun e =>
       let (scope, e) := scopeOf e
@@ -4049,6 +4058,20 @@ unsafe def unificationHintScopeViews (env₀ env : Environment) : Array (Nat × 
       views := views.push (i, view)
   return views
 
+/-- The changed layers of `tolerateMistypedInstancesExt`, in order from the enclosing scope inward. -/
+unsafe def tolerateMistypedInstancesScopeViews (env₀ env : Environment) : Array (Nat × Array Name) := Id.run do
+  let stack (env : Environment) := (tolerateMistypedInstancesExt.ext.getState env).stateStack.reverse.toArray
+  let before := stack env₀
+  let after := stack env
+  let mut views := #[]
+  for h : i in [:after.size] do
+    let changed := match before[i]? with
+      | some b => ptrAddrUnsafe b.state != ptrAddrUnsafe after[i].state
+      | none => true
+    if changed then
+      views := views.push (i, after[i].state.get.toList.toArray)
+  return views
+
 /-- The theorems of the subtrie `t` whose origins `names₀` lacks, in `Trie.foldValuesM`'s order. -/
 partial def simpTrieValues (names₀ : SimpLemmaNames) (t : DiscrTree.Trie SimpTheorem) (out : Array SimpTheorem) :
     Array SimpTheorem :=
@@ -4136,6 +4159,13 @@ unsafe def envOverlay (env₀ env : Environment) (changed : Array Name) (recent 
     for (n, thms) in s.toUnfoldThms.toList do
       unless s₀.toUnfoldThms.contains n do
         out := out.push (simpRecord attr Json.null (.toUnfoldThms n thms))
+  if changed.contains tolerateMistypedInstancesExt.ext.name then
+    let s₀ := tolerateMistypedInstancesExt.getState env₀
+    let s := tolerateMistypedInstancesExt.getState env
+    unless ptrAddrUnsafe s == ptrAddrUnsafe s₀ do
+      for n in s.toList do
+        unless s₀.contains n do
+          out := out.push (record [("tolerateMistypedInstances", nameToJson n), ("scope", Json.null)])
   return out
 
 /-- The effective reducibility overrides that differ in the caller's scoped extension state. -/
@@ -5008,6 +5038,7 @@ def realizationNativeOptions (opts : Options) : Array String := #[
   toString (backward.isDefEq.lazyWhnfCore.get opts), toString (backward.isDefEq.lazyProjDelta.get opts),
   toString (backward.isDefEq.implicitBump.get opts), toString (backward.isDefEq.throwOnStuckAfterApp.get opts),
   toString (backward.isDefEq.respectTransparency.instanceSearchTypes.get opts),
+  toString (backward.isDefEq.preventMistypedInstances.get opts),
   toString (backward.whnf.reducibleClassField.get opts), toString (backward.synthInstance.canonInstances.get opts),
   toString (Lean.Meta.simp.rfl.checkTransparency.get opts)]
 
@@ -6198,6 +6229,9 @@ unsafe def stockModuleRecords (env : Environment) (levels : Array ModuleData) (m
     let (scope, e) := scopeOf e
     emit [("unificationHint", nameToJson e.val), ("scope", scope),
       ("keys", toJson (e.keys.map keyToString))]
+  for e in scopedIn Name tolerateMistypedInstancesExt.ext.name do
+    let (scope, n) := scopeOf e
+    emit [("tolerateMistypedInstances", nameToJson n), ("scope", scope)]
   for e in stockEntries DeprecatedArgEntry d deprecatedArgExt.name do
     emit [("deprecatedArg", nameToJson e.declName), ("oldArg", nameToJson e.oldArg),
       ("newArg", optName e.newArg?)]
