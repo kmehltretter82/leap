@@ -3257,55 +3257,68 @@ fn standalone_read_and_check_refuses_vlean_sound_and_certificates() {
         VerifyVerdict::Accepted
     });
 
-    // Base NDJSON with String, P/P.intro, VLean.Accepted, and the standalone sentinel-sensitive
-    // root names `rec`, `rec_x`, and numeric root `23`.
-    let prefix = "\
-{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n\
-{\"il\":1,\"succ\":0}\n\
-{\"in\":1,\"str\":{\"pre\":0,\"str\":\"String\"}}\n\
-{\"in\":2,\"str\":{\"pre\":0,\"str\":\"VLean\"}}\n\
-{\"in\":3,\"str\":{\"pre\":2,\"str\":\"Accepted\"}}\n\
-{\"in\":4,\"str\":{\"pre\":2,\"str\":\"sound\"}}\n\
-{\"in\":5,\"str\":{\"pre\":0,\"str\":\"rec\"}}\n\
-{\"in\":6,\"str\":{\"pre\":0,\"str\":\"rec_x\"}}\n\
-{\"in\":7,\"num\":{\"pre\":0,\"i\":23}}\n\
-{\"in\":8,\"str\":{\"pre\":0,\"str\":\"P\"}}\n\
-{\"in\":9,\"str\":{\"pre\":8,\"str\":\"intro\"}}\n\
-{\"in\":10,\"str\":{\"pre\":0,\"str\":\"certThm\"}}\n\
-{\"ie\":0,\"sort\":0}\n\
-{\"ie\":1,\"sort\":1}\n\
-{\"ie\":2,\"const\":{\"name\":1,\"us\":[]}}\n\
-{\"ie\":3,\"const\":{\"name\":8,\"us\":[]}}\n\
-{\"ie\":4,\"const\":{\"name\":9,\"us\":[]}}\n\
-{\"ie\":5,\"bvar\":0}\n\
-{\"ie\":6,\"bvar\":1}\n\
-{\"ie\":7,\"bvar\":2}\n\
-{\"ie\":8,\"forallE\":{\"name\":0,\"type\":0,\"body\":0,\"binderInfo\":\"default\"}}\n\
-{\"ie\":9,\"forallE\":{\"name\":0,\"type\":2,\"body\":8,\"binderInfo\":\"default\"}}\n\
-{\"ie\":10,\"forallE\":{\"name\":0,\"type\":2,\"body\":9,\"binderInfo\":\"default\"}}\n\
-{\"ie\":11,\"lam\":{\"name\":0,\"type\":0,\"body\":5,\"binderInfo\":\"default\"}}\n\
-{\"ie\":12,\"lam\":{\"name\":0,\"type\":2,\"body\":11,\"binderInfo\":\"default\"}}\n\
-{\"ie\":13,\"lam\":{\"name\":0,\"type\":2,\"body\":12,\"binderInfo\":\"default\"}}\n\
-{\"ie\":14,\"const\":{\"name\":3,\"us\":[]}}\n\
-{\"ie\":15,\"app\":{\"fn\":14,\"arg\":7}}\n\
-{\"ie\":16,\"app\":{\"fn\":15,\"arg\":6}}\n\
-{\"ie\":17,\"app\":{\"fn\":16,\"arg\":5}}\n\
-{\"ie\":18,\"forallE\":{\"name\":0,\"type\":17,\"body\":6,\"binderInfo\":\"default\"}}\n\
-{\"ie\":19,\"forallE\":{\"name\":0,\"type\":0,\"body\":18,\"binderInfo\":\"default\"}}\n\
-{\"ie\":20,\"forallE\":{\"name\":0,\"type\":2,\"body\":19,\"binderInfo\":\"default\"}}\n\
-{\"ie\":21,\"forallE\":{\"name\":0,\"type\":2,\"body\":20,\"binderInfo\":\"default\"}}\n\
-{\"ie\":22,\"const\":{\"name\":4,\"us\":[]}}\n\
-{\"ie\":23,\"const\":{\"name\":5,\"us\":[]}}\n\
-{\"ie\":24,\"const\":{\"name\":6,\"us\":[]}}\n\
-{\"ie\":25,\"const\":{\"name\":7,\"us\":[]}}\n\
-{\"ie\":26,\"strVal\":\"claim\"}\n\
-{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":1,\"isUnsafe\":false}}\n\
-{\"axiom\":{\"name\":8,\"levelParams\":[],\"type\":0,\"isUnsafe\":false}}\n\
-{\"axiom\":{\"name\":9,\"levelParams\":[],\"type\":3,\"isUnsafe\":false}}\n\
-{\"def\":{\"name\":5,\"levelParams\":[],\"type\":0,\"value\":3,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[5]}}\n\
-{\"def\":{\"name\":6,\"levelParams\":[],\"type\":0,\"value\":3,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[6]}}\n\
-{\"def\":{\"name\":7,\"levelParams\":[],\"type\":0,\"value\":3,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[7]}}\n\
-{\"opaque\":{\"name\":3,\"levelParams\":[],\"type\":10,\"value\":13,\"isUnsafe\":false,\"all\":[3]}}\n";
+    // Build on `vlean-sample.ndjson` (Nat=38, Nat.zero=39, List=132, True=22, True.intro=23;
+    // max in=140, il=8, ie=636) so the certificate streams below are genuinely admissible under
+    // `Input::new(..., true).read(...)` and refused by standalone OFF `read_and_check`.
+    let sample = std::fs::read_to_string(vlean_sample_export_path()).unwrap();
+    let suffix_no_sound = "\
+{\"il\":10001,\"succ\":0}\n\
+{\"in\":10001,\"str\":{\"pre\":0,\"str\":\"String\"}}\n\
+{\"in\":10002,\"str\":{\"pre\":0,\"str\":\"Char\"}}\n\
+{\"in\":10003,\"str\":{\"pre\":10002,\"str\":\"ofNat\"}}\n\
+{\"in\":10004,\"str\":{\"pre\":10001,\"str\":\"ofList\"}}\n\
+{\"in\":10005,\"str\":{\"pre\":0,\"str\":\"VLean\"}}\n\
+{\"in\":10006,\"str\":{\"pre\":10005,\"str\":\"Accepted\"}}\n\
+{\"in\":10007,\"str\":{\"pre\":10005,\"str\":\"sound\"}}\n\
+{\"in\":10008,\"str\":{\"pre\":0,\"str\":\"rec\"}}\n\
+{\"in\":10009,\"str\":{\"pre\":0,\"str\":\"rec_x\"}}\n\
+{\"in\":10010,\"num\":{\"pre\":0,\"i\":23}}\n\
+{\"in\":10011,\"str\":{\"pre\":0,\"str\":\"certThm\"}}\n\
+{\"ie\":10000,\"sort\":0}\n\
+{\"ie\":10001,\"sort\":10001}\n\
+{\"ie\":10002,\"const\":{\"name\":38,\"us\":[]}}\n\
+{\"ie\":10003,\"const\":{\"name\":39,\"us\":[]}}\n\
+{\"ie\":10004,\"const\":{\"name\":132,\"us\":[0]}}\n\
+{\"ie\":10005,\"const\":{\"name\":22,\"us\":[]}}\n\
+{\"ie\":10006,\"const\":{\"name\":23,\"us\":[]}}\n\
+{\"ie\":10007,\"const\":{\"name\":10001,\"us\":[]}}\n\
+{\"ie\":10008,\"const\":{\"name\":10002,\"us\":[]}}\n\
+{\"ie\":10009,\"bvar\":0}\n\
+{\"ie\":10010,\"bvar\":1}\n\
+{\"ie\":10011,\"bvar\":2}\n\
+{\"ie\":10012,\"forallE\":{\"name\":0,\"type\":10002,\"body\":10008,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10013,\"lam\":{\"name\":0,\"type\":10002,\"body\":10009,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10014,\"app\":{\"fn\":10004,\"arg\":10008}}\n\
+{\"ie\":10015,\"forallE\":{\"name\":0,\"type\":10014,\"body\":10007,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10016,\"lam\":{\"name\":0,\"type\":10014,\"body\":10003,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10017,\"forallE\":{\"name\":0,\"type\":10000,\"body\":10000,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10018,\"forallE\":{\"name\":0,\"type\":10007,\"body\":10017,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10019,\"forallE\":{\"name\":0,\"type\":10007,\"body\":10018,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10020,\"lam\":{\"name\":0,\"type\":10000,\"body\":10009,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10021,\"lam\":{\"name\":0,\"type\":10007,\"body\":10020,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10022,\"lam\":{\"name\":0,\"type\":10007,\"body\":10021,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10023,\"const\":{\"name\":10006,\"us\":[]}}\n\
+{\"ie\":10024,\"app\":{\"fn\":10023,\"arg\":10011}}\n\
+{\"ie\":10025,\"app\":{\"fn\":10024,\"arg\":10010}}\n\
+{\"ie\":10026,\"app\":{\"fn\":10025,\"arg\":10009}}\n\
+{\"ie\":10027,\"forallE\":{\"name\":0,\"type\":10026,\"body\":10010,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10028,\"forallE\":{\"name\":0,\"type\":10000,\"body\":10027,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10029,\"forallE\":{\"name\":0,\"type\":10007,\"body\":10028,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10030,\"forallE\":{\"name\":0,\"type\":10007,\"body\":10029,\"binderInfo\":\"default\"}}\n\
+{\"ie\":10031,\"const\":{\"name\":10007,\"us\":[]}}\n\
+{\"ie\":10032,\"const\":{\"name\":10008,\"us\":[]}}\n\
+{\"ie\":10033,\"const\":{\"name\":10009,\"us\":[]}}\n\
+{\"ie\":10034,\"const\":{\"name\":10010,\"us\":[]}}\n\
+{\"ie\":10035,\"strVal\":\"claim\"}\n\
+{\"def\":{\"name\":10001,\"levelParams\":[],\"type\":10001,\"value\":10002,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[10001]}}\n\
+{\"def\":{\"name\":10002,\"levelParams\":[],\"type\":10001,\"value\":10002,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[10002]}}\n\
+{\"def\":{\"name\":10003,\"levelParams\":[],\"type\":10012,\"value\":10013,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[10003]}}\n\
+{\"def\":{\"name\":10004,\"levelParams\":[],\"type\":10015,\"value\":10016,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[10004]}}\n\
+{\"def\":{\"name\":10008,\"levelParams\":[],\"type\":10000,\"value\":10005,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[10008]}}\n\
+{\"def\":{\"name\":10009,\"levelParams\":[],\"type\":10000,\"value\":10005,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[10009]}}\n\
+{\"def\":{\"name\":10010,\"levelParams\":[],\"type\":10000,\"value\":10005,\"hints\":\"abbrev\",\"safety\":\"safe\",\"all\":[10010]}}\n\
+{\"opaque\":{\"name\":10006,\"levelParams\":[],\"type\":10019,\"value\":10022,\"isUnsafe\":false,\"all\":[10006]}}\n";
+    let prefix = format!("{sample}{suffix_no_sound}");
 
     // Sanity check: the prefix without `VLean.sound` (including `rec`, `rec_x`, `23`, and
     // `VLean.Accepted`) is accepted by standalone `read_and_check` in OFF mode.
@@ -3314,7 +3327,7 @@ fn standalone_read_and_check_refuses_vlean_sound_and_certificates() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let base = format!(
-        "{prefix}{{\"axiom\":{{\"name\":4,\"levelParams\":[],\"type\":21,\"isUnsafe\":false}}}}\n"
+        "{prefix}{{\"axiom\":{{\"name\":10007,\"levelParams\":[],\"type\":10030,\"isUnsafe\":false}}}}\n"
     );
 
     // 1. Export containing `VLean.sound` alone is refused by `read_and_check` in standalone OFF mode.
@@ -3323,23 +3336,35 @@ fn standalone_read_and_check_refuses_vlean_sound_and_certificates() {
     assert!(err.to_string().contains("VLean.sound"), "unexpected error: {err}");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    // 2. Exports with a theorem certifying `rec`, `rec_x`, or numeric root `23` via `VLean.sound`
-    //    are refused without ever calling the verifier.
-    for (label, prop_ie, claim_name_str) in [
-        ("rec", 23u32, "rec"),
-        ("rec_x", 24u32, "rec_x"),
-        ("23", 25u32, "23"),
-        ("distinct_over_rec", 23u32, "certThm"),
+    // 2. Build genuinely admissible certificate streams over `rec`, `rec_x`, and numeric root `23`
+    //    (using `True.intro` and `"all":[10011]`). Verify that `Input::new(..., true).read` accepts
+    //    the distinct-claim certificate (invoking the verifier once), while standalone OFF
+    //    `read_and_check` refuses every one of them at `VLean.sound` install with 0 verifier calls.
+    for (label, prop_ie, claim_name_str, admissible_under_on_read) in [
+        ("distinct_over_rec", 10032u32, "certThm", true),
+        ("distinct_over_rec_x", 10033u32, "certThm", true),
+        ("distinct_over_23", 10034u32, "certThm", true),
+        ("colliding_rec", 10032u32, "rec", false),
+        ("colliding_rec_x", 10033u32, "rec_x", false),
+        ("colliding_23", 10034u32, "23", false),
     ] {
         let with_cert = format!(
             "{base}\
-{{\"ie\":27,\"strVal\":\"{claim_name_str}\"}}\n\
-{{\"ie\":28,\"app\":{{\"fn\":22,\"arg\":27}}}}\n\
-{{\"ie\":29,\"app\":{{\"fn\":28,\"arg\":26}}}}\n\
-{{\"ie\":30,\"app\":{{\"fn\":29,\"arg\":{prop_ie}}}}}\n\
-{{\"ie\":31,\"app\":{{\"fn\":30,\"arg\":4}}}}\n\
-{{\"thm\":{{\"name\":10,\"levelParams\":[],\"type\":{prop_ie},\"value\":31}}}}\n"
+{{\"ie\":10036,\"strVal\":\"{claim_name_str}\"}}\n\
+{{\"ie\":10037,\"app\":{{\"fn\":10031,\"arg\":10036}}}}\n\
+{{\"ie\":10038,\"app\":{{\"fn\":10037,\"arg\":10035}}}}\n\
+{{\"ie\":10039,\"app\":{{\"fn\":10038,\"arg\":{prop_ie}}}}}\n\
+{{\"ie\":10040,\"app\":{{\"fn\":10039,\"arg\":10006}}}}\n\
+{{\"thm\":{{\"name\":10011,\"levelParams\":[],\"type\":{prop_ie},\"value\":10040,\"all\":[10011]}}}}\n"
         );
+        if admissible_under_on_read {
+            calls.store(0, Ordering::SeqCst);
+            let mut on_input = Input::new(NonZeroUsize::MIN, true);
+            on_input.read(with_cert.as_bytes(), None).unwrap();
+            on_input.flush().expect(&format!("ON read must accept valid certificate ({label})"));
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "ON read must call verifier once ({label})");
+        }
+        calls.store(0, Ordering::SeqCst);
         let (res, _) =
             Input::new(NonZeroUsize::MIN, false).read_and_check(with_cert.as_bytes(), None);
         let err = res.expect_err(&format!("standalone OFF must refuse certified export ({label})"));
