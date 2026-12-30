@@ -2897,10 +2897,16 @@ fn errors_of_section_variables_elaborated_again_refuse_a_declaration() {
     assert_eq!(row["status"], "failed", "{row}\n{stderr}");
     let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
     // An inductive type elaborates the section variables twice.
-    for (said, times) in [("from a snapshot", 6), ("Unknown constant `F✝`", 4)] {
+    for (said, times) in [("from a snapshot", 6), ("Unknown constant `F✝`", 4), ("invalid binder annotation", 5)] {
         assert_eq!(messages.matches(said).count(), times, "{said}: {messages}");
     }
-    for refused in ["four", "five", "Six", "Seven"] {
+    for refused in ["four", "five", "Six", "Seven", "eight", "nine", "Ten", "Eleven"] {
         assert!(messages.contains(&format!("Unknown identifier `{refused}`")), "{refused}: {messages}");
     }
+}
+
+/// The section variables of every kind of declaration are elaborated outside its `withDeclName`.
+#[test]
+fn section_variables_are_elaborated_outside_the_declaration() {
+    check_project(&[("CompPoly", include_str!("../fixtures/section_variables_outside_declaration.lean"))]);
 }

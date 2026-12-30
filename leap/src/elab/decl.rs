@@ -1688,29 +1688,21 @@ impl<C: Core> Elab<C> {
     }
 
     /// The section variables of a `runTermElabM` that runs before the one a declaration is elaborated in, under `elabDeclaration`'s
-    /// `withExporting (isExporting := scope.isPublic)`: the auxiliary declarations and snapshot tasks are kept. An error is the
-    /// declaration's, reported where it elaborates them again.
+    /// `withExporting (isExporting := scope.isPublic)`: the auxiliary declarations and snapshot tasks are kept.
     pub(super) fn elab_section_vars_ahead(&mut self) -> R<()> {
         self.reset();
         let vars = self.command.scope.vars.clone();
         let lctx = self.m.lctx();
-        let messages = self.messages.clone();
         // `runTermElabM`'s universe names: the scope's.
         let level_names = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
-        let saved = self.save_elab();
         let before = self.aux_decls.len();
         let elaborated = self.with_command_aux_names(|me| {
             me.with_exporting(me.command.scope.public, |me| me.elab_section_vars(&vars, vars.len(), None))
         });
-        if elaborated.is_ok() {
-            self.publish_aux_decls_from(before)?;
-        } else {
-            self.restore_elab(&saved);
-            self.messages = messages;
-        }
         self.level_names = level_names;
         self.m.set_lctx(lctx);
-        Ok(())
+        elaborated?;
+        self.publish_aux_decls_from(before)
     }
 
     /// `runTermElabM`'s section variables: their tactic defaults declared, then `elabBinders` of each (its name by
@@ -1718,6 +1710,14 @@ impl<C: Core> Elab<C> {
     /// `runTermElabM`'s section variables `vars`: the messages elaborating `vars[..kept]` logs are dropped
     /// (`Core.resetMessageLog`), the `variable` commands that declared them having logged them.
     pub(super) fn elab_section_vars(&mut self, vars: &[Var], kept: usize, inlay_hint_pos: Option<u32>) -> R<(Vec<Expr>, Vec<Expr>)> {
+        // `runTermElabM` elaborates them outside the declaration's `withDeclName`.
+        let decl_name = std::mem::replace(&mut self.decl_name, Name::ANON);
+        let r = self.elab_section_vars_core(vars, kept, inlay_hint_pos);
+        self.decl_name = decl_name;
+        r
+    }
+
+    fn elab_section_vars_core(&mut self, vars: &[Var], kept: usize, inlay_hint_pos: Option<u32>) -> R<(Vec<Expr>, Vec<Expr>)> {
         let var_tys = self.section_var_types(vars)?;
         let messages = self.messages.clone();
         let (existing, added) = vars.split_at(kept);

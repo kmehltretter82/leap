@@ -11,6 +11,12 @@ elab "Reported" : term => do
     Core.logSnapshotTask (.finished none (← act ()))
   return mkConst ``Nat
 
+/-- No class only outside a declaration, once there is `depends`. -/
+elab "Depending" : term => do
+  if (← getEnv).contains `depends && (← getDeclName?).isNone then
+    return mkConst ``Nat
+  return mkApp (mkConst ``Inhabited [Level.zero]) (mkConst ``Nat)
+
 section
 variable (n : Reported)
 axiom marker : True
@@ -37,3 +43,18 @@ end
 #check @five
 #check @Six
 #check @Seven
+
+section
+variable [i : Depending]
+axiom depends : True
+theorem eight : True := trivial
+axiom nine : True
+inductive Ten | mk
+structure Eleven where
+  n : Nat
+example : True := trivial
+end
+#check @eight
+#check @nine
+#check @Ten
+#check @Eleven
