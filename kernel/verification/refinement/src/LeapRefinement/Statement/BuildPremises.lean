@@ -101,7 +101,7 @@ structure ExecutableIdentity where
 
 /-- A kernel ABI operation, one per public Rust entry point a consumer can call. -/
 inductive AbiEntry where
-  | inputNew | strName | numName | level | node | declare | flush
+  | inputNew | strName | numName | level | node | appendNode | declare | flush
   | checkpoint | commitCheckpoint | rollback
   | whnfUnder | inferUnder | isDefEqUnder
   | inputNewRoot | nameNativeModule
@@ -139,6 +139,7 @@ def Call.entry : Call → AbiEntry
   | .mkNumName _ _ _ => .numName
   | .level _ _ => .level
   | .node _ _ => .node
+  | .appendNode _ _ => .appendNode
   | .declare _ _ => .declare
   | .flush _ => .flush
   | .checkpoint _ => .checkpoint
