@@ -1117,7 +1117,7 @@ impl<C: Core> Elab<C> {
         self.new_entries.clear();
         self.module_matchers.clear();
         self.task_made.clear();
-        self.command_aux_name_idx = 1;
+        self.reset_command_aux_names();
         self.module_aux_lemmas.clear();
         self.in_imported_realization = false;
         self.realization_local_consts.clear();
@@ -2236,7 +2236,10 @@ impl<C: Core> Elab<C> {
     /// the extended environment, then runs the after-compilation attributes.
     fn postprocess_inductives(&mut self, cmds: &[Syntax], names: Vec<Name>, attrs: Vec<Vec<Syntax>>) -> R<()> {
         let result = (|| {
-            self.derive_block(cmds, &names)?;
+            // Lean's `elabInductiveViewsFinalize` runs `applyDerivingHandlers` at command scope (on the module's
+            // `_private.M.0` declaration name generator), before entering `Term.withDeclName view0.declName` for
+            // docstrings and `.afterCompilation` attributes.
+            self.with_command_aux_names(|me| me.derive_block(cmds, &names))?;
             let mut docs = Vec::new();
             let mut binders = Vec::new();
             for (cmd, &name) in cmds.iter().zip(&names) {
@@ -2293,28 +2296,35 @@ impl<C: Core> Elab<C> {
     }
 
     fn finish_inductive(&mut self, docs: &[Syntax], attrs: &[(Name, Vec<Syntax>)], binders: &[InductiveBinder]) -> R<()> {
-        if !docs.is_empty() {
-            let block = Syntax::node(self.k.null, vec![Syntax::ident(attrs[0].0), Syntax::node(self.k.null, docs.to_vec())]);
-            self.lean_builtin_command("Leap.inductiveDocs", "inductive documentation", false, &block.to_stx())?;
-        }
-        for (n, a) in attrs {
-            self.decl_attrs = true;
-            let applied = self.apply_decl_attrs_at(*n, a, true);
-            self.decl_attrs = false;
-            applied?;
-        }
-        self.with_save_info_context(|me| {
-            let mut constructors = Vec::new();
-            for binder in binders {
-                if me.info.enabled {
-                    me.add_decl_binder_info(&binder.id, binder.name, false)?;
-                }
-                if binder.constructor {
-                    constructors.push(binder.name);
-                }
+        let run = |me: &mut Self| {
+            if !docs.is_empty() {
+                let block = Syntax::node(me.k.null, vec![Syntax::ident(attrs[0].0), Syntax::node(me.k.null, docs.to_vec())]);
+                me.lean_builtin_command("Leap.inductiveDocs", "inductive documentation", false, &block.to_stx())?;
             }
-            me.enable_inductive_realizations(constructors.into_iter())
-        })
+            for (n, a) in attrs {
+                me.decl_attrs = true;
+                let applied = me.apply_decl_attrs_at(*n, a, true);
+                me.decl_attrs = false;
+                applied?;
+            }
+            me.with_save_info_context(|me| {
+                let mut constructors = Vec::new();
+                for binder in binders {
+                    if me.info.enabled {
+                        me.add_decl_binder_info(&binder.id, binder.name, false)?;
+                    }
+                    if binder.constructor {
+                        constructors.push(binder.name);
+                    }
+                }
+                me.enable_inductive_realizations(constructors.into_iter())
+            })
+        };
+        if let Some(&(first, _)) = attrs.first() {
+            self.with_aux_name_base(first, run)
+        } else {
+            run(self)
+        }
     }
 
     fn enable_inductive_realizations(&mut self, names: impl Iterator<Item = Name>) -> R<()> {
@@ -4186,6 +4196,54 @@ mod tests {
             assert!(e.command.scopes.is_empty());
             assert_eq!(e.command.scope.ns, Name::ANON);
         }
+    }
+
+    #[test]
+    fn new_file_and_command_snapshot_scope_aux_decl_names_under_module_private_prefix() {
+        let mut e = Elab::new(Meta::new(Store::empty(), Env::new(Vec::new()), Default::default()));
+        let mod_a = e.m.n("Pkg.ModA");
+        e.new_file(mod_a, true);
+        e.set_exporting(true);
+
+        // In a `module` file's exporting section, command-scope auxiliary declarations must still be
+        // scoped under `_private.<Module>.0` rather than emitted as unscoped top-level `_proof_N`.
+        let n1 = e.mk_aux_decl_name("_proof");
+        assert_eq!(e.m.st_ref().names.display(n1), "_private.Pkg.ModA.0._proof_1");
+        e.aux_name_idx += 1;
+
+        // Entering a declaration's own aux base and returning preserves the command-level prefix and index.
+        let decl = e.m.n("Pkg.ModA.Value");
+        let inner = e.with_aux_name_base(decl, |me| {
+            let d = me.mk_aux_decl_name("_proof");
+            let from_cmd = me.with_command_aux_names(|me| {
+                let c = me.mk_aux_decl_name("_proof");
+                me.aux_name_idx += 1;
+                c
+            });
+            (d, from_cmd)
+        });
+        assert_eq!(e.m.st_ref().names.display(inner.0), "Pkg.ModA.Value._proof_1");
+        assert_eq!(e.m.st_ref().names.display(inner.1), "_private.Pkg.ModA.0._proof_2");
+
+        // Command snapshot save/restore keeps the live command-level prefix and index, and a private declaration
+        // whose own name ends in `.0` is not mistaken for the command prefix.
+        assert!(e.is_at_command_aux_names());
+        let foo = e.m.n("foo");
+        let foo_zero = e.m.st().names.num(foo, 0);
+        let priv_zero = e.mk_private_name(foo_zero);
+        e.with_aux_name_base(priv_zero, |me| assert!(!me.is_at_command_aux_names()));
+        let snap = e.save_command_snapshot();
+        e.aux_name_idx += 5;
+        e.restore_command_snapshot(&snap);
+        let n3 = e.mk_aux_decl_name("_proof");
+        assert_eq!(e.m.st_ref().names.display(n3), "_private.Pkg.ModA.0._proof_3");
+
+        // A second module gets its own `_private.<Module>.0` prefix, avoiding cross-module collisions.
+        let mod_b = e.m.n("Pkg.ModB");
+        e.new_file(mod_b, true);
+        e.set_exporting(true);
+        let nb = e.mk_aux_decl_name("_proof");
+        assert_eq!(e.m.st_ref().names.display(nb), "_private.Pkg.ModB.0._proof_1");
     }
 }
 

@@ -34,10 +34,15 @@
 - Functions and projections in the patterns of a `match` have info as in stock Lean: hovers and go to definition find them, and Mathlib's linters see them (#1243).
 - After an edit, names that macros make are numbered as when the file is opened anew, also below a command with the same text as another one (#1123).
 - Proofs in which a tactic tries many steps that fail, as `linarith` does over a type without some of the instances it looks for, are faster: leap no longer builds the whole state of the proof again for every error message that nobody reads (#1273).
+- The first hover in a file is faster: in a file with a `module` header that imports Mathlib, 0.02 s instead of 0.24 s, and right after `leap cache get` 0.1 s instead of 26 s. Before, the first hover or "go to definition" there, and in some files without the header, read the documentation or positions of every module that the file imports, and downloaded what was missing for it.
 - Under a memory limit, as in a container, on CI or in a systemd slice, `leap build` estimates better how many lanes fit. Before, it counted file cache that the system can take back as used memory, and could build one module at a time to the end (#1500).
+
+## 4.37-0.19, 4.36-0.19
+
 - **`IO.getRandomBytes` returns random bytes.** In all releases until now, it returned the same bytes in every call and every run where leap itself runs the code. **If you made keys, tokens or other secrets with `lean --run`, a script of the lakefile, `#eval` or a program that got a launcher (before 0.16, any program) under leap, replace them:** see [#1552](https://github.com/zksecurity/leap/issues/1552). Programs that leap compiles to native code were fine. `IO.rand` starts from a new seed in each run of a program, and still repeats where leap elaborates a file.
 - `IO.monoNanosNow` and `IO.monoMsNow` read the system's clock where leap runs the code, instead of counting from their first call, and `IO.getTID` returns the thread's id instead of 0 (#1552).
-- The first hover in a file is faster: in a file with a `module` header that imports Mathlib, 0.02 s instead of 0.24 s, and right after `leap cache get` 0.1 s instead of 26 s. Before, the first hover or "go to definition" there, and in some files without the header, read the documentation or positions of every module that the file imports, and downloaded what was missing for it.
+- Modules that use `deriving` or commands inside `@[expose] public section` no longer emit unscoped auxiliary names such as `_proof_4` that collide when both modules are imported, as in cslib (#1551).
+- A goal about a variable that is declared again as a `let` finds the instances of the value it has there, as in stock Lean (#1534).
 
 ## 4.37-0.18, 4.36-0.18
 
