@@ -17,6 +17,8 @@ axiom marker : True
 theorem one : True := trivial
 axiom two : True
 inductive Three | mk
+example : True := trivial
+instance : Inhabited Three := ⟨.mk⟩
 end
 
 section

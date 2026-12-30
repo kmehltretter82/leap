@@ -2896,8 +2896,9 @@ fn errors_of_section_variables_elaborated_again_refuse_a_declaration() {
     let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
     assert_eq!(row["status"], "failed", "{row}\n{stderr}");
     let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
-    for said in ["from a snapshot", "Unknown constant `F✝`"] {
-        assert_eq!(messages.matches(said).count(), 4, "{said}: {messages}");
+    // An inductive type elaborates the section variables twice.
+    for (said, times) in [("from a snapshot", 6), ("Unknown constant `F✝`", 4)] {
+        assert_eq!(messages.matches(said).count(), times, "{said}: {messages}");
     }
     for refused in ["four", "five", "Six", "Seven"] {
         assert!(messages.contains(&format!("Unknown identifier `{refused}`")), "{refused}: {messages}");

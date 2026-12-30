@@ -110,7 +110,10 @@ impl<C: Core> Elab<C> {
         // `expandDeclId`'s `mkDeclName`: private in a module file unless `public` (`applyVisibility`).
         let name = self.file_decl_name_ex(&c, true)?;
         // `runTermElabM` elaborates the section variables before `elabMutualDef`'s `withoutModifyingEnv`: what they record is kept.
+        // The definition elaborates them again, and what that logs is reported.
+        let messages = self.messages.clone();
         self.elab_section_vars_ahead()?;
+        self.messages = messages;
         self.reset();
         self.m.set_hidden(&[]);
         self.decl_name = name;
