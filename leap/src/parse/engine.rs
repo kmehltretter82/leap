@@ -256,7 +256,7 @@ fn cat<T>(mut a: Vec<T>, b: Vec<T>) -> Vec<T> {
 
 /// Lean's `ParserInfo`: the first tokens, the tokens the parser uses (`collectTokens []`), and the node kinds in the
 /// order `collectKinds` inserts them into a set (`p.collectKinds ∘ q.collectKinds` inserts `q`'s first). An interpreted parser supplies the kinds of its evaluated set.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PInfo {
     pub first: First,
@@ -991,6 +991,42 @@ impl Graph {
             }
         }
         upgraded
+    }
+
+    /// The parsers run in Lean that `p`'s info is made of.
+    pub(super) fn lean_nodes(&self, p: Pid) -> Vec<Pid> {
+        let (mut seen, mut todo, mut out) = (FxHashSet::default(), vec![p], Vec::new());
+        while let Some(q) = todo.pop() {
+            if !seen.insert(q) { continue; }
+            let node = self.node_view(q);
+            if matches!(node, PView::Lean(..)) { out.push(q); }
+            todo.extend(Self::info_children(node).into_iter().flatten());
+        }
+        out
+    }
+
+    /// Give the parsers run in Lean `infos` names their info, and compute again each info made of theirs.
+    pub(super) fn set_lean_infos(&mut self, infos: Vec<(Pid, PInfo)>) {
+        if infos.is_empty() { return; }
+        let total = self.next_pid() as usize;
+        let changed: Vec<Pid> = infos.iter().map(|&(p, _)| p).collect();
+        let mut affected = self.info_dependents(&changed, total);
+        affected.retain(|&q| self.has_info(q));
+        for (p, info) in infos {
+            let PView::Lean(h, name, _) = self.node_view(p) else { panic!("a parser run in Lean") };
+            self.set(p, P::Lean(h, name, Rc::new(info)));
+        }
+        for &q in &affected { self.invalidate_info(q); }
+        for &q in &affected { self.info(q); }
+    }
+
+    /// Whether the info of `id` was computed.
+    fn has_info(&self, id: Pid) -> bool {
+        match self.lane_infos.get(&id) {
+            Some(slot) => slot.is_some(),
+            None => self.infos.contains_key(&id)
+                || (!self.invalidated_infos.contains(&id) && self.flat.as_ref().is_some_and(|f| f.lookup_info_idx(id).is_some())),
+        }
     }
 
     /// A parser named by `parserOfStack` reads its declaration's cached info. Intermediate
