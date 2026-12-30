@@ -11329,3 +11329,45 @@ fn a_build_survives_a_disk_that_fills_up() {
         }
     }
 }
+
+/// Messages are lost when standard error is full, and nothing else is. Output that can't be written ends a command with an error. An
+/// error names a log only if that stays.
+#[test]
+fn a_full_stream_ends_only_what_writes_output() {
+    let fixture = Project::temporary("full-streams");
+    let dir = fixture.0.join("build");
+    full_disk_project(&dir);
+    let run = |args: &[&str], out: &str, err: &str, env: &[(&str, &std::ffi::OsStr)]| {
+        use std::os::unix::process::CommandExt;
+        let open = |name: &str| std::fs::OpenOptions::new().write(true).create(true).open(if name == "full" { "/dev/full".into() } else { fixture.0.join(name) }).unwrap();
+        for name in ["out", "err"] { let _ = std::fs::remove_file(fixture.0.join(name)); }
+        let status = Command::new(env!("CARGO_BIN_EXE_leap-elab")).arg0("leap").args(args).current_dir(dir.join("project"))
+            .env("HOME", dir.join("home")).env("TMPDIR", dir.join("tmp")).env("LEAP_TOOLCHAIN", toolchain_set()).env("LEAP_NATIVE", "off")
+            .env("LEAP_NO_UPDATE_CHECK", "1").env_remove("LEAP_BUILD_CACHE").env_remove("LEAP_RUN_CACHE_DIR").envs(env.iter().copied())
+            .stdin(std::process::Stdio::null()).stdout(open(out)).stderr(open(err)).status().unwrap();
+        let text = |name: &str| std::fs::read_to_string(fixture.0.join(name)).unwrap_or_default();
+        (status.code(), text("out"), text("err"))
+    };
+    let build = ["-v", "-j", "2", "build", "--offline", "--no-olean"];
+    assert_eq!(run(&build, "out", "full", &[]).0, Some(0));
+    let (ended, _, err) = run(&build, "full", "err", &[]);
+    assert!(ended == Some(1) && err.contains("error: write the output: No space left on device"), "{ended:?} {err}");
+    for args in [&["cache", "status"][..], &["--version"]] {
+        let (ended, _, err) = run(args, "full", "err", &[]);
+        assert!(ended == Some(1) && err.contains("error: write the output: No space left on device"), "{args:?}: {ended:?} {err}");
+        assert_eq!(run(args, "out", "full", &[]).0, Some(0), "{args:?}");
+    }
+    let alone = fixture.0.join("Alone.lean");
+    std::fs::write(&alone, "theorem alone : 1 + 1 = 2 := rfl\n").unwrap();
+    let lean = ["lean", alone.to_str().unwrap()];
+    assert_eq!(run(&lean, "out", "full", &[]).0, Some(0));
+    let shim = fixture.0.join("enospc.so");
+    compile_enospc_shim(&shim);
+    std::fs::write(&alone, "theorem alone : 2 + 1 = 3 := rfl\n").unwrap();
+    let (ended, out, err) = run(&lean, "out", "err", &[("LD_PRELOAD", shim.as_os_str()), ("FULL_PATH", "abort-build".as_ref())]);
+    let text = out + &err;
+    assert_eq!(ended, Some(1), "{text}");
+    for log in ["(log: ", "(see "].iter().filter_map(|before| text.split_once(before)).filter_map(|(_, rest)| rest.split_once(')')).map(|(log, _)| log) {
+        assert!(std::path::Path::new(log).is_file(), "{log} is gone: {text}");
+    }
+}

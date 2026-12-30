@@ -89,7 +89,7 @@ static int open_at(int dir, const char *path, int flags, mode_t mode) {
     errno = 0;
     return syscall(SYS_openat, dir, path, flags, mode);
 }
-#define MODE(flags) ({ mode_t m = 0; if ((flags) & (O_CREAT | O_TMPFILE)) { va_list a; va_start(a, flags); m = va_arg(a, mode_t); va_end(a); } m; })
+#define MODE(flags) ({ mode_t m = 0; if ((flags) & O_CREAT || ((flags) & O_TMPFILE) == O_TMPFILE) { va_list a; va_start(a, flags); m = va_arg(a, mode_t); va_end(a); } m; })
 int open64(const char *path, int flags, ...) { return open_at(AT_FDCWD, path, flags | O_LARGEFILE, MODE(flags)); }
 int open(const char *path, int flags, ...) { return open_at(AT_FDCWD, path, flags, MODE(flags)); }
 int openat64(int dir, const char *path, int flags, ...) { return open_at(dir, path, flags | O_LARGEFILE, MODE(flags)); }

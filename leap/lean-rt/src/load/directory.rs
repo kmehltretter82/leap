@@ -1225,7 +1225,7 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
     }
     let hash = *hasher.finalize().as_bytes();
     let path = sidecar_path_beside(dir_path, prefix, &hash);
-    if !path.exists() {
+    if !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == len) {
         let tmp = path.with_extension(format!("{}.tmp", leap_sys::fs::unique_name()));
         let write = || -> io::Result<()> {
             let mut file = std::fs::File::create(&tmp)?;
@@ -1234,6 +1234,8 @@ fn write_sidecar_parts(dir_path: &std::path::Path, prefix: &str, parts: &[&[u8]]
                     file.write_all(part)?;
                 }
             }
+            // A full disk can show only here.
+            file.sync_data()?;
             std::fs::rename(&tmp, &path)
         };
         if write().is_err() {
