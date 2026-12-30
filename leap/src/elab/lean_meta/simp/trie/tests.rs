@@ -145,12 +145,12 @@ fn simp_trie_insertion_equals_lean_including_replacement_and_shared_versions() {
                 let key = &keys[j % keys.len()];
                 let mut value = values[j % values.len()].borrow().copy_ctor();
                 value.set(3, Obj::scalar(j));
-                expected = rt.call_objs(f, vec![key.clone(), value.clone(), Obj::scalar(0), expected]).unwrap();
+                expected = rt.call_values(f, vec![Value::Obj(key.clone()), Value::Obj(value.clone()), Value::Obj(Obj::scalar(0)), Value::Obj(expected), Value::Scalar(1)]).unwrap();
                 actual = call_prim_obj(
                     rt,
                     f,
                     insert_theorem::<Native>().typed(),
-                    vec![Value::Obj(key.clone()), Value::Obj(value), Value::Obj(Obj::scalar(0)), Value::Obj(actual)],
+                    vec![Value::Obj(key.clone()), Value::Obj(value), Value::Obj(Obj::scalar(0)), Value::Obj(actual), Value::Scalar(1)],
                 );
                 same(actual.borrow(), expected.borrow());
                 if j % 7 == 0 {
@@ -164,12 +164,12 @@ fn simp_trie_insertion_equals_lean_including_replacement_and_shared_versions() {
                 proof.set_scalar_field::<u8>(3, 8, bi);
                 let mut value = values[0].borrow().copy_ctor();
                 value.set(2, proof);
-                expected = rt.call_objs(f, vec![keys[0].clone(), value.clone(), Obj::scalar(0), expected]).unwrap();
+                expected = rt.call_values(f, vec![Value::Obj(keys[0].clone()), Value::Obj(value.clone()), Value::Obj(Obj::scalar(0)), Value::Obj(expected), Value::Scalar(1)]).unwrap();
                 actual = call_prim_obj(
                     rt,
                     f,
                     insert_theorem::<Native>().typed(),
-                    vec![Value::Obj(keys[0].clone()), Value::Obj(value), Value::Obj(Obj::scalar(0)), Value::Obj(actual)],
+                    vec![Value::Obj(keys[0].clone()), Value::Obj(value), Value::Obj(Obj::scalar(0)), Value::Obj(actual), Value::Scalar(1)],
                 );
                 same(actual.borrow(), expected.borrow());
             }

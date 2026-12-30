@@ -122,11 +122,11 @@ mod tests {
             let mut layer = crate::elab::lean_meta::Meta::<Native>::load().expect("meta image");
             let mut elab = crate::elab::Elab::new(Native::new(crate::env::Store::empty(), crate::env::Env::new(Vec::new()), crate::info::Info::default()));
             layer.rt.with_test_elab(&mut elab, |rt| {
-                let [args, bounded] = ["getAppArgsAux", "getBoundedAppArgsAux"].map(|name| {
-                    let f = crate::elab::lean_meta::fun(rt, &format!("_private.Lean.Expr.0.Lean.Expr.{name}"));
-                    rt.typed_fn::<(Obj<lean::Expr>, Obj<Array<lean::Expr>>, Obj<Nat>), Obj<Array<lean::Expr>>>(f)
-                });
-                let rev: Fun<(Obj<lean::Expr>, Obj<Array<lean::Expr>>), Obj<Array<lean::Expr>>> = {
+                let args: Fun<(Ref<'static, Nat>, Ref<'static, lean::Expr>), Obj<Array<lean::Expr>>> = {
+                    let f = crate::elab::lean_meta::fun(rt, "_private.Lean.Expr.0.Lean.Expr.getAppArgsAux");
+                    rt.typed_fn(f)
+                };
+                let rev: Fun<(Ref<'static, lean::Expr>, Obj<Array<lean::Expr>>), Obj<Array<lean::Expr>>> = {
                     let f = crate::elab::lean_meta::fun(rt, "_private.Lean.Expr.0.Lean.Expr.getAppRevArgsAux");
                     rt.typed_fn(f)
                 };
@@ -158,9 +158,8 @@ mod tests {
                                 // A shared array is copied, an exclusive one updated in place: either way the same elements.
                                 let input = || if shared { original.clone() } else { Obj::<Array<lean::Expr>>::array_of(values.iter().cloned()) };
                                 let cases = [
-                                    (lean(rt, args, &[], (e.clone(), input(), i.clone())).unwrap(), rt.call_fn(args, (e.clone(), input(), i.clone())).unwrap()),
-                                    (lean(rt, bounded, &[], (e.clone(), input(), i.clone())).unwrap(), rt.call_fn(bounded, (e.clone(), input(), i.clone())).unwrap()),
-                                    (lean(rt, rev, &[], (e.clone(), input())).unwrap(), rt.call_fn(rev, (e.clone(), input())).unwrap()),
+                                    (lean(rt, args, &[], (i.borrow(), e.borrow())).unwrap(), rt.call_fn(args, (i.borrow(), e.borrow())).unwrap()),
+                                    (lean(rt, rev, &[], (e.borrow(), input())).unwrap(), rt.call_fn(rev, (e.borrow(), input())).unwrap()),
                                 ];
                                 for (k, (expected, actual)) in cases.iter().enumerate() {
                                     let (x, y) = (expected.borrow(), actual.borrow());

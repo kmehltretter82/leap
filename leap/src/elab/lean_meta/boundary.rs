@@ -5080,9 +5080,8 @@ mod expression_tests {
                 for depth in [1000, 999, 1001] {
                     let cc = core_at_depth(core.borrow(), depth);
                     for e in [&prop, &hole, &unknown] {
-                        let args = (e.clone(), base.clone(), ms.clone(), cc.clone(), cs.clone(), Erased);
-                        let expected = terms::testing::lean(rt, imp, &[easy], args).unwrap();
                         let args = (e.clone(), base.borrow(), ms.borrow(), cc.borrow(), cs.borrow(), Erased);
+                        let expected = terms::testing::lean(rt, imp, &[easy], args.clone()).unwrap();
                         let d = calls::whnf_d(rt, e.clone(), args.1, args.2, args.3, args.4, Erased);
                         for result in [
                             calls::whnf(rt, e.clone(), base.borrow(), ms.borrow(), cc.borrow(), cs.borrow(), Erased),
@@ -5090,7 +5089,7 @@ mod expression_tests {
                         ] {
                             let actual = result.unwrap();
                             assert_eq!(actual.borrow().ok().is_some(), expected.borrow().ok().is_some(), "whnf at depth {depth}");
-                            if depth == 1000 {
+                            if depth == 1000 && !e.borrow().same(unknown.borrow()) {
                                 let Err(err) = frame::ok_or_runtime(rt, actual.borrow()).unwrap() else { panic!("expected maxRecDepth") };
                                 assert!(matches!(err.into_parts(), crate::meta::RuntimeParts::Limit(crate::meta::RuntimeLimit::RecDepth, _)));
                             } else if let Some(v) = expected.borrow().ok() {
@@ -5129,7 +5128,7 @@ mod expression_tests {
                     let state = ms.borrow().get_owned();
                     let oracle = rt.new_ref(state.clone());
                     let actual = rt.new_ref(state);
-                    let args = (hole.clone(), ctx.clone(), oracle.clone(), core.clone(), cs.clone(), Erased);
+                    let args = (hole.clone(), ctx.borrow(), oracle.borrow(), core.borrow(), cs.borrow(), Erased);
                     let expected = terms::testing::lean(rt, imp, &[easy], args).unwrap();
                     let result = calls::whnf(rt, hole.clone(), ctx.borrow(), actual.borrow(), core.borrow(), cs.borrow(), Erased).unwrap();
                     let unfolded = !nondep && (kind != 0 || zeta || selected);
@@ -5334,7 +5333,7 @@ mod expression_tests {
                 });
                 for nondep in [false, true, false, true] {
                     let ctx = &contexts[nondep as usize];
-                    let args = (term.clone(), ctx.clone(), ms.clone(), core.clone(), cs.clone(), Erased);
+                    let args = (term.clone(), ctx.borrow(), ms.borrow(), core.borrow(), cs.borrow(), Erased);
                     let expected = terms::testing::lean(rt, imp, &ir, args).unwrap();
                     let actual = calls::whnf(rt, term.clone(), ctx.borrow(), ms.borrow(), core.borrow(), cs.borrow(), Erased).unwrap();
                     let want = if nondep { var.borrow() } else { prop.borrow() };
@@ -5449,12 +5448,11 @@ mod expression_tests {
                 let ms = testing::meta_state(rt, &[]);
                 let identity = lean_expr(&mut rt.host, identity);
                 let arrow = lean_expr(&mut rt.host, arrow);
-                let args = (identity, ctx, ms, core.into_obj(), cs, Erased);
+                let core = core.into_obj();
                 let imp = rt.find_str("Lean.Meta.inferTypeImp").unwrap();
                 let imp = rt.typed_fn::<_, Obj<IoResult<lean::Expr>>>(imp);
-                let expected = rt.call_fn(imp, args.clone()).unwrap();
-                let (term, ctx, ms, core, cs, w) = args;
-                let actual = calls::infer_type(rt, term, ctx.borrow(), ms.borrow(), core.borrow(), cs.borrow(), w).unwrap();
+                let expected = rt.call_fn(imp, (identity.clone(), ctx.borrow(), ms.borrow(), core.borrow(), cs.borrow(), Erased)).unwrap();
+                let actual = calls::infer_type(rt, identity, ctx.borrow(), ms.borrow(), core.borrow(), cs.borrow(), Erased).unwrap();
                 for value in [expected, actual] {
                     let ty = value.borrow().ok().expect("a disabled limit permits the nested inference");
                     assert!(terms::eq(rt, ty, arrow.borrow(), true).unwrap());
@@ -5508,7 +5506,7 @@ mod expression_tests {
                     at.set_ref(Obj::<lean::Syntax>::atom(Obj::<lean::SourceInfo>::none_(), Obj::string_of("call-site")));
                     let at = at.into_obj();
                     let actual = calls::infer_type(rt, term.clone(), ctx.borrow(), ms.borrow(), at.borrow(), cs.borrow(), Erased).unwrap();
-                    let expected = rt.call_fn(imp, (term.clone(), ctx.clone(), ms.clone(), at, cs.clone(), Erased)).unwrap();
+                    let expected = rt.call_fn(imp, (term.clone(), ctx.borrow(), ms.borrow(), at.borrow(), cs.borrow(), Erased)).unwrap();
                     for value in [expected, actual] {
                         let Err(error) = frame::ok_or_runtime(rt, value.borrow()).unwrap() else { panic!("expected maxRecDepth on the application head or its type") };
                         let crate::meta::RuntimeParts::Limit(crate::meta::RuntimeLimit::RecDepth, msg) = error.into_parts() else { panic!("expected maxRecDepth") };
@@ -5914,26 +5912,20 @@ mod expression_tests {
                 let two = state::assign_expr(one.clone(), y.borrow(), value.clone());
                 let imp = rt.find_str("Lean.instantiateMVarsCore").unwrap();
                 let imp = rt.typed_fn::<(Context, Term), ResultPair>(imp);
-                let run = rt.find_str("Lean.instantiateMVarsCore._lam_0").unwrap();
-                let run = rt.typed_fn::<(Context, Term, Erased, Erased), ResultPair>(run);
                 let ir = rt.ir_fn::<lean_rt::overrides::InstantiateMVarsCore>().unwrap();
                 for (mc, term, expected) in [
                     (&initial, &a, &a), (&one, &a, &b), (&two, &a, &value),
                     (&two, &value, &value), (&initial, &a, &a),
                 ] {
                     let reference = rt.call_ir_sig(ir, (mc.clone(), term.clone())).unwrap();
-                    for output in [
-                        rt.call_fn(imp, (mc.clone(), term.clone())).unwrap(),
-                        rt.call_fn(run, (mc.clone(), term.clone(), Erased, Erased)).unwrap(),
-                    ] {
-                        assert!(terms::eq(rt, output.borrow().fst(), expected.borrow(), true).unwrap());
-                        for id in [&x, &y] {
-                            let lookup = |p: &ResultPair| super::super::phm::id_value(p.borrow().snd().e_assignment(), id.borrow()).map(|e| e.to_owned());
-                            match (lookup(&reference), lookup(&output)) {
-                                (None, None) => {}
-                                (Some(a), Some(b)) => assert!(terms::eq(rt, a.borrow(), b.borrow(), true).unwrap()),
-                                _ => panic!("different assignment domains"),
-                            }
+                    let output = rt.call_fn(imp, (mc.clone(), term.clone())).unwrap();
+                    assert!(terms::eq(rt, output.borrow().fst(), expected.borrow(), true).unwrap());
+                    for id in [&x, &y] {
+                        let lookup = |p: &ResultPair| super::super::phm::id_value(p.borrow().snd().e_assignment(), id.borrow()).map(|e| e.to_owned());
+                        match (lookup(&reference), lookup(&output)) {
+                            (None, None) => {}
+                            (Some(a), Some(b)) => assert!(terms::eq(rt, a.borrow(), b.borrow(), true).unwrap()),
+                            _ => panic!("different assignment domains"),
                         }
                     }
                 }

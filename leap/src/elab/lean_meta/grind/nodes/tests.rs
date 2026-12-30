@@ -13,7 +13,7 @@ fn node_index_matches_ir_across_shared_goals() {
         let mut layer = boundary::Meta::<Native>::load().expect("meta image");
         let rt = &mut layer.rt;
         let reference = [
-            "Lean.PersistentHashMap.insert._at_.Lean.Meta.Grind.registerParent.spec_0._redArg",
+            <lean_rt::overrides::PersistentHashMapInsertAtredArg2 as lean_rt::typed::Signature>::NAME,
             "Lean.PersistentHashMap.find?._at_._private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.hashRoot.spec_0._redArg",
             "_private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.hashRoot",
             "_private.Lean.Meta.Tactic.Grind.Types.0.Lean.Meta.Grind.hasSameRoot",

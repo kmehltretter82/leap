@@ -154,7 +154,7 @@ mod tests {
             let render = fun(rt, "Leap.throwStuckMatch");
             let _: Fun<(Obj<FrameSpec>, Obj<MatchProblem>, Erased), Obj> = rt.typed_fn(render);
             let get = fun(rt, "Lean.LocalContext.get!");
-            let _: Fun<(Obj, Obj<lean::FVarId>), Obj> = rt.typed_fn(get);
+            let _: Fun<(Ref<'static>, Ref<'static, lean::FVarId>), Obj> = rt.typed_fn(get);
         }).unwrap().join().unwrap();
     }
 }

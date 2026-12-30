@@ -338,6 +338,7 @@ fn trie_root_alter_equals_lean_with_collisions_replacement_and_shared_versions()
                         vec![
                             Value::Obj(ks.clone()),
                             Value::Obj(v),
+                            Value::Scalar(u64::from(!instance && !simproc)),
                             Value::Obj(m),
                             Value::Scalar(h),
                             Value::Scalar(1),

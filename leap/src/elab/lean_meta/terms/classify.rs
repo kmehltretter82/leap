@@ -1333,8 +1333,8 @@ mod tests {
                 let add: Fun<(Obj, Obj<lean::Name>, Obj<lean::MatcherInfo>), Obj> = f(rt, "Lean.Meta.Match.Extension.addMatcherInfo");
                 let default: Fun<(), Obj<lean::MatcherInfo>> = f(rt, "Lean.Meta.Match.instInhabitedMatcherInfo");
                 let info = rt.call_fn(default, ()).unwrap();
-                let query: Fun<(Obj, E<'static>), Obj<Opt<lean::MatcherInfo>>> = f(rt, "Lean.Meta.isMatcherAppCore?");
-                let yes: Fun<(Obj, E<'static>), bool> = f(rt, "Lean.Meta.isMatcherAppCore");
+                let query: Fun<(Ref<'static>, E<'static>), Obj<Opt<lean::MatcherInfo>>> = f(rt, "Lean.Meta.isMatcherAppCore?");
+                let yes: Fun<(Ref<'static>, E<'static>), bool> = f(rt, "Lean.Meta.isMatcherAppCore");
                 let arg = mk_bvar(rt, 0).unwrap();
                 for text in ["MatcherTest.match_1", "MatcherTest.regular", "MatcherTest.match_1._@.Scopes._hyg.1", "MatcherTest.match_1.1", "MatcherTest.match_1._@.Scopes._hyg.1.2", "MatcherTest.match_1._hyg.1", "MatcherTest.match_"] {
                     let name = Obj::<lean::Name>::of_str(text);
@@ -1342,9 +1342,9 @@ mod tests {
                     let mut e = constructors::mk_const(rt, name, Obj::list_of(std::iter::empty())).unwrap();
                     for _ in 0..4 {
                         for version in [&env, &updated] {
-                            let (x, y) = super::super::testing::lean_and_host(rt, query, &[], (version.clone(), e.borrow())).unwrap();
+                            let (x, y) = super::super::testing::lean_and_host(rt, query, &[], (version.borrow(), e.borrow())).unwrap();
                             assert_eq!(x.borrow().get().map(Ref::addr), y.borrow().get().map(Ref::addr));
-                            let (x, y) = super::super::testing::lean_and_host(rt, yes, &[], (version.clone(), e.borrow())).unwrap();
+                            let (x, y) = super::super::testing::lean_and_host(rt, yes, &[], (version.borrow(), e.borrow())).unwrap();
                             assert_eq!(x, y);
                         }
                         e = mk_app(rt, e, arg.clone()).unwrap();
@@ -1521,13 +1521,13 @@ mod tests {
                 let h = constructors::mk_fvar(h);
                 let tagged = mk_mdata(rt, Obj::list_of(std::iter::empty()), h.clone()).unwrap();
                 let cases = [prop, h, constructors::mk_fvar(d), tagged];
-                let infer: layer::metam::MetaOwnedFn<ExprArg, lean::Expr> = f(rt, "Lean.Meta.inferTypeImp");
+                let infer: MetaFn<ExprArg, lean::Expr> = f(rt, "Lean.Meta.inferTypeImp");
                 for depth in [1000, 999, 1001] {
                     let core = layer::boundary::core_at_depth(cctx.borrow(), depth);
                     let ctx = MetaArgs { ctx: context.borrow(), state: ms.borrow(), core_ctx: core.borrow(), core_state: cs.borrow() };
                     for (i, e) in cases.iter().enumerate() {
                         let expect_limit = i != 0 && depth == 1000;
-                        let inferred = super::super::testing::lean(rt, infer, &[], (e.clone(),).meta_owned(ctx)).unwrap();
+                        let inferred = super::super::testing::lean(rt, infer, &[], (e.clone(),).meta(ctx)).unwrap();
                         assert_eq!(inferred.borrow().ok().is_none(), depth == 1000, "inferTypeImp {i}, depth {depth}");
                         let args = (e.clone(),).meta(ctx);
                         let expected = super::super::testing::lean(rt, proof, &[], args.clone()).unwrap();
@@ -1727,13 +1727,13 @@ mod tests {
 
                 let prop_quick: MetaFn<ExprArg, lean::LBool> = f(rt, "Lean.Meta.isPropQuick");
                 let proof_quick: MetaFn<ExprArg, lean::LBool> = f(rt, "Lean.Meta.isProofQuick");
-                let prop_app: MetaFn<(Obj, Obj<lean::Expr>, Obj<Nat>), lean::LBool> = f(rt, &format!("{INFER}.isPropQuickApp"));
+                let prop_app: MetaFn<(Ref<'static>, Obj<lean::Expr>, Obj<Nat>), lean::LBool> = f(rt, &format!("{INFER}.isPropQuickApp"));
                 let proof_app: Arrow = f(rt, &format!("{INFER}.isProofQuickApp"));
-                let arrow_prop: MetaFn<(Obj, Obj<lean::Expr>, Obj<Nat>), lean::LBool> = f(rt, &format!("{INFER}.isArrowProp"));
-                let arrow_proof: MetaFn<(Obj, Obj<lean::Expr>, Ref<'static, Nat>), lean::LBool> = f(rt, &format!("{INFER}.isArrowProposition"));
+                let arrow_prop: MetaFn<(Ref<'static>, Obj<lean::Expr>, Obj<Nat>), lean::LBool> = f(rt, &format!("{INFER}.isArrowProp"));
+                let arrow_proof: MetaFn<(Ref<'static>, Obj<lean::Expr>, Ref<'static, Nat>), lean::LBool> = f(rt, &format!("{INFER}.isArrowProposition"));
                 let grind_quick: MetaFn<ExprArg, lean::QuickResult> = f(rt, &format!("{GRIND}.isProofOrDecidableQuick"));
                 let ids = [prop_quick.id(), proof_quick.id(), prop_app.id(), proof_app.id(), arrow_prop.id(), arrow_proof.id(), grind_quick.id()];
-                let empty_subst = || Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0)], 0);
+                let empty_subst = Obj::ctor(0, [Obj::scalar(0), Obj::scalar(0)], 0);
                 let arities = [Obj::small(0), Obj::small(1), Obj::small(2), Obj::small(3), Obj::small(usize::MAX >> 1), Obj::of_big(u64::MAX.into())];
                 for e in &pool {
                     let lbool_eq = |_: &mut Rt<H<Native>>, x: Ref<lean::LBool>, y: Ref<lean::LBool>| x.same(y);
@@ -1744,10 +1744,10 @@ mod tests {
                     compare_success(rt, grind_quick, &deps(grind_quick.id()), (e.clone(),).meta(ctx), |_, x, y| x.same(y));
                     for n in &arities {
                         for f in [prop_app, arrow_prop] {
-                            compare_success(rt, f, &deps(f.id()), (empty_subst(), e.clone(), n.clone()).meta(ctx), lbool_eq);
+                            compare_success(rt, f, &deps(f.id()), (empty_subst.borrow(), e.clone(), n.clone()).meta(ctx), lbool_eq);
                         }
                         compare_success(rt, proof_app, &deps(proof_app.id()), (e.clone(), n.clone()).meta(ctx), lbool_eq);
-                        compare_success(rt, arrow_proof, &deps(arrow_proof.id()), (empty_subst(), e.clone(), n.borrow()).meta(ctx), lbool_eq);
+                        compare_success(rt, arrow_proof, &deps(arrow_proof.id()), (empty_subst.borrow(), e.clone(), n.borrow()).meta(ctx), lbool_eq);
                     }
                 }
 

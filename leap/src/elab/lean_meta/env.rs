@@ -20700,28 +20700,34 @@ mod import_tests {
         }
     }
 
-    /// Whether `a` and `b` are equal values: the same constructors, scalars, arrays, closures, strings and numbers.
-    pub(super) fn same(a: Ref<'_>, b: Ref<'_>) -> bool {
-        let mut todo = vec![(a, b)];
-        while let Some((a, b)) = todo.pop() {
+    /// Whether `a` and `b` are equal values: the same constructors, scalars, arrays, closures, strings, numbers and thunks.
+    pub(super) fn same<C: Core>(rt: &mut Rt<H<C>>, a: Ref<'_>, b: Ref<'_>) -> bool {
+        let mut todo: Vec<(Obj, Obj)> = vec![(a.to_owned(), b.to_owned())];
+        while let Some((a_obj, b_obj)) = todo.pop() {
+            let (a, b) = (a_obj.borrow(), b_obj.borrow());
             if a.same(b) { continue; }
             if a.is_scalar() || b.is_scalar() { return false; }
             match (a.object_kind(), b.object_kind()) {
                 (ObjKind::Ctor(t), ObjKind::Ctor(u)) => {
                     let n = a.num_objs();
                     if t != u || n != b.num_objs() || a.scalars() != b.scalars() { return false; }
-                    for i in 0..n { todo.push((a.field(i), b.field(i))); }
+                    for i in 0..n { todo.push((a.field(i).to_owned(), b.field(i).to_owned())); }
                 }
                 (ObjKind::Array, ObjKind::Array) => {
                     if a.array_size() != b.array_size() { return false; }
-                    for i in 0..a.array_size() { todo.push((a.array_get(i), b.array_get(i))); }
+                    for i in 0..a.array_size() { todo.push((a.array_get(i).to_owned(), b.array_get(i).to_owned())); }
                 }
                 (ObjKind::Closure, ObjKind::Closure) => {
                     if a.closure_info() != b.closure_info() { return false; }
-                    todo.extend(a.children().zip(b.children()));
+                    todo.extend(a.children().zip(b.children()).map(|(x, y)| (x.to_owned(), y.to_owned())));
                 }
                 (ObjKind::String, ObjKind::String) => if a.str() != b.str() { return false },
                 (ObjKind::ScalarArray, ObjKind::ScalarArray) => if a.scalar_array() != b.scalar_array() { return false },
+                (ObjKind::Thunk, ObjKind::Thunk) => {
+                    let av = lean_rt::prims::sys::thunk_force(rt, a).unwrap();
+                    let bv = lean_rt::prims::sys::thunk_force(rt, b).unwrap();
+                    todo.push((av, bv));
+                }
                 (t, u) if t != u => return false,
                 _ => panic!("unexpected extension data"),
             }
@@ -20755,11 +20761,17 @@ mod import_tests {
                         let f = rt.find_str(query).unwrap();
                         for name in ["Prod.fst", "Prod.snd", "Lean.Environment.base", "Nat.noConfusion", "Nat.casesOn", "Nat.add", "Nat.rec", "DeclarationExtensionTest.absent"] {
                             let name = Obj::<lean::Name>::of_str(name);
+                            let mod_idx = if !pair {
+                                Some(lean_module_idx(rt, name.borrow().erase()).unwrap().map_or_else(|| Obj::scalar(0), |m| some_obj(Obj::scalar(m))))
+                            } else {
+                                None
+                            };
                             let mk_args = |level: u64| {
                                 use lean_rt::typed::Value;
                                 let (e0, e1, e2) = (Value::Obj(ext.clone()), Value::Obj(env.to_owned()), Value::Obj(name.clone().erase()));
                                 let z = Value::Obj(Obj::scalar(0));
-                                if !pair || boolean { vec![e0, e1, e2, z] }
+                                if !pair { vec![e0, e1, e2, z, Value::Obj(mod_idx.as_ref().unwrap().clone())] }
+                                else if boolean { vec![e0, e1, e2, z] }
                                 else { vec![e0, e1, e2, z, Value::Scalar(level)] }
                             };
                             for level in 0..3 {
@@ -20779,7 +20791,7 @@ mod import_tests {
                                     rt.fns[f as usize].kind = lean_rt::interp::Kind::prim(native.imp, Own::Typed(native.sig));
                                     rt.fns[f as usize].host = true;
                                     let actual = rt.call_values(f, mk_args(level)).unwrap();
-                                    assert!(same(actual.borrow(), expected.borrow()), "{ext_name} {query}");
+                                    assert!(same(rt, actual.borrow(), expected.borrow()), "{ext_name} {query}");
                                 }
                             }
                         }
@@ -20981,7 +20993,7 @@ mod import_tests {
                     let entries = Obj::array([a, b].into_iter().take(if target == first { 1 } else { 2 }).map(|x| x.to_owned()));
                     let out = rt.apply_obj(p.field(2).to_owned(), [entries, ctx.clone(), Obj::scalar(0)]).unwrap();
                     let expected = est_value_obj(rt, out, "keyed import").unwrap();
-                    assert!(same(got.ref_handle().field(1), expected.borrow().field(1)));
+                    assert!(same(rt, got.ref_handle().field(1), expected.borrow().field(1)));
                 }
             });
         }).unwrap().join().unwrap();
@@ -21379,7 +21391,7 @@ mod import_tests {
                         if target == first { first_state = Some(got.clone()); }
                         if target == alternate { assert_eq!(Some(got.addr()), first_state.as_ref().map(|s| s.addr())); }
                         let expected = reference(rt, &arrays, "reference import");
-                        assert!(same(got.ref_handle(), expected.borrow()));
+                        assert!(same(rt, got.ref_handle(), expected.borrow()));
                     }
                     assert_eq!(rt.host.exts.scoped_imports[&i].states.len(), 4);
                     assert_eq!(rt.host.exts.scoped_imports[&i].finalized.len(), 3);
@@ -21394,7 +21406,7 @@ mod import_tests {
                         if extra { arrays.push(a); }
                         let (got, _) = scoped_state(rt, p, descr.ref_handle(), ctx, target, image).unwrap();
                         let expected = reference(rt, &arrays, "reference long import");
-                        assert!(same(got.ref_handle(), expected.borrow()));
+                        assert!(same(rt, got.ref_handle(), expected.borrow()));
                     }
                     assert!(rt.host.exts.scoped_imports[&i].states.len() < 12);
                     let extension = name_text(p.field(1));
@@ -21408,9 +21420,9 @@ mod import_tests {
                     rt.host.exts.forget_project_imports();
                     assert_eq!(rt.host.exts.dependency_states[&(second, i)].addr(), dependency);
                     assert!(!rt.host.exts.dependency_states.contains_key(&(project, i)));
-                    assert!(same(got.ref_handle(), expected.borrow()));
+                    assert!(same(rt, got.ref_handle(), expected.borrow()));
                     let (rebuilt, _) = scoped_state(rt, p, descr.ref_handle(), ctx, project, image).unwrap();
-                    assert!(same(rebuilt.ref_handle(), expected.borrow()));
+                    assert!(same(rt, rebuilt.ref_handle(), expected.borrow()));
                 }
             });
         }).unwrap().join().unwrap();
@@ -22132,7 +22144,7 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
                 }
                 let (slow, slow_p) = scoped_state(rt, ext_obj.borrow(), descr_obj.borrow(), ctx.borrow(), target, |_, _, _| Ok(arr)).unwrap();
                 assert_eq!(matches!(fast_p, ImportPurity::Pure), matches!(slow_p, ImportPurity::Pure));
-                assert!(same(fast.ref_handle(), slow.ref_handle()), "fast scoped_state must match generic decode");
+                assert!(same(rt, fast.ref_handle(), slow.ref_handle()), "fast scoped_state must match generic decode");
 
                 // A redirected `_redArg` (`Kind::Expand` with `host == false`) must be rejected even if its
                 // retained IR body looks like an identity.
@@ -22330,7 +22342,7 @@ pub(super) const VERIFIED_IGNORED_IMPORT_EXTS: &[&str] = &[
                             }
                         }
                     }
-                    assert!(same(f_smap.field2().erase(), l_smap.field2().erase()), "map2 mismatch");
+                    assert!(same(rt, f_smap.field2().erase(), l_smap.field2().erase()), "map2 mismatch");
                 });
             })
             .unwrap()

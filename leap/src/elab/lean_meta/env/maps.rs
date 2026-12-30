@@ -844,6 +844,7 @@ mod tests {
                 let ext = p.borrow().field(0);
                 let base = super::super::state(rt, ext, 0).unwrap();
                 let payload = base.ref_handle().field(1);
+                let base_state = lean_rt::prims::sys::thunk_force(rt, payload.field(1)).unwrap();
                 let add = super::super::super::fun(rt, "Lean.ClassState.addEntry");
                 let name = Obj::<lean::Name>::of_str("ClassTest.C").erase();
                 let mut branches = Vec::new();
@@ -853,7 +854,8 @@ mod tests {
                         Obj::array(out_params.into_iter().map(Obj::scalar)),
                         Obj::array([Obj::scalar(1)].into_iter()),
                     ], 0);
-                    let value = rt.call_values(add, vec![Value::Obj(payload.field(1).to_owned()), Value::Obj(entry)]).unwrap();
+                    let value = rt.call_values(add, vec![Value::Obj(base_state.clone()), Value::Obj(entry)]).unwrap();
+                    let value = lean_rt::prims::sys::thunk_pure_obj(rt, value);
                     let updated = State::from(Obj::ctor(0, [
                         base.ref_handle().field(0).to_owned(),
                         Obj::ctor(0, [payload.field(0).to_owned(), value], 0),

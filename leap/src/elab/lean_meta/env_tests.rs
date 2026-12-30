@@ -895,9 +895,9 @@ fn contains_imported_fast_path_respects_exporting_extra_and_async_realized() {
             env_pub.set_scalar_field::<u8>(13, 0, 1);
 
             let contains_id = super::super::fun(rt, "Lean.Environment.contains");
-            let contains_fn: lean_rt::typed::Fun<(Obj, Obj, u8), u8> = rt.typed_fn(contains_id);
+            let contains_fn: lean_rt::typed::Fun<(Ref<'static>, Ref<'static>, u8), u8> = rt.typed_fn(contains_id);
             let call_contains = |rt: &mut Rt<H<Native>>, env_obj: &Obj, nm: &Obj, skip: u8| -> u8 {
-                rt.call_fn(contains_fn, (env_obj.clone(), nm.clone(), skip)).unwrap()
+                rt.call_fn(contains_fn, (env_obj.borrow(), nm.borrow(), skip)).unwrap()
             };
 
             let nat_name = Obj::<lean::Name>::of_str("Nat").erase();

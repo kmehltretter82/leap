@@ -1111,17 +1111,17 @@ mod tests {
                     let add = p.field(2).to_owned();
                     let out: Obj = rt.apply_obj(add, [entries, ctx.clone().into_obj(), Obj::scalar(0)]).unwrap();
                     let expected = State::from(est_value_obj(rt, out, "reference import fold").unwrap());
-                    assert!(super::super::import_tests::same(got.ref_handle(), expected.ref_handle()));
+                    assert!(super::super::import_tests::same(rt, got.ref_handle(), expected.ref_handle()));
                     if *module == "Alias" { assert!(got.ref_handle().same(saved[0].0.ref_handle())); }
                     if *module == "Reverse" {
                         let prefix = rt.host.exts.entry_key_ids[&(i, 0, b.get().addr())];
                         assert!(rt.host.exts.scoped_imports[&i].states.contains_key(&prefix));
                     }
-                    if *module == "Private" { assert!(!super::super::import_tests::same(got.ref_handle(), saved[0].0.ref_handle())); }
+                    if *module == "Private" { assert!(!super::super::import_tests::same(rt, got.ref_handle(), saved[0].0.ref_handle())); }
                     saved.push((got, expected));
                 }
                 assert_eq!(rt.host.exts.scoped_imports[&i].finalized.len(), 1);
-                for (got, expected) in saved { assert!(super::super::import_tests::same(got.ref_handle(), expected.ref_handle())); }
+                for (got, expected) in saved { assert!(super::super::import_tests::same(rt, got.ref_handle(), expected.ref_handle())); }
             });
         }).unwrap().join().unwrap();
     }

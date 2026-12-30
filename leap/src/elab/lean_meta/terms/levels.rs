@@ -484,7 +484,7 @@ mod tests {
                 }
                 let fl: Fun<(Ref<lean::Expr>, Ref<List<lean::Name>>, Ref<List<lean::Level>>), Obj<lean::Expr>> = { let f = super::super::super::fun(rt, "Lean.Expr.instantiateLevelParams"); rt.typed_fn(f) };
                 let fa: Fun<(Ref<lean::Expr>, Obj<Array<lean::Name>>, Obj<Array<lean::Level>>), Obj<lean::Expr>> = { let f = super::super::super::fun(rt, "Lean.Expr.instantiateLevelParamsArray"); rt.typed_fn(f) };
-                let fnc: Fun<(Obj<lean::Expr>, Obj<List<lean::Name>>, Obj<List<lean::Level>>), Obj<lean::Expr>> = { let f = super::super::super::fun(rt, "Lean.Expr.instantiateLevelParamsNoCache"); rt.typed_fn(f) };
+                let fnc: Fun<(Obj<lean::Expr>, Ref<List<lean::Name>>, Ref<List<lean::Level>>), Obj<lean::Expr>> = { let f = super::super::super::fun(rt, "Lean.Expr.instantiateLevelParamsNoCache"); rt.typed_fn(f) };
                 let fc: Fun<(Ref<lean::ConstantInfo>, Ref<List<lean::Level>>), Obj<lean::Expr>> = { let f = super::super::super::fun(rt, "Lean.ConstantInfo.instantiateTypeLevelParams"); rt.typed_fn(f) };
                 let names = ["u", "v", "w"].map(Obj::<lean::Name>::of_str);
                 let mut levels = vec![Obj::<lean::Level>::zero_impl()];
@@ -530,7 +530,7 @@ mod tests {
                             }
                             let expected = rt.call_fn(fl, (e.borrow(), pl.borrow(), ul.borrow())).unwrap();
                             let actual = instantiate_list::<Native, true>(rt, e.borrow(), pl.borrow(), ul.borrow()).unwrap();
-                            let expected_nc = rt.call_fn(fnc, (e.clone(), pl.clone(), ul.clone())).unwrap();
+                            let expected_nc = rt.call_fn(fnc, (e.clone(), pl.borrow(), ul.borrow())).unwrap();
                             let actual_nc = instantiate_list::<Native, false>(rt, e.borrow(), pl.borrow(), ul.borrow()).unwrap();
                             let expected_a = rt.call_fn(fa, (e.borrow(), pa.clone(), ua.clone())).unwrap();
                             let actual_a = instantiate_array(rt, e.borrow(), pa.borrow(), ua.borrow()).unwrap();

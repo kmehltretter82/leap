@@ -64,8 +64,14 @@ fn modification_times_match_ir_on_shared_cyclic_parent_lists() {
                 if !(incomplete && matches!(i, 2 | 7)) {
                     nodes_map = insert(nodes_map, key, node.into_obj().erase());
                 }
-                let list = Obj::list([i + 1, i + 3, i + 1, 2 * i].into_iter().rev().map(|j| keys[j % keys.len()].clone()));
-                parents_map = insert(parents_map, key, list);
+                let list: Obj<List<lean::Expr>> = Obj::list_of(
+                    [i + 1, i + 3, i + 1, 2 * i].into_iter().rev().map(|j| keys[j % keys.len()].clone().downcast().unwrap()),
+                );
+                let empty_set = Obj::<lean::PhmNode<lean::ExprPtr, Any>>::entries(
+                    Obj::array_of((0..32).map(|_| Obj::<lean::PhmEntry<lean::ExprPtr, Any, lean::PhmNode<lean::ExprPtr, Any>>>::null())),
+                );
+                let parent_set = Obj::<lean::GrindParentSet>::new(list, empty_set).erase();
+                parents_map = insert(parents_map, key, parent_set);
             }
             state.set_enode_map(nodes_map.downcast().unwrap());
             state.set_parents(parents_map.downcast().unwrap());
