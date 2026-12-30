@@ -2561,6 +2561,8 @@ fn cheap_instantiate_sync_classifies_same_small_and_large_disjoint() {
         renamed: super::super::handles::Renames::default(),
         clamped: false,
         scan_open: false,
+        maps_empty: true,
+        is_empty: false,
     });
     assert!(sync.cheap_instantiate_sync(base.borrow()), "identical address is cheap");
 
