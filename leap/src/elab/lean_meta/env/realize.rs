@@ -499,10 +499,10 @@ impl Scopes {
     /// `Lean.Parser.parseHeader` via `Lean.mkEmptyEnvironment`) once no live Lean object references
     /// them, and reclaim any retired contexts.
     pub(super) fn evict_unused_empty_import_roots(&mut self) {
-        // Clear cached `query_view`s on empty import roots first: a query view's `checked_env`/`envs`
-        // can retain an environment pointing back at the same `Context`, inflating `strong_count`.
-        for (key, (ctx, _)) in &self.import_roots {
-            if key.0.is_empty() {
+        // Clear cached `query_view`s on all contexts first: a query view's `checked_env`/`envs`
+        // can retain an environment pointing back at its own `Context`, keeping it alive in a cycle.
+        for weak in &self.contexts {
+            if let Some(ctx) = weak.upgrade() {
                 *ctx.query_view.borrow_mut() = None;
             }
         }
