@@ -1,6 +1,6 @@
 //! Pure-Rust `.ilean` v5 collector, serializer, and artifact section codec for `leap build`.
 //!
-//! Mirrors Lean 4.37's `Lean.Server.findModuleRefs (localVars := false)`, `toLspModuleRefs`, and
+//! Mirrors Lean 4.36's `Lean.Server.findModuleRefs (localVars := false)`, `toLspModuleRefs`, and
 //! `Lean.Server.Ilean` (`Lean/Server/References.lean`, `Lean/Data/Lsp/Internal.lean`, and
 //! `Lean.Elab.Frontend.runFrontend` in `Lean/Elab/Frontend.lean`). Each command's references and
 //! `FVarAliasInfo` pairs are extracted from its completed `CommandInfo` right before it is dropped,
