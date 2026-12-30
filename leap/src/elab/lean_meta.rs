@@ -7898,10 +7898,11 @@ fn try_artifact_image_in(
 /// Load `Images` for a dynamically resolved [`DependencySet`] using the standard startup caches
 /// (`olean-entries.bin`, `ir-functions.bin`, and `STARTUP_PACK` for toolchain sections) without
 /// mutating global `DEPENDENCY_IMAGES`, propagating I/O and format errors cleanly.
+#[allow(clippy::type_complexity)]
 pub(super) fn load_dynamic_world_images(
     set: &crate::build::deps::DependencySet,
     is_module: &[bool],
-) -> Result<(Images, Vec<String>, Vec<lean_rt::prepared::PreparedImage>), String> {
+) -> Result<(Images, Vec<String>, Vec<lean_rt::prepared::PreparedImage>, Vec<bool>), String> {
     let deps: FxHashMap<String, DependencyImage> = set
         .modules
         .iter()
@@ -7942,17 +7943,24 @@ pub(super) fn load_dynamic_world_images(
         .map(|n| intern_name(&mut img_cache.names, &mut img_cache.by_addr, n))
         .collect();
     let mut load_err: Option<String> = None;
+    let mut provided_artifact_ir: FxHashMap<String, bool> = FxHashMap::default();
     let images = image_index::try_imported_by_name(search, &roots, &mut |n| {
         if load_err.is_some() {
             return None;
         }
-        let res = if let Some(name) = img_cache.by_addr.get(&n.addr()).cloned() {
-            try_artifact_image_in(&name, &deps, &mut img_cache)
-        } else {
-            try_artifact_image_in(&crate::name::lean_module_text(n), &deps, &mut img_cache)
-        };
+        let name = img_cache
+            .by_addr
+            .get(&n.addr())
+            .cloned()
+            .unwrap_or_else(|| std::rc::Rc::from(crate::name::lean_module_text(n)));
+        let res = try_artifact_image_in(&name, &deps, &mut img_cache);
         match res {
-            Ok(v) => v,
+            Ok(v) => {
+                if let Some(ref p) = v {
+                    provided_artifact_ir.insert(name.to_string(), p.ir.is_some());
+                }
+                v
+            }
             Err(e) => {
                 load_err = Some(e);
                 None
@@ -7974,6 +7982,10 @@ pub(super) fn load_dynamic_world_images(
                 .unwrap_or_else(|| crate::name::lean_module_text(m.name))
         })
         .collect();
+    let has_artifact_ir: Vec<bool> = mod_names
+        .iter()
+        .map(|name| provided_artifact_ir.get(name).copied().unwrap_or(false))
+        .collect();
     let prepared: Vec<lean_rt::prepared::PreparedImage> = images
         .modules()
         .iter()
@@ -7988,7 +8000,7 @@ pub(super) fn load_dynamic_world_images(
         })
         .collect();
     save_region_headers();
-    Ok((images, mod_names, prepared))
+    Ok((images, mod_names, prepared, has_artifact_ir))
 }
 
 /// Pre-validated dynamic world images ready to commit into `rt`.
@@ -7996,6 +8008,7 @@ pub(super) struct PreparedDynamicImages<C: Core> {
     im_ws: Images,
     mod_names: Vec<String>,
     prepared: Vec<lean_rt::prepared::PreparedImage>,
+    has_artifact_ir: Vec<bool>,
     linked: lean_rt::load::PreparedDynamic<MetaHost<C>>,
 }
 
@@ -8006,22 +8019,23 @@ pub(super) fn prepare_dynamic_images<C: Core>(
     set: &crate::build::deps::DependencySet,
     is_module: &[bool],
 ) -> Result<PreparedDynamicImages<C>, String> {
-    let (im_ws, mod_names, prepared) = load_dynamic_world_images(set, is_module)?;
+    let (im_ws, mod_names, prepared, has_artifact_ir) = load_dynamic_world_images(set, is_module)?;
     let linked = lean_rt::load::prepare_dynamic(rt, &im_ws, empty_meta_host::<C>, register_host_overrides::<C>)
         .map_err(|e| format!("linking dynamic module IR: {e}"))?;
-    Ok(PreparedDynamicImages { im_ws, mod_names, prepared, linked })
+    Ok(PreparedDynamicImages { im_ws, mod_names, prepared, has_artifact_ir, linked })
 }
 
 /// Commit [`PreparedDynamicImages`] into `rt`: links the prepared functions, extends `rt.host.im`,
-/// `rt.prepared`, `core_modules`, and `is_artifact_module`, and records new `[builtin_init]` /
-/// `[init]` initializers. Returns `(img_base, mod_names, ir_dup_collisions)`.
+/// `rt.prepared`, `core_modules`, `is_artifact_module`, and `has_artifact_ir`, and records new
+/// `[builtin_init]` / `[init]` initializers. Returns `(img_base, mod_names, ir_dup_collisions)`.
 pub(super) fn commit_dynamic_images<C: Core>(
     rt: &mut Rt<MetaHost<C>>,
     dyn_im: PreparedDynamicImages<C>,
 ) -> (usize, Vec<String>, Vec<(u32, u32)>) {
-    let PreparedDynamicImages { im_ws, mod_names, prepared, linked } = dyn_im;
+    let PreparedDynamicImages { im_ws, mod_names, prepared, has_artifact_ir, linked } = dyn_im;
     let applied = lean_rt::load::apply_dynamic(rt, linked);
     env::ensure_is_artifact_module(rt);
+    env::ensure_has_artifact_ir(rt);
     let img_base = rt.host.im.extend_from(im_ws);
     rt.extend_prepared(prepared);
     for (local_i, name) in mod_names.iter().enumerate() {
@@ -8030,8 +8044,10 @@ pub(super) fn commit_dynamic_images<C: Core>(
             rt.host.core_modules.insert(global_i);
         }
     }
-    // Every module loaded from a verified dynamic DependencySet is an artifact module.
+    // Every module loaded from a verified dynamic DependencySet is an artifact module;
+    // `has_artifact_ir` records per-image whether its IR came from an artifact (vs stock toolchain IR).
     rt.host.exts.is_artifact_module.resize(rt.host.im.modules().len(), true);
+    rt.host.exts.has_artifact_ir.extend(has_artifact_ir);
     for (f, local_img, regular) in applied.new_inits {
         let image = img_base + local_img;
         if regular {

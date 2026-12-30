@@ -195,22 +195,36 @@ impl SetIndexEntry {
     /// Of `module`, whose artifact is `hash` in the directory `artifacts` of the set at `dir`: as an entry of the cache says it of the
     /// artifact ([`keep_facts`]), else read from it.
     fn read(dir: &Path, artifacts: &Path, module: &str, hash: &Hash) -> Self {
+        Self::try_read(dir, artifacts, module, hash).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Fallible counterpart of [`SetIndexEntry::read`], returning an error instead of panicking
+    /// when a set's artifact file is missing, unreadable, or mismatches `modules.txt`.
+    fn try_read(dir: &Path, artifacts: &Path, module: &str, hash: &Hash) -> Result<Self, String> {
         let kept = kept_facts(hash);
         let (header, directory, cold_exts) = match kept.as_ref().and_then(|sealed| sealed.facts()) {
             Some(facts) => (facts.header.clone(), facts.directory.clone(), facts.cold_exts.clone()),
             None => {
                 let path = crate::artifact::path(artifacts, hash);
-                let (header, directory) = Artifact::header(&path, hash).unwrap_or_else(|e| panic!("{module}: {e}"));
+                let (header, directory) = Artifact::header(&path, hash).map_err(|e| format!("{module}: {e}"))?;
                 let cold = if may_have_cold_exts(&directory) {
-                    Artifact::remap(&path, hash, &header, &directory).and_then(|a| cold_exts(&a)).unwrap_or_else(|e| panic!("{module}: {e}"))
+                    Artifact::remap(&path, hash, &header, &directory)
+                        .and_then(|a| cold_exts(&a))
+                        .map_err(|e| format!("{module}: {e}"))?
                 } else {
                     None
                 };
                 (header, directory, cold)
             }
         };
-        assert_eq!(header.module, *module, "{}: modules.txt names {module} for artifact {}", dir.display(), crate::artifact::hex(hash));
-        SetIndexEntry { hash: *hash, header, directory, cold_exts: cold_exts.map(std::sync::Arc::new) }
+        if header.module != *module {
+            return Err(format!(
+                "{}: modules.txt names {module} for artifact {}",
+                dir.display(),
+                crate::artifact::hex(hash),
+            ));
+        }
+        Ok(SetIndexEntry { hash: *hash, header, directory, cold_exts: cold_exts.map(std::sync::Arc::new) })
     }
 }
 
@@ -616,10 +630,18 @@ pub(crate) struct SetText {
 impl SetText {
     /// Read the set at `dir`, of this binary's artifact format; the caller holds its update lock.
     fn read(dir: &Path) -> Self {
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{}: {e}", dir.join(name).display()));
+        Self::try_read(dir).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Fallible counterpart of [`SetText::read`].
+    fn try_read(dir: &Path) -> Result<Self, String> {
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).map_err(|e| format!("{}: {e}", dir.join(name).display()));
         let ours = crate::artifact::hex(&crate::artifact::toolchain());
-        assert_eq!(read("format").trim(), ours, "{}: a dependency set of another artifact format than this binary's", dir.display());
-        Self { manifest: read("modules.txt"), layers: Layers::read(dir), lossy: std::fs::read_to_string(dir.join(LOSSY_MODULES)).ok() }
+        let fmt = read("format")?;
+        if fmt.trim() != ours {
+            return Err(format!("{}: a dependency set of another artifact format than this binary's", dir.display()));
+        }
+        Ok(Self { manifest: read("modules.txt")?, layers: Layers::read(dir), lossy: std::fs::read_to_string(dir.join(LOSSY_MODULES)).ok() })
     }
 
     fn hash(&self) -> Hash {
@@ -650,6 +672,19 @@ impl SetText {
         modules_of(dir, &listed)
     }
 
+    /// Fallible counterpart of [`SetText::modules`].
+    fn try_modules(&self, dir: &Path) -> Result<Vec<Module>, String> {
+        let mut listed: Vec<(&str, Hash)> = Vec::new();
+        for line in self.manifest.lines() {
+            let (module, hash) = line
+                .rsplit_once(' ')
+                .ok_or_else(|| format!("{}: a line is a module and its artifact hash", dir.display()))?;
+            let hash = crate::artifact::of_hex(hash).map_err(|e| format!("{module}: an artifact hash: {e}"))?;
+            listed.push((module, hash));
+        }
+        try_modules_of(dir, &listed)
+    }
+
     fn set(self, dir: &Path, modules: Vec<Module>, reader_lease: Option<SetLock>) -> DependencySet {
         let lossy_modules = parse_lossy_modules(self.lossy.as_deref(), &modules);
         DependencySet { dir: dir.to_path_buf(), modules, layers: self.layers, lossy_modules, reader_lease }
@@ -663,6 +698,18 @@ pub(crate) fn modules_of(dir: &Path, listed: &[(impl AsRef<str> + Sync, Hash)]) 
         let SetIndexEntry { hash, header, directory, cold_exts } = SetIndexEntry::read(dir, &store, module.as_ref(), hash);
         Module { directory, header, hash, path: crate::artifact::path(&store, &hash), cold_exts }
     })
+}
+
+/// Fallible counterpart of [`modules_of`].
+pub(crate) fn try_modules_of(dir: &Path, listed: &[(impl AsRef<str> + Sync, Hash)]) -> Result<Vec<Module>, String> {
+    let store = dir.join("artifacts");
+    super::par::map(listed, |(module, hash)| {
+        let SetIndexEntry { hash, header, directory, cold_exts } =
+            SetIndexEntry::try_read(dir, &store, module.as_ref(), hash)?;
+        Ok(Module { directory, header, hash, path: crate::artifact::path(&store, &hash), cold_exts })
+    })
+    .into_iter()
+    .collect()
 }
 
 /// Marker written when an update skipped pruning stale artifacts because an active reader held `.readers.lock`.
@@ -848,6 +895,58 @@ impl DependencySet {
 
     pub fn load(dir: &Path) -> DependencySet {
         Self::load_with_text(dir).0
+    }
+
+    /// Whether `dir` is a complete dependency set whose `format` matches this binary's toolchain
+    /// and every artifact listed in `modules.txt` exists in `dir/artifacts/`.
+    pub(crate) fn has_all_artifacts(dir: &Path) -> bool {
+        if !Self::is_complete(dir) {
+            return false;
+        }
+        let Ok(fmt) = std::fs::read_to_string(dir.join("format")) else { return false };
+        if fmt.trim() != crate::artifact::hex(&crate::artifact::toolchain()) {
+            return false;
+        }
+        let Ok(manifest) = std::fs::read_to_string(dir.join("modules.txt")) else { return false };
+        let store = dir.join("artifacts");
+        let mut hashes: Vec<Hash> = Vec::new();
+        for line in manifest.lines() {
+            let Some((_, hex_hash)) = line.rsplit_once(' ') else { return false };
+            let Ok(h) = crate::artifact::of_hex(hex_hash) else { return false };
+            hashes.push(h);
+        }
+        super::par::map(&hashes, |h| crate::artifact::path(&store, h).is_file())
+            .into_iter()
+            .all(|ok| ok)
+    }
+
+    /// Fallible counterpart of [`DependencySet::load`]: returns `Err` instead of panicking when
+    /// metadata or any listed artifact file in `dir` is missing, unreadable, or corrupt.
+    pub(crate) fn try_load(dir: &Path) -> Result<DependencySet, String> {
+        let reader_lease = acquire_reader_lease(dir);
+        let (text, indexed) = {
+            let _update_guard = lock_update(dir, false);
+            let text = SetText::try_read(dir)?;
+            let indexed = text.indexed_modules(dir).filter(|mods| {
+                super::par::map(mods, |m| m.path.is_file()).into_iter().all(|ok| ok)
+            });
+            (text, indexed)
+        };
+        let modules = match indexed {
+            Some(mods) => mods,
+            None => {
+                let modules = text.try_modules(dir)?;
+                if modules.len() >= 16 {
+                    let hash = text.hash();
+                    let index = encode_set_index(&crate::artifact::toolchain(), &hash, &IndexBase::default(), &modules.iter().map(Module::row).collect::<Vec<_>>());
+                    if crate::cli::write_atomic(&dir.join(SET_INDEX), &index).is_err() {
+                        let _ = crate::cli::write_atomic(&cache_index_path(&hash), &index);
+                    }
+                }
+                modules
+            }
+        };
+        Ok(text.set(dir, modules, reader_lease))
     }
 
     /// The set at `dir` and the text it was loaded from ([`DependencySet::load_as`]).

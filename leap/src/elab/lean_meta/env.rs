@@ -1828,6 +1828,9 @@ pub struct Exts {
     warmed_unmodified_pexts: usize,
     /// Precomputed `super::artifact_module(&name)` flag per dependency image index.
     pub(super) is_artifact_module: Vec<bool>,
+    /// Per-image flag recording whether image `i`'s IR comes from an artifact (no `EXTRA_CONST_NAMES`
+    /// array; auxiliary names come from `Lean.IR.declMapExt`) vs stock toolchain IR.
+    pub(super) has_artifact_ir: Vec<bool>,
     /// Native `Name` -> image index / `ModuleId` caches for zero-allocation `enter_module_names`,
     /// validated against the active `Names` table via `(anchor_name, anchor_text)` and monotonic length.
     name_cache_anchor: Option<(Name, String)>,
@@ -2005,6 +2008,7 @@ impl Exts {
         let Exts {
             // Process-lifetime fields carried over:
             is_artifact_module,
+            has_artifact_ir,
             scoped_fids,
             import_roots,
             eval_scopes,
@@ -2217,6 +2221,7 @@ impl Exts {
             branch_module_uses: _,
         } = old;
         self.is_artifact_module = is_artifact_module;
+        self.has_artifact_ir = has_artifact_ir;
         self.scoped_fids = scoped_fids;
         self.import_roots = import_roots;
         self.eval_scopes = eval_scopes;
@@ -7743,6 +7748,18 @@ pub(super) fn ensure_is_artifact_module<C: Core>(rt: &mut Rt<H<C>>) {
     rt.host.exts.is_artifact_module = flags;
 }
 
+pub(super) fn ensure_has_artifact_ir<C: Core>(rt: &mut Rt<H<C>>) {
+    let n = rt.host.im.modules().len();
+    if rt.host.exts.has_artifact_ir.len() == n {
+        return;
+    }
+    let flags: Vec<bool> = (0..n).map(|i| {
+        let text = rt.host.im.module_name(i).to_string();
+        super::artifact_ir(&text)
+    }).collect();
+    rt.host.exts.has_artifact_ir = flags;
+}
+
 fn summary_exporter<C: Core>(rt: &Rt<H<C>>) -> u32 {
     rt.find_str("Lean.registerSimpleScopedEnvExtensionWithSummaries._redArg._lam_5")
         .expect("scoped extension summary exporter")
@@ -8136,7 +8153,8 @@ fn extra_owner<C: Core>(rt: &mut Rt<H<C>>, module: Name, n: Ref<'_>) -> Option<u
 /// The auxiliary declarations of the compiler image `i`'s IR has (`ModuleData.extraConstNames`), in order, borrowed. An
 /// artifact's IR has no `extraConstNames`: its declarations without a constant of the environment are those.
 fn image_extra_names<C: Core>(rt: &mut Rt<H<C>>, i: usize) -> Vec<Ref<'static>> {
-    if super::artifact_ir(&rt.host.im.module_name(i).to_string()) {
+    ensure_has_artifact_ir(rt);
+    if rt.host.exts.has_artifact_ir[i] {
         let Some(decls) = rt.host.im.ir_extension_entry("Lean.IR.declMapExt", i).ok().flatten() else { return Vec::new() };
         return auxiliary_ir_names(rt, decls.get());
     }

@@ -7684,7 +7684,7 @@ pub(crate) struct LoadedDependencyWorld {
 /// to the cached `kernel.image` (opened lazily on first `addDecl`).
 pub(crate) fn load_dependency_world(set_dir: &Path) -> Result<LoadedDependencyWorld, String> {
     let reader_lease = super::deps::acquire_reader_lease(set_dir);
-    let set = super::deps::DependencySet::load(set_dir);
+    let set = super::deps::DependencySet::try_load(set_dir)?;
     let cache_source = crate::elab::lean_meta::cache_dir();
     let snap_tmp = crate::cli::TempDir::try_new("leap-dyn-world")
         .map_err(|e| format!("create snapshot mirror: {e}"))?;

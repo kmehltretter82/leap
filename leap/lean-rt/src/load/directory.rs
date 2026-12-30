@@ -898,7 +898,9 @@ impl Cache {
             || dir.inits.iter().chain(&dir.reduced).chain(&dir.exported).any(|(a, b)| !valid(a) || !valid(b))
             || dir.exports.iter().any(|(_, id)| !valid(id))
             || dir.registered_ids.iter().any(|id| !valid(id))
+            || dir.ir_dup_collisions.iter().chain(&dir.extern_links).any(|&(a, b)| (a as usize) >= dir.modules.len() || (b as usize) >= dir.modules.len())
             || dir.init_order.len() != dir.init_origins.len()
+            || dir.init_origins.iter().any(|&(img, _)| img >= dir.modules.len())
         {
             return Ok(None);
         }

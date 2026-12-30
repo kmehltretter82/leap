@@ -6718,6 +6718,7 @@ import Target.Base
 namespace Target
 def answer : Nat := baseVal + baseVal
 def answer2 : Nat := 42
+def targetExtra (xs : List Nat) : List Nat := xs.map (fun x => x + 1)
 end Target
 LEAN
   (cd "$dim_dir/target-stock" && PATH="$TC:$PATH" "$TC/lake" build) >"$dim_dir/stock-rebuild.log" 2>&1
@@ -6972,12 +6973,13 @@ unsafe def main (args : List String) : IO Unit := do
   | ["both"] =>
     let res ← try
       let env ← importModules #[{ module := `Target.Lib }, { module := `ToolHelper }] {} (loadExts := true)
-      let extraOk := match env.getModuleIdx? `ToolHelper with
+      let checkExtras := fun modName =>
+        match env.getModuleIdx? modName with
         | none => false
         | some idx =>
           let extras := env.header.moduleData[idx.toNat]!.extraConstNames
           !extras.isEmpty && extras.all (fun n => env.getModuleIdxFor? n == some idx)
-      pure s!"BOTH:{env.contains `Target.answer2}:{env.contains `toolHelperVal}:EXTRA:{extraOk}"
+      pure s!"BOTH:{env.contains `Target.answer2}:{env.contains `toolHelperVal}:EXTRA:{checkExtras `ToolHelper && checkExtras `Target.Lib}"
     catch e =>
       pure s!"ERR:{e}"
     IO.println s!"{res}:OWN:{toolHelperVal}"
@@ -7136,6 +7138,22 @@ unsafe def main (args : List String) : IO Unit := do
 LEAN
   o_lint=$(run_lake_env "$dim_dir/target-stock" bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/run_single_linter.lean" Target.Lib)
   grep -q '^LINT:Target\.Lib:hasAnswer2=true:count=[1-9]' <<< "$o_lint"
+
+  # 12k. Deleting the last artifact link from a warmed cached dynamic set repairs/rebuilds cleanly
+  # in a fresh process instead of aborting in `DependencySet::load`.
+  rm_count=0
+  for rm_art_set in $(grep -l '^Target\.Lib ' "$dim_home/.cache/leap/sets"/*/modules.txt); do
+    rm_art_dir=$(dirname "$rm_art_set")
+    last_hash=$(tail -n 1 "$rm_art_set" | awk '{ print $2 }')
+    [ -n "$last_hash" ]
+    if [ -e "$rm_art_dir/artifacts/${last_hash}.oleap" ]; then
+      rm -f "$rm_art_dir/artifacts/${last_hash}.oleap"
+      rm_count=$((rm_count + 1))
+    fi
+  done
+  [ "$rm_count" -ge 1 ]
+  o_repaired=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" Target.Lib Target.answer2)
+  [ "$o_repaired" = "OK:Target.Lib:true" ]
   echo "ok"
 ) 2>&1
 dim_rc=$?

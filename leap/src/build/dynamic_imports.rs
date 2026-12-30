@@ -134,7 +134,7 @@ fn try_load_cached_set(toolchain: &DependencySet, entries: &[String], sorted_roo
     let path = stamp_cache_path(&toolchain.key(), entries, sorted_roots);
     let bytes = std::fs::read(&path).ok()?;
     let entry: StampCacheEntry = bincode::deserialize(&bytes).ok()?;
-    if !DependencySet::is_complete(&entry.set_dir) {
+    if !DependencySet::has_all_artifacts(&entry.set_dir) {
         return None;
     }
     let ok = par::map(&entry.watched, |(p, expected)| {
@@ -243,7 +243,10 @@ pub(crate) fn persist_verified_set(
         r?;
     }
 
-    if !DependencySet::is_complete(&set_dir) {
+    if !DependencySet::has_all_artifacts(&set_dir) {
+        if set_dir.exists() {
+            crate::build::deps::retire_dir(&set_dir);
+        }
         if let Some(parent) = set_dir.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
@@ -1000,5 +1003,22 @@ mod tests {
         let accepted_names: Vec<&str> = accepted.iter().map(|(n, _, _)| n.as_str()).collect();
         assert_eq!(accepted_names, vec!["Shared", "OnlyA", "IndepB"]);
         assert_eq!(rejected, vec!["OnlyB".to_owned()]);
+    }
+
+    #[test]
+    fn try_load_rejects_set_with_missing_last_artifact_without_panicking() {
+        let dir = crate::cli::TempDir::new("leap-dyn-missing-art");
+        let set_dir = dir.path().join("set");
+        let arts = set_dir.join("artifacts");
+        std::fs::create_dir_all(&arts).unwrap();
+        std::fs::write(set_dir.join("format"), format!("{}\n", hex(&crate::artifact::toolchain()))).unwrap();
+        std::fs::write(set_dir.join("head.jsonl"), b"").unwrap();
+        std::fs::write(set_dir.join(crate::build::deps::BUILTIN_PARSER), b"").unwrap();
+        let h = [0x42u8; 32];
+        std::fs::write(set_dir.join("modules.txt"), format!("Fake.Mod {}\n", hex(&h))).unwrap();
+        assert!(DependencySet::is_complete(&set_dir));
+        assert!(!DependencySet::has_all_artifacts(&set_dir));
+        let err = DependencySet::try_load(&set_dir).err().expect("missing artifact must return Err, not panic");
+        assert!(err.contains("Fake.Mod"), "unexpected error: {err}");
     }
 }
