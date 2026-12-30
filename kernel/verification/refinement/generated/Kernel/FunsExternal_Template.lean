@@ -5944,7 +5944,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3480:0-3482:1 -/
+    Source: 'src/parse.rs', lines 3496:0-3498:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)
@@ -6119,14 +6119,14 @@ axiom main : Result Unit
 axiom snapshot.thaw.refused : Str → Result core.io.error.Error
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_lines_block]:
-    Source: 'src/parse.rs', lines 1064:4-1127:5 -/
+    Source: 'src/parse.rs', lines 1080:4-1143:5 -/
 axiom parse.Input.fast_lines_block
   :
   parse.Input → Slice Std.U8 → Std.U64 → Bool → Bool → String → Result (Bool ×
     parse.Input × (Slice Std.U8) × Std.U64 × String)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::fast_line_other]:
-    Source: 'src/parse.rs', lines 1211:4-1417:5 -/
+    Source: 'src/parse.rs', lines 1227:4-1433:5 -/
 axiom parse.Input.fast_line_other
   :
   parse.Input → Slice Std.U8 → Bool → Bool → String → Result ((Option ((Slice

@@ -761,7 +761,7 @@ impl Input {
     pub fn get_node(&self, expr: Expr) -> Node {
         self.t.unpack(expr)
     }
-    /// The number of interned expressions and universe levels.
+    /// The number of stored expression rows and universe levels, including duplicate rows.
     #[inline]
     pub fn term_counts(&self) -> (usize, usize) {
         (self.t.node_len(), self.t.u.levels.len())
@@ -787,11 +787,27 @@ impl Input {
         self.t.level(level)
     }
     #[inline]
-    pub fn node(&mut self, node: Node) -> Expr {
+    fn check_node_name(&self, node: &Node) {
         if let Node::Const(name, _) | Node::Proj(name, _, _) = node {
-            assert!((name as usize) < self.name_count(), "unknown name handle");
+            assert!((*name as usize) < self.name_count(), "unknown name handle");
         }
+    }
+    #[inline]
+    pub fn node(&mut self, node: Node) -> Expr {
+        self.check_node_name(&node);
         self.t.node(node)
+    }
+    /// Construct a checked node for callers that already share subterms by handle.
+    /// Equal nodes may receive distinct handles. Free variables stay canonical.
+    /// String literals use the ordinary interner so their UTF-8 bytes are read
+    /// before the literal can enter a snapshot. Other nodes bypass the hints.
+    #[inline]
+    pub fn append_node(&mut self, node: Node) -> Expr {
+        self.check_node_name(&node);
+        match node {
+            Node::Str(_) => self.t.node(node),
+            _ => self.t.import_node_with_hints(node, false),
+        }
     }
     pub(crate) fn name(&self, v: Value<'_>) -> Result<Name> {
         self.names

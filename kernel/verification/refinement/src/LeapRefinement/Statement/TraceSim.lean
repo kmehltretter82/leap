@@ -1037,7 +1037,7 @@ theorem traceInv_step_strong {ms : Nat → InputId → HandleInterp} {iid : Inpu
     rw [hst]; exact stepOut_same hc hsync rfl rfl
   cases c with
   | newInput t => simp [Call.targetInput] at hT
-  | mkStrName iid' p str | mkNumName iid' p n | level iid' u | node iid' e | viewOp iid' op
+  | mkStrName iid' p str | mkNumName iid' p n | level iid' u | node iid' e | appendNode iid' e | viewOp iid' op
   | releaseCheckingMemory iid' | takeRelease iid' =>
     simp only [Call.targetInput, Option.some.injEq] at hT
     subst iid'
