@@ -110,7 +110,7 @@ lean4export's NDJSON format 3.1.0: the NAMEs and their dependencies, or every co
 With NAMEs, the output is lean4export's for the same environment, byte for byte after the header; without, the same
 declarations in another order.
 
-The export is what .lake/leap/set holds, as the last builds left it; it carries no claim of leap's own about the
+The export is of the last builds, whatever the sources are by now; it carries no claim of leap's own about the
 proofs. A checker that replays it in Lean's kernel, as comparator does, is what makes it sound.
 
 Run as `lean4export` (the leap-elab binary under that name, not the installed launcher), it takes lean4export's
@@ -1358,6 +1358,25 @@ pub fn lake_main(args: &[String]) -> i32 {
     dispatch(args, true)
 }
 
+/// A set of the last builds of `modules` in the workspace at `dir` and of all they import ([`Workspace::over_builds`]), and the workspace whose
+/// command it goes with.
+fn over_last_builds(dir: &Path, modules: &[String]) -> Result<(Workspace, PathBuf), crate::build::export::Failure> {
+    let cfg = BuildCfg { output: OutputMode::RawLean, use_ansi: false, ..BuildCfg::new(LogStream::Other, &CliOptions::default()) };
+    let ws = Workspace::new(dir.to_path_buf());
+    ws.allow(ProjectWork::None);
+    if !has_manifest(dir) { ws.make_manifest(cfg); }
+    let imports = modules.iter().map(|m| Ok(crate::build::plan::Import {
+        module: crate::build::export::module_name(m)?, import_all: false, is_exported: true, is_meta: false,
+    })).collect::<Result<Vec<_>, String>>()?;
+    let set = ws.over_builds(&imports, crate::modules::OLeanLevel::Private, false, cfg).map_err(|e| match e {
+        NoBuilds::Missing(missing) => crate::build::export::unknown(&missing.import, &ws.set()),
+        NoBuilds::Own(message) => message,
+        NoBuilds::Failed => "the build of a module failed".to_owned(),
+        e => format!("{}; run `leap build` first", e.what().expect("a build that cannot be used")),
+    })?;
+    Ok((ws, set))
+}
+
 /// Phase 1 of `leap check` / `lake check`: resolve dependencies and record the workspace's
 /// default target root modules in `targets_file` (outside the build phase's writable paths).
 pub(crate) fn run_check_resolve(project_dir: &Path, targets_file: &Path) -> i32 {
@@ -1567,11 +1586,17 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             if !std::fs::read_to_string(set.join("format")).is_ok_and(|f| f.trim() == crate::artifact::hex(&crate::artifact::toolchain())) {
                 fail(&format!("{}: no build of this leap's artifact format; run `leap build` first", set.display()));
             }
-            let stdout = std::io::stdout();
-            let mut lock = stdout.lock();
-            match crate::build::export::run(&set, &waiting_dir(&workspace.join(".lake/leap")), &modules, targets.as_deref(), export, &mut lock) {
+            let waiting = waiting_dir(&workspace.join(".lake/leap"));
+            use crate::build::export::Failure;
+            let run = |set: &Path| crate::build::export::run(set, &waiting, &modules, targets.as_deref(), export, &mut std::io::stdout().lock());
+            let done = match run(&set) {
+                // A build leaves out of the set what it keeps over another build of an import.
+                Err(Failure::Unknown(_)) if has_lakefile(&workspace) => over_last_builds(&workspace, &modules).and_then(|(_ws, set)| run(&set)),
+                done => done,
+            };
+            match done {
                 Ok(()) => 0,
-                Err(e) => {
+                Err(Failure::Unknown(e) | Failure::Other(e)) => {
                     eprintln!("uncaught exception: {e}");
                     1
                 }
@@ -3751,6 +3776,19 @@ enum NoBuilds {
     Replaced(String),
     /// Taking in stock's failed, with messages.
     Failed,
+}
+
+impl NoBuilds {
+    /// What is wrong with the build that `lean` would find, when it finds one.
+    fn what(&self) -> Option<String> {
+        Some(match self {
+            NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which leap no longer has"),
+            NoBuilds::Apart(module) => format!("leap's build of {module} is over a build that Lake has replaced since"),
+            NoBuilds::Waits(module) => format!("{module} has changed since leap's last build, which left it to be finished when something needs it"),
+            NoBuilds::Replaced(module) => format!("leap's build of {module} is over a build that leap has replaced since"),
+            NoBuilds::Missing(_) | NoBuilds::Own(_) | NoBuilds::Failed => return None,
+        })
+    }
 }
 
 /// `module`, whose build of leap's `lean` would find, had the set not lost it, has no such build now: `lean` may find an older one of stock's.
@@ -9758,13 +9796,7 @@ impl Workspace {
             }
             NoBuilds::Apart(_) | NoBuilds::Lost(_) | NoBuilds::Waits(_) | NoBuilds::Replaced(_) => {
                 let (line, col) = crate::build::plan::line_col(source, crate::parse::module::raw_header_start_pos(source));
-                let what = match error {
-                    NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which leap no longer has"),
-                    NoBuilds::Apart(module) => format!("leap's build of {module} is over a build that Lake has replaced since"),
-                    NoBuilds::Waits(module) => format!("{module} has changed since leap's last build, which left it to be finished when something needs it"),
-                    NoBuilds::Replaced(module) => format!("leap's build of {module} is over a build that leap has replaced since"),
-                    _ => unreachable!(),
-                };
+                let what = error.what().expect("a build that cannot be used");
                 let msg = format!("{what}\n\nHint: `leap build` builds the workspace's modules.");
                 print_raw_lean_error(file, line, col, None, false, json, &msg);
                 1
