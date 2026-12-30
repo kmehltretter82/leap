@@ -11085,3 +11085,22 @@ fn staged_add_decl_rejects_already_declared_under_async() {
 fn instances_of_a_variable_declared_again_follow_its_value() {
     check_project(&[("AeneasMeta", include_str!("../fixtures/redeclared_let_instances.lean"))]);
 }
+
+/// A script of leap's own against stock Lean, on this build of leap, passes.
+fn regression_script_passes(script: &str) {
+    let out = Command::new("bash").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(script)).arg(env!("CARGO_BIN_EXE_leap-elab"))
+        .env("LEAP_TOOLCHAIN", toolchain_set()).env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").output().unwrap();
+    assert!(out.status.success(), "{script}:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// `leanchecker` takes the modules that stock Lean writes, a project's and the toolchain's, as stock's does, and refuses damaged ones.
+#[test]
+fn leanchecker_judges_stock_modules_as_stock_does() {
+    regression_script_passes("leanchecker-regress.sh");
+}
+
+/// `leap check` takes good projects and refuses others, in its sandbox.
+#[test]
+fn leap_check_judges_projects_as_lake_check_does() {
+    regression_script_passes("check-regress.sh");
+}

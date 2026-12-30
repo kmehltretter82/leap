@@ -7444,20 +7444,19 @@ mod tests {
 
     /// Build a minimal valid `.olean` file containing one `ConstantInfo.axiomInfo` constant
     /// named `const_name` whose type is `Expr.const(ref_name, [])`, matching `SafeOlean`'s exact
-    /// header, alignment, DAG-order, and trailer checks.
+    /// header, alignment and DAG-order checks.
     fn make_single_axiom_olean(const_name: &str, ref_name: &str, is_module: bool) -> Vec<u8> {
         const HEADER: usize = 88;
-        const DATA_OFFSET: usize = HEADER + 8;
         const BASE: u64 = 0x1000_0000;
         const SCALAR_ZERO: u64 = 1; // tagged scalar 0 (Name.anonymous / List.nil)
 
-        let mut data: Vec<u8> = vec![0u8; 8]; // slot for root pointer at DATA_OFFSET
+        let mut data: Vec<u8> = vec![0u8; 8]; // slot for root pointer at HEADER
         let push_align = |buf: &mut Vec<u8>| {
             while buf.len() % 8 != 0 {
                 buf.push(0);
             }
         };
-        let ptr_of = |off_in_data: usize| -> u64 { BASE + (DATA_OFFSET + off_in_data) as u64 };
+        let ptr_of = |off_in_data: usize| -> u64 { BASE + (HEADER + off_in_data) as u64 };
         let push_string = |buf: &mut Vec<u8>, s: &str| -> u64 {
             push_align(buf);
             let off = buf.len();
@@ -7550,11 +7549,11 @@ mod tests {
         data[consts_arr_off + 24..consts_arr_off + 32].copy_from_slice(&ci_ptr.to_le_bytes());
         let consts_arr_ptr = ptr_of(consts_arr_off);
 
-        // ModuleData: tag=0, objs=7, cs_sz=72
+        // ModuleData: tag=0, objs=5, cs_sz=56
         let root_off = data.len();
-        data.resize(root_off + 72, 0);
-        data[root_off + 4..root_off + 6].copy_from_slice(&72u16.to_le_bytes());
-        data[root_off + 6] = 7;
+        data.resize(root_off + 56, 0);
+        data[root_off + 4..root_off + 6].copy_from_slice(&56u16.to_le_bytes());
+        data[root_off + 6] = 5;
         data[root_off + 7] = 0;
         let fields = [
             empty_arr_ptr,
@@ -7562,31 +7561,26 @@ mod tests {
             consts_arr_ptr,
             empty_arr_ptr,
             empty_arr_ptr,
-            empty_arr_ptr,
-            empty_arr_ptr,
         ];
         for (f, ptr) in fields.into_iter().enumerate() {
             let p = root_off + 8 + f * 8;
             data[p..p + 8].copy_from_slice(&ptr.to_le_bytes());
         }
-        data[root_off + 8 + 7 * 8] = u8::from(is_module);
+        data[root_off + 8 + 5 * 8] = u8::from(is_module);
 
         // Root pointer at data[0..8]
         let root_ptr = ptr_of(root_off);
         data[0..8].copy_from_slice(&root_ptr.to_le_bytes());
 
-        let data_size = data.len();
-        let mut buf = vec![0u8; DATA_OFFSET + data_size + 8];
+        let mut buf = vec![0u8; HEADER];
         buf[0..5].copy_from_slice(b"olean");
-        buf[5] = 4; // VERSION
+        buf[5] = 2; // VERSION
         buf[6] = 1; // GMP
         let ver = STOCK_TOOLCHAIN.version.as_bytes();
         buf[7..7 + ver.len()].copy_from_slice(ver);
         buf[40..80].copy_from_slice(STOCK_TOOLCHAIN.githash.as_bytes());
         buf[80..88].copy_from_slice(&BASE.to_le_bytes());
-        buf[HEADER..DATA_OFFSET].copy_from_slice(&(data_size as u64).to_le_bytes());
-        buf[DATA_OFFSET..DATA_OFFSET + data_size].copy_from_slice(&data);
-        // Trailer (num_closures=0, num_libs=0) is already zeroed.
+        buf.extend_from_slice(&data);
         buf
     }
 
