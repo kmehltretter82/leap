@@ -6864,22 +6864,28 @@ pub(crate) fn startup_cache(key: &blake3::Hash) -> std::path::PathBuf {
     let root = cache_dir().join("startup");
     let dir = root.join(lean_rt::native::hex(&key.as_bytes()[..16]));
     let now = std::time::SystemTime::now();
-    take_startup_dir(&dir, now, writable);
-    prune_startup(&root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(&root, e));
+    match take_startup_dir(&dir, now, writable) {
+        // Its files are made again by the next process.
+        Err(e) if crate::build::output::is_full(&e) => crate::build::output::cache_failure(&dir, e),
+        Err(e) => crate::build::output::cache_folder_error(&dir, e),
+        Ok(()) => prune_startup(&root, now).unwrap_or_else(|e| crate::build::output::cache_folder_error(&root, e)),
+    }
     dir
 }
 
 /// Make the startup caches' directory `dir`, check with `writable` that files can be written in it, and mark it used
 /// `now`. A pruning process may remove an idle directory at any point before its use mark: then it is made again.
-fn take_startup_dir(dir: &std::path::Path, now: std::time::SystemTime, mut writable: impl FnMut(&std::path::Path) -> std::io::Result<bool>) {
+fn take_startup_dir(
+    dir: &std::path::Path, now: std::time::SystemTime, mut writable: impl FnMut(&std::path::Path) -> std::io::Result<bool>,
+) -> std::io::Result<()> {
     loop {
-        crate::build::output::create_cache_dir(dir);
+        std::fs::create_dir_all(dir)?;
         let taken = writable(dir)
             .and_then(|yes| if yes { Ok(()) } else { Err(std::io::ErrorKind::PermissionDenied.into()) })
             .and_then(|()| std::fs::File::open(dir)?.set_modified(now));
         match taken {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            r => return r.unwrap_or_else(|e| crate::build::output::cache_folder_error(dir, e)),
+            r => return r,
         }
     }
 }
@@ -6942,7 +6948,7 @@ mod startup_cache_tests {
                 return Err(std::io::ErrorKind::NotFound.into());
             }
             super::writable(dir)
-        });
+        }).unwrap();
         assert_eq!(probes, 2);
         assert_eq!(std::fs::metadata(&dir).unwrap().modified().unwrap(), now);
         std::fs::remove_dir(&dir).unwrap();
@@ -7275,7 +7281,7 @@ pub(crate) fn run_main<C: Core>(e: &mut Elab<C>, args: &[String], app_path: &str
     let after_segments = meta.rt.io.take_observed_after_segments();
     meta.rt.io.clear_path_redirect();
     let code = result?;
-    std::fs::write(observed, serde_json::to_vec(&record).expect("observations as JSON")).expect("write the program's observations");
+    crate::build::output::write(observed, serde_json::to_vec(&record).expect("observations as JSON"));
     if let Some(path) = after_out
         && !after_segments.is_empty()
     {

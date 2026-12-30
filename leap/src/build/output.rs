@@ -323,12 +323,17 @@ pub(crate) fn cache_folder_error(dir: &Path, error: io::Error) -> ! {
     stop_stderr(&message)
 }
 
+/// Whether a write failed for lack of space.
+pub(crate) fn is_full(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded)
+}
+
 /// Why `dir` cannot be used, and what to do about what stands in the way: `dir` itself, or the nearest thing above it
 /// that exists, a broken link among them. Removing it is advised only in leap's own cache `cache`, which leap makes
 /// again: above that, or beside leap's binary, it can hold anything. On a full disk the error says it all.
 pub(crate) fn cache_folder_message(dir: &Path, error: &io::Error, cache: &Path) -> String {
     let what = format!("cannot use leap's folder {}: {error}", dir.display());
-    if matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded) { return what; }
+    if is_full(error) { return what; }
     let at = dir.ancestors().find(|p| p.symlink_metadata().is_ok()).unwrap_or(dir);
     let remove = if at.starts_with(cache) { ", or remove it: leap makes it again when it needs it" } else { "" };
     format!("{what}. Make {} a folder your user can read and write{remove}", at.display())
@@ -362,7 +367,7 @@ pub(super) fn trace_line(mut unit: serde_json::Value) -> String {
     format!("{unit}\n")
 }
 
-pub(super) fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
+pub(crate) fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
     let path = path.as_ref();
     std::fs::write(path, data).required("write", || path.to_owned());
 }
