@@ -9831,3 +9831,9 @@ fn a_library_with_a_lean_plugin_builds() {
         }
     }
 }
+
+/// A goal about a variable declared again as a `let` finds the instances of the value it has there (#1534).
+#[test]
+fn instances_of_a_variable_declared_again_follow_its_value() {
+    check_project(&[("AeneasMeta", include_str!("../fixtures/redeclared_let_instances.lean"))]);
+}
