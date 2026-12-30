@@ -26,7 +26,7 @@ The CI's jobs (`bench/ci/job.sh`) also build Lean core and project modules over 
 
 ## Conventions
 
-- Match stock Lean's observable behaviour: results, errors and messages, names and types. How leap computes them is its own.
+- Make the same things work as stock Lean. Fix a difference when it breaks a project or affects soundness; don't copy stock Lean's behaviour everywhere. How leap computes results is its own.
 - Port a Lean component whole, from Lean's source: every branch, option and error path. No special cases that only make one test pass.
 - Keep `main` merged into your branch: merge, never rebase or force-push.
 - A change that undoes a file's later change on `main` needs a `Reverts: COMMIT` trailer naming that commit, or the revert check stops it.

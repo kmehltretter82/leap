@@ -24,8 +24,8 @@ const HEADER: usize = 88;
 const DATA_OFFSET: usize = HEADER + 8;
 /// The format version of the images stock Lean writes and reads.
 const VERSION: u8 = crate::region::OLEAN_VERSION;
-/// The header's flags: Lean's big numbers are GMP's.
-pub(crate) const GMP: u8 = 1;
+/// The header's flags: Lean 4.38+ writes 0 (GMP was removed).
+pub(crate) const FLAGS: u8 = 0;
 
 /// The toolchain whose images are taken: its version string and the git hash of its build.
 pub struct Toolchain<'a> {
@@ -152,7 +152,7 @@ fn verify(bytes: Vec<u8>, toolchain: &Toolchain, earlier: &[Part]) -> Result<Par
     }
     if &bytes[0..5] != b"olean" { return Err("not an image (no `olean` magic)".into()); }
     if bytes[5] != VERSION { return Err(format!("image format {}, not {VERSION}", bytes[5])); }
-    if bytes[6] != GMP { return Err(format!("flags {}, not GMP's big numbers", bytes[6])); }
+    if bytes[6] != FLAGS { return Err(format!("flags {}, not {FLAGS}", bytes[6])); }
     let version = &bytes[7..40];
     let named = version.split(|&b| b == 0).next().unwrap_or_default();
     if named != toolchain.version.as_bytes() || version[named.len()..].iter().any(|&b| b != 0) {

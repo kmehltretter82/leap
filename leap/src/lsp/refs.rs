@@ -97,9 +97,14 @@ pub struct ModuleRefsNotification {
     pub is_setup_failure: bool,
     #[serde(default)]
     pub direct_imports: Vec<RawImportInfo>,
-    #[serde(default)]
+    /// One per command, in order. Several can refer to the same identifier.
+    pub parts: Vec<ModuleRefsPart>,
+}
+
+/// The references and declarations of one command.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ModuleRefsPart {
     pub references: Vec<WireRefEntry>,
-    #[serde(default)]
     pub decls: BTreeMap<String, [u32; 8]>,
 }
 
@@ -443,19 +448,18 @@ impl ReferenceIndex {
         {
             return;
         }
-        let mut refs = BTreeMap::new();
-        for entry in payload.references {
-            let info = RefInfo {
-                definition: entry.definition.map(|d| d.to_ref_loc()),
-                usages: entry.usages.iter().map(WireRefLoc::to_ref_loc).collect(),
-            };
-            refs.insert(entry.ident, info);
+        let mut refs = BTreeMap::<RefIdent, RefInfo>::new();
+        let mut decls = BTreeMap::new();
+        for part in payload.parts {
+            for entry in part.references {
+                let info = refs.entry(entry.ident).or_insert_with(|| RefInfo { definition: None, usages: Vec::new() });
+                if info.definition.is_none() {
+                    info.definition = entry.definition.map(|d| d.to_ref_loc());
+                }
+                info.usages.extend(entry.usages.iter().map(WireRefLoc::to_ref_loc));
+            }
+            decls.extend(part.decls.into_iter().map(|(k, v)| (k, DeclInfo::from_wire(v))));
         }
-        let decls = payload
-            .decls
-            .into_iter()
-            .map(|(k, v)| (k, DeclInfo::from_wire(v)))
-            .collect();
         self.uri_to_module.insert(uri.to_owned(), mod_name.clone());
         self.workers.insert(
             mod_name,
@@ -2369,18 +2373,20 @@ mod tests {
                 module: "Lib".into(),
                 is_setup_failure: false,
                 direct_imports: vec![],
-                references: vec![WireRefEntry {
-                    ident: RefIdent::Const { module: "Lib".into(), name: "helper".into() },
-                    definition: Some(WireRefLoc {
-                        start_line: 0,
-                        start_char: 4,
-                        end_line: 0,
-                        end_char: 10,
-                        parent_decl: None,
-                    }),
-                    usages: vec![],
+                parts: vec![ModuleRefsPart {
+                    references: vec![WireRefEntry {
+                        ident: RefIdent::Const { module: "Lib".into(), name: "helper".into() },
+                        definition: Some(WireRefLoc {
+                            start_line: 0,
+                            start_char: 4,
+                            end_line: 0,
+                            end_char: 10,
+                            parent_decl: None,
+                        }),
+                        usages: vec![],
+                    }],
+                    decls: BTreeMap::from([("helper".into(), [0, 0, 0, 20, 0, 4, 0, 10])]),
                 }],
-                decls: BTreeMap::from([("helper".into(), [0, 0, 0, 20, 0, 4, 0, 10])]),
             },
         );
         idx.update_worker_refs(
@@ -2395,31 +2401,33 @@ mod tests {
                     is_all: false,
                     is_meta: false,
                 }],
-                references: vec![
-                    WireRefEntry {
-                        ident: RefIdent::Const { module: "Lib".into(), name: "helper".into() },
-                        definition: None,
-                        usages: vec![WireRefLoc {
-                            start_line: 2,
-                            start_char: 12,
-                            end_line: 2,
-                            end_char: 18,
-                            parent_decl: Some("caller".into()),
-                        }],
-                    },
-                    WireRefEntry {
-                        ident: RefIdent::Const { module: "Main".into(), name: "caller".into() },
-                        definition: Some(WireRefLoc {
-                            start_line: 2,
-                            start_char: 4,
-                            end_line: 2,
-                            end_char: 10,
-                            parent_decl: None,
-                        }),
-                        usages: vec![],
-                    },
-                ],
-                decls: BTreeMap::from([("caller".into(), [2, 0, 2, 20, 2, 4, 2, 10])]),
+                parts: vec![ModuleRefsPart {
+                    references: vec![
+                        WireRefEntry {
+                            ident: RefIdent::Const { module: "Lib".into(), name: "helper".into() },
+                            definition: None,
+                            usages: vec![WireRefLoc {
+                                start_line: 2,
+                                start_char: 12,
+                                end_line: 2,
+                                end_char: 18,
+                                parent_decl: Some("caller".into()),
+                            }],
+                        },
+                        WireRefEntry {
+                            ident: RefIdent::Const { module: "Main".into(), name: "caller".into() },
+                            definition: Some(WireRefLoc {
+                                start_line: 2,
+                                start_char: 4,
+                                end_line: 2,
+                                end_char: 10,
+                                parent_decl: None,
+                            }),
+                            usages: vec![],
+                        },
+                    ],
+                    decls: BTreeMap::from([("caller".into(), [2, 0, 2, 20, 2, 4, 2, 10])]),
+                }],
             },
         );
 
@@ -2454,6 +2462,32 @@ mod tests {
         let incoming = idx.handle_call_hierarchy_incoming(CallHierarchyIncomingCallsParams { item });
         assert_eq!(incoming.as_array().unwrap().len(), 1);
         assert_eq!(incoming[0]["from"]["name"], "caller");
+    }
+
+    #[test]
+    fn references_of_several_commands_to_one_identifier_are_merged() {
+        let at = |line: u32| format!(r#"{{"startLine":{line},"startChar":0,"endLine":{line},"endChar":3,"parentDecl":null}}"#);
+        let part = |definition: String, usages: String, decls: &str| {
+            format!(r#"{{"references":[{{"ident":{{"kind":"c","m":"M","n":"foo"}},"definition":{definition},"usages":[{usages}]}}],"decls":{{{decls}}}}}"#)
+        };
+        // A use before the definition's command, the definition, and uses after it. Of two definitions the first counts, of two
+        // declarations of a name the last.
+        let parts = [
+            part("null".into(), at(0), ""),
+            part(at(1), String::new(), r#""foo":[1,0,1,9,1,0,1,3]"#),
+            part(at(4), format!("{},{}", at(2), at(3)), r#""bar":[2,0,3,9,2,0,2,3],"foo":[5,0,5,9,5,0,5,3]"#),
+        ];
+        let payload = format!(r#"{{"version":1,"module":"M","isSetupFailure":false,"directImports":[],"parts":[{}]}}"#, parts.join(","));
+        let mut idx = ReferenceIndex::default();
+        idx.update_worker_refs("file:///ws/M.lean", serde_json::from_str(&payload).unwrap());
+
+        let worker = &idx.workers["M"];
+        assert_eq!(worker.refs.len(), 1);
+        let foo = &worker.refs[&RefIdent::Const { module: "M".into(), name: "foo".into() }];
+        assert_eq!(foo.definition.as_ref().map(|d| d.range.start.line), Some(1));
+        assert_eq!(foo.usages.iter().map(|u| u.range.start.line).collect::<Vec<_>>(), [0, 2, 3]);
+        assert_eq!(worker.decls.keys().map(String::as_str).collect::<Vec<_>>(), ["bar", "foo"]);
+        assert_eq!(worker.decls["foo"].range.start.line, 5);
     }
 
     #[test]
@@ -2528,34 +2562,36 @@ mod tests {
                 module: "OpenMod".into(),
                 is_setup_failure: false,
                 direct_imports: vec![],
-                references: vec![
-                    WireRefEntry {
-                        ident: RefIdent::Const { module: "OpenMod".into(), name: "ActionNs.myUniqueHelperFn".into() },
-                        definition: Some(WireRefLoc { start_line: 1, start_char: 4, end_line: 1, end_char: 20, parent_decl: None }),
-                        usages: vec![],
-                    },
-                    WireRefEntry {
-                        ident: RefIdent::Const { module: "OpenMod".into(), name: "_private.OpenMod.0.secretFn".into() },
-                        definition: Some(WireRefLoc { start_line: 2, start_char: 4, end_line: 2, end_char: 12, parent_decl: None }),
-                        usages: vec![],
-                    },
-                    WireRefEntry {
-                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.bar".into() },
-                        definition: Some(WireRefLoc { start_line: 3, start_char: 4, end_line: 3, end_char: 7, parent_decl: None }),
-                        usages: vec![],
-                    },
-                    WireRefEntry {
-                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.excluded".into() },
-                        definition: Some(WireRefLoc { start_line: 4, start_char: 4, end_line: 4, end_char: 12, parent_decl: None }),
-                        usages: vec![],
-                    },
-                    WireRefEntry {
-                        ident: RefIdent::Const { module: "OpenMod".into(), name: "Long.RenamedTarget".into() },
-                        definition: Some(WireRefLoc { start_line: 5, start_char: 4, end_line: 5, end_char: 17, parent_decl: None }),
-                        usages: vec![],
-                    },
-                ],
-                decls: BTreeMap::new(),
+                parts: vec![ModuleRefsPart {
+                    references: vec![
+                        WireRefEntry {
+                            ident: RefIdent::Const { module: "OpenMod".into(), name: "ActionNs.myUniqueHelperFn".into() },
+                            definition: Some(WireRefLoc { start_line: 1, start_char: 4, end_line: 1, end_char: 20, parent_decl: None }),
+                            usages: vec![],
+                        },
+                        WireRefEntry {
+                            ident: RefIdent::Const { module: "OpenMod".into(), name: "_private.OpenMod.0.secretFn".into() },
+                            definition: Some(WireRefLoc { start_line: 2, start_char: 4, end_line: 2, end_char: 12, parent_decl: None }),
+                            usages: vec![],
+                        },
+                        WireRefEntry {
+                            ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.bar".into() },
+                            definition: Some(WireRefLoc { start_line: 3, start_char: 4, end_line: 3, end_char: 7, parent_decl: None }),
+                            usages: vec![],
+                        },
+                        WireRefEntry {
+                            ident: RefIdent::Const { module: "OpenMod".into(), name: "Foo.excluded".into() },
+                            definition: Some(WireRefLoc { start_line: 4, start_char: 4, end_line: 4, end_char: 12, parent_decl: None }),
+                            usages: vec![],
+                        },
+                        WireRefEntry {
+                            ident: RefIdent::Const { module: "OpenMod".into(), name: "Long.RenamedTarget".into() },
+                            definition: Some(WireRefLoc { start_line: 5, start_char: 4, end_line: 5, end_char: 17, parent_decl: None }),
+                            usages: vec![],
+                        },
+                    ],
+                    decls: BTreeMap::new(),
+                }],
             },
         );
         let ilean = parse_ilean_bytes(
@@ -2649,12 +2685,14 @@ mod tests {
                         module: m.clone(),
                         is_setup_failure: false,
                         direct_imports: vec![],
-                        references: vec![WireRefEntry {
-                            ident: RefIdent::Const { module: m.clone(), name: "sharedTie".into() },
-                            definition: Some(WireRefLoc { start_line: 0, start_char: 4, end_line: 0, end_char: 13, parent_decl: None }),
-                            usages: vec![],
+                        parts: vec![ModuleRefsPart {
+                            references: vec![WireRefEntry {
+                                ident: RefIdent::Const { module: m.clone(), name: "sharedTie".into() },
+                                definition: Some(WireRefLoc { start_line: 0, start_char: 4, end_line: 0, end_char: 13, parent_decl: None }),
+                                usages: vec![],
+                            }],
+                            decls: BTreeMap::new(),
                         }],
-                        decls: BTreeMap::new(),
                     },
                 );
             } else {

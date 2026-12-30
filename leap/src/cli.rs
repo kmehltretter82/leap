@@ -70,6 +70,7 @@ Usage: leap [OPTIONS] <command> [args...]
 
 Commands:
   build [OPTIONS] [TARGET...]   Build targets (or default targets) and their imports
+  check [OPTIONS]               Build in a sandbox and verify against Leap's kernel
   exe NAME [ARG...]             Build and run an executable target (alias: exec)
   test [-- ARG...]              Run the root package's test driver
   lint [-- ARG...]              Run the root package's lint driver
@@ -1357,6 +1358,45 @@ pub fn lake_main(args: &[String]) -> i32 {
     dispatch(args, true)
 }
 
+/// Phase 1 of `leap check` / `lake check`: resolve and materialize workspace dependencies
+/// inside the online sandbox without building project targets.
+pub(crate) fn run_check_resolve(project_dir: &Path) -> i32 {
+    let opts = CliOptions { dir: Some(project_dir.to_path_buf()), ..CliOptions::default() };
+    let ws = workspace_at(project_dir);
+    let cfg = BuildCfg::new(LogStream::Build, &opts);
+    ws.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, &mut false);
+    0
+}
+
+/// Phase 2 of `leap check` / `lake check`: build the workspace's default targets offline
+/// inside the sandbox and write their root module names to `targets_file`.
+pub(crate) fn run_check_build(project_dir: &Path, targets_file: &Path) -> i32 {
+    let opts = CliOptions {
+        dir: Some(project_dir.to_path_buf()),
+        offline: true,
+        no_cache: true,
+        ..CliOptions::default()
+    };
+    let ws = workspace_at(project_dir);
+    let cfg = BuildCfg::new(LogStream::Build, &opts);
+    let mut plan = ws.plan_for_build(&[], cfg);
+    let modules = plan_modules(&plan);
+    if modules.is_empty() {
+        eprintln!("project has no default targets to check");
+        return 1;
+    }
+    let failed = ws.build_into_set(&mut plan, &modules, cfg);
+    if failed {
+        return 1;
+    }
+    let content = modules.join("\n") + "\n";
+    if let Err(e) = std::fs::write(targets_file, content) {
+        eprintln!("error: {}: {e}", targets_file.display());
+        return 1;
+    }
+    0
+}
+
 fn print_version(as_lake: bool, patch: &lean_rt::patches::LeanPatch) {
     if as_lake {
         println!("Lake version {LAKE_VERSION} (Lean version {})", lean_version_tag(patch));
@@ -1433,7 +1473,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         running_release()
     };
 
-    if as_lake && !matches!(cmd, "build" | "update" | "exe" | "exec" | "test" | "check-test" | "lint" | "check-lint" | "lean" | "serve" | "setup-file" | "clean" | "env" | "help") {
+    if as_lake && !matches!(cmd, "build" | "check" | "update" | "exe" | "exec" | "test" | "check-test" | "lint" | "check-lint" | "lean" | "serve" | "setup-file" | "clean" | "env" | "help") {
         // Matches vscode-lean4's `lake.ts` SubCommandNotFound check.
         eprintln!("error: unknown command '{cmd}'");
         return 1;
@@ -1448,6 +1488,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
         "help" => {
             match args.get(i).map(String::as_str) {
                 Some("build") => print_build_help(),
+                Some("check") => println!("{}", crate::build::check::CHECK_HELP),
                 Some("exe" | "exec") => print_exe_help(),
                 Some(kind @ ("test" | "lint")) => print_driver_help(kind),
                 Some("lean") => print_lean_help(),
@@ -1486,6 +1527,14 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             maybe_hint_update(as_lake, opts.verbosity == Verbosity::Quiet, opts.offline);
             if !failed && !opts.offline && !opts.no_cache && !opts.olean_only { ws.complete_in_background(); }
             if failed { 1 } else { 0 }
+        }
+        "check" => {
+            if opts.wants_help {
+                println!("{}", crate::build::check::CHECK_HELP);
+                return 0;
+            }
+            leap_sys::allocator::configure_build_allocator();
+            crate::build::check::main(&args[i..], opts.dir.clone(), as_lake)
         }
         "export" => {
             if opts.wants_help || args[i..].first().is_some_and(|a| a == "--help" || a == "-h") {
@@ -1579,7 +1628,7 @@ fn dispatch(args: &[String], as_lake: bool) -> i32 {
             }
             let ws = workspace_at(&opts.workspace_dir().0);
             let cfg = BuildCfg::new(LogStream::Other, &opts);
-            let driver = ws.driver(kind);
+            let driver = ws.driver(kind, cfg);
             if cmd.starts_with("check-") {
                 return if driver.kind != "none" || driver.builtin_lint { 0 } else { 1 };
             }
@@ -2963,7 +3012,7 @@ pub(crate) fn file_module(name: &str, file: &Path, is_module: bool, imports: Vec
         untraced_olean: false,
         cli_defines: Vec::new(),
         raw_lean: false,
-        by_src_owner: false,
+        by_src_owner: false, given_imports: false, given_module: false,
         plugins: Vec::new(),
         native: None,
     }
@@ -3530,7 +3579,7 @@ fn run_leap_lean(
                 Err(PlanError::UnknownTarget) => {
                     // Standalone scratch file (or file outside declared library roots): build against workspace imports below.
                 }
-                Err(PlanError::Failed(output)) => {
+                Err(PlanError::Failed(output) | PlanError::Update(output)) => {
                     let Some((is_module, header)) = &raw_header else {
                         let formatted = format_resolver_output(&output);
                         let _ = std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes());
@@ -3739,7 +3788,10 @@ fn print_resolver_output(cfg: BuildCfg, output: &[u8]) {
 
 enum PlanError {
     UnknownTarget,
+    /// The workspace has no plan of the targets, with the resolver's output.
     Failed(Vec<u8>),
+    /// The update of a workspace without a manifest failed, so that no plan can do without it, with Lake's output.
+    Update(Vec<u8>),
 }
 
 /// The module whose source file is `file`, relative to the workspace.
@@ -4217,7 +4269,7 @@ impl Workspace {
     /// [`Workspace::run_jobs`], its output shown as it comes.
     fn run_jobs_live(&self, set: &Path, args: &[String], app: &Path, env: &[(&str, String)]) -> i32 {
         assert!(self.runs_jobs(), "{:?} in a command that may not run the project's jobs", args.first());
-        run_resolver_live(set, args, app, &self.dir, env)
+        run_resolver_io(set, args, app, &self.dir, env, ProgramIo::Followed).0
     }
 
     fn flush_plan_store(&self) {
@@ -4836,6 +4888,7 @@ impl Workspace {
         announced_resolving: &mut bool,
         run_custom_targets_inline: bool,
     ) -> Result<Plan, PlanError> {
+        let manifest = self.lake_update().wait(&mut |line| log_progress(cfg, line)).unwrap_or_else(|e| fail(&e));
         // The sources have the plan, unless one is gone.
         if self.headers.get() == crate::build::plan::Headers::SourcesElseBuilds {
             self.headers.set(crate::build::plan::Headers::Sources);
@@ -4892,12 +4945,17 @@ impl Workspace {
             }
             return Ok(plan);
         }
-        if let Some(planned) = self.plan_of_configuration(targets, cfg, announced_resolving) { return planned; }
+        if let Some(planned) = self.plan_of_configuration(targets, cfg, announced_resolving) {
+            // Another command's update made the manifest meanwhile, and its hooks may still run.
+            if !manifest && has_manifest(&self.dir) { return self.try_plan_inner(targets, cfg, announced_resolving, run_custom_targets_inline); }
+            return planned;
+        }
         let resolver = self.prepared_resolver(cfg);
         if !*announced_resolving {
             log_progress(cfg, "Resolving workspace...");
             *announced_resolving = true;
         }
+        self.update_without_manifest(cfg)?;
         let run_tag = leap_sys::fs::unique_name();
         // Under `--olean-only` or `--no-targets`, never prepare a native sysroot or trigger inline native builds in `LakeOptions meta`.
         let (natives_sysroot_arg, natives_search_opt, natives_out_opt) = if cfg.olean_only || is_no_targets {
@@ -5495,7 +5553,7 @@ impl Workspace {
                 let target_list = targets.join(", ");
                 fail(&format!("unknown target `{target_list}` in {}", self.dir.display()));
             }
-            Err(PlanError::Failed(output)) => {
+            Err(PlanError::Failed(output) | PlanError::Update(output)) => {
                 let formatted = format_resolver_output(&output);
                 if !formatted.is_empty() {
                     let _ = std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes());
@@ -7226,57 +7284,13 @@ impl Workspace {
             .collect()
     }
 
-    /// Prepare a Lake sysroot under `.lake/leap` (`bin/lean` -> leap, `include/lean` headers) atomically and return
-    /// the augmented `PATH` for Lake build steps (`build_natives`, `custom_targets`).
     fn prepare_lake_sysroot(&self, leap: &Path) -> (&Path, String) {
-        let sysroot = &self.state;
-        let bin = sysroot.join("bin");
-        std::fs::create_dir_all(&bin).unwrap_or_else(|e| fail(&format!("{}: {e}", bin.display())));
-        let lean = bin.join("lean");
-        if std::fs::read_link(&lean).ok().as_deref() != Some(leap) {
-            let tmp_link = bin.join(format!("lean.tmp-{}", leap_sys::fs::unique_name()));
-            let _ = std::fs::remove_file(&tmp_link);
-            std::os::unix::fs::symlink(leap, &tmp_link).unwrap_or_else(|e| fail(&format!("{}: {e}", tmp_link.display())));
-            std::fs::rename(&tmp_link, &lean).unwrap_or_else(|e| {
-                let _ = std::fs::remove_file(&tmp_link);
-                fail(&format!("{}: {e}", lean.display()))
-            });
-        }
-        let include = sysroot.join("include/lean");
-        std::fs::create_dir_all(&include).unwrap_or_else(|e| fail(&format!("{}: {e}", include.display())));
-        let patch = lean_rt::patches::active();
-        let base = lean_rt::patches::base();
-        for (name, text) in LEAN_HEADERS {
-            // `version.h` names stock's x86-64 platform (`LEAN_PLATFORM_TARGET`) and base patch: C code gets the
-            // host's target and the active Lean patch.
-            let mut text = text.replace("x86_64-unknown-linux-gnu", lean_rt::TARGET_TRIPLE);
-            if name == "version.h" && patch.version != base.version {
-                text = text
-                    .replace(
-                        &format!("#define LEAN_VERSION_PATCH {}", base.patch),
-                        &format!("#define LEAN_VERSION_PATCH {}", patch.patch),
-                    )
-                    .replace(
-                        &format!("#define LEAN_VERSION_IS_RELEASE {}", u8::from(base.is_release)),
-                        &format!("#define LEAN_VERSION_IS_RELEASE {}", u8::from(patch.is_release)),
-                    )
-                    .replace(
-                        &format!("#define LEAN_SPECIAL_VERSION_DESC {:?}", base.special_desc),
-                        &format!("#define LEAN_SPECIAL_VERSION_DESC {:?}", patch.special_desc),
-                    )
-                    .replace(base.version, patch.version);
-            }
-            let dest = include.join(name);
-            if std::fs::read_to_string(&dest).ok().as_deref() != Some(text.as_str()) {
-                write_atomic(&dest, text.as_bytes()).unwrap_or_else(|e| fail(&format!("{}: {e}", dest.display())));
-            }
-        }
-        let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        (sysroot, search)
+        lake_sysroot(&self.state, leap).unwrap_or_else(|e| fail(&e))
     }
 
     /// The root package's `kind` driver (`test` or `lint`), as Lake resolves it (LakeOptions' `driver`).
-    fn driver(&self, kind: &str) -> Driver {
+    fn driver(&self, kind: &str, cfg: BuildCfg) -> Driver {
+        if let Err(error) = self.update_without_manifest(cfg) { self.planned(Err(error), &[]); }
         let out = self.state.join(format!("{kind}-driver-{}.json", leap_sys::fs::unique_name()));
         let _out_guard = TempPath::new(out.clone());
         let leap = leap_sys::process::current_exe().expect("this executable");
@@ -8654,26 +8668,31 @@ impl Workspace {
         resolver(&self.base)
     }
 
-    /// `lake update PACKAGE…` (all of the root's dependencies when `packages` is empty), run by Lake in the resolver
-    /// (LakeOptions' `update`): the exit status, Lake's output printed as it runs.
+    /// `lake update PACKAGE…` (all of the root's dependencies when `packages` is empty): the exit status, Lake's output
+    /// printed as it runs.
     fn update(&self, packages: &[String], cfg: BuildCfg) -> i32 {
         log_progress(cfg, "Updating the workspace's dependencies...");
-        let leap = leap_sys::process::current_exe().expect("this executable");
-        let (sysroot, search) = self.prepare_lake_sysroot(&leap);
-        let args: Vec<String> = [
-            "update".to_string(),
-            self.prefix.display().to_string(),
-            sysroot.display().to_string(),
-        ]
-        .into_iter()
-        .chain(packages.iter().cloned())
-        .collect();
-        let resolver = self.prepared_resolver(cfg);
-        let mut env = resolver_given(&resolver, &self.base).to_vec();
-        env.push(("LAKE_NO_CACHE", "1".into()));
-        env.push(("PATH", search));
-        clear_any_transient();
-        self.run_jobs_live(&resolver, &args, &leap, &env)
+        assert!(self.runs_jobs(), "an update in a command that may not run the project's jobs");
+        let update = self.lake_update();
+        let _lock = update.lock(true, &mut |line| log_progress(cfg, line)).unwrap_or_else(|e| fail(&e));
+        self.prepared_resolver(cfg);
+        update.run(packages, ProgramIo::Followed).unwrap_or_else(|e| fail(&e)).0
+    }
+
+    fn lake_update(&self) -> LakeUpdate<'_> {
+        LakeUpdate { dir: &self.dir, base: &self.base, prefix: &self.prefix }
+    }
+
+    /// [`LakeUpdate::make_manifest`] for a command. Lake's output is shown where a run of the resolver shows it
+    /// (`print_resolver_output`), and as it comes: a hook can take minutes.
+    fn update_without_manifest(&self, cfg: BuildCfg) -> Result<(), PlanError> {
+        let shown = cfg.show_info() || cfg.is_raw_lean();
+        let io = if shown { ProgramIo::Logged(cfg.stream) } else { ProgramIo::Captured };
+        self.lake_update().make_manifest(io, &mut |line| log_progress(cfg, line))
+            .map_err(|error| match error {
+                UpdateError::Setup(e) => fail(&e),
+                UpdateError::Lake(output) => PlanError::Update(if shown { Vec::new() } else { output }),
+            })
     }
 
     /// `leap cache get`: the workspace's dependency packages from the release server's cache, unless the user's cache
@@ -9740,7 +9759,7 @@ impl Workspace {
                     match self.try_plan_inner(std::slice::from_ref(import), cfg, announced_resolving, false) {
                         Ok(plan) if !built_only || self.unbuilt_import(&plan, std::slice::from_ref(import), cfg).is_none() => {}
                         Ok(plan) => return Err(missing(k, true, plan)),
-                        Err(PlanError::Failed(output)) if !built_only => { self.planned(Err(PlanError::Failed(output)), imports); }
+                        Err(error @ (PlanError::Failed(_) | PlanError::Update(_))) if !built_only => { self.planned(Err(error), imports); }
                         Err(_) => return Err(missing(k, false, self.plan_with_state(&[String::from(NO_TARGETS_SPEC)], cfg, announced_resolving))),
                     }
                 }
@@ -12837,6 +12856,8 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
     let resolver_path = resolver_path_for(&toolchain);
     let leap = leap_sys::process::current_exe().expect("this executable");
     let prefix = toolchain_prefix();
+    let update = LakeUpdate { dir, base: &toolchain, prefix: &prefix };
+    let manifest = update.wait(&mut |_| {}).unwrap_or_else(|e| fail(&e));
     let entry = crate::elab::lean_meta::cache_dir().join("options")
         .join(plan_cache::key(&resolver_path, &leap, dir, &prefix, &[]));
     let (mut rows, mut prev) = match plan_cache::lookup_rows_with_snapshot(&entry, &resolver_given(&resolver_path, &toolchain)) {
@@ -12858,6 +12879,8 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
             }
             crate::build::toml_workspace::NativeTomlResult::MissingSources(_) | crate::build::toml_workspace::NativeTomlResult::Fallback => None,
         };
+        // Another command's update made the manifest meanwhile, and its hooks may still run.
+        if native.is_some() && !manifest && has_manifest(dir) { return lake_options(dir, modules); }
         let (resolved, run_and_snap): (
             serde_json::Map<String, serde_json::Value>,
             Option<(lean_rt::prims::io::Observed, plan_cache::Snapshot)>,
@@ -12865,6 +12888,8 @@ pub(crate) fn lake_options(dir: &Path, modules: &[&str]) -> serde_json::Map<Stri
             let captured = (!mutated).then_some(snapshot).flatten().map(|s| (run, s));
             (resolved, captured)
         } else {
+            update.make_manifest(ProgramIo::Captured, &mut |_| {})
+                .unwrap_or_else(|e| fail(&e.message(dir)));
             let resolver = resolver(&toolchain);
             let list = entry.with_extension(format!("modules-{}", leap_sys::fs::unique_name()));
             std::fs::create_dir_all(entry.parent().expect("the options' directory")).expect("create the options' directory");
@@ -13624,10 +13649,12 @@ fn build_program(base: &Path, work: &Path, module: &str, script: Option<&Path>, 
     Ok(built)
 }
 
-/// The new bytes of a file another process writes, copied to standard output as they come ([`quiet_build_with_poll`]).
+/// The new bytes of a file another process writes, copied as they come ([`quiet_build_with_poll`]) to where the build log
+/// `to` goes.
 struct Follow {
     path: PathBuf,
     offset: u64,
+    to: LogStream,
 }
 
 impl Follow {
@@ -13639,9 +13666,11 @@ impl Follow {
         let mut new = Vec::new();
         if file.read_to_end(&mut new).is_err() || new.is_empty() { return; }
         self.offset += new.len() as u64;
-        let mut stdout = std::io::stdout().lock();
-        stdout.write_all(&new).expect("print the program's output");
-        stdout.flush().expect("print the program's output");
+        let mut out: Box<dyn Write> = match self.to {
+            LogStream::Build => Box::new(std::io::stdout().lock()),
+            LogStream::Other => Box::new(std::io::stderr().lock()),
+        };
+        out.write_all(&new).and_then(|()| out.flush()).expect("print the program's output");
     }
 }
 
@@ -13927,6 +13956,8 @@ enum ProgramIo {
     Captured,
     /// This process's input. Its output and errors, both, are copied to standard output as they come.
     Followed,
+    /// No input. Its output and errors, both, are copied as they come to where the command's build log goes.
+    Logged(LogStream),
     /// Input from a pipe that this process writes ([`run_resolver_interactive`]). Its output is the run's result.
     Piped,
     /// This process's own three streams, which the build around the program writes nothing to.
@@ -13967,26 +13998,172 @@ fn fetch_sources(
     results
 }
 
+/// Prepare a Lake sysroot in `sysroot`, a workspace's `.lake/leap` (`bin/lean` and `bin/lake` -> leap, `include/lean` headers) atomically and
+/// return the augmented `PATH` for Lake build steps (`build_natives`, `custom_targets`) and hooks (`update`).
+fn lake_sysroot<'a>(sysroot: &'a Path, leap: &Path) -> Result<(&'a Path, String), String> {
+    let bin = sysroot.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    for name in ["lean", "lake"] {
+        let program = bin.join(name);
+        if std::fs::read_link(&program).ok().as_deref() != Some(leap) {
+            let tmp_link = bin.join(format!("{name}.tmp-{}", leap_sys::fs::unique_name()));
+            let _ = std::fs::remove_file(&tmp_link);
+            std::os::unix::fs::symlink(leap, &tmp_link).map_err(|e| format!("{}: {e}", tmp_link.display()))?;
+            std::fs::rename(&tmp_link, &program).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp_link);
+                format!("{}: {e}", program.display())
+            })?;
+        }
+    }
+    let include = sysroot.join("include/lean");
+    std::fs::create_dir_all(&include).map_err(|e| format!("{}: {e}", include.display()))?;
+    let patch = lean_rt::patches::active();
+    let base = lean_rt::patches::base();
+    for (name, text) in LEAN_HEADERS {
+        // `version.h` names stock's x86-64 platform (`LEAN_PLATFORM_TARGET`) and base patch: C code gets the
+        // host's target and the active Lean patch.
+        let mut text = text.replace("x86_64-unknown-linux-gnu", lean_rt::TARGET_TRIPLE);
+        if name == "version.h" && patch.version != base.version {
+            text = text
+                .replace(
+                    &format!("#define LEAN_VERSION_PATCH {}", base.patch),
+                    &format!("#define LEAN_VERSION_PATCH {}", patch.patch),
+                )
+                .replace(
+                    &format!("#define LEAN_VERSION_IS_RELEASE {}", u8::from(base.is_release)),
+                    &format!("#define LEAN_VERSION_IS_RELEASE {}", u8::from(patch.is_release)),
+                )
+                .replace(
+                    &format!("#define LEAN_SPECIAL_VERSION_DESC {:?}", base.special_desc),
+                    &format!("#define LEAN_SPECIAL_VERSION_DESC {:?}", patch.special_desc),
+                )
+                .replace(base.version, patch.version);
+        }
+        let dest = include.join(name);
+        if std::fs::read_to_string(&dest).ok().as_deref() != Some(text.as_str()) {
+            write_atomic(&dest, text.as_bytes()).map_err(|e| format!("{}: {e}", dest.display()))?;
+        }
+    }
+    let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    Ok((sysroot, search))
+}
+
+/// The workspace, by its canonical path, that an update runs in, for the commands that its hooks run ([`LakeUpdate::lock`]).
+const UPDATED_WORKSPACE: &str = "LEAP_UPDATED_WORKSPACE";
+
+/// Lake's updates of the workspace `dir`, over the toolchain set `base` of the installation `prefix`. Lake updates a
+/// workspace without a manifest when it loads it, for any command, and runs the packages' hooks with the toolchain it loads
+/// with. An update of leap's own makes the manifest first ([`Self::make_manifest`]): its hooks can build with leap and start
+/// it. Whatever has Lake load a workspace, or reads its manifest, goes through this.
+struct LakeUpdate<'a> { dir: &'a Path, base: &'a Path, prefix: &'a Path }
+
+/// Why a workspace was not updated: leap could not set the update up, or Lake's failed, with its output.
+enum UpdateError { Setup(String), Lake(Vec<u8>) }
+
+impl From<String> for UpdateError {
+    fn from(e: String) -> Self { Self::Setup(e) }
+}
+
+impl UpdateError {
+    fn message(&self, dir: &Path) -> String {
+        match self {
+            Self::Setup(e) => e.clone(),
+            Self::Lake(output) => format!("updating the Lake workspace {} failed: {}", dir.display(), format_resolver_output(output).trim()),
+        }
+    }
+}
+
+impl LakeUpdate<'_> {
+    fn state(&self) -> PathBuf { self.dir.join(".lake/leap") }
+
+    fn canonical_dir(&self) -> Result<PathBuf, String> {
+        std::fs::canonicalize(self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))
+    }
+
+    /// The lock that an update holds, its hooks included: exclusive for one that updates, shared for one that waits for its
+    /// end. The manifest is there before the hooks have made what the workspace needs. None in a command that a hook of the
+    /// update runs, which the update waits for, and none for one that waits when there was no update yet.
+    fn lock(&self, exclusive: bool, progress: &mut dyn FnMut(&str)) -> Result<Option<std::fs::File>, String> {
+        if let Some(updated) = std::env::var_os(UPDATED_WORKSPACE) && Path::new(&updated) == self.canonical_dir()? { return Ok(None); }
+        let (state, path) = (self.state(), self.state().join("update.lock"));
+        let error = |e: std::io::Error| format!("{}: {e}", path.display());
+        let file = if exclusive {
+            std::fs::create_dir_all(&state).and_then(|()| std::fs::File::create(&path)).map_err(error)?
+        } else {
+            match std::fs::File::open(&path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(error(e)),
+            }
+        };
+        if !(if exclusive { file.try_lock().is_ok() } else { file.try_lock_shared().is_ok() }) {
+            progress("Waiting for another command that updates the workspace...");
+            while let Err(e) = if exclusive { file.lock() } else { file.lock_shared() } {
+                if e.kind() != std::io::ErrorKind::Interrupted { return Err(error(e)); }
+            }
+        }
+        Ok(Some(file))
+    }
+
+    /// Wait for the end of an update that another command runs: whether there is a manifest after it.
+    fn wait(&self, progress: &mut dyn FnMut(&str)) -> Result<bool, String> {
+        loop {
+            let manifest = has_manifest(self.dir);
+            drop(self.lock(false, progress)?);
+            // An update that began meanwhile locked before it made the manifest.
+            if manifest || !has_manifest(self.dir) { return Ok(manifest); }
+        }
+    }
+
+    /// Update a workspace without a manifest, or wait for the command that does.
+    fn make_manifest(&self, io: ProgramIo, progress: &mut dyn FnMut(&str)) -> Result<(), UpdateError> {
+        if self.wait(progress)? { return Ok(()); }
+        let _lock = self.lock(true, progress)?;
+        // Another command can have made it meanwhile.
+        if has_manifest(self.dir) { return Ok(()); }
+        match self.run(&[], io)? {
+            (0, _) => Ok(()),
+            (_, output) => Err(UpdateError::Lake(output)),
+        }
+    }
+
+    /// Lake's update of the dependencies `packages`, or of all, in the resolver (LakeOptions' `update`): the exit status
+    /// and Lake's output.
+    fn run(&self, packages: &[String], io: ProgramIo) -> Result<(i32, Vec<u8>), String> {
+        let leap = leap_sys::process::current_exe().map_err(|e| e.to_string())?;
+        let state = self.state();
+        let (sysroot, search) = lake_sysroot(&state, &leap)?;
+        let args: Vec<String> = ["update".to_string(), self.prefix.display().to_string(), sysroot.display().to_string()]
+            .into_iter().chain(packages.iter().cloned()).collect();
+        let resolver = resolver(self.base);
+        let mut env = resolver_given(&resolver, self.base).to_vec();
+        env.push(("LAKE_NO_CACHE", "1".into()));
+        env.push(("PATH", search));
+        env.push((UPDATED_WORKSPACE, self.canonical_dir()?.display().to_string()));
+        if io != ProgramIo::Captured { clear_any_transient(); }
+        let (code, _, output) = run_resolver_io(&resolver, &args, &leap, self.dir, &env, io);
+        Ok((code, output))
+    }
+}
+
 /// Run Leap's internal `LakeOptions` resolver in workspace `cwd`, isolating its Lake config cache under
 /// `.lake/leap/config` and enforcing Leap's `LEAN_GITHASH` override so user programs (even one named `LakeOptions`)
 /// are never affected.
 fn run_resolver(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&str, String)])
     -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
 {
-    plan_cache::invalidate_query_cache();
-    let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, ProgramIo::Captured, true, |_| {}).unwrap_or_else(|e| e.exit());
-    plan_cache::invalidate_query_cache();
-    res
+    run_resolver_io(set, args, app, cwd, env, ProgramIo::Captured)
 }
 
-/// [`run_resolver`] with live output streaming (`lake update`, script drivers).
-fn run_resolver_live(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&str, String)]) -> i32 {
+/// [`run_resolver`] with the standard streams `io` (`lake update` and script drivers show their output as it comes).
+fn run_resolver_io(set: &Path, args: &[String], app: &Path, cwd: &Path, env: &[(&str, String)], io: ProgramIo)
+    -> (i32, Option<lean_rt::prims::io::Observed>, Vec<u8>)
+{
     plan_cache::invalidate_query_cache();
     let env: Vec<(String, Option<String>)> = env.iter().map(|(k, v)| ((*k).to_owned(), Some(v.clone()))).collect();
-    let code = run_program_core(set, "LakeOptions", args, app, cwd, &env, ProgramIo::Followed, true, |_| {}).unwrap_or_else(|e| e.exit()).0;
+    let res = run_program_core(set, "LakeOptions", args, app, cwd, &env, io, true, |_| {}).unwrap_or_else(|e| e.exit());
     plan_cache::invalidate_query_cache();
-    code
+    res
 }
 
 /// [`run_resolver`] with piped stdin and a poll callback so the parent can exchange data with the running resolver
@@ -14117,9 +14294,14 @@ fn run_program_core(
             build.env("LEAP_LAKE_CONFIG_TO", cwd.join(".lake/leap/config"));
         }
     }
-    let follow = (io == ProgramIo::Followed).then(|| Follow { path: out.join(format!("{run_main}.run")), offset: 0 });
+    let to = match io {
+        ProgramIo::Followed => Some(LogStream::Build),
+        ProgramIo::Logged(stream) => Some(stream),
+        ProgramIo::Captured | ProgramIo::Piped | ProgramIo::Attached => None,
+    };
+    let follow = to.map(|to| Follow { path: out.join(format!("{run_main}.run")), offset: 0, to });
     let stdin = match io {
-        ProgramIo::Captured => Stdio::null(),
+        ProgramIo::Captured | ProgramIo::Logged(_) => Stdio::null(),
         ProgramIo::Piped => Stdio::piped(),
         ProgramIo::Followed | ProgramIo::Attached => Stdio::inherit(),
     };
@@ -15204,6 +15386,9 @@ fn lsp_project(
     let own = find_lake_workspace(file)
         .or_else(|| if lake_mode { find_lake_workspace(client_dir) } else { None })
         .or_else(|| std::env::current_dir().ok().filter(|dir| has_lakefile(dir)));
+    // Before any plan of it is taken, a cached one too: a failed update is an error of its own, also when it has made the
+    // manifest and the workspace can be planned.
+    if let Some(dir) = &own { lsp_update_without_manifest(dir, base, on_progress)?; }
     let alone = |own: Option<PathBuf>| Ok(own.map(|imports| LspProject { imports, plan: None, configured: true, settings: None }));
     let shown = plan_olean_search_path(None, None);
     let entries = std::env::var("LEAN_PATH").map_or(0, |path| path.split(':').count());
@@ -15214,6 +15399,7 @@ fn lsp_project(
     if entries == 0 || !of_projects && !lean_path::shadows_toolchain(&dirs, &libs, &toolchain) { return alone(own); }
     // Where a project has its modules needs no plan of them: one that doesn't concern the file can be broken.
     let mut open = |dir: &Path| {
+        lsp_update_without_manifest(dir, base, on_progress)?;
         let ws = lsp_open_workspace(dir, base)?;
         try_workspace_plan_with_progress(&ws, &[NO_TARGETS_SPEC.to_owned()], on_progress).map_err(|(e, _)| e)
     };
@@ -15243,6 +15429,14 @@ fn lsp_project(
         .map_err(|e| format!("{}\n{e}", lean_path::changed_since_built(&chosen)))?;
     let settings = own_plan.and_then(|plan| plan.external_server_settings()).map(|raw| raw.get().to_owned());
     Ok(Some(LspProject { imports: chosen, plan: Some(plan), configured: false, settings }))
+}
+
+/// [`LakeUpdate::make_manifest`] of the workspace `dir` for the language server.
+fn lsp_update_without_manifest(dir: &Path, base: &Path, on_progress: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let dir = crate::build::lean_path::real_path(dir);
+    crate::elab::lean_meta::in_run(&dir)?;
+    let prefix = try_toolchain_prefix()?;
+    LakeUpdate { dir: &dir, base, prefix: &prefix }.make_manifest(ProgramIo::Captured, on_progress).map_err(|e| e.message(&dir))
 }
 
 /// The workspace `dir` for the language server, which goes on without it when it can't be opened.
@@ -15292,6 +15486,7 @@ fn try_workspace_plan_with_progress(
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<Plan, (String, Option<crate::build::plan::WorkspaceLayout>)> {
     let leap = leap_sys::process::current_exe().map_err(|e| (e.to_string(), None))?;
+    let manifest = ws.lake_update().wait(on_progress).map_err(|e| (e, None))?;
     let resolver_path = ws.resolver_path();
     let githash = resolver_githash(&resolver_path);
     let given = resolver_given(&resolver_path, &ws.base);
@@ -15318,6 +15513,8 @@ fn try_workspace_plan_with_progress(
         } else {
             None
         };
+        // Another command's update made the manifest meanwhile, and its hooks may still run.
+        if !manifest && has_manifest(&ws.dir) { return try_workspace_plan_with_progress(ws, targets, on_progress); }
         match crate::build::plan::resolve_targets_from_catalog(&catalog, targets, &ws.kept(), &ws.dir) {
             crate::build::plan::CatalogResolve::Resolved {
                 plan,
@@ -15380,6 +15577,7 @@ fn try_workspace_plan_with_progress(
     if !program_set_cached(&ws.base, "resolver", "LakeOptions", LAKE_OPTIONS) {
         on_progress("Preparing workspace resolver (one-time)...");
     }
+    ws.lake_update().make_manifest(ProgramIo::Captured, on_progress).map_err(|e| (e.message(&ws.dir), None))?;
     let resolver = resolver(&ws.base);
     crate::build::lsp_env::lsp_phase("plan: resolver program set");
     on_progress("Resolving workspace...");
@@ -18241,7 +18439,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -18346,7 +18544,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -18435,7 +18633,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -18697,7 +18895,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -18829,7 +19027,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -18856,7 +19054,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -18905,7 +19103,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -18986,7 +19184,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -19141,7 +19339,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -19437,7 +19635,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: true,
+            by_src_owner: true, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -19555,7 +19753,7 @@ package dep
                 untraced_olean: false,
                 cli_defines: Vec::new(),
                 raw_lean: false,
-                by_src_owner,
+                by_src_owner, given_imports: false, given_module: false,
                 plugins: Vec::new(),
                 native: None,
             }],
@@ -19755,7 +19953,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -19858,7 +20056,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -20279,7 +20477,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -20472,7 +20670,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -20733,7 +20931,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -20818,7 +21016,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -20956,7 +21154,7 @@ package dep
                 untraced_olean: false,
                 cli_defines: Vec::new(),
                 raw_lean: false,
-                by_src_owner: false,
+                by_src_owner: false, given_imports: false, given_module: false,
                 plugins: Vec::new(),
                 native: None,
             }],
@@ -21195,7 +21393,7 @@ package dep
             cli_defines: Vec::new(),
             raw_lean: false,
             precompile: false,
-            by_src_owner: true,
+            by_src_owner: true, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -21331,7 +21529,7 @@ package dep
                 cli_defines: Vec::new(),
                 raw_lean: false,
                 precompile: false,
-                by_src_owner: true,
+                by_src_owner: true, given_imports: false, given_module: false,
                 plugins: Vec::new(),
                 native: None,
             }
@@ -21568,7 +21766,7 @@ package dep
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };

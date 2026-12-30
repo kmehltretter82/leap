@@ -14,7 +14,7 @@ Train a separate x86-64 profile for each Lean version. Run `bench/pgo.sh COMMIT 
 
 The build produces a gzip tarball. The publisher sets the tag in its directory name and metadata, then compresses the sorted tar stream with zstd at level 15 with a 128 MiB window. It also copies `bin/leap-unpack` out of the tar as `leap-unpack-TAG-PLATFORM`. The build records its digest in `build.json`. The installer verifies both downloads against the release's `SHA256SUMS` before running the extractor in an empty staging directory. No system zstd is needed. If the machine cannot allocate the decoder window or write the extracted files, installation stops before replacing the installed toolchain. Older releases with only a gzip tarball use system tar.
 
-To unpack manually, download the platform archive and `SHA256SUMS` from the same GitHub Release. Run these commands in an empty directory containing those files, with `TAG` and `PLATFORM` set to the release tag and platform (for example `linux-x86_64`). This uses system zstd and needs room for the uncompressed tar.
+To unpack manually, download the platform archive and `SHA256SUMS` from the same GitHub Release. Run these commands in an empty directory containing those files, with `TAG` and `PLATFORM` set to the release tag and platform (for example `linux-x86_64`). This uses system zstd and needs room for the uncompressed tar. On macOS, release binaries are ad-hoc signed rather than notarized: install with `install.sh` (`curl`), or strip the quarantine attribute (`xattr -dr com.apple.quarantine`) after unpacking a browser download.
 
 ```sh
 name=leap-$TAG-$PLATFORM

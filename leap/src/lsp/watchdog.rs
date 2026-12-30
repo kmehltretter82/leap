@@ -1253,7 +1253,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                 if let Message::Notification { ref method, ref params } = msg
                     && method == "$/leap/moduleRefs"
                 {
-                    if let Ok(payload) = serde_json::from_value::<ModuleRefsNotification>(params.clone()) {
+                    if let Ok(payload) = <ModuleRefsNotification as serde::Deserialize>::deserialize(params) {
                         wd.refs.write().unwrap().update_worker_refs(&uri, payload);
                         if wd.flush_wait_for_ileans().is_err() {
                             wd.close_all_workers();
@@ -1534,8 +1534,7 @@ pub fn run(_args: &[String], lake_mode: bool) -> i32 {
                         version,
                         is_setup_failure: true,
                         direct_imports: Vec::new(),
-                        references: Default::default(),
-                        decls: Default::default(),
+                        parts: Vec::new(),
                     });
                     let _ = wd.flush_wait_for_ileans();
                     wd.fail_pending_for_uri(&uri, ErrorCode::WorkerExited, &message);

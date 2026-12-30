@@ -4,13 +4,18 @@
 # will be once the archives under CACHES are published (serve.py), then `leap build`, and two programs that import a part of
 # Mathlib, one whose root is a `module` and one whose root is not; their logs into OUT. Fails when an archive is not taken or
 # not whole, or a build makes a module of the dependencies or refuses the snapshot, or a program does not print what it
-# should. Runs packages' code: as unprivileged.sh runs it.
+# should, or when a new project does not get from its first command, `lake update` or `leap cache get`, to a finished build. Runs
+# packages' code: as unprivileged.sh runs it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tag=$1 caches=$(realpath "$2") out=$(realpath -m "$3")
+real_path() { python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+tag=$1 caches=$(real_path "$2") out=$(real_path "$3")
 sh "$here/../../install.sh" "$tag"
 leap=$HOME/.leap/bin/leap
-mapfile -t leans < <(awk -v t="$tag" '$1 == t {print $2}' "$here/../tags.txt" | sort -V)
+leans=()
+while IFS= read -r l; do
+  [ -n "$l" ] && leans+=("$l")
+done < <(awk -v t="$tag" '$1 == t {print $2}' "$here/../tags.txt" | sort -V)
 [ "${#leans[@]}" -gt 0 ] || { echo "release/aarch64/user.sh: no Lean version for $tag in release/tags.txt" >&2; exit 1; }
 work=$(mktemp -d)
 server=
@@ -31,7 +36,9 @@ for lean in "${leans[@]}"; do
     echo "leanprover/lean4:v$lean" > lean-toolchain
     printf 'name = "first"\ndefaultTargets = ["First"]\n\n[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4"\nrev = "v%s"\n\n[[lean_lib]]\nname = "First"\n' "$lean" > lakefile.toml
     printf 'import Mathlib\n\nexample (a b : ℝ) : (a + b) ^ 2 = a ^ 2 + 2 * a * b + b ^ 2 := by ring\n' > First.lean
-    MATHLIB_NO_CACHE_ON_UPDATE=1 "$HOME/.leap/front/bin/lake" update > "$pout/update.log" 2>&1 || { cat "$pout/update.log"; exit 1; }
+    mkdir "$work/$lean/new"
+    cp lean-toolchain lakefile.toml First.lean "$work/$lean/new"
+    "$HOME/.leap/front/bin/lake" update > "$pout/update.log" 2>&1 || { cat "$pout/update.log"; exit 1; }
     time "$leap" cache get 2>&1 | tee "$pout/get.log"
     packages=$(python3 -c 'import json; print(len(json.load(open("lake-manifest.json"))["packages"]))')
     taken=$(grep -cE '^downloaded [^ ]+ \([0-9]+ modules' "$pout/get.log" || true)
@@ -52,7 +59,11 @@ for lean in "${leans[@]}"; do
         echo "release/aarch64/user.sh ($lean): building the program $program made modules of the dependencies again" >&2
         exit 1
       fi
-      timeout 60 ".lake/build/bin/$program" > "$pout/$program.out" ||
+      if command -v timeout > /dev/null 2>&1; then
+        timeout 60 ".lake/build/bin/$program" > "$pout/$program.out"
+      else
+        python3 -c 'import subprocess, sys; subprocess.run([sys.argv[1]], check=True, timeout=60)' ".lake/build/bin/$program" > "$pout/$program.out"
+      fi ||
         { echo "release/aarch64/user.sh ($lean): the program $program ended with exit $?" >&2; exit 1; }
       diff <(echo 1/2) "$pout/$program.out" ||
         { echo "release/aarch64/user.sh ($lean): the program $program does not print 1/2" >&2; exit 1; }
@@ -60,6 +71,17 @@ for lean in "${leans[@]}"; do
     # Mathlib's own cache tool works with the release too: it unpacks with the toolchain's leantar.
     "$HOME/.leap/front/bin/lake" exe cache get Mathlib.Init 2>&1 | tee "$pout/mathlib-cache.log"
     ls .lake/packages/mathlib/.lake/build/lib/lean/Mathlib/Init.olean > /dev/null
+    # The same project with `leap cache get` first: Lake resolves it, as there is no manifest, and runs its packages' update hooks.
+    # Then `lake update` of a project that has a manifest.
+    cd "$work/$lean/new"
+    time "$leap" cache get 2>&1 | tee "$pout/new-get.log"
+    time "$leap" build 2>&1 | tee "$pout/new-build.log"
+    "$HOME/.leap/front/bin/lake" update 2>&1 | tee "$pout/new-update.log"
+    time "$leap" build 2>&1 | tee "$pout/new-build-again.log"
+    if grep '^Building dependency set' "$pout/new-build.log" "$pout/new-build-again.log"; then
+      echo "release/aarch64/user.sh ($lean): the new project's build made modules of the dependencies again" >&2
+      exit 1
+    fi
     echo "release/aarch64/user.sh ($lean): $taken archives and the snapshot of their set taken, none of their modules built, also for programs"
   )
   kill "$server" 2> /dev/null || true
