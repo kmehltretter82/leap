@@ -1383,7 +1383,7 @@ structure storage.PageRecord (Self : Type _) where
   decoded_bytes : Slice Self → Result Std.Usize
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::insert::{closure}]
-    Source: 'src/storage.rs', lines 638:46-638:61 -/
+    Source: 'src/storage.rs', lines 671:46-671:61 -/
 @[reducible]
 def storage.Map.insert.closure (K : Type _) (_ : Type _) := K
 
@@ -4201,7 +4201,7 @@ structure parse.Progress where
 def check.check_typed.closure := nbe.Engine × env.Decl
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::capacity::{closure}]
-    Source: 'src/storage.rs', lines 560:43-563:13 -/
+    Source: 'src/storage.rs', lines 608:43-611:13 -/
 @[reducible]
 def storage.Map.capacity.closure (_ : Type _) (_ : Type _) := Unit
 
@@ -4887,7 +4887,7 @@ structure snapshot.thaw.Frozen where
     rustc_hash.FxBuildHasher alloc.alloc.Global))
 
 /-- [leap_kernel::storage::{leap_kernel::storage::Map<K, V>}::shared_page_bytes::{closure}]
-    Source: 'src/storage.rs', lines 510:88-510:109 -/
+    Source: 'src/storage.rs', lines 558:88-558:109 -/
 @[reducible]
 def storage.Map.shared_page_bytes.closure (_ : Type _) (_ : Type _) := Unit
 

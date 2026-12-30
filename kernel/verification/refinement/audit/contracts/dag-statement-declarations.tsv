@@ -3929,6 +3929,8 @@ Kernel.Funs	def	Kernel.storage.Map.from_mapped_hash	public
 Kernel.Funs	def	Kernel.storage.Map.get	public
 Kernel.Funs	def	Kernel.storage.Map.get_base	public
 Kernel.Funs	def	Kernel.storage.Map.get_base_loop	public
+Kernel.Funs	def	Kernel.storage.Map.get_uncached	public
+Kernel.Funs	def	Kernel.storage.Map.get_uncached_loop	public
 Kernel.Funs	def	Kernel.storage.Map.impl.len	public
 Kernel.Funs	def	Kernel.storage.Map.insert	public
 Kernel.Funs	def	Kernel.storage.Map.insert.closure.Insts.CoreOpsFunctionFnOnceTupleShared0MapUndoK.call_once	public
@@ -7880,6 +7882,8 @@ LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.st
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Base.shared_page_bytes.i4185673154	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Map.Insts.Leap_kernelStoragePageCachePair.pages_mut.i3513541095	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Map.entry.i304760557	public
+LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Map.get_uncached.i1270815559	public
+LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Map.get_uncached_loop.i1992331412	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Map.insert_if_absent.i3395234245	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Map.overlay_entry.i1981498930	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.Map.renew_pages.i1572799049	public
@@ -7934,6 +7938,7 @@ LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.st
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents_loop0.i263712278	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents_loop1.i472742493	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.page_cache.trim_residents_loop1.i792295536	public
+LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.storage.producer.Base.get_uncached.i605055842	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.synthetic.require.closure.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnostic.call_once	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.term.Universes.level	public
 LeapRefinement.Host.Generated.Bodies.L001	def	Leap.Host.Generated.Body.Kernel.term.Universes.level_allowed	public
@@ -8587,7 +8592,6 @@ LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.st
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.storage.producer.Arena.get_uncached.i1736192178	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.storage.producer.Base.get_uncached.i1588733734	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.storage.producer.Base.get_uncached.i2286835038	public
-LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.storage.producer.Base.get_uncached.i605055842	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.storage.producer.Map.get_sorted_value_uncached.i4048495468	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.storage.producer.Map.sorted_sources_uncached.i3050075409	public
 LeapRefinement.Host.Generated.Bodies.L004	def	Leap.Host.Generated.Body.Kernel.storage.producer.Map.sorted_sources_uncached_loop0.i2319118722	public

@@ -792,14 +792,14 @@ impl<'f, 'a, 'b, 'c, 's> FormatterRun<'f, 'a, 'b, 'c, 's> {
         } else {
             k
         };
-        let (_, p) = match self.fmt.ps.cached_decl(self.fmt.src, decl) {
-            Some(r) => r,
+        let p = match self.fmt.ps.cached_decl(self.fmt.src, decl) {
+            Some(p) => p,
             None => {
                 if self.fmt.cats.is_empty() {
                     self.fmt.cats = self.fmt.ps.builtin.cats.keys().copied().collect();
                 }
                 let cats = self.fmt.cats.clone();
-                self.fmt.ps.parser_of_decl(self.fmt.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {}: {e}", self.names().display(k))))?
+                self.fmt.ps.parser_of_decl(self.fmt.src, &cats, decl).map_err(|e| Fail::Error(format!("no formatter for kind {}: {e}", self.names().display(k))))?.1
             }
         };
         let pos = Self::expr_pos(self.cur());
