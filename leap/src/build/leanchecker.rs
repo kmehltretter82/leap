@@ -438,11 +438,14 @@ fn kexpr_eq(st: &Store, input: &mut Input, st_e: Expr, k_e: kt::Expr) -> bool {
                 stack.push((f1, f2));
                 stack.push((a1, a2));
             }
-            (E::Lam(_, _, t1, b1), KNode::Lam(t2, b2)) | (E::Pi(_, _, t1, b1), KNode::Pi(t2, b2)) => {
+            (E::Lam(_, _, t1, b1), KNode::Lam(t2, b2, ..)) | (E::Pi(_, _, t1, b1), KNode::Pi(t2, b2, ..)) => {
                 stack.push((t1, t2));
                 stack.push((b1, b2));
             }
-            (E::Let(_, t1, v1, b1, _), KNode::Let(t2, v2, b2)) => {
+            (E::Let(_, t1, v1, b1, nd1), KNode::Let(t2, v2, b2, _, nd2)) => {
+                if nd1 != nd2 {
+                    return false;
+                }
                 stack.push((t1, t2));
                 stack.push((v1, v2));
                 stack.push((b1, b2));

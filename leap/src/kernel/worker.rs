@@ -7417,195 +7417,6 @@ fn prescan_wire_direct(bytes: &[u8]) -> Option<PrescanInfo<'_>> {
     (r.at == bytes.len()).then_some(PrescanInfo { decl_count, first_decl_names, name_defs })
 }
 
-/// Expand a single wire name lazily into report `Part`s without allocating unrelated prefixes.
-fn wire_name_parts(defs: &[WireNameDef<'_>], mut id: usize) -> Vec<super::report::Part> {
-    use super::report::Part;
-    let mut parts = Vec::new();
-    while id != 0 {
-        match defs[id] {
-            WireNameDef::Root => break,
-            WireNameDef::Str(pre, s) => {
-                parts.push(Part::Str(s.into()));
-                id = pre;
-            }
-            WireNameDef::Num(pre, i) => {
-                parts.push(Part::Num(i));
-                id = pre;
-            }
-        }
-    }
-    parts.reverse();
-    parts
-}
-
-/// Build the structured refusal report from a validated direct wire packet before rolling back `kernel.input`,
-/// recovering binder names and kinds lazily for reachable `Lam`/`Pi`/`Let` nodes mapped into `exprs`.
-fn wire_report_of(
-    k: &leap_kernel::parse::Input,
-    bytes: &[u8],
-    name_defs: &[WireNameDef<'_>],
-    exprs: &[leap_kernel::term::Expr],
-    failed_decl_idx: Option<usize>,
-    e: &leap_kernel::error::Error,
-) -> super::report::Report {
-    enum ExprRef {
-        Leaf,
-        One(usize),
-        Two(usize, usize),
-        Binder { name: usize, info: u8, ty: usize, body: usize },
-        Let { name: usize, ty: usize, val: usize, body: usize },
-    }
-    let mut r = WireCursor { b: bytes, at: 0 };
-    let mut expr_refs: Vec<ExprRef> = Vec::with_capacity(exprs.len());
-    let mut roots: Vec<usize> = Vec::new();
-    let mut decl_idx = 0usize;
-    while r.at < bytes.len() {
-        let tag = r.byte().expect("validated by prescan_wire_direct");
-        match tag {
-            1 => { let _ = r.u().unwrap(); let _ = r.str().unwrap(); }
-            2 | 4 | 5 => { let _ = r.u().unwrap(); let _ = r.u().unwrap(); }
-            3 | 6 => { let _ = r.u().unwrap(); }
-            10 => {
-                let y = r.u().unwrap() as usize;
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::One(y)); }
-            }
-            11 => {
-                let _ = r.u32().unwrap();
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::Leaf); }
-            }
-            12 => {
-                let _ = r.skip_big().unwrap();
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::Leaf); }
-            }
-            13 => {
-                let _ = r.str().unwrap();
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::Leaf); }
-            }
-            14 => {
-                let _ = r.u().unwrap();
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::Leaf); }
-            }
-            15 => {
-                let _ = r.u().unwrap();
-                for _ in 0..r.u().unwrap() { let _ = r.u().unwrap(); }
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::Leaf); }
-            }
-            16 => {
-                let f = r.u().unwrap() as usize;
-                let a = r.u().unwrap() as usize;
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::Two(f, a)); }
-            }
-            17 | 18 => {
-                let x = r.u().unwrap() as usize;
-                let ty = r.u().unwrap() as usize;
-                let body = r.u().unwrap() as usize;
-                let bi = r.byte().unwrap();
-                let info = match bi { 0 => 0, 1 => 1, 2 => 2, _ => 3 };
-                if expr_refs.len() < exprs.len() {
-                    expr_refs.push(ExprRef::Binder { name: x, info, ty, body });
-                }
-            }
-            19 => {
-                let x = r.u().unwrap() as usize;
-                let ty = r.u().unwrap() as usize;
-                let val = r.u().unwrap() as usize;
-                let body = r.u().unwrap() as usize;
-                let _ = r.bool().unwrap();
-                if expr_refs.len() < exprs.len() {
-                    expr_refs.push(ExprRef::Let { name: x, ty, val, body });
-                }
-            }
-            20 => {
-                let _ = r.u().unwrap();
-                let _ = r.projection_index().unwrap();
-                let y = r.u().unwrap() as usize;
-                if expr_refs.len() < exprs.len() { expr_refs.push(ExprRef::One(y)); }
-            }
-            tag @ 30..=34 => {
-                let _ = r.u().unwrap();
-                for _ in 0..r.u().unwrap() { let _ = r.u().unwrap(); }
-                let ty = r.u().unwrap() as usize;
-                let val = match tag {
-                    30 => { let _ = r.bool().unwrap(); None }
-                    31 => {
-                        let v = r.u().unwrap() as usize;
-                        if !matches!(r.byte().unwrap(), 0 | 1) { let _ = r.u32().unwrap(); }
-                        let _ = r.byte().unwrap();
-                        for _ in 0..r.u().unwrap() { let _ = r.u().unwrap(); }
-                        Some(v)
-                    }
-                    32 => {
-                        let v = r.u().unwrap() as usize;
-                        for _ in 0..r.u().unwrap() { let _ = r.u().unwrap(); }
-                        let _ = r.bool().unwrap();
-                        Some(v)
-                    }
-                    33 => {
-                        let v = r.u().unwrap() as usize;
-                        for _ in 0..r.u().unwrap() { let _ = r.u().unwrap(); }
-                        Some(v)
-                    }
-                    34 => { let _ = r.byte().unwrap(); None }
-                    _ => unreachable!(),
-                };
-                if failed_decl_idx.is_none_or(|limit| decl_idx <= limit) {
-                    roots.push(ty);
-                    if let Some(v) = val { roots.push(v); }
-                }
-                decl_idx += 1;
-                if failed_decl_idx.is_some_and(|limit| decl_idx > limit) {
-                    break;
-                }
-            }
-            _ => unreachable!("validated by prescan_wire_direct"),
-        }
-    }
-    let mut reachable = vec![false; expr_refs.len()];
-    for root in roots {
-        if root < reachable.len() {
-            reachable[root] = true;
-        }
-    }
-    // Wire expressions are strictly topological (child index < parent index), so one reverse pass marks reachability.
-    for i in (0..expr_refs.len()).rev() {
-        if !reachable[i] {
-            continue;
-        }
-        match expr_refs[i] {
-            ExprRef::Leaf => {}
-            ExprRef::One(a) => reachable[a] = true,
-            ExprRef::Two(a, b) | ExprRef::Binder { ty: a, body: b, .. } => {
-                reachable[a] = true;
-                reachable[b] = true;
-            }
-            ExprRef::Let { ty, val, body, .. } => {
-                reachable[ty] = true;
-                reachable[val] = true;
-                reachable[body] = true;
-            }
-        }
-    }
-    let mut binders_map: FxHashMap<leap_kernel::term::Expr, (usize, u8)> = FxHashMap::default();
-    for (i, er) in expr_refs.iter().enumerate() {
-        if !reachable[i] {
-            continue;
-        }
-        match *er {
-            ExprRef::Binder { name, info, .. } => {
-                binders_map.entry(exprs[i]).or_insert((name, info));
-            }
-            ExprRef::Let { name, .. } => {
-                binders_map.entry(exprs[i]).or_insert((name, 0));
-            }
-            _ => {}
-        }
-    }
-    let binders = |h: leap_kernel::term::Expr| {
-        binders_map.get(&h).map(|&(nid, info)| (wire_name_parts(name_defs, nid), info))
-    };
-    super::report::of_error(k, e, &binders)
-}
-
 /// Decode transport wire bytes straight into `kernel.input` and check batches of non-mutual declarations
 /// (safe definitions, theorems, axioms, opaques, and quotients) without round-tripping through `Store::Exprs`
 /// and `ToKernel`. Runs a zero-mutation pre-scan first so ineligible or malformed packets fall back to `Store`
@@ -7718,26 +7529,26 @@ fn try_check_wire_direct(
                         exprs.push(k.node(Node::App(f, a)));
                     }
                     17 => {
-                        let _x = r.u().unwrap();
+                        let x = intern_wire_name(k, &name_defs, &mut names, r.u().unwrap() as usize);
                         let t = exprs[r.u().unwrap() as usize];
                         let b = exprs[r.u().unwrap() as usize];
-                        let _bi = r.byte().unwrap();
-                        exprs.push(k.node(Node::Lam(t, b)));
+                        let bi = match r.byte().unwrap() { 0 => 0, 1 => 1, 2 => 2, _ => 3 };
+                        exprs.push(k.node(Node::Lam(t, b, x, bi)));
                     }
                     18 => {
-                        let _x = r.u().unwrap();
+                        let x = intern_wire_name(k, &name_defs, &mut names, r.u().unwrap() as usize);
                         let t = exprs[r.u().unwrap() as usize];
                         let b = exprs[r.u().unwrap() as usize];
-                        let _bi = r.byte().unwrap();
-                        exprs.push(k.node(Node::Pi(t, b)));
+                        let bi = match r.byte().unwrap() { 0 => 0, 1 => 1, 2 => 2, _ => 3 };
+                        exprs.push(k.node(Node::Pi(t, b, x, bi)));
                     }
                     19 => {
-                        let _x = r.u().unwrap();
+                        let x = intern_wire_name(k, &name_defs, &mut names, r.u().unwrap() as usize);
                         let t = exprs[r.u().unwrap() as usize];
                         let v = exprs[r.u().unwrap() as usize];
                         let b = exprs[r.u().unwrap() as usize];
-                        let _nd = r.bool().unwrap();
-                        exprs.push(k.node(Node::Let(t, v, b)));
+                        let nd = r.bool().unwrap();
+                        exprs.push(k.node(Node::Let(t, v, b, x, nd)));
                     }
                     20 => {
                         let raw = intern_wire_name(k, &name_defs, &mut names, r.u().unwrap() as usize);
@@ -7813,7 +7624,7 @@ fn try_check_wire_direct(
                 kernel.invalidate_handles();
                 return Err(kernel.to.input_error(e));
             }
-            let report = wire_report_of(&kernel.input, bytes, &name_defs, &exprs, decl_failure.map(|(_, idx)| idx), &e);
+            let report = super::report::of_error(&kernel.input, &e);
             let message = match decl_failure {
                 Some((id, _)) => format!("{}: {e}", wire_name_display(&name_defs, id)),
                 None => e.to_string(),
@@ -13677,7 +13488,7 @@ mod tests {
             u_direct_report.names[binder.name.unwrap() as usize]
         );
 
-        // 3. Two reachable binders sharing one kernel `Pi(Prop, Prop)` node: direct path picks the first on the wire.
+        // 3. Two reachable binders with distinct names and infos keep their own annotated kernel nodes.
         let pi_first = st.pi(x, crate::expr::BI::Implicit, prop, prop);
         let pi_second = st.pi(y, crate::expr::BI::Default, prop, prop);
         let shared_ty = st.pi(x, crate::expr::BI::Default, pi_first, pi_second);
@@ -13701,8 +13512,9 @@ mod tests {
         let (Term::Pi(b_dom, _, _), Term::Pi(b_body, _, _)) = (shared_report.terms[dom as usize].clone(), shared_report.terms[body as usize].clone()) else {
             panic!("expected inner Pis");
         };
-        assert_eq!(b_dom.info, 1, "first reachable wire binder has implicit info 1");
-        assert_eq!(b_body.info, 1, "shared kernel node uses first reachable wire binder info 1");
-        assert!(matches!(shared_report.names[b_body.name.unwrap() as usize].as_slice(), [Part::Str(s)] if s == "x"));
+        assert_eq!(b_dom.info, 1, "domain binder keeps implicit info 1");
+        assert!(matches!(shared_report.names[b_dom.name.unwrap() as usize].as_slice(), [Part::Str(s)] if s == "x"));
+        assert_eq!(b_body.info, 0, "body binder keeps default info 0");
+        assert!(matches!(shared_report.names[b_body.name.unwrap() as usize].as_slice(), [Part::Str(s)] if s == "y"));
     }
 }

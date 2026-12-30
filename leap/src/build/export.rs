@@ -824,15 +824,16 @@ mod tests {
             let c = axiom(&mut st, n, ty);
             super::super::const_section::write(&st, &[&c], &KernelEnv::new(Vec::new()))
         };
-        let (a, b) = (section("X", "a", false), section("Y", "b", true));
+        let (a, b) = (section("X", "a", false), section("Y", "a", true));
         let sources = [&a, &b].map(|bytes| Source::new(ConstSection::parse(bytes).unwrap())).into();
         let env = Env::new(sources, &["A".to_owned(), "B".to_owned()]).unwrap();
         let mut out = Vec::new();
         super::export(env, Some(&["X".to_owned(), "Y".to_owned()]), Options::default(), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
-        for part in ["\"forallE\"", "\"natVal\":\"7\"", "\"app\""] { assert_eq!(text.matches(part).count(), 1, "{part}: {text}"); }
+        for part in ["\"forallE\"", "\"natVal\":\"7\"", "\"app\"", "\"str\":\"a\""] {
+            assert_eq!(text.matches(part).count(), 1, "{part}: {text}");
+        }
         assert_eq!(text.matches("\"axiom\"").count(), 2);
-        assert!(!text.contains("\"str\":\"b\""), "the second binder name is never written");
     }
 
     #[test]

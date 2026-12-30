@@ -44,7 +44,7 @@ pub const FORMAT: [(&str, &str); 6] = [
     ("constants", "6b2a31c29f9dcf8a450ac95f5e9363e9b2341c88d92b1248f56d5c940dc99968"),
     ("records", "c5bbd43c92d5b90603275ead7d0da0c92c7c900e7c28e3147984fca24d47e837"),
     ("module", "ef773ea0d975e4f35e3d6f1e4966c662c4589a7a18b37389994b9e0d5d015f7e"),
-    ("kernel", "50cea3a0099275b7f31046bf6087cff60acd6b326af79143419a07fae8b1e09e"),
+    ("kernel", "bc627a049a9877a517c39d42030fc8aaafc107f49bd5b6b4acbfdb4e75e18f0f"),
 ];
 
 /// The digest of the artifacts' format: the Lean version the stack implements, the container's version and [`FORMAT`].
@@ -62,7 +62,7 @@ fn format_digest() -> blake3::Hash {
 
 /// `bench/artifact-format.py` reads this digest to compare revisions without running BLAKE3.
 /// A test checks it against [`format_digest`].
-pub const FORMAT_DIGEST: &str = "b47339ff3ef8c342c1d112b5a85dc1452aa9abdd8c95b6afd329bd88a646aa3e";
+pub const FORMAT_DIGEST: &str = "ee66553518a295a8feff997d8224b00596f26186a82b467fdb530622159ba569";
 
 /// Derive the toolchain identity for a format digest on `(os, arch)`.
 fn toolchain_for(digest: &Hash, os: &str, arch: &str) -> Hash {

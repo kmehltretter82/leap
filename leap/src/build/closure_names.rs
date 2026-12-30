@@ -22,7 +22,7 @@ use std::path::Path;
 /// What a reference to the section's own rows has in place of a slot.
 const SELF: u32 = u32::MAX;
 const SECTION_MAGIC: &[u8] = b"leap-kernel-section";
-const SECTION_VERSION: u32 = 4;
+const SECTION_VERSION: u32 = 5;
 
 type Read<T> = Result<T, String>;
 
@@ -165,8 +165,9 @@ fn skip_term(r: &mut Reader<'_>) -> Read<()> {
         0 => { r.u32()?; }
         1 => { r.row()?; }
         2 => { r.row()?; let n = r.count(8)?; r.bytes(8 * n)?; }
-        3..=5 => { r.bytes(16)?; }
-        6 => { r.bytes(24)?; }
+        3 => { r.bytes(16)?; }
+        4 | 5 => { r.bytes(25)?; }
+        6 => { r.bytes(33)?; }
         7 => { r.bytes(20)?; }
         8 => { let n = r.count(4)?; r.bytes(4 * n)?; }
         9 | 10 => { r.blob()?; }
@@ -205,7 +206,17 @@ fn statements(head: Head<'_>, name: impl Fn(u32, u32) -> Read<u128>, wanted: &Fx
                     inner[0] = r.own()? as u32;
                 }
             }
-            3..=6 => for child in &mut inner[..if tag == 6 { 3 } else { 2 }] { *child = r.own()? as u32; },
+            3 => for child in &mut inner[..2] { *child = r.own()? as u32; },
+            4 | 5 => {
+                for child in &mut inner[..2] { *child = r.own()? as u32; }
+                r.row()?;
+                r.byte()?;
+            }
+            6 => {
+                for child in &mut inner[..3] { *child = r.own()? as u32; }
+                r.row()?;
+                bytes.push(r.byte()?);
+            }
             8 => { let n = r.count(4)?; bytes.extend(r.bytes(4 * n)?); }
             9 | 10 => bytes.extend(r.blob()?),
             _ => return Err("a kernel section's term of an unknown kind".into()),
@@ -596,11 +607,11 @@ mod tests {
         axiom(k, "Q", prop);
         let p = constant(k, "P");
         axiom(k, "h", p);
-        let family = k.node(Node::Pi(p, prop));
+        let family = k.node(Node::pi(p, prop));
         axiom(k, "F", family);
         let (family, x) = (constant(k, "F"), k.node(Node::Bound(0)));
         let at_x = k.node(Node::App(family, x));
-        let all = k.node(Node::Pi(p, at_x));
+        let all = k.node(Node::pi(p, at_x));
         axiom(k, "f", all);
     }
 

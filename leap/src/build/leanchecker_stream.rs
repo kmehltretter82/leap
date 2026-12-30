@@ -110,7 +110,7 @@ enum ModExpr {
     App(u32, u32),
     Lam(u32, u32),
     Pi(u32, u32),
-    Let(u32, u32, u32),
+    Let(u32, u32, u32, bool),
     Nat(u64),
     BigNat(Box<BigUint>),
     Str(Box<str>),
@@ -681,7 +681,7 @@ fn decode_oleap_mod_direct(
                 })?;
                 arena.push_expr(ModExpr::Pi(ti, bi))
             }
-            E::Let(_, t, v, b, _) => {
+            E::Let(_, t, v, b, nd) => {
                 let ti = *expr_map.get(t.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
                     format!("{module}: Let type {} out of range at node {i}", t.0)
                 })?;
@@ -691,7 +691,7 @@ fn decode_oleap_mod_direct(
                 let bi = *expr_map.get(b.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
                     format!("{module}: Let body {} out of range at node {i}", b.0)
                 })?;
-                arena.push_expr(ModExpr::Let(ti, vi, bi))
+                arena.push_expr(ModExpr::Let(ti, vi, bi, nd))
             }
             E::Nat(k) => arena.push_expr(ModExpr::Nat(k)),
             E::BigNat(bi) => arena.push_expr(ModExpr::BigNat(Box::new(sec.raw_bignat(bi)?))),
@@ -1047,7 +1047,8 @@ impl<'a, 'b, 'o> ModOleanDecoder<'a, 'b, 'o> {
                     let ty = self.expr_memo[&ty_obj.addr];
                     let v = self.expr_memo[&v_obj.addr];
                     let b = self.expr_memo[&b_obj.addr];
-                    self.arena.push_expr(ModExpr::Let(ty, v, b))
+                    let nondep = self.img.scalar_u8(o, 8) != 0;
+                    self.arena.push_expr(ModExpr::Let(ty, v, b, nondep))
                 }
                 9 => {
                     self.img.check_ctor(o, 9, 1, 24, "Lean.Expr.lit")?;
@@ -1267,7 +1268,7 @@ fn mod_expr_eq(arena: &ModArena, a: u32, b: u32) -> bool {
                 stack.push((*f1, *f2));
                 stack.push((*a1, *a2));
             }
-            (ModExpr::Let(t1, v1, b1), ModExpr::Let(t2, v2, b2)) => {
+            (ModExpr::Let(t1, v1, b1, nd1), ModExpr::Let(t2, v2, b2, nd2)) if nd1 == nd2 => {
                 stack.push((*t1, *t2));
                 stack.push((*v1, *v2));
                 stack.push((*b1, *b2));
@@ -1956,11 +1957,12 @@ impl<W: Write> WireWriter<W> {
                     self.u32(*t)?;
                     self.u32(*b)?;
                 }
-                ModExpr::Let(t, v, b) => {
+                ModExpr::Let(t, v, b, nd) => {
                     self.u8(6)?;
                     self.u32(*t)?;
                     self.u32(*v)?;
                     self.u32(*b)?;
+                    self.u8(u8::from(*nd))?;
                 }
                 ModExpr::Nat(k) => {
                     self.u8(7)?;
@@ -2649,10 +2651,11 @@ impl<'a> OleapSubsetDecoder<'a> {
                 E::App(f, a) => self.arena.push_expr(ModExpr::App(self.expr_map[&f.0], self.expr_map[&a.0])),
                 E::Lam(_, _, t, b) => self.arena.push_expr(ModExpr::Lam(self.expr_map[&t.0], self.expr_map[&b.0])),
                 E::Pi(_, _, t, b) => self.arena.push_expr(ModExpr::Pi(self.expr_map[&t.0], self.expr_map[&b.0])),
-                E::Let(_, t, v, b, _) => self.arena.push_expr(ModExpr::Let(
+                E::Let(_, t, v, b, nd) => self.arena.push_expr(ModExpr::Let(
                     self.expr_map[&t.0],
                     self.expr_map[&v.0],
                     self.expr_map[&b.0],
+                    nd,
                 )),
                 E::Nat(k) => self.arena.push_expr(ModExpr::Nat(k)),
                 E::BigNat(bi) => self.arena.push_expr(ModExpr::BigNat(Box::new(self.sec.raw_bignat(bi)?))),
@@ -3258,7 +3261,7 @@ fn collect_mod_refs(dm: &DecodedMod, include_own_names: bool, out: &mut Vec<Name
                 stack.push(*f);
                 stack.push(*a);
             }
-            ModExpr::Let(t, v, b) => {
+            ModExpr::Let(t, v, b, _) => {
                 stack.push(*t);
                 stack.push(*v);
                 stack.push(*b);
@@ -4004,10 +4007,11 @@ impl<R: Read> WireReader<R> {
                                 let t = self.u32()?;
                                 let v = self.u32()?;
                                 let b = self.u32()?;
+                                let nd = self.u8()? != 0;
                                 if (t as usize) >= cur_idx || (v as usize) >= cur_idx || (b as usize) >= cur_idx {
                                     return Err("decoder stream Let child out of topological range".into());
                                 }
-                                ModExpr::Let(t, v, b)
+                                ModExpr::Let(t, v, b, nd)
                             }
                             7 => ModExpr::Nat(self.u64()?),
                             8 => ModExpr::BigNat(Box::new(BigUint::from_bytes_le(&self.bytes()?))),
@@ -4208,7 +4212,7 @@ fn compute_pipe_used_consts(
             ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
                 interesting[*f as usize] || interesting[*a as usize]
             }
-            ModExpr::Let(t, v, b) => {
+            ModExpr::Let(t, v, b, _) => {
                 interesting[*t as usize] || interesting[*v as usize] || interesting[*b as usize]
             }
             ModExpr::Proj(s, _, inner) => interesting[*inner as usize] || is_interesting_name(*s),
@@ -4272,7 +4276,7 @@ fn compute_pipe_used_consts(
                         stack.push(*a);
                     }
                 }
-                ModExpr::Let(t, v, b) => {
+                ModExpr::Let(t, v, b, _) => {
                     if interesting[*t as usize] {
                         stack.push(*t);
                     }
@@ -4396,7 +4400,7 @@ impl<'a> PipeTranslator<'a> {
                         }
                         continue;
                     }
-                    ModExpr::Let(t, v, b) => {
+                    ModExpr::Let(t, v, b, _) => {
                         self.stack.push((id, true));
                         if self.k_exprs[*b as usize] == u32::MAX {
                             self.stack.push((*b, false));
@@ -4439,10 +4443,10 @@ impl<'a> PipeTranslator<'a> {
                     }
                 }
                 ModExpr::App(f, a) => KNode::App(self.k_exprs[*f as usize], self.k_exprs[*a as usize]),
-                ModExpr::Lam(t, b) => KNode::Lam(self.k_exprs[*t as usize], self.k_exprs[*b as usize]),
-                ModExpr::Pi(t, b) => KNode::Pi(self.k_exprs[*t as usize], self.k_exprs[*b as usize]),
-                ModExpr::Let(t, v, b) => {
-                    KNode::Let(self.k_exprs[*t as usize], self.k_exprs[*v as usize], self.k_exprs[*b as usize])
+                ModExpr::Lam(t, b) => KNode::lam(self.k_exprs[*t as usize], self.k_exprs[*b as usize]),
+                ModExpr::Pi(t, b) => KNode::pi(self.k_exprs[*t as usize], self.k_exprs[*b as usize]),
+                ModExpr::Let(t, v, b, nd) => {
+                    KNode::Let(self.k_exprs[*t as usize], self.k_exprs[*v as usize], self.k_exprs[*b as usize], 0, *nd)
                 }
                 ModExpr::Nat(n) => {
                     if let Some(cached_nat) = self.small_nats.get(*n as usize) {
@@ -4515,12 +4519,12 @@ fn kexpr_eq_in(input: &mut Input, a: kt::Expr, b: kt::Expr) -> bool {
                     && u1.len() == u2.len()
                     && u1.iter().zip(u2.iter()).all(|(&l1, &l2)| klevel_eq_in(input, l1, l2)) => {}
             (KNode::App(f1, a1), KNode::App(f2, a2))
-            | (KNode::Lam(f1, a1), KNode::Lam(f2, a2))
-            | (KNode::Pi(f1, a1), KNode::Pi(f2, a2)) => {
+            | (KNode::Lam(f1, a1, ..), KNode::Lam(f2, a2, ..))
+            | (KNode::Pi(f1, a1, ..), KNode::Pi(f2, a2, ..)) => {
                 stack.push((f1, f2));
                 stack.push((a1, a2));
             }
-            (KNode::Let(t1, v1, b1), KNode::Let(t2, v2, b2)) => {
+            (KNode::Let(t1, v1, b1, _, nd1), KNode::Let(t2, v2, b2, _, nd2)) if nd1 == nd2 => {
                 stack.push((t1, t2));
                 stack.push((v1, v2));
                 stack.push((b1, b2));
@@ -4583,24 +4587,24 @@ fn declare_canonical_quotient_k(input: &mut Input) -> Result<(), String> {
     let eq_v = input.node(KNode::Const(eq_n, kt::universe_args(&[lv])));
 
     let rel_ty_a0 = {
-        let inner = input.node(KNode::Pi(b1, prop));
-        input.node(KNode::Pi(b0, inner))
+        let inner = input.node(KNode::pi(b1, prop));
+        input.node(KNode::pi(b0, inner))
     };
     let quot_ty = {
-        let p1 = input.node(KNode::Pi(rel_ty_a0, sort_u));
-        input.node(KNode::Pi(sort_u, p1))
+        let p1 = input.node(KNode::pi(rel_ty_a0, sort_u));
+        input.node(KNode::pi(sort_u, p1))
     };
     let quot_mk_ty = {
         let q_a_r = {
             let qa = input.node(KNode::App(quot_u, b2));
             input.node(KNode::App(qa, b1))
         };
-        let p2 = input.node(KNode::Pi(b1, q_a_r));
-        let p1 = input.node(KNode::Pi(rel_ty_a0, p2));
-        input.node(KNode::Pi(sort_u, p1))
+        let p2 = input.node(KNode::pi(b1, q_a_r));
+        let p1 = input.node(KNode::pi(rel_ty_a0, p2));
+        input.node(KNode::pi(sort_u, p1))
     };
     let quot_lift_ty = {
-        let f_ty = input.node(KNode::Pi(b2, b1));
+        let f_ty = input.node(KNode::pi(b2, b1));
         let f_a = input.node(KNode::App(b3, b2));
         let f_b = input.node(KNode::App(b3, b1));
         let eq_fa_fb = {
@@ -4612,43 +4616,43 @@ fn declare_canonical_quotient_k(input: &mut Input) -> Result<(), String> {
             let ra = input.node(KNode::App(b4, b1));
             input.node(KNode::App(ra, b0))
         };
-        let h_body = input.node(KNode::Pi(r_a_b, eq_fa_fb));
-        let h_b = input.node(KNode::Pi(b4, h_body));
-        let h_ty = input.node(KNode::Pi(b3, h_b));
+        let h_body = input.node(KNode::pi(r_a_b, eq_fa_fb));
+        let h_b = input.node(KNode::pi(b4, h_body));
+        let h_ty = input.node(KNode::pi(b3, h_b));
         let q_a_r = {
             let qa = input.node(KNode::App(quot_u, b4));
             input.node(KNode::App(qa, b3))
         };
-        let res = input.node(KNode::Pi(q_a_r, b3));
-        let p4 = input.node(KNode::Pi(h_ty, res));
-        let p3 = input.node(KNode::Pi(f_ty, p4));
-        let p2 = input.node(KNode::Pi(sort_v, p3));
-        let p1 = input.node(KNode::Pi(rel_ty_a0, p2));
-        input.node(KNode::Pi(sort_u, p1))
+        let res = input.node(KNode::pi(q_a_r, b3));
+        let p4 = input.node(KNode::pi(h_ty, res));
+        let p3 = input.node(KNode::pi(f_ty, p4));
+        let p2 = input.node(KNode::pi(sort_v, p3));
+        let p1 = input.node(KNode::pi(rel_ty_a0, p2));
+        input.node(KNode::pi(sort_u, p1))
     };
     let quot_ind_ty = {
         let q_a_r_2 = {
             let qa = input.node(KNode::App(quot_u, b1));
             input.node(KNode::App(qa, b0))
         };
-        let beta_ty = input.node(KNode::Pi(q_a_r_2, prop));
+        let beta_ty = input.node(KNode::pi(q_a_r_2, prop));
         let mk_a = {
             let m1 = input.node(KNode::App(quot_mk_u, b3));
             let m2 = input.node(KNode::App(m1, b2));
             input.node(KNode::App(m2, b0))
         };
         let b_mk_a = input.node(KNode::App(b1, mk_a));
-        let h_ty = input.node(KNode::Pi(b2, b_mk_a));
+        let h_ty = input.node(KNode::pi(b2, b_mk_a));
         let q_a_r_4 = {
             let qa = input.node(KNode::App(quot_u, b3));
             input.node(KNode::App(qa, b2))
         };
         let b_q = input.node(KNode::App(b2, b0));
-        let res = input.node(KNode::Pi(q_a_r_4, b_q));
-        let p3 = input.node(KNode::Pi(h_ty, res));
-        let p2 = input.node(KNode::Pi(beta_ty, p3));
-        let p1 = input.node(KNode::Pi(rel_ty_a0, p2));
-        input.node(KNode::Pi(sort_u, p1))
+        let res = input.node(KNode::pi(q_a_r_4, b_q));
+        let p3 = input.node(KNode::pi(h_ty, res));
+        let p2 = input.node(KNode::pi(beta_ty, p3));
+        let p1 = input.node(KNode::pi(rel_ty_a0, p2));
+        input.node(KNode::pi(sort_u, p1))
     };
 
     for (name, params, ty, kind) in [
@@ -6189,7 +6193,7 @@ fn record_module_used_axioms(
             ModExpr::App(f, a) | ModExpr::Lam(f, a) | ModExpr::Pi(f, a) => {
                 has_ax[*f as usize] || has_ax[*a as usize]
             }
-            ModExpr::Let(t, v, b) => {
+            ModExpr::Let(t, v, b, _) => {
                 has_ax[*t as usize] || has_ax[*v as usize] || has_ax[*b as usize]
             }
             ModExpr::Proj(_, _, inner) => has_ax[*inner as usize],
@@ -6274,7 +6278,7 @@ fn record_module_used_axioms(
                         stack.push(*a);
                     }
                 }
-                ModExpr::Let(t, v, b) => {
+                ModExpr::Let(t, v, b, _) => {
                     if has_ax[*t as usize] {
                         stack.push(*t);
                     }
