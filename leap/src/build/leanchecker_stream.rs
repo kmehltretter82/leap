@@ -114,6 +114,7 @@ enum ModExpr {
     Nat(u64),
     BigNat(Box<BigUint>),
     Str(Box<str>),
+    ByteArray(Box<[u8]>),
     Proj(u32, u32, u32), // (struct name_id, field idx, inner expr_id)
 }
 
@@ -695,6 +696,7 @@ fn decode_oleap_mod_direct(
             E::Nat(k) => arena.push_expr(ModExpr::Nat(k)),
             E::BigNat(bi) => arena.push_expr(ModExpr::BigNat(Box::new(sec.raw_bignat(bi)?))),
             E::Str(si) => arena.push_expr(ModExpr::Str(sec.raw_str_lit(si)?.into())),
+            E::ByteArray(bi) => arena.push_expr(ModExpr::ByteArray(sec.raw_byte_array_lit(bi)?.into())),
             E::MData(_, inner) => {
                 *expr_map.get(inner.0 as usize).filter(|&&v| v != u32::MAX).ok_or_else(|| {
                     format!("{module}: MData child {} out of range at node {i}", inner.0)
@@ -1063,6 +1065,10 @@ impl<'a, 'b, 'o> ModOleanDecoder<'a, 'b, 'o> {
                         self.img.check_ctor(lit, 1, 1, 16, "Lean.Literal.strVal")?;
                         let s = self.img.string_str(self.img.field(lit, 0)?)?;
                         self.arena.push_expr(ModExpr::Str(s.into()))
+                    } else if lit.tag == 2 {
+                        self.img.check_ctor(lit, 2, 1, 16, "Lean.Literal.byteArrayVal")?;
+                        let bs = self.img.byte_array_bytes(self.img.field(lit, 0)?)?;
+                        self.arena.push_expr(ModExpr::ByteArray(bs.into()))
                     } else {
                         return Err(format!("unexpected Literal tag {} in .olean", lit.tag));
                     }
@@ -1271,6 +1277,7 @@ fn mod_expr_eq(arena: &ModArena, a: u32, b: u32) -> bool {
             (ModExpr::Nat(n1), ModExpr::BigNat(n2)) if &BigUint::from(*n1) == n2.as_ref() => {}
             (ModExpr::BigNat(n1), ModExpr::Nat(n2)) if n1.as_ref() == &BigUint::from(*n2) => {}
             (ModExpr::Str(s1), ModExpr::Str(s2)) if s1 == s2 => {}
+            (ModExpr::ByteArray(b1), ModExpr::ByteArray(b2)) if b1 == b2 => {}
             (ModExpr::Proj(s1, i1, e1), ModExpr::Proj(s2, i2, e2)) if s1 == s2 && i1 == i2 => {
                 stack.push((*e1, *e2));
             }
@@ -1967,6 +1974,10 @@ impl<W: Write> WireWriter<W> {
                     self.u8(9)?;
                     self.str(s)?;
                 }
+                ModExpr::ByteArray(bs) => {
+                    self.u8(11)?;
+                    self.bytes(bs)?;
+                }
                 ModExpr::Proj(s, idx, inner) => {
                     self.u8(10)?;
                     self.u32(name_map[*s as usize])?;
@@ -2646,6 +2657,7 @@ impl<'a> OleapSubsetDecoder<'a> {
                 E::Nat(k) => self.arena.push_expr(ModExpr::Nat(k)),
                 E::BigNat(bi) => self.arena.push_expr(ModExpr::BigNat(Box::new(self.sec.raw_bignat(bi)?))),
                 E::Str(si) => self.arena.push_expr(ModExpr::Str(self.sec.raw_str_lit(si)?.into())),
+                E::ByteArray(bi) => self.arena.push_expr(ModExpr::ByteArray(self.sec.raw_byte_array_lit(bi)?.into())),
                 E::MData(_, inner) => self.expr_map[&inner.0],
                 E::Proj(s, idx, inner) => {
                     let ms = self.name(s.0)?;
@@ -4000,6 +4012,7 @@ impl<R: Read> WireReader<R> {
                             7 => ModExpr::Nat(self.u64()?),
                             8 => ModExpr::BigNat(Box::new(BigUint::from_bytes_le(&self.bytes()?))),
                             9 => ModExpr::Str(self.str()?.into()),
+                            11 => ModExpr::ByteArray(self.bytes()?.into_boxed_slice()),
                             10 => {
                                 let s = self.u32()?;
                                 let idx = self.u32()?;
@@ -4440,6 +4453,7 @@ impl<'a> PipeTranslator<'a> {
                 }
                 ModExpr::BigNat(b) => KNode::Nat(Arc::new((**b).clone())),
                 ModExpr::Str(s) => KNode::Str(Arc::new(s.to_string())),
+                ModExpr::ByteArray(bs) => KNode::ByteArray(Arc::new(bs.to_vec())),
                 ModExpr::Proj(s, i, inner) => {
                     let raw_kn = self.k_names[*s as usize];
                     let kn = if self.in_view { input.visible_constant(raw_kn) } else { raw_kn };
@@ -4513,6 +4527,7 @@ fn kexpr_eq_in(input: &mut Input, a: kt::Expr, b: kt::Expr) -> bool {
             }
             (KNode::Nat(n1), KNode::Nat(n2)) if n1 == n2 => {}
             (KNode::Str(s1), KNode::Str(s2)) if s1 == s2 => {}
+            (KNode::ByteArray(b1), KNode::ByteArray(b2)) if b1 == b2 => {}
             (KNode::Proj(s1, i1, e1), KNode::Proj(s2, i2, e2))
                 if kname_eq_in(input, s1, s2) && i1 == i2 =>
             {

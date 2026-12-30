@@ -477,6 +477,26 @@ impl<'a> SafeOlean<'a> {
         Ok(BigUint::from_bytes_le(&p.bytes()[o.off + 24..o.off + 24 + len]))
     }
 
+    pub(super) fn byte_array_bytes(&self, val: Val) -> Result<&[u8], String> {
+        let Val::Heap(o) = val else {
+            return Err("expected olean ByteArray, got scalar".into());
+        };
+        if o.tag != SCALAR_ARRAY_TAG || o.objs != 1 {
+            return Err(format!("expected ByteArray scalar array (tag {SCALAR_ARRAY_TAG}, elem 1), got tag {} elem {}", o.tag, o.objs));
+        }
+        let p = &self.parts[o.part];
+        let rest = p.data_end - o.off;
+        if rest < 24 {
+            return Err("truncated olean ByteArray".into());
+        }
+        let len = read_u64(p.bytes(), o.off + 8) as usize;
+        let cap = read_u64(p.bytes(), o.off + 16) as usize;
+        if len > cap || cap.checked_add(24).is_none_or(|s| s > rest) {
+            return Err(format!("invalid olean ByteArray len={len} cap={cap}"));
+        }
+        Ok(&p.bytes()[o.off + 24..o.off + 24 + len])
+    }
+
     /// Read `(is_module, imports_array_obj)` from `ModuleData` root of `part_idx`.
     pub(super) fn module_header(&self, part_idx: usize) -> Result<(bool, ObjRef), String> {
         let root = self.root(part_idx)?;

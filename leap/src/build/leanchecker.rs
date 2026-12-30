@@ -468,6 +468,11 @@ fn kexpr_eq(st: &Store, input: &mut Input, st_e: Expr, k_e: kt::Expr) -> bool {
                     return false;
                 }
             }
+            (E::ByteArray(i1), KNode::ByteArray(b2)) => {
+                if st.ex.byte_arrays[i1 as usize].as_ref() != b2.as_slice() {
+                    return false;
+                }
+            }
             _ => return false,
         }
     }

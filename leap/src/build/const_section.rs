@@ -1131,6 +1131,24 @@ impl<'a> ConstSection<'a> {
         std::str::from_utf8(&self.bytes[lo..hi]).map_err(|e| format!("constants section: invalid UTF-8 literal: {e}"))
     }
 
+    pub(crate) fn raw_byte_array_lit(&self, id: u32) -> Result<&'a [u8], String> {
+        let offsets_base = self.pool_base(6);
+        let bytes_base = self.pool_base(7);
+        let count = bytes_base.saturating_sub(offsets_base) / 4;
+        if (id as usize) >= count {
+            return Err(format!("constants section: byte array literal id {id} out of range {count}"));
+        }
+        let off = self.checked_u32_at(offsets_base, id as usize)? as usize;
+        let base = bytes_base.checked_add(off).ok_or("byte array lit offset overflow")?;
+        let len = self.checked_u32_at(base, 0)? as usize;
+        let lo = base + 4;
+        let hi = lo.checked_add(len).ok_or("byte array lit len overflow")?;
+        if hi > self.bytes.len() {
+            return Err("constants section: byte array literal out of bounds".into());
+        }
+        Ok(&self.bytes[lo..hi])
+    }
+
     pub(crate) fn raw_const_record(&self, idx: usize) -> Result<RawConstRecord, String> {
         if idx >= self.num_consts {
             return Err(format!("constants section: const index {idx} out of range {}", self.num_consts));
