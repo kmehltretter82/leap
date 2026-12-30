@@ -14,12 +14,14 @@ theorem by_equations : ∀ n : Nat, n % 2 = 0 ∨ n % 2 = 1
   | 0 => Or.inl rfl
   | n + 1 => by
     have := by_equations n
-    omega
+    cases this with
+    | inl h => simp [Nat.add_mod, h]
+    | inr h => simp [Nat.add_mod, h]
 termination_by n => n
 
 theorem with_where (n : Nat) : (twice n) % 2 = 0 := aux n
 where
-  aux : ∀ n : Nat, (n + n) % 2 = 0 := by omega
+  aux : ∀ n : Nat, (n + n) % 2 = 0 := fun n => Nat.two_mul n ▸ Nat.mul_mod_right 2 n
 
 lemma by_lemma (n : Nat) : (twice n) = let two := 2; two * n := (Nat.two_mul n).symm
 
@@ -36,7 +38,7 @@ twins twin_a twin_b : True := trivial
 theorem A.B : True := trivial
 theorem «A.B» : False → False := id
 
-@[simp] theorem é_and_α (s : String) : s ++ "" = s := by simp -- «ünïcödé» before the next one
+@[simp] theorem é_and_α (s : List Char) : s ++ [] = s := by simp -- «ünïcödé» before the next one
 
 variable (m : Nat) in
 theorem with_variable : m ≤ m + 1 := Nat.le_succ m

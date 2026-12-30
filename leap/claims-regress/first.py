@@ -60,7 +60,7 @@ def package(p):
 def unused(p):
     p.built('', 'build')
     with Editor(p, leap, 'serve') as editor: editor.open('P/A.lean')
-    found = [str(f) for f in (p.dir / '.lake').rglob('*') if 'VLean' in str(f) or f.is_file() and b'VLean' in f.read_bytes()]
+    found = [str(f) for f in (p.dir / '.lake').rglob('*') if not f.is_symlink() and ('VLean' in str(f) or f.is_file() and b'VLean' in f.read_bytes())]
     assert not found, f'traces of VLean: {found}'
     assert not (out / 'unused/home/.cache/leap/vlean').exists(), 'the sources of VLean were written'
 def updated(p):

@@ -770,7 +770,6 @@ pub(crate) fn main(args: &[String], initial_dir: Option<PathBuf>, as_lake: bool)
     let req = DecodeRequest {
         fresh: true,
         skip_import_thm_proofs: false,
-        all_rows: false,
         targets: targets.clone(),
         oleap_set_dir: Some(set_dir.clone()),
         lean_path: Vec::new(),

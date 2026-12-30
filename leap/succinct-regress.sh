@@ -22,6 +22,7 @@ cat > "$HOME/.cache/leap/succinct/v4.37.0/vlean" <<SH
 echo "\$*" >> "$out/calls"
 case "\$WRONG \$2" in
   "aggregate aggregate") echo "told to fail" >&2; exit 1 ;;
+  "version plan") echo "recording batch starting at 7: reserved kernel name at another address for constant 7" >&2; exit 1 ;;
   "stale hash") echo '{"address":"$(sed -n 's/.*"k":"opening".*"address":"\([0-9a-f]*\)".*/\1/p' "$here/claims-regress/demo/Demo/double_even.vclaim")"}'; exit 0 ;;
   "stale open") while [ "\$1" != -o ]; do shift; done; cp "$here/claims-regress/demo/Demo/double_even.vclaim" "\$2"; exit 0 ;;
   "touch plan") echo "-- changed" >> "$out/demo/Demo/Use.lean" ;;
@@ -81,6 +82,9 @@ has "$out/report.json" "r['possiblyUnused'] == [] and r['theorems'][0]['axioms']
 # A source that changes during a dry run.
 WRONG=touch refused changed prove --theorem use_double -o no.vclaim --dry-run
 cp "$here/succinct-regress/demo/Demo/Use.lean" Demo/
+
+# A definition that vlean has built in as another version of Lean has it.
+WRONG=version refused leanVersion prove --theorem use_double -o no.vclaim
 
 # A build does not see an import after `#lang`.
 printf '#lang lean4\ntheorem lang : True := trivial\n' > Demo/Lang.lean

@@ -50,10 +50,6 @@ mod claims;
 pub(super) struct DecodeRequest {
     pub(super) fresh: bool,
     pub(super) skip_import_thm_proofs: bool,
-    /// Every declaration of every module, for the check of a project with vlean claims, and not only those of imports that the targets
-    /// reach.
-    #[serde(default)]
-    pub(super) all_rows: bool,
     pub(super) targets: Vec<String>,
     pub(super) oleap_set_dir: Option<PathBuf>,
     pub(super) lean_path: Vec<PathBuf>,
@@ -3609,21 +3605,6 @@ fn run_decode_child_cone<W: Write>(
     Ok(())
 }
 
-/// The imports with a theorem that another import has too. Views take them for one by their proofs, which are not left out then.
-fn imports_with_theorems_twice(topo: &[ChildTopoNode]) -> Result<FxHashSet<usize>, String> {
-    let imports: Vec<usize> = (0..topo.len()).filter(|&i| !topo[i].is_target).collect();
-    let scanned = super::par::map(&imports, |&i| scan_import_index_child(&topo[i].name, &topo[i].source, &mut OleanBufPool::default()));
-    let mut first: FxHashMap<NameKey, usize> = FxHashMap::default();
-    let mut twice = FxHashSet::default();
-    for (&i, entries) in imports.iter().zip(scanned) {
-        for entry in entries?.into_iter().filter(|entry| entry.is_thm) {
-            let at = *first.entry(entry.name).or_insert(i);
-            if at != i { twice.extend([at, i]); }
-        }
-    }
-    Ok(twice)
-}
-
 fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) -> Result<(), String> {
     let t_disc = Instant::now();
     let mut resolver = ChildResolver::new(&req)?;
@@ -3645,14 +3626,13 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
     let n = topo.len();
     let n_imports = topo.iter().filter(|m| !m.is_target).count();
 
-    let twice = if skip_import_proofs && req.all_rows { imports_with_theorems_twice(&topo)? } else { FxHashSet::default() };
-    let skips_proofs = |i: usize| skip_import_proofs && !topo[i].is_target && !twice.contains(&i);
-    if skip_import_proofs && n_imports > 0 && !req.all_rows {
+    if skip_import_proofs && n_imports > 0 {
         run_decode_child_cone(writer, &mut topo, true, n_threads)?;
     } else if n <= 2 {
         let mut olean_pool = OleanBufPool::default();
         for (i, node) in topo.iter().enumerate() {
-            let dm = decode_module_child(&node.name, &node.source, skips_proofs(i), &mut olean_pool)?;
+            let skip_proofs = skip_import_proofs && !node.is_target;
+            let dm = decode_module_child(&node.name, &node.source, skip_proofs, &mut olean_pool)?;
             writer.write_module(i as u32, &dm).map_err(|e| format!("child pipe write: {e}"))?;
         }
     } else {
@@ -3670,7 +3650,6 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
                 let want_idx = &want_idx;
                 let cancelled = &cancelled;
                 let topo_ref = &topo;
-                let skips_proofs = &skips_proofs;
                 s.spawn(move || {
                     let mut olean_pool = OleanBufPool::default();
                     loop {
@@ -3690,7 +3669,8 @@ fn run_decode_child<W: Write>(req: DecodeRequest, writer: &mut WireWriter<W>) ->
                         break;
                     }
                     let node = &topo_ref[i];
-                    let res = decode_module_child(&node.name, &node.source, skips_proofs(i), &mut olean_pool);
+                    let skip_proofs = skip_import_proofs && !node.is_target;
+                    let res = decode_module_child(&node.name, &node.source, skip_proofs, &mut olean_pool);
                     if tx.send((i, res)).is_err() {
                         break;
                     }
@@ -5647,8 +5627,8 @@ fn kill_child(mut child: std::process::Child) {
 /// closures only open/commit the small active cone, passing each active module's minimal direct active
 /// import frontier to `begin_module_artifact` so kernel views match Lean's exact import closure.
 ///
-/// A request for all rows is for a project with vlean claims, and holds their theorems to what [`claims`] says. Another one ends at the first
-/// certificate, which [`Views::Certificate`] tells.
+/// A fresh request is for a project with vlean claims ([`check_views_with_claims`]), and holds their theorems to what [`claims`] says.
+/// Another one ends at the first certificate, which [`Views::Certificate`] tells.
 fn replay_views_isolated(
     req: &DecodeRequest,
     verbose: bool,
@@ -5671,7 +5651,7 @@ fn replay_views_isolated(
 /// What the check of the modules in their own views came to, when nothing is wrong.
 enum Views {
     Checked { used_release_core: bool },
-    /// The module named has a vlean certificate, and the request was not for all rows.
+    /// The module named has a vlean certificate, and the request was not fresh.
     Certificate(String),
 }
 
@@ -5699,9 +5679,13 @@ fn replay_views_isolated_from(
     let quot_name = input.str_name(0, "Quot");
 
     let certificates = Certificates::new(&mut input);
-    let mut rows = req.all_rows.then(Rows::new);
+    let mut rows = req.fresh.then(Rows::new);
     // A copy of a name in a view is the kernel's own doing.
-    let said = |module: &str, e: String| if req.all_rows { format!("{module}: {}", with_original_names(&e)) } else { e };
+    let said = |module: &str, e: String| {
+        // Of a name that no import has, in the module's own view.
+        if e == FALLBACK_SENTINEL { return format!("{module} declares a name twice"); }
+        if req.fresh { format!("{module}: {}", with_original_names(&e)) } else { e }
+    };
 
     let n_mods = header.mods.len();
     for (i, m) in header.mods.iter().enumerate() {
@@ -6196,13 +6180,15 @@ pub(super) fn run_isolated_check(
 
 /// Check a project whose module `module` has a vlean certificate, each module in its own view and with all that it declares
 /// ([`claims`]). A merged environment can have other declarations under the names below a claim's statement than its module sees.
+/// No proof is trusted, by whatever request: the kernel would have the theorem of an import as an axiom, which no claim permits in its
+/// statement.
 fn check_views_with_claims(req: &DecodeRequest, module: &str, verbose: bool, silent: bool) -> Result<bool, String> {
     eprintln!("leanchecker: Found a vlean certificate in {module}. Checking each module against its own imports.");
     leap_sys::allocator::collect(true);
-    let req = DecodeRequest { all_rows: true, decode_threads: None, ..req.clone() };
+    let req = DecodeRequest { fresh: true, skip_import_thm_proofs: false, decode_threads: None, ..req.clone() };
     match replay_views_isolated(&req, verbose, silent, kernel_threads())? {
         Views::Checked { used_release_core } => Ok(used_release_core),
-        Views::Certificate(_) => unreachable!("a check of all rows goes on"),
+        Views::Certificate(_) => unreachable!("a fresh check goes on"),
     }
 }
 

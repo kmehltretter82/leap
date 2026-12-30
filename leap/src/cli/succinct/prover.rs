@@ -66,8 +66,16 @@ impl Tools {
     }
 }
 
+/// What vlean says when an export has another definition of something that vlean has built in. It does so before it proves anything.
+const OTHER_DEFINITION: &str = "reserved kernel name at another address";
+
 fn failure(what: &str, log: &Path) -> Refusal {
     let text = std::fs::read_to_string(log).unwrap_or_default();
+    if text.contains(OTHER_DEFINITION) {
+        return Refusal { code: "leanVersion", message: format!("vlean cannot prove this with Lean {}. The theorems, or their proofs, rest on a \
+            definition that vlean has built in as it is in Lean 4.36, such as `Nat.gcd`, `String` or `autoParam`, and that is another one here. \
+            Proofs by `omega` often do. If you selected several theorems, a dry run of each one shows which of them it is.", lean_rt::patches::active().version), names: Vec::new() };
+    }
     let tail: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = tail[tail.len().saturating_sub(12)..].join("\n");
     Refusal { code: "prover", message: format!("vlean failed while {what}. The end of {}:\n{tail}", log.display()), names: Vec::new() }

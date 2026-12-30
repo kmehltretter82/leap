@@ -135,8 +135,7 @@ impl Rows {
     ///
     /// This looks at every name that the theorem and its proof reach: through types and bodies, by the axioms that the claim permits, by all
     /// that the kernel looks up by itself, and through inductive types and quotients as wholes, with the recursors that the kernel makes for
-    /// a type and the four constants that it makes for quotients. A proof that the decoder left out, of a theorem of an import that the
-    /// check trusts, is not looked into.
+    /// a type and the four constants that it makes for quotients.
     /// - No name has a second declaration in the view, in one module or in two, the same or another, for example as an axiom and as
     ///   a theorem that states it. The kernel would take one of them.
     /// - No declaration is `unsafe` or `partial`: the replay leaves those out. A name that nobody declares is refused by the replay.

@@ -71,6 +71,7 @@ Errors say what to do. With `--json`, stdout is `{"error": {"code", "message", "
 | `build` | The project does not build. Fix that first. A claim that is missing breaks the build: restore it by `open` |
 | `axiom` | A proof uses `sorry`, `native_decide` or an axiom of the project. The message has the path to it |
 | `unprovable` | vlean cannot prove a declaration that a selected theorem needs. Exclude that theorem, or change the proof |
+| `leanVersion` | A selected theorem or its proof rests on a definition that vlean has built in and that this version of Lean has changed. Find the theorem by a dry run of each, and exclude it or prove it without that definition, for example without `omega` |
 | `wouldLoseTheorems` | The file at `-o` proves more than the new claim would. Use another path, or select those theorems too |
 | `notProved` | `open` has no proof of the theorem. The message has the `prove` command |
 | `busy` | Another run works in this project |

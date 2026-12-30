@@ -1266,7 +1266,6 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
         let req = super::leanchecker_stream::DecodeRequest {
             fresh: true,
             skip_import_thm_proofs: false,
-            all_rows: false,
             targets: vec![m.clone()],
             oleap_set_dir: if use_oleap_set { set_dir } else { None },
             lean_path: sp,
@@ -1289,7 +1288,6 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
     let req = super::leanchecker_stream::DecodeRequest {
         fresh: false,
         skip_import_thm_proofs: true,
-        all_rows: false,
         targets: target_modules,
         oleap_set_dir: if use_oleap_set { set_dir } else { None },
         lean_path: sp,

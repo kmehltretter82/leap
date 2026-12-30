@@ -6,7 +6,7 @@ def double (n : Nat) : Nat := n + n
 
 theorem double_aux (n : Nat) : double n = 2 * n := by
   unfold double
-  omega
+  simp [Nat.two_mul]
 
 private theorem helper (n : Nat) : double n % 2 = 0 := by
   rw [double_aux]
@@ -19,6 +19,8 @@ theorem parity_loop : ∀ n : Nat, n % 2 = 0 ∨ n % 2 = 1
   | 0 => Or.inl rfl
   | n + 1 => by
     have := parity_loop n
-    omega
+    cases this with
+    | inl h => simp [Nat.add_mod, h]
+    | inr h => simp [Nat.add_mod, h]
 
 end Demo

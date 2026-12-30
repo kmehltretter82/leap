@@ -31,72 +31,79 @@ for name, text in {
     lean(f'{name}.lean', '-o', f'{name}.olean')
 (out / 'leanchecker').symlink_to(leap)
 
-ITSELF, UNSEEN = "Itself: while replaying declaration 'double_even':\nunknown constant double_even\n", "Using: unknown constant 'lemma'"
-AXIOM = 'error: Stated: stated: the vlean certificate of `stated` is refused: its statement rests on the axiom `U`'
+ITSELF, UNSEEN = "Itself: while replaying declaration 'double_even':\nunknown constant double_even\n", "Using: while replaying declaration 'double_even':\nunknown constant 'lemma'"
+AXIOM = 'the vlean certificate of `stated` is refused: its statement rests on the axiom `U`'
+OTHER_CLAIM = 'is refused: no opening of the claim has the address'
+# `--fresh` first checks all modules in one environment, which refuses two declarations of a name that are not theorems.
+CONFLICT = 'error: fresh replay encountered conflicting non-theorem declarations across modules'
+# The default mode takes the theorems of imports for axioms, and looks for no certificates there.
+TRUSTED = object()
 def twice(theorem, module, name, first, second): return f"Cannot check '{theorem}' in {module}: both {first} and {second} declare '{name}', and"
-# The modules that a root imports, in this order and others, or one that is the root, and what is wrong with it:
-# a part of the message, or two for `--fresh` and the default mode.
+# Modules, in this order and others, and what is wrong with them: a part of the message, or two for `--fresh`, which gets a root that
+# imports them unless there is only one, and for the default mode, which gets them all.
 CASES = {
     'a claim': ([['Cert']], None),
     'with a proof beside it': ([['Cert', 'Valid'], ['Valid', 'Cert']], None),
     'with a proof by itself beside it': ([['Cert', 'Itself'], ['Itself', 'Cert']], ITSELF),
     'with a proof by what is not imported beside it': ([['Lemma', 'Cert', 'Using'], ['Using', 'Cert', 'Lemma'], ['Cert', 'Lemma', 'Using']], UNSEEN),
     'over a proof': ([['CertOver']], twice('double_even', 'CertOver', 'double_even', 'Valid', 'CertOver')),
-    'below a proof': ([['ValidOver']], twice('double_even', 'ValidOver', 'double_even', 'Cert', 'ValidOver')),
-    'below a proof by a lemma of the claim': ([['ByLemma'], ['Cert', 'ByLemma'], ['ByLemma', 'Cert']], twice('double_even', 'ByLemma', 'double_even', 'Cert', 'ByLemma')),
+    'below a proof that is checked alone': ([['ValidOver']], (twice('double_even', 'ValidOver', 'double_even', 'Cert', 'ValidOver'), TRUSTED)),
+    'below a proof': ([['Cert', 'ValidOver'], ['ValidOver', 'Cert']], twice('double_even', 'ValidOver', 'double_even', 'Cert', 'ValidOver')),
+    'below a proof by a lemma of the claim, alone': ([['ByLemma']], (twice('double_even', 'ByLemma', 'double_even', 'Cert', 'ByLemma'), TRUSTED)),
+    'below a proof by a lemma of the claim': ([['Cert', 'ByLemma'], ['ByLemma', 'Cert']], twice('double_even', 'ByLemma', 'double_even', 'Cert', 'ByLemma')),
     'beside a proof by a lemma of another proof': ([['ByOther', 'Cert'], ['Cert', 'ByOther']], twice('double_even', 'ByOther', 'double_even', 'Valid', 'ByOther')),
     'an axiom in its statement': ([['Stated']], AXIOM),
-    'an axiom in its statement that another module proves': ([['Stated', 'Proves'], ['Proves', 'Stated']], AXIOM),
-    'an axiom in its statement that is a theorem of another import': ([['StatedOverBoth']], twice('stated', 'StatedOverBoth', 'U', 'Forbidden', 'Proves')),
+    'an axiom in its statement that another module proves': ([['Stated', 'Proves'], ['Proves', 'Stated']], (CONFLICT, AXIOM)),
+    'an axiom in its statement that is a theorem of another import': ([['StatedOverBoth']], (CONFLICT, OTHER_CLAIM)),
     # In one module, without imports.
     'alone': ([['Flat']], None),
-    'a recursor that is an unsafe axiom': ([['FlatUnsafeRec']], "Cannot check 'double_even' in FlatUnsafeRec: FlatUnsafeRec declares 'Nat' without the 'Nat.rec' that"),
+    'a recursor that is an unsafe axiom': ([['FlatUnsafeRec']], ('No such recursor Nat.rec', "unknown constant 'Nat.rec'")),
     'a quotient without its induction': ([['FlatNoInd']], "without the 'Quot.ind' that belongs to it"),
     'a quotient with an unsafe constructor': ([['FlatUnsafeMk']], "'Quot.mk'"),
     'a quotient without its constructor': ([['FlatNoMk']], "'Quot.mk'"),
     'a quotient without its lift': ([['FlatNoLift']], "without the 'Quot.lift' that belongs to it"),
-    # The merge of `--fresh` refuses these before the check of what a certificate rests on.
-    'the same recursor twice': ([['FlatTwoRec']], ("environment already contains 'True.rec'", "FlatTwoRec declares 'True.rec' twice")),
-    'the same constant of the quotient twice': ([['FlatTwoInd']], ("environment already contains 'Quot.ind'", "FlatTwoInd declares 'Quot.ind' twice")),
+    'the same recursor twice': ([['FlatTwoRec']], "FlatTwoRec declares 'True.rec' twice"),
+    'the same constant of the quotient twice': ([['FlatTwoInd']], "FlatTwoInd declares 'Quot.ind' twice"),
     'an axiom in place of a constructor of lists': ([['FlatOwnNil']], None),
-    'that axiom twice': ([['FlatOwnNilTwice']], ("environment already contains 'List.nil'", "FlatOwnNilTwice declares 'List.nil' twice")),
-    'that axiom twice in an import': ([['OverSupport']], ("environment already contains 'List.nil'", "in OverSupport: SupportNilTwice declares 'List.nil' twice")),
+    'that axiom twice': ([['FlatOwnNilTwice']], (CONFLICT, 'FlatOwnNilTwice declares a name twice')),
+    'that axiom twice in an import': ([['OverSupport']], (CONFLICT, 'SupportNilTwice declares a name twice')),
     'a definition in place of a constructor of lists': ([['FlatNilByTheorem']], None),
-    'that definition by an axiom that is a theorem too': ([['FlatNilByAxiomFirst']], "FlatNilByAxiomFirst declares 'ReviewU' twice"),
-    'that definition by a theorem that is an axiom too': ([['FlatNilByTheoremFirst']], "FlatNilByTheoremFirst declares 'ReviewU' twice"),
-    'another such axiom twice': ([['FlatOwnConsTwice']], ("environment already contains 'List.cons'", "FlatOwnConsTwice declares 'List.cons' twice")),
-    'a definition twice that only the kernel looks up': ([['FlatTwoEager']], ("environment already contains 'eagerReduce'", "FlatTwoEager declares 'eagerReduce' twice")),
+    'that definition by an axiom that is a theorem too': ([['FlatNilByAxiomFirst']], (CONFLICT, 'FlatNilByAxiomFirst declares a name twice')),
+    'that definition by a theorem that is an axiom too': ([['FlatNilByTheoremFirst']], (CONFLICT, 'FlatNilByTheoremFirst declares a name twice')),
+    'another such axiom twice': ([['FlatOwnConsTwice']], (CONFLICT, 'FlatOwnConsTwice declares a name twice')),
+    'a definition twice that only the kernel looks up': ([['FlatTwoEager']], (CONFLICT, 'FlatTwoEager declares a name twice')),
     'a recursor of another type': ([['FlatOtherRec']], 'Invalid recursor Nat.rec'),
     'a nested type, which the claim says nothing of': ([['Nested']], 'the vlean certificate of `nested` is refused'),
-    'a nested type without a recursor of its own': ([['NestedNoRec']], "declares 'Nest' without the 'Nest.rec_1' that belongs to it"),
-    'a recursor that another module declares': ([['BesideRec']], 'Nat.rec'),
+    'a nested type without a recursor of its own': ([['NestedNoRec']], (OTHER_CLAIM, "unknown constant 'Nest.rec_1'")),
+    'a recursor that another module declares': ([['BesideRec']], (CONFLICT, 'Nat.rec')),
     # `Other` has the axiom that `Lone` proves below its import. That is refused over the module's own imports, whatever the claim.
-    'an ordinary theorem that an import has as an axiom': ([['Cert', 'Lone'], ['Lone', 'Cert']], "environment already contains 'T'"),
-    'a type that two modules have between them': ([['OverBlock']], "Cannot check 'over' in OverBlock: BlockType declares 'Block' without the 'Block.rec' that belongs to it"),
+    'an ordinary theorem that an import has as an axiom': ([['Cert', 'Lone'], ['Lone', 'Cert']], (CONFLICT, "environment already contains 'T'")),
+    'a type that two modules have between them': ([['OverBlock']], "missing constructor 'Block.mk'"),
 }
-# Without claims, as leap is without them, also where `VLean` is imported: a second proof is checked where the first one is known.
+# Without claims, as leap is without them, also where `VLean` is imported.
 PLAIN = {
     'two proofs': ([['Valid', 'Again'], ['Again', 'Valid'], ['VLean.Core', 'Valid', 'Again']], None),
-    'a proof by itself, after another': ([['Valid', 'Itself']], None),
-    'a proof by itself, before another': ([['Itself', 'Valid']], 'unknown constant'),
+    'a proof by itself beside another': ([['Valid', 'Itself'], ['Itself', 'Valid']], 'unknown constant double_even'),
     'alone, by a proof': ([['Plain']], None),
     # Theorems about the axiom behind claims are no certificates.
     'theorems about the axiom': ([['Ordinary']], None),
-    'one that an import has as an axiom, for itself': ([['Third']], None),
-    'an ordinary theorem that an import has as an axiom, without a claim': ([['Lone']], None),
+    'one that an import has as an axiom, for itself': ([['Third']], CONFLICT),
+    'an ordinary theorem that an import has as an axiom, without a claim': ([['Lone']], CONFLICT),
 }
 
 
 def check(case):
     what, k, imports, wrong, claims, fresh = case
     if isinstance(wrong, tuple): wrong = wrong[0 if fresh else 1]
-    done = subprocess.run([out / 'leanchecker', *['--fresh'][:fresh], imports[0] if len(imports) == 1 else f'Root{k}'], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    ok = (done.returncode == 0) == (wrong is None) and (wrong or '') in done.stdout and ('Found a vlean certificate' in done.stdout) == (claims and fresh)
+    done = subprocess.run([out / 'leanchecker', *(['--fresh', imports[0] if len(imports) == 1 else f'Root{k}'] if fresh else imports)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    accepted = done.returncode == 0
+    if wrong is None or wrong is TRUSTED: ok = accepted and ('Found a vlean certificate' in done.stdout) == (claims and wrong is None)
+    else: ok = not accepted and wrong in done.stdout
     said = '' if ok else f': exit {done.returncode}, expected {wrong}\n{done.stdout}'
-    return f"{what}, {' '.join(imports)}{', fresh' if fresh else ''}: {'accepted' if done.returncode == 0 else 'refused'}{said}", ok
+    return f"{what}, {' '.join(imports)}{', fresh' if fresh else ''}: {'accepted' if accepted else 'refused'}{said}", ok
 
 
-# With claims, the default mode checks the same.
+# With claims, the default mode checks the same modules in the same way.
 cases = [(what, imports, wrong, claims, fresh) for of, claims in ((CASES, True), (PLAIN, False)) for what, (orders, wrong) in of.items() for imports in orders for fresh in ([True, False] if claims else [True])]
 # The modules, and a root for each case.
 lean('--run', here / 'checker.lean', claim, out, *(' '.join(imports) for _, imports, *_ in cases))
