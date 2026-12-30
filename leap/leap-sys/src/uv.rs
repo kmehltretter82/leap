@@ -214,6 +214,10 @@ unsafe extern "C" {
     pub safe fn uv_get_constrained_memory() -> u64;
     pub safe fn uv_get_available_memory() -> u64;
     pub safe fn uv_hrtime() -> u64;
+    #[cfg(target_os = "linux")]
+    safe fn gettid() -> c_int;
+    #[cfg(not(target_os = "linux"))]
+    safe fn pthread_self() -> libc::pthread_t;
     pub fn uv_getrusage(rusage: *mut uv_rusage_t) -> c_int;
     pub fn uv_random(l: *mut uv_loop_t, req: *mut uv_req_t, buf: *mut c_void, len: size_t, flags: c_uint, cb: *const c_void) -> c_int;
     pub fn uv_get_process_title(buffer: *mut c_char, size: size_t) -> c_int;
@@ -789,6 +793,12 @@ pub fn uptime() -> Result<f64, i32> {
 }
 pub fn getpid() -> i32 { std::process::id() as i32 }
 pub fn getppid() -> i32 { uv_os_getppid() }
+/// The system's id of the calling thread.
+#[cfg(target_os = "linux")]
+pub fn thread_id() -> u64 { gettid() as u64 }
+/// An id of the calling thread that no other running thread of the process has.
+#[cfg(not(target_os = "linux"))]
+pub fn thread_id() -> u64 { pthread_self() as u64 }
 pub fn hrtime() -> u64 { uv_hrtime() }
 pub fn free_memory() -> u64 { uv_get_free_memory() }
 pub fn total_memory() -> u64 { uv_get_total_memory() }
