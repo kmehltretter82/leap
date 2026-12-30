@@ -24,7 +24,7 @@ end-to-end discharge of `WorldAgreesC.nativeSound`:
    with `tableFn_table_eq_bitsTable`.
 2. `verifier_op_soundP`: dispatches Twin `native.Verifier.op` across all 14 operations
    and constructs `Model.Native.VerifiedClosed P Bl (opToNatBinOp op) hOp` from dependency
-   `VerifiedClosed` witnesses (using `v.next.val + 338 < 2 ^ 32`, discharged from `next = 0`
+   `VerifiedClosed` witnesses (using `v.next.val + 392 < 2 ^ 32`, discharged from `next = 0`
    inside `native_verify_verifiedClosed`).
 3. Twin-to-source transfers (`native_spelling_srcP`, `native_boolean_srcP`,
    `native_Closure_of_srcP`) and `closure_of_in_footprint`: every handle returned by
@@ -390,7 +390,7 @@ theorem verifier_op_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe
     (hSafeClos : ∀ text d row, native.Closure.get c text = .ok (some d) →
       (maskedNatFree v S_drop).decl d = some row → row.Safe)
     (hdeps : DepsVerified L P Bl c op)
-    (hnext : v.next.val + 338 < 2 ^ 32)
+    (hnext : v.next.val + 392 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.op v op n v.en.env c).eval
       (Twin.Body.Kernel.native.Verifier.op v op n v.en.env c).entry q = .ok ((some (), w), rest)) :
@@ -1400,7 +1400,7 @@ private theorem closure_roots_loop0_loop0_defWalk {t : term.Terms} {ev : env.Env
           · rcases vec_push_mem hp1 x hx4 with rfl | hx1
             · exact ⟨childLt (by simp [Layered.Check.nodeChildren]), fun c hc => heWalk c (.appL hnd hc)⟩
             · exact hterms1 x hx1
-        | Lam a b1 =>
+        | Lam a b1 _ _ =>
           subst hvc
           cases Result.ok_injective hs1
           obtain ⟨t4, hp1, hs2⟩ := bind_eq_ok hs2
@@ -1412,7 +1412,7 @@ private theorem closure_roots_loop0_loop0_defWalk {t : term.Terms} {ev : env.Env
           · rcases vec_push_mem hp1 x hx4 with rfl | hx1
             · exact ⟨childLt (by simp [Layered.Check.nodeChildren]), fun c hc => heWalk c (.lamDom hnd hc)⟩
             · exact hterms1 x hx1
-        | Pi a b1 =>
+        | Pi a b1 _ _ =>
           subst hvc
           cases Result.ok_injective hs1
           obtain ⟨t4, hp1, hs2⟩ := bind_eq_ok hs2
@@ -1424,7 +1424,7 @@ private theorem closure_roots_loop0_loop0_defWalk {t : term.Terms} {ev : env.Env
           · rcases vec_push_mem hp1 x hx4 with rfl | hx1
             · exact ⟨childLt (by simp [Layered.Check.nodeChildren]), fun c hc => heWalk c (.piDom hnd hc)⟩
             · exact hterms1 x hx1
-        | Let a b1 c1 =>
+        | Let a b1 c1 _ _ =>
           subst hvc
           obtain ⟨t2', hp1, hs1⟩ := bind_eq_ok hs1
           obtain ⟨t3', hp2, hs1⟩ := bind_eq_ok hs1
@@ -2843,7 +2843,7 @@ private theorem level_lt_of_nodeCell {t : term.Terms}
     subst hl₀; exact hmem
   | Const _ us =>
     exact hmem l₀ hl₀
-  | Bound _ | Free _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
+  | Bound _ | Free _ | App _ _ | Lam _ _ _ _ | Pi _ _ _ _ | Let _ _ _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
     simp [nodeLevels] at hl₀
 
 private theorem level_child_lt {levels : verified_arena.Arena level_ast.Univ}
@@ -3478,61 +3478,61 @@ private theorem slotBelow_to_nodeBelow_of_eq {nodes₁ nodes₂ : Nat → Option
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
       rcases hc with ⟨rfl, rfl⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
-  | @lamD p d b _ hc ih =>
+  | @lamD p d b _ _ _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
     cases hnd : nodes₁ p.val with
     | none => simp [hnd] at hc
     | some w =>
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
-      rcases hc with ⟨rfl, rfl⟩
+      rcases hc with ⟨rfl, rfl, _⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
-  | @lamB p d b _ hc ih =>
+  | @lamB p d b _ _ _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
     cases hnd : nodes₁ p.val with
     | none => simp [hnd] at hc
     | some w =>
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
-      rcases hc with ⟨rfl, rfl⟩
+      rcases hc with ⟨rfl, rfl, _⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
-  | @piD p d b _ hc ih =>
+  | @piD p d b _ _ _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
     cases hnd : nodes₁ p.val with
     | none => simp [hnd] at hc
     | some w =>
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
-      rcases hc with ⟨rfl, rfl⟩
+      rcases hc with ⟨rfl, rfl, _⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
-  | @piB p d b _ hc ih =>
+  | @piB p d b _ _ _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
     cases hnd : nodes₁ p.val with
     | none => simp [hnd] at hc
     | some w =>
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
-      rcases hc with ⟨rfl, rfl⟩
+      rcases hc with ⟨rfl, rfl, _⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
-  | @letT p a v b _ hc ih =>
+  | @letT p a v b _ _ _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
     cases hnd : nodes₁ p.val with
     | none => simp [hnd] at hc
     | some w =>
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
-      rcases hc with ⟨rfl, rfl, rfl⟩
+      rcases hc with ⟨rfl, rfl, rfl, _⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
-  | @letV p a v b _ hc ih =>
+  | @letV p a v b _ _ _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
     cases hnd : nodes₁ p.val with
     | none => simp [hnd] at hc
     | some w =>
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
-      rcases hc with ⟨rfl, rfl, rfl⟩
+      rcases hc with ⟨rfl, rfl, rfl, _⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
-  | @letB p a v b _ hc ih =>
+  | @letB p a v b _ _ _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
     cases hnd : nodes₁ p.val with
     | none => simp [hnd] at hc
     | some w =>
       cases w <;> simp [Layered.Session.nodeV, hnd] at hc
-      rcases hc with ⟨rfl, rfl, rfl⟩
+      rcases hc with ⟨rfl, rfl, rfl, _⟩
       exact .child ih hnd (by simp [Layered.Check.nodeChildren])
   | @projS p n f s _ hc ih =>
     rw [Layered.Session.nodesV, Layered.Session.index, hEq p ih] at hc
@@ -4580,7 +4580,7 @@ private theorem nativeMatch_verifiedClosed_aux {t₀ : term.Terms} {ev₀ : env.
 interprets any `NativeMatch t ev ctx n` receipt at the caller's current `LogicalWorld` `L`
 (`L.ps = []`, `L.unsafe_ = false`) under a closed mask `S_drop`, yielding
 `Model.Native.VerifiedClosed P Bl (opToNatBinOp op) hOp`.
-Discharges the verifier counter bound internally (`0 + 338 < 2 ^ 32`) and uses `hkeyInj`
+Discharges the verifier counter bound internally (`0 + 392 < 2 ^ 32`) and uses `hkeyInj`
 on `Layered.Check.strLitNames` to match origin literal-support rows with consumer resolutions. -/
 theorem nativeMatch_verifiedClosed {t : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known} {g : GenContextC} {K₀ : U32 → Prop}
@@ -4655,7 +4655,7 @@ theorem worldAgrees_nativeSound_of_verified {W : Layered.Nbe.World} {L : Logical
         (L.E[.nil] ⊢ .app (.app h' a') b' ≡ r' : T) := by
   intro cname op x y r occ rc hcls hop hauth hres hresN hcoN
   obtain ⟨hOp, hdenOp, hvClosed⟩ := hVer cname op occ rc hcls hop hauth hresN hcoN
-  have hOpEq : OpEq P Bl (opToNatBinOp op) hOp := verified_eq (verified_of_closed L.hE hvClosed)
+  have hOpEq : OpEq P Bl (opToNatBinOp op) hOp := verified_eq L.hE (verified_of_closed L.hE hvClosed)
   cases op with
   | Add | Sub | Mul | Pow | Div | Mod | Gcd | Land | Lor | Xor | ShiftLeft | ShiftRight =>
     simp only [NativeResult] at hres

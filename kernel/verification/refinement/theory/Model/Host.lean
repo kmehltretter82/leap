@@ -44,7 +44,7 @@ def Term.mentions : Term → List Name
   | .proj owner _ s => owner :: s.mentions
   | .app f a => f.mentions ++ a.mentions
   | .lam d b | .pi d b => d.mentions ++ b.mentions
-  | .letE t v b => t.mentions ++ v.mentions ++ b.mentions
+  | .letE t v b _ => t.mentions ++ v.mentions ++ b.mentions
   | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => List.nil
 
 /-- The names a declaration mentions in its types and values. -/
@@ -123,7 +123,7 @@ def Term.rename (ν : Renaming) : Term → Term
   | .app f a => .app (f.rename ν) (a.rename ν)
   | .lam d b => .lam (d.rename ν) (b.rename ν)
   | .pi d b => .pi (d.rename ν) (b.rename ν)
-  | .letE t v b => .letE (t.rename ν) (v.rename ν) (b.rename ν)
+  | .letE t v b nd => .letE (t.rename ν) (v.rename ν) (b.rename ν) nd
   | .proj owner idx s => .proj (ν.f owner) idx (s.rename ν)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -144,7 +144,7 @@ def Kind.rename (ν : Renaming) : Kind → Kind
   | .quotient q fam eqName => .quotient q (ν.f fam) (ν.f eqName)
 
 def Row.rename (ν : Renaming) (r : Row) : Row :=
-  ⟨ν.f r.name, r.params, r.type.rename ν, r.kind.rename ν, r.unsafeFlag, r.partialFlag⟩
+  ⟨ν.f r.name, r.params, r.type.rename ν, r.kind.rename ν, r.unsafeFlag, r.partialFlag, r.ctorLabels⟩
 
 def Signature.rename (ν : Renaming) (s : Signature) : Signature :=
   ⟨ν.f s.name, s.params, s.type.rename ν⟩
@@ -185,7 +185,7 @@ theorem Term.rename_id : ∀ (t : Term), t.rename .id = t
   | .app f a => by simp [Term.rename, Term.rename_id f, Term.rename_id a]
   | .lam d b => by simp [Term.rename, Term.rename_id d, Term.rename_id b]
   | .pi d b => by simp [Term.rename, Term.rename_id d, Term.rename_id b]
-  | .letE t v b => by simp [Term.rename, Term.rename_id t, Term.rename_id v, Term.rename_id b]
+  | .letE t v b _ => by simp [Term.rename, Term.rename_id t, Term.rename_id v, Term.rename_id b]
   | .proj _ _ s => by simp only [Term.rename, Term.rename_id s]; rfl
 
 theorem Rule.rename_id (rl : Rule) : rl.rename .id = rl := by

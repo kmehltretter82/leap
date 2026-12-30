@@ -1,3 +1,4 @@
+import Layered.Check.Unwind
 import Layered.Terms.Abstract
 
 /-!
@@ -23,7 +24,7 @@ def _root_.Leap.Refinement.Terms.RawTerm.absRange (lo hi : Nat) (d : Nat) : RawT
   | .app f a => .app (f.absRange lo hi d) (a.absRange lo hi d)
   | .lam t b => .lam (t.absRange lo hi d) (b.absRange lo hi (d + 1))
   | .pi t b => .pi (t.absRange lo hi d) (b.absRange lo hi (d + 1))
-  | .letE t x b => .letE (t.absRange lo hi d) (x.absRange lo hi d) (b.absRange lo hi (d + 1))
+  | .letE t x b nd => .letE (t.absRange lo hi d) (x.absRange lo hi d) (b.absRange lo hi (d + 1)) nd
   | .proj n i s => .proj n i (s.absRange lo hi d)
   | t => t
 
@@ -47,7 +48,7 @@ theorem RawTerm.absRange_of_freeBound_le {lo hi : Nat} :
     simp only [RawTerm.freeBound] at h
     simp only [RawTerm.absRange, absRange_of_freeBound_le d (by omega : f.freeBound ≤ lo),
       absRange_of_freeBound_le (d + 1) (by omega : a.freeBound ≤ lo)]
-  | .letE f x a, d, h => by
+  | .letE f x a _, d, h => by
     simp only [RawTerm.freeBound] at h
     simp only [RawTerm.absRange, absRange_of_freeBound_le d (by omega : f.freeBound ≤ lo),
       absRange_of_freeBound_le d (by omega : x.freeBound ≤ lo),
@@ -71,7 +72,7 @@ theorem RawTerm.absRange_empty (lo : Nat) : ∀ (t : RawTerm) (d : Nat), t.absRa
   | .app f a, d => by simp only [RawTerm.absRange, absRange_empty lo f d, absRange_empty lo a d]
   | .lam f a, d => by simp only [RawTerm.absRange, absRange_empty lo f d, absRange_empty lo a (d + 1)]
   | .pi f a, d => by simp only [RawTerm.absRange, absRange_empty lo f d, absRange_empty lo a (d + 1)]
-  | .letE f x a, d => by
+  | .letE f x a _, d => by
     simp only [RawTerm.absRange, absRange_empty lo f d, absRange_empty lo x d,
       absRange_empty lo a (d + 1)]
   | .proj n i s, d => by simp only [RawTerm.absRange, absRange_empty lo s d]
@@ -109,7 +110,7 @@ theorem RawTerm.absRange_close {lo m : Nat} {x : U32} (hx : x.val = m) (hlo : lo
   | .pi f a, d => by
     simp only [RawTerm.close, RawTerm.absRange, absRange_close hx hlo f d,
       absRange_close hx hlo a (d + 1)]
-  | .letE f y a, d => by
+  | .letE f y a _, d => by
     simp only [RawTerm.close, RawTerm.absRange, absRange_close hx hlo f d,
       absRange_close hx hlo y d, absRange_close hx hlo a (d + 1)]
   | .proj n i s, d => by simp only [RawTerm.close, RawTerm.absRange, absRange_close hx hlo s d]
@@ -144,14 +145,15 @@ def RangeCacheOK (lo hi : U32) (sc : scope_backend.Storage)
     (cache : std.collections.hash.map.HashMap (U32 × U32) U32 rustc_hash.FxBuildHasher
       alloc.alloc.Global) : Prop :=
   ∀ e d r, cache.contents.lookup (e, d) = some r → ∃ raw,
-    RawTermDenotes (termCell sc) e raw ∧ RawTermDenotes (termCell sc) r (raw.absRange lo.val (hi.val + 1) d.val)
+    RawTermDenotes (termCell sc) e raw ∧ RawTermDenotes (termCell sc) r (raw.absRange lo.val (hi.val + 1) d.val) ∧
+      CopyShape (termCell sc) e r
 
 theorem RangeCacheOK.mono {lo hi : U32} {a b : scope_backend.Storage}
     {cache : std.collections.hash.map.HashMap (U32 × U32) U32 rustc_hash.FxBuildHasher
       alloc.alloc.Global} (h : RangeCacheOK lo hi a cache) (hx : TermArenasExtend a b) :
     RangeCacheOK lo hi b cache := fun e d r hl => by
-  obtain ⟨raw, h1, h2⟩ := h e d r hl
-  exact ⟨raw, h1.mono hx.cells, h2.mono hx.cells⟩
+  obtain ⟨raw, h1, h2, shape⟩ := h e d r hl
+  exact ⟨raw, h1.mono hx.cells, h2.mono hx.cells, shape.mono hx.cells⟩
 
 private theorem range_get {cache : std.collections.hash.map.HashMap (U32 × U32) U32
       rustc_hash.FxBuildHasher alloc.alloc.Global} {k : U32 × U32} {o : Option U32}
@@ -173,6 +175,7 @@ private theorem range_insert {lo hi : U32} {nodes : scope_backend.Storage}
       alloc.alloc.Global} {e d r : U32} {old : Option U32} {raw : RawTerm}
     (hc : RangeCacheOK lo hi nodes cache) (he : RawTermDenotes (termCell nodes) e raw)
     (hr : RawTermDenotes (termCell nodes) r (raw.absRange lo.val (hi.val + 1) d.val))
+    (shape : CopyShape (termCell nodes) e r)
     (h : std.collections.hash.map.HashMap.insert (Pair.Insts.CoreCmpEq core.cmp.EqU32 core.cmp.EqU32)
       (Pair.Insts.CoreHashHash U32.Insts.CoreHashHash U32.Insts.CoreHashHash)
       rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher cache (e, d) r = ok (old, cache')) :
@@ -201,27 +204,10 @@ private theorem range_insert {lo hi : U32} {nodes : scope_backend.Storage}
   · obtain ⟨rfl, rfl⟩ := Prod.mk.inj hk
     rw [KernelModel.FiniteMap.lookup_put_same] at hl
     cases hl
-    exact ⟨raw, he, hr⟩
+    exact ⟨raw, he, hr, shape⟩
   · rw [KernelModel.FiniteMap.lookup_put_other _ _ _ _ hk] at hl
     exact hc e' d' r' hl
 
-
-private theorem RawNamesIn.absRange {N : Nat} (lo hi : Nat) :
-    ∀ {t : RawTerm} (d : Nat), RawNamesIn N t → RawNamesIn N (t.absRange lo hi d)
-  | .bound _, _, _ => trivial
-  | .free w, _, _ => by simp only [RawTerm.absRange]; split <;> trivial
-  | .sort _, _, _ => trivial
-  | .const _ _, _, h => h
-  | .app _ _, d, h => ⟨RawNamesIn.absRange lo hi d h.1, RawNamesIn.absRange lo hi d h.2⟩
-  | .lam _ _, d, h => ⟨RawNamesIn.absRange lo hi d h.1, RawNamesIn.absRange lo hi (d + 1) h.2⟩
-  | .pi _ _, d, h => ⟨RawNamesIn.absRange lo hi d h.1, RawNamesIn.absRange lo hi (d + 1) h.2⟩
-  | .letE _ _ _, d, h =>
-    ⟨RawNamesIn.absRange lo hi d h.1, RawNamesIn.absRange lo hi d h.2.1,
-      RawNamesIn.absRange lo hi (d + 1) h.2.2⟩
-  | .proj _ _ _, d, h => ⟨h.1, RawNamesIn.absRange lo hi d h.2⟩
-  | .natLit _, _, _ => trivial
-  | .strLit _, _, _ => trivial
-  | .byteArrayLit _, _, _ => trivial
 
 private theorem range_finish {lo hi : U32} {t0 t t' : term.Terms} {cache cache' : RangeMap}
     {e d r : U32} {old : Option U32} {node : expr_ast.Node} {raw0 : RawTerm}
@@ -229,21 +215,25 @@ private theorem range_finish {lo hi : U32} {t0 t t' : term.Terms} {cache cache' 
     (hx : TermArenasExtend t0.scope t.scope)
     (hraw0 : RawTermDenotes (termCell t0.scope) e raw0)
     (hn : RawOfNode (termCell t.scope) node (raw0.absRange lo.val (hi.val + 1) d.val))
+    (names : ∀ N, AllCellNames N t0.scope → CellNamesIn N node)
+    (make : ∀ {sc}, TermArenasExtend t.scope sc → Found sc node r → CopyShape (termCell sc) e r)
     (hnode : term.Terms.node t node = ok (r, t'))
     (hins : std.collections.hash.map.HashMap.insert (Pair.Insts.CoreCmpEq core.cmp.EqU32 core.cmp.EqU32)
       (Pair.Insts.CoreHashHash U32.Insts.CoreHashHash U32.Insts.CoreHashHash)
       rustc_hash.FxBuildHasher.Insts.CoreHashBuildHasherFxHasher cache (e, d) r = ok (old, cache')) :
     StoreOK t'.u.levels t'.scope ∧ TermArenasExtend t0.scope t'.scope ∧ t'.u = t.u ∧
       (∀ N, AllCellNames N t0.scope → AllCellNames N t.scope → AllCellNames N t'.scope) ∧
-      RangeCacheOK lo hi t'.scope cache' ∧
+      RangeCacheOK lo hi t'.scope cache' ∧ CopyShape (termCell t'.scope) e r ∧
       ∀ raw, RawTermDenotes (termCell t0.scope) e raw →
         RawTermDenotes (termCell t'.scope) r (raw.absRange lo.val (hi.val + 1) d.val) := by
-  obtain ⟨hok', hx', hu, -⟩ := terms_node_store_ok hok hnode
+  obtain ⟨hok', hx', hu, found⟩ := terms_node_store_ok hok hnode
+  have shape := make hx' found
   obtain ⟨-, hspec⟩ := terms_node_spec hok.terms.store hnode
   obtain ⟨-, -, -, hr⟩ := node_raw hok.terms.store hn hnode
   have hx2 := hx.trans hx'
   refine ⟨hok', hx2, hu, fun N h0 h => AllCellNames.write (r := (some r, t'.scope)) hok hspec h
-    (cellNamesIn_of_rawOfNode hn (RawNamesIn.absRange _ _ _ (rawNamesIn_of_cells h0 hraw0))), range_insert (hc.mono hx') (hraw0.mono hx2.cells) hr hins, fun raw hraw => ?_⟩
+    (names N h0),
+    range_insert (hc.mono hx') (hraw0.mono hx2.cells) hr shape hins, shape, fun raw hraw => ?_⟩
   rw [hraw.functional hraw0]
   exact hr
 
@@ -264,12 +254,9 @@ private theorem view_node_leaf {sc : scope_backend.Storage} {e : U32} {nv : scop
     have := hpwf.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
   cases hk : p.kind <;> simp only [hk] at h
-  case App | Lam | Pi => cases Result.ok_injective h; trivial
-  case Let | Proj =>
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h; trivial
+  case App => cases Result.ok_injective h; trivial
+  case Lam | Pi | Let | Proj =>
+    unwind h <;> cases Result.ok_injective h <;> trivial
   case Free =>
     cases Result.ok_injective h
     simp only [termCell_eq, hcell, Option.bind_some, packedTerm, hk]
@@ -300,6 +287,7 @@ theorem abstract_range_go_ok (p : U32 × U32) :
       StoreOK out.2.1.u.levels out.2.1.scope ∧ TermArenasExtend t.scope out.2.1.scope ∧ out.2.1.u = t.u ∧
         (∀ N, AllCellNames N t.scope → AllCellNames N out.2.1.scope) ∧
         RangeCacheOK p.1 p.2 out.2.1.scope out.2.2 ∧
+        CopyShape (termCell out.2.1.scope) e out.1 ∧
         ∀ raw, RawTermDenotes (termCell t.scope) e raw →
           RawTermDenotes (termCell out.2.1.scope) out.1 (raw.absRange p.1.val (p.2.val + 1) depth.val) := by
   partial_induct term.Terms.abstract_range.go
@@ -315,7 +303,7 @@ theorem abstract_range_go_ok (p : U32 × U32) :
   split at h
   · rename_i hle
     cases Result.ok_injective h
-    refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, fun raw hraw => ?_⟩
+    refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, .refl, fun raw hraw => ?_⟩
     rw [RawTerm.absRange_of_freeBound_le _ (by rw [hfbm raw hraw]; exact hle)]
     exact hraw
   · rename_i hgt
@@ -324,8 +312,8 @@ theorem abstract_range_go_ok (p : U32 × U32) :
     cases o with
     | some r =>
       cases Result.ok_injective h
-      refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, fun raw hraw => ?_⟩
-      obtain ⟨raw0, h1, h2⟩ := hc e depth r ho'.symm
+      obtain ⟨raw0, h1, h2, shape⟩ := hc e depth r ho'.symm
+      refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, shape, fun raw hraw => ?_⟩
       rw [hraw.functional h1]
       exact h2
     | none =>
@@ -360,12 +348,13 @@ theorem abstract_range_go_ok (p : U32 × U32) :
               show lo.val ≤ i2.val ∧ i2.val < hi.val + 1 from ⟨hlo, by omega⟩]
             simp only [and_self, ↓reduceIte, RawTerm.bound.injEq]
             omega
-          obtain ⟨a1, a2, a3, a4, a5, a6⟩ := range_finish hok hc (TermArenasExtend.refl _) hraw0 hnr hnode hins
+          obtain ⟨a1, a2, a3, a4, a5, a6⟩ := range_finish hok hc (TermArenasExtend.refl _) hraw0 hnr
+            (fun _ _ => trivial) (fun ext found => .close (ext.cells _ _ hcell) (Found.bound found)) hnode hins
           exact ⟨a1, a2, a3, fun N h => a4 N h h, a5, a6⟩
         · rename_i hgt2
           have hgt2' : ¬ i2.val ≤ hi.val := hgt2
           cases Result.ok_injective h
-          refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, fun raw hraw => ?_⟩
+          refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, .refl, fun raw hraw => ?_⟩
           rw [hraw.functional hraw0]
           simp only [RawTerm.absRange,
             show ¬(lo.val ≤ i2.val ∧ i2.val < hi.val + 1) from by omega, ↓reduceIte]
@@ -374,93 +363,103 @@ theorem abstract_range_go_ok (p : U32 × U32) :
         have hcell := hspec
         obtain ⟨raw0, hraw0⟩ := hdec hcell
         obtain ⟨⟨i2, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
-        obtain ⟨hok1, hx1, hu1, hn1, hc1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
+        obtain ⟨hok1, hx1, hu1, hn1, hc1, sh1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
         obtain ⟨⟨i3, t2, cache2⟩, h2, h⟩ := bind_eq_ok h
-        obtain ⟨hok2, hx2, hu2, hn2, hc2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
+        obtain ⟨hok2, hx2, hu2, hn2, hc2, sh2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
         obtain ⟨⟨r, t3⟩, hnode, h⟩ := bind_eq_ok h
         obtain ⟨⟨old, cache3⟩, hins, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         obtain ⟨ra, rb, rfl, ha, hb⟩ := raw_inv hcell hraw0
-        obtain ⟨hok3, hx3, hu3, hn3, hc3, hr3⟩ := range_finish (node := .App i2 i3) (d := depth) hok2 hc2 (hx1.trans hx2) hraw0
-          ⟨_, _, rfl, (hr1 ra ha).mono hx2.cells, hr2 rb (hb.mono hx1.cells)⟩ hnode hins
-        exact ⟨hok3, hx3, hu3.trans (hu2.trans hu1), fun N h => hn3 N h (hn2 N (hn1 N h)), hc3, hr3⟩
-      | Lam a b =>
+        obtain ⟨hok3, hx3, hu3, hn3, hc3, sh3, hr3⟩ := range_finish (node := .App i2 i3) (d := depth) hok2 hc2 (hx1.trans hx2) hraw0
+          ⟨_, _, rfl, (hr1 ra ha).mono hx2.cells, hr2 rb (hb.mono hx1.cells)⟩
+          (fun _ _ => trivial) (fun ext found => .app (((hx1.trans hx2).trans ext).cells _ _ hcell) (Found.app found)
+            ((sh1.mono hx2.cells).mono ext.cells) (sh2.mono ext.cells)) hnode hins
+        exact ⟨hok3, hx3, hu3.trans (hu2.trans hu1), fun N h => hn3 N h (hn2 N (hn1 N h)), hc3, sh3, hr3⟩
+      | Lam a b nm info =>
         have hcell := hspec
         obtain ⟨raw0, hraw0⟩ := hdec hcell
         obtain ⟨⟨i2, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
-        obtain ⟨hok1, hx1, hu1, hn1, hc1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
+        obtain ⟨hok1, hx1, hu1, hn1, hc1, sh1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
         obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
         obtain ⟨⟨i4, t2, cache2⟩, h2, h⟩ := bind_eq_ok h
-        obtain ⟨hok2, hx2, hu2, hn2, hc2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
+        obtain ⟨hok2, hx2, hu2, hn2, hc2, sh2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
         obtain ⟨⟨r, t3⟩, hnode, h⟩ := bind_eq_ok h
         obtain ⟨⟨old, cache3⟩, hins, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         obtain ⟨ra, rb, rfl, ha, hb⟩ := raw_inv hcell hraw0
         have hb' := hr2 rb (hb.mono hx1.cells)
         rw [succ_val hi3] at hb'
-        obtain ⟨hok3, hx3, hu3, hn3, hc3, hr3⟩ := range_finish (node := .Lam i2 i4) (d := depth) hok2 hc2 (hx1.trans hx2) hraw0
-          ⟨_, _, rfl, (hr1 ra ha).mono hx2.cells, hb'⟩ hnode hins
-        exact ⟨hok3, hx3, hu3.trans (hu2.trans hu1), fun N h => hn3 N h (hn2 N (hn1 N h)), hc3, hr3⟩
-      | Pi a b =>
+        obtain ⟨hok3, hx3, hu3, hn3, hc3, sh3, hr3⟩ := range_finish (node := .Lam i2 i4 nm info) (d := depth) hok2 hc2 (hx1.trans hx2) hraw0
+          ⟨_, _, rfl, (hr1 ra ha).mono hx2.cells, hb'⟩
+          (fun _ names => by have old := names _ _ hcell; exact old) (fun ext found => .lam (((hx1.trans hx2).trans ext).cells _ _ hcell) (Found.lam found)
+            ((sh1.mono hx2.cells).mono ext.cells) (sh2.mono ext.cells)) hnode hins
+        exact ⟨hok3, hx3, hu3.trans (hu2.trans hu1), fun N h => hn3 N h (hn2 N (hn1 N h)), hc3, sh3, hr3⟩
+      | Pi a b nm info =>
         have hcell := hspec
         obtain ⟨raw0, hraw0⟩ := hdec hcell
         obtain ⟨⟨i2, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
-        obtain ⟨hok1, hx1, hu1, hn1, hc1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
+        obtain ⟨hok1, hx1, hu1, hn1, hc1, sh1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
         obtain ⟨i3, hi3, h⟩ := bind_eq_ok h
         obtain ⟨⟨i4, t2, cache2⟩, h2, h⟩ := bind_eq_ok h
-        obtain ⟨hok2, hx2, hu2, hn2, hc2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
+        obtain ⟨hok2, hx2, hu2, hn2, hc2, sh2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
         obtain ⟨⟨r, t3⟩, hnode, h⟩ := bind_eq_ok h
         obtain ⟨⟨old, cache3⟩, hins, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         obtain ⟨ra, rb, rfl, ha, hb⟩ := raw_inv hcell hraw0
         have hb' := hr2 rb (hb.mono hx1.cells)
         rw [succ_val hi3] at hb'
-        obtain ⟨hok3, hx3, hu3, hn3, hc3, hr3⟩ := range_finish (node := .Pi i2 i4) (d := depth) hok2 hc2 (hx1.trans hx2) hraw0
-          ⟨_, _, rfl, (hr1 ra ha).mono hx2.cells, hb'⟩ hnode hins
-        exact ⟨hok3, hx3, hu3.trans (hu2.trans hu1), fun N h => hn3 N h (hn2 N (hn1 N h)), hc3, hr3⟩
-      | Let a v b =>
+        obtain ⟨hok3, hx3, hu3, hn3, hc3, sh3, hr3⟩ := range_finish (node := .Pi i2 i4 nm info) (d := depth) hok2 hc2 (hx1.trans hx2) hraw0
+          ⟨_, _, rfl, (hr1 ra ha).mono hx2.cells, hb'⟩
+          (fun _ names => by have old := names _ _ hcell; exact old) (fun ext found => .pi (((hx1.trans hx2).trans ext).cells _ _ hcell) (Found.pi found)
+            ((sh1.mono hx2.cells).mono ext.cells) (sh2.mono ext.cells)) hnode hins
+        exact ⟨hok3, hx3, hu3.trans (hu2.trans hu1), fun N h => hn3 N h (hn2 N (hn1 N h)), hc3, sh3, hr3⟩
+      | Let a v b nm info =>
         have hcell := hspec
         obtain ⟨raw0, hraw0⟩ := hdec hcell
         obtain ⟨⟨i2, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
-        obtain ⟨hok1, hx1, hu1, hn1, hc1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
+        obtain ⟨hok1, hx1, hu1, hn1, hc1, sh1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
         obtain ⟨⟨i3, t2, cache2⟩, h2, h⟩ := bind_eq_ok h
-        obtain ⟨hok2, hx2, hu2, hn2, hc2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
+        obtain ⟨hok2, hx2, hu2, hn2, hc2, sh2, hr2⟩ := ih _ _ _ _ _ h2 hok1 hc1
         obtain ⟨i4, hi4, h⟩ := bind_eq_ok h
         obtain ⟨⟨i5, t3, cache3⟩, h3, h⟩ := bind_eq_ok h
-        obtain ⟨hok3, hx3, hu3, hn3, hc3, hr3⟩ := ih _ _ _ _ _ h3 hok2 hc2
+        obtain ⟨hok3, hx3, hu3, hn3, hc3, sh3, hr3⟩ := ih _ _ _ _ _ h3 hok2 hc2
         obtain ⟨⟨r, t4⟩, hnode, h⟩ := bind_eq_ok h
         obtain ⟨⟨old, cache4⟩, hins, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         obtain ⟨ra, rv, rb, rfl, ha, hv, hb⟩ := raw_inv hcell hraw0
         have hb' := hr3 rb ((hb.mono hx1.cells).mono hx2.cells)
         rw [succ_val hi4] at hb'
-        obtain ⟨hok4, hx4, hu4, hn4, hc4, hr4⟩ := range_finish (node := .Let i2 i3 i5) (d := depth) hok3 hc3 ((hx1.trans hx2).trans hx3) hraw0
+        obtain ⟨hok4, hx4, hu4, hn4, hc4, sh4, hr4⟩ := range_finish (node := .Let i2 i3 i5 nm info) (d := depth) hok3 hc3 ((hx1.trans hx2).trans hx3) hraw0
           ⟨_, _, _, rfl, ((hr1 ra ha).mono hx2.cells).mono hx3.cells, (hr2 rv (hv.mono hx1.cells)).mono hx3.cells, hb'⟩
-          hnode hins
-        exact ⟨hok4, hx4, hu4.trans (hu3.trans (hu2.trans hu1)), fun N h => hn4 N h (hn3 N (hn2 N (hn1 N h))), hc4, hr4⟩
+          (fun _ names => by have old := names _ _ hcell; exact old) (fun ext found => .letE ((((hx1.trans hx2).trans hx3).trans ext).cells _ _ hcell) (Found.letE found)
+            (((sh1.mono hx2.cells).mono hx3.cells).mono ext.cells) ((sh2.mono hx3.cells).mono ext.cells) (sh3.mono ext.cells)) hnode hins
+        exact ⟨hok4, hx4, hu4.trans (hu3.trans (hu2.trans hu1)), fun N h => hn4 N h (hn3 N (hn2 N (hn1 N h))), hc4, sh4, hr4⟩
       | Proj pn pi a =>
         have hcell := hspec
         obtain ⟨raw0, hraw0⟩ := hdec hcell
         obtain ⟨⟨i3, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
-        obtain ⟨hok1, hx1, hu1, hn1, hc1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
+        obtain ⟨hok1, hx1, hu1, hn1, hc1, sh1, hr1⟩ := ih _ _ _ _ _ h1 hok hc
         obtain ⟨⟨r, t2⟩, hnode, h⟩ := bind_eq_ok h
         obtain ⟨⟨old, cache2⟩, hins, h⟩ := bind_eq_ok h
         cases Result.ok_injective h
         obtain ⟨ra, rfl, ha⟩ := raw_inv hcell hraw0
-        obtain ⟨hok2, hx2, hu2, hn2, hc2, hr2⟩ := range_finish (node := .Proj pn pi i3) (d := depth) hok1 hc1 hx1 hraw0
-          ⟨_, rfl, hr1 ra ha⟩ hnode hins
-        exact ⟨hok2, hx2, hu2.trans hu1, fun N h => hn2 N h (hn1 N h), hc2, hr2⟩
+        obtain ⟨hok2, hx2, hu2, hn2, hc2, sh2, hr2⟩ := range_finish (node := .Proj pn pi i3) (d := depth) hok1 hc1 hx1 hraw0
+          ⟨_, rfl, hr1 ra ha⟩
+          (fun _ names => by have old := names _ _ hcell; exact old) (fun ext found => .proj ((hx1.trans ext).cells _ _ hcell) (Found.proj found)
+            (sh1.mono ext.cells)) hnode hins
+        exact ⟨hok2, hx2, hu2.trans hu1, fun N h => hn2 N h (hn1 N h), hc2, sh2, hr2⟩
       | _ =>
         cases Result.ok_injective h
-        refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, fun raw hraw => ?_⟩
+        refine ⟨hok, TermArenasExtend.refl _, rfl, fun _ h => h, hc, .refl, fun raw hraw => ?_⟩
         rw [RawTerm.absRange_of_freeBound_le _ (by rw [hleaf raw hraw]; exact Nat.zero_le _)]
         exact hraw
 
 /-- `Terms::abstract_range` (`term.rs:282-323`). -/
-theorem abstract_range_ok {t t' : term.Terms} {e lo hi r : U32} (hok : StoreOK t.u.levels t.scope)
+theorem abstract_range_with_shape {t t' : term.Terms} {e lo hi r : U32} (hok : StoreOK t.u.levels t.scope)
     (h : term.Terms.abstract_range t e lo hi = ok (r, t')) :
     StoreOK t'.u.levels t'.scope ∧ TermArenasExtend t.scope t'.scope ∧ t'.u = t.u ∧
       (∀ N, AllCellNames N t.scope → AllCellNames N t'.scope) ∧
+      CopyShape (termCell t'.scope) e r ∧
       ∀ raw, RawTermDenotes (termCell t.scope) e raw →
         RawTermDenotes (termCell t'.scope) r (raw.absRange lo.val (hi.val + 1) 0) := by
   unfold term.Terms.abstract_range at h
@@ -473,8 +472,17 @@ theorem abstract_range_ok {t t' : term.Terms} {e lo hi r : U32} (hok : StoreOK t
     cases Result.ok_injective hhm
     intro e' d' r' hl
     simp [KernelModel.FiniteMap.lookup, KernelModel.FiniteMap.empty] at hl
-  obtain ⟨hok', hx, hu, hn, _, hr⟩ := abstract_range_go_ok (lo, hi) t e 0#u32 hm _ hgo hok hc
-  exact ⟨hok', hx, hu, hn, hr⟩
+  obtain ⟨hok', hx, hu, hn, _, shape, hr⟩ := abstract_range_go_ok (lo, hi) t e 0#u32 hm _ hgo hok hc
+  exact ⟨hok', hx, hu, hn, shape, hr⟩
 
+/-- `Terms::abstract_range` (`term.rs:282-323`). -/
+theorem abstract_range_ok {t t' : term.Terms} {e lo hi r : U32} (hok : StoreOK t.u.levels t.scope)
+    (h : term.Terms.abstract_range t e lo hi = ok (r, t')) :
+    StoreOK t'.u.levels t'.scope ∧ TermArenasExtend t.scope t'.scope ∧ t'.u = t.u ∧
+      (∀ N, AllCellNames N t.scope → AllCellNames N t'.scope) ∧
+      ∀ raw, RawTermDenotes (termCell t.scope) e raw →
+        RawTermDenotes (termCell t'.scope) r (raw.absRange lo.val (hi.val + 1) 0) := by
+  obtain ⟨store, ext, levels, names, _, result⟩ := abstract_range_with_shape hok h
+  exact ⟨store, ext, levels, names, result⟩
 
 end Layered.Terms

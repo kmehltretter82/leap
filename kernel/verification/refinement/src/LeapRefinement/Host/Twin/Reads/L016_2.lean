@@ -3,17 +3,21 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L016_2
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_2
 public import LeapRefinement.Host.Twin.Reads.L000_6
-public import LeapRefinement.Host.Twin.Reads.L001_1
-public import LeapRefinement.Host.Twin.Reads.L001_8
+public import LeapRefinement.Host.Twin.Reads.L000_7
+public import LeapRefinement.Host.Twin.Reads.L001_4
 public import LeapRefinement.Host.Twin.Reads.L002_2
-public import LeapRefinement.Host.Twin.Reads.L003_4
-public import LeapRefinement.Host.Twin.Reads.L003_6
-public import LeapRefinement.Host.Twin.Reads.L004_6
-public import LeapRefinement.Host.Twin.Reads.L005_5
+public import LeapRefinement.Host.Twin.Reads.L002_4
+public import LeapRefinement.Host.Twin.Reads.L003_2
+public import LeapRefinement.Host.Twin.Reads.L003_3
+public import LeapRefinement.Host.Twin.Reads.L004_1
+public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L005_0
+public import LeapRefinement.Host.Twin.Reads.L005_1
+public import LeapRefinement.Host.Twin.Reads.L005_2
+public import LeapRefinement.Host.Twin.Reads.L005_3
+public import LeapRefinement.Host.Twin.Reads.L005_4
 public import LeapRefinement.Host.Twin.Reads.L012_0
-public import LeapRefinement.Host.Twin.Reads.L014_1
 public import LeapRefinement.Host.Twin.Reads.L015_0
 public import LeapRefinement.Host.Twin.Reads.L015_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -21,10 +25,11 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.Input.check_dependencies_loop_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.Input.check_dependencies_monotonic_loop_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.Input.check_literal_packages_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.Input.check_uninterpreted_expr_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.nbe.Engine.byte_array_type
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.nbe.Engine.impl.string_shape_supported
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.nbe.canonical_string_package
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.Input.byte_array_literal_support
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.artifact.Input.rollback_module_artifact
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.query.open_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.views.Input.enter_root_view
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_2 Kernel.parse.views.Input.enter_module_view
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L016_2

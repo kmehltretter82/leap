@@ -6,13 +6,13 @@ import Metalean.Semantics.Inversion
 /-!
 # Replacement Theory: Queue Extraction, S2, and S3
 
-- Section 1: `ReplaceBodyAt` / `ReplaceCtorsAt` / `ReplaceQueueAt` structural extraction
+- Section 1: `Positive` / `PositiveCtors` / `PositiveQueue` structural extraction
   (every primary seed and every auxiliary entry's specialized constructor bodies are processed
-  by `ReplaceBodyAt` with registry prefixes of `syn.registry`, and every auxiliary entry arises
+  by `Positive` with registry prefixes of `syn.registry`, and every auxiliary entry arises
   from `SiblingsAt` of a catalogue container).
 - Section 2: Reading descent for `restoreMap` on trees without private heads (`restore_reads_of_pub`).
 - Section 3: **S2** (`replaceBody_restore_defeq` and `replaceBody_extMap_defeqNoRec`):
-  if `ReplaceBodyAt` transforms `e` to `out`, then `restoreMap x' ≡ x` in `fe.pubEnv` and
+  if `Positive` transforms `e` to `out`, then `restoreMap x' ≡ x` in `fe.pubEnv` and
   `extMap x' ≡ primMap x` in `DefeqNoRec`.
 - Section 4: **S3** (`aux_ctxEquivNoRec`, `prim_ctxEquivNoRec`, `aux_field_exchange_noRec`):
   relating the expanded auxiliary (and primary) field telescopes to `blockDecor.srcFields` and
@@ -23,6 +23,8 @@ import Metalean.Semantics.Inversion
 
 namespace Model
 
+open Leap.SessionTheory.Nested (Positive PositiveCtors PositiveQueue)
+
 open Metalean Metalean.Checker.Value CategoryTheory Leap.EndStatement
 open Layered.Check (famIndTerm famAuxTerm famIndTerm_noRec_typed famAuxTerm_noRec_typed
   famAuxTerm_apps_defeqNoRec famIndTerm_apps_defeqNoRec ctx_lam_wkClosed_apps_beta_R
@@ -30,15 +32,15 @@ open Layered.Check (famIndTerm famAuxTerm famIndTerm_noRec_typed famAuxTerm_noRe
   defeqNoRec_ctxEquiv typeEqNoRec_ctxEquiv teleWFNoRec_ctxEquiv typeEqNoRec_pi_congr
   typeEqNoRec_retype typeEqNoRec_symm typeEqNoRec_trans typeEqNoRec_wk typeEqNoRec_substitution
   typeEqNoRec_instL)
-open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt ReplaceBodyAt
-  ReplaceCtorsAt ReplaceQueueAt SiblingsAt ContainerHit privApp sessionLitSupport
+open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt
+  SiblingsAt ContainerHit privApp sessionLitSupport
   FormerEv EntryEv ExitEv CtorEv PubCtorEv CtxEquiv RowFieldExchange posFields
   famAxSigs famAxPrefix famAxHeadOf axEnv axEnvAux axEnvPrefix axEnvPrefix_sigs
   axEnvAux_get_base axEnvAux_get_fam axEnv_envWF
   classifyFamAxHead unstepFamAxHead teleTake teleAt closedTele sigsPrefix_eq)
 open Leap.SessionTheory (SubstEquiv ctxEquiv_refl typeEq_map_ctx ctxEquiv_toRight ctxEquiv_toLeft ctxEquiv_symm substEquiv_symm subst_lift_inst app_typed_congr canonicalProjTerm_typing_inv ctxEquiv_trans ctxEquiv_left_ok)
 
-/-! ### 1. `ReplaceBodyAt` / `ReplaceCtorsAt` / `ReplaceQueueAt` Structural Extraction -/
+/-! ### 1. `Positive` / `PositiveCtors` / `PositiveQueue` Structural Extraction -/
 
 section QueueExtract
 
@@ -60,15 +62,16 @@ def AuxEntrySpec (containers : Hd → Option (ContainerAt Hd Pl)) (ent : AuxEntr
           specBody = DExpr.instTerms ent.key.abstractedParams 0 copied)
         (ci.siblingCtors[j.val]'(by omega)) ent.specializedCtorBodies
 
-theorem ReplaceBodyAt.delta_spec {cb e σ out τ}
-    (h : ReplaceBodyAt containers primary privAt litSupport np lsB cb e σ out τ) :
+theorem Positive.delta_spec {cb e σ out τ}
+    (h : Positive containers primary privAt litSupport np lsB cb e σ out τ) :
     ∃ Δreg : List (AuxEntryAt Hd Pl),
       τ.1 = σ.1 ++ Δreg ∧
       τ.2 = σ.2 ++ Δreg.map (·.specializedCtorBodies) ∧
       ∀ ent ∈ Δreg, AuxEntrySpec containers ent := by
   induction h with
-  | existing => exact ⟨[], by simp, by simp, fun _ h => nomatch h⟩
-  | @allocate cb e hd ls args ci absDs σ entries hhit _ _ hsib _ =>
+  | @hit cb e hd ls args ci absDs σ i τ hhit _ changeReg _ =>
+    rcases changeReg with ⟨rfl, _⟩ | ⟨entries, hsib, _, rfl⟩
+    · exact ⟨[], by simp, by simp, fun _ h => nomatch h⟩
     refine ⟨entries, rfl, rfl, fun ent hent => ?_⟩
     obtain ⟨hso, hsc, hne, hall⟩ := hsib
     obtain ⟨idx, hidx, rfl⟩ := List.getElem_of_mem hent
@@ -78,7 +81,7 @@ theorem ReplaceBodyAt.delta_spec {cb e σ out τ}
     · simp [hkey]
     · simp [hkey]
     · simpa [hkey] using hfor
-  | app _ _ _ ih1 ih2 =>
+  | app _ _ ih1 ih2 =>
     obtain ⟨Δ1, h11, h12, hs1⟩ := ih1
     obtain ⟨Δ2, h21, h22, hs2⟩ := ih2
     refine ⟨Δ1 ++ Δ2, by rw [h21, h11, List.append_assoc],
@@ -110,8 +113,8 @@ theorem ReplaceBodyAt.delta_spec {cb e σ out τ}
   | proj _ ih => exact ih
   | leaf => exact ⟨[], by simp, by simp, fun _ h => nomatch h⟩
 
-theorem ReplaceCtorsAt.delta_spec {cs σ outs τ}
-    (h : ReplaceCtorsAt containers primary privAt litSupport np lsB cs σ outs τ) :
+theorem PositiveCtors.delta_spec {cs σ outs τ}
+    (h : PositiveCtors containers primary privAt litSupport np lsB cs σ outs τ) :
     outs.length = cs.length ∧
     ∃ Δreg : List (AuxEntryAt Hd Pl),
       τ.1 = σ.1 ++ Δreg ∧
@@ -121,48 +124,48 @@ theorem ReplaceCtorsAt.delta_spec {cs σ outs τ}
   | nil => exact ⟨rfl, [], by simp, by simp, fun _ h => nomatch h⟩
   | cons hb _ ih =>
     obtain ⟨hlen, Δ2, h21, h22, hs2⟩ := ih
-    obtain ⟨Δ1, h11, h12, hs1⟩ := ReplaceBodyAt.delta_spec hb
+    obtain ⟨Δ1, h11, h12, hs1⟩ := Positive.delta_spec hb
     refine ⟨by simp [hlen], Δ1 ++ Δ2, by rw [h21, h11, List.append_assoc],
       by rw [h22, h12, List.map_append, List.append_assoc],
       fun ent h => (List.mem_append.mp h).elim (hs1 ent) (hs2 ent)⟩
 
-theorem ReplaceCtorsAt.getElem {cs σ outs τ}
-    (h : ReplaceCtorsAt containers primary privAt litSupport np lsB cs σ outs τ)
+theorem PositiveCtors.getElem {cs σ outs τ}
+    (h : PositiveCtors containers primary privAt litSupport np lsB cs σ outs τ)
     {c : Nat} (hc : c < cs.length) (hco : c < outs.length) :
     ∃ σc τc, σ.1 <+: σc.1 ∧ σc.1 <+: τc.1 ∧ τc.1 <+: τ.1 ∧
-      ReplaceBodyAt containers primary privAt litSupport np lsB 0 (cs[c]'hc) σc (outs[c]'hco) τc := by
+      Positive containers primary privAt litSupport np lsB 0 (cs[c]'hc) σc (outs[c]'hco) τc := by
   induction h generalizing c with
   | nil => cases hc
   | cons hb hrest ih =>
     cases c with
     | zero =>
-      obtain ⟨Δ1, h11, _, _⟩ := ReplaceBodyAt.delta_spec hb
-      obtain ⟨_, Δ2, h21, _, _⟩ := ReplaceCtorsAt.delta_spec hrest
+      obtain ⟨Δ1, h11, _, _⟩ := Positive.delta_spec hb
+      obtain ⟨_, Δ2, h21, _, _⟩ := PositiveCtors.delta_spec hrest
       exact ⟨_, _, List.prefix_refl _, ⟨Δ1, h11.symm⟩, ⟨Δ2, h21.symm⟩, hb⟩
     | succ c' =>
-      obtain ⟨Δ1, h11, _, _⟩ := ReplaceBodyAt.delta_spec hb
+      obtain ⟨Δ1, h11, _, _⟩ := Positive.delta_spec hb
       obtain ⟨σc, τc, h1, h2, h3, hbody⟩ := ih (Nat.lt_of_succ_lt_succ hc) (Nat.lt_of_succ_lt_succ hco)
       exact ⟨σc, τc, List.IsPrefix.trans ⟨Δ1, h11.symm⟩ h1, h2, h3, hbody⟩
 
-theorem ReplaceQueueAt.full_spec {reg₀ q outss regF}
-    (h : ReplaceQueueAt containers primary privAt litSupport np lsB reg₀ q outss regF) :
+theorem PositiveQueue.full_spec {reg₀ q outss regF}
+    (h : PositiveQueue containers primary privAt litSupport np lsB reg₀ q outss regF) :
     reg₀ <+: regF ∧
     outss.length = q.length + (regF.length - reg₀.length) ∧
     (∀ (i : Nat) (hi : i < q.length),
       ∃ (hi' : i < outss.length), ∃ σ τ,
         σ.1 <+: regF ∧ τ.1 <+: regF ∧
-        ReplaceCtorsAt containers primary privAt litSupport np lsB (q[i]'hi) σ (outss[i]'hi') τ) ∧
+        PositiveCtors containers primary privAt litSupport np lsB (q[i]'hi) σ (outss[i]'hi') τ) ∧
     (∀ (a : Nat), reg₀.length ≤ a → ∀ (haF : a < regF.length),
       AuxEntrySpec containers (regF[a]'haF) ∧
       ∃ (ho : q.length + (a - reg₀.length) < outss.length), ∃ σ τ,
         σ.1 <+: regF ∧ τ.1 <+: regF ∧
-        ReplaceCtorsAt containers primary privAt litSupport np lsB
+        PositiveCtors containers primary privAt litSupport np lsB
           (regF[a]'haF).specializedCtorBodies σ (outss[q.length + (a - reg₀.length)]'ho) τ) := by
   induction h with
   | done =>
     refine ⟨List.prefix_refl _, by simp, (fun _ hi => nomatch hi), (fun a ha0 haF => by omega)⟩
   | @step item rest outs outss' reg₀ reg₁ q₁ regF hc hrest ih =>
-    obtain ⟨_, Δ, hreg1, hq1, hspecΔ⟩ := ReplaceCtorsAt.delta_spec hc
+    obtain ⟨_, Δ, hreg1, hq1, hspecΔ⟩ := PositiveCtors.delta_spec hc
     dsimp only at hreg1 hq1
     obtain ⟨hpref1, hlen1, hqSpec, hregSpec⟩ := ih
     have hpref0 : reg₀ <+: regF := List.IsPrefix.trans ⟨Δ, hreg1.symm⟩ hpref1
@@ -218,6 +221,27 @@ theorem ReplaceQueueAt.full_spec {reg₀ q outss regF}
           simp only [List.length_cons, hq1_len, hreg1_len]; omega
         refine ⟨hspec, by omega, σ, τ, hσ, hτ, ?_⟩
         simpa only [hidxEq, List.getElem_cons_succ] using hct
+
+theorem Positive.reg_prefix {cb e out σ τ}
+    (h : Positive containers primary privAt litSupport np lsB cb e σ out τ) : σ.1 <+: τ.1 := by
+  obtain ⟨es, he, _⟩ := Positive.delta_spec h
+  exact ⟨es, he.symm⟩
+
+theorem PositiveCtors.reg_prefix {cs outs σ τ}
+    (h : PositiveCtors containers primary privAt litSupport np lsB cs σ outs τ) : σ.1 <+: τ.1 := by
+  obtain ⟨_, es, he, _⟩ := PositiveCtors.delta_spec h
+  exact ⟨es, he.symm⟩
+
+/-- Select the constructor in a queue item without searching its erased key. -/
+theorem PositiveCtors.at_final {cs σ τ reg} {outss : List (List (DExpr Hd))} {j : Nat} (hj : j < outss.length)
+    (h : PositiveCtors containers primary privAt litSupport np lsB cs σ (outss[j]'hj) τ)
+    (hτ : τ.1 <+: reg) {c : Nat} (hc : c < cs.length) :
+    ∃ out σ₁ τ₁, outss[j]?.bind (·[c]?) = some out ∧ σ₁.1 <+: reg ∧ τ₁.1 <+: reg ∧
+      Positive containers primary privAt litSupport np lsB 0 cs[c] σ₁ out τ₁ := by
+  have hc' : c < (outss[j]'hj).length := by rw [(PositiveCtors.delta_spec h).1]; exact hc
+  obtain ⟨σ₁, τ₁, _, hστ, hτ₁, hrb⟩ := PositiveCtors.getElem h hc hc'
+  refine ⟨_, σ₁, τ₁, ?_, hστ.trans (hτ₁.trans hτ), hτ₁.trans hτ, hrb⟩
+  rw [List.getElem?_eq_getElem hj, Option.bind_some, List.getElem?_eq_getElem hc']
 
 end QueueExtract
 
@@ -769,7 +793,7 @@ theorem restore_reads_of_pub {rs : List Row} (hlay : BlockLayoutPos P.rows b syn
     cases hrdE with | pi hdE hbE =>
     cases hrdP with | pi hdP hbP =>
     exact .pi (ihd hdE hdP) (ihb hbE hbP)
-  | letE d v bd ihd ihv ihb =>
+  | letE d v bd _ ihd ihv ihb =>
     intro n₁ _ _ _ _ _ _ _ hrdE hrdP
     cases hrdE with | letE hdE hvE hbE =>
     cases hrdP with | letE hdP hvP hbP =>
@@ -2875,13 +2899,13 @@ private theorem replaceBody_restore_let {cb : Nat} {A v B A' v' B' : DExpr Sessi
     simpa [subst_lift_inst] using hbEq
   exact hTEqP.symm.conv ((hzE.trans hbInstEq).trans hzP.symm)
 
-/-- **S2 (`replaceBody_restore_defeq`):** if `ReplaceBodyAt` transforms `e` to `out` with
+/-- **S2 (`replaceBody_restore_defeq`):** if `Positive` transforms `e` to `out` with
 `σ.1 <+: syn.registry` and `τ.1 <+: syn.registry`, then `restoreMap (x'.subst Ξ_exp.letSubst)`
 is definitionally equal to `x.subst Ξ_pub.letSubst` in `fe.pubEnv[Ξ_pub.toCtx]`. -/
 theorem replaceBody_restore_defeq {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     {cb : Nat} {e out : DExpr SessionHead}
     {σ τ : Leap.SessionTheory.RunState SessionHead Name}
-    (hrb : ReplaceBodyAt syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
+    (hrb : Positive syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
       sessionLitSupport b.params (syn.universes.map .param) cb e σ out τ)
     (hσ : σ.1 <+: syn.registry) (hτ : τ.1 <+: syn.registry) :
     ∀ {m : Nat}
@@ -2916,57 +2940,23 @@ theorem replaceBody_restore_defeq {rs : List Row} (hlay : BlockLayoutPos P.rows 
   have hEnvPub : EnvWF bev.fe.pubEnv := bev.fe.pubEnv_envWF P.wf
   have hEnvExp : EnvWF bev.fe.expEnv := bev.fe.expEnv_envWF P.wf
   induction hrb with
-  | @existing cb e hd ls args ci absDs σ hhit habs a hkey =>
+  | @hit cb e hd ls args ci absDs σ i τ hhit habs _ pos =>
     intro m Ξ_exp Ξ_pub x' x T_exp T_pub hΓe hΓp hctx hsub hnp_le hparamVar hparamWF hrdE hrdP htyE htyP
-    have haLt : a.val < syn.registry.length := Nat.lt_of_lt_of_le a.isLt hσ.length_le
-    obtain ⟨tl, htl⟩ := hσ
-    have hkeyF : (syn.registry[(⟨a.val, haLt⟩ : Fin syn.registry.length)]).key =
+    obtain ⟨hi, hkey⟩ := pos
+    have haLt := Nat.lt_of_lt_of_le hi hτ.length_le
+    have hkeyF : (syn.registry[(⟨i, haLt⟩ : Fin syn.registry.length)]).key =
         ⟨ci.occ, ci.sortIdx, ls, absDs⟩ := by
-      have hget : syn.registry[a.val]'haLt = σ.1[a.val]'a.isLt := by
-        simp only [← htl, List.getElem_append_left a.isLt]
-      simpa [hget] using hkey
-    exact replaceBody_hit_restore_defeq P b syn bev hlay hhit.1 hhit.2.1 hhit.2.2.2.1 habs hkeyF
-      hΓe hΓp hctx hsub hnp_le hparamVar hparamWF hrdE hrdP htyE htyP
-  | @allocate cb e hd ls args ci absDs σ entries hhit habs _ hsib hsortLt =>
-    intro m Ξ_exp Ξ_pub x' x T_exp T_pub hΓe hΓp hctx hsub hnp_le hparamVar hparamWF hrdE hrdP htyE htyP
-    have haLt : σ.1.length + ci.sortIdx < syn.registry.length := by
-      have hlen := hτ.length_le
-      simp only [List.length_append] at hlen
-      omega
-    obtain ⟨tl, htl⟩ := hτ
-    obtain ⟨hso, _, hne, hspec⟩ := hsib
-    have hciOcc : ci.siblingOccs[ci.sortIdx]'(by omega) = ci.occ := by
-      have hcont := hhit.2.1
-      cases hd with
-      | priv _ => simp [BlockSyn.containerFn] at hcont
-      | name nm =>
-        simp only [BlockSyn.containerFn, Option.map_eq_some_iff] at hcont
-        obtain ⟨⟨n', ci'⟩, hfind, rfl⟩ := hcont
-        have hmem := List.mem_of_find?_eq_some hfind
-        have hcat := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.1.2.2.1 (n', ci') hmem
-        have hsoSome := hcat.2.2.2.2.2.1
-        rw [List.getElem?_eq_getElem (by omega)] at hsoSome
-        exact (Option.some.inj hsoSome).trans hcat.1.symm
-    have hkeyF : (syn.registry[(⟨σ.1.length + ci.sortIdx, haLt⟩ : Fin syn.registry.length)]).key =
-        ⟨ci.occ, ci.sortIdx, ls, absDs⟩ := by
-      have hget : syn.registry[σ.1.length + ci.sortIdx]'haLt = entries[ci.sortIdx]'hsortLt := by
-        have h1 : σ.1.length + ci.sortIdx < (σ.1 ++ entries).length := by
-          simp only [List.length_append]; omega
-        have h2 : syn.registry[σ.1.length + ci.sortIdx]'haLt = (σ.1 ++ entries)[σ.1.length + ci.sortIdx]'h1 := by
-          simp only [← htl, List.getElem_append_left h1]
-        rw [h2, List.getElem_append_right (Nat.le_add_right _ _)]
-        simp
-      have hsp := (hspec ⟨ci.sortIdx, by omega⟩).1
-      simpa [hget, hciOcc] using hsp
+      rw [Fin.getElem_fin, ← hτ.getElem hi]
+      exact hkey
     exact replaceBody_hit_restore_defeq P b syn bev hlay hhit.1 hhit.2.1 hhit.2.2.2.1 habs hkeyF
       hΓe hΓp hctx hsub hnp_le hparamVar hparamWF hrdE hrdP htyE htyP
   | leaf _ =>
     intro m Ξ_exp Ξ_pub x' x T_exp T_pub _ hΓp hctx hsub _ _ _ hrdE hrdP _ htyP
     exact restore_reads_equiv_gen P b syn bev hlay hΓp hctx hsub hrdE hrdP htyP
-  | @app cb f a f' a' σ τ υ _ hrf hra ihf iha =>
+  | @app cb f a f' a' σ τ υ hrf hra ihf iha =>
     intro m Ξ_exp Ξ_pub x' x T_exp T_pub hΓe hΓp hctx hsub hnp_le hparamVar hparamWF hrdE hrdP htyE htyP
-    obtain ⟨Δ1, h1, _, _⟩ := ReplaceBodyAt.delta_spec hrf
-    obtain ⟨Δ2, h2, _, _⟩ := ReplaceBodyAt.delta_spec hra
+    obtain ⟨Δ1, h1, _, _⟩ := Positive.delta_spec hrf
+    obtain ⟨Δ2, h2, _, _⟩ := Positive.delta_spec hra
     have hτPref : τ.1 <+: syn.registry := List.IsPrefix.trans ⟨Δ2, h2.symm⟩ hτ
     cases hrdE with | app hfE haE =>
     cases hrdP with | app hfP haP =>
@@ -2978,7 +2968,7 @@ theorem replaceBody_restore_defeq {rs : List Row} (hlay : BlockLayoutPos P.rows 
     exact (Defeq.retype hEnvPub hΓp (app_typed_congr hfEq haEq).symm htyP).symm
   | @lam cb A B A' B' σ τ υ hrA hrB ihA ihB =>
     intro m Ξ_exp Ξ_pub x' x T_exp T_pub hΓe hΓp hctx hsub hnp_le hparamVar hparamWF hrdE hrdP htyE htyP
-    obtain ⟨Δ2, h2, _, _⟩ := ReplaceBodyAt.delta_spec hrB
+    obtain ⟨Δ2, h2, _, _⟩ := Positive.delta_spec hrB
     have hτPref : τ.1 <+: syn.registry := List.IsPrefix.trans ⟨Δ2, h2.symm⟩ hτ
     cases hrdE with | lam hAE hBE =>
     cases hrdP with | lam hAP hBP =>
@@ -3047,7 +3037,7 @@ theorem replaceBody_restore_defeq {rs : List Row} (hlay : BlockLayoutPos P.rows 
     exact hEqP.symm.conv hlamEq
   | @pi cb A B A' B' σ τ υ hrA hrB ihA ihB =>
     intro m Ξ_exp Ξ_pub x' x T_exp T_pub hΓe hΓp hctx hsub hnp_le hparamVar hparamWF hrdE hrdP htyE htyP
-    obtain ⟨Δ2, h2, _, _⟩ := ReplaceBodyAt.delta_spec hrB
+    obtain ⟨Δ2, h2, _, _⟩ := Positive.delta_spec hrB
     have hτPref : τ.1 <+: syn.registry := List.IsPrefix.trans ⟨Δ2, h2.symm⟩ hτ
     cases hrdE with | pi hAE hBE =>
     cases hrdP with | pi hAP hBP =>
@@ -3111,8 +3101,8 @@ theorem replaceBody_restore_defeq {rs : List Row} (hlay : BlockLayoutPos P.rows 
       exact h.symm
     exact (Defeq.retype hEnvPub hΓp hpiEq.symm htyP).symm
   | @letE cb A v B A' v' B' σ τ υ ω hrA hrv hrB ihA ihv ihB =>
-    obtain ⟨Δ2, h2, _, _⟩ := ReplaceBodyAt.delta_spec hrv
-    obtain ⟨Δ3, h3, _, _⟩ := ReplaceBodyAt.delta_spec hrB
+    obtain ⟨Δ2, h2, _, _⟩ := Positive.delta_spec hrv
+    obtain ⟨Δ3, h3, _, _⟩ := Positive.delta_spec hrB
     have hυPref : υ.1 <+: syn.registry := List.IsPrefix.trans ⟨Δ3, h3.symm⟩ hτ
     have hτPref : τ.1 <+: syn.registry := List.IsPrefix.trans ⟨Δ2, h2.symm⟩ hυPref
     intro m Ξ_exp Ξ_pub x' x T_exp T_pub
@@ -3126,7 +3116,7 @@ transport `replaceBody_restore_defeq` along `primMap` to relate `extMap` and `pr
 theorem replaceBody_extMap_defeqNoRec {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     {cb m : Nat} {e out : DExpr SessionHead}
     {σ τ : Leap.SessionTheory.RunState SessionHead Name}
-    (hrb : ReplaceBodyAt syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
+    (hrb : Positive syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
       sessionLitSupport b.params (syn.universes.map .param) cb e σ out τ)
     (hσ : σ.1 <+: syn.registry) (hτ : τ.1 <+: syn.registry)
     {Ξ_exp : LocalContext (famAxSigs P.ζ syn.universes.length (b.types.length + syn.registry.length))
@@ -3390,10 +3380,10 @@ private theorem prim_restore_bodyEq_nested {rs : List Row} (hlay : BlockLayoutPo
     cparams_ctxEquiv pubEv.cparams_conv
   have hΓpC : bev.fe.pubEnv[pubEv.cparams] ⊢ ok := ctxEquiv_left_ok hPubCparams
   have hparamsRest := restoreMapCtx_paramsUp P b syn bev
-  -- Use `ReplaceQueueAt.full_spec` + `reads_peelPis` + `replaceBody_restore_defeq`!
+  -- Use `PositiveQueue.full_spec` + `reads_peelPis` + `replaceBody_restore_defeq`!
   have hqueue := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hseeds := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  have hqSpec := (ReplaceQueueAt.full_spec hqueue).2.2.1
+  have hqSpec := (PositiveQueue.full_spec hqueue.project).2.2.1
   have hsSeeds : s.val < syn.seeds.length := by rw [← hseeds.length_eq]; exact s.isLt
   obtain ⟨hoOut, σc, τc, hσc, hτc, hct⟩ := hqSpec s.val hsSeeds
   have hseedsRel := List.forall₂_iff_get.mp hseeds |>.2 s.val s.isLt hsSeeds
@@ -3401,11 +3391,11 @@ private theorem prim_restore_bodyEq_nested {rs : List Row} (hlay : BlockLayoutPo
   have hcSeeds : c.val < (syn.seeds[s.val]'hsSeeds).length := by
     rw [← hseedsRel.length_eq]; exact c.isLt
   have hcOut : c.val < (syn.outss[s.val]'hoOut).length := by
-    rw [(ReplaceCtorsAt.delta_spec hct).1]; exact hcSeeds
-  obtain ⟨σb, τb, _, _, h3b, hrb⟩ := ReplaceCtorsAt.getElem hct hcSeeds hcOut
+    rw [(PositiveCtors.delta_spec hct).1]; exact hcSeeds
+  obtain ⟨σb, τb, _, _, h3b, hrb⟩ := PositiveCtors.getElem hct hcSeeds hcOut
   have hτb : τb.1 <+: syn.registry := List.IsPrefix.trans h3b hτc
   have hσb' : σb.1 <+: syn.registry := by
-    obtain ⟨Δb, hΔb, _, _⟩ := ReplaceBodyAt.delta_spec hrb
+    obtain ⟨Δb, hΔb, _, _⟩ := Positive.delta_spec hrb
     exact List.IsPrefix.trans ⟨Δb, hΔb.symm⟩ hτb
   -- Extract `peelPis` for `ev.ty` (expanded root) and `pubEv.ty` (public root)!
   have ⟨rExp, bodyExp, hcloseExp, hpeelExp, houtSome⟩ :=
@@ -3418,6 +3408,7 @@ private theorem prim_restore_bodyEq_nested {rs : List Row} (hlay : BlockLayoutPo
   subst hbodyExpEq
   have hrdE0 := (bev.reads.1.2.2.2 (Fin.castAdd r s) (c.cast (bev.dims_prim_ctors s))).1
   have hcloseE := toClosedDExpr_close_eq bev.priv hcloseExp
+  have hrdE0 := hrdE0.eraseNondep
   rw [hcloseE] at hrdE0
   obtain ⟨ΔE, bodyE, htyE_eq, hrdE_body⟩ := reads_peelPis (Γ := .nil) bev.priv b.params hpeelExp hrdE0
   have hnpEq : 0 + b.params = bev.fe.np := by simp [bev.np_eq]
@@ -3448,7 +3439,8 @@ private theorem prim_restore_bodyEq_nested {rs : List Row} (hlay : BlockLayoutPo
   have hpubRoot := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 s c
   have hrdP0 := (bev.reads.1.2.2.1 s c).1
   rw [hpubRoot] at hrdP0
-  have hcloseP : ((b.types[s]).ctors[c]).sig.type = dexprToTerm bev.priv rPub := by
+  have hrdP0 := hrdP0.eraseNondep
+  have hcloseP : ((b.types[s]).ctors[c]).sig.type.eraseNondep = dexprToTerm bev.priv rPub := by
     have h1 := toClosedDExpr_close_eq bev.priv hclosePub
     rw [OpenTerm.close_toOpen] at h1
     exact h1
@@ -3734,7 +3726,7 @@ theorem aux_container_ctor_spec {rs : List Row} (hlay : BlockLayoutPos P.rows b 
             ((d₀.srcFields (.inl e.sort) c){Level.param (ℓ := e.J.nlevels)})).type typ := by
   intro e d₀
   have hqueue := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  have hregSpec := (ReplaceQueueAt.full_spec hqueue).2.2.2 a.val (Nat.zero_le _) a.isLt
+  have hregSpec := (PositiveQueue.full_spec hqueue.project).2.2.2 a.val (Nat.zero_le _) a.isLt
   obtain ⟨hd, ci, hcont, hso, hsc, j, hoccEq, hsortEq, hfaSpec⟩ := hregSpec.1
   -- Unpack `ContainerCatalogueT` for `ci`:
   have hciCat := containerFn_catalogue P b syn hlay hcont
@@ -3841,30 +3833,31 @@ theorem aux_restore_ctxEquiv {rs : List Row} (hlay : BlockLayoutPos P.rows b syn
     simp only [restoreMapCtx, FormerEv.paramsUp]
     have h := axMapCtx_of_prefix (famAxPrefix P.ζ ℓ₀ p) (restoreTerm P b syn bev) bev.fe.params
     simpa [p, r, ℓ₀] using h
-  -- 1. Extract `ReplaceBodyAt` for `(syn.registry[a]).specializedCtorBodies[c] → syn.outss[p + a][c]`!
+  -- 1. Extract `Positive` for `(syn.registry[a]).specializedCtorBodies[c] → syn.outss[p + a][c]`!
   have hqueue := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hseeds := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hseedsLen : syn.seeds.length = p := hseeds.length_eq.symm
-  obtain ⟨_, hoOut, σc, τc, hσc, hτc, hct⟩ := (ReplaceQueueAt.full_spec hqueue).2.2.2 a.val (Nat.zero_le _) a.isLt
+  obtain ⟨_, hoOut, σc, τc, hσc, hτc, hct⟩ := (PositiveQueue.full_spec hqueue.project).2.2.2 a.val (Nat.zero_le _) a.isLt
   have hoOut' : p + a.val < syn.outss.length := by simpa [hseedsLen] using hoOut
   obtain ⟨hrfe, ci, ctorTree, peeled, copied, rc, _, hndC, ty₀, uC, hcSpec,
     hrcParams, hciNp, hciNl, hrawLen, habsLen, hrcTree, hpeel, hcopy, hspecEq,
     hrdC, hty₀, hEqL, hty₀Conv⟩ := aux_container_ctor_spec P b syn bev hlay a c
   have hcOut : c.val < (syn.outss[p + a.val]'hoOut').length := by
-    have h1 := (ReplaceCtorsAt.delta_spec hct).1
+    have h1 := (PositiveCtors.delta_spec hct).1
     simp only [hseedsLen, List.length_nil, Nat.sub_zero] at h1
     rw [h1]; exact hcSpec
-  have hct' : ReplaceCtorsAt syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
+  have hct' : PositiveCtors syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
       sessionLitSupport b.params (syn.universes.map .param)
       (syn.registry[a]'a.isLt).specializedCtorBodies σc (syn.outss[p + a.val]'hoOut') τc := by
     simpa [hseedsLen] using hct
-  obtain ⟨σb, τb, _, _, h3b, hrb⟩ := ReplaceCtorsAt.getElem hct' hcSpec hcOut
+  obtain ⟨σb, τb, _, _, h3b, hrb⟩ := PositiveCtors.getElem hct' hcSpec hcOut
   have hτb : τb.1 <+: syn.registry := List.IsPrefix.trans h3b hτc
   have hσb : σb.1 <+: syn.registry := by
-    obtain ⟨Δb, hΔb, _, _⟩ := ReplaceBodyAt.delta_spec hrb
+    obtain ⟨Δb, hΔb, _, _⟩ := Positive.delta_spec hrb
     exact List.IsPrefix.trans ⟨Δb, hΔb.symm⟩ hτb
   -- 2. Peel `e.J.nparams` Pis from `hrdC` (in `P.E`) and apply **S1** (`reads_specialize_dexpr`)!
-  have hrcClose : rc.type = dexprToTerm bev.priv ctorTree := by
+  have hrdC := hrdC.eraseNondep
+  have hrcClose : rc.type.eraseNondep = dexprToTerm bev.priv ctorTree := by
     have h1 := toClosedDExpr_close_eq bev.priv hrcTree
     rw [OpenTerm.close_toOpen] at h1; exact h1
   rw [hrcClose] at hrdC
@@ -3951,6 +3944,7 @@ theorem aux_restore_ctxEquiv {rs : List Row} (hlay : BlockLayoutPos P.rows b syn
     exact houtSome.symm
   subst hbodyExpEq
   have hrdE0 := (bev.reads.1.2.2.2 (Fin.natAdd p a) (c.cast (bev.dims_aux_ctors a))).1
+  have hrdE0 := hrdE0.eraseNondep
   rw [toClosedDExpr_close_eq bev.priv hcloseExp] at hrdE0
   obtain ⟨ΔE, bodyE, htyE_eq, hrdE_body⟩ := reads_peelPis (Γ := .nil) bev.priv b.params hpeelExp hrdE0
   have hnpEq : 0 + b.params = bev.fe.np := by simp [bev.np_eq]

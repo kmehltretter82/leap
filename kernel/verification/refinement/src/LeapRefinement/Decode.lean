@@ -14,8 +14,6 @@ Single authoritative home for the reviewed low-level decoding definitions shared
 - `UniverseArgs.toList`
 - `RawUnivDenotes`, `UnivDenotes`
 
-Every definition here is moved verbatim from the reviewed `EndStatement/Calls.lean` and
-`EndStatement/Syntax.lean` files.
 -/
 
 @[expose] public section
@@ -100,7 +98,13 @@ def universeArgsOfList (ls : List U32) : Option Kernel.expr_ast.universe_args.Un
     some (some (⟨Slice.from ls h⟩ : alloc.vec.Vec U32))
   else none
 
-/-- The node at handle `i` of the packed term storage, decoded as `Storage::unpack` decodes it. -/
+/-- Bits one and two of the metadata byte encode binder information.
+A let uses the low bit of this field for `nondep`. -/
+def packedBinderInfo (p : Kernel.scope_backend.PackedNode) : U8 :=
+  UScalar.wrapping_shr_IScalar p.flags 1#i32 &&& 3#u8
+
+/-- The node at handle `i` of the packed term storage, decoded as `Storage::unpack` decodes it.
+Products and lambdas store the body inline. Lets store their name in the following pair. -/
 noncomputable def termCell (sc : Kernel.scope_backend.Storage) (i : Nat) : Option Kernel.expr_ast.Node := do
   let p ← arenaCell sc.packed i
   match p.kind with
@@ -112,13 +116,23 @@ noncomputable def termCell (sc : Kernel.scope_backend.Storage) (i : Nat) : Optio
     let us ← universeArgsOfList ls
     some (.Const p.a us)
   | .App => some (.App p.a p.b)
-  | .Lam => some (.Lam p.a p.b)
-  | .Pi => some (.Pi p.a p.b)
+  | .Lam => do
+    let x ← arenaCell sc.extra p.b.val
+    let d ← x.val[0]?
+    let n ← x.val[1]?
+    some (.Lam d p.a n (packedBinderInfo p))
+  | .Pi => do
+    let x ← arenaCell sc.extra p.b.val
+    let d ← x.val[0]?
+    let n ← x.val[1]?
+    some (.Pi d p.a n (packedBinderInfo p))
   | .Let => do
     let x ← arenaCell sc.extra p.b.val
     let v ← x.val[0]?
     let b ← x.val[1]?
-    some (.Let p.a v b)
+    let y ← arenaCell sc.extra (U32.wrapping_add p.b 1#u32).val
+    let n ← y.val[0]?
+    some (.Let p.a v b n (packedBinderInfo p != 0#u8))
   | .Proj => do
     let x ← arenaCell sc.extra p.b.val
     let n ← x.val[0]?

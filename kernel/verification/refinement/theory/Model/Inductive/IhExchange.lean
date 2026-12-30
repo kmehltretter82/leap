@@ -252,7 +252,7 @@ theorem reads_unique_defeq_subst_at
           (Expr.forallE t₂ b₂).subst σ₂ : .sort (uD.imax uB) :=
         DefeqR.forallEDF htEq hbEq (DefeqR.snocConv htEq hbEq)
       exact retype_at hE₀ hI hK hΓ hpiEq hty
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T T₂ hΓ hcl hbd hφ hav h1 h2 hty hty₂
     cases h1 with | letE ht1 hv1 hb1 =>
     cases h2 with | letE ht2 hv2 hb2 =>
@@ -332,7 +332,7 @@ theorem Term.AvoidsNames.mono_ix {P₁ P₂ : Name → Prop} (himp : ∀ nm, P�
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+  | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
   | proj _ _ _ ih => intro ⟨h1, h2⟩; exact ⟨fun hp => h1 (himp _ hp), ih h2⟩
   | natLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
   | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
@@ -412,7 +412,7 @@ theorem clean_extMap_eq_collapse_at (P : Pred) (b : BlockDecl) (syn : BlockSyn b
       | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
       | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
       | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-      | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+      | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
       | proj _ _ _ ih => intro ⟨h1, h2⟩; exact ⟨fun hp => h1 (himp _ hp), ih h2⟩
       | natLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
       | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)

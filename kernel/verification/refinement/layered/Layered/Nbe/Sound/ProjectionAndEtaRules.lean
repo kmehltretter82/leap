@@ -181,7 +181,7 @@ private theorem avoids_app_of_L {W : World} {g : GenContextC} {K : Std.U32 → P
 
 private theorem avoids_lam_of_L {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
-    {e d b : Std.U32} {i : Nat} (hnd : L.nodes e.val = some (.Lam d b))
+    {e d b : Std.U32} {i : Nat} {lamName lamInfo} (hnd : L.nodes e.val = some (.Lam d b lamName lamInfo))
     (hav : Avoids W e i) : Avoids W d i ∧ Avoids W b (i + 1) := by
   cases hav with
   | lam hw hd hb =>
@@ -195,7 +195,7 @@ private theorem avoids_lam_of_L {W : World} {g : GenContextC} {K : Std.U32 → P
 
 private theorem avoids_pi_of_L {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
-    {e d b : Std.U32} {i : Nat} (hnd : L.nodes e.val = some (.Pi d b))
+    {e d b : Std.U32} {i : Nat} {piName piInfo} (hnd : L.nodes e.val = some (.Pi d b piName piInfo))
     (hav : Avoids W e i) : Avoids W d i ∧ Avoids W b (i + 1) := by
   cases hav with
   | pi hw hd hb =>
@@ -209,7 +209,7 @@ private theorem avoids_pi_of_L {W : World} {g : GenContextC} {K : Std.U32 → Pr
 
 private theorem avoids_let_of_L {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} (hL : WorldAgreesC W g K L)
-    {e t v b : Std.U32} {i : Nat} (hnd : L.nodes e.val = some (.Let t v b))
+    {e t v b : Std.U32} {i : Nat} {letName nondep} (hnd : L.nodes e.val = some (.Let t v b letName nondep))
     (hav : Avoids W e i) : Avoids W t i ∧ Avoids W v i ∧ Avoids W b (i + 1) := by
   cases hav with
   | letE hw ht hv hb =>
@@ -423,9 +423,9 @@ theorem exprDenotes_cross_unique_defeq {W : World} {g : GenContextC} {K : Std.U3
         ha1T ha2T
       exact Defeq.retype L.hE hΓ (Defeq.app_typed_congr hfEq haEq) h1
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | @lam k1 _ _ φ1 _ d b d₁' b₁' hnd _ _ ihd ihb =>
+  | @lam k1 _ _ φ1 _ d b d₁' b₁' _ _ hnd _ _ ihd ihb =>
     cases hd₂ with
-    | @lam _ _ _ _ _ _ _ d₂' b₂' hnd2 hd2 hb2 =>
+    | @lam _ _ _ _ _ _ _ d₂' b₂' _ _ hnd2 hd2 hb2 =>
       rw [hnd] at hnd2; cases hnd2
       obtain ⟨B₁, hb1T, hT1⟩ := Defeq.lam_inv h1 hΓ
       obtain ⟨B₂, hb2T, hT2⟩ := Defeq.lam_inv h2 hΓ
@@ -448,9 +448,9 @@ theorem exprDenotes_cross_unique_defeq {W : World} {g : GenContextC} {K : Std.U3
         Defeq.lamDF hdEq hB₁Sort (Defeq.snocConv hdEq hB₁Sort) hbEq (Defeq.snocConv hdEq hbEq)
       exact hT1.symm.conv hlamEq
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | @pi k1 _ _ φ1 _ d b d₁' b₁' hnd _ _ ihd ihb =>
+  | @pi k1 _ _ φ1 _ d b d₁' b₁' _ _ hnd _ _ ihd ihb =>
     cases hd₂ with
-    | @pi _ _ _ _ _ _ _ d₂' b₂' hnd2 hd2 hb2 =>
+    | @pi _ _ _ _ _ _ _ d₂' b₂' _ _ hnd2 hd2 hb2 =>
       rw [hnd] at hnd2; cases hnd2
       have ⟨⟨uD₁, hd1Sort⟩, ⟨uB₁, hb1Sort⟩⟩ := Defeq.forallE_inv h1
       have ⟨⟨uD₂, hd2Sort⟩, ⟨uB₂, hb2Sort⟩⟩ := Defeq.forallE_inv h2
@@ -468,9 +468,9 @@ theorem exprDenotes_cross_unique_defeq {W : World} {g : GenContextC} {K : Std.U3
         Defeq.forallEDF hdEq hbEq (Defeq.snocConv hdEq hbEq)
       exact Defeq.retype L.hE hΓ hpiEq h1
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | @letE k1 _ _ φ1 _ t v b t₁' v₁' b₁' hnd _ _ _ iht ihv ihb =>
+  | @letE k1 _ _ φ1 _ t v b t₁' v₁' b₁' _ _ hnd _ _ _ iht ihv ihb =>
     cases hd₂ with
-    | @letE _ _ _ _ _ _ _ _ t₂' v₂' b₂' hnd2 ht2 hv2 hb2 =>
+    | @letE _ _ _ _ _ _ _ _ t₂' v₂' b₂' _ _ hnd2 ht2 hv2 hb2 =>
       rw [hnd] at hnd2; cases hnd2
       obtain ⟨r₁, ⟨_, ht1S⟩, hv1T, hb1Inst, hEq1⟩ := Defeq.letE_inv h1 hΓ
       obtain ⟨r₂, ⟨_, ht2S⟩, hv2T, hb2Inst, _⟩ := Defeq.letE_inv h2 hΓ

@@ -141,14 +141,14 @@ theorem euclid_body_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {
 
 theorem gcd_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
     {F : FuelHeads E} {X : FixHeads E} {gcd G mod prf : Expr ζ 0 0}
-    (hFuel : FuelSch P F) (hFix : FixSch P Bl L F X)
+    (hE : EnvWF E) (hFix : FixSch P Bl L F X)
     (hDecEq : DecSch P L (fun a b => X.eqNat P a b) X.decEqNat X.beq)
     (hDite : DiteSch P Bl L) (hDecBool : DecBoolSch Bl L X.eq X.decEqBool)
     (hUnf : UnfoldSch P F X gcd G (EuclidHeads.lam P L F X mod prf))
     (hEuc : EuclidSch P L F X mod prf)
     (hmod : NatEq P mod Nat.mod) (hbeq : BoolEq P Bl X.beq (· == ·)) :
     NatEq P gcd Nat.gcd :=
-  fix_eval hFuel hFix (decEqBool_reduces hDite hDecBool) hbeq hUnf
+  fix_eval hE hFix (decEqBool_reduces hDite hDecBool) hbeq hUnf
     (euclid_body_eval hFix hEuc (decEqNat_reduces hDite hDecEq hbeq) hmod)
 
 /-! ### Bitwise (`BitsHeads`, `BitsSch`, `bits_body_eval`, `land`/`lor`/`xor`) -/
@@ -439,7 +439,7 @@ theorem bits_body_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L 
 theorem bitwise_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
     {F : FuelHeads E} {X : FixHeads E} {Bh : BitsHeads E} {op G fn : Expr ζ 0 0}
     {tbl : Bool → Bool → Bool}
-    (hFuel : FuelSch P F) (hFix : FixSch P Bl L F X)
+    (hE : EnvWF E) (hFix : FixSch P Bl L F X)
     (hDecEq : DecSch P L (fun a b => X.eqNat P a b) X.decEqNat X.beq)
     (hDite : DiteSch P Bl L) (hDecBool : DecBoolSch Bl L X.eq X.decEqBool)
     (hUnf : UnfoldSch P F X op G (Bh.lam P Bl L F X fn))
@@ -447,13 +447,13 @@ theorem bitwise_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : 
     (hbeq : BoolEq P Bl X.beq (· == ·)) (hmod : NatEq P Bh.mod Nat.mod)
     (hdiv : NatEq P Bh.div Nat.div) (hadd : NatEq P Bh.add Nat.add) :
     NatEq P op (Nat.bitwise tbl) :=
-  fix_eval hFuel hFix (decEqBool_reduces hDite hDecBool) hbeq hUnf
+  fix_eval hE hFix (decEqBool_reduces hDite hDecBool) hbeq hUnf
     (bits_body_eval hFix hBits (decEqNat_reduces hDite hDecEq hbeq)
       (decEqBool_reduces hDite hDecBool) hbeq hmod hdiv hadd)
 
 theorem land_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
     {F : FuelHeads E} {X : FixHeads E} {Bh : BitsHeads E} {op G fn : Expr ζ 0 0}
-    (hFuel : FuelSch P F) (hFix : FixSch P Bl L F X)
+    (hE : EnvWF E) (hFix : FixSch P Bl L F X)
     (hDecEq : DecSch P L (fun a b => X.eqNat P a b) X.decEqNat X.beq)
     (hDite : DiteSch P Bl L) (hDecBool : DecBoolSch Bl L X.eq X.decEqBool)
     (hUnf : UnfoldSch P F X op G (Bh.lam P Bl L F X fn))
@@ -461,11 +461,11 @@ theorem land_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Log
     (hbeq : BoolEq P Bl X.beq (· == ·)) (hmod : NatEq P Bh.mod Nat.mod)
     (hdiv : NatEq P Bh.div Nat.div) (hadd : NatEq P Bh.add Nat.add) :
     NatEq P op Nat.land :=
-  bitwise_eval hFuel hFix hDecEq hDite hDecBool hUnf hBits hbeq hmod hdiv hadd
+  bitwise_eval hE hFix hDecEq hDite hDecBool hUnf hBits hbeq hmod hdiv hadd
 
 theorem lor_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
     {F : FuelHeads E} {X : FixHeads E} {Bh : BitsHeads E} {op G fn : Expr ζ 0 0}
-    (hFuel : FuelSch P F) (hFix : FixSch P Bl L F X)
+    (hE : EnvWF E) (hFix : FixSch P Bl L F X)
     (hDecEq : DecSch P L (fun a b => X.eqNat P a b) X.decEqNat X.beq)
     (hDite : DiteSch P Bl L) (hDecBool : DecBoolSch Bl L X.eq X.decEqBool)
     (hUnf : UnfoldSch P F X op G (Bh.lam P Bl L F X fn))
@@ -473,11 +473,11 @@ theorem lor_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
     (hbeq : BoolEq P Bl X.beq (· == ·)) (hmod : NatEq P Bh.mod Nat.mod)
     (hdiv : NatEq P Bh.div Nat.div) (hadd : NatEq P Bh.add Nat.add) :
     NatEq P op Nat.lor :=
-  bitwise_eval hFuel hFix hDecEq hDite hDecBool hUnf hBits hbeq hmod hdiv hadd
+  bitwise_eval hE hFix hDecEq hDite hDecBool hUnf hBits hbeq hmod hdiv hadd
 
 theorem xor_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
     {F : FuelHeads E} {X : FixHeads E} {Bh : BitsHeads E} {op G fn : Expr ζ 0 0}
-    (hFuel : FuelSch P F) (hFix : FixSch P Bl L F X)
+    (hE : EnvWF E) (hFix : FixSch P Bl L F X)
     (hDecEq : DecSch P L (fun a b => X.eqNat P a b) X.decEqNat X.beq)
     (hDite : DiteSch P Bl L) (hDecBool : DecBoolSch Bl L X.eq X.decEqBool)
     (hUnf : UnfoldSch P F X op G (Bh.lam P Bl L F X fn))
@@ -485,7 +485,7 @@ theorem xor_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
     (hbeq : BoolEq P Bl X.beq (· == ·)) (hmod : NatEq P Bh.mod Nat.mod)
     (hdiv : NatEq P Bh.div Nat.div) (hadd : NatEq P Bh.add Nat.add) :
     NatEq P op Nat.xor :=
-  bitwise_eval hFuel hFix hDecEq hDite hDecBool hUnf hBits hbeq hmod hdiv hadd
+  bitwise_eval hE hFix hDecEq hDite hDecBool hUnf hBits hbeq hmod hdiv hadd
 
 /-! ### `Verified`, `VerifiedClosed`, `verified_of_closed`, `verified_eq`, `native_row_sound` -/
 
@@ -552,7 +552,7 @@ theorem verified_of_closed {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
     exact .bits hop hB ihBeq ihMod ihDiv ihAdd (hF.map f) (hFix.map f) (hDec.map f) (hD.map f)
       (hDB.map f) (hUnf.map f) (hBits.map f)
 
-theorem verified_eq {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Option (Bools E)}
+theorem verified_eq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {P : Peano E} {Bl : Option (Bools E)}
     {op : NatBinOp} {h : Expr ζ 0 0} (hv : Verified P Bl op h) :
     OpEq P Bl op h := by
   induction hv with
@@ -575,14 +575,14 @@ theorem verified_eq {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Option (Bools E
   | gcd hB _ _ hF hFix hDec hD hDB hUnf hEuc ihMod ihBeq =>
     rcases ihBeq with ⟨B', hB', hbeq⟩
     rw [hB] at hB'; cases hB'
-    exact gcd_eval hF hFix hDec hD hDB hUnf hEuc ihMod hbeq
+    exact gcd_eval hE hFix hDec hD hDB hUnf hEuc ihMod hbeq
   | bits hop hB _ _ _ _ hF hFix hDec hD hDB hUnf hBits ihBeq ihMod ihDiv ihAdd =>
     rcases ihBeq with ⟨B', hB', hbeq⟩
     rw [hB] at hB'; cases hB'
     rcases hop with rfl | rfl | rfl
-    · exact land_eval hF hFix hDec hD hDB hUnf hBits hbeq ihMod ihDiv ihAdd
-    · exact lor_eval hF hFix hDec hD hDB hUnf hBits hbeq ihMod ihDiv ihAdd
-    · exact xor_eval hF hFix hDec hD hDB hUnf hBits hbeq ihMod ihDiv ihAdd
+    · exact land_eval hE hFix hDec hD hDB hUnf hBits hbeq ihMod ihDiv ihAdd
+    · exact lor_eval hE hFix hDec hD hDB hUnf hBits hbeq ihMod ihDiv ihAdd
+    · exact xor_eval hE hFix hDec hD hDB hUnf hBits hbeq ihMod ihDiv ihAdd
 
 /-- **Milestone 1b headline theorem (abstract row-list interface).** -/
 theorem native_row_sound (P : Model.Pred) (R : ReservedNatBool P)
@@ -601,7 +601,7 @@ theorem native_row_sound (P : Model.Pred) (R : ReservedNatBool P)
           P.E[Γ] ⊢ ((ap₂ hOp (R.peano.lit a) (R.peano.lit b)).instL Fin.elim0).wkClosed ≡
             ((Bl.lit (f a b)).instL Fin.elim0).wkClosed :
             (Bl.bool.instL Fin.elim0).wkClosed) := by
-  have hEq : OpEq R.peano R.bools op hOp := verified_eq (verified_of_closed P.wf hVer)
+  have hEq : OpEq R.peano R.bools op hOp := verified_eq P.wf (verified_of_closed P.wf hVer)
   refine ⟨hEq, ?_, ?_⟩
   · intro f hf
     have hNat : NatEq R.peano hOp f := by

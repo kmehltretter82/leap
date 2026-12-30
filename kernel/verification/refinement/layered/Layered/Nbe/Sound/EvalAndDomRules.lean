@@ -25,13 +25,13 @@ namespace Layered.Nbe.Sound
 /-! ### Local avoidance, `Below`, and `Defeq` helpers -/
 
 private theorem Avoids.let_val {W : World} {e t v b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Let t v b)) (h : Avoids W e i) : Avoids W v i := by
+    {letName nondep} (hnd : W.node e = some (.Let t v b letName nondep)) (h : Avoids W e i) : Avoids W v i := by
   cases h with
   | letE h1 _ hv _ => rw [hnd] at h1; cases h1; exact hv
   | _ => simp_all
 
 private theorem Avoids.let_body {W : World} {e t v b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Let t v b)) (h : Avoids W e i) : Avoids W b (i + 1) := by
+    {letName nondep} (hnd : W.node e = some (.Let t v b letName nondep)) (h : Avoids W e i) : Avoids W b (i + 1) := by
   cases h with
   | letE h1 _ _ hb => rw [hnd] at h1; cases h1; exact hb
   | _ => simp_all
@@ -179,7 +179,7 @@ theorem sound_byteArray {BInv : BindingPred} {W : World} {g : GenContextC} {Δ :
 
 theorem sound_letE {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ : CEnv}
     {e t v b : Std.U32} {x r : CVal}
-    (hnd : W.node e = some (.Let t v b))
+    {letName nondep} (hnd : W.node e = some (.Let t v b letName nondep))
     (ihV : SoundnessMotiveP BInv W g Δ (.eval σ v x))
     (ihB : SoundnessMotiveP BInv W g Δ (.eval (σ.push x) b r)) :
     SoundnessMotiveP BInv W g Δ (.eval σ e r) := by
@@ -199,7 +199,7 @@ theorem sound_letE {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
   refine ⟨hfoot, fun L hL d n Γ ρ ps₀ hnd₀ k m Ξ φ ls sub e' hΓ hρ hloc hσB hfm hσ hden hpt hty => ?_⟩
   have hLnd := hL.nodesAgree e _ hnd
   cases hden with
-  | @letE _ _ _ _ _ _ _ _ t' v' b' hnd' _ hvden hbden =>
+  | @letE _ _ _ _ _ _ _ _ t' v' b' _ _ hnd' _ hvden hbden =>
     rw [hLnd] at hnd'; cases hnd'
     have ⟨hvpt, hbpt⟩ : ExprProjTeleOK L.E L.B L.nodes v v' ∧ ExprProjTeleOK L.E L.B L.nodes b b' := by
       cases hpt with

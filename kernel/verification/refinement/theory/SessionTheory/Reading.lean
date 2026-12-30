@@ -105,18 +105,18 @@ inductive ProjTeleOK {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as}
       ProjTeleOK E B nodes f f' →
       ProjTeleOK E B nodes a a' →
       ProjTeleOK E B nodes e (.app (ℓ := ℓ) (n := n) f' a')
-  | lam {ℓ n e t b t' b'} :
-      nodes (index e) = some (.lam t b) →
+  | lam {ℓ n e t b t' b'} {binderName info} :
+      nodes (index e) = some (.lam t b binderName info) →
       ProjTeleOK E B nodes t t' →
       ProjTeleOK E B nodes b b' →
       ProjTeleOK E B nodes e (.lam (ℓ := ℓ) (n := n) t' b')
-  | pi {ℓ n e t b t' b'} :
-      nodes (index e) = some (.pi t b) →
+  | pi {ℓ n e t b t' b'} {binderName info} :
+      nodes (index e) = some (.pi t b binderName info) →
       ProjTeleOK E B nodes t t' →
       ProjTeleOK E B nodes b b' →
       ProjTeleOK E B nodes e (.forallE (ℓ := ℓ) (n := n) t' b')
-  | letE {ℓ n e t v b t' v' b'} :
-      nodes (index e) = some (.letE t v b) →
+  | letE {ℓ n e t v b t' v' b'} {binderName nd} :
+      nodes (index e) = some (.letE t v b binderName nd) →
       ProjTeleOK E B nodes t t' →
       ProjTeleOK E B nodes v v' →
       ProjTeleOK E B nodes b b' →

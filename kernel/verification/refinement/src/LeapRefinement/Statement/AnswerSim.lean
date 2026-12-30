@@ -79,11 +79,6 @@ theorem returnedDomainsMatch_iff_model (P : Pred) {ps : List Name} (hnd : ps.Nod
     | snocVar _ ht hdq ih => exact .snocVar ih ((typedReads_iff_model hnd).mpr ht) hdq
     | snocLet _ ht hdq ih => exact .snocLet ih ((typedReads_iff_model hnd).mpr ht) hdq
 
-theorem peelBinders_eq_model (n : Nat) (t : Term) : peelBinders n t = Model.peelBinders n t := by
-  induction n generalizing t with
-  | zero => rfl
-  | succ n ih => cases t <;> simp [peelBinders, Model.peelBinders, ih]
-
 theorem peelPis_eq_model (n : Nat) (t : Term) : peelPis n t = Model.peelPis n t := by
   induction n generalizing t with
   | zero => rfl
@@ -106,7 +101,7 @@ theorem queryAnswerHolds_infer_of_model {es : List Entry} {P : Pred} (hP : P.row
   refine ⟨ps, eTree, resTree, hps, he, hres, hnd, ?_⟩
   intro bs body hpeel mCtx Ξ hpt hwf
   obtain ⟨piDoms, resBody, e', T, uT, h1, h2, h3, h4, h5, h6⟩ :=
-    hA bs body (by rw [← peelBinders_eq_model]; exact hpeel) mCtx Ξ
+    hA bs body hpeel mCtx Ξ
       ((peelTeleReads_iff_model P hnd).mp hpt) ((localTeleWF_iff_model _).mp hwf)
   exact ⟨piDoms, resBody, e', T, uT, by rw [peelPis_eq_model]; exact h1, (returnedDomainsMatch_iff_model P hnd).mpr h2,
     (typedReads_iff_model hnd).mpr h3, (typedReads_iff_model hnd).mpr h4, h5, h6⟩
@@ -125,7 +120,7 @@ theorem queryAnswerHolds_whnf_of_model {es : List Entry} {P : Pred} (hP : P.rows
   refine ⟨ps, eTree, resTree, hps, he, hres, hnd, ?_⟩
   intro bs body hpeel mCtx Ξ hpt hwf e' T hr hty
   obtain ⟨lamDoms, resBody, w, h1, h2, h3, h4⟩ :=
-    hA bs body (by rw [← peelBinders_eq_model]; exact hpeel) mCtx Ξ
+    hA bs body hpeel mCtx Ξ
       ((peelTeleReads_iff_model P hnd).mp hpt) ((localTeleWF_iff_model _).mp hwf) e' T ((reads_iff_model hnd).mp hr) hty
   exact ⟨lamDoms, resBody, w, h1, (returnedDomainsMatch_iff_model P hnd).mpr h2,
     (typedReads_iff_model hnd).mpr h3, h4⟩
@@ -143,9 +138,9 @@ theorem queryAnswerHolds_defEq_of_model {es : List Entry} {P : Pred} (hP : P.row
   obtain ⟨hnd, hA⟩ := hAns P hP
   refine ⟨ps, aTree, bTree, hps, ha, hb, hnd, ?_⟩
   intro bs₁ body₁ bs₂ body₂ hpeel₁ hpeel₂ mCtx Ξ hpt hwf e₁ e₂ T hr₁ hr₂ ht₁ ht₂
-  exact hA bs₁ body₁ (by rw [← peelBinders_eq_model]; exact hpeel₁) mCtx Ξ
+  exact hA bs₁ body₁ hpeel₁ mCtx Ξ
     ((peelTeleReads_iff_model P hnd).mp hpt) ((localTeleWF_iff_model _).mp hwf) bs₂ body₂
-    (by rw [← peelBinders_eq_model]; exact hpeel₂) e₁ e₂ T ((reads_iff_model hnd).mp hr₁)
+    hpeel₂ e₁ e₂ T ((reads_iff_model hnd).mp hr₁)
     ((reads_iff_model hnd).mp hr₂) ht₁ ht₂
 
 /-- A successful query step flushes and establishes `Answers` at the flushed entries. -/
@@ -694,7 +689,7 @@ theorem getDecl_rows_stable {tr : Transcript} {ms : Nat → InputId → HandleIn
   · exact getDecl_rows_stable_live hstep hji hi hno hinv hkeq hin (hex hf)
   · exact getDecl_rows_stable_failed hstep hji hi hno hkeq hf hin
 
-/-- `RowMatchesE` ignores the quotient ghost names that `eraseQuotMetaRow` forgets. -/
+/-- `RowMatchesE` ignores the constructor labels and quotient ghost names that `eraseQuotMetaRow` forgets. -/
 theorem rowMatchesE_eraseQuotMetaRow {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {row : Row}
     {rc : RoleCoord (ζ := ζ)} (h : RowMatchesEnv E ρ row rc) :
     RowMatchesEnv E ρ (eraseQuotMetaRow row) rc := by

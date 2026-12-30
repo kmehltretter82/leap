@@ -2,15 +2,12 @@ module
 
 public import LeapRefinement.Host.Accessors
 public import LeapRefinement.Transfer.Twin.VerifiedInterner
-import LeapRefinement.Transfer.Twin.StorageNodeReplay
+public import LeapRefinement.Transfer.Twin.StorageNodeReplay
 import LeapRefinement.Host.Twin.Bodies.L000_8
 import LeapRefinement.Host.Twin.Bodies.L000_9
 import LeapRefinement.Host.Twin.Bodies.L001_6
 import LeapRefinement.Host.Twin.Bodies.L001_7
 import LeapRefinement.Host.Twin.Bodies.L002_5
-import LeapRefinement.Host.Twin.Bodies.L004_6
-import LeapRefinement.Host.Twin.Bodies.L004_7
-import LeapRefinement.Host.Twin.Bodies.L005_7
 meta import LeapRefinement.Transfer.Derive
 
 /-! Transfer lemmas for the `scope_backend` sources: a returning twin run of one of them on a cursor of legal
@@ -23,18 +20,6 @@ open Leap.Statement Leap.EndStatement Leap.Refinement.Terms Leap.Host.Accessors
 open Leap.Host.Generated (PageRecordKind)
 
 namespace Leap.Host.Transfer
-
-derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.packed_uncached_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.packed_uncached
-  with "0.0.0"
-
-derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.extra_uncached_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.extra_uncached
-  with "0.1.0"
-
-derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.level_args_uncached_src
-  from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.level_args_uncached
-  with "0.2.0"
 
 derive_transfer_source Leap.Host.Transfer.scope_backend.Storage.wide_masks_uncached_src
   from Leap.Host.Twin.Body.Kernel.scope_backend.Storage.wide_masks_uncached
@@ -129,25 +114,6 @@ theorem scope_backend.Storage.packed_ref_src {own : Option InputId} {self : scop
   obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
   rw [hi, bind_ok]
   exact packed_uncached_wf hw hq h
-
-/-- A returning twin run of the `Storage::view_packed` closure's `call_once` is the source's read of the extra
-arena. -/
-theorem scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-    {own : Option InputId} {c : scope_backend.Storage.view_packed.closure} {a : U32}
-    {q rest : Cursor pureSignature} {r : Array U32 2#usize}
-    (hw : ArenaWF c.extra)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        c a).eval
-      (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        c a).entry q = ok (r, rest)) :
-    scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once c a = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once.eq_body]
-    at h
-  unfold scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-  obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
-  rw [hi, bind_ok]
-  exact extra_uncached_wf hw hq h
 
 /-- A returning twin run of `Storage::str_literal_at` is the source's read of the string arena. -/
 theorem scope_backend.Storage.str_literal_at_src {own : Option InputId} {self : scope_backend.Storage} {idx : U32}
@@ -348,38 +314,8 @@ theorem scope_backend.Storage.view_packed_src {own : Option InputId} {self : sco
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed self p).eval
       (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed self p).entry q = ok (r, rest)) :
-    scope_backend.Storage.view_packed self p = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.scope_backend.Storage.view_packed.eq_body] at h
-  simp only [Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i2288779563.LeapRefinement.Host.Twin.Bodies.L002_5]
-    at h
-  unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
-  obtain ⟨pa, pb, pu, kind, flags, rng⟩ := p
-  dsimp only at h
-  cases kind <;> dsimp only at h ⊢
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · obtain ⟨a, mid, hc, h⟩ := body_bind_ok h
-    have hc' : scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        self pb = ok a :=
-      scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-        (c := self) hw hq hc
-    rw [hc', bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨a, mid, hc, h⟩ := body_bind_ok h
-    have hc' : scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        self pb = ok a :=
-      scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-        (c := self) hw hq hc
-    rw [hc', bind_ok]
-    exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
+    scope_backend.Storage.view_packed self p = ok r :=
+  scope_backend.Storage.view_packed_flat_src hw.base hq h
 
 /-- A returning twin run of `Storage::view_node` is the source's view of the node. -/
 theorem scope_backend.Storage.view_node_src {own : Option InputId} {self : scope_backend.Storage} {e : U32}
@@ -446,25 +382,6 @@ theorem scope_backend.Storage.short_bound_at_src {own : Option InputId} {self : 
     packed_uncached_wf hw hq hp
   rw [hp', bind_ok]
   exact (body_lift_ok h).1
-
-/-- A returning twin run of the `Storage::unpack_packed` closure's `call_once` is the source's read of the extra
-arena. -/
-theorem scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-    {own : Option InputId} {c : scope_backend.Storage.unpack_packed.closure} {a : U32}
-    {q rest : Cursor pureSignature} {r : Array U32 2#usize}
-    (hw : ArenaWF c.extra)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        c a).eval
-      (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        c a).entry q = ok (r, rest)) :
-    scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once c a = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once.eq_body]
-    at h
-  unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-  obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
-  rw [hi, bind_ok]
-  exact extra_uncached_wf hw hq h
 
 /-- A returning twin run of the `Storage::fingerprint_packed` loop is the source loop's hash. -/
 theorem scope_backend.Storage.fingerprint_packed_loop0_src {own : Option InputId}
@@ -612,57 +529,6 @@ theorem scope_backend.Storage.free_bound_lookup_base_loop_src {own : Option Inpu
     simp only [hlt, ↓reduceIte]
     exact (MBody.evalWith_lift_ok hrun).1
 
-/-- A returning twin run of the `Storage::same_packed` loop is the source loop's result. -/
-theorem scope_backend.Storage.same_packed_loop_src {own : Option InputId} {s : scope_backend.Storage}
-    {pn : scope_backend.PackedNode} {other : expr_ast.Node} {n : U32}
-    {us : expr_ast.universe_args.UniverseArgs} {slice : Slice U32} {off off1 len i : Usize}
-    {q rest : Cursor pureSignature} {w : Unit ⊕ Unit}
-    (hw : ArenaWF s.level_args)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.same_packed_loop s pn other n us slice off off1 len i).eval
-      (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.same_packed_loop s pn other n us slice off off1 len i).entry q =
-        ok (w, rest)) :
-    scope_backend.Storage.same_packed_loop s pn other n us slice off off1 len i = ok w := by
-  rw [Leap.Host.Twin.Body.Kernel.scope_backend.Storage.same_packed_loop.eq_body] at h
-  let spec : (i : Unit) →
-      (scope_backend.Storage × scope_backend.PackedNode × expr_ast.Node × U32 ×
-        expr_ast.universe_args.UniverseArgs × Slice U32 × Usize × Usize × Usize × Usize) →
-      Cursor pureSignature → Unit ⊕ Unit → Cursor pureSignature → Prop :=
-    fun _ p q w _ =>
-      ArenaWF p.1.level_args → AllReplies (LegalReply pureClosures own) q →
-      scope_backend.Storage.same_packed_loop p.1 p.2.1 p.2.2.1 p.2.2.2.1 p.2.2.2.2.1 p.2.2.2.2.2.1
-        p.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.2.1 p.2.2.2.2.2.2.2.2.2 = ok w
-  refine Body.mutual_spec (spec := spec) _ ?_ () (s, pn, other, n, us, slice, off, off1, len, i) q w rest h hw hq
-  intro _ ⟨s', pn', other', n', us', sl', off', off1', len', i'⟩ callCore hcall q' w' mid' hrun hw' hq'
-  dsimp only at hrun hw' ⊢
-  rw [scope_backend.Storage.same_packed_loop]
-  by_cases hlt : i' < len'
-  · replace hrun := (evalWith_dite_pos hlt).symm.trans hrun
-    simp only [hlt, ↓reduceIte]
-    obtain ⟨i1, hi1, hrun⟩ := bind_lift_ok hrun
-    obtain ⟨i2, hi2, hrun⟩ := bind_lift_ok hrun
-    obtain ⟨v, mid1, hv, hrun⟩ := bind_body_ok hrun
-    have hv' : scope_backend.Storage.level_args_uncached s' i2 = ok v :=
-      level_args_uncached_wf hw' hq' hv
-    obtain ⟨pre, hpre⟩ := body_prefix _ _ hv
-    have hq1 : AllReplies (LegalReply pureClosures own) mid1 := allReplies_suffix (hpre ▸ hq')
-    obtain ⟨u, hu, hrun⟩ := bind_lift_ok hrun
-    simp only [hi1, hi2, hv', hu, bind_ok]
-    by_cases hne : (v != u) = true
-    · replace hrun := (evalWith_dite_pos hne).symm.trans hrun
-      simp only [hne, ↓reduceIte]
-      exact (MBody.evalWith_lift_ok hrun).1
-    · replace hrun := (evalWith_dite_neg hne).symm.trans hrun
-      simp only [hne, ↓reduceIte, Bool.false_eq_true]
-      obtain ⟨i5, hi5, hrun⟩ := bind_lift_ok hrun
-      have hrec := hcall () (s', pn', other', n', us', sl', off', off1', len', i5) _ _ _
-        (MBody.evalWith_call_ok hrun) hw' hq1
-      simp only [hi5, bind_ok]
-      exact hrec
-  · replace hrun := (evalWith_dite_neg hlt).symm.trans hrun
-    simp only [hlt, ↓reduceIte]
-    exact (MBody.evalWith_lift_ok hrun).1
-
 /-- A returning twin run of `Storage::free_bound_lookup_base` is the source's lookup result. -/
 theorem scope_backend.Storage.free_bound_lookup_base_src {own : Option InputId}
     {self : scope_backend.Storage} {e : U32} {q rest : Cursor pureSignature} {r : Option U32}
@@ -698,112 +564,8 @@ theorem scope_backend.Storage.unpack_packed_src {own : Option InputId} {self : s
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack_packed self p).eval
       (Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack_packed self p).entry q = ok (r, rest)) :
-    scope_backend.Storage.unpack_packed self p = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.scope_backend.Storage.unpack_packed.eq_body] at h
-  obtain ⟨pa, pb, pu, kind, flags, rng⟩ := p
-  simp only [Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i3403169984.LeapRefinement.Host.Twin.Bodies.L004_7]
-    at h
-  unfold scope_backend.Storage.unpack_packed scope_backend.PackedNode.decode_view
-  cases kind <;> dsimp only at h ⊢
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok] at h ⊢
-    obtain ⟨us, mid2, hus, h⟩ := body_bind_ok h
-    have hus' : scope_backend.Storage.const_universe_args_from_packed self ⟨pa, pb, pu, scope_backend.PackedKind.Const, flags, rng⟩ = ok us :=
-      scope_backend.Storage.const_universe_args_from_packed_src hl hq hus
-    rw [hus', bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨a, mid1, hc, hdec⟩ := body_bind_ok hdec
-    have hc' : scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        self pb = ok a :=
-      scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-        (c := self) hwe hq hc
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    obtain ⟨v, hv, hval⟩ := bind_eq_ok hval
-    obtain ⟨b, hb, hval⟩ := bind_eq_ok hval
-    cases Result.ok_injective hval
-    simp only at h ⊢
-    simp only [hc', hv, hb, bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨a, mid1, hc, hdec⟩ := body_bind_ok hdec
-    have hc' : scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        self pb = ok a :=
-      scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-        (c := self) hwe hq hc
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    obtain ⟨n, hnn, hval⟩ := bind_eq_ok hval
-    obtain ⟨i, hi, hval⟩ := bind_eq_ok hval
-    cases Result.ok_injective hval
-    simp only at h ⊢
-    simp only [hc', hnn, hi, bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok] at h ⊢
-    obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
-    obtain ⟨v, mid2, hv, h⟩ := body_bind_ok h
-    have hv' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        alloc.sync.ArcBigUint.Insts.Leap_kernelStoragePageRecord self.nats i = ok v :=
-      arena_index_transfer .ArcBigUint hn.base hq hv
-    simp only [hi, hv', bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok] at h ⊢
-    obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
-    obtain ⟨v, mid2, hv, h⟩ := body_bind_ok h
-    have hv' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        alloc.sync.ArcString.Insts.Leap_kernelStoragePageRecord self.strs i = ok v :=
-      arena_index_transfer .ArcString hs.base hq hv
-    simp only [hi, hv', bind_ok]
-    exact (body_lift_ok h).1
-
-  · obtain ⟨nv, mid, hdec, h⟩ := body_bind_ok h
-    obtain ⟨hval, rfl⟩ := body_lift_ok hdec
-    cases Result.ok_injective hval
-    simp only [bind_ok] at h ⊢
-    obtain ⟨i, hi, h⟩ := body_bind_lift_ok h
-    obtain ⟨v, mid2, hv, h⟩ := body_bind_ok h
-    have hv' : verified_arena.Arena.Insts.CoreOpsIndexIndexUsizeT.index
-        alloc.sync.ArcVecU8.Insts.Leap_kernelStoragePageRecord self.byte_arrays i = ok v :=
-      arena_index_transfer .ArcVecU8 hb.base hq hv
-    simp only [hi, hv', bind_ok]
-    exact (body_lift_ok h).1
+    scope_backend.Storage.unpack_packed self p = ok r :=
+  FixedInputReplay.unpack_packed_src hwe.base hl.base hn.base hs.base hb.base hq h
 
 /-- A returning twin run of `Storage::unpack` is the source's node read at the handle. -/
 theorem scope_backend.Storage.unpack_src {own : Option InputId} {self : scope_backend.Storage}
@@ -1122,21 +884,6 @@ theorem scope_backend.Storage.try_meta_at.closure.Insts.CoreOpsFunctionFnOnceTup
     at h
   exact scope_backend.Storage.meta_from_packed_src hwp hwfb hwm hq h
 
-/-- The `decode_view` closure's `call_once` is `StorageView::extra_at`. -/
-theorem scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-    {own : Option InputId} {c : scope_backend.StorageView.decode_view.closure} {idx : U32}
-    {q rest : Cursor pureSignature} {r : Array U32 2#usize}
-    (hw : ArenaWF c.storage.extra)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        c idx).eval
-      (Leap.Host.Twin.Body.Kernel.scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        c idx).entry q = ok (r, rest)) :
-    scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once c idx = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once.eq_body]
-    at h
-  exact scope_backend.StorageView.extra_at_src hw hq h
-
 /-- A returning twin run of `Storage::meta_at` is the source's metadata at the handle. -/
 theorem scope_backend.Storage.meta_at_src {own : Option InputId} {self : scope_backend.Storage} {e : U32}
     {q rest : Cursor pureSignature} {r : scope_backend.Meta}
@@ -1236,37 +983,8 @@ theorem scope_backend.StorageView.decode_view_src {own : Option InputId} {self :
     (hq : AllReplies (LegalReply pureClosures own) q)
     (h : (Leap.Host.Twin.Body.Kernel.scope_backend.StorageView.decode_view self p).eval
       (Leap.Host.Twin.Body.Kernel.scope_backend.StorageView.decode_view self p).entry q = ok (r, rest)) :
-    scope_backend.StorageView.decode_view self p = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.scope_backend.StorageView.decode_view.eq_body] at h
-  simp only [Leap.Host.Twin.Body.Kernel.scope_backend.PackedNode.decode_view.i1621744803.LeapRefinement.Host.Twin.Bodies.L004_7]
-    at h
-  unfold scope_backend.StorageView.decode_view scope_backend.PackedNode.decode_view
-  obtain ⟨pa, pb, pu, kind, flags, rng⟩ := p
-  cases kind <;> dsimp only at h ⊢
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · obtain ⟨a, mid, hc, h⟩ := body_bind_ok h
-    have hc' : scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        self pb = ok a :=
-      scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-        (c := self) hw hq hc
-    rw [hc', bind_ok]
-    exact (body_lift_ok h).1
-  · obtain ⟨a, mid, hc, h⟩ := body_bind_ok h
-    have hc' : scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-        self pb = ok a :=
-      scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-        (c := self) hw hq hc
-    rw [hc', bind_ok]
-    exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
-  · exact (body_lift_ok h).1
+    scope_backend.StorageView.decode_view self p = ok r :=
+  scope_backend.StorageView.decode_view_flat_src hw.base hq h
 
 /-- A returning twin run of `StorageView::view_node` is the source's view of the node: the view's own packed read,
 decoded against the same store. -/
@@ -1348,7 +1066,12 @@ theorem scope_backend.Storage.fingerprint_packed_src {self : scope_backend.Stora
   rw [indexEq, bind_ok, nodeEq, bind_ok]
   generalize kindEq : node.kind = kind at h ⊢
   cases kind with
-  | Bound | Free | «Sort» | App | Lam | Pi => exact (body_lift_ok h).1
+  | Bound | Free | «Sort» | App => exact (body_lift_ok h).1
+  | Lam | Pi | Let =>
+    obtain ⟨_, _, unpack, h⟩ := body_bind_ok h
+    rw [scope_backend.Storage.unpack_uncached_src hpacked.base hextra.base hlevels.base
+      hnats.base hstrs.base hbytes.base legalNode unpack, bind_ok]
+    exact (body_lift_ok h).1
   | Const =>
     obtain ⟨header, headerEq, h⟩ := body_bind_lift_ok h
     obtain ⟨hash, hashEq, h⟩ := body_bind_lift_ok h
@@ -1367,7 +1090,7 @@ theorem scope_backend.Storage.fingerprint_packed_src {self : scope_backend.Stora
       change Std.bind (scope_backend.Storage.level_args_uncached self offset) _ = Result.ok r
       rw [countEq, bind_ok, lengthEq, bind_ok]
       exact scope_backend.Storage.fingerprint_packed_loop0_src hlevels legalCount h
-  | Let | Proj =>
+  | Proj =>
     obtain ⟨offset, offsetEq, h⟩ := body_bind_lift_ok h
     obtain ⟨pair, _, pairRun, h⟩ := body_bind_ok h
     have pairEq : scope_backend.Storage.extra_uncached self offset = ok pair :=
@@ -1434,148 +1157,6 @@ theorem scope_backend.Storage.free_variable_src {own : Option InputId} {self : s
     rw [checkEq, bind_ok]
     exact (body_lift_ok finish).1
 
-set_option hygiene false in
-local macro "packed_lift " value:ident : tactic => `(tactic| (
-  obtain ⟨$value, lifted, select⟩ := body_bind_lift_ok select
-  rw [lifted, bind_ok]
-))
-
-set_option hygiene false in
-local macro "packed_read " value:ident kind:term:max wf:term:max : tactic => `(tactic| (
-  obtain ⟨$value, mid, read, select⟩ := body_bind_ok select
-  have source := arena_index_transfer $kind ($wf).base legal read
-  erw [source, bind_ok]
-  obtain ⟨_, pre⟩ := body_prefix _ _ read
-  replace legal := allReplies_suffix (pre ▸ legal)
-))
-
-private def SamePackedCase (kind : scope_backend.PackedKind) : Prop :=
-  ∀ {s : scope_backend.Storage}
-    {p : scope_backend.PackedNode} {other : expr_ast.Node}
-    {own : Option InputId} {q rest : Cursor pureSignature} {out : Bool},
-    p.kind = kind →
-    ArenaWF s.extra → ArenaWF s.level_args →
-    ArenaWF s.nats → ArenaWF s.strs → ArenaWF s.byte_arrays →
-    AllReplies (LegalReply pureClosures own) q →
-    ((Twin.Body.Kernel.scope_backend.Storage.same_packed s p other).eval
-      (Twin.Body.Kernel.scope_backend.Storage.same_packed s p other).entry q = ok (out, rest)) →
-    s.same_packed p other = ok out
-
-set_option hygiene false in
-local macro "same_packed_case" : tactic => `(tactic| (
-  intro s p other own q rest out kindIs hextra hlevels hnats hstrs hbytes legal run
-  rw [Twin.Body.Kernel.scope_backend.Storage.same_packed.eq_body] at run
-  rw [Kernel.scope_backend.Storage.same_packed.eq_def]
-  obtain ⟨selected, middle, select, finish⟩ := body_bind_ok run
-  refine (congrArg (fun x => Std.bind x _) (show _ = ok selected from ?_)).trans ?_
-  swap
-  · rw [bind_ok]
-    exact (body_lift_ok finish).1
-  rw [kindIs] at select ⊢
-  cases other <;> dsimp only at select ⊢
-  all_goals try exact (body_lift_ok select).1
-))
-
-private theorem same_packed_bound : SamePackedCase .Bound := by
-  same_packed_case
-
-private theorem same_packed_free : SamePackedCase .Free := by
-  same_packed_case
-
-private theorem same_packed_sort : SamePackedCase .«Sort» := by
-  same_packed_case
-
-private theorem same_packed_const : SamePackedCase .Const := by
-  same_packed_case
-  case Const nm levels =>
-    by_cases different : (p.a != nm) = true
-    · rw [ite_eq_left different]
-      exact (body_lift_ok ((body_dite_pos different).symm.trans select)).1
-    rw [ite_eq_right different]
-    replace select := (body_dite_neg different).symm.trans select
-    packed_lift args
-    packed_lift tag
-    cases tag with
-    | Empty | Single _ => exact (body_lift_ok select).1
-    | Pooled offset =>
-      dsimp only at select ⊢
-      obtain ⟨count, mid, read, select⟩ := body_bind_ok select
-      have source := level_args_uncached_wf hlevels legal read
-      erw [source, bind_ok]
-      obtain ⟨_, pre⟩ := body_prefix _ _ read
-      replace legal := allReplies_suffix (pre ▸ legal)
-      packed_lift len
-      by_cases wrongLen : (len != args.len) = true
-      · rw [ite_eq_left wrongLen]
-        exact (body_lift_ok ((body_dite_pos wrongLen).symm.trans select)).1
-      rw [ite_eq_right wrongLen]
-      replace select := (body_dite_neg wrongLen).symm.trans select
-      obtain ⟨sameArgs, midArgs, compare, select⟩ := body_bind_ok select
-      rw [scope_backend.Storage.same_packed_loop_src hlevels legal compare, bind_ok]
-      exact (body_lift_ok select).1
-
-private theorem same_packed_app : SamePackedCase .App := by
-  same_packed_case
-
-private theorem same_packed_lam : SamePackedCase .Lam := by
-  same_packed_case
-
-private theorem same_packed_pi : SamePackedCase .Pi := by
-  same_packed_case
-
-private theorem same_packed_let : SamePackedCase .Let := by
-  same_packed_case
-  case Let ty val body =>
-    by_cases sameType : p.a = ty
-    · rw [ite_eq_left sameType]
-      replace select := (body_dite_pos sameType).symm.trans select
-      packed_lift offset
-      obtain ⟨parts, mid, read, select⟩ := body_bind_ok select
-      have source := extra_uncached_wf hextra legal read
-      erw [source, bind_ok]
-      obtain ⟨_, pre⟩ := body_prefix _ _ read
-      replace legal := allReplies_suffix (pre ▸ legal)
-      exact (body_lift_ok select).1
-    · rw [ite_eq_right sameType]
-      exact (body_lift_ok ((body_dite_neg sameType).symm.trans select)).1
-
-private theorem same_packed_proj : SamePackedCase .Proj := by
-  same_packed_case
-  case Proj nm index subject =>
-    by_cases sameSubject : p.a = subject
-    · rw [ite_eq_left sameSubject]
-      replace select := (body_dite_pos sameSubject).symm.trans select
-      packed_lift offset
-      obtain ⟨parts, mid, read, select⟩ := body_bind_ok select
-      have source := extra_uncached_wf hextra legal read
-      erw [source, bind_ok]
-      obtain ⟨_, pre⟩ := body_prefix _ _ read
-      replace legal := allReplies_suffix (pre ▸ legal)
-      exact (body_lift_ok select).1
-    · rw [ite_eq_right sameSubject]
-      exact (body_lift_ok ((body_dite_neg sameSubject).symm.trans select)).1
-
-private theorem same_packed_nat : SamePackedCase .Nat := by
-  same_packed_case
-  case Nat value =>
-    packed_lift offset
-    packed_read literal .ArcBigUint hnats
-    exact (body_lift_ok select).1
-
-private theorem same_packed_str : SamePackedCase .Str := by
-  same_packed_case
-  case Str value =>
-    packed_lift offset
-    packed_read literal .ArcString hstrs
-    exact (body_lift_ok select).1
-
-private theorem same_packed_bytes : SamePackedCase .ByteArray := by
-  same_packed_case
-  case ByteArray value =>
-    packed_lift offset
-    packed_read literal .ArcVecU8 hbytes
-    exact (body_lift_ok select).1
-
 /-- The packed-node comparison reads the source payloads for matching node kinds. -/
 theorem scope_backend.Storage.same_packed_src {s : scope_backend.Storage}
     {p : scope_backend.PackedNode} {other : expr_ast.Node}
@@ -1585,20 +1166,8 @@ theorem scope_backend.Storage.same_packed_src {s : scope_backend.Storage}
     (legal : AllReplies (LegalReply pureClosures own) q)
     (run : (Twin.Body.Kernel.scope_backend.Storage.same_packed s p other).eval
       (Twin.Body.Kernel.scope_backend.Storage.same_packed s p other).entry q = ok (out, rest)) :
-    s.same_packed p other = ok out := by
-  cases kindIs : p.kind with
-  | Bound => exact same_packed_bound kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Free => exact same_packed_free kindIs hextra hlevels hnats hstrs hbytes legal run
-  | «Sort» => exact same_packed_sort kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Const => exact same_packed_const kindIs hextra hlevels hnats hstrs hbytes legal run
-  | App => exact same_packed_app kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Lam => exact same_packed_lam kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Pi => exact same_packed_pi kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Let => exact same_packed_let kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Proj => exact same_packed_proj kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Nat => exact same_packed_nat kindIs hextra hlevels hnats hstrs hbytes legal run
-  | Str => exact same_packed_str kindIs hextra hlevels hnats hstrs hbytes legal run
-  | ByteArray => exact same_packed_bytes kindIs hextra hlevels hnats hstrs hbytes legal run
+    s.same_packed p other = ok out :=
+  scope_backend.Storage.same_packed_flat_src hextra.base hlevels.base hnats.base hstrs.base hbytes.base legal run
 
 /-- A hint matches when the source's packed cell and payload agree and satisfy the leaf check. -/
 theorem scope_backend.Storage.matches_hint_src {s : scope_backend.Storage}
@@ -1770,27 +1339,47 @@ local elab "inline_agreement" : tactic => do
   prove 180
 
 private theorem binaryInlineAgreement
-    {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool} {a b : U32}
+    {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {a b nm : U32} {info : U8}
     {o : Option InputId}
     (packedWF : ArenaWF s.packed) (maskWF : ArenaWF s.wide_masks) (freeWF : ArenaWF s.free_bounds) :
-    PureReplyAgreement o ((Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind binder a b).eval
-      (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind binder a b).entry) := by
+    PureReplyAgreement o ((Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind a b nm info).eval
+      (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind a b nm info).entry) := by
   unfold PureReplyAgreement
   rw [Twin.Body.Kernel.scope_backend.Storage.push_binary_inline.eq_body]
-  inline_agreement
+  apply PrefixAgreement.bind PrefixAgreement.lift
+  intro binder _ _ _
+  apply PrefixAgreement.dite
+  · intro _; exact PrefixAgreement.lift
+  intro _
+  apply PrefixAgreement.bind
+  · inline_agreement
+  intro branch q mid run
+  rcases branch with ⟨store, payload⟩ | out
+  · have eq : store = s := by
+      have pre := (body_lift_ok run).1
+      split at pre
+      · obtain ⟨_, _, pre⟩ := bind_eq_ok pre
+        obtain ⟨idx, _, pre⟩ := bind_eq_ok pre
+        cases idx <;> cases Result.ok_injective pre
+        rfl
+      · cases Result.ok_injective pre
+        rfl
+    subst store
+    inline_agreement
+  · exact PrefixAgreement.lift
 
 /-- Replay the packed-node, mask and free-bound reads while assembling an inline binary node. -/
 theorem scope_backend.Storage.push_binary_inline_src
-    {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool} {a b : U32}
+    {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {a b nm : U32} {info : U8}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option (Option U32) × scope_backend.Storage}
     (packedWF : ArenaWF s.packed) (maskWF : ArenaWF s.wide_masks)
     (freeWF : ArenaWF s.free_bounds)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind binder a b).eval
-      (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind binder a b).entry q = Result.ok (out, rest)) :
-    s.push_binary_inline kind binder a b = Result.ok out := by
+    (run : (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind a b nm info).eval
+      (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline s kind a b nm info).entry q = Result.ok (out, rest)) :
+    s.push_binary_inline kind a b nm info = Result.ok out := by
   exact PrefixAgreement.source_eq
-    (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline.recovers s kind binder a b)
+    (Twin.Body.Kernel.scope_backend.Storage.push_binary_inline.recovers s kind a b nm info)
     (binaryInlineAgreement packedWF maskWF freeWF) run legal
 
 /-- Replay the optional inline construction of a node and its storage writeback. -/

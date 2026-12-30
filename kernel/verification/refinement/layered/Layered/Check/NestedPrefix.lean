@@ -1435,7 +1435,7 @@ private theorem addAuxNames {self next : inductive.Nested} {inp out : parse.Inpu
             | inl built =>
               obtain ⟨self2, inp4, auxctors⟩ := built
               obtain ⟨fields4, names4, local4⟩ := tail
-              iterate 5 obtain ⟨_, _, h⟩ := bind_eq_ok h
+              iterate 7 obtain ⟨_, _, h⟩ := bind_eq_ok h
               cases Result.ok_injective h
               rw [sameEnv] at names4
               exact ⟨by rw [fields4, fields3, fields2, fields1], names1.trans names4, local4⟩
@@ -1590,8 +1590,8 @@ theorem nestedReplaceNames :
       obtain ⟨nv, _, run⟩ := bind_eq_ok run
       cases nv with
       | App a b => exact replaceBinaryNames ih .App self inp a b out run localNames tables compact
-      | Lam a b => exact replaceBinaryNames ih .Lam self inp a b out run localNames tables compact
-      | Pi a b => exact replaceBinaryNames ih .Pi self inp a b out run localNames tables compact
+      | Lam a b nm info => exact replaceBinaryNames ih (fun a b => .Lam a b nm info) self inp a b out run localNames tables compact
+      | Pi a b nm info => exact replaceBinaryNames ih (fun a b => .Pi a b nm info) self inp a b out run localNames tables compact
       | Proj n i a =>
         obtain ⟨⟨r, _, _⟩, call, run⟩ := bind_eq_ok run
         obtain ⟨pass, local1⟩ := ih _ _ _ _ call localNames tables compact
@@ -1897,7 +1897,7 @@ def RawConstHeadIn (c : U32) : RawTerm → Prop
   | .bound _ | .free _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => False
   | .const n _ => n = c
   | .app a b | .lam a b | .pi a b => RawConstHeadIn c a ∨ RawConstHeadIn c b
-  | .letE a b d => RawConstHeadIn c a ∨ RawConstHeadIn c b ∨ RawConstHeadIn c d
+  | .letE a b d _ => RawConstHeadIn c a ∨ RawConstHeadIn c b ∨ RawConstHeadIn c d
   | .proj _ _ a => RawConstHeadIn c a
 
 private def RawBad (g : LitGate) (Allow : U32 → Prop) : RawTerm → Prop
@@ -1907,7 +1907,7 @@ private def RawBad (g : LitGate) (Allow : U32 → Prop) : RawTerm → Prop
   | .strLit _ => g.str = true
   | .byteArrayLit _ => g.byteArray = true
   | .app a b | .lam a b | .pi a b => RawBad g Allow a ∨ RawBad g Allow b
-  | .letE a b c => RawBad g Allow a ∨ RawBad g Allow b ∨ RawBad g Allow c
+  | .letE a b c _ => RawBad g Allow a ∨ RawBad g Allow b ∨ RawBad g Allow c
   | .proj _ _ a => RawBad g Allow a
 
 private theorem rawBad_iff {g : LitGate} {Allow : U32 → Prop} : ∀ {r : RawTerm},
@@ -1930,7 +1930,7 @@ private theorem rawBad_iff {g : LitGate} {Allow : U32 → Prop} : ∀ {r : RawTe
       · exact .inr (.inl h)
       · exact .inl (.inr ⟨c, hc, hna⟩)
       · exact .inr (.inr ⟨c, hc, hna⟩)
-  | .letE a b c => by
+  | .letE a b c _ => by
     simp only [RawBad, RawHasLit, RawConstHeadIn, rawBad_iff]
     constructor
     · rintro ((h | ⟨k, hk, hna⟩) | (h | ⟨k, hk, hna⟩) | (h | ⟨k, hk, hna⟩))
@@ -1963,7 +1963,7 @@ private theorem rawBad_shift {g : LitGate} {Allow : U32 → Prop} {c n : Nat} :
   | .bound k, h => by simp only [RawTerm.shift] at h; split at h <;> exact h
   | .free _, h | .sort _, h | .const _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => h
   | .app _ _, h | .lam _ _, h | .pi _ _, h => h.elim (fun h => .inl (rawBad_shift h)) (fun h => .inr (rawBad_shift h))
-  | .letE _ _ _, h => h.elim (fun h => .inl (rawBad_shift h))
+  | .letE _ _ _ _, h => h.elim (fun h => .inl (rawBad_shift h))
       (fun h => h.elim (fun h => .inr (.inl (rawBad_shift h))) (fun h => .inr (.inr (rawBad_shift h))))
   | .proj _ _ a, h => rawBad_shift (r := a) h
 
@@ -1986,7 +1986,7 @@ private theorem rawBad_substBlock {g : LitGate} {Allow : U32 → Prop} {vs : Lis
     rcases h with h | h
     · rcases rawBad_substBlock h with h | h; exact .inl (.inl h); exact .inr h
     · rcases rawBad_substBlock h with h | h; exact .inl (.inr h); exact .inr h
-  | .letE a b c, h => by
+  | .letE a b c _, h => by
     rcases h with h | h | h
     · rcases rawBad_substBlock h with h | h; exact .inl (.inl h); exact .inr h
     · rcases rawBad_substBlock h with h | h; exact .inl (.inr (.inl h)); exact .inr h
@@ -1998,7 +1998,7 @@ private theorem rawBad_close {g : LitGate} {Allow : U32 → Prop} {x : U32} {d :
   | .bound _, h | .sort _, h | .const _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => h
   | .free y, h => by simp only [RawTerm.close] at h; split at h <;> exact h
   | .app a b, h | .lam a b, h | .pi a b, h => h.elim (fun h => .inl (rawBad_close h)) (fun h => .inr (rawBad_close h))
-  | .letE a b c, h => h.elim (fun h => .inl (rawBad_close h))
+  | .letE a b c _, h => h.elim (fun h => .inl (rawBad_close h))
       (fun h => h.elim (fun h => .inr (.inl (rawBad_close h))) (fun h => .inr (.inr (rawBad_close h))))
   | .proj _ _ a, h => rawBad_close (r := a) h
 
@@ -2034,7 +2034,7 @@ private theorem rawBad_spine_head {g : LitGate} {Allow : U32 → Prop} :
     ∀ {r : RawTerm}, RawBad g Allow (RawTerm.spine r).1 → RawBad g Allow r
   | .app _ _, h => .inl (rawBad_spine_head h)
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h | .proj _ _ _, h => h
+  | .letE _ _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h | .proj _ _ _, h => h
 
 private theorem rawBad_spine_arg {g : LitGate} {Allow : U32 → Prop} :
     ∀ {r a : RawTerm}, a ∈ (RawTerm.spine r).2 → RawBad g Allow a → RawBad g Allow r
@@ -2044,7 +2044,7 @@ private theorem rawBad_spine_arg {g : LitGate} {Allow : U32 → Prop} :
     · exact .inl (rawBad_spine_arg hm ha)
     · exact .inr ha
   | .bound _, _, hm, _ | .free _, _, hm, _ | .sort _, _, hm, _ | .const _ _, _, hm, _
-  | .lam _ _, _, hm, _ | .pi _ _, _, hm, _ | .letE _ _ _, _, hm, _ | .natLit _, _, hm, _
+  | .lam _ _, _, hm, _ | .pi _ _, _, hm, _ | .letE _ _ _ _, _, hm, _ | .natLit _, _, hm, _
   | .strLit _, _, hm, _ | .byteArrayLit _, _, hm, _ | .proj _ _ _, _, hm, _ => by simp [RawTerm.spine] at hm
 
 private theorem rawBad_unannotate {g : LitGate} {Allow : U32 → Prop} {unary binary : List (Option U32)}
@@ -2116,7 +2116,7 @@ private theorem rawParamOpenAt_noBad {gL : LitGate} {Allow : U32 → Prop} {gs :
       · simp only [List.mem_singleton] at ha0; subst ha0; cases hba
   | .bound _, _, _ :: _, h, _, _, _ | .free _, _, _ :: _, h, _, _, _ | .sort _, _, _ :: _, h, _, _, _
   | .const _ _, _, _ :: _, h, _, _, _ | .app _ _, _, _ :: _, h, _, _, _ | .lam _ _, _, _ :: _, h, _, _, _
-  | .letE _ _ _, _, _ :: _, h, _, _, _ | .proj _ _ _, _, _ :: _, h, _, _, _ | .natLit _, _, _ :: _, h, _, _, _
+  | .letE _ _ _ _, _, _ :: _, h, _, _, _ | .proj _ _ _, _, _ :: _, h, _, _, _ | .natLit _, _, _ :: _, h, _, _, _
   | .strLit _, _, _ :: _, h, _, _, _ | .byteArrayLit _, _, _ :: _, h, _, _, _ => by cases h
 
 /-- A successful parameter walk appends the requested literal prefix to the scoped telescope
@@ -3192,7 +3192,7 @@ private theorem copyExprScoped (gL : LitGate) (Allow : U32 → Prop) (F : Nat �
         cases Result.ok_injective select
         have hAlC : Allow c := rawScopedBad_const_allow hok.terms.store ⟨raw, decoded, freeness, hnl⟩ read
         exact copyExprConstReady (e := e) (c := c) (empty := empty) hok hw hi tracked memoOK hAlC levels
-      | App a b | Lam a b | Pi a b =>
+      | App a b | Lam a b nm info | Pi a b nm info =>
         cases view_node_cell hok.terms.store.packed hok.terms.store.extra read readCell
         obtain ⟨ra, rb, rfl, hA, hB⟩ := raw_inv readCell decoded
         have ha : RawScopedBad t.scope gL Allow a F := ⟨_, hA, fun j occurs => freeness j (.inl occurs), fun hl => hnl (.inl hl)⟩
@@ -3201,10 +3201,10 @@ private theorem copyExprScoped (gL : LitGate) (Allow : U32 → Prop) (F : Nat �
         | refine copyExprBinary ih' .App .app (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) (fun _ _ h => h) ?_ hok hw hi tracked memoOK ha hb
           exact select
-        | refine copyExprBinary ih' .Lam .lam (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
+        | refine copyExprBinary ih' (fun a b => .Lam a b nm info) .lam (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) (fun _ _ h => h) ?_ hok hw hi tracked memoOK ha hb
           exact select
-        | refine copyExprBinary ih' .Pi .pi (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
+        | refine copyExprBinary ih' (fun a b => .Pi a b nm info) .pi (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) (fun _ _ h => h) ?_ hok hw hi tracked memoOK ha hb
           exact select
       | Let a b c =>
@@ -3847,8 +3847,7 @@ private theorem addAuxPrepared {u gL Allow PartC} {self next : inductive.Nested}
                   (fun l mem => (levels l mem).trans_le (arenaLen_le_of_extends prior.level.mem hw3.mem hl3))
                   (fun p mem => (scopedArgs p mem).mono hx3 (fun _ x => x))
               obtain ⟨indNames, _, h⟩ := bind_eq_ok h
-              obtain ⟨_, _, h⟩ := bind_eq_ok h
-              obtain ⟨_, _, h⟩ := bind_eq_ok h
+              iterate 4 obtain ⟨_, _, h⟩ := bind_eq_ok h
               obtain ⟨ps, psEq, h⟩ := bind_eq_ok h
               rw [vec_clone_ok (fun _ => rfl)] at psEq
               obtain ⟨inds, pushed, h⟩ := bind_eq_ok h
@@ -4302,7 +4301,7 @@ private theorem nestedReplacePrepared {u : Bool} (gL : LitGate) (Allow : U32 →
       simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at run
       obtain ⟨view, read, run⟩ := bind_eq_ok run
       cases view with
-      | App a b | Lam a b | Pi a b =>
+      | App a b | Lam a b nm info | Pi a b nm info =>
         obtain ⟨raw, decoded, freeness, hnl⟩ := source
         obtain ⟨cell, readCell⟩ := rawTermDenotes_cell decoded
         cases view_node_cell prior.store.terms.store.packed prior.store.terms.store.extra read readCell
@@ -4313,10 +4312,10 @@ private theorem nestedReplacePrepared {u : Bool} (gL : LitGate) (Allow : U32 →
         | refine replaceBinaryPrepared ih .App .app (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) (fun _ _ _ h => h) (fun _ _ h => h) ?_ result success prior ha hb
           exact run
-        | refine replaceBinaryPrepared ih .Lam .lam (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
+        | refine replaceBinaryPrepared ih (fun a b => .Lam a b nm info) .lam (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) (fun _ _ _ h => h) (fun _ _ h => h) ?_ result success prior ha hb
           exact run
-        | refine replaceBinaryPrepared ih .Pi .pi (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
+        | refine replaceBinaryPrepared ih (fun a b => .Pi a b nm info) .pi (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) (fun _ _ _ h => h) (fun _ _ h => h) ?_ result success prior ha hb
           exact run
       | Proj n i a =>
@@ -4336,7 +4335,7 @@ private theorem nestedReplacePrepared {u : Bool} (gL : LitGate) (Allow : U32 →
           have view : RawOfNode _ (.Proj n i replaced) (.proj n i ra1) := ⟨_, rfl, ha1⟩
           have hr := (node_raw post.state.store.terms.store view build).2.2.2
           exact post.trans (post.state.node view fa1 hnla1 build) fun _ hit => ⟨_, hr, .inr (hit.raw ha1)⟩
-      | Let a b c =>
+      | Let a b c nm nd =>
         obtain ⟨raw, decoded, freeness, hnl⟩ := source
         obtain ⟨cell, readCell⟩ := rawTermDenotes_cell decoded
         cases view_node_cell prior.store.terms.store.packed prior.store.terms.store.extra read readCell
@@ -4368,7 +4367,7 @@ private theorem nestedReplacePrepared {u : Bool} (gL : LitGate) (Allow : U32 →
               obtain ⟨ra1, ha1, fa1, hnla1⟩ := p1.result
               obtain ⟨rb1, hb1, fb1, hnlb1⟩ := p2.result
               obtain ⟨rc1, hc1, fc1, hnlc1⟩ := p3.result
-              have view : RawOfNode _ (.Let va vb vc) (.letE ra1 rb1 rc1) :=
+              have view : RawOfNode _ (.Let va vb vc nm nd) (.letE ra1 rb1 rc1 nd) :=
                 ⟨_, _, _, rfl, ha1.mono (hx2.trans hx3).cells, hb1.mono hx3.cells, hc1⟩
               have hr := (node_raw p3.state.store.terms.store view build).2.2.2
               have finish := p3.state.node view
@@ -5998,7 +5997,7 @@ private theorem addAuxTemplateGrowth {self next : inductive.Nested} {inp out : p
                 auxCtorTemplateLoopGrowth us params j n rows pqs _ _ _ _ _ auxCtors _ _ _ rfl prior3
                   (fun l mem => (levels l mem).trans_le (arenaLen_le_of_extends prior.level.mem hw3.mem hl3))
                   (fun p mem => (scopedArgs p mem).mono hx3 (fun _ x => x))
-              iterate 5 obtain ⟨_, _, h⟩ := bind_eq_ok h
+              iterate 7 obtain ⟨_, _, h⟩ := bind_eq_ok h
               cases Result.ok_injective h
               have base1 := (termsAppsBase apps).trans (termsConstantBase const)
               have base3 := (nestedBindBase binder).trans
@@ -6234,7 +6233,7 @@ private theorem nestedReplaceTemplatePrepared (rows : U32 → Option env.Decl) (
       simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at run
       obtain ⟨view, read, run⟩ := bind_eq_ok run
       cases view with
-      | App a b | Lam a b | Pi a b =>
+      | App a b | Lam a b nm info | Pi a b nm info =>
         obtain ⟨raw, decoded, freeness⟩ := source
         obtain ⟨cell, readCell⟩ := rawTermDenotes_cell decoded
         cases view_node_cell prior.store.terms.store.packed prior.store.terms.store.extra read readCell
@@ -6245,10 +6244,10 @@ private theorem nestedReplaceTemplatePrepared (rows : U32 → Option env.Decl) (
         | refine replaceBinaryTemplatePrepared ih .App .app (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) ?_ result success prior ha hb
           exact run
-        | refine replaceBinaryTemplatePrepared ih .Lam .lam (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
+        | refine replaceBinaryTemplatePrepared ih (fun a b => .Lam a b nm info) .lam (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) ?_ result success prior ha hb
           exact run
-        | refine replaceBinaryTemplatePrepared ih .Pi .pi (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
+        | refine replaceBinaryTemplatePrepared ih (fun a b => .Pi a b nm info) .pi (fun _ _ _ _ _ h1 h2 => ⟨_, _, rfl, h1, h2⟩)
             (fun _ _ _ h => h) ?_ result success prior ha hb
           exact run
       | Proj n i a =>
@@ -6266,7 +6265,7 @@ private theorem nestedReplaceTemplatePrepared (rows : U32 → Option env.Decl) (
           cases core.result.Result.Ok.inj success
           obtain ⟨ra1, ha1, fa1⟩ := post.result
           exact post.trans (post.state.node (node := .Proj n i replaced) (raw := .proj n i ra1) ⟨_, rfl, ha1⟩ fa1 build)
-      | Let a b c =>
+      | Let a b c nm nd =>
         obtain ⟨raw, decoded, freeness⟩ := source
         obtain ⟨cell, readCell⟩ := rawTermDenotes_cell decoded
         cases view_node_cell prior.store.terms.store.packed prior.store.terms.store.extra read readCell
@@ -6298,7 +6297,7 @@ private theorem nestedReplaceTemplatePrepared (rows : U32 → Option env.Decl) (
               obtain ⟨ra1, ha1, fa1⟩ := p1.result
               obtain ⟨rb1, hb1, fb1⟩ := p2.result
               obtain ⟨rc1, hc1, fc1⟩ := p3.result
-              have finish := p3.state.node (node := .Let va vb vc) (raw := .letE ra1 rb1 rc1)
+              have finish := p3.state.node (node := .Let va vb vc nm nd) (raw := .letE ra1 rb1 rc1 nd)
                 ⟨_, _, _, rfl, ha1.mono (hx2.trans hx3).cells, hb1.mono hx3.cells, hc1⟩
                 (fun j occ => occ.elim (fa1 j) (fun x => x.elim (fb1 j) (fc1 j))) build
               exact ((p1.trans p2).trans p3).trans finish

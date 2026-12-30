@@ -194,7 +194,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
       · exfalso; subst h; rw [hpeel] at hpj; cases hpj; exact hheadNotPi ra rb hr
   have hwalk := rigidPis_walk (Q := Q) hSubW hKn hLocSub hkm₀ huns L hL hLps hLu hCtx hnd
     (hClean := by
-      intro j e a' b' τ' n' len' Γ' Ξ φ' sub hc hQ hctx hsubEq
+      intro j e a' b' τ' n' len' Γ' Ξ φ' sub nm info hc hQ hctx hsubEq
       obtain ⟨hl, hn', hjle, hφ', hsub, ⟨r, hr, hpj⟩, -, -, -, Y, Z, hYZ, hEq, -⟩ := hQ
       subst hl hn'
       change φ' = _ at hφ'
@@ -209,7 +209,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
       | none => rw [hφv] at hv; cases hv
       | some v₀ => simp [F, hFree.1 fv v₀ hφv])
     (hKeep := by
-      intro j e a' b' τ' bt u₁ u₂ n' len' Γ' Ξ φ' sub d' D' lv hc hQ hctx hsubEq hτ hWhbt _ hdDen hlv _ hDEq hdAlt
+      intro j e a' b' τ' bt u₁ u₂ n' len' Γ' Ξ φ' sub d' D' lv nm info hc hQ hctx hsubEq hτ hWhbt _ hdDen hlv _ hDEq hdAlt
       obtain ⟨hl, hn', hjle, hφ', hsub, ⟨r, hr, hpj⟩, x, hWhx, hBx, Y, Z, hYZ, hEq, hTW⟩ := hQ
       subst hl hn'
       change φ' = _ at hφ'
@@ -286,7 +286,7 @@ theorem recField_read {W : World} {g : GenContextC} {T : LocalTable} {Δ : Ctx} 
     | const hc => exact ⟨_, hc, rfl⟩
   have hhW : W.node h = some (.Const nI us) := by rw [hnd]; exact hhC
   have hWn : W.node = fun u : U32 => L.nodes u.val := funext hnd
-  have hhL : ∀ d b, W.node h ≠ some (.Lam d b) := by intro d b hl; rw [hhW] at hl; cases hl
+  have hhL : ∀ d b nm info, W.node h ≠ some (.Lam d b nm info) := by intro d b nm info hl; rw [hhW] at hl; cases hl
   let ρr := ρF.restrictRigid kF
   have hρr : RigidDomBelow ρr.rigid kF := RigidDomBelow.restrict
   have hlocr : LocalsOK W₀ L ΓF ρr Δ₀.locals := hlocF.restrictRigid

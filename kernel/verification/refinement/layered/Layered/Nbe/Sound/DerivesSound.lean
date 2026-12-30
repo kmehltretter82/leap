@@ -192,6 +192,12 @@ theorem derives_sound_P {BInv : BindingPred} {W : World} {g : GenContextC} {Δ :
   | lamIO h1 _ h3 h4 ih => exact sound_lamIO h1 ih h3 h4
   | lamFull h1 _ _ _ h5 h6 _ h8 h9 ih1 ih2 ih3 ih4 => exact sound_lamFull h1 ih1 ih2 ih3 h5 h6 ih4 h8 h9
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 => exact sound_inferPi h1 ih1 ih2 ih3 h5 h6 ih4 ih5
+  | tailEnd _ ih => exact checkTail_terminal ih
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    exact checkTail_binder h i1 i2 i3 i4 i5 i6 (.hidden hs ht i7)
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    exact checkTail_binder h i1 i2 i3 i4 i5 i6 (.visible true i7 i8)
+  | haveFull _ _ _ checked io => exact inferFull_of_checkTail checked io
   | letIO h1 _ _ ih1 ih2 => exact sound_letIO h1 ih1 ih2
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 => exact sound_letFull h1 ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8
   | inferProj h1 _ _ _ ih1 ih2 ih3 => exact sound_inferProj h1 ih1 ih2 ih3

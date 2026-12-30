@@ -21,11 +21,11 @@ inductive TermLevelsIn (W : Nbe.World) (ps : List U32) : U32 → Prop where
       (∀ j ∈ UniverseArgs.toList us, W.LevelUsesOnly j ps) → TermLevelsIn W ps e
   | app {e f a} : W.node e = some (.App f a) → TermLevelsIn W ps f → TermLevelsIn W ps a →
       TermLevelsIn W ps e
-  | lam {e t b} : W.node e = some (.Lam t b) → TermLevelsIn W ps t → TermLevelsIn W ps b →
+  | lam {e t b} {nm info} : W.node e = some (.Lam t b nm info) → TermLevelsIn W ps t → TermLevelsIn W ps b →
       TermLevelsIn W ps e
-  | pi {e t b} : W.node e = some (.Pi t b) → TermLevelsIn W ps t → TermLevelsIn W ps b →
+  | pi {e t b} {nm info} : W.node e = some (.Pi t b nm info) → TermLevelsIn W ps t → TermLevelsIn W ps b →
       TermLevelsIn W ps e
-  | letE {e t v b} : W.node e = some (.Let t v b) → TermLevelsIn W ps t → TermLevelsIn W ps v →
+  | letE {e t v b} {nm nd} : W.node e = some (.Let t v b nm nd) → TermLevelsIn W ps t → TermLevelsIn W ps v →
       TermLevelsIn W ps b → TermLevelsIn W ps e
   | proj {e o i s} : W.node e = some (.Proj o i s) → TermLevelsIn W ps s → TermLevelsIn W ps e
 

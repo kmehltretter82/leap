@@ -21,7 +21,7 @@ namespace Layered.Check
 def FreeIn (i : U32) : RawTerm → Prop
   | .free v => v = i
   | .app f a | .lam f a | .pi f a => FreeIn i f ∨ FreeIn i a
-  | .letE t v b => FreeIn i t ∨ FreeIn i v ∨ FreeIn i b
+  | .letE t v b _ => FreeIn i t ∨ FreeIn i v ∨ FreeIn i b
   | .proj _ _ s => FreeIn i s
   | _ => False
 
@@ -33,7 +33,7 @@ theorem freeIn_lt {i : U32} : ∀ {raw : RawTerm}, FreeIn i raw → i.val < raw.
     rcases h with h | h
     · have := freeIn_lt h; omega
     · have := freeIn_lt h; omega
-  | .letE t v b, h => by
+  | .letE t v b _, h => by
     simp only [FreeIn] at h
     simp only [RawTerm.freeBound]
     rcases h with h | h | h

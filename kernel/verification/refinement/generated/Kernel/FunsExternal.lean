@@ -134,6 +134,30 @@ axiom core.fmt.Formatter.debug_tuple_field3_finish
     _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) →
     Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
+/-- [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field4_finish]:
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2663:4-2670:15
+    Name pattern: [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field4_finish]
+    Visibility: public -/
+@[rust_fun "core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field4_finish"]
+axiom core.fmt.Formatter.debug_tuple_field4_finish
+  :
+  core.fmt.Formatter → Str → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun
+    _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn
+    (fun _dyn => core.fmt.Debug _dyn) → Result ((core.result.Result Unit
+    core.fmt.Error) × core.fmt.Formatter)
+
+/-- [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field5_finish]:
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2684:4-2692:15
+    Name pattern: [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field5_finish]
+    Visibility: public -/
+@[rust_fun "core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field5_finish"]
+axiom core.fmt.Formatter.debug_tuple_field5_finish
+  :
+  core.fmt.Formatter → Str → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun
+    _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn
+    (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) →
+    Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+
 /-- [core::fmt::{impl core::fmt::Debug for str}::fmt]:
     Source: '/rustc/library/core/src/fmt/mod.rs', lines 2917:4-2917:50
     Name pattern: [core::fmt::{core::fmt::Debug<str>}::fmt]
@@ -879,7 +903,7 @@ axiom alloc.sync.Arc.strong_count
   {T : Type _} (A : Type _) : alloc.sync.Arc T → Result Std.Usize
 
 /-- The ABI emitted by the stamped kernel's build script. -/
-def flat.fingerprint : Result Std.U64 := ok 0xf1b073cbe53263f8#u64
+def flat.fingerprint : Result Std.U64 := ok 0x681a9513a7ad258a#u64
 
 axiom flat.invalidDataError : Str → core.io.error.Error
 

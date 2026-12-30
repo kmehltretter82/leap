@@ -591,7 +591,8 @@ theorem sep_B4_unsafeInductiveWithRecursor :
         rcases c with ⟨c, hc⟩
         have hc0 : c = 0 := by simp [blk] at hc; omega
         subst hc0
-        refine ⟨by simp [blk], dMk, 1#u32, 0#usize, 0#usize, ?_, ?_, rfl, rfl, rfl,
+        refine ⟨by simp [blk], dMk, 1#u32, 0#usize, 0#usize, ?_, ?_,
+          (fun _ => ⟨.sort .zero, .sort rfl (.zero rfl), .sort rfl (.zero rfl)⟩), rfl, rfl, rfl,
           ⟨.str .anonymous "U", hU, hU⟩, by simp [blk], by simp [blk], fun _ hid => (by cases hid)⟩
         · simp [indCtorOrd, blk]
         · simp only [blk, dMk, InstalledSigMatches]
@@ -1007,7 +1008,8 @@ theorem sep_B3B4_deltaAndCoverage (inpExtra inpReplaced : Kernel.parse.Input)
       rcases c with ⟨c, hc⟩
       have hc0 : c = 0 := by simp [enumUBlock] at hc; omega
       subst hc0
-      refine ⟨by simp [enumUBlock], dMk, 1#u32, 0#usize, 0#usize, ?_, ?_, rfl, rfl, rfl,
+      refine ⟨by simp [enumUBlock], dMk, 1#u32, 0#usize, 0#usize, ?_, ?_,
+          (fun _ => ⟨.sort .zero, .sort rfl (.zero rfl), .sort rfl (.zero rfl)⟩), rfl, rfl, rfl,
         ⟨.str .anonymous "U", cKeys_U, cKeys_U⟩, by simp [enumUBlock], by simp [enumUBlock], fun _ hid => (by cases hid)⟩
       · simp [indCtorOrd, goodRows, enumUBlock]
       · simp only [enumUBlock, dMk, InstalledSigMatches]
@@ -1367,8 +1369,8 @@ theorem sep_B5_sortZeroRuleRhs
         | 0 => some (.«Sort» 0#u32)           -- bogus RHS: Sort 0
         | 1 => some (.«Sort» 1#u32)
         | 2 => some (.Bound 0#u32)           -- m (minor variable)
-        | 3 => some (.Lam 1#u32 2#u32)       -- λ m => m
-        | 4 => some (.Lam 1#u32 3#u32)       -- λ M m => m (genuine RHS!)
+        | 3 => some (.Lam 1#u32 2#u32 0#u32 0#u8)       -- λ m => m
+        | 4 => some (.Lam 1#u32 3#u32 0#u32 0#u8)       -- λ M m => m (genuine RHS!)
         | _ => none
     }
     let idx0 : enumUSig.SortIdx := .inl ⟨0, by decide⟩
@@ -1598,8 +1600,8 @@ theorem sep_B5_selfRedexRuleRhs
         | 6 => some (.App 2#u32 3#u32)       -- U.rec M
         | 7 => some (.App 6#u32 4#u32)       -- U.rec M m
         | 8 => some (.App 7#u32 5#u32)       -- U.rec M m U.mk
-        | 9 => some (.Lam 1#u32 8#u32)       -- λ m => U.rec M m U.mk
-        | 10 => some (.Lam 1#u32 9#u32)      -- λ M m => U.rec M m U.mk
+        | 9 => some (.Lam 1#u32 8#u32 0#u32 0#u8)       -- λ m => U.rec M m U.mk
+        | 10 => some (.Lam 1#u32 9#u32 0#u32 0#u8)      -- λ M m => U.rec M m U.mk
         | _ => none
     }
     let idx0 : enumUSig.SortIdx := .inl ⟨0, by decide⟩
@@ -1715,7 +1717,7 @@ theorem sep_B5_closureAndFieldExchange
         | 0 => some (.Const 7#u32 none)      -- List
         | 1 => some (.Const 8#u32 none)      -- Tree
         | 2 => some (.App 0#u32 1#u32)       -- List Tree
-        | 3 => some (.Pi 2#u32 1#u32)        -- List Tree → Tree
+        | 3 => some (.Pi 2#u32 1#u32 0#u32 0#u8)        -- List Tree → Tree
         | _ => none
     }
     let blkTree : Kernel.declaration.InductiveBlock := {
@@ -1753,10 +1755,10 @@ theorem sep_B5_closureAndFieldExchange
         | 11 => some (.App 10#u32 3#u32)     -- m f0 f1
         | 12 => some (.App 11#u32 8#u32)     -- m f0 f1 (rec M m f1)
         | 13 => some (.App 12#u32 9#u32)     -- m f0 f1 (rec M m f1) (rec M m f0)
-        | 14 => some (.Lam 0#u32 13#u32)     -- λ f1 => ...
-        | 15 => some (.Lam 0#u32 14#u32)     -- λ f0 f1 => ...
-        | 16 => some (.Lam 0#u32 15#u32)     -- λ m f0 f1 => ...
-        | 17 => some (.Lam 0#u32 16#u32)     -- λ M m f0 f1 => ...
+        | 14 => some (.Lam 0#u32 13#u32 0#u32 0#u8)     -- λ f1 => ...
+        | 15 => some (.Lam 0#u32 14#u32 0#u32 0#u8)     -- λ f0 f1 => ...
+        | 16 => some (.Lam 0#u32 15#u32 0#u32 0#u8)     -- λ m f0 f1 => ...
+        | 17 => some (.Lam 0#u32 16#u32 0#u32 0#u8)     -- λ M m f0 f1 => ...
         | _  => none
     }
     -- (1) Deleting `List Tree` (`nnested = 0`) refutes `AuxDiscoverySpec`:
@@ -1767,10 +1769,26 @@ theorem sep_B5_closureAndFieldExchange
         (fun _ => ([], [])) 17#u32 := by
   intro aTree blkTree aTree2
   refine ⟨?_, ?_⟩
-  · intro hnl w ⟨psNames, _, hlen, hprimF, hcat, hseed, hrun, _⟩
-    obtain ⟨P, cont, seeds, reg, outss⟩ := w
-    dsimp only at hlen hprimF hcat hseed hrun
-    rw [hNoNested] at hlen
+  · intro hnl w ⟨psNames, _, hlen, hprimF, ⟨cont, seeds, outs, entries, hcat, hseed, run⟩, _⟩
+    have empty := hlen
+    rw [hNoNested, run.registry, List.length_map] at empty
+    have hCont : ∃ ci, cont (.name (.str .anonymous "List")) = some ci ∧ ci.nlevels = 0 ∧ ci.nparams = 1 := by
+      have hc := hcat (.name (.str .anonymous "List"))
+      cases hcm : cont (.name (.str .anonymous "List")) with
+      | none =>
+        rw [hcm] at hc
+        exact absurd hCoordList (hc occList ιList ηList ⟨0, hListSorts⟩ ((hListAt occList).2 rfl))
+      | some ci =>
+        rw [hcm] at hc
+        obtain ⟨ι_c, η_c, s_c, _, _, hhd, hcoord', _, _, hnlc, hnpc, _⟩ := hc
+        rw [(hListAt ci.occ).1 hhd, hCoordList] at hcoord'
+        cases Option.some.inj hcoord'
+        exact ⟨ci, rfl, by omega, by omega⟩
+    obtain ⟨ci, hci, hciLvl, hciParam⟩ := hCont
+    have hrun := run.run
+    clear run
+    obtain ⟨P, _, _, _, _⟩ := w
+    dsimp only at hprimF hrun
     cases hprimF with
     | cons hTreeHd hprimTail =>
       cases hprimTail
@@ -1783,78 +1801,40 @@ theorem sep_B5_closureAndFieldExchange
         cases hitem with
         | cons hct hctTail =>
           cases hctTail
-          obtain ⟨d, ⟨raw, hraw, rfl⟩, hpeel⟩ := hct
-          simp [blkTree, SessionTheory.DExpr.peelPis] at hpeel; subst hpeel
-          cases hraw with
-          | pi hnode3 hraw2 hraw1 =>
-            simp [aTree] at hnode3; obtain ⟨rfl, rfl⟩ := hnode3
-            cases hraw2 with
-            | app hnode2 hraw0 hraw1' =>
-              simp [aTree] at hnode2; obtain ⟨rfl, rfl⟩ := hnode2
-              cases hraw0 with
-              | const hnode0 hnmList hus0 =>
-                simp [aTree] at hnode0; obtain ⟨rfl, rfl⟩ := hnode0
-                cases hus0
-                have hListEq := nameKeyDenotes_functional hnmList cKeys_List
-                subst hListEq
-                cases hraw1' with
-                | const hnode1' hnmTree' hus1' =>
-                  simp [aTree] at hnode1'; obtain ⟨rfl, rfl⟩ := hnode1'
-                  cases hus1'
-                  have hTreeEq' := nameKeyDenotes_functional hnmTree' cKeys_Tree
-                  subst hTreeEq'
-                  have hCont : ∃ ci, cont (.name (.str .anonymous "List")) = some ci ∧
-                      ci.nlevels = 0 ∧ ci.nparams = 1 ∧ 0 < ci.nsorts := by
-                    have hc := hcat (.name (.str .anonymous "List"))
-                    cases hcm : cont (.name (.str .anonymous "List")) with
-                    | none =>
-                      rw [hcm] at hc
-                      exact absurd hCoordList (hc occList ιList ηList ⟨0, hListSorts⟩ ((hListAt occList).2 rfl))
-                    | some ci =>
-                      rw [hcm] at hc
-                      obtain ⟨ι_c, η_c, s_c, _, _, hhd, hcoord', _, hns, hnlc, hnpc, _⟩ := hc
-                      rw [(hListAt ci.occ).1 hhd, hCoordList] at hcoord'
-                      cases Option.some.inj hcoord'
-                      exact ⟨ci, rfl, by omega, by omega, by omega⟩
-                  obtain ⟨ci, hci, hciLvl, hciParam, hciSorts⟩ := hCont
-                  cases hrun with
-                  | step hctStep hqRest =>
-                    cases hctStep with
-                    | cons hpiStep hctRest =>
-                      have hleRest := hctRest.reg_le
-                      have hleQ := hqRest.reg_le
-                      simp only [sessionTree] at hpiStep
-                      cases hpiStep with
-                      | existing hhit => simp [SessionTheory.ContainerHit, SessionTheory.DExpr.spine] at hhit
-                      | allocate hhit => simp [SessionTheory.ContainerHit, SessionTheory.DExpr.spine] at hhit
-                      | leaf hl => simp at hl
-                      | pi hdomStep hcodStep =>
-                        have hleCod := hcodStep.reg_le
-                        cases hdomStep with
-                        | existing _ _ a _ => exact Fin.elim0 a
-                        | allocate hhit _ _ hsib _ =>
-                          obtain ⟨hsp, hci', _⟩ := hhit
-                          simp [SessionTheory.DExpr.spine] at hsp
-                          obtain ⟨rfl, rfl, rfl⟩ := hsp
-                          rw [hci] at hci'; cases Option.some.inj hci'
-                          obtain ⟨_, _, hne, _⟩ := hsib
-                          simp only [List.nil_append] at hleCod hleRest hleQ
-                          omega
-                        | app hmiss _ _ =>
-                          exact hmiss ⟨.name (.str .anonymous "List"), [],
-                            [.const (.name (.str .anonymous "Tree")) List.nil], ci,
-                            by simp [SessionTheory.DExpr.spine], hci, by simp [hciLvl], by simp [hciParam],
-                            .const (.name (.str .anonymous "Tree")) List.nil, by simp [hciParam],
-                            by simp [SessionTheory.DExpr.Mentions]⟩
-                        | leaf hl => simp at hl
-                | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
-                  simp [aTree] at h
-              | bound h | sort h _ | app h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
-                simp [aTree] at h
-            | bound h | sort h _ | const h _ _ | lam h _ _ | pi h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
-              simp [aTree] at h
-          | bound h | sort h _ | const h _ _ | app h _ _ | lam h _ _ | letE h _ _ _ | proj h _ _ | natLit h | strLit h | byteArrayLit h =>
-            simp [aTree] at h
+          obtain ⟨d, hraw, hpeel⟩ := hct
+          have tree : AnnotatedTreeAt aTree 1#u32 (.const (.name (.str .anonymous "Tree")) List.nil) :=
+            .const rfl cKeys_Tree .nil
+          have node : AnnotatedTreeAt aTree 3#u32 (.pi .anonymous .default
+              (.app (.const (.name (.str .anonymous "List")) List.nil)
+                (.const (.name (.str .anonymous "Tree")) List.nil)) (.const (.name (.str .anonymous "Tree")) List.nil)) :=
+            .pi rfl (.root rfl) rfl (.app rfl (.const rfl cKeys_List .nil) tree) tree
+          cases hraw.functional node
+          simp [blkTree, SessionTheory.Nested.Tree.peelPis] at hpeel
+          subst hpeel
+          cases hrun with
+          | step item rest =>
+            cases item with
+            | cons first tail =>
+              cases first with
+              | leaf h => contradiction
+              | pi dom cod =>
+                cases dom with
+                | hit _ _ sel =>
+                  obtain ⟨extra, grow, _⟩ := cod.extendsState.trans tail.delta.1
+                  obtain ⟨more, last, _⟩ := rest.align
+                  cases sel with
+                  | existing a => exact Fin.elim0 a
+                  | allocate _ _ lt =>
+                    dsimp only at grow
+                    rw [last, grow, List.length_append, List.length_append, List.length_append] at empty
+                    omega
+                | app miss _ _ =>
+                  exact miss ⟨.name (.str .anonymous "List"), List.nil,
+                    [.const (.name (.str .anonymous "Tree")) List.nil], ci, rfl, hci, hciLvl.symm,
+                    by simp [hciParam], .const (.name (.str .anonymous "Tree")) List.nil, by simp [hciParam],
+                    by simp [SessionTheory.Nested.sessionOccurs, SessionTheory.Nested.Tree.erase,
+                      SessionTheory.DExpr.Mentions]⟩
+                | leaf h => contradiction
   · rintro ⟨_, body, hpeel, _, _, _, hIhs⟩
     have hbody : body = 13#u32 := by
       simp [peelRawLamsWithDoms, tree2Sig, aTree2] at hpeel
@@ -2284,8 +2264,7 @@ registry, whose keys carry the copied levels, and every run ends with exactly th
 2. A parameter-free raw maximum beside a substituted level: `D.{u} α := PC2.{max 0 0, u} α` and
    `T | mk : D.{0} T → PC2.{max 0 0, 0} T → T`. The raw `max 0 0` survives the copy: two families.
 3. Same-name substitution under a maximum: `D.{u} α := PC.{max u u} α` and
-   `T.{u} | mk : D.{u} T → PC.{u} T → T`. The copy marks `u := u` and rebuilds `max u u` as `u`:
-   two families.
+   `T.{u} | mk : D.{u} T → PC.{u} T → T`. The identity instance preserves `max u u`, so the registry contains separate entries for `PC.{u}` and `PC.{max u u}` and three families in all.
 4. A public predecessor named `_aux_0`: `T | mk : W T → W _aux_0 → T`. `W _aux_0` mentions no family of
    the block (the private family of ordinal 0 is a distinct head), so there is one family. -/
 theorem sep_B5_nestedCopyAndPrivateRoles :
@@ -2368,9 +2347,11 @@ theorem sep_B5_nestedCopyAndPrivateRoles :
         reg.map (·.key) = [⟨occD2, 0, [.zero], [T]⟩, ⟨occPC2, 0, [.max .zero .zero, .zero], [T]⟩]) ∧
     -- (3) same-name substitution under a maximum:
     ((∃ outss reg, run ([.param `u]) q3 outss reg ∧
-        reg.map (·.key.containerOcc) = [occD1, occPC] ∧ reg.map (·.key.rawLevels) = [[.param `u], [.param `u]]) ∧
+        reg.map (·.key.containerOcc) = [occD1, occPC, occPC] ∧
+        reg.map (·.key.rawLevels) = [[.param `u], [.param `u], [.max (.param `u) (.param `u)]]) ∧
       ∀ outss reg, run ([.param `u]) q3 outss reg →
-        reg.map (·.key) = [⟨occD1, 0, [.param `u], [Tu]⟩, ⟨occPC, 0, [.param `u], [Tu]⟩]) ∧
+        reg.map (·.key) = [⟨occD1, 0, [.param `u], [Tu]⟩, ⟨occPC, 0, [.param `u], [Tu]⟩,
+          ⟨occPC, 0, [.max (.param `u) (.param `u)], [Tu]⟩]) ∧
     -- (4) a public `_aux_0` is not the private family of ordinal 0:
     ((∃ outss reg, run List.nil q4 outss reg ∧ reg.map (·.key.containerOcc) = [occW]) ∧
       ∀ outss reg, run List.nil q4 outss reg → reg.map (·.key) = [⟨occW, 0, List.nil, [T]⟩]) := by
@@ -2401,7 +2382,7 @@ theorem sep_B5_nestedCopyAndPrivateRoles :
         (fun _ h => by cases h) ⟨rfl, rfl, rfl, fun j => by
           rcases j with ⟨j, hj⟩; obtain rfl : j = 0 := by simp [ciD] at hj; omega
           exact ⟨rfl, .cons ⟨_, .pi (.app (.const (N `PC) ([two])) (.bound 0)) (.app (.const (N `D) ([one, two])) (.bound 1)), rfl,
-            by simp [ciD, N, one, two, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy,
+            by simp [ciD, N, one, two, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy, SessionTheory.univCopyCore,
               SessionTheory.univMkMax, SessionTheory.univOffset,
               SessionTheory.univMaxHas, List.idxOf?, List.findIdx?_cons],
             by simp [SessionTheory.DExpr.instTerms, SessionTheory.DExpr.lift, T, N]⟩ .nil⟩⟩ (by decide))
@@ -2409,7 +2390,7 @@ theorem sep_B5_nestedCopyAndPrivateRoles :
           (fun e he hk => by simp at he; subst he; simp [eD, occD, occPC] at hk) ⟨rfl, rfl, rfl, fun j => by
           rcases j with ⟨j, hj⟩; obtain rfl : j = 0 := by simp [ciPC] at hj; omega
           exact ⟨rfl, .cons ⟨_, .pi (.bound 0) (.app (.const (N `PC) ([two])) (.bound 1)), rfl,
-            by simp [ciPC, N, one, two, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy,
+            by simp [ciPC, N, one, two, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy, SessionTheory.univCopyCore,
               List.idxOf?, List.findIdx?_cons],
             by simp [SessionTheory.DExpr.instTerms, SessionTheory.DExpr.lift, T, N]⟩ .nil⟩⟩
           (by decide)) (.leaf trivial))) .nil)
@@ -2434,7 +2415,7 @@ theorem sep_B5_nestedCopyAndPrivateRoles :
         (fun _ h => by cases h) ⟨rfl, rfl, rfl, fun j => by
           rcases j with ⟨j, hj⟩; obtain rfl : j = 0 := by simp [ciD2] at hj; omega
           exact ⟨rfl, .cons ⟨_, .pi (.app (.const (N `PC2) ([.max .zero .zero, .zero])) (.bound 0)) (.app (.const (N `D2) ([.zero])) (.bound 1)), rfl,
-            by simp [ciD2, N, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy,
+            by simp [ciD2, N, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy, SessionTheory.univCopyCore,
               SessionTheory.univMkMax, SessionTheory.univOffset,
               SessionTheory.univMaxHas, List.idxOf?, List.findIdx?_cons],
             by simp [SessionTheory.DExpr.instTerms, SessionTheory.DExpr.lift, T, N]⟩ .nil⟩⟩ (by decide))
@@ -2442,7 +2423,7 @@ theorem sep_B5_nestedCopyAndPrivateRoles :
           (fun e he hk => by simp at he; subst he; simp [eD2, occD2, occPC2] at hk) ⟨rfl, rfl, rfl, fun j => by
           rcases j with ⟨j, hj⟩; obtain rfl : j = 0 := by simp [ciPC2] at hj; omega
           exact ⟨rfl, .cons ⟨_, .pi (.bound 0) (.app (.const (N `PC2) ([.max .zero .zero, .zero])) (.bound 1)), rfl,
-            by simp [ciPC2, N, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy,
+            by simp [ciPC2, N, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy, SessionTheory.univCopyCore,
               List.idxOf?, List.findIdx?_cons],
             by simp [SessionTheory.DExpr.instTerms, SessionTheory.DExpr.lift, T, N]⟩ .nil⟩⟩
           (by decide)) (.leaf trivial))) .nil)
@@ -2453,34 +2434,47 @@ theorem sep_B5_nestedCopyAndPrivateRoles :
     obtain ⟨outss, hrun⟩ := hrun
     exact ⟨⟨outss, _, hrun, rfl, rfl⟩, fun _ _ h' => by rw [← SessionTheory.ReplaceQueueAt.reg_functional hrun h']; rfl⟩
   case c3 =>
+    let uu := RawUniv.max (.param `u) (.param `u)
     let eD1 : SessionTheory.AuxEntryAt SessionTheory.SessionHead Occurrence :=
       { key := ⟨occD1, 0, [.param `u], [Tu]⟩,
-        specializedCtorBodies := [.pi (.app (.const (N `PC) ([.param `u])) Tu) (.app (.const (N `D1) ([.param `u])) Tu)] }
+        specializedCtorBodies := [.pi (.app (.const (N `PC) ([uu])) Tu) (.app (.const (N `D1) ([.param `u])) Tu)] }
     let ePC : SessionTheory.AuxEntryAt SessionTheory.SessionHead Occurrence :=
       { key := ⟨occPC, 0, [.param `u], [Tu]⟩, specializedCtorBodies := [.pi Tu (.app (.const (N `PC) ([.param `u])) Tu)] }
+    let eMax : SessionTheory.AuxEntryAt SessionTheory.SessionHead Occurrence :=
+      { key := ⟨occPC, 0, [uu], [Tu]⟩, specializedCtorBodies := [.pi Tu (.app (.const (N `PC) ([uu])) Tu)] }
     have hrun : ∃ outss, run ([.param `u]) ([[.pi (.app (.const (N `D1) ([.param `u])) Tu)
-          (.pi (.app (.const (N `PC) ([.param `u])) Tu) Tu)]]) outss ([eD1, ePC]) := ⟨_, by
+          (.pi (.app (.const (N `PC) ([.param `u])) Tu) Tu)]]) outss ([eD1, ePC, eMax]) := ⟨_, by
       dsimp only [run]
       apply SessionTheory.ReplaceQueueAt.step (.cons (.pi (.allocate (entries := [eD1]) (hit Tu rfl rfl rfl (by decide) (by simp) (mT _)) rfl
         (fun _ h => by cases h) ⟨rfl, rfl, rfl, fun j => by
           rcases j with ⟨j, hj⟩; obtain rfl : j = 0 := by simp [ciD1] at hj; omega
-          exact ⟨rfl, .cons ⟨_, .pi (.app (.const (N `PC) ([.param `u])) (.bound 0)) (.app (.const (N `D1) ([.param `u])) (.bound 1)), rfl,
-            by simp [ciD1, N, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy,
-              SessionTheory.univMkMax, SessionTheory.univOffset,
-              SessionTheory.univMaxHas, List.idxOf?, List.findIdx?_cons],
+          exact ⟨rfl, .cons ⟨_, .pi (.app (.const (N `PC) ([uu])) (.bound 0)) (.app (.const (N `D1) ([.param `u])) (.bound 1)), rfl,
+            by simp [ciD1, N, uu, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy],
             by simp [SessionTheory.DExpr.instTerms, SessionTheory.DExpr.lift, Tu, N]⟩ .nil⟩⟩ (by decide))
         (.pi (.allocate (entries := [ePC]) (hit Tu rfl rfl rfl (by decide) (by simp) (mT _)) rfl
           (fun e he hk => by simp at he; subst he; simp [eD1, ciPC, occD1, occPC] at hk) ⟨rfl, rfl, rfl, fun j => by
           rcases j with ⟨j, hj⟩; obtain rfl : j = 0 := by simp [ciPC] at hj; omega
           exact ⟨rfl, .cons ⟨_, .pi (.bound 0) (.app (.const (N `PC) ([.param `u])) (.bound 1)), rfl,
-            by simp [ciPC, N, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy,
+            by simp [ciPC, N, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy, SessionTheory.univCopyCore,
               List.idxOf?, List.findIdx?_cons],
             by simp [SessionTheory.DExpr.instTerms, SessionTheory.DExpr.lift, Tu, N]⟩ .nil⟩⟩
           (by decide)) (.leaf trivial))) .nil)
-      apply SessionTheory.ReplaceQueueAt.step (.cons (.pi (.existing (hit Tu rfl rfl rfl (by decide) (by simp) (mT _)) rfl ⟨1, by simp⟩ rfl)
+      apply SessionTheory.ReplaceQueueAt.step (.cons (.pi
+        (.allocate (entries := [eMax]) (hit Tu rfl rfl rfl (by decide) (by simp) (mT _)) rfl
+          (fun e he hk => by
+            simp at he
+            rcases he with rfl | rfl <;> simp [eD1, ePC, ciPC, occD1, occPC, uu] at hk)
+          ⟨rfl, rfl, rfl, fun j => by
+            rcases j with ⟨j, hj⟩; obtain rfl : j = 0 := by simp [ciPC] at hj; omega
+            exact ⟨rfl, .cons ⟨_, .pi (.bound 0) (.app (.const (N `PC) ([uu])) (.bound 1)), rfl,
+              by simp [ciPC, N, uu, SessionTheory.DExpr.copyLevels, SessionTheory.univCopy,
+                SessionTheory.univCopyCore, List.idxOf?, List.findIdx?_cons],
+              by simp [SessionTheory.DExpr.instTerms, SessionTheory.DExpr.lift, Tu, N]⟩ .nil⟩⟩ (by decide))
         (.existing (hit Tu rfl rfl rfl (by decide) (by simp) (mT _)) rfl ⟨0, by simp⟩ rfl)) .nil)
+      apply SessionTheory.ReplaceQueueAt.step (.cons (.pi (.leaf trivial) (.existing (hit Tu rfl rfl rfl (by decide) (by simp) (mT _)) rfl
+        ⟨1, by simp⟩ rfl)) .nil)
       exact .step (.cons (.pi (.leaf trivial) (.existing (hit Tu rfl rfl rfl (by decide) (by simp) (mT _)) rfl
-        ⟨1, by simp⟩ rfl)) .nil) .done⟩
+        ⟨2, by simp⟩ rfl)) .nil) .done⟩
     obtain ⟨outss, hrun⟩ := hrun
     exact ⟨⟨outss, _, hrun, rfl, rfl⟩, fun _ _ h' => by rw [← SessionTheory.ReplaceQueueAt.reg_functional hrun h']; rfl⟩
   case c4 =>
@@ -2542,16 +2536,16 @@ local macro "idxAliasArenaData" : term => `({
     | 9  => some (.App 8#u32 4#u32)        -- rec M m Prop f0
     | 10 => some (.App 3#u32 4#u32)        -- m f0
     | 11 => some (.App 10#u32 9#u32)       -- m f0 (rec M m Prop f0)
-    | 12 => some (.Lam 1#u32 11#u32)       -- λ f0 => ...
-    | 13 => some (.Lam 1#u32 12#u32)       -- λ m f0 => ...
-    | 14 => some (.Lam 1#u32 13#u32)       -- λ M m f0 => ... (GOOD RHS)
-    | 15 => some (.Let 1#u32 0#u32 0#u32)  -- let _ : Type := Prop in Prop (let-wrapped alias!)
+    | 12 => some (.Lam 1#u32 11#u32 0#u32 0#u8)       -- λ f0 => ...
+    | 13 => some (.Lam 1#u32 12#u32 0#u32 0#u8)       -- λ m f0 => ...
+    | 14 => some (.Lam 1#u32 13#u32 0#u32 0#u8)       -- λ M m f0 => ... (GOOD RHS)
+    | 15 => some (.Let 1#u32 0#u32 0#u32 0#u32 false)  -- let _ : Type := Prop in Prop (let-wrapped alias!)
     | 16 => some (.App 7#u32 15#u32)       -- rec M m (let _ := Prop in Prop)
     | 17 => some (.App 16#u32 4#u32)       -- rec M m (let ...) f0
     | 18 => some (.App 10#u32 17#u32)      -- m f0 (rec M m (let ...) f0)
-    | 19 => some (.Lam 1#u32 18#u32)       -- λ f0 => ...
-    | 20 => some (.Lam 1#u32 19#u32)       -- λ m f0 => ...
-    | 21 => some (.Lam 1#u32 20#u32)       -- λ M m f0 => ... (BAD let-alias RHS)
+    | 19 => some (.Lam 1#u32 18#u32 0#u32 0#u8)       -- λ f0 => ...
+    | 20 => some (.Lam 1#u32 19#u32 0#u32 0#u8)       -- λ m f0 => ...
+    | 21 => some (.Lam 1#u32 20#u32 0#u32 0#u8)       -- λ M m f0 => ... (BAD let-alias RHS)
     | _  => none
 })
 
@@ -2620,8 +2614,8 @@ private theorem index_alias_canonical
         by simp [rawAppSpine, idxAliasArenas, mkSimpleArenas, hcore0, hIhArity],
         fun x => by rw [hcore0, hIhArity] at x; exact Fin.elim0 x⟩
 
-private theorem let_not_sort_tree {a : CapturedArenas} {x y ty v body level : U32}
-    (hx : a.nodes x.val = some (.Let ty v body)) (hy : a.nodes y.val = some (.«Sort» level))
+private theorem let_not_sort_tree {a : CapturedArenas} {x y ty v body level binderName : U32} {nd : Bool}
+    (hx : a.nodes x.val = some (.Let ty v body binderName nd)) (hy : a.nodes y.val = some (.«Sort» level))
     (h : ExprTreeEq a a x y) : False := by
   cases h with
   | letE hleft hright _ _ _ => simp [hy] at hright
@@ -2894,6 +2888,16 @@ theorem sep_H12_quotientExactSupportKeys (h : HistoryCut) (W₀ W₁ : World)
 
 /-! ### M3·H10 (`QueryPost`, returned binder domains & input guards) -/
 
+/-- The same domain and value give different telescope entries. Only the visible
+definition contributes a value, including after a hidden binder. -/
+theorem sep_H10_mixedPrefix {nodes : Nat → Option Kernel.expr_ast.Node}
+    {outer inner ty value body binderName : U32}
+    (hidden : nodes outer.val = some (.Let ty value inner binderName true))
+    (visible : nodes inner.val = some (.Let ty value body binderName false)) :
+    peelWrittenBinders nodes 2 outer = some ([.inl ty, .inr (ty, value)], body) ∧
+    peelWrittenPis nodes 1 outer = none ∧ peelWrittenLams nodes 1 outer = none := by
+  simp [peelWrittenBinders, peelWrittenPis, peelWrittenLams, hidden, visible]
+
 /-- Negative & positive separator (M3·H10 — returned Π/λ binder domains, including
 let-introduced locals):
 In `punitEnv` with nodes `0 = Sort 0 (Prop)`, `1 = Sort 1 (Type)`, `2 = Bound 0`,
@@ -2912,11 +2916,11 @@ theorem sep_H10_returnedBinders (B : BindingTable punitEnv (Env.Prefix.refl (E :
         | 0 => some (.«Sort» 0#u32)         -- Prop
         | 1 => some (.«Sort» 1#u32)         -- Type
         | 2 => some (.Bound 0#u32)          -- x
-        | 3 => some (.Lam 1#u32 2#u32)      -- fun (x : Type) => x
-        | 4 => some (.Pi 1#u32 1#u32)       -- (x : Type) → Type
-        | 5 => some (.Pi 0#u32 1#u32)       -- (x : Prop) → Type (WRONG domain!)
-        | 6 => some (.Lam 0#u32 2#u32)      -- fun (x : Prop) => x (WRONG domain!)
-        | 7 => some (.Let 1#u32 0#u32 2#u32) -- let x : Type := Prop; x
+        | 3 => some (.Lam 1#u32 2#u32 0#u32 0#u8)      -- fun (x : Type) => x
+        | 4 => some (.Pi 1#u32 1#u32 0#u32 0#u8)       -- (x : Type) → Type
+        | 5 => some (.Pi 0#u32 1#u32 0#u32 0#u8)       -- (x : Prop) → Type (WRONG domain!)
+        | 6 => some (.Lam 0#u32 2#u32 0#u32 0#u8)      -- fun (x : Prop) => x (WRONG domain!)
+        | 7 => some (.Let 1#u32 0#u32 2#u32 0#u32 false) -- let x : Type := Prop; x
         | _ => none
     }
     let Ξ_lam : Leap.EndStatement.LocalContext punitSigs 0 1 1 := .snocVar .nil (.sort (.succ .zero))
@@ -3078,10 +3082,10 @@ local macro "querySeparatorArenaData" : term => `({
     | 0 => some (.«Sort» 0#u32)         -- Prop
     | 1 => some (.«Sort» 1#u32)         -- Type
     | 2 => some (.Bound 0#u32)          -- x
-    | 3 => some (.Lam 1#u32 2#u32)      -- fun (x : Type) => x
-    | 4 => some (.Pi 1#u32 1#u32)       -- (x : Type) → Type
-    | 5 => some (.Pi 0#u32 1#u32)       -- (x : Prop) → Type (WRONG domain!)
-    | 6 => some (.Lam 0#u32 2#u32)      -- fun (x : Prop) => x (WRONG domain!)
+    | 3 => some (.Lam 1#u32 2#u32 0#u32 0#u8)      -- fun (x : Type) => x
+    | 4 => some (.Pi 1#u32 1#u32 0#u32 0#u8)       -- (x : Type) → Type
+    | 5 => some (.Pi 0#u32 1#u32 0#u32 0#u8)       -- (x : Prop) → Type (WRONG domain!)
+    | 6 => some (.Lam 0#u32 2#u32 0#u32 0#u8)      -- fun (x : Prop) => x (WRONG domain!)
     | _ => none
 })
 

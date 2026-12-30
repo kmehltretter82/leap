@@ -107,14 +107,14 @@ theorem storage_free_variable_key {s s' : scope_backend.Storage} {var : U32}
   unwind h using [arena_push_backing, record_free_bound_key]
   all_goals key_close h
 
-theorem pack_and_push_loop_key {mt : scope_backend.Meta} {index : U32}
+theorem pack_and_push_loop_key {mt : scope_backend.Meta} {index : U32} {info : U8} {letName : Option U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
     {pBytes : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {us : expr_ast.universe_args.UniverseArgs}
     {sl : Slice U32} {i1 : U16} :
     ∀ (k : Nat) (s s' : scope_backend.Storage) (i : Usize), sl.val.length - i.val = k →
-      scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pBytes rng u pw us sl i i1 =
+      scope_backend.Storage.pack_and_push_loop s mt index info letName kind a b pe pnat pstr pBytes rng u pw us sl i i1 =
         Result.ok s' → scopeKey s' = scopeKey s
   | 0, s, s', i, hk, h => by
     unfold scope_backend.Storage.pack_and_push_loop at h
@@ -137,65 +137,81 @@ theorem pack_and_push_loop_key {mt : scope_backend.Meta} {index : U32}
     simp only [scopeKey, hl, hb]
 
 theorem pack_and_push_loop_key' {s : scope_backend.Storage} {mt : scope_backend.Meta}
-    {index : U32} {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
+    {index : U32} {info : U8} {letName : Option U32} {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
     {pBytes : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {us : expr_ast.universe_args.UniverseArgs}
     {sl : Slice U32} {i : Usize} {i1 : U16} {s' : scope_backend.Storage}
-    (h : scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pBytes rng u pw us sl i i1 =
+    (h : scope_backend.Storage.pack_and_push_loop s mt index info letName kind a b pe pnat pstr pBytes rng u pw us sl i i1 =
       Result.ok s') : scopeKey s' = scopeKey s :=
   pack_and_push_loop_key _ s s' i rfl h
 
+private theorem binder_wide_key {s : scope_backend.Storage}
+    {pa : verified_arena.Arena scope_backend.PackedNode} {w ex}
+    (hp : pa.leases = s.packed.leases ∧ pa.base = s.packed.base)
+    (hw : w.leases = s.wide_masks.leases ∧ w.base = s.wide_masks.base)
+    (he : ex.leases = s.extra.leases ∧ ex.base = s.extra.base) :
+    scopeKey { s with packed := pa, extra := ex, wide_masks := w } = scopeKey s := by
+  simp only [scopeKey, hp.1, hp.2, hw.1, hw.2, he.1, he.2]
+
+private theorem packed_let_key {s : scope_backend.Storage}
+    {pa : verified_arena.Arena scope_backend.PackedNode}
+    {ex₁ ex₂ : verified_arena.Arena (Array U32 2#usize)}
+    (hp : pa.leases = s.packed.leases ∧ pa.base = s.packed.base)
+    (he₁ : ex₁.leases = s.extra.leases ∧ ex₁.base = s.extra.base)
+    (he₂ : ex₂.leases = ex₁.leases ∧ ex₂.base = ex₁.base) :
+    scopeKey { s with packed := pa, extra := ex₂ } = scopeKey s := by
+  simp only [scopeKey, hp.1, hp.2, he₂.1, he₂.2, he₁.1, he₁.2]
+
 private theorem binWide_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {combined : U64}
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {combined : U64}
     {p : Option (Option U32) × scope_backend.Storage}
-    (h : binWide s kind binder a b pa pb combined = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : binWide kind a b nm info binder s payload pa pb combined = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
   unfold binWide at h
-  wind_using h [arena_push_backing, record_free_bound_key]
-  all_goals key_close h
+  unwind h using [arena_push_backing]
+  all_goals cases Result.ok_injective h
+  all_goals try refine Eq.trans (record_free_bound_key ‹_›) ?_
+  all_goals first
+    | rfl
+    | exact binder_wide_key ‹_› ‹_› ‹_›
+    | exact binder_wide_key (ex := s.extra) ‹_› ‹_› ⟨rfl, rfl⟩
 
 private theorem binMask_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {p : Option (Option U32) × scope_backend.Storage}
-    (h : binMask s kind binder a b pa pb = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {p : Option (Option U32) × scope_backend.Storage}
+    (h : binMask kind a b nm info binder s payload pa pb = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
   unfold binMask at h
   unwind h
   all_goals first | exact binWide_key h | cases Result.ok_injective h
 
 private theorem binPlan_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {u : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : binPlan s kind binder a b pa pb u = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {u : U32} {p : Option (Option U32) × scope_backend.Storage}
+    (h : binPlan kind a b nm info binder s payload pa pb u = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
   unfold binPlan at h
   unwind h
   all_goals cases Result.ok_injective h
   all_goals first | rfl | exact binMask_key ‹_›
 
 private theorem binCommit_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {u : U32} {r : Option (Option U32) × scope_backend.Storage}
-    (h : binCommit s kind binder a b (pa, pb, u) = Result.ok r) : scopeKey r.2 = scopeKey s := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {u : U32} {r : Option (Option U32) × scope_backend.Storage}
+    (h : binCommit kind a b nm info binder s payload (pa, pb, u) = Result.ok r) : scopeKey r.2 = scopeKey s := by
   unfold binCommit at h
-  wind_using h [arena_push_backing, record_free_bound_key]
+  cases binder <;> simp only [Bool.false_eq_true, ↓reduceIte, bind_ok] at h <;>
+    wind_using h [arena_push_backing, record_free_bound_key]
   all_goals key_close h
 
 theorem push_binary_inline_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {a b : U32} {r : Option (Option U32) × scope_backend.Storage}
-    (h : scope_backend.Storage.push_binary_inline s kind binder a b = Result.ok r) :
+    {a b nm : U32} {info : U8} {r : Option (Option U32) × scope_backend.Storage}
+    (h : scope_backend.Storage.push_binary_inline s kind a b nm info = Result.ok r) :
     scopeKey r.2 = scopeKey s := by
   rw [push_binary_inline_split] at h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨pa, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨pb, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
-  rcases plan with ⟨pa', pb', u⟩ | p
-  · exact binCommit_key h
-  · cases Result.ok_injective h
-    exact binPlan_key planEq
+  unwind h
+  all_goals first
+    | exact binCommit_key h
+    | cases Result.ok_injective h
+  all_goals first | rfl | exact binPlan_key ‹_›
 
 private theorem tryBound_key {s : scope_backend.Storage} {i : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryBound s i = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : tryBound s i = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryBound at h
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals cases Result.ok_injective h
@@ -203,7 +219,7 @@ private theorem tryBound_key {s : scope_backend.Storage} {i : U32} {p : Option (
 
 private theorem tryConst_key {s : scope_backend.Storage} {leaf : Bool} {n : U32}
     {us : expr_ast.universe_args.UniverseArgs} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryConst s leaf n us = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : tryConst s leaf n us = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryConst at h
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals cases Result.ok_injective h
@@ -217,54 +233,47 @@ private theorem tryLetPlan_key {s : scope_backend.Storage} {pt pv pb : scope_bac
   all_goals cases Result.ok_injective h
   all_goals rfl
 
-private theorem packed_extra_key {s : scope_backend.Storage}
-    {pa : verified_arena.Arena scope_backend.PackedNode} {ex}
-    (hp : pa.leases = s.packed.leases ∧ pa.base = s.packed.base)
-    (he : ex.leases = s.extra.leases ∧ ex.base = s.extra.base) :
-    scopeKey { s with packed := pa, extra := ex } = scopeKey s := by
-  simp only [scopeKey, hp.1, hp.2, he.1, he.2]
-
-private theorem tryLetCommit_key {s : scope_backend.Storage} {t v b : U32}
+private theorem tryLetCommit_key {s : scope_backend.Storage} {t v b nm : U32} {nd : Bool}
     {q : scope_backend.PackedNode × scope_backend.PackedNode × scope_backend.PackedNode × U32}
     {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryLetCommit s t v b q = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : tryLetCommit s t v b nm nd q = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryLetCommit at h
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals subst_pairs; cases Result.ok_injective h
   all_goals first
     | rfl
-    | exact packed_extra_key ‹_› ‹_›
-    | exact Eq.trans (record_free_bound_key ‹_›) (packed_extra_key ‹_› ‹_›)
+    | exact packed_let_key ‹_› ‹_› ‹_›
+    | exact Eq.trans (record_free_bound_key ‹_›) (packed_let_key ‹_› ‹_› ‹_›)
 
 private theorem tryProj_key {s : scope_backend.Storage} {n i x : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryProj s n i x = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : tryProj s n i x = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryProj at h
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals key_close h
 
 private theorem tryNat_key {s : scope_backend.Storage} {v : alloc.sync.Arc num_bigint.biguint.BigUint}
     {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryNat s v = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : tryNat s v = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryNat at h
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals key_close h
 
 private theorem tryStr_key {s : scope_backend.Storage} {v : alloc.sync.Arc String}
     {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryStr s v = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : tryStr s v = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryStr at h
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals key_close h
 
 private theorem tryByteArray_key {s : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
     {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryByteArray s v = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+    (h : tryByteArray s v = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryByteArray at h
   wind_using h [arena_push_backing, record_free_bound_key]
   all_goals key_close h
 
-private theorem tryLet_key {s : scope_backend.Storage} {t v b : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryLet s t v b = Result.ok (Sum.inr p)) : scopeKey p.2 = scopeKey s := by
+private theorem tryLet_key {s : scope_backend.Storage} {t v b nm : U32} {nd : Bool} {p : Option (Option U32) × scope_backend.Storage}
+    (h : tryLet s t v b nm nd = Result.ok (Sum.inr (Sum.inl p))) : scopeKey p.2 = scopeKey s := by
   unfold tryLet at h
   unwind h
   all_goals first
@@ -273,7 +282,7 @@ private theorem tryLet_key {s : scope_backend.Storage} {t v b : U32} {p : Option
 
 private theorem tryCommit_key {s : scope_backend.Storage} {pn : scope_backend.PackedNode}
     {r : Option (Option U32) × scope_backend.Storage}
-    (h : tryCommit s pn = Result.ok r) : scopeKey r.2 = scopeKey s := by
+    (h : tryCommit s pn = Result.ok (Sum.inr r)) : scopeKey r.2 = scopeKey s := by
   unfold tryCommit at h
   wind_using h [arena_push_backing]
   all_goals key_close h
@@ -282,48 +291,71 @@ theorem try_push_inline_key {s : scope_backend.Storage} {node : expr_ast.Node} {
     {r : Option (Option U32) × scope_backend.Storage}
     (h : scope_backend.Storage.try_push_inline s node leaf = Result.ok r) : scopeKey r.2 = scopeKey s := by
   rw [try_push_inline_split] at h
-  obtain ⟨route, routeEq, h⟩ := bind_eq_ok h
-  rcases route with pn | p
-  · exact tryCommit_key h
-  · cases Result.ok_injective h
-    cases node
-    all_goals dsimp only at routeEq
-    case Bound => exact tryBound_key routeEq
-    case Free => cases Result.ok_injective routeEq; rfl
-    case «Sort» => exact (trySort_inr routeEq).elim
-    case Const => exact tryConst_key routeEq
-    case Let => exact tryLet_key routeEq
-    case Proj => exact tryProj_key routeEq
-    case Nat => exact tryNat_key routeEq
-    case Str => exact tryStr_key routeEq
-    case ByteArray => exact tryByteArray_key routeEq
-    all_goals
-      obtain ⟨⟨_, _⟩, pushed, routeEq⟩ := bind_eq_ok routeEq
-      simp only [Aeneas.Std.uncurry_apply_pair] at routeEq
-      cases Result.ok_injective routeEq
-      exact push_binary_inline_key pushed
+  obtain ⟨st, hst, h⟩ := bind_eq_ok h
+  rcases st with pn | (p | ⟨nd, a, b, nm, info⟩)
+  · obtain ⟨step, hstep, h⟩ := bind_eq_ok h
+    cases step with
+    | inl t =>
+      unfold tryCommit at hstep
+      unwind hstep <;> cases Result.ok_injective hstep
+    | inr out =>
+      cases Result.ok_injective h
+      exact tryCommit_key hstep
+  · simp only [bind_ok] at h
+    cases Result.ok_injective h
+    cases node with
+    | Bound _ => exact tryBound_key hst
+    | Free _ =>
+      cases Result.ok_injective hst
+      rfl
+    | «Sort» _ => exact (trySort_inr hst).elim
+    | Const _ _ => exact tryConst_key hst
+    | App x y =>
+      obtain ⟨⟨o0, s1⟩, hb, hst⟩ := bind_eq_ok hst
+      cases Result.ok_injective hst
+      exact push_binary_inline_key hb
+    | Lam _ _ _ _ | Pi _ _ _ _ => cases Result.ok_injective hst
+    | Let _ _ _ _ _ => exact tryLet_key hst
+    | Proj _ _ _ => exact tryProj_key hst
+    | Nat _ => exact tryNat_key hst
+    | Str _ => exact tryStr_key hst
+    | ByteArray _ => exact tryByteArray_key hst
+  · unwind h
+    all_goals exact push_binary_inline_key h
 
 private theorem packPush_key {s : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32}
+    {info : U8} {letName : Option U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {ps : Option (alloc.sync.Arc String)} {pBytes : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
     {r : Option U32 × scope_backend.Storage}
-    (h : packPush s mt index kind a b pe pl pn ps pBytes rng (Sum.inl (u, pw, i1)) = Result.ok r) :
+    (h : packPush s mt (some index) index info letName kind a b pe pl pn ps pBytes rng (Sum.inl (u, pw, i1)) = Result.ok r) :
     scopeKey r.2 = scopeKey s := by
   unfold packPush at h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
-  obtain ⟨a1, h1, h⟩ := bind_eq_ok h
+  obtain ⟨⟨a1, _⟩, h1, h⟩ := bind_eq_ok h
   obtain ⟨a2, h2, h⟩ := bind_eq_ok h
   obtain ⟨a3, h3, h⟩ := bind_eq_ok h
   obtain ⟨a4, h4, h⟩ := bind_eq_ok h
   obtain ⟨aBytes, hBytes, h⟩ := bind_eq_ok h
   obtain ⟨a5, h5, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
+  simp only [lift, bind_ok] at h
   obtain ⟨a6, h6, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
   have g1 : a1.leases = s.extra.leases ∧ a1.base = s.extra.base := by
-    cases pe with | none => cases Result.ok_injective h1; exact ⟨rfl, rfl⟩ | some _ => exact arena_push_backing h1
+    cases pe with
+    | none => obtain ⟨rfl, -⟩ := Prod.mk.inj (Result.ok_injective h1); exact ⟨rfl, rfl⟩
+    | some _ =>
+      obtain ⟨z, first, h1⟩ := bind_eq_ok h1
+      obtain ⟨w, second, h1⟩ := bind_eq_ok h1
+      obtain ⟨rfl, -⟩ := Prod.mk.inj (Result.ok_injective h1)
+      have one := arena_push_backing first
+      cases letName with
+      | none => cases Result.ok_injective second; exact one
+      | some _ =>
+        have two := arena_push_backing second
+        exact ⟨two.1.trans one.1, two.2.trans one.2⟩
   have g3 : a3.leases = s.nats.leases ∧ a3.base = s.nats.base := by
     cases pn with | none => cases Result.ok_injective h3; exact ⟨rfl, rfl⟩ | some _ => exact arena_push_backing h3
   have g4 : a4.leases = s.strs.leases ∧ a4.base = s.strs.base := by
@@ -365,8 +397,12 @@ theorem pack_and_push_key {s : scope_backend.Storage} {node : expr_ast.Node}
   obtain ⟨o, _, h⟩ := bind_eq_ok h
   rcases o with _ | val
   · cases Result.ok_injective h; rfl
-  · obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
-    rcases plan with ⟨index, kind, a, b, pe, pl, pn, ps, pBytes⟩ | p
+  · obtain ⟨info, _, h⟩ := bind_eq_ok h
+    split at h
+    · cases Result.ok_injective h
+      rfl
+    obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
+    rcases plan with ⟨letName, kind, a, b, pe, pl, pn, ps, pBytes⟩ | p
     · simp only [Aeneas.Std.uncurry_apply_pair] at h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨range, rangeEq, h⟩ := bind_eq_ok h
@@ -453,24 +489,6 @@ private theorem bound_candidates_key' {s : scope_backend.Storage} {i : U32} {has
     scopeKey (foundStore s out) = scopeKey s :=
   bound_candidates_key s i hash tag ph i1 hi iter out h
 
-private theorem binary_candidates_key (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
-    (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool)
-    (ph : alloc.sync.Arc hint_index.HintIndex) (nd : expr_ast.Node) (hi : hint_index.HintIndex) :
-    ∀ iter out, scope_backend.Storage.intern_binary_loop0_loop0 iter s kind binder tw a b len hash tag ib
-      ph nd hi = Result.ok out → scopeKey (foundStore s out) = scopeKey s := by
-  partial_induct scope_backend.Storage.intern_binary_loop0_loop0
-  intro loop ih iter out h
-  wind_using h []
-  all_goals first | exact ih _ _ h | scope_key_return h
-
-private theorem binary_candidates_key' {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
-    {ph : alloc.sync.Arc hint_index.HintIndex} {nd : expr_ast.Node} {hi : hint_index.HintIndex} {iter}
-    {out}
-    (h : scope_backend.Storage.intern_binary_loop0_loop0 iter s kind binder tw a b len hash tag ib
-      ph nd hi = Result.ok out) : scopeKey (foundStore s out) = scopeKey s :=
-  binary_candidates_key s kind binder tw a b len hash tag ib ph nd hi iter out h
-
 -- The bound interner unfolds the packed hint and append paths.
 private theorem insert_packed_key {s : scope_backend.Storage} {th : scope_backend.TermHints}
     {pa : verified_arena.Arena scope_backend.PackedNode} {wm : verified_arena.Arena U64}
@@ -507,88 +525,6 @@ private theorem intern_bound_loop0_key (s : scope_backend.Storage) (i : U32) (ha
     wind_using h [arena_push_backing, push_node_slow_key, termHints_insert_key, bound_candidates_key']
     all_goals first | exact ih _ _ h | (cases Result.ok_injective h; rfl)
 
-private theorem intern_binary_push_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {a b : U32} {tag : U32}
-    {r : Option U32 × scope_backend.Storage ⊕
-      (scope_backend.Storage × scope_backend.PackedKind × Bool × U64 × U32 × U32 × Usize × U64 × U32 × Bool ×
-        Option U32) ⊕ U32 × scope_backend.Storage}
-    (h : InternBinary.push s binder a b tag kind = Result.ok r) :
-    scopeKey (Sum.elim Prod.snd (Sum.elim Prod.fst Prod.snd) r) = scopeKey s ∧ ∀ t, r ≠ Sum.inr (Sum.inl t) := by
-  unfold InternBinary.push at h
-  wind_using h [push_binary_inline_key, push_node_slow_key, termHints_insert_key]
-  all_goals cases Result.ok_injective h
-  all_goals refine ⟨?_, fun _ e => nomatch e⟩
-  all_goals dsimp only [Sum.elim_inl, Sum.elim_inr]
-  all_goals first | assumption | ((simp only [scopeKey, Prod.mk.injEq] at *); simp only [*, and_self])
-
-private theorem intern_binary_fresh_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
-    {r : Option U32 × scope_backend.Storage ⊕
-      (scope_backend.Storage × scope_backend.PackedKind × Bool × U64 × U32 × U32 × Usize × U64 × U32 × Bool ×
-        Option U32) ⊕ U32 × scope_backend.Storage}
-    (h : InternBinary.fresh s kind binder tw a b len hash tag ib = Result.ok r) :
-    scopeKey (Sum.elim Prod.snd (Sum.elim Prod.fst Prod.snd) r) = scopeKey s ∧ ∀ t, r ≠ Sum.inr (Sum.inl t) := by
-  unfold InternBinary.fresh at h
-  obtain ⟨route, routeEq, h⟩ := bind_eq_ok h
-  rcases route with _ | p
-  · exact intern_binary_push_key h
-  · cases Result.ok_injective h
-    refine ⟨?_, fun _ e => nomatch e⟩
-    unwind routeEq using [binary_candidates_key']
-    all_goals
-      subst_pairs
-      cases Result.ok_injective routeEq
-    all_goals
-      dsimp only [Sum.elim_inl, Sum.elim_inr, foundStore] at *
-      assumption
-
-private theorem intern_binary_chain_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
-    {next : Option U32} {id : U32}
-    {r : Option U32 × scope_backend.Storage ⊕
-      (scope_backend.Storage × scope_backend.PackedKind × Bool × U64 × U32 × U32 × Usize × U64 × U32 × Bool ×
-        Option U32) ⊕ U32 × scope_backend.Storage}
-    (h : InternBinary.chain s kind binder tw a b len hash tag ib next id = Result.ok r) :
-    Sum.elim Prod.snd (Sum.elim Prod.fst Prod.snd) r = s ∧
-      ∀ t, r = Sum.inr (Sum.inl t) → ∃ next', t = (s, kind, binder, tw, a, b, len, hash, tag, ib, next') := by
-  unfold InternBinary.chain at h
-  unwind h
-  all_goals cases Result.ok_injective h
-  all_goals refine ⟨rfl, fun _ e => ?_⟩
-  all_goals cases e
-  all_goals exact ⟨_, rfl⟩
-
--- The binary interner unfolds both packed and inline node writes.
-private theorem intern_binary_loop0_key (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
-    (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool) :
-    ∀ next out, scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out → scopeKey (stepStore out) = scopeKey s := by
-  partial_induct scope_backend.Storage.intern_binary_loop0
-  intro loop ih next out h
-  obtain ⟨step, stepEq, h⟩ := bind_eq_ok h
-  cases next with
-  | none =>
-    obtain ⟨g, settled⟩ := intern_binary_fresh_key
-      (stepEq : InternBinary.fresh s kind binder tw a b len hash tag ib = Result.ok step)
-    rcases step with p | t | p
-    · cases Result.ok_injective h; exact g
-    · exact (settled t rfl).elim
-    · cases Result.ok_injective h; exact g
-  | some id =>
-    obtain ⟨same, recur⟩ := intern_binary_chain_key
-      (stepEq : InternBinary.chain s kind binder tw a b len hash tag ib (some id) id = Result.ok step)
-    rcases step with p | t | p
-    · cases Result.ok_injective h; exact congrArg scopeKey same
-    · obtain ⟨next', rfl⟩ := recur _ rfl; exact ih _ _ h
-    · cases Result.ok_injective h; exact congrArg scopeKey same
-
-private theorem intern_binary_loop0_key' {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool} {next}
-    {out}
-    (h : scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out) : scopeKey (stepStore out) = scopeKey s :=
-  intern_binary_loop0_key s kind binder tw a b len hash tag ib next out h
-
 theorem intern_bound_key {s : scope_backend.Storage} {i : U32}
     {r : Option U32 × scope_backend.Storage}
     (h : scope_backend.Storage.intern_bound s i = Result.ok r) : scopeKey r.2 = scopeKey s := by
@@ -596,15 +532,12 @@ theorem intern_bound_key {s : scope_backend.Storage} {i : U32}
   wind_using h []
   exact intern_bound_loop0_key _ _ _ _ _ _ h
 
-theorem intern_binary_key {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {r : Option U32 × scope_backend.Storage}
-    (h : scope_backend.Storage.intern_binary s kind binder tw a b = Result.ok r) : scopeKey r.2 = scopeKey s := by
-  unfold scope_backend.Storage.intern_binary at h
-  wind_using h [intern_binary_loop0_key']
-  all_goals
-    subst_pairs
-    cases Result.ok_injective h
-    first | rfl | assumption
+theorem intern_app_key {s : scope_backend.Storage}
+    {a b : U32} {r : Option U32 × scope_backend.Storage}
+    (h : scope_backend.Storage.intern_app s a b = Result.ok r) : scopeKey r.2 = scopeKey s := by
+  exact intern_app_preserves (fun t => scopeKey t = scopeKey s) rfl
+    (fun _ => push_binary_inline_key) (fun _ _ kept hs => (push_node_slow_key hs).trans kept)
+    (fun _ _ _ _ kept added => (insert_bound_key added).trans kept) h
 
 theorem storage_intern_key {s s' : scope_backend.Storage} {sh : scope_store.Shape}
     {o : Option U32}
@@ -614,7 +547,7 @@ theorem storage_intern_key {s s' : scope_backend.Storage} {sh : scope_store.Shap
   wind_using h []
   all_goals first
     | exact intern_bound_key h
-    | exact intern_binary_key h
+    | exact intern_app_key h
     | exact storage_node_key h
     | scope_key_return h
 

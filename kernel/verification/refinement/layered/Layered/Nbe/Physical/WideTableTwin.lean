@@ -1,6 +1,6 @@
 import Layered.Nbe.Physical.WidePoll
 import Layered.Nbe.Physical.WideTable
-import LeapRefinement.Host.Twin.Bodies.L004_8
+import LeapRefinement.Host.Twin.Bodies.L004_5
 
 /-! # Wide support tables under host cancellation
 

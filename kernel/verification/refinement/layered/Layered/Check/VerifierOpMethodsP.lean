@@ -34,6 +34,14 @@ theorem eq {rows Δ} {self out : native.Verifier} {eq : Std.U32} {alpha : Std.U3
   vstartP Twin.Body.Kernel.native.Verifier.eq.eq_body
   vrunP
 
+theorem impl.zero {rows Δ} {self out : native.Verifier} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
+    (call : (Twin.Body.Kernel.native.Verifier.impl.zero self).eval (Twin.Body.Kernel.native.Verifier.impl.zero self).entry q = Result.ok ((res, out), rest))
+    :
+    Step self out ∧ VS rows Δ out ∧ Live out res := by
+  vstartP Twin.Body.Kernel.native.Verifier.impl.zero.eq_body
+  vrunP
+
 theorem impl.nat {rows Δ} {self out : native.Verifier} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
     (call : (Twin.Body.Kernel.native.Verifier.impl.nat self).eval (Twin.Body.Kernel.native.Verifier.impl.nat self).entry q = Result.ok ((res, out), rest))
@@ -282,14 +290,6 @@ theorem eager {rows Δ} {self out : native.Verifier} {x : native.Fix} {e : Std.U
   vstartP Twin.Body.Kernel.native.Verifier.eager.eq_body
   vrunP
 
-theorem start {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {m : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
-    (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
-    (call : (Twin.Body.Kernel.native.Verifier.start self x f m).eval (Twin.Body.Kernel.native.Verifier.start self x f m).entry q = Result.ok ((res, out), rest))
-    (h_m : Live self m := by vlive) :
-    Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstartP Twin.Body.Kernel.native.Verifier.start.eq_body
-  vrunP
-
 theorem fix_go {rows Δ} {self out : native.Verifier} {x : native.Fix} {g_ : Std.U32} {fuel : Std.U32} {s : Std.U32} {h_ : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
     (call : (Twin.Body.Kernel.native.Verifier.fix_go self x g_ fuel s h_).eval (Twin.Body.Kernel.native.Verifier.fix_go self x g_ fuel s h_).entry q = Result.ok ((res, out), rest))
@@ -298,20 +298,28 @@ theorem fix_go {rows Δ} {self out : native.Verifier} {x : native.Fix} {g_ : Std
   vstartP Twin.Body.Kernel.native.Verifier.fix_go.eq_body
   vrunP
 
-theorem go_lam {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {g_ : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
+theorem fix_base {rows Δ} {self out : native.Verifier} {x : native.Fix} {g_ : Std.U32} {s : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
-    (call : (Twin.Body.Kernel.native.Verifier.go_lam self x f g_).eval (Twin.Body.Kernel.native.Verifier.go_lam self x f g_).entry q = Result.ok ((res, out), rest))
-    (h_g_ : Live self g_ := by vlive) :
+    (call : (Twin.Body.Kernel.native.Verifier.fix_base self x g_ s).eval (Twin.Body.Kernel.native.Verifier.fix_base self x g_ s).entry q = Result.ok ((res, out), rest))
+    (h_g_ : Live self g_ := by vlive) (h_s : Live self s := by vlive) :
     Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstartP Twin.Body.Kernel.native.Verifier.go_lam.eq_body
+  vstartP Twin.Body.Kernel.native.Verifier.fix_base.eq_body
   vrunP
 
-theorem fuel_ty {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
+theorem fix_call {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {ih : Std.U32} {s : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
-    (call : (Twin.Body.Kernel.native.Verifier.fuel_ty self x f).eval (Twin.Body.Kernel.native.Verifier.fuel_ty self x f).entry q = Result.ok ((res, out), rest))
-    :
+    (call : (Twin.Body.Kernel.native.Verifier.fix_call self x f ih s).eval (Twin.Body.Kernel.native.Verifier.fix_call self x f ih s).entry q = Result.ok ((res, out), rest))
+    (h_ih : Live self ih := by vlive) (h_s : Live self s := by vlive) :
     Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstartP Twin.Body.Kernel.native.Verifier.fuel_ty.eq_body
+  vstartP Twin.Body.Kernel.native.Verifier.fix_call.eq_body
+  vrunP
+
+theorem fix_loop {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {g_ : Std.U32} {fuel : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
+    (call : (Twin.Body.Kernel.native.Verifier.fix_loop self x f g_ fuel).eval (Twin.Body.Kernel.native.Verifier.fix_loop self x f g_ fuel).entry q = Result.ok ((res, out), rest))
+    (h_g_ : Live self g_ := by vlive) (h_fuel : Live self fuel := by vlive) :
+    Step self out ∧ VS rows Δ out ∧ Live out res := by
+  vstartP Twin.Body.Kernel.native.Verifier.fix_loop.eq_body
   vrunP
 
 theorem step_ty {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
@@ -345,11 +353,7 @@ begin_verifier_frameP fix_step_schemas 8 :
   vstartP Twin.Body.Kernel.native.Verifier.fix_step_schemas.eq_body
 
 split_verifier_frameP fix_step_schemas 8
-split_verifier_frameP fix_step_schemas 8
-split_verifier_frameP fix_step_schemas 8
-split_verifier_frameP fix_step_schemas 8
-split_verifier_frameP fix_step_schemas 8
-split_verifier_frameP fix_step_schemas 8
+split_verifier_frameP fix_step_schemas 4
 
 theorem fix_step_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel} {x : native.Fix} {res : Option Unit} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
@@ -357,6 +361,24 @@ theorem fix_step_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel
     :
     Step self out ∧ (res = some () → VS rows Δ out) := by
   finish_verifier_frameP fix_step_schemas
+
+begin_verifier_frameP fix_loop_schemas 8 :
+    ∀ {rows Δ} {self : native.Verifier} {f : native.Fuel} {x : native.Fix},
+      SchemaFrame rows Δ self (Twin.Body.Kernel.native.Verifier.fix_loop_schemas self f x) =>
+  intro rows Δ self f x out res o q rest hv legal call
+  vstartP Twin.Body.Kernel.native.Verifier.fix_loop_schemas.eq_body
+
+split_verifier_frameP fix_loop_schemas 8
+split_verifier_frameP fix_loop_schemas 8
+split_verifier_frameP fix_loop_schemas 8
+split_verifier_frameP fix_loop_schemas 8
+
+theorem fix_loop_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel} {x : native.Fix} {res : Option Unit} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
+    (call : (Twin.Body.Kernel.native.Verifier.fix_loop_schemas self f x).eval (Twin.Body.Kernel.native.Verifier.fix_loop_schemas self f x).entry q = Result.ok ((res, out), rest))
+    :
+    Step self out ∧ (res = some () → VS rows Δ out) := by
+  finish_verifier_frameP fix_loop_schemas
 
 theorem decidable {rows Δ} {self out : native.Verifier} {l : native.Logic} {p : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
@@ -538,14 +560,6 @@ theorem decides {rows Δ} {self out : native.Verifier} {l : native.Logic} {rel :
   vstartP Twin.Body.Kernel.native.Verifier.decides.eq_body
   vrunP
 
-theorem op_lam {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {op : Std.U32} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
-    (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
-    (call : (Twin.Body.Kernel.native.Verifier.op_lam self x f op).eval (Twin.Body.Kernel.native.Verifier.op_lam self x f op).entry q = Result.ok ((res, out), rest))
-    :
-    Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstartP Twin.Body.Kernel.native.Verifier.op_lam.eq_body
-  vrunP
-
 theorem unfolds_to_fix {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {op : Std.U32} {g_ : Std.U32} {body : Std.U32} {res : Option Unit} {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
     (call : (Twin.Body.Kernel.native.Verifier.unfolds_to_fix self x f op g_ body).eval (Twin.Body.Kernel.native.Verifier.unfolds_to_fix self x f op g_ body).entry q = Result.ok ((res, out), rest))
@@ -645,14 +659,6 @@ theorem mod_branch {rows Δ} {self out : native.Verifier} {f : native.Fuel} {l :
     (h_x : Live self x := by vlive) (h_y : Live self y := by vlive) :
     Step self out ∧ VS rows Δ out ∧ Live out res := by
   vstartP Twin.Body.Kernel.native.Verifier.mod_branch.eq_body
-  vrunP
-
-theorem impl.zero {rows Δ} {self out : native.Verifier} {res : U32} {o : Option InputId} {q rest : Cursor pureSignature}
-    (hv : VS rows Δ self) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
-    (call : (Twin.Body.Kernel.native.Verifier.impl.zero self).eval (Twin.Body.Kernel.native.Verifier.impl.zero self).entry q = Result.ok ((res, out), rest))
-    :
-    Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstartP Twin.Body.Kernel.native.Verifier.impl.zero.eq_body
   vrunP
 
 theorem mod_unfold_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel} {l : native.Logic} {core1 : Std.U32} {op : Std.U32} {res : Option Unit} {o : Option InputId} {q rest : Cursor pureSignature}

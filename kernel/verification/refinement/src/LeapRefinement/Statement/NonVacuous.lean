@@ -2798,17 +2798,19 @@ theorem quietEval_storage_construct_prop {p : Nat} {tls : ThreadLocal p}
             dsimp only
             apply QuietEval.bind (QuietEval.lift (v := Sum.inl (packedSort 0#u32)) (by
               simp [packedSort, core.convert.num.FromU8Bool.from, lift, bind_ok]))
-            exact QuietEval.lift (by
-              have hlen0 : emptyStorage.packed.len = Result.ok 0#usize := by
-                unfold emptyStorage emptyArena emptyBase verified_arena.Arena.len storage.Base.impl.len
-                simp only [alloc.sync.Arc.deref, lift, alloc.vec.Vec.len, bind_ok]
-                exact congrArg Result.ok (usize_wrapping_add_eq (by simp [Usize.ofNatCore_val_eq]))
-              dsimp only; rw [hlen0, bind_ok, next_index_0, bind_ok]
-              have hpush : emptyStorage.packed.push (packedSort 0#u32) = Result.ok s_pushed.packed := by
-                unfold verified_arena.Arena.push emptyStorage emptyArena s_pushed
-                rw [vec_push_eq (h := by rw [vec_new_val]; simp; scalar_tac), bind_ok]
-                congr 2
-              rw [hpush]; exact bind_ok _ _)
+            apply QuietEval.bind (a := Sum.inr (some (some 0#u32), s_pushed))
+            · exact QuietEval.lift (by
+                have hlen0 : emptyStorage.packed.len = Result.ok 0#usize := by
+                  unfold emptyStorage emptyArena emptyBase verified_arena.Arena.len storage.Base.impl.len
+                  simp only [alloc.sync.Arc.deref, lift, alloc.vec.Vec.len, bind_ok]
+                  exact congrArg Result.ok (usize_wrapping_add_eq (by simp [Usize.ofNatCore_val_eq]))
+                dsimp only; rw [hlen0, bind_ok, next_index_0, bind_ok]
+                have hpush : emptyStorage.packed.push (packedSort 0#u32) = Result.ok s_pushed.packed := by
+                  unfold verified_arena.Arena.push emptyStorage emptyArena s_pushed
+                  rw [vec_push_eq (h := by rw [vec_new_val]; simp; scalar_tac), bind_ok]
+                  congr 2
+                rw [hpush]; exact bind_ok _ _)
+            exact QuietEval.lift rfl
           · dsimp only
             apply QuietEval.bind (QuietEval.lift (v := Sum.inl (s_pushed, 0#u32)) rfl)
             dsimp only
@@ -2937,17 +2939,19 @@ theorem quietEval_storage_construct_type {p : Nat} {tls : ThreadLocal p} :
             dsimp only
             apply QuietEval.bind (QuietEval.lift (v := Sum.inl (packedSort 1#u32)) (by
               simp [packedSort, core.convert.num.FromU8Bool.from, lift, bind_ok]))
-            exact QuietEval.lift (by
-              have hlen1 : scope1.packed.len = Result.ok 1#usize := by
-                unfold scope1 emptyStorage emptyArena emptyBase verified_arena.Arena.len storage.Base.impl.len
-                simp only [alloc.sync.Arc.deref, lift, alloc.vec.Vec.len, bind_ok]
-                exact congrArg Result.ok (usize_wrapping_add_eq (by simp [Usize.ofNatCore_val_eq]))
-              dsimp only; rw [hlen1, bind_ok, next_index_1, bind_ok]
-              have hpush : scope1.packed.push (packedSort 1#u32) = Result.ok s_pushed.packed := by
-                unfold verified_arena.Arena.push scope1 emptyStorage emptyArena s_pushed
-                rw [vec_push_eq (h := by rw [vec_from_val]; simp; scalar_tac), bind_ok]
-                congr 2
-              rw [hpush]; exact bind_ok _ _)
+            apply QuietEval.bind (a := Sum.inr (some (some 1#u32), s_pushed))
+            · exact QuietEval.lift (by
+                have hlen1 : scope1.packed.len = Result.ok 1#usize := by
+                  unfold scope1 emptyStorage emptyArena emptyBase verified_arena.Arena.len storage.Base.impl.len
+                  simp only [alloc.sync.Arc.deref, lift, alloc.vec.Vec.len, bind_ok]
+                  exact congrArg Result.ok (usize_wrapping_add_eq (by simp [Usize.ofNatCore_val_eq]))
+                dsimp only; rw [hlen1, bind_ok, next_index_1, bind_ok]
+                have hpush : scope1.packed.push (packedSort 1#u32) = Result.ok s_pushed.packed := by
+                  unfold verified_arena.Arena.push scope1 emptyStorage emptyArena s_pushed
+                  rw [vec_push_eq (h := by rw [vec_from_val]; simp; scalar_tac), bind_ok]
+                  congr 2
+                rw [hpush]; exact bind_ok _ _)
+            exact QuietEval.lift rfl
           · dsimp only
             apply QuietEval.bind (QuietEval.lift (v := Sum.inl (s_pushed, 1#u32)) rfl)
             dsimp only
@@ -3350,7 +3354,7 @@ theorem quietEval_valid_expr_sort {p : Nat} {tls : ThreadLocal p}
     apply QuietEval.bind (a := scope_backend.NodeView.Sort u)
     · unfold Body.Kernel.scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeNodeView.call_once
         Body.Kernel.scope_backend.Storage.view_packed
-        Body.Kernel.scope_backend.PackedNode.decode_view.i2288779563
+        Body.Kernel.scope_backend.PackedNode.decode_view.i1060987585
       exact QuietEval.lift rfl
     · exact QuietEval.lift rfl
   · split
@@ -3669,7 +3673,7 @@ theorem quietEval_check_dependencies_sort {p : Nat} {tls : ThreadLocal p}
               · exact QuietEval.lift rfl
             · exact QuietEval.lift (by simp [storage.producer.EntryRef.as_ref])
           · unfold Body.Kernel.scope_backend.Storage.view_packed
-              Body.Kernel.scope_backend.PackedNode.decode_view.i2288779563
+              Body.Kernel.scope_backend.PackedNode.decode_view.i1060987585
             exact QuietEval.lift rfl))
         dsimp only
         apply MQuietEval.bind (MQuietEval.lift rfl)
@@ -4176,7 +4180,7 @@ private theorem quietEval_check_closed_sort_D {p : Nat} {tls : ThreadLocal p}
     apply QuietEval.bind (quietEval_packed_idx_sort_L000_8 inp e u hpbase he)
     exact QuietEval.lift (by
       unfold packedSort scope_backend.PackedNode.has_free scope_backend.FREE_SHIFT
-      have h0 : UScalar.wrapping_shr_UScalar 0#u8 1#u8 = 0#u8 := by decide
+      have h0 : UScalar.wrapping_shr_UScalar 0#u8 3#u8 = 0#u8 := by decide
       simp only [lift, bind_ok, h0]; rfl)
   · split
     · rename_i hno; exact absurd hno Bool.false_ne_true
@@ -7459,13 +7463,15 @@ theorem quietEval_terms_node_sort1_priv {p : Nat} {tls : ThreadLocal p}
               dsimp only
               apply QuietEval.bind (QuietEval.lift (v := Sum.inl (packedSort 1#u32)) (by
                 simp [packedSort, core.convert.num.FromU8Bool.from, lift, bind_ok]))
-              exact QuietEval.lift (by
-                dsimp only; rw [hplen, bind_ok, next_index_1, bind_ok]
-                have hpush : t.scope.packed.push (packedSort 1#u32) = Result.ok s_pushed.packed := by
-                  unfold verified_arena.Arena.push s_pushed packed1
-                  rw [hp_tail, vec_push_eq (h := by simp; scalar_tac), bind_ok]
-                  congr 2
-                rw [hpush]; exact bind_ok _ _)
+              apply QuietEval.bind (a := Sum.inr (some (some 1#u32), s_pushed))
+              · exact QuietEval.lift (by
+                  dsimp only; rw [hplen, bind_ok, next_index_1, bind_ok]
+                  have hpush : t.scope.packed.push (packedSort 1#u32) = Result.ok s_pushed.packed := by
+                    unfold verified_arena.Arena.push s_pushed packed1
+                    rw [hp_tail, vec_push_eq (h := by simp; scalar_tac), bind_ok]
+                    congr 2
+                  rw [hpush]; exact bind_ok _ _)
+              exact QuietEval.lift rfl
             · dsimp only
               apply QuietEval.bind (QuietEval.lift (v := Sum.inl (s_pushed, 1#u32)) rfl)
               dsimp only
@@ -7590,7 +7596,7 @@ theorem quietEval_storage_unpack_packed_sort {p : Nat} {tls : ThreadLocal p}
     QuietEval tls (Body.Kernel.scope_backend.Storage.unpack_packed st (packedSort u)) (.Sort u) := by
   unfold Body.Kernel.scope_backend.Storage.unpack_packed
   apply QuietEval.bind (a := scope_backend.NodeView.Sort u)
-  · unfold Body.Kernel.scope_backend.PackedNode.decode_view.i3403169984
+  · unfold Body.Kernel.scope_backend.PackedNode.decode_view.i1939836437
     exact QuietEval.lift (by unfold packedSort; rfl)
   · exact QuietEval.lift rfl
 
@@ -10696,13 +10702,15 @@ private theorem quietEval_termsFrozen_bad_node1 {p : Nat} {tls : ThreadLocal p} 
           dsimp only
           apply QuietEval.bind (QuietEval.lift (v := Sum.inl (packedSort 1#u32)) (by
             simp [packedSort, core.convert.num.FromU8Bool.from, lift, bind_ok]))
-          exact QuietEval.lift (by
-            dsimp only; rw [hplen, bind_ok, next_index_1, bind_ok]
-            have hpush : termsFrozen_bad_t1.scope.packed.push (packedSort 1#u32) = Result.ok s_pushed.packed := by
-              unfold verified_arena.Arena.push s_pushed termsFrozen_bad_sc2 termsFrozen_bad_t1 termsFrozen_bad scopeFrozen
-              rw [vec_push_eq (h := by simp; scalar_tac), bind_ok]
-              congr 2
-            rw [hpush]; exact bind_ok _ _)
+          apply QuietEval.bind (a := Sum.inr (some (some 1#u32), s_pushed))
+          · exact QuietEval.lift (by
+              dsimp only; rw [hplen, bind_ok, next_index_1, bind_ok]
+              have hpush : termsFrozen_bad_t1.scope.packed.push (packedSort 1#u32) = Result.ok s_pushed.packed := by
+                unfold verified_arena.Arena.push s_pushed termsFrozen_bad_sc2 termsFrozen_bad_t1 termsFrozen_bad scopeFrozen
+                rw [vec_push_eq (h := by simp; scalar_tac), bind_ok]
+                congr 2
+              rw [hpush]; exact bind_ok _ _)
+          exact QuietEval.lift rfl
         · dsimp only
           apply QuietEval.bind (QuietEval.lift (v := Sum.inl (s_pushed, 1#u32)) rfl)
           dsimp only

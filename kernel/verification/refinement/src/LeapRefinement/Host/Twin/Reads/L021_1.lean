@@ -4,11 +4,16 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L021_1
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_1
+public import LeapRefinement.Host.Twin.Reads.L011_1
+public import LeapRefinement.Host.Twin.Reads.L012_1
+public import LeapRefinement.Host.Twin.Reads.L019_1
 public import LeapRefinement.Host.Twin.Reads.L020_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.nbe.diagnostic.diagnostic_term
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.parse.Input.check_dependencies
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.parse.Input.mutual_definitions
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L021_1

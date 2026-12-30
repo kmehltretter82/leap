@@ -748,8 +748,26 @@ derive_tx_frame Kernel.quotient.declare
 derive_tx_frame Kernel.parse.artifact.arena.read_tables_loop0_loop0
 derive_tx_frame Kernel.parse.artifact.arena.read_tables_loop0
 derive_tx_frame Kernel.parse.artifact.arena.read_tables
-derive_tx_frame Kernel.parse.artifact.arena.read_terms_loop
-derive_tx_frame Kernel.parse.artifact.arena.read_terms
+
+private theorem termRowsTransaction {imports input reader rows needs literals records
+    out tail outRows outNeeds outLiterals}
+    (read : ModuleCodec.TermRowsRead imports input reader rows needs literals records
+      out tail outRows outNeeds outLiterals) :
+    out.transaction = input.transaction := by
+  induction read with
+  | nil => rfl
+  | cons _ _ _ _ _ _ _ ih => exact ih
+
+theorem _root_.Layered.Stateful.HeldOwnersDistinctProof.TxFrames.Kernel.parse.artifact.arena.read_terms.kept
+    (input : parse.Input) (reader imported rows blocks arities out)
+    (call : parse.artifact.arena.read_terms input reader imported rows blocks arities = Result.ok out) :
+    KeepsTx.keeps input.transaction out := by
+  obtain ⟨status, output, tail, outRows⟩ := out
+  obtain ⟨_, _, _, processed, _, _, _, read, stop⟩ := ModuleCodec.read_terms_prefix call
+  have kept := termRowsTransaction read
+  refine ⟨trivial, ?_, trivial, trivial⟩
+  rcases stop with rfl | ⟨_, _, _, _, rfl⟩ <;> exact kept
+
 derive_tx_frame Kernel.parse.views.Input.register_artifact_declaration
 derive_tx_frame Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop0
 derive_tx_frame Kernel.parse.artifact.decls.BlockReader.read_block_loop0_loop1
@@ -3312,9 +3330,12 @@ private theorem denotesTerm_congr {s₁ s₂ : parse.Input}
       exact .const (by rw [← ht _]; exact hk) ((nameKeyDenotes_congr hn).mp hnm)
         (hls.imp fun _ _ x => (denotesLevel_congr hn hl).mp x)
     | app hk _ _ ihf iha => exact .app (by rw [← ht _]; exact hk) ihf iha
-    | lam hk _ _ iht ihb => exact .lam (by rw [← ht _]; exact hk) iht ihb
-    | pi hk _ _ iht ihb => exact .pi (by rw [← ht _]; exact hk) iht ihb
-    | letE hk _ _ _ iht ihv ihb => exact .letE (by rw [← ht _]; exact hk) iht ihv ihb
+    | lam hk hnm hi _ _ iht ihb =>
+      exact .lam (by rw [← ht _]; exact hk) ((nameKeyDenotes_congr hn).mp hnm) hi iht ihb
+    | pi hk hnm hi _ _ iht ihb =>
+      exact .pi (by rw [← ht _]; exact hk) ((nameKeyDenotes_congr hn).mp hnm) hi iht ihb
+    | letE hk hnm _ _ _ iht ihv ihb =>
+      exact .letE (by rw [← ht _]; exact hk) ((nameKeyDenotes_congr hn).mp hnm) iht ihv ihb
     | proj hk hnm _ iha => exact .proj (by rw [← ht _]; exact hk) ((nameKeyDenotes_congr hn).mp hnm) iha
     | natLit hk => exact .natLit (by rw [← ht _]; exact hk)
     | strLit hk => exact .strLit (by rw [← ht _]; exact hk)
@@ -3328,9 +3349,12 @@ private theorem denotesTerm_congr {s₁ s₂ : parse.Input}
       exact .const (by rw [ht _]; exact hk) ((nameKeyDenotes_congr hn).mpr hnm)
         (hls.imp fun _ _ x => (denotesLevel_congr hn hl).mpr x)
     | app hk _ _ ihf iha => exact .app (by rw [ht _]; exact hk) ihf iha
-    | lam hk _ _ iht ihb => exact .lam (by rw [ht _]; exact hk) iht ihb
-    | pi hk _ _ iht ihb => exact .pi (by rw [ht _]; exact hk) iht ihb
-    | letE hk _ _ _ iht ihv ihb => exact .letE (by rw [ht _]; exact hk) iht ihv ihb
+    | lam hk hnm hi _ _ iht ihb =>
+      exact .lam (by rw [ht _]; exact hk) ((nameKeyDenotes_congr hn).mpr hnm) hi iht ihb
+    | pi hk hnm hi _ _ iht ihb =>
+      exact .pi (by rw [ht _]; exact hk) ((nameKeyDenotes_congr hn).mpr hnm) hi iht ihb
+    | letE hk hnm _ _ _ iht ihv ihb =>
+      exact .letE (by rw [ht _]; exact hk) ((nameKeyDenotes_congr hn).mpr hnm) iht ihv ihb
     | proj hk hnm _ iha => exact .proj (by rw [ht _]; exact hk) ((nameKeyDenotes_congr hn).mpr hnm) iha
     | natLit hk => exact .natLit (by rw [ht _]; exact hk)
     | strLit hk => exact .strLit (by rw [ht _]; exact hk)
@@ -3749,7 +3773,7 @@ private theorem denotesPartialAxiom_exists {s : parse.Input} {k : Model.KM} {g :
     | some raw =>
       obtain ⟨r, _, hdenRow⟩ := hrep.views.effectiveBackward h raw hrow
       have hnameEq : raw.«name» = h := hrep.packed.envRows.names h raw hrow
-      exact ⟨(UInt32.ofNat p.1.val, r.name), rfl, Or.inl ⟨h, hsp, hnameEq ▸ hdenRow.1⟩⟩
+      exact ⟨(UInt32.ofNat p.1.val, r.name), rfl, Or.inl ⟨h, hsp, hnameEq ▸ hdenRow.«name»⟩⟩
   · by_cases hnm : ∃ nm, DenotesName s p.2 nm
     · obtain ⟨nm, hden⟩ := hnm
       exact ⟨(UInt32.ofNat p.1.val, nm), rfl, Or.inr ⟨hsel, Or.inl hden⟩⟩
@@ -3902,7 +3926,7 @@ private theorem import_err_failed_same {s s' : parse.Input} {rawMod : parse.arti
       s rawMod rawBytes rawHash) used rest (.Err err, s')) :
     s' = s := by
   rw [BodyRun, Leap.Host.Twin.Body.Kernel.parse.artifact.io.Input.import_module_artifact.eq_body,
-    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L048_0.eq_body] at hrun
+    Leap.Host.Twin.Body.Kernel.parse.artifact.Input.import_hashed_artifact.i3512048904.LeapRefinement.Host.Twin.Bodies.L050_0.eq_body] at hrun
   obtain ⟨_, _, hrun⟩ := BodyRun.lift_bind hrun
   obtain ⟨b, _, hrun⟩ := BodyRun.lift_bind hrun
   cases b with
@@ -8745,19 +8769,19 @@ private theorem dag_step_local_session_inspect {F : List MultiProcess.Transcript
                 (meaningOfInput_readRow_of_denotes hden'))
             | true =>
               simp only [hf, ↓reduceIte] at hl
-              obtain ⟨row, hden⟩ := denotesRow_total_of_arenas hda hpacked.envNames hpacked.envHandles
+              obtain ⟨row, hden⟩ := denotesRowFields_total_of_arenas hda hpacked.envNames hpacked.envHandles
                 hpacked.quotValid hhit
               have hdn : DenotesName s rawName row.name :=
                 hpacked.envRows.names rawName rawRow hhit ▸ hden.name
               refine ⟨row.name, eraseQuotMetaRow row, meaningOfInput_name_iff.mpr hdn,
-                meaningOfInput_readRow_of_denotes hden, rfl, ?_, fun h => by cases h⟩
+                meaningOfInput_readRow_of_fields hden, rfl, ?_, fun h => by cases h⟩
               intro r hr hrnm
               obtain ⟨h, raw', hraw', hden'⟩ := hl.effectiveForward r hr
               have hdh : DenotesName s h row.name := by
                 rw [← hrnm, ← hpacked.envRows.names h raw' hraw']; exact hden'.name
               rw [DenotesName.inj hpacked.keys.keys hdh hdn, hhit] at hraw'
               cases Option.some.inj hraw'
-              exact Option.some.inj ((meaningOfInput_readRow_of_denotes hden).symm.trans
+              exact Option.some.inj ((meaningOfInput_readRow_of_fields hden).symm.trans
                 (meaningOfInput_readRow_of_denotes hden'))
         | nameKey _ | nameText _ | nameCount | getLevel _ | getNode _ | termCounts
         | visibleConstant _ | declared _ | repeated _ | viewGeneration =>
@@ -8835,20 +8859,7 @@ private theorem dag_step_local_session_inspect {F : List MultiProcess.Transcript
               have hcell := Layered.Check.termCell_of_unpack_ok hpacked.terms.phys.store.terms hop
               obtain ⟨tm, hdt⟩ := denotesTerm_total_of_arenas hda (Leap.Refinement.Terms.termCell_some_lt hts.packed hcell)
               simp only [InspectionAgrees, hmsEq j, hmsPre.1 j s hlive]
-              refine ⟨tm, meaningOfInput_readNode_iff.mpr ?_, meaningOfInput_term_iff.mpr hdt⟩
-              cases hdt with
-              | bound hc => rw [hcell] at hc; cases hc; rfl
-              | free hc => rw [hcell] at hc; cases hc; rfl
-              | sort hc hl => rw [hcell] at hc; cases hc; exact ⟨_, hl, rfl⟩
-              | const hc hn hls => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, hls, rfl⟩
-              | app hc hf' ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hf', ha, rfl⟩
-              | lam hc hd hb => rw [hcell] at hc; cases hc; exact ⟨_, _, hd, hb, rfl⟩
-              | pi hc hd hb => rw [hcell] at hc; cases hc; exact ⟨_, _, hd, hb, rfl⟩
-              | letE hc hty hv hb => rw [hcell] at hc; cases hc; exact ⟨_, _, _, hty, hv, hb, rfl⟩
-              | proj hc hn ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, ha, rfl⟩
-              | natLit hc => rw [hcell] at hc; cases hc; rfl
-              | strLit hc => rw [hcell] at hc; cases hc; rfl
-              | byteArrayLit hc => rw [hcell] at hc; cases hc; rfl
+              exact ⟨tm, meaningOfInput_readNode_of_cell hcell hdt, meaningOfInput_term_iff.mpr hdt⟩
             | getDecl _ | nameText _ | nameCount | termCounts | visibleConstant _
             | declared _ | repeated _ | viewGeneration => simp only [InspectionAgrees]
           named := fun _ _ _ h => by cases h

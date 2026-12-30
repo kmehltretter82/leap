@@ -613,7 +613,7 @@ theorem rep_phys_level {s s' : parse.Input} {rows : U32 → Option env.Decl}
 /-- `node` preserves `RepPhysFailed`/`RepPhys` and grows `s.t` monotonically. -/
 theorem rep_phys_node {s s' : parse.Input} {rows : U32 → Option env.Decl}
     {nd : expr_ast.Node} {res : U32}
-    (hp : RepPhysFailed s rows) (hnd : NodeNamesIn (arenaLen s.env.names) nd)
+    (hp : RepPhysFailed s rows) (hnd : Layered.Terms.CellNamesIn (arenaLen s.env.names) nd)
     (hcall : parse.Input.node s nd = .ok (res, s')) :
     RepPhysFailed s' rows ∧ ArenasExtend s s' ∧ s'.env = s.env ∧
     res.val < termLen s'.t.scope ∧

@@ -74,13 +74,13 @@ inductive CTermFrees (node : Std.U32 → Option expr_ast.Node) : Std.U32 → Nat
       CTermFrees node recv i → CTermFrees node e i
   | appL {e f a i} : node e = some (.App f a) → CTermFrees node f i → CTermFrees node e i
   | appR {e f a i} : node e = some (.App f a) → CTermFrees node a i → CTermFrees node e i
-  | lamDom {e d b i} : node e = some (.Lam d b) → CTermFrees node d i → CTermFrees node e i
-  | lamBody {e d b i} : node e = some (.Lam d b) → CTermFrees node b i → CTermFrees node e i
-  | piDom {e d b i} : node e = some (.Pi d b) → CTermFrees node d i → CTermFrees node e i
-  | piBody {e d b i} : node e = some (.Pi d b) → CTermFrees node b i → CTermFrees node e i
-  | letTy {e t v b i} : node e = some (.Let t v b) → CTermFrees node t i → CTermFrees node e i
-  | letVal {e t v b i} : node e = some (.Let t v b) → CTermFrees node v i → CTermFrees node e i
-  | letBody {e t v b i} : node e = some (.Let t v b) → CTermFrees node b i → CTermFrees node e i
+  | lamDom {e d b i binderName info} : node e = some (.Lam d b binderName info) → CTermFrees node d i → CTermFrees node e i
+  | lamBody {e d b i binderName info} : node e = some (.Lam d b binderName info) → CTermFrees node b i → CTermFrees node e i
+  | piDom {e d b i binderName info} : node e = some (.Pi d b binderName info) → CTermFrees node d i → CTermFrees node e i
+  | piBody {e d b i binderName info} : node e = some (.Pi d b binderName info) → CTermFrees node b i → CTermFrees node e i
+  | letTy {e t v b i binderName nd} : node e = some (.Let t v b binderName nd) → CTermFrees node t i → CTermFrees node e i
+  | letVal {e t v b i binderName nd} : node e = some (.Let t v b binderName nd) → CTermFrees node v i → CTermFrees node e i
+  | letBody {e t v b i binderName nd} : node e = some (.Let t v b binderName nd) → CTermFrees node b i → CTermFrees node e i
 
 /-- Literal packages with support beyond the fixed numeral slots. -/
 inductive LiteralFamily where
@@ -95,13 +95,13 @@ inductive CTermHasLiteral (node : Std.U32 → Option expr_ast.Node) : Std.U32 �
       CTermHasLiteral node recv kind → CTermHasLiteral node e kind
   | appL {kind e f a} : node e = some (.App f a) → CTermHasLiteral node f kind → CTermHasLiteral node e kind
   | appR {kind e f a} : node e = some (.App f a) → CTermHasLiteral node a kind → CTermHasLiteral node e kind
-  | lamDom {kind e d b} : node e = some (.Lam d b) → CTermHasLiteral node d kind → CTermHasLiteral node e kind
-  | lamBody {kind e d b} : node e = some (.Lam d b) → CTermHasLiteral node b kind → CTermHasLiteral node e kind
-  | piDom {kind e d b} : node e = some (.Pi d b) → CTermHasLiteral node d kind → CTermHasLiteral node e kind
-  | piBody {kind e d b} : node e = some (.Pi d b) → CTermHasLiteral node b kind → CTermHasLiteral node e kind
-  | letTy {kind e t v b} : node e = some (.Let t v b) → CTermHasLiteral node t kind → CTermHasLiteral node e kind
-  | letVal {kind e t v b} : node e = some (.Let t v b) → CTermHasLiteral node v kind → CTermHasLiteral node e kind
-  | letBody {kind e t v b} : node e = some (.Let t v b) → CTermHasLiteral node b kind → CTermHasLiteral node e kind
+  | lamDom {kind e d b} {lamName lamInfo} : node e = some (.Lam d b lamName lamInfo) → CTermHasLiteral node d kind → CTermHasLiteral node e kind
+  | lamBody {kind e d b} {lamName lamInfo} : node e = some (.Lam d b lamName lamInfo) → CTermHasLiteral node b kind → CTermHasLiteral node e kind
+  | piDom {kind e d b} {piName piInfo} : node e = some (.Pi d b piName piInfo) → CTermHasLiteral node d kind → CTermHasLiteral node e kind
+  | piBody {kind e d b} {piName piInfo} : node e = some (.Pi d b piName piInfo) → CTermHasLiteral node b kind → CTermHasLiteral node e kind
+  | letTy {kind e t v b} {letName nd} : node e = some (.Let t v b letName nd) → CTermHasLiteral node t kind → CTermHasLiteral node e kind
+  | letVal {kind e t v b} {letName nd} : node e = some (.Let t v b letName nd) → CTermHasLiteral node v kind → CTermHasLiteral node e kind
+  | letBody {kind e t v b} {letName nd} : node e = some (.Let t v b letName nd) → CTermHasLiteral node b kind → CTermHasLiteral node e kind
 
 /-- Numeral syntax uses the three Nat slots even with all native rules disabled. -/
 def NatSlotsClean (W : World) (S_new : Std.U32 → Bool) : Prop :=
@@ -346,7 +346,7 @@ theorem cleanEnvFor_appR {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → 
       | _ => simp_all)
 
 theorem cleanEnvFor_lamDom {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Lam d b))
+    {e d b : Std.U32} {σ : CEnv} {lamName lamInfo} (h1 : W.node e = some (.Lam d b lamName lamInfo))
     (hσ : CleanEnvFor W S_new F_ok e σ) : CleanEnvFor W S_new F_ok d σ :=
   cleanEnvFor_iff.mpr fun i v hc hna =>
     (cleanEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -355,7 +355,7 @@ theorem cleanEnvFor_lamDom {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat �
       | _ => simp_all)
 
 theorem cleanEnvFor_lamBody {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Lam d b))
+    {e d b : Std.U32} {σ : CEnv} {lamName lamInfo} (h1 : W.node e = some (.Lam d b lamName lamInfo))
     (hσ : CleanEnvFor W S_new F_ok e σ) : CleanEnvForBody W S_new F_ok b σ :=
   cleanEnvForBody_iff.mpr fun i v hc hna =>
     (cleanEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -364,7 +364,7 @@ theorem cleanEnvFor_lamBody {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat �
       | _ => simp_all)
 
 theorem cleanEnvFor_piDom {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Pi d b))
+    {e d b : Std.U32} {σ : CEnv} {piName piInfo} (h1 : W.node e = some (.Pi d b piName piInfo))
     (hσ : CleanEnvFor W S_new F_ok e σ) : CleanEnvFor W S_new F_ok d σ :=
   cleanEnvFor_iff.mpr fun i v hc hna =>
     (cleanEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -373,7 +373,7 @@ theorem cleanEnvFor_piDom {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat →
       | _ => simp_all)
 
 theorem cleanEnvFor_piBody {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Pi d b))
+    {e d b : Std.U32} {σ : CEnv} {piName piInfo} (h1 : W.node e = some (.Pi d b piName piInfo))
     (hσ : CleanEnvFor W S_new F_ok e σ) : CleanEnvForBody W S_new F_ok b σ :=
   cleanEnvForBody_iff.mpr fun i v hc hna =>
     (cleanEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -382,7 +382,7 @@ theorem cleanEnvFor_piBody {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat �
       | _ => simp_all)
 
 theorem cleanEnvFor_letTy {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    {e t v b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Let t v b))
+    {e t v b : Std.U32} {σ : CEnv} {letName nd} (h1 : W.node e = some (.Let t v b letName nd))
     (hσ : CleanEnvFor W S_new F_ok e σ) : CleanEnvFor W S_new F_ok t σ :=
   cleanEnvFor_iff.mpr fun i x hc hna =>
     (cleanEnvFor_iff.mp hσ) i x hc fun hav => hna (by
@@ -391,7 +391,7 @@ theorem cleanEnvFor_letTy {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat →
       | _ => simp_all)
 
 theorem cleanEnvFor_letVal {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    {e t v b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Let t v b))
+    {e t v b : Std.U32} {σ : CEnv} {letName nd} (h1 : W.node e = some (.Let t v b letName nd))
     (hσ : CleanEnvFor W S_new F_ok e σ) : CleanEnvFor W S_new F_ok v σ :=
   cleanEnvFor_iff.mpr fun i x hc hna =>
     (cleanEnvFor_iff.mp hσ) i x hc fun hav => hna (by
@@ -400,7 +400,7 @@ theorem cleanEnvFor_letVal {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat �
       | _ => simp_all)
 
 theorem cleanEnvFor_letBody {W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
-    {e t v b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Let t v b))
+    {e t v b : Std.U32} {σ : CEnv} {letName nd} (h1 : W.node e = some (.Let t v b letName nd))
     (hσ : CleanEnvFor W S_new F_ok e σ) : CleanEnvForBody W S_new F_ok b σ :=
   cleanEnvForBody_iff.mpr fun i x hc hna =>
     (cleanEnvFor_iff.mp hσ) i x hc fun hav => hna (by
@@ -572,6 +572,7 @@ noncomputable def maskForm (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat
   | .dom v D => .dom (maskVal W₀ S_new F_ok v) (maskVal W₀ S_new F_ok D)
   | .constType n us T => .constType n us (maskVal W₀ S_new F_ok T)
   | .headTy g h τ => .headTy g (maskHead W₀ S_new F_ok h) (maskVal W₀ S_new F_ok τ)
+  | .checkTail σ e => .checkTail (maskEnv W₀ S_new F_ok σ) e
   | .infer g σ e τ => .infer g (maskEnv W₀ S_new F_ok σ) e (maskVal W₀ S_new F_ok τ)
   | .vtype g v τ => .vtype g (maskVal W₀ S_new F_ok v) (maskVal W₀ S_new F_ok τ)
   | .inst p a τ => .inst (maskVal W₀ S_new F_ok p) (maskVal W₀ S_new F_ok a) (maskVal W₀ S_new F_ok τ)
@@ -933,7 +934,7 @@ theorem byteArrayTypeSchema_of {W₀ W : World} {S : U32 → Bool} (sub : WorldS
     hk.symm ▸ j, (sub.decl_clean _ (ar _ (hk ▸ j))).trans j1, j2,
     hk.symm ▸ k, (sub.decl_clean _ (am _ (hk ▸ k))).trans k1, k2,
     hk.symm ▸ l, hd, l2, hk.symm ▸ m, sub.schemaStructure_of hd structureOk, ?_⟩
-  simpa only [World.SchemaTypeOne, World.SchemaDomain, World.SchemaListType, World.SchemaApplied,
+  simpa only [World.PiAt, World.SchemaTypeOne, World.SchemaDomain, World.SchemaListType, World.SchemaApplied,
     World.SchemaHead, World.args, sub.node_eq, sub.level_eq] using rest
 
 theorem stringTypeSchema_of {W₀ W : World} {S : U32 → Bool} (sub : WorldSubClosed W₀ W S)
@@ -952,7 +953,7 @@ theorem stringTypeSchema_of {W₀ W : World} {S : U32 → Bool} (sub : WorldSubC
     hk.symm ▸ c, (sub.decl_clean _ (ch _ (hk ▸ c))).trans c1, c2,
     hk.symm ▸ cn, (sub.decl_clean _ (co _ (hk ▸ cn))).trans cn1, cn2,
     hk.symm ▸ list, hk.symm ▸ nat, hk.symm ▸ bytes, ?_⟩
-  simpa only [World.SchemaTypeOne, World.SchemaApplied, World.SchemaHead, World.args,
+  simpa only [World.PiAt, World.SchemaTypeOne, World.SchemaApplied, World.SchemaHead, World.args,
     sub.node_eq, sub.level_eq] using rest
 
 /-- `TagRel` preserves cleanliness unconditionally in both directions (since `CleanVal` never inspects
@@ -1087,7 +1088,7 @@ def CleanInputs (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop) 
   | .dom v _ => CleanVal W₀ S_new F_ok v
   | .constType n _ _ => S_new n = false
   | .headTy _ h _ => CleanHead W₀ S_new F_ok h
-  | .infer _ σ e _ => CleanEnvFor W₀ S_new F_ok e σ ∧ CleanTerm W₀ S_new F_ok e
+  | .checkTail σ e | .infer _ σ e _ => CleanEnvFor W₀ S_new F_ok e σ ∧ CleanTerm W₀ S_new F_ok e
   | .vtype _ v _ => CleanVal W₀ S_new F_ok v
   | .inst p a _ => CleanVal W₀ S_new F_ok p ∧ CleanVal W₀ S_new F_ok a
   | .spine _ c T args _ => CleanVal W₀ S_new F_ok c ∧ CleanVal W₀ S_new F_ok T ∧ CleanSpine W₀ S_new F_ok args
@@ -1149,7 +1150,7 @@ def CleanOutputs (W₀ : World) (S_new : Std.U32 → Bool) (F_ok : Nat → Prop)
   | .isProp .. => True
   | .projType _ _ _ _ _ τ => CleanVal W₀ S_new F_ok τ
   | .projFields _ _ _ _ _ R => CleanVal W₀ S_new F_ok R
-  | .checkValue .. => True
+  | .checkTail .. | .checkValue .. => True
   | .unitLike .. => True
   | .unitFields .. => True
   | .partialRec .. => True
@@ -1216,7 +1217,7 @@ private theorem absentArg_of_clean {W₀ W : World} {S_new : Std.U32 → Bool}
   obtain ⟨d, value, hints, k', body, t, dom, rest, hd, hdk, hs, hl_, hlt, hav, hp, hnt, hav2⟩ := h
   exact ⟨d, value, hints, k', body, t, dom, rest, (hSub.decl_clean _ hfn).trans hd, hdk, hs,
     (lamsTo_world_eq hSub.node_eq).mpr hl_, hlt, (avoids_world_eq hSub.node_eq).mpr hav,
-    (pisTo_world_eq hSub.node_eq).mpr hp, hSub.node_eq.symm ▸ hnt,
+    (pisTo_world_eq hSub.node_eq).mpr hp, by simpa only [World.PiAt, hSub.node_eq] using hnt,
     (avoids_world_eq hSub.node_eq).mpr hav2⟩
 
 private theorem natCtor_of_clean {W₀ W : World} {S_new : Std.U32 → Bool} {F_ok : Nat → Prop}
@@ -1258,7 +1259,7 @@ private theorem strengthen_lam
     {e : U32}
     {d : U32}
     {b : U32}
-    (h1 : W.node e = some (expr_ast.Node.Lam d b))
+    {lamName lamInfo} (h1 : W.node e = some (expr_ast.Node.Lam d b lamName lamInfo))
     (h2 : Agree W e σ σ')
     (h3 : σ'.Restricts σ)
     {Δ₀ : Ctx}
@@ -1287,7 +1288,7 @@ private theorem strengthen_pi
     {e : U32}
     {d : U32}
     {b : U32}
-    (h1 : W.node e = some (expr_ast.Node.Pi d b))
+    {piName piInfo} (h1 : W.node e = some (expr_ast.Node.Pi d b piName piInfo))
     (h2 : Agree W e σ σ')
     (h3 : σ'.Restricts σ)
     {Δ₀ : Ctx}
@@ -1365,7 +1366,7 @@ private theorem strengthen_letE
     {b : U32}
     {x : CVal}
     {r : CVal}
-    (h1 : W.node e = some (expr_ast.Node.Let t v b))
+    {letName nd} (h1 : W.node e = some (expr_ast.Node.Let t v b letName nd))
     (ih1 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.eval σ v x) →
@@ -3268,7 +3269,7 @@ private theorem strengthen_appFullLamClosed
     {ta : CVal}
     {dir : Bool}
     (h1 : W.node e = some (expr_ast.Node.App f ax6))
-    (h2 : W.node f = some (expr_ast.Node.Lam dom body))
+    {lamName lamInfo} (h2 : W.node f = some (expr_ast.Node.Lam dom body lamName lamInfo))
     (h6 : CEnv.Below k σ)
     (h7 : CVal.Below k d)
     (h12 : CVal.Below (OfNat.ofNat 0) bt)
@@ -3348,7 +3349,7 @@ private theorem strengthen_lamIO
     {dom : U32}
     {body : U32}
     {d : CVal}
-    (h1 : W.node e = some (expr_ast.Node.Lam dom body))
+    {lamName lamInfo} (h1 : W.node e = some (expr_ast.Node.Lam dom body lamName lamInfo))
     (h3 : Agree W e σ σ')
     (h4 : σ'.Restricts σ)
     (ih : ∀ {Δ₀ : Ctx},
@@ -3390,7 +3391,7 @@ private theorem strengthen_lamFull
     {d : CVal}
     {k : Nat}
     {bt : CVal}
-    (h1 : W.node e = some (expr_ast.Node.Lam dom body))
+    {lamName lamInfo} (h1 : W.node e = some (expr_ast.Node.Lam dom body lamName lamInfo))
     (h5 : CEnv.Below k σ)
     (h6 : CVal.Below k d)
     (h8 : Agree W e σ σ')
@@ -3455,7 +3456,7 @@ private theorem strengthen_inferPi
     {k : Nat}
     {bt : CVal}
     {u₂ : Lvl}
-    (h1 : W.node e = some (expr_ast.Node.Pi dom body))
+    {piName piInfo} (h1 : W.node e = some (expr_ast.Node.Pi dom body piName piInfo))
     (h5 : CEnv.Below k σ)
     (h6 : CVal.Below k d)
     (ih1 : ∀ {Δ₀ : Ctx},
@@ -3517,7 +3518,7 @@ private theorem strengthen_letIO
     {b : U32}
     {x : CVal}
     {τ : CVal}
-    (h1 : W.node e = some (expr_ast.Node.Let t v b))
+    {letName nd} (h1 : W.node e = some (expr_ast.Node.Let t v b letName nd))
     (ih1 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.eval σ v x) →
@@ -3545,6 +3546,77 @@ private theorem strengthen_letIO
   rw [maskForm, maskEnv_push_clean cx] at d2
   exact ⟨cτ, .letIO h1' d1 d2⟩
 
+private theorem cleanTerm_let {W₀ : World} {S_new : U32 → Bool} {F_ok : Nat → Prop}
+    {e t v b : U32} {letName nd} (h1' : W₀.node e = some (.Let t v b letName nd)) (hin : CleanTerm W₀ S_new F_ok e) :
+    CleanTerm W₀ S_new F_ok t ∧ CleanTerm W₀ S_new F_ok v ∧ CleanTerm W₀ S_new F_ok b := by
+  have ht : CleanTerm W₀ S_new F_ok _ :=
+    ⟨fun c hc => hin.1 c (.letTy h1' hc), fun i hi => hin.2.1 i (.letTy h1' hi),
+      fun {_} hs => hin.2.2 (.letTy h1' hs)⟩
+  have hv : CleanTerm W₀ S_new F_ok _ :=
+    ⟨fun c hc => hin.1 c (.letVal h1' hc), fun i hi => hin.2.1 i (.letVal h1' hi),
+      fun {_} hs => hin.2.2 (.letVal h1' hs)⟩
+  have hb : CleanTerm W₀ S_new F_ok _ :=
+    ⟨fun c hc => hin.1 c (.letBody h1' hc), fun i hi => hin.2.1 i (.letBody h1' hi),
+      fun {_} hs => hin.2.2 (.letBody h1' hs)⟩
+  exact ⟨ht, hv, hb⟩
+
+private abbrev StrengthenStep (W₀ : World) (S_new : U32 → Bool) (F_ok : Nat → Prop)
+    (Δ : Ctx) (f : Form) :=
+  ∀ {Δ₀ : Ctx}, LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
+    CleanInputs W₀ S_new F_ok f →
+    CleanOutputs W₀ S_new F_ok f ∧ Derives W₀ Δ₀ (maskForm W₀ S_new F_ok f)
+
+private theorem strengthen_tailHave
+    {W₀ W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} (hn : W₀.node = W.node)
+    {Δ : Ctx} {σ : CEnv} {e t v b : U32} {tt vt tv : CVal} {u : Lvl} {dir : Bool}
+    {r : Nat} {letName} (h1 : W.node e = some (expr_ast.Node.Let t v b letName true))
+    (hs : σ.Below r) (htv : tv.Below r)
+    (ih1 : StrengthenStep W₀ S_new F_ok Δ (.infer .full σ t tt))
+    (ih2 : StrengthenStep W₀ S_new F_ok Δ (.whnf tt (.sort u)))
+    (ih3 : StrengthenStep W₀ S_new F_ok Δ (.infer .full σ v vt))
+    (ih4 : StrengthenStep W₀ S_new F_ok Δ (.eval σ t tv))
+    (ih5 : dir = true → StrengthenStep W₀ S_new F_ok Δ (.conv tv vt))
+    (ih6 : dir = false → StrengthenStep W₀ S_new F_ok Δ (.conv vt tv))
+    (ih7 : StrengthenStep W₀ S_new F_ok Δ (.checkTail (σ.push (.rigidVar r tv)) b))
+    : StrengthenStep W₀ S_new F_ok Δ (.checkTail σ e) := by
+  intro Δ₀ hLoc hin
+  have h1' := hn.symm ▸ h1
+  obtain ⟨ht, hv, hb⟩ := cleanTerm_let h1' hin.2
+  obtain ⟨ctt, d1⟩ := ih1 hLoc ⟨cleanEnvFor_letTy h1' hin.1, ht⟩
+  obtain ⟨_, d2⟩ := ih2 hLoc ctt
+  obtain ⟨cvt, d3⟩ := ih3 hLoc ⟨cleanEnvFor_letVal h1' hin.1, hv⟩
+  obtain ⟨ctv, d4⟩ := ih4 hLoc ⟨cleanEnvFor_letTy h1' hin.1, ht⟩
+  obtain ⟨-, d7⟩ := ih7 hLoc ⟨cleanEnvFor_push (cleanEnvFor_letBody h1' hin.1) ⟨ctv, trivial⟩, hb⟩
+  rw [maskForm, maskEnv_push_clean (a := .rigidVar _ _) ⟨ctv, trivial⟩] at d7
+  exact ⟨trivial, .tailHave h1' d1 d2 d3 d4 (fun hd => (ih5 hd hLoc ⟨ctv, cvt⟩).2)
+    (fun hd => (ih6 hd hLoc ⟨cvt, ctv⟩).2) (mask_below.2.2 hs) (mask_below.1 htv) d7⟩
+
+private theorem strengthen_tailLet
+    {W₀ W : World} {S_new : U32 → Bool} {F_ok : Nat → Prop} (hn : W₀.node = W.node)
+    {Δ : Ctx} {σ : CEnv} {e t v b : U32} {tt vt tv : CVal} {u : Lvl} {dir : Bool}
+    {x : CVal} {letName} (h1 : W.node e = some (expr_ast.Node.Let t v b letName false))
+    (ih1 : StrengthenStep W₀ S_new F_ok Δ (.infer .full σ t tt))
+    (ih2 : StrengthenStep W₀ S_new F_ok Δ (.whnf tt (.sort u)))
+    (ih3 : StrengthenStep W₀ S_new F_ok Δ (.infer .full σ v vt))
+    (ih4 : StrengthenStep W₀ S_new F_ok Δ (.eval σ t tv))
+    (ih5 : dir = true → StrengthenStep W₀ S_new F_ok Δ (.conv tv vt))
+    (ih6 : dir = false → StrengthenStep W₀ S_new F_ok Δ (.conv vt tv))
+    (ih7 : StrengthenStep W₀ S_new F_ok Δ (.eval σ v x))
+    (ih8 : StrengthenStep W₀ S_new F_ok Δ (.checkTail (σ.push (.neutral (.letVal x tv) [])) b))
+    : StrengthenStep W₀ S_new F_ok Δ (.checkTail σ e) := by
+  intro Δ₀ hLoc hin
+  have h1' := hn.symm ▸ h1
+  obtain ⟨ht, hv, hb⟩ := cleanTerm_let h1' hin.2
+  obtain ⟨ctt, d1⟩ := ih1 hLoc ⟨cleanEnvFor_letTy h1' hin.1, ht⟩
+  obtain ⟨_, d2⟩ := ih2 hLoc ctt
+  obtain ⟨cvt, d3⟩ := ih3 hLoc ⟨cleanEnvFor_letVal h1' hin.1, hv⟩
+  obtain ⟨ctv, d4⟩ := ih4 hLoc ⟨cleanEnvFor_letTy h1' hin.1, ht⟩
+  obtain ⟨cx, d7⟩ := ih7 hLoc ⟨cleanEnvFor_letVal h1' hin.1, hv⟩
+  obtain ⟨-, d8⟩ := ih8 hLoc ⟨cleanEnvFor_push (cleanEnvFor_letBody h1' hin.1) ⟨⟨cx, ctv⟩, trivial⟩, hb⟩
+  rw [maskForm, maskEnv_push_clean (a := .neutral (.letVal _ _) []) ⟨⟨cx, ctv⟩, trivial⟩] at d8
+  exact ⟨trivial, .tailLet h1' d1 d2 d3 d4 (fun hd => (ih5 hd hLoc ⟨ctv, cvt⟩).2)
+    (fun hd => (ih6 hd hLoc ⟨cvt, ctv⟩).2) d7 (by simpa [maskVal, maskHead, maskSpine] using d8)⟩
+
 private theorem strengthen_letFull
     {W₀ : World}
     {W : World}
@@ -3565,7 +3637,7 @@ private theorem strengthen_letFull
     {wrapped : Bool}
     {x : CVal}
     {τ : CVal}
-    (h1 : W.node e = some (expr_ast.Node.Let t v b))
+    {letName} (h1 : W.node e = some (expr_ast.Node.Let t v b letName false))
     (ih1 : ∀ {Δ₀ : Ctx},
       LocalsSubClosed W₀ S_new F_ok Δ₀ Δ →
         CleanInputs W₀ S_new F_ok (Form.infer Grade.full σ t tt) →
@@ -3612,15 +3684,7 @@ private theorem strengthen_letFull
     CleanOutputs W₀ S_new F_ok (Form.infer Grade.full σ e τ) ∧
       Derives W₀ Δ₀ (maskForm W₀ S_new F_ok (Form.infer Grade.full σ e τ)) := by
   have h1' := hn.symm ▸ h1
-  have ht : CleanTerm W₀ S_new F_ok _ :=
-    ⟨fun c hc => hin.2.1 c (.letTy h1' hc), fun i hi => hin.2.2.1 i (.letTy h1' hi),
-      fun {_} hs => hin.2.2.2 (.letTy h1' hs)⟩
-  have hv : CleanTerm W₀ S_new F_ok _ :=
-    ⟨fun c hc => hin.2.1 c (.letVal h1' hc), fun i hi => hin.2.2.1 i (.letVal h1' hi),
-      fun {_} hs => hin.2.2.2 (.letVal h1' hs)⟩
-  have hb : CleanTerm W₀ S_new F_ok _ :=
-    ⟨fun c hc => hin.2.1 c (.letBody h1' hc), fun i hi => hin.2.2.1 i (.letBody h1' hi),
-      fun {_} hs => hin.2.2.2 (.letBody h1' hs)⟩
+  obtain ⟨ht, hv, hb⟩ := cleanTerm_let h1' hin.2
   obtain ⟨ctt, d1⟩ := ih1 hLoc ⟨cleanEnvFor_letTy h1' hin.1, ht⟩
   obtain ⟨_, d2⟩ := ih2 hLoc ctt
   obtain ⟨cvt, d3⟩ := ih3 hLoc ⟨cleanEnvFor_letVal h1' hin.1, hv⟩
@@ -3948,8 +4012,8 @@ private theorem strengthen_checkValueLamSame
     {tb : U32}
     {dv : CVal}
     {k : Nat}
-    (h1 : W.node v = some (expr_ast.Node.Lam ax4 body))
-    (h2 : W.node t = some (expr_ast.Node.Pi ax4 tb))
+    {lamName lamInfo} (h1 : W.node v = some (expr_ast.Node.Lam ax4 body lamName lamInfo))
+    {piName piInfo} (h2 : W.node t = some (expr_ast.Node.Pi ax4 tb piName piInfo))
     (h4 : CEnv.Below k σ)
     (h5 : CVal.Below k dv)
     (ih1 : ∀ {Δ₀ : Ctx},
@@ -4005,8 +4069,8 @@ private theorem strengthen_checkValueLamDiff
     {bv : CVal}
     {dir : Bool}
     {kx14 : Nat}
-    (h1 : W.node v = some (expr_ast.Node.Lam ax5 body))
-    (h2 : W.node t = some (expr_ast.Node.Pi bx7 tb))
+    {lamName lamInfo} (h1 : W.node v = some (expr_ast.Node.Lam ax5 body lamName lamInfo))
+    {piName piInfo} (h2 : W.node t = some (expr_ast.Node.Pi bx7 tb piName piInfo))
     (h3 : allSame = false ∨ ax5 ≠ bx7)
     (h10 : CEnv.Below kx14 σx2)
     (h11 : CVal.Below kx14 dv)
@@ -4560,6 +4624,14 @@ theorem derives_strengthen_with_comparisons {W₀ W : World} {S_new : Std.U32 �
     exact strengthen_lamFull hn h1 h5 h6 h8 h9 ih1 ih2 ih3 ih4 hLoc hin
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     exact strengthen_inferPi hn h1 h5 h6 ih1 ih2 ih3 ih4 ih5 hLoc hin
+  | tailEnd _ ih => exact ⟨trivial, .tailEnd (ih hLoc hin).2⟩
+  | haveFull h _ _ checked io =>
+    obtain ⟨out, di⟩ := io hLoc hin
+    exact ⟨out, .haveFull (hn.symm ▸ h) (checked hLoc hin).2 di⟩
+  | tailHave h1 _ _ _ _ _ _ hs htv _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
+    exact strengthen_tailHave hn h1 hs htv ih1 ih2 ih3 ih4 ih5 ih6 ih7 hLoc hin
+  | tailLet h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
+    exact strengthen_tailLet hn h1 ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 hLoc hin
   | letIO h1 _ _ ih1 ih2 =>
     exact strengthen_letIO hn h1 ih1 ih2 hLoc hin
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>

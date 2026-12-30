@@ -151,10 +151,10 @@ inductive Reads {ζ : Sigs} (E : Env ζ) (ρ : Roles E) (ps : List Name) :
       {d' : Expr ζ ps.length n} {b' : Expr ζ ps.length (n + 1)} :
       Reads E ρ ps Ξ d d' → Reads E ρ ps (Ξ.snocVar d') b b' →
       Reads E ρ ps Ξ (.pi d b) (.forallE d' b')
-  | letE {n m} {Ξ : LocalContext ζ ps.length n m} {ty v b : Term}
+  | letE {n m} {Ξ : LocalContext ζ ps.length n m} {ty v b : Term} {nd : Bool}
       {ty' v' : Expr ζ ps.length n} {b' : Expr ζ ps.length (n + 1)} :
       Reads E ρ ps Ξ ty ty' → Reads E ρ ps Ξ v v' → Reads E ρ ps (Ξ.snocLet ty' v') b b' →
-      Reads E ρ ps Ξ (.letE ty v b) (.letE ty' v' b')
+      Reads E ρ ps Ξ (.letE ty v b nd) (.letE ty' v' b')
   | natLit {n m} {Ξ : LocalContext ζ ps.length n m} {k : Nat} {t : Expr ζ ps.length 0} :
       ρ.litN k = some t → Reads E ρ ps Ξ (.natLit k) t.wkClosed
   | strLit {n m} {Ξ : LocalContext ζ ps.length n m} {s : String} {t : Expr ζ ps.length 0} :

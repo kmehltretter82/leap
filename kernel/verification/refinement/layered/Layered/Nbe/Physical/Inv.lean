@@ -34,7 +34,7 @@ theorem evalOrigin_has_free {W Δ H env e} (h : HasFree W e) :
   unfold evalOrigin; simp [h]
 
 theorem evalOrigin_binder {W : World} {Δ : Ctx} {H : Handles} {e : nbe.EnvId} {i d b : U32}
-    (node : W.node i = some (.Lam d b) ∨ W.node i = some (.Pi d b)) :
+    {nm info} (node : W.node i = some (.Lam d b nm info) ∨ W.node i = some (.Pi d b nm info)) :
     evalOrigin W Δ H e i = binderOrigin W Δ.context (H.env e) d b := by
   have free : HasFree W i ↔ HasFree W d ∨ HasFree W b := by
     constructor
@@ -172,10 +172,13 @@ structure WorldMatches (W : World) (en : nbe.Engine) : Prop where
         (p.b = 0#u32 → Leap.EndStatement.UniverseArgs.toList us = []) ∧
         ∀ ls, nbe.View.universe_args vw e = ok ls → ls.data.val = Leap.EndStatement.UniverseArgs.toList us) ∧
       (p.kind = .App → n = .App p.a p.b) ∧
-      (p.kind = .Lam → n = .Lam p.a p.b) ∧
-      (p.kind = .Pi → n = .Pi p.a p.b) ∧
-      (p.kind = .Let → ∃ v b, n = .Let p.a v b ∧
-        ∀ arr, nbe.View.impl.extra vw p.b = ok arr → arr.val[0]? = some v ∧ arr.val[1]? = some b) ∧
+      (p.kind = .Lam → ∃ d nm, n = .Lam d p.a nm (Leap.EndStatement.packedBinderInfo p) ∧
+        ∀ arr, nbe.View.impl.extra vw p.b = ok arr → arr.val[0]? = some d ∧ arr.val[1]? = some nm) ∧
+      (p.kind = .Pi → ∃ d nm, n = .Pi d p.a nm (Leap.EndStatement.packedBinderInfo p) ∧
+        ∀ arr, nbe.View.impl.extra vw p.b = ok arr → arr.val[0]? = some d ∧ arr.val[1]? = some nm) ∧
+      (p.kind = .Let → ∃ v b nm, n = .Let p.a v b nm (Leap.EndStatement.packedBinderInfo p != 0#u8) ∧
+        (∀ arr, nbe.View.impl.extra vw p.b = ok arr → arr.val[0]? = some v ∧ arr.val[1]? = some b) ∧
+        ∀ arr, nbe.View.impl.extra vw (p.b.wrapping_add 1#u32) = ok arr → arr.val[0]? = some nm) ∧
       (p.kind = .Proj → ∃ tn idx, n = .Proj tn idx p.a ∧
         ∀ arr, nbe.View.impl.extra vw p.b = ok arr → arr.val[0]? = some tn ∧ arr.val[1]? = some idx) ∧
       (p.kind = .Nat → ∃ bv, n = .Nat bv ∧
@@ -387,7 +390,7 @@ theorem engine_known_ok_of_fields {en1 en2 : nbe.Engine} {k : Option U32} {what 
 
 /-- A lambda or pi node's domain and body lie wholly in `W`. -/
 theorem WorldMatches.binder_avoids {W : World} {en : nbe.Engine} (hw : WorldMatches W en) {e d b : U32}
-    (hnd : W.node e = some (.Lam d b) ∨ W.node e = some (.Pi d b)) :
+    {nm info} (hnd : W.node e = some (.Lam d b nm info) ∨ W.node e = some (.Pi d b nm info)) :
     (∃ N, Avoids W d N) ∧ ∃ N, Avoids W b N := by
   rcases hnd with hnd | hnd <;>
   · obtain ⟨N, hN⟩ := hw.nodeAvoids e _ hnd
@@ -410,15 +413,23 @@ theorem WorldMatches.of_same_static {W : World} {en en' : nbe.Engine}
         en.decl_meta en.env en.known) e = ok p := by
       rwa [← view_packed_eq_of_fields (hpv.trans hpacked) (htv.trans ht)]
     obtain ⟨n, hwn, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h10b, h11⟩ := hw.packed _ e p hvw0 hp0
-    refine ⟨n, hwn, h1, h2, h3, ?_, h5, h6, h7, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨n, hwn, h1, h2, h3, ?_, h5, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro hk
       obtain ⟨us, hus, hemp, hls⟩ := h4 hk
       exact ⟨us, hus, hemp, fun ls hls' => hls ls (by
         rwa [← view_universe_args_eq_of_fields (hpv.trans hpacked) (htv.trans ht)])⟩
     · intro hk
-      obtain ⟨v, b, hlet, harr⟩ := h8 hk
-      exact ⟨v, b, hlet, fun arr harr' => harr arr (by
+      obtain ⟨dom, nm, eq, row⟩ := h6 hk
+      exact ⟨dom, nm, eq, fun arr read => row arr (by
         rwa [← view_extra_eq_of_fields (hexv.trans hextra) (htv.trans ht)])⟩
+    · intro hk
+      obtain ⟨dom, nm, eq, row⟩ := h7 hk
+      exact ⟨dom, nm, eq, fun arr read => row arr (by
+        rwa [← view_extra_eq_of_fields (hexv.trans hextra) (htv.trans ht)])⟩
+    · intro hk
+      obtain ⟨v, b, nm, eq, row, names⟩ := h8 hk
+      refine ⟨v, b, nm, eq, fun arr read => row arr ?_, fun arr read => names arr ?_⟩ <;>
+        rwa [← view_extra_eq_of_fields (hexv.trans hextra) (htv.trans ht)]
     · intro hk
       obtain ⟨tn, idx, hproj, harr⟩ := h9 hk
       exact ⟨tn, idx, hproj, fun arr harr' => harr arr (by
@@ -2754,13 +2765,13 @@ theorem Inv.of_literal {W G Δ} {en en' : nbe.Engine} {id : U32} {v : nbe.V}
       have := h5 hkind; subst this; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
     | Lam =>
       obtain ⟨_, hWnode1, _, _, _, _, _, h6, _⟩ := hinv.world.packed vw id pn hvw hpn
-      have := h6 hkind; subst this; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
+      obtain ⟨_, _, h0, _⟩ := h6 hkind; subst h0; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
     | Pi =>
       obtain ⟨_, hWnode1, _, _, _, _, _, _, h7, _⟩ := hinv.world.packed vw id pn hvw hpn
-      have := h7 hkind; subst this; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
+      obtain ⟨_, _, h0, _⟩ := h7 hkind; subst h0; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
     | Let =>
       obtain ⟨_, hWnode1, _, _, _, _, _, _, _, h8, _⟩ := hinv.world.packed vw id pn hvw hpn
-      obtain ⟨_, _, h0, _⟩ := h8 hkind; subst h0; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
+      obtain ⟨_, _, _, h0, _⟩ := h8 hkind; subst h0; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
     | Proj =>
       obtain ⟨_, hWnode1, _, _, _, _, _, _, _, _, h9, _⟩ := hinv.world.packed vw id pn hvw hpn
       obtain ⟨_, _, h0, _⟩ := h9 hkind; subst h0; rcases hnd with ⟨_, hwn⟩ | ⟨_, hwn⟩ | ⟨_, hwn⟩ <;> rw [hWnode1] at hwn <;> cases hwn
@@ -3659,7 +3670,7 @@ theorem Inv.of_push_closure {W G Δ} {en en' : nbe.Engine}
 theorem Inv.of_push_lam {W G Δ} {en en' : nbe.Engine}
     {e d b : U32} {env1 : nbe.EnvId} {v : nbe.V} {σ : CEnv}
     (hinv : Inv W G Δ en) (hrep : EnvRep (EngineRd en) env1 σ)
-    (hallow : (G.handles.env env1).Allows Δ) (hnd : W.node e = some (.Lam d b))
+    (hallow : (G.handles.env env1).Allows Δ) {nm info} (hnd : W.node e = some (.Lam d b nm info))
     (hpush : nbe.Engine.push en (.Lam d env1 b) = ok (v, en')) :
     ∃ G', EnginePost W G Δ en en' G' ∧
       ReadsVal (EngineRd en') v (.lam d σ b) ∧
@@ -3686,7 +3697,7 @@ theorem Inv.of_push_lam {W G Δ} {en en' : nbe.Engine}
 theorem Inv.of_push_pi {W G Δ} {en en' : nbe.Engine}
     {e d b : U32} {env1 : nbe.EnvId} {v : nbe.V} {σ : CEnv}
     (hinv : Inv W G Δ en) (hrep : EnvRep (EngineRd en) env1 σ)
-    (hallow : (G.handles.env env1).Allows Δ) (hnd : W.node e = some (.Pi d b))
+    (hallow : (G.handles.env env1).Allows Δ) {nm info} (hnd : W.node e = some (.Pi d b nm info))
     (hpush : nbe.Engine.push en (.Pi d env1 b) = ok (v, en')) :
     ∃ G', EnginePost W G Δ en en' G' ∧
       ReadsVal (EngineRd en') v (.pi d σ b) ∧

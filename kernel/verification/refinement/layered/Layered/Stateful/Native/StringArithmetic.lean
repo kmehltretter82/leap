@@ -60,7 +60,7 @@ theorem LiteralWorld.stringDependencies {n : U32} {c : native.Closure} {deps : S
         legal selected receipts op member
     have eq := Result.ok_injective (found.symm.trans spell)
     obtain ⟨f, den, proof⟩ := arith m op receipt actual km fm
-    exact ⟨m, f, eq ▸ read, den, verified_eq (verified_of_closed L.hE proof)⟩
+    exact ⟨m, f, eq ▸ read, den, verified_eq L.hE (verified_of_closed L.hE proof)⟩
   obtain ⟨m, f, read, den, compare⟩ :=
     equation .Ble (toStr "Nat.ble") rfl (by rw [list]; exact List.mem_cons_self ..)
   change ∃ B, Bl = some B ∧ BoolEq P B f (fun a b => decide (a ≤ b)) at compare

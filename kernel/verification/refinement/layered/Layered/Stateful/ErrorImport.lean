@@ -1,3 +1,4 @@
+import Layered.Check.Instantiate
 import Layered.Check.InputBuilders
 import Layered.Stateful.Phys
 
@@ -29,20 +30,8 @@ structure ImporterOK (names : verified_arena.Arena (alloc.sync.Arc Str)) (src t�
   targetNames : TermNamesIn imp.target names
   grows : TermsPrefix t₀ imp.target
 
-private theorem array_index_usize_eq {α : Type} {n : Usize} {a : Array α n} {i : Usize} {x : α}
-    (h : a.index_usize i = Result.ok x) : a.val[i.val]? = some x := by
-  unfold Array.index_usize at h
-  split at h
-  · exact (vis_not_ok h).elim
-  · rename_i y hy
-    cases Result.ok_injective h
-    simpa using hy
-
-/-- A node `Storage::unpack` returns keeps the names of the store's cells. Route: `unpack` reads the
-packed cell at `e` (`arenaCell_of_index`), so `e` is in range and `termCell sc e` is some `m`
-(`hok.terms.decodes`); `m` and `n` decode the same packed cell, so they have the same constructor
-and name field: follow the case split of `Leap.Refinement.Terms.termCell_of_unpack`, comparing only
-the name of `Const` and `Proj` (no `constLevels`, so no 64-bit premise). -/
+/-- Unpacking preserves every name bound in the source cell. The constant case uses only
+the name from the view, independently of how the universe arguments are represented. -/
 theorem unpack_cellNames {N : Nat} {L : verified_arena.Arena level_ast.Univ}
     {sc : scope_backend.Storage} {e : U32} {n : expr_ast.Node}
     (hok : StoreOK L sc) (hn : AllCellNames N sc)
@@ -58,54 +47,24 @@ theorem unpack_cellNames {N : Nat} {L : verified_arena.Arena level_ast.Univ}
   obtain ⟨m, hm⟩ : ∃ m, termCell sc e.val = some m := by
     cases hraw <;> exact ⟨_, ‹termCell sc e.val = some _›⟩
   have hnm : CellNamesIn N m := hn e.val m hm
-  unfold termCell at hm
-  simp only [hcell, Option.bind_eq_bind, Option.bind_some] at hm
-  unfold scope_backend.Storage.unpack_packed scope_backend.PackedNode.decode_view at h
-  cases hk : p.kind <;> simp only [hk, bind_ok] at h hm ⊢
-  case Bound | Free | «Sort» | App | Lam | Pi =>
+  unfold scope_backend.Storage.unpack_packed at h
+  obtain ⟨nv, read, h⟩ := bind_eq_ok h
+  have view : scope_backend.Storage.view_node sc e = .ok nv := by
+    unfold scope_backend.Storage.view_node
+    simp only [lift, bind_ok, hp]
+    exact read
+  have same := view_node_cell hok.terms.store.packed hok.terms.store.extra view hm
+  cases nv
+  case Bound | Free | «Sort» | App | Lam | Pi | Let | Proj =>
     cases Result.ok_injective h
-    trivial
+    subst m
+    exact hnm
   case Const =>
     obtain ⟨us, _, h⟩ := bind_eq_ok h
     simp only [smallvec.SmallVec.into_vec, bind_ok] at h
     obtain ⟨ua, _, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    obtain ⟨ls, -, hm⟩ := Option.bind_eq_some_iff.mp hm
-    obtain ⟨us', -, hm⟩ := Option.bind_eq_some_iff.mp hm
-    cases Option.some.inj hm
-    exact hnm
-  case Let =>
-    obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
-    obtain ⟨a, _, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨v, _, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨b, _, hnv⟩ := bind_eq_ok hnv
-    cases Result.ok_injective hnv
-    cases Result.ok_injective h
-    trivial
-  case Proj =>
-    obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
-    obtain ⟨a, ha, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨v, hv, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨b, hb, hnv⟩ := bind_eq_ok hnv
-    cases Result.ok_injective hnv
-    cases Result.ok_injective h
-    unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once at ha
-    simp only [lift, bind_ok] at ha
-    have hx := hok.terms.store.extra.arenaCell_of_extra_uncached ha
-    rw [cast_usize_val] at hx
-    have h0 := array_index_usize_eq hv
-    have h1 := array_index_usize_eq hb
-    have hz0 : (0#usize).val = 0 := rfl
-    have hz1 : (1#usize).val = 1 := rfl
-    rw [hz0] at h0
-    rw [hz1] at h1
-    rw [hx] at hm
-    dsimp only [Option.bind] at hm
-    rw [h0] at hm
-    dsimp only [Option.bind] at hm
-    rw [h1] at hm
-    simp only at hm
-    cases Option.some.inj hm
+    obtain ⟨_, _, _, _, _, _, rfl, _⟩ := same
     exact hnm
   case Nat | Str | ByteArray =>
     obtain ⟨a, _, h⟩ := bind_eq_ok h
@@ -239,7 +198,7 @@ the memo map becomes. Route: `terms_node_phys_frame` on `self.target`, then `Ter
 `source` is untouched. -/
 theorem importer_write_node_ok {names : verified_arena.Arena (alloc.sync.Arc Str)} {src t₀ : term.Terms}
     {self : error.Importer} {nd : expr_ast.Node} {out : U32} {t2 : term.Terms}
-    (hi : ImporterOK names src t₀ self) (hnd : NodeNamesIn (arenaLen names) nd)
+    (hi : ImporterOK names src t₀ self) (hnd : Layered.Terms.CellNamesIn (arenaLen names) nd)
     (h : term.Terms.node self.target nd = .ok (out, t2))
     (hm : std.collections.hash.map.HashMap U32 U32 rustc_hash.FxBuildHasher alloc.alloc.Global) :
     ImporterOK names src t₀ { self with target := t2, exprs := hm } := by
@@ -273,10 +232,10 @@ was read under, or (for a constant) an importer that already wrote it. -/
 def ImporterReadyOK (names : verified_arena.Arena (alloc.sync.Arc Str)) (src t₀ : term.Terms) :
     (error.Importer × alloc.vec.Vec (U32 × Bool) × expr_ast.Node) ⊕
       (error.Importer × alloc.vec.Vec (U32 × Bool)) → Prop
-  | .inl (self, _, nd) => ImporterOK names src t₀ self ∧ NodeNamesIn (arenaLen names) nd
+  | .inl (self, _, nd) => ImporterOK names src t₀ self ∧ Layered.Terms.CellNamesIn (arenaLen names) nd
   | .inr (self, _) => ImporterOK names src t₀ self
 
-/-- The `Sort` arm. Route: `importer_level_ok`; `NodeNamesIn` of a `Sort` is `True`. -/
+/-- The `Sort` arm. Route: `importer_level_ok`; `Layered.Terms.CellNamesIn` of a `Sort` is `True`. -/
 theorem importer_ready_sort_ok {names : verified_arena.Arena (alloc.sync.Arc Str)} {src t₀ : term.Terms}
     (hsn : TermNamesIn src names) {i : error.Importer} {ret1 : alloc.vec.Vec (U32 × Bool)} {l : U32}
     {r : (error.Importer × alloc.vec.Vec (U32 × Bool) × expr_ast.Node) ⊕
@@ -345,58 +304,61 @@ theorem importer_ready_app_ok {names : verified_arena.Arena (alloc.sync.Arc Str)
 /-- The `Lam` arm. Route: as `importer_ready_app_ok`. -/
 theorem importer_ready_lam_ok {names : verified_arena.Arena (alloc.sync.Arc Str)} {src t₀ : term.Terms}
     {i : error.Importer} {ret1 : alloc.vec.Vec (U32 × Bool)} {a b1 : U32}
+    {nm : U32} {info : U8}
     {r : (error.Importer × alloc.vec.Vec (U32 × Bool) × expr_ast.Node) ⊕
       (error.Importer × alloc.vec.Vec (U32 × Bool))}
-    (hi : ImporterOK names src t₀ i)
+    (hi : ImporterOK names src t₀ i) (hn : nm.val < arenaLen names)
     (h : (do
       let i1 ← importerIndex i.exprs a
       let i2 ← importerIndex i.exprs b1
-      Result.ok (Sum.inl (i, ret1, expr_ast.Node.Lam i1 i2))) = .ok r) :
+      Result.ok (Sum.inl (i, ret1, expr_ast.Node.Lam i1 i2 nm info))) = .ok r) :
     ImporterReadyOK names src t₀ r := by
   unfold importerIndex at h
   obtain ⟨i1, _, h⟩ := bind_eq_ok h
   obtain ⟨i2, _, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  exact ⟨hi, trivial⟩
+  exact ⟨hi, hn⟩
 
 /-- The `Pi` arm. Route: as `importer_ready_app_ok`. -/
 theorem importer_ready_pi_ok {names : verified_arena.Arena (alloc.sync.Arc Str)} {src t₀ : term.Terms}
     {i : error.Importer} {ret1 : alloc.vec.Vec (U32 × Bool)} {a b1 : U32}
+    {nm : U32} {info : U8}
     {r : (error.Importer × alloc.vec.Vec (U32 × Bool) × expr_ast.Node) ⊕
       (error.Importer × alloc.vec.Vec (U32 × Bool))}
-    (hi : ImporterOK names src t₀ i)
+    (hi : ImporterOK names src t₀ i) (hn : nm.val < arenaLen names)
     (h : (do
       let i1 ← importerIndex i.exprs a
       let i2 ← importerIndex i.exprs b1
-      Result.ok (Sum.inl (i, ret1, expr_ast.Node.Pi i1 i2))) = .ok r) :
+      Result.ok (Sum.inl (i, ret1, expr_ast.Node.Pi i1 i2 nm info))) = .ok r) :
     ImporterReadyOK names src t₀ r := by
   unfold importerIndex at h
   obtain ⟨i1, _, h⟩ := bind_eq_ok h
   obtain ⟨i2, _, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  exact ⟨hi, trivial⟩
+  exact ⟨hi, hn⟩
 
 /-- The `Let` arm: three memo reads. Route: as `importer_ready_app_ok`. -/
 theorem importer_ready_let_ok {names : verified_arena.Arena (alloc.sync.Arc Str)} {src t₀ : term.Terms}
     {i : error.Importer} {ret1 : alloc.vec.Vec (U32 × Bool)} {a b1 c : U32}
+    {nm : U32} {nd : Bool}
     {r : (error.Importer × alloc.vec.Vec (U32 × Bool) × expr_ast.Node) ⊕
       (error.Importer × alloc.vec.Vec (U32 × Bool))}
-    (hi : ImporterOK names src t₀ i)
+    (hi : ImporterOK names src t₀ i) (hn : nm.val < arenaLen names)
     (h : (do
       let i1 ← importerIndex i.exprs a
       let i2 ← importerIndex i.exprs b1
       let i3 ← importerIndex i.exprs c
-      Result.ok (Sum.inl (i, ret1, expr_ast.Node.Let i1 i2 i3))) = .ok r) :
+      Result.ok (Sum.inl (i, ret1, expr_ast.Node.Let i1 i2 i3 nm nd))) = .ok r) :
     ImporterReadyOK names src t₀ r := by
   unfold importerIndex at h
   obtain ⟨i1, _, h⟩ := bind_eq_ok h
   obtain ⟨i2, _, h⟩ := bind_eq_ok h
   obtain ⟨i3, _, h⟩ := bind_eq_ok h
   cases Result.ok_injective h
-  exact ⟨hi, trivial⟩
+  exact ⟨hi, hn⟩
 
 /-- The `Proj` arm: one memo read; the projection keeps the cell's name. Route: as
-`importer_ready_app_ok`, with `hn` for `NodeNamesIn`. -/
+`importer_ready_app_ok`, with `hn` for `Layered.Terms.CellNamesIn`. -/
 theorem importer_ready_proj_ok {names : verified_arena.Arena (alloc.sync.Arc Str)} {src t₀ : term.Terms}
     {i : error.Importer} {ret1 : alloc.vec.Vec (U32 × Bool)} {n i1 a : U32}
     {r : (error.Importer × alloc.vec.Vec (U32 × Bool) × expr_ast.Node) ⊕
@@ -479,9 +441,9 @@ theorem importer_expr_loop0_ok {names : verified_arena.Arena (alloc.sync.Arc Str
                 | exact importer_ready_sort_ok hsn hi hselected
                 | exact importer_ready_const_ok hsn hi hcell hselected
                 | exact importer_ready_app_ok hi hselected
-                | exact importer_ready_lam_ok hi hselected
-                | exact importer_ready_pi_ok hi hselected
-                | exact importer_ready_let_ok hi hselected
+                | exact importer_ready_lam_ok hi hcell hselected
+                | exact importer_ready_pi_ok hi hcell hselected
+                | exact importer_ready_let_ok hi hcell hselected
                 | exact importer_ready_proj_ok hi hcell hselected
                 | (cases Result.ok_injective hselected; exact ⟨hi, hcell⟩)
             cases selected with

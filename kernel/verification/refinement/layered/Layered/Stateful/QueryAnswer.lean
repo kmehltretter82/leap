@@ -270,13 +270,13 @@ private theorem queryNatBelow {s : parse.Input} {e : U32} {t : Model.Term}
   induction den with
   | natLit cell => exact ⟨_, _, .root, cell⟩
   | bound _ | free _ | sort _ _ | const _ _ _ | strLit _ | byteArrayLit _ => exact nat.elim
-  | app cell _ _ ih1 ih2 | lam cell _ _ ih1 ih2 | pi cell _ _ ih1 ih2 =>
+  | app cell _ _ ih1 ih2 | lam cell _ _ _ _ ih1 ih2 | pi cell _ _ _ _ ih1 ih2 =>
     rcases nat with h | h
     · obtain ⟨leaf, k, below, atLeaf⟩ := ih1 h
       exact ⟨leaf, k, below.lift cell (by simp [nodeChildren]), atLeaf⟩
     · obtain ⟨leaf, k, below, atLeaf⟩ := ih2 h
       exact ⟨leaf, k, below.lift cell (by simp [nodeChildren]), atLeaf⟩
-  | letE cell _ _ _ ih1 ih2 ih3 =>
+  | letE cell _ _ _ _ ih1 ih2 ih3 =>
     rcases nat with h | h | h
     · obtain ⟨leaf, k, below, atLeaf⟩ := ih1 h
       exact ⟨leaf, k, below.lift cell (by simp [nodeChildren]), atLeaf⟩
@@ -772,29 +772,24 @@ private theorem queryPeelBinders {nodes : Nat → Option expr_ast.Node}
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj peel)
     exact ⟨List.nil, root, rfl, .nil, tree⟩
   | n + 1, root, t, rest, bs, tree, peel => by
-    cases tree <;> simp only [Model.peelBinders, Option.map_eq_some_iff] at peel <;> try contradiction
-    case lam dom body cell =>
-      rename_i d b td tb
+    cases tree <;> try simp only [Model.peelBinders, Option.map_eq_some_iff] at peel
+    all_goals try contradiction
+    case lam d b td tb binderName info nm hname hi dom body cell =>
       obtain ⟨⟨tail, tailBody⟩, step, eq⟩ := peel
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
       obtain ⟨rawBs, rawRest, physPeel, denBs, denBody⟩ := queryPeelBinders n body step
-      refine ⟨.inl d :: rawBs, rawRest, ?_, ?_, denBody⟩
-      · rw [peelWrittenBinders, cell]
-        dsimp only
-        rw [physPeel]
-        rfl
-      · exact .cons dom denBs
-    case letE ty value body cell =>
-      rename_i rt rv rb mt mv mb
-      obtain ⟨⟨tail, tailBody⟩, step, eq⟩ := peel
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
-      obtain ⟨rawBs, rawRest, physPeel, denBs, denBody⟩ := queryPeelBinders n body step
-      refine ⟨.inr (rt, rv) :: rawBs, rawRest, ?_, ?_, denBody⟩
-      · rw [peelWrittenBinders, cell]
-        dsimp only
-        rw [physPeel]
-        rfl
-      · exact .cons ⟨ty, value⟩ denBs
+      exact ⟨.inl d :: rawBs, rawRest, by simp [peelWrittenBinders, cell, physPeel],
+        .cons dom denBs, denBody⟩
+    case letE rt rv rb mt mv mb binderName nd nm hname ty value body cell =>
+      cases nd <;> simp only [Model.peelBinders, Option.map_eq_some_iff] at peel
+      all_goals
+        obtain ⟨⟨tail, tailBody⟩, step, eq⟩ := peel
+        obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
+        obtain ⟨rawBs, rawRest, physPeel, denBs, denBody⟩ := queryPeelBinders n body step
+      · exact ⟨.inr (rt, rv) :: rawBs, rawRest, by simp [peelWrittenBinders, cell, physPeel],
+          .cons ⟨ty, value⟩ denBs, denBody⟩
+      · exact ⟨.inl rt :: rawBs, rawRest, by simp [peelWrittenBinders, cell, physPeel],
+          .cons ty denBs, denBody⟩
 
 private theorem queryForall₂Snoc {α β : Type} {R : α → β → Prop} {y : β} :
     ∀ {xs : List α} {ys : List β}, List.Forall₂ R xs (ys ++ [y]) →
@@ -901,7 +896,7 @@ private theorem queryPeelResult {nodes : Nat → Option expr_ast.Node}
       simp only [Bool.false_eq_true, ↓reduceIte, peelWrittenLams, peelWrittenPis, cell, Option.map_eq_some_iff] at peel <;>
       try contradiction
     all_goals
-      rename_i rawDom rawBody modelDom modelBody domTree bodyTree
+      rename_i modelDom modelBody binderName info nm hname hi domTree bodyTree
       obtain ⟨⟨tail, tailBody⟩, step, eq⟩ := peel
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
       have sub := by
@@ -987,14 +982,12 @@ private theorem queryPeeledNoFrees {nodes : Nat → Option expr_ast.Node} :
   | n + 1, e, body, bs, peel, i, free => by
     simp only [peelWrittenBinders] at peel
     split at peel <;> try contradiction
-    · rename_i cell
+    all_goals
+      rename_i cell
       obtain ⟨⟨tail, root⟩, step, eq⟩ := Option.map_eq_some_iff.mp peel
       obtain ⟨_, rfl⟩ := Prod.mk.inj eq
-      exact .lamBody cell (queryPeeledNoFrees n step i free)
-    · rename_i cell
-      obtain ⟨⟨tail, root⟩, step, eq⟩ := Option.map_eq_some_iff.mp peel
-      obtain ⟨_, rfl⟩ := Prod.mk.inj eq
-      exact .letBody cell (queryPeeledNoFrees n step i free)
+      have child := queryPeeledNoFrees n step i free
+      first | exact .lamBody cell child | exact .letBody cell child
 
 private theorem querySubstCast {ζ : Sigs} {a b n m : Nat} (h : a = b)
     (Ξ : Leap.EndStatement.LocalContext ζ a n m) (x : Expr ζ a n) :

@@ -4,15 +4,16 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L039_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_5
-public import LeapRefinement.Host.Twin.Same.L003_2
+public import LeapRefinement.Host.Twin.Same.L008_0
+public import LeapRefinement.Host.Twin.Same.L023_0
+public import LeapRefinement.Host.Twin.Same.L024_0
 public import LeapRefinement.Host.Twin.Same.L038_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L039_0 Kernel.parse.Input.guarded0TupleBoolU32VecU32VecDeclgenerate_nestedclosure_1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L039_0 Kernel.parse.Work.run
-derive_same_for LeapRefinement.Host.Twin.Bodies.L039_0 Kernel.parse.recheck_run.Insts.CoreOpsFunctionFnOncePairRecheckStateMut1ProgressPairOptionPairUsizeErrorDiagnosticStore.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L039_0 Kernel.inductive.generate_auxiliary
+derive_same_for LeapRefinement.Host.Twin.Bodies.L039_0 Kernel.parse.check_positions_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L039_0 Kernel.parse.recheck_run_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L039_0

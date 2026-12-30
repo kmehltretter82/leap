@@ -63,6 +63,7 @@ theorem bitwise {rows Δ} {self out : native.Verifier} {op : Std.U32} {env1 : en
     (hF : HoldsRefusalFrame rows := by assumption) (h_env1 : EnvAt rows env1 self := by assumption) :
     Step self out ∧ (res = some () → VS rows Δ out) := by
   vstart native.Verifier.bitwise
+  simp only [expr_ast.Node.lam, bind_ok] at h
   vrun
 
 theorem gcd {rows Δ} {self out : native.Verifier} {op : Std.U32} {env1 : env.Environment} {c : native.Closure} {res : Option Unit}

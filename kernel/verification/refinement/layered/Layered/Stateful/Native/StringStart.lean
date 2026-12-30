@@ -62,7 +62,7 @@ def SchemaSuccess (o : Option InputId) (body : Body pureSignature (Option Unit �
 def StringCalls (o : Option InputId) (start out : native.Verifier) (ev : env.Environment)
     (k : nbe.Known) (c : native.Closure) (b : native.literals.Bytes) (bytes ch : U32) : Prop :=
   ∃ l le d ble v7 v8 v9 v10 v11,
-    native.Verifier.logic start c = .ok (some l) ∧ c.get (toStr "Nat.le") = .ok (some le) ∧
+    native.Verifier.logic start c = .ok (some l) ∧ c.get (toStr "Nat.LE") = .ok (some le) ∧
     c.get (toStr "Nat.decLe") = .ok (some d) ∧ c.get (toStr "Nat.ble") = .ok (some ble) ∧
     SchemaSuccess o (Twin.Body.Kernel.native.Verifier.decides start l (.Le le) d ble) v7 ∧
     SchemaSuccess o (Twin.Body.Kernel.native.literals.Verifier.string_list_schemas v7 k c b bytes ch) v8 ∧
@@ -132,7 +132,7 @@ finish_proof stringStartParts := by
   obtain ⟨view, _, seen, _l4d, _run⟩ := body_bind_legal l4c _run
   cases view <;> try cases Result.ok_injective (body_lift_ok _run).1
 
-  have live := (VFP.view_operands (v := v4) _st4.storeOK l4c seen).2 _ _ rfl
+  have live := (VFP.view_operands (v := v4) _st4.storeOK l4c seen).2 _ _ _ _ rfl
   obtain ⟨⟨⟨pb, x⟩, v5⟩, _, hole, l5, _run⟩ := body_bind_legal _l4d _run
   obtain ⟨⟨opened, t⟩, _, sub, l5a, _run⟩ := body_bind_legal l5 _run
   obtain ⟨_, sl, _run⟩ := body_bind_lift_ok _run

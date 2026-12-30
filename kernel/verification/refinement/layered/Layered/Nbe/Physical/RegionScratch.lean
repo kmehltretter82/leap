@@ -155,13 +155,13 @@ inductive HasFree (W : World) : U32 → Prop where
   | free {e i} : W.node e = some (.Free i) → HasFree W e
   | appL {e f a} : W.node e = some (.App f a) → HasFree W f → HasFree W e
   | appR {e f a} : W.node e = some (.App f a) → HasFree W a → HasFree W e
-  | lamD {e d b} : W.node e = some (.Lam d b) → HasFree W d → HasFree W e
-  | lamB {e d b} : W.node e = some (.Lam d b) → HasFree W b → HasFree W e
-  | piD {e d b} : W.node e = some (.Pi d b) → HasFree W d → HasFree W e
-  | piB {e d b} : W.node e = some (.Pi d b) → HasFree W b → HasFree W e
-  | letT {e t v b} : W.node e = some (.Let t v b) → HasFree W t → HasFree W e
-  | letV {e t v b} : W.node e = some (.Let t v b) → HasFree W v → HasFree W e
-  | letB {e t v b} : W.node e = some (.Let t v b) → HasFree W b → HasFree W e
+  | lamD {e d b nm info} : W.node e = some (.Lam d b nm info) → HasFree W d → HasFree W e
+  | lamB {e d b nm info} : W.node e = some (.Lam d b nm info) → HasFree W b → HasFree W e
+  | piD {e d b nm info} : W.node e = some (.Pi d b nm info) → HasFree W d → HasFree W e
+  | piB {e d b nm info} : W.node e = some (.Pi d b nm info) → HasFree W b → HasFree W e
+  | letT {e t v b nm nd} : W.node e = some (.Let t v b nm nd) → HasFree W t → HasFree W e
+  | letV {e t v b nm nd} : W.node e = some (.Let t v b nm nd) → HasFree W v → HasFree W e
+  | letB {e t v b nm nd} : W.node e = some (.Let t v b nm nd) → HasFree W b → HasFree W e
   | proj {e n i s} : W.node e = some (.Proj n i s) → HasFree W s → HasFree W e
 
 /-- A closure key stores the two children of the binder. Its origin depends on those

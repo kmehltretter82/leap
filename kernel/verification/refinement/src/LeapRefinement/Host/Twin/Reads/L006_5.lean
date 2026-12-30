@@ -5,38 +5,35 @@ public import LeapRefinement.Host.Twin.Bodies.L006_5
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L000_10
 public import LeapRefinement.Host.Twin.Reads.L000_7
-public import LeapRefinement.Host.Twin.Reads.L000_8
-public import LeapRefinement.Host.Twin.Reads.L000_9
 public import LeapRefinement.Host.Twin.Reads.L001_1
-public import LeapRefinement.Host.Twin.Reads.L001_3
 public import LeapRefinement.Host.Twin.Reads.L001_5
-public import LeapRefinement.Host.Twin.Reads.L001_6
+public import LeapRefinement.Host.Twin.Reads.L001_7
+public import LeapRefinement.Host.Twin.Reads.L001_8
 public import LeapRefinement.Host.Twin.Reads.L002_4
 public import LeapRefinement.Host.Twin.Reads.L002_5
 public import LeapRefinement.Host.Twin.Reads.L003_0
 public import LeapRefinement.Host.Twin.Reads.L003_5
-public import LeapRefinement.Host.Twin.Reads.L004_5
-public import LeapRefinement.Host.Twin.Reads.L004_6
-public import LeapRefinement.Host.Twin.Reads.L004_7
-public import LeapRefinement.Host.Twin.Reads.L005_0
-public import LeapRefinement.Host.Twin.Reads.L005_5
-public import LeapRefinement.Host.Twin.Reads.L005_6
-public import LeapRefinement.Host.Twin.Reads.L005_7
+public import LeapRefinement.Host.Twin.Reads.L004_2
+public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L004_4
+public import LeapRefinement.Host.Twin.Reads.L005_2
+public import LeapRefinement.Host.Twin.Reads.L005_3
+public import LeapRefinement.Host.Twin.Reads.L005_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.artifact.decls.BlockReader.term
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.artifact.decls.valid_universes_loop1
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.artifact.decls.validate_rules
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.query.check_levels_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.Input.register_installed_loop2
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.Input.restore_partial_definitions
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.Input.view_declaration_name
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.ModuleViews.canonical_ranks
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.TheoremPairs.matches_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.quotient.prerequisite
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.scope_backend.Storage.find_hinted
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.scope_backend.Storage.meta_of.closure.Insts.CoreOpsFunctionFnTupleShared1U32Meta.call
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.scope_backend.Storage.try_meta_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure_1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.snapshot.thaw.from_image
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.snapshot.thaw.thaw'
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.TheoremPairs.compare_expression
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.prop_cheap_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L006_5 Kernel.parse.views.prop_cheap_loop1
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L006_5

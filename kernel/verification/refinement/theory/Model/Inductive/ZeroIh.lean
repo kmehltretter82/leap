@@ -380,7 +380,7 @@ private theorem openTermPeeledHead_toClosedDExpr_spine :
   | .pi _ _, dx, hx => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hx
     obtain ⟨_, _, _, _, rfl⟩ := hx; rfl
-  | .letE _ _ _, dx, hx => by
+  | .letE _ _ _ _, dx, hx => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at hx
     obtain ⟨_, _, _, _, _, _, rfl⟩ := hx; rfl
   | .proj _ _ _, dx, hx => by
@@ -422,7 +422,7 @@ private theorem openTermPeeledHead_toClosedDExpr :
     intro d h
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨_, _, _, _, rfl⟩ := h; rfl
-  | letE _ _ _ _ _ _ =>
+  | letE _ _ _ _ _ _ _ =>
     intro d h
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨_, _, _, _, _, _, rfl⟩ := h; rfl
@@ -453,11 +453,11 @@ private theorem openTermPeeledHead_mapVars_const {hd : SessionHead} {onB onF : N
       | app f' a' ihf _ =>
         intro d' hx; simpa [OpenTermH.mapVars, OpenTermH.spine] using ihf d' hx
       | const h' us => intro d' hx; simpa [OpenTermH.mapVars, OpenTermH.spine] using hx
-      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
         intro d' hx; simp [OpenTermH.spine] at hx
     exact hsp (.app f a) d h
   | const h' us => intro d h; exact h
-  | bound _ | free _ | sort _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+  | bound _ | free _ | sort _ | lam _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro d h; simp [openTermPeeledHead, OpenTermH.spine] at h
 
 private theorem openTermPeeledHead_mapVars_inv {hd : SessionHead} {onB onF : Nat → Nat → OpenTerm}
@@ -485,7 +485,7 @@ private theorem openTermPeeledHead_mapVars_inv {hd : SessionHead} {onB onF : Nat
       dsimp only [OpenTermH.mapVars] at hy
       cases hs : (onF d' x).spine.1 <;> rw [hs] at hy h1
       all_goals first | exact h1.elim | cases hy
-    | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+    | sort _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       intro d' hy; simp [OpenTermH.mapVars, OpenTermH.spine] at hy
   intro e
   induction e with
@@ -496,7 +496,7 @@ private theorem openTermPeeledHead_mapVars_inv {hd : SessionHead} {onB onF : Nat
     intro d h; dsimp only [OpenTermH.mapVars] at h; rw [(hB d i).1] at h; cases h
   | free x =>
     intro d h; dsimp only [OpenTermH.mapVars] at h; rw [(hF d x).1] at h; cases h
-  | sort _ | lam _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+  | sort _ | lam _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro d h; simp [openTermPeeledHead, OpenTermH.mapVars, OpenTermH.spine] at h
 
 private theorem openTermPeeledHead_abstractAt_inv {hd : SessionHead} {x : Nat}
@@ -567,14 +567,14 @@ private theorem exposeStepT_not_of_peeledHead {rows₀ : List Row} {hd : Session
   intro x y hhd hstep
   have hnotPi : ∀ (A B : OpenTerm), ExposeStepT rows₀ (.pi A B) y → False := by
     intro A B hs
-    rcases hs with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
+    rcases hs with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, hsp, _⟩ |
         ⟨_, _, _, _, _, _, _, hsp, _, _, _, _, _, _, _, _⟩ <;>
       simp [OpenTermH.spine] at hsp
   cases x with
   | pi A B => exact hnotPi A B hstep
   | _ =>
     simp only [openTermPeeledHead] at hhd
-    rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
+    rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, hsp, _⟩ |
         ⟨n, us, rest, r, v, hdef, V', hsp, hr, hnm, _, _, _, _, _, _⟩
     · rw [hsp] at hhd; cases hhd
     · rw [hsp] at hhd; cases hhd
@@ -613,13 +613,13 @@ private theorem openTerm_mentions_of_peeledHead {active : List SessionHead} {hd 
       | const h' us =>
         intro hx; simp only [OpenTermH.spine, Option.some.injEq] at hx; subst hx
         simp [OpenTerm.mentions, hmem]
-      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+      | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
         intro hx; simp [OpenTermH.spine] at hx
     exact hsp h
   | .const h' us, h => by
     simp only [openTermPeeledHead, OpenTermH.spine, Option.some.injEq] at h; subst h
     simp [OpenTerm.mentions, hmem]
-  | .bound _, h | .free _, h | .sort _, h | .lam _ _, h | .letE _ _ _, h
+  | .bound _, h | .free _, h | .sort _, h | .lam _ _, h | .letE _ _ _ _, h
   | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by
     simp [openTermPeeledHead, OpenTermH.spine] at h
 
@@ -804,8 +804,8 @@ theorem teleIdxEqNoRec_of_stateEqNoRec {ζ₀ : Sigs} {E₀ : Env ζ₀} (hE₀ 
 
 private theorem matchedHead_case_zi
     (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
-    (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)
+    (hprov : P.Provenance)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat)
     (k₀ : Fin syn.registry.length)
     (i : InstalledBlock P (bev.entry k₀).η)
     (F : FamilyMap P b syn bev gp pos k₀ i)
@@ -853,7 +853,7 @@ private theorem matchedHead_case_zi
             have hk'Fam : k' = famIdx (.inl s') := by
               rw [hfam s']
               obtain ⟨hsg, hss⟩ := sibEntry_spec P b syn bev hprov gp k₀ (s'.cast (congrArg IndSig.nsorts i.sig_eq))
-              exact entry_eq_of_group_sort P b syn hlay gp (hgrp.trans hsg.symm) (by rw [hss]; rfl)
+              exact gp.same_slot (hgrp.trans hsg.symm) (by rw [hss]; rfl)
             exact ⟨.name sib, rfl, Or.inl ⟨s', by rw [hsibEq], hk'Fam⟩⟩
           · cases hm
       | priv τ =>
@@ -998,8 +998,8 @@ private theorem matchedHead_ihSlot_finish_zi
 
 theorem matchedHead_gives_ihSlot_core
     (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
-    (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)
+    (hprov : P.Provenance)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat)
     (k₀ : Fin syn.registry.length)
     (i : InstalledBlock P (bev.entry k₀).η)
     (F : FamilyMap P b syn bev gp pos k₀ i)
@@ -1034,7 +1034,7 @@ theorem matchedHead_gives_ihSlot_core
     (((i.bev.entryDecor a₁).ctorPerm (.inl (i.bev.entry a₁).sort) c₁).toLean pI).cast
       ((i.bev.dims_aux_nf a₁ c₁).symm.trans (i.bev.dims_ctor _ _))
   rw [hwr_eq] at htD
-  have hcase := matchedHead_case_zi P b syn bev hprov hlay gp pos k₀ i F famIdx hfam hfam' k' hm
+  have hcase := matchedHead_case_zi P b syn bev hprov gp pos k₀ i F famIdx hfam hfam' k' hm
   obtain ⟨hd, hhd_eq, hcase_tgt⟩ := hcase
   have htgt_disj : (∃ s' : Fin i.b.types.length, hd = .name (i.b.types[s']).sig.name) ∨
       (∃ τ : Fin i.syn.registry.length, hd = .priv τ.val) := by
@@ -2171,7 +2171,7 @@ auxiliary member `a₁` of `k₀` returns `.priv k'`, the edge `(a₁, c₁, r_k
 theorem recBacked_of_matched
     (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat)
     (k₀ : Fin syn.registry.length)
     (i : InstalledBlock P (bev.entry k₀).η)
     (F : FamilyMap P b syn bev gp pos k₀ i)
@@ -2223,7 +2223,7 @@ theorem recBacked_of_matched
     let a₁' : Fin i.syn.registry.length := a₁.cast (installed_dims i).2
     have hka : famIdx (.inr a₁) = F.famAux a₁' := hfam' a₁
     have hocc : (syn.registry[famIdx (.inr a₁)]).key.containerOcc = (i.syn.registry[a₁']).key.containerOcc :=
-      (congrArg (fun x : Fin syn.registry.length => (syn.registry[x]).key.containerOcc) hka).trans (F.key a₁').1
+      (congrArg (fun x : Fin syn.registry.length => (syn.registry[x]).key.containerOcc) hka).trans (F.projectKey a₁').1
     obtain ⟨hJ_a, hs_a⟩ := entry_installed_sig P b syn bev i a₁' _ hocc
     have hη_a : HEq (bev.entry (famIdx (.inr a₁))).η (((i.bev.entry a₁').η.map (.step .refl)).map i.ext.sigs) := by
       have hc1 := ((blockRoles_extends i.P₀ i.b i.syn i.bev).trans i.roles).coord_mono _ _
@@ -2265,7 +2265,7 @@ theorem recBacked_of_matched
         (i.bev.entry a₁').J.allCtorArity (.inl (i.bev.entry a₁').sort) c₁' := by
       dsimp only [IndSig.allCtorArity, IndSig.allCtorNfields, IndSig.allCtorNrecFields]
       omega
-    have core := matchedHead_gives_ihSlot_core P b syn bev hprov hlay gp pos k₀ i F
+    have core := matchedHead_gives_ihSlot_core P b syn bev hprov gp pos k₀ i F
       (fun t => famIdx (sortIdxCast i.sig_eq t)) hfamC hfamC' a₁' c₁' (famIdx (.inr a₁)) hJ_a hη_a hs_a c_k rfl
       ⟨_, hpK⟩ ⟨_, hpI⟩ (by simp only; rw [hnf c_k c₁' rfl]) htC htD k' hm
     exact slot_transport_zi i.sig_eq famIdx rfl rfl r_fam.val k' core

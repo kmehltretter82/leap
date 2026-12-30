@@ -10,8 +10,8 @@ and partial-recheck guards) belong to `ReceiverAt`.
 Every guard `decodeSection` enforces is checked by the Rust section reader
 (`kernel/src/artifact/{wire,manifest,arena,decls,mod}.rs`), with no narrowing
 beyond what the reader checks:
-- magic `"leap-kernel-section"` and version `4` (`manifest.rs:63`, `wire.rs:3-4`);
-- strict boolean flags (`0`/`1`) and valid UTF-8 text (`wire.rs:54-60,80-82`);
+- magic `"leap-kernel-section"` and version `5` (`manifest.rs:63`, `wire.rs:3-4`);
+- strict boolean flags (`0`/`1`), binder information codes (`0` through `3`) and valid UTF-8 text (`wire.rs:54-60,80-82`);
 - strict discriminant tags for provenance (`manifest.rs:69-74`), names/levels/terms (`arena.rs`),
   block groups (`decls.rs:31-40`), hints, quotient kinds (`"type"|"ctor"|"lift"|"ind"`),
   declaration kinds, and identities (`decls.rs`);
@@ -86,9 +86,9 @@ inductive TermRec where
   | sort (level : WireRow)
   | const (decl : WireRow) (levels : List WireRow)
   | app (fn arg : WireRow)
-  | lam (type body : WireRow)
-  | pi (type body : WireRow)
-  | letE (type value body : WireRow)
+  | lam (type body binderName : WireRow) (info : Fin 4)
+  | pi (type body binderName : WireRow) (info : Fin 4)
+  | letE (type value body binderName : WireRow) (nondep : Bool)
   | proj (owner : WireRow) (field : Nat) (subject : WireRow)
   | natLit (limbs : List Nat)
   | strLit (text : String)
@@ -254,7 +254,7 @@ def readProvenance : Field Provenance := do
 def readManifestPrefix : Field Manifest := do
   let magic ← takeBytes 19
   guard (magic = "leap-kernel-section".toUTF8.data.toList)
-  guard ((← readU32) = 4)
+  guard ((← readU32) = 5)
   let toolchain ← readDigest
   let tag ← readProvenance
   let name ← readText
@@ -303,15 +303,19 @@ def readDirBlock (tag : Provenance) : Field DirBlock := do
   let members ← readMany count readDirMember
   pure ⟨group, digest, members⟩
 
+def readBinderInfo : Field (Fin 4) := do
+  let code ← readByte
+  if h : code.toNat < 4 then pure ⟨code.toNat, h⟩ else failure
+
 def readTerm : Field TermRec := do
   match ← readByte with
   | 0 => pure (.bound (← readU32))
   | 1 => pure (.sort (← readRow))
   | 2 => pure (.const (← readRow) (← readVec 8 readRow))
   | 3 => pure (.app (← readRow) (← readRow))
-  | 4 => pure (.lam (← readRow) (← readRow))
-  | 5 => pure (.pi (← readRow) (← readRow))
-  | 6 => pure (.letE (← readRow) (← readRow) (← readRow))
+  | 4 => pure (.lam (← readRow) (← readRow) (← readRow) (← readBinderInfo))
+  | 5 => pure (.pi (← readRow) (← readRow) (← readRow) (← readBinderInfo))
+  | 6 => pure (.letE (← readRow) (← readRow) (← readRow) (← readRow) (← readFlag))
   | 7 => pure (.proj (← readRow) (← readU32) (← readRow))
   | 8 => pure (.natLit (← readBig))
   | 9 => pure (.strLit (← readText))

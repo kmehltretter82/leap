@@ -82,17 +82,7 @@ derive_core_phys_frame Kernel.nbe.Engine.sort_level
 derive_core_phys_frame Kernel.nbe.Engine.source_sort_level
 derive_core_phys_frame Kernel.nbe.Engine.ty_value
 
-local instance physPackedKindDecidableEq : DecidableEq scope_backend.PackedKind := fun a b => by
-  cases a <;> cases b <;> first
-  | exact isTrue rfl
-  | exact isFalse (fun h => by cases h)
-
-private theorem packed_kind_ne (a b : scope_backend.PackedKind) :
-    core.cmp.PartialEq.ne.trait_default scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind
-      a b = .ok (decide (a ≠ b)) := by
-  cases a <;> cases b <;>
-    simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
-      scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq, scope_backend.PackedKind.read_discriminant]
+attribute [local instance] physPackedKindDecidableEq
 
 derive_phys_frame Kernel.nbe.Engine.check_value_binders_loop0_loop0
 
@@ -104,8 +94,8 @@ theorem Kernel.nbe.Engine.check_value_binders_loop0.phys_kept : Kernel.nbe.Engin
   intro loop ih
   intros
   name_phys_call call
-  simp only [packed_kind_ne, bind_ok, decide_eq_true_eq, ne_eq, ite_not,
-    scope_backend.PackedNode.binary, scope_backend.PackedNode.impl.kind] at call
+  simp only [phys_packed_kind_ne, bind_ok, decide_eq_true_eq, ne_eq, ite_not,
+    scope_backend.PackedNode.impl.kind] at call
   walk_phys_loop call loop ih
 derive_phys_frame Kernel.nbe.Engine.check_value_binders
 derive_phys_frame Kernel.nbe.Engine.check_value
@@ -120,8 +110,8 @@ theorem Kernel.nbe.Engine.check_telescope_inner_loop0.phys_kept : Kernel.nbe.Eng
   intro loop ih
   intros
   name_phys_call call
-  simp only [packed_kind_ne, bind_ok, decide_eq_true_eq, ne_eq, ite_not,
-    scope_backend.PackedNode.binary, scope_backend.PackedNode.impl.kind] at call
+  simp only [phys_packed_kind_ne, bind_ok, decide_eq_true_eq, ne_eq, ite_not,
+    scope_backend.PackedNode.impl.kind] at call
   unwind call
   all_goals finish_phys_loop call loop ih
 derive_phys_frame Kernel.nbe.Engine.check_telescope_inner

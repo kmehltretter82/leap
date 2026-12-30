@@ -126,6 +126,11 @@ split_l014_step Engine.infer_compound 16
 split_l014_step Engine.infer_compound 8
 split_l014_step Engine.infer_compound 16
 derive_l014_step Engine.infer_compound
+derive_l014_step Engine.check_have_body
+derive_l014_step Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once
+derive_l014_step Engine.check_let_tail
+derive_l014_step Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once
+derive_l014_step Engine.check_let_value
 derive_l014_step Engine.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once
 derive_l014_step Engine.source_sort_level
 derive_l014_step Engine.sort_level

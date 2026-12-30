@@ -643,6 +643,7 @@ derive_key_frame Kernel.nbe.Engine.string_type
 derive_key_frame Kernel.nbe.Engine.byte_array_type
 derive_key_frame Kernel.nbe.Engine.native_allowed
 derive_key_frame Kernel.nbe.Engine.fresh
+derive_key_frame Kernel.nbe.Engine.head_value
 derive_key_frame Kernel.nbe.diagnostic.Engine.binder_failure
 derive_key_frame Kernel.nbe.Engine.closed_loop
 derive_key_frame Kernel.nbe.Engine.closed

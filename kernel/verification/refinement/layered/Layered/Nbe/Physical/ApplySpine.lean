@@ -212,8 +212,8 @@ theorem apply_many_loop0_loop0_spec {W : World} (args : Slice nbe.V) :
       | false =>
         have hkind : p.kind = .Lam := hpkEq ▸ packedKind_ne_false' hb
         simp only [Bool.false_eq_true, ↓reduceIte] at hs
-        obtain ⟨⟨d0, cur⟩, hbin, hs⟩ := bind_eq_ok hs
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hbin).symm
+        obtain ⟨cur, hbin, hs⟩ := bind_eq_ok hs
+        cases Result.ok_injective hbin
         obtain ⟨i4, hi4, hs⟩ := bind_eq_ok hs
         have hi4Val : i4.val = i.val + 1 := by
           rw [← Result.ok_injective hi4]
@@ -221,7 +221,8 @@ theorem apply_many_loop0_loop0_spec {W : World} (args : Slice nbe.V) :
         obtain rfl := Sum.inr.inj (Result.ok_injective hs)
         simp only [Aeneas.Std.uncurry_apply_pair] at h
         obtain ⟨n, hWn, -, -, -, -, -, hL, -⟩ := hinv.world.packed vw body2 p hvw hp
-        have hnode : W.node body2 = some (.Lam p.a p.b) := hL hkind ▸ hWn
+        obtain ⟨dom, nm, heq, -⟩ := hL hkind
+        have hnode : W.node body2 = some (.Lam dom p.a nm (Leap.EndStatement.packedBinderInfo p)) := heq ▸ hWn
         obtain ⟨hres1, hge, hle, hfree, hder⟩ := ih _ _ _ _ _ _ _ _ _ _ _ _ _ h hinv
         refine ⟨hres1, by omega, fun _ => hle (by omega), fun hf => .lamB hnode (hfree hf), ?_⟩
         intro Δ' σ as_ r0 hlen hev
@@ -229,7 +230,7 @@ theorem apply_many_loop0_loop0_spec {W : World} (args : Slice nbe.V) :
         | nil => simp at hlen; omega
         | cons a as' =>
           obtain ⟨v1, hev1, hsp1⟩ := hder Δ' (σ.push a) as' r0 (by simp at hlen; omega) hev
-          exact ⟨.lam p.a σ p.b, .lam hnode ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl _),
+          exact ⟨.lam dom σ p.a, .lam hnode ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl _),
             .applySpineCons (.beta hev1) hsp1⟩
     · cases Result.ok_injective hs
 

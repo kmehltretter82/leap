@@ -10,9 +10,7 @@ under (`Layered.Terms.ArenasOK`), each field for the reason given.
 
 * Every node unfolds (`Unfolds`): each child handle is in range and the node graph has no cycle
   (`ArenasOK.decodes`).
-* Every level handle inside a node is in range (`ArenasOK.levelsIn`). Name handles inside a node are not
-  constrained: a name handle that is not a record's resolves to no declaration, and the checker refuses the
-  constant.
+* Every level handle inside a node is in range (`ArenasOK.levelsIn`). The packed decoder checks binder names against the name table. An unknown constant name resolves to no declaration.
 * `free` is exact (`MetaExact.free`) and `loose` is exact (`MetaExact.sbound`, `MetaExact.lbound`). This is a
   deliberate choice and stronger than the kernel needs: the kernel code reads only upper bounds from them and does
   not check them. They are exact because the term store's invariant, under which the checker is verified, is
@@ -22,8 +20,8 @@ under (`Layered.Terms.ArenasOK`), each field for the reason given.
 * `poly = false` implies that every level the term mentions is closed (`ArenasOK.poly`); `poly = true` says
   nothing.
 
-The metadata grammar (`decodeMeta` in `Image/Records.lean`) stores `free` inline in bits `1..7` of `flags` below
-`127` and in `FREE_BOUNDS` at saturation (`127`), stores `loose` inline in `rng` below `2^16 - 1` and in `WIDE_MASKS`
+The metadata grammar (`decodeMeta` in `Image/Records.lean`) stores `free` inline in bits `3..7` of `flags` below
+`31` and in `FREE_BOUNDS` at saturation (`31`), stores `loose` inline in `rng` below `2^16 - 1` and in `WIDE_MASKS`
 at saturation (with `mask = 2^64 - 1`), and stores `mask` inline in `u` when bit 31 is clear, as `2^64 - 1` when
 `u = 2^32 - 1`, or in `WIDE_MASKS` otherwise.
 
@@ -60,11 +58,11 @@ inductive Unfolds (nodes : Array (NodeView Nat)) : Nat → Tree → Prop where
   | const {i n ls} : nodes[i]? = some (.const n ls) → Unfolds nodes i (.const n ls)
   | app {i f a tf ta} : nodes[i]? = some (.app f a) → Unfolds nodes f tf → Unfolds nodes a ta →
       Unfolds nodes i (.app tf ta)
-  | lam {i a b ta tb} : nodes[i]? = some (.lam a b) → Unfolds nodes a ta → Unfolds nodes b tb →
+  | lam {i a b ta tb} {binderName info} : nodes[i]? = some (.lam a b binderName info) → Unfolds nodes a ta → Unfolds nodes b tb →
       Unfolds nodes i (.lam ta tb)
-  | pi {i a b ta tb} : nodes[i]? = some (.pi a b) → Unfolds nodes a ta → Unfolds nodes b tb →
+  | pi {i a b ta tb} {binderName info} : nodes[i]? = some (.pi a b binderName info) → Unfolds nodes a ta → Unfolds nodes b tb →
       Unfolds nodes i (.pi ta tb)
-  | letE {i a v b ta tv tb} : nodes[i]? = some (.letE a v b) → Unfolds nodes a ta →
+  | letE {i a v b ta tv tb} {binderName nd} : nodes[i]? = some (.letE a v b binderName nd) → Unfolds nodes a ta →
       Unfolds nodes v tv → Unfolds nodes b tb → Unfolds nodes i (.letE ta tv tb)
   | proj {i o f s ts} : nodes[i]? = some (.proj o f s) → Unfolds nodes s ts →
       Unfolds nodes i (.proj o f ts)

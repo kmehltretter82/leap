@@ -236,7 +236,7 @@ theorem spine_const_of_substBlock (args : List RawTerm) (hargs : ∀ a ∈ args,
         rw [hfv] at h; simp [RawTerm.shift, RawTerm.spine] at h
       · simp [RawTerm.spine] at h
   | .free _, h | .sort _, h | .natLit _, h | .strLit _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h => by simp [RawTerm.substBlock, RawTerm.spine] at h
+  | .letE _ _ _ _, h | .proj _ _ _, h => by simp [RawTerm.substBlock, RawTerm.spine] at h
 
 
 

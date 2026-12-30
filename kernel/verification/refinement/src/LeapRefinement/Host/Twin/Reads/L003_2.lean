@@ -21,9 +21,9 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.Engine.n
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.Engine.subst_root
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.Store.Insts.CoreDefaultDefault.default
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.Store.clear
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.View.binder
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.View.is_eager_argument
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.View.peel_apps_from_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.View.quot_family_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.View.quot_family_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L003_2 Kernel.nbe.View.reduces_first
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L003_2

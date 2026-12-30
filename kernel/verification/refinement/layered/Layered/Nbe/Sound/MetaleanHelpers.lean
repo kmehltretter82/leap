@@ -1452,13 +1452,13 @@ theorem exprDenotes_snocVar_conv {L : LogicalWorld} {k m : Nat}
     | sort h hu => intro _ _; exact .sort h hu
     | const h h1 h2 h3 h4 => intro _ _; exact .const h h1 h2 h3 h4
     | app h _ _ ih1 ih2 => intro hl hc; exact .app h (ih1 hl hc) (ih2 hl hc)
-    | @lam _ _ Ξ₁' _ _ _ _ t' _ h _ _ ih1 ih2 =>
+    | @lam _ _ Ξ₁' _ _ _ _ t' _ _ _ h _ _ ih1 ih2 =>
       intro hl ⟨Δ, h1, h2⟩
       refine .lam h (ih1 hl ⟨Δ, h1, h2⟩) (ih2 (by simp [LocalContext.letSubst, hl]) ?_)
       refine ⟨Δ.snoc (t'.subst Ξ₁'.letSubst), ?_, ?_⟩
       · simp [LocalContext.toCtx, h1, Tele.append_snoc]
       · simp [LocalContext.toCtx, h2, hl, Tele.append_snoc]
-    | @pi _ _ Ξ₁' _ _ _ _ t' _ h _ _ ih1 ih2 =>
+    | @pi _ _ Ξ₁' _ _ _ _ t' _ _ _ h _ _ ih1 ih2 =>
       intro hl ⟨Δ, h1, h2⟩
       refine .pi h (ih1 hl ⟨Δ, h1, h2⟩) (ih2 (by simp [LocalContext.letSubst, hl]) ?_)
       refine ⟨Δ.snoc (t'.subst Ξ₁'.letSubst), ?_, ?_⟩
@@ -1668,14 +1668,14 @@ theorem exprDenotes_pi_node {ζ : Sigs} {E : Env ζ}
     {Ξ : Leap.EndStatement.LocalContext ζ ps.length k m} {φ : Std.U32 → Option (Var k)}
     {e : Std.U32} {D : Expr ζ ps.length k} {B' : Expr ζ ps.length (k + 1)}
     (hden : ExprDenotes E .all B nodes srcLevels ps hnd Ξ φ e (.forallE D B')) :
-    ∃ d b, nodes e.val = some (.Pi d b) ∧
+    ∃ d b nm info, nodes e.val = some (.Pi d b nm info) ∧
       ExprDenotes E .all B nodes srcLevels ps hnd Ξ φ d D ∧
       ExprDenotes E .all B nodes srcLevels ps hnd (Ξ.snocVar D) (Leap.EndStatement.liftFree φ) b B' := by
   generalize hr : (Expr.forallE D B') = r at hden
   cases hden with
   | pi hndP hd hb =>
     cases hr
-    exact ⟨_, _, hndP, hd, hb⟩
+    exact ⟨_, _, _, _, hndP, hd, hb⟩
   | const _ _ _ _ hdc =>
     obtain ⟨D0, B0, rfl⟩ := wkClosed_eq_forallE hr.symm
     exact absurd hdc denoteCoord_ne_forallE
@@ -1716,7 +1716,7 @@ theorem exprDenotes_nodesHasPis_of_pi {ζ : Sigs} {E : Env ζ}
       intro ret r hret m Ξ φ e hden
       have hle : k ≤ n := Δ₀.le
       have h1 := ih (.forallE t ret) (r + 1) (fun {_ _ _ _} hd => by
-        obtain ⟨d, b_nd, hndP, _, hb⟩ := exprDenotes_pi_node hd
+        obtain ⟨d, b_nd, _, _, hndP, _, hb⟩ := exprDenotes_pi_node hd
         exact .succ hndP (hret hb)) hden
       have hEq : (n - k) + (r + 1) = (n + 1 - k) + r := by omega
       exact hEq ▸ h1
@@ -1725,9 +1725,9 @@ theorem exprDenotes_nodesHasPis_of_pi {ζ : Sigs} {E : Env ζ}
 
 theorem derives_eval_pi_L {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {L : LogicalWorld} {Δ : Ctx} {σ : CEnv} {e d b : Std.U32} {v : CVal}
-    (hL : WorldAgreesC W g K L) (hnd : L.nodes e.val = some (.Pi d b))
+    {nm info} (hL : WorldAgreesC W g K L) (hnd : L.nodes e.val = some (.Pi d b nm info))
     (hev : Derives W Δ (.eval σ e v)) :
-    ∃ σ', v = .pi d σ' b ∧ W.node e = some (.Pi d b) ∧ Agree W e σ σ' ∧ σ'.Restricts σ := by
+    ∃ σ', v = .pi d σ' b ∧ W.node e = some (.Pi d b nm info) ∧ Agree W e σ σ' ∧ σ'.Restricts σ := by
   generalize hf : Form.eval σ e v = f at hev
   cases hev with
   | pi hndW ha hr =>

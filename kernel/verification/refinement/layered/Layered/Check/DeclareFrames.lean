@@ -1023,7 +1023,7 @@ private theorem restore_let_frame
     {restore : inductive.Nested → parse.Input → U32 →
       Result ((core.result.Result U32 (error_ast.Error error.Diagnostic)) × parse.Input)}
     (hr : RestoreFrame restore)
-    {nst : inductive.Nested} {inp inp' : parse.Input} {a b c : U32}
+    {nst : inductive.Nested} {inp inp' : parse.Input} {a b c nm : U32} {nd : Bool}
     {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
     (h : (do
       let (r, input1) ← restore nst inp a
@@ -1035,7 +1035,7 @@ private theorem restore_let_frame
           let (r2, input3) ← restore nst input2 c
           match r2 with
           | core.result.Result.Ok val2 =>
-            let (i, t1) ← term.Terms.node input3.t (expr_ast.Node.Let val val1 val2)
+            let (i, t1) ← term.Terms.node input3.t (expr_ast.Node.Let val val1 val2 nm nd)
             Result.ok (core.result.Result.Ok i, { input3 with t := t1 })
           | core.result.Result.Err _ => Result.ok (r2, input3)
         | core.result.Result.Err _ => Result.ok (r1, input2)
@@ -1173,8 +1173,8 @@ private theorem nested_restore_one_frame (rm : Slice (U32 × U32)) :
   rename_i nv
   cases nv
   case App => exact (restore_pair_frame oneFrame .App h).trans (GenCtxFrame.with_terms _ _)
-  case Lam => exact (restore_pair_frame oneFrame .Lam h).trans (GenCtxFrame.with_terms _ _)
-  case Pi => exact (restore_pair_frame oneFrame .Pi h).trans (GenCtxFrame.with_terms _ _)
+  case Lam _ _ nm info => exact (restore_pair_frame oneFrame (fun a b => .Lam a b nm info) h).trans (GenCtxFrame.with_terms _ _)
+  case Pi _ _ nm info => exact (restore_pair_frame oneFrame (fun a b => .Pi a b nm info) h).trans (GenCtxFrame.with_terms _ _)
   case Let => exact (restore_let_frame oneFrame h).trans (GenCtxFrame.with_terms _ _)
   case Proj => exact (restore_proj_frame oneFrame h).trans (GenCtxFrame.with_terms _ _)
   all_goals

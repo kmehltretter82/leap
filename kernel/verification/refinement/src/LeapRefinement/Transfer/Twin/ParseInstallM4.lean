@@ -9,7 +9,7 @@ import LeapRefinement.Host.Twin.Bodies.L000_10
 import LeapRefinement.Host.Twin.Bodies.L003_4
 import LeapRefinement.Host.Twin.Bodies.L003_5
 import LeapRefinement.Host.Twin.Bodies.L004_4
-import LeapRefinement.Host.Twin.Bodies.L004_6
+import LeapRefinement.Host.Twin.Bodies.L004_3
 import LeapRefinement.Host.Twin.Recovers.L000_0
 import LeapRefinement.Host.Twin.Recovers.L000_1
 import LeapRefinement.Host.Twin.Recovers.L000_5
@@ -17,7 +17,7 @@ import LeapRefinement.Host.Twin.Recovers.L000_10
 import LeapRefinement.Host.Twin.Recovers.L003_4
 import LeapRefinement.Host.Twin.Recovers.L003_5
 import LeapRefinement.Host.Twin.Recovers.L004_4
-import LeapRefinement.Host.Twin.Recovers.L004_6
+import LeapRefinement.Host.Twin.Recovers.L004_3
 
 /-! Source transfers for the name and dependency reads used by declaration installation. -/
 

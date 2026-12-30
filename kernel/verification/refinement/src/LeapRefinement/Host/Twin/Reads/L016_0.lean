@@ -3,12 +3,17 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L016_0
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L003_6
-public import LeapRefinement.Host.Twin.Reads.L004_0
-public import LeapRefinement.Host.Twin.Reads.L004_6
+public import LeapRefinement.Host.Twin.Reads.L000_0
+public import LeapRefinement.Host.Twin.Reads.L001_0
+public import LeapRefinement.Host.Twin.Reads.L001_1
+public import LeapRefinement.Host.Twin.Reads.L004_4
+public import LeapRefinement.Host.Twin.Reads.L005_4
 public import LeapRefinement.Host.Twin.Reads.L006_0
-public import LeapRefinement.Host.Twin.Reads.L006_6
+public import LeapRefinement.Host.Twin.Reads.L008_0
+public import LeapRefinement.Host.Twin.Reads.L008_3
+public import LeapRefinement.Host.Twin.Reads.L009_0
 public import LeapRefinement.Host.Twin.Reads.L012_1
+public import LeapRefinement.Host.Twin.Reads.L012_2
 public import LeapRefinement.Host.Twin.Reads.L013_0
 public import LeapRefinement.Host.Twin.Reads.L014_0
 public import LeapRefinement.Host.Twin.Reads.L014_1
@@ -20,6 +25,12 @@ meta import LeapRefinement.Host.ReadsCores
 @[expose] public section
 
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.check.Checker.bind
+derive_reads_mutual_sites Twin Kernel.declaration.identical.Input.identical_redeclaration
+derive_reads_mutual_member Twin Kernel.declaration.identical.Input.identical_redeclaration 0
+derive_reads_mutual_member Twin Kernel.declaration.identical.Input.identical_redeclaration 1
+derive_reads_mutual_member Twin Kernel.declaration.identical.Input.identical_redeclaration 2
+derive_reads_mutual_finish Twin Kernel.declaration.identical.Input.identical_redeclaration
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.declaration.identical.Input.identical_redeclaration Kernel.declaration.identical.Input.identical_mutual_definitions_loop Kernel.declaration.identical.Input.identical_mutual_definitions
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.error.LocalContext.import_exprs_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.error.LocalContext.import_exprs_loop1
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.inductive.Nested.instantiate_params_loop
@@ -30,5 +41,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verif
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.dite
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.eager
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.eq
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.fuel_lemma
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L016_0

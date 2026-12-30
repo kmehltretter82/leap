@@ -74,7 +74,7 @@ def canonicalQuotTypeAt (qk : QuotKind) (fam mkName eqName : Name) (ps : List Na
 /-- Row layout for a quotient declaration (family form). -/
 def RowsOfQuot (before : List Entry) (sig : Signature) (qk : QuotKind) (rs : List Row) : Prop :=
   ∃ (fam mkName eqName : Name),
-    let r : Row := ⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩
+    let r : Row := ⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩
     sig.params.length = quotArity qk ∧
     sig.params.Nodup ∧
     FreshName before sig.name ∧
@@ -408,7 +408,7 @@ theorem quotRowsSpec {before : List Entry} {sig : Signature} {qk : QuotKind} {rs
     let fam := quotFam hrows
     let mkName := quotMkName hrows
     let eqName := quotEqName hrows
-    let r : Row := ⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩
+    let r : Row := ⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩
     sig.params.length = quotArity qk ∧
     sig.params.Nodup ∧
     FreshName before sig.name ∧
@@ -578,7 +578,7 @@ private theorem extendQuot_ind_denotes (P : Pred) {before : List Entry}
     simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono fam _ hcoFam
   have hcoMk' : ρ'.coord mkName = some (.quotMk ηQ) := by
     simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono mkName _ hcoMkName
-  let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .ind fam eqName, false, false⟩
+  let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .ind fam eqName, false, false, .leaf⟩
   have hnewRow : RowReadsT P.E ρ' r := by
     cases hps : sig.params with
     | nil => simp [hps, quotArity] at hlen
@@ -587,7 +587,7 @@ private theorem extendQuot_ind_denotes (P : Pred) {before : List Entry}
       | cons _ _ => simp [hps, quotArity] at hlen
       | nil =>
         have hrEq : r = ⟨sig.name, ([u]), canonicalQuotTypeAt .ind fam mkName eqName ([u]),
-            .quotient .ind fam eqName, false, false⟩ := by
+            .quotient .ind fam eqName, false, false, .leaf⟩ := by
           dsimp only [r, fam, mkName, eqName]
           rw [htyEq, hps]
         rw [hrEq]
@@ -823,7 +823,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
         let ρ' := P.ρ.snocQuotTy ηEq sig.name hfresh
         have hext : Roles.Extends P.ρ ρ' (Env.Prefix.step .refl) :=
           P.ρ.snocQuotTy_extends ηEq sig.name hfresh
-        let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .type fam eqName, false, false⟩
+        let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .type fam eqName, false, false, .leaf⟩
         have hnewRow : RowReadsT (P.E.snoc (.quot (qr := .raised) ηEq)) ρ' r := by
           cases hps : sig.params with
           | nil => simp [hps, quotArity] at hlen
@@ -832,7 +832,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
             | cons _ _ => simp [hps, quotArity] at hlen
             | nil =>
               have hrEq : r = ⟨sig.name, ([u]), canonicalQuotTypeAt .type sig.name mkName eqName ([u]),
-                  .quotient .type fam eqName, false, false⟩ := by
+                  .quotient .type fam eqName, false, false, .leaf⟩ := by
                 dsimp only [r, fam, mkName, eqName] at hfam ⊢
                 rw [htyEq, hps, hfam]
               rw [hrEq]
@@ -1150,7 +1150,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
           P.ρ.addCoord_extends sig.name (.quotMk ηQ) hfresh hroleFresh hseed
         have hcoFam' : ρ'.coord fam = some (.quotTy ηQ) := by
           simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono fam _ hcoFam
-        let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .ctor fam eqName, false, false⟩
+        let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .ctor fam eqName, false, false, .leaf⟩
         have hnewRow : RowReadsT P.E ρ' r := by
           cases hps : sig.params with
           | nil => simp [hps, quotArity] at hlen
@@ -1159,7 +1159,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
             | cons _ _ => simp [hps, quotArity] at hlen
             | nil =>
               have hrEq : r = ⟨sig.name, ([u]), canonicalQuotTypeAt .ctor fam mkName eqName ([u]),
-                  .quotient .ctor fam eqName, false, false⟩ := by
+                  .quotient .ctor fam eqName, false, false, .leaf⟩ := by
                 dsimp only [r, fam, mkName, eqName]
                 rw [htyEq, hps]
               rw [hrEq]
@@ -1397,7 +1397,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
           simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono fam _ hcoFam
         have hcoEq' : ρ'.coord eqName = some (.ind ηEq ⟨0, by decide⟩) := by
           simpa [Env.Prefix.sigs, roleCoord_map_refl] using hext.coord_mono eqName _ hcoEq
-        let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .lift fam eqName, false, false⟩
+        let r : Row := ⟨sig.name, sig.params, sig.type, .quotient .lift fam eqName, false, false, .leaf⟩
         have hnewRow : RowReadsT P.E ρ' r := by
           cases hps : sig.params with
           | nil => simp [hps, quotArity] at hlen
@@ -1409,7 +1409,7 @@ noncomputable def extendQuot (P : Pred) {before : List Entry} (hP : P.rows = log
               | cons _ _ => simp [hps, quotArity] at hlen
               | nil =>
                 have hrEq : r = ⟨sig.name, ([u, v]), canonicalQuotTypeAt .lift fam mkName eqName ([u, v]),
-                    .quotient .lift fam eqName, false, false⟩ := by
+                    .quotient .lift fam eqName, false, false, .leaf⟩ := by
                   dsimp only [r, fam, mkName, eqName]
                   rw [htyEq, hps]
                 rw [hrEq]

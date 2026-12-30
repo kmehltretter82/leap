@@ -4,9 +4,8 @@ import Layered.Stateful.TermsBackingP
 /-! # Evaluator and wrapper term-store backing preservation on Twin runs
 
 Proves term-store backing and level-map flat preservation (`TermsFit`) across all mutual
-members of `nbe.reduction.Engine.scoped_whnf`, all 4 mutual members of `nbe.Engine.quote`, and
-the six `nbe.Engine` entry wrappers (`eval_term`, `types_agree`, `infer_term`, `read_back`,
-`check_decl_type`, `check_decl_value`). Because `TermsBackingInternal` is not opened here,
+members of `nbe.reduction.Engine.scoped_whnf`, the `quote` and `infer_written` groups, and
+their `nbe.Engine` entry wrappers. Because `TermsBackingInternal` is not opened here,
 `nbe.Store.u` (`term.Universes`) carries no backing obligation and only `Engine.t` is tracked.
 -/
 
@@ -301,6 +300,44 @@ derive_scoped_backing Leap.Host.Twin.Body.Kernel.nbe.diagnostic.diagnostic_expr
 derive_scoped_backing Leap.Host.Twin.Body.Kernel.nbe.diagnostic.build_diagnostic
 derive_scoped_backing Leap.Host.Twin.Body.Kernel.nbe.diagnostic.exception_loop0
 derive_scoped_backing Leap.Host.Twin.Body.Kernel.nbe.diagnostic.exception
+
+private abbrev WIn := Twin.Body.Kernel.nbe.Engine.infer_written.In
+private abbrev WOut := Twin.Body.Kernel.nbe.Engine.infer_written.Out
+private abbrev wMembers := Twin.Body.Kernel.nbe.Engine.infer_written.members
+@[instance_reducible] def writtenInput (i : Fin 4) : Fits (WIn i) := (key_carrier% Fits WIn) i
+@[instance_reducible] def writtenOutput (i : Fin 4) : Fits (WOut i) := (key_carrier% Fits WOut) i
+
+def WrittenSpec (o : Option InputId) (i : Fin 4) (x : WIn i) (q : Cursor pureSignature)
+    (out : WOut i) (rest : Cursor pureSignature) : Prop :=
+  (∃ u, q = u ++ rest) ∧
+  (AllReplies (LegalReply pureClosures o) q →
+    ∀ k, @Fits.fits _ (writtenInput i) k x → @Fits.fits _ (writtenOutput i) k out)
+
+theorem Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_written.backing_body_frame :
+    body_backing_spec Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_written := by
+  intro o key en env e q rest out legal run initial
+  rw [Twin.Body.Kernel.nbe.Engine.infer_written.eq_body] at run
+  have spec : WrittenSpec o 0 (en, env, e) q out rest := by
+    refine Body.mutual_spec (spec := WrittenSpec o) wMembers ?_ 0 (en, env, e) q out rest run
+    have scopeBacking : ScopeBacking o := scopeBackingFrame o
+    have quoteBacking : QuoteBacking o := quoteBackingFromScope o scopeBacking
+    intro i
+    fin_cases i
+    all_goals
+      intro x cc ih qc result tail step
+      refine ⟨mbody_evalWith_prefix (fun i x q' o' r' h => (ih i x q' o' r' h).1) _ _ step,
+        fun legal' k held => ?_⟩
+    · key_member_run step Twin.Body.Kernel.nbe.Engine.infer_written.member x
+      keep_backing_member step ih legal' k
+    · key_member_run step Twin.Body.Kernel.nbe.Engine.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once.member x
+      keep_backing_member step ih legal' k
+    · key_member_run step Twin.Body.Kernel.nbe.Engine.infer_written.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once.member x
+      keep_backing_member step ih legal' k
+    · key_member_run step Twin.Body.Kernel.nbe.Engine.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once.member x
+      keep_backing_member step ih legal' k
+  exact spec.2 legal key ⟨initial, trivial, trivial⟩
+
+derive_scoped_backing Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_query
 
 theorem Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_term.backing_body_frame :
     body_backing_spec Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_term := by

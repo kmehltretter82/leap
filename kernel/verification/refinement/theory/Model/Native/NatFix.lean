@@ -6,7 +6,7 @@ public import Model.Native.FuelRec
 # Well-founded recursion (`WellFounded.Nat.fix`)
 
 `FixHeads`, `FixSch`/`FixSchC`, `UnfoldSch`/`UnfoldSchC`, `BodyEval`,
-`fix_cdite_reduce`, `fix_ifTrue_eval`, `fix_go_succ`, `fix_go_eval`, `fix_eager_lit`, `fix_eval`.
+`fix_cdite_reduce`, `fix_ifTrue_eval`, `fix_go_succ`, `fix_go_eval`, `fix_loop_eval`, `fix_eager_lit`, `fix_eval`.
 -/
 
 @[expose] public section
@@ -15,7 +15,7 @@ namespace Model.Native
 
 open Metalean
 
-/-- Ten closed heads of `WellFounded.Nat.fix` over `(_ : Nat) ×' Nat` (`native.rs:1270-1283`). -/
+/-- Closed heads for `WellFounded.Nat.fix` on pairs of naturals. -/
 structure FixHeads {ζ : Sigs} (E : Env ζ) where
   build ::
   sigma : Expr ζ 0 0
@@ -23,6 +23,8 @@ structure FixHeads {ζ : Sigs} (E : Env ζ) where
   cases : Expr ζ 0 0
   go : Expr ζ 0 0
   eager : Expr ζ 0 0
+  natRec : Expr ζ 0 0
+  initial : Expr ζ 0 0
   descent : Expr ζ 0 0
   eq : Expr ζ 0 0
   decEqNat : Expr ζ 0 0
@@ -62,7 +64,6 @@ def eqApp {n : Nat} (α a b : Expr ζ 0 n) : Expr ζ 0 n := ap (w X.eq) ([α, a,
 def eqNat {n : Nat} (a b : Expr ζ 0 n) : Expr ζ 0 n := X.eqApp P.N a b
 def ifTrue {n : Nat} (t a b : Expr ζ 0 n) : Expr ζ 0 n :=
   L.cditeNat P (X.eqApp Bl.B t (Bl.BL true)) (ap₂ (w X.decEqBool) t (Bl.BL true)) a b
-def start {n : Nat} (m : Expr ζ 0 n) : Expr ζ 0 n := F.ltApp P m (X.eagerApp (P.S m))
 /-- `fun m n (R : recTy ⟨m, n⟩) => g ⟨m, n⟩ R` (`:1394-1405`). -/
 def stepLam {n : Nat} (g : Expr ζ 0 n) : Expr ζ 0 n :=
   .lam P.N (.lam P.N (.lam (X.recTy P F (X.pair P (.var (Fin.last n).castSucc) (.var (Fin.last (n + 1)))))
@@ -72,19 +73,22 @@ def stepLam {n : Nat} (g : Expr ζ 0 n) : Expr ζ 0 n :=
 def stepTy {n : Nat} : Expr ζ 0 n :=
   .forallE P.N (.forallE P.N
     (arrow (X.recTy P F (X.pair P (.var (Fin.last n).castSucc) (.var (Fin.last (n + 1))))) P.N))
-/-- `(m n : Nat) → m < eager (succ m) → Nat` (`:1418-1426`). -/
-def fuelTy {n : Nat} : Expr ζ 0 n :=
-  .forallE P.N (.forallE P.N (arrow (X.start P F (.var (Fin.last n).castSucc)) P.N))
-/-- `fun m n (_ : m < eager (succ m)) => op m n` (`:1428-1437`). -/
-def opLam {n : Nat} (op : Expr ζ 0 0) : Expr ζ 0 n :=
-  .lam P.N (.lam P.N (konst (X.start P F (.var (Fin.last n).castSucc))
-    (ap₂ (w op) (.var (Fin.last n).castSucc) (.var (Fin.last (n + 1))))))
-/-- `fun m n (π : m < eager (succ m)) => go g (eager (succ m)) ⟨m, n⟩ π` (`:1439-1452`). -/
-def goLam {n : Nat} (g : Expr ζ 0 n) : Expr ζ 0 n :=
-  .lam P.N (.lam P.N (.lam (X.start P F (.var (Fin.last n).castSucc))
-    (X.fixGo P g.wk.wk.wk (X.eagerApp (P.S (.var (Fin.last n).castSucc.castSucc)))
-      (X.pair P (.var (Fin.last n).castSucc.castSucc) (.var (Fin.last (n + 1)).castSucc))
-      (.var (Fin.last (n + 2))))))
+/-- The fallback uses the initial bound for the input to the zero branch. -/
+def fixBase {n : Nat} (g s : Expr ζ 0 n) : Expr ζ 0 n :=
+  X.fixGo P g (P.S (X.mu P s)) s (ap (w X.initial) ([X.sig P, X.measure P, s]))
+
+/-- The outer call accepts a decrease proof but recurses on fuel alone. -/
+def fixCall {n : Nat} (ih s : Expr ζ 0 n) : Expr ζ 0 n :=
+  .lam (X.sig P) (konst (F.ltApp P (X.mu P (.var (Fin.last n))) (X.mu P s.wk))
+    (.app ih.wk (.var (Fin.last n))))
+
+def fixLoop {n : Nat} (g fuel : Expr ζ 0 n) : Expr ζ 0 n :=
+  let ty := arrow (X.sig P) P.N
+  let base := Expr.lam (X.sig P) (X.fixBase P g.wk (.var (Fin.last n)))
+  let step := konst P.N (.lam ty (.lam (X.sig P)
+    (ap g.wk.wk ([.var (Fin.last (n + 1)),
+      X.fixCall P F (.var (Fin.last n).castSucc) (.var (Fin.last (n + 1)))]))))
+  ap (w X.natRec) ([konst P.N ty, base, step, fuel])
 
 /-- Step telescope `(G : funTy) (k : Nat) (s : sig) (hs : μ s < succ k)` (`:1455-1467`). -/
 abbrev fixTele : Ctx ζ 0 0 4 :=
@@ -153,10 +157,6 @@ abbrev stepCtx : Ctx ζ 0 0 3 :=
       X.ifTrue P Bl L (t.subst σ) (a.subst σ) (b.subst σ) := by
   simp [ifTrue]
 
-@[simp] theorem start_subst {k m : Nat} (e : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
-    (X.start P F e).subst σ = X.start P F (e.subst σ) := by
-  simp [start, Expr.subst_app]
-
 @[simp] theorem stepLam_subst {k m : Nat} (g : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
     (X.stepLam P F g).subst σ = X.stepLam P F (g.subst σ) := by
   simp [stepLam, Expr.subst_app, Expr.subst_lam, Expr.subst_var]
@@ -165,21 +165,21 @@ abbrev stepCtx : Ctx ζ 0 0 3 :=
     (X.stepTy P F).subst σ = X.stepTy P F := by
   simp [stepTy, Expr.subst_forallE, Expr.subst_var]
 
-@[simp] theorem fuelTy_subst {k m : Nat} (σ : Subst ζ 0 k m) :
-    (X.fuelTy P F).subst σ = X.fuelTy P F := by
-  simp [fuelTy, Expr.subst_forallE, Expr.subst_var]
+@[simp] theorem fixBase_subst {k m : Nat} (g s : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
+    (X.fixBase P g s).subst σ = X.fixBase P (g.subst σ) (s.subst σ) := by
+  simp [fixBase, Expr.subst_app]
 
-@[simp] theorem opLam_subst {k m : Nat} (op : Expr ζ 0 0) (σ : Subst ζ 0 k m) :
-    (X.opLam P F op).subst σ = X.opLam P F op := by
-  simp [opLam, Expr.subst_lam, Expr.subst_var]
+@[simp] theorem fixCall_subst {k m : Nat} (ih s : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
+    (X.fixCall P F ih s).subst σ = X.fixCall P F (ih.subst σ) (s.subst σ) := by
+  simp [fixCall, Expr.subst_lam, Expr.subst_var, Expr.subst_app]
 
-@[simp] theorem goLam_subst {k m : Nat} (g : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
-    (X.goLam P F g).subst σ = X.goLam P F (g.subst σ) := by
-  simp [goLam, Expr.subst_app, Expr.subst_lam, Expr.subst_var]
+@[simp] theorem fixLoop_subst {k m : Nat} (g fuel : Expr ζ 0 k) (σ : Subst ζ 0 k m) :
+    (X.fixLoop P F g fuel).subst σ = X.fixLoop P F (g.subst σ) (fuel.subst σ) := by
+  simp [fixLoop, Expr.subst_lam, Expr.subst_var]
 
 end FixHeads
 
-/-- `fix_schemas` (`native.rs:1470-1660`; all 22 schemas), parameterized by `S`. -/
+/-- `fix_schemas` (the fallback, outer loop, measure, logic and step equations), parameterized by `S`. -/
 structure FixSchS {ζ : Sigs} {E : Env ζ} (S : SchemaPred ζ) (P : Peano E) (Bl : Bools E)
     (L : LogicHeads E) (F : FuelHeads E) (X : FixHeads E) : Prop where
   -- `fix_recursion_schemas` (`:1470-1519`, 5 schemas)
@@ -221,17 +221,25 @@ structure FixSchS {ζ : Sigs} {E : Env ζ} (S : SchemaPred ζ) (P : Peano E) (Bl
   decEqBoolType : S (tele2 Bl.B Bl.B) (L.dec (X.eqApp Bl.B (v 0) (v 1)))
                     (ap₂ (w X.decEqBool) (v 0) (v 1)) (ap₂ (w X.decEqBool) (v 0) (v 1))
   trueType      : S tele0 Bl.bool Bl.tt Bl.tt
-  -- `fix_step_schemas` (`:1613-1660`, 4 schemas)
+  -- `fix_step_schemas` (2 schemas)
   stepBeta      : S (tele4 (X.funTy P F) P.N P.N (X.recTy P F (X.pair P (v 1) (v 2)))) P.N
                     (ap (X.stepLam P F (v 0)) ([v 1, v 2, v 3]))
                     (ap (v 0) ([X.pair P (v 1) (v 2), v 3]))
   stepCongr     : S (tele4 (X.stepTy P F) P.N P.N (X.recTy P F (X.pair P (v 1) (v 2)))) P.N
                     (ap (v 0) ([v 1, v 2, v 3])) (ap (v 0) ([v 1, v 2, v 3]))
-  goLamBeta     : S (tele4 (X.funTy P F) P.N P.N (X.start P F (v 1))) P.N
-                    (ap (X.goLam P F (v 0)) ([v 1, v 2, v 3]))
-                    (X.fixGo P (v 0) (X.eagerApp (P.S (v 1))) (X.pair P (v 1) (v 2)) (v 3))
-  fuelCongr     : S (tele4 (X.fuelTy P F) P.N P.N (X.start P F (v 1))) P.N
-                    (ap (v 0) ([v 1, v 2, v 3])) (ap (v 0) ([v 1, v 2, v 3]))
+  -- `fix_loop_schemas`
+  loopZero      : S (tele2 (X.funTy P F) (X.sig P)) P.N
+                    (.app (X.fixLoop P F (v 0) P.Z) (v 1)) (X.fixBase P (v 0) (v 1))
+  loopStep      : S (tele3 (X.funTy P F) P.N (X.sig P)) P.N
+                    (.app (X.fixLoop P F (v 0) (P.S (v 1))) (v 2))
+                    (ap (v 0) ([v 2, X.fixCall P F (X.fixLoop P F (v 0) (v 1)) (v 2)]))
+  callType      : S (tele3 (X.funTy P F) P.N (X.sig P)) (X.recTy P F (v 2))
+                    (X.fixCall P F (X.fixLoop P F (v 0) (v 1)) (v 2))
+                    (X.fixCall P F (X.fixLoop P F (v 0) (v 1)) (v 2))
+  callBeta      : S (tele5 (X.funTy P F) P.N (X.sig P) (X.sig P)
+                    (F.ltApp P (X.mu P (v 3)) (X.mu P (v 2)))) P.N
+                    (ap (X.fixCall P F (X.fixLoop P F (v 0) (v 1)) (v 2)) ([v 3, v 4]))
+                    (.app (X.fixLoop P F (v 0) (v 1)) (v 3))
 
 abbrev FixSch {ζ : Sigs} {E : Env ζ} := FixSchS (E := E) (Inst E)
 abbrev FixSchC {ζ : Sigs} {E : Env ζ} := FixSchS (E := E) (ClosedCheck E)
@@ -260,16 +268,17 @@ theorem FixSchS.map {ζ : Sigs} {E : Env ζ} {S₁ S₂ : SchemaPred ζ}
   trueType := f h.trueType
   stepBeta := f h.stepBeta
   stepCongr := f h.stepCongr
-  goLamBeta := f h.goLamBeta
-  fuelCongr := f h.fuelCongr
+  loopZero := f h.loopZero
+  loopStep := f h.loopStep
+  callType := f h.callType
+  callBeta := f h.callBeta
 
-/-- `unfolds_to_fix` (`native.rs:1671-1690`; all 4 schemas), parameterized by `S`. -/
+/-- `unfolds_to_fix` checks the operation on arbitrary arguments and its step functional. -/
 structure UnfoldSchS {ζ : Sigs} {E : Env ζ} (S : SchemaPred ζ) (P : Peano E) (F : FuelHeads E)
     (X : FixHeads E) (op g body : Expr ζ 0 0) : Prop where
   funType   : S tele0 (X.funTy P F) g g
-  unfold    : S tele0 (X.fuelTy P F) (X.opLam P F op) (X.goLam P F g)
-  opLamBeta : S (tele3 P.N P.N (X.start P F (v 0))) P.N
-                (ap (X.opLam P F op) ([v 0, v 1, v 2])) (ap₂ (w op) (v 0) (v 1))
+  unfold    : S (tele2 P.N P.N) P.N (ap₂ (w op) (v 0) (v 1))
+                (.app (X.fixLoop P F (w g) (X.eagerApp (P.S (v 0)))) (X.pair P (v 0) (v 1)))
   step      : S tele0 (X.stepTy P F) (X.stepLam P F g) body
 
 abbrev UnfoldSch {ζ : Sigs} {E : Env ζ} := UnfoldSchS (E := E) (Inst E)
@@ -281,7 +290,6 @@ theorem UnfoldSchS.map {ζ : Sigs} {E : Env ζ} {S₁ S₂ : SchemaPred ζ}
     (h : UnfoldSchS S₁ P F X op g body) : UnfoldSchS S₂ P F X op g body where
   funType := f h.funType
   unfold := f h.unfold
-  opLamBeta := f h.opLamBeta
   step := f h.step
 
 /-- Step-body contract for `WellFounded.Nat.fix` (`FA/NatFix.lean:358-365`). -/
@@ -448,9 +456,64 @@ theorem fix_eager_lit {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L :
   simp only [ite_true] at c2
   exact c1.trans c2
 
+/-- Transport the fuel of a typed loop application using its actual function type.
+The dependent result of the first application is converted before applying the pair. -/
+private theorem fuel_congr {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
+    {f k k' s T K : Expr ζ 0 0}
+    (h : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (.app f k) s : T)
+    (hk : E[(.nil : Ctx ζ 0 0 0)] ⊢ k ≡ k' : K) :
+    E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (.app f k) s ≡ .app (.app f k') s : T := by
+  obtain ⟨A, B, hfk, hs, hT⟩ := h.app_inv
+  obtain ⟨D, C, hf, hd, hAB⟩ := hfk.app_inv
+  have hk' := (Defeq.uniqTy hE .nil hk.left hd).conv hk
+  obtain ⟨_, hpi⟩ := hf.regular
+  obtain ⟨⟨_, hD⟩, ⟨_, hC⟩⟩ := hpi.forallE_inv
+  have hfn := hAB.symm.conv (Defeq.appDF hD hC hf hk' (hC.inst_congr hk'))
+  obtain ⟨_, hpi'⟩ := hfk.regular
+  obtain ⟨⟨_, hA⟩, ⟨_, hB⟩⟩ := hpi'.forallE_inv
+  exact hT.symm.conv (Defeq.appDF hA hB hfn hs (hB.inst_congr hs))
+
+/-- The arithmetic descent in `BodyEval` keeps every demanded call above zero fuel.
+The callback accepts a proof of decrease without using it to infer a numerical bound. -/
+theorem fix_loop_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
+    {F : FuelHeads E} {X : FixHeads E} {G body : Expr ζ 0 0} {f : Nat → Nat → Nat}
+    (hFix : FixSch P Bl L F X)
+    (hG : E[(.nil : Ctx ζ 0 0 0)] ⊢ G : X.funTy P F)
+    (hstep : E[(.nil : Ctx ζ 0 0 0)] ⊢ X.stepLam P F G ≡ body : X.stepTy P F)
+    (hbody : BodyEval P F X body f) :
+    ∀ k a b, a < k →
+      E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (X.fixLoop P F G (P.lit k))
+        (X.pair P (P.lit a) (P.lit b)) ≡ P.lit (f a b) : P.nat := by
+  intro k
+  induction k with
+  | zero => intro a _ ha; omega
+  | succ k ih =>
+    intro a b ha
+    let s := X.pair P (P.lit a) (P.lit b)
+    have hp : E[(.nil : Ctx ζ 0 0 0)] ⊢ s : X.sig P := by
+      simpa [s] using inst2 hFix.pairCongr (P.litTy a) (P.litTy b)
+    let R := X.fixCall P F (X.fixLoop P F G (P.lit k)) s
+    have hR : E[(.nil : Ctx ζ 0 0 0)] ⊢ R : X.recTy P F s := by
+      simpa [R] using inst3 hFix.callType hG (P.litTy k) hp
+    have c1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ .app (X.fixLoop P F G (P.lit (k + 1))) s ≡
+        ap G ([s, R]) : P.nat := by
+      simpa [R, Peano.lit, numeral, Expr.subst_app] using inst3 hFix.loopStep hG (P.litTy k) hp
+    have c2 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap (X.stepLam P F G) ([P.lit a, P.lit b, R]) ≡
+        ap G ([X.pair P (P.lit a) (P.lit b), R]) : P.nat := by
+      simpa using inst4 hFix.stepBeta hG (P.litTy a) (P.litTy b) (by simpa [s] using hR)
+    have c3 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap (X.stepLam P F G) ([P.lit a, P.lit b, R]) ≡
+        ap body ([P.lit a, P.lit b, R]) : P.nat := by
+      simpa using inst4 hFix.stepCongr hstep (P.litTy a) (P.litTy b) (by simpa [s] using hR)
+    refine c1.trans (c2.symm.trans (c3.trans (hbody a b R hR ?_)))
+    intro y hy a' b' hlt heq hpr
+    have next : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap R ([y, hy]) ≡
+        .app (X.fixLoop P F G (P.lit k)) (X.pair P (P.lit a') (P.lit b')) : P.nat := by
+      simpa [R, Expr.subst_app] using inst5 hFix.callBeta hG (P.litTy k) hp heq hpr
+    exact next.trans (ih a' b' (by omega))
+
 theorem fix_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : LogicHeads E}
     {F : FuelHeads E} {X : FixHeads E} {op G body : Expr ζ 0 0} {f : Nat → Nat → Nat}
-    (hFuel : FuelSch P F) (hFix : FixSch P Bl L F X)
+    (hE : EnvWF E) (hFix : FixSch P Bl L F X)
     (hdb : ∀ u v, Reduces P L (X.eqApp Bl.bool (Bl.lit u) (Bl.lit v))
       (ap₂ X.decEqBool (Bl.lit u) (Bl.lit v)) (u == v))
     (hbeq : BoolEq P Bl X.beq (· == ·))
@@ -461,48 +524,10 @@ theorem fix_eval {ζ : Sigs} {E : Env ζ} {P : Peano E} {Bl : Bools E} {L : Logi
   have hG : E[(.nil : Ctx ζ 0 0 0)] ⊢ G : X.funTy P F := inst0 hUnf.funType
   have hs : E[(.nil : Ctx ζ 0 0 0)] ⊢ X.eagerApp (P.lit (a + 1)) ≡ P.lit (a + 1) : P.nat :=
     fix_eager_lit hFix hdb hbeq (a + 1)
-  have hπ0 : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltSuccApp (P.lit a) :
-      F.ltApp P (P.lit a) (P.lit (a + 1)) := by
-    simpa [FuelHeads.ltApp, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using
-      inst1 hFuel.ltSuccSelfType (P.litTy a)
-  have hlt1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltApp P (P.lit a) (P.lit (a + 1)) ≡
-      X.start P F (P.lit a) : prop := by
-    simpa [FixHeads.start, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using
-      inst2 hFuel.ltCongr (P.litTy a) hs.symm
-  have hπ : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltSuccApp (P.lit a) : X.start P F (P.lit a) :=
-    Defeq.defeqDF hlt1 hπ0
-  have hp : E[(.nil : Ctx ζ 0 0 0)] ⊢ X.pair P (P.lit a) (P.lit b) : X.sig P := by
-    simpa using inst2 hFix.pairCongr (P.litTy a) (P.litTy b)
-  have c1 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap (X.opLam P F op) ([P.lit a, P.lit b, F.ltSuccApp (P.lit a)]) ≡
-      ap₂ op (P.lit a) (P.lit b) : P.nat := by
-    simpa using inst3 hUnf.opLamBeta (P.litTy a) (P.litTy b) (by simpa using hπ)
-  have c2 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap (X.opLam P F op) ([P.lit a, P.lit b, F.ltSuccApp (P.lit a)]) ≡
-      ap (X.goLam P F G) ([P.lit a, P.lit b, F.ltSuccApp (P.lit a)]) : P.nat := by
-    simpa using inst4 hFix.fuelCongr (inst0 hUnf.unfold) (P.litTy a) (P.litTy b)
-      (by simpa using hπ)
-  have c3 : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap (X.goLam P F G) ([P.lit a, P.lit b, F.ltSuccApp (P.lit a)]) ≡
-      X.fixGo P G (X.eagerApp (P.lit (a + 1))) (X.pair P (P.lit a) (P.lit b)) (F.ltSuccApp (P.lit a)) :
-      P.nat := by
-    have h := inst4 hFix.goLamBeta hG (P.litTy a) (P.litTy b) (by simpa using hπ)
-    simpa [Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
-  have hm : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      F.ltApp P (X.mu P (X.pair P (P.lit a) (P.lit b))) (X.eagerApp (P.lit (a + 1))) ≡
-      X.start P F (P.lit a) : prop := by
-    have h := inst3 hFix.ltMeasure (P.litTy a) (P.litTy b) hs.left
-    simpa [FixHeads.start, Peano.lit, numeral, Expr.subst_app, Expr.subst_lam, Expr.subst_forallE, Expr.subst_var] using h
-  have hπ' : E[(.nil : Ctx ζ 0 0 0)] ⊢ F.ltSuccApp (P.lit a) :
-      F.ltApp P (X.mu P (X.pair P (P.lit a) (P.lit b))) (X.eagerApp (P.lit (a + 1))) :=
-    Defeq.defeqDF hm.symm hπ
-  have c4 : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      X.fixGo P G (X.eagerApp (P.lit (a + 1))) (X.pair P (P.lit a) (P.lit b)) (F.ltSuccApp (P.lit a)) ≡
-      X.fixGo P G (P.lit (a + 1)) (X.pair P (P.lit a) (P.lit b)) (F.ltSuccApp (P.lit a)) : P.nat := by
-    simpa using inst4 hFix.goCongr hG hs hp (by simpa using hπ')
-  have hlt2 : E[(.nil : Ctx ζ 0 0 0)] ⊢
-      F.ltApp P (X.mu P (X.pair P (P.lit a) (P.lit b))) (X.eagerApp (P.lit (a + 1))) ≡
-      F.ltApp P (X.mu P (X.pair P (P.lit a) (P.lit b))) (P.lit (a + 1)) : prop := by
-    simpa using inst2 hFix.ltCongr hp hs
-  have c5 := fix_go_eval hFix hG (inst0 hUnf.step) hbody (a + 1) a b
-    (F.ltSuccApp (P.lit a)) (Nat.lt_succ_self a) (Defeq.defeqDF hlt2 hπ')
-  exact c1.symm.trans (c2.trans (c3.trans (c4.trans c5)))
+  have unfoldOp : E[(.nil : Ctx ζ 0 0 0)] ⊢ ap₂ op (P.lit a) (P.lit b) ≡
+      .app (X.fixLoop P F G (X.eagerApp (P.lit (a + 1)))) (X.pair P (P.lit a) (P.lit b)) : P.nat := by
+    simpa [Peano.lit, numeral, Expr.subst_app] using inst2 hUnf.unfold (P.litTy a) (P.litTy b)
+  have loop := fix_loop_eval hFix hG (inst0 hUnf.step) hbody (a + 1) a b (Nat.lt_succ_self a)
+  exact unfoldOp.trans ((fuel_congr hE unfoldOp.right hs).trans loop)
 
 end Model.Native

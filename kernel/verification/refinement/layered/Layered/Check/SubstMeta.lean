@@ -12,7 +12,7 @@ namespace Layered.Check
 
 local notation "SI" => scope_backend.Storage.Insts.Leap_kernelScope_storeStore
 
-private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm) :
+private noncomputable def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm) :
     ScopeStoreContract SI :=
   let C := storeContract L args
   { C with
@@ -20,6 +20,7 @@ private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args 
     ext_refl := fun s => ⟨C.ext_refl s, .refl _⟩
     ext_trans := fun ab bc => ⟨C.ext_trans ab.1 bc.1, ab.2.trans bc.2⟩
     denotes_mono := fun ab => C.denotes_mono ab.1
+    cells_mono := fun ab => C.cells_mono ab.1
     args_mono := fun ab => C.args_mono ab.1
     intern_spec := by
       intro a sh o b inv call prov
@@ -35,8 +36,8 @@ private def growthStoreContract (L : verified_arena.Arena level_ast.Univ) (args 
       cases Result.ok_injective call
       exact ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _, rfl⟩
     saveSubst_spec := by
-      intro a e v d r b te tv inv he hv hr call
-      obtain ⟨inv', ext⟩ := C.saveSubst_spec inv he hv hr call
+      intro a e v d r b te tv inv he hv hr trace call
+      obtain ⟨inv', ext⟩ := C.saveSubst_spec inv he hv hr trace call
       refine ⟨inv', ext, ?_⟩
       change scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_subst a e v d r = Result.ok b at call
       unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_subst at call

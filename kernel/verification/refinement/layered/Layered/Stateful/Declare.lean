@@ -385,7 +385,7 @@ private theorem redeclBody {s : parse.Input}
     (hi : EqualInv s.t eq) (den : DenotesTerm s old tm)
     (run : declaration.identical.Equal.expr eq s.t v old = .ok (true, eq')) : DenotesTerm s v tm := by
   obtain ⟨inv, _, _, pair⟩ := equal_expr_sound hp.terms.store.terms.store hi run
-  exact inv.denotesTerm den _ pair
+  exact inv.denotesTerm hp den _ pair
 
 private def redeclSig (r : Model.Row) : Model.Signature := ⟨r.name, r.params, r.type⟩
 
@@ -700,11 +700,11 @@ theorem denotes_mentions_reach {s : parse.Input} {root : U32} {tm : Model.Term}
     simp only [Model.Term.mentions, List.mem_singleton] at member
     subst nm
     exact ⟨_, named, .here cell (by simp [nodeConsts])⟩
-  | app cell _ _ ihL ihR | lam cell _ _ ihL ihR | pi cell _ _ ihL ihR =>
+  | app cell _ _ ihL ihR | lam cell _ _ _ _ ihL ihR | pi cell _ _ _ _ ihL ihR =>
     rcases List.mem_append.mp member with left | right
     · exact below cell (by simp [nodeChildren]) (ihL left)
     · exact below cell (by simp [nodeChildren]) (ihR right)
-  | letE cell _ _ _ ihT ihV ihB =>
+  | letE cell _ _ _ _ ihT ihV ihB =>
     simp only [Model.Term.mentions, List.mem_append] at member
     rcases member with (left | mid) | right
     · exact below cell (by simp [nodeChildren]) (ihT left)
@@ -743,13 +743,13 @@ theorem denotesTerm_hasNat_nodeBelow {s : parse.Input} {e : U32} {tm : Model.Ter
       exact ⟨u, k, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
     · obtain ⟨u, k, hnb, hu⟩ := iha h2
       exact ⟨u, k, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | lam hc hf ha ihf iha | pi hc hf ha ihf iha =>
+  | lam hc _ _ hf ha ihf iha | pi hc _ _ hf ha ihf iha =>
     rcases hnat with h1 | h2
     · obtain ⟨u, k, hnb, hu⟩ := ihf h1
       exact ⟨u, k, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
     · obtain ⟨u, k, hnb, hu⟩ := iha h2
       exact ⟨u, k, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | letE hc ht hv hb iht ihv ihb =>
+  | letE hc _ ht hv hb iht ihv ihb =>
     rcases hnat with h1 | h2 | h3
     · obtain ⟨u, k, hnb, hu⟩ := iht h1
       exact ⟨u, k, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
@@ -773,13 +773,13 @@ theorem denotesTerm_hasStr_nodeBelow {s : parse.Input} {e : U32} {tm : Model.Ter
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
     · obtain ⟨u, x, hnb, hu⟩ := iha h2
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | lam hc hf ha ihf iha | pi hc hf ha ihf iha =>
+  | lam hc _ _ hf ha ihf iha | pi hc _ _ hf ha ihf iha =>
     rcases hstr with h1 | h2
     · obtain ⟨u, x, hnb, hu⟩ := ihf h1
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
     · obtain ⟨u, x, hnb, hu⟩ := iha h2
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | letE hc ht hv hb iht ihv ihb =>
+  | letE hc _ ht hv hb iht ihv ihb =>
     rcases hstr with h1 | h2 | h3
     · obtain ⟨u, x, hnb, hu⟩ := iht h1
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
@@ -803,13 +803,13 @@ theorem denotesTerm_hasByteArray_nodeBelow {s : parse.Input} {e : U32} {tm : Mod
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
     · obtain ⟨u, x, hnb, hu⟩ := iha h2
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | lam hc hf ha ihf iha | pi hc hf ha ihf iha =>
+  | lam hc _ _ hf ha ihf iha | pi hc _ _ hf ha ihf iha =>
     rcases hbytes with h1 | h2
     · obtain ⟨u, x, hnb, hu⟩ := ihf h1
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
     · obtain ⟨u, x, hnb, hu⟩ := iha h2
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
-  | letE hc ht hv hb iht ihv ihb =>
+  | letE hc _ ht hv hb iht ihv ihb =>
     rcases hbytes with h1 | h2 | h3
     · obtain ⟨u, x, hnb, hu⟩ := iht h1
       exact ⟨u, x, nodeBelow_cons hc (by simp [nodeChildren]) hnb, hu⟩
@@ -2232,9 +2232,9 @@ theorem immediate_install_model {s : parse.Input} {raw : env.Decl} {value : Opti
     cases flagged
     · exact immediate.elim
     · obtain ⟨sigDen, nodup, kind, u, p, id, rfl, rfl⟩ := den
-      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«axiom», true, false⟩
+      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«axiom», true, false, .leaf⟩
       have den : DenotesRow s (immediateRow raw none false) row := by
-        exact ⟨sigDen.1, sigDen.2.1, sigDen.2.2, by simp [immediateRow, row, kind, DenotesKind], u, p⟩
+        exact ⟨⟨sigDen.1, sigDen.2.1, sigDen.2.2, by simp [immediateRow, row, kind, DenotesKind], u, p⟩, rfl⟩
       refine ⟨id, .inl u, rfl, ?_, ?_, ?_, row, den, ?_, ?_, ?_⟩
       · rw [kind]; trivial
       · intro _ _ contradiction; rw [kind] at contradiction; cases contradiction
@@ -2254,11 +2254,11 @@ theorem immediate_install_model {s : parse.Input} {raw : env.Decl} {value : Opti
     cases safety
     · exact immediate.elim
     all_goals
-      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .definition v h, raw.unsafe_, raw.«partial»⟩
+      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .definition v h, raw.unsafe_, raw.«partial», .leaf⟩
       have flags : raw.unsafe_ = true ∨ raw.«partial» = true := by
         first | exact .inl u | exact .inr p
       have den : DenotesRow s (immediateRow raw (some root) false) row := by
-        exact ⟨sigDen.1, sigDen.2.1, sigDen.2.2, by simpa [immediateRow, row, kind, DenotesKind] using And.intro body hints, rfl, rfl⟩
+        exact ⟨⟨sigDen.1, sigDen.2.1, sigDen.2.2, by simpa [immediateRow, row, kind, DenotesKind] using And.intro body hints, rfl, rfl⟩, rfl⟩
       refine ⟨id, flags, rfl, ?_, ?_, ?_, row, den, ?_, ?_, ?_⟩
       · rw [kind]; trivial
       · intro v0 hints0 eq
@@ -2290,9 +2290,9 @@ theorem immediate_install_model {s : parse.Input} {raw : env.Decl} {value : Opti
     cases flagged
     · exact immediate.elim
     · obtain ⟨root, sigDen, nodup, body, kind, u, p, id, rfl, rfl⟩ := den
-      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«opaque», true, false⟩
+      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«opaque», true, false, .leaf⟩
       have den : DenotesRow s (immediateRow raw (some root) false) row := by
-        exact ⟨sigDen.1, sigDen.2.1, sigDen.2.2, by simp [immediateRow, row, kind, DenotesKind], u, p⟩
+        exact ⟨⟨sigDen.1, sigDen.2.1, sigDen.2.2, by simp [immediateRow, row, kind, DenotesKind], u, p⟩, rfl⟩
       refine ⟨id, .inl u, rfl, ?_, ?_, ?_, row, den, ?_, ?_, ?_⟩
       · rw [kind]; trivial
       · intro _ _ contradiction; rw [kind] at contradiction; cases contradiction
@@ -3022,10 +3022,10 @@ theorem deferred_model_row {s : parse.Input} {raw : env.Decl} {value : Option U3
   | «axiom» sig flagged =>
     cases flagged
     · obtain ⟨ds, nd, kind, u, p, id, rfl, _⟩ := den
-      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«axiom», false, false⟩
+      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«axiom», false, false, .leaf⟩
       refine ⟨row, ?_, ?_, ?_⟩
       · intro o
-        exact ⟨ds.1, ds.2.1, ds.2.2, by simp [row, kind, DenotesKind], u, p⟩
+        exact ⟨⟨ds.1, ds.2.1, ds.2.2, by simp [row, kind, DenotesKind], u, p⟩, rfl⟩
       · intro before fresh reserved
         exact ⟨install_params_nodup keys ds nd, fresh, reserved, rfl⟩
       · intro o atId before sp n d hit
@@ -3041,10 +3041,10 @@ theorem deferred_model_row {s : parse.Input} {raw : env.Decl} {value : Option U3
   | definition sig v h sf =>
     cases sf
     · obtain ⟨root, hints, ds, nd, body, hHints, kind, u, p, id, rfl, _⟩ := den
-      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .definition v h, false, false⟩
+      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .definition v h, false, false, .leaf⟩
       refine ⟨row, ?_, ?_, ?_⟩
       · intro o
-        exact ⟨ds.1, ds.2.1, ds.2.2, by simpa [row, kind, DenotesKind] using And.intro body hHints, u, p⟩
+        exact ⟨⟨ds.1, ds.2.1, ds.2.2, by simpa [row, kind, DenotesKind] using And.intro body hHints, u, p⟩, rfl⟩
       · intro before fresh reserved
         exact ⟨install_params_nodup keys ds nd, fresh, reserved, rfl⟩
       · intro o atId before sp n d hit
@@ -3059,10 +3059,10 @@ theorem deferred_model_row {s : parse.Input} {raw : env.Decl} {value : Option U3
     all_goals exact (deferred trivial).elim
   | «theorem» sig v =>
     obtain ⟨root, ds, nd, body, kind, u, p, id, rfl, rfl⟩ := den
-    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«opaque», false, false⟩
+    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«opaque», false, false, .leaf⟩
     refine ⟨row, ?_, ?_, ?_⟩
     · intro o
-      exact ⟨ds.1, ds.2.1, ds.2.2, by simp [row, kind, DenotesKind], u, p⟩
+      exact ⟨⟨ds.1, ds.2.1, ds.2.2, by simp [row, kind, DenotesKind], u, p⟩, rfl⟩
     · intro before fresh reserved
       exact ⟨install_params_nodup keys ds nd, fresh, reserved, rfl⟩
     · intro o atId before sp n d hit
@@ -3084,10 +3084,10 @@ theorem deferred_model_row {s : parse.Input} {raw : env.Decl} {value : Option U3
   | «opaque» sig v flagged =>
     cases flagged
     · obtain ⟨root, ds, nd, body, kind, u, p, id, rfl, rfl⟩ := den
-      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«opaque», false, false⟩
+      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .«opaque», false, false, .leaf⟩
       refine ⟨row, ?_, ?_, ?_⟩
       · intro o
-        exact ⟨ds.1, ds.2.1, ds.2.2, by simp [row, kind, DenotesKind], u, p⟩
+        exact ⟨⟨ds.1, ds.2.1, ds.2.2, by simp [row, kind, DenotesKind], u, p⟩, rfl⟩
       · intro before fresh reserved
         exact ⟨install_params_nodup keys ds nd, fresh, reserved, rfl⟩
       · intro o atId before sp n d hit
@@ -3838,34 +3838,51 @@ private theorem expected_quot_sound_raw {ck ck' : check.Checker} {u out : U32}
     (grown_resolution g _).symm ▸ qRes, (grown_resolution g _).symm ▸ mkRes,
     (grown_resolution g _).symm ▸ eqRes, ueq ▸ hExtW _ _ atOne, ueq ▸ atW, read⟩
 
+/-- A raw reserved schema determines the model term of any denoting input.
+The raw comparison erases binder annotations, so their validity comes from
+the input denotation. -/
 abbrev ReservedReads (s : parse.Input) (raw : RawTerm) (tm : Model.Term) : Prop :=
-  ∀ e, RawTermDenotes (termCell s.t.scope) e raw → DenotesTerm s e tm
+  ∀ e, RawTermDenotes (termCell s.t.scope) e raw → ∀ {actual}, DenotesTerm s e actual → actual = tm
 
 theorem reserved_bound {s : parse.Input} {i : Nat} :
     ReservedReads s (.bound i) (.bound i) := by
   intro e h
-  cases h with | bound read => exact .bound read
+  cases h with | bound read => exact fun den => DenotesTerm.functional den (.bound read)
 
 theorem reserved_sort {s : parse.Input} {u : U32} {v : Model.ULevel} (h : DenotesLevel s u v) :
     ReservedReads s (.sort u) (.sort v) := by
   intro e r
-  cases r with | sort read => exact .sort read h
+  cases r with | sort read => exact fun den => DenotesTerm.functional den (.sort read h)
 
 theorem reserved_const {s : parse.Input} {u : U32} {nm : Model.Name} {raw : List U32} {lev : List Model.ULevel}
     (n : DenotesName s u nm) (levels : List.Forall₂ (DenotesLevel s) raw lev) :
     ReservedReads s (.const u raw) (.const nm lev) := by
   intro e r
-  cases r with | const read => exact .const read n levels
+  cases r with | const read => exact fun den => DenotesTerm.functional den (.const read n levels)
 
 theorem reserved_pi {s : parse.Input} {a b : RawTerm} {x y : Model.Term}
     (ha : ReservedReads s a x) (hb : ReservedReads s b y) : ReservedReads s (.pi a b) (.pi x y) := by
-  intro e r
-  cases r with | pi read da db => exact .pi read (ha _ da) (hb _ db)
+  intro e r actual den
+  cases r with
+  | pi read da db =>
+    cases den with
+    | pi hc _ _ dx dy =>
+      rw [read] at hc
+      cases hc
+      rw [ha _ da dx, hb _ db dy]
+    | _ => simp_all only [reduceCtorEq, Option.some.injEq]
 
 theorem reserved_app {s : parse.Input} {a b : RawTerm} {x y : Model.Term}
     (ha : ReservedReads s a x) (hb : ReservedReads s b y) : ReservedReads s (.app a b) (.app x y) := by
-  intro e r
-  cases r with | app read da db => exact .app read (ha _ da) (hb _ db)
+  intro e r actual den
+  cases r with
+  | app read da db =>
+    cases den with
+    | app hc dx dy =>
+      rw [read] at hc
+      cases hc
+      rw [ha _ da dx, hb _ db dy]
+    | _ => simp_all only [reduceCtorEq, Option.some.injEq]
 
 theorem reserved_terms_extend {s : parse.Input} {t : term.Terms}
     (pre : TermsPhysOK s.t) (post : TermsPrivExt s.t t) : ArenasExtend s { s with t := t } := by
@@ -3893,8 +3910,7 @@ theorem reserved_type_eq {s : parse.Input} {t : term.Terms} {ty expected : U32}
   obtain ⟨actual, reads, _⟩ := closed
   unfold term.Terms.same_structure at same
   have matched := same_true _ post.1.terms.store _ _ _ same rfl _ _ (reads.mono post.nodesExt.cells) read
-  exact DenotesTerm.functional (denotes.mono (reserved_terms_extend pre post))
-    (decode _ (matched ▸ reads.mono post.nodesExt.cells))
+  exact decode _ (matched ▸ reads.mono post.nodesExt.cells) (denotes.mono (reserved_terms_extend pre post))
 
 private theorem reserved_quot_is_quot {t t' : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {d : env.Decl} {text : Str}
@@ -5073,7 +5089,7 @@ private abbrev DeclareVerdict := core.result.Result Unit (error_ast.Error error.
 def MutualRow (s : parse.Input) (u p : Bool) (m : declaration.MutualDefinition)
     (q : env.Decl × U32) (defn : Model.MutualDef) : Prop :=
   DenotesMutualDef s m defn ∧
-  DenotesRow s q.1 ⟨defn.sig.name, defn.sig.params, defn.sig.type, .definition defn.value defn.hints, u, p⟩ ∧
+  DenotesRow s q.1 ⟨defn.sig.name, defn.sig.params, defn.sig.type, .definition defn.value defn.hints, u, p, .leaf⟩ ∧
   q.1.kind = .Definition q.2 m.hints ∧
   q.1.unsafe_ = u ∧ q.1.«partial» = p ∧ q.1.identity = none ∧ q.1.params.val.Nodup
 
@@ -5124,9 +5140,9 @@ private theorem mutual_build_loop {s : parse.Input}
         obtain ⟨sig, rawSig, denSig, params, kind, uEq, pEq, ident⟩ := into_decl_denotes_of_arenas arenas buildRow
         obtain ⟨value, read⟩ := valid_expr_denotes_of_arenas arenas checkValue
         let definition : Model.MutualDef := ⟨sig, value, hintsOfRaw m.hints⟩
-        let denRow : Model.Row := ⟨sig.name, sig.params, sig.type, .definition value (hintsOfRaw m.hints), u, p⟩
-        have readRow : DenotesRow s row denRow := ⟨denSig.1, denSig.2.1, denSig.2.2,
-          by simp only [denRow, kind, DenotesKind]; exact ⟨read, trivial⟩, uEq, pEq⟩
+        let denRow : Model.Row := ⟨sig.name, sig.params, sig.type, .definition value (hintsOfRaw m.hints), u, p, .leaf⟩
+        have readRow : DenotesRow s row denRow := ⟨⟨denSig.1, denSig.2.1, denSig.2.2,
+          by simp only [denRow, kind, DenotesKind]; exact ⟨read, trivial⟩, uEq, pEq⟩, rfl⟩
         refine ⟨built, (row, m.value) :: more, definition :: defs, ?_, ?_, by simp [sizes], run⟩
         · rw [grown, vec_push_eq push]; simp
         · rw [rest]
@@ -5512,7 +5528,7 @@ private theorem mutual_fail_of_partial {base s : parse.Input} {k : Model.K} {g g
       depUndo, outermost, depUndoDesc, outermostUndo, constant, before⟩
 
 private def mutualModelRow (u p : Bool) (value : Model.MutualDef) : Model.Row :=
-  ⟨value.sig.name, value.sig.params, value.sig.type, .definition value.value value.hints, u, p⟩
+  ⟨value.sig.name, value.sig.params, value.sig.type, .definition value.value value.hints, u, p, .leaf⟩
 
 def mutualSingleton (sf : Model.Safety) (u p : Bool) (value : Model.MutualDef) : Model.Entry :=
   ⟨.definition value.sig value.value value.hints sf, [mutualModelRow u p value], true, []⟩
@@ -6518,9 +6534,9 @@ private theorem denotesTerm_of_ext {s : parse.Input} {t₀ t₁ : term.Terms}
   | sort he hl => exact .sort (hc _ _ he) (denotesLevel_of_ext hlv hl)
   | const he hn hls => exact .const (hc _ _ he) hn (hls.imp fun _ _ x => denotesLevel_of_ext hlv x)
   | app he _ _ ihf iha => exact .app (hc _ _ he) ihf iha
-  | lam he _ _ iht ihb => exact .lam (hc _ _ he) iht ihb
-  | pi he _ _ iht ihb => exact .pi (hc _ _ he) iht ihb
-  | letE he _ _ _ iht ihv ihb => exact .letE (hc _ _ he) iht ihv ihb
+  | lam he hn info _ _ iht ihb => exact .lam (hc _ _ he) hn info iht ihb
+  | pi he hn info _ _ iht ihb => exact .pi (hc _ _ he) hn info iht ihb
+  | letE he hn _ _ _ iht ihv ihb => exact .letE (hc _ _ he) hn iht ihv ihb
   | proj he hn _ iha => exact .proj (hc _ _ he) hn iha
   | natLit he => exact .natLit (hc _ _ he)
   | strLit he => exact .strLit (hc _ _ he)
@@ -6562,7 +6578,7 @@ private theorem quotient_type_meaning {s : parse.Input} {ck ck' : check.Checker}
   all_goals
     rw [which] at same
     rw [same] at read6
-    exact DenotesTerm.functional hdTy6 (decode _ read6)
+    exact decode _ read6 hdTy6
 
 theorem quotientNameBound {s : parse.Input} {n : U32} {nm : Model.Name}
     (keys : NameKeysOK s.env) (den : DenotesName s n nm) : n.val < arenaLen s.env.names := by
@@ -6729,11 +6745,10 @@ theorem quotient_check_eq_sim {s : parse.Input} {rows : U32 → Option env.Decl}
   obtain ⟨post, pref, env, _, sem⟩ := quotientEqPhysical hp eqBound hctorH.1.1 euBound infoRead ctorRead hcall
   refine ⟨post, pref, env, fun success => ?_⟩
   obtain ⟨sameInfo, sameCtor⟩ := sem success
-  refine ⟨DenotesTerm.functional hinfoTy (quotientEqTypeRead heu zero _ (sameInfo ▸ infoRead)), ?_⟩
+  refine ⟨quotientEqTypeRead heu zero _ (sameInfo ▸ infoRead) hinfoTy, ?_⟩
   intro p params levelCell
   have h := sameCtor p params levelCell
-  exact DenotesTerm.functional hctorTy (quotientEqReflRead heu (show DenotesName here eq eqNm from heq) _
-    (h ▸ ctorRead))
+  exact quotientEqReflRead heu (show DenotesName here eq eqNm from heq) _ (h ▸ ctorRead) hctorTy
 
 /-- Quotient helper 2 (`quotient.check_quotient_type`, `quotient.rs:287-340`): builds the canonical
 schema type for `kind ∈ {"type", "ctor", "lift", "ind"}` over `(quot, mk, eq, u, v)` and checks
@@ -7849,7 +7864,7 @@ theorem quotient_rows_checks {before : List Model.Entry} {sig : Model.Signature}
     Model.Checks sp before (.quotient sig qk) rows := by
   obtain ⟨fam, mk, eqName, arity, nodup, _, _, canonEq, _, _, parent, constructorRow, schema, rfl⟩ := layout
   intro _ P ν hosts _
-  let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩
+  let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩
   let seed := (Model.Decl.quotient sig qk).mentions ++ sp ++ ([row] : List Model.Row).flatMap Model.Row.refs
   have refs : ∀ n, n = fam ∨ n = eqName → n ∈ seed := by
     rintro n (rfl | rfl) <;> exact List.mem_append_right _ (by simp [row, Model.Row.refs, Model.Kind.refs])
@@ -8061,7 +8076,7 @@ private theorem quotientBuiltinDenotes {s : parse.Input} {key : U32}
 private def quotTermNoLit : Model.Term → Prop
   | .natLit _ | .strLit _ | .byteArrayLit _ => False
   | .app f a | .lam f a | .pi f a => quotTermNoLit f ∧ quotTermNoLit a
-  | .letE t v b => quotTermNoLit t ∧ quotTermNoLit v ∧ quotTermNoLit b
+  | .letE t v b _ => quotTermNoLit t ∧ quotTermNoLit v ∧ quotTermNoLit b
   | .proj _ _ a => quotTermNoLit a
   | _ => True
 
@@ -8252,19 +8267,19 @@ private theorem quotient_subterm {checked : parse.Input} : ∀ (tm : Model.Term)
       rcases hch with rfl | rfl
       · exact ⟨_, hf, fun n hn => hm n (by simp [Model.Term.mentions, hn]), fun h => (hnl h).1⟩
       · exact ⟨_, ha, fun n hn => hm n (by simp [Model.Term.mentions, hn]), fun h => (hnl h).2⟩
-    | lam hx hf ha =>
+    | lam hx _ _ hf ha =>
       rw [hcell] at hx; cases hx
       simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
       rcases hch with rfl | rfl
       · exact ⟨_, hf, fun n hn => hm n (by simp [Model.Term.mentions, hn]), fun h => (hnl h).1⟩
       · exact ⟨_, ha, fun n hn => hm n (by simp [Model.Term.mentions, hn]), fun h => (hnl h).2⟩
-    | pi hx hf ha =>
+    | pi hx _ _ hf ha =>
       rw [hcell] at hx; cases hx
       simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
       rcases hch with rfl | rfl
       · exact ⟨_, hf, fun n hn => hm n (by simp [Model.Term.mentions, hn]), fun h => (hnl h).1⟩
       · exact ⟨_, ha, fun n hn => hm n (by simp [Model.Term.mentions, hn]), fun h => (hnl h).2⟩
-    | letE hx ht hv hb' =>
+    | letE hx _ ht hv hb' =>
       rw [hcell] at hx; cases hx
       simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
       rcases hch with rfl | rfl | rfl
@@ -8716,7 +8731,7 @@ theorem quotient_declare_sim {s s' : parse.Input} {k : Model.K} {g : RepGhost} {
         exact strToUTF8_inj hkind tagStrings.2.2.2
       obtain ⟨raw, present, kind, safe, total⟩ := existsMk (.inr tag)
       exact logicalQuot present kind rfl ⟨safe, total⟩ (denMk.mono growEq)
-    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient qk `Quot `Eq, false, false⟩
+    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient qk `Quot `Eq, false, false, .leaf⟩
     let entry : Model.Entry := ⟨.quotient sig qk, [row], true, Model.spelledNames⟩
     have denSigChecked := hsig.mono growth
     have code : ∀ q, rawRow.kind = .Quot q → quotKindOfStr? q = some qk := by
@@ -8725,7 +8740,7 @@ theorem quotient_declare_sim {s s' : parse.Input} {k : Model.K} {g : RepGhost} {
       cases kind
       cases qk <;> rfl
     have rowDen : DenotesRow checked rawRow row := by
-      refine ⟨denSigChecked.1, denSigChecked.2.1, denSigChecked.2.2, ?_, hrowSafe.1, hrowSafe.2⟩
+      refine ⟨⟨denSigChecked.1, denSigChecked.2.1, denSigChecked.2.2, ?_, hrowSafe.1, hrowSafe.2⟩, rfl⟩
       rw [hrowKind]
       exact code _ hrowKind
     have noBlock : ¬ (isInductiveKind rawRow.kind ∨ isConstructorKind rawRow.kind) := by

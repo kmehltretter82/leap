@@ -205,7 +205,7 @@ def Form.inputNames (W : World) (Δ : Ctx) (f : Form) (c : Std.U32) : Prop :=
   | .dom v _ => CValNames W.node v c
   | .constType n _ _ => c = n
   | .headTy _ h _ => CHeadNames W.node h c
-  | .infer _ σ e _ => CEnvNames W.node σ c ∨ CTermNames W.node e c
+  | .checkTail σ e | .infer _ σ e _ => CEnvNames W.node σ c ∨ CTermNames W.node e c
   | .vtype _ v _ => CValNames W.node v c
   | .inst p a _ => CValNames W.node p c ∨ CValNames W.node a c
   | .spine _ k T args _ =>
@@ -255,7 +255,7 @@ def Form.outputNames (W : World) (f : Form) (c : Std.U32) : Prop :=
   | .asNat .. | .iotaCheck .. | .quotCheck ..
   | .sameFamily .. | .convArgs .. | .conv .. | .cong .. | .congBody ..
   | .congArgs .. | .spines .. | .sigArg .. | .teleArg .. | .etaConv .. | .etaConvFields ..
-  | .etaConvUnder .. | .level .. | .isProp .. | .checkValue ..
+  | .checkTail .. | .etaConvUnder .. | .level .. | .isProp .. | .checkValue ..
   | .unitLike .. | .unitFields .. | .partialRec .. => False
 
 /-! ### 2. Semantic Level Reading, Environment Substitution, and `RepC` -/
@@ -400,18 +400,18 @@ inductive ExprProjTeleOK {ζ : Sigs} (E : Env ζ) {pre : Metalean.Checker.Value.
       ExprProjTeleOK E B nodes f f' →
       ExprProjTeleOK E B nodes a a' →
       ExprProjTeleOK E B nodes e (.app (ℓ := ℓ) (n := n) f' a')
-  | lam {ℓ n e t b t' b'} :
-      nodes e.val = some (.Lam t b) →
+  | lam {ℓ n e t b t' b' binderName info} :
+      nodes e.val = some (.Lam t b binderName info) →
       ExprProjTeleOK E B nodes t t' →
       ExprProjTeleOK E B nodes b b' →
       ExprProjTeleOK E B nodes e (.lam (ℓ := ℓ) (n := n) t' b')
-  | pi {ℓ n e t b t' b'} :
-      nodes e.val = some (.Pi t b) →
+  | pi {ℓ n e t b t' b' binderName info} :
+      nodes e.val = some (.Pi t b binderName info) →
       ExprProjTeleOK E B nodes t t' →
       ExprProjTeleOK E B nodes b b' →
       ExprProjTeleOK E B nodes e (.forallE (ℓ := ℓ) (n := n) t' b')
-  | letE {ℓ n e t v b t' v' b'} :
-      nodes e.val = some (.Let t v b) →
+  | letE {ℓ n e t v b t' v' b' binderName nd} :
+      nodes e.val = some (.Let t v b binderName nd) →
       ExprProjTeleOK E B nodes t t' →
       ExprProjTeleOK E B nodes v v' →
       ExprProjTeleOK E B nodes b b' →
@@ -431,14 +431,14 @@ inductive ExprProjTeleOK {ζ : Sigs} (E : Env ζ) {pre : Metalean.Checker.Value.
 
 /-- Peel `k` leading `Node.Pi` binders in `nodes` and return the body of the `k`-th binder. -/
 inductive PiBodyAt (nodes : Nat → Option expr_ast.Node) : Std.U32 → Nat → Std.U32 → Prop where
-  | zero {e d b} : nodes e.val = some (.Pi d b) → PiBodyAt nodes e 0 b
-  | succ {e d b k r} : nodes e.val = some (.Pi d b) → PiBodyAt nodes b k r →
+  | zero {e d b} {piName piInfo} : nodes e.val = some (.Pi d b piName piInfo) → PiBodyAt nodes e 0 b
+  | succ {e d b k r} {piName piInfo} : nodes e.val = some (.Pi d b piName piInfo) → PiBodyAt nodes b k r →
       PiBodyAt nodes e (k + 1) r
 
 /-- Pure-`nodes` witness that AST node `e` begins with at least `k` nested `Node.Pi` binders. -/
 inductive NodesHasPis (nodes : Nat → Option expr_ast.Node) : Nat → Std.U32 → Prop where
   | zero {e} : NodesHasPis nodes 0 e
-  | succ {k e d b} : nodes e.val = some (.Pi d b) → NodesHasPis nodes k b →
+  | succ {k e d b} {piName piInfo} : nodes e.val = some (.Pi d b piName piInfo) → NodesHasPis nodes k b →
       NodesHasPis nodes (k + 1) e
 
 /-- Value `v` begins with at least `k` syntactic `Pi` binders (zero is vacuous; `k + 1` requires
@@ -459,11 +459,11 @@ inductive NodesAvoids (nodes : Nat → Option expr_ast.Node) : Std.U32 → Nat �
   | byteArray {e bs i} : nodes e.val = some (.ByteArray bs) → NodesAvoids nodes e i
   | app {e f a i} : nodes e.val = some (.App f a) →
       NodesAvoids nodes f i → NodesAvoids nodes a i → NodesAvoids nodes e i
-  | lam {e d b i} : nodes e.val = some (.Lam d b) →
+  | lam {e d b i} {lamName lamInfo} : nodes e.val = some (.Lam d b lamName lamInfo) →
       NodesAvoids nodes d i → NodesAvoids nodes b (i + 1) → NodesAvoids nodes e i
-  | pi {e d b i} : nodes e.val = some (.Pi d b) →
+  | pi {e d b i} {piName piInfo} : nodes e.val = some (.Pi d b piName piInfo) →
       NodesAvoids nodes d i → NodesAvoids nodes b (i + 1) → NodesAvoids nodes e i
-  | letE {e t v b i} : nodes e.val = some (.Let t v b) →
+  | letE {e t v b i} {letName nd} : nodes e.val = some (.Let t v b letName nd) →
       NodesAvoids nodes t i → NodesAvoids nodes v i → NodesAvoids nodes b (i + 1) →
       NodesAvoids nodes e i
   | proj {e n f s i} : nodes e.val = some (.Proj n f s) →
@@ -1012,9 +1012,9 @@ inductive NoFree (node : Std.U32 → Option expr_ast.Node) : Std.U32 → Prop wh
   | str {e s} : node e = some (.Str s) → NoFree node e
   | byteArray {e bs} : node e = some (.ByteArray bs) → NoFree node e
   | app {e f a} : node e = some (.App f a) → NoFree node f → NoFree node a → NoFree node e
-  | lam {e d b} : node e = some (.Lam d b) → NoFree node d → NoFree node b → NoFree node e
-  | pi {e d b} : node e = some (.Pi d b) → NoFree node d → NoFree node b → NoFree node e
-  | letE {e t v b} : node e = some (.Let t v b) → NoFree node t → NoFree node v →
+  | lam {e d b} {lamName lamInfo} : node e = some (.Lam d b lamName lamInfo) → NoFree node d → NoFree node b → NoFree node e
+  | pi {e d b} {piName piInfo} : node e = some (.Pi d b piName piInfo) → NoFree node d → NoFree node b → NoFree node e
+  | letE {e t v b} {letName nd} : node e = some (.Let t v b letName nd) → NoFree node t → NoFree node v →
       NoFree node b → NoFree node e
   | proj {e n i s} : node e = some (.Proj n i s) → NoFree node s → NoFree node e
 
@@ -1208,6 +1208,29 @@ abbrev MotiveInferIO (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : S
 
 abbrev MotiveInferIOP (BInv : BindingPred) (W : World) (g : GenContextC) (Δ : Ctx) (σ : CEnv) (e : Std.U32) (τ : CVal) : Prop :=
   MotiveInferIOAt (WorldAgreesP BInv W g) W g Δ σ e τ
+
+/-- Checking a mixed run of haves and lets requires only a typed reading. No value
+representing the type leaves the scope of a rigid introduced by the run. -/
+def CheckTailAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop) (W : World)
+    (Δ : Ctx) (σ : CEnv) (e : Std.U32) : Prop :=
+  Δ.unsafe_ = false →
+  ∀ (L : LogicalWorld), WAg (Form.inputNames W Δ (.checkTail σ e)) L →
+    L.ps = Δ.params → L.unsafe_ = false →
+    ∀ (d : Nat) {n k : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
+      (Ξ : LocalContext L.ζ L.ps.length k n) (φ : Std.U32 → Option (Var k))
+      (sub : Subst L.ζ L.ps.length k n),
+      (L.E[Γ] ⊢ ok) →
+      CtxEquiv L.E Ξ.toCtx Γ →
+      SubstEquiv L.E Γ sub Ξ.letSubst →
+      RigidDomBelow ρ.rigid d →
+      LocalsOK W L Γ ρ Δ.locals →
+      σ.Below d →
+      σ.noSubst = true →
+      FreeMapAgrees ρ.loc φ sub →
+      CEnvRepOn W L Γ ρ σ L.ps L.hnodup k Level.param sub (fun i => ¬ Avoids W e i) →
+      ∃ (e' : Expr L.ζ L.ps.length k) (T : Expr L.ζ L.ps.length n),
+        ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ e e' ∧
+        ExprProjTeleOK L.E L.B L.nodes e e' ∧ (L.E[Γ] ⊢ e'.subst sub : T)
 
 /-- **Core Motive 6 (`infer .full`):** conjunction of:
 1. the conditional `.io` clause on already-typed inputs in ANY agreeing `L` (ignoring `Δ.params`
@@ -2184,6 +2207,7 @@ def SoundnessMotiveAt (WAg : (Std.U32 → Prop) → LogicalWorld → Prop)
   | .whnf v r => MotiveWhnfAt WAg W g Δ v r
   | .step v r => MotiveStepAt WAg W g Δ v r
   | .conv x y => MotiveConvAt WAg W g Δ x y
+  | .checkTail σ e => CheckTailAt WAg W Δ σ e
   | .infer .full σ e τ => MotiveInferFullAt WAg W g Δ σ e τ
   | .vtype .io v τ => MotiveVTypeIOAt WAg W g Δ v τ
   -- Auxiliary judgments directly invoked by the 7 core judgments & experiment rules:
@@ -2248,6 +2272,7 @@ theorem soundnessMotiveAt_map {A₁ A₂ : (Std.U32 → Prop) → LogicalWorld �
   | whnf v r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
   | step v r => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩
   | conv x y => exact fun L hL => h L (hmap hL)
+  | checkTail σ e => exact fun hu L hL => h hu L (hmap hL)
   | infer gr σ e τ =>
     cases gr with
     | io => exact ⟨h.1, fun L hL => h.2 L (hmap hL)⟩

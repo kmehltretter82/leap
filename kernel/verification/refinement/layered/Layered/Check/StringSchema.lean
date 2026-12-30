@@ -42,7 +42,7 @@ theorem const_view_node {s : scope_backend.Storage} {e nm : U32} {empty : Bool}
       kind, rfl, fun yes => of_decide_eq_true (he.trans yes)⟩
   all_goals
     unwind h
-    cases Result.ok_injective h
+    all_goals cases Result.ok_injective h
 
 /-- A `Const` view with no universe arguments names a constant cell with none. -/
 theorem const_view_empty {s : scope_backend.Storage} {e nm : U32}
@@ -87,11 +87,15 @@ private theorem syn_level {l : U32} {u : level_ast.Univ}
   have := index_cell_iff.mp h
   rwa [cast_usize_val] at this
 
+/-- A product read for its domain and body, independently of its binder annotations. -/
+def PiRaw (t : term.Terms) (e x y : U32) : Prop :=
+  ∃ nm info, termCell t.scope e.val = some (.Pi x y nm info)
+
 theorem syn_pi {T1 T2 : Type} {I1 : core.ops.function.FnOnce T1 U32 Bool}
     {I2 : core.ops.function.FnOnce T2 U32 Bool}
     (hwf : TermStoreWF t.scope)
     {e : U32} {a : T1} {b : T2} (h : nbe.string_schema.Syntax.pi I1 I2 t e a b = Result.ok true) :
-    ∃ x y, termCell t.scope e.val = some (.Pi x y) ∧ I1.call_once a x = Result.ok true ∧
+    ∃ x y, PiRaw t e x y ∧ I1.call_once a x = Result.ok true ∧
       I2.call_once b y = Result.ok true := by
   unfold nbe.string_schema.Syntax.pi at h
   obtain ⟨s, hs, h⟩ := bind_eq_ok h
@@ -99,8 +103,8 @@ theorem syn_pi {T1 T2 : Type} {I1 : core.ops.function.FnOnce T1 U32 Bool}
   cases Result.ok_injective hs
   obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
   cases nv with
-  | Pi x y =>
-    have hc : termCell t.scope e.val = some (.Pi x y) := by simpa using view_node_spec hwf.packed hwf.extra hnv
+  | Pi x y nm info =>
+    have hc : PiRaw t e x y := ⟨nm, info, view_node_spec hwf.packed hwf.extra hnv⟩
     obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
     cases b1
     · simp at h
@@ -578,7 +582,7 @@ private theorem bs_listTy (hn : TermStoreWF t.scope) {d : env.Decl} {e u i : U32
 open nbe.string_schema.byte_shape in
 private theorem bs_arraySig (hn : TermStoreWF t.scope) {d : env.Decl} {u : U32}
     (h : closure_11.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once (t, d, (t, t)) u = Result.ok true) :
-    ∃ a b, termCell t.scope d.ty.val = some (.Pi a b) ∧ DomRaw t a u ∧ DomRaw t b u := by
+    ∃ a b, PiRaw t d.ty a b ∧ DomRaw t a u ∧ DomRaw t b u := by
   delta closure_11.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once at h
   obtain ⟨a, b, hd, ha, hb⟩ := syn_pi hn h
   simp only [closure_11.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once] at ha
@@ -589,8 +593,8 @@ open nbe.string_schema.byte_shape in
 private theorem bs_arrayMkSig (hn : TermStoreWF t.scope) {d dList dArr : env.Decl} {u : U32}
     (h : closure_12.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
       (t, d, (t, t), (t, dList, t), dArr, t) u = Result.ok true) :
-    ∃ a1 b1 a2 b2, termCell t.scope d.ty.val = some (.Pi a1 b1) ∧ DomRaw t a1 u ∧
-      termCell t.scope b1.val = some (.Pi a2 b2) ∧
+    ∃ a1 b1 a2 b2, PiRaw t d.ty a1 b1 ∧ DomRaw t a1 u ∧
+      PiRaw t b1 a2 b2 ∧
       ListTyRaw t dList.name a2 u 0#u32 ∧ ListTyRaw t dArr.name b2 u 1#u32 := by
   delta closure_12.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once at h
   obtain ⟨a1, b1, hd, ha1, hb1⟩ := syn_pi hn h
@@ -624,7 +628,7 @@ private theorem bs_arrayMkSig (hn : TermStoreWF t.scope) {d dList dArr : env.Dec
 open nbe.string_schema.byte_shape in
 private theorem bs_listSig (hn : TermStoreWF t.scope) {d : env.Decl} {u : U32}
     (h : closure_13.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once (t, d, (t, t)) u = Result.ok true) :
-    ∃ a b, termCell t.scope d.ty.val = some (.Pi a b) ∧ DomRaw t a u ∧ DomRaw t b u := by
+    ∃ a b, PiRaw t d.ty a b ∧ DomRaw t a u ∧ DomRaw t b u := by
   delta closure_13.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once at h
   obtain ⟨a, b, hd, ha, hb⟩ := syn_pi hn h
   simp only [closure_13.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once] at ha
@@ -634,7 +638,7 @@ private theorem bs_listSig (hn : TermStoreWF t.scope) {d : env.Decl} {u : U32}
 open nbe.string_schema.byte_shape in
 private theorem bs_nilSig (hn : TermStoreWF t.scope) {d dList : env.Decl} {u : U32}
     (h : closure_14.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once (t, d, (t, t), (t, dList, t)) u = Result.ok true) :
-    ∃ a b, termCell t.scope d.ty.val = some (.Pi a b) ∧ DomRaw t a u ∧ ListTyRaw t dList.name b u 0#u32 := by
+    ∃ a b, PiRaw t d.ty a b ∧ DomRaw t a u ∧ ListTyRaw t dList.name b u 0#u32 := by
   delta closure_14.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once at h
   obtain ⟨a, b, hd, ha, hb⟩ := syn_pi hn h
   simp only [closure_14.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once] at ha
@@ -644,9 +648,9 @@ private theorem bs_nilSig (hn : TermStoreWF t.scope) {d dList : env.Decl} {u : U
 open nbe.string_schema.byte_shape in
 private theorem bs_consSig (hn : TermStoreWF t.scope) {d dList : env.Decl} {u : U32}
     (h : closure_15.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once (t, d, (t, t), (t, dList, t)) u = Result.ok true) :
-    ∃ a1 b1 a2 b2 a3 b3, termCell t.scope d.ty.val = some (.Pi a1 b1) ∧ DomRaw t a1 u ∧
-      termCell t.scope b1.val = some (.Pi a2 b2) ∧ termCell t.scope a2.val = some (.Bound 0#u32) ∧
-      termCell t.scope b2.val = some (.Pi a3 b3) ∧ ListTyRaw t dList.name a3 u 1#u32 ∧
+    ∃ a1 b1 a2 b2 a3 b3, PiRaw t d.ty a1 b1 ∧ DomRaw t a1 u ∧
+      PiRaw t b1 a2 b2 ∧ termCell t.scope a2.val = some (.Bound 0#u32) ∧
+      PiRaw t b2 a3 b3 ∧ ListTyRaw t dList.name a3 u 1#u32 ∧
       ListTyRaw t dList.name b3 u 2#u32 := by
   delta closure_15.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once at h
   obtain ⟨a1, b1, hd, ha1, hb1⟩ := syn_pi hn h
@@ -667,6 +671,11 @@ variable {en : nbe.Engine} {rows : U32 → Option env.Decl}
 variable {W₀ : World}
   (hWN : ∀ (e : U32) x, termCell en.t.scope e.val = some x → W₀.node e = some x)
   (hWL : ∀ (l : U32) u, LvlEval (arenaCell en.t.u.levels) l u → W₀.level l = some u)
+
+include hWN in
+private theorem w_pi {e x y : U32} (h : PiRaw en.t e x y) : W₀.PiAt e x y := by
+  obtain ⟨nm, info, h⟩ := h
+  exact ⟨nm, info, hWN _ _ h⟩
 
 include hWN hWL in
 private theorem w_typeOne {d : env.Decl}
@@ -853,18 +862,18 @@ private theorem byte_shape_ok (h : EnvRows en.env rows) (hn : TermStoreWF en.t.s
           hD _ _ rBaMk, ⟨huBaMk, hpBaMk⟩, hparamsBaMk, 1#usize, hkBaMk, rfl⟩,
         w_typeOne hWN hWL (bs_typeOne hn hb),
         ⟨bs_mono hb1, w_head hWN (syn_head hn hb2)⟩,
-        ⟨bs_mono hb3, aSucc, bSucc, hWN _ _ hpiSucc, w_head hWN (syn_head hn haSucc), w_head hWN (syn_head hn hbSucc)⟩,
+        ⟨bs_mono hb3, aSucc, bSucc, w_pi hWN hpiSucc, w_head hWN (syn_head hn haSucc), w_head hWN (syn_head hn hbSucc)⟩,
         w_typeOne hWN hWL (bs_typeOne hn hb5),
-        ⟨bs_mono hb6, aU8, bU8, hWN _ _ hpiU8, w_head hWN (syn_head hn haU8), w_head hWN (syn_head hn hbU8)⟩,
+        ⟨bs_mono hb6, aU8, bU8, w_pi hWN hpiU8, w_head hWN (syn_head hn haU8), w_head hWN (syn_head hn hbU8)⟩,
         w_typeOne hWN hWL (bs_typeOne hn hb8),
-        ⟨aBa, bBa, hWN _ _ hpiBa, w_applied hWN hWL (syn_applied hn haBa), w_head hWN (syn_head hn hbBa)⟩,
-        ⟨uArr, bs_poly ho12, aArr, bArr, hWN _ _ hpiArr, w_dom hWN hWL haArr, w_dom hWN hWL hbArr⟩,
-        ⟨uArrMk, bs_poly ho13, a1AM, b1AM, a2AM, b2AM, hWN _ _ hpi1AM, w_dom hWN hWL ha1AM,
-          hWN _ _ hpi2AM, w_listTy hWN hWL ha2AM, w_listTy hWN hWL hb2AM⟩,
-        ⟨uList, bs_poly ho14, aL, bL, hWN _ _ hpiL, w_dom hWN hWL haL, w_dom hWN hWL hbL⟩,
-        ⟨uNil, bs_poly ho15, aN, bN, hWN _ _ hpiN, w_dom hWN hWL haN, w_listTy hWN hWL hbN⟩,
-        ⟨uCons, bs_poly ho16, a1C, b1C, a2C, b2C, a3C, b3C, hWN _ _ hpi1C, w_dom hWN hWL ha1C,
-          hWN _ _ hpi2C, hWN _ _ ha2C, hWN _ _ hpi3C, w_listTy hWN hWL ha3C, w_listTy hWN hWL hb3C⟩⟩
+        ⟨aBa, bBa, w_pi hWN hpiBa, w_applied hWN hWL (syn_applied hn haBa), w_head hWN (syn_head hn hbBa)⟩,
+        ⟨uArr, bs_poly ho12, aArr, bArr, w_pi hWN hpiArr, w_dom hWN hWL haArr, w_dom hWN hWL hbArr⟩,
+        ⟨uArrMk, bs_poly ho13, a1AM, b1AM, a2AM, b2AM, w_pi hWN hpi1AM, w_dom hWN hWL ha1AM,
+          w_pi hWN hpi2AM, w_listTy hWN hWL ha2AM, w_listTy hWN hWL hb2AM⟩,
+        ⟨uList, bs_poly ho14, aL, bL, w_pi hWN hpiL, w_dom hWN hWL haL, w_dom hWN hWL hbL⟩,
+        ⟨uNil, bs_poly ho15, aN, bN, w_pi hWN hpiN, w_dom hWN hWL haN, w_listTy hWN hWL hbN⟩,
+        ⟨uCons, bs_poly ho16, a1C, b1C, a2C, b2C, a3C, b3C, w_pi hWN hpi1C, w_dom hWN hWL ha1C,
+          w_pi hWN hpi2C, hWN _ _ ha2C, w_pi hWN hpi3C, w_listTy hWN hWL ha3C, w_listTy hWN hWL hb3C⟩⟩
 
 include hWN hWL in
 /-- An accepted `canonical_byte_array_package` check speaks for every world holding `en`'s term
@@ -920,15 +929,15 @@ theorem stringSchemaSupported_of_check (h : EnvRows en.env rows)
     unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at hs0; cases Result.ok_injective hs0
     obtain ⟨nv0, hnv0, hoStr⟩ := bind_eq_ok hoStr
     cases nv0 with
-    | Pi first rest =>
-      have hPi1 : termCell en.t.scope dCtor.ty.val = some (.Pi first rest) := by
+    | Pi first rest nm1 info1 =>
+      have hPi1 : termCell en.t.scope dCtor.ty.val = some (.Pi first rest nm1 info1) := by
         simpa using view_node_spec hn.packed hn.extra hnv0
       obtain ⟨s1, hs1, hoStr⟩ := bind_eq_ok hoStr
       unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at hs1; cases Result.ok_injective hs1
       obtain ⟨nv1, hnv1, hoStr⟩ := bind_eq_ok hoStr
       cases nv1 with
-      | Pi second result =>
-        have hPi2 : termCell en.t.scope rest.val = some (.Pi second result) := by
+      | Pi second result nm2 info2 =>
+        have hPi2 : termCell en.t.scope rest.val = some (.Pi second result nm2 info2) := by
           simpa using view_node_spec hn.packed hn.extra hnv1
         obtain ⟨b, hb, hoStr⟩ := bind_eq_ok hoStr
         cases b with | false => simp only [Bool.false_eq_true, ↓reduceIte, core.bool.Bool.then_some] at hoStr; cases Result.ok_injective hoStr | true =>
@@ -978,11 +987,11 @@ theorem stringSchemaSupported_of_check (h : EnvRows en.env rows)
           hK ▸ kOfNat, hD _ _ rOfNat, ⟨huOfNat, hpOfNat⟩,
           hK ▸ kList, hK ▸ kNat, hK ▸ kBytes,
           w_typeOne hWN hWL (syn_type_one hn hb), w_typeOne hWN hWL (syn_type_one hn hb1),
-          ⟨first, rest, second, result, hWN _ _ hPi1, hWN _ _ hPi2,
+          ⟨first, rest, second, result, ⟨nm1, info1, hWN _ _ hPi1⟩, ⟨nm2, info2, hWN _ _ hPi2⟩,
             w_head hWN (syn_head hn hb2), w_head hWN (syn_head hn hb3)⟩,
-          ⟨by simpa [declInfo] using Result.ok_injective hb4, aON, bON, hWN _ _ hpiON,
+          ⟨by simpa [declInfo] using Result.ok_injective hb4, aON, bON, w_pi hWN hpiON,
             w_head hWN (syn_head hn haON), w_head hWN (syn_head hn hbON)⟩,
-          ⟨by simpa [declInfo] using Result.ok_injective hb6, aOL, bOL, hWN _ _ hpiOL,
+          ⟨by simpa [declInfo] using Result.ok_injective hb6, aOL, bOL, w_pi hWN hpiOL,
             w_applied hWN hWL (syn_applied hn haOL), w_head hWN (syn_head hn hbOL)⟩⟩
       | _ => cases Result.ok_injective hoStr
     | _ => cases Result.ok_injective hoStr

@@ -593,7 +593,7 @@ resume_proof importExpressionLoop_frame := by
   replace select := (evalWith_dite_pos children).symm.trans select
   obtain ⟨nodeResult, nodeTail, rebuild, write⟩ := MBody.evalWith_bind_ok select
   suffices rebuilt : (match nodeResult with
-    | .inl (i, _, nd) => DiagnosticImportOK names src base i ∧ NodeNamesIn (arenaLen names) nd
+    | .inl (i, _, nd) => DiagnosticImportOK names src base i ∧ Layered.Terms.CellNamesIn (arenaLen names) nd
     | .inr (i, _) => DiagnosticImportOK names src base i) ∧
       AllReplies (LegalReply pureSessionProgram.closures o) nodeTail by
     cases nodeResult with

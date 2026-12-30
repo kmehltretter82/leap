@@ -44,7 +44,7 @@ def firstIndex {α : Type} (xs : Array α) (p : α → Bool) : Readback Nat :=
 
 /-- `hint_index::key`: the bucket of a node in an index over `nodes` nodes and `names` names. -/
 def hintKey (nodes names : Nat) : NodeView Nat → Option Nat
-  | .app f _ | .lam f _ | .pi f _ | .letE f _ _ | .proj _ _ f => if f < nodes then some f else none
+  | .app f _ | .lam f _ _ _ | .pi f _ _ _ | .letE f _ _ _ _ | .proj _ _ f => if f < nodes then some f else none
   | .const c _ => if c < names ∧ nodes + c < 2 ^ 32 then some (nodes + c) else none
   | _ => if nodes + names < 2 ^ 32 then some (nodes + names) else none
 

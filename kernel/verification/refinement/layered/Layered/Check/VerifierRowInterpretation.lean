@@ -32,10 +32,10 @@ theorem verifier_app_operand {v f : U32} {fn arg : RawTerm} {V : Expr L.ζ L.ps.
     | _ => simp_all
 
 /-- For a row under a lambda, retain its domain and close the selected operand with that binder. -/
-theorem verifier_lam_operand {v domain f wrapped : U32} {rd fn arg : RawTerm} {V : Expr L.ζ L.ps.length n}
+theorem verifier_lam_operand {v domain f wrapped nm : U32} {info : U8} {rd fn arg : RawTerm} {V : Expr L.ζ L.ps.length n}
     (value : RawTermDenotes L.nodes v (.lam rd (.app fn arg)))
     (dom : RawTermDenotes L.nodes domain rd) (operand : RawTermDenotes L.nodes f arg)
-    (built : L.nodes wrapped.val = some (.Lam domain f))
+    (built : L.nodes wrapped.val = some (.Lam domain f nm info))
     (den : ExprDenotes L.E K L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ v V)
     (proj : ExprProjTeleOK L.E L.B L.nodes v V) :
     ∃ D F A, V = .lam D (.app F A) ∧
@@ -90,9 +90,9 @@ theorem fix_functional_reading {op f : U32} (call : native.fix_functional t ev o
       (nodes.symm ▸ RawTermDenotes.mono growth.cells arg) den proj
   · contradiction
 
-theorem fix_functional_wrapped_reading {op dom f wrapped : U32}
+theorem fix_functional_wrapped_reading {op dom f wrapped nm : U32} {info : U8}
     (call : native.fix_functional t ev op true = Result.ok (some (some dom, f)))
-    (built : L.nodes wrapped.val = some (.Lam dom f)) :
+    (built : L.nodes wrapped.val = some (.Lam dom f nm info)) :
     ∃ d v hints, rows op = some d ∧ d.kind = .Definition v hints ∧
       ∀ V, ExprDenotes L.E K L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ v V →
         ExprProjTeleOK L.E L.B L.nodes v V →

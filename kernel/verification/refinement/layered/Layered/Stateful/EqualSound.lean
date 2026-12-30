@@ -60,10 +60,10 @@ def ExprPairOK (t : term.Terms) (SL SE : U32 → U32 → Prop) (a b : U32) : Pro
         ca = cb ∧
         List.Forall₂ (fun x y => x = y ∨ SL x y) (UniverseArgs.toList usa) (UniverseArgs.toList usb)
     | .App a₁ a₂, .App b₁ b₂ => (a₁ = b₁ ∨ SE a₁ b₁) ∧ (a₂ = b₂ ∨ SE a₂ b₂)
-    | .Lam a₁ a₂, .Lam b₁ b₂ => (a₁ = b₁ ∨ SE a₁ b₁) ∧ (a₂ = b₂ ∨ SE a₂ b₂)
-    | .Pi a₁ a₂, .Pi b₁ b₂ => (a₁ = b₁ ∨ SE a₁ b₁) ∧ (a₂ = b₂ ∨ SE a₂ b₂)
-    | .Let a₁ a₂ a₃, .Let b₁ b₂ b₃ =>
-        (a₁ = b₁ ∨ SE a₁ b₁) ∧ (a₂ = b₂ ∨ SE a₂ b₂) ∧ (a₃ = b₃ ∨ SE a₃ b₃)
+    | .Lam a₁ a₂ _ _, .Lam b₁ b₂ _ _ => (a₁ = b₁ ∨ SE a₁ b₁) ∧ (a₂ = b₂ ∨ SE a₂ b₂)
+    | .Pi a₁ a₂ _ _, .Pi b₁ b₂ _ _ => (a₁ = b₁ ∨ SE a₁ b₁) ∧ (a₂ = b₂ ∨ SE a₂ b₂)
+    | .Let a₁ a₂ a₃ _ nd, .Let b₁ b₂ b₃ _ nd' =>
+        nd = nd' ∧ (a₁ = b₁ ∨ SE a₁ b₁) ∧ (a₂ = b₂ ∨ SE a₂ b₂) ∧ (a₃ = b₃ ∨ SE a₃ b₃)
     | .Proj ca ia a₁, .Proj cb ib b₁ =>
         ca = cb ∧ ia = ib ∧ (a₁ = b₁ ∨ SE a₁ b₁)
     | .Nat va, .Nat vb => va.val = vb.val
@@ -103,7 +103,7 @@ theorem ExprPairOK.mono {t : term.Terms} {SL SL' SE SE' : U32 → U32 → Prop}
       | exact hm.imp id (hL _ _)
       | exact ⟨hm.1, hm.2.imp fun _ _ hx => hx.imp id (hL _ _)⟩
       | exact ⟨hm.1.imp id (hE _ _), hm.2.imp id (hE _ _)⟩
-      | exact ⟨hm.1.imp id (hE _ _), hm.2.1.imp id (hE _ _), hm.2.2.imp id (hE _ _)⟩
+      | exact ⟨hm.1, hm.2.1.imp id (hE _ _), hm.2.2.1.imp id (hE _ _), hm.2.2.2.imp id (hE _ _)⟩
       | exact ⟨hm.1, hm.2.1, hm.2.2.imp id (hE _ _)⟩
 
 /-- Every pair `(a, b)` certified by `EqualInv` transfers `DenotesLevel` from `b` to `a`. -/
@@ -170,8 +170,10 @@ private theorem forall₂_denotesLevel_of_equalInv {s : parse.Input} {eq : decla
 
 /-- Every pair `(a, b)` certified by `EqualInv` transfers `DenotesTerm` from `b` to `a`. -/
 theorem EqualInv.denotesTerm {s : parse.Input} {eq : declaration.identical.Equal}
-    (hinv : EqualInv s.t eq) {b : U32} {tm : Model.Term} (hb : DenotesTerm s b tm) :
+    (hinv : EqualInv s.t eq) (hp : DenotationArenasOK s) {b : U32} {tm : Model.Term} (hb : DenotesTerm s b tm) :
     ∀ a, (a = b ∨ SetMem eq.exprs (a, b)) → DenotesTerm s a tm := by
+  have nameAt : ∀ n : U32, n.val < arenaLen s.env.names → ∃ nm, DenotesName s n nm := fun n hn =>
+    denotesName_total_of_wf hp.keys (by rw [← hp.keys.tables.2.2.1]; exact hn)
   induction hb with
   | bound hcb =>
     intro a hab
@@ -219,33 +221,37 @@ theorem EqualInv.denotesTerm {s : parse.Input} {eq : declaration.identical.Equal
       · rw [hcb] at hb'; cases hb'
         cases na <;> simp only at hm
         exact .app ha (ih1 _ hm.1) (ih2 _ hm.2)
-  | lam hcb _ _ ih1 ih2 =>
+  | lam hcb hnm hi _ _ ih1 ih2 =>
     intro a hab
     rcases hab with rfl | hmem
-    · exact .lam hcb (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
+    · exact .lam hcb hnm hi (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
     · rcases hinv.2 a _ hmem with rfl | ⟨na, nb, ha, hb', hm⟩
-      · exact .lam hcb (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
+      · exact .lam hcb hnm hi (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
       · rw [hcb] at hb'; cases hb'
         cases na <;> simp only at hm
-        exact .lam ha (ih1 _ hm.1) (ih2 _ hm.2)
-  | pi hcb _ _ ih1 ih2 =>
+        obtain ⟨nm, hn⟩ := nameAt _ (hp.termNames.nodes _ _ ha)
+        exact .lam ha hn (termCell_binder_info ha) (ih1 _ hm.1) (ih2 _ hm.2)
+  | pi hcb hnm hi _ _ ih1 ih2 =>
     intro a hab
     rcases hab with rfl | hmem
-    · exact .pi hcb (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
+    · exact .pi hcb hnm hi (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
     · rcases hinv.2 a _ hmem with rfl | ⟨na, nb, ha, hb', hm⟩
-      · exact .pi hcb (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
+      · exact .pi hcb hnm hi (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl))
       · rw [hcb] at hb'; cases hb'
         cases na <;> simp only at hm
-        exact .pi ha (ih1 _ hm.1) (ih2 _ hm.2)
-  | letE hcb _ _ _ ih1 ih2 ih3 =>
+        obtain ⟨nm, hn⟩ := nameAt _ (hp.termNames.nodes _ _ ha)
+        exact .pi ha hn (termCell_binder_info ha) (ih1 _ hm.1) (ih2 _ hm.2)
+  | letE hcb hnm _ _ _ ih1 ih2 ih3 =>
     intro a hab
     rcases hab with rfl | hmem
-    · exact .letE hcb (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl)) (ih3 _ (.inl rfl))
+    · exact .letE hcb hnm (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl)) (ih3 _ (.inl rfl))
     · rcases hinv.2 a _ hmem with rfl | ⟨na, nb, ha, hb', hm⟩
-      · exact .letE hcb (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl)) (ih3 _ (.inl rfl))
+      · exact .letE hcb hnm (ih1 _ (.inl rfl)) (ih2 _ (.inl rfl)) (ih3 _ (.inl rfl))
       · rw [hcb] at hb'; cases hb'
         cases na <;> simp only at hm
-        exact .letE ha (ih1 _ hm.1) (ih2 _ hm.2.1) (ih3 _ hm.2.2)
+        obtain ⟨nm, hn⟩ := nameAt _ (hp.termNames.nodes _ _ ha)
+        obtain ⟨rfl, hm⟩ := hm
+        exact .letE ha hn (ih1 _ hm.1) (ih2 _ hm.2.1) (ih3 _ hm.2.2)
   | proj hcb hnm _ ih =>
     intro a hab
     rcases hab with rfl | hmem
@@ -510,7 +516,7 @@ private theorem equal_nat_view {s : scope_backend.Storage} {e : U32}
     simpa only [cast_usize_val] using arenaCell_of_index (a := s.nats) hn
   cases kind : p.kind <;> simp only [kind] at h
   case Nat => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value, alloc.sync.Arc.deref]; rfl
-  all_goals unwind h; cases Result.ok_injective h
+  all_goals unwind h <;> cases Result.ok_injective h
 
 private theorem equal_byte_array_view {s : scope_backend.Storage} {e : U32}
     (hwp : ArenaWF s.packed)
@@ -529,7 +535,7 @@ private theorem equal_byte_array_view {s : scope_backend.Storage} {e : U32}
     simpa only [cast_usize_val] using arenaCell_of_index (a := s.byte_arrays) read
   cases kind : p.kind <;> simp only [kind] at h
   case ByteArray => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value]; rfl
-  all_goals unwind h; cases Result.ok_injective h
+  all_goals unwind h <;> cases Result.ok_injective h
 
 private theorem equal_str_view {s : scope_backend.Storage} {e : U32}
     (hwp : ArenaWF s.packed)
@@ -551,7 +557,7 @@ private theorem equal_str_view {s : scope_backend.Storage} {e : U32}
   cases kind : p.kind <;> simp only [kind] at h
   case Str =>
     exact ⟨text, by simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value]; rfl, read⟩
-  all_goals unwind h; cases Result.ok_injective h
+  all_goals unwind h <;> cases Result.ok_injective h
 
 private theorem equal_args_loop {t : term.Terms} {a b : U32}
     {todo : alloc.vec.Vec (U32 × U32)} {a1 b1 a2 b2 : U32} {va vb : scope_backend.NodeView}
@@ -909,7 +915,7 @@ theorem equal_signature_sound_of_arenas {s : parse.Input}
         equal_expr_sound hp.terms.store.terms.store hinv hcall
       have hpar : rawSig.params.val = old.params.val := vec_u32_eq_true hb
       refine ⟨hinv', hnm, hpar, fun sig hsig => ?_⟩
-      exact ⟨hnm ▸ hsig.1, hpar ▸ hsig.2.1, hinv'.denotesTerm hsig.2.2 _ hpair⟩
+      exact ⟨hnm ▸ hsig.1, hpar ▸ hsig.2.1, hinv'.denotesTerm hp hsig.2.2 _ hpair⟩
   · cases (Prod.mk.inj (Result.ok_injective hcall)).1
 
 /-- `declaration.identical.hints_equal` returning `true` implies equal model `Hints`. -/
@@ -1772,7 +1778,7 @@ private theorem equal_present_definition {s : parse.Input} {k : Model.K} {g : Re
       let sig : Model.Signature := ⟨r.name, r.params, r.type⟩
       let d : Model.MutualDef := ⟨sig, mv, mh⟩
       obtain ⟨nameRead, paramsRead, tyRead⟩ := transfer sig (row_signature den)
-      exact ⟨d, ⟨nameRead, paramsRead, tyRead, valid'.denotesTerm dv _ pair,
+      exact ⟨d, ⟨nameRead, paramsRead, tyRead, valid'.denotesTerm hp dv _ pair,
         (hints_equal_sound hintEq).trans dh⟩, r, found, ⟨rfl, rfl, rfl⟩, hk,
         den.unsafeEq.symm.trans unsafeEq, den.partialEq.symm.trans partialEq⟩
 

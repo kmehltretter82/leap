@@ -28,7 +28,7 @@ theorem checker_pi_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e w a b :
     (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (he : e.val < termLen ck.en.t.scope) (h : check.Checker.pi ck e = Result.ok (.Ok (w, a, b), ck')) :
     ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
-      termCell ck'.en.t.scope w.val = some (.Pi a b) ∧
+      (∃ nm info, termCell ck'.en.t.scope w.val = some (.Pi a b nm info)) ∧
       (w = e ∨ WhnfCert (scopedEngineWorld scope ck'.en) G'.locals Δ e w) ∧
       (∀ W T S F, WorldExtends (scopedEngineWorld scope ck'.en) W → LocalTable.Grows G'.locals T →
         CleanWorld W T Δ.context S F → CleanTerm W S F e → CleanTerm W S F w) ∧
@@ -45,47 +45,61 @@ theorem checker_pi_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e w a b :
     simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
     peel h as ⟨n, hn⟩
     cases n with
-    | Pi a0 b0 =>
+    | Pi a0 b0 nm info =>
       have h' := Result.ok_injective h
       simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
       obtain ⟨⟨rfl, rfl, rfl⟩, rfl⟩ := h'
       obtain ⟨raw, hraw⟩ := hq.outer.store.terms.decodes _ hlt
       obtain ⟨node, hcell⟩ := rawTermDenotes_cell hraw
-      exact ⟨G1, hq, hck, (view_node_cell hq.outer.store.terms.store.packed hq.outer.store.terms.store.extra hn hcell) ▸ hcell, hc, hcl, fun F nativeAuthorizedFrame hL hR => hq.scoped hcl hlt nativeAuthorizedFrame hL hR, hloc⟩
+      exact ⟨G1, hq, hck, ⟨nm, info, (view_node_cell hq.outer.store.terms.store.packed hq.outer.store.terms.store.extra hn hcell) ▸ hcell⟩, hc, hcl, fun F nativeAuthorizedFrame hL hR => hq.scoped hcl hlt nativeAuthorizedFrame hL hR, hloc⟩
     | _ =>
       unwind h
       cases (Prod.mk.inj (Result.ok_injective h)).1
 
 /-- `Checker::is_whnf` accepts a Π node. -/
-theorem is_whnf_pi {ck : check.Checker} {e a b : U32}
-    (hpwf : ArenaWF ck.en.t.scope.packed)
-    (hc : termCell ck.en.t.scope e.val = some (.Pi a b)) : check.Checker.is_whnf ck e = Result.ok true := by
+theorem is_whnf_pi {ck : check.Checker} {e a b : U32} {nm : U32} {info : U8}
+    (hpwf : TermStoreWF ck.en.t.scope)
+    (hc : termCell ck.en.t.scope e.val = some (.Pi a b nm info)) : check.Checker.is_whnf ck e = Result.ok true := by
   obtain ⟨p, hp⟩ := termCell_packed hc
-  have hidx := hpwf.packed_uncached_of_arenaCell (i := UScalar.cast .Usize e) (by rwa [cast_usize_val])
-  have hview : scope_backend.Storage.view_node ck.en.t.scope e = Result.ok (.Pi a b) := by
+  have hidx := hpwf.packed.packed_uncached_of_arenaCell (i := UScalar.cast .Usize e) (by rwa [cast_usize_val])
+  have hview : scope_backend.Storage.view_node ck.en.t.scope e = Result.ok (.Pi a b nm info) := by
     rw [termCell_eq, hp, Option.bind_some] at hc
     unfold packedTerm at hc
     unfold scope_backend.Storage.view_node scope_backend.Storage.view_packed
       scope_backend.PackedNode.decode_view
     simp only [lift, bind_ok, hidx]
     cases hk : p.kind <;> simp only [hk] at hc ⊢
-    case Pi => cases hc; rfl
+    case Pi =>
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hc
+      obtain ⟨arr, ha, x, hx, y, hy, hc⟩ := hc
+      cases hc
+      have he := hpwf.extra.extra_uncached_of_arenaCell (i := UScalar.cast .Usize p.b)
+        (by rwa [cast_usize_val])
+      have idx {i : Usize} {z : U32} (h : arr.val[i.val]? = some z) :
+          Array.index_usize arr i = Result.ok z := by
+        unfold Array.index_usize
+        have hi : arr[i]? = some z := by simpa using h
+        rw [hi]
+      have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = Result.ok false := rfl
+      simp only [scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call,
+        lift, bind_ok, he, idx (i := 0#usize) hx, idx (i := 1#usize) hy, hkind, Bool.false_eq_true,
+        ↓reduceIte, scope_backend.PackedNode.binder_info, packedBinderInfo]
     all_goals simp [Option.bind_eq_some_iff] at hc
   simp only [check.Checker.is_whnf, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok, hview]
 
 /-- `Checker::whnf` returns a literal Π and its input checker unchanged. -/
-theorem checker_whnf_pi {ck ck' : check.Checker} {e w a b : U32}
-    (hpwf : ArenaWF ck.en.t.scope.packed)
-    (hc : termCell ck.en.t.scope e.val = some (.Pi a b))
+theorem checker_whnf_pi {ck ck' : check.Checker} {e w a b : U32} {nm : U32} {info : U8}
+    (hpwf : TermStoreWF ck.en.t.scope)
+    (hc : termCell ck.en.t.scope e.val = some (.Pi a b nm info))
     (h : check.Checker.whnf ck e = Result.ok (.Ok w, ck')) : w = e ∧ ck' = ck := by
   simp only [check.Checker.whnf, check.Checker.reduce, is_whnf_pi hpwf hc, bind_ok, ↓reduceIte,
     check.Checker.certify, Aeneas.Std.uncurry_apply_pair, Result.ok.injEq, Prod.mk.injEq, core.result.Result.Ok.injEq] at h
   exact ⟨h.1.symm, h.2.symm⟩
 
 /-- `Checker::pi` inspects a literal Π without changing the node or checker. -/
-theorem checker_pi_literal {ck ck' : check.Checker} {e w a b a' b' : U32}
-    (hpwf : ArenaWF ck.en.t.scope.packed)
-    (hc : termCell ck.en.t.scope e.val = some (.Pi a' b'))
+theorem checker_pi_literal {ck ck' : check.Checker} {e w a b a' b' : U32} {nm : U32} {info : U8}
+    (hpwf : TermStoreWF ck.en.t.scope)
+    (hc : termCell ck.en.t.scope e.val = some (.Pi a' b' nm info))
     (h : check.Checker.pi ck e = Result.ok (.Ok (w, a, b), ck')) : w = e ∧ ck' = ck := by
   unfold check.Checker.pi at h
   obtain ⟨⟨r, ck1⟩, hwh, h⟩ := bind_eq_ok h
@@ -97,7 +111,7 @@ theorem checker_pi_literal {ck ck' : check.Checker} {e w a b a' b' : U32}
     simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
     peel h as ⟨n, hn⟩
     cases n with
-    | Pi a0 b0 =>
+    | Pi a0 b0 nm info =>
       have h' := Result.ok_injective h
       simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
       exact ⟨h'.1.1.symm, h'.2.symm.trans heq⟩
@@ -108,7 +122,7 @@ theorem checker_pi_literal {ck ck' : check.Checker} {e w a b a' b' : U32}
 /-- A Π peel step reduces `e` to the Π node `w`: `e` itself when it is a Π node, otherwise a certified
 reduct. -/
 def PiStep (W : World) (T : LocalTable) (Δ : Ctx) (nodes : Nat → Option expr_ast.Node) (e w : U32) : Prop :=
-  w = e ∨ (WhnfCert W T Δ e w ∧ (∃ n, nodes e.val = some n ∧ ∀ a b, n ≠ .Pi a b) ∧
+  w = e ∨ (WhnfCert W T Δ e w ∧ (∃ n, nodes e.val = some n ∧ ∀ a b nm info, n ≠ .Pi a b nm info) ∧
     ∀ V U S F, WorldExtends W V → LocalTable.Grows T U →
       CleanWorld V U Δ.context S F → CleanTerm V S F e → CleanTerm V S F w)
 
@@ -123,12 +137,12 @@ theorem PiStep.of_cert {W : World} {T : LocalTable} {Δ : Ctx} {nodes : Nat → 
     (hcell : ∃ n, nodes e.val = some n) (hwc : w = e ∨ WhnfCert W T Δ e w)
     (hcl : ∀ V U S F, WorldExtends W V → LocalTable.Grows T U →
       CleanWorld V U Δ.context S F → CleanTerm V S F e → CleanTerm V S F w)
-    (hlit : ∀ a b, nodes e.val = some (.Pi a b) → w = e) : PiStep W T Δ nodes e w := by
+    (hlit : ∀ a b nm info, nodes e.val = some (.Pi a b nm info) → w = e) : PiStep W T Δ nodes e w := by
   obtain ⟨n, hn⟩ := hcell
-  by_cases hP : ∃ a b, n = .Pi a b
-  · obtain ⟨a, b, rfl⟩ := hP
-    exact .inl (hlit a b hn)
-  · exact hwc.imp id fun hc => ⟨hc, ⟨n, hn, fun a b h => hP ⟨a, b, h⟩⟩, hcl⟩
+  by_cases hP : ∃ a b nm info, n = .Pi a b nm info
+  · obtain ⟨a, b, nm, info, rfl⟩ := hP
+    exact .inl (hlit a b nm info hn)
+  · exact hwc.imp id fun hc => ⟨hc, ⟨n, hn, fun a b nm info h => hP ⟨a, b, nm, info, h⟩⟩, hcl⟩
 
 /-- Local numbers along the literal product prefix, up to the first step requiring reduction. -/
 def LiteralBinderIds : RawTerm → Nat → List (U32 × RawTerm) → Prop
@@ -142,8 +156,8 @@ holds, and instantiates the body at it. -/
 inductive PiPeel (W : World) (T : LocalTable) (Δ : Ctx) (nodes : Nat → Option expr_ast.Node)
     (gs : Option inductive.Gadgets) : U32 → List (U32 × RawTerm) → U32 → Prop
   | nil {e : U32} : PiPeel W T Δ nodes gs e ([] : List _) e
-  | cons {e w a b e1 e' : U32} {ra rb : RawTerm} {q : U32 × RawTerm} {ps : List (U32 × RawTerm)} :
-      PiStep W T Δ nodes e w → nodes w.val = some (.Pi a b) → RawTermDenotes nodes a ra →
+  | cons {e w a b e1 e' nm : U32} {info : U8} {ra rb : RawTerm} {q : U32 × RawTerm} {ps : List (U32 × RawTerm)} :
+      PiStep W T Δ nodes e w → nodes w.val = some (.Pi a b nm info) → RawTermDenotes nodes a ra →
       (∃ g, gs = some g ∧ Unannotates g.unary.val g.binary.val ra q.2) → RawTermDenotes nodes b rb →
       RawTermDenotes nodes e1 (rb.substOne (.free q.1) 0) → PiPeel W T Δ nodes gs e1 ps e' →
       PiPeel W T Δ nodes gs e (q :: ps) e'
@@ -165,8 +179,8 @@ theorem PiPeel.mono {W W' : World} {T T' : LocalTable} {Δ : Ctx} {a b : scope_b
 inductive InstPis (W : World) (T : LocalTable) (Δ : Ctx) (nodes : Nat → Option expr_ast.Node) :
     U32 → List (U32 × RawTerm) → U32 → Prop
   | nil {e : U32} : InstPis W T Δ nodes e ([] : List _) e
-  | cons {e w a b e1 e' : U32} {rb : RawTerm} {q : U32 × RawTerm} {ps : List (U32 × RawTerm)} :
-      PiStep W T Δ nodes e w → nodes w.val = some (.Pi a b) → RawTermDenotes nodes b rb →
+  | cons {e w a b e1 e' nm : U32} {info : U8} {rb : RawTerm} {q : U32 × RawTerm} {ps : List (U32 × RawTerm)} :
+      PiStep W T Δ nodes e w → nodes w.val = some (.Pi a b nm info) → RawTermDenotes nodes b rb →
       RawTermDenotes nodes e1 (rb.substOne (.free q.1) 0) → InstPis W T Δ nodes e1 ps e' →
       InstPis W T Δ nodes e (q :: ps) e'
 
@@ -283,10 +297,10 @@ theorem binder_locals_loop_ok :
     | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
     | Ok val =>
       obtain ⟨binder, a, b⟩ := val
-      obtain ⟨G1, hq1, hck, hcell, hwc, hcl1, hsc1, hloc1⟩ := checker_pi_ok hinv ho hty hpi
+      obtain ⟨G1, hq1, hck, ⟨_, _, hcell⟩, hwc, hcl1, hsc1, hloc1⟩ := checker_pi_ok hinv ho hty hpi
       have hstep : PiStep (scopedEngineWorld scope ck.en) G1.locals Δ (termCell c.en.t.scope) ty binder :=
         PiStep.of_cert (ho.cell hty) hwc hcl1
-          fun _ _ hc => (checker_pi_literal ho.store.terms.store.packed hc hpi).1
+          fun _ _ _ _ hc => (checker_pi_literal ho.store.terms.store hc hpi).1
       obtain ⟨rbd, hrbd⟩ := hq1.outer.decodes (termCell_some_lt hq1.outer.store.terms.store.packed hcell)
       obtain ⟨ra, rb, rfl, hra, hrb⟩ := raw_inv hcell hrbd
       obtain ⟨⟨a1, ckU⟩, hun, h⟩ := bind_eq_ok h
@@ -370,7 +384,7 @@ theorem binder_locals_loop_ok :
           cases r <;> try trivial
           cases hr with
           | pi node hA hB =>
-            obtain ⟨he, heq⟩ := checker_pi_literal ho.store.terms.store.packed node hpi
+            obtain ⟨he, heq⟩ := checker_pi_literal ho.store.terms.store node hpi
             subst binder
             subst ck
             cases Option.some.inj (hcell.symm.trans node)
@@ -488,7 +502,7 @@ theorem instantiate_pis_loop_ok :
     | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
     | Ok val =>
       obtain ⟨binder, a, b⟩ := val
-      obtain ⟨G1, hq1, hck, hcell, hwc, hcl1, hsc1, hloc1⟩ := checker_pi_ok hinv ho hty hpi
+      obtain ⟨G1, hq1, hck, ⟨_, _, hcell⟩, hwc, hcl1, hsc1, hloc1⟩ := checker_pi_ok hinv ho hty hpi
       obtain ⟨rbd, hrbd⟩ := hq1.outer.decodes (termCell_some_lt hq1.outer.store.terms.store.packed hcell)
       obtain ⟨ra, rb, rfl, -, hrb⟩ := raw_inv hcell hrbd
       obtain ⟨⟨ty1, t⟩, hsub, h⟩ := bind_eq_ok h
@@ -506,7 +520,7 @@ theorem instantiate_pis_loop_ok :
       have hq12 := hq1.trans hq2
       have hstep : PiStep (scopedEngineWorld scope ck.en) G1.locals Δ (termCell c.en.t.scope) ty binder :=
         PiStep.of_cert (ho.cell hty) hwc hcl1
-          fun _ _ hc => (checker_pi_literal ho.store.terms.store.packed hc hpi).1
+          fun _ _ _ _ hc => (checker_pi_literal ho.store.terms.store hc hpi).1
       refine ⟨G', hq12.trans hqR, by rw [hgR]; change ck.gadgets = c.gadgets; rw [hck], htyR,
         .cons (hstep.mono hqK.wx hqK.ghost.locals (hq1.xN.trans hqK.xN)) (hqK.xN.cells _ _ hcell) (hrb.mono hqK.xN.cells)
           (hr2.mono hqR.xN.cells) hinst, fun F nativeAuthorizedFrame hL hR hps => ?_, hlocR.trans hloc1⟩
@@ -541,7 +555,7 @@ theorem index_locals_loop_ok :
             LocalsScoped ck'.en.t.scope ck'.en.locals.val (addQs F qs')) ∧
         (∃ eF, PiPeel (scopedEngineWorld scope ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets ty qs' eF ∧
           ∃ wF nF, (wF = eF ∨ WhnfCert (scopedEngineWorld scope ck'.en) G'.locals Δ eF wF) ∧
-            termCell ck'.en.t.scope wF.val = some nF ∧ ∀ a b, nF ≠ .Pi a b) ∧
+            termCell ck'.en.t.scope wF.val = some nF ∧ ∀ a b nm info, nF ≠ .Pi a b nm info) ∧
         NewLocalsReplayed scope c.en ck'.en G' Δ := by
   partial_induct inductive.index_locals_loop
   intro loop ih c ty indices e c1 out h vs ck' hout G Δ hinv ho hty hgI qs hopen
@@ -563,11 +577,11 @@ theorem index_locals_loop_ok :
     obtain ⟨n, hcell⟩ := rawTermDenotes_cell hrbd
     have hnv := view_node_cell hq1.outer.store.terms.store.packed hq1.outer.store.terms.store.extra hview hcell
     cases nv with
-    | Pi a b =>
+    | Pi a b nm info =>
       subst n
       have hstep : PiStep (scopedEngineWorld scope ck.en) G1.locals Δ (termCell c.en.t.scope) ty w :=
         PiStep.of_cert (ho.cell hty) hwc hclw
-          fun _ _ hc => (checker_whnf_pi ho.store.terms.store.packed hc hw).1
+          fun _ _ _ _ hc => (checker_whnf_pi ho.store.terms.store hc hw).1
       obtain ⟨ra, rb, rfl, hra, hrb⟩ := raw_inv hcell hrbd
       obtain ⟨⟨a1, ckU⟩, hun, hs⟩ := bind_eq_ok hs
       simp only [Aeneas.Std.uncurry_apply_pair] at hs
@@ -664,7 +678,7 @@ theorem index_locals_loop_ok :
       exact ⟨G1, [], hq1, hgI1, .inl (by rw [hck]),
         by simpa using hopen.grow hq1.xN hq1.locals, fun _ hq => (by cases hq),
         fun F hF hL _ => ⟨trivial, by rw [addQs_nil]; exact hL.grow hq1.xN hq1.locals hF⟩, ⟨ty, .nil,
-        w, _, hwc, hcell, fun _ _ hc => by
+        w, _, hwc, hcell, fun _ _ _ _ hc => by
           rw [hc] at hnv
           simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv⟩, .of_same_locals hloc1⟩
 
@@ -696,7 +710,7 @@ theorem motive_info_ok {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {i : indu
       InstPis (scopedEngineWorld scope ck'.en) G'.locals Δ (termCell ck'.en.t.scope) i.d.ty pqs tyI ∧
       PiPeel (scopedEngineWorld scope ck'.en) G'.locals Δ (termCell ck'.en.t.scope) ck'.gadgets tyI qsI eI ∧
       (∃ wF nF, (wF = eI ∨ WhnfCert (scopedEngineWorld scope ck'.en) G'.locals Δ eI wF) ∧
-        termCell ck'.en.t.scope wF.val = some nF ∧ ∀ a b, nF ≠ .Pi a b) ∧
+        termCell ck'.en.t.scope wF.val = some nF ∧ ∀ a b nm info, nF ≠ .Pi a b nm info) ∧
       OpenedRun ck'.en.t.scope ck'.en.locals (info.indices.val ++ [info.major, info.motive])
         (qsI ++ [(xM, majorRaw i.d.name levels.val pqs qsI),
           (xMo, motiveRaw qsI xM (majorRaw i.d.name levels.val pqs qsI) elim)]) ∧
@@ -919,7 +933,7 @@ def MotiveCert (W : World) (T : LocalTable) (Δ : Ctx) (en : nbe.Engine) (gs : O
     InstPis W T Δ (termCell en.t.scope) i.d.ty pqs tyI ∧
     PiPeel W T Δ (termCell en.t.scope) gs tyI qsI eI ∧
     (∃ wF nF, (wF = eI ∨ WhnfCert W T Δ eI wF) ∧
-      termCell en.t.scope wF.val = some nF ∧ ∀ a b, nF ≠ .Pi a b) ∧
+      termCell en.t.scope wF.val = some nF ∧ ∀ a b nm info, nF ≠ .Pi a b nm info) ∧
     OpenedRun en.t.scope en.locals (info.indices.val ++ [info.major, info.motive])
       (qsI ++ [(xM, majorRaw i.d.name levels.val pqs qsI),
         (xMo, motiveRaw qsI xM (majorRaw i.d.name levels.val pqs qsI) elim)]) ∧
@@ -1085,7 +1099,7 @@ theorem tele_params_loop_ok (params : Slice U32) :
     rw [hnil] at this
     simp at this
   cases nv with
-  | Pi a b =>
+  | Pi a b nm info =>
     subst n
     obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
     obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -1206,7 +1220,7 @@ theorem tele_fields_loop_ok :
     rw [hnil] at this
     simp at this
   cases nv with
-  | Pi a b =>
+  | Pi a b nm info =>
     subst n
     obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
     obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -1345,7 +1359,7 @@ theorem rec_tail_loop_ok (opened : alloc.vec.Vec U32) :
     rw [hnil] at this
     simp at this
   cases nv with
-  | Pi a b =>
+  | Pi a b nm info =>
     subst n
     obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
     obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -1497,7 +1511,7 @@ theorem rec_field_tele_loop_ok (opened : alloc.vec.Vec U32) :
       rw [hnil] at this
       simp at this
     split at h
-    · rename_i a b
+    · rename_i a b _ _
       subst n
       obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
       obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -1556,7 +1570,7 @@ theorem rec_field_tele_loop_ok (opened : alloc.vec.Vec U32) :
         | pi hc _ _ =>
           rw [hcell] at hc
           obtain rfl := Option.some.inj hc
-          cases nv <;> first | exact notPi _ _ rfl | simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv
+          cases nv <;> first | exact notPi _ _ _ _ rfl | simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv
       exact ⟨G, m, [], [], rb, rb, hqS, fun hgI => hgI.mono hqS.xN hqS.xL, .inl rfl, le_refl _, hm, fun _ => rfl,
         by rw [hvals, List.append_nil], ⟨.nil, .nil⟩, fun _ hq => (by cases hq),
         by rw [Nat.sub_self]; exact .zero, .nil, hnpB, by rw [List.append_nil]; exact hrS, .of_same_locals rfl⟩

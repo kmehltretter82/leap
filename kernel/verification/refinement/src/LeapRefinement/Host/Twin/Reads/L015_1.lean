@@ -3,13 +3,11 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L015_1
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_6
-public import LeapRefinement.Host.Twin.Reads.L000_7
-public import LeapRefinement.Host.Twin.Reads.L001_4
-public import LeapRefinement.Host.Twin.Reads.L002_4
+public import LeapRefinement.Host.Twin.Reads.L000_1
+public import LeapRefinement.Host.Twin.Reads.L004_3
 public import LeapRefinement.Host.Twin.Reads.L004_5
-public import LeapRefinement.Host.Twin.Reads.L005_0
-public import LeapRefinement.Host.Twin.Reads.L005_6
+public import LeapRefinement.Host.Twin.Reads.L008_3
+public import LeapRefinement.Host.Twin.Reads.L010_1
 public import LeapRefinement.Host.Twin.Reads.L014_0
 public import LeapRefinement.Host.Twin.Reads.L014_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -17,8 +15,9 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.artifact.Input.rollback_module_artifact
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.views.Input.enter_module_view
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.nbe.canonical_byte_array_package
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.nbe.string_schema.supported
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.parse.transaction.Input.rollback
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.term.Terms.subst
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L015_1 Kernel.term.Terms.subst_many
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L015_1

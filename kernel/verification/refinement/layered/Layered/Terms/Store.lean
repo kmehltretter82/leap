@@ -24,7 +24,7 @@ def _root_.Leap.Refinement.Terms.RawTerm.close (v : U32) (d : Nat) : RawTerm →
   | .app f a => .app (f.close v d) (a.close v d)
   | .lam t b => .lam (t.close v d) (b.close v (d + 1))
   | .pi t b => .pi (t.close v d) (b.close v (d + 1))
-  | .letE t x b => .letE (t.close v d) (x.close v d) (b.close v (d + 1))
+  | .letE t x b nd => .letE (t.close v d) (x.close v d) (b.close v (d + 1)) nd
   | .proj n i s => .proj n i (s.close v d)
   | t => t
 
@@ -75,7 +75,8 @@ def AbstractOK (s : scope_backend.Storage) : Prop :=
 /-- Every `subst_cache` entry `(e, v, d) ↦ r` substitutes `v` for the loose variable `d` of `e`. -/
 def SubstOK (s : scope_backend.Storage) : Prop :=
   ∀ e v d r, CacheHas s.subst_cache e v d r → ∃ te tv, RawTermDenotes (termCell s) e te ∧
-    RawTermDenotes (termCell s) v tv ∧ RawTermDenotes (termCell s) r (te.substOne tv d.val)
+    RawTermDenotes (termCell s) v tv ∧ RawTermDenotes (termCell s) r (te.substOne tv d.val) ∧
+    (tv.maxBound = 0 → SubstTrace (termCell s) v d.val e te r)
 
 /-- Every `block_cache` entry `(e, 0, d) ↦ r` substitutes the current arguments from depth `d`. -/
 def BlockOK (s : scope_backend.Storage) : Prop :=
@@ -100,8 +101,8 @@ structure StoreOK (L : verified_arena.Arena level_ast.Univ) (s : scope_backend.S
 theorem SubstOK.mono {s s' : scope_backend.Storage} (h : SubstOK s) (hx : TermArenasExtend s s')
     (hc : s'.subst_cache = s.subst_cache) : SubstOK s' := fun e v d r hh => by
   rw [hc] at hh
-  obtain ⟨te, tv, h1, h2, h3⟩ := h e v d r hh
-  exact ⟨te, tv, h1.mono hx.cells, h2.mono hx.cells, h3.mono hx.cells⟩
+  obtain ⟨te, tv, h1, h2, h3, trace⟩ := h e v d r hh
+  exact ⟨te, tv, h1.mono hx.cells, h2.mono hx.cells, h3.mono hx.cells, fun eq => (trace eq).mono hx.cells⟩
 
 theorem BlockOK.mono {s s' : scope_backend.Storage} (h : BlockOK s) (hx : TermArenasExtend s s')
     (hc : s'.block_cache = s.block_cache) (hv : s'.values = s.values) : BlockOK s' := fun e d r hh => by

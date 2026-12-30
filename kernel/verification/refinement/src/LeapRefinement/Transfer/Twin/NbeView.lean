@@ -199,6 +199,7 @@ theorem nbe.View.delta_rank_src {self : nbe.View} {ctx : synthetic.Context} {v :
 theorem nbe.View.quot_family_src {self : nbe.View} {n : U32} {binders : Usize} {domain : Bool}
     {own : Option InputId} {q rest : Cursor pureSignature} {r : Option U32}
     (hpacked : FlatBaseOK scope_backend.PackedNode.Insts.Leap_kernelStoragePageRecord self.t.scope.packed.base)
+    (hextra : FlatBaseOK ArrayU322.Insts.Leap_kernelStoragePageRecord self.t.scope.extra.base)
     (hfm : ∀ fm, (alloc.sync.Arc.deref self.env.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
@@ -234,7 +235,7 @@ theorem nbe.View.quot_family_src {self : nbe.View} {n : U32} {binders : Usize} {
               scope_backend.PackedKind.Pi
           if b then Result.ok (Sum.inr none)
           else do
-            let (e1, _) ← scope_backend.PackedNode.binary p
+            let (e1, _) ← nbe.View.binder self p
             Result.ok (Sum.inl e1)
         else Result.ok (Sum.inl e)) = Result.ok s1 := by
         cases domain with
@@ -246,8 +247,17 @@ theorem nbe.View.quot_family_src {self : nbe.View} {n : U32} {binders : Usize} {
           replace s1Run := (body_dite_pos rfl).symm.trans s1Run
           obtain ⟨p, midp, hp, s1Run⟩ := body_bind_ok s1Run
           have hp' := nbe.View.impl.packed_flat_src hpacked hq2 hp
-          simp only [↓reduceIte, hp', bind_ok]
-          exact (body_lift_ok s1Run).1
+          obtain ⟨pk, hpk, s1Run⟩ := body_bind_lift_ok s1Run
+          obtain ⟨b, hb, s1Run⟩ := body_bind_lift_ok s1Run
+          simp only [↓reduceIte, hp', hpk, hb, bind_ok]
+          by_cases skip : b = true
+          · rw [ite_eq_left skip]
+            exact (body_lift_ok ((body_dite_pos skip).symm.trans s1Run)).1
+          rw [ite_eq_right skip]
+          obtain ⟨pair, _, read, done⟩ := body_bind_ok ((body_dite_neg skip).symm.trans s1Run)
+          obtain ⟨_, pre⟩ := body_prefix _ _ hp
+          rw [nbe.View.binder_src hextra (allReplies_suffix (pre ▸ hq2)) read, bind_ok]
+          exact (body_lift_ok done).1
       obtain ⟨u3, hu3⟩ := body_prefix _ _ s1Run
       have hqS1 : AllReplies (LegalReply pureClosures own) midS1 :=
         allReplies_suffix (hu3 ▸ hq2)

@@ -5,8 +5,8 @@ public import SessionTheory.Nested.RenameKeys
 /-!
 # Occurrence tests on renamed inputs
 
-The discovery scan follows constants. The semantic guard on the erased tree
-also tests projection owners and the supporting heads of literals.
+Catalogue lookup follows constant heads. The session occurrence test also
+checks projection owners and the supporting heads of literals.
 -/
 
 @[expose] public section
@@ -97,27 +97,25 @@ theorem Reflects.test (hf : Reflects D f) (prim : ∀ h ∈ primary, D h)
     · exact .inl (List.mem_map_of_mem hm)
     · exact .inr ⟨a, ha, (fixed a).symm⟩
 
-theorem rename_guard {e : Tree Hd} {reg : List (Entry Hd Pl)} {args : List (Tree Hd)}
-    (hf : Reflects D f) (prim : ∀ h ∈ primary, D h)
-    (priv : ∀ i, D (privAt i)) (fixed : ∀ i, f (privAt i) = privAt i)
-    (read : Readable f p D cat dest e) (sp : e.spine.2 = args) (n : Nat) :
+/-- At every allocation frontier, renaming preserves the predicate on a
+candidate parameter. The predicate includes precisely the allocated private heads. -/
+def GuardAgreement (test : OccurrenceTest Hd) (f : Hd → Hd)
+    (primary : List Hd) (privAt : Nat → Hd) : Prop :=
+  ∀ (n : Nat) (d : Tree Hd),
+    test (fun x => x ∈ primary.map f ∨ ∃ i, i < n ∧ privAt i = x) (d.rename f) ↔
+    test (fun x => x ∈ primary ∨ ∃ i, i < n ∧ privAt i = x) d
+
+theorem rename_guard {test : OccurrenceTest Hd} {reg : List (Entry Hd Pl)} {args : List (Tree Hd)}
+    (guard : GuardAgreement test f primary privAt) (n : Nat) :
     (∃ d ∈ (args.map (Tree.rename f)).take n,
-      d.Occurs (fun x => x ∈ primary.map f ∨ ∃ i, i < (reg.map (Entry.rename f p)).length ∧ privAt i = x)) ↔
-    ∃ d ∈ args.take n, d.Occurs (fun x => x ∈ primary ∨ ∃ i, i < reg.length ∧ privAt i = x) := by
+      test (fun x => x ∈ primary.map f ∨ ∃ i, i < (reg.map (Entry.rename f p)).length ∧ privAt i = x) d) ↔
+    ∃ d ∈ args.take n, test (fun x => x ∈ primary ∨ ∃ i, i < reg.length ∧ privAt i = x) d := by
   rw [← List.map_take, List.length_map]
-  have eq (d : Tree Hd) (hd : d ∈ args.take n) :
-      (d.rename f).Occurs (fun x => x ∈ primary.map f ∨ ∃ i, i < reg.length ∧ privAt i = x) ↔
-      d.Occurs (fun x => x ∈ primary ∨ ∃ i, i < reg.length ∧ privAt i = x) := by
-    rw [Tree.rename_occurs]
-    apply Tree.occurs_congr
-    intro x hx
-    apply hf.test prim priv fixed
-    exact (read x (Tree.spine_occurs (sp.symm ▸ List.mem_of_mem_take hd) hx)).1
   constructor
   · rintro ⟨d, hd, hx⟩
     obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hd
-    exact ⟨c, hc, (eq c hc).mp hx⟩
+    exact ⟨c, hc, (guard _ c).mp hx⟩
   · rintro ⟨d, hd, hx⟩
-    exact ⟨_, List.mem_map_of_mem hd, (eq d hd).mpr hx⟩
+    exact ⟨_, List.mem_map_of_mem hd, (guard _ d).mpr hx⟩
 
 end Leap.SessionTheory.Nested

@@ -1,11 +1,12 @@
 import Layered.Check.ModuleTermFields
 import Layered.Check.ModuleEncoder
+import Layered.Check.ModuleDirectoryWrites
 
 /-! # Independent readings of the writer's name, level and term buffers -/
 
 set_option autoImplicit false
 
-open Aeneas Aeneas.Std Result Kernel
+open Aeneas Aeneas.Std Result Kernel Leap.Refinement.Fixpoint
 open Leap.EndStatement.ModuleWire Leap.Refinement.Levels
 
 namespace Layered.Check.ModuleCodec
@@ -325,10 +326,15 @@ def TermRecordWritten (before after : Encoder) : Node → TermRec → Prop
       expr_ast.universe_args.UniverseArgs.as_slice levels = Result.ok args ∧
       headEnd.count (Slice.len args) = Result.ok (.Ok (), countEnd) ∧
       ArgumentWrites { encoded with terms := countEnd } args.val refs after
-  | .App left right, .app a b | .Lam left right, .lam a b | .Pi left right, .pi a b =>
+  | .App left right, .app a b =>
       a = wireRow (ownRow left) ∧ b = wireRow (ownRow right)
-  | .Let ty value body, .letE t v b =>
-      t = wireRow (ownRow ty) ∧ v = wireRow (ownRow value) ∧ b = wireRow (ownRow body)
+  | .Lam left right nm info, .lam a b nameRef code
+  | .Pi left right nm info, .pi a b nameRef code =>
+      a = wireRow (ownRow left) ∧ b = wireRow (ownRow right) ∧ code.val = info.val ∧
+      ∃ row encoded, wireRow row = nameRef ∧ before.name nm = Result.ok (.Ok row, encoded)
+  | .Let ty value body nm nd, .letE t v b nameRef nondep =>
+      t = wireRow (ownRow ty) ∧ v = wireRow (ownRow value) ∧ b = wireRow (ownRow body) ∧
+      nondep = nd ∧ ∃ row encoded, wireRow row = nameRef ∧ before.name nm = Result.ok (.Ok row, encoded)
   | .Proj parent field child, .proj owner i subject => ∃ row encoded,
       wireRow row = owner ∧ i = field.val ∧ subject = wireRow (ownRow child) ∧
       before.declaration parent = Result.ok (.Ok row, encoded)
@@ -340,12 +346,83 @@ def TermRecordWritten (before after : Encoder) : Node → TermRec → Prop
   | .ByteArray value, .byteArrayLit bytes => bytes = value.val.map fun b => UInt8.ofNat b.val
   | _, _ => False
 
-theorem TermFieldWrites.decoded {before after : Encoder} {node : Node}
+private def CodesInRange : Node → Prop
+  | .Lam _ _ _ info | .Pi _ _ _ info => info.val < 4
+  | _ => True
+
+private theorem term_node_codes {before : Encoder} {source : U32} {node : Node}
+    (actual : termNode before source = Result.ok node) : CodesInRange node := by
+  unfold termNode at actual
+  obtain ⟨s, _, actual⟩ := bind_eq_ok actual
+  unfold scope_backend.Storage.unpack at actual
+  obtain ⟨_, _, actual⟩ := bind_eq_ok actual
+  obtain ⟨p, _, actual⟩ := bind_eq_ok actual
+  unfold scope_backend.Storage.unpack_packed at actual
+  obtain ⟨nv, view, actual⟩ := bind_eq_ok actual
+  have limit : match nv with
+    | .Lam _ _ _ info | .Pi _ _ _ info => info.val < 4
+    | _ => True := by
+    have mask (i : U8) : (i &&& 3#u8).val < 4 := by
+      have small : ∀ b : BitVec 8, (b &&& 3#8).toNat < 4 := by decide
+      change ((i &&& 3#u8).bv).toNat < 4
+      rw [UScalar.bv_and]
+      exact small _
+    unfold scope_backend.PackedNode.decode_view at view
+    have hlam : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Lam .Lam = Result.ok true := rfl
+    have hpi : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = Result.ok false := rfl
+    cases hk : p.kind <;>
+      simp only [hk, hlam, hpi, bind_ok, Bool.false_eq_true, ↓reduceIte, scope_backend.PackedNode.binder_info, lift] at view
+    case Lam | Pi | Let | Proj =>
+      obtain ⟨_, _, view⟩ := bind_eq_ok view
+      obtain ⟨_, _, view⟩ := bind_eq_ok view
+      obtain ⟨_, _, view⟩ := bind_eq_ok view
+      first
+      | solve | cases Result.ok_injective view; exact mask _
+      | solve | cases Result.ok_injective view; trivial
+      | obtain ⟨_, _, view⟩ := bind_eq_ok view
+        obtain ⟨_, _, view⟩ := bind_eq_ok view
+        cases Result.ok_injective view
+        trivial
+    all_goals cases Result.ok_injective view; trivial
+  cases nv <;> dsimp only at actual
+  case Const | Nat | Str | ByteArray =>
+    obtain ⟨_, _, actual⟩ := bind_eq_ok actual
+    obtain ⟨_, _, actual⟩ := bind_eq_ok actual
+    obtain ⟨_, _, actual⟩ := bind_eq_ok actual
+    cases Result.ok_injective actual
+    trivial
+  all_goals cases Result.ok_injective actual; exact limit
+
+private theorem term_key_codes {before : Encoder} {source : U32} {node key : Node}
+    (actual : termNode before source = Result.ok node) (keyed : TermKeyFields before node key) :
+    CodesInRange key := by
+  have valid := term_node_codes actual
+  cases node <;> cases key <;> simp only [TermKeyFields, CodesInRange] at * <;> grind
+
+private theorem info_output {before after : Writer} {info : U8}
+    (call : before.byte info = Result.ok after) (valid : info.val < 4) :
+    FieldOutput before after readBinderInfo ⟨info.val, valid⟩ := by
+  unfold readBinderInfo
+  apply FieldOutput.bind (byte_output call)
+  have he : (UInt8.ofNat info.val).toNat = info.val := by
+    exact Nat.mod_eq_of_lt (show info.val < 256 by omega)
+  simp only [he, valid, ↓reduceDIte]
+  exact FieldOutput.pure _
+
+theorem flag_output {before after : Writer} {b : Bool} (call : before.flag b = Result.ok after) :
+    FieldOutput before after readFlag b := by
+  refine ⟨[if b then 1 else 0], writer_flag_bytes call, ?_⟩
+  cases b <;> intro suffix <;> rfl
+
+theorem TermFieldWrites.decoded {before after : Encoder} {node raw : Node} {source : U32}
     (fields : TermFieldWrites before node after) (mode : before.addresses = none)
+    (actual : termNode before source = Result.ok raw) (keyed : TermKeyFields before raw node)
     (utf8 : ∀ value string, node = .Str value →
       alloc.string.String.as_str (alloc.sync.Arc.deref value) = Result.ok string →
       ∃ s, Leap.EndStatement.strToUTF8? string = some s) :
     ∃ row : TermRec, TermRecordWritten before after node row ∧ FieldOutput before.terms after.terms readTerm row := by
+  have valid := term_key_codes actual keyed
+  clear keyed actual
   cases fields with
   | @bound index tag final tagAt indexAt =>
     refine ⟨.bound index.val, rfl, ?_⟩
@@ -390,27 +467,41 @@ theorem TermFieldWrites.decoded {before after : Encoder} {node : Node}
     apply FieldOutput.bind (row_output leftAt)
     apply FieldOutput.bind (row_output rightAt)
     exact FieldOutput.pure _
-  | @lam left right tag middle final tagAt leftAt rightAt =>
-    refine ⟨.lam (wireRow (ownRow left)) (wireRow (ownRow right)), ⟨rfl, rfl⟩, ?_⟩
+  | @lam left right nm info row encoded tag middle bodyEnd nameEnd final source tagAt leftAt rightAt nameAt infoAt =>
+    have small : info.val < 4 := valid
+    refine ⟨.lam (wireRow (ownRow left)) (wireRow (ownRow right)) (wireRow row) ⟨info.val, small⟩,
+      ⟨rfl, rfl, rfl, row, encoded, rfl, source⟩, ?_⟩
+    rw [← (name_write_steps source).1.term_frame.2.1]
     unfold readTerm
     apply FieldOutput.bind (byte_output tagAt)
     apply FieldOutput.bind (row_output leftAt)
     apply FieldOutput.bind (row_output rightAt)
+    apply FieldOutput.bind (row_output nameAt)
+    apply FieldOutput.bind (info_output infoAt small)
     exact FieldOutput.pure _
-  | @pi left right tag middle final tagAt leftAt rightAt =>
-    refine ⟨.pi (wireRow (ownRow left)) (wireRow (ownRow right)), ⟨rfl, rfl⟩, ?_⟩
+  | @pi left right nm info row encoded tag middle bodyEnd nameEnd final source tagAt leftAt rightAt nameAt infoAt =>
+    have small : info.val < 4 := valid
+    refine ⟨.pi (wireRow (ownRow left)) (wireRow (ownRow right)) (wireRow row) ⟨info.val, small⟩,
+      ⟨rfl, rfl, rfl, row, encoded, rfl, source⟩, ?_⟩
+    rw [← (name_write_steps source).1.term_frame.2.1]
     unfold readTerm
     apply FieldOutput.bind (byte_output tagAt)
     apply FieldOutput.bind (row_output leftAt)
     apply FieldOutput.bind (row_output rightAt)
+    apply FieldOutput.bind (row_output nameAt)
+    apply FieldOutput.bind (info_output infoAt small)
     exact FieldOutput.pure _
-  | @letE ty val body tag typeEnd valueEnd final tagAt typeAt valueAt bodyAt =>
-    refine ⟨.letE (wireRow (ownRow ty)) (wireRow (ownRow val)) (wireRow (ownRow body)), ⟨rfl, rfl, rfl⟩, ?_⟩
+  | @letE ty val body nm nd row encoded tag typeEnd valueEnd bodyEnd nameEnd final source tagAt typeAt valueAt bodyAt nameAt ndAt =>
+    refine ⟨.letE (wireRow (ownRow ty)) (wireRow (ownRow val)) (wireRow (ownRow body)) (wireRow row) nd,
+      ⟨rfl, rfl, rfl, rfl, row, encoded, rfl, source⟩, ?_⟩
+    rw [← (name_write_steps source).1.term_frame.2.1]
     unfold readTerm
     apply FieldOutput.bind (byte_output tagAt)
     apply FieldOutput.bind (row_output typeAt)
     apply FieldOutput.bind (row_output valueAt)
     apply FieldOutput.bind (row_output bodyAt)
+    apply FieldOutput.bind (row_output nameAt)
+    apply FieldOutput.bind (flag_output ndAt)
     exact FieldOutput.pure _
   | @proj parent field child row encoded tag parentEnd fieldEnd final source tagAt parentAt fieldAt childAt =>
     have terms : encoded.terms = before.terms :=
@@ -456,7 +547,11 @@ private theorem TermFieldWrites.frame {before after : Encoder} {node : Node}
     (fields : TermFieldWrites before node after) (mode : before.addresses = none) :
     after.input = before.input ∧ after.rows.terms = before.rows.terms ∧ after.addresses = none := by
   cases fields with
-  | bound _ _ | app _ _ _ | lam _ _ _ | pi _ _ _ | letE _ _ _ _ => exact ⟨rfl, rfl, mode⟩
+  | bound _ _ | app _ _ _ => exact ⟨rfl, rfl, mode⟩
+  | lam call _ _ _ _ _ | pi call _ _ _ _ _ | letE call _ _ _ _ _ _ =>
+    have steps := (name_write_steps call).1
+    obtain ⟨input, _, rows, _, _, _, addresses⟩ := steps.term_frame
+    exact ⟨input, rows, addresses.trans mode⟩
   | sort source _ _ =>
     obtain ⟨levels, _, _⟩ := level_write_steps source
     exact ⟨levels.term_frame.1, levels.term_frame.2.2.1, levels.term_frame.2.2.2.trans mode⟩
@@ -550,7 +645,7 @@ theorem TermKeySteps.decoded {before after : Encoder} (writes : TermKeySteps bef
     | added _ _ written appended _ =>
       have fields := write_term_fields written
       have frame := fields.frame mode
-      obtain ⟨record, emittedAt, emitted⟩ := fields.decoded mode (term_text_at actual keyed utf8)
+      obtain ⟨record, emittedAt, emitted⟩ := fields.decoded mode actual keyed (term_text_at actual keyed utf8)
       obtain ⟨first, firstAt, firstRead⟩ := emitted
       obtain ⟨sources, records, suffixBytes, order, bytes, width, matching, readRest⟩ :=
         ih frame.2.2 (utf8.of_input frame.1)
@@ -608,8 +703,13 @@ private theorem TermFieldWrites.name_level_growth {before after : Encoder} {node
     (writes : TermFieldWrites before node after) (mode : before.addresses = none)
     (utf8 : NameTextsDecode before.input.env) : NameGrowth before after ∧ LevelGrowth before after := by
   cases writes with
-  | bound _ _ | app _ _ _ | lam _ _ _ | pi _ _ _ | letE _ _ _ _ =>
+  | bound _ _ | app _ _ _ =>
     exact ⟨NameGrowth.of_eq rfl rfl, LevelGrowth.of_eq rfl rfl rfl rfl rfl⟩
+  | lam call _ _ _ _ _ | pi call _ _ _ _ _ | letE call _ _ _ _ _ _ =>
+    have steps := (name_write_steps call).1
+    obtain ⟨input, _, _, _, _, levels, _⟩ := steps.term_frame
+    exact ⟨steps.decoded utf8, LevelGrowth.of_eq input (congrArg alloc.vec.Vec.val steps.level_frame.1)
+      (congrArg alloc.vec.Vec.val steps.level_frame.2.1) steps.level_frame.2.2 levels⟩
   | sort called _ _ =>
     obtain ⟨levels, _, _⟩ := level_write_steps called
     exact ⟨levels.name_growth utf8, levels.decoded⟩
@@ -717,7 +817,10 @@ private theorem TermFieldWrites.sparse_growth {before after : Encoder} {node : N
     (writes : TermFieldWrites before node after) (mode : before.addresses = none) :
     SparseGrowth before after := by
   cases writes with
-  | bound _ _ | app _ _ _ | lam _ _ _ | pi _ _ _ | letE _ _ _ _ => exact .of_eq rfl rfl
+  | bound _ _ | app _ _ _ => exact .of_eq rfl rfl
+  | lam call _ _ _ _ _ | pi call _ _ _ _ _ | letE call _ _ _ _ _ _ =>
+    have steps := (name_write_steps call).1
+    exact .of_eq steps.module_frame steps.imported_frame
   | sort called _ _ =>
     have steps := (level_write_steps called).1
     exact .of_eq steps.module_frame steps.imported_frame

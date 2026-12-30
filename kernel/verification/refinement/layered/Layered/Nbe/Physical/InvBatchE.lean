@@ -1761,14 +1761,14 @@ theorem Inv.of_same_closure {W G Δ} {en en' : nbe.Engine} {x y : nbe.V}
 /-! ### 6. `absent_arguments` and `term.Universes.param_levels` -/
 
 private theorem lamsTo_snoc {W : World} {e0 e1 d b : U32} {k : Nat}
-    (hl : LamsTo W e0 k e1) (hnd : W.node e1 = some (.Lam d b)) :
+    (hl : LamsTo W e0 k e1) {nm info} (hnd : W.node e1 = some (.Lam d b nm info)) :
     LamsTo W e0 (k + 1) b := by
   induction hl with
   | zero => exact .succ hnd .zero
   | succ h _ ih => exact .succ h (ih hnd)
 
 private theorem pisTo_snoc {W : World} {e0 e1 d b : U32} {k : Nat}
-    (hp : PisTo W e0 k e1) (hnd : W.node e1 = some (.Pi d b)) :
+    (hp : PisTo W e0 k e1) {nm info} (hnd : W.node e1 = some (.Pi d b nm info)) :
     PisTo W e0 (k + 1) b := by
   induction hp with
   | zero => exact .succ hnd .zero
@@ -1789,15 +1789,19 @@ private theorem packedKind_ne_false {k k' : scope_backend.PackedKind} {b : Bool}
 
 private theorem packed_lam_node {W G Δ} {en : nbe.Engine} {vw : nbe.View} {e : U32}
     {p : scope_backend.PackedNode} (hinv : Inv W G Δ en) (hvw : nbe.Engine.view en = ok vw)
-    (hp : nbe.View.impl.packed vw e = ok p) (hk : p.kind = .Lam) : W.node e = some (.Lam p.a p.b) := by
+    (hp : nbe.View.impl.packed vw e = ok p) (hk : p.kind = .Lam) :
+    ∃ d nm, W.node e = some (.Lam d p.a nm (Leap.EndStatement.packedBinderInfo p)) := by
   obtain ⟨nd, hW, -, -, -, -, -, hL, -⟩ := hinv.world.packed vw e p hvw hp
-  rw [hL hk] at hW; exact hW
+  obtain ⟨d, nm, eq, -⟩ := hL hk
+  exact ⟨d, nm, eq ▸ hW⟩
 
 theorem packed_pi_node {W G Δ} {en : nbe.Engine} {vw : nbe.View} {e : U32}
     {p : scope_backend.PackedNode} (hinv : Inv W G Δ en) (hvw : nbe.Engine.view en = ok vw)
-    (hp : nbe.View.impl.packed vw e = ok p) (hk : p.kind = .Pi) : W.node e = some (.Pi p.a p.b) := by
+    (hp : nbe.View.impl.packed vw e = ok p) (hk : p.kind = .Pi) :
+    ∃ d nm, W.node e = some (.Pi d p.a nm (Leap.EndStatement.packedBinderInfo p)) := by
   obtain ⟨nd, hW, -, -, -, -, -, -, hP, -⟩ := hinv.world.packed vw e p hvw hp
-  rw [hP hk] at hW; exact hW
+  obtain ⟨d, nm, eq, -⟩ := hP hk
+  exact ⟨d, nm, eq ▸ hW⟩
 
 private theorem absent_arguments_loop0_spec {W G Δ} {en : nbe.Engine}
     (hinv : Inv W G Δ en) {val0 : U32} :
@@ -1837,11 +1841,10 @@ private theorem absent_arguments_loop0_spec {W G Δ} {en : nbe.Engine}
         exact ⟨hge, hle, hlams⟩
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte] at h
-        have hWnd := packed_lam_node hinv hvw hp (packedKind_ne_false hbk rfl)
-        obtain ⟨⟨dm, bd⟩, hbin, h⟩ := bind_eq_ok h
-        unfold scope_backend.PackedNode.binary at hbin
-        obtain ⟨hda, hrb⟩ := Prod.mk.inj (Result.ok_injective hbin)
-        rw [hda, hrb] at hWnd
+        obtain ⟨dom, nm, hWnd⟩ := packed_lam_node hinv hvw hp (packedKind_ne_false hbk rfl)
+        obtain ⟨bd, hbin, h⟩ := bind_eq_ok h
+        unfold scope_backend.PackedNode.binder_body at hbin
+        rw [Result.ok_injective hbin] at hWnd
         obtain ⟨arity1, har1, h⟩ := bind_eq_ok h
         have harLt : arity.val < 64 := hlt
         have har1Val : arity1.val = arity.val + 1 :=
@@ -1979,11 +1982,10 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
           exact habs
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte] at hs3
-          have hWnd := packed_pi_node hinv hvw hp (packedKind_ne_false hbk rfl)
-          obtain ⟨⟨dom, rest⟩, hbin, hs3⟩ := bind_eq_ok hs3
-          unfold scope_backend.PackedNode.binary at hbin
-          obtain ⟨hda, hrb⟩ := Prod.mk.inj (Result.ok_injective hbin)
-          rw [hda, hrb] at hWnd
+          obtain ⟨dom, nm, hWnd⟩ := packed_pi_node hinv hvw hp (packedKind_ne_false hbk rfl)
+          obtain ⟨rest, hbin, hs3⟩ := bind_eq_ok hs3
+          unfold scope_backend.PackedNode.binder_body at hbin
+          rw [Result.ok_injective hbin] at hWnd
           obtain ⟨i8, hi8, hs3⟩ := bind_eq_ok hs3
           obtain ⟨i9, hi9, hs3⟩ := bind_eq_ok hs3
           obtain ⟨i10, hi10, hs3⟩ := bind_eq_ok hs3
@@ -2034,7 +2036,7 @@ private theorem absent_arguments_loop1_spec {W G Δ} {en : nbe.Engine}
                     husedAv (arity.val.toNat - 1 - iter.start.val.toNat) (by omega) husedBit
                   have havRest : Avoids W rest 0 := view_mask_zero_avoids hinv hvw hi12 hb1
                   exact ⟨d, value, hints, arity.val.toNat, body, ty1, dom, rest,
-                    hd, hkind, hsafe, hlams, by omega, havBody, hpis, hWnd, havRest⟩
+                    hd, hkind, hsafe, hlams, by omega, havBody, hpis, ⟨nm, _, hWnd⟩, havRest⟩
               exact ih en.t en.env en.context en.s en.params en.locals en.local_binders
                 en.local_infer en.local_eval en.local_values en.scope en.unsafe_ en.known
                 en.config en.string_shape_supported en.eager en.native en.wide_inference en.wide_remaining en.wanted en.d en.depth en.depth_limit en.budget

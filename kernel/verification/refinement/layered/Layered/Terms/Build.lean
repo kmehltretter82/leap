@@ -24,9 +24,9 @@ def RawOfNode (nodes : Nat → Option expr_ast.Node) (l : expr_ast.Node) (ra : R
   | .«Sort» u => ra = .sort u
   | .Const n us => ra = .const n (UniverseArgs.toList us)
   | .App x y => ∃ rx ry, ra = .app rx ry ∧ RawTermDenotes nodes x rx ∧ RawTermDenotes nodes y ry
-  | .Lam x y => ∃ rx ry, ra = .lam rx ry ∧ RawTermDenotes nodes x rx ∧ RawTermDenotes nodes y ry
-  | .Pi x y => ∃ rx ry, ra = .pi rx ry ∧ RawTermDenotes nodes x rx ∧ RawTermDenotes nodes y ry
-  | .Let x y z => ∃ rx ry rz, ra = .letE rx ry rz ∧ RawTermDenotes nodes x rx ∧
+  | .Lam x y _ _ => ∃ rx ry, ra = .lam rx ry ∧ RawTermDenotes nodes x rx ∧ RawTermDenotes nodes y ry
+  | .Pi x y _ _ => ∃ rx ry, ra = .pi rx ry ∧ RawTermDenotes nodes x rx ∧ RawTermDenotes nodes y ry
+  | .Let x y z _ nd => ∃ rx ry rz, ra = .letE rx ry rz nd ∧ RawTermDenotes nodes x rx ∧
       RawTermDenotes nodes y ry ∧ RawTermDenotes nodes z rz
   | .Proj n i x => ∃ rx, ra = .proj n i rx ∧ RawTermDenotes nodes x rx
   | .Nat k => ra = .natLit k.val
@@ -64,11 +64,11 @@ theorem nodeSame_raw {nodes : Nat → Option expr_ast.Node} {a b : U32} {l r : e
     | (subst ia; subst ib; subst hs; rfl)
     | (obtain ⟨rx, ry, rfl, hx, hy⟩ := ia
        obtain ⟨ru, rv, rfl, hu, hv⟩ := ib
-       obtain ⟨rfl, rfl⟩ := hs
+       first | obtain ⟨rfl, rfl⟩ := hs | obtain ⟨rfl, rfl, _, _⟩ := hs
        rw [hx.functional hu, hy.functional hv])
     | (obtain ⟨rx, ry, rz, rfl, hx, hy, hz⟩ := ia
        obtain ⟨ru, rv, rw, rfl, hu, hv, hw⟩ := ib
-       obtain ⟨rfl, rfl, rfl⟩ := hs
+       obtain ⟨rfl, rfl, rfl, _, rfl⟩ := hs
        rw [hx.functional hu, hy.functional hv, hz.functional hw])
     | (obtain ⟨rx, rfl, hx⟩ := ia
        obtain ⟨ru, rfl, hu⟩ := ib
@@ -76,6 +76,63 @@ theorem nodeSame_raw {nodes : Nat → Option expr_ast.Node} {a b : U32} {l r : e
        rw [hx.functional hu])
     | (obtain ⟨rfl, hus⟩ := hs; subst ia; subst ib; rw [hus])
     | (subst ia; subst ib; rw [hs])
+
+/-- Level copying and abstraction preserve the tree of binders with
+their exact name handles and flags. Non-binder leaves may be rewritten. -/
+inductive CopyShape (nodes : Nat → Option expr_ast.Node) : U32 → U32 → Prop where
+  | refl {e} : CopyShape nodes e e
+  | openVar {e e' : U32} {k x} : nodes e.val = some (.Bound k) →
+      nodes e'.val = some (.Free x) → CopyShape nodes e e'
+  | index {e e' : U32} {k j} : nodes e.val = some (.Bound k) →
+      nodes e'.val = some (.Bound j) → CopyShape nodes e e'
+  | close {e e' : U32} {x k} : nodes e.val = some (.Free x) →
+      nodes e'.val = some (.Bound k) → CopyShape nodes e e'
+  | sort {e e' : U32} {u u'} : nodes e.val = some (.«Sort» u) →
+      nodes e'.val = some (.«Sort» u') → CopyShape nodes e e'
+  | const {e e' : U32} {n us us'} : nodes e.val = some (.Const n us) →
+      nodes e'.val = some (.Const n us') → CopyShape nodes e e'
+  | app {e e' : U32} {f a f' a'} : nodes e.val = some (.App f a) →
+      nodes e'.val = some (.App f' a') →
+      CopyShape nodes f f' → CopyShape nodes a a' → CopyShape nodes e e'
+  | lam {e e' : U32} {t b t' b' n info} : nodes e.val = some (.Lam t b n info) →
+      nodes e'.val = some (.Lam t' b' n info) →
+      CopyShape nodes t t' → CopyShape nodes b b' → CopyShape nodes e e'
+  | pi {e e' : U32} {t b t' b' n info} : nodes e.val = some (.Pi t b n info) →
+      nodes e'.val = some (.Pi t' b' n info) →
+      CopyShape nodes t t' → CopyShape nodes b b' → CopyShape nodes e e'
+  | letE {e e' : U32} {t v b t' v' b' n nd} : nodes e.val = some (.Let t v b n nd) →
+      nodes e'.val = some (.Let t' v' b' n nd) →
+      CopyShape nodes t t' → CopyShape nodes v v' → CopyShape nodes b b' → CopyShape nodes e e'
+  | proj {e e' : U32} {o i t t'} : nodes e.val = some (.Proj o i t) →
+      nodes e'.val = some (.Proj o i t') → CopyShape nodes t t' → CopyShape nodes e e'
+
+theorem CopyShape.mono {nodes more : Nat → Option expr_ast.Node} {i j}
+    (h : CopyShape nodes i j) (ext : ∀ i nd, nodes i = some nd → more i = some nd) :
+    CopyShape more i j := by
+  induction h with
+  | refl => exact .refl
+  | openVar a b => exact .openVar (ext _ _ a) (ext _ _ b)
+  | index a b => exact .index (ext _ _ a) (ext _ _ b)
+  | close a b => exact .close (ext _ _ a) (ext _ _ b)
+  | sort a b => exact .sort (ext _ _ a) (ext _ _ b)
+  | const a b => exact .const (ext _ _ a) (ext _ _ b)
+  | app a b _ _ f x => exact .app (ext _ _ a) (ext _ _ b) f x
+  | lam a b _ _ t x => exact .lam (ext _ _ a) (ext _ _ b) t x
+  | pi a b _ _ t x => exact .pi (ext _ _ a) (ext _ _ b) t x
+  | letE a b _ _ _ t v x => exact .letE (ext _ _ a) (ext _ _ b) t v x
+  | proj a b _ t => exact .proj (ext _ _ a) (ext _ _ b) t
+
+theorem CopyShape.of_free_subst {nodes value d i raw j x} (tr : SubstTrace nodes value d i raw j)
+    (param : nodes value.val = some (.Free x)) : CopyShape nodes i j := by
+  induction tr with
+  | same => exact .refl
+  | hit cell _ => exact .openVar cell param
+  | miss cell _ out => exact .index cell out
+  | app a b _ _ f x => exact .app a b f x
+  | lam a b _ _ t x => exact .lam a b t x
+  | pi a b _ _ t x => exact .pi a b t x
+  | letE a b _ _ _ t v x => exact .letE a b t v x
+  | proj a b _ t => exact .proj a b t
 
 /-! ### Reading a cell (`Storage::view_node`) -/
 
@@ -88,6 +145,69 @@ theorem array_index_usize_getElem? {α : Type} {n : Usize} {a : Std.Array α n} 
     cases Result.ok_injective h
     simpa using hy
 
+/-- The packed kinds `Store::shape` reports as rigid. -/
+def LeafKind (k : scope_backend.PackedKind) : Prop :=
+  k = .Free ∨ k = .«Sort» ∨ k = .Const ∨ k = .Nat ∨ k = .Str ∨ k = .ByteArray
+
+/-- The full view agrees with the packed cell, including both side records of a let. -/
+theorem view_packed_spec {sc : scope_backend.Storage} {p : scope_backend.PackedNode}
+    {nv : scope_backend.NodeView} (hewf : ArenaWF sc.extra)
+    (h : scope_backend.Storage.view_packed sc p = ok nv) :
+    match nv with
+    | .Bound i => packedTerm sc p = some (.Bound i)
+    | .App x y => packedTerm sc p = some (.App x y)
+    | .Lam x y n info => packedTerm sc p = some (.Lam x y n info)
+    | .Pi x y n info => packedTerm sc p = some (.Pi x y n info)
+    | .Let x y z n nd => packedTerm sc p = some (.Let x y z n nd)
+    | .Proj n i x => packedTerm sc p = some (.Proj n i x)
+    | _ => LeafKind p.kind := by
+  unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view at h
+  simp only [lift, bind_ok] at h
+  cases hk : p.kind <;> simp only [hk] at h
+  case Free | «Sort» | Const | Nat | Str | ByteArray =>
+    cases Result.ok_injective h
+    simp [LeafKind]
+  case Bound | App =>
+    cases Result.ok_injective h
+    simp only [packedTerm, hk]
+  all_goals
+    obtain ⟨arr, harr, h⟩ := bind_eq_ok h
+    obtain ⟨v, hv, h⟩ := bind_eq_ok h
+    obtain ⟨w, hw, h⟩ := bind_eq_ok h
+    unfold scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call at harr
+    simp only [lift, bind_ok] at harr
+    have hx := hewf.arenaCell_of_extra_uncached harr
+    rw [cast_usize_val] at hx
+    have hv' : arr.val[0]? = some v := array_index_usize_getElem? hv
+    have hw' : arr.val[1]? = some w := array_index_usize_getElem? hw
+  case Lam =>
+    have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Lam .Lam = ok true := rfl
+    simp only [hkind, bind_ok, ite_true, scope_backend.PackedNode.binder_info, lift] at h
+    cases Result.ok_injective h
+    simp only [packedTerm, hk, hx, Option.bind_some, Option.bind_eq_bind,
+      hv', hw', packedBinderInfo]
+  case Pi =>
+    have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = ok false := rfl
+    simp only [hkind, bind_ok, Bool.false_eq_true, ↓reduceIte, scope_backend.PackedNode.binder_info, lift] at h
+    cases Result.ok_injective h
+    simp only [packedTerm, hk, hx, Option.bind_some, Option.bind_eq_bind,
+      hv', hw', packedBinderInfo]
+  case Let =>
+    obtain ⟨names, hnames, h⟩ := bind_eq_ok h
+    obtain ⟨nm, hname, h⟩ := bind_eq_ok h
+    simp only [scope_backend.PackedNode.binder_info, lift, bind_ok] at h
+    cases Result.ok_injective h
+    unfold scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call at hnames
+    simp only [lift, bind_ok] at hnames
+    have hy := hewf.arenaCell_of_extra_uncached hnames
+    rw [cast_usize_val] at hy
+    have hn : names.val[0]? = some nm := array_index_usize_getElem? hname
+    simp only [packedTerm, hk, hx, Option.bind_some, Option.bind_eq_bind,
+      hv', hw', hy, hn, packedBinderInfo]
+  case Proj =>
+    cases Result.ok_injective h
+    simp only [packedTerm, hk, hx, Option.bind_some, Option.bind_eq_bind, hv', hw']
+
 /-- `Storage::view_node`: a binder, `Let` or `Proj` view lists the children of the node the handle's
 term cell holds. -/
 theorem view_node_spec {sc : scope_backend.Storage} {e : U32} {nv : scope_backend.NodeView}
@@ -95,39 +215,19 @@ theorem view_node_spec {sc : scope_backend.Storage} {e : U32} {nv : scope_backen
     (h : scope_backend.Storage.view_node sc e = ok nv) :
     match nv with
     | .App x y => termCell sc e.val = some (.App x y)
-    | .Lam x y => termCell sc e.val = some (.Lam x y)
-    | .Pi x y => termCell sc e.val = some (.Pi x y)
-    | .Let x y z => termCell sc e.val = some (.Let x y z)
+    | .Lam x y binderName info => termCell sc e.val = some (.Lam x y binderName info)
+    | .Pi x y binderName info => termCell sc e.val = some (.Pi x y binderName info)
+    | .Let x y z binderName nd => termCell sc e.val = some (.Let x y z binderName nd)
     | .Proj n i x => termCell sc e.val = some (.Proj n i x)
     | _ => True := by
-  unfold scope_backend.Storage.view_node scope_backend.Storage.view_packed
-    scope_backend.PackedNode.decode_view at h
+  unfold scope_backend.Storage.view_node at h
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   have hcell : arenaCell sc.packed e.val = some p := by
     have := hpwf.arenaCell_of_packed_uncached hp
     rwa [cast_usize_val] at this
-  cases hk : p.kind <;> simp only [hk] at h
-  case Bound | Free | «Sort» | Const | Nat | Str | ByteArray => cases Result.ok_injective h; trivial
-  case App | Lam | Pi =>
-    cases Result.ok_injective h
-    simp only [termCell_eq, hcell, Option.bind_some, packedTerm, hk]
-  case Let | Proj =>
-    obtain ⟨arr, harr, h⟩ := bind_eq_ok h
-    obtain ⟨v, hv, h⟩ := bind_eq_ok h
-    obtain ⟨w, hw, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    unfold scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-      at harr
-    simp only [lift, bind_ok] at harr
-    have hx := hewf.arenaCell_of_extra_uncached harr
-    rw [cast_usize_val] at hx
-    have hv' := array_index_usize_getElem? hv
-    have hw' := array_index_usize_getElem? hw
-    simp only [termCell_eq, hcell, Option.bind_some, packedTerm, hk, hx, Option.bind_eq_bind]
-    simp only [show (0#usize : Usize).val = 0 from rfl, show (1#usize : Usize).val = 1 from rfl]
-      at hv' hw'
-    simp only [hv', hw', Option.bind_some]
+  have spec := view_packed_spec hewf h
+  cases nv <;> first | trivial | (rw [termCell_eq, hcell, Option.bind_some]; exact spec)
 
 /-! ### Comparing two cells (`Storage::nodes_equal`) -/
 
@@ -193,6 +293,22 @@ private theorem list_mapM_congr {α β : Type} {f g : α → Option β} :
   | x :: xs, h => by
     simp only [List.mapM_cons, h x (by simp), list_mapM_congr xs (fun y hy => h y (by simp [hy]))]
 
+private theorem gate_true {P : Prop} [Decidable P] {r : Result Bool} :
+    (if P then r else ok false) = ok true ↔ P ∧ r = ok true := by
+  split <;> simp [*]
+
+private theorem nodeView_eq_true {x y : scope_backend.NodeView}
+    (h : scope_backend.NodeView.Insts.CoreCmpPartialEqNodeView.eq x y = ok true) : x = y := by
+  unfold scope_backend.NodeView.Insts.CoreCmpPartialEqNodeView.eq at h
+  dsimp only at h
+  split at h
+  · rename_i tags
+    cases x <;> cases y <;> simp [scope_backend.NodeView.read_discriminant] at tags
+    all_goals simp [lift, core.cmp.impls.PartialEqU32.eq, core.cmp.impls.PartialEqU8.eq,
+      core.cmp.impls.PartialEqBool.eq, gate_true] at h ⊢
+    all_goals exact h
+  · cases Result.ok_injective h
+
 /-- `Storage::nodes_equal` (`scope_backend.rs`): `true` means the two handles' term cells hold
 `NodeSame` nodes. -/
 theorem nodes_equal_true {sc : scope_backend.Storage} (hwf : TermStoreWF sc) {a b : U32}
@@ -228,14 +344,22 @@ theorem nodes_equal_true {sc : scope_backend.Storage} (hwf : TermStoreWF sc) {a 
     have := of_decide_eq_true (Result.ok_injective hC)
     subst this
     rw [hl] at hr; cases hr; exact NodeSame.refl _
-  case App | Lam | Pi =>
+  case App =>
     split at hC
     · rename_i hab
       have := of_decide_eq_true (Result.ok_injective hC)
       subst hab this
       rw [hl] at hr; cases hr; exact NodeSame.refl _
     · simp at hC
-  case Let | Proj =>
+  case Lam | Pi | Let =>
+    obtain ⟨left, ha, hC⟩ := bind_eq_ok hC
+    obtain ⟨right, hb, hC⟩ := bind_eq_ok hC
+    have sa := view_packed_spec hwf.extra ha
+    have sb := view_packed_spec hwf.extra hb
+    cases nodeView_eq_true hC
+    cases left <;> simp only [LeafKind, packedTerm, reduceCtorEq, or_self] at sa sb
+    all_goals rw [hl] at sa; rw [hr] at sb; cases sa; cases sb; exact NodeSame.refl _
+  case Proj =>
     split at hC
     · rename_i hab
       subst hab
@@ -365,11 +489,11 @@ theorem same_true (sc : scope_backend.Storage) (hwf : TermStoreWF sc) :
     obtain ⟨s, hs, h⟩ := bind_eq_ok h
     have key : (∃ x y u v, s = .inl (x, y, u, v) ∧
         ((termCell sc a.val = some (.App x y) ∧ termCell sc b.val = some (.App u v)) ∨
-          (termCell sc a.val = some (.Lam x y) ∧ termCell sc b.val = some (.Lam u v)) ∨
-          (termCell sc a.val = some (.Pi x y) ∧ termCell sc b.val = some (.Pi u v)))) ∨
+          (∃ n i m j, termCell sc a.val = some (.Lam x y n i) ∧ termCell sc b.val = some (.Lam u v m j)) ∨
+          (∃ n i m j, termCell sc a.val = some (.Pi x y n i) ∧ termCell sc b.val = some (.Pi u v m j)))) ∨
       (∃ b1, s = .inr b1 ∧ (b1 = true →
-        (∃ x y z u v w, termCell sc a.val = some (.Let x y z) ∧
-          termCell sc b.val = some (.Let u v w) ∧ loop x u = ok true ∧
+        (∃ x y z u v w n m nd, termCell sc a.val = some (.Let x y z n nd) ∧
+          termCell sc b.val = some (.Let u v w m nd) ∧ loop x u = ok true ∧
           loop y v = ok true ∧ loop z w = ok true) ∨
         (∃ n i x m j y, termCell sc a.val = some (.Proj n i x) ∧
           termCell sc b.val = some (.Proj m j y) ∧ n = m ∧ i = j ∧ loop x y = ok true) ∨
@@ -380,12 +504,19 @@ theorem same_true (sc : scope_backend.Storage) (hwf : TermStoreWF sc) :
         | (cases Result.ok_injective hs
            first
              | exact .inl ⟨_, _, _, _, rfl, .inl ⟨hl, hrc⟩⟩
-             | exact .inl ⟨_, _, _, _, rfl, .inr (.inl ⟨hl, hrc⟩)⟩
-             | exact .inl ⟨_, _, _, _, rfl, .inr (.inr ⟨hl, hrc⟩)⟩)
+             | exact .inl ⟨_, _, _, _, rfl, .inr (.inl ⟨_, _, _, _, hl, hrc⟩)⟩
+             | exact .inl ⟨_, _, _, _, rfl, .inr (.inr ⟨_, _, _, _, hl, hrc⟩)⟩)
         | (obtain ⟨b1, hb1, hs⟩ := bind_eq_ok hs
            cases Result.ok_injective hs
            exact .inr ⟨_, rfl, fun hb => .inr (.inr (hb ▸ hb1))⟩)
-        | (obtain ⟨c1, hc1, hs⟩ := bind_eq_ok hs
+        | (split at hs
+           case isFalse =>
+             obtain ⟨b1, hb1, hs⟩ := bind_eq_ok hs
+             cases Result.ok_injective hs
+             exact .inr ⟨_, rfl, fun hb => .inr (.inr (hb ▸ hb1))⟩
+           rename_i hnd
+           subst hnd
+           obtain ⟨c1, hc1, hs⟩ := bind_eq_ok hs
            cases c1 with
            | false => cases Result.ok_injective hs; exact .inr ⟨_, rfl, fun hb => by cases hb⟩
            | true =>
@@ -395,7 +526,7 @@ theorem same_true (sc : scope_backend.Storage) (hwf : TermStoreWF sc) :
              | true =>
                obtain ⟨c3, hc3, hs⟩ := bind_eq_ok hs
                cases Result.ok_injective hs
-               exact .inr ⟨_, rfl, fun hb => .inl ⟨_, _, _, _, _, _, hl, hrc, hc1, hc2, hb ▸ hc3⟩⟩)
+               exact .inr ⟨_, rfl, fun hb => .inl ⟨_, _, _, _, _, _, _, _, _, hl, hrc, hc1, hc2, hb ▸ hc3⟩⟩)
         | (split at hs
            · rename_i hnm
              split at hs
@@ -411,13 +542,13 @@ theorem same_true (sc : scope_backend.Storage) (hwf : TermStoreWF sc) :
       | false => cases Result.ok_injective h; cases hr
       | true =>
         subst hr
-        rcases hk with ⟨hla, hlb⟩ | ⟨hla, hlb⟩ | ⟨hla, hlb⟩
+        rcases hk with ⟨hla, hlb⟩ | ⟨_, _, _, _, hla, hlb⟩ | ⟨_, _, _, _, hla, hlb⟩
         all_goals
           obtain ⟨rx, ry, rfl, hx, hy⟩ := raw_inv hla hra
           obtain ⟨ru, rv, rfl, hu, hv⟩ := raw_inv hlb hrb
           rw [ih _ _ _ hc1 rfl _ _ hx hu, ih _ _ _ h rfl _ _ hy hv]
     · cases Result.ok_injective h
-      rcases hb hr with ⟨x, y, z, u, v, w, hla, hlb, h1, h2, h3⟩ |
+      rcases hb hr with ⟨x, y, z, u, v, w, _, _, _, hla, hlb, h1, h2, h3⟩ |
         ⟨n, i, x, m, j, y, hla, hlb, rfl, rfl, h1⟩ | hsame
       · obtain ⟨rx, ry, rz, rfl, hx, hy, hz⟩ := raw_inv hla hra
         obtain ⟨ru, rv, rw, rfl, hu, hv, hw⟩ := raw_inv hlb hrb

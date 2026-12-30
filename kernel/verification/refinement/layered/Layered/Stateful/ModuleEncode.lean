@@ -819,15 +819,15 @@ private theorem sTermRefsAllocated_refs {enc : parse.artifact.arena.Encoder} {ow
     rcases List.mem_append.mp hr with h1 | h2
     · exact sTermRefsAllocated_refs f hf r h1
     · exact sTermRefsAllocated_refs a ha r h2
-  | .lam d b, ⟨hd, hb⟩, r, hr => by
+  | .lam d b _ _, ⟨hd, hb⟩, r, hr => by
     rcases List.mem_append.mp hr with h1 | h2
     · exact sTermRefsAllocated_refs d hd r h1
     · exact sTermRefsAllocated_refs b hb r h2
-  | .pi d b, ⟨hd, hb⟩, r, hr => by
+  | .pi d b _ _, ⟨hd, hb⟩, r, hr => by
     rcases List.mem_append.mp hr with h1 | h2
     · exact sTermRefsAllocated_refs d hd r h1
     · exact sTermRefsAllocated_refs b hb r h2
-  | .letE t v b, ⟨ht, hv, hb⟩, r, hr => by
+  | .letE t v b _ _, ⟨ht, hv, hb⟩, r, hr => by
     simp only [Model.STerm.refs, List.mem_append] at hr
     rcases hr with (h1 | h2) | h3
     · exact sTermRefsAllocated_refs t ht r h1
@@ -894,8 +894,13 @@ private theorem termFieldWrites_rows_prefix {before final : parse.artifact.arena
     final.rows.terms = before.rows.terms ∧
     final.addresses = none := by
   cases tfw with
-  | bound _ _ | app _ _ _ | lam _ _ _ | pi _ _ _ | letE _ _ _ _ =>
+  | bound _ _ | app _ _ _ =>
     exact ⟨List.prefix_refl _, List.prefix_refl _, rfl, haddr⟩
+  | lam hname _ _ _ _ _ | pi hname _ _ _ _ _ | letE hname _ _ _ _ _ _ =>
+    obtain ⟨steps, _, _⟩ := name_write_steps hname
+    obtain ⟨input, _, _, _, _, addresses, _, ids, _, _, _, _, levels, params, terms, _⟩ :=
+      EncoderNameLevelProof.nameWriteSteps_encoder_frame steps
+    exact ⟨steps.prefix.2, by rw [levels], terms, addresses.trans haddr⟩
   | sort hl _ _ =>
     obtain ⟨lsteps, _, _⟩ := level_write_steps hl
     have hp := levelWriteSteps_rows_prefix lsteps
@@ -1068,8 +1073,20 @@ private theorem termFieldWrites_levelParamsClosed {before final : parse.artifact
     (memo : LevelMemoSound before) (hclosed : LevelParamsClosed before) :
     LevelMemoSound final ∧ LevelParamsClosed final ∧ final.addresses = none := by
   cases tfw with
-  | bound _ _ | app _ _ _ | lam _ _ _ | pi _ _ _ | letE _ _ _ _ =>
+  | bound _ _ | app _ _ _ =>
     exact ⟨memo, hclosed, haddr⟩
+  | lam hname _ _ _ _ _ | pi hname _ _ _ _ _ | letE hname _ _ _ _ _ _ =>
+    obtain ⟨steps, _, _⟩ := name_write_steps hname
+    obtain ⟨input, _, _, _, _, addresses, _, ids, _, _, _, _, levels, params, terms, _⟩ :=
+      EncoderNameLevelProof.nameWriteSteps_encoder_frame steps
+    refine ⟨?_, ?_, addresses.trans haddr⟩
+    · unfold LevelMemoSound at memo ⊢
+      rwa [ids, params, levels]
+    · intro i h poly hl hp hf
+      rw [levels] at hl
+      rw [params] at hp
+      rw [input]
+      exact hclosed i h poly hl hp hf
   | sort hl _ _ =>
     obtain ⟨lsteps, _, _⟩ := level_write_steps hl
     obtain ⟨m1, c1⟩ := levelWriteSteps_levelParamsClosed lsteps memo hclosed
@@ -1441,7 +1458,7 @@ private theorem rowsOf_wireRows_shape {before : List Model.Entry} {d : Model.Dec
     | nil => exact absurd hds hne
     | cons m ms =>
       refine ⟨⟨m.sig.name, m.sig.params, m.sig.type, .definition m.value m.hints,
-        sf == .«unsafe», sf == .«partial»⟩, ?_, Or.inr ⟨m.value, m.hints, rfl, ?_⟩⟩
+        sf == .«unsafe», sf == .«partial», .leaf⟩, ?_, Or.inr ⟨m.value, m.hints, rfl, ?_⟩⟩
       · simp [Model.wireRows]
       · rcases hsf with rfl | rfl <;> simp
 
@@ -1845,11 +1862,11 @@ private theorem resolve_term_final
     (hin₁ : enc₁.input = s)
     (hcall : enc₁.term h = .ok (.Ok ref, enc₂))
     (hpreT : enc₂.rows.terms.val <+: finalEnc.rows.terms.val)
-    (hfinalTerms : List.Forall₂ (fun h' st => DenotesTerm s h' (st.inst ownFn depsFinal))
+    (hfinalTerms : List.Forall₂ (fun h' st => EncodedTermAt s h' (st.inst ownFn depsFinal) st.labels)
       finalEnc.rows.terms.val decTerms.toList)
     (hfinalAlloc : ∀ st ∈ decTerms.toList, STermRefsAllocated finalEnc ownNames st) :
     ∃ st, Model.lookupSelf decTerms (wireRow ref) = some st ∧
-      DenotesTerm s h (st.inst ownFn depsFinal) ∧
+      EncodedTermAt s h (st.inst ownFn depsFinal) st.labels ∧
       STermRefsAllocated finalEnc ownNames st := by
   obtain ⟨hin₂, _, deps₂, _, henc₂, hslot, nR, dN, lR, dL, tR, dT, st₂,
     hrN, hdN, hrL, hdL, hrT, hdT, hst₂Get, hdenH⟩ := encoder_term_self_only henc₁ hcall
@@ -1860,7 +1877,7 @@ private theorem resolve_term_final
   have hEqL : lR' = lR := congrArg Prod.fst (Option.some.inj (hrL'.symm.trans hrL))
   have hEqDL : dL' = dL := Option.some.inj ((hEqDN ▸ hEqL ▸ hdL').symm.trans hdL)
   have hEqT : tR' = tR := congrArg Prod.fst (Option.some.inj (hrT'.symm.trans hrT))
-  have hEqDT : dT' = dT := Option.some.inj ((hEqDL ▸ hEqT ▸ hdT').symm.trans hdT)
+  have hEqDT : dT' = dT := Option.some.inj ((hEqDN ▸ hEqDL ▸ hEqT ▸ hdT').symm.trans hdT)
   rw [hEqDT] at hForall₂
   have hst₂List : dT.toList[ref.index.val]? = some st₂ := by
     rw [← array_getElem?_eq_toList]; exact hst₂Get
@@ -1870,8 +1887,9 @@ private theorem resolve_term_final
   obtain ⟨stF, hstFList, hdenH'F⟩ := List.Forall₂.getElem?_left hfinalTerms hh'F
   rw [hin₂, hin₁] at hdenH hdenH'₂
   have hInstEq : stF.inst ownFn depsFinal = st₂.inst ownFn deps₂ :=
-    DenotesTerm.functional hdenH'F hdenH'₂
-  refine ⟨stF, ?_, hInstEq.symm ▸ hdenH, hfinalAlloc stF (List.mem_of_getElem? hstFList)⟩
+    DenotesTerm.functional hdenH'F.term hdenH'₂.term
+  have hLabels := hdenH'F.labels_eq hdenH'₂
+  refine ⟨stF, ?_, by rw [hInstEq, hLabels]; exact hdenH, hfinalAlloc stF (List.mem_of_getElem? hstFList)⟩
   unfold Model.lookupSelf
   have hsl : ((wireRow ref).slot == Model.selfSlot) = true :=
     beq_iff_eq.mpr ((wireRow_slot_eq_selfSlot_iff ref).mpr hslot)
@@ -1946,7 +1964,7 @@ private structure FinalTables (s : parse.Input) (k : Model.KM) (M : Model.Module
   inputEq : finalEnc.input = s
   namesOK : List.Forall₂ (DenotesName s) finalEnc.rows.names.val decNames.toList
   levelsOK : List.Forall₂ (DenotesLevel s) finalEnc.rows.levels.val decLevels.toList
-  termsOK : List.Forall₂ (fun h st => DenotesTerm s h (st.inst ownFn depsFinal))
+  termsOK : List.Forall₂ (fun h st => EncodedTermAt s h (st.inst ownFn depsFinal) st.labels)
     finalEnc.rows.terms.val decTerms.toList
   termsAlloc : ∀ st ∈ decTerms.toList, STermRefsAllocated finalEnc ownNames st
 
@@ -2284,7 +2302,7 @@ private theorem decode_ruleOperandsWritten
         | mk mCtor mFields mRhs =>
           obtain ⟨hctorDen, hnf, hrhsDen⟩ := hd
           have hC := DenotesName.functional hdenCtor hctorDen
-          have hR := DenotesTerm.functional hdenRhs hrhsDen
+          have hR := DenotesTerm.functional hdenRhs.term hrhsDen
           simp only [hC, hnf, hR]
       · intro srl hsrl
         rcases List.mem_cons.mp hsrl with rfl | htail
@@ -2336,7 +2354,7 @@ private theorem decode_payloadKind
     obtain ⟨_, _, _, _, hpreT, _, _, _⟩ := hgrow deps1 henc1
     obtain ⟨vST, hlook, hdenV, hallocV⟩ :=
       resolve_term_final henc hin hterm hpreT ht.termsOK ht.termsAlloc
-    have hEqV := DenotesTerm.functional hdenV hdenVal
+    have hEqV := DenotesTerm.functional hdenV.term hdenVal
     have hEqH := (decodeHint_of_payloadHintRead hhintRead).trans hhints
     refine ⟨.definition vST (Model.decodeHint hintRec), ?_, ?_, ?_⟩
     · simp [Model.decodeKind, hlook]
@@ -2471,7 +2489,7 @@ private theorem decode_payloadIdentity
         obtain ⟨_, _, _, _, hpreT, _, _, _⟩ := hgrow deps1 henc1
         obtain ⟨bST, hlook, hdenB, hallocB⟩ := resolve_term_final henc hin hterm hpreT ht.termsOK ht.termsAlloc
         exact ⟨.opaqueBody bST, by simp [Model.decodeIdentity, hlook],
-          fun dr hdr => sTermRefsAllocated_refs bST hallocB dr hdr, ⟨val, hd, hdenB⟩⟩
+          fun dr hdr => sTermRefsAllocated_refs bST hallocB dr hdr, ⟨val, hd, hdenB.term⟩⟩
     | Theorem fp =>
       rw [hd] at hw
       obtain ⟨_, rfl⟩ := hw
@@ -2526,6 +2544,20 @@ private theorem committed_display_name_eq {s : parse.Input} {key display : U32}
   | some v =>
     simp [core.option.OptionShared0T.copied, core.option.Option.unwrap_or] at h
     exact h
+
+private theorem encoded_row_labels {s : parse.Input} {e : U32} {r : Model.Row}
+    {sr : Model.SRow} {own deps}
+    (stored : RowLabels s e r) (kind : sr.kind.inst own deps = r.kind)
+    (encoded : EncodedTermAt s e (sr.type.inst own deps) sr.type.labels) :
+    sr.ctorLabels = r.ctorLabels := by
+  unfold RowLabels at stored
+  rw [← kind] at stored
+  unfold Model.SRow.ctorLabels
+  cases h : sr.kind <;> rw [h] at stored <;> try exact stored.symm
+  obtain ⟨a, ta, ea⟩ := encoded.annotated
+  obtain ⟨b, tb, eb⟩ := stored
+  rw [ta.functional tb] at ea
+  exact (Model.Term.annotate_labels ea).symm.trans (Model.Term.annotate_labels eb)
 
 private theorem decode_one_row
     {s : parse.Input} {k : Model.KM} {M : Model.ModuleArg} {g : RepGhost} {ctr : Nat}
@@ -2587,7 +2619,7 @@ private theorem decode_one_row
     exact decode_payloadNameWrites_names ht hencNamed (hinNamed.trans hin) hpw hgNames hden.params
   obtain ⟨tyST, hlookTy, hdenTy, hallocTy⟩ :=
     resolve_term_final hencNames (hinNames.trans (hinNamed.trans hin)) hty hpreTypeT ht.termsOK ht.termsAlloc
-  have hTyEq : tyST.inst ownFn depsFinal = r.type := DenotesTerm.functional hdenTy hden.type
+  have hTyEq : tyST.inst ownFn depsFinal = r.type := DenotesTerm.functional hdenTy.term hden.type
   obtain ⟨sk, hdecK, hskInst, hskAlloc⟩ :=
     decode_payloadKind ht hinv hnatNone hencType (hinType.trans (hinNames.trans (hinNamed.trans hin)))
       hkdW hgKind hden.kind hquot
@@ -2602,6 +2634,7 @@ private theorem decode_one_row
   · unfold Model.SRow.inst
     have hu : pl.unsafeFlag = r.unsafeFlag := huW.trans hden.unsafeEq
     have hp : pl.partialFlag = r.partialFlag := hpW.trans hden.partialEq
+    rw [encoded_row_labels (sr := sr) hden.labels hskInst hdenTy]
     simp only [sr, hownFn, hTyEq, hskInst, hu, hp]
   · intro dr hdr
     rcases List.mem_append.mp hdr with h12 | h3
@@ -3491,7 +3524,7 @@ private theorem write_block_decode_full
           | cons m ms =>
             rw [hEq, hds]
             refine ⟨⟨m.sig.name, m.sig.params, m.sig.type, .definition m.value m.hints,
-              sf == .«unsafe», sf == .«partial»⟩, by simp [Model.wireRows],
+              sf == .«unsafe», sf == .«partial», .leaf⟩, by simp [Model.wireRows],
               Or.inr ⟨m.value, m.hints, rfl, by rcases hsf with rfl | rfl <;> simp⟩⟩
       rcases hshape with h1 | ⟨r0, hr0, hsh⟩
       · exact absurd (hlenEq.trans h1) hlen1
@@ -3992,7 +4025,7 @@ theorem artifact_encode_sim_strong {H : Type} {inst : parse.artifact.SectionHash
   have hEqDL : decLevels' = decLevels := Option.some.inj ((hEqDN2 ▸ hEqLR ▸ hDecL').symm.trans hDecL)
   have hLevelsDen : List.Forall₂ (DenotesLevel s) finalEnc.rows.levels.val decLevels.toList := by
     rw [← hEqDL, ← hFinalInS]; exact hLevelsDen'
-  have hTermsDenS : List.Forall₂ (fun h st => DenotesTerm s h (st.inst ownFn depsFinal))
+  have hTermsDenS : List.Forall₂ (fun h st => EncodedTermAt s h (st.inst ownFn depsFinal) st.labels)
       finalEnc.rows.terms.val decTerms.toList := by
     rw [← hFinalInS]; exact hTermsDen
   have hFT : FinalTables s k M g ctr rows.declarations.val ownFn depsFinal finalEnc decNames decLevels decTerms :=

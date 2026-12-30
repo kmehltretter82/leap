@@ -412,7 +412,7 @@ theorem terms_node_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out
     (phys : TermsPhysOK t) (call : term.Terms.node t node = .ok (out, t')) :
     TermsPhysOK t' ∧ TermsPrefix t t' ∧ TermsBackingKept t t' ∧
       Layered.Session.TermsFlatBasesKept t t' ∧ (StrsUtf8 t → StrsUtf8 t') ∧
-      (∀ {names}, TermNamesIn t names → NodeNamesIn (arenaLen names) node → TermNamesIn t' names) ∧
+      (∀ {names}, TermNamesIn t names → Layered.Terms.CellNamesIn (arenaLen names) node → TermNamesIn t' names) ∧
       out.val < termLen t'.scope := by
   obtain ⟨store, growth, sameU, ⟨_, value, _⟩⟩ := terms_node_store_ok phys.store call
   have shape : ScopeOnly t t' := terms_node_scope call
@@ -443,7 +443,7 @@ theorem terms_node_storage_frame {t t' : term.Terms} {node : expr_ast.Node} {out
 
 theorem terms_node_store_core {s : parse.Input} {t' : term.Terms} {node : expr_ast.Node} {out : U32}
     {rows : U32 → Option env.Decl} (core : RepStoreCore s rows)
-    (names : NodeNamesIn (arenaLen s.env.names) node)
+    (names : Layered.Terms.CellNamesIn (arenaLen s.env.names) node)
     (call : term.Terms.node s.t node = .ok (out, t')) :
     ArenasExtend s { s with t := t' } ∧ RepStoreCore { s with t := t' } rows ∧
       BlockPackedFrame s { s with t := t' } ∧ out.val < termLen t'.scope := by
@@ -461,7 +461,7 @@ theorem terms_constant_store_core {s : parse.Input} {t' : term.Terms} {n out : U
       BlockPackedFrame s { s with t := t' } ∧ out.val < termLen t'.scope := by
   unfold term.Terms.constant at call
   obtain ⟨levels, _, call⟩ := bind_eq_ok call
-  exact terms_node_store_core core (show NodeNamesIn _ (.Const n levels) from bound) call
+  exact terms_node_store_core core (show Layered.Terms.CellNamesIn _ (.Const n levels) from bound) call
 
 private theorem terms_apps_loop_store_core {rows : U32 → Option env.Decl} :
     ∀ (iter : core.slice.iter.Iter U32) (s : parse.Input) (f : U32) (out : U32 × term.Terms),
@@ -489,7 +489,7 @@ private theorem terms_apps_loop_store_core {rows : U32 → Option env.Decl} :
       unfold term.Terms.app at build
       have node : term.Terms.node s.t (.App f a) = .ok (f', t') := eq.symm ▸ build
       obtain ⟨step, mid, stepFrame, fIn⟩ :=
-        terms_node_store_core core (show NodeNamesIn _ (.App f a) from trivial) node
+        terms_node_store_core core (show Layered.Terms.CellNamesIn _ (.App f a) from trivial) node
       obtain ⟨rest, post, restFrame, valueBound⟩ := ih _ _ _ _ call { s with t := t' } rfl mid fIn
       exact ⟨step.trans rest, post, stepFrame.trans restFrame, valueBound⟩
   exact fun iter s f out call core bound => work iter s.t f out call s rfl core bound

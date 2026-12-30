@@ -66,7 +66,7 @@ theorem cEnvNames_of_restricts {W : World} {σ' σ : CEnv} {c : Std.U32}
           exact .cell (List.mem_of_getElem? hg) hv
 
 private theorem avoids_lam_iff {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Lam d b)) :
+    {lamName lamInfo} (hnd : W.node e = some (.Lam d b lamName lamInfo)) :
     (¬ Avoids W d i ∨ ¬ Avoids W b (i + 1)) → ¬ Avoids W e i := by
   intro hor hav
   cases hav with
@@ -76,7 +76,7 @@ private theorem avoids_lam_iff {W : World} {e d b : Std.U32} {i : Nat}
   | _ => simp_all
 
 private theorem avoids_pi_iff {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Pi d b)) :
+    {piName piInfo} (hnd : W.node e = some (.Pi d b piName piInfo)) :
     (¬ Avoids W d i ∨ ¬ Avoids W b (i + 1)) → ¬ Avoids W e i := by
   intro hor hav
   cases hav with
@@ -86,13 +86,13 @@ private theorem avoids_pi_iff {W : World} {e d b : Std.U32} {i : Nat}
   | _ => simp_all
 
 private theorem avoids_lam_dom {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Lam d b)) (h : Avoids W e i) : Avoids W d i := by
+    {lamName lamInfo} (hnd : W.node e = some (.Lam d b lamName lamInfo)) (h : Avoids W e i) : Avoids W d i := by
   cases h with
   | lam h1 hd _ => rw [hnd] at h1; cases h1; exact hd
   | _ => simp_all
 
 private theorem avoids_lam_body {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Lam d b)) (h : Avoids W e i) : Avoids W b (i + 1) := by
+    {lamName lamInfo} (hnd : W.node e = some (.Lam d b lamName lamInfo)) (h : Avoids W e i) : Avoids W b (i + 1) := by
   cases h with
   | lam h1 _ hb => rw [hnd] at h1; cases h1; exact hb
   | _ => simp_all
@@ -100,7 +100,7 @@ private theorem avoids_lam_body {W : World} {e d b : Std.U32} {i : Nat}
 /-! ### 1. `lam` (`Derives.lam` → `MotiveEval`, pruned env under actual `Ξ`) -/
 
 theorem sound_lam {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d b : Std.U32}
-    (hnd : W.node e = some (.Lam d b))
+    {lamName lamInfo} (hnd : W.node e = some (.Lam d b lamName lamInfo))
     (hagree : Agree W e σ σ')
     (hres : σ'.Restricts σ) :
     SoundnessMotiveP BInv W g Δ (.eval σ e (.lam d σ' b)) := by
@@ -114,7 +114,7 @@ theorem sound_lam {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} 
   refine ⟨hfoot, fun L hL dep n Γ ρ ps₀ hnd₀ k m Ξ φ ls sub e' _ _ _ hσB hfm hσ hden hpt _ => ?_⟩
   have hLnd := hL.nodesAgree e _ hnd
   cases hden with
-  | @lam _ _ _ _ _ _ _ d' b' hnd' hdDen hbDen =>
+  | @lam _ _ _ _ _ _ _ d' b' _ _ hnd' hdDen hbDen =>
     rw [hLnd] at hnd'; cases hnd'
     cases hpt with
     | lam hnd'' hdpt hbpt =>
@@ -145,7 +145,7 @@ theorem sound_lam {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} 
 /-! ### 2. `pi` (`Derives.pi` → `MotiveEval`, pruned env under actual `Ξ`) -/
 
 theorem sound_pi {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv} {e d b : Std.U32}
-    (hnd : W.node e = some (.Pi d b))
+    {piName piInfo} (hnd : W.node e = some (.Pi d b piName piInfo))
     (hagree : Agree W e σ σ')
     (hres : σ'.Restricts σ) :
     SoundnessMotiveP BInv W g Δ (.eval σ e (.pi d σ' b)) := by
@@ -159,7 +159,7 @@ theorem sound_pi {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {
   refine ⟨hfoot, fun L hL dep n Γ ρ ps₀ hnd₀ k m Ξ φ ls sub e' _ _ _ hσB hfm hσ hden hpt _ => ?_⟩
   have hLnd := hL.nodesAgree e _ hnd
   cases hden with
-  | @pi _ _ _ _ _ _ _ d' b' hnd' hdDen hbDen =>
+  | @pi _ _ _ _ _ _ _ d' b' _ _ hnd' hdDen hbDen =>
     rw [hLnd] at hnd'; cases hnd'
     cases hpt with
     | pi hnd'' hdpt hbpt =>
@@ -191,7 +191,7 @@ theorem sound_pi {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {
 
 theorem sound_lamFull {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx} {σ σ' : CEnv}
     {e dom body : Std.U32} {dt : CVal} {u : Lvl} {d : CVal} {k : Nat} {bt : CVal}
-    (hnd : W.node e = some (.Lam dom body))
+    {lamName lamInfo} (hnd : W.node e = some (.Lam dom body lamName lamInfo))
     (ihDomInf : SoundnessMotiveP BInv W g Δ (.infer .full σ dom dt))
     (ihDomW : SoundnessMotiveP BInv W g Δ (.whnf dt (.sort u)))
     (ihDomEv : SoundnessMotiveP BInv W g Δ (.eval σ dom d))
@@ -219,7 +219,7 @@ theorem sound_lamFull {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : C
     refine ⟨hfoot, fun L hL dep n Γ ρ ps₀ hnd₀ len m Ξ φ ls sub e' hΓ hρ hloc hσB hfm hσ hden hpt hty => ?_⟩
     have hLnd := hL.nodesAgree e _ hnd
     cases hden with
-    | @lam _ _ _ _ _ _ _ d' b' hnd' hdDen hbDen =>
+    | @lam _ _ _ _ _ _ _ d' b' _ _ hnd' hdDen hbDen =>
       rw [hLnd] at hnd'; cases hnd'
       cases hpt with
       | lam hnd'' hdpt hbpt =>
@@ -401,7 +401,7 @@ theorem sound_lamFull {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : C
     intro e₂ he₂
     have hLnd := hL.nodesAgree e _ hnd
     cases he₂ with
-    | @lam _ _ _ _ _ _ _ d₂ b₂ hnd' hd₂ hb₂ =>
+    | @lam _ _ _ _ _ _ _ d₂ b₂ _ _ hnd' hd₂ hb₂ =>
       rw [hLnd] at hnd'; cases hnd'
       have hd₁₂ : L.E[Γ] ⊢ d'.subst sub ≡ d₂.subst sub : .sort uD :=
         Defeq.defeqDF (hdtSEq (.sort uDt) hdtSort) (hdAlt d₂ hd₂)

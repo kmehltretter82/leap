@@ -52,18 +52,15 @@ theorem node_eq_same {l r : expr_ast.Node} (h : expr_ast.Node.Insts.CoreCmpParti
   all_goals try (simp at h; done)
   all_goals first
     | exact vec_u8_eq_true h
+    | (simp only [lift, core.cmp.impls.PartialEqU32.eq, core.cmp.impls.PartialEqU8.eq,
+        core.cmp.impls.PartialEqBool.eq, bind_ok] at h
+       split_ifs at h <;> simp_all; done)
     | (simp only [lift, core.cmp.impls.PartialEqU32.eq] at h
        exact of_decide_eq_true (Result.ok_injective h))
     | (simp only [lift, core.cmp.impls.PartialEqU32.eq, bind_ok] at h
        split at h
        · rename_i h1
-         first
-           | exact ⟨of_decide_eq_true h1, universeArgs_eq_true h⟩
-           | exact ⟨of_decide_eq_true h1, of_decide_eq_true (Result.ok_injective h)⟩
-           | (split at h
-              · rename_i h2
-                exact ⟨of_decide_eq_true h1, of_decide_eq_true h2, of_decide_eq_true (Result.ok_injective h)⟩
-              · cases Result.ok_injective h)
+         exact ⟨of_decide_eq_true h1, universeArgs_eq_true h⟩
        · cases Result.ok_injective h)
     | (unfold alloc.sync.Arc.eq num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint at h
        simp only [num_bigint.biguint.BigUint.Insts.CoreCmpPartialEqBigUint.eq_spec] at h

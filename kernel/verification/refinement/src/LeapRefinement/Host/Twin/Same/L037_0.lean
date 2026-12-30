@@ -4,16 +4,36 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L037_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L007_0
+public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L001_3
+public import LeapRefinement.Host.Twin.Same.L001_8
+public import LeapRefinement.Host.Twin.Same.L002_6
+public import LeapRefinement.Host.Twin.Same.L003_0
+public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L003_7
+public import LeapRefinement.Host.Twin.Same.L004_1
+public import LeapRefinement.Host.Twin.Same.L004_2
+public import LeapRefinement.Host.Twin.Same.L004_5
+public import LeapRefinement.Host.Twin.Same.L005_0
+public import LeapRefinement.Host.Twin.Same.L005_1
+public import LeapRefinement.Host.Twin.Same.L006_0
+public import LeapRefinement.Host.Twin.Same.L006_1
+public import LeapRefinement.Host.Twin.Same.L006_4
+public import LeapRefinement.Host.Twin.Same.L008_0
+public import LeapRefinement.Host.Twin.Same.L008_1
+public import LeapRefinement.Host.Twin.Same.L009_1
 public import LeapRefinement.Host.Twin.Same.L023_0
-public import LeapRefinement.Host.Twin.Same.L024_0
+public import LeapRefinement.Host.Twin.Same.L023_1
+public import LeapRefinement.Host.Twin.Same.L033_0
+public import LeapRefinement.Host.Twin.Same.L035_0
 public import LeapRefinement.Host.Twin.Same.L036_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L037_0 Kernel.inductive.generate_auxiliary
-derive_same_for LeapRefinement.Host.Twin.Bodies.L037_0 Kernel.parse.check_positions_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L037_0 Kernel.parse.recheck_run_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L037_0 Kernel.inductive.generate_inner
+derive_same_for LeapRefinement.Host.Twin.Bodies.L037_0 Kernel.parse.Input.take_package_store
+derive_same_for LeapRefinement.Host.Twin.Bodies.L037_0 Kernel.parse.check_job
+derive_same_for LeapRefinement.Host.Twin.Bodies.L037_0 Kernel.snapshot.thaw.freeze_within
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L037_0

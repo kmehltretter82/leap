@@ -290,12 +290,12 @@ private theorem abstractRange_let_proj_flat_src {t : term.Terms} {e lo hi depth 
     (ih : ∀ i a q v m, calls i a q = Result.ok (v, m) → abstractRangeSpec o i a q v m)
     (run : (abstractRangeNodeTwin t e lo hi depth cache node).evalWith calls
       (abstractRangeNodeTwin t e lo hi depth cache node).entry q = Result.ok (out, rest))
-    (hkind : (∃ a b c, node = .Let a b c) ∨ (∃ nm idx a, node = .Proj nm idx a)) :
+    (hkind : (∃ a b c nm nd, node = .Let a b c nm nd) ∨ (∃ nm idx a, node = .Proj nm idx a)) :
     abstractRangeNodeSource t e lo hi depth cache node = Result.ok out ∧
       TermsFlatWF out.2.1 ∧ out.2.1.u = t.u ∧ TermsPrefix t out.2.1 := by
   have huAcc : t.u = t.u := rfl
   have hpreAcc : TermsPrefix t t := TermsPrefix.refl t
-  rcases hkind with ⟨a, b, c, rfl⟩ | ⟨nm, idx, a, rfl⟩ <;>
+  rcases hkind with ⟨a, b, c, nm, nd, rfl⟩ | ⟨nm, idx, a, rfl⟩ <;>
     (unfold abstractRangeNodeTwin at run; unfold abstractRangeNodeSource; dsimp only at run ⊢)
   · rangeRecFlat
     rangeRecFlat
@@ -321,7 +321,7 @@ private theorem abstractRange_node_flat_src {t : term.Terms} {e lo hi depth : U3
   have huAcc : t.u = t.u := rfl
   have hpreAcc : TermsPrefix t t := TermsPrefix.refl t
   cases node with
-  | Let a b c => exact abstractRange_let_proj_flat_src pre legal ih run (.inl ⟨a, b, c, rfl⟩)
+  | Let a b c nm nd => exact abstractRange_let_proj_flat_src pre legal ih run (.inl ⟨a, b, c, nm, nd, rfl⟩)
   | Proj nm idx a => exact abstractRange_let_proj_flat_src pre legal ih run (.inr ⟨nm, idx, a, rfl⟩)
   | Bound _ | «Sort» _ | Const _ _ | Nat | Str | ByteArray =>
     unfold abstractRangeNodeTwin at run
@@ -355,7 +355,7 @@ private theorem abstractRange_node_flat_src {t : term.Terms} {e lo hi depth : U3
     rangeRecFlat
     rangeRecFlat
     rangeNodeFlat
-  | Lam _ _ | Pi _ _ =>
+  | Lam _ _ _ _ | Pi _ _ _ _ =>
     unfold abstractRangeNodeTwin at run
     unfold abstractRangeNodeSource
     dsimp only at run ⊢

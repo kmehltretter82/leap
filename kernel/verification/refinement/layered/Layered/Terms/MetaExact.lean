@@ -19,7 +19,7 @@ namespace Layered.Terms
 def _root_.Leap.Refinement.Terms.RawTerm.freeBound : RawTerm → Nat
   | .free fv => fv.val + 1
   | .app f a | .lam f a | .pi f a => max f.freeBound a.freeBound
-  | .letE t v b => max t.freeBound (max v.freeBound b.freeBound)
+  | .letE t v b _ => max t.freeBound (max v.freeBound b.freeBound)
   | .proj _ _ s => s.freeBound
   | _ => 0
 
@@ -28,7 +28,7 @@ def _root_.Leap.Refinement.Terms.RawTerm.looseBound : RawTerm → Nat
   | .bound j => j + 1
   | .app f a => max f.looseBound a.looseBound
   | .lam d b | .pi d b => max d.looseBound (b.looseBound - 1)
-  | .letE t v b => max t.looseBound (max v.looseBound (b.looseBound - 1))
+  | .letE t v b _ => max t.looseBound (max v.looseBound (b.looseBound - 1))
   | .proj _ _ s => s.looseBound
   | _ => 0
 
@@ -37,7 +37,7 @@ def _root_.Leap.Refinement.Terms.RawTerm.Occurs : RawTerm → Nat → Prop
   | .bound j, i => j = i
   | .app f a, i => f.Occurs i ∨ a.Occurs i
   | .lam d b, i | .pi d b, i => d.Occurs i ∨ b.Occurs (i + 1)
-  | .letE t v b, i => t.Occurs i ∨ v.Occurs i ∨ b.Occurs (i + 1)
+  | .letE t v b _, i => t.Occurs i ∨ v.Occurs i ∨ b.Occurs (i + 1)
   | .proj _ _ s, i => s.Occurs i
   | _, _ => False
 
@@ -59,7 +59,7 @@ theorem RawTerm.occurs_lt : ∀ (t : RawTerm) (i : Nat), t.Occurs i → i < t.lo
     rcases h with h | h
     · have := occurs_lt f i h; omega
     · have := occurs_lt a (i + 1) h; omega
-  | .letE f x a, i, h => by
+  | .letE f x a _, i, h => by
     simp only [RawTerm.Occurs] at h; simp only [RawTerm.looseBound]
     rcases h with h | h | h
     · have := occurs_lt f i h; omega

@@ -423,8 +423,8 @@ the public constructor never produces `some v` with an empty vector (empty args 
 def UniverseArgsCanonical (us : Kernel.expr_ast.universe_args.UniverseArgs) : Prop :=
   ∀ v, us = some v → v.val ≠ []
 
-/-- Check that every name/level/expression handle embedded in a `Node` lies in-range of the
-given arena sizes (`nameCount`, `levelCount`, `nodeCount`) and `UniverseArgs` is canonical. -/
+/-- Caller liveness conditions for node arguments, including canonical `UniverseArgs`.
+The builder checks binder name handles and information codes on construction. -/
 def NodeHandlesLive (nameCount levelCount nodeCount : Nat) : Kernel.expr_ast.Node → Prop
   | .Bound _ => True
   | .Free _ => True
@@ -436,9 +436,9 @@ def NodeHandlesLive (nameCount levelCount nodeCount : Nat) : Kernel.expr_ast.Nod
     | none => True
     | some v => ∀ u ∈ v.val, u.val < levelCount
   | .App f a => f.val < nodeCount ∧ a.val < nodeCount
-  | .Lam t b => t.val < nodeCount ∧ b.val < nodeCount
-  | .Pi t b => t.val < nodeCount ∧ b.val < nodeCount
-  | .Let t v b => t.val < nodeCount ∧ v.val < nodeCount ∧ b.val < nodeCount
+  | .Lam t b _ _ => t.val < nodeCount ∧ b.val < nodeCount
+  | .Pi t b _ _ => t.val < nodeCount ∧ b.val < nodeCount
+  | .Let t v b _ _ => t.val < nodeCount ∧ v.val < nodeCount ∧ b.val < nodeCount
   | .Proj n _ s => n.val < nameCount ∧ s.val < nodeCount
   | .Nat _ => True
   | .Str _ => True

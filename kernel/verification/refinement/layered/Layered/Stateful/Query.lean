@@ -47,6 +47,19 @@ open Aeneas Aeneas.Std Result Kernel KernelModel
 open Leap.EndStatement Leap.Refinement.Terms Leap.Refinement.Levels Leap.Refinement.Fixpoint
 open Layered.Terms Layered.Check Layered.Sim Layered.Stateful.HostBridge
 
+fixpoint_block Proof.Written for Kernel.nbe.Engine.infer_written relative_to Kernel.nbe.Engine
+derive_core_phys_frame Kernel.nbe.Engine.check_let_value
+derive_core_names_frame Kernel.nbe.Engine.check_let_value
+
+helper_frame_type Kernel.nbe.Engine.check_let_value
+theorem Kernel.nbe.Engine.check_let_value.terms_kept :
+    Kernel.nbe.Engine.check_let_value.TermsFrame := by
+  unfold Kernel.nbe.Engine.check_let_value.TermsFrame
+  intro self envId ty val e out h
+  obtain ⟨r, en'⟩ := out
+  rw [← Proof.Core.check_let_value.eq_functions] at h
+  exact ⟨trivial, by terms_from_core h⟩
+
 namespace Layered.Stateful
 
 /-! ### Query pre-checks and store setup -/
@@ -772,10 +785,10 @@ resume_proof query_open_inner_frame := by
     iterate 6 peel hstep as ⟨discard, _hDiscard⟩
     cases Result.ok_injective hstep
     rfl
-  case' Let ty value body =>
-    guard_hyp viewOK : termCell ck.en.t.scope e.val = some (.Let ty value body)
-  case' Lam ty body =>
-    guard_hyp viewOK : termCell ck.en.t.scope e.val = some (.Lam ty body)
+  case' Let ty value body nm nd =>
+    guard_hyp viewOK : termCell ck.en.t.scope e.val = some (.Let ty value body nm nd)
+  case' Lam ty body nm info =>
+    guard_hyp viewOK : termCell ck.en.t.scope e.val = some (.Lam ty body nm info)
 
 resume_proof query_open_inner_frame := by
   have ht := childBound viewOK (child := ty) (by simp [nodeChildren])
@@ -797,26 +810,36 @@ resume_proof query_open_inner_frame := by
 
 finish_proof query_open_inner_frame := by
   have ht := childBound viewOK (child := ty) (by simp [nodeChildren])
-  have hv := childBound viewOK (child := value) (by simp [nodeChildren])
+  have hValueBound := childBound viewOK (child := value) (by simp [nodeChildren])
   have hb := childBound viewOK (child := body) (by simp [nodeChildren])
   by_cases hq : q = 0#usize
   · simp only [hq, ↓reduceIte] at hstep
     peel hstep as ⟨subTy, hSubTy⟩
     obtain ⟨ty', t⟩ := subTy
-    peel hstep as ⟨subVal, hSubVal⟩
-    obtain ⟨v', t'⟩ := subVal
-    peel hstep as ⟨loc, hLoc⟩
-    obtain ⟨x, after⟩ := loc
-    peel hstep as ⟨vars, hPush⟩
-    cases Result.ok_injective hstep
     obtain ⟨p1, pre1, ht'⟩ := query_subst_frame hp ht hl hSubTy
-    obtain ⟨p2, pre2, hv'⟩ := query_subst_frame (ck := { ck with en := { ck.en with t := t } }) p1
-      (query_prefix_bound hp p1 pre1 hv)
-      (fun v hm => query_prefix_bound hp p1 pre1 (hl v hm)) hSubVal
-    obtain ⟨hAfter, pre3, hNew⟩ := query_local_frame (ck := { ck with en := { ck.en with t := t' } })
-      (value := some v') p2 (query_prefix_bound p1 p2 pre2 ht')
-      (fun v h => Option.some.inj h ▸ hv') hLoc
-    exact query_open_push_frame hp hl hq hAfter ((pre1.trans pre2).trans pre3) hb hNew hPush
+    cases nd with
+    | true =>
+      simp only [↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at hstep
+      peel hstep as ⟨loc, hLoc⟩
+      obtain ⟨x, after⟩ := loc
+      peel hstep as ⟨vars, hPush⟩
+      cases Result.ok_injective hstep
+      obtain ⟨hAfter, pre2, hNew⟩ := query_local_frame p1 ht' (by simp) hLoc
+      exact query_open_push_frame hp hl hq hAfter (pre1.trans pre2) hb hNew hPush
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte, Aeneas.Std.uncurry_apply_pair, Aeneas.Std.bind_assoc] at hstep
+      obtain ⟨⟨v', t'⟩, hSubVal, hstep⟩ := bind_eq_ok hstep
+      peel hstep as ⟨loc, hLoc⟩
+      obtain ⟨x, after⟩ := loc
+      peel hstep as ⟨vars, hPush⟩
+      cases Result.ok_injective hstep
+      obtain ⟨p2, pre2, hv'⟩ := query_subst_frame (ck := { ck with en := { ck.en with t := t } }) p1
+        (query_prefix_bound hp p1 pre1 hValueBound)
+        (fun v hm => query_prefix_bound hp p1 pre1 (hl v hm)) hSubVal
+      obtain ⟨hAfter, pre3, hNew⟩ := query_local_frame (ck := { ck with en := { ck.en with t := t' } })
+        (value := some v') p2 (query_prefix_bound p1 p2 pre2 ht')
+        (fun v h => Option.some.inj h ▸ hv') hLoc
+      exact query_open_push_frame hp hl hq hAfter ((pre1.trans pre2).trans pre3) hb hNew hPush
   · simp only [hq, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at hstep
     cases Result.ok_injective hstep
     exact ⟨hp, TermsPrefix.refl _, by simp [hq], hl, hb⟩
@@ -968,9 +991,9 @@ theorem queryTermTree {s : parse.Input} {en : nbe.Engine} (ht : en.t = s.t)
   | sort hc hl => exact .sort (cell hc) (queryLevelTree ht hl)
   | const hc hn hls => exact .const (cell hc) (queryDecodeName_of hn) (hls.imp fun _ _ h => queryLevelTree ht h)
   | app hc _ _ ih1 ih2 => exact .app (cell hc) ih1 ih2
-  | lam hc _ _ ih1 ih2 => exact .lam (cell hc) ih1 ih2
-  | pi hc _ _ ih1 ih2 => exact .pi (cell hc) ih1 ih2
-  | letE hc _ _ _ ih1 ih2 ih3 => exact .letE (cell hc) ih1 ih2 ih3
+  | lam hc hn hi _ _ ih1 ih2 => exact .lam (cell hc) (queryDecodeName_of hn) hi ih1 ih2
+  | pi hc hn hi _ _ ih1 ih2 => exact .pi (cell hc) (queryDecodeName_of hn) hi ih1 ih2
+  | letE hc hn _ _ _ ih1 ih2 ih3 => exact .letE (cell hc) (queryDecodeName_of hn) ih1 ih2 ih3
   | proj hc hn _ ih => exact .proj (cell hc) (queryDecodeName_of hn) ih
   | natLit hc => exact .natLit (cell hc)
   | strLit hc => exact .strLit (cell hc)
@@ -988,6 +1011,453 @@ theorem query_check_levels_sound {s : parse.Input} {ck : check.Checker} {root : 
     tm.LevelsIn ps := by
   have scope := check_levels_sound (by rw [hckT]; exact htp.store) (by rw [hckT]; exact htp.levels) hcall
   exact physTermTree_levelsIn (hps.imp fun _ _ h => queryDecodeName_of h) (queryTermTree hckT hroot) scope
+
+private abbrev WrittenResult := core.result.Result U32 nbe.Fail × nbe.Engine
+
+/-- The four mutually recursive functions for written inference. The two callbacks
+of a lambda carry its outer environment and its bound value respectively. -/
+private theorem written_induction
+    (P : nbe.Engine → nbe.EnvId → U32 → WrittenResult → Prop)
+    (L : nbe.Engine.infer_written.closure → nbe.Engine → WrittenResult → Prop)
+    (B : nbe.Engine.infer_written.closure.closure' → nbe.Engine × nbe.V → WrittenResult → Prop)
+    (T : nbe.Engine.infer_written.closure_1 → nbe.Engine → WrittenResult → Prop)
+    (main : ∀ lam letE,
+      (∀ arg en out, lam arg en = Result.ok out → L arg en out) →
+      (∀ arg en out, letE arg en = Result.ok out → T arg en out) →
+      ∀ en env e out, nbe.Engine.infer_written_open lam letE en env e = Result.ok out → P en env e out)
+    (lam : ∀ body, (∀ arg pair out, body arg pair = Result.ok out → B arg pair out) →
+      ∀ arg en out, nbe.Engine.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once_open
+        body arg en = Result.ok out → L arg en out)
+    (body : ∀ recCall, (∀ en env e out, recCall en env e = Result.ok out → P en env e out) →
+      ∀ arg pair out, nbe.Engine.infer_written.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once_open
+        recCall arg pair = Result.ok out → B arg pair out)
+    (letE : ∀ recCall, (∀ en env e out, recCall en env e = Result.ok out → P en env e out) →
+      ∀ arg en out, nbe.Engine.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once_open
+        recCall arg en = Result.ok out → T arg en out) :
+    ∀ en env e out, nbe.Engine.infer_written en env e = Result.ok out → P en env e out := by
+  let spec := fun fs : Proof.Written.Functions =>
+    (∀ en env e out, Proof.Written.infer_written fs en env e = Result.ok out → P en env e out) ∧
+    (∀ a en out, Proof.Written.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once
+      fs a en = Result.ok out → L a en out) ∧
+    (∀ a p out, Proof.Written.infer_written.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once
+      fs a p = Result.ok out → B a p out) ∧
+    (∀ a en out, Proof.Written.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once
+      fs a en = Result.ok out → T a en out)
+  have adm : Lean.Order.admissible spec := by
+    refine Lean.Order.admissible_and _ _ ?_ (Lean.Order.admissible_and _ _ ?_ (Lean.Order.admissible_and _ _ ?_ ?_))
+    · refine Proof.Written.infer_written.admissible
+        (fun f => ∀ en env e out, f en env e = Result.ok out → P en env e out) ?_
+      admissible_call_eq_ok
+    · refine Proof.Written.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once.admissible
+        (fun f => ∀ arg en out, f arg en = Result.ok out → L arg en out) ?_
+      admissible_call_eq_ok
+    · refine Proof.Written.infer_written.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once.admissible
+        (fun f => ∀ arg pair out, f arg pair = Result.ok out → B arg pair out) ?_
+      admissible_call_eq_ok
+    · refine Proof.Written.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once.admissible
+        (fun f => ∀ arg en out, f arg en = Result.ok out → T arg en out) ?_
+      admissible_call_eq_ok
+  have result := Proof.Written.induct spec adm fun fs h =>
+    ⟨main _ _ h.2.1 h.2.2.2, lam _ h.2.2.1, body _ h.1, letE _ h.1⟩
+  rw [← Proof.Written.infer_written.eq_functions]
+  exact result.1
+
+derive_core_key_frame Kernel.nbe.Engine.check_let_value
+
+private abbrev WrittenKey := Kernel.env.Environment × nbe.Known × synthetic.Context × alloc.vec.Vec U32 ×
+  alloc.vec.Vec (U32 × Option U32)
+
+private def writtenKey (en : nbe.Engine) : WrittenKey := (en.env, en.known, en.context, en.params, en.locals)
+
+private theorem writtenFixed {rows : U32 → Option env.Decl} {en en' : nbe.Engine}
+    (hp : EnginePhysOK rows en)
+    (ht : KeepsPhys.keeps en.t en')
+    (hk : writtenKey en' = writtenKey en)
+    (keep : ∀ c : NamesFrameContext, TermsPhysOK c.t → NamesKeyOK c.rows c.t c.key →
+      KeepsNames.keeps c en → KeepsNames.keeps c en') :
+    EnginePhysOK rows en' ∧ en'.t = en.t ∧ en'.env = en.env := by
+  obtain ⟨keys, keyOK, core⟩ := engineNamesOK_iff.mp hp.names
+  have keyEq : NamesKey.of en' = NamesKey.of en :=
+    congrArg (fun k : WrittenKey => NamesKey.mk k.1 k.2.1 k.2.2.1 k.2.2.2.1) hk
+  have he : en'.env = en.env := congrArg Prod.fst hk
+  have hterms : en'.t = en.t := ht.1
+  have hnames := keep ⟨en.t, NamesKey.of en, rows⟩ hp.terms.terms keyOK
+    ⟨rfl, rfl, hp.terms.frozen.1, hp.terms.frozen.2, hp.names.storeNames.toIn, hp.names.failureNames⟩
+  refine ⟨⟨EngineTermsPhysOK.of_keeps hp.terms.terms ht, engineNamesOK_iff.mpr ?_⟩, hterms, he⟩
+  rw [he, keyEq, hterms]
+  exact ⟨keys, keyOK, EngineNamesIn.core hnames keyEq⟩
+
+private theorem writtenBeat {rows : U32 → Option env.Decl} {en en' : nbe.Engine}
+    {r : core.result.Result Unit nbe.Fail} (hp : EnginePhysOK rows en)
+    (h : en.heartbeat = .ok (r, en')) :
+    EnginePhysOK rows en' ∧ en'.t = en.t ∧ en'.env = en.env :=
+  writtenFixed hp (nbe.Engine.heartbeat.phys_kept _ _ _ h hp.terms.terms hp.terms.keeps).2
+    (nbe.Engine.heartbeat.key_kept _ _ _ h rfl).2
+    (fun c ht hk hn => (nbe.Engine.heartbeat.names_kept c _ _ h ht hk hn).2)
+
+theorem writtenCell {en : nbe.Engine} {view : nbe.View} {e : U32}
+    {nv : scope_backend.NodeView} (hp : EngineTermsPhysOK en)
+    (read : en.view = .ok view) (node : view.view_node e = .ok nv) :
+    match nv with
+    | .Lam ty b nm info => termCell en.t.scope e.val = some (.Lam ty b nm info)
+    | .Let ty v b nm nd => termCell en.t.scope e.val = some (.Let ty v b nm nd)
+    | _ => True := by
+  have hv := nbe.Engine.view.phys_kept en.t _ _ read hp.terms hp.keeps
+  unfold nbe.View.view_node at node
+  obtain ⟨pn, packed, node⟩ := bind_eq_ok node
+  have cell := view_packed_cell packed hv hp.terms
+  unfold scope_backend.PackedNode.decode_view at node
+  cases hk : pn.kind <;> simp only [hk, lift, bind_ok] at node
+  case Lam | Pi | Let | Proj =>
+    obtain ⟨arr, side, node⟩ := bind_eq_ok node
+    obtain ⟨a, ha, node⟩ := bind_eq_ok node
+    obtain ⟨b, hb, node⟩ := bind_eq_ok node
+    have row := view_extra_cell (v := view) side hv.1 hv.2.2.2 hp.terms
+    have va : arr.val[0]? = some a := array_index_usize_getElem? ha
+    have vb : arr.val[1]? = some b := array_index_usize_getElem? hb
+    first
+    | have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Lam .Lam = .ok true := rfl
+      simp only [hkind, bind_ok, ite_true, scope_backend.PackedNode.binder_info, lift] at node
+      cases Result.ok_injective node
+      simp only [termCell_eq, cell, packedTerm, hk, row, Option.bind_some, Option.bind_eq_bind,
+        va, vb, packedBinderInfo]
+    | obtain ⟨names, sideName, node⟩ := bind_eq_ok node
+      obtain ⟨nm, hn, node⟩ := bind_eq_ok node
+      simp only [scope_backend.PackedNode.binder_info, lift, bind_ok] at node
+      cases Result.ok_injective node
+      have label := view_extra_cell (v := view) sideName hv.1 hv.2.2.2 hp.terms
+      have vn : names.val[0]? = some nm := array_index_usize_getElem? hn
+      simp only [termCell_eq, cell, packedTerm, hk, row, Option.bind_some, Option.bind_eq_bind,
+        va, vb, label, vn, packedBinderInfo]
+    | have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = .ok false := rfl
+      simp only [hkind, bind_ok, Bool.false_eq_true, ↓reduceIte, scope_backend.PackedNode.binder_info, lift] at node
+      cases Result.ok_injective node
+      trivial
+    | cases Result.ok_injective node
+      trivial
+  all_goals cases Result.ok_injective node; trivial
+private def WrittenPhys (rows : U32 → Option env.Decl) (t : term.Terms)
+    (env : Kernel.env.Environment) (out : WrittenResult) : Prop :=
+  EnginePhysOK rows out.2 ∧ TermsPrefix t out.2.t ∧ out.2.env = env ∧
+  (∀ e, out.1 = .Ok e → e.val < termLen out.2.t.scope)
+
+private theorem writtenErr {rows : U32 → Option env.Decl} {en : nbe.Engine} {f : nbe.Fail}
+    (hp : EnginePhysOK rows en) :
+    WrittenPhys rows en.t en.env (.Err f, en) :=
+  ⟨hp, .refl _, rfl, fun _ h => by cases h⟩
+
+private theorem writtenGuard {rows : U32 → Option env.Decl} {β : Type}
+    {f : core.ops.function.FnOnce β nbe.Engine WrittenResult}
+    {en : nbe.Engine} {action : β} {out : WrittenResult}
+    (hp : EnginePhysOK rows en) (h : nbe.Engine.guarded f en action = .ok out)
+    (keep : ∀ (input : nbe.Engine) output, f.call_once action input = .ok output →
+      EnginePhysOK rows input → input.t = en.t → WrittenPhys rows input.t input.env output) :
+    WrittenPhys rows en.t en.env out := by
+  unfold nbe.Engine.guarded at h
+  simp only [lift, bind_ok] at h
+  split at h
+  · obtain ⟨⟨_, _⟩, fail, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    obtain ⟨hf, te, ke⟩ := writtenFixed hp
+      (nbe.Engine.fail_depth_limit.phys_kept _ _ _ fail hp.terms.terms hp.terms.keeps).2
+      (nbe.Engine.fail_depth_limit.key_kept _ _ _ fail rfl).2
+      (fun c ht hk hn => (nbe.Engine.fail_depth_limit.names_kept c _ _ fail ht hk hn).2)
+    rw [← te, ← ke]
+    exact writtenErr hf
+  · obtain ⟨⟨_, _⟩, call, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    obtain ⟨post, pre, key, bound⟩ := keep _ _ call (hp.withDepth _) rfl
+    exact ⟨post.withDepth _, pre, key, bound⟩
+
+private theorem writtenUnder {rows : U32 → Option env.Decl} {β : Type}
+    {f : core.ops.function.FnOnce β (nbe.Engine × nbe.V) WrittenResult}
+    {en : nbe.Engine} {action : β} {dom : nbe.V} {out : WrittenResult}
+    (hp : EnginePhysOK rows en) (h : nbe.Engine.under f en dom action = .ok out)
+    (keep : ∀ (input : nbe.Engine) x output, f.call_once action (input, x) = .ok output →
+      EnginePhysOK rows input → input.t = en.t → WrittenPhys rows input.t input.env output) :
+    WrittenPhys rows en.t en.env out := by
+  unfold nbe.Engine.under at h
+  obtain ⟨⟨x, e1⟩, fresh, h⟩ := bind_eq_ok h
+  obtain ⟨i, _, h⟩ := bind_eq_ok h
+  obtain ⟨⟨res, e2⟩, call, h⟩ := bind_eq_ok h
+  obtain ⟨h1, te, ke⟩ := writtenFixed hp
+    (nbe.Engine.fresh.phys_kept _ _ _ _ _ fresh hp.terms.terms hp.terms.keeps).2
+    (nbe.Engine.fresh.key_kept _ _ _ _ _ fresh rfl).2
+    (fun c ht hk hn => (nbe.Engine.fresh.names_kept c _ _ _ _ fresh ht hk hn).2)
+  obtain ⟨post, pre, key, bound⟩ := keep _ _ _ call (h1.withBinderDepth i) te
+  obtain ⟨j, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  have h2 := post.withBinderDepth j
+  rw [← te, ← ke]
+  split at h
+  · obtain ⟨⟨_, _⟩, fail, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    obtain ⟨hf, tf, kf⟩ := writtenFixed h2
+      (nbe.diagnostic.Engine.binder_failure.phys_kept _ _ _ _ fail h2.terms.terms h2.terms.keeps).2
+      (nbe.diagnostic.Engine.binder_failure.key_kept _ _ _ _ fail rfl).2
+      (fun c ht hk hn => (nbe.diagnostic.Engine.binder_failure.names_kept c _ _ _ fail ht hk hn).2)
+    exact ⟨hf, tf.symm ▸ pre, kf.trans key, by intro x he; rw [tf]; exact bound _ he⟩
+  · cases Result.ok_injective h
+    exact ⟨h2, pre, key, bound⟩
+
+private theorem writtenSource {rows : U32 → Option env.Decl} {en en' : nbe.Engine}
+    {e : U32} {f : nbe.Fail} (hp : EnginePhysOK rows en) (he : e.val < termLen en.t.scope)
+    (add : nbe.diagnostic.Engine.source_binder en e = .ok (f, en')) :
+    WrittenPhys rows en.t en.env (.Err f, en') := by
+  obtain ⟨post, te, ke⟩ := writtenFixed hp
+    (nbe.diagnostic.Engine.source_binder.phys_kept _ _ _ _ add hp.terms.terms hp.terms.keeps he).2
+    (nbe.diagnostic.Engine.source_binder.key_kept _ _ _ _ add rfl).2
+    (fun c ht hk hn => (nbe.diagnostic.Engine.source_binder.names_kept c _ _ _ add ht hk hn).2)
+  rw [← te, ← ke]
+  exact writtenErr post
+
+private theorem writtenNode {rows : U32 → Option env.Decl} {en : nbe.Engine}
+    {nd : expr_ast.Node} {e : U32} {t : term.Terms}
+    (hp : EnginePhysOK rows en) (hnm : CellNamesIn (arenaLen en.env.names) nd)
+    (node : en.t.node nd = .ok (e, t)) :
+    WrittenPhys rows en.t en.env (.Ok e, { en with t }) := by
+  obtain ⟨ht, hn, pre, bound⟩ := terms_node_phys_frame hp.terms.terms hp.names.tNames hnm node
+  exact ⟨⟨hp.terms.withTerms ht pre, hp.names.withTerms hn⟩, pre, rfl, fun _ h => by cases h; exact bound⟩
+
+private theorem writtenSubst {rows : U32 → Option env.Decl} {en : nbe.Engine}
+    {b v e : U32} {t : term.Terms} (hp : EnginePhysOK rows en)
+    (hb : b.val < termLen en.t.scope) (hv : v.val < termLen en.t.scope)
+    (sub : en.t.subst b v = .ok (e, t)) :
+    WrittenPhys rows en.t en.env (.Ok e, { en with t }) := by
+  let single := Slice.from [v] (by scalar_tac)
+  have run : en.t.subst_many b single = .ok (e, t) := by
+    change term.scope_adapter.many en.t b single = _
+    unfold term.scope_adapter.many
+    have step : Slice.index_usize single 0#usize = .ok v := rfl
+    change (if (1#usize : Usize) = 1#usize then _ else _) = _
+    simp only [↓reduceIte, step, bind_ok]
+    exact sub
+  obtain ⟨ht, hn, pre, bound⟩ := terms_subst_many_phys_frame hp.terms.terms hp.names.tNames hb
+    (by intro x mem; cases List.mem_singleton.mp (show x ∈ [v] from mem); exact hv) run
+  exact ⟨⟨hp.terms.withTerms ht pre, hp.names.withTerms hn⟩, pre, rfl, fun _ h => by cases h; exact bound⟩
+
+private theorem WrittenPhys.before {rows : U32 → Option env.Decl} {t t' : term.Terms}
+    {env env' : Kernel.env.Environment} {out : WrittenResult}
+    (post : WrittenPhys rows t' env' out) (pre : TermsPrefix t t') (key : env' = env) :
+    WrittenPhys rows t env out :=
+  ⟨post.1, pre.trans post.2.1, post.2.2.1.trans key, post.2.2.2⟩
+
+private theorem written_phys_frame (rows : U32 → Option env.Decl) :
+    ∀ en env e out, nbe.Engine.infer_written en env e = Result.ok out →
+      EnginePhysOK rows en → e.val < termLen en.t.scope → WrittenPhys rows en.t en.env out := by
+  let lamP := fun (arg : nbe.Engine.infer_written.closure) (en : nbe.Engine) (out : WrittenResult) =>
+    let (_, ty, b, nm, info, e) := arg
+    EnginePhysOK rows en → termCell en.t.scope e.val = some (expr_ast.Node.Lam ty b nm info) →
+      WrittenPhys rows en.t en.env out
+  let letP := fun (arg : nbe.Engine.infer_written.closure_1) (en : nbe.Engine) (out : WrittenResult) =>
+    let (_, e, ty, v, nd, b, nm) := arg
+    EnginePhysOK rows en → termCell en.t.scope e.val = some (expr_ast.Node.Let ty v b nm nd) →
+      WrittenPhys rows en.t en.env out
+  refine written_induction
+    (fun en _ e out => EnginePhysOK rows en → e.val < termLen en.t.scope → WrittenPhys rows en.t en.env out)
+    lamP (fun arg p out => EnginePhysOK rows p.1 → arg.2.val < termLen p.1.t.scope →
+      WrittenPhys rows p.1.t p.1.env out) letP ?_ ?_ ?_ ?_
+  · intro lam letE hl ht en env e out call hp _
+    unfold nbe.Engine.infer_written_open at call
+    obtain ⟨_, view, call⟩ := bind_eq_ok call
+    obtain ⟨nv, read, call⟩ := bind_eq_ok call
+    have cell := writtenCell hp.terms view read
+    cases nv with
+    | Lam ty b nm info | Let ty _ b nm info =>
+      obtain ⟨⟨res, mid⟩, beat, call⟩ := bind_eq_ok call
+      obtain ⟨hm, tm, km⟩ := writtenBeat hp beat
+      rw [← tm, ← km]
+      cases res with
+      | Err _ => cases Result.ok_injective call; exact writtenErr hm
+      | Ok _ =>
+        refine writtenGuard hm call ?_
+        intro input output run hi ti
+        first
+        | exact hl _ _ _ run hi (by rw [ti, tm]; exact cell)
+        | exact ht _ _ _ run hi (by rw [ti, tm]; exact cell)
+    | _ =>
+      obtain ⟨⟨res, mid⟩, inferred, call⟩ := bind_eq_ok call
+      obtain ⟨hm, tm⟩ := engine_infer_phys_frame hp inferred
+      have km : writtenKey mid = writtenKey en := (nbe.Engine.infer.key_kept _ _ _ _ _ _ inferred rfl).2
+      rw [← tm, ← show mid.env = en.env from congrArg Prod.fst km]
+      cases res with
+      | Err _ => cases Result.ok_injective call; exact writtenErr hm
+      | Ok _ =>
+        obtain ⟨_, _⟩ := out
+        obtain ⟨post, pre, bound⟩ := quote_phys_frame hm call
+        exact ⟨post, pre, congrArg NamesKey.env (engine_quote_keeps_key call), bound⟩
+  · intro body ih arg en out call
+    obtain ⟨env, ty, b, nm, info, e⟩ := arg
+    intro hp cell
+    obtain ⟨hty, hb⟩ := children_lt_of_storeOK hp.terms.terms.store cell
+    have he := termCell_some_lt hp.terms.terms.store.terms.store.packed cell
+    have hn := hp.names.tNames.nodes _ _ cell
+    unfold nbe.Engine.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once_open at call
+    obtain ⟨⟨res, mid⟩, inferred, call⟩ := bind_eq_ok call
+    obtain ⟨hm, tm, km⟩ := writtenFixed hp
+      (nbe.Engine.infer.phys_kept _ _ _ _ _ _ inferred hp.terms.terms hp.terms.keeps).2
+      (nbe.Engine.infer.key_kept _ _ _ _ _ _ inferred rfl).2
+      (fun c ht hk hk' => (nbe.Engine.infer.names_kept c _ _ _ _ _ inferred ht hk hk').2)
+    rw [← tm, ← km]
+    cases res with
+    | Err _ => cases Result.ok_injective call; exact writtenErr hm
+    | Ok _ =>
+      obtain ⟨⟨res, next⟩, sort, call⟩ := bind_eq_ok call
+      obtain ⟨hs, ts, ks⟩ := writtenFixed hm
+        (nbe.Engine.source_sort_level.phys_kept _ _ _ _ _ _ sort hm.terms.terms hm.terms.keeps
+          (by rw [tm]; exact hty)).2
+        (nbe.Engine.source_sort_level.key_kept _ _ _ _ _ _ sort rfl).2
+        (fun c ht hk hk' => (nbe.Engine.source_sort_level.names_kept c _ _ _ _ _ sort ht hk hk').2)
+      rw [← ts, ← ks]
+      cases res with
+      | Err _ => cases Result.ok_injective call; exact writtenErr hs
+      | Ok _ =>
+        obtain ⟨⟨res, after⟩, ev, call⟩ := bind_eq_ok call
+        obtain ⟨ha, ta, ka⟩ := writtenFixed hs
+          (nbe.Engine.eval.phys_kept _ _ _ _ _ ev hs.terms.terms hs.terms.keeps).2
+          (nbe.Engine.eval.key_kept _ _ _ _ _ ev rfl).2
+          (fun c ht hk hk' => (nbe.Engine.eval.names_kept c _ _ _ _ ev ht hk hk').2)
+        rw [← ta, ← ka]
+        cases res with
+        | Err _ => cases Result.ok_injective call; exact writtenErr ha
+        | Ok _ =>
+          obtain ⟨⟨res, last⟩, under, call⟩ := bind_eq_ok call
+          obtain ⟨hl, pre, kl, _⟩ := writtenUnder ha under
+            (fun input x output run hi ti => ih _ (input,x) output run hi (by rw [ti, ta, ts, tm]; exact hb))
+          refine WrittenPhys.before (t' := last.t) (env' := last.env) ?_ pre kl
+          cases res with
+          | Ok _ =>
+            obtain ⟨⟨_, _⟩, node, done⟩ := bind_eq_ok call
+            cases Result.ok_injective done
+            exact writtenNode hl (by rw [kl, ka, ks, km]; exact hn) node
+          | Err _ =>
+            obtain ⟨⟨_, _⟩, add, done⟩ := bind_eq_ok call
+            cases Result.ok_injective done
+            exact writtenSource hl (lt_of_lt_of_le (by rw [ta, ts, tm]; exact he)
+              (termLen_le_of_prefix ha.terms.terms.store.terms.store hl.terms.terms.store.terms.store pre)) add
+  · intro recCall ih arg pair out call hp hb
+    obtain ⟨⟨inner, next⟩, extend, run⟩ := bind_eq_ok call
+    obtain ⟨hn, tn, kn⟩ := writtenFixed hp
+      (nbe.Engine.extend.phys_kept _ _ _ _ _ extend hp.terms.terms hp.terms.keeps).2
+      (nbe.Engine.extend.key_kept _ _ _ _ _ extend rfl).2
+      (fun c ht hk hk' => (nbe.Engine.extend.names_kept c _ _ _ _ extend ht hk hk').2)
+    rw [← tn, ← kn]
+    exact ih _ _ _ _ run hn (by rw [tn]; exact hb)
+  · intro recCall ih arg en out call
+    obtain ⟨env, e, ty, v, nd, b, nm⟩ := arg
+    intro hp cell
+    obtain ⟨hty, hv, hb⟩ := children_lt_of_storeOK hp.terms.terms.store cell
+    have he := termCell_some_lt hp.terms.terms.store.terms.store.packed cell
+    have hn := hp.names.tNames.nodes _ _ cell
+    unfold nbe.Engine.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once_open at call
+    obtain ⟨⟨res, mid⟩, checked, call⟩ := bind_eq_ok call
+    obtain ⟨hm, tm, km⟩ := writtenFixed hp
+      (nbe.Engine.check_let_value.phys_kept _ _ _ _ _ _ _ checked hp.terms.terms hp.terms.keeps he hty).2
+      (nbe.Engine.check_let_value.key_kept _ _ _ _ _ _ _ checked rfl).2
+      (fun c ht hk hk' => (nbe.Engine.check_let_value.names_kept c _ _ _ _ _ _ checked ht hk hk').2)
+    cases res with
+    | Err _ =>
+      cases Result.ok_injective call
+      rw [← tm, ← km]
+      exact writtenErr hm
+    | Ok _ =>
+      obtain ⟨s, branch, call⟩ := bind_eq_ok call
+      have hbranch : match s with
+          | .inl (next, _, _) => EnginePhysOK rows next ∧ next.t = en.t ∧ next.env = en.env
+          | .inr p => WrittenPhys rows en.t en.env p := by
+        split at branch
+        · obtain ⟨⟨_, _⟩, fresh, done⟩ := bind_eq_ok branch
+          cases Result.ok_injective done
+          obtain ⟨hf, tf, kf⟩ := writtenFixed hm
+            (nbe.Engine.fresh.phys_kept _ _ _ _ _ fresh hm.terms.terms hm.terms.keeps).2
+            (nbe.Engine.fresh.key_kept _ _ _ _ _ fresh rfl).2
+            (fun c ht hk hk' => (nbe.Engine.fresh.names_kept c _ _ _ _ fresh ht hk hk').2)
+          exact ⟨hf, tf.trans tm, kf.trans km⟩
+        · obtain ⟨⟨res, _⟩, ev, cont⟩ := bind_eq_ok branch
+          obtain ⟨ha, ta, ka⟩ := writtenFixed hm
+            (nbe.Engine.eval.phys_kept _ _ _ _ _ ev hm.terms.terms hm.terms.keeps).2
+            (nbe.Engine.eval.key_kept _ _ _ _ _ ev rfl).2
+            (fun c ht hk hk' => (nbe.Engine.eval.names_kept c _ _ _ _ ev ht hk hk').2)
+          cases res with
+          | Err _ =>
+            cases Result.ok_injective cont
+            rw [← tm, ← km, ← ta, ← ka]
+            exact writtenErr ha
+          | Ok _ =>
+            obtain ⟨⟨_, _⟩, head, done⟩ := bind_eq_ok cont
+            cases Result.ok_injective done
+            obtain ⟨hf, tf, kf⟩ := writtenFixed ha
+              (nbe.Engine.head_value.phys_kept _ _ _ _ head ha.terms.terms ha.terms.keeps).2
+              (nbe.Engine.head_value.key_kept _ _ _ _ head rfl).2
+              (fun c ht hk hk' => (nbe.Engine.head_value.names_kept c _ _ _ head ht hk hk' trivial).2)
+            exact ⟨hf, tf.trans (ta.trans tm), kf.trans (ka.trans km)⟩
+      rcases s with ⟨next, tv, x⟩ | ⟨_, _⟩
+      · obtain ⟨hnx, tn, kn⟩ := hbranch
+        obtain ⟨⟨inner, after⟩, extend, call⟩ := bind_eq_ok call
+        obtain ⟨i, _, call⟩ := bind_eq_ok call
+        obtain ⟨⟨res, last⟩, recRun, call⟩ := bind_eq_ok call
+        obtain ⟨j, _, call⟩ := bind_eq_ok call
+        obtain ⟨ha, ta, ka⟩ := writtenFixed hnx
+          (nbe.Engine.extend.phys_kept _ _ _ _ _ extend hnx.terms.terms hnx.terms.keeps).2
+          (nbe.Engine.extend.key_kept _ _ _ _ _ extend rfl).2
+          (fun c ht hk hk' => (nbe.Engine.extend.names_kept c _ _ _ _ extend ht hk hk').2)
+        obtain ⟨hl, pre, kl, bound⟩ := ih _ _ _ _ recRun (ha.withBinderDepth i)
+          (show b.val < termLen after.t.scope by rw [ta, tn]; exact hb)
+        have post := hl.withBinderDepth j
+        have pre' : TermsPrefix en.t last.t := by rw [← tn, ← ta]; exact pre
+        have kl' : last.env = en.env := kl.trans (ka.trans kn)
+        have len := termLen_le_of_prefix hp.terms.terms.store.terms.store hl.terms.terms.store.terms.store pre'
+        refine WrittenPhys.before ?_ pre' kl'
+        cases res with
+        | Err _ =>
+          obtain ⟨⟨_, _⟩, fail, call⟩ := bind_eq_ok call
+          obtain ⟨⟨_, _⟩, add, done⟩ := bind_eq_ok call
+          cases Result.ok_injective done
+          obtain ⟨hf, tf, kf⟩ := writtenFixed post
+            (nbe.diagnostic.Engine.binder_failure.phys_kept _ _ _ _ fail post.terms.terms post.terms.keeps).2
+            (nbe.diagnostic.Engine.binder_failure.key_kept _ _ _ _ fail rfl).2
+            (fun c ht hk hk' => (nbe.diagnostic.Engine.binder_failure.names_kept c _ _ _ fail ht hk hk').2)
+          rw [← show _ = last.t from tf, ← show _ = last.env from kf]
+          exact writtenSource hf (by rw [tf]; exact lt_of_lt_of_le he len) add
+        | Ok bt =>
+          iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
+          obtain ⟨⟨m, used⟩, select, call⟩ := bind_eq_ok call
+          have selected : EnginePhysOK rows m ∧ m.t = last.t ∧ m.env = last.env := by
+            split at select
+            · obtain ⟨_, ex, select⟩ := bind_eq_ok select
+              iterate 4 obtain ⟨_, _, select⟩ := bind_eq_ok select
+              cases Result.ok_injective select
+              have kept := writtenFixed post
+                (nbe.Engine.exact_vars.phys_kept _ _ _ _ _ ex post.terms.terms post.terms.keeps)
+                (nbe.Engine.exact_vars.key_kept _ _ _ _ _ ex rfl)
+                (fun c ht hk hk' => nbe.Engine.exact_vars.names_kept c _ _ _ _ ex ht hk hk')
+              exact kept
+            · obtain ⟨_, _, select⟩ := bind_eq_ok select
+              cases Result.ok_injective select
+              exact ⟨post, rfl, rfl⟩
+          obtain ⟨hs, ts, ks⟩ := selected
+          rw [← ts, ← ks]
+          cases used <;> obtain ⟨⟨_, _⟩, built, done⟩ := bind_eq_ok call <;>
+            cases Result.ok_injective done
+          · exact writtenSubst hs (by rw [ts]; exact bound _ rfl)
+              (by rw [ts]; exact lt_of_lt_of_le hv len) built
+          · exact writtenNode hs (by rw [ks, kl']; exact hn) built
+      · cases Result.ok_injective call
+        exact hbranch
+
+private theorem query_infer_phys_frame {rows : U32 → Option env.Decl} {en en' : nbe.Engine} {e : U32}
+    {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
+    (hp : EnginePhysOK rows en) (he : e.val < termLen en.t.scope)
+    (run : nbe.Engine.infer_query en e = .ok (r, en')) :
+    EnginePhysOK rows en' ∧ TermsPrefix en.t en'.t ∧
+    (∀ res, r = .Ok res → res.val < termLen en'.t.scope) ∧
+    (∀ err, r = .Err err → ErrorPhysOK err en'.env.names) := by
+  unfold nbe.Engine.infer_query at run
+  obtain ⟨⟨res, mid⟩, written, diag⟩ := bind_eq_ok run
+  obtain ⟨hm, pre, _, bound⟩ := written_phys_frame rows _ _ _ _ written hp he
+  obtain ⟨post, last, errors⟩ := diagnostic_verdict_phys_frame hm diag
+  exact ⟨post, pre.trans last, fun _ h => lt_of_lt_of_le (bound _ (diagnostic_verdict_result diag h))
+    (termLen_le_of_prefix hm.terms.terms.store.terms.store post.terms.terms.store.terms.store last), errors⟩
 
 /-- `parse.query.answer` preserves `EnginePhysOK` and `TermsPrefix` on both `Ok` and `Err`, and
 returns an in-range expression handle on `.Ok (.Term res)`. -/
@@ -1052,7 +1522,7 @@ theorem query_answer_phys_frame {rows : U32 → Option env.Decl} {ck ck' : check
       have framed := by
         first
         | exact checker_reduce_phys_frame hp1 (bodiesIn _ (ofIndex readBody)) answerRun
-        | exact checker_infer_phys_frame hp1 answerRun
+        | exact query_infer_phys_frame hp1 (bodiesIn _ (ofIndex readBody)) answerRun
       obtain ⟨hp2, pre2, answerIn, _⟩ := framed
       have pre12 := pre1.trans pre2
       cases answer with
@@ -1320,12 +1790,129 @@ private theorem queryReduceKey {ck ck' : check.Checker} {e : U32}
   wind_using run [engine_eval_term_keeps_key, engine_weak_head_keeps_key, engine_read_back_keeps_key]
   all_goals query_key_return run
 
-private theorem queryInferKey {ck ck' : check.Checker} {e : U32} {checked : Bool}
+private theorem written_key (key : WrittenKey) :
+    ∀ en env e out, nbe.Engine.infer_written en env e = Result.ok out →
+      writtenKey en = key → writtenKey out.2 = key := by
+  let step := fun (en : nbe.Engine) (out : WrittenResult) => writtenKey en = key → writtenKey out.2 = key
+  refine written_induction (fun en _ _ => step en) (fun _ en => step en)
+    (fun _ p => step p.1) (fun _ en => step en) ?_ ?_ ?_ ?_
+  · intro lam letE hl ht en env e out call he
+    unfold nbe.Engine.infer_written_open at call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
+    obtain ⟨nv, _, call⟩ := bind_eq_ok call
+    cases nv with
+    | Lam ty b nm info | Let ty _ b nm info =>
+      obtain ⟨⟨res, mid⟩, beat, call⟩ := bind_eq_ok call
+      have hm := (nbe.Engine.heartbeat.key_kept key _ _ beat he).2
+      cases res with
+      | Err _ =>
+        cases Result.ok_injective call
+        exact hm
+      | Ok _ =>
+        refine (guardedKeepsKey key call ?_ hm).2
+        intro input output hint run
+        first
+        | exact ⟨trivial, hl _ _ _ run hint⟩
+        | exact ⟨trivial, ht _ _ _ run hint⟩
+    | _ =>
+      obtain ⟨⟨res, mid⟩, inferred, call⟩ := bind_eq_ok call
+      have hm := (nbe.Engine.infer.key_kept key _ _ _ _ _ inferred he).2
+      cases res with
+      | Err _ => cases Result.ok_injective call; exact hm
+      | Ok _ => exact (nbe.Engine.quote.key_kept key _ _ _ call hm).2
+  · intro body ih arg en out call he
+    unfold nbe.Engine.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once_open at call
+    obtain ⟨⟨res, mid⟩, inferred, call⟩ := bind_eq_ok call
+    have hm := (nbe.Engine.infer.key_kept key _ _ _ _ _ inferred he).2
+    cases res with
+    | Err _ => cases Result.ok_injective call; exact hm
+    | Ok _ =>
+      obtain ⟨⟨res, next⟩, sort, call⟩ := bind_eq_ok call
+      have hn := (nbe.Engine.source_sort_level.key_kept key _ _ _ _ _ sort hm).2
+      cases res with
+      | Err _ => cases Result.ok_injective call; exact hn
+      | Ok _ =>
+        obtain ⟨⟨res, after⟩, ev, call⟩ := bind_eq_ok call
+        have ha := (nbe.Engine.eval.key_kept key _ _ _ _ ev hn).2
+        cases res with
+        | Err _ => cases Result.ok_injective call; exact ha
+        | Ok _ =>
+          obtain ⟨⟨res, last⟩, under, call⟩ := bind_eq_ok call
+          have hu := (underKeepsKey key under
+            (fun input x output hint run => ⟨trivial, ih _ (input,x) output run hint⟩) ha).2
+          cases res with
+          | Ok _ =>
+            obtain ⟨⟨_, _⟩, _, done⟩ := bind_eq_ok call
+            cases Result.ok_injective done
+            exact hu
+          | Err _ =>
+            obtain ⟨⟨_, _⟩, add, done⟩ := bind_eq_ok call
+            cases Result.ok_injective done
+            exact (nbe.diagnostic.Engine.source_binder.key_kept key _ _ _ add hu).2
+  · intro recCall ih arg pair out call he
+    obtain ⟨⟨inner, next⟩, extend, run⟩ := bind_eq_ok call
+    exact ih _ _ _ _ run (nbe.Engine.extend.key_kept key _ _ _ _ extend he).2
+  · intro recCall ih arg en out call he
+    unfold nbe.Engine.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once_open at call
+    obtain ⟨⟨res, mid⟩, checked, call⟩ := bind_eq_ok call
+    have hm := (nbe.Engine.check_let_value.key_kept key _ _ _ _ _ _ checked he).2
+    cases res with
+    | Err _ => cases Result.ok_injective call; exact hm
+    | Ok _ =>
+      obtain ⟨s, branch, call⟩ := bind_eq_ok call
+      have hbranch : match s with
+          | .inl (next, _, _) => writtenKey next = key
+          | .inr (_, next) => writtenKey next = key := by
+        split at branch
+        · obtain ⟨⟨_, _⟩, fresh, done⟩ := bind_eq_ok branch
+          cases Result.ok_injective done
+          exact (nbe.Engine.fresh.key_kept key _ _ _ _ fresh hm).2
+        · obtain ⟨⟨res, _⟩, ev, cont⟩ := bind_eq_ok branch
+          have ha := (nbe.Engine.eval.key_kept key _ _ _ _ ev hm).2
+          cases res with
+          | Err _ => cases Result.ok_injective cont; exact ha
+          | Ok _ =>
+            obtain ⟨⟨_, _⟩, head, done⟩ := bind_eq_ok cont
+            cases Result.ok_injective done
+            exact (nbe.Engine.head_value.key_kept key _ _ _ head ha).2
+      rcases s with ⟨next, tv, x⟩ | ⟨_, _⟩
+      · obtain ⟨⟨inner, after⟩, extend, call⟩ := bind_eq_ok call
+        obtain ⟨_, _, call⟩ := bind_eq_ok call
+        obtain ⟨⟨res, last⟩, recRun, call⟩ := bind_eq_ok call
+        obtain ⟨_, _, call⟩ := bind_eq_ok call
+        have hr := ih _ _ _ _ recRun (nbe.Engine.extend.key_kept key _ _ _ _ extend hbranch).2
+        cases res with
+        | Err _ =>
+          obtain ⟨⟨_, _⟩, bindF, call⟩ := bind_eq_ok call
+          obtain ⟨⟨_, _⟩, add, done⟩ := bind_eq_ok call
+          cases Result.ok_injective done
+          exact (nbe.diagnostic.Engine.source_binder.key_kept key _ _ _ add
+            (nbe.diagnostic.Engine.binder_failure.key_kept key _ _ _ bindF hr).2).2
+        | Ok _ =>
+          iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
+          obtain ⟨⟨m, used⟩, select, call⟩ := bind_eq_ok call
+          have hv : writtenKey m = key := by
+            split at select
+            · obtain ⟨_, ex, select⟩ := bind_eq_ok select
+              iterate 4 obtain ⟨_, _, select⟩ := bind_eq_ok select
+              cases Result.ok_injective select
+              exact nbe.Engine.exact_vars.key_kept key _ _ _ _ ex hr
+            · obtain ⟨_, _, select⟩ := bind_eq_ok select
+              cases Result.ok_injective select
+              exact hr
+          cases used <;> obtain ⟨⟨_, _⟩, _, done⟩ := bind_eq_ok call <;>
+            cases Result.ok_injective done <;> exact hv
+      · cases Result.ok_injective call
+        exact hbranch
+
+private theorem queryInferKey {en en' : nbe.Engine} {e : U32}
     {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
-    (run : check.Checker.infer ck e checked = .ok (r, ck')) : NamesKey.of ck'.en = NamesKey.of ck.en := by
-  unfold check.Checker.infer at run
-  wind_using run [engine_infer_term_keeps_key, engine_read_back_keeps_key]
-  all_goals query_key_return run
+    (run : nbe.Engine.infer_query en e = .ok (r, en')) : NamesKey.of en' = NamesKey.of en := by
+  unfold nbe.Engine.infer_query at run
+  obtain ⟨⟨res, mid⟩, written, diag⟩ := bind_eq_ok run
+  have kept := written_key (writtenKey en) en _ _ _ written rfl
+  exact (diagnostic_verdict_keeps_key diag).trans
+    (congrArg (fun k : WrittenKey => NamesKey.mk k.1 k.2.1 k.2.2.1 k.2.2.2.1) kept)
 
 private theorem queryDefEqKey {ck ck' : check.Checker} {a b : U32}
     {r : core.result.Result Bool (error_ast.Error error.Diagnostic)}
@@ -1340,104 +1927,123 @@ private theorem queryCheckerLocalKey {ck ck' : check.Checker} {ty e : U32} {valu
   wind_using run []
   all_goals query_key_return run
 
-private def queryOpenInnerChecker :
-    (error_ast.Error error.Diagnostic × check.Checker) ⊕ (check.Checker × alloc.vec.Vec U32 × U32) →
-      check.Checker
-  | .inl out => out.2
-  | .inr out => out.1
-
-private theorem queryOpenInnerKey (n q : Usize) :
-    ∀ (ck : check.Checker) (locals : alloc.vec.Vec U32) (e : U32) (i : Usize) (out),
-      parse.query.open_loop0_loop0 ck n locals q e i = .ok out →
-        NamesKey.of (queryOpenInnerChecker out).en = NamesKey.of ck.en := by
-  partial_induct parse.query.open_loop0_loop0
-  intro loop ih ck locals e i out h
-  by_cases inRange : i < n
-  · simp only [inRange, ↓reduceIte, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, lift, bind_ok] at h
-    obtain ⟨node, readNode, h⟩ := bind_eq_ok h
-    obtain ⟨step, call, h⟩ := bind_eq_ok h
-    have backing : (match step with | .inl out => NamesKey.of out.1.en | .inr out => NamesKey.of out.2.en) =
-        NamesKey.of ck.en := by
-      cases node
-      case Lam ty body =>
-        by_cases first : q = 0#usize
-        · simp only [first, ↓reduceIte] at call
-          peel call as ⟨sub, substType⟩
-          obtain ⟨dom, t⟩ := sub
-          peel call as ⟨added, addLocal⟩
-          obtain ⟨f, ck2⟩ := added
-          peel call as ⟨ls, _ignored⟩
-          cases Result.ok_injective call
-          have kept := queryCheckerLocalKey addLocal
-          exact kept
-        · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
-          cases Result.ok_injective call
-          rfl
-      case Let ty rhs body =>
-        by_cases first : q = 0#usize
-        · simp only [first, ↓reduceIte] at call
-          peel call as ⟨sub, substType⟩
-          obtain ⟨dom, t⟩ := sub
-          peel call as ⟨sub, substValue⟩
-          obtain ⟨value, t1⟩ := sub
-          peel call as ⟨added, addLocal⟩
-          obtain ⟨f, ck2⟩ := added
-          peel call as ⟨ls, _ignored⟩
-          cases Result.ok_injective call
-          have kept := queryCheckerLocalKey addLocal
-          exact kept
-        · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
-          cases Result.ok_injective call
-          rfl
-      all_goals
-        iterate 6 peel call as ⟨discard, _ignored⟩
-        cases Result.ok_injective call
-        rfl
-    cases step with
-    | inl state =>
-      obtain ⟨ck1, ls, body⟩ := state
-      exact (ih ck1 ls body _ out h).trans backing
-    | inr err =>
+/-- Opening a query changes the engine only by substitution and local introduction.
+A nondependent let introduces a local without substituting its value. -/
+theorem queryOpenFrame (P : nbe.Engine → nbe.Engine → Prop)
+    (Prefl : ∀ a, P a a) (Ptrans : ∀ {a b c}, P a b → P b c → P a c)
+    (Psubst : ∀ {en : nbe.Engine} {e r : U32} {vs : Slice U32} {t' : term.Terms},
+      term.Terms.subst_many en.t e vs = .ok (r, t') → P en { en with t := t' })
+    (Plocal : ∀ {c c' : check.Checker} {ty e : U32} {val binder : Option U32},
+      check.Checker.local c ty val binder = .ok (e, c') → P c.en c'.en)
+    {ck ck' : check.Checker} {args : Slice U32} {n : Usize} {r}
+    (h : parse.query.open ck args n = .ok (r, ck')) : P ck.en ck'.en := by
+  have inner (n q : Usize) :
+      ∀ (c : check.Checker) (ls : alloc.vec.Vec U32) (e : U32) (i : Usize) (out),
+        parse.query.open_loop0_loop0 c n ls q e i = .ok out →
+        match out with
+        | .inl (_, c') => P c.en c'.en
+        | .inr (c', _, _) => P c.en c'.en := by
+    partial_induct parse.query.open_loop0_loop0
+    intro loop ih c ls e i out h
+    by_cases inRange : i < n
+    · simp only [inRange, ↓reduceIte] at h
+      obtain ⟨_, _, h⟩ := bind_eq_ok h
+      obtain ⟨nv, _, h⟩ := bind_eq_ok h
+      obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
+      have hStep : match s1 with
+          | .inl (c1, _, _) => P c.en c1.en
+          | .inr (_, c1) => P c.en c1.en := by
+        cases nv with
+        | Lam ty b _ _ =>
+          by_cases first : q = 0#usize
+          · simp only [first, ↓reduceIte] at hs1
+            peel hs1 as ⟨sub, hsub⟩
+            obtain ⟨_, t1⟩ := sub
+            peel hs1 as ⟨loc, hloc⟩
+            obtain ⟨_, c1'⟩ := loc
+            peel hs1 as ⟨vars, hpush⟩
+            cases Result.ok_injective hs1
+            exact Ptrans (Psubst hsub) (Plocal hloc)
+          · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at hs1
+            cases Result.ok_injective hs1
+            exact Prefl _
+        | Let ty v b _ nd =>
+          by_cases first : q = 0#usize
+          · simp only [first, ↓reduceIte] at hs1
+            peel hs1 as ⟨sub1, hsub1⟩
+            obtain ⟨_, t1⟩ := sub1
+            simp only [Aeneas.Std.uncurry_apply_pair, Aeneas.Std.bind_assoc] at hs1
+            obtain ⟨⟨t2, val⟩, hval, hs1⟩ := bind_eq_ok hs1
+            have valueFrame : P { c.en with t := t1 } { c.en with t := t2 } := by
+              cases nd with
+              | true =>
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hval)
+                exact Prefl _
+              | false =>
+                obtain ⟨⟨v', t'⟩, hsub2, hval⟩ := bind_eq_ok hval
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hval)
+                exact Psubst (en := { c.en with t := t1 }) hsub2
+            peel hs1 as ⟨loc, hloc⟩
+            obtain ⟨_, c1'⟩ := loc
+            peel hs1 as ⟨vars, hpush⟩
+            cases Result.ok_injective hs1
+            exact Ptrans (Ptrans (Psubst hsub1) valueFrame)
+              (Plocal hloc)
+          · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at hs1
+            cases Result.ok_injective hs1
+            exact Prefl _
+        | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ _ _ | Nat | Str | ByteArray | Proj _ _ _ =>
+          iterate 6 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          cases Result.ok_injective hs1
+          exact Prefl _
+      cases s1 with
+      | inl st =>
+        obtain ⟨c1, ls1, b1⟩ := st
+        obtain ⟨i1, _, h⟩ := bind_eq_ok h
+        have hrec := ih c1 ls1 b1 i1 out h
+        cases out with
+        | inl p => exact Ptrans hStep hrec
+        | inr p => exact Ptrans hStep hrec
+      | inr p =>
+        cases Result.ok_injective h
+        exact hStep
+    · simp only [inRange, ↓reduceIte] at h
       cases Result.ok_injective h
-      exact backing
-  · simp only [inRange, ↓reduceIte] at h
-    cases Result.ok_injective h
-    rfl
-
-private theorem queryOpenKey {ck ck' : check.Checker} {args : Slice U32} {n : Usize} {r}
-    (run : parse.query.open ck args n = .ok (r, ck')) : NamesKey.of ck'.en = NamesKey.of ck.en := by
+      exact Prefl _
   have outer (n : Usize) :
-      ∀ (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32)) (ck : check.Checker)
-        (locals bodies : alloc.vec.Vec U32) (out),
-        parse.query.open_loop0 iter ck n locals bodies = .ok out → NamesKey.of out.2.en = NamesKey.of ck.en := by
+      ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32)) (c : check.Checker)
+        (ls bs : alloc.vec.Vec U32) (out),
+        parse.query.open_loop0 it c n ls bs = .ok out → P c.en out.2.en := by
     partial_induct parse.query.open_loop0
-    intro loop ih iter ck locals bodies out h
-    peel h as ⟨read, _ignored⟩
-    obtain ⟨next, iter'⟩ := read
+    intro loop ih it c ls bs out h
+    obtain ⟨⟨next, it'⟩, _, h⟩ := bind_eq_ok h
     cases next with
     | none =>
       cases Result.ok_injective h
-      rfl
-    | some index =>
-      obtain ⟨q, id⟩ := index
+      exact Prefl _
+    | some p =>
+      obtain ⟨q, id⟩ := p
       simp only [Aeneas.Std.uncurry_apply_pair] at h
-      peel h as ⟨step, inner⟩
-      have innerBacking := queryOpenInnerKey n q ck locals id _ step inner
+      obtain ⟨step, hstep, h⟩ := bind_eq_ok h
+      have hin := inner n q c ls id 0#usize step hstep
       cases step with
       | inl err =>
-        obtain ⟨_, _⟩ := err
         cases Result.ok_injective h
-        exact innerBacking
-      | inr state =>
-        obtain ⟨ck1, ls, t⟩ := state
-        peel h as ⟨built, subst⟩
-        obtain ⟨e, terms⟩ := built
-        peel h as ⟨bs, _ignored⟩
-        exact (ih iter' { ck1 with en := { ck1.en with t := terms } } ls bs out h).trans innerBacking
-  unfold parse.query.open at run
-  peel run as ⟨i, _ignored⟩
-  peel run as ⟨it, _ignored⟩
-  exact outer n it ck _ _ _ run
+        exact hin
+      | inr st =>
+        obtain ⟨c1, ls1, b1⟩ := st
+        obtain ⟨⟨_, t1⟩, hsub, h⟩ := bind_eq_ok h
+        obtain ⟨bs1, _, h⟩ := bind_eq_ok h
+        exact Ptrans (Ptrans hin (Psubst hsub)) (ih it' { c1 with en := { c1.en with t := t1 } } ls1 bs1 out h)
+  unfold parse.query.open at h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  exact outer n _ ck _ _ _ h
+
+private theorem queryOpenKey {ck ck' : check.Checker} {args : Slice U32} {n : Usize} {r}
+    (run : parse.query.open ck args n = .ok (r, ck')) : NamesKey.of ck'.en = NamesKey.of ck.en := by
+  exact queryOpenFrame (fun a b => NamesKey.of b = NamesKey.of a) (fun _ => rfl)
+    (fun h₁ h₂ => h₂.trans h₁) (fun _ => rfl) queryCheckerLocalKey run
 
 private theorem queryBindKey {ck ck' : check.Checker} {args : Slice U32} {b w : U32} {useLam : Bool}
     (run : check.Checker.bind ck args b useLam = .ok (w, ck')) : NamesKey.of ck'.en = NamesKey.of ck.en := by
@@ -1846,6 +2452,182 @@ private theorem CheckerTermFrame.of_eq {keeps : term.Terms → term.Terms → Pr
   subst b
   exact laws.refl a
 
+private theorem CheckerTermFrame.subst {keeps : term.Terms → term.Terms → Prop}
+    (laws : CheckerTermFrame keeps) {t t' : term.Terms} {body arg value : U32}
+    (call : term.Terms.subst t body arg = .ok (value, t')) : keeps t t' := by
+  let singleton : Slice U32 := { leng := 1, list := .cons arg .nil, bound := by scalar_tac }
+  apply laws.substMany (vs := singleton) (e := body) (i := value)
+  have len : Slice.len singleton = 1#usize := by
+    apply UScalar.eq_of_val_eq
+    rfl
+  have index : Slice.index_usize singleton 0#usize = .ok arg := by rfl
+  unfold term.Terms.subst_many term.scope_adapter.many
+  rw [len, ite_eq_left rfl, index, bind_ok]
+  exact call
+
+private theorem CheckerTermFrame.guarded {keeps : term.Terms → term.Terms → Prop}
+    (laws : CheckerTermFrame keeps) {β : Type}
+    {f : core.ops.function.FnOnce β nbe.Engine WrittenResult}
+    {en : nbe.Engine} {action : β} {out : WrittenResult}
+    (h : nbe.Engine.guarded f en action = .ok out)
+    (keep : ∀ (input : nbe.Engine) output,
+      f.call_once action input = .ok output → keeps input.t output.2.t) : keeps en.t out.2.t := by
+  unfold nbe.Engine.guarded at h
+  simp only [lift, bind_ok] at h
+  split at h
+  · obtain ⟨⟨_, _⟩, fail, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact laws.of_eq (nbe.Engine.fail_depth_limit.terms_kept _ _ fail).2
+  · obtain ⟨⟨_, _⟩, call, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    have hc := keep _ _ call
+    exact hc
+
+private theorem CheckerTermFrame.under {keeps : term.Terms → term.Terms → Prop}
+    (laws : CheckerTermFrame keeps) {β : Type}
+    {f : core.ops.function.FnOnce β (nbe.Engine × nbe.V) WrittenResult}
+    {en : nbe.Engine} {action : β} {dom : nbe.V} {out : WrittenResult}
+    (h : nbe.Engine.under f en dom action = .ok out)
+    (keep : ∀ (input : nbe.Engine) (x : nbe.V) output,
+      f.call_once action (input, x) = .ok output → keeps input.t output.2.t) : keeps en.t out.2.t := by
+  unfold nbe.Engine.under at h
+  obtain ⟨⟨x, e1⟩, fresh, h⟩ := bind_eq_ok h
+  obtain ⟨i, _, h⟩ := bind_eq_ok h
+  obtain ⟨⟨res, e2⟩, call, h⟩ := bind_eq_ok h
+  have hc := laws.trans (laws.of_eq (nbe.Engine.fresh.terms_kept _ _ _ _ fresh).2)
+    (keep { e1 with d := i } x (res, e2) call)
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨_, _, h⟩ := bind_eq_ok h
+  split at h
+  · obtain ⟨⟨_, _⟩, fail, h⟩ := bind_eq_ok h
+    cases Result.ok_injective h
+    exact laws.trans hc (laws.of_eq (nbe.diagnostic.Engine.binder_failure.terms_kept _ _ _ fail).2)
+  · cases Result.ok_injective h
+    exact hc
+
+private theorem written_terms_frame {keeps : term.Terms → term.Terms → Prop}
+    (laws : CheckerTermFrame keeps)
+    (readback : ∀ en v out, nbe.Engine.quote en v = .ok out → keeps en.t out.2.t) :
+    ∀ en env e out, nbe.Engine.infer_written en env e = Result.ok out → keeps en.t out.2.t := by
+  let step := fun (en : nbe.Engine) (out : WrittenResult) => keeps en.t out.2.t
+  refine written_induction (fun en _ _ => step en) (fun _ en => step en)
+    (fun _ p => step p.1) (fun _ en => step en) ?_ ?_ ?_ ?_
+  · intro lam letE hl ht en env e out call
+    unfold nbe.Engine.infer_written_open at call
+    obtain ⟨_, _, call⟩ := bind_eq_ok call
+    obtain ⟨nv, _, call⟩ := bind_eq_ok call
+    cases nv with
+    | Lam ty b nm info | Let ty _ b nm info =>
+      obtain ⟨⟨res, mid⟩, beat, call⟩ := bind_eq_ok call
+      have hm := (nbe.Engine.heartbeat.terms_kept _ _ beat).2
+      cases res with
+      | Err _ =>
+        cases Result.ok_injective call
+        exact laws.of_eq hm
+      | Ok _ =>
+        refine laws.trans (laws.of_eq hm) (laws.guarded call ?_)
+        intro input output run
+        first
+        | exact hl _ _ _ run
+        | exact ht _ _ _ run
+    | _ =>
+      obtain ⟨⟨res, mid⟩, inferred, call⟩ := bind_eq_ok call
+      have hm := (nbe.Engine.infer.terms_kept _ _ _ _ _ inferred).2
+      cases res with
+      | Err _ => cases Result.ok_injective call; exact laws.of_eq hm
+      | Ok _ => exact laws.trans (laws.of_eq hm) (readback _ _ _ call)
+  · intro body ih arg en out call
+    unfold nbe.Engine.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once_open at call
+    obtain ⟨⟨res, mid⟩, inferred, call⟩ := bind_eq_ok call
+    have hm := (nbe.Engine.infer.terms_kept _ _ _ _ _ inferred).2
+    cases res with
+    | Err _ => cases Result.ok_injective call; exact laws.of_eq hm
+    | Ok _ =>
+      obtain ⟨⟨res, next⟩, sort, call⟩ := bind_eq_ok call
+      have hn := (nbe.Engine.source_sort_level.terms_kept _ _ _ _ _ sort).2.trans hm
+      cases res with
+      | Err _ => cases Result.ok_injective call; exact laws.of_eq hn
+      | Ok _ =>
+        obtain ⟨⟨res, after⟩, ev, call⟩ := bind_eq_ok call
+        have ha := (nbe.Engine.eval.terms_kept _ _ _ _ ev).2.trans hn
+        cases res with
+        | Err _ => cases Result.ok_injective call; exact laws.of_eq ha
+        | Ok _ =>
+          obtain ⟨⟨res, last⟩, under, call⟩ := bind_eq_ok call
+          have hu := laws.trans (laws.of_eq ha) (laws.under under
+            (fun input x output run => ih _ (input,x) output run))
+          cases res with
+          | Ok _ =>
+            obtain ⟨⟨_, _⟩, node, done⟩ := bind_eq_ok call
+            cases Result.ok_injective done
+            exact laws.trans hu (laws.node node)
+          | Err _ =>
+            obtain ⟨⟨_, _⟩, add, done⟩ := bind_eq_ok call
+            cases Result.ok_injective done
+            exact laws.trans hu (laws.of_eq (nbe.diagnostic.Engine.source_binder.terms_kept _ _ _ add).2)
+  · intro recCall ih arg pair out call
+    obtain ⟨⟨inner, next⟩, extend, run⟩ := bind_eq_ok call
+    exact laws.trans (laws.of_eq (nbe.Engine.extend.terms_kept _ _ _ _ extend).2) (ih _ _ _ _ run)
+  · intro recCall ih arg en out call
+    unfold nbe.Engine.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once_open at call
+    obtain ⟨⟨res, mid⟩, checked, call⟩ := bind_eq_ok call
+    have hm := (nbe.Engine.check_let_value.terms_kept _ _ _ _ _ _ checked).2
+    cases res with
+    | Err _ => cases Result.ok_injective call; exact laws.of_eq hm
+    | Ok _ =>
+      obtain ⟨s, branch, call⟩ := bind_eq_ok call
+      have hbranch : match s with
+          | .inl (next, _, _) => next.t = en.t
+          | .inr (_, next) => next.t = en.t := by
+        split at branch
+        · obtain ⟨⟨_, _⟩, fresh, done⟩ := bind_eq_ok branch
+          cases Result.ok_injective done
+          exact (nbe.Engine.fresh.terms_kept _ _ _ _ fresh).2.trans hm
+        · obtain ⟨⟨res, _⟩, ev, cont⟩ := bind_eq_ok branch
+          have ha := (nbe.Engine.eval.terms_kept _ _ _ _ ev).2.trans hm
+          cases res with
+          | Err _ => cases Result.ok_injective cont; exact ha
+          | Ok _ =>
+            obtain ⟨⟨_, _⟩, head, done⟩ := bind_eq_ok cont
+            cases Result.ok_injective done
+            exact (nbe.Engine.head_value.terms_kept _ _ _ head).2.trans ha
+      rcases s with ⟨next, tv, x⟩ | ⟨_, _⟩
+      · obtain ⟨⟨inner, after⟩, extend, call⟩ := bind_eq_ok call
+        obtain ⟨_, _, call⟩ := bind_eq_ok call
+        obtain ⟨⟨res, last⟩, recRun, call⟩ := bind_eq_ok call
+        obtain ⟨_, _, call⟩ := bind_eq_ok call
+        have he := (nbe.Engine.extend.terms_kept _ _ _ _ extend).2.trans hbranch
+        have stepBody := ih _ _ _ _ recRun
+        have hr := laws.trans (laws.of_eq he) stepBody
+        cases res with
+        | Err _ =>
+          obtain ⟨⟨_, _⟩, bindF, call⟩ := bind_eq_ok call
+          obtain ⟨⟨_, _⟩, add, done⟩ := bind_eq_ok call
+          cases Result.ok_injective done
+          have hf := (nbe.diagnostic.Engine.binder_failure.terms_kept _ _ _ bindF).2
+          have hs := (nbe.diagnostic.Engine.source_binder.terms_kept _ _ _ add).2
+          exact laws.trans hr (laws.of_eq (hs.trans hf))
+        | Ok _ =>
+          iterate 2 obtain ⟨_, _, call⟩ := bind_eq_ok call
+          obtain ⟨⟨m, used⟩, select, call⟩ := bind_eq_ok call
+          have hv : m.t = last.t := by
+            split at select
+            · obtain ⟨_, ex, select⟩ := bind_eq_ok select
+              iterate 4 obtain ⟨_, _, select⟩ := bind_eq_ok select
+              cases Result.ok_injective select
+              have same := nbe.Engine.exact_vars.terms_kept _ _ _ _ ex
+              exact same
+            · obtain ⟨_, _, select⟩ := bind_eq_ok select
+              cases Result.ok_injective select
+              rfl
+          have kept := laws.trans hr (laws.of_eq hv)
+          cases used <;> obtain ⟨⟨_, _⟩, built, done⟩ := bind_eq_ok call <;>
+            cases Result.ok_injective done
+          · exact laws.trans kept (laws.subst built)
+          · exact laws.trans kept (laws.node built)
+      · cases Result.ok_injective call
+        exact laws.of_eq hbranch
+
 theorem checkerBackingFrame : CheckerTermFrame TermsBackingKept where
   sameStores := backing_of_store_eq
   trans := TermsBackingKept.trans
@@ -2021,12 +2803,14 @@ local macro "finish_query_quote_binder " laws:ident v:ident h:ident ihQuote:iden
         have kept := queryBinderFailureTerms hfail
         exact ($laws:ident).trans bBack (($laws:ident).of_eq kept)
       | Ok bodyExpr =>
-        peel $h:ident as ⟨view', _ignored⟩
-        peel $h:ident as ⟨val', _ignored⟩
-        cases val' <;>
-          (simp only [bind_ok, Bool.false_eq_true, ↓reduceIte] at $h:ident
-           peel $h:ident as ⟨built, hnode⟩
-           obtain ⟨e, t⟩ := built
+        obtain ⟨_, -, $h:ident⟩ := bind_eq_ok $h:ident
+        obtain ⟨_, -, $h:ident⟩ := bind_eq_ok $h:ident
+        obtain ⟨b, -, $h:ident⟩ := bind_eq_ok $h:ident
+        cases b <;>
+          (simp only [Bool.false_eq_true, ↓reduceIte] at $h:ident
+           obtain ⟨_, constructed, $h:ident⟩ := bind_eq_ok $h:ident
+           cases Result.ok_injective constructed
+           obtain ⟨⟨_, _⟩, hnode, $h:ident⟩ := bind_eq_ok $h:ident
            cases Result.ok_injective $h:ident
            exact ($laws:ident).trans bBack (($laws:ident).node hnode))))
 
@@ -2290,97 +3074,10 @@ theorem queryCheckerLocalBacking {ck ck' : check.Checker} {ty e : U32} {value bi
     (run : check.Checker.local ck ty value binder = .ok (e, ck')) : TermsBackingKept ck.en.t ck'.en.t :=
   checkerLocalFrame checkerBackingFrame run
 
-private theorem queryOpenInnerBacking (n q : Usize) :
-    ∀ (ck : check.Checker) (locals : alloc.vec.Vec U32) (e : U32) (i : Usize) (out),
-      parse.query.open_loop0_loop0 ck n locals q e i = .ok out →
-        TermsBackingKept ck.en.t (queryOpenInnerChecker out).en.t := by
-  partial_induct parse.query.open_loop0_loop0
-  intro loop ih ck locals e i out h
-  by_cases inRange : i < n
-  · simp only [inRange, ↓reduceIte, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, lift, bind_ok] at h
-    obtain ⟨node, readNode, h⟩ := bind_eq_ok h
-    obtain ⟨step, call, h⟩ := bind_eq_ok h
-    have backing : TermsBackingKept ck.en.t (match step with | .inl out => out.1.en.t | .inr out => out.2.en.t) := by
-      cases node
-      case Lam ty body =>
-        by_cases first : q = 0#usize
-        · simp only [first, ↓reduceIte] at call
-          peel call as ⟨sub, substType⟩
-          obtain ⟨dom, t⟩ := sub
-          peel call as ⟨added, addLocal⟩
-          obtain ⟨f, ck2⟩ := added
-          peel call as ⟨ls, _ignored⟩
-          cases Result.ok_injective call
-          exact (terms_subst_many_backing substType).trans (queryCheckerLocalBacking addLocal)
-        · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
-          cases Result.ok_injective call
-          exact queryBackingRefl _
-      case Let ty rhs body =>
-        by_cases first : q = 0#usize
-        · simp only [first, ↓reduceIte] at call
-          peel call as ⟨sub, substType⟩
-          obtain ⟨dom, t⟩ := sub
-          peel call as ⟨sub, substValue⟩
-          obtain ⟨value, t1⟩ := sub
-          peel call as ⟨added, addLocal⟩
-          obtain ⟨f, ck2⟩ := added
-          peel call as ⟨ls, _ignored⟩
-          cases Result.ok_injective call
-          exact ((terms_subst_many_backing substType).trans (terms_subst_many_backing substValue)).trans
-            (queryCheckerLocalBacking addLocal)
-        · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at call
-          cases Result.ok_injective call
-          exact queryBackingRefl _
-      all_goals
-        iterate 6 peel call as ⟨discard, _ignored⟩
-        cases Result.ok_injective call
-        exact queryBackingRefl _
-    cases step with
-    | inl state =>
-      obtain ⟨ck1, ls, body⟩ := state
-      exact backing.trans (ih ck1 ls body _ out h)
-    | inr err =>
-      cases Result.ok_injective h
-      exact backing
-  · simp only [inRange, ↓reduceIte] at h
-    cases Result.ok_injective h
-    exact queryBackingRefl _
-
 private theorem queryOpenBacking {ck ck' : check.Checker} {args : Slice U32} {n : Usize} {r}
     (run : parse.query.open ck args n = .ok (r, ck')) : TermsBackingKept ck.en.t ck'.en.t := by
-  have outer (n : Usize) :
-      ∀ (iter : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32)) (ck : check.Checker)
-        (locals bodies : alloc.vec.Vec U32) (out),
-        parse.query.open_loop0 iter ck n locals bodies = .ok out → TermsBackingKept ck.en.t out.2.en.t := by
-    partial_induct parse.query.open_loop0
-    intro loop ih iter ck locals bodies out h
-    peel h as ⟨read, _ignored⟩
-    obtain ⟨next, iter'⟩ := read
-    cases next with
-    | none =>
-      cases Result.ok_injective h
-      exact queryBackingRefl _
-    | some index =>
-      obtain ⟨q, id⟩ := index
-      simp only [Aeneas.Std.uncurry_apply_pair] at h
-      peel h as ⟨step, inner⟩
-      have innerBacking := queryOpenInnerBacking n q ck locals id _ step inner
-      cases step with
-      | inl err =>
-        obtain ⟨_, _⟩ := err
-        cases Result.ok_injective h
-        exact innerBacking
-      | inr state =>
-        obtain ⟨ck1, ls, t⟩ := state
-        peel h as ⟨built, subst⟩
-        obtain ⟨e, terms⟩ := built
-        peel h as ⟨bs, _ignored⟩
-        exact (innerBacking.trans (terms_subst_many_backing subst)).trans
-          (ih iter' { ck1 with en := { ck1.en with t := terms } } ls bs out h)
-  unfold parse.query.open at run
-  peel run as ⟨i, _ignored⟩
-  peel run as ⟨it, _ignored⟩
-  exact outer n it ck _ _ _ run
+  exact queryOpenFrame (fun a b => TermsBackingKept a.t b.t) (fun _ => queryBackingRefl _)
+    (fun h₁ h₂ => h₁.trans h₂) (fun sub => terms_subst_many_backing sub) queryCheckerLocalBacking run
 
 private theorem queryLookupTerms {en en' : nbe.Engine} {envId : nbe.EnvId} {i : U32}
     {r : core.result.Result nbe.V nbe.Fail}
@@ -2962,7 +3659,7 @@ private theorem ruleTelescopeLoopFrame {T : Type}
   obtain ⟨_, _, h⟩ := bind_eq_ok h
   obtain ⟨view, _, h⟩ := bind_eq_ok h
   cases view
-  case Pi dom body' viewCall =>
+  case Pi =>
     obtain ⟨⟨a, t⟩, substitute, h⟩ := bind_eq_ok h
     obtain ⟨⟨⟨r, mid⟩, c'⟩, call, h⟩ := bind_eq_ok h
     have first := laws.trans (laws.substMany substitute) (callback _ _ _ _ _ _ call)
@@ -2976,7 +3673,7 @@ private theorem ruleTelescopeLoopFrame {T : Type}
         exact laws.trans first (laws.substMany subst)
       | some x =>
         obtain ⟨values', _, h⟩ := bind_eq_ok h
-        exact laws.trans first (ih mid c' values' body' out h)
+        exact laws.trans first (ih mid c' values' _ out h)
   all_goals
     obtain ⟨⟨_, _⟩, subst, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
@@ -3241,10 +3938,13 @@ private theorem queryCheckerReduceBacking {ck : check.Checker} {e : U32}
     (h : check.Checker.reduce ck e = .ok out) : TermsBackingKept ck.en.t out.2.en.t :=
   recursorCheckerReduceFrame checkerBackingFrame h
 
-private theorem queryCheckerInferBacking {ck : check.Checker} {e : U32} {checked : Bool}
-    {out : core.result.Result U32 (error_ast.Error error.Diagnostic) × check.Checker}
-    (h : check.Checker.infer ck e checked = .ok out) : TermsBackingKept ck.en.t out.2.en.t :=
-  recursorCheckerInferFrame checkerBackingFrame h
+private theorem queryInferBacking {en : nbe.Engine} {e : U32}
+    {out : core.result.Result U32 (error_ast.Error error.Diagnostic) × nbe.Engine}
+    (h : nbe.Engine.infer_query en e = .ok out) : TermsBackingKept en.t out.2.t := by
+  unfold nbe.Engine.infer_query at h
+  obtain ⟨⟨_, _⟩, written, verdict⟩ := bind_eq_ok h
+  exact (written_terms_frame checkerBackingFrame quote_terms_backing _ _ _ _ written).trans
+    (queryVerdictBacking verdict)
 
 private theorem queryCheckerDefeqBacking {ck : check.Checker} {a b : U32}
     {out : core.result.Result Bool (error_ast.Error error.Diagnostic) × check.Checker}
@@ -3265,7 +3965,7 @@ private theorem queryBindBacking {ck : check.Checker} {vars : Slice U32} {body :
 private theorem queryAnswerBacking {ck ck' : check.Checker} {q : parse.query.Query} {n : Usize} {r}
     (h : parse.query.answer ck q n = .ok (r, ck')) : TermsBackingKept ck.en.t ck'.en.t := by
   cases q <;> simp only [parse.query.answer, lift, bind_ok] at h <;>
-    unwind h using [queryOpenBacking', queryCheckerReduceBacking, queryCheckerInferBacking,
+    unwind h using [queryOpenBacking', queryCheckerReduceBacking, queryInferBacking,
       queryCheckerDefeqBacking, queryBindBacking]
   all_goals query_backing_return h
 
@@ -3811,7 +4511,7 @@ private theorem paramLocalsLoopFrame {keeps : term.Terms → term.Terms → Prop
     obtain ⟨_, _, run⟩ := bind_eq_ok run
     obtain ⟨view, _, run⟩ := bind_eq_ok run
     cases view with
-    | Pi _ _ =>
+    | Pi _ _ _ _ =>
       obtain ⟨⟨_, mid⟩, strip, run⟩ := bind_eq_ok run
       obtain ⟨⟨verdict, checked⟩, localRun, run⟩ := bind_eq_ok run
       have kept := laws.trans (laws.of_eq (unannotatedTerms strip)) (checkedLocalFrame laws localRun)
@@ -4588,7 +5288,7 @@ private theorem positiveExposeHeadFrame {keeps : term.Terms → term.Terms → P
       | _ =>
         rw [hkd] at hcall
         exact noExp (Result.ok_injective hcall)
-  | Lam _ _ =>
+  | Lam _ _ _ _ =>
     obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
     obtain ⟨first, _, hcall⟩ := bind_eq_ok hcall
     cases first with
@@ -4598,7 +5298,7 @@ private theorem positiveExposeHeadFrame {keeps : term.Terms → term.Terms → P
       obtain ⟨⟨_, _⟩, happs, hcall⟩ := bind_eq_ok hcall
       cases (Prod.mk.inj (Result.ok_injective hcall)).2
       exact ⟨rfl, laws.trans (termsSubstFrame laws hsub) (recursorAppsFrame laws happs)⟩
-  | Let _ _ _ =>
+  | Let _ _ _ _ _ =>
     obtain ⟨⟨_, _⟩, hsub, hcall⟩ := bind_eq_ok hcall
     obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
     obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
@@ -4668,8 +5368,8 @@ private theorem positiveLoopFrame {keeps : term.Terms → term.Terms → Prop}
         unfold term.Terms.Insts.CoreOpsDerefDerefStorage.deref at deref
         cases Result.ok_injective deref
         obtain ⟨view, read, choose⟩ := bind_eq_ok choose
-        by_cases hpi : ∃ a b, view = .Pi a b
-        · obtain ⟨a, b, rfl⟩ := hpi
+        by_cases hpi : ∃ a b nm info, view = .Pi a b nm info
+        · obtain ⟨a, b, _, _, rfl⟩ := hpi
           obtain ⟨_, _, choose⟩ := bind_eq_ok choose
           split at choose
           · simp only [lift, bind_ok] at choose
@@ -4702,7 +5402,7 @@ private theorem positiveLoopFrame {keeps : term.Terms → term.Terms → Prop}
                 refine ⟨laws.trans kept12 (termsSubstFrame laws substitute), ?_⟩
                 simpa using ctx12
         · split at choose
-          · exact (hpi ⟨_, _, rfl⟩).elim
+          · exact (hpi ⟨_, _, _, _, rfl⟩).elim
           obtain ⟨⟨app, after⟩, indApp, choose⟩ := bind_eq_ok choose
           have hck1 : after = mid := Layered.Check.ind_app_checker (o := app) indApp
           subst after
@@ -5023,11 +5723,11 @@ theorem get_decl_failed_sim {s : parse.Input} {k : Model.K} {g : RepGhost} {ctr 
     {n : U32} {raw : env.Decl}
     (hfail : RepFailed s k g ctr)
     (hcall : parse.Input.get_decl s n = .ok (.Ok raw)) :
-    ∃ nm row, DenotesName s n nm ∧ DenotesRow s raw row ∧ row.name = nm ∧
+    ∃ nm row, DenotesName s n nm ∧ DenotesRowFields s raw row ∧ row.name = nm ∧
       ∀ r ∈ Model.allRows k.entries, r.name = nm → DenotesRow s raw r := by
   obtain ⟨_, _, phys, rows, _⟩ := hfail
   have hit := (env_get_rows phys.envRows n raw).mp hcall
-  obtain ⟨row, den⟩ := denotesRow_total_of_wf phys hit
+  obtain ⟨row, den⟩ := denotesRowFields_total_of_wf phys hit
   have dn : DenotesName s n row.name := phys.envRows.names n raw hit ▸ den.name
   refine ⟨row.name, row, dn, den, rfl, ?_⟩
   intro r mem ename
@@ -5063,15 +5763,6 @@ theorem get_level_phys_sim {s : parse.Input} {rows : U32 → Option env.Decl}
   rw [Layered.Terms.cast_usize_val] at hcell
   exact ⟨hcell, hp.termNames.levels _ _ hcell⟩
 
-private theorem getElem?_of_index_usize {α : Type} {n : Usize} {a : Array α n} {i : Usize} {x : α}
-    (h : a.index_usize i = Result.ok x) : a.val[i.val]? = some x := by
-  unfold Array.index_usize at h
-  split at h
-  · exact (vis_not_ok h).elim
-  · rename_i y hy
-    cases Result.ok_injective h
-    simpa using hy
-
 private theorem query_unpack_cell {sc : scope_backend.Storage} {e : U32}
     {n : expr_ast.Node} {L : verified_arena.Arena level_ast.Univ} (hw : TermStoreOK L sc) (h : scope_backend.Storage.unpack sc e = Result.ok n) : termCell sc e.val = some n := by
   unfold scope_backend.Storage.unpack at h
@@ -5083,12 +5774,17 @@ private theorem query_unpack_cell {sc : scope_backend.Storage} {e : U32}
   obtain ⟨raw, hraw⟩ := hw.decodes e (hw.store.packed.some_lt hcell)
   obtain ⟨nd, hnd⟩ := rawTermDenotes_cell hraw
   rw [termCell_eq, hcell, Option.bind_some] at hnd ⊢
-  unfold packedTerm at hnd ⊢
-  unfold scope_backend.Storage.unpack_packed scope_backend.PackedNode.decode_view at h
-  cases hk : p.kind <;> simp only [hk, bind_ok] at h hnd ⊢
-  case Bound | Free | «Sort» | App | Lam | Pi => cases Result.ok_injective h; rfl
-  case Const =>
-    obtain ⟨us, hus, h⟩ := bind_eq_ok h
+  unfold scope_backend.Storage.unpack_packed at h
+  by_cases leaf : LeafKind p.kind
+  case neg =>
+    obtain ⟨nv, read, h⟩ := bind_eq_ok h
+    have same := view_packed_spec (p := p) hw.store.extra read
+    cases nv <;> first | exact (leaf same).elim | (cases Result.ok_injective h; exact same)
+  unfold scope_backend.PackedNode.decode_view at h
+  rcases leaf with hk | hk | hk | hk | hk | hk <;> simp only [packedTerm, hk, bind_ok] at h hnd ⊢
+  · cases Result.ok_injective h; rfl
+  · cases Result.ok_injective h; rfl
+  · obtain ⟨us, hus, h⟩ := bind_eq_ok h
     obtain ⟨levels, hl, _⟩ := Option.bind_eq_some_iff.mp hnd
     have hl' := const_universe_args_spec hw.store.level_args hw.store.levelArgsBound hl hus
     rw [hl, ← hl']
@@ -5106,43 +5802,21 @@ private theorem query_unpack_cell {sc : scope_backend.Storage} {e : U32}
       simp only [Option.bind_eq_bind, Option.bind_some, he, ↓reduceIte, dite_eq_left (alloc.vec.Vec.property us.data)]
       congr
       exact Slice.ext _ _ (by rw [Slice.from_val]; rfl)
-  case Let | Proj =>
-    obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
-    obtain ⟨a, ha, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨v, hv, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨b, hb, hnv⟩ := bind_eq_ok hnv
-    cases Result.ok_injective hnv
-    dsimp only at h
-    cases Result.ok_injective h
-    unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once at ha
-    simp only [lift, bind_ok] at ha
-    have hx := hw.store.extra.arenaCell_of_extra_uncached ha
-    rw [Layered.Terms.cast_usize_val] at hx
-    have h0 := getElem?_of_index_usize hv
-    have h1 := getElem?_of_index_usize hb
-    have hz0 : (0#usize).val = 0 := rfl
-    have hz1 : (1#usize).val = 1 := rfl
-    rw [hz0] at h0
-    rw [hz1] at h1
-    simp only [hx, Option.bind_eq_bind, Option.bind_some, h0, h1]
-  case Nat =>
-    simp only [lift, bind_ok] at h
+  · simp only [lift, bind_ok] at h
     obtain ⟨a, ha, h⟩ := bind_eq_ok h
     simp only [alloc.sync.Arc.clone] at h
     cases Result.ok_injective h
     have hx := arenaCell_of_index (a := sc.nats) ha
     rw [Layered.Terms.cast_usize_val] at hx
     simp [hx]
-  case Str =>
-    simp only [lift, bind_ok] at h
+  · simp only [lift, bind_ok] at h
     obtain ⟨a, ha, h⟩ := bind_eq_ok h
     simp only [alloc.sync.Arc.clone] at h
     cases Result.ok_injective h
     have hx := arenaCell_of_index (a := sc.strs) ha
     rw [Layered.Terms.cast_usize_val] at hx
     simp [hx]
-  case ByteArray =>
-    simp only [lift, bind_ok] at h
+  · simp only [lift, bind_ok] at h
     obtain ⟨a, ha, h⟩ := bind_eq_ok h
     simp only [alloc.sync.Arc.clone] at h
     cases Result.ok_injective h
@@ -5155,7 +5829,7 @@ theorem get_node_phys_sim {s : parse.Input} {rows : U32 → Option env.Decl}
     {e : U32} {nd : expr_ast.Node}
     (hp : RepPhysFailed s rows)
     (hcall : parse.Input.get_node s e = .ok nd) :
-    termCell s.t.scope e.val = some nd ∧ NodeNamesIn (arenaLen s.env.names) nd := by
+    termCell s.t.scope e.val = some nd ∧ Layered.Terms.CellNamesIn (arenaLen s.env.names) nd := by
   simp only [parse.Input.get_node, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at hcall
   have hc := query_unpack_cell hp.terms.store.terms hcall
   exact ⟨hc, hp.termNames.nodes _ _ hc⟩

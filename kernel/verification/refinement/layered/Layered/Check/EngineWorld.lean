@@ -197,10 +197,13 @@ theorem engineWorld_packed (hok : TermStoreOK en.t.u.levels en.t.scope) (hnb : N
         (p.b = 0#u32 → Leap.EndStatement.UniverseArgs.toList us = []) ∧
         ∀ ls, nbe.View.universe_args vw e = Result.ok ls → ls.data.val = Leap.EndStatement.UniverseArgs.toList us) ∧
       (p.kind = .App → n = .App p.a p.b) ∧
-      (p.kind = .Lam → n = .Lam p.a p.b) ∧
-      (p.kind = .Pi → n = .Pi p.a p.b) ∧
-      (p.kind = .Let → ∃ v b, n = .Let p.a v b ∧
-        ∀ arr, nbe.View.impl.extra vw p.b = Result.ok arr → arr.val[0]? = some v ∧ arr.val[1]? = some b) ∧
+      (p.kind = .Lam → ∃ d nm, n = .Lam d p.a nm (Leap.EndStatement.packedBinderInfo p) ∧
+        ∀ arr, nbe.View.impl.extra vw p.b = Result.ok arr → arr.val[0]? = some d ∧ arr.val[1]? = some nm) ∧
+      (p.kind = .Pi → ∃ d nm, n = .Pi d p.a nm (Leap.EndStatement.packedBinderInfo p) ∧
+        ∀ arr, nbe.View.impl.extra vw p.b = Result.ok arr → arr.val[0]? = some d ∧ arr.val[1]? = some nm) ∧
+      (p.kind = .Let → ∃ v b nm, n = .Let p.a v b nm (Leap.EndStatement.packedBinderInfo p != 0#u8) ∧
+        (∀ arr, nbe.View.impl.extra vw p.b = Result.ok arr → arr.val[0]? = some v ∧ arr.val[1]? = some b) ∧
+        ∀ arr, nbe.View.impl.extra vw (p.b.wrapping_add 1#u32) = Result.ok arr → arr.val[0]? = some nm) ∧
       (p.kind = .Proj → ∃ tn idx, n = .Proj tn idx p.a ∧
         ∀ arr, nbe.View.impl.extra vw p.b = Result.ok arr → arr.val[0]? = some tn ∧ arr.val[1]? = some idx) ∧
       (p.kind = .Nat → ∃ bv, n = .Nat bv ∧
@@ -240,15 +243,23 @@ theorem engineWorld_packed (hok : TermStoreOK en.t.u.levels en.t.scope) (hnb : N
       rw [htl]
       exact const_universe_args_spec hok.store.level_args hok.store.levelArgsBound hls hua
   · simp only [hk, Option.some.injEq] at hpt; exact hpt.symm
-  · simp only [hk, Option.some.injEq] at hpt; exact hpt.symm
-  · simp only [hk, Option.some.injEq] at hpt; exact hpt.symm
   · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
-    obtain ⟨x, hx, v, hv, b, hb, rfl⟩ := hpt
-    refine ⟨v, b, rfl, fun arr harr => ?_⟩
-    have ha := view_extra_arena hok.store.extra hnb harr
-    rw [hx] at ha
-    cases ha
-    exact ⟨hv, hb⟩
+    obtain ⟨x, hx, dom, hd, nm, hnm, rfl⟩ := hpt
+    refine ⟨dom, nm, rfl, fun arr read => ?_⟩
+    cases Option.some.inj (hx.symm.trans (view_extra_arena hok.store.extra hnb read))
+    exact ⟨hd, hnm⟩
+  · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
+    obtain ⟨x, hx, dom, hd, nm, hnm, rfl⟩ := hpt
+    refine ⟨dom, nm, rfl, fun arr read => ?_⟩
+    cases Option.some.inj (hx.symm.trans (view_extra_arena hok.store.extra hnb read))
+    exact ⟨hd, hnm⟩
+  · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
+    obtain ⟨x, hx, v, hv, b, hb, names, hy, nm, hnm, rfl⟩ := hpt
+    refine ⟨v, b, nm, rfl, fun arr read => ?_, fun arr read => ?_⟩
+    · cases Option.some.inj (hx.symm.trans (view_extra_arena hok.store.extra hnb read))
+      exact ⟨hv, hb⟩
+    · cases Option.some.inj (hy.symm.trans (view_extra_arena hok.store.extra hnb read))
+      exact hnm
   · simp only [hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hpt
     obtain ⟨x, hx, tn, htn, idx, hidx, rfl⟩ := hpt
     refine ⟨tn, idx, rfl, fun arr harr => ?_⟩
@@ -437,15 +448,6 @@ theorem VerdictsOK.nativeOK_static {t ev ctx kn} {s : nbe.Store} {reader : env.E
   subst yes
   exact ⟨fun _ _ => receipts n hm, fun _ _ => receipts n hm, fun _ => receipts n hm⟩
 
-private theorem getElem?_of_index_usize {α : Type} {n : Usize} {a : Array α n} {i : Usize} {x : α}
-    (h : a.index_usize i = Result.ok x) : a.val[i.val]? = some x := by
-  unfold Array.index_usize at h
-  split at h
-  · exact (vis_not_ok h).elim
-  · rename_i y hy
-    cases Result.ok_injective h
-    simpa using hy
-
 /-- Unpacking a node reads its term cell whenever the packed arenas are well formed. -/
 theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_ast.Node}
     (hw : TermStoreWF sc) (h : scope_backend.Storage.unpack sc e = Result.ok n) :
@@ -457,11 +459,19 @@ theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_a
     have := hw.packed.arenaCell_of_packed_uncached hp
     rwa [Layered.Terms.cast_usize_val] at this
   rw [termCell_eq, hcell, Option.bind_some]
-  unfold packedTerm
-  unfold scope_backend.Storage.unpack_packed scope_backend.PackedNode.decode_view at h
-  cases hk : p.kind <;> simp only [hk, bind_ok] at h ⊢
-  case Bound | Free | «Sort» | App | Lam | Pi => cases Result.ok_injective h; rfl
-  case Const =>
+  unfold scope_backend.Storage.unpack_packed at h
+  obtain ⟨nv, read, h⟩ := bind_eq_ok h
+  have spec := view_packed_spec (p := p) hw.extra read
+  by_cases leaf : LeafKind p.kind
+  case neg =>
+    cases nv <;> first | exact (leaf spec).elim | (cases Result.ok_injective h; exact spec)
+  unfold scope_backend.PackedNode.decode_view at read
+  rcases leaf with hk | hk | hk | hk | hk | hk <;> simp only [hk] at read
+  all_goals cases Result.ok_injective read
+  all_goals simp only [packedTerm, hk]
+  · cases Result.ok_injective h; rfl
+  · cases Result.ok_injective h; rfl
+  · dsimp only at h
     obtain ⟨us, hus, h⟩ := bind_eq_ok h
     rw [const_universe_args_of_ok hw.level_args hw.levelArgsBound hus]
     simp only [smallvec.SmallVec.into_vec, bind_ok] at h
@@ -478,26 +488,7 @@ theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_a
       simp only [Option.bind_eq_bind, Option.bind_some, he, ↓reduceIte, dite_eq_left (alloc.vec.Vec.property us.data)]
       congr
       exact Slice.ext _ _ (by rw [Slice.from_val]; rfl)
-  case Let | Proj =>
-    obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
-    obtain ⟨a, ha, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨v, hv, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨b, hb, hnv⟩ := bind_eq_ok hnv
-    cases Result.ok_injective hnv
-    dsimp only at h
-    cases Result.ok_injective h
-    unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once at ha
-    simp only [lift, bind_ok] at ha
-    have hx := hw.extra.arenaCell_of_extra_uncached ha
-    rw [Layered.Terms.cast_usize_val] at hx
-    have h0 := getElem?_of_index_usize hv
-    have h1 := getElem?_of_index_usize hb
-    have hz0 : (0#usize).val = 0 := rfl
-    have hz1 : (1#usize).val = 1 := rfl
-    rw [hz0] at h0
-    rw [hz1] at h1
-    simp only [hx, Option.bind_eq_bind, Option.bind_some, h0, h1]
-  case Nat =>
+  · dsimp only at h
     simp only [lift, bind_ok] at h
     obtain ⟨a, ha, h⟩ := bind_eq_ok h
     simp only [alloc.sync.Arc.clone] at h
@@ -505,7 +496,7 @@ theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_a
     have hx := arenaCell_of_index (a := sc.nats) ha
     rw [Layered.Terms.cast_usize_val] at hx
     simp [hx]
-  case Str =>
+  · dsimp only at h
     simp only [lift, bind_ok] at h
     obtain ⟨a, ha, h⟩ := bind_eq_ok h
     simp only [alloc.sync.Arc.clone] at h
@@ -513,7 +504,7 @@ theorem termCell_of_unpack_wf {sc : scope_backend.Storage} {e : U32} {n : expr_a
     have hx := arenaCell_of_index (a := sc.strs) ha
     rw [Layered.Terms.cast_usize_val] at hx
     simp [hx]
-  case ByteArray =>
+  · dsimp only at h
     simp only [lift, bind_ok] at h
     obtain ⟨a, ha, h⟩ := bind_eq_ok h
     simp only [alloc.sync.Arc.clone] at h

@@ -83,12 +83,12 @@ private theorem CValMono_of_tagRel {fits}
   | env _ _ | cellsNil | none _ _ | some _ _ _ _ => trivial
 
 /-- Inductive predicate characterizing which `Form`s transport across `Δ.rescope ps sc u p`:
-all non-`.full` forms transport unconditionally; `.infer .full` transports when `Δ.unsafe_ = false`
+Most forms transport unconditionally. `.infer .full` and `.checkTail` transport when `Δ.unsafe_ = false`
 and `TermMonomorphic W e`; `.vtype .full` / `.headTy .full` / `.spine .full` / `.stringType .full`
 / `.strList true` transport when `Δ.unsafe_ = false` and their inputs are `CValMono` (closure-free
 and universe-parameter-free). -/
 def RescopeOk (W : World) (Δ : Ctx) : Form → Prop
-  | .infer .full _ e _ => Δ.unsafe_ = false ∧ TermMonomorphic W e
+  | .checkTail _ e | .infer .full _ e _ => Δ.unsafe_ = false ∧ TermMonomorphic W e
   | .vtype .full v _ => Δ.unsafe_ = false ∧ CValMono v
   | .headTy .full h _ => Δ.unsafe_ = false ∧ CHeadMono h
   | .projType .full _ _ _ _ _ => Δ.unsafe_ = false
@@ -488,7 +488,7 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
       exact .lamFull h1 (ih1 ps sc u p ⟨hu, hmd⟩) (ih2 ps sc u p trivial)
         (ih3 ps sc u p trivial) h5 h6 (ih4 ps sc u p ⟨hu, hmb⟩) h8 h9
     | _ => simp_all
-  | @inferPi Δ g σ e dom body dt u₁ d k bt u₂ h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
+  | @inferPi Δ g σ e dom body dt u₁ d k bt u₂ _ _ h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro ps sc u p hok
     cases g with
     | io =>
@@ -502,6 +502,29 @@ theorem derives_rescope_aux {W : World} {Δ : Ctx} {f : Form}
         exact .inferPi h1 (ih1 ps sc u p ⟨hu, hmd⟩) (ih2 ps sc u p trivial) (ih3 ps sc u p trivial)
           h5 h6 (ih4 ps sc u p ⟨hu, hmb⟩) (ih5 ps sc u p trivial)
       | _ => simp_all
+  | tailEnd _ ih => intro ps sc u p ok; exact .tailEnd (ih ps sc u p ok)
+  | haveFull h _ _ checked io =>
+    intro ps sc u p ok; exact .haveFull h (checked ps sc u p ok) (io ps sc u p trivial)
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    intro ps sc u p ⟨hu, hm⟩
+    cases hm with
+    | letE h' mt mv mb =>
+      rw [h] at h'; cases h'
+      exact .tailHave h (i1 ps sc u p ⟨hu, mt⟩) (i2 ps sc u p trivial)
+        (i3 ps sc u p ⟨hu, mv⟩) (i4 ps sc u p trivial)
+        (fun d => i5 d ps sc u p trivial) (fun d => i6 d ps sc u p trivial)
+        hs ht (i7 ps sc u p ⟨hu, mb⟩)
+    | _ => simp_all
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    intro ps sc u p ⟨hu, hm⟩
+    cases hm with
+    | letE h' mt mv mb =>
+      rw [h] at h'; cases h'
+      exact .tailLet h (i1 ps sc u p ⟨hu, mt⟩) (i2 ps sc u p trivial)
+        (i3 ps sc u p ⟨hu, mv⟩) (i4 ps sc u p trivial)
+        (fun d => i5 d ps sc u p trivial) (fun d => i6 d ps sc u p trivial)
+        (i7 ps sc u p trivial) (i8 ps sc u p ⟨hu, mb⟩)
+    | _ => simp_all
   | letIO h1 _ _ ih1 ih2 => intro ps sc u p _; exact .letIO h1 (ih1 ps sc u p trivial) (ih2 ps sc u p trivial)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro ps sc u p ⟨hu, hm⟩

@@ -14,7 +14,7 @@ the specialized bodies reached by the first run. The proof compares full keys.
 namespace Leap.SessionTheory.Nested
 open Leap.EndStatement (RawUniv)
 
-variable {Hd Pl : Type} {cat other : Catalogue Hd Pl} {primary : List Hd}
+variable {Hd Pl : Type} {test : OccurrenceTest Hd} {cat other : Catalogue Hd Pl} {primary : List Hd}
     {privAt : Nat → Hd} {np : Nat} {lsB : List RawUniv}
 
 /-- Each new entry contributes one work item in append order. -/
@@ -29,7 +29,7 @@ theorem Extends.trans {σ τ υ : State Hd Pl} (h : Extends σ τ) (h' : Extends
   obtain ⟨b, hb, qb⟩ := h'
   exact ⟨a ++ b, by simp [hb, ha, qb, qa]⟩
 
-theorem Body.extendsState {cb e σ out τ} (h : Body cat primary privAt np lsB cb e σ out τ) :
+theorem Body.extendsState {cb e σ out τ} (h : Body test cat primary privAt np lsB cb e σ out τ) :
     Extends σ τ := by
   induction h with
   | hit _ _ sel =>
@@ -41,13 +41,13 @@ theorem Body.extendsState {cb e σ out τ} (h : Body cat primary privAt np lsB c
   | proj _ ih | mdata _ ih => exact ih
   | leaf => exact .refl _
 
-theorem Ctors.delta {cs σ outs τ} (h : Ctors cat primary privAt np lsB cs σ outs τ) :
+theorem Ctors.delta {cs σ outs τ} (h : Ctors test cat primary privAt np lsB cs σ outs τ) :
     Extends σ τ ∧ cs.length = outs.length := by
   induction h with
   | nil => exact ⟨.refl _, rfl⟩
   | cons hb _ ih => exact ⟨hb.extendsState.trans ih.1, congrArg Nat.succ ih.2⟩
 
-theorem Queue.align {reg q outs reg'} (h : Queue cat primary privAt np lsB reg q outs reg') :
+theorem Queue.align {reg q outs reg'} (h : Queue test cat primary privAt np lsB reg q outs reg') :
     ∃ added, reg' = reg ++ added ∧
       List.Forall₂ (fun xs ys => xs.length = ys.length) (q ++ added.map Entry.bodies) outs := by
   induction h with
@@ -75,20 +75,20 @@ theorem Select.unique {ci : Container Hd Pl} {ls ds σ i τ j υ}
 def Agree (cat other : Catalogue Hd Pl) (e : Tree Hd) : Prop :=
   ∀ hd, e.Occurs (· = hd) → cat hd = other hd
 
-theorem Hit.transfer {reg e hd ls args ci} (h : Hit cat primary privAt reg e hd ls args ci)
-    (a : Agree cat other e) : Hit other primary privAt reg e hd ls args ci :=
+theorem Hit.transfer {reg e hd ls args ci} (h : Hit test cat primary privAt reg e hd ls args ci)
+    (a : Agree cat other e) : Hit test other primary privAt reg e hd ls args ci :=
   ⟨h.1, (a _ (Tree.spine_const h.1).2).symm.trans h.2.1, h.2.2⟩
 
 private theorem hit_unique {reg e hd ls args ci hd' ls' args' ci'}
-    (h : Hit cat primary privAt reg e hd ls args ci)
-    (h' : Hit cat primary privAt reg e hd' ls' args' ci') :
+    (h : Hit test cat primary privAt reg e hd ls args ci)
+    (h' : Hit test cat primary privAt reg e hd' ls' args' ci') :
     ls = ls' ∧ args = args' ∧ ci = ci' := by
   obtain ⟨hh, ha⟩ := Prod.mk.inj (h.1.symm.trans h'.1)
   obtain ⟨rfl, rfl⟩ := Tree.const.inj hh
   exact ⟨rfl, ha, Option.some.inj (h.2.1.symm.trans h'.2.1)⟩
 
-theorem Body.agree {cb e σ out τ out' τ'} (h : Body cat primary privAt np lsB cb e σ out τ)
-    (h' : Body other primary privAt np lsB cb e σ out' τ')
+theorem Body.agree {cb e σ out τ out' τ'} (h : Body test cat primary privAt np lsB cb e σ out τ)
+    (h' : Body test other primary privAt np lsB cb e σ out' τ')
     (coh : Coherent cat) (v : Valid cat σ.1) (a : Agree cat other e) :
     out = out' ∧ τ = τ' := by
   induction h generalizing out' τ' with
@@ -131,8 +131,8 @@ theorem Body.agree {cb e σ out τ out' τ'} (h : Body cat primary privAt np lsB
   | leaf hl =>
     cases h' <;> first | contradiction | exact ⟨rfl, rfl⟩
 
-theorem Ctors.agree {cs σ outs τ outs' τ'} (h : Ctors cat primary privAt np lsB cs σ outs τ)
-    (h' : Ctors other primary privAt np lsB cs σ outs' τ')
+theorem Ctors.agree {cs σ outs τ outs' τ'} (h : Ctors test cat primary privAt np lsB cs σ outs τ)
+    (h' : Ctors test other primary privAt np lsB cs σ outs' τ')
     (coh : Coherent cat) (v : Valid cat σ.1) (a : ∀ c ∈ cs, Agree cat other c) :
     outs = outs' ∧ τ = τ' := by
   induction h generalizing outs' τ' with
@@ -147,8 +147,8 @@ theorem Ctors.agree {cs σ outs τ outs' τ'} (h : Ctors cat primary privAt np l
 /-- Only the visited source trees need catalogue agreement. These are precisely the
 seeds followed by the bodies of newly allocated members, by `Queue.align`. -/
 theorem Queue.agree {reg q outs regF outs' regF'}
-    (h : Queue cat primary privAt np lsB reg q outs regF)
-    (h' : Queue other primary privAt np lsB reg q outs' regF')
+    (h : Queue test cat primary privAt np lsB reg q outs regF)
+    (h' : Queue test other primary privAt np lsB reg q outs' regF')
     (coh : Coherent cat) (v : Valid cat reg)
     (a : ∀ cs ∈ q, ∀ c ∈ cs, Agree cat other c)
     (b : ∀ e ∈ regF.drop reg.length, ∀ c ∈ e.bodies, Agree cat other c) :

@@ -19,12 +19,8 @@ open Model (Name ULevel Term Row Decl)
 
 /-! ### Tree-level peeling and local-context helpers -/
 
-/-- Peel `n` leading `lam` or `letE` binders (the local context of a query). -/
-def peelBinders : Nat → Term → Option (List (Term ⊕ (Term × Term)) × Term)
-  | 0, t => some ([], t)
-  | n + 1, .lam d b => (peelBinders n b).map fun (bs, body) => (.inl d :: bs, body)
-  | n + 1, .letE ty v b => (peelBinders n b).map fun (bs, body) => (.inr (ty, v) :: bs, body)
-  | _ + 1, _ => none
+/-- Use the model telescope, which drops a hidden value before reading the prefix. -/
+abbrev peelBinders := Model.peelBinders
 
 /-- Peels `n` leading `pi` binders from the result of a type-inference query under `n` local binders. -/
 def peelPis : Nat → Term → Option (List Term × Term)

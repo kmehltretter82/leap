@@ -74,50 +74,6 @@ theorem quote_loop0_eval (v : nbe.V) (h : nbe.Head) (sp n : U32) (l : nbe.List) 
         exact (hpt j hj0 hu).2 (by omega)
 
 
-/-! ### Written nodes -/
-
-section
-variable {nodes : scope_backend.Storage} {i : U32}
-
-theorem Found.app {f a : U32} (hf : Found nodes (.App f a) i) : termCell nodes i.val = some (.App f a) := by
-  obtain ⟨old, hc, hs⟩ := hf
-  cases old <;> simp [NodeSame] at hs
-  obtain ⟨rfl, rfl⟩ := hs; exact hc
-
-theorem Found.lam {t b : U32} (hf : Found nodes (.Lam t b) i) : termCell nodes i.val = some (.Lam t b) := by
-  obtain ⟨old, hc, hs⟩ := hf
-  cases old <;> simp [NodeSame] at hs
-  obtain ⟨rfl, rfl⟩ := hs; exact hc
-
-theorem Found.pi {t b : U32} (hf : Found nodes (.Pi t b) i) : termCell nodes i.val = some (.Pi t b) := by
-  obtain ⟨old, hc, hs⟩ := hf
-  cases old <;> simp [NodeSame] at hs
-  obtain ⟨rfl, rfl⟩ := hs; exact hc
-
-theorem Found.proj {o k s : U32} (hf : Found nodes (.Proj o k s) i) :
-    termCell nodes i.val = some (.Proj o k s) := by
-  obtain ⟨old, hc, hs⟩ := hf
-  cases old <;> simp [NodeSame] at hs
-  obtain ⟨rfl, rfl, rfl⟩ := hs; exact hc
-
-theorem Found.bound {k : U32} (hf : Found nodes (.Bound k) i) : termCell nodes i.val = some (.Bound k) := by
-  obtain ⟨old, hc, hs⟩ := hf
-  cases old <;> simp [NodeSame] at hs
-  subst hs; exact hc
-
-theorem Found.free {k : U32} (hf : Found nodes (.Free k) i) : termCell nodes i.val = some (.Free k) := by
-  obtain ⟨old, hc, hs⟩ := hf
-  cases old <;> simp [NodeSame] at hs
-  subst hs; exact hc
-
-theorem Found.sort {l : U32} (hf : Found nodes (.«Sort» l) i) :
-    termCell nodes i.val = some (.«Sort» l) := by
-  obtain ⟨old, hc, hs⟩ := hf
-  cases old <;> simp [NodeSame] at hs
-  subst hs; exact hc
-
-end
-
 /-! ### The contract -/
 
 variable {rows : U32 → Option env.Decl}
@@ -549,6 +505,7 @@ private theorem quote_sound_binder_step (fs : Proof.Quote.Functions) (hc : Quote
     ∃ G', QuotePost .full rows G Δ en en' G' ∧ en'.locals = en.locals ∧ QuoteOut r en' ∧
       ∀ g e, r = .Ok e → MotiveQuote g en' G' Δ en.d.val a e := by
   unfold quoteBinderRun at h
+  simp only [expr_ast.Node.lam, expr_ast.Node.pi, bind_ok] at h
   obtain ⟨⟨r0, en1⟩, hld, h⟩ := bind_eq_ok h
   obtain ⟨G1, hp1e, hdom⟩ := engine_lam_domain_sound (engineWorld en) hinv hr hshape hb ha hld
   have hp1 := QuotePost.of_engine (scope := .full) ho hp1e
@@ -612,7 +569,7 @@ private theorem quote_sound_binder_step (fs : Proof.Quote.Functions) (hc : Quote
         have hsem : ∀ (isLam : Bool) (E4 : nbe.Engine), QuotePost .full rows G Δ en E4 G4 →
             engineWorld E4 = engineWorld en4 → ∀ (res : U32) (G5 : Ghost) (en5 : nbe.Engine),
             QuotePost .full rows G4 Δ E4 en5 G5 →
-            (engineWorld en5).node res = some (if isLam then .Lam val1 body else .Pi val1 body) →
+            (engineWorld en5).node res = some (if isLam then .Lam val1 body 0#u32 0#u8 else .Pi val1 body 0#u32 0#u8) →
             (isLam = true ↔ ∃ d σ b, a = .lam d σ b) →
             ∀ g, MotiveQuote g en5 G5 Δ en.d.val a res := by
           intro isLam E4 hpE4 hWE4 res G5 en5 hp5 hcn hlam g W T Δ' L hX hT hO hL hps hu hlev k n Γ ρ Ξ φ sub hfr
@@ -717,7 +674,7 @@ private theorem quote_sound_binder_step (fs : Proof.Quote.Functions) (hc : Quote
         · rename_i hbt
           obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          obtain ⟨hp5, hlt, hfd⟩ := QuotePost.node (scope := .full) hseg.inv hseg.outer (n := .Lam val1 body)
+          obtain ⟨hp5, hlt, hfd⟩ := QuotePost.node (scope := .full) hseg.inv hseg.outer (n := .Lam val1 body 0#u32 0#u8)
             ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           refine ⟨G4, hp1234.trans hp5, hl1234, (fun e he => by cases he; exact hlt), fun g e he => ?_⟩
           cases he
@@ -726,7 +683,7 @@ private theorem quote_sound_binder_step (fs : Proof.Quote.Functions) (hc : Quote
         · rename_i hbf
           obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          obtain ⟨hp5, hlt, hfd⟩ := QuotePost.node (scope := .full) hseg.inv hseg.outer (n := .Pi val1 body)
+          obtain ⟨hp5, hlt, hfd⟩ := QuotePost.node (scope := .full) hseg.inv hseg.outer (n := .Pi val1 body 0#u32 0#u8)
             ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           refine ⟨G4, hp1234.trans hp5, hl1234, (fun e he => by cases he; exact hlt), fun g e he => ?_⟩
           cases he

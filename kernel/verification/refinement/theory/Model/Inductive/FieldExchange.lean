@@ -23,6 +23,8 @@ Provides:
 
 namespace Model
 
+open Leap.SessionTheory.Nested (Positive PositiveCtors PositiveQueue)
+
 open Metalean Metalean.Checker.Value CategoryTheory Leap.EndStatement
 open Layered.Check (famIndTerm famAuxTerm head_map_trans)
 open Leap.SessionTheory (FormerEv EntryEv ExitEv CtorEv PubCtorEv SessionHead DExpr
@@ -403,9 +405,9 @@ private abbrev ReadsSubstCoherent {ζ : Sigs} {E : Env ζ}
 
 private theorem reads_unique_defeq_subst_let {ζ : Sigs} {E : Env ζ}
     {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
-    {ty v b : Term} (iht : ReadsSubstCoherent ρ hnd ty)
+    {ty v b : Term} {nd : Bool} (iht : ReadsSubstCoherent ρ hnd ty)
     (ihv : ReadsSubstCoherent ρ hnd v) (ihb : ReadsSubstCoherent ρ hnd b) :
-    ReadsSubstCoherent ρ hnd (.letE ty v b) := by
+    ReadsSubstCoherent ρ hnd (.letE ty v b nd) := by
   intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T hΓ hτ₁ hτ₂ hc₁ hc₂ hcl hbd hφ h1 h2 hty
   cases h1 with | letE ht1 hv1 hb1 =>
   cases h2 with | letE ht2 hv2 hb2 =>
@@ -697,7 +699,7 @@ theorem reads_unique_defeq_subst {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
           .sort (uD.imax uB) :=
         Defeq.forallEDF htEq hbEq (Defeq.snocConv htEq hbEq)
       exact Defeq.retype hE hΓ hpiEq hty
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro d n₁ m₁ n₂ m₂ n Γ Ξ₁ Ξ₂ τ₁ τ₂ σ₁ σ₂ φ₁ φ₂ e₁ e₂ T
     exact reads_unique_defeq_subst_let iht ihv ihb
   | proj owner idx s ihs =>
@@ -843,10 +845,10 @@ theorem reads_of_lvlMapEq {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
       cases hr with | pi hrd hrb =>
       exact .pi (ihd hd hin.1 hrd) (ihb hb hin.2 hrb)
     | _ => cases hlvl
-  | letE d₁ v₁ b₁ ihd ihv ihb =>
+  | letE d₁ v₁ b₁ _ ihd ihv ihb =>
     intro t₂ _ _ _ _ _ hlvl hin hr
     cases t₂ with
-    | letE d₂ v₂ b₂ =>
+    | letE d₂ v₂ b₂ _ =>
       cases hlvl with | letE hd hv hb =>
       cases hr with | letE hrd hrv hrb =>
       exact .letE (ihd hd hin.1 hrd) (ihv hv hin.2.1 hrv) (ihb hb hin.2.2 hrb)
@@ -1090,7 +1092,7 @@ theorem reads_primMap (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Block
   | pi d b' ihd ihb =>
     intro n m Ξ φ e hr
     cases hr with | pi hd hb => exact .pi (ihd hd) (ihb hb)
-  | letE d v b' ihd ihv ihb =>
+  | letE d v b' _ ihd ihv ihb =>
     intro n m Ξ φ e hr
     cases hr with | letE hd hv hb => exact .letE (ihd hd) (ihv hv) (ihb hb)
   | proj owner idx s ihs =>
@@ -1411,7 +1413,7 @@ theorem reads_extMap (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockE
     intro _ _ _ _ _ hav hr; cases hr with | lam hd hb => exact .lam (ihd hav.1 hd) (ihb hav.2 hb)
   | pi d b' ihd ihb =>
     intro _ _ _ _ _ hav hr; cases hr with | pi hd hb => exact .pi (ihd hav.1 hd) (ihb hav.2 hb)
-  | letE d v b' ihd ihv ihb =>
+  | letE d v b' _ ihd ihv ihb =>
     intro _ _ _ _ _ hav hr; cases hr with | letE hd hv hb => exact .letE (ihd hav.1 hd) (ihv hav.2.1 hv) (ihb hav.2.2 hb)
   | proj owner idx s ihs =>
     intro n m Ξ φ e hav hr
@@ -1522,7 +1524,7 @@ def OpenTermH.AvoidsPriv (priv : Nat → Name) : OpenTerm → Prop
   | .const (.priv _) _ => True
   | .app f a => f.AvoidsPriv priv ∧ a.AvoidsPriv priv
   | .lam t b | .pi t b => t.AvoidsPriv priv ∧ b.AvoidsPriv priv
-  | .letE t v b => t.AvoidsPriv priv ∧ v.AvoidsPriv priv ∧ b.AvoidsPriv priv
+  | .letE t v b _ => t.AvoidsPriv priv ∧ v.AvoidsPriv priv ∧ b.AvoidsPriv priv
   | .proj (.name o) _ s => (∀ a, o ≠ priv a) ∧ s.AvoidsPriv priv
   | .proj (.priv _) _ s => s.AvoidsPriv priv
   | .natLit k => ∀ nm ∈ natLitUsedNames k, ∀ a, nm ≠ priv a
@@ -1646,7 +1648,7 @@ theorem avoidsPriv_substOne {priv : Nat → Name} :
       | app _ _ ihf iha => intro f d hf ⟨h1, h2⟩; exact ⟨ihf f d hf h1, iha f d hf h2⟩
       | lam _ _ iht ihb => intro f d hf ⟨h1, h2⟩; exact ⟨iht f d hf h1, ihb f (d + 1) hf h2⟩
       | pi _ _ iht ihb => intro f d hf ⟨h1, h2⟩; exact ⟨iht f d hf h1, ihb f (d + 1) hf h2⟩
-      | letE _ _ _ iht ihv ihb => intro f d hf ⟨h1, h2, h3⟩; exact ⟨iht f d hf h1, ihv f d hf h2, ihb f (d + 1) hf h3⟩
+      | letE _ _ _ _ iht ihv ihb => intro f d hf ⟨h1, h2, h3⟩; exact ⟨iht f d hf h1, ihv f d hf h2, ihb f (d + 1) hf h3⟩
       | proj hd _ _ ihs => intro f d hf h; cases hd with
         | name _ => exact ⟨h.1, ihs f d hf h.2⟩
         | priv _ => exact ihs f d hf h
@@ -1663,7 +1665,7 @@ theorem avoidsPriv_substOne {priv : Nat → Name} :
     | app _ _ ihf iha => intro d ⟨h1, h2⟩; exact ⟨ihf d h1, iha d h2⟩
     | lam _ _ iht ihb => intro d ⟨h1, h2⟩; exact ⟨iht d h1, ihb (d + 1) h2⟩
     | pi _ _ iht ihb => intro d ⟨h1, h2⟩; exact ⟨iht d h1, ihb (d + 1) h2⟩
-    | letE _ _ _ iht ihv ihb => intro d ⟨h1, h2, h3⟩; exact ⟨iht d h1, ihv d h2, ihb (d + 1) h3⟩
+    | letE _ _ _ _ iht ihv ihb => intro d ⟨h1, h2, h3⟩; exact ⟨iht d h1, ihv d h2, ihb (d + 1) h3⟩
     | proj hd _ _ ihs => intro d h; cases hd with
       | name _ => exact ⟨h.1, ihs d h.2⟩
       | priv _ => exact ihs d h
@@ -1689,7 +1691,7 @@ theorem avoidsPriv_spine {priv : Nat → Name} :
     rcases hx with h | rfl
     · exact h2 x h
     · exact ha
-  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro h; exact ⟨h, fun _ hx => by cases hx⟩
 
 theorem avoidsPriv_substLevels {priv : Nat → Name} {ps : List Name} {us : List ULevel} :
@@ -1701,7 +1703,7 @@ theorem avoidsPriv_substLevels {priv : Nat → Name} {ps : List Name} {us : List
   | app _ _ ihf iha => intro ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
   | lam _ _ iht ihb => intro ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | pi _ _ iht ihb => intro ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
-  | letE _ _ _ iht ihv ihb => intro ⟨ht, hv, hb⟩; exact ⟨iht ht, ihv hv, ihb hb⟩
+  | letE _ _ _ _ iht ihv ihb => intro ⟨ht, hv, hb⟩; exact ⟨iht ht, ihv hv, ihb hb⟩
   | proj hd _ _ ihs => intro h; cases hd with
     | name _ => exact ⟨h.1, ihs h.2⟩
     | priv _ => exact ihs h
@@ -1733,7 +1735,7 @@ theorem avoidsPriv_bindRaw {priv : Nat → Name} {lambda : Bool} :
     | app _ _ ihf iha => intro x d ⟨hf, ha⟩; exact ⟨ihf x d hf, iha x d ha⟩
     | lam _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
     | pi _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
-    | letE _ _ _ iht ihv ihb => intro x d ⟨ht, hv, hb⟩; exact ⟨iht x d ht, ihv x d hv, ihb x (d + 1) hb⟩
+    | letE _ _ _ _ iht ihv ihb => intro x d ⟨ht, hv, hb⟩; exact ⟨iht x d ht, ihv x d hv, ihb x (d + 1) hb⟩
     | proj hd _ _ ihs => intro x d h; cases hd with
       | name _ => exact ⟨h.1, ihs x d h.2⟩
       | priv _ => exact ihs x d h
@@ -1757,7 +1759,7 @@ theorem avoidsPriv_of_bindRaw {priv : Nat → Name} {lambda : Bool} :
     | app _ _ ihf iha => intro x d ⟨hf, ha⟩; exact ⟨ihf x d hf, iha x d ha⟩
     | lam _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
     | pi _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht x d ht, ihb x (d + 1) hb⟩
-    | letE _ _ _ iht ihv ihb => intro x d ⟨ht, hv, hb⟩; exact ⟨iht x d ht, ihv x d hv, ihb x (d + 1) hb⟩
+    | letE _ _ _ _ iht ihv ihb => intro x d ⟨ht, hv, hb⟩; exact ⟨iht x d ht, ihv x d hv, ihb x (d + 1) hb⟩
     | proj hd _ _ ihs => intro x d h; cases hd with
       | name _ => exact ⟨h.1, ihs x d h.2⟩
       | priv _ => exact ihs x d h
@@ -1776,7 +1778,7 @@ theorem avoidsPriv_exposeStep (P : Pred) {priv : Nat → Name}
     {x y : OpenTerm} (h : ExposeStepT P.rows x y) (hx : x.AvoidsPriv priv) :
     y.AvoidsPriv priv := by
   have ⟨hhd, hargs⟩ := avoidsPriv_spine hx
-  rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+  rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, _, rest, hsp, rfl⟩ |
     ⟨n, us, rest, r, v, hints, V', hsp, hrmem, _, hrkind, hrU, hrP, _, hlvl, rfl⟩
   · rw [hsp] at hhd hargs
     exact avoidsPriv_apps (avoidsPriv_substOne hhd.2 (hargs v List.mem_cons_self))
@@ -1895,7 +1897,7 @@ theorem avoidsPriv_of_replaceBody {priv : Nat → Name} {Pl : Type}
     {primary privAt litSupport np lsB}
     (hprivAt : ∀ a, ∃ m, privAt a = SessionHead.priv m) :
     ∀ {cb e σ out τ},
-      Leap.SessionTheory.ReplaceBodyAt containers primary privAt litSupport np lsB cb e σ out τ →
+      Positive containers primary privAt litSupport np lsB cb e σ out τ →
       (OpenTerm.ofDExpr e).AvoidsPriv priv → (OpenTerm.ofDExpr out).AvoidsPriv priv := by
   have hprivApp : ∀ (a : Nat) (cb : Nat) (xs : List (DExpr SessionHead)),
       (∀ x ∈ xs, (OpenTerm.ofDExpr x).AvoidsPriv priv) →
@@ -1932,17 +1934,12 @@ theorem avoidsPriv_of_replaceBody {priv : Nat → Name} {Pl : Type}
       intro _ x hx; simp [DExpr.spine] at hx
   intro cb e σ out τ hr
   induction hr with
-  | existing hhit _ _ _ =>
+  | hit hhit _ _ _ =>
     intro he
     apply hprivApp
     intro x hx
     exact hspineArgs _ he x (hhit.1 ▸ List.mem_of_mem_drop hx)
-  | allocate hhit _ _ _ _ =>
-    intro he
-    apply hprivApp
-    intro x hx
-    exact hspineArgs _ he x (hhit.1 ▸ List.mem_of_mem_drop hx)
-  | app _ _ _ ihf iha => intro ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
+  | app _ _ ihf iha => intro ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
   | pi _ _ iht ihb => intro ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | lam _ _ iht ihb => intro ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | letE _ _ _ iht ihv ihb => intro ⟨ht, hv, hb⟩; exact ⟨iht ht, ihv hv, ihb hb⟩
@@ -1976,7 +1973,7 @@ theorem avoidsPriv_of_toClosedDExpr {priv : Nat → Name} :
     intro _ h hdAv
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨dt, hdt, db, hdb, rfl⟩ := h; exact ⟨iht hdt hdAv.1, ihb hdb hdAv.2⟩
-  | letE _ _ _ iht ihv ihb =>
+  | letE _ _ _ _ iht ihv ihb =>
     intro _ h hdAv
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨dt, hdt, dv, hdv, db, hdb, rfl⟩ := h
@@ -2013,7 +2010,7 @@ theorem avoidsPriv_ofDExpr_of_toClosedDExpr {priv : Nat → Name} :
     intro _ h ⟨ht, hb⟩
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨dt, hdt, db, hdb, rfl⟩ := h; exact ⟨iht hdt ht, ihb hdb hb⟩
-  | letE _ _ _ iht ihv ihb =>
+  | letE _ _ _ _ iht ihv ihb =>
     intro _ h ⟨ht, hv, hb⟩
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨dt, hdt, dv, hdv, db, hdb, rfl⟩ := h
@@ -2127,7 +2124,7 @@ theorem avoidsPriv_close_avoidsNames (P : Pred) (b : BlockDecl) (syn : BlockSyn 
     intro ⟨ht, hb⟩ hmen
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at hmen
     exact ⟨iht ht hmen.1, ihb hb hmen.2⟩
-  | letE t v b' iht ihv ihb =>
+  | letE t v b' _ iht ihv ihb =>
     intro ⟨ht, hv, hb⟩ hmen
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at hmen
     exact ⟨iht ht hmen.1.1, ihv hv hmen.1.2, ihb hb hmen.2⟩
@@ -2149,7 +2146,7 @@ theorem avoidsPriv_of_abstract {priv : Nat → Name} :
   | app _ _ ihf iha => intro x d ⟨hf, ha⟩; exact ⟨ihf hf, iha ha⟩
   | lam _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
   | pi _ _ iht ihb => intro x d ⟨ht, hb⟩; exact ⟨iht ht, ihb hb⟩
-  | letE _ _ _ iht ihv ihb => intro x d ⟨ht, hv, hb⟩; exact ⟨iht ht, ihv hv, ihb hb⟩
+  | letE _ _ _ _ iht ihv ihb => intro x d ⟨ht, hv, hb⟩; exact ⟨iht ht, ihv hv, ihb hb⟩
   | proj hd _ _ ihs => intro x d h; cases hd with
     | name _ => exact ⟨h.1, ihs h.2⟩
     | priv _ => exact ihs h
@@ -2165,7 +2162,7 @@ theorem openTerm_peelPis_abstract :
     rw [this]; rfl
   | _ + 1, .bound _, _, _ | _ + 1, .sort _, _, _
   | _ + 1, .const _ _, _, _ | _ + 1, .app _ _, _, _ | _ + 1, .lam _ _, _, _
-  | _ + 1, .letE _ _ _, _, _ | _ + 1, .proj _ _ _, _, _ | _ + 1, .natLit _, _, _
+  | _ + 1, .letE _ _ _ _, _, _ | _ + 1, .proj _ _ _, _, _ | _ + 1, .natLit _, _, _
   | _ + 1, .strLit _, _, _ => rfl
   | _ + 1, .byteArrayLit _, _, _ => rfl
   | _ + 1, .free y, x, d => by
@@ -2228,7 +2225,7 @@ theorem primary_fields_ret_avoidsPriv (P : Pred) (b : BlockDecl) (syn : BlockSyn
     · obtain ⟨rD, bodyD, hrD, hpeel, hout⟩ := hExpRoot.2 hreg
       have hSeeds := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
       have hRQ := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-      have hFull := ReplaceQueueAt.full_spec hRQ
+      have hFull := PositiveQueue.full_spec hRQ.project
       have hSeedsLen : syn.seeds.length = b.types.length := hSeeds.length_eq.symm
       have hsSeed := List.forall₂_iff_get.mp hSeeds
       have hCtorFor := hsSeed.2 s.val s.isLt (by rw [hSeedsLen]; exact s.isLt)
@@ -2244,9 +2241,9 @@ theorem primary_fields_ret_avoidsPriv (P : Pred) (b : BlockDecl) (syn : BlockSyn
         avoidsPriv_of_dexpr_peelPis hdPeel (avoidsPriv_ofDExpr_of_toClosedDExpr hdPub (hPubRootEq ▸ hpubAv))
       have hOutSpec := hFull.2.2.1 s.val (by rw [hSeedsLen]; exact s.isLt)
       obtain ⟨hoOut, σ, τ, _, _, hct⟩ := hOutSpec
-      have hctLen := hct.length_prefix.1
+      have hctLen := (PositiveCtors.delta_spec hct).1
       have hcOut : c.val < (syn.outss[s.val]'hoOut).length := by rw [hctLen, ← hCtorFor.length_eq]; exact c.isLt
-      obtain ⟨σ', τ', _, _, _, hrb⟩ := ReplaceCtorsAt.getElem hct (by rw [← hCtorFor.length_eq]; exact c.isLt) hcOut
+      obtain ⟨σ', τ', _, _, _, hrb⟩ := PositiveCtors.getElem hct (by rw [← hCtorFor.length_eq]; exact c.isLt) hcOut
       have hOutEq : (syn.outss[s.val]'hoOut)[c.val]'hcOut = bodyD := by
         have hstep : (syn.outss[j.val]?).bind (·[cExp.val]?) = some ((syn.outss[s.val]'hoOut)[c.val]'hcOut) := by
           change (syn.outss[s.val]?).bind (·[c.val]?) = _
@@ -2371,7 +2368,7 @@ theorem clean_extMap_eq_collapse (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
       | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
       | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
       | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-      | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+      | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
       | proj _ _ _ ih => intro ⟨h1, h2⟩; exact ⟨fun hp => h1 (himp _ hp), ih h2⟩
       | natLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
       | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)

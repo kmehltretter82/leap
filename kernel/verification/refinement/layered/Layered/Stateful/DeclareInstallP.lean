@@ -1215,6 +1215,9 @@ start_proof quotientCheckTypeAcceptedSrc
       obtain ⟨finish, -⟩ := body_lift_ok run
       obtain ⟨value, -, finish⟩ := Leap.Refinement.Fixpoint.bind_eq_ok finish
       cases (Prod.mk.inj (Result.ok_injective finish)).1
+  clear * - build wf ready legal argPairAt levelsUAt qArgsMade
+
+resume_proof quotientCheckTypeAcceptedSrc := by
   by_cases typeKind : isType = true
   · rw [ite_eq_left typeKind]
     replace build := (body_dite_pos typeKind).symm.trans build

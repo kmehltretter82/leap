@@ -33,6 +33,12 @@ open Layered.Terms Layered.Check
 
 namespace Layered.Stateful
 
+/-- The synthetic binders used by quotation and closing refer to the anonymous name. -/
+theorem _root_.Layered.Check.NameKeysOK.anonymous_lt {ev : env.Environment} (keys : NameKeysOK ev) :
+    (0#u32).val < arenaLen ev.names := by
+  rw [keys.tables.2.2.1]
+  exact keys.tables.2.1.some_lt keys.tables.2.2.2.1
+
 /-- Name-blind physical invariant of an `nbe::Engine`. Takes NO premise on `TermNamesIn`,
 `EnvNamesIn`, `EnvOK`, `StoreInv`, `CachedContextOK`, or `World`. Kept separate from
 `EngineNamesOK` so `Nested::check_zero_rank_inner` (which stores synthetic out-of-table template
@@ -900,10 +906,12 @@ private theorem quoteTermsBinderBranch
             let v3 ← nbe.View.val v2 v
             let b ← (match v3 with | .Lam _ _ _ => Result.ok true | _ => Result.ok false)
             if b = true then
-              let (i2, t) ← term.Terms.node en4.t (.Lam val1 bodyExpr)
+              let n ← expr_ast.Node.lam val1 bodyExpr
+              let (i2, t) ← term.Terms.node en4.t n
               Result.ok (core.result.Result.Ok i2, { en4 with t, d := en4.d.wrapping_sub 1#u32 })
             else
-              let (i2, t) ← term.Terms.node en4.t (.Pi val1 bodyExpr)
+              let n ← expr_ast.Node.pi val1 bodyExpr
+              let (i2, t) ← term.Terms.node en4.t n
               Result.ok (core.result.Result.Ok i2, { en4 with t, d := en4.d.wrapping_sub 1#u32 })
           | .Err _ =>
             let (f, en5) ← nbe.diagnostic.Engine.binder_failure { en4 with d := en4.d.wrapping_sub 1#u32 } val
@@ -945,6 +953,8 @@ private theorem quoteTermsBinderBranch
         obtain ⟨b, -, h⟩ := bind_eq_ok h
         cases b <;>
           (simp only [Bool.false_eq_true, ↓reduceIte] at h
+           obtain ⟨node, constructed, h⟩ := bind_eq_ok h
+           cases Result.ok_injective constructed
            obtain ⟨⟨e, t⟩, hnode, h⟩ := bind_eq_ok h
            cases Result.ok_injective h
            exact (quoteNode (hb.1.withBinderDepth (en4.d.wrapping_sub 1#u32)) hnode).prepend hpre)
@@ -1208,12 +1218,12 @@ private theorem EngineNamesOK.withFailure {rows : U32 → Option env.Decl} {en :
     EngineNamesOK rows { en with failure := pending } :=
   ⟨hp.tNames, hp.storeNames, hp.envRows, hp.envNames, hp.keys, hp.known, hp.ctxNames, hp.params, hf⟩
 
-private theorem EnginePhysOK.withDepth {rows : U32 → Option env.Decl} {en : nbe.Engine}
+theorem EnginePhysOK.withDepth {rows : U32 → Option env.Decl} {en : nbe.Engine}
     (hp : EnginePhysOK rows en) (depth : U32) : EnginePhysOK rows { en with depth } :=
   ⟨hp.terms.withDepth _, ⟨hp.names.tNames, hp.names.storeNames, hp.names.envRows, hp.names.envNames,
     hp.names.keys, hp.names.known, hp.names.ctxNames, hp.names.params, hp.names.failureNames⟩⟩
 
-private theorem EnginePhysOK.withBinderDepth {rows : U32 → Option env.Decl} {en : nbe.Engine}
+theorem EnginePhysOK.withBinderDepth {rows : U32 → Option env.Decl} {en : nbe.Engine}
     (hp : EnginePhysOK rows en) (d : U32) : EnginePhysOK rows { en with d } :=
   ⟨hp.terms.withBinderDepth _, ⟨hp.names.tNames, hp.names.storeNames, hp.names.envRows, hp.names.envNames,
     hp.names.keys, hp.names.known, hp.names.ctxNames, hp.names.params, hp.names.failureNames⟩⟩
@@ -1458,7 +1468,7 @@ private theorem quotePhysOk {rows : U32 → Option env.Decl} {en en' : nbe.Engin
 private theorem quotePhysNode {rows : U32 → Option env.Decl} {en : nbe.Engine} {node : expr_ast.Node}
     {e : U32} {t : term.Terms} (hp : EnginePhysOK rows en)
     (h : en.t.node node = .ok (e, t))
-    (hname : NodeNamesIn (arenaLen en.env.names) node) :
+    (hname : Layered.Terms.CellNamesIn (arenaLen en.env.names) node) :
     QuotePhysPost rows en (.Ok e, { en with t }) := by
   obtain ⟨ht, hn, hpre, he⟩ := terms_node_phys_frame hp.terms.terms hp.names.tNames hname h
   exact quotePhysOk ⟨hp.terms.withTerms ht hpre, hp.names.withTerms hn⟩ hpre rfl he
@@ -1490,10 +1500,12 @@ private theorem quotePhysBinderBranch {rows : U32 → Option env.Decl}
             let v3 ← nbe.View.val v2 v
             let b ← (match v3 with | .Lam _ _ _ => Result.ok true | _ => Result.ok false)
             if b = true then
-              let (i2, t) ← term.Terms.node en4.t (.Lam val1 bodyExpr)
+              let n ← expr_ast.Node.lam val1 bodyExpr
+              let (i2, t) ← term.Terms.node en4.t n
               Result.ok (core.result.Result.Ok i2, { en4 with t, d := en4.d.wrapping_sub 1#u32 })
             else
-              let (i2, t) ← term.Terms.node en4.t (.Pi val1 bodyExpr)
+              let n ← expr_ast.Node.pi val1 bodyExpr
+              let (i2, t) ← term.Terms.node en4.t n
               Result.ok (core.result.Result.Ok i2, { en4 with t, d := en4.d.wrapping_sub 1#u32 })
           | .Err _ =>
             let (f, en5) ← nbe.diagnostic.Engine.binder_failure { en4 with d := en4.d.wrapping_sub 1#u32 } val
@@ -1542,10 +1554,12 @@ private theorem quotePhysBinderBranch {rows : U32 → Option env.Decl}
         obtain ⟨b, -, h⟩ := bind_eq_ok h
         cases b <;>
           (simp only [Bool.false_eq_true, ↓reduceIte] at h
+           obtain ⟨node, constructed, h⟩ := bind_eq_ok h
+           cases Result.ok_injective constructed
            obtain ⟨⟨e, t⟩, hnode, h⟩ := bind_eq_ok h
            cases Result.ok_injective h
-           exact (quotePhysNode (hb.1.withBinderDepth (en4.d.wrapping_sub 1#u32)) hnode (by trivial)).prepend
-             hpre henv)
+           exact (quotePhysNode (hb.1.withBinderDepth (en4.d.wrapping_sub 1#u32)) hnode
+             hb.1.names.keys.anonymous_lt).prepend hpre henv)
 
 -- The quote, its binder body, and its spine loop share one recursive definition.
 private theorem quote_phys_mutual (rows : U32 → Option env.Decl) :
@@ -2511,8 +2525,8 @@ private theorem viewAppFunctionIn {en : nbe.Engine} {view : nbe.View} {e f a : U
   have hc := packedChildrenIn_of_cell hp.terms.store.terms (view_packed_cell hpn hv hp.terms)
   unfold scope_backend.PackedNode.decode_view at h
   cases hk : pn.kind <;> simp only [hk] at h <;>
-    (repeat peel h as ⟨v, hv⟩
-     cases Result.ok_injective h)
+    (repeat' peel h as ⟨v, hv⟩
+     all_goals cases Result.ok_injective h)
   exact (hc.1 hk).1
 
 private theorem diagnosticAppPrefix (en : nbe.Engine) :
@@ -3394,7 +3408,7 @@ theorem engine_check_decl_value_terms_phys_frame {en en' : nbe.Engine}
   exact hpre2
 
 /-- `verdict` returns `.Ok a` only for an `.Ok a` input. -/
-private theorem verdictRes {T : Type} {en en' : nbe.Engine}
+theorem diagnostic_verdict_result {T : Type} {en en' : nbe.Engine}
     {r : core.result.Result T nbe.Fail}
     {r' : core.result.Result T (error_ast.Error error.Diagnostic)}
     (h : nbe.diagnostic.verdict en r = .ok (r', en')) {a : T} (hr : r' = .Ok a) :
@@ -3441,7 +3455,7 @@ theorem engine_read_back_terms_phys_frame {en en' : nbe.Engine}
   obtain ⟨hp1, hpre1, hb1⟩ := quote_terms_phys_frame hp h1
   obtain ⟨hp2, hpre2⟩ := diagnostic_verdict_terms_phys_frame (en := en1) hp1 h
   refine ⟨hp2, hpre1.trans hpre2, fun e he => ?_⟩
-  exact lt_of_lt_of_le (hb1 e (verdictRes h he)) (prefixTermLen hp1 hp2 hpre2)
+  exact lt_of_lt_of_le (hb1 e (diagnostic_verdict_result h he)) (prefixTermLen hp1 hp2 hpre2)
 
 /-- `Engine.read_back` preserves `EnginePhysOK`, `TermsPrefix`, and `ErrorPhysOK` on `Err`. -/
 theorem engine_read_back_phys_frame {rows : U32 → Option env.Decl} {en en' : nbe.Engine}
@@ -3455,7 +3469,7 @@ theorem engine_read_back_phys_frame {rows : U32 → Option env.Decl} {en en' : n
   obtain ⟨hp1, hpre1, hbound⟩ := quote_phys_frame hp hquote
   obtain ⟨hp2, hpre2, herr⟩ := diagnostic_verdict_phys_frame hp1 h
   exact ⟨hp2, hpre1.trans hpre2,
-    fun e he => lt_of_lt_of_le (hbound e (verdictRes h he)) (prefixTermLen hp1.terms hp2.terms hpre2), herr⟩
+    fun e he => lt_of_lt_of_le (hbound e (diagnostic_verdict_result h he)) (prefixTermLen hp1.terms hp2.terms hpre2), herr⟩
 
 /-- Name-blind `Engine.weak_head`: preserves `EngineTermsPhysOK` and `TermsPrefix`. 
 Route: `engine_whnf_terms_phys_frame`, then `diagnostic_verdict_terms_phys_frame`. -/
@@ -3605,11 +3619,12 @@ private theorem abstractFree_names {t t' : term.Terms}
 
 private theorem bindNode_names {t t' : term.Terms}
     {names : verified_arena.Arena (alloc.sync.Arc Str)} {ty body res : U32} {nd : expr_ast.Node}
-    {lam : Bool} (ht : TermsPhysOK t)
-    (nodeKind : (if lam then Result.ok (.Lam ty body) else Result.ok (.Pi ty body)) = Result.ok nd)
+    {lam : Bool} (ht : TermsPhysOK t) (zero : (0#u32).val < arenaLen names)
+    (nodeKind : (if lam then expr_ast.Node.lam ty body else expr_ast.Node.pi ty body) = Result.ok nd)
     (built : term.Terms.node t nd = .ok (res, t')) (hn : TermNamesIn t names) : TermNamesIn t' names := by
-  have nn : NodeNamesIn (arenaLen names) nd := by
-    cases lam <;> cases Result.ok_injective nodeKind <;> trivial
+  have nn : Layered.Terms.CellNamesIn (arenaLen names) nd := by
+    cases lam <;> simp only [Bool.false_eq_true, ↓reduceIte, expr_ast.Node.lam, expr_ast.Node.pi] at nodeKind <;>
+      cases Result.ok_injective nodeKind <;> exact zero
   exact (terms_node_phys_frame ht hn nn built).2.1
 
 private theorem slice_index_usize_eq_ef {α : Type} {s : Slice α} {i : Usize} {x : α}
@@ -3642,14 +3657,14 @@ private theorem bind_loop0_terms_frame_aux (self : check.Checker) (e : env.Envir
         i5 v4 threshold region fps keys closures spineSearch retry o2 b4 o3 o4 body lambda first last first1 last1 lo = Result.ok out →
       TermsPhysOK t → LocalsIn v1 t.scope → body.val < termLen t.scope →
       TermsPhysOK out.1 ∧ TermsPrefix t out.1 ∧ out.2.val < termLen out.1.scope ∧
-      (∀ {names}, TermNamesIn t names → TermNamesIn out.1 names) := by
+      (∀ {names}, (0#u32).val < arenaLen names → TermNamesIn t names → TermNamesIn out.1 names) := by
   partial_induct check.Checker.bind_loop0
   intro loop ih iter t body out h ht hloc hbody
   obtain ⟨⟨o5, iter1⟩, hnext, h⟩ := bind_eq_ok h
   cases o5 with
   | none =>
     cases Result.ok_injective h
-    exact ⟨ht, TermsPrefix.refl t, hbody, fun h => h⟩
+    exact ⟨ht, TermsPrefix.refl t, hbody, fun _ h => h⟩
   | some i6 =>
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
     unfold nbe.Engine.impl.locals at hs1
@@ -3683,7 +3698,7 @@ private theorem bind_loop0_terms_frame_aux (self : check.Checker) (e : env.Envir
       exact ⟨by omega, fun v hv => by have := h2 v hv; omega⟩
     obtain ⟨ht', hpre', hbound', keep⟩ := ih _ _ _ _ h ht5 hloc5 hbound
     exact ⟨ht', key.2.1.trans (hpre5.trans hpre'), hbound',
-      fun hn => keep (bindNode_names key.1 hn1 hnode (key.2.2.2 hn))⟩
+      fun zero hn => keep zero (bindNode_names key.1 zero hn1 hnode (key.2.2.2 hn))⟩
 
 /-- `Checker::bind`'s loop over a consecutive range of locals: each step abstracts the local's type
 (when it is not the first) and writes a `Lam`/`Pi` node. Route: `partial_induct
@@ -3726,7 +3741,7 @@ private theorem bind_loop1_terms_frame_aux (self : check.Checker) (e : env.Envir
       TermsPhysOK t → LocalsIn v1 t.scope → body.val < termLen t.scope →
       (∀ x ∈ iter.iter.slice.val, x.val < termLen t.scope) →
       TermsPhysOK out.1 ∧ TermsPrefix t out.1 ∧ out.2.val < termLen out.1.scope ∧
-      (∀ {names}, TermNamesIn t names → TermNamesIn out.1 names) := by
+      (∀ {names}, (0#u32).val < arenaLen names → TermNamesIn t names → TermNamesIn out.1 names) := by
   partial_induct check.Checker.bind_loop1
   intro loop ih iter t body out h ht hloc hbody hvars
   obtain ⟨⟨o4, iter1⟩, hnext, h⟩ := bind_eq_ok h
@@ -3787,12 +3802,12 @@ private theorem bind_loop1_terms_frame_aux (self : check.Checker) (e : env.Envir
       obtain ⟨ht', hpre', hbound', keep⟩ := ih _ _ _ _ h ht4 hloc4 hbound
         (by simpa [Slice.from_val] using hvars4)
       exact ⟨ht', hpre3.trans (hpre4.trans hpre'), hbound',
-        fun hn => keep (bindNode_names ht3 hn1 hnode (abstractFree_names ht hbody haf hn))⟩
+        fun zero hn => keep zero (bindNode_names ht3 zero hn1 hnode (abstractFree_names ht hbody haf hn))⟩
     | _ => intro h; simp at h
   · simp only [hlt, ↓reduceDIte] at hnb
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnb)
     cases Result.ok_injective h
-    exact ⟨ht, TermsPrefix.refl t, hbody, fun h => h⟩
+    exact ⟨ht, TermsPrefix.refl t, hbody, fun _ h => h⟩
 
 /-- `Checker::bind`'s loop over arbitrary variables: each `Free` variable is abstracted out of the
 body and its local's type and binder node are written. Route: `partial_induct
@@ -3833,7 +3848,7 @@ theorem checker_bind_frame {ck ck' : check.Checker}
     (h : check.Checker.bind ck vars body lam = .ok (res, ck')) :
     EngineTermsPhysOK ck'.en ∧ TermsPrefix ck.en.t ck'.en.t ∧
     ck'.en = { ck.en with t := ck'.en.t } ∧ res.val < termLen ck'.en.t.scope ∧
-    (∀ {names}, TermNamesIn ck.en.t names → TermNamesIn ck'.en.t names) := by
+    (∀ {names}, (0#u32).val < arenaLen names → TermNamesIn ck.en.t names → TermNamesIn ck'.en.t names) := by
   unfold check.Checker.bind at h
   simp only [lift, bind_ok] at h
   unwind h
@@ -3848,7 +3863,7 @@ theorem checker_bind_frame {ck ck' : check.Checker}
          hr ht hloc hbound
        cases Result.ok_injective h
        exact ⟨hp.withTerms ht' (hpre.trans hpre'), hpre.trans hpre', rfl, hbound',
-         fun hn => keep (terms_abstract_range_phys_frame hp.terms hn hbody ha).2.1⟩)
+         fun zero hn => keep zero (terms_abstract_range_phys_frame hp.terms hn hbody ha).2.1⟩)
     | (name_bind_call hi for core.slice.Slice.iter
        name_bind_call hrev for core.iter.traits.iterator.Iterator.rev.trait_default
        name_bind_call hr for check.Checker.bind_loop1
@@ -3891,7 +3906,7 @@ theorem checker_bind_phys_frame {rows : U32 → Option env.Decl} {ck ck' : check
   obtain ⟨post, hpre, kept, bound, keepsNames⟩ := checker_bind_frame hp.terms hvars hbody h
   have names : EngineNamesOK rows ck'.en := by
     rw [kept]
-    exact { hp.names with tNames := keepsNames hp.names.tNames }
+    exact { hp.names with tNames := keepsNames hp.names.keys.anonymous_lt hp.names.tNames }
   exact ⟨⟨post, names⟩, hpre, bound⟩
 
 private theorem vec_push_mem_ef {α : Type} {v v' : alloc.vec.Vec α} {x : α}

@@ -3,9 +3,8 @@ import Layered.Terms.Intern
 /-!
 # Name handles stored in term cells
 
-`AllCellNames N s`: every `Const` and `Proj` cell of the store names a handle below `N`. Pushing a
-node whose names are below `N` keeps it, and a node read back from a raw term whose names are below
-`N` has its names below `N`. The term builders thread it alongside `StoreOK`.
+`AllCellNames N s` bounds all names stored in term cells, including binder labels.
+Rebuilding a binder uses the label of its source cell, which is absent from the raw term.
 -/
 
 set_option autoImplicit false
@@ -17,67 +16,19 @@ namespace Layered.Terms
 
 /-- The name handles stored directly in a node are below `N`. -/
 def CellNamesIn (N : Nat) : expr_ast.Node → Prop
-  | .Const n _ => n.val < N
-  | .Proj n _ _ => n.val < N
+  | .Const n _ | .Proj n _ _ | .Lam _ _ n _ | .Pi _ _ n _ | .Let _ _ _ n _ => n.val < N
   | _ => True
 
 /-- Every cell of the store keeps its name handles below `N`. -/
 def AllCellNames (N : Nat) (s : scope_backend.Storage) : Prop :=
   ∀ k x, termCell s k = some x → CellNamesIn N x
 
-/-- Every name handle of a raw term is below `N`. -/
-def RawNamesIn (N : Nat) : RawTerm → Prop
-  | .const n _ => n.val < N
-  | .app f a => RawNamesIn N f ∧ RawNamesIn N a
-  | .lam t b => RawNamesIn N t ∧ RawNamesIn N b
-  | .pi t b => RawNamesIn N t ∧ RawNamesIn N b
-  | .letE t v b => RawNamesIn N t ∧ RawNamesIn N v ∧ RawNamesIn N b
-  | .proj n _ s => n.val < N ∧ RawNamesIn N s
-  | _ => True
-
 theorem AllCellNames.congr {N : Nat} {s s' : scope_backend.Storage} (h : AllCellNames N s)
     (hc : termCell s' = termCell s) : AllCellNames N s' := fun k x hk => h k x (hc ▸ hk)
-
-theorem rawNamesIn_of_cells {N : Nat} {s : scope_backend.Storage} (h : AllCellNames N s)
-    {e : U32} {r : RawTerm} (hr : RawTermDenotes (termCell s) e r) : RawNamesIn N r := by
-  induction hr with
-  | const hc => exact h _ _ hc
-  | app _ _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
-  | lam _ _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
-  | pi _ _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
-  | letE _ _ _ _ ih1 ih2 ih3 => exact ⟨ih1, ih2, ih3⟩
-  | proj hc _ ih => exact ⟨h _ _ hc, ih⟩
-  | _ => trivial
-
-theorem cellNamesIn_of_rawOfNode {N : Nat} {nodes : Nat → Option expr_ast.Node}
-    {node : expr_ast.Node} {r : RawTerm} (h : RawOfNode nodes node r) (hr : RawNamesIn N r) :
-    CellNamesIn N node := by
-  cases node with
-  | Const n us => simp only [RawOfNode] at h; subst h; exact hr
-  | Proj n i x =>
-    obtain ⟨rx, rfl, -⟩ := h
-    exact hr.1
-  | _ => trivial
 
 theorem cellNamesIn_of_same {N : Nat} {old nd : expr_ast.Node} (h : NodeSame old nd)
     (hn : CellNamesIn N nd) : CellNamesIn N old := by
   cases old <;> cases nd <;> simp_all [NodeSame, CellNamesIn]
-
-theorem RawNamesIn.close {N : Nat} (v : U32) : ∀ {t : RawTerm} (d : Nat), RawNamesIn N t →
-    RawNamesIn N (t.close v d)
-  | .bound _, _, _ => trivial
-  | .free w, _, _ => by simp only [RawTerm.close]; split <;> trivial
-  | .sort _, _, _ => trivial
-  | .const _ _, _, h => h
-  | .app _ _, d, h => ⟨RawNamesIn.close v d h.1, RawNamesIn.close v d h.2⟩
-  | .lam _ _, d, h => ⟨RawNamesIn.close v d h.1, RawNamesIn.close v (d + 1) h.2⟩
-  | .pi _ _, d, h => ⟨RawNamesIn.close v d h.1, RawNamesIn.close v (d + 1) h.2⟩
-  | .letE _ _ _, d, h =>
-    ⟨RawNamesIn.close v d h.1, RawNamesIn.close v d h.2.1, RawNamesIn.close v (d + 1) h.2.2⟩
-  | .proj _ _ _, d, h => ⟨h.1, RawNamesIn.close v d h.2⟩
-  | .natLit _, _, _ => trivial
-  | .strLit _, _, _ => trivial
-  | .byteArrayLit _, _, _ => trivial
 
 /-- Every handle below `termLen` holds a cell. -/
 theorem termCell_some_of_lt {L : verified_arena.Arena level_ast.Univ} {sc : scope_backend.Storage}
@@ -137,25 +88,9 @@ theorem intern_nodeSpec {L : verified_arena.Arena level_ast.Univ} {s : scope_bac
   | Rigid k => cases Result.ok_injective hmk
   | App a b =>
     cases Result.ok_injective hmk
-    have hf : BinFlags .App false := .inl ⟨rfl, rfl⟩
-    exact intern_binary_spec hf.kind hwf h
-  | Bind k a b =>
-    cases k with
-    | true =>
-      cases Result.ok_injective hmk
-      have hf : BinFlags .Lam true := .inr (.inl ⟨rfl, rfl⟩)
-      exact intern_binary_spec hf.kind hwf h
-    | false =>
-      cases Result.ok_injective hmk
-      have hf : BinFlags .Pi true := .inr (.inr ⟨rfl, rfl⟩)
-      exact intern_binary_spec hf.kind hwf h
-  | Let x v y =>
+    exact intern_app_spec hwf h
+  | Bind _ _ _ _ _ | Let _ _ _ _ _ | Proj _ _ _ =>
     rw [hmk] at h
     simp only [bind_ok] at h
     exact storage_node_spec hwf h
-  | Proj x y a =>
-    rw [hmk] at h
-    simp only [bind_ok] at h
-    exact storage_node_spec hwf h
-
 end Layered.Terms

@@ -172,9 +172,9 @@ private theorem read_pi {W : World} {nodes : Nat → Option expr_ast.Node}
     (agrees : ∀ (key : U32) node, nodes key.val = some node → W.node key = some node)
     {e : U32} {A B : RawTerm}
     (type : RawTermDenotes nodes e (.pi A B)) :
-    ∃ a b, W.node e = some (.Pi a b) ∧ RawTermDenotes nodes a A ∧ RawTermDenotes nodes b B := by
+    ∃ a b n info, W.node e = some (.Pi a b n info) ∧ RawTermDenotes nodes a A ∧ RawTermDenotes nodes b B := by
   cases type with
-  | pi node dom cod => exact ⟨_, _, agrees _ _ node, dom, cod⟩
+  | pi node dom cod => exact ⟨_, _, _, _, agrees _ _ node, dom, cod⟩
 
 private theorem raw_eval_pi {W : World} {Δ : Ctx} {σ : CEnv} {key : U32}
     {A B : RawTerm} {value : CVal}
@@ -185,11 +185,11 @@ private theorem raw_eval_pi {W : World} {Δ : Ctx} {σ : CEnv} {key : U32}
     ∃ d b captured, value = .pi d captured b ∧
       RawTermDenotes nodes d A ∧
       RawTermDenotes nodes b B := by
-  obtain ⟨d, b, node, dom, cod⟩ := read_pi agrees raw
+  obtain ⟨d, b, _, _, node, dom, cod⟩ := read_pi agrees raw
   cases eval
   case pi kept read agreement =>
     rw [node] at read
-    obtain ⟨rfl, rfl⟩ := expr_ast.Node.Pi.inj (Option.some.inj read)
+    obtain ⟨rfl, rfl, _, _⟩ := expr_ast.Node.Pi.inj (Option.some.inj read)
     exact ⟨_, _, _, rfl, dom, cod⟩
   all_goals simp_all
 
@@ -363,7 +363,7 @@ private theorem rigid_value_type {W : World} {Δ : Ctx} {g : Grade} {k : Nat} {d
   all_goals cases equation
   simp_all [CVal.rigidVar, IsPi]
 private theorem infer_pi_readback {W : World} {Δ : Ctx} {σ : CEnv} {e dom body : U32}
-    {τ : CVal} (node : W.node e = some (.Pi dom body))
+    {τ : CVal} {n : U32} {info : U8} (node : W.node e = some (.Pi dom body n info))
     (infer : Derives W Δ (.infer .full σ e τ)) :
     ∃ σ' value k domType result, σ'.Restricts σ ∧ Derives W Δ (.eval σ' dom value) ∧ Derives W Δ (.infer .full σ' dom domType) ∧
       Derives W Δ (.infer .full (σ'.push (.rigidVar k value)) body result) := by
@@ -372,7 +372,7 @@ private theorem infer_pi_readback {W : World} {Δ : Ctx} {σ : CEnv} {e dom body
   case inferPi read domain _ eval _ _ bodyInfer _ _ _ _ _ _ =>
     cases equation
     rw [node] at read
-    obtain ⟨rfl, rfl⟩ := expr_ast.Node.Pi.inj (Option.some.inj read)
+    obtain ⟨rfl, rfl, _, _⟩ := expr_ast.Node.Pi.inj (Option.some.inj read)
     exact ⟨_, _, _, _, _, CEnv.Restricts.refl _, eval, domain, bodyInfer⟩
   case inferAgree _ smaller _ ih =>
     cases equation
@@ -388,7 +388,7 @@ private theorem with_direction {d : Bool} {P : Prop} (yes : d = true → P) (no 
 
 private theorem infer_app_readback {W : World} {Δ : Ctx} {σ : CEnv} {e fn arg : U32}
     {τ : CVal} (node : W.node e = some (.App fn arg))
-    (noLam : ∀ a b, W.node fn ≠ some (.Lam a b))
+    (noLam : ∀ a b n info, W.node fn ≠ some (.Lam a b n info))
     (infer : Derives W Δ (.infer .full σ e τ)) :
     ∃ σ' T P D B v, σ'.Restricts σ ∧ Derives W Δ (.infer .full σ' fn T) ∧
       Derives W Δ (.whnf T P) ∧ Derives W Δ (.dom P D) ∧ Derives W Δ (.infer .full σ' arg B) ∧
@@ -411,7 +411,7 @@ private theorem infer_app_readback {W : World} {Δ : Ctx} {σ : CEnv} {e fn arg 
     cases equation
     rw [node] at read
     obtain ⟨rfl, rfl⟩ := expr_ast.Node.App.inj (Option.some.inj read)
-    exact (noLam _ _ shape).elim
+    exact (noLam _ _ _ _ shape).elim
   case inferAgree _ smaller _ ih =>
     cases equation
     obtain ⟨σ', T, P, D, B, v, keep, rest⟩ := ih node rfl
@@ -466,11 +466,11 @@ private theorem ctor_application_type {W : World} {Δ : Ctx} {nodes : Nat → Op
   obtain ⟨head, _, atFirst, headRaw, _⟩ := read_application agrees firstRaw
   obtain ⟨_, atHead⟩ := read_const agrees headRaw
   obtain ⟨_, _, _, _, _, _, _, secondInf, secondHead, _, _, _, atThird⟩ :=
-    infer_app_readback atRoot (by intro a b; rw [atSecond]; intro h; cases h) infer
+    infer_app_readback atRoot (by intro a b n info; rw [atSecond]; intro h; cases h) infer
   obtain ⟨_, _, _, _, _, _, _, firstInf, firstHead, _, _, _, atSecondArg⟩ :=
-    infer_app_readback atSecond (by intro a b; rw [atFirst]; intro h; cases h) secondInf
+    infer_app_readback atSecond (by intro a b n info; rw [atFirst]; intro h; cases h) secondInf
   obtain ⟨_, _, _, _, _, _, _, constant, constHead, _, _, _, atFirstArg⟩ :=
-    infer_app_readback atFirst (by intro a b; rw [atHead]; intro h; cases h) firstInf
+    infer_app_readback atFirst (by intro a b n info; rw [atHead]; intro h; cases h) firstInf
   obtain ⟨_, constructor⟩ := infer_const_readback atHead constant
   cases constructor with
   | constType found _ _ evaluated =>
@@ -495,11 +495,11 @@ private theorem quotient_ind_family_of_inference {W : World} {Δ : Ctx} {nodes :
     (infer : Derives W Δ (.infer .full CEnv.empty ty τ)) :
     family = other := by
   unfold quotIndRaw at raw
-  obtain ⟨_, _, αPi, _, insideAlpha⟩ := read_pi agrees raw
-  obtain ⟨_, _, relPi, _, insideRel⟩ := read_pi agrees insideAlpha
-  obtain ⟨_, _, betaPi, predicate, insideBeta⟩ := read_pi agrees insideRel
-  obtain ⟨_, _, branchPi, branchType, _⟩ := read_pi agrees insideBeta
-  obtain ⟨_, _, argPi, _, branchBody⟩ := read_pi agrees branchType
+  obtain ⟨_, _, _, _, αPi, _, insideAlpha⟩ := read_pi agrees raw
+  obtain ⟨_, _, _, _, relPi, _, insideRel⟩ := read_pi agrees insideAlpha
+  obtain ⟨_, _, _, _, betaPi, predicate, insideBeta⟩ := read_pi agrees insideRel
+  obtain ⟨_, _, _, _, branchPi, branchType, _⟩ := read_pi agrees insideBeta
+  obtain ⟨_, _, _, _, argPi, _, branchBody⟩ := read_pi agrees branchType
   obtain ⟨use, _, atUse, useRaw, applied⟩ := read_application agrees branchBody
   obtain ⟨betaIndex, atBeta, betaOne⟩ := read_bound agrees useRaw
   obtain ⟨_, _, _, _, _, _, _, _, inner⟩ := infer_pi_readback αPi infer
@@ -508,7 +508,7 @@ private theorem quotient_ind_family_of_inference {W : World} {Δ : Ctx} {nodes :
   obtain ⟨_, _, _, _, _, toBeta, _, branchChecks, _⟩ := infer_pi_readback branchPi inner
   obtain ⟨_, branchArg, index, _, _, toBranch, _, _, bodyChecks⟩ := infer_pi_readback argPi branchChecks
   obtain ⟨_, betaType, normalizedBeta, expect, actual, _, toBody, headTyping, weakHead, domain, ctorTyping,
-    compares, _⟩ := infer_app_readback atUse (by intro a b; rw [atBeta]; intro h; cases h) bodyChecks
+    compares, _⟩ := infer_app_readback atUse (by intro a b n info; rw [atBeta]; intro h; cases h) bodyChecks
   obtain ⟨boundValue, inContext, typeOfBeta⟩ := infer_bound_readback atBeta headTyping
   have found := toBody.2 _ _ inContext
   rw [betaOne, CEnv.cell_push_succ] at found

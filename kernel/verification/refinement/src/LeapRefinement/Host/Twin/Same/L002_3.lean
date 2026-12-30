@@ -15,6 +15,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.Input.check_uninterpreted_expr_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.Input.declaration_scope_error
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.artifact.InstalledRows.from_owned
@@ -26,5 +27,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.artifact.man
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.check_level_masks_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.ns_lex_order
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.pages.trim
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.query.check_levels_loop0_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L002_3

@@ -916,22 +916,22 @@ def WhnfWalkLoop0Spec (W : World)
 def EvalLetLoopSpec (W : World)
     (fn : U32 → nbe.Engine → nbe.EnvId → U32 →
       Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
-  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e t val body : U32} {σ : CEnv}
+  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e t val body : U32} {nm : U32} {nd : Bool} {σ : CEnv}
     {r : core.result.Result nbe.V nbe.Fail},
     Inv W G Δ en → EnvRep (EngineRd en) env1 σ → σ.Below en.d.val →
     (G.handles.env env1).Allows Δ →
-    W.node e = some (.Let t val body) →
+    W.node e = some (.Let t val body nm nd) →
     fn val en env1 body = ok (r, en') →
     EvalResult W G Δ en en' env1 e σ r
 
 def EvalLetSpec (W : World)
     (fn : nbe.Engine → nbe.EnvId → U32 → U32 →
       Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
-  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e t val body : U32} {σ : CEnv}
+  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e t val body : U32} {nm : U32} {nd : Bool} {σ : CEnv}
     {r : core.result.Result nbe.V nbe.Fail},
     Inv W G Δ en → EnvRep (EngineRd en) env1 σ → σ.Below en.d.val →
     (G.handles.env env1).Allows Δ →
-    W.node e = some (.Let t val body) →
+    W.node e = some (.Let t val body nm nd) →
     fn en env1 val body = ok (r, en') →
     EvalResult W G Δ en en' env1 e σ r
 
@@ -2465,6 +2465,84 @@ def InferCompoundClosure4Spec (W : World)
            else Evidence W G'.locals o (.infer .io (σ.push vx) body bt)) ∧
           Evidence W G'.locals o (.whnf bt (.sort u))
 
+/-- Successful checking of a let value records both inference judgments and the
+conversion at the declared type. The body is checked separately. -/
+def LetValueEvidence (W : World) (G : Ghost) (o : LocalOrigin) (stamp : Nat)
+    (σ : CEnv) (ty value : U32) (tv : CVal) : Prop :=
+  ∃ tt u vt, ScopedEvidence W G o stamp (.infer .full σ ty tt) ∧
+    Evidence W G.locals o (.whnf tt (.sort u)) ∧
+    ScopedEvidence W G o stamp (.infer .full σ value vt) ∧
+    Evidence W G.locals o (.eval σ ty tv) ∧ ConversionEvidence W G.locals o tv vt
+
+def CheckLetValueSpec (W : World)
+    (fn : nbe.Engine → nbe.EnvId → U32 → U32 → U32 → Result ((core.result.Result nbe.V nbe.Fail) × nbe.Engine)) : Prop :=
+  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e ty value body nm : U32} {nd : Bool}
+    {σ : CEnv} {r : core.result.Result nbe.V nbe.Fail},
+    Inv W G Δ en → EnvRep (EngineRd en) env1 σ → σ.Below en.d.val →
+    (G.handles.env env1).Allows Δ → W.node e = some (.Let ty value body nm nd) →
+    fn en env1 e ty value = ok (r, en') →
+    ∃ G', EnginePost W G Δ en en' G' ∧
+      match r with
+      | .Err f => FailureIn W G' Δ en' f
+      | .Ok tvV =>
+        ∃ tv, ReadsVal (EngineRd en') tvV tv ∧ ScopedBy σ.Below tv ∧
+          UsableBy (evalOrigin W Δ G.handles env1 e) (G'.handles.val tvV) ∧
+          LetValueEvidence W G' (evalOrigin W Δ G.handles env1 e) Δ.scope σ ty value tv
+
+def CheckLetTailSpec (W : World)
+    (fn : nbe.Engine → nbe.EnvId → U32 → Result ((core.result.Result Unit nbe.Fail) × nbe.Engine)) : Prop :=
+  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e : U32} {σ : CEnv}
+    {r : core.result.Result Unit nbe.Fail},
+    Inv W G Δ en → EnvRep (EngineRd en) env1 σ → σ.Below en.d.val →
+    (G.handles.env env1).Allows Δ → fn en env1 e = ok (r, en') →
+    ∃ G', EnginePost W G Δ en en' G' ∧
+      match r with
+      | .Err f => FailureIn W G' Δ en' f
+      | .Ok _ => ScopedEvidence W G' (evalOrigin W Δ G.handles env1 e) Δ.scope (.checkTail σ e)
+
+def CheckLetTailClosureSpec (W : World)
+    (fn : (scope_backend.PackedNode × nbe.EnvId × U32) → nbe.Engine →
+      Result ((core.result.Result Unit nbe.Fail) × nbe.Engine)) : Prop :=
+  ∀ {G Δ} {en en' : nbe.Engine} {p : scope_backend.PackedNode} {env1 : nbe.EnvId} {e : U32} {σ : CEnv}
+    {r : core.result.Result Unit nbe.Fail},
+    Inv W G Δ en → EnvRep (EngineRd en) env1 σ → σ.Below en.d.val →
+    (G.handles.env env1).Allows Δ → PackedAt en e p → p.kind = .Let →
+    fn (p, env1, e) en = ok (r, en') →
+    ∃ G', EnginePost W G Δ en en' G' ∧
+      match r with
+      | .Err f => FailureIn W G' Δ en' f
+      | .Ok _ => ScopedEvidence W G' (evalOrigin W Δ G.handles env1 e) Δ.scope (.checkTail σ e)
+
+def CheckHaveBodyClosureSpec (W : World)
+    (fn : (nbe.EnvId × U32) → (nbe.Engine × nbe.V) →
+      Result ((core.result.Result Unit nbe.Fail) × nbe.Engine)) : Prop :=
+  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {body : U32} {x : nbe.V}
+    {σ : CEnv} {vx : CVal} {o : LocalOrigin} {r : core.result.Result Unit nbe.Fail},
+    Inv W G Δ en → EnvRep (EngineRd en) env1 σ → ReadsVal (EngineRd en) x vx →
+    σ.Below en.d.val → vx.Below en.d.val →
+    o.Allows Δ → UsableBy o (G.handles.env env1) → UsableBy o (G.handles.val x) →
+    (HasFree W body → ∃ c, o = .dependent c) →
+    fn (env1, body) (en, x) = ok (r, en') →
+    ∃ G', EnginePost W G Δ en en' G' ∧
+      match r with
+      | .Err f => FailureIn W G' Δ en' f
+      | .Ok _ => ScopedEvidence W G' o Δ.scope (.checkTail (σ.push vx) body)
+
+def CheckHaveBodySpec (W : World)
+    (fn : nbe.Engine → nbe.EnvId → U32 → nbe.V → U32 →
+      Result ((core.result.Result Unit nbe.Fail) × nbe.Engine)) : Prop :=
+  ∀ {G Δ} {en en' : nbe.Engine} {env1 : nbe.EnvId} {e body : U32} {tvV : nbe.V}
+    {σ : CEnv} {tv : CVal} {o : LocalOrigin} {r : core.result.Result Unit nbe.Fail},
+    Inv W G Δ en → EnvRep (EngineRd en) env1 σ → ReadsVal (EngineRd en) tvV tv →
+    σ.Below en.d.val → tv.Below en.d.val →
+    o.Allows Δ → UsableBy o (G.handles.env env1) → UsableBy o (G.handles.val tvV) →
+    (HasFree W body → ∃ c, o = .dependent c) → (W.node e).isSome →
+    fn en env1 e tvV body = ok (r, en') →
+    ∃ G', EnginePost W G Δ en en' G' ∧
+      match r with
+      | .Err f => FailureIn W G' Δ en' f
+      | .Ok _ => ScopedEvidence W G' o Δ.scope (.checkTail (σ.push (.rigidVar en.d.val tv)) body)
+
 def CheckArgumentSpec (W : World)
     (fn : nbe.Engine → U32 → nbe.EnvId → U32 → nbe.V → nbe.Ty → Usize →
       Result ((core.result.Result Unit nbe.Fail) × nbe.Engine)) : Prop :=
@@ -3565,6 +3643,11 @@ structure CoreContract (W : World) (fs : Proof.Core.Functions) : Prop where
   infer_compound_c : UnderInferFullClosureSpec W (Proof.Core.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once fs)
   infer_compound_c1 : UnderInferFullClosureSpec W (Proof.Core.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once fs)
   infer_compound_c2 : InferCompoundClosure4Spec W (Proof.Core.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once fs)
+  check_have_body : CheckHaveBodySpec W (Proof.Core.check_have_body fs)
+  check_have_body_c : CheckHaveBodyClosureSpec W (Proof.Core.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once fs)
+  check_let_tail : CheckLetTailSpec W (Proof.Core.check_let_tail fs)
+  check_let_tail_c : CheckLetTailClosureSpec W (Proof.Core.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once fs)
+  check_let_value : CheckLetValueSpec W (Proof.Core.check_let_value fs)
   check_argument : CheckArgumentSpec W (Proof.Core.check_argument fs)
   under_congruent_step : UnderCongruentStepSpec W (Proof.Core.under01Boolcongruent_stepclosure fs)
   congruent : CongruentSpec W (Proof.Core.congruent fs)
@@ -3927,6 +4010,21 @@ private theorem InferCompoundSpec_adm (W : World) : @Lean.Order.admissible _ (by
 private theorem InferCompoundClosure4Spec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (InferCompoundClosure4Spec W) := by
   unfold InferCompoundClosure4Spec; admissible_call_eq_ok
 
+private theorem CheckHaveBodySpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (CheckHaveBodySpec W) := by
+  unfold CheckHaveBodySpec; admissible_call_eq_ok
+
+private theorem CheckHaveBodyClosureSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (CheckHaveBodyClosureSpec W) := by
+  unfold CheckHaveBodyClosureSpec; admissible_call_eq_ok
+
+private theorem CheckLetTailSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (CheckLetTailSpec W) := by
+  unfold CheckLetTailSpec; admissible_call_eq_ok
+
+private theorem CheckLetTailClosureSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (CheckLetTailClosureSpec W) := by
+  unfold CheckLetTailClosureSpec; admissible_call_eq_ok
+
+private theorem CheckLetValueSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (CheckLetValueSpec W) := by
+  unfold CheckLetValueSpec; admissible_call_eq_ok
+
 private theorem CheckArgumentSpec_adm (W : World) : @Lean.Order.admissible _ (by mk_ccpo) (CheckArgumentSpec W) := by
   unfold CheckArgumentSpec; admissible_call_eq_ok
 
@@ -4142,6 +4240,11 @@ contract_adm infer_compound Proof.Core.infer_compound InferCompoundSpec
 contract_adm infer_compound_c Proof.Core.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once UnderInferFullClosureSpec
 contract_adm infer_compound_c1 Proof.Core.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once UnderInferFullClosureSpec
 contract_adm infer_compound_c2 Proof.Core.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once InferCompoundClosure4Spec
+contract_adm check_have_body Proof.Core.check_have_body CheckHaveBodySpec
+contract_adm check_have_body_c Proof.Core.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once CheckHaveBodyClosureSpec
+contract_adm check_let_tail Proof.Core.check_let_tail CheckLetTailSpec
+contract_adm check_let_tail_c Proof.Core.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once CheckLetTailClosureSpec
+contract_adm check_let_value Proof.Core.check_let_value CheckLetValueSpec
 contract_adm check_argument Proof.Core.check_argument CheckArgumentSpec
 contract_adm under_congruent_step Proof.Core.under01Boolcongruent_stepclosure UnderCongruentStepSpec
 contract_adm congruent Proof.Core.congruent CongruentSpec
@@ -4308,6 +4411,11 @@ theorem CoreContract_admissible (W : World) :
       infer_compound_c := infer_compound_c_chain W hch hmem,
       infer_compound_c1 := infer_compound_c1_chain W hch hmem,
       infer_compound_c2 := infer_compound_c2_chain W hch hmem,
+      check_have_body := check_have_body_chain W hch hmem,
+      check_have_body_c := check_have_body_c_chain W hch hmem,
+      check_let_tail := check_let_tail_chain W hch hmem,
+      check_let_tail_c := check_let_tail_c_chain W hch hmem,
+      check_let_value := check_let_value_chain W hch hmem,
       check_argument := check_argument_chain W hch hmem,
       under_congruent_step := under_congruent_step_chain W hch hmem,
       congruent := congruent_chain W hch hmem,

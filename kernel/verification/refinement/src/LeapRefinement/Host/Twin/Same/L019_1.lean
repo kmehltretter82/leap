@@ -5,13 +5,19 @@ public import LeapRefinement.Host.Twin.Bodies.L019_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L002_2
-public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L003_1
+public import LeapRefinement.Host.Twin.Same.L003_2
+public import LeapRefinement.Host.Twin.Same.L004_0
+public import LeapRefinement.Host.Twin.Same.L005_1
+public import LeapRefinement.Host.Twin.Same.L005_3
+public import LeapRefinement.Host.Twin.Same.L010_0
+public import LeapRefinement.Host.Twin.Same.L011_1
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L012_1
+public import LeapRefinement.Host.Twin.Same.L014_0
 public import LeapRefinement.Host.Twin.Same.L015_0
 public import LeapRefinement.Host.Twin.Same.L016_0
 public import LeapRefinement.Host.Twin.Same.L016_1
-public import LeapRefinement.Host.Twin.Same.L017_1
 public import LeapRefinement.Host.Twin.Same.L018_0
 public import LeapRefinement.Host.Twin.Same.L018_1
 public import LeapRefinement.Host.Twin.Same.L018_2
@@ -20,11 +26,21 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.rec_ty
 derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.recursion
-derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.Verifier.start
 derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.native.literals.Verifier.char_schemas_loop0_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_telescope
-derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_value_binders
-derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.diagnostic.diagnostic_term
-derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.parse.Input.check_dependencies
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_telescope_inner_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.check_value_binders_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.conv_entry_loop
+derive_same_mutual_member Kernel.nbe.Engine.quote 0
+derive_same_mutual_member Kernel.nbe.Engine.quote 1
+derive_same_mutual_member Kernel.nbe.Engine.quote 2
+derive_same_mutual_member Kernel.nbe.Engine.quote 3
+derive_same_mutual_finish Kernel.nbe.Engine.quote
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.quote Kernel.nbe.Engine.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once_loop1 Kernel.nbe.Engine.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once Kernel.nbe.Engine.quote_body
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.nbe.Engine.quote.closure.Insts.CoreOpsFunctionFnOnceTupleMut3EngineResultU32Fail.call_once_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.parse.Input.check_dependencies_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.parse.Input.check_dependencies_monotonic_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.parse.Input.check_literal_packages
+derive_same_for LeapRefinement.Host.Twin.Bodies.L019_1 Kernel.parse.Input.check_uninterpreted_expr
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L019_1

@@ -263,7 +263,7 @@ theorem OpenTermH.abstractRev_eq_mapVars :
       | app f a ihf iha => simp [OpenTermH.mapVars, ihf, iha]
       | lam t b iht ihb => simp [OpenTermH.mapVars, iht, ihb]
       | pi t b iht ihb => simp [OpenTermH.mapVars, iht, ihb]
-      | letE t v b iht ihv ihb => simp [OpenTermH.mapVars, iht, ihv, ihb]
+      | letE t v b _ iht ihv ihb => simp [OpenTermH.mapVars, iht, ihv, ihb]
       | proj o i s ihs => simp [OpenTermH.mapVars, ihs]
     simpa [OpenTermH.abstractRev, List.idxOf?] using (hmapId d e).symm
   | x :: xs, hnd, d, e => by
@@ -318,7 +318,7 @@ theorem OpenTermH.abstractRev_eq_mapVars :
         have h1 := ihb (k + 1)
         simp only [← Nat.add_assoc] at h1
         exact congrArg₂ OpenTermH.pi (iht k) h1
-      | letE t v b iht ihv ihb =>
+      | letE t v b _ iht ihv ihb =>
         simp only [OpenTermH.mapVars]
         have h1 := ihb (k + 1)
         simp only [← Nat.add_assoc] at h1
@@ -424,7 +424,7 @@ theorem OpenTermH.abstractAt_spine (x d : Nat) (e : OpenTermH Hd) :
   induction e with
   | app f a ihf _ =>
     simp only [OpenTermH.abstractAt_app, OpenTermH.spine, ihf, List.map_append, List.map_singleton]
-  | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+  | bound _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     simp [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.spine]
   | free j =>
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.spine, List.map_nil]
@@ -455,11 +455,11 @@ theorem OpenTermH.abstractAt_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) 
     change OpenTermH.pi ((a.mapHead f).abstractAt x d) ((b.mapHead f).abstractAt x (d + 1)) =
       OpenTermH.pi ((a.abstractAt x d).mapHead f) ((b.abstractAt x (d + 1)).mapHead f)
     rw [iha, ihb]
-  | letE a b c iha ihb ihc =>
+  | letE a b c nd iha ihb ihc =>
     change OpenTermH.letE ((a.mapHead f).abstractAt x d) ((b.mapHead f).abstractAt x d)
-        ((c.mapHead f).abstractAt x (d + 1)) =
+        ((c.mapHead f).abstractAt x (d + 1)) nd =
       OpenTermH.letE ((a.abstractAt x d).mapHead f) ((b.abstractAt x d).mapHead f)
-        ((c.abstractAt x (d + 1)).mapHead f)
+        ((c.abstractAt x (d + 1)).mapHead f) nd
     rw [iha, ihb, ihc]
   | proj o i s ihs =>
     change OpenTermH.proj (f o) i ((s.mapHead f).abstractAt x d) =
@@ -490,9 +490,9 @@ theorem OpenTermH.mapHead_inj {Hd₁ Hd₂ : Type} {f : Hd₁ → Hd₂} (hf : F
   | pi a b iha ihb =>
     intro e₂ h; cases e₂ <;> simp only [OpenTermH.mapHead, OpenTermH.pi.injEq, reduceCtorEq] at h
     rw [iha h.1, ihb h.2]
-  | letE a b c iha ihb ihc =>
+  | letE a b c _ iha ihb ihc =>
     intro e₂ h; cases e₂ <;> simp only [OpenTermH.mapHead, OpenTermH.letE.injEq, reduceCtorEq] at h
-    rw [iha h.1, ihb h.2.1, ihc h.2.2]
+    rw [iha h.1, ihb h.2.1, ihc h.2.2.1, h.2.2.2]
   | proj o i s ihs =>
     intro e₂ h; cases e₂ <;> simp only [OpenTermH.mapHead, OpenTermH.proj.injEq, reduceCtorEq] at h
     rw [hf h.1, h.2.1, ihs h.2.2]
@@ -522,10 +522,10 @@ theorem GenTerm.close_toGen (priv : Nat → Name) (t : OpenTerm) :
     change Term.pi (GenTerm.close priv (OpenTerm.toGen d)) (GenTerm.close priv (OpenTerm.toGen b)) =
       Term.pi (OpenTerm.close priv d) (OpenTerm.close priv b)
     rw [ihd, ihb]
-  | letE t v b iht ihv ihb =>
+  | letE t v b nd iht ihv ihb =>
     change Term.letE (GenTerm.close priv (OpenTerm.toGen t)) (GenTerm.close priv (OpenTerm.toGen v))
-        (GenTerm.close priv (OpenTerm.toGen b)) =
-      Term.letE (OpenTerm.close priv t) (OpenTerm.close priv v) (OpenTerm.close priv b)
+        (GenTerm.close priv (OpenTerm.toGen b)) nd =
+      Term.letE (OpenTerm.close priv t) (OpenTerm.close priv v) (OpenTerm.close priv b) nd
     rw [iht, ihv, ihb]
 
 /-- `gadgetArg` commutes with `abstractAt`, hence with `abstractRev`. -/
@@ -557,7 +557,7 @@ theorem OpenTerm.gadgetArg_abstractAt (unary binary : List Name) (x d : Nat) (e 
     | free j =>
       simp only [OpenTermH.abstractAt, OpenTermH.mapVars]
       by_cases hj : j = x <;> simp [hj]
-    | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
+    | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
 
 theorem UnannotatesT.abstractAt {unary binary : List Name} {x d : Nat} {a b : OpenTerm}
     (h : UnannotatesT unary binary a b) :
@@ -597,7 +597,7 @@ theorem scopedG_closedAt {xs : List Nat} : ∀ {d : Nat} {t : GenTerm}, ScopedG 
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+  | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
   | proj _ _ _ ih => intro h; exact ih h
 
 theorem binderScopeG_closedAt {xs : List Nat} :
@@ -615,7 +615,7 @@ theorem closedAt_mapHead_iff {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
   | app _ _ ih1 ih2 => exact and_congr ih1 ih2
   | lam _ _ ih1 ih2 => exact and_congr ih1 ih2
   | pi _ _ ih1 ih2 => exact and_congr ih1 ih2
-  | letE _ _ _ ih1 ih2 ih3 => exact and_congr ih1 (and_congr ih2 ih3)
+  | letE _ _ _ _ ih1 ih2 ih3 => exact and_congr ih1 (and_congr ih2 ih3)
   | proj _ _ _ ih => exact ih
 
 /-- `(t.abstractAt x d).substOne (.free x) d = t` whenever `t.ClosedAt d`. -/
@@ -644,10 +644,10 @@ theorem OpenTermH.substOne_abstractAt_free {x : Nat} :
     intro ⟨h1, h2⟩
     change OpenTermH.pi ((a.abstractAt x d).substOne (.free x) d) ((b.abstractAt x (d + 1)).substOne (.free x) (d + 1)) = _
     rw [ih1 h1, ih2 h2]
-  | letE a b c ih1 ih2 ih3 =>
+  | letE a b c nd ih1 ih2 ih3 =>
     intro ⟨h1, h2, h3⟩
     change OpenTermH.letE ((a.abstractAt x d).substOne (.free x) d) ((b.abstractAt x d).substOne (.free x) d)
-        ((c.abstractAt x (d + 1)).substOne (.free x) (d + 1)) = _
+        ((c.abstractAt x (d + 1)).substOne (.free x) (d + 1)) nd = _
     rw [ih1 h1, ih2 h2, ih3 h3]
   | proj o i s ih =>
     intro h; change OpenTermH.proj o i ((s.abstractAt x d).substOne (.free x) d) = _; rw [ih h]
@@ -711,11 +711,11 @@ theorem OpenTermH.abstractAt_substOne_free {y : Nat} :
     simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hfr
     change OpenTermH.pi ((a.substOne (.free y) d).abstractAt y d) ((b.substOne (.free y) (d + 1)).abstractAt y (d + 1)) = _
     rw [ih1 h1 hfr.1, ih2 h2 hfr.2]
-  | letE a b c ih1 ih2 ih3 =>
+  | letE a b c nd ih1 ih2 ih3 =>
     intro ⟨h1, h2, h3⟩ hfr
     simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hfr
     change OpenTermH.letE ((a.substOne (.free y) d).abstractAt y d) ((b.substOne (.free y) d).abstractAt y d)
-        ((c.substOne (.free y) (d + 1)).abstractAt y (d + 1)) = _
+        ((c.substOne (.free y) (d + 1)).abstractAt y (d + 1)) nd = _
     rw [ih1 h1 hfr.1.1, ih2 h2 hfr.1.2, ih3 h3 hfr.2]
   | proj o i s ih =>
     intro hcl hfr
@@ -740,7 +740,7 @@ theorem OpenTermH.freeIn_abstractAt_self {x : Nat} :
   | pi t b iht ihb =>
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.freeIn]
     rw [← OpenTermH.abstractAt, ← OpenTermH.abstractAt, iht, ihb]; rfl
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.freeIn]
     rw [← OpenTermH.abstractAt, ← OpenTermH.abstractAt, ← OpenTermH.abstractAt, iht, ihv, ihb]; rfl
   | proj _ _ s ihs =>
@@ -768,7 +768,7 @@ theorem OpenTermH.freeIn_abstractAt_other {x y : Nat} (_hne : x ≠ y) :
     intro h; simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at h
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.freeIn]
     rw [← OpenTermH.abstractAt, ← OpenTermH.abstractAt, iht h.1, ihb h.2]; rfl
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     intro h; simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at h
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.freeIn]
     rw [← OpenTermH.abstractAt, ← OpenTermH.abstractAt, ← OpenTermH.abstractAt,
@@ -832,7 +832,7 @@ theorem OpenTermH.closedAt_abstractAt {x : Nat} :
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+  | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
   | proj _ _ _ ih => intro h; exact ih h
 
 theorem OpenTermH.closedAt_abstractRev {xs : List Nat} :
@@ -867,7 +867,7 @@ theorem OpenTermH.shift_of_closedAt {n : Nat} :
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; change OpenTermH.app _ _ = _; rw [ih1 h1, ih2 h2]
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; change OpenTermH.lam _ _ = _; rw [ih1 h1, ih2 h2]
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; change OpenTermH.pi _ _ = _; rw [ih1 h1, ih2 h2]
-  | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; change OpenTermH.letE _ _ _ = _; rw [ih1 h1, ih2 h2, ih3 h3]
+  | letE _ _ _ nd ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; change OpenTermH.letE _ _ _ nd = _; rw [ih1 h1, ih2 h2, ih3 h3]
   | proj _ _ _ ih => intro h; change OpenTermH.proj _ _ _ = _; rw [ih h]
 
 theorem OpenTermH.shift_eq_self {n : Nat} {t : OpenTermH Hd} (h : t.ClosedAt 0) :
@@ -884,9 +884,9 @@ theorem OpenTermH.substMany_of_closedAt {vs : List (OpenTermH Hd)} :
     intro ⟨h1, h2⟩; change OpenTermH.lam (a.substMany vs d) (b.substMany vs (d + 1)) = _; rw [ih1 h1, ih2 h2]
   | pi a b ih1 ih2 =>
     intro ⟨h1, h2⟩; change OpenTermH.pi (a.substMany vs d) (b.substMany vs (d + 1)) = _; rw [ih1 h1, ih2 h2]
-  | letE a b c ih1 ih2 ih3 =>
+  | letE a b c nd ih1 ih2 ih3 =>
     intro ⟨h1, h2, h3⟩
-    change OpenTermH.letE (a.substMany vs d) (b.substMany vs d) (c.substMany vs (d + 1)) = _
+    change OpenTermH.letE (a.substMany vs d) (b.substMany vs d) (c.substMany vs (d + 1)) nd = _
     rw [ih1 h1, ih2 h2, ih3 h3]
   | proj o i s ih =>
     intro h; change OpenTermH.proj o i (s.substMany vs d) = _; rw [ih h]
@@ -901,8 +901,8 @@ theorem OpenTermH.substMany_nil (d : Nat) (t : OpenTermH Hd) : t.substMany [] d 
   | app a b ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam a b ih1 ih2 => exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
   | pi a b ih1 ih2 => exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
-  | letE a b c ih1 ih2 ih3 =>
-    change OpenTermH.letE (a.substMany [] d) (b.substMany [] d) (c.substMany [] (d + 1)) = _
+  | letE a b c nd ih1 ih2 ih3 =>
+    change OpenTermH.letE (a.substMany [] d) (b.substMany [] d) (c.substMany [] (d + 1)) nd = _
     rw [ih1 d, ih2 d, ih3 (d + 1)]
   | proj _ _ _ ih => exact congrArg (OpenTermH.proj _ _) (ih d)
 
@@ -941,7 +941,7 @@ theorem OpenTermH.substMany_cons {v : OpenTermH Hd} (hv : v.ClosedAt 0) (vs : Li
               | app _ _ ih1 ih2 => exact ⟨ih1 hab he.1, ih2 hab he.2⟩
               | lam _ _ ih1 ih2 => exact ⟨ih1 hab he.1, ih2 (Nat.succ_le_succ hab) he.2⟩
               | pi _ _ ih1 ih2 => exact ⟨ih1 hab he.1, ih2 (Nat.succ_le_succ hab) he.2⟩
-              | letE _ _ _ ih1 ih2 ih3 =>
+              | letE _ _ _ _ ih1 ih2 ih3 =>
                 exact ⟨ih1 hab he.1, ih2 hab he.2.1, ih3 (Nat.succ_le_succ hab) he.2.2⟩
               | proj _ _ _ ih => exact ih hab he
             exact hmono (Nat.zero_le d) hv
@@ -963,13 +963,13 @@ theorem OpenTermH.substMany_cons {v : OpenTermH Hd} (hv : v.ClosedAt 0) (vs : Li
     have h2 := ih2 (d + 1)
     rw [show d + 1 + vs.length = d + vs.length + 1 by omega] at h2
     exact congrArg₂ OpenTermH.pi (ih1 d) h2
-  | letE a b c ih1 ih2 ih3 =>
+  | letE a b c nd ih1 ih2 ih3 =>
     have h3 := ih3 (d + 1)
     rw [show d + 1 + vs.length = d + vs.length + 1 by omega] at h3
-    change OpenTermH.letE (a.substMany (v :: vs) d) (b.substMany (v :: vs) d) (c.substMany (v :: vs) (d + 1)) =
+    change OpenTermH.letE (a.substMany (v :: vs) d) (b.substMany (v :: vs) d) (c.substMany (v :: vs) (d + 1)) nd =
       OpenTermH.letE ((a.substOne v (d + vs.length)).substMany vs d)
         ((b.substOne v (d + vs.length)).substMany vs d)
-        ((c.substOne v (d + vs.length + 1)).substMany vs (d + 1))
+        ((c.substOne v (d + vs.length + 1)).substMany vs (d + 1)) nd
     rw [ih1 d, ih2 d, h3]
   | proj _ _ _ ih => exact congrArg (OpenTermH.proj _ _) (ih d)
 
@@ -1063,9 +1063,9 @@ theorem OpenTermH.substMany_map_free {ys : List Nat} :
   | d, .pi _ _, ⟨h1, h2⟩ =>
     congrArg₂ OpenTermH.pi (substMany_map_free h1)
       (substMany_map_free (d := d + 1) (by simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using h2))
-  | d, .letE a b c, ⟨h1, h2, h3⟩ => by
+  | d, .letE a b c nd, ⟨h1, h2, h3⟩ => by
     change OpenTermH.letE (a.substMany (ys.map OpenTermH.free) d) (b.substMany (ys.map OpenTermH.free) d)
-        (c.substMany (ys.map OpenTermH.free) (d + 1)) = _
+        (c.substMany (ys.map OpenTermH.free) (d + 1)) nd = _
     rw [substMany_map_free h1, substMany_map_free h2,
       substMany_map_free (d := d + 1) (by simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using h3)]
     rfl
@@ -1129,7 +1129,7 @@ theorem OpenTermH.abstractRev_openAt {ys : List Nat} (hnd : ys.Nodup) :
       simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hno
       exact congrArg₂ OpenTermH.pi (ih1 d h1 (fun y => (hno y).1))
         (ih2 (d + 1) (by simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using h2) (fun y => (hno y).2))
-    | letE a b c ih1 ih2 ih3 =>
+    | letE a b c _ ih1 ih2 ih3 =>
       intro ⟨h1, h2, h3⟩ hno
       simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hno
       simp only [OpenTermH.mapVars]
@@ -1288,7 +1288,7 @@ theorem reads_abstractRev_iff {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
       | pi h1 h2 =>
         rw [hliftNone] at h2
         exact .pi ((ihA hA).mpr h1) (by rw [hlift]; exact (ihB hB).mpr h2)
-  | letE A V B ihA ihV ihB =>
+  | letE A V B _ ihA ihV ihB =>
     intro e ⟨hA, hV, hB⟩
     rw [OpenTermH.abstractRev_eq_mapVars xs hxsNd]
     simp only [OpenTermH.mapVars, OpenTerm.close]
@@ -1361,10 +1361,10 @@ theorem GenTerm.toTerm?_toOpen {g : GenTerm} {t : Term} (h : GenTerm.toTerm? g =
     obtain ⟨td, htd, tb, htb, rfl⟩ := h
     change OpenTermH.pi td.toOpen.toGen tb.toOpen.toGen = OpenTermH.pi d b
     rw [ihd htd, ihb htb]
-  | letE ty v b ihty ihv ihb =>
+  | letE ty v b nd ihty ihv ihb =>
     simp only [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨tty, htty, tv, htv, tb, htb, rfl⟩ := h
-    change OpenTermH.letE tty.toOpen.toGen tv.toOpen.toGen tb.toOpen.toGen = OpenTermH.letE ty v b
+    change OpenTermH.letE tty.toOpen.toGen tv.toOpen.toGen tb.toOpen.toGen nd = OpenTermH.letE ty v b nd
     rw [ihty htty, ihv htv, ihb htb]
   | proj o i s ihs =>
     cases o with
@@ -1390,10 +1390,10 @@ theorem GenTerm.toTerm?_of_toOpen (t : Term) : GenTerm.toTerm? (OpenTerm.toGen t
     change (GenTerm.toTerm? (OpenTerm.toGen d.toOpen)).bind
         (fun td => (GenTerm.toTerm? (OpenTerm.toGen b.toOpen)).bind fun tb => some (Term.pi td tb)) = _
     rw [ihd, ihb]; rfl
-  | letE ty v b ihty ihv ihb =>
+  | letE ty v b nd ihty ihv ihb =>
     change (GenTerm.toTerm? (OpenTerm.toGen ty.toOpen)).bind
         (fun tty => (GenTerm.toTerm? (OpenTerm.toGen v.toOpen)).bind fun tv =>
-          (GenTerm.toTerm? (OpenTerm.toGen b.toOpen)).bind fun tb => some (Term.letE tty tv tb)) = _
+          (GenTerm.toTerm? (OpenTerm.toGen b.toOpen)).bind fun tb => some (Term.letE tty tv tb nd)) = _
     rw [ihty, ihv, ihb]; rfl
   | proj o i s ihs =>
     change (GenTerm.toTerm? (OpenTerm.toGen s.toOpen)).bind (fun ts => some (Term.proj o i ts)) = _
@@ -1445,12 +1445,12 @@ theorem GenTerm.toTerm?_abstractAt_iff {x : Nat} :
       ((GenTerm.toTerm? ty).bind fun td => (GenTerm.toTerm? b).bind fun tb => some (Term.pi td tb)).isSome
     rw [option_isSome_bind2, option_isSome_bind2]
     exact and_congr (iht (d := d)) (ihb (d := d + 1))
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b nd iht ihv ihb =>
     change ((GenTerm.toTerm? (ty.abstractAt x d)).bind fun td =>
       (GenTerm.toTerm? (v.abstractAt x d)).bind fun tv =>
-      (GenTerm.toTerm? (b.abstractAt x (d + 1))).bind fun tb => some (Term.letE td tv tb)).isSome ↔
+      (GenTerm.toTerm? (b.abstractAt x (d + 1))).bind fun tb => some (Term.letE td tv tb nd)).isSome ↔
       ((GenTerm.toTerm? ty).bind fun td => (GenTerm.toTerm? v).bind fun tv =>
-      (GenTerm.toTerm? b).bind fun tb => some (Term.letE td tv tb)).isSome
+      (GenTerm.toTerm? b).bind fun tb => some (Term.letE td tv tb nd)).isSome
     rw [option_isSome_bind3, option_isSome_bind3]
     exact and_congr (iht (d := d)) (and_congr (ihv (d := d)) (ihb (d := d + 1)))
   | proj o i s ihs =>
@@ -1575,7 +1575,7 @@ theorem reads_abstractAt_one_iff {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
       | pi h1 h2 =>
         rw [hL2] at h2
         exact .pi ((ihA hA).mpr h1) (by rw [hL1]; exact (ihB hB).mpr h2)
-  | letE A V B ihA ihV ihB =>
+  | letE A V B _ ihA ihV ihB =>
     intro e ⟨hA, hV, hB⟩
     simp only [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTerm.close]
     rw [← OpenTermH.abstractAt, ← OpenTermH.abstractAt, ← OpenTermH.abstractAt]
@@ -1872,7 +1872,7 @@ theorem reads_wk_closedAt {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
       refine .pi (iht htCl hΓ₁ hsub ht htSort) ?_
       rw [hlift2]
       exact ihb (d := d + 1) (Ξ₁ := Ξ₁.snocVar t') hbCl (hΓ₁.snoc ⟨uD, htSort⟩) hsub' hb hbSort
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro depth d m₁ m₂ Ξ₁ Ξ₂ τ e T ⟨htCl, hvCl, hbCl⟩ hΓ₁ hsub hrd hty
     cases hrd with
     | letE ht hv hb =>
@@ -2115,7 +2115,7 @@ theorem reads_substMany {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
           (GenTerm.toTerm? (b.substMany rs (depth + 1))).bind fun y => some (Term.pi x y)) = _
         rw [htd', htb']; rfl,
         .pi hrd' (by rw [hliftBase]; exact hrb')⟩
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b nd iht ihv ihb =>
     intro t₀ depth m₁ m₂ Ξ₁ Ξ₂ τ τ_base e T ht₀ hno hΓ₁ hsub hbase hrd hty
     simp only [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at ht₀
     obtain ⟨td, htd, tv, htv, tb, htb, rfl⟩ := ht₀
@@ -2142,10 +2142,10 @@ theorem reads_substMany {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
       obtain ⟨td', htd', hrd'⟩ := iht htd (fun y => (hno y).1.1) hΓ₁ hsub hbase ht htSort
       obtain ⟨tv', htv', hrv'⟩ := ihv htv (fun y => (hno y).1.2) hΓ₁ hsub hbase hv hvTy
       obtain ⟨tb', htb', hrb'⟩ := ihb (depth := depth + 1) htb (fun y => (hno y).2) hΓ₁ hsub' hbase' hb hbSub
-      refine ⟨.letE td' tv' tb', by
+      refine ⟨.letE td' tv' tb' nd, by
         change (GenTerm.toTerm? (ty.substMany rs depth)).bind (fun x =>
           (GenTerm.toTerm? (v.substMany rs depth)).bind fun y =>
-          (GenTerm.toTerm? (b.substMany rs (depth + 1))).bind fun z => some (Term.letE x y z)) = _
+          (GenTerm.toTerm? (b.substMany rs (depth + 1))).bind fun z => some (Term.letE x y z nd)) = _
         rw [htd', htv', htb']; rfl,
         .letE hrd' hrv' (by rw [hliftBase]; exact hrb')⟩
   | proj o i s ihs =>
@@ -2192,7 +2192,7 @@ def privLevelsOk (blockLs : List ULevel) : OpenTerm → Prop
   | .const (.priv _) us => us = blockLs
   | .app f a => privLevelsOk blockLs f ∧ privLevelsOk blockLs a
   | .lam d b | .pi d b => privLevelsOk blockLs d ∧ privLevelsOk blockLs b
-  | .letE t v b => privLevelsOk blockLs t ∧ privLevelsOk blockLs v ∧ privLevelsOk blockLs b
+  | .letE t v b _ => privLevelsOk blockLs t ∧ privLevelsOk blockLs v ∧ privLevelsOk blockLs b
   | .proj (.name _) _ s => privLevelsOk blockLs s
   | .proj (.priv _) _ _ => False
 
@@ -2252,7 +2252,7 @@ theorem dexpr_noPriv_of_toClosedDExpr_term :
       Option.some.injEq] at h
     obtain ⟨_, h1, _, h2, rfl⟩ := h
     exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 =>
+  | letE _ _ _ _ ih1 ih2 ih3 =>
     intro d h
     simp only [Term.toOpen, OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure,
       Option.some.injEq] at h
@@ -2414,29 +2414,18 @@ theorem dexpr_privLevelsOk_foldl_app {rawLs : List RawUniv} :
     dexpr_privLevelsOk_foldl_app (f := .app f x) (xs := xs) ⟨hf, hxs x List.mem_cons_self⟩
       (fun y hy => hxs y (List.mem_cons_of_mem _ hy))
 
-theorem replaceBodyAt_privLevelsOk
+theorem positive_privLevelsOk
     {containers : SessionHead → Option (ContainerAt SessionHead Name)}
     {primary : List SessionHead} {litSupport : Leap.SessionTheory.LiteralKind → SessionHead → Prop}
     {np : Nat} {lsB : List RawUniv}
     (hcont : ∀ hd ci, containers hd = some ci →
       ∀ j : Fin ci.siblingCtors.length, ∀ ct ∈ ci.siblingCtors[j], dexprNoPriv ct)
     {cb : Nat} {e e' : DExpr SessionHead} {σ τ : Leap.SessionTheory.RunState SessionHead Name}
-    (h : Leap.SessionTheory.ReplaceBodyAt containers primary SessionHead.priv litSupport np lsB cb e σ e' τ)
+    (h : Leap.SessionTheory.Nested.Positive containers primary SessionHead.priv litSupport np lsB cb e σ e' τ)
     (he : dexprNoPriv e) (hσq : ∀ item ∈ σ.2, ∀ ct ∈ item, dexprNoPriv ct) :
     dexprPrivLevelsOk lsB e' ∧ (∀ item ∈ τ.2, ∀ ct ∈ item, dexprNoPriv ct) := by
   induction h with
-  | @existing cb e hd ls args ci absDs σ hhit _ a _ =>
-    have hsp : e.spine = (.const hd ls, args) := hhit.1
-    have hargs : ∀ x ∈ args, dexprNoPriv x := by
-      have := (dexpr_noPriv_spine he).2; rwa [hsp] at this
-    refine ⟨?_, hσq⟩
-    unfold Leap.SessionTheory.privApp
-    apply dexpr_privLevelsOk_foldl_app (show dexprPrivLevelsOk lsB (DExpr.const (.priv a.val) lsB) from rfl)
-    intro x hx
-    rcases List.mem_append.mp hx with h1 | h2
-    · obtain ⟨j, rfl⟩ := List.mem_ofFn.mp h1; trivial
-    · exact dexprNoPriv_privLevelsOk (hargs x (List.mem_of_mem_drop h2))
-  | @allocate cb e hd ls args ci absDs σ entries hhit habs _ hsib _ =>
+  | @hit cb e hd ls args ci absDs σ i τ hhit habs delta _ =>
     have hsp : e.spine = (.const hd ls, args) := hhit.1
     have hargs : ∀ x ∈ args, dexprNoPriv x := by
       have := (dexpr_noPriv_spine he).2; rwa [hsp] at this
@@ -2453,7 +2442,9 @@ theorem replaceBodyAt_privLevelsOk
       rcases List.mem_append.mp hx with h1 | h2
       · obtain ⟨j, rfl⟩ := List.mem_ofFn.mp h1; trivial
       · exact dexprNoPriv_privLevelsOk (hargs x (List.mem_of_mem_drop h2))
-    · intro item hitem ct hct
+    · rcases delta with ⟨rfl, _⟩ | ⟨entries, hsib, _, rfl⟩
+      · exact hσq
+      intro item hitem ct hct
       rcases List.mem_append.mp hitem with h1 | h2
       · exact hσq item h1 ct hct
       · obtain ⟨ent, hent, rfl⟩ := List.mem_map.mp h2
@@ -2471,7 +2462,7 @@ theorem replaceBodyAt_privLevelsOk
         rw [hEq]
         exact dexpr_noPriv_instTerms habsNoPriv
           (dexpr_noPriv_copyLevels hcopy (dexpr_noPriv_peelPis hpeel hsrcNoPriv))
-  | app _ _ _ ih1 ih2 =>
+  | app _ _ ih1 ih2 =>
     have ⟨hf, hσ1⟩ := ih1 he.1 hσq
     have ⟨ha, hσ2⟩ := ih2 he.2 hσ1
     exact ⟨⟨hf, ha⟩, hσ2⟩
@@ -2494,37 +2485,37 @@ theorem replaceBodyAt_privLevelsOk
     | priv _ => exact False.elim he
   | leaf _ => exact ⟨dexprNoPriv_privLevelsOk he, hσq⟩
 
-theorem replaceCtorsAt_privLevelsOk
+theorem positiveCtors_privLevelsOk
     {containers : SessionHead → Option (ContainerAt SessionHead Name)}
     {primary : List SessionHead} {litSupport : Leap.SessionTheory.LiteralKind → SessionHead → Prop}
     {np : Nat} {lsB : List RawUniv}
     (hcont : ∀ hd ci, containers hd = some ci →
       ∀ j : Fin ci.siblingCtors.length, ∀ ct ∈ ci.siblingCtors[j], dexprNoPriv ct)
     {cs cs' : List (DExpr SessionHead)} {σ τ : Leap.SessionTheory.RunState SessionHead Name}
-    (h : Leap.SessionTheory.ReplaceCtorsAt containers primary SessionHead.priv litSupport np lsB cs σ cs' τ)
+    (h : Leap.SessionTheory.Nested.PositiveCtors containers primary SessionHead.priv litSupport np lsB cs σ cs' τ)
     (hcs : ∀ c ∈ cs, dexprNoPriv c) (hσq : ∀ item ∈ σ.2, ∀ ct ∈ item, dexprNoPriv ct) :
     (∀ c ∈ cs', dexprPrivLevelsOk lsB c) ∧ (∀ item ∈ τ.2, ∀ ct ∈ item, dexprNoPriv ct) := by
   induction h with
   | nil => exact ⟨(fun _ hc => nomatch hc), hσq⟩
   | cons h1 _ ih =>
-    have ⟨hc', hσ1⟩ := replaceBodyAt_privLevelsOk hcont h1 (hcs _ List.mem_cons_self) hσq
+    have ⟨hc', hσ1⟩ := positive_privLevelsOk hcont h1 (hcs _ List.mem_cons_self) hσq
     have ⟨hcs', hσ2⟩ := ih (fun c hc => hcs c (List.mem_cons_of_mem _ hc)) hσ1
     exact ⟨fun c hc => by rcases List.mem_cons.mp hc with rfl | hr; exact hc'; exact hcs' c hr, hσ2⟩
 
-theorem replaceQueueAt_privLevelsOk
+theorem positiveQueue_privLevelsOk
     {containers : SessionHead → Option (ContainerAt SessionHead Name)}
     {primary : List SessionHead} {litSupport : Leap.SessionTheory.LiteralKind → SessionHead → Prop}
     {np : Nat} {lsB : List RawUniv}
     (hcont : ∀ hd ci, containers hd = some ci →
       ∀ j : Fin ci.siblingCtors.length, ∀ ct ∈ ci.siblingCtors[j], dexprNoPriv ct)
     {reg₀ regF : Registry} {q outss : List (List (DExpr SessionHead))}
-    (h : Leap.SessionTheory.ReplaceQueueAt containers primary SessionHead.priv litSupport np lsB reg₀ q outss regF)
+    (h : Leap.SessionTheory.Nested.PositiveQueue containers primary SessionHead.priv litSupport np lsB reg₀ q outss regF)
     (hq : ∀ item ∈ q, ∀ ct ∈ item, dexprNoPriv ct) :
     ∀ outs ∈ outss, ∀ ct ∈ outs, dexprPrivLevelsOk lsB ct := by
   induction h with
   | done => intro _ ho; cases ho
   | step hct _ ih =>
-    have ⟨houts, hq1⟩ := replaceCtorsAt_privLevelsOk hcont hct
+    have ⟨houts, hq1⟩ := positiveCtors_privLevelsOk hcont hct
       (hq _ List.mem_cons_self) (fun item hi => hq item (List.mem_cons_of_mem _ hi))
     have hrest := ih hq1
     intro outs ho
@@ -2568,7 +2559,7 @@ theorem openTerm_privLevelsOk_of_toClosedDExpr {ls : List Name} :
     simp only [OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨_, h1, _, h2, rfl⟩ := h
     exact ⟨ih1 h1 hd.1, ih2 h2 hd.2⟩
-  | letE _ _ _ ih1 ih2 ih3 =>
+  | letE _ _ _ _ ih1 ih2 ih3 =>
     intro d h hd
     simp only [OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨_, h1, _, h2, _, h3, rfl⟩ := h
@@ -2587,7 +2578,7 @@ theorem openTerm_privLevelsOk_term {ls : List ULevel} : ∀ (t : Term), privLeve
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => trivial
   | .app f a => ⟨openTerm_privLevelsOk_term f, openTerm_privLevelsOk_term a⟩
   | .lam d b | .pi d b => ⟨openTerm_privLevelsOk_term d, openTerm_privLevelsOk_term b⟩
-  | .letE t v b => ⟨openTerm_privLevelsOk_term t, openTerm_privLevelsOk_term v, openTerm_privLevelsOk_term b⟩
+  | .letE t v b _ => ⟨openTerm_privLevelsOk_term t, openTerm_privLevelsOk_term v, openTerm_privLevelsOk_term b⟩
   | .proj _ _ s => openTerm_privLevelsOk_term s
 
 theorem openTerm_privLevelsOk_abstractAt_iff {ls : List ULevel} {x : Nat} :
@@ -2601,7 +2592,7 @@ theorem openTerm_privLevelsOk_abstractAt_iff {ls : List ULevel} {x : Nat} :
   | app _ _ ih1 ih2 => exact and_congr ih1 ih2
   | lam _ _ ih1 ih2 => exact and_congr ih1 ih2
   | pi _ _ ih1 ih2 => exact and_congr ih1 ih2
-  | letE _ _ _ ih1 ih2 ih3 => exact and_congr ih1 (and_congr ih2 ih3)
+  | letE _ _ _ _ ih1 ih2 ih3 => exact and_congr ih1 (and_congr ih2 ih3)
   | proj o _ _ ih => cases o <;> first | exact Iff.rfl | exact ih
 
 theorem openTerm_privLevelsOk_abstractRev_iff {ls : List ULevel} {xs : List Nat} :
@@ -2639,7 +2630,7 @@ theorem openTerm_privLevelsOk_mapVars_subst {ls : List ULevel} {onB onF : Nat �
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+  | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
   | proj o _ _ ih => cases o <;> (intro h; first | exact False.elim h | exact ih h)
 
 theorem openTerm_privLevelsOk_shift {ls : List ULevel} {n : Nat} {t : OpenTerm}
@@ -2671,7 +2662,7 @@ theorem openTerm_privLevelsOk_spine_iff {ls : List ULevel} :
     · rintro ⟨⟨hf, hfs⟩, ha⟩; exact ⟨hf, fun x hx => by rcases hx with h | rfl; exact hfs x h; exact ha⟩
     · rintro ⟨hf, hxs⟩; exact ⟨⟨hf, fun x hx => hxs x (Or.inl hx)⟩, hxs a (Or.inr rfl)⟩
   | .bound _ | .free _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _
-  | .letE _ _ _ | .proj _ _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => by simp [OpenTermH.spine]
+  | .letE _ _ _ _ | .proj _ _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => by simp [OpenTermH.spine]
 
 theorem openTerm_privLevelsOk_apps {ls : List ULevel} {f : OpenTerm} {xs : List OpenTerm}
     (hf : privLevelsOk ls f) (hxs : ∀ x ∈ xs, privLevelsOk ls x) : privLevelsOk ls (f.apps xs) := by
@@ -2687,7 +2678,7 @@ theorem openTerm_privLevelsOk_substLevels {ls : List ULevel} {ps : List Name} {u
   | app _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
   | lam _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
   | pi _ _ ih1 ih2 => exact ⟨ih1, ih2⟩
-  | letE _ _ _ ih1 ih2 ih3 => exact ⟨ih1, ih2, ih3⟩
+  | letE _ _ _ _ ih1 ih2 ih3 => exact ⟨ih1, ih2, ih3⟩
   | proj _ _ _ ih => exact ih
 
 theorem openTerm_noPriv_of_lvlMapEq {ls : List ULevel} :
@@ -2717,7 +2708,7 @@ theorem openTerm_noPriv_of_lvlMapEq {ls : List ULevel} :
 
 theorem openTerm_privLevelsOk_exposeStep {rows₀ : List Row} {ls : List ULevel} {x y : OpenTerm}
     (h : ExposeStepT rows₀ x y) (hx : privLevelsOk ls x) : privLevelsOk ls y := by
-  rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+  rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, _, rest, hsp, rfl⟩ |
     ⟨n, us, rest, r, v, hdef, V', hsp, _, _, _, _, _, _, hlvl, rfl⟩
   · have ⟨hlam, hargs⟩ := openTerm_privLevelsOk_spine_iff.mp hx
     rw [hsp] at hlam hargs
@@ -2832,7 +2823,7 @@ theorem syn_ctor_privLevelsOk {rows₀ : List Row} {b : BlockDecl} {syn : BlockS
         simp only [Option.bind_eq_some_iff] at hfk
         obtain ⟨d0, hd0, hpeel0⟩ := hfk
         exact dexpr_noPriv_peelPis hpeel0 (dexpr_noPriv_of_toClosedDExpr_term hd0)
-      have houtOk := replaceQueueAt_privLevelsOk hcont hqueue hseedsNoPriv
+      have houtOk := positiveQueue_privLevelsOk hcont hqueue.project hseedsNoPriv
       have hbodyDOk : dexprPrivLevelsOk (syn.universes.map RawUniv.param) bodyD := by
         cases hj : syn.outss[j.val]? with
         | none => rw [hj] at hout; cases hout
@@ -2927,7 +2918,7 @@ theorem freeIn_mem_of_reads_localMapT {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet 
       rcases hy with h1 | h2
       · exact ihA hA y h1
       · exact ihB (d := d + 1) hB y h2
-  | letE A V B ihA ihV ihB =>
+  | letE A V B _ ihA ihV ihB =>
     intro e hrd y hy
     simp only [OpenTermH.freeIn, Bool.or_eq_true] at hy
     have hlift : liftFree (fun z => (localMapT xs n z).map (Fin.castAdd d)) =
@@ -2958,13 +2949,13 @@ theorem openTerm_of_abstractRev_toGen {xs : List Nat} {gTerm : GenTerm} {oTerm :
     intro ys; induction ys with
     | nil => intro _ _ _; rfl
     | cons _ _ ih => intro d f a; simp [OpenTermH.abstractRev, ih]; rfl
-  have hlet : ∀ (ys : List Nat) (d : Nat) (A V B : GenTerm),
-      (OpenTermH.letE A V B).abstractRev ys d =
-        .letE (A.abstractRev ys d) (V.abstractRev ys d) (B.abstractRev ys (d + 1)) := by
+  have hlet : ∀ (ys : List Nat) (d : Nat) (A V B : GenTerm) (nd : Bool),
+      (OpenTermH.letE A V B nd).abstractRev ys d =
+        .letE (A.abstractRev ys d) (V.abstractRev ys d) (B.abstractRev ys (d + 1)) nd := by
     intro ys; induction ys with
-    | nil => intro _ _ _ _; rfl
+    | nil => intro _ _ _ _ _; rfl
     | cons _ _ ih =>
-      intro d A V B
+      intro d A V B nd
       simp only [OpenTermH.abstractRev, ih, OpenTermH.abstractAt, OpenTermH.mapVars]
       congr 1; exact congrArg (OpenTermH.mapVars _ _ · _) (by omega)
   have hpr : ∀ (ys : List Nat) (d : Nat) (o : GenHead) (k : Nat) (s : GenTerm),
@@ -3005,12 +2996,12 @@ theorem openTerm_of_abstractRev_toGen {xs : List Nat} {gTerm : GenTerm} {oTerm :
       cases o' <;> simp only [OpenTerm.toGen, OpenTermH.mapHead, OpenTermH.pi.injEq, reduceCtorEq] at h
       obtain ⟨oA, rfl⟩ := ihA h.1; obtain ⟨oB, rfl⟩ := ihB h.2
       exact ⟨.pi oA oB, rfl⟩
-    | letE A V B ihA ihV ihB =>
+    | letE A V B nd ihA ihV ihB =>
       intro o' h
       rw [hlet] at h
       cases o' <;> simp only [OpenTerm.toGen, OpenTermH.mapHead, OpenTermH.letE.injEq, reduceCtorEq] at h
-      obtain ⟨oA, rfl⟩ := ihA h.1; obtain ⟨oV, rfl⟩ := ihV h.2.1; obtain ⟨oB, rfl⟩ := ihB h.2.2
-      exact ⟨.letE oA oV oB, rfl⟩
+      obtain ⟨oA, rfl⟩ := ihA h.1; obtain ⟨oV, rfl⟩ := ihV h.2.1; obtain ⟨oB, rfl⟩ := ihB h.2.2.1
+      exact ⟨.letE oA oV oB nd, rfl⟩
     | proj o k s ihs =>
       intro o' h
       rw [hpr] at h
@@ -3092,7 +3083,7 @@ theorem openTerm_toGen_freeIn (e : OpenTerm) (z : Nat) :
   | app _ _ ih1 ih2 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2]
   | lam _ _ ih1 ih2 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2]
   | pi _ _ ih1 ih2 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2]
-  | letE _ _ _ ih1 ih2 ih3 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2, ih3]
+  | letE _ _ _ _ ih1 ih2 ih3 => simp only [OpenTermH.mapHead, OpenTermH.freeIn, ih1, ih2, ih3]
   | proj _ _ _ ih => exact ih
 
 /-- Free variables of a `bindRaw` telescope lie in the prefix when each binder domain and the body
@@ -3852,8 +3843,8 @@ theorem OpenTermH.shiftAt_zero_add {Hd : Type} :
   | app _ _ ih1 ih2 => exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam _ _ ih1 ih2 => exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
   | pi _ _ ih1 ih2 => exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
-  | letE t v b ih1 ih2 ih3 =>
-    change OpenTermH.letE (t.shiftAt 0 d) (v.shiftAt 0 d) (b.shiftAt 0 (d + 1)) = _
+  | letE t v b nd ih1 ih2 ih3 =>
+    change OpenTermH.letE (t.shiftAt 0 d) (v.shiftAt 0 d) (b.shiftAt 0 (d + 1)) nd = _
     rw [ih1 d, ih2 d, ih3 (d + 1)]
   | proj _ _ _ ih => exact congrArg (OpenTermH.proj _ _) (ih d)
 
@@ -3866,7 +3857,7 @@ def Term.shiftAt (n d : Nat) : Term → Term
   | .app f a => .app (f.shiftAt n d) (a.shiftAt n d)
   | .lam t b => .lam (t.shiftAt n d) (b.shiftAt n (d + 1))
   | .pi t b => .pi (t.shiftAt n d) (b.shiftAt n (d + 1))
-  | .letE t v b => .letE (t.shiftAt n d) (v.shiftAt n d) (b.shiftAt n (d + 1))
+  | .letE t v b nd => .letE (t.shiftAt n d) (v.shiftAt n d) (b.shiftAt n (d + 1)) nd
   | .proj o i s => .proj o i (s.shiftAt n d)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -3901,10 +3892,10 @@ theorem GenTerm.toTerm?_shiftAt {n : Nat} :
     rw [toTerm?_shiftAt (g := t), toTerm?_shiftAt (g := b)]
     simp only [GenTerm.toTerm?, Bind.bind, pure]
     cases GenTerm.toTerm? t <;> cases GenTerm.toTerm? b <;> rfl
-  | .letE t v b, d => by
+  | .letE t v b nd, d => by
     change (GenTerm.toTerm? (t.shiftAt n d)).bind (fun tt =>
       (GenTerm.toTerm? (v.shiftAt n d)).bind fun tv =>
-      (GenTerm.toTerm? (b.shiftAt n (d + 1))).bind fun tb => some (Term.letE tt tv tb)) = _
+      (GenTerm.toTerm? (b.shiftAt n (d + 1))).bind fun tb => some (Term.letE tt tv tb nd)) = _
     rw [toTerm?_shiftAt (g := t), toTerm?_shiftAt (g := v), toTerm?_shiftAt (g := b)]
     simp only [GenTerm.toTerm?, Bind.bind, pure]
     cases GenTerm.toTerm? t <;> cases GenTerm.toTerm? v <;> cases GenTerm.toTerm? b <;> rfl
@@ -3939,13 +3930,13 @@ theorem OpenTermH.shiftAt_substMany_cancel {Hd : Type} {vs : List (OpenTermH Hd)
     have h2 := ih2 (c := c + 1)
     rw [show d + (c + 1) = (d + c) + 1 by omega] at h2
     exact congrArg₂ OpenTermH.pi (ih1 (c := c)) h2
-  | letE t v b ih1 ih2 ih3 =>
+  | letE t v b nd ih1 ih2 ih3 =>
     have h3 := ih3 (c := c + 1)
     rw [show d + (c + 1) = (d + c) + 1 by omega] at h3
     change OpenTermH.letE
       ((t.shiftAt (d + vs.length) c).substMany vs (d + c))
       ((v.shiftAt (d + vs.length) c).substMany vs (d + c))
-      ((b.shiftAt (d + vs.length) (c + 1)).substMany vs (d + c + 1)) = _
+      ((b.shiftAt (d + vs.length) (c + 1)).substMany vs (d + c + 1)) nd = _
     rw [ih1 (c := c), ih2 (c := c), h3]; rfl
   | proj _ _ _ ih => exact congrArg (OpenTermH.proj _ _) (ih (c := c))
 
@@ -3993,10 +3984,10 @@ theorem OpenTermH.substMany_cons_general {Hd : Type} (v : OpenTermH Hd) (vs : Li
     have h2 := ih2 (d + 1)
     rw [show d + 1 + vs.length = d + vs.length + 1 by omega] at h2
     exact congrArg₂ OpenTermH.pi (ih1 d) h2
-  | letE ty val body ih1 ih2 ih3 =>
+  | letE ty val body nd ih1 ih2 ih3 =>
     have h3 := ih3 (d + 1)
     rw [show d + 1 + vs.length = d + vs.length + 1 by omega] at h3
-    change OpenTermH.letE (ty.substMany (v :: vs) d) (val.substMany (v :: vs) d) (body.substMany (v :: vs) (d + 1)) = _
+    change OpenTermH.letE (ty.substMany (v :: vs) d) (val.substMany (v :: vs) d) (body.substMany (v :: vs) (d + 1)) nd = _
     rw [ih1 d, ih2 d, h3]; rfl
   | proj _ _ _ ih => exact congrArg (OpenTermH.proj _ _) (ih d)
 
@@ -4171,7 +4162,7 @@ theorem reads_shift {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
       refine .pi (iht hΓ₁ hsub ht htSort) ?_
       rw [hlift2]
       exact ihb (d := d + 1) (Ξ₁ := Ξ₁.snocVar t') (hΓ₁.snoc ⟨uD, htSort⟩) hsub' hb hbSort
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro depth d m₁ m₂ Ξ₁ Ξ₂ τ e T hΓ₁ hsub hrd hty
     cases hrd with
     | letE ht hv hb =>
@@ -4408,7 +4399,7 @@ theorem reads_substMany_open {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
           (GenTerm.toTerm? (b.substMany rs (depth + 1))).bind fun y => some (Term.pi x y)) = _
         rw [htd', htb']; rfl,
         .pi hrd' (by rw [hliftBase]; exact hrb')⟩
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b nd iht ihv ihb =>
     intro t₀ depth m₁ m₂ Ξ₁ Ξ₂ τ τ_base e T ht₀ hno hΓ₁ hsub hbase hrd hty
     simp only [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at ht₀
     obtain ⟨td, htd, tv, htv, tb, htb, rfl⟩ := ht₀
@@ -4435,10 +4426,10 @@ theorem reads_substMany_open {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
       obtain ⟨td', htd', hrd'⟩ := iht htd (fun y => (hno y).1.1) hΓ₁ hsub hbase ht htSort
       obtain ⟨tv', htv', hrv'⟩ := ihv htv (fun y => (hno y).1.2) hΓ₁ hsub hbase hv hvTy
       obtain ⟨tb', htb', hrb'⟩ := ihb (depth := depth + 1) htb (fun y => (hno y).2) hΓ₁ hsub' hbase' hb hbSub
-      refine ⟨.letE td' tv' tb', by
+      refine ⟨.letE td' tv' tb' nd, by
         change (GenTerm.toTerm? (ty.substMany rs depth)).bind (fun x =>
           (GenTerm.toTerm? (v.substMany rs depth)).bind fun y =>
-          (GenTerm.toTerm? (b.substMany rs (depth + 1))).bind fun z => some (Term.letE x y z)) = _
+          (GenTerm.toTerm? (b.substMany rs (depth + 1))).bind fun z => some (Term.letE x y z nd)) = _
         rw [htd', htv', htb']; rfl,
         .letE hrd' hrv' (by rw [hliftBase]; exact hrb')⟩
   | proj o i s ihs =>
@@ -4477,7 +4468,7 @@ theorem reads_substMany_open {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
 def OpenTermH.treeSize {Hd : Type} : OpenTermH Hd → Nat
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => 1
   | .app f a | .lam f a | .pi f a => f.treeSize + a.treeSize + 1
-  | .letE t v b => t.treeSize + v.treeSize + b.treeSize + 1
+  | .letE t v b _ => t.treeSize + v.treeSize + b.treeSize + 1
   | .proj _ _ s => s.treeSize + 1
 
 theorem OpenTermH.treeSize_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
@@ -4486,7 +4477,7 @@ theorem OpenTermH.treeSize_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
   | .app a b => by simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f a, treeSize_mapHead f b]
   | .lam a b => by simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f a, treeSize_mapHead f b]
   | .pi a b => by simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f a, treeSize_mapHead f b]
-  | .letE a b c => by
+  | .letE a b c _ => by
     simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f a, treeSize_mapHead f b, treeSize_mapHead f c]
   | .proj _ _ s => by simp only [OpenTermH.mapHead, OpenTermH.treeSize, treeSize_mapHead f s]
 
@@ -4498,7 +4489,7 @@ theorem OpenTermH.treeSize_spine_lt {Hd : Type} :
     · have := treeSize_spine_lt f x h; simp only [OpenTermH.treeSize]; omega
     · simp only [OpenTermH.treeSize]; omega
   | .bound _, _, hx | .free _, _, hx | .sort _, _, hx | .const _ _, _, hx | .lam _ _, _, hx
-  | .pi _ _, _, hx | .letE _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx | .byteArrayLit _, _, hx => by
+  | .pi _ _, _, hx | .letE _ _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx | .byteArrayLit _, _, hx => by
     simp [OpenTermH.spine] at hx
 
 theorem OpenTermH.treeSize_mapVars_var {Hd : Type}
@@ -4517,7 +4508,7 @@ theorem OpenTermH.treeSize_mapVars_var {Hd : Type}
   | d, .pi a b => by
     simp only [OpenTermH.mapVars, OpenTermH.treeSize, treeSize_mapVars_var hf hg d a,
       treeSize_mapVars_var hf hg (d + 1) b]
-  | d, .letE a b c => by
+  | d, .letE a b c _ => by
     simp only [OpenTermH.mapVars, OpenTermH.treeSize, treeSize_mapVars_var hf hg d a,
       treeSize_mapVars_var hf hg d b, treeSize_mapVars_var hf hg (d + 1) c]
   | d, .proj _ _ s => by
@@ -4537,7 +4528,7 @@ def genTermNoPriv : GenTerm → Prop
   | .const (.name _) _ => True
   | .const (.privFam _) _ | .const (.privCtor _ _) _ | .const (.privRec _) _ => False
   | .app f a | .lam f a | .pi f a => genTermNoPriv f ∧ genTermNoPriv a
-  | .letE t v b => genTermNoPriv t ∧ genTermNoPriv v ∧ genTermNoPriv b
+  | .letE t v b _ => genTermNoPriv t ∧ genTermNoPriv v ∧ genTermNoPriv b
   | .proj (.name _) _ s => genTermNoPriv s
   | .proj (.privFam _) _ _ | .proj (.privCtor _ _) _ _ | .proj (.privRec _) _ _ => False
 
@@ -4559,7 +4550,7 @@ theorem genTermNoPriv_iff_toTerm?_isSome :
     simp only [genTermNoPriv, GenTerm.toTerm?, Bind.bind, pure]
     rw [genTermNoPriv_iff_toTerm?_isSome (g := t), genTermNoPriv_iff_toTerm?_isSome (g := b)]
     cases GenTerm.toTerm? t <;> cases GenTerm.toTerm? b <;> simp
-  | .letE t v b => by
+  | .letE t v b _ => by
     simp only [genTermNoPriv, GenTerm.toTerm?, Bind.bind, pure]
     rw [genTermNoPriv_iff_toTerm?_isSome (g := t), genTermNoPriv_iff_toTerm?_isSome (g := v),
       genTermNoPriv_iff_toTerm?_isSome (g := b)]
@@ -4628,11 +4619,11 @@ theorem restoreExprT_pi (P : List (OpenBinderH GenHead)) (template : GenHead →
   rw [restoreExprT]; rfl
 
 theorem restoreExprT_letE (P : List (OpenBinderH GenHead)) (template : GenHead → Option GenTerm)
-    (recName : GenHead → Option GenHead) (A v b : GenTerm) :
-    restoreExprT P template recName (.letE A v b) =
+    (recName : GenHead → Option GenHead) (A v b : GenTerm) (nd : Bool) :
+    restoreExprT P template recName (.letE A v b nd) =
       (restoreExprT P template recName A).bind fun A' =>
         (restoreExprT P template recName v).bind fun v' =>
-          (restoreExprT P template recName b).map (.letE A' v') := by
+          (restoreExprT P template recName b).map (fun b' => .letE A' v' b' nd) := by
   rw [restoreExprT]; rfl
 
 theorem restoreExprT_proj (P : List (OpenBinderH GenHead)) (template : GenHead → Option GenTerm)
@@ -4692,7 +4683,7 @@ theorem restoreExprT_const_spine (P : List (OpenBinderH GenHead))
     · dsimp only [OpenTermH.spine]
       cases recName n' <;> cases template n' <;> rfl
     all_goals (intros; contradiction)
-  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+  | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     simp [OpenTermH.spine] at hs
 
 theorem restoreExprT_app_nonconst (P : List (OpenBinderH GenHead))
@@ -4789,7 +4780,7 @@ theorem restoreExprT_eq_of_noPriv (P : List (OpenBinderH GenHead))
     intro ⟨ht, hb⟩; rw [restoreExprT_lam, iht ht, ihb hb]; rfl
   | pi t b iht ihb =>
     intro ⟨ht, hb⟩; rw [restoreExprT_pi, iht ht, ihb hb]; rfl
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     intro ⟨ht, hv, hb⟩; rw [restoreExprT_letE, iht ht, ihv hv, ihb hb]; rfl
   | proj hd i s ihs =>
     intro hnp
@@ -4823,13 +4814,13 @@ theorem OpenTermH.shiftAt_abstractAt {Hd : Type} (x n : Nat) :
     have h2 := ih2 (c + 1)
     rw [show d + n + (c + 1) = (d + n + c) + 1 by omega, show d + (c + 1) = (d + c) + 1 by omega] at h2
     exact congrArg₂ OpenTermH.pi (ih1 c) h2
-  | letE ty val body ih1 ih2 ih3 =>
+  | letE ty val body nd ih1 ih2 ih3 =>
     have h3 := ih3 (c + 1)
     rw [show d + n + (c + 1) = (d + n + c) + 1 by omega, show d + (c + 1) = (d + c) + 1 by omega] at h3
     change OpenTermH.letE
       ((ty.shiftAt n c).abstractAt x (d + n + c))
       ((val.shiftAt n c).abstractAt x (d + n + c))
-      ((body.shiftAt n (c + 1)).abstractAt x (d + n + c + 1)) = _
+      ((body.shiftAt n (c + 1)).abstractAt x (d + n + c + 1)) nd = _
     rw [ih1 c, ih2 c, h3]; rfl
   | proj _ _ _ ih => exact congrArg (OpenTermH.proj _ _) (ih c)
 
@@ -4873,7 +4864,7 @@ theorem OpenTermH.substMany_abstractAt {Hd : Type} (x : Nat) (vs : List (OpenTer
       (fun y => (hno y).2)
     rw [show d + (d' + 1) = (d + d') + 1 by omega] at h2'
     exact congrArg₂ OpenTermH.pi (ih1 h1 (fun y => (hno y).1)) h2'
-  | letE ty val body ih1 ih2 ih3 =>
+  | letE ty val body nd ih1 ih2 ih3 =>
     intro ⟨h1, h2, h3⟩ hno
     simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hno
     have h3' := ih3 (d' := d' + 1) (by simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using h3)
@@ -4882,7 +4873,7 @@ theorem OpenTermH.substMany_abstractAt {Hd : Type} (x : Nat) (vs : List (OpenTer
     change OpenTermH.letE
       ((ty.substMany vs d').abstractAt x (d + d'))
       ((val.substMany vs d').abstractAt x (d + d'))
-      ((body.substMany vs (d' + 1)).abstractAt x (d + d' + 1)) = _
+      ((body.substMany vs (d' + 1)).abstractAt x (d + d' + 1)) nd = _
     rw [ih1 h1 (fun y => (hno y).1.1), ih2 h2 (fun y => (hno y).1.2), h3']; rfl
   | proj _ _ _ ih =>
     intro h1 hno
@@ -4996,7 +4987,7 @@ theorem restoreExprT_abstractAt (P : List (OpenBinderH GenHead))
               ihLt a (by simp [OpenTermH.treeSize]) d]
             cases restoreExprT P template recName f <;> cases restoreExprT P template recName a <;> rfl
           | const _ _ => rfl
-          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
             simp [OpenTermH.spine] at hhd
     · cases e with
       | bound i =>
@@ -5029,7 +5020,7 @@ theorem restoreExprT_abstractAt (P : List (OpenBinderH GenHead))
           | free y =>
             rw [hfs] at hf; simp only [OpenTermH.abstractAt, OpenTermH.mapVars] at hf
             split at hf <;> cases hf
-          | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+          | bound _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
             rw [hfs] at hf; simp [OpenTermH.abstractAt, OpenTermH.mapVars] at hf
         change restoreExprT P template recName (.app (f.abstractAt x d) (a.abstractAt x d)) = _
         rw [restoreExprT_app_nonconst P template recName hnc2,
@@ -5049,8 +5040,8 @@ theorem restoreExprT_abstractAt (P : List (OpenBinderH GenHead))
           ihLt t (by simp [OpenTermH.treeSize]) d,
           ihLt b (by simp [OpenTermH.treeSize]) (d + 1)]
         cases restoreExprT P template recName t <;> cases restoreExprT P template recName b <;> rfl
-      | letE t v b =>
-        change restoreExprT P template recName (.letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1))) = _
+      | letE t v b nd =>
+        change restoreExprT P template recName (.letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1)) nd) = _
         rw [restoreExprT_letE, restoreExprT_letE,
           ihLt t (by simp [OpenTermH.treeSize]; omega) d,
           ihLt v (by simp [OpenTermH.treeSize]; omega) d,
@@ -5149,7 +5140,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
       change OpenTermH.ClosedAt _ (b.shiftAt n (c + 1))
       have h2' := ih2 (n := n) (d := d) (c := c + 1) (by simpa [Nat.add_assoc] using h2)
       simpa [Nat.add_assoc] using h2'
-    | letE _ _ b ih1 ih2 ih3 =>
+    | letE _ _ b _ ih1 ih2 ih3 =>
       intro n d c ⟨h1, h2, h3⟩
       refine ⟨ih1 h1, ih2 h2, ?_⟩
       change OpenTermH.ClosedAt _ (b.shiftAt n (c + 1))
@@ -5185,7 +5176,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
       change OpenTermH.ClosedAt _ (b.substMany vs (d' + 1))
       have h2' := ih2 (d := d) (d' := d' + 1) (by simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using h2) hvs
       simpa [Nat.add_assoc] using h2'
-    | letE _ _ b ih1 ih2 ih3 =>
+    | letE _ _ b _ ih1 ih2 ih3 =>
       intro vs d d' ⟨h1, h2, h3⟩ hvs
       refine ⟨ih1 h1 hvs, ih2 h2 hvs, ?_⟩
       change OpenTermH.ClosedAt _ (b.substMany vs (d' + 1))
@@ -5258,7 +5249,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
             exact ⟨ihLt (by simp [OpenTermH.treeSize]) hf' hcl.1,
               ihLt (by simp [OpenTermH.treeSize]) ha' hcl.2⟩
           | const _ _ => cases hrest; trivial
-          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+          | bound _ | free _ | sort _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
             simp [OpenTermH.spine] at hhd
     · cases e with
       | bound _ => rw [restoreExprT_bound] at hrest; cases hrest; exact hcl
@@ -5288,7 +5279,7 @@ theorem restoreExprT_closedAt (P : List (OpenBinderH GenHead))
         obtain ⟨t', ht', b', hb', rfl⟩ := hrest
         exact ⟨ihLt (by simp [OpenTermH.treeSize]) ht' hcl.1,
           ihLt (by simp [OpenTermH.treeSize]) hb' hcl.2⟩
-      | letE t v b =>
+      | letE t v b _ =>
         rw [restoreExprT_letE] at hrest
         simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hrest
         obtain ⟨t', ht', v', hv', b', hb', rfl⟩ := hrest
@@ -5326,19 +5317,12 @@ theorem closedAt_of_close {priv : Nat → Name} :
   | app _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | pi _ _ ih1 ih2 => intro _ ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 => intro _ ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+  | letE _ _ _ _ ih1 ih2 ih3 => intro _ ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
   | proj _ _ _ ih => intro _ h; exact ih h
 
-theorem ofDExpr_freeIn_false :
-    ∀ (d : DExpr SessionHead) (y : Nat), (OpenTerm.ofDExpr d).freeIn y = false
-  | .bound _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
-  | .app f a, y => by simp [OpenTerm.ofDExpr, OpenTermH.freeIn, ofDExpr_freeIn_false f y, ofDExpr_freeIn_false a y]
-  | .lam t b, y => by simp [OpenTerm.ofDExpr, OpenTermH.freeIn, ofDExpr_freeIn_false t y, ofDExpr_freeIn_false b y]
-  | .pi t b, y => by simp [OpenTerm.ofDExpr, OpenTermH.freeIn, ofDExpr_freeIn_false t y, ofDExpr_freeIn_false b y]
-  | .letE t v b, y => by
-    simp [OpenTerm.ofDExpr, OpenTermH.freeIn, ofDExpr_freeIn_false t y, ofDExpr_freeIn_false v y,
-      ofDExpr_freeIn_false b y]
-  | .proj _ _ s, y => ofDExpr_freeIn_false s y
+private theorem ofKeyTree_freeIn_false (t : Leap.SessionTheory.Nested.Tree SessionHead) (y : Nat) :
+    (OpenTerm.ofKeyTree t).freeIn y = false := by
+  induction t <;> simp_all only [OpenTerm.ofKeyTree, OpenTermH.freeIn, Bool.or_false]
 
 theorem openTerm_noPriv_of_reads_none {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
     {pre : punitEnv.as ⟶ E.as} {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup}
@@ -5378,13 +5362,13 @@ theorem openTerm_noPriv_of_reads_none {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet 
       change (GenTerm.toTerm? (OpenTerm.toGen t)).bind (fun x =>
         (GenTerm.toTerm? (OpenTerm.toGen b)).bind fun y => some (Term.pi x y)) = _
       rw [iht ht, ihb hb]; rfl
-  | letE t v b iht ihv ihb =>
+  | letE t v b nd iht ihv ihb =>
     intro _ _ _ _ _ hr
     cases hr with
     | letE ht hv hb =>
       change (GenTerm.toTerm? (OpenTerm.toGen t)).bind (fun x =>
         (GenTerm.toTerm? (OpenTerm.toGen v)).bind fun y =>
-        (GenTerm.toTerm? (OpenTerm.toGen b)).bind fun z => some (Term.letE x y z)) = _
+        (GenTerm.toTerm? (OpenTerm.toGen b)).bind fun z => some (Term.letE x y z nd)) = _
       rw [iht ht, ihv hv, ihb hb]; rfl
   | proj hd idx s ihs =>
     intro _ _ _ _ _ hr
@@ -5448,7 +5432,7 @@ theorem openAt_closedAt_freeIn {Hd : Type} {xs : List Nat} :
     refine ⟨⟨hc1, hc2⟩, fun y hy => ?_⟩
     simp only [OpenTermH.mapVars, OpenTermH.freeIn, Bool.or_eq_true] at hy
     exact hy.elim (hf1 y) (hf2 y)
-  | letE _ _ _ ih1 ih2 ih3 =>
+  | letE _ _ _ _ ih1 ih2 ih3 =>
     intro ⟨h1, h2, h3⟩ hno
     simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hno
     have ⟨hc1, hf1⟩ := ih1 h1 (fun y => (hno y).1.1)
@@ -5463,36 +5447,64 @@ theorem openAt_closedAt_freeIn {Hd : Type} {xs : List Nat} :
   | proj _ _ _ ih =>
     intro h1 hno; exact ih h1 hno
 
+/-- Read the annotated parameters in their original order. Only the semantic
+reading forgets whether a let binds a hidden value. -/
+private theorem fullKey_reads (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
+    {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) (a : Fin syn.registry.length) :
+    let k := syn.fullKeys a
+    let args := k.params.map OpenTerm.ofKeyTree
+    k.levels = syn.registry[a].key.rawLevels ∧
+    ∃ hargs : args.length = (bev.entry a).J.nparams, ∀ i : Fin (bev.entry a).J.nparams,
+      Reads bev.fe.pubEnv .all (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh)
+        syn.universes bev.universes_nodup (LocalContext.ofCtx (bev.fe.paramsUp b.types.length))
+        (fun _ => none) (OpenTerm.close bev.priv (args[i.val]'(by rw [hargs]; exact i.isLt)))
+        ((bev.entry a).d i) := by
+  have he : (syn.fullKeys a).erase = syn.registry[a].key :=
+    (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1).keyAt a
+  obtain ⟨_, _, hlen, hrd⟩ := bev.reads.2.2.2.2.2.1 a
+  have hp := congrArg AuxKeyAt.abstractedParams he
+  change (syn.fullKeys a).params.map Leap.SessionTheory.Nested.Tree.erase =
+    syn.registry[a].key.abstractedParams at hp
+  have hn : (syn.fullKeys a).params.length = (bev.entry a).J.nparams := by
+    simpa only [← hp, List.length_map] using hlen
+  refine ⟨congrArg AuxKeyAt.rawLevels he, by rw [List.length_map, hn], ?_⟩
+  intro i
+  have h := (hrd i).1
+  apply Reads.of_eraseNondep
+  simp only [← hp, List.getElem_map] at h ⊢
+  rw [toClosedDExpr_close_eq _ (OpenTerm.ofKeyTree_projects _)]
+  exact h
+
 /-- The base open tree of an auxiliary entry `a` headed by `n` (before `openAt`). -/
 def auxBaseTerm (b : BlockDecl) (syn : BlockSyn b) (a : Fin syn.registry.length) (n : Name) : GenTerm :=
-  let key := (syn.registry[a]).key
-  OpenTerm.toGen ((key.abstractedParams.map OpenTerm.ofDExpr).foldl OpenTermH.app
-    (OpenTermH.const (.name n) (key.rawLevels.map ULevel.ofRaw)))
+  let key := syn.fullKeys a
+  OpenTerm.toGen ((key.params.map OpenTerm.ofKeyTree).foldl OpenTermH.app
+    (OpenTermH.const (.name n) (key.levels.map ULevel.ofRaw)))
 
 theorem auxBaseTerm_props (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
-    (a : Fin syn.registry.length) (n : Name) :
+    {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) (a : Fin syn.registry.length) (n : Name) :
     let base := auxBaseTerm b syn a n
     base.ClosedAt bev.fe.np ∧ (∀ y, base.freeIn y = false) ∧
     GenTerm.toTerm? base = some (OpenTerm.close bev.priv
-      (((syn.registry[a]).key.abstractedParams.map OpenTerm.ofDExpr).foldl OpenTermH.app
-        (OpenTermH.const (.name n) ((syn.registry[a]).key.rawLevels.map ULevel.ofRaw)))) := by
+      (((syn.fullKeys a).params.map OpenTerm.ofKeyTree).foldl OpenTermH.app
+        (OpenTermH.const (.name n) ((syn.fullKeys a).levels.map ULevel.ofRaw)))) := by
   have hpubNone : ∀ a', (pubAxRoles P bev.fe bev.primNames_nodup bev.names_fresh).coord (bev.priv a') = none := by
     intro a'
     apply axRoles_coord_none
     · exact coord_none_of_not_mem_rows P (bev.priv_fresh a').1
     · intro s' _ hEq; exact absurd (hEq ▸ primNamesFn_mem_blockRowNames b syn s') (bev.priv_fresh a').2
-  have ⟨_, _, hargsLen, hargsRd⟩ := bev.reads.2.2.2.2.2.1 a
-  have hargProps : ∀ x ∈ (syn.registry[a]).key.abstractedParams.map OpenTerm.ofDExpr,
+  have ⟨_, hargsLen, hargsRd⟩ := fullKey_reads P b syn bev hlay a
+  have hargProps : ∀ x ∈ (syn.fullKeys a).params.map OpenTerm.ofKeyTree,
       x.ClosedAt bev.fe.np ∧ (∀ y, x.freeIn y = false) ∧
       GenTerm.toTerm? (OpenTerm.toGen x) = some (OpenTerm.close bev.priv x) := by
     intro x hx
     obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hx
     have hiP : i < (bev.entry a).J.nparams := by omega
-    have hrd := (hargsRd ⟨i, hiP⟩).1
+    have hrd := hargsRd ⟨i, hiP⟩
     have hcl := closedAt_of_close (closedAt_of_reads_term hrd)
     have hto := openTerm_noPriv_of_reads_none hpubNone hrd
-    have hfr : ∀ y, (((syn.registry[a]).key.abstractedParams.map OpenTerm.ofDExpr)[i]'hi).freeIn y = false := by
-      rw [List.getElem_map]; exact ofDExpr_freeIn_false _
+    have hfr : ∀ y, (((syn.fullKeys a).params.map OpenTerm.ofKeyTree)[i]'hi).freeIn y = false := by
+      rw [List.getElem_map]; exact ofKeyTree_freeIn_false _
     exact ⟨hcl, hfr, hto⟩
   have hfold : ∀ (f : OpenTerm) (xs : List OpenTerm),
       f.ClosedAt bev.fe.np → (∀ y, f.freeIn y = false) →
@@ -5513,7 +5525,7 @@ theorem auxBaseTerm_props (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
         | app _ _ ih1 ih2 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y]
         | lam _ _ ih1 ih2 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y]
         | pi _ _ ih1 ih2 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y]
-        | letE _ _ _ ih1 ih2 ih3 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y, ih3 y]
+        | letE _ _ _ _ ih1 ih2 ih3 => intro y; simp [OpenTermH.mapHead, OpenTermH.freeIn, ih1 y, ih2 y, ih3 y]
         | proj _ _ _ ih => intro y; exact ih y
       refine ⟨(closedAt_mapHead_iff SessionHead.toGen).mpr hfCl, fun y => ?_, hfTo⟩
       rw [OpenTerm.toGen, hfrMapHead]; exact hfFr y
@@ -5530,6 +5542,7 @@ theorem auxBaseTerm_props (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : B
   exact hfold _ _ trivial (fun _ => rfl) rfl hargProps
 
 theorem restoreMaps_template_props (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
+    {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (ctorNames : Fin syn.registry.length → List Name) :
     let M := restoreMaps b syn ctorNames
     ∀ hd t, M.template hd = some t →
@@ -5537,10 +5550,10 @@ theorem restoreMaps_template_props (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
   intro M hd t htm
   have hgenPLen : syn.genP.length = bev.fe.np := bev.reads.2.2.2.2.2.2.1.1
   have haux : ∀ (a : Fin syn.registry.length) (n : Name),
-      (auxTemplate syn.genP (syn.registry[a]).key n).ClosedAt 0 ∧
-      ∀ y, (auxTemplate syn.genP (syn.registry[a]).key n).freeIn y = true → y ∈ syn.genP.map Prod.fst := by
+      (auxTemplate syn.genP (syn.fullKeys a) n).ClosedAt 0 ∧
+      ∀ y, (auxTemplate syn.genP (syn.fullKeys a) n).freeIn y = true → y ∈ syn.genP.map Prod.fst := by
     intro a n
-    have ⟨hcl, hfr, _⟩ := auxBaseTerm_props P b syn bev a n
+    have ⟨hcl, hfr, _⟩ := auxBaseTerm_props P b syn bev hlay a n
     have h := openAt_closedAt_freeIn (xs := syn.genP.map Prod.fst) (d := 0) (t := auxBaseTerm b syn a n)
       (by simpa [hgenPLen] using hcl) hfr
     exact h
@@ -5564,7 +5577,7 @@ theorem auxTemplate_instLamsT_eq (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
     (a : Fin syn.registry.length) (n : Name)
     {vs : List GenTerm} (hvsLen : vs.length = bev.fe.np) :
-    instLamsT (OpenTermH.bindRaw true syn.genP (auxTemplate syn.genP (syn.registry[a]).key n)) vs =
+    instLamsT (OpenTermH.bindRaw true syn.genP (auxTemplate syn.genP (syn.fullKeys a) n)) vs =
       some ((auxBaseTerm b syn a n).substMany vs 0) := by
   have hgenPLen : syn.genP.length = bev.fe.np := bev.reads.2.2.2.2.2.2.1.1
   have hgenPNd : (syn.genP.map Prod.fst).Nodup := by
@@ -5573,11 +5586,11 @@ theorem auxTemplate_instLamsT_eq (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (
       exact hgen
     obtain ⟨_, _, _, hwf, _⟩ := hgen
     exact hwf.1.sublist (List.sublist_append_left _ _)
-  have ⟨hcl, hfr, _⟩ := auxBaseTerm_props P b syn bev a n
+  have ⟨hcl, hfr, _⟩ := auxBaseTerm_props P b syn bev hlay a n
   have hlead := OpenTermH.hasLeadBinders_bindRaw true syn.genP (List.nil : List Nat)
-    (auxTemplate syn.genP (syn.registry[a]).key n)
+    (auxTemplate syn.genP (syn.fullKeys a) n)
   simp only [OpenTermH.abstractRev, List.nil_append] at hlead
-  have habs : (auxTemplate syn.genP (syn.registry[a]).key n).abstractRev (syn.genP.map Prod.fst) 0 =
+  have habs : (auxTemplate syn.genP (syn.fullKeys a) n).abstractRev (syn.genP.map Prod.fst) 0 =
       auxBaseTerm b syn a n :=
     OpenTermH.abstractRev_openAt hgenPNd (t := auxBaseTerm b syn a n) (by simpa [hgenPLen] using hcl) hfr
   rw [habs] at hlead
@@ -5602,12 +5615,13 @@ theorem auxBaseTerm_reads_in_params (P : Pred) (b : BlockDecl) (syn : BlockSyn b
         (LocalContext.ofCtx ((bev.fe.params.map stepSig){rLs})) (fun _ => none)
         t₀ (hd₀.wkClosed.apps fun q => (auxParams P b syn bev a q){rLs}) := by
   intro I E₁ ρ₁ rLs hnd_rec stepSig
-  have ⟨_, _, htoBase⟩ := auxBaseTerm_props P b syn bev a n
+  have ⟨_, _, htoBase⟩ := auxBaseTerm_props P b syn bev hlay a n
   refine ⟨_, htoBase, ?_⟩
-  have ⟨_, ⟨husLen, husDen⟩, ⟨hargsLen, hargsRd⟩⟩ := bev.reads.2.2.2.2.2.1 a
+  have ⟨_, ⟨husLen, husDen⟩, _⟩ := bev.reads.2.2.2.2.2.1 a
+  obtain ⟨hl, hargsLen, hargsRd⟩ := fullKey_reads P b syn bev hlay a
   let key := (syn.registry[a]).key
   let us := key.rawLevels.map ULevel.ofRaw
-  let args := key.abstractedParams.map OpenTerm.ofDExpr
+  let args := (syn.fullKeys a).params.map OpenTerm.ofKeyTree
   have husLen' : us.length = (bev.entry a).J.nlevels := husLen
   have hargsLen' : args.length = (bev.entry a).J.nparams := hargsLen
   have husRec : List.Forall₂ (ULevel.Denotes syn.recUniverses) us
@@ -5626,7 +5640,7 @@ theorem auxBaseTerm_reads_in_params (P : Pred) (b : BlockDecl) (syn : BlockSyn b
         (OpenTerm.close bev.priv (args[i.val]'(by rw [hargsLen']; exact i.isLt)))
         ((auxParams P b syn bev a i){rLs}) := by
     intro i
-    have h1 := reads_primMap P b syn bev hlay (hargsRd i).1
+    have h1 := reads_primMap P b syn bev hlay (hargsRd i)
     have h2 := reads_instL_rec P b syn bev hlay h1
     have hteleEq : localTeleInstL rLs
         (localTeleAxMap (.step .refl) (primTerm P b syn bev)
@@ -5650,7 +5664,7 @@ theorem auxBaseTerm_reads_in_params (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     intro f xs; induction xs generalizing f with
     | nil => rfl
     | cons x xs ih => exact ih (.app f x)
-  rw [hcloseFold]
+  rw [hcloseFold, hl]
   have hgo : ∀ (k : Nat) (hk : k ≤ (bev.entry a).J.nparams)
       (f_t : Term) (f_e : Expr _ syn.recUniverses.length bev.fe.np),
       Reads E₁ .all ρ₁ syn.recUniverses hnd_rec
@@ -5709,7 +5723,7 @@ theorem auxTemplate_instLamsT_reads (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     let rLs := recLs P b syn bev hlay
     let hnd_rec := recUniverses_nodup P b syn hlay
     ∃ g_res : GenTerm, ∃ t_res : Term,
-      instLamsT (OpenTermH.bindRaw true syn.genP (auxTemplate syn.genP (syn.registry[a]).key n)) vs = some g_res ∧
+      instLamsT (OpenTermH.bindRaw true syn.genP (auxTemplate syn.genP (syn.fullKeys a) n)) vs = some g_res ∧
       GenTerm.toTerm? g_res = some t_res ∧
       Reads E₁ .all ρ₁ syn.recUniverses hnd_rec Ξ φ t_res
         (hd₀.wkClosed.apps fun q => ((auxParams P b syn bev a q){rLs}).subst ps_raw) := by
@@ -5717,7 +5731,7 @@ theorem auxTemplate_instLamsT_reads (P : Pred) (b : BlockDecl) (syn : BlockSyn b
   have hE₁ : EnvWF E₁ := blockOf_envWF P b syn bev hlay
   have hB := hE₁.inductiveWF .here
   have hinst := auxTemplate_instLamsT_eq P b syn bev hlay a n hvsLen
-  have ⟨_, hfrBase, _⟩ := auxBaseTerm_props P b syn bev a n
+  have ⟨_, hfrBase, _⟩ := auxBaseTerm_props P b syn bev hlay a n
   obtain ⟨t₀, ht₀, hbaseRd⟩ := auxBaseTerm_reads_in_params P b syn bev hlay a n hd₀ hhd
   obtain ⟨T_base, hT_base⟩ := hbaseTy
   have hParamsEq : (E₁.get .here).block.params = bev.fe.params.map (.step .refl) := rfl
@@ -5774,7 +5788,7 @@ theorem auxTemplate_reads_ind (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev
     let e := bev.entry a
     ∃ g_res : GenTerm, ∃ t_res : Term,
       instLamsT (OpenTermH.bindRaw true syn.genP
-        (auxTemplate syn.genP (syn.registry[a]).key (syn.registry[a]).key.containerOcc)) vs = some g_res ∧
+        (auxTemplate syn.genP (syn.fullKeys a) (syn.registry[a]).key.containerOcc)) vs = some g_res ∧
       GenTerm.toTerm? g_res = some t_res ∧
       Reads E₁ .all ρ₁ syn.recUniverses hnd_rec Ξ φ t_res
         ((indHeadSpec E₁ (.there e.η) e.sort (fun k => (e.us k){rLs})).term.wkClosed.apps
@@ -6087,7 +6101,7 @@ private theorem reads_close_spine {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} 
         | nil => exact h2
         | cons hx _ ih => exact .cons hx ih
       exact hfaApp hfa (.cons ha .nil)
-  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+  | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
     intro e hr; exact ⟨e, [], rfl, hr, .nil⟩
 
 private theorem extMap_wkClosed_subst (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
@@ -6404,7 +6418,7 @@ private theorem restoreConvAt_app (P : Pred) (b : BlockDecl) (syn : BlockSyn b) 
       cases sh with
       | name nm => exact ⟨rfl, rfl⟩
       | priv p_a => exact absurd ⟨p_a, us, hf1⟩ hprivHead
-    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
+    | bound _ | free _ | sort _ | app _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
       rw [hf1] at hfSp; cases hfSp
   change restoreExprT syn.genP M.template M.recName (.app (OpenTerm.toGen f) (OpenTerm.toGen a)) = some g' at hrest
   rw [restoreExprT_app_nonconst syn.genP M.template M.recName hnc] at hrest
@@ -6591,12 +6605,12 @@ private theorem restoreConvAt_pi (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (
 
 private theorem restoreConvAt_letE (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (ctorNames : Fin syn.registry.length → List Name) (A val body : OpenTerm)
-    (ihLt : ∀ {t₁ : OpenTerm}, t₁.treeSize < (OpenTermH.letE A val body).treeSize → RestoreConvAt P b syn bev hlay ctorNames t₁) :
-    RestoreConvAt P b syn bev hlay ctorNames (.letE A val body) := by
+    (ctorNames : Fin syn.registry.length → List Name) (A val body : OpenTerm) (nd : Bool)
+    (ihLt : ∀ {t₁ : OpenTerm}, t₁.treeSize < (OpenTermH.letE A val body nd).treeSize → RestoreConvAt P b syn bev hlay ctorNames t₁) :
+    RestoreConvAt P b syn bev hlay ctorNames (.letE A val body nd) := by
   unfold RestoreConvAt
   intro M I E₁ ρ₁ ρexp rLs hnd_rec blockLs g' n m₁ m₂ Ξ_exp Ξ φ e T τ hrest hpriv hav hΓ hτ_wf hτ_comm hrd hty
-  change restoreExprT syn.genP M.template M.recName (.letE (OpenTerm.toGen A) (OpenTerm.toGen val) (OpenTerm.toGen body)) = some g' at hrest
+  change restoreExprT syn.genP M.template M.recName (.letE (OpenTerm.toGen A) (OpenTerm.toGen val) (OpenTerm.toGen body) nd) = some g' at hrest
   rw [restoreExprT_letE] at hrest
   simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hrest
   obtain ⟨gA, hgA, gV, hgV, gB, hgB, rfl⟩ := hrest
@@ -6662,9 +6676,9 @@ private theorem restoreConvAt_letE (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
           eB'.subst (Ξ.snocLet eA' eV').letSubst := by
         simp [LocalContext.letSubst, subst_lift_inst]
       rw [h1, ← hBInstEq]; exact hconvB
-    refine ⟨.letE tA tV tB, .letE eA' eV' eB', ?_, .letE hrdA hrdV hrdB, ?_⟩
+    refine ⟨.letE tA tV tB nd, .letE eA' eV' eB', ?_, .letE hrdA hrdV hrdB, ?_⟩
     · change (GenTerm.toTerm? gA).bind (fun x => (GenTerm.toTerm? gV).bind fun y =>
-        (GenTerm.toTerm? gB).bind fun z => some (Term.letE x y z)) = _
+        (GenTerm.toTerm? gB).bind fun z => some (Term.letE x y z nd)) = _
       rw [htoA, htoV, htoB]; rfl
     · exact hRConv.symm.conv (hzetaL.trans (hBconvInst.trans hzetaR.symm))
 
@@ -6983,7 +6997,7 @@ private theorem restoreConv_priv_main (P : Pred) (b : BlockDecl) (syn : BlockSyn
         (OpenTerm.close bev.priv a) ea) t.spine.2 eargs →
       (t.spine.2.map OpenTerm.toGen).mapM (restoreExprT syn.genP M.template M.recName) = some rs_g →
       instLamsT (OpenTermH.bindRaw true syn.genP
-        (auxTemplate syn.genP (syn.registry[a']).key (syn.registry[a']).key.containerOcc)) (rs_g.take bev.fe.np) = some base_g →
+        (auxTemplate syn.genP (syn.fullKeys a') (syn.registry[a']).key.containerOcc)) (rs_g.take bev.fe.np) = some base_g →
       (E₁[Ξ.toCtx] ⊢ (eargs.map fun x => ((extMap P b syn bev (x.subst Ξ_exp.letSubst)){rLs}).subst τ).foldl Expr.app
         (extAuxTerm P b syn bev a' rLs).wkClosed : T) →
       ∃ (t' : Term) (e' : Expr (P.ζ.snoc (.inductive (blockSig P b syn bev))) syn.recUniverses.length n),
@@ -7257,7 +7271,7 @@ private theorem restoreConvAt_priv (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
   rw [restoreExprT_const_spine syn.genP M.template M.recName hspGen] at hrest
   have hrecNone : M.recName (.privFam a'.val) = none := rfl
   have htmSome : M.template (.privFam a'.val) =
-      some (auxTemplate syn.genP (syn.registry[a']).key (syn.registry[a']).key.containerOcc) := by
+      some (auxTemplate syn.genP (syn.fullKeys a') (syn.registry[a']).key.containerOcc) := by
     simp [M, restoreMaps, a'.isLt]
   simp only [hrecNone, htmSome, List.length_map, hgenPLen] at hrest
   by_cases hnpLe : bev.fe.np ≤ t.spine.2.length
@@ -7304,7 +7318,7 @@ private theorem restoreConvAt_all (P : Pred) (b : BlockDecl) (syn : BlockSyn b) 
         | app f a => exact @restoreConvAt_app P b syn bev _ hlay ctorNames f a hprivHead ihLt
         | lam A body => exact @restoreConvAt_lam P b syn bev _ hlay ctorNames A body ihLt
         | pi A body => exact @restoreConvAt_pi P b syn bev _ hlay ctorNames A body ihLt
-        | letE A val body => exact @restoreConvAt_letE P b syn bev _ hlay ctorNames A val body ihLt
+        | letE A val body nd => exact @restoreConvAt_letE P b syn bev _ hlay ctorNames A val body nd ihLt
         | proj hd idx s => exact @restoreConvAt_proj P b syn bev _ hlay ctorNames hd idx s ihLt
   exact fun t => hk _ t (Nat.le_refl _)
 

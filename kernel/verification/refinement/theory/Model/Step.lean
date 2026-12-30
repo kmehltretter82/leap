@@ -32,7 +32,7 @@ def byteArrayLitNames : List Name := Leap.SessionTheory.byteArrayLiteralNames
 def TermHasNatTree : Term → Prop
   | .natLit _ => True
   | .app f a | .lam f a | .pi f a => TermHasNatTree f ∨ TermHasNatTree a
-  | .letE t v b => TermHasNatTree t ∨ TermHasNatTree v ∨ TermHasNatTree b
+  | .letE t v b _ => TermHasNatTree t ∨ TermHasNatTree v ∨ TermHasNatTree b
   | .proj _ _ s => TermHasNatTree s
   | _ => False
 
@@ -40,7 +40,7 @@ def TermHasNatTree : Term → Prop
 def TermHasStrTree : Term → Prop
   | .strLit _ => True
   | .app f a | .lam f a | .pi f a => TermHasStrTree f ∨ TermHasStrTree a
-  | .letE t v b => TermHasStrTree t ∨ TermHasStrTree v ∨ TermHasStrTree b
+  | .letE t v b _ => TermHasStrTree t ∨ TermHasStrTree v ∨ TermHasStrTree b
   | .proj _ _ s => TermHasStrTree s
   | _ => False
 
@@ -48,7 +48,7 @@ def TermHasStrTree : Term → Prop
 def TermHasByteArrayTree : Term → Prop
   | .byteArrayLit _ => True
   | .app f a | .lam f a | .pi f a => TermHasByteArrayTree f ∨ TermHasByteArrayTree a
-  | .letE t v b => TermHasByteArrayTree t ∨ TermHasByteArrayTree v ∨ TermHasByteArrayTree b
+  | .letE t v b _ => TermHasByteArrayTree t ∨ TermHasByteArrayTree v ∨ TermHasByteArrayTree b
   | .proj _ _ s => TermHasByteArrayTree s
   | _ => False
 
@@ -105,7 +105,7 @@ theorem TermHasStrTree_rename (φ : Renaming) :
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
   | .app f a | .lam f a | .pi f a => by
       simp [Term.rename, TermHasStrTree, TermHasStrTree_rename φ f, TermHasStrTree_rename φ a]
-  | .letE t v b => by
+  | .letE t v b _ => by
       simp [Term.rename, TermHasStrTree, TermHasStrTree_rename φ t, TermHasStrTree_rename φ v,
         TermHasStrTree_rename φ b]
   | .proj _ _ s => by simp [Term.rename, TermHasStrTree, TermHasStrTree_rename φ s]
@@ -164,7 +164,7 @@ theorem TermHasByteArrayTree_rename (φ : Renaming) :
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
   | .app f a | .lam f a | .pi f a => by
       simp [Term.rename, TermHasByteArrayTree, TermHasByteArrayTree_rename φ f, TermHasByteArrayTree_rename φ a]
-  | .letE t v b => by
+  | .letE t v b _ => by
       simp [Term.rename, TermHasByteArrayTree, TermHasByteArrayTree_rename φ t, TermHasByteArrayTree_rename φ v,
         TermHasByteArrayTree_rename φ b]
   | .proj _ _ s => by simp [Term.rename, TermHasByteArrayTree, TermHasByteArrayTree_rename φ s]
@@ -223,7 +223,7 @@ theorem TermHasNatTree_rename (φ : Renaming) :
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => Iff.rfl
   | .app f a | .lam f a | .pi f a => by
       simp [Term.rename, TermHasNatTree, TermHasNatTree_rename φ f, TermHasNatTree_rename φ a]
-  | .letE t v b => by
+  | .letE t v b _ => by
       simp [Term.rename, TermHasNatTree, TermHasNatTree_rename φ t, TermHasNatTree_rename φ v,
         TermHasNatTree_rename φ b]
   | .proj _ _ s => by simp [Term.rename, TermHasNatTree, TermHasNatTree_rename φ s]

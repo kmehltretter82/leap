@@ -117,7 +117,7 @@ theorem exprDenotes_not_mentions_avoids {ζ : Sigs} {E : Env ζ}
   | app hnd' _ _ ihf iha =>
     simp only [Expr.mentions, Bool.or_eq_false_iff] at hm
     exact .app hnd' (ihf hφ hi hm.1) (iha hφ hi hm.2)
-  | @lam n _ _ φ' _ _ _ _ _ hnd' _ _ iht ihb =>
+  | @lam n _ _ φ' _ _ _ _ _ _ _ hnd' _ _ iht ihb =>
     simp only [Expr.mentions, Bool.or_eq_false_iff] at hm
     have hφ' : ∀ x, Leap.EndStatement.liftFree φ' x = none := fun x => by
       simp [Leap.EndStatement.liftFree, hφ]
@@ -125,7 +125,7 @@ theorem exprDenotes_not_mentions_avoids {ζ : Sigs} {E : Env ζ}
       Fin.ext (by simp; omega)
     rw [hcast] at hm
     exact .lam hnd' (iht hφ hi hm.1) (ihb hφ' (by omega) hm.2)
-  | @pi n _ _ φ' _ _ _ _ _ hnd' _ _ iht ihb =>
+  | @pi n _ _ φ' _ _ _ _ _ _ _ hnd' _ _ iht ihb =>
     simp only [Expr.mentions, Bool.or_eq_false_iff] at hm
     have hφ' : ∀ x, Leap.EndStatement.liftFree φ' x = none := fun x => by
       simp [Leap.EndStatement.liftFree, hφ]
@@ -133,7 +133,7 @@ theorem exprDenotes_not_mentions_avoids {ζ : Sigs} {E : Env ζ}
       Fin.ext (by simp; omega)
     rw [hcast] at hm
     exact .pi hnd' (iht hφ hi hm.1) (ihb hφ' (by omega) hm.2)
-  | @letE n _ _ φ' _ _ _ _ _ _ _ hnd' _ _ _ iht ihv ihb =>
+  | @letE n _ _ φ' _ _ _ _ _ _ _ _ _ hnd' _ _ _ iht ihv ihb =>
     simp only [Expr.mentions, Bool.or_eq_false_iff] at hm
     have hφ' : ∀ x, Leap.EndStatement.liftFree φ' x = none := fun x => by
       simp [Leap.EndStatement.liftFree, hφ]
@@ -159,7 +159,7 @@ theorem piBodyAt_unique {nodes : Nat → Option expr_ast.Node} {root : Std.U32}
 
 theorem piBodyAt_step {nodes : Nat → Option expr_ast.Node} {root : Std.U32}
     {k : Nat} {b d₂ b₂ : Std.U32}
-    (h1 : PiBodyAt nodes root k b) (hnd : nodes b.val = some (.Pi d₂ b₂)) :
+    (h1 : PiBodyAt nodes root k b) {piName piInfo} (hnd : nodes b.val = some (.Pi d₂ b₂ piName piInfo)) :
     PiBodyAt nodes root (k + 1) b₂ := by
   induction h1 with
   | zero hnd0 => exact .succ hnd0 (.zero hnd)

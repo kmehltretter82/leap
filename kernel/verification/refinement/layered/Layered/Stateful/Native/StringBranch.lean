@@ -573,9 +573,11 @@ resume_proof string_branch_headsP_parts := by
   have hx0_16 := _hx0_13.trans (hx13_15.trans hx16)
   have hch16 := termLen_mono_of_vext' hst hst16 hx0_16 _hch
   obtain ⟨⟨tt, v17⟩, _, htt, l17, run21⟩ := body_bind_legal l16 run20; clear run20
+  dsimp only at htt
   obtain ⟨hst17, hx17, hn17, httB, -⟩ := v_arrow_rawP hst16
     (termLen_mono_of_vext' hst13 hst16 (hx13_15.trans hx16) _hp13) hch16 l16 htt; clear htt l16
   obtain ⟨⟨et, v18⟩, _, het, l18, run22⟩ := body_bind_legal l17 run21; clear run21
+  dsimp only at het
   obtain ⟨hst18, hx18, hn18, hetB, hscEt⟩ := v_arrow_rawP hst17
     (termLen_mono_of_vext hst16 hst17 hx17 hnpB) (termLen_mono_of_vext hst16 hst17 hx17 hch16) l17 het; clear het l17
   have hscF18 : SchemaConstArity (fun z => termCell v18.en.t.scope z.val) l.false_ 0 et :=
@@ -1446,11 +1448,13 @@ resume_proof verifier_string_branch_soundP_parts := by
   have hx13_16 := hx13_15.trans hx16
   have hpp16 : pp.val < v16.next.val := Nat.lt_of_lt_of_le (_hlt13_all pp (by simp)) hx13_16.nextLe
   obtain ⟨⟨tt, v17⟩, _, htt, l17, run21⟩ := body_bind_legal l16 run20; clear run20
+  dsimp only at htt
   obtain ⟨hst17, hx17, hn17, hrTt⟩ := v_arrowP hst16 (hrP_15.mono hx16)
     ((_hch13.mono hx13_16).wkClosed (ps := [pp]) (tele1 Model.Native.prop) (List.nodup_singleton _) (by simpa using hpp16)) l16 htt; clear htt l16
   have hx13_17 := hx13_16.trans hx17
   have hpp17 : pp.val < v17.next.val := Nat.lt_of_lt_of_le hpp16 hx17.nextLe
   obtain ⟨⟨et, v18⟩, _, het, _l18, _run22⟩ := body_bind_legal l17 run21; clear run21
+  dsimp only at het
   obtain ⟨_hst18, hx18, hn18, _hrEt⟩ := v_arrowP hst17 (hrNp.mono hx17)
     ((_hch13.mono hx13_17).wkClosed (ps := [pp]) (tele1 Model.Native.prop) (List.nodup_singleton _) (by simpa using hpp17)) l17 het; clear het l17
   have hx13_18 := hx13_17.trans hx18

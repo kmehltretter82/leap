@@ -16,13 +16,18 @@ right operand's denotation, even when both handles are identical and the
 comparison succeeds without reading either node. -/
 theorem replayTypeDenotes {s : parse.Input} {raw : env.Decl} {prior : U32}
     {initial final : declaration.identical.Equal} {r : Model.Row}
-    (store : TermStoreWF s.t.scope)
+    (arenas : DenotationArenasOK s) (theoremRow : parse.views.is_theorem raw = .ok true)
     (fresh : declaration.identical.Equal.Insts.CoreDefaultDefault.default = .ok initial)
     (equal : declaration.identical.Equal.expr initial s.t prior raw.ty = .ok (true, final))
     (decoded : DenotesRow s raw r) : DenotesRow s { raw with ty := prior } r := by
-  obtain ⟨inv, _, _, certified⟩ := equal_expr_sound store (equal_default_inv fresh) equal
-  exact ⟨decoded.name, decoded.params, inv.denotesTerm decoded.type prior certified,
-    decoded.kind, decoded.unsafeEq, decoded.partialEq⟩
+  obtain ⟨inv, _, _, certified⟩ := equal_expr_sound arenas.terms.store.terms.store (equal_default_inv fresh) equal
+  refine ⟨⟨decoded.name, decoded.params, inv.denotesTerm arenas decoded.type prior certified,
+    decoded.kind, decoded.unsafeEq, decoded.partialEq⟩, ?_⟩
+  have labels := decoded.labels
+  cases kind : r.kind <;> try exact (by simpa only [RowLabels, kind] using labels)
+  have read := decoded.kind
+  rw [kind] at read
+  cases h : raw.kind <;> simp [h, DenotesKind, parse.views.is_theorem] at read theoremRow
 
 /-- The old environment bounds the shared type. All other fields retain
 their decoded bounds, and the certified comparison transfers the type. -/
@@ -33,11 +38,12 @@ theorem replayChoicePacked {s : parse.Input} {rows : U32 → Option env.Decl} {r
   refine ⟨(choice.origin before.envRows).1, ?_⟩
   cases choice with
   | unchanged => exact ⟨bounds, fun _ h => h⟩
-  | shared key prior _ _ _ _ _ found fresh equal =>
+  | shared key prior _ _ theoremRow _ _ found fresh equal =>
     have read := Result.ok_injective ((before.envRows.map key).symm.trans found)
     have bound := (before.envHandles key prior read).1
     exact ⟨⟨bounds.names, ⟨bound, bounds.handles.2⟩, bounds.quotTag⟩,
-      fun _ h => replayTypeDenotes before.terms.phys.store.terms.store fresh equal h⟩
+      fun _ h => replayTypeDenotes ⟨before.keys.keys, before.terms.phys, before.termNames⟩
+        theoremRow fresh equal h⟩
 
 /-- At each decoded key, publication stores a row with the same identity and meaning.
 A successful comparison may change the physical type witness of a theorem. -/

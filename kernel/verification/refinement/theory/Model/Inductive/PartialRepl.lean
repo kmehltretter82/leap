@@ -11,9 +11,9 @@ Nested support via partial replacement (`PartialRepl`) on open terms.
 - `PartialRepl` on `OpenTerm` (reusing `dexprToOpen`, `openAtDepth`, `dexprOpenAt` from
   `Model.Inductive.Exposure`).
 - Structural closure (`refl`, `apps`, `shift`, `substOne`, `abstractOne`), entry from
-  `ReplaceBodyAt` (`openAtDepth_abstractParam`, `of_replaceBodyAt`), bidirectional simulation of
+  `Positive` (`openAtDepth_abstractParam`, `of_positive`), bidirectional simulation of
   `ExposeStepCanon` (`step_expose_fwd`, `step_expose_bwd`) and `UnannotatesT` (`unannotates_fwd`,
-  `unannotates_bwd`), no-`.priv` collapse (`eq_of_no_priv`), and free-variable preservation
+  `unannotates_bwd`), no-`.priv` collapse (`erase_eq_of_no_priv`), and free-variable preservation
   (`scoped`).
 - Existential reading and conversion in `defAuxEnv` (`PartialRepl.reads_exists`).
 -/
@@ -22,16 +22,69 @@ Nested support via partial replacement (`PartialRepl`) on open terms.
 
 namespace Model
 
+open Leap.SessionTheory.Nested (Positive PositiveCtors PositiveQueue)
+
 open Metalean Metalean.Checker.Value CategoryTheory Leap.EndStatement Leap.SessionTheory
 open Layered.Check (localTeleMap)
 open Leap.SessionTheory (SubstEquiv ctxEquiv_refl ctxEquiv_toRight substEquiv_lift substEquiv_extend app_typed_congr canonicalProjTerm_typing_inv)
+
+/-- Project to the syntax used for positivity. The stored term and the full key retain
+the binder bit. -/
+def OpenTermH.eraseNondep {Hd : Type} : OpenTermH Hd → OpenTermH Hd
+  | .app f a => .app f.eraseNondep a.eraseNondep
+  | .lam t b => .lam t.eraseNondep b.eraseNondep
+  | .pi t b => .pi t.eraseNondep b.eraseNondep
+  | .letE t v b _ => .letE t.eraseNondep v.eraseNondep b.eraseNondep false
+  | .proj o i s => .proj o i s.eraseNondep
+  | e => e
+
+theorem OpenTermH.eraseNondep_apps_inv {x f : OpenTerm} {xs : List OpenTerm}
+    (h : x.eraseNondep = f.apps xs) :
+    ∃ (g : OpenTerm) (ys : List OpenTerm), x = g.apps ys ∧ g.eraseNondep = f ∧ ys.map OpenTermH.eraseNondep = xs := by
+  induction xs using List.reverseRecOn generalizing x with
+  | nil => exact ⟨x, [], rfl, h, rfl⟩
+  | append_singleton xs a ih =>
+    rw [apps, List.foldl_append, List.foldl_cons, List.foldl_nil, ← apps] at h
+    cases x <;> simp only [eraseNondep, reduceCtorEq, app.injEq] at h
+    rename_i f₁ a₁
+    obtain ⟨g, ys, rfl, hg, hy⟩ := ih h.1
+    exact ⟨g, ys ++ [a₁], by simp [apps], hg, by simp only [List.map_append, hy,
+      List.map_singleton, h.2]⟩
+
+theorem OpenTermH.eraseNondep_vars_inv {x : OpenTerm} {hd : SessionHead} {us : List ULevel}
+    {vs : List Nat} {xs : List OpenTerm}
+    (h : x.eraseNondep = (OpenTermH.const hd us).apps (vs.map .free ++ xs)) :
+    ∃ ys, x = (OpenTermH.const hd us).apps (vs.map .free ++ ys) ∧
+      ys.map OpenTermH.eraseNondep = xs := by
+  rw [apps, List.foldl_append, ← apps, ← apps] at h
+  obtain ⟨g, ys, rfl, hg, hy⟩ := eraseNondep_apps_inv h
+  obtain ⟨t, zs, rfl, ht, hz⟩ := eraseNondep_apps_inv hg
+  have he : zs = vs.map .free := by
+    clear hy h hg
+    induction vs generalizing zs with
+    | nil => simpa using hz
+    | cons v vs ih =>
+      cases zs with
+      | nil => cases hz
+      | cons z zs =>
+        simp only [List.map_cons, List.cons.injEq] at hz
+        have hfree := hz.1
+        cases z <;> simp only [eraseNondep, reduceCtorEq, free.injEq] at hfree
+        rw [hfree, ih zs hz.2, List.map_cons]
+  cases t <;> simp only [eraseNondep, reduceCtorEq, const.injEq] at ht
+  exact ⟨ys, by simp only [apps, List.foldl_append, he, ht.1, ht.2], hy⟩
+
+theorem OpenTermH.mentions_eraseNondep (ns : List SessionHead) (t : OpenTerm) :
+    OpenTerm.mentions ns t.eraseNondep = OpenTerm.mentions ns t := by
+  induction t <;> simp only [eraseNondep, OpenTerm.mentions, *]
 
 /-! ### 1. Definition -/
 
 /-- "Some hits replaced": `b` is obtained from `s` by replacing zero or more container applications
 matching entries `a : Fin reg.length` with `.priv a` applied to `P` and recursively related
 trailing arguments `rest_b`. Allowing `Forall₂ PartialRepl` on `rest_s`/`rest_b` keeps the relation
-closed under `substOne` and `ExposeStepCanon` after β-reduction. -/
+closed under `substOne` and `ExposeStepCanon` after β-reduction. This semantic relation
+compares the type, value and body of each let independently of its binder bit. -/
 inductive PartialRepl (P : List OpenBinderT) (lsB : List ULevel) (reg : Registry) :
     OpenTerm → OpenTerm → Prop where
   | hit {a : Fin reg.length} {rest_s rest_b : List OpenTerm} :
@@ -53,8 +106,8 @@ inductive PartialRepl (P : List OpenBinderT) (lsB : List ULevel) (reg : Registry
       PartialRepl P lsB reg (.lam t b) (.lam t' b')
   | pi {t t' b b'} : PartialRepl P lsB reg t t' → PartialRepl P lsB reg b b' →
       PartialRepl P lsB reg (.pi t b) (.pi t' b')
-  | letE {t t' v v' b b'} : PartialRepl P lsB reg t t' → PartialRepl P lsB reg v v' →
-      PartialRepl P lsB reg b b' → PartialRepl P lsB reg (.letE t v b) (.letE t' v' b')
+  | letE {t t' v v' b b' nd nd'} : PartialRepl P lsB reg t t' → PartialRepl P lsB reg v v' →
+      PartialRepl P lsB reg b b' → PartialRepl P lsB reg (.letE t v b nd) (.letE t' v' b' nd')
   | proj {o i s s'} : PartialRepl P lsB reg s s' →
       PartialRepl P lsB reg (.proj o i s) (.proj o i s')
 
@@ -75,7 +128,7 @@ theorem PartialRepl.refl : ∀ e : OpenTerm, PartialRepl P lsB reg e e
   | .app f a => .app (PartialRepl.refl f) (PartialRepl.refl a)
   | .lam t b => .lam (PartialRepl.refl t) (PartialRepl.refl b)
   | .pi t b => .pi (PartialRepl.refl t) (PartialRepl.refl b)
-  | .letE t v b => .letE (PartialRepl.refl t) (PartialRepl.refl v) (PartialRepl.refl b)
+  | .letE t v b _ => .letE (PartialRepl.refl t) (PartialRepl.refl v) (PartialRepl.refl b)
   | .proj _ _ s => .proj (PartialRepl.refl s)
 
 theorem PartialRepl.apps {f f' : OpenTerm} {xs ys : List OpenTerm}
@@ -98,7 +151,7 @@ private theorem openTermH_mapVars_id_closed {Hd : Type}
       congrArg₂ OpenTermH.lam (openTermH_mapVars_id_closed hb d ht) (openTermH_mapVars_id_closed hb (d + 1) hb')
   | .pi _ _, d, ⟨ht, hb'⟩ =>
       congrArg₂ OpenTermH.pi (openTermH_mapVars_id_closed hb d ht) (openTermH_mapVars_id_closed hb (d + 1) hb')
-  | .letE _ _ _, d, ⟨ht, hv, hb'⟩ => by
+  | .letE _ _ _ _, d, ⟨ht, hv, hb'⟩ => by
       have h1 := openTermH_mapVars_id_closed hb d ht
       have h2 := openTermH_mapVars_id_closed hb d hv
       have h3 := openTermH_mapVars_id_closed hb (d + 1) hb'
@@ -121,7 +174,7 @@ private theorem openTermH_mapVars_id_scoped {xs : List Nat}
   | .pi _ _, d, ⟨ct, cb⟩, ⟨st, sb⟩ =>
       congrArg₂ OpenTermH.pi (openTermH_mapVars_id_scoped hf d ct st)
         (openTermH_mapVars_id_scoped hf (d + 1) cb sb)
-  | .letE _ _ _, d, ⟨ct, cv, cb⟩, ⟨st, sv, sb⟩ => by
+  | .letE _ _ _ _, d, ⟨ct, cv, cb⟩, ⟨st, sv, sb⟩ => by
       have h1 := openTermH_mapVars_id_scoped hf d ct st
       have h2 := openTermH_mapVars_id_scoped hf d cv sv
       have h3 := openTermH_mapVars_id_scoped hf (d + 1) cb sb
@@ -166,6 +219,57 @@ private theorem sizeOf_lt_apps (f : OpenTerm) {xs : List OpenTerm}
       change sizeOf x < sizeOf ((OpenTermH.app f x).apps ys)
       omega
     · exact ih (.app f y) hy
+
+/-- A semantic replacement may be read against the original labelled output.
+The hit keeps its ordinal, and its parameter prefix consists solely of variables. -/
+theorem PartialRepl.of_eraseNondep {s b y : OpenTerm} (h : PartialRepl P lsB reg s b)
+    (he : y.eraseNondep = b) : PartialRepl P lsB reg s y := by
+  match h with
+  | @PartialRepl.hit _ _ _ a rs rb rel =>
+    have hv : OpenTermH.vars P = (P.map Prod.fst).map .free := by
+      simp only [OpenTermH.vars, List.map_map, Function.comp_def]
+    rw [hv] at he
+    obtain ⟨ys, rfl, hys⟩ := OpenTermH.eraseNondep_vars_inv he
+    rw [← hv]
+    apply PartialRepl.hit
+    have go : ∀ {ss bs : List OpenTerm}, List.Forall₂ (PartialRepl P lsB reg) ss bs →
+        (∀ x ∈ bs, x ∈ rb) → ∀ zs : List OpenTerm, zs.map OpenTermH.eraseNondep = bs →
+        List.Forall₂ (PartialRepl P lsB reg) ss zs := by
+      intro ss bs hs
+      induction hs with
+      | nil => intro _ zs hz; simp only [List.map_eq_nil_iff] at hz; subst zs; exact .nil
+      | @cons f g fs gs hfg _ ih =>
+        intro hsub zs hz
+        cases zs with
+        | nil => cases hz
+        | cons z zs =>
+          simp only [List.map_cons, List.cons.injEq] at hz
+          have lt := sizeOf_lt_apps (OpenTermH.const (.priv a.val) lsB)
+            (List.mem_append_right (OpenTermH.vars P) (hsub g (List.mem_cons_self ..)))
+          exact .cons (PartialRepl.of_eraseNondep hfg hz.1)
+            (ih (fun x hx => hsub x (List.mem_cons_of_mem _ hx)) zs hz.2)
+    exact go rel (fun _ hx => hx) ys hys
+  | .app hf ha =>
+    cases y <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.app.injEq] at he
+    exact .app (PartialRepl.of_eraseNondep hf he.1) (PartialRepl.of_eraseNondep ha he.2)
+  | .lam ht hb =>
+    cases y <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.lam.injEq] at he
+    exact .lam (PartialRepl.of_eraseNondep ht he.1) (PartialRepl.of_eraseNondep hb he.2)
+  | .pi ht hb =>
+    cases y <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.pi.injEq] at he
+    exact .pi (PartialRepl.of_eraseNondep ht he.1) (PartialRepl.of_eraseNondep hb he.2)
+  | .letE ht hv hb =>
+    cases y <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.letE.injEq] at he
+    exact .letE (PartialRepl.of_eraseNondep ht he.1) (PartialRepl.of_eraseNondep hv he.2.1)
+      (PartialRepl.of_eraseNondep hb he.2.2.1)
+  | .proj hs =>
+    cases y <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.proj.injEq] at he
+    obtain ⟨rfl, rfl, he⟩ := he
+    exact .proj (PartialRepl.of_eraseNondep hs he)
+  | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit =>
+    cases y <;> simp only [OpenTermH.eraseNondep, reduceCtorEq] at he
+    cases he; exact PartialRepl.refl _
+termination_by sizeOf b
 
 private theorem partialRepl_shift_aux
     (hregClosed : ∀ a : Fin reg.length, ∀ p ∈ reg[a].key.abstractedParams,
@@ -359,7 +463,7 @@ theorem PartialRepl.abstractOne
     PartialRepl P lsB reg (s.abstractOne x) (b.abstractOne x) :=
   partialRepl_abstractOne_aux hregClosed hs hx 0
 
-/-! #### Entry from `ReplaceBodyAt` (6) -/
+/-! #### Entry from `Positive` (6) -/
 
 private theorem openAtDepth_abstractParam_aux {np cb : Nat} {xs : List Nat} (hxs : xs.length = np) :
     ∀ (d : DExpr SessionHead) (inner : Nat) {d' : DExpr SessionHead},
@@ -474,7 +578,7 @@ private theorem openAtDepth_privApp {np cb a : Nat} {P : List OpenBinderT} {lsB 
   simp only [Function.comp_def]
   rw [openAtDepth_ofFn_paramBounds]
 
-private theorem openAtDepth_lam_dexpr (cb : Nat) (xs : List Nat) (t b : DExpr SessionHead) :
+theorem openAtDepth_lam_dexpr (cb : Nat) (xs : List Nat) (t b : DExpr SessionHead) :
     openAtDepth cb xs (dexprToOpen (.lam t b)) =
       .lam (openAtDepth cb xs (dexprToOpen t)) (openAtDepth (cb + 1) xs (dexprToOpen b)) := by
   change openAtDepth cb xs (.lam (dexprToOpen t) (dexprToOpen b)) = _
@@ -498,11 +602,11 @@ private theorem openAtDepth_lam_dexpr (cb : Nat) (xs : List Nat) (t b : DExpr Se
   | app _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
   | lam _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
   | pi _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
-  | letE _ _ _ ih1 ih2 ih3 =>
+  | letE _ _ _ _ ih1 ih2 ih3 =>
     intro d; simp only [OpenTermH.mapVars, ih1 d, ih2 d, ih3 (d + 1)]
   | proj o i _ ih => intro d; exact congrArg (OpenTermH.proj o i) (ih d)
 
-private theorem openAtDepth_pi_dexpr (cb : Nat) (xs : List Nat) (t b : DExpr SessionHead) :
+theorem openAtDepth_pi_dexpr (cb : Nat) (xs : List Nat) (t b : DExpr SessionHead) :
     openAtDepth cb xs (dexprToOpen (.pi t b)) =
       .pi (openAtDepth cb xs (dexprToOpen t)) (openAtDepth (cb + 1) xs (dexprToOpen b)) := by
   have h := openAtDepth_lam_dexpr cb xs t b
@@ -510,30 +614,14 @@ private theorem openAtDepth_pi_dexpr (cb : Nat) (xs : List Nat) (t b : DExpr Ses
   injection h with _ hb
   exact congrArg₂ OpenTermH.pi rfl hb
 
-private theorem openAtDepth_letE_dexpr (cb : Nat) (xs : List Nat) (t v b : DExpr SessionHead) :
+theorem openAtDepth_letE_dexpr (cb : Nat) (xs : List Nat) (t v b : DExpr SessionHead) :
     openAtDepth cb xs (dexprToOpen (.letE t v b)) =
       .letE (openAtDepth cb xs (dexprToOpen t)) (openAtDepth cb xs (dexprToOpen v))
-        (openAtDepth (cb + 1) xs (dexprToOpen b)) := by
+        (openAtDepth (cb + 1) xs (dexprToOpen b)) false := by
   have h := openAtDepth_lam_dexpr cb xs t b
   simp only [dexprToOpen, OpenTerm.ofDExpr, openAtDepth, OpenTermH.mapVars] at h ⊢
   injection h with _ hb
   rw [hb]
-
-private theorem replaceBodyAt_reg_prefix
-    {containers : SessionHead → Option (ContainerAt SessionHead Name)}
-    {primary : List SessionHead} {np cb : Nat} {lsB : List ULevel}
-    {e out : DExpr SessionHead} {σ τ : RunState SessionHead Name}
-    (hrb : ReplaceBodyAt containers primary SessionHead.priv sessionLitSupport np
-      (lsB.map ULevel.toRaw) cb e σ out τ) : σ.1 <+: τ.1 := by
-  induction hrb with
-  | existing _ _ _ _ => exact List.prefix_rfl
-  | leaf _ => exact List.prefix_rfl
-  | allocate _ _ _ _ _ => exact List.prefix_append _ _
-  | app _ _ _ ih1 ih2 => exact ih1.trans ih2
-  | pi _ _ ih1 ih2 => exact ih1.trans ih2
-  | lam _ _ ih1 ih2 => exact ih1.trans ih2
-  | letE _ _ _ ih1 ih2 ih3 => exact (ih1.trans ih2).trans ih3
-  | proj _ ih => exact ih
 
 private theorem openAtDepth_mapM_abstractParam {np cb : Nat} {P : List OpenBinderT} (hnp : P.length = np)
     {xs ys : List (DExpr SessionHead)}
@@ -546,80 +634,52 @@ private theorem openAtDepth_mapM_abstractParam {np cb : Nat} {P : List OpenBinde
   | cons h1 _ ih =>
     rw [List.map_cons, List.map_cons, ih, dexprOpenAt, openAtDepth_abstractParam (by simp [hnp]) h1]
 
-theorem PartialRepl.of_replaceBodyAt
+theorem PartialRepl.of_positive
     {containers primary} {np cb : Nat} {e out σ τ}
     (hnp : P.length = np)
     (hcat : ∀ hd ci, containers hd = some ci →
       hd = .name ci.occ ∧ ci.siblingOccs[ci.sortIdx]? = some ci.occ)
-    (hrb : ReplaceBodyAt containers primary SessionHead.priv sessionLitSupport np
+    (hrb : Positive containers primary SessionHead.priv sessionLitSupport np
       (lsB.map ULevel.toRaw) cb e σ out τ)
     (hσ : σ.1 <+: reg) (hτ : τ.1 <+: reg) :
     PartialRepl P lsB reg
       (openAtDepth cb (P.map Prod.fst) (dexprToOpen e))
       (openAtDepth cb (P.map Prod.fst) (dexprToOpen out)) := by
   induction hrb with
-  | @existing cb e hd ls args ci absDs σ hhit habs a hkey =>
+  | @hit cb e hd ls args ci absDs σ a τ hhit habs _ pos =>
+    obtain ⟨hi, hkey⟩ := pos
     obtain ⟨hsp, hcont, _, hlenArgs, _⟩ := hhit
     obtain ⟨rfl, _⟩ := hcat hd ci hcont
     have heFold : e = args.foldl DExpr.app (.const (.name ci.occ) ls) := by
       have h1 := dexpr_spine_eq_foldl e; rw [hsp] at h1; exact h1.symm
-    have haLt : a.val < reg.length := Nat.lt_of_lt_of_le a.isLt hσ.length_le
-    have haKey : reg[a.val].key = ⟨ci.occ, ci.sortIdx, ls, absDs⟩ := by
-      rw [← hσ.getElem a.isLt]; exact hkey
+    have haLt : a < reg.length := Nat.lt_of_lt_of_le hi hτ.length_le
+    have haKey : reg[a].key = ⟨ci.occ, ci.sortIdx, ls, absDs⟩ := by
+      rw [← hτ.getElem hi]; exact hkey
     have htake := openAtDepth_mapM_abstractParam hnp habs
     rw [heFold, dexprToOpen_foldl_app, openAtDepth_apps, List.map_map]
     simp only [Function.comp_def]
     conv_lhs => rw [← List.take_append_drop ci.nparams args, List.map_append, htake]
     rw [openAtDepth_privApp hnp]
-    have hhit' := PartialRepl.hit (P := P) (lsB := lsB) (reg := reg) (a := ⟨a.val, haLt⟩)
+    have hhit' := PartialRepl.hit (P := P) (lsB := lsB) (reg := reg) (a := ⟨a, haLt⟩)
       (rest_s := (args.drop ci.nparams).map (fun d => openAtDepth cb (P.map Prod.fst) (dexprToOpen d)))
       (rest_b := (args.drop ci.nparams).map (fun d => openAtDepth cb (P.map Prod.fst) (dexprToOpen d)))
       (List.forall₂_iff_get.mpr ⟨rfl, fun _ _ _ => PartialRepl.refl _⟩)
     simpa only [Fin.getElem_fin, haKey, dexprToOpen, OpenTerm.ofDExpr,
       openAtDepth, OpenTermH.mapVars] using hhit'
-  | @allocate cb e hd ls args ci absDs σ entries hhit habs _ hsibs hsortLt =>
-    obtain ⟨hsp, hcont, _, hlenArgs, _⟩ := hhit
-    obtain ⟨rfl, hsibOcc⟩ := hcat hd ci hcont
-    obtain ⟨hso, _, hne, hentries⟩ := hsibs
-    have heFold : e = args.foldl DExpr.app (.const (.name ci.occ) ls) := by
-      have h1 := dexpr_spine_eq_foldl e; rw [hsp] at h1; exact h1.symm
-    have haIdxLt : σ.1.length + ci.sortIdx < (σ.1 ++ entries).length := by
-      simp only [List.length_append]; omega
-    have haLt : σ.1.length + ci.sortIdx < reg.length := Nat.lt_of_lt_of_le haIdxLt hτ.length_le
-    have haKey : reg[σ.1.length + ci.sortIdx].key = ⟨ci.occ, ci.sortIdx, ls, absDs⟩ := by
-      rw [← hτ.getElem haIdxLt, List.getElem_append_right (Nat.le_add_right _ _)]
-      simp only [Nat.add_sub_cancel_left]
-      have hsort : ci.sortIdx < ci.nsorts := by omega
-      have h1 := (hentries ⟨ci.sortIdx, hsort⟩).1
-      rw [List.getElem?_eq_getElem (by omega)] at hsibOcc
-      injection hsibOcc with hsibEq
-      simpa only [hsibEq] using h1
-    have htake := openAtDepth_mapM_abstractParam hnp habs
-    rw [heFold, dexprToOpen_foldl_app, openAtDepth_apps, List.map_map]
-    simp only [Function.comp_def]
-    conv_lhs => rw [← List.take_append_drop ci.nparams args, List.map_append, htake]
-    rw [openAtDepth_privApp hnp]
-    have hhit' := PartialRepl.hit (P := P) (lsB := lsB) (reg := reg)
-      (a := ⟨σ.1.length + ci.sortIdx, haLt⟩)
-      (rest_s := (args.drop ci.nparams).map (fun d => openAtDepth cb (P.map Prod.fst) (dexprToOpen d)))
-      (rest_b := (args.drop ci.nparams).map (fun d => openAtDepth cb (P.map Prod.fst) (dexprToOpen d)))
-      (List.forall₂_iff_get.mpr ⟨rfl, fun _ _ _ => PartialRepl.refl _⟩)
-    simpa only [Fin.getElem_fin, haKey, dexprToOpen, OpenTerm.ofDExpr,
-      openAtDepth, OpenTermH.mapVars] using hhit'
-  | @app cb f a f' a' σ τ υ _ hrf hra ihf iha =>
-    have hτυ : τ.1 <+: υ.1 := replaceBodyAt_reg_prefix hra
+  | @app cb f a f' a' σ τ υ hrf hra ihf iha =>
+    have hτυ : τ.1 <+: υ.1 := Positive.reg_prefix hra
     exact .app (ihf hσ (hτυ.trans hτ)) (iha (hτυ.trans hτ) hτ)
   | @pi cb A B A' B' σ τ υ hrA hrB ihA ihB =>
-    have hτυ : τ.1 <+: υ.1 := replaceBodyAt_reg_prefix hrB
+    have hτυ : τ.1 <+: υ.1 := Positive.reg_prefix hrB
     rw [openAtDepth_pi_dexpr, openAtDepth_pi_dexpr]
     exact .pi (ihA hσ (hτυ.trans hτ)) (ihB (hτυ.trans hτ) hτ)
   | @lam cb A B A' B' σ τ υ hrA hrB ihA ihB =>
-    have hτυ : τ.1 <+: υ.1 := replaceBodyAt_reg_prefix hrB
+    have hτυ : τ.1 <+: υ.1 := Positive.reg_prefix hrB
     rw [openAtDepth_lam_dexpr, openAtDepth_lam_dexpr]
     exact .lam (ihA hσ (hτυ.trans hτ)) (ihB (hτυ.trans hτ) hτ)
   | @letE cb A v B A' v' B' σ τ υ ω hrA hrv hrB ihA ihv ihB =>
-    have hυω : υ.1 <+: ω.1 := replaceBodyAt_reg_prefix hrB
-    have hτυ : τ.1 <+: υ.1 := replaceBodyAt_reg_prefix hrv
+    have hυω : υ.1 <+: ω.1 := Positive.reg_prefix hrB
+    have hτυ : τ.1 <+: υ.1 := Positive.reg_prefix hrv
     rw [openAtDepth_letE_dexpr, openAtDepth_letE_dexpr]
     exact .letE (ihA hσ ((hτυ.trans hυω).trans hτ)) (ihv (hτυ.trans (hυω.trans hτ)) (hυω.trans hτ))
       (ihB (hυω.trans hτ) hτ)
@@ -635,7 +695,7 @@ private theorem openTermH_spine_apps_nonApp {Hd : Type} {f : OpenTermH Hd}
   | nil =>
     cases f with
     | app g a => exact absurd rfl (h g a)
-    | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _
+    | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _
     | natLit _ | strLit _ | byteArrayLit _ => rfl
   | append_singleton xs x ih =>
     unfold OpenTermH.apps
@@ -707,9 +767,9 @@ private theorem partialRepl_spine_lam_right {s b A' body' : OpenTerm} {args' : L
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf b
 
-private theorem partialRepl_spine_letE_left {s b A v body : OpenTerm} {args : List OpenTerm}
-    (h : PartialRepl P lsB reg s b) (hsp : s.spine = (.letE A v body, args)) :
-    ∃ A' v' body' args', b.spine = (.letE A' v' body', args') ∧
+private theorem partialRepl_spine_letE_left {nd : Bool} {s b A v body : OpenTerm} {args : List OpenTerm}
+    (h : PartialRepl P lsB reg s b) (hsp : s.spine = (.letE A v body nd, args)) :
+    ∃ A' v' body' nd' args', b.spine = (.letE A' v' body' nd', args') ∧
       PartialRepl P lsB reg A A' ∧ PartialRepl P lsB reg v v' ∧ PartialRepl P lsB reg body body' ∧
       List.Forall₂ (PartialRepl P lsB reg) args args' := by
   match h with
@@ -723,21 +783,21 @@ private theorem partialRepl_spine_letE_left {s b A v body : OpenTerm} {args : Li
       rw [hspF] at hsp
       injection hsp with hhd hargs
       subst hhd; subst hargs
-      obtain ⟨A', v', body', args₂, hspB, hA, hv, hbody, hfa⟩ := partialRepl_spine_letE_left hf hspF
-      refine ⟨A', v', body', args₂ ++ [a'], ?_, hA, hv, hbody, list_forall₂_append hfa (.cons ha .nil)⟩
+      obtain ⟨A', v', body', nd', args₂, hspB, hA, hv, hbody, hfa⟩ := partialRepl_spine_letE_left hf hspF
+      refine ⟨A', v', body', nd', args₂ ++ [a'], ?_, hA, hv, hbody, list_forall₂_append hfa (.cons ha .nil)⟩
       simp only [OpenTermH.spine, hspB]
   | .letE ht hv hb =>
     simp only [OpenTermH.spine] at hsp
     injection hsp with hhd hargs
-    injection hhd with hA hV hB; subst hA; subst hV; subst hB; subst hargs
-    exact ⟨_, _, _, [], rfl, ht, hv, hb, .nil⟩
+    injection hhd with hA hV hB hn; subst hn; subst hA; subst hV; subst hB; subst hargs
+    exact ⟨_, _, _, _, [], rfl, ht, hv, hb, .nil⟩
   | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit | .lam _ _ | .pi _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf s
 
-private theorem partialRepl_spine_letE_right {s b A' v' body' : OpenTerm} {args' : List OpenTerm}
-    (h : PartialRepl P lsB reg s b) (hsp : b.spine = (.letE A' v' body', args')) :
-    ∃ A v body args, s.spine = (.letE A v body, args) ∧
+private theorem partialRepl_spine_letE_right {nd : Bool} {s b A' v' body' : OpenTerm} {args' : List OpenTerm}
+    (h : PartialRepl P lsB reg s b) (hsp : b.spine = (.letE A' v' body' nd, args')) :
+    ∃ A v body nd' args, s.spine = (.letE A v body nd', args) ∧
       PartialRepl P lsB reg A A' ∧ PartialRepl P lsB reg v v' ∧ PartialRepl P lsB reg body body' ∧
       List.Forall₂ (PartialRepl P lsB reg) args args' := by
   match h with
@@ -751,14 +811,14 @@ private theorem partialRepl_spine_letE_right {s b A' v' body' : OpenTerm} {args'
       rw [hspF] at hsp
       injection hsp with hhd hargs
       subst hhd; subst hargs
-      obtain ⟨A, v, body, args₁, hspS, hA, hv, hbody, hfa⟩ := partialRepl_spine_letE_right hf hspF
-      refine ⟨A, v, body, args₁ ++ [a], ?_, hA, hv, hbody, list_forall₂_append hfa (.cons ha .nil)⟩
+      obtain ⟨A, v, body, nd', args₁, hspS, hA, hv, hbody, hfa⟩ := partialRepl_spine_letE_right hf hspF
+      refine ⟨A, v, body, nd', args₁ ++ [a], ?_, hA, hv, hbody, list_forall₂_append hfa (.cons ha .nil)⟩
       simp only [OpenTermH.spine, hspS]
   | .letE ht hv hb =>
     simp only [OpenTermH.spine] at hsp
     injection hsp with hhd hargs
-    injection hhd with hA hV hB; subst hA; subst hV; subst hB; subst hargs
-    exact ⟨_, _, _, [], rfl, ht, hv, hb, .nil⟩
+    injection hhd with hA hV hB hn; subst hn; subst hA; subst hV; subst hB; subst hargs
+    exact ⟨_, _, _, _, [], rfl, ht, hv, hb, .nil⟩
   | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit | .lam _ _ | .pi _ _ | .proj _ =>
     simp only [OpenTermH.spine] at hsp; injection hsp with hhd _; cases hhd
 termination_by sizeOf b
@@ -849,15 +909,15 @@ theorem PartialRepl.step_expose_fwd {rows₀ : List Row} (hnd : (rows₀.map (·
     {s b s' : OpenTerm}
     (h : PartialRepl P lsB reg s b) (hstep : ExposeStepCanon rows₀ s s') :
     ∃ b', ExposeStepCanon rows₀ b b' ∧ PartialRepl P lsB reg s' b' := by
-  rcases hstep with ⟨A, body, v, rest, hsp, rfl⟩ | ⟨A, v, body, rest, hsp, rfl⟩ |
+  rcases hstep with ⟨A, body, v, rest, hsp, rfl⟩ | ⟨A, v, body, nd, rest, hsp, rfl⟩ |
       ⟨nm, us, args, r, val, hints, hsp, hr, hname, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A', body', args', hspB, _, hbody, hfa⟩ := partialRepl_spine_lam_left h hsp
     cases hfa with
     | cons hv hrest =>
       refine ⟨(body'.substOne _ 0).apps _, Or.inl ⟨A', body', _, _, hspB, rfl⟩,
         PartialRepl.apps (PartialRepl.substOne hregClosed hbody hv 0) hrest⟩
-  · obtain ⟨A', v', body', args', hspB, _, hv, hbody, hfa⟩ := partialRepl_spine_letE_left h hsp
-    exact ⟨(body'.substOne v' 0).apps args', Or.inr (Or.inl ⟨A', v', body', args', hspB, rfl⟩),
+  · obtain ⟨A', v', body', nd', args', hspB, _, hv, hbody, hfa⟩ := partialRepl_spine_letE_left h hsp
+    exact ⟨(body'.substOne v' 0).apps args', Or.inr (Or.inl ⟨A', v', body', nd', args', hspB, rfl⟩),
       PartialRepl.apps (PartialRepl.substOne hregClosed hbody hv 0) hfa⟩
   · have hnotHit : ∀ a : Fin reg.length, reg[a].key.containerOcc ≠ nm := fun a => by
       obtain ⟨rf, hrf, hnm, hform⟩ := hregFormer a
@@ -873,15 +933,15 @@ theorem PartialRepl.step_expose_bwd {rows₀ : List Row}
     {s b b' : OpenTerm}
     (h : PartialRepl P lsB reg s b) (hstep : ExposeStepCanon rows₀ b b') :
     ∃ s', ExposeStepCanon rows₀ s s' ∧ PartialRepl P lsB reg s' b' := by
-  rcases hstep with ⟨A', body', v', rest', hspB, rfl⟩ | ⟨A', v', body', rest', hspB, rfl⟩ |
+  rcases hstep with ⟨A', body', v', rest', hspB, rfl⟩ | ⟨A', v', body', nd, rest', hspB, rfl⟩ |
       ⟨nm, us, args', r, val, hints, hspB, hr, hname, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A, body, args, hspS, _, hbody, hfa⟩ := partialRepl_spine_lam_right h hspB
     cases hfa with
     | cons hv hrest =>
       refine ⟨(body.substOne _ 0).apps _, Or.inl ⟨A, body, _, _, hspS, rfl⟩,
         PartialRepl.apps (PartialRepl.substOne hregClosed hbody hv 0) hrest⟩
-  · obtain ⟨A, v, body, args, hspS, _, hv, hbody, hfa⟩ := partialRepl_spine_letE_right h hspB
-    exact ⟨(body.substOne v 0).apps args, Or.inr (Or.inl ⟨A, v, body, args, hspS, rfl⟩),
+  · obtain ⟨A, v, body, nd', args, hspS, _, hv, hbody, hfa⟩ := partialRepl_spine_letE_right h hspB
+    exact ⟨(body.substOne v 0).apps args, Or.inr (Or.inl ⟨A, v, body, nd', args, hspS, rfl⟩),
       PartialRepl.apps (PartialRepl.substOne hregClosed hbody hv 0) hfa⟩
   · obtain ⟨args, hspS, hfa⟩ := partialRepl_spine_constName_right h hspB
     exact ⟨(val.toOpen.substLevels r.params us).apps args,
@@ -1080,9 +1140,9 @@ private theorem openTerm_mentions_apps (heads : List SessionHead) (f : OpenTerm)
     have ⟨hf, hx⟩ := Bool.or_eq_false_iff.mp hfx
     exact ⟨hf, fun y hy => (List.mem_cons.mp hy).elim (fun h' => h' ▸ hx) (hxs y)⟩
 
-theorem PartialRepl.eq_of_no_priv {s b : OpenTerm} (h : PartialRepl P lsB reg s b)
+theorem PartialRepl.erase_eq_of_no_priv {s b : OpenTerm} (h : PartialRepl P lsB reg s b)
     (hno : OpenTerm.mentions (List.ofFn fun a : Fin reg.length => SessionHead.priv a.val) b = false) :
-    s = b := by
+    s.eraseNondep = b.eraseNondep := by
   match h with
   | @hit _ _ _ a _ _ _ =>
     exfalso
@@ -1096,20 +1156,20 @@ theorem PartialRepl.eq_of_no_priv {s b : OpenTerm} (h : PartialRepl P lsB reg s 
   | .bound | .free | .sort | .const | .natLit | .strLit | .byteArrayLit => rfl
   | .app hf ha =>
     have ⟨h1, h2⟩ := Bool.or_eq_false_iff.mp hno
-    exact congrArg₂ OpenTermH.app (PartialRepl.eq_of_no_priv hf h1) (PartialRepl.eq_of_no_priv ha h2)
+    exact congrArg₂ OpenTermH.app (PartialRepl.erase_eq_of_no_priv hf h1) (PartialRepl.erase_eq_of_no_priv ha h2)
   | .lam ht hb =>
     have ⟨h1, h2⟩ := Bool.or_eq_false_iff.mp hno
-    exact congrArg₂ OpenTermH.lam (PartialRepl.eq_of_no_priv ht h1) (PartialRepl.eq_of_no_priv hb h2)
+    exact congrArg₂ OpenTermH.lam (PartialRepl.erase_eq_of_no_priv ht h1) (PartialRepl.erase_eq_of_no_priv hb h2)
   | .pi ht hb =>
     have ⟨h1, h2⟩ := Bool.or_eq_false_iff.mp hno
-    exact congrArg₂ OpenTermH.pi (PartialRepl.eq_of_no_priv ht h1) (PartialRepl.eq_of_no_priv hb h2)
+    exact congrArg₂ OpenTermH.pi (PartialRepl.erase_eq_of_no_priv ht h1) (PartialRepl.erase_eq_of_no_priv hb h2)
   | .letE ht hv hb =>
     have ⟨h12, h3⟩ := Bool.or_eq_false_iff.mp hno
     have ⟨h1, h2⟩ := Bool.or_eq_false_iff.mp h12
-    rw [PartialRepl.eq_of_no_priv ht h1, PartialRepl.eq_of_no_priv hv h2, PartialRepl.eq_of_no_priv hb h3]
+    simp only [OpenTermH.eraseNondep, PartialRepl.erase_eq_of_no_priv ht h1, PartialRepl.erase_eq_of_no_priv hv h2, PartialRepl.erase_eq_of_no_priv hb h3]
   | .proj hs =>
     have ⟨_, h2⟩ := Bool.or_eq_false_iff.mp hno
-    exact congrArg (OpenTermH.proj _ _) (PartialRepl.eq_of_no_priv hs h2)
+    exact congrArg (OpenTermH.proj _ _) (PartialRepl.erase_eq_of_no_priv hs h2)
 termination_by sizeOf b
 
 private theorem scopedT_apps_iff {xs : List Nat} (f : OpenTerm) (args : List OpenTerm) :
@@ -1168,6 +1228,226 @@ theorem PartialRepl.scoped
 termination_by sizeOf s
 
 end Structural
+
+/-- Alignment of a constructor field at installation and at a later specialization.
+Only paired recursive heads carry a selection obligation. A parameter on the
+installing side can specialize to an arbitrary term. A replaced application
+has a private head on at least one side, so its arguments cannot drive a
+simultaneous exposure step. -/
+inductive FieldAlignment (selected : SessionHead → Nat → Prop) : OpenTerm → OpenTerm → Prop where
+  | hit {hd ls i us xs ys} : selected hd i →
+      FieldAlignment selected ((OpenTermH.const hd ls).apps xs) ((OpenTermH.const (.priv i) us).apps ys)
+  | missed {i ls n us xs ys} :
+      FieldAlignment selected ((OpenTermH.const (.priv i) ls).apps xs) ((OpenTermH.const (.name n) us).apps ys)
+  | const {n ls us} : FieldAlignment selected (.const (.name n) ls) (.const (.name n) us)
+  | paramApps {i xs t} : FieldAlignment selected ((OpenTermH.free i).apps xs) t
+  | free {i t} : FieldAlignment selected (.free i) t
+  | bound {i} : FieldAlignment selected (.bound i) (.bound i)
+  | app {f g x y} : FieldAlignment selected f g → FieldAlignment selected x y →
+      FieldAlignment selected (.app f x) (.app g y)
+  | lam {a b x y} : FieldAlignment selected x y → FieldAlignment selected (.lam a x) (.lam b y)
+  | pi {a b x y} : FieldAlignment selected x y → FieldAlignment selected (.pi a x) (.pi b y)
+  | letE {a b v w x y i j} : FieldAlignment selected v w → FieldAlignment selected x y →
+      FieldAlignment selected (.letE a v x i) (.letE b w y j)
+  | proj {o p i j x y} : FieldAlignment selected (.proj o i x) (.proj p j y)
+  | sort {l u} : FieldAlignment selected (.sort l) (.sort u)
+  | natLit {k} : FieldAlignment selected (.natLit k) (.natLit k)
+  | strLit {s} : FieldAlignment selected (.strLit s) (.strLit s)
+  | byteArrayLit {s} : FieldAlignment selected (.byteArrayLit s) (.byteArrayLit s)
+
+namespace FieldAlignment
+
+variable {selected : SessionHead → Nat → Prop} {x y v w : OpenTerm}
+
+theorem apps {xs ys} (h : FieldAlignment selected x y)
+    (args : List.Forall₂ (FieldAlignment selected) xs ys) :
+    FieldAlignment selected (x.apps xs) (y.apps ys) := by
+  induction args generalizing x y with
+  | nil => exact h
+  | cons hx _ ih => exact ih (.app h hx)
+
+theorem mapBound {f g : Nat → Nat → OpenTerm} (h : FieldAlignment selected x y)
+    (hb : ∀ d i, FieldAlignment selected (f d i) (g d i)) (d : Nat) :
+    FieldAlignment selected (x.mapVars f (fun _ z => .free z) d) (y.mapVars g (fun _ z => .free z) d) := by
+  induction h generalizing d with
+  | hit sel => rw [OpenTermH.mapVars_apps, OpenTermH.mapVars_apps]; exact .hit sel
+  | missed => rw [OpenTermH.mapVars_apps, OpenTermH.mapVars_apps]; exact .missed
+  | bound => exact hb _ _
+  | app _ _ ihf iha => exact .app (ihf d) (iha d)
+  | lam _ ih => exact .lam (ih (d + 1))
+  | pi _ ih => exact .pi (ih (d + 1))
+  | letE _ _ ihv ihb => exact .letE (ihv d) (ihb (d + 1))
+  | paramApps => rw [OpenTermH.mapVars_apps]; exact .paramApps
+  | free => exact .free
+  | const => exact .const
+  | sort => exact .sort
+  | proj => exact .proj
+  | natLit => exact .natLit
+  | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
+
+theorem substOne (h : FieldAlignment selected x y) (a : FieldAlignment selected v w) (d : Nat) :
+    FieldAlignment selected (x.substOne v d) (y.substOne w d) := by
+  apply h.mapBound
+  intro k i
+  split
+  · exact .bound
+  split
+  · exact a.mapBound (fun _ _ => .bound) 0
+  · exact .bound
+
+theorem target {hd ls i us} (h : FieldAlignment selected x y)
+    (hx : x.spine.1 = .const hd ls) (hy : y.spine.1 = .const (.priv i) us) : selected hd i := by
+  induction h with
+  | hit sel =>
+    rw [openTermH_spine_apps_nonApp (fun _ _ e => by cases e)] at hx hy
+    cases hx; cases hy
+    exact sel
+  | missed =>
+    rw [openTermH_spine_apps_nonApp (fun _ _ e => by cases e)] at hy
+    cases hy
+  | app _ _ ih _ => exact ih hx hy
+  | paramApps =>
+    rw [openTermH_spine_apps_nonApp (fun _ _ e => by cases e)] at hx
+    cases hx
+  | const => cases hy
+  | free | bound | lam | pi | letE | proj | sort | natLit | strLit | byteArrayLit => cases hx
+
+
+private def Exposable : OpenTerm → Prop
+  | .lam .. | .letE .. | .const (.name _) _ => True
+  | _ => False
+
+private def Redex (selected : SessionHead → Nat → Prop) : OpenTerm → OpenTerm → Prop
+  | .lam _ b, .lam _ b' => FieldAlignment selected b b'
+  | .letE _ v b _, .letE _ v' b' _ => FieldAlignment selected v v' ∧ FieldAlignment selected b b'
+  | .const (.name n) _, .const (.name n') _ => n = n'
+  | _, _ => False
+
+private theorem spine (h : FieldAlignment selected x y)
+    (hx : Exposable x.spine.1) (hy : Exposable y.spine.1) :
+    Redex selected x.spine.1 y.spine.1 ∧ List.Forall₂ (FieldAlignment selected) x.spine.2 y.spine.2 := by
+  induction h with
+  | hit =>
+    rw [openTermH_spine_apps_nonApp (fun _ _ e => by cases e)] at hy
+    exact False.elim hy
+  | missed | paramApps =>
+    rw [openTermH_spine_apps_nonApp (fun _ _ e => by cases e)] at hx
+    exact False.elim hx
+  | app _ ha ih _ =>
+    obtain ⟨red, args⟩ := ih hx hy
+    exact ⟨red, list_forall₂_append args (.cons ha .nil)⟩
+  | const => exact ⟨rfl, .nil⟩
+  | lam hb => exact ⟨hb, .nil⟩
+  | letE hv hb => exact ⟨⟨hv, hb⟩, .nil⟩
+  | free | bound | pi | proj | sort | natLit | strLit | byteArrayLit => exact False.elim hx
+
+private theorem exposable {rows} (h : ExposeStepCanon rows x y) : Exposable x.spine.1 := by
+  rcases h with ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, _, _, h, _⟩ <;>
+    rw [h] <;> trivial
+
+private theorem definitionBody (t : Term) (ps : List Name) (ls us : List ULevel) :
+    FieldAlignment selected (t.toOpen.substLevels ps ls) (t.toOpen.substLevels ps us) := by
+  induction t with
+  | free => exact .free
+  | bound => exact .bound
+  | const => exact .const
+  | sort => exact .sort
+  | natLit => exact .natLit
+  | strLit => exact .strLit
+  | byteArrayLit => exact .byteArrayLit
+  | proj => exact .proj
+  | app _ _ ihf iha => exact .app ihf iha
+  | lam _ _ _ ih => exact .lam ih
+  | pi _ _ _ ih => exact .pi ih
+  | letE _ _ _ _ _ ihv ihb => exact .letE ihv ihb
+
+/-- Synchronized beta, zeta and definition unfolding preserve the selected field target. -/
+theorem step {rows rows' : List Row}
+    (agree : ∀ r ∈ rows, ∀ s ∈ rows', r.name = s.name → r = s)
+    (h : FieldAlignment selected x y) (hx : ExposeStepCanon rows x v)
+    (hy : ExposeStepCanon rows' y w) : FieldAlignment selected v w := by
+  obtain ⟨red, args⟩ := h.spine (exposable hx) (exposable hy)
+  rcases hx with ⟨_, _, _, _, ex, rfl⟩ | ⟨_, _, _, _, _, ex, rfl⟩ |
+      ⟨_, _, _, r, _, _, ex, hr, nr, kr, _, _, _, rfl⟩ <;>
+    rcases hy with ⟨_, _, _, _, ey, rfl⟩ | ⟨_, _, _, _, _, ey, rfl⟩ |
+      ⟨_, _, _, s, _, _, ey, hs, ns, ks, _, _, _, rfl⟩ <;>
+    rw [ex, ey] at red args <;> simp only [Redex] at red
+  · cases args with
+    | cons hv rest => exact (red.substOne hv 0).apps rest
+  · exact (red.2.substOne red.1 0).apps args
+  · have eq := agree r hr s hs (nr.trans (red.trans ns.symm))
+    subst s
+    rw [kr] at ks
+    cases ks
+    exact (definitionBody _ _ _ _).apps args
+
+theorem peel {A B A' B' : OpenTerm} {i j : Nat}
+    (h : FieldAlignment selected (.pi A B) (.pi A' B')) :
+    FieldAlignment selected (B.substOne (.free i) 0) (B'.substOne (.free j) 0) := by
+  generalize hx : OpenTermH.pi A B = x at h
+  generalize hy : OpenTermH.pi A' B' = y at h
+  cases h with
+  | hit | missed | paramApps =>
+    have e := congrArg OpenTermH.spine hx
+    rw [openTermH_spine_apps_nonApp (fun _ _ h => by cases h)] at e
+    cases e
+  | pi hb => cases hx; cases hy; exact hb.substOne .free 0
+  | _ => cases hx
+
+theorem of_eraseNondep {a b : OpenTerm}
+    (h : FieldAlignment selected x y) (hx : a.eraseNondep = x) (hy : b.eraseNondep = y) :
+    FieldAlignment selected a b := by
+  induction h generalizing a b with
+  | hit sel =>
+    obtain ⟨f, xs, rfl, hf, _⟩ := OpenTermH.eraseNondep_apps_inv hx
+    obtain ⟨g, ys, rfl, hg, _⟩ := OpenTermH.eraseNondep_apps_inv hy
+    cases f <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.const.injEq] at hf
+    cases g <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.const.injEq] at hg
+    obtain ⟨rfl, rfl⟩ := hf
+    obtain ⟨rfl, rfl⟩ := hg
+    exact .hit sel
+  | missed =>
+    obtain ⟨f, xs, rfl, hf, _⟩ := OpenTermH.eraseNondep_apps_inv hx
+    obtain ⟨g, ys, rfl, hg, _⟩ := OpenTermH.eraseNondep_apps_inv hy
+    cases f <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.const.injEq] at hf
+    cases g <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.const.injEq] at hg
+    obtain ⟨rfl, rfl⟩ := hf
+    obtain ⟨rfl, rfl⟩ := hg
+    exact .missed
+  | paramApps =>
+    obtain ⟨f, xs, rfl, hf, _⟩ := OpenTermH.eraseNondep_apps_inv hx
+    cases f <;> simp only [OpenTermH.eraseNondep, reduceCtorEq] at hf
+    exact .paramApps
+  | free =>
+    cases a <;> simp only [OpenTermH.eraseNondep, reduceCtorEq] at hx
+    exact .free
+  | app _ _ ihf iha =>
+    cases a <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.app.injEq] at hx
+    cases b <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.app.injEq] at hy
+    exact .app (ihf hx.1 hy.1) (iha hx.2 hy.2)
+  | lam _ ih =>
+    cases a <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.lam.injEq] at hx
+    cases b <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.lam.injEq] at hy
+    exact .lam (ih hx.2 hy.2)
+  | pi _ ih =>
+    cases a <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.pi.injEq] at hx
+    cases b <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.pi.injEq] at hy
+    exact .pi (ih hx.2 hy.2)
+  | letE _ _ ihv ihb =>
+    cases a <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.letE.injEq] at hx
+    cases b <;> simp only [OpenTermH.eraseNondep, reduceCtorEq, OpenTermH.letE.injEq] at hy
+    exact .letE (ihv hx.2.1 hy.2.1) (ihb hx.2.2.1 hy.2.2.1)
+  | proj =>
+    cases a <;> simp only [OpenTermH.eraseNondep, reduceCtorEq] at hx
+    cases b <;> simp only [OpenTermH.eraseNondep, reduceCtorEq] at hy
+    exact .proj
+  | const | sort | bound | natLit | strLit | byteArrayLit =>
+    cases a <;> simp only [OpenTermH.eraseNondep, reduceCtorEq] at hx
+    cases b <;> simp only [OpenTermH.eraseNondep, reduceCtorEq] at hy
+    cases hx; cases hy; constructor
+
+end FieldAlignment
 
 /-! ### 3. Existential reading and conversion in `defAuxEnv` -/
 
@@ -1530,7 +1810,7 @@ private theorem openAtDepth_shift_step {xs : List Nat} (cb : Nat) (u : OpenTerm)
     | app _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.app (ih1 d) (ih2 d)
     | lam _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.lam (ih1 d) (ih2 (d + 1))
     | pi _ _ ih1 ih2 => intro d; exact congrArg₂ OpenTermH.pi (ih1 d) (ih2 (d + 1))
-    | letE _ _ _ ih1 ih2 ih3 => intro d; simp only [OpenTermH.mapVars, ih1 d, ih2 d, ih3 (d + 1)]
+    | letE _ _ _ _ ih1 ih2 ih3 => intro d; simp only [OpenTermH.mapVars, ih1 d, ih2 d, ih3 (d + 1)]
     | proj o i _ ih => intro d; exact congrArg (OpenTermH.proj o i) (ih d)
   exact hgo u 0
 
@@ -1553,7 +1833,7 @@ private theorem openAtDepth_closedAt_pr {xs : List Nat} :
     refine ⟨openAtDepth_closedAt_pr (t := t) cb ht, ?_⟩
     have h2 := openAtDepth_closedAt_pr (t := b) (cb + 1) (by rwa [show cb + 1 + xs.length = cb + xs.length + 1 by omega])
     simpa only [openAtDepth, OpenTermH.mapVars, ← openAtDepth_shift_step cb b] using h2
-  | .letE t v b, cb, ⟨ht, hv, hb⟩ => by
+  | .letE t v b _, cb, ⟨ht, hv, hb⟩ => by
     refine ⟨openAtDepth_closedAt_pr (t := t) cb ht, openAtDepth_closedAt_pr (t := v) cb hv, ?_⟩
     have h2 := openAtDepth_closedAt_pr (t := b) (cb + 1) (by rwa [show cb + 1 + xs.length = cb + xs.length + 1 by omega])
     simpa only [openAtDepth, OpenTermH.mapVars, ← openAtDepth_shift_step cb b] using h2
@@ -1569,7 +1849,7 @@ private theorem openTerm_closedAt_of_close_toOpen (priv : Nat → Name) :
       ⟨openTerm_closedAt_of_close_toOpen priv ht, openTerm_closedAt_of_close_toOpen priv hb⟩
   | .pi _ _, _, ⟨ht, hb⟩ =>
       ⟨openTerm_closedAt_of_close_toOpen priv ht, openTerm_closedAt_of_close_toOpen priv hb⟩
-  | .letE _ _ _, _, ⟨ht, hv, hb⟩ =>
+  | .letE _ _ _ _, _, ⟨ht, hv, hb⟩ =>
       ⟨openTerm_closedAt_of_close_toOpen priv ht,
         openTerm_closedAt_of_close_toOpen priv hv,
         openTerm_closedAt_of_close_toOpen priv hb⟩
@@ -2151,6 +2431,22 @@ private theorem partialRepl_hit_head_finish {P : Pred} {b : BlockDecl} {syn : Bl
   rw [heb_sub]
   exact Defeq.retype hE hΓ hcomb hty
 
+private theorem param_names_nodup {xs : List OpenBinderT} {np n : Nat}
+    {φ : Nat → Option (Var n)} (hlen : xs.length = np) (hn : np ≤ n)
+    (hP_map : ∀ q : Fin np, φ (xs[q.val]'(by omega)).1 = some ⟨q.val, by omega⟩) :
+    (xs.map Prod.fst).Nodup := by
+  rw [List.nodup_iff_injective_get]
+  intro i j hij
+  have hi : i.val < np := by have := i.isLt; simp only [List.length_map] at this; omega
+  have hj : j.val < np := by have := j.isLt; simp only [List.length_map] at this; omega
+  have h1 := hP_map ⟨i.val, hi⟩
+  have h2 := hP_map ⟨j.val, hj⟩
+  simp only [List.get_eq_getElem, List.getElem_map] at hij
+  rw [hij] at h1
+  rw [h1] at h2
+  injection h2 with hfin
+  exact Fin.ext (by simpa using congrArg Fin.val hfin)
+
 open scoped Model.ProofParts
 
 start_proof partialRepl_hit_head_defeq {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
@@ -2213,18 +2509,7 @@ finish_proof partialRepl_hit_head_defeq := by
   have hpsLen : (((syn.registry[a]).key.abstractedParams.map (dexprOpenAt syn.P)).map (OpenTerm.close bev.priv)).length =
       e.J.nparams := by rw [List.length_map, List.length_map]; exact hdsLen
   let e_ps' : Fin e.J.nparams → Expr (defAuxSigs P b syn) ℓ₀ n := fun q => e_ps (q.cast hpsLen.symm)
-  have hPnd : (syn.P.map Prod.fst).Nodup := by
-    rw [List.nodup_iff_injective_get]
-    intro i j hij
-    have hi : i.val < bev.fe.np := by have := i.isLt; simp only [List.length_map] at this; omega
-    have hj : j.val < bev.fe.np := by have := j.isLt; simp only [List.length_map] at this; omega
-    have h1 := hP_map ⟨i.val, hi⟩
-    have h2 := hP_map ⟨j.val, hj⟩
-    simp only [List.get_eq_getElem, List.getElem_map] at hij
-    rw [hij] at h1
-    rw [h1] at h2
-    injection h2 with hfin
-    exact Fin.ext (by simpa using congrArg Fin.val hfin)
+  have hPnd := param_names_nodup hPlen hnp_n hP_map
   have hΓpPub : bev.fe.pubEnv[bev.fe.paramsUp p] ⊢ ok := by
     let prePubEnv := axEnvPrefix P.E (fun s : Fin p => bev.fe.A (Fin.castAdd syn.registry.length s)) p (Nat.le_refl p)
     have h := (bev.fe.params_wf.map prePubEnv).appendCtxWF .nil
@@ -2292,7 +2577,7 @@ private theorem reads_ctxEquiv_or_eq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pr
       .snoc hctx (.single ⟨u₁, hdEq⟩)
     exact .pi (ihd hΓ₁ hΓ₂ hctx hsub hdTy)
       (ihb hΓ₁' hΓ₂' hctx' (substEquiv_lift hsub) hbTy)
-  | @letE n m Ξ₁ φ ty v b ty' v' b' htyR hv hb iht ihv ihb =>
+  | @letE n m Ξ₁ φ ty v b ty' v' b' _ htyR hv hb iht ihv ihb =>
     obtain ⟨rT, ⟨u₁, htyTy⟩, hvTy, hinstTy, _⟩ := Defeq.letE_inv hty hΓ₁
     have hvEq : E[Ξ₁.toCtx] ⊢ v'.subst Ξ₁.letSubst ≡ v'.subst Ξ₂.letSubst : ty'.subst Ξ₁.letSubst :=
       Defeq.subst_congr_or_eq hE hΓ₁ hsub hvTy
@@ -2453,7 +2738,7 @@ private theorem partialRepl_reads_pi_finish {P : Pred} {b : BlockDecl} {syn : Bl
   exact ⟨.forallE et' eb', .pi hrt' hrb₂',
     Defeq.retype hE hΓ (Defeq.forallEDF hteq' hbeq (ctxEquiv_toRight hctx hbeq)) hty⟩
 
-private theorem partialRepl_reads_letE_finish {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
+private theorem partialRepl_reads_letE_finish {nd : Bool} {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     {bev : BlockEv P b syn}
     {n m : Nat} {Ξ : LocalContext (defAuxSigs P b syn) syn.universes.length n m}
     {φ : Nat → Option (Var n)} {ty v body : Term}
@@ -2473,7 +2758,7 @@ private theorem partialRepl_reads_letE_finish {P : Pred} {b : BlockDecl} {syn : 
       (Ξ.snocLet et ev) (liftFree φ) body eb')
     (hbeq : (defAuxEnv P b syn bev)[Ξ.toCtx] ⊢ eb.subst (Ξ.snocLet et ev).letSubst ≡ eb'.subst (Ξ.snocLet et ev).letSubst : rt) :
     ∃ e_b, Reads (defAuxEnv P b syn bev) .all (defAuxRoles P b syn bev)
-      syn.universes bev.universes_nodup Ξ φ (.letE ty v body) e_b ∧
+      syn.universes bev.universes_nodup Ξ φ (.letE ty v body nd) e_b ∧
       ((defAuxEnv P b syn bev)[Ξ.toCtx] ⊢ (Expr.letE et ev eb).subst Ξ.letSubst ≡ e_b.subst Ξ.letSubst : T) := by
   have hsubLet : SubstEquiv (defAuxEnv P b syn bev) Ξ.toCtx
       (Ξ.snocLet et ev).letSubst (Ξ.snocLet et' ev').letSubst :=

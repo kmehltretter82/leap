@@ -1,12 +1,13 @@
 import LeapRefinement.Terms.Store
 import LeapRefinement.Terms.NodeEq
 import Layered.Check.Unwind
+import Layered.Terms.Flags
 
 /-!
 # Writing a node into the packed term store (`scope_backend::Storage::node`)
 
 `Storage::node` either returns a handle whose packed cell already reads a structurally equal
-node, or packs the node into a fresh cell at the end of the packed arena, writing its `Let`/`Proj`
+node, or packs the node into a fresh cell at the end of the packed arena, writing its binder or projection
 payload, pooled universe arguments, literal or wide mask into the side arenas first. Either way
 the handle reads, through `termCell`, a node `NodeSame` to the requested one, every arena only
 grows, and `TermStoreWF` is kept.
@@ -33,6 +34,57 @@ theorem u32_max_le_usize_max : U32.max ≤ Usize.max := by
 def Found (sc : scope_backend.Storage) (node : expr_ast.Node) (id : U32) : Prop :=
   ∃ old, termCell sc id.val = some old ∧ NodeSame old node
 
+/-! ### Written nodes -/
+
+section
+variable {nodes : scope_backend.Storage} {i : U32}
+
+theorem Found.app {f a : U32} (hf : Found nodes (.App f a) i) : termCell nodes i.val = some (.App f a) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  obtain ⟨rfl, rfl⟩ := hs; exact hc
+
+theorem Found.lam {t b binderNm : U32} {info : U8} (hf : Found nodes (.Lam t b binderNm info) i) : termCell nodes i.val = some (.Lam t b binderNm info) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := hs; exact hc
+
+theorem Found.pi {t b binderNm : U32} {info : U8} (hf : Found nodes (.Pi t b binderNm info) i) : termCell nodes i.val = some (.Pi t b binderNm info) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := hs; exact hc
+
+theorem Found.letE {t v b binderNm : U32} {nd : Bool}
+    (hf : Found nodes (.Let t v b binderNm nd) i) :
+    termCell nodes i.val = some (.Let t v b binderNm nd) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hs; exact hc
+
+theorem Found.proj {o k s : U32} (hf : Found nodes (.Proj o k s) i) :
+    termCell nodes i.val = some (.Proj o k s) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  obtain ⟨rfl, rfl, rfl⟩ := hs; exact hc
+
+theorem Found.bound {k : U32} (hf : Found nodes (.Bound k) i) : termCell nodes i.val = some (.Bound k) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  subst hs; exact hc
+
+theorem Found.free {k : U32} (hf : Found nodes (.Free k) i) : termCell nodes i.val = some (.Free k) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  subst hs; exact hc
+
+theorem Found.sort {l : U32} (hf : Found nodes (.«Sort» l) i) :
+    termCell nodes i.val = some (.«Sort» l) := by
+  obtain ⟨old, hc, hs⟩ := hf
+  cases old <;> simp [NodeSame] at hs
+  subst hs; exact hc
+
+end
+
 /-- A write leaves the free-name table, the abstraction, substitution and block caches and the
 substitution arguments alone. -/
 def KeepsCaches (s s' : scope_backend.Storage) : Prop :=
@@ -52,8 +104,24 @@ noncomputable def packedTerm (sc : scope_backend.Storage) (p : scope_backend.Pac
   match p.kind with
   | .Bound => some (.Bound p.a) | .Free => some (.Free p.a) | .«Sort» => some (.«Sort» p.a)
   | .Const => do let ls ← constLevels sc p; let us ← universeArgsOfList ls; some (.Const p.a us)
-  | .App => some (.App p.a p.b) | .Lam => some (.Lam p.a p.b) | .Pi => some (.Pi p.a p.b)
-  | .Let => do let x ← arenaCell sc.extra p.b.val; let v ← x.val[0]?; let b ← x.val[1]?; some (.Let p.a v b)
+  | .App => some (.App p.a p.b)
+  | .Lam => do
+    let x ← arenaCell sc.extra p.b.val
+    let d ← x.val[0]?
+    let n ← x.val[1]?
+    some (.Lam d p.a n (packedBinderInfo p))
+  | .Pi => do
+    let x ← arenaCell sc.extra p.b.val
+    let d ← x.val[0]?
+    let n ← x.val[1]?
+    some (.Pi d p.a n (packedBinderInfo p))
+  | .Let => do
+    let x ← arenaCell sc.extra p.b.val
+    let v ← x.val[0]?
+    let b ← x.val[1]?
+    let y ← arenaCell sc.extra (U32.wrapping_add p.b 1#u32).val
+    let n ← y.val[0]?
+    some (.Let p.a v b n (packedBinderInfo p != 0#u8))
   | .Proj => do let x ← arenaCell sc.extra p.b.val; let n ← x.val[0]?; let k ← x.val[1]?; some (.Proj n k p.a)
   | .Nat => do let n ← arenaCell sc.nats p.a.val; some (.Nat n)
   | .Str => do let str ← arenaCell sc.strs p.a.val; some (.Str str)
@@ -101,6 +169,25 @@ theorem next_index_some {len : Usize} {v : U32}
       · cases hsp.2 (by omega)
     · cases Result.ok_injective h
 
+/-- A successful let reservation leaves room for both the payload and the padded name. -/
+theorem next_let_index_some {len : Usize} {v : U32}
+    (h : scope_backend.next_let_index len = ok (some v)) :
+    v.val = len.val ∧ len.val + 2 ≤ U32.max := by
+  unfold scope_backend.next_let_index at h
+  obtain ⟨o, ho, h⟩ := bind_eq_ok h
+  cases o with
+  | none => cases Result.ok_injective h
+  | some i =>
+    obtain ⟨hv, _, hr⟩ := next_index_some ho
+    simp only [lift, bind_ok] at h
+    split at h
+    · cases Result.ok_injective h
+    · rename_i hne
+      have hlast : i.val ≠ 4294967294 := fun e => hne (UScalar.eq_of_val_eq (e.trans (by decide)))
+      cases Result.ok_injective h
+      have hm : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
+      exact ⟨hv, by omega⟩
+
 theorem try_from_ok {n : Usize} {x : U32}
     (h : core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from n = ok (.Ok x)) :
     x.val = n.val ∧ n.val ≤ U32.max := by
@@ -126,7 +213,7 @@ theorem wide_bit_eq : scope_backend.WIDE_BIT = ok 2147483648#u32 := by
   unfold scope_backend.WIDE_BIT; rfl
 
 /-- The pooled-argument loop appends the remaining universe arguments to `level_args`. -/
-theorem pack_and_push_loop_spec {mt : scope_backend.Meta} {index : U32}
+theorem pack_and_push_loop_spec {mt : scope_backend.Meta} {index : U32} {info : U8} {letName : Option U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
@@ -135,7 +222,7 @@ theorem pack_and_push_loop_spec {mt : scope_backend.Meta} {index : U32}
     ∀ (k : Nat) (s s' : scope_backend.Storage) (i : Usize),
       sl.val.length - i.val = k → i.val ≤ sl.val.length →
       ArenaWF s.level_args → arenaLen s.level_args + k < Usize.max →
-      scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pbArr rng u pw us sl i i1 =
+      scope_backend.Storage.pack_and_push_loop s mt index info letName kind a b pe pnat pstr pbArr rng u pw us sl i i1 =
         ok s' →
       ArenaWF s'.level_args ∧ ArenaExtends s.level_args s'.level_args ∧
         arenaLen s'.level_args = arenaLen s.level_args + k ∧
@@ -224,14 +311,43 @@ theorem SideStep.push {α : Type} [ArenaRecord α] {x y : verified_arena.Arena �
   obtain ⟨hw, hx, hl, hc, _⟩ := arena_push_wf hwf hb h
   exact ⟨⟨hw, hx, by omega⟩, hc, hl⟩
 
-/-- Committing a packed cell at the end of the packed arena, after side arenas grew by at most
-one cell (or, for pooled universe arguments, within `WIDE_BIT`), writes a cell decoding to a node
-`NodeSame` to `node`, keeps `TermStoreWF`, and only extends the arenas. -/
+abbrev ExtraRecord := Array U32 2#usize
+
+/-- Extra records have an independent image count. A single packed let
+can add two records, both of which must remain readable after the write. -/
+structure ExtraStep (x y : verified_arena.Arena ExtraRecord) : Prop where
+  wf : ArenaWF y
+  ext : ArenaExtends x y
+  bound : arenaLen y ≤ U32.max
+
+theorem ExtraStep.same {x : verified_arena.Arena ExtraRecord}
+    (hwf : ArenaWF x) (hb : arenaLen x ≤ U32.max) : ExtraStep x x :=
+  ⟨hwf, .refl _, hb⟩
+
+theorem ExtraStep.push {x y : verified_arena.Arena ExtraRecord} {v : ExtraRecord}
+    (hwf : ArenaWF x) (room : arenaLen x < U32.max)
+    (h : verified_arena.Arena.push x v = ok y) :
+    ExtraStep x y ∧ arenaCell y (arenaLen x) = some v ∧ arenaLen y = arenaLen x + 1 := by
+  obtain ⟨step, cell, len⟩ := SideStep.push hwf (Nat.lt_of_lt_of_le room u32_max_le_usize_max) h
+  exact ⟨⟨step.wf, step.ext, by omega⟩, cell, len⟩
+
+theorem ExtraStep.pushLet {x y z : verified_arena.Arena ExtraRecord} {vb nm}
+    (hwf : ArenaWF x) (room : arenaLen x + 2 ≤ U32.max)
+    (first : verified_arena.Arena.push x vb = ok y)
+    (second : verified_arena.Arena.push y nm = ok z) :
+    ExtraStep x z ∧ arenaCell z (arenaLen x) = some vb ∧
+      arenaCell z (arenaLen x + 1) = some nm := by
+  obtain ⟨a, body, len⟩ := ExtraStep.push hwf (by omega) first
+  obtain ⟨b, nmCell, _⟩ := ExtraStep.push a.wf (by omega) second
+  exact ⟨⟨b.wf, a.ext.trans b.ext, b.bound⟩, b.ext _ _ body, len ▸ nmCell⟩
+
+/-- A committed write preserves all earlier cells and the separate length
+bounds of the packed arena, extra records, literal pools and wide tables. -/
 theorem commit_packed {sc S : scope_backend.Storage} {pn : scope_backend.PackedNode}
     {node : expr_ast.Node} {val : U32}
     (hwf : TermStoreWF sc) (hval : val.val = arenaLen sc.packed) (hroom : arenaLen sc.packed < U32.max)
     (hpush : verified_arena.Arena.push sc.packed pn = ok S.packed)
-    (hextra : SideStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
+    (hextra : ExtraStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
     (hstrs : SideStep sc.strs S.strs)
     (hbytes : SideStep sc.byte_arrays S.byte_arrays)
     (hlevels : ArenaWF S.level_args ∧ ArenaExtends sc.level_args S.level_args ∧
@@ -244,7 +360,7 @@ theorem commit_packed {sc S : scope_backend.Storage} {pn : scope_backend.PackedN
   have hb : arenaLen sc.packed < Usize.max := Nat.lt_of_lt_of_le hroom u32_max_le_usize_max
   obtain ⟨hw, hx, hl, hc, _⟩ := arena_push_wf hwf.packed hb hpush
   have := hwf.extraLe; have := hwf.natsLe; have := hwf.strsLe; have := hwf.byteArraysLe
-  have := hextra.len; have := hnats.len; have := hstrs.len; have := hbytes.len
+  have := hextra.bound; have := hnats.len; have := hstrs.len; have := hbytes.len
   refine ⟨⟨hw, hextra.wf, hlevels.1, hwide.1, hnats.wf, hstrs.wf, hbytes.wf, hfree ▸ hwf.free_bounds,
       by omega, by omega, by omega, by omega, by omega, hlevels.2.2, hwide.2.2⟩,
     ⟨hx, hextra.ext, hlevels.2.1, hwide.2.1, hnats.ext, hstrs.ext, hbytes.ext⟩, ?_,
@@ -337,7 +453,7 @@ theorem arenas_transfer {sc S S' : scope_backend.Storage} {node : expr_ast.Node}
     intro k; rw [termCell_eq, termCell_eq, hp, hpt]
   refine ⟨?_, ?_, ⟨old, (hcell _).trans hold, hsame⟩, by simp only [termLen, hp]; exact hlen⟩
   · obtain ⟨a, b, c, d, e, f, ba, g, h1, h2, h3, h4, hb, h5, h6⟩ := hwf
-    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba, hf ▸ g, hp ▸ h1, hp ▸ he ▸ h2,
+    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba, hf ▸ g, hp ▸ h1, he ▸ h2,
       hp ▸ hn ▸ h3, hp ▸ hs ▸ h4, hp ▸ hbArr ▸ hb, hl ▸ h5, hw ▸ h6⟩
   · obtain ⟨a, b, c, d, e, f, ba⟩ := hx
     exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba⟩
@@ -453,7 +569,7 @@ theorem commit_packed' {sc S : scope_backend.Storage} {pn : scope_backend.Packed
     {node : expr_ast.Node} {val : U32}
     (hwf : TermStoreWF sc) (hval : val.val = arenaLen sc.packed) (hroom : arenaLen sc.packed < U32.max)
     (hpush : verified_arena.Arena.push sc.packed pn = ok S.packed)
-    (hextra : SideStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
+    (hextra : ExtraStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
     (hstrs : SideStep sc.strs S.strs)
     (hbytes : SideStep sc.byte_arrays S.byte_arrays)
     (hlevels : ArenaWF S.level_args ∧ ArenaExtends sc.level_args S.level_args ∧
@@ -476,7 +592,7 @@ theorem commit_packed_rec {sc S S1 S' : scope_backend.Storage} {pn : scope_backe
       S'.free_bounds = S1.free_bounds)
     (hwf : TermStoreWF sc) (hval : val.val = arenaLen sc.packed) (hroom : arenaLen sc.packed < U32.max)
     (hpush : verified_arena.Arena.push sc.packed pn = ok S.packed)
-    (hextra : SideStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
+    (hextra : ExtraStep sc.extra S.extra) (hnats : SideStep sc.nats S.nats)
     (hstrs : SideStep sc.strs S.strs)
     (hbytes : SideStep sc.byte_arrays S.byte_arrays)
     (hlevels : ArenaWF S.level_args ∧ ArenaExtends sc.level_args S.level_args ∧
@@ -503,7 +619,7 @@ macro "commit_close " hwf:ident dec:tacticSeq : tactic => `(tactic| (
      have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
      first
      | exact commit_packed' $hwf (by omega) (by omega) (by assumption)
-          (by first | exact .same ($hwf).extra | exact (SideStep.push ($hwf).extra (by omega) (by assumption)).1)
+          (by first | exact .same ($hwf).extra ($hwf).extraLe | exact (ExtraStep.push ($hwf).extra (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).nats | exact (SideStep.push ($hwf).nats (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).strs | exact (SideStep.push ($hwf).strs (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).byte_arrays | exact (SideStep.push ($hwf).byte_arrays (by omega) (by assumption)).1)
@@ -516,7 +632,7 @@ macro "commit_close " hwf:ident dec:tacticSeq : tactic => `(tactic| (
                exact ⟨st.wf, st.ext, by simp at *; omega⟩))
           (by rfl) (by $dec)
      | exact commit_packed_rec (by assumption) (by exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩) $hwf (by omega) (by omega) (by assumption)
-          (by first | exact .same ($hwf).extra | exact (SideStep.push ($hwf).extra (by omega) (by assumption)).1)
+          (by first | exact .same ($hwf).extra ($hwf).extraLe | exact (ExtraStep.push ($hwf).extra (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).nats | exact (SideStep.push ($hwf).nats (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).strs | exact (SideStep.push ($hwf).strs (by omega) (by assumption)).1)
           (by first | exact .same ($hwf).byte_arrays | exact (SideStep.push ($hwf).byte_arrays (by omega) (by assumption)).1)
@@ -540,26 +656,9 @@ theorem inline_commit_direct {sc : scope_backend.Storage} {node : expr_ast.Node}
   have hlenv := arena_len_of_bounded hwf.packed.bounded hlen
   obtain ⟨hval, -, hroom⟩ := next_index_some hidx
   rw [hlenv] at hval hroom
-  exact and_keep (commit_packed' (S := { sc with packed := a1 }) hwf hval hroom hpush (.same hwf.extra)
+  exact and_keep (commit_packed' (S := { sc with packed := a1 }) hwf hval hroom hpush (.same hwf.extra hwf.extraLe)
     (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl hdec) ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- A committing inline write that pushes its packed cell and then records a free bound. -/
-theorem inline_commit_rec {sc s1 : scope_backend.Storage} {node : expr_ast.Node} {len : Usize}
-    {index free : U32} {pn : scope_backend.PackedNode} {a1}
-    (hwf : TermStoreWF sc) (hlen : verified_arena.Arena.len sc.packed = ok len)
-    (hidx : scope_backend.next_index len = ok (some index))
-    (hpush : verified_arena.Arena.push sc.packed pn = ok a1)
-    (hrec : scope_backend.Storage.record_free_bound { sc with packed := a1 } index free = ok s1)
-    (hdec : ∃ old, packedTerm { sc with packed := a1 } pn = some old ∧ NodeSame old node) :
-    PushResult sc node (some (some index), s1) := by
-  have hlenv := arena_len_of_bounded hwf.packed.bounded hlen
-  obtain ⟨hval, -, hroom⟩ := next_index_some hidx
-  rw [hlenv] at hval hroom
-  exact and_keep (commit_packed_rec (S := { sc with packed := a1 }) hrec ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    hwf hval hroom hpush (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
-    ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl hdec)
-    (keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _))
 
 /-- A wide mask pushed at an index below the wide bit keeps the wide-mask arena below it. -/
 theorem wide_push_ok {sc : scope_backend.Storage} {n : Usize} {w i12 i13 : U32} {m : U64} {a1}
@@ -591,27 +690,8 @@ theorem inline_commit_wide {sc : scope_backend.Storage} {node : expr_ast.Node} {
   obtain ⟨hval, -, hroom⟩ := next_index_some hidx
   rw [hlenv] at hval hroom
   exact and_keep (commit_packed' (S := { sc with packed := a2, wide_masks := a1 }) hwf hval hroom hpush
-    (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.extra hwf.extraLe) (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     hwide rfl hdec) ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- A committing inline write that pushes a new wide mask and its packed cell, then records a free
-bound. -/
-theorem inline_commit_wide_rec {sc s1 : scope_backend.Storage} {node : expr_ast.Node} {len : Usize}
-    {index free : U32} {pn : scope_backend.PackedNode} {a1 a2}
-    (hwf : TermStoreWF sc) (hlen : verified_arena.Arena.len sc.packed = ok len)
-    (hidx : scope_backend.next_index len = ok (some index))
-    (hwide : ArenaWF a1 ∧ ArenaExtends sc.wide_masks a1 ∧ arenaLen a1 < 2 ^ 31)
-    (hpush : verified_arena.Arena.push sc.packed pn = ok a2)
-    (hrec : scope_backend.Storage.record_free_bound { sc with packed := a2, wide_masks := a1 } index free = ok s1)
-    (hdec : ∃ old, packedTerm { sc with packed := a2, wide_masks := a1 } pn = some old ∧ NodeSame old node) :
-    PushResult sc node (some (some index), s1) := by
-  have hlenv := arena_len_of_bounded hwf.packed.bounded hlen
-  obtain ⟨hval, -, hroom⟩ := next_index_some hidx
-  rw [hlenv] at hval hroom
-  exact and_keep (commit_packed_rec (S := { sc with packed := a2, wide_masks := a1 }) hrec
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hwf hval hroom hpush (.same hwf.extra) (.same hwf.nats)
-    (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ hwide rfl hdec)
-    (keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _))
 
 /-- A committing inline write that pushes one pair to `extra` and then its packed cell. -/
 theorem inline_commit_extra {sc : scope_backend.Storage} {node : expr_ast.Node} {len n : Usize}
@@ -619,7 +699,7 @@ theorem inline_commit_extra {sc : scope_backend.Storage} {node : expr_ast.Node} 
     (hwf : TermStoreWF sc) (hlen : verified_arena.Arena.len sc.packed = ok len)
     (hidx : scope_backend.next_index len = ok (some index))
     (hlx : verified_arena.Arena.len sc.extra = ok n)
-    (hr : core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from n = ok (.Ok xi))
+    (hr : scope_backend.next_index n = ok (some xi))
     (hpx : verified_arena.Arena.push sc.extra pair = ok a)
     (hpush : verified_arena.Arena.push sc.packed pn = ok a1)
     (hdec : ∀ S : scope_backend.Storage, arenaCell S.extra xi.val = some pair →
@@ -629,44 +709,12 @@ theorem inline_commit_extra {sc : scope_backend.Storage} {node : expr_ast.Node} 
   obtain ⟨hval, -, hroom⟩ := next_index_some hidx
   rw [hlenv] at hval hroom
   have hnv := arena_len_of_bounded hwf.extra.bounded hlx
-  obtain ⟨hxi, -⟩ := try_from_ok hr
-  have hu := u32_max_le_usize_max
-  have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
-  have hb : arenaLen sc.extra < Usize.max := by have := hwf.extraLe; omega
-  obtain ⟨st, hc, -⟩ := SideStep.push hwf.extra hb hpx
+  obtain ⟨hxi, _, room⟩ := next_index_some hr
+  obtain ⟨st, hc, _⟩ := ExtraStep.push hwf.extra (hnv ▸ room) hpx
   exact and_keep (commit_packed' (S := { sc with packed := a1, extra := a }) hwf hval hroom hpush st
     (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
     ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- A committing inline write that pushes one pair to `extra` and its packed cell, then records a free
-bound. -/
-theorem inline_commit_extra_rec {sc s1 : scope_backend.Storage} {node : expr_ast.Node} {len n : Usize}
-    {index xi free : U32} {pair : Array U32 2#usize} {pn : scope_backend.PackedNode} {a a1}
-    (hwf : TermStoreWF sc) (hlen : verified_arena.Arena.len sc.packed = ok len)
-    (hidx : scope_backend.next_index len = ok (some index))
-    (hlx : verified_arena.Arena.len sc.extra = ok n)
-    (hr : core.convert.num.ptr_try_from_impls.TryFromU32Usize.try_from n = ok (.Ok xi))
-    (hpx : verified_arena.Arena.push sc.extra pair = ok a)
-    (hpush : verified_arena.Arena.push sc.packed pn = ok a1)
-    (hrec : scope_backend.Storage.record_free_bound { sc with packed := a1, extra := a } index free = ok s1)
-    (hdec : ∀ S : scope_backend.Storage, arenaCell S.extra xi.val = some pair →
-      ∃ old, packedTerm S pn = some old ∧ NodeSame old node) :
-    PushResult sc node (some (some index), s1) := by
-  have hlenv := arena_len_of_bounded hwf.packed.bounded hlen
-  obtain ⟨hval, -, hroom⟩ := next_index_some hidx
-  rw [hlenv] at hval hroom
-  have hnv := arena_len_of_bounded hwf.extra.bounded hlx
-  obtain ⟨hxi, -⟩ := try_from_ok hr
-  have hu := u32_max_le_usize_max
-  have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
-  have hb : arenaLen sc.extra < Usize.max := by have := hwf.extraLe; omega
-  obtain ⟨st, hc, -⟩ := SideStep.push hwf.extra hb hpx
-  exact and_keep (commit_packed_rec (S := { sc with packed := a1, extra := a }) hrec
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hwf hval hroom hpush st (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
-    ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl
-    (hdec _ (by rw [hxi, hnv]; exact hc)))
-    (keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _))
 
 /-- A committing inline write that pushes a numeral and then its packed cell. -/
 theorem inline_commit_nats {sc : scope_backend.Storage} {node : expr_ast.Node} {len n : Usize}
@@ -690,7 +738,7 @@ theorem inline_commit_nats {sc : scope_backend.Storage} {node : expr_ast.Node} {
   have hb : arenaLen sc.nats < Usize.max := by have := hwf.natsLe; omega
   obtain ⟨st, hc, -⟩ := SideStep.push hwf.nats hb hpx
   exact and_keep (commit_packed' (S := { sc with packed := a1, nats := a }) hwf hval hroom hpush
-    (.same hwf.extra) st (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.extra hwf.extraLe) st (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
     ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -716,7 +764,7 @@ theorem inline_commit_strs {sc : scope_backend.Storage} {node : expr_ast.Node} {
   have hb : arenaLen sc.strs < Usize.max := by have := hwf.strsLe; omega
   obtain ⟨st, hc, -⟩ := SideStep.push hwf.strs hb hpx
   exact and_keep (commit_packed' (S := { sc with packed := a1, strs := a }) hwf hval hroom hpush
-    (.same hwf.extra) (.same hwf.nats) st (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.extra hwf.extraLe) (.same hwf.nats) st (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
     ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -742,51 +790,154 @@ theorem inline_commit_byte_arrays {sc : scope_backend.Storage} {node : expr_ast.
   have hb : arenaLen sc.byte_arrays < Usize.max := by have := hwf.byteArraysLe; omega
   obtain ⟨st, hc, -⟩ := SideStep.push hwf.byte_arrays hb hpx
   exact and_keep (commit_packed' (S := { sc with packed := a1, byte_arrays := a }) hwf hval hroom hpush
-    (.same hwf.extra) (.same hwf.nats) (.same hwf.strs) st ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    (.same hwf.extra hwf.extraLe) (.same hwf.nats) (.same hwf.strs) st ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
     ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl (hdec _ (by rw [hxi, hnv]; exact hc)))
     ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem u32_add_one_val {i : U32} (hi : i.val < 4294967295) : (U32.wrapping_add i 1#u32).val = i.val + 1 := by
+  rw [U32.wrapping_add_val_eq]
+  have : (1#u32 : U32).val = 1 := rfl
+  rw [this, UScalar.size_def]
+  exact Nat.mod_eq_of_lt (by change i.val + 1 < 2 ^ 32; omega)
+
+/-- Lambda and product bodies are inline. Their side record has the domain and binder name. -/
+theorem lam_dec {S : scope_backend.Storage} {d body binderNm b u : U32} {flags info : U8} {rng : U16}
+    {h2 : ([d, binderNm] : List U32).length = (2#usize : Usize).val}
+    (hx : arenaCell S.extra b.val = some (Array.make 2#usize [d, binderNm] h2))
+    (hi : UScalar.wrapping_shr_IScalar flags 1#i32 &&& 3#u8 = info) :
+    ∃ old, packedTerm S ⟨body, b, u, .Lam, flags, rng⟩ = some old ∧ NodeSame old (.Lam d body binderNm info) := by
+  subst info
+  exact ⟨_, by simp only [packedTerm, hx, Option.bind_eq_bind, Option.bind_some]; rfl, NodeSame.refl _⟩
+
+theorem pi_dec {S : scope_backend.Storage} {d body binderNm b u : U32} {flags info : U8} {rng : U16}
+    {h2 : ([d, binderNm] : List U32).length = (2#usize : Usize).val}
+    (hx : arenaCell S.extra b.val = some (Array.make 2#usize [d, binderNm] h2))
+    (hi : UScalar.wrapping_shr_IScalar flags 1#i32 &&& 3#u8 = info) :
+    ∃ old, packedTerm S ⟨body, b, u, .Pi, flags, rng⟩ = some old ∧ NodeSame old (.Pi d body binderNm info) := by
+  subst info
+  exact ⟨_, by simp only [packedTerm, hx, Option.bind_eq_bind, Option.bind_some]; rfl, NodeSame.refl _⟩
+
+/-- The extra arena reserves two consecutive records for a let. The second holds its name. -/
+theorem let_dec {S : scope_backend.Storage} {t v body binderNm b u : U32} {flags : U8} {rng : U16} {nd : Bool}
+    {h2 : ([v, body] : List U32).length = (2#usize : Usize).val}
+    {hn : ([binderNm, 0#u32] : List U32).length = (2#usize : Usize).val}
+    (room : b.val + 2 ≤ U32.max)
+    (hx : arenaCell S.extra b.val = some (Array.make 2#usize [v, body] h2))
+    (hy : arenaCell S.extra (b.val + 1) = some (Array.make 2#usize [binderNm, 0#u32] hn))
+    (hi : UScalar.wrapping_shr_IScalar flags 1#i32 &&& 3#u8 = core.convert.num.FromU8Bool.from nd) :
+    ∃ old, packedTerm S ⟨t, b, u, .Let, flags, rng⟩ = some old ∧ NodeSame old (.Let t v body binderNm nd) := by
+  have next := u32_add_one_val (i := b) (by simp [U32.max, U32.numBits, UScalarTy.numBits] at room; omega)
+  refine ⟨_, ?_, NodeSame.refl _⟩
+  simp only [packedTerm, hx, next, hy, packedBinderInfo, hi, Option.bind_eq_bind, Option.bind_some]
+  cases nd <;> rfl
+
+/-- Recording a large free bound preserves an inline write, including both let records. -/
+theorem PushResult.record {sc S S' : scope_backend.Storage} {node : expr_ast.Node}
+    {idx free : U32}
+    (hrec : scope_backend.Storage.record_free_bound S idx free = ok S')
+    (h : PushResult sc node (some (some idx), S)) :
+    PushResult sc node (some (some idx), S') := by
+  obtain ⟨hp, he, hl, hw, hn, hs, hb, hf⟩ := record_free_bound_arenas hrec
+  obtain ⟨wf, ext, found, len, pos, caches⟩ := h
+  obtain ⟨wf', ext', found', len'⟩ := arenas_transfer hp he hl hw hn hs hb hf
+    (sc := sc) (node := node) (i := idx) ⟨wf, ext, found, len⟩
+  exact ⟨wf', ext', found', len', pos, caches.trans (record_free_bound_caches hrec)⟩
+
+/-- An inline let reserves both extra slots before the first append. Its nondependency
+flag is read from the packed cell, and its name from the second slot. -/
+theorem inline_commit_let {sc : scope_backend.Storage} {len n : Usize}
+    {index xi t v b nm u : U32} {nd : Bool} {flags : U8} {rng : U16} {a a1 a2}
+    {hp : [v, b].length = (2#usize : Usize).val} {hn : [nm, 0#u32].length = (2#usize : Usize).val}
+    (hwf : TermStoreWF sc) (hlen : verified_arena.Arena.len sc.packed = ok len)
+    (hidx : scope_backend.next_index len = ok (some index))
+    (hlx : verified_arena.Arena.len sc.extra = ok n)
+    (hr : scope_backend.next_let_index n = ok (some xi))
+    (hpx : verified_arena.Arena.push sc.extra (Array.make 2#usize [v, b] hp) = ok a)
+    (hpn : verified_arena.Arena.push a (Array.make 2#usize [nm, 0#u32] hn) = ok a1)
+    (hpush : verified_arena.Arena.push sc.packed ⟨t, xi, u, .Let, flags, rng⟩ = ok a2)
+    (hi : UScalar.wrapping_shr_IScalar flags 1#i32 &&& 3#u8 = core.convert.num.FromU8Bool.from nd) :
+    PushResult sc (.Let t v b nm nd) (some (some index), { sc with packed := a2, extra := a1 }) := by
+  obtain ⟨hval, -, hroom⟩ := next_index_some hidx
+  rw [arena_len_of_bounded hwf.packed.bounded hlen] at hval hroom
+  obtain ⟨hxi, room⟩ := next_let_index_some hr
+  rw [arena_len_of_bounded hwf.extra.bounded hlx] at hxi room
+  obtain ⟨st, hc, hname⟩ := ExtraStep.pushLet hwf.extra room hpx hpn
+  rw [← hxi] at hc hname room
+  refine and_keep (commit_packed' (S := { sc with packed := a2, extra := a1 }) hwf hval hroom hpush st
+    (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays) ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩
+    ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ rfl ?_) ⟨rfl, rfl, rfl, rfl, rfl⟩
+  exact let_dec room hc hname hi
+
+/-- For an application the second field holds the argument. For a binder it addresses
+the checked extra slot where the domain and name will be stored. -/
+def BinaryLayout (sc : scope_backend.Storage) (kind : scope_backend.PackedKind)
+    (a b nm : U32) (info : U8) (binder : Bool) (payload : U32) (node : expr_ast.Node) : Prop :=
+  if binder then
+    payload.val = arenaLen sc.extra ∧ arenaLen sc.extra < U32.max ∧ info.val < 4 ∧
+      ((kind = .Lam ∧ node = .Lam a b nm info) ∨ (kind = .Pi ∧ node = .Pi a b nm info))
+  else kind = .App ∧ payload = b ∧ node = .App a b
+
+/-- Both mask paths write exactly the same binder payload. -/
+private theorem inline_commit_binder {sc : scope_backend.Storage} {node : expr_ast.Node}
+    {a b nm payload index u : U32} {info : U8} {kind : scope_backend.PackedKind}
+    {len : Usize} {rng : U16} {flags : U8} {extra packed wide}
+    {hp : [a, nm].length = (2#usize : Usize).val}
+    (hwf : TermStoreWF sc) (layout : BinaryLayout sc kind a b nm info true payload node)
+    (hlen : verified_arena.Arena.len sc.packed = ok len)
+    (hidx : scope_backend.next_index len = ok (some index))
+    (hwide : ArenaWF wide ∧ ArenaExtends sc.wide_masks wide ∧ arenaLen wide < 2 ^ 31)
+    (hpx : verified_arena.Arena.push sc.extra (Array.make 2#usize [a, nm] hp) = ok extra)
+    (hpush : verified_arena.Arena.push sc.packed ⟨b, payload, u, kind, flags, rng⟩ = ok packed)
+    (hi : info.val < 4 → UScalar.wrapping_shr_IScalar flags 1#i32 &&& 3#u8 = info) :
+    PushResult sc node (some (some index), { sc with packed, extra, wide_masks := wide }) := by
+  obtain ⟨hval, -, hroom⟩ := next_index_some hidx
+  rw [arena_len_of_bounded hwf.packed.bounded hlen] at hval hroom
+  obtain ⟨pos, room, valid, hk⟩ := layout
+  obtain ⟨st, hc, _⟩ := ExtraStep.push hwf.extra room hpx
+  rw [← pos] at hc
+  refine and_keep (commit_packed' (S := { sc with packed, extra, wide_masks := wide })
+    hwf hval hroom hpush st (.same hwf.nats) (.same hwf.strs) (.same hwf.byte_arrays)
+    ⟨hwf.level_args, .refl _, hwf.levelArgsBound⟩ hwide rfl ?_) ⟨rfl, rfl, rfl, rfl, rfl⟩
+  rcases hk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  · exact lam_dec hc (hi valid)
+  · exact pi_dec hc (hi valid)
 
 -- `push_binary_inline` split at its planning step (`binPlan`), the mask it combines from wide children
 -- (`binMask`), the commit of a new wide mask there (`binWide`), and the commit after the plan (`binCommit`).
 #decompose Kernel.scope_backend.Storage.push_binary_inline push_binary_inline_split
-  letAt 7 (branch 1 (branch 0 (branch 0 (letAt 0 (branch 1 (branch 1 (afterLets (branch 1 (branch 1
-    (afterLets (branch 0 (afterLets (branch 0 full))))))))))))) => binWide
-  letAt 7 (branch 1 (branch 0 (branch 0 (letAt 0 (branch 1 (branch 1 full)))))) => binMask
-  letAt 7 (full) => binPlan
-  letAt 8 (branch 0 full) => binCommit
+  letAt 1 (branch 1 (afterLets (branch 0 (letAt 8 (branch 1 (branch 0 (branch 0 (letAt 0 (branch 1 (branch 1 (afterLets (branch 1 (branch 1
+    (afterLets (branch 0 (afterLets (branch 0 full))))))))))))))))) => binWide
+  letAt 1 (branch 1 (afterLets (branch 0 (letAt 8 (branch 1 (branch 0 (branch 0 (letAt 0 (branch 1 (branch 1 full)))))))))) => binMask
+  letAt 1 (branch 1 (afterLets (branch 0 (letAt 8 (full))))) => binPlan
+  letAt 1 (branch 1 (afterLets (branch 0 (afterLets (branch 0 full))))) => binCommit
 
-/-- A returning path of an inline write: it declined and left the store alone, or committed its packed
-cell (and then recorded a free bound) decoding to `node`. -/
-macro "narrow_close " hwf:ident hk:ident : tactic => `(tactic| first
+/-- A write may record an out-of-line free bound after appending the cell. -/
+macro "finish_binary " commit:term : tactic => `(tactic| first
   | rfl
-  | exact inline_commit_direct $hwf ‹_› ‹_› ‹_› ⟨_, $hk _ _ _ _, NodeSame.refl _⟩
-  | exact inline_commit_rec $hwf ‹_› ‹_› ‹_› ‹_› ⟨_, $hk _ _ _ _, NodeSame.refl _⟩)
-
-/-- A returning path of an inline write with a new wide mask: it declined and left the store alone, or
-pushed the mask and committed its packed cell (and then recorded a free bound) decoding to `node`. -/
-macro "wide_close " hwf:ident hk:ident : tactic => `(tactic| first
-  | rfl
-  | exact inline_commit_wide $hwf ‹_› ‹_› (wide_push_ok $hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_›) ‹_›
-      ⟨_, $hk _ _ _ _, NodeSame.refl _⟩
-  | exact inline_commit_wide_rec $hwf ‹_› ‹_› (wide_push_ok $hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_›) ‹_› ‹_›
-      ⟨_, $hk _ _ _ _, NodeSame.refl _⟩)
+  | (refine PushResult.record ‹_› ?_; exact $commit)
+  | exact $commit)
 
 /-- The commit of a new wide mask inside `push_binary_inline`'s planning step. -/
 theorem binWide_spec {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {combined : U64} {node : expr_ast.Node}
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {combined : U64} {node : expr_ast.Node}
     {p : Option (Option U32) × scope_backend.Storage} (hwf : TermStoreWF sc)
-    (hk : ∀ S u flags rng, packedTerm S ⟨a, b, u, kind, flags, rng⟩ = some node)
-    (h : binWide sc kind binder a b pa pb combined = ok (.inr p)) : PushResult sc node p := by
+    (hk : BinaryLayout sc kind a b nm info binder payload node)
+    (h : binWide kind a b nm info binder sc payload pa pb combined = ok (.inr p)) : PushResult sc node p := by
   unfold binWide at h
-  unwind h <;> (cases Result.ok_injective h; wide_close hwf hk)
+  cases binder <;> simp only [wide_bit_eq, flag_poly_eq, lift, bind_ok, Bool.false_eq_true, ↓reduceIte] at h
+  · obtain ⟨rfl, rfl, rfl⟩ := hk
+    unwind h <;> cases Result.ok_injective h
+    all_goals finish_binary (inline_commit_wide hwf ‹_› ‹_› (wide_push_ok hwf ‹_› ‹_› rfl wide_bit_eq ‹_› ‹_›) ‹_› ⟨_, rfl, NodeSame.refl _⟩)
+  · unwind h <;> cases Result.ok_injective h
+    all_goals finish_binary (inline_commit_binder hwf hk ‹_› ‹_› (wide_push_ok hwf ‹_› ‹_› rfl wide_bit_eq ‹_› ‹_›) ‹_› ‹_› (inline_binder_info _ _))
 
 /-- The mask combined from wide children in `push_binary_inline`'s plan: a returning combination
 declined or committed through `binWide`. -/
 theorem binMask_spec {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {node : expr_ast.Node}
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {node : expr_ast.Node}
     {p : Option (Option U32) × scope_backend.Storage} (hwf : TermStoreWF sc)
-    (hk : ∀ S u flags rng, packedTerm S ⟨a, b, u, kind, flags, rng⟩ = some node)
-    (h : binMask sc kind binder a b pa pb = ok (.inr p)) : PushResult sc node p := by
+    (hk : BinaryLayout sc kind a b nm info binder payload node)
+    (h : binMask kind a b nm info binder sc payload pa pb = ok (.inr p)) : PushResult sc node p := by
   unfold binMask at h
   unwind h
   all_goals first
@@ -796,65 +947,106 @@ theorem binMask_spec {sc : scope_backend.Storage} {kind : scope_backend.PackedKi
 /-- The planning step of `push_binary_inline`: a returning plan declined or committed through
 `binMask`. -/
 theorem binPlan_spec {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {i4 : U32} {node : expr_ast.Node}
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {i4 : U32} {node : expr_ast.Node}
     {p : Option (Option U32) × scope_backend.Storage} (hwf : TermStoreWF sc)
-    (hk : ∀ S u flags rng, packedTerm S ⟨a, b, u, kind, flags, rng⟩ = some node)
-    (h : binPlan sc kind binder a b pa pb i4 = ok (.inr p)) : PushResult sc node p := by
+    (hk : BinaryLayout sc kind a b nm info binder payload node)
+    (h : binPlan kind a b nm info binder sc payload pa pb i4 = ok (.inr p)) : PushResult sc node p := by
   unfold binPlan at h
   unwind h <;> cases Result.ok_injective h
   all_goals first | rfl | exact binMask_spec hwf hk ‹_›
 
 /-- The commit after `push_binary_inline`'s planning step. -/
 theorem binCommit_spec {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {t : scope_backend.PackedNode × scope_backend.PackedNode × U32} {node : expr_ast.Node}
+    {a b nm payload : U32} {info : U8} {t : scope_backend.PackedNode × scope_backend.PackedNode × U32} {node : expr_ast.Node}
     {r : Option (Option U32) × scope_backend.Storage} (hwf : TermStoreWF sc)
-    (hk : ∀ S u flags rng, packedTerm S ⟨a, b, u, kind, flags, rng⟩ = some node)
-    (h : binCommit sc kind binder a b t = ok r) : PushResult sc node r := by
+    (hk : BinaryLayout sc kind a b nm info binder payload node)
+    (h : binCommit kind a b nm info binder sc payload t = ok r) : PushResult sc node r := by
   unfold binCommit at h
-  unwind h <;> (cases Result.ok_injective h; narrow_close hwf hk)
+  cases binder <;> simp only [flag_poly_eq, lift, bind_ok, Bool.false_eq_true, ↓reduceIte] at h
+  · obtain ⟨rfl, rfl, rfl⟩ := hk
+    unwind h <;> cases Result.ok_injective h
+    all_goals finish_binary (inline_commit_direct hwf ‹_› ‹_› ‹_› ⟨_, rfl, NodeSame.refl _⟩)
+  · unwind h <;> cases Result.ok_injective h
+    all_goals finish_binary (inline_commit_binder hwf hk ‹_› ‹_› ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩ ‹_› ‹_› (inline_binder_info _ _))
 
-/-- `push_binary_inline` (`scope_backend.rs`): an `App`/`Lam`/`Pi` cell written inline reads the
-node its kind, `a` and `b` describe. -/
+/-- The kinds and arguments passed to the binary writer. -/
+def BinaryNode (kind : scope_backend.PackedKind) (a b nm : U32) (info : U8) (node : expr_ast.Node) : Prop :=
+  (kind = .App ∧ node = .App a b) ∨ (kind = .Lam ∧ node = .Lam a b nm info) ∨
+    (kind = .Pi ∧ node = .Pi a b nm info)
+
+/-- An inline application stores both children directly. A binder keeps the body inline
+and reserves its extra slot before either the wide or narrow mask path. -/
 theorem push_binary_inline_spec {sc : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {a b : U32} {node : expr_ast.Node} {r : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc)
-    (hk : ∀ S u flags rng, packedTerm S ⟨a, b, u, kind, flags, rng⟩ = some node)
-    (h : scope_backend.Storage.push_binary_inline sc kind binder a b = ok r) : PushResult sc node r := by
+    {a b nm : U32} {info : U8} {node : expr_ast.Node} {r : Option (Option U32) × scope_backend.Storage}
+    (hwf : TermStoreWF sc) (hk : BinaryNode kind a b nm info node)
+    (h : scope_backend.Storage.push_binary_inline sc kind a b nm info = ok r) : PushResult sc node r := by
   rw [push_binary_inline_split] at h
-  peel h as ⟨pa, hpa⟩
-  peel h as ⟨pb, hpb⟩
-  simp only [bind_ok, wide_bit_eq] at h
-  obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with t | p
-  · exact binCommit_spec hwf hk h
+  obtain ⟨binder, hb, h⟩ := bind_eq_ok h
+  split at h
+  · cases Result.ok_injective h; rfl
+  rename_i hle
+  have hi : info.val < 4 := Nat.lt_succ_of_le (Nat.le_of_not_gt (show ¬ 3 < info.val from hle))
+  obtain ⟨slot, hs, h⟩ := bind_eq_ok h
+  rcases slot with ⟨s, payload⟩ | p
+  · have ready : s = sc ∧ BinaryLayout sc kind a b nm info binder payload node := by
+      unfold core.cmp.PartialEq.ne.trait_default core.cmp.PartialEq.ne.default at hb
+      obtain ⟨c, hc, hb⟩ := bind_eq_ok hb
+      rcases hk with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+      all_goals cases Result.ok_injective hc
+      · cases Result.ok_injective hb
+        cases Result.ok_injective hs
+        exact ⟨rfl, rfl, rfl, rfl⟩
+      all_goals
+        cases Result.ok_injective hb
+        obtain ⟨len, hlen, hs⟩ := bind_eq_ok hs
+        obtain ⟨o, ho, hs⟩ := bind_eq_ok hs
+        cases o with
+        | none => cases Result.ok_injective hs
+        | some x =>
+          cases Result.ok_injective hs
+          obtain ⟨pos, _, room⟩ := next_index_some ho
+          rw [arena_len_of_bounded hwf.extra.bounded hlen] at pos room
+          refine ⟨rfl, pos, room, hi, ?_⟩
+          first | exact .inl ⟨rfl, rfl⟩ | exact .inr ⟨rfl, rfl⟩
+    obtain ⟨same, layout⟩ := ready
+    subst s
+    peel h as ⟨pa, hpa⟩
+    peel h as ⟨pb, hpb⟩
+    simp only [bind_ok, wide_bit_eq] at h
+    obtain ⟨st, hst, h⟩ := bind_eq_ok h
+    rcases st with t | p
+    · exact binCommit_spec hwf layout h
+    · cases Result.ok_injective h
+      exact binPlan_spec hwf layout hst
   · cases Result.ok_injective h
-    exact binPlan_spec hwf hk hst
+    unwind hs <;> cases Result.ok_injective hs
+    rfl
 
 private theorem binWide_some {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {combined : U64} {out : scope_backend.Storage}
-    (h : binWide sc kind binder a b pa pb combined = ok (.inr (none, out))) : False := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {combined : U64} {out : scope_backend.Storage}
+    (h : binWide kind a b nm info binder sc payload pa pb combined = ok (.inr (none, out))) : False := by
   unfold binWide at h
   unwind h
   all_goals cases Result.ok_injective h
 
 private theorem binMask_some {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {out : scope_backend.Storage}
-    (h : binMask sc kind binder a b pa pb = ok (.inr (none, out))) : False := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {out : scope_backend.Storage}
+    (h : binMask kind a b nm info binder sc payload pa pb = ok (.inr (none, out))) : False := by
   unfold binMask at h
   unwind h
   all_goals first | exact binWide_some h | cases Result.ok_injective h
 
 private theorem binPlan_none {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {u : U32} {out : scope_backend.Storage}
-    (h : binPlan sc kind binder a b pa pb u = ok (.inr (none, out))) : out = sc := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {u : U32} {out : scope_backend.Storage}
+    (h : binPlan kind a b nm info binder sc payload pa pb u = ok (.inr (none, out))) : out = sc := by
   unfold binPlan at h
   unwind h
   all_goals cases Result.ok_injective h
   all_goals first | rfl | exact (binMask_some ‹_›).elim
 
 private theorem binCommit_none {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {t : scope_backend.PackedNode × scope_backend.PackedNode × U32} {out : scope_backend.Storage}
-    (h : binCommit sc kind binder a b t = ok (none, out)) : False := by
+    {a b nm payload : U32} {info : U8} {t : scope_backend.PackedNode × scope_backend.PackedNode × U32} {out : scope_backend.Storage}
+    (h : binCommit kind a b nm info binder sc payload t = ok (none, out)) : False := by
   obtain ⟨pa, pb, u⟩ := t
   unfold binCommit at h
   unwind h
@@ -862,28 +1054,14 @@ private theorem binCommit_none {sc : scope_backend.Storage} {kind : scope_backen
 
 /-- A binary inline push that returns no handle at all leaves the store unchanged. -/
 theorem push_binary_inline_none {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {a b : U32} {out : scope_backend.Storage}
-    (h : scope_backend.Storage.push_binary_inline s kind binder a b = ok (none, out)) : out = s := by
+    {a b nm : U32} {info : U8} {out : scope_backend.Storage}
+    (h : scope_backend.Storage.push_binary_inline s kind a b nm info = ok (none, out)) : out = s := by
   rw [push_binary_inline_split] at h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
-  rcases plan with t | p
-  · exact (binCommit_none h).elim
-  · cases Result.ok_injective h
-    exact binPlan_none planEq
-
-
-theorem let_dec {S : scope_backend.Storage} {t v body b u : U32} {flags : U8} {rng : U16}
-    {h2 : ([v, body] : List U32).length = (2#usize : Usize).val}
-    (hx : arenaCell S.extra b.val = some (Array.make 2#usize [v, body] h2)) :
-    ∃ old, packedTerm S ⟨t, b, u, .Let, flags, rng⟩ = some old ∧ NodeSame old (.Let t v body) :=
-  ⟨_, by simp only [packedTerm, hx, Option.bind_eq_bind, Option.bind_some]; rfl, NodeSame.refl _⟩
+  unwind h
+  all_goals first
+    | exact (binCommit_none h).elim
+    | cases Result.ok_injective h
+  all_goals exact binPlan_none ‹_›
 
 theorem proj_dec {S : scope_backend.Storage} {n k s b u : U32} {flags : U8} {rng : U16}
     {h2 : ([n, k] : List U32).length = (2#usize : Usize).val}
@@ -962,7 +1140,6 @@ macro "inline_dec " hwf:ident : tactic => `(tactic| first
   | exact ⟨_, rfl, NodeSame.refl _⟩
   | (subst_vars; exact const_empty_dec (by assumption) (by assumption))
   | (subst_vars; exact const_single_dec (by assumption) (by assumption) (by assumption) (by assumption) (by assumption))
-  | (apply let_dec; side_cell ($hwf).extra)
   | (apply proj_dec; side_cell ($hwf).extra)
   | (apply nat_dec; side_cell ($hwf).nats)
   | (apply str_dec; side_cell ($hwf).strs)
@@ -983,6 +1160,15 @@ macro "inline_dec " hwf:ident : tactic => `(tactic| first
   letAt 0 (branch 11 full) => tryByteArray
   letAt 1 (branch 0 full) => tryCommit
 
+/-- Early inline results either finish the call or dispatch a lambda or product to the
+binary writer. Only those two constructors can request that dispatch. -/
+abbrev InlineReturn := (Option (Option U32) × scope_backend.Storage) ⊕
+  (expr_ast.Node × U32 × U32 × U32 × U8)
+
+def InlineReturnOK (sc : scope_backend.Storage) (node : expr_ast.Node) : InlineReturn → Prop
+  | .inl r => PushResult sc node r
+  | .inr _ => False
+
 /-- A bound variable's inline cell decodes to it. -/
 theorem tryBound_inl {sc : scope_backend.Storage} {i : U32} {pn : scope_backend.PackedNode}
     (h : tryBound sc i = ok (.inl pn)) :
@@ -992,8 +1178,8 @@ theorem tryBound_inl {sc : scope_backend.Storage} {i : U32} {pn : scope_backend.
   all_goals exact fun _ => ⟨_, rfl, NodeSame.refl _⟩
 
 /-- A bound variable's inline write that returns declined, or committed a new wide mask and its cell. -/
-theorem tryBound_inr {sc : scope_backend.Storage} {i : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc) (h : tryBound sc i = ok (.inr p)) : PushResult sc (.Bound i) p := by
+theorem tryBound_inr {sc : scope_backend.Storage} {i : U32} {p : InlineReturn}
+    (hwf : TermStoreWF sc) (h : tryBound sc i = ok (.inr p)) : InlineReturnOK sc (.Bound i) p := by
   unfold tryBound at h
   unwind h <;> cases Result.ok_injective h
   all_goals first
@@ -1011,7 +1197,7 @@ theorem trySort_inl {leaf : Bool} {l : U32} {pn : scope_backend.PackedNode}
   exact fun _ => ⟨_, rfl, NodeSame.refl _⟩
 
 /-- A sort's inline write plans a cell. -/
-theorem trySort_inr {leaf : Bool} {l : U32} {p : Option (Option U32) × scope_backend.Storage}
+theorem trySort_inr {leaf : Bool} {l : U32} {p : InlineReturn}
     (h : trySort leaf l = ok (.inr p)) : False := by
   unfold trySort at h
   unwind h
@@ -1043,8 +1229,8 @@ theorem tryConst_inl {sc : scope_backend.Storage} {leaf : Bool} {n : U32}
 /-- A constant's inline write that returns declined. -/
 theorem tryConst_inr {sc : scope_backend.Storage} {leaf : Bool} {n : U32}
     {us : expr_ast.universe_args.UniverseArgs} {node : expr_ast.Node}
-    {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryConst sc leaf n us = ok (.inr p)) : PushResult sc node p := by
+    {p : InlineReturn}
+    (h : tryConst sc leaf n us = ok (.inr p)) : InlineReturnOK sc node p := by
   unfold tryConst at h
   unwind h <;> cases Result.ok_injective h <;> rfl
 
@@ -1055,29 +1241,29 @@ theorem tryLetPlan_inr {sc : scope_backend.Storage} {pt pv pb : scope_backend.Pa
   unfold tryLetPlan at h
   unwind h <;> cases Result.ok_injective h <;> rfl
 
-/-- The commit of a `let`'s inline write: it declined, or pushed the value pair and its cell (and then
-recorded a free bound). -/
-theorem tryLetCommit_inr {sc : scope_backend.Storage} {t v b : U32}
+/-- An inline let either declines or writes both extra pairs and the packed cell,
+recording the free bound when saturated. -/
+theorem tryLetCommit_inr {sc : scope_backend.Storage} {t v b nm : U32} {nd : Bool}
     {q : scope_backend.PackedNode × scope_backend.PackedNode × scope_backend.PackedNode × U32}
-    {p : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc) (h : tryLetCommit sc t v b q = ok (.inr p)) : PushResult sc (.Let t v b) p := by
+    {p : InlineReturn}
+    (hwf : TermStoreWF sc) (h : tryLetCommit sc t v b nm nd q = ok (.inr p)) : InlineReturnOK sc (.Let t v b nm nd) p := by
   unfold tryLetCommit at h
+  simp only [flag_poly_eq, lift, bind_ok] at h
+  have valid : (core.convert.num.FromU8Bool.from nd).val < 4 := by cases nd <;> decide
   unwind h <;> cases Result.ok_injective h
-  all_goals first
-    | rfl
-    | exact inline_commit_extra_rec hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› fun _ hx => let_dec hx
-    | exact inline_commit_extra hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› fun _ hx => let_dec hx
+  all_goals simp only [InlineReturnOK]
+  all_goals finish_binary (inline_commit_let hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› (inline_binder_info _ _ valid))
 
 /-- The commit of a `let`'s inline write plans no cell. -/
-theorem tryLetCommit_inl {sc : scope_backend.Storage} {t v b : U32}
+theorem tryLetCommit_inl {sc : scope_backend.Storage} {t v b nm : U32} {nd : Bool}
     {q : scope_backend.PackedNode × scope_backend.PackedNode × scope_backend.PackedNode × U32}
-    {pn : scope_backend.PackedNode} (h : tryLetCommit sc t v b q = ok (.inl pn)) : False := by
+    {pn : scope_backend.PackedNode} (h : tryLetCommit sc t v b nm nd q = ok (.inl pn)) : False := by
   unfold tryLetCommit at h
   unwind h <;> cases Result.ok_injective h
 
 /-- A `let`'s inline write returns declined or committed. -/
-theorem tryLet_inr {sc : scope_backend.Storage} {t v b : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc) (h : tryLet sc t v b = ok (.inr p)) : PushResult sc (.Let t v b) p := by
+theorem tryLet_inr {sc : scope_backend.Storage} {t v b nm : U32} {nd : Bool} {p : InlineReturn}
+    (hwf : TermStoreWF sc) (h : tryLet sc t v b nm nd = ok (.inr p)) : InlineReturnOK sc (.Let t v b nm nd) p := by
   unfold tryLet at h
   unwind h
   all_goals first
@@ -1085,8 +1271,8 @@ theorem tryLet_inr {sc : scope_backend.Storage} {t v b : U32} {p : Option (Optio
     | (cases Result.ok_injective h; exact tryLetPlan_inr ‹_›)
 
 /-- A `let`'s inline write plans no cell. -/
-theorem tryLet_inl {sc : scope_backend.Storage} {t v b : U32} {pn : scope_backend.PackedNode}
-    (h : tryLet sc t v b = ok (.inl pn)) : False := by
+theorem tryLet_inl {sc : scope_backend.Storage} {t v b nm : U32} {nd : Bool} {pn : scope_backend.PackedNode}
+    (h : tryLet sc t v b nm nd = ok (.inl pn)) : False := by
   unfold tryLet at h
   unwind h
   all_goals first
@@ -1095,14 +1281,12 @@ theorem tryLet_inl {sc : scope_backend.Storage} {t v b : U32} {pn : scope_backen
 
 /-- A projection's inline write: it declined, or pushed the projection pair and its cell (and then
 recorded a free bound). -/
-theorem tryProj_inr {sc : scope_backend.Storage} {n i s : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc) (h : tryProj sc n i s = ok (.inr p)) : PushResult sc (.Proj n i s) p := by
+theorem tryProj_inr {sc : scope_backend.Storage} {n i s : U32} {p : InlineReturn}
+    (hwf : TermStoreWF sc) (h : tryProj sc n i s = ok (.inr p)) : InlineReturnOK sc (.Proj n i s) p := by
   unfold tryProj at h
   unwind h <;> cases Result.ok_injective h
-  all_goals first
-    | rfl
-    | exact inline_commit_extra hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› fun _ hx => proj_dec hx
-    | exact inline_commit_extra_rec hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› fun _ hx => proj_dec hx
+  all_goals simp only [InlineReturnOK]
+  all_goals finish_binary (inline_commit_extra hwf ‹_› ‹_› ‹_› ‹_› ‹_› ‹_› fun _ hx => proj_dec hx)
 
 /-- A projection's inline write plans no cell. -/
 theorem tryProj_inl {sc : scope_backend.Storage} {n i s : U32} {pn : scope_backend.PackedNode}
@@ -1112,8 +1296,8 @@ theorem tryProj_inl {sc : scope_backend.Storage} {n i s : U32} {pn : scope_backe
 
 /-- A numeral's inline write: it declined, or pushed the numeral and its cell. -/
 theorem tryNat_inr {sc : scope_backend.Storage} {v : alloc.sync.Arc num_bigint.biguint.BigUint}
-    {p : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc) (h : tryNat sc v = ok (.inr p)) : PushResult sc (.Nat v) p := by
+    {p : InlineReturn}
+    (hwf : TermStoreWF sc) (h : tryNat sc v = ok (.inr p)) : InlineReturnOK sc (.Nat v) p := by
   unfold tryNat at h
   simp only [lift, bind_ok] at h
   unwind h <;> cases Result.ok_injective h
@@ -1129,8 +1313,8 @@ theorem tryNat_inl {sc : scope_backend.Storage} {v : alloc.sync.Arc num_bigint.b
 
 /-- A string's inline write: it declined, or pushed the string and its cell. -/
 theorem tryStr_inr {sc : scope_backend.Storage} {v : alloc.sync.Arc String}
-    {p : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc) (h : tryStr sc v = ok (.inr p)) : PushResult sc (.Str v) p := by
+    {p : InlineReturn}
+    (hwf : TermStoreWF sc) (h : tryStr sc v = ok (.inr p)) : InlineReturnOK sc (.Str v) p := by
   unfold tryStr at h
   simp only [lift, bind_ok] at h
   unwind h <;> cases Result.ok_injective h
@@ -1146,8 +1330,8 @@ theorem tryStr_inl {sc : scope_backend.Storage} {v : alloc.sync.Arc String}
 
 /-- A byte array's inline write: it declined, or pushed the byte array and its cell. -/
 theorem tryByteArray_inr {sc : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
-    {p : Option (Option U32) × scope_backend.Storage}
-    (hwf : TermStoreWF sc) (h : tryByteArray sc v = ok (.inr p)) : PushResult sc (.ByteArray v) p := by
+    {p : InlineReturn}
+    (hwf : TermStoreWF sc) (h : tryByteArray sc v = ok (.inr p)) : InlineReturnOK sc (.ByteArray v) p := by
   unfold tryByteArray at h
   simp only [lift, bind_ok] at h
   unwind h <;> cases Result.ok_injective h
@@ -1165,7 +1349,7 @@ theorem tryByteArray_inl {sc : scope_backend.Storage} {v : alloc.sync.Arc (alloc
 theorem tryCommit_spec {sc : scope_backend.Storage} {pn : scope_backend.PackedNode} {node : expr_ast.Node}
     {r : Option (Option U32) × scope_backend.Storage} (hwf : TermStoreWF sc)
     (hdec : ∀ S, ∃ old, packedTerm S pn = some old ∧ NodeSame old node)
-    (h : tryCommit sc pn = ok r) : PushResult sc node r := by
+    (h : tryCommit sc pn = ok (.inr r)) : PushResult sc node r := by
   unfold tryCommit at h
   unwind h <;> cases Result.ok_injective h
   all_goals first
@@ -1182,37 +1366,60 @@ theorem try_push_inline_spec {sc : scope_backend.Storage} {node : expr_ast.Node}
   rw [try_push_inline_split] at h
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
   rcases st with pn | p
-  · refine tryCommit_spec hwf ?_ h
+  · obtain ⟨step, hstep, h⟩ := bind_eq_ok h
+    cases step with
+    | inl t =>
+      unfold tryCommit at hstep
+      unwind hstep <;> cases Result.ok_injective hstep
+    | inr out =>
+      cases Result.ok_injective h
+      refine tryCommit_spec hwf ?_ hstep
+      cases node with
+      | Bound i => exact tryBound_inl hst
+      | Free _ | Lam _ _ _ _ | Pi _ _ _ _ => cases Result.ok_injective hst
+      | «Sort» l => exact trySort_inl hst
+      | Const n us => exact tryConst_inl hst
+      | App x y =>
+        obtain ⟨⟨o, s1⟩, -, hst⟩ := bind_eq_ok hst
+        cases Result.ok_injective hst
+      | Let _ _ _ _ _ => exact (tryLet_inl hst).elim
+      | Proj _ _ _ => exact (tryProj_inl hst).elim
+      | Nat _ => exact (tryNat_inl hst).elim
+      | Str _ => exact (tryStr_inl hst).elim
+      | ByteArray _ => exact (tryByteArray_inl hst).elim
+  · have finish : ∀ {n}, InlineReturnOK sc n p → PushResult sc n r := by
+      intro n early
+      cases p with
+      | inl out => simp only [bind_ok] at h; cases Result.ok_injective h; exact early
+      | inr _ => exact False.elim early
     cases node with
-    | Bound i => exact tryBound_inl hst
-    | Free _ => cases Result.ok_injective hst
-    | «Sort» l => exact trySort_inl hst
-    | Const n us => exact tryConst_inl hst
-    | App x y | Lam x y | Pi x y =>
-      obtain ⟨⟨o, s1⟩, -, hst⟩ := bind_eq_ok hst
+    | Lam d body nm info =>
       cases Result.ok_injective hst
-    | Let t v b => exact (tryLet_inl hst).elim
-    | Proj n i s => exact (tryProj_inl hst).elim
-    | Nat v => exact (tryNat_inl hst).elim
-    | Str v => exact (tryStr_inl hst).elim
-    | ByteArray v => exact (tryByteArray_inl hst).elim
-  · cases Result.ok_injective h
-    cases node with
-    | Bound i => exact tryBound_inr hwf hst
+      unwind h
+      all_goals first | contradiction | exact push_binary_inline_spec hwf (.inr (.inl ⟨rfl, rfl⟩)) h
+    | Pi d body nm info =>
+      cases Result.ok_injective hst
+      unwind h
+      all_goals first | contradiction | exact push_binary_inline_spec hwf (.inr (.inr ⟨rfl, rfl⟩)) h
+    | App x y =>
+      obtain ⟨⟨o, s1⟩, hb, hst⟩ := bind_eq_ok hst
+      cases Result.ok_injective hst
+      simp only [bind_ok] at h
+      cases Result.ok_injective h
+      exact push_binary_inline_spec hwf (.inl ⟨rfl, rfl⟩) hb
     | Free _ =>
       cases Result.ok_injective hst
+      simp only [bind_ok] at h
+      cases Result.ok_injective h
       rfl
-    | «Sort» l => exact (trySort_inr hst).elim
-    | Const n us => exact tryConst_inr hst
-    | App x y | Lam x y | Pi x y =>
-      obtain ⟨⟨o, s1⟩, hb, hst⟩ := bind_eq_ok hst
-      cases Sum.inr.inj (Result.ok_injective hst)
-      exact push_binary_inline_spec hwf (fun _ _ _ _ => rfl) hb
-    | Let t v b => exact tryLet_inr hwf hst
-    | Proj n i s => exact tryProj_inr hwf hst
-    | Nat v => exact tryNat_inr hwf hst
-    | Str v => exact tryStr_inr hwf hst
-    | ByteArray v => exact tryByteArray_inr hwf hst
+    | «Sort» _ => exact (trySort_inr hst).elim
+    | Bound _ => exact finish (tryBound_inr hwf hst)
+    | Const _ _ => exact finish (tryConst_inr hst)
+    | Let _ _ _ _ _ => exact finish (tryLet_inr hwf hst)
+    | Proj _ _ _ => exact finish (tryProj_inr hwf hst)
+    | Nat _ => exact finish (tryNat_inr hwf hst)
+    | Str _ => exact finish (tryStr_inr hwf hst)
+    | ByteArray _ => exact finish (tryByteArray_inr hwf hst)
 
 /-- The result of `Storage::node`: a returned handle reads a node `NodeSame` to the requested one,
 the arenas only grew, and the only handle beyond the old end is the returned one; returning no
@@ -1542,13 +1749,71 @@ theorem same_packed_true {sc : scope_backend.Storage} {p : scope_backend.PackedN
     have := of_decide_eq_true (Result.ok_injective h)
     subst this
     exact ⟨_, rfl, NodeSame.refl _⟩
-  case App.App | Lam.Lam | Pi.Pi =>
-    rcases ite_ok h with ⟨ha, h⟩ | ⟨-, h⟩
-    · have := of_decide_eq_true (Result.ok_injective h)
+  case App.App =>
+    rcases bind_ite_ok h with ⟨ha, h⟩ | ⟨-, h⟩
+    · simp only [bind_ok] at h
+      have := of_decide_eq_true (Result.ok_injective h)
       subst ha; subst this
       exact ⟨_, rfl, NodeSame.refl _⟩
     · simp at h
-  case Let.Let | Proj.Proj =>
+  case Lam.Lam | Pi.Pi =>
+    simp only [scope_backend.PackedNode.binder_info, lift, bind_ok] at h
+    rcases ite_ok h with ⟨hbody, h⟩ | ⟨-, h⟩
+    · rcases ite_ok h with ⟨hinfo, h⟩ | ⟨-, h⟩
+      · obtain ⟨arr, harr, h⟩ := bind_eq_ok h
+        rw [u32_array_eq] at h
+        have heq := of_decide_eq_true (Result.ok_injective h)
+        subst hbody heq
+        have hx := hwf.extra.arenaCell_of_extra_uncached harr
+        rw [cast_usize_val] at hx
+        first | exact lam_dec hx hinfo | exact pi_dec hx hinfo
+      · cases Result.ok_injective h
+    · cases Result.ok_injective h
+  case Let.Let =>
+    rename_i t v body binderNm nd
+    simp only [scope_backend.PackedNode.binder_info, lift, bind_ok] at h
+    split at h
+    · rename_i hty
+      split at h
+      · rename_i hinfo
+        simp only [Aeneas.Std.bind_assoc] at h
+        obtain ⟨arr, harr, h⟩ := bind_eq_ok h
+        simp only [u32_array_eq, bind_ok, decide_eq_true_eq] at h
+        split at h
+        · rename_i heq
+          simp only [Aeneas.Std.bind_assoc, bind_ok] at h
+          obtain ⟨names, hnames, h⟩ := bind_eq_ok h
+          obtain ⟨nm, hnm, h⟩ := bind_eq_ok h
+          have hn := of_decide_eq_true (Result.ok_injective h)
+          subst hty heq hn
+          have hx := hwf.extra.arenaCell_of_extra_uncached harr
+          rw [cast_usize_val] at hx
+          have hy := hwf.extra.arenaCell_of_extra_uncached hnames
+          have hlt : pb.val < arenaLen sc.extra := by
+            by_contra! hle
+            rw [hwf.extra.past _ hle] at hx
+            cases hx
+          have hu := u32_max_le_usize_max
+          have hb := hwf.extraLe
+          rw [usize_wrapping_add_val _ _ (by rw [cast_usize_val]; simp; omega),
+            cast_usize_val, show (1#usize).val = 1 from rfl] at hy
+          have next := u32_add_one_val (i := pb) (by
+            simp [U32.max, U32.numBits, UScalarTy.numBits] at hb; omega)
+          have head : names.val[0]? = some nm := by
+            unfold Array.index_usize at hnm
+            split at hnm
+            · exact (vis_not_ok hnm).elim
+            · rename_i y hy'
+              cases Result.ok_injective hnm
+              simpa using hy'
+          refine ⟨_, ?_, NodeSame.refl _⟩
+          simp only [packedTerm, hx, next, hy, packedBinderInfo, hinfo, Option.bind_eq_bind, Option.bind_some]
+          rw [head]
+          cases nd <;> rfl
+        · simp at h
+      · simp at h
+    · simp at h
+  case Proj.Proj =>
     rcases bind_ite_ok h with ⟨ha, h⟩ | ⟨-, h⟩
     · simp only [lift, bind_ok, Aeneas.Std.bind_assoc] at h
       obtain ⟨arr, harr, h⟩ := bind_eq_ok h
@@ -1557,7 +1822,7 @@ theorem same_packed_true {sc : scope_backend.Storage} {p : scope_backend.PackedN
       subst ha heq
       have hx := hwf.extra.arenaCell_of_extra_uncached harr
       rw [cast_usize_val] at hx
-      first | exact let_dec hx | exact proj_dec hx
+      exact proj_dec hx
     · simp at h
   case Nat.Nat =>
     simp only [lift, bind_ok, Aeneas.Std.bind_assoc] at h
@@ -1597,28 +1862,76 @@ theorem same_packed_true {sc : scope_backend.Storage} {p : scope_backend.PackedN
         | exact same_const_pooled hwf rfl rfl (by assumption) (by assumption) (by assumption) (by assumption)
             (by assumption) (by assumption)
 
--- `pack_and_push` split at its planning step (`packPlan`), its range step (`packRange`) and its pushes
--- (`packPush`).
+-- Separate the annotation check, payload planning, range encoding and committing the writes.
 #decompose Kernel.scope_backend.Storage.pack_and_push pack_and_push_split
-  letAt 2 (branch 0 (letAt 0 (full))) => packPlan
-  letAt 2 (branch 0 (afterLets (branch 0 (letAt 2 (full))))) => packRange
-  letAt 2 (branch 0 (afterLets (branch 0 (afterLets full)))) => packPush
+  letAt 2 (branch 0 (letAt 0 (full))) => packInfo
+  letAt 2 (branch 0 (afterLets (branch 1 (letAt 0 (full))))) => packPlan
+  letAt 2 (branch 0 (afterLets (branch 1 (afterLets (branch 0 (letAt 2 (full))))))) => packRange
+  letAt 2 (branch 0 (afterLets (branch 1 (afterLets (branch 0 (afterLets full)))))) => packPush
 
-/-- What the planning step of `pack_and_push` guarantees when it plans the packed cell `⟨a, b, …, kind, …⟩`
-at handle `index` for `node` at the fresh handle `val`, with the side pushes `pe` (extra pair), `pl` (level
-arguments), `pn` (numeral), `ps` (string) and `pbArr` (byte array). -/
-private abbrev PackPlan (sc : scope_backend.Storage) (node : expr_ast.Node) (val index : U32)
+/-- A plan reserves the whole extra payload before pushing its first record. -/
+private def ExtraRoom (x : verified_arena.Arena ExtraRecord) (b : U32)
+    (pair : Option ExtraRecord) (letName : Option U32) : Prop :=
+  match pair, letName with
+  | none, none => True
+  | none, some _ => False
+  | some _, none => b.val = arenaLen x ∧ arenaLen x < U32.max
+  | some _, some _ => b.val = arenaLen x ∧ arenaLen x + 2 ≤ U32.max
+
+private def ExtraStored (y : verified_arena.Arena ExtraRecord) (b : U32)
+    (pair : Option ExtraRecord) (letName : Option U32) : Prop :=
+  (∀ p, pair = some p → arenaCell y b.val = some p) ∧
+  (∀ n, letName = some n → arenaCell y (b.val + 1) = some (Array.make 2#usize [n, 0#u32] rfl))
+
+/-- The extra-record step of the general writer, including the let name and zero padding. -/
+private theorem push_extra_spec {x y : verified_arena.Arena ExtraRecord} {b : U32}
+    {pair : Option ExtraRecord} {letName out : Option U32}
+    (hwf : ArenaWF x) (hb : arenaLen x ≤ U32.max)
+    (h : (match pair with
+      | none => ok (x, letName)
+      | some p => do
+        let z ← verified_arena.Arena.push x p
+        let w ← match letName with
+          | none => ok z
+          | some n => verified_arena.Arena.push z (Array.make 2#usize [n, 0#u32] rfl)
+        ok (w, letName)) = ok (y, out)) (room : ExtraRoom x b pair letName) :
+    ExtraStep x y ∧ ExtraStored y b pair letName ∧ out = letName := by
+  cases pair with
+  | none =>
+    cases letName with
+    | some _ => exact False.elim room
+    | none =>
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      exact ⟨.same hwf hb, ⟨(fun _ h => nomatch h), (fun _ h => nomatch h)⟩, rfl⟩
+  | some p =>
+    obtain ⟨z, first, h⟩ := bind_eq_ok h
+    cases letName with
+    | none =>
+      simp only [bind_ok] at h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      obtain ⟨step, cell, _⟩ := ExtraStep.push hwf room.2 first
+      exact ⟨step, ⟨fun _ e => by cases e; rw [room.1]; exact cell, (fun _ e => nomatch e)⟩, rfl⟩
+    | some n =>
+      obtain ⟨w, second, h⟩ := bind_eq_ok h
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+      obtain ⟨step, cell, label⟩ := ExtraStep.pushLet hwf room.2 first second
+      exact ⟨step, ⟨fun _ e => by cases e; rw [room.1]; exact cell,
+        fun _ e => by cases e; rw [room.1]; exact label⟩, rfl⟩
+
+/-- The selected side records, their capacity checks and the conditions needed for exact decoding. -/
+private abbrev PackPlan (sc : scope_backend.Storage) (node : expr_ast.Node) (info : U8) (letName : Option U32)
     (kind : scope_backend.PackedKind) (a b : U32) (pe : Option (Array U32 2#usize))
     (pl : Option expr_ast.universe_args.UniverseArgs)
     (pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)) (ps : Option (alloc.sync.Arc String))
     (pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))) : Prop :=
-  index = val ∧ (∀ pair, pe = some pair → b.val = arenaLen sc.extra) ∧
+  ExtraRoom sc.extra b pe letName ∧
     (∀ us, pl = some us → b.val = arenaLen sc.level_args + 1 ∧
     arenaLen sc.level_args + 1 + (UniverseArgs.toList us).length < 2 ^ 31) ∧
     (∀ v, pn = some v → a.val = arenaLen sc.nats) ∧ (∀ v, ps = some v → a.val = arenaLen sc.strs) ∧
     (∀ v, pbArr = some v → a.val = arenaLen sc.byte_arrays) ∧
     ∀ (S : scope_backend.Storage) (u : U32) (flags : U8) (rng : U16),
-    (∀ pair, pe = some pair → arenaCell S.extra b.val = some pair) →
+    (UScalar.wrapping_shr_IScalar flags 1#i32 &&& 3#u8 = info) →
+    ExtraStored S.extra b pe letName →
     (∀ us, pl = some us → constLevels S ⟨a, b, u, kind, flags, rng⟩ = some (UniverseArgs.toList us)) →
     (∀ v, pn = some v → arenaCell S.nats a.val = some v) →
     (∀ v, ps = some v → arenaCell S.strs a.val = some v) →
@@ -1627,16 +1940,16 @@ private abbrev PackPlan (sc : scope_backend.Storage) (node : expr_ast.Node) (val
 
 /-- A constant's planning step declines with no handle and the store it was given. -/
 theorem packPlan_const_inr {sc : scope_backend.Storage} {n : U32} {us : expr_ast.universe_args.UniverseArgs}
-    {val : U32} {p : Option U32 × scope_backend.Storage}
-    (hst : packPlan sc (.Const n us) val = ok (.inr p)) : p = (none, sc) := by
+    {p : Option U32 × scope_backend.Storage}
+    (hst : packPlan sc (.Const n us) = ok (.inr p)) : p = (none, sc) := by
   dsimp only [packPlan] at hst
   simp only [lift, bind_ok] at hst
   unwind hst <;> cases Result.ok_injective hst
   all_goals rfl
 
 /-- The planning step declines with no handle and the store it was given. -/
-theorem packPlan_inr {sc : scope_backend.Storage} {node : expr_ast.Node} {val : U32}
-    {p : Option U32 × scope_backend.Storage} (hst : packPlan sc node val = ok (.inr p)) : p = (none, sc) := by
+theorem packPlan_inr {sc : scope_backend.Storage} {node : expr_ast.Node}
+    {p : Option U32 × scope_backend.Storage} (hst : packPlan sc node = ok (.inr p)) : p = (none, sc) := by
   cases node with
   | Const n us => exact packPlan_const_inr hst
   | _ =>
@@ -1647,12 +1960,12 @@ theorem packPlan_inr {sc : scope_backend.Storage} {node : expr_ast.Node} {val : 
 
 /-- A constant's planning step: its packed fields and level-argument push. -/
 private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr_ast.universe_args.UniverseArgs}
-    {val index : U32} {kind : scope_backend.PackedKind} {a b : U32}
+    {info : U8} {letName : Option U32} {kind : scope_backend.PackedKind} {a b : U32}
     {pe : Option (Array U32 2#usize)} {pl : Option expr_ast.universe_args.UniverseArgs}
     {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {ps : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
-    (hwf : TermStoreWF sc) (hst : packPlan sc (.Const n us) val = ok (.inl (index, kind, a, b, pe, pl, pn, ps, pbArr))) :
-    PackPlan sc (.Const n us) val index kind a b pe pl pn ps pbArr := by
+    (hwf : TermStoreWF sc) (hst : packPlan sc (.Const n us) = ok (.inl (letName, kind, a, b, pe, pl, pn, ps, pbArr))) :
+    PackPlan sc (.Const n us) info letName kind a b pe pl pn ps pbArr := by
   dsimp only [packPlan] at hst
   obtain ⟨sl, hsl, hst⟩ := bind_eq_ok hst
   have hslv := as_slice_val hsl
@@ -1671,7 +1984,7 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
       cases Result.ok_injective hs1
       have hnil : UniverseArgs.toList us = [] := by
         rw [← hslv]; exact List.eq_nil_of_length_eq_zero (by simpa using hz)
-      refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ _ =>
+      refine ⟨True.intro, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ _ _ =>
         ⟨_, by simp only [packedTerm, constLevels, universeArgsOfList, ↓reduceIte]; rfl,
           by simp only [NodeSame, true_and]; rw [hnil]; rfl⟩⟩
     · simp only [hz, decide_false, Bool.false_eq_true, ↓reduceIte] at hs1
@@ -1710,7 +2023,7 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
             obtain ⟨hwide, hlow⟩ := wide_or_low hlt'
             have h1 : [l].length ≤ Usize.max := by
               simp only [List.length_singleton]; scalar_tac
-            refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ _ =>
+            refine ⟨True.intro, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng _ _ _ _ _ _ =>
               ⟨.Const n (some ⟨Slice.from [l] h1⟩), ?_, ?_⟩⟩
             · simp only [packedTerm, constLevels]
               rw [ite_eq_right (by intro h0; apply hwide; rw [h0]; rfl), ite_eq_left hwide, hlow]
@@ -1783,8 +2096,8 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
                     exact usize_wrapping_add_val off 1#usize (by simpa using this)
                   have hslen : (UniverseArgs.toList us).length = sl.len.val := by
                     rw [← hslv]; simp [Slice.len]
-                  refine ⟨rfl, (fun _ h => nomatch h), fun us' hus' => ?_, (fun _ h => nomatch h), (fun _ h => nomatch h),
-                    (fun _ h => nomatch h), fun S u flags rng _ hcl _ _ _ => ?_⟩
+                  refine ⟨True.intro, fun us' hus' => ?_, (fun _ h => nomatch h), (fun _ h => nomatch h),
+                    (fun _ h => nomatch h), fun S u flags rng _ _ hcl _ _ _ => ?_⟩
                   · cases hus'
                     refine ⟨by rw [hval3, hadd, hoffv], ?_⟩
                     rw [hslen, ← hoffv]
@@ -1805,38 +2118,54 @@ private theorem packPlan_const {sc : scope_backend.Storage} {n : U32} {us : expr
 
 /-- The planning step: the packed fields and side pushes it plans for `node`. -/
 private theorem packPlan_spec {sc : scope_backend.Storage} {node : expr_ast.Node}
-    {val index : U32} {kind : scope_backend.PackedKind} {a b : U32}
+    {info : U8} {letName : Option U32} {kind : scope_backend.PackedKind} {a b : U32}
     {pe : Option (Array U32 2#usize)} {pl : Option expr_ast.universe_args.UniverseArgs}
     {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {ps : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
-    (hwf : TermStoreWF sc) (hst : packPlan sc node val = ok (.inl (index, kind, a, b, pe, pl, pn, ps, pbArr))) :
-    PackPlan sc node val index kind a b pe pl pn ps pbArr := by
+    (hwf : TermStoreWF sc) (hi : packInfo node = ok info)
+    (hst : packPlan sc node = ok (.inl (letName, kind, a, b, pe, pl, pn, ps, pbArr))) :
+    PackPlan sc node info letName kind a b pe pl pn ps pbArr := by
   cases node with
-  | Bound x | Free x | «Sort» x | App x y | Lam x y | Pi x y =>
+  | Bound x | Free x | «Sort» x | App x y =>
     dsimp only [packPlan] at hst
     cases Result.ok_injective hst
-    exact ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun _ _ _ _ _ _ _ _ _ => ⟨_, rfl, NodeSame.refl _⟩⟩
+    exact ⟨True.intro, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun _ _ _ _ _ _ _ _ _ _ => ⟨_, rfl, NodeSame.refl _⟩⟩
   | Const n us => exact packPlan_const hwf hst
-  | Let t v body | Proj t v body =>
+  | Lam d body nm bi | Pi d body nm bi | Proj n k body =>
+    dsimp only [packInfo] at hi
+    cases Result.ok_injective hi
     dsimp only [packPlan] at hst
-    obtain ⟨n1, hn1, hst⟩ := bind_eq_ok hst
-    have hn1v := arena_len_of_bounded hwf.extra.bounded hn1
-    obtain ⟨r, hr, hst⟩ := bind_eq_ok hst
-    obtain ⟨o1, ho1, hst⟩ := bind_eq_ok hst
-    cases r with
-    | Err _ =>
-      simp only [core.result.Result.ok] at ho1
-      cases Result.ok_injective ho1
+    obtain ⟨len, hlen, hst⟩ := bind_eq_ok hst
+    have hl := arena_len_of_bounded hwf.extra.bounded hlen
+    obtain ⟨o, ho, hst⟩ := bind_eq_ok hst
+    cases o with
+    | none => cases Result.ok_injective hst
+    | some off =>
       cases Result.ok_injective hst
-    | Ok x =>
-      simp only [core.result.Result.ok] at ho1
-      cases Result.ok_injective ho1
-      obtain ⟨hx, -⟩ := try_from_ok hr
+      obtain ⟨hv, _, hr⟩ := next_index_some ho
+      rw [hl] at hv hr
+      refine ⟨⟨hv, hr⟩, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h),
+        (fun _ h => nomatch h), fun S u flags rng hf hx _ _ _ _ => ?_⟩
+      first
+        | exact lam_dec (hx.1 _ rfl) hf
+        | exact pi_dec (hx.1 _ rfl) hf
+        | exact proj_dec (hx.1 _ rfl)
+  | Let t v body nm nd =>
+    dsimp only [packInfo] at hi
+    cases Result.ok_injective hi
+    dsimp only [packPlan] at hst
+    obtain ⟨len, hlen, hst⟩ := bind_eq_ok hst
+    have hl := arena_len_of_bounded hwf.extra.bounded hlen
+    obtain ⟨o, ho, hst⟩ := bind_eq_ok hst
+    cases o with
+    | none => cases Result.ok_injective hst
+    | some off =>
       cases Result.ok_injective hst
-      refine ⟨rfl, fun pair hp => ?_, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h), fun S u flags rng hpe _ _ _ _ => ?_⟩
-      · cases hp; rw [hx, hn1v]
-      · have hc := hpe _ rfl
-        exact ⟨_, by simp only [packedTerm, hc, Option.bind_eq_bind, Option.bind_some]; rfl, NodeSame.refl _⟩
+      obtain ⟨hv, hr⟩ := next_let_index_some ho
+      rw [hl] at hv hr
+      refine ⟨⟨hv, hr⟩, (fun _ h => nomatch h), (fun _ h => nomatch h), (fun _ h => nomatch h),
+        (fun _ h => nomatch h), fun S u flags rng hf hx _ _ _ _ => ?_⟩
+      exact let_dec (by omega) (hx.1 _ rfl) (hx.2 _ rfl) hf
   | Nat v | Str v | ByteArray v =>
     dsimp only [packPlan] at hst
     obtain ⟨n1, hn1, hst⟩ := bind_eq_ok hst
@@ -1856,7 +2185,7 @@ private theorem packPlan_spec {sc : scope_backend.Storage} {node : expr_ast.Node
       cases Result.ok_injective ho1
       obtain ⟨hx, -⟩ := try_from_ok hr
       cases Result.ok_injective hst
-      refine ⟨rfl, (fun _ h => nomatch h), (fun _ h => nomatch h), ?_, ?_, ?_, fun S u flags rng _ _ hpn hps hpba => ?_⟩
+      refine ⟨True.intro, (fun _ h => nomatch h), ?_, ?_, ?_, fun S u flags rng _ _ _ hpn hps hpba => ?_⟩
       all_goals first
         | (intro w hw; cases hw; rw [hx, hn1v])
         | exact fun _ h => nomatch h
@@ -1935,84 +2264,79 @@ private theorem packRange_wide {sc : scope_backend.Storage} {mt : scope_backend.
               omega
 
 /-- The pushes after a range step return a handle. -/
-private theorem packPush_some {sc s' : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32}
+private theorem packPush_some {sc s' : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32} {info : U8} {letName : Option U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {ps : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
-    (h : packPush sc mt index kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (none, s')) : False := by
+    (h : packPush sc mt (some index) index info letName kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (none, s')) : False := by
   unfold packPush at h
   dsimp only at h
-  obtain ⟨a1, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨a1, _⟩, -, h⟩ := bind_eq_ok h
   obtain ⟨a2, -, h⟩ := bind_eq_ok h
   obtain ⟨a3, -, h⟩ := bind_eq_ok h
   obtain ⟨a4, -, h⟩ := bind_eq_ok h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨a5, -, h⟩ := bind_eq_ok h
-  obtain ⟨flags, -, h⟩ := bind_eq_ok h
-  obtain ⟨a6, -, h⟩ := bind_eq_ok h
+  obtain ⟨flags, hfl, h⟩ := bind_eq_ok h
   simp only [lift, bind_ok] at h
+  obtain ⟨a6, -, h⟩ := bind_eq_ok h
   split at h
   · obtain ⟨self1, -, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
   · cases Result.ok_injective h
 
+private theorem push_literal_spec {α : Type} [ArenaRecord α] {x y : verified_arena.Arena α}
+    {a : U32} {literal : Option α} (hw : ArenaWF x) (hb : arenaLen x < Usize.max)
+    (h : (match literal with
+      | none => ok x
+      | some v => verified_arena.Arena.push x v) = ok y)
+    (index : ∀ v, literal = some v → a.val = arenaLen x) :
+    SideStep x y ∧ ∀ v, literal = some v → arenaCell y a.val = some v := by
+  cases literal with
+  | none => cases Result.ok_injective h; exact ⟨.same hw, (fun _ he => nomatch he)⟩
+  | some v =>
+    obtain ⟨st, hc, -⟩ := SideStep.push hw hb h
+    exact ⟨st, fun q hq => by cases hq; rw [index _ rfl]; exact hc⟩
+
 /-- The push steps of `pack_and_push` after a plan and a range step: the store stays well formed and holds
 `node` at the fresh handle. -/
 private theorem packPush_spec {sc : scope_backend.Storage} {s' : scope_backend.Storage} {node : expr_ast.Node}
-    {mt : scope_backend.Meta} {i : U32} {val index : U32} {kind : scope_backend.PackedKind} {a b : U32}
+    {mt : scope_backend.Meta} {i : U32} {index : U32} {info : U8} {letName : Option U32} {kind : scope_backend.PackedKind} {a b : U32}
     {pe : Option (Array U32 2#usize)} {pl : Option expr_ast.universe_args.UniverseArgs}
     {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {ps : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {i1 : U16} (hwf : TermStoreWF sc)
-    (hval : val.val = arenaLen sc.packed) (hroom : arenaLen sc.packed < U32.max)
-    (plan : PackPlan sc node val index kind a b pe pl pn ps pbArr)
+    (hval : index.val = arenaLen sc.packed) (hroom : arenaLen sc.packed < U32.max)
+    (hi : info.val < 4)
+    (plan : PackPlan sc node info letName kind a b pe pl pn ps pbArr)
     (hpw : ∀ w, pw = some w → arenaLen sc.wide_masks + 1 < 2 ^ 31)
-    (h : packPush sc mt index kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (some i, s')) :
+    (h : packPush sc mt (some index) index info letName kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (some i, s')) :
     TermStoreWF s' ∧ TermArenasExtend sc s' ∧ Found s' node i ∧ termLen s' = termLen sc + 1 ∧
       i.val = termLen sc ∧ KeepsCaches sc s' := by
-  obtain ⟨hidx, hpe, hpl, hpn, hps, hpba, hdec⟩ := plan
-  have hival : index.val = arenaLen sc.packed := hidx ▸ hval
+  obtain ⟨hpe, hpl, hpn, hps, hpba, hdec⟩ := plan
   unfold packPush at h
   dsimp only at h
-  obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
+  obtain ⟨⟨a1, out⟩, ha1, h⟩ := bind_eq_ok h
   obtain ⟨a2, ha2, h⟩ := bind_eq_ok h
   obtain ⟨a3, ha3, h⟩ := bind_eq_ok h
   obtain ⟨a4, ha4, h⟩ := bind_eq_ok h
   obtain ⟨aBytes, haBytes, h⟩ := bind_eq_ok h
   obtain ⟨a5, ha5, h⟩ := bind_eq_ok h
-  obtain ⟨flags, -, h⟩ := bind_eq_ok h
+  obtain ⟨flags, hfl, h⟩ := bind_eq_ok h
+  simp only [lift, bind_ok] at h
   obtain ⟨a6, ha6, h⟩ := bind_eq_ok h
   have hu := u32_max_le_usize_max
   have hU32 : U32.max = 4294967295 := by simp [U32.max, U32.numBits]
-  have sx : SideStep sc.extra a1 ∧ ∀ pair, pe = some pair → arenaCell a1 b.val = some pair := by
-    cases pe with
-    | none => cases Result.ok_injective ha1; exact ⟨.same hwf.extra, (fun _ h => nomatch h)⟩
-    | some pair =>
-      have hb : arenaLen sc.extra < Usize.max := by have := hwf.extraLe; omega
-      obtain ⟨st, hc, -⟩ := SideStep.push hwf.extra hb ha1
-      exact ⟨st, fun q hq => by cases hq; rw [hpe _ rfl]; exact hc⟩
-  have sn : SideStep sc.nats a3 ∧ ∀ v, pn = some v → arenaCell a3 a.val = some v := by
-    cases pn with
-    | none => cases Result.ok_injective ha3; exact ⟨.same hwf.nats, (fun _ h => nomatch h)⟩
-    | some v =>
-      have hb : arenaLen sc.nats < Usize.max := by have := hwf.natsLe; omega
-      obtain ⟨st, hc, -⟩ := SideStep.push hwf.nats hb ha3
-      exact ⟨st, fun q hq => by cases hq; rw [hpn _ rfl]; exact hc⟩
-  have ss : SideStep sc.strs a4 ∧ ∀ v, ps = some v → arenaCell a4 a.val = some v := by
-    cases ps with
-    | none => cases Result.ok_injective ha4; exact ⟨.same hwf.strs, (fun _ h => nomatch h)⟩
-    | some v =>
-      have hb : arenaLen sc.strs < Usize.max := by have := hwf.strsLe; omega
-      obtain ⟨st, hc, -⟩ := SideStep.push hwf.strs hb ha4
-      exact ⟨st, fun q hq => by cases hq; rw [hps _ rfl]; exact hc⟩
-  have sb : SideStep sc.byte_arrays aBytes ∧ ∀ v, pbArr = some v → arenaCell aBytes a.val = some v := by
-    cases pbArr with
-    | none => cases Result.ok_injective haBytes; exact ⟨.same hwf.byte_arrays, (fun _ h => nomatch h)⟩
-    | some v =>
-      have hb : arenaLen sc.byte_arrays < Usize.max := by have := hwf.byteArraysLe; omega
-      obtain ⟨st, hc, -⟩ := SideStep.push hwf.byte_arrays hb haBytes
-      exact ⟨st, fun q hq => by cases hq; rw [hpba _ rfl]; exact hc⟩
+  obtain ⟨sx, stored, _⟩ := push_extra_spec hwf.extra hwf.extraLe ha1 hpe
+  have hinfo := (pack_flags_insert hfl hi).2.2
+  have hpk := Nat.lt_of_lt_of_le hroom hu
+  have sn := push_literal_spec (literal := pn) (y := a3) hwf.nats (Nat.lt_of_le_of_lt hwf.natsLe hpk)
+    (by cases pn <;> exact ha3) hpn
+  have ss := push_literal_spec (literal := ps) (y := a4) hwf.strs (Nat.lt_of_le_of_lt hwf.strsLe hpk)
+    (by cases ps <;> exact ha4) hps
+  have sb := push_literal_spec (literal := pbArr) (y := aBytes) hwf.byte_arrays (Nat.lt_of_le_of_lt hwf.byteArraysLe hpk)
+    (by cases pbArr <;> exact haBytes) hpba
   have sw : ArenaWF a5 ∧ ArenaExtends sc.wide_masks a5 ∧ arenaLen a5 < 2 ^ 31 := by
     cases pw with
     | none => cases Result.ok_injective ha5; exact ⟨hwf.wide_masks, .refl _, hwf.wideMasksBound⟩
@@ -2055,25 +2379,23 @@ private theorem packPush_spec {sc : scope_backend.Storage} {s' : scope_backend.S
       · have := hc2 j (by rw [hk]; exact hj)
         rw [hb1, Nat.add_sub_cancel, ← hl0', this]
         simp [hslcv]
-  have hpk : arenaLen sc.packed < Usize.max := Nat.lt_of_lt_of_le hroom hu
   have hcommit := commit_packed (node := node) (val := index)
     (S := { sc with packed := a6, extra := a1, level_args := a2, wide_masks := a5, nats := a3, strs := a4, byte_arrays := aBytes })
-    hwf hival hroom ha6 sx.1 sn.1 ss.1 sb.1 ⟨slv.1, slv.2.1, slv.2.2.1⟩ sw rfl
-    (hdec _ _ _ _ sx.2 (fun us hus => by
+    hwf hval hroom ha6 sx sn.1 ss.1 sb.1 ⟨slv.1, slv.2.1, slv.2.2.1⟩ sw rfl
+    (hdec _ _ _ _ hinfo stored (fun us hus => by
         obtain ⟨n, hn, hnl, hcells⟩ := slv.2.2.2 us hus
         obtain ⟨hb1, hbound⟩ := hpl us hus
         exact constLevels_pooled (by simp only; omega) (by simp only; omega) hn hnl hcells)
       sn.2 ss.2 sb.2)
-  simp only [lift, bind_ok] at h
   split at h
   · obtain ⟨self1, hrec, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
     obtain ⟨hp, he, hl, hw, hn, hs, hbArr, hf⟩ := record_free_bound_arenas hrec
     obtain ⟨r1, r2, r3, r4⟩ := arenas_transfer hp he hl hw hn hs hbArr hf hcommit
-    exact ⟨r1, r2, r3, r4, by simp only [termLen]; exact hival,
+    exact ⟨r1, r2, r3, r4, by simp only [termLen]; exact hval,
       keeps_rec hrec ⟨rfl, rfl, rfl, rfl, rfl⟩ (.refl _)⟩
   · cases Result.ok_injective h
-    exact ⟨hcommit.1, hcommit.2.1, hcommit.2.2.1, hcommit.2.2.2, by simp only [termLen]; exact hival,
+    exact ⟨hcommit.1, hcommit.2.1, hcommit.2.2.1, hcommit.2.2.2, by simp only [termLen]; exact hval,
       ⟨rfl, rfl, rfl, rfl, rfl⟩⟩
 
 /-- `pack_and_push` (`scope_backend.rs`): the returned handle is the fresh last packed cell, it reads
@@ -2092,14 +2414,21 @@ theorem pack_and_push_spec {sc s' : scope_backend.Storage} {node : expr_ast.Node
   obtain ⟨hval, -, hroom⟩ := next_index_some ho
   rw [hlenv] at hval hroom
   dsimp only at h
+  obtain ⟨info, hinfo, h⟩ := bind_eq_ok h
+  split at h
+  · cases (Prod.mk.inj (Result.ok_injective h)).1
+  rename_i hvalid
+  have hi : info.val < 4 := by
+    have hn : ¬ 3 < info.val := hvalid
+    omega
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
-  · have plan := packPlan_spec hwf hst
+  rcases st with ⟨letName, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
+  · have plan := packPlan_spec hwf hinfo hst
     dsimp only at h
     obtain ⟨rngv, -, h⟩ := bind_eq_ok h
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
     rcases s1 with ⟨u, pw, i1⟩ | p
-    · exact packPush_spec hwf hval hroom plan (packRange_wide hwf hs1) h
+    · exact packPush_spec hwf hval hroom hi plan (packRange_wide hwf hs1) h
     · cases packRange_inr hs1
       cases Result.ok_injective h
   · cases packPlan_inr hst
@@ -2209,8 +2538,11 @@ theorem pack_and_push_none {sc s' : scope_backend.Storage} {node : expr_ast.Node
   rcases o with _ | val
   · exact (Prod.mk.inj (Result.ok_injective h)).2.symm
   dsimp only at h
+  obtain ⟨info, -, h⟩ := bind_eq_ok h
+  split at h
+  · exact (Prod.mk.inj (Result.ok_injective h)).2.symm
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
+  rcases st with ⟨letName, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
   · dsimp only at h
     obtain ⟨rngv, -, h⟩ := bind_eq_ok h
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
@@ -2249,7 +2581,7 @@ theorem nodeSpec_transfer {sc S S' : scope_backend.Storage} {node : expr_ast.Nod
     intro k; rw [termCell_eq, termCell_eq, hp, hpt]
   refine ⟨?_, ?_, ⟨old, (hcell _).trans hold, hsame⟩, by simp only [termLen, hp]; exact hnew⟩
   · obtain ⟨a, b, c, d, e, f, ba, g, h1, h2, h3, h4, hb, h5, h6⟩ := hwf
-    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba, hf ▸ g, hp ▸ h1, hp ▸ he ▸ h2,
+    exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba, hf ▸ g, hp ▸ h1, he ▸ h2,
       hp ▸ hn ▸ h3, hp ▸ hs ▸ h4, hp ▸ hbArr ▸ hb, hl ▸ h5, hw ▸ h6⟩
   · obtain ⟨a, b, c, d, e, f, ba⟩ := hx
     exact ⟨hp ▸ a, he ▸ b, hl ▸ c, hw ▸ d, hn ▸ e, hs ▸ f, hbArr ▸ ba⟩

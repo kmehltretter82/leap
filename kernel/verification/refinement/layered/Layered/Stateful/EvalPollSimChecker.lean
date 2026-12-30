@@ -741,7 +741,7 @@ theorem checker_pi_false_poll_sim_gen
     obtain ⟨nv, _, vRun, run⟩ := body_bind_ok run
     rw [scope_backend.Storage.view_node_src hwf1.storeWF.packed hwf1.storeWF.extra hleg0 vRun, bind_ok]
     cases nv with
-    | Pi a b =>
+    | Pi a b _ _ =>
       have fin := (body_lift_ok run).1
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
       exact ⟨rfl, hwf1, hfr1, hrec1⟩

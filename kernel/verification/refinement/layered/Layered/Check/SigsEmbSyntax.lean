@@ -249,10 +249,10 @@ theorem litS_mapHead {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E₂ r)
   exact ⟨ofL.mapHead r, litC_mapHead hE hB hof, l.mapHead r, litL_mapHead hE hB hl, rfl⟩
 
 /-- Structural syntax placement between writer node/level arenas `(nodes₁, levels₁)` and
-receiver arenas `(nodes₂, levels₂)` under name placement `φ : U32 → U32`, node map
+receiver arenas `(nodes₂, levels₂)` under declaration placement `φ`, binder name placement `binderMap`, node map
 `nodeMap : U32 → U32`, and level map `levelMap : U32 → U32`. -/
 def NodePlaced (nodes₁ nodes₂ : Nat → Option Kernel.expr_ast.Node)
-    (φ nodeMap levelMap : U32 → U32) : Prop :=
+    (φ binderMap nodeMap levelMap : U32 → U32) : Prop :=
   (∀ e idx, nodes₁ e.val = some (.Bound idx) → nodes₂ (nodeMap e).val = some (.Bound idx)) ∧
   (∀ e fv, nodes₁ e.val = some (.Free fv) → nodes₂ (nodeMap e).val = some (.Free fv)) ∧
   (∀ e l, nodes₁ e.val = some (.«Sort» l) → nodes₂ (nodeMap e).val = some (.«Sort» (levelMap l))) ∧
@@ -261,12 +261,12 @@ def NodePlaced (nodes₁ nodes₂ : Nat → Option Kernel.expr_ast.Node)
       UniverseArgs.toList us₂ = (UniverseArgs.toList us).map levelMap) ∧
   (∀ e f a, nodes₁ e.val = some (.App f a) →
     nodes₂ (nodeMap e).val = some (.App (nodeMap f) (nodeMap a))) ∧
-  (∀ e t b, nodes₁ e.val = some (.Lam t b) →
-    nodes₂ (nodeMap e).val = some (.Lam (nodeMap t) (nodeMap b))) ∧
-  (∀ e t b, nodes₁ e.val = some (.Pi t b) →
-    nodes₂ (nodeMap e).val = some (.Pi (nodeMap t) (nodeMap b))) ∧
-  (∀ e t v b, nodes₁ e.val = some (.Let t v b) →
-    nodes₂ (nodeMap e).val = some (.Let (nodeMap t) (nodeMap v) (nodeMap b))) ∧
+  (∀ e t b {nm info}, nodes₁ e.val = some (.Lam t b nm info) →
+    nodes₂ (nodeMap e).val = some (.Lam (nodeMap t) (nodeMap b) (binderMap nm) info)) ∧
+  (∀ e t b {nm info}, nodes₁ e.val = some (.Pi t b nm info) →
+    nodes₂ (nodeMap e).val = some (.Pi (nodeMap t) (nodeMap b) (binderMap nm) info)) ∧
+  (∀ e t v b {nm nd}, nodes₁ e.val = some (.Let t v b nm nd) →
+    nodes₂ (nodeMap e).val = some (.Let (nodeMap t) (nodeMap v) (nodeMap b) (binderMap nm) nd)) ∧
   (∀ e k, nodes₁ e.val = some (.Nat k) → nodes₂ (nodeMap e).val = some (.Nat k)) ∧
   (∀ e s, nodes₁ e.val = some (.Str s) → nodes₂ (nodeMap e).val = some (.Str s)) ∧
   (∀ e bs, nodes₁ e.val = some (.ByteArray bs) → nodes₂ (nodeMap e).val = some (.ByteArray bs)) ∧
@@ -274,9 +274,9 @@ def NodePlaced (nodes₁ nodes₂ : Nat → Option Kernel.expr_ast.Node)
     nodes₂ (nodeMap e).val = some (.Proj (φ owner) idx (nodeMap s)))
 
 theorem nodePlaced_id (nodes : Nat → Option Kernel.expr_ast.Node) :
-    NodePlaced nodes nodes id id id :=
+    NodePlaced nodes nodes id id id id :=
   ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ us h => ⟨us, h, by simp⟩,
-   fun _ _ _ h => h, fun _ _ _ h => h, fun _ _ _ h => h, fun _ _ _ _ h => h,
+   fun _ _ _ h => h, fun _ _ _ {_ _} h => h, fun _ _ _ {_ _} h => h, fun _ _ _ _ {_ _} h => h,
    fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, fun _ _ _ _ h => h⟩
 
 /-- **Placed forward transport of `ExprDenotes` along an arbitrary `EnvMap` and address/syntax
@@ -284,12 +284,12 @@ placement `(φ, nodeMap, levelMap)` (including distinct receiver `U32` handles, 
 and `ExprDenotes.proj` / `TelescopeProjOK`).** -/
 theorem exprDenotes_mapHead_placed {r : HeadRen ζ₁ ζ₂} (hE : EnvMap E₁ E₂ r)
     {K₁ : HeadRuleSet ζ₁} {K₂ : HeadRuleSet ζ₂} (hK : MapsToHeadRen K₁ r K₂)
-    {B₁ : BindingTable E₁ pre₁} {B₂ : BindingTable E₂ pre₂} {φ nodeMap levelMap : U32 → U32}
+    {B₁ : BindingTable E₁ pre₁} {B₂ : BindingTable E₂ pre₂} {φ binderMap nodeMap levelMap : U32 → U32}
     (hB : BindingTableMapAt B₁ B₂ r φ)
     {nodes₁ nodes₂ : Nat → Option Kernel.expr_ast.Node}
     {levels₁ levels₂ : Nat → Option Kernel.level_ast.Univ}
     {ps : List Aeneas.Std.U32} {hnodup : ps.Nodup}
-    (hNodes : NodePlaced nodes₁ nodes₂ φ nodeMap levelMap)
+    (hNodes : NodePlaced nodes₁ nodes₂ φ binderMap nodeMap levelMap)
     (hUniv : ∀ l u, UnivDenotes levels₁ ps hnodup l u → UnivDenotes levels₂ ps hnodup (levelMap l) u)
     {n m : Nat} {Ξ : LocalContext ζ₁ ps.length n m} {φ_var : Aeneas.Std.U32 → Option (Var n)}
     {e : Aeneas.Std.U32} {t : Expr ζ₁ ps.length n}

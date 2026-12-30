@@ -680,6 +680,7 @@ theorem v_on_zeroP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   obtain ⟨⟨dom, v2⟩, _, hdom, legal2, hcall⟩ := body_bind_legal legal1 hcall
   obtain ⟨⟨dom1, v3⟩, _, hnot, legal3, hcall⟩ := body_bind_legal legal2 hcall
   obtain ⟨⟨body, v4⟩, _, hbase, legal4, hcall⟩ := body_bind_legal legal3 hcall
+  dsimp only at hdom hnot hbase hcall
   obtain ⟨hst1, hx1, hn1, hrOne⟩ := v_litP hst hW ⟨hx.1, hx.2.1⟩ legal hlit
   obtain ⟨hst2, hx2, hn2, hrDom⟩ := v_leP hst1 (hF.of_vext hx1) hrOne (hy.mono hx1) legal1 hdom
   obtain ⟨hst3, hx3, hn3, hrNot⟩ := v_notP hst2 (hL.of_vext (hx1.trans hx2)) hrDom legal2 hnot
@@ -708,6 +709,7 @@ theorem v_on_shortP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   obtain ⟨⟨dom, v1⟩, _, hdom, legal1, hcall⟩ := body_bind_legal legal hcall
   obtain ⟨⟨dom1, v2⟩, _, hnot, legal2, hcall⟩ := body_bind_legal legal1 hcall
   obtain ⟨⟨body, v3⟩, _, hbase, legal3, hcall⟩ := body_bind_legal legal2 hcall
+  dsimp only at hnot hbase hcall
   obtain ⟨hst1, hx1, hn1, hrDom⟩ := v_leP hst hF hy hx legal hdom
   obtain ⟨hst2, hx2, hn2, hrNot⟩ := v_notP hst1 (hL.of_vext hx1) hrDom legal1 hnot
   have hx12 := hx1.trans hx2
@@ -1727,6 +1729,9 @@ resume_proof verifier_dite_schemas_soundP_parts := by
     VRead.wkVar (hrP2_8.mono hx9) hf3 hlt3_9
       (tele3 Model.Native.prop (Lh.dec (Model.Native.v 0)) (arrow (Model.Native.v 0) P.N))
   obtain ⟨hst10, hx10, hn10, hrNP⟩ := v_notP hst9 (hL.of_vext ((hx17.trans hx8).trans hx9)) hrP3_9 legal9 hnp
+  revert hx9 hn9 hrTT hrP3_9 hst10 hx10 hn10 hrNP hlt1_9 hlt2_9 hlt3_9
+
+resume_proof verifier_dite_schemas_soundP_parts := by
   have hlt1_10 : pp.val < v10.next.val := Nat.lt_of_lt_of_le hlt1_9 hx10.nextLe
   have hlt2_10 : pd.val < v10.next.val := Nat.lt_of_lt_of_le hlt2_9 hx10.nextLe
   have hlt3_10 : pt.val < v10.next.val := Nat.lt_of_lt_of_le hlt3_9 hx10.nextLe
@@ -2717,17 +2722,13 @@ theorem v_logic_closure {v : native.Verifier} {S_drop : U32 → Bool}
   cases Option.some.inj (Result.ok_injective hcall)
   exact ⟨hclos _ _ hg0, hclos _ _ hg1, hclos _ _ hg2, hclos _ _ hg3, hclos _ _ hg4, hclos _ _ hg5⟩
 
-/-- `Verifier.fuel` lookups all land in `CFootprint`, are kept by `S_drop`, and record `Nat.sub`. -/
-theorem v_fuel_closure {v : native.Verifier} {S_drop : U32 → Bool}
-    {g : GenContextC} {K₀ : U32 → Prop} {c : native.Closure} {f : native.Fuel}
-    (hclos : ClosureInFootprint v S_drop g K₀ c)
+private theorem fuel_lookups {v : native.Verifier} {c : native.Closure} {f : native.Fuel}
     (hcall : native.Verifier.fuel v c = .ok (some f)) :
-    (CFootprint (maskedNatFree v S_drop) g K₀ f.le ∧ S_drop f.le = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ f.dec_le ∧ S_drop f.dec_le = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ f.sub ∧ S_drop f.sub = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ f.lt_succ_self ∧ S_drop f.lt_succ_self = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ f.«lemma» ∧ S_drop f.«lemma» = false) ∧
-    native.Closure.get c (toStr "Nat.sub") = .ok (some f.sub) := by
+    native.Closure.get c (toStr "Nat.LE") = .ok (some f.le) ∧
+    native.Closure.get c (toStr "Nat.decLe") = .ok (some f.dec_le) ∧
+    native.Closure.get c (toStr "Nat.sub") = .ok (some f.sub) ∧
+    native.Closure.get c (toStr "Nat.lt_succ_self") = .ok (some f.lt_succ_self) ∧
+    native.Closure.get c (toStr "Nat.div_rec_fuel_lemma") = .ok (some f.«lemma») := by
   unfold native.Verifier.fuel at hcall
   obtain ⟨o0, hg0, hcall⟩ := bind_eq_ok hcall
   cases o0 with | none => cases Result.ok_injective hcall | some v0 =>
@@ -2740,6 +2741,20 @@ theorem v_fuel_closure {v : native.Verifier} {S_drop : U32 → Bool}
   obtain ⟨o4, hg4, hcall⟩ := bind_eq_ok hcall
   cases o4 with | none => cases Result.ok_injective hcall | some v4 =>
   cases Option.some.inj (Result.ok_injective hcall)
+  exact ⟨hg0, hg1, hg2, hg3, hg4⟩
+
+/-- `Verifier.fuel` lookups all land in `CFootprint`, are kept by `S_drop`, and record `Nat.sub`. -/
+theorem v_fuel_closure {v : native.Verifier} {S_drop : U32 → Bool}
+    {g : GenContextC} {K₀ : U32 → Prop} {c : native.Closure} {f : native.Fuel}
+    (hclos : ClosureInFootprint v S_drop g K₀ c)
+    (hcall : native.Verifier.fuel v c = .ok (some f)) :
+    (CFootprint (maskedNatFree v S_drop) g K₀ f.le ∧ S_drop f.le = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ f.dec_le ∧ S_drop f.dec_le = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ f.sub ∧ S_drop f.sub = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ f.lt_succ_self ∧ S_drop f.lt_succ_self = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ f.«lemma» ∧ S_drop f.«lemma» = false) ∧
+    native.Closure.get c (toStr "Nat.sub") = .ok (some f.sub) := by
+  obtain ⟨hg0, hg1, hg2, hg3, hg4⟩ := fuel_lookups hcall
   exact ⟨hclos _ _ hg0, hclos _ _ hg1, hclos _ _ hg2, hclos _ _ hg3, hclos _ _ hg4, hg2⟩
 
 /-- Raw helper: `Verifier.impl.succ` preserves `VState`/`VExt`/`next` and yields term-bound. -/
@@ -3296,6 +3311,7 @@ private theorem v_not_rawP {G : Ghost} {Δ : Layered.Nbe.Ctx} {v v' : native.Ver
   exact ⟨hstb, hxa.trans hxb, hnb.trans hna, hnpB, hscArr _ 0 (.inr hscC)⟩
 
 resume_proof dite_schemas_headsP_parts := by
+  dsimp only at htt hnp het
   have hN8 := termLen_mono_of_vext hst1 hst8 ((((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8) (hrN.lt hst1)
   obtain ⟨hst9, hx9, _, httB, -⟩ := v_arrow_rawP hst8 (termLen_mono_of_vext hst7 hst8 hx8 hp7) hN8 l8 htt
   obtain ⟨hst10, hx10, hn10, hnpB, hscF10⟩ :=
@@ -3485,16 +3501,11 @@ resume_proof fuel_entry_schemas_headsP_parts := by
     obtain ⟨⟨dom, vb⟩, _, hdom, lb, he⟩ := body_bind_legal la he
     obtain ⟨⟨dom1, vc⟩, _, hdom1, lc, he⟩ := body_bind_legal lb he
     obtain ⟨⟨body, vd⟩, _, hbc, ld, he⟩ := body_bind_legal lc he
+    dsimp only at hdom hdom1 hbc he
     obtain ⟨hsta, hxa, hna, hrOne'⟩ := v_litP (ps := List.nil) (Γ := .nil) hst8 (hst.vworld_mono hW (hx17.trans hx8)) ⟨List.nodup_nil, by simp⟩ l8 hone'
     obtain ⟨hstb, hxb, hnb, hdomB, -, -⟩ :=
       v_le_rawP hsta (hrOne'.lt hsta) (termLen_mono_of_vext hst5 hsta (((hx6.trans hx7).trans hx8).trans hxa) hy5) la hdom
-    obtain ⟨hstc, hxc, hnc, hdom1B⟩ : VState G Δ vc ∧ VExt vb vc ∧ vc.next = vb.next ∧
-        dom1.val < Leap.Refinement.Terms.termLen vc.en.t.scope := by
-      rw [Twin.Body.Kernel.native.Verifier.not.eq_body] at hdom1
-      obtain ⟨⟨cf, vm⟩, _, hcf, lm, hdom1⟩ := body_bind_legal lb hdom1
-      obtain ⟨hstm, hxm, hnm, hcfB, -⟩ := v_c_rawP hstb lb hcf
-      obtain ⟨hstc, hxc, hnc, hdom1B, -⟩ := v_arrow_rawP hstm (termLen_mono_of_vext hstb hstm hxm hdomB) hcfB lm hdom1
-      exact ⟨hstc, hxm.trans hxc, hnc.trans hnm, hdom1B⟩
+    obtain ⟨hstc, hxc, hnc, hdom1B, -⟩ := v_not_rawP hstb hdomB lb hdom1
     obtain ⟨hstd, hxd, hnd, hbodyB⟩ : VState G Δ vd ∧ VExt vc vd ∧ vd.next = vc.next ∧
         body.val < Leap.Refinement.Terms.termLen vd.en.t.scope := by
       rcases r with ⟨rgo, rent, rdiv⟩
@@ -3945,6 +3956,7 @@ resume_proof verifier_fuel_entry_schemas_soundP_parts := by
   have hm1_15 : px1.val < v15.next.val := Nat.lt_of_lt_of_le hm1_14 hx15.nextLe
   have hm2_15 : py1.val < v15.next.val := Nat.lt_of_lt_of_le hm2_14 hx15.nextLe
   have hrN15 := hrN10.mono (hx11.trans hx11_15)
+  dsimp only at harr1
   obtain ⟨hst16, hx16, hn16, hrTy1⟩ := v_arrowP hst15 hrP1
     (hrN15.wkClosed _ mnd2 fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption) l15 harr1
   have hx1_16 := hx1_11.trans (hx11_15.trans hx16)
@@ -4004,6 +4016,7 @@ finish_proof verifier_fuel_entry_schemas_soundP_parts := by
   have hk1_22 : px2.val < v22.next.val := Nat.lt_of_lt_of_le hk1_20 (hx21.trans hx22).nextLe
   have hk2_22 : py2.val < v22.next.val := Nat.lt_of_lt_of_le hk2_20 (hx21.trans hx22).nextLe
   have hrN22 := hrN16.mono (hx17.trans hx17_22)
+  dsimp only at harr2
   obtain ⟨hst23, hx23, hn23, hrTy2⟩ := v_arrowP hst22 hrNP
     (hrN22.wkClosed _ knd2 fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption) l22 harr2
   have hx1_23 := hx1_17.trans (hx17_22.trans hx23)
@@ -4386,6 +4399,7 @@ resume_proof verifier_fuel_step_schemas_soundP_parts := by
   have hrY1_13 := hrY1.mono (hx12.trans hx13)
   have hrN13 : VRead L v13 S_drop g K₀ ([py1, phy1, pf1, px1, ph1]) (Fh.stepTele P) nat P.N :=
     (hrN.mono (((hx2.trans (hx29.trans hx10)).trans hx11).trans (hx12.trans hx13))).wkClosed (ps := [py1, phy1, pf1, px1, ph1]) (Fh.stepTele P) hrY1_13.1 hrY1_13.2.1
+  dsimp only at harr1
   obtain ⟨hst14, hx14, hn14, hrTy1⟩ := v_arrowP hst13 hrP1 hrN13 l13 harr1
   have hx11_14 := (hx12.trans hx13).trans hx14
   have hx1_14 := hx1_11.trans hx11_14
@@ -5244,6 +5258,7 @@ resume_proof verifier_mod_branch_schemas_soundP_parts := by
   have hl1_5 : px.val < v5.next.val := Nat.lt_of_lt_of_le hl1_3 hx35.nextLe
   have hl2_5 : py.val < v5.next.val := Nat.lt_of_lt_of_le hl2 hx35.nextLe
   have hrN5 := hrN.mono ((hx2.trans hx3).trans hx35)
+  dsimp only at harr1 hty1
   obtain ⟨hst6, hx6, hn6, hrTy⟩ := v_arrowP hst5 hrP
     (hrN5.wkClosed _ hnd2 fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption) l5 harr1
   have hx16 := (hx13.trans hx35).trans hx6

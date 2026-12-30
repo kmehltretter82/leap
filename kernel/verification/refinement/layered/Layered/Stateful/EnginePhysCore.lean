@@ -32,6 +32,8 @@ instance : KeepsPhys nbe.Engine.infer.closure_1 :=
   ⟨fun t c => c.2.2.1.val < termLen t.scope ∧ KeepsPhys.keeps t c.2.2.2⟩
 instance : KeepsPhys nbe.Engine.infer.closure_2 :=
   ⟨fun t c => c.2.2.1.val < termLen t.scope ∧ KeepsPhys.keeps t c.2.2.2⟩
+instance : KeepsPhys nbe.Engine.check_let_tail.closure :=
+  ⟨fun t c => c.1.a.val < termLen t.scope ∧ c.2.2.val < termLen t.scope⟩
 instance : KeepsPhys nbe.Engine.infer_compound.closure_2 :=
   ⟨fun t c => c.2.2.val < termLen t.scope⟩
 instance : KeepsPhys nbe.Engine.checked_type.closure.closure_1 :=
@@ -167,6 +169,17 @@ run_cmd do
   let names ← liftCoreM Layered.Check.EvaluatorFrame.evaluatorComponents
   liftTermElabM do
     EvaluatorFrame.declareFrames `CorePhysFrames names corePhysFrameType EvaluatorFrame.contextualAdm
+
+/-- The evaluator may read a domain from the extra arena only on a binder branch.
+The branch test supplies the kind when the returned handles are used. -/
+theorem Kernel.nbe.View.binder.phys_kept (t : term.Terms) (vw : nbe.View)
+    (p : scope_backend.PackedNode) (out : U32 × U32)
+    (read : nbe.View.binder vw p = .ok out) (ht : TermsPhysOK t)
+    (hv : KeepsPhys.keeps t vw) (hp : KeepsPhys.keeps t p) :
+    (p.kind = .Lam → out.1.val < termLen t.scope ∧ out.2.val < termLen t.scope) ∧
+    (p.kind = .Pi → out.1.val < termLen t.scope ∧ out.2.val < termLen t.scope) :=
+  ⟨fun hk => view_binder_bounds ht hv hp.1 (.inl hk) read,
+   fun hk => view_binder_bounds ht hv hp.1 (.inr hk) read⟩
 
 /-- The phys frame of a call inside the evaluator block: the component's frame from `frames`, or a
 helper's proved frame. -/
@@ -720,6 +733,18 @@ def corePhysResume (parts : Model.ProofParts.ProofParts) : TacticM Unit := do
     | .close callbacks step => closePhysCore parts callbacks step
     | .leaf alt => closePhysLeaf parts alt
 
+local instance physPackedKindDecidableEq : DecidableEq scope_backend.PackedKind := fun a b => by
+  cases a <;> cases b <;> first
+  | exact isTrue rfl
+  | exact isFalse (fun h => by cases h)
+
+theorem phys_packed_kind_ne (a b : scope_backend.PackedKind) :
+    core.cmp.PartialEq.ne.trait_default scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind
+      a b = .ok (decide (a ≠ b)) := by
+  cases a <;> cases b <;>
+    simp [core.cmp.PartialEq.ne.trait_default, core.cmp.PartialEq.ne.default,
+      scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq, scope_backend.PackedKind.read_discriminant]
+
 /-- The next part of `C.phys_step`: the first part unfolds the body and starts the walk, a later
 one continues the first goal the previous part left pending. -/
 elab "phys_core_part " n:ident : command => liftTermElabM do
@@ -741,10 +766,13 @@ elab "phys_core_part " n:ident : command => liftTermElabM do
          name_phys_call $call
          rw [$eqBody:term] at $call:ident
          core_opaque dsimp only [$body:term] at $call:ident
-         try simp only [scope_backend.PackedNode.binary, scope_backend.PackedNode.unary,
-           scope_backend.PackedNode.impl.kind, core.option.Option.as_mut, core.option.Option.as_ref,
+         try simp only [scope_backend.PackedNode.binary, scope_backend.PackedNode.unary, scope_backend.PackedNode.extra_index,
+           scope_backend.PackedNode.binder_body, scope_backend.PackedNode.impl.kind, core.option.Option.as_mut, core.option.Option.as_ref,
            core.option.Option.take] at $call:ident
          core_opaque expose_tuple_aliases)))
+      if component == `Proof.Core.check_let_tail then
+        evalTactic (← `(tactic| let _ : DecidableEq scope_backend.PackedKind := physPackedKindDecidableEq))
+        evalTactic (← `(tactic| simp only [phys_packed_kind_ne, bind_ok, decide_eq_true_eq, ne_eq, ite_not] at $call:ident))
       let frames ← withMainContext do return (← getLocalDeclFromUserName `frames).toExpr
       withCorePhysUnfold (runCorePhys parts call frames 500))
     corePhysResume

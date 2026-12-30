@@ -168,28 +168,7 @@ theorem view_names_extra_cell {c : NamesFrameContext} {v : nbe.View} {e : U32}
     (h : nbe.View.impl.extra v e = .ok a) (hv : ViewNamesIn c v) (ht : TermsPhysOK c.t) :
     arenaCell c.t.scope.extra e.val = some a := by
   obtain ⟨hvt, _, _, hpre, _⟩ := hv
-  unfold nbe.View.impl.extra at h
-  simp only [lift, bind_ok] at h
-  obtain ⟨o, ho, h⟩ := bind_eq_ok h
-  unfold core.slice.Slice.get core.slice.index.SliceIndexUsizeSlice at ho
-  dsimp only at ho
-  unfold core.slice.index.Usize.get at ho
-  have ho' := (Result.ok_injective ho).symm
-  cases o with
-  | none =>
-    rw [hvt] at h
-    unfold scope_backend.Storage.extra_pair at h
-    simp only [lift, bind_ok] at h
-    have := ht.store.terms.store.extra.arenaCell_of_extra_uncached h
-    rwa [cast_usize_val] at this
-  | some q =>
-    cases Result.ok_injective h
-    rw [Slice.getElem?_Usize_eq, cast_usize_val] at ho'
-    rw [arenaCell_eq_vals ht.store.terms.store.extra]
-    obtain ⟨rest, hrest⟩ := hpre
-    rw [← hrest, List.getElem?_append_left]
-    · exact ho'.symm
-    · exact (List.getElem?_eq_some_iff.mp ho'.symm).1
+  exact view_extra_cell h hvt hpre ht
 
 /-- Slot metadata may change independently of the stored value. -/
 theorem SlotNamesIn.update {v : alloc.vec.Vec nbe.Slot} {N : Nat} {i : Usize}

@@ -23,23 +23,23 @@ variable (cat : Catalogue Hd Pl) (primary : List Hd) (privAt : Nat → Hd)
 
 inductive TestedCtors : List (Tree Hd) → State Hd Pl → Prop where
   | head {c cs σ} : Tested cat primary privAt np lsB test r 0 c σ → TestedCtors (c :: cs) σ
-  | tail {c cs σ out τ} : Body cat primary privAt np lsB 0 c σ out τ →
+  | tail {c cs σ out τ} : Body Tree.Occurs cat primary privAt np lsB 0 c σ out τ →
       TestedCtors cs τ → TestedCtors (c :: cs) σ
 
 inductive TestedQueue : List (Entry Hd Pl) → List (List (Tree Hd)) → Prop where
   | head {reg cs q} : TestedCtors cat primary privAt np lsB test r cs (reg, q) →
       TestedQueue reg (cs :: q)
-  | tail {reg cs q outs reg' q'} : Ctors cat primary privAt np lsB cs (reg, q) outs (reg', q') →
+  | tail {reg cs q outs reg' q'} : Ctors Tree.Occurs cat primary privAt np lsB cs (reg, q) outs (reg', q') →
       TestedQueue reg' q' → TestedQueue reg (cs :: q)
 end
 
 theorem Ctors.replay {cs outs σ τ} {υ : State Hd Pl}
-    (h : Ctors cat primary privAt np lsB cs σ outs τ)
+    (h : Ctors Tree.Occurs cat primary privAt np lsB cs σ outs τ)
     (self : ∀ hd ci, cat hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
     (later : τ.1 <+: υ.1)
     (stable : ∀ t r, TestedCtors cat primary privAt np lsB t r cs σ →
       r <+: τ.1 → Miss cat primary privAt υ.1 t) :
-    Ctors cat primary privAt np lsB cs υ outs υ := by
+    Ctors Tree.Occurs cat primary privAt np lsB cs υ outs υ := by
   induction h with
   | nil => exact .nil
   | cons hb hc ih =>
@@ -47,12 +47,12 @@ theorem Ctors.replay {cs outs σ τ} {υ : State Hd Pl}
     exact .cons (hb.replay self (le.trans later) (fun _ _ h lt => stable _ _ (.head h) (lt.trans le)))
       (ih later (fun _ _ h => stable _ _ (.tail hb h)))
 
-theorem Queue.replay {reg q outs regF reg'} (h : Queue cat primary privAt np lsB reg q outs regF)
+theorem Queue.replay {reg q outs regF reg'} (h : Queue Tree.Occurs cat primary privAt np lsB reg q outs regF)
     (self : ∀ hd ci, cat hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
     (later : regF <+: reg')
     (stable : ∀ t r, TestedQueue cat primary privAt np lsB t r reg q →
       r <+: regF → Miss cat primary privAt reg' t) :
-    Queue cat primary privAt np lsB reg' (q ++ (regF.drop reg.length).map Entry.bodies) outs reg' := by
+    Queue Tree.Occurs cat primary privAt np lsB reg' (q ++ (regF.drop reg.length).map Entry.bodies) outs reg' := by
   induction h with
   | done =>
     simp only [List.drop_length, List.map_nil, List.nil_append]

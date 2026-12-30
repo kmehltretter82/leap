@@ -47,7 +47,7 @@ theorem fix_functional_row {t : term.Terms} {ev : env.Environment} {rows : U32 �
     (call : native.fix_functional t ev unary over = Result.ok (some (domain, f))) :
     ∃ d v hints body head args sl, rows unary = some d ∧ d.kind = .Definition v hints ∧
       ((over = false ∧ domain = none ∧ body = v) ∨
-       (over = true ∧ ∃ dom, domain = some dom ∧ termCell t.scope v.val = some (.Lam dom body))) ∧
+       (over = true ∧ ∃ dom nm info, domain = some dom ∧ termCell t.scope v.val = some (.Lam dom body nm info))) ∧
       term.Terms.spine t body = Result.ok (head, args) ∧
       small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref args = Result.ok sl ∧
       sl.val.length = 4 ∧ sl.val[3]? = some f := by
@@ -64,7 +64,7 @@ theorem fix_functional_row {t : term.Terms} {ev : env.Environment} {rows : U32 �
     obtain ⟨route, routed, call⟩ := bind_eq_ok call
     have routed' : (∃ dp body, route = Sum.inl (dp, body) ∧
           ((over = false ∧ dp = none ∧ body = v) ∨
-           (over = true ∧ ∃ dom, dp = some dom ∧ termCell t.scope v.val = some (.Lam dom body)))) ∨
+           (over = true ∧ ∃ dom nm info, dp = some dom ∧ termCell t.scope v.val = some (.Lam dom body nm info)))) ∨
         route = Sum.inr none := by
       cases over with
       | false =>
@@ -74,7 +74,7 @@ theorem fix_functional_row {t : term.Terms} {ev : env.Environment} {rows : U32 �
         simp only [↓reduceIte, term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at routed
         obtain ⟨node, read, routed⟩ := bind_eq_ok routed
         cases node <;> dsimp only at routed <;> cases Result.ok_injective routed <;> try exact .inr rfl
-        exact .inl ⟨_, _, rfl, .inr ⟨rfl, _, rfl, by simpa using view_node_spec hw.packed hw.extra read⟩⟩
+        exact .inl ⟨_, _, rfl, .inr ⟨rfl, _, _, _, rfl, view_node_spec hw.packed hw.extra read⟩⟩
     rcases routed' with ⟨dp, body, rfl, arm⟩ | rfl
     · obtain ⟨⟨head, args⟩, spine, call⟩ := bind_eq_ok call
       obtain ⟨sl, sliced, call⟩ := bind_eq_ok call
@@ -127,7 +127,7 @@ theorem fix_functional_terms {t : term.Terms} {ev : env.Environment} {ctx : synt
   obtain ⟨d,v,hints,body,head,args,sl,row,kind,arm,spine,sliced,four,last⟩ :=
     fix_functional_row hw envOK.table call
   obtain ⟨rv, val, _⟩ := envOK.valueClosed unary d v hints row kind
-  rcases arm with ⟨rfl,rfl,rfl⟩ | ⟨rfl, dom, rfl, lam⟩
+  rcases arm with ⟨rfl,rfl,rfl⟩ | ⟨rfl, dom, _, _, rfl, lam⟩
   · obtain ⟨left, right, rfl, selected⟩ := fourth_spine_argument hw val spine sliced four last
     exact ⟨d,_,hints,left,right,row,kind,selected,.inl ⟨rfl,rfl,val⟩⟩
   · obtain ⟨rd, rb, rfl, hd, hb⟩ := raw_inv lam val

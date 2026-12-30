@@ -372,7 +372,7 @@ resume_proof restore_ctor_term_parts := by
       exact ⟨_, _, restoreExprT_free_vars .., restoreExprT_free_vars .., rfl⟩
     have hrecN : M.recName (.privCtor a.val c.val) = none := rfl
     have htplA : M.template (.privCtor a.val c.val) =
-        some (auxTemplate syn.genP (syn.registry[a]).key ((ctorNames a)[c.val]'hcLen)) := by
+        some (auxTemplate syn.genP (syn.fullKeys a) ((ctorNames a)[c.val]'hcLen)) := by
       simp [M, restoreMaps, a.isLt, List.getElem?_eq_getElem hcLen]
     rw [hrecN, htplA]
     simp only [OpenTermH.vars, List.length_append, List.length_map, Nat.le_add_right, ↓reduceIte]
@@ -386,7 +386,7 @@ resume_proof restore_ctor_term_parts := by
     rw [htake, hdrop, hinst]; rfl
   have hcl_res : (g_hd.apps (OpenTermH.vars gc.fields)).ClosedAt 0 :=
     restoreExprT_closedAt syn.genP M.template M.recName
-      (restoreMaps_template_props P b syn bev ctorNames)
+      (restoreMaps_template_props P b syn bev hlay ctorNames)
       cv.treeSize (Nat.le_refl _) hrestEq hcvCl
   have htoT : GenTerm.toTerm? (g_hd.apps (OpenTermH.vars gc.fields)) =
       some ((gc.fields.map fun p => Term.free p.1).foldl Term.app t_hd) :=
@@ -785,7 +785,7 @@ theorem restore_result_indices (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (be
       hrestI hitPl hitAv hSmallWF (hExpMapFull.symm ▸ hEq_f_small) hitRd hIdxTySmall
   have hcl_i : (resIdx'[i.val]'(by omega)).ClosedAt 0 :=
     restoreExprT_closedAt syn.genP (restoreMaps b syn ctorNames).template
-      (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev ctorNames)
+      (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev hlay ctorNames)
       (OpenTerm.toGen it).treeSize (Nat.le_refl _) hrestI
       (openTerm_closedAt_mapHead SessionHead.toGen hitCl)
   have hSubRfEv : E₁[Γ] ⊢ (fun v => .var (r_f_ev v)) ⊣ ((E₁.get .here).block.params{rLs} ++ Δ_f_small) := by
@@ -1121,7 +1121,7 @@ resume_proof restore_minor_ih_parts := by
       (OpenTermH.bindRaw false ih.args
         (OpenTermH.apps (.free (syn.genSorts ih.target).motiveId)
           (ih.indices ++ [OpenTermH.apps (.free (gc.fields[ih.field]).1) (OpenTermH.vars ih.args)]))) = some ihRest := hihRest
-  rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev ctorNames) false] at hihRest'
+  rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev hlay ctorNames) false] at hihRest'
   simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hihRest'
   obtain ⟨args', hargs_rest, ihBody', hihBody', rfl⟩ := hihRest'
   rw [restoreExprT_apps_of_head syn.genP M.template M.recName (hd := .free (syn.genSorts ih.target).motiveId)
@@ -1625,7 +1625,7 @@ start_proof restore_minor_term_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn 
       (OpenTermH.apps (.free (syn.genSorts h.target).motiveId)
         (h.indices ++ [OpenTermH.apps (.free (gc.fields[h.field]).1) (OpenTermH.vars h.args)])))
   have hrest' : restoreExprT syn.genP M.template M.recName (OpenTermH.bindRaw false (gc.fields ++ hs) target) = some minRest := hrest
-  rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev ctorNames) false] at hrest'
+  rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev hlay ctorNames) false] at hrest'
   simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hrest'
   obtain ⟨fhs', hfhs', target', htarget', rfl⟩ := hrest'
   rw [list_mapM_append_iff] at hfhs'

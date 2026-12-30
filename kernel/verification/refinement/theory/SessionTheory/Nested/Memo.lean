@@ -45,18 +45,18 @@ inductive Tested :
   | fn {cb f a} {σ : State Hd Pl} : Miss cat primary privAt σ.1 (.app f a) →
       Tested cb f σ → Tested cb (.app f a) σ
   | arg {cb f a} {σ : State Hd Pl} {f' τ} : Miss cat primary privAt σ.1 (.app f a) →
-      Body cat primary privAt np lsB cb f σ f' τ → Tested cb a τ → Tested cb (.app f a) σ
+      Body Tree.Occurs cat primary privAt np lsB cb f σ f' τ → Tested cb a τ → Tested cb (.app f a) σ
   | piDom {cb n bi t b σ} : Tested cb t σ → Tested cb (.pi n bi t b) σ
-  | piBody {cb n bi t b σ t' τ} : Body cat primary privAt np lsB cb t σ t' τ →
+  | piBody {cb n bi t b σ t' τ} : Body Tree.Occurs cat primary privAt np lsB cb t σ t' τ →
       Tested (cb + 1) b τ → Tested cb (.pi n bi t b) σ
   | lamDom {cb n bi t b σ} : Tested cb t σ → Tested cb (.lam n bi t b) σ
-  | lamBody {cb n bi t b σ t' τ} : Body cat primary privAt np lsB cb t σ t' τ →
+  | lamBody {cb n bi t b σ t' τ} : Body Tree.Occurs cat primary privAt np lsB cb t σ t' τ →
       Tested (cb + 1) b τ → Tested cb (.lam n bi t b) σ
   | letType {cb n nd t v b σ} : Tested cb t σ → Tested cb (.letE n nd t v b) σ
-  | letValue {cb n nd t v b σ t' τ} : Body cat primary privAt np lsB cb t σ t' τ →
+  | letValue {cb n nd t v b σ t' τ} : Body Tree.Occurs cat primary privAt np lsB cb t σ t' τ →
       Tested cb v τ → Tested cb (.letE n nd t v b) σ
-  | letBody {cb n nd t v b σ t' τ v' υ} : Body cat primary privAt np lsB cb t σ t' τ →
-      Body cat primary privAt np lsB cb v τ v' υ → Tested (cb + 1) b υ → Tested cb (.letE n nd t v b) σ
+  | letBody {cb n nd t v b σ t' τ v' υ} : Body Tree.Occurs cat primary privAt np lsB cb t σ t' τ →
+      Body Tree.Occurs cat primary privAt np lsB cb v τ v' υ → Tested (cb + 1) b υ → Tested cb (.letE n nd t v b) σ
   | proj {cb n i x σ} : Tested cb x σ → Tested cb (.proj n i x) σ
   | mdata {cb md x σ} : Tested cb x σ → Tested cb (.mdata md x) σ
 end

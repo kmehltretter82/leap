@@ -174,11 +174,6 @@ theorem write_payload_names {writer final : Writer} {encoder output : Encoder}
       simp [reads, readVec, readCount, Bind.bind, StateT.bind, List.append_assoc,
         prefixBytes, wordRead, restRead, enough, guard]
 
-private theorem flag_output {before after : Writer} {b : Bool} (call : before.flag b = Result.ok after) :
-    FieldOutput before after readFlag b := by
-  refine ⟨[if b then 1 else 0], writer_flag_bytes call, ?_⟩
-  cases b <;> intro suffix <;> rfl
-
 private theorem name_output {before after : Writer} {input output : Encoder}
     {keys : Slice U32} {declarations : Bool}
     (call : parse.artifact.decls.write_names before keys input declarations = Result.ok (.Ok (), after, output)) :

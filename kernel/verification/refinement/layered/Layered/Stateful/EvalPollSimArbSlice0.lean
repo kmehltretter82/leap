@@ -107,6 +107,11 @@ split_l014_teuc Engine.infer_compound 12
 split_l014_teuc Engine.infer_compound 12
 split_l014_teuc Engine.infer_compound 12
 derive_l014_teuc Engine.infer_compound
+derive_l014_teuc Engine.check_have_body
+derive_l014_teuc Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once
+derive_l014_teuc Engine.check_let_tail
+derive_l014_teuc Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once
+derive_l014_teuc Engine.check_let_value
 derive_l014_teuc Engine.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once
 derive_l014_teuc Engine.source_sort_level
 derive_l014_teuc Engine.sort_level

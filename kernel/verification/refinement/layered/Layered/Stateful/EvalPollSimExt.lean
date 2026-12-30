@@ -426,6 +426,19 @@ theorem constant_src {en : nbe.Engine} {n : U32} {levels : nbe.List}
     nbe.Engine.constant en n levels = Result.ok r :=
   nbe.Engine.constant_src hwf.declsFlat hq h
 
+theorem head_value_src {en : nbe.Engine} {head : nbe.Head}
+    {own : Option InputId} {q rest : Cursor pureSignature} {r : nbe.V × nbe.Engine}
+    (hwf : EvalTransferWF en)
+    (hq : AllReplies (LegalReply pureClosures own) q)
+    (h : (Leap.Host.Twin.Body.Kernel.nbe.Engine.head_value en head).eval
+      (Leap.Host.Twin.Body.Kernel.nbe.Engine.head_value en head).entry q = Result.ok (r, rest)) :
+    nbe.Engine.head_value en head = Result.ok r := by
+  rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.head_value.eq_body] at h
+  unfold nbe.Engine.head_value
+  cases head
+  case Const => exact nbe.Engine.constant_src hwf.declsFlat hq h
+  all_goals exact (body_lift_ok h).1
+
 theorem decl_src {en : nbe.Engine} {n : U32} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : core.result.Result env.Decl nbe.Fail × nbe.Engine}
     (hwf : EvalTransferWF en)

@@ -25,6 +25,28 @@ inductive Unannotates (unary binary : List (Option U32)) : RawTerm → RawTerm �
   | binary {n : U32} {us : List U32} {x y r' : RawTerm} : some n ∈ binary →
       Unannotates unary binary x r' → Unannotates unary binary (.app (.app (.const n us) x) y) r'
 
+/-- The selected domain is reached by following the actual application cells.
+The raw term alone does not determine the selected handle's binder labels. -/
+inductive UnannotatesAt (nodes : Nat → Option expr_ast.Node) (unary binary : List (Option U32)) :
+    U32 → U32 → RawTerm → RawTerm → Prop where
+  | done {e r} : (∀ n us a, r = RawTerm.app (.const n us) a → some n ∉ unary) →
+      (∀ n us x y, r = RawTerm.app (.app (.const n us) x) y → some n ∉ binary) →
+      UnannotatesAt nodes unary binary e e r r
+  | unary {e : U32} {f arg out n us a r} : nodes e.val = some (.App f arg) → some n ∈ unary →
+      UnannotatesAt nodes unary binary arg out a r →
+      UnannotatesAt nodes unary binary e out (.app (.const n us) a) r
+  | binary {e f : U32} {arg fn x out n us a b r} : nodes e.val = some (.App f arg) →
+      nodes f.val = some (.App fn x) → some n ∈ binary →
+      UnannotatesAt nodes unary binary x out a r →
+      UnannotatesAt nodes unary binary e out (.app (.app (.const n us) a) b) r
+
+theorem UnannotatesAt.erase {nodes unary binary e out a b}
+    (h : UnannotatesAt nodes unary binary e out a b) : Unannotates unary binary a b := by
+  induction h with
+  | done hu hb => exact .done hu hb
+  | unary _ hm _ ih => exact .unary hm ih
+  | binary _ _ hm _ ih => exact .binary hm ih
+
 theorem contains_option_u32 {s : Slice (Option U32)} {x : Option U32}
     (h : core.slice.Slice.contains
       (core.option.Option.Insts.CoreCmpPartialEqOption core.cmp.PartialEqU32) s x = Result.ok true) :
@@ -103,12 +125,12 @@ theorem unannotated_loop_ok :
         gadgets e1 = Result.ok r →
       TermStoreWF t.scope → ∀ raw, RawTermDenotes (termCell t.scope) e1 raw →
         ∃ raw', RawTermDenotes (termCell t.scope) r raw' ∧
-          Unannotates gadgets.unary.val gadgets.binary.val raw raw' := by
+          UnannotatesAt (termCell t.scope) gadgets.unary.val gadgets.binary.val e1 r raw raw' := by
   partial_induct inductive.unannotated_loop
   intro loop ih t e c s v v1 v2 t1 t2 v3 i b k cf o b1 nativeMode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4
     v4 threshold region fps keys closures spineSearch retry o1 b4 fl g ty gadgets e1 r h hw raw hr
-  have hstop : e1 = r → Unannotates gadgets.unary.val gadgets.binary.val raw raw → ∃ raw', RawTermDenotes (termCell t.scope) r raw' ∧
-      Unannotates gadgets.unary.val gadgets.binary.val raw raw' := fun h hu => ⟨raw, h ▸ hr, hu⟩
+  have hstop : e1 = r → UnannotatesAt (termCell t.scope) gadgets.unary.val gadgets.binary.val e1 e1 raw raw → ∃ raw', RawTermDenotes (termCell t.scope) r raw' ∧
+      UnannotatesAt (termCell t.scope) gadgets.unary.val gadgets.binary.val e1 r raw raw' := fun h hu => ⟨raw, h ▸ hr, h ▸ hu⟩
   simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
   peel h as ⟨nv, hview⟩
   obtain ⟨n, hc⟩ := rawTermDenotes_cell hr
@@ -117,7 +139,7 @@ theorem unannotated_loop_ok :
   cases nv <;> try (
     simp only [bind_ok] at h
     apply hstop (Result.ok_injective h)
-    apply Unannotates.done
+    apply UnannotatesAt.done
     · intro n us a he; obtain ⟨_, _, hbad⟩ := shape.1 _ _ he; cases hbad
     · intro n us x y he; obtain ⟨_, _, hbad⟩ := shape.1 _ _ he; cases hbad)
   case App f arg =>
@@ -131,7 +153,7 @@ theorem unannotated_loop_ok :
     cases vf <;> try (
       simp only [bind_ok] at h
       apply hstop (Result.ok_injective h)
-      apply Unannotates.done
+      apply UnannotatesAt.done
       · intro n us a he; obtain ⟨_, hbad⟩ := shape.2 _ _ (RawTerm.app.inj he).1; cases hbad
       · intro n us x y he; obtain ⟨_, _, hbad⟩ := shape.1 _ _ (RawTerm.app.inj he).1; cases hbad)
     case Const owner empty =>
@@ -153,7 +175,7 @@ theorem unannotated_loop_ok :
         simp only [↓reduceIte, bind_ok] at h
         unwind h
         obtain ⟨raw', hr', hu⟩ := ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h hw _ ha
-        exact ⟨raw', hr', .unary hmem hu⟩
+        exact ⟨raw', hr', .unary hc hmem hu⟩
     case App g1 arg1 =>
       subst nf
       obtain ⟨rg, rb, rfl, hg, hb⟩ := raw_inv hcf hf
@@ -165,7 +187,7 @@ theorem unannotated_loop_ok :
       cases vg <;> try (
         simp only [bind_ok] at h
         apply hstop (Result.ok_injective h)
-        apply Unannotates.done
+        apply UnannotatesAt.done
         · intro n us a he; cases he
         · intro n us x y he; obtain ⟨_, hbad⟩ := shape.2 _ _ (RawTerm.app.inj (RawTerm.app.inj he).1).1; cases hbad)
       case Const owner empty =>
@@ -187,17 +209,17 @@ theorem unannotated_loop_ok :
           simp only [↓reduceIte, bind_ok] at h
           unwind h
           obtain ⟨raw', hr', hu⟩ := ih _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h hw _ hb
-          exact ⟨raw', hr', .binary hmem hu⟩
+          exact ⟨raw', hr', .binary hc hcf hmem hu⟩
 
 /-- `inductive::unannotated` (`inductive.rs:403-425`): the result strips gadget annotations off the
 domain, and only the checker's gadget cache changes. -/
-theorem unannotated_ok {ck ck' : check.Checker} {ty e : U32} (hw : TermStoreWF ck.en.t.scope)
+theorem unannotated_path {ck ck' : check.Checker} {ty e : U32} (hw : TermStoreWF ck.en.t.scope)
     (h : inductive.unannotated ck ty = Result.ok (e, ck')) :
     ∃ g : inductive.Gadgets, ck' = { ck with gadgets := some g } ∧ (∀ g0, ck.gadgets = some g0 → g = g0) ∧
       (ck.gadgets = none → inductive.Gadgets.find ck.en.t ck.en.env ck.en.context = Result.ok g) ∧
       ∀ raw, RawTermDenotes (termCell ck.en.t.scope) ty raw →
         ∃ raw', RawTermDenotes (termCell ck.en.t.scope) e raw' ∧
-          Unannotates g.unary.val g.binary.val raw raw' := by
+          UnannotatesAt (termCell ck.en.t.scope) g.unary.val g.binary.val ty e raw raw' := by
   unfold inductive.unannotated at h
   obtain ⟨⟨g, gadgets⟩, hg, h⟩ := bind_eq_ok h
   have hgg : gadgets = g ∧ (∀ g0, ck.gadgets = some g0 → g = g0) ∧
@@ -219,6 +241,18 @@ theorem unannotated_ok {ck ck' : check.Checker} {ty e : U32} (hw : TermStoreWF c
     unannotated_loop_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hr hw raw hraw⟩
 
 
+theorem unannotated_ok {ck ck' : check.Checker} {ty e : U32} (hw : TermStoreWF ck.en.t.scope)
+    (h : inductive.unannotated ck ty = Result.ok (e, ck')) :
+    ∃ g : inductive.Gadgets, ck' = { ck with gadgets := some g } ∧ (∀ g0, ck.gadgets = some g0 → g = g0) ∧
+      (ck.gadgets = none → inductive.Gadgets.find ck.en.t ck.en.env ck.en.context = Result.ok g) ∧
+      ∀ raw, RawTermDenotes (termCell ck.en.t.scope) ty raw →
+        ∃ raw', RawTermDenotes (termCell ck.en.t.scope) e raw' ∧
+          Unannotates g.unary.val g.binary.val raw raw' := by
+  obtain ⟨g, eq, hs, hn, path⟩ := unannotated_path hw h
+  refine ⟨g, eq, hs, hn, fun raw hr => ?_⟩
+  obtain ⟨r, read, steps⟩ := path raw hr
+  exact ⟨r, read, steps.erase⟩
+
 private theorem gadget_view_grow {a b : scope_backend.Storage} {e : U32} {view : scope_backend.NodeView}
     (hwa : TermStoreWF a) (hwb : TermStoreWF b)
     (grow : TermArenasExtend a b) (read : scope_backend.Storage.view_node a e = .ok view) :
@@ -231,13 +265,35 @@ private theorem gadget_view_grow {a b : scope_backend.Storage} {e : U32} {view :
   simp only [scope_backend.Storage.view_packed.eq_def, scope_backend.PackedNode.decode_view.eq_def] at read ⊢
   cases kind : pn.kind <;> rw [kind] at read <;> try exact read
   all_goals
-    simp only [scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once,
+    simp only [scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call,
       lift, bind_ok] at read ⊢
     obtain ⟨data, extra, read⟩ := Leap.Refinement.Fixpoint.bind_eq_ok read
     have extra' : scope_backend.Storage.extra_uncached b (UScalar.cast .Usize pn.b) = .ok data :=
       hwb.extra.extra_uncached_of_arenaCell (grow.extra _ _ (hwa.extra.arenaCell_of_extra_uncached extra))
     rw [extra', bind_ok]
-    exact read
+    try exact read
+  obtain ⟨v, hv, read⟩ := bind_eq_ok read
+  obtain ⟨body, hb, read⟩ := bind_eq_ok read
+  obtain ⟨names, hn, read⟩ := bind_eq_ok read
+  have hn' : scope_backend.Storage.extra_uncached b (UScalar.cast .Usize (pn.b.wrapping_add 1#u32)) = .ok names :=
+    hwb.extra.extra_uncached_of_arenaCell (grow.extra _ _ (hwa.extra.arenaCell_of_extra_uncached hn))
+  rwa [hv, bind_ok, hb, bind_ok, hn', bind_ok]
+
+private theorem gadget_last_grow {a b : scope_backend.Storage} (body : Sum U32 (Option U32))
+    {f : scope_backend.NodeView → Result (Option U32)} {o : Option U32}
+    (hwa : TermStoreWF a) (hwb : TermStoreWF b) (grow : TermArenasExtend a b)
+    (read : (match body with
+      | .inl e => Std.bind (scope_backend.Storage.view_node a e) f
+      | .inr out => .ok out) = .ok o) :
+    (match body with
+      | .inl e => Std.bind (scope_backend.Storage.view_node b e) f
+      | .inr out => .ok out) = .ok o := by
+  cases body with
+  | inr => exact read
+  | inl =>
+    dsimp only at read ⊢
+    obtain ⟨last, hlast, read⟩ := bind_eq_ok read
+    rwa [gadget_view_grow hwa hwb grow hlast, bind_ok]
 
 private theorem gadget_call_grow {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {text : Str} {binary : Bool} {o : Option U32}
@@ -289,17 +345,12 @@ private theorem gadget_call_grow {t t' : term.Terms} {ev : env.Environment} {ctx
   cases matchesParam <;> simp only [Bool.false_eq_true, ↓reduceIte] at read ⊢
   · exact read
   cases binary <;> simp only [Bool.false_eq_true, ↓reduceIte, bind_ok] at read ⊢
-  · obtain ⟨last, hlast, read⟩ := Leap.Refinement.Fixpoint.bind_eq_ok read
-    rw [gadget_view_grow hwa hwb nodes hlast, bind_ok]
-    exact read
+  · obtain ⟨last, hlast, read⟩ := bind_eq_ok read
+    rwa [gadget_view_grow hwa hwb nodes hlast, bind_ok]
   · obtain ⟨body, hb, read⟩ := Leap.Refinement.Fixpoint.bind_eq_ok read
     obtain ⟨middle, hmid, hb⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hb
     rw [gadget_view_grow hwa hwb nodes hmid, bind_ok, hb, bind_ok]
-    cases body <;> try exact read
-    dsimp only at read ⊢
-    obtain ⟨last, hlast, read⟩ := Leap.Refinement.Fixpoint.bind_eq_ok read
-    rw [gadget_view_grow hwa hwb nodes hlast, bind_ok]
-    exact read
+    exact gadget_last_grow body hwa hwb nodes read
 
 theorem gadgets_find_grow {t t' : term.Terms} {ev : env.Environment} {ctx : synthetic.Context}
     {g : inductive.Gadgets} (hwa : TermStoreWF t.scope) (hwb : TermStoreWF t'.scope)
@@ -356,12 +407,12 @@ theorem GadgetsStep.of_call {c d : check.Checker} {g : inductive.Gadgets}
 definition with one universe parameter `p` whose value is `fun (α : Sort p) => α` or, for a binary
 gadget, `fun (α : Sort p) _ => α`. -/
 def GadgetOK (t : term.Terms) (rows : U32 → Option env.Decl) (binary : Bool) (n : U32) : Prop :=
-  ∃ (d : env.Decl) (value : U32) (hints : env.Hints) (sort body l p : U32),
+  ∃ (d : env.Decl) (value : U32) (hints : env.Hints) (sort body l p nm : U32) (info : U8),
     rows n = some d ∧ d.kind = .Definition value hints ∧ d.unsafe_ = false ∧ d.«partial» = false ∧
-    d.params.val = [p] ∧ termCell t.scope value.val = some (.Lam sort body) ∧
+    d.params.val = [p] ∧ termCell t.scope value.val = some (.Lam sort body nm info) ∧
     termCell t.scope sort.val = some (.«Sort» l) ∧ arenaCell t.u.levels l.val = some (.Param p) ∧
     (binary = false → termCell t.scope body.val = some (.Bound 0#u32)) ∧
-    (binary = true → ∃ a b, termCell t.scope body.val = some (.Lam a b) ∧
+    (binary = true → ∃ a b nm₂ info₂, termCell t.scope body.val = some (.Lam a b nm₂ info₂) ∧
       termCell t.scope b.val = some (.Bound 1#u32))
 
 /-- The gadgets of `Gadgets::find` all have Lean's canonical definitions. -/
@@ -372,9 +423,10 @@ theorem GadgetOK.mono {t t' : term.Terms} {rows rows' : U32 → Option env.Decl}
     (h : GadgetOK t rows binary n) (hn : TermArenasExtend t.scope t'.scope)
     (hl : ArenaExtends t.u.levels t'.u.levels) (hsub : ∀ m d, rows m = some d → rows' m = some d) :
     GadgetOK t' rows' binary n := by
-  obtain ⟨d, value, hints, sort, body, l, p, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
-  exact ⟨d, value, hints, sort, body, l, p, hsub _ _ h1, h2, h3, h4, h5, hn.cells _ _ h6, hn.cells _ _ h7, hl _ _ h8,
-    fun hb => hn.cells _ _ (h9 hb), fun hb => (h10 hb).imp fun _ ⟨b, hb1, hb2⟩ => ⟨b, hn.cells _ _ hb1, hn.cells _ _ hb2⟩⟩
+  obtain ⟨d, value, hints, sort, body, l, p, nm, info, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  exact ⟨d, value, hints, sort, body, l, p, nm, info, hsub _ _ h1, h2, h3, h4, h5, hn.cells _ _ h6, hn.cells _ _ h7, hl _ _ h8,
+    fun hb => hn.cells _ _ (h9 hb), fun hb => (h10 hb).imp fun _ ⟨b, nm₂, info₂, hb1, hb2⟩ =>
+      ⟨b, nm₂, info₂, hn.cells _ _ hb1, hn.cells _ _ hb2⟩⟩
 
 /-- One lookup of `Gadgets::find` (`inductive.rs:363-391`): a found gadget has its canonical definition. -/
 theorem gadget_find_call_ok {e : env.Environment} {ctx : synthetic.Context} {t : term.Terms}
@@ -421,7 +473,7 @@ theorem gadget_find_call_ok {e : env.Environment} {ctx : synthetic.Context} {t :
         obtain ⟨nv, hnv, h3⟩ := bind_eq_ok h2
         have hcv := view_node_spec hw.packed hw.extra hnv
         cases nv with
-        | Lam sort body =>
+        | Lam sort body nm info =>
           simp only at h3
           obtain ⟨ns, hns, h4⟩ := bind_eq_ok h3
           have hcs := view_node_scalar_cell hw.packed hns
@@ -475,18 +527,18 @@ theorem gadget_find_call_ok {e : env.Environment} {ctx : synthetic.Context} {t :
                 simp only [Bool.false_eq_true, ↓reduceIte] at hs1
                 have hs1e := (Result.ok_injective hs1).symm
                 obtain ⟨rfl, hb0⟩ := hfin body hs1e
-                exact ⟨d, value, hints, sort, body, l, p, hr, hk, hu, hp, hpv, hcv, hcs, hcl,
+                exact ⟨d, value, hints, sort, body, l, p, nm, info, hr, hk, hu, hp, hpv, hcv, hcs, hcl,
                   fun _ => by rw [hb0]; rfl, (fun h => by cases h)⟩
               | true =>
                 simp only [↓reduceIte] at hs1
                 obtain ⟨nb, hnb, hs2⟩ := bind_eq_ok hs1
                 have hcb := view_node_spec hw.packed hw.extra hnb
                 cases nb with
-                | Lam a1 b1 =>
+                | Lam a1 b1 nm₂ info₂ =>
                   have hs1e := (Result.ok_injective hs2).symm
                   obtain ⟨rfl, hb1⟩ := hfin b1 hs1e
-                  exact ⟨d, value, hints, sort, body, l, p, hr, hk, hu, hp, hpv, hcv, hcs, hcl,
-                    (fun h => by cases h), fun _ => ⟨a1, b1, hcb, by rw [hb1]; rfl⟩⟩
+                  exact ⟨d, value, hints, sort, body, l, p, nm, info, hr, hk, hu, hp, hpv, hcv, hcs, hcl,
+                    (fun h => by cases h), fun _ => ⟨a1, b1, nm₂, info₂, hcb, by rw [hb1]; rfl⟩⟩
                 | _ =>
                   have hs1e := (Result.ok_injective hs2).symm
                   subst hs1e

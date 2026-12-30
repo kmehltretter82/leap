@@ -4,18 +4,24 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L020_1
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_1
+public import LeapRefinement.Host.Twin.Reads.L001_2
+public import LeapRefinement.Host.Twin.Reads.L001_7
 public import LeapRefinement.Host.Twin.Reads.L002_2
+public import LeapRefinement.Host.Twin.Reads.L002_3
+public import LeapRefinement.Host.Twin.Reads.L003_1
+public import LeapRefinement.Host.Twin.Reads.L003_2
 public import LeapRefinement.Host.Twin.Reads.L003_3
-public import LeapRefinement.Host.Twin.Reads.L004_5
-public import LeapRefinement.Host.Twin.Reads.L005_3
-public import LeapRefinement.Host.Twin.Reads.L006_6
-public import LeapRefinement.Host.Twin.Reads.L007_3
-public import LeapRefinement.Host.Twin.Reads.L012_0
-public import LeapRefinement.Host.Twin.Reads.L014_0
-public import LeapRefinement.Host.Twin.Reads.L015_0
-public import LeapRefinement.Host.Twin.Reads.L016_1
-public import LeapRefinement.Host.Twin.Reads.L017_1
-public import LeapRefinement.Host.Twin.Reads.L018_2
+public import LeapRefinement.Host.Twin.Reads.L004_1
+public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L006_3
+public import LeapRefinement.Host.Twin.Reads.L007_4
+public import LeapRefinement.Host.Twin.Reads.L008_2
+public import LeapRefinement.Host.Twin.Reads.L008_3
+public import LeapRefinement.Host.Twin.Reads.L011_0
+public import LeapRefinement.Host.Twin.Reads.L011_1
+public import LeapRefinement.Host.Twin.Reads.L012_2
+public import LeapRefinement.Host.Twin.Reads.L015_1
+public import LeapRefinement.Host.Twin.Reads.L018_1
 public import LeapRefinement.Host.Twin.Reads.L019_0
 public import LeapRefinement.Host.Twin.Reads.L019_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
@@ -23,10 +29,20 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.native.Verifier.step_lam
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.native.Verifier.step_ty
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.Engine.check_value
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.diagnostic.build_diagnostic
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.Engine.check_telescope_inner
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.Engine.check_value_binders_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.Engine.conv_entry
+derive_reads_mutual_sites Twin Kernel.nbe.Engine.infer_written
+derive_reads_mutual_member Twin Kernel.nbe.Engine.infer_written 0
+derive_reads_mutual_member Twin Kernel.nbe.Engine.infer_written 1
+derive_reads_mutual_member Twin Kernel.nbe.Engine.infer_written 2
+derive_reads_mutual_member Twin Kernel.nbe.Engine.infer_written 3
+derive_reads_mutual_finish Twin Kernel.nbe.Engine.infer_written
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.Engine.infer_written Kernel.nbe.Engine.infer_written.closure.Insts.CoreOpsFunctionFnOnceTupleMut8EngineResultU32Fail.call_once Kernel.nbe.Engine.infer_written.closure.closure'.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultU32Fail.call_once Kernel.nbe.Engine.infer_written.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut9EngineResultU32Fail.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.diagnostic.diagnostic_expr
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.nbe.diagnostic.exception_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.check_dependencies_monotonic
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.check_universe_scope
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.mutual_definitions_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.Input.settle_batch.closure_1.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L020_1 Kernel.parse.validate_signature

@@ -649,7 +649,7 @@ private theorem exprDenotes_substOne_free_aux {ζ : Sigs} {E : Env ζ} {K : Head
         exact ⟨.app hc2 df da, .app hc2 pf pa⟩
       | _ => simp_all
     | _ => simp_all
-  | @lam n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @lam n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb e2 hrb hmb he2
     cases hrb with
     | lam hc' hrt hrb' =>
@@ -673,7 +673,7 @@ private theorem exprDenotes_substOne_free_aux {ζ : Sigs} {E : Env ζ} {K : Head
         exact ⟨.lam hc2 dt db, .lam hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @pi n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @pi n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb e2 hrb hmb he2
     cases hrb with
     | pi hc' hrt hrb' =>
@@ -697,7 +697,7 @@ private theorem exprDenotes_substOne_free_aux {ζ : Sigs} {E : Env ζ} {K : Head
         exact ⟨.pi hc2 dt db, .pi hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @letE n m Ξ φ e t v b t' v' b' hc _ _ _ iht ihv ihb =>
+  | @letE n m Ξ φ e t v b t' v' b' _ _ hc _ _ _ iht ihv ihb =>
     intro hpt d hn hφ rb e2 hrb hmb he2
     cases hrb with
     | letE hc' hrt hrv hrb' =>
@@ -873,7 +873,7 @@ private theorem exprDenotes_close_free_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
         exact ⟨.app hc2 df da, .app hc2 pf pa⟩
       | _ => simp_all
     | _ => simp_all
-  | @lam n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @lam n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
     | lam hc' hrt hrb' =>
@@ -896,7 +896,7 @@ private theorem exprDenotes_close_free_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
         exact ⟨.lam hc2 dt db, .lam hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @pi n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @pi n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
     | pi hc' hrt hrb' =>
@@ -919,7 +919,7 @@ private theorem exprDenotes_close_free_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
         exact ⟨.pi hc2 dt db, .pi hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @letE n m Ξ φ e t v b t' v' b' hc _ _ _ iht ihv ihb =>
+  | @letE n m Ξ φ e t v b t' v' b' _ _ hc _ _ _ iht ihv ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
     | letE hc' hrt hrv hrb' =>
@@ -1320,7 +1320,7 @@ theorem maxBound_substOne_free (xi : U32) :
     simp only [RawTerm.substOne, RawTerm.substBlock] at hb ⊢
     simp only [RawTerm.maxBound, Nat.max_le]
     exact ⟨maxBound_substOne_free xi t d hmb.1, by omega⟩
-  | .letE t v b, d, hmb => by
+  | .letE t v b _, d, hmb => by
     simp only [RawTerm.maxBound, Nat.max_le] at hmb
     have hb := maxBound_substOne_free xi b (d + 1) (by omega)
     simp only [RawTerm.substOne, RawTerm.substBlock] at hb ⊢
@@ -2310,7 +2310,7 @@ private theorem exprDenotes_padOne {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
   | pi hc _ _ ih1 ih2 =>
     rw [Expr.wkFrom_forallE (Nat.zero_le _)]
     exact .pi hc ih1 (by simpa only [padOneTele, liftFree_shiftOne] using ih2)
-  | @letE n0 m0 Ξ0 φ0 e0 t0 v0 b0 t' v' b' hc _ _ _ ih1 ih2 ih3 =>
+  | @letE n0 m0 Ξ0 φ0 e0 t0 v0 b0 t' v' b' _ _ hc _ _ _ ih1 ih2 ih3 =>
     have hlet : (Expr.letE t' v' b' : Expr ζ ps.length n0).wkFrom 0 =
         .letE (t'.wkFrom 0) (v'.wkFrom 0) (b'.wkFrom 0) := by
       simp [Expr.wkFrom, Ren.wkFrom_lift 0 (Nat.zero_le _)]
@@ -2343,7 +2343,7 @@ private theorem exprProjTeleOK_padOne {ζ : Sigs} {E : Env ζ}
   | app hc _ _ ih1 ih2 => exact .app hc ih1 ih2
   | lam hc _ _ ih1 ih2 => rw [Expr.wkFrom_lam (Nat.zero_le _)]; exact .lam hc ih1 ih2
   | pi hc _ _ ih1 ih2 => rw [Expr.wkFrom_forallE (Nat.zero_le _)]; exact .pi hc ih1 ih2
-  | @letE ℓ0 n0 e0 t0 v0 b0 t' v' b' hc _ _ _ ih1 ih2 ih3 =>
+  | @letE ℓ0 n0 e0 t0 v0 b0 t' v' b' _ _ hc _ _ _ ih1 ih2 ih3 =>
     have hlet : (Expr.letE t' v' b' : Expr ζ ℓ0 n0).wkFrom 0 =
         .letE (t'.wkFrom 0) (v'.wkFrom 0) (b'.wkFrom 0) := by
       simp [Expr.wkFrom, Ren.wkFrom_lift 0 (Nat.zero_le _)]
@@ -3212,55 +3212,67 @@ theorem envTyped_id {ζ : Sigs} {E : Env ζ} {ℓ n : Nat}
     Metalean.Checker.Value.EnvTyped E Γ Subst.id :=
   fun v => ⟨Γ.get v, hΓ.var v⟩
 
+private def ChecksBound (W : World) : Form → Prop
+  | .checkTail σ e | .infer .full σ e _ => ∀ i, σ.cell i = none → Avoids W e i
+  | _ => True
+
+private theorem checksBound {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f) :
+    ChecksBound W f := by
+  have hpush : ∀ (σ₀ : CEnv) (v : CVal) (i : Nat), σ₀.cell i = none →
+      (σ₀.push v).cell (i + 1) = none := fun σ₀ v i h0 => by
+    cases σ₀; simpa [CEnv.push, CEnv.cell, CEnv.cells] using h0
+  induction h
+  all_goals try exact True.intro
+  case inferBound h1 h2 _ _ =>
+    cases ‹Grade› with
+    | io => trivial
+    | full =>
+      intro i hnone
+      exact .bound h1 fun heq => by subst heq; rw [h2] at hnone; cases hnone
+  case inferFree h1 _ _ => cases ‹Grade› <;> first | trivial | exact fun _ _ => .free h1
+  case inferSort h1 _ _ => cases ‹Grade› <;> first | trivial | exact fun _ _ => .sort h1
+  case inferConst h1 _ _ _ _ _ _ => cases ‹Grade› <;> first | trivial | exact fun _ _ => .const h1
+  case inferNat h1 _ _ => cases ‹Grade› <;> first | trivial | exact fun _ _ => .nat h1
+  case inferByteArray h1 _ _ => cases ‹Grade› <;> first | trivial | exact fun _ _ => .byteArray h1
+  case inferStr h1 _ _ => cases ‹Grade› <;> first | trivial | exact fun _ _ => .str h1
+  case appFullUses h1 _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 _ _ _ _
+     | appFullAvoids h1 _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 _ _ _ =>
+    exact fun i hnone => .app h1 (ih1 i hnone) (ih4 i hnone)
+  case appFullLamClosed h1 h2 _ _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 ih5 _ _ =>
+    intro i hnone
+    exact .app h1 (.lam h2 (ih1 i hnone) (ih4 (i + 1) (hpush _ _ i hnone))) (ih5 i hnone)
+  case inferAgree σ' _ _ _ hr _ ih =>
+    cases ‹Grade› with
+    | io => trivial
+    | full =>
+      intro i hnone
+      apply ih i
+      cases hc : σ'.cell i with
+      | none => rfl
+      | some v => have hcontra := hr.2 i v hc; rw [hnone] at hcontra; cases hcontra
+  case lamFull h1 _ _ _ _ _ _ _ _ ih1 _ _ ih4 =>
+    exact fun i hn => .lam h1 (ih1 i hn) (ih4 (i + 1) (hpush _ _ i hn))
+  case inferPi h1 _ _ _ _ _ _ _ ih1 _ _ ih4 _ =>
+    cases ‹Grade› with
+    | io => trivial
+    | full => exact fun i hn => .pi h1 (ih1 i hn) (ih4 (i + 1) (hpush _ _ i hn))
+  case tailEnd _ ih => exact ih
+  case haveFull _ _ _ ih _ => exact ih
+  case letFull h1 _ _ _ _ _ _ _ _ ih1 _ ih3 _ _ _ _ ih8
+     | tailLet h1 _ _ _ _ _ _ _ _ ih1 _ ih3 _ _ _ _ ih8
+     | tailHave h1 _ _ _ _ _ _ _ _ _ ih1 _ ih3 _ _ _ ih8 =>
+    exact fun i hn => .letE h1 (ih1 i hn) (ih3 i hn) (ih8 (i + 1) (hpush _ _ i hn))
+  case inferProj h1 _ _ _ ih1 _ _ =>
+    cases ‹Grade› with
+    | io => trivial
+    | full => exact fun i hn => .proj h1 (ih1 i hn)
+
 /-- Any `.infer .full σ e τ` derivation guarantees that `e` avoids every bound index `i` where
 `σ.cell i = none` (in particular, for `σ = CEnv.empty`, `∀ i, Avoids W e i` unconditionally!). -/
 theorem avoids_of_infer_full {W : World} {Δ : Ctx} {σ : CEnv} {e : U32} {τ : CVal}
     (h : Derives W Δ (.infer .full σ e τ)) :
     ∀ i, σ.cell i = none → Avoids W e i := by
-  have hpush : ∀ (σ₀ : CEnv) (v : CVal) (i : Nat), σ₀.cell i = none →
-      (σ₀.push v).cell (i + 1) = none := fun σ₀ v i h0 => by
-    cases σ₀; simpa [CEnv.push, CEnv.cell, CEnv.cells] using h0
-  generalize hf : Form.infer .full σ e τ = fm at h
-  induction h generalizing σ e τ with
-  | inferBound h1 h2 _ =>
-    cases hf; intro i hnone
-    exact .bound h1 fun heq => by subst heq; rw [h2] at hnone; cases hnone
-  | inferFree h1 _ _ => cases hf; intro _ _; exact .free h1
-  | inferSort h1 _ _ => cases hf; intro _ _; exact .sort h1
-  | inferConst h1 _ _ _ _ _ => cases hf; intro _ _; exact .const h1
-  | inferNat h1 _ _ => cases hf; intro _ _; exact .nat h1
-  | inferByteArray h1 _ => cases hf; intro _ _; exact .byteArray h1
-  | inferStr h1 _ => cases hf; intro _ _; exact .str h1
-  | appFullUses h1 _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 _ _ _ _ =>
-    cases hf; intro i hnone
-    exact .app h1 (ih1 rfl i hnone) (ih4 rfl i hnone)
-  | appFullAvoids h1 _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 _ _ _ =>
-    cases hf; intro i hnone
-    exact .app h1 (ih1 rfl i hnone) (ih4 rfl i hnone)
-  | appFullLamClosed h1 h2 _ _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 ih5 _ _ =>
-    cases hf; intro i hnone
-    exact .app h1 (.lam h2 (ih1 rfl i hnone) (ih4 rfl (i + 1) (hpush _ _ i hnone))) (ih5 rfl i hnone)
-  | inferAgree hagr hr hd ih =>
-    rename_i σ' _ _
-    cases hf; intro i hnone
-    have hnone' : σ'.cell i = none := by
-      cases hc : σ'.cell i with
-      | none => rfl
-      | some v => have hcontra := hr.2 i v hc; rw [hnone] at hcontra; cases hcontra
-    exact ih rfl i hnone'
-  | lamFull h1 _ _ _ _ _ _ _ _ ih1 _ _ ih4 =>
-    cases hf; intro i hnone
-    exact .lam h1 (ih1 rfl i hnone) (ih4 rfl (i + 1) (hpush _ _ i hnone))
-  | inferPi h1 _ _ _ _ _ _ _ ih1 _ _ ih4 _ =>
-    cases hf; intro i hnone
-    exact .pi h1 (ih1 rfl i hnone) (ih4 rfl (i + 1) (hpush _ _ i hnone))
-  | letFull h1 _ _ _ _ _ _ _ _ ih1 _ ih3 _ _ _ _ ih8 =>
-    cases hf; intro i hnone
-    exact .letE h1 (ih1 rfl i hnone) (ih3 rfl i hnone) (ih8 rfl (i + 1) (hpush _ _ i hnone))
-  | inferProj h1 _ _ _ ih1 _ _ =>
-    cases hf; intro i hnone
-    exact .proj h1 (ih1 rfl i hnone)
-  | _ => cases hf
+  exact checksBound h
 
 theorem avoids_of_replays_infer_empty {W : World} {T : LocalTable} {Δ : Ctx} {e : U32} {τ : CVal}
     (h : Replays W T Δ (.infer .full CEnv.empty e τ)) :
@@ -3707,11 +3719,11 @@ theorem teleSteps_to_teleWF {W : World} {g : GenContextC} {T : LocalTable} {Δ :
       exact splitTele0Aux_fst_append_left Γ (by simp) (.nil : Metalean.Ctx L.ζ L.ps.length p p)
     refine ⟨φ, ρ, hβ, by rw [hsp]; exact hPart, hCleanT, hFree, fun _ hj => by omega,
       fun fv _ => by cases φ fv <;> rfl, fun hlt => by simp at hlt⟩
-  | @pi e a b x e2 e3 ef xs' rb rx hc hrb hrx he2 hwh hrest ih =>
+  | @pi e a b x e2 e3 ef _ _ xs' rb rx hc hrb hrx he2 hwh hrest ih =>
     intro n d Γ ρ φ w' uw hΓ hP0 hβ hPart hFree hCleanT hav hden hpt hty hfreshList hBinderLocal
     -- 1. Invert `ExprDenotes` and `ExprProjTeleOK` on `.Pi a b`.
     cases hden with
-    | @pi _ _ _ _ _ _ _ A B hc' hAD hBD =>
+    | @pi _ _ _ _ _ _ _ A B _ _ hc' hAD hBD =>
       rw [hLnd, hc] at hc'; cases hc'
       cases hpt with
       | pi hcp hAP hBP =>
@@ -4585,10 +4597,10 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
     intro rt rb cs; induction cs generalizing rt rb with
     | nil => intro _; rfl
     | cons x xs ih => intro d; exact ih _ _ (d + 1)
-  have hcloseLet : ∀ (rt rv rb : RawTerm) (cs : List U32) (d : Nat),
-      closeStack (.letE rt rv rb) cs d =
-        .letE (closeStack rt cs d) (closeStack rv cs d) (closeStack rb cs (d + 1)) := by
-    intro rt rv rb cs; induction cs generalizing rt rv rb with
+  have hcloseLet : ∀ (rt rv rb : RawTerm) (nd : Bool) (cs : List U32) (d : Nat),
+      closeStack (.letE rt rv rb nd) cs d =
+        .letE (closeStack rt cs d) (closeStack rv cs d) (closeStack rb cs (d + 1)) nd := by
+    intro rt rv rb nd cs; induction cs generalizing rt rv rb with
     | nil => intro _; rfl
     | cons x xs ih => intro d; exact ih _ _ _ (d + 1)
   have hcloseProj : ∀ (o idx : U32) (rs : RawTerm) (cs : List U32) (d : Nat),
@@ -4718,7 +4730,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound hc' | free hc' | sort hc' | const hc' | lam hc' _ _ | pi hc' _ _
     | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
-  | @lam n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @lam n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
     | lam hc' hrt hrb' =>
@@ -4743,7 +4755,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | pi hc' _ _
     | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
-  | @pi n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @pi n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
     | pi hc' hrt hrb' =>
@@ -4768,7 +4780,7 @@ private theorem exprDenotes_closeStack_aux {ζ : Sigs} {E : Env ζ} {K : HeadRul
       | const hcp | natLit hcp | strLit hcp | byteArrayLit hcp => simp only [hc, Option.some.injEq, reduceCtorEq] at hcp
     | bound hc' | free hc' | sort hc' | const hc' | app hc' _ _ | lam hc' _ _
     | letE hc' _ _ _ | natLit hc' | strLit hc' | byteArrayLit hc' | proj hc' _ => rw [hc] at hc'; cases hc'
-  | @letE n m Ξ φ e t v b t' v' b' hc _ _ _ iht ihv ihb =>
+  | @letE n m Ξ φ e t v b t' v' b' _ _ hc _ _ _ iht ihv ihb =>
     intro hpt d hn hφ rb eCl hrb heCl
     cases hrb with
     | letE hc' hrt hrv hrb' =>
@@ -5143,7 +5155,7 @@ theorem exprDenotes_openFree_aux {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
         exact ⟨.app hc2 df da, .app hc2 pf pa⟩
       | _ => simp_all
     | _ => simp_all
-  | @lam n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @lam n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb e2 hrb hmb he2
     cases hrb with
     | lam hc' hrt hrb' =>
@@ -5170,7 +5182,7 @@ theorem exprDenotes_openFree_aux {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
         exact ⟨.lam hc2 dt db, .lam hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @pi n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @pi n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ rb e2 hrb hmb he2
     cases hrb with
     | pi hc' hrt hrb' =>
@@ -5197,7 +5209,7 @@ theorem exprDenotes_openFree_aux {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
         exact ⟨.pi hc2 dt db, .pi hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @letE n m Ξ φ e t v b t' v' b' hc _ _ _ iht ihv ihb =>
+  | @letE n m Ξ φ e t v b t' v' b' _ _ hc _ _ _ iht ihv ihb =>
     intro hpt d hn hφ rb e2 hrb hmb he2
     cases hrb with
     | letE hc' hrt hrv hrb' =>
@@ -5269,10 +5281,10 @@ theorem closeStack_app (f a : RawTerm) : ∀ (clos : List U32) (D : Nat),
   | [], _ => rfl
   | x :: xs, D => closeStack_app (f.close x D) (a.close x D) xs (D + 1)
 
-theorem closeStack_letE (t v b : RawTerm) : ∀ (clos : List U32) (D : Nat),
-    closeStack (.letE t v b) clos D = .letE (closeStack t clos D) (closeStack v clos D) (closeStack b clos (D + 1))
+theorem closeStack_letE (t v b : RawTerm) (nd : Bool) : ∀ (clos : List U32) (D : Nat),
+    closeStack (.letE t v b nd) clos D = .letE (closeStack t clos D) (closeStack v clos D) (closeStack b clos (D + 1)) nd
   | [], _ => rfl
-  | x :: xs, D => closeStack_letE (t.close x D) (v.close x D) (b.close x (D + 1)) xs (D + 1)
+  | x :: xs, D => closeStack_letE (t.close x D) (v.close x D) (b.close x (D + 1)) nd xs (D + 1)
 
 theorem closeStack_proj (nm i : U32) (s : RawTerm) : ∀ (clos : List U32) (D : Nat),
     closeStack (.proj nm i s) clos D = .proj nm i (closeStack s clos D)
@@ -5345,7 +5357,7 @@ theorem closeStack_substBlock_free {xs : List U32} (hnd : xs.Nodup) :
       closeStack_binderRaw, closeStack_substBlock_free hnd t D (fun i h => hf i (.inl h)) (by omega),
       closeStack_substBlock_free hnd b (D + 1) (fun i h => hf i (.inr h)) (by omega)]
     rfl
-  | .letE t v b, D, hf, hmb => by
+  | .letE t v b _, D, hf, hmb => by
     simp only [RawTerm.maxBound] at hmb
     simp only [RawTerm.substBlock, closeStack_letE]
     rw [closeStack_substBlock_free hnd t D (fun i h => hf i (.inl h)) (by omega),
@@ -5391,7 +5403,7 @@ theorem maxBound_substBlock_free (xs : List U32) :
     have h1 := maxBound_substBlock_free xs t d (by omega)
     have h2 := maxBound_substBlock_free xs b (d + 1) (by omega)
     simp only [RawTerm.substBlock, RawTerm.maxBound]; omega
-  | .letE t v b, d, h => by
+  | .letE t v b _, d, h => by
     simp only [RawTerm.maxBound] at h
     have h1 := maxBound_substBlock_free xs t d (by omega)
     have h2 := maxBound_substBlock_free xs v d (by omega)
@@ -5463,7 +5475,7 @@ theorem exprDenotes_ctxEquiv_toLeft {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as 
     intro hsub hEq hok ⟨T, hty⟩
     obtain ⟨_, _, hf, ha, _⟩ := Defeq.app_inv hty
     exact .app hc (ih1 hsub hEq hok ⟨_, hf⟩) (ih2 hsub hEq hok ⟨_, ha⟩)
-  | @lam n0 m0 Ξ2 φ0 e0 td tb t' b' hc _ _ ih1 ih2 =>
+  | @lam n0 m0 Ξ2 φ0 e0 td tb t' b' _ _ hc _ _ ih1 ih2 =>
     intro hsub hEq hok ⟨T, hty⟩
     obtain ⟨B', hb, hpi⟩ := Defeq.lam_inv hty hok
     have ⟨u0, hTpi⟩ : ∃ u, E[Ξ2.toCtx] ⊢ (t'.subst Ξ2.letSubst).forallE B' : .sort u := by
@@ -5477,7 +5489,7 @@ theorem exprDenotes_ctxEquiv_toLeft {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as 
     have hok' : E[(Ξ2.snocVar t').toCtx] ⊢ ok := hok.snoc ⟨u, ht'⟩
     exact .lam hc (ih1 hsub hEq hok ⟨_, ht'⟩)
       (ih2 (by simp [LocalContext.letSubst, hsub]) hEq' hok' ⟨B', hb⟩)
-  | @pi n0 m0 Ξ2 φ0 e0 td tb t' b' hc _ _ ih1 ih2 =>
+  | @pi n0 m0 Ξ2 φ0 e0 td tb t' b' _ _ hc _ _ ih1 ih2 =>
     intro hsub hEq hok ⟨T, hty⟩
     obtain ⟨⟨u, ht'⟩, ⟨v, hb'⟩⟩ := Defeq.forallE_inv hty
     have hEq' : CtxEquiv E (Ξ₁.snocVar t').toCtx (Ξ2.snocVar t').toCtx := by
@@ -5486,7 +5498,7 @@ theorem exprDenotes_ctxEquiv_toLeft {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as 
     have hok' : E[(Ξ2.snocVar t').toCtx] ⊢ ok := hok.snoc ⟨u, ht'⟩
     exact .pi hc (ih1 hsub hEq hok ⟨_, ht'⟩)
       (ih2 (by simp [LocalContext.letSubst, hsub]) hEq' hok' ⟨.sort v, hb'⟩)
-  | @letE n0 m0 Ξ2 φ0 e0 td tv tb t' v' b' hc _ _ _ ih1 ih2 ih3 =>
+  | @letE n0 m0 Ξ2 φ0 e0 td tv tb t' v' b' _ _ hc _ _ _ ih1 ih2 ih3 =>
     intro hsub hEq hok ⟨T, hty⟩
     obtain ⟨r, ⟨u, ht'⟩, hv', hb', _⟩ := Defeq.letE_inv hty hok
     have hbSub : (b'.subst Ξ2.letSubst.lift).inst (v'.subst Ξ2.letSubst) =
@@ -5784,7 +5796,7 @@ theorem rawTerm_substBlock_maxBound {args : List RawTerm} (hargs : ∀ a ∈ arg
     simp only [RawTerm.substBlock, RawTerm.maxBound, Nat.max_le]
     exact ⟨rawTerm_substBlock_maxBound hargs t depth h.1,
       Nat.sub_le_of_le_add (rawTerm_substBlock_maxBound hargs b (depth + 1) (by omega))⟩
-  | .letE t v b, depth, h => by
+  | .letE t v b _, depth, h => by
     simp only [RawTerm.maxBound, Nat.max_le] at h
     simp only [RawTerm.substBlock, RawTerm.maxBound, Nat.max_le]
     exact ⟨rawTerm_substBlock_maxBound hargs t depth h.1,
@@ -5815,7 +5827,7 @@ theorem rawTerm_spine_maxBound :
     · exact hf2 x hx
     · exact h.2
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
+  | .letE _ _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
     ⟨h, fun _ hx => by cases hx⟩
 
 theorem rawTerm_foldl_app_maxBound :
@@ -5977,7 +5989,7 @@ theorem exprDenotes_spine_decomp {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ}
     | _ => simp_all
   | .bound _, e, e', hr, hd, hp | .free _, e, e', hr, hd, hp | .sort _, e, e', hr, hd, hp
   | .const _ _, e, e', hr, hd, hp | .lam _ _, e, e', hr, hd, hp | .pi _ _, e, e', hr, hd, hp
-  | .letE _ _ _, e, e', hr, hd, hp | .proj _ _ _, e, e', hr, hd, hp
+  | .letE _ _ _ _, e, e', hr, hd, hp | .proj _ _ _, e, e', hr, hd, hp
   | .natLit _, e, e', hr, hd, hp | .strLit _, e, e', hr, hd, hp | .byteArrayLit _, e, e', hr, hd, hp =>
     ⟨e, e', [], [], rfl, hr, hd, hp, .nil, .nil, .nil⟩
 
@@ -6127,24 +6139,24 @@ private theorem rtd_app_parts {nodes : Nat → Option expr_ast.Node} {e : U32} {
 
 private theorem rtd_lam_parts {nodes : Nat → Option expr_ast.Node} {e : U32} {t b : RawTerm}
     (read : RawTermDenotes nodes e (.lam t b)) :
-    ∃ et eb, nodes e.val = some (.Lam et eb) ∧
+    ∃ et eb binderName info, nodes e.val = some (.Lam et eb binderName info) ∧
       RawTermDenotes nodes et t ∧ RawTermDenotes nodes eb b :=
   match read with
-  | .lam node rt rb => ⟨_, _, node, rt, rb⟩
+  | .lam node rt rb => ⟨_, _, _, _, node, rt, rb⟩
 
 private theorem rtd_pi_parts {nodes : Nat → Option expr_ast.Node} {e : U32} {t b : RawTerm}
     (read : RawTermDenotes nodes e (.pi t b)) :
-    ∃ et eb, nodes e.val = some (.Pi et eb) ∧
+    ∃ et eb binderName info, nodes e.val = some (.Pi et eb binderName info) ∧
       RawTermDenotes nodes et t ∧ RawTermDenotes nodes eb b :=
   match read with
-  | .pi node rt rb => ⟨_, _, node, rt, rb⟩
+  | .pi node rt rb => ⟨_, _, _, _, node, rt, rb⟩
 
 private theorem rtd_let_parts {nodes : Nat → Option expr_ast.Node} {e : U32} {t v b : RawTerm}
-    (read : RawTermDenotes nodes e (.letE t v b)) :
-    ∃ et ev eb, nodes e.val = some (.Let et ev eb) ∧
+    {nd : Bool} (read : RawTermDenotes nodes e (.letE t v b nd)) :
+    ∃ et ev eb binderName, nodes e.val = some (.Let et ev eb binderName nd) ∧
       RawTermDenotes nodes et t ∧ RawTermDenotes nodes ev v ∧ RawTermDenotes nodes eb b :=
   match read with
-  | .letE node rt rv rb => ⟨_, _, _, node, rt, rv, rb⟩
+  | .letE node rt rv rb => ⟨_, _, _, _, node, rt, rv, rb⟩
 
 private theorem rtd_free_node {nodes : Nat → Option expr_ast.Node} {e fv : U32}
     (read : RawTermDenotes nodes e (.free fv)) : nodes e.val = some (.Free fv) :=
@@ -6262,7 +6274,7 @@ private theorem substOneRead_lam {ζ : Sigs} {E : Env ζ}
     (hrv : RawTermDenotes nodes e_v r_v)
     (hmbv : r_v.maxBound = 0)
     {e t b : U32} {t' : Expr ζ ps.length n₁} {b' : Expr ζ ps.length (n₁ + 1)}
-    (hc : nodes e.val = some (.Lam t b))
+    {binderName : U32} {info : U8} (hc : nodes e.val = some (.Lam t b binderName info))
     (iht : SubstOneRead B nodes levels hnodup e_v r_v Ξ₁ φ₁ t t')
     (ihb : SubstOneRead B nodes levels hnodup e_v r_v (Ξ₁.snocVar t') (liftFree φ₁) b b') :
     SubstOneRead B nodes levels hnodup e_v r_v Ξ₁ φ₁ e (.lam t' b') := by
@@ -6273,7 +6285,7 @@ private theorem substOneRead_lam {ζ : Sigs} {E : Env ζ}
   have bounds := Nat.max_le.mp (rawEq ▸ hmb : (RawTerm.lam rt rb).maxBound ≤ d + 1)
   have substituted : RawTermDenotes nodes e2 (.lam (rt.substOne r_v d) (rb.substOne r_v (d + 1))) :=
     show RawTermDenotes nodes e2 ((RawTerm.lam rt rb).substOne r_v d) from rawEq ▸ he2
-  obtain ⟨t2, b2, hc2, ht2, hb2⟩ := rtd_lam_parts substituted
+  obtain ⟨t2, b2, _, _, hc2, ht2, hb2⟩ := rtd_lam_parts substituted
   obtain ⟨B₀, hbTy, hPiEq⟩ := Defeq.lam_inv hTy hok₁
   obtain ⟨uPi, hPiSort⟩ := hPiEq.right
   obtain ⟨⟨uT, hTSort⟩, _⟩ := Defeq.forallE_inv hPiSort
@@ -6322,7 +6334,7 @@ private theorem substOneRead_pi {ζ : Sigs} {E : Env ζ}
     (hrv : RawTermDenotes nodes e_v r_v)
     (hmbv : r_v.maxBound = 0)
     {e t b : U32} {t' : Expr ζ ps.length n₁} {b' : Expr ζ ps.length (n₁ + 1)}
-    (hc : nodes e.val = some (.Pi t b))
+    {binderName : U32} {info : U8} (hc : nodes e.val = some (.Pi t b binderName info))
     (iht : SubstOneRead B nodes levels hnodup e_v r_v Ξ₁ φ₁ t t')
     (ihb : SubstOneRead B nodes levels hnodup e_v r_v (Ξ₁.snocVar t') (liftFree φ₁) b b') :
     SubstOneRead B nodes levels hnodup e_v r_v Ξ₁ φ₁ e (.forallE t' b') := by
@@ -6333,7 +6345,7 @@ private theorem substOneRead_pi {ζ : Sigs} {E : Env ζ}
   have bounds := Nat.max_le.mp (rawEq ▸ hmb : (RawTerm.pi rt rb).maxBound ≤ d + 1)
   have substituted : RawTermDenotes nodes e2 (.pi (rt.substOne r_v d) (rb.substOne r_v (d + 1))) :=
     show RawTermDenotes nodes e2 ((RawTerm.pi rt rb).substOne r_v d) from rawEq ▸ he2
-  obtain ⟨t2, b2, hc2, ht2, hb2⟩ := rtd_pi_parts substituted
+  obtain ⟨t2, b2, _, _, hc2, ht2, hb2⟩ := rtd_pi_parts substituted
   obtain ⟨⟨uT, hTSort⟩, ⟨uB, hBSort⟩⟩ := Defeq.forallE_inv hTy
   have hokSnoc₁ : E[(Ξ₁.snocVar t').toCtx] ⊢ ok := hok₁.snoc ⟨uT, hTSort⟩
   obtain ⟨dt, pt⟩ := iht hpt' Ξ₂ φ₂ σ σ_ctx v_d d _ _ hn hd hrt bounds.1 ht2 hdv hpv hTyv hσlt hσeq hφ hComm hσWF hok₁ hok₂ ⟨_, hTSort⟩
@@ -6401,7 +6413,7 @@ private theorem substOneRead_letE {ζ : Sigs} {E : Env ζ}
     (hrv : RawTermDenotes nodes e_v r_v)
     (hmbv : r_v.maxBound = 0)
     {e t v b : U32} {t' v' : Expr ζ ps.length n₁} {b' : Expr ζ ps.length (n₁ + 1)}
-    (hc : nodes e.val = some (.Let t v b))
+    {binderName : U32} {nd : Bool} (hc : nodes e.val = some (.Let t v b binderName nd))
     (iht : SubstOneRead B nodes levels hnodup e_v r_v Ξ₁ φ₁ t t') (ihv : SubstOneRead B nodes levels hnodup e_v r_v Ξ₁ φ₁ v v')
     (ihb : SubstOneRead B nodes levels hnodup e_v r_v (Ξ₁.snocLet t' v') (liftFree φ₁) b b') :
     SubstOneRead B nodes levels hnodup e_v r_v Ξ₁ φ₁ e (.letE t' v' b') := by
@@ -6409,12 +6421,12 @@ private theorem substOneRead_letE {ζ : Sigs} {E : Env ζ}
   change E[Ξ₁.toCtx] ⊢ Expr.letE (t'.subst Ξ₁.letSubst) (v'.subst Ξ₁.letSubst) (b'.subst Ξ₁.letSubst.lift) : T at hTy
   obtain ⟨rt, rv, rb, rawEq, hrt, hrv', hrb⟩ := rawTermDenotes_letE_inv hc hr
   obtain ⟨hpt', hpv', hpb⟩ := exprProjTeleOK_letE_inv hc hpt
-  have bounds := (rawEq ▸ hmb : (RawTerm.letE rt rv rb).maxBound ≤ d + 1)
+  have bounds := (rawEq ▸ hmb : (RawTerm.letE rt rv rb nd).maxBound ≤ d + 1)
   have domainBound := (Nat.max_le.mp bounds).1
   have innerBounds := Nat.max_le.mp (Nat.max_le.mp bounds).2
-  have substituted : RawTermDenotes nodes e2 (.letE (rt.substOne r_v d) (rv.substOne r_v d) (rb.substOne r_v (d + 1))) :=
-    show RawTermDenotes nodes e2 ((RawTerm.letE rt rv rb).substOne r_v d) from rawEq ▸ he2
-  obtain ⟨t2, v2, b2, hc2, ht2, hv2, hb2⟩ := rtd_let_parts substituted
+  have substituted : RawTermDenotes nodes e2 (.letE (rt.substOne r_v d) (rv.substOne r_v d) (rb.substOne r_v (d + 1)) nd) :=
+    show RawTermDenotes nodes e2 ((RawTerm.letE rt rv rb nd).substOne r_v d) from rawEq ▸ he2
+  obtain ⟨t2, v2, b2, _, hc2, ht2, hv2, hb2⟩ := rtd_let_parts substituted
   obtain ⟨r0, ⟨uT, hTSort⟩, hvTy, hbInst, _⟩ := Defeq.letE_inv hTy hok₁
   obtain ⟨dt, pt⟩ := iht hpt' Ξ₂ φ₂ σ σ_ctx v_d d _ _ hn hd hrt domainBound ht2 hdv hpv hTyv hσlt hσeq hφ hComm hσWF hok₁ hok₂ ⟨_, hTSort⟩
   obtain ⟨dv, pv⟩ := ihv hpv' Ξ₂ φ₂ σ σ_ctx v_d d _ _ hn hd hrv' innerBounds.1 hv2 hdv hpv hTyv hσlt hσeq hφ hComm hσWF hok₁ hok₂ ⟨_, hvTy⟩
@@ -6544,11 +6556,11 @@ private theorem exprDenotes_substOne_raw_aux {ζ : Sigs} {E : Env ζ}
     | _ => simp_all only [Option.some.injEq, reduceCtorEq]
   | @app n₁ m₁ Ξ₁ φ₁ e f a f' a' hc _ _ ihf iha =>
     exact substOneRead_app hc ihf iha
-  | @lam n₁ m₁ Ξ₁ φ₁ e t b t' b' hc _ _ iht ihb =>
+  | @lam n₁ m₁ Ξ₁ φ₁ e t b t' b' _ _ hc _ _ iht ihb =>
     exact substOneRead_lam hrv hmbv hc iht ihb
-  | @pi n₁ m₁ Ξ₁ φ₁ e t b t' b' hc _ _ iht ihb =>
+  | @pi n₁ m₁ Ξ₁ φ₁ e t b t' b' _ _ hc _ _ iht ihb =>
     exact substOneRead_pi hrv hmbv hc iht ihb
-  | @letE n₁ m₁ Ξ₁ φ₁ e t v b t' v' b' hc _ _ _ iht ihv ihb =>
+  | @letE n₁ m₁ Ξ₁ φ₁ e t v b t' v' b' _ _ hc _ _ _ iht ihv ihb =>
     exact substOneRead_letE hrv hmbv hc iht ihv ihb
   | @proj ι η n₁ m₁ Ξ₁ φ₁ e owner idx s s' occ sSort c hi ls v ps_raw fieldIdx dec
       hc hres hco hdec huniq hlt hfi _ hsty hok hgp ihs =>
@@ -6727,7 +6739,7 @@ private theorem exprDenotes_substBlock_free_aux {ζ : Sigs} {E : Env ζ} {K : He
         exact ⟨.app hc2 df da, .app hc2 pf pa⟩
       | _ => simp_all
     | _ => simp_all
-  | @lam n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @lam n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ r e2 hr he2
     cases hr with
     | lam hc' hrt hrb =>
@@ -6747,7 +6759,7 @@ private theorem exprDenotes_substBlock_free_aux {ζ : Sigs} {E : Env ζ} {K : He
         exact ⟨.lam hc2 dt db, .lam hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @pi n m Ξ φ e t b t' b' hc _ _ iht ihb =>
+  | @pi n m Ξ φ e t b t' b' _ _ hc _ _ iht ihb =>
     intro hpt d hn hφ r e2 hr he2
     cases hr with
     | pi hc' hrt hrb =>
@@ -6767,7 +6779,7 @@ private theorem exprDenotes_substBlock_free_aux {ζ : Sigs} {E : Env ζ} {K : He
         exact ⟨.pi hc2 dt db, .pi hc2 pt pb⟩
       | _ => simp_all
     | _ => simp_all
-  | @letE n m Ξ φ e t v b t' v' b' hc _ _ _ iht ihv ihb =>
+  | @letE n m Ξ φ e t v b t' v' b' _ _ hc _ _ _ iht ihv ihb =>
     intro hpt d hn hφ r e2 hr he2
     cases hr with
     | letE hc' hrt hrv hrb =>
@@ -6852,7 +6864,7 @@ theorem exposeStep_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
         (E[Γm] ⊢ e1' ≡ e2' typ) := by
   intro m Γm φm e1' u1 hΓ hD1 hP1 hTy1
   obtain ⟨hmbHead, hmbArgs⟩ := rawTerm_spine_maxBound r1 hmb1
-  rcases hexp with ⟨rty, rb, ra, rest, hsp, rfl⟩ | ⟨rty, rv, rb, hsp, rfl⟩ |
+  rcases hexp with ⟨rty, rb, ra, rest, hsp, rfl⟩ | ⟨rty, rv, rb, _, hsp, rfl⟩ |
     ⟨cname, us, d, value, hints, vals, V, V', hsp, hrow, hkind, huns, hpart, _, hlen, hrV, hmapV, rfl⟩
   · -- β contraction
     rw [hsp] at hmbHead hmbArgs
@@ -7083,7 +7095,7 @@ theorem exprDenotes_pi_inv {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     {B : BindingTable E pre} {nodes : Nat → Option expr_ast.Node} {srcLevels : Nat → Option level_ast.Univ}
     {ps : List U32} {hnd : ps.Nodup} {n m : Nat} {Ξ : Leap.EndStatement.LocalContext ζ ps.length n m}
     {φ : U32 → Option (Var n)} {e dom cod : U32} {t : Expr ζ ps.length n}
-    (hNode : nodes e.val = some (.Pi dom cod))
+    {binderName : U32} {info : U8} (hNode : nodes e.val = some (.Pi dom cod binderName info))
     (h : ExprDenotes E .all B nodes srcLevels ps hnd Ξ φ e t) :
     ∃ (d' : Expr ζ ps.length n) (b' : Expr ζ ps.length (n + 1)),
       t = .forallE d' b' ∧
@@ -7150,7 +7162,7 @@ private theorem posWalk_read_peel {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
       (LogicalWorld.mk ζ E hE pre B (termCell t.scope) (arenaCell t.u.levels) ps hnodup false false)
       g.unary.val g.binary.val)
     {e a b e_open ef : U32} {rA rA1 rB rEnd : RawTerm} {xi : U32} {qs' : List (U32 × RawTerm)}
-    (hc : termCell t.scope e.val = some (.Pi a b))
+    {binderName : U32} {info : U8} (hc : termCell t.scope e.val = some (.Pi a b binderName info))
     (hRA : RawTermDenotes (termCell t.scope) a rA)
     (hRB : RawTermDenotes (termCell t.scope) b rB)
     (hRopen : RawTermDenotes (termCell t.scope) e_open (rB.substOne (.free xi) 0))
@@ -7501,10 +7513,10 @@ theorem ctorTele_to_fields {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     exact ⟨[], rfl, [_], rfl, .nil, e', u, rfl, rfl, .nil,
       fun _ hk => absurd hk (Nat.not_lt_zero _),
       hD, hP, hTy, rfl⟩
-  | @pi s s' s'' e a b x ef xs' hc hPstep _ ih =>
+  | @pi s s' s'' e a b x ef _ _ xs' hc hPstep _ ih =>
     intro n Γ φ e' u hΓ hD hP hTy
     cases hD with
-    | @pi _ _ _ _ _ _ _ A B' hc' hAD hBD =>
+    | @pi _ _ _ _ _ _ _ A B' _ _ hc' hAD hBD =>
       rw [hc] at hc'; cases hc'
       cases hP with
       | pi hcp hAP hBP =>

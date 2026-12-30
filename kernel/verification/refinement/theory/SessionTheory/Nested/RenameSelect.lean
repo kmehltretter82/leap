@@ -18,30 +18,30 @@ variable {Hd Pl : Type} {f : Hd → Hd} {p : Pl → Pl} {D : Hd → Prop} {P : P
     {cat dest : Catalogue Hd Pl} {primary : List Hd} {privAt : Nat → Hd}
     {reg : List (Entry Hd Pl)} {e : Tree Hd}
 
-theorem Hit.rename {hd ls args ci} (h : Hit cat primary privAt reg e hd ls args ci)
-    (hf : Reflects D f) (prim : ∀ h ∈ primary, D h)
-    (priv : ∀ i, D (privAt i)) (fixed : ∀ i, f (privAt i) = privAt i)
+variable {test : OccurrenceTest Hd}
+
+theorem Hit.rename {hd ls args ci} (h : Hit test cat primary privAt reg e hd ls args ci)
+    (guard : GuardAgreement test f primary privAt)
     (read : Readable f p D cat dest e) :
-    Hit dest (primary.map f) privAt (reg.map (Entry.rename f p)) (e.rename f)
+    Hit test dest (primary.map f) privAt (reg.map (Entry.rename f p)) (e.rename f)
       (f hd) ls (args.map (Tree.rename f)) (ci.rename f p) := by
   obtain ⟨hs, hc, hl, hn, ho⟩ := h
   refine ⟨by rw [Tree.rename_spine, hs]; rfl, ?_, hl, by rw [List.length_map]; exact hn, ?_⟩
   · rw [(read _ (Tree.spine_const hs).2).2, hc]; rfl
-  · exact (rename_guard (reg := reg) hf prim priv fixed read (congrArg Prod.snd hs) ci.nparams).mpr ho
+  · exact (rename_guard (reg := reg) (p := p) (args := args) guard ci.nparams).mpr ho
 
 theorem Hit.reflect {hd ls args ci}
-    (h : Hit dest (primary.map f) privAt (reg.map (Entry.rename f p)) (e.rename f) hd ls args ci)
-    (hf : Reflects D f) (prim : ∀ h ∈ primary, D h)
-    (priv : ∀ i, D (privAt i)) (fixed : ∀ i, f (privAt i) = privAt i)
+    (h : Hit test dest (primary.map f) privAt (reg.map (Entry.rename f p)) (e.rename f) hd ls args ci)
+    (guard : GuardAgreement test f primary privAt)
     (read : Readable f p D cat dest e) :
-    ∃ x xs c, Hit cat primary privAt reg e x ls xs c := by
+    ∃ x xs c, Hit test cat primary privAt reg e x ls xs c := by
   obtain ⟨hs, hc, hl, hn, ho⟩ := h
   obtain ⟨x, xs, sp, rfl, rfl⟩ := Tree.rename_const_spine hs
   rw [(read _ (Tree.spine_const sp).2).2] at hc
   obtain ⟨c, hcat, rfl⟩ := Option.map_eq_some_iff.mp hc
   rw [List.length_map] at hn
   exact ⟨x, xs, c, sp, hcat, hl, hn,
-    (rename_guard (reg := reg) hf prim priv fixed read (congrArg Prod.snd sp) c.nparams).mp ho⟩
+    (rename_guard (reg := reg) (p := p) (args := xs) guard c.nparams).mp ho⟩
 
 def Covered (D : Hd → Prop) (P : Pl → Prop) (reg : List (Entry Hd Pl)) : Prop :=
   ∀ e ∈ reg, e.key.Within D P

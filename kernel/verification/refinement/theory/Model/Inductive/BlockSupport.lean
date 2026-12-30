@@ -28,7 +28,7 @@ open Leap.SessionTheory (SessionHead DExpr)
 theorem backed_of_matched
     (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
     (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat)
     (k₀ : Fin syn.registry.length)
     (i : InstalledBlock P (bev.entry k₀).η)
     (F : FamilyMap P b syn bev gp pos k₀ i)
@@ -76,7 +76,7 @@ theorem backed_of_matched
     let a₁' : Fin i.syn.registry.length := a₁.cast (installed_dims i).2
     have hka : famIdx (.inr a₁) = F.famAux a₁' := hfam' a₁
     have hocc : (syn.registry[famIdx (.inr a₁)]).key.containerOcc = (i.syn.registry[a₁']).key.containerOcc :=
-      (congrArg (fun x : Fin syn.registry.length => (syn.registry[x]).key.containerOcc) hka).trans (F.key a₁').1
+      (congrArg (fun x : Fin syn.registry.length => (syn.registry[x]).key.containerOcc) hka).trans (F.projectKey a₁').1
     obtain ⟨hJ_a, hs_a⟩ := entry_installed_sig P b syn bev i a₁' _ hocc
     have hη_a : HEq (bev.entry (famIdx (.inr a₁))).η (((i.bev.entry a₁').η.map (.step .refl)).map i.ext.sigs) := by
       have hc1 := ((blockRoles_extends i.P₀ i.b i.syn i.bev).trans i.roles).coord_mono _ _
@@ -113,7 +113,7 @@ theorem backed_of_matched
       have := hnf c_k c₁' rfl
       dsimp only [IndSig.allCtorArity, IndSig.allCtorNfields, IndSig.allCtorNrecFields] at this ⊢
       omega
-    have core := matchedHead_gives_ihSlot_core P b syn bev hprov hlay gp pos k₀ i F
+    have core := matchedHead_gives_ihSlot_core P b syn bev hprov gp pos k₀ i F
       (fun t => famIdx (sortIdxCast i.sig_eq t)) hfamC hfamC' a₁' c₁' (famIdx (.inr a₁)) hJ_a hη_a hs_a c_k rfl
       ⟨_, hpK⟩ ⟨_, hpI⟩ rfl htC htD a' hm
     have htr : ∀ {J₁ J₂ : IndSig} (h : J₁ = J₂) {X : Type} (fam : J₂.SortIdx → X)
@@ -149,7 +149,7 @@ theorem backed_of_matched
       rwa [Tele.nil_append] at h2)
 
 private theorem entry_installed_nonempty (P : Pred) (b : BlockDecl) (syn : BlockSyn b)
-    (bev : BlockEv P b syn) (hprov : P.Provenance) (gp : GroupPartition P.rows syn.registry)
+    (bev : BlockEv P b syn) (hprov : P.Provenance) (gp : GroupPartition P.rows syn.registry syn.fullKeys)
     (k₀ : Fin syn.registry.length) : Nonempty (InstalledBlock P (bev.entry k₀).η) := by
   obtain ⟨row, hrow, hnm, _, _, np, ni, cs, rec, res, idx, imp, isK, hasProj, hasEta, large, hk, _, _⟩ := gp.entriesOK k₀
   have hcoord : P.ρ.coord row.name = some (.ind (bev.entry k₀).η (bev.entry k₀).sort) := by
@@ -188,7 +188,7 @@ theorem zero_rank_nested (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : Bl
     | inl s => exact sibEntry_state P b syn bev hprov gp k₀ s
     | inr a₂ => exact famAux_state P b syn bev gp pos k₀ (inst k₀) (Fam k₀) a₂
   refine ⟨famIdx, fun k => pos (gp.groupOf k), hstate,
-    fun k₀ => sibEntry_self P b syn bev hprov hlay gp k₀, ?_⟩
+    fun k₀ => sibEntry_self P b syn bev hprov gp k₀, ?_⟩
   exact zero_rank_nested_of P b syn bev hprov hlay gp pos inst Fam famIdx
     (fun _ _ => rfl) (fun _ _ => rfl) hstate
     (fun k₀ a₁ c₁ fd his a' htgt _ _ _ _ htC _ htD _ hm =>

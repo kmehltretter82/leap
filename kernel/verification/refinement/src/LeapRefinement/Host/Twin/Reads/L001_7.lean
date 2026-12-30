@@ -20,6 +20,6 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backen
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.same_packed_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.short_bound_at
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.str_literal
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.unpack_uncached
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L001_7 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnMutTupleU32ArrayU322.call_mut
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L001_7

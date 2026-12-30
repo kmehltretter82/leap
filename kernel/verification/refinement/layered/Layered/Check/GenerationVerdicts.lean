@@ -569,6 +569,7 @@ derive_verdicts_frame Kernel.nbe.Engine.check_proj_opaque
 derive_verdicts_frame Kernel.nbe.Engine.same_opaque_atom_loop
 derive_verdicts_frame Kernel.nbe.Engine.same_opaque_atom
 derive_verdicts_frame Kernel.nbe.Engine.neutral_apply
+derive_verdicts_frame Kernel.nbe.Engine.head_value
 derive_verdicts_frame Kernel.nbe.Engine.nat_constructor
 derive_verdicts_frame Kernel.nbe.Engine.value_type_expected
 derive_verdicts_frame Kernel.nbe.Engine.subst_root

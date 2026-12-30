@@ -30,13 +30,13 @@ inductive TermHasLit (node : Std.U32 → Option expr_ast.Node) (g : LitGate) : S
       TermHasLit node g recv → TermHasLit node g e
   | appL {e f a} : node e = some (.App f a) → TermHasLit node g f → TermHasLit node g e
   | appR {e f a} : node e = some (.App f a) → TermHasLit node g a → TermHasLit node g e
-  | lamDom {e d b} : node e = some (.Lam d b) → TermHasLit node g d → TermHasLit node g e
-  | lamBody {e d b} : node e = some (.Lam d b) → TermHasLit node g b → TermHasLit node g e
-  | piDom {e d b} : node e = some (.Pi d b) → TermHasLit node g d → TermHasLit node g e
-  | piBody {e d b} : node e = some (.Pi d b) → TermHasLit node g b → TermHasLit node g e
-  | letTy {e t v b} : node e = some (.Let t v b) → TermHasLit node g t → TermHasLit node g e
-  | letVal {e t v b} : node e = some (.Let t v b) → TermHasLit node g v → TermHasLit node g e
-  | letBody {e t v b} : node e = some (.Let t v b) → TermHasLit node g b → TermHasLit node g e
+  | lamDom {e d b} {nm info} : node e = some (.Lam d b nm info) → TermHasLit node g d → TermHasLit node g e
+  | lamBody {e d b} {nm info} : node e = some (.Lam d b nm info) → TermHasLit node g b → TermHasLit node g e
+  | piDom {e d b} {nm info} : node e = some (.Pi d b nm info) → TermHasLit node g d → TermHasLit node g e
+  | piBody {e d b} {nm info} : node e = some (.Pi d b nm info) → TermHasLit node g b → TermHasLit node g e
+  | letTy {e t v b} {nm nd} : node e = some (.Let t v b nm nd) → TermHasLit node g t → TermHasLit node g e
+  | letVal {e t v b} {nm nd} : node e = some (.Let t v b nm nd) → TermHasLit node g v → TermHasLit node g e
+  | letBody {e t v b} {nm nd} : node e = some (.Let t v b nm nd) → TermHasLit node g b → TermHasLit node g e
 
 /-- Term DAG `e` reaches the free variable `i`. -/
 inductive TermFree (node : Std.U32 → Option expr_ast.Node) : Std.U32 → Nat → Prop where
@@ -44,13 +44,13 @@ inductive TermFree (node : Std.U32 → Option expr_ast.Node) : Std.U32 → Nat �
   | projRecv {e owner idx recv i} : node e = some (.Proj owner idx recv) → TermFree node recv i → TermFree node e i
   | appL {e f a i} : node e = some (.App f a) → TermFree node f i → TermFree node e i
   | appR {e f a i} : node e = some (.App f a) → TermFree node a i → TermFree node e i
-  | lamDom {e d b i} : node e = some (.Lam d b) → TermFree node d i → TermFree node e i
-  | lamBody {e d b i} : node e = some (.Lam d b) → TermFree node b i → TermFree node e i
-  | piDom {e d b i} : node e = some (.Pi d b) → TermFree node d i → TermFree node e i
-  | piBody {e d b i} : node e = some (.Pi d b) → TermFree node b i → TermFree node e i
-  | letTy {e t v b i} : node e = some (.Let t v b) → TermFree node t i → TermFree node e i
-  | letVal {e t v b i} : node e = some (.Let t v b) → TermFree node v i → TermFree node e i
-  | letBody {e t v b i} : node e = some (.Let t v b) → TermFree node b i → TermFree node e i
+  | lamDom {e d b i} {nm info} : node e = some (.Lam d b nm info) → TermFree node d i → TermFree node e i
+  | lamBody {e d b i} {nm info} : node e = some (.Lam d b nm info) → TermFree node b i → TermFree node e i
+  | piDom {e d b i} {nm info} : node e = some (.Pi d b nm info) → TermFree node d i → TermFree node e i
+  | piBody {e d b i} {nm info} : node e = some (.Pi d b nm info) → TermFree node b i → TermFree node e i
+  | letTy {e t v b i} {nm nd} : node e = some (.Let t v b nm nd) → TermFree node t i → TermFree node e i
+  | letVal {e t v b i} {nm nd} : node e = some (.Let t v b nm nd) → TermFree node v i → TermFree node e i
+  | letBody {e t v b i} {nm nd} : node e = some (.Let t v b nm nd) → TermFree node b i → TermFree node e i
 
 /-- Term DAG `e` holds no literal of a gated kind and reaches free variables in `F` only. -/
 def LitTerm (W : World) (g : LitGate) (F : Nat → Prop) (e : Std.U32) : Prop :=
@@ -141,7 +141,7 @@ def LitInputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .dom v _ => LitVal W g F v
   | .constType _ _ _ => True
   | .headTy _ h _ => LitHead W g F h
-  | .infer _ σ e _ => LitEnvFor W g F e σ ∧ LitTerm W g F e
+  | .checkTail σ e | .infer _ σ e _ => LitEnvFor W g F e σ ∧ LitTerm W g F e
   | .vtype _ v _ => LitVal W g F v
   | .inst p a _ => LitVal W g F p ∧ LitVal W g F a
   | .spine _ c T args _ => LitVal W g F c ∧ LitVal W g F T ∧ LitSpine W g F args
@@ -203,7 +203,7 @@ def LitOutputs (W : World) (g : LitGate) (F : Nat → Prop) : Form → Prop
   | .isProp .. => True
   | .projType _ _ _ _ _ τ => LitVal W g F τ
   | .projFields _ _ _ _ _ R => LitVal W g F R
-  | .checkValue .. => True
+  | .checkTail .. | .checkValue .. => True
   | .unitLike .. => True
   | .unitFields .. => True
   | .partialRec .. => True
@@ -336,7 +336,7 @@ theorem litEnvFor_appR {W : World} {g : LitGate} {F : Nat → Prop}
       | _ => simp_all)
 
 theorem litEnvFor_lamDom {W : World} {g : LitGate} {F : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Lam d b))
+    {e d b : Std.U32} {σ : CEnv} {nm info} (h1 : W.node e = some (.Lam d b nm info))
     (hσ : LitEnvFor W g F e σ) : LitEnvFor W g F d σ :=
   litEnvFor_iff.mpr fun i v hc hna =>
     (litEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -345,7 +345,7 @@ theorem litEnvFor_lamDom {W : World} {g : LitGate} {F : Nat → Prop}
       | _ => simp_all)
 
 theorem litEnvFor_lamBody {W : World} {g : LitGate} {F : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Lam d b))
+    {e d b : Std.U32} {σ : CEnv} {nm info} (h1 : W.node e = some (.Lam d b nm info))
     (hσ : LitEnvFor W g F e σ) : LitEnvForBody W g F b σ :=
   litEnvForBody_iff.mpr fun i v hc hna =>
     (litEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -354,7 +354,7 @@ theorem litEnvFor_lamBody {W : World} {g : LitGate} {F : Nat → Prop}
       | _ => simp_all)
 
 theorem litEnvFor_piDom {W : World} {g : LitGate} {F : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Pi d b))
+    {e d b : Std.U32} {σ : CEnv} {nm info} (h1 : W.node e = some (.Pi d b nm info))
     (hσ : LitEnvFor W g F e σ) : LitEnvFor W g F d σ :=
   litEnvFor_iff.mpr fun i v hc hna =>
     (litEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -363,7 +363,7 @@ theorem litEnvFor_piDom {W : World} {g : LitGate} {F : Nat → Prop}
       | _ => simp_all)
 
 theorem litEnvFor_piBody {W : World} {g : LitGate} {F : Nat → Prop}
-    {e d b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Pi d b))
+    {e d b : Std.U32} {σ : CEnv} {nm info} (h1 : W.node e = some (.Pi d b nm info))
     (hσ : LitEnvFor W g F e σ) : LitEnvForBody W g F b σ :=
   litEnvForBody_iff.mpr fun i v hc hna =>
     (litEnvFor_iff.mp hσ) i v hc fun hav => hna (by
@@ -372,7 +372,7 @@ theorem litEnvFor_piBody {W : World} {g : LitGate} {F : Nat → Prop}
       | _ => simp_all)
 
 theorem litEnvFor_letTy {W : World} {g : LitGate} {F : Nat → Prop}
-    {e t v b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Let t v b))
+    {e t v b : Std.U32} {σ : CEnv} {nm nd} (h1 : W.node e = some (.Let t v b nm nd))
     (hσ : LitEnvFor W g F e σ) : LitEnvFor W g F t σ :=
   litEnvFor_iff.mpr fun i x hc hna =>
     (litEnvFor_iff.mp hσ) i x hc fun hav => hna (by
@@ -381,7 +381,7 @@ theorem litEnvFor_letTy {W : World} {g : LitGate} {F : Nat → Prop}
       | _ => simp_all)
 
 theorem litEnvFor_letVal {W : World} {g : LitGate} {F : Nat → Prop}
-    {e t v b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Let t v b))
+    {e t v b : Std.U32} {σ : CEnv} {nm nd} (h1 : W.node e = some (.Let t v b nm nd))
     (hσ : LitEnvFor W g F e σ) : LitEnvFor W g F v σ :=
   litEnvFor_iff.mpr fun i x hc hna =>
     (litEnvFor_iff.mp hσ) i x hc fun hav => hna (by
@@ -390,7 +390,7 @@ theorem litEnvFor_letVal {W : World} {g : LitGate} {F : Nat → Prop}
       | _ => simp_all)
 
 theorem litEnvFor_letBody {W : World} {g : LitGate} {F : Nat → Prop}
-    {e t v b : Std.U32} {σ : CEnv} (h1 : W.node e = some (.Let t v b))
+    {e t v b : Std.U32} {σ : CEnv} {nm nd} (h1 : W.node e = some (.Let t v b nm nd))
     (hσ : LitEnvFor W g F e σ) : LitEnvForBody W g F b σ :=
   litEnvForBody_iff.mpr fun i x hc hna =>
     (litEnvFor_iff.mp hσ) i x hc fun hav => hna (by
@@ -445,17 +445,17 @@ theorem LitTerm.app {e f a : Std.U32} (h : W.node e = some (.App f a)) (hl : Lit
   ⟨⟨fun h' => hl.1 (.appL h h'), fun i hi => hl.2 i (.appL h hi)⟩,
    ⟨fun h' => hl.1 (.appR h h'), fun i hi => hl.2 i (.appR h hi)⟩⟩
 
-theorem LitTerm.lam {e d b : Std.U32} (h : W.node e = some (.Lam d b)) (hl : LitTerm W g F e) :
+theorem LitTerm.lam {e d b : Std.U32} {nm info} (h : W.node e = some (.Lam d b nm info)) (hl : LitTerm W g F e) :
     LitTerm W g F d ∧ LitTerm W g F b :=
   ⟨⟨fun h' => hl.1 (.lamDom h h'), fun i hi => hl.2 i (.lamDom h hi)⟩,
    ⟨fun h' => hl.1 (.lamBody h h'), fun i hi => hl.2 i (.lamBody h hi)⟩⟩
 
-theorem LitTerm.pi {e d b : Std.U32} (h : W.node e = some (.Pi d b)) (hl : LitTerm W g F e) :
+theorem LitTerm.pi {e d b : Std.U32} {nm info} (h : W.node e = some (.Pi d b nm info)) (hl : LitTerm W g F e) :
     LitTerm W g F d ∧ LitTerm W g F b :=
   ⟨⟨fun h' => hl.1 (.piDom h h'), fun i hi => hl.2 i (.piDom h hi)⟩,
    ⟨fun h' => hl.1 (.piBody h h'), fun i hi => hl.2 i (.piBody h hi)⟩⟩
 
-theorem LitTerm.letE {e t v b : Std.U32} (h : W.node e = some (.Let t v b)) (hl : LitTerm W g F e) :
+theorem LitTerm.letE {e t v b : Std.U32} {nm nd} (h : W.node e = some (.Let t v b nm nd)) (hl : LitTerm W g F e) :
     LitTerm W g F t ∧ LitTerm W g F v ∧ LitTerm W g F b :=
   ⟨⟨fun h' => hl.1 (.letTy h h'), fun i hi => hl.2 i (.letTy h hi)⟩,
    ⟨fun h' => hl.1 (.letVal h h'), fun i hi => hl.2 i (.letVal h hi)⟩,

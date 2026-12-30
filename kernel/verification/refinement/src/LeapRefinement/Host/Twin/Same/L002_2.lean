@@ -5,7 +5,6 @@ public import LeapRefinement.Host.Twin.Bodies.L002_2
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_4
-public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L001_2
 public import LeapRefinement.Host.Twin.Same.L001_3
 public import LeapRefinement.Host.Twin.Same.L001_6
@@ -16,6 +15,7 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.head_value
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.import_level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.major_function_expected
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.Engine.named
@@ -27,5 +27,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.string_schema.
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nbe.string_schema.byte_shape.closure_1.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.nested_key.same_levels
 derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.parse.Input.check_closed
-derive_same_for LeapRefinement.Host.Twin.Bodies.L002_2 Kernel.parse.Input.check_uninterpreted_expr_loop0_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L002_2

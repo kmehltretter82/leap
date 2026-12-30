@@ -21,8 +21,8 @@ private def nodeNames (node : U32 → Option expr_ast.Node) (n : U32) : expr_ast
   | .Const c _ => c = n
   | .Proj c _ r => c = n ∨ CTermNames node r n
   | .App f a => CTermNames node f n ∨ CTermNames node a n
-  | .Lam d b | .Pi d b => CTermNames node d n ∨ CTermNames node b n
-  | .Let t v b => CTermNames node t n ∨ CTermNames node v n ∨ CTermNames node b n
+  | .Lam d b _ _ | .Pi d b _ _ => CTermNames node d n ∨ CTermNames node b n
+  | .Let t v b _ _ => CTermNames node t n ∨ CTermNames node v n ∨ CTermNames node b n
   | _ => False
 
 private theorem names_of_node {node : U32 → Option expr_ast.Node} {e n : U32} {nd : expr_ast.Node}
@@ -41,7 +41,7 @@ private theorem names_of_node {node : U32 → Option expr_ast.Node} {e n : U32} 
   | letBody h sub => cases Option.some.inj (read.symm.trans h); exact .inr (.inr sub)
 
 private def InferFullRows (W : Layered.Nbe.World) (Δ : Ctx) : Form → Prop
-  | .infer .full _ e _ => ∀ n, CTermNames W.node e n →
+  | .checkTail _ e | .infer .full _ e _ => ∀ n, CTermNames W.node e n →
       ∃ d, W.decl n = some d ∧ (Δ.unsafe_ = false → d.Safe)
   | _ => True
 
@@ -84,6 +84,20 @@ private theorem infer_full_rows {W : Layered.Nbe.World} {Δ : Ctx} {f : Form}
     | full =>
       intro n occ
       exact (names_of_node read occ).elim (ihDom n) (ihBody n)
+  case tailEnd _ ih => exact ih
+  case haveFull _ _ _ ih _ => exact ih
+  case tailHave read _ _ _ _ _ _ _ _ _ ihTy _ ihVal _ _ _ ihBody =>
+    intro n occ
+    rcases names_of_node read occ with ht | hv | hb
+    · exact ihTy n ht
+    · exact ihVal n hv
+    · exact ihBody n hb
+  case tailLet read _ _ _ _ _ _ _ _ ihTy _ ihVal _ _ _ _ ihBody =>
+    intro n occ
+    rcases names_of_node read occ with ht | hv | hb
+    · exact ihTy n ht
+    · exact ihVal n hv
+    · exact ihBody n hb
   case letFull read _ _ _ _ _ _ _ _ ihTy _ ihVal _ _ _ _ ihBody =>
     intro n occ
     rcases names_of_node read occ with ht | hv | hb

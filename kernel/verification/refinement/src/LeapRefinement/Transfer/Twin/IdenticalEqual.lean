@@ -212,15 +212,15 @@ private theorem equalViewApp {a b} : EqualViewCase (some (.App a b)) := by
   intro right
   equal_view_pair
 
-private theorem equalViewLam {a b} : EqualViewCase (some (.Lam a b)) := by
+private theorem equalViewLam {a b nm flag} : EqualViewCase (some (.Lam a b nm flag)) := by
   intro right
   equal_view_pair
 
-private theorem equalViewPi {a b} : EqualViewCase (some (.Pi a b)) := by
+private theorem equalViewPi {a b nm flag} : EqualViewCase (some (.Pi a b nm flag)) := by
   intro right
   equal_view_pair
 
-private theorem equalViewLet {ty val body} : EqualViewCase (some (.Let ty val body)) := by
+private theorem equalViewLet {ty val body nm flag} : EqualViewCase (some (.Let ty val body nm flag)) := by
   intro right
   equal_view_pair
 
@@ -248,9 +248,9 @@ private theorem equalViewCases (left : Option scope_backend.NodeView) : EqualVie
   | some (.«Sort» u) => equalViewSort (u := u)
   | some (.Const key levels) => equalViewConst (key := key) (levels := levels)
   | some (.App a b) => equalViewApp (a := a) (b := b)
-  | some (.Lam a b) => equalViewLam (a := a) (b := b)
-  | some (.Pi a b) => equalViewPi (a := a) (b := b)
-  | some (.Let ty val body) => equalViewLet (ty := ty) (val := val) (body := body)
+  | some (.Lam a b nm flag) => equalViewLam (a := a) (b := b) (nm := nm) (flag := flag)
+  | some (.Pi a b nm flag) => equalViewPi (a := a) (b := b) (nm := nm) (flag := flag)
+  | some (.Let ty val body nm flag) => equalViewLet (ty := ty) (val := val) (body := body) (nm := nm) (flag := flag)
   | some (.Proj key idx expr) => equalViewProj (key := key) (idx := idx) (expr := expr)
   | some .Nat => equalViewNat
   | some .Str => equalViewStr

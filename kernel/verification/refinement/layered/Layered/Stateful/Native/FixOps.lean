@@ -30,7 +30,7 @@ open scoped Model.ProofParts
 /-! ### 1. Head-coupling structures (`FixMatch`, `BitsMatch`) and closure lookup -/
 
 /-- Coupling of `native.Fix` handles to `Model.Native.FixHeads L.E` (`sigma`/`mk`/`go` at level
-arity `2`, `cases` at `3`, `descent`/`eq` at `1`, remaining 4 heads at `0`), all in `CFootprint`
+arity `2`, `cases` at `3`, `rec`/`initial`/`descent`/`eq` at `1`, remaining 4 heads at `0`), all in `CFootprint`
 and retained under `S_drop`. -/
 structure FixMatch (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContextC) (K₀ : U32 → Prop)
     (L : LogicalWorld) (x : native.Fix) (Xh : FixHeads L.E) : Prop where
@@ -45,6 +45,10 @@ structure FixMatch (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContext
   keptGo : S_drop x.go = false
   footEager : CFootprint (maskedNatFree v S_drop) g K₀ x.eager
   keptEager : S_drop x.eager = false
+  footRec : CFootprint (maskedNatFree v S_drop) g K₀ x.nat_rec
+  keptRec : S_drop x.nat_rec = false
+  footInitial : CFootprint (maskedNatFree v S_drop) g K₀ x.initial
+  keptInitial : S_drop x.initial = false
   footDescent : CFootprint (maskedNatFree v S_drop) g K₀ x.descent
   keptDescent : S_drop x.descent = false
   footEq : CFootprint (maskedNatFree v S_drop) g K₀ x.eq
@@ -60,6 +64,8 @@ structure FixMatch (v : native.Verifier) (S_drop : U32 → Bool) (g : GenContext
   cases : DenotesHead L x.cases 3 Xh.cases
   go : DenotesHead L x.go 2 Xh.go
   eager : DenotesHead L x.eager 0 Xh.eager
+  natRec : DenotesHead L x.nat_rec 1 Xh.natRec
+  initial : DenotesHead L x.initial 1 Xh.initial
   descent : DenotesHead L x.descent 1 Xh.descent
   eq : DenotesHead L x.eq 1 Xh.eq
   decEqNat : DenotesHead L x.dec_eq_nat 0 Xh.decEqNat
@@ -101,12 +107,14 @@ theorem FixMatch.of_vext {v w : native.Verifier} {S_drop : U32 → Bool}
     (cfootprint_of_vext h.footCases hext) h.keptCases
     (cfootprint_of_vext h.footGo hext) h.keptGo
     (cfootprint_of_vext h.footEager hext) h.keptEager
+    (cfootprint_of_vext h.footRec hext) h.keptRec
+    (cfootprint_of_vext h.footInitial hext) h.keptInitial
     (cfootprint_of_vext h.footDescent hext) h.keptDescent
     (cfootprint_of_vext h.footEq hext) h.keptEq
     (cfootprint_of_vext h.footDecEqNat hext) h.keptDecEqNat
     (cfootprint_of_vext h.footDecEqBool hext) h.keptDecEqBool
     (cfootprint_of_vext h.footBeq hext) h.keptBeq
-    h.sigma h.mk h.cases h.go h.eager h.descent h.eq h.decEqNat h.decEqBool h.beq
+    h.sigma h.mk h.cases h.go h.eager h.natRec h.initial h.descent h.eq h.decEqNat h.decEqBool h.beq
 
 theorem BitsMatch.of_vext {v w : native.Verifier} {S_drop : U32 → Bool}
     {g : GenContextC} {K₀ : U32 → Prop}
@@ -119,23 +127,20 @@ theorem BitsMatch.of_vext {v w : native.Verifier} {S_drop : U32 → Bool}
    cfootprint_of_vext h.footProof hext, h.keptProof,
    h.mod, h.div, h.add, h.decide, h.proof, h.proofShape⟩
 
-/-- Unpack `native.Verifier.fix v c = ok (some x)` into footprint + retention for all 10 fields
-plus the `Nat.beq` closure lookup equation. -/
-theorem v_fix_closure {v : native.Verifier} {S_drop : U32 → Bool}
-    {g : GenContextC} {K₀ : U32 → Prop} {c : native.Closure} {x : native.Fix}
-    (hclos : ClosureInFootprint v S_drop g K₀ c)
-    (hcall : native.Verifier.fix v c = Result.ok (some x)) :
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.sigma ∧ S_drop x.sigma = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.mk ∧ S_drop x.mk = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.cases ∧ S_drop x.cases = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.go ∧ S_drop x.go = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.eager ∧ S_drop x.eager = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.descent ∧ S_drop x.descent = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.eq ∧ S_drop x.eq = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.dec_eq_nat ∧ S_drop x.dec_eq_nat = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.dec_eq_bool ∧ S_drop x.dec_eq_bool = false) ∧
-    (CFootprint (maskedNatFree v S_drop) g K₀ x.beq ∧ S_drop x.beq = false) ∧
-    native.Closure.get c (toStr "Nat.beq") = Result.ok (some x.beq) := by
+private theorem fix_lookups {v : native.Verifier} {c : native.Closure} {x : native.Fix}
+    (hcall : native.Verifier.fix v c = .ok (some x)) :
+    native.Closure.get c (toStr "PSigma") = .ok (some x.sigma) ∧
+    native.Closure.get c (toStr "PSigma.mk") = .ok (some x.mk) ∧
+    native.Closure.get c (toStr "PSigma.casesOn") = .ok (some x.cases) ∧
+    native.Closure.get c (toStr "WellFounded.Nat.fix.go") = .ok (some x.go) ∧
+    native.Closure.get c (toStr "WellFounded.Nat.eager") = .ok (some x.eager) ∧
+    native.Closure.get c (toStr "Nat.rec") = .ok (some x.nat_rec) ∧
+    native.Closure.get c (toStr "WellFounded.Nat.fix._proof_1") = .ok (some x.initial) ∧
+    native.Closure.get c (toStr "WellFounded.Nat.fix.go._proof_2") = .ok (some x.descent) ∧
+    native.Closure.get c (toStr "Eq") = .ok (some x.eq) ∧
+    native.Closure.get c (toStr "instDecidableEqNat") = .ok (some x.dec_eq_nat) ∧
+    native.Closure.get c (toStr "instDecidableEqBool") = .ok (some x.dec_eq_bool) ∧
+    native.Closure.get c (toStr "Nat.beq") = .ok (some x.beq) := by
   unfold native.Verifier.fix at hcall
   obtain ⟨o0, h0, hcall⟩ := bind_eq_ok hcall
   cases o0 with | none => cases Result.ok_injective hcall | some v0 =>
@@ -157,9 +162,36 @@ theorem v_fix_closure {v : native.Verifier} {S_drop : U32 → Bool}
   cases o8 with | none => cases Result.ok_injective hcall | some v8 =>
   obtain ⟨o9, h9, hcall⟩ := bind_eq_ok hcall
   cases o9 with | none => cases Result.ok_injective hcall | some v9 =>
+  obtain ⟨o10, h10, hcall⟩ := bind_eq_ok hcall
+  cases o10 with | none => cases Result.ok_injective hcall | some v10 =>
+  obtain ⟨o11, h11, hcall⟩ := bind_eq_ok hcall
+  cases o11 with | none => cases Result.ok_injective hcall | some v11 =>
   cases Option.some.inj (Result.ok_injective hcall)
+  exact ⟨h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩
+
+/-- Unpack `native.Verifier.fix v c = ok (some x)` into footprint + retention for all 12 fields
+plus the `Nat.beq` closure lookup equation. -/
+theorem v_fix_closure {v : native.Verifier} {S_drop : U32 → Bool}
+    {g : GenContextC} {K₀ : U32 → Prop} {c : native.Closure} {x : native.Fix}
+    (hclos : ClosureInFootprint v S_drop g K₀ c)
+    (hcall : native.Verifier.fix v c = Result.ok (some x)) :
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.sigma ∧ S_drop x.sigma = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.mk ∧ S_drop x.mk = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.cases ∧ S_drop x.cases = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.go ∧ S_drop x.go = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.eager ∧ S_drop x.eager = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.nat_rec ∧ S_drop x.nat_rec = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.initial ∧ S_drop x.initial = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.descent ∧ S_drop x.descent = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.eq ∧ S_drop x.eq = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.dec_eq_nat ∧ S_drop x.dec_eq_nat = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.dec_eq_bool ∧ S_drop x.dec_eq_bool = false) ∧
+    (CFootprint (maskedNatFree v S_drop) g K₀ x.beq ∧ S_drop x.beq = false) ∧
+    native.Closure.get c (toStr "Nat.beq") = Result.ok (some x.beq) := by
+  obtain ⟨h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := fix_lookups hcall
   exact ⟨hclos _ _ h0, hclos _ _ h1, hclos _ _ h2, hclos _ _ h3, hclos _ _ h4,
-    hclos _ _ h5, hclos _ _ h6, hclos _ _ h7, hclos _ _ h8, hclos _ _ h9, h9⟩
+    hclos _ _ h5, hclos _ _ h6, hclos _ _ h7, hclos _ _ h8, hclos _ _ h9,
+    hclos _ _ h10, hclos _ _ h11, h11⟩
 
 /-! ### 2. `WellFounded.Nat.fix`, Euclid, and Bitwise Twin builders -/
 
@@ -469,6 +501,7 @@ start_proof v_measureP_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.N
   have hx13 := hx12.trans hx3
   obtain ⟨hst4, hx4, hn4, hrFam⟩ := v_familyP (ps := List.nil) (Γ := .nil) hst3 (hst.vworld_mono hW hx13) ⟨List.nodup_nil, by simp⟩ l3 hfam
   have hx14 := hx13.trans hx4
+  dsimp only at hmot
   obtain ⟨hst5, hx5, hn5, hrMot⟩ := v_konstP hst4 (hrSig.mono (hx3.trans hx4)) (hrN.mono ((hx2.trans hx3).trans hx4)) l4 hmot
   have hx15 := hx14.trans hx5
   obtain ⟨hst6, hx6, -, hf1, hn6, hl1, hrS⟩ :=
@@ -490,6 +523,7 @@ finish_proof v_measureP_parts := by
   have hrN2_7 : VRead L v7 S_drop g K₀ ([psH, pmH]) (tele2 (Xh.sig P) P.N) nat P.N :=
     (hrN.mono ((((hx2.trans hx3).trans hx4).trans hx5).trans (hx6.trans hx7))).wkClosedEq (tele2 (Xh.sig P) P.N)
       hnd2 (fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption)
+  dsimp only at hsec
   obtain ⟨hst8, hx8, hn8, hrSec⟩ := v_konstP hst7 hrN2_7 hrM l7 hsec
   obtain ⟨hst9, hx9, hn9, hrFir⟩ := v_lamP hst8 hf2 (hrN1_7.mono hx8) (by exact hrSec) l8 hfir
   have hx69 := (hx7.trans hx8).trans hx9
@@ -601,6 +635,7 @@ theorem v_rec_tyP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
       have hwk : (P.N : Expr L.ζ 0 ps.length).wk = (P.N : Expr L.ζ 0 (ps.length + 1)) := by
         rw [expr_wk_eq_subst]; simp
       rw [hwk]; exact h1 (by simp))
+  dsimp only at harr
   obtain ⟨hst7, hx7, hn7, hrArr⟩ := v_arrowP hst6 hrLt hrN6 l6 harr
   have hrArr' : VRead L v7 S_drop g K₀ (ps ++ [py]) Γ1 body
       (by simpa [List.length_append] using arrow (Fh.ltApp P (Xh.mu P (.var (Fin.last ps.length))) (Xh.mu P sE.wk)) P.N) := by
@@ -649,6 +684,7 @@ theorem v_fun_tyP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   have hl1_4 : psH.val < v4.next.val := Nat.lt_of_lt_of_le hl1 hx4.nextLe
   have hrN4 : VRead L v4 S_drop g K₀ ([psH]) (tele1 (Xh.sig P)) nat P.N :=
     (hrN.mono ((hx2.trans hx3).trans hx4)).wkClosedEq (tele1 (Xh.sig P)) (List.nodup_singleton _) (by simpa using hl1_4)
+  dsimp only at harr
   obtain ⟨hst5, hx5, hn5, hrArr⟩ := v_arrowP hst4 hrRt hrN4 l4 harr
   obtain ⟨hst6, hx6, hn6, hrPi⟩ := v_piP hst5 hf1 (hrSig.mono ((hx3.trans hx4).trans hx5)) (by exact hrArr) l5 hcall
   have hxAll := ((hx13.trans hx4).trans hx5).trans hx6
@@ -675,29 +711,6 @@ theorem v_eagerP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   obtain ⟨hst1, hx1, hn1, hrC⟩ := v_cP hst ⟨he.1, he.2.1⟩ hX.footEager hX.keptEager hX.eager legal hce
   obtain ⟨hst2, hx2, hn2, hrA⟩ := v_app1P hst1 hrC (he.mono hx1) l1 hcall
   exact ⟨hst2, hx1.trans hx2, hn2.trans hn1, hrA⟩
-
-theorem v_startP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {Xh : FixHeads L.E} {f : native.Fuel} {Fh : FuelHeads L.E}
-    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
-    {m i : U32} {mE : Expr L.ζ 0 ps.length}
-    {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hX : FixMatch v S_drop g K₀ L x Xh) (hF : FuelMatch v S_drop g K₀ L f Fh)
-    (hm : VRead L v S_drop g K₀ ps Γ m mE)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.start v x f m).eval
-      (Twin.Body.Kernel.native.Verifier.start v x f m).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Xh.start P Fh mE) := by
-  rw [Twin.Body.Kernel.native.Verifier.start.eq_body] at hcall
-  obtain ⟨⟨sm, v1⟩, _, hsm, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨e, v2⟩, _, he, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨hst1, hx1, hn1, hrSM⟩ := v_succP hst hW hm legal hsm
-  obtain ⟨hst2, hx2, hn2, hrE⟩ := v_eagerP hst1 (hX.of_vext hx1) hrSM l1 he
-  have hx12 := hx1.trans hx2
-  obtain ⟨hst3, hx3, hn3, hrLt⟩ := v_ltP hst2 (hst.vworld_mono hW hx12) (hF.of_vext hx12) (hm.mono hx12) hrE l2 hcall
-  exact ⟨hst3, hx12.trans hx3, by rw [hn3, hn2, hn1], hrLt⟩
 
 theorem v_eq_natP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -750,6 +763,7 @@ theorem v_if_trueP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   obtain ⟨fin, _⟩ := body_lift_ok hcall
   obtain ⟨hRes, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
   cases Option.some.inj hRes
+  dsimp only at hp hd hcd
   obtain ⟨hst1, hx1, hn1, hrBt⟩ := v_cP hst ⟨ht.1, ht.2.1⟩ hBM.footBool hBM.keptBool hBM.bool legal hbc
   have hps1 : ps.Nodup ∧ ∀ p ∈ ps, p.val < v1.next.val := ⟨ht.1, fun p hp => Nat.lt_of_lt_of_le (ht.2.1 p hp) hx1.nextLe⟩
   obtain ⟨B', hB', hst2, hx2, hn2, hrTr⟩ := v_bool_litP hst1 (hst.vworld_mono hW hx1) hps1 l1 hbl
@@ -796,6 +810,7 @@ theorem v_fix_goP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   have hx12 := hx1.trans hx2
   have hps2 : ps.Nodup ∧ ∀ p ∈ ps, p.val < v2.next.val := ⟨hps.1, fun p hp => Nat.lt_of_lt_of_le (hps.2 p hp) hx12.nextLe⟩
   obtain ⟨hst3, hx3, hn3, hrN⟩ := v_natP hst2 (hst.vworld_mono hW hx12) hps2 l2 hnat
+  dsimp only at hmot
   obtain ⟨hst4, hx4, hn4, hrMot⟩ := v_konstP hst3 (hrSig.mono hx3) hrN l3 hmot
   have hx14 := (hx12.trans hx3).trans hx4
   have hps4 : ps.Nodup ∧ ∀ p ∈ ps, p.val < v4.next.val := ⟨hps.1, fun p hp => Nat.lt_of_lt_of_le (hps.2 p hp) hx14.nextLe⟩
@@ -806,6 +821,295 @@ theorem v_fix_goP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     (hrSig.mono ((hx3.trans hx4).trans hx5)) (hrMot.mono hx5) hrMeas
     (hg.mono hx15) (hfu.mono hx15) (hs.mono hx15) (hh.mono hx15) l5 hcall
   exact ⟨hst6, hx15.trans hx6, by rw [hn6, hn5, hn4, hn3, hn2, hn1], hrA⟩
+
+/-- The fallback uses the actual initial-proof head, the same measure
+as the fuel, and the original pair. It consumes six fresh variables. -/
+theorem v_fix_baseP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {x : native.Fix} {Xh : FixHeads L.E}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
+    {gv s i : U32} {gE sE : Expr L.ζ 0 ps.length}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hX : FixMatch v S_drop g K₀ L x Xh)
+    (hg : VRead L v S_drop g K₀ ps Γ gv gE) (hs : VRead L v S_drop g K₀ ps Γ s sE)
+    (hnext : v.next.val + 6 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_base v x gv s).eval
+      (Twin.Body.Kernel.native.Verifier.fix_base v x gv s).entry q = .ok ((i, w), rest)) :
+    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 6 ∧
+      VRead L w S_drop g K₀ ps Γ i (Xh.fixBase P gE sE) := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_base.eq_body] at hcall
+  obtain ⟨⟨sig, v1⟩, _, hsig, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨⟨meas, v2⟩, _, hmeas, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨⟨ms, v3⟩, _, hms, l3, hcall⟩ := body_bind_legal l2 hcall
+  obtain ⟨⟨fuel, v4⟩, _, hsucc, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨⟨proof, v5⟩, _, hproof, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨args, hargs, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hargs
+  cases Result.ok_injective hargs
+  obtain ⟨⟨h, v6⟩, _, happ, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨hst1, hx1, hn1, rSig⟩ := v_sigP (Γ := Γ) hst hW hX ⟨hs.1, hs.2.1⟩ legal hsig
+  obtain ⟨hst2, hx2, hn2, rMeas⟩ := v_measureP (Γ := Γ) hst1 (hst.vworld_mono hW hx1)
+    (hX.of_vext hx1) ⟨rSig.1, rSig.2.1⟩ (by rw [hn1]; omega) l1 hmeas
+  have hx12 := hx1.trans hx2
+  obtain ⟨hst3, hx3, hn3, rMs⟩ := v_muP hst2 (hst.vworld_mono hW hx12) (hX.of_vext hx12)
+    (hs.mono hx12) (by rw [hn2, hn1]; omega) l2 hms
+  obtain ⟨hst4, hx4, hn4, rFuel⟩ := v_succP hst3 (hst.vworld_mono hW (hx12.trans hx3)) rMs l3 hsucc
+  have hx14 := (hx12.trans hx3).trans hx4
+  have X4 := hX.of_vext hx14
+  obtain ⟨hst5, hx5, hn5, rProof⟩ := v_c1P (Γ := Γ) (k := 1#usize) hst4 (hst.vworld_mono hW hx14)
+    ⟨rFuel.1, rFuel.2.1⟩ X4.footInitial X4.keptInitial X4.initial l4 hproof
+  have hx25 := (hx3.trans hx4).trans hx5
+  have hx15 := hx14.trans hx5
+  obtain ⟨hst6, hx6, hn6, rH⟩ := v_app3sP hst5 rProof (rSig.mono (hx2.trans hx25))
+    (rMeas.mono hx25) (hs.mono hx15) l5 happ
+  have hx16 := hx15.trans hx6
+  obtain ⟨hst7, hx7, hn7, r⟩ := v_fix_goP hst6 (hst.vworld_mono hW hx16) (hX.of_vext hx16)
+    (hg.mono hx16) (rFuel.mono (hx5.trans hx6)) (hs.mono hx16) rH
+    (by rw [hn6, hn5, hn4, hn3, hn2, hn1]; omega) l6 hcall
+  exact ⟨hst7, hx16.trans hx7, by rw [hn7, hn6, hn5, hn4, hn3, hn2, hn1], r⟩
+
+/-- Only the inner proof argument is discarded. The callback evaluates the
+induction hypothesis at the new pair in the extended context. -/
+theorem v_fix_callP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {x : native.Fix} {Xh : FixHeads L.E} {f : native.Fuel} {Fh : FuelHeads L.E}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
+    {ih s i : U32} {ihE sE : Expr L.ζ 0 ps.length}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hX : FixMatch v S_drop g K₀ L x Xh) (hF : FuelMatch v S_drop g K₀ L f Fh)
+    (hih : VRead L v S_drop g K₀ ps Γ ih ihE) (hs : VRead L v S_drop g K₀ ps Γ s sE)
+    (hnext : v.next.val + 5 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_call v x f ih s).eval
+      (Twin.Body.Kernel.native.Verifier.fix_call v x f ih s).entry q = .ok ((i, w), rest)) :
+    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 5 ∧
+      VRead L w S_drop g K₀ ps Γ i (Xh.fixCall P Fh ihE sE) := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_call.eq_body] at hcall
+  obtain ⟨⟨sig, v1⟩, _, hsig, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨⟨⟨py, y⟩, v2⟩, _, hh, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨⟨my, v3⟩, _, hmy, l3, hcall⟩ := body_bind_legal l2 hcall
+  obtain ⟨⟨ms, v4⟩, _, hms, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨⟨lt, v5⟩, _, hlt, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨args, hargs, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hargs
+  cases Result.ok_injective hargs
+  obtain ⟨⟨val, v6⟩, _, happ, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨⟨body, v7⟩, _, hbody, l7, hcall⟩ := body_bind_legal l6 hcall
+  obtain ⟨hst1, hx1, hn1, rSig⟩ := v_sigP (Γ := Γ) hst hW hX ⟨hs.1, hs.2.1⟩ legal hsig
+  obtain ⟨hst2, hx2, -, fresh, hn2, live, rY⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := ps) (Γ := Γ) (D := Xh.sig P)
+      hst1 ⟨rSig.1, rSig.2.1⟩ (by rw [hn1]; omega) l1 hh
+  have hx12 := hx1.trans hx2
+  obtain ⟨hst3, hx3, hn3, rMy⟩ := v_muP hst2 (hst.vworld_mono hW hx12) (hX.of_vext hx12)
+    rY (by rw [hn2, hn1]; omega) l2 hmy
+  have hx13 := hx12.trans hx3
+  have rS := VRead.wk (D := Xh.sig P) (hs.mono hx13) fresh (live.trans_le hx3.nextLe)
+  obtain ⟨hst4, hx4, hn4, rMs⟩ := v_muP hst3 (hst.vworld_mono hW hx13) (hX.of_vext hx13)
+    rS (by rw [hn3, hn2, hn1]; omega) l3 hms
+  have hx14 := hx13.trans hx4
+  obtain ⟨hst5, hx5, hn5, rLt⟩ := v_ltP hst4 (hst.vworld_mono hW hx14) (hF.of_vext hx14)
+    (rMy.mono hx4) rMs l4 hlt
+  have hx25 := (hx3.trans hx4).trans hx5
+  have hx15 := hx12.trans hx25
+  have rIh := VRead.wk (D := Xh.sig P) (hih.mono hx15) fresh (live.trans_le hx25.nextLe)
+  obtain ⟨hst6, hx6, hn6, rNext⟩ := v_app1P hst5 rIh (rY.mono hx25) l5 happ
+  dsimp only at hbody
+  obtain ⟨hst7, hx7, hn7, rBody⟩ := v_konstP hst6 (rLt.mono hx6) rNext l6 hbody
+  let inner : Expr L.ζ 0 (ps.length + 1) :=
+    konst (Fh.ltApp P (Xh.mu P (.var (Fin.last ps.length))) (Xh.mu P sE.wk))
+      (.app ihE.wk (.var (Fin.last ps.length)))
+  have heq : ∀ {m : Nat} (_ : ps.length + 1 = m) (a b c : Expr L.ζ 0 m),
+      HEq a (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1)) → HEq b sE.wk → HEq c ihE.wk →
+      HEq (konst (Fh.ltApp P (Xh.mu P a) (Xh.mu P b)) (.app c a)) inner := by
+    intro m hm a b c ha hb hc
+    subst hm
+    obtain rfl := eq_of_heq ha
+    obtain rfl := eq_of_heq hb
+    obtain rfl := eq_of_heq hc
+    rfl
+  have rInner : VRead L v7 S_drop g K₀ (ps ++ [py]) (ctxSnoc Γ py (Xh.sig P)) body (exprSnoc py inner) := by
+    refine rBody.cast_expr (eq_of_heq ((heq (by simp) _ _ _ ?_ ?_ ?_).trans (exprSnoc_heq inner).symm))
+    all_goals simp [eq_mpr_eq_cast]
+  have hx17 := (hx15.trans hx6).trans hx7
+  obtain ⟨hst8, hx8, hn8, r⟩ := v_lamP (bE := inner) hst7 fresh
+    (rSig.mono (((hx2.trans hx25).trans hx6).trans hx7)) rInner l7 hcall
+  exact ⟨hst8, hx17.trans hx8, by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], r⟩
+
+section LoopTelescope
+
+variable {ζ : Sigs} {E : Env ζ} (P : Peano E) (F : FuelHeads E) (X : FixHeads E)
+    {ps : List U32} (pi pk : U32) (g : Expr ζ 0 ps.length)
+
+private theorem loopBase_cast :
+    X.fixBase P (exprSnoc pi g.wk) (exprSnoc pi (.var (Fin.last ps.length))) =
+      exprSnoc pi (X.fixBase P g.wk (.var (Fin.last ps.length))) := by
+  have move : ∀ {m : Nat}, ps.length + 1 = m → ∀ a b : Expr ζ 0 m,
+      HEq a g.wk → HEq b (Expr.var (Fin.last ps.length) : Expr ζ 0 (ps.length + 1)) →
+      HEq (X.fixBase P a b) (X.fixBase P g.wk (.var (Fin.last ps.length))) := by
+    intro m hm a b ha hb
+    subst hm
+    obtain rfl := eq_of_heq ha
+    obtain rfl := eq_of_heq hb
+    rfl
+  exact eq_of_heq ((move (by simp) _ _ (exprSnoc_heq _) (exprSnoc_heq _)).trans (exprSnoc_heq _).symm)
+
+private theorem loopSig_wk :
+    HEq (X.sig P (n := ps.length)).wk (X.sig P (n := (ps ++ [pi]).length)) := by
+  have move : ∀ {m : Nat}, ps.length + 1 = m →
+      HEq (X.sig P (n := ps.length)).wk (X.sig P (n := m)) := by
+    intro m hm
+    subst hm
+    rw [expr_wk_eq_subst]; simp
+  exact move (by simp)
+
+private def loopBody {k : Nat} (a ih : Expr ζ 0 k) : Expr ζ 0 (k + 1) :=
+  ap a.wk ([.var (Fin.last k), X.fixCall P F ih.wk (.var (Fin.last k))])
+
+private theorem loopBody_cast {xs : List U32} (a ih : Expr ζ 0 xs.length) :
+    ap (exprSnoc pk a.wk) ([exprSnoc pk (.var (Fin.last xs.length)),
+      X.fixCall P F (exprSnoc pk ih.wk) (exprSnoc pk (.var (Fin.last xs.length)))]) =
+      exprSnoc pk (loopBody P F X a ih) := by
+  have move : ∀ {m : Nat}, xs.length + 1 = m → ∀ b c d : Expr ζ 0 m,
+      HEq b a.wk → HEq c ih.wk → HEq d (Expr.var (Fin.last xs.length) : Expr ζ 0 (xs.length + 1)) →
+      HEq (ap b ([d, X.fixCall P F c d])) (loopBody P F X a ih) := by
+    intro m hm b c d hb hc hd
+    subst hm
+    obtain rfl := eq_of_heq hb
+    obtain rfl := eq_of_heq hc
+    obtain rfl := eq_of_heq hd
+    rfl
+  exact eq_of_heq ((move (by simp) _ _ _ (exprSnoc_heq _) (exprSnoc_heq _) (exprSnoc_heq _)).trans
+    (exprSnoc_heq _).symm)
+
+private theorem loopStep_cast :
+    Expr.lam (X.sig P) (loopBody P F X (exprSnoc pi g.wk) (exprSnoc pi (.var (Fin.last ps.length)))) =
+      exprSnoc pi (.lam (X.sig P) (loopBody P F X g.wk (.var (Fin.last ps.length)))) := by
+  have move : ∀ {m : Nat}, ps.length + 1 = m → ∀ a b : Expr ζ 0 m,
+      HEq a g.wk → HEq b (Expr.var (Fin.last ps.length) : Expr ζ 0 (ps.length + 1)) →
+      HEq (Expr.lam (X.sig P) (loopBody P F X a b))
+        (Expr.lam (X.sig P) (loopBody P F X g.wk (.var (Fin.last ps.length)))) := by
+    intro m hm a b ha hb
+    subst hm
+    obtain rfl := eq_of_heq ha
+    obtain rfl := eq_of_heq hb
+    rfl
+  exact eq_of_heq ((move (by simp) _ _ (exprSnoc_heq _) (exprSnoc_heq _)).trans (exprSnoc_heq _).symm)
+
+private theorem loopExpr_eq (fuel : Expr ζ 0 ps.length) :
+    ap (w X.natRec) ([konst P.N (arrow (X.sig P) P.N),
+      .lam (X.sig P) (X.fixBase P g.wk (.var (Fin.last ps.length))),
+      konst P.N (.lam (arrow (X.sig P) P.N)
+        (.lam (X.sig P) (loopBody P F X g.wk (.var (Fin.last ps.length))))), fuel]) =
+      X.fixLoop P F g fuel := by
+  have hv : (Expr.var (Fin.last ps.length) : Expr ζ 0 (ps.length + 1)).wk =
+      Expr.var (Fin.last ps.length).castSucc := by
+    rw [expr_wk_eq_subst, Expr.subst_var]
+  simp only [loopBody, hv, FixHeads.fixLoop]
+
+end LoopTelescope
+
+/-- The state placeholder is abstracted in both branches of the recursor.
+The step inserts its induction hypothesis before that same placeholder. -/
+theorem v_fix_loopP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {x : native.Fix} {Xh : FixHeads L.E} {f : native.Fuel} {Fh : FuelHeads L.E}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
+    {gv fuel i : U32} {gE fuE : Expr L.ζ 0 ps.length}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hX : FixMatch v S_drop g K₀ L x Xh) (hF : FuelMatch v S_drop g K₀ L f Fh)
+    (hg : VRead L v S_drop g K₀ ps Γ gv gE) (hfu : VRead L v S_drop g K₀ ps Γ fuel fuE)
+    (hnext : v.next.val + 13 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_loop v x f gv fuel).eval
+      (Twin.Body.Kernel.native.Verifier.fix_loop v x f gv fuel).entry q = .ok ((i, w), rest)) :
+    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 13 ∧
+      VRead L w S_drop g K₀ ps Γ i (Xh.fixLoop P Fh gE fuE) := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_loop.eq_body] at hcall
+  obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨⟨sig, v2⟩, _, hsig, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨⟨ty, v3⟩, _, hty, l3, hcall⟩ := body_bind_legal l2 hcall
+  obtain ⟨⟨mot, v4⟩, _, hmot, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨⟨⟨pk, s⟩, v5⟩, _, hs, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨⟨base, v6⟩, _, hbase, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨⟨zero, v7⟩, _, hzero, l7, hcall⟩ := body_bind_legal l6 hcall
+  obtain ⟨hst1, hx1, hn1, rN⟩ := v_natP (Γ := Γ) hst hW ⟨hg.1, hg.2.1⟩ legal hnat
+  obtain ⟨hst2, hx2, hn2, rSig⟩ := v_sigP (Γ := Γ) hst1 (hst.vworld_mono hW hx1)
+    (hX.of_vext hx1) ⟨rN.1, rN.2.1⟩ l1 hsig
+  dsimp only at hty hmot
+  obtain ⟨hst3, hx3, hn3, rTy⟩ := v_arrowP hst2 rSig (rN.mono hx2) l2 hty
+  obtain ⟨hst4, hx4, hn4, rMot⟩ := v_konstP hst3 (rN.mono (hx2.trans hx3)) rTy l3 hmot
+  have cell := verifier_hole_cellP hst4 l4 hs
+  obtain ⟨hst5, hx5, -, fresh, hn5, live, rS⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := ps) (Γ := Γ) (D := Xh.sig P)
+      hst4 ⟨rMot.1, rMot.2.1⟩ (by rw [hn4, hn3, hn2, hn1]; omega) l4 hs
+  have hx35 := (hx3.trans hx4).trans hx5
+  have hx15 := (hx1.trans hx2).trans hx35
+  obtain ⟨hst6, hx6, hn6, rBase⟩ := v_fix_baseP hst5 (hst.vworld_mono hW hx15) (hX.of_vext hx15)
+    (VRead.wk (D := Xh.sig P) (hg.mono hx15) fresh live) rS (by rw [hn5, hn4, hn3, hn2, hn1]; omega) l5 hbase
+  obtain ⟨hst7, hx7, hn7, rZero⟩ := v_lamP (bE := Xh.fixBase P gE.wk (.var (Fin.last ps.length)))
+    hst6 fresh (rSig.mono (hx35.trans hx6)) (rBase.cast_expr (loopBase_cast P Xh pk gE)) l6 hzero
+  obtain ⟨⟨⟨pi, ih⟩, v8⟩, _, hih, l8, hcall⟩ := body_bind_legal l7 hcall
+  obtain ⟨⟨cb, v9⟩, _, hcb, l9, hcall⟩ := body_bind_legal l8 hcall
+  obtain ⟨args, hargs, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hargs
+  cases Result.ok_injective hargs
+  obtain ⟨⟨body, v10⟩, _, happ, l10, hcall⟩ := body_bind_legal l9 hcall
+  obtain ⟨⟨inner, v11⟩, _, hlam, l11, hcall⟩ := body_bind_legal l10 hcall
+  obtain ⟨⟨outer, v12⟩, _, hout, l12, hcall⟩ := body_bind_legal l11 hcall
+  let T : Expr L.ζ 0 ps.length := arrow (Xh.sig P) P.N
+  obtain ⟨hst8, hx8, hpi, freshI, hn8, liveI, rI⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := ps) (Γ := Γ) (D := T)
+      hst7 ⟨rZero.1, rZero.2.1⟩ (by rw [hn7, hn6, hn5, hn4, hn3, hn2, hn1]; omega) l7 hih
+  have before : pk.val < pi.val := by rw [hpi]; exact live.trans_le (hx6.trans hx7).nextLe
+  have freshS : pk ∉ ps ++ [pi] := by simp [fresh, show pk ≠ pi from fun e => by rw [e] at before; omega]
+  have liveS := before.trans liveI
+  have hx68 := (hx6.trans hx7).trans hx8
+  have hx18 := hx15.trans hx68
+  have rS' := VRead.freeLast (L := L) (w := v8) (S_drop := S_drop) (g := g) (K₀ := K₀)
+    (ps := ps ++ [pi]) (Γ := ctxSnoc Γ pi T) (D := Xh.sig P) (i := s)
+    ⟨rI.1, rI.2.1⟩ freshS liveS (hx68.cells _ _ cell)
+  obtain ⟨hst9, hx9, hn9, rCb⟩ := v_fix_callP hst8 (hst.vworld_mono hW hx18)
+    (hX.of_vext hx18) (hF.of_vext hx18) (VRead.wk (D := Xh.sig P) rI freshS liveS) rS'
+    (by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1]; omega) l8 hcb
+  have rG := VRead.wk (D := Xh.sig P) (VRead.wk (D := T) (hg.mono hx18) freshI liveI) freshS liveS
+  obtain ⟨hst10, hx10, hn10, rBody⟩ := v_app2sP hst9 (rG.mono hx9) (rS'.mono hx9) rCb l9 happ
+  have hx6_10 := (hx68.trans hx9).trans hx10
+  have rSig' := vread_wk_cast (D := T) (rSig.mono (hx35.trans hx6_10)) freshI
+    (liveI.trans_le (hx9.trans hx10).nextLe) (loopSig_wk (ps := ps) P Xh pi)
+  let gI := exprSnoc pi gE.wk
+  let varI := exprSnoc pi (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))
+  obtain ⟨hst11, hx11, hn11, rInner⟩ := v_lamP (bE := loopBody P Fh Xh gI varI)
+    hst10 freshS rSig' (rBody.cast_expr (loopBody_cast P Fh Xh pk gI varI)) l10 hlam
+  have hx4_11 := ((hx4.trans hx5).trans hx6_10).trans hx11
+  obtain ⟨hst12, hx12, hn12, rOuter⟩ := v_lamP
+    (bE := .lam (Xh.sig P) (loopBody P Fh Xh gE.wk (.var (Fin.last ps.length))))
+    hst11 freshI (rTy.mono hx4_11) (rInner.cast_expr (loopStep_cast P Fh Xh pi gE)) l11 hout
+  obtain ⟨⟨step, v13⟩, _, hstep, l13, hcall⟩ := body_bind_legal l12 hcall
+  obtain ⟨⟨rc, v14⟩, _, hrc, l14, hcall⟩ := body_bind_legal l13 hcall
+  obtain ⟨args, hargs, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hargs
+  cases Result.ok_injective hargs
+  have hx2_12 := ((hx2.trans hx3).trans hx4_11).trans hx12
+  dsimp only at hstep
+  obtain ⟨hst13, hx13, hn13, rStep⟩ := v_konstP hst12 (rN.mono hx2_12) rOuter l12 hstep
+  have hx1_13 := (hx1.trans hx2_12).trans hx13
+  have X13 := hX.of_vext hx1_13
+  obtain ⟨hst14, hx14, hn14, rRc⟩ := v_c1P (Γ := Γ) (k := 1#usize) hst13 (hst.vworld_mono hW hx1_13)
+    ⟨rStep.1, rStep.2.1⟩ X13.footRec X13.keptRec X13.natRec l13 hrc
+  have hx11_14 := ((hx11.trans hx12).trans hx13).trans hx14
+  have hx8_14 := ((hx8.trans hx9).trans hx10).trans hx11_14
+  have hx1_14 := hx1_13.trans hx14
+  obtain ⟨hst15, hx15', hn15, r⟩ := v_app4sP hst14 rRc
+    (rMot.mono ((hx5.trans hx6_10).trans hx11_14)) (rZero.mono hx8_14) (rStep.mono hx14) (hfu.mono hx1_14) l14 hcall
+  exact ⟨hst15, hx1_14.trans hx15', by rw [hn15, hn14, hn13, hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1],
+    r.cast_expr (loopExpr_eq P Fh Xh gE fuE)⟩
 
 /-- Twin `Verifier.descent`. Consumes 2 holes. -/
 theorem v_descentP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
@@ -1012,109 +1316,6 @@ theorem v_recursionP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
       VRead L w S_drop g K₀ ps Γ i (Xh.recursion P Fh gE kE sE hsE) :=
   v_recursionP_parts hst hW hX hF hg hk hsR hhs hnext legal hcall
 
-/-- Twin `Verifier.fuel_ty`. Consumes 2 holes. -/
-theorem v_fuel_tyP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {Xh : FixHeads L.E} {f : native.Fuel} {Fh : FuelHeads L.E}
-    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length} {i : U32}
-    {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hX : FixMatch v S_drop g K₀ L x Xh) (hF : FuelMatch v S_drop g K₀ L f Fh)
-    (hps : ps.Nodup ∧ ∀ p ∈ ps, p.val < v.next.val)
-    (hnext : v.next.val + 2 < 2 ^ 32)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.fuel_ty v x f).eval
-      (Twin.Body.Kernel.native.Verifier.fuel_ty v x f).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 2 ∧ VRead L w S_drop g K₀ ps Γ i (Xh.fuelTy P Fh) := by
-  rw [Twin.Body.Kernel.native.Verifier.fuel_ty.eq_body] at hcall
-  obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨⟨pm, m⟩, v2⟩, _, hh1, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨⟨⟨pn, _n⟩, v3⟩, _, hh2, l3, hcall⟩ := body_bind_legal l2 hcall
-  obtain ⟨⟨st, v4⟩, _, hst_, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨body, v5⟩, _, harr, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨body1, v6⟩, _, hpi1, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hnat
-  obtain ⟨hst2, hx2, -, hf1, hn2, hl1, hrM⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := List.nil) (Γ := .nil) (D := P.N)
-      hst1 ⟨List.nodup_nil, by simp⟩ (by rw [hn1]; omega) l1 hh1
-  obtain ⟨hst3, hx3, -, hf2, hn3, hl2, _⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pm]) (Γ := tele1 P.N) (D := P.N)
-      hst2 ⟨by simp, by simpa using hl1⟩ (by rw [hn2, hn1]; omega) l2 hh2
-  have hx13 := (hx1.trans hx2).trans hx3
-  have hrM2 : VRead L v3 S_drop g K₀ ([pm, pn]) (tele2 P.N P.N) m (Model.Native.v (k := 2) 0) :=
-    VRead.wkVar (hrM.mono hx3) hf2 hl2 (tele2 P.N P.N)
-  obtain ⟨hst4, hx4, hn4, hrSt⟩ := v_startP hst3 (hst.vworld_mono hW hx13) (hX.of_vext hx13) (hF.of_vext hx13) hrM2 l3 hst_
-  have hl1_4 : pm.val < v4.next.val := Nat.lt_of_lt_of_le hl1 (hx3.trans hx4).nextLe
-  have hl2_4 : pn.val < v4.next.val := Nat.lt_of_lt_of_le hl2 hx4.nextLe
-  have hnd2 : ([pm, pn] : List U32).Nodup := List.nodup_cons.mpr ⟨by simpa [eq_comm] using hf2, List.nodup_singleton _⟩
-  have hrN1_4 : VRead L v4 S_drop g K₀ ([pm]) (tele1 P.N) nat P.N :=
-    (hrN.mono ((hx2.trans hx3).trans hx4)).wkClosedEq (tele1 P.N) (List.nodup_singleton _) (by simpa using hl1_4)
-  have hrN2_4 : VRead L v4 S_drop g K₀ ([pm, pn]) (tele2 P.N P.N) nat P.N :=
-    (hrN.mono ((hx2.trans hx3).trans hx4)).wkClosedEq (tele2 P.N P.N) hnd2 (fun q hq => by
-      simp at hq; rcases hq with rfl | rfl <;> assumption)
-  obtain ⟨hst5, hx5, hn5, hrArr⟩ := v_arrowP hst4 hrSt hrN2_4 l4 harr
-  obtain ⟨hst6, hx6, hn6, hrPi1⟩ := v_piP hst5 hf2 (hrN1_4.mono hx5) (by exact hrArr) l5 hpi1
-  obtain ⟨hst7, hx7, hn7, hrPi2⟩ := v_piP hst6 hf1 (hrN.mono ((((hx2.trans hx3).trans hx4).trans hx5).trans hx6)) (by exact hrPi1) l6 hcall
-  have hxAll := (((hx13.trans hx4).trans hx5).trans hx6).trans hx7
-  have hrPi20 : VRead L w S_drop g K₀ List.nil .nil i (Xh.fuelTy P Fh) := hrPi2
-  have hrClosed : VRead L w S_drop g K₀ ps Γ i (Xh.fuelTy P Fh) :=
-    hrPi20.wkClosedEq Γ hps.1 (fun p hp => Nat.lt_of_lt_of_le (hps.2 p hp) hxAll.nextLe)
-  exact ⟨hst7, hxAll, by rw [hn7, hn6, hn5, hn4, hn3, hn2, hn1], hrClosed⟩
-
-/-- Twin `Verifier.op_lam`. Consumes 2 holes. -/
-theorem v_op_lamP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {Xh : FixHeads L.E} {f : native.Fuel} {Fh : FuelHeads L.E}
-    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
-    {op i : U32} {opH : Expr L.ζ 0 0}
-    {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hX : FixMatch v S_drop g K₀ L x Xh) (hF : FuelMatch v S_drop g K₀ L f Fh)
-    (hfootOp : CFootprint (maskedNatFree v S_drop) g K₀ op) (hkeptOp : S_drop op = false)
-    (hheadOp : DenotesHead L op 0 opH)
-    (hps : ps.Nodup ∧ ∀ p ∈ ps, p.val < v.next.val)
-    (hnext : v.next.val + 2 < 2 ^ 32)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.op_lam v x f op).eval
-      (Twin.Body.Kernel.native.Verifier.op_lam v x f op).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 2 ∧ VRead L w S_drop g K₀ ps Γ i (Xh.opLam P Fh opH) := by
-  rw [Twin.Body.Kernel.native.Verifier.op_lam.eq_body] at hcall
-  obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨⟨pm, m⟩, v2⟩, _, hh1, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨⟨⟨pn, n⟩, v3⟩, _, hh2, l3, hcall⟩ := body_bind_legal l2 hcall
-  obtain ⟨⟨st, v4⟩, _, hst_, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨body, v5⟩, _, happ, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨body1, v6⟩, _, hkon, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨⟨body2, v7⟩, _, hlam1, l7, hcall⟩ := body_bind_legal l6 hcall
-  obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hnat
-  obtain ⟨hst2, hx2, -, hf1, hn2, hl1, hrM⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := List.nil) (Γ := .nil) (D := P.N)
-      hst1 ⟨List.nodup_nil, by simp⟩ (by rw [hn1]; omega) l1 hh1
-  obtain ⟨hst3, hx3, -, hf2, hn3, hl2, hrNvar⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pm]) (Γ := tele1 P.N) (D := P.N)
-      hst2 ⟨by simp, by simpa using hl1⟩ (by rw [hn2, hn1]; omega) l2 hh2
-  have hx13 := (hx1.trans hx2).trans hx3
-  have hrM2 : VRead L v3 S_drop g K₀ ([pm, pn]) (tele2 P.N P.N) m (Model.Native.v (k := 2) 0) :=
-    VRead.wkVar (hrM.mono hx3) hf2 hl2 (tele2 P.N P.N)
-  obtain ⟨hst4, hx4, hn4, hrSt⟩ := v_startP hst3 (hst.vworld_mono hW hx13) (hX.of_vext hx13) (hF.of_vext hx13) hrM2 l3 hst_
-  have hx14 := hx13.trans hx4
-  obtain ⟨hst5, hx5, hn5, hrBody⟩ := v_app2P hst4 (cfootprint_of_vext hfootOp hx14) hkeptOp hheadOp
-    (hrM2.mono hx4) (hrNvar.mono hx4) l4 happ
-  obtain ⟨hst6, hx6, hn6, hrBody1⟩ := v_konstP hst5 (hrSt.mono hx5) hrBody l5 hkon
-  have hl1_6 : pm.val < v6.next.val := Nat.lt_of_lt_of_le hl1 (((hx3.trans hx4).trans hx5).trans hx6).nextLe
-  have hrN1_6 : VRead L v6 S_drop g K₀ ([pm]) (tele1 P.N) nat P.N :=
-    (hrN.mono ((((hx2.trans hx3).trans hx4).trans hx5).trans hx6)).wkClosedEq (tele1 P.N) (List.nodup_singleton _) (by simpa using hl1_6)
-  obtain ⟨hst7, hx7, hn7, hrLam1⟩ := v_lamP hst6 hf2 hrN1_6 (by exact hrBody1) l6 hlam1
-  obtain ⟨hst8, hx8, hn8, hrLam2⟩ := v_lamP hst7 hf1
-    (hrN.mono (((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7)) (by exact hrLam1) l7 hcall
-  have hxAll := (((hx14.trans hx5).trans hx6).trans hx7).trans hx8
-  have hrLam20 : VRead L w S_drop g K₀ List.nil .nil i (Xh.opLam P Fh opH) := hrLam2
-  have hrClosed : VRead L w S_drop g K₀ ps Γ i (Xh.opLam P Fh opH) :=
-    hrLam20.wkClosedEq Γ hps.1 (fun p hp => Nat.lt_of_lt_of_le (hps.2 p hp) hxAll.nextLe)
-  exact ⟨hst8, hxAll, by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], hrClosed⟩
-
 /-- Twin `Verifier.step_ty`. Consumes 7 holes. -/
 theorem v_step_tyP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -1160,6 +1361,7 @@ theorem v_step_tyP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   have hrN2_5 : VRead L v5 S_drop g K₀ ([pm, pn]) (tele2 P.N P.N) nat P.N :=
     (hrN.mono (((hx2.trans hx3).trans hx4).trans hx5)).wkClosedEq (tele2 P.N P.N) hnd2 (fun q hq => by
       simp at hq; rcases hq with rfl | rfl <;> assumption)
+  dsimp only at harr
   obtain ⟨hst6, hx6, hn6, hrArr⟩ := v_arrowP hst5 hrRt hrN2_5 l5 harr
   obtain ⟨hst7, hx7, hn7, hrPi1⟩ := v_piP hst6 hf2 (hrN1_5.mono hx6) (by exact hrArr) l6 hpi1
   obtain ⟨hst8, hx8, hn8, hrPi2⟩ := v_piP hst7 hf1
@@ -1363,202 +1565,6 @@ theorem v_step_lamP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
       (Twin.Body.Kernel.native.Verifier.step_lam v x f gv).entry q = .ok ((i, w), rest)) :
     VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 8 ∧ VRead L w S_drop g K₀ ps Γ i (Xh.stepLam P Fh gE) :=
   v_step_lamP_parts hst hW hX hF hg hnext legal hcall
-
-start_proof v_go_lamP_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {Xh : FixHeads L.E} {f : native.Fuel} {Fh : FuelHeads L.E}
-    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
-    {gv i : U32} {gE : Expr L.ζ 0 ps.length}
-    {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hX : FixMatch v S_drop g K₀ L x Xh) (hF : FuelMatch v S_drop g K₀ L f Fh)
-    (hg : VRead L v S_drop g K₀ ps Γ gv gE)
-    (hnext : v.next.val + 5 < 2 ^ 32)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.go_lam v x f gv).eval
-      (Twin.Body.Kernel.native.Verifier.go_lam v x f gv).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 5 ∧ VRead L w S_drop g K₀ ps Γ i (Xh.goLam P Fh gE) := by
-  rw [Twin.Body.Kernel.native.Verifier.go_lam.eq_body] at hcall
-  obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨⟨pm, m⟩, v2⟩, _, hh1, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨⟨⟨pn, n⟩, v3⟩, _, hh2, l3, hcall⟩ := body_bind_legal l2 hcall
-  obtain ⟨⟨⟨pp, p⟩, v4⟩, _, hh3, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨st, v5⟩, _, hst_, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨sm, v6⟩, _, hsm, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨⟨fuel, v7⟩, _, heag, l7, hcall⟩ := body_bind_legal l6 hcall
-  obtain ⟨⟨mn, v8⟩, _, hmn, l8, hcall⟩ := body_bind_legal l7 hcall
-  obtain ⟨⟨body, v9⟩, _, hgo, l9, hcall⟩ := body_bind_legal l8 hcall
-  obtain ⟨⟨body1, v10⟩, _, hlam1, l10, hcall⟩ := body_bind_legal l9 hcall
-  obtain ⟨⟨body2, v11⟩, _, hlam2, l11, hcall⟩ := body_bind_legal l10 hcall
-  have hps : ps.Nodup ∧ ∀ p ∈ ps, p.val < v.next.val := ⟨hg.1, hg.2.1⟩
-  obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (Γ := Γ) hst hW hps legal hnat
-  have hps1 : ps.Nodup ∧ ∀ p ∈ ps, p.val < v1.next.val := ⟨hps.1, fun p hp => Nat.lt_of_lt_of_le (hps.2 p hp) hx1.nextLe⟩
-  revert hnext hX hF l1 hcall hh1 l2 hh2 l3 hh3 l4 hst_ l5 hsm l6 heag l7 hmn l8 hgo l9 hlam1 l10 hlam2 l11
-    hst1 hx1 hn1 hrN hps1
-
-resume_proof v_go_lamP_parts := by
-  let Γ1 : Metalean.Ctx L.ζ 0 0 (ps ++ [pm]).length := ctxSnoc Γ pm P.N
-  obtain ⟨hst2, hx2, -, hf1, hn2, hl1, hrM⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := ps) (Γ := Γ) (D := P.N) hst1 hps1 (by rw [hn1]; omega) l1 hh1
-  let Γ2 : Metalean.Ctx L.ζ 0 0 ((ps ++ [pm]) ++ [pn]).length := ctxSnoc Γ1 pn P.N
-  obtain ⟨hst3, hx3, -, hf2, hn3, hl2, hrNvar⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := ps ++ [pm]) (Γ := Γ1) (D := P.N)
-      hst2 ⟨hrM.1, hrM.2.1⟩ (by rw [hn2, hn1]; omega) l2 hh2
-  let D3 : Expr L.ζ 0 ((ps ++ [pm]) ++ [pn]).length :=
-    Xh.start P Fh (exprSnoc pn (exprSnoc pm (Expr.var (Fin.last ps.length))).wk)
-  let Γ3 : Metalean.Ctx L.ζ 0 0 (((ps ++ [pm]) ++ [pn]) ++ [pp]).length := ctxSnoc Γ2 pp D3
-  obtain ⟨hst4, hx4, -, hf3, hn4, hl3, hrP⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := (ps ++ [pm]) ++ [pn]) (Γ := Γ2) (D := D3)
-      hst3 ⟨hrNvar.1, hrNvar.2.1⟩ (by rw [hn3, hn2, hn1]; omega) l3 hh3
-  have hx14 := ((hx1.trans hx2).trans hx3).trans hx4
-  have hl1_4 : pm.val < v4.next.val := Nat.lt_of_lt_of_le hl1 (hx3.trans hx4).nextLe
-  have hl2_4 : pn.val < v4.next.val := Nat.lt_of_lt_of_le hl2 hx4.nextLe
-  have hrM2_4 := VRead.wk (D := P.N) (hrM.mono (hx3.trans hx4)) hf2 hl2_4
-  obtain ⟨hst5, hx5, hn5, hrSt2⟩ := v_startP hst4 (hst.vworld_mono hW hx14) (hX.of_vext hx14) (hF.of_vext hx14) hrM2_4 l4 hst_
-  have hx15 := hx14.trans hx5
-  have hl3_5 : pp.val < v5.next.val := Nat.lt_of_lt_of_le hl3 hx5.nextLe
-  have hrM3_5 := VRead.wk (D := D3) (hrM2_4.mono hx5) hf3 hl3_5
-  obtain ⟨hst6, hx6, hn6, hrSM3⟩ := v_succP hst5 (hst.vworld_mono hW hx15) hrM3_5 l5 hsm
-  have hx16 := hx15.trans hx6
-  obtain ⟨hst7, hx7, hn7, hrFuel3⟩ := v_eagerP hst6 (hX.of_vext hx16) hrSM3 l6 heag
-  have hx17 := hx16.trans hx7
-  have hx47 := (hx5.trans hx6).trans hx7
-  have hl1_7 : pm.val < v7.next.val := Nat.lt_of_lt_of_le hl1_4 hx47.nextLe
-  have hl2_7 : pn.val < v7.next.val := Nat.lt_of_lt_of_le hl2_4 hx47.nextLe
-  have hl3_7 : pp.val < v7.next.val := Nat.lt_of_lt_of_le hl3 hx47.nextLe
-  have hrNvar3_7 := VRead.wk (D := D3) (hrNvar.mono (hx4.trans hx47)) hf3 hl3_7
-  obtain ⟨hst8, hx8, hn8, hrMN3⟩ := v_pairP hst7 (hst.vworld_mono hW hx17) (hX.of_vext hx17) (hrM3_5.mono (hx6.trans hx7)) hrNvar3_7 l7 hmn
-  have hx18 := hx17.trans hx8
-  have hx48 := hx47.trans hx8
-  have hl1_8 : pm.val < v8.next.val := Nat.lt_of_lt_of_le hl1_7 hx8.nextLe
-  have hl2_8 : pn.val < v8.next.val := Nat.lt_of_lt_of_le hl2_7 hx8.nextLe
-  have hl3_8 : pp.val < v8.next.val := Nat.lt_of_lt_of_le hl3_7 hx8.nextLe
-  have hrG3_8 := VRead.wk (D := D3) (VRead.wk (D := P.N) (VRead.wk (D := P.N) (hg.mono hx18) hf1 hl1_8) hf2 hl2_8) hf3 hl3_8
-  obtain ⟨hst9, hx9, hn9, hrBody⟩ := v_fix_goP hst8 (hst.vworld_mono hW hx18) (hX.of_vext hx18)
-    hrG3_8 (hrFuel3.mono hx8) hrMN3 (hrP.mono hx48) (by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1]; omega) l8 hgo
-  revert Γ3 hx2 hf1 hn2 hx3 hf2 hn3 hx4 hf3 hn4 hn5 hrSt2 hx6 hn6 hx7 hn7 hx8 hn8 hx18 hx48 hl1_8 hst9 hx9 hn9
-    hrBody
-
-resume_proof v_go_lamP_parts := by
-  let goLamBody : Expr L.ζ 0 (((ps ++ [pm]) ++ [pn]).length + 1) :=
-    Xh.fixGo P (exprSnoc pn (exprSnoc pm gE.wk).wk).wk
-      (Xh.eagerApp (P.S (exprSnoc pn (exprSnoc pm (Expr.var (Fin.last ps.length))).wk).wk))
-      (Xh.pair P (exprSnoc pn (exprSnoc pm (Expr.var (Fin.last ps.length))).wk).wk
-        (exprSnoc pn (Expr.var (Fin.last (ps ++ [pm]).length))).wk)
-      (.var (Fin.last ((ps ++ [pm]) ++ [pn]).length))
-  have hrBody' : VRead L v9 S_drop g K₀ (((ps ++ [pm]) ++ [pn]) ++ [pp]) Γ3 body (exprSnoc pp goLamBody) := by
-    have h1 : ∀ {m : Nat} (_ : ((ps ++ [pm]) ++ [pn]).length + 1 = m) (e0 e1 e2 e3 : Expr L.ζ 0 m),
-        HEq e0 (exprSnoc pn (exprSnoc pm gE.wk).wk).wk →
-        HEq e1 (exprSnoc pn (exprSnoc pm (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))).wk).wk →
-        HEq e2 (exprSnoc pn (Expr.var (Fin.last (ps ++ [pm]).length) : Expr L.ζ 0 ((ps ++ [pm]).length + 1))).wk →
-        HEq e3 (Expr.var (Fin.last ((ps ++ [pm]) ++ [pn]).length) : Expr L.ζ 0 (((ps ++ [pm]) ++ [pn]).length + 1)) →
-        HEq (Xh.fixGo P e0 (Xh.eagerApp (P.S e1)) (Xh.pair P e1 e2) e3) goLamBody := by
-      intro m hm e0 e1 e2 e3 h0 h1 h2 h3
-      subst hm; obtain rfl := eq_of_heq h0; obtain rfl := eq_of_heq h1; obtain rfl := eq_of_heq h2; obtain rfl := eq_of_heq h3; rfl
-    refine hrBody.cast_expr (eq_of_heq ((h1 (by simp) _ _ _ _ ?_ ?_ ?_ ?_).trans (exprSnoc_heq goLamBody).symm))
-    all_goals simp [exprSnoc, eq_mpr_eq_cast]
-  obtain ⟨hst10, hx10, hn10, hrLam1⟩ := v_lamP hst9 hf3 (hrSt2.mono (((hx6.trans hx7).trans hx8).trans hx9)) hrBody' l9 hlam1
-  revert hst10 hx10 hn10 hrLam1
-
-resume_proof v_go_lamP_parts := by
-  let goLam1Body : Expr L.ζ 0 ((ps ++ [pm]).length + 1) :=
-    Expr.lam (Xh.start P Fh (exprSnoc pm (Expr.var (Fin.last ps.length))).wk)
-      (Xh.fixGo P (exprSnoc pm gE.wk).wk.wk
-        (Xh.eagerApp (P.S (exprSnoc pm (Expr.var (Fin.last ps.length))).wk.wk))
-        (Xh.pair P (exprSnoc pm (Expr.var (Fin.last ps.length))).wk.wk (.var (Fin.last (ps ++ [pm]).length).castSucc))
-        (.var (Fin.last ((ps ++ [pm]).length + 1))))
-  have hrLam1' : VRead L v10 S_drop g K₀ ((ps ++ [pm]) ++ [pn]) Γ2 body1 (exprSnoc pn goLam1Body) := by
-    have h1 : ∀ {m : Nat} (_ : (ps ++ [pm]).length + 1 = m) (d1 : Expr L.ζ 0 m) (e0 e1 e2 e3 : Expr L.ζ 0 (m + 1)),
-        HEq d1 (exprSnoc pm (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))).wk →
-        HEq e0 (exprSnoc pm gE.wk).wk.wk →
-        HEq e1 (exprSnoc pm (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))).wk.wk →
-        HEq e2 (Expr.var (Fin.last (ps ++ [pm]).length).castSucc : Expr L.ζ 0 ((ps ++ [pm]).length + 1 + 1)) →
-        HEq e3 (Expr.var (Fin.last ((ps ++ [pm]).length + 1)) : Expr L.ζ 0 ((ps ++ [pm]).length + 1 + 1)) →
-        HEq (Expr.lam (Xh.start P Fh d1) (Xh.fixGo P e0 (Xh.eagerApp (P.S e1)) (Xh.pair P e1 e2) e3)) goLam1Body := by
-      intro m hm d1 e0 e1 e2 e3 hd1 h0 h1 h2 h3
-      subst hm; obtain rfl := eq_of_heq hd1
-      obtain rfl := eq_of_heq h0; obtain rfl := eq_of_heq h1; obtain rfl := eq_of_heq h2; obtain rfl := eq_of_heq h3; rfl
-    have hcast2 : HEq (exprSnoc pn (Expr.var (Fin.last (ps ++ [pm]).length) : Expr L.ζ 0 ((ps ++ [pm]).length + 1))).wk
-        (Expr.var (Fin.last (ps ++ [pm]).length).castSucc : Expr L.ζ 0 ((ps ++ [pm]).length + 1 + 1)) := by
-      simpa using expr_wk_heq (by simp) (exprSnoc_heq (p := pn) (Expr.var (Fin.last (ps ++ [pm]).length) : Expr L.ζ 0 ((ps ++ [pm]).length + 1)))
-    have hlast2 : HEq (Expr.var (Fin.last ((ps ++ [pm]) ++ [pn]).length) : Expr L.ζ 0 (((ps ++ [pm]) ++ [pn]).length + 1))
-        (Expr.var (Fin.last ((ps ++ [pm]).length + 1)) : Expr L.ζ 0 ((ps ++ [pm]).length + 1 + 1)) := by
-      have hlast : ∀ {a : Nat} (_ : (ps ++ [pm]).length + 1 = a),
-          HEq (Expr.var (Fin.last a) : Expr L.ζ 0 (a + 1))
-            (Expr.var (Fin.last ((ps ++ [pm]).length + 1)) : Expr L.ζ 0 ((ps ++ [pm]).length + 1 + 1)) := fun ha => by subst ha; rfl
-      exact hlast (by simp)
-    exact hrLam1.cast_expr (eq_of_heq ((h1 (by simp) _ _ _ _ _ (exprSnoc_heq _)
-      (expr_wk_heq (by simp) (exprSnoc_heq _)) (expr_wk_heq (by simp) (exprSnoc_heq _))
-      hcast2 hlast2).trans (exprSnoc_heq goLam1Body).symm))
-  have hl1_10 : pm.val < v10.next.val := Nat.lt_of_lt_of_le hl1_8 (hx9.trans hx10).nextLe
-  have hrN1_10 : VRead L v10 S_drop g K₀ (ps ++ [pm]) Γ1 nat P.N :=
-    vread_wk_cast (D := P.N) (hrN.mono (((((hx2.trans hx3).trans hx4).trans hx48).trans hx9).trans hx10)) hf1 hl1_10 (by
-      have h1 : ∀ {m : Nat} (_ : ps.length + 1 = m), HEq (P.N : Expr L.ζ 0 (ps.length + 1)) (P.N : Expr L.ζ 0 m) := fun hm => by subst hm; rfl
-      have hwk : (P.N : Expr L.ζ 0 ps.length).wk = (P.N : Expr L.ζ 0 (ps.length + 1)) := by rw [expr_wk_eq_subst]; simp
-      rw [hwk]; exact h1 (by simp))
-  obtain ⟨hst11, hx11, hn11, hrLam2⟩ := v_lamP hst10 hf2 hrN1_10 hrLam1' l10 hlam2
-  revert hst11 hx11 hn11 hrLam2
-
-finish_proof v_go_lamP_parts := by
-  let goLam2Body : Expr L.ζ 0 (ps.length + 1) :=
-    Expr.lam P.N (Expr.lam (Xh.start P Fh (.var (Fin.last ps.length).castSucc))
-      (Xh.fixGo P gE.wk.wk.wk (Xh.eagerApp (P.S (.var (Fin.last ps.length).castSucc.castSucc)))
-        (Xh.pair P (.var (Fin.last ps.length).castSucc.castSucc) (.var (Fin.last (ps.length + 1)).castSucc))
-        (.var (Fin.last (ps.length + 2)))))
-  have hrLam2' : VRead L v11 S_drop g K₀ (ps ++ [pm]) Γ1 body2 (exprSnoc pm goLam2Body) := by
-    have h1 : ∀ {m : Nat} (_ : ps.length + 1 = m) (d1 : Expr L.ζ 0 (m + 1)) (e0 e1 e2 e3 : Expr L.ζ 0 (m + 1 + 1)),
-        HEq d1 (Expr.var (Fin.last ps.length).castSucc : Expr L.ζ 0 (ps.length + 1 + 1)) →
-        HEq e0 gE.wk.wk.wk →
-        HEq e1 (Expr.var (Fin.last ps.length).castSucc.castSucc : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) →
-        HEq e2 (Expr.var (Fin.last (ps.length + 1)).castSucc : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) →
-        HEq e3 (Expr.var (Fin.last (ps.length + 2)) : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) →
-        HEq (Expr.lam P.N (Expr.lam (Xh.start P Fh d1) (Xh.fixGo P e0 (Xh.eagerApp (P.S e1)) (Xh.pair P e1 e2) e3))) goLam2Body := by
-      intro m hm d1 e0 e1 e2 e3 hd1 h0 h1 h2 h3
-      subst hm; obtain rfl := eq_of_heq hd1
-      obtain rfl := eq_of_heq h0; obtain rfl := eq_of_heq h1; obtain rfl := eq_of_heq h2; obtain rfl := eq_of_heq h3; rfl
-    have hd1 : HEq (exprSnoc pm (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))).wk
-        (Expr.var (Fin.last ps.length).castSucc : Expr L.ζ 0 (ps.length + 1 + 1)) := by
-      simpa using expr_wk_heq (by simp) (exprSnoc_heq (p := pm) (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1)))
-    have he1 : HEq (exprSnoc pm (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))).wk.wk
-        (Expr.var (Fin.last ps.length).castSucc.castSucc : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) := by
-      simpa using expr_wk_heq (by simp) (expr_wk_heq (by simp) (exprSnoc_heq (p := pm) (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))))
-    have he2 : HEq (Expr.var (Fin.last (ps ++ [pm]).length).castSucc : Expr L.ζ 0 ((ps ++ [pm]).length + 1 + 1))
-        (Expr.var (Fin.last (ps.length + 1)).castSucc : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) := by
-      have hlast : ∀ {a : Nat} (_ : ps.length + 1 = a),
-          HEq (Expr.var (Fin.last a).castSucc : Expr L.ζ 0 (a + 1 + 1))
-            (Expr.var (Fin.last (ps.length + 1)).castSucc : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) := fun ha => by subst ha; rfl
-      exact hlast (by simp)
-    have he3 : HEq (Expr.var (Fin.last ((ps ++ [pm]).length + 1)) : Expr L.ζ 0 ((ps ++ [pm]).length + 1 + 1))
-        (Expr.var (Fin.last (ps.length + 2)) : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) := by
-      have hlast : ∀ {a : Nat} (_ : ps.length + 1 = a),
-          HEq (Expr.var (Fin.last (a + 1)) : Expr L.ζ 0 (a + 1 + 1))
-            (Expr.var (Fin.last (ps.length + 2)) : Expr L.ζ 0 (ps.length + 1 + 1 + 1)) := fun ha => by subst ha; rfl
-      exact hlast (by simp)
-    exact hrLam2.cast_expr (eq_of_heq ((h1 (by simp) _ _ _ _ _ hd1
-      (expr_wk_heq (by simp) (expr_wk_heq (by simp) (exprSnoc_heq _))) he1 he2 he3).trans (exprSnoc_heq goLam2Body).symm))
-  obtain ⟨hst12, hx12, hn12, hrLam3⟩ := v_lamP hst11 hf1
-    (hrN.mono ((((((hx2.trans hx3).trans hx4).trans hx48).trans (hx9.trans hx10)).trans hx11))) hrLam2' l11 hcall
-  exact ⟨hst12, (((hx18.trans hx9).trans hx10).trans hx11).trans hx12,
-    by rw [hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], hrLam3⟩
-
-/-- Twin `Verifier.go_lam`. Consumes 5 holes. -/
-theorem v_go_lamP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {Xh : FixHeads L.E} {f : native.Fuel} {Fh : FuelHeads L.E}
-    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length}
-    {gv i : U32} {gE : Expr L.ζ 0 ps.length}
-    {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hX : FixMatch v S_drop g K₀ L x Xh) (hF : FuelMatch v S_drop g K₀ L f Fh)
-    (hg : VRead L v S_drop g K₀ ps Γ gv gE)
-    (hnext : v.next.val + 5 < 2 ^ 32)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.go_lam v x f gv).eval
-      (Twin.Body.Kernel.native.Verifier.go_lam v x f gv).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 5 ∧ VRead L w S_drop g K₀ ps Γ i (Xh.goLam P Fh gE) :=
-  v_go_lamP_parts hst hW hX hF hg hnext legal hcall
 
 start_proof v_fix_contextP_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -2194,6 +2200,7 @@ theorem v_euclid_bodyP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx
   obtain ⟨hst3, hx3, hn3, hrD⟩ := v_app2P hst2 (cfootprint_of_vext hX.footDecEqNat hx12) hX.keptDecEqNat hX.decEqNat
     (hm.mono hx12) (hrZ.mono hx2) l2 hd
   have hx13 := hx12.trans hx3
+  dsimp only at ht
   obtain ⟨hst4, hx4, hn4, hrT⟩ := v_konstP hst3 (hrM0.mono hx3) (hn.mono hx13) l3 ht
   have hx14 := hx13.trans hx4
   obtain ⟨hst5, hx5, hn5, hrF⟩ := v_euclid_on_falseP hst4 (hst.vworld_mono hW hx14)
@@ -2496,6 +2503,7 @@ finish_proof v_bits_rightP_parts := by
     (hg.mono hx17) (hn.mono hx17) (hm.mono hx17) (hr.mono hx17) (hh.mono hx17) l7 hst_
   cases Option.some.inj hB'''
   have hx18 := hx17.trans hx8
+  dsimp only at hcd
   obtain ⟨hst9, hx9, hn9, hrCd⟩ := v_cditeP hst8 (hst.vworld_mono hW hx18) (hL.of_vext hx18)
     (hrM0.mono (((hx5.trans hx6).trans hx7).trans hx8))
     (hrD.mono ((hx6.trans hx7).trans hx8)) (hrVal2.mono hx8) hrVal3 l8 hcd
@@ -2682,6 +2690,7 @@ finish_proof v_bits_bodyP_parts := by
     (hL.of_vext hx16) (hX.of_vext hx16) hrT (hm.mono hx16) (hrZ.mono ((((hx2.trans hx3).trans hx4).trans hx5).trans hx6)) l6 hift
   cases Option.some.inj hB''
   have hx17 := hx16.trans hx7
+  dsimp only at ht1
   obtain ⟨hst8, hx8, hn8, hrT1⟩ := v_konstP hst7 (hrN0.mono ((hx5.trans hx6).trans hx7)) hrVal2 l7 ht1
   have hx18 := hx17.trans hx8
   obtain ⟨B''', hB''', hst9, hx9, hn9, hrVal3⟩ := v_bits_on_falseP hst8 (hst.vworld_mono hW hx18)
@@ -4715,209 +4724,6 @@ finish_proof fix_step_check1_2P := by
   exact ⟨G21, hst21, hx1_20.trans hx21, by rw [hn21, hn20, hn19, hn18, hn17, hn16, hn15, hn14, hn13, hn12'],
     hrN20.mono hx21, hrFty11.mono ((hx12'.trans hx12_20).trans hx21), hStepBeta, hStepCongr⟩
 
-start_proof fix_step_check3_4P {v21 v22 v23 v24 v25 v26 v27 v28 v29 v30 v31 v32 v33 v34 v35 v36 v37 v38 v39 v40 v41 : native.Verifier}
-    {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {f : native.Fuel} {Fh : FuelHeads L.E} {x : native.Fix} {Xh : FixHeads L.E}
-    {nat fun_ty pg1 g1 pm2 m2 pn2 n2 pp p st gl lhs1 sm fuel mn2 rhs1 fuel_ty ph1 h1 pm3 m3 pn3 n3 pp1 p1 st1 e1 : U32}
-    {o : Option InputId}
-    {q21 q22 q23 q24 q25 q26 q27 q28 q29 q30 q31 q32 q33 q34 q35 q36 q37 q38 q39 q40
-     r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31 r32 r33 r34 r35 r36 r37 r38 r39 r40 : Cursor pureSignature}
-    (hst21 : VState G Δ v21) (hW : VWorld v21 S_drop g K₀ L P Bl)
-    (hF : FuelMatch v21 S_drop g K₀ L f Fh) (hX : FixMatch v21 S_drop g K₀ L x Xh)
-    (hrN : VRead L v21 S_drop g K₀ List.nil .nil nat P.N)
-    (hrFty : VRead L v21 S_drop g K₀ List.nil .nil fun_ty (Xh.funTy P Fh))
-    (hnext : v21.next.val + 17 < 2 ^ 32)
-    (l21 : AllReplies (LegalReply pureClosures o) q21) (l22 : AllReplies (LegalReply pureClosures o) q22)
-    (l23 : AllReplies (LegalReply pureClosures o) q23) (l24 : AllReplies (LegalReply pureClosures o) q24)
-    (l25 : AllReplies (LegalReply pureClosures o) q25) (l26 : AllReplies (LegalReply pureClosures o) q26)
-    (l27 : AllReplies (LegalReply pureClosures o) q27) (l28 : AllReplies (LegalReply pureClosures o) q28)
-    (l29 : AllReplies (LegalReply pureClosures o) q29) (l30 : AllReplies (LegalReply pureClosures o) q30)
-    (l31 : AllReplies (LegalReply pureClosures o) q31) (l32 : AllReplies (LegalReply pureClosures o) q32)
-    (l33 : AllReplies (LegalReply pureClosures o) q33) (l34 : AllReplies (LegalReply pureClosures o) q34)
-    (l35 : AllReplies (LegalReply pureClosures o) q35) (l36 : AllReplies (LegalReply pureClosures o) q36)
-    (l37 : AllReplies (LegalReply pureClosures o) q37) (l38 : AllReplies (LegalReply pureClosures o) q38)
-    (l39 : AllReplies (LegalReply pureClosures o) q39) (l40 : AllReplies (LegalReply pureClosures o) q40)
-    (hh9 : (Twin.Body.Kernel.native.Verifier.hole v21).eval (Twin.Body.Kernel.native.Verifier.hole v21).entry q21 = .ok (((pg1, g1), v22), r21))
-    (hh10 : (Twin.Body.Kernel.native.Verifier.hole v22).eval (Twin.Body.Kernel.native.Verifier.hole v22).entry q22 = .ok (((pm2, m2), v23), r22))
-    (hh11 : (Twin.Body.Kernel.native.Verifier.hole v23).eval (Twin.Body.Kernel.native.Verifier.hole v23).entry q23 = .ok (((pn2, n2), v24), r23))
-    (hh12 : (Twin.Body.Kernel.native.Verifier.hole v24).eval (Twin.Body.Kernel.native.Verifier.hole v24).entry q24 = .ok (((pp, p), v25), r24))
-    (hst_ : (Twin.Body.Kernel.native.Verifier.start v25 x f m2).eval (Twin.Body.Kernel.native.Verifier.start v25 x f m2).entry q25 = .ok ((st, v26), r25))
-    (hgl : (Twin.Body.Kernel.native.Verifier.go_lam v26 x f g1).eval (Twin.Body.Kernel.native.Verifier.go_lam v26 x f g1).entry q26 = .ok ((gl, v27), r26))
-    (hlhs1 : (Twin.Body.Kernel.native.Verifier.app v27 gl (Array.to_slice (Array.make 3#usize ([m2, n2, p])))).eval
-      (Twin.Body.Kernel.native.Verifier.app v27 gl (Array.to_slice (Array.make 3#usize ([m2, n2, p])))).entry q27 = .ok ((lhs1, v28), r27))
-    (hsm : (Twin.Body.Kernel.native.Verifier.impl.succ v28 m2).eval (Twin.Body.Kernel.native.Verifier.impl.succ v28 m2).entry q28 = .ok ((sm, v29), r28))
-    (hfu : (Twin.Body.Kernel.native.Verifier.eager v29 x sm).eval (Twin.Body.Kernel.native.Verifier.eager v29 x sm).entry q29 = .ok ((fuel, v30), r29))
-    (hmn2 : (Twin.Body.Kernel.native.Verifier.pair v30 x m2 n2).eval (Twin.Body.Kernel.native.Verifier.pair v30 x m2 n2).entry q30 = .ok ((mn2, v31), r30))
-    (hrhs1 : (Twin.Body.Kernel.native.Verifier.fix_go v31 x g1 fuel mn2 p).eval (Twin.Body.Kernel.native.Verifier.fix_go v31 x g1 fuel mn2 p).entry q31 = .ok ((rhs1, v32), r31))
-    (hhold2 : (Twin.Body.Kernel.native.Verifier.holds v32 (Array.to_slice (Array.make 4#usize ([(pg1, fun_ty), (pm2, nat), (pn2, nat), (pp, st)]))) nat lhs1 rhs1).eval
-      (Twin.Body.Kernel.native.Verifier.holds v32 (Array.to_slice (Array.make 4#usize ([(pg1, fun_ty), (pm2, nat), (pn2, nat), (pp, st)]))) nat lhs1 rhs1).entry q32 = .ok ((some (), v33), r32))
-    (hfuTy : (Twin.Body.Kernel.native.Verifier.fuel_ty v33 x f).eval (Twin.Body.Kernel.native.Verifier.fuel_ty v33 x f).entry q33 = .ok ((fuel_ty, v34), r33))
-    (hh13 : (Twin.Body.Kernel.native.Verifier.hole v34).eval (Twin.Body.Kernel.native.Verifier.hole v34).entry q34 = .ok (((ph1, h1), v35), r34))
-    (hh14 : (Twin.Body.Kernel.native.Verifier.hole v35).eval (Twin.Body.Kernel.native.Verifier.hole v35).entry q35 = .ok (((pm3, m3), v36), r35))
-    (hh15 : (Twin.Body.Kernel.native.Verifier.hole v36).eval (Twin.Body.Kernel.native.Verifier.hole v36).entry q36 = .ok (((pn3, n3), v37), r36))
-    (hh16 : (Twin.Body.Kernel.native.Verifier.hole v37).eval (Twin.Body.Kernel.native.Verifier.hole v37).entry q37 = .ok (((pp1, p1), v38), r37))
-    (hst1_ : (Twin.Body.Kernel.native.Verifier.start v38 x f m3).eval (Twin.Body.Kernel.native.Verifier.start v38 x f m3).entry q38 = .ok ((st1, v39), r38))
-    (he1 : (Twin.Body.Kernel.native.Verifier.app v39 h1 (Array.to_slice (Array.make 3#usize ([m3, n3, p1])))).eval
-      (Twin.Body.Kernel.native.Verifier.app v39 h1 (Array.to_slice (Array.make 3#usize ([m3, n3, p1])))).entry q39 = .ok ((e1, v40), r39))
-    (htyp3 : (Twin.Body.Kernel.native.Verifier.typed v40 (Array.to_slice (Array.make 4#usize ([(ph1, fuel_ty), (pm3, nat), (pn3, nat), (pp1, st1)]))) nat e1).eval
-      (Twin.Body.Kernel.native.Verifier.typed v40 (Array.to_slice (Array.make 4#usize ([(ph1, fuel_ty), (pm3, nat), (pn3, nat), (pp1, st1)]))) nat e1).entry q40 = .ok ((some (), v41), r40)) :
-    ∃ G41, VState G41 Δ v41 ∧ VExt v21 v41 ∧ v41.next.val = v21.next.val + 17 ∧
-      ClosedCheck L.E (tele4 (Xh.funTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))) P.N
-        (Model.Native.ap (Xh.goLam P Fh (Model.Native.v 0)) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
-        (Xh.fixGo P (Model.Native.v 0) (Xh.eagerApp (P.S (Model.Native.v 1))) (Xh.pair P (Model.Native.v 1) (Model.Native.v 2)) (Model.Native.v 3)) ∧
-      ClosedCheck L.E (tele4 (Xh.fuelTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))) P.N
-        (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
-        (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3])) := by
-  -- Check 3: goLamBeta
-  obtain ⟨hst22, hx22, -, -, hn22, ha1, hrG1⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := List.nil) (Γ := .nil) (D := Xh.funTy P Fh) hst21 ⟨List.nodup_nil, by simp⟩ (by omega) l21 hh9
-  obtain ⟨hst23, hx23, -, af2, hn23, ha2, hrM2⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pg1]) (Γ := tele1 (Xh.funTy P Fh)) (D := P.N) hst22 ⟨by simp, by simpa using ha1⟩ (by omega) l22 hh10
-  have ha1_23 : pg1.val < v23.next.val := Nat.lt_of_lt_of_le ha1 hx23.nextLe
-  have and2 : ([pg1, pm2] : List U32).Nodup := List.nodup_cons.mpr ⟨by simpa [eq_comm] using af2, List.nodup_singleton _⟩
-  obtain ⟨hst24, hx24, -, af3, hn24, ha3, hrN2⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pg1, pm2]) (Γ := tele2 (Xh.funTy P Fh) P.N) (D := P.N) hst23
-      ⟨and2, fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption⟩ (by omega) l23 hh11
-  have ha1_24 : pg1.val < v24.next.val := Nat.lt_of_lt_of_le ha1_23 hx24.nextLe
-  have ha2_24 : pm2.val < v24.next.val := Nat.lt_of_lt_of_le ha2 hx24.nextLe
-  have and3 : ([pg1, pm2, pn2] : List U32).Nodup :=
-    List.nodup_append.mpr ⟨and2, List.nodup_singleton pn2, fun x hx y hy => by simp at hy; subst hy; intro heq; exact af3 (heq ▸ hx)⟩
-  let Γ3 := tele4 (Xh.funTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))
-  obtain ⟨hst25, hx25, -, af4, hn25, ha4, hrP⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pg1, pm2, pn2]) (Γ := tele3 (Xh.funTy P Fh) P.N P.N)
-      (D := Xh.start P Fh (Model.Native.v (k := 3) 1)) hst24
-      ⟨and3, fun q hq => by simp at hq; rcases hq with rfl | rfl | rfl <;> assumption⟩ (by omega) l24 hh12
-  have hx21_25 := ((hx22.trans hx23).trans hx24).trans hx25
-  have ha3_25 : pn2.val < v25.next.val := Nat.lt_of_lt_of_le ha3 hx25.nextLe
-  have hrM2_3 : VRead L v25 S_drop g K₀ ([pg1, pm2, pn2]) (tele3 (Xh.funTy P Fh) P.N P.N) m2 (Model.Native.v (k := 3) 1) :=
-    VRead.wkVar (hrM2.mono (hx24.trans hx25)) af3 ha3_25 (tele3 (Xh.funTy P Fh) P.N P.N)
-  obtain ⟨hst26, hx26, hn26, hrSt⟩ := v_startP hst25 (hst21.vworld_mono hW hx21_25) (hX.of_vext hx21_25) (hF.of_vext hx21_25) hrM2_3 l25 hst_
-  have hx21_26 := hx21_25.trans hx26
-  have ha1_26 : pg1.val < v26.next.val := Nat.lt_of_lt_of_le ha1_24 (hx25.trans hx26).nextLe
-  have ha2_26 : pm2.val < v26.next.val := Nat.lt_of_lt_of_le ha2_24 (hx25.trans hx26).nextLe
-  have ha3_26 : pn2.val < v26.next.val := Nat.lt_of_lt_of_le ha3_25 hx26.nextLe
-  have ha4_26 : pp.val < v26.next.val := Nat.lt_of_lt_of_le ha4 hx26.nextLe
-  have and4 : ([pg1, pm2, pn2, pp] : List U32).Nodup :=
-    List.nodup_append.mpr ⟨and3, List.nodup_singleton pp, fun x hx y hy => by simp at hy; subst hy; intro heq; exact af4 (heq ▸ hx)⟩
-  have hrG1_4 : VRead L v26 S_drop g K₀ ([pg1, pm2, pn2, pp]) Γ3 g1 (Model.Native.v (k := 4) 0) :=
-    VRead.wkVar (VRead.wkVar (VRead.wkVar (hrG1.mono (((hx23.trans hx24).trans hx25).trans hx26)) af2 ha2_26 (tele2 (Xh.funTy P Fh) P.N))
-      af3 ha3_26 (tele3 (Xh.funTy P Fh) P.N P.N)) af4 ha4_26 Γ3
-  revert hrN hrFty l26 l27 l28 l29 l30 l31 l32 l33 l34 l35 l36 l37 l38 l39 l40 hgl hlhs1 hsm hfu hmn2 hrhs1
-    hhold2 hfuTy hh13 hh14 hh15 hh16 hst1_ he1 htyp3 hn22 af2 hn23 af3 hn24 hrN2 hx25 af4 hn25 hrP hrM2_3
-    hst26 hx26 hn26 hrSt hx21_26 ha1_26 ha2_26 ha3_26 ha4_26 hrG1_4 and2 Γ3 and4
-
-resume_proof fix_step_check3_4P := by
-  have hrM2_4 : VRead L v26 S_drop g K₀ ([pg1, pm2, pn2, pp]) Γ3 m2 (Model.Native.v (k := 4) 1) := VRead.wkVar (hrM2_3.mono hx26) af4 ha4_26 Γ3
-  have hrN2_4 : VRead L v26 S_drop g K₀ ([pg1, pm2, pn2, pp]) Γ3 n2 (Model.Native.v (k := 4) 2) := VRead.wkVar (hrN2.mono (hx25.trans hx26)) af4 ha4_26 Γ3
-  have hrP4 : VRead L v26 S_drop g K₀ ([pg1, pm2, pn2, pp]) Γ3 p (Model.Native.v (k := 4) 3) := hrP.mono hx26
-  obtain ⟨hst27, hx27, hn27, hrGl⟩ := v_go_lamP hst26 (hst21.vworld_mono hW hx21_26) (hX.of_vext hx21_26) (hF.of_vext hx21_26) hrG1_4
-    (by rw [hn26, hn25, hn24, hn23, hn22]; omega) l26 hgl
-  obtain ⟨hst28, hx28, hn28, hrLhs1⟩ := v_app3sP hst27 hrGl (hrM2_4.mono hx27) (hrN2_4.mono hx27) (hrP4.mono hx27) l27 hlhs1
-  have hx26_28 := hx27.trans hx28
-  have hx21_28 := hx21_26.trans hx26_28
-  obtain ⟨hst29, hx29, hn29, hrSm⟩ := v_succP hst28 (hst21.vworld_mono hW hx21_28) (hrM2_4.mono hx26_28) l28 hsm
-  have hx21_29 := hx21_28.trans hx29
-  obtain ⟨hst30, hx30, hn30, hrFu⟩ := v_eagerP hst29 (hX.of_vext hx21_29) hrSm l29 hfu
-  have hx26_30 := (hx26_28.trans hx29).trans hx30
-  have hx21_30 := hx21_26.trans hx26_30
-  obtain ⟨hst31, hx31, hn31, hrMN2⟩ := v_pairP hst30 (hst21.vworld_mono hW hx21_30) (hX.of_vext hx21_30)
-    (hrM2_4.mono hx26_30) (hrN2_4.mono hx26_30) l30 hmn2
-  have hx26_31 := hx26_30.trans hx31
-  have hx21_31 := hx21_26.trans hx26_31
-  obtain ⟨hst32, hx32, hn32, hrRhs1⟩ := v_fix_goP hst31 (hst21.vworld_mono hW hx21_31) (hX.of_vext hx21_31)
-    (hrG1_4.mono hx26_31) (hrFu.mono hx31) hrMN2 (hrP4.mono hx26_31)
-    (by rw [hn31, hn30, hn29, hn28, hn27, hn26, hn25, hn24, hn23, hn22]; omega) l31 hrhs1
-  have hx26_32 := hx26_31.trans hx32
-  have hx21_32 := hx21_26.trans hx26_32
-  have ha1_32 : pg1.val < v32.next.val := Nat.lt_of_lt_of_le ha1_26 hx26_32.nextLe
-  have ha2_32 : pm2.val < v32.next.val := Nat.lt_of_lt_of_le ha2_26 hx26_32.nextLe
-  have ha3_32 : pn2.val < v32.next.val := Nat.lt_of_lt_of_le ha3_26 hx26_32.nextLe
-  have ha4_32 : pp.val < v32.next.val := Nat.lt_of_lt_of_le ha4_26 hx26_32.nextLe
-  have hrN32 := hrN.mono hx21_32
-  have htele3 : VTeles L v32 S_drop g K₀ ([(pg1, fun_ty), (pm2, nat), (pn2, nat), (pp, st)] : List (U32 × U32)) Γ3 :=
-    VTeles.snoc (VTeles.snoc (VTeles.snoc (VTeles.snoc VTeles.nil (by simp) ha1_32 (hrFty.mono hx21_32))
-      (by simpa using af2) ha2_32 (hrN32.wkClosedEq (tele1 (Xh.funTy P Fh)) (e1 := P.N) (List.nodup_singleton _) (by simpa using ha1_32)))
-      (by simpa using af3) ha3_32 (hrN32.wkClosedEq (tele2 (Xh.funTy P Fh) P.N) (e1 := P.N) and2 (fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption)))
-      (by simpa using af4) ha4_32 (hrSt.mono hx26_32)
-  have hrN32_4 : VRead L v32 S_drop g K₀ ([pg1, pm2, pn2, pp]) Γ3 nat P.N :=
-    hrN32.wkClosedEq Γ3 and4 (fun q hq => by simp at hq; rcases hq with rfl | rfl | rfl | rfl <;> assumption)
-  revert hn27 hn28 hrLhs1 hx29 hn29 hx30 hn30 hx31 hn31 hst32 hx32 hn32 hrRhs1 hx21_32 hrN32 htele3 hrN32_4
-
-resume_proof fix_step_check3_4P := by
-  obtain ⟨G33, hst33, hx33, hn33, hGoLamBeta⟩ := holds_listCheck (Γ := Γ3) (T := P.N)
-    hst32 (hst21.vworld_mono hW hx21_32) (by rfl) (by rfl) (htele3) (by exact hrN32_4)
-    (by exact hrLhs1.mono (((hx29.trans hx30).trans hx31).trans hx32)) (by exact hrRhs1) l32 hhold2 rfl
-  have hx21_33 := hx21_32.trans hx33
-  have hn33' : v33.next.val = v21.next.val + 11 := by
-    rw [hn33, hn32, hn31, hn30, hn29, hn28, hn27, hn26, hn25, hn24, hn23, hn22]
-  -- Check 4: fuelCongr
-  obtain ⟨hst34, hx34, hn34, hrFuelTy⟩ := v_fuel_tyP (ps := List.nil) (Γ := .nil) hst33 (hst21.vworld_mono hW hx21_33)
-    (hX.of_vext hx21_33) (hF.of_vext hx21_33) ⟨List.nodup_nil, by simp⟩ (by omega) l33 hfuTy
-  obtain ⟨hst35, hx35, -, -, hn35, hb1, hrH1⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := List.nil) (Γ := .nil) (D := Xh.fuelTy P Fh) hst34 ⟨List.nodup_nil, by simp⟩ (by rw [hn34, hn33']; omega) l34 hh13
-  obtain ⟨hst36, hx36, -, bf2, hn36, hb2, hrM3⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [ph1]) (Γ := tele1 (Xh.fuelTy P Fh)) (D := P.N) hst35 ⟨by simp, by simpa using hb1⟩ (by rw [hn35, hn34, hn33']; omega) l35 hh14
-  have hb1_36 : ph1.val < v36.next.val := Nat.lt_of_lt_of_le hb1 hx36.nextLe
-  have bnd2 : ([ph1, pm3] : List U32).Nodup := List.nodup_cons.mpr ⟨by simpa [eq_comm] using bf2, List.nodup_singleton _⟩
-  obtain ⟨hst37, hx37, -, bf3, hn37, hb3, hrN3⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [ph1, pm3]) (Γ := tele2 (Xh.fuelTy P Fh) P.N) (D := P.N) hst36
-      ⟨bnd2, fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption⟩ (by rw [hn36, hn35, hn34, hn33']; omega) l36 hh15
-  have hb1_37 : ph1.val < v37.next.val := Nat.lt_of_lt_of_le hb1_36 hx37.nextLe
-  have hb2_37 : pm3.val < v37.next.val := Nat.lt_of_lt_of_le hb2 hx37.nextLe
-  have bnd3 : ([ph1, pm3, pn3] : List U32).Nodup :=
-    List.nodup_append.mpr ⟨bnd2, List.nodup_singleton pn3, fun x hx y hy => by simp at hy; subst hy; intro heq; exact bf3 (heq ▸ hx)⟩
-  let Γ4 := tele4 (Xh.fuelTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))
-  obtain ⟨hst38, hx38, -, bf4, hn38, hb4, hrP1⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [ph1, pm3, pn3]) (Γ := tele3 (Xh.fuelTy P Fh) P.N P.N)
-      (D := Xh.start P Fh (Model.Native.v (k := 3) 1)) hst37
-      ⟨bnd3, fun q hq => by simp at hq; rcases hq with rfl | rfl | rfl <;> assumption⟩ (by rw [hn37, hn36, hn35, hn34, hn33']; omega) l37 hh16
-  have hx33_38 := (((hx34.trans hx35).trans hx36).trans hx37).trans hx38
-  have hx21_38 := hx21_33.trans hx33_38
-  have hb3_38 : pn3.val < v38.next.val := Nat.lt_of_lt_of_le hb3 hx38.nextLe
-  revert hx33 hGoLamBeta hx21_33 hn33' hn34 hrFuelTy hx35 hn35 hrH1 hx36 bf2 hn36 hrM3 hx37 bf3 hn37 hrN3
-    hb1_37 hb2_37 hst38 hx38 bf4 hn38 hb4 hrP1 hx33_38 hx21_38 hb3_38 bnd2 bnd3 Γ4
-
-resume_proof fix_step_check3_4P := by
-  have hrM3_3 : VRead L v38 S_drop g K₀ ([ph1, pm3, pn3]) (tele3 (Xh.fuelTy P Fh) P.N P.N) m3 (Model.Native.v (k := 3) 1) :=
-    VRead.wkVar (hrM3.mono (hx37.trans hx38)) bf3 hb3_38 (tele3 (Xh.fuelTy P Fh) P.N P.N)
-  obtain ⟨hst39, hx39, hn39, hrSt1⟩ := v_startP hst38 (hst21.vworld_mono hW hx21_38) (hX.of_vext hx21_38) (hF.of_vext hx21_38) hrM3_3 l38 hst1_
-  have hb1_39 : ph1.val < v39.next.val := Nat.lt_of_lt_of_le hb1_37 (hx38.trans hx39).nextLe
-  have hb2_39 : pm3.val < v39.next.val := Nat.lt_of_lt_of_le hb2_37 (hx38.trans hx39).nextLe
-  have hb3_39 : pn3.val < v39.next.val := Nat.lt_of_lt_of_le hb3_38 hx39.nextLe
-  have hb4_39 : pp1.val < v39.next.val := Nat.lt_of_lt_of_le hb4 hx39.nextLe
-  have bnd4 : ([ph1, pm3, pn3, pp1] : List U32).Nodup :=
-    List.nodup_append.mpr ⟨bnd3, List.nodup_singleton pp1, fun x hx y hy => by simp at hy; subst hy; intro heq; exact bf4 (heq ▸ hx)⟩
-  have hrH1_4 : VRead L v39 S_drop g K₀ ([ph1, pm3, pn3, pp1]) Γ4 h1 (Model.Native.v (k := 4) 0) :=
-    VRead.wkVar (VRead.wkVar (VRead.wkVar (hrH1.mono (((hx36.trans hx37).trans hx38).trans hx39)) bf2 hb2_39 (tele2 (Xh.fuelTy P Fh) P.N))
-      bf3 hb3_39 (tele3 (Xh.fuelTy P Fh) P.N P.N)) bf4 hb4_39 Γ4
-  have hrM3_4 : VRead L v39 S_drop g K₀ ([ph1, pm3, pn3, pp1]) Γ4 m3 (Model.Native.v (k := 4) 1) := VRead.wkVar (hrM3_3.mono hx39) bf4 hb4_39 Γ4
-  have hrN3_4 : VRead L v39 S_drop g K₀ ([ph1, pm3, pn3, pp1]) Γ4 n3 (Model.Native.v (k := 4) 2) := VRead.wkVar (hrN3.mono (hx38.trans hx39)) bf4 hb4_39 Γ4
-  obtain ⟨hst40, hx40, hn40, hrE1⟩ := v_app3sP hst39 hrH1_4 hrM3_4 hrN3_4 (hrP1.mono hx39) l39 he1
-  have hx33_40 := (hx33_38.trans hx39).trans hx40
-  have hx21_40 := hx21_33.trans hx33_40
-  have hb1_40 : ph1.val < v40.next.val := Nat.lt_of_lt_of_le hb1_39 hx40.nextLe
-  have hb2_40 : pm3.val < v40.next.val := Nat.lt_of_lt_of_le hb2_39 hx40.nextLe
-  have hb3_40 : pn3.val < v40.next.val := Nat.lt_of_lt_of_le hb3_39 hx40.nextLe
-  have hb4_40 : pp1.val < v40.next.val := Nat.lt_of_lt_of_le hb4_39 hx40.nextLe
-  have hrN40 := hrN32.mono (hx33.trans hx33_40)
-  have htele4 : VTeles L v40 S_drop g K₀ ([(ph1, fuel_ty), (pm3, nat), (pn3, nat), (pp1, st1)] : List (U32 × U32)) Γ4 :=
-    VTeles.snoc (VTeles.snoc (VTeles.snoc (VTeles.snoc VTeles.nil
-      (by simp) hb1_40 (hrFuelTy.mono (((((hx35.trans hx36).trans hx37).trans hx38).trans hx39).trans hx40)))
-      (by simpa using bf2) hb2_40 (hrN40.wkClosedEq (tele1 (Xh.fuelTy P Fh)) (e1 := P.N) (List.nodup_singleton _) (by simpa using hb1_40)))
-      (by simpa using bf3) hb3_40 (hrN40.wkClosedEq (tele2 (Xh.fuelTy P Fh) P.N) (e1 := P.N) bnd2 (fun q hq => by simp at hq; rcases hq with rfl | rfl <;> assumption)))
-      (by simpa using bf4) hb4_40 (hrSt1.mono hx40)
-  have hrN40_4 : VRead L v40 S_drop g K₀ ([ph1, pm3, pn3, pp1]) Γ4 nat P.N :=
-    hrN40.wkClosedEq Γ4 bnd4 (fun q hq => by simp at hq; rcases hq with rfl | rfl | rfl | rfl <;> assumption)
-  revert hn39 hst40 hn40 hrE1 hx21_40 htele4 hrN40_4
-
-finish_proof fix_step_check3_4P := by
-  obtain ⟨G41, hst41, hx41, hn41, hFuelCongr⟩ := typed_listCheck (Γ := Γ4) (T := P.N)
-    hst40 (hst21.vworld_mono hW hx21_40) (by rfl) (by rfl) (htele4) (by exact hrN40_4) (by exact hrE1) l40 htyp3 rfl
-  exact ⟨G41, hst41, hx21_40.trans hx41,
-    by rw [hn41, hn40, hn39, hn38, hn37, hn36, hn35, hn34, hn33'], hGoLamBeta, hFuelCongr⟩
-
 start_proof verifier_fix_step_schemas_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
@@ -4925,21 +4731,15 @@ start_proof verifier_fix_step_schemas_soundP_parts {v w : native.Verifier} {G : 
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
     (hF : FuelMatch v S_drop g K₀ L f Fh) (hX : FixMatch v S_drop g K₀ L x Xh)
-    (hnext : v.next.val + 56 < 2 ^ 32)
+    (hnext : v.next.val + 39 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.fix_step_schemas v f x).eval
       (Twin.Body.Kernel.native.Verifier.fix_step_schemas v f x).entry q = .ok ((some (), w), rest)) :
-    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 56 ∧
+    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 39 ∧
       ClosedCheck L.E (tele4 (Xh.funTy P Fh) P.N P.N (Xh.recTy P Fh (Xh.pair P (Model.Native.v 1) (Model.Native.v 2)))) P.N
         (Model.Native.ap (Xh.stepLam P Fh (Model.Native.v 0)) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
         (Model.Native.ap (Model.Native.v 0) ([Xh.pair P (Model.Native.v 1) (Model.Native.v 2), Model.Native.v 3])) ∧
       ClosedCheck L.E (tele4 (Xh.stepTy P Fh) P.N P.N (Xh.recTy P Fh (Xh.pair P (Model.Native.v 1) (Model.Native.v 2)))) P.N
-        (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
-        (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3])) ∧
-      ClosedCheck L.E (tele4 (Xh.funTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))) P.N
-        (Model.Native.ap (Xh.goLam P Fh (Model.Native.v 0)) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
-        (Xh.fixGo P (Model.Native.v 0) (Xh.eagerApp (P.S (Model.Native.v 1))) (Xh.pair P (Model.Native.v 1) (Model.Native.v 2)) (Model.Native.v 3)) ∧
-      ClosedCheck L.E (tele4 (Xh.fuelTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))) P.N
         (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
         (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3])) := by
   rw [Twin.Body.Kernel.native.Verifier.fix_step_schemas.eq_body] at hcall
@@ -4980,60 +4780,19 @@ resume_proof verifier_fix_step_schemas_soundP_parts := by
   revert hcall hhold0 l12 hsty l13 hh5 l14 hh6 l15 hh7 l16 hh8 l17 hmn1 l18 hrt1 l19 he l20 htyp1 l21
 
 resume_proof verifier_fix_step_schemas_soundP_parts := by
+  dsimp only at hfty hh1 hh2 hh3 hh4 hmn hrt hsl hlhs hrhs hhold0 hsty hh5 hh6 hh7 hh8 hmn1 hrt1 he htyp1
   obtain ⟨G21, hst21, hx21, hn21, hrN21, hrFty21, hStepBeta, hStepCongr⟩ :=
     fix_step_check1_2P hst hW hF hX (by omega)
       legal l1 l2 l3 l4 l5 l6 l7 l8 l9 l10 l11 l12 l13 l14 l15 l16 l17 l18 l19 l20
       hnat hfty hh1 hh2 hh3 hh4 hmn hrt hsl hlhs hrhs hhold0 hsty hh5 hh6 hh7 hh8 hmn1 hrt1 he htyp1
   revert hst21 hx21 hn21 hrN21 hrFty21 hStepBeta hStepCongr
 
-resume_proof verifier_fix_step_schemas_soundP_parts := by
-  obtain ⟨⟨⟨pg1, g1⟩, v22⟩, _, hh9, l22, hcall⟩ := body_bind_legal l21 hcall
-  obtain ⟨⟨⟨pm2, m2⟩, v23⟩, _, hh10, l23, hcall⟩ := body_bind_legal l22 hcall
-  obtain ⟨⟨⟨pn2, n2⟩, v24⟩, _, hh11, l24, hcall⟩ := body_bind_legal l23 hcall
-  obtain ⟨⟨⟨pp, p⟩, v25⟩, _, hh12, l25, hcall⟩ := body_bind_legal l24 hcall
-  obtain ⟨⟨st, v26⟩, _, hst_, l26, hcall⟩ := body_bind_legal l25 hcall
-  obtain ⟨⟨gl, v27⟩, _, hgl, l27, hcall⟩ := body_bind_legal l26 hcall
-  obtain ⟨s5, hs5, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs5; cases Result.ok_injective hs5
-  obtain ⟨⟨lhs1, v28⟩, _, hlhs1, l28, hcall⟩ := body_bind_legal l27 hcall
-  obtain ⟨⟨sm, v29⟩, _, hsm, l29, hcall⟩ := body_bind_legal l28 hcall
-  obtain ⟨⟨fuel, v30⟩, _, hfu, l30, hcall⟩ := body_bind_legal l29 hcall
-  obtain ⟨⟨mn2, v31⟩, _, hmn2, l31, hcall⟩ := body_bind_legal l30 hcall
-  obtain ⟨⟨rhs1, v32⟩, _, hrhs1, l32, hcall⟩ := body_bind_legal l31 hcall
-  obtain ⟨s6, hs6, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs6; cases Result.ok_injective hs6
-  obtain ⟨⟨o2, v33⟩, _, hhold2, l33, hcall⟩ := body_bind_legal l32 hcall
-  rcases o2 with _ | _
-  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  revert hh9 l22 hcall hh10 l23 hh11 l24 hh12 l25 hst_ l26 hgl l27 hlhs1 l28 hsm l29 hfu l30 hmn2 l31 hrhs1
-    l32 hhold2 l33
-
-resume_proof verifier_fix_step_schemas_soundP_parts := by
-  obtain ⟨⟨fuel_ty, v34⟩, _, hfuTy, l34, hcall⟩ := body_bind_legal l33 hcall
-  obtain ⟨⟨⟨ph1, h1⟩, v35⟩, _, hh13, l35, hcall⟩ := body_bind_legal l34 hcall
-  obtain ⟨⟨⟨pm3, m3⟩, v36⟩, _, hh14, l36, hcall⟩ := body_bind_legal l35 hcall
-  obtain ⟨⟨⟨pn3, n3⟩, v37⟩, _, hh15, l37, hcall⟩ := body_bind_legal l36 hcall
-  obtain ⟨⟨⟨pp1, p1⟩, v38⟩, _, hh16, l38, hcall⟩ := body_bind_legal l37 hcall
-  obtain ⟨⟨st1, v39⟩, _, hst1_, l39, hcall⟩ := body_bind_legal l38 hcall
-  obtain ⟨s7, hs7, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs7; cases Result.ok_injective hs7
-  obtain ⟨⟨e1, v40⟩, _, he1, l40, hcall⟩ := body_bind_legal l39 hcall
-  obtain ⟨s8, hs8, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs8; cases Result.ok_injective hs8
-  obtain ⟨⟨o3, v41⟩, _, htyp3, _, hcall⟩ := body_bind_legal l40 hcall
-  rcases o3 with _ | _
-  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  obtain ⟨fin, _⟩ := body_lift_ok hcall
-  obtain ⟨_, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-  revert hfuTy l34 hh13 l35 hh14 l36 hh15 l37 hh16 l38 hst1_ l39 he1 l40 htyp3
-
-resume_proof verifier_fix_step_schemas_soundP_parts := by
-  obtain ⟨G41, hst41, hx21_41, hn41, hGoLamBeta, hFuelCongr⟩ :=
-    fix_step_check3_4P hst21 (hst.vworld_mono hW hx21) (hF.of_vext hx21) (hX.of_vext hx21) hrN21 hrFty21 (by omega)
-      l21 l22 l23 l24 l25 l26 l27 l28 l29 l30 l31 l32 l33 l34 l35 l36 l37 l38 l39 l40
-      hh9 hh10 hh11 hh12 hst_ hgl hlhs1 hsm hfu hmn2 hrhs1 hhold2 hfuTy hh13 hh14 hh15 hh16 hst1_ he1 htyp3
-  revert hst41 hx21_41 hn41 hGoLamBeta hFuelCongr
-
 finish_proof verifier_fix_step_schemas_soundP_parts := by
-  exact ⟨G41, hst41, hx21.trans hx21_41, by rw [hn41, hn21], hStepBeta, hStepCongr, hGoLamBeta, hFuelCongr⟩
+  obtain ⟨fin, _⟩ := body_lift_ok hcall
+  cases (Prod.mk.inj (Result.ok_injective fin)).2
+  exact ⟨G21, hst21, hx21, hn21, hStepBeta, hStepCongr⟩
 
-/-- Twin `Verifier.fix_step_schemas` (`native.rs:1615-1662`, 4 schemas). Consumes 56 holes. -/
+/-- The two step checks use the same curried telescope as the operation body. -/
 theorem verifier_fix_step_schemas_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
@@ -5041,26 +4800,298 @@ theorem verifier_fix_step_schemas_soundP {v w : native.Verifier} {G : Ghost} {Δ
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
     (hF : FuelMatch v S_drop g K₀ L f Fh) (hX : FixMatch v S_drop g K₀ L x Xh)
-    (hnext : v.next.val + 56 < 2 ^ 32)
+    (hnext : v.next.val + 39 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.fix_step_schemas v f x).eval
       (Twin.Body.Kernel.native.Verifier.fix_step_schemas v f x).entry q = .ok ((some (), w), rest)) :
-    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 56 ∧
+    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 39 ∧
       ClosedCheck L.E (tele4 (Xh.funTy P Fh) P.N P.N (Xh.recTy P Fh (Xh.pair P (Model.Native.v 1) (Model.Native.v 2)))) P.N
         (Model.Native.ap (Xh.stepLam P Fh (Model.Native.v 0)) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
         (Model.Native.ap (Model.Native.v 0) ([Xh.pair P (Model.Native.v 1) (Model.Native.v 2), Model.Native.v 3])) ∧
       ClosedCheck L.E (tele4 (Xh.stepTy P Fh) P.N P.N (Xh.recTy P Fh (Xh.pair P (Model.Native.v 1) (Model.Native.v 2)))) P.N
         (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
-        (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3])) ∧
-      ClosedCheck L.E (tele4 (Xh.funTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))) P.N
-        (Model.Native.ap (Xh.goLam P Fh (Model.Native.v 0)) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
-        (Xh.fixGo P (Model.Native.v 0) (Xh.eagerApp (P.S (Model.Native.v 1))) (Xh.pair P (Model.Native.v 1) (Model.Native.v 2)) (Model.Native.v 3)) ∧
-      ClosedCheck L.E (tele4 (Xh.fuelTy P Fh) P.N P.N (Xh.start P Fh (Model.Native.v 1))) P.N
-        (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3]))
         (Model.Native.ap (Model.Native.v 0) ([Model.Native.v 1, Model.Native.v 2, Model.Native.v 3])) :=
   verifier_fix_step_schemas_soundP_parts hst hW hF hX hnext legal hcall
 
-/-- Twin `Verifier.fix_schemas` (`native.rs:1665-1670`) yields `FixSchC P B Lh Fh Xh`. Consumes 202 holes. -/
+start_proof verifier_fix_loop_schemas_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {f : native.Fuel} {Fh : FuelHeads L.E} {x : native.Fix} {Xh : FixHeads L.E}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hF : FuelMatch v S_drop g K₀ L f Fh) (hX : FixMatch v S_drop g K₀ L x Xh)
+    (hnext : v.next.val + 70 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_loop_schemas v f x).eval
+      (Twin.Body.Kernel.native.Verifier.fix_loop_schemas v f x).entry q = .ok ((some (), w), rest)) :
+    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 70 ∧
+      ClosedCheck L.E (tele2 (Xh.funTy P Fh) (Xh.sig P)) P.N
+        (.app (Xh.fixLoop P Fh (Model.Native.v 0) P.Z) (Model.Native.v 1))
+        (Xh.fixBase P (Model.Native.v 0) (Model.Native.v 1)) ∧
+      ClosedCheck L.E (tele3 (Xh.funTy P Fh) P.N (Xh.sig P)) P.N
+        (.app (Xh.fixLoop P Fh (Model.Native.v 0) (P.S (Model.Native.v 1))) (Model.Native.v 2))
+        (ap (Model.Native.v 0) ([Model.Native.v 2, Xh.fixCall P Fh
+          (Xh.fixLoop P Fh (Model.Native.v 0) (Model.Native.v 1)) (Model.Native.v 2)])) ∧
+      ClosedCheck L.E (tele3 (Xh.funTy P Fh) P.N (Xh.sig P)) (Xh.recTy P Fh (Model.Native.v 2))
+        (Xh.fixCall P Fh (Xh.fixLoop P Fh (Model.Native.v 0) (Model.Native.v 1)) (Model.Native.v 2))
+        (Xh.fixCall P Fh (Xh.fixLoop P Fh (Model.Native.v 0) (Model.Native.v 1)) (Model.Native.v 2)) ∧
+      ClosedCheck L.E (tele5 (Xh.funTy P Fh) P.N (Xh.sig P) (Xh.sig P)
+        (Fh.ltApp P (Xh.mu P (Model.Native.v 3)) (Xh.mu P (Model.Native.v 2)))) P.N
+        (ap (Xh.fixCall P Fh (Xh.fixLoop P Fh (Model.Native.v 0) (Model.Native.v 1)) (Model.Native.v 2))
+          ([Model.Native.v 3, Model.Native.v 4]))
+        (.app (Xh.fixLoop P Fh (Model.Native.v 0) (Model.Native.v 1)) (Model.Native.v 3)) := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_loop_schemas.eq_body] at hcall
+  obtain ⟨⟨nat, v1⟩, _, call1, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨⟨sig, v2⟩, _, call2, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨⟨fty, v3⟩, _, call3, l3, hcall⟩ := body_bind_legal l2 hcall
+  obtain ⟨⟨⟨pg, gv⟩, v4⟩, _, call4, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨⟨⟨pk, k⟩, v5⟩, _, call5, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨⟨⟨ps, s⟩, v6⟩, _, call6, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨hst1, hx1, hn1, rNat⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨by simp, by simp⟩ legal call1
+  obtain ⟨hst2, hx2, hn2, rSig⟩ := v_sigP (ps := List.nil) (Γ := .nil) hst1 (hst.vworld_mono hW hx1)
+    (hX.of_vext hx1) ⟨by simp, by simp⟩ l1 call2
+  have e12 := hx1.trans hx2
+  obtain ⟨hst3, hx3, hn3, rFty⟩ := v_fun_tyP (ps := List.nil) (Γ := .nil) hst2 (hst.vworld_mono hW e12)
+    (hX.of_vext e12) (hF.of_vext e12) ⟨by simp, by simp⟩ (by rw [hn2, hn1]; omega) l2 call3
+  let Γ1 := tele1 (Xh.funTy P Fh)
+  let Γ2 := tele2 (Xh.funTy P Fh) P.N
+  obtain ⟨hst4, hx4, -, -, hn4, lg, rG⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := List.nil) (Γ := .nil)
+      (D := Xh.funTy P Fh) hst3 ⟨by simp, by simp⟩ (by rw [hn3, hn2, hn1]; omega) l3 call4
+  obtain ⟨hst5, hx5, -, fk, hn5, lk, rK⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pg]) (Γ := Γ1) (D := P.N)
+      hst4 ⟨rG.1, rG.2.1⟩ (by rw [hn4, hn3, hn2, hn1]; omega) l4 call5
+  have cellS := verifier_hole_cellP hst5 l5 call6
+  obtain ⟨hst6, hx6, -, fs, hn6, ls, rS⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pg, pk]) (Γ := Γ2) (D := Xh.sig P)
+      hst5 ⟨rK.1, rK.2.1⟩ (by rw [hn5, hn4, hn3, hn2, hn1]; omega) l5 call6
+  have e56 := hx5.trans hx6
+  have e46 := hx4.trans e56
+  have e36 := hx3.trans e46
+  have e26 := hx2.trans e36
+  have e16 := hx1.trans e26
+  have count6 : v6.next.val = v.next.val + 9 := by rw [hn6, hn5, hn4, hn3, hn2, hn1]
+  revert hcall l6 hst6 count6 e16 e26 e36 e46 e56 hx6 rNat rSig rFty lg rG fk lk rK cellS fs ls rS
+
+resume_proof verifier_fix_loop_schemas_soundP := by
+  obtain ⟨⟨z, v7⟩, _, call7, l7, hcall⟩ := body_bind_legal l6 hcall
+  obtain ⟨⟨base, v8⟩, _, call8, l8, hcall⟩ := body_bind_legal l7 hcall
+  obtain ⟨args9, hs9, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs9
+  cases Result.ok_injective hs9
+  obtain ⟨⟨left, v9⟩, _, call9, l9, hcall⟩ := body_bind_legal l8 hcall
+  obtain ⟨⟨right, v10⟩, _, call10, l10, hcall⟩ := body_bind_legal l9 hcall
+  obtain ⟨args11, hs11, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs11
+  cases Result.ok_injective hs11
+  obtain ⟨⟨a, v11⟩, _, call11, l11, hcall⟩ := body_bind_legal l10 hcall
+  rcases a with _ | _
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
+  let Γ0 := tele2 (Xh.funTy P Fh) (Xh.sig P)
+  have fs0 : ps ∉ [pg] := fun h => fs (List.mem_append_left [pk] h)
+  have rG0 : VRead L v6 S_drop g K₀ ([pg, ps]) Γ0 gv (Model.Native.v (k := 2) 0) :=
+    VRead.wkVar (rG.mono e56) fs0 ls Γ0
+  have rS0 : VRead L v6 S_drop g K₀ ([pg, ps]) Γ0 s (Model.Native.v (k := 2) 1) :=
+    VRead.freeLast (ps := [pg]) (Γ := Γ1) (D := Xh.sig P)
+      ⟨(rG.mono e56).1, (rG.mono e56).2.1⟩ fs0 ls cellS
+  have tele1G : VTeles L v6 S_drop g K₀ ([(pg, fty)] : List (U32 × U32)) Γ1 :=
+    VTeles.snoc VTeles.nil (by simp) (lg.trans_le e56.nextLe) (rFty.mono e46)
+  have tele0S : VTeles L v6 S_drop g K₀ ([(pg, fty), (ps, sig)] : List (U32 × U32)) Γ0 :=
+    VTeles.snoc tele1G (by simpa using fs0) ls
+      ((rSig.mono e36).wkClosedEq Γ1 (e1 := Xh.sig P) (rG.mono e56).1 (rG.mono e56).2.1)
+  obtain ⟨hst7, hx7, hn7, rz⟩ := v_zeroP (Γ := Γ0) (ps := [pg, ps]) hst6 (hst.vworld_mono hW e16)
+    ⟨rS0.1, rS0.2.1⟩ l6 call7
+  have e17 := e16.trans hx7
+  obtain ⟨hst8, hx8, hn8, rbase⟩ := v_fix_loopP hst7 (hst.vworld_mono hW e17) (hX.of_vext e17)
+    (hF.of_vext e17) (rG0.mono hx7) rz (by rw [hn7]; omega) l7 call8
+  obtain ⟨hst9, hx9, hn9, rleft⟩ := v_app1P hst8 rbase (rS0.mono (hx7.trans hx8)) l8 call9
+  have e79 := (hx7.trans hx8).trans hx9
+  have e19 := e16.trans e79
+  obtain ⟨hst10, hx10, hn10, rright⟩ := v_fix_baseP hst9 (hst.vworld_mono hW e19) (hX.of_vext e19)
+    (rG0.mono e79) (rS0.mono e79) (by rw [hn9, hn8, hn7]; omega) l9 call10
+  have e7_10 := e79.trans hx10
+  have rn0 := (rNat.mono (e26.trans e7_10)).wkClosedEq (ps := [pg, ps]) Γ0 (e1 := P.N) rright.1 rright.2.1
+  obtain ⟨G11, hst11, hx11, hn11, zeroEq⟩ := holds_listCheck hst10 (hst.vworld_mono hW (e19.trans hx10))
+    (Γ := Γ0) (by rfl) (by rfl) (tele0S.mono e7_10) (by exact rn0)
+    (by exact rleft.mono hx10) (by exact rright) l10 call11 rfl
+  have e7_11 := e7_10.trans hx11
+  have e1_11 := e16.trans e7_11
+  have count11 : v11.next.val = v.next.val + 28 := by rw [hn11, hn10, hn9, hn8, hn7, count6]
+  revert l11 hcall hst11 e7_11 e1_11 count11 zeroEq tele1G
+
+resume_proof verifier_fix_loop_schemas_soundP := by
+  obtain ⟨⟨sk, v12⟩, _, call12, l12, hcall⟩ := body_bind_legal l11 hcall
+  obtain ⟨⟨step, v13⟩, _, call13, l13, hcall⟩ := body_bind_legal l12 hcall
+  obtain ⟨args14, hs14, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs14
+  cases Result.ok_injective hs14
+  obtain ⟨⟨lhs, v14⟩, _, call14, l14, hcall⟩ := body_bind_legal l13 hcall
+  obtain ⟨⟨ih, v15⟩, _, call15, l15, hcall⟩ := body_bind_legal l14 hcall
+  obtain ⟨⟨cb, v16⟩, _, call16, l16, hcall⟩ := body_bind_legal l15 hcall
+  obtain ⟨args17, hs17, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs17
+  cases Result.ok_injective hs17
+  obtain ⟨⟨rhs, v17⟩, _, call17, l17, hcall⟩ := body_bind_legal l16 hcall
+  obtain ⟨args18, hs18, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs18
+  cases Result.ok_injective hs18
+  obtain ⟨⟨b, v18⟩, _, call18, l18, hcall⟩ := body_bind_legal l17 hcall
+  rcases b with _ | _
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
+  let Γ3 := tele3 (Xh.funTy P Fh) P.N (Xh.sig P)
+  have rG2 : VRead L v5 S_drop g K₀ ([pg, pk]) Γ2 gv (Model.Native.v (k := 2) 0) :=
+    VRead.wkVar (rG.mono hx5) fk lk Γ2
+  have rG3 : VRead L v11 S_drop g K₀ ([pg, pk, ps]) Γ3 gv (Model.Native.v (k := 3) 0) :=
+    (VRead.wkVar (rG2.mono hx6) fs ls Γ3).mono e7_11
+  have rK3 : VRead L v11 S_drop g K₀ ([pg, pk, ps]) Γ3 k (Model.Native.v (k := 3) 1) :=
+    (VRead.wkVar (rK.mono hx6) fs ls Γ3).mono e7_11
+  have rS3 : VRead L v11 S_drop g K₀ ([pg, pk, ps]) Γ3 s (Model.Native.v (k := 3) 2) := rS.mono e7_11
+  have teleGK : VTeles L v6 S_drop g K₀ ([(pg, fty), (pk, nat)] : List (U32 × U32)) Γ2 :=
+    VTeles.snoc tele1G (by simpa using fk) (lk.trans_le hx6.nextLe)
+      ((rNat.mono e26).wkClosedEq Γ1 (e1 := P.N) (rG.mono e56).1 (rG.mono e56).2.1)
+  have teleGKS : VTeles L v6 S_drop g K₀ ([(pg, fty), (pk, nat), (ps, sig)] : List (U32 × U32)) Γ3 :=
+    VTeles.snoc teleGK (by simpa using fs) ls
+      ((rSig.mono e36).wkClosedEq Γ2 (e1 := Xh.sig P) (rK.mono hx6).1 (rK.mono hx6).2.1)
+  obtain ⟨hst12, hx12, hn12, rSk⟩ := v_succP hst11 (hst.vworld_mono hW e1_11) rK3 l11 call12
+  have e1_12 := e1_11.trans hx12
+  obtain ⟨hst13, hx13, hn13, rStep⟩ := v_fix_loopP hst12 (hst.vworld_mono hW e1_12) (hX.of_vext e1_12)
+    (hF.of_vext e1_12) (rG3.mono hx12) rSk (by rw [hn12]; omega) l12 call13
+  obtain ⟨hst14, hx14, hn14, rLhs⟩ := v_app1P hst13 rStep (rS3.mono (hx12.trans hx13)) l13 call14
+  have e12_14 := (hx12.trans hx13).trans hx14
+  have e1_14 := e1_11.trans e12_14
+  obtain ⟨hst15, hx15, hn15, rIh⟩ := v_fix_loopP hst14 (hst.vworld_mono hW e1_14) (hX.of_vext e1_14)
+    (hF.of_vext e1_14) (rG3.mono e12_14) (rK3.mono e12_14) (by rw [hn14, hn13, hn12]; omega) l14 call15
+  have e1_15 := e1_14.trans hx15
+  obtain ⟨hst16, hx16, hn16, rCb⟩ := v_fix_callP hst15 (hst.vworld_mono hW e1_15) (hX.of_vext e1_15)
+    (hF.of_vext e1_15) rIh (rS3.mono (e12_14.trans hx15)) (by rw [hn15, hn14, hn13, hn12]; omega) l15 call16
+  have e12_16 := (e12_14.trans hx15).trans hx16
+  obtain ⟨hst17, hx17, hn17, rRhs⟩ := v_app2sP hst16 (rG3.mono e12_16) (rS3.mono e12_16) rCb l16 call17
+  have e7_17 := e7_11.trans (e12_16.trans hx17)
+  have e1_17 := e16.trans e7_17
+  have rn3 := (rNat.mono (e26.trans e7_17)).wkClosedEq (ps := [pg, pk, ps]) Γ3 (e1 := P.N) rRhs.1 rRhs.2.1
+  obtain ⟨G18, hst18, hx18, hn18, stepEq⟩ := holds_listCheck hst17 (hst.vworld_mono hW e1_17)
+    (Γ := Γ3) (by rfl) (by rfl) (teleGKS.mono e7_17) (by exact rn3)
+    (by exact rLhs.mono ((hx15.trans hx16).trans hx17)) (by exact rRhs) l17 call18 rfl
+  have count18 : v18.next.val = v.next.val + 59 := by rw [hn18, hn17, hn16, hn15, hn14, hn13, hn12, count11]
+  have e7_18 := e7_17.trans hx18
+  have e1_18 := e1_17.trans hx18
+  have rIh18 := rIh.mono ((hx16.trans hx17).trans hx18)
+  have rCb18 := rCb.mono (hx17.trans hx18)
+  revert l18 hcall hst18 e7_18 e1_18 count18 stepEq teleGKS rIh18 rCb18
+
+resume_proof verifier_fix_loop_schemas_soundP := by
+  obtain ⟨⟨ty, v19⟩, _, call19, l19, hcall⟩ := body_bind_legal l18 hcall
+  obtain ⟨args20, hs20, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs20
+  cases Result.ok_injective hs20
+  obtain ⟨⟨c, v20⟩, _, call20, l20, hcall⟩ := body_bind_legal l19 hcall
+  rcases c with _ | _
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
+  obtain ⟨⟨⟨py, y⟩, v21⟩, _, call21, l21, hcall⟩ := body_bind_legal l20 hcall
+  obtain ⟨⟨⟨ph, h⟩, v22⟩, _, call22, l22, hcall⟩ := body_bind_legal l21 hcall
+  obtain ⟨⟨my, v23⟩, _, call23, l23, hcall⟩ := body_bind_legal l22 hcall
+  obtain ⟨⟨ms, v24⟩, _, call24, l24, hcall⟩ := body_bind_legal l23 hcall
+  obtain ⟨⟨lt, v25⟩, _, call25, l25, hcall⟩ := body_bind_legal l24 hcall
+  have rS18 : VRead L v18 S_drop g K₀ ([pg, pk, ps]) Γ3 s (Model.Native.v (k := 3) 2) := rS.mono e7_18
+  obtain ⟨hst19, hx19, hn19, rTy⟩ := v_rec_tyP hst18 (hst.vworld_mono hW e1_18)
+    (hX.of_vext e1_18) (hF.of_vext e1_18) rS18 (by omega) l18 call19
+  have e1_19 := e1_18.trans hx19
+  obtain ⟨G20, hst20, hx20, hn20, cbTy⟩ := typed_listCheck hst19 (hst.vworld_mono hW e1_19)
+    (Γ := Γ3) (by rfl) (by rfl) (teleGKS.mono (e7_18.trans hx19))
+    (by exact rTy) (by exact rCb18.mono hx19) l19 call20 rfl
+  have e19_20 := hx19.trans hx20
+  have rS20 := rS18.mono e19_20
+  let Γ4 := tele4 (Xh.funTy P Fh) P.N (Xh.sig P) (Xh.sig P)
+  let D := Fh.ltApp P (Xh.mu P (Model.Native.v (k := 4) 3)) (Xh.mu P (Model.Native.v (k := 4) 2))
+  obtain ⟨hst21, hx21, -, fy, hn21, ly, rY⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pg, pk, ps]) (Γ := Γ3) (D := Xh.sig P)
+      hst20 ⟨rS20.1, rS20.2.1⟩ (by rw [hn20, hn19]; omega) l20 call21
+  obtain ⟨hst22, hx22, -, fh, hn22, lh, rH⟩ :=
+    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pg, pk, ps, py]) (Γ := Γ4) (D := D)
+      hst21 ⟨rY.1, rY.2.1⟩ (by rw [hn21, hn20, hn19]; omega) l21 call22
+  have e21_22 := hx21.trans hx22
+  have e19_22 := e19_20.trans e21_22
+  have e1_22 := e1_18.trans e19_22
+  have rS4 : VRead L v22 S_drop g K₀ ([pg, pk, ps, py]) Γ4 s (Model.Native.v (k := 4) 2) :=
+    VRead.wkVar (rS20.mono e21_22) fy (ly.trans_le hx22.nextLe) Γ4
+  obtain ⟨hst23, hx23, hn23, rMy⟩ := v_muP hst22 (hst.vworld_mono hW e1_22)
+    (hX.of_vext e1_22) (rY.mono hx22) (by rw [hn22, hn21, hn20, hn19]; omega) l22 call23
+  have e1_23 := e1_22.trans hx23
+  obtain ⟨hst24, hx24, hn24, rMs⟩ := v_muP hst23 (hst.vworld_mono hW e1_23)
+    (hX.of_vext e1_23) (rS4.mono hx23) (by rw [hn23, hn22, hn21, hn20, hn19]; omega) l23 call24
+  have e1_24 := e1_23.trans hx24
+  obtain ⟨hst25, hx25, hn25, rLt⟩ := v_ltP hst24 (hst.vworld_mono hW e1_24)
+    (hF.of_vext e1_24) (rMy.mono hx24) rMs l24 call25
+  have e23_25 := (hx23.trans hx24).trans hx25
+  have e19_25 := e19_22.trans e23_25
+  have e7_25 := e7_18.trans e19_25
+  have e1_25 := e1_24.trans hx25
+  have count25 : v25.next.val = v.next.val + 70 := by rw [hn25, hn24, hn23, hn22, hn21, hn20, hn19, count18]
+  revert fh lh rH hcall l25 hst25 e23_25 e19_25 e7_25 e1_25 count25 rLt cbTy
+
+resume_proof verifier_fix_loop_schemas_soundP := by
+  obtain ⟨args26, hs26, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs26
+  cases Result.ok_injective hs26
+  obtain ⟨⟨lhsB, v26⟩, _, call26, l26, hcall⟩ := body_bind_legal l25 hcall
+  obtain ⟨args27, hs27, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs27
+  cases Result.ok_injective hs27
+  obtain ⟨⟨rhsB, v27⟩, _, call27, l27, hcall⟩ := body_bind_legal l26 hcall
+  obtain ⟨p0, hp0, hcall⟩ := body_bind_lift_ok hcall
+  have eq0 : (pg, fty) = p0 := by simpa [Array.index_usize, Array.make] using hp0
+  subst p0
+  obtain ⟨p1, hp1, hcall⟩ := body_bind_lift_ok hcall
+  have eq1 : (pk, nat) = p1 := by simpa [Array.index_usize, Array.make] using hp1
+  subst p1
+  obtain ⟨p2, hp2, hcall⟩ := body_bind_lift_ok hcall
+  have eq2 : (ps, sig) = p2 := by simpa [Array.index_usize, Array.make] using hp2
+  subst p2
+  obtain ⟨args28, hs28, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs28
+  cases Result.ok_injective hs28
+  let Γ5 := tele5 (Xh.funTy P Fh) P.N (Xh.sig P) (Xh.sig P) D
+  have ly25 := ly.trans_le (hx22.trans e23_25).nextLe
+  have lh25 := lh.trans_le e23_25.nextLe
+  have rY5 : VRead L v25 S_drop g K₀ ([pg, pk, ps, py, ph]) Γ5 y (Model.Native.v (k := 5) 3) :=
+    VRead.wkVar (rY.mono (hx22.trans e23_25)) fh lh25 Γ5
+  have rIh4 : VRead L v25 S_drop g K₀ ([pg, pk, ps, py]) Γ4 ih
+      (Xh.fixLoop P Fh (Model.Native.v (k := 4) 0) (Model.Native.v (k := 4) 1)) :=
+    VRead.wkExpr (D := Xh.sig P) (rIh18.mono e19_25) fy ly25 Γ4
+      (heq := heq_of_eq (by rw [expr_wk_eq_subst]; simp [Model.Native.v]))
+  have rIh5 : VRead L v25 S_drop g K₀ ([pg, pk, ps, py, ph]) Γ5 ih
+      (Xh.fixLoop P Fh (Model.Native.v (k := 5) 0) (Model.Native.v (k := 5) 1)) :=
+    VRead.wkExpr (D := D) rIh4 fh lh25 Γ5
+      (heq := heq_of_eq (by rw [expr_wk_eq_subst]; simp [Model.Native.v]))
+  have rCb4 : VRead L v25 S_drop g K₀ ([pg, pk, ps, py]) Γ4 cb
+      (Xh.fixCall P Fh (Xh.fixLoop P Fh (Model.Native.v (k := 4) 0) (Model.Native.v (k := 4) 1)) (Model.Native.v (k := 4) 2)) :=
+    VRead.wkExpr (D := Xh.sig P) (rCb18.mono e19_25) fy ly25 Γ4
+      (heq := heq_of_eq (by rw [expr_wk_eq_subst]; simp [Model.Native.v]))
+  have rCb5 : VRead L v25 S_drop g K₀ ([pg, pk, ps, py, ph]) Γ5 cb
+      (Xh.fixCall P Fh (Xh.fixLoop P Fh (Model.Native.v (k := 5) 0) (Model.Native.v (k := 5) 1)) (Model.Native.v (k := 5) 2)) :=
+    VRead.wkExpr (D := D) rCb4 fh lh25 Γ5
+      (heq := heq_of_eq (by rw [expr_wk_eq_subst]; simp [Model.Native.v]))
+  obtain ⟨hst26, hx26, hn26, rBetaL⟩ := v_app2sP hst25 rCb5 rY5 (rH.mono e23_25) l25 call26
+  obtain ⟨hst27, hx27, hn27, rBetaR⟩ := v_app1P hst26 (rIh5.mono hx26) (rY5.mono hx26) l26 call27
+  have e26_27 := hx26.trans hx27
+  have e1_27 := e1_25.trans e26_27
+  revert hst27 e1_27 e26_27 hx27 hn27 hn26 rBetaL rBetaR ly25 lh25 l27 hcall
+
+finish_proof verifier_fix_loop_schemas_soundP := by
+  have rS25 := rS.mono e7_25
+  have tele5' : VTeles L v25 S_drop g K₀ ([(pg, fty), (pk, nat), (ps, sig), (py, sig), (ph, lt)] :
+      List (U32 × U32)) Γ5 :=
+    VTeles.snoc (VTeles.snoc (teleGKS.mono e7_25) (by simpa using fy) ly25
+      ((rSig.mono (e36.trans e7_25)).wkClosedEq Γ3 (e1 := Xh.sig P) rS25.1 rS25.2.1))
+      (by simpa using fh) lh25 rLt
+  have rn5 := (rNat.mono ((e26.trans e7_25).trans e26_27)).wkClosedEq
+    (ps := [pg, pk, ps, py, ph]) Γ5 (e1 := P.N) rBetaR.1 rBetaR.2.1
+  obtain ⟨G28, hst28, hx28, hn28, cbBeta⟩ := holds_listCheck hst27 (hst.vworld_mono hW e1_27)
+    (Γ := Γ5) (by rfl) (by rfl) (tele5'.mono e26_27) (by exact rn5)
+    (by exact rBetaL.mono hx27) (by exact rBetaR) l27 hcall rfl
+  exact ⟨G28, hst28, e1_27.trans hx28, by rw [hn28, hn27, hn26, count25], zeroEq, stepEq, cbTy, cbBeta⟩
+
+/-- Twin `Verifier.fix_schemas` yields `FixSchC P B Lh Fh Xh`. Consumes 255 holes. -/
 theorem verifier_fix_schemas_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
@@ -5069,37 +5100,44 @@ theorem verifier_fix_schemas_soundP {v w : native.Verifier} {G : Ghost} {Δ : La
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
     (hL : LogicMatch v S_drop g K₀ L l Lh) (hF : FuelMatch v S_drop g K₀ L f Fh) (hX : FixMatch v S_drop g K₀ L x Xh)
-    (hnext : v.next.val + 202 < 2 ^ 32)
+    (hnext : v.next.val + 255 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.fix_schemas v l f x).eval
       (Twin.Body.Kernel.native.Verifier.fix_schemas v l f x).entry q = .ok ((some (), w), rest)) :
-    ∃ G' B, Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 202 ∧ FixSchC P B Lh Fh Xh := by
+    ∃ G' B, Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 255 ∧ FixSchC P B Lh Fh Xh := by
   rw [Twin.Body.Kernel.native.Verifier.fix_schemas.eq_body] at hcall
   obtain ⟨⟨o1, v1⟩, _, hr1, l1, hcall⟩ := body_bind_legal legal hcall
   cases o1 with | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
-  obtain ⟨⟨o2, v2⟩, _, hr2, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨⟨oLoop, vLoop⟩, _, hrLoop, lLoop, hcall⟩ := body_bind_legal l1 hcall
+  cases oLoop with | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
+  obtain ⟨⟨o2, v2⟩, _, hr2, l2, hcall⟩ := body_bind_legal lLoop hcall
   cases o2 with | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
   obtain ⟨⟨o3, v3⟩, _, hr3, l3, hcall⟩ := body_bind_legal l2 hcall
   cases o3 with | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
   obtain ⟨G1, hst1, hx1, hn1, hgoStep, hrecTy, hrecBeta, hrecPrf, hgoCongr⟩ :=
     verifier_fix_recursion_schemas_soundP hst hW hF hX (by omega) legal hr1
-  have hW1 := hst.vworld_mono hW hx1
+  obtain ⟨Gloop, stLoop, extLoop, countLoop, hZero, hStep, hCall, hBeta⟩ :=
+    verifier_fix_loop_schemas_soundP hst1 (hst.vworld_mono hW hx1) (hF.of_vext hx1) (hX.of_vext hx1)
+      (by omega) l1 hrLoop
+  have beforeMeasure := hx1.trans extLoop
+  have hW1 := hst.vworld_mono hW beforeMeasure
   obtain ⟨G2, B, hB, hst2, hx2, hn2, hpairCongr, hltCongr, hltMeas, heagerUnf, heagerCongr⟩ :=
-    verifier_fix_measure_schemas_soundP hst1 hW1 (hL.of_vext hx1) (hF.of_vext hx1) (hX.of_vext hx1) (by omega) l1 hr2
-  have hW2 := hst1.vworld_mono hW1 hx2
-  have hx12 := hx1.trans hx2
+    verifier_fix_measure_schemas_soundP stLoop hW1 (hL.of_vext beforeMeasure) (hF.of_vext beforeMeasure)
+      (hX.of_vext beforeMeasure) (by omega) lLoop hr2
+  have hW2 := stLoop.vworld_mono hW1 hx2
+  have hx12 := beforeMeasure.trans hx2
   obtain ⟨G3, B', hB', hst3, hx3, hn3, hcdite, hconstLam, hconstBeta, hnotTy, heqNat, heqBool, hdecEqBool, htrueTy⟩ :=
     verifier_fix_logic_schemas_soundP hst2 hW2 (hL.of_vext hx12) (hX.of_vext hx12) (by omega) l2 hr3
   rw [hB] at hB'; cases hB'
   have hW3 := hst2.vworld_mono hW2 hx3
   have hx13 := hx12.trans hx3
-  obtain ⟨G4, hst4, hx4, hn4, hstepBeta, hstepCongr, hgoLamBeta, hfuelCongr⟩ :=
+  obtain ⟨G4, hst4, hx4, hn4, hstepBeta, hstepCongr⟩ :=
     verifier_fix_step_schemas_soundP hst3 hW3 (hF.of_vext hx13) (hX.of_vext hx13) (by omega) l3 hcall
-  exact ⟨G4, B, hB, hst4, hx13.trans hx4, by rw [hn4, hn3, hn2, hn1],
+  exact ⟨G4, B, hB, hst4, hx13.trans hx4, by rw [hn4, hn3, hn2, countLoop, hn1],
     ⟨hgoStep, hrecTy, hrecBeta, hrecPrf, hgoCongr,
      hpairCongr, hltCongr, hltMeas, heagerUnf, heagerCongr,
      hcdite, hconstLam, hconstBeta, hnotTy, heqNat, heqBool, hdecEqBool, htrueTy,
-     hstepBeta, hstepCongr, hgoLamBeta, hfuelCongr⟩⟩
+     hstepBeta, hstepCongr, hZero, hStep, hCall, hBeta⟩⟩
 
 /-! ### 4. `fix_common`, `unfolds_to_fix`, and packed-store operand readers -/
 
@@ -5207,6 +5245,7 @@ start_proof v_measure_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe
   obtain ⟨hst3, hx3, hn3, hcasB, hscCas⟩ := v_c1_rawP hst2 l2 hcases
   have hx13 := (hx1.trans hx2).trans hx3
   obtain ⟨hst4, hx4, hn4, hfamB⟩ := v_family_rawP hst3 (hst.vworld_mono hW hx13) l3 hfam
+  dsimp only at hmot hsec
   obtain ⟨hst5, hx5, hn5, hmotB, -⟩ := v_konst_rawP hst4 (termLen_mono_of_vext hst2 hst4 (hx3.trans hx4) hsigB)
     (termLen_mono_of_vext hst1 hst4 ((hx2.trans hx3).trans hx4) (hrN.lt hst1)) l4 hmot
   obtain ⟨hst6, hx6, hn6, hsB⟩ := v_hole_rawP hst5 (by rw [hn5, hn4, hn3, hn2, hn1]; omega) l5 hh1
@@ -5287,6 +5326,7 @@ private theorem v_rec_ty_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.
     (termLen_mono_of_vext hst hst4 hx14 hs) (by rw [hn4, hn3, hn2, hn1]; omega) l4 hms
   obtain ⟨hst6, hx6, hn6, hltB, -, -⟩ := v_lt_rawP hst5 (termLen_mono_of_vext hst4 hst5 hx5 hmyB) hmsB l5 hlt
   have hx16 := (hx14.trans hx5).trans hx6
+  dsimp only at harr
   obtain ⟨hst7, hx7, hn7, hbodyB, -⟩ := v_arrow_rawP hst6 hltB
     (termLen_mono_of_vext hst1 hst6 ((((hx2.trans hx3).trans hx4).trans hx5).trans hx6) (hrN.lt hst1)) l6 harr
   obtain ⟨hst8, hx8, hn8, hiB, -⟩ := v_pi_rawP hst7
@@ -5315,6 +5355,7 @@ private theorem v_fun_ty_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.
   obtain ⟨hst3, hx3, hn3, hsB⟩ := v_hole_rawP hst2 (by rw [hn2, hn1]; omega) l2 hh
   have hx13 := (hx1.trans hx2).trans hx3
   obtain ⟨hst4, hx4, hn4, hrtB⟩ := v_rec_ty_rawP hst3 (hst.vworld_mono hW hx13) hsB (by rw [hn3, hn2, hn1]; omega) l3 hrt
+  dsimp only at harr
   obtain ⟨hst5, hx5, hn5, hbodyB, -⟩ := v_arrow_rawP hst4 hrtB
     (termLen_mono_of_vext hst1 hst4 ((hx2.trans hx3).trans hx4) (hrN.lt hst1)) l4 harr
   obtain ⟨hst6, hx6, hn6, hiB, -⟩ := v_pi_rawP hst5
@@ -5336,7 +5377,9 @@ private theorem v_fix_go_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.
       (Twin.Body.Kernel.native.Verifier.fix_go v x gv fuel s h).entry q = .ok ((i, w), rest)) :
     VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 2 ∧
       i.val < Leap.Refinement.Terms.termLen w.en.t.scope ∧
-      SchemaConstArity (fun z => termCell w.en.t.scope z.val) x.go 2 i := by
+      SchemaConstArity (fun z => termCell w.en.t.scope z.val) x.go 2 i ∧
+      ∀ c k, SchemaConstArity (fun z => termCell v.en.t.scope z.val) c k h →
+        SchemaConstArity (fun z => termCell w.en.t.scope z.val) c k i := by
   rw [Twin.Body.Kernel.native.Verifier.fix_go.eq_body] at hcall
   obtain ⟨⟨goc, v1⟩, _, hgo, l1, hcall⟩ := body_bind_legal legal hcall
   obtain ⟨⟨sig, v2⟩, _, hsig, l2, hcall⟩ := body_bind_legal l1 hcall
@@ -5347,6 +5390,7 @@ private theorem v_fix_go_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.
   obtain ⟨hst1, hx1, hn1, hgoB, hscGo⟩ := v_c1_rawP hst legal hgo
   obtain ⟨hst2, hx2, hn2, hsigB, -⟩ := v_sig_rawP hst1 (hst.vworld_mono hW hx1) l1 hsig
   obtain ⟨hst3, hx3, hn3, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst2 (hst.vworld_mono hW (hx1.trans hx2)) ⟨List.nodup_nil, by simp⟩ l2 hnat
+  dsimp only at hmot
   obtain ⟨hst4, hx4, hn4, hmotB, -⟩ := v_konst_rawP hst3 (termLen_mono_of_vext hst2 hst3 hx3 hsigB) (hrN.lt hst3) l3 hmot
   have hx14 := ((hx1.trans hx2).trans hx3).trans hx4
   obtain ⟨hst5, hx5, hn5, hmeasB, -⟩ := v_measure_rawP hst4 (hst.vworld_mono hW hx14) (by rw [hn4, hn3, hn2, hn1]; omega) l4 hmeas
@@ -5364,7 +5408,209 @@ private theorem v_fix_go_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.
     · exact termLen_mono_of_vext hst hst5 hx15 hs
     · exact termLen_mono_of_vext hst hst5 hx15 hh) l5 hcall
   exact ⟨hst6, hx15.trans hx6, by rw [hn6, hn5, hn4, hn3, hn2, hn1], hiB,
-    hscApp _ 2 (.inl (schemaConstArity_mono (fun j z hz => hx25.cells j.val z hz) hscGo))⟩
+    hscApp _ 2 (.inl (schemaConstArity_mono (fun j z hz => hx25.cells j.val z hz) hscGo)),
+    fun c k use => hscApp c k (.inr ⟨h, by simp [Array.to_slice, Array.make],
+      schemaConstArity_mono (fun j z hz => hx15.cells j.val z hz) use⟩)⟩
+
+private theorem v_fix_base_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {x : native.Fix} {gv s i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hbgv : gv.val < Leap.Refinement.Terms.termLen v.en.t.scope)
+    (hbs : s.val < Leap.Refinement.Terms.termLen v.en.t.scope)
+    (hnext : v.next.val + 6 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_base v x gv s).eval
+      (Twin.Body.Kernel.native.Verifier.fix_base v x gv s).entry q = .ok ((i, w), rest)) :
+    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 6 ∧
+      i.val < Leap.Refinement.Terms.termLen w.en.t.scope ∧
+      SchemaConstArity (fun z => termCell w.en.t.scope z.val) x.initial 1 i := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_base.eq_body] at hcall
+  obtain ⟨⟨sig, v1⟩, _, call1, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨hst1, hx1, hn1, hbsig, -⟩ :=
+    v_sig_rawP hst hW legal call1
+  have e1 := hx1
+  obtain ⟨⟨meas, v2⟩, _, call2, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨hst2, hx2, hn2, hbmeas, -⟩ :=
+    v_measure_rawP hst1 (hst.vworld_mono hW e1) (by rw [hn1]; omega) l1 call2
+  have e2 := e1.trans hx2
+  obtain ⟨⟨ms, v3⟩, _, call3, l3, hcall⟩ := body_bind_legal l2 hcall
+  obtain ⟨hst3, hx3, hn3, hbms, -⟩ :=
+    v_mu_rawP hst2 (hst.vworld_mono hW e2) (termLen_mono_of_vext hst hst2 e2 hbs) (by rw [hn2, hn1]; omega) l2 call3
+  have e3 := e2.trans hx3
+  obtain ⟨⟨fuel, v4⟩, _, call4, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨hst4, hx4, hn4, hbfuel⟩ :=
+    v_succ_rawP hst3 hbms l3 call4
+  have e4 := e3.trans hx4
+  obtain ⟨⟨init, v5⟩, _, call5, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨hst5, hx5, hn5, hbinit, occurrence⟩ :=
+    v_c1_rawP hst4 l4 call5
+  have e5 := e4.trans hx5
+  obtain ⟨args6, hs6, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs6
+  cases Result.ok_injective hs6
+  obtain ⟨⟨proofTerm, v6⟩, _, call6, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨hst6, hx6, hn6, hbproofTerm, useApp⟩ :=
+    v_app_rawP hst5 hbinit (fun z hz => by
+    have hz' : z = sig ∨ z = meas ∨ z = s := by simpa [Array.to_slice, Array.make] using hz
+    rcases hz' with rfl | rfl | rfl
+    · exact (termLen_mono_of_vext hst1 hst5 (((hx2.trans hx3).trans hx4).trans hx5) hbsig)
+    · exact (termLen_mono_of_vext hst2 hst5 ((hx3.trans hx4).trans hx5) hbmeas)
+    · exact (termLen_mono_of_vext hst hst5 e5 hbs)) l5 call6
+  have e6 := e5.trans hx6
+  obtain ⟨hst7, hx7, hn7, hbi, -, useProof⟩ :=
+    v_fix_go_rawP hst6 (hst.vworld_mono hW e6) (termLen_mono_of_vext hst hst6 e6 hbgv) (termLen_mono_of_vext hst4 hst6 (hx5.trans hx6) hbfuel) (termLen_mono_of_vext hst hst6 e6 hbs) hbproofTerm (by rw [hn6, hn5, hn4, hn3, hn2, hn1]; omega) l6 hcall
+  exact ⟨hst7, e6.trans hx7, by rw [hn7, hn6, hn5, hn4, hn3, hn2, hn1], hbi,
+    useProof _ 1 (useApp _ 1 (.inl occurrence))⟩
+
+private theorem v_fix_call_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {x : native.Fix} {f : native.Fuel} {ih s i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hbih : ih.val < Leap.Refinement.Terms.termLen v.en.t.scope)
+    (hbs : s.val < Leap.Refinement.Terms.termLen v.en.t.scope)
+    (hnext : v.next.val + 5 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_call v x f ih s).eval
+      (Twin.Body.Kernel.native.Verifier.fix_call v x f ih s).entry q = .ok ((i, w), rest)) :
+    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 5 ∧
+      i.val < Leap.Refinement.Terms.termLen w.en.t.scope := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_call.eq_body] at hcall
+  obtain ⟨⟨sig, v1⟩, _, call1, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨hst1, hx1, hn1, hbsig, -⟩ :=
+    v_sig_rawP hst hW legal call1
+  have e1 := hx1
+  obtain ⟨⟨⟨py, y⟩, v2⟩, _, call2, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨hst2, hx2, hn2, hby⟩ :=
+    v_hole_rawP hst1 (by rw [hn1]; omega) l1 call2
+  have e2 := e1.trans hx2
+  obtain ⟨⟨my, v3⟩, _, call3, l3, hcall⟩ := body_bind_legal l2 hcall
+  obtain ⟨hst3, hx3, hn3, hbmy, -⟩ :=
+    v_mu_rawP hst2 (hst.vworld_mono hW e2) hby (by rw [hn2, hn1]; omega) l2 call3
+  have e3 := e2.trans hx3
+  obtain ⟨⟨ms, v4⟩, _, call4, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨hst4, hx4, hn4, hbms, -⟩ :=
+    v_mu_rawP hst3 (hst.vworld_mono hW e3) (termLen_mono_of_vext hst hst3 e3 hbs) (by rw [hn3, hn2, hn1]; omega) l3 call4
+  have e4 := e3.trans hx4
+  obtain ⟨⟨lt, v5⟩, _, call5, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨hst5, hx5, hn5, hblt, -, -⟩ :=
+    v_lt_rawP hst4 (termLen_mono_of_vext hst3 hst4 hx4 hbmy) hbms l4 call5
+  have e5 := e4.trans hx5
+  obtain ⟨args6, hs6, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs6
+  cases Result.ok_injective hs6
+  obtain ⟨⟨val, v6⟩, _, call6, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨hst6, hx6, hn6, hbval, -⟩ :=
+    v_app_rawP hst5 (termLen_mono_of_vext hst hst5 e5 hbih) (fun z hz => by
+    have hz' : z = y := by simpa [Array.to_slice, Array.make] using hz
+    rcases hz' with rfl
+    · exact (termLen_mono_of_vext hst2 hst5 ((hx3.trans hx4).trans hx5) hby)) l5 call6
+  have e6 := e5.trans hx6
+  obtain ⟨⟨body, v7⟩, _, call7, l7, hcall⟩ := body_bind_legal l6 hcall
+  dsimp only at call7
+  obtain ⟨hst7, hx7, hn7, hbbody, -⟩ :=
+    v_konst_rawP hst6 (termLen_mono_of_vext hst5 hst6 hx6 hblt) hbval l6 call7
+  have e7 := e6.trans hx7
+  obtain ⟨hst8, hx8, hn8, hbi, -⟩ :=
+    v_lam_rawP hst7 (termLen_mono_of_vext hst1 hst7 (((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7) hbsig) hbbody l7 hcall
+  exact ⟨hst8, e7.trans hx8, by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], hbi⟩
+
+private theorem v_fix_loop_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {x : native.Fix} {f : native.Fuel} {gv fuel i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hbgv : gv.val < Leap.Refinement.Terms.termLen v.en.t.scope)
+    (hbfuel : fuel.val < Leap.Refinement.Terms.termLen v.en.t.scope)
+    (hnext : v.next.val + 13 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_loop v x f gv fuel).eval
+      (Twin.Body.Kernel.native.Verifier.fix_loop v x f gv fuel).entry q = .ok ((i, w), rest)) :
+    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 13 ∧
+      i.val < Leap.Refinement.Terms.termLen w.en.t.scope ∧
+      SchemaConstArity (fun z => termCell w.en.t.scope z.val) x.nat_rec 1 i := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_loop.eq_body] at hcall
+  obtain ⟨⟨nat, v1⟩, _, call1, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨hst1, hx1, hn1, hbnat⟩ :=
+    v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal call1
+  have e1 := hx1
+  obtain ⟨⟨sig, v2⟩, _, call2, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨hst2, hx2, hn2, hbsig, -⟩ :=
+    v_sig_rawP hst1 (hst.vworld_mono hW e1) l1 call2
+  have e2 := e1.trans hx2
+  obtain ⟨⟨ty, v3⟩, _, call3, l3, hcall⟩ := body_bind_legal l2 hcall
+  dsimp only at call3
+  obtain ⟨hst3, hx3, hn3, hbty, -⟩ :=
+    v_arrow_rawP hst2 hbsig (termLen_mono_of_vext hst1 hst2 hx2 (hbnat.lt hst1)) l2 call3
+  have e3 := e2.trans hx3
+  obtain ⟨⟨mot, v4⟩, _, call4, l4, hcall⟩ := body_bind_legal l3 hcall
+  dsimp only at call4
+  obtain ⟨hst4, hx4, hn4, hbmot, -⟩ :=
+    v_konst_rawP hst3 (termLen_mono_of_vext hst1 hst3 (hx2.trans hx3) (hbnat.lt hst1)) hbty l3 call4
+  have e4 := e3.trans hx4
+  obtain ⟨⟨⟨ps, s⟩, v5⟩, _, call5, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨hst5, hx5, hn5, hbs⟩ :=
+    v_hole_rawP hst4 (by rw [hn4, hn3, hn2, hn1]; omega) l4 call5
+  have e5 := e4.trans hx5
+  obtain ⟨⟨base, v6⟩, _, call6, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨hst6, hx6, hn6, hbbase, -⟩ :=
+    v_fix_base_rawP hst5 (hst.vworld_mono hW e5) (termLen_mono_of_vext hst hst5 e5 hbgv) hbs (by rw [hn5, hn4, hn3, hn2, hn1]; omega) l5 call6
+  have e6 := e5.trans hx6
+  obtain ⟨⟨zero, v7⟩, _, call7, l7, hcall⟩ := body_bind_legal l6 hcall
+  obtain ⟨hst7, hx7, hn7, hbzero, -⟩ :=
+    v_lam_rawP hst6 (termLen_mono_of_vext hst2 hst6 (((hx3.trans hx4).trans hx5).trans hx6) hbsig) hbbase l6 call7
+  have e7 := e6.trans hx7
+  obtain ⟨⟨⟨pih, ih⟩, v8⟩, _, call8, l8, hcall⟩ := body_bind_legal l7 hcall
+  obtain ⟨hst8, hx8, hn8, hbih⟩ :=
+    v_hole_rawP hst7 (by rw [hn7, hn6, hn5, hn4, hn3, hn2, hn1]; omega) l7 call8
+  have e8 := e7.trans hx8
+  obtain ⟨⟨cb, v9⟩, _, call9, l9, hcall⟩ := body_bind_legal l8 hcall
+  obtain ⟨hst9, hx9, hn9, hbcb⟩ :=
+    v_fix_call_rawP hst8 (hst.vworld_mono hW e8) hbih (termLen_mono_of_vext hst5 hst8 ((hx6.trans hx7).trans hx8) hbs) (by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1]; omega) l8 call9
+  have e9 := e8.trans hx9
+  obtain ⟨args10, hs10, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs10
+  cases Result.ok_injective hs10
+  obtain ⟨⟨body, v10⟩, _, call10, l10, hcall⟩ := body_bind_legal l9 hcall
+  obtain ⟨hst10, hx10, hn10, hbbody, -⟩ :=
+    v_app_rawP hst9 (termLen_mono_of_vext hst hst9 e9 hbgv) (fun z hz => by
+    have hz' : z = s ∨ z = cb := by simpa [Array.to_slice, Array.make] using hz
+    rcases hz' with rfl | rfl
+    · exact (termLen_mono_of_vext hst5 hst9 (((hx6.trans hx7).trans hx8).trans hx9) hbs)
+    · exact hbcb) l9 call10
+  have e10 := e9.trans hx10
+  obtain ⟨⟨inner, v11⟩, _, call11, l11, hcall⟩ := body_bind_legal l10 hcall
+  obtain ⟨hst11, hx11, hn11, hbinner, -⟩ :=
+    v_lam_rawP hst10 (termLen_mono_of_vext hst2 hst10 (((((((hx3.trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10) hbsig) hbbody l10 call11
+  have e11 := e10.trans hx11
+  obtain ⟨⟨outer, v12⟩, _, call12, l12, hcall⟩ := body_bind_legal l11 hcall
+  obtain ⟨hst12, hx12, hn12, hbouter, -⟩ :=
+    v_lam_rawP hst11 (termLen_mono_of_vext hst3 hst11 (((((((hx4.trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11) hbty) hbinner l11 call12
+  have e12 := e11.trans hx12
+  obtain ⟨⟨step, v13⟩, _, call13, l13, hcall⟩ := body_bind_legal l12 hcall
+  dsimp only at call13
+  obtain ⟨hst13, hx13, hn13, hbstep, -⟩ :=
+    v_konst_rawP hst12 (termLen_mono_of_vext hst1 hst12 ((((((((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12) (hbnat.lt hst1)) hbouter l12 call13
+  have e13 := e12.trans hx13
+  obtain ⟨⟨rc, v14⟩, _, call14, l14, hcall⟩ := body_bind_legal l13 hcall
+  obtain ⟨hst14, hx14, hn14, hbrc, occurrence⟩ :=
+    v_c1_rawP hst13 l13 call14
+  have e14 := e13.trans hx14
+  obtain ⟨args15, hs15, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs15
+  cases Result.ok_injective hs15
+  obtain ⟨hst15, hx15, hn15, hbi, useApp⟩ :=
+    v_app_rawP hst14 hbrc (fun z hz => by
+    have hz' : z = mot ∨ z = zero ∨ z = step ∨ z = fuel := by simpa [Array.to_slice, Array.make] using hz
+    rcases hz' with rfl | rfl | rfl | rfl
+    · exact (termLen_mono_of_vext hst4 hst14 (((((((((hx5.trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14) hbmot)
+    · exact (termLen_mono_of_vext hst7 hst14 ((((((hx8.trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14) hbzero)
+    · exact (termLen_mono_of_vext hst13 hst14 hx14 hbstep)
+    · exact (termLen_mono_of_vext hst hst14 e14 hbfuel)) l14 hcall
+  exact ⟨hst15, e14.trans hx15, by rw [hn15, hn14, hn13, hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], hbi,
+    useApp _ 1 (.inl occurrence)⟩
 
 private theorem v_descent_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -5479,6 +5725,7 @@ resume_proof v_recursion_rawP := by
     obtain ⟨hsta, hxa, hna, hgoc'B, -⟩ := v_c1_rawP hst7 l7 hgoc'
     obtain ⟨hstb, hxb, hnb, hsig'B, -⟩ := v_sig_rawP hsta (hst.vworld_mono hW (hx17.trans hxa)) la hsig'
     obtain ⟨hstc, hxc, hnc, hrNc⟩ := v_natP (ps := List.nil) (Γ := .nil) hstb (hst.vworld_mono hW (hx17.trans (hxa.trans hxb))) ⟨List.nodup_nil, by simp⟩ lb hnat'
+    dsimp only at hmot'
     obtain ⟨hstd, hxd, hnd, hmot'B, -⟩ := v_konst_rawP hstc (termLen_mono_of_vext hstb hstc hxc hsig'B) (hrNc.lt hstc) lc hmot'
     have hx7d := ((hxa.trans hxb).trans hxc).trans hxd
     obtain ⟨hste, hxe, hne, hmeas'B, -⟩ := v_measure_rawP hstd (hst.vworld_mono hW (hx17.trans hx7d))
@@ -5599,22 +5846,6 @@ private theorem v_eager_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.N
     have h1 : z = e := by simpa [Array.to_slice, Array.make] using hz
     subst h1; exact termLen_mono_of_vext hst hst1 hx1 he) l1 hcall
   exact ⟨hst2, hx1.trans hx2, hn2.trans hn1, hiB, hscApp _ 0 (.inl hscE)⟩
-
-private theorem v_start_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {x : native.Fix} {f : native.Fuel} {m i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hm : m.val < Leap.Refinement.Terms.termLen v.en.t.scope)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.start v x f m).eval
-      (Twin.Body.Kernel.native.Verifier.start v x f m).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ i.val < Leap.Refinement.Terms.termLen w.en.t.scope := by
-  rw [Twin.Body.Kernel.native.Verifier.start.eq_body] at hcall
-  obtain ⟨⟨sm, v1⟩, _, hsm, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨e, v2⟩, _, he, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨hst1, hx1, hn1, hsmB⟩ := v_succ_rawP hst hm legal hsm
-  obtain ⟨hst2, hx2, hn2, heB, -⟩ := v_eager_rawP hst1 hsmB l1 he
-  obtain ⟨hst3, hx3, hn3, hiB, -, -⟩ := v_lt_rawP hst2
-    (termLen_mono_of_vext hst hst2 (hx1.trans hx2) hm) heB l2 hcall
-  exact ⟨hst3, (hx1.trans hx2).trans hx3, by rw [hn3, hn2, hn1], hiB⟩
 
 private theorem v_eq_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {eqC ty a b i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
@@ -5873,6 +6104,7 @@ private theorem v_step_ty_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered
   obtain ⟨hst5, hx5, hn5, hrtB⟩ := v_rec_ty_rawP hst4 (hst.vworld_mono hW hx14) hmnB
     (by rw [hn4, hn3, hn2, hn1]; omega) l4 hrt
   have hN5 := termLen_mono_of_vext hst1 hst5 ((((hx2.trans hx3).trans hx4).trans hx5)) (hrN.lt hst1)
+  dsimp only at harr
   obtain ⟨hst6, hx6, hn6, hbodyB, -⟩ := v_arrow_rawP hst5 hrtB hN5 l5 harr
   obtain ⟨hst7, hx7, hn7, hbody1B, -⟩ := v_pi_rawP hst6 (termLen_mono_of_vext hst5 hst6 hx6 hN5) hbodyB l6 hpi1
   obtain ⟨hst8, hx8, hn8, hiB, -⟩ := v_pi_rawP hst7 (termLen_mono_of_vext hst5 hst7 (hx6.trans hx7) hN5) hbody1B l7 hcall
@@ -5924,115 +6156,6 @@ private theorem v_step_lam_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layere
   obtain ⟨hst10, hx10, hn10, hiB, -⟩ := v_lam_rawP hst9 (termLen_mono_of_vext hst8 hst9 hx9 hN8) hbody2B l9 hcall
   exact ⟨hst10, (((hx16.trans hx7).trans hx8).trans hx9).trans hx10,
     by rw [hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], hiB⟩
-
-private theorem v_fuel_ty_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {f : native.Fuel} {i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hnext : v.next.val + 2 < 2 ^ 32)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.fuel_ty v x f).eval
-      (Twin.Body.Kernel.native.Verifier.fuel_ty v x f).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 2 ∧
-      i.val < Leap.Refinement.Terms.termLen w.en.t.scope := by
-  rw [Twin.Body.Kernel.native.Verifier.fuel_ty.eq_body] at hcall
-  obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨⟨pm, m⟩, v2⟩, _, hh1, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨⟨⟨pn, n⟩, v3⟩, _, hh2, l3, hcall⟩ := body_bind_legal l2 hcall
-  obtain ⟨⟨st, v4⟩, _, hst0, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨body, v5⟩, _, harr, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨body1, v6⟩, _, hpi1, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hnat
-  obtain ⟨hst2, hx2, hn2, hmB⟩ := v_hole_rawP hst1 (by rw [hn1]; omega) l1 hh1
-  obtain ⟨hst3, hx3, hn3, _⟩ := v_hole_rawP hst2 (by rw [hn2, hn1]; omega) l2 hh2
-  obtain ⟨hst4, hx4, hn4, hstB⟩ := v_start_rawP hst3 (termLen_mono_of_vext hst2 hst3 hx3 hmB) l3 hst0
-  have hN4 := termLen_mono_of_vext hst1 hst4 ((hx2.trans hx3).trans hx4) (hrN.lt hst1)
-  obtain ⟨hst5, hx5, hn5, hbodyB, -⟩ := v_arrow_rawP hst4 hstB hN4 l4 harr
-  obtain ⟨hst6, hx6, hn6, hbody1B, -⟩ := v_pi_rawP hst5 (termLen_mono_of_vext hst4 hst5 hx5 hN4) hbodyB l5 hpi1
-  obtain ⟨hst7, hx7, hn7, hiB, -⟩ := v_pi_rawP hst6 (termLen_mono_of_vext hst4 hst6 (hx5.trans hx6) hN4) hbody1B l6 hcall
-  exact ⟨hst7, (((((hx1.trans hx2).trans hx3).trans hx4).trans hx5).trans hx6).trans hx7,
-    by rw [hn7, hn6, hn5, hn4, hn3, hn2, hn1], hiB⟩
-
-private theorem v_go_lam_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {f : native.Fuel} {gv i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hg : gv.val < Leap.Refinement.Terms.termLen v.en.t.scope)
-    (hnext : v.next.val + 5 < 2 ^ 32)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.go_lam v x f gv).eval
-      (Twin.Body.Kernel.native.Verifier.go_lam v x f gv).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 5 ∧
-      i.val < Leap.Refinement.Terms.termLen w.en.t.scope := by
-  rw [Twin.Body.Kernel.native.Verifier.go_lam.eq_body] at hcall
-  obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨⟨pm, m⟩, v2⟩, _, hh1, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨⟨⟨pn, n⟩, v3⟩, _, hh2, l3, hcall⟩ := body_bind_legal l2 hcall
-  obtain ⟨⟨⟨pp, p⟩, v4⟩, _, hh3, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨st, v5⟩, _, hst0, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨sm, v6⟩, _, hsm, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨⟨fuel, v7⟩, _, hfu, l7, hcall⟩ := body_bind_legal l6 hcall
-  obtain ⟨⟨mn, v8⟩, _, hmn, l8, hcall⟩ := body_bind_legal l7 hcall
-  obtain ⟨⟨body, v9⟩, _, hgo, l9, hcall⟩ := body_bind_legal l8 hcall
-  obtain ⟨⟨body1, v10⟩, _, hlam1, l10, hcall⟩ := body_bind_legal l9 hcall
-  obtain ⟨⟨body2, v11⟩, _, hlam2, l11, hcall⟩ := body_bind_legal l10 hcall
-  obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hnat
-  obtain ⟨hst2, hx2, hn2, hmB⟩ := v_hole_rawP hst1 (by rw [hn1]; omega) l1 hh1
-  obtain ⟨hst3, hx3, hn3, hnB⟩ := v_hole_rawP hst2 (by rw [hn2, hn1]; omega) l2 hh2
-  obtain ⟨hst4, hx4, hn4, hpB⟩ := v_hole_rawP hst3 (by rw [hn3, hn2, hn1]; omega) l3 hh3
-  obtain ⟨hst5, hx5, hn5, hstB⟩ := v_start_rawP hst4 (termLen_mono_of_vext hst2 hst4 (hx3.trans hx4) hmB) l4 hst0
-  obtain ⟨hst6, hx6, hn6, hsmB⟩ := v_succ_rawP hst5 (termLen_mono_of_vext hst2 hst5 ((hx3.trans hx4).trans hx5) hmB) l5 hsm
-  obtain ⟨hst7, hx7, hn7, hfuB, -⟩ := v_eager_rawP hst6 hsmB l6 hfu
-  have hx17 := (((((hx1.trans hx2).trans hx3).trans hx4).trans hx5).trans hx6).trans hx7
-  obtain ⟨hst8, hx8, hn8, hmnB, -⟩ := v_pair_rawP hst7 (hst.vworld_mono hW hx17)
-    (termLen_mono_of_vext hst2 hst7 ((((hx3.trans hx4).trans hx5).trans hx6).trans hx7) hmB)
-    (termLen_mono_of_vext hst3 hst7 (((hx4.trans hx5).trans hx6).trans hx7) hnB) l7 hmn
-  have hx18 := hx17.trans hx8
-  obtain ⟨hst9, hx9, hn9, hbodyB, -⟩ := v_fix_go_rawP hst8 (hst.vworld_mono hW hx18)
-    (termLen_mono_of_vext hst hst8 hx18 hg) (termLen_mono_of_vext hst7 hst8 hx8 hfuB) hmnB
-    (termLen_mono_of_vext hst4 hst8 (((hx5.trans hx6).trans hx7).trans hx8) hpB)
-    (by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1]; omega) l8 hgo
-  obtain ⟨hst10, hx10, hn10, hbody1B, -⟩ := v_lam_rawP hst9
-    (termLen_mono_of_vext hst5 hst9 (((hx6.trans hx7).trans hx8).trans hx9) hstB) hbodyB l9 hlam1
-  have hN10 := termLen_mono_of_vext hst1 hst10 ((((((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10) (hrN.lt hst1)
-  obtain ⟨hst11, hx11, hn11, hbody2B, -⟩ := v_lam_rawP hst10 hN10 hbody1B l10 hlam2
-  obtain ⟨hst12, hx12, hn12, hiB, -⟩ := v_lam_rawP hst11 (termLen_mono_of_vext hst10 hst11 hx11 hN10) hbody2B l11 hcall
-  exact ⟨hst12, (((hx18.trans hx9).trans hx10).trans hx11).trans hx12,
-    by rw [hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], hiB⟩
-
-private theorem v_op_lam_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
-    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
-    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {x : native.Fix} {f : native.Fuel} {op i : U32} {o : Option InputId} {q rest : Cursor pureSignature}
-    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hnext : v.next.val + 2 < 2 ^ 32)
-    (legal : AllReplies (LegalReply pureClosures o) q)
-    (hcall : (Twin.Body.Kernel.native.Verifier.op_lam v x f op).eval
-      (Twin.Body.Kernel.native.Verifier.op_lam v x f op).entry q = .ok ((i, w), rest)) :
-    VState G Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 2 ∧
-      i.val < Leap.Refinement.Terms.termLen w.en.t.scope := by
-  rw [Twin.Body.Kernel.native.Verifier.op_lam.eq_body] at hcall
-  obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
-  obtain ⟨⟨⟨pm, m⟩, v2⟩, _, hh1, l2, hcall⟩ := body_bind_legal l1 hcall
-  obtain ⟨⟨⟨pn, n⟩, v3⟩, _, hh2, l3, hcall⟩ := body_bind_legal l2 hcall
-  obtain ⟨⟨st, v4⟩, _, hst0, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨body, v5⟩, _, happ, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨body1, v6⟩, _, hkn, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨⟨body2, v7⟩, _, hlam1, l7, hcall⟩ := body_bind_legal l6 hcall
-  obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hnat
-  obtain ⟨hst2, hx2, hn2, hmB⟩ := v_hole_rawP hst1 (by rw [hn1]; omega) l1 hh1
-  obtain ⟨hst3, hx3, hn3, hnB⟩ := v_hole_rawP hst2 (by rw [hn2, hn1]; omega) l2 hh2
-  obtain ⟨hst4, hx4, hn4, hstB⟩ := v_start_rawP hst3 (termLen_mono_of_vext hst2 hst3 hx3 hmB) l3 hst0
-  obtain ⟨hst5, hx5, hn5, hbodyB, -, -⟩ := v_app2_rawP hst4
-    (termLen_mono_of_vext hst2 hst4 (hx3.trans hx4) hmB) (termLen_mono_of_vext hst3 hst4 hx4 hnB) l4 happ
-  obtain ⟨hst6, hx6, hn6, hbody1B, -⟩ := v_konst_rawP hst5 (termLen_mono_of_vext hst4 hst5 hx5 hstB) hbodyB l5 hkn
-  have hN6 := termLen_mono_of_vext hst1 hst6 ((((hx2.trans hx3).trans hx4).trans hx5).trans hx6) (hrN.lt hst1)
-  obtain ⟨hst7, hx7, hn7, hbody2B, -⟩ := v_lam_rawP hst6 hN6 hbody1B l6 hlam1
-  obtain ⟨hst8, hx8, hn8, hiB, -⟩ := v_lam_rawP hst7 (termLen_mono_of_vext hst6 hst7 hx7 hN6) hbody2B l7 hcall
-  exact ⟨hst8, ((((((hx1.trans hx2).trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8,
-    by rw [hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1], hiB⟩
 
 /- Raw pass through `fix_recursion_schemas`: advances `VState`/`VExt`/`next` (117 holes) and extracts
 `DenotesHead` for `x.sigma`@2, `x.cases`@3, `x.go`@2, `x.descent`@1 from Check 1. -/
@@ -6100,7 +6223,7 @@ resume_proof fix_recursion_raw_headsP := by
   obtain ⟨hst5, hx5, hn5, hskB⟩ := v_succ_rawP hst4 hkB l4 hsk
   have hx15 := (hx13.trans hx4).trans hx5
   have hW5 := hst.vworld_mono hW hx15
-  obtain ⟨hst6, hx6, hn6, hlhsB, hscGo⟩ := v_fix_go_rawP hst5 hW5
+  obtain ⟨hst6, hx6, hn6, hlhsB, hscGo, -⟩ := v_fix_go_rawP hst5 hW5
     (termLen_mono_of_vext hst4 hst5 hx5 hgvB) hskB (termLen_mono_of_vext hst4 hst5 hx5 hsB)
     (termLen_mono_of_vext hst4 hst5 hx5 hhsB) (by rw [hn5, hn4, hn3, hn2, hn1]; omega) l5 hgo1
   have hx16 := hx15.trans hx6
@@ -6342,6 +6465,7 @@ resume_proof fix_recursion_raw_headsP := by
   obtain ⟨hst30, hx30, hn30, hhyTy3B, -, -⟩ := v_lt_rawP hst29 (termLen_mono_of_vext hst28 hst29 hx29 hmy3B) hms3B l29 hlt3
   have hx25_30 := ((hx25_27.trans hx28).trans hx29).trans hx30
   have hx1_30 := hx1_25.trans hx25_30
+  dsimp only at hprf1
   obtain ⟨hst31, hx31, hn31, hprf1B, -⟩ := v_descent_rawP hst30 (hst.vworld_mono hW hx1_30)
     (termLen_mono_of_vext hst25 hst30 hx25_30 hk3B) (termLen_mono_of_vext hst25 hst30 hx25_30 hs3B)
     (termLen_mono_of_vext hst25 hst30 hx25_30 hhs3B) (termLen_mono_of_vext hst26 hst30 (((hx27.trans hx28).trans hx29).trans hx30) hy3B)
@@ -6648,6 +6772,7 @@ start_proof fix_logic_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe
   obtain ⟨hst7, hx7, hn7, hbbB⟩ := v_hole_rawP hst6 (by rw [hn6, hn5, hn4, hn3, hn2, hn1]; omega) l6 hh4
   have hx47 := (hx5.trans hx6).trans hx7
   obtain ⟨hst8, hx8, hn8, hdpB⟩ := v_decidable_rawP hst7 (termLen_mono_of_vext hst4 hst7 hx47 hpB) l7 hdp
+  dsimp only at hcd
   obtain ⟨hst9, hx9, hn9, heB, -⟩ := v_cdite_rawP hst8
     (termLen_mono_of_vext hst4 hst8 (hx47.trans hx8) hpB)
     (termLen_mono_of_vext hst5 hst8 ((hx6.trans hx7).trans hx8) hdB)
@@ -6712,6 +6837,7 @@ resume_proof fix_logic_rawP := by
   obtain ⟨hst16, hx16, hn16, hp2B⟩ := v_hole_rawP hst15 (by omega) l15 hh7
   obtain ⟨hst17, hx17, hn17, ha2B⟩ := v_hole_rawP hst16 (by rw [hn16]; omega) l16 hh8
   obtain ⟨hst18, hx18, hn18, hhB⟩ := v_hole_rawP hst17 (by rw [hn17, hn16]; omega) l17 hh9
+  dsimp only at hk2
   obtain ⟨hst19, hx19, hn19, hkB, -⟩ := v_konst_rawP hst18
     (termLen_mono_of_vext hst16 hst18 (hx17.trans hx18) hp2B) (termLen_mono_of_vext hst17 hst18 hx18 ha2B) l18 hk2
   obtain ⟨hst20, hx20, hn20, hlhsB, -⟩ := v_app_rawP hst19 hkB (fun z hz => by
@@ -6767,6 +6893,9 @@ resume_proof fix_logic_rawP := by
     rcases h1 with rfl | rfl <;> exact hN27) l27 hty5
   have hx3_28 := hx3_27.trans hx28
   have hn28' : v28.next.val = v.next.val + 12 := by rw [hn28, hn27, hn26, hn25, hn24']
+  revert hcall l28 hx3_28 hst28 hn28'
+
+resume_proof fix_logic_rawP := by
   -- Check 6 (2 holes -> 14)
   obtain ⟨⟨⟨pa4, a4⟩, v29⟩, _, hh13, l29, hcall⟩ := body_bind_legal l28 hcall
   obtain ⟨⟨⟨pb2, bb2⟩, v30⟩, _, hh14, l30, hcall⟩ := body_bind_legal l29 hcall
@@ -6835,17 +6964,17 @@ finish_proof fix_logic_rawP := by
   exact ⟨G40, hst40, (((hx1.trans hx2).trans hx3).trans ((hx3_38.trans hx39).trans hx40)),
     by rw [hn40, hn39, hn38, hn37, hn36, hn35, hn34, hn33, hn32']⟩
 
-/- Raw pass through `fix_step_schemas`: advances `VState`/`VExt`/`next` (56 holes). -/
+/- Raw pass through `fix_step_schemas`: advances `VState`/`VExt`/`next` (39 holes). -/
 start_proof fix_step_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
     {f : native.Fuel} {x : native.Fix} {o : Option InputId} {q rest : Cursor pureSignature}
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
-    (hnext : v.next.val + 56 < 2 ^ 32)
+    (hnext : v.next.val + 39 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.fix_step_schemas v f x).eval
       (Twin.Body.Kernel.native.Verifier.fix_step_schemas v f x).entry q = .ok ((some (), w), rest)) :
-    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 56 := by
+    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 39 := by
   rw [Twin.Body.Kernel.native.Verifier.fix_step_schemas.eq_body] at hcall
   -- Check 1 (23 holes)
   obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
@@ -6930,7 +7059,7 @@ resume_proof fix_step_rawP := by
   revert hst12 hx2_12 hx1_12 hn12' hsty l13 hcall hh5 l14 hh6 l15 hh7 l16 hh8 l17 hmn1 l18 hrt1 l19 happ2 l20
     hty2 l21
 
-resume_proof fix_step_rawP := by
+finish_proof fix_step_rawP := by
   obtain ⟨hst13, hx13, hn13, hstyB⟩ := v_step_ty_rawP hst12 (hst.vworld_mono hW hx1_12) (by omega) l12 hsty
   obtain ⟨hst14, hx14, hn14, hhB⟩ := v_hole_rawP hst13 (by rw [hn13]; omega) l13 hh5
   obtain ⟨hst15, hx15, hn15, hm1B⟩ := v_hole_rawP hst14 (by rw [hn14, hn13]; omega) l14 hh6
@@ -6965,137 +7094,317 @@ resume_proof fix_step_rawP := by
   have hx1_21 := (hx1.trans hx2).trans hx2_21
   have hn21' : v21.next.val = v.next.val + 39 := by
     rw [hn21, hn20, hn19, hn18, hn17, hn16, hn15, hn14, hn13, hn12']
-  -- Check 3 (11 holes -> 50)
-  revert hst21 hx2_21 hx1_21 hn21'
+  obtain ⟨fin, _⟩ := body_lift_ok hcall
+  cases (Prod.mk.inj (Result.ok_injective fin)).2
+  exact ⟨G21, hst21, hx1_21, hn21'⟩
 
-resume_proof fix_step_rawP := by
-  obtain ⟨⟨⟨pg1, gv1⟩, v22⟩, _, hh9, l22, hcall⟩ := body_bind_legal l21 hcall
-  obtain ⟨⟨⟨pm2, m2⟩, v23⟩, _, hh10, l23, hcall⟩ := body_bind_legal l22 hcall
-  obtain ⟨⟨⟨pn2, n2⟩, v24⟩, _, hh11, l24, hcall⟩ := body_bind_legal l23 hcall
-  obtain ⟨⟨⟨pp, p⟩, v25⟩, _, hh12, l25, hcall⟩ := body_bind_legal l24 hcall
-  obtain ⟨⟨st, v26⟩, _, hst0, l26, hcall⟩ := body_bind_legal l25 hcall
-  obtain ⟨⟨gl, v27⟩, _, hgl, l27, hcall⟩ := body_bind_legal l26 hcall
-  obtain ⟨s5, hs5, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs5; cases Result.ok_injective hs5
-  obtain ⟨⟨lhs1, v28⟩, _, hlhs1, l28, hcall⟩ := body_bind_legal l27 hcall
-  obtain ⟨⟨sm, v29⟩, _, hsm, l29, hcall⟩ := body_bind_legal l28 hcall
-  obtain ⟨⟨fuel, v30⟩, _, hfu, l30, hcall⟩ := body_bind_legal l29 hcall
-  obtain ⟨⟨mn2, v31⟩, _, hmn2, l31, hcall⟩ := body_bind_legal l30 hcall
-  obtain ⟨⟨rhs1, v32⟩, _, hrhs1, l32, hcall⟩ := body_bind_legal l31 hcall
-  obtain ⟨s6, hs6, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs6; cases Result.ok_injective hs6
-  obtain ⟨⟨o3, v33⟩, _, hh3', l33, hcall⟩ := body_bind_legal l32 hcall
-  rcases o3 with _ | _
+/- The first loop equation uses the recursor in its left operand and
+the initial proof in its right operand. Read both heads from that check. -/
+start_proof fix_loop_raw_headsP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {f : native.Fuel} {x : native.Fix} {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hfRec : CFootprint (maskedNatFree v S_drop) g K₀ x.nat_rec) (hkRec : S_drop x.nat_rec = false)
+    (hfInit : CFootprint (maskedNatFree v S_drop) g K₀ x.initial) (hkInit : S_drop x.initial = false)
+    (hnext : v.next.val + 70 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.fix_loop_schemas v f x).eval
+      (Twin.Body.Kernel.native.Verifier.fix_loop_schemas v f x).entry q = .ok ((some (), w), rest)) :
+    ∃ G' rH iH, VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 70 ∧
+      DenotesHead L x.nat_rec 1 rH ∧ DenotesHead L x.initial 1 iH := by
+  rw [Twin.Body.Kernel.native.Verifier.fix_loop_schemas.eq_body] at hcall
+  obtain ⟨⟨nat, v1⟩, _, call1, l1, hcall⟩ := body_bind_legal legal hcall
+  obtain ⟨hst1, hx1, hn1, hbnat⟩ :=
+    v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal call1
+  have e1 := hx1
+  have count1 : v1.next.val = v.next.val + 0 := by rw [hn1, Nat.add_zero]
+  obtain ⟨⟨sig, v2⟩, _, call2, l2, hcall⟩ := body_bind_legal l1 hcall
+  obtain ⟨hst2, hx2, hn2, hbsig, -⟩ :=
+    v_sig_rawP hst1 (hst.vworld_mono hW e1) l1 call2
+  have e2 := e1.trans hx2
+  have count2 : v2.next.val = v.next.val + 0 := by rw [hn2, count1]
+  obtain ⟨⟨fty, v3⟩, _, call3, l3, hcall⟩ := body_bind_legal l2 hcall
+  obtain ⟨hst3, hx3, hn3, hbfty⟩ :=
+    v_fun_ty_rawP hst2 (hst.vworld_mono hW e2) (by omega) l2 call3
+  have e3 := e2.trans hx3
+  have count3 : v3.next.val = v.next.val + 6 := by rw [hn3, count2]
+  obtain ⟨⟨⟨pg, gv⟩, v4⟩, _, call4, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨hst4, hx4, hn4, hbgv⟩ :=
+    v_hole_rawP hst3 (by omega) l3 call4
+  have e4 := e3.trans hx4
+  have count4 : v4.next.val = v.next.val + 7 := by rw [hn4, count3]
+  obtain ⟨⟨⟨pk, k⟩, v5⟩, _, call5, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨hst5, hx5, hn5, hbk⟩ :=
+    v_hole_rawP hst4 (by omega) l4 call5
+  have e5 := e4.trans hx5
+  have count5 : v5.next.val = v.next.val + 8 := by rw [hn5, count4]
+  obtain ⟨⟨⟨ps, s⟩, v6⟩, _, call6, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨hst6, hx6, hn6, hbs⟩ :=
+    v_hole_rawP hst5 (by omega) l5 call6
+  have e6 := e5.trans hx6
+  have count6 : v6.next.val = v.next.val + 9 := by rw [hn6, count5]
+  revert hfRec hkRec hfInit hkInit hbnat hbsig hbfty hbgv hbk hbs hcall l6 hst6 e6 count6
+
+resume_proof fix_loop_raw_headsP := by
+  obtain ⟨⟨z, v7⟩, _, call7, l7, hcall⟩ := body_bind_legal l6 hcall
+  obtain ⟨hst7, hx7, hn7, hbz⟩ :=
+    v_zeroP (ps := List.nil) (Γ := .nil) hst6 (hst.vworld_mono hW e6) ⟨List.nodup_nil, by simp⟩ l6 call7
+  have e7 := e6.trans hx7
+  have count7 : v7.next.val = v.next.val + 9 := by rw [hn7, count6]
+  obtain ⟨⟨base, v8⟩, _, call8, l8, hcall⟩ := body_bind_legal l7 hcall
+  have livegv7 := termLen_mono_of_vext' hst4 hst7 ((hx5.trans hx6).trans hx7) hbgv
+  obtain ⟨hst8, hx8, hn8, hbbase, scRec⟩ :=
+    v_fix_loop_rawP hst7 (hst.vworld_mono hW e7) livegv7 (hbz.lt hst7) (by omega) l7 call8
+  have e8 := e7.trans hx8
+  have count8 : v8.next.val = v.next.val + 22 := by rw [hn8, count7]
+  obtain ⟨args9, hs9, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs9
+  cases Result.ok_injective hs9
+  obtain ⟨⟨left, v9⟩, _, call9, l9, hcall⟩ := body_bind_legal l8 hcall
+  have lives8 := termLen_mono_of_vext' hst6 hst8 (hx7.trans hx8) hbs
+  obtain ⟨hst9, hx9, hn9, hbleft, scLeft⟩ :=
+    v_app_rawP hst8 hbbase (fun u hu => by
+      have choice : u = s := by simpa [Array.to_slice, Array.make] using hu
+      rcases choice with rfl
+      · exact lives8) l8 call9
+  have e9 := e8.trans hx9
+  have count9 : v9.next.val = v.next.val + 22 := by rw [hn9, count8]
+  obtain ⟨⟨right, v10⟩, _, call10, l10, hcall⟩ := body_bind_legal l9 hcall
+  have livegv9 := termLen_mono_of_vext' hst4 hst9 ((((hx5.trans hx6).trans hx7).trans hx8).trans hx9) hbgv
+  have lives9 := termLen_mono_of_vext' hst6 hst9 ((hx7.trans hx8).trans hx9) hbs
+  obtain ⟨hst10, hx10, hn10, hbright, scInitial⟩ :=
+    v_fix_base_rawP hst9 (hst.vworld_mono hW e9) livegv9 lives9 (by omega) l9 call10
+  have e10 := e9.trans hx10
+  have count10 : v10.next.val = v.next.val + 28 := by rw [hn10, count9]
+  obtain ⟨args11, hs11, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs11
+  cases Result.ok_injective hs11
+  obtain ⟨⟨a, v11⟩, _, call11, l11, hcall⟩ := body_bind_legal l10 hcall
+  rcases a with _ | _
   · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  obtain ⟨hst22, hx22, hn22, hgv1B⟩ := v_hole_rawP hst21 (by omega) l21 hh9
-  obtain ⟨hst23, hx23, hn23, hm2B⟩ := v_hole_rawP hst22 (by rw [hn22]; omega) l22 hh10
-  obtain ⟨hst24, hx24, hn24, hn2B⟩ := v_hole_rawP hst23 (by rw [hn23, hn22]; omega) l23 hh11
-  obtain ⟨hst25, hx25, hn25, hpB⟩ := v_hole_rawP hst24 (by rw [hn24, hn23, hn22]; omega) l24 hh12
-  obtain ⟨hst26, hx26, hn26, hstB⟩ := v_start_rawP hst25 (termLen_mono_of_vext hst23 hst25 (hx24.trans hx25) hm2B) l25 hst0
-  have hx21_26 := (((hx22.trans hx23).trans hx24).trans hx25).trans hx26
-  have hx1_26 := hx1_21.trans hx21_26
-  obtain ⟨hst27, hx27, hn27, hglB⟩ := v_go_lam_rawP hst26 (hst.vworld_mono hW hx1_26)
-    (termLen_mono_of_vext hst22 hst26 (((hx23.trans hx24).trans hx25).trans hx26) hgv1B)
-    (by rw [hn26, hn25, hn24, hn23, hn22]; omega) l26 hgl
-  obtain ⟨hst28, hx28, hn28, hlhs1B, -⟩ := v_app_rawP hst27 hglB (fun z hz => by
-    have h1 : z = m2 ∨ z = n2 ∨ z = p := by simpa [Array.to_slice, Array.make] using hz
-    rcases h1 with rfl | rfl | rfl
-    · exact termLen_mono_of_vext hst23 hst27 (((hx24.trans hx25).trans hx26).trans hx27) hm2B
-    · exact termLen_mono_of_vext hst24 hst27 ((hx25.trans hx26).trans hx27) hn2B
-    · exact termLen_mono_of_vext hst25 hst27 (hx26.trans hx27) hpB) l27 hlhs1
-  obtain ⟨hst29, hx29, hn29, hsmB⟩ := v_succ_rawP hst28
-    (termLen_mono_of_vext hst23 hst28 ((((hx24.trans hx25).trans hx26).trans hx27).trans hx28) hm2B) l28 hsm
-  obtain ⟨hst30, hx30, hn30, hfuB, -⟩ := v_eager_rawP hst29 hsmB l29 hfu
-  have hx26_30 := ((hx27.trans hx28).trans hx29).trans hx30
-  revert hcall l30 hmn2 l31 hrhs1 l32 hh3' l33 hst22 hn22 hgv1B hst23 hx23 hn23 hm2B hst24 hx24 hn24 hn2B
-    hst25 hx25 hn25 hpB hst26 hx26 hn26 hstB hx21_26 hx1_26 hn27 hst28 hn28 hlhs1B hx29 hn29 hst30 hx30 hn30
-    hfuB hx26_30
+  have livenat10 := termLen_mono_of_vext' hst1 hst10 ((((((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10) (hbnat.lt hst1)
+  have liveleft10 := termLen_mono_of_vext' hst9 hst10 hx10 hbleft
+  have livefty10 := termLen_mono_of_vext' hst3 hst10 ((((((hx4.trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10) hbfty
+  have livesig10 := termLen_mono_of_vext' hst2 hst10 (((((((hx3.trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10) hbsig
+  have domains11 : ∀ pr ∈ ([(pg, fty), (ps, sig)] : List (U32 × U32)),
+      pr.2.val < Leap.Refinement.Terms.termLen v10.en.t.scope := by
+    intro pr hpr
+    have choices : pr = (pg, fty) ∨ pr = (ps, sig) := by simpa using hpr
+    rcases choices with rfl | rfl
+    · exact livefty10
+    · exact livesig10
+  have recAt := scLeft x.nat_rec 1 (.inl scRec)
+  obtain ⟨recH, hrec⟩ := holds_const_arityP hst10 (hst.vworld_mono hW e10) (cfootprint_of_vext hfRec e10) hkRec
+    livenat10 liveleft10 hbright (fun pr hpr => domains11 pr (by simpa [Array.to_slice, Array.make] using hpr))
+    (.inr (.inl (schemaConstArity_mono (fun j z hz => hx10.cells j.val z hz) recAt))) l10 call11
+  obtain ⟨initialH, hinit⟩ := holds_const_arityP hst10 (hst.vworld_mono hW e10) (cfootprint_of_vext hfInit e10) hkInit
+    livenat10 liveleft10 hbright (fun pr hpr => domains11 pr (by simpa [Array.to_slice, Array.make] using hpr)) (.inr (.inr (.inl scInitial))) l10 call11
+  obtain ⟨G11, hst11, hx11, hn11⟩ := v_holds_rawP hst10
+    livenat10 liveleft10 hbright (fun pr hpr => domains11 pr (by simpa [Array.to_slice, Array.make] using hpr)) l10 call11
+  have e11 := e10.trans hx11
+  have count11 : v11.next.val = v.next.val + 28 := by rw [hn11, count10]
+  revert recH initialH hrec hinit hcall l11 hst11 e11 count11
 
-resume_proof fix_step_rawP := by
-  have hx1_30 := hx1_26.trans hx26_30
-  obtain ⟨hst31, hx31, hn31, hmn2B, -⟩ := v_pair_rawP hst30 (hst.vworld_mono hW hx1_30)
-    (termLen_mono_of_vext hst23 hst30 ((hx24.trans hx25).trans (hx26.trans hx26_30)) hm2B)
-    (termLen_mono_of_vext hst24 hst30 (hx25.trans (hx26.trans hx26_30)) hn2B) l30 hmn2
-  have hx1_31 := hx1_30.trans hx31
-  obtain ⟨hst32, hx32, hn32, hrhs1B, -⟩ := v_fix_go_rawP hst31 (hst.vworld_mono hW hx1_31)
-    (termLen_mono_of_vext hst22 hst31 (((((hx23.trans hx24).trans hx25).trans hx26).trans hx26_30).trans hx31) hgv1B)
-    (termLen_mono_of_vext hst30 hst31 hx31 hfuB) hmn2B
-    (termLen_mono_of_vext hst25 hst31 ((hx26.trans hx26_30).trans hx31) hpB)
-    (by rw [hn31, hn30, hn29, hn28, hn27, hn26, hn25, hn24, hn23, hn22]; omega) l31 hrhs1
-  have hx21_32 := ((hx21_26.trans hx26_30).trans hx31).trans hx32
-  have hx2_32 := hx2_21.trans hx21_32
-  have hN32 := termLen_mono_of_vext' hst1 hst32 (hx2.trans hx2_32) (hrN.lt hst1)
-  obtain ⟨G33, hst33, hx33, hn33⟩ := v_holds_rawP hst32 hN32
-    (termLen_mono_of_vext hst28 hst32 (((hx29.trans hx30).trans hx31).trans hx32) hlhs1B) hrhs1B
-    (fun pr hpr => by
-      have h1 : pr = (pg1, fun_ty) ∨ pr = (pm2, nat) ∨ pr = (pn2, nat) ∨ pr = (pp, st) := by
-        simpa [Array.to_slice, Array.make] using hpr
-      rcases h1 with rfl | rfl | rfl | rfl
-      · exact termLen_mono_of_vext' hst2 hst32 hx2_32 hftyB
-      · exact hN32
-      · exact hN32
-      · exact termLen_mono_of_vext hst26 hst32 ((hx26_30.trans hx31).trans hx32) hstB) l32 hh3'
-  have hx2_33 := hx2_32.trans hx33
-  have hx1_33 := (hx1.trans hx2).trans hx2_33
-  have hn33' : v33.next.val = v.next.val + 50 := by
-    rw [hn33, hn32, hn31, hn30, hn29, hn28, hn27, hn26, hn25, hn24, hn23, hn22, hn21']
-  -- Check 4 (6 holes -> 56)
-  obtain ⟨⟨futy, v34⟩, _, hfuty, l34, hcall⟩ := body_bind_legal l33 hcall
-  obtain ⟨⟨⟨ph1, h1'⟩, v35⟩, _, hh13, l35, hcall⟩ := body_bind_legal l34 hcall
-  obtain ⟨⟨⟨pm3, m3⟩, v36⟩, _, hh14, l36, hcall⟩ := body_bind_legal l35 hcall
-  obtain ⟨⟨⟨pn3, n3⟩, v37⟩, _, hh15, l37, hcall⟩ := body_bind_legal l36 hcall
-  obtain ⟨⟨⟨pp1, p1'⟩, v38⟩, _, hh16, l38, hcall⟩ := body_bind_legal l37 hcall
-  obtain ⟨⟨st1, v39⟩, _, hst1', l39, hcall⟩ := body_bind_legal l38 hcall
-  obtain ⟨s7, hs7, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs7; cases Result.ok_injective hs7
-  revert hst33 hx2_33 hx1_33 hn33' hfuty l34 hcall hh13 l35 hh14 l36 hh15 l37 hh16 l38 hst1' l39
-
-finish_proof fix_step_rawP := by
-  obtain ⟨⟨e1, v40⟩, _, happ4, l40, hcall⟩ := body_bind_legal l39 hcall
-  obtain ⟨s8, hs8, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs8; cases Result.ok_injective hs8
-  obtain ⟨⟨o4, v41⟩, _, hty4, _, hcall⟩ := body_bind_legal l40 hcall
-  rcases o4 with _ | _
+resume_proof fix_loop_raw_headsP := by
+  obtain ⟨⟨sk, v12⟩, _, call12, l12, hcall⟩ := body_bind_legal l11 hcall
+  have livek11 := termLen_mono_of_vext' hst5 hst11 (((((hx6.trans hx7).trans hx8).trans hx9).trans hx10).trans hx11) hbk
+  obtain ⟨hst12, hx12, hn12, hbsk⟩ :=
+    v_succ_rawP hst11 livek11 l11 call12
+  have e12 := e11.trans hx12
+  have count12 : v12.next.val = v.next.val + 28 := by rw [hn12, count11]
+  obtain ⟨⟨step, v13⟩, _, call13, l13, hcall⟩ := body_bind_legal l12 hcall
+  have livegv12 := termLen_mono_of_vext' hst4 hst12 (((((((hx5.trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12) hbgv
+  obtain ⟨hst13, hx13, hn13, hbstep, -⟩ :=
+    v_fix_loop_rawP hst12 (hst.vworld_mono hW e12) livegv12 hbsk (by omega) l12 call13
+  have e13 := e12.trans hx13
+  have count13 : v13.next.val = v.next.val + 41 := by rw [hn13, count12]
+  obtain ⟨args14, hs14, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs14
+  cases Result.ok_injective hs14
+  obtain ⟨⟨lhs, v14⟩, _, call14, l14, hcall⟩ := body_bind_legal l13 hcall
+  have lives13 := termLen_mono_of_vext' hst6 hst13 ((((((hx7.trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13) hbs
+  obtain ⟨hst14, hx14, hn14, hblhs, -⟩ :=
+    v_app_rawP hst13 hbstep (fun u hu => by
+      have choice : u = s := by simpa [Array.to_slice, Array.make] using hu
+      rcases choice with rfl
+      · exact lives13) l13 call14
+  have e14 := e13.trans hx14
+  have count14 : v14.next.val = v.next.val + 41 := by rw [hn14, count13]
+  obtain ⟨⟨ih, v15⟩, _, call15, l15, hcall⟩ := body_bind_legal l14 hcall
+  have livegv14 := termLen_mono_of_vext' hst4 hst14 (((((((((hx5.trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14) hbgv
+  have livek14 := termLen_mono_of_vext' hst5 hst14 ((((((((hx6.trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14) hbk
+  obtain ⟨hst15, hx15, hn15, hbih, -⟩ :=
+    v_fix_loop_rawP hst14 (hst.vworld_mono hW e14) livegv14 livek14 (by omega) l14 call15
+  have e15 := e14.trans hx15
+  have count15 : v15.next.val = v.next.val + 54 := by rw [hn15, count14]
+  obtain ⟨⟨cb, v16⟩, _, call16, l16, hcall⟩ := body_bind_legal l15 hcall
+  have lives15 := termLen_mono_of_vext' hst6 hst15 ((((((((hx7.trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15) hbs
+  obtain ⟨hst16, hx16, hn16, hbcb⟩ :=
+    v_fix_call_rawP hst15 (hst.vworld_mono hW e15) hbih lives15 (by omega) l15 call16
+  have e16 := e15.trans hx16
+  have count16 : v16.next.val = v.next.val + 59 := by rw [hn16, count15]
+  obtain ⟨args17, hs17, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs17
+  cases Result.ok_injective hs17
+  obtain ⟨⟨rhs, v17⟩, _, call17, l17, hcall⟩ := body_bind_legal l16 hcall
+  have livegv16 := termLen_mono_of_vext' hst4 hst16 (((((((((((hx5.trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16) hbgv
+  have lives16 := termLen_mono_of_vext' hst6 hst16 (((((((((hx7.trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16) hbs
+  obtain ⟨hst17, hx17, hn17, hbrhs, -⟩ :=
+    v_app_rawP hst16 livegv16 (fun u hu => by
+      have choice : u = s ∨ u = cb := by simpa [Array.to_slice, Array.make] using hu
+      rcases choice with rfl | rfl
+      · exact lives16
+      · exact hbcb) l16 call17
+  have e17 := e16.trans hx17
+  have count17 : v17.next.val = v.next.val + 59 := by rw [hn17, count16]
+  obtain ⟨args18, hs18, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs18
+  cases Result.ok_injective hs18
+  obtain ⟨⟨b, v18⟩, _, call18, l18, hcall⟩ := body_bind_legal l17 hcall
+  rcases b with _ | _
   · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  obtain ⟨fin, _⟩ := body_lift_ok hcall; obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-  dsimp only at hfuty hh13 hh14 hh15 hh16 hst1' happ4 hty4
-  obtain ⟨hst34, hx34, hn34, hfutyB⟩ := v_fuel_ty_rawP hst33 (hst.vworld_mono hW hx1_33) (by
-    rw [hn33']
-    change v.next.val + 52 < 2 ^ 32
-    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 52 ≤ 56)) hnext) l33 hfuty
-  obtain ⟨hst35, hx35, hn35, hh1B⟩ := v_hole_rawP hst34 (by
-    rw [hn34, hn33']
-    change v.next.val + 53 < 2 ^ 32
-    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 53 ≤ 56)) hnext) l34 hh13
-  obtain ⟨hst36, hx36, hn36, hm3B⟩ := v_hole_rawP hst35 (by
-    rw [hn35, hn34, hn33']
-    change v.next.val + 54 < 2 ^ 32
-    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 54 ≤ 56)) hnext) l35 hh14
-  obtain ⟨hst37, hx37, hn37, hn3B⟩ := v_hole_rawP hst36 (by
-    rw [hn36, hn35, hn34, hn33']
-    change v.next.val + 55 < 2 ^ 32
-    exact Nat.lt_of_le_of_lt (Nat.add_le_add (Nat.le_refl _) (by decide : 55 ≤ 56)) hnext) l36 hh15
-  obtain ⟨hst38, hx38, hn38, hp1B⟩ := v_hole_rawP hst37 (by
-    rw [hn37, hn36, hn35, hn34, hn33']
-    exact hnext) l37 hh16
-  obtain ⟨hst39, hx39, hn39, hst1B⟩ := v_start_rawP hst38 (termLen_mono_of_vext hst36 hst38 (hx37.trans hx38) hm3B) l38 hst1'
-  obtain ⟨hst40, hx40, hn40, he1B, -⟩ := v_app_rawP hst39
-    (termLen_mono_of_vext hst35 hst39 (((hx36.trans hx37).trans hx38).trans hx39) hh1B) (fun z hz => by
-      have h1 : z = m3 ∨ z = n3 ∨ z = p1' := by simpa [Array.to_slice, Array.make] using hz
-      rcases h1 with rfl | rfl | rfl
-      · exact termLen_mono_of_vext hst36 hst39 ((hx37.trans hx38).trans hx39) hm3B
-      · exact termLen_mono_of_vext hst37 hst39 (hx38.trans hx39) hn3B
-      · exact termLen_mono_of_vext hst38 hst39 hx39 hp1B) l39 happ4
-  have hx33_40 := (((((hx34.trans hx35).trans hx36).trans hx37).trans hx38).trans hx39).trans hx40
-  have hN40 := termLen_mono_of_vext' hst1 hst40 ((hx2.trans hx2_33).trans hx33_40) (hrN.lt hst1)
-  obtain ⟨G41, hst41, hx41, hn41⟩ := v_typed_rawP hst40 hN40 he1B (fun pr hpr => by
-    have h1 : pr = (ph1, futy) ∨ pr = (pm3, nat) ∨ pr = (pn3, nat) ∨ pr = (pp1, st1) := by
-      simpa [Array.to_slice, Array.make] using hpr
-    rcases h1 with rfl | rfl | rfl | rfl
-    · exact termLen_mono_of_vext hst34 hst40 (((((hx35.trans hx36).trans hx37).trans hx38).trans hx39).trans hx40) hfutyB
-    · exact hN40
-    · exact hN40
-    · exact termLen_mono_of_vext hst39 hst40 hx40 hst1B) l40 hty4
-  exact ⟨G41, hst41, (hx1_33.trans hx33_40).trans hx41,
-    by rw [hn41, hn40, hn39, hn38, hn37, hn36, hn35, hn34, hn33']⟩
+  have livenat17 := termLen_mono_of_vext' hst1 hst17 (((((((((((((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17) (hbnat.lt hst1)
+  have livelhs17 := termLen_mono_of_vext' hst14 hst17 ((hx15.trans hx16).trans hx17) hblhs
+  have livefty17 := termLen_mono_of_vext' hst3 hst17 (((((((((((((hx4.trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17) hbfty
+  have livesig17 := termLen_mono_of_vext' hst2 hst17 ((((((((((((((hx3.trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17) hbsig
+  have domains18 : ∀ pr ∈ ([(pg, fty), (pk, nat), (ps, sig)] : List (U32 × U32)),
+      pr.2.val < Leap.Refinement.Terms.termLen v17.en.t.scope := by
+    intro pr hpr
+    have choices : pr = (pg, fty) ∨ pr = (pk, nat) ∨ pr = (ps, sig) := by simpa using hpr
+    rcases choices with rfl | rfl | rfl
+    · exact livefty17
+    · exact livenat17
+    · exact livesig17
+  obtain ⟨G18, hst18, hx18, hn18⟩ := v_holds_rawP hst17
+    livenat17 livelhs17 hbrhs (fun pr hpr => domains18 pr (by simpa [Array.to_slice, Array.make] using hpr)) l17 call18
+  have e18 := e17.trans hx18
+  have count18 : v18.next.val = v.next.val + 59 := by rw [hn18, count17]
+  revert hcall l18 hst18 e18 count18
 
-/-- Twin `Verifier.fix_common` (`native.rs:1695-1707`, 238 holes): extracts `(l, f, x)` from `c`
+resume_proof fix_loop_raw_headsP := by
+  obtain ⟨⟨ty, v19⟩, _, call19, l19, hcall⟩ := body_bind_legal l18 hcall
+  have lives18 := termLen_mono_of_vext' hst6 hst18 (((((((((((hx7.trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18) hbs
+  obtain ⟨hst19, hx19, hn19, hbty⟩ :=
+    v_rec_ty_rawP hst18 (hst.vworld_mono hW e18) lives18 (by omega) l18 call19
+  have e19 := e18.trans hx19
+  have count19 : v19.next.val = v.next.val + 64 := by rw [hn19, count18]
+  obtain ⟨args20, hs20, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs20
+  cases Result.ok_injective hs20
+  obtain ⟨⟨c, v20⟩, _, call20, l20, hcall⟩ := body_bind_legal l19 hcall
+  rcases c with _ | _
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
+  have livecb19 := termLen_mono_of_vext' hst16 hst19 ((hx17.trans hx18).trans hx19) hbcb
+  have livefty19 := termLen_mono_of_vext' hst3 hst19 (((((((((((((((hx4.trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18).trans hx19) hbfty
+  have livenat19 := termLen_mono_of_vext' hst1 hst19 (((((((((((((((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18).trans hx19) (hbnat.lt hst1)
+  have livesig19 := termLen_mono_of_vext' hst2 hst19 ((((((((((((((((hx3.trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18).trans hx19) hbsig
+  have domains20 : ∀ pr ∈ ([(pg, fty), (pk, nat), (ps, sig)] : List (U32 × U32)),
+      pr.2.val < Leap.Refinement.Terms.termLen v19.en.t.scope := by
+    intro pr hpr
+    have choices : pr = (pg, fty) ∨ pr = (pk, nat) ∨ pr = (ps, sig) := by simpa using hpr
+    rcases choices with rfl | rfl | rfl
+    · exact livefty19
+    · exact livenat19
+    · exact livesig19
+  obtain ⟨G20, hst20, hx20, hn20⟩ := v_typed_rawP hst19
+    hbty livecb19 (fun pr hpr => domains20 pr (by simpa [Array.to_slice, Array.make] using hpr)) l19 call20
+  have e20 := e19.trans hx20
+  have count20 : v20.next.val = v.next.val + 64 := by rw [hn20, count19]
+  revert hcall l20 hst20 e20 count20
+
+resume_proof fix_loop_raw_headsP := by
+  obtain ⟨⟨⟨py, y⟩, v21⟩, _, call21, l21, hcall⟩ := body_bind_legal l20 hcall
+  obtain ⟨hst21, hx21, hn21, hby⟩ :=
+    v_hole_rawP hst20 (by rw [count20]; exact Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 65 ≤ 70) _) hnext) l20 call21
+  have e21 := e20.trans hx21
+  have count21 : v21.next.val = v.next.val + 65 := by rw [hn21, count20]
+  obtain ⟨⟨⟨ph, h⟩, v22⟩, _, call22, l22, hcall⟩ := body_bind_legal l21 hcall
+  obtain ⟨hst22, hx22, hn22, hbh⟩ :=
+    v_hole_rawP hst21 (by rw [count21]; exact Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 66 ≤ 70) _) hnext) l21 call22
+  have e22 := e21.trans hx22
+  have count22 : v22.next.val = v.next.val + 66 := by rw [hn22, count21]
+  obtain ⟨⟨my, v23⟩, _, call23, l23, hcall⟩ := body_bind_legal l22 hcall
+  have livey22 := termLen_mono_of_vext' hst21 hst22 hx22 hby
+  obtain ⟨hst23, hx23, hn23, hbmy, -⟩ :=
+    v_mu_rawP hst22 (hst.vworld_mono hW e22) livey22 (by rw [count22]; exact Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 68 ≤ 70) _) hnext) l22 call23
+  have e23 := e22.trans hx23
+  have count23 : v23.next.val = v.next.val + 68 := by rw [hn23, count22]
+  obtain ⟨⟨ms, v24⟩, _, call24, l24, hcall⟩ := body_bind_legal l23 hcall
+  have lives23 := termLen_mono_of_vext' hst6 hst23 ((((((((((((((((hx7.trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18).trans hx19).trans hx20).trans hx21).trans hx22).trans hx23) hbs
+  obtain ⟨hst24, hx24, hn24, hbms, -⟩ :=
+    v_mu_rawP hst23 (hst.vworld_mono hW e23) lives23 (by rw [count23]; exact Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 70 ≤ 70) _) hnext) l23 call24
+  have e24 := e23.trans hx24
+  have count24 : v24.next.val = v.next.val + 70 := by rw [hn24, count23]
+  obtain ⟨⟨lt, v25⟩, _, call25, l25, hcall⟩ := body_bind_legal l24 hcall
+  have livemy24 := termLen_mono_of_vext' hst23 hst24 hx24 hbmy
+  obtain ⟨hst25, hx25, hn25, hblt, -, -⟩ :=
+    v_lt_rawP hst24 livemy24 hbms l24 call25
+  have e25 := e24.trans hx25
+  have count25 : v25.next.val = v.next.val + 70 := by rw [hn25, count24]
+  revert hbh hblt hcall l25 hst25 e25 count25
+
+finish_proof fix_loop_raw_headsP := by
+  obtain ⟨args26, hs26, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs26
+  cases Result.ok_injective hs26
+  obtain ⟨⟨lhsB, v26⟩, _, call26, l26, hcall⟩ := body_bind_legal l25 hcall
+  have livecb25 := termLen_mono_of_vext' hst16 hst25 ((((((((hx17.trans hx18).trans hx19).trans hx20).trans hx21).trans hx22).trans hx23).trans hx24).trans hx25) hbcb
+  have livey25 := termLen_mono_of_vext' hst21 hst25 (((hx22.trans hx23).trans hx24).trans hx25) hby
+  have liveh25 := termLen_mono_of_vext' hst22 hst25 ((hx23.trans hx24).trans hx25) hbh
+  obtain ⟨hst26, hx26, hn26, hblhsB, -⟩ :=
+    v_app_rawP hst25 livecb25 (fun u hu => by
+      have choice : u = y ∨ u = h := by simpa [Array.to_slice, Array.make] using hu
+      rcases choice with rfl | rfl
+      · exact livey25
+      · exact liveh25) l25 call26
+  have e26 := e25.trans hx26
+  have count26 : v26.next.val = v.next.val + 70 := by rw [hn26, count25]
+  obtain ⟨args27, hs27, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs27
+  cases Result.ok_injective hs27
+  obtain ⟨⟨rhsB, v27⟩, _, call27, l27, hcall⟩ := body_bind_legal l26 hcall
+  have liveih26 := termLen_mono_of_vext' hst15 hst26 ((((((((((hx16.trans hx17).trans hx18).trans hx19).trans hx20).trans hx21).trans hx22).trans hx23).trans hx24).trans hx25).trans hx26) hbih
+  have livey26 := termLen_mono_of_vext' hst21 hst26 ((((hx22.trans hx23).trans hx24).trans hx25).trans hx26) hby
+  obtain ⟨hst27, hx27, hn27, hbrhsB, -⟩ :=
+    v_app_rawP hst26 liveih26 (fun u hu => by
+      have choice : u = y := by simpa [Array.to_slice, Array.make] using hu
+      rcases choice with rfl
+      · exact livey26) l26 call27
+  have e27 := e26.trans hx27
+  have count27 : v27.next.val = v.next.val + 70 := by rw [hn27, count26]
+  obtain ⟨p0, hp0, hcall⟩ := body_bind_lift_ok hcall
+  have eq0 : (pg, fty) = p0 := by simpa [Array.index_usize, Array.make] using hp0
+  subst p0
+  obtain ⟨p1, hp1, hcall⟩ := body_bind_lift_ok hcall
+  have eq1 : (pk, nat) = p1 := by simpa [Array.index_usize, Array.make] using hp1
+  subst p1
+  obtain ⟨p2, hp2, hcall⟩ := body_bind_lift_ok hcall
+  have eq2 : (ps, sig) = p2 := by simpa [Array.index_usize, Array.make] using hp2
+  subst p2
+  obtain ⟨args28, hs28, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs28
+  cases Result.ok_injective hs28
+  have livenat27 := termLen_mono_of_vext' hst1 hst27 (((((((((((((((((((((((((hx2.trans hx3).trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18).trans hx19).trans hx20).trans hx21).trans hx22).trans hx23).trans hx24).trans hx25).trans hx26).trans hx27) (hbnat.lt hst1)
+  have livelhsB27 := termLen_mono_of_vext' hst26 hst27 hx27 hblhsB
+  have livefty27 := termLen_mono_of_vext' hst3 hst27 (((((((((((((((((((((((hx4.trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18).trans hx19).trans hx20).trans hx21).trans hx22).trans hx23).trans hx24).trans hx25).trans hx26).trans hx27) hbfty
+  have livesig27 := termLen_mono_of_vext' hst2 hst27 ((((((((((((((((((((((((hx3.trans hx4).trans hx5).trans hx6).trans hx7).trans hx8).trans hx9).trans hx10).trans hx11).trans hx12).trans hx13).trans hx14).trans hx15).trans hx16).trans hx17).trans hx18).trans hx19).trans hx20).trans hx21).trans hx22).trans hx23).trans hx24).trans hx25).trans hx26).trans hx27) hbsig
+  have livelt27 := termLen_mono_of_vext' hst25 hst27 (hx26.trans hx27) hblt
+  have domains28 : ∀ pr ∈ ([(pg, fty), (pk, nat), (ps, sig), (py, sig), (ph, lt)] : List (U32 × U32)),
+      pr.2.val < Leap.Refinement.Terms.termLen v27.en.t.scope := by
+    intro pr hpr
+    have choices : pr = (pg, fty) ∨ pr = (pk, nat) ∨ pr = (ps, sig) ∨ pr = (py, sig) ∨ pr = (ph, lt) := by simpa using hpr
+    rcases choices with rfl | rfl | rfl | rfl | rfl
+    · exact livefty27
+    · exact livenat27
+    · exact livesig27
+    · exact livesig27
+    · exact livelt27
+  obtain ⟨G28, hst28, hx28, hn28⟩ := v_holds_rawP hst27
+    livenat27 livelhsB27 hbrhsB (fun pr hpr => domains28 pr (by simpa [Array.to_slice, Array.make] using hpr)) l27 hcall
+  exact ⟨G28, recH, initialH, hst28, e27.trans hx28, by rw [hn28, count27], hrec, hinit⟩
+
+/-- Twin `Verifier.fix_common` (291 holes): extracts `(l, f, x)` from `c`
 and establishes `LogicMatch`, `FuelMatch`, `FixMatch`, `FuelSchC`, `FixSchC`, `DecSchC`,
 `DiteSchC`, and `DecBoolSchC`. -/
 theorem verifier_fix_common_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
@@ -7105,12 +7414,12 @@ theorem verifier_fix_common_soundP {v w : native.Verifier} {G : Ghost} {Δ : Lay
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
     (hclos : ClosureInFootprint v S_drop g K₀ c)
-    (hnext : v.next.val + 238 < 2 ^ 32)
+    (hnext : v.next.val + 291 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.fix_common v c).eval
       (Twin.Body.Kernel.native.Verifier.fix_common v c).entry q = .ok ((some (l, f, x), w), rest)) :
     ∃ G' B, ∃ (Lh : LogicHeads L.E) (Fh : FuelHeads L.E) (Xh : FixHeads L.E),
-      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 238 ∧
+      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 291 ∧
       LogicMatch w S_drop g K₀ L l Lh ∧ FuelMatch w S_drop g K₀ L f Fh ∧ FixMatch w S_drop g K₀ L x Xh ∧
       native.Closure.get c (toStr "Nat.beq") = Result.ok (some x.beq) ∧
       FuelSchC P Fh ∧ FixSchC P B Lh Fh Xh ∧
@@ -7144,7 +7453,7 @@ theorem verifier_fix_common_soundP {v w : native.Verifier} {G : Ghost} {Δ : Lay
   obtain ⟨⟨hfLe, hkLe⟩, ⟨hfDecLe, hkDecLe⟩, ⟨hfSub, hkSub⟩, ⟨hfLtS, hkLtS⟩, ⟨hfLem, hkLem⟩, _⟩ :=
     v_fuel_closure hclos hfu
   obtain ⟨⟨hfSig, hkSig⟩, ⟨hfMk, hkMk⟩, ⟨hfCas, hkCas⟩, ⟨hfGo, hkGo⟩, ⟨hfEag, hkEag⟩,
-    ⟨hfDesc, hkDesc⟩, ⟨hfEq, hkEq⟩, ⟨hfDen, hkDen⟩, ⟨hfDeb, hkDeb⟩, ⟨hfBeq, hkBeq⟩, hbeqGet⟩ :=
+    ⟨hfRec, hkRec⟩, ⟨hfInitial, hkInitial⟩, ⟨hfDesc, hkDesc⟩, ⟨hfEq, hkEq⟩, ⟨hfDen, hkDen⟩, ⟨hfDeb, hkDeb⟩, ⟨hfBeq, hkBeq⟩, hbeqGet⟩ :=
     v_fix_closure hclos hfx
   -- Pass 1: extract all LogicHeads, FuelHeads, FixHeads
   obtain ⟨Gr1, leH, ltSuccH, lemH, subH, hstR1, hxR1, hnR1, hleH, hltSuccH, hlemH, hsubH⟩ :=
@@ -7153,7 +7462,9 @@ theorem verifier_fix_common_soundP {v w : native.Verifier} {G : Ghost} {Δ : Lay
   rw [Twin.Body.Kernel.native.Verifier.fix_schemas.eq_body] at hxs'
   obtain ⟨⟨or1, vr1⟩, _, hrr1, lr1, hxs'⟩ := body_bind_legal l1 hxs'
   cases or1 with | none => obtain ⟨fin, _⟩ := body_lift_ok hxs'; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
-  obtain ⟨⟨or2, vr2⟩, _, hrr2, lr2, hxs'⟩ := body_bind_legal lr1 hxs'
+  obtain ⟨⟨orLoop, vrLoop⟩, _, hrrLoop, lrLoop, hxs'⟩ := body_bind_legal lr1 hxs'
+  cases orLoop with | none => obtain ⟨fin, _⟩ := body_lift_ok hxs'; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
+  obtain ⟨⟨or2, vr2⟩, _, hrr2, lr2, hxs'⟩ := body_bind_legal lrLoop hxs'
   cases or2 with | none => obtain ⟨fin, _⟩ := body_lift_ok hxs'; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
   obtain ⟨⟨or3, vr3⟩, _, hrr3, lr3, hxs'⟩ := body_bind_legal lr2 hxs'
   cases or3 with | none => obtain ⟨fin, _⟩ := body_lift_ok hxs'; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
@@ -7163,18 +7474,23 @@ theorem verifier_fix_common_soundP {v w : native.Verifier} {G : Ghost} {Δ : Lay
       (cfootprint_of_vext hfSig hxR1) hkSig (cfootprint_of_vext hfCas hxR1) hkCas
       (cfootprint_of_vext hfGo hxR1) hkGo (cfootprint_of_vext hfDesc hxR1) hkDesc
       (by omega) l1 hrr1
-  have hxR_r1 := hxR1.trans hxRR1
+  have preLoop := hxR1.trans hxRR1
+  obtain ⟨GrLoop, recH, initialH, stLoop, extLoop, countLoop, hrecH, hinitialH⟩ :=
+    fix_loop_raw_headsP hstRR1 (hst.vworld_mono hW preLoop)
+      (cfootprint_of_vext hfRec preLoop) hkRec (cfootprint_of_vext hfInitial preLoop) hkInitial
+      (by omega) lr1 hrrLoop
+  have hxR_r1 := preLoop.trans extLoop
   obtain ⟨Grr2, mkH, eagH, beqH, eqH, debH, hstRR2, hxRR2, hnRR2, hmkH, heagH, hbeqH, heqH, hdebH⟩ :=
-    fix_measure_raw_headsP hstRR1 (hst.vworld_mono hW hxR_r1)
+    fix_measure_raw_headsP stLoop (hst.vworld_mono hW hxR_r1)
       (cfootprint_of_vext hfMk hxR_r1) hkMk (cfootprint_of_vext hfEag hxR_r1) hkEag
       (cfootprint_of_vext hfBeq hxR_r1) hkBeq (cfootprint_of_vext hfEq hxR_r1) hkEq
-      (cfootprint_of_vext hfDeb hxR_r1) hkDeb (by omega) lr1 hrr2
+      (cfootprint_of_vext hfDeb hxR_r1) hkDeb (by omega) lrLoop hrr2
   have hxR_r2 := hxR_r1.trans hxRR2
   obtain ⟨Grr3, hstRR3, hxRR3, hnRR3⟩ := fix_logic_rawP hstRR2 (hst.vworld_mono hW hxR_r2) (by omega) lr2 hrr3
   have hxR_r3 := hxR_r2.trans hxRR3
   obtain ⟨Grr4, hstRR4, hxRR4, hnRR4⟩ := fix_step_rawP hstRR3 (hst.vworld_mono hW hxR_r3) (by omega) lr3 hxs'
   have hxR2 := hxR_r3.trans hxRR4
-  have hnR2 : v2.next.val = v.next.val + 211 := by omega
+  have hnR2 : v2.next.val = v.next.val + 264 := by omega
   obtain ⟨Gr3, denH, beqH', decH, introH, rdH, reflH, hstR3, hxR3, hnR3, hdenH, _, hdecH, hintroH, hrdH, hreflH⟩ :=
     decides_headsP hstRR4 (hst.vworld_mono hW hxR2)
       (cfootprint_of_vext hfDen hxR2) hkDen (cfootprint_of_vext hfBeq hxR2) hkBeq
@@ -7189,7 +7505,7 @@ theorem verifier_fix_common_soundP {v w : native.Verifier} {G : Ghost} {Δ : Lay
   -- Assemble matches at `v`
   let Lh : LogicHeads L.E := ⟨diteH, decH, introH, falseH, reflH, rdH⟩
   let Fh : FuelHeads L.E := ⟨leH, P.nat, subH, ltSuccH, lemH⟩
-  let Xh : FixHeads L.E := ⟨sigH, mkH, casH, goH, eagH, descH, eqH, denH, debH, beqH⟩
+  let Xh : FixHeads L.E := ⟨sigH, mkH, casH, goH, eagH, recH, initialH, descH, eqH, denH, debH, beqH⟩
   have hLM : LogicMatch v S_drop g K₀ L l' Lh :=
     ⟨hfDite, hkDite, hfDec, hkDec, hfInt, hkInt, hfFalse, hkFalse, hfRefl, hkRefl, hfRd, hkRd,
      hditeH, hdecH, hintroH, hfalseH, hreflH, hrdH⟩
@@ -7197,8 +7513,8 @@ theorem verifier_fix_common_soundP {v w : native.Verifier} {G : Ghost} {Δ : Lay
     ⟨hfLe, hkLe, hfSub, hkSub, hfLtS, hkLtS, hfLem, hkLem, hleH, hsubH, hltSuccH, hlemH⟩
   have hXM : FixMatch v S_drop g K₀ L x' Xh :=
     .build hfSig hkSig hfMk hkMk hfCas hkCas hfGo hkGo hfEag hkEag
-      hfDesc hkDesc hfEq hkEq hfDen hkDen hfDeb hkDeb hfBeq hkBeq
-      hsigH hmkH hcasH hgoH heagH hdescH heqH hdenH hdebH hbeqH
+      hfRec hkRec hfInitial hkInitial hfDesc hkDesc hfEq hkEq hfDen hkDen hfDeb hkDeb hfBeq hkBeq
+      hsigH hmkH hcasH hgoH heagH hrecH hinitialH hdescH heqH hdenH hdebH hbeqH
   -- Pass 2: run the 5 sound verifiers
   obtain ⟨G1, hst1, hx1, hn1, hFuelSch⟩ :=
     verifier_fuel_schemas_soundP hst hW hFM (by omega) legal hfs
@@ -7289,43 +7605,43 @@ private theorem hasFree_back_of_vext {v₁ v₂ : native.Verifier} {e : U32}
     | app h0 _ ha0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .appR h0 (ih _ ha0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @lamD e0 _ _ hc1 _ ih =>
+  | @lamD e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 hd0 _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamD h0 (ih _ hd0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @lamB e0 _ _ hc1 _ ih =>
+  | @lamB e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamB h0 (ih _ hb0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @piD e0 _ _ hc1 _ ih =>
+  | @piD e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 hd0 _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piD h0 (ih _ hd0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @piB e0 _ _ hc1 _ ih =>
+  | @piB e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piB h0 (ih _ hb0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letT e0 _ _ _ hc1 _ ih =>
+  | @letT e0 _ _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 ht0 _ _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letT h0 (ih _ ht0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letV e0 _ _ _ hc1 _ ih =>
+  | @letV e0 _ _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ hv0 _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letV h0 (ih _ hv0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letB e0 _ _ _ hc1 _ ih =>
+  | @letB e0 _ _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letB h0 (ih _ hb0)
@@ -7510,43 +7826,43 @@ private theorem cTermHasLiteral_back_of_vext {v₁ v₂ : native.Verifier} {e : 
     | app h0 _ ha => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .appR h0 (ih _ ha)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | lam h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @lamDom _ e0 _ _ hc1 _ ih =>
+  | @lamDom _ e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 hd _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamDom h0 (ih _ hd)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @lamBody _ e0 _ _ hc1 _ ih =>
+  | @lamBody _ e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | lam h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .lamBody h0 (ih _ hb0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | pi h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @piDom _ e0 _ _ hc1 _ ih =>
+  | @piDom _ e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 hd _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piDom h0 (ih _ hd)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @piBody _ e0 _ _ hc1 _ ih =>
+  | @piBody _ e0 _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | pi h0 _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .piBody h0 (ih _ hb0)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | letE h0 _ _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letTy _ e0 _ _ _ hc1 _ ih =>
+  | @letTy _ e0 _ _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 ht _ _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letTy h0 (ih _ ht)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letVal _ e0 _ _ _ hc1 _ ih =>
+  | @letVal _ e0 _ _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ hv _ => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letVal h0 (ih _ hv)
     | bound h0 _ | free h0 | sort h0 | const h0 | nat h0 | byteArray h0 | str h0 | app h0 _ _ | lam h0 _ _ | pi h0 _ _ | proj h0 _ =>
       change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb
-  | @letBody _ e0 _ _ _ hc1 _ ih =>
+  | @letBody _ e0 _ _ _ _ _ hc1 _ ih =>
     have hb := avoids_cell_back hx hav hc1
     cases hav with
     | letE h0 _ _ hb0 => change termCell v₁.en.t.scope e0.val = _ at h0; rw [h0] at hb; cases hb; exact .letBody h0 (ih _ hb0)
@@ -7708,12 +8024,12 @@ start_proof verifier_unfolds_to_fix_soundP_parts {v w : native.Verifier} {G : Gh
     (hgStr : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v.en.t.scope x.val) gv kind →
       Layered.Check.LiteralKnownClean (maskedNatFree v S_drop) S_drop kind)
     (hbody : VRead L v S_drop g K₀ List.nil .nil body bodyE)
-    (hnext : v.next.val + 35 < 2 ^ 32)
+    (hnext : v.next.val + 36 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.unfolds_to_fix v x f op gv body).eval
       (Twin.Body.Kernel.native.Verifier.unfolds_to_fix v x f op gv body).entry q = .ok ((some (), w), rest)) :
     ∃ (G' : Ghost) (gE : Expr L.ζ 0 0),
-      VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 35 ∧ UnfoldSchC P Fh Xh hOp gE bodyE := by
+      VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 36 ∧ UnfoldSchC P Fh Xh hOp gE bodyE := by
   rw [Twin.Body.Kernel.native.Verifier.unfolds_to_fix.eq_body] at hcall
   -- Check 1 (6 holes): typed [] fun_ty gv
   obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
@@ -7742,144 +8058,88 @@ start_proof verifier_unfolds_to_fix_soundP_parts {v w : native.Verifier} {G : Gh
     typed_closed_readP hst2 (hst.vworld_mono hW hx12) hrFty hgAv2 hgNF2 hgFoot2 hgStr2 l2 hty1
   have hx13 := hx12.trans hx3
   have hn3' : v3.next.val = v.next.val + 6 := by rw [hn3, hn2, hn1]
-  -- Check 2 (9 holes -> 15): holds [] fuel_ty (op_lam op) (go_lam g)
-  obtain ⟨⟨futy, v4⟩, _, hfuty, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨lhs1, v5⟩, _, hopl1, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨rhs1, v6⟩, _, hgol1, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨s1, hs1, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs1; cases Result.ok_injective hs1
-  obtain ⟨⟨o2, v7⟩, _, hh2, l7, hcall⟩ := body_bind_legal l6 hcall
+  revert hfootOp hkeptOp hheadOp hbody hrN hcall l3 hst3 hx13 hn3' hrG hFunType
+
+resume_proof verifier_unfolds_to_fix_soundP_parts := by
+  obtain ⟨⟨⟨pm, m⟩, v4⟩, _, hm, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨⟨⟨pn, n⟩, v5⟩, _, hn, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨⟨sm, v6⟩, _, hsm, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨⟨fuel, v7⟩, _, hfu, l7, hcall⟩ := body_bind_legal l6 hcall
+  obtain ⟨⟨loop, v8⟩, _, hloop, l8, hcall⟩ := body_bind_legal l7 hcall
+  obtain ⟨⟨pair, v9⟩, _, hpair, l9, hcall⟩ := body_bind_legal l8 hcall
+  obtain ⟨⟨lhs, v10⟩, _, hlhs, l10, hcall⟩ := body_bind_legal l9 hcall
+  obtain ⟨s1, hs1, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs1
+  cases Result.ok_injective hs1
+  obtain ⟨⟨rhs, v11⟩, _, hrhs, l11, hcall⟩ := body_bind_legal l10 hcall
+  obtain ⟨s2, hs2, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs2
+  cases Result.ok_injective hs2
+  obtain ⟨⟨o2, v12⟩, _, heq, l12, hcall⟩ := body_bind_legal l11 hcall
   rcases o2 with _ | _
   · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  obtain ⟨hst4, hx4, hn4, hrFuty⟩ := v_fuel_tyP (ps := List.nil) (Γ := .nil) hst3 (hst.vworld_mono hW hx13)
-    (hX.of_vext hx13) (hF.of_vext hx13) ⟨List.nodup_nil, by simp⟩ (by omega) l3 hfuty
-  revert hfootOp hkeptOp hheadOp hbody hcall hrN hx2 hx3 hrG hFunType hx13 hn3' l4 hopl1 l5 hgol1 l6 hh2 l7
-    hst4 hx4 hn4 hrFuty
-
-resume_proof verifier_unfolds_to_fix_soundP_parts := by
-  have hx14 := hx13.trans hx4
-  obtain ⟨hst5, hx5, hn5, hrOpl1⟩ := v_op_lamP (ps := List.nil) (Γ := .nil) hst4 (hst.vworld_mono hW hx14)
-    (hX.of_vext hx14) (hF.of_vext hx14) (cfootprint_of_vext hfootOp hx14) hkeptOp hheadOp
-    ⟨List.nodup_nil, by simp⟩ (by rw [hn4]; omega) l4 hopl1
-  have hx15 := hx14.trans hx5
-  obtain ⟨hst6, hx6, hn6, hrGol1⟩ := v_go_lamP hst5 (hst.vworld_mono hW hx15)
-    (hX.of_vext hx15) (hF.of_vext hx15) (hrG.mono (hx4.trans hx5)) (by rw [hn5, hn4]; omega) l5 hgol1
-  have hx16 := hx15.trans hx6
-  revert hx5 hn5 hrOpl1 hst6 hx6 hn6 hrGol1 hx16
-
-resume_proof verifier_unfolds_to_fix_soundP_parts := by
-  obtain ⟨G7, hst7, hx7, hn7, hUnfold⟩ := holds_listCheck hst6 (hst.vworld_mono hW hx16)
-    (Γ := tele0) (by rfl) (by rfl) (VTeles.nil) (by exact hrFuty.mono (hx5.trans hx6)) (by exact hrOpl1.mono hx6) (by exact hrGol1) l6 hh2 rfl
-  have hx17 := hx16.trans hx7
-  have hn7' : v7.next.val = v.next.val + 15 := by rw [hn7, hn6, hn5, hn4, hn3']
-  -- Check 3 (5 holes -> 20): holds [m:N, n:N, p:start m] N (op_lam op m n p) (op m n)
-  obtain ⟨⟨⟨pm, m⟩, v8⟩, _, hh_m, l8, hcall⟩ := body_bind_legal l7 hcall
-  obtain ⟨⟨⟨pn, n⟩, v9⟩, _, hh_n, l9, hcall⟩ := body_bind_legal l8 hcall
-  obtain ⟨⟨⟨pp, p⟩, v10⟩, _, hh_p, l10, hcall⟩ := body_bind_legal l9 hcall
-  obtain ⟨⟨st, v11⟩, _, hst0, l11, hcall⟩ := body_bind_legal l10 hcall
-  obtain ⟨⟨ol, v12⟩, _, hopl2, l12, hcall⟩ := body_bind_legal l11 hcall
-  obtain ⟨s2, hs2, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs2; cases Result.ok_injective hs2
-  obtain ⟨⟨lhs2, v13⟩, _, happ2, l13, hcall⟩ := body_bind_legal l12 hcall
-  obtain ⟨⟨rhs2, v14⟩, _, happ3, l14, hcall⟩ := body_bind_legal l13 hcall
-  obtain ⟨s3, hs3, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs3; cases Result.ok_injective hs3
-  obtain ⟨⟨o3, v15⟩, _, hh3, l15, hcall⟩ := body_bind_legal l14 hcall
-  rcases o3 with _ | _
-  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  obtain ⟨hst8, hx8, -, hf1, hn8, hl1, hrM⟩ :=
+  obtain ⟨hst4, hx4, -, -, hn4, liveM, rM⟩ :=
     v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := List.nil) (Γ := .nil) (D := P.N)
-      hst7 ⟨List.nodup_nil, by simp⟩ (by omega) l7 hh_m
-  obtain ⟨hst9, hx9, -, hf2, hn9, hl2, hrN'⟩ :=
+      hst3 ⟨List.nodup_nil, by simp⟩ (by omega) l3 hm
+  obtain ⟨hst5, hx5, -, freshN, hn5, liveN, rN⟩ :=
     v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pm]) (Γ := tele1 P.N) (D := P.N)
-      hst8 ⟨by simp, by simpa using hl1⟩ (by rw [hn8]; omega) l8 hh_n
-  have hx7_9 := hx8.trans hx9
-  have hrM2 : VRead L v9 S_drop g K₀ ([pm, pn]) (tele2 P.N P.N) m (Model.Native.v (k := 2) 0) :=
-    VRead.wkVar (hrM.mono hx9) hf2 hl2 (tele2 P.N P.N)
-  obtain ⟨hst10, hx10, -, hf3, hn10, hl3, hrP'⟩ :=
-    v_holeP (L := L) (S_drop := S_drop) (g := g) (K₀ := K₀) (ps := [pm, pn]) (Γ := tele2 P.N P.N)
-      (D := Xh.start P Fh (Model.Native.v (k := 2) 0))
-      hst9 ⟨List.nodup_cons.mpr ⟨by simpa [eq_comm] using hf2, List.nodup_singleton _⟩, fun q hq => by
-        simp at hq; rcases hq with rfl | rfl; exact Nat.lt_of_lt_of_le hl1 hx9.nextLe; exact hl2⟩
-      (by rw [hn9, hn8]; omega) l9 hh_p
-  revert hx7 hUnfold hx17 hn7' hcall l10 hst0 l11 hopl2 l12 happ2 l13 happ3 l14 hh3 l15 hx8 hn8 hl1 hx9 hf2
-    hn9 hl2 hrN' hx7_9 hrM2 hst10 hx10 hf3 hn10 hl3 hrP'
-
-resume_proof verifier_unfolds_to_fix_soundP_parts := by
-  have hx1_10 := hx17.trans (hx7_9.trans hx10)
-  have hrM2_10 := hrM2.mono hx10
-  obtain ⟨hst11, hx11, hn11, hrSt⟩ := v_startP hst10 (hst.vworld_mono hW hx1_10)
-    (hX.of_vext hx1_10) (hF.of_vext hx1_10) hrM2_10 l10 hst0
-  have hx1_11 := hx1_10.trans hx11
-  let Γ3 := tele3 P.N P.N (Xh.start P Fh (Model.Native.v (k := 2) 0))
-  have hl1_11 : pm.val < v11.next.val := Nat.lt_of_lt_of_le hl1 ((hx9.trans hx10).trans hx11).nextLe
-  have hl2_11 : pn.val < v11.next.val := Nat.lt_of_lt_of_le hl2 (hx10.trans hx11).nextLe
-  have hl3_11 : pp.val < v11.next.val := Nat.lt_of_lt_of_le hl3 hx11.nextLe
-  have hnd3 : ([pm, pn, pp] : List U32).Nodup := by
-    refine List.nodup_cons.mpr ⟨?_, List.nodup_cons.mpr ⟨?_, List.nodup_singleton _⟩⟩
-    · intro h; simp at h; rcases h with rfl | rfl
-      · exact hf2 (by simp)
-      · exact hf3 (by simp)
-    · intro h; simp at h; exact hf3 (by simp [h])
-  obtain ⟨hst12, hx12', hn12, hrOl⟩ := v_op_lamP (ps := [pm, pn, pp]) (Γ := Γ3) hst11 (hst.vworld_mono hW hx1_11)
-    (hX.of_vext hx1_11) (hF.of_vext hx1_11) (cfootprint_of_vext hfootOp hx1_11) hkeptOp hheadOp
-    ⟨hnd3, fun q hq => by simp at hq; rcases hq with rfl | rfl | rfl <;> assumption⟩
-    (by rw [hn11, hn10, hn9, hn8]; omega) l11 hopl2
-  have hx1_12 := hx1_11.trans hx12'
-  have hrM3 : VRead L v12 S_drop g K₀ ([pm, pn, pp]) Γ3 m (Model.Native.v (k := 3) 0) :=
-    VRead.wkVar (hrM2.mono (hx10.trans (hx11.trans hx12'))) hf3 (Nat.lt_of_lt_of_le hl3 (hx11.trans hx12').nextLe) Γ3
-  have hrN3 : VRead L v12 S_drop g K₀ ([pm, pn, pp]) Γ3 n (Model.Native.v (k := 3) 1) :=
-    VRead.wkVar (hrN'.mono (hx10.trans (hx11.trans hx12'))) hf3 (Nat.lt_of_lt_of_le hl3 (hx11.trans hx12').nextLe) Γ3
-  have hrP3 : VRead L v12 S_drop g K₀ ([pm, pn, pp]) Γ3 p (Model.Native.v (k := 3) 2) :=
-    hrP'.mono (hx11.trans hx12')
-  obtain ⟨hst13, hx13', hn13, hrLhs2⟩ := v_app3sP hst12 hrOl hrM3 hrN3 hrP3 l12 happ2
-  have hx1_13 := hx1_12.trans hx13'
-  obtain ⟨hst14, hx14', hn14, hrRhs2⟩ := v_app2P hst13 (cfootprint_of_vext hfootOp hx1_13) hkeptOp hheadOp
-    (hrM3.mono hx13') (hrN3.mono hx13') l13 happ3
-  have hx1_14 := hx1_13.trans hx14'
-  have hx1_14' : VExt v1 v14 :=
-    ((hx2.trans hx3).trans ((((hx4.trans hx5).trans hx6).trans hx7))).trans
-      ((((((hx8.trans hx9).trans hx10).trans hx11).trans hx12').trans hx13').trans hx14')
-  have hl1_14 : pm.val < v14.next.val := Nat.lt_of_lt_of_le hl1_11 ((hx12'.trans hx13').trans hx14').nextLe
-  revert hx11 hn11 hrSt hl2_11 hl3_11 hnd3 hx12' hn12 hx13' hn13 hrLhs2 hst14 hx14' hn14 hrRhs2 hx1_14 hx1_14'
-    hl1_14 Γ3
-
-resume_proof verifier_unfolds_to_fix_soundP_parts := by
-  have hl2_14 : pn.val < v14.next.val := Nat.lt_of_lt_of_le hl2_11 ((hx12'.trans hx13').trans hx14').nextLe
-  have hl3_14 : pp.val < v14.next.val := Nat.lt_of_lt_of_le hl3_11 ((hx12'.trans hx13').trans hx14').nextLe
-  have hrN14_0 := hrN.mono hx1_14'
-  have hrN14_1 : VRead L v14 S_drop g K₀ ([pm]) (tele1 P.N) nat P.N :=
-    hrN14_0.wkClosedEq (tele1 P.N) (List.nodup_singleton _) (by simpa using hl1_14)
-  have hrN14_3 : VRead L v14 S_drop g K₀ ([pm, pn, pp]) Γ3 nat P.N :=
-    hrN14_0.wkClosedEq Γ3 hnd3 (fun q hq => by simp at hq; rcases hq with rfl | rfl | rfl <;> assumption)
-  have htele3 : VTeles L v14 S_drop g K₀ ([(pm, nat), (pn, nat), (pp, st)] : List (U32 × U32)) Γ3 :=
-    VTeles.snoc (VTeles.snoc (VTeles.snoc VTeles.nil (by simp) hl1_14 hrN14_0)
-      (by simpa using hf2) hl2_14 hrN14_1)
-      (by simpa using hf3) hl3_14 (hrSt.mono ((hx12'.trans hx13').trans hx14'))
-  revert hrN14_3 htele3
+      hst4 ⟨by simp, by simpa using liveM⟩ (by rw [hn4]; omega) l4 hn
+  have rM2 : VRead L v5 S_drop g K₀ ([pm, pn]) (tele2 P.N P.N) m (Model.Native.v (k := 2) 0) :=
+    VRead.wkVar (rM.mono hx5) freshN liveN (tele2 P.N P.N)
+  have e45 := hx4.trans hx5
+  have e15 := hx13.trans e45
+  obtain ⟨hst6, hx6, hn6, rSM⟩ := v_succP hst5 (hst.vworld_mono hW e15) rM2 l5 hsm
+  obtain ⟨hst7, hx7, hn7, rFuel⟩ := v_eagerP hst6 (hX.of_vext (e15.trans hx6)) rSM l6 hfu
+  have e67 := hx6.trans hx7
+  have e47 := e45.trans e67
+  have e17 := hx13.trans e47
+  have rG2 := (hrG.mono e47).wkClosed (ps := [pm, pn]) (tele2 P.N P.N) rFuel.1 rFuel.2.1
+  obtain ⟨hst8, hx8, hn8, rLoop⟩ := v_fix_loopP hst7 (hst.vworld_mono hW e17) (hX.of_vext e17)
+    (hF.of_vext e17) rG2 rFuel (by rw [hn7, hn6, hn5, hn4]; omega) l7 hloop
+  have e68 := e67.trans hx8
+  have e18 := e17.trans hx8
+  obtain ⟨hst9, hx9, hn9, rPair⟩ := v_pairP hst8 (hst.vworld_mono hW e18) (hX.of_vext e18)
+    (rM2.mono e68) (rN.mono e68) l8 hpair
+  have e69 := e68.trans hx9
+  obtain ⟨hst10, hx10, hn10, rLhs⟩ := v_app2P hst9 (cfootprint_of_vext hfootOp (e18.trans hx9))
+    hkeptOp hheadOp (rM2.mono e69) (rN.mono e69) l9 hlhs
+  obtain ⟨hst11, hx11, hn11, rRhs⟩ := v_app1P hst10 (rLoop.mono (hx9.trans hx10)) (rPair.mono hx10) l10 hrhs
+  have e6_11 := (e69.trans hx10).trans hx11
+  have e4_11 := e45.trans e6_11
+  have e1_11 := hx13.trans e4_11
+  have nm := hrN.mono ((hx2.trans hx3).trans e4_11)
+  have hm11 := liveM.trans_le (hx5.trans e6_11).nextLe
+  have hn11' := liveN.trans_le e6_11.nextLe
+  have tele : VTeles L v11 S_drop g K₀ ([(pm, nat), (pn, nat)] : List (U32 × U32)) (tele2 P.N P.N) :=
+    VTeles.snoc (VTeles.snoc VTeles.nil (by simp) hm11 nm) (by simpa using freshN) hn11'
+      (nm.wkClosedEq (tele1 P.N) (List.nodup_singleton _) (by simpa using hm11))
+  have nat2 : VRead L v11 S_drop g K₀ ([pm, pn]) (tele2 P.N P.N) nat P.N :=
+    nm.wkClosedEq (tele2 P.N P.N) rRhs.1 rRhs.2.1
+  obtain ⟨G12, hst12, hx12', hn12, hUnfold⟩ := holds_listCheck hst11 (hst.vworld_mono hW e1_11)
+    (Γ := tele2 P.N P.N) (by rfl) (by rfl) tele (by exact nat2)
+    (by exact rLhs.mono hx11) (by exact rRhs) l11 heq rfl
+  have hx1_12 := e1_11.trans hx12'
+  have hn12' : v12.next.val = v.next.val + 21 := by
+    rw [hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3']
+  revert hst12 hx1_12 hn12' l12 hcall hUnfold e4_11 hx12'
 
 finish_proof verifier_unfolds_to_fix_soundP_parts := by
-  obtain ⟨G15, hst15, hx15', hn15, hOpLamBeta⟩ := holds_listCheck hst14 (hst.vworld_mono hW hx1_14)
-    (Γ := Γ3) (by rfl) (by rfl) (htele3) (by exact hrN14_3) (by exact hrLhs2.mono hx14') (by exact hrRhs2) l14 hh3 rfl
-  have hx1_15 := hx1_14.trans hx15'
-  have hn15' : v15.next.val = v.next.val + 20 := by
-    rw [hn15, hn14, hn13, hn12, hn11, hn10, hn9, hn8, hn7']
-  -- Check 4 (15 holes -> 35): holds [] step_ty (step_lam g) body
-  obtain ⟨⟨sty, v16⟩, _, hsty, l16, hcall⟩ := body_bind_legal l15 hcall
-  obtain ⟨⟨sl, v17⟩, _, hsl, l17, hcall⟩ := body_bind_legal l16 hcall
+  obtain ⟨⟨sty, v13⟩, _, hsty, l13, hcall⟩ := body_bind_legal l12 hcall
+  obtain ⟨⟨sl, v14⟩, _, hsl, l14, hcall⟩ := body_bind_legal l13 hcall
   obtain ⟨s4, hs4, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs4; cases Result.ok_injective hs4
-  obtain ⟨hst16, hx16', hn16, hrSty⟩ := v_step_tyP (ps := List.nil) (Γ := .nil) hst15 (hst.vworld_mono hW hx1_15)
-    (hX.of_vext hx1_15) (hF.of_vext hx1_15) ⟨List.nodup_nil, by simp⟩ (by omega) l15 hsty
-  have hx1_16 := hx1_15.trans hx16'
-  have hx3_16 : VExt v3 v16 :=
-    (((((hx4.trans hx5).trans hx6).trans hx7).trans
-      (((((((hx8.trans hx9).trans hx10).trans hx11).trans hx12').trans hx13').trans hx14').trans hx15'))).trans hx16'
-  obtain ⟨hst17, hx17', hn17, hrSl⟩ := v_step_lamP hst16 (hst.vworld_mono hW hx1_16)
-    (hX.of_vext hx1_16) (hF.of_vext hx1_16) (hrG.mono hx3_16) (by rw [hn16]; omega) l16 hsl
-  have hx1_17 := hx1_16.trans hx17'
-  obtain ⟨G18, hst18, hx18', hn18, hStep⟩ := holds_listCheck hst17 (hst.vworld_mono hW hx1_17)
-    (Γ := tele0) (by rfl) (by rfl) (VTeles.nil) (by exact hrSty.mono hx17') (by exact hrSl) (by exact hbody.mono hx1_17) l17 hcall rfl
-  exact ⟨G18, gE, hst18, hx1_17.trans hx18', by rw [hn18, hn17, hn16, hn15'],
-    ⟨hFunType, hUnfold, hOpLamBeta, hStep⟩⟩
+  obtain ⟨hst13, hx13', hn13, hrSty⟩ := v_step_tyP (ps := List.nil) (Γ := .nil) hst12 (hst.vworld_mono hW hx1_12)
+    (hX.of_vext hx1_12) (hF.of_vext hx1_12) ⟨List.nodup_nil, by simp⟩ (by omega) l12 hsty
+  have hx1_13 := hx1_12.trans hx13'
+  have hx3_13 := (e4_11.trans hx12').trans hx13'
+  obtain ⟨hst14, hx14', hn14, hrSl⟩ := v_step_lamP hst13 (hst.vworld_mono hW hx1_13)
+    (hX.of_vext hx1_13) (hF.of_vext hx1_13) (hrG.mono hx3_13) (by rw [hn13]; omega) l13 hsl
+  have hx1_14 := hx1_13.trans hx14'
+  obtain ⟨G15, hst15, hx15', hn15, hStep⟩ := holds_listCheck hst14 (hst.vworld_mono hW hx1_14)
+    (Γ := tele0) (by rfl) (by rfl) (VTeles.nil) (by exact hrSty.mono hx14') (by exact hrSl) (by exact hbody.mono hx1_14) l14 hcall rfl
+  exact ⟨G15, gE, hst15, hx1_14.trans hx15', by rw [hn15, hn14, hn13, hn12'],
+    ⟨hFunType, hUnfold, hStep⟩⟩
 
-/-- Twin `Verifier.unfolds_to_fix` (`native.rs:1673-1692`, 35 holes): derives
+/-- Twin `Verifier.unfolds_to_fix` uses 36 holes and derives
 `∃ gE, UnfoldSchC P Fh Xh hOp gE bodyE` from an untrusted closed/free-free/in-footprint/clean-string
 hint handle `gv`. -/
 theorem verifier_unfolds_to_fix_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
@@ -7899,12 +8159,12 @@ theorem verifier_unfolds_to_fix_soundP {v w : native.Verifier} {G : Ghost} {Δ :
     (hgStr : ∀ ⦃kind⦄, Layered.Check.CTermHasLiteral (fun x => termCell v.en.t.scope x.val) gv kind →
       Layered.Check.LiteralKnownClean (maskedNatFree v S_drop) S_drop kind)
     (hbody : VRead L v S_drop g K₀ List.nil .nil body bodyE)
-    (hnext : v.next.val + 35 < 2 ^ 32)
+    (hnext : v.next.val + 36 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.unfolds_to_fix v x f op gv body).eval
       (Twin.Body.Kernel.native.Verifier.unfolds_to_fix v x f op gv body).entry q = .ok ((some (), w), rest)) :
     ∃ (G' : Ghost) (gE : Expr L.ζ 0 0),
-      VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 35 ∧ UnfoldSchC P Fh Xh hOp gE bodyE :=
+      VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 36 ∧ UnfoldSchC P Fh Xh hOp gE bodyE :=
   verifier_unfolds_to_fix_soundP_parts hst hW hF hX hfootOp hkeptOp hheadOp hgAv hgNF hgFoot hgStr hbody hnext legal hcall
 
 /-! ### 5. Packed-store operand readers (`fix_functional`, `bitwise_function`) -/
@@ -8049,17 +8309,17 @@ theorem fix_functional_closed_readP {v : native.Verifier} {G : Ghost} {Δ : Laye
 private theorem fix_functional_wrapped_aux {v w : native.Verifier}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
-    {unary dom functional wrapped : U32}
+    {unary dom functional wrapped nm : U32} {info : U8}
     (hW : VWorld v S_drop g K₀ L P Bl)
     (hfoot : CFootprint (maskedNatFree v S_drop) g K₀ unary)
     (hsafe : ∀ d, (maskedNatFree v S_drop).decl unary = some d → d.Safe)
     (d : env.Decl) (val : U32) (hints : env.Hints) (body left : U32)
     (hdeclMask : (maskedNatFree v S_drop).decl unary = some (Layered.Check.declInfo d))
     (hkind : d.kind = .Definition val hints)
-    (hlamCell : termCell v.en.t.scope val.val = some (.Lam dom body))
+    (hlamCell : termCell v.en.t.scope val.val = some (.Lam dom body nm info))
     (happ : termCell v.en.t.scope body.val = some (.App left functional))
     (hxW : VExt v w)
-    (hcellW : termCell w.en.t.scope wrapped.val = some (.Lam dom functional)) :
+    (hcellW : termCell w.en.t.scope wrapped.val = some (.Lam dom functional 0#u32 0#u8)) :
     (∀ i, Avoids (natFreeWorld w.en.t w.en.env w.en.known) wrapped i) ∧
     ¬ HasFree (natFreeWorld w.en.t w.en.env w.en.known) wrapped ∧
     (∀ c, CTermNames (fun x => termCell w.en.t.scope x.val) wrapped c →
@@ -8128,7 +8388,7 @@ private theorem fix_functional_wrapped_aux {v w : native.Verifier}
       (by simp [maskedNatFree, Layered.Check.maskWorld, natFreeWorld, hxW.knownEq]) (hvalClean.2.2 hsVal)
 
 /-- Twin packed-store reading of `native.fix_functional` when `over_function = true` (`bitwise`)
-followed by Twin `Terms.node v.en.t (.Lam dom functional)`. -/
+followed by Twin `Terms.node v.en.t (.Lam dom functional 0#u32 0#u8)`. -/
 theorem fix_functional_wrapped_readP {v : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
@@ -8142,8 +8402,8 @@ theorem fix_functional_wrapped_readP {v : native.Verifier} {G : Ghost} {Δ : Lay
       (Twin.Body.Kernel.native.fix_functional v.en.t v.en.env unary true).entry q1 =
       .ok (some (some dom, functional), rest1))
     (legal2 : AllReplies (LegalReply pureClosures o) q2)
-    (hlam : (Twin.Body.Kernel.term.Terms.node v.en.t (.Lam dom functional)).eval
-      (Twin.Body.Kernel.term.Terms.node v.en.t (.Lam dom functional)).entry q2 =
+    (hlam : (Twin.Body.Kernel.term.Terms.node v.en.t (.Lam dom functional 0#u32 0#u8)).eval
+      (Twin.Body.Kernel.term.Terms.node v.en.t (.Lam dom functional 0#u32 0#u8)).entry q2 =
       .ok ((wrapped, t'), rest2)) :
     let w := { v with en := { v.en with t := t' } }
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧
@@ -8157,11 +8417,11 @@ theorem fix_functional_wrapped_readP {v : native.Verifier} {G : Ghost} {Δ : Lay
   have hsrc := Layered.Check.native_fix_functional_srcP st.store.terms.store st.envOK legal1 hcall
   obtain ⟨d, val, hints, body, head, args, sl, hrow, hkind, harm, hspine, hsliced, hfour, hlast⟩ :=
     Layered.Check.fix_functional_row st.store.terms.store st.envOK.table hsrc
-  rcases harm with ⟨habs, _⟩ | ⟨-, dom', hdomEq, hlamCell⟩
+  rcases harm with ⟨habs, _⟩ | ⟨-, dom', _, _, hdomEq, hlamCell⟩
   · cases habs
   cases Option.some.inj hdomEq
   obtain ⟨left, happ⟩ := spine_fourth_is_app_right st.store.terms.store hspine hsliced hfour hlast
-  have hnodeSrc : term.Terms.node v.en.t (.Lam dom functional) = .ok (wrapped, t') :=
+  have hnodeSrc : term.Terms.node v.en.t (.Lam dom functional 0#u32 0#u8) = .ok (wrapped, t') :=
     Leap.Host.Transfer.term.Terms.node_src st.store.terms.store st.levels.mem
       legal2 hlam
   obtain ⟨raw, hraw, _⟩ := st.envOK.valueClosed unary d val hints hrow hkind
@@ -8181,9 +8441,8 @@ theorem fix_functional_wrapped_readP {v : native.Verifier} {G : Ghost} {Δ : Lay
   let w : native.Verifier := { v with en := { v.en with t := t' } }
   have hstW : VState G Δ w := hst.of_privExt (w := w) rfl hbt.growth hbt.u
   have hxW : VExt v w := ⟨hbt.growth.nodesExt.cells, hbt.u, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, le_refl _⟩
-  have hcellW : termCell w.en.t.scope wrapped.val = some (.Lam dom functional) := by
-    obtain ⟨-, -, -, ⟨old, hcell, hs⟩, -⟩ := Layered.Terms.terms_node_spec st.store.terms.store hnodeSrc
-    cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl⟩; exact hcell)
+  have hcellW : termCell w.en.t.scope wrapped.val = some (.Lam dom functional 0#u32 0#u8) :=
+    Layered.Terms.Found.lam (Layered.Terms.terms_node_spec st.store.terms.store hnodeSrc).2.2.2.1
   have hdeclPhys : (natFreeWorld v.en.t v.en.env v.en.known).decl unary = some (Layered.Check.declInfo d) := by
     rw [natFreeWorld_eq_natFree_engineWorld st.envOK.table]
     change (Layered.Check.engineWorld v.en).decl unary = _
@@ -8361,11 +8620,11 @@ private theorem v_unfolds_to_fix_rawP {v w : native.Verifier} {G : Ghost} {Δ : 
     (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
     (hg : gv.val < Leap.Refinement.Terms.termLen v.en.t.scope)
     (hbody : body.val < Leap.Refinement.Terms.termLen v.en.t.scope)
-    (hnext : v.next.val + 35 < 2 ^ 32)
+    (hnext : v.next.val + 36 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.unfolds_to_fix v x f op gv body).eval
       (Twin.Body.Kernel.native.Verifier.unfolds_to_fix v x f op gv body).entry q = .ok ((some (), w), rest)) :
-    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 35 := by
+    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 36 := by
   rw [Twin.Body.Kernel.native.Verifier.unfolds_to_fix.eq_body] at hcall
   obtain ⟨⟨nat, v1⟩, _, hnat, l1, hcall⟩ := body_bind_legal legal hcall
   obtain ⟨⟨fty, v2⟩, _, hfty, l2, hcall⟩ := body_bind_legal l1 hcall
@@ -8379,82 +8638,64 @@ private theorem v_unfolds_to_fix_rawP {v w : native.Verifier} {G : Ghost} {Δ : 
     (fun pr hpr => by simp [Array.to_slice, Std.Array.empty] at hpr) l2 hty1
   have hx13 := hx12.trans hx3
   have hn3' : v3.next.val = v.next.val + 6 := by rw [hn3, hn2, hn1]
-  -- Check 2 (9 holes -> 15)
-  obtain ⟨⟨futy, v4⟩, _, hfuty, l4, hcall⟩ := body_bind_legal l3 hcall
-  obtain ⟨⟨lhs1, v5⟩, _, hopl1, l5, hcall⟩ := body_bind_legal l4 hcall
-  obtain ⟨⟨rhs1, v6⟩, _, hgol1, l6, hcall⟩ := body_bind_legal l5 hcall
-  obtain ⟨s1, hs1, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs1; cases Result.ok_injective hs1
-  obtain ⟨⟨o2, v7⟩, _, hh2, l7, hcall⟩ := body_bind_legal l6 hcall
-  cases o2 with | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
-  obtain ⟨hst4, hx4, hn4, hfutyB⟩ := v_fuel_ty_rawP hst3 (hst.vworld_mono hW hx13) (by omega) l3 hfuty
-  have hx14 := hx13.trans hx4
-  obtain ⟨hst5, hx5, hn5, hlhs1B⟩ := v_op_lam_rawP hst4 (hst.vworld_mono hW hx14) (by rw [hn4]; omega) l4 hopl1
-  have hx15 := hx14.trans hx5
-  obtain ⟨hst6, hx6, hn6, hrhs1B⟩ := v_go_lam_rawP hst5 (hst.vworld_mono hW hx15)
-    (termLen_mono_of_vext' hst hst5 hx15 hg) (by rw [hn5, hn4]; omega) l5 hgol1
-  obtain ⟨G7, hst7, hx7, hn7⟩ := v_holds_rawP hst6
-    (termLen_mono_of_vext hst4 hst6 (hx5.trans hx6) hfutyB)
-    (termLen_mono_of_vext hst5 hst6 hx6 hlhs1B) hrhs1B
-    (fun pr hpr => by simp [Array.to_slice, Std.Array.empty] at hpr) l6 hh2
-  have hx17 := (hx15.trans hx6).trans hx7
-  have hn7' : v7.next.val = v.next.val + 15 := by rw [hn7, hn6, hn5, hn4, hn3']
-  -- Check 3 (5 holes -> 20)
-  obtain ⟨⟨⟨pm, m⟩, v8⟩, _, hh_m, l8, hcall⟩ := body_bind_legal l7 hcall
-  obtain ⟨⟨⟨pn, n⟩, v9⟩, _, hh_n, l9, hcall⟩ := body_bind_legal l8 hcall
-  obtain ⟨⟨⟨pp, p⟩, v10⟩, _, hh_p, l10, hcall⟩ := body_bind_legal l9 hcall
-  obtain ⟨⟨st, v11⟩, _, hst0, l11, hcall⟩ := body_bind_legal l10 hcall
-  obtain ⟨⟨ol, v12⟩, _, hopl2, l12, hcall⟩ := body_bind_legal l11 hcall
-  obtain ⟨s2, hs2, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs2; cases Result.ok_injective hs2
-  obtain ⟨⟨lhs2, v13⟩, _, happ2, l13, hcall⟩ := body_bind_legal l12 hcall
-  obtain ⟨⟨rhs2, v14⟩, _, happ3, l14, hcall⟩ := body_bind_legal l13 hcall
-  obtain ⟨s3, hs3, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs3; cases Result.ok_injective hs3
-  obtain ⟨⟨o3, v15⟩, _, hh3, l15, hcall⟩ := body_bind_legal l14 hcall
-  cases o3 with | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1 | some _ =>
-  obtain ⟨hst8, hx8, hn8, hmB⟩ := v_hole_rawP hst7 (by omega) l7 hh_m
-  obtain ⟨hst9, hx9, hn9, hnB⟩ := v_hole_rawP hst8 (by rw [hn8]; omega) l8 hh_n
-  obtain ⟨hst10, hx10, hn10, hpB⟩ := v_hole_rawP hst9 (by rw [hn9, hn8]; omega) l9 hh_p
-  obtain ⟨hst11, hx11, hn11, hstB⟩ := v_start_rawP hst10 (termLen_mono_of_vext hst8 hst10 (hx9.trans hx10) hmB) l10 hst0
-  have hx7_11 := ((hx8.trans hx9).trans hx10).trans hx11
-  have hx1_11 := hx17.trans hx7_11
-  obtain ⟨hst12, hx12, hn12, holB⟩ := v_op_lam_rawP hst11 (hst.vworld_mono hW hx1_11)
-    (by rw [hn11, hn10, hn9, hn8]; omega) l11 hopl2
-  obtain ⟨hst13, hx13', hn13, hlhs2B, -⟩ := v_app_rawP hst12 holB (fun z hz => by
-    have h1 : z = m ∨ z = n ∨ z = p := by simpa [Array.to_slice, Array.make] using hz
-    rcases h1 with rfl | rfl | rfl
-    · exact termLen_mono_of_vext hst8 hst12 (((hx9.trans hx10).trans hx11).trans hx12) hmB
-    · exact termLen_mono_of_vext hst9 hst12 ((hx10.trans hx11).trans hx12) hnB
-    · exact termLen_mono_of_vext hst10 hst12 (hx11.trans hx12) hpB) l12 happ2
-  obtain ⟨hst14, hx14', hn14, hrhs2B, -, -⟩ := v_app2_rawP hst13
-    (termLen_mono_of_vext hst8 hst13 ((((hx9.trans hx10).trans hx11).trans hx12).trans hx13') hmB)
-    (termLen_mono_of_vext hst9 hst13 (((hx10.trans hx11).trans hx12).trans hx13') hnB) l13 happ3
-  have hx7_14 := ((hx7_11.trans hx12).trans hx13').trans hx14'
-  have hx1_14 : VExt v1 v14 :=
-    (((hx2.trans hx3).trans (((hx4.trans hx5).trans hx6).trans hx7))).trans hx7_14
-  have hN14 := termLen_mono_of_vext' hst1 hst14 hx1_14 (hrN.lt hst1)
-  obtain ⟨G15, hst15, hx15', hn15⟩ := v_holds_rawP hst14 hN14 (termLen_mono_of_vext hst13 hst14 hx14' hlhs2B) hrhs2B
-    (fun pr hpr => by
-      have h1 : pr = (pm, nat) ∨ pr = (pn, nat) ∨ pr = (pp, st) := by simpa [Array.to_slice, Array.make] using hpr
-      rcases h1 with rfl | rfl | rfl
-      · exact hN14
-      · exact hN14
-      · exact termLen_mono_of_vext hst11 hst14 ((hx12.trans hx13').trans hx14') hstB) l14 hh3
-  have hx1_15 := (hx17.trans hx7_14).trans hx15'
-  have hn15' : v15.next.val = v.next.val + 20 := by
-    rw [hn15, hn14, hn13, hn12, hn11, hn10, hn9, hn8, hn7']
-  -- Check 4 (15 holes -> 35)
-  obtain ⟨⟨sty, v16⟩, _, hsty, l16, hcall⟩ := body_bind_legal l15 hcall
-  obtain ⟨⟨sl, v17⟩, _, hsl, l17, hcall⟩ := body_bind_legal l16 hcall
+  obtain ⟨⟨⟨pm, m⟩, v4⟩, _, hm, l4, hcall⟩ := body_bind_legal l3 hcall
+  obtain ⟨⟨⟨pn, n⟩, v5⟩, _, hn, l5, hcall⟩ := body_bind_legal l4 hcall
+  obtain ⟨⟨sm, v6⟩, _, hsm, l6, hcall⟩ := body_bind_legal l5 hcall
+  obtain ⟨⟨fuel, v7⟩, _, hfu, l7, hcall⟩ := body_bind_legal l6 hcall
+  obtain ⟨⟨loop, v8⟩, _, hloop, l8, hcall⟩ := body_bind_legal l7 hcall
+  obtain ⟨⟨pair, v9⟩, _, hpair, l9, hcall⟩ := body_bind_legal l8 hcall
+  obtain ⟨⟨lhs, v10⟩, _, hlhs, l10, hcall⟩ := body_bind_legal l9 hcall
+  obtain ⟨s1, hs1, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs1
+  cases Result.ok_injective hs1
+  obtain ⟨⟨rhs, v11⟩, _, hrhs, l11, hcall⟩ := body_bind_legal l10 hcall
+  obtain ⟨s2, hs2, hcall⟩ := body_bind_lift_ok hcall
+  simp only [lift] at hs2
+  cases Result.ok_injective hs2
+  obtain ⟨⟨o2, v12⟩, _, heq, l12, hcall⟩ := body_bind_legal l11 hcall
+  rcases o2 with _ | _
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
+  obtain ⟨hst4, hx4, hn4, hmB⟩ := v_hole_rawP hst3 (by omega) l3 hm
+  obtain ⟨hst5, hx5, hn5, hnB⟩ := v_hole_rawP hst4 (by rw [hn4]; omega) l4 hn
+  obtain ⟨hst6, hx6, hn6, hsmB⟩ := v_succ_rawP hst5 (termLen_mono_of_vext hst4 hst5 hx5 hmB) l5 hsm
+  obtain ⟨hst7, hx7, hn7, hfuB, -⟩ := v_eager_rawP hst6 hsmB l6 hfu
+  have e67 := hx6.trans hx7
+  have e17 := (hx13.trans (hx4.trans hx5)).trans e67
+  obtain ⟨hst8, hx8, hn8, hloopB, -⟩ := v_fix_loop_rawP hst7 (hst.vworld_mono hW e17)
+    (termLen_mono_of_vext' hst hst7 e17 hg) hfuB (by rw [hn7, hn6, hn5, hn4]; omega) l7 hloop
+  have e68 := e67.trans hx8
+  obtain ⟨hst9, hx9, hn9, hpairB, -, -⟩ := v_pair_rawP hst8 (hst.vworld_mono hW (e17.trans hx8))
+    (termLen_mono_of_vext hst4 hst8 (hx5.trans e68) hmB) (termLen_mono_of_vext hst5 hst8 e68 hnB) l8 hpair
+  have e69 := e68.trans hx9
+  obtain ⟨hst10, hx10, hn10, hlhsB, -, -⟩ := v_app2_rawP hst9
+    (termLen_mono_of_vext hst4 hst9 (hx5.trans e69) hmB) (termLen_mono_of_vext hst5 hst9 e69 hnB) l9 hlhs
+  obtain ⟨hst11, hx11, hn11, hrhsB, -⟩ := v_app_rawP hst10
+    (termLen_mono_of_vext hst8 hst10 (hx9.trans hx10) hloopB) (fun z hz => by
+      have : z = pair := by simpa [Array.to_slice, Array.make] using hz
+      subst z
+      exact termLen_mono_of_vext hst9 hst10 hx10 hpairB) l10 hrhs
+  have e4_11 := (((hx4.trans hx5).trans e69).trans hx10).trans hx11
+  have natB := termLen_mono_of_vext' hst1 hst11 ((hx2.trans hx3).trans e4_11) (hrN.lt hst1)
+  obtain ⟨G12, hst12, hx12', hn12⟩ := v_holds_rawP hst11 natB
+    (termLen_mono_of_vext hst10 hst11 hx11 hlhsB) hrhsB (fun pr hpr => by
+      have : pr = (pm, nat) ∨ pr = (pn, nat) := by simpa [Array.to_slice, Array.make] using hpr
+      rcases this with rfl | rfl <;> exact natB) l11 heq
+  have hx1_12 := (hx13.trans e4_11).trans hx12'
+  have hn12' : v12.next.val = v.next.val + 21 := by
+    rw [hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3']
+  obtain ⟨⟨sty, v13⟩, _, hsty, l13, hcall⟩ := body_bind_legal l12 hcall
+  obtain ⟨⟨sl, v14⟩, _, hsl, l14, hcall⟩ := body_bind_legal l13 hcall
   obtain ⟨s4, hs4, hcall⟩ := body_bind_lift_ok hcall; simp only [lift] at hs4; cases Result.ok_injective hs4
-  obtain ⟨hst16, hx16', hn16, hstyB⟩ := v_step_ty_rawP hst15 (hst.vworld_mono hW hx1_15) (by omega) l15 hsty
-  have hx1_16 := hx1_15.trans hx16'
-  obtain ⟨hst17, hx17', hn17, hslB⟩ := v_step_lam_rawP hst16 (hst.vworld_mono hW hx1_16)
-    (termLen_mono_of_vext' hst hst16 hx1_16 hg) (by rw [hn16]; omega) l16 hsl
-  have hx1_17 := hx1_16.trans hx17'
-  obtain ⟨G18, hst18, hx18', hn18⟩ := v_holds_rawP hst17
-    (termLen_mono_of_vext hst16 hst17 hx17' hstyB) hslB
-    (termLen_mono_of_vext' hst hst17 hx1_17 hbody)
-    (fun pr hpr => by simp [Array.to_slice, Std.Array.empty] at hpr) l17 hcall
-  exact ⟨G18, hst18, hx1_17.trans hx18', by rw [hn18, hn17, hn16, hn15']⟩
+  obtain ⟨hst13, hx13', hn13, hstyB⟩ := v_step_ty_rawP hst12 (hst.vworld_mono hW hx1_12) (by omega) l12 hsty
+  have hx1_13 := hx1_12.trans hx13'
+  obtain ⟨hst14, hx14', hn14, hslB⟩ := v_step_lam_rawP hst13 (hst.vworld_mono hW hx1_13)
+    (termLen_mono_of_vext' hst hst13 hx1_13 hg) (by rw [hn13]; omega) l13 hsl
+  have hx1_14 := hx1_13.trans hx14'
+  obtain ⟨G15, hst15, hx15', hn15⟩ := v_holds_rawP hst14
+    (termLen_mono_of_vext hst13 hst14 hx14' hstyB) hslB
+    (termLen_mono_of_vext' hst hst14 hx1_14 hbody)
+    (fun pr hpr => by simp [Array.to_slice, Std.Array.empty] at hpr) l14 hcall
+  exact ⟨G15, hst15, hx1_14.trans hx15', by rw [hn15, hn14, hn13, hn12']⟩
 
 /-! #### 6a. `euclid_schemas` and `gcd` -/
 
@@ -8559,6 +8800,7 @@ private theorem v_euclid_body_rawP {v w : native.Verifier} {G : Ghost} {Δ : Lay
   obtain ⟨⟨d, v3⟩, _, hd, l3, hcall⟩ := body_bind_legal l2 hcall
   obtain ⟨⟨t, v4⟩, _, ht, l4, hcall⟩ := body_bind_legal l3 hcall
   obtain ⟨⟨f, v5⟩, _, hf, l5, hcall⟩ := body_bind_legal l4 hcall
+  dsimp only at ht
   obtain ⟨hst1, hx1, hn1, hrZ⟩ := v_litP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hzero
   obtain ⟨hst2, hx2, hn2, hm0B⟩ := v_eq_nat_rawP hst1 (termLen_mono_of_vext hst hst1 hx1 hm) (hrZ.lt hst1) l1 hm0
   have hx12 := hx1.trans hx2
@@ -8797,6 +9039,7 @@ resume_proof verifier_euclid_schemas_soundP_parts := by
   have hrN11 : VRead L v11 S_drop g K₀ ([pm1, pn1, pr1]) (Xh.stepCtx P Fh) nat P.N :=
     (hrN.mono ((hx2.trans hx2_9).trans (hx10.trans hx11))).wkClosedEq (Xh.stepCtx P Fh) hrM8.1
       (fun q hq => Nat.lt_of_lt_of_le (hrM8.2.1 q hq) hx8_11.nextLe)
+  dsimp only at hty
   obtain ⟨hst12, hx12, hn12, hrTy12⟩ := v_arrowP hst11 hrNm0 hrN11 l11 hty
   have hx8_12 := hx8_11.trans hx12
   have hx1_12 := hx18.trans hx8_12
@@ -8971,6 +9214,9 @@ resume_proof verifier_euclid_schemas_soundP_parts := by
   obtain ⟨hst31, hx31, hn31, hrMn⟩ := v_pairP hst30 (hst.vworld_mono hW hx1_30) (hX.of_vext hx1_30)
     (hrM3_26.mono hx26_30) (hrN3_26.mono hx26_30) l30 hmn
   have hx1_31 := hx1_30.trans hx31
+  revert hn25 hn26 hrNm02 hn27 hn28 hrLem hn29 hn30 hx26_30 hx1_31 hst31 hx31 hn31 hrMn hrNext
+
+resume_proof verifier_euclid_schemas_soundP_parts := by
   obtain ⟨hst32, hx32, hn32, hrA3⟩ := v_muP hst31 (hst.vworld_mono hW hx1_31) (hX.of_vext hx1_31)
     (hrNext.mono hx31) (by rw [hn31, hn30, hn29, hn28, hn27, hn26, hn25, hn24, hn23, hn22]; omega) l31 ha3
   have hx1_32 := hx1_31.trans hx32
@@ -9030,13 +9276,13 @@ start_proof verifier_gcd_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : 
     (hclos : ClosureInFootprint v S_drop g K₀ c)
     (hSafeClos : ∀ text d row, native.Closure.get c text = .ok (some d) →
       (maskedNatFree v S_drop).decl d = some row → row.Safe)
-    (hnext : v.next.val + 326 < 2 ^ 32)
+    (hnext : v.next.val + 380 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.gcd v op v.en.env c).eval
       (Twin.Body.Kernel.native.Verifier.gcd v op v.en.env c).entry q = .ok ((some (), w), rest)) :
     ∃ G' B, ∃ (Lh : LogicHeads L.E) (Fh : FuelHeads L.E) (Xh : FixHeads L.E),
       ∃ modId beqId hMod hPrf hG,
-      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 326 ∧
+      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 380 ∧
       native.Closure.get c (toStr "Nat.mod") = Result.ok (some modId) ∧ DenotesHead L modId 0 hMod ∧
       native.Closure.get c (toStr "Nat.beq") = Result.ok (some beqId) ∧ DenotesHead L beqId 0 Xh.beq ∧
       FuelSchC P Fh ∧ FixSchC P B Lh Fh Xh ∧
@@ -9148,7 +9394,7 @@ finish_proof verifier_gcd_soundP_parts := by
     hgMod, hModH, hbeqGet, hXM1.beq,
     hFuelSch, hFixSch, hDecSch, hDiteSch, hDecBoolSch, hUnfoldSch, hEuclidSch⟩
 
-/-- Twin `Verifier.gcd` (`native.rs:1805-1813`, 326 holes) produces all `VerifiedClosed.gcd` schema premises. -/
+/-- Twin `Verifier.gcd` (`native.rs:1805-1813`, 380 holes) produces all `VerifiedClosed.gcd` schema premises. -/
 theorem verifier_gcd_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
@@ -9160,13 +9406,13 @@ theorem verifier_gcd_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
     (hclos : ClosureInFootprint v S_drop g K₀ c)
     (hSafeClos : ∀ text d row, native.Closure.get c text = .ok (some d) →
       (maskedNatFree v S_drop).decl d = some row → row.Safe)
-    (hnext : v.next.val + 326 < 2 ^ 32)
+    (hnext : v.next.val + 380 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.gcd v op v.en.env c).eval
       (Twin.Body.Kernel.native.Verifier.gcd v op v.en.env c).entry q = .ok ((some (), w), rest)) :
     ∃ G' B, ∃ (Lh : LogicHeads L.E) (Fh : FuelHeads L.E) (Xh : FixHeads L.E),
       ∃ modId beqId hMod hPrf hG,
-      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 326 ∧
+      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 380 ∧
       native.Closure.get c (toStr "Nat.mod") = Result.ok (some modId) ∧ DenotesHead L modId 0 hMod ∧
       native.Closure.get c (toStr "Nat.beq") = Result.ok (some beqId) ∧ DenotesHead L beqId 0 Xh.beq ∧
       FuelSchC P Fh ∧ FixSchC P B Lh Fh Xh ∧
@@ -9202,6 +9448,7 @@ private theorem v_bool_arrow2_rawP {v w : native.Verifier} {G : Ghost} {Δ : Lay
   obtain ⟨h1, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
   cases Option.some.inj h1
   obtain ⟨hst1, hx1, hn1, hbB, -⟩ := v_c_rawP hst legal hb
+  dsimp only at hbb hj
   obtain ⟨hst2, hx2, hn2, hbbB, -⟩ := v_arrow_rawP hst1 hbB hbB l1 hbb
   obtain ⟨hst3, hx3, hn3, hjB, -⟩ := v_arrow_rawP hst2 (termLen_mono_of_vext hst1 hst2 hx2 hbB) hbbB l2 hj
   exact ⟨hst3, (hx1.trans hx2).trans hx3, by rw [hn3, hn2, hn1], hjB⟩
@@ -10146,6 +10393,7 @@ resume_proof verifier_bits_schemas_soundP_parts := by
   have hrNat12 : VRead L v12 S_drop g K₀ ([pg1, pm1, pn1, pr1]) (BitsHeads.bitsCtx P B Fh Xh) nat P.N :=
     (hrN.mono ((hx2.trans hx2_10).trans (hx11.trans hx12))).wkClosedEq (BitsHeads.bitsCtx P B Fh Xh) hrG9.1
       (fun q hq => Nat.lt_of_lt_of_le (hrG9.2.1 q hq) hx9_12.nextLe)
+  dsimp only at hty
   obtain ⟨hst13, hx13', hn13, hrTy13⟩ := v_arrowP hst12 hrNn0 hrNat12 l12 hty
   have hx9_13 := hx9_12.trans hx13'
   have hx1_13 := hx19.trans hx9_13
@@ -10724,13 +10972,13 @@ start_proof verifier_bitwise_soundP_parts {v w : native.Verifier} {G : Ghost} {�
     (hclos : ClosureInFootprint v S_drop g K₀ c)
     (hSafeClos : ∀ text d row, native.Closure.get c text = .ok (some d) →
       (maskedNatFree v S_drop).decl d = some row → row.Safe)
-    (hnext : v.next.val + 338 < 2 ^ 32)
+    (hnext : v.next.val + 392 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.bitwise v op v.en.env c values).eval
       (Twin.Body.Kernel.native.Verifier.bitwise v op v.en.env c values).entry q = .ok ((some (), w), rest)) :
     ∃ G' B, ∃ (Lh : LogicHeads L.E) (Fh : FuelHeads L.E) (Xh : FixHeads L.E) (Bh : BitsHeads L.E),
       ∃ beqId modId divId addId fnE hG,
-      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 338 ∧
+      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 392 ∧
       native.Closure.get c (toStr "Nat.beq") = Result.ok (some beqId) ∧ DenotesHead L beqId 0 Xh.beq ∧
       native.Closure.get c (toStr "Nat.mod") = Result.ok (some modId) ∧ DenotesHead L modId 0 Bh.mod ∧
       native.Closure.get c (toStr "Nat.div") = Result.ok (some divId) ∧ DenotesHead L divId 0 Bh.div ∧
@@ -10773,6 +11021,8 @@ start_proof verifier_bitwise_soundP_parts {v w : native.Verifier} {G : Ghost} {�
   rcases pair with ⟨domOpt, functional⟩
   rcases domOpt with _ | dom
   · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
+  obtain ⟨_, make, hcall⟩ := body_bind_lift_ok hcall
+  cases Result.ok_injective make
   obtain ⟨⟨func1, t'⟩, q3, hlam, l3, hcall⟩ := body_bind_legal l2 hcall
   obtain ⟨o9, q4, hbfn, l4, hcall⟩ := body_bind_legal l3 hcall
   rcases o9 with _ | fn
@@ -10792,7 +11042,7 @@ start_proof verifier_bitwise_soundP_parts {v w : native.Verifier} {G : Ghost} {�
   obtain ⟨G1, B, Lh, Fh, Xh, hB, hst1, hx1, hn1, hLM1, hFM1, hXM1, hbeqGet,
     hFuelSch, hFixSch, hDecSch, hDiteSch, hDecBoolSch⟩ :=
     verifier_fix_common_soundP hst hW hclos
-      (Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 238 ≤ 338) _) hnext) legal hfc
+      (Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : 291 ≤ 392) _) hnext) legal hfc
   subst hB
   revert hFuelSch hFixSch hDecSch hDiteSch hDecBoolSch hfootOp hkeptOp hsafeOp hparamsOp hheadOp hSafeClos l1
     hcall hgUn hgMod hgDiv hgAdd hgDec hgPrf hff l2 hlam l3 hbfn l4 happG l5 hblam l6 hunf l7 hbsch l8 hst1
@@ -10927,21 +11177,21 @@ resume_proof verifier_bitwise_soundP_parts := by
 
 resume_proof verifier_bitwise_soundP_parts := by
   dsimp only at hblam hunf hbsch hcall
-  -- Both passes start after the 238 holes of fix_common.
-  have room : ∀ k : Nat, k ≤ 100 → v2.next.val + k < 2 ^ 32 := by
+  -- Both passes start after the 291 holes of fix_common.
+  have room : ∀ k : Nat, k ≤ 101 → v2.next.val + k < 2 ^ 32 := by
     intro k hk
     rw [hn2, hn1', hn1]
     exact Nat.lt_of_le_of_lt (Nat.add_le_add_left hk _) hnext
   obtain ⟨hstR3, hxR3, hnR3, hbodyRB⟩ := v_bits_lam_rawP hst2 hW2 (VRead.lt hst2 hfn2) (room 9 (by decide)) l5 hblam
   have hx1R3 := hx1_2.trans hxR3
   obtain ⟨GR4, hstR4, hxR4, hnR4⟩ := v_unfolds_to_fix_rawP hstR3 (hst.vworld_mono hW hx1R3)
-    (termLen_mono_of_vext hst2 hstR3 hxR3 hgvB) hbodyRB (by rw [hnR3]; exact room (9 + 35) (by decide)) l6 hunf
+    (termLen_mono_of_vext hst2 hstR3 hxR3 hgvB) hbodyRB (by rw [hnR3]; exact room (9 + 36) (by decide)) l6 hunf
   have hx1R4 := hx1R3.trans hxR4
   obtain ⟨modH, divH, addH, decH, prfH, hmodH, hdivH, haddH, hdecH, hprfH⟩ :=
     bits_schemas_headsP hstR4 (hst.vworld_mono hW hx1R4)
       (cfootprint_of_vext hfMod hx1R4) hkMod (cfootprint_of_vext hfDiv hx1R4) hkDiv
       (cfootprint_of_vext hfAdd hx1R4) hkAdd (cfootprint_of_vext hfDec hx1R4) hkDec
-      (cfootprint_of_vext hfPrf hx1R4) hkPrf (by rw [hnR4, hnR3]; exact room (9 + 35 + 19) (by decide)) l7 hbsch
+      (cfootprint_of_vext hfPrf hx1R4) hkPrf (by rw [hnR4, hnR3]; exact room (9 + 36 + 19) (by decide)) l7 hbsch
   let Bh : BitsHeads L.E := ⟨modH, divH, addH, decH, prfH, takesM⟩
   have hBM2 : BitsMatch v2 S_drop g K₀ L
       { l, f, x, modulo := modId, div := divId, add := addId, decide := decId, proof := prfId,
@@ -10979,7 +11229,7 @@ resume_proof verifier_bitwise_soundP_parts := by
   obtain ⟨G4, hG, hst4, hx4, hn4, hUnfoldSch⟩ :=
     verifier_unfolds_to_fix_soundP hst3 hW3 (hFM1.of_vext hx1_3_from1) (hXM1.of_vext hx1_3_from1)
       (cfootprint_of_vext hfootOp hx1_3) hkeptOp hheadOp hgvAv3 hgvNF3 hgvFoot3 hgvStr3 hrBody3
-      (by rw [hn3]; exact room (9 + 35) (by decide)) l6 hunf
+      (by rw [hn3]; exact room (9 + 36) (by decide)) l6 hunf
   have hx1_4 := hx1_3.trans hx4
   have hx1_4_from1 := hx1_3_from1.trans hx4
   have hW4 := hst.vworld_mono hW hx1_4
@@ -10989,7 +11239,7 @@ resume_proof verifier_bitwise_soundP_parts := by
   obtain ⟨G5, _, hB3, hst5, hx5, hn5, hBodyBeta, hOnFalseType, hOnFalseBeta, hRecLem⟩ :=
     verifier_bits_schemas_soundP hst4 hW4
       (hLM1.of_vext hx1_4_from1) (hFM1.of_vext hx1_4_from1) (hXM1.of_vext hx1_4_from1)
-      (hBM2.of_vext (hx3.trans hx4)) (by rw [hn4, hn3]; exact room (9 + 35 + 47) (by decide)) l7 hbsch
+      (hBM2.of_vext (hx3.trans hx4)) (by rw [hn4, hn3]; exact room (9 + 36 + 47) (by decide)) l7 hbsch
   cases Option.some.inj hB3
   have hx1_5 := hx1_4.trans hx5
   have hx1_5_from1 := hx1_4_from1.trans hx5
@@ -11001,7 +11251,7 @@ finish_proof verifier_bitwise_soundP_parts := by
   obtain ⟨G6, _, hB4, hst6, hx6, hn6, hFApp, hDecCongr, hDecUnf, hAddCongr, hFType, hFEval⟩ :=
     verifier_bits_function_schemas_soundP hst5 hW5
       (hXM1.of_vext hx1_5_from1) (hBM2.of_vext hx2_5) (hfn2.mono hx2_5)
-      (by rw [hn5, hn4, hn3]; exact room 100 (by decide)) l8 hcall
+      (by rw [hn5, hn4, hn3]; exact room (9 + 36 + 47 + 9) (by decide)) l8 hcall
   cases Option.some.inj hB4
   exact ⟨G6, B, Lh, Fh, Xh, Bh, x.beq, modId, divId, addId, fnE, hG,
     rfl, hst6, hx1_5.trans hx6, by rw [hn6, hn5, hn4, hn3, hn2, hn1', hn1],
@@ -11010,7 +11260,7 @@ finish_proof verifier_bitwise_soundP_parts := by
     ⟨hBodyBeta, hOnFalseType, hOnFalseBeta, hRecLem,
      hFApp, hDecCongr, hDecUnf, hAddCongr, hFType, hFEval⟩⟩
 
-/-- Twin `Verifier.bitwise` (`native.rs:1981-2003`, 338 holes) produces all `VerifiedClosed.bits`
+/-- Twin `Verifier.bitwise` (`native.rs:1981-2003`, 392 holes) produces all `VerifiedClosed.bits`
 schema premises. -/
 theorem verifier_bitwise_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -11025,13 +11275,13 @@ theorem verifier_bitwise_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layere
     (hclos : ClosureInFootprint v S_drop g K₀ c)
     (hSafeClos : ∀ text d row, native.Closure.get c text = .ok (some d) →
       (maskedNatFree v S_drop).decl d = some row → row.Safe)
-    (hnext : v.next.val + 338 < 2 ^ 32)
+    (hnext : v.next.val + 392 < 2 ^ 32)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (hcall : (Twin.Body.Kernel.native.Verifier.bitwise v op v.en.env c values).eval
       (Twin.Body.Kernel.native.Verifier.bitwise v op v.en.env c values).entry q = .ok ((some (), w), rest)) :
     ∃ G' B, ∃ (Lh : LogicHeads L.E) (Fh : FuelHeads L.E) (Xh : FixHeads L.E) (Bh : BitsHeads L.E),
       ∃ beqId modId divId addId fnE hG,
-      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 338 ∧
+      Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 392 ∧
       native.Closure.get c (toStr "Nat.beq") = Result.ok (some beqId) ∧ DenotesHead L beqId 0 Xh.beq ∧
       native.Closure.get c (toStr "Nat.mod") = Result.ok (some modId) ∧ DenotesHead L modId 0 Bh.mod ∧
       native.Closure.get c (toStr "Nat.div") = Result.ok (some divId) ∧ DenotesHead L divId 0 Bh.div ∧

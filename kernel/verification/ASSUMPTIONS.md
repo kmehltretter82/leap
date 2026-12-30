@@ -1,8 +1,8 @@
 # When does the kernel soundness argument apply to Leap?
 
-`leap-kernel` has a machine-checked Lean 4.36.0 proof of soundness and consistency for its typed checking engine (`Leap.Statement.kernel_sound`, `Leap.Statement.kernel_consistent`, and their `MultiProcess` companions), with zero admitted proof steps (`sorryAx`) anywhere in the proof library.
+The typed checking engine in `leap-kernel` targets Lean 4.39. Lean 4.36.0 checks the proof of its soundness and consistency (`Leap.Statement.kernel_sound`, `Leap.Statement.kernel_consistent`, and their `MultiProcess` companions), with zero admitted proof steps (`sorryAx`) anywhere in the proof library.
 
-Every safe declaration the engine accepts is derivable in metalean's typing rules. Assuming a strictly increasing infinite sequence of inaccessible cardinals (Metalean's inaccessible-cardinal axiom), if every accepted safe axiom is one of Lean's three standard axioms, `Leap.Statement.kernel_consistent` exports a set-theoretic model (`HasSetModel`) in which every derivable closed typing and equality judgment holds and every proposition proved in that environment is true, and shows the accepted environment is consistent and cannot prove `False`.
+Under the documented assumptions, every safe declaration the kernel [accepts](#what-a-successful-check-means) follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean). If every safe axiom is one of Lean's three standard ones, the proof gives a set-theoretic model in which every proposition proved in that environment is true. The model and both consistency results below also assume inaccessible cardinals.
 
 **This page makes no claim that a released Leap executable is verified.** The proof covers the Rust source as translated by Charon and Aeneas under the trusted base and host, caller, and artifact-provenance rules below (translation and `rustc` compilation are trusted, not proved).
 
@@ -17,11 +17,35 @@ Applying the proof requires answering two independent questions:
 
 ## What a successful check means
 
-The [single-session theorems](refinement/layered/Layered/Theorem.lean) model a history of calls and answers on kernel states (called *inputs* in the code). At each point in that history, the theorems and their proofs establish:
+An **input** is a kernel state. In a [single session](refinement/src/LeapRefinement/Statement/Soundness.lean), a successful `declare` leaves a fresh declaration pending. It becomes **settled** on the next successful `flush`, query, `checkpoint` or matching `commitCheckpoint` on that input. Even an equality query returning `false` counts. A successful rollback restores the saved list. A duplicate adds no entry. The [multi-process rules](refinement/src/LeapRefinement/Statement/MultiProcessSoundness.lean) also account for module boundaries, bootstrap writes, imports and inherited snapshots.
 
-- **Soundness:** a well-formed metalean environment for all safe declarations whose checks have settled (passed checking and not been rolled back), justifying successful inspections and positive query answers under their stated conditions. A negative answer or refusal does not prove equality or typing is impossible.
-- **Set-theoretic model:** Assuming a strictly increasing infinite sequence of inaccessible cardinals (Metalean's inaccessible-cardinal axiom), if every accepted safe axiom on an input is one of `propext`, `Classical.choice`, and `Quot.sound` at their standard types, `Leap.Statement.kernel_consistent` exports a set-theoretic model (`HasSetModel`) of the realized environment in which every derivable closed typing and equality judgment holds (and every proposition proved in that environment is true). For open judgments, `Metalean.soundness` proves the same under every valuation satisfying the context, and `kernel_sound`'s consistency proof constructs such a model for each dependency-closed subset using only those axioms.
-- **Consistency:** Under those same conditions, `Leap.Statement.kernel_consistent` shows the realized environment is consistent (no closed term of type `∀ P : Prop, P`). Even when other declarations use `sorryAx`, `kernel_sound` gives the same consistency guarantee for any dependency-closed subset (including required built-ins) using only those axioms.
+At each prefix of the call history, each input has a well-formed metalean environment. For each settled safe declaration on that input, [`Declared`](refinement/src/LeapRefinement/Statement/Realizes.lean) reads the submitted types and any values in the resulting environment. The public conclusion preserves entry order but does not separately assert that each submitted constant refers only to earlier declarations.
+
+### Inspections
+
+Inspections read kernel state. [`nameKey`, `getLevel` and `getNode`](refinement/src/LeapRefinement/Statement/Reading.lean) agree with the meanings of their handles. For `getNode` the comparison ignores binder names and binder information but keeps the `let`/`have` flag.
+
+A successful [`getDecl`](refinement/src/LeapRefinement/Statement/AnswerHolds.lean) returns a decodable row with the requested name. From that point until rollback, if the name resolves in the environment, the row must match its role. This includes safe recursors. For a primary name of a settled unsafe or partial declaration, the row must carry an unsafe or partial flag. This flag guarantee does not extend to generated recursors of unsafe blocks. The theorem gives no comparable answer guarantee for misses or the other seven inspection operations.
+
+### Consistency of part of an environment
+
+A [dependency-closed part](refinement/src/LeapRefinement/Statement/Soundness.lean) keeps declarations in order, includes the dependencies of its safe declarations and retains every declaration with a signature name among the 31 [built-in names](refinement/theory/Model/Host.lean), even if unused. In a [multi-process run](refinement/src/LeapRefinement/Statement/MultiProcessSoundness.lean), keeping the quotient type also requires every block declaring `Eq` or a copy of `Eq`.
+
+[`StandardAxioms`](refinement/src/LeapRefinement/Statement/Soundness.lean) requires each safe axiom to be `propext`, `Classical.choice` or `Quot.sound` with the specified number of universe parameters and the exact type tree for those parameters. Here `Quot.sound` uses `Eq.{max 1 u}`. If the required built-ins force a nonstandard safe axiom, no part qualifies.
+
+Both consistency results assume a strictly increasing infinite sequence of inaccessible cardinals. Under this assumption, `kernel_sound` gives a consistent environment for each qualifying part, even if other declarations use `sorryAx`. When the entire settled list meets the axiom condition, `kernel_consistent` rules out a closed proof of `∀ P : Prop, P` and supplies a set-theoretic model in which all derivable closed typing and equality judgments hold.
+
+### Query contexts and `have`
+
+Inside a declaration or query body, [`Reads.letE`](refinement/src/LeapRefinement/Statement/Reads.lean) interprets both `let` and `have` as a metalean `let`. The [typing rule](metalean/Metalean/Typing/Defs.lean) uses the body after substitution. When checking a `have`, the engine checks the body with the value hidden. The soundness conclusion does not establish that the body type-checks under that restriction.
+
+[`QueryAnswerHolds`](refinement/src/LeapRefinement/Statement/AnswerHolds.lean) reads the outer binders that supply the query context differently. An ordinary `let` contributes a typed local definition. A `have` contributes only a variable of its declared type. The context premise requires no typing derivation for the discarded value. After `have x : Nat := 0`, a later local definition that needs `Eq.refl 0` to prove `x = 0` falls outside the context premise, even if the kernel answers.
+
+For the [query guarantees](refinement/src/LeapRefinement/Statement/AnswerHolds.lean), removing the requested number of outer binders must give a well-formed context. Successful inference establishes typing of the body. Given a typed reading of the input body, successful weak-head reduction returns a body definitionally equal to it at that type. For a positive equality answer, both operands must have the requested binders. Only the first supplies the context. If both bodies have typed readings at a common type in that context, they are definitionally equal at that type. If the required typings depend on a hidden value, the reduction or equality guarantee does not apply. A negative answer or refusal does not prove that equality or typing is impossible.
+
+### Nested inductive inputs
+
+The proof starts from typed kernel inputs, which omit elaborator metadata (`mdata`). Nested discovery distinguishes binder names, binder information and the `let`/`have` flag. Removing metadata around an application head before discovery can expose a nested occurrence that stock Lean 4.39 would miss. Soundness applies to the decoded block and does not imply that stock Lean accepts the original input.
 
 ### Error recovery and replacement axioms
 

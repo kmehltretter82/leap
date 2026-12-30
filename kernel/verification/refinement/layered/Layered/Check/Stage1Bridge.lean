@@ -24,7 +24,7 @@ predecessor world `(W₀, Δ₀)`:
    `KnownClean W₀ S_new`, and `LocalsSubClosed W₀ S_new F_ok Δ₀ Δ`, any `Derives W Δ f` on clean
    inputs produces clean outputs and replays verbatim as `Derives W₀ Δ₀ f`.
 3. **Sub-derivation extractors** (`derives_inferFull_pi_inv`, `derives_inferFull_app_inv`,
-   `derives_inferFull_let_inv`, `derives_inferFull_const_inv`) for extracting `hrecTele`, `htgt`,
+   `derives_inferFull_const_inv`) for extracting `hrecTele`, `htgt`,
    and `SetRegular` indices from `minor_premise` and `check_ctor`.
 4. **Direct `Nat` / `Bool` self-declaration witnesses** (`nat_inductiveBlockWF`, `nat_setSmall`,
    `bool_inductiveBlockWF`, `bool_setSmall`), bypassing Stage-1 `WorldAgreesC.reservedBuiltins`
@@ -135,6 +135,7 @@ def retagForm (S_new : Std.U32 → Bool) : Form → Form
   | .dom v D => .dom (retagVal S_new v) (retagVal S_new D)
   | .constType n us T => .constType n us (retagVal S_new T)
   | .headTy g h τ => .headTy g (retagHead S_new h) (retagVal S_new τ)
+  | .checkTail σ e => .checkTail (retagEnv S_new σ) e
   | .infer g σ e τ => .infer g (retagEnv S_new σ) e (retagVal S_new τ)
   | .vtype g v τ => .vtype g (retagVal S_new v) (retagVal S_new τ)
   | .inst p a τ => .inst (retagVal S_new p) (retagVal S_new a) (retagVal S_new τ)
@@ -152,6 +153,8 @@ def retagForm (S_new : Std.U32 → Bool) : Form → Form
 /-! #### Algebraic and structural lemmas for `rekindWorld` and `retag*` -/
 
 @[simp] theorem rekindWorld_node (S_new : Std.U32 → Bool) (W : World) : (rekindWorld S_new W).node = W.node := rfl
+@[simp] theorem rekindWorld_piAt (S_new : Std.U32 → Bool) (W : World) (e d b : Std.U32) :
+    (rekindWorld S_new W).PiAt e d b = W.PiAt e d b := rfl
 @[simp] theorem rekindWorld_srcLevel (S_new : Std.U32 → Bool) (W : World) : (rekindWorld S_new W).srcLevel = W.srcLevel := rfl
 @[simp] theorem rekindWorld_level (S_new : Std.U32 → Bool) (W : World) : (rekindWorld S_new W).level = W.level := rfl
 @[simp] theorem rekindWorld_known (S_new : Std.U32 → Bool) (W : World) : (rekindWorld S_new W).known = W.known := rfl
@@ -1624,6 +1627,14 @@ theorem derives_rekind_stage1 {W : World} {S_new : Std.U32 → Bool}
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     exact .inferPi h1 ih1 ih2 ih3 (retagEnv_below S_new _ _ h5) (retagVal_below S_new _ _ h6)
       (by simpa [RekindMotive, retagForm, retagEnv_push] using ih4) ih5
+  | tailEnd _ ih => exact .tailEnd ih
+  | haveFull h _ _ checked io => exact .haveFull h checked io
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    exact .tailHave h i1 i2 i3 i4 i5 i6 (retagEnv_below S_new _ _ hs) (retagVal_below S_new _ _ ht)
+      (by simpa [RekindMotive, retagForm, retagEnv_push] using i7)
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    exact .tailLet h i1 i2 i3 i4 i5 i6 i7
+      (by simpa [RekindMotive, retagForm, retagEnv_push, retagVal, retagHead, retagSpine] using i8)
   | letIO h1 _ _ ih1 ih2 =>
     exact .letIO h1 ih1 (by simpa [RekindMotive, retagForm, retagEnv_push] using ih2)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
@@ -2358,6 +2369,15 @@ theorem derives_rekind_sound {W : World} {S_new : Std.U32 → Bool} {g : GenCont
     exact Layered.Nbe.Sound.sound_inferPi h1 ih1 ih2 ih3
       (retagEnv_below S_new _ _ h5) (retagVal_below S_new _ _ h6)
       (motive_cast (congrArg (fun σ => Form.infer _ σ _ _) (retagEnv_push_rigid S_new _ _ _)) ih4) ih5
+  | tailEnd _ ih => exact Layered.Nbe.Sound.checkTail_terminal ih
+  | haveFull _ _ _ checked io => exact Layered.Nbe.Sound.inferFull_of_checkTail checked io
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    exact Layered.Nbe.Sound.checkTail_binder h i1 i2 i3 i4 i5 i6
+      (.hidden (retagEnv_below S_new _ _ hs) (retagVal_below S_new _ _ ht)
+        (motive_cast (congrArg (fun σ => Form.checkTail σ _) (retagEnv_push_rigid S_new _ _ _)) i7))
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    exact Layered.Nbe.Sound.checkTail_binder h i1 i2 i3 i4 i5 i6
+      (.visible true i7 (motive_cast (congrArg (fun σ => Form.checkTail σ _) (retagEnv_push S_new _ _)) i8))
   | letIO h1 _ _ ih1 ih2 =>
     exact Layered.Nbe.Sound.sound_letIO h1 ih1 (motive_cast (congrArg (fun σ => Form.infer .io σ _ _) (retagEnv_push S_new _ _)) ih2)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
@@ -2474,13 +2494,13 @@ theorem derives_rekind_sound {W : World} {S_new : Std.U32 → Bool} {g : GenCont
     exact Layered.Nbe.Sound.sound_convPartialRec ih1 ih2 ih3 ih4
 
 
-/-! ### 4. Sub-Derivation Extractors (`inferPi`, `appFull`, `letFull`, `const`) -/
+/-! ### 4. Sub-Derivation Extractors (`inferPi`, `appFull`, `const`) -/
 
-/-- Inversion of `.infer .full σ e τ` on a `Pi` node (`W.node e = some (.Pi dom body)`),
+/-- Inversion of `.infer .full σ e τ` on a `Pi` node (`W.node e = some (.Pi dom body nm info)`),
 handling arbitrary `inferAgree` wrappers. Used to pull `hrecTele` domain derivations from
 `minor_premise`'s `ck.checked_local(it, None)`. -/
-theorem derives_inferFull_pi_inv {W : World} {Δ : Ctx} {σ : CEnv} {e dom body : Std.U32} {τ : CVal}
-    (h : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body)) :
+theorem derives_inferFull_pi_inv {W : World} {Δ : Ctx} {σ : CEnv} {e dom body nm : Std.U32} {info : Std.U8} {τ : CVal}
+    (h : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body nm info)) :
     ∃ σ' dt u₁ d k bt u₂,
       Agree W e σ' σ ∧ σ'.Restricts σ ∧
       Derives W Δ (.infer .full σ' dom dt) ∧ Derives W Δ (.whnf dt (.sort u₁)) ∧
@@ -2502,7 +2522,7 @@ theorem derives_inferFull_pi_inv {W : World} {Δ : Ctx} {σ : CEnv} {e dom body 
   | inferBound h1 _ _ | inferFree h1 _ _ | inferSort h1 _ _ | inferConst h1 _ _ _ _ _
   | inferNat h1 _ _ | inferStr h1 _ | inferByteArray h1 _ | appFullUses h1 _ _ _ _ _ _ _ _ _
   | appFullAvoids h1 _ _ _ _ _ _ _ _ _ | appFullLamClosed h1 _ _ _ _ _ _ _ _ _ _ _
-  | lamFull h1 _ _ _ _ _ _ _ _ | letFull h1 _ _ _ _ _ _ _ _ | inferProj h1 _ _ _ =>
+  | lamFull h1 _ _ _ _ _ _ _ _ | haveFull h1 _ _ | letFull h1 _ _ _ _ _ _ _ _ | inferProj h1 _ _ _ =>
     cases hf; rw [hnd] at h1; cases h1
   | _ => cases hf
 
@@ -2511,7 +2531,7 @@ function head is not a raw `.Lam` (covering constructor/motive application spine
 and `minor_premise` for `htgt` and `SetRegular` indices). -/
 theorem derives_inferFull_app_inv {W : World} {Δ : Ctx} {σ : CEnv} {e f a : Std.U32} {τ : CVal}
     (h : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.App f a))
-    (hnoLam : ∀ d b, W.node f ≠ some (.Lam d b)) :
+    (hnoLam : ∀ d b nm info, W.node f ≠ some (.Lam d b nm info)) :
     ∃ σ' T P D ta,
       Agree W e σ' σ ∧ σ'.Restricts σ ∧
       Derives W Δ (.infer .full σ' f T) ∧ Derives W Δ (.whnf T P) ∧ IsPi P ∧
@@ -2541,41 +2561,10 @@ theorem derives_inferFull_app_inv {W : World} {Δ : Ctx} {σ : CEnv} {e f a : St
     · exact .inl (h7 rfl)
   | appFullLamClosed h1 h2 _ _ _ _ _ _ _ _ _ _ =>
     cases hf; rw [hnd] at h1; cases h1
-    exact (hnoLam _ _ h2).elim
+    exact (hnoLam _ _ _ _ h2).elim
   | inferBound h1 _ _ | inferFree h1 _ _ | inferSort h1 _ _ | inferConst h1 _ _ _ _ _
   | inferNat h1 _ _ | inferStr h1 _ | inferByteArray h1 _ | lamFull h1 _ _ _ _ _ _ _ _
-  | inferPi h1 _ _ _ _ _ _ _ | letFull h1 _ _ _ _ _ _ _ _ | inferProj h1 _ _ _ =>
-    cases hf; rw [hnd] at h1; cases h1
-  | _ => cases hf
-
-/-- Inversion of `.infer .full σ e τ` on a `Let` node (`W.node e = some (.Let t v b)`). -/
-theorem derives_inferFull_let_inv {W : World} {Δ : Ctx} {σ : CEnv} {e t v b : Std.U32} {τ : CVal}
-    (h : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Let t v b)) :
-    ∃ σ' tt u vt tv, ∃ wrapped : Bool, ∃ x,
-      Agree W e σ' σ ∧ σ'.Restricts σ ∧
-      Derives W Δ (.infer .full σ' t tt) ∧ Derives W Δ (.whnf tt (.sort u)) ∧
-      Derives W Δ (.infer .full σ' v vt) ∧ Derives W Δ (.eval σ' t tv) ∧
-      (Derives W Δ (.conv tv vt) ∨ Derives W Δ (.conv vt tv)) ∧
-      Derives W Δ (.eval σ' v x) ∧
-      Derives W Δ (.infer .full (σ'.push (if wrapped then .neutral (.letVal x tv) List.nil else x)) b τ) := by
-  generalize hf : Form.infer .full σ e τ = fm at h
-  induction h generalizing σ with
-  | inferAgree ha hr _ ih =>
-    cases hf
-    obtain ⟨σ', tt, u, vt, tv, wrapped, x, ha', hr', h1, h2, h3, h4, h5, h6, h7⟩ := ih rfl
-    exact ⟨σ', tt, u, vt, tv, wrapped, x,
-      ⟨ha'.1.trans ha.1, fun i hna => (ha'.2 i hna).trans (ha.2 i hna)⟩,
-      hr'.trans hr, h1, h2, h3, h4, h5, h6, h7⟩
-  | @letFull _ _ _ _ _ _ _ _ _ _ dir wrapped _ _ h1 h2 h3 h4 h5 h6 h7 h8 h9 =>
-    cases hf; rw [hnd] at h1; cases h1
-    refine ⟨_, _, _, _, _, wrapped, _, ⟨rfl, fun _ _ => rfl⟩, .refl _, h2, h3, h4, h5, ?_, h8, h9⟩
-    cases dir
-    · exact .inr (h7 rfl)
-    · exact .inl (h6 rfl)
-  | inferBound h1 _ _ | inferFree h1 _ _ | inferSort h1 _ _ | inferConst h1 _ _ _ _ _
-  | inferNat h1 _ _ | inferStr h1 _ | inferByteArray h1 _ | appFullUses h1 _ _ _ _ _ _ _ _ _
-  | appFullAvoids h1 _ _ _ _ _ _ _ _ _ | appFullLamClosed h1 _ _ _ _ _ _ _ _ _ _ _
-  | lamFull h1 _ _ _ _ _ _ _ _ | inferPi h1 _ _ _ _ _ _ _ | inferProj h1 _ _ _ =>
+  | inferPi h1 _ _ _ _ _ _ _ | haveFull h1 _ _ | letFull h1 _ _ _ _ _ _ _ _ | inferProj h1 _ _ _ =>
     cases hf; rw [hnd] at h1; cases h1
   | _ => cases hf
 
@@ -2639,7 +2628,7 @@ theorem derives_inferFull_const_inv {W : World} {Δ : Ctx} {σ : CEnv} {e n : St
   | inferBound h1 _ _ | inferFree h1 _ _ | inferSort h1 _ _
   | inferNat h1 _ _ | inferStr h1 _ | inferByteArray h1 _ | appFullUses h1 _ _ _ _ _ _ _ _ _
   | appFullAvoids h1 _ _ _ _ _ _ _ _ _ | appFullLamClosed h1 _ _ _ _ _ _ _ _ _ _ _
-  | lamFull h1 _ _ _ _ _ _ _ _ | inferPi h1 _ _ _ _ _ _ _ | letFull h1 _ _ _ _ _ _ _ _
+  | lamFull h1 _ _ _ _ _ _ _ _ | inferPi h1 _ _ _ _ _ _ _ | haveFull h1 _ _ | letFull h1 _ _ _ _ _ _ _ _
   | inferProj h1 _ _ _ =>
     cases hf; rw [hnd] at h1; cases h1
   | _ => cases hf

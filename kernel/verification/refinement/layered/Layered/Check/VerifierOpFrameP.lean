@@ -150,6 +150,8 @@ theorem bitwise {rows Δ} {self out : native.Verifier} {op : Std.U32} {env1 : en
       | some d8 =>
         have hliveD8 : Live w0 d8 := hd8 d8 rfl
         have hliveB8 : Live w0 b8 := hb8
+        obtain ⟨_, make, call⟩ := body_bind_lift_ok call
+        cases Result.ok_injective make
         obtain ⟨⟨lamNode, t9⟩, q9, h9, call⟩ := body_bind_ok call
         obtain ⟨_, cut9⟩ := body_prefix _ _ h9
         have legal := allReplies_suffix (cut9 ▸ legal8)
@@ -360,8 +362,8 @@ theorem open_else_read {self out : native.Verifier} {value dite n : U32}
     (call : (Twin.Body.Kernel.native.literals.Verifier.open_else self value dite n).eval
       (Twin.Body.Kernel.native.literals.Verifier.open_else self value dite n).entry q =
         Result.ok ((res, out), rest)) :
-    (res = none ∧ out = self) ∨ ∃ domain body head other i t a b,
-      termCell self.en.t.scope value.val = some (.Lam domain body) ∧
+    (res = none ∧ out = self) ∨ ∃ domain body binderNm info head other i t a b,
+      termCell self.en.t.scope value.val = some (.Lam domain body binderNm info) ∧
       termCell self.en.t.scope body.val = some (.App head other) ∧ Live self other ∧
       AllReplies (LegalReply pureClosures o) a ∧
       (Twin.Body.Kernel.term.Terms.subst self.en.t other n).eval
@@ -393,7 +395,7 @@ theorem open_else_read {self out : native.Verifier} {value dite n : U32}
   rcases r with ⟨i, t⟩ | (x | x)
   · obtain ⟨a, b, good, sub⟩ := post
     cases Result.ok_injective h
-    exact .inr ⟨_, _, _, _, i, t, a, b, lamCell, appCell, live, good, sub, rfl, rfl⟩
+    exact .inr ⟨_, _, _, _, _, _, i, t, a, b, lamCell, appCell, live, good, sub, rfl, rfl⟩
   all_goals
     change x = none at post
     subst x
@@ -409,7 +411,7 @@ theorem open_else {rows Δ} {self out : native.Verifier} {value dite n : U32}
     (hn : Live self n := by vlive) :
     Step self out ∧ VS rows Δ out ∧ ∀ x, res = some x → Live out x := by
   rcases open_else_read hv.store legal call with ⟨rfl, rfl⟩ |
-    ⟨_, _, _, other, i, t, _, _, _, _, live, good, sub, rfl, rfl⟩
+    ⟨_, _, _, _, _, other, i, t, _, _, _, _, live, good, sub, rfl, rfl⟩
   · exact ⟨Step.refl hv, hv, by intro x h; cases h⟩
   obtain ⟨step, state, hi⟩ := VFP.subst hv good sub live hn
   exact ⟨step, state, by rintro x h; cases h; exact hi⟩

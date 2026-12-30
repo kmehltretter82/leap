@@ -121,7 +121,7 @@ theorem app (h : ScanOK W root (.Visit e :: rest) saved.val)
   exact .app hn (ha i hi hz.2) (hb i hi hz.1)
 
 theorem binder (h : ScanOK W root (.Visit e :: rest) saved.val)
-    (hn : W.node e = some (.Lam a b) ∨ W.node e = some (.Pi a b)) :
+    {nm info} (hn : W.node e = some (.Lam a b nm info) ∨ W.node e = some (.Pi a b nm info)) :
     ScanOK W root (.Visit b :: .Shift b :: .Visit a :: .Finish e saved :: rest) 0 := by
   intro wb hb
   refine ⟨by simpa only [Nat.zero_or] using hb, ?_⟩
@@ -136,7 +136,7 @@ theorem binder (h : ScanOK W root (.Visit e :: rest) saved.val)
   · exact .pi hp hd hu
 
 theorem letE (h : ScanOK W root (.Visit e :: rest) saved.val)
-    (hn : W.node e = some (.Let a v b)) :
+    {nm nd} (hn : W.node e = some (.Let a v b nm nd)) :
     ScanOK W root (.Visit b :: .Shift b :: .Visit v :: .Visit a :: .Finish e saved :: rest) 0 := by
   intro wb hb
   refine ⟨by simpa only [Nat.zero_or] using hb, ?_⟩

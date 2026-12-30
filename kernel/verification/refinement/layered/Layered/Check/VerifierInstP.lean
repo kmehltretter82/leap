@@ -1076,7 +1076,7 @@ private theorem term_instantiate_levels_go_bin_calls {ps us : Slice U32} {vals :
     (hvals.imp fun _ _ h => h.mono g1.xL) hc1 (allReplies_suffix (pre1 ▸ stepLegal))
   exact ⟨g1.trans g2, ok2, w2, hc2, term_instantiate_levels_go_bin_combine g1 g2 r1 r2 ha hb⟩
 
-private theorem term_instantiate_levels_go_let_calls {ps us : Slice U32} {vals : List Lvl}
+private theorem term_instantiate_levels_go_let_calls {nm : U32} {nd : Bool} {ps us : Slice U32} {vals : List Lvl}
     {o : Option InputId} {t t1 t2 t3 : term.Terms} {a v b a' v' b' : U32}
     {cache c1 c2 c3 : InstMap} {q mid1 mid2 mid3 : Cursor pureSignature} {ra rv rb : RawTerm}
     (hok : StoreOK t.u.levels t.scope) (hw : LevelArenaWF t.u.levels)
@@ -1090,8 +1090,8 @@ private theorem term_instantiate_levels_go_let_calls {ps us : Slice U32} {vals :
     (hb : RawTermDenotes (termCell t.scope) b rb) :
     InstPrivGrow t t3 ∧ StoreOK t3.u.levels t3.scope ∧ LevelArenaWF t3.u.levels ∧
     CacheInst t3 ps.val us.val vals c3 ∧
-    ∃ R', RawOfNode (termCell t3.scope) (.Let a' v' b') R' ∧
-      RawLvlMap (LevelMapped (arenaCell t3.u.levels) ps.val us.val vals) (.letE ra rv rb) R' := by
+    ∃ R', RawOfNode (termCell t3.scope) (.Let a' v' b' nm nd) R' ∧
+      RawLvlMap (LevelMapped (arenaCell t3.u.levels) ps.val us.val vals) (.letE ra rv rb nd) R' := by
   have ⟨⟨_, pre1⟩, _⟩ := hs1
   have ⟨⟨_, pre2⟩, _⟩ := hs2
   obtain ⟨g12, ok2, w2, hc2, ra', rv', hra', hrv', hma, hmv⟩ :=
@@ -1101,7 +1101,7 @@ private theorem term_instantiate_levels_go_let_calls {ps us : Slice U32} {vals :
     (hvals.imp fun _ _ h => h.mono g12.xL) hc2
     (allReplies_suffix (pre2 ▸ allReplies_suffix (pre1 ▸ stepLegal)))
   obtain ⟨rb', hrb', hmb⟩ := r3 rb (hb.mono g12.xN.cells)
-  exact ⟨g12.trans g3, ok3, w3, hc3, .letE ra' rv' rb',
+  exact ⟨g12.trans g3, ok3, w3, hc3, .letE ra' rv' rb' nd,
     ⟨ra', rv', rb', rfl, hra'.mono g3.xN.cells, hrv'.mono g3.xN.cells, hrb'⟩,
     .letE (hma.mono fun _ _ hs => hs.mono g3.xL) (hmv.mono fun _ _ hs => hs.mono g3.xL) hmb⟩
 
@@ -1359,8 +1359,8 @@ resume_proof term_instantiate_levels_go_frameP_parts := by
         term_instantiate_levels_go_bin_calls hok hw hvals hc stepLegal
           (ih () (t, a, ps, us, cache) _ _ mid1 h1) (ih () (t1, b, ps, us, c1) mid1 _ mid2 h2) ha hb
       exact ⟨g, ok2, w2, hc2, .app ra' rb', ⟨ra', rb', rfl, hra', hrb'⟩, .app hma hmb⟩
-    | Lam a b =>
-      have hn : n = .Lam a b := hv; subst hn
+    | Lam a b nm info =>
+      have hn : n = .Lam a b nm info := hv; subst hn
       obtain ⟨⟨a', t1, c1⟩, mid1, h1, step⟩ := bind_call_ok step
       obtain ⟨⟨b', t2, c2⟩, mid2, h2, step⟩ := bind_call_ok step
       cases Result.ok_injective (MBody.evalWith_lift_ok step).1
@@ -1369,8 +1369,8 @@ resume_proof term_instantiate_levels_go_frameP_parts := by
         term_instantiate_levels_go_bin_calls hok hw hvals hc stepLegal
           (ih () (t, a, ps, us, cache) _ _ mid1 h1) (ih () (t1, b, ps, us, c1) mid1 _ mid2 h2) ha hb
       exact ⟨g, ok2, w2, hc2, .lam ra' rb', ⟨ra', rb', rfl, hra', hrb'⟩, .lam hma hmb⟩
-    | Pi a b =>
-      have hn : n = .Pi a b := hv; subst hn
+    | Pi a b nm info =>
+      have hn : n = .Pi a b nm info := hv; subst hn
       obtain ⟨⟨a', t1, c1⟩, mid1, h1, step⟩ := bind_call_ok step
       obtain ⟨⟨b', t2, c2⟩, mid2, h2, step⟩ := bind_call_ok step
       cases Result.ok_injective (MBody.evalWith_lift_ok step).1
@@ -1379,8 +1379,8 @@ resume_proof term_instantiate_levels_go_frameP_parts := by
         term_instantiate_levels_go_bin_calls hok hw hvals hc stepLegal
           (ih () (t, a, ps, us, cache) _ _ mid1 h1) (ih () (t1, b, ps, us, c1) mid1 _ mid2 h2) ha hb
       exact ⟨g, ok2, w2, hc2, .pi ra' rb', ⟨ra', rb', rfl, hra', hrb'⟩, .pi hma hmb⟩
-    | Let a v b =>
-      have hn : n = .Let a v b := hv; subst hn
+    | Let a v b nm nd =>
+      have hn : n = .Let a v b nm nd := hv; subst hn
       obtain ⟨⟨a', t1, c1⟩, mid1, h1, step⟩ := bind_call_ok step
       obtain ⟨⟨v', t2, c2⟩, mid2, h2, step⟩ := bind_call_ok step
       obtain ⟨⟨b', t3, c3⟩, mid3, h3, step⟩ := bind_call_ok step

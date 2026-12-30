@@ -19,14 +19,14 @@ variable {H : Type} (index : H → Nat)
 
 /-- The body of the `k`-th leading Π node of the tree at `e`. -/
 inductive PiBodyAt (nodes : Nat → Option (NodeView H)) : H → Nat → H → Prop where
-  | zero {e d b} : nodes (index e) = some (.pi d b) → PiBodyAt nodes e 0 b
-  | succ {e d b k r} : nodes (index e) = some (.pi d b) → PiBodyAt nodes b k r →
+  | zero {e d b} {binderName info} : nodes (index e) = some (.pi d b binderName info) → PiBodyAt nodes e 0 b
+  | succ {e d b k r} {binderName info} : nodes (index e) = some (.pi d b binderName info) → PiBodyAt nodes b k r →
       PiBodyAt nodes e (k + 1) r
 
 /-- The domain of the `k`-th leading Π node of the tree at `e`. -/
 inductive PiDomainAt (nodes : Nat → Option (NodeView H)) : H → Nat → H → Prop where
-  | zero {e d b} : nodes (index e) = some (.pi d b) → PiDomainAt nodes e 0 d
-  | succ {e d b k r} : nodes (index e) = some (.pi d b) → PiDomainAt nodes b k r →
+  | zero {e d b} {binderName info} : nodes (index e) = some (.pi d b binderName info) → PiDomainAt nodes e 0 d
+  | succ {e d b k r} {binderName info} : nodes (index e) = some (.pi d b binderName info) → PiDomainAt nodes b k r →
       PiDomainAt nodes e (k + 1) r
 
 /-- The tree at `e` does not mention the bound variable of de Bruijn index `i`. -/
@@ -40,11 +40,11 @@ inductive NodesAvoids (nodes : Nat → Option (NodeView H)) : H → Nat → Prop
   | bytes {e s i} : nodes (index e) = some (.byteArrayLit s) → NodesAvoids nodes e i
   | app {e f a i} : nodes (index e) = some (.app f a) →
       NodesAvoids nodes f i → NodesAvoids nodes a i → NodesAvoids nodes e i
-  | lam {e d b i} : nodes (index e) = some (.lam d b) →
+  | lam {e d b i} {binderName info} : nodes (index e) = some (.lam d b binderName info) →
       NodesAvoids nodes d i → NodesAvoids nodes b (i + 1) → NodesAvoids nodes e i
-  | pi {e d b i} : nodes (index e) = some (.pi d b) →
+  | pi {e d b i} {binderName info} : nodes (index e) = some (.pi d b binderName info) →
       NodesAvoids nodes d i → NodesAvoids nodes b (i + 1) → NodesAvoids nodes e i
-  | letE {e t v b i} : nodes (index e) = some (.letE t v b) →
+  | letE {e t v b i} {binderName nd} : nodes (index e) = some (.letE t v b binderName nd) →
       NodesAvoids nodes t i → NodesAvoids nodes v i → NodesAvoids nodes b (i + 1) →
       NodesAvoids nodes e i
   | proj {e n f s i} : nodes (index e) = some (.proj n f s) →

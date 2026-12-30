@@ -16,7 +16,7 @@ namespace Layered.Nbe
 /-- What a full inference of a term reaching a gated literal needs of the world: a resolved safe `Nat`, the
 string schema, or the byte array schema. -/
 def InferFullLit (W : World) (g : LitGate) : Form → Prop
-  | .infer .full _ e _ => TermHasLit W.node g e →
+  | .checkTail _ e | .infer .full _ e _ => TermHasLit W.node g e →
       (g.nat = true ∧ ∃ n, W.ReservedSafe W.known.nat n) ∨
       (g.str = true ∧ ∃ e', W.StringTypeSchema e') ∨
       (g.byteArray = true ∧ W.ByteArrayTypeSchema)
@@ -26,8 +26,8 @@ section
 variable {W : World} {g : LitGate}
 
 private theorem hasLit_leaf {e : Std.U32} {nd : expr_ast.Node} (h : W.node e = some nd)
-    (hnd : ∀ a b, nd ≠ .App a b) (hl : ∀ a b, nd ≠ .Lam a b) (hp : ∀ a b, nd ≠ .Pi a b)
-    (hlet : ∀ a b c, nd ≠ .Let a b c) (hpr : ∀ a b c, nd ≠ .Proj a b c)
+    (hnd : ∀ a b, nd ≠ .App a b) (hl : ∀ a b nm f, nd ≠ .Lam a b nm f) (hp : ∀ a b nm f, nd ≠ .Pi a b nm f)
+    (hlet : ∀ a b c nm f, nd ≠ .Let a b c nm f) (hpr : ∀ a b c, nd ≠ .Proj a b c)
     (hn : ∀ k, nd ≠ .Nat k) (hs : ∀ s, nd ≠ .Str s) (hb : ∀ bs, nd ≠ .ByteArray bs) :
     ¬ TermHasLit W.node g e := by
   intro ht
@@ -37,9 +37,9 @@ private theorem hasLit_leaf {e : Std.U32} {nd : expr_ast.Node} (h : W.node e = s
   | byteArray _ h' => rw [h] at h'; exact hb _ (Option.some.inj h')
   | projRecv h' _ => rw [h] at h'; exact hpr _ _ _ (Option.some.inj h')
   | appL h' _ | appR h' _ => rw [h] at h'; exact hnd _ _ (Option.some.inj h')
-  | lamDom h' _ | lamBody h' _ => rw [h] at h'; exact hl _ _ (Option.some.inj h')
-  | piDom h' _ | piBody h' _ => rw [h] at h'; exact hp _ _ (Option.some.inj h')
-  | letTy h' _ | letVal h' _ | letBody h' _ => rw [h] at h'; exact hlet _ _ _ (Option.some.inj h')
+  | lamDom h' _ | lamBody h' _ => rw [h] at h'; exact hl _ _ _ _ (Option.some.inj h')
+  | piDom h' _ | piBody h' _ => rw [h] at h'; exact hp _ _ _ _ (Option.some.inj h')
+  | letTy h' _ | letVal h' _ | letBody h' _ => rw [h] at h'; exact hlet _ _ _ _ _ (Option.some.inj h')
 
 private theorem hasLit_app {e f a : Std.U32} (h : W.node e = some (.App f a)) (ht : TermHasLit W.node g e) :
     TermHasLit W.node g f ∨ TermHasLit W.node g a := by
@@ -48,21 +48,21 @@ private theorem hasLit_app {e f a : Std.U32} (h : W.node e = some (.App f a)) (h
   | appR h' ht' => rw [h] at h'; cases h'; exact .inr ht'
   | _ => simp_all
 
-private theorem hasLit_lam {e d b : Std.U32} (h : W.node e = some (.Lam d b)) (ht : TermHasLit W.node g e) :
+private theorem hasLit_lam {e d b : Std.U32} {lamName lamInfo} (h : W.node e = some (.Lam d b lamName lamInfo)) (ht : TermHasLit W.node g e) :
     TermHasLit W.node g d ∨ TermHasLit W.node g b := by
   cases ht with
   | lamDom h' ht' => rw [h] at h'; cases h'; exact .inl ht'
   | lamBody h' ht' => rw [h] at h'; cases h'; exact .inr ht'
   | _ => simp_all
 
-private theorem hasLit_pi {e d b : Std.U32} (h : W.node e = some (.Pi d b)) (ht : TermHasLit W.node g e) :
+private theorem hasLit_pi {e d b : Std.U32} {piName piInfo} (h : W.node e = some (.Pi d b piName piInfo)) (ht : TermHasLit W.node g e) :
     TermHasLit W.node g d ∨ TermHasLit W.node g b := by
   cases ht with
   | piDom h' ht' => rw [h] at h'; cases h'; exact .inl ht'
   | piBody h' ht' => rw [h] at h'; cases h'; exact .inr ht'
   | _ => simp_all
 
-private theorem hasLit_let {e t v b : Std.U32} (h : W.node e = some (.Let t v b)) (ht : TermHasLit W.node g e) :
+private theorem hasLit_let {e t v b : Std.U32} {letName nd} (h : W.node e = some (.Let t v b letName nd)) (ht : TermHasLit W.node g e) :
     TermHasLit W.node g t ∨ TermHasLit W.node g v ∨ TermHasLit W.node g b := by
   cases ht with
   | letTy h' ht' => rw [h] at h'; cases h'; exact .inl ht'
@@ -81,23 +81,23 @@ theorem Derives.inferFullLit {Δ : Ctx} {f : Form} (h : Derives W Δ f) : InferF
   all_goals try exact True.intro
   case inferBound h1 _ _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h)
+      (fun _ _ _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferFree h1 _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h)
+      (fun _ _ _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferSort h1 _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h)
+      (fun _ _ _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferConst h1 _ _ _ _ _ _ =>
     cases ‹Grade› with
-    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
-      (fun _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
+    | full => intro ht; exact absurd ht (hasLit_leaf h1 (fun _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h) (fun _ _ _ _ h => nomatch h)
+      (fun _ _ _ _ _ h => nomatch h) (fun _ _ _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h) (fun _ h => nomatch h))
     | io => trivial
   case inferNat h1 h2 _ =>
     cases ‹Grade› with
@@ -167,6 +167,20 @@ theorem Derives.inferFullLit {Δ : Ctx} {f : Form} (h : Derives W Δ f) : InferF
       · exact ih2 hd
       · exact ih7 hb
     | io => trivial
+  case tailEnd _ ih => exact ih
+  case haveFull _ _ _ ih _ => exact ih
+  case tailHave h1 _ _ _ _ _ _ _ _ _ ih2 _ ih4 _ _ _ ih9 =>
+    intro ht
+    rcases hasLit_let h1 ht with ht' | hv | hb
+    · exact ih2 ht'
+    · exact ih4 hv
+    · exact ih9 hb
+  case tailLet h1 _ _ _ _ _ _ _ _ ih2 _ ih4 _ _ _ _ ih9 =>
+    intro ht
+    rcases hasLit_let h1 ht with ht' | hv | hb
+    · exact ih2 ht'
+    · exact ih4 hv
+    · exact ih9 hb
   case letFull h1 _ _ _ _ _ _ _ _ ih2 _ ih4 _ _ _ _ ih9 =>
     intro ht
     rcases hasLit_let h1 ht with ht' | hv | hb

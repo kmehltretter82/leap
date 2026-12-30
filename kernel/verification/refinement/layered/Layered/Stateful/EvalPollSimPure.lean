@@ -962,6 +962,7 @@ derive_tok_ok Kernel.nbe.Engine.nat_predecessor
 derive_tok_ok Kernel.nbe.Engine.native_count
 derive_tok_ok Kernel.nbe.Engine.oversized_nat
 derive_tok_ok Kernel.nbe.Engine.neutral_proj
+derive_tok_ok Kernel.nbe.Engine.head_value
 derive_tok_ok Kernel.nbe.Engine.projection_error
 derive_tok_ok Kernel.nbe.Engine.collect_values_pushed
 derive_tok_ok Kernel.nbe.Engine.prune_pushed

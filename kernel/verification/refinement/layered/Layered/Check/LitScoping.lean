@@ -58,7 +58,7 @@ theorem RawLit.litTerm {en : nbe.Engine} {e : U32} {F : Nat → Prop} (hR : RawS
       rcases hi with hi | hi
       · obtain ⟨u, hu, h⟩ := ihf i hi; exact ⟨u, hu, .inl h⟩
       · obtain ⟨u, hu, h⟩ := iha i hi; exact ⟨u, hu, .inr h⟩
-    | letE t v b iht ihv ihb =>
+    | letE t v b _ iht ihv ihb =>
       rcases hi with hi | hi | hi
       · obtain ⟨u, hu, h⟩ := iht i hi; exact ⟨u, hu, .inl h⟩
       · obtain ⟨u, hu, h⟩ := ihv i hi; exact ⟨u, hu, .inr (.inl h)⟩

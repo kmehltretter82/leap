@@ -576,6 +576,30 @@ axiom core.fmt.Formatter.debug_tuple_field3_finish
     _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) →
     Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
 
+/-- [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field4_finish]:
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2663:4-2670:15
+    Name pattern: [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field4_finish]
+    Visibility: public -/
+@[rust_fun "core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field4_finish"]
+axiom core.fmt.Formatter.debug_tuple_field4_finish
+  :
+  core.fmt.Formatter → Str → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun
+    _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn
+    (fun _dyn => core.fmt.Debug _dyn) → Result ((core.result.Result Unit
+    core.fmt.Error) × core.fmt.Formatter)
+
+/-- [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field5_finish]:
+    Source: '/rustc/library/core/src/fmt/mod.rs', lines 2684:4-2692:15
+    Name pattern: [core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field5_finish]
+    Visibility: public -/
+@[rust_fun "core::fmt::{core::fmt::Formatter<'a>}::debug_tuple_field5_finish"]
+axiom core.fmt.Formatter.debug_tuple_field5_finish
+  :
+  core.fmt.Formatter → Str → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun
+    _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) → Dyn
+    (fun _dyn => core.fmt.Debug _dyn) → Dyn (fun _dyn => core.fmt.Debug _dyn) →
+    Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+
 /-- [core::fmt::{impl core::fmt::Display for &'_0 T}::fmt]:
     Source: '/rustc/library/core/src/fmt/mod.rs', lines 2872:12-2872:58; this code is generated from a macro invocation at: '/rustc/library/core/src/fmt/mod.rs', lines 2882:0-2882:83
     Name pattern: [core::fmt::{core::fmt::Display<&'0 @T>}::fmt]
@@ -5879,7 +5903,7 @@ axiom parse.artifact.io.section_hash
   : Slice Std.U8 → Result (Array Std.U8 32#usize)
 
 /-- [leap_kernel::parse::catch_worker]:
-    Source: 'src/parse.rs', lines 3635:0-3637:1 -/
+    Source: 'src/parse.rs', lines 3638:0-3640:1 -/
 axiom parse.catch_worker
   {S : Type _} {O : Type _} {R : Type _} {F : Type _}
   (coreopsfunctionFnOnceFPairSMut0ORInst : core.ops.function.FnOnce F (S × O)

@@ -4,31 +4,33 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L004_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_2
 public import LeapRefinement.Host.Twin.Same.L000_3
+public import LeapRefinement.Host.Twin.Same.L000_4
 public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L001_1
 public import LeapRefinement.Host.Twin.Same.L002_0
+public import LeapRefinement.Host.Twin.Same.L002_1
 public import LeapRefinement.Host.Twin.Same.L002_2
 public import LeapRefinement.Host.Twin.Same.L002_6
 public import LeapRefinement.Host.Twin.Same.L003_0
-public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L003_1
+public import LeapRefinement.Host.Twin.Same.L003_7
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.check.Checker.free
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.declaration.identical.Fingerprints.level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.env.Environment.name_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.env.Environment.replace_prefix
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.error.Importer.expr_loop0_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.Gadgets.find.closure.Insts.CoreOpsFunctionFnPairShared3StrBoolOptionU32.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.LevelCopy.mk_imax
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.Nested.check_container_levels_loop0_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.Nested.group_order_loop0_loop1_loop2
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.Nested.recursor_names_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.Nested.zero_rank_ordinary_family_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.check_block_closed_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.params_within.closure.Insts.CoreOpsFunctionFnOnceTupleShared2SliceU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.inductive.reserved_recursor_names_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.nbe.Engine.check_constant
+derive_same_for LeapRefinement.Host.Twin.Bodies.L004_0 Kernel.nbe.Engine.check_telescope_inner_loop0_loop0
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L004_0

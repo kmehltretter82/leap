@@ -303,11 +303,12 @@ private theorem quote_binder_node_post
     (transferWF_of_stores post.wf rfl rfl rfl) post.mode legal run
   exact ⟨step.wf, step.mode, post.backing.trans step.backing, laws.trans post.kept step.kept⟩
 
+set_option hygiene false in
 local macro "quote_binder_return " laws:ident r₂:ident run:ident en₃:ident d':ident
-    wholePost:ident legal₂:ident : tactic =>
+    wholePost:ident : tactic =>
   `(tactic| (
-      cases $r₂:ident with
-      | Err _ =>
+      cases $r₂:ident
+      case Err =>
         obtain ⟨⟨_, _⟩, fail, finish⟩ := bind_eq_ok (MBody.evalWith_lift_ok $run:ident).1
         obtain ⟨_, engineEq⟩ := Prod.mk.inj (Result.ok_injective finish)
         rw [← engineEq]
@@ -316,24 +317,32 @@ local macro "quote_binder_return " laws:ident r₂:ident run:ident en₃:ident d
         exact ⟨failPost.wf, failPost.mode,
           ($wholePost:ident).backing.trans failPost.backing,
           ($laws:ident).trans ($wholePost:ident).kept failPost.kept⟩
-      | Ok body =>
+      case' Ok body =>
         obtain ⟨_, _, run⟩ := bind_lift_ok $run:ident
         obtain ⟨_, _, run⟩ := bind_lift_ok run
         obtain ⟨isLam, _, run⟩ := bind_lift_ok run
-        by_cases isLamTrue : isLam = true
-        · replace run := (evalWith_dite_pos isLamTrue).symm.trans run
-          obtain ⟨⟨_, _⟩, _, node, run⟩ := bind_body_ok run
-          obtain ⟨_, engineEq⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok run).1)
-          rw [← engineEq]
-          clear * - $laws:ident $wholePost:ident $legal₂:ident node
-          exact quote_binder_node_post $laws:ident $wholePost:ident $legal₂:ident node
-        · replace run := (evalWith_dite_neg isLamTrue).symm.trans run
-          obtain ⟨⟨_, _⟩, _, node, run⟩ := bind_body_ok run
-          obtain ⟨_, engineEq⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok run).1)
-          rw [← engineEq]
-          clear * - $laws:ident $wholePost:ident $legal₂:ident node
-          exact quote_binder_node_post $laws:ident $wholePost:ident $legal₂:ident node))
+        revert isLam run))
 
+set_option hygiene false in
+local macro "quote_binder_branch " run:ident isLam:ident : tactic =>
+  `(tactic| (
+    by_cases isLamTrue : $isLam:ident = true
+    · have branch := (evalWith_dite_pos isLamTrue).symm.trans $run:ident
+      obtain ⟨nd, _, branch⟩ := bind_lift_ok branch
+      obtain ⟨⟨e0, t0⟩, _, node, branch⟩ := bind_body_ok branch
+      obtain ⟨_, engineEq⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok branch).1)
+      rw [← engineEq]
+      exact quote_binder_node_post (en := en₃) (depth := d') (node := nd) (out := (e0, t0))
+        laws wholePost legal₂ node
+    have branch := (evalWith_dite_neg isLamTrue).symm.trans $run:ident
+    obtain ⟨nd, _, branch⟩ := bind_lift_ok branch
+    obtain ⟨⟨e0, t0⟩, _, node, branch⟩ := bind_body_ok branch
+    obtain ⟨_, engineEq⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok branch).1)
+    rw [← engineEq]
+    clear * - laws wholePost legal₂ node
+    revert node))
+
+set_option hygiene false in
 local macro "quote_binder_step " keeps:ident laws:ident ih:ident legal:ident wf:ident mode:ident
     hints:ident v:ident en:ident run:ident : tactic =>
   `(tactic| (
@@ -341,23 +350,23 @@ local macro "quote_binder_step " keeps:ident laws:ident ih:ident legal:ident wf:
       obtain ⟨_, pre⟩ := body_prefix _ _ domain
       have legal₀ := allReplies_suffix (pre ▸ $legal:ident)
       have evalDomain := l014_lam_domain_term_frame_run $laws:ident $wf:ident $mode:ident $legal:ident domain
-      cases r with
-      | Err _ =>
+      cases r
+      case Err =>
         obtain ⟨_, engineEq⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok run).1)
         rw [← engineEq]
         exact evalDomain
-      | Ok dom =>
+      case' Ok dom =>
         obtain ⟨⟨r₁, en₁⟩, mid₁, call, run⟩ := bind_call_ok run
         obtain ⟨⟨_, pre₁⟩, readDomain⟩ := $ih:ident (0 : Fin 4) (en₀, dom) mid (r₁, en₁) mid₁ call
         have domainPost := evalDomain.trans $laws:ident
           (readDomain legal₀ evalDomain.wf evalDomain.mode (evalDomain.backing.hintBasesUnpacked $hints:ident))
         have legal₁ := allReplies_suffix (pre₁ ▸ legal₀)
-        cases r₁ with
-        | Err _ =>
+        cases r₁
+        case Err =>
           obtain ⟨_, engineEq⟩ := Prod.mk.inj (Result.ok_injective (MBody.evalWith_lift_ok run).1)
           rw [← engineEq]
           exact domainPost
-        | Ok domExpr =>
+        case' Ok domExpr =>
           obtain ⟨⟨arg, en₂⟩, fresh, run⟩ := bind_lift_ok run
           have freshPost := domainPost.trans $laws:ident (fresh_run_post $laws:ident domainPost.wf domainPost.mode fresh)
           obtain ⟨d, _, run⟩ := bind_lift_ok run
@@ -373,7 +382,8 @@ local macro "quote_binder_step " keeps:ident laws:ident ih:ident legal:ident wf:
               freshPost.backing.trans bodyPost.backing, ($laws:ident).trans freshPost.kept bodyPost.kept⟩
           have legal₂ := allReplies_suffix (pre₂ ▸ legal₁)
           obtain ⟨d', _, run⟩ := bind_lift_ok run
-          quote_binder_return $laws:ident r₂ run en₃ d' wholePost legal₂))
+          clear * - $laws:ident wholePost legal₂ run
+          revert r₂ en₃ d' wholePost legal₂ run))
 
 start_proof quote_step (own : Option InputId) {keeps : term.Terms → term.Terms → Prop}
     (laws : CheckerTermFrame keeps) :
@@ -631,10 +641,40 @@ resume_proof quote_step := by
   quote_binder_step keeps laws ih legal wf mode hints v en run
 
 resume_proof quote_step := by
+  quote_binder_return laws r₂ run en₃ d' wholePost
+
+resume_proof quote_step := by
+  quote_binder_branch run isLam
+
+resume_proof quote_step := by
+  exact quote_binder_node_post (en := en₃) (depth := d') (node := nd) (out := (e0, t0))
+    laws wholePost legal₂ node
+
+resume_proof quote_step := by
   quote_binder_step keeps laws ih legal wf mode hints v en run
 
-finish_proof quote_step := by
+resume_proof quote_step := by
+  quote_binder_return laws r₂ run en₃ d' wholePost
+
+resume_proof quote_step := by
+  quote_binder_branch run isLam
+
+resume_proof quote_step := by
+  exact quote_binder_node_post (en := en₃) (depth := d') (node := nd) (out := (e0, t0))
+    laws wholePost legal₂ node
+
+resume_proof quote_step := by
   quote_binder_step keeps laws ih legal wf mode hints v en run
+
+resume_proof quote_step := by
+  quote_binder_return laws r₂ run en₃ d' wholePost
+
+resume_proof quote_step := by
+  quote_binder_branch run isLam
+
+finish_proof quote_step := by
+  exact quote_binder_node_post (en := en₃) (depth := d') (node := nd) (out := (e0, t0))
+    laws wholePost legal₂ node
 
 /-- Readback in recorded mode preserves each relation closed under checker
 term writes across both returning verdicts. -/
@@ -1406,7 +1446,7 @@ private theorem infer_term_run_post
   have post := l014_infer_term_frame_run laws wf mode legal step
   exact post.trans laws (verdict_run_post laws post.wf post.mode (post.backing.hintBasesUnpacked hints)
     (allReplies_suffix (pre ▸ legal)) _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en₁ inferred) run)
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en₁ inferred) run)
 
 private theorem level_of_sort_run_post
     {keeps : term.Terms → term.Terms → Prop} (laws : CheckerTermFrame keeps)
@@ -1424,7 +1464,7 @@ private theorem level_of_sort_run_post
   have post := l014_sort_level_term_frame_run laws wf mode legal step
   exact post.trans laws (verdict_run_post laws post.wf post.mode (post.backing.hintBasesUnpacked hints)
     (allReplies_suffix (pre ▸ legal)) _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body en₁ inferred) run)
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en₁ inferred) run)
 
 /-- Inference and diagnostic readback in recorded mode preserve each relation
 closed under checker term writes, including on cancellation. -/

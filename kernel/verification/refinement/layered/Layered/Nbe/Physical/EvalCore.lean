@@ -105,6 +105,17 @@ private theorem extra_pair {vw : nbe.View} {b : U32} {x y x' y' : U32} {a : Std.
   rw [hy] at hy'
   exact ⟨(Option.some.inj hx').symm, (Option.some.inj hy').symm⟩
 
+/-- A binder keeps its domain beside the name and its body in the packed row. -/
+theorem binder_children {vw : nbe.View} {p : scope_backend.PackedNode} {dom nm d b : U32}
+    (row : ∀ arr, nbe.View.impl.extra vw p.b = ok arr → arr.val[0]? = some dom ∧ arr.val[1]? = some nm)
+    (read : nbe.View.binder vw p = ok (d, b)) : d = dom ∧ b = p.a := by
+  simp only [nbe.View.binder, scope_backend.PackedNode.extra_index, bind_ok] at read
+  obtain ⟨arr, ha, read⟩ := bind_eq_ok read
+  obtain ⟨v, hv, read⟩ := bind_eq_ok read
+  simp only [scope_backend.PackedNode.binder_body, bind_ok] at read
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective read)
+  exact ⟨Option.some.inj ((array_index_getElem? hv).symm.trans (row arr ha).1), rfl⟩
+
 theorem scoped_eval_closure_step {W : World} {fs : Proof.Core.Functions}
     (hc : CoreContract W fs) :
     EvalClosurePackedSpec W
@@ -257,29 +268,41 @@ theorem eval_compound_step {W : World} {fs : Proof.Core.Functions}
     simp only [scope_backend.PackedNode.binary, bind_ok, Aeneas.Std.uncurry_apply_pair] at h
     exact hc.eval_app hinv hrep hbel hallow (by rw [← hA hk]; exact hndW) h
   case Lam =>
-    simp only [scope_backend.PackedNode.binary, bind_ok, Aeneas.Std.uncurry_apply_pair] at h
-    have hndW' : W.node e = some (.Lam p.a p.b) := by rw [← hL hk]; exact hndW
+    obtain ⟨dom, nm, heq, row⟩ := hL hk
+    have hndW' : W.node e = some (.Lam dom p.a nm (Leap.EndStatement.packedBinderInfo p)) := heq ▸ hndW
+    obtain ⟨vw1, hvw1, h⟩ := bind_eq_ok h
+    rw [hvw] at hvw1
+    cases Result.ok_injective hvw1
+    obtain ⟨⟨d0, b0⟩, hbin, h⟩ := bind_eq_ok h
+    obtain ⟨hd, hb⟩ := binder_children row hbin
+    subst d0 b0
     obtain ⟨⟨v1, self1⟩, hpush, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨G1, hp1, hr1, hGv1⟩ := Inv.of_push_lam hinv hrep hallow hndW' hpush
     have hevOrig1 : evalOrigin W Δ G1.handles env1 e = evalOrigin W Δ G.handles env1 e := by
       unfold evalOrigin; rw [hp1.ghost.envOrigin hrep]
-    exact ⟨G1, hp1, .lam p.a σ p.b, hr1, fun _ hσB => .lam hσB,
+    exact ⟨G1, hp1, .lam dom σ p.a, hr1, fun _ hσB => .lam hσB,
       by rw [hGv1, hevOrig1]; exact LocalOrigin.Refines.refl _,
       fun _ _ _ => .lam hndW' ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)⟩
   case Pi =>
-    simp only [scope_backend.PackedNode.binary, bind_ok, Aeneas.Std.uncurry_apply_pair] at h
-    have hndW' : W.node e = some (.Pi p.a p.b) := by rw [← hP hk]; exact hndW
+    obtain ⟨dom, nm, heq, row⟩ := hP hk
+    have hndW' : W.node e = some (.Pi dom p.a nm (Leap.EndStatement.packedBinderInfo p)) := heq ▸ hndW
+    obtain ⟨vw1, hvw1, h⟩ := bind_eq_ok h
+    rw [hvw] at hvw1
+    cases Result.ok_injective hvw1
+    obtain ⟨⟨d0, b0⟩, hbin, h⟩ := bind_eq_ok h
+    obtain ⟨hd, hb⟩ := binder_children row hbin
+    subst d0 b0
     obtain ⟨⟨v1, self1⟩, hpush, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨G1, hp1, hr1, hGv1⟩ := Inv.of_push_pi hinv hrep hallow hndW' hpush
     have hevOrig1 : evalOrigin W Δ G1.handles env1 e = evalOrigin W Δ G.handles env1 e := by
       unfold evalOrigin; rw [hp1.ghost.envOrigin hrep]
-    exact ⟨G1, hp1, .pi p.a σ p.b, hr1, fun _ hσB => .pi hσB,
+    exact ⟨G1, hp1, .pi dom σ p.a, hr1, fun _ hσB => .pi hσB,
       by rw [hGv1, hevOrig1]; exact LocalOrigin.Refines.refl _,
       fun _ _ _ => .pi hndW' ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)⟩
   case Let =>
-    obtain ⟨v0, b0, hndEq, hext⟩ := hLet hk
+    obtain ⟨v0, b0, nm, hndEq, hext, -⟩ := hLet hk
     obtain ⟨vw1, hvw1, h⟩ := bind_eq_ok h
     rw [hvw] at hvw1
     cases Result.ok_injective hvw1
@@ -338,6 +361,22 @@ theorem eval_compound_step {W : World} {fs : Proof.Core.Functions}
 
 open Leap.Host Leap.Host.PureRun Leap.Host.Occurrence Leap.Statement Leap.EndStatement
 
+/-- The extra-arena access is the only external read made by the binder accessor. -/
+theorem binder_read_src {vw : nbe.View} {p : scope_backend.PackedNode} {out : U32 × U32}
+    {q rest : Cursor pureSignature}
+    (extra : ∀ {a mid}, (Twin.Body.Kernel.nbe.View.impl.extra vw p.b).eval
+        (Twin.Body.Kernel.nbe.View.impl.extra vw p.b).entry q = ok (a, mid) →
+        nbe.View.impl.extra vw p.b = ok a)
+    (h : (Twin.Body.Kernel.nbe.View.binder vw p).eval
+        (Twin.Body.Kernel.nbe.View.binder vw p).entry q = ok (out, rest)) :
+    nbe.View.binder vw p = ok out := by
+  rw [Twin.Body.Kernel.nbe.View.binder.eq_body] at h
+  obtain ⟨idx, hi, h⟩ := body_bind_lift_ok h
+  cases Result.ok_injective hi
+  obtain ⟨a, mid, ha, h⟩ := body_bind_ok h
+  simp only [nbe.View.binder, scope_backend.PackedNode.extra_index, bind_ok, extra ha]
+  exact (body_lift_ok h).1
+
 /-- The twin's pure member of `nbe.Engine.eval_compound`. -/
 noncomputable abbrev evalCompoundMember :=
   Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_compound.member
@@ -392,43 +431,49 @@ theorem eval_compound_stepP {W : World} {c : PureClosures} {own : Option InputId
   | Lam =>
     dsimp only at h
     have hk' : p.kind = .Lam := hkEq rfl
+    obtain ⟨dom, nm, heq, row⟩ := hL hk'
+    have hndW' : W.node e = some (.Lam dom p.a nm (Leap.EndStatement.packedBinderInfo p)) := heq ▸ hndW
+    obtain ⟨vw1, hvw1, h⟩ := bind_lift_ok h
+    rw [hvw] at hvw1
+    cases Result.ok_injective hvw1
+    obtain ⟨⟨d0, b0⟩, mid, hbin, h⟩ := bind_body_ok h
+    have read := binder_read_src (fun ha => hExtra hinv hvw ha hleg) hbin
+    obtain ⟨hd, hb⟩ := binder_children row read
+    subst d0 b0
     obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
-    have hndW' : W.node e = some (.Lam p.a p.b) := by rw [← hL hk']; exact hndW
-    obtain ⟨⟨d0, b0⟩, hbin, h⟩ := bind_eq_ok h
-    have hbin' : (p.a, p.b) = (d0, b0) := by
-      unfold scope_backend.PackedNode.binary at hbin
-      exact Result.ok_injective hbin
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj hbin'
     obtain ⟨⟨v1, self1⟩, hpush, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨G1, hp1, hr1, hGv1⟩ := Inv.of_push_lam hinv hrep hallow hndW' hpush
     have hevOrig1 : evalOrigin W Δ G1.handles env1 e = evalOrigin W Δ G.handles env1 e := by
       unfold evalOrigin; rw [hp1.ghost.envOrigin hrep]
-    exact ⟨G1, hp1, .lam p.a σ p.b, hr1, fun _ hσB => .lam hσB,
+    exact ⟨G1, hp1, .lam dom σ p.a, hr1, fun _ hσB => .lam hσB,
       by rw [hGv1, hevOrig1]; exact LocalOrigin.Refines.refl _,
       fun _ _ _ => .lam hndW' ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)⟩
   | Pi =>
     dsimp only at h
     have hk' : p.kind = .Pi := hkEq rfl
+    obtain ⟨dom, nm, heq, row⟩ := hP hk'
+    have hndW' : W.node e = some (.Pi dom p.a nm (Leap.EndStatement.packedBinderInfo p)) := heq ▸ hndW
+    obtain ⟨vw1, hvw1, h⟩ := bind_lift_ok h
+    rw [hvw] at hvw1
+    cases Result.ok_injective hvw1
+    obtain ⟨⟨d0, b0⟩, mid, hbin, h⟩ := bind_body_ok h
+    have read := binder_read_src (fun ha => hExtra hinv hvw ha hleg) hbin
+    obtain ⟨hd, hb⟩ := binder_children row read
+    subst d0 b0
     obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
-    have hndW' : W.node e = some (.Pi p.a p.b) := by rw [← hP hk']; exact hndW
-    obtain ⟨⟨d0, b0⟩, hbin, h⟩ := bind_eq_ok h
-    have hbin' : (p.a, p.b) = (d0, b0) := by
-      unfold scope_backend.PackedNode.binary at hbin
-      exact Result.ok_injective hbin
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj hbin'
     obtain ⟨⟨v1, self1⟩, hpush, h⟩ := bind_eq_ok h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     obtain ⟨G1, hp1, hr1, hGv1⟩ := Inv.of_push_pi hinv hrep hallow hndW' hpush
     have hevOrig1 : evalOrigin W Δ G1.handles env1 e = evalOrigin W Δ G.handles env1 e := by
       unfold evalOrigin; rw [hp1.ghost.envOrigin hrep]
-    exact ⟨G1, hp1, .pi p.a σ p.b, hr1, fun _ hσB => .pi hσB,
+    exact ⟨G1, hp1, .pi dom σ p.a, hr1, fun _ hσB => .pi hσB,
       by rw [hGv1, hevOrig1]; exact LocalOrigin.Refines.refl _,
       fun _ _ _ => .pi hndW' ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)⟩
   | Let =>
     dsimp only at h
     have hk' : p.kind = .Let := hkEq rfl
-    obtain ⟨v0, b0, hndEq, hext⟩ := hLet hk'
+    obtain ⟨v0, b0, nm, hndEq, hext, -⟩ := hLet hk'
     obtain ⟨vw1, hvw1, h⟩ := bind_lift_ok h
     rw [hvw] at hvw1
     cases Result.ok_injective hvw1
@@ -517,7 +562,7 @@ theorem eval_let_loop_step {W : World} {fs : Proof.Core.Functions}
     (hc : CoreContract W fs) :
     EvalLetLoopSpec W (Proof.Core.eval_let_loop (Proof.Core.body fs)) := by
   rw [Proof.Core.eval_let_loop.eq_body]
-  intro G Δ en en' env1 e t val body σ r hinv hrep hbel hallow hndW h
+  intro G Δ en en' env1 e t val body nm nd σ r hinv hrep hbel hallow hndW h
   core_opaque dsimp only [Proof.Core.eval_let_loop.body] at h
   obtain ⟨⟨r1, self1⟩, hev1, h⟩ := bind_eq_ok h
   obtain ⟨G1, hp1, hev1Out⟩ := hc.eval hinv hrep hbel hallow hev1
@@ -546,7 +591,7 @@ theorem eval_let_loop_step {W : World} {fs : Proof.Core.Functions}
     · rename_i hbt
       subst hbt
       have hkd : pb.kind = .Let := packedKind_let_true hbk
-      obtain ⟨nv0, nb0, hndEq, hext⟩ := hLetB hkd
+      obtain ⟨nv0, nb0, nmB, hndEq, hext, -⟩ := hLetB hkd
       obtain ⟨vw1, hvw1, h⟩ := bind_eq_ok h
       rw [hvw] at hvw1
       cases Result.ok_injective hvw1
@@ -555,7 +600,7 @@ theorem eval_let_loop_step {W : World} {fs : Proof.Core.Functions}
       obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
       obtain ⟨nb, hnb, h⟩ := bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := extra_pair hext ha hnv hnb
-      have hndBW' : W.node body = some (.Let pb.a nv nb) := by rw [← hndEq]; exact hndBW
+      have hndBW' : W.node body = some (.Let pb.a nv nb nmB (Leap.EndStatement.packedBinderInfo pb != 0#u8)) := by rw [← hndEq]; exact hndBW
       obtain ⟨⟨env2, self2⟩, hextd, h⟩ := bind_eq_ok h
       obtain ⟨G2, hp2, hrep2, huEnv2⟩ :=
         Inv.of_extend hp1.inv (hrep.mono hp1.ext) hvR (henvOrig1.symm ▸ hallow) hvalAllow hextd
@@ -658,7 +703,7 @@ theorem eval_let_loop_stepP {W : World} {cl : PureClosures} {own : Option InputI
     ∀ q, AllReplies (LegalReply cl own) q →
       EvalLetLoopSpec W (fun val en env1 body =>
         atCursor (fun x => (evalLetLoopMember x).evalWith cc (evalLetLoopMember x).entry) q (val, en, env1, body)) := by
-  intro q hleg G Δ en en' env1 e t val body σ r hinv hrep hbel hallow hndW h0
+  intro q hleg G Δ en en' env1 e t val body nm nd σ r hinv hrep hbel hallow hndW h0
   obtain ⟨rest, h⟩ := of_atCursor h0
   dsimp only [evalLetLoopMember] at h
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_let_loop.member.eq_body] at h
@@ -701,7 +746,7 @@ theorem eval_let_loop_stepP {W : World} {cl : PureClosures} {own : Option InputI
     · subst hbt
       replace h := (evalWith_dite_pos (p := ((true : Bool) = true)) rfl).symm.trans h
       have hkd : pb.kind = .Let := packedKind_let_true hbk
-      obtain ⟨nv0, nb0, hndEq, hext⟩ := hLetB hkd
+      obtain ⟨nv0, nb0, nmB, hndEq, hext, -⟩ := hLetB hkd
       obtain ⟨vw1, hvw1, h⟩ := bind_lift_ok h
       rw [hvw] at hvw1
       cases Result.ok_injective hvw1
@@ -716,7 +761,7 @@ theorem eval_let_loop_stepP {W : World} {cl : PureClosures} {own : Option InputI
         obtain ⟨u, rfl⟩ := body_prefix _ _ hextT; exact allReplies_suffix hq3
       obtain ⟨nv, hnv, h⟩ := bind_lift_ok h
       obtain ⟨nb, hnb, h⟩ := bind_lift_ok h
-      have hndBW' : W.node body = some (.Let pb.a nv0 nb0) := by rw [← hndEq]; exact hndBW
+      have hndBW' : W.node body = some (.Let pb.a nv0 nb0 nmB (Leap.EndStatement.packedBinderInfo pb != 0#u8)) := by rw [← hndEq]; exact hndBW
       obtain ⟨valEq, bodyEq⟩ := extra_pair hext hextr hnv hnb
       subst valEq; subst bodyEq
       obtain ⟨⟨env2, self2⟩, hextdT, h⟩ := bind_lift_ok h
@@ -794,7 +839,7 @@ theorem eval_let_step {W : World} {fs : Proof.Core.Functions}
     (hc : CoreContract W fs) :
     EvalLetSpec W (Proof.Core.eval_let (Proof.Core.body fs)) := by
   rw [Proof.Core.eval_let.eq_body]
-  intro G Δ en en' env1 e t val body σ r hinv hrep hbel hallow hndW h
+  intro G Δ en en' env1 e t val body nm nd σ r hinv hrep hbel hallow hndW h
   core_opaque dsimp only [Proof.Core.eval_let.body] at h
   exact hc.eval_let_loop hinv hrep hbel hallow hndW h
 
@@ -1018,7 +1063,7 @@ theorem eval_let_stepP {W : World} {cl : PureClosures} {own : Option InputId}
     ∀ q, AllReplies (LegalReply cl own) q →
       EvalLetSpec W (fun en env1 val body =>
         atCursor (fun x => (evalLetMember x).evalWith cc (evalLetMember x).entry) q (en, env1, val, body)) := by
-  intro q hleg G Δ en en' env1 e t val body σ r hinv hrep hbel hallow hndW h0
+  intro q hleg G Δ en en' env1 e t val body nm nd σ r hinv hrep hbel hallow hndW h0
   obtain ⟨rest, h⟩ := of_atCursor h0
   dsimp only [evalLetMember] at h
   rw [Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_let.member.eq_body] at h

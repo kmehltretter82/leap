@@ -41,13 +41,6 @@ inductive QueryAnswer where
   | flag (eq : Bool)
   deriving DecidableEq, Repr
 
-/-- Peel the first `n` leading `.lam`/`.letE` binders of a tree. -/
-def peelBinders : Nat → Term → Option (List (Term ⊕ (Term × Term)) × Term)
-  | 0, e => some (List.nil, e)
-  | n + 1, .lam d b => (peelBinders n b).map fun (bs, body) => (.inl d :: bs, body)
-  | n + 1, .letE ty v b => (peelBinders n b).map fun (bs, body) => (.inr (ty, v) :: bs, body)
-  | _ + 1, _ => none
-
 /-- Peel the first `n` leading `.pi` binders of a tree. -/
 def peelPis : Nat → Term → Option (List Term × Term)
   | 0, e => some (List.nil, e)

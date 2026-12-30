@@ -38,12 +38,12 @@ theorem piBodyAt_nodesV_iff {e : Std.U32} {k : Nat} {b : Std.U32} :
     | zero hX =>
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
       cases Y <;> simp [nodeV] at hv
-      obtain ⟨rfl, rfl⟩ := hv
+      obtain ⟨rfl, rfl, -⟩ := hv
       exact .zero hY
     | succ hX _ ih =>
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
       cases Y <;> simp [nodeV] at hv
-      obtain ⟨rfl, rfl⟩ := hv
+      obtain ⟨rfl, rfl, -⟩ := hv
       exact .succ hY ih
   · intro h
     induction h with
@@ -92,17 +92,17 @@ theorem nodesAvoids_nodesV_iff {e : Std.U32} {i : Nat} :
     | lam hX _ _ ihd ihb =>
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
       cases Y <;> simp [nodeV] at hv
-      obtain ⟨rfl, rfl⟩ := hv
+      obtain ⟨rfl, rfl, -⟩ := hv
       exact .lam hY ihd ihb
     | pi hX _ _ ihd ihb =>
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
       cases Y <;> simp [nodeV] at hv
-      obtain ⟨rfl, rfl⟩ := hv
+      obtain ⟨rfl, rfl, -⟩ := hv
       exact .pi hY ihd ihb
     | letE hX _ _ _ iht ihv ihb =>
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX
       cases Y <;> simp [nodeV] at hv
-      obtain ⟨rfl, rfl, rfl⟩ := hv
+      obtain ⟨rfl, rfl, rfl, -⟩ := hv
       exact .letE hY iht ihv ihb
     | proj hX _ ih =>
       obtain ⟨Y, hY, hv⟩ := nodesV_inv hX

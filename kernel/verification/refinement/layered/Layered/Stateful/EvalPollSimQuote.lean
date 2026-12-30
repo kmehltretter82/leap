@@ -12,7 +12,7 @@ import LeapRefinement.Host.Twin.Bodies.L020_1
 import LeapRefinement.Host.Twin.Bodies.L021_0
 import LeapRefinement.Host.Twin.Bodies.L022_0
 import LeapRefinement.Host.Twin.Bodies.L023_1
-import LeapRefinement.Host.Twin.Bodies.L023_2
+import LeapRefinement.Host.Twin.Bodies.L025_0
 
 
 /-! False-poll simulation and recorded-mode preservation for `nbe.Engine.export_level`,
@@ -2232,6 +2232,8 @@ private theorem quote_value_unused_case (own : Option InputId) (tok₀ : limits.
 
 set_option hygiene false in
 local macro "quote_value_binder_node" : tactic => `(tactic| (
+  obtain ⟨_, make, run⟩ := bind_lift_ok run
+  rw [make, bind_ok]
   obtain ⟨⟨i2, t'⟩, checkedCursor, nRun, run⟩ := bind_body_ok run
   obtain ⟨nSrc, ht', hu', hpre'⟩ := term_node_flat_src (rest := checkedCursor) (TermsFlatWF.of_evalTransferWF hwf3) hleg2 nRun
   erw [nSrc, bind_ok]
@@ -3561,7 +3563,7 @@ theorem engine_eval_term_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3585,7 +3587,7 @@ theorem engine_infer_term_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3609,7 +3611,7 @@ theorem engine_weak_head_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3633,7 +3635,7 @@ theorem engine_types_agree_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3657,7 +3659,7 @@ theorem engine_level_of_sort_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 
@@ -3681,7 +3683,7 @@ theorem engine_read_back_false_poll_sim
   simp only [Aeneas.Std.uncurry_apply_pair]
   obtain ⟨vSrc, hwf2, hfr2, hrec2⟩ := verdict_body_false_poll_sim tok₀ hwf1
     (allReplies_suffix (pre1 ▸ hleg)) hsp.2 _
-    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body en1 r1) run
+    (Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body en1 r1) run
   exact ⟨vSrc, hwf2, hfr1.trans hfr2,
     fun hrm => hrec2 (HasRecMode.toRecordedModeOK (hrec1 true (HasRecMode.ofRecordedModeOK hrm)))⟩
 

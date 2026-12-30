@@ -4,20 +4,38 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L028_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L006_4
-public import LeapRefinement.Host.Twin.Same.L008_2
-public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L012_0
+public import LeapRefinement.Host.Twin.Same.L013_0
 public import LeapRefinement.Host.Twin.Same.L014_0
-public import LeapRefinement.Host.Twin.Same.L021_1
-public import LeapRefinement.Host.Twin.Same.L025_0
-public import LeapRefinement.Host.Twin.Same.L026_1
+public import LeapRefinement.Host.Twin.Same.L015_0
+public import LeapRefinement.Host.Twin.Same.L016_0
+public import LeapRefinement.Host.Twin.Same.L016_1
+public import LeapRefinement.Host.Twin.Same.L017_0
+public import LeapRefinement.Host.Twin.Same.L017_1
+public import LeapRefinement.Host.Twin.Same.L018_0
+public import LeapRefinement.Host.Twin.Same.L018_1
+public import LeapRefinement.Host.Twin.Same.L019_0
+public import LeapRefinement.Host.Twin.Same.L019_1
+public import LeapRefinement.Host.Twin.Same.L020_0
+public import LeapRefinement.Host.Twin.Same.L021_0
+public import LeapRefinement.Host.Twin.Same.L026_0
+public import LeapRefinement.Host.Twin.Same.L027_0
 public import LeapRefinement.Host.Twin.Same.L027_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fuel_recursion
-derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.literals.Verifier.char_schemas
-derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.parse.artifact.decls.BlockReader.read_block_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.dite_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.euclid_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fix_logic_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fix_loop_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fix_measure_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fix_recursion_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fix_step_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fuel_entry_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fuel_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fuel_step_branch_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.fuel_step_schemas
+derive_same_for LeapRefinement.Host.Twin.Bodies.L028_1 Kernel.native.Verifier.mod_branch_schemas
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L028_1

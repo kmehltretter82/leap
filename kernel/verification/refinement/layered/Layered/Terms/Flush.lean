@@ -8,12 +8,12 @@ open Leap.Refinement.Terms
 
 namespace Layered.Terms
 
-theorem inlineFree_le (p : scope_backend.PackedNode) : (inlineFree p).val ≤ 127 := by
+theorem inlineFree_le (p : scope_backend.PackedNode) : (inlineFree p).val ≤ 31 := by
   unfold inlineFree
   rw [free_shift_val]
-  have key : ∀ b : BitVec 8, (b.ushiftRight 1).toNat ≤ 127 := by decide
-  have hv : (UScalar.wrapping_shr_UScalar p.flags 1#u8).val =
-      (p.flags.bv.ushiftRight ((1#u8).bv.toNat % 8)).toNat := by
+  have key : ∀ b : BitVec 8, (b.ushiftRight 3).toNat ≤ 31 := by decide
+  have hv : (UScalar.wrapping_shr_UScalar p.flags 3#u8).val =
+      (p.flags.bv.ushiftRight ((3#u8).bv.toNat % 8)).toNat := by
     rw [UScalar.val, UScalar.wrapping_shr_UScalar_bv_eq]; rfl
   rw [hv]
   exact key _
@@ -25,7 +25,7 @@ theorem inlineFree_sat {p : scope_backend.PackedNode} :
   constructor
   · intro hn
     apply UScalar.eq_of_val_eq
-    have : ¬ (inlineFree p).val < 127 := fun hl => hn ((UScalar.lt_equiv _ _).mpr (by simpa using hl))
+    have : ¬ (inlineFree p).val < 31 := fun hl => hn ((UScalar.lt_equiv _ _).mpr (by simpa using hl))
     simp; omega
   · intro he hl
     rw [he] at hl
@@ -300,7 +300,7 @@ theorem flush_free_tail_spec {L : verified_arena.Arena level_ast.Univ} {s s1 : s
       hwf.extraLe, hwf.natsLe, hwf.strsLe, hwf.byteArraysLe, hwf.levelArgsBound, hwf.wideMasksBound⟩,
     hok.decodes, fun e p raw hc hraw => ?_, hok.levelsIn, fun h0 => (h0 rfl).elim,
     ⟨hsorted', fun i a ha => ?_, fun h0 => (h0 rfl).elim, fun h0 => (h0 rfl).elim,
-      fun h0 => (h0 rfl).elim, hfb.baseLen, fun h0 => (h0 rfl).elim⟩⟩⟩
+      fun h0 => (h0 rfl).elim, hfb.baseLen, fun h0 => (h0 rfl).elim⟩, hok.labels.congr rfl rfl⟩⟩
   · have hm := hok.cells e p raw hc hraw
     refine ⟨hm.freeInline, fun hs => ?_, hm.short, hm.wideBound, hm.mask, hm.poly, hm.unaryB, hm.constEmpty⟩
     obtain ⟨f, hf, hf2, hf3⟩ := hm.freeSat hs

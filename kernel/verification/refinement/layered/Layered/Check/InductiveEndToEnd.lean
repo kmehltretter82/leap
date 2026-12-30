@@ -174,7 +174,7 @@ private theorem univDenotes_singleton_param {levels : Nat → Option level_ast.U
 `fun (α : Sort p) => α` (`GadgetOK` with `binary = false`). -/
 theorem unary_gadget_exprDenotes {L : LogicalWorld} {p value sort body l : U32}
     {hnd : ([p] : List U32).Nodup} {v₀ : Expr L.ζ ([p] : List U32).length 0}
-    (hVal : L.nodes value.val = some (.Lam sort body))
+    {nm info} (hVal : L.nodes value.val = some (.Lam sort body nm info))
     (hSort : L.nodes sort.val = some (.«Sort» l))
     (hLvl : L.srcLevels l.val = some (.Param p))
     (hBody : L.nodes body.val = some (.Bound 0#u32))
@@ -206,10 +206,10 @@ theorem unary_gadget_exprDenotes {L : LogicalWorld} {p value sort body l : U32}
 `fun (α : Sort p) (_ : B) => α` (`GadgetOK` with `binary = true`). -/
 theorem binary_gadget_exprDenotes {L : LogicalWorld} {p value sort body a b l : U32}
     {hnd : ([p] : List U32).Nodup} {v₀ : Expr L.ζ ([p] : List U32).length 0}
-    (hVal : L.nodes value.val = some (.Lam sort body))
+    {nm info} (hVal : L.nodes value.val = some (.Lam sort body nm info))
     (hSort : L.nodes sort.val = some (.«Sort» l))
     (hLvl : L.srcLevels l.val = some (.Param p))
-    (hBody : L.nodes body.val = some (.Lam a b))
+    {nm₂ info₂} (hBody : L.nodes body.val = some (.Lam a b nm₂ info₂))
     (hRet : L.nodes b.val = some (.Bound 1#u32))
     (hDen : ExprDenotes L.E .all L.B L.nodes L.srcLevels ([p] : List U32) hnd .nil (fun _ => none) value v₀) :
     ∃ B : Expr L.ζ ([p] : List U32).length 1,
@@ -246,7 +246,7 @@ theorem binary_gadget_exprDenotes {L : LogicalWorld} {p value sort body a b l : 
 private theorem unary_gadget_inst {L : LogicalWorld} {ps : List U32} {p value sort body l : U32}
     {hnd : ps.Nodup} {v₀ : Expr L.ζ ps.length 0}
     (hps : ps = [p])
-    (hVal : L.nodes value.val = some (.Lam sort body))
+    {nm info} (hVal : L.nodes value.val = some (.Lam sort body nm info))
     (hSort : L.nodes sort.val = some (.«Sort» l))
     (hLvl : L.srcLevels l.val = some (.Param p))
     (hBody : L.nodes body.val = some (.Bound 0#u32))
@@ -265,10 +265,10 @@ private theorem unary_gadget_inst {L : LogicalWorld} {ps : List U32} {p value so
 private theorem binary_gadget_inst {L : LogicalWorld} {ps : List U32} {p value sort body a b l : U32}
     {hnd : ps.Nodup} {v₀ : Expr L.ζ ps.length 0}
     (hps : ps = [p])
-    (hVal : L.nodes value.val = some (.Lam sort body))
+    {nm info} (hVal : L.nodes value.val = some (.Lam sort body nm info))
     (hSort : L.nodes sort.val = some (.«Sort» l))
     (hLvl : L.srcLevels l.val = some (.Param p))
-    (hBody : L.nodes body.val = some (.Lam a b))
+    {nm₂ info₂} (hBody : L.nodes body.val = some (.Lam a b nm₂ info₂))
     (hRet : L.nodes b.val = some (.Bound 1#u32))
     (hDen : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hnd .nil (fun _ => none) value v₀)
     {ℓ : Nat} {ls : List (Level ℓ)} (hlsLen : ls.length = ps.length) :
@@ -298,7 +298,7 @@ theorem gadgetsSound_of_rows {L : LogicalWorld}
   refine ⟨?_, ?_⟩
   · -- Unary gadgets (`outParam`, `semiOutParam`)
     intro n hn occ hres
-    obtain ⟨d, value, hints, sort, body, l, p, hrow, hkind, huns, hpart, hps,
+    obtain ⟨d, value, hints, sort, body, l, p, nm, info, hrow, hkind, huns, hpart, hps,
       hvalC, hsortC, hlvlC, hbodyC, -⟩ := hOK.1 n hn
     have hSafe : (declInfo d).Safe := ⟨huns, hpart⟩
     obtain ⟨rc, hnd', ty₀, u, hco, _, _, _, hdtTy, hdef, _, _, _, _⟩ :=
@@ -335,9 +335,9 @@ theorem gadgetsSound_of_rows {L : LogicalWorld}
     exact unary_gadget_beta L.hE hΓ (TypeEq.conv hTyEq hDelta) happ
   · -- Binary gadgets (`optParam`, `autoParam`)
     intro n hn occ hres
-    obtain ⟨d, value, hints, sort, body, l, p, hrow, hkind, huns, hpart, hps,
+    obtain ⟨d, value, hints, sort, body, l, p, nm, info, hrow, hkind, huns, hpart, hps,
       hvalC, hsortC, hlvlC, -, hbodyC⟩ := hOK.2 n hn
-    obtain ⟨a, b, hlamC, hbndC⟩ := hbodyC rfl
+    obtain ⟨a, b, nm₂, info₂, hlamC, hbndC⟩ := hbodyC rfl
     have hSafe : (declInfo d).Safe := ⟨huns, hpart⟩
     obtain ⟨rc, hnd', ty₀, u, hco, _, _, _, hdtTy, hdef, _, _, _, _⟩ :=
       hDS n d value hints occ hrow hkind huns hpart hres
@@ -522,7 +522,7 @@ private theorem former_domain_schema {scope : CheckScope} {gate : LitGate} {en :
       (gate.byteArray = true ∧ (scopedEngineWorld scope en).ByteArrayTypeSchema) := by
   induction steps with
   | stop => intro k hk; cases hk
-  | @pi e a b x e2 e3 ef xs rb rx cell body arg inst step _ ih =>
+  | @pi e a b x e2 e3 ef _ _ xs rb rx cell body arg inst step _ ih =>
     intro k hk lit
     cases k with
     | zero => exact start (.piDom cell lit)

@@ -3,10 +3,12 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L023_1
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_3
 public import LeapRefinement.Host.Twin.Reads.L016_1
-public import LeapRefinement.Host.Twin.Reads.L019_1
+public import LeapRefinement.Host.Twin.Reads.L019_0
 public import LeapRefinement.Host.Twin.Reads.L020_0
 public import LeapRefinement.Host.Twin.Reads.L020_1
+public import LeapRefinement.Host.Twin.Reads.L021_1
 public import LeapRefinement.Host.Twin.Reads.L022_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
@@ -20,9 +22,9 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.ge
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_8.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_9.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.package_error
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.validate_all_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.native.Verifier.bits_lam
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.check_decl_type
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.check_decl_value
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.eval_term
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.infer_term
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.diagnostic.exception_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.parse.Input.declaration
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.parse.Input.typed_theorem
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L023_1

@@ -1987,7 +1987,7 @@ theorem
                         let s3 ← Result.ok t.scope
                         let nv2 ← scope_backend.Storage.view_node s3 body
                         match nv2 with
-                        | scope_backend.NodeView.Lam _ b1 => Result.ok (Sum.inl b1)
+                        | scope_backend.NodeView.Lam _ b1 _ _ => Result.ok (Sum.inl b1)
                         | _ => Result.ok (Sum.inr none)
                       else Result.ok (Sum.inl body)) = Result.ok s2 := by
                       by_cases hbin : bin = true

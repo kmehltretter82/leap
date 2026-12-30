@@ -43,13 +43,13 @@ inductive CTermConsts (node : U32 → Option expr_ast.Node) : U32 → U32 → Pr
   | const {e c us} : node e = some (.Const c us) → CTermConsts node e c
   | appL {e f a c} : node e = some (.App f a) → CTermConsts node f c → CTermConsts node e c
   | appR {e f a c} : node e = some (.App f a) → CTermConsts node a c → CTermConsts node e c
-  | lamDom {e d b c} : node e = some (.Lam d b) → CTermConsts node d c → CTermConsts node e c
-  | lamBody {e d b c} : node e = some (.Lam d b) → CTermConsts node b c → CTermConsts node e c
-  | piDom {e d b c} : node e = some (.Pi d b) → CTermConsts node d c → CTermConsts node e c
-  | piBody {e d b c} : node e = some (.Pi d b) → CTermConsts node b c → CTermConsts node e c
-  | letTy {e t v b c} : node e = some (.Let t v b) → CTermConsts node t c → CTermConsts node e c
-  | letVal {e t v b c} : node e = some (.Let t v b) → CTermConsts node v c → CTermConsts node e c
-  | letBody {e t v b c} : node e = some (.Let t v b) → CTermConsts node b c → CTermConsts node e c
+  | lamDom {e d b c nm info} : node e = some (.Lam d b nm info) → CTermConsts node d c → CTermConsts node e c
+  | lamBody {e d b c nm info} : node e = some (.Lam d b nm info) → CTermConsts node b c → CTermConsts node e c
+  | piDom {e d b c nm info} : node e = some (.Pi d b nm info) → CTermConsts node d c → CTermConsts node e c
+  | piBody {e d b c nm info} : node e = some (.Pi d b nm info) → CTermConsts node b c → CTermConsts node e c
+  | letTy {e t v b c nm nd} : node e = some (.Let t v b nm nd) → CTermConsts node t c → CTermConsts node e c
+  | letVal {e t v b c nm nd} : node e = some (.Let t v b nm nd) → CTermConsts node v c → CTermConsts node e c
+  | letBody {e t v b c nm nd} : node e = some (.Let t v b nm nd) → CTermConsts node b c → CTermConsts node e c
   | projRecv {e o idx r c} : node e = some (.Proj o idx r) → CTermConsts node r c → CTermConsts node e c
 
 /-- Every constant head reachable in a term is also recorded by `CTermNames`. -/
@@ -77,10 +77,10 @@ inductive NoLet (node : U32 → Option expr_ast.Node) : U32 → Prop where
   | nat {e k} : node e = some (.Nat k) → NoLet node e
   | byteArray {e bs} : node e = some (.ByteArray bs) → NoLet node e
   | str {e s} : node e = some (.Str s) → NoLet node e
-  | app {e f a} : node e = some (.App f a) → (∀ d b, node f ≠ some (.Lam d b)) →
+  | app {e f a} : node e = some (.App f a) → (∀ d b nm info, node f ≠ some (.Lam d b nm info)) →
       NoLet node f → NoLet node a → NoLet node e
-  | lam {e d b} : node e = some (.Lam d b) → NoLet node d → NoLet node b → NoLet node e
-  | pi {e d b} : node e = some (.Pi d b) → NoLet node d → NoLet node b → NoLet node e
+  | lam {e d b nm info} : node e = some (.Lam d b nm info) → NoLet node d → NoLet node b → NoLet node e
+  | pi {e d b nm info} : node e = some (.Pi d b nm info) → NoLet node d → NoLet node b → NoLet node e
   | proj {e o idx r} : node e = some (.Proj o idx r) → NoLet node r → NoLet node e
 
 /-- Constant `c` is allowed in an evaluation position: `SafeAllowed W K c`, and if `c` is the
@@ -689,19 +689,19 @@ private theorem constAllowed_app {W : World} {K : U32 → Prop} {AllowNat AllowS
    ⟨fun c hc => h.1 c (.appR hn hc), fun i hi => h.2.1 i (.appR hn hi), fun hnat => h.2.2.1 (.appR hn hnat), fun {_} hs => h.2.2.2 (.appR hn hs)⟩⟩
 
 private theorem constAllowed_lam {W : World} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} (hn : W.node e = some (.Lam d b)) (h : ConstAllowed W K AllowNat AllowStr AllowBytes F e) :
+    {e d b : U32} {nm : U32} {info : U8} (hn : W.node e = some (.Lam d b nm info)) (h : ConstAllowed W K AllowNat AllowStr AllowBytes F e) :
     ConstAllowed W K AllowNat AllowStr AllowBytes F d ∧ ConstAllowed W K AllowNat AllowStr AllowBytes F b :=
   ⟨⟨fun c hc => h.1 c (.lamDom hn hc), fun i hi => h.2.1 i (.lamDom hn hi), fun hnat => h.2.2.1 (.lamDom hn hnat), fun {_} hs => h.2.2.2 (.lamDom hn hs)⟩,
    ⟨fun c hc => h.1 c (.lamBody hn hc), fun i hi => h.2.1 i (.lamBody hn hi), fun hnat => h.2.2.1 (.lamBody hn hnat), fun {_} hs => h.2.2.2 (.lamBody hn hs)⟩⟩
 
 private theorem constAllowed_pi {W : World} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} (hn : W.node e = some (.Pi d b)) (h : ConstAllowed W K AllowNat AllowStr AllowBytes F e) :
+    {e d b : U32} {nm : U32} {info : U8} (hn : W.node e = some (.Pi d b nm info)) (h : ConstAllowed W K AllowNat AllowStr AllowBytes F e) :
     ConstAllowed W K AllowNat AllowStr AllowBytes F d ∧ ConstAllowed W K AllowNat AllowStr AllowBytes F b :=
   ⟨⟨fun c hc => h.1 c (.piDom hn hc), fun i hi => h.2.1 i (.piDom hn hi), fun hnat => h.2.2.1 (.piDom hn hnat), fun {_} hs => h.2.2.2 (.piDom hn hs)⟩,
    ⟨fun c hc => h.1 c (.piBody hn hc), fun i hi => h.2.1 i (.piBody hn hi), fun hnat => h.2.2.1 (.piBody hn hnat), fun {_} hs => h.2.2.2 (.piBody hn hs)⟩⟩
 
 private theorem constAllowed_let {W : World} {K : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e t v b : U32} (hn : W.node e = some (.Let t v b)) (h : ConstAllowed W K AllowNat AllowStr AllowBytes F e) :
+    {e t v b : U32} {nm : U32} {nd : Bool} (hn : W.node e = some (.Let t v b nm nd)) (h : ConstAllowed W K AllowNat AllowStr AllowBytes F e) :
     ConstAllowed W K AllowNat AllowStr AllowBytes F t ∧ ConstAllowed W K AllowNat AllowStr AllowBytes F v ∧ ConstAllowed W K AllowNat AllowStr AllowBytes F b :=
   ⟨⟨fun c hc => h.1 c (.letTy hn hc), fun i hi => h.2.1 i (.letTy hn hi), fun hnat => h.2.2.1 (.letTy hn hnat), fun {_} hs => h.2.2.2 (.letTy hn hs)⟩,
    ⟨fun c hc => h.1 c (.letVal hn hc), fun i hi => h.2.1 i (.letVal hn hi), fun hnat => h.2.2.1 (.letVal hn hnat), fun {_} hs => h.2.2.2 (.letVal hn hs)⟩,
@@ -745,19 +745,19 @@ private theorem allowed_app {W : World} {K P_proj : U32 → Prop} {AllowNat Allo
    ⟨(constAllowed_app hn h.1).2, fun c hc => h.2 c (.appR hn hc)⟩⟩
 
 private theorem allowed_lam {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} (hn : W.node e = some (.Lam d b)) (h : Allowed W K P_proj AllowNat AllowStr AllowBytes F e) :
+    {e d b : U32} {nm : U32} {info : U8} (hn : W.node e = some (.Lam d b nm info)) (h : Allowed W K P_proj AllowNat AllowStr AllowBytes F e) :
     Allowed W K P_proj AllowNat AllowStr AllowBytes F d ∧ Allowed W K P_proj AllowNat AllowStr AllowBytes F b :=
   ⟨⟨(constAllowed_lam hn h.1).1, fun c hc => h.2 c (.lamDom hn hc)⟩,
    ⟨(constAllowed_lam hn h.1).2, fun c hc => h.2 c (.lamBody hn hc)⟩⟩
 
 private theorem allowed_pi {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} (hn : W.node e = some (.Pi d b)) (h : Allowed W K P_proj AllowNat AllowStr AllowBytes F e) :
+    {e d b : U32} {nm : U32} {info : U8} (hn : W.node e = some (.Pi d b nm info)) (h : Allowed W K P_proj AllowNat AllowStr AllowBytes F e) :
     Allowed W K P_proj AllowNat AllowStr AllowBytes F d ∧ Allowed W K P_proj AllowNat AllowStr AllowBytes F b :=
   ⟨⟨(constAllowed_pi hn h.1).1, fun c hc => h.2 c (.piDom hn hc)⟩,
    ⟨(constAllowed_pi hn h.1).2, fun c hc => h.2 c (.piBody hn hc)⟩⟩
 
 private theorem allowed_let {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e t v b : U32} (hn : W.node e = some (.Let t v b)) (h : Allowed W K P_proj AllowNat AllowStr AllowBytes F e) :
+    {e t v b : U32} {nm : U32} {nd : Bool} (hn : W.node e = some (.Let t v b nm nd)) (h : Allowed W K P_proj AllowNat AllowStr AllowBytes F e) :
     Allowed W K P_proj AllowNat AllowStr AllowBytes F t ∧ Allowed W K P_proj AllowNat AllowStr AllowBytes F v ∧ Allowed W K P_proj AllowNat AllowStr AllowBytes F b :=
   ⟨⟨(constAllowed_let hn h.1).1, fun c hc => h.2 c (.letTy hn hc)⟩,
    ⟨(constAllowed_let hn h.1).2.1, fun c hc => h.2 c (.letVal hn hc)⟩,
@@ -781,37 +781,37 @@ private theorem goodEnvFor_appR {W : World} {K P_proj : U32 → Prop} {AllowNat 
     (goodEnvFor_iff.mp hσ) i v hc fun hav => hna (by cases hav with | app hb _ ha => rw [hn] at hb; cases hb; exact ha | _ => simp_all)
 
 private theorem goodEnvFor_lamDom {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} {σ : CEnv} (hn : W.node e = some (.Lam d b)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
+    {e d b : U32} {σ : CEnv} {nm : U32} {info : U8} (hn : W.node e = some (.Lam d b nm info)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
     GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F d σ :=
   goodEnvFor_iff.mpr fun i v hc hna =>
     (goodEnvFor_iff.mp hσ) i v hc fun hav => hna (by cases hav with | lam hb hd _ => rw [hn] at hb; cases hb; exact hd | _ => simp_all)
 
 private theorem goodEnvFor_lamBody {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} {σ : CEnv} (hn : W.node e = some (.Lam d b)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
+    {e d b : U32} {σ : CEnv} {nm : U32} {info : U8} (hn : W.node e = some (.Lam d b nm info)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
     GoodEnvForBody W K P_proj AllowNat AllowStr AllowBytes F b σ :=
   goodEnvForBody_iff.mpr fun i v hc hna =>
     (goodEnvFor_iff.mp hσ) i v hc fun hav => hna (by cases hav with | lam hb _ hbd => rw [hn] at hb; cases hb; exact hbd | _ => simp_all)
 
 private theorem goodEnvFor_piDom {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} {σ : CEnv} (hn : W.node e = some (.Pi d b)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
+    {e d b : U32} {σ : CEnv} {nm : U32} {info : U8} (hn : W.node e = some (.Pi d b nm info)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
     GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F d σ :=
   goodEnvFor_iff.mpr fun i v hc hna =>
     (goodEnvFor_iff.mp hσ) i v hc fun hav => hna (by cases hav with | pi hb hd _ => rw [hn] at hb; cases hb; exact hd | _ => simp_all)
 
 private theorem goodEnvFor_piBody {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e d b : U32} {σ : CEnv} (hn : W.node e = some (.Pi d b)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
+    {e d b : U32} {σ : CEnv} {nm : U32} {info : U8} (hn : W.node e = some (.Pi d b nm info)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
     GoodEnvForBody W K P_proj AllowNat AllowStr AllowBytes F b σ :=
   goodEnvForBody_iff.mpr fun i v hc hna =>
     (goodEnvFor_iff.mp hσ) i v hc fun hav => hna (by cases hav with | pi hb _ hbd => rw [hn] at hb; cases hb; exact hbd | _ => simp_all)
 
 private theorem goodEnvFor_letVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e t v b : U32} {σ : CEnv} (hn : W.node e = some (.Let t v b)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
+    {e t v b : U32} {σ : CEnv} {nm : U32} {nd : Bool} (hn : W.node e = some (.Let t v b nm nd)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
     GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F v σ :=
   goodEnvFor_iff.mpr fun i w hc hna =>
     (goodEnvFor_iff.mp hσ) i w hc fun hav => hna (by cases hav with | letE hb _ hv _ => rw [hn] at hb; cases hb; exact hv | _ => simp_all)
 
 private theorem goodEnvFor_letBody {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
-    {e t v b : U32} {σ : CEnv} (hn : W.node e = some (.Let t v b)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
+    {e t v b : U32} {σ : CEnv} {nm : U32} {nd : Bool} (hn : W.node e = some (.Let t v b nm nd)) (hσ : GoodEnvFor W K P_proj AllowNat AllowStr AllowBytes F e σ) :
     GoodEnvForBody W K P_proj AllowNat AllowStr AllowBytes F b σ :=
   goodEnvForBody_iff.mpr fun i w hc hna =>
     (goodEnvFor_iff.mp hσ) i w hc fun hav => hna (by cases hav with | letE hb _ _ hbd => rw [hn] at hb; cases hb; exact hbd | _ => simp_all)
@@ -990,7 +990,7 @@ private theorem taintedCells_agree {W : World} {K P_proj : U32 → Prop} {AllowN
 
 private theorem taintedIHNode_step_lam {W : World} {e d b : U32} {k : Nat} {outerArgs : List U32}
     {fvar : U32} {xargs : List U32}
-    (hlam : W.node e = some (.Lam d b))
+    {nm : U32} {info : U8} (hlam : W.node e = some (.Lam d b nm info))
     (ht : TaintedIHNode W e (k + 1) outerArgs fvar xargs) :
     TaintedIHNode W b k outerArgs fvar xargs ∧
     (∀ a ∈ outerArgs, ∃ j : U32, W.node a = some (.Bound j) ∧ k + 1 ≤ j.val) ∧
@@ -1008,14 +1008,14 @@ private theorem taintedIHNode_step_lam {W : World} {e d b : U32} {k : Nat} {oute
 private theorem taintedIHNode_not_node {W : World} {e : U32} {xlen : Nat} {outerArgs : List U32}
     {fvar : U32} {xargs : List U32} {nd : expr_ast.Node}
     (ht : TaintedIHNode W e xlen outerArgs fvar xargs) (hn : W.node e = some nd)
-    (hnotApp : ∀ f a, nd ≠ .App f a) (hnotLam : ∀ d b, nd ≠ .Lam d b) : False := by
+    (hnotApp : ∀ f a, nd ≠ .App f a) (hnotLam : ∀ d b nm info, nd ≠ .Lam d b nm info) : False := by
   obtain ⟨body, _, _, _, _, _, _, _, _, _, _, _, _, _, hl, hp, _⟩ := ht
   cases hl with
   | zero =>
     obtain ⟨_, _, happ⟩ := physApps_snoc_inv hp
     rw [hn] at happ; cases happ; exact hnotApp _ _ rfl
   | succ hlam _ =>
-    rw [hn] at hlam; cases hlam; exact hnotLam _ _ rfl
+    rw [hn] at hlam; cases hlam; exact hnotLam _ _ _ _ rfl
 
 private theorem goodRulePrefix_not_node {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
     {σ : CEnv} {e : U32} {nd : expr_ast.Node}
@@ -1051,7 +1051,7 @@ private theorem ruleLamReady_push_zero {W : World} {K P_proj : U32 → Prop} {Al
 private theorem ruleLamReady_step_lam {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr AllowBytes : Prop} {F : Nat → Prop}
     {σ σ' : CEnv} {b d' b' : U32} {k' : Nat} {a : CVal}
     (hr : RuleLamReady W K P_proj AllowNat AllowStr AllowBytes F σ b (k' + 1)) (ha : GoodVal W K P_proj AllowNat AllowStr AllowBytes F a)
-    (hlam : W.node b = some (.Lam d' b')) (hag : Agree W b (σ.push a) σ') :
+    {nm : U32} {info : U8} (hlam : W.node b = some (.Lam d' b' nm info)) (hag : Agree W b (σ.push a) σ') :
     RuleLamReady W K P_proj AllowNat AllowStr AllowBytes F σ' b' k' := by
   obtain ⟨body, mvar, fvars, ihs, hl, hp, ⟨mj, hmj, hmjOK⟩, hfvars, hihs⟩ := hr
   cases hl with
@@ -1381,7 +1381,7 @@ theorem derives_goodVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr
   induction h with
   | bound hn hcell =>
     refine ⟨fun _ hσ => (goodEnvFor_iff.mp hσ) _ _ hcell (not_avoids_bound hn),
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => ?_⟩
     obtain ⟨mvar, xs, hp, ⟨mj, hmj, hgv⟩, _⟩ := hrp
     cases hp with
@@ -1392,31 +1392,31 @@ theorem derives_goodVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr
         let hfi := hidx ▸ hta.1.2.1 _ (.free hn)
         let ⟨hty, hval⟩ := hLoc _ _ hloc hfi
         ⟨⟨hfi, hty, hval⟩, trivial⟩,
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
   | sort hn _ hv =>
     subst hv
     exact ⟨fun _ _ => trivial,
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
   | const hn _ _ hv =>
     subst hv
     exact ⟨fun hta _ => ⟨hta.1.1 _ (.const hn), trivial⟩,
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
   | nat hn =>
     exact ⟨fun hta _ => hta.1.2.2.1 (.nat rfl hn),
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
   | str hn =>
     exact ⟨fun hta _ => hta.1.2.2.2 (.str hn),
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
   | byteArray hn =>
     exact ⟨fun hta _ => hta.1.2.2.2 (.byteArray hn),
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
-  | @lam _ σ σ' e d b hn hag _ =>
+  | @lam _ σ σ' e d b _ _ hn hag _ =>
     cases σ' with | mk sub cs =>
     refine ⟨fun hta hσ => ?_, fun xlen oa fv xa ht hσ => ?_,
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
@@ -1430,10 +1430,10 @@ theorem derives_goodVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr
       | succ k =>
         obtain ⟨ht', hou, hfv⟩ := taintedIHNode_step_lam hn ht
         exact .inr ⟨k, oa, fv, xa, ht', hou, hfv, taintedCells_agree ht hag hσ⟩
-  | @pi _ σ σ' e d b hn hag _ =>
+  | @pi _ σ σ' e d b _ _ hn hag _ =>
     cases σ' with | mk sub cs =>
     refine ⟨fun hta hσ => ?_,
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
     obtain ⟨hd, hb⟩ := allowed_pi hn hta
     have hσ' := goodEnvFor_agree ⟨hag.1.symm, fun i h => (hag.2 i h).symm⟩ hσ
@@ -1441,13 +1441,13 @@ theorem derives_goodVal {W : World} {K P_proj : U32 → Prop} {AllowNat AllowStr
   | app hn hevf heva _ ihf iha ihap => exact case_app hn hevf heva (ihf hLoc) (iha hLoc) (ihap hLoc)
   | letE hn _ _ ihv ihb =>
     refine ⟨fun hta hσ => ?_,
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
     obtain ⟨_, hv, hb⟩ := allowed_let hn hta
     exact (ihb hLoc).1 hb (goodEnvFor_push (goodEnvFor_letBody hn hσ) ((ihv hLoc).1 hv (goodEnvFor_letVal hn hσ)))
   | proj hn _ _ ihs ihp =>
     refine ⟨fun hta hσ => ?_,
-      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ h => by cases h)),
+      fun _ _ _ _ ht _ => False.elim (taintedIHNode_not_node ht hn (fun _ _ h => by cases h) (fun _ _ _ _ h => by cases h)),
       fun hrp => False.elim (goodRulePrefix_not_node hrp hn (fun _ h => by cases h) (fun _ _ h => by cases h))⟩
     obtain ⟨ho, hr⟩ := allowed_proj hn hta
     exact ihp hLoc ho ((ihs hLoc).1 hr (goodEnvFor_proj hn hσ))
@@ -1661,19 +1661,19 @@ private theorem rigidGoodEnv_restricts {W : World} {K : U32 → Prop} {AllowNat 
 
 private theorem noLet_app_inv {node : U32 → Option expr_ast.Node} {e f a : U32}
     (hn : node e = some (.App f a)) (h : NoLet node e) :
-    (∀ d b, node f ≠ some (.Lam d b)) ∧ NoLet node f ∧ NoLet node a := by
+    (∀ d b nm info, node f ≠ some (.Lam d b nm info)) ∧ NoLet node f ∧ NoLet node a := by
   cases h with
   | app hn' hfl hf ha => rw [hn] at hn'; cases hn'; exact ⟨hfl, hf, ha⟩
   | _ => simp_all
 
 private theorem noLet_lam_inv {node : U32 → Option expr_ast.Node} {e d b : U32}
-    (hn : node e = some (.Lam d b)) (h : NoLet node e) : NoLet node d ∧ NoLet node b := by
+    {nm : U32} {info : U8} (hn : node e = some (.Lam d b nm info)) (h : NoLet node e) : NoLet node d ∧ NoLet node b := by
   cases h with
   | lam hn' hd hb => rw [hn] at hn'; cases hn'; exact ⟨hd, hb⟩
   | _ => simp_all
 
 private theorem noLet_pi_inv {node : U32 → Option expr_ast.Node} {e d b : U32}
-    (hn : node e = some (.Pi d b)) (h : NoLet node e) : NoLet node d ∧ NoLet node b := by
+    {nm : U32} {info : U8} (hn : node e = some (.Pi d b nm info)) (h : NoLet node e) : NoLet node d ∧ NoLet node b := by
   cases h with
   | pi hn' hd hb => rw [hn] at hn'; cases hn'; exact ⟨hd, hb⟩
   | _ => simp_all
@@ -1685,7 +1685,7 @@ private theorem noLet_proj_inv {node : U32 → Option expr_ast.Node} {e o idx r 
   | _ => simp_all
 
 private theorem noLet_let_false {node : U32 → Option expr_ast.Node} {e t v b : U32}
-    (hn : node e = some (.Let t v b)) (h : NoLet node e) : False := by
+    {nm : U32} {nd : Bool} (hn : node e = some (.Let t v b nm nd)) (h : NoLet node e) : False := by
   cases h <;> simp_all
 
 private theorem vtype_rigidVar_eq {W : World} {Δ : Ctx} {g : Grade} {k : Nat} {d τ : CVal}
@@ -1713,7 +1713,7 @@ private theorem derives_whnf_lamType_eq {W : World} {Δ : Ctx} {d r : CVal} {σ 
   | whnfStep hs _ => cases hs
 
 private theorem infer_full_lam_is_lamType {W : World} {Δ : Ctx} {σ : CEnv} {e dom body : U32} {τ : CVal}
-    (hn : W.node e = some (.Lam dom body)) (h : Derives W Δ (.infer .full σ e τ)) :
+    {nm : U32} {info : U8} (hn : W.node e = some (.Lam dom body nm info)) (h : Derives W Δ (.infer .full σ e τ)) :
     ∃ d σ' b, τ = .lamType d σ' b := by
   generalize hf : Form.infer .full σ e τ = form at h
   induction h generalizing σ with
@@ -1721,7 +1721,7 @@ private theorem infer_full_lam_is_lamType {W : World} {Δ : Ctx} {σ : CEnv} {e 
     cases hf; exact ih rfl
   | lamFull _ _ _ _ _ _ _ _ _ _ _ _ _ =>
     cases hf; exact ⟨_, _, _, rfl⟩
-  | inferBound h1 _ _ | inferFree h1 _ _ | inferSort h1 _ _ | inferConst h1 _ _ _ _ _ | inferNat h1 _ _ | inferStr h1 _ | inferByteArray h1 _ | appFullUses h1 _ _ _ _ _ _ _ _ _ | appFullAvoids h1 _ _ _ _ _ _ _ _ _ | appFullLamClosed h1 _ _ _ _ _ _ _ _ _ _ _ | inferPi h1 _ _ _ _ _ _ _ | letFull h1 _ _ _ _ _ _ _ _ | inferProj h1 _ _ _ => cases hf; rw [hn] at h1; cases h1
+  | inferBound h1 _ _ | inferFree h1 _ _ | inferSort h1 _ _ | inferConst h1 _ _ _ _ _ | inferNat h1 _ _ | inferStr h1 _ | inferByteArray h1 _ | appFullUses h1 _ _ _ _ _ _ _ _ _ | appFullAvoids h1 _ _ _ _ _ _ _ _ _ | appFullLamClosed h1 _ _ _ _ _ _ _ _ _ _ _ | inferPi h1 _ _ _ _ _ _ _ | haveFull h1 _ _ | letFull h1 _ _ _ _ _ _ _ _ | inferProj h1 _ _ _ => cases hf; rw [hn] at h1; cases h1
   | _ => cases hf
 
 /-- Full type inference preserves `TermAllowed` (including projection owners). -/
@@ -1735,7 +1735,7 @@ theorem derives_infer_full_termAllowed {W : World} {K : U32 → Prop} {AllowNat 
       NoLet W.node e →
       ConstAllowed W K AllowNat AllowStr AllowBytes F e →
       RigidGoodEnv W K AllowNat AllowStr AllowBytes F σ →
-      ((∀ d b, W.node e ≠ some (.Lam d b)) → GoodVal W K (fun _ => True) AllowNat AllowStr AllowBytes F τ) ∧ TermAllowed W K AllowNat AllowStr AllowBytes F e := by
+      ((∀ d b nm info, W.node e ≠ some (.Lam d b nm info)) → GoodVal W K (fun _ => True) AllowNat AllowStr AllowBytes F τ) ∧ TermAllowed W K AllowNat AllowStr AllowBytes F e := by
   intro Δ σ e τ h
   generalize hf : Form.infer .full σ e τ = form at h
   induction h generalizing σ e τ with
@@ -1812,12 +1812,12 @@ theorem derives_infer_full_termAllowed {W : World} {K : U32 → Prop} {AllowNat 
     cases hf
     intro _ _ hnl _ _
     obtain ⟨hfl, _, _⟩ := noLet_app_inv hn hnl
-    exact (hfl _ _ hlam).elim
+    exact (hfl _ _ _ _ hlam).elim
   | inferAgree _ hres _ ih =>
     cases hf
     intro hu hLoc hnl hca hσ
     exact ih rfl hu hLoc hnl hca (rigidGoodEnv_restricts hres hσ)
-  | @lamFull _ _ _ _ _ _ _ _ _ _ _ hn _ _ hevd _ _ _ _ _ ihd _ _ ihb =>
+  | @lamFull _ _ _ _ _ _ _ _ _ _ _ _ _ hn _ _ hevd _ _ _ _ _ ihd _ _ ihb =>
     cases hf
     intro hu hLoc hnl hca hσ
     obtain ⟨hnld, hnlb⟩ := noLet_lam_inv hn hnl
@@ -1825,7 +1825,7 @@ theorem derives_infer_full_termAllowed {W : World} {K : U32 → Prop} {AllowNat 
     obtain ⟨_, htad⟩ := ihd rfl hu hLoc hnld hcad hσ
     have hD := (derives_goodVal hW.toConeEvalWorld hevd hLoc).1 (Allowed.of_constAllowed hcad) (rigidGoodEnv_to_goodEnvFor hσ _)
     obtain ⟨_, htab⟩ := ihb rfl hu hLoc hnlb hcab (rigidGoodEnv_push hσ hD)
-    refine ⟨fun hne => (hne _ _ hn).elim, ⟨fun c hc => ?_, hca.2.1, hca.2.2⟩⟩
+    refine ⟨fun hne => (hne _ _ _ _ hn).elim, ⟨fun c hc => ?_, hca.2.1, hca.2.2⟩⟩
     cases hc with
     | lamDom hn'' hc' => rw [hn] at hn''; cases hn''; exact htad.1 c hc'
     | lamBody hn'' hc' => rw [hn] at hn''; cases hn''; exact htab.1 c hc'
@@ -1843,7 +1843,7 @@ theorem derives_infer_full_termAllowed {W : World} {K : U32 → Prop} {AllowNat 
     | piDom hn'' hc' => rw [hn] at hn''; cases hn''; exact htad.1 c hc'
     | piBody hn'' hc' => rw [hn] at hn''; cases hn''; exact htab.1 c hc'
     | _ => simp_all
-  | letFull hn _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+  | haveFull hn _ _ _ _ | letFull hn _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
     cases hf
     intro _ _ hnl _ _
     exact (noLet_let_false hn hnl).elim
@@ -1853,8 +1853,8 @@ theorem derives_infer_full_termAllowed {W : World} {K : U32 → Prop} {AllowNat 
     have hnls := noLet_proj_inv hn hnl
     have hcas := constAllowed_proj hn hca
     obtain ⟨hstFn, htas⟩ := ihs rfl hu hLoc hnls hcas hσ
-    have hsNotLam : ∀ d b, W.node s ≠ some (.Lam d b) := by
-      intro d b hslam
+    have hsNotLam : ∀ d b nm info, W.node s ≠ some (.Lam d b nm info) := by
+      intro d b nm info hslam
       obtain ⟨dv, σv, bv, hstEq⟩ := infer_full_lam_is_lamType hslam hinfs
       cases hpt with
       | projType hw _ _ _ _ _ _ _ _ _ _ _ =>

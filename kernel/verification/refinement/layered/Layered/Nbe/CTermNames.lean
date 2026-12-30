@@ -21,13 +21,13 @@ inductive CTermNames (node : Std.U32 → Option expr_ast.Node) : Std.U32 → Std
       CTermNames node recv c → CTermNames node e c
   | appL {e f a c} : node e = some (.App f a) → CTermNames node f c → CTermNames node e c
   | appR {e f a c} : node e = some (.App f a) → CTermNames node a c → CTermNames node e c
-  | lamDom {e d b c} : node e = some (.Lam d b) → CTermNames node d c → CTermNames node e c
-  | lamBody {e d b c} : node e = some (.Lam d b) → CTermNames node b c → CTermNames node e c
-  | piDom {e d b c} : node e = some (.Pi d b) → CTermNames node d c → CTermNames node e c
-  | piBody {e d b c} : node e = some (.Pi d b) → CTermNames node b c → CTermNames node e c
-  | letTy {e t v b c} : node e = some (.Let t v b) → CTermNames node t c → CTermNames node e c
-  | letVal {e t v b c} : node e = some (.Let t v b) → CTermNames node v c → CTermNames node e c
-  | letBody {e t v b c} : node e = some (.Let t v b) → CTermNames node b c → CTermNames node e c
+  | lamDom {e d b c} {nm info} : node e = some (.Lam d b nm info) → CTermNames node d c → CTermNames node e c
+  | lamBody {e d b c} {nm info} : node e = some (.Lam d b nm info) → CTermNames node b c → CTermNames node e c
+  | piDom {e d b c} {nm info} : node e = some (.Pi d b nm info) → CTermNames node d c → CTermNames node e c
+  | piBody {e d b c} {nm info} : node e = some (.Pi d b nm info) → CTermNames node b c → CTermNames node e c
+  | letTy {e t v b c} {nm nd} : node e = some (.Let t v b nm nd) → CTermNames node t c → CTermNames node e c
+  | letVal {e t v b c} {nm nd} : node e = some (.Let t v b nm nd) → CTermNames node v c → CTermNames node e c
+  | letBody {e t v b c} {nm nd} : node e = some (.Let t v b nm nd) → CTermNames node b c → CTermNames node e c
 
 /-- Physical row dependency edge `n ⟶ m`:
 `d.ty`; `Kind.Definition.value` **only** when `d.Safe`; `Kind.Recursor.rules` (`ctor` and `rhs`);

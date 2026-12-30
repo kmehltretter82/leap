@@ -16,8 +16,9 @@ meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.reduces_first
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.str_literal
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.nbe.mask_slow
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.byte_array_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.get_decl
@@ -27,5 +28,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.instal
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.level
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.mutual_definitions.closure_2.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.mutual_definitions.closure_3.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_3 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnTupleShared1StrOptionU32.call
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_3

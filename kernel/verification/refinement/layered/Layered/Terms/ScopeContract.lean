@@ -63,13 +63,12 @@ theorem intern_values {s s' : scope_backend.Storage} {sh : scope_store.Shape} {o
     exact (intern_bound_ok hok.terms h).1.2.2.2.2
   | App a b =>
     unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern at h
-    exact (intern_binary_ok (.inl ⟨rfl, rfl⟩) hok.terms h).1.2.2.2.2
-  | Bind k a b =>
+    exact (intern_app_ok hok.terms h).1.2.2.2.2
+  | Bind k a b nm info =>
     unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern at h
-    cases k with
-    | true => exact (intern_binary_ok (.inr (.inl ⟨rfl, rfl⟩)) hok.terms h).1.2.2.2.2
-    | false => exact (intern_binary_ok (.inr (.inr ⟨rfl, rfl⟩)) hok.terms h).1.2.2.2.2
-  | Let a v b =>
+    cases k <;> simp only [scope_backend.make_node, Bool.false_eq_true, ↓reduceIte, bind_ok] at h <;>
+      exact (storage_node_keeps hok.terms.store (fun _ hv => by cases hv) h).2.2.2.2
+  | Let a v b nm nd =>
     unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern at h
     simp only [scope_backend.make_node, bind_ok] at h
     exact (storage_node_keeps hok.terms.store (fun _ hv => by cases hv) h).2.2.2.2
@@ -101,13 +100,13 @@ theorem store_intern {s s' : scope_backend.Storage} {sh : scope_store.Shape} {o 
   | Rigid k =>
     cases intern_rigid_same h
     exact ⟨hok, .refl _, rfl, fun _ _ _ hmk => by simp [scope_backend.make_node] at hmk⟩
-  | Bind k a b => cases k <;> exact store_intern_node hok rfl h hv
+  | Bind k a b nm info => cases k <;> exact store_intern_node hok rfl h hv
   | _ => exact store_intern_node hok rfl h hv
 
 /-! ### Reads -/
 
 theorem store_bound {s : scope_backend.Storage} {e : U32} {t : RawTerm} {b : U64} (hok : StoreOK L s)
-    (hd : RawTermDenotes (termCell s) e t) (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.bound s e = ok b) : t.maxBound ≤ b.val := by
+    (hd : RawTermDenotes (termCell s) e t) (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.bound s e = ok b) : t.maxBound = b.val := by
   unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.bound at h
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
@@ -116,7 +115,7 @@ theorem store_bound {s : scope_backend.Storage} {e : U32} {t : RawTerm} {b : U64
     rwa [cast_usize_val] at this
   have hm := hok.terms.cells e p t hc hd
   rw [RawTerm.maxBound_eq_looseBound]
-  exact le_of_eq (hm.loose_from_packed hok.terms.store.wide_masks h).symm
+  exact (hm.loose_from_packed hok.terms.store.wide_masks h).symm
 
 theorem store_argument {s : scope_backend.Storage} {i : Usize} {x : U32} (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.argument s i = ok x) :
     s.values.val[i.val]? = some x := by
@@ -128,7 +127,8 @@ theorem store_argument {s : scope_backend.Storage} {i : Usize} {x : U32} (h : sc
 theorem cached_subst_some {s : scope_backend.Storage} {e v d r : U32} {te tv : RawTerm}
     (hok : StoreOK L s) (he : RawTermDenotes (termCell s) e te)
     (hv : RawTermDenotes (termCell s) v tv) (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.cached_subst s e v d = ok (some r)) :
-    RawTermDenotes (termCell s) r (te.substOne tv d.val) := by
+    RawTermDenotes (termCell s) r (te.substOne tv d.val) ∧
+      (tv.maxBound = 0 → SubstTrace (termCell s) v d.val e te r) := by
   unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.cached_subst at h
   obtain ⟨te', tv', h1, h2, h3⟩ := hok.substs e v d r (cache_get_some h)
   rw [he.functional h1, hv.functional h2]
@@ -147,6 +147,7 @@ theorem save_subst_ok {s s' : scope_backend.Storage} {e v d r : U32} {te tv : Ra
     (hok : StoreOK L s) (he : RawTermDenotes (termCell s) e te)
     (hv : RawTermDenotes (termCell s) v tv)
     (hr : RawTermDenotes (termCell s) r (te.substOne tv d.val))
+    (trace : tv.maxBound = 0 → SubstTrace (termCell s) v d.val e te r)
     (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_subst s e v d r = ok s') : StoreOK L s' ∧ TermArenasExtend s s' ∧ s'.values = s.values := by
   unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_subst at h
   have key : ∀ c c1 : verified_cache.Cache,
@@ -159,7 +160,7 @@ theorem save_subst_ok {s s' : scope_backend.Storage} {e v d r : U32} {te tv : Ra
       hok.values, hok.hints.of_arenas_extend hok.terms.store hterms'.store ⟨.refl _, .refl _, .refl _, .refl _, .refl _, .refl _, .refl _⟩ le_rfl rfl rfl⟩
     intro e' v' d' r' hh
     rcases cache_insert_has hins hh with ⟨rfl, rfl, rfl, rfl⟩ | hold
-    · exact ⟨te, tv, he, hv, hr⟩
+    · exact ⟨te, tv, he, hv, hr, trace⟩
     · exact hok.substs e' v' d' r' (hc _ _ _ _ hold)
   obtain ⟨i, _, h⟩ := bind_eq_ok h
   split at h
@@ -197,7 +198,7 @@ structure ScopeInv (L : verified_arena.Arena level_ast.Univ) (args : List RawTer
   args : List.Forall₂ (RawTermDenotes (termCell s)) s.values.val args
 
 /-- `scope_backend::Storage` satisfies the scope store contract for substitution arguments `args`. -/
-def storeContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm) :
+noncomputable def storeContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm) :
     ScopeStoreContract SI where
   inv := ScopeInv L args
   extendsSt s s' := TermArenasExtend s s' ∧ s'.values = s.values
@@ -208,6 +209,28 @@ def storeContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm
   denotes_mono h hd := hd.mono h.1.cells
   args_mono _ := rfl
   bound_spec hinv hd h := store_bound hinv.store hd h
+  cells := termCell
+  cells_mono h := h.1.cells
+  shape_cell := by
+    intro s e sh hinv call
+    have read := (shape_at hinv.store.terms.store.packed hinv.store.terms.store.extra call).2
+    cases sh with
+    | Rigid _ => trivial
+    | _ => exact read
+  intern_cell := by
+    intro s sh o s' hinv call r eq
+    obtain ⟨_, _, _, found⟩ := store_intern hinv.store call
+    have atNode := found r eq
+    cases sh with
+    | Rigid _ => trivial
+    | Bound i => exact Found.bound (atNode (.Bound i) rfl)
+    | App a b => exact Found.app (atNode (.App a b) rfl)
+    | Bind k a b nm info =>
+      cases k with
+      | false => exact Found.pi (atNode (.Pi a b nm info) rfl)
+      | true => exact Found.lam (atNode (.Lam a b nm info) rfl)
+    | Let a v b nm nd => exact Found.letE (atNode (.Let a v b nm nd) rfl)
+    | Proj n i a => exact Found.proj (atNode (.Proj n i a) rfl)
   shape_spec := by
     intro s e t sh hinv hd h
     obtain ⟨-, hsh⟩ := shape_at hinv.store.terms.store.packed hinv.store.terms.store.extra h
@@ -223,7 +246,7 @@ def storeContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm
         | (subst hr; rfl)
         | (exfalso
            rcases hk with hk | hk | hk | hk | hk | hk <;> simp [packedTerm, hk, Option.bind_eq_some_iff] at hn')
-    | Bind k a b =>
+    | Bind k a b nm info =>
       cases k <;> simp only [ShapeAt, ↓reduceIte, Bool.false_eq_true] at hsh <;> exact raw_inv hsh hd
     | Bound i =>
       have hr := raw_inv hsh hd
@@ -242,15 +265,15 @@ def storeContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm
     | App a b =>
       intro ta tb ha hb
       exact found_raw (hf (.App a b) rfl) ⟨ta, tb, rfl, ha.mono hx.cells, hb.mono hx.cells⟩
-    | Bind k a b =>
+    | Bind k a b nm info =>
       cases k
       · intro ta tb ha hb
-        exact found_raw (hf (.Pi a b) rfl) ⟨ta, tb, rfl, ha.mono hx.cells, hb.mono hx.cells⟩
+        exact found_raw (hf (.Pi a b nm info) rfl) ⟨ta, tb, rfl, ha.mono hx.cells, hb.mono hx.cells⟩
       · intro ta tb ha hb
-        exact found_raw (hf (.Lam a b) rfl) ⟨ta, tb, rfl, ha.mono hx.cells, hb.mono hx.cells⟩
-    | Let a v b =>
+        exact found_raw (hf (.Lam a b nm info) rfl) ⟨ta, tb, rfl, ha.mono hx.cells, hb.mono hx.cells⟩
+    | Let a v b nm nd =>
       intro ta tv tb ha hv' hb
-      exact found_raw (hf (.Let a v b) rfl) ⟨ta, tv, tb, rfl, ha.mono hx.cells, hv'.mono hx.cells, hb.mono hx.cells⟩
+      exact found_raw (hf (.Let a v b nm nd) rfl) ⟨ta, tv, tb, rfl, ha.mono hx.cells, hv'.mono hx.cells, hb.mono hx.cells⟩
     | Proj n i a =>
       intro ta ha
       exact found_raw (hf (.Proj n i a) rfl) ⟨ta, rfl, ha.mono hx.cells⟩
@@ -280,38 +303,37 @@ def storeContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm
     exact ⟨⟨hst, by rw [hv]; exact hinv.args.imp (fun _ _ hr => hr.mono hn.cells)⟩, hn, hv⟩
   cachedSubst_spec hinv he hv h := cached_subst_some hinv.store he hv h
   saveSubst_spec := by
-    intro s e v d r s' te tv hinv he hv hr h
-    obtain ⟨hst, hn, hvs⟩ := save_subst_ok hinv.store he hv hr h
+    intro s e v d r s' te tv hinv he hv hr trace h
+    obtain ⟨hst, hn, hvs⟩ := save_subst_ok hinv.store he hv hr trace h
     exact ⟨⟨hst, by rw [hvs]; exact hinv.args.imp (fun _ _ hr => hr.mono hn.cells)⟩, hn, hvs⟩
 
 /-! ### Name handles through substitution -/
 
-/-- `Store::intern` keeps every cell's names below `N` when a `Proj` shape comes from a projection the
-store denotes. -/
+/-- The source cell supplies each name retained by `Store::intern`. -/
 theorem intern_names {s s' : scope_backend.Storage} {sh : scope_store.Shape} {o : Option U32} {N : Nat}
     (hok : StoreOK L s) (hn : AllCellNames N s)
-    (hprov : ShapeFrom (fun s e t => RawTermDenotes (termCell s) e t) s sh)
+    (hprov : ShapeFrom (termCell s) sh)
     (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern s sh = ok (o, s')) :
     AllCellNames N s' := by
   cases sh with
   | Rigid k => cases intern_rigid_same h; exact hn
   | Proj n i a =>
-    obtain ⟨e, ta, hd⟩ := hprov
-    obtain ⟨x, hx⟩ := rawTermDenotes_cell hd
-    have hr := raw_inv hx hd
-    have hnx := hn _ _ hx
-    have hcn : CellNamesIn N (.Proj n i a) := by
-      cases x <;> simp [RawOfNode] at hr
-      obtain ⟨rfl, rfl, -⟩ := hr
-      exact hnx
-    exact AllCellNames.write (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn hcn
-  | Bind k a b =>
+    obtain ⟨e, recv, src⟩ := hprov
+    exact AllCellNames.write (nd := .Proj n i a) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn
+      (by have old := hn _ _ src; exact old)
+  | Bind k a b nm info =>
+    obtain ⟨e, d, body, src⟩ := hprov
     cases k
-    · exact AllCellNames.write (nd := .Pi a b) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn trivial
-    · exact AllCellNames.write (nd := .Lam a b) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn trivial
+    · exact AllCellNames.write (nd := .Pi a b nm info) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn
+        (by have old := hn _ _ src; exact old)
+    · exact AllCellNames.write (nd := .Lam a b nm info) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn
+        (by have old := hn _ _ src; exact old)
   | Bound i => exact AllCellNames.write (nd := .Bound i) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn trivial
   | App a b => exact AllCellNames.write (nd := .App a b) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn trivial
-  | Let a v b => exact AllCellNames.write (nd := .Let a v b) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn trivial
+  | Let a v b nm nd =>
+    obtain ⟨e, ty, val, body, src⟩ := hprov
+    exact AllCellNames.write (nd := .Let a v b nm nd) (r := (o, s')) hok (intern_nodeSpec hok rfl h) hn
+      (by have old := hn _ _ src; exact old)
 
 theorem save_block_cells {s s' : scope_backend.Storage} {e d r : U32}
     (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.save_block s e d r = ok s') :
@@ -336,12 +358,14 @@ theorem save_subst_cells {s s' : scope_backend.Storage} {e v d r : U32}
     rfl
 
 /-- `storeContract` whose invariant also keeps every cell's names below `N`. -/
-def namedContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm) (N : Nat) :
+noncomputable def namedContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm) (N : Nat) :
     ScopeStoreContract SI :=
   let C := storeContract L args
   { C with
     inv := fun s => ScopeInv L args s ∧ AllCellNames N s
     bound_spec := fun hinv hd h => C.bound_spec hinv.1 hd h
+    shape_cell := fun hinv h => C.shape_cell hinv.1 h
+    intern_cell := fun hinv h => C.intern_cell hinv.1 h
     shape_spec := fun hinv hd h => C.shape_spec hinv.1 hd h
     intern_spec := by
       intro s sh o s' hinv h hprov
@@ -356,8 +380,8 @@ def namedContract (L : verified_arena.Arena level_ast.Univ) (args : List RawTerm
       exact ⟨⟨inv', hinv.2.congr (save_block_cells h)⟩, ext⟩
     cachedSubst_spec := fun hinv he hv h => C.cachedSubst_spec hinv.1 he hv h
     saveSubst_spec := by
-      intro s e v d r s' te tv hinv he hv hr h
-      obtain ⟨inv', ext⟩ := C.saveSubst_spec hinv.1 he hv hr h
+      intro s e v d r s' te tv hinv he hv hr trace h
+      obtain ⟨inv', ext⟩ := C.saveSubst_spec hinv.1 he hv hr trace h
       exact ⟨⟨inv', hinv.2.congr (save_subst_cells h)⟩, ext⟩ }
 
 end Layered.Terms

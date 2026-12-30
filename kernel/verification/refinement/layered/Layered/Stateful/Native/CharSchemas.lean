@@ -34,7 +34,7 @@ structure CharHelpers (L : LogicalWorld) (S : Utf8Sem L.E) (c : native.Closure)
   divHead : DenotesHead L div 0 S.divOp
   modGet : c.get (toStr "Nat.mod") = .ok (some mod)
   modHead : DenotesHead L mod 0 S.modOp
-  le : ∃ n, c.get (toStr "Nat.le") = .ok (some n) ∧ DenotesHead L n 0 S.natLe
+  le : ∃ n, c.get (toStr "Nat.LE") = .ok (some n) ∧ DenotesHead L n 0 S.natLe
   dec : ∃ n, c.get (toStr "Nat.decLe") = .ok (some n) ∧ DenotesHead L n 0 S.natDecLe
   andGet : ∃ n, c.get (toStr "And") = .ok (some n) ∧ DenotesHead L n 0 S.andHead
   orGet : ∃ n, c.get (toStr "Or") = .ok (some n) ∧ DenotesHead L n 0 S.orHead
@@ -252,17 +252,17 @@ resume_proof charLoopParts := by
 
 resume_proof charLoopParts := by
   obtain ⟨⟨dp, v18⟩, _, call18, l18, _step⟩ := mbody_bind_legal _l17 _step
-  obtain ⟨st18, e18, _n18, r18⟩ := v_app2P _st17 (cfootprint_of_vext _footDec _x17) _keptDec
+  obtain ⟨st18, e18, _n18, _r18⟩ := v_app2P _st17 (cfootprint_of_vext _footDec _x17) _keptDec
     _headDec _succ17 _lo17 _l17 call18
   have x18 := _x17.trans e18
   have y18 := e18
   obtain ⟨⟨dq, v19⟩, _, call19, l19, _step⟩ := mbody_bind_legal l18 _step
-  obtain ⟨st19, e19, _n19, r19⟩ := v_app2P st18 (cfootprint_of_vext _footDec x18) _keptDec
+  obtain ⟨st19, e19, _n19, _r19⟩ := v_app2P st18 (cfootprint_of_vext _footDec x18) _keptDec
     _headDec (_hi17.mono y18) (_rn17.mono y18) l18 call19
   have x19 := x18.trans e19
   have y19 := y18.trans e19
   obtain ⟨⟨dr, v20⟩, _, call20, l20, _step⟩ := mbody_bind_legal l19 _step
-  obtain ⟨st20, e20, _n20, r20⟩ := v_app2P st19 (cfootprint_of_vext _footDec x19) _keptDec
+  obtain ⟨st20, e20, _n20, _r20⟩ := v_app2P st19 (cfootprint_of_vext _footDec x19) _keptDec
     _headDec (_succ17.mono y19) (_end17.mono y19) l19 call20
   have x20 := x19.trans e20
   have y20 := y19.trans e20
@@ -271,7 +271,7 @@ resume_proof charLoopParts := by
   cases Result.ok_injective (getDecAnd.symm.trans found)
   obtain ⟨footDecAnd, keptDecAnd⟩ := closure _ _ getDecAnd
   obtain ⟨⟨fnDecAnd, v21⟩, _, call21, l21, _step⟩ := mbody_bind_legal l20 _step
-  obtain ⟨st21, e21, _n21, r21⟩ := v_cP (Γ := tele1 S.B.P.N) (ps := [pn]) st20
+  obtain ⟨st21, e21, _n21, _r21⟩ := v_cP (Γ := tele1 S.B.P.N) (ps := [pn]) st20
     ⟨_rn17.1, fun p hp => Nat.lt_of_lt_of_le (_rn17.2.1 p hp) y20.nextLe⟩
     (cfootprint_of_vext footDecAnd x20) keptDecAnd headDecAnd l20 call21
   have x21 := x20.trans e21
@@ -280,26 +280,28 @@ resume_proof charLoopParts := by
   obtain ⟨_, found, _step⟩ := mbody_bind_lift_ok _step
   cases Result.ok_injective (getDecOr.symm.trans found)
   obtain ⟨footDecOr, keptDecOr⟩ := closure _ _ getDecOr
-  obtain ⟨⟨fnDecOr, v22⟩, _, call22, l22, _step⟩ := mbody_bind_legal l21 _step
-  obtain ⟨st22, e22, _n22, r22⟩ := v_cP (Γ := tele1 S.B.P.N) (ps := [pn]) st21
+  obtain ⟨⟨fnDecOr, v22⟩, _, call22, _l22, _step⟩ := mbody_bind_legal l21 _step
+  obtain ⟨_st22, e22, _n22, _r22⟩ := v_cP (Γ := tele1 S.B.P.N) (ps := [pn]) st21
     ⟨_rn17.1, fun p hp => Nat.lt_of_lt_of_le (_rn17.2.1 p hp) y21.nextLe⟩
     (cfootprint_of_vext footDecOr x21) keptDecOr headDecOr l21 call22
-  have x22 := x21.trans e22
-  have y22 := y21.trans e22
+  have _x22 := x21.trans e22
+  have _y22 := y21.trans e22
+
+resume_proof charLoopParts := by
   obtain ⟨_, sl, _step⟩ := mbody_bind_lift_ok _step
   simp only [lift] at sl
   cases Result.ok_injective sl
-  obtain ⟨⟨dqr, v23⟩, _, call23, l23, _step⟩ := mbody_bind_legal l22 _step
+  obtain ⟨⟨dqr, v23⟩, _, call23, l23, _step⟩ := mbody_bind_legal _l22 _step
   let z : Expr L.ζ 0 1 := v 0
   obtain ⟨st23, e23, _n23, r23⟩ := v_appP (ps := [pn]) (Γ := tele1 S.B.P.N)
     (args := Array.to_slice (Array.make 4#usize ([high, upper, dq, dr]) rfl))
     (argsE := [S.leApp (S.B.P.L 0xe000) z, S.leApp (S.B.P.S z) (S.B.P.L 0x110000),
-      S.decLeApp (S.B.P.L 0xe000) z, S.decLeApp (S.B.P.S z) (S.B.P.L 0x110000)]) st22 (r21.mono e22)
+      S.decLeApp (S.B.P.L 0xe000) z, S.decLeApp (S.B.P.S z) (S.B.P.L 0x110000)]) _st22 (_r21.mono e22)
     (by
-      simpa [Array.make, Array.to_slice] using! (List.Forall₂.cons (_high17.mono y22)
-        (.cons (_upper17.mono y22) (.cons (r19.mono ((e20.trans e21).trans e22)) (.cons (r20.mono (e21.trans e22)) .nil))))) l22 call23
-  have x23 := x22.trans e23
-  have y23 := y22.trans e23
+      simpa [Array.make, Array.to_slice] using! (List.Forall₂.cons (_high17.mono _y22)
+        (.cons (_upper17.mono _y22) (.cons (_r19.mono ((e20.trans e21).trans e22)) (.cons (_r20.mono (e21.trans e22)) .nil))))) _l22 call23
+  have x23 := _x22.trans e23
+  have y23 := _y22.trans e23
   obtain ⟨_, sl, _step⟩ := mbody_bind_lift_ok _step
   simp only [lift] at sl
   cases Result.ok_injective sl
@@ -310,10 +312,10 @@ resume_proof charLoopParts := by
     (args := Array.to_slice (Array.make 4#usize ([low, both, dp, dqr]) rfl))
     (argsE := [S.leApp (S.B.P.S z) (S.B.P.L 0xd800), S.andApp qProp rProp,
       S.decLeApp (S.B.P.S z) (S.B.P.L 0xd800), S.decAndApp qProp rProp
-        (S.decLeApp (S.B.P.L 0xe000) z) (S.decLeApp (S.B.P.S z) (S.B.P.L 0x110000))]) st23 (r22.mono e23)
+        (S.decLeApp (S.B.P.L 0xe000) z) (S.decLeApp (S.B.P.S z) (S.B.P.L 0x110000))]) st23 (_r22.mono e23)
     (by
       simpa [Array.make, Array.to_slice] using! (List.Forall₂.cons (_low17.mono y23)
-        (.cons (_both17.mono y23) (.cons (r18.mono ((((e19.trans e20).trans e21).trans e22).trans e23)) (.cons (r23) .nil))))) l23 call24
+        (.cons (_both17.mono y23) (.cons (_r18.mono ((((e19.trans e20).trans e21).trans e22).trans e23)) (.cons (r23) .nil))))) l23 call24
   have _x24 := x23.trans e24
   have _y24 := y23.trans e24
   obtain ⟨_, found, _step⟩ := mbody_bind_lift_ok _step
@@ -330,6 +332,7 @@ resume_proof charLoopParts := by
   have char25 := (_charR.mono x25).wkClosed (ps := [pn]) (tele1 S.B.P.N)
     _rn17.1 (fun p hp => Nat.lt_of_lt_of_le (_rn17.2.1 p hp) y25.nextLe)
   obtain ⟨⟨positiveTy, v26⟩, _, call26, _l26, _step⟩ := mbody_bind_legal l25 _step
+  dsimp only at call26
   obtain ⟨_st26, e26, _n26, _r26⟩ := v_arrowP st25 (_valid17.mono y25) char25 l25 call26
   have _x26 := x25.trans e26
   have _y26 := y25.trans e26
@@ -405,6 +408,7 @@ resume_proof charLoopParts := by
   have x29 := x28.trans e29
   have y29 := y28.trans e29
   obtain ⟨⟨negativeTy, v30⟩, _, call30, _l30, _step⟩ := mbody_bind_legal l29 _step
+  dsimp only at call30
   have char29 := char25.mono (((e26.trans e27).trans e28).trans e29)
   obtain ⟨_st30, e30, _n30, _r30⟩ := v_arrowP st29 r29 char29 l29 call30
   have _x30 := x29.trans e30

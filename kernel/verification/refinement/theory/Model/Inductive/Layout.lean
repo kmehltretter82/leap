@@ -19,7 +19,7 @@ namespace Model
 
 open Leap.EndStatement (RawUniv)
 open Leap.SessionTheory (SessionHead DExpr ContainerAt AuxKeyAt AuxEntryAt
-  ReplaceQueueAt sessionLitSupport univCopy natLiteralNames stringLiteralNames byteArrayLiteralNames)
+  natLiteralNames stringLiteralNames byteArrayLiteralNames)
 
 /-! ### Freshness and `ReservedOK` row-independence -/
 
@@ -93,7 +93,7 @@ theorem openTerm_peelPis_of_toClosedDExpr :
   | _ + 1, .bound _, _, _, h1, h2 | _ + 1, .free _, _, _, h1, h2
   | _ + 1, .sort _, _, _, h1, h2 | _ + 1, .const _ _, _, _, h1, h2
   | _ + 1, .app _ _, _, _, h1, h2 | _ + 1, .lam _ _, _, _, h1, h2
-  | _ + 1, .letE _ _ _, _, _, h1, h2 | _ + 1, .proj _ _ _, _, _, h1, h2
+  | _ + 1, .letE _ _ _ _, _, _, h1, h2 | _ + 1, .proj _ _ _, _, _, h1, h2
   | _ + 1, .natLit _, _, _, h1, h2 | _ + 1, .strLit _, _, _, h1, h2 | _ + 1, .byteArrayLit _, _, _, h1, h2 => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h1
     first
@@ -128,7 +128,7 @@ def GadgetsOK (rows₀ : List Row) (unary binary : List Name) : Prop :=
   (∀ n ∈ binary, ∃ r ∈ rows₀, r.name = n ∧ r.unsafeFlag = false ∧ r.partialFlag = false ∧
     ∃ p A h, r.params = [p] ∧ r.kind = .definition (.lam (.sort (.param p)) (.lam A (.bound 1))) h)
 
-/-- Strictly positive container catalogue in `rows₀` for `ReplaceQueueAt`. -/
+/-- Strictly positive container catalogue in `rows₀` for nested discovery. -/
 def ContainerCatalogueT (rows₀ : List Row) (primaryNames : List Name)
     (containers : List (Name × ContainerAt SessionHead Name))
     (seeds : List (List (DExpr SessionHead))) : Prop :=
@@ -162,6 +162,110 @@ def ContainerCatalogueT (rows₀ : List Row) (primaryNames : List Name)
   ∀ n ∈ queried, n ∉ primaryNames → n ∉ containers.map Prod.fst →
     ∃ r ∈ rows₀, r.name = n ∧ r.kind.isFormer = false
 
+/-- Recover constructor types in the order of the installed former's constructor list.
+The projection to the row type retains the let flag, including in peeled parameters. -/
+def InstalledCtors (rows : List Row) (np : Nat) (owner : SessionHead)
+    (trees : List (Leap.SessionTheory.Nested.Tree SessionHead)) : Prop :=
+  ∃ rf ∈ rows, owner = .name rf.name ∧
+    ∃ ni cs rec nst all res idx imp isK hasProj hasEta large,
+      rf.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧
+      List.Forall₂ (fun cn tree =>
+        ∃ rc ∈ rows, rc.name = cn ∧ (∃ nf, rc.kind = .ctor rf.name np nf) ∧
+          rc.ctorTree = some tree ∧ OpenTerm.ofKeyTree tree = rc.type.toOpen) cs trees
+
+/-- Installation takes seeds from the rows being installed. Replay takes them from
+the predecessor. Every catalogue entry reads every sibling from the predecessor. -/
+def InstalledInputs (prior roots : List Row) (primary : List SessionHead) (np : Nat)
+    (cat : Leap.SessionTheory.Nested.Catalogue SessionHead Name)
+    (seeds : List (List (Leap.SessionTheory.Nested.Tree SessionHead))) : Prop :=
+  List.Forall₂ (fun owner bodies =>
+    ∃ trees, InstalledCtors roots np owner trees ∧
+      trees.mapM (Leap.SessionTheory.Nested.Tree.peelPis np) = some bodies) primary seeds ∧
+  ∀ hd ci, cat hd = some ci →
+    List.Forall₂ (fun n => InstalledCtors prior ci.nparams (.name n)) ci.siblingOccs ci.siblingCtors
+
+private theorem paired_unique {α β : Type} {R S : α → β → Prop}
+    (unique : ∀ a x y, R a x → S a y → x = y)
+    {as : List α} {xs ys : List β} (hx : List.Forall₂ R as xs) (hy : List.Forall₂ S as ys) :
+    xs = ys := by
+  induction hx generalizing ys with
+  | nil => cases hy; rfl
+  | cons h _ ih =>
+    cases hy with
+    | cons h' hs => exact congrArg₂ List.cons (unique _ _ _ h h') (ih hs)
+
+/-- Extending an environment cannot change a sibling's ordered annotated constructor types. -/
+theorem InstalledCtors.agree {before after : List Row} (sub : ∀ r ∈ before, r ∈ after)
+    (nd : (after.map Row.name).Nodup) {np owner xs ys}
+    (hx : InstalledCtors before np owner xs) (hy : InstalledCtors after np owner ys) : xs = ys := by
+  obtain ⟨r, hr, hname, _, _, _, _, _, _, _, _, _, _, _, _, hk, hxs⟩ := hx
+  obtain ⟨s, hs, hname', _, _, _, _, _, _, _, _, _, _, _, _, hk', hys⟩ := hy
+  have eq := List.inj_on_of_nodup_map nd (sub r hr) hs
+    (SessionHead.name.inj (hname.symm.trans hname'))
+  subst s
+  cases hk.symm.trans hk'
+  refine paired_unique ?_ hxs hys
+  rintro cn x y ⟨a, ha, na, _, tx, _⟩ ⟨b, hb, nb, _, ty, _⟩
+  have eq := List.inj_on_of_nodup_map nd (sub a ha) hb (na.trans nb.symm)
+  subst b
+  exact Option.some.inj (tx.symm.trans ty)
+
+/-- Peeling the installed roots fixes the seeds before erasure. -/
+theorem InstalledInputs.seeds_agree {prior prior' roots roots' : List Row}
+    (sub : ∀ r ∈ roots, r ∈ roots') (nd : (roots'.map Row.name).Nodup)
+    {primary np cat cat' xs ys}
+    (hx : InstalledInputs prior roots primary np cat xs)
+    (hy : InstalledInputs prior' roots' primary np cat' ys) : xs = ys := by
+  refine paired_unique ?_ hx.1 hy.1
+  rintro owner x y ⟨ts, ht, h⟩ ⟨us, hu, h'⟩
+  obtain rfl := ht.agree sub nd hu
+  exact Option.some.inj (h.symm.trans h')
+
+/-- Agreement on an erased positive lookup lifts to every labelled sibling constructor. -/
+theorem InstalledInputs.lookup_agree {prior prior' roots roots' : List Row}
+    (sub : ∀ r ∈ prior, r ∈ prior') (nd : (prior'.map Row.name).Nodup)
+    {primary primary' np np' cat cat' xs ys}
+    (hx : InstalledInputs prior roots primary np cat xs)
+    (hy : InstalledInputs prior' roots' primary' np' cat' ys)
+    {hd : SessionHead}
+    (eq : Leap.SessionTheory.Nested.eraseCatalogue cat hd =
+      Leap.SessionTheory.Nested.eraseCatalogue cat' hd) : cat hd = cat' hd := by
+  unfold Leap.SessionTheory.Nested.eraseCatalogue at eq
+  cases h : cat hd <;> cases h' : cat' hd <;> simp only [h, h', Option.map_none, Option.map_some,
+    reduceCtorEq, Option.some.injEq] at eq ⊢
+  · have a := hx.2 _ _ h
+    have b := hy.2 _ _ h'
+    rename_i c d
+    cases c
+    cases d
+    simp only [Leap.SessionTheory.Nested.Container.erase, Leap.SessionTheory.ContainerAt.mk.injEq] at eq
+    obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, _⟩ := eq
+    have e := paired_unique (R := fun n => InstalledCtors prior _ (.name n))
+      (S := fun n => InstalledCtors prior' _ (.name n)) (fun _ _ _ => InstalledCtors.agree sub nd) a b
+    cases e
+    rfl
+
+open Leap.SessionTheory.Nested in
+/-- Catalogue agreement at the visited heads suffices even if later rows add other entries.
+Replay reproduces each selected occurrence, including repeated uses of an existing key. -/
+theorem InstalledInputs.replay {prior roots after : List Row}
+    (sub : ∀ r ∈ prior, r ∈ after) (installed : ∀ r ∈ roots, r ∈ after)
+    (nd : (after.map Row.name).Nodup) {primary np cat cat' xs ys levels outs outs' reg reg'}
+    (hx : InstalledInputs prior roots primary np cat xs)
+    (hy : InstalledInputs after after primary np cat' ys)
+    (coh : Coherent cat)
+    (run : SessionQueue cat primary np levels List.nil xs outs reg)
+    (again : SessionQueue cat' primary np levels List.nil ys outs' reg')
+    (seeds : ∀ cs ∈ xs, ∀ c ∈ cs, ∀ hd, c.Occurs (· = hd) →
+      eraseCatalogue cat hd = eraseCatalogue cat' hd)
+    (added : ∀ e ∈ reg, ∀ c ∈ e.bodies, ∀ hd, c.Occurs (· = hd) →
+      eraseCatalogue cat hd = eraseCatalogue cat' hd) :
+    outs = outs' ∧ reg = reg' := by
+  obtain rfl := hx.seeds_agree installed nd hy
+  exact run.agree again coh .nil
+    (fun cs hcs c hc hd h => hx.lookup_agree sub nd hy (seeds cs hcs c hc hd h))
+    (fun e he c hc hd h => hx.lookup_agree sub nd hy (added e he c hc hd h))
+
 /-- Field walk from a written field domain to its ordinary or recursive exit. -/
 inductive FieldWalkT (rows₀ : List Row) (Avoid Indep : OpenTerm → Prop)
     (unary binary : List Name) : OpenTerm → List OpenBinderT → OpenTerm → Prop where
@@ -179,7 +283,7 @@ def ScopedT (xs : List Nat) : OpenTerm → Prop
   | .free y => y ∈ xs
   | .app f a => ScopedT xs f ∧ ScopedT xs a
   | .lam t b | .pi t b => ScopedT xs t ∧ ScopedT xs b
-  | .letE t v b => ScopedT xs t ∧ ScopedT xs v ∧ ScopedT xs b
+  | .letE t v b _ => ScopedT xs t ∧ ScopedT xs v ∧ ScopedT xs b
   | .proj _ _ s => ScopedT xs s
   | _ => True
 
@@ -247,8 +351,8 @@ inductive Term.UniformOccs (primaryNames : List Name) (ps : List Name) (np : Nat
       UniformOccs primaryNames ps np d (.lam t b)
   | pi {d t b} : UniformOccs primaryNames ps np d t → UniformOccs primaryNames ps np (d + 1) b →
       UniformOccs primaryNames ps np d (.pi t b)
-  | letE {d t v b} : UniformOccs primaryNames ps np d t → UniformOccs primaryNames ps np d v →
-      UniformOccs primaryNames ps np (d + 1) b → UniformOccs primaryNames ps np d (.letE t v b)
+  | letE {d t v b nd} : UniformOccs primaryNames ps np d t → UniformOccs primaryNames ps np d v →
+      UniformOccs primaryNames ps np (d + 1) b → UniformOccs primaryNames ps np d (.letE t v b nd)
   | proj {d o i s} : o ∉ primaryNames → UniformOccs primaryNames ps np d s →
       UniformOccs primaryNames ps np d (.proj o i s)
   | bound {d i} : UniformOccs primaryNames ps np d (.bound i)
@@ -266,13 +370,18 @@ def UniformOccsOK (b : BlockDecl) (syn : BlockSyn b) : Prop :=
         OpenTerm.toClosedDExpr body.toOpen ∧
       body.UniformOccs primaryNames syn.universes b.params 0
 
-structure GroupPartition (rows₀ : List Row) (reg : Registry) where
+structure GroupPartition (rows₀ : List Row) (reg : Registry) (keys : FullKeys reg) where
   ngroups : Nat
   groupOf : Fin reg.length → Fin ngroups
   groupNested : Fin ngroups → Nat
   groupSibs : Fin ngroups → List Name
   groupLevels : Fin ngroups → List RawUniv
   groupParams : Fin ngroups → List (DExpr SessionHead)
+  fullParams : Fin ngroups → List (Leap.SessionTheory.Nested.Tree SessionHead)
+  projects : ∀ a : Fin reg.length, (keys a).erase = reg[a].key
+  unique : ∀ a b, keys a = keys b → a = b
+  paramsAt : ∀ a : Fin reg.length, (keys a).params = fullParams (groupOf a)
+  paramsErase : ∀ g, groupParams g = (fullParams g).map Leap.SessionTheory.Nested.Tree.erase
   entriesOK : ∀ a : Fin reg.length,
     let g := groupOf a
     ∃ r ∈ rows₀, r.name = reg[a].key.containerOcc ∧ r.unsafeFlag = false ∧ r.partialFlag = false ∧
@@ -283,15 +392,86 @@ structure GroupPartition (rows₀ : List Row) (reg : Registry) where
   /-- An entry's container is the sibling at its own sort. -/
   occ : ∀ a : Fin reg.length,
     (groupSibs (groupOf a))[reg[a].key.containerSort]? = some reg[a].key.containerOcc
-  /-- Entries with one container block, one level list and one parameter list are one group. -/
+  /-- Entries with one container block, one level list and one annotated parameter list are one group. -/
   whole : ∀ a₁ a₂ : Fin reg.length,
     groupSibs (groupOf a₁) = groupSibs (groupOf a₂) →
     reg[a₁].key.rawLevels = reg[a₂].key.rawLevels →
-    reg[a₁].key.abstractedParams = reg[a₂].key.abstractedParams →
+    (keys a₁).params = (keys a₂).params →
     groupOf a₁ = groupOf a₂
   /-- A group has an entry for every sibling of its container. -/
   complete : ∀ (g : Fin ngroups) (s : Fin (groupSibs g).length),
     ∃ a : Fin reg.length, groupOf a = g ∧ reg[a].key.containerSort = s.val
+
+/-- A group's ordinal is determined by the full parameter vector and the sibling sort. -/
+theorem GroupPartition.key_at {rows : List Row} {reg : Registry} {keys : FullKeys reg}
+    (gp : GroupPartition rows reg keys) (a : Fin reg.length) :
+    keys a = ⟨reg[a].key.containerOcc, reg[a].key.containerSort,
+      gp.groupLevels (gp.groupOf a), gp.fullParams (gp.groupOf a)⟩ := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hl, _⟩ := gp.entriesOK a
+  rw [← hl, ← gp.projects a, ← gp.paramsAt a]
+  rfl
+
+theorem GroupPartition.same_slot {rows : List Row} {reg : Registry} {keys : FullKeys reg}
+    (gp : GroupPartition rows reg keys) {a b : Fin reg.length}
+    (group : gp.groupOf a = gp.groupOf b) (sort : reg[a].key.containerSort = reg[b].key.containerSort) :
+    a = b := by
+  have ha := gp.occ a
+  rw [group, sort, gp.occ b] at ha
+  apply gp.unique
+  rw [gp.key_at a, gp.key_at b, group, sort, Option.some.inj ha]
+
+/-- Match a field to a sibling using the complete parameter trees. -/
+theorem GroupPartition.same_key {rows : List Row} {reg : Registry} {keys : FullKeys reg}
+    (gp : GroupPartition rows reg keys) {a b : Fin reg.length}
+    (occ : reg[a].key.containerOcc = reg[b].key.containerOcc)
+    (sort : reg[a].key.containerSort = reg[b].key.containerSort)
+    (levels : (keys a).levels = (keys b).levels)
+    (params : (keys a).params = (keys b).params) : a = b := by
+  rw [← gp.projects a, ← gp.projects b] at occ sort
+  apply gp.unique
+  revert occ sort levels params
+  cases keys a
+  cases keys b
+  simp only [Leap.SessionTheory.Nested.Key.erase, Leap.SessionTheory.Nested.Key.mk.injEq]
+  exact fun ho hs hl hp => ⟨ho, hs, hl, hp⟩
+
+/-- A field and its family map specialize the same installed template. Only the resulting
+key must determine a unique position. Distinct templates can specialize to one key. -/
+theorem GroupPartition.same_specialization {rows : List Row} {reg : Registry} {keys : FullKeys reg}
+    (gp : GroupPartition rows reg keys) {a b i j : Fin reg.length}
+    {us : List Name} {template : Leap.SessionTheory.Nested.Key SessionHead Name}
+    (group : gp.groupOf a = gp.groupOf b)
+    (field : template.specialize us (keys a).levels (keys a).params = some (keys i))
+    (family : template.specialize us (keys b).levels (keys b).params = some (keys j)) :
+    i = j := by
+  have levels : (keys a).levels = (keys b).levels := by rw [gp.key_at a, gp.key_at b, group]
+  have params : (keys a).params = (keys b).params := by rw [gp.paramsAt, gp.paramsAt, group]
+  rw [levels, params] at field
+  exact gp.unique i j (Option.some.inj (field.symm.trans family))
+
+/-- Replaying the template fixes the lookup at each installation ordinal. -/
+theorem GroupPartition.replay_specialization {rows : List Row} {reg : Registry} {keys : FullKeys reg}
+    (gp : GroupPartition rows reg keys) {a dst : Fin reg.length} {us : List Name}
+    {template installed : Leap.SessionTheory.Nested.Key SessionHead Name}
+    (replay : template = installed)
+    (family : template.specialize us (gp.groupLevels (gp.groupOf a)) (gp.fullParams (gp.groupOf a)) =
+      some (keys dst)) :
+    installed.specialize us (keys a).levels (keys a).params = some (keys dst) := by
+  rw [← replay, gp.key_at a]
+  exact family
+
+/-- Cast through the installing signature by ordinal, including when two distinct
+templates have a common specialization. -/
+theorem GroupPartition.installed_position {rows : List Row} {reg : Registry} {keys : FullKeys reg}
+    (gp : GroupPartition rows reg keys) {a b i j : Fin reg.length}
+    {us : List Name} {installed : Registry} {templates : FullKeys installed}
+    {x y : Fin installed.length}
+    (group : gp.groupOf a = gp.groupOf b) (ordinal : x.val = y.val)
+    (field : (templates x).specialize us (keys a).levels (keys a).params = some (keys i))
+    (family : (templates y).specialize us (keys b).levels (keys b).params = some (keys j)) :
+    i = j := by
+  obtain rfl := Fin.ext ordinal
+  exact gp.same_specialization group field family
 
 /-- Auxiliary `a'` occurs anywhere in the expanded constructors of entry `a`. -/
 def MentionsPriv (outss : List (List (DExpr SessionHead))) (p a a' : Nat) : Prop :=
@@ -299,7 +479,7 @@ def MentionsPriv (outss : List (List (DExpr SessionHead))) (p a a' : Nat) : Prop
 
 /-- Existing `group_order` + `has_own_prefix = false` (N7a). -/
 def GroupOrderOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) : Prop :=
-  ∃ (gp : GroupPartition rows₀ syn.registry) (pos : Fin gp.ngroups → Nat),
+  ∃ (gp : GroupPartition rows₀ syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat),
     (∀ g : Fin gp.ngroups, gp.groupNested g = 0 →
       ∀ param ∈ gp.groupParams g,
         match param.spine with
@@ -340,7 +520,7 @@ def ZeroCheckNestedOKTrig (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b
     ∃ a : Fin syn.registry.length, ∃ r ∈ rows₀, r.name = syn.registry[a].key.containerOcc ∧
       ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
         r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧ nst > 0) →
-  ∃ (gp : GroupPartition rows₀ syn.registry) (pos : Fin gp.ngroups → Nat),
+  ∃ (gp : GroupPartition rows₀ syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat),
     ∀ g : Fin gp.ngroups,
       ∃ (tContainers : List (Name × ContainerAt SessionHead Name))
         (tSeeds tOutss : List (List (DExpr SessionHead)))
@@ -358,21 +538,17 @@ def ZeroCheckNestedOKTrig (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b
                   (OpenTerm.toClosedDExpr rc.type.toOpen).bind (DExpr.peelPis tParams) = some seed)
                 cs (tSeeds[s.val]'(by omega))) ∧
         ContainerCatalogueT rows₀ (gp.groupSibs g) tContainers tSeeds ∧
-        (if gp.groupNested g = 0 then tReg = [] ∧ tOutss = tSeeds
-         else ReplaceQueueAt
-           (fun | .name n => (tContainers.find? (·.1 == n)).map Prod.snd | .priv _ => none)
-           ((gp.groupSibs g).map .name) SessionHead.priv sessionLitSupport
-           tParams (tLevels.map .param) List.nil tSeeds tOutss tReg) ∧
-        ∃ (famAux : Fin tReg.length → Fin syn.registry.length),
+        ∃ (tKeys : FullKeys tReg),
+          (if gp.groupNested g = 0 then tReg = [] ∧ tOutss = tSeeds
+           else Leap.SessionTheory.Nested.KeyedDiscovery
+             (InstalledInputs rows₀ rows₀ ((gp.groupSibs g).map .name) tParams)
+             ⟨(gp.groupSibs g).map .name,
+               (fun | .name n => (tContainers.find? (·.1 == n)).map Prod.snd | .priv _ => none),
+               tSeeds, tReg, tOutss⟩ tParams (tLevels.map .param) tKeys) ∧
+          ∃ (famAux : Fin tReg.length → Fin syn.registry.length),
           (∀ τ : Fin tReg.length,
-            let tk := tReg[τ].key
-            let ek := syn.registry[famAux τ].key
-            ek.containerOcc = tk.containerOcc ∧ ek.containerSort = tk.containerSort ∧
-            (∃ ls', tk.rawLevels.mapM (fun u => (univCopy tLevels (gp.groupLevels g) u).map (·.1)) = some ls' ∧
-              ek.rawLevels = ls') ∧
-            (∃ ps', tk.abstractedParams.mapM (fun p =>
-                (DExpr.copyLevels tLevels (gp.groupLevels g) p).map (DExpr.instTerms (gp.groupParams g) 0)) = some ps' ∧
-              ek.abstractedParams = ps')) ∧
+            (tKeys τ).specialize tLevels (gp.groupLevels g) (gp.fullParams g) =
+              some (syn.fullKeys (famAux τ))) ∧
           ∀ (mem : Fin (gp.groupSibs g).length ⊕ Fin tReg.length)
             (e : Fin syn.registry.length),
             (match mem with
@@ -402,7 +578,7 @@ def ZeroCheckNestedOKTrig (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b
 /-- Confined zero check R1–R4 (N7b, N8), strictly positive in `rows₀` by reading nested
 counts from the group partition `gp`. -/
 def ZeroCheckNestedOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) : Prop :=
-  ∃ (gp : GroupPartition rows₀ syn.registry) (pos : Fin gp.ngroups → Nat),
+  ∃ (gp : GroupPartition rows₀ syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat),
     (syn.registry ≠ [] ∧ (∃ φ, syn.resultLevel.eval φ = 0) ∧ ∃ g, gp.groupNested g > 0) →
     ∀ g : Fin gp.ngroups,
       ∃ (tContainers : List (Name × ContainerAt SessionHead Name))
@@ -421,21 +597,17 @@ def ZeroCheckNestedOK (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) : 
                   (OpenTerm.toClosedDExpr rc.type.toOpen).bind (DExpr.peelPis tParams) = some seed)
                 cs (tSeeds[s.val]'(by omega))) ∧
         ContainerCatalogueT rows₀ (gp.groupSibs g) tContainers tSeeds ∧
-        (if gp.groupNested g = 0 then tReg = [] ∧ tOutss = tSeeds
-         else ReplaceQueueAt
-           (fun | .name n => (tContainers.find? (·.1 == n)).map Prod.snd | .priv _ => none)
-           ((gp.groupSibs g).map .name) SessionHead.priv sessionLitSupport
-           tParams (tLevels.map .param) List.nil tSeeds tOutss tReg) ∧
-        ∃ (famAux : Fin tReg.length → Fin syn.registry.length),
+        ∃ (tKeys : FullKeys tReg),
+          (if gp.groupNested g = 0 then tReg = [] ∧ tOutss = tSeeds
+           else Leap.SessionTheory.Nested.KeyedDiscovery
+             (InstalledInputs rows₀ rows₀ ((gp.groupSibs g).map .name) tParams)
+             ⟨(gp.groupSibs g).map .name,
+               (fun | .name n => (tContainers.find? (·.1 == n)).map Prod.snd | .priv _ => none),
+               tSeeds, tReg, tOutss⟩ tParams (tLevels.map .param) tKeys) ∧
+          ∃ (famAux : Fin tReg.length → Fin syn.registry.length),
           (∀ τ : Fin tReg.length,
-            let tk := tReg[τ].key
-            let ek := syn.registry[famAux τ].key
-            ek.containerOcc = tk.containerOcc ∧ ek.containerSort = tk.containerSort ∧
-            (∃ ls', tk.rawLevels.mapM (fun u => (univCopy tLevels (gp.groupLevels g) u).map (·.1)) = some ls' ∧
-              ek.rawLevels = ls') ∧
-            (∃ ps', tk.abstractedParams.mapM (fun p =>
-                (DExpr.copyLevels tLevels (gp.groupLevels g) p).map (DExpr.instTerms (gp.groupParams g) 0)) = some ps' ∧
-              ek.abstractedParams = ps')) ∧
+            (tKeys τ).specialize tLevels (gp.groupLevels g) (gp.fullParams g) =
+              some (syn.fullKeys (famAux τ))) ∧
           ∀ (mem : Fin (gp.groupSibs g).length ⊕ Fin tReg.length)
             (e : Fin syn.registry.length),
             (match mem with
@@ -503,8 +675,10 @@ def BlockLayoutPos (rows₀ : List Row) (b : BlockDecl) (syn : BlockSyn b) (rs :
     List.Forall₂ (fun (c : CtorDecl) (seed : DExpr SessionHead) =>
       (OpenTerm.toClosedDExpr c.sig.type.toOpen).bind (DExpr.peelPis b.params) = some seed)
       i.ctors ss) b.types syn.seeds ∧
-  ReplaceQueueAt syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
-    sessionLitSupport b.params (syn.universes.map RawUniv.param) List.nil syn.seeds syn.outss syn.registry ∧
+  Leap.SessionTheory.Nested.KeyedDiscovery
+    (InstalledInputs rows₀ rs ((b.types.map (·.sig.name)).map .name) b.params)
+    ⟨(b.types.map (·.sig.name)).map .name, syn.containerFn, syn.seeds, syn.registry, syn.outss⟩
+    b.params (syn.universes.map RawUniv.param) syn.fullKeys ∧
   syn.outss.length = memberCountT b syn.registry ∧
   (∀ s : Fin b.types.length,
     syn.arity s.val = (b.types[s]).indices ∧

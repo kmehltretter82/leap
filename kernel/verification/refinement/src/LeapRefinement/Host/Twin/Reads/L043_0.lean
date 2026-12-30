@@ -3,13 +3,27 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L043_0
 public import LeapRefinement.Host.ReadsWithin
+public import LeapRefinement.Host.Twin.Reads.L000_5
+public import LeapRefinement.Host.Twin.Reads.L004_1
+public import LeapRefinement.Host.Twin.Reads.L005_0
+public import LeapRefinement.Host.Twin.Reads.L008_0
+public import LeapRefinement.Host.Twin.Reads.L009_1
+public import LeapRefinement.Host.Twin.Reads.L012_0
+public import LeapRefinement.Host.Twin.Reads.L020_1
+public import LeapRefinement.Host.Twin.Reads.L024_0
+public import LeapRefinement.Host.Twin.Reads.L028_0
+public import LeapRefinement.Host.Twin.Reads.L030_0
+public import LeapRefinement.Host.Twin.Reads.L031_0
+public import LeapRefinement.Host.Twin.Reads.L034_0
 public import LeapRefinement.Host.Twin.Reads.L035_0
+public import LeapRefinement.Host.Twin.Reads.L036_0
+public import LeapRefinement.Host.Twin.Reads.L038_0
 public import LeapRefinement.Host.Twin.Reads.L042_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.inductive.check_block
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.parse.Input.check_queued_with_order
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.inductive.generate_nested
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.parse.Input.settle_batch
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L043_0

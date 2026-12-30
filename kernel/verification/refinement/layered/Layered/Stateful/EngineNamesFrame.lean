@@ -764,6 +764,7 @@ derive_names_frame Kernel.nbe.Engine.const_levels
 derive_names_frame Kernel.nbe.Engine.subst_list_loop
 derive_names_frame Kernel.nbe.Engine.subst_list
 derive_names_frame Kernel.nbe.Engine.constant
+derive_names_frame Kernel.nbe.Engine.head_value
 derive_names_frame Kernel.nbe.Engine.named
 derive_names_frame Kernel.nbe.Engine.infer_compound_loop1_loop0
 derive_names_frame Kernel.nbe.Engine.conv_loop

@@ -63,13 +63,15 @@ derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.step_abstraction
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.bits_lam
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.bits_schemas
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.eager
-derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.start
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fix_call
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fix_go
-derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.go_lam
-derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fuel_ty
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fix_base
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fix_loop
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fun_ty
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.impl.zero
+derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fix_loop_schemas
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.step_ty
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.step_lam
-derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fun_ty
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fix_step_schemas
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.decidable
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fix_logic_schemas
@@ -87,7 +89,6 @@ derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.reflects
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.intro
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.relation
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.decides
-derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.op_lam
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.unfolds_to_fix
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.euclid_call
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.euclid_on_false
@@ -98,7 +99,6 @@ derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.mod_short
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.mod_fits
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.mod_branch_schemas
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.mod_branch
-derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.impl.zero
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.mod_unfold_schemas
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.fuel_context
 derive_body_backing Leap.Host.Twin.Body.Kernel.native.Verifier.base_case

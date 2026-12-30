@@ -1,18 +1,24 @@
 # Kernel correctness proof
 
-> **Kernel proof pending.** The machine-checked proof of soundness and consistency described below does not yet cover the Lean 4.39 kernel on this branch. It covers the kernel on `main`, and Leap is not released from `next`.
-
-`leap-kernel` has a machine-checked Lean 4.36.0 proof of soundness and consistency for its typed checking engine, with zero admitted proof steps (`sorryAx`) in either end theorem or anywhere in the proof library.
+The typed checking engine in `leap-kernel` targets Lean 4.39. Lean 4.36.0 checks the proof of its soundness and consistency, with zero admitted proof steps (`sorryAx`) in either end theorem or anywhere in the proof library.
 
 The proof establishes a three-step chain:
 
-- **Soundness:** Under documented host and caller assumptions, every safe declaration the Rust checking engine accepts (and does not roll back) is derivable in [metalean](https://github.com/intgrah/metalean)'s typing rules.
-- **Set-theoretic model:** Under the same documented assumptions plus inaccessible cardinals (Metalean's inaccessible-cardinal axiom), when every accepted safe axiom is one of Lean's three standard axioms, [`Leap.Statement.kernel_consistent`](refinement/layered/Layered/Theorem.lean) exports a set-theoretic model (`HasSetModel`) of the accepted environment in which every derivable closed typing and equality judgment holds, so every proposition proved in that environment is true there, not just consistent.
-- **Consistency:** Under those same conditions, the accepted environment is consistent and cannot prove `False` ($\forall P : \mathrm{Prop},\, P$). Even when other declarations use `sorryAx`, every dependency-closed part using only the standard axioms remains consistent (`Leap.Statement.kernel_sound`).
+- **Soundness.** Under the documented assumptions, every safe declaration the kernel [accepts](ASSUMPTIONS.md#what-a-successful-check-means) follows Lean's typing rules, as formalized in [metalean](https://github.com/intgrah/metalean).
+- **Set-theoretic model.** If every safe axiom is one of Lean's three standard ones, the proof gives a set-theoretic model in which every proposition proved in that environment is true.
+- **Consistency.** Under the same conditions, the environment cannot prove `False` ($\forall P : \mathrm{Prop},\, P$). Even when other declarations use `sorryAx`, each [dependency-closed part](ASSUMPTIONS.md#consistency-of-part-of-an-environment) using only the standard axioms remains consistent. Such a part keeps declaration order, the dependencies of its safe declarations and the required built-ins.
+
+The model and both consistency results assume a strictly increasing infinite sequence of inaccessible cardinals.
 
 The proof covers the typed kernel interface that the Leap toolchain calls. The standalone `lean4export` NDJSON reader and its export checking path, used to compare with other checkers and in the regression suite, sit outside it.
 
 Leap's elaborator, error recovery (which can install a named axiom in place of a rejected proof), unsafe and partial definitions, completeness, performance, termination, and release-binary matching also sit outside scope. See [Assumptions and evidence](ASSUMPTIONS.md) for the full trust boundary and how to inspect a build.
+
+## How the proof treats `have`
+
+When checking a `have`, the engine checks the body with the bound variable's value hidden. In declarations and query bodies, the [soundness statement](refinement/src/LeapRefinement/Statement/Reads.lean) reads the whole `have` as a metalean `let`. Its typing rule substitutes the value into the body. The theorem does not establish that the body type-checks with the value hidden.
+
+In the binders that supply a query's local context, a `have` introduces a variable of its declared type and discards the value. If a later binder's type or a visible `let`'s value needs that hidden value, the context falls outside the [query guarantees](ASSUMPTIONS.md#query-contexts-and-have). A later `have` also discards its own value.
 
 ## Headline theorems
 
@@ -27,10 +33,10 @@ theorem kernel_consistent (b : BuildIdentity) :
     ∀ (tr : Transcript), Runs b tr → ConsistentTranscript tr
 ```
 
-Both theorems assume the host and caller rules inside `Runs b`, and `kernel_sound` additionally takes `StdLibAndImagePremises b` (pinning the build to the extracted Rust image and modeled library laws, used for the non-vacuity witness):
+The single-session [`Runs b`](refinement/src/LeapRefinement/Statement/Runs.lean) requires the extracted kernel image and the host and caller rules. Of the four theorems on this page, only the single-session `kernel_consistent` has no separate `StdLibAndImagePremises b` argument. That argument covers the extracted image and the modeled standard-library laws.
 
 - **Non-vacuity:** the engine admits both an accepting run and a rejecting run.
-- **Sound transcripts (`SoundTranscript`):** at every prefix of a run, all settled safe declarations are realized by a well-formed metalean environment that justifies inspections and positive query answers, and every dependency-closed part using only the three standard axioms is realized by a well-formed, consistent environment even if other declarations use `sorryAx`.
+- **Sound transcripts (`SoundTranscript`).** At every prefix of the call history, each input has a well-formed metalean environment that realizes its [settled safe declarations](ASSUMPTIONS.md#what-a-successful-check-means) in order. The theorem covers [inspections](ASSUMPTIONS.md#inspections) that read kernel state (`nameKey`, `getLevel`, `getNode` and successful `getDecl`) and [positive query answers](ASSUMPTIONS.md#query-contexts-and-have) under their stated conditions. Each qualifying dependency-closed part has a well-formed, consistent environment.
 - **Whole-environment consistency and set-theoretic model (`ConsistentTranscript`):** at every prefix and on every input, if every accepted safe axiom is one of Lean's three standard axioms (`propext`, `Quot.sound`, `Classical.choice` at their standard types), the accepted declarations are realized by a well-formed environment with no closed term of type `∀ P : Prop, P` (`Consistent`) and a Metalean set-theoretic model (`HasSetModel`, relative to Metalean's inaccessible-cardinal axiom):
 
 ```lean
@@ -100,9 +106,11 @@ Assuming a strictly increasing infinite sequence of inaccessible cardinals (`Car
 
 ### Inductive coverage and open questions
 
-Neither end theorem carries a support premise on inductive declarations: the refinement bridge proves that every safe inductive block accepted by Leap's Rust engine satisfies metalean's support predicate, so every accepted safe inductive block is covered by the consistency theorem.
+The proof establishes metalean's support predicate for every settled safe inductive block. The consistency theorem requires no extra support assumption from the caller.
 
-The known cases where Leap's inductive admission checks decline or reject a safe declaration that stock Lean 4.36 accepts are narrow corner cases, none of which occur in Init, Mathlib, Aeneas, CompPoly, or CompStark:
+The typed input omits elaborator metadata (`mdata`). Nested inductive discovery compares binder names, binder information and the `let`/`have` flag in the resulting parameters. A metadata wrapper around the head of an application can prevent stock Lean 4.39 from recognizing a nested occurrence that Leap sees after erasure. The proof covers the block passed to the typed kernel.
+
+Examples of safe inductive declarations that stock Lean 4.39 accepts and Leap can decline or reject include the following.
 
 - Constructor fields whose positivity relies on a head recursor, projection, or quotient reduction rather than beta, zeta, or delta alone (listed in [deviations.tsv](../tests/deviations.tsv)).
 - Nested blocks triggering Leap's ordinary-group cycle or own-prefix guards, its auxiliary index-level check, or (only for `Prop`/`Sort u` blocks nesting through an already-nested container) its zero-rank check.

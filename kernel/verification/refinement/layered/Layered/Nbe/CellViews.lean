@@ -37,9 +37,9 @@ def nodeV : expr_ast.Node → NodeView U32
   | .«Sort» l => .sort l
   | .Const n us => .const n (UniverseArgs.toList us)
   | .App a b => .app a b
-  | .Lam a b => .lam a b
-  | .Pi a b => .pi a b
-  | .Let a b c => .letE a b c
+  | .Lam a b n info => .lam a b n info.val
+  | .Pi a b n info => .pi a b n info.val
+  | .Let a b c n nd => .letE a b c n nd
   | .Proj n i a => .proj n i.val a
   | .Nat k => .natLit k.val
   | .Str s => .strLit s

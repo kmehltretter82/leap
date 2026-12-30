@@ -4,26 +4,24 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L008_0
 public import LeapRefinement.Host.ReadsWithin
 public import LeapRefinement.Host.Twin.Reads.L001_1
-public import LeapRefinement.Host.Twin.Reads.L003_6
-public import LeapRefinement.Host.Twin.Reads.L006_6
 public import LeapRefinement.Host.Twin.Reads.L007_0
 public import LeapRefinement.Host.Twin.Reads.L007_1
-public import LeapRefinement.Host.Twin.Reads.L007_2
+public import LeapRefinement.Host.Twin.Reads.L007_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.check.Checker.consecutive
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.Signature.into_decl_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.identical.Equal.expr
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.identical.Fingerprints.expr
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.identical.Input.identical_constructor
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.has_own_prefix_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared3Shared0PairU32U32Bool.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.check_ctor_params_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.check_container_levels
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.has_own_prefix_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_checked_inductives
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_constructors
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_inductive_formers_as_axioms
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_inductives
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.find_nested_key
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L008_0

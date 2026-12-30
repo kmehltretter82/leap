@@ -199,10 +199,10 @@ inductive Reads {ζ : Sigs} (E : Env ζ) (R : HeadRuleSet ζ) {pre : punitEnv.as
       Reads E R ρ ps hnd Ξ φ d d' →
       Reads E R ρ ps hnd (Ξ.snocVar d') (liftFree φ) b b' →
       Reads E R ρ ps hnd Ξ φ (.pi d b) (.forallE d' b')
-  | letE {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ} {ty v b ty' v' b'} :
+  | letE {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ} {ty v b ty' v' b' nd} :
       Reads E R ρ ps hnd Ξ φ ty ty' → Reads E R ρ ps hnd Ξ φ v v' →
       Reads E R ρ ps hnd (Ξ.snocLet ty' v') (liftFree φ) b b' →
-      Reads E R ρ ps hnd Ξ φ (.letE ty v b) (.letE ty' v' b')
+      Reads E R ρ ps hnd Ξ φ (.letE ty v b nd) (.letE ty' v' b')
   | natLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ} {k t} :
       ρ.litN k = some t → Reads E R ρ ps hnd Ξ φ (.natLit k) t.wkClosed
   | strLit {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ} {s t} :
@@ -264,9 +264,9 @@ inductive ProjTeleOK {ζ : Sigs} (E : Env ζ) {pre : punitEnv.as ⟶ E.as} (ρ :
   | pi {ℓ n d b d' b'} :
       ProjTeleOK E ρ d d' → ProjTeleOK E ρ b b' →
       ProjTeleOK E ρ (.pi d b) (.forallE (ℓ := ℓ) (n := n) d' b')
-  | letE {ℓ n ty v b ty' v' b'} :
+  | letE {ℓ n ty v b ty' v' b' nd} :
       ProjTeleOK E ρ ty ty' → ProjTeleOK E ρ v v' → ProjTeleOK E ρ b b' →
-      ProjTeleOK E ρ (.letE ty v b) (.letE (ℓ := ℓ) (n := n) ty' v' b')
+      ProjTeleOK E ρ (.letE ty v b nd) (.letE (ℓ := ℓ) (n := n) ty' v' b')
   | proj {ι : IndSig} {η : Head ζ (.inductive ι)} {ℓ n owner idx s s' sSort c hi ls v
       ps_raw fieldIdx dec} :
       ρ.coord owner = some (.ind η sSort) →
@@ -519,7 +519,7 @@ def Term.NoProj : Term → Prop
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .app f a => f.NoProj ∧ a.NoProj
   | .lam d b | .pi d b => d.NoProj ∧ b.NoProj
-  | .letE ty v b => ty.NoProj ∧ v.NoProj ∧ b.NoProj
+  | .letE ty v b _ => ty.NoProj ∧ v.NoProj ∧ b.NoProj
   | .proj _ _ _ => False
 
 theorem Reads.det_noProj {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
@@ -563,7 +563,7 @@ theorem Reads.det_noProj {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : pu
       have hd := ihd hnp.1 hd₁ hd₂
       subst hd
       rw [ihb hnp.2 hb₁ hb₂]
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro _ _ _ _ _ _ h₁ h₂
     cases h₁ with | letE ht₁ hv₁ hb₁ =>
     cases h₂ with | letE ht₂ hv₂ hb₂ =>
@@ -596,6 +596,14 @@ theorem TypedReads.of_noProj {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre 
   refine ⟨hr, by simpa [LocalContext.toCtx, hσ] using hty, fun r' hr' => ?_⟩
   rw [← Reads.det_noProj hnp hr hr']
   simpa [LocalContext.toCtx, hσ] using hty
+
+/-- Peel the query prefix. A hidden value contributes only a variable of its declared type. -/
+def peelBinders : Nat → Term → Option (List (Term ⊕ (Term × Term)) × Term)
+  | 0, e => some (List.nil, e)
+  | n + 1, .lam d b => (peelBinders n b).map fun (bs, body) => (.inl d :: bs, body)
+  | n + 1, .letE ty _ b true => (peelBinders n b).map fun (bs, body) => (.inl ty :: bs, body)
+  | n + 1, .letE ty v b false => (peelBinders n b).map fun (bs, body) => (.inr (ty, v) :: bs, body)
+  | _ + 1, _ => none
 
 /-! ### Oriented recursor rule RHS syntax -/
 

@@ -14,16 +14,16 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.parse.views.has_copy_component
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.Insts.Leap_kernelScope_storeStore.bound
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.fingerprint_packed
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.flush_free_tail
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.free_bound_lookup
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.free_slow
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.level_args_at
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.mask_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.nodes_equal
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.same_packed
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.view_packed
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnMutTupleU32ArrayU322.call_mut
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnMutTupleU32ArrayU322.call_mut
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.StorageView.extra_at
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_5 Kernel.scope_backend.StorageView.packed_ref
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L002_5

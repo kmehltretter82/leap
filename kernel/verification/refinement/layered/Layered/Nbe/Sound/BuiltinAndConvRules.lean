@@ -398,17 +398,17 @@ theorem decode_ofNat {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {tyE : Std.U32} {ty₀ : Expr L.ζ ps.length 0}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hnd .nil (fun _ => none) tyE ty₀)
     (hty : L.E[.nil] ⊢ ofNatT : ty₀{lsFun})
-    (hsch : ∃ a b usNat usCh, W.node tyE = some (.Pi a b) ∧
+    (hsch : ∃ a b usNat usCh, W.PiAt tyE a b ∧
       W.node a = some (.Const nNat usNat) ∧ W.args usNat = some [] ∧
       W.node b = some (.Const nChar usCh) ∧ W.args usCh = some []) :
     L.E[.nil] ⊢ ofNatT : .forallE natT charT.wk := by
   subst hps
-  obtain ⟨a, b, usNat, usCh, hndON, hndA, hargsA, hndB, hargsB⟩ := hsch
+  obtain ⟨a, b, usNat, usCh, ⟨_, _, hndON⟩, hndA, hargsA, hndB, hargsB⟩ := hsch
   have hLndON := hL.nodesAgree tyE _ hndON
   have hLndA := hL.nodesAgree a _ hndA
   have hLndB := hL.nodesAgree b _ hndB
   cases hden with
-  | @pi _ _ _ _ _ _ _ ta tb hnd' hta htb =>
+  | @pi _ _ _ _ _ _ _ ta tb _ _ hnd' hta htb =>
     rw [hLndON] at hnd'; cases hnd'
     cases hta with
     | const hnda' hresa hcoa hudena hdena =>
@@ -447,13 +447,13 @@ theorem decode_nil {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     {tyE : Std.U32} {ty₀ : Expr L.ζ ps.length 0}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hnd .nil (fun _ => none) tyE ty₀)
     (hty : L.E[.nil] ⊢ nilT0 : ty₀{lsFun})
-    (hsch : ∃ a b, W.node tyE = some (.Pi a b) ∧ W.SchemaDomain a uN ∧ W.SchemaListType nList b uN 0) :
+    (hsch : ∃ a b, W.PiAt tyE a b ∧ W.SchemaDomain a uN ∧ W.SchemaListType nList b uN 0) :
     L.E[.nil] ⊢ nilT0 : .forallE (.sort Level.zero.succ) (.app listT0.wk (.var ⟨0, by omega⟩)) := by
   subst hps
-  obtain ⟨a, b, hndNil, hdom, hlist⟩ := hsch
+  obtain ⟨a, b, ⟨_, _, hndNil⟩, hdom, hlist⟩ := hsch
   have hLndNil := hL.nodesAgree tyE _ hndNil
   cases hden with
-  | @pi _ _ _ _ _ _ _ ta tb hnd' hta htb =>
+  | @pi _ _ _ _ _ _ _ ta tb _ _ hnd' hta htb =>
     rw [hLndNil] at hnd'; cases hnd'
     have htaEq := decode_schemaDomain hL hdom hnd hta
     obtain ⟨tList, _, hdenTL, htbEq⟩ := decode_schemaListType hL hresList hcoList hlist hnd htb
@@ -479,9 +479,9 @@ theorem decode_cons {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hnd .nil (fun _ => none) tyE ty₀)
     (hty : L.E[.nil] ⊢ consT0 : ty₀{lsFun})
     (hsch : ∃ a1 b1 a2 b2 a3 b3,
-      W.node tyE = some (.Pi a1 b1) ∧ W.SchemaDomain a1 uC ∧
-      W.node b1 = some (.Pi a2 b2) ∧ W.node a2 = some (.Bound 0#u32) ∧
-      W.node b2 = some (.Pi a3 b3) ∧ W.SchemaListType nList a3 uC 1 ∧
+      W.PiAt tyE a1 b1 ∧ W.SchemaDomain a1 uC ∧
+      W.PiAt b1 a2 b2 ∧ W.node a2 = some (.Bound 0#u32) ∧
+      W.PiAt b2 a3 b3 ∧ W.SchemaListType nList a3 uC 1 ∧
       W.SchemaListType nList b3 uC 2) :
     L.E[.nil] ⊢ consT0 :
       .forallE (.sort Level.zero.succ)
@@ -489,22 +489,22 @@ theorem decode_cons {W : World} {g : GenContextC} {K : Std.U32 → Prop}
           (.forallE (.app listT0.wk.wk (.var ⟨0, by omega⟩))
             (.app listT0.wk.wk.wk (.var ⟨0, by omega⟩)))) := by
   subst hps
-  obtain ⟨a1, b1, a2, b2, a3, b3, hndC1, hdomC1, hndC2, hndCa2, hndC3, hlistCa3, hlistCb3⟩ := hsch
+  obtain ⟨a1, b1, a2, b2, a3, b3, ⟨_, _, hndC1⟩, hdomC1, ⟨_, _, hndC2⟩, hndCa2, ⟨_, _, hndC3⟩, hlistCa3, hlistCb3⟩ := hsch
   have hLndC1 := hL.nodesAgree tyE _ hndC1
   have hLndC2 := hL.nodesAgree b1 _ hndC2
   have hLndCa2 := hL.nodesAgree a2 _ hndCa2
   have hLndC3 := hL.nodesAgree b2 _ hndC3
   cases hden with
-  | @pi _ _ _ _ _ _ _ ta1 tb1 hnd1' hta1 htb1 =>
+  | @pi _ _ _ _ _ _ _ ta1 tb1 _ _ hnd1' hta1 htb1 =>
     rw [hLndC1] at hnd1'; cases hnd1'
     cases htb1 with
-    | @pi _ _ _ _ _ _ _ ta2 tb2 hnd2' hta2 htb2 =>
+    | @pi _ _ _ _ _ _ _ ta2 tb2 _ _ hnd2' hta2 htb2 =>
       rw [hLndC2] at hnd2'; cases hnd2'
       cases hta2 with
       | bound hlt2 hnda2' =>
         rw [hLndCa2] at hnda2'; cases hnda2'
         cases htb2 with
-        | @pi _ _ _ _ _ _ _ ta3 tb3 hnd3' hta3 htb3 =>
+        | @pi _ _ _ _ _ _ _ ta3 tb3 _ _ hnd3' hta3 htb3 =>
           rw [hLndC3] at hnd3'; cases hnd3'
           have hta1Eq := decode_schemaDomain hL hdomC1 hnd hta1
           obtain ⟨tList1, _, hdenTL1, hta3Eq⟩ :=
@@ -541,21 +541,21 @@ theorem decode_ofList {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hnd .nil (fun _ => none) tyE ty₀)
     (hty : L.E[.nil] ⊢ ofListT : ty₀{lsFun})
     (hsch : ∃ a b f ch usList usCh usStr,
-      W.node tyE = some (.Pi a b) ∧ W.node a = some (.App f ch) ∧
+      W.PiAt tyE a b ∧ W.node a = some (.App f ch) ∧
       W.node f = some (.Const nList usList) ∧ W.args usList = some [Lvl.zero] ∧
       W.node ch = some (.Const nChar usCh) ∧ W.args usCh = some [] ∧
       W.node b = some (.Const nStr usStr) ∧ W.args usStr = some []) :
     L.E[.nil] ⊢ ofListT : .forallE (.app listT0 charT) strT.wk := by
   subst hps
   obtain ⟨aOL, bOL, fOL, chOL, usListOL, usChOL, usStrOL,
-    hndOL, hndOLa, hndOLf, hargsListOL, hndOLch, hargsChOL, hndOLb, hargsStrOL⟩ := hsch
+    ⟨_, _, hndOL⟩, hndOLa, hndOLf, hargsListOL, hndOLch, hargsChOL, hndOLb, hargsStrOL⟩ := hsch
   have hLndOL := hL.nodesAgree tyE _ hndOL
   have hLndOLa := hL.nodesAgree aOL _ hndOLa
   have hLndOLf := hL.nodesAgree fOL _ hndOLf
   have hLndOLch := hL.nodesAgree chOL _ hndOLch
   have hLndOLb := hL.nodesAgree bOL _ hndOLb
   cases hden with
-  | @pi _ _ _ _ _ _ _ ta tb hnd' hta htb =>
+  | @pi _ _ _ _ _ _ _ ta tb _ _ hnd' hta htb =>
     rw [hLndOL] at hnd'; cases hnd'
     cases hta with
     | @app _ _ _ _ _ _ _ tf tch hnda' htf htch =>
@@ -614,22 +614,22 @@ theorem decode_arrayMk {W : World} {g : GenContextC} {K : Std.U32 → Prop}
     (hden : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hnd .nil (fun _ => none) tyE ty₀)
     (hty : L.E[.nil] ⊢ arrayMkT0 : ty₀{lsFun})
     (hsch : ∃ a1 b1 a2 b2,
-      W.node tyE = some (.Pi a1 b1) ∧ W.SchemaDomain a1 uA ∧
-      W.node b1 = some (.Pi a2 b2) ∧ W.SchemaListType nList a2 uA 0 ∧
+      W.PiAt tyE a1 b1 ∧ W.SchemaDomain a1 uA ∧
+      W.PiAt b1 a2 b2 ∧ W.SchemaListType nList a2 uA 0 ∧
       W.SchemaListType nArray b2 uA 1) :
     L.E[.nil] ⊢ arrayMkT0 :
       .forallE (.sort Level.zero.succ)
         (.forallE (.app listT0.wk (.var ⟨0, by omega⟩))
           (.app arrayT0.wk.wk (.var ⟨0, by omega⟩))) := by
   subst hps
-  obtain ⟨a1, b1, a2, b2, hnd1, hdom1, hnd2, hlist, harr⟩ := hsch
+  obtain ⟨a1, b1, a2, b2, ⟨_, _, hnd1⟩, hdom1, ⟨_, _, hnd2⟩, hlist, harr⟩ := hsch
   have hLnd1 := hL.nodesAgree tyE _ hnd1
   have hLnd2 := hL.nodesAgree b1 _ hnd2
   cases hden with
-  | @pi _ _ _ _ _ _ _ ta1 tb1 hnd1' hta1 htb1 =>
+  | @pi _ _ _ _ _ _ _ ta1 tb1 _ _ hnd1' hta1 htb1 =>
     rw [hLnd1] at hnd1'; cases hnd1'
     cases htb1 with
-    | @pi _ _ _ _ _ _ _ ta2 tb2 hnd2' hta2 htb2 =>
+    | @pi _ _ _ _ _ _ _ ta2 tb2 _ _ hnd2' hta2 htb2 =>
       rw [hLnd2] at hnd2'; cases hnd2'
       have hta1Eq := decode_schemaDomain hL hdom1 hnd hta1
       obtain ⟨tList, _, hdenTL, hta2Eq⟩ := decode_schemaListType hL hresList hcoList hlist hnd hta2
@@ -864,10 +864,10 @@ theorem decodeTypeConstructor {W : Layered.Nbe.World} {g : GenContextC} {K : Std
     {e : Std.U32} {ty : Expr L.ζ ps.length 0} {f : Expr L.ζ ℓ 0}
     (read : Leap.EndStatement.ExprDenotes L.E .all L.B L.nodes L.srcLevels ps nd .nil (fun _ => none) e ty)
     (typed : L.E[.nil] ⊢ f : ty{ls})
-    (shape : ∃ a b, W.node e = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) :
+    (shape : ∃ a b, W.PiAt e a b ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) :
     L.E[.nil] ⊢ f : .forallE (.sort Level.zero.succ) (.sort Level.zero.succ) := by
   subst params
-  obtain ⟨a, b, node, dom, rng⟩ := shape
+  obtain ⟨a, b, ⟨_, _, node⟩, dom, rng⟩ := shape
   have cell := hL.nodesAgree e _ node
   cases read with
   | pi pi ra rb =>
@@ -917,12 +917,12 @@ theorem stringTypeRows {W : World} {g : GenContextC} {K : Std.U32 → Prop}
   have hnListEq : nList' = nList := Option.some.inj (hkList'.symm.trans hkList); subst nList'
   have hnNatEq : nNat' = nNat := Option.some.inj (hkNat'.symm.trans hkNat); subst nNat'
   have hSchOfNat : dOfNat.params = [] ∧ ∃ a b usNat usCh,
-      W.node dOfNat.ty = some (.Pi a b) ∧ W.node a = some (.Const nNat usNat) ∧ W.args usNat = some [] ∧
+      W.PiAt dOfNat.ty a b ∧ W.node a = some (.Const nNat usNat) ∧ W.args usNat = some [] ∧
       W.node b = some (.Const nChar usCh) ∧ W.args usCh = some [] := by
     obtain ⟨hp, a, b, hpi, ⟨usN, hna, haa⟩, ⟨usC, hnb, hab⟩⟩ := hSchOfNat'
     exact ⟨hp, a, b, usN, usC, hpi, hna, haa, hnb, hab⟩
   have hSchOfList : dOfList.params = [] ∧ ∃ a b f ch usList usCh usStr,
-      W.node dOfList.ty = some (.Pi a b) ∧ W.node a = some (.App f ch) ∧
+      W.PiAt dOfList.ty a b ∧ W.node a = some (.App f ch) ∧
       W.node f = some (.Const nList usList) ∧ W.args usList = some [Lvl.zero] ∧
       W.node ch = some (.Const nChar usCh) ∧ W.args usCh = some [] ∧
       W.node b = some (.Const n usStr) ∧ W.args usStr = some [] := by

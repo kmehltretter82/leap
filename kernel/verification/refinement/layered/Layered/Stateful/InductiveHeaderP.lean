@@ -447,19 +447,19 @@ theorem inductive.copy_levels.go_src {own : Option InputId} {t t' : term.Terms} 
           let (i, t1, copy1, cache1) ← inductive.copy_levels.go t0 a copy0 cache0
           let (i1, t2, copy2, cache2) ← inductive.copy_levels.go t1 b copy1 cache1
           Result.ok (Sum.inl (t2, copy2, cache2, expr_ast.Node.App i i1))
-        | scope_backend.NodeView.Lam a b => do
+        | scope_backend.NodeView.Lam a b nm info => do
           let (i, t1, copy1, cache1) ← inductive.copy_levels.go t0 a copy0 cache0
           let (i1, t2, copy2, cache2) ← inductive.copy_levels.go t1 b copy1 cache1
-          Result.ok (Sum.inl (t2, copy2, cache2, expr_ast.Node.Lam i i1))
-        | scope_backend.NodeView.Pi a b => do
+          Result.ok (Sum.inl (t2, copy2, cache2, expr_ast.Node.Lam i i1 nm info))
+        | scope_backend.NodeView.Pi a b nm info => do
           let (i, t1, copy1, cache1) ← inductive.copy_levels.go t0 a copy0 cache0
           let (i1, t2, copy2, cache2) ← inductive.copy_levels.go t1 b copy1 cache1
-          Result.ok (Sum.inl (t2, copy2, cache2, expr_ast.Node.Pi i i1))
-        | scope_backend.NodeView.Let a b c => do
+          Result.ok (Sum.inl (t2, copy2, cache2, expr_ast.Node.Pi i i1 nm info))
+        | scope_backend.NodeView.Let a b c nm nd => do
           let (i, t1, copy1, cache1) ← inductive.copy_levels.go t0 a copy0 cache0
           let (i1, t2, copy2, cache2) ← inductive.copy_levels.go t1 b copy1 cache1
           let (i2, t3, copy3, cache3) ← inductive.copy_levels.go t2 c copy2 cache2
-          Result.ok (Sum.inl (t3, copy3, cache3, expr_ast.Node.Let i i1 i2))
+          Result.ok (Sum.inl (t3, copy3, cache3, expr_ast.Node.Let i i1 i2 nm nd))
         | scope_backend.NodeView.Proj n i a => do
           let (i1, t1, copy1, cache1) ← inductive.copy_levels.go t0 a copy0 cache0
           Result.ok (Sum.inl (t1, copy1, cache1, expr_ast.Node.Proj n i i1))
@@ -477,9 +477,9 @@ theorem inductive.copy_levels.go_src {own : Option InputId} {t t' : term.Terms} 
           exact ⟨bind_ok_of hlv rfl, ht1, allReplies_suffix (preLv ▸ leg1)⟩
         | Const c empty => dsimp only; exact copy_levels_go_const ht0 leg1 s1Run
         | App a b => dsimp only; exact copy_levels_go_binop ih ht0 leg1 s1Run
-        | Lam a b => dsimp only; exact copy_levels_go_binop ih ht0 leg1 s1Run
-        | Pi a b => dsimp only; exact copy_levels_go_binop ih ht0 leg1 s1Run
-        | Let a b c =>
+        | Lam a b nm info => dsimp only; exact copy_levels_go_binop (mk := fun x y => .Lam x y nm info) ih ht0 leg1 s1Run
+        | Pi a b nm info => dsimp only; exact copy_levels_go_binop (mk := fun x y => .Pi x y nm info) ih ht0 leg1 s1Run
+        | Let a b c nm nd =>
           dsimp only at s1Run ⊢
           obtain ⟨⟨i, t1, copy1, cache1⟩, mid1, c1, s1Run⟩ := MBody.evalWith_bind_ok s1Run
           obtain ⟨⟨_, pre1⟩, h1⟩ := ih () (t0, a, copy0, cache0) _ _ mid1 (MBody.evalWith_call_ok c1)
@@ -556,8 +556,10 @@ theorem inductive.copy_levels_src {own : Option InputId} {t t' : term.Terms} {e 
     exact bind_ok_of he1 rfl
   · rw [ite_eq_right hne]
     replace lrun := (evalWith_dite_neg hne).symm.trans lrun
-    obtain ⟨b, hb, lrun⟩ := bind_lift_ok lrun
-    rw [hb, bind_ok]
+    obtain ⟨b, _, check, lrun⟩ := bind_body_ok lrun
+    rw [verified_level_subst.identity_src ht0.2.1.base leg0 check, bind_ok]
+    obtain ⟨_, pre⟩ := body_prefix _ _ check
+    have leg1 := allReplies_suffix (pre ▸ leg0)
     cases b with
     | true =>
       cases Result.ok_injective (MBody.evalWith_lift_ok lrun).1
@@ -566,7 +568,7 @@ theorem inductive.copy_levels_src {own : Option InputId} {t t' : term.Terms} {e 
       obtain ⟨copy, hcopy, lrun⟩ := bind_lift_ok lrun
       obtain ⟨hm, hhm, lrun⟩ := bind_lift_ok lrun
       obtain ⟨⟨i2, t1, _, _⟩, _, gRun, lrun⟩ := bind_body_ok lrun
-      have hg := inductive.copy_levels.go_src ht0.1 ht0.2.1 ht0.2.2 leg0 gRun
+      have hg := inductive.copy_levels.go_src ht0.1 ht0.2.1 ht0.2.2 leg1 gRun
       cases Result.ok_injective (MBody.evalWith_lift_ok lrun).1
       exact bind_ok_of hcopy (bind_ok_of hhm (bind_ok_of hg rfl))
 
@@ -608,7 +610,7 @@ theorem inductive.Nested.instantiate_params_loop_src {own : Option InputId}
     have leg1 := allReplies_suffix (pre1 ▸ leg0)
     rw [hs, bind_ok, hvn, bind_ok]
     cases nv with
-    | Pi _ b =>
+    | Pi _ b _ _ =>
       obtain ⟨⟨e1, t1⟩, _, sRun, lrun⟩ := bind_body_ok lrun
       obtain ⟨hsub, ht1, _, _⟩ := term.Terms.subst_src ht0 leg1 sRun
       obtain ⟨_, pre2⟩ := body_prefix _ _ sRun

@@ -167,10 +167,10 @@ structure FailurePhysOK (f : nbe.Failure) (sc : scope_backend.Storage)
   names : FailureNamesOK f names
 
 /-- The term handles a packed cell holds in its own fields are below `N`: both children of an
-application or binder, the type of a `let`, and the structure of a projection. -/
+application, the body of a binder, the type of a `let`, and the structure of a projection. -/
 def PackedChildrenIn (N : Nat) (p : scope_backend.PackedNode) : Prop :=
-  (p.kind = .App → p.a.val < N ∧ p.b.val < N) ∧ (p.kind = .Lam → p.a.val < N ∧ p.b.val < N) ∧
-  (p.kind = .Pi → p.a.val < N ∧ p.b.val < N) ∧ (p.kind = .Let → p.a.val < N) ∧
+  (p.kind = .App → p.a.val < N ∧ p.b.val < N) ∧ (p.kind = .Lam → p.a.val < N) ∧
+  (p.kind = .Pi → p.a.val < N) ∧ (p.kind = .Let → p.a.val < N) ∧
   (p.kind = .Proj → p.a.val < N)
 
 private theorem raw_child_lt {s : scope_backend.Storage} (hw : ArenaWF s.packed) {c : U32}
@@ -179,8 +179,8 @@ private theorem raw_child_lt {s : scope_backend.Storage} (hw : ArenaWF s.packed)
   exact termCell_some_lt hw hx
 
 private def nodeChildrenIn (n : Nat) : expr_ast.Node → Prop
-  | .App a b | .Lam a b | .Pi a b => a.val < n ∧ b.val < n
-  | .Let a _ _ | .Proj _ _ a => a.val < n
+  | .App a b | .Lam a b _ _ | .Pi a b _ _ => a.val < n ∧ b.val < n
+  | .Let a _ _ _ _ | .Proj _ _ a => a.val < n
   | _ => True
 
 private theorem decodedChildren {s : scope_backend.Storage} (hw : ArenaWF s.packed) {e : U32}
@@ -192,9 +192,9 @@ private theorem decodedChildren {s : scope_backend.Storage} (hw : ArenaWF s.pack
   | letE hn ha _ _ | proj hn ha => exact ⟨_, hn, raw_child_lt hw ha⟩
   | _ => rename_i hn; exact ⟨_, hn, True.intro⟩
 
-theorem packedChildrenIn_of_cell {L : verified_arena.Arena level_ast.Univ} {s : scope_backend.Storage}
+private theorem decodedChildrenAt {L : verified_arena.Arena level_ast.Univ} {s : scope_backend.Storage}
     (hok : TermStoreOK L s) {i : Nat} {p : scope_backend.PackedNode} (h : arenaCell s.packed i = some p) :
-    PackedChildrenIn (termLen s) p := by
+    ∃ node, termCell s i = some node ∧ nodeChildrenIn (termLen s) node := by
   have hi : i < termLen s := ArenaWF.some_lt hok.store.packed h
   have hb := hok.store.packedBound
   have hk32 : i < 2 ^ UScalarTy.U32.numBits := by
@@ -205,13 +205,25 @@ theorem packedChildrenIn_of_cell {L : verified_arena.Arena level_ast.Univ} {s : 
   obtain ⟨raw, hraw⟩ := hok.decodes (UScalar.ofNatCore i hk32) (by rw [hval]; exact hi)
   obtain ⟨node, hn, children⟩ := decodedChildren hok.store.packed hraw
   rw [hval] at hn
+  exact ⟨node, hn, children⟩
+
+theorem packedChildrenIn_of_cell {L : verified_arena.Arena level_ast.Univ} {s : scope_backend.Storage}
+    (hok : TermStoreOK L s) {i : Nat} {p : scope_backend.PackedNode} (h : arenaCell s.packed i = some p) :
+    PackedChildrenIn (termLen s) p := by
+  obtain ⟨node, hn, children⟩ := decodedChildrenAt hok h
   refine ⟨fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_, fun hk => ?_⟩
   all_goals
     simp only [termCell, h, hk, Option.bind_eq_bind, Option.bind_some, Option.some.injEq,
       Option.bind_eq_some_iff] at hn
-    first
-    | subst node; exact children
-    | obtain ⟨_, _, _, _, _, _, rfl⟩ := hn; exact children
+  · subst node; exact children
+  · obtain ⟨_, _, _, _, _, _, rfl⟩ := hn
+    exact children.2
+  · obtain ⟨_, _, _, _, _, _, rfl⟩ := hn
+    exact children.2
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := hn
+    exact children
+  · obtain ⟨_, _, _, _, _, _, rfl⟩ := hn
+    exact children
 
 /-- The evaluator-state half of the name-blind engine invariant, relative to the term store `t`. -/
 def EngineCore (t : term.Terms) (en : nbe.Engine) : Prop :=
@@ -406,6 +418,55 @@ theorem view_packed_fact (t : term.Terms) {v : nbe.View} {e : U32} {p : scope_ba
   have hcell := view_packed_cell h hv ht
   exact ⟨ArenaWF.some_lt ht.store.terms.store.packed hcell, ⟨e.val, hcell⟩,
     packedChildrenIn_of_cell ht.store.terms hcell⟩
+
+/-- A view reads the same extra record through its frozen slice or the uncached store. -/
+theorem view_extra_cell {t : term.Terms} {v : nbe.View} {e : U32}
+    {a : Std.Array U32 2#usize} (h : nbe.View.impl.extra v e = .ok a)
+    (hvt : v.t = t) (hpre : v.extra.val <+: arenaVals t.scope.extra) (ht : TermsPhysOK t) :
+    arenaCell t.scope.extra e.val = some a := by
+  unfold nbe.View.impl.extra at h
+  simp only [lift, bind_ok] at h
+  obtain ⟨o, ho, h⟩ := bind_eq_ok h
+  unfold core.slice.Slice.get core.slice.index.SliceIndexUsizeSlice at ho
+  dsimp only at ho
+  unfold core.slice.index.Usize.get at ho
+  have ho' := (Result.ok_injective ho).symm
+  cases o with
+  | none =>
+    rw [hvt] at h
+    unfold scope_backend.Storage.extra_pair at h
+    simp only [lift, bind_ok] at h
+    have := ht.store.terms.store.extra.arenaCell_of_extra_uncached h
+    rwa [cast_usize_val] at this
+  | some q =>
+    cases Result.ok_injective h
+    rw [Slice.getElem?_Usize_eq, cast_usize_val] at ho'
+    rw [arenaCell_eq_vals ht.store.terms.store.extra]
+    obtain ⟨rest, hrest⟩ := hpre
+    rw [← hrest, List.getElem?_append_left]
+    · exact ho'.symm
+    · exact (List.getElem?_eq_some_iff.mp ho'.symm).1
+
+/-- The extra record supplies the domain and the packed row supplies the body.
+Both are term handles by decoding that same row. -/
+theorem view_binder_bounds {t : term.Terms} {v : nbe.View} {p : scope_backend.PackedNode}
+    {dom body : U32} (ht : TermsPhysOK t) (hv : KeepsPhys.keeps t v)
+    (hp : ∃ i, arenaCell t.scope.packed i = some p)
+    (hk : p.kind = .Lam ∨ p.kind = .Pi) (read : nbe.View.binder v p = .ok (dom, body)) :
+    dom.val < termLen t.scope ∧ body.val < termLen t.scope := by
+  obtain ⟨i, cell⟩ := hp
+  obtain ⟨node, hn, children⟩ := decodedChildrenAt ht.store.terms cell
+  simp only [nbe.View.binder, scope_backend.PackedNode.extra_index, bind_ok] at read
+  obtain ⟨arr, ha, read⟩ := bind_eq_ok read
+  obtain ⟨d, hd, read⟩ := bind_eq_ok read
+  simp only [scope_backend.PackedNode.binder_body, bind_ok] at read
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective read)
+  have extra := view_extra_cell ha hv.1 hv.2.2.2 ht
+  have domain : arr.val[0]? = some d := array_index_usize_getElem? hd
+  rcases hk with hk | hk <;>
+    simp only [termCell, cell, hk, extra, domain, Option.bind_eq_bind, Option.bind_some,
+      Option.some.injEq, Option.bind_eq_some_iff] at hn <;>
+    obtain ⟨_, _, rfl⟩ := hn <;> exact children
 
 /-- Every slot of a value vector holds term handles in range. -/
 @[reducible] def VecTermsIn (v : alloc.vec.Vec nbe.Slot) (sc : scope_backend.Storage) : Prop :=
@@ -753,6 +814,8 @@ def physHandleTable : List (Name × List Nat) :=
    (``nbe.diagnostic.Engine.source_binder, [1]),
    (`Proof.Core.source_sort_level, [3]),
    (`Proof.Core.check_argument, [1, 3]),
+   (`Proof.Core.check_have_body, [2]),
+   (`Proof.Core.check_let_value, [2, 3]),
    (`Proof.Core.infer_wide, [2]),
    (`Proof.Core.infer_compound, [3]),
    (`Proof.Core.infer_compound_loop0, [9]),
@@ -898,7 +961,7 @@ elab "phys_subst_fields" : tactic => withMainContext do
     if ld.isImplementationDetail || eqs.contains ld.fvarId then continue
     unless ← isProp ld.type do continue
     targets := targets.push (← Term.exprToSyntax ld.toExpr)
-  evalTactic (← `(tactic| try simp only [$[$lemmas:term],*, reduceCtorEq, true_implies, false_implies,
+  evalTactic (← `(tactic| try simp only [$[$lemmas:term],*, reduceCtorEq, true_implies, false_implies, or_false,
     implies_true, forall_const, Option.some.injEq, forall_eq'] at $[$targets:term]* ⊢))
 
 /-- Split the facts about pairs and sum cases into facts about their components. -/
@@ -1541,6 +1604,7 @@ derive_phys_frame Kernel.nbe.Engine.const_levels
 derive_phys_frame Kernel.nbe.Engine.subst_list_loop
 derive_phys_frame Kernel.nbe.Engine.subst_list
 derive_phys_frame Kernel.nbe.Engine.constant
+derive_phys_frame Kernel.nbe.Engine.head_value
 derive_phys_frame Kernel.nbe.Engine.named
 derive_phys_frame Kernel.nbe.Engine.impl.string_shape_supported
 derive_phys_frame Kernel.nbe.Engine.infer_compound_loop1_loop0

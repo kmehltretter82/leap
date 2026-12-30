@@ -4,16 +4,11 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L015_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L002_2
-public import LeapRefinement.Host.Twin.Same.L003_2
-public import LeapRefinement.Host.Twin.Same.L003_3
-public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L004_4
-public import LeapRefinement.Host.Twin.Same.L005_5
-public import LeapRefinement.Host.Twin.Same.L006_1
-public import LeapRefinement.Host.Twin.Same.L007_2
+public import LeapRefinement.Host.Twin.Same.L005_4
+public import LeapRefinement.Host.Twin.Same.L007_1
 public import LeapRefinement.Host.Twin.Same.L008_1
-public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L009_1
+public import LeapRefinement.Host.Twin.Same.L011_1
 public import LeapRefinement.Host.Twin.Same.L012_0
 public import LeapRefinement.Host.Twin.Same.L014_0
 public import LeapRefinement.Host.Twin.Same.L014_1
@@ -23,6 +18,8 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.check.Checker.bind_loop1
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.core.result.Result.and_thenTupleErrorDiagnosticTupleenter_module_viewclosure_2
+derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.declaration.identical.Input.identical_block
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.error.Diagnostic.attach_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.error.ErrorDiagnostic.import_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.error.LocalDeclaration.import_exprs
@@ -32,6 +29,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.ba
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.family
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.lam
 derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.native.Verifier.pi
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.nbe.Engine.string_type
-derive_same_for LeapRefinement.Host.Twin.Bodies.L015_0 Kernel.parse.Input.string_literal_support
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L015_0

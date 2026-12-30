@@ -322,13 +322,13 @@ def wNodes : Nat → Option expr_ast.Node
   | 5 => some (.Const nBool none)
   | 6 => some (.Const nBoolFalse none)
   | 7 => some (.Const nFalse none)
-  | 8 => some (.Pi eBool eBound1)
-  | 9 => some (.Pi eSortU eBoolToAlpha)
+  | 8 => some (.Pi eBool eBound1 0#u32 0#u8)
+  | 9 => some (.Pi eSortU eBoolToAlpha 0#u32 0#u8)
   | 10 => some (.Const nSorry (some (vec1 lZero)))
   | 11 => some (.App eSorryZero eFalse)
   | 12 => some (.App eSorryFalse eBoolFalse)
-  | 13 => some (.Pi eFalse eFalse)
-  | 14 => some (.Lam eFalse eBound0)
+  | 13 => some (.Pi eFalse eFalse 0#u32 0#u8)
+  | 14 => some (.Lam eFalse eBound0 0#u32 0#u8)
   | _ => none
 
 -- Declaration rows
@@ -1488,7 +1488,7 @@ private theorem cleanTerm_eBound0 (W : World) (S_drop : U32 → Bool)
    (fun {_} h => by cases h <;> simp [hNode] at *)⟩
 
 private theorem cleanTerm_eGoodTy (W : World) (S_drop : U32 → Bool)
-    (hNodePi : W.node eGoodTy = some (.Pi eFalse eFalse))
+    (hNodePi : W.node eGoodTy = some (.Pi eFalse eFalse 0#u32 0#u8))
     (hNodeF : W.node eFalse = some (.Const nFalse none)) (hKeepF : S_drop nFalse = false) :
     CleanTerm W S_drop (fun _ => False) eGoodTy :=
   have hF := cleanTerm_eFalse W S_drop hNodeF hKeepF
@@ -1506,7 +1506,7 @@ private theorem cleanTerm_eGoodTy (W : World) (S_drop : U32 → Bool)
     | _ => simp [hNodePi] at *)⟩
 
 private theorem cleanTerm_eGoodVal (W : World) (S_drop : U32 → Bool)
-    (hNodeLam : W.node eGoodVal = some (.Lam eFalse eBound0))
+    (hNodeLam : W.node eGoodVal = some (.Lam eFalse eBound0 0#u32 0#u8))
     (hNodeF : W.node eFalse = some (.Const nFalse none))
     (hNodeB : W.node eBound0 = some (.Bound 0#u32)) (hKeepF : S_drop nFalse = false) :
     CleanTerm W S_drop (fun _ => False) eGoodVal :=
@@ -1685,7 +1685,7 @@ private theorem exprDenotes_eFalse_eq {ζ : Sigs} {E : Env ζ} {pre : punitEnv.a
 private theorem exprDenotes_eGoodTy_unique {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
     {B : BindingTable E pre} {nodes : Nat → Option expr_ast.Node} {srcLevels : Nat → Option level_ast.Univ}
     {T₁ T₂ : Expr ζ 0 0}
-    (hPi : nodes eGoodTy.val = some (.Pi eFalse eFalse))
+    (hPi : nodes eGoodTy.val = some (.Pi eFalse eFalse 0#u32 0#u8))
     (hF : nodes eFalse.val = some (.Const nFalse none))
     (h1 : ExprDenotes E .all B nodes srcLevels List.nil List.nodup_nil .nil (fun _ => none) eGoodTy T₁)
     (h2 : ExprDenotes E .all B nodes srcLevels List.nil List.nodup_nil .nil (fun _ => none) eGoodTy T₂) :
@@ -1990,9 +1990,9 @@ def wNodes : Nat → Option expr_ast.Node
   | 1 => some (.«Sort» lParamU)
   | 2 => some (.Bound 0#u32)
   | 3 => some (.Const nString none)
-  | 4 => some (.Pi eString eString)
-  | 5 => some (.Lam eString eBound0)
-  | 6 => some (.Pi eSortU eBound0)
+  | 4 => some (.Pi eString eString 0#u32 0#u8)
+  | 5 => some (.Lam eString eBound0 0#u32 0#u8)
+  | 6 => some (.Pi eSortU eBound0 0#u32 0#u8)
   | _ => none
 
 def dString : DeclInfo :=
@@ -2407,7 +2407,7 @@ private def tr2 : RawOpTrace S0 S2 :=
           (.inferBound rfl (by rfl) (.vNeutral .headRigid .spineNil))
           hEvStr1 (fun _ => .convRefl) (fun h => by cases h)))
     -- Non-vacuous `hStrOfList` witness (actually fires since `S2.g.resolve `String.ofList = some nStrOfList`!):
-    (fun _ => ⟨nString, dString, eString, eString, none,
+    (fun _ => ⟨nString, dString, eString, eString, none, 0#u32, 0#u8,
       by simp [S1, mkWorld, decl1], ⟨rfl, rfl⟩, rfl, rfl, by simp [S2, gen2],
       rfl, rfl, by simp [UniverseArgs.toList]⟩)
     (fun hauth => hauth.elim)
@@ -2427,7 +2427,7 @@ private theorem cleanTerm_eString (W : World) (S_drop : U32 → Bool)
    (fun {_} h => by cases h <;> simp [hNode] at *)⟩
 
 private theorem cleanTerm_eStrOfListTy (W : World) (S_drop : U32 → Bool)
-    (hPi : W.node eStrOfListTy = some (.Pi eString eString))
+    (hPi : W.node eStrOfListTy = some (.Pi eString eString 0#u32 0#u8))
     (hStr : W.node eString = some (.Const nString none)) (hKeep : S_drop nString = false) :
     CleanTerm W S_drop (fun _ => False) eStrOfListTy :=
   have hS := cleanTerm_eString W S_drop hStr hKeep
@@ -2445,7 +2445,7 @@ private theorem cleanTerm_eStrOfListTy (W : World) (S_drop : U32 → Bool)
     | _ => simp [hPi] at *)⟩
 
 private theorem cleanTerm_eStrOfListVal (W : World) (S_drop : U32 → Bool)
-    (hLam : W.node eStrOfListVal = some (.Lam eString eBound0))
+    (hLam : W.node eStrOfListVal = some (.Lam eString eBound0 0#u32 0#u8))
     (hStr : W.node eString = some (.Const nString none))
     (hB0 : W.node eBound0 = some (.Bound 0#u32)) (hKeep : S_drop nString = false) :
     CleanTerm W S_drop (fun _ => False) eStrOfListVal :=
@@ -2656,29 +2656,29 @@ def wNodes : Nat → Option expr_ast.Node
   | 2 => some (.Bound 0#u32)
   | 3 => some (.Bound 1#u32)
   | 4 => some (.Bound 2#u32)
-  | 5 => some (.Pi eB1 eProp)
-  | 6 => some (.Pi eB0 eEqPi2)
-  | 7 => some (.Pi eSortU eEqPi1)
+  | 5 => some (.Pi eB1 eProp 0#u32 0#u8)
+  | 6 => some (.Pi eB0 eEqPi2 0#u32 0#u8)
+  | 7 => some (.Pi eSortU eEqPi1 0#u32 0#u8)
   | 8 => some (.Const nEq (some (vec1 lParamU)))
   | 9 => some (.App eEqConst eB1)
   | 10 => some (.App eEqA eB0)
   | 11 => some (.App eEqAA eB0)
-  | 12 => some (.Pi eB0 eEqAAA)
-  | 13 => some (.Pi eSortU eEqReflPi1)
-  | 14 => some (.Pi eB0 eEqPi2)
-  | 15 => some (.Pi eRelPi eSortMaxOneU)
-  | 16 => some (.Pi eSortU eQuotPi1)
+  | 12 => some (.Pi eB0 eEqAAA 0#u32 0#u8)
+  | 13 => some (.Pi eSortU eEqReflPi1 0#u32 0#u8)
+  | 14 => some (.Pi eB0 eEqPi2 0#u32 0#u8)
+  | 15 => some (.Pi eRelPi eSortMaxOneU 0#u32 0#u8)
+  | 16 => some (.Pi eSortU eQuotPi1 0#u32 0#u8)
   | 17 => some (.Const nQuot (some (vec1 lParamU)))
   | 18 => some (.App eQuotConst eB2)
   | 19 => some (.App eQuotA eB1)
-  | 20 => some (.Pi eB1 eQuotAR)
-  | 21 => some (.Pi eRelPi eQuotMkPi2)
-  | 22 => some (.Pi eSortU eQuotMkPi1)
-  | 23 => some (.Pi eSortU eB0)
+  | 20 => some (.Pi eB1 eQuotAR 0#u32 0#u8)
+  | 21 => some (.Pi eRelPi eQuotMkPi2 0#u32 0#u8)
+  | 22 => some (.Pi eSortU eQuotMkPi1 0#u32 0#u8)
+  | 23 => some (.Pi eSortU eB0 0#u32 0#u8)
   | 24 => some (.«Sort» lParamV)
   | 25 => some (.Bound 3#u32)
   | 26 => some (.Bound 4#u32)
-  | 27 => some (.Pi eB2 eB1)
+  | 27 => some (.Pi eB2 eB1 0#u32 0#u8)
   | 28 => some (.Const nEq (some (vec1 lParamV)))
   | 29 => some (.App eEqV eB4)
   | 30 => some (.App eB3 eB2)
@@ -2687,34 +2687,34 @@ def wNodes : Nat → Option expr_ast.Node
   | 33 => some (.App eEqVβFA eFB)
   | 34 => some (.App eB4 eB1)
   | 35 => some (.App eRA eB0)
-  | 36 => some (.Pi eRAB eEqVβFAFB)
-  | 37 => some (.Pi eB4 eCompatPi3)
-  | 38 => some (.Pi eB3 eCompatPi2)
+  | 36 => some (.Pi eRAB eEqVβFAFB 0#u32 0#u8)
+  | 37 => some (.Pi eB4 eCompatPi3 0#u32 0#u8)
+  | 38 => some (.Pi eB3 eCompatPi2 0#u32 0#u8)
   | 39 => some (.App eQuotConst eB4)
   | 40 => some (.App eLiftQuotA eB3)
-  | 41 => some (.Pi eLiftQuotAR eB3)
-  | 42 => some (.Pi eCompatPi1 eLiftPi5)
-  | 43 => some (.Pi eLiftF eLiftPi4)
-  | 44 => some (.Pi eSortV eLiftPi3)
-  | 45 => some (.Pi eRelPi eLiftPi2)
-  | 46 => some (.Pi eSortU eLiftPi1)
+  | 41 => some (.Pi eLiftQuotAR eB3 0#u32 0#u8)
+  | 42 => some (.Pi eCompatPi1 eLiftPi5 0#u32 0#u8)
+  | 43 => some (.Pi eLiftF eLiftPi4 0#u32 0#u8)
+  | 44 => some (.Pi eSortV eLiftPi3 0#u32 0#u8)
+  | 45 => some (.Pi eRelPi eLiftPi2 0#u32 0#u8)
+  | 46 => some (.Pi eSortU eLiftPi1 0#u32 0#u8)
   | 47 => some (.App eQuotConst eB1)
   | 48 => some (.App eIndQuotA2 eB0)
-  | 49 => some (.Pi eIndQuotAR2 eProp)
+  | 49 => some (.Pi eIndQuotAR2 eProp 0#u32 0#u8)
   | 50 => some (.Const nQuotMk (some (vec1 lParamU)))
   | 51 => some (.App eQuotMkConst eB3)
   | 52 => some (.App eMkA eB2)
   | 53 => some (.App eMkAR eB0)
   | 54 => some (.App eB1 eMkARA)
-  | 55 => some (.Pi eB2 eBetaMk)
+  | 55 => some (.Pi eB2 eBetaMk 0#u32 0#u8)
   | 56 => some (.App eQuotConst eB3)
   | 57 => some (.App eIndQuotA4 eB2)
   | 58 => some (.App eB2 eB0)
-  | 59 => some (.Pi eIndQuotAR4 eBetaQ)
-  | 60 => some (.Pi eIndMinor eIndPi4)
-  | 61 => some (.Pi eIndMotive eIndPi3)
-  | 62 => some (.Pi eRelPi eIndPi2)
-  | 63 => some (.Pi eSortU eIndPi1)
+  | 59 => some (.Pi eIndQuotAR4 eBetaQ 0#u32 0#u8)
+  | 60 => some (.Pi eIndMinor eIndPi4 0#u32 0#u8)
+  | 61 => some (.Pi eIndMotive eIndPi3 0#u32 0#u8)
+  | 62 => some (.Pi eRelPi eIndPi2 0#u32 0#u8)
+  | 63 => some (.Pi eSortU eIndPi1 0#u32 0#u8)
   | 64 => some (.«Sort» lMaxOneU)
   | _ => none
 
@@ -3103,7 +3103,7 @@ private theorem empty_isRoot_pU :
 private theorem infer_relPi_ctx (W : World) (ps : List U32)
     (hNode : ∀ e, W.node e = wNodes e.val)
     (hSrcLvl : ∀ l, W.srcLevel l = wSrcLevels l.val) (hLvl : ∀ l, W.level l = wLevel l)
-    (ePi : U32) (hePi : wNodes ePi.val = some (.Pi eB0 eEqPi2)) :
+    (ePi : U32) (hePi : wNodes ePi.val = some (.Pi eB0 eEqPi2 0#u32 0#u8)) :
     let Δ := emptyCtx ps
     let σ₁ := CEnv.empty.push (.rigidVar 0 (.sort (Lvl.param pU)))
     Derives W Δ (.infer .full σ₁ ePi (.sort ((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)))) := by
@@ -3136,7 +3136,7 @@ private theorem infer_relPi_ctx (W : World) (ps : List U32)
 
 private theorem infer_relPi (W : World) (hNode : ∀ e, W.node e = wNodes e.val)
     (hSrcLvl : ∀ l, W.srcLevel l = wSrcLevels l.val) (hLvl : ∀ l, W.level l = wLevel l)
-    (ePi : U32) (hePi : wNodes ePi.val = some (.Pi eB0 eEqPi2)) :
+    (ePi : U32) (hePi : wNodes ePi.val = some (.Pi eB0 eEqPi2 0#u32 0#u8)) :
     let Δ := emptyCtx [pU]
     let σ₁ := CEnv.empty.push (.rigidVar 0 (.sort (Lvl.param pU)))
     Derives W Δ (.infer .full σ₁ ePi (.sort ((Lvl.param pU).imax ((Lvl.param pU).imax Lvl.zero.succ)))) :=
@@ -3700,7 +3700,7 @@ private theorem eq_block_map {ζ₁ ζ₂ : Sigs} (f : ζ₁ ⟶ ζ₂) :
 private theorem inv_denotes_pi {L : LogicalWorld} {ps : List U32} {hps : ps.Nodup}
     {n m : Nat} {Ξ : Leap.EndStatement.LocalContext L.ζ ps.length n m} {φ : U32 → Option (Var n)}
     {e d b : U32} {t : Expr L.ζ ps.length n}
-    (hnd : L.nodes e.val = some (.Pi d b))
+    (hnd : L.nodes e.val = some (.Pi d b 0#u32 0#u8))
     (h : ExprDenotes L.E .all L.B L.nodes L.srcLevels ps hps Ξ φ e t) :
     ∃ (dt : Expr L.ζ ps.length n) (bt : Expr L.ζ ps.length (n + 1)),
       t = .forallE dt bt ∧
@@ -5146,7 +5146,7 @@ private def cleanNode (drop : U32 → Bool) : Nat → U32 → Bool
     match wNodes e.val with
     | some (.«Sort» _) | some (.Bound _) => true
     | some (.Const c _) => !drop c
-    | some (.App a b) | some (.Pi a b) => cleanNode drop fuel a && cleanNode drop fuel b
+    | some (.App a b) | some (.Pi a b _ _) => cleanNode drop fuel a && cleanNode drop fuel b
     | _ => false
 
 private theorem cleanNode_sound {W : World} {drop : U32 → Bool} {F : Nat → Prop}

@@ -140,7 +140,7 @@ theorem exprDenotes_retarget {L : LogicalWorld} {k n mt : Nat}
   | app h _ _ ihf iha =>
     obtain ⟨D, B, hfTy, haTy, _⟩ := Defeq.app_inv hty
     exact .app h (ihf hΓ hctx hsub hfTy) (iha hΓ hctx hsub haTy)
-  | @lam _ _ _ _ _ _ _ t' b' h _ _ iht ihb =>
+  | @lam _ _ _ _ _ _ _ t' b' _ _ h _ _ iht ihb =>
     obtain ⟨B₀, hbTy, hEq⟩ := Defeq.lam_inv hty hΓ
     have ⟨_, hPiTy⟩ := hEq.right
     have ⟨⟨uD, htSort⟩, _⟩ := Defeq.forallE_inv hPiTy
@@ -153,7 +153,7 @@ theorem exprDenotes_retarget {L : LogicalWorld} {k n mt : Nat}
     have hsub' : SubstEquiv L.E (Γ.snoc (t'.subst sub)) sub.lift (Ξ.snocVar t').letSubst :=
       substEquiv_lift hsub
     exact .lam h htDen (ihb hΓ' hctx' hsub' hbTy)
-  | @pi _ _ _ _ _ _ _ t' b' h _ _ iht ihb =>
+  | @pi _ _ _ _ _ _ _ t' b' _ _ h _ _ iht ihb =>
     have ⟨⟨uD, htSort⟩, ⟨uB, hbSort⟩⟩ := Defeq.forallE_inv hty
     have htDen := iht hΓ hctx hsub htSort
     have htSubLet : L.E[Γ] ⊢ t'.subst sub ≡ t'.subst Ξ.letSubst : .sort uD :=
@@ -164,7 +164,7 @@ theorem exprDenotes_retarget {L : LogicalWorld} {k n mt : Nat}
     have hsub' : SubstEquiv L.E (Γ.snoc (t'.subst sub)) sub.lift (Ξ.snocVar t').letSubst :=
       substEquiv_lift hsub
     exact .pi h htDen (ihb hΓ' hctx' hsub' hbSort)
-  | @letE _ _ _ _ _ _ _ _ t' v' b' h _ _ _ iht ihv ihb =>
+  | @letE _ _ _ _ _ _ _ _ t' v' b' _ _ h _ _ _ iht ihv ihb =>
     obtain ⟨r, ⟨uT, htSort⟩, hvTy, hbInst, _⟩ := Defeq.letE_inv hty hΓ
     have htDen := iht hΓ hctx hsub htSort
     have hvDen := ihv hΓ hctx hsub hvTy
@@ -194,6 +194,31 @@ theorem exprDenotes_retarget {L : LogicalWorld} {k n mt : Nat}
         .ind η sSort ls (fun p => (ps_raw p).subst Ξ.letSubst) hi.elim :=
       ctxEquiv_toLeft hctx (Defeq.defeqDF hindEq hs_let_sub)
     exact .proj h hres hco hdec hc hlt hfi hsDen hs_let hok hgp
+
+/-- A body checked with a fresh variable can be read under the corresponding let.
+Retarget only after instantiating the typing derivation with the checked value. -/
+theorem have_body_typed {L : LogicalWorld} {n k : Nat}
+    {Γ : Metalean.Ctx L.ζ L.ps.length 0 n}
+    {Ξ : LocalContext L.ζ L.ps.length k n} {sub : Subst L.ζ L.ps.length k n}
+    {φ : Std.U32 → Option (Var (k + 1))} {body : Std.U32}
+    {A v : Expr L.ζ L.ps.length k} {b : Expr L.ζ L.ps.length (k + 1)}
+    {B : Expr L.ζ L.ps.length (n + 1)} {u : Level L.ps.length}
+    (hΓ : L.E[Γ] ⊢ ok) (hctx : CtxEquiv L.E Ξ.toCtx Γ)
+    (hsub : SubstEquiv L.E Γ sub Ξ.letSubst)
+    (ht : L.E[Γ] ⊢ A.subst sub : .sort u)
+    (hv : L.E[Γ] ⊢ v.subst sub : A.subst sub)
+    (hd : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup (Ξ.snocVar A) φ body b)
+    (hb : L.E[Γ.snoc (A.subst sub)] ⊢ b.subst sub.lift : B) :
+    ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup (Ξ.snocLet A v) φ body b ∧
+    (L.E[Γ] ⊢ (Expr.letE A v b).subst sub : B.inst (v.subst sub)) := by
+  have inst := Defeq.inst_congr hb hv
+  have hval := Metalean.Checker.Value.Defeq.subst_congr_or_eq L.hE hΓ hsub hv
+  have hsub' : SubstEquiv L.E Γ (sub.extend (v.subst sub)) (Ξ.snocLet A v).letSubst :=
+    substEquiv_extend hsub hval
+  have hbody : L.E[Γ] ⊢ b.subst (sub.extend (v.subst sub)) : B.inst (v.subst sub) := by
+    simpa only [Expr.subst_lift_inst] using inst
+  obtain ⟨_, hsort⟩ := hbody.regular
+  exact ⟨exprDenotes_retarget hΓ hctx hsub' hd hbody, (Defeq.zeta ht hv hsort inst).left⟩
 
 /-- **Generalized definitional uniqueness of `ExprDenotes`:** any two readings `e₁` (under `Ξ₁`)
 and `e₂` (under `Ξ₂`) of the same AST node `e`, substituted along `SubstEquiv` substitutions
@@ -282,9 +307,9 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
       have haEq := iha hΓ hctx₁ hctx₂ hsub₁ hsub₂ hsub₁₂ ha2 haTy
       exact Defeq.retype L.hE hΓ (Defeq.app_typed_congr hfEq haEq) hty
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | @lam _ _ Ξ₁' _ _ _ _ t₁ b₁ h _ _ iht ihb =>
+  | @lam _ _ Ξ₁' _ _ _ _ t₁ b₁ _ _ h _ _ iht ihb =>
     cases h2 with
-    | @lam _ _ _ _ _ _ _ t₂ b₂ h' ht2 hb2 =>
+    | @lam _ _ _ _ _ _ _ t₂ b₂ _ _ h' ht2 hb2 =>
       rw [h] at h'; cases h'
       obtain ⟨B₀, hbTy, hEq⟩ := Defeq.lam_inv hty hΓ
       have ⟨_, hPiTy⟩ := hEq.right
@@ -306,9 +331,9 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
         Defeq.lamDF htEq hBSort (Defeq.snocConv htEq hBSort) hbEq (Defeq.snocConv htEq hbEq)
       exact hEq.symm.conv hlamEq
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | @pi _ _ Ξ₁' _ _ _ _ t₁ b₁ h _ _ iht ihb =>
+  | @pi _ _ Ξ₁' _ _ _ _ t₁ b₁ _ _ h _ _ iht ihb =>
     cases h2 with
-    | @pi _ _ _ _ _ _ _ t₂ b₂ h' ht2 hb2 =>
+    | @pi _ _ _ _ _ _ _ t₂ b₂ _ _ h' ht2 hb2 =>
       rw [h] at h'; cases h'
       have ⟨⟨uD, htSort⟩, ⟨uB, hbSort⟩⟩ := Defeq.forallE_inv hty
       have htEq := iht hΓ hctx₁ hctx₂ hsub₁ hsub₂ hsub₁₂ ht2 htSort
@@ -328,9 +353,9 @@ theorem exprDenotes_unique_defeq_gen {L : LogicalWorld} {k n : Nat}
         Defeq.forallEDF htEq hbEq (Defeq.snocConv htEq hbEq)
       exact Defeq.retype L.hE hΓ hpiEq hty
     | _ => exfalso; simp_all only [Option.some.injEq, reduceCtorEq]
-  | @letE _ _ Ξ₁' _ _ _ _ _ t₁ v₁ b₁ h _ _ _ iht ihv ihb =>
+  | @letE _ _ Ξ₁' _ _ _ _ _ t₁ v₁ b₁ _ _ h _ _ _ iht ihv ihb =>
     cases h2 with
-    | @letE _ _ _ _ _ _ _ _ t₂ v₂ b₂ h' ht2 hv2 hb2 =>
+    | @letE _ _ _ _ _ _ _ _ t₂ v₂ b₂ _ _ h' ht2 hv2 hb2 =>
       rw [h] at h'; cases h'
       obtain ⟨r, ⟨uT, htSort⟩, hvTy, hbInst, hTEq⟩ := Defeq.letE_inv hty hΓ
       have htEq := iht hΓ hctx₁ hctx₂ hsub₁ hsub₂ hsub₁₂ ht2 htSort
@@ -432,6 +457,32 @@ theorem exprDenotes_unique_defeq {L : LogicalWorld} {k n : Nat}
     L.E[Γ] ⊢ e₁.subst sub ≡ e₂.subst sub : T :=
   exprDenotes_unique_defeq_gen hΓ hctx hctx hsub hsub (fun _ => .inl rfl) h1 h2 hty
 
+section CheckTail
+variable {WAg : (Std.U32 → Prop) → LogicalWorld → Prop} {W : World} {g : GenContextC}
+    {Δ : Ctx} {σ : CEnv} {e : Std.U32} {τ : CVal}
+
+theorem checkTail_terminal (full : MotiveInferFullAt WAg W g Δ σ e τ) :
+    CheckTailAt WAg W Δ σ e := by
+  intro hu L hag hps hlu d n k Γ ρ Ξ φ sub hΓ hc hs hr hl hb hi hf he
+  obtain ⟨_, e', T, hd, hp, _, ht, _⟩ :=
+    full.2 hu L hag hps hlu d Γ ρ Ξ φ sub hΓ hc hs hr hl hb hi hf he
+  exact ⟨e', T, hd, hp, ht⟩
+
+/-- Run inference on the substituted input. Its own typing judgment supplies the
+type at which all other readings agree. -/
+theorem inferFull_of_checkTail (checked : CheckTailAt WAg W Δ σ e)
+    (io : MotiveInferIOAt WAg W g Δ σ e τ) : MotiveInferFullAt WAg W g Δ σ e τ := by
+  refine ⟨io, ?_⟩
+  intro hu L hag hps hlu d n k Γ ρ Ξ φ sub hΓ hc hs hr hl hb hi hf he
+  obtain ⟨e', T, hd, hp, ht⟩ := checked hu L hag hps hlu d Γ ρ Ξ φ sub hΓ hc hs hr hl hb hi hf he
+  obtain ⟨bound, T', rep, ht'⟩ := io.2 L hag d Γ ρ L.ps L.hnodup k Ξ φ Level.param sub e'
+    hΓ hr hl.2 hb hf.1 he hd hp ⟨T, by simpa only [Expr.instL_param] using ht⟩
+  rw [Expr.instL_param] at ht'
+  exact ⟨bound, e', T', hd, hp, rep, ht', fun _ hd' =>
+    exprDenotes_unique_defeq hΓ hc hs hd hd' ht'⟩
+
+end CheckTail
+
 private theorem avoids_bound_ne {W : World} {e idx : Std.U32} {j : Nat}
     (hnd : W.node e = some (.Bound idx)) (hav : Avoids W e j) : idx.val ≠ j := by
   cases hav with
@@ -445,19 +496,19 @@ private theorem avoids_app_inv {W : World} {e f a : Std.U32} {j : Nat}
   | _ => simp_all
 
 private theorem avoids_lam_inv {W : World} {e d b : Std.U32} {j : Nat}
-    (hnd : W.node e = some (.Lam d b)) (hav : Avoids W e j) : Avoids W d j ∧ Avoids W b (j + 1) := by
+    {lamName lamInfo} (hnd : W.node e = some (.Lam d b lamName lamInfo)) (hav : Avoids W e j) : Avoids W d j ∧ Avoids W b (j + 1) := by
   cases hav with
   | lam h1 hd hb => rw [hnd] at h1; cases h1; exact ⟨hd, hb⟩
   | _ => simp_all
 
 private theorem avoids_pi_inv {W : World} {e d b : Std.U32} {j : Nat}
-    (hnd : W.node e = some (.Pi d b)) (hav : Avoids W e j) : Avoids W d j ∧ Avoids W b (j + 1) := by
+    {piName piInfo} (hnd : W.node e = some (.Pi d b piName piInfo)) (hav : Avoids W e j) : Avoids W d j ∧ Avoids W b (j + 1) := by
   cases hav with
   | pi h1 hd hb => rw [hnd] at h1; cases h1; exact ⟨hd, hb⟩
   | _ => simp_all
 
 private theorem avoids_let_inv {W : World} {e t v b : Std.U32} {j : Nat}
-    (hnd : W.node e = some (.Let t v b)) (hav : Avoids W e j) :
+    {letName nondep} (hnd : W.node e = some (.Let t v b letName nondep)) (hav : Avoids W e j) :
     Avoids W t j ∧ Avoids W v j ∧ Avoids W b (j + 1) := by
   cases hav with
   | letE h1 ht hv hb => rw [hnd] at h1; cases h1; exact ⟨ht, hv, hb⟩
@@ -536,7 +587,7 @@ theorem exprDenotes_avoids_defeq {W : World} {g : GenContextC} {K : Std.U32 → 
     have hfEq := ihf hΓ havf hagree hfree hf1 hf2
     have haEq := iha hΓ hava hagree hfree ha1 ha2
     exact Defeq.retype L.hE hΓ (Defeq.app_typed_congr hfEq haEq) h1
-  | @lam k' _ _ φ' e₀ d b d' b' hnd _ _ ihd ihb =>
+  | @lam k' _ _ φ' e₀ d b d' b' _ _ hnd _ _ ihd ihb =>
     have hndW := avoids_node_eq hL hnd hav
     obtain ⟨havd, havb⟩ := avoids_lam_inv hndW hav
     obtain ⟨B₁, hb1, hEq1⟩ := Defeq.lam_inv h1 hΓ
@@ -572,7 +623,7 @@ theorem exprDenotes_avoids_defeq {W : World} {g : GenContextC} {K : Std.U32 → 
         .forallE ((d'{ls}).subst σ₁) B₁ :=
       Defeq.lamDF hdEq hB1 (Defeq.snocConv hdEq hB1) hbEq (Defeq.snocConv hdEq hbEq)
     exact hEq1.symm.conv hlamEq
-  | @pi k' _ _ φ' e₀ d b d' b' hnd _ _ ihd ihb =>
+  | @pi k' _ _ φ' e₀ d b d' b' _ _ hnd _ _ ihd ihb =>
     have hndW := avoids_node_eq hL hnd hav
     obtain ⟨havd, havb⟩ := avoids_pi_inv hndW hav
     have ⟨⟨uD1, hd1⟩, ⟨uB1, hb1⟩⟩ := Defeq.forallE_inv h1
@@ -604,7 +655,7 @@ theorem exprDenotes_avoids_defeq {W : World} {g : GenContextC} {K : Std.U32 → 
         .sort (uD1.imax uB1) :=
       Defeq.forallEDF hdEq hbEq (Defeq.snocConv hdEq hbEq)
     exact Defeq.retype L.hE hΓ hpiEq h1
-  | @letE k' _ _ φ' e₀ t v b t' v' b' hnd _ _ _ iht ihv ihb =>
+  | @letE k' _ _ φ' e₀ t v b t' v' b' _ _ hnd _ _ _ iht ihv ihb =>
     have hndW := avoids_node_eq hL hnd hav
     obtain ⟨havt, havv, havb⟩ := avoids_let_inv hndW hav
     obtain ⟨r₁, ⟨uT1, ht1⟩, hv1, hb1Inst, hEq1⟩ := Defeq.letE_inv h1 hΓ
@@ -906,11 +957,11 @@ private theorem pisTo_exprDenotes {W : World} {g : GenContextC} {K : Std.U32 →
   | zero =>
     intro k m' Ξ e' hden
     exact ⟨k, m', Ξ, e', .zero, hden⟩
-  | @succ e₀ d₀ b₀ m₀ r₀ hnd _ ih =>
+  | @succ e₀ d₀ b₀ m₀ r₀ _ _ hnd _ ih =>
     intro k m' Ξ e' hden
     have hLnd := hL.nodesAgree e₀ _ hnd
     cases hden with
-    | @pi _ _ _ _ _ _ _ d' b' hnd' _ hbDen =>
+    | @pi _ _ _ _ _ _ _ d' b' _ _ hnd' _ hbDen =>
       rw [hLnd] at hnd'; cases hnd'
       have hφ' : Leap.EndStatement.liftFree (fun _ : Std.U32 => (none : Option (Var k))) =
           (fun _ : Std.U32 => (none : Option (Var (k + 1)))) := by funext _; rfl
@@ -933,11 +984,11 @@ private theorem lamsTo_exprDenotes {W : World} {g : GenContextC} {K : Std.U32 �
   | zero =>
     intro k m' Ξ e' hden
     exact ⟨k, m', Ξ, e', .zero, hden⟩
-  | @succ e₀ d₀ b₀ m₀ r₀ hnd _ ih =>
+  | @succ e₀ d₀ b₀ m₀ r₀ _ _ hnd _ ih =>
     intro k m' Ξ e' hden
     have hLnd := hL.nodesAgree e₀ _ hnd
     cases hden with
-    | @lam _ _ _ _ _ _ _ d' b' hnd' _ hbDen =>
+    | @lam _ _ _ _ _ _ _ d' b' _ _ hnd' _ hbDen =>
       rw [hLnd] at hnd'; cases hnd'
       have hφ' : Leap.EndStatement.liftFree (fun _ : Std.U32 => (none : Option (Var k))) =
           (fun _ : Std.U32 => (none : Option (Var (k + 1)))) := by funext _; rfl
@@ -1121,9 +1172,10 @@ theorem sound_spinesAbsent {BInv : BindingPred} {W : World} {g : GenContextC} {�
     have hlenXs : xs'.length = xs.length := hxsR.length_eq.symm
     have hpisTo' : PisTo W d.ty xs'.length t := hlenXs.symm ▸ hpisTo
     obtain ⟨kp, mp, Ξp, t', hExprPis, htDen⟩ := pisTo_exprDenotes hL.toWorldAgreesC hpisTo' htyDen
+    obtain ⟨_, _, hndPi⟩ := hndPi
     have hLndPi := hL.nodesAgree t _ hndPi
     cases htDen with
-    | @pi _ _ _ _ _ _ _ dom' rest' hndPi' _ hrestDen =>
+    | @pi _ _ _ _ _ _ _ dom' rest' _ _ hndPi' _ hrestDen =>
       rw [hLndPi] at hndPi'; cases hndPi'
       have hφ_rest : Leap.EndStatement.liftFree (fun _ : Std.U32 => (none : Option (Var kp))) =
           (fun _ : Std.U32 => (none : Option (Var (kp + 1)))) := by funext _; rfl
@@ -1216,33 +1268,33 @@ theorem sound_spinesAbsent {BInv : BindingPred} {W : World} {g : GenContextC} {�
 /-! ### 6. `checkValueLamSame` (`Derives.checkValueLamSame` → `MotiveCheckValue`) -/
 
 private theorem avoids_lam_dom_cv {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Lam d b)) (h : Avoids W e i) : Avoids W d i := by
+    {lamName lamInfo} (hnd : W.node e = some (.Lam d b lamName lamInfo)) (h : Avoids W e i) : Avoids W d i := by
   cases h with
   | lam h1 hd _ => rw [hnd] at h1; cases h1; exact hd
   | _ => simp_all
 
 private theorem avoids_lam_body_cv {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Lam d b)) (h : Avoids W e i) : Avoids W b (i + 1) := by
+    {lamName lamInfo} (hnd : W.node e = some (.Lam d b lamName lamInfo)) (h : Avoids W e i) : Avoids W b (i + 1) := by
   cases h with
   | lam h1 _ hb => rw [hnd] at h1; cases h1; exact hb
   | _ => simp_all
 
 private theorem avoids_pi_dom_cv {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Pi d b)) (h : Avoids W e i) : Avoids W d i := by
+    {piName piInfo} (hnd : W.node e = some (.Pi d b piName piInfo)) (h : Avoids W e i) : Avoids W d i := by
   cases h with
   | pi h1 hd _ => rw [hnd] at h1; cases h1; exact hd
   | _ => simp_all
 
 private theorem avoids_pi_body_cv {W : World} {e d b : Std.U32} {i : Nat}
-    (hnd : W.node e = some (.Pi d b)) (h : Avoids W e i) : Avoids W b (i + 1) := by
+    {piName piInfo} (hnd : W.node e = some (.Pi d b piName piInfo)) (h : Avoids W e i) : Avoids W b (i + 1) := by
   cases h with
   | pi h1 _ hb => rw [hnd] at h1; cases h1; exact hb
   | _ => simp_all
 
 theorem sound_checkValueLamSame {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {σ : CEnv} {v t a body tb : Std.U32} {dv : CVal} {k : Nat}
-    (hndV : W.node v = some (.Lam a body))
-    (hndT : W.node t = some (.Pi a tb))
+    {lamName lamInfo} (hndV : W.node v = some (.Lam a body lamName lamInfo))
+    {piName piInfo} (hndT : W.node t = some (.Pi a tb piName piInfo))
     (ihEv : SoundnessMotiveP BInv W g Δ (.eval σ a dv))
     (hσk : σ.Below k) (hdvk : dv.Below k)
     (ihBody : SoundnessMotiveP BInv W g Δ (.checkValue true (σ.push (.rigidVar k dv)) body tb)) :
@@ -1250,7 +1302,7 @@ theorem sound_checkValueLamSame {BInv : BindingPred} {W : World} {g : GenContext
   intro hu L hL hps hLu dep n len mt Γ ρ Ξ Ξ_t φ sub t' u hΓ hctx hsubEq hρ hloc hσB hσid hfm hσ htDen htpt htTy
   have hLndT := hL.nodesAgree t _ hndT
   cases htDen with
-  | @pi _ _ _ _ _ _ _ a' tb' hndT' haDen_t htbDen =>
+  | @pi _ _ _ _ _ _ _ a' tb' _ _ hndT' haDen_t htbDen =>
     rw [hLndT] at hndT'; cases hndT'
     cases htpt with
     | pi hndT'' hapt htbpt =>
@@ -1348,7 +1400,7 @@ theorem sound_checkValueLamSame {BInv : BindingPred} {W : World} {g : GenContext
       intro v₂ hv₂
       have hLndV := hL.nodesAgree v _ hndV
       cases hv₂ with
-      | @lam _ _ _ _ _ _ _ a₂ b₂ hndV' ha₂ hb₂ =>
+      | @lam _ _ _ _ _ _ _ a₂ b₂ _ _ hndV' ha₂ hb₂ =>
         rw [hLndV] at hndV'; cases hndV'
         have ha₁₂ : L.E[Γ] ⊢ a'.subst sub ≡ a₂.subst sub : .sort uA :=
           exprDenotes_unique_defeq hΓ hctx hsubEq haDen ha₂ haSort
@@ -1371,8 +1423,8 @@ theorem sound_checkValueLamSame {BInv : BindingPred} {W : World} {g : GenContext
 theorem sound_checkValueLamDiff {BInv : BindingPred} {W : World} {g : GenContextC} {Δ : Ctx}
     {allSame : Bool} {σ : CEnv} {v t a body b tb : Std.U32}
     {dt : CVal} {uA : Lvl} {dv bv : CVal} {dir : Bool} {k : Nat}
-    (hndV : W.node v = some (.Lam a body))
-    (hndT : W.node t = some (.Pi b tb))
+    {lamName lamInfo} (hndV : W.node v = some (.Lam a body lamName lamInfo))
+    {piName piInfo} (hndT : W.node t = some (.Pi b tb piName piInfo))
     (ihInfA : SoundnessMotiveP BInv W g Δ (.infer .full σ a dt))
     (ihWhnfA : SoundnessMotiveP BInv W g Δ (.whnf dt (.sort uA)))
     (ihEvA : SoundnessMotiveP BInv W g Δ (.eval σ a dv))
@@ -1385,7 +1437,7 @@ theorem sound_checkValueLamDiff {BInv : BindingPred} {W : World} {g : GenContext
   intro hu L hL hps hLu dep n len mt Γ ρ Ξ Ξ_t φ sub t' u hΓ hctx hsubEq hρ hloc hσB hσid hfm hσ htDen htpt htTy
   have hLndT := hL.nodesAgree t _ hndT
   cases htDen with
-  | @pi _ _ _ _ _ _ _ b' tb' hndT' hbDen_t htbDen =>
+  | @pi _ _ _ _ _ _ _ b' tb' _ _ hndT' hbDen_t htbDen =>
     rw [hLndT] at hndT'; cases hndT'
     cases htpt with
     | pi hndT'' hbpt htbpt =>
@@ -1560,7 +1612,7 @@ theorem sound_checkValueLamDiff {BInv : BindingPred} {W : World} {g : GenContext
         intro v₂ hv₂
         have hLndV := hL.nodesAgree v _ hndV
         cases hv₂ with
-        | @lam _ _ _ _ _ _ _ a₂ body₂ hndV' ha₂ hb₂ =>
+        | @lam _ _ _ _ _ _ _ a₂ body₂ _ _ hndV' ha₂ hb₂ =>
           rw [hLndV] at hndV'; cases hndV'
           have ha₁₂ : L.E[Γ] ⊢ a'.subst sub ≡ a₂.subst sub : .sort uA_lv :=
             Defeq.defeqDF (hdtSEq (.sort uDt) hdtSort) (haAlt a₂ ha₂)

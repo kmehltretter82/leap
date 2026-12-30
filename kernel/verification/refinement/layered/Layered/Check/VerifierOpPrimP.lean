@@ -5,7 +5,7 @@ import LeapRefinement.Transfer.Twin.Native
 import LeapRefinement.Host.Twin.Bodies.L031_0
 import LeapRefinement.Host.Twin.Bodies.L029_0
 import LeapRefinement.Host.Twin.Bodies.L025_0
-import LeapRefinement.Host.Twin.Bodies.L025_1
+import LeapRefinement.Host.Twin.Bodies.L027_1
 
 /-!
 # Run-level primitive frames and `vrunP` automation for `Twin.Body.Kernel.native.Verifier.*`
@@ -71,7 +71,7 @@ theorem native_fix_functional_srcP {rows : U32 → Option env.Decl}
             let s1 ← term.Terms.Insts.CoreOpsDerefDerefStorage.deref t
             let nv ← scope_backend.Storage.view_node s1 value
             match nv with
-            | scope_backend.NodeView.Lam d1 b => Result.ok (Sum.inl (some d1, b))
+            | scope_backend.NodeView.Lam d1 b _ _ => Result.ok (Sum.inl (some d1, b))
             | _ => Result.ok (Sum.inr none)
           else Result.ok (Sum.inl (none, value))) = Result.ok sel := by
         cases over with
@@ -100,7 +100,7 @@ theorem native_fix_functional_srcP {rows : U32 → Option env.Decl}
         have spEq := term_spine_srcP wf legal spRun
         rw [spEq, bind_ok]
         exact (body_lift_ok run).1
-    | Axiom | Opaque | Quot _ | Inductive _ _ _ _ _ _ _ _ _ | Constructor _ _ _ | Recursor _ _ _ _ _ _ _ =>
+    | Axiom | Opaque | Quot _ | Inductive _ _ _ _ _ _ _ _ _ _ _ _ _ | Constructor _ _ _ | Recursor _ _ _ _ _ _ _ =>
       exact (body_lift_ok run).1
 
 /-! ### Primitive `VFP` frames -/
@@ -219,6 +219,8 @@ theorem arrow {rows Δ} {v w : native.Verifier} {dom body r : U32}
   rw [Twin.Body.Kernel.native.Verifier.arrow.eq_body] at call
   have src : native.Verifier.arrow v dom body = Result.ok (r, w) := by
     unfold native.Verifier.arrow
+    obtain ⟨node, make, call⟩ := body_bind_lift_ok call
+    rw [make, bind_ok]
     obtain ⟨⟨i, t⟩, _, hn, call⟩ := body_bind_ok call
     have hnEq := Leap.Host.Transfer.term.Terms.node_src hv.store.terms.store hv.levels.mem
       legal hn
@@ -236,6 +238,8 @@ theorem konst {rows Δ} {v w : native.Verifier} {dom body r : U32}
   rw [Twin.Body.Kernel.native.Verifier.konst.eq_body] at call
   have src : native.Verifier.konst v dom body = Result.ok (r, w) := by
     unfold native.Verifier.konst
+    obtain ⟨node, make, call⟩ := body_bind_lift_ok call
+    rw [make, bind_ok]
     obtain ⟨⟨i, t⟩, _, hn, call⟩ := body_bind_ok call
     have hnEq := Leap.Host.Transfer.term.Terms.node_src hv.store.terms.store hv.levels.mem
       legal hn
@@ -311,11 +315,12 @@ theorem constant {rows Δ} {v : native.Verifier} {n i : U32} {us : Slice U32} {t
       Live {v with en := {v.en with t}} i :=
   VF.constant hv (Leap.Host.Transfer.term.Terms.constant_src hv.store.terms.store hv.levels.mem legal call)
 
-theorem lam_node {rows Δ} {v : native.Verifier} {d b i : U32} {t : term.Terms}
+theorem lam_node {rows Δ} {v : native.Verifier} {d b i binderName : U32} {info : U8}
+    {t : term.Terms}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (hv : VS rows Δ v) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q := by assumption)
-    (call : (Twin.Body.Kernel.term.Terms.node v.en.t (expr_ast.Node.Lam d b)).eval
-      (Twin.Body.Kernel.term.Terms.node v.en.t (expr_ast.Node.Lam d b)).entry q = Result.ok ((i, t), rest))
+    (call : (Twin.Body.Kernel.term.Terms.node v.en.t (expr_ast.Node.Lam d b binderName info)).eval
+      (Twin.Body.Kernel.term.Terms.node v.en.t (expr_ast.Node.Lam d b binderName info)).entry q = Result.ok ((i, t), rest))
     (hd : Live v d := by vlive) (hb : Live v b := by vlive) :
     Step v { v with en := { v.en with t } } ∧ VS rows Δ { v with en := { v.en with t } } ∧
       Live { v with en := { v.en with t } } i :=
@@ -350,7 +355,7 @@ theorem view_operands {v : native.Verifier} {e : U32} {nv : scope_backend.NodeVi
     (store : StoreOK v.en.t.u.levels v.en.t.scope) (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
     (call : (Twin.Body.Kernel.scope_backend.Storage.view_node v.en.t.scope e).eval
       (Twin.Body.Kernel.scope_backend.Storage.view_node v.en.t.scope e).entry q = Result.ok (nv, rest)) :
-    (∀ a b, nv = .App a b → Live v b) ∧ (∀ a b, nv = .Pi a b → Live v a) := by
+    (∀ a b, nv = .App a b → Live v b) ∧ (∀ a b binderNm info, nv = .Pi a b binderNm info → Live v a) := by
   have shape := view_node_spec store.terms.store.packed store.terms.store.extra
     (Leap.Host.Transfer.scope_backend.Storage.view_node_src
       store.terms.store.packed store.terms.store.extra legal call)
@@ -360,8 +365,8 @@ theorem view_operands {v : native.Verifier} {e : U32} {nv : scope_backend.NodeVi
     obtain ⟨_, read⟩ := store.terms.decodes e (termCell_some_lt store.terms.store.packed shape)
     obtain ⟨_, _, _, _, arg⟩ := raw_inv shape read
     exact rawTermDenotes_lt store.terms.store arg
-  · rintro a b rfl
-    change termCell v.en.t.scope e.val = some (.Pi a b) at shape
+  · rintro a b binderNm info rfl
+    change termCell v.en.t.scope e.val = some (.Pi a b binderNm info) at shape
     obtain ⟨_, read⟩ := store.terms.decodes e (termCell_some_lt store.terms.store.packed shape)
     obtain ⟨_, _, _, dom, _⟩ := raw_inv shape read
     exact rawTermDenotes_lt store.terms.store dom
@@ -560,6 +565,10 @@ partial def vcallLiftP : TacticM Unit := withMainContext do
     evalTactic (← `(tactic| simp only [Aeneas.Std.uncurry_apply_pair] at call))
     vcallLiftP
     return
+  if fn? == some ``Kernel.expr_ast.Node.lam then
+    evalTactic (← `(tactic| (unfold Kernel.expr_ast.Node.lam at call; cases Result.ok_injective call)))
+    vreduceH
+    return
   if fn? == some ``Aeneas.Std.Result.ok then
     evalTactic (← `(tactic| (cases Result.ok_injective call)))
     vreduceH
@@ -571,7 +580,7 @@ partial def vcallLiftP : TacticM Unit := withMainContext do
   if fn? == some ``Aeneas.Std.Array.index_usize then
     evalTactic (← `(tactic| first
       | have hix := LiveArr.index (by assumption) call
-      | have hix := LiveCtx.index (by assumption) call
+      | have hix := LiveCtx.read hv call
       | skip))
   withMainContext do
     let some xd := (← getLCtx).findFromUserName? `_x | return
@@ -835,7 +844,7 @@ def vstepPureCont : Nat → TacticM Unit
             evalTactic (← `(tactic| (
               first
               | have hix := LiveArr.index (by assumption) _pcall
-              | have hix := LiveCtx.index (by assumption) _pcall
+              | have hix := LiveCtx.read hv _pcall
               | skip
               clear _pcall)))
           else

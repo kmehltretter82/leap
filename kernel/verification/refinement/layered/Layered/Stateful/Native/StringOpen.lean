@@ -70,7 +70,7 @@ theorem v_open_elseP {G : Ghost} {Δ : Layered.Nbe.Ctx} {D : CharTerms L.E P}
   have openedCase := VFP.open_else_read st.storeOK legal call
   clear call
   rcases openedCase with ⟨bad, _⟩ |
-    ⟨_, _, _, operand, i', t, _, _, lam, app, live, good, sub, eq, rfl⟩
+    ⟨_, _, _, _, _, operand, i', t, _, _, lam, app, live, good, sub, eq, rfl⟩
   · cases bad
   have result := Option.some.inj eq
   subst i'

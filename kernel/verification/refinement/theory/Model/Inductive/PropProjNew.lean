@@ -10,7 +10,7 @@ Provides:
 1. `blockOf_rawUses_iff_srcFieldMentioned`: for a qualifying primary constructor,
    `t.rawUses np f ↔ SrcFieldMentioned (dec.srcFields (.inl s) c) f`, and
    `Term.RawSupport t np g j ↔ j ∈ supportOfT (syn.pubFields s c) g`.
-2. `ReplaceBodyAt.thin` & `support_restore_ctxEquiv`: S2 restricted to the support telescopes
+2. `Positive.thin` & `support_restore_ctxEquiv`: S2 restricted to the support telescopes
    `supportTele` / `supportTeleW`.
 3. `blockOf_supportConvT` & `blockOf_writtenCtorTeleT`: `WrittenCtorTeleT` for qualifying primary
    constructors in `E₁`.
@@ -22,6 +22,8 @@ Provides:
 
 namespace Model
 
+open Leap.SessionTheory.Nested (Positive PositiveCtors PositiveQueue)
+
 open Metalean Metalean.Checker.Value CategoryTheory Leap.EndStatement
 open Layered.Check (famIndTerm famAuxTerm head_map_trans CtxEquivNoRec teleWFNoRec_ctxEquiv ctx_lam_wkClosed_apps_beta_R
   defeq_mapHead inductiveMapHead ctorMapHead fieldMapHead recField_instantiatedType_mapHead ctx_entry_mapHead)
@@ -31,7 +33,7 @@ open Leap.SessionTheory (FormerEv EntryEv ExitEv CtorEv PubCtorEv SupportEv Supp
   axEnvPrefix axEnvPrefix_sigs
   CtxEquiv Ren.toSubst posFields RowFieldExchange
   PropProjMotiveOKForDecor PropProjMotiveOKMapStable
-  SessionHead DExpr ReplaceBodyAt ReplaceCtorsAt ReplaceQueueAt ContainerHit SiblingsAt privApp
+  SessionHead DExpr ContainerHit SiblingsAt privApp
   sessionLitSupport envMap_step)
 open Leap.SessionTheory (ctxEquiv_refl typeEq_map_ctx typeEq_wk_snoc ctxEquiv_toRight ctxEquiv_toLeft ctxEquiv_wf_left ctxEquiv_symm subst_lift_inst canonicalProjTerm_typing_inv)
 
@@ -211,7 +213,7 @@ private theorem avoidsPriv_of_spine_mem {priv : Nat → Name} :
     · exact ha
   | .bound _, _, _, hx | .free _, _, _, hx | .sort _, _, _, hx
   | .const _ _, _, _, hx | .lam _ _, _, _, hx | .pi _ _, _, _, hx
-  | .letE _ _ _, _, _, hx | .proj _ _ _, _, _, hx
+  | .letE _ _ _ _, _, _, hx | .proj _ _ _, _, _, hx
   | .natLit _, _, _, hx | .strLit _, _, _, hx | .byteArrayLit _, _, _, hx => by
     simp [OpenTermH.spine] at hx
 
@@ -331,7 +333,7 @@ private theorem term_closedAt_of_toOpen {d : Nat} {t : Term} (h : t.toOpen.Close
   | app _ _ ihf iha => exact ⟨ihf h.1, iha h.2⟩
   | lam _ _ ihA ihB => exact ⟨ihA h.1, ihB h.2⟩
   | pi _ _ ihA ihB => exact ⟨ihA h.1, ihB h.2⟩
-  | letE _ _ _ ihA ihv ihB => exact ⟨ihA h.1, ihv h.2.1, ihB h.2.2⟩
+  | letE _ _ _ _ ihA ihv ihB => exact ⟨ihA h.1, ihv h.2.1, ihB h.2.2⟩
   | proj _ _ _ ih => exact ih h
 
 private def piBodyOpt (x : Term) : Nat → Option Term
@@ -731,7 +733,7 @@ private theorem reads_mentions_of_avoids_false {ζ : Sigs} {E : Env ζ} {R : Hea
       have hidx : (⟨n' + 1 - 1 - (i + 1), by omega⟩ : Var (n' + 1)) = (⟨n' - 1 - i, by omega⟩ : Var n').castSucc :=
         Fin.ext (by simp; omega)
       rw [hidx] at h; exact Or.inr h
-  | @letE n' _ _ _ _ _ _ _ _ _ _ _ _ iht ihv ihb =>
+  | @letE n' _ _ _ _ _ _ _ _ _ _ _ _ _ iht ihv ihb =>
     intro i hi hav
     simp only [Term.avoids, Bool.and_eq_false_iff] at hav
     simp only [Expr.mentions, Bool.or_eq_true]
@@ -763,7 +765,7 @@ private def OpenTermH.avoids {Hd : Type} : OpenTermH Hd → Nat → Bool
   | .app f a, i => f.avoids i && a.avoids i
   | .lam d b, i => d.avoids i && b.avoids (i + 1)
   | .pi d b, i => d.avoids i && b.avoids (i + 1)
-  | .letE ty v b, i => ty.avoids i && v.avoids i && b.avoids (i + 1)
+  | .letE ty v b _, i => ty.avoids i && v.avoids i && b.avoids (i + 1)
   | .proj _ _ s, i => s.avoids i
 
 private def OpenTermH.piDomainAt {Hd : Type} : OpenTermH Hd → Nat → Option (OpenTermH Hd)
@@ -787,7 +789,7 @@ private theorem term_avoids_toOpen : ∀ (t : Term) (i : Nat), t.avoids i = t.to
   | .app f a, i => by simp [Term.avoids, Term.toOpen, OpenTermH.avoids, term_avoids_toOpen f i, term_avoids_toOpen a i]
   | .lam d b, i => by simp [Term.avoids, Term.toOpen, OpenTermH.avoids, term_avoids_toOpen d i, term_avoids_toOpen b (i + 1)]
   | .pi d b, i => by simp [Term.avoids, Term.toOpen, OpenTermH.avoids, term_avoids_toOpen d i, term_avoids_toOpen b (i + 1)]
-  | .letE t v b, i => by simp [Term.avoids, Term.toOpen, OpenTermH.avoids, term_avoids_toOpen t i, term_avoids_toOpen v i, term_avoids_toOpen b (i + 1)]
+  | .letE t v b _, i => by simp [Term.avoids, Term.toOpen, OpenTermH.avoids, term_avoids_toOpen t i, term_avoids_toOpen v i, term_avoids_toOpen b (i + 1)]
   | .proj _ _ s, i => by simp [Term.avoids, Term.toOpen, OpenTermH.avoids, term_avoids_toOpen s i]
 
 private theorem term_piDomainAt_toOpen : ∀ (t : Term) (k : Nat),
@@ -795,7 +797,7 @@ private theorem term_piDomainAt_toOpen : ∀ (t : Term) (k : Nat),
   | .pi d _, 0 => rfl
   | .pi _ b, k + 1 => term_piDomainAt_toOpen b k
   | .bound _, k | .free _, k | .sort _, k | .const _ _, k | .app _ _, k
-  | .lam _ _, k | .letE _ _ _, k | .proj _ _ _, k | .natLit _, k | .strLit _, k | .byteArrayLit _, k => by
+  | .lam _ _, k | .letE _ _ _ _, k | .proj _ _ _, k | .natLit _, k | .strLit _, k | .byteArrayLit _, k => by
     cases k <;> rfl
 
 private theorem term_piBodyAt_toOpen : ∀ (t : Term) (k : Nat),
@@ -803,7 +805,7 @@ private theorem term_piBodyAt_toOpen : ∀ (t : Term) (k : Nat),
   | .pi _ b, 0 => rfl
   | .pi _ b, k + 1 => term_piBodyAt_toOpen b k
   | .bound _, k | .free _, k | .sort _, k | .const _ _, k | .app _ _, k
-  | .lam _ _, k | .letE _ _ _, k | .proj _ _ _, k | .natLit _, k | .strLit _, k | .byteArrayLit _, k => by
+  | .lam _ _, k | .letE _ _ _ _, k | .proj _ _ _, k | .natLit _, k | .strLit _, k | .byteArrayLit _, k => by
     cases k <;> rfl
 
 private theorem openTerm_avoids_of_closedAt {Hd : Type} :
@@ -819,7 +821,7 @@ private theorem openTerm_avoids_of_closedAt {Hd : Type} :
     simp [OpenTermH.avoids, openTerm_avoids_of_closedAt t ht i hi, openTerm_avoids_of_closedAt b hb (i + 1) (by omega)]
   | .pi t b, d, ⟨ht, hb⟩, i, hi => by
     simp [OpenTermH.avoids, openTerm_avoids_of_closedAt t ht i hi, openTerm_avoids_of_closedAt b hb (i + 1) (by omega)]
-  | .letE t v b, d, ⟨ht, hv, hb⟩, i, hi => by
+  | .letE t v b _, d, ⟨ht, hv, hb⟩, i, hi => by
     simp [OpenTermH.avoids, openTerm_avoids_of_closedAt t ht i hi, openTerm_avoids_of_closedAt v hv i hi,
       openTerm_avoids_of_closedAt b hb (i + 1) (by omega)]
   | .proj _ _ s, d, hs, i, hi => openTerm_avoids_of_closedAt s hs i hi
@@ -846,8 +848,8 @@ private theorem openTerm_abstractAt_avoids_eq {Hd : Type} (x : Nat) :
     rw [h1]
     simp only [OpenTermH.avoids, OpenTermH.freeIn, openTerm_abstractAt_avoids_eq x t d, openTerm_abstractAt_avoids_eq x b (d + 1)]
     cases t.avoids d <;> cases b.avoids (d + 1) <;> cases t.freeIn x <;> cases b.freeIn x <;> rfl
-  | .letE t v b, d => by
-    have h1 : (OpenTermH.letE t v b).abstractAt x d = .letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1)) := rfl
+  | .letE t v b nd, d => by
+    have h1 : (OpenTermH.letE t v b nd).abstractAt x d = .letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1)) nd := rfl
     rw [h1]
     simp only [OpenTermH.avoids, OpenTermH.freeIn, openTerm_abstractAt_avoids_eq x t d, openTerm_abstractAt_avoids_eq x v d,
       openTerm_abstractAt_avoids_eq x b (d + 1)]
@@ -871,8 +873,8 @@ private theorem openTerm_abstractAt_avoids_ne {Hd : Type} (x : Nat) :
   | .pi t b, d, i, hne => by
     have h1 : (OpenTermH.pi t b).abstractAt x d = .pi (t.abstractAt x d) (b.abstractAt x (d + 1)) := rfl
     rw [h1]; simp only [OpenTermH.avoids, openTerm_abstractAt_avoids_ne x t d i hne, openTerm_abstractAt_avoids_ne x b (d + 1) (i + 1) (by omega)]
-  | .letE t v b, d, i, hne => by
-    have h1 : (OpenTermH.letE t v b).abstractAt x d = .letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1)) := rfl
+  | .letE t v b nd, d, i, hne => by
+    have h1 : (OpenTermH.letE t v b nd).abstractAt x d = .letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1)) nd := rfl
     rw [h1]; simp only [OpenTermH.avoids, openTerm_abstractAt_avoids_ne x t d i hne, openTerm_abstractAt_avoids_ne x v d i hne,
       openTerm_abstractAt_avoids_ne x b (d + 1) (i + 1) (by omega)]
   | .proj _ _ s, d, i, hne => openTerm_abstractAt_avoids_ne x s d i hne
@@ -894,8 +896,8 @@ private theorem openTerm_abstractAt_freeIn_ne {Hd : Type} {x y : Nat} (hne : y �
   | .pi t b, d => by
     have h1 : (OpenTermH.pi t b).abstractAt x d = .pi (t.abstractAt x d) (b.abstractAt x (d + 1)) := rfl
     rw [h1]; simp only [OpenTermH.freeIn, openTerm_abstractAt_freeIn_ne hne t d, openTerm_abstractAt_freeIn_ne hne b (d + 1)]
-  | .letE t v b, d => by
-    have h1 : (OpenTermH.letE t v b).abstractAt x d = .letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1)) := rfl
+  | .letE t v b nd, d => by
+    have h1 : (OpenTermH.letE t v b nd).abstractAt x d = .letE (t.abstractAt x d) (v.abstractAt x d) (b.abstractAt x (d + 1)) nd := rfl
     rw [h1]; simp only [OpenTermH.freeIn, openTerm_abstractAt_freeIn_ne hne t d, openTerm_abstractAt_freeIn_ne hne v d,
       openTerm_abstractAt_freeIn_ne hne b (d + 1)]
   | .proj _ _ s, d => openTerm_abstractAt_freeIn_ne hne s d
@@ -909,7 +911,7 @@ private theorem openTerm_abstractAt_piDomainAt {Hd : Type} (x : Nat) :
     have h := openTerm_abstractAt_piDomainAt x b (d + 1) k
     simpa [OpenTermH.abstractAt, show d + 1 + k = d + (k + 1) by omega] using h
   | .bound _, _, k | .free _, _, k | .sort _, _, k | .const _ _, _, k | .app _ _, _, k
-  | .lam _ _, _, k | .letE _ _ _, _, k | .proj _ _ _, _, k | .natLit _, _, k | .strLit _, _, k | .byteArrayLit _, _, k => by
+  | .lam _ _, _, k | .letE _ _ _ _, _, k | .proj _ _ _, _, k | .natLit _, _, k | .strLit _, _, k | .byteArrayLit _, _, k => by
     cases k <;> simp [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.piDomainAt] <;> split <;> rfl
 
 private theorem openTerm_abstractAt_piBodyAt {Hd : Type} (x : Nat) :
@@ -921,7 +923,7 @@ private theorem openTerm_abstractAt_piBodyAt {Hd : Type} (x : Nat) :
     have h := openTerm_abstractAt_piBodyAt x b (d + 1) k
     simpa [OpenTermH.abstractAt, show d + 1 + k + 1 = d + (k + 1) + 1 by omega] using h
   | .bound _, _, k | .free _, _, k | .sort _, _, k | .const _ _, _, k | .app _ _, _, k
-  | .lam _ _, _, k | .letE _ _ _, _, k | .proj _ _ _, _, k | .natLit _, _, k | .strLit _, _, k | .byteArrayLit _, _, k => by
+  | .lam _ _, _, k | .letE _ _ _ _, _, k | .proj _ _ _, _, k | .natLit _, _, k | .strLit _, _, k | .byteArrayLit _, _, k => by
     cases k <;> simp [OpenTermH.abstractAt, OpenTermH.mapVars, OpenTermH.piBodyAt] <;> split <;> rfl
 
 private def abstractPrefix {Hd : Type} : List Nat → Nat → OpenTermH Hd → OpenTermH Hd
@@ -1559,7 +1561,7 @@ theorem blockOf_rawUses_iff_srcFieldMentioned (P : Pred) (b : BlockDecl) (syn : 
 
 end RawUsesAndSupport
 
-/-! ### Section 2: `ReplaceBodyAt.thin` and support-restricted S2 (`support_restore_ctxEquiv`) -/
+/-! ### Section 2: `Positive.thin` and support-restricted S2 (`support_restore_ctxEquiv`) -/
 
 section SupportRestore
 
@@ -1749,12 +1751,12 @@ private theorem replaceBodyAt_thin {Hd Pl : Type}
     {np : Nat} {lsB : List RawUniv}
     {g : Nat} {L : List (Fin g)}
     {cb : Nat} {e out : DExpr Hd} {σ τ : Leap.SessionTheory.RunState Hd Pl}
-    (hrb : ReplaceBodyAt containers primary privAt litSupport np lsB cb e σ out τ) :
+    (hrb : Positive containers primary privAt litSupport np lsB cb e σ out τ) :
     ∀ {d : Nat}, cb = g + d →
-      ReplaceBodyAt containers primary privAt litSupport np lsB (L.length + d)
+      Positive containers primary privAt litSupport np lsB (L.length + d)
         (thinDExpr g L d e) σ (thinDExpr g L d out) τ := by
   induction hrb with
-  | @existing cb e hd ls args ci absDs σ hhit habs a hkey =>
+  | @hit cb e hd ls args ci absDs σ i τ hhit habs delta hkey =>
     intro d hcb; subst hcb
     have habs' : ((args.map (thinDExpr g L d)).take ci.nparams).mapM (DExpr.abstractParam np (L.length + d) 0) = some absDs := by
       rw [← List.map_take]
@@ -1773,33 +1775,10 @@ private theorem replaceBodyAt_thin {Hd Pl : Type}
           simp only [List.map_cons, List.mapM_cons, bind, pure, h1, h2, Option.bind_some]
       exact hgo _ _ habs
     rw [thinDExpr_privApp, List.map_drop]
-    exact .existing (thinDExpr_containerHit_of hhit) habs' a hkey
-  | @allocate cb e hd ls args ci absDs σ entries hhit habs hne hsib hsort =>
+    exact .hit (thinDExpr_containerHit_of hhit) habs' delta hkey
+  | app _ _ ihf iha =>
     intro d hcb; subst hcb
-    have habs' : ((args.map (thinDExpr g L d)).take ci.nparams).mapM (DExpr.abstractParam np (L.length + d) 0) = some absDs := by
-      rw [← List.map_take]
-      have hgo : ∀ (xs ys : List (DExpr Hd)),
-          xs.mapM (DExpr.abstractParam np (g + d) 0) = some ys →
-          (xs.map (thinDExpr g L d)).mapM (DExpr.abstractParam np (L.length + d) 0) = some ys := by
-        intro xs; induction xs with
-        | nil => intro ys h; simpa using h
-        | cons x xs ih =>
-          intro ys h
-          simp only [List.mapM_cons, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
-          obtain ⟨y, hy, ys', hys', rfl⟩ := h
-          have h1 := thinDExpr_abstractParam np g L d 0 x y hy
-          rw [Nat.add_zero] at h1
-          have h2 := ih ys' hys'
-          simp only [List.map_cons, List.mapM_cons, bind, pure, h1, h2, Option.bind_some]
-      exact hgo _ _ habs
-    rw [thinDExpr_privApp, List.map_drop]
-    exact .allocate (thinDExpr_containerHit_of hhit) habs' hne hsib hsort
-  | app hno _ _ ihf iha =>
-    intro d hcb; subst hcb
-    refine .app ?_ (ihf rfl) (iha rfl)
-    rintro ⟨hd, ls, args', ci, hhit'⟩
-    obtain ⟨args, hhit⟩ := thinDExpr_containerHit_inv (e := .app _ _) hhit'
-    exact hno ⟨hd, ls, args, ci, hhit⟩
+    exact .app (ihf rfl) (iha rfl)
   | pi _ _ ihA ihB =>
     intro d hcb; subst hcb
     exact .pi (ihA rfl) (ihB (d := d + 1) (by omega))
@@ -1874,11 +1853,11 @@ private theorem abstractPrefix_pi : ∀ (xs : List Nat) (d' : Nat) (t b : OpenTe
     simp only [abstractPrefix, abstractPrefix_pi xs, OpenTermH.abstractAt, OpenTermH.mapVars]
     congr 2; rw [show d' + xs.length + 1 = d' + 1 + xs.length by omega]
 
-private theorem abstractPrefix_letE : ∀ (xs : List Nat) (d' : Nat) (t v b : OpenTerm),
-    abstractPrefix xs d' (.letE t v b) =
-      .letE (abstractPrefix xs d' t) (abstractPrefix xs d' v) (abstractPrefix xs (d' + 1) b)
-  | [], _, _, _, _ => rfl
-  | _ :: xs, d', t, v, b => by
+private theorem abstractPrefix_letE : ∀ (xs : List Nat) (d' : Nat) (t v b : OpenTerm) (nd : Bool),
+    abstractPrefix xs d' (.letE t v b nd) =
+      .letE (abstractPrefix xs d' t) (abstractPrefix xs d' v) (abstractPrefix xs (d' + 1) b) nd
+  | [], _, _, _, _, _ => rfl
+  | _ :: xs, d', t, v, b, _ => by
     simp only [abstractPrefix, abstractPrefix_letE xs, OpenTermH.abstractAt, OpenTermH.mapVars]
     congr 2; rw [show d' + xs.length + 1 = d' + 1 + xs.length by omega]
 
@@ -2085,7 +2064,7 @@ private theorem reads_thin_of_localMapT {ζ : Sigs} {E : Env ζ} {R : HeadRuleSe
     cases hr with | pi hrt hrb =>
     have hliftNone : liftFree (n := Pids.length + L.length + d) (fun _ => none) = (fun _ => none) := rfl
     exact .pi (iht d tyD _ hcl.1 htyD hrt) (by rw [hliftNone]; exact ihb (d + 1) bD _ hcl.2 hbD hrb)
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     rw [abstractPrefix_letE] at htoC
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at htoC
     obtain ⟨tyD, htyD, vD, hvD, bD, hbD, rfl⟩ := htoC
@@ -2245,18 +2224,18 @@ private theorem peelPis_bindRaw_domain {t : OpenTerm} {ps fs : List OpenBinderT}
   refine ⟨domD, hcld0, fun e' hpe' => ?_⟩
   rw [hpe0] at hpe'; injection hpe' with he'; subst he'; exact ⟨b0, heq0⟩
 
-/-- Peeling `g` pi binders off `ReplaceBodyAt ... 0 bodyPub σ bodyExp τ` gives `ReplaceBodyAt ... g`
+/-- Peeling `g` pi binders off `Positive ... 0 bodyPub σ bodyExp τ` gives `Positive ... g`
 on the `g`-th pi domains whenever `peelPis g` yields `.pi domPub _` and `.pi domExp _`. -/
 private theorem replaceBodyAt_peelPi_domain {Hd Pl : Type}
     {containers : Hd → Option (Leap.SessionTheory.ContainerAt Hd Pl)}
     {primary : List Hd} {privAt : Nat → Hd} {litSupport : Leap.SessionTheory.LiteralKind → Hd → Prop}
     {np : Nat} {lsB : List RawUniv} :
     ∀ (k : Nat) {cb : Nat} {e out : DExpr Hd} {σ τ : Leap.SessionTheory.RunState Hd Pl},
-      ReplaceBodyAt containers primary privAt litSupport np lsB cb e σ out τ →
+      Positive containers primary privAt litSupport np lsB cb e σ out τ →
       ∀ {e' out' : DExpr Hd},
         DExpr.peelPis k e = some e' → DExpr.peelPis k out = some out' →
         ∃ σ' τ', σ.1 <+: σ'.1 ∧ τ'.1 <+: τ.1 ∧
-          ReplaceBodyAt containers primary privAt litSupport np lsB (cb + k) e' σ' out' τ'
+          Positive containers primary privAt litSupport np lsB (cb + k) e' σ' out' τ'
   | 0, cb, e, out, σ, τ, hrb, e', out', h1, h2 => by
     simp only [DExpr.peelPis, Option.some.injEq] at h1 h2; subst h1; subst h2
     exact ⟨σ, τ, List.prefix_refl _, List.prefix_refl _, by simpa using hrb⟩
@@ -2265,13 +2244,12 @@ private theorem replaceBodyAt_peelPi_domain {Hd Pl : Type}
     | pi A B =>
       simp only [DExpr.peelPis] at h1
       cases hrb with
-      | existing hhit _ _ _ => simp [ContainerHit, DExpr.spine] at hhit
-      | allocate hhit _ _ _ _ => simp [ContainerHit, DExpr.spine] at hhit
+      | hit hhit _ _ _ => simp [ContainerHit, DExpr.spine] at hhit
       | leaf hleaf => cases hleaf
       | @pi _ _ _ A' B' _ σ₁ _ hA hB =>
         simp only [DExpr.peelPis] at h2
         obtain ⟨σ', τ', hpre1, hpre2, hrb'⟩ := replaceBodyAt_peelPi_domain k hB h1 h2
-        obtain ⟨Δ, hΔ, _, _⟩ := ReplaceBodyAt.delta_spec hA
+        obtain ⟨Δ, hΔ, _, _⟩ := Positive.delta_spec hA
         have hpre0 : σ.1 <+: σ₁.1 := ⟨Δ, hΔ.symm⟩
         exact ⟨σ', τ', hpre0.trans hpre1, hpre2, by simpa [show cb + 1 + k = cb + (k + 1) by omega] using hrb'⟩
     | _ => simp [DExpr.peelPis] at h1
@@ -2690,11 +2668,11 @@ private theorem support_restore_dom_nonempty (P : Pred) (b : BlockDecl) (syn : B
   have hpeelPub' : DExpr.peelPis (syn.pubParams s c).length rPub = some ((syn.seeds[s.val]'hsSeeds)[c.val]'hcSeeds) := by
     simpa [hPsLenPub, bev.np_eq] using hpeelPub
   have hqueue := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  have hqSpec := (ReplaceQueueAt.full_spec hqueue).2.2.1
+  have hqSpec := (PositiveQueue.full_spec hqueue.project).2.2.1
   obtain ⟨hoOut, σc, τc, hσc, hτc, hct⟩ := hqSpec s.val hsSeeds
   have hcOut : c.val < (syn.outss[s.val]'hoOut).length := by
-    rw [(ReplaceCtorsAt.delta_spec hct).1]; exact hcSeeds
-  obtain ⟨σb, τb, _, _, h3b, hrb⟩ := ReplaceCtorsAt.getElem hct hcSeeds hcOut
+    rw [(PositiveCtors.delta_spec hct).1]; exact hcSeeds
+  obtain ⟨σb, τb, _, _, h3b, hrb⟩ := PositiveCtors.getElem hct hcSeeds hcOut
   have hτb : τb.1 <+: syn.registry := List.IsPrefix.trans h3b hτc
   have ⟨rExp, bodyExp, hcloseExp, hpeelExp, houtSome⟩ :=
     (hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 j cExp).2 hreg
@@ -2715,24 +2693,23 @@ private theorem support_restore_dom_nonempty (P : Pred) (b : BlockDecl) (syn : B
   obtain ⟨σg, τg, _, hτgPre, hrbG⟩ := replaceBodyAt_peelPi_domain g.val hrb hpePubG hpeExpG
   rw [hbPubG, hbExpG] at hrbG
   have hrbDom : ∃ τdom, σg.1 <+: syn.registry ∧ τdom.1 <+: syn.registry ∧
-      ReplaceBodyAt syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
+      Positive syn.containerFn ((b.types.map (·.sig.name)).map .name) SessionHead.priv
         sessionLitSupport b.params (syn.universes.map .param) (g.val + 0) domPubD σg domExpD τdom := by
     generalize h1 : DExpr.pi domPubD bPubG = e1 at hrbG
     generalize h2 : DExpr.pi domExpD bExpG = e2 at hrbG
     cases hrbG with
-    | existing hhit _ _ _ => subst h1; simp [ContainerHit, DExpr.spine] at hhit
-    | allocate hhit _ _ _ _ => subst h1; simp [ContainerHit, DExpr.spine] at hhit
+    | hit hhit _ _ _ => subst h1; simp [ContainerHit, DExpr.spine] at hhit
     | leaf hleaf => subst h1; cases hleaf
-    | app _ _ _ => cases h1
+    | app _ _ => cases h1
     | lam _ _ => cases h1
     | letE _ _ _ => cases h1
     | proj _ => cases h1
     | @pi _ _ _ _ _ _ τdom _ hA hB =>
       cases h1; cases h2
-      obtain ⟨ΔB, hΔB, _, _⟩ := ReplaceBodyAt.delta_spec hB
+      obtain ⟨ΔB, hΔB, _, _⟩ := Positive.delta_spec hB
       have hτdomPre : τdom.1 <+: τg.1 := ⟨ΔB, hΔB.symm⟩
       have hσgReg : σg.1 <+: syn.registry := by
-        obtain ⟨ΔA, hΔA, _, _⟩ := ReplaceBodyAt.delta_spec hA
+        obtain ⟨ΔA, hΔA, _, _⟩ := Positive.delta_spec hA
         have hApre : σg.1 <+: τdom.1 := ⟨ΔA, hΔA.symm⟩
         exact (hApre.trans hτdomPre).trans (hτgPre.trans hτb)
       exact ⟨τdom, hσgReg, hτdomPre.trans (hτgPre.trans hτb), by simpa using hA⟩
@@ -3209,7 +3186,7 @@ private theorem reads_unrename {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E
         (ihb (ren_lift_inj hinj) (Nat.succ_le_succ hd) hΓ' hbSort hcl.2 (hbd_lift hbd)
           (hφ_lift1 hφ1) (hφ_lift2 hφ2) hrb)
     | _ => dsimp only [Expr.rename] at hEq; cases hEq
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro d n₁ m₁ n₂ m₂ incl Ξ₁ Ξ₂ φ₁ φ₂ e₁ T₁ hinj hd hΓ hty hcl hbd hφ1 hφ2 hr
     generalize hEq : e₁.rename incl = e₂ at hr
     cases hr with | letE hrt hrv hrb =>
@@ -4474,7 +4451,7 @@ private theorem clean_extMap_eq_supportCollapse (P : Pred) (b : BlockDecl) (syn 
       | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
       | lam _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
       | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-      | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+      | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
       | proj _ _ _ ih => intro ⟨h1, h2⟩; exact ⟨fun hp => h1 (himp _ hp), ih h2⟩
       | natLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)
       | strLit _ => intro h nm hnm hp; exact h nm hnm (himp _ hp)

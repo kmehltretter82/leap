@@ -479,7 +479,7 @@ theorem _root_.Leap.EndStatement.UnivDenotes.mono {a b : verified_arena.Arena le
 
 /-- Raw syntax tree decoded directly from an `expr_ast.Node` arena without name resolution.
 De Bruijn indices, free variable handles, level handles, and constant name handles are preserved
-literally so lifting/substitution/equality theorems can be proved independently of any environment. -/
+literally. The let bit survives syntactic operations. Discovery uses a separate tree with full binder labels. -/
 inductive RawTerm where
   | bound (idx : Nat)
   | free (fv : U32)
@@ -488,7 +488,7 @@ inductive RawTerm where
   | app (f a : RawTerm)
   | lam (ty body : RawTerm)
   | pi (ty body : RawTerm)
-  | letE (ty val body : RawTerm)
+  | letE (ty val body : RawTerm) (nondep : Bool)
   | proj (structNm : U32) (fieldIdx : U32) (s : RawTerm)
   | natLit (n : Nat)
   | strLit (s : String)
@@ -510,18 +510,18 @@ inductive RawTermDenotes (nodes : Nat → Option expr_ast.Node) : U32 → RawTer
       nodes e.val = some (.App f a) →
       RawTermDenotes nodes f rf → RawTermDenotes nodes a ra →
       RawTermDenotes nodes e (.app rf ra)
-  | lam {e t b : U32} {rt rb : RawTerm} :
-      nodes e.val = some (.Lam t b) →
+  | lam {e t b : U32} {rt rb : RawTerm} {binderName : U32} {info : U8} :
+      nodes e.val = some (.Lam t b binderName info) →
       RawTermDenotes nodes t rt → RawTermDenotes nodes b rb →
       RawTermDenotes nodes e (.lam rt rb)
-  | pi {e t b : U32} {rt rb : RawTerm} :
-      nodes e.val = some (.Pi t b) →
+  | pi {e t b : U32} {rt rb : RawTerm} {binderName : U32} {info : U8} :
+      nodes e.val = some (.Pi t b binderName info) →
       RawTermDenotes nodes t rt → RawTermDenotes nodes b rb →
       RawTermDenotes nodes e (.pi rt rb)
-  | letE {e t v b : U32} {rt rv rb : RawTerm} :
-      nodes e.val = some (.Let t v b) →
+  | letE {e t v b : U32} {rt rv rb : RawTerm} {binderName : U32} {nd : Bool} :
+      nodes e.val = some (.Let t v b binderName nd) →
       RawTermDenotes nodes t rt → RawTermDenotes nodes v rv → RawTermDenotes nodes b rb →
-      RawTermDenotes nodes e (.letE rt rv rb)
+      RawTermDenotes nodes e (.letE rt rv rb nd)
   | proj {e nm idx s : U32} {rs : RawTerm} :
       nodes e.val = some (.Proj nm idx s) →
       RawTermDenotes nodes s rs →

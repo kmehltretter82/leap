@@ -36,7 +36,7 @@ theorem RawTerm.close_of_freeBound_le {v : U32} :
     simp only [RawTerm.freeBound] at h
     simp only [RawTerm.close, close_of_freeBound_le d (by omega : f.freeBound ≤ v.val),
       close_of_freeBound_le (d + 1) (by omega : a.freeBound ≤ v.val)]
-  | .letE f x a, d, h => by
+  | .letE f x a _, d, h => by
     simp only [RawTerm.freeBound] at h
     simp only [RawTerm.close, close_of_freeBound_le d (by omega : f.freeBound ≤ v.val),
       close_of_freeBound_le d (by omega : x.freeBound ≤ v.val),
@@ -160,17 +160,13 @@ theorem storage_node_none {s s' : scope_backend.Storage} {node : expr_ast.Node} 
     (hwf : TermStoreWF s) (h : scope_backend.Storage.node s node leaf uh = ok (none, s')) : s' = s :=
   storage_node_spec hwf h
 
-/-- The packed kinds `Store::shape` reports as rigid. -/
-def LeafKind (k : scope_backend.PackedKind) : Prop :=
-  k = .Free ∨ k = .«Sort» ∨ k = .Const ∨ k = .Nat ∨ k = .Str ∨ k = .ByteArray
-
 /-- What `Store::shape` reports about the cell of `e`. -/
 def ShapeAt (s : scope_backend.Storage) (e : U32) : scope_store.Shape → Prop
   | .Bound i => termCell s e.val = some (.Bound i)
   | .Rigid k => k = e ∧ ∃ p, arenaCell s.packed e.val = some p ∧ LeafKind p.kind
   | .App a b => termCell s e.val = some (.App a b)
-  | .Bind k a b => termCell s e.val = some (if k then .Lam a b else .Pi a b)
-  | .Let a x b => termCell s e.val = some (.Let a x b)
+  | .Bind k a b nm info => termCell s e.val = some (if k then .Lam a b nm info else .Pi a b nm info)
+  | .Let a x b nm nd => termCell s e.val = some (.Let a x b nm nd)
   | .Proj x y a => termCell s e.val = some (.Proj x y a)
 
 /-- `Store::shape` reads the packed cell of `e`. -/
@@ -178,40 +174,19 @@ theorem shape_at {s : scope_backend.Storage} {e : U32} {sh : scope_store.Shape}
     (hpwf : ArenaWF s.packed) (hewf : ArenaWF s.extra)
     (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.shape s e = ok sh) :
     (∃ p, arenaCell s.packed e.val = some p) ∧ ShapeAt s e sh := by
-  unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.shape
-    scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view at h
+  unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.shape at h
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
-  have hcell : arenaCell s.packed e.val = some p := by
-    have := hpwf.arenaCell_of_packed_uncached hp
-    rwa [cast_usize_val] at this
-  refine ⟨⟨p, hcell⟩, ?_⟩
-  cases hk : p.kind <;> simp only [hk, bind_ok] at h
-  case Bound | App | Lam | Pi =>
-    cases Result.ok_injective h
-    simp only [ShapeAt, termCell_eq, hcell, Option.bind_some, packedTerm, hk, ↓reduceIte,
-      Bool.false_eq_true]
-  case Free | «Sort» | Const | Nat | Str | ByteArray =>
-    cases Result.ok_injective h
-    exact ⟨rfl, p, hcell, by simp [LeafKind, hk]⟩
-  case Let | Proj =>
-    obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
-    obtain ⟨arr, harr, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨v, hv, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨w, hw, hnv⟩ := bind_eq_ok hnv
-    cases Result.ok_injective hnv
-    cases Result.ok_injective h
-    unfold scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-      at harr
-    simp only [lift, bind_ok] at harr
-    have hx := hewf.arenaCell_of_extra_uncached harr
-    rw [cast_usize_val] at hx
-    have hv' := array_index_usize_getElem? hv
-    have hw' := array_index_usize_getElem? hw
-    simp only [ShapeAt, termCell_eq, hcell, Option.bind_some, packedTerm, hk, hx, Option.bind_eq_bind]
-    simp only [show (0#usize : Usize).val = 0 from rfl, show (1#usize : Usize).val = 1 from rfl]
-      at hv' hw'
-    simp only [hv', hw', Option.bind_some]
+  obtain ⟨view, read, h⟩ := bind_eq_ok h
+  have cell := hpwf.arenaCell_of_packed_uncached hp
+  rw [cast_usize_val] at cell
+  have spec := view_packed_spec hewf read
+  refine ⟨⟨p, cell⟩, ?_⟩
+  cases view <;> cases Result.ok_injective h
+  all_goals first
+    | exact ⟨rfl, p, cell, spec⟩
+    | (simp only [ShapeAt, termCell_eq, cell, Option.bind_some, Bool.false_eq_true, ↓reduceIte]
+       exact spec)
 
 /-- A cell `shape` reports as rigid holds a leaf; abstracting a variable other than its own keeps it. -/
 theorem rigid_close {s : scope_backend.Storage} {e v : U32} {p : scope_backend.PackedNode}
@@ -245,6 +220,7 @@ theorem rigid_close {s : scope_backend.Storage} {e v : U32} {p : scope_backend.P
       (∀ N, AllCellNames N store → AllCellNames N p.1) ∧
       ∀ raw, RawTermDenotes (termCell store) e raw → ∃ node,
         scope_backend.make_node p.2 = ok (some node) ∧
+        (∀ N, AllCellNames N store → CellNamesIn N node) ∧
         RawOfNode (termCell p.1) node (raw.close v depth.val)
 
 theorem close_atom_ok (target v : U32) :
@@ -309,7 +285,7 @@ theorem close_atom_ok (target v : U32) :
             have het : e = target := UScalar.eq_of_val_eq (by simpa using heq)
             subst het
             cases Result.ok_injective hsm
-            refine ⟨hok, TermArenasExtend.refl _, fun _ h => h, fun raw hraw => ⟨.Bound depth, rfl, ?_⟩⟩
+            refine ⟨hok, TermArenasExtend.refl _, fun _ h => h, fun raw hraw => ⟨.Bound depth, rfl, fun _ _ => trivial, ?_⟩⟩
             have := raw_inv ht hraw
             simp only [RawOfNode] at this
             subst this
@@ -329,11 +305,11 @@ theorem close_atom_ok (target v : U32) :
               cases Result.ok_injective hsm; exact ⟨hst2, hx1.trans hx2, fun N h => hn2 N (hn1 N h), fun r hr => by cases hr⟩
             | some vb =>
               cases Result.ok_injective hsm
-              refine ⟨hst2, hx1.trans hx2, fun N h => hn2 N (hn1 N h), fun raw hraw => ⟨.App va vb, rfl, ?_⟩⟩
+              refine ⟨hst2, hx1.trans hx2, fun N h => hn2 N (hn1 N h), fun raw hraw => ⟨.App va vb, rfl, fun _ _ => trivial, ?_⟩⟩
               obtain ⟨ra, rb, rfl, ha, hb⟩ := raw_inv hn hraw
               exact ⟨_, _, rfl, (hr1 va rfl ra ha).mono hx2.cells, hr2 vb rfl rb (hb.mono hx1.cells)⟩
         · -- Bind
-          rename_i k a b
+          rename_i k a b nm info
           obtain ⟨o1, ho1, hsm⟩ := bind_eq_ok hsm
           cases o1 with
           | none => cases Result.ok_injective hsm; exact ⟨hok, TermArenasExtend.refl _, fun _ h => h, fun r hr => by cases hr⟩
@@ -359,20 +335,20 @@ theorem close_atom_ok (target v : U32) :
                 cases k with
                 | true =>
                   simp only [ShapeAt, ↓reduceIte] at hn
-                  refine ⟨.Lam va vb, rfl, ?_⟩
+                  refine ⟨.Lam va vb nm info, rfl, fun _ names => by have old := names _ _ hn; exact old, ?_⟩
                   obtain ⟨ra, rb, rfl, ha, hb⟩ := raw_inv hn hraw
                   have := hr2 vb rfl rb (hb.mono hx1.cells)
                   rw [hval] at this
                   exact ⟨_, _, rfl, (hr1 va rfl ra ha).mono hx2.cells, this⟩
                 | false =>
                   simp only [ShapeAt, Bool.false_eq_true, ↓reduceIte] at hn
-                  refine ⟨.Pi va vb, rfl, ?_⟩
+                  refine ⟨.Pi va vb nm info, rfl, fun _ names => by have old := names _ _ hn; exact old, ?_⟩
                   obtain ⟨ra, rb, rfl, ha, hb⟩ := raw_inv hn hraw
                   have := hr2 vb rfl rb (hb.mono hx1.cells)
                   rw [hval] at this
                   exact ⟨_, _, rfl, (hr1 va rfl ra ha).mono hx2.cells, this⟩
         · -- Let
-          rename_i a x b
+          rename_i a x b nm nd
           simp only [ShapeAt] at hn
           obtain ⟨o1, ho1, hsm⟩ := bind_eq_ok hsm
           cases o1 with
@@ -402,7 +378,7 @@ theorem close_atom_ok (target v : U32) :
                   exact ⟨hst3, (hx1.trans hx2).trans hx3, fun N h => hn3 N (hn2 N (hn1 N h)), fun r hr => by cases hr⟩
                 | some vb =>
                   cases Result.ok_injective hsm
-                  refine ⟨hst3, (hx1.trans hx2).trans hx3, fun N h => hn3 N (hn2 N (hn1 N h)), fun raw hraw => ⟨.Let va vx vb, rfl, ?_⟩⟩
+                  refine ⟨hst3, (hx1.trans hx2).trans hx3, fun N h => hn3 N (hn2 N (hn1 N h)), fun raw hraw => ⟨.Let va vx vb nm nd, rfl, fun _ names => by have old := names _ _ hn; exact old, ?_⟩⟩
                   obtain ⟨ra, rx, rb, rfl, ha, hxr, hb⟩ := raw_inv hn hraw
                   have := hr3 vb rfl rb ((hb.mono hx1.cells).mono hx2.cells)
                   rw [hval] at this
@@ -417,7 +393,7 @@ theorem close_atom_ok (target v : U32) :
           | none => cases Result.ok_injective hsm; exact ⟨hst1, hx1, hn1, fun r hr => by cases hr⟩
           | some va =>
             cases Result.ok_injective hsm
-            refine ⟨hst1, hx1, hn1, fun raw hraw => ⟨.Proj pn pi va, rfl, ?_⟩⟩
+            refine ⟨hst1, hx1, hn1, fun raw hraw => ⟨.Proj pn pi va, rfl, fun _ names => by have old := names _ _ hn; exact old, ?_⟩⟩
             obtain ⟨ra, rfl, ha⟩ := raw_inv hn hraw
             exact ⟨_, rfl, hr1 va rfl ra ha⟩
       cases sm with
@@ -428,12 +404,12 @@ theorem close_atom_ok (target v : U32) :
         obtain ⟨st1, rebuilt⟩ := p
         obtain ⟨hst1, hx1, hn1, hrb⟩ := key
         obtain ⟨raw, hraw⟩ := hok.terms.decodes e (ArenaWF.some_lt hok.terms.store.packed hpe)
-        obtain ⟨node, hmk, hrn⟩ := hrb raw hraw
+        obtain ⟨node, hmk, hname, hrn⟩ := hrb raw hraw
         obtain ⟨⟨o1, st2⟩, hint, h⟩ := bind_eq_ok h
         obtain ⟨hst2, hx2, hf2⟩ := intern_ok hst1 hmk hint
         have hnames2 : ∀ N, AllCellNames N store → AllCellNames N st2 := fun N hN =>
           AllCellNames.write hst1 (intern_nodeSpec hst1 hmk hint) (hn1 N hN)
-            (cellNamesIn_of_rawOfNode hrn (RawNamesIn.close v _ (rawNamesIn_of_cells hN hraw)))
+            (hname N hN)
         cases o1 with
         | none =>
           cases Result.ok_injective h

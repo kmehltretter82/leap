@@ -73,8 +73,8 @@ inductive PosWalk (t : term.Terms) (rows : U32 → Option env.Decl) (gs : Option
       RawTermDenotes (termCell t.scope) e1 r1 → RawTermDenotes (termCell t.scope) e2 r2 →
       ExposeStep (termCell t.scope) (arenaCell t.u.levels) rows r1 r2 →
       PosWalk t rows gs Avoid Indep e2 r2 qs ef rf → PosWalk t rows gs Avoid Indep e1 r1 qs ef rf
-  | peel {e a b eo ef : U32} {rA rA1 rB rf : RawTerm} {xi : U32} {qs : List (U32 × RawTerm)} :
-      termCell t.scope e.val = some (.Pi a b) → RawTermDenotes (termCell t.scope) a rA →
+  | peel {e a b eo ef nm : U32} {info : U8} {rA rA1 rB rf : RawTerm} {xi : U32} {qs : List (U32 × RawTerm)} :
+      termCell t.scope e.val = some (.Pi a b nm info) → RawTermDenotes (termCell t.scope) a rA →
       RawTermDenotes (termCell t.scope) b rB →
       RawTermDenotes (termCell t.scope) eo (rB.substOne (.free xi) 0) → Avoid rA → Indep rA →
       (∃ g, gs = some g ∧ GadgetsOK t rows g ∧ Unannotates g.unary.val g.binary.val rA rA1) →

@@ -12,8 +12,7 @@ Completes the container constructor validity proofs on top of `Model.Inductive.C
 - `aux_ord_walk_setup`, joint induction `ordCtx_ren_wf` / `aux_ordNonChild_defAux`,
   `aux_ordNonChild`, `aux_ordChild`, `aux_targetNoHere`.
 - `aux_recField_valid`, `auxRecTargetIdx`, `auxRecTargetMatch`.
-- `nestedCtorValid`, `cert_child_exit`, `cert_rec_exit`, `cert_rec_key_sibling`,
-  `cert_rec_key_aux_spec`.
+- `nestedCtorValid`, `cert_child_exit`, `cert_rec_exit`.
 -/
 
 @[expose] public section
@@ -101,7 +100,7 @@ private theorem term_levelsIn_toOpen_substLevels_cv {ps_r ps : List Name} {us : 
   | .pi t b, ⟨ht, hb⟩ =>
     ⟨term_levelsIn_toOpen_substLevels_cv hlen hus (t := t) ht,
      term_levelsIn_toOpen_substLevels_cv hlen hus (t := b) hb⟩
-  | .letE t v b, ⟨ht, hv, hb⟩ =>
+  | .letE t v b _, ⟨ht, hv, hb⟩ =>
     ⟨term_levelsIn_toOpen_substLevels_cv hlen hus (t := t) ht,
      term_levelsIn_toOpen_substLevels_cv hlen hus (t := v) hv,
      term_levelsIn_toOpen_substLevels_cv hlen hus (t := b) hb⟩
@@ -155,7 +154,7 @@ private theorem exposeStepCanon_levelsIn_cv {rows₀ : List Row} {ps : List Name
     {x y : OpenTerm} (hstep : ExposeStepCanon rows₀ x y)
     (hx : Term.LevelsIn ps (OpenTerm.close priv x)) :
     Term.LevelsIn ps (OpenTerm.close priv y) := by
-  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, nd, rest, hsp, rfl⟩ |
       ⟨n, us, rest, r, v, h, hsp, hr, _, hkind, hun, hpa, hlen, rfl⟩
   · have ⟨h1, h2⟩ := openTerm_levelsIn_spine_cv hx
     rw [hsp] at h1 h2
@@ -226,7 +225,7 @@ def openToDExpr (xs : List Nat) (d : Nat) : OpenTerm → DExpr SessionHead
   | .app f a => .app (openToDExpr xs d f) (openToDExpr xs d a)
   | .lam t b => .lam (openToDExpr xs d t) (openToDExpr xs (d + 1) b)
   | .pi t b => .pi (openToDExpr xs d t) (openToDExpr xs (d + 1) b)
-  | .letE t v b => .letE (openToDExpr xs d t) (openToDExpr xs d v) (openToDExpr xs (d + 1) b)
+  | .letE t v b _ => .letE (openToDExpr xs d t) (openToDExpr xs d v) (openToDExpr xs (d + 1) b)
   | .proj o i s => .proj o i (openToDExpr xs d s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -239,7 +238,7 @@ private theorem openAtDepth_openToDExpr_aux (xs : List Nat) :
           if h : 0 + d' ≤ i ∧ i - (0 + d') < xs.length then
             .free (xs[xs.length - 1 - (i - (0 + d'))]'(by omega))
           else .bound i)
-        (fun _ x => .free x) d = t
+        (fun _ x => .free x) d = t.eraseNondep
   | .bound i, d, hcl, _ => by
     dsimp [OpenTermH.ClosedAt] at hcl
     change (if h : 0 + d ≤ i ∧ i - (0 + d) < xs.length then _ else OpenTermH.bound i) = OpenTermH.bound i
@@ -252,7 +251,7 @@ private theorem openAtDepth_openToDExpr_aux (xs : List Nat) :
       | some j => exact ⟨j, rfl⟩
     have hj_lt : j < xs.length := (List.idxOf?_eq_some_iff.mp hidx).1
     have hj_eq : xs[j]'hj_lt = x := (List.idxOf?_eq_some_iff.mp hidx).2.1
-    simp only [openToDExpr, hidx, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars]
+    simp only [OpenTermH.eraseNondep, openToDExpr, hidx, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars]
     have hcond : 0 + d ≤ d + (xs.length - 1 - j) ∧ d + (xs.length - 1 - j) - (0 + d) < xs.length := by omega
     change (if h : 0 + d ≤ d + (xs.length - 1 - j) ∧ d + (xs.length - 1 - j) - (0 + d) < xs.length then
       OpenTermH.free (xs[xs.length - 1 - (d + (xs.length - 1 - j) - (0 + d))]'(by omega)) else _) = _
@@ -261,9 +260,9 @@ private theorem openAtDepth_openToDExpr_aux (xs : List Nat) :
     have hsub : xs.length - 1 - (d + (xs.length - 1 - j) - (0 + d)) = j := by omega
     simp only [hsub]; exact hj_eq
   | .sort l, _, _, _ => by
-    simp only [openToDExpr, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars, ULevel.ofRaw_toRaw]
+    simp only [OpenTermH.eraseNondep, openToDExpr, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars, ULevel.ofRaw_toRaw]
   | .const hd ls, _, _, _ => by
-    simp only [openToDExpr, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars, List.map_map]
+    simp only [OpenTermH.eraseNondep, openToDExpr, dexprToOpen, OpenTerm.ofDExpr, OpenTermH.mapVars, List.map_map]
     have hcomp : ULevel.ofRaw ∘ ULevel.toRaw = id := funext ULevel.ofRaw_toRaw
     rw [hcomp, List.map_id]
   | .app f a, d, ⟨hf, ha⟩, ⟨h1, h2⟩ =>
@@ -275,8 +274,8 @@ private theorem openAtDepth_openToDExpr_aux (xs : List Nat) :
   | .pi t b, d, ⟨ht, hb⟩, ⟨h1, h2⟩ =>
     congrArg₂ OpenTermH.pi (openAtDepth_openToDExpr_aux xs t d ht h1)
       (openAtDepth_openToDExpr_aux xs b (d + 1) hb h2)
-  | .letE t v b, d, ⟨ht, hv, hb⟩, ⟨h1, h2, h3⟩ => by
-    change OpenTermH.letE _ _ _ = OpenTermH.letE t v b
+  | .letE t v b _, d, ⟨ht, hv, hb⟩, ⟨h1, h2, h3⟩ => by
+    change OpenTermH.letE _ _ _ false = OpenTermH.letE t.eraseNondep v.eraseNondep b.eraseNondep false
     rw [openAtDepth_openToDExpr_aux xs t d ht h1,
         openAtDepth_openToDExpr_aux xs v d hv h2,
         openAtDepth_openToDExpr_aux xs b (d + 1) hb h3]
@@ -286,10 +285,10 @@ private theorem openAtDepth_openToDExpr_aux (xs : List Nat) :
   | .strLit _, _, _, _ => rfl
   | .byteArrayLit _, _, _, _ => rfl
 
-/-- Opening an expression closed over its local identifiers recovers the scoped term. -/
+/-- Opening an expression closed over its local identifiers recovers the scoped term up to the let bit. -/
 theorem openAtDepth_openToDExpr {xs : List Nat} {t : OpenTerm}
     (hcl : t.ClosedAt 0) (hsc : ScopedT xs t) :
-    openAtDepth 0 xs (dexprToOpen (openToDExpr xs 0 t)) = t :=
+    openAtDepth 0 xs (dexprToOpen (openToDExpr xs 0 t)) = t.eraseNondep :=
   openAtDepth_openToDExpr_aux xs t 0 hcl hsc
 
 private theorem closedAt_openToDExpr_aux (xs : List Nat) :
@@ -314,7 +313,7 @@ private theorem closedAt_openToDExpr_aux (xs : List Nat) :
   | .pi t b, d, ⟨ht, hb⟩, ⟨h1, h2⟩ => by
     have heq : d + 1 + xs.length = d + xs.length + 1 := by omega
     exact ⟨closedAt_openToDExpr_aux xs t d ht h1, heq ▸ closedAt_openToDExpr_aux xs b (d + 1) hb h2⟩
-  | .letE t v b, d, ⟨ht, hv, hb⟩, ⟨h1, h2, h3⟩ => by
+  | .letE t v b _, d, ⟨ht, hv, hb⟩, ⟨h1, h2, h3⟩ => by
     have heq : d + 1 + xs.length = d + xs.length + 1 := by omega
     exact ⟨closedAt_openToDExpr_aux xs t d ht h1, closedAt_openToDExpr_aux xs v d hv h2,
       heq ▸ closedAt_openToDExpr_aux xs b (d + 1) hb h3⟩
@@ -344,7 +343,7 @@ private theorem levelsIn_openToDExpr {ps : List Name} {priv : Nat → Name} (xs 
     ⟨levelsIn_openToDExpr xs t d ht, levelsIn_openToDExpr xs b (d + 1) hb⟩
   | .pi t b, d, ⟨ht, hb⟩ =>
     ⟨levelsIn_openToDExpr xs t d ht, levelsIn_openToDExpr xs b (d + 1) hb⟩
-  | .letE t v b, d, ⟨ht, hv, hb⟩ =>
+  | .letE t v b _, d, ⟨ht, hv, hb⟩ =>
     ⟨levelsIn_openToDExpr xs t d ht, levelsIn_openToDExpr xs v d hv, levelsIn_openToDExpr xs b (d + 1) hb⟩
   | .proj _ _ s, d, hs => levelsIn_openToDExpr xs s d hs
   | .natLit _, _, _ => trivial
@@ -367,6 +366,15 @@ private theorem entry_rawLevels_denote_cv {P : Pred} {b : BlockDecl} {syn : Bloc
       (List.ofFn fun j => (bev.entry a).us (j.cast hkl)) := by
   obtain ⟨hlen, hden⟩ := (bev.reads.2.2.2.2.2.1 a).2.1
   exact forall₂_ofFn_cast_cv hlen hkl hden
+
+private theorem close_eraseNondep (priv : Nat → Name) (t : OpenTerm) :
+    OpenTerm.close priv t.eraseNondep = (OpenTerm.close priv t).eraseNondep := by
+  induction t <;> simp only [OpenTermH.eraseNondep, OpenTerm.close, Term.eraseNondep, *]
+
+private theorem specOpen_eraseNondep (ls : List Name) (us : List ULevel)
+    (θ : Nat → Option OpenTerm) (fl : Nat → Nat) (t : OpenTerm) :
+    (specOpen ls us θ fl t.eraseNondep).eraseNondep = (specOpen ls us θ fl t).eraseNondep := by
+  induction t <;> simp only [OpenTermH.eraseNondep, specOpen, *]
 
 /-- Open-term wrapper around `specOpen_reads`: transports any `ClosedAt 0 ∧ ScopedT (P_K ++ fieldIds_K)`
 open term reading in `P.E` to its `specOpen` reading in `defAuxEnv`. -/
@@ -408,7 +416,7 @@ private theorem specOpen_reads_open {P : Pred} {b : BlockDecl} {syn : BlockSyn b
       (OpenTerm.close bev.priv t_spec)
       ((((e_K.map prePub){hkl ▸ e.us}).subst (Subst.liftN e.d k)).map (pubToDefAux P b syn bev).sigs) := by
   let d := openToDExpr (P_K ++ fieldIds_K) 0 t
-  have hopen : openAtDepth 0 (P_K ++ fieldIds_K) (dexprToOpen d) = t :=
+  have hopen : openAtDepth 0 (P_K ++ fieldIds_K) (dexprToOpen d) = t.eraseNondep :=
     openAtDepth_openToDExpr ht_cl ht_sc
   have hd_cl : (dexprToOpen d).ClosedAt ((bev.entry a).J.nparams + k) := by
     have h := closedAt_openToDExpr_aux (P_K ++ fieldIds_K) t 0 ht_cl ht_sc
@@ -416,8 +424,9 @@ private theorem specOpen_reads_open {P : Pred} {b : BlockDecl} {syn : BlockSyn b
   have hd_lvl : Term.LevelsIn kLevels (dexprToTerm bev.priv d) :=
     levelsIn_openToDExpr (P_K ++ fieldIds_K) t 0 (reads_levelsIn_cv hrK)
   have hres := specOpen_reads hlay a hndK hkl hus hΔ_K hd_cl hd_lvl hPK hfk hfb hnd_K hnd_b
-    θ fl hθ hθ_none hfl (by rwa [hopen]) hty
-  simpa only [hopen] using hres
+    θ fl hθ hθ_none hfl (by rw [hopen, close_eraseNondep]; exact hrK.eraseNondep) hty
+  apply Reads.of_eraseNondep
+  simpa only [hopen, ← close_eraseNondep, specOpen_eraseNondep] using hres.eraseNondep
 
 private theorem ordinaryTeleAux_teleWF_cv {ζ : Sigs} {E : Env ζ} {ι : IndSig}
     (η : Head ζ (.inductive ι)) (hE : EnvWF E)
@@ -1080,7 +1089,7 @@ private def OpenTerm.NoPriv : OpenTerm → Prop
   | .const (.priv _) _ => False
   | .app f a => OpenTerm.NoPriv f ∧ OpenTerm.NoPriv a
   | .lam t b | .pi t b => OpenTerm.NoPriv t ∧ OpenTerm.NoPriv b
-  | .letE t v b => OpenTerm.NoPriv t ∧ OpenTerm.NoPriv v ∧ OpenTerm.NoPriv b
+  | .letE t v b _ => OpenTerm.NoPriv t ∧ OpenTerm.NoPriv v ∧ OpenTerm.NoPriv b
   | .proj (.name _) _ s => OpenTerm.NoPriv s
   | .proj (.priv _) _ _ => False
 
@@ -1135,7 +1144,7 @@ private theorem noPriv_of_reads_P_cv {P : Pred} {ps : List Name} {hnd : ps.Nodup
   | pi t b iht ihb =>
     cases hr with
     | pi hrt hrb => exact ⟨iht hrt, ihb hrb⟩
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     cases hr with
     | letE hrt hrv hrb => exact ⟨iht hrt, ihv hrv, ihb hrb⟩
   | proj hd idx s ihs =>
@@ -1166,7 +1175,7 @@ private theorem noPriv_to_no_priv_cv : ∀ {t : OpenTerm},
     simp [OpenTerm.mentions, noPriv_to_no_priv_cv ht k, noPriv_to_no_priv_cv hb k]
   | .pi t b, ⟨ht, hb⟩, k => by
     simp [OpenTerm.mentions, noPriv_to_no_priv_cv ht k, noPriv_to_no_priv_cv hb k]
-  | .letE t v b, ⟨ht, hv, hb⟩, k => by
+  | .letE t v b _, ⟨ht, hv, hb⟩, k => by
     simp [OpenTerm.mentions, noPriv_to_no_priv_cv ht k, noPriv_to_no_priv_cv hv k, noPriv_to_no_priv_cv hb k]
   | .proj (.name _) _ s, hs, k => by
     dsimp only [OpenTerm.NoPriv] at hs
@@ -1196,7 +1205,30 @@ private theorem sizeOf_apps_gt_mem_cv :
       exact Nat.lt_of_lt_of_le h1 (hle (.app f x) rest)
     · exact sizeOf_apps_gt_mem_cv (.app f a) rest x h'
 
-/-- On any term without `.priv`, `SpecOrigin` implies `OpenTermH.LvlMapEq (specOpen ...)`. -/
+/-- Comparison used for semantic readings after discovery has projected away binder annotations. -/
+private abbrev ProjectedLvlMapEq (x y : OpenTerm) :=
+  OpenTermH.LvlMapEq x.eraseNondep y.eraseNondep
+
+private theorem project_lvlMapEq {x y : OpenTerm} (h : OpenTermH.LvlMapEq x y) :
+    ProjectedLvlMapEq x y := by
+  induction h with
+  | bound | free | natLit | strLit | byteArrayLit => constructor
+  | sort h => exact .sort h
+  | const h => exact .const h
+  | app _ _ hf ha => exact .app hf ha
+  | lam _ _ ht hb => exact .lam ht hb
+  | pi _ _ ht hb => exact .pi ht hb
+  | letE _ _ _ ht hv hb => exact .letE ht hv hb
+  | proj _ hs => exact .proj hs
+
+private theorem projected_apps {f g : OpenTerm} {xs ys : List OpenTerm}
+    (h : ProjectedLvlMapEq f g) (hs : List.Forall₂ ProjectedLvlMapEq xs ys) :
+    ProjectedLvlMapEq (f.apps xs) (g.apps ys) := by
+  induction hs generalizing f g with
+  | nil => exact h
+  | cons hx _ ih => exact ih (f := .app f _) (g := .app g _) (.app h hx)
+
+/-- On terms without private heads, specialization agrees with the projected discovery walk. -/
 private theorem specOrigin_noPriv_lvlMapEq_specOpen
     {N kLevels : List Name} (hndK : kLevels.Nodup)
     {us : List ULevel} (husLen : us.length = kLevels.length)
@@ -1207,7 +1239,7 @@ private theorem specOrigin_noPriv_lvlMapEq_specOpen
     {x x' : OpenTerm}
     (h : SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs x x')
     (hnp : OpenTerm.NoPriv x) :
-    OpenTermH.LvlMapEq (specOpen kLevels us θ fl x) x' := by
+    ProjectedLvlMapEq (specOpen kLevels us θ fl x) x' := by
   match h with
   | .occ (n := n) (rest := rest) (rest' := rest') _ hrest =>
     rw [specOpen_apps]
@@ -1234,12 +1266,12 @@ private theorem specOrigin_noPriv_lvlMapEq_specOpen
     have hrest_np : ∀ r ∈ rest, OpenTerm.NoPriv r := by
       have ⟨_, hall⟩ := noPriv_apps_iff_cv.mp hnp
       exact fun r hr => hall r (List.mem_append_right _ hr)
-    have hrest_lvl : List.Forall₂ OpenTermH.LvlMapEq (rest.map (specOpen kLevels us θ fl)) rest' := by
+    have hrest_lvl : List.Forall₂ ProjectedLvlMapEq (rest.map (specOpen kLevels us θ fl)) rest' := by
       have hgo : ∀ {rs rs' : List OpenTerm},
           List.Forall₂ (SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs) rs rs' →
           (∀ r ∈ rs, sizeOf r < sizeOf ((OpenTermH.const (.name n) (kLevels.map .param)).apps (P_K.map .free ++ rest))) →
           (∀ r ∈ rs, OpenTerm.NoPriv r) →
-          List.Forall₂ OpenTermH.LvlMapEq (rs.map (specOpen kLevels us θ fl)) rs' := by
+          List.Forall₂ ProjectedLvlMapEq (rs.map (specOpen kLevels us θ fl)) rs' := by
         intro rs rs' hfr hsz hnr
         induction hfr with
         | nil => exact .nil
@@ -1250,13 +1282,13 @@ private theorem specOrigin_noPriv_lvlMapEq_specOpen
             (specOrigin_noPriv_lvlMapEq_specOpen hndK husLen hP_len hθ_P hr (hnr r (List.mem_cons_self ..)))
             (ihr (fun z hz => hsz z (List.mem_cons_of_mem _ hz)) (fun z hz => hnr z (List.mem_cons_of_mem _ hz)))
       exact hgo hrest (fun r hr => sizeOf_apps_gt_mem_cv _ _ r (List.mem_append_right _ hr)) hrest_np
-    have hargs : List.Forall₂ OpenTermH.LvlMapEq
+    have hargs : List.Forall₂ ProjectedLvlMapEq
         ((P_K.map OpenTermH.free ++ rest).map (specOpen kLevels us θ fl)) (ps ++ rest') := by
       rw [List.map_append, hP_eq]
       exact forall₂_append_cv2
         (List.forall₂_iff_get.mpr ⟨rfl, fun _ _ _ => openTermH_lvlMapEq_refl _⟩)
         hrest_lvl
-    exact openTermH_lvlMapEq_apps hconst hargs
+    exact projected_apps (project_lvlMapEq hconst) hargs
   | .priv _ =>
     have ⟨hhead, _⟩ := noPriv_apps_iff_cv.mp hnp
     exact False.elim hhead
@@ -1429,7 +1461,7 @@ private def Term.NoConstInCV (N : List Name) : Term → Prop
   | .const nm _ => nm ∉ N
   | .app f a => f.NoConstInCV N ∧ a.NoConstInCV N
   | .lam t b | .pi t b => t.NoConstInCV N ∧ b.NoConstInCV N
-  | .letE t v b => t.NoConstInCV N ∧ v.NoConstInCV N ∧ b.NoConstInCV N
+  | .letE t v b _ => t.NoConstInCV N ∧ v.NoConstInCV N ∧ b.NoConstInCV N
   | .proj _ _ s => s.NoConstInCV N
   | _ => True
 
@@ -1492,7 +1524,7 @@ private theorem specOrigin_term_substLevels_noConst_cv
   | pi t b iht ihb =>
     exact .pi (iht hlvl.1 (fun z => (Bool.or_eq_false_iff.mp (hnoF z)).1) hnoN.1)
       (ihb hlvl.2 (fun z => (Bool.or_eq_false_iff.mp (hnoF z)).2) hnoN.2)
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     exact .letE
       (iht hlvl.1 (fun z => (Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp (hnoF z)).1).1) hnoN.1)
       (ihv hlvl.2.1 (fun z => (Bool.or_eq_false_iff.mp (Bool.or_eq_false_iff.mp (hnoF z)).1).2) hnoN.2.1)
@@ -1529,38 +1561,6 @@ private theorem specOrigin_spine_lam_cv
     simp [OpenTermH.spine] at hsp
 termination_by sizeOf x
 
-private theorem specOrigin_spine_letE_cv
-    {N kLevels : List Name} {us : List ULevel} {θ : Nat → Option OpenTerm} {fl : Nat → Nat}
-    {P_K : List Nat} {ps : List OpenTerm} {nK : Nat}
-    {hitHead : Fin nK → Name} {hitLs : Fin nK → List ULevel} {hitPs : Fin nK → List OpenTerm}
-    {x x' A v b : OpenTerm} {args : List OpenTerm}
-    (h : SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs x x')
-    (hsp : x.spine = (.letE A v b, args)) :
-    ∃ A' v' b' args', x'.spine = (.letE A' v' b', args') ∧
-      SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs A A' ∧
-      SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs v v' ∧
-      SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs b b' ∧
-      List.Forall₂ (SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs) args args' := by
-  match h with
-  | .occ _ _ | .priv _ =>
-    rw [openTerm_apps_spine_cv] at hsp; simp [OpenTermH.spine] at hsp
-  | .letE ht hv hb =>
-    simp only [OpenTermH.spine, Prod.mk.injEq] at hsp
-    obtain ⟨h1, rfl⟩ := hsp; cases h1
-    exact ⟨_, _, _, [], rfl, ht, hv, hb, .nil⟩
-  | .app (f := f) (a' := a') hf ha =>
-    simp only [OpenTermH.spine] at hsp
-    cases hsf : f.spine with
-    | mk hd fargs =>
-      rw [hsf] at hsp; simp only [Prod.mk.injEq] at hsp
-      obtain ⟨rfl, rfl⟩ := hsp
-      obtain ⟨A', v', b', fargs', hsf', hA, hv, hb, hfa⟩ := specOrigin_spine_letE_cv hf hsf
-      exact ⟨A', v', b', fargs' ++ [a'], by simp [OpenTermH.spine, hsf'], hA, hv, hb,
-        forall₂_append_cv2 hfa (.cons ha .nil)⟩
-  | .param _ | .free _ | .bound | .sort _ | .const _ _ _ | .natLit | .strLit | .byteArrayLit | .lam _ _ | .pi _ _ | .proj _ =>
-    simp [OpenTermH.spine] at hsp
-termination_by sizeOf x
-
 private theorem specOrigin_step_noConst_cv
     {N kLevels : List Name} {us : List ULevel} {θ : Nat → Option OpenTerm} {fl : Nat → Nat}
     {P_K : List Nat} {ps : List OpenTerm} {nK : Nat}
@@ -1578,7 +1578,7 @@ private theorem specOrigin_step_noConst_cv
     (hstep : ExposeStepCanon rows₀ x y) :
     ∃ y', ExposeStepCanon rows₀ x' y' ∧
       SpecOrigin N kLevels us θ fl P_K ps hitHead hitLs hitPs y y' := by
-  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, nd, rest, hsp, rfl⟩ |
       ⟨nm, ws, rest, r, v, hints, hsp, hr, hnm, hk, hu, hp, hlen, rfl⟩
   · obtain ⟨A', b', args', hsp', _, hb, hargs⟩ := specOrigin_spine_lam_cv h hsp
     cases hargs with
@@ -1586,8 +1586,8 @@ private theorem specOrigin_step_noConst_cv
       rename_i v' rest'
       exact ⟨(b'.substOne v' 0).apps rest', Or.inl ⟨A', b', v', rest', hsp', rfl⟩,
         SpecOrigin.apps (SpecOrigin.substOne hθ hps hhitPs 0 hb hv) hrest⟩
-  · obtain ⟨A', v', b', args', hsp', _, hv, hb, hrest⟩ := specOrigin_spine_letE_cv h hsp
-    exact ⟨(b'.substOne v' 0).apps args', Or.inr (Or.inl ⟨A', v', b', args', hsp', rfl⟩),
+  · obtain ⟨A', v', b', nd', args', hsp', _, hv, hb, hrest⟩ := specOrigin_spine_letE h hsp
+    exact ⟨(b'.substOne v' 0).apps args', Or.inr (Or.inl ⟨A', v', b', nd', args', hsp', rfl⟩),
       SpecOrigin.apps (SpecOrigin.substOne hθ hps hhitPs 0 hb hv) hrest⟩
   · obtain ⟨hnotN, _, hlvl, hnoF, hnoN⟩ := hrows r hr v hints hk hu hp
     rw [hnm] at hnotN
@@ -1729,7 +1729,7 @@ private theorem reg_closed_and_former_cv {P : Pred} {b : BlockDecl} {syn : Block
         | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ h; exact h
         | app _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact ⟨ih1 d h1, ih2 d h2⟩
         | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact ⟨ih1 d h1, ih2 (d + 1) h2⟩
-        | letE _ _ _ ih1 ih2 ih3 => intro d ⟨h1, h2, h3⟩; exact ⟨ih1 d h1, ih2 d h2, ih3 (d + 1) h3⟩
+        | letE _ _ _ _ ih1 ih2 ih3 => intro d ⟨h1, h2, h3⟩; exact ⟨ih1 d h1, ih2 d h2, ih3 (d + 1) h3⟩
         | proj _ _ _ ih => intro d h; exact ih d h
       exact hcl_of_close _ _ hcl_t
     have hgo : ∀ (t : OpenTerm) (d : Nat), t.ClosedAt (d + syn.P.length) →
@@ -1783,7 +1783,7 @@ private theorem reg_closed_and_former_cv {P : Pred} {b : BlockDecl} {syn : Block
           have heq : d + syn.P.length + 1 = d + 1 + syn.P.length := by omega
           exact heq ▸ h2
         exact ⟨⟨(iht d h1 hnf1).1, (ihb (d + 1) h2' hnf2).1⟩, ⟨(iht d h1 hnf1).2, (ihb (d + 1) h2' hnf2).2⟩⟩
-      | letE t v b iht ihv ihb =>
+      | letE t v b _ iht ihv ihb =>
         intro d ⟨h1, h2, h3⟩ hnf
         have hnf1 : ∀ z, t.freeIn z = false := fun z => by
           have := hnf z; simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at this; exact this.1.1
@@ -2077,137 +2077,47 @@ private theorem rawUniv_paramsIn_univMkImax_cv {ps : List Name} {a b : RawUniv}
         · exact ha
         · exact ⟨ha, hb⟩
 
-private theorem univCopy_paramsIn_cv {kLevels ps : List Name} {ls : List RawUniv}
+private theorem univCopyCore_paramsIn_cv {kLevels ps : List Name} {ls : List RawUniv}
     (hls : ∀ u ∈ ls, ULevel.ParamsIn ps (ULevel.ofRaw u)) :
     ∀ {u u' : RawUniv} {r : Bool},
       ULevel.ParamsIn kLevels (ULevel.ofRaw u) →
-      univCopy kLevels ls u = some (u', r) →
+      univCopyCore kLevels ls u = some (u', r) →
       ULevel.ParamsIn ps (ULevel.ofRaw u')
   | .zero, _, _, _, h => by cases h; trivial
   | .succ a, _, _, hu, h => by
-    simp only [univCopy, Option.map_eq_some_iff] at h
+    simp only [univCopyCore, Option.map_eq_some_iff] at h
     obtain ⟨⟨a', r'⟩, ha, heq⟩ := h
-    have ha' := univCopy_paramsIn_cv (u := a) hls hu ha
+    have ha' := univCopyCore_paramsIn_cv (u := a) hls hu ha
     cases r' <;> simp only [Bool.false_eq_true, ↓reduceIte, Prod.mk.injEq] at heq
-    · have hno : ∀ {w w' : RawUniv}, ULevel.ParamsIn kLevels (ULevel.ofRaw w) →
-          univCopy kLevels ls w = some (w', false) → ULevel.ParamsIn ps (ULevel.ofRaw w) := by
-        intro w; induction w with
-        | zero => intro _ _ _; trivial
-        | succ x ih =>
-          intro w' hx hw
-          simp only [univCopy, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, heqx⟩ := hw
-          cases rx
-          · exact ih hx hxc
-          · simp at heqx
-        | max x y ihx ihy =>
-          intro w' ⟨hx, hy⟩ hw
-          simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, ⟨y', ry⟩, hyc, heqxy⟩ := hw
-          cases rx <;> cases ry <;> simp at heqxy
-          exact ⟨ihx hx hxc, ihy hy hyc⟩
-        | imax x y ihx ihy =>
-          intro w' ⟨hx, hy⟩ hw
-          simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, ⟨y', ry⟩, hyc, heqxy⟩ := hw
-          cases rx <;> cases ry <;> simp at heqxy
-          exact ⟨ihx hx hxc, ihy hy hyc⟩
-        | param n =>
-          intro w' hn hw
-          simp only [univCopy] at hw
-          cases hidx : kLevels.idxOf? n with
-          | none => exact absurd hn (List.idxOf?_eq_none_iff.mp hidx)
-          | some i =>
-            rw [hidx] at hw; simp only [Option.map_eq_some_iff] at hw
-            obtain ⟨_, _, heqn⟩ := hw; cases heqn
-      rw [← heq.1]; exact hno (w := a) hu ha
+    · rw [← heq.1, ← univCopyCore_unchanged kLevels ls a a' ha]
+      exact ha'
     · rw [← heq.1]; exact ha'
   | .max a b, _, _, ⟨hua, hub⟩, h => by
-    simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    simp only [univCopyCore, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
     obtain ⟨⟨a', ra⟩, ha, ⟨b', rb⟩, hb, heq⟩ := h
-    have ha' := univCopy_paramsIn_cv hls hua ha
-    have hb' := univCopy_paramsIn_cv hls hub hb
+    have ha' := univCopyCore_paramsIn_cv hls hua ha
+    have hb' := univCopyCore_paramsIn_cv hls hub hb
     cases ra <;> cases rb <;> simp only [Bool.or_true, Bool.or_false,
       ↓reduceIte, Bool.false_eq_true, Prod.mk.injEq] at heq
-    · have hno : ∀ {w w' : RawUniv}, ULevel.ParamsIn kLevels (ULevel.ofRaw w) →
-          univCopy kLevels ls w = some (w', false) → ULevel.ParamsIn ps (ULevel.ofRaw w) := by
-        intro w; induction w with
-        | zero => intro _ _ _; trivial
-        | succ x ih =>
-          intro w' hx hw
-          simp only [univCopy, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, heqx⟩ := hw
-          cases rx
-          · exact ih hx hxc
-          · simp at heqx
-        | max x y ihx ihy =>
-          intro w' ⟨hx, hy⟩ hw
-          simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, ⟨y', ry⟩, hyc, heqxy⟩ := hw
-          cases rx <;> cases ry <;> simp at heqxy
-          exact ⟨ihx hx hxc, ihy hy hyc⟩
-        | imax x y ihx ihy =>
-          intro w' ⟨hx, hy⟩ hw
-          simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, ⟨y', ry⟩, hyc, heqxy⟩ := hw
-          cases rx <;> cases ry <;> simp at heqxy
-          exact ⟨ihx hx hxc, ihy hy hyc⟩
-        | param n =>
-          intro w' hn hw
-          simp only [univCopy] at hw
-          cases hidx : kLevels.idxOf? n with
-          | none => exact absurd hn (List.idxOf?_eq_none_iff.mp hidx)
-          | some i =>
-            rw [hidx] at hw; simp only [Option.map_eq_some_iff] at hw
-            obtain ⟨_, _, heqn⟩ := hw; cases heqn
-      rw [← heq.1]; exact ⟨hno hua ha, hno hub hb⟩
+    · rw [← heq.1, ← univCopyCore_unchanged kLevels ls a a' ha, ← univCopyCore_unchanged kLevels ls b b' hb]
+      exact ⟨ha', hb'⟩
     · rw [← heq.1]; exact rawUniv_paramsIn_univMkMax_cv ha' hb'
     · rw [← heq.1]; exact rawUniv_paramsIn_univMkMax_cv ha' hb'
     · rw [← heq.1]; exact rawUniv_paramsIn_univMkMax_cv ha' hb'
   | .imax a b, _, _, ⟨hua, hub⟩, h => by
-    simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    simp only [univCopyCore, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
     obtain ⟨⟨a', ra⟩, ha, ⟨b', rb⟩, hb, heq⟩ := h
-    have ha' := univCopy_paramsIn_cv hls hua ha
-    have hb' := univCopy_paramsIn_cv hls hub hb
+    have ha' := univCopyCore_paramsIn_cv hls hua ha
+    have hb' := univCopyCore_paramsIn_cv hls hub hb
     cases ra <;> cases rb <;> simp only [Bool.or_true, Bool.or_false,
       ↓reduceIte, Bool.false_eq_true, Prod.mk.injEq] at heq
-    · have hno : ∀ {w w' : RawUniv}, ULevel.ParamsIn kLevels (ULevel.ofRaw w) →
-          univCopy kLevels ls w = some (w', false) → ULevel.ParamsIn ps (ULevel.ofRaw w) := by
-        intro w; induction w with
-        | zero => intro _ _ _; trivial
-        | succ x ih =>
-          intro w' hx hw
-          simp only [univCopy, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, heqx⟩ := hw
-          cases rx
-          · exact ih hx hxc
-          · simp at heqx
-        | max x y ihx ihy =>
-          intro w' ⟨hx, hy⟩ hw
-          simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, ⟨y', ry⟩, hyc, heqxy⟩ := hw
-          cases rx <;> cases ry <;> simp at heqxy
-          exact ⟨ihx hx hxc, ihy hy hyc⟩
-        | imax x y ihx ihy =>
-          intro w' ⟨hx, hy⟩ hw
-          simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hw
-          obtain ⟨⟨x', rx⟩, hxc, ⟨y', ry⟩, hyc, heqxy⟩ := hw
-          cases rx <;> cases ry <;> simp at heqxy
-          exact ⟨ihx hx hxc, ihy hy hyc⟩
-        | param n =>
-          intro w' hn hw
-          simp only [univCopy] at hw
-          cases hidx : kLevels.idxOf? n with
-          | none => exact absurd hn (List.idxOf?_eq_none_iff.mp hidx)
-          | some i =>
-            rw [hidx] at hw; simp only [Option.map_eq_some_iff] at hw
-            obtain ⟨_, _, heqn⟩ := hw; cases heqn
-      rw [← heq.1]; exact ⟨hno hua ha, hno hub hb⟩
+    · rw [← heq.1, ← univCopyCore_unchanged kLevels ls a a' ha, ← univCopyCore_unchanged kLevels ls b b' hb]
+      exact ⟨ha', hb'⟩
     · rw [← heq.1]; exact rawUniv_paramsIn_univMkImax_cv ha' hb'
     · rw [← heq.1]; exact rawUniv_paramsIn_univMkImax_cv ha' hb'
     · rw [← heq.1]; exact rawUniv_paramsIn_univMkImax_cv ha' hb'
   | .param n, _, _, hn, h => by
-    simp only [univCopy] at h
+    simp only [univCopyCore] at h
     cases hidx : kLevels.idxOf? n with
     | none => exact absurd hn (List.idxOf?_eq_none_iff.mp hidx)
     | some k =>
@@ -2217,6 +2127,25 @@ private theorem univCopy_paramsIn_cv {kLevels ps : List Name} {ls : List RawUniv
       | some u₀ =>
         rw [hget] at h; simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
         rw [← h.1]; exact hls u₀ (List.mem_of_getElem? hget)
+
+private theorem univCopy_paramsIn_cv {kLevels ps : List Name} {ls : List RawUniv}
+    (hls : ∀ u ∈ ls, ULevel.ParamsIn ps (ULevel.ofRaw u)) :
+    ∀ {u u' : RawUniv} {r : Bool},
+      ULevel.ParamsIn kLevels (ULevel.ofRaw u) →
+      univCopy kLevels ls u = some (u', r) →
+      ULevel.ParamsIn ps (ULevel.ofRaw u') := by
+  intro u u' r hu h
+  unfold univCopy at h
+  split at h
+  · rename_i heq
+    cases h
+    subst ls
+    induction u with
+    | zero => trivial
+    | param n => exact hls _ (List.mem_map_of_mem (f := RawUniv.param) hu)
+    | succ a ih => exact ih hu
+    | max a b iha ihb | imax a b iha ihb => exact ⟨iha hu.1, ihb hu.2⟩
+  · exact univCopyCore_paramsIn_cv hls hu h
 
 private theorem dexpr_copyLevels_levelsIn_cv {kLevels ps : List Name} {ls : List RawUniv}
     {priv : Nat → Name} (hls : ∀ u ∈ ls, ULevel.ParamsIn ps (ULevel.ofRaw u)) :
@@ -2378,7 +2307,7 @@ private theorem specOpen_bindRaw_cv {kLevels : List Name} {us : List ULevel}
         | free y => exact fun hy => hsub y hy
         | bound _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _; trivial
         | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-        | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+        | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
         | proj _ _ _ ih => exact ih
       exact hmono _ hsc_body
     have habs : specOpen kLevels us θ fl ((OpenTermH.bindRaw false bs' z).abstractOne i) =
@@ -2419,18 +2348,18 @@ private theorem specOpen_bindRaw_cv {kLevels : List Name} {us : List ULevel}
                 | pi _ _ ih1 ih2 =>
                   intro d' hy; simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hy
                   exact congrArg₂ OpenTermH.pi (ih1 d' hy.1) (ih2 (d' + 1) hy.2)
-                | letE _ _ _ ih1 ih2 ih3 =>
+                | letE _ _ _ _ ih1 ih2 ih3 =>
                   intro d' hy; simp only [OpenTermH.freeIn, Bool.or_eq_false_iff] at hy
-                  change OpenTermH.letE _ _ _ = OpenTermH.letE _ _ _
+                  change OpenTermH.letE _ _ _ _ = OpenTermH.letE _ _ _ _
                   rw [ih1 d' hy.1.1, ih2 d' hy.1.2, ih3 (d' + 1) hy.2]
                 | proj _ _ _ ih => intro d' hy; exact congrArg (OpenTermH.proj _ _) (ih d' hy)
               exact (hq q d hnf).symm
         | app _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact congrArg₂ OpenTermH.app (ih1 d h1) (ih2 d h2)
         | lam _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact congrArg₂ OpenTermH.lam (ih1 d h1) (ih2 (d + 1) h2)
         | pi _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact congrArg₂ OpenTermH.pi (ih1 d h1) (ih2 (d + 1) h2)
-        | letE _ _ _ ih1 ih2 ih3 =>
+        | letE _ _ _ _ ih1 ih2 ih3 =>
           intro d ⟨h1, h2, h3⟩
-          change OpenTermH.letE _ _ _ = OpenTermH.letE _ _ _
+          change OpenTermH.letE _ _ _ _ = OpenTermH.letE _ _ _ _
           rw [ih1 d h1, ih2 d h2, ih3 (d + 1) h3]
         | proj _ _ _ ih => intro d h1; exact congrArg (OpenTermH.proj _ _) (ih d h1)
       exact hgo _ 0 hsc_all
@@ -2735,7 +2664,7 @@ private theorem pred_defRows_specOrigin_cv {P₀ : Pred} {bK : BlockDecl} {synK 
       exact ⟨⟨ih1.1, ih2.1⟩, ⟨ih1.2.1, ih2.2.1⟩, fun h z => by
         have hl : liftFree φ' = (fun _ => none) := by subst h; funext x; simp [liftFree]
         simp [Term.toOpen, OpenTermH.freeIn, ih1.2.2 h z, ih2.2.2 hl z]⟩
-    | @letE _ _ _ φ' _ _ _ _ _ _ _ _ _ ih1 ih2 ih3 =>
+    | @letE _ _ _ φ' _ _ _ _ _ _ _ _ _ _ ih1 ih2 ih3 =>
       exact ⟨⟨ih1.1, ih2.1, ih3.1⟩, ⟨ih1.2.1, ih2.2.1, ih3.2.1⟩, fun h z => by
         have hl : liftFree φ' = (fun _ => none) := by subst h; funext x; simp [liftFree]
         simp [Term.toOpen, OpenTermH.freeIn, ih1.2.2 h z, ih2.2.2 h z, ih3.2.2 hl z]⟩
@@ -2751,7 +2680,7 @@ private theorem openTerm_close_eq_of_noPriv {priv₁ priv₂ : Nat → Name} :
   | .app _ _, ⟨h1, h2⟩ => congrArg₂ Term.app (openTerm_close_eq_of_noPriv h1) (openTerm_close_eq_of_noPriv h2)
   | .lam _ _, ⟨h1, h2⟩ => congrArg₂ Term.lam (openTerm_close_eq_of_noPriv h1) (openTerm_close_eq_of_noPriv h2)
   | .pi _ _, ⟨h1, h2⟩ => congrArg₂ Term.pi (openTerm_close_eq_of_noPriv h1) (openTerm_close_eq_of_noPriv h2)
-  | .letE _ _ _, ⟨h1, h2, h3⟩ => by
+  | .letE _ _ _ _, ⟨h1, h2, h3⟩ => by
     unfold OpenTerm.close
     rw [openTerm_close_eq_of_noPriv h1, openTerm_close_eq_of_noPriv h2, openTerm_close_eq_of_noPriv h3]
   | .proj (.name _) _ _, h => congrArg (Term.proj _ _) (openTerm_close_eq_of_noPriv h)
@@ -2769,6 +2698,10 @@ private theorem dexpr_peelPis_levelsIn_cv {ps : List Name} {priv : Nat → Name}
   | _ + 1, .proj _ _ _, _, _, hp | _ + 1, .natLit _, _, _, hp | _ + 1, .strLit _, _, _, hp | _ + 1, .byteArrayLit _, _, _, hp => by
     simp [DExpr.peelPis] at hp
 
+private theorem levelsIn_eraseNondep_cv (t : Term) (ps : List Name) :
+    t.eraseNondep.LevelsIn ps ↔ t.LevelsIn ps := by
+  induction t <;> simp only [Term.eraseNondep, Term.LevelsIn, *]
+
 private theorem closedDExpr_peelPis_levelsIn_cv {ps : List Name} {priv : Nat → Name}
     {t : Term} {k : Nat} {seed : DExpr SessionHead} (hLvl : t.LevelsIn ps)
     (hseed : (OpenTerm.toClosedDExpr t.toOpen).bind (DExpr.peelPis k) = some seed) :
@@ -2778,9 +2711,10 @@ private theorem closedDExpr_peelPis_levelsIn_cv {ps : List Name} {priv : Nat →
   | some droot =>
     rw [hto, Option.bind_some] at hseed
     have hroot : Term.LevelsIn ps (OpenTerm.close priv (dexprToOpen droot)) := by
-      unfold dexprToOpen
-      rw [openTerm_ofDExpr_toClosedDExpr hto, OpenTerm.close_toOpen]
-      exact hLvl
+      have he := toClosedDExpr_close_eq priv hto
+      rw [OpenTerm.close_toOpen] at he
+      change Term.LevelsIn ps (dexprToTerm priv droot)
+      rwa [← he, levelsIn_eraseNondep_cv]
     exact dexpr_peelPis_levelsIn_cv k hroot hseed
 
 start_proof specCtorBody_levelsIn_cv {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
@@ -2851,7 +2785,7 @@ private theorem noPriv_of_bindRaw_cv {isLam : Bool} :
       | const hd _ => intro _ hx; cases hd <;> exact hx
       | app _ _ ih1 ih2 => intro d hx; exact ⟨ih1 d hx.1, ih2 d hx.2⟩
       | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => intro d hx; exact ⟨ih1 d hx.1, ih2 (d + 1) hx.2⟩
-      | letE _ _ _ ih1 ih2 ih3 => intro d hx; exact ⟨ih1 d hx.1, ih2 d hx.2.1, ih3 (d + 1) hx.2.2⟩
+      | letE _ _ _ _ ih1 ih2 ih3 => intro d hx; exact ⟨ih1 d hx.1, ih2 d hx.2.1, ih3 (d + 1) hx.2.2⟩
       | proj hd _ _ ih =>
         cases hd with
         | name _ => intro d hx; exact ih d hx
@@ -2874,7 +2808,7 @@ private theorem openTerm_closedAt_of_close_cv (priv : Nat → Name) :
   | .app f a, _, ⟨h1, h2⟩ => ⟨openTerm_closedAt_of_close_cv priv (t := f) h1, openTerm_closedAt_of_close_cv priv (t := a) h2⟩
   | .lam A B, _, ⟨h1, h2⟩ => ⟨openTerm_closedAt_of_close_cv priv (t := A) h1, openTerm_closedAt_of_close_cv priv (t := B) h2⟩
   | .pi A B, _, ⟨h1, h2⟩ => ⟨openTerm_closedAt_of_close_cv priv (t := A) h1, openTerm_closedAt_of_close_cv priv (t := B) h2⟩
-  | .letE A v B, _, ⟨h1, h2, h3⟩ =>
+  | .letE A v B _, _, ⟨h1, h2, h3⟩ =>
     ⟨openTerm_closedAt_of_close_cv priv (t := A) h1, openTerm_closedAt_of_close_cv priv (t := v) h2,
       openTerm_closedAt_of_close_cv priv (t := B) h3⟩
   | .proj (.name _) _ s, _, h => openTerm_closedAt_of_close_cv priv (t := s) h
@@ -2892,12 +2826,56 @@ private theorem openTerm_lvlMapEq_closedAt_cv :
     ⟨openTerm_lvlMapEq_closedAt_cv h1 c1, openTerm_lvlMapEq_closedAt_cv h2 c2, openTerm_lvlMapEq_closedAt_cv h3 c3⟩
   | _, _, _, .proj (s := s) (s' := s') h1, c1 => openTerm_lvlMapEq_closedAt_cv (x := s) (y := s') h1 c1
 
+private theorem projected_closedAt {x y : OpenTerm} {d : Nat} (h : ProjectedLvlMapEq x y)
+    (hx : x.ClosedAt d) : y.ClosedAt d :=
+  (y.eraseNondep_closedAt d).mp (openTerm_lvlMapEq_closedAt_cv h ((x.eraseNondep_closedAt d).mpr hx))
+
+private theorem reads_of_projected_eq {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
+    {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup} {priv : Nat → Name}
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)}
+    {x y : OpenTerm} {e : Expr ζ ps.length n} (h : x.eraseNondep = y.eraseNondep)
+    (hr : Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv y) e) :
+    Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv x) e := by
+  apply Reads.of_eraseNondep
+  rw [← close_eraseNondep, h, close_eraseNondep]
+  exact hr.eraseNondep
+
+private theorem reads_projected_exists {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
+    {ρ : Roles E pre} {ps : List Name} (hnd : ps.Nodup) {priv : Nat → Name}
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)}
+    {x₁ x₂ : OpenTerm} {e : Expr ζ ps.length n}
+    (hlvl : ProjectedLvlMapEq x₁ x₂)
+    (hlevels : Term.LevelsIn ps (OpenTerm.close priv x₂))
+    (hr₁ : Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv x₁) e) :
+    Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv x₂) e := by
+  apply Reads.of_eraseNondep
+  rw [← close_eraseNondep]
+  apply reads_lvlMapEq_exists hnd hlvl
+  · rwa [close_eraseNondep, levelsIn_eraseNondep_cv]
+  · rw [close_eraseNondep]
+    exact hr₁.eraseNondep
+
+private theorem reads_projected_defeq {ζ : Sigs} {E : Env ζ} (hE : EnvWF E) {pre : punitEnv.as ⟶ E.as}
+    {ρ : Roles E pre} {ps : List Name} (hnd : ps.Nodup) {priv : Nat → Name}
+    {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)}
+    {x₀ x : OpenTerm} {e₀ e : Expr ζ ps.length n} {T : Expr ζ ps.length m}
+    (hΓ : E[Ξ.toCtx] ⊢ ok) (hlvl : ProjectedLvlMapEq x₀ x)
+    (hr₀ : Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv x₀) e₀)
+    (hr : Reads E .all ρ ps hnd Ξ φ (OpenTerm.close priv x) e)
+    (hty₀ : E[Ξ.toCtx] ⊢ e₀.subst Ξ.letSubst : T) :
+    E[Ξ.toCtx] ⊢ e₀.subst Ξ.letSubst ≡ e.subst Ξ.letSubst : T := by
+  refine reads_lvlMapEq_defeq hE hnd hΓ hlvl (priv := priv) (ρ := ρ) (φ := φ) ?_ ?_ hty₀
+  · rw [close_eraseNondep]
+    exact hr₀.eraseNondep
+  · rw [close_eraseNondep]
+    exact hr.eraseNondep
+
 private theorem exposeStepCanon_closedAt_cv {rows₀ : List Row}
     (hrows : ∀ r ∈ rows₀, ∀ v h, r.kind = .definition v h →
       r.unsafeFlag = false → r.partialFlag = false → v.toOpen.ClosedAt 0)
     {x y : OpenTerm} (hstep : ExposeStepCanon rows₀ x y) (hx : x.ClosedAt 0) : y.ClosedAt 0 := by
   have ⟨h1, h2⟩ := openTermH_closedAt_spine hx
-  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+  rcases hstep with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, nd, rest, hsp, rfl⟩ |
       ⟨n, us, rest, r, v, hints, hsp, hr, _, hkind, hun, hpa, _, rfl⟩
   · rw [hsp] at h1 h2
     exact openTermH_closedAt_apps (openTermH_closedAt_substOne (h2 v (List.mem_cons_self ..)) h1.2)
@@ -2962,7 +2940,7 @@ private theorem pred_defRows_closedAt_cv {P₀ : Pred} :
     | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ h; exact h
     | app _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact ⟨ih1 d h1, ih2 d h2⟩
     | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact ⟨ih1 d h1, ih2 (d + 1) h2⟩
-    | letE _ _ _ ih1 ih2 ih3 => intro d ⟨h1, h2, h3⟩; exact ⟨ih1 d h1, ih2 d h2, ih3 (d + 1) h3⟩
+    | letE _ _ _ _ ih1 ih2 ih3 => intro d ⟨h1, h2, h3⟩; exact ⟨ih1 d h1, ih2 d h2, ih3 (d + 1) h3⟩
     | proj _ _ _ ih => intro d h; exact ih d h
   exact hgo v 0 hcl
 
@@ -2993,11 +2971,11 @@ private theorem specTele_to_canonTele_cv {P : Pred} {b : BlockDecl} {syn : Block
     (hids : ∀ j : Fin bs_s0.length, (bs_spec[j.val]'(by omega)).1 = (bs_s0[j]).1)
     (hspec_cl : ∀ j : Fin bs_spec.length, (bs_spec[j]).2.ClosedAt 0)
     (hlvlM : ∀ j : Fin bs_s0.length,
-      OpenTermH.LvlMapEq (bs_spec[j.val]'(by omega)).2 (mids j) ∧
+      ProjectedLvlMapEq (bs_spec[j.val]'(by omega)).2 (mids j) ∧
       Term.LevelsIn syn.universes (OpenTerm.close bev.priv (mids j)) ∧
       UnannotatesT uK bK_g (mids j) (bs_s0[j]).2)
     {tail_spec tail_s0 : OpenTerm}
-    (htail_lvl : OpenTermH.LvlMapEq tail_spec tail_s0)
+    (htail_lvl : ProjectedLvlMapEq tail_spec tail_s0)
     (htail_in : Term.LevelsIn syn.universes (OpenTerm.close bev.priv tail_s0))
     {Δ_spec : Ctx (defAuxSigs P b syn) syn.universes.length n (n + bs_spec.length)}
     {e_tail_spec : Expr (defAuxSigs P b syn) syn.universes.length (n + bs_spec.length)}
@@ -3078,9 +3056,9 @@ private theorem specTele_to_canonTele_cv {P : Pred} {b : BlockDecl} {syn : Block
       have hr_mid : Reads E .all ρ syn.universes bev.universes_nodup
           (.ofCtx (Γ ++ Δ_k')) (localMapT (xs ++ (bs_s0.take k').map Prod.fst) (n + k'))
           (OpenTerm.close bev.priv (mids jS0)) (Δ_spec.proj jSpec) :=
-        reads_lvlMapEq_exists bev.universes_nodup hlvl_m hin_m hr_in_k'
+        reads_projected_exists bev.universes_nodup hlvl_m hin_m hr_in_k'
       have hmid_cl : (mids jS0).ClosedAt 0 :=
-        openTerm_lvlMapEq_closedAt_cv hlvl_m (hspec_cl jSpec)
+        projected_closedAt hlvl_m (hspec_cl jSpec)
       obtain ⟨_, e_bs, hr_bs, hdeq_bs⟩ := reads_unannotates hE hdefs hgK bev.universes_nodup
         (by rw [localTele_ofCtx_toCtx]; exact hΓk') hmid_cl hu_m hr_mid
         (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty_in_k')
@@ -3135,7 +3113,7 @@ private theorem specTele_to_canonTele_cv {P : Pred} {b : BlockDecl} {syn : Block
         (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_toCtx]; exact heq)
         (fun v => ⟨_, by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, localTele_ofCtx_letSubst]; exact h1.var v⟩)
         hrT (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact htyT)
-    have hr_s0 := reads_lvlMapEq_exists bev.universes_nodup htail_lvl htail_in hrT'
+    have hr_s0 := reads_projected_exists bev.universes_nodup htail_lvl htail_in hrT'
     have hty_s0 : E[Γ ++ D₂] ⊢ eT : .sort u_tail := ctxEquiv_toRight heq htyT
     have hpiEq := ctx_pi_typeEq_ctxEquiv_cv h1 h2 heq (Relation.TransGen.single ⟨u_tail, htyT⟩)
     exact ⟨eT, hty_s0, hr_s0, hpiEq⟩
@@ -3205,7 +3183,7 @@ private theorem scopedT_bindRaw_cv {isLam : Bool} :
           · exact absurd (List.mem_singleton.mp h2) hy
       | app _ _ ih1 ih2 => exact ⟨ih1 d hx.1, ih2 d hx.2⟩
       | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => exact ⟨ih1 d hx.1, ih2 (d + 1) hx.2⟩
-      | letE _ _ _ ih1 ih2 ih3 => exact ⟨ih1 d hx.1, ih2 d hx.2.1, ih3 (d + 1) hx.2.2⟩
+      | letE _ _ _ _ ih1 ih2 ih3 => exact ⟨ih1 d hx.1, ih2 d hx.2.1, ih3 (d + 1) hx.2.2⟩
       | proj _ _ _ ih => exact ih d hx
     cases isLam with
     | false => exact ⟨hA, habs 0 hrest⟩
@@ -3221,7 +3199,7 @@ private theorem freeIn_of_scopedT_cv {xs : List Nat} {t : OpenTerm}
     rcases Bool.or_eq_true_iff.mp hz with h1 | h2
     · exact ih1 h.1 z h1
     · exact ih2 h.2 z h2
-  | letE _ _ _ ih1 ih2 ih3 =>
+  | letE _ _ _ _ ih1 ih2 ih3 =>
     intro z hz
     rcases Bool.or_eq_true_iff.mp hz with h12 | h3
     · rcases Bool.or_eq_true_iff.mp h12 with h1 | h2
@@ -3273,10 +3251,10 @@ private theorem reads_scopedT_cv {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ}
       | _ => simp [OpenTerm.close] at hcu
     | letE _ _ _ ih1 ih2 ih3 =>
       cases u with
-      | letE A v B =>
+      | letE A v B _ =>
         simp only [OpenTerm.close, Term.letE.injEq] at hcu
         exact ⟨ih1 hφ hcu.1, ih2 hφ hcu.2.1,
-          ih3 (fun y hy => hφ y (by intro h0; simp [liftFree, h0] at hy)) hcu.2.2⟩
+          ih3 (fun y hy => hφ y (by intro h0; simp [liftFree, h0] at hy)) hcu.2.2.1⟩
       | _ => simp [OpenTerm.close] at hcu
     | proj _ _ _ _ _ _ _ _ _ ih =>
       cases u with
@@ -3764,7 +3742,7 @@ private theorem dexprOpenAt_closedAt_cv {P : List OpenBinderT} {d : DExpr Sessio
     | app _ _ ih1 ih2 => intro k ⟨h1, h2⟩; exact ⟨ih1 k h1, ih2 k h2⟩
     | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 =>
       intro k ⟨h1, h2⟩; exact ⟨ih1 k h1, ih2 (k + 1) (by simpa [Nat.add_right_comm] using h2)⟩
-    | letE _ _ _ ih1 ih2 ih3 =>
+    | letE _ _ _ _ ih1 ih2 ih3 =>
       intro k ⟨h1, h2, h3⟩
       exact ⟨ih1 k h1, ih2 k h2, ih3 (k + 1) (by simpa [Nat.add_right_comm] using h3)⟩
     | proj _ _ _ ih => intro k h; exact ih k h
@@ -3888,7 +3866,7 @@ private theorem specBinders_mids_cv {N kLevels lps unary binary : List Name} {us
     (hθ_P : ∀ q : Fin P_K.length, θ P_K[q] = some (ps[q.val]'(by omega))) :
     let bs_spec := bs.map fun p => (fl p.1, specOpen kLevels us θ fl p.2)
     ∃ mids : Fin bs'.length → OpenTerm, ∀ k : Fin bs'.length,
-      OpenTermH.LvlMapEq (bs_spec[k.val]'(by
+      ProjectedLvlMapEq (bs_spec[k.val]'(by
         simp only [bs_spec, List.length_map, hrel.length_eq]; exact k.isLt)).2 (mids k) ∧
       Term.LevelsIn lps (OpenTerm.close priv (mids k)) ∧
       UnannotatesT unary binary (mids k) (bs'[k]).2 := by
@@ -4085,6 +4063,8 @@ resume_proof aux_ord_walk_setup := by
   have hspecInit := specOrigin_init hlay bev a inst c g θ fl hθ_P hθ_none_ex hfl_ex
   dsimp only at hspecInit
   obtain ⟨hgK', specDom_g, ⟨hspecLen, hspecDom⟩, hPR0, hSpec0⟩ := hspecInit
+  have hPR0 := PartialRepl.of_eraseNondep hPR0 rfl
+  have hSpec0 := SpecOrigin.of_eraseNondep hSpec0 rfl
   let s_0 := openAtDepth 0 (syn.P.map Prod.fst ++ extra_b) (dexprToOpen specDom_g)
   -- `s_0` has `LevelsIn syn.universes`
   have hs0_lvl : Term.LevelsIn syn.universes (OpenTerm.close bev.priv s_0) := by
@@ -4379,7 +4359,7 @@ resume_proof aux_ord_walk_setup := by
                   exact List.mem_append_left _ hy
               | app _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact ⟨ih1 d h1, ih2 d h2⟩
               | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => intro d ⟨h1, h2⟩; exact ⟨ih1 d h1, ih2 (d + 1) h2⟩
-              | letE _ _ _ ih1 ih2 ih3 => intro d ⟨h1, h2, h3⟩; exact ⟨ih1 d h1, ih2 d h2, ih3 (d + 1) h3⟩
+              | letE _ _ _ _ ih1 ih2 ih3 => intro d ⟨h1, h2, h3⟩; exact ⟨ih1 d h1, ih2 d h2, ih3 (d + 1) h3⟩
               | proj _ _ _ ih => intro d h1; exact ih d h1
             exact hgo _ 0 hB_abs
           have hrec := ih hB_sc (by simp at hk; omega)
@@ -4493,7 +4473,7 @@ resume_proof aux_ord_walk_setup := by
   revert hlvlM hP_len hθ_r husLen_K mids bs_spec tail_spec bs_s0 tail_s0 us Γ_def ty_defAux ordIds
 
 finish_proof aux_ord_walk_setup := by
-  have htail_lvl : OpenTermH.LvlMapEq tail_spec tail_s0 :=
+  have htail_lvl : ProjectedLvlMapEq tail_spec tail_s0 :=
     specOrigin_noPriv_lvlMapEq_specOpen inst.bev.universes_nodup husLen_K
       hP_len hθ_r htail_s0_spec hnoPriv_tailK
   obtain ⟨Δ_s0, e_tail_s0, hΓ_s0, hty_s0, hdoms_s0, hr_tail_s0, hpi_conv⟩ :=
@@ -4626,7 +4606,7 @@ private theorem partialRepl_closedAt_bwd_cv {P : List OpenBinderT} {lsB : List U
     | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _ _ _; trivial
     | app _ _ ih1 ih2 => intro d₁ d₂ hle ⟨h1, h2⟩; exact ⟨ih1 hle h1, ih2 hle h2⟩
     | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => intro d₁ d₂ hle ⟨h1, h2⟩; exact ⟨ih1 hle h1, ih2 (Nat.succ_le_succ hle) h2⟩
-    | letE _ _ _ ih1 ih2 ih3 =>
+    | letE _ _ _ _ ih1 ih2 ih3 =>
       intro d₁ d₂ hle ⟨h1, h2, h3⟩; exact ⟨ih1 hle h1, ih2 hle h2, ih3 (Nat.succ_le_succ hle) h3⟩
     | proj _ _ _ ih => intro d₁ d₂ hle h1; exact ih hle h1
   suffices hmain : ∀ (k : Nat) (s b : OpenTerm) (d : Nat),
@@ -4692,7 +4672,7 @@ private theorem noPriv_mentions_privList_cv {reg : Registry} : ∀ {t : OpenTerm
   | .app _ _, ⟨h1, h2⟩ => by simp [OpenTerm.mentions, noPriv_mentions_privList_cv h1, noPriv_mentions_privList_cv h2]
   | .lam _ _, ⟨h1, h2⟩ | .pi _ _, ⟨h1, h2⟩ => by
     simp [OpenTerm.mentions, noPriv_mentions_privList_cv h1, noPriv_mentions_privList_cv h2]
-  | .letE _ _ _, ⟨h1, h2, h3⟩ => by
+  | .letE _ _ _ _, ⟨h1, h2, h3⟩ => by
     simp [OpenTerm.mentions, noPriv_mentions_privList_cv h1, noPriv_mentions_privList_cv h2, noPriv_mentions_privList_cv h3]
   | .proj (.name _) _ _, h => by
     unfold OpenTerm.mentions
@@ -5596,16 +5576,15 @@ resume_proof aux_ord_nonChild_step_cv := by
 resume_proof aux_ord_nonChild_step_cv := by
   -- **Subcase B:** `bs_s0 = bs_s1 ++ bs_s2`, `MatchedBinder bs_s1 bs_b`, `PartialRepl s_j tail_b_c`,
   -- `CanonWalk s_j bs_s2 tail_s0`
-  -- Since `tail_b` is `Avoid_I` (hence `NoPriv`) and `LvlMapEq tail_b_c tail_b`, `s_j = tail_b_c`!
+  -- The private-free tail agrees with the intermediate term after erasing let annotations.
   have hpriv_none_P : ∀ x : Nat, P.ρ.coord (bev.priv x) = none := fun x =>
     coord_none_of_not_mem_rows P (bev.priv_fresh x).1
   have hnoPriv_tb : OpenTerm.NoPriv t_b := noPriv_of_reads_P_cv hpriv_none_P hr_e0
   have hnoPriv_tailB : OpenTerm.NoPriv tail_b := (noPriv_of_bindRaw_cv hnoPriv_tb).2
   have hnoPriv_tailBc : OpenTerm.NoPriv tail_b_c :=
     noPriv_of_lvlMapEq_cv (openTermH_lvlMapEq_symm htail_b_lvl) hnoPriv_tailB
-  have hsj_eq : s_j = tail_b_c :=
-    PartialRepl.eq_of_no_priv hpr_j (noPriv_mentions_privList_cv hnoPriv_tailBc)
-  subst hsj_eq
+  have hsj_eq : s_j.eraseNondep = tail_b_c.eraseNondep :=
+    PartialRepl.erase_eq_of_no_priv hpr_j (noPriv_mentions_privList_cv hnoPriv_tailBc)
   have hlen_s1 : bs_s1.length = bs_b.length := hm.length_eq
   have hlen_s0 : bs_s0.length = bs_b.length + bs_s2.length := by
     rw [hssp, List.length_append, hlen_s1]
@@ -5624,7 +5603,7 @@ resume_proof aux_ord_nonChild_step_cv := by
     simpa [Ctx.take_zero] using h
   have hbs_s1_cl : ∀ p ∈ bs_s1, p.2.ClosedAt 0 := fun p hp =>
     hbs_s0_cl p (hssp ▸ List.mem_append_left _ hp)
-  revert hlen_s1 hlen_s0 hcast_eq Δ_s1 Δ_s2 hΔs_split hΓ_s_split hΓ_s1 hbs_s1_cl
+  revert hsj_eq hlen_s1 hlen_s0 hcast_eq Δ_s1 Δ_s2 hΔs_split hΓ_s_split hΓ_s1 hbs_s1_cl
 
 resume_proof aux_ord_nonChild_step_cv := by
   have hdoms_s1 : ∀ k : Fin bs_s1.length,
@@ -5659,6 +5638,9 @@ resume_proof aux_ord_nonChild_step_cv := by
     simp only [Fin.getElem_fin] at hrk
     rw [htake_bs, hget_bs, htake_Δ, hproj_Δ] at hrk
     exact hrk
+  revert hdoms_s1
+
+resume_proof aux_ord_nonChild_step_cv := by
   have heq_s1 : CtxEquiv (defAuxEnv P b syn bev) (Γ_def ++ Δ_s1) (Γ_def ++ Δ_b) := by
     have hcast_eq_s1 : ∀ {d₁ d₂ : Nat} (hd : d₁ = d₂)
         (Δa : Ctx (defAuxSigs P b syn) syn.universes.length (bev.fe.np + f.val) (bev.fe.np + f.val + d₁))
@@ -5686,7 +5668,7 @@ resume_proof aux_ord_nonChild_step_cv := by
       (fun k => by
         rw [ctx_castEnd_take_eq_cv hlen_s1.symm, ctx_castEnd_proj_eq_cv hlen_s1.symm]
         exact hdoms_b k)
-  -- Run `canonWalk_reads_bindRaw` on `hcw_s2 : CanonWalk P.rows uK bK_g tail_b_c bs_s2 tail_s0` in `Γ_def ++ Δ_b`
+  -- Run `canonWalk_reads_bindRaw` on `hcw_s2 : CanonWalk P.rows uK bK_g s_j bs_s2 tail_s0` in `Γ_def ++ Δ_b`
   revert heq_s1
 
 resume_proof aux_ord_nonChild_step_cv := by
@@ -5699,9 +5681,12 @@ resume_proof aux_ord_nonChild_step_cv := by
     simpa only [ordIds, hssp, List.map_append, List.append_assoc] using hnd_ord_bs0
   have hlen_ord_b : (ordIds ++ bs_b.map Prod.fst).length = bev.fe.np + f.val + bs_b.length := by
     simp only [List.length_append, List.length_map, hordIds_len]
+  have hsj_cl : s_j.ClosedAt 0 := by
+    rwa [← OpenTermH.eraseNondep_closedAt, hsj_eq, OpenTermH.eraseNondep_closedAt]
+  have hrsj := reads_of_projected_eq hsj_eq hrtail_bc
   obtain ⟨_, _, Δ_s2', e_tail_s0', u_s0', hΓ_s2', hty_s0', hdoms_s2', hrtail_s0', _, hdeq_walk⟩ :=
     canonWalk_reads_bindRaw hE_def hdefs_def hgK bev.universes_nodup hcw_s2
-      hlen_ord_b hnd_b_s2 hΓ_b htail_bc_cl hrtail_bc hty_bc
+      hlen_ord_b hnd_b_s2 hΓ_b hsj_cl hrsj hty_bc
   -- Compare `(Δ_s2, e_tail_s0_cast)` (over `Γ_def ++ Δ_s1`) against `(Δ_s2', e_tail_s0')` (over `Γ_def ++ Δ_b`)
   revert Δ_s2' e_tail_s0' u_s0' hΓ_s2' hty_s0' hdoms_s2' hrtail_s0' hdeq_walk hcast_eq
 
@@ -6441,7 +6426,7 @@ private theorem reads_abstractOne_freshVar_cv {ζ : Sigs} {E : Env ζ} {pre : pu
       · simp [liftFree, hnone]
       · simp [liftFree, hhi]
       · intro y hy; simp [liftFree, hother y hy]
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     cases hr with
     | letE ht hv hb =>
       refine .letE (iht hn hcl.1 hnone hhi hother ht) (ihv hn hcl.2.1 hnone hhi hother hv)
@@ -7900,7 +7885,7 @@ resume_proof aux_ordChild_parts := by
       | app fn arg ih1 _ =>
         simp only [OpenTermH.spine, OpenTermH.apps, List.foldl_append, List.foldl_cons, List.foldl_nil]
         exact congrArg (OpenTermH.app · arg) ih1
-      | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
+      | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ _ | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ => rfl
     have h1 := hsp_eq tail_b
     rw [hsp_tailB] at h1
     exact h1.symm
@@ -8447,7 +8432,7 @@ resume_proof aux_ordChild_parts := by
   have hspLvl := openTermH_lvlMapEq_spine htail_b_lvl
   rw [hsp_tailB] at hspLvl
   rcases hstopJ with ⟨b', hstepB⟩ | ⟨A, B, hpi⟩
-  · rcases hstepB with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', _, _, hsp', hr', hnm', _, _⟩
+  · rcases hstepB with ⟨_, _, _, _, hsp', _⟩ | ⟨_, _, _, _, _, hsp', _⟩ | ⟨nm', _, _, r', _, _, hsp', hr', hnm', _, _⟩
     · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl; cases hspLvl.1
     · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl; cases hspLvl.1
     · have h1 := congrArg Prod.fst hsp'; rw [h1] at hspLvl
@@ -8678,7 +8663,7 @@ private theorem openTerm_spine_apps_cv {Hd : Type} : ∀ t : OpenTermH Hd, t.spi
     rw [← openTerm_apps_append_cv]
     change (f.spine.1.apps f.spine.2).app a = .app f a
     rw [openTerm_spine_apps_cv f]
-  | .bound _ | .free _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _ | .letE _ _ _ | .proj _ _ _
+  | .bound _ | .free _ | .sort _ | .const _ _ | .lam _ _ | .pi _ _ | .letE _ _ _ _ | .proj _ _ _
   | .natLit _ | .strLit _ | .byteArrayLit _ => rfl
 
 /-- Spine inversion for `PartialRepl` when the source has a `.name` head and the target has a
@@ -9123,6 +9108,8 @@ start_proof aux_targetNoHere_parts {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
     rfl
   -- 2. Apply `specOrigin_init_ret` and match `retIdx_K[i]` against `idx_b[i]`!
   obtain ⟨specRet, _, hPR_ret, hSpec_ret⟩ := specOrigin_init_ret hlay bev a inst c θ fl hθ_P hθ_none_ex hfl_ex
+  have hPR_ret := PartialRepl.of_eraseNondep hPR_ret rfl
+  have hSpec_ret := SpecOrigin.of_eraseNondep hSpec_ret rfl
   let r_0 := openAtDepth 0 (syn.P.map Prod.fst ++ extra_b) (dexprToOpen specRet)
   revert r_0
 
@@ -9131,7 +9118,7 @@ start_proof aux_targetNoHere_parts {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
 resume_proof aux_targetNoHere_parts := by
   have hmemN : (inst.b.types[s_K]).sig.name ∈ N :=
     List.mem_map_of_mem (f := fun t => t.sig.name) (List.getElem_mem (l := inst.b.types) s_K.isLt)
-  revert hmemN hretSpK hPR_ret hSpec_ret
+  revert I ι st ev Γ_def ordIds us hmemN hretSpK hPR_ret hSpec_ret
 
 resume_proof aux_targetNoHere_parts := by
   have hretSpK' : (inst.syn.ret jK c_K_out).spine =
@@ -9143,11 +9130,14 @@ resume_proof aux_targetNoHere_parts := by
   obtain ⟨rest_K', rest_s0, _, hargsK_eq, hr0_spine, hF_ret⟩ := SpecOrigin.head_occ hmemN hSpec_ret hretSpK'
   have hrest_K_eq : retIdx_K = rest_K' := List.append_cancel_left hargsK_eq
   subst hrest_K_eq
+  revert I ι st ev Γ_def ordIds us hr0_spine hF_ret hPR_ret
+
+resume_proof aux_targetNoHere_parts := by
   -- Match against `syn.ret j c_aux`'s spine from `hlay`
   have hretLayB := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 j c_aux
   obtain ⟨hdB, idx_b, hhdB, hretSpB, hidxBLen, hidxBClean⟩ := hretLayB
   have hhdB_eq : hdB = .priv a.val := by
-    simp only [memberHeadT, j, Fin.val_natAdd, show ¬ (b.types.length + a.val < b.types.length) by omega,
+    simp only [memberHeadT, j, Fin.val_natAdd, show ¬ (b.types.length + a.val < b.types.length) from Nat.not_lt_of_ge (Nat.le_add_right _ _),
       ↓reduceDIte, Nat.add_sub_cancel_left, a.isLt, ↓reduceIte, Option.some.injEq] at hhdB
     exact hhdB.symm
   subst hhdB_eq
@@ -9160,11 +9150,11 @@ resume_proof aux_targetNoHere_parts := by
   have hi_ltB : i.val < idx_b.length := by rw [← hF_pr.length_eq]; exact hi_ltS
   have hSpec_i := (List.forall₂_iff_get.mp hF_ret).2 i.val hi_ltK hi_ltS
   have hPR_i := (List.forall₂_iff_get.mp hF_pr).2 i.val hi_ltS hi_ltB
-  revert hidxBLen hidxBClean hi_ltS hi_ltB hSpec_i hPR_i
+  revert I ι st ev Γ_def ordIds us hidxBLen hidxBClean hi_ltS hi_ltB hSpec_i hPR_i
 
 resume_proof aux_targetNoHere_parts := by
-  have hs0_eq_b : rest_s0[i.val]'hi_ltS = idx_b[i.val]'hi_ltB :=
-    PartialRepl.eq_of_no_priv hPR_i (by
+  have hs0_eq_b : (rest_s0[i.val]'hi_ltS).eraseNondep = (idx_b[i.val]'hi_ltB).eraseNondep :=
+    PartialRepl.erase_eq_of_no_priv hPR_i (by
       have hment := (hidxBClean _ (List.getElem_mem hi_ltB)).1
       have hsub : ∀ (hs₁ hs₂ : List SessionHead) (t : OpenTerm),
           OpenTerm.mentions (hs₁ ++ hs₂) t = false → OpenTerm.mentions hs₂ t = false := by
@@ -9190,7 +9180,7 @@ resume_proof aux_targetNoHere_parts := by
         | lam t b iht ihb | pi t b iht ihb =>
           simp only [OpenTerm.mentions, Bool.or_eq_false_iff]
           exact fun ⟨ht, hb⟩ => ⟨iht ht, ihb hb⟩
-        | letE t v b iht ihv ihb =>
+        | letE t v b _ iht ihv ihb =>
           simp only [OpenTerm.mentions, Bool.or_eq_false_iff]
           exact fun ⟨⟨ht, hv⟩, hb⟩ => ⟨⟨iht ht, ihv hv⟩, ihb hb⟩
         | proj hd _ s ihs =>
@@ -9201,10 +9191,10 @@ resume_proof aux_targetNoHere_parts := by
     have h1 := (bev.reads.2.2.2.2.2.1 a).2.1.1
     have h2 : inst.syn.universes.length = e.J.nlevels := hkl
     simpa [us, key] using h1.trans h2.symm
-  have hlvl_i : OpenTermH.LvlMapEq
+  have hlvl_i : ProjectedLvlMapEq
       (specOpen inst.syn.universes us θ fl (retIdx_K[i.val]'hi_ltK))
       (idx_b[i.val]'hi_ltB) := by
-    rw [← hs0_eq_b]
+    rw [ProjectedLvlMapEq, ← hs0_eq_b]
     exact specOrigin_noPriv_lvlMapEq_specOpen inst.bev.universes_nodup husLen
       (hlenPK.trans hlenPs.symm) (fun q => hθ_P q.val q.isLt (by omega)) hSpec_i hri_noPK
   -- 3. Specialize `hRd_K` via `specOpen_reads_open` into `defAuxOrdCtx nOrd`
@@ -9395,7 +9385,7 @@ resume_proof aux_targetNoHere_parts := by
         (famAxPrefix P.ζ syn.universes.length b.types.length)){e.us}.subst (Subst.liftN e.d nOrd)).map
         (pubToDefAux P b syn bev).sigs ≡
       ti₀.map (baseToDefAux P b syn bev).sigs : T_d1 := by
-    have hconv := reads_lvlMapEq_defeq hE_def bev.universes_nodup
+    have hconv := reads_projected_defeq hE_def bev.universes_nodup
       (by rw [localTele_ofCtx_toCtx]; exact hΓ_def_wf) hlvl_i hSpecRd' hr_defB
       (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty_d1)
     rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id, Expr.subst_id] at hconv
@@ -9456,7 +9446,7 @@ private theorem noPriv_of_reads_gen_cv {ζ : Sigs} {E : Env ζ} {pre : punitEnv.
   | pi t b iht ihb =>
     cases hr with
     | pi hrt hrb => exact ⟨iht hrt, ihb hrb⟩
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     cases hr with
     | letE hrt hrv hrb => exact ⟨iht hrt, ihv hrv, ihb hrb⟩
   | proj hd idx s ihs =>
@@ -10057,7 +10047,7 @@ resume_proof aux_recTarget_matches_parts := by
           | app f a ihf iha => intro k; simp only [OpenTermH.mapVars]; exact congrArg₂ _ (ihf k) (iha k)
           | lam t b iht ihb | pi t b iht ihb =>
             intro k; simp only [OpenTermH.mapVars]; exact congrArg₂ _ (iht k) (ihb (k + 1))
-          | letE t v b iht ihv ihb =>
+          | letE t v b _ iht ihv ihb =>
             intro k; simp only [OpenTermH.mapVars, iht k, ihv k, ihb (k + 1)]
           | proj _ _ s ihs => intro k; simp only [OpenTermH.mapVars, ihs k]
         exact hgo t 0
@@ -10514,7 +10504,7 @@ private theorem scopedT_mono_cv {xs ys : List Nat} (hsub : ∀ x ∈ xs, x ∈ y
   | free y => intro h; exact hsub y h
   | app _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
   | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 => intro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
+  | letE _ _ _ _ ih1 ih2 ih3 => intro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
   | proj _ _ _ ih => intro h; exact ih h
 
 private theorem teleWF_proj_cv {ζ : Sigs} {E : Env ζ} {K : HeadRuleSet ζ} {ℓ a : Nat}
@@ -11453,7 +11443,7 @@ private theorem specTele_to_canonTele_rec_cv {P : Pred} {b : BlockDecl} {syn : B
     (hids : ∀ j : Fin bs_s0.length, (bs_spec[j.val]'(by omega)).1 = (bs_s0[j]).1)
     (hspec_cl : ∀ j : Fin bs_spec.length, (bs_spec[j]).2.ClosedAt 0)
     (hlvlM : ∀ j : Fin bs_s0.length,
-      OpenTermH.LvlMapEq (bs_spec[j.val]'(by omega)).2 (mids j) ∧
+      ProjectedLvlMapEq (bs_spec[j.val]'(by omega)).2 (mids j) ∧
       Term.LevelsIn syn.universes (OpenTerm.close bev.priv (mids j)) ∧
       UnannotatesT uK bK_g (mids j) (bs_s0[j]).2)
     {Δ_spec : Ctx (defAuxSigs P b syn) syn.universes.length n (n + bs_spec.length)}
@@ -11515,9 +11505,9 @@ private theorem specTele_to_canonTele_rec_cv {P : Pred} {b : BlockDecl} {syn : B
         ctxEquiv_toRight heq_k' hty_sp
       -- Transport across `LvlMapEq` to `mids ⟨k', hk⟩`
       obtain ⟨hlvl_k, hin_k, hun_k⟩ := hlvlM ⟨k', hk⟩
-      have hr_mid := reads_lvlMapEq_exists bev.universes_nodup hlvl_k hin_k hr_sp_in_k'
+      have hr_mid := reads_projected_exists bev.universes_nodup hlvl_k hin_k hr_sp_in_k'
       have hmid_cl : (mids ⟨k', hk⟩).ClosedAt 0 :=
-        openTerm_lvlMapEq_closedAt_cv hlvl_k (hspec_cl ⟨k', hk_sp⟩)
+        projected_closedAt hlvl_k (hspec_cl ⟨k', hk_sp⟩)
       -- Transport across `UnannotatesT` to `bs_s0[k'].2`
       obtain ⟨_, e_bs, hr_bs, hdeq_bs⟩ := reads_unannotates hE hdefs hgK bev.universes_nodup
         (by rw [localTele_ofCtx_toCtx]; exact hΓ_k') hmid_cl hun_k hr_mid
@@ -12522,7 +12512,7 @@ private theorem openTerm_mentions_append_right_cv (hs₁ hs₂ : List SessionHea
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at h ⊢; exact ⟨ihf h.1, iha h.2⟩
   | lam t b iht ihb | pi t b iht ihb =>
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at h ⊢; exact ⟨iht h.1, ihb h.2⟩
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at h ⊢; exact ⟨⟨iht h.1.1, ihv h.1.2⟩, ihb h.2⟩
   | proj hd _ s ihs =>
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at h ⊢; exact ⟨hct hd h.1, ihs h.2⟩
@@ -13220,7 +13210,7 @@ resume_proof aux_recField_eq_exit_parts := by
   let c_aux := c.cast (bev.dims_aux_ctors a)
   let g_b := wrRec bev a c r_f
   -- 1. Syntactic exit at `g_b` from `aux_recField_isRec`, plus `ev`'s recursive exit at `g_ev`:
-  obtain ⟨k', idx_b, hex_rec, hkm⟩ := aux_recField_isRec hlay bev hprov a c r_f inst
+  obtain ⟨k', idx_b, hex_rec, hkm, _⟩ := aux_recField_isRec hlay bev hprov a c r_f inst
   have hg_ev_lt : g_b.val < ev.nf := by rw [bev.dims_ctor]; exact g_b.isLt
   let g_ev : Fin ev.nf := ⟨g_b.val, hg_ev_lt⟩
   have hrec_ev : ev.isRec g_ev = true := by
@@ -13532,6 +13522,8 @@ resume_proof aux_recField_eq_exit_parts := by
   -- Apply `specOrigin_init` at `g_b`:
   obtain ⟨hgK', specDom_g, ⟨_, hspecDom⟩, hpr0, hspec0⟩ :=
     specOrigin_init hlay bev a inst c g_b θ fl hθ_P hθ_ex hfl_ex
+  have hpr0 := PartialRepl.of_eraseNondep hpr0 rfl
+  have hspec0 := SpecOrigin.of_eraseNondep hspec0 rfl
   let s_0 := openAtDepth 0 (syn.P.map Prod.fst ++ extra_b) (dexprToOpen specDom_g)
   let hitHead (a₁ : Fin inst.syn.registry.length) := (inst.syn.registry.get a₁).key.containerOcc
   let hitLs (a₁ : Fin inst.syn.registry.length) := (specOrigin_hitData a inst a₁).choose.map ULevel.ofRaw
@@ -13604,7 +13596,7 @@ resume_proof aux_recField_eq_exit_parts := by
     rw [htailSpB] at htailB_sp
     obtain ⟨wsB, hspHdB⟩ := lvlMapEq_const_inv_cv (openTermH_lvlMapEq_symm htailB_sp.1)
     rcases hnotStop with ⟨b', hstep⟩ | ⟨A, B, hpi⟩
-    · rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩
+    · rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩
       · have h1 := congrArg Prod.fst hsp; rw [hspHdB] at h1; cases h1
       · have h1 := congrArg Prod.fst hsp; rw [hspHdB] at h1; cases h1
       · have h1 := congrArg Prod.fst hsp; rw [hspHdB] at h1; cases h1
@@ -13629,7 +13621,7 @@ resume_proof aux_recField_eq_exit_parts := by
       | done => exact ⟨rfl, rfl⟩
       | expose hstep _ =>
         exfalso
-        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩
+        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, hsp, _⟩
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
@@ -13641,7 +13633,7 @@ resume_proof aux_recField_eq_exit_parts := by
       | expose hstep _ =>
         exfalso
         have hbmSp1 := congrArg Prod.fst hbmSp
-        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, r, _, _, hsp, hmem, hnm, hkind, _⟩
+        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, hsp, _⟩ | ⟨_, _, _, r, _, _, hsp, hmem, hnm, hkind, _⟩
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
         · have h1 := congrArg Prod.fst hsp; rw [hbmSp1] at h1; cases h1
@@ -13752,7 +13744,7 @@ resume_proof aux_recField_eq_exit_parts := by
     have h1 := (bev.reads.2.2.2.2.2.1 a).2.1.1
     simpa [us, key] using h1.trans hkl.symm
   have hlvlM_bs : ∀ j' : Fin bs_s0.length,
-      ∃ mid, OpenTermH.LvlMapEq (bs_spec[j'.val]'(by have := hbsK_lvl.length_eq; simp only [bs_spec, List.length_map]; omega)).2 mid ∧
+      ∃ mid, ProjectedLvlMapEq (bs_spec[j'.val]'(by have := hbsK_lvl.length_eq; simp only [bs_spec, List.length_map]; omega)).2 mid ∧
         Term.LevelsIn syn.universes (OpenTerm.close bev.priv mid) ∧
         UnannotatesT inst.syn.unaryGadgets inst.syn.binaryGadgets mid (bs_s0.get j').2 := by
     intro j'
@@ -13768,7 +13760,7 @@ resume_proof aux_recField_eq_exit_parts := by
     have h2 := specOpen_lvlMapEq_cv inst.syn.universes us θ fl hlvl_K
     simp only [bs_spec, List.getElem_map]
     simp only [List.get_eq_getElem] at h2 h1
-    exact ⟨mid, openTermH_lvlMapEq_trans (openTermH_lvlMapEq_symm h2) h1, hlvl_m, hun_m⟩
+    exact ⟨mid, openTermH_lvlMapEq_trans (project_lvlMapEq (openTermH_lvlMapEq_symm h2)) h1, hlvl_m, hun_m⟩
   revert hlvlM_bs husLen
 
 resume_proof aux_recField_eq_exit_parts := by
@@ -13912,7 +13904,7 @@ resume_proof aux_recField_eq_exit_parts := by
     intro p hp
     obtain ⟨idx, hidx, rfl⟩ := List.mem_iff_getElem.mp hp
     have hmid_cl : ((hlvlM_bs ⟨idx, hidx⟩).choose).ClosedAt 0 :=
-      openTerm_lvlMapEq_closedAt_cv (hlvlM_bs ⟨idx, hidx⟩).choose_spec.1
+      projected_closedAt (hlvlM_bs ⟨idx, hidx⟩).choose_spec.1
         (hspec_cl ⟨idx, by simp only [bs_spec, List.length_map]; omega⟩)
     exact unannotatesT_closedAt_cv (hlvlM_bs ⟨idx, hidx⟩).choose_spec.2.2 hmid_cl
   have hbs_b_cl : ∀ p ∈ bs_b, p.2.ClosedAt 0 := by
@@ -14019,22 +14011,22 @@ resume_proof aux_recField_eq_exit_parts := by
   have hlvlK_i := (List.forall₂_iff_get.mp hidxK_lvl).2 i.val hi_Kc hi_K
   have hlvlB_i := (List.forall₂_iff_get.mp hidxB_lvl).2 i.val hi_bc hi_b
   simp only [List.get_eq_getElem] at hSpec_i hPR_i hlvlK_i hlvlB_i
-  -- `idx_b[i]` avoids all `active_b` heads, so `idx_b_c[i]` avoids all `.priv` heads, so `rest_s0[i] = idx_b_c[i]`!
-  have hs0_eq_bc : rest_s0[i.val]'hi_s0 = idx_b_c[i.val]'hi_bc :=
-    PartialRepl.eq_of_no_priv hPR_i (by
+  -- Private-free indices keep their semantic readings through replacement.
+  have hs0_eq_bc : (rest_s0[i.val]'hi_s0).eraseNondep = (idx_b_c[i.val]'hi_bc).eraseNondep :=
+    PartialRepl.erase_eq_of_no_priv hPR_i (by
       have hnoPriv_b := openTerm_mentions_append_right_cv _ _ _ (hidxCleanB _ (List.getElem_mem hi_b)).1
       rw [openTerm_lvlMapEq_mentions_cv hlvlB_i _]; exact hnoPriv_b)
   obtain ⟨hix_clK, hix_scK, hix_noPK, hRd_iK, ⟨_, hTy_iK⟩⟩ := hRdIdxK i
   have hix_noPKc : OpenTerm.NoPriv (idx_K_c[i.val]'hi_Kc) :=
     noPriv_of_lvlMapEq_cv (openTermH_lvlMapEq_symm hlvlK_i) hix_noPK
-  have hlvl_idx : OpenTermH.LvlMapEq
+  have hlvl_idx : ProjectedLvlMapEq
       (specOpen inst.syn.universes us θ fl (idx_K[i.val]'hi_K))
       (idx_b[i.val]'hi_b) := by
     have h1 := specOpen_lvlMapEq_cv inst.syn.universes us θ fl (openTermH_lvlMapEq_symm hlvlK_i)
     have h2 := specOrigin_noPriv_lvlMapEq_specOpen inst.bev.universes_nodup husLen
       hps_len.symm (fun q => hθ_P q.val q.isLt (by rw [hps_len]; exact q.isLt)) hSpec_i hix_noPKc
-    rw [hs0_eq_bc] at h2
-    exact openTermH_lvlMapEq_trans (openTermH_lvlMapEq_trans h1 h2) hlvlB_i
+    rw [ProjectedLvlMapEq, hs0_eq_bc] at h2
+    exact openTermH_lvlMapEq_trans (openTermH_lvlMapEq_trans (project_lvlMapEq h1) h2) (project_lvlMapEq hlvlB_i)
   revert hlvl_idx hix_clK hix_scK hRd_iK heq_spec_b hi_b hTy_iK
 
 resume_proof aux_recField_eq_exit_parts := by
@@ -14168,7 +14160,7 @@ finish_proof aux_recField_eq_exit_parts := by
   have hr_idx_b_in_spec := reads_ofCtx_ctxEquiv_cv hE_def bev.universes_nodup
     hΓ_bc_wf hΔ_spec_wf (ctxEquiv_symm heq_spec_b) hr_idx_b_c hty_idx_b_c
   obtain ⟨T_d1, hty_d1⟩ := hty_iK_def
-  have hconv_def := reads_lvlMapEq_defeq hE_def bev.universes_nodup
+  have hconv_def := reads_projected_defeq hE_def bev.universes_nodup
     (by rw [localTele_ofCtx_toCtx]; exact hΔ_spec_wf) hlvl_idx hSpecRd_i hr_idx_b_in_spec
     (by rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id]; exact hty_d1)
   rw [localTele_ofCtx_toCtx, localTele_ofCtx_letSubst, Expr.subst_id, Expr.subst_id] at hconv_def
@@ -14289,7 +14281,7 @@ theorem aux_recField_valid {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : L
             (st.ctorOrdCtx c nOrd le_rfl ++ st.substTele₂ rfd.tele)
             (st.substParams₂ ((rfd.indices i).instSelf e.η))
             (r₀.map (.step .refl)) T) := by
-  obtain ⟨k', idx_b, hex, hkm⟩ := aux_recField_isRec hlay bev hprov a c r_f inst
+  obtain ⟨k', idx_b, hex, hkm, _⟩ := aux_recField_isRec hlay bev hprov a c r_f inst
   have hmatch := aux_recTarget_matches hlay bev a c r_f inst k' hkm
   obtain ⟨htele, hidx⟩ := aux_recField_noHere hlay bev hprov a c r_f inst
   exact ⟨k', idx_b, hex, hkm, hmatch, htele, hidx⟩
@@ -14417,58 +14409,6 @@ theorem cert_rec_exit {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List R
   dsimp only [nestedCtorValid, auxRecTargetIdx]
   rw [hex]
   exact ⟨idx, rfl⟩
-
-/-- Exact registry key of a native recursive field's target when targeting a container sibling. -/
-theorem cert_rec_key_sibling {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
-    (hlay : BlockLayoutPos P.rows b syn rs) (bev : BlockEv P b syn) (hprov : P.Provenance)
-    (a : Fin syn.registry.length)
-    (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort))
-    (f : Fin ((bev.entry a).J.ctors (bev.entry a).sort c).nrecFields)
-    (s' : Fin (bev.entry a).J.nsorts)
-    (ht : ((bev.entry a).J.ctors (bev.entry a).sort c).recursiveTarget f = .inl s') :
-    let key := (syn.registry[a]).key
-    let key' := (syn.registry[(nestedCtorValid hlay bev hprov a c).recTargetIdx f]).key
-    key'.containerSort = s'.val ∧ key'.rawLevels = key.rawLevels ∧
-      key'.abstractedParams = key.abstractedParams := by
-  obtain ⟨inst⟩ := hprov (bev.entry a).η (auxEntry_not_seed P b syn bev a)
-  obtain ⟨k', idx, hex, hkm⟩ := aux_recField_isRec hlay bev hprov a c f inst
-  have hidx_eq : (nestedCtorValid hlay bev hprov a c).recTargetIdx f = k' := by
-    dsimp only [nestedCtorValid, auxRecTargetIdx]; rw [hex]
-  dsimp only
-  simp only [hidx_eq]
-  dsimp only [auxRecTargetKeyMatch] at hkm
-  rw [ht] at hkm
-  exact ⟨hkm.2.1, hkm.2.2.1, hkm.2.2.2⟩
-
-/-- Exact registry key of a native recursive field's target when targeting a container auxiliary `a₁`. -/
-theorem cert_rec_key_aux_spec {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
-    (hlay : BlockLayoutPos P.rows b syn rs) (bev : BlockEv P b syn) (hprov : P.Provenance)
-    (a : Fin syn.registry.length)
-    (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort))
-    (f : Fin ((bev.entry a).J.ctors (bev.entry a).sort c).nrecFields)
-    (a₁ : Fin (bev.entry a).J.nnested)
-    (ht : ((bev.entry a).J.ctors (bev.entry a).sort c).recursiveTarget f = .inr a₁)
-    (inst : InstalledBlock P (bev.entry a).η) :
-    let key := (syn.registry[a]).key
-    let tk := (inst.syn.registry[a₁.cast (congrArg IndSig.nnested inst.sig_eq.symm)]).key
-    let key' := (syn.registry[(nestedCtorValid hlay bev hprov a c).recTargetIdx f]).key
-    key'.containerOcc = tk.containerOcc ∧
-    key'.containerSort = tk.containerSort ∧
-    (∃ ls', tk.rawLevels.mapM
-        (fun u => (univCopy inst.syn.universes key.rawLevels u).map (·.1)) = some ls' ∧
-      key'.rawLevels = ls') ∧
-    (∃ ps', tk.abstractedParams.mapM (fun q =>
-        (DExpr.copyLevels inst.syn.universes key.rawLevels q).map
-          (DExpr.instTerms key.abstractedParams 0)) = some ps' ∧
-      key'.abstractedParams = ps') := by
-  obtain ⟨k', idx, hex, hkm⟩ := aux_recField_isRec hlay bev hprov a c f inst
-  have hidx_eq : (nestedCtorValid hlay bev hprov a c).recTargetIdx f = k' := by
-    dsimp only [nestedCtorValid, auxRecTargetIdx]; rw [hex]
-  dsimp only
-  simp only [hidx_eq]
-  dsimp only [auxRecTargetKeyMatch] at hkm
-  rw [ht] at hkm
-  exact hkm
 
 /-! ### 8. State-validity witness (`nestedStateValid₀`) -/
 

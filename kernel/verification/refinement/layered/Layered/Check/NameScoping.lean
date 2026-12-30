@@ -27,7 +27,7 @@ def ConstIn (c : U32) : RawTerm → Prop
   | .const n _ => n = c
   | .proj n _ s => n = c ∨ ConstIn c s
   | .app f a | .lam f a | .pi f a => ConstIn c f ∨ ConstIn c a
-  | .letE t v b => ConstIn c t ∨ ConstIn c v ∨ ConstIn c b
+  | .letE t v b _ => ConstIn c t ∨ ConstIn c v ∨ ConstIn c b
   | _ => False
 
 /-- Closing a free variable does not change the constants occurring in a raw term. -/
@@ -45,7 +45,7 @@ theorem constIn_close : ∀ {r : RawTerm} {x : U32} {d : Nat} {c : U32},
     simp only [RawTerm.close, ConstIn, constIn_close (r := t), constIn_close (r := b)]
   | .pi t b, x, d, c => by
     simp only [RawTerm.close, ConstIn, constIn_close (r := t), constIn_close (r := b)]
-  | .letE t v b, x, d, c => by
+  | .letE t v b _, x, d, c => by
     simp only [RawTerm.close, ConstIn, constIn_close (r := t), constIn_close (r := v),
       constIn_close (r := b)]
   | .proj _ _ s, x, d, c => by
@@ -92,7 +92,7 @@ theorem constIn_shift {c : U32} : ∀ {t : RawTerm} {k a : Nat}, ConstIn c (t.sh
   | .app _ _, _, _, h | .lam _ _, _, _, h | .pi _ _, _, _, h => by
     simp only [RawTerm.shift, ConstIn] at h ⊢
     exact h.imp constIn_shift constIn_shift
-  | .letE _ _ _, _, _, h => by
+  | .letE _ _ _ _, _, _, h => by
     simp only [RawTerm.shift, ConstIn] at h ⊢
     exact h.imp constIn_shift (Or.imp constIn_shift constIn_shift)
   | .proj _ _ _, _, _, h => by simp only [RawTerm.shift, ConstIn] at h ⊢; exact h.imp id constIn_shift
@@ -115,7 +115,7 @@ theorem constIn_substBlock {c : U32} {args : List RawTerm} :
     rcases h with h | h
     · exact (constIn_substBlock h).imp .inl id
     · exact (constIn_substBlock h).imp .inr id
-  | .letE _ _ _, _, h => by
+  | .letE _ _ _ _, _, h => by
     simp only [RawTerm.substBlock, ConstIn] at h ⊢
     rcases h with h | h | h
     · exact (constIn_substBlock h).imp .inl id

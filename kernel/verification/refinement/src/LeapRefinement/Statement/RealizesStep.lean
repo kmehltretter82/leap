@@ -622,7 +622,7 @@ theorem realizes_step_quot_type (P : Pred) {es : List Entry}
   have hrows' := hrows
   obtain ⟨fam, mkName, eqName, -, -, hfr, -, -, -, -, -, -, -, hrs⟩ := hrows'
   have hfresh : P.ρ.coord sig.name = none := Model.quotFresh P hP hrows
-  have hrmem : (⟨sig.name, sig.params, sig.type, .quotient .type fam eqName, false, false⟩ : Row) ∈
+  have hrmem : (⟨sig.name, sig.params, sig.type, .quotient .type fam eqName, false, false, .leaf⟩ : Row) ∈
       P'.rows := by
     change _ ∈ P.rows ++ rs
     rw [hrs]; simp
@@ -728,7 +728,7 @@ theorem realizes_step_quot_member (P : Pred) {es : List Entry}
   have hrows' := hrows
   obtain ⟨fam, mkName, eqName, -, -, hfr, -, -, -, -, -, -, -, hrs⟩ := hrows'
   have hfresh : P.ρ.coord sig.name = none := Model.quotFresh P hP hrows
-  have hrmem : (⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩ : Row) ∈
+  have hrmem : (⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩ : Row) ∈
       P'.rows := by
     rw [Model.extendQuot_rows]
     rw [hrs]; simp

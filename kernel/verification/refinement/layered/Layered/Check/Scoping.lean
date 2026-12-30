@@ -31,7 +31,7 @@ theorem freeBound_eq_zero_iff {t : RawTerm} : t.freeBound = 0 ↔ ∀ i, ¬ Free
       simp only [RawTerm.freeBound]
       rw [ihf (fun i hi => h i (.inl hi)), iha (fun i hi => h i (.inr hi))]
       rfl
-    | letE t v b iht ihv ihb =>
+    | letE t v b _ iht ihv ihb =>
       simp only [RawTerm.freeBound]
       rw [iht (fun i hi => h i (.inl hi)), ihv (fun i hi => h i (.inr (.inl hi))),
         ihb (fun i hi => h i (.inr (.inr hi)))]
@@ -55,7 +55,7 @@ theorem freeIn_close {i v : U32} : ∀ {t : RawTerm} {d : Nat}, FreeIn i (t.clos
     rcases h with h | h
     · obtain ⟨h1, h2⟩ := freeIn_close h; exact ⟨.inl h1, h2⟩
     · obtain ⟨h1, h2⟩ := freeIn_close h; exact ⟨.inr h1, h2⟩
-  | .letE t x b, d, h => by
+  | .letE t x b _, d, h => by
     simp only [RawTerm.close, FreeIn] at h
     rcases h with h | h | h
     · obtain ⟨h1, h2⟩ := freeIn_close h; exact ⟨.inl h1, h2⟩
@@ -100,7 +100,7 @@ theorem freeIn_shift {i : U32} : ∀ {t : RawTerm} {c a : Nat}, FreeIn i (t.shif
   | .app _ _, _, _, h | .lam _ _, _, _, h | .pi _ _, _, _, h => by
     simp only [RawTerm.shift, FreeIn] at h ⊢
     exact h.imp freeIn_shift freeIn_shift
-  | .letE _ _ _, _, _, h => by
+  | .letE _ _ _ _, _, _, h => by
     simp only [RawTerm.shift, FreeIn] at h ⊢
     exact h.imp freeIn_shift (Or.imp freeIn_shift freeIn_shift)
   | .proj _ _ _, _, _, h => by simp only [RawTerm.shift, FreeIn] at h ⊢; exact freeIn_shift h
@@ -123,7 +123,7 @@ theorem freeIn_substBlock {i : U32} {args : List RawTerm} :
     rcases h with h | h
     · exact (freeIn_substBlock h).imp .inl id
     · exact (freeIn_substBlock h).imp .inr id
-  | .letE _ _ _, _, h => by
+  | .letE _ _ _ _, _, h => by
     simp only [RawTerm.substBlock, FreeIn] at h ⊢
     rcases h with h | h | h
     · exact (freeIn_substBlock h).imp .inl id
@@ -525,9 +525,9 @@ def TermNodeClean (W : World) (S_new : U32 → Bool) (F_ok : Nat → Prop) : exp
   | .Const c _ => S_new c = false
   | .Proj o _ r => S_new o = false ∧ CleanTerm W S_new F_ok r
   | .App f a => CleanTerm W S_new F_ok f ∧ CleanTerm W S_new F_ok a
-  | .Lam d b => CleanTerm W S_new F_ok d ∧ CleanTerm W S_new F_ok b
-  | .Pi d b => CleanTerm W S_new F_ok d ∧ CleanTerm W S_new F_ok b
-  | .Let t v b => CleanTerm W S_new F_ok t ∧ CleanTerm W S_new F_ok v ∧ CleanTerm W S_new F_ok b
+  | .Lam d b _ _ => CleanTerm W S_new F_ok d ∧ CleanTerm W S_new F_ok b
+  | .Pi d b _ _ => CleanTerm W S_new F_ok d ∧ CleanTerm W S_new F_ok b
+  | .Let t v b _ _ => CleanTerm W S_new F_ok t ∧ CleanTerm W S_new F_ok v ∧ CleanTerm W S_new F_ok b
   | .Str _ => StringKnownClean W S_new
   | .ByteArray _ => ByteArrayKnownClean W S_new
   | _ => True

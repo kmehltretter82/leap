@@ -4,12 +4,17 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L016_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L004_0
-public import LeapRefinement.Host.Twin.Same.L004_6
+public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L001_0
+public import LeapRefinement.Host.Twin.Same.L001_1
+public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L005_4
 public import LeapRefinement.Host.Twin.Same.L006_0
-public import LeapRefinement.Host.Twin.Same.L006_6
+public import LeapRefinement.Host.Twin.Same.L008_0
+public import LeapRefinement.Host.Twin.Same.L008_3
+public import LeapRefinement.Host.Twin.Same.L009_0
 public import LeapRefinement.Host.Twin.Same.L012_1
+public import LeapRefinement.Host.Twin.Same.L012_2
 public import LeapRefinement.Host.Twin.Same.L013_0
 public import LeapRefinement.Host.Twin.Same.L014_0
 public import LeapRefinement.Host.Twin.Same.L014_1
@@ -21,6 +26,11 @@ meta import LeapRefinement.Host.SameCores
 @[expose] public section
 
 derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.check.Checker.bind
+derive_same_mutual_member Kernel.declaration.identical.Input.identical_redeclaration 0
+derive_same_mutual_member Kernel.declaration.identical.Input.identical_redeclaration 1
+derive_same_mutual_member Kernel.declaration.identical.Input.identical_redeclaration 2
+derive_same_mutual_finish Kernel.declaration.identical.Input.identical_redeclaration
+derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.declaration.identical.Input.identical_redeclaration Kernel.declaration.identical.Input.identical_mutual_definitions_loop Kernel.declaration.identical.Input.identical_mutual_definitions
 derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.error.LocalContext.import_exprs_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.error.LocalContext.import_exprs_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.inductive.Nested.instantiate_params_loop
@@ -31,5 +41,4 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.de
 derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.dite
 derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.eager
 derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.eq
-derive_same_for LeapRefinement.Host.Twin.Bodies.L016_0 Kernel.native.Verifier.fuel_lemma
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L016_0

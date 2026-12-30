@@ -3,26 +3,30 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L048_0
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_6
-public import LeapRefinement.Host.Twin.Reads.L002_0
-public import LeapRefinement.Host.Twin.Reads.L002_3
-public import LeapRefinement.Host.Twin.Reads.L003_4
-public import LeapRefinement.Host.Twin.Reads.L004_4
-public import LeapRefinement.Host.Twin.Reads.L011_0
-public import LeapRefinement.Host.Twin.Reads.L013_0
-public import LeapRefinement.Host.Twin.Reads.L014_1
-public import LeapRefinement.Host.Twin.Reads.L015_1
-public import LeapRefinement.Host.Twin.Reads.L032_0
+public import LeapRefinement.Host.Twin.Reads.L000_0
+public import LeapRefinement.Host.Twin.Reads.L001_1
+public import LeapRefinement.Host.Twin.Reads.L001_6
+public import LeapRefinement.Host.Twin.Reads.L003_3
+public import LeapRefinement.Host.Twin.Reads.L004_1
+public import LeapRefinement.Host.Twin.Reads.L004_3
+public import LeapRefinement.Host.Twin.Reads.L005_2
+public import LeapRefinement.Host.Twin.Reads.L006_5
+public import LeapRefinement.Host.Twin.Reads.L007_0
+public import LeapRefinement.Host.Twin.Reads.L009_0
+public import LeapRefinement.Host.Twin.Reads.L016_0
+public import LeapRefinement.Host.Twin.Reads.L019_1
+public import LeapRefinement.Host.Twin.Reads.L023_0
+public import LeapRefinement.Host.Twin.Reads.L023_1
+public import LeapRefinement.Host.Twin.Reads.L029_2
+public import LeapRefinement.Host.Twin.Reads.L035_0
 public import LeapRefinement.Host.Twin.Reads.L047_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.artifact.Input.begin_module_artifact
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.artifact.io.Input.commit_module_artifact
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.artifact.io.Input.import_module_artifact
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.infer_under
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.is_def_eq_under
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.whnf_under
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.declaration.Input.declare_inner
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.query_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.transaction.Input.checkpoint
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.transaction.Input.commit_checkpoint
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L048_0

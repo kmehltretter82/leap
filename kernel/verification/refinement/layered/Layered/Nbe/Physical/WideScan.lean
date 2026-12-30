@@ -1,3 +1,4 @@
+import Layered.Check.Unwind
 import Layered.Nbe.Physical.NodeView
 import Layered.Nbe.Physical.FailureTac
 import Layered.Nbe.Physical.WidePending
@@ -32,18 +33,17 @@ private theorem not_bound {i : U32} (packed : nbe.View.impl.packed vw e = ok p) 
   rw [nbe.View.view_node, packed, bind_ok, scope_backend.PackedNode.decode_view] at decoded
   cases kind : p.kind with
   | Bound => exact other kind
-  | Let | Proj =>
+  | Lam | Pi | Let | Proj =>
     rw [kind] at decoded
-    iterate 3 obtain ⟨_, _, decoded⟩ := bind_eq_ok decoded
-    cases Result.ok_injective decoded
+    unwind decoded <;> cases Result.ok_injective decoded
   | _ => rw [kind] at decoded; cases Result.ok_injective decoded
 
 /-- The order on the stack is the reverse of the pushes. In particular only the body
 has contributed to the accumulator at the shift. -/
 def children : scope_backend.NodeView → List nbe.wide.Step
   | .App a b => [.Visit b, .Visit a]
-  | .Lam a b | .Pi a b => [.Visit b, .Shift b, .Visit a]
-  | .Let a v b => [.Visit b, .Shift b, .Visit v, .Visit a]
+  | .Lam a b _ _ | .Pi a b _ _ => [.Visit b, .Shift b, .Visit a]
+  | .Let a v b _ _ => [.Visit b, .Shift b, .Visit v, .Visit a]
   | .Proj _ _ a => [.Visit a]
   | _ => []
 
@@ -55,9 +55,9 @@ theorem expand {nv : scope_backend.NodeView} (h : ScanOK W root (.Visit e :: res
   cases nv with
   | Bound _ => exact False.elim (not_bound packed other decoded)
   | App a b => exact h.app (app a b rfl ▸ node)
-  | Lam a b => exact h.binder (.inl (lam a b rfl ▸ node))
-  | Pi a b => exact h.binder (.inr (pi a b rfl ▸ node))
-  | Let a v b => exact h.letE (letE a v b rfl ▸ node)
+  | Lam a b nm flag => exact h.binder (.inl (lam a b nm flag rfl ▸ node))
+  | Pi a b nm flag => exact h.binder (.inr (pi a b nm flag rfl ▸ node))
+  | Let a v b nm flag => exact h.letE (letE a v b nm flag rfl ▸ node)
   | Proj n f a => exact h.proj (n := n) (f := f) (proj n f a rfl ▸ node)
   | Free _ | «Sort» _ | Const _ _ | Nat | Str | ByteArray =>
     exact h.finish (fun i _ _ => leaf (by simp) (by simp) (by simp) (by simp) (by simp) (by simp) i)

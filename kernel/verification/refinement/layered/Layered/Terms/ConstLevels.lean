@@ -1,3 +1,4 @@
+import Layered.Check.Unwind
 import Layered.Terms.Push
 import SessionTheory.ListLemmas
 
@@ -199,12 +200,8 @@ theorem view_node_scalar_cell {s : scope_backend.Storage} {e : U32} {view : scop
   case Bound | Free | «Sort» =>
     cases Result.ok_injective h
     simp only [termCell_eq, hcell, Option.bind_some, packedTerm, hk]
-  case Let | Proj =>
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    trivial
+  case Lam | Pi | Let | Proj =>
+    unwind h <;> cases Result.ok_injective h <;> trivial
   all_goals cases Result.ok_injective h; trivial
 
 private theorem level_args_loop_of_ok {s : scope_backend.Storage} {off len : Usize}

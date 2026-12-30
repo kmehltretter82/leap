@@ -13,10 +13,10 @@ open Model.Native
 namespace Layered.Stateful.Native
 
 variable {L : LogicalWorld} {P : Peano L.E} {D : CharTerms L.E P}
-  {nodes : Nat → Option expr_ast.Node} {value dom body head other : U32}
+  {nodes : Nat → Option expr_ast.Node} {value dom body head other binderName : U32} {info : U8}
 
 private theorem charLambdaOperand {e : Expr L.ζ 0 0}
-    (lam : nodes value.val = some (.Lam dom body))
+    (lam : nodes value.val = some (.Lam dom body binderName info))
     (app : nodes body.val = some (.App head other))
     (den : ExprDenotes L.E .all L.B nodes L.srcLevels List.nil List.nodup_nil
       .nil (fun _ => none) value e)
@@ -27,7 +27,7 @@ private theorem charLambdaOperand {e : Expr L.ζ 0 0}
         (localTeleOfCtx (tele1 P.nat)) (liftFree (fun _ => none)) other a ∧
       ExprProjTeleOK L.E L.B nodes other a := by
   cases den with
-  | @lam _ _ _ _ _ _ _ A b cell _ bodyDen =>
+  | @lam _ _ _ _ _ _ _ A b _ _ cell _ bodyDen =>
     rw [lam] at cell
     cases cell
     obtain ⟨f, a, rfl, _, operand⟩ := exprDenotes_app_inv app bodyDen
@@ -56,7 +56,7 @@ theorem charElseOperand {v : native.Verifier} {S : U32 → Bool} {g : GenContext
     (slot : LiteralSlot v S g K L (some n) List.nil D.ofNat)
     (row : (maskedNatFree v S).decl n = some d)
     (kind : ∃ hints, d.kind = .Definition value hints)
-    (lam : termCell v.en.t.scope value.val = some (.Lam dom body))
+    (lam : termCell v.en.t.scope value.val = some (.Lam dom body binderName info))
     (app : termCell v.en.t.scope body.val = some (.App head other)) :
     ∃ a : Expr L.ζ 0 1,
       ExprDenotes L.E .all L.B (termCell v.en.t.scope) L.srcLevels List.nil List.nodup_nil

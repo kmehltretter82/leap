@@ -4,26 +4,30 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L048_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_6
-public import LeapRefinement.Host.Twin.Same.L002_0
-public import LeapRefinement.Host.Twin.Same.L002_3
-public import LeapRefinement.Host.Twin.Same.L003_4
-public import LeapRefinement.Host.Twin.Same.L004_4
-public import LeapRefinement.Host.Twin.Same.L011_0
-public import LeapRefinement.Host.Twin.Same.L013_0
-public import LeapRefinement.Host.Twin.Same.L014_1
-public import LeapRefinement.Host.Twin.Same.L015_1
-public import LeapRefinement.Host.Twin.Same.L032_0
+public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L001_1
+public import LeapRefinement.Host.Twin.Same.L001_6
+public import LeapRefinement.Host.Twin.Same.L003_3
+public import LeapRefinement.Host.Twin.Same.L004_1
+public import LeapRefinement.Host.Twin.Same.L004_3
+public import LeapRefinement.Host.Twin.Same.L005_2
+public import LeapRefinement.Host.Twin.Same.L006_5
+public import LeapRefinement.Host.Twin.Same.L007_0
+public import LeapRefinement.Host.Twin.Same.L009_0
+public import LeapRefinement.Host.Twin.Same.L016_0
+public import LeapRefinement.Host.Twin.Same.L019_1
+public import LeapRefinement.Host.Twin.Same.L023_0
+public import LeapRefinement.Host.Twin.Same.L023_1
+public import LeapRefinement.Host.Twin.Same.L029_2
+public import LeapRefinement.Host.Twin.Same.L035_0
 public import LeapRefinement.Host.Twin.Same.L047_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.artifact.Input.begin_module_artifact
-derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.artifact.io.Input.commit_module_artifact
-derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.artifact.io.Input.import_module_artifact
-derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.infer_under
-derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.is_def_eq_under
-derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.whnf_under
+derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.declaration.Input.declare_inner
+derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.query.Input.query_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.transaction.Input.checkpoint
+derive_same_for LeapRefinement.Host.Twin.Bodies.L048_0 Kernel.parse.transaction.Input.commit_checkpoint
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L048_0

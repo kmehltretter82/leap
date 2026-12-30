@@ -733,6 +733,104 @@ private theorem fingerprint_packed_loop0_extends (s s' : scope_backend.Storage)
     simp only [hge, ↓reduceIte] at h ⊢
     exact h
 
+private def BinderKind (k : scope_backend.PackedKind) : Prop :=
+  k = .Lam ∨ k = .Pi ∨ k = .Let
+
+private noncomputable def readBinder (s : scope_backend.Storage) (p : scope_backend.PackedNode) :
+    Result expr_ast.Node := do
+  let pair ← scope_backend.Storage.extra_uncached s (UScalar.cast .Usize p.b)
+  let x ← Array.index_usize pair 0#usize
+  let y ← Array.index_usize pair 1#usize
+  match p.kind with
+  | .Lam => ok (.Lam x p.a y (packedBinderInfo p))
+  | .Pi => ok (.Pi x p.a y (packedBinderInfo p))
+  | _ =>
+    let names ← scope_backend.Storage.extra_uncached s (UScalar.cast .Usize (p.b.wrapping_add 1#u32))
+    let nm ← Array.index_usize names 0#usize
+    ok (.Let p.a x y nm (packedBinderInfo p != 0#u8))
+
+private theorem unpack_binder {s : scope_backend.Storage} {id : U32} {p : scope_backend.PackedNode}
+    (hp : scope_backend.Storage.packed_uncached s (UScalar.cast .Usize id) = ok p)
+    (hk : BinderKind p.kind) :
+    scope_backend.Storage.unpack_uncached s id = readBinder s p := by
+  unfold scope_backend.Storage.packed_uncached at hp
+  obtain ⟨entry, get, deref⟩ := bind_eq_ok hp
+  unfold scope_backend.Storage.unpack_uncached
+  simp only [lift, bind_ok, get, deref]
+  have hlam : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Lam .Lam = ok true := rfl
+  have hpi : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = ok false := rfl
+  have hcall (i : U32) : scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call s i =
+      scope_backend.Storage.extra_uncached s (UScalar.cast .Usize i) := by
+    unfold scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call
+    simp only [lift, bind_ok]
+    rfl
+  rcases hk with hk | hk | hk <;>
+    simp only [scope_backend.PackedNode.decode_view, hk, hlam, hpi, lift, bind_ok,
+      Bool.false_eq_true, ↓reduceIte, scope_backend.PackedNode.binder_info, Aeneas.Std.bind_assoc,
+      readBinder, packedBinderInfo, hcall]
+
+private theorem readBinder_mono {s t : scope_backend.Storage} {p : scope_backend.PackedNode}
+    (hw : TermStoreWF s) (ht : TermStoreWF t) (hx : TermArenasExtend s t)
+    {n : expr_ast.Node} (h : readBinder s p = ok n) : readBinder t p = ok n := by
+  have move {i a} (ha : scope_backend.Storage.extra_uncached s i = ok a) :
+      scope_backend.Storage.extra_uncached t i = ok a :=
+    ht.extra.extra_uncached_of_arenaCell (hx.extra _ _ (hw.extra.arenaCell_of_extra_uncached ha))
+  unfold readBinder at h ⊢
+  obtain ⟨a, ha, h⟩ := bind_eq_ok h
+  obtain ⟨x, h0, h⟩ := bind_eq_ok h
+  obtain ⟨y, h1, h⟩ := bind_eq_ok h
+  rw [move ha, bind_ok, h0, bind_ok, h1, bind_ok]
+  split <;> simp_all only
+  obtain ⟨b, hb, h⟩ := bind_eq_ok h
+  rw [move hb, bind_ok]
+  exact h
+
+private theorem unpack_binder_of_cell {s : scope_backend.Storage} {id : U32}
+    {p : scope_backend.PackedNode} {old n : expr_ast.Node}
+    (hw : TermStoreWF s) (hp : scope_backend.Storage.packed_uncached s (UScalar.cast .Usize id) = ok p)
+    (hk : BinderKind p.kind) (hc : termCell s id.val = some old) (hs : NodeSame old n) :
+    scope_backend.Storage.unpack_uncached s id = ok n := by
+  have packed := hw.packed.arenaCell_of_packed_uncached hp
+  rw [cast_usize_u32_val] at packed
+  rw [termCell_eq, packed, Option.bind_some] at hc
+  rw [unpack_binder hp hk]
+  unfold readBinder
+  have extra {i : U32} {a} (h : arenaCell s.extra i.val = some a) :
+      scope_backend.Storage.extra_uncached s (UScalar.cast .Usize i) = ok a :=
+    hw.extra.extra_uncached_of_arenaCell (by rw [cast_usize_u32_val]; exact h)
+  have idx {a : Array U32 2#usize} {i : Usize} {x} (h : a.val[i.val]? = some x) :
+      Array.index_usize a i = ok x := by
+    unfold Array.index_usize
+    have hi : a[i]? = some x := by simpa using h
+    rw [hi]
+  rcases hk with hk | hk | hk <;>
+    simp only [packedTerm, hk, Option.bind_eq_bind, Option.bind_eq_some_iff] at hc <;>
+    obtain ⟨a, ha, x, hx, y, hy, hc⟩ := hc <;>
+    rw [extra ha, bind_ok, idx (i := 0#usize) hx, bind_ok, idx (i := 1#usize) hy, bind_ok, hk]
+  · cases hc
+    cases n <;> simp [NodeSame] at hs
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := hs
+    rfl
+  · cases hc
+    cases n <;> simp [NodeSame] at hs
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := hs
+    rfl
+  · obtain ⟨b, hb, z, hz, hc⟩ := hc
+    cases hc
+    cases n <;> simp [NodeSame] at hs
+    obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hs
+    simp only [extra hb, bind_ok, idx (i := 0#usize) hz]
+
+private theorem unpack_binder_hints (s : scope_backend.Storage) (th : scope_backend.TermHints)
+    (id : U32) {p : scope_backend.PackedNode}
+    (hp : scope_backend.Storage.packed_uncached s (UScalar.cast .Usize id) = ok p)
+    (hk : BinderKind p.kind) :
+    scope_backend.Storage.unpack_uncached {s with hints := th} id =
+      scope_backend.Storage.unpack_uncached s id := by
+  have hp' : scope_backend.Storage.packed_uncached {s with hints := th} (UScalar.cast .Usize id) = ok p := hp
+  rw [unpack_binder hp' hk, unpack_binder hp hk]
+  rfl
+
 theorem fingerprint_packed_with_hints_iff (s : scope_backend.Storage) (th : scope_backend.TermHints)
     (id : U32) (w : U64) :
     scope_backend.Storage.fingerprint_packed { s with hints := th } id = ok w ↔
@@ -804,9 +902,9 @@ theorem fingerprint_packed_with_hints_iff (s : scope_backend.Storage) (th : scop
       obtain ⟨len32, hlen32, h⟩ := bind_eq_ok h; rw [hlen32, bind_ok]
       exact h1 _ _ _ _ 0#usize _ h
   · exact h
-  · exact h
-  · exact h
-  · exact h
+  case Lam | Pi | Let =>
+    rw [unpack_binder_hints s th id (p := p) hp (by simp [BinderKind, hk])] at h
+    exact h
   · exact h
   · exact h
   · exact h
@@ -824,9 +922,9 @@ theorem fingerprint_packed_with_hints_iff (s : scope_backend.Storage) (th : scop
       obtain ⟨len32, hlen32, h⟩ := bind_eq_ok h; rw [hlen32, bind_ok]
       exact h2 _ _ _ _ _ h
   · exact h
-  · exact h
-  · exact h
-  · exact h
+  case Lam | Pi | Let =>
+    rw [unpack_binder_hints s th id (p := p) hp (by simp [BinderKind, hk])]
+    exact h
   · exact h
   · exact h
   · exact h
@@ -863,12 +961,12 @@ theorem fingerprint_packed_mono {s s' : scope_backend.Storage}
       rw [hlen32', bind_ok]
       exact fingerprint_packed_loop0_extends s s' hw.level_args hw'.level_args hx.level_args _ _ _ _ _ h
   · exact h
-  · exact h
-  · exact h
-  · obtain ⟨a, ha, h⟩ := bind_eq_ok h
-    have ha' : scope_backend.Storage.extra_uncached s' (UScalar.cast .Usize p.b) = ok a :=
-      hw'.extra.extra_uncached_of_arenaCell (hx.extra _ _ (hw.extra.arenaCell_of_extra_uncached ha))
-    rw [ha', bind_ok]; exact h
+  case Lam | Pi | Let =>
+    have kind : BinderKind p.kind := by simp [BinderKind, hk]
+    rw [unpack_binder hp kind] at h
+    obtain ⟨n, hn, h⟩ := bind_eq_ok h
+    rw [unpack_binder hp' kind, readBinder_mono hw hw' hx hn, bind_ok]
+    exact h
   · obtain ⟨a, ha, h⟩ := bind_eq_ok h
     have ha' : scope_backend.Storage.extra_uncached s' (UScalar.cast .Usize p.b) = ok a :=
       hw'.extra.extra_uncached_of_arenaCell (hx.extra _ _ (hw.extra.arenaCell_of_extra_uncached ha))
@@ -1068,6 +1166,7 @@ theorem fingerprint_packed_eq_node {s : scope_backend.Storage} {id : U32}
     (hw : TermStoreWF s) (hcell : termCell s id.val = some old) (hsame : NodeSame old node)
     (hfp : verified_node_eq.fingerprint node = ok w) :
     scope_backend.Storage.fingerprint_packed s id = ok w := by
+  have orig := hcell
   unfold termCell at hcell
   cases hp : arenaCell s.packed id.val with
   | none => rw [hp] at hcell; cases hcell
@@ -1202,33 +1301,10 @@ theorem fingerprint_packed_eq_node {s : scope_backend.Storage} {id : U32}
     · cases hcell; cases node <;> simp [NodeSame] at hsame
       obtain ⟨rfl, rfl⟩ := hsame
       simpa [verified_node_eq.fingerprint, lift, bind_ok, cast_u64_eq_from] using hfp
-    · cases hcell; cases node <;> simp [NodeSame] at hsame
-      obtain ⟨rfl, rfl⟩ := hsame
-      simpa [verified_node_eq.fingerprint, lift, bind_ok, cast_u64_eq_from] using hfp
-    · cases hcell; cases node <;> simp [NodeSame] at hsame
-      obtain ⟨rfl, rfl⟩ := hsame
-      simpa [verified_node_eq.fingerprint, lift, bind_ok, cast_u64_eq_from] using hfp
-    · cases he : arenaCell s.extra p.b.val with
-      | none => rw [he] at hcell; cases hcell
-      | some pair =>
-        rw [he] at hcell; dsimp only at hcell
-        have hl : pair.val.length = 2 := pair.property
-        have h0p : pair.val[0]? = some (pair.val[0]'(by omega)) := List.getElem?_eq_getElem (by omega)
-        have h1p : pair.val[1]? = some (pair.val[1]'(by omega)) := List.getElem?_eq_getElem (by omega)
-        rw [h0p] at hcell; dsimp only at hcell
-        rw [h1p] at hcell; dsimp only at hcell
-        cases hcell
-        cases node <;> simp [NodeSame] at hsame
-        obtain ⟨rfl, rfl, rfl⟩ := hsame
-        have heIdx : scope_backend.Storage.extra_uncached s (UScalar.cast .Usize p.b) = ok pair :=
-          hw.extra.extra_uncached_of_arenaCell (by rw [cast_usize_u32_val]; exact he)
-        rw [heIdx, bind_ok]
-        have hi0 : Array.index_usize pair 0#usize = ok (pair.val[0]'(by omega)) := by
-          unfold Array.index_usize; simp
-        have hi1 : Array.index_usize pair 1#usize = ok (pair.val[1]'(by omega)) := by
-          unfold Array.index_usize; simp
-        rw [hi0, bind_ok, hi1, bind_ok]
-        simpa [verified_node_eq.fingerprint, lift, bind_ok, cast_u64_eq_from] using hfp
+    case Lam | Pi | Let =>
+      have kind : BinderKind p.kind := by simp [BinderKind, hk]
+      rw [unpack_binder_of_cell hw hpIdx kind orig hsame, bind_ok]
+      exact hfp
     · cases he : arenaCell s.extra p.b.val with
       | none => rw [he] at hcell; cases hcell
       | some pair =>
@@ -1316,6 +1392,7 @@ theorem fingerprint_packed_back_of_prefix {s₀ s : scope_backend.Storage} {id :
     (hcell₀ : termCell s₀ id.val = some nd)
     (hfp : scope_backend.Storage.fingerprint_packed s id = ok w) :
     scope_backend.Storage.fingerprint_packed s₀ id = ok w := by
+  have orig := hcell₀
   unfold termCell at hcell₀
   cases hp₀ : arenaCell s₀.packed id.val with
   | none => rw [hp₀] at hcell₀; cases hcell₀
@@ -1456,21 +1533,11 @@ theorem fingerprint_packed_back_of_prefix {s₀ s : scope_backend.Storage} {id :
                     exact h
                 exact hloopBack _ _ hoffVal (cast_usize_u32_val len32) hash 0#usize w hfp
     · exact hfp
-    · exact hfp
-    · exact hfp
-    · cases he : arenaCell s₀.extra p.b.val with
-      | none => rw [he] at hcell₀; cases hcell₀
-      | some pair =>
-        obtain ⟨pair', hp', hfp⟩ := bind_eq_ok hfp
-        have hpeq : pair' = pair := by
-          have := hw.extra.arenaCell_of_extra_uncached hp'
-          rw [cast_usize_u32_val, hx.extra _ _ he] at this
-          exact (Option.some.inj this).symm
-        cases hpeq
-        have he0Idx : scope_backend.Storage.extra_uncached s₀ (UScalar.cast .Usize p.b) = ok pair :=
-          hw₀.extra.extra_uncached_of_arenaCell (by rw [cast_usize_u32_val]; exact he)
-        rw [he0Idx, bind_ok]
-        exact hfp
+    case Lam | Pi | Let =>
+      have kind : BinderKind p.kind := by simp [BinderKind, hk]
+      rw [unpack_binder_of_cell hw₀ hp0Idx kind orig (NodeSame.refl _), bind_ok]
+      rw [unpack_binder_of_cell hw hp' kind (hx.cells _ _ orig) (NodeSame.refl _), bind_ok] at hfp
+      exact hfp
     · cases he : arenaCell s₀.extra p.b.val with
       | none => rw [he] at hcell₀; cases hcell₀
       | some pair =>
@@ -2495,15 +2562,15 @@ macro "hints_close" : tactic => `(tactic| first
   | (have hk := record_free_bound_hints ‹_›; exact ⟨hk.1, hk.2⟩))
 
 theorem binWide_hints {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {combined : U64} {p : Option (Option U32) × scope_backend.Storage}
-    (h : binWide sc kind binder a b pa pb combined = ok (.inr p)) : KeepsHints sc p.2 := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {combined : U64} {p : Option (Option U32) × scope_backend.Storage}
+    (h : binWide kind a b nm info binder sc payload pa pb combined = ok (.inr p)) : KeepsHints sc p.2 := by
   unfold binWide at h
   unwind h <;> cases Result.ok_injective h
   all_goals hints_close
 
 theorem binMask_hints {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {p : Option (Option U32) × scope_backend.Storage}
-    (h : binMask sc kind binder a b pa pb = ok (.inr p)) : KeepsHints sc p.2 := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {p : Option (Option U32) × scope_backend.Storage}
+    (h : binMask kind a b nm info binder sc payload pa pb = ok (.inr p)) : KeepsHints sc p.2 := by
   unfold binMask at h
   unwind h
   all_goals first
@@ -2511,42 +2578,39 @@ theorem binMask_hints {sc : scope_backend.Storage} {kind : scope_backend.PackedK
     | cases Result.ok_injective h
 
 theorem binPlan_hints {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {i4 : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : binPlan sc kind binder a b pa pb i4 = ok (.inr p)) : KeepsHints sc p.2 := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {i4 : U32} {p : Option (Option U32) × scope_backend.Storage}
+    (h : binPlan kind a b nm info binder sc payload pa pb i4 = ok (.inr p)) : KeepsHints sc p.2 := by
   unfold binPlan at h
   unwind h <;> cases Result.ok_injective h
   all_goals first | exact KeepsHints.refl _ | exact binMask_hints ‹_›
 
 theorem binCommit_hints {sc : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {t : scope_backend.PackedNode × scope_backend.PackedNode × U32}
+    {a b nm payload : U32} {info : U8} {t : scope_backend.PackedNode × scope_backend.PackedNode × U32}
     {r : Option (Option U32) × scope_backend.Storage}
-    (h : binCommit sc kind binder a b t = ok r) : KeepsHints sc r.2 := by
+    (h : binCommit kind a b nm info binder sc payload t = ok r) : KeepsHints sc r.2 := by
   unfold binCommit at h
   unwind h <;> cases Result.ok_injective h
   all_goals hints_close
 
 theorem push_binary_inline_hints {sc s' : scope_backend.Storage}
-    {kind : scope_backend.PackedKind} {binder : Bool} {a b : U32} {o : Option (Option U32)}
-    (h : scope_backend.Storage.push_binary_inline sc kind binder a b = ok (o, s')) : KeepsHints sc s' := by
+    {kind : scope_backend.PackedKind} {a b nm : U32} {info : U8} {o : Option (Option U32)}
+    (h : scope_backend.Storage.push_binary_inline sc kind a b nm info = ok (o, s')) : KeepsHints sc s' := by
   rw [push_binary_inline_split] at h
-  peel h as ⟨pa, hpa⟩
-  peel h as ⟨pb, hpb⟩
-  simp only [bind_ok, wide_bit_eq] at h
-  obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with t | p
-  · exact binCommit_hints h
-  · cases Result.ok_injective h
-    exact binPlan_hints hst
+  unwind h
+  all_goals first
+    | exact binCommit_hints h
+    | cases Result.ok_injective h
+  all_goals first | exact KeepsHints.refl _ | exact binPlan_hints ‹_›
 
 theorem tryBound_hints {sc : scope_backend.Storage} {i : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryBound sc i = ok (.inr p)) : KeepsHints sc p.2 := by
+    (h : tryBound sc i = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryBound at h
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
 
 theorem tryConst_hints {sc : scope_backend.Storage} {leaf : Bool} {n : U32}
     {us : expr_ast.universe_args.UniverseArgs} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryConst sc leaf n us = ok (.inr p)) : KeepsHints sc p.2 := by
+    (h : tryConst sc leaf n us = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryConst at h
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
@@ -2557,15 +2621,15 @@ theorem tryLetPlan_hints {sc : scope_backend.Storage} {pt pv pb : scope_backend.
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
 
-theorem tryLetCommit_hints {sc : scope_backend.Storage} {t v b : U32}
+theorem tryLetCommit_hints {sc : scope_backend.Storage} {t v b nm : U32} {nd : Bool}
     {q : scope_backend.PackedNode × scope_backend.PackedNode × scope_backend.PackedNode × U32}
-    {p : Option (Option U32) × scope_backend.Storage} (h : tryLetCommit sc t v b q = ok (.inr p)) : KeepsHints sc p.2 := by
+    {p : Option (Option U32) × scope_backend.Storage} (h : tryLetCommit sc t v b nm nd q = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryLetCommit at h
   unwind h <;> cases Result.ok_injective h
   all_goals hints_close
 
-theorem tryLet_hints {sc : scope_backend.Storage} {t v b : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryLet sc t v b = ok (.inr p)) : KeepsHints sc p.2 := by
+theorem tryLet_hints {sc : scope_backend.Storage} {t v b nm : U32} {nd : Bool} {p : Option (Option U32) × scope_backend.Storage}
+    (h : tryLet sc t v b nm nd = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryLet at h
   unwind h
   all_goals first
@@ -2573,32 +2637,32 @@ theorem tryLet_hints {sc : scope_backend.Storage} {t v b : U32} {p : Option (Opt
     | (cases Result.ok_injective h; exact tryLetPlan_hints ‹_›)
 
 theorem tryProj_hints {sc : scope_backend.Storage} {n i s : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryProj sc n i s = ok (.inr p)) : KeepsHints sc p.2 := by
+    (h : tryProj sc n i s = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryProj at h
   unwind h <;> cases Result.ok_injective h
   all_goals hints_close
 
 theorem tryNat_hints {sc : scope_backend.Storage} {v : alloc.sync.Arc num_bigint.biguint.BigUint}
-    {p : Option (Option U32) × scope_backend.Storage} (h : tryNat sc v = ok (.inr p)) : KeepsHints sc p.2 := by
+    {p : Option (Option U32) × scope_backend.Storage} (h : tryNat sc v = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryNat at h
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
 
 theorem tryStr_hints {sc : scope_backend.Storage} {v : alloc.sync.Arc String}
-    {p : Option (Option U32) × scope_backend.Storage} (h : tryStr sc v = ok (.inr p)) : KeepsHints sc p.2 := by
+    {p : Option (Option U32) × scope_backend.Storage} (h : tryStr sc v = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryStr at h
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
 
 theorem tryByteArray_hints {sc : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)}
-    {p : Option (Option U32) × scope_backend.Storage} (h : tryByteArray sc v = ok (.inr p)) : KeepsHints sc p.2 := by
+    {p : Option (Option U32) × scope_backend.Storage} (h : tryByteArray sc v = ok (.inr (.inl p))) : KeepsHints sc p.2 := by
   unfold tryByteArray at h
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
 
 theorem tryCommit_hints {sc : scope_backend.Storage} {pn : scope_backend.PackedNode}
     {r : Option (Option U32) × scope_backend.Storage}
-    (h : tryCommit sc pn = ok r) : KeepsHints sc r.2 := by
+    (h : tryCommit sc pn = ok (.inr r)) : KeepsHints sc r.2 := by
   unfold tryCommit at h
   unwind h <;> cases Result.ok_injective h
   all_goals exact KeepsHints.refl _
@@ -2608,47 +2672,56 @@ theorem try_push_inline_hints {sc s' : scope_backend.Storage}
     (h : scope_backend.Storage.try_push_inline sc node leaf = ok (o, s')) : KeepsHints sc s' := by
   rw [try_push_inline_split] at h
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with pn | p
-  · exact tryCommit_hints h
-  · cases Result.ok_injective h
+  rcases st with pn | (p | ⟨nd, a, b, nm, info⟩)
+  · obtain ⟨step, hstep, h⟩ := bind_eq_ok h
+    cases step with
+    | inl t =>
+      unfold tryCommit at hstep
+      unwind hstep <;> cases Result.ok_injective hstep
+    | inr out =>
+      cases Result.ok_injective h
+      exact tryCommit_hints hstep
+  · simp only [bind_ok] at h
+    cases Result.ok_injective h
     cases node with
-    | Bound i => exact tryBound_hints hst
+    | Bound _ => exact tryBound_hints hst
     | Free _ =>
       cases Result.ok_injective hst
       exact KeepsHints.refl _
-    | «Sort» l =>
-      unfold trySort at hst
-      unwind hst
-      cases Result.ok_injective hst
-    | Const n us => exact tryConst_hints hst
-    | App x y | Lam x y | Pi x y =>
+    | «Sort» _ => exact (trySort_inr hst).elim
+    | Const _ _ => exact tryConst_hints hst
+    | App x y =>
       obtain ⟨⟨o0, s1⟩, hb, hst⟩ := bind_eq_ok hst
-      cases Sum.inr.inj (Result.ok_injective hst)
+      cases Result.ok_injective hst
       exact push_binary_inline_hints hb
-    | Let t v b => exact tryLet_hints hst
-    | Proj n i s => exact tryProj_hints hst
-    | Nat v => exact tryNat_hints hst
-    | Str v => exact tryStr_hints hst
-    | ByteArray v => exact tryByteArray_hints hst
+    | Lam _ _ _ _ | Pi _ _ _ _ => cases Result.ok_injective hst
+    | Let _ _ _ _ _ => exact tryLet_hints hst
+    | Proj _ _ _ => exact tryProj_hints hst
+    | Nat _ => exact tryNat_hints hst
+    | Str _ => exact tryStr_hints hst
+    | ByteArray _ => exact tryByteArray_hints hst
+  · unwind h
+    all_goals exact push_binary_inline_hints h
 
 theorem packPush_hints {sc s' : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32}
+    {info : U8} {letName : Option U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {ps : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
-    {o : Option U32} (h : packPush sc mt index kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (o, s')) :
+    {o : Option U32} (h : packPush sc mt (some index) index info letName kind a b pe pl pn ps pbArr rng (.inl (u, pw, i1)) = ok (o, s')) :
     KeepsHints sc s' := by
   unfold packPush at h
   dsimp only at h
-  obtain ⟨a1, -, h⟩ := bind_eq_ok h
+  obtain ⟨⟨a1, _⟩, -, h⟩ := bind_eq_ok h
   obtain ⟨a2, -, h⟩ := bind_eq_ok h
   obtain ⟨a3, -, h⟩ := bind_eq_ok h
   obtain ⟨a4, -, h⟩ := bind_eq_ok h
   obtain ⟨_, -, h⟩ := bind_eq_ok h
   obtain ⟨a5, -, h⟩ := bind_eq_ok h
   obtain ⟨flags, -, h⟩ := bind_eq_ok h
-  obtain ⟨a6, -, h⟩ := bind_eq_ok h
   simp only [lift, bind_ok] at h
+  obtain ⟨a6, -, h⟩ := bind_eq_ok h
   split at h
   · obtain ⟨self1, hrec, h⟩ := bind_eq_ok h
     obtain ⟨-, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -2667,8 +2740,12 @@ theorem pack_and_push_hints {sc s' : scope_backend.Storage} {node : expr_ast.Nod
   · cases (Prod.mk.inj (Result.ok_injective h)).2
     exact KeepsHints.refl _
   dsimp only at h
+  obtain ⟨info, -, h⟩ := bind_eq_ok h
+  split at h
+  · cases (Prod.mk.inj (Result.ok_injective h)).2
+    exact KeepsHints.refl _
   obtain ⟨st, hst, h⟩ := bind_eq_ok h
-  rcases st with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
+  rcases st with ⟨letName, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
   · dsimp only at h
     obtain ⟨rngv, -, h⟩ := bind_eq_ok h
     obtain ⟨s1, hs1, h⟩ := bind_eq_ok h

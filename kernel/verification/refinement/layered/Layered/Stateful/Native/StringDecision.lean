@@ -20,7 +20,7 @@ theorem stringDecisionP {start out : native.Verifier} {G : Ghost} {Δ : Layered.
     (st : VState G Δ start) (world : VWorld start drop g K L P (some B))
     (closure : ClosureInFootprint start drop g K c)
     (logic : native.Verifier.logic start c = .ok (some l))
-    (le : c.get (toStr "Nat.le") = .ok (some n))
+    (le : c.get (toStr "Nat.LE") = .ok (some n))
     (dec : c.get (toStr "Nat.decLe") = .ok (some d))
     (ble : c.get (toStr "Nat.ble") = .ok (some op))
     (arith : StringArithmetic L P B c)

@@ -8,7 +8,7 @@ public import LeapRefinement.Terms.Unpack
 # The packed term store
 
 `scope_backend::Storage` keeps a term in eight arenas: the packed cells, and the side arenas for
-`Let`/`Proj` payloads, pooled universe arguments, wide masks, natural, string and byte-array literals, and
+binder and projection payloads, pooled universe arguments, wide masks, natural, string and byte-array literals, and
 free bounds. `termCell` (`LeapRefinement.Decode`) reads the node at a handle. This file states
 the store's length, in-memory well-formedness and cell-wise extension:
 - `termLen`, `TermStoreWF` (in memory, with the bounds `Storage` keeps), `termCell_none_of_ge`,
@@ -27,8 +27,8 @@ namespace Leap.Refinement.Terms
 def termLen (sc : scope_backend.Storage) : Nat := arenaLen sc.packed
 
 /-- Each of the eight term arenas is in memory, and the arenas keep the bounds `Storage` enforces
-when it writes: a handle fits in `u32`, the `Let`/`Proj` payloads and literals grow only with a
-packed cell, and pooled universe arguments and wide masks stay below `WIDE_BIT`. -/
+when it writes. Both the packed and extra record counts fit in `u32`. Each literal pool is bounded by the packed
+count. Pooled universe arguments and wide masks stay below `WIDE_BIT`. -/
 structure TermStoreWF (sc : scope_backend.Storage) : Prop where
   packed : ArenaWF sc.packed
   extra : ArenaWF sc.extra
@@ -39,7 +39,7 @@ structure TermStoreWF (sc : scope_backend.Storage) : Prop where
   byte_arrays : ArenaWF sc.byte_arrays
   free_bounds : ArenaWF sc.free_bounds
   packedBound : arenaLen sc.packed ≤ U32.max
-  extraLe : arenaLen sc.extra ≤ arenaLen sc.packed
+  extraLe : arenaLen sc.extra ≤ U32.max
   natsLe : arenaLen sc.nats ≤ arenaLen sc.packed
   strsLe : arenaLen sc.strs ≤ arenaLen sc.packed
   byteArraysLe : arenaLen sc.byte_arrays ≤ arenaLen sc.packed
@@ -131,6 +131,8 @@ theorem TermArenasExtend.cells {s t : scope_backend.Storage} (h : TermArenasExte
     | exact hrest
     | (obtain ⟨ls, hls, hr⟩ := hrest; exact ⟨ls, constLevels_mono h.level_args hls, hr⟩)
     | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.extra _ _ hy, hr⟩)
+    | (obtain ⟨x, hx, v, hv, b, hb, y, hy, hr⟩ := hrest
+       exact ⟨x, h.extra _ _ hx, v, hv, b, hb, y, h.extra _ _ hy, hr⟩)
     | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.nats _ _ hy, hr⟩)
     | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.strs _ _ hy, hr⟩)
     | (obtain ⟨y, hy, hr⟩ := hrest; exact ⟨y, h.byte_arrays _ _ hy, hr⟩)

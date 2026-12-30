@@ -300,6 +300,7 @@ theorem step.Engine_eval_memo_keyed {W : World} {o : Option InputId} (x : In Eng
       (fun q hq => of_post.reduction_Engine_scoped_eval (fun x w mid h => (hcc reduction.Engine.scoped_eval.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_eval_memo_keyed_closure_Insts_CoreOpsFunctionFnOnceTupleMut4EngineResultVFail_call_once (fun x w mid h => (hcc Engine.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_eval_memo_keyed_closure_1_Insts_CoreOpsFunctionFnOnceTupleMut4EngineResultVFail_call_once (fun x w mid h => (hcc Engine.eval_memo_keyed.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.index x q w mid h).2 hq))
+      (by intros; exact KnotSrc.view_extra_src (by assumption) (by assumption) (by assumption) (by assumption))
       q
       hleg
   change Post.Engine_eval_memo_keyed W x w
@@ -597,6 +598,8 @@ theorem step.Engine_infer_compound {W : World} {o : Option InputId} (x : In Engi
       (by intros; exact KnotSrc.view_extra_src (by assumption) (by assumption) (by assumption) (by assumption))
       (fun q hq => of_post.Engine_infer (fun x w mid h => (hcc Engine.infer.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_eval (fun x w mid h => (hcc Engine.eval.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_check_let_value (fun x w mid h => (hcc Engine.check_let_value.index x q w mid h).2 hq))
+      (fun q hq => of_post.Engine_check_have_body (fun x w mid h => (hcc Engine.check_have_body.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_conv_types (fun x w mid h => (hcc Engine.conv_types.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_source_sort_level (fun x w mid h => (hcc Engine.source_sort_level.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_projection_type (fun x w mid h => (hcc Engine.projection_type.index x q w mid h).2 hq))
@@ -879,6 +882,7 @@ theorem step.Engine_infer_compound_loop1_loop2 {W : World} {o : Option InputId} 
       (fun q hq => of_post.Engine_lam_domain (fun x w mid h => (hcc Engine.lam_domain.index x q w mid h).2 hq))
       (fun q hq => of_post.Engine_infer_compound_loop1_loop2 (fun x w mid h => (hcc Engine.infer_compound_loop1_loop2.index x q w mid h).2 hq))
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.view_packed_src (by assumption) (by assumption) (by assumption) hb)
+      (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.view_extra_src (by assumption) (by assumption) (by assumption) hb)
       (by intros; rename_i hb; obtain ⟨_, hb⟩ := of_bodyAt hb; exact KnotSrc.view_mask_src (by assumption) (by assumption) (by assumption) hb)
       q
       hleg

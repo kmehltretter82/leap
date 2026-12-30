@@ -494,7 +494,7 @@ theorem readsBack_trans {L : LogicalWorld} {k n : Nat} {Γ : Metalean.Ctx L.ζ L
 theorem readsBack_lam {L : LogicalWorld} {k n : Nat} {Γ : Metalean.Ctx L.ζ L.ps.length 0 n}
     {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n} {φ : U32 → Option (Var k)} {sub : Subst L.ζ L.ps.length k n}
     (hΓ : L.E[Γ] ⊢ ok) (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsub : SubstEquiv L.E Γ sub Ξ.letSubst)
-    {r rd rb : U32} (hc : L.nodes r.val = some (.Lam rd rb))
+    {r rd rb : U32} {nm info} (hc : L.nodes r.val = some (.Lam rd rb nm info))
     {D Drep : Expr L.ζ L.ps.length n} {B : Expr L.ζ L.ps.length (n + 1)} {u : Level L.ps.length}
     {Dr' : Expr L.ζ L.ps.length k} (hDD : L.E[Γ] ⊢ D ≡ Drep : .sort u)
     (hdd : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ rd Dr')
@@ -514,7 +514,7 @@ theorem readsBack_lam {L : LogicalWorld} {k n : Nat} {Γ : Metalean.Ctx L.ζ L.p
 theorem readsBack_pi {L : LogicalWorld} {k n : Nat} {Γ : Metalean.Ctx L.ζ L.ps.length 0 n}
     {Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length k n} {φ : U32 → Option (Var k)} {sub : Subst L.ζ L.ps.length k n}
     (hΓ : L.E[Γ] ⊢ ok) (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsub : SubstEquiv L.E Γ sub Ξ.letSubst)
-    {r rd rb : U32} (hc : L.nodes r.val = some (.Pi rd rb))
+    {r rd rb : U32} {nm info} (hc : L.nodes r.val = some (.Pi rd rb nm info))
     {D Drep : Expr L.ζ L.ps.length n} {B : Expr L.ζ L.ps.length (n + 1)} {u : Level L.ps.length}
     {Dr' : Expr L.ζ L.ps.length k} (hDD : L.E[Γ] ⊢ D ≡ Drep : .sort u)
     (hdd : ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ rd Dr')
@@ -556,13 +556,13 @@ theorem TermLevelsIn.app_inv {f a : U32} (hc : W.node e = some (.App f a)) (h : 
   | app hc' hf ha => rw [hc] at hc'; cases hc'; exact ⟨hf, ha⟩
   | _ => simp_all
 
-theorem TermLevelsIn.lam_inv {t b : U32} (hc : W.node e = some (.Lam t b)) (h : TermLevelsIn W ps e) :
+theorem TermLevelsIn.lam_inv {t b : U32} {nm info} (hc : W.node e = some (.Lam t b nm info)) (h : TermLevelsIn W ps e) :
     TermLevelsIn W ps t ∧ TermLevelsIn W ps b := by
   cases h with
   | lam hc' ht hb => rw [hc] at hc'; cases hc'; exact ⟨ht, hb⟩
   | _ => simp_all
 
-theorem TermLevelsIn.pi_inv {t b : U32} (hc : W.node e = some (.Pi t b)) (h : TermLevelsIn W ps e) :
+theorem TermLevelsIn.pi_inv {t b : U32} {nm info} (hc : W.node e = some (.Pi t b nm info)) (h : TermLevelsIn W ps e) :
     TermLevelsIn W ps t ∧ TermLevelsIn W ps b := by
   cases h with
   | pi hc' ht hb => rw [hc] at hc'; cases hc'; exact ⟨ht, hb⟩

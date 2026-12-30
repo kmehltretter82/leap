@@ -327,9 +327,9 @@ private theorem readAt_children {p : U32} {x : expr_ast.Node} (h : ReadAt E K B 
     (hc : nodes p.val = some x) :
     match x with
     | .App f a => ReadAt E K B nodes levels ps hnd f ∧ ReadAt E K B nodes levels ps hnd a
-    | .Lam d b => ReadAt E K B nodes levels ps hnd d ∧ ReadAt E K B nodes levels ps hnd b
-    | .Pi d b => ReadAt E K B nodes levels ps hnd d ∧ ReadAt E K B nodes levels ps hnd b
-    | .Let a v b => ReadAt E K B nodes levels ps hnd a ∧ ReadAt E K B nodes levels ps hnd v ∧
+    | .Lam d b _ _ => ReadAt E K B nodes levels ps hnd d ∧ ReadAt E K B nodes levels ps hnd b
+    | .Pi d b _ _ => ReadAt E K B nodes levels ps hnd d ∧ ReadAt E K B nodes levels ps hnd b
+    | .Let a v b _ _ => ReadAt E K B nodes levels ps hnd a ∧ ReadAt E K B nodes levels ps hnd v ∧
         ReadAt E K B nodes levels ps hnd b
     | .Proj _ _ s => ReadAt E K B nodes levels ps hnd s
     | _ => True := by
@@ -379,37 +379,37 @@ private theorem readAt_below {t : U32} (ht : ReadAt E K B nodes levels ps hnd t)
   | lamD _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
     cases Y <;> simp only [Layered.Session.nodeV, reduceCtorEq] at hv
-    obtain ⟨rfl, rfl⟩ := Leap.SessionTheory.NodeView.lam.inj hv
+    obtain ⟨rfl, rfl, _, _⟩ := Leap.SessionTheory.NodeView.lam.inj hv
     exact (readAt_children ih hY).1
   | lamB _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
     cases Y <;> simp only [Layered.Session.nodeV, reduceCtorEq] at hv
-    obtain ⟨rfl, rfl⟩ := Leap.SessionTheory.NodeView.lam.inj hv
+    obtain ⟨rfl, rfl, _, _⟩ := Leap.SessionTheory.NodeView.lam.inj hv
     exact (readAt_children ih hY).2
   | piD _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
     cases Y <;> simp only [Layered.Session.nodeV, reduceCtorEq] at hv
-    obtain ⟨rfl, rfl⟩ := Leap.SessionTheory.NodeView.pi.inj hv
+    obtain ⟨rfl, rfl, _, _⟩ := Leap.SessionTheory.NodeView.pi.inj hv
     exact (readAt_children ih hY).1
   | piB _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
     cases Y <;> simp only [Layered.Session.nodeV, reduceCtorEq] at hv
-    obtain ⟨rfl, rfl⟩ := Leap.SessionTheory.NodeView.pi.inj hv
+    obtain ⟨rfl, rfl, _, _⟩ := Leap.SessionTheory.NodeView.pi.inj hv
     exact (readAt_children ih hY).2
   | letT _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
     cases Y <;> simp only [Layered.Session.nodeV, reduceCtorEq] at hv
-    obtain ⟨rfl, rfl, rfl⟩ := Leap.SessionTheory.NodeView.letE.inj hv
+    obtain ⟨rfl, rfl, rfl, _, _⟩ := Leap.SessionTheory.NodeView.letE.inj hv
     exact (readAt_children ih hY).1
   | letV _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
     cases Y <;> simp only [Layered.Session.nodeV, reduceCtorEq] at hv
-    obtain ⟨rfl, rfl, rfl⟩ := Leap.SessionTheory.NodeView.letE.inj hv
+    obtain ⟨rfl, rfl, rfl, _, _⟩ := Leap.SessionTheory.NodeView.letE.inj hv
     exact (readAt_children ih hY).2.1
   | letB _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
     cases Y <;> simp only [Layered.Session.nodeV, reduceCtorEq] at hv
-    obtain ⟨rfl, rfl, rfl⟩ := Leap.SessionTheory.NodeView.letE.inj hv
+    obtain ⟨rfl, rfl, rfl, _, _⟩ := Leap.SessionTheory.NodeView.letE.inj hv
     exact (readAt_children ih hY).2.2
   | projS _ hc ih =>
     obtain ⟨Y, hY, hv⟩ := nodesV_some hc
@@ -876,6 +876,12 @@ theorem derives_mono_known {W : Layered.Nbe.World} {knW : nbe.Known}
   | lamFull h1 _ _ _ h5 h6 _ h8 h9 ih1 ih2 ih3 ih4 =>
     exact .lamFull h1 ih1 ih2 ih3 h5 h6 ih4 (agree_mono_known h8) h9
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 => exact .inferPi h1 ih1 ih2 ih3 h5 h6 ih4 ih5
+  | tailEnd _ ih => exact .tailEnd ih
+  | haveFull h _ _ checked io => exact .haveFull h checked io
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    exact .tailHave h i1 i2 i3 i4 i5 i6 hs ht i7
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    exact .tailLet h i1 i2 i3 i4 i5 i6 i7 i8
   | letIO h1 _ _ ih1 ih2 => exact .letIO h1 ih1 ih2
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     exact .letFull h1 ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8
@@ -1608,16 +1614,16 @@ inductive VClosedProj (L : LogicalWorld) (nodes : Nat → Option expr_ast.Node) 
       nodes e.val = some (.App f a) →
       VClosedProj L nodes f fE → VClosedProj L nodes a aE →
       VClosedProj L nodes e (.app fE aE)
-  | lam {k : Nat} {e d b : U32} {dE : Expr L.ζ 0 k} {bE : Expr L.ζ 0 (k + 1)} :
-      nodes e.val = some (.Lam d b) →
+  | lam {k : Nat} {e d b nm : U32} {info : U8} {dE : Expr L.ζ 0 k} {bE : Expr L.ζ 0 (k + 1)} :
+      nodes e.val = some (.Lam d b nm info) →
       VClosedProj L nodes d dE → VClosedProj L nodes b bE →
       VClosedProj L nodes e (.lam dE bE)
-  | pi {k : Nat} {e d b : U32} {dE : Expr L.ζ 0 k} {bE : Expr L.ζ 0 (k + 1)} :
-      nodes e.val = some (.Pi d b) →
+  | pi {k : Nat} {e d b nm : U32} {info : U8} {dE : Expr L.ζ 0 k} {bE : Expr L.ζ 0 (k + 1)} :
+      nodes e.val = some (.Pi d b nm info) →
       VClosedProj L nodes d dE → VClosedProj L nodes b bE →
       VClosedProj L nodes e (.forallE dE bE)
-  | letE {k : Nat} {e t v b : U32} {tE vE : Expr L.ζ 0 k} {bE : Expr L.ζ 0 (k + 1)} :
-      nodes e.val = some (.Let t v b) →
+  | letE {k : Nat} {e t v b nm : U32} {nd : Bool} {tE vE : Expr L.ζ 0 k} {bE : Expr L.ζ 0 (k + 1)} :
+      nodes e.val = some (.Let t v b nm nd) →
       VClosedProj L nodes t tE → VClosedProj L nodes v vE → VClosedProj L nodes b bE →
       VClosedProj L nodes e (.letE tE vE bE)
 
@@ -2037,15 +2043,15 @@ start_proof exprDenotes_rename_vclosedProj
     intro hpsL; subst hpsL
     intro n₂ m₂ Ξ₂ φ₂ ρ d r _ hcp hr _ _ _ _ _
     revert hc Ξ₂ hcp hr
-  case' letE n₁ _ _ φ₁ _ _ _ _ _ _ _ hc _ _ _ ih1 ih2 ih3 =>
+  case' letE n₁ _ _ φ₁ _ _ _ _ _ _ _ _ _ hc _ _ _ ih1 ih2 ih3 =>
     intro hpsL; subst hpsL
     intro n₂ m₂ Ξ₂ φ₂ ρ d r hpt hcp hr hmb hd₁ hd₂ hρb hφ
     revert hc Ξ₂ hcp hr hpt hmb hρb hφ
-  case' pi n₁ _ _ φ₁ _ _ _ _ _ hc _ _ ih1 ih2 =>
+  case' pi n₁ _ _ φ₁ _ _ _ _ _ _ _ hc _ _ ih1 ih2 =>
     intro hpsL; subst hpsL
     intro n₂ m₂ Ξ₂ φ₂ ρ d r hpt hcp hr hmb hd₁ hd₂ hρb hφ
     revert hc Ξ₂ hcp hr hpt hmb hρb hφ
-  case' lam n₁ _ _ φ₁ _ _ _ _ _ hc _ _ ih1 ih2 =>
+  case' lam n₁ _ _ φ₁ _ _ _ _ _ _ _ hc _ _ ih1 ih2 =>
     intro hpsL; subst hpsL
     intro n₂ m₂ Ξ₂ φ₂ ρ d r hpt hcp hr hmb hd₁ hd₂ hρb hφ
     revert hc Ξ₂ hcp hr hpt hmb hρb hφ
@@ -2334,19 +2340,19 @@ private theorem rawDenotes_inv_app {nodes e rf ra} (h : RawTermDenotes nodes e (
   cases h with | app hc hf ha => cases hq; exact ⟨_, _, hc, hf, ha⟩ | _ => cases hq
 
 private theorem rawDenotes_inv_lam {nodes e rd rb} (h : RawTermDenotes nodes e (.lam rd rb)) :
-    ∃ d b, nodes e.val = some (.Lam d b) ∧ RawTermDenotes nodes d rd ∧ RawTermDenotes nodes b rb := by
+    ∃ d b nm info, nodes e.val = some (.Lam d b nm info) ∧ RawTermDenotes nodes d rd ∧ RawTermDenotes nodes b rb := by
   generalize hq : RawTerm.lam rd rb = r at h
-  cases h with | lam hc hd hb => cases hq; exact ⟨_, _, hc, hd, hb⟩ | _ => cases hq
+  cases h with | lam hc hd hb => cases hq; exact ⟨_, _, _, _, hc, hd, hb⟩ | _ => cases hq
 
 private theorem rawDenotes_inv_pi {nodes e rd rb} (h : RawTermDenotes nodes e (.pi rd rb)) :
-    ∃ d b, nodes e.val = some (.Pi d b) ∧ RawTermDenotes nodes d rd ∧ RawTermDenotes nodes b rb := by
+    ∃ d b nm info, nodes e.val = some (.Pi d b nm info) ∧ RawTermDenotes nodes d rd ∧ RawTermDenotes nodes b rb := by
   generalize hq : RawTerm.pi rd rb = r at h
-  cases h with | pi hc hd hb => cases hq; exact ⟨_, _, hc, hd, hb⟩ | _ => cases hq
+  cases h with | pi hc hd hb => cases hq; exact ⟨_, _, _, _, hc, hd, hb⟩ | _ => cases hq
 
-private theorem rawDenotes_inv_letE {nodes e rt rv rb} (h : RawTermDenotes nodes e (.letE rt rv rb)) :
-    ∃ t v b, nodes e.val = some (.Let t v b) ∧ RawTermDenotes nodes t rt ∧ RawTermDenotes nodes v rv ∧ RawTermDenotes nodes b rb := by
-  generalize hq : RawTerm.letE rt rv rb = r at h
-  cases h with | letE hc ht hv hb => cases hq; exact ⟨_, _, _, hc, ht, hv, hb⟩ | _ => cases hq
+private theorem rawDenotes_inv_letE {nodes e rt rv rb nd} (h : RawTermDenotes nodes e (.letE rt rv rb nd)) :
+    ∃ t v b nm, nodes e.val = some (.Let t v b nm nd) ∧ RawTermDenotes nodes t rt ∧ RawTermDenotes nodes v rv ∧ RawTermDenotes nodes b rb := by
+  generalize hq : RawTerm.letE rt rv rb nd = r at h
+  cases h with | letE hc ht hv hb => cases hq; exact ⟨_, _, _, _, hc, ht, hv, hb⟩ | _ => cases hq
 
 private theorem rawDenotes_inv_proj {nodes e n idx rs} (h : RawTermDenotes nodes e (.proj n idx rs)) :
     ∃ s, nodes e.val = some (.Proj n idx s) ∧ RawTermDenotes nodes s rs := by
@@ -2430,7 +2436,7 @@ private theorem exprDenotes_of_raw_eq_den {ζ : Sigs} {E : Env ζ} {K : HeadRule
     cases hr with
     | lam hc1 rt rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, hc2, rt', rb'⟩ := rawDenotes_inv_lam hr'
+      obtain ⟨_, _, _, _, hc2, rt', rb'⟩ := rawDenotes_inv_lam hr'
       exact .lam hc2 (ih1 rt rt') (ih2 rb rb')
     | _ => simp [hc] at *
   | pi hc _ _ ih1 ih2 =>
@@ -2438,7 +2444,7 @@ private theorem exprDenotes_of_raw_eq_den {ζ : Sigs} {E : Env ζ} {K : HeadRule
     cases hr with
     | pi hc1 rt rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, hc2, rt', rb'⟩ := rawDenotes_inv_pi hr'
+      obtain ⟨_, _, _, _, hc2, rt', rb'⟩ := rawDenotes_inv_pi hr'
       exact .pi hc2 (ih1 rt rt') (ih2 rb rb')
     | _ => simp [hc] at *
   | letE hc _ _ _ ih1 ih2 ih3 =>
@@ -2446,7 +2452,7 @@ private theorem exprDenotes_of_raw_eq_den {ζ : Sigs} {E : Env ζ} {K : HeadRule
     cases hr with
     | letE hc1 rt rv rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, _, hc2, rt', rv', rb'⟩ := rawDenotes_inv_letE hr'
+      obtain ⟨_, _, _, _, hc2, rt', rv', rb'⟩ := rawDenotes_inv_letE hr'
       exact .letE hc2 (ih1 rt rt') (ih2 rv rv') (ih3 rb rb')
     | _ => simp [hc] at *
   | proj hc hres hco hkind hctor hl htele _ hinst hty hproj ih =>
@@ -2517,7 +2523,7 @@ private theorem exprProjTeleOK_of_raw_eq {ζ : Sigs} {E : Env ζ}
     cases hr with
     | lam hc1 rt rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, hc2, rt', rb'⟩ := rawDenotes_inv_lam hr'
+      obtain ⟨_, _, _, _, hc2, rt', rb'⟩ := rawDenotes_inv_lam hr'
       exact .lam hc2 (ih1 rt rt') (ih2 rb rb')
     | _ => simp [hc] at *
   | pi hc _ _ ih1 ih2 =>
@@ -2525,7 +2531,7 @@ private theorem exprProjTeleOK_of_raw_eq {ζ : Sigs} {E : Env ζ}
     cases hr with
     | pi hc1 rt rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, hc2, rt', rb'⟩ := rawDenotes_inv_pi hr'
+      obtain ⟨_, _, _, _, hc2, rt', rb'⟩ := rawDenotes_inv_pi hr'
       exact .pi hc2 (ih1 rt rt') (ih2 rb rb')
     | _ => simp [hc] at *
   | letE hc _ _ _ ih1 ih2 ih3 =>
@@ -2533,7 +2539,7 @@ private theorem exprProjTeleOK_of_raw_eq {ζ : Sigs} {E : Env ζ}
     cases hr with
     | letE hc1 rt rv rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, _, hc2, rt', rv', rb'⟩ := rawDenotes_inv_letE hr'
+      obtain ⟨_, _, _, _, hc2, rt', rv', rb'⟩ := rawDenotes_inv_letE hr'
       exact .letE hc2 (ih1 rt rt') (ih2 rv rv') (ih3 rb rb')
     | _ => simp [hc] at *
   | proj hc h1 h2 h3 h4 h5 h6 _ h7 ih =>
@@ -2624,7 +2630,7 @@ private theorem vClosedProj_close {L : LogicalWorld} {nodes : Nat → Option exp
     cases hr with
     | lam hc1 rd rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, hc2, rd', rb'⟩ := rawDenotes_inv_lam hr'
+      obtain ⟨_, _, _, _, hc2, rd', rb'⟩ := rawDenotes_inv_lam hr'
       exact .lam hc2 (ih1 p d rd rd') (ih2 p (d + 1) rb rb')
     | _ => simp [hc] at *
   | pi hc _ _ ih1 ih2 =>
@@ -2632,7 +2638,7 @@ private theorem vClosedProj_close {L : LogicalWorld} {nodes : Nat → Option exp
     cases hr with
     | pi hc1 rd rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, hc2, rd', rb'⟩ := rawDenotes_inv_pi hr'
+      obtain ⟨_, _, _, _, hc2, rd', rb'⟩ := rawDenotes_inv_pi hr'
       exact .pi hc2 (ih1 p d rd rd') (ih2 p (d + 1) rb rb')
     | _ => simp [hc] at *
   | letE hc _ _ _ ih1 ih2 ih3 =>
@@ -2640,7 +2646,7 @@ private theorem vClosedProj_close {L : LogicalWorld} {nodes : Nat → Option exp
     cases hr with
     | letE hc1 rt rv rb =>
       rw [hc] at hc1; cases hc1
-      obtain ⟨_, _, _, hc2, rt', rv', rb'⟩ := rawDenotes_inv_letE hr'
+      obtain ⟨_, _, _, _, hc2, rt', rv', rb'⟩ := rawDenotes_inv_letE hr'
       exact .letE hc2 (ih1 p d rt rt') (ih2 p d rv rv') (ih3 p (d + 1) rb rb')
     | _ => simp [hc] at *
 
@@ -2686,21 +2692,21 @@ private theorem cTermNames_of_close {nodes : Nat → Option expr_ast.Node} {r : 
     | _ => simp [hc'] at *
   | lam hc _ _ ih1 ih2 =>
     intro e' c p d hr' hct
-    obtain ⟨_, _, hc', hd, hb⟩ := rawDenotes_inv_lam hr'
+    obtain ⟨_, _, _, _, hc', hd, hb⟩ := rawDenotes_inv_lam hr'
     cases hct with
     | lamDom hc'' h => rw [hc'] at hc''; cases hc''; exact .lamDom hc (ih1 p d hd h)
     | lamBody hc'' h => rw [hc'] at hc''; cases hc''; exact .lamBody hc (ih2 p (d + 1) hb h)
     | _ => simp [hc'] at *
   | pi hc _ _ ih1 ih2 =>
     intro e' c p d hr' hct
-    obtain ⟨_, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
+    obtain ⟨_, _, _, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
     cases hct with
     | piDom hc'' h => rw [hc'] at hc''; cases hc''; exact .piDom hc (ih1 p d hd h)
     | piBody hc'' h => rw [hc'] at hc''; cases hc''; exact .piBody hc (ih2 p (d + 1) hb h)
     | _ => simp [hc'] at *
   | letE hc _ _ _ ih1 ih2 ih3 =>
     intro e' c p d hr' hct
-    obtain ⟨_, _, _, hc', ht, hv, hb⟩ := rawDenotes_inv_letE hr'
+    obtain ⟨_, _, _, _, hc', ht, hv, hb⟩ := rawDenotes_inv_letE hr'
     cases hct with
     | letTy hc'' h => rw [hc'] at hc''; cases hc''; exact .letTy hc (ih1 p d ht h)
     | letVal hc'' h => rw [hc'] at hc''; cases hc''; exact .letVal hc (ih2 p d hv h)
@@ -2760,21 +2766,21 @@ private theorem cTermHasLiteral_of_close {kind : Layered.Check.LiteralFamily} {n
     | _ => simp [hc'] at *
   | lam hc _ _ ih1 ih2 =>
     intro e' p d hr' hs
-    obtain ⟨_, _, hc', hd, hb⟩ := rawDenotes_inv_lam hr'
+    obtain ⟨_, _, _, _, hc', hd, hb⟩ := rawDenotes_inv_lam hr'
     cases hs with
     | lamDom hc'' h => rw [hc'] at hc''; cases hc''; exact .lamDom hc (ih1 p d hd h)
     | lamBody hc'' h => rw [hc'] at hc''; cases hc''; exact .lamBody hc (ih2 p (d + 1) hb h)
     | _ => simp [hc'] at *
   | pi hc _ _ ih1 ih2 =>
     intro e' p d hr' hs
-    obtain ⟨_, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
+    obtain ⟨_, _, _, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
     cases hs with
     | piDom hc'' h => rw [hc'] at hc''; cases hc''; exact .piDom hc (ih1 p d hd h)
     | piBody hc'' h => rw [hc'] at hc''; cases hc''; exact .piBody hc (ih2 p (d + 1) hb h)
     | _ => simp [hc'] at *
   | letE hc _ _ _ ih1 ih2 ih3 =>
     intro e' p d hr' hs
-    obtain ⟨_, _, _, hc', ht, hv, hb⟩ := rawDenotes_inv_letE hr'
+    obtain ⟨_, _, _, _, hc', ht, hv, hb⟩ := rawDenotes_inv_letE hr'
     cases hs with
     | letTy hc'' h => rw [hc'] at hc''; cases hc''; exact .letTy hc (ih1 p d ht h)
     | letVal hc'' h => rw [hc'] at hc''; cases hc''; exact .letVal hc (ih2 p d hv h)
@@ -2869,16 +2875,16 @@ private theorem terms_node_cell_app {t t' : term.Terms} {f a i : U32}
   cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl⟩; exact hcell)
 
 private theorem terms_node_cell_pi {t t' : term.Terms} {d b i : U32}
-    (hwf : TermStoreWF t.scope) (h : term.Terms.node t (.Pi d b) = Result.ok (i, t')) :
-    termCell t'.scope i.val = some (.Pi d b) := by
+    (hwf : TermStoreWF t.scope) (h : term.Terms.node t (.Pi d b 0#u32 0#u8) = Result.ok (i, t')) :
+    termCell t'.scope i.val = some (.Pi d b 0#u32 0#u8) := by
   obtain ⟨-, -, -, ⟨old, hcell, hs⟩, -⟩ := Layered.Terms.terms_node_spec hwf h
-  cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl⟩; exact hcell)
+  cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl, rfl, rfl⟩; exact hcell)
 
 private theorem terms_node_cell_lam {t t' : term.Terms} {d b i : U32}
-    (hwf : TermStoreWF t.scope) (h : term.Terms.node t (.Lam d b) = Result.ok (i, t')) :
-    termCell t'.scope i.val = some (.Lam d b) := by
+    (hwf : TermStoreWF t.scope) (h : term.Terms.node t (.Lam d b 0#u32 0#u8) = Result.ok (i, t')) :
+    termCell t'.scope i.val = some (.Lam d b 0#u32 0#u8) := by
   obtain ⟨-, -, -, ⟨old, hcell, hs⟩, -⟩ := Layered.Terms.terms_node_spec hwf h
-  cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl⟩; exact hcell)
+  cases old <;> first | exact False.elim hs | (rcases hs with ⟨rfl, rfl, rfl, rfl⟩; exact hcell)
 
 private theorem v_const_built {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -2948,6 +2954,41 @@ theorem v_c1 {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   have h1 : L.srcLevels v.one.val = some (.Succ 0#u32) := by rw [hW.srcLevels]; exact hst.levelOne
   exact v_const_built hst hps hfoot hkept (univDenotes_replicate_one h0 h1 k.val) hhead hw built
 
+/-- The same free cell can be abstracted last in two different telescopes,
+provided its placeholder is fresh for each prefix. -/
+theorem VRead.freeLast {w : native.Verifier}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld}
+    {ps : List U32} {Γ : Metalean.Ctx L.ζ 0 0 ps.length} {D : Expr L.ζ 0 ps.length} {p i : U32}
+    (hps : ps.Nodup ∧ ∀ q ∈ ps, q.val < w.next.val)
+    (hfresh : p ∉ ps) (hlt : p.val < w.next.val)
+    (hcell : termCell w.en.t.scope i.val = some (.Free p)) :
+    VRead L w S_drop g K₀ (ps ++ [p]) (by simpa [List.length_append] using Γ.snoc D) i
+      (by simpa [List.length_append] using (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))) := by
+  have hnd' : (ps ++ [p]).Nodup := by
+    simp only [List.nodup_append, hps.1, List.nodup_singleton, true_and, List.mem_singleton]
+    exact fun a ha b hb => hb ▸ fun h => hfresh (h ▸ ha)
+  have hbound' : ∀ q ∈ ps ++ [p], q.val < w.next.val := by
+    intro q hq
+    simp only [List.mem_append, List.mem_singleton] at hq
+    rcases hq with hq | rfl
+    · exact hps.2 q hq
+    · exact hlt
+  have hvar : ∀ {n : Nat} (hn : ps.length + 1 = n),
+      HEq (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))
+        (Expr.var (⟨ps.length, by omega⟩ : Var n) : Expr L.ζ 0 n) := by
+    intro n hn; subst hn; rfl
+  have hvarEq : (by simpa [List.length_append] using
+      (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))) =
+      (Expr.var (⟨ps.length, by simp⟩ : Var (ps ++ [p]).length) : Expr L.ζ 0 (ps ++ [p]).length) :=
+    eq_of_heq ((cast_heq _ _).trans (hvar (by simp)))
+  refine ⟨hnd', hbound', fun _ => .free hcell, ?_, ?_, ?_, ?_, ?_⟩
+  · intro c hct; cases hct <;> simp [hcell] at *
+  · intro kind hs; cases hs <;> simp [hcell] at *
+  · rw [hvarEq]; exact .free hcell (placeholderMap_append_last hfresh)
+  · rw [hvarEq]; exact .free hcell
+  · rw [hvarEq]; exact .free hcell
+
 theorem v_hole {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld}
@@ -2971,29 +3012,8 @@ theorem v_hole {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   have hext := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by omega)
   have hst' := hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u
   have hcell : termCell w.en.t.scope i.val = some (.Free v.next) := rawDenotes_inv_free built.reads
-  have hnd' : (ps ++ [v.next]).Nodup := by
-    simp only [List.nodup_append, hps.1, List.nodup_singleton, true_and, List.mem_singleton]
-    exact fun a ha b hb => hb ▸ fun h => hfresh (h ▸ ha)
-  have hbound' : ∀ q ∈ ps ++ [v.next], q.val < w.next.val := by
-    intro q hq
-    simp only [List.mem_append, List.mem_singleton] at hq
-    rcases hq with hq | rfl
-    · exact Nat.lt_of_lt_of_le (hps.2 q hq) hext.nextLe
-    · exact hlt
-  have hvar : ∀ {n : Nat} (hn : ps.length + 1 = n),
-      HEq (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))
-        (Expr.var (⟨ps.length, by omega⟩ : Var n) : Expr L.ζ 0 n) := by
-    intro n hn; subst hn; rfl
-  have hvarEq : (by simpa [List.length_append] using
-      (Expr.var (Fin.last ps.length) : Expr L.ζ 0 (ps.length + 1))) =
-      (Expr.var (⟨ps.length, by simp⟩ : Var (ps ++ [v.next]).length) : Expr L.ζ 0 (ps ++ [v.next]).length) :=
-    eq_of_heq ((cast_heq _ _).trans (hvar (by simp)))
-  refine ⟨hst', hext, rfl, hfresh, hnextVal, hlt, hnd', hbound', fun _ => .free hcell, ?_, ?_, ?_, ?_, ?_⟩
-  · intro c hct; cases hct <;> simp [hcell] at *
-  · intro kind hs; cases hs <;> simp [hcell] at *
-  · rw [hvarEq]; exact .free hcell (placeholderMap_append_last hfresh)
-  · rw [hvarEq]; exact .free hcell
-  · rw [hvarEq]; exact .free hcell
+  exact ⟨hst', hext, rfl, hfresh, hnextVal, hlt,
+    VRead.freeLast ⟨hps.1, fun q hq => Nat.lt_of_lt_of_le (hps.2 q hq) hext.nextLe⟩ hfresh hlt hcell⟩
 
 theorem v_lit {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -3223,8 +3243,8 @@ theorem v_arrow {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   have hnextEq : w.next = v.next := by rw [hw]
   have hext := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hnextEq])
   have hst' := hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u
-  have hcell : termCell w.en.t.scope i.val = some (.Pi dom body) := by
-    unfold native.Verifier.arrow at hcall
+  have hcell : termCell w.en.t.scope i.val = some (.Pi dom body 0#u32 0#u8) := by
+    simp only [native.Verifier.arrow, expr_ast.Node.pi, bind_ok] at hcall
     obtain ⟨⟨i', t'⟩, hnode, hok⟩ := bind_eq_ok hcall
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
     exact terms_node_cell_pi hst.storeOK.terms.store hnode
@@ -3271,8 +3291,8 @@ theorem v_konst {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
   have hnextEq : w.next = v.next := by rw [hw]
   have hext := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hnextEq])
   have hst' := hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u
-  have hcell : termCell w.en.t.scope i.val = some (.Lam dom body) := by
-    unfold native.Verifier.konst at hcall
+  have hcell : termCell w.en.t.scope i.val = some (.Lam dom body 0#u32 0#u8) := by
+    simp only [native.Verifier.konst, expr_ast.Node.lam, bind_ok] at hcall
     obtain ⟨⟨i', t'⟩, hnode, hok⟩ := bind_eq_ok hcall
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
     exact terms_node_cell_lam hst.storeOK.terms.store hnode
@@ -3395,7 +3415,7 @@ theorem v_pi {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layere
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VReading use L w S_drop g K₀ ps Γ i (.forallE dE bE) := by
   obtain ⟨rd, hrd⟩ := exprDenotes_raw hd.2.2.2.2.2.1
   obtain ⟨rb, hrb⟩ := exprDenotes_raw hb.2.2.2.2.2.1
-  unfold native.Verifier.pi at hcall
+  simp only [native.Verifier.pi, expr_ast.Node.pi, bind_ok] at hcall
   obtain ⟨⟨body1, t1⟩, hab, hcall⟩ := bind_eq_ok hcall
   obtain ⟨⟨i', t2⟩, hnode, hok⟩ := bind_eq_ok hcall
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
@@ -3408,7 +3428,7 @@ theorem v_pi {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layere
   have hu : t2.u = v.en.t.u := built2.u.trans hu1
   have hext : VExt v { v with en := { v.en with t := t2 } } := vext_of_built rfl ext hu (Nat.le_refl _)
   have hst' := hst.of_privExt (w := { v with en := { v.en with t := t2 } }) rfl ext hu
-  have hcell : termCell t2.scope i'.val = some (.Pi dom body1) :=
+  have hcell : termCell t2.scope i'.val = some (.Pi dom body1 0#u32 0#u8) :=
     terms_node_cell_pi e1.1.terms.store hnode
   obtain ⟨hnd, hlt, havD, hctD, hstrD, hdenD, hptD, hcpD⟩ := hd.mono hext
   obtain ⟨hav1, hct1, hstr1, hden1, hpt1, hcp1⟩ :=
@@ -3440,7 +3460,7 @@ theorem v_lam {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layer
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VReading use L w S_drop g K₀ ps Γ i (.lam dE bE) := by
   obtain ⟨rd, hrd⟩ := exprDenotes_raw hd.2.2.2.2.2.1
   obtain ⟨rb, hrb⟩ := exprDenotes_raw hb.2.2.2.2.2.1
-  unfold native.Verifier.lam at hcall
+  simp only [native.Verifier.lam, expr_ast.Node.lam, bind_ok] at hcall
   obtain ⟨⟨body1, t1⟩, hab, hcall⟩ := bind_eq_ok hcall
   obtain ⟨⟨i', t2⟩, hnode, hok⟩ := bind_eq_ok hcall
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
@@ -3453,7 +3473,7 @@ theorem v_lam {use : ReadingUse} {v w : native.Verifier} {G : Ghost} {Δ : Layer
   have hu : t2.u = v.en.t.u := built2.u.trans hu1
   have hext : VExt v { v with en := { v.en with t := t2 } } := vext_of_built rfl ext hu (Nat.le_refl _)
   have hst' := hst.of_privExt (w := { v with en := { v.en with t := t2 } }) rfl ext hu
-  have hcell : termCell t2.scope i'.val = some (.Lam dom body1) :=
+  have hcell : termCell t2.scope i'.val = some (.Lam dom body1 0#u32 0#u8) :=
     terms_node_cell_lam e1.1.terms.store hnode
   obtain ⟨hnd, hlt, havD, hctD, hstrD, hdenD, hptD, hcpD⟩ := hd.mono hext
   obtain ⟨hav1, hct1, hstr1, hden1, hpt1, hcp1⟩ :=
@@ -3583,7 +3603,9 @@ theorem verifier_arrow_srcP {v w : native.Verifier} {dom body i : U32}
       (Twin.Body.Kernel.native.Verifier.arrow v dom body).entry q = .ok ((i, w), rest)) :
     native.Verifier.arrow v dom body = Result.ok (i, w) := by
   rw [Twin.Body.Kernel.native.Verifier.arrow.eq_body] at call
-  unfold native.Verifier.arrow
+  simp only [native.Verifier.arrow, expr_ast.Node.pi, bind_ok]
+  obtain ⟨_, mk, call⟩ := body_bind_lift_ok call
+  cases Result.ok_injective mk
   obtain ⟨⟨j, t⟩, _, hn, call⟩ := body_bind_ok call
   have hnEq := Leap.Host.Transfer.term.Terms.node_src store.terms.store levels.mem
     legal hn
@@ -3599,7 +3621,9 @@ theorem verifier_konst_srcP {v w : native.Verifier} {dom body i : U32}
       (Twin.Body.Kernel.native.Verifier.konst v dom body).entry q = .ok ((i, w), rest)) :
     native.Verifier.konst v dom body = Result.ok (i, w) := by
   rw [Twin.Body.Kernel.native.Verifier.konst.eq_body] at call
-  unfold native.Verifier.konst
+  simp only [native.Verifier.konst, expr_ast.Node.lam, bind_ok]
+  obtain ⟨_, mk, call⟩ := body_bind_lift_ok call
+  cases Result.ok_injective mk
   obtain ⟨⟨j, t⟩, _, hn, call⟩ := body_bind_ok call
   have hnEq := Leap.Host.Transfer.term.Terms.node_src store.terms.store levels.mem
     legal hn
@@ -3657,6 +3681,18 @@ theorem v_c1P {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
       (Twin.Body.Kernel.native.Verifier.c1 v n k).entry q = .ok ((i, w), rest)) :
     VState G Δ w ∧ VExt v w ∧ w.next = v.next ∧ VRead L w S_drop g K₀ ps Γ i (Model.Native.w h) :=
   v_c1 hst hW hps hfoot hkept hhead (verifier_c1_srcP hst.storeOK hst.levelsWF legal hcall)
+
+theorem verifier_hole_cellP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {p i : U32}
+    {o : Option Leap.Statement.InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.hole v).eval
+      (Twin.Body.Kernel.native.Verifier.hole v).entry q = .ok (((p, i), w), rest)) :
+    termCell w.en.t.scope i.val = some (.Free p) := by
+  obtain ⟨rfl, _, built⟩ := Layered.Check.verifier_hole_term hst.privBase
+    (verifier_hole_srcP hst.storeOK hst.levelsWF legal hcall)
+  exact rawDenotes_inv_free built.reads
 
 theorem v_holeP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
@@ -3915,9 +3951,10 @@ theorem v_bool_arrow2P {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx
     obtain ⟨fin, _⟩ := body_lift_ok hcall
     obtain ⟨hii, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
     cases hii
-    obtain ⟨hst1, hx1, hn1, hrb⟩ := v_cP hst hps hM.footBool hM.keptBool hM.bool legal hc
+    obtain ⟨hst1, hx1, hn1, hrb⟩ := v_cP (Γ := Γ) hst hps hM.footBool hM.keptBool hM.bool legal hc
+    dsimp only at ha1 ha2
     obtain ⟨hst2, hx2, hn2, hrbb⟩ := v_arrowP hst1 hrb hrb legal1 ha1
-    obtain ⟨hst3, hx3, hn3, hres⟩ := v_arrowP hst2 (hrb.mono hx2) hrbb legal2 ha2
+    obtain ⟨hst3, hx3, hn3, hres⟩ := v_arrowP (Γ := Γ) (v := v2) (w := v3) (dom := bh) (body := bb) (i := i) hst2 (hrb.mono hx2) hrbb legal2 ha2
     exact ⟨B, hB, hst3, (hx1.trans hx2).trans hx3, hn3.trans (hn2.trans hn1), hres⟩
 
 theorem v_piP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
@@ -4456,12 +4493,12 @@ inductive SchemaConstArity (nodes : U32 → Option expr_ast.Node) (c : U32) (k :
       SchemaConstArity nodes c k e
   | fn {e f a} : nodes e = some (.App f a) → SchemaConstArity nodes c k f → SchemaConstArity nodes c k e
   | arg {e f a} : nodes e = some (.App f a) → SchemaConstArity nodes c k a → SchemaConstArity nodes c k e
-  | body {e a b} : nodes e = some (.Lam a b) → SchemaConstArity nodes c k b → SchemaConstArity nodes c k e
-  | piDom {e a b} : nodes e = some (.Pi a b) → SchemaConstArity nodes c k a → SchemaConstArity nodes c k e
-  | piBody {e a b} : nodes e = some (.Pi a b) → SchemaConstArity nodes c k b → SchemaConstArity nodes c k e
+  | body {e a b nm info} : nodes e = some (.Lam a b nm info) → SchemaConstArity nodes c k b → SchemaConstArity nodes c k e
+  | piDom {e a b nm info} : nodes e = some (.Pi a b nm info) → SchemaConstArity nodes c k a → SchemaConstArity nodes c k e
+  | piBody {e a b nm info} : nodes e = some (.Pi a b nm info) → SchemaConstArity nodes c k b → SchemaConstArity nodes c k e
 
-private theorem schemaConstArity_lam_body {node c k f a b}
-    (lam : node f = some (.Lam a b)) (used : SchemaConstArity node c k f) :
+private theorem schemaConstArity_lam_body {node c k f a b nm info}
+    (lam : node f = some (.Lam a b nm info)) (used : SchemaConstArity node c k f) :
     SchemaConstArity node c k b := by
   cases used <;> simp_all
 
@@ -4549,7 +4586,7 @@ private theorem schema_const_safe {W Δ form c k} (derivation : Derives W Δ for
       | piDom hc h => rw [hnode] at hc; cases hc; exact ihD hu h
       | piBody hc h => rw [hnode] at hc; cases hc; exact ihB hu h
       | _ => simp only [hnode, Option.some.injEq, reduceCtorEq] at *
-  case letFull hnode _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+  case haveFull hnode _ _ _ _ | letFull hnode _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
     exact fun _ h => False.elim (schemaConstArity_node hnode h)
   case inferBound hnode _ _ _ =>
     cases ‹Grade› with
@@ -4632,13 +4669,13 @@ private theorem schemaConstArity_of_close {nodes : Nat → Option expr_ast.Node}
     | _ => simp [hc] at *
   | lam hc _ _ ih1 ih2 =>
     intro e' p d hr' hsc
-    obtain ⟨_, _, hc', _, hb⟩ := rawDenotes_inv_lam hr'
+    obtain ⟨_, _, _, _, hc', _, hb⟩ := rawDenotes_inv_lam hr'
     cases hsc with
     | body hc1 h => rw [hc] at hc1; cases hc1; exact .body hc' (ih2 p (d + 1) hb h)
     | _ => simp [hc] at *
   | pi hc _ _ ih1 ih2 =>
     intro e' p d hr' hsc
-    obtain ⟨_, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
+    obtain ⟨_, _, _, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
     cases hsc with
     | piDom hc1 h => rw [hc] at hc1; cases hc1; exact .piDom hc' (ih1 p d hd h)
     | piBody hc1 h => rw [hc] at hc1; cases hc1; exact .piBody hc' (ih2 p (d + 1) hb h)
@@ -4671,13 +4708,13 @@ private theorem schemaConstArity_of_raw_eq {nodes : Nat → Option expr_ast.Node
     | _ => simp [hc] at *
   | lam hc _ _ ih1 ih2 =>
     intro e' hr' hsc
-    obtain ⟨_, _, hc', _, hb⟩ := rawDenotes_inv_lam hr'
+    obtain ⟨_, _, _, _, hc', _, hb⟩ := rawDenotes_inv_lam hr'
     cases hsc with
     | body hc1 h => rw [hc] at hc1; cases hc1; exact .body hc' (ih2 hb h)
     | _ => simp [hc] at *
   | pi hc _ _ ih1 ih2 =>
     intro e' hr' hsc
-    obtain ⟨_, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
+    obtain ⟨_, _, _, _, hc', hd, hb⟩ := rawDenotes_inv_pi hr'
     cases hsc with
     | piDom hc1 h => rw [hc] at hc1; cases hc1; exact .piDom hc' (ih1 hd h)
     | piBody hc1 h => rw [hc] at hc1; cases hc1; exact .piBody hc' (ih2 hb h)
@@ -4738,17 +4775,17 @@ private theorem schemaConstArity_holds_loop_all (ctx : Slice (U32 × U32)) {c k}
         SchemaConstArity (fun x => termCell v3.en.t.scope x.val) c k r1 ∨
         ∃ pr ∈ ctx.val.take i1.val, SchemaConstArity (fun x => termCell v3.en.t.scope x.val) c k pr.2 := by
       rcases hsc with hPi | hL | hR | ⟨pr, hpr, hPrSc⟩
-      · obtain ⟨_, _, hcell, _, hcl⟩ := rawDenotes_inv_pi b1.reads
+      · obtain ⟨_, _, _, _, hcell, _, hcl⟩ := rawDenotes_inv_pi b1.reads
         have hPi1 : SchemaConstArity (fun x => termCell v1.en.t.scope x.val) c k pi1 :=
           .piBody hcell (schemaConstArity_of_close (hrpi.mono b1.growth.nodesExt.cells) p 0 hcl
             (schemaConstArity_mono (fun j x h => b1.growth.nodesExt.cells j.val x h) hPi))
         exact .inl (schemaConstArity_mono (fun j x h => (b2.growth.trans b3.growth).nodesExt.cells j.val x h) hPi1)
-      · obtain ⟨_, _, hcell, _, hcl⟩ := rawDenotes_inv_lam b2.reads
+      · obtain ⟨_, _, _, _, hcell, _, hcl⟩ := rawDenotes_inv_lam b2.reads
         have hL1 : SchemaConstArity (fun x => termCell v2.en.t.scope x.val) c k l1 :=
           .body hcell (schemaConstArity_of_close (hrl.mono x12.nodesExt.cells) p 0 hcl
             (schemaConstArity_mono (fun j x h => x12.nodesExt.cells j.val x h) hL))
         exact .inr (.inl (schemaConstArity_mono (fun j x h => b3.growth.nodesExt.cells j.val x h) hL1))
-      · obtain ⟨_, _, hcell, _, hcl⟩ := rawDenotes_inv_lam b3.reads
+      · obtain ⟨_, _, _, _, hcell, _, hcl⟩ := rawDenotes_inv_lam b3.reads
         have hR1 : SchemaConstArity (fun x => termCell v3.en.t.scope x.val) c k r1 :=
           .body hcell (schemaConstArity_of_close (hrr.mono x123.nodesExt.cells) p 0 hcl
             (schemaConstArity_mono (fun j x h => x123.nodesExt.cells j.val x h) hR))
@@ -4761,7 +4798,7 @@ private theorem schemaConstArity_holds_loop_all (ctx : Slice (U32 × U32)) {c k}
         rw [htake, List.mem_append, List.mem_singleton] at hpr
         rcases hpr with hpre | rfl
         · exact .inr (.inr (.inr ⟨pr, hpre, schemaConstArity_mono (fun j x h => x123.nodesExt.cells j.val x h) hPrSc⟩))
-        · obtain ⟨_, _, hcell, hd1, _⟩ := rawDenotes_inv_pi b1.reads
+        · obtain ⟨_, _, _, _, hcell, hd1, _⟩ := rawDenotes_inv_pi b1.reads
           have hPi1 : SchemaConstArity (fun x => termCell v1.en.t.scope x.val) c k pi1 :=
             .piDom hcell (schemaConstArity_of_raw_eq (hrd.mono b1.growth.nodesExt.cells) hd1
               (schemaConstArity_mono (fun j x h => b1.growth.nodesExt.cells j.val x h) hPrSc))
@@ -4955,8 +4992,8 @@ theorem v_arrow_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} 
   obtain ⟨rb, hrb⟩ := hst.storeOK.terms.decodes body hb
   obtain ⟨hw, built⟩ := Layered.Check.verifier_arrow_term hst.privBase hrd hrb hsrc
   have hx := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw])
-  have hcell : termCell w.en.t.scope i.val = some (.Pi dom body) := by
-    unfold native.Verifier.arrow at hsrc
+  have hcell : termCell w.en.t.scope i.val = some (.Pi dom body 0#u32 0#u8) := by
+    simp only [native.Verifier.arrow, expr_ast.Node.pi, bind_ok] at hsrc
     obtain ⟨⟨i', t'⟩, hnd, hok⟩ := bind_eq_ok hsrc
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
     exact terms_node_cell_pi hst.storeOK.terms.store hnd
@@ -4980,8 +5017,8 @@ theorem v_konst_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} 
   obtain ⟨rb, hrb⟩ := hst.storeOK.terms.decodes body hb
   obtain ⟨hw, built⟩ := Layered.Check.verifier_konst_term hst.privBase hrd hrb hsrc
   have hx := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw])
-  have hcell : termCell w.en.t.scope i.val = some (.Lam dom body) := by
-    unfold native.Verifier.konst at hsrc
+  have hcell : termCell w.en.t.scope i.val = some (.Lam dom body 0#u32 0#u8) := by
+    simp only [native.Verifier.konst, expr_ast.Node.lam, bind_ok] at hsrc
     obtain ⟨⟨i', t'⟩, hnd, hok⟩ := bind_eq_ok hsrc
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hok)
     exact terms_node_cell_lam hst.storeOK.terms.store hnd
@@ -5002,7 +5039,7 @@ theorem v_lam_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {p
   obtain ⟨rb, hrb⟩ := hst.storeOK.terms.decodes body hb
   obtain ⟨hw, built⟩ := Layered.Check.verifier_lam_term hst.privBase hrd hrb hsrc
   have hx := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw])
-  obtain ⟨_, _, hcell, _, hcl⟩ := rawDenotes_inv_lam built.reads
+  obtain ⟨_, _, _, _, hcell, _, hcl⟩ := rawDenotes_inv_lam built.reads
   exact ⟨hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u, hx, by rw [hw], built.bound,
     fun c k hB => .body hcell (schemaConstArity_of_close (hrb.mono hx.cells) p 0 hcl
       (schemaConstArity_mono (fun j x hx' => hx.cells j.val x hx') hB))⟩
@@ -5022,7 +5059,7 @@ theorem v_pi_rawP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx} {p 
   obtain ⟨rb, hrb⟩ := hst.storeOK.terms.decodes body hb
   obtain ⟨hw, built⟩ := Layered.Check.verifier_pi_term hst.privBase hrd hrb hsrc
   have hx := vext_of_built (w := w) (hw := by rw [hw]) built.growth built.u (by rw [hw])
-  obtain ⟨_, _, hcell, hd1, hcl⟩ := rawDenotes_inv_pi built.reads
+  obtain ⟨_, _, _, _, hcell, hd1, hcl⟩ := rawDenotes_inv_pi built.reads
   refine ⟨hst.of_privExt (w := w) (hw := by rw [hw]) built.growth built.u, hx, by rw [hw], built.bound,
     fun c k h => ?_⟩
   rcases h with hD | hB

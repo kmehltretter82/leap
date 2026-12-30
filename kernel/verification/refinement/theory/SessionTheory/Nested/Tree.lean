@@ -51,6 +51,27 @@ def erase : Tree Hd → DExpr Hd
   | .strLit s => .strLit s
   | .byteArrayLit s => .byteArrayLit s
 
+/-- Remove metadata recursively, preserving binder names, binder information and let flags. -/
+def stripMetadata : Tree Hd → Tree Hd
+  | .bound i => .bound i
+  | .sort u => .sort u
+  | .const h us => .const h us
+  | .app f a => .app f.stripMetadata a.stripMetadata
+  | .lam n bi t b => .lam n bi t.stripMetadata b.stripMetadata
+  | .pi n bi t b => .pi n bi t.stripMetadata b.stripMetadata
+  | .letE n nd t v b => .letE n nd t.stripMetadata v.stripMetadata b.stripMetadata
+  | .proj o i s => .proj o i s.stripMetadata
+  | .mdata _ e => e.stripMetadata
+  | .natLit n => .natLit n
+  | .strLit s => .strLit s
+  | .byteArrayLit s => .byteArrayLit s
+
+theorem erase_stripMetadata (e : Tree Hd) : e.stripMetadata.erase = e.erase := by
+  induction e <;> simp only [stripMetadata, erase, *]
+
+theorem stripMetadata_idem (e : Tree Hd) : e.stripMetadata.stripMetadata = e.stripMetadata := by
+  induction e <;> simp only [stripMetadata, *]
+
 def peelPis : Nat → Tree Hd → Option (Tree Hd)
   | 0, e => some e
   | k + 1, .pi _ _ _ b => peelPis k b
@@ -71,7 +92,7 @@ def lift (amount cutoff : Nat) : Tree Hd → Tree Hd
   | .app f a => .app (lift amount cutoff f) (lift amount cutoff a)
   | .lam label info t b => .lam label info (lift amount cutoff t) (lift amount (cutoff + 1) b)
   | .pi label info t b => .pi label info (lift amount cutoff t) (lift amount (cutoff + 1) b)
-  | .letE label info t v b => .letE label info (lift amount cutoff t) (lift amount cutoff v) (lift amount (cutoff + 1) b)
+  | .letE label nd t v b => .letE label nd (lift amount cutoff t) (lift amount cutoff v) (lift amount (cutoff + 1) b)
   | .proj o i s => .proj o i (lift amount cutoff s)
   | .mdata md e => .mdata md (lift amount cutoff e)
   | .natLit n => .natLit n
@@ -98,11 +119,11 @@ def abstractParam (np ctorBinders innerBinders : Nat) : Tree Hd → Option (Tree
     let t' ← abstractParam np ctorBinders innerBinders t
     let b' ← abstractParam np ctorBinders (innerBinders + 1) b
     some (.pi label info t' b')
-  | .letE label info t v b => do
+  | .letE label nd t v b => do
     let t' ← abstractParam np ctorBinders innerBinders t
     let v' ← abstractParam np ctorBinders innerBinders v
     let b' ← abstractParam np ctorBinders (innerBinders + 1) b
-    some (.letE label info t' v' b')
+    some (.letE label nd t' v' b')
   | .proj o i s => do
     let s' ← abstractParam np ctorBinders innerBinders s
     some (.proj o i s')
@@ -127,11 +148,11 @@ def copyLevels (ps : List Lean.Name) (ls : List RawUniv) : Tree Hd → Option (T
     let t' ← copyLevels ps ls t
     let b' ← copyLevels ps ls b
     some (.pi label info t' b')
-  | .letE label info t v b => do
+  | .letE label nd t v b => do
     let t' ← copyLevels ps ls t
     let v' ← copyLevels ps ls v
     let b' ← copyLevels ps ls b
-    some (.letE label info t' v' b')
+    some (.letE label nd t' v' b')
   | .proj o i s => (copyLevels ps ls s).map (.proj o i ·)
   | .mdata md e => (copyLevels ps ls e).map (.mdata md ·)
   | .natLit n => some (.natLit n)
@@ -148,7 +169,7 @@ def instTerms (ds : List (Tree Hd)) (depth : Nat) : Tree Hd → Tree Hd
   | .app f a => .app (instTerms ds depth f) (instTerms ds depth a)
   | .lam label info t b => .lam label info (instTerms ds depth t) (instTerms ds (depth + 1) b)
   | .pi label info t b => .pi label info (instTerms ds depth t) (instTerms ds (depth + 1) b)
-  | .letE label info t v b => .letE label info (instTerms ds depth t) (instTerms ds depth v) (instTerms ds (depth + 1) b)
+  | .letE label nd t v b => .letE label nd (instTerms ds depth t) (instTerms ds depth v) (instTerms ds (depth + 1) b)
   | .proj o i s => .proj o i (instTerms ds depth s)
   | .mdata md e => .mdata md (instTerms ds depth e)
   | .natLit n => .natLit n
@@ -180,6 +201,40 @@ theorem erase_copyLevels (e : Tree Hd) (ps : List Lean.Name) (ls : List RawUniv)
   symm
   induction e <;> simp only [erase, copyLevels, DExpr.copyLevels, Option.map_some, bind, *,
       Option.map_bind, Option.bind_map, Option.map_map, Function.comp_def]
+
+theorem stripMetadata_lift (e : Tree Hd) (amount cutoff : Nat) :
+    (e.lift amount cutoff).stripMetadata = e.stripMetadata.lift amount cutoff := by
+  induction e generalizing cutoff <;> simp only [stripMetadata, lift, *]
+
+theorem stripMetadata_instTerms (e : Tree Hd) (ds : List (Tree Hd)) (depth : Nat) :
+    (e.instTerms ds depth).stripMetadata = e.stripMetadata.instTerms (ds.map stripMetadata) depth := by
+  induction e generalizing depth <;> simp only [stripMetadata, instTerms, *]
+  simp only [List.length_map]
+  split
+  · rfl
+  split <;> simp only [stripMetadata, stripMetadata_lift, List.getElem_map]
+
+theorem stripMetadata_abstractParam (e : Tree Hd) (np cb d : Nat) :
+    (e.abstractParam np cb d).map stripMetadata = e.stripMetadata.abstractParam np cb d := by
+  symm
+  induction e generalizing d <;>
+    simp only [stripMetadata, abstractParam, Option.map_some, bind, *,
+      Option.map_bind, Option.bind_map, Option.map_map, Function.comp_def]
+  split_ifs <;> rfl
+
+theorem stripMetadata_copyLevels (e : Tree Hd) (ps : List Lean.Name) (ls : List RawUniv) :
+    (e.copyLevels ps ls).map stripMetadata = e.stripMetadata.copyLevels ps ls := by
+  symm
+  induction e <;> simp only [stripMetadata, copyLevels, Option.map_some, bind, *,
+      Option.map_bind, Option.bind_map, Option.map_map, Function.comp_def]
+
+/-- Strip metadata from the parameter before abstraction. The index tail stays outside the key. -/
+def keyParam (np cb : Nat) (e : Tree Hd) : Option (Tree Hd) :=
+  e.stripMetadata.abstractParam np cb 0
+
+theorem erase_keyParam (e : Tree Hd) (np cb : Nat) :
+    (e.keyParam np cb).map erase = e.erase.abstractParam np cb 0 := by
+  rw [keyParam, erase_abstractParam, erase_stripMetadata]
 
 end Tree
 end Leap.SessionTheory.Nested

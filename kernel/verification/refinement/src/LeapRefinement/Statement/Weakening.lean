@@ -208,9 +208,9 @@ theorem Reads.coherent_gen {ζ : Sigs} {E : Env ζ} {ρ : Roles E} {ps : List Na
           .sort (uD.imax uB) :=
         Defeq.forallEDF htEq hbEq (Defeq.snocConv htEq hbEq)
       exact Defeq.retype hE hΓ hpiEq hty
-  | @letE _ _ Ξ₁' _ _ _ t₁ v₁ b₁ _ _ _ iht ihv ihb =>
+  | @letE _ _ Ξ₁' _ _ _ _ t₁ v₁ b₁ _ _ _ iht ihv ihb =>
     cases h2 with
-    | @letE _ _ _ _ _ _ t₂ v₂ b₂ ht2 hv2 hb2 =>
+    | @letE _ _ _ _ _ _ _ t₂ v₂ b₂ ht2 hv2 hb2 =>
       obtain ⟨r, ⟨uT, htSort⟩, hvTy, hbInst, hTEq⟩ := Defeq.letE_inv hty hΓ
       have htEq := iht hΓ hctx₁ hctx₂ hsub₁ hsub₂ hsub₁₂ ht2 htSort
       have hvEq := ihv hΓ hctx₁ hctx₂ hsub₁ hsub₂ hsub₁₂ hv2 hvTy

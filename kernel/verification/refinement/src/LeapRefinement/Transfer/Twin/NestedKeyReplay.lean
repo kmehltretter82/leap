@@ -31,12 +31,12 @@ open Leap.Refinement.Terms
 open Leap.Host.Generated (PageRecordKind)
 
 private abbrev NestedKeyInput :=
-  scope_backend.Storage × verified_arena.Arena level_ast.Univ × U32 × U32
+  scope_backend.Storage × verified_arena.Arena level_ast.Univ × U32 × U32 × Bool
 
 private abbrev NestedKeyMember :=
   MBody pureSignature Unit (Function.const Unit NestedKeyInput) (Function.const Unit Bool)
 
-private abbrev NestedKeyDispatch := (U32 × U32 × U32 × U32) ⊕ Bool
+private abbrev NestedKeyDispatch := (U32 × U32 × U32 × U8 × U32 × U32 × U32 × U8) ⊕ Bool
 
 open Lean Meta Elab Term in
 local elab "nested_key_dispatch " inputTerm:term:max apartTerm:term:max
@@ -45,12 +45,14 @@ local elab "nested_key_dispatch " inputTerm:term:max apartTerm:term:max
   let rest := mkProj ``Prod 1 input
   let pair := mkProj ``Prod 1 rest
   let first := mkProj ``Prod 0 pair
-  let second := mkProj ``Prod 1 pair
+  let tail := mkProj ``Prod 1 pair
+  let second := mkProj ``Prod 0 tail
+  let full := mkProj ``Prod 1 tail
   let apart ← elabTermEnsuringType apartTerm (← mkAppM ``Ne #[first, second])
   let left ← elabTermEnsuringType leftTerm (mkConst ``scope_backend.NodeView)
   let right ← elabTermEnsuringType rightTerm (mkConst ``scope_backend.NodeView)
   let eqTerm := mkAppN (mkConst ``Twin.Body.Kernel.nested_key.same_key.eq_body)
-    #[mkProj ``Prod 0 input, mkProj ``Prod 0 rest, first, second]
+    #[mkProj ``Prod 0 input, mkProj ``Prod 0 rest, first, second, full]
   let some (_, _, body) := (← inferType eqTerm).eq? | throwError "expected nested key body equation"
   unless body.isAppOf ``Body.mutual do throwError "expected nested key mutual body"
   let member := (mkApp2 body.getAppArgs[4]! (mkConst ``Unit.unit) input).headBeta
@@ -64,7 +66,7 @@ local elab "nested_key_dispatch " inputTerm:term:max apartTerm:term:max
   return dispatch.getAppArgs[dispatch.getAppNumArgs - 2]!
 
 -- The dispatch runs after both node reads and before the recursive continuation.
-private noncomputable def nestedKeyDispatch (state : NestedKeyInput) (apart : state.2.2.1 ≠ state.2.2.2)
+private noncomputable def nestedKeyDispatch (state : NestedKeyInput) (apart : state.2.2.1 ≠ state.2.2.2.1)
     (lhs rhs : scope_backend.NodeView) : NestedKeyMember NestedKeyDispatch :=
   nested_key_dispatch state apart lhs rhs
 
@@ -78,7 +80,7 @@ private def NestedKeyBacking (input : NestedKeyInput) : Prop :=
   FlatBaseOK PageRecordKind.Univ.record input.2.1.base
 
 private abbrev NestedKeyCase (lhs : scope_backend.NodeView) : Prop :=
-  ∀ {own : Option InputId} (input : NestedKeyInput) (apart : input.2.2.1 ≠ input.2.2.2)
+  ∀ {own : Option InputId} (input : NestedKeyInput) (apart : input.2.2.1 ≠ input.2.2.2.1)
     (rhs : scope_backend.NodeView) (calls : Unit → NestedKeyInput → Core pureSignature Bool),
     (∀ i state, CoreSpec (MemberAgreement (Out := Function.const Unit Bool) own (Function.const Unit NestedKeyBacking) i state)
       (calls i state)) →
@@ -87,7 +89,7 @@ private abbrev NestedKeyCase (lhs : scope_backend.NodeView) : Prop :=
       (nestedKeyDispatch input apart lhs rhs).entry)
 
 private noncomputable def nestedKeyFallback (input : NestedKeyInput) : NestedKeyMember NestedKeyDispatch :=
-  (MBody.ofBody (Twin.Body.Kernel.scope_backend.Storage.nodes_equal input.1 input.2.2.1 input.2.2.2)).bind
+  (MBody.ofBody (Twin.Body.Kernel.scope_backend.Storage.nodes_equal input.1 input.2.2.1 input.2.2.2.1)).bind
     fun equal => MBody.lift (ok (.inr equal))
 
 private theorem nestedKeyFallbackAgreement {own : Option InputId} {input : NestedKeyInput}
@@ -135,16 +137,33 @@ private theorem nestedKeyConst (nameKey : U32) (empty : Bool) : NestedKeyCase (.
     transfer_agreement
   all_goals exact nestedKeyFallbackAgreement packed extra levels nats strs bytes
 
+private theorem nestedKeyCallAgreement {own : Option InputId} {input : NestedKeyInput}
+    {calls : Unit → NestedKeyInput → Core pureSignature Bool}
+    (oracle : ∀ i state, CoreSpec
+      (MemberAgreement (Out := Function.const Unit Bool) own (Function.const Unit NestedKeyBacking) i state)
+      (calls i state)) (backing : NestedKeyBacking input) (lhs rhs : U32) :
+    let call : NestedKeyMember Bool := MBody.call () (input.1, input.2.1, lhs, rhs, input.2.2.2.2)
+    PureReplyAgreement own (call.evalWith calls call.entry) :=
+  PrefixAgreement.mcall (oracle () (input.1, input.2.1, lhs, rhs, input.2.2.2.2)) backing
+
 private theorem nestedKeyApp (fn : U32) (arg : U32) : NestedKeyCase (.App fn arg) := by
   intro own input apart rhs calls oracle backing
   rcases backing with ⟨packed, extra, levels, nats, strs, bytes, univ⟩
   cases rhs
-  case App =>
+  case App rhsFn rhsArg =>
     unfold nestedKeyDispatch
-    transfer_agreement
+    have stores : NestedKeyBacking input := ⟨packed, extra, levels, nats, strs, bytes, univ⟩
+    refine PrefixAgreement.mbind (nestedKeyCallAgreement oracle stores fn rhsFn) ?_
+    intro fnEq
+    iterate 4 intro
+    refine PrefixAgreement.mdite (fun _ => ?_) (fun _ => PrefixAgreement.mlift)
+    refine PrefixAgreement.mbind (nestedKeyCallAgreement oracle stores arg rhsArg) ?_
+    intros
+    exact PrefixAgreement.mlift
   all_goals exact nestedKeyFallbackAgreement packed extra levels nats strs bytes
 
-private theorem nestedKeyLam (domain : U32) (body : U32) : NestedKeyCase (.Lam domain body) := by
+private theorem nestedKeyLam (domain : U32) (body nm : U32) (info : U8) :
+    NestedKeyCase (.Lam domain body nm info) := by
   intro own input apart rhs calls oracle backing
   rcases backing with ⟨packed, extra, levels, nats, strs, bytes, univ⟩
   cases rhs
@@ -153,7 +172,8 @@ private theorem nestedKeyLam (domain : U32) (body : U32) : NestedKeyCase (.Lam d
     transfer_agreement
   all_goals exact nestedKeyFallbackAgreement packed extra levels nats strs bytes
 
-private theorem nestedKeyPi (domain : U32) (body : U32) : NestedKeyCase (.Pi domain body) := by
+private theorem nestedKeyPi (domain : U32) (body nm : U32) (info : U8) :
+    NestedKeyCase (.Pi domain body nm info) := by
   intro own input apart rhs calls oracle backing
   rcases backing with ⟨packed, extra, levels, nats, strs, bytes, univ⟩
   cases rhs
@@ -162,22 +182,20 @@ private theorem nestedKeyPi (domain : U32) (body : U32) : NestedKeyCase (.Pi dom
     transfer_agreement
   all_goals exact nestedKeyFallbackAgreement packed extra levels nats strs bytes
 
-private theorem nestedKeyCallAgreement {own : Option InputId} {input : NestedKeyInput}
-    {calls : Unit → NestedKeyInput → Core pureSignature Bool}
-    (oracle : ∀ i state, CoreSpec
-      (MemberAgreement (Out := Function.const Unit Bool) own (Function.const Unit NestedKeyBacking) i state)
-      (calls i state)) (backing : NestedKeyBacking input) (lhs rhs : U32) :
-    let call : NestedKeyMember Bool := MBody.call () (input.1, input.2.1, lhs, rhs)
-    PureReplyAgreement own (call.evalWith calls call.entry) :=
-  PrefixAgreement.mcall (oracle () (input.1, input.2.1, lhs, rhs)) backing
-
-private theorem nestedKeyLet (type : U32) (value : U32) (body : U32) : NestedKeyCase (.Let type value body) := by
+private theorem nestedKeyLet (type : U32) (value : U32) (body nm : U32) (nd : Bool) :
+    NestedKeyCase (.Let type value body nm nd) := by
   intro own input apart rhs calls oracle backing
   have backingFields := backing
   rcases backingFields with ⟨packed, extra, levels, nats, strs, bytes, univ⟩
   cases rhs
-  case Let rhsType rhsValue rhsBody =>
+  case Let rhsType rhsValue rhsBody _ _ =>
     unfold nestedKeyDispatch
+    refine PrefixAgreement.mbind ?_ ?_
+    · transfer_agreement
+    intro guardResult
+    iterate 4 intro
+    cases guardResult
+    case inr => exact PrefixAgreement.mlift
     refine PrefixAgreement.mbind (nestedKeyCallAgreement oracle backing type rhsType) ?_
     intro typesEqual
     iterate 4 intro
@@ -230,16 +248,16 @@ private theorem nestedKeyCases (lhs : scope_backend.NodeView) : NestedKeyCase lh
   | «Sort» level => exact nestedKeySort level
   | Const nameKey empty => exact nestedKeyConst nameKey empty
   | App fn arg => exact nestedKeyApp fn arg
-  | Lam domain body => exact nestedKeyLam domain body
-  | Pi domain body => exact nestedKeyPi domain body
-  | Let type value body => exact nestedKeyLet type value body
+  | Lam domain body nm info => exact nestedKeyLam domain body nm info
+  | Pi domain body nm info => exact nestedKeyPi domain body nm info
+  | Let type value body nm nd => exact nestedKeyLet type value body nm nd
   | Proj nameKey index target => exact nestedKeyProj nameKey index target
   | Nat => exact nestedKeyNat
   | Str => exact nestedKeyStr
   | ByteArray => exact nestedKeyBytes
 
 theorem nested_key.same_key_src.agreement {storage1 : scope_backend.Storage}
-    {levels : verified_arena.Arena level_ast.Univ} {a b : U32} {own : Option InputId}
+    {levels : verified_arena.Arena level_ast.Univ} {a b : U32} {full : Bool} {own : Option InputId}
     (packed : FlatBaseOK PageRecordKind.PackedNode.record storage1.packed.base)
     (extra : FlatBaseOK PageRecordKind.ArrayU322.record storage1.extra.base)
     (levelArgs : FlatBaseOK PageRecordKind.U32.record storage1.level_args.base)
@@ -247,8 +265,8 @@ theorem nested_key.same_key_src.agreement {storage1 : scope_backend.Storage}
     (strs : FlatBaseOK PageRecordKind.ArcString.record storage1.strs.base)
     (bytes : FlatBaseOK PageRecordKind.ArcVecU8.record storage1.byte_arrays.base)
     (univ : FlatBaseOK PageRecordKind.Univ.record levels.base) :
-    PureReplyAgreement own ((Twin.Body.Kernel.nested_key.same_key storage1 levels a b).eval
-      (Twin.Body.Kernel.nested_key.same_key storage1 levels a b).entry) := by
+    PureReplyAgreement own ((Twin.Body.Kernel.nested_key.same_key storage1 levels a b full).eval
+      (Twin.Body.Kernel.nested_key.same_key storage1 levels a b full).entry) := by
   rw [Twin.Body.Kernel.nested_key.same_key.eq_body]
   refine PrefixAgreement.mutual (Function.const Unit NestedKeyBacking) ?_
     ⟨packed, extra, levelArgs, nats, strs, bytes, univ⟩
@@ -272,15 +290,22 @@ theorem nested_key.same_key_src.agreement {storage1 : scope_backend.Storage}
   cases selected with
   | inr result => exact PrefixAgreement.mlift
   | inl pair =>
-    refine PrefixAgreement.mbind (nestedKeyCallAgreement oracle backing pair.1 pair.2.2.1) ?_
+    obtain ⟨x, y, _, _, u, v, _, _⟩ := pair
+    refine PrefixAgreement.mbind ?_ ?_
+    · transfer_agreement
+    intro guardResult
+    iterate 4 intro
+    cases guardResult
+    case inr => exact PrefixAgreement.mlift
+    refine PrefixAgreement.mbind (nestedKeyCallAgreement oracle backing x u) ?_
     intro firstEqual
     iterate 4 intro
     refine PrefixAgreement.mdite (fun equal => ?_) (fun different => PrefixAgreement.mlift)
-    exact nestedKeyCallAgreement oracle backing pair.2.1 pair.2.2.2
+    exact nestedKeyCallAgreement oracle backing y v
 
 /-- A returning comparison of nested keys agrees with the source comparison. -/
 theorem nested_key.same_key_src {storage1 : scope_backend.Storage}
-    {levels : verified_arena.Arena level_ast.Univ} {a b : U32} {own : Option InputId}
+    {levels : verified_arena.Arena level_ast.Univ} {a b : U32} {full : Bool} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : Bool}
     (packed : FlatBaseOK PageRecordKind.PackedNode.record storage1.packed.base)
     (extra : FlatBaseOK PageRecordKind.ArrayU322.record storage1.extra.base)
@@ -290,10 +315,10 @@ theorem nested_key.same_key_src {storage1 : scope_backend.Storage}
     (bytes : FlatBaseOK PageRecordKind.ArcVecU8.record storage1.byte_arrays.base)
     (univ : FlatBaseOK PageRecordKind.Univ.record levels.base)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Kernel.nested_key.same_key storage1 levels a b).eval
-      (Twin.Body.Kernel.nested_key.same_key storage1 levels a b).entry q = ok (r, rest)) :
-    nested_key.same_key storage1 levels a b = ok r :=
-  PrefixAgreement.source_eq (Twin.Body.Kernel.nested_key.same_key.recovers storage1 levels a b)
+    (run : (Twin.Body.Kernel.nested_key.same_key storage1 levels a b full).eval
+      (Twin.Body.Kernel.nested_key.same_key storage1 levels a b full).entry q = ok (r, rest)) :
+    nested_key.same_key storage1 levels a b full = ok r :=
+  PrefixAgreement.source_eq (Twin.Body.Kernel.nested_key.same_key.recovers storage1 levels a b full)
     (nested_key.same_key_src.agreement packed extra levelArgs nats strs bytes univ) run legal
 
 end Leap.Host.Transfer
@@ -305,6 +330,10 @@ register_transfer_agreement Leap.Host.Transfer.nested_key.same_key_src.agreement
 -- The term wrapper instantiates agreement on its storage and levels.
 derive_transfer_source Leap.Host.Transfer.term.Terms.same_nested_key_src
   from Leap.Host.Twin.Body.Kernel.term.Terms.same_nested_key
+  with "0.0.0.0" "0.0.1.0" "0.0.2.0" "0.0.4.0" "0.0.5.0" "0.0.6.0" "0.1.0.0"
+
+derive_transfer_source Leap.Host.Transfer.term.Terms.same_prefix_src
+  from Leap.Host.Twin.Body.Kernel.term.Terms.same_prefix
   with "0.0.0.0" "0.0.1.0" "0.0.2.0" "0.0.4.0" "0.0.5.0" "0.0.6.0" "0.1.0.0"
 
 -- Agreement checks the inner prefix loop and its recursive calls.

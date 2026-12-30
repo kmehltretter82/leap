@@ -1,5 +1,6 @@
 module
 
+import Model.ProofParts
 public import LeapRefinement.Transfer.Twin.Env
 public import LeapRefinement.Transfer.Twin.ProjectionReplay
 public import LeapRefinement.Transfer.Twin.ScopeBackend
@@ -51,8 +52,10 @@ local macro "nodes_equal_branch" : tactic => `(tactic| (
   exact (MBody.evalWith_lift_ok dispatch).1
 ))
 
+open scoped Model.ProofParts
+
 -- Unfolding the node-view dispatch checks each pair of head constructors.
-theorem verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
+start_proof verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Bool}
     (packed : ArenaWF s.packed) (extra : ArenaWF s.extra)
     (levelArgs : ArenaWF s.level_args) (nats : ArenaWF s.nats) (strs : ArenaWF s.strs)
@@ -93,7 +96,6 @@ theorem verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
   have legalDispatch : AllReplies (LegalReply pureSessionProgram.closures o) midStep :=
     allReplies_suffix ((member_prefix (fun i x q w mid call => (ih i x q w mid call).1)
       _ _ stepRun).choose_spec ▸ legalR)
-  have legalStep := legalR
   cases lhs
   case' neg.App => cases rhs
   case' neg.Lam => cases rhs
@@ -117,7 +119,36 @@ theorem verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
         packed extra levelArgs nats strs bytes (allReplies_suffix (pre ▸ legalDispatch))
     · rw [ite_eq_right first]
       exact (MBody.evalWith_lift_ok ((evalWith_dite_neg first).symm.trans dispatch)).1
-  case Let.Let =>
+
+resume_proof verified_structural.same_src := by
+  have legalStep := legalR
+  split
+  next names =>
+    replace stepRun := (evalWith_dite_pos names).symm.trans stepRun
+    split
+    next indices =>
+      replace stepRun := (evalWith_dite_pos indices).symm.trans stepRun
+      nodes_recursive test
+      have eq := Result.ok_injective (MBody.evalWith_lift_ok stepRun).1
+      subst step
+      rw [bind_ok]
+      exact (MBody.evalWith_lift_ok dispatch).1
+    next indices =>
+      rw [bind_ok]
+      have eq := Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg indices).symm.trans stepRun)).1
+      subst step
+      exact (MBody.evalWith_lift_ok dispatch).1
+  next names =>
+    rw [bind_ok]
+    have eq := Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg names).symm.trans stepRun)).1
+    subst step
+    exact (MBody.evalWith_lift_ok dispatch).1
+
+finish_proof verified_structural.same_src := by
+  have legalStep := legalR
+  split
+  next sameFlag =>
+    replace stepRun := (evalWith_dite_pos sameFlag).symm.trans stepRun
     nodes_recursive testFirst
     by_cases first : testFirst = true
     · rw [ite_eq_left first]
@@ -139,28 +170,15 @@ theorem verified_structural.same_src {s : scope_backend.Storage} {a b : U32}
       have eq := Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg first).symm.trans stepRun)).1
       subst step
       exact (MBody.evalWith_lift_ok dispatch).1
-  case Proj.Proj =>
-    split
-    next names =>
-      replace stepRun := (evalWith_dite_pos names).symm.trans stepRun
-      split
-      next indices =>
-        replace stepRun := (evalWith_dite_pos indices).symm.trans stepRun
-        nodes_recursive test
-        have eq := Result.ok_injective (MBody.evalWith_lift_ok stepRun).1
-        subst step
-        rw [bind_ok]
-        exact (MBody.evalWith_lift_ok dispatch).1
-      next indices =>
-        rw [bind_ok]
-        have eq := Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg indices).symm.trans stepRun)).1
-        subst step
-        exact (MBody.evalWith_lift_ok dispatch).1
-    next names =>
-      rw [bind_ok]
-      have eq := Result.ok_injective (MBody.evalWith_lift_ok ((evalWith_dite_neg names).symm.trans stepRun)).1
-      subst step
-      exact (MBody.evalWith_lift_ok dispatch).1
+  next differentFlag =>
+    replace stepRun := (evalWith_dite_neg differentFlag).symm.trans stepRun
+    obtain ⟨b, middle, cmp, stepRun⟩ := bind_body_ok stepRun
+    have source := scope_backend.Storage.nodes_equal_flat_src
+      packed.base extra.base levelArgs.base nats.base strs.base bytes.base legalR cmp
+    rw [source, bind_ok, bind_ok]
+    have eq := Result.ok_injective (MBody.evalWith_lift_ok stepRun).1
+    subst step
+    exact (MBody.evalWith_lift_ok dispatch).1
 
 theorem term.Terms.same_structure_src {t : term.Terms} {a b : U32}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Bool}

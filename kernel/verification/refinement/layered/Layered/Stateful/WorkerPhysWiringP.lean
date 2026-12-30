@@ -1,7 +1,7 @@
 import Layered.Stateful.EvalPollSimExt
 import Layered.Stateful.WorkerVerdictPhysP
 import LeapRefinement.Host.Twin.Bodies.L023_1
-import LeapRefinement.Host.Twin.Bodies.L023_2
+import LeapRefinement.Host.Twin.Bodies.L025_0
 
 /-!
 # Worker Physical Run Wiring (`WorkerPhysWiringP`)
@@ -446,7 +446,7 @@ private theorem telescopeLoop {rows : U32 → Option env.Decl} {own : Option Inp
   have hv := nbe.Engine.view.phys_kept en.t en view viewEq hp.terms hp.keeps
   have src := Leap.Host.Transfer.nbe.View.impl.packed_src
     (hv.1 ▸ hp.terms.store.terms.store.packed) legal packed
-  have children := packedChildrenIn_of_cell hp.terms.store.terms (view_packed_cell src hv hp.terms)
+  have cell := view_packed_cell src hv hp.terms
   obtain ⟨_, cut⟩ := body_prefix _ _ packed
   have legal := allReplies_suffix (cut ▸ legal)
   obtain ⟨kind, kindEq, run⟩ := bind_lift_ok run
@@ -480,10 +480,14 @@ private theorem telescopeLoop {rows : U32 → Option env.Decl} {own : Option Inp
         exact second.trans (telescopeLevels second.1.2.2.1 second.1.1.1 (allReplies_suffix (cut ▸ legal)) fold)
   · replace run := (evalWith_dite_neg leaf).symm.trans run
     have pi := packedKind_ne_false (notPiEq.trans (congrArg Result.ok (Bool.eq_false_of_not_eq_true leaf)))
-    obtain ⟨⟨dom, body⟩, binary, run⟩ := bind_lift_ok run
-    obtain ⟨hd, hb⟩ := packed_binary_fact en.t binary
-    have bounds := children.2.2.1 pi
-    rw [hd, hb] at bounds
+    obtain ⟨vw, vwEq, run⟩ := bind_lift_ok run
+    obtain ⟨⟨dom, body⟩, _, binder, run⟩ := bind_body_ok run
+    have hvw := nbe.Engine.view.phys_kept en.t en vw vwEq hp.terms hp.keeps
+    have read := binder_read_src (fun ha => Leap.Host.Transfer.nbe.View.impl.extra_src
+      (hvw.1 ▸ hp.terms.store.terms.store.extra) legal ha) binder
+    have bounds := view_binder_bounds hp.terms hvw ⟨_, cell⟩ (.inr pi) read
+    obtain ⟨_, cut⟩ := body_prefix _ _ binder
+    have legal := allReplies_suffix (cut ▸ legal)
     obtain ⟨_, _, run⟩ := bind_lift_ok run
     obtain ⟨depth, _, run⟩ := bind_lift_ok run
     by_cases overflow : depth ≥ en.depth_limit
@@ -718,7 +722,7 @@ private theorem workerCheckDeclType_physP {own : Option InputId} {rows : U32 →
   have hlegA : AllReplies (LegalReply pureClosures own) after :=
     fun x hx => legal x (List.mem_append_right _ hx)
   obtain ⟨hpost1, ht1⟩ := engine_check_telescope_worker_phys_runP (rows := rows) hwf hp hlegU (body_truncate _ teleRun)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at vRun
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at vRun
   exact composeVerdict ⟨hpost1, by rw [ht1]⟩ hlegA vRun
 
 /-! ### Declaration value checking -/
@@ -948,8 +952,17 @@ private theorem valueBindersPost {rows : U32 → Option env.Decl} {own : Option 
       cases Result.ok_injective finish
       trivial
     replace phase := (evalWith_dite_neg nonPi).symm.trans phase
-    obtain ⟨⟨dom, body⟩, binary, phase⟩ := bind_lift_ok phase
-    obtain ⟨⟨expected, _⟩, _, phase⟩ := bind_lift_ok phase
+    obtain ⟨vw₁, view₁, phase⟩ := bind_lift_ok phase
+    obtain ⟨⟨dom, body⟩, _, binder, phase⟩ := bind_body_ok phase
+    have hv₁ := nbe.Engine.view.phys_kept en.t en vw₁ view₁ hp.terms hp.keeps
+    have read := binder_read_src (fun ha => Leap.Host.Transfer.nbe.View.impl.extra_src
+      (hv₁.1 ▸ hp.terms.store.terms.store.extra) legal ha) binder
+    obtain ⟨_, cut⟩ := body_prefix _ _ binder
+    have legal := allReplies_suffix (cut ▸ legal)
+    obtain ⟨_, _, phase⟩ := bind_lift_ok phase
+    obtain ⟨⟨expected, _⟩, _, binder₂, phase⟩ := bind_body_ok phase
+    obtain ⟨_, cut⟩ := body_prefix _ _ binder₂
+    have legal := allReplies_suffix (cut ▸ legal)
     obtain ⟨_, _, phase⟩ := bind_lift_ok phase
     obtain ⟨depth, _, phase⟩ := bind_lift_ok phase
     by_cases overflow : depth ≥ en.depth_limit
@@ -963,8 +976,7 @@ private theorem valueBindersPost {rows : U32 → Option env.Decl} {own : Option 
     obtain ⟨checked, mid, domRun, phase⟩ := MBody.evalWith_bind_ok phase
     obtain ⟨_, domCut⟩ := member_prefix prefixRun _ _ domRun
     have lam := packedKind_ne_false (notLamEq.trans (congrArg Result.ok (Bool.eq_false_of_not_eq_true nonLam)))
-    have domBound := ((packedChildrenIn_of_cell hp.terms.store.terms cell).2.1 lam).1
-    rw [(packed_binary_fact en.t binary).1] at domBound
+    have domBound := (view_binder_bounds hp.terms hv₁ ⟨_, cell⟩ (.inl lam) read).1
     have checkedPost := valueDomainPost (rows := rows) wf hp domBound legal domRun skipEq
     cases checked with
     | inr _ =>
@@ -1096,7 +1108,7 @@ private theorem workerCheckDeclValue_physP {own : Option InputId} {rows : U32 �
   have hlegA : AllReplies (LegalReply pureClosures own) after :=
     fun x hx => legal x (List.mem_append_right _ hx)
   obtain ⟨hpost1, ht1⟩ := engine_check_value_worker_phys_runP (rows := rows) hwf hp hlegU (body_truncate _ valRun)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at vRun
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at vRun
   exact composeVerdict ⟨hpost1, by rw [ht1]⟩ hlegA vRun
 
 theorem workerInferTerm_physP {own : Option InputId} {rows : U32 → Option env.Decl}
@@ -1116,7 +1128,7 @@ theorem workerInferTerm_physP {own : Option InputId} {rows : U32 → Option env.
   have hlegA : AllReplies (LegalReply pureClosures own) after :=
     fun x hx => legal x (List.mem_append_right _ hx)
   obtain ⟨hpost1, ht1⟩ := engine_infer_worker_phys_runP (rows := rows) hwf hp hlegU (body_truncate _ inferRun)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at vRun
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at vRun
   exact composeVerdict ⟨hpost1, by rw [ht1]⟩ hlegA vRun
 
 theorem workerEvalTerm_physP {own : Option InputId} {rows : U32 → Option env.Decl}
@@ -1136,7 +1148,7 @@ theorem workerEvalTerm_physP {own : Option InputId} {rows : U32 → Option env.D
   have hlegA : AllReplies (LegalReply pureClosures own) after :=
     fun x hx => legal x (List.mem_append_right _ hx)
   obtain ⟨hpost1, ht1⟩ := engine_eval_worker_phys_runP (rows := rows) hwf hp hlegU (body_truncate _ evalRun)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at vRun
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at vRun
   exact composeVerdict ⟨hpost1, by rw [ht1]⟩ hlegA vRun
 
 /-- Physical, transfer, worker-names, and error-attachment frame for `nbe.Engine.weak_head`,
@@ -1158,7 +1170,7 @@ theorem workerWeakHead_physP {own : Option InputId} {rows : U32 → Option env.D
   have hlegA : AllReplies (LegalReply pureClosures own) after :=
     fun x hx => legal x (List.mem_append_right _ hx)
   obtain ⟨hpost1, ht1⟩ := engine_whnf_worker_phys_runP (rows := rows) hwf hp hlegU (body_truncate _ whnfRun)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body] at vRun
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at vRun
   exact composeVerdict ⟨hpost1, by rw [ht1]⟩ hlegA vRun
 
 theorem workerTypesAgree_physP {own : Option InputId} {rows : U32 → Option env.Decl}
@@ -1178,8 +1190,22 @@ theorem workerTypesAgree_physP {own : Option InputId} {rows : U32 → Option env
   have hlegA : AllReplies (LegalReply pureClosures own) after :=
     fun x hx => legal x (List.mem_append_right _ hx)
   obtain ⟨hpost1, ht1⟩ := engine_conv_entry_worker_phys_runP (rows := rows) hwf hp hlegU (body_truncate _ convRun)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body] at vRun
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at vRun
   exact composeVerdict ⟨hpost1, by rw [ht1]⟩ hlegA vRun
+
+theorem workerInferQuery_physP {own : Option InputId} {rows : U32 → Option env.Decl}
+    {en en' : nbe.Engine} {e : U32} {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
+    {q rest : Cursor pureSignature}
+    (hwf : EvalTransferWF en) (hp : EnginePhysOK rows en)
+    (legal : AllReplies (LegalReply pureClosures own) q)
+    (run : (Twin.Body.Kernel.nbe.Engine.infer_query en e).eval
+      (Twin.Body.Kernel.nbe.Engine.infer_query en e).entry q = .ok ((r, en'), rest)) :
+    WorkerMethodPost rows en en' r ∧ AllReplies (LegalReply pureClosures own) rest := by
+  rw [Twin.Body.Kernel.nbe.Engine.infer_query.eq_body] at run
+  obtain ⟨⟨_, _⟩, _, written, verdict⟩ := body_bind_ok run
+  obtain ⟨post, _, valid⟩ := workerInferWritten_physP hwf hp legal written
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at verdict
+  exact composeVerdict post valid verdict
 
 theorem workerReadBack_physP {own : Option InputId} {rows : U32 → Option env.Decl}
     {en en' : nbe.Engine} {v : nbe.V}
@@ -1198,7 +1224,7 @@ theorem workerReadBack_physP {own : Option InputId} {rows : U32 → Option env.D
   have hlegA : AllReplies (LegalReply pureClosures own) after :=
     fun x hx => legal x (List.mem_append_right _ hx)
   obtain ⟨hpost1, hstrs1, _⟩ := engine_quote_worker_phys_runP (rows := rows) hwf hp hlegU (body_truncate _ quoteRun)
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body] at vRun
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at vRun
   exact composeVerdict ⟨hpost1, hstrs1⟩ hlegA vRun
 
 /-! ### 3. Pure error-shaping helpers inside `check.check_typed` -/
@@ -1247,7 +1273,7 @@ private theorem workerLevelOfSort_physP {own : Option InputId} {rows : U32 → O
   rw [Twin.Body.Kernel.nbe.Engine.level_of_sort.eq_body] at run
   obtain ⟨⟨raw, middle⟩, afterSort, sortRun, verdictRun⟩ := body_bind_ok run
   obtain ⟨sortFrame, afterLegal⟩ := sortLevelPost (rows := rows) wf phys legal sortRun
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_2.eq_body]
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body]
     at verdictRun
   exact composeVerdict ⟨sortFrame.1, congrArg (·.scope.strs) sortFrame.2⟩ afterLegal verdictRun
 

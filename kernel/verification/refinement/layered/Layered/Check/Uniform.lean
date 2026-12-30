@@ -44,9 +44,9 @@ inductive Uniform (names levels : List U32) (np : Nat) (natOK strOK bytesOK : Pr
       Uniform names levels np natOK strOK bytesOK (d + 1) b → Uniform names levels np natOK strOK bytesOK d (.lam t b)
   | pi {d : Nat} {t b : RawTerm} : Uniform names levels np natOK strOK bytesOK d t →
       Uniform names levels np natOK strOK bytesOK (d + 1) b → Uniform names levels np natOK strOK bytesOK d (.pi t b)
-  | letE {d : Nat} {t v b : RawTerm} : Uniform names levels np natOK strOK bytesOK d t →
+  | letE {d : Nat} {t v b : RawTerm} {nd : Bool} : Uniform names levels np natOK strOK bytesOK d t →
       Uniform names levels np natOK strOK bytesOK d v → Uniform names levels np natOK strOK bytesOK (d + 1) b →
-      Uniform names levels np natOK strOK bytesOK d (.letE t v b)
+      Uniform names levels np natOK strOK bytesOK d (.letE t v b nd)
   | proj {d : Nat} {n i : U32} {s : RawTerm} : n ∉ names → Uniform names levels np natOK strOK bytesOK d s →
       Uniform names levels np natOK strOK bytesOK d (.proj n i s)
   | natLit {d k : Nat} : natOK → Uniform names levels np natOK strOK bytesOK d (.natLit k)
@@ -601,7 +601,7 @@ theorem uniform_sound {t : term.Terms} {ev : env.Environment}
           have := hnh n (UniverseArgs.toList us) (by simp [RawTerm.spine]) hn
           simp [RawTerm.spine] at this
       exact ⟨hp, seenOK_close hnew hr hp⟩
-    | Let a b1 c =>
+    | Let a b1 c _ nd =>
       have hce := hc.trans (congrArg some hView)
       obtain ⟨ra, rb, rc, rfl, hra, hrb, hrc⟩ := raw_inv hce hr
       dsimp only at hs2
@@ -630,7 +630,7 @@ theorem uniform_sound {t : term.Terms} {ev : env.Environment}
       cases Result.ok_injective hs2
       cases Result.ok_injective h
       rw [hd1'] at uc
-      have hp := Uniform.letE ua ub uc
+      have hp := Uniform.letE (nd := nd) ua ub uc
       exact ⟨hp, seenOK_close kc hr hp⟩
     | Proj n2 i2 a =>
       have hce := hc.trans (congrArg some hView)

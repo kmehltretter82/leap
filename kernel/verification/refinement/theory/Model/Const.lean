@@ -32,13 +32,13 @@ structure ConstCheckEv (P : Pred) (sig : Signature) (val : Option Term) (isThm :
 
 /-- Row layout for a single safe constant declaration. -/
 def RowsOfSafeConst (before : List Entry) (sig : Signature) (k : Kind) (rs : List Row) : Prop :=
-  let r : Row := ⟨sig.name, sig.params, sig.type, k, false, false⟩
+  let r : Row := ⟨sig.name, sig.params, sig.type, k, false, false, .leaf⟩
   sig.params.Nodup ∧ FreshName before sig.name ∧ ReservedOK (allRows before) r ∧ rs = ([r])
 
 /-- Row layout for a single flagged declaration. -/
 def RowsOfSingleFlagged (before : List Entry) (sig : Signature) (k : Kind)
     (u p : Bool) (rs : List Row) : Prop :=
-  let r : Row := ⟨sig.name, sig.params, sig.type, k, u, p⟩
+  let r : Row := ⟨sig.name, sig.params, sig.type, k, u, p, .leaf⟩
   (u = true ∨ p = true) ∧
   sig.params.Nodup ∧ FreshName before sig.name ∧ ReservedOK (allRows before) r ∧ rs = ([r])
 
@@ -49,11 +49,11 @@ def RowsOfMutualFlagged (before : List Entry) (defs : List MutualDef) (s : Safet
   (defs.map (·.sig.name)).Nodup ∧
   (∀ m ∈ defs,
     let r : Row := ⟨m.sig.name, m.sig.params, m.sig.type, .definition m.value m.hints,
-      s == .«unsafe», s == .«partial»⟩
+      s == .«unsafe», s == .«partial», .leaf⟩
     m.sig.params.Nodup ∧ FreshName before m.sig.name ∧ ReservedOK (allRows before) r) ∧
   rs = defs.map fun m =>
     ⟨m.sig.name, m.sig.params, m.sig.type, .definition m.value m.hints,
-      s == .«unsafe», s == .«partial»⟩
+      s == .«unsafe», s == .«partial», .leaf⟩
 
 /-! ### Extending `Roles` by one new constant entry -/
 
@@ -172,7 +172,7 @@ noncomputable def extendConstAux (P : Pred) {before : List Entry} (hP : P.rows =
     (hnewRow :
       ∀ hfresh : P.ρ.coord sig.name = none,
         RowReadsT (P.E.snoc entry) (P.ρ.snocConst entry sig.name hfresh)
-          ⟨sig.name, sig.params, sig.type, k, false, false⟩) :
+          ⟨sig.name, sig.params, sig.type, k, false, false, .leaf⟩) :
     Pred where
   ζ := P.ζ.snoc (.const ck sig.params.length)
   E := P.E.snoc entry
@@ -181,7 +181,7 @@ noncomputable def extendConstAux (P : Pred) {before : List Entry} (hP : P.rows =
   rows := P.rows ++ rs
   ρ := P.ρ.snocConst entry sig.name (fresh_of_rowsOfSafeConst P hP hrows)
   denotes := by
-    let r : Row := ⟨sig.name, sig.params, sig.type, k, false, false⟩
+    let r : Row := ⟨sig.name, sig.params, sig.type, k, false, false, .leaf⟩
     have hfresh : P.ρ.coord sig.name = none := fresh_of_rowsOfSafeConst P hP hrows
     obtain ⟨_, hfreshName, hresOK, hrs⟩ := hrows
     subst hrs
@@ -446,7 +446,7 @@ theorem rowReadsT_new_axiom (P : Pred) {sig : Signature} {hfresh : P.ρ.coord si
     (ev : ConstCheckEv P sig none false) :
     let entry : Metalean.Entry P.ζ (.const .axiom sig.params.length) := .axiom ev.A
     RowReadsT (P.E.snoc entry) (P.ρ.snocConst entry sig.name hfresh)
-      ⟨sig.name, sig.params, sig.type, .axiom, false, false⟩ := by
+      ⟨sig.name, sig.params, sig.type, .axiom, false, false, .leaf⟩ := by
   intro entry
   have hext := P.ρ.snocConst_extends entry sig.name hfresh
   have hty₀ : P.E[.nil] ⊢ ev.A : .sort ev.u := ev.tyOk.typing_nil
@@ -480,7 +480,7 @@ theorem rowReadsT_new_opaque (P : Pred) {sig : Signature} {vTree : Term} {isThm 
     (ev : ConstCheckEv P sig (some vTree) isThm) :
     let entry : Metalean.Entry P.ζ (.const .opaque sig.params.length) := .opaque ev.A
     RowReadsT (P.E.snoc entry) (P.ρ.snocConst entry sig.name hfresh)
-      ⟨sig.name, sig.params, sig.type, .opaque, false, false⟩ := by
+      ⟨sig.name, sig.params, sig.type, .opaque, false, false, .leaf⟩ := by
   intro entry
   have hext := P.ρ.snocConst_extends entry sig.name hfresh
   have hty₀ : P.E[.nil] ⊢ ev.A : .sort ev.u := ev.tyOk.typing_nil
@@ -516,7 +516,7 @@ theorem rowReadsT_new_def (P : Pred) {sig : Signature} {vTree : Term} {hints : H
     (hv : TypedReads P.E .all P.ρ sig.params ev.hnd .nil (fun _ => none) vTree v ev.A) :
     let entry : Metalean.Entry P.ζ (.const .def sig.params.length) := .def ev.A v
     RowReadsT (P.E.snoc entry) (P.ρ.snocConst entry sig.name hfresh)
-      ⟨sig.name, sig.params, sig.type, .definition vTree hints, false, false⟩ := by
+      ⟨sig.name, sig.params, sig.type, .definition vTree hints, false, false, .leaf⟩ := by
   intro entry
   have hext := P.ρ.snocConst_extends entry sig.name hfresh
   have hty₀ : P.E[.nil] ⊢ ev.A : .sort ev.u := ev.tyOk.typing_nil

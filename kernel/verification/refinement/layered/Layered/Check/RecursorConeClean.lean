@@ -41,7 +41,7 @@ def LeafIn (x : ConeLeaf) : RawTerm → Prop
   | .const n _ => x = .const n
   | .proj n _ s => x = .const n ∨ LeafIn x s
   | .app f a | .lam f a | .pi f a => LeafIn x f ∨ LeafIn x a
-  | .letE t v b => LeafIn x t ∨ LeafIn x v ∨ LeafIn x b
+  | .letE t v b _ => LeafIn x t ∨ LeafIn x v ∨ LeafIn x b
   | .natLit _ => x = .nat
   | .strLit _ => x = .str
   | .byteArrayLit _ => x = .byteArray
@@ -75,7 +75,7 @@ private theorem leafIn_const_iff {c : U32} : ∀ {r : RawTerm}, LeafIn (.const c
   | .const n _ => by simp [LeafIn, ConstIn, eq_comm]
   | .proj n _ s => by simp [LeafIn, ConstIn, eq_comm, leafIn_const_iff (r := s)]
   | .app f a | .lam f a | .pi f a => by simp [LeafIn, ConstIn, leafIn_const_iff (r := f), leafIn_const_iff (r := a)]
-  | .letE t v b => by simp [LeafIn, ConstIn, leafIn_const_iff (r := t), leafIn_const_iff (r := v), leafIn_const_iff (r := b)]
+  | .letE t v b _ => by simp [LeafIn, ConstIn, leafIn_const_iff (r := t), leafIn_const_iff (r := v), leafIn_const_iff (r := b)]
 
 private def leafGate : ConeLeaf → LitGate
   | .const _ => ⟨false, false, false⟩
@@ -92,7 +92,7 @@ private theorem rawHasLit_iff_leafIn {x : ConeLeaf} (hx : ∀ c, x ≠ .const c)
   | .proj _ _ s => by simp [RawHasLit, LeafIn, hx, rawHasLit_iff_leafIn hx (r := s)]
   | .app f a | .lam f a | .pi f a =>
     or_congr (rawHasLit_iff_leafIn hx (r := f)) (rawHasLit_iff_leafIn hx (r := a))
-  | .letE t v b => or_congr (rawHasLit_iff_leafIn hx (r := t))
+  | .letE t v b _ => or_congr (rawHasLit_iff_leafIn hx (r := t))
       (or_congr (rawHasLit_iff_leafIn hx (r := v)) (rawHasLit_iff_leafIn hx (r := b)))
 
 private theorem termHasLit_iff_literal {node : U32 → Option expr_ast.Node} {e : U32} (kind : LiteralFamily) :
@@ -161,7 +161,7 @@ private theorem leafIn_shift {x : ConeLeaf} : ∀ {t : RawTerm} {k a : Nat}, Lea
   | .app _ _, _, _, h | .lam _ _, _, _, h | .pi _ _, _, _, h => by
     simp only [RawTerm.shift, LeafIn] at h ⊢
     exact h.imp leafIn_shift leafIn_shift
-  | .letE _ _ _, _, _, h => by
+  | .letE _ _ _ _, _, _, h => by
     simp only [RawTerm.shift, LeafIn] at h ⊢
     exact h.imp leafIn_shift (Or.imp leafIn_shift leafIn_shift)
   | .proj _ _ _, _, _, h => by simp only [RawTerm.shift, LeafIn] at h ⊢; exact h.imp id leafIn_shift
@@ -183,7 +183,7 @@ private theorem leafIn_substBlock {x : ConeLeaf} {args : List RawTerm} :
     rcases h with h | h
     · exact (leafIn_substBlock h).imp .inl id
     · exact (leafIn_substBlock h).imp .inr id
-  | .letE _ _ _, _, h => by
+  | .letE _ _ _ _, _, h => by
     simp only [RawTerm.substBlock, LeafIn] at h ⊢
     rcases h with h | h | h
     · exact (leafIn_substBlock h).imp .inl id
@@ -221,7 +221,7 @@ private theorem leafIn_close : ∀ {r : RawTerm} {x : U32} {d : Nat} {c : ConeLe
     simp only [RawTerm.close, LeafIn, leafIn_close (r := t), leafIn_close (r := b)]
   | .pi t b, x, d, c => by
     simp only [RawTerm.close, LeafIn, leafIn_close (r := t), leafIn_close (r := b)]
-  | .letE t v b, x, d, c => by
+  | .letE t v b _, x, d, c => by
     simp only [RawTerm.close, LeafIn, leafIn_close (r := t), leafIn_close (r := v),
       leafIn_close (r := b)]
   | .proj _ _ s, x, d, c => by
@@ -265,7 +265,7 @@ private theorem leafIn_spine : ∀ {r : RawTerm} {c : ConeLeaf},
       · exact .inl (leafIn_spine (r := f) (.inr ⟨x, hx1, hcx⟩))
       · simp only [List.mem_singleton] at hx2; subst hx2; exact .inr hcx
   | .bound _, _, h | .free _, _, h | .sort _, _, h | .const _ _, _, h
-  | .lam _ _, _, h | .pi _ _, _, h | .letE _ _ _, _, h | .proj _ _ _, _, h
+  | .lam _ _, _, h | .pi _ _, _, h | .letE _ _ _ _, _, h | .proj _ _ _, _, h
   | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
     simp only [RawTerm.spine, List.not_mem_nil, false_and, exists_false, or_false] at h
     exact h
@@ -377,7 +377,7 @@ private theorem leafIn_exposeStep {nodes : Nat → Option expr_ast.Node} {levels
       ∀ vraw, RawTermDenotes nodes val vraw → ∀ c, LeafIn c vraw → P c)
     {r r' : RawTerm} (h : ExposeStep nodes levels rows r r') (hr : ∀ c, LeafIn c r → P c) :
     ∀ c, LeafIn c r' → P c := by
-  rcases h with ⟨ty, b, arg, rest, hsp, rfl⟩ | ⟨ty, v, b, hsp, rfl⟩ |
+  rcases h with ⟨ty, b, arg, rest, hsp, rfl⟩ | ⟨ty, v, b, _, hsp, rfl⟩ |
     ⟨n, us, d, val, hints, vals, V, V', hsp, hrow, hkind, hu, hp, _, _, hV, hmap, rfl⟩
   · intro c hc
     rcases leafIn_foldl_app.mp hc with hsub | ⟨x, hx, hcx⟩
@@ -489,7 +489,7 @@ theorem ctorCert_shapes_leafIn {rows : U32 → Option env.Decl} {W : World} {T :
     intro s s' e ef xs0 re hT
     induction hT generalizing re with
     | stop _ _ => intro _ _ _ _ hS; exact hS
-    | @pi s s1 s2 e a b x ef xs' hcell hstep hrest ih =>
+    | @pi s s1 s2 e a b x ef _ _ xs' hcell hstep hrest ih =>
       intro hre hreP hle hge hS
       obtain ⟨ra, rb0, rfl, hra, hrb0⟩ := raw_inv hcell hre
       obtain ⟨ck1, q, ra1, d, hs1, -, -, -, -, hra1, -, harg⟩ := hstep
@@ -1412,7 +1412,7 @@ private theorem checker_pi_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ
     (hCW : ConeHyp (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes)
     (h : check.Checker.pi ck e = Result.ok (.Ok (w, a, b), ck')) :
     ∃ G', QuotePost scope rows G Δ ck.en ck'.en G' ∧ ck' = { ck with en := ck'.en } ∧
-      termCell ck'.en.t.scope w.val = some (.Pi a b) ∧
+      ∃ nm info, termCell ck'.en.t.scope w.val = some (.Pi a b nm info) ∧
       ∀ F, (∀ i, F i → i < ck.en.locals.val.length) →
         LocalsScoped ck.en.t.scope ck.en.locals.val F →
         LocalsLeafIn ck.en.t.scope ck.en.locals.val (EvalLeaf (scopedEngineWorld scope ck.en) K AllowNat AllowStr AllowBytes) F →
@@ -1430,13 +1430,13 @@ private theorem checker_pi_cone {rows : U32 → Option env.Decl} {G : Ghost} {Δ
     simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
     peel h as ⟨n, hn⟩
     cases n with
-    | Pi a0 b0 =>
+    | Pi a0 b0 nm info =>
       have h' := Result.ok_injective h
       simp only [Prod.mk.injEq, core.result.Result.Ok.injEq] at h'
       obtain ⟨⟨rfl, rfl, rfl⟩, rfl⟩ := h'
       obtain ⟨rawW, hrawW⟩ := hq.outer.store.terms.decodes _ hlt
       obtain ⟨node, hcell⟩ := rawTermDenotes_cell hrawW
-      refine ⟨G1, hq, hck, (view_node_cell hq.outer.store.terms.store.packed hq.outer.store.terms.store.extra hn hcell) ▸ hcell, fun F hF hLS hLC hRS hRC => ?_⟩
+      refine ⟨G1, hq, hck, nm, info, (view_node_cell hq.outer.store.terms.store.packed hq.outer.store.terms.store.extra hn hcell) ▸ hcell, fun F hF hLS hLC hRS hRC => ?_⟩
       have hTAw := hcone F hF hLS hLC hRS hRC
       refine ⟨⟨rawW, hrawW, fun v hv => hTAw.2.1 v.val (cTermFrees_of_freeIn (fun _ => rfl) hrawW hv)⟩,
         rawLeafIn_of_termAllowed hrawW hTAw⟩
@@ -1497,7 +1497,7 @@ private theorem binder_locals_loop_cone {rows : U32 → Option env.Decl} {K : U3
     | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
     | Ok val =>
       obtain ⟨binder, a, b⟩ := val
-      obtain ⟨G1, hq1, hck, hcell, hpiC⟩ := checker_pi_cone hinv ho hty hu hCW hpi
+      obtain ⟨G1, hq1, hck, _, _, hcell, hpiC⟩ := checker_pi_cone hinv ho hty hu hCW hpi
       obtain ⟨hRSw, hRCw⟩ := hpiC F hF hLS hLC hRS hRC
       obtain ⟨rbd, hrbd⟩ := hq1.outer.decodes (termCell_some_lt hq1.outer.store.terms.store.packed hcell)
       obtain ⟨ra, rb, rfl, hra, hrb⟩ := raw_inv hcell hrbd
@@ -1640,7 +1640,7 @@ private theorem instantiate_pis_loop_cone {rows : U32 → Option env.Decl} {K : 
     | Err _ => cases (Prod.mk.inj (Result.ok_injective h)).1
     | Ok val =>
       obtain ⟨binder, a, b⟩ := val
-      obtain ⟨G1, hq1, hck, hcell, hpiC⟩ := checker_pi_cone hinv ho hty hu hCW hpi
+      obtain ⟨G1, hq1, hck, _, _, hcell, hpiC⟩ := checker_pi_cone hinv ho hty hu hCW hpi
       obtain ⟨hRSw, hRCw⟩ := hpiC F hF hLS hLC hRS hRC
       obtain ⟨rbd, hrbd⟩ := hq1.outer.decodes (termCell_some_lt hq1.outer.store.terms.store.packed hcell)
       obtain ⟨ra, rb, rfl, -, hrb⟩ := raw_inv hcell hrbd
@@ -2566,7 +2566,7 @@ private theorem piDoms_close_constIn {x : U32} :
     exact congrArg₂ List.cons (funext fun c => propext constIn_close) (piDoms_close_constIn b (k + 1))
   | .free _, _ => by simp only [RawTerm.close]; split <;> rfl
   | .bound _, _ | .sort _, _ | .const _ _, _ | .app _ _, _ | .lam _ _, _
-  | .letE _ _ _, _ | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
+  | .letE _ _ _ _, _ | .proj _ _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
 
 private theorem piDoms_bindRaw_constIn :
     ∀ (xs : List (U32 × RawTerm)) (b : RawTerm),

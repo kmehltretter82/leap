@@ -69,6 +69,24 @@ private theorem free_index_lt {L : verified_arena.Arena level_ast.Univ}
     have := U32.le_max f
     omega
 
+/-- The body path of a product telescope. Closing free variables changes
+indices but introduces no binders. A product adds one step to the path. -/
+inductive BindTrace : term.Terms → U32 → Nat → term.Terms → U32 → Prop where
+  | done {t e} : BindTrace t e 0 t e
+  | range {t t' out : term.Terms} {e j n r} :
+      TermArenasExtend t.scope t'.scope → CopyShape (termCell t'.scope) e j →
+      BindTrace t' j n out r → BindTrace t e n out r
+  | wrap {t t' out : term.Terms} {e ty n r} {j : U32} :
+      TermArenasExtend t.scope t'.scope →
+      termCell t'.scope j.val = some (.Pi ty e 0#u32 0#u8) →
+      BindTrace t' j n out r → BindTrace t e (n + 1) out r
+
+private theorem bind_pi_cell {scope : scope_backend.Storage} {ty body j : U32} {node : expr_ast.Node}
+    (made : expr_ast.Node.pi ty body = .ok node) (found : Found scope node j) :
+    termCell scope j.val = some (.Pi ty body 0#u32 0#u8) := by
+  cases Result.ok_injective made
+  exact Found.pi found
+
 /-- `bind`'s general loop (`check.rs:289-300`): abstracts each variable in turn, last first. -/
 theorem bind_loop1_ok (self : check.Checker) (e : env.Environment) (c : synthetic.Context)
     (s : nbe.Store) (v : alloc.vec.Vec U32) (v1 : alloc.vec.Vec (U32 × Option U32))
@@ -90,7 +108,8 @@ theorem bind_loop1_ok (self : check.Checker) (e : env.Environment) (c : syntheti
       ∀ xs, List.Forall₂ (VarOK t.scope v1) iter.iter.slice.val xs →
       ∀ rb, RawTermDenotes (termCell t.scope) body rb →
       StoreOK out.1.u.levels out.1.scope ∧ TermArenasExtend t.scope out.1.scope ∧ out.1.u = t.u ∧
-        RawTermDenotes (termCell out.1.scope) out.2 (bindRaw lambda xs rb) := by
+        RawTermDenotes (termCell out.1.scope) out.2 (bindRaw lambda xs rb) ∧
+        (xs = [] → BindTrace t body xs.length out.1 out.2) := by
   partial_induct check.Checker.bind_loop1
   intro loop ih iter t body out h hi0 hok xs hfor rb hrb
   obtain ⟨⟨o2, iter1⟩, hnext, h⟩ := bind_eq_ok h
@@ -141,16 +160,18 @@ theorem bind_loop1_ok (self : check.Checker) (e : env.Environment) (c : syntheti
         (iter.iter.slice.val.take (iter.iter.slice.val.length - 1)) (xs.take (xs.length - 1)) := by
       rw [hlen]
       exact (List.forall₂_take (xs.length - 1) hfor).imp (fun _ _ hv => hv.mono (hx3.trans hx4))
-    obtain ⟨hok5, hx5, hu5, hr5⟩ := ih _ _ _ _ h hi0 hok4 _ (by simpa [Slice.from_val] using hfor') _ hr4
-    refine ⟨hok5, (hx3.trans hx4).trans hx5, hu5.trans (hu4.trans hu3), ?_⟩
-    rw [bindRaw_last lambda xs rb hpos]
-    exact hr5
+    obtain ⟨hok5, hx5, hu5, hr5, _⟩ := ih _ _ _ _ h hi0 hok4 _ (by simpa [Slice.from_val] using hfor') _ hr4
+    refine ⟨hok5, (hx3.trans hx4).trans hx5, hu5.trans (hu4.trans hu3), ?_, ?_⟩
+    · rw [bindRaw_last lambda xs rb hpos]
+      exact hr5
+    · rintro rfl
+      simp at hpos
   · simp only [hlt, ↓reduceDIte] at hnb
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective hnb)
     cases Result.ok_injective h
     have hnil : xs = [] := List.eq_nil_of_length_eq_zero (by omega)
     subst hnil
-    exact ⟨hok, TermArenasExtend.refl _, rfl, hrb⟩
+    exact ⟨hok, TermArenasExtend.refl _, rfl, hrb, fun _ => .done⟩
 
 theorem binderRaw_absRange (lam : Bool) (T b : RawTerm) (lo hi d : Nat) :
     (binderRaw lam T b).absRange lo hi d = binderRaw lam (T.absRange lo hi d) (b.absRange lo hi (d + 1)) := by
@@ -217,7 +238,8 @@ theorem bind_loop0_ok (self : check.Checker) (e : env.Environment) (c : syntheti
       ∀ xs, xs.length = iter.iter.«end».val - lo.val → RangeVarsOK t.scope v1 lo.val xs →
       ∀ S, RawTermDenotes (termCell t.scope) body (S.absRange lo.val iter.iter.«end».val 0) →
       StoreOK out.1.u.levels out.1.scope ∧ TermArenasExtend t.scope out.1.scope ∧ out.1.u = t.u ∧
-        RawTermDenotes (termCell out.1.scope) out.2 (bindRaw lambda xs S) := by
+        RawTermDenotes (termCell out.1.scope) out.2 (bindRaw lambda xs S) ∧
+        (lambda = false → BindTrace t body xs.length out.1 out.2) := by
   partial_induct check.Checker.bind_loop0
   intro loop ih iter t body out h hst hle hok xs hlen hxs S hrb
   obtain ⟨⟨o3, iter1⟩, hnext, h⟩ := bind_eq_ok h
@@ -277,18 +299,23 @@ theorem bind_loop0_ok (self : check.Checker) (e : env.Environment) (c : syntheti
       obtain ⟨h1, ty, val, h2, h3⟩ := hxs j hj'
       simp only [List.getElem_take]
       exact ⟨h1, ty, val, h2, (h3.mono k2.cells).mono hx4.cells⟩
-    obtain ⟨hok5, hx5, hu5, hr5⟩ := ih _ _ _ _ h hst (show lo.val ≤ i5.val by omega) hok4 _
+    obtain ⟨hok5, hx5, hu5, hr5, trace⟩ := ih _ _ _ _ h hst (show lo.val ≤ i5.val by omega) hok4 _
       (show (xs.take (xs.length - 1)).length = i5.val - lo.val by simp; omega) hxs' _ hr4
-    refine ⟨hok5, (k2.trans hx4).trans hx5, hu5.trans (hu4.trans k3), ?_⟩
-    rw [bindRaw_last lambda xs S hpos]
-    exact hr5
+    refine ⟨hok5, (k2.trans hx4).trans hx5, hu5.trans (hu4.trans k3), ?_, ?_⟩
+    · rw [bindRaw_last lambda xs S hpos]
+      exact hr5
+    · rintro rfl
+      have next := trace rfl
+      rw [List.length_take, Nat.min_eq_left (Nat.sub_le _ _)] at next
+      conv => arg 3; rw [← Nat.sub_add_cancel hpos]
+      exact .wrap (k2.trans hx4) (bind_pi_cell hn1 hf4) next
   · cases hno hc
     clear hyes hno
     cases Result.ok_injective h
     have hnil : xs = [] := List.eq_nil_of_length_eq_zero (by rw [hst] at hc; omega)
     subst hnil
     rw [show iter.iter.«end».val = lo.val by rw [hst] at hc; omega, RawTerm.absRange_empty] at hrb
-    exact ⟨hok, TermArenasExtend.refl _, rfl, hrb⟩
+    exact ⟨hok, TermArenasExtend.refl _, rfl, hrb, fun _ => .done⟩
 
 private theorem cast_usize_u32_val' {x : Usize} (h : x.val < 2 ^ 32) :
     (UScalar.cast .U32 x).val = x.val := by
@@ -339,11 +366,11 @@ theorem consecutive_loop_ok (self : check.Checker) (vars : Slice U32) (t : term.
     (fl : Option nbe.Failure) (o2 : Option inductive.Gadgets) (L : alloc.vec.Vec (U32 × Option U32))
     (xs : List (U32 × RawTerm)) (hok : StoreOK t.u.levels t.scope)
     (hfor : List.Forall₂ (VarOK t.scope L) vars.val xs) :
-    ∀ (i5 : Usize),
+    ∀ (i5 : Usize) (answer : Bool),
       check.Checker.consecutive_loop self vars t s v v1 v2 t1 t2 v3 i b k cf o b1 mode wideInference wideRemaining wanted i1 i2 i3 b2 a b3 i4
-        v4 threshold region fps keys closures spineSearch retry o1 b4 fl o2 i5 = Result.ok true →
-      1 ≤ i5.val → ∀ j (hj : j < xs.length), i5.val ≤ j →
-        (xs[j]).1.val = (xs[j - 1]'(by omega)).1.val + 1 := by
+        v4 threshold region fps keys closures spineSearch retry o1 b4 fl o2 i5 = Result.ok answer →
+      1 ≤ i5.val → (answer = true ↔ ∀ j (hj : j < xs.length), i5.val ≤ j →
+        (xs[j]).1.val = (xs[j - 1]'(by omega)).1.val + 1) := by
   have hlen : vars.val.length = xs.length := hfor.length_eq
   have hvar : ∀ (n : Usize) (h : U32) (hn : n.val < xs.length), Slice.index_usize vars n = Result.ok h →
       termCell t.scope h.val = some (.Free (xs[n.val]).1) := by
@@ -356,7 +383,7 @@ theorem consecutive_loop_ok (self : check.Checker) (vars : Slice U32) (t : term.
     rw [← this]
     exact hc
   partial_induct check.Checker.consecutive_loop
-  intro loop ih i5 h h1 j hj hij
+  intro loop ih i5 answer h h1
   dsimp only at h
   split at h
   · rename_i hlt
@@ -368,28 +395,59 @@ theorem consecutive_loop_ok (self : check.Checker) (vars : Slice U32) (t : term.
     obtain ⟨i11, hi11, h⟩ := bind_eq_ok h
     obtain ⟨i12, hi12, h⟩ := bind_eq_ok h
     obtain ⟨hv9, e8, e11, hv12⟩ := consecutive_step hok hvar hlt' h1 hi7 hi8 hi9 hi10 hi11 hi12
+    have equal : i8 = i12 ↔ (xs[i5.val]).1.val = (xs[i5.val - 1]'(by omega)).1.val + 1 := by
+      rw [← e8, ← show (xs[i9.val]'(by omega)) = (xs[i5.val - 1]'(by omega)) from by simp only [hv9],
+        ← e11, ← hv12]
+      exact ⟨fun h => congrArg UScalar.val h, UScalar.eq_of_val_eq⟩
     split at h
-    · cases Result.ok_injective h
+    · rename_i ne
+      cases Result.ok_injective h
+      constructor
+      · intro ht; contradiction
+      · intro all
+        have eq := equal.mpr (all i5.val hlt' (Nat.le_refl _))
+        simp [eq] at ne
     · rename_i hne
       have heq : i8 = i12 := UScalar.eq_of_val_eq (by simpa using hne)
-      by_cases hj5 : j = i5.val
-      · subst hj5
-        subst e8 e11
-        have : (xs[i9.val]'(by omega)) = (xs[i5.val - 1]'(by omega)) := by simp only [hv9]
-        rw [← this, ← hv12, heq]
-      · obtain ⟨i13, hi13, h⟩ := bind_eq_ok h
-        have hv13 : i13.val = i5.val + 1 := by
-          simp only [lift] at hi13
-          rw [← Result.ok_injective hi13]
-          exact usize_wrapping_succ_val i5 hlt vars.property
-        exact ih i13 h (by omega) j hj (by omega)
+      obtain ⟨i13, hi13, h⟩ := bind_eq_ok h
+      have hv13 : i13.val = i5.val + 1 := by
+        simp only [lift] at hi13
+        rw [← Result.ok_injective hi13]
+        exact usize_wrapping_succ_val i5 hlt vars.property
+      rw [ih i13 answer h (by omega)]
+      constructor
+      · intro all j hj hij
+        by_cases hit : j = i5.val
+        · subst j; exact equal.mp heq
+        · exact all j hj (by omega)
+      · exact fun all j hj _ => all j hj (by omega)
   · rename_i hge
+    cases Result.ok_injective h
     have : ¬ i5.val < xs.length := by rw [← hlen]; exact hge
-    omega
+    exact ⟨fun _ j hj hij => by omega, fun _ => rfl⟩
+
+private theorem consecutive_iff {ck : check.Checker} {vars : Slice U32} {xs : List (U32 × RawTerm)}
+    {answer : Bool} (hok : StoreOK ck.en.t.u.levels ck.en.t.scope)
+    (hfor : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) vars.val xs)
+    (call : check.Checker.consecutive ck vars = Result.ok answer) :
+    answer = true ↔ ∀ j (hj : j < xs.length), 1 ≤ j →
+      (xs[j]).1.val = (xs[j - 1]'(by omega)).1.val + 1 :=
+  consecutive_loop_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ck.en.locals xs hok hfor 1#usize answer call (by decide)
+
+private theorem consecutive_ids {xs : List (U32 × RawTerm)}
+    (ids : xs.map (fun q => q.1.val) = List.range xs.length) :
+    ∀ j (hj : j < xs.length), 1 ≤ j →
+      (xs[j]).1.val = (xs[j - 1]'(by omega)).1.val + 1 := by
+  have eq : ∀ i (hi : i < xs.length), (xs[i]).1.val = i := by
+    intro i hi
+    have h := List.getElem_of_eq ids (show i < (xs.map (fun q => q.1.val)).length by simpa)
+    simpa using h
+  intro j hj start
+  rw [eq j hj, eq (j-1) (by omega), Nat.sub_add_cancel start]
 
 /-- `Checker::bind` (`check.rs:266-302`): both the consecutive fast path and the general path build
 `bindRaw`. -/
-theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U32} {lambda : Bool}
+theorem checker_bind_trace {ck ck' : check.Checker} {vars : Slice U32} {body r : U32} {lambda : Bool}
     {xs : List (U32 × RawTerm)} {rb : RawTerm} (hok : StoreOK ck.en.t.u.levels ck.en.t.scope)
     (hfor : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) vars.val xs)
     (hsmall : vars.val.length < 2 ^ 32)
@@ -397,7 +455,9 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
     (h : check.Checker.bind ck vars body lambda = Result.ok (r, ck')) :
     ∃ t' : term.Terms, ck' = { ck with en := { ck.en with t := t' } } ∧ StoreOK t'.u.levels t'.scope ∧
       TermArenasExtend ck.en.t.scope t'.scope ∧ t'.u = ck.en.t.u ∧
-      RawTermDenotes (termCell t'.scope) r (bindRaw lambda xs rb) := by
+      RawTermDenotes (termCell t'.scope) r (bindRaw lambda xs rb) ∧
+        (lambda = false → xs.map (fun q => q.1.val) = List.range xs.length →
+          BindTrace ck.en.t body xs.length t' r) := by
   have hlen : vars.val.length = xs.length := hfor.length_eq
   unfold check.Checker.bind at h
   obtain ⟨o, ho, h⟩ := bind_eq_ok h
@@ -410,7 +470,9 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
   have key : ∀ p : U32 × check.Checker, sm = .inr p →
       ∃ t' : term.Terms, p.2 = { ck with en := { ck.en with t := t' } } ∧ StoreOK t'.u.levels t'.scope ∧
         TermArenasExtend ck.en.t.scope t'.scope ∧ t'.u = ck.en.t.u ∧
-        RawTermDenotes (termCell t'.scope) p.1 (bindRaw lambda xs rb) := by
+        RawTermDenotes (termCell t'.scope) p.1 (bindRaw lambda xs rb) ∧
+        (lambda = false → xs.map (fun q => q.1.val) = List.range xs.length →
+          BindTrace ck.en.t body xs.length t' p.1) := by
     intro p hp
     subst hp
     split at hsm
@@ -433,14 +495,14 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
               cases hv : vars.val with
               | nil => rw [hv] at hfirst; simp at hfirst
               | cons _ _ => simp
-            have hcons1 := consecutive_loop_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ck.en.locals xs hok hfor 1#usize hbc (by decide)
+            have hcons1 := (consecutive_iff hok hfor hbc).mp rfl
             have hcons : ∀ j (hj : j < xs.length), (xs[j]).1.val = (xs[0]'hpos).1.val + j := by
               intro j
               induction j with
               | zero => intro _; rfl
               | succ j ihj =>
                 intro hj
-                have := hcons1 (j + 1) hj (by simp)
+                have := hcons1 (j + 1) hj (by omega)
                 simp only [Nat.add_sub_cancel] at this
                 rw [this, ihj (by omega)]
                 omega
@@ -465,7 +527,7 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
             have ehi := checker_free_ok hok hcl hhi
             subst elo ehi
             obtain ⟨⟨body1, t⟩, har, hs1⟩ := bind_eq_ok hs1
-            obtain ⟨hok1, hx1, hu1, -, hr1⟩ := abstract_range_ok hok har
+            obtain ⟨hok1, hx1, hu1, -, shape, hr1⟩ := abstract_range_with_shape hok har
             have hcast : (UScalar.cast .U32 (Slice.len vars)).val = xs.length := by
               rw [cast_usize_u32_val' (by simp; omega)]
               simp [hlen]
@@ -489,10 +551,11 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
               exact ⟨hcons j hj, ty, val, hloc, hty.mono hx1.cells⟩
             have hrb1 := hr1 rb hrb
             rw [hlast', show (xs[0]'hpos).1.val + (xs.length - 1) + 1 = i3.val by omega] at hrb1
-            obtain ⟨hok2, hx2, hu2, hr2⟩ := bind_loop0_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl0' rfl
+            obtain ⟨hok2, hx2, hu2, hr2, trace⟩ := bind_loop0_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl0' rfl
               (show (xs[0]'hpos).1.val ≤ i3.val by omega) hok1 xs
               (show xs.length = i3.val - (xs[0]'hpos).1.val by omega) hrv rb hrb1
-            exact ⟨t1, rfl, hok2, hx1.trans hx2, hu2.trans hu1, hr2⟩
+            exact ⟨t1, rfl, hok2, hx1.trans hx2, hu2.trans hu1, hr2,
+              fun eq _ => .range hx1 shape (trace eq)⟩
           · simp at hs1
   cases sm with
   | inr p =>
@@ -508,8 +571,40 @@ theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U3
     cases Result.ok_injective hrv
     obtain ⟨⟨t, body1⟩, hl1, h⟩ := bind_eq_ok h
     cases Result.ok_injective h
-    obtain ⟨hok1, hx1, hu1, hr1⟩ := bind_loop1_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl1 rfl hok xs hfor rb hrb
-    exact ⟨t, rfl, hok1, hx1, hu1, hr1⟩
+    obtain ⟨hok1, hx1, hu1, hr1, trace⟩ := bind_loop1_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hl1 rfl hok xs hfor rb hrb
+    refine ⟨t, rfl, hok1, hx1, hu1, hr1, fun _ ids => trace ?_⟩
+    apply List.eq_nil_of_length_eq_zero
+    rw [← hlen]
+    split at hsm
+    · rename_i first
+      rw [List.head?_eq_none_iff.mp first]; rfl
+    · obtain ⟨s1, hs1, hsm⟩ := bind_eq_ok hsm
+      split at hsm
+      · split at hs1
+        · rename_i last
+          rw [List.getLast?_eq_none_iff.mp last]; rfl
+        · obtain ⟨bc, hbc, hs1⟩ := bind_eq_ok hs1
+          have yes := (consecutive_iff hok hfor hbc).mpr (consecutive_ids ids)
+          simp only [yes, ↓reduceIte, lift, bind_ok] at hs1
+          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨⟨_, _⟩, _, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
+          obtain ⟨⟨_, _⟩, _, hs1⟩ := bind_eq_ok hs1
+          cases Result.ok_injective hs1
+      · simp at hsm
+
+theorem checker_bind_ok {ck ck' : check.Checker} {vars : Slice U32} {body r : U32} {lambda : Bool}
+    {xs : List (U32 × RawTerm)} {rb : RawTerm} (hok : StoreOK ck.en.t.u.levels ck.en.t.scope)
+    (hfor : List.Forall₂ (VarOK ck.en.t.scope ck.en.locals) vars.val xs)
+    (hsmall : vars.val.length < 2 ^ 32)
+    (hrb : RawTermDenotes (termCell ck.en.t.scope) body rb)
+    (h : check.Checker.bind ck vars body lambda = Result.ok (r, ck')) :
+    ∃ t' : term.Terms, ck' = { ck with en := { ck.en with t := t' } } ∧ StoreOK t'.u.levels t'.scope ∧
+      TermArenasExtend ck.en.t.scope t'.scope ∧ t'.u = ck.en.t.u ∧
+      RawTermDenotes (termCell t'.scope) r (bindRaw lambda xs rb) := by
+  obtain ⟨t, same, store, ext, levels, read, _⟩ := checker_bind_trace hok hfor hsmall hrb h
+  exact ⟨t, same, store, ext, levels, read⟩
 
 /-- An error result is not an ok result. -/
 theorem err_ne_ok {α β : Type} {e : β} {x : α} : (core.result.Result.Err e : core.result.Result α β) ≠ .Ok x :=

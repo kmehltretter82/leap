@@ -3,28 +3,27 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L004_2
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_2
-public import LeapRefinement.Host.Twin.Reads.L000_4
-public import LeapRefinement.Host.Twin.Reads.L001_1
-public import LeapRefinement.Host.Twin.Reads.L002_1
-public import LeapRefinement.Host.Twin.Reads.L003_1
-public import LeapRefinement.Host.Twin.Reads.L003_6
-public import LeapRefinement.Host.Twin.Reads.L003_7
+public import LeapRefinement.Host.Twin.Reads.L000_6
+public import LeapRefinement.Host.Twin.Reads.L001_4
+public import LeapRefinement.Host.Twin.Reads.L002_3
+public import LeapRefinement.Host.Twin.Reads.L003_0
+public import LeapRefinement.Host.Twin.Reads.L003_4
+public import LeapRefinement.Host.Twin.Reads.L003_5
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.signature_binder_origins.closure.Insts.CoreOpsFunctionFnOnceTupleU32NodeView.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.unannotated_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.uniform_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_peel_domains_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_peel_domains_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_scan_field_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_scan_field_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.inductive.zero_rank_scan_field_loop2
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.Closure.roots_loop0_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.native.bitwise_function
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.check_constant
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.nbe.Engine.check_telescope_inner_loop0_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.Input.num_name
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.Input.params_within_fast.closure.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.Input.params_within_fast.closure_1.Insts.CoreOpsFunctionFnOnceTupleShared4SliceU32TupleBoolBoolU128.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.Input.str_name
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.Input.string_literal_support.closure.Insts.CoreOpsFunctionFnMutTupleShared1StrOptionU32.call_mut
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.Input.visible_operations
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.artifact.Input.artifact_commit_imports
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.artifact.arena.Encoder.address_literal_support_loop
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.artifact.arena.Encoder.level
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.artifact.arena.read_tables_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.artifact.decls.resolve_member
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L004_2 Kernel.parse.artifact.decls.write_names_loop
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L004_2

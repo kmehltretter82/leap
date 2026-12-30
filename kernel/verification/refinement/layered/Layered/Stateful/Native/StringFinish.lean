@@ -28,7 +28,7 @@ theorem stringFinishP {start v9 v10 v11 out : native.Verifier} {G : Ghost} {Δ :
     (slot : LiteralSlot start drop g K L k.char_of_nat List.nil D.ofNat)
     (closure : ClosureInFootprint start drop g K c)
     (logic : native.Verifier.logic start c = .ok (some l))
-    (le : c.get (toStr "Nat.le") = .ok (some n)) (hle : DenotesHead L n 0 leH)
+    (le : c.get (toStr "Nat.LE") = .ok (some n)) (hle : DenotesHead L n 0 leH)
     (dec : c.get (toStr "Nat.decLe") = .ok (some d)) (hdec : DenotesHead L d 0 dH)
     (ble : BoolEq B.P Bl bleH (fun a b => decide (a ≤ b)))
     (decision : ∀ diteH falseH, DenotesHead L l.dite 1 diteH → DenotesHead L l.false_ 0 falseH →

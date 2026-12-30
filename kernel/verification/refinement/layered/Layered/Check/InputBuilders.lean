@@ -197,7 +197,7 @@ theorem storage_default_empty {s : scope_backend.Storage}
     by rw [termLen, hla], rfl, rfl, cache_default_empty hc, cache_default_empty hc1,
     cache_default_empty hc2, cache_default_empty hc3, hl7, rfl, ?_⟩
   exact ⟨hwa, hw1, hw2, hw3, hw4, hw5, hw6, hw7,
-    by rw [hla]; exact Nat.zero_le _, by rw [hl1, hla], by rw [hl4, hla], by rw [hl5, hla], by rw [hl6, hla],
+    by rw [hla]; exact Nat.zero_le _, by rw [hl1]; exact Nat.zero_le _, by rw [hl4, hla], by rw [hl5, hla], by rw [hl6, hla],
     by rw [hl2]; decide, by rw [hl3]; decide⟩
 
 /-- The default term storage satisfies `StoreOK` over any well-formed level arena. Route, field by field, from
@@ -224,7 +224,7 @@ theorem storeOK_of_storage_default {L : verified_arena.Arena level_ast.Univ} {s 
   have hfree : ∀ k, arenaCell s.free_bounds k = none :=
     fun k => hwf.free_bounds.past k (by rw [hlfb]; exact Nat.zero_le _)
   have hftv : s.free_tail.val = [] := hft
-  refine ⟨⟨hL, hwf, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨hL, hwf, ?_, ?_, ?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_⟩
   · intro e he
     rw [hlen] at he
     exact absurd he (by omega)
@@ -252,6 +252,9 @@ theorem storeOK_of_storage_default {L : verified_arena.Arena level_ast.Univ} {s 
     · simp [hlen, hbl]
     · intro h
       exact (h hftv).elim
+  · intro i p cell
+    rw [hpacked i] at cell
+    cases cell
   · intro v idx hh
     exact (cache_has_of_empty he1 hh).elim
   · intro e v hh
@@ -793,8 +796,7 @@ private theorem termNamesIn_all (t : term.Terms) : Layered.Stateful.TermNamesIn 
     | Param p => exact Nat.lt_of_lt_of_le p.hBounds hge
     | Zero | Succ _ | Max _ _ | IMax _ _ => trivial
   · cases nd with
-    | Const n _ => exact Nat.lt_of_lt_of_le n.hBounds hge
-    | Proj n _ _ => exact Nat.lt_of_lt_of_le n.hBounds hge
+    | Const n _ | Proj n _ _ | Lam _ _ n _ | Pi _ _ n _ | Let _ _ _ n _ => exact Nat.lt_of_lt_of_le n.hBounds hge
     | _ => trivial
 
 private theorem arena_freeze_tail_nil {α : Type} {a a' : verified_arena.Arena α}

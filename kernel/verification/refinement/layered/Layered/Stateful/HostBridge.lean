@@ -187,6 +187,7 @@ def SafeTerm (W : Layered.Nbe.World) (ps : List U32) (e : U32) : Prop :=
 context accepts only `SafeTerm`s, and a safe `checkValue` against a `SafeTerm` type accepts only
 `SafeTerm` values. -/
 def SafeCheckMotive (W : Layered.Nbe.World) (Δ : Layered.Nbe.Ctx) : Layered.Nbe.Form → Prop
+  | .checkTail σ e => Δ.unsafe_ = false → σ.noSubst = true → SafeTerm W Δ.params e
   | .infer g σ e _ => g = .full → Δ.unsafe_ = false → σ.noSubst = true → SafeTerm W Δ.params e
   | .checkValue _ σ v t => Δ.unsafe_ = false → σ.noSubst = true →
       SafeTerm W Δ.params t → SafeTerm W Δ.params v
@@ -265,7 +266,7 @@ theorem safeTerm_app {f a : U32} (h : W.node e = some (.App f a)) (hf : SafeTerm
      | appR h' hs => cases nd_eq h h'; exact ha.2.2.2 hs
      | _ => exact absurd (nd_eq h ‹_›) (by simp)⟩
 
-theorem safeTerm_lam {d b : U32} (h : W.node e = some (.Lam d b)) (hd : SafeTerm W ps d)
+theorem safeTerm_lam {d b binderName : U32} {info : U8} (h : W.node e = some (.Lam d b binderName info)) (hd : SafeTerm W ps d)
     (hb : SafeTerm W ps b) : SafeTerm W ps e :=
   ⟨fun c hc => by
      cases hc with
@@ -283,7 +284,7 @@ theorem safeTerm_lam {d b : U32} (h : W.node e = some (.Lam d b)) (hd : SafeTerm
      | lamBody h' hs => cases nd_eq h h'; exact hb.2.2.2 hs
      | _ => exact absurd (nd_eq h ‹_›) (by simp)⟩
 
-theorem safeTerm_pi {d b : U32} (h : W.node e = some (.Pi d b)) (hd : SafeTerm W ps d)
+theorem safeTerm_pi {d b binderName : U32} {info : U8} (h : W.node e = some (.Pi d b binderName info)) (hd : SafeTerm W ps d)
     (hb : SafeTerm W ps b) : SafeTerm W ps e :=
   ⟨fun c hc => by
      cases hc with
@@ -301,7 +302,7 @@ theorem safeTerm_pi {d b : U32} (h : W.node e = some (.Pi d b)) (hd : SafeTerm W
      | piBody h' hs => cases nd_eq h h'; exact hb.2.2.2 hs
      | _ => exact absurd (nd_eq h ‹_›) (by simp)⟩
 
-theorem safeTerm_pi_inv {d b : U32} (h : W.node e = some (.Pi d b)) (he : SafeTerm W ps e) :
+theorem safeTerm_pi_inv {d b binderName : U32} {info : U8} (h : W.node e = some (.Pi d b binderName info)) (he : SafeTerm W ps e) :
     SafeTerm W ps d ∧ SafeTerm W ps b := by
   obtain ⟨hn, hl, hs, hns⟩ := he
   have hl' : Layered.Check.TermLevelsIn W ps d ∧ Layered.Check.TermLevelsIn W ps b := by
@@ -313,7 +314,7 @@ theorem safeTerm_pi_inv {d b : U32} (h : W.node e = some (.Pi d b)) (he : SafeTe
     ⟨fun c hc => hn c (.piBody h hc), hl'.2, fun {_} hs' => hs (.piBody h hs'),
       fun hs' => hns (.piBody h hs')⟩⟩
 
-theorem safeTerm_let {t v b : U32} (h : W.node e = some (.Let t v b)) (ht : SafeTerm W ps t)
+theorem safeTerm_let {t v b binderName : U32} {nd : Bool} (h : W.node e = some (.Let t v b binderName nd)) (ht : SafeTerm W ps t)
     (hv : SafeTerm W ps v) (hb : SafeTerm W ps b) : SafeTerm W ps e :=
   ⟨fun c hc => by
      cases hc with
@@ -441,6 +442,12 @@ theorem derives_safeCheck {W : Layered.Nbe.World} {Δ : Layered.Nbe.Ctx} {f : La
     intro _ hu hns; exact safeTerm_lam h1 (ihd rfl hu hns) (ihb rfl hu hns)
   | inferPi h1 _ _ _ _ _ _ _ ihd _ _ ihb _ =>
     intro hg hu hns; exact safeTerm_pi h1 (ihd hg hu hns) (ihb hg hu hns)
+  | tailEnd _ ih => exact ih rfl
+  | haveFull _ _ _ checked _ => exact fun _ => checked
+  | tailHave h1 _ _ _ _ _ _ _ _ _ iht _ ihv _ _ _ ihb
+  | tailLet h1 _ _ _ _ _ _ _ _ iht _ ihv _ _ _ _ ihb =>
+    intro hu hns
+    exact safeTerm_let h1 (iht rfl hu hns) (ihv rfl hu hns) (ihb hu hns)
   | letFull h1 _ _ _ _ _ _ _ _ iht _ ihv _ _ _ _ ihb =>
     intro _ hu hns
     exact safeTerm_let h1 (iht rfl hu hns) (ihv rfl hu hns) (ihb rfl hu hns)
@@ -645,19 +652,22 @@ inductive PhysTermTree (nodes : Nat → Option expr_ast.Node)
       PhysTermTree nodes srcLevels decodeName f fT →
       PhysTermTree nodes srcLevels decodeName a aT →
       PhysTermTree nodes srcLevels decodeName e (.app fT aT)
-  | lam {e d b dT bT} : nodes e.val = some (.Lam d b) →
+  | lam {e d b dT bT binderName info nm} : nodes e.val = some (.Lam d b binderName info) →
+      decodeName binderName = some nm → info.val < 4 →
       PhysTermTree nodes srcLevels decodeName d dT →
       PhysTermTree nodes srcLevels decodeName b bT →
       PhysTermTree nodes srcLevels decodeName e (.lam dT bT)
-  | pi {e d b dT bT} : nodes e.val = some (.Pi d b) →
+  | pi {e d b dT bT binderName info nm} : nodes e.val = some (.Pi d b binderName info) →
+      decodeName binderName = some nm → info.val < 4 →
       PhysTermTree nodes srcLevels decodeName d dT →
       PhysTermTree nodes srcLevels decodeName b bT →
       PhysTermTree nodes srcLevels decodeName e (.pi dT bT)
-  | letE {e ty v b tyT vT bT} : nodes e.val = some (.Let ty v b) →
+  | letE {e ty v b tyT vT bT binderName nd nm} : nodes e.val = some (.Let ty v b binderName nd) →
+      decodeName binderName = some nm →
       PhysTermTree nodes srcLevels decodeName ty tyT →
       PhysTermTree nodes srcLevels decodeName v vT →
       PhysTermTree nodes srcLevels decodeName b bT →
-      PhysTermTree nodes srcLevels decodeName e (.letE tyT vT bT)
+      PhysTermTree nodes srcLevels decodeName e (.letE tyT vT bT nd)
   | proj {e owner nm idx s sT} : nodes e.val = some (.Proj owner idx s) →
       decodeName owner = some nm →
       PhysTermTree nodes srcLevels decodeName s sT →
@@ -778,7 +788,7 @@ def stringLiteralHeads (text : String) : List Model.Name :=
 def TermHasString (text : String) : Model.Term → Prop
   | .strLit s => s = text
   | .app f a | .lam f a | .pi f a => TermHasString text f ∨ TermHasString text a
-  | .letE t v b => TermHasString text t ∨ TermHasString text v ∨ TermHasString text b
+  | .letE t v b _ => TermHasString text t ∨ TermHasString text v ∨ TermHasString text b
   | .proj _ _ s => TermHasString text s
   | _ => False
 
@@ -801,7 +811,7 @@ def byteLiteralHeads (bs : List UInt8) : List Model.Name :=
 def TermHasBytes (text : List UInt8) : Model.Term → Prop
   | .byteArrayLit s => s = text
   | .app f a | .lam f a | .pi f a => TermHasBytes text f ∨ TermHasBytes text a
-  | .letE t v b => TermHasBytes text t ∨ TermHasBytes text v ∨ TermHasBytes text b
+  | .letE t v b _ => TermHasBytes text t ∨ TermHasBytes text v ∨ TermHasBytes text b
   | .proj _ _ s => TermHasBytes text s
   | _ => False
 
@@ -860,7 +870,7 @@ theorem termHasString_to_tree {text : String} {t : Model.Term}
   | app f a ihf iha => exact h.elim (fun hf => .inl (ihf hf)) (fun ha => .inr (iha ha))
   | lam f a ihf iha => exact h.elim (fun hf => .inl (ihf hf)) (fun ha => .inr (iha ha))
   | pi f a ihf iha => exact h.elim (fun hf => .inl (ihf hf)) (fun ha => .inr (iha ha))
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     rcases h with ht | hv | hb
     · exact .inl (iht ht)
     · exact .inr (.inl (ihv hv))
@@ -925,7 +935,7 @@ theorem termHasBytes_to_tree {text : List UInt8} {t : Model.Term}
   | app f a ihf iha => exact h.elim (fun hf => .inl (ihf hf)) (fun ha => .inr (iha ha))
   | lam f a ihf iha => exact h.elim (fun hf => .inl (ihf hf)) (fun ha => .inr (iha ha))
   | pi f a ihf iha => exact h.elim (fun hf => .inl (ihf hf)) (fun ha => .inr (iha ha))
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     rcases h with ht | hv | hb
     · exact .inl (iht ht)
     · exact .inr (.inl (ihv hv))
@@ -1201,21 +1211,21 @@ theorem ctermNames_in_mentions {nodes : Nat → Option expr_ast.Node}
     | appR h' hs => cases node_eq_of h h'; obtain ⟨nm, hd, hm⟩ := iha hs
                     exact ⟨nm, hd, by simp [Model.Term.mentions, hm]⟩
     | _ => exact absurd (node_eq_of h ‹_›) (by simp)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     cases hc with
     | lamDom h' hs => cases node_eq_of h h'; obtain ⟨nm, hd, hm⟩ := ihd hs
                       exact ⟨nm, hd, by simp [Model.Term.mentions, hm]⟩
     | lamBody h' hs => cases node_eq_of h h'; obtain ⟨nm, hd, hm⟩ := ihb hs
                        exact ⟨nm, hd, by simp [Model.Term.mentions, hm]⟩
     | _ => exact absurd (node_eq_of h ‹_›) (by simp)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     cases hc with
     | piDom h' hs => cases node_eq_of h h'; obtain ⟨nm, hd, hm⟩ := ihd hs
                      exact ⟨nm, hd, by simp [Model.Term.mentions, hm]⟩
     | piBody h' hs => cases node_eq_of h h'; obtain ⟨nm, hd, hm⟩ := ihb hs
                       exact ⟨nm, hd, by simp [Model.Term.mentions, hm]⟩
     | _ => exact absurd (node_eq_of h ‹_›) (by simp)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     cases hc with
     | letTy h' hs => cases node_eq_of h h'; obtain ⟨nm, hd, hm⟩ := iht hs
                      exact ⟨nm, hd, by simp [Model.Term.mentions, hm]⟩
@@ -1626,17 +1636,17 @@ theorem physTermTree_levelsIn {W : Layered.Nbe.World} {decodeName : U32 → Opti
     cases hlv with
     | app h' hf ha => cases nd_eq h h'; exact ⟨ihf hf, iha ha⟩
     | _ => exact absurd (nd_eq h ‹_›) (by simp)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     rw [nodesOfWorld_u32] at h
     cases hlv with
     | lam h' hd hb => cases nd_eq h h'; exact ⟨ihd hd, ihb hb⟩
     | _ => exact absurd (nd_eq h ‹_›) (by simp)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     rw [nodesOfWorld_u32] at h
     cases hlv with
     | pi h' hd hb => cases nd_eq h h'; exact ⟨ihd hd, ihb hb⟩
     | _ => exact absurd (nd_eq h ‹_›) (by simp)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     rw [nodesOfWorld_u32] at h
     cases hlv with
     | letE h' ht hv hb => cases nd_eq h h'; exact ⟨iht ht, ihv hv, ihb hb⟩
@@ -1967,11 +1977,11 @@ private theorem reads_cast_pi {a n m : Nat} (h : a = ps.length) {Ξ : Leap.EndSt
   subst h; exact .pi hd hb
 
 private theorem reads_cast_letE {a n m : Nat} (h : a = ps.length) {Ξ : Leap.EndStatement.LocalContext ζ a n m} {ψ : Nat → Option (Var n)}
-    {t v b : Model.Term} {t' v' : Expr ζ a n} {b' : Expr ζ a (n + 1)}
+    {t v b : Model.Term} {nd : Bool} {t' v' : Expr ζ a n} {b' : Expr ζ a (n + 1)}
     (ht : Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ t (h ▸ t'))
     (hv : Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ v (h ▸ v'))
     (hb : Model.Reads E R ρ ps hnd (h ▸ Ξ.snocLet t' v') (Model.liftFree ψ) b (h ▸ b')) :
-    Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ (.letE t v b) (h ▸ Expr.letE t' v' b') := by
+    Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ (.letE t v b nd) (h ▸ Expr.letE t' v' b') := by
   subst h; exact .letE ht hv hb
 
 private theorem reads_cast_natLit {a n m : Nat} (h : a = ps.length) {Ξ : Leap.EndStatement.LocalContext ζ a n m} {ψ : Nat → Option (Var n)}
@@ -2093,7 +2103,7 @@ theorem exprDenotes_to_reads_stage {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as �
   | lam d b ihd ihb =>
     simp only [Model.OpenTerm.close] at ht
     cases ht with
-    | lam hn' hd hb =>
+    | lam hn' _ _ hd hb =>
       cases hden with
       | lam hn hD hB =>
         cases node_eq hn hn'
@@ -2104,7 +2114,7 @@ theorem exprDenotes_to_reads_stage {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as �
   | pi d b ihd ihb =>
     simp only [Model.OpenTerm.close] at ht
     cases ht with
-    | pi hn' hd hb =>
+    | pi hn' _ _ hd hb =>
       cases hden with
       | pi hn hD hB =>
         cases node_eq hn hn'
@@ -2112,10 +2122,10 @@ theorem exprDenotes_to_reads_stage {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as �
           (ihb _ (ψ := Model.liftFree ψ) (fun x => by simp [Leap.EndStatement.liftFree, Model.liftFree, agree x])
             hb (fun h m => coord h (.inr m)) hB)
       | _ => exact absurd (node_eq hn' ‹_›) (by simp)
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     simp only [Model.OpenTerm.close] at ht
     cases ht with
-    | letE hn' htt hv hb =>
+    | letE hn' _ htt hv hb =>
       cases hden with
       | letE hn hT hV hB =>
         cases node_eq hn hn'
@@ -2420,8 +2430,8 @@ private theorem reads_inv_pi {a n m : Nat} (h : a = ps.length) {Ξ : Leap.EndSta
   | pi hd hb => exact ⟨_, _, rfl, hd, hb⟩
 
 private theorem reads_inv_letE {a n m : Nat} (h : a = ps.length) {Ξ : Leap.EndStatement.LocalContext ζ a n m} {ψ : Nat → Option (Var n)}
-    {t v b : Model.Term} {e' : Expr ζ a n}
-    (hr : Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ (.letE t v b) (h ▸ e')) :
+    {t v b : Model.Term} {nd : Bool} {e' : Expr ζ a n}
+    (hr : Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ (.letE t v b nd) (h ▸ e')) :
     ∃ t' v' b', e' = .letE t' v' b' ∧ Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ t (h ▸ t') ∧
       Model.Reads E R ρ ps hnd (h ▸ Ξ) ψ v (h ▸ v') ∧
       Model.Reads E R ρ ps hnd (h ▸ Ξ.snocLet t' v') (Model.liftFree ψ) b (h ▸ b') := by
@@ -2552,7 +2562,7 @@ theorem reads_to_exprDenotes_open {P : Model.Pred} {ν : Model.Renaming} {W : La
         (fun h => hnat (.inl h)) (fun text h => hstr text (.inl h)) (fun text h => hbytes text (.inl h)) hrf)
       (iha Ξ agree (fun nm hm => hmentions nm (by simp [Model.Term.mentions, hm])) hlv.2
         (fun h => hnat (.inr h)) (fun text h => hstr text (.inr h)) (fun text h => hbytes text (.inr h)) hrx)
-  | lam hn _ _ ihd ihb =>
+  | lam hn _ _ _ _ ihd ihb =>
     obtain ⟨d', b', rfl, hrd, hrb⟩ := reads_inv_lam hps.length_eq hreads
     refine .lam hn
       (ihd Ξ agree (fun nm hm => hmentions nm (by simp [Model.Term.mentions, hm])) hlv.1
@@ -2560,7 +2570,7 @@ theorem reads_to_exprDenotes_open {P : Model.Pred} {ν : Model.Renaming} {W : La
     exact ihb (Ξ.snocVar d') (fun i => by simp [Leap.EndStatement.liftFree, Model.liftFree, agree i])
       (fun nm hm => hmentions nm (by simp [Model.Term.mentions, hm])) hlv.2
       (fun h => hnat (.inr h)) (fun text h => hstr text (.inr h)) (fun text h => hbytes text (.inr h)) hrb
-  | pi hn _ _ ihd ihb =>
+  | pi hn _ _ _ _ ihd ihb =>
     obtain ⟨d', b', rfl, hrd, hrb⟩ := reads_inv_pi hps.length_eq hreads
     refine .pi hn
       (ihd Ξ agree (fun nm hm => hmentions nm (by simp [Model.Term.mentions, hm])) hlv.1
@@ -2568,7 +2578,7 @@ theorem reads_to_exprDenotes_open {P : Model.Pred} {ν : Model.Renaming} {W : La
     exact ihb (Ξ.snocVar d') (fun i => by simp [Leap.EndStatement.liftFree, Model.liftFree, agree i])
       (fun nm hm => hmentions nm (by simp [Model.Term.mentions, hm])) hlv.2
       (fun h => hnat (.inr h)) (fun text h => hstr text (.inr h)) (fun text h => hbytes text (.inr h)) hrb
-  | letE hn _ _ _ iht ihv ihb =>
+  | letE hn _ _ _ _ iht ihv ihb =>
     obtain ⟨t', v', b', rfl, hrt, hrv, hrb⟩ := reads_inv_letE hps.length_eq hreads
     refine .letE hn
       (iht Ξ agree (fun nm hm => hmentions nm (by simp [Model.Term.mentions, hm])) hlv.1
@@ -2722,7 +2732,7 @@ theorem exprProjTeleOK_iff_projTeleOK_stage {ζ : Sigs} {E : Env ζ} {pre : puni
   | lam d b ihd ihb =>
     simp only [Model.OpenTerm.close] at ht
     cases ht with
-    | lam h td tb =>
+    | lam h _ _ td tb =>
       constructor
       · intro hp
         cases hp with
@@ -2734,7 +2744,7 @@ theorem exprProjTeleOK_iff_projTeleOK_stage {ζ : Sigs} {E : Env ζ} {pre : puni
   | pi d b ihd ihb =>
     simp only [Model.OpenTerm.close] at ht
     cases ht with
-    | pi h td tb =>
+    | pi h _ _ td tb =>
       constructor
       · intro hp
         cases hp with
@@ -2743,10 +2753,10 @@ theorem exprProjTeleOK_iff_projTeleOK_stage {ζ : Sigs} {E : Env ζ} {pre : puni
       · intro hq
         cases hq with
         | pi hd hb => exact .pi h ((ihd td (fun h m => coord h (.inl m))).mpr hd) ((ihb tb (fun h m => coord h (.inr m))).mpr hb)
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     simp only [Model.OpenTerm.close] at ht
     cases ht with
-    | letE h tt tv tb =>
+    | letE h _ tt tv tb =>
       constructor
       · intro hp
         cases hp with
@@ -2876,7 +2886,7 @@ theorem nodesAvoids_iff {e : U32} {t : Model.Term}
     · intro hav
       simp only [Model.Term.avoids, Bool.and_eq_true] at hav
       exact .app (nv_of h) ((ihf i).mpr hav.1) ((iha i).mpr hav.2)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     constructor
     · intro hav
       cases hav with
@@ -2887,7 +2897,7 @@ theorem nodesAvoids_iff {e : U32} {t : Model.Term}
     · intro hav
       simp only [Model.Term.avoids, Bool.and_eq_true] at hav
       exact .lam (nv_of h) ((ihd i).mpr hav.1) ((ihb (i + 1)).mpr hav.2)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     constructor
     · intro hav
       cases hav with
@@ -2898,7 +2908,7 @@ theorem nodesAvoids_iff {e : U32} {t : Model.Term}
     · intro hav
       simp only [Model.Term.avoids, Bool.and_eq_true] at hav
       exact .pi (nv_of h) ((ihd i).mpr hav.1) ((ihb (i + 1)).mpr hav.2)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     constructor
     · intro hav
       cases hav with
@@ -2924,11 +2934,11 @@ theorem piBodyAt_tree {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcLev
   induction hb generalizing t with
   | zero hv =>
     cases ht with
-    | pi h _ hbt => cases nv_eq h hv; exact ⟨_, hbt, rfl⟩
+    | pi h _ _ _ hbt => cases nv_eq h hv; exact ⟨_, hbt, rfl⟩
     | _ => cases nv_eq ‹_› hv
   | succ hv _ ih =>
     cases ht with
-    | pi h _ hbt => cases nv_eq h hv; exact ih hbt
+    | pi h _ _ _ hbt => cases nv_eq h hv; exact ih hbt
     | _ => cases nv_eq ‹_› hv
 
 theorem tree_piBodyAt {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcLevels decodeName e t)
@@ -2938,14 +2948,14 @@ theorem tree_piBodyAt {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcLev
   induction k generalizing e t with
   | zero =>
     cases ht with
-    | pi h _ hbt =>
+    | pi h _ _ _ hbt =>
       simp only [Model.Term.piBodyAt, Option.some.injEq] at hb
       subst hb
       exact ⟨_, .zero (nv_of h), hbt⟩
     | _ => simp [Model.Term.piBodyAt] at hb
   | succ k ih =>
     cases ht with
-    | pi h _ hbt =>
+    | pi h _ _ _ hbt =>
       simp only [Model.Term.piBodyAt] at hb
       obtain ⟨r, hr, htr⟩ := ih hbt hb
       exact ⟨r, .succ (nv_of h) hr, htr⟩
@@ -2958,11 +2968,11 @@ theorem piDomainAt_tree {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcL
   induction hd generalizing t with
   | zero hv =>
     cases ht with
-    | pi h hdt _ => cases nv_eq h hv; exact ⟨_, hdt, rfl⟩
+    | pi h _ _ hdt _ => cases nv_eq h hv; exact ⟨_, hdt, rfl⟩
     | _ => cases nv_eq ‹_› hv
   | succ hv _ ih =>
     cases ht with
-    | pi h _ hbt => cases nv_eq h hv; exact ih hbt
+    | pi h _ _ _ hbt => cases nv_eq h hv; exact ih hbt
     | _ => cases nv_eq ‹_› hv
 
 theorem tree_piDomainAt {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcLevels decodeName e t)
@@ -2972,14 +2982,14 @@ theorem tree_piDomainAt {e : U32} {t : Model.Term} (ht : PhysTermTree nodes srcL
   induction k generalizing e t with
   | zero =>
     cases ht with
-    | pi h hdt _ =>
+    | pi h _ _ hdt _ =>
       simp only [Model.Term.piDomainAt, Option.some.injEq] at hd
       subst hd
       exact ⟨_, .zero (nv_of h), hdt⟩
     | _ => simp [Model.Term.piDomainAt] at hd
   | succ k ih =>
     cases ht with
-    | pi h _ hbt =>
+    | pi h _ _ _ hbt =>
       simp only [Model.Term.piDomainAt] at hd
       obtain ⟨r, hr, htr⟩ := ih hbt hd
       exact ⟨r, .succ (nv_of h) hr, htr⟩
@@ -3701,21 +3711,21 @@ private theorem tree_mentions_names {W : Layered.Nbe.World} {decodeName : U32 �
     rcases hm with hm | hm
     · obtain ⟨c, hc, hn⟩ := ihf nm hm; exact ⟨c, hc, .appL h hn⟩
     · obtain ⟨c, hc, hn⟩ := iha nm hm; exact ⟨c, hc, .appR h hn⟩
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     intro nm hm
     rw [nodesOfWorld_u32] at h
     simp only [Model.Term.mentions, List.mem_append] at hm
     rcases hm with hm | hm
     · obtain ⟨c, hc, hn⟩ := ihd nm hm; exact ⟨c, hc, .lamDom h hn⟩
     · obtain ⟨c, hc, hn⟩ := ihb nm hm; exact ⟨c, hc, .lamBody h hn⟩
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     intro nm hm
     rw [nodesOfWorld_u32] at h
     simp only [Model.Term.mentions, List.mem_append] at hm
     rcases hm with hm | hm
     · obtain ⟨c, hc, hn⟩ := ihd nm hm; exact ⟨c, hc, .piDom h hn⟩
     · obtain ⟨c, hc, hn⟩ := ihb nm hm; exact ⟨c, hc, .piBody h hn⟩
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     intro nm hm
     rw [nodesOfWorld_u32] at h
     simp only [Model.Term.mentions, List.mem_append] at hm
@@ -3742,17 +3752,17 @@ theorem tree_hasNat {W : Layered.Nbe.World} {decodeName : U32 → Option Model.N
     rcases hn with hn | hn
     · exact .appL h (ihf hn)
     · exact .appR h (iha hn)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasNatTree] at hn
     rcases hn with hn | hn
     · exact .lamDom h (ihd hn)
     · exact .lamBody h (ihb hn)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasNatTree] at hn
     rcases hn with hn | hn
     · exact .piDom h (ihd hn)
     · exact .piBody h (ihb hn)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasNatTree] at hn
     rcases hn with hn | hn | hn
     · exact .letTy h (iht hn)
@@ -3774,17 +3784,17 @@ theorem tree_hasStr {W : Layered.Nbe.World} {decodeName : U32 → Option Model.N
     rcases hn with hn | hn
     · exact .appL h (ihf hn)
     · exact .appR h (iha hn)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasStrTree] at hn
     rcases hn with hn | hn
     · exact .lamDom h (ihd hn)
     · exact .lamBody h (ihb hn)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasStrTree] at hn
     rcases hn with hn | hn
     · exact .piDom h (ihd hn)
     · exact .piBody h (ihb hn)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasStrTree] at hn
     rcases hn with hn | hn | hn
     · exact .letTy h (iht hn)
@@ -3805,17 +3815,17 @@ theorem tree_hasByteArray {W : Layered.Nbe.World} {decodeName : U32 → Option M
     rcases hn with hn | hn
     · exact .appL h (ihf hn)
     · exact .appR h (iha hn)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasByteArrayTree] at hn
     rcases hn with hn | hn
     · exact .lamDom h (ihd hn)
     · exact .lamBody h (ihb hn)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasByteArrayTree] at hn
     rcases hn with hn | hn
     · exact .piDom h (ihd hn)
     · exact .piBody h (ihb hn)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     intro hn; rw [nodesOfWorld_u32] at h; simp only [TermHasByteArrayTree] at hn
     rcases hn with hn | hn | hn
     · exact .letTy h (iht hn)

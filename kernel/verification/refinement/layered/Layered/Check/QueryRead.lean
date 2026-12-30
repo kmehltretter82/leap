@@ -338,7 +338,7 @@ private theorem maxBound_le_of_substBlock_free (ids : List U32) :
     refine ⟨maxBound_le_of_substBlock_free ids t d h.1, ?_⟩
     have body := maxBound_le_of_substBlock_free ids b (d + 1) (by omega)
     omega
-  | .letE t v b, d, h => by
+  | .letE t v b _, d, h => by
     simp only [RawTerm.substBlock, RawTerm.maxBound, Nat.max_le] at h ⊢
     refine ⟨maxBound_le_of_substBlock_free ids t d h.1, maxBound_le_of_substBlock_free ids v d h.2.1, ?_⟩
     have body := maxBound_le_of_substBlock_free ids b (d + 1) (by omega)

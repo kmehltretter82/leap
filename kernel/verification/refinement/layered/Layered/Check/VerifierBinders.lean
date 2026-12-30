@@ -1,4 +1,4 @@
-import Layered.Check.TermsPrivExt
+import Layered.Check.VerifierBuilders
 import Layered.Check.VerifierTermStep
 import Layered.Check.SchemaCert
 
@@ -23,20 +23,13 @@ private theorem verifier_binder {v w : native.Verifier} {p dom b i : U32}
     (base : TermsPrivExt v.en.t v.en.t) (hd : InNodes v.en.t dom) (hb : InNodes v.en.t b) :
     w = { v with en := { v.en with t := w.en.t } } ∧ TermsPrivExt v.en.t w.en.t ∧ InNodes w.en.t i ∧
       w.en.t.u = v.en.t.u := by
-  rcases call with call | call <;>
-  · first | unfold native.Verifier.pi at call | unfold native.Verifier.lam at call
-    obtain ⟨⟨body1, t⟩, hab, call⟩ := bind_eq_ok call
-    simp only [Aeneas.Std.uncurry_apply_pair] at call
-    obtain ⟨⟨i', t1⟩, hnode, call⟩ := bind_eq_ok call
-    simp only [Aeneas.Std.uncurry_apply_pair] at call
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
-    obtain ⟨e1, hb1⟩ := terms_abstract_free_priv_ext base hb hab
-    obtain ⟨-, -, hu1, -⟩ := abstract_free_ok base.1 hab
-    obtain ⟨rd, hrd⟩ := e1.1.terms.decodes dom (nodes_mono base.1 e1 hd)
-    obtain ⟨rb, hrb⟩ := e1.1.terms.decodes body1 hb1
-    obtain ⟨e2, hi⟩ := terms_node_priv_ext e1 hnode ⟨rd, rb, rfl, hrd, hrb⟩
-    obtain ⟨-, -, hu2, -⟩ := terms_node_store_ok e1.1 hnode
-    exact ⟨rfl, e2, hi, hu2.trans hu1⟩
+  obtain ⟨_, hrd⟩ := base.1.terms.decodes dom hd
+  obtain ⟨_, hrb⟩ := base.1.terms.decodes b hb
+  rcases call with call | call
+  · obtain ⟨hw, built⟩ := verifier_pi_term base hrd hrb call
+    exact ⟨hw, built.growth, built.bound, built.u⟩
+  · obtain ⟨hw, built⟩ := verifier_lam_term base hrd hrb call
+    exact ⟨hw, built.growth, built.bound, built.u⟩
 
 theorem holds_loop_frame (ctx : Slice (U32 × U32)) :
     ∀ v pi l r i (out : native.Verifier × U32 × U32 × U32),

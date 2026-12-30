@@ -42,11 +42,11 @@ theorem denotesTerm_raw {s : parse.Input} {e : U32} {tm : Model.Term} (h : Denot
   | const c _ _ => exact ⟨_, .const c⟩
   | app c _ _ ihf iha =>
     obtain ⟨_, f⟩ := ihf; obtain ⟨_, a⟩ := iha; exact ⟨_, .app c f a⟩
-  | lam c _ _ iht ihb =>
+  | lam c _ _ _ _ iht ihb =>
     obtain ⟨_, t⟩ := iht; obtain ⟨_, b⟩ := ihb; exact ⟨_, .lam c t b⟩
-  | pi c _ _ iht ihb =>
+  | pi c _ _ _ _ iht ihb =>
     obtain ⟨_, t⟩ := iht; obtain ⟨_, b⟩ := ihb; exact ⟨_, .pi c t b⟩
-  | letE c _ _ _ iht ihv ihb =>
+  | letE c _ _ _ _ iht ihv ihb =>
     obtain ⟨_, t⟩ := iht; obtain ⟨_, v⟩ := ihv; obtain ⟨_, b⟩ := ihb; exact ⟨_, .letE c t v b⟩
   | proj c _ _ iha =>
     obtain ⟨_, a⟩ := iha; exact ⟨_, .proj c a⟩

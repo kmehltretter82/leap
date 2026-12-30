@@ -187,11 +187,15 @@ theorem meaningOfInput_readNode_iff {s : parse.Input} {nd : expr_ast.Node} {t : 
           ∃ nm ls, DenotesName s n nm ∧
             List.Forall₂ (DenotesLevel s) (UniverseArgs.toList us) ls ∧ t = .const nm ls
       | .App f a => ∃ tf ta, DenotesTerm s f tf ∧ DenotesTerm s a ta ∧ t = .app tf ta
-      | .Lam d b => ∃ td tb, DenotesTerm s d td ∧ DenotesTerm s b tb ∧ t = .lam td tb
-      | .Pi d b => ∃ td tb, DenotesTerm s d td ∧ DenotesTerm s b tb ∧ t = .pi td tb
-      | .Let ty v b =>
-          ∃ tty tv tb, DenotesTerm s ty tty ∧ DenotesTerm s v tv ∧ DenotesTerm s b tb ∧
-            t = .letE tty tv tb
+      | .Lam d b n info =>
+          ∃ nm td tb, DenotesName s n nm ∧ info.val < 4 ∧
+            DenotesTerm s d td ∧ DenotesTerm s b tb ∧ t = .lam td tb
+      | .Pi d b n info =>
+          ∃ nm td tb, DenotesName s n nm ∧ info.val < 4 ∧
+            DenotesTerm s d td ∧ DenotesTerm s b tb ∧ t = .pi td tb
+      | .Let ty v b n nondep =>
+          ∃ nm tty tv tb, DenotesName s n nm ∧ DenotesTerm s ty tty ∧ DenotesTerm s v tv ∧
+            DenotesTerm s b tb ∧ t = .letE tty tv tb nondep
       | .Proj owner idx a =>
           ∃ nm ta, DenotesName s owner nm ∧ DenotesTerm s a ta ∧ t = .proj nm idx.val ta
       | .Nat k => t = .natLit k.val
@@ -213,21 +217,20 @@ theorem meaningOfInput_readNode_iff {s : parse.Input} {nd : expr_ast.Node} {t : 
       meaningOfInput_term_iff]
     exact ⟨fun ⟨tf, h1, ta, h2, h3⟩ => ⟨tf, ta, h1, h2, h3.symm⟩,
       fun ⟨tf, ta, h1, h2, h3⟩ => ⟨tf, h1, ta, h2, h3.symm⟩⟩
-  | Lam d b =>
-    simp only [HandleInterp.readNode, Option.bind_eq_bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq,
-      meaningOfInput_term_iff]
-    exact ⟨fun ⟨td, h1, tb, h2, h3⟩ => ⟨td, tb, h1, h2, h3.symm⟩,
-      fun ⟨td, tb, h1, h2, h3⟩ => ⟨td, h1, tb, h2, h3.symm⟩⟩
-  | Pi d b =>
-    simp only [HandleInterp.readNode, Option.bind_eq_bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq,
-      meaningOfInput_term_iff]
-    exact ⟨fun ⟨td, h1, tb, h2, h3⟩ => ⟨td, tb, h1, h2, h3.symm⟩,
-      fun ⟨td, tb, h1, h2, h3⟩ => ⟨td, h1, tb, h2, h3.symm⟩⟩
-  | Let ty v b =>
-    simp only [HandleInterp.readNode, Option.bind_eq_bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq,
-      meaningOfInput_term_iff]
-    exact ⟨fun ⟨tty, h1, tv, h2, tb, h3, h4⟩ => ⟨tty, tv, tb, h1, h2, h3, h4.symm⟩,
-      fun ⟨tty, tv, tb, h1, h2, h3, h4⟩ => ⟨tty, h1, tv, h2, tb, h3, h4.symm⟩⟩
+  | Lam d b n info | Pi d b n info =>
+    by_cases valid : info.val ≤ 3
+    · simp only [HandleInterp.readNode, guard, valid, ↓reduceIte, Option.bind_eq_bind,
+        Option.bind_eq_some_iff, Pure.pure, Option.bind_some, Option.some.injEq,
+        meaningOfInput_name_iff, meaningOfInput_term_iff]
+      exact ⟨fun ⟨nm, hn, td, hd, tb, hb, he⟩ => ⟨nm, td, tb, hn, Nat.lt_succ_of_le valid, hd, hb, he.symm⟩,
+        fun ⟨nm, td, tb, hn, _, hd, hb, he⟩ => ⟨nm, hn, td, hd, tb, hb, he.symm⟩⟩
+    · have bad : ¬ info.val < 4 := by omega
+      simp [HandleInterp.readNode, guard, valid, bad]
+  | Let ty v b n nondep =>
+    simp only [HandleInterp.readNode, Option.bind_eq_bind, Option.bind_eq_some_iff, Pure.pure,
+      Option.some.injEq, meaningOfInput_name_iff, meaningOfInput_term_iff]
+    exact ⟨fun ⟨nm, hn, tty, ht, tv, hv, tb, hb, he⟩ => ⟨nm, tty, tv, tb, hn, ht, hv, hb, he.symm⟩,
+      fun ⟨nm, tty, tv, tb, hn, ht, hv, hb, he⟩ => ⟨nm, hn, tty, ht, tv, hv, tb, hb, he.symm⟩⟩
   | Proj owner idx a =>
     simp only [HandleInterp.readNode, Option.bind_eq_bind, Option.bind_eq_some_iff, Pure.pure, Option.some.injEq,
       meaningOfInput_name_iff, meaningOfInput_term_iff]
@@ -235,6 +238,25 @@ theorem meaningOfInput_readNode_iff {s : parse.Input} {nd : expr_ast.Node} {t : 
       fun ⟨nm, ta, h1, h2, h3⟩ => ⟨nm, h1, ta, h2, h3.symm⟩⟩
   | Nat k => simp only [HandleInterp.readNode, Option.some.injEq]; exact eq_comm
   | Str _ | ByteArray _ => simp only [HandleInterp.readNode, Option.some.injEq]; exact eq_comm
+
+theorem meaningOfInput_readNode_of_cell {s : parse.Input} {h : U32}
+    {nd : expr_ast.Node} {t : Model.Term}
+    (hcell : termCell s.t.scope h.val = some nd) (hdt : DenotesTerm s h t) :
+    (meaningOfInput s).readNode nd = some t := by
+  apply meaningOfInput_readNode_iff.mpr
+  cases hdt with
+  | bound hc => rw [hcell] at hc; cases hc; rfl
+  | free hc => rw [hcell] at hc; cases hc; rfl
+  | sort hc hl => rw [hcell] at hc; cases hc; exact ⟨_, hl, rfl⟩
+  | const hc hn hls => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, hls, rfl⟩
+  | app hc hf' ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hf', ha, rfl⟩
+  | lam hc hn hi hd hb => rw [hcell] at hc; cases hc; exact ⟨_, _, _, hn, hi, hd, hb, rfl⟩
+  | pi hc hn hi hd hb => rw [hcell] at hc; cases hc; exact ⟨_, _, _, hn, hi, hd, hb, rfl⟩
+  | letE hc hn hty hv hb => rw [hcell] at hc; cases hc; exact ⟨_, _, _, _, hn, hty, hv, hb, rfl⟩
+  | proj hc hn ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, ha, rfl⟩
+  | natLit hc => rw [hcell] at hc; cases hc; rfl
+  | strLit hc => rw [hcell] at hc; cases hc; rfl
+  | byteArrayLit hc => rw [hcell] at hc; cases hc; rfl
 
 private theorem readHints_eq (h : env.Hints) : HandleInterp.readHints h = hintsOfRaw h := by
   cases h <;> rfl
@@ -365,10 +387,10 @@ private theorem meaningOfInput_readKind_of_denotes {s : parse.Input}
   · simp only [HandleInterp.readKind, eraseQuotMetaKind, Bind.bind, Option.bind, Pure.pure,
       readQuotStr_eq, hd]
 
-/-- `DenotesRow` yields exact `Meaning.readRow` up to `eraseQuotMetaRow` (Flag 2a-6):
+/-- `DenotesRowFields` yields exact `Meaning.readRow` up to `eraseQuotMetaRow` (Flag 2a-6):
 `Kernel.env.Kind.Quot` stores only the quotient kind string, not `family`/`eqName`. -/
-theorem meaningOfInput_readRow_of_denotes {s : parse.Input}
-    {raw : env.Decl} {r : Model.Row} (hd : DenotesRow s raw r) :
+theorem meaningOfInput_readRow_of_fields {s : parse.Input}
+    {raw : env.Decl} {r : Model.Row} (hd : DenotesRowFields s raw r) :
     (meaningOfInput s).readRow raw = some (eraseQuotMetaRow r) := by
   have hps := (list_mapM_option_iff (meaningOfInput s).name).mpr
     (hd.params.imp fun _ _ hn => meaningOfInput_name_iff.mpr hn)
@@ -376,6 +398,11 @@ theorem meaningOfInput_readRow_of_denotes {s : parse.Input}
     meaningOfInput_name_iff.mpr hd.name, hps,
     meaningOfInput_term_iff.mpr hd.type,
     meaningOfInput_readKind_of_denotes hd.kind, hd.unsafeEq, hd.partialEq]
+
+theorem meaningOfInput_readRow_of_denotes {s : parse.Input}
+    {raw : env.Decl} {r : Model.Row} (hd : DenotesRow s raw r) :
+    (meaningOfInput s).readRow raw = some (eraseQuotMetaRow r) :=
+  meaningOfInput_readRow_of_fields hd.toDenotesRowFields
 
 theorem meaningOfInput_le_of_arenasExtend {s₀ s : parse.Input}
     (hext : ArenasExtend s₀ s) :
@@ -1111,7 +1138,7 @@ theorem input_level_univNamesIn {s s' : parse.Input}
 theorem input_node_nodeNamesIn {s s' : parse.Input}
     {nd : expr_ast.Node} {res : U32} (hp : DenotationArenasOK s)
     (hcall : parse.Input.node s nd = Result.ok (res, s')) :
-    NodeNamesIn (arenaLen s.env.names) nd ∧
+    Layered.Terms.CellNamesIn (arenaLen s.env.names) nd ∧
     term.Terms.node s.t nd = Result.ok (res, s'.t) ∧
     s' = { s with t := s'.t } := by
   have hnamed : ∀ (nm : U32) (n1 : expr_ast.Node),
@@ -1146,7 +1173,16 @@ theorem input_node_nodeNamesIn {s s' : parse.Input}
   | Proj nm idx a =>
     simp only [bind_ok] at hcall
     exact hnamed nm (.Proj nm idx a) hcall
-  | Bound _ | Free _ | «Sort» _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Nat _ | Str _ | ByteArray _ =>
+  | Lam d b nm info =>
+    simp only [bind_ok] at hcall
+    exact hnamed nm (.Lam d b nm info) hcall
+  | Pi d b nm info =>
+    simp only [bind_ok] at hcall
+    exact hnamed nm (.Pi d b nm info) hcall
+  | Let t v b nm nd =>
+    simp only [bind_ok] at hcall
+    exact hnamed nm (.Let t v b nm nd) hcall
+  | Bound _ | Free _ | «Sort» _ | App _ _ | Nat _ | Str _ | ByteArray _ =>
     obtain ⟨x, hx, hcall⟩ := bind_eq_ok hcall
     obtain ⟨⟨i, t'⟩, htn, hx⟩ := bind_eq_ok hx
     cases Result.ok_injective hx
@@ -1233,13 +1269,13 @@ theorem terms_level_builder_agrees {s s' : parse.Input}
 private theorem children_before_true {nd : expr_ast.Node} {len : Usize}
     (h : verified_node_eq.children_before nd len = Result.ok true) :
     match nd with
-    | .App a b | .Lam a b | .Pi a b => a.val < len.val ∧ b.val < len.val
-    | .Let a v b => a.val < len.val ∧ v.val < len.val ∧ b.val < len.val
+    | .App a b | .Lam a b _ _ | .Pi a b _ _ => a.val < len.val ∧ b.val < len.val
+    | .Let a v b _ _ => a.val < len.val ∧ v.val < len.val ∧ b.val < len.val
     | .Proj _ _ a => a.val < len.val
     | _ => True := by
   unfold verified_node_eq.children_before at h
   cases nd with
-  | App a b | Lam a b | Pi a b =>
+  | App a b | Lam a b _ _ | Pi a b _ _ =>
     simp only [lift, bind_ok] at h
     change (if UScalar.cast .Usize a < len then Result.ok (decide (UScalar.cast .Usize b < len))
       else Result.ok false) = Result.ok true at h
@@ -1248,7 +1284,7 @@ private theorem children_before_true {nd : expr_ast.Node} {len : Usize}
       have hb := Result.ok_injective h
       exact ⟨by simpa [U32.cast_Usize_val_eq] using ha, by simpa [U32.cast_Usize_val_eq] using hb⟩
     · cases Result.ok_injective h
-  | Let a v b =>
+  | Let a v b _ _ =>
     simp only [lift, bind_ok] at h
     split at h
     · rename_i ha
@@ -1270,14 +1306,14 @@ private theorem children_before_true {nd : expr_ast.Node} {len : Usize}
 theorem terms_node_builder_agrees {s s' : parse.Input}
     {nd : expr_ast.Node} {res : U32}
     (hp : DenotationArenasOK s) (hext : ArenasExtend s s')
-    (hnd : NodeNamesIn (arenaLen s.env.names) nd)
+    (hnd : Layered.Terms.CellNamesIn (arenaLen s.env.names) nd)
     (hn : term.Terms.node s.t nd = Result.ok (res, s'.t)) :
     ∃ t, (meaningOfInput s).readNode nd = some t ∧ (meaningOfInput s').term res = some t := by
   obtain ⟨-, -, -, ⟨old, hcell, hsame⟩⟩ := Layered.Terms.terms_node_store_ok hp.terms.store hn
   have hbounds : Layered.Terms.NodeLevelsOK (fun l => l.val < arenaLen s.t.u.levels) nd ∧
       match nd with
-      | .App a b | .Lam a b | .Pi a b => a.val < termLen s.t.scope ∧ b.val < termLen s.t.scope
-      | .Let a v b => a.val < termLen s.t.scope ∧ v.val < termLen s.t.scope ∧ b.val < termLen s.t.scope
+      | .App a b | .Lam a b _ _ | .Pi a b _ _ => a.val < termLen s.t.scope ∧ b.val < termLen s.t.scope
+      | .Let a v b _ _ => a.val < termLen s.t.scope ∧ v.val < termLen s.t.scope ∧ b.val < termLen s.t.scope
       | .Proj _ _ a => a.val < termLen s.t.scope
       | _ => True := by
     unfold term.Terms.node at hn
@@ -1299,7 +1335,7 @@ theorem terms_node_builder_agrees {s s' : parse.Input}
         unfold scope_backend.Storage.node at hnode
         cases nd with
         | Free _ => trivial
-        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
+        | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ _ _ | Pi _ _ _ _ | Let _ _ _ _ _ | Proj _ _ _ | Nat _ | Str _ | ByteArray _ =>
           obtain ⟨tlen, htlen, hnode⟩ := bind_eq_ok hnode
           obtain ⟨bc, hbc, hnode⟩ := bind_eq_ok hnode
           split at hnode
@@ -1346,22 +1382,27 @@ theorem terms_node_builder_agrees {s s' : parse.Input}
     obtain ⟨ta, hta⟩ := denotesTerm_total_of_arenas hp hch.2
     exact ⟨.app tf ta, meaningOfInput_readNode_iff.mpr ⟨tf, ta, htf, hta, rfl⟩,
       meaningOfInput_term_iff.mpr (.app hcell (DenotesTerm.mono hext htf) (DenotesTerm.mono hext hta))⟩
-  · obtain ⟨rfl, rfl⟩ := hsame
+  · obtain ⟨rfl, rfl, rfl, rfl⟩ := hsame
+    obtain ⟨nm, hnm⟩ := denotesName_total_of_wf hp.keys (by rw [← hp.keys.tables.2.2.1]; exact hnd)
     obtain ⟨td, htd⟩ := denotesTerm_total_of_arenas hp hch.1
     obtain ⟨tb, htb⟩ := denotesTerm_total_of_arenas hp hch.2
-    exact ⟨.lam td tb, meaningOfInput_readNode_iff.mpr ⟨td, tb, htd, htb, rfl⟩,
-      meaningOfInput_term_iff.mpr (.lam hcell (DenotesTerm.mono hext htd) (DenotesTerm.mono hext htb))⟩
-  · obtain ⟨rfl, rfl⟩ := hsame
+    exact ⟨.lam td tb, meaningOfInput_readNode_iff.mpr ⟨nm, td, tb, hnm, termCell_binder_info hcell, htd, htb, rfl⟩,
+      meaningOfInput_term_iff.mpr (.lam hcell (DenotesName.mono hext hnm) (termCell_binder_info hcell)
+        (DenotesTerm.mono hext htd) (DenotesTerm.mono hext htb))⟩
+  · obtain ⟨rfl, rfl, rfl, rfl⟩ := hsame
+    obtain ⟨nm, hnm⟩ := denotesName_total_of_wf hp.keys (by rw [← hp.keys.tables.2.2.1]; exact hnd)
     obtain ⟨td, htd⟩ := denotesTerm_total_of_arenas hp hch.1
     obtain ⟨tb, htb⟩ := denotesTerm_total_of_arenas hp hch.2
-    exact ⟨.pi td tb, meaningOfInput_readNode_iff.mpr ⟨td, tb, htd, htb, rfl⟩,
-      meaningOfInput_term_iff.mpr (.pi hcell (DenotesTerm.mono hext htd) (DenotesTerm.mono hext htb))⟩
-  · obtain ⟨rfl, rfl, rfl⟩ := hsame
+    exact ⟨.pi td tb, meaningOfInput_readNode_iff.mpr ⟨nm, td, tb, hnm, termCell_binder_info hcell, htd, htb, rfl⟩,
+      meaningOfInput_term_iff.mpr (.pi hcell (DenotesName.mono hext hnm) (termCell_binder_info hcell)
+        (DenotesTerm.mono hext htd) (DenotesTerm.mono hext htb))⟩
+  · obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := hsame
+    obtain ⟨nm, hnm⟩ := denotesName_total_of_wf hp.keys (by rw [← hp.keys.tables.2.2.1]; exact hnd)
     obtain ⟨tty, htty⟩ := denotesTerm_total_of_arenas hp hch.1
     obtain ⟨tv, htv⟩ := denotesTerm_total_of_arenas hp hch.2.1
     obtain ⟨tb, htb⟩ := denotesTerm_total_of_arenas hp hch.2.2
-    exact ⟨.letE tty tv tb, meaningOfInput_readNode_iff.mpr ⟨tty, tv, tb, htty, htv, htb, rfl⟩,
-      meaningOfInput_term_iff.mpr (.letE hcell (DenotesTerm.mono hext htty)
+    exact ⟨.letE tty tv tb _, meaningOfInput_readNode_iff.mpr ⟨nm, tty, tv, tb, hnm, htty, htv, htb, rfl⟩,
+      meaningOfInput_term_iff.mpr (.letE hcell (DenotesName.mono hext hnm) (DenotesTerm.mono hext htty)
         (DenotesTerm.mono hext htv) (DenotesTerm.mono hext htb))⟩
   · obtain ⟨rfl, rfl, rfl⟩ := hsame
     obtain ⟨nm, hnm⟩ := denotesName_total_of_wf hp.keys (by rw [← hp.keys.tables.2.2.1]; exact hnd)
@@ -1632,9 +1673,9 @@ theorem stepGraph_sim_inspect {st : HostState} {ev : CallEvent}
             simp only [hfail, ↓reduceIte] at hlive
             obtain ⟨nm, row, hdn, hden, hnm, hall⟩ := get_decl_failed_sim hlive hop
             refine ⟨nm, eraseQuotMetaRow row, meaningOfInput_name_iff.mpr hdn,
-              meaningOfInput_readRow_of_denotes hden, hnm, ?_, fun h => by cases h⟩
+              meaningOfInput_readRow_of_fields hden, hnm, ?_, fun h => by cases h⟩
             intro r hr hrnm
-            have h1 := meaningOfInput_readRow_of_denotes hden
+            have h1 := meaningOfInput_readRow_of_fields hden
             have h2 := meaningOfInput_readRow_of_denotes (hall r hr hrnm)
             exact Option.some.inj (h1.symm.trans h2)
       | _ => simp [ModelEventSim, Call.targetInput]
@@ -1668,20 +1709,7 @@ theorem stepGraph_sim_inspect {st : HostState} {ev : CallEvent}
       simp only [InspectionAgrees, hmsIid]
       obtain ⟨hcell, -⟩ := get_node_phys_sim hp hop
       obtain ⟨tm, hdt⟩ := denotesTerm_total_of_wf hp (termCell_some_lt hp.terms.store.terms.store.packed hcell)
-      refine ⟨tm, meaningOfInput_readNode_iff.mpr ?_, meaningOfInput_term_iff.mpr hdt⟩
-      cases hdt with
-      | bound hc => rw [hcell] at hc; cases hc; rfl
-      | free hc => rw [hcell] at hc; cases hc; rfl
-      | sort hc hl => rw [hcell] at hc; cases hc; exact ⟨_, hl, rfl⟩
-      | const hc hn hls => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, hls, rfl⟩
-      | app hc hf' ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hf', ha, rfl⟩
-      | lam hc hd hb => rw [hcell] at hc; cases hc; exact ⟨_, _, hd, hb, rfl⟩
-      | pi hc hd hb => rw [hcell] at hc; cases hc; exact ⟨_, _, hd, hb, rfl⟩
-      | letE hc hty hv hb => rw [hcell] at hc; cases hc; exact ⟨_, _, _, hty, hv, hb, rfl⟩
-      | proj hc hn ha => rw [hcell] at hc; cases hc; exact ⟨_, _, hn, ha, rfl⟩
-      | natLit hc => rw [hcell] at hc; cases hc; rfl
-      | strLit hc => rw [hcell] at hc; cases hc; rfl
-      | byteArrayLit hc => rw [hcell] at hc; cases hc; rfl
+      exact ⟨tm, meaningOfInput_readNode_of_cell hcell hdt, meaningOfInput_term_iff.mpr hdt⟩
     | _ => simp only [InspectionAgrees]
 
 /-- Both `ViewCallOp` arms (`declarationName`, `displayName`) under `ViewsIdle` (`rep_view_op_idle`). -/

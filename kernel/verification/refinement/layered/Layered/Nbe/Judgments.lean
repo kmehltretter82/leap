@@ -144,6 +144,10 @@ def SchemaStructure (W : World) (indName : Std.U32) (d : DeclInfo) (fields : Nat
   W.decl ctorName = some dCtor ∧ dCtor.Safe ∧ dCtor.params = [] ∧
   ∃ nf, dCtor.kind = .Constructor indName 0#usize nf ∧ nf.val = fields
 
+/-- A product with the given domain and body, under any binder annotations. -/
+def PiAt (W : World) (e d b : Std.U32) : Prop :=
+  ∃ nm info, W.node e = some (.Pi d b nm info)
+
 /-- Canonical `ByteArray` package check (`nbe/string_schema.rs:byte_shape`). -/
 def ByteArrayTypeSchema (W : World) : Prop :=
   ∃ nNat nZero nSucc nList nNil nCons nByte nU8OfNat nArray nArrayMk nBytes nBaMk
@@ -165,36 +169,36 @@ def ByteArrayTypeSchema (W : World) : Prop :=
     -- 2. `Nat.zero : Nat`
     (dZero.params = [] ∧ W.SchemaHead dZero.ty nNat) ∧
     -- 3. `Nat.succ : Nat → Nat`
-    (dSucc.params = [] ∧ ∃ a b, W.node dSucc.ty = some (.Pi a b) ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nNat) ∧
+    (dSucc.params = [] ∧ ∃ a b, W.PiAt dSucc.ty a b ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nNat) ∧
     -- 4. `UInt8 : Type 0`
     W.SchemaTypeOne dByte ∧
     -- 5. `UInt8.ofNat : Nat → UInt8`
-    (dU8OfNat.params = [] ∧ ∃ a b, W.node dU8OfNat.ty = some (.Pi a b) ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nByte) ∧
+    (dU8OfNat.params = [] ∧ ∃ a b, W.PiAt dU8OfNat.ty a b ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nByte) ∧
     -- 6. `ByteArray : Type 0`
     W.SchemaTypeOne dBytes ∧
     -- 7. `ByteArray.mk : Array.{0} UInt8 → ByteArray`
-    (∃ a b, W.node dBaMk.ty = some (.Pi a b) ∧ W.SchemaApplied a nArray nByte ∧ W.SchemaHead b nBytes) ∧
+    (∃ a b, W.PiAt dBaMk.ty a b ∧ W.SchemaApplied a nArray nByte ∧ W.SchemaHead b nBytes) ∧
     -- 8. `Array.{u} : Type u → Type u`
     (∃ u, dArray.params = [u] ∧
-      ∃ a b, W.node dArray.ty = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) ∧
+      ∃ a b, W.PiAt dArray.ty a b ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) ∧
     -- 9. `Array.mk.{u} : (α : Type u) → List.{u} α → Array.{u} α`
     (∃ u, dArrayMk.params = [u] ∧
       ∃ a1 b1 a2 b2,
-        W.node dArrayMk.ty = some (.Pi a1 b1) ∧ W.SchemaDomain a1 u ∧
-        W.node b1 = some (.Pi a2 b2) ∧ W.SchemaListType nList a2 u 0 ∧
+        W.PiAt dArrayMk.ty a1 b1 ∧ W.SchemaDomain a1 u ∧
+        W.PiAt b1 a2 b2 ∧ W.SchemaListType nList a2 u 0 ∧
         W.SchemaListType nArray b2 u 1) ∧
     -- 10. `List.{u} : Type u → Type u`
     (∃ u, dList.params = [u] ∧
-      ∃ a b, W.node dList.ty = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) ∧
+      ∃ a b, W.PiAt dList.ty a b ∧ W.SchemaDomain a u ∧ W.SchemaDomain b u) ∧
     -- 11. `List.nil.{u} : (α : Type u) → List.{u} α`
     (∃ u, dNil.params = [u] ∧
-      ∃ a b, W.node dNil.ty = some (.Pi a b) ∧ W.SchemaDomain a u ∧ W.SchemaListType nList b u 0) ∧
+      ∃ a b, W.PiAt dNil.ty a b ∧ W.SchemaDomain a u ∧ W.SchemaListType nList b u 0) ∧
     -- 12. `List.cons.{u} : (α : Type u) → α → List.{u} α → List.{u} α`
     (∃ u, dCons.params = [u] ∧
       ∃ a1 b1 a2 b2 a3 b3,
-        W.node dCons.ty = some (.Pi a1 b1) ∧ W.SchemaDomain a1 u ∧
-        W.node b1 = some (.Pi a2 b2) ∧ W.node a2 = some (.Bound 0#u32) ∧
-        W.node b2 = some (.Pi a3 b3) ∧ W.SchemaListType nList a3 u 1 ∧
+        W.PiAt dCons.ty a1 b1 ∧ W.SchemaDomain a1 u ∧
+        W.PiAt b1 a2 b2 ∧ W.node a2 = some (.Bound 0#u32) ∧
+        W.PiAt b2 a3 b3 ∧ W.SchemaListType nList a3 u 1 ∧
         W.SchemaListType nList b3 u 2)
 
 /-- Physical string-literal schema check (`nbe/string_schema.rs:supported`), combining
@@ -215,14 +219,14 @@ def StringTypeSchema (W : World) (e : Std.U32) : Prop :=
     W.SchemaTypeOne dStr ∧ W.SchemaTypeOne dChar ∧
     -- `String` ctor has `ByteArray` as first field and returns `String`
     (∃ first rest second result,
-      W.node dCtor.ty = some (.Pi first rest) ∧ W.node rest = some (.Pi second result) ∧
+      W.PiAt dCtor.ty first rest ∧ W.PiAt rest second result ∧
       W.SchemaHead first nBytes ∧ W.SchemaHead result nStr) ∧
     -- `Char.ofNat : Nat → Char`
     (dOfNat.params = [] ∧
-      ∃ a b, W.node dOfNat.ty = some (.Pi a b) ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nChar) ∧
+      ∃ a b, W.PiAt dOfNat.ty a b ∧ W.SchemaHead a nNat ∧ W.SchemaHead b nChar) ∧
     -- `String.ofList : List.{0} Char → String`
     (dOfList.params = [] ∧
-      ∃ a b, W.node dOfList.ty = some (.Pi a b) ∧ W.SchemaApplied a nList nChar ∧ W.SchemaHead b nStr)
+      ∃ a b, W.PiAt dOfList.ty a b ∧ W.SchemaApplied a nList nChar ∧ W.SchemaHead b nStr)
 
 /-- Whether a string literal has no supported expansion in `W`. -/
 def StringUnsupported (W : World) : Prop :=
@@ -242,9 +246,9 @@ inductive Avoids (W : World) : Std.U32 → Nat → Prop where
   | str {e s i} : W.node e = some (.Str s) → Avoids W e i
   | byteArray {e bs i} : W.node e = some (.ByteArray bs) → Avoids W e i
   | app {e f a i} : W.node e = some (.App f a) → Avoids W f i → Avoids W a i → Avoids W e i
-  | lam {e d b i} : W.node e = some (.Lam d b) → Avoids W d i → Avoids W b (i + 1) → Avoids W e i
-  | pi {e d b i} : W.node e = some (.Pi d b) → Avoids W d i → Avoids W b (i + 1) → Avoids W e i
-  | letE {e t v b i} : W.node e = some (.Let t v b) → Avoids W t i → Avoids W v i →
+  | lam {e d b i} {lamName lamInfo} : W.node e = some (.Lam d b lamName lamInfo) → Avoids W d i → Avoids W b (i + 1) → Avoids W e i
+  | pi {e d b i} {piName piInfo} : W.node e = some (.Pi d b piName piInfo) → Avoids W d i → Avoids W b (i + 1) → Avoids W e i
+  | letE {e t v b i} {letName nd} : W.node e = some (.Let t v b letName nd) → Avoids W t i → Avoids W v i →
       Avoids W b (i + 1) → Avoids W e i
   | proj {e n f s i} : W.node e = some (.Proj n f s) → Avoids W s i → Avoids W e i
 
@@ -261,19 +265,19 @@ def PiAvoids (W : World) : CVal → Prop
 /-- Term `e` is `k` nested lambdas around `b`. -/
 inductive LamsTo (W : World) : Std.U32 → Nat → Std.U32 → Prop where
   | zero {e} : LamsTo W e 0 e
-  | succ {e d b k r} : W.node e = some (.Lam d b) → LamsTo W b k r → LamsTo W e (k + 1) r
+  | succ {e d b k r} {lamName lamInfo} : W.node e = some (.Lam d b lamName lamInfo) → LamsTo W b k r → LamsTo W e (k + 1) r
 
 /-- Term `e` is `k` nested Π types around `b`. -/
 inductive PisTo (W : World) : Std.U32 → Nat → Std.U32 → Prop where
   | zero {e} : PisTo W e 0 e
-  | succ {e d b k r} : W.node e = some (.Pi d b) → PisTo W b k r → PisTo W e (k + 1) r
+  | succ {e d b k r} {piName piInfo} : W.node e = some (.Pi d b piName piInfo) → PisTo W b k r → PisTo W e (k + 1) r
 
 /-- Argument `i` of safe definition `n` is absent: its unfolding's lambda body and the rest of its
 type after that argument never mention it (`nbe.rs`). -/
 def AbsentArg (W : World) (n : Std.U32) (i : Nat) : Prop :=
   ∃ d value hints k body t dom rest, W.decl n = some d ∧ d.kind = .Definition value hints ∧
     d.Safe ∧ LamsTo W value k body ∧ i < k ∧ Avoids W body (k - 1 - i) ∧ PisTo W d.ty i t ∧
-    W.node t = some (.Pi dom rest) ∧ Avoids W rest 0
+    World.PiAt W t dom rest ∧ Avoids W rest 0
 
 /-- Same-closure fast path (`nbe.rs:4780-4800`). -/
 def SameClosure (W : World) : CVal → CVal → Prop
@@ -463,6 +467,7 @@ inductive Form where
   | dom (v D : CVal)
   | constType (n : Std.U32) (us : List Lvl) (T : CVal)
   | headTy (g : Grade) (h : CHead) (τ : CVal)
+  | checkTail (σ : CEnv) (e : Std.U32)
   | infer (g : Grade) (σ : CEnv) (e : Std.U32) (τ : CVal)
   | vtype (g : Grade) (v τ : CVal)
   | inst (p a τ : CVal)
@@ -493,13 +498,13 @@ inductive Derives (W : World) : Ctx → Form → Prop
   | str {Δ σ e s} : W.node e = some (.Str s) → Derives W Δ (.eval σ e (.str e))
   | byteArray {Δ σ e bs} : W.node e = some (.ByteArray bs) →
       Derives W Δ (.eval σ e (.byteArray (bs.val.map fun b => UInt8.ofNat b.val)))
-  | lam {Δ σ σ' e d b} : W.node e = some (.Lam d b) → Agree W e σ σ' →
+  | lam {Δ σ σ' e d b} {lamName lamInfo} : W.node e = some (.Lam d b lamName lamInfo) → Agree W e σ σ' →
       σ'.Restricts σ → Derives W Δ (.eval σ e (.lam d σ' b))
-  | pi {Δ σ σ' e d b} : W.node e = some (.Pi d b) → Agree W e σ σ' →
+  | pi {Δ σ σ' e d b} {piName piInfo} : W.node e = some (.Pi d b piName piInfo) → Agree W e σ σ' →
       σ'.Restricts σ → Derives W Δ (.eval σ e (.pi d σ' b))
   | app {Δ σ e f a F A R} : W.node e = some (.App f a) → Derives W Δ (.eval σ f F) →
       Derives W Δ (.eval σ a A) → Derives W Δ (.apply F A R) → Derives W Δ (.eval σ e R)
-  | letE {Δ σ e t v b x r} : W.node e = some (.Let t v b) → Derives W Δ (.eval σ v x) →
+  | letE {Δ σ e t v b x r} {letName nd} : W.node e = some (.Let t v b letName nd) → Derives W Δ (.eval σ v x) →
       Derives W Δ (.eval (σ.push x) b r) → Derives W Δ (.eval σ e r)
   | proj {Δ σ e n i s S R} : W.node e = some (.Proj n i s) → Derives W Δ (.eval σ s S) →
       Derives W Δ (.project S n i.val R) → Derives W Δ (.eval σ e R)
@@ -951,8 +956,8 @@ inductive Derives (W : World) : Ctx → Form → Prop
       (dir = true → Derives W Δ (.conv D ta)) → (dir = false → Derives W Δ (.conv ta D)) →
       PiAvoids W P → Derives W Δ (.inst P .unused τ) →
       Derives W Δ (.infer .full σ e τ)
-  | appFullLamClosed {Δ σ e f dom body a dt u d k bt ta dir} :
-      W.node e = some (.App f a) → W.node f = some (.Lam dom body) →
+  | appFullLamClosed {Δ σ e f dom body a dt u d k bt ta dir} {lamName lamInfo} :
+      W.node e = some (.App f a) → W.node f = some (.Lam dom body lamName lamInfo) →
       Derives W Δ (.infer .full σ dom dt) → Derives W Δ (.whnf dt (.sort u)) →
       Derives W Δ (.eval σ dom d) → σ.Below k → d.Below k →
       Derives W Δ (.infer .full (σ.push (.rigidVar k d)) body bt) →
@@ -962,23 +967,40 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.infer .full σ e bt)
   | inferAgree {Δ g σ σ' e τ} : Agree W e σ' σ → σ'.Restricts σ →
       Derives W Δ (.infer g σ' e τ) → Derives W Δ (.infer g σ e τ)
-  | lamIO {Δ σ σ' e dom body d} : W.node e = some (.Lam dom body) →
+  | lamIO {Δ σ σ' e dom body d} {lamName lamInfo} : W.node e = some (.Lam dom body lamName lamInfo) →
       Derives W Δ (.eval σ dom d) → Agree W e σ σ' → σ'.Restricts σ →
       Derives W Δ (.infer .io σ e (.lamType d σ' body))
-  | lamFull {Δ σ σ' e dom body dt u d k bt} : W.node e = some (.Lam dom body) →
+  | lamFull {Δ σ σ' e dom body dt u d k bt} {lamName lamInfo} : W.node e = some (.Lam dom body lamName lamInfo) →
       Derives W Δ (.infer .full σ dom dt) → Derives W Δ (.whnf dt (.sort u)) →
       Derives W Δ (.eval σ dom d) → σ.Below k → d.Below k →
       Derives W Δ (.infer .full (σ.push (.rigidVar k d)) body bt) →
       Agree W e σ σ' → σ'.Restricts σ →
       Derives W Δ (.infer .full σ e (.lamType d σ' body))
-  | inferPi {Δ g σ e dom body dt u₁ d k bt u₂} : W.node e = some (.Pi dom body) →
+  | inferPi {Δ g σ e dom body dt u₁ d k bt u₂} {piName piInfo} : W.node e = some (.Pi dom body piName piInfo) →
       Derives W Δ (.infer g σ dom dt) → Derives W Δ (.whnf dt (.sort u₁)) →
       Derives W Δ (.eval σ dom d) → σ.Below k → d.Below k →
       Derives W Δ (.infer g (σ.push (.rigidVar k d)) body bt) → Derives W Δ (.whnf bt (.sort u₂)) →
       Derives W Δ (.infer g σ e (.sort (u₁.imax u₂)))
-  | letIO {Δ σ e t v b x τ} : W.node e = some (.Let t v b) → Derives W Δ (.eval σ v x) →
+  | tailEnd {Δ σ e τ} : Derives W Δ (.infer .full σ e τ) → Derives W Δ (.checkTail σ e)
+  | tailHave {Δ σ e t v b tt u vt tv} {dir : Bool} {r : Nat} {letName} : W.node e = some (.Let t v b letName true) →
+      Derives W Δ (.infer .full σ t tt) → Derives W Δ (.whnf tt (.sort u)) →
+      Derives W Δ (.infer .full σ v vt) → Derives W Δ (.eval σ t tv) →
+      (dir = true → Derives W Δ (.conv tv vt)) → (dir = false → Derives W Δ (.conv vt tv)) →
+      σ.Below r → tv.Below r → Derives W Δ (.checkTail (σ.push (.rigidVar r tv)) b) →
+      Derives W Δ (.checkTail σ e)
+  | tailLet {Δ σ e t v b tt u vt tv} {dir : Bool} {x} {letName} : W.node e = some (.Let t v b letName false) →
+      Derives W Δ (.infer .full σ t tt) → Derives W Δ (.whnf tt (.sort u)) →
+      Derives W Δ (.infer .full σ v vt) → Derives W Δ (.eval σ t tv) →
+      (dir = true → Derives W Δ (.conv tv vt)) → (dir = false → Derives W Δ (.conv vt tv)) →
+      Derives W Δ (.eval σ v x) →
+      Derives W Δ (.checkTail (σ.push (.neutral (.letVal x tv) [])) b) →
+      Derives W Δ (.checkTail σ e)
+  | haveFull {Δ σ e t v b τ} {letName} : W.node e = some (.Let t v b letName true) →
+      Derives W Δ (.checkTail σ e) → Derives W Δ (.infer .io σ e τ) →
+      Derives W Δ (.infer .full σ e τ)
+  | letIO {Δ σ e t v b x τ} {letName nd} : W.node e = some (.Let t v b letName nd) → Derives W Δ (.eval σ v x) →
       Derives W Δ (.infer .io (σ.push x) b τ) → Derives W Δ (.infer .io σ e τ)
-  | letFull {Δ σ e t v b tt u vt tv} {dir wrapped : Bool} {x τ} : W.node e = some (.Let t v b) →
+  | letFull {Δ σ e t v b tt u vt tv} {dir wrapped : Bool} {x τ} {letName} : W.node e = some (.Let t v b letName false) →
       Derives W Δ (.infer .full σ t tt) → Derives W Δ (.whnf tt (.sort u)) →
       Derives W Δ (.infer .full σ v vt) → Derives W Δ (.eval σ t tv) →
       (dir = true → Derives W Δ (.conv tv vt)) → (dir = false → Derives W Δ (.conv vt tv)) →
@@ -1079,13 +1101,13 @@ inductive Derives (W : World) : Ctx → Form → Prop
       Derives W Δ (.infer .full σ v vt) → Derives W Δ (.eval σ t tv) →
       (dir = true → Derives W Δ (.conv vt tv)) → (dir = false → Derives W Δ (.conv tv vt)) →
       Derives W Δ (.checkValue allSame σ v t)
-  | checkValueLamSame {Δ σ v t a body tb dv k} :
-      W.node v = some (.Lam a body) → W.node t = some (.Pi a tb) →
+  | checkValueLamSame {Δ σ v t a body tb dv k} {lamName lamInfo piName piInfo} :
+      W.node v = some (.Lam a body lamName lamInfo) → W.node t = some (.Pi a tb piName piInfo) →
       Derives W Δ (.eval σ a dv) → σ.Below k → dv.Below k →
       Derives W Δ (.checkValue true (σ.push (.rigidVar k dv)) body tb) →
       Derives W Δ (.checkValue true σ v t)
-  | checkValueLamDiff {Δ allSame σ v t a body b tb dt u dv bv dir k} :
-      W.node v = some (.Lam a body) → W.node t = some (.Pi b tb) →
+  | checkValueLamDiff {Δ allSame σ v t a body b tb dt u dv bv dir k} {lamName lamInfo piName piInfo} :
+      W.node v = some (.Lam a body lamName lamInfo) → W.node t = some (.Pi b tb piName piInfo) →
       (allSame = false ∨ a ≠ b) →
       Derives W Δ (.infer .full σ a dt) → Derives W Δ (.whnf dt (.sort u)) →
       Derives W Δ (.eval σ a dv) → Derives W Δ (.eval σ b bv) →
@@ -1350,6 +1372,14 @@ theorem Derives.mono_locals {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ 
     intro _ hE; exact .lamFull h1 (ih1 hE) (ih2 hE) (ih3 hE) h5 h6 (ih4 hE) h8 h9
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro _ hE; exact .inferPi h1 (ih1 hE) (ih2 hE) (ih3 hE) h5 h6 (ih4 hE) (ih5 hE)
+  | tailEnd _ ih => intro _ hE; exact .tailEnd (ih hE)
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    intro _ hE; exact .tailHave h (i1 hE) (i2 hE) (i3 hE) (i4 hE)
+      (fun d => i5 d hE) (fun d => i6 d hE) hs ht (i7 hE)
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    intro _ hE; exact .tailLet h (i1 hE) (i2 hE) (i3 hE) (i4 hE)
+      (fun d => i5 d hE) (fun d => i6 d hE) (i7 hE) (i8 hE)
+  | haveFull h _ _ i1 i2 => intro _ hE; exact .haveFull h (i1 hE) (i2 hE)
   | letIO h1 _ _ ih1 ih2 => intro _ hE; exact .letIO h1 (ih1 hE) (ih2 hE)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro _ hE; exact .letFull h1 (ih1 hE) (ih2 hE) (ih3 hE) (ih4 hE) (fun hd => ih5 hd hE) (fun hd => ih6 hd hE) (ih7 hE) (ih8 hE)
@@ -1451,11 +1481,11 @@ inductive TermMonomorphic (W : World) : Std.U32 → Prop where
   | byteArray {e bs} : W.node e = some (.ByteArray bs) → TermMonomorphic W e
   | app {e f a} : W.node e = some (.App f a) → TermMonomorphic W f → TermMonomorphic W a →
       TermMonomorphic W e
-  | lam {e d b} : W.node e = some (.Lam d b) → TermMonomorphic W d → TermMonomorphic W b →
+  | lam {e d b} {lamName lamInfo} : W.node e = some (.Lam d b lamName lamInfo) → TermMonomorphic W d → TermMonomorphic W b →
       TermMonomorphic W e
-  | pi {e d b} : W.node e = some (.Pi d b) → TermMonomorphic W d → TermMonomorphic W b →
+  | pi {e d b} {piName piInfo} : W.node e = some (.Pi d b piName piInfo) → TermMonomorphic W d → TermMonomorphic W b →
       TermMonomorphic W e
-  | letE {e t v b} : W.node e = some (.Let t v b) → TermMonomorphic W t →
+  | letE {e t v b} {letName nd} : W.node e = some (.Let t v b letName nd) → TermMonomorphic W t →
       TermMonomorphic W v → TermMonomorphic W b → TermMonomorphic W e
   | proj {e n i s} : W.node e = some (.Proj n i s) → TermMonomorphic W s → TermMonomorphic W e
 

@@ -3512,8 +3512,8 @@ theorem work_run_soundP {o : Option InputId} {s₀ : parse.Input} {k : Model.K} 
     have orderRead : work.order = os := Result.ok_injective hos
     subst ev js os
     first
-    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L039_0.eq_body] at run
-    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L039_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i463611463.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at run
+    | rw [Twin.Body.Kernel.parse.worker_entry.i443521468.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at run
   all_goals
     obtain ⟨base, cp, run⟩ := body_bind_lift_ok run
     obtain ⟨budget, _, run⟩ := body_bind_lift_ok run
@@ -4918,7 +4918,7 @@ theorem settle_batch_loop_frameP
         apply hreg worker (hcons ▸ List.mem_cons_of_mem _ hw) work
         exact hsub _ hwork
 local notation "settleMapError" =>
-  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L041_0
+  Leap.Host.Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L043_0
 
 private theorem settle_batch_exitP
     {o : Option InputId} {used rest : Cursor pureSignature} {σ σ' : ReplyState}
@@ -5506,7 +5506,7 @@ private theorem settleMapError_frameP
     FlushFrame s₀ { released with t := post } g ∧
       (r = .Ok () → verdict = .Ok () ∧ post = released.t) := by
   obtain ⟨rest, run⟩ := of_bodyAt run
-  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L041_0.eq_body] at run
+  rw [Twin.Body.Kernel.core.result.Result.map_errT0ErrorDiagnosticErrorDiagnosticsettle_batchclosure_1.i355998548.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at run
   cases verdict with
   | Ok u =>
     obtain ⟨out, ret, run⟩ := body_bind_lift_ok run
@@ -5557,8 +5557,8 @@ theorem settle_batchP
       unfold UnivNamesIn
       cases u <;> first | trivial | simpa only [UnivNamesIn, sameNames] using names.levels i _ hu,
       fun i node found => by
-        unfold NodeNamesIn
-        cases node <;> first | trivial | simpa only [NodeNamesIn, sameNames] using names.nodes i _ found⟩⟩
+        unfold Layered.Terms.CellNamesIn
+        cases node <;> first | trivial | simpa only [Layered.Terms.CellNamesIn, sameNames] using names.nodes i _ found⟩⟩
   obtain ⟨output, success⟩ := settleMapError_frameP frame importErrors legal mapped
   refine ⟨output, guarded, ?_⟩
   intro returnedOK
@@ -7534,7 +7534,7 @@ private theorem dispatch_loop1_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L011_0
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -7561,7 +7561,7 @@ private theorem dispatch_loop1_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i2535383966.LeapRefinement.Host.Twin.Bodies.L011_0.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -7668,7 +7668,7 @@ private theorem dispatch_loop3_phys_frameP
     (hreg : ∀ d ∈ dispatched.val, (∃ w, (d.handle, w) ∈ σ.handles) ∧
       ∀ w, (d.handle, w) ∈ σ.handles → WorkRunsOK o s₀ g.rows batch w)
     (hq : SimpleReplies pureSessionProgram.closures o σ used σ')
-    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1
+    (hrun : BodyRun (Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L011_0
       iter s work dispatched) used rest (r, s')) :
     (∀ dVec, r = .Ok dVec →
       ActiveBatch s₀ k g batch s' dVec.val.length ∧
@@ -7695,7 +7695,7 @@ private theorem dispatch_loop3_phys_frameP
     have hu := List.append_cancel_right hcur
     subst consumed
     exact post σ σ' hq hact hwork hreg
-  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L009_1.eq_body] at hrun
+  erw [Twin.Body.Kernel.parse.Input.dispatch_loop.i777748072.LeapRefinement.Host.Twin.Bodies.L011_0.eq_body] at hrun
   refine Body.mutual_spec (spec := spec) _ ?_ () _ _ _ _ hrun
   intro _ args calls ih start out tail run
   rcases args with ⟨it, cur, wClos, disp⟩
@@ -7875,7 +7875,7 @@ theorem dispatch_batch_phys_frameP
     · have hD : BodyRun _ _ _ _ := (body_dite_pos hOne).symm.trans dispRun
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i957972759.LeapRefinement.Host.Twin.Bodies.L011_0 at loopRun
       exact dispatch_loop1_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterSnapLegal loopRun
@@ -7886,7 +7886,7 @@ theorem dispatch_batch_phys_frameP
       obtain ⟨_, _, hD⟩ := hD.lift_bind
       obtain ⟨⟨dRes, s2⟩, loopRun, retLift⟩ := hD.bind_lift
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective retLift)
-      unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L009_1 at loopRun
+      unfold Twin.Body.Kernel.parse.Input.dispatch.i3750508433.LeapRefinement.Host.Twin.Bodies.L011_0 at loopRun
       exact dispatch_loop3_phys_frameP (batch := batch)
         (by simpa [alloc.vec.Vec.with_capacity] using hAct0)
         ⟨rfl, rfl, rfl⟩ (by simp [alloc.vec.Vec.with_capacity]) afterColLegal loopRun
@@ -7921,7 +7921,7 @@ theorem check_queued_with_order_simP
   obtain ⟨empty, hempty, run⟩ := run.lift_bind
   cases empty
   · rw [dite_eq_right Bool.false_ne_true] at run
-    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L043_0.eq_body] at run
+    erw [Twin.Body.Kernel.parse.Input.guarded.i1379490956.LeapRefinement.Host.Twin.Bodies.L045_0.eq_body] at run
     obtain ⟨⟨settled, guarded⟩, body, ret⟩ := run.bind_lift
     have result : Result.ok (settled, { guarded with transaction_failed := false }) = .ok (r, out) := by
       simp only [core.mem.replace, entry.notFailed.1] at ret
@@ -7984,10 +7984,10 @@ theorem flush_with_order_simP
   obtain ⟨⟨checked, mid⟩, first, last, rfl, hcheck, hfinish⟩ := BodyRun.bind hrun
   obtain ⟨_, hfirst, _⟩ := SimpleReplies.split legal
   obtain ⟨frame, hok⟩ := check_queued_with_order_simP hrep safe inv hfirst hcheck
-  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L044_0
+  change BodyRun ((Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L046_0
     checked mid).bind fun result => Body.lift (parse.transaction.Input.transaction_result mid result)) _ _ _ at hfinish
   obtain ⟨post, hand, htransaction⟩ := BodyRun.bind_lift hfinish
-  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L044_0.eq_body] at hand
+  rw [Leap.Host.Twin.Body.Kernel.core.result.Result.and_then.i3263203804.LeapRefinement.Host.Twin.Bodies.L046_0.eq_body] at hand
   cases checked with
   | Ok u =>
     cases u
@@ -9496,6 +9496,8 @@ theorem query_loop_simP {cfg : limits.Config} {mask : Option (alloc.sync.Arc syn
     have h1 := hMod1.1; unfold EvalPollSim.EngineEqModToken at h1; rw [h1]; exact hkn₀
   have hck1Loc : ck1.en.locals.val = [] := by
     have h1 := hMod1.1; unfold EvalPollSim.EngineEqModToken at h1; rw [h1]; exact hloc₀
+  have hck1Depth : ck1.en.d = 0#u32 := by
+    have h1 := hMod1.1; unfold EvalPollSim.EngineEqModToken at h1; rw [h1]; exact hqc.d
   have hck1Wanted : ck1.en.wanted = none := by
     have h1 := hMod1.1; unfold EvalPollSim.EngineEqModToken at h1; rw [h1]; exact hqc.wanted
   have hck₀Phys : EnginePhysOK g.rows ck₀.en := by
@@ -9603,7 +9605,7 @@ theorem query_loop_simP {cfg : limits.Config} {mask : Option (alloc.sync.Arc syn
   have hlegAfterAns : AllReplies (LegalReply pureSessionProgram.closures o) mid2 :=
     allReplies_suffix (hcutAns ▸ hlegAfterNew)
   obtain ⟨hp2, hwf2, hpre2, hstr2, henv2, hctx2, hkn2, hvk2, hnat2, hbk2, hmap2, hpk2, hretry2, hbd2⟩ :=
-    query_answer_frameP hck1WF hck1Phys hinv1 ho1 hck1Flat hck1Loc hck1Wanted hops hlegAfterNew hAns
+    query_answer_frameP hck1WF hck1Phys hinv1 ho1 hck1Flat hck1Loc hck1Wanted hck1Depth hops hlegAfterNew hAns
   rw [hck1T] at hpre2 hstr2 hbk2 hmap2 hpk2
   rw [hck1Env] at henv2
   rw [hck1Ctx] at hctx2

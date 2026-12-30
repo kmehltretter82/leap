@@ -85,7 +85,7 @@ src/LeapRefinement/Statement/Reading.lean	def	HandleInterp.readQuotStr
 src/LeapRefinement/Statement/Reading.lean	def	HandleInterp.readKind
 src/LeapRefinement/Statement/Reading.lean	def	HandleInterp.readRow
 src/LeapRefinement/Statement/Reading.lean	def	Decl.primaryNames
-src/LeapRefinement/Statement/AnswerHolds.lean	def	peelBinders
+src/LeapRefinement/Statement/AnswerHolds.lean	abbrev	peelBinders
 src/LeapRefinement/Statement/AnswerHolds.lean	def	peelPis
 src/LeapRefinement/Statement/AnswerHolds.lean	abbrev	peelLams
 src/LeapRefinement/Statement/AnswerHolds.lean	inductive	PeelTeleReads
@@ -243,11 +243,11 @@ src/LeapRefinement/Statement/MultiProcessSoundness.lean	def	ConsistentFamily
 layered/Layered/Theorem.lean	blob	da42236dbb2356e75c572b6e530dda93de194f5f
 layered/Layered/MultiProcessTheorem.lean	blob	ba3b3084dc02c200333c57c9b16d1d074b4021dc
 src/LeapRefinement/Statement/KernelAPI.lean	blob	0bc50a10d0f40df22aedfbf514a14713ac97dafd
-src/LeapRefinement/Statement/BuildPremises.lean	blob	589acf82c613275953268088dcd192bf02c98f44
-src/LeapRefinement/Statement/Reads.lean	blob	f5a92a195737991a24a49898284f49ec0021a984
+src/LeapRefinement/Statement/BuildPremises.lean	blob	30e08f4ea89186c72068061892c52bfc84680548
+src/LeapRefinement/Statement/Reads.lean	blob	c2a3ad4263fec985bf1b2c23122a7cecba7ac012
 src/LeapRefinement/Statement/Realizes.lean	blob	aa226aa1d997b0445064ec857c4237e71a15902a
-src/LeapRefinement/Statement/Reading.lean	blob	3f5c085fa22779a6abb4e611d45326dcf9bf4bdc
-src/LeapRefinement/Statement/AnswerHolds.lean	blob	12eebf679601bc4593b52ae7ec3069aed0f269e4
+src/LeapRefinement/Statement/Reading.lean	blob	721a60903750a9d582db1e8385e05ae2fb97a795
+src/LeapRefinement/Statement/AnswerHolds.lean	blob	5c1cc1cdd83a80472dcd267de041a4beababc179
 src/LeapRefinement/Statement/Soundness.lean	blob	025d72ce6526605774ca59d0e09d62fd623f682a
 src/LeapRefinement/Statement/Runs.lean	blob	aa414f2b3fa24adcda2224414b8ef6adf8fd019d
 src/LeapRefinement/Statement/Host.lean	blob	10f36149a138e742242e0018e15e7526e4a2547e

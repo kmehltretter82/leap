@@ -688,15 +688,15 @@ theorem row_eq_of_name_eq_nodup {rows : List Row} (hnd : (rows.map (·.name)).No
 
 open Classical in
 /-- The generic form of `zeroCheckNestedOK_iff_trig`, for any body `B` of the check. -/
-theorem zeroCheck_trigger_iff {rows₀ : List Row} {reg : Registry} (T₁ T₂ : Prop)
-    (B : (gp : GroupPartition rows₀ reg) → (Fin gp.ngroups → Nat) → Prop)
-    (hnd : (rows₀.map (·.name)).Nodup) (hgp : Nonempty (GroupPartition rows₀ reg)) :
-    (∃ (gp : GroupPartition rows₀ reg) (pos : Fin gp.ngroups → Nat),
+theorem zeroCheck_trigger_iff {rows₀ : List Row} {reg : Registry} {keys : FullKeys reg} (T₁ T₂ : Prop)
+    (B : (gp : GroupPartition rows₀ reg keys) → (Fin gp.ngroups → Nat) → Prop)
+    (hnd : (rows₀.map (·.name)).Nodup) (hgp : Nonempty (GroupPartition rows₀ reg keys)) :
+    (∃ (gp : GroupPartition rows₀ reg keys) (pos : Fin gp.ngroups → Nat),
         (T₁ ∧ T₂ ∧ ∃ g, gp.groupNested g > 0) → B gp pos) ↔
       ((T₁ ∧ T₂ ∧ ∃ a : Fin reg.length, ∃ r ∈ rows₀, r.name = reg[a].key.containerOcc ∧
           ∃ np ni cs rec nst all res idx imp isK hasProj hasEta large,
             r.kind = .former np ni cs rec nst all res idx imp isK hasProj hasEta large ∧ nst > 0) →
-        ∃ (gp : GroupPartition rows₀ reg) (pos : Fin gp.ngroups → Nat), B gp pos) := by
+        ∃ (gp : GroupPartition rows₀ reg keys) (pos : Fin gp.ngroups → Nat), B gp pos) := by
   constructor
   · rintro ⟨gp, pos, h⟩ ⟨hT₁, hT₂, a, r, hr, hnm, np, ni, cs, rec, nst, all, res, idx, imp, isK, hp, he, lg, hk, hpos⟩
     refine ⟨gp, pos, h ⟨hT₁, hT₂, gp.groupOf a, ?_⟩⟩
@@ -714,7 +714,7 @@ theorem zeroCheck_trigger_iff {rows₀ : List Row} {reg : Registry} (T₁ T₂ :
     · obtain ⟨gp, pos, hB⟩ := h htrig
       exact ⟨gp, pos, fun _ => hB⟩
     · obtain ⟨gp⟩ := hgp
-      let gp' : GroupPartition rows₀ reg :=
+      let gp' : GroupPartition rows₀ reg keys :=
         { gp with
           groupNested := fun g => if ∃ a, gp.groupOf a = g then gp.groupNested g else 0
           entriesOK := fun a => by
@@ -735,7 +735,7 @@ theorem zeroCheck_trigger_iff {rows₀ : List Row} {reg : Registry} (T₁ T₂ :
 /-- The zero check with its positive trigger (read through the `GroupPartition`) is the check with
 the trigger read from `rows₀`, when the row names are distinct and a partition exists. -/
 theorem zeroCheckNestedOK_iff_trig {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b}
-    (hnd : (rows₀.map (·.name)).Nodup) (hgp : Nonempty (GroupPartition rows₀ syn.registry)) :
+    (hnd : (rows₀.map (·.name)).Nodup) (hgp : Nonempty (GroupPartition rows₀ syn.registry syn.fullKeys)) :
     ZeroCheckNestedOK rows₀ b syn ↔ ZeroCheckNestedOKTrig rows₀ b syn := by
   unfold ZeroCheckNestedOK ZeroCheckNestedOKTrig
   exact zeroCheck_trigger_iff _ _ _ hnd hgp

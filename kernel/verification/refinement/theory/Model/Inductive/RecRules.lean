@@ -351,7 +351,7 @@ theorem lvlMapEq_appSpine :
         exact List.rel_append h2 (List.Forall₂.cons ha List.Forall₂.nil)
     | _ => cases h
   | .bound _, u, h | .free _, u, h | .sort _, u, h | .const _ _, u, h | .lam _ _, u, h
-  | .pi _ _, u, h | .letE _ _ _, u, h | .proj _ _ _, u, h | .natLit _, u, h | .strLit _, u, h | .byteArrayLit _, u, h => by
+  | .pi _ _, u, h | .letE _ _ _ _, u, h | .proj _ _ _, u, h | .natLit _, u, h | .strLit _, u, h | .byteArrayLit _, u, h => by
     cases u <;> first | exact ⟨h, .nil⟩ | cases h
 
 theorem lvlMapEq_bound_inv {i : Nat} {u : Term}
@@ -380,7 +380,7 @@ theorem Term.hasConst_of_peelLams :
   | _ + 1, .bound _, _, _, _, _, hp, _ | _ + 1, .free _, _, _, _, _, hp, _
   | _ + 1, .sort _, _, _, _, _, hp, _ | _ + 1, .const _ _, _, _, _, _, hp, _
   | _ + 1, .app _ _, _, _, _, _, hp, _ | _ + 1, .pi _ _, _, _, _, _, hp, _
-  | _ + 1, .letE _ _ _, _, _, _, _, hp, _ | _ + 1, .proj _ _ _, _, _, _, _, hp, _
+  | _ + 1, .letE _ _ _ _, _, _, _, _, hp, _ | _ + 1, .proj _ _ _, _, _, _, _, hp, _
   | _ + 1, .natLit _, _, _, _, _, hp, _ | _ + 1, .strLit _, _, _, _, _, hp, _ | _ + 1, .byteArrayLit _, _, _, _, _, hp, _ => by
     simp [peelLams] at hp
 
@@ -389,7 +389,7 @@ theorem Term.hasConst_of_appSpine_head :
       (Term.appSpine t).1.HasConst n ls → t.HasConst n ls
   | .app f a, n, ls, h => Or.inl (Term.hasConst_of_appSpine_head (by simpa [Term.appSpine] using h))
   | .bound _, _, _, h | .free _, _, _, h | .sort _, _, _, h | .const _ _, _, _, h
-  | .lam _ _, _, _, h | .pi _ _, _, _, h | .letE _ _ _, _, _, h | .proj _ _ _, _, _, h
+  | .lam _ _, _, _, h | .pi _ _, _, _, h | .letE _ _ _ _, _, _, h | .proj _ _ _, _, _, h
   | .natLit _, _, _, h | .strLit _, _, _, h | .byteArrayLit _, _, _, h => h
 
 theorem Term.hasConst_of_appSpine_arg :
@@ -402,7 +402,7 @@ theorem Term.hasConst_of_appSpine_arg :
     · exact Or.inr h
   | .bound _, _, _, _, ha, _ | .free _, _, _, _, ha, _ | .sort _, _, _, _, ha, _
   | .const _ _, _, _, _, ha, _ | .lam _ _, _, _, _, ha, _ | .pi _ _, _, _, _, ha, _
-  | .letE _ _ _, _, _, _, ha, _ | .proj _ _ _, _, _, _, ha, _ | .natLit _, _, _, _, ha, _
+  | .letE _ _ _ _, _, _, _, ha, _ | .proj _ _ _, _, _, _, ha, _ | .natLit _, _, _, _, ha, _
   | .strLit _, _, _, _, ha, _ => by simp [Term.appSpine] at ha
   | .byteArrayLit _, _, _, _, ha, _ => by simp [Term.appSpine] at ha
 
@@ -493,7 +493,7 @@ private theorem openBindersT_levelsIn {ps : List Name} :
       (fun u hu => hvs u (List.mem_cons_of_mem _ hu))
   | .bound _, _ :: _, _, h, _, _ | .free _, _ :: _, _, h, _, _
   | .sort _, _ :: _, _, h, _, _ | .const _ _, _ :: _, _, h, _, _
-  | .app _ _, _ :: _, _, h, _, _ | .letE _ _ _, _ :: _, _, h, _, _
+  | .app _ _, _ :: _, _, h, _, _ | .letE _ _ _ _, _ :: _, _, h, _, _
   | .proj _ _ _, _ :: _, _, h, _, _ | .natLit _, _ :: _, _, h, _, _
   | .strLit _, _ :: _, _, h, _, _ => by simp [openBindersT] at h
   | .byteArrayLit _, _ :: _, _, h, _, _ => by simp [openBindersT] at h
@@ -511,7 +511,7 @@ private theorem instLamsT_levelsIn {ps : List Name} :
   | .bound _, _ :: _, _, h, _, _ | .free _, _ :: _, _, h, _, _
   | .sort _, _ :: _, _, h, _, _ | .const _ _, _ :: _, _, h, _, _
   | .app _ _, _ :: _, _, h, _, _ | .pi _ _, _ :: _, _, h, _, _
-  | .letE _ _ _, _ :: _, _, h, _, _ | .proj _ _ _, _ :: _, _, h, _, _
+  | .letE _ _ _ _, _ :: _, _, h, _, _ | .proj _ _ _, _ :: _, _, h, _, _
   | .natLit _, _ :: _, _, h, _, _ | .strLit _, _ :: _, _, h, _, _ | .byteArrayLit _, _ :: _, _, h, _, _ => by
     simp [instLamsT] at h
 
@@ -585,7 +585,7 @@ private theorem restoreExprT_levelsIn (P : List (OpenBinderH GenHead))
               obtain ⟨f', hf', a', ha', rfl⟩ := hrest
               exact ⟨ihLt (by simp only [OpenTermH.treeSize]; omega) hf' he.1,
                 ihLt (by simp only [OpenTermH.treeSize]; omega) ha' he.2⟩
-            | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _
+            | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ _
             | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
               cases Option.some.inj hrest; exact he
       | _ =>
@@ -612,7 +612,7 @@ private theorem restoreExprT_levelsIn (P : List (OpenBinderH GenHead))
           obtain ⟨A', hA', b', hb', rfl⟩ := hrest
           exact ⟨ihLt (by simp only [OpenTermH.treeSize]; omega) hA' he.1,
             ihLt (by simp only [OpenTermH.treeSize]; omega) hb' he.2⟩
-        | letE A v b =>
+        | letE A v b _ =>
           rw [restoreExprT_letE] at hrest
           simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hrest
           obtain ⟨A', hA', v', hv', b', hb', rfl⟩ := hrest
@@ -668,7 +668,7 @@ private theorem genTerm_hasConst_mapVars {h : GenHead} {ls : List ULevel}
     hc.elim
       (fun h1 => (genTerm_hasConst_mapVars (t := t) d h1).elim (Or.inl ∘ Or.inl) Or.inr)
       (fun h2 => (genTerm_hasConst_mapVars (t := b) (d + 1) h2).elim (Or.inl ∘ Or.inr) Or.inr)
-  | .letE t v b, d, hc =>
+  | .letE t v b _, d, hc =>
     hc.elim
       (fun h1 => (genTerm_hasConst_mapVars (t := t) d h1).elim (Or.inl ∘ Or.inl) Or.inr)
       (fun h23 => h23.elim
@@ -737,7 +737,7 @@ private theorem GenTerm.hasConst_of_spine_head {h : GenHead} {ls : List ULevel} 
     ∀ {e : GenTerm}, GenTerm.HasConst h ls e.spine.1 → GenTerm.HasConst h ls e
   | .app f _, hc => Or.inl (GenTerm.hasConst_of_spine_head (e := f) (by simpa [OpenTermH.spine] using hc))
   | .bound _, hc | .free _, hc | .sort _, hc | .const _ _, hc | .lam _ _, hc | .pi _ _, hc
-  | .letE _ _ _, hc | .proj _ _ _, hc | .natLit _, hc | .strLit _, hc | .byteArrayLit _, hc => hc
+  | .letE _ _ _ _, hc | .proj _ _ _, hc | .natLit _, hc | .strLit _, hc | .byteArrayLit _, hc => hc
 
 private theorem GenTerm.hasConst_of_spine_arg {h : GenHead} {ls : List ULevel} :
     ∀ {e a : GenTerm}, a ∈ e.spine.2 → GenTerm.HasConst h ls a → GenTerm.HasConst h ls e
@@ -747,7 +747,7 @@ private theorem GenTerm.hasConst_of_spine_arg {h : GenHead} {ls : List ULevel} :
     · exact Or.inl (GenTerm.hasConst_of_spine_arg ha' hc)
     · exact Or.inr hc
   | .bound _, _, ha, _ | .free _, _, ha, _ | .sort _, _, ha, _ | .const _ _, _, ha, _
-  | .lam _ _, _, ha, _ | .pi _ _, _, ha, _ | .letE _ _ _, _, ha, _ | .proj _ _ _, _, ha, _
+  | .lam _ _, _, ha, _ | .pi _ _, _, ha, _ | .letE _ _ _ _, _, ha, _ | .proj _ _ _, _, ha, _
   | .natLit _, _, ha, _ | .strLit _, _, ha, _ | .byteArrayLit _, _, ha, _ => by simp [OpenTermH.spine] at ha
 
 private theorem genTerm_hasConst_bindRaw {h : GenHead} {ls : List ULevel} {isLam : Bool} :
@@ -786,7 +786,7 @@ private theorem genTerm_hasConst_openBindersT {h : GenHead} {ls : List ULevel} :
     · exact False.elim (hvs v List.mem_cons_self hv)
   | .bound _, _ :: _, _, hop, _, _ | .free _, _ :: _, _, hop, _, _
   | .sort _, _ :: _, _, hop, _, _ | .const _ _, _ :: _, _, hop, _, _
-  | .app _ _, _ :: _, _, hop, _, _ | .letE _ _ _, _ :: _, _, hop, _, _
+  | .app _ _, _ :: _, _, hop, _, _ | .letE _ _ _ _, _ :: _, _, hop, _, _
   | .proj _ _ _, _ :: _, _, hop, _, _ | .natLit _, _ :: _, _, hop, _, _
   | .strLit _, _ :: _, _, hop, _, _ => by simp [openBindersT] at hop
   | .byteArrayLit _, _ :: _, _, hop, _, _ => by simp [openBindersT] at hop
@@ -806,7 +806,7 @@ private theorem genTerm_hasConst_instLamsT {h : GenHead} {ls : List ULevel} :
   | .bound _, _ :: _, _, hi, _ | .free _, _ :: _, _, hi, _
   | .sort _, _ :: _, _, hi, _ | .const _ _, _ :: _, _, hi, _
   | .app _ _, _ :: _, _, hi, _ | .pi _ _, _ :: _, _, hi, _
-  | .letE _ _ _, _ :: _, _, hi, _ | .proj _ _ _, _ :: _, _, hi, _
+  | .letE _ _ _ _, _ :: _, _, hi, _ | .proj _ _ _, _ :: _, _, hi, _
   | .natLit _, _ :: _, _, hi, _ | .strLit _, _ :: _, _, hi, _ | .byteArrayLit _, _ :: _, _, hi, _ => by simp [instLamsT] at hi
 
 private theorem restoreExprT_hasConst (P : List (OpenBinderH GenHead))
@@ -897,7 +897,7 @@ private theorem restoreExprT_hasConst (P : List (OpenBinderH GenHead))
                   Or.inl (fun ⟨h₀, hr0, h0⟩ => ⟨h₀, hr0, Or.inl h0⟩)
               · exact (ihLt (by simp only [OpenTermH.treeSize]; omega) ha' hac).imp
                   Or.inr (fun ⟨h₀, hr0, h0⟩ => ⟨h₀, hr0, Or.inr h0⟩)
-            | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _
+            | bound _ | free _ | sort _ | const _ _ | lam _ _ | pi _ _ | letE _ _ _ _
             | proj _ _ _ | natLit _ | strLit _ | byteArrayLit _ =>
               cases Option.some.inj hrest; exact Or.inl hc
       | _ =>
@@ -933,7 +933,7 @@ private theorem restoreExprT_hasConst (P : List (OpenBinderH GenHead))
               Or.inl (fun ⟨h₀, hr0, h0⟩ => ⟨h₀, hr0, Or.inl h0⟩)
           · exact (ihLt (by simp only [OpenTermH.treeSize]; omega) hb' hbc).imp
               Or.inr (fun ⟨h₀, hr0, h0⟩ => ⟨h₀, hr0, Or.inr h0⟩)
-        | letE A v b =>
+        | letE A v b _ =>
           rw [restoreExprT_letE] at hrest
           simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hrest
           obtain ⟨A', hA', v', hv', b', hb', rfl⟩ := hrest
@@ -1094,7 +1094,7 @@ resume_proof orientedRuleRhs_of_generated_parts := by
         · exact scopedG_closedAt (hihS.2.2.2 a h2)
       · simp only [List.mem_singleton] at h1; subst h1
         exact hclApps (by trivial) (hclVars ih.args)
-  have htpl := restoreMaps_template_props P b syn bev ctorNames
+  have htpl := restoreMaps_template_props P b syn bev hlay ctorNames
   obtain ⟨rest', body', hrest_mapM, hbody_rest, hpm_eq⟩ :=
     restoreBindersT_decompose syn.genP M.template M.recName htpl hMne hPcl hRcl hBodyCl hrest'
   rw [list_mapM_append_iff] at hrest_mapM

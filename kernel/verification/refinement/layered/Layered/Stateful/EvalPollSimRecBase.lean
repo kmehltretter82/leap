@@ -817,6 +817,7 @@ derive_rec_mode Kernel.nbe.Engine.nat_predecessor
 derive_rec_mode Kernel.nbe.Engine.native_count
 derive_rec_mode Kernel.nbe.Engine.oversized_nat
 derive_rec_mode Kernel.nbe.Engine.neutral_proj
+derive_rec_mode Kernel.nbe.Engine.head_value
 derive_rec_mode Kernel.nbe.Engine.projection_error
 derive_rec_mode Kernel.nbe.Engine.collect_values_pushed
 derive_rec_mode Kernel.nbe.Engine.prune_pushed

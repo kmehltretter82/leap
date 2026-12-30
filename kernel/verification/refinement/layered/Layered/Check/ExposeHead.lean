@@ -22,7 +22,7 @@ namespace Layered.Check
 def ExposeStep (nodes : Nat → Option expr_ast.Node) (levels : Nat → Option level_ast.Univ)
     (rows : U32 → Option env.Decl) (raw raw' : RawTerm) : Prop :=
   (∃ ty b a rest, RawTerm.spine raw = (.lam ty b, a :: rest) ∧ raw' = rest.foldl .app (b.substOne a 0)) ∨
-  (∃ ty v b, (RawTerm.spine raw).1 = .letE ty v b ∧ raw' = (RawTerm.spine raw).2.foldl .app (b.substOne v 0)) ∨
+  (∃ ty v b nd, (RawTerm.spine raw).1 = .letE ty v b nd ∧ raw' = (RawTerm.spine raw).2.foldl .app (b.substOne v 0)) ∨
   (∃ n us d value hints vals V V', (RawTerm.spine raw).1 = .const n us ∧ rows n = some d ∧
     d.kind = .Definition value hints ∧ d.unsafe_ = false ∧ d.«partial» = false ∧
     List.Forall₂ (LvlEval levels) us vals ∧ d.params.val.length = us.length ∧
@@ -219,7 +219,7 @@ theorem expose_head_ok {ck ck' : check.Checker} {e : U32} {o : Option U32} {raw 
         refine ⟨rfl, hx, hl, hok2, hw2, hi2, fun i hi => ?_⟩
         cases hi
         exact ⟨_, hres, .inl ⟨rty, rb, ta, ras, hS, rfl⟩⟩
-  case Let ty value body =>
+  case Let ty value body _ nd =>
     rw [hfields] at hCell
     have hraw := raw_inv hCell hf
     simp only [RawOfNode] at hraw
@@ -241,7 +241,7 @@ theorem expose_head_ok {ck ck' : check.Checker} {e : U32} {o : Option U32} {raw 
         (by rw [hu1]; exact hw) (hinst.scope_grow hso hx1) hhead (by rw [hs1v]; exact hargs) happ
     refine ⟨rfl, hx, hl, hok2, hw2, hi2, fun i hi => ?_⟩
     cases hi
-    exact ⟨_, hres, .inr (.inl ⟨rty, rv, rb, by rw [hS], by rw [hS]⟩)⟩
+    exact ⟨_, hres, .inr (.inl ⟨rty, rv, rb, nd, by rw [hS], by rw [hS]⟩)⟩
 
 
 

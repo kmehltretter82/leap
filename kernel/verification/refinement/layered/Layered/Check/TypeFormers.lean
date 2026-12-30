@@ -267,13 +267,13 @@ private theorem former_not_pi {s : scope_backend.Storage} {e : U32}
     {nv : scope_backend.NodeView} {n : expr_ast.Node}
     (hw : TermStoreWF s)
     (view : scope_backend.Storage.view_node s e = .ok nv)
-    (cell : termCell s e.val = some n) (nonPi : ∀ a b, nv ≠ .Pi a b) :
-    ∀ a b, n ≠ .Pi a b := by
-  intro a b eq
+    (cell : termCell s e.val = some n) (nonPi : ∀ a b nm info, nv ≠ .Pi a b nm info) :
+    ∀ a b nm info, n ≠ .Pi a b nm info := by
+  intro a b nm info eq
   subst n
   have inv := view_node_cell hw.packed hw.extra view cell
   cases nv <;> simp at inv
-  exact nonPi _ _ rfl
+  exact nonPi _ _ _ _ rfl
 
 private theorem former_redex {ck ck' : check.Checker} {e w : U32}
     {W : World} {T : LocalTable} {Δ : Ctx} {F : Nat → Prop}
@@ -445,17 +445,17 @@ next reduct, which is either the body itself or a certified reduct of it. The wa
 that is not a Π node. -/
 inductive TeleSteps (W : World) (T : LocalTable) (Δ : Ctx) (nodes : Nat → Option expr_ast.Node) :
     U32 → List (U32 × U32) → U32 → Prop
-  | stop {e : U32} {n : expr_ast.Node} : nodes e.val = some n → (∀ a b, n ≠ .Pi a b) →
+  | stop {e : U32} {n : expr_ast.Node} : nodes e.val = some n → (∀ a b nm info, n ≠ .Pi a b nm info) →
       TeleSteps W T Δ nodes e ([] : List _) e
-  | pi {e a b x e2 e3 ef : U32} {xs : List (U32 × U32)} {rb rx : RawTerm} :
-      nodes e.val = some (.Pi a b) →
+  | pi {e a b x e2 e3 ef nm : U32} {info : U8} {xs : List (U32 × U32)} {rb rx : RawTerm} :
+      nodes e.val = some (.Pi a b nm info) →
       RawTermDenotes nodes b rb → RawTermDenotes nodes x rx → RawTermDenotes nodes e2 (rb.substOne rx 0) →
       (e3 = e2 ∨ WhnfCert W T Δ e2 e3) →
       TeleSteps W T Δ nodes e3 xs ef → TeleSteps W T Δ nodes e ((x, a) :: xs) ef
 
 theorem TeleSteps.last_cell {W : World} {T : LocalTable} {Δ : Ctx} {nodes : Nat → Option expr_ast.Node}
     {e ef : U32} {xs : List (U32 × U32)} (h : TeleSteps W T Δ nodes e xs ef) :
-    ∃ n, nodes ef.val = some n ∧ ∀ a b, n ≠ .Pi a b := by
+    ∃ n, nodes ef.val = some n ∧ ∀ a b nm info, n ≠ .Pi a b nm info := by
   induction h with
   | stop hc hnp => exact ⟨_, hc, hnp⟩
   | pi _ _ _ _ _ _ ih => exact ih
@@ -464,10 +464,10 @@ theorem TeleSteps.last_cell {W : World} {T : LocalTable} {Δ : Ctx} {nodes : Nat
 inductive TeleStepsClean (W : World) (T : LocalTable) (Δ : Ctx) (nodes : Nat → Option expr_ast.Node)
     : U32 → List (U32 × U32) → U32 → Prop where
   | stop {e : U32} {nd : expr_ast.Node}
-      (hc : nodes e.val = some nd) (hnp : ∀ a b, nd ≠ .Pi a b) :
+      (hc : nodes e.val = some nd) (hnp : ∀ a b nm info, nd ≠ .Pi a b nm info) :
       TeleStepsClean W T Δ nodes e List.nil e
-  | pi {e a b x e2 e3 ef : U32} {xs : List (U32 × U32)} {rb rx : RawTerm}
-      (hc : nodes e.val = some (.Pi a b))
+  | pi {e a b x e2 e3 ef nm : U32} {info : U8} {xs : List (U32 × U32)} {rb rx : RawTerm}
+      (hc : nodes e.val = some (.Pi a b nm info))
       (hrb : RawTermDenotes nodes b rb) (hrx : RawTermDenotes nodes x rx)
       (he2 : RawTermDenotes nodes e2 (rb.substOne rx 0))
       (hstep : e3 = e2 ∨
@@ -497,7 +497,7 @@ theorem TeleStepsClean.mono {W W' : World} {T T' : LocalTable} {Δ : Ctx} {a b :
   intro e ef xs h
   induction h with
   | stop hc hnp => exact .stop (hx.cells _ _ hc) hnp
-  | @pi e a' b' x e2 e3 ef xs rb rx hc hrb hrx he2 hstep hrest ih =>
+  | @pi e a' b' x e2 e3 ef _ _ xs rb rx hc hrb hrx he2 hstep hrest ih =>
     refine .pi (hx.cells _ _ hc) (hrb.mono hx.cells) (hrx.mono hx.cells) (he2.mono hx.cells) ?_ ih
     rcases hstep with h | ⟨hw, shape, transfer⟩
     · exact .inl h
@@ -555,11 +555,8 @@ theorem annotation_ok {ck : check.Checker} {p pt : U32}
       cases Result.ok_injective hview
       refine ⟨_, o, ?_, by simpa [alloc.vec.Vec.deref] using hl⟩
       simp only [termCell_eq, hc, Option.bind_some, packedTerm, hk]
-    case Let | Proj =>
-      obtain ⟨_, _, hview⟩ := bind_eq_ok hview
-      obtain ⟨_, _, hview⟩ := bind_eq_ok hview
-      obtain ⟨_, _, hview⟩ := bind_eq_ok hview
-      cases Result.ok_injective hview
+    case Lam | Pi | Let | Proj =>
+      unwind hview <;> cases Result.ok_injective hview
     all_goals cases Result.ok_injective hview
 
 theorem rtd_cell {nodes : Nat → Option expr_ast.Node} {e : U32} {r : RawTerm}
@@ -1076,7 +1073,7 @@ private theorem former_tele_stop {ck : check.Checker} {np count : Usize} {first 
       (core.result.Result (Usize × U32 × U32) (error_ast.Error error.Diagnostic) × check.Checker × alloc.vec.Vec U32)}
     {G : Ghost} {Δ : Ctx} {n : expr_ast.Node} {pqs : List (U32 × RawTerm)}
     (hinv : Inv (scopedEngineWorld scope ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
-    (hcell : termCell ck.en.t.scope ty1.val = some n) (hnotPi : ∀ a b, n ≠ .Pi a b)
+    (hcell : termCell ck.en.t.scope ty1.val = some n) (hnotPi : ∀ a b nm info, n ≠ .Pi a b nm info)
     (hparams : OpenedRun ck.en.t.scope ck.en.locals params.val pqs)
     (hil : ∀ m, il = some m → ∃ u, LvlEval (arenaCell ck.en.t.u.levels) m u)
     (hgI : GadgetsInv ck.en.t rows ck.gadgets)
@@ -1131,7 +1128,7 @@ theorem former_tele_loop_ok :
   obtain ⟨n, hcell⟩ := rawTermDenotes_cell hrty
   have hnv := view_node_cell ho.store.terms.store.packed ho.store.terms.store.extra hview hcell
   split at hC
-  · rename_i a b
+  · rename_i a b _ _
     subst n
     obtain ⟨ra, rb, hrpi, hra, hrb⟩ := raw_inv hcell hrty
     obtain ⟨s1, hs1, hD⟩ := bind_eq_ok hC

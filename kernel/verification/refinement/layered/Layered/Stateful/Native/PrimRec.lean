@@ -149,8 +149,8 @@ theorem verifier_succ_succ_soundP {v w : native.Verifier} {G : Ghost} {Δ : Laye
     hst7 hW7 (by rfl) (by rfl) htele (by exact hty2) (by exact hrL.mono hx7) (by exact hrR) legal7 hcall rfl
   exact ⟨G', hst', (hx15.trans (hx6.trans hx7)).trans hx', by rw [hn', hn7, hn6, hn5, hn4, hn3, hn2, hn1], hcc⟩
 
-/-- Twin `Verifier.add` yields `Model.Native.AddSchC P hOp`. Consumes 6 hole IDs. -/
-theorem verifier_add_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+open scoped Model.ProofParts in
+start_proof verifier_add_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
     {op : U32} {hOp : Expr L.ζ 0 0}
@@ -166,9 +166,8 @@ theorem verifier_add_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
   rw [Twin.Body.Kernel.native.Verifier.add.eq_body] at hcall
   obtain ⟨⟨nat, v1⟩, _, hnat, legal1, hcall⟩ := body_bind_legal legal hcall
   obtain ⟨⟨o0, v2⟩, _, hbase, legal2, hcall⟩ := body_bind_legal legal1 hcall
-  cases o0 with
-  | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  | some _ =>
+  cases o0
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hnat
   have hW1 := hst.vworld_mono hW hx1
   obtain ⟨G2, hst2, hx2, hn2, hB⟩ :=
@@ -183,13 +182,11 @@ theorem verifier_add_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
   obtain ⟨s, hs, hcall⟩ := body_bind_lift_ok hcall
   simp only [lift] at hs; cases Result.ok_injective hs
   obtain ⟨⟨o1, v9⟩, _, hholds, legal9, hcall⟩ := body_bind_legal legal8 hcall
-  cases o1 with
-  | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  | some _ =>
+  cases o1
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   obtain ⟨⟨o2, v10⟩, _, hcong, legal10, hcall⟩ := body_bind_legal legal9 hcall
-  cases o2 with
-  | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  | some _ =>
+  cases o2
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   obtain ⟨⟨⟨px1, x1⟩, v11⟩, _, hh3, legal11, hcall⟩ := body_bind_legal legal10 hcall
   obtain ⟨⟨sx, v12⟩, _, hsx, legal12, hcall⟩ := body_bind_legal legal11 hcall
   obtain ⟨s1, hs1, hcall⟩ := body_bind_lift_ok hcall
@@ -227,6 +224,10 @@ theorem verifier_add_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
     (lhsE := ap₂ (Model.Native.w hOp) (Model.Native.v (k := 2) 0) (P.S (Model.Native.v (k := 2) 1)))
     (rhsE := P.S (ap₂ (Model.Native.w hOp) (Model.Native.v (k := 2) 0) (Model.Native.v (k := 2) 1)))
     hst8 hW8 (by rfl) (by rfl) htele (by exact hty2) (by exact hrL.mono (hx7.trans hx8)) (by exact hrR) legal8 hholds rfl
+  revert hst9 hx9 hn9 hStep hB hW8 hcong legal9 legal10 legal11 legal12 hh3 hsx hcall hrN8 hx15 hx6 hx7 hx8 hn1 hn2 hn3 hn4 hn5 hn6 hn7 hn8 hnext
+
+open scoped Model.ProofParts in
+finish_proof verifier_add_soundP_parts := by
   have hW9 := hst8.vworld_mono hW8 hx9
   have hx19 := (((hx15.trans hx6).trans hx7).trans hx8).trans hx9
   obtain ⟨G10, hst10, hx10, hn10, hCong⟩ :=
@@ -251,6 +252,22 @@ theorem verifier_add_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
   exact ⟨G13, hst13, (hx19.trans hx9_12).trans hx13,
     by rw [hn13, hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1],
     ⟨hB, hStep, hCong, hSucc⟩⟩
+
+/-- Twin `Verifier.add` yields `Model.Native.AddSchC P hOp`. Consumes 6 hole IDs. -/
+theorem verifier_add_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {op : U32} {hOp : Expr L.ζ 0 0}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hfoot : CFootprint (maskedNatFree v S_drop) g K₀ op) (hkept : S_drop op = false)
+    (hhead : DenotesHead L op 0 hOp)
+    (hnext : v.next.val + 6 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.add v op).eval
+      (Twin.Body.Kernel.native.Verifier.add v op).entry q = .ok ((some (), w), rest)) :
+    ∃ G', VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 6 ∧ AddSchC P hOp :=
+  verifier_add_soundP_parts hst hW hfoot hkept hhead hnext legal hcall
 
 open scoped Model.ProofParts in
 start_proof verifier_sub_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
@@ -640,8 +657,8 @@ theorem verifier_beq_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
     ∃ G' B, Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 6 ∧ BeqSchC P B hOp :=
   verifier_beq_soundP_parts hst hW hfoot hkept hhead hnext legal hcall
 
-/-- Twin `Verifier.ble` yields `∃ B, Bl = some B ∧ BleSchC P B hOp`. Consumes 6 hole IDs. -/
-theorem verifier_ble_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+open scoped Model.ProofParts in
+start_proof verifier_ble_soundP_parts {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
     {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
     {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
     {op : U32} {hOp : Expr L.ζ 0 0}
@@ -659,26 +676,24 @@ theorem verifier_ble_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
   obtain ⟨hst1, hx1, hn1, hrN⟩ := v_natP (ps := List.nil) (Γ := .nil) hst hW ⟨List.nodup_nil, by simp⟩ legal hnat
   have hW1 := hst.vworld_mono hW hx1
   obtain ⟨o0, hbt, hcall⟩ := body_bind_lift_ok hcall
-  cases o0 with
-  | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  | some bty =>
+  cases o0
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
+  rename_i bty
   obtain ⟨B, ff, tt, hBl, -, hBM⟩ := v_bool_type hW1 hbt
   obtain ⟨⟨b, v2⟩, _, hc, legal2, hcall⟩ := body_bind_legal legal1 hcall
   obtain ⟨hst2, hx2, hn2, hrB⟩ :=
     v_cP (ps := List.nil) (Γ := .nil) hst1 ⟨List.nodup_nil, by simp⟩ hBM.footBool hBM.keptBool hBM.bool legal1 hc
   have hW2 := hst1.vworld_mono hW1 hx2
   obtain ⟨⟨o1, v3⟩, _, hlt, legal3, hcall⟩ := body_bind_legal legal2 hcall
-  cases o1 with
-  | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  | some _ =>
+  cases o1
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   obtain ⟨B1, hB1, hst3, hx3, hn3, hrT⟩ :=
     v_bool_litP (ps := List.nil) (Γ := .nil) hst2 hW2 ⟨List.nodup_nil, by simp⟩ legal2 hlt
   rw [Option.some.inj (hB1.symm.trans hBl)] at hrT
   have hW3 := hst2.vworld_mono hW2 hx3
   obtain ⟨⟨o2, v4⟩, _, hlf, legal4, hcall⟩ := body_bind_legal legal3 hcall
-  cases o2 with
-  | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  | some _ =>
+  cases o2
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   obtain ⟨B2, hB2, hst4, hx4, hn4, hrF⟩ :=
     v_bool_litP (ps := List.nil) (Γ := .nil) hst3 hW3 ⟨List.nodup_nil, by simp⟩ legal3 hlf
   rw [Option.some.inj (hB2.symm.trans hBl)] at hrF
@@ -700,9 +715,8 @@ theorem verifier_ble_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
   obtain ⟨s0, hs0, hcall⟩ := body_bind_lift_ok hcall
   simp only [lift] at hs0; cases Result.ok_injective hs0
   obtain ⟨⟨o3, v8⟩, _, hh0, legal8, hcall⟩ := body_bind_legal legal7 hcall
-  cases o3 with
-  | none => obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
-  | some _ =>
+  cases o3
+  · obtain ⟨fin, _⟩ := body_lift_ok hcall; cases (Prod.mk.inj (Result.ok_injective fin)).1
   have hpy7 : py.val < v7.next.val := Nat.lt_of_lt_of_le hplt hx7.nextLe
   have hx47 := ((hx4.trans hx5).trans hx6).trans hx7
   obtain ⟨G8, hst8, hx8, hn8, hZ⟩ := holds_listCheck (Γ := tele1 P.N) (T := B.B)
@@ -710,6 +724,10 @@ theorem verifier_ble_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
     (VTeles.snoc VTeles.nil (by simp) hpy7 (hrN.mono ((hx2.trans hx3).trans hx47)))
     (by exact VRead.wk (hrB.mono (hx3.trans hx47)) (by simp) hpy7) (by exact hrL)
     (by exact VRead.wk (hrT.mono hx47) (by simp) hpy7) legal7 hh0 rfl
+  revert hst8 hx8 hn8 hZ hW7 hcall legal8 hrZ hrN hrB hrF hx1 hx2 hx3 hx4 hx5 hx6 hx7 hx16 hn1 hn2 hn3 hn4 hn5 hn6 hn7 hnext hBl
+
+open scoped Model.ProofParts in
+finish_proof verifier_ble_soundP_parts := by
   have hW8 := hst7.vworld_mono hW7 hx8
   obtain ⟨⟨⟨px, x⟩, v9⟩, _, hh3, legal9, hcall⟩ := body_bind_legal legal8 hcall
   obtain ⟨hst9, hx9, -, -, hn9, hplt', hrX⟩ :=
@@ -760,6 +778,22 @@ theorem verifier_ble_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nb
   exact ⟨G14, B, hBl, hst14, (hx1_12.trans hx13).trans hx14,
     by rw [hn14, hn13, hn12, hn11, hn10, hn9, hn8, hn7, hn6, hn5, hn4, hn3, hn2, hn1],
     ⟨hZ, hSZ, hSS, hCong⟩⟩
+
+/-- Twin `Verifier.ble` yields `∃ B, Bl = some B ∧ BleSchC P B hOp`. Consumes 6 hole IDs. -/
+theorem verifier_ble_soundP {v w : native.Verifier} {G : Ghost} {Δ : Layered.Nbe.Ctx}
+    {S_drop : U32 → Bool} {g : GenContextC} {K₀ : U32 → Prop}
+    {L : LogicalWorld} {P : Peano L.E} {Bl : Option (Bools L.E)}
+    {op : U32} {hOp : Expr L.ζ 0 0}
+    {o : Option InputId} {q rest : Cursor pureSignature}
+    (hst : VState G Δ v) (hW : VWorld v S_drop g K₀ L P Bl)
+    (hfoot : CFootprint (maskedNatFree v S_drop) g K₀ op) (hkept : S_drop op = false)
+    (hhead : DenotesHead L op 0 hOp)
+    (hnext : v.next.val + 6 < 2 ^ 32)
+    (legal : AllReplies (LegalReply pureClosures o) q)
+    (hcall : (Twin.Body.Kernel.native.Verifier.ble v op).eval
+      (Twin.Body.Kernel.native.Verifier.ble v op).entry q = .ok ((some (), w), rest)) :
+    ∃ G' B, Bl = some B ∧ VState G' Δ w ∧ VExt v w ∧ w.next.val = v.next.val + 6 ∧ BleSchC P B hOp :=
+  verifier_ble_soundP_parts hst hW hfoot hkept hhead hnext legal hcall
 
 /-- Twin `Verifier.power` yields `PowerSchC P hOp hStep unit.val` (`unit = 0` for `Mul` over `Add`,
 `unit = 1` for `Pow` over `Mul`). Consumes 7 hole IDs. -/

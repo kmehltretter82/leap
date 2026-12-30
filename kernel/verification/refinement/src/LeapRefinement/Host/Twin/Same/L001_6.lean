@@ -20,7 +20,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.from_image_parts
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.has_free_at
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.image_prefix_all
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.intern_binary_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.intern_app_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.intern_bound_loop0_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_6 Kernel.scope_backend.Storage.level_args_at_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L001_6

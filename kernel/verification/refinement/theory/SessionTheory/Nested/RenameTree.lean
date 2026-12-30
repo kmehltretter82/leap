@@ -67,6 +67,14 @@ theorem rename_abstractParam (e : Tree Hd) (np cb d : Nat) :
       Option.map_bind, Option.bind_map, Option.map_map, Function.comp_def]
   split_ifs <;> rfl
 
+theorem rename_stripMetadata (e : Tree Hd) :
+    (e.rename f).stripMetadata = e.stripMetadata.rename f := by
+  induction e <;> simp only [rename, stripMetadata, *]
+
+theorem rename_keyParam (e : Tree Hd) (np cb : Nat) :
+    (e.rename f).keyParam np cb = (e.keyParam np cb).map (rename f) := by
+  rw [keyParam, rename_stripMetadata, rename_abstractParam, keyParam]
+
 theorem rename_copyLevels (e : Tree Hd) (ps : List Lean.Name) (ls : List RawUniv) :
     (e.rename f).copyLevels ps ls = (e.copyLevels ps ls).map (rename f) := by
   induction e <;> simp only [rename, copyLevels, Option.map_some, bind, *,

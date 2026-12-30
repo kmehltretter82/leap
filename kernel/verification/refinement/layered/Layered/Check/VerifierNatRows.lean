@@ -18,17 +18,17 @@ open Leap.Host Leap.Host.Occurrence Leap.Host.PureRun Leap.Statement
 
 namespace Layered.Check
 
-/-- A constant reached through application nodes and lambda bodies of a checked schema. -/
+/-- A constant reached through applications, lambda bodies and both sides of Π binders of a checked schema. -/
 private inductive SchemaUse (nodes : U32 → Option expr_ast.Node) (n : U32) : U32 → Prop where
   | const {e us} : nodes e = some (.Const n us) → SchemaUse nodes n e
   | fn {e f a} : nodes e = some (.App f a) → SchemaUse nodes n f → SchemaUse nodes n e
   | arg {e f a} : nodes e = some (.App f a) → SchemaUse nodes n a → SchemaUse nodes n e
-  | body {e a b} : nodes e = some (.Lam a b) → SchemaUse nodes n b → SchemaUse nodes n e
-  | piDom {e a b} : nodes e = some (.Pi a b) → SchemaUse nodes n a → SchemaUse nodes n e
-  | piBody {e a b} : nodes e = some (.Pi a b) → SchemaUse nodes n b → SchemaUse nodes n e
+  | body {e a b nm info} : nodes e = some (.Lam a b nm info) → SchemaUse nodes n b → SchemaUse nodes n e
+  | piDom {e a b nm info} : nodes e = some (.Pi a b nm info) → SchemaUse nodes n a → SchemaUse nodes n e
+  | piBody {e a b nm info} : nodes e = some (.Pi a b nm info) → SchemaUse nodes n b → SchemaUse nodes n e
 
-private theorem schemaUse_lam_body {node n f a b}
-    (lam : node f = some (.Lam a b)) (used : SchemaUse node n f) : SchemaUse node n b := by
+private theorem schemaUse_lam_body {node n f a b nm info}
+    (lam : node f = some (.Lam a b nm info)) (used : SchemaUse node n f) : SchemaUse node n b := by
   cases used <;> simp_all
 
 private def SchemaDecl (W : Nbe.World) (n : U32) : Form → Prop
@@ -51,8 +51,8 @@ private theorem schemaUse_app_elim {node : U32 → Option expr_ast.Node} {n e f 
   | arg h u => rw [hnode] at h; cases Option.some.inj h; exact .inr u
   | const h | body h _ | piDom h _ | piBody h _ => rw [hnode] at h; cases h
 
-private theorem schemaUse_pi_elim {node : U32 → Option expr_ast.Node} {n e a b}
-    (hnode : node e = some (.Pi a b)) (used : SchemaUse node n e) :
+private theorem schemaUse_pi_elim {node : U32 → Option expr_ast.Node} {n e a b nm info}
+    (hnode : node e = some (.Pi a b nm info)) (used : SchemaUse node n e) :
     SchemaUse node n a ∨ SchemaUse node n b := by
   cases used with
   | piDom h u => rw [hnode] at h; cases Option.some.inj h; exact .inl u
@@ -61,13 +61,13 @@ private theorem schemaUse_pi_elim {node : U32 → Option expr_ast.Node} {n e a b
 
 private theorem schemaUse_none_elim {node : U32 → Option expr_ast.Node} {n e nd}
     (hnode : node e = some nd)
-    (hnot : (∀ c us, nd ≠ .Const c us) ∧ (∀ f a, nd ≠ .App f a) ∧ (∀ a b, nd ≠ .Lam a b) ∧ (∀ a b, nd ≠ .Pi a b))
+    (hnot : (∀ c us, nd ≠ .Const c us) ∧ (∀ f a, nd ≠ .App f a) ∧ (∀ a b nm info, nd ≠ .Lam a b nm info) ∧ (∀ a b nm info, nd ≠ .Pi a b nm info))
     (used : SchemaUse node n e) : False := by
   cases used with
   | const h => rw [hnode] at h; exact hnot.1 _ _ (Option.some.inj h)
   | fn h _ | arg h _ => rw [hnode] at h; exact hnot.2.1 _ _ (Option.some.inj h)
-  | body h _ => rw [hnode] at h; exact hnot.2.2.1 _ _ (Option.some.inj h)
-  | piDom h _ | piBody h _ => rw [hnode] at h; exact hnot.2.2.2 _ _ (Option.some.inj h)
+  | body h _ => rw [hnode] at h; exact hnot.2.2.1 _ _ _ _ (Option.some.inj h)
+  | piDom h _ | piBody h _ => rw [hnode] at h; exact hnot.2.2.2 _ _ _ _ (Option.some.inj h)
 
 private theorem schema_decl {W Δ form n} (derivation : Derives W Δ form) :
     SchemaDecl W n form := by
@@ -75,15 +75,15 @@ private theorem schema_decl {W Δ form n} (derivation : Derives W Δ form) :
   | inferBound h _ _ =>
     cases ‹Grade› with
     | io => trivial
-    | full => exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
+    | full => exact fun u => (schemaUse_none_elim h (by simp) u).elim
   | inferFree h _ _ =>
     cases ‹Grade› with
     | io => trivial
-    | full => exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
+    | full => exact fun u => (schemaUse_none_elim h (by simp) u).elim
   | inferSort h _ _ =>
     cases ‹Grade› with
     | io => trivial
-    | full => exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
+    | full => exact fun u => (schemaUse_none_elim h (by simp) u).elim
   | inferConst h _ hd _ _ _ =>
     cases ‹Grade› with
     | io => trivial
@@ -91,21 +91,21 @@ private theorem schema_decl {W Δ form n} (derivation : Derives W Δ form) :
   | inferNat h _ _ =>
     cases ‹Grade› with
     | io => trivial
-    | full => exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
+    | full => exact fun u => (schemaUse_none_elim h (by simp) u).elim
   | inferStr h _ =>
     cases ‹Grade› with
     | io => trivial
-    | full => exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
+    | full => exact fun u => (schemaUse_none_elim h (by simp) u).elim
   | inferByteArray h _ =>
     cases ‹Grade› with
     | io => trivial
-    | full => exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
-  | letFull h _ _ _ _ _ _ _ _ =>
-    exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
+    | full => exact fun u => (schemaUse_none_elim h (by simp) u).elim
+  | haveFull h _ _ | letFull h _ _ _ _ _ _ _ _ =>
+    exact fun u => (schemaUse_none_elim h (by simp) u).elim
   | inferProj h _ _ _ =>
     cases ‹Grade› with
     | io => trivial
-    | full => exact fun u => (schemaUse_none_elim h ⟨by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩, by rintro _ _ ⟨⟩⟩ u).elim
+    | full => exact fun u => (schemaUse_none_elim h (by simp) u).elim
   | appFullUses h _ _ _ _ _ _ _ _ _ ih1 _ _ ih4 _ _ _ _ =>
     intro u; rcases schemaUse_app_elim h u with uf | ua
     · exact ih1 uf
@@ -747,7 +747,7 @@ private theorem holds_schema_ty_rowP {rows Δ v out ctx ty lhs rhs n} {o : Optio
   obtain ⟨⟨rt, ent⟩, _, telRun, verdictRun⟩ := body_bind_ok typedRun
   obtain ⟨G₁, hp1, htelOut, -⟩ := Layered.Stateful.workerTelescope_soundP st.inv legalWrap telRun
   have hrt : rt = .Ok level := by
-    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at verdictRun
+    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at verdictRun
     cases rt with
     | Ok b =>
       obtain ⟨finish, _⟩ := body_lift_ok verdictRun
@@ -814,7 +814,7 @@ private theorem holds_schema_rowP {rows Δ v out ctx ty lhs rhs n} {o : Option I
   obtain ⟨⟨rt, ent⟩, _, telRun, verdictRun⟩ := body_bind_ok typedRun
   obtain ⟨G₁, hp1, -, -⟩ := Layered.Stateful.workerTelescope_soundP st.inv legalWrap telRun
   have hrt : rt = .Ok level ∧ checkedType = ent := by
-    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at verdictRun
+    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1271201899.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at verdictRun
     cases rt with
     | Ok b =>
       obtain ⟨finish, _⟩ := body_lift_ok verdictRun
@@ -847,7 +847,7 @@ private theorem holds_schema_rowP {rows Δ v out ctx ty lhs rhs n} {o : Option I
   obtain ⟨⟨rv, env3⟩, _, cvRun, valVerdict⟩ := body_bind_ok lhsRun
   obtain ⟨G₂, hp2, hcvOut, -⟩ := Layered.Stateful.workerCheckValue_soundP hp1.inv legalTy cvRun
   have hrv : rv = .Ok true ∧ checkedLhs = env3 := by
-    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at valVerdict
+    rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i1581052555.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at valVerdict
     cases rv with
     | Ok b =>
       obtain ⟨finish, _⟩ := body_lift_ok valVerdict

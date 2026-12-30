@@ -53,9 +53,17 @@ def HandleInterp.readNode (m : HandleInterp) : Kernel.expr_ast.Node → Option T
       let ls ← (UniverseArgs.toList us).mapM m.level
       pure (.const nm ls)
   | .App f a => do pure (.app (← m.term f) (← m.term a))
-  | .Lam d b => do pure (.lam (← m.term d) (← m.term b))
-  | .Pi d b => do pure (.pi (← m.term d) (← m.term b))
-  | .Let ty v b => do pure (.letE (← m.term ty) (← m.term v) (← m.term b))
+  | .Lam d b binderName info => do
+      let _ ← m.name binderName
+      guard (info.val ≤ 3)
+      pure (.lam (← m.term d) (← m.term b))
+  | .Pi d b binderName info => do
+      let _ ← m.name binderName
+      guard (info.val ≤ 3)
+      pure (.pi (← m.term d) (← m.term b))
+  | .Let ty v b binderName nd => do
+      let _ ← m.name binderName
+      pure (.letE (← m.term ty) (← m.term v) (← m.term b) nd)
   | .Proj owner idx s => do pure (.proj (← m.name owner) idx.val (← m.term s))
   | .Nat k => some (.natLit k.val)
   | .Str s => some (.strLit s)
@@ -195,7 +203,7 @@ def HandleInterp.readKind (m : HandleInterp) : Kernel.env.Kind → Option Kind
 /-- Decodes a raw installed environment row (`Kernel.env.Decl`) into an abstract `Row` using `m`. -/
 def HandleInterp.readRow (m : HandleInterp) (d : Kernel.env.Decl) : Option Row := do
   pure ⟨← m.name d.«name», ← d.params.val.mapM m.name, ← m.term d.ty, ← m.readKind d.kind,
-    d.unsafe_, d.«partial»⟩
+    d.unsafe_, d.«partial», .leaf⟩
 
 /-- All primary names submitted by a declaration (`Declaration::names`, `declaration.rs:138-163`). -/
 def Decl.primaryNames (d : Decl) : List Name :=

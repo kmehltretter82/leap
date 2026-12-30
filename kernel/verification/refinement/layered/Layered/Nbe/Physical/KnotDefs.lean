@@ -441,6 +441,26 @@ def Post.Engine_conv_pis_closure_Insts_CoreOpsFunctionFnMutTupleResultBoolFail_c
 def Post.Engine_infer_compound_loop1_loop1 (W : World) (x : In Engine.infer_compound_loop1_loop1.index) (w : Out Engine.infer_compound_loop1_loop1.index) : Prop :=
   InferCompoundLoop1Loop1Spec W (fun a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29 a30 a31 a32 a33 a34 a35 a36 a37 a38 a39 a40 a41 a42 a43 => point x w (show In Engine.infer_compound_loop1_loop1.index from (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31, a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43)))
 
+/-- `check_have_body` satisfies `CheckHaveBodySpec` at one call. -/
+def Post.Engine_check_have_body (W : World) (x : In Engine.check_have_body.index) (w : Out Engine.check_have_body.index) : Prop :=
+  CheckHaveBodySpec W (fun a1 a2 a3 a4 a5 => point x w (show In Engine.check_have_body.index from (a1, a2, a3, a4, a5)))
+
+/-- `check_have_body.closure` satisfies `CheckHaveBodyClosureSpec` at one call. -/
+def Post.Engine_check_have_body_closure_Insts_CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail_call_once (W : World) (x : In Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index) (w : Out Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index) : Prop :=
+  CheckHaveBodyClosureSpec W (fun a1 a2 => point x w (show In Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index from (a1, a2)))
+
+/-- `check_let_tail` satisfies `CheckLetTailSpec` at one call. -/
+def Post.Engine_check_let_tail (W : World) (x : In Engine.check_let_tail.index) (w : Out Engine.check_let_tail.index) : Prop :=
+  CheckLetTailSpec W (fun a1 a2 a3 => point x w (show In Engine.check_let_tail.index from (a1, a2, a3)))
+
+/-- `check_let_tail.closure` satisfies `CheckLetTailClosureSpec` at one call. -/
+def Post.Engine_check_let_tail_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail_call_once (W : World) (x : In Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index) (w : Out Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index) : Prop :=
+  CheckLetTailClosureSpec W (fun a1 a2 => point x w (show In Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index from (a1, a2)))
+
+/-- `check_let_value` satisfies `CheckLetValueSpec` at one call. -/
+def Post.Engine_check_let_value (W : World) (x : In Engine.check_let_value.index) (w : Out Engine.check_let_value.index) : Prop :=
+  CheckLetValueSpec W (fun a1 a2 a3 a4 a5 => point x w (show In Engine.check_let_value.index from (a1, a2, a3, a4, a5)))
+
 /-- `check_argument` satisfies `CheckArgumentSpec` at one call. -/
 def Post.Engine_check_argument (W : World) (x : In Engine.check_argument.index) (w : Out Engine.check_argument.index) : Prop :=
   CheckArgumentSpec W (fun a1 a2 a3 a4 a5 a6 a7 => point x w (show In Engine.check_argument.index from (a1, a2, a3, a4, a5, a6, a7)))
@@ -3035,6 +3055,121 @@ theorem of_post.Engine_infer_compound_loop1_loop1 {W : World} {F : In Engine.inf
   obtain ⟨mid, hF⟩ := of_atCursor hfn
   have hP : Post.Engine_infer_compound_loop1_loop1 W _ _ := h _ _ _ hF
   unfold Post.Engine_infer_compound_loop1_loop1 InferCompoundLoop1Loop1Spec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_check_have_body {W : World} {F : In Engine.check_have_body.index → Core pureSignature (Out Engine.check_have_body.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.check_have_body.index} {w : Out Engine.check_have_body.index}
+    (hS : CheckHaveBodySpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.check_have_body.index from (a1, a2, a3, a4, a5)))) (hF : F x q = ok (w, mid)) : Post.Engine_check_have_body W x w := by
+  unfold Post.Engine_check_have_body CheckHaveBodySpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_check_have_body {W : World} {F : In Engine.check_have_body.index → Core pureSignature (Out Engine.check_have_body.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.check_have_body.index x w) : CheckHaveBodySpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.check_have_body.index from (a1, a2, a3, a4, a5))) := by
+  unfold CheckHaveBodySpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_check_have_body W _ _ := h _ _ _ hF
+  unfold Post.Engine_check_have_body CheckHaveBodySpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_check_have_body_closure_Insts_CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail_call_once {W : World} {F : In Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index → Core pureSignature (Out Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index} {w : Out Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index}
+    (hS : CheckHaveBodyClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_check_have_body_closure_Insts_CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail_call_once W x w := by
+  unfold Post.Engine_check_have_body_closure_Insts_CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail_call_once CheckHaveBodyClosureSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_check_have_body_closure_Insts_CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail_call_once {W : World} {F : In Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index → Core pureSignature (Out Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index x w) : CheckHaveBodyClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once.index from (a1, a2))) := by
+  unfold CheckHaveBodyClosureSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_check_have_body_closure_Insts_CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_check_have_body_closure_Insts_CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail_call_once CheckHaveBodyClosureSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_check_let_tail {W : World} {F : In Engine.check_let_tail.index → Core pureSignature (Out Engine.check_let_tail.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.check_let_tail.index} {w : Out Engine.check_let_tail.index}
+    (hS : CheckLetTailSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.check_let_tail.index from (a1, a2, a3)))) (hF : F x q = ok (w, mid)) : Post.Engine_check_let_tail W x w := by
+  unfold Post.Engine_check_let_tail CheckLetTailSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_check_let_tail {W : World} {F : In Engine.check_let_tail.index → Core pureSignature (Out Engine.check_let_tail.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.check_let_tail.index x w) : CheckLetTailSpec W (fun a1 a2 a3 => atCursor F q (show In Engine.check_let_tail.index from (a1, a2, a3))) := by
+  unfold CheckLetTailSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_check_let_tail W _ _ := h _ _ _ hF
+  unfold Post.Engine_check_let_tail CheckLetTailSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_check_let_tail_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail_call_once {W : World} {F : In Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index → Core pureSignature (Out Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index} {w : Out Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index}
+    (hS : CheckLetTailClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index from (a1, a2)))) (hF : F x q = ok (w, mid)) : Post.Engine_check_let_tail_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail_call_once W x w := by
+  unfold Post.Engine_check_let_tail_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail_call_once CheckLetTailClosureSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_check_let_tail_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail_call_once {W : World} {F : In Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index → Core pureSignature (Out Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index x w) : CheckLetTailClosureSpec W (fun a1 a2 => atCursor F q (show In Engine.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once.index from (a1, a2))) := by
+  unfold CheckLetTailClosureSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_check_let_tail_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail_call_once W _ _ := h _ _ _ hF
+  unfold Post.Engine_check_let_tail_closure_Insts_CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail_call_once CheckLetTailClosureSpec at hP
+  apply hP <;> (try exact point_self _ _)
+  all_goals assumption
+
+theorem post_of.Engine_check_let_value {W : World} {F : In Engine.check_let_value.index → Core pureSignature (Out Engine.check_let_value.index)}
+    {q mid : Cursor pureSignature} {x : In Engine.check_let_value.index} {w : Out Engine.check_let_value.index}
+    (hS : CheckLetValueSpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.check_let_value.index from (a1, a2, a3, a4, a5)))) (hF : F x q = ok (w, mid)) : Post.Engine_check_let_value W x w := by
+  unfold Post.Engine_check_let_value CheckLetValueSpec at *
+  intros
+  rename_i hp
+  obtain ⟨hx, hw⟩ := point_ok hp
+  subst hx; subst hw
+  apply hS <;> (try exact atCursor_of hF)
+  all_goals assumption
+
+theorem of_post.Engine_check_let_value {W : World} {F : In Engine.check_let_value.index → Core pureSignature (Out Engine.check_let_value.index)}
+    {q : Cursor pureSignature}
+    (h : ∀ x w mid, F x q = ok (w, mid) → memberPost W Engine.check_let_value.index x w) : CheckLetValueSpec W (fun a1 a2 a3 a4 a5 => atCursor F q (show In Engine.check_let_value.index from (a1, a2, a3, a4, a5))) := by
+  unfold CheckLetValueSpec
+  intros
+  rename_i hfn
+  obtain ⟨mid, hF⟩ := of_atCursor hfn
+  have hP : Post.Engine_check_let_value W _ _ := h _ _ _ hF
+  unfold Post.Engine_check_let_value CheckLetValueSpec at hP
   apply hP <;> (try exact point_self _ _)
   all_goals assumption
 

@@ -1,7 +1,7 @@
 module
 
 public import Model.Host
-public import SessionTheory.DiscoverRun
+public import SessionTheory.Nested.RenameKeys
 
 /-!
 # Inductive block syntax, open trees, and renamings
@@ -96,7 +96,7 @@ inductive OpenTermH (Hd : Type) where
   | app (f a : OpenTermH Hd)
   | lam (dom body : OpenTermH Hd)
   | pi (dom body : OpenTermH Hd)
-  | letE (ty val body : OpenTermH Hd)
+  | letE (ty val body : OpenTermH Hd) (nondep : Bool)
   | proj (owner : Hd) (idx : Nat) (subject : OpenTermH Hd)
   | natLit (k : Nat)
   | strLit (s : String)
@@ -115,7 +115,7 @@ def OpenTermH.mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) : OpenTermH Hd�
   | .app fn a => .app (fn.mapHead f) (a.mapHead f)
   | .lam t b => .lam (t.mapHead f) (b.mapHead f)
   | .pi t b => .pi (t.mapHead f) (b.mapHead f)
-  | .letE t v b => .letE (t.mapHead f) (v.mapHead f) (b.mapHead f)
+  | .letE t v b nd => .letE (t.mapHead f) (v.mapHead f) (b.mapHead f) nd
   | .proj o i s => .proj (f o) i (s.mapHead f)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -129,7 +129,7 @@ def Term.toOpen : Term → OpenTerm
   | .app f a => .app f.toOpen a.toOpen
   | .lam d b => .lam d.toOpen b.toOpen
   | .pi d b => .pi d.toOpen b.toOpen
-  | .letE t v b => .letE t.toOpen v.toOpen b.toOpen
+  | .letE t v b nd => .letE t.toOpen v.toOpen b.toOpen nd
   | .proj o i s => .proj (.name o) i s.toOpen
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -143,12 +143,13 @@ def OpenTerm.toClosedDExpr : OpenTerm → Option (DExpr SessionHead)
   | .app f a => return .app (← toClosedDExpr f) (← toClosedDExpr a)
   | .lam d b => return .lam (← toClosedDExpr d) (← toClosedDExpr b)
   | .pi d b => return .pi (← toClosedDExpr d) (← toClosedDExpr b)
-  | .letE t v b => return .letE (← toClosedDExpr t) (← toClosedDExpr v) (← toClosedDExpr b)
+  | .letE t v b _ => return .letE (← toClosedDExpr t) (← toClosedDExpr v) (← toClosedDExpr b)
   | .proj o i s => return .proj o i (← toClosedDExpr s)
   | .natLit k => some (.natLit k)
   | .strLit s => some (.strLit s)
   | .byteArrayLit s => some (.byteArrayLit s)
 
+/-- The semantic projection has no let flags. Its representative uses ordinary lets. -/
 def OpenTerm.ofDExpr : DExpr SessionHead → OpenTerm
   | .bound i => .bound i
   | .sort u => .sort (ULevel.ofRaw u)
@@ -156,11 +157,57 @@ def OpenTerm.ofDExpr : DExpr SessionHead → OpenTerm
   | .app f a => .app (ofDExpr f) (ofDExpr a)
   | .lam d b => .lam (ofDExpr d) (ofDExpr b)
   | .pi d b => .pi (ofDExpr d) (ofDExpr b)
-  | .letE t v b => .letE (ofDExpr t) (ofDExpr v) (ofDExpr b)
+  | .letE t v b => .letE (ofDExpr t) (ofDExpr v) (ofDExpr b) false
   | .proj o i s => .proj o i (ofDExpr s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
   | .byteArrayLit s => .byteArrayLit s
+
+/-- Restore a parameter from its full key. Ordinary expression identity retains
+the let flag even though binder names and binder information are erased. -/
+def OpenTerm.ofKeyTree : Leap.SessionTheory.Nested.Tree SessionHead → OpenTerm
+  | .bound i => .bound i
+  | .sort u => .sort (ULevel.ofRaw u)
+  | .const hd us => .const hd (us.map ULevel.ofRaw)
+  | .app f a => .app (ofKeyTree f) (ofKeyTree a)
+  | .lam _ _ t b => .lam (ofKeyTree t) (ofKeyTree b)
+  | .pi _ _ t b => .pi (ofKeyTree t) (ofKeyTree b)
+  | .letE _ nd t v b => .letE (ofKeyTree t) (ofKeyTree v) (ofKeyTree b) nd
+  | .proj o i s => .proj o i (ofKeyTree s)
+  | .mdata _ e => ofKeyTree e
+  | .natLit n => .natLit n
+  | .strLit s => .strLit s
+  | .byteArrayLit bs => .byteArrayLit bs
+
+theorem OpenTerm.ofKeyTree_projects (e : Leap.SessionTheory.Nested.Tree SessionHead) :
+    (ofKeyTree e).toClosedDExpr = some e.erase := by
+  induction e <;> simp [ofKeyTree, toClosedDExpr, Leap.SessionTheory.Nested.Tree.erase,
+    ULevel.toRaw_ofRaw, Function.comp_def, *]
+
+/-- Reconstruct the one annotated constructor type from the installed row.
+Free variables and misaligned label trees cannot supply discovery inputs. -/
+def Term.annotate : Term → CtorLabels → Option (Leap.SessionTheory.Nested.Tree SessionHead)
+  | .bound i, .leaf => some (.bound i)
+  | .sort u, .leaf => some (.sort u.toRaw)
+  | .const n ls, .leaf => some (.const (.name n) (ls.map ULevel.toRaw))
+  | .app f a, .app l r => return .app (← f.annotate l) (← a.annotate r)
+  | .lam t b, .binder n i l r => return .lam n (info i) (← t.annotate l) (← b.annotate r)
+  | .pi t b, .binder n i l r => return .pi n (info i) (← t.annotate l) (← b.annotate r)
+  | .letE t v b nd, .letE n l m r =>
+      return .letE n nd (← t.annotate l) (← v.annotate m) (← b.annotate r)
+  | .proj o i s, .proj l => return .proj (.name o) i (← s.annotate l)
+  | .natLit k, .leaf => some (.natLit k)
+  | .strLit s, .leaf => some (.strLit s)
+  | .byteArrayLit bs, .leaf => some (.byteArrayLit bs)
+  | _, _ => none
+where
+  info : Fin 4 → Leap.SessionTheory.Nested.BinderInfo
+    | 0 => .default
+    | 1 => .implicit
+    | 2 => .strictImplicit
+    | 3 => .instImplicit
+
+def Row.ctorTree (r : Row) := r.type.annotate r.ctorLabels
 
 section OpenTermOps
 variable {Hd : Type}
@@ -184,8 +231,8 @@ def OpenTermH.mapVars (onBound : Nat → Nat → OpenTermH Hd)
   | d, .app f a => .app (mapVars onBound onFree d f) (mapVars onBound onFree d a)
   | d, .lam t b => .lam (mapVars onBound onFree d t) (mapVars onBound onFree (d + 1) b)
   | d, .pi t b => .pi (mapVars onBound onFree d t) (mapVars onBound onFree (d + 1) b)
-  | d, .letE t v b =>
-      .letE (mapVars onBound onFree d t) (mapVars onBound onFree d v) (mapVars onBound onFree (d + 1) b)
+  | d, .letE t v b nd =>
+      .letE (mapVars onBound onFree d t) (mapVars onBound onFree d v) (mapVars onBound onFree (d + 1) b) nd
   | d, .proj o i s => .proj o i (mapVars onBound onFree d s)
   | _, .natLit k => .natLit k
   | _, .strLit s => .strLit s
@@ -228,7 +275,7 @@ def OpenTermH.substLevels (ps : List Name) (us : List ULevel) : OpenTermH Hd →
   | .app f a => .app (substLevels ps us f) (substLevels ps us a)
   | .lam t b => .lam (substLevels ps us t) (substLevels ps us b)
   | .pi t b => .pi (substLevels ps us t) (substLevels ps us b)
-  | .letE t v b => .letE (substLevels ps us t) (substLevels ps us v) (substLevels ps us b)
+  | .letE t v b nd => .letE (substLevels ps us t) (substLevels ps us v) (substLevels ps us b) nd
   | .proj o i s => .proj o i (substLevels ps us s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -238,7 +285,7 @@ def OpenTermH.freeIn (x : Nat) : OpenTermH Hd → Bool
   | .free y => y == x
   | .app f a => f.freeIn x || a.freeIn x
   | .lam t b | .pi t b => t.freeIn x || b.freeIn x
-  | .letE t v b => t.freeIn x || v.freeIn x || b.freeIn x
+  | .letE t v b _ => t.freeIn x || v.freeIn x || b.freeIn x
   | .proj _ _ s => s.freeIn x
   | _ => false
 
@@ -249,7 +296,7 @@ def OpenTermH.ClosedAt : Nat → OpenTermH Hd → Prop
   | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => True
   | d, .app f a => f.ClosedAt d ∧ a.ClosedAt d
   | d, .lam t b | d, .pi t b => t.ClosedAt d ∧ b.ClosedAt (d + 1)
-  | d, .letE t v b => t.ClosedAt d ∧ v.ClosedAt d ∧ b.ClosedAt (d + 1)
+  | d, .letE t v b _ => t.ClosedAt d ∧ v.ClosedAt d ∧ b.ClosedAt (d + 1)
   | d, .proj _ _ s => s.ClosedAt d
 
 /-- Structural tree equality up to semantic `ULevel.eval` equality. -/
@@ -262,8 +309,8 @@ inductive OpenTermH.LvlMapEq : OpenTermH Hd → OpenTermH Hd → Prop where
   | app {f a f' a'} : LvlMapEq f f' → LvlMapEq a a' → LvlMapEq (.app f a) (.app f' a')
   | lam {t b t' b'} : LvlMapEq t t' → LvlMapEq b b' → LvlMapEq (.lam t b) (.lam t' b')
   | pi {t b t' b'} : LvlMapEq t t' → LvlMapEq b b' → LvlMapEq (.pi t b) (.pi t' b')
-  | letE {t v b t' v' b'} : LvlMapEq t t' → LvlMapEq v v' → LvlMapEq b b' →
-      LvlMapEq (.letE t v b) (.letE t' v' b')
+  | letE {t v b t' v' b' nd} : LvlMapEq t t' → LvlMapEq v v' → LvlMapEq b b' →
+      LvlMapEq (.letE t v b nd) (.letE t' v' b' nd)
   | proj {o i s s'} : LvlMapEq s s' → LvlMapEq (.proj o i s) (.proj o i s')
   | natLit {k} : LvlMapEq (.natLit k) (.natLit k)
   | strLit {s} : LvlMapEq (.strLit s) (.strLit s)
@@ -279,7 +326,7 @@ def OpenTerm.mentions (active : List SessionHead) : OpenTerm → Bool
   | .byteArrayLit _ => byteArrayLiteralNames.any fun n => active.contains (.name n)
   | .app f a => OpenTerm.mentions active f || OpenTerm.mentions active a
   | .lam t b | .pi t b => OpenTerm.mentions active t || OpenTerm.mentions active b
-  | .letE t v b => OpenTerm.mentions active t || OpenTerm.mentions active v || OpenTerm.mentions active b
+  | .letE t v b _ => OpenTerm.mentions active t || OpenTerm.mentions active v || OpenTerm.mentions active b
   | _ => false
 
 /-- One-step outer annotation gadget strip parameterized by the active unary/binary gadget names. -/
@@ -302,6 +349,10 @@ inductive FieldExitT (p r : Nat) where
 
 /-- The nested-discovery registry, reusing `SessionTheory.DiscoverRun` directly. -/
 abbrev Registry := List (AuxEntryAt SessionHead Name)
+
+/-- One annotated key per ordinal of the erased registry. The key retains binder names,
+binder information and let flags in its parameters. The registry stores erased constructor bodies. -/
+abbrev FullKeys (reg : Registry) := Fin reg.length → Leap.SessionTheory.Nested.Key SessionHead Name
 
 abbrev memberCountT (b : BlockDecl) (reg : Registry) : Nat :=
   b.types.length + reg.length
@@ -337,7 +388,7 @@ def GenTerm.toTerm? : GenTerm → Option Term
   | .app f a => return .app (← toTerm? f) (← toTerm? a)
   | .lam d b => return .lam (← toTerm? d) (← toTerm? b)
   | .pi d b => return .pi (← toTerm? d) (← toTerm? b)
-  | .letE t v b => return .letE (← toTerm? t) (← toTerm? v) (← toTerm? b)
+  | .letE t v b nd => return .letE (← toTerm? t) (← toTerm? v) (← toTerm? b) nd
   | .proj (.name o) i s => return .proj o i (← toTerm? s)
   | .proj _ _ _ => none
   | .natLit k => some (.natLit k)
@@ -420,6 +471,7 @@ structure BlockSyn (b : BlockDecl) : Type where
   containers : List (Name × ContainerAt SessionHead Name)
   seeds : List (List (DExpr SessionHead))
   registry : Registry
+  fullKeys : FullKeys registry
   outss : List (List (DExpr SessionHead))
   arity : Nat → Nat
   former : Fin (memberCountT b registry) → OpenTerm
@@ -466,6 +518,20 @@ def SessionHead.rename (ν : Renaming) : SessionHead → SessionHead
   | .name n => .name (ν.f n)
   | .priv a => .priv a
 
+theorem Term.annotate_rename (ν : Renaming) (t : Term) (labels : CtorLabels) :
+    (t.rename ν).annotate labels =
+      (t.annotate labels).map (Leap.SessionTheory.Nested.Tree.rename (SessionHead.rename ν)) := by
+  induction t generalizing labels <;> cases labels <;>
+    simp only [Term.rename, annotate, *, Option.map_none, Option.map_some,
+      Leap.SessionTheory.Nested.Tree.rename, SessionHead.rename]
+  all_goals simp [bind, Option.bind_map, Option.map_bind, Function.comp_def,
+    Leap.SessionTheory.Nested.Tree.rename, SessionHead.rename]
+
+theorem Row.ctorTree_rename (ν : Renaming) (r : Row) :
+    (r.rename ν).ctorTree =
+      r.ctorTree.map (Leap.SessionTheory.Nested.Tree.rename (SessionHead.rename ν)) :=
+  Term.annotate_rename ν r.type r.ctorLabels
+
 def GenHead.rename (ν : Renaming) : GenHead → GenHead
   | .name n => .name (ν.f n)
   | .privFam a => .privFam a
@@ -498,6 +564,10 @@ def AuxEntryAt.rename (ν : Renaming) (e : AuxEntryAt SessionHead Name) : AuxEnt
 
 def Registry.rename (ν : Renaming) (reg : Registry) : Registry :=
   reg.map (AuxEntryAt.rename ν)
+
+def FullKeys.rename {reg : Registry} (ν : Renaming) (keys : FullKeys reg) :
+    FullKeys (Registry.rename ν reg) :=
+  fun a => (keys (a.cast (List.length_map ..))).rename (SessionHead.rename ν) ν.f
 
 def OpenTerm.rename (ν : Renaming) : OpenTerm → OpenTerm :=
   OpenTermH.mapHead (SessionHead.rename ν)
@@ -588,6 +658,7 @@ def BlockSyn.rename {b : BlockDecl} (ν : Renaming) (syn : BlockSyn b) : BlockSy
     containers := syn.containers.map fun (n, ci) => (ν.f n, ContainerAt.rename ν ci)
     seeds := syn.seeds.map (·.map (DExpr.rename ν))
     registry := reg'
+    fullKeys := FullKeys.rename ν syn.fullKeys
     outss := outss'
     arity := syn.arity
     former := fun j => OpenTerm.rename ν (syn.former (j.cast hm))

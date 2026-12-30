@@ -16,7 +16,7 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.str_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.trim_pass
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.try_packed_uncached
-derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.unpack_uncached.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.unpack_uncached_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.Storage.wide_masks_uncached
 derive_same_for LeapRefinement.Host.Twin.Bodies.L000_9 Kernel.scope_backend.TermHints.insert

@@ -23,7 +23,7 @@ def RawHasLit (g : LitGate) : RawTerm → Prop
   | .app f a => RawHasLit g f ∨ RawHasLit g a
   | .lam t b => RawHasLit g t ∨ RawHasLit g b
   | .pi t b => RawHasLit g t ∨ RawHasLit g b
-  | .letE t v b => RawHasLit g t ∨ RawHasLit g v ∨ RawHasLit g b
+  | .letE t v b _ => RawHasLit g t ∨ RawHasLit g v ∨ RawHasLit g b
   | .proj _ _ s => RawHasLit g s
   | _ => False
 
@@ -33,7 +33,7 @@ def RawFree : RawTerm → Nat → Prop
   | .app f a, i => RawFree f i ∨ RawFree a i
   | .lam t b, i => RawFree t i ∨ RawFree b i
   | .pi t b, i => RawFree t i ∨ RawFree b i
-  | .letE t v b, i => RawFree t i ∨ RawFree v i ∨ RawFree b i
+  | .letE t v b _, i => RawFree t i ∨ RawFree v i ∨ RawFree b i
   | .proj _ _ s, i => RawFree s i
   | _, _ => False
 
@@ -60,21 +60,21 @@ theorem RawTermDenotes.hasLit {g : LitGate} {e : Std.U32} {raw : RawTerm} (h : R
   | lam hn _ _ ih1 ih2 =>
     intro ht
     cases ht with
-    | lamDom h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Lam.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inl (ih1 ht')
-    | lamBody h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Lam.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inr (ih2 ht')
+    | lamDom h' ht' => rw [hn] at h'; cases h'; exact .inl (ih1 ht')
+    | lamBody h' ht' => rw [hn] at h'; cases h'; exact .inr (ih2 ht')
     | _ => simp_all
   | pi hn _ _ ih1 ih2 =>
     intro ht
     cases ht with
-    | piDom h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Pi.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inl (ih1 ht')
-    | piBody h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Pi.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inr (ih2 ht')
+    | piDom h' ht' => rw [hn] at h'; cases h'; exact .inl (ih1 ht')
+    | piBody h' ht' => rw [hn] at h'; cases h'; exact .inr (ih2 ht')
     | _ => simp_all
   | letE hn _ _ _ ih1 ih2 ih3 =>
     intro ht
     cases ht with
-    | letTy h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Let.injEq] at h'; obtain ⟨rfl, rfl, rfl⟩ := h'; exact .inl (ih1 ht')
-    | letVal h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Let.injEq] at h'; obtain ⟨rfl, rfl, rfl⟩ := h'; exact .inr (.inl (ih2 ht'))
-    | letBody h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Let.injEq] at h'; obtain ⟨rfl, rfl, rfl⟩ := h'; exact .inr (.inr (ih3 ht'))
+    | letTy h' ht' => rw [hn] at h'; cases h'; exact .inl (ih1 ht')
+    | letVal h' ht' => rw [hn] at h'; cases h'; exact .inr (.inl (ih2 ht'))
+    | letBody h' ht' => rw [hn] at h'; cases h'; exact .inr (.inr (ih3 ht'))
     | _ => simp_all
   | proj hn _ ih =>
     intro ht
@@ -101,21 +101,21 @@ theorem RawTermDenotes.termFree {e : Std.U32} {raw : RawTerm} {i : Nat} (h : Raw
   | lam hn _ _ ih1 ih2 =>
     intro ht
     cases ht with
-    | lamDom h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Lam.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inl (ih1 ht')
-    | lamBody h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Lam.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inr (ih2 ht')
+    | lamDom h' ht' => rw [hn] at h'; cases h'; exact .inl (ih1 ht')
+    | lamBody h' ht' => rw [hn] at h'; cases h'; exact .inr (ih2 ht')
     | _ => simp_all
   | pi hn _ _ ih1 ih2 =>
     intro ht
     cases ht with
-    | piDom h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Pi.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inl (ih1 ht')
-    | piBody h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Pi.injEq] at h'; obtain ⟨rfl, rfl⟩ := h'; exact .inr (ih2 ht')
+    | piDom h' ht' => rw [hn] at h'; cases h'; exact .inl (ih1 ht')
+    | piBody h' ht' => rw [hn] at h'; cases h'; exact .inr (ih2 ht')
     | _ => simp_all
   | letE hn _ _ _ ih1 ih2 ih3 =>
     intro ht
     cases ht with
-    | letTy h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Let.injEq] at h'; obtain ⟨rfl, rfl, rfl⟩ := h'; exact .inl (ih1 ht')
-    | letVal h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Let.injEq] at h'; obtain ⟨rfl, rfl, rfl⟩ := h'; exact .inr (.inl (ih2 ht'))
-    | letBody h' ht' => simp only [hn, Option.some.injEq, expr_ast.Node.Let.injEq] at h'; obtain ⟨rfl, rfl, rfl⟩ := h'; exact .inr (.inr (ih3 ht'))
+    | letTy h' ht' => rw [hn] at h'; cases h'; exact .inl (ih1 ht')
+    | letVal h' ht' => rw [hn] at h'; cases h'; exact .inr (.inl (ih2 ht'))
+    | letBody h' ht' => rw [hn] at h'; cases h'; exact .inr (.inr (ih3 ht'))
     | _ => simp_all
   | proj hn _ ih =>
     intro ht
@@ -145,7 +145,7 @@ theorem RawHasLit.shift {c a : Nat} : ∀ {r : RawTerm}, RawHasLit g (r.shift c 
   | .lam t b, h | .pi t b, h => by
     simp only [RawTerm.shift, RawHasLit] at h ⊢
     exact h.imp RawHasLit.shift RawHasLit.shift
-  | .letE t v b, h => by
+  | .letE t v b _, h => by
     simp only [RawTerm.shift, RawHasLit] at h ⊢
     exact h.imp RawHasLit.shift (Or.imp RawHasLit.shift RawHasLit.shift)
   | .proj .., h => by simp only [RawTerm.shift, RawHasLit] at h ⊢; exact RawHasLit.shift h
@@ -159,7 +159,7 @@ theorem RawFree.shift {c a i : Nat} : ∀ {r : RawTerm}, RawFree (r.shift c a) i
   | .lam t b, h | .pi t b, h => by
     simp only [RawTerm.shift, RawFree] at h ⊢
     exact h.imp RawFree.shift RawFree.shift
-  | .letE t v b, h => by
+  | .letE t v b _, h => by
     simp only [RawTerm.shift, RawFree] at h ⊢
     exact h.imp RawFree.shift (Or.imp RawFree.shift RawFree.shift)
   | .proj .., h => by simp only [RawTerm.shift, RawFree] at h ⊢; exact RawFree.shift h
@@ -182,7 +182,7 @@ theorem RawHasLit.substBlock {args : List RawTerm} (hargs : ∀ x ∈ args, ¬ R
   | .lam t b, _, h | .pi t b, _, h => by
     simp only [RawTerm.substBlock, RawHasLit] at h ⊢
     exact h.imp (RawHasLit.substBlock hargs) (RawHasLit.substBlock hargs)
-  | .letE t v b, _, h => by
+  | .letE t v b _, _, h => by
     simp only [RawTerm.substBlock, RawHasLit] at h ⊢
     exact h.imp (RawHasLit.substBlock hargs) (Or.imp (RawHasLit.substBlock hargs) (RawHasLit.substBlock hargs))
   | .proj .., _, h => by simp only [RawTerm.substBlock, RawHasLit] at h ⊢; exact RawHasLit.substBlock hargs h
@@ -215,7 +215,7 @@ theorem RawFree.substBlock {args : List RawTerm} {i : Nat} :
     rcases h with h | h
     · exact (RawFree.substBlock (r := t) h).imp .inl id
     · exact (RawFree.substBlock (r := b) h).imp .inr id
-  | .letE t v b, _, h => by
+  | .letE t v b _, _, h => by
     simp only [RawTerm.substBlock, RawFree] at h
     rcases h with h | h | h
     · exact (RawFree.substBlock (r := t) h).imp .inl id

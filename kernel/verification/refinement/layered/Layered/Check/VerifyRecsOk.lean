@@ -41,7 +41,7 @@ theorem occ_of_constIn {names : List U32} {natOcc strOcc bytesOcc : Prop} {c : U
     rcases h with h | h
     · exact .piT (ihf h)
     · exact .piB (iha h)
-  | letE t v b iht ihv ihb =>
+  | letE t v b _ iht ihv ihb =>
     rcases h with h | h | h
     · exact .letT (iht h)
     · exact .letV (ihv h)

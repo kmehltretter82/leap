@@ -25,13 +25,15 @@ namespace Layered.Check
 
 /-- `Nested::bind` (`inductive.rs:2392-2405`) binds the nested pass's parameters over `rb` on a
 fresh checker over its saved locals, returning `bindRaw lambda pqs rb`. -/
-theorem nested_bind_raw {nst : inductive.Nested} {inp inp' : parse.Input} {e r : U32} {lambda : Bool}
+theorem nested_bind_trace {nst : inductive.Nested} {inp inp' : parse.Input} {e r : U32} {lambda : Bool}
     {pqs : List (U32 × RawTerm)} {rb : RawTerm} (hok : StoreOK inp.t.u.levels inp.t.scope)
     (hsmall : nst.params.val.length < 2 ^ 32)
     (hopen : List.Forall₂ (VarOK inp.t.scope nst.locals) nst.params.val pqs)
     (hrb : RawTermDenotes (termCell inp.t.scope) e rb)
     (h : inductive.Nested.bind nst inp e lambda = Result.ok (r, inp')) :
-    RestoreStep inp inp' ∧ RawTermDenotes (termCell inp'.t.scope) r (bindRaw lambda pqs rb) := by
+    RestoreStep inp inp' ∧ RawTermDenotes (termCell inp'.t.scope) r (bindRaw lambda pqs rb) ∧
+      (lambda = false → pqs.map (fun q => q.1.val) = List.range pqs.length →
+        BindTrace inp.t e pqs.length inp'.t r) := by
   unfold inductive.Nested.bind at h
   obtain ⟨ctx, _, h⟩ := bind_eq_ok h
   obtain ⟨⟨t, rest⟩, ht, h⟩ := bind_eq_ok h
@@ -55,13 +57,23 @@ theorem nested_bind_raw {nst : inductive.Nested} {inp inp' : parse.Input} {e r :
   cases Result.ok_injective h
   unfold check.Checker.into_parts nbe.Engine.into_parts at hip
   cases Result.ok_injective hip
-  obtain ⟨t', hck1, hok', hx, -, hr⟩ := checker_bind_ok (by simpa [hckt] using hok)
+  obtain ⟨t', hck1, hok', hx, -, hr, trace⟩ := checker_bind_trace (by simpa [hckt] using hok)
     (by simpa [hckt, alloc.vec.Vec.deref] using hopen) (by simpa [alloc.vec.Vec.deref] using hsmall)
     (by simpa [hckt] using hrb) hb
   have hs := checker_bind_scopeOnly hb
   subst hck1
-  simp only [hckt] at hx hs hr
-  exact ⟨⟨rfl, hok', hx, hs⟩, hr⟩
+  simp only [hckt] at hx hs hr trace
+  exact ⟨⟨rfl, hok', hx, hs⟩, hr, trace⟩
+
+theorem nested_bind_raw {nst : inductive.Nested} {inp inp' : parse.Input} {e r : U32} {lambda : Bool}
+    {pqs : List (U32 × RawTerm)} {rb : RawTerm} (hok : StoreOK inp.t.u.levels inp.t.scope)
+    (hsmall : nst.params.val.length < 2 ^ 32)
+    (hopen : List.Forall₂ (VarOK inp.t.scope nst.locals) nst.params.val pqs)
+    (hrb : RawTermDenotes (termCell inp.t.scope) e rb)
+    (h : inductive.Nested.bind nst inp e lambda = Result.ok (r, inp')) :
+    RestoreStep inp inp' ∧ RawTermDenotes (termCell inp'.t.scope) r (bindRaw lambda pqs rb) := by
+  obtain ⟨step, read, _⟩ := nested_bind_trace hok hsmall hopen hrb h
+  exact ⟨step, read⟩
 
 /-- `Nested::bind` (`inductive.rs:2392-2405`) binds the nested pass's parameters over a `gL`-literal-free
 term mentioning only them, producing a closed `gL`-literal-free term. -/
@@ -248,15 +260,15 @@ private theorem restore_let_ok {gL : LitGate}
     {restore : inductive.Nested → parse.Input → U32 →
       Result (core.result.Result U32 (error_ast.Error error.Diagnostic) × parse.Input)}
     (hr : RestoreSpec gL restore)
-    {nst : inductive.Nested} {inp inp' : parse.Input} {t : term.Terms} {a b c : U32}
+    {nst : inductive.Nested} {inp inp' : parse.Input} {t : term.Terms} {a b c : U32} {nm : U32} {nd : Bool}
     {pqs : List (U32 × RawTerm)} {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
     {ra rb rc : RawTerm}
     (hg : ScopeGrow inp.t t) (hn' : NestedRestoreAtLit t.scope gL nst pqs)
     (hra : RawTermDenotes (termCell t.scope) a ra)
     (hrb : RawTermDenotes (termCell t.scope) b rb)
     (hrc : RawTermDenotes (termCell t.scope) c rc)
-    (hfe : ∀ i, FreeIn i (.letE ra rb rc) → paramsF pqs i.val)
-    (hnl : ¬ RawHasLit gL (.letE ra rb rc))
+    (hfe : ∀ i, FreeIn i (.letE ra rb rc nd) → paramsF pqs i.val)
+    (hnl : ¬ RawHasLit gL (.letE ra rb rc nd))
     (h : (do
       let (r1, inp1) ← restore nst { inp with t := t } a
       match r1 with
@@ -267,7 +279,7 @@ private theorem restore_let_ok {gL : LitGate}
           let (r3, inp3) ← restore nst inp2 c
           match r3 with
           | core.result.Result.Ok val2 =>
-            let (i2, t1) ← term.Terms.node inp3.t (expr_ast.Node.Let val val1 val2)
+            let (i2, t1) ← term.Terms.node inp3.t (expr_ast.Node.Let val val1 val2 nm nd)
             Result.ok (core.result.Result.Ok i2, { inp3 with t := t1 })
           | core.result.Result.Err _ => Result.ok (r3, inp3)
         | core.result.Result.Err _ => Result.ok (r2, inp2)
@@ -306,7 +318,7 @@ private theorem restore_let_ok {gL : LitGate}
         obtain ⟨rv1, hrv1, hfv1, hnlv1⟩ := hv2 val1 rfl
         obtain ⟨rv2, hrv2, hfv2, hnlv2⟩ := hv3 val2 rfl
         obtain ⟨hok4, hx4, -, hfound⟩ := terms_node_store_ok hok3 hnode
-        have children : RawOfNode (termCell inp3.t.scope) (.Let val val1 val2) (.letE rv rv1 rv2) :=
+        have children : RawOfNode (termCell inp3.t.scope) (.Let val val1 val2 nm nd) (.letE rv rv1 rv2 nd) :=
           ⟨_, _, _, rfl, (hrv.mono hx2.cells).mono hx3.cells, hrv1.mono hx3.cells, hrv2⟩
         have hraw4 := found_raw hfound (children.mono hx4.cells)
         refine ⟨(((hst0.trans hst1).trans hst2).trans hst3).trans
@@ -486,29 +498,29 @@ private theorem restore_dispatch_node_ok {gL : LitGate}
             Result.ok (core.result.Result.Ok i, { input2 with t := t1 })
           | core.result.Result.Err _ => Result.ok (r1, input2)
         | core.result.Result.Err _ => Result.ok (r, input1)
-      | scope_backend.NodeView.Lam a b =>
+      | scope_backend.NodeView.Lam a b nm info =>
         let (r, input1) ← restore nst { inp with t } a
         match r with
         | core.result.Result.Ok val =>
           let (r1, input2) ← restore nst input1 b
           match r1 with
           | core.result.Result.Ok val1 =>
-            let (i, t1) ← term.Terms.node input2.t (expr_ast.Node.Lam val val1)
+            let (i, t1) ← term.Terms.node input2.t (expr_ast.Node.Lam val val1 nm info)
             Result.ok (core.result.Result.Ok i, { input2 with t := t1 })
           | core.result.Result.Err _ => Result.ok (r1, input2)
         | core.result.Result.Err _ => Result.ok (r, input1)
-      | scope_backend.NodeView.Pi a b =>
+      | scope_backend.NodeView.Pi a b nm info =>
         let (r, input1) ← restore nst { inp with t } a
         match r with
         | core.result.Result.Ok val =>
           let (r1, input2) ← restore nst input1 b
           match r1 with
           | core.result.Result.Ok val1 =>
-            let (i, t1) ← term.Terms.node input2.t (expr_ast.Node.Pi val val1)
+            let (i, t1) ← term.Terms.node input2.t (expr_ast.Node.Pi val val1 nm info)
             Result.ok (core.result.Result.Ok i, { input2 with t := t1 })
           | core.result.Result.Err _ => Result.ok (r1, input2)
         | core.result.Result.Err _ => Result.ok (r, input1)
-      | scope_backend.NodeView.Let a b c =>
+      | scope_backend.NodeView.Let a b c nm nd =>
         let (r, input1) ← restore nst { inp with t } a
         match r with
         | core.result.Result.Ok val =>
@@ -518,7 +530,7 @@ private theorem restore_dispatch_node_ok {gL : LitGate}
             let (r2, input3) ← restore nst input2 c
             match r2 with
             | core.result.Result.Ok val2 =>
-              let (i, t1) ← term.Terms.node input3.t (expr_ast.Node.Let val val1 val2)
+              let (i, t1) ← term.Terms.node input3.t (expr_ast.Node.Let val val1 val2 nm nd)
               Result.ok (core.result.Result.Ok i, { input3 with t := t1 })
             | core.result.Result.Err _ => Result.ok (r2, input3)
           | core.result.Result.Err _ => Result.ok (r1, input2)
@@ -554,25 +566,25 @@ private theorem restore_dispatch_node_ok {gL : LitGate}
       ⟨ra, hra, fun i hi => hfe i (.inl hi), fun hl => hnl (.inl hl)⟩
       ⟨rb, hrb, fun i hi => hfe i (.inr hi), fun hl => hnl (.inr hl)⟩ h
     exact ⟨hst0.trans hst, hv⟩
-  | Lam a b =>
+  | Lam a b nm info =>
     have shape := view_node_cell hg.1.terms.store.packed hg.1.terms.store.extra hview hcell
     subst node
     obtain ⟨ra, rb, rfl, hra, hrb⟩ := raw_inv hcell hre'
-    obtain ⟨hst, hv⟩ := restore_pair (inp := { inp with t }) hr .Lam .lam (fun _ _ _ _ _ hx hy => ⟨_, _, rfl, hx, hy⟩)
+    obtain ⟨hst, hv⟩ := restore_pair (inp := { inp with t }) hr (fun x y => .Lam x y nm info) .lam (fun _ _ _ _ _ hx hy => ⟨_, _, rfl, hx, hy⟩)
       (fun _ _ _ h => h) (fun _ _ h => h) hg.1 hn'
       ⟨ra, hra, fun i hi => hfe i (.inl hi), fun hl => hnl (.inl hl)⟩
       ⟨rb, hrb, fun i hi => hfe i (.inr hi), fun hl => hnl (.inr hl)⟩ h
     exact ⟨hst0.trans hst, hv⟩
-  | Pi a b =>
+  | Pi a b nm info =>
     have shape := view_node_cell hg.1.terms.store.packed hg.1.terms.store.extra hview hcell
     subst node
     obtain ⟨ra, rb, rfl, hra, hrb⟩ := raw_inv hcell hre'
-    obtain ⟨hst, hv⟩ := restore_pair (inp := { inp with t }) hr .Pi .pi (fun _ _ _ _ _ hx hy => ⟨_, _, rfl, hx, hy⟩)
+    obtain ⟨hst, hv⟩ := restore_pair (inp := { inp with t }) hr (fun x y => .Pi x y nm info) .pi (fun _ _ _ _ _ hx hy => ⟨_, _, rfl, hx, hy⟩)
       (fun _ _ _ h => h) (fun _ _ h => h) hg.1 hn'
       ⟨ra, hra, fun i hi => hfe i (.inl hi), fun hl => hnl (.inl hl)⟩
       ⟨rb, hrb, fun i hi => hfe i (.inr hi), fun hl => hnl (.inr hl)⟩ h
     exact ⟨hst0.trans hst, hv⟩
-  | Let a b c =>
+  | Let a b c nm nd =>
     have shape := view_node_cell hg.1.terms.store.packed hg.1.terms.store.extra hview hcell
     subst node
     obtain ⟨ra, rb, rc, rfl, hra, hrb, hrc⟩ := raw_inv hcell hre'
@@ -610,7 +622,7 @@ private theorem restore_loop_lam_val_ok {gL : LitGate}
     {n : inductive.Nested} {inp inp1 inp' : parse.Input} {t : term.Terms} {e f : U32}
     {args : small_args.Arguments}
     {n1 : U32} {empty : Bool} {n2 : U32} {empty1 : Bool} {aux nf template template1 nf1 : U32}
-    {s s1 : Slice U32} {iter iter1 : core.slice.iter.Iter U32} {a x body val : U32}
+    {s s1 : Slice U32} {iter iter1 : core.slice.iter.Iter U32} {a x body val nm : U32} {info : U8}
     {r : core.result.Result U32 (error_ast.Error error.Diagnostic)} {pqs : List (U32 × RawTerm)}
     (hok : StoreOK inp.t.u.levels inp.t.scope) (hn : NestedRestoreAtLit inp.t.scope gL n pqs)
     (hargs : ArgsOK args)
@@ -618,7 +630,7 @@ private theorem restore_loop_lam_val_ok {gL : LitGate}
     (hit : ∀ y ∈ sliceRest iter, RawScopedLit inp.t.scope gL y (paramsF pqs))
     (htm : RawScopedLit inp.t.scope gL template1 (paramsF pqs))
     (ha : a ∈ sliceRest iter) (hrest : sliceRest iter1 = (sliceRest iter).tail)
-    (hview : scope_backend.Storage.view_node inp.t.scope template1 = Result.ok (.Lam x body))
+    (hview : scope_backend.Storage.view_node inp.t.scope template1 = Result.ok (.Lam x body nm info))
     (hr1 : restore n inp a = Result.ok (.Ok val, inp1))
     (hsub : term.Terms.subst inp1.t body val = Result.ok (nf1, t))
     (h : restore_loop n { inp1 with t } e f args n1 empty n2 empty1 aux nf template nf1 s s1 iter1 =
@@ -959,12 +971,12 @@ private theorem restore_binders_loop_lit (gL : LitGate) (recmap : Slice (U32 × 
           · rw [List.mem_singleton.mp hw] at hl; exact hl⟩
       exact ⟨(RestoreStep.terms ⟨hok1, hx1, hst⟩).trans hst2, hv2⟩
     cases n1 with
-    | Lam x b =>
+    | Lam x b _ _ =>
       have hshape := view_node_cell hok.terms.store.packed hok.terms.store.extra hview hcell
       subst node
       obtain ⟨rx, rb, rfl, -, hrb⟩ := raw_inv hcell hre
       exact step b rb (Result.ok_injective hs1).symm hrb (fun j hj => hfe j (.inr hj)) (fun hl => hnl (.inr hl))
-    | Pi x b =>
+    | Pi x b _ _ =>
       have hshape := view_node_cell hok.terms.store.packed hok.terms.store.extra hview hcell
       subst node
       obtain ⟨rx, rb, rfl, -, hrb⟩ := raw_inv hcell hre

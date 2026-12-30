@@ -1591,7 +1591,7 @@ start_proof genRec_type_reads_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn b
     · simp only [List.mem_singleton] at h1; subst h1; exact hMajCl j
   obtain ⟨rest', body', hrest_mapM, hbody_rest, hpm_eq⟩ :=
     restoreBindersT_decompose syn.genP M.template M.recName
-      (restoreMaps_template_props P b syn bev ctorNames)
+      (restoreMaps_template_props P b syn bev hlay ctorNames)
       (by simp) hPcl hRcl hBodyCl hrest'
   rw [list_mapM_append_iff] at hrest_mapM
   obtain ⟨preIdx_rest, maj_rest_list, hpreIdx_rest, hmaj_rest_list, rfl⟩ := hrest_mapM
@@ -2383,7 +2383,7 @@ start_proof restore_rule_ih_parts (P : Pred) (b : BlockDecl) (syn : BlockSyn b) 
   obtain ⟨_, _, hgenSorts, -, _, _, _, _⟩ := hgen
   -- 1. Decompose `restoreExprT` on `bindRaw true ih.args (apps (.const recName (syn.recUniverses.map ULevel.param)) ...)`:
   dsimp only at hihRest
-  rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev ctorNames)] at hihRest
+  rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev hlay ctorNames)] at hihRest
   simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hihRest
   obtain ⟨args', hargs_rest, body', hbody_rest, rfl⟩ := hihRest
   -- Decompose `hbody_rest` on the `.const recName (syn.recUniverses.map ULevel.param)` spine:
@@ -3008,7 +3008,7 @@ resume_proof genRec_rule_reads_parts := by
         exact hclApps (by trivial) (hclVars ih.args)
   obtain ⟨rest', body', hrest_mapM, hbody_rest, hpm_eq⟩ :=
     restoreBindersT_decompose syn.genP M.template M.recName
-      (restoreMaps_template_props P b syn bev ctorNames)
+      (restoreMaps_template_props P b syn bev hlay ctorNames)
       hMne hPcl hRcl hBodyCl hrest'
   rw [list_mapM_append_iff] at hrest_mapM
   obtain ⟨Mm_rest, fields', hMm_rest, hfields_rest, rfl⟩ := hrest_mapM

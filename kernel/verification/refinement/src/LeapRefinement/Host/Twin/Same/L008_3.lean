@@ -4,12 +4,37 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L008_3
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_0
+public import LeapRefinement.Host.Twin.Same.L000_10
+public import LeapRefinement.Host.Twin.Same.L000_5
+public import LeapRefinement.Host.Twin.Same.L000_8
+public import LeapRefinement.Host.Twin.Same.L000_9
+public import LeapRefinement.Host.Twin.Same.L001_8
+public import LeapRefinement.Host.Twin.Same.L002_5
+public import LeapRefinement.Host.Twin.Same.L002_6
+public import LeapRefinement.Host.Twin.Same.L003_0
+public import LeapRefinement.Host.Twin.Same.L003_4
+public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L006_7
 public import LeapRefinement.Host.Twin.Same.L007_4
+public import LeapRefinement.Host.Twin.Same.L007_5
+public import LeapRefinement.Host.Twin.Same.L007_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.nbe.Engine.read_word
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.parse.artifact.decls.Directory.read_block_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.parse.artifact.decls.validate_inductive_links
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.parse.reorder_jobs_loop1_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.parse.views.Input.check_quotient_bucket
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.parse.views.Input.quotient_member_among
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.parse.views.TheoremPairs.matches
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.scope_backend.Storage.push_node_slow
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.snapshot.write_staged
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.term.Terms.head_arity
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.term.Terms.rewind
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_3 Kernel.term.Terms.spine
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L008_3

@@ -1306,14 +1306,14 @@ def DefinitionReplay (S₁ S₂ : RawState) (nNew : U32) (dNew : DeclInfo) : Pro
   (∀ op, S₂.W.natOp nNew = some op →
     dNew.params = List.nil ∧
     (∃ (dom₁ cod₁ dom₂ cod₂ nNat nRet : U32) (dNat dRet : DeclInfo)
-       (us₁ us₂ us₃ : expr_ast.universe_args.UniverseArgs),
+       (us₁ us₂ us₃ : expr_ast.universe_args.UniverseArgs) (n₁ n₂ : U32) (info₁ info₂ : U8),
        S₁.W.decl nNat = some dNat ∧ dNat.Safe ∧ dNat.params = List.nil ∧
        S₁.W.decl nRet = some dRet ∧ dRet.Safe ∧ dRet.params = List.nil ∧
        S₂.g.resolve `Nat = some nNat ∧
        (if natOpReturnsBool op then S₂.g.resolve `Bool = some nRet else nRet = nNat) ∧
-       S₁.nodes dNew.ty.val = some (.Pi dom₁ cod₁) ∧
+       S₁.nodes dNew.ty.val = some (.Pi dom₁ cod₁ n₁ info₁) ∧
        S₁.nodes dom₁.val = some (.Const nNat us₁) ∧ UniverseArgs.toList us₁ = List.nil ∧
-       S₁.nodes cod₁.val = some (.Pi dom₂ cod₂) ∧
+       S₁.nodes cod₁.val = some (.Pi dom₂ cod₂ n₂ info₂) ∧
        S₁.nodes dom₂.val = some (.Const nNat us₂) ∧ UniverseArgs.toList us₂ = List.nil ∧
        S₁.nodes cod₂.val = some (.Const nRet us₃) ∧ UniverseArgs.toList us₃ = List.nil) ∧
     (∀ x y r, NativeResult S₂.W op x y r →
@@ -1322,15 +1322,15 @@ def DefinitionReplay (S₁ S₂ : RawState) (nNew : U32) (dNew : DeclInfo) : Pro
           (.conv (.neutral (.const nNew List.nil .Definition) (List.cons (.nat x) (List.cons (.nat y) List.nil))) r))) ∧
   (∀ op, S₂.W.byteOp nNew = some op →
     dNew.params = List.nil ∧
-    ∃ (nb nn dom cod : U32) (db dn : DeclInfo) (ub : expr_ast.universe_args.UniverseArgs),
+    ∃ (nb nn dom cod : U32) (db dn : DeclInfo) (ub : expr_ast.universe_args.UniverseArgs) (nm : U32) (info : U8),
       S₁.W.decl nb = some db ∧ db.Safe ∧ db.params = List.nil ∧
       S₁.W.decl nn = some dn ∧ dn.Safe ∧ dn.params = List.nil ∧
       S₂.g.resolve `ByteArray = some nb ∧ S₂.g.resolve `Nat = some nn ∧
-      S₁.nodes dNew.ty.val = some (.Pi dom cod) ∧
+      S₁.nodes dNew.ty.val = some (.Pi dom cod nm info) ∧
       S₁.nodes dom.val = some (.Const nb ub) ∧ UniverseArgs.toList ub = List.nil ∧
       (match op with
        | .size => ∃ us, S₁.nodes cod.val = some (.Const nn us) ∧ UniverseArgs.toList us = List.nil
-       | .getAsNat => ∃ i r ui ur, S₁.nodes cod.val = some (.Pi i r) ∧
+       | .getAsNat => ∃ i r ui ur nm₂ info₂, S₁.nodes cod.val = some (.Pi i r nm₂ info₂) ∧
            S₁.nodes i.val = some (.Const nn ui) ∧ UniverseArgs.toList ui = List.nil ∧
            S₁.nodes r.val = some (.Const nn ur) ∧ UniverseArgs.toList ur = List.nil) ∧
       ∀ bs : List UInt8, ∃ Δ : Ctx, NoLocals Δ ∧ Δ.unsafe_ = false ∧ Δ.params = List.nil ∧
@@ -1415,10 +1415,10 @@ inductive RawOpTrace : RawState → RawState → Type 1 where
       (hWhnf : Derives S₁.W Δ (.whnf τ (.sort u)))
       (hCheck : Derives S₁.W Δ (.checkValue true CEnv.empty val dNew.ty))
       (hStrOfList : S₂.g.resolve `String.ofList = some nNew →
-        ∃ (nStr : U32) (dStr : DeclInfo) (dom cod : U32) (us : expr_ast.universe_args.UniverseArgs),
+        ∃ (nStr : U32) (dStr : DeclInfo) (dom cod : U32) (us : expr_ast.universe_args.UniverseArgs) (nm : U32) (info : U8),
           S₁.W.decl nStr = some dStr ∧ dStr.Safe ∧ dStr.params = List.nil ∧ dNew.params = List.nil ∧
           S₂.g.resolve `String = some nStr ∧
-          S₁.nodes dNew.ty.val = some (.Pi dom cod) ∧
+          S₁.nodes dNew.ty.val = some (.Pi dom cod nm info) ∧
           S₁.nodes cod.val = some (.Const nStr us) ∧
           UniverseArgs.toList us = List.nil)
       (hReplay : DefinitionReplay S₁ S₂ nNew dNew) :
@@ -4064,17 +4064,17 @@ private theorem byteApply {ζ : Sigs} {E : Env ζ} {f arg dom : Expr ζ 0 0} {co
 
 
 private theorem byteEquation {W : World} {L : LogicalWorld} {g : GenContextC}
-    {n occ rc d nb nn dom cod ub op bs Δ}
+    {n occ rc d nb nn dom cod ub op bs Δ nm info}
     (ag : WorldAgreesC W g (fun _ => True) L)
     (params : L.ps = List.nil) (safeL : L.unsafe_ = false)
     (row : W.decl n = some d) (res : L.B.resolve n = some occ)
     (coord : L.B.coord occ = some rc) (empty : d.params = List.nil)
     (nat : g.resolve `Nat = some nn)
-    (pi : L.nodes d.ty.val = some (.Pi dom cod))
+    (pi : L.nodes d.ty.val = some (.Pi dom cod nm info))
     (arg : L.nodes dom.val = some (.Const nb ub)) (us : UniverseArgs.toList ub = List.nil)
     (shape : match op with
        | ByteOp.size => ∃ vs, L.nodes cod.val = some (.Const nn vs) ∧ UniverseArgs.toList vs = List.nil
-       | .getAsNat => ∃ i r ui ur, L.nodes cod.val = some (.Pi i r) ∧
+       | .getAsNat => ∃ i r ui ur nm₂ info₂, L.nodes cod.val = some (.Pi i r nm₂ info₂) ∧
            L.nodes i.val = some (.Const nn ui) ∧ UniverseArgs.toList ui = List.nil ∧
            L.nodes r.val = some (.Const nn ur) ∧ UniverseArgs.toList ur = List.nil)
     (closed : NoLocals Δ) (safe : Δ.unsafe_ = false) (ps : Δ.params = List.nil)
@@ -4109,7 +4109,7 @@ private theorem byteEquation {W : World} {L : LogicalWorld} {g : GenContextC}
       obtain ⟨_, lr, rt⟩ := byteNatRead ag nat rn cn dn bs.length
       exact ⟨_, _, _, _, hd, lit, lr, p.size ag closed (.const res coord .nil hd) lit lr applied rt⟩
     | getAsNat =>
-      obtain ⟨idx, ret, ui, _, pi2, indexNode, emptyArgs, _⟩ := shape
+      obtain ⟨idx, ret, ui, _, _, _, pi2, indexNode, emptyArgs, _⟩ := shape
       obtain ⟨_, retTy, rfl, readI, _⟩ := exprDenotes_pi_inv pi2 readC
       obtain ⟨_, _, I, rn, cn, dn, rfl⟩ := exprDenotes_const_nil_inv indexNode emptyArgs readI
       have all := byteNatRead ag nat rn cn dn
@@ -4134,7 +4134,7 @@ private theorem byteFresh {S₁ S₂ : RawState} {L : LogicalWorld} {n d}
     ∀ occ rc op bs, S₂.W.byteOp n = some op → S₂.W.authorized n →
       L.B.resolve n = some occ → L.B.coord occ = some rc → ByteEquation L rc op bs := by
   intro occ rc op bs hop auth res coord
-  obtain ⟨empty, nb, nn, dom, cod, db, dn, ub, _, _, _, _, _, _, _, nat,
+  obtain ⟨empty, nb, nn, dom, cod, db, dn, ub, _, _, _, _, _, _, _, _, _, nat,
     pi, arg, us, shape, all⟩ := (replay auth).2 op hop
   obtain ⟨Δ, closed, safe, ps, p⟩ := all bs
   have cert : ByteReplay ((maskWorld S₂.W drop).withoutAuth n) Δ n nb op bs := by
@@ -4155,8 +4155,8 @@ private theorem byteFresh {S₁ S₂ : RawState} {L : LogicalWorld} {n d}
     obtain ⟨vs, result, nilArgs⟩ := shape
     exact ⟨vs, extend _ _ result, nilArgs⟩
   | getAsNat =>
-    obtain ⟨i, r, ui, ur, pi₂, index, ni, ret, nr⟩ := shape
-    exact ⟨i, r, ui, ur, extend _ _ pi₂, extend _ _ index, ni, extend _ _ ret, nr⟩
+    obtain ⟨i, r, ui, ur, nm₂, info₂, pi₂, index, ni, ret, nr⟩ := shape
+    exact ⟨i, r, ui, ur, nm₂, info₂, extend _ _ pi₂, extend _ _ index, ni, extend _ _ ret, nr⟩
 
 /-- Non-circular derivation of the `nativeSound` obligation for a newly authorized `Nat` op
 definition `nNew`: when masked, strengthens `Derives (S₂.W.withoutAuth nNew) Δn (.conv ...)` into
@@ -4207,7 +4207,7 @@ private theorem nativeSound_of_derives_conv {S₁ S₂ : RawState}
   intro op x y r hop hauth hNR
   have hauth₂ : S₂.W.authorized nNew := hauth
   obtain ⟨hParams, hSyn, hConvAll⟩ := (hReplay hauth₂).1 op hop
-  obtain ⟨dom₁, cod₁, dom₂, cod₂, nNat, nRet, dNat, dRet, us₁, us₂, us₃,
+  obtain ⟨dom₁, cod₁, dom₂, cod₂, nNat, nRet, dNat, dRet, us₁, us₂, us₃, _, _, _, _,
     _, _, _, _, _, _, hgNat, hgRet, hPi1, hDom1, hUs1, hPi2, hDom2, hUs2, hCod2, hUs3⟩ := hSyn
   have hNRfull : NativeResult S₂.W op x y r := nativeResult_lift_from_mask hNR
   obtain ⟨Δn, hnlN, hunsN, hΔpsN, hDerConv⟩ := hConvAll x y r hNRfull
@@ -7016,10 +7016,10 @@ private noncomputable def footprint_snocDef
     (hWhnf : Derives S₁.W Δ (.whnf τ (.sort u)))
     (hCheck : Derives S₁.W Δ (.checkValue true CEnv.empty val dNew.ty))
     (hStrOfList : S₂.g.resolve `String.ofList = some nNew →
-      ∃ (nStr : U32) (dStr : DeclInfo) (dom cod : U32) (us : expr_ast.universe_args.UniverseArgs),
+      ∃ (nStr : U32) (dStr : DeclInfo) (dom cod : U32) (us : expr_ast.universe_args.UniverseArgs) (nm : U32) (info : U8),
         S₁.W.decl nStr = some dStr ∧ dStr.Safe ∧ dStr.params = List.nil ∧ dNew.params = List.nil ∧
         S₂.g.resolve `String = some nStr ∧
-        S₁.nodes dNew.ty.val = some (.Pi dom cod) ∧
+        S₁.nodes dNew.ty.val = some (.Pi dom cod nm info) ∧
         S₁.nodes cod.val = some (.Const nStr us) ∧
         UniverseArgs.toList us = List.nil)
     (hReplay : DefinitionReplay S₁ S₂ nNew dNew)

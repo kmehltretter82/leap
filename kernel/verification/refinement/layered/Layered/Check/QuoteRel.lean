@@ -46,16 +46,16 @@ private inductive Quotes (W : World) (T : LocalTable) (Δ : Ctx) : CVal → U32 
   | app {h args a e ef ea} : (∀ v ty, h ≠ .letVal v ty) → W.node e = some (.App ef ea) →
       Quotes W T Δ (.neutral h args) ef → Quotes W T Δ a ea →
       Quotes W T Δ (.neutral h (args ++ [a])) e
-  | lam {d σ b D k r e ed eb} :
+  | lam {d σ b D k r e ed eb nm info} :
       Replays W T Δ (.dom (.lam d σ b) D) →
       Replays W T Δ (.apply (.lam d σ b) (.rigidVar k D) r) →
-      W.node e = some (.Lam ed eb) →
+      W.node e = some (.Lam ed eb nm info) →
       Quotes W T Δ D ed → Quotes W T Δ r eb →
       Quotes W T Δ (.lam d σ b) e
-  | pi {p D k r e ed eb} : IsPi p →
+  | pi {p D k r e ed eb nm info} : IsPi p →
       Replays W T Δ (.dom p D) →
       Replays W T Δ (.inst p (.rigidVar k D) r) →
-      W.node e = some (.Pi ed eb) →
+      W.node e = some (.Pi ed eb nm info) →
       Quotes W T Δ D ed → Quotes W T Δ r eb →
       Quotes W T Δ p e
 
@@ -83,18 +83,18 @@ private theorem Quotes.mono {W W' : World} {T T' : LocalTable} {Δ : Ctx} {v : C
 /-- No quoted neutral value with a non-`letVal` head has a `.Lam` root node. -/
 private theorem quotes_neutral_not_lam {W : World} {T : LocalTable} {Δ : Ctx} {h : CHead} {args : List CVal}
     {e : U32} (hnl : ∀ v ty, h ≠ .letVal v ty) (hq : Quotes W T Δ (.neutral h args) e) :
-    ∀ d b, W.node e ≠ some (.Lam d b) := by
+    ∀ d b nm info, W.node e ≠ some (.Lam d b nm info) := by
   cases hq with
-  | var hn => intro _ _ h; rw [hn] at h; cases h
-  | loc hn => intro _ _ h; rw [hn] at h; cases h
-  | const hn => intro _ _ h; rw [hn] at h; cases h
-  | proj hn _ => intro _ _ h; rw [hn] at h; cases h
+  | var hn => intro _ _ _ _ h; rw [hn] at h; cases h
+  | loc hn => intro _ _ _ _ h; rw [hn] at h; cases h
+  | const hn => intro _ _ _ _ h; rw [hn] at h; cases h
+  | proj hn _ => intro _ _ _ _ h; rw [hn] at h; cases h
   | stuck hst hqf =>
     cases hqf with
-    | sort hn | nat hn | byteArray hn | str hn | pi _ _ _ hn _ _ => intro _ _ h; rw [hn] at h; cases h
+    | sort hn | nat hn | byteArray hn | str hn | pi _ _ _ hn _ _ => intro _ _ _ _ h; rw [hn] at h; cases h
     | var _ | loc _ | const _ | proj _ _ | stuck _ _ | letVal _ _ | app _ _ _ _ | lam _ _ _ _ _ => cases hst
   | letVal _ _ => exact absurd rfl (hnl _ _)
-  | app _ hn _ _ => intro _ _ h; rw [hn] at h; cases h
+  | app _ hn _ _ => intro _ _ _ _ h; rw [hn] at h; cases h
   | pi hpi _ _ _ _ _ => cases hpi
 
 /-- Every term produced by `Quotes` is let-free and beta-normal at `.App` nodes (`NoLet`). -/
@@ -337,7 +337,7 @@ private theorem quotes_allowed {W : World} {T : LocalTable} {Δ : Ctx} {K P_proj
         | appL hn' hc' => rw [hn] at hn'; cases hn'; exact hcaf.2 c hc'
         | appR hn' hc' => rw [hn] at hn'; cases hn'; exact hcaa.2 c hc'
         | _ => (cases Option.some.inj (hn.symm.trans (by assumption)))⟩
-  | @lam d σ b D k r e ed eb hdom hap hn hqd hqb ihd ihb =>
+  | @lam d σ b D k r e ed eb _ _ hdom hap hn hqd hqb ihd ihb =>
     have hclean : ¬ ∃ k oa fv xa, TaintedIHNode W b k oa fv xa := by
       rintro ⟨k', oa, fv, xa, ht⟩
       obtain ⟨c, hc, huns⟩ := quotes_tainted_lam_unsafe ht (.lam hdom hap hn hqd hqb)
@@ -372,7 +372,7 @@ private theorem quotes_allowed {W : World} {T : LocalTable} {Δ : Ctx} {K P_proj
         | lamDom hn' hc' => rw [hn] at hn'; cases hn'; exact hcad.2 c hc'
         | lamBody hn' hc' => rw [hn] at hn'; cases hn'; exact hcab.2 c hc'
         | _ => (cases Option.some.inj (hn.symm.trans (by assumption)))⟩
-  | @pi p D k r e ed eb hpi hdom hinst hn hqd hqb ihd ihb =>
+  | @pi p D k r e ed eb _ _ hpi hdom hinst hn hqd hqb ihd ihb =>
     have hD : GoodVal W K P_proj AllowNat AllowStr AllowBytes F D :=
       derives_goodVal hW (Replays.derives_current hdom) hLoc hv (fun _ _ _ heq => by rw [heq] at hpi; cases hpi)
     have hr : GoodVal W K P_proj AllowNat AllowStr AllowBytes F r :=
@@ -664,6 +664,7 @@ private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRel
     ∃ G', QuotePost scope rows G Δ en en' G' ∧ QuoteOut r en' ∧
       ∀ e, r = .Ok e → Quotes (scopedEngineWorld scope en') G'.locals Δ a e := by
   unfold quoteBinderRun at h
+  simp only [expr_ast.Node.lam, expr_ast.Node.pi, bind_ok] at h
   obtain ⟨⟨r0, en1⟩, hld, h⟩ := bind_eq_ok h
   obtain ⟨G1, hp1e, hdom⟩ := engine_lam_domain_sound (scopedEngineWorld scope en) hinv hr hshape hb ha hld
   have hp1 := QuotePost.of_engine ho hp1e
@@ -731,14 +732,14 @@ private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRel
         · obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           obtain ⟨hp5In, hlt5, hfd5⟩ := ReadbackPostIn.node (A := (some scope)) hseg.inv (hseg.outer.toIn (some scope))
-            (n := .Lam val1 body) ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
+            (n := .Lam val1 body 0#u32 0#u8) ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           have hp5 := hp5In.toQuotePost
           refine ⟨G4, hp1234.trans hp5, fun e he => by cases he; exact hlt5, fun e he => ?_⟩
           cases he
           rcases hqB body rfl with ⟨d0, σ0, b0, rb, rfl, hap, hqrb⟩ | ⟨hpi, _⟩
           · exact quotes_of_found hfd5 fun old hc' hsame => by
               cases old <;> simp only [NodeSame] at hsame
-              obtain ⟨rfl, rfl⟩ := hsame
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hsame
               exact .lam (hdomRep.mono hp5.wx hp5.ghost.locals)
                 (hap.mono hp5.wx hp5.ghost.locals) hc'
                 (hqD4.mono hp5.wx hp5.ghost.locals) (hqrb.mono hp5.wx hp5.ghost.locals)
@@ -754,7 +755,7 @@ private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRel
           obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           obtain ⟨hp5In, hlt5, hfd5⟩ := ReadbackPostIn.node (A := (some scope)) hseg.inv (hseg.outer.toIn (some scope))
-            (n := .Pi val1 body) ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
+            (n := .Pi val1 body 0#u32 0#u8) ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           have hp5 := hp5In.toQuotePost
           refine ⟨G4, hp1234.trans hp5, fun e he => by cases he; exact hlt5, fun e he => ?_⟩
           cases he
@@ -766,7 +767,7 @@ private theorem quoteRel_binder_step (fs : Proof.Quote.Functions) (hc : QuoteRel
               rw [hsv2] at hv; cases hv; simp only at hbb; cases Result.ok_injective hbb; exact hnb rfl
           · exact quotes_of_found hfd5 fun old hc' hsame => by
               cases old <;> simp only [NodeSame] at hsame
-              obtain ⟨rfl, rfl⟩ := hsame
+              obtain ⟨rfl, rfl, rfl, rfl⟩ := hsame
               exact .pi hpi (hdomRep.mono hp5.wx hp5.ghost.locals)
                 (hin.mono hp5.wx hp5.ghost.locals) hc'
                 (hqD4.mono hp5.wx hp5.ghost.locals) (hqrb.mono hp5.wx hp5.ghost.locals)

@@ -31,9 +31,9 @@ inductive Occ (names : List U32) (natOcc strOcc bytesOcc : Prop) : RawTerm → P
   | lamB {t b : RawTerm} : Occ names natOcc strOcc bytesOcc b → Occ names natOcc strOcc bytesOcc (.lam t b)
   | piT {t b : RawTerm} : Occ names natOcc strOcc bytesOcc t → Occ names natOcc strOcc bytesOcc (.pi t b)
   | piB {t b : RawTerm} : Occ names natOcc strOcc bytesOcc b → Occ names natOcc strOcc bytesOcc (.pi t b)
-  | letT {t v b : RawTerm} : Occ names natOcc strOcc bytesOcc t → Occ names natOcc strOcc bytesOcc (.letE t v b)
-  | letV {t v b : RawTerm} : Occ names natOcc strOcc bytesOcc v → Occ names natOcc strOcc bytesOcc (.letE t v b)
-  | letB {t v b : RawTerm} : Occ names natOcc strOcc bytesOcc b → Occ names natOcc strOcc bytesOcc (.letE t v b)
+  | letT {t v b : RawTerm} {nd} : Occ names natOcc strOcc bytesOcc t → Occ names natOcc strOcc bytesOcc (.letE t v b nd)
+  | letV {t v b : RawTerm} {nd} : Occ names natOcc strOcc bytesOcc v → Occ names natOcc strOcc bytesOcc (.letE t v b nd)
+  | letB {t v b : RawTerm} {nd} : Occ names natOcc strOcc bytesOcc b → Occ names natOcc strOcc bytesOcc (.letE t v b nd)
   | projS {n i : U32} {s : RawTerm} : Occ names natOcc strOcc bytesOcc s → Occ names natOcc strOcc bytesOcc (.proj n i s)
 
 /-- A node that is not itself an occurrence. -/

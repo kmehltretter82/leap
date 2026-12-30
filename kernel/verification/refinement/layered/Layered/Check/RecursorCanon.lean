@@ -251,7 +251,7 @@ theorem maxBound_close_le (v : U32) : ∀ (r : RawTerm) (d : Nat), (r.close v d)
   | lam t b iht ihb | pi t b iht ihb =>
     intro d
     exact maxBounds_join (iht d) (maxBound_underBinder (ihb (d + 1)))
-  | letE t x b iht ihx ihb =>
+  | letE t x b _ iht ihx ihb =>
     intro d
     exact maxBounds_join (iht d) (maxBounds_join (ihx d) (maxBound_underBinder (ihb (d + 1))))
   | proj n f a ih =>

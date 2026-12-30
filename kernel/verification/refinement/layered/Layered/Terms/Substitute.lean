@@ -92,6 +92,27 @@ theorem terms_subst_ok {t t' : term.Terms} {e v r : U32} {te tv : RawTerm}
   exact terms_subst_at_ok hok he hv h
 
 
+/-- The actual single-substitution call preserves binder cells, including
+the cached case. A closed replacement is reused at every insertion depth. -/
+theorem terms_subst_trace {t t' : term.Terms} {e v r : U32} {te tv : RawTerm}
+    (hok : StoreOK t.u.levels t.scope) (he : RawTermDenotes (termCell t.scope) e te)
+    (hv : RawTermDenotes (termCell t.scope) v tv) (closed : tv.maxBound = 0)
+    (h : term.Terms.subst t e v = ok (r, t')) :
+    SubstTrace (termCell t'.scope) v 0 e te r := by
+  obtain ⟨args, hargs⟩ := values_args hok.values
+  unfold term.Terms.subst term.Terms.subst_at term.scope_adapter.single at h
+  obtain ⟨⟨o, s⟩, hs, h⟩ := bind_eq_ok h
+  obtain ⟨i, hi, h⟩ := bind_eq_ok h
+  cases Result.ok_injective h
+  cases o with
+  | none => simp [core.option.Option.expect] at hi
+  | some j =>
+    simp only [core.option.Option.expect] at hi
+    cases Result.ok_injective hi
+    obtain ⟨_, _, result⟩ := scope_engine_subst_trace (storeContract _ args) v t.scope e 0#u32
+      (some r) s hs te tv ⟨hok, hargs⟩ he hv
+    exact (result r rfl).2 closed
+
 /-! ### Simultaneous substitution -/
 
 theorem RawTerm.substBlock_nil : ∀ (t : RawTerm) (d : Nat), t.substBlock [] d = t
@@ -99,7 +120,7 @@ theorem RawTerm.substBlock_nil : ∀ (t : RawTerm) (d : Nat), t.substBlock [] d 
   | .app f a, d => by simp only [RawTerm.substBlock, substBlock_nil f, substBlock_nil a]
   | .lam ty b, d => by simp only [RawTerm.substBlock, substBlock_nil ty, substBlock_nil b]
   | .pi ty b, d => by simp only [RawTerm.substBlock, substBlock_nil ty, substBlock_nil b]
-  | .letE ty v b, d => by
+  | .letE ty v b _, d => by
     simp only [RawTerm.substBlock, substBlock_nil ty, substBlock_nil v, substBlock_nil b]
   | .proj _ _ x, d => by simp only [RawTerm.substBlock, substBlock_nil x]
   | .free _, _ | .sort _, _ | .const _ _, _ | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
@@ -125,7 +146,7 @@ theorem RawTerm.substBlock_last {args : List RawTerm} (hne : args ≠ []) :
   | .pi ty b, d, h => by
     simp only [RawTerm.looseBound, Nat.max_le] at h
     simp only [RawTerm.substBlock, substBlock_last hne ty d h.1, substBlock_last hne b (d + 1) (by omega)]
-  | .letE ty v b, d, h => by
+  | .letE ty v b _, d, h => by
     simp only [RawTerm.looseBound, Nat.max_le] at h
     simp only [RawTerm.substBlock, substBlock_last hne ty d h.1, substBlock_last hne v d h.2.1,
       substBlock_last hne b (d + 1) (by omega)]

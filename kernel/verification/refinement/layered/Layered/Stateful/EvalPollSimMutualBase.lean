@@ -15,10 +15,10 @@ import LeapRefinement.Host.Twin.Bodies.L015_1
 import Lean
 
 /-!
-# Shared `MBody` False-Poll Simulation Machinery & 53 External Callee Adapters (`EvalPollSimMutualBase`)
+# Shared `MBody` False-Poll Simulation Machinery & External Callee Adapters (`EvalPollSimMutualBase`)
 
 Provides:
-1. Uniform `ext_sim` lemmas for all 53 external `MBody.ofBody` callees of `L014_0`, taking only
+1. Uniform `ext_sim` lemmas for all external `MBody.ofBody` callees of `L014_0`, taking only
    `StaticTransferWF t₀ env₀`, `TEUCFrame.holds` on inputs, `AllReplies (LegalReply pureClosures own) q`,
    and `∀ used, q = used ++ rest → AllFalsePolls used`.
 2. `MBody` lockstep simulation combinators and the `solveMBodySim` / `derive_l014_step` metaprogram.
@@ -96,7 +96,7 @@ theorem allFalsePolls_append_right {u₁ u₂ : Cursor pureSignature}
     (h : AllFalsePolls (u₁ ++ u₂)) : AllFalsePolls u₂ :=
   fun r hr => h r (List.mem_append_right _ hr)
 
-/-! ### 3. All 53 uniform `ext_sim` lemmas for `L014_0`'s `MBody.ofBody` callees -/
+/-! ### 3. Uniform `ext_sim` lemmas for `L014_0`'s `MBody.ofBody` callees -/
 
 section ExtSim
 
@@ -314,6 +314,20 @@ theorem nbe.Engine.constant.ext_sim
   have hsrc := constant_src (evalTransferWF_of_teuc hst he) hleg run
   exact ⟨Pure.nbe.Engine.constant.tok_ok tok₀ en n levels r hsrc,
     WF.nbe.Engine.constant.teuc_wf t₀ env₀ ctx₀ en n levels r he hsrc⟩
+
+theorem nbe.Engine.head_value.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
+    {en : nbe.Engine} {head : nbe.Head} {r : nbe.V × nbe.Engine}
+    (he : TEUCFrame.holds t₀ env₀ ctx₀ en)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.Engine.head_value en head).eval
+      (Twin.Body.Kernel.nbe.Engine.head_value en head).entry q = Result.ok (r, rest)) :
+    nbe.Engine.head_value (HasWithToken.setTok tok₀ en) head = Result.ok (HasWithToken.setTok tok₀ r) ∧
+      TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  have hsrc := head_value_src (evalTransferWF_of_teuc hst he) hleg run
+  exact ⟨Pure.nbe.Engine.head_value.tok_ok tok₀ en head r hsrc,
+    WF.nbe.Engine.head_value.teuc_wf t₀ env₀ ctx₀ en head r he hsrc⟩
 
 theorem nbe.Engine.decl.ext_sim
     (hst : StaticTransferWF t₀ env₀) (tok₀ : limits.CancelToken)
@@ -691,7 +705,7 @@ theorem nbe.Engine.subst_root.ext_sim
   exact ⟨Pure.nbe.Engine.subst_root.tok_ok tok₀ en n levels r hsrc,
     WF.nbe.Engine.subst_root.teuc_wf t₀ env₀ ctx₀ en n levels r he hsrc⟩
 
--- 32-53. 22 non-Engine external Twin adapters (directly from `StaticTransferWF` + `TEUCFrame`!)
+-- Non-Engine external Twin adapters (directly from `StaticTransferWF` + `TEUCFrame`!)
 theorem env.Environment.contains_decl.ext_sim
     (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
     {ev : env.Environment} {n : U32} {r : Bool}
@@ -738,6 +752,18 @@ theorem nbe.View.class.ext_sim
   ⟨nbe.View.class_src (fun _ hm fm hfm => by
       have hm' : _ = alloc.sync.Arc.deref vw.env.decls := (Result.ok_injective hm).symm
       rw [hm', hvw.2] at hfm; exact hst.declsFlat fm hfm) hleg run, trivial⟩
+
+theorem nbe.View.binder.ext_sim
+    (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
+    {vw : nbe.View} {p : scope_backend.PackedNode} {r : U32 × U32}
+    (hvw : TEUCFrame.holds t₀ env₀ ctx₀ vw)
+    (hleg : AllReplies (LegalReply pureClosures own) q)
+    (_ : ∀ used, q = used ++ rest → AllFalsePolls used)
+    (run : (Twin.Body.Kernel.nbe.View.binder vw p).eval
+      (Twin.Body.Kernel.nbe.View.binder vw p).entry q = Result.ok (r, rest)) :
+    nbe.View.binder vw p = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r := by
+  have hw : ArenaWF vw.t.scope.extra := hvw.1 ▸ hst.storeWF.extra
+  exact ⟨nbe.View.binder_src hw.base hleg run, trivial, trivial⟩
 
 theorem nbe.View.impl.extra.ext_sim
     (hst : StaticTransferWF t₀ env₀) (_ : limits.CancelToken)
@@ -981,6 +1007,7 @@ theorem nbe.View.quot_family.ext_sim
     nbe.View.quot_family vw n binders domain = Result.ok r ∧ TEUCFrame.holds t₀ env₀ ctx₀ r :=
   ⟨nbe.View.quot_family_src
     (by rw [hvw.1]; exact hst.storeWF.packed.base)
+    (by rw [hvw.1]; exact hst.storeWF.extra.base)
     (by rw [hvw.2]; exact hst.declsFlat) hleg run, trivial⟩
 
 theorem scope_backend.Storage.mask_from_packed.ext_sim

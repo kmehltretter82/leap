@@ -90,22 +90,31 @@ inductive TermFieldWrites (before : Encoder) : Node → Encoder → Prop
       (leftAt : tag.row (ownRow left) = Result.ok middle)
       (rightAt : middle.row (ownRow right) = Result.ok final) :
       TermFieldWrites before (.App left right) { before with terms := final }
-  | lam {left right tag middle final}
-      (tagAt : before.terms.byte 4#u8 = Result.ok tag)
+  | lam {left right nm info row encoded tag middle bodyEnd nameEnd final}
+      (source : before.name nm = Result.ok (.Ok row, encoded))
+      (tagAt : encoded.terms.byte 4#u8 = Result.ok tag)
       (leftAt : tag.row (ownRow left) = Result.ok middle)
-      (rightAt : middle.row (ownRow right) = Result.ok final) :
-      TermFieldWrites before (.Lam left right) { before with terms := final }
-  | pi {left right tag middle final}
-      (tagAt : before.terms.byte 5#u8 = Result.ok tag)
+      (rightAt : middle.row (ownRow right) = Result.ok bodyEnd)
+      (nameAt : bodyEnd.row row = Result.ok nameEnd)
+      (infoAt : nameEnd.byte info = Result.ok final) :
+      TermFieldWrites before (.Lam left right nm info) { encoded with terms := final }
+  | pi {left right nm info row encoded tag middle bodyEnd nameEnd final}
+      (source : before.name nm = Result.ok (.Ok row, encoded))
+      (tagAt : encoded.terms.byte 5#u8 = Result.ok tag)
       (leftAt : tag.row (ownRow left) = Result.ok middle)
-      (rightAt : middle.row (ownRow right) = Result.ok final) :
-      TermFieldWrites before (.Pi left right) { before with terms := final }
-  | letE {typeId valueId bodyId tag typeEnd valueEnd final}
-      (tagAt : before.terms.byte 6#u8 = Result.ok tag)
+      (rightAt : middle.row (ownRow right) = Result.ok bodyEnd)
+      (nameAt : bodyEnd.row row = Result.ok nameEnd)
+      (infoAt : nameEnd.byte info = Result.ok final) :
+      TermFieldWrites before (.Pi left right nm info) { encoded with terms := final }
+  | letE {typeId valueId bodyId nm nd row encoded tag typeEnd valueEnd bodyEnd nameEnd final}
+      (source : before.name nm = Result.ok (.Ok row, encoded))
+      (tagAt : encoded.terms.byte 6#u8 = Result.ok tag)
       (typeAt : tag.row (ownRow typeId) = Result.ok typeEnd)
       (valueAt : typeEnd.row (ownRow valueId) = Result.ok valueEnd)
-      (bodyAt : valueEnd.row (ownRow bodyId) = Result.ok final) :
-      TermFieldWrites before (.Let typeId valueId bodyId) { before with terms := final }
+      (bodyAt : valueEnd.row (ownRow bodyId) = Result.ok bodyEnd)
+      (nameAt : bodyEnd.row row = Result.ok nameEnd)
+      (ndAt : nameEnd.flag nd = Result.ok final) :
+      TermFieldWrites before (.Let typeId valueId bodyId nm nd) { encoded with terms := final }
   | proj {parent field child row encoded tag parentEnd fieldEnd final}
       (source : before.declaration parent = Result.ok (.Ok row, encoded))
       (tagAt : encoded.terms.byte 7#u8 = Result.ok tag)
@@ -206,12 +215,22 @@ theorem write_term_fields {before final : Encoder} {node : Node}
           obtain ⟨refs, fields⟩ := argument_writes _ _ _ _ _ _ _ _ _ loop
           exact .const source tag ref countStart count arguments (by simpa using fields)
   case Let =>
-    obtain ⟨_, tag, written⟩ := bind_eq_ok written
-    obtain ⟨_, typeId, written⟩ := bind_eq_ok written
-    obtain ⟨_, valueId, written⟩ := bind_eq_ok written
-    obtain ⟨_, bodyId, written⟩ := bind_eq_ok written
-    cases Result.ok_injective written
-    exact .letE tag typeId valueId bodyId
+    obtain ⟨⟨status, _⟩, source, written⟩ := bind_eq_ok written
+    cases status with
+    | Err error =>
+      reduce_term_write written
+      cases congrArg Prod.fst (Result.ok_injective written)
+    | Ok row =>
+      reduce_term_write written
+      obtain ⟨_, tag, written⟩ := bind_eq_ok written
+      obtain ⟨_, typeId, written⟩ := bind_eq_ok written
+      obtain ⟨_, valueId, written⟩ := bind_eq_ok written
+      obtain ⟨_, bodyId, written⟩ := bind_eq_ok written
+      obtain ⟨_, nameAt, written⟩ := bind_eq_ok written
+      obtain ⟨_, ndAt, written⟩ := bind_eq_ok written
+      cases Result.ok_injective written
+      exact .letE source tag typeId valueId bodyId nameAt (by
+        simpa only [parse.artifact.wire.Writer.flag, lift, bind_ok] using ndAt)
   case Proj =>
     obtain ⟨⟨status, _⟩, source, written⟩ := bind_eq_ok written
     cases status with
@@ -289,11 +308,26 @@ theorem write_term_fields {before final : Encoder} {node : Node}
         reduce_term_write written
         cases Result.ok_injective written
         exact .byteArray supported tag asBytes payload
-  all_goals
+  case App =>
     obtain ⟨_, tag, written⟩ := bind_eq_ok written
     obtain ⟨_, left, written⟩ := bind_eq_ok written
     obtain ⟨_, right, written⟩ := bind_eq_ok written
     cases Result.ok_injective written
-    first | exact .app tag left right | exact .lam tag left right | exact .pi tag left right
+    exact .app tag left right
+  all_goals
+    obtain ⟨⟨status, _⟩, source, written⟩ := bind_eq_ok written
+    cases status with
+    | Err error =>
+      reduce_term_write written
+      cases congrArg Prod.fst (Result.ok_injective written)
+    | Ok row =>
+      reduce_term_write written
+      obtain ⟨_, tag, written⟩ := bind_eq_ok written
+      obtain ⟨_, left, written⟩ := bind_eq_ok written
+      obtain ⟨_, right, written⟩ := bind_eq_ok written
+      obtain ⟨_, nameAt, written⟩ := bind_eq_ok written
+      obtain ⟨_, infoAt, written⟩ := bind_eq_ok written
+      cases Result.ok_injective written
+      first | exact .lam source tag left right nameAt infoAt | exact .pi source tag left right nameAt infoAt
 
 end Layered.Check.ModuleCodec

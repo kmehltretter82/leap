@@ -24,19 +24,22 @@ abbrev lookupTermId (encoder : Encoder) (source : U32) : Result U32 :=
 section-local indices selected from the writer's term map. -/
 def TermKeyFields (encoder : Encoder) (source key : Node) : Prop :=
   match source, key with
-  | .App a b, .App x y | .Lam a b, .Lam x y | .Pi a b, .Pi x y =>
+  | .App a b, .App x y =>
     lookupTermId encoder a = Result.ok x ∧ lookupTermId encoder b = Result.ok y
-  | .Let a b c, .Let x y z =>
-    lookupTermId encoder a = Result.ok x ∧ lookupTermId encoder b = Result.ok y ∧
-      lookupTermId encoder c = Result.ok z
+  | .Lam a b n info, .Lam x y n' info' | .Pi a b n info, .Pi x y n' info' =>
+    n = n' ∧ info = info' ∧
+      lookupTermId encoder a = Result.ok x ∧ lookupTermId encoder b = Result.ok y
+  | .Let a b c n nondep, .Let x y z n' nondep' =>
+    n = n' ∧ nondep = nondep' ∧ lookupTermId encoder a = Result.ok x ∧
+      lookupTermId encoder b = Result.ok y ∧ lookupTermId encoder c = Result.ok z
   | .Proj parent field child, .Proj parent' field' row =>
     parent = parent' ∧ field = field' ∧ lookupTermId encoder child = Result.ok row
   | .App .., _ | .Lam .., _ | .Pi .., _ | .Let .., _ | .Proj .., _ => False
   | _, _ => source = key
 
-private theorem decode_view_unpack_eq_view (s : scope_backend.Storage) (p : scope_backend.PackedNode) :
+theorem decode_view_unpack_eq_view (s : scope_backend.Storage) (p : scope_backend.PackedNode) :
     scope_backend.PackedNode.decode_view
-      scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322 p s =
+      scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322 p s =
     scope_backend.Storage.view_packed s p := by
   unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
   cases p.kind <;> rfl
@@ -66,29 +69,29 @@ theorem term_key_fields {encoder : Encoder} {expr : U32} {view : scope_backend.N
     refine ⟨.App a b, ?_, left, right⟩
     rw [hunpack]; unfold scope_backend.Storage.unpack_packed
     rw [decode_view_unpack_eq_view, hvp]; simp only [bind_ok]
-  | Lam a b =>
+  | Lam a b n info =>
     unfold parse.artifact.arena.Encoder.term_key at call
     obtain ⟨x, left, call⟩ := bind_eq_ok call
     obtain ⟨y, right, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
-    refine ⟨.Lam a b, ?_, left, right⟩
+    refine ⟨.Lam a b n info, ?_, rfl, rfl, left, right⟩
     rw [hunpack]; unfold scope_backend.Storage.unpack_packed
     rw [decode_view_unpack_eq_view, hvp]; simp only [bind_ok]
-  | Pi a b =>
+  | Pi a b n info =>
     unfold parse.artifact.arena.Encoder.term_key at call
     obtain ⟨x, left, call⟩ := bind_eq_ok call
     obtain ⟨y, right, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
-    refine ⟨.Pi a b, ?_, left, right⟩
+    refine ⟨.Pi a b n info, ?_, rfl, rfl, left, right⟩
     rw [hunpack]; unfold scope_backend.Storage.unpack_packed
     rw [decode_view_unpack_eq_view, hvp]; simp only [bind_ok]
-  | Let a b c =>
+  | Let a b c n nondep =>
     unfold parse.artifact.arena.Encoder.term_key at call
     obtain ⟨x, type, call⟩ := bind_eq_ok call
     obtain ⟨y, value, call⟩ := bind_eq_ok call
     obtain ⟨z, body, call⟩ := bind_eq_ok call
     cases Result.ok_injective call
-    refine ⟨.Let a b c, ?_, type, value, body⟩
+    refine ⟨.Let a b c n nondep, ?_, rfl, rfl, type, value, body⟩
     rw [hunpack]; unfold scope_backend.Storage.unpack_packed
     rw [decode_view_unpack_eq_view, hvp]; simp only [bind_ok]
   | Proj parent field child =>

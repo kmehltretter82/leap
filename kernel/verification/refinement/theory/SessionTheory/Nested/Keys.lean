@@ -46,7 +46,7 @@ def Container.erase (ci : Container Hd Pl) : ContainerAt Hd Pl :=
 
 /-- Abstract only the parameter prefix. Constructor locals are permitted in the index tail. -/
 theorem erase_params {np cb count : Nat} {args ds : List (Tree Hd)}
-    (h : (args.take count).mapM (Tree.abstractParam np cb 0) = some ds) :
+    (h : (args.take count).mapM (Tree.keyParam np cb) = some ds) :
     ((args.map Tree.erase).take count).mapM (DExpr.abstractParam np cb 0) =
       some (ds.map Tree.erase) := by
   rw [← List.map_take]
@@ -56,7 +56,7 @@ theorem erase_params {np cb count : Nat} {args ds : List (Tree Hd)}
   | cons x xs ih =>
     simp only [List.mapM_cons, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨d, hd, rest, hr, rfl⟩ := h
-    simp [← Tree.erase_abstractParam, hd, ih hr]
+    simp [← Tree.erase_keyParam, hd, ih hr]
 
 /-- Specializing a template preserves the occurrence and sibling sort. -/
 def Key.specialize (us : List Lean.Name) (ls : List RawUniv) (ds : List (Tree Hd))

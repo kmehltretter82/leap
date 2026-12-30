@@ -5,11 +5,16 @@ public import LeapRefinement.Host.Twin.Bodies.L021_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L001_1
+public import LeapRefinement.Host.Twin.Same.L011_1
+public import LeapRefinement.Host.Twin.Same.L012_1
+public import LeapRefinement.Host.Twin.Same.L019_1
 public import LeapRefinement.Host.Twin.Same.L020_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.nbe.diagnostic.diagnostic_term
+derive_same_for LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.parse.Input.check_dependencies
 derive_same_for LeapRefinement.Host.Twin.Bodies.L021_1 Kernel.parse.Input.mutual_definitions
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L021_1

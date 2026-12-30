@@ -463,14 +463,14 @@ macro "term_growth_close " h:ident : tactic => `(tactic| (
   cases Result.ok_injective $h:ident
   refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩ <;> first | arena_chain | free_bounds_chain))
 
-private theorem pack_and_push_loop_growth {mt : scope_backend.Meta} {index : U32}
+private theorem pack_and_push_loop_growth {mt : scope_backend.Meta} {index : U32} {info : U8} {letName : Option U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {us : expr_ast.universe_args.UniverseArgs}
     {sl : Slice U32} {i1 : U16} :
     ∀ (k : Nat) (s s' : scope_backend.Storage) (i : Usize), sl.val.length - i.val = k →
-      scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pbArr rng u pw us sl i i1 =
+      scope_backend.Storage.pack_and_push_loop s mt index info letName kind a b pe pnat pstr pbArr rng u pw us sl i i1 =
         Result.ok s' → GrowthBL s s'
   | 0, s, s', i, hk, h => by
     unfold scope_backend.Storage.pack_and_push_loop at h
@@ -493,71 +493,88 @@ private theorem pack_and_push_loop_growth {mt : scope_backend.Meta} {index : U32
       g.growth.nats, g.growth.strs, g.growth.byte_arrays, g.growth.freeBounds⟩, g.baseLen⟩
 
 private theorem pack_and_push_loop_growth' {s : scope_backend.Storage} {mt : scope_backend.Meta}
-    {index : U32} {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
+    {index : U32} {info : U8} {letName : Option U32} {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pnat : Option (alloc.sync.Arc num_bigint.biguint.BigUint)} {pstr : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))}
     {rng : U16} {u : U32} {pw : Option U64} {us : expr_ast.universe_args.UniverseArgs}
     {sl : Slice U32} {i : Usize} {i1 : U16} {s' : scope_backend.Storage}
-    (h : scope_backend.Storage.pack_and_push_loop s mt index kind a b pe pnat pstr pbArr rng u pw us sl i i1 =
+    (h : scope_backend.Storage.pack_and_push_loop s mt index info letName kind a b pe pnat pstr pbArr rng u pw us sl i i1 =
       Result.ok s') : GrowthBL s s' :=
   pack_and_push_loop_growth _ s s' i rfl h
 
+/-- The inline path pushes one packed cell and may also append side records and a wide mask. -/
+private theorem inline_growth {s : scope_backend.Storage} {packed extra wide}
+    (hp : ArenaGrowth s.packed packed) (he : ArenaGrowth s.extra extra)
+    (hw : ArenaGrowth s.wide_masks wide) :
+    GrowthBL s { s with packed := packed, extra := extra, wide_masks := wide } :=
+  ⟨⟨hp, he, .refl _, hw, .refl _, .refl _, .refl _, rfl⟩, rfl⟩
+
+private theorem inline_let_pairs {s a b : verified_arena.Arena (Array U32 2#usize)} {x y}
+    (hv : verified_arena.Arena.push s x = Result.ok a)
+    (hn : verified_arena.Arena.push a y = Result.ok b) : ArenaGrowth s b :=
+  (arena_push_growth hv).trans (arena_push_growth hn)
+
+local macro "inline_growth_close" : tactic => `(tactic| (
+  first
+  | exact GrowthBL.refl _
+  | refine GrowthBL.trans ?_ (record_free_bound_growth ‹_›)
+  | skip
+  all_goals
+    refine inline_growth (arena_push_growth ‹_›) ?_ ?_
+    · first | exact .refl _ | exact arena_push_growth ‹_› | exact inline_let_pairs ‹_› ‹_›
+    · first | exact .refl _ | exact arena_push_growth ‹_›))
+
 private theorem binWide_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {combined : U64}
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {combined : U64}
     {p : Option (Option U32) × scope_backend.Storage}
-    (h : binWide s kind binder a b pa pb combined = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : binWide kind a b nm info binder s payload pa pb combined = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
   unfold binWide at h
-  wind_using h [arena_push_growth, record_free_bound_growth]
-  all_goals growth_close h
+  cases binder <;> simp only [wide_bit_eq, flag_poly_eq, lift, bind_ok, Bool.false_eq_true, ↓reduceIte] at h
+  all_goals unwind h <;> cases Result.ok_injective h
+  all_goals inline_growth_close
 
 private theorem binMask_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {p : Option (Option U32) × scope_backend.Storage}
-    (h : binMask s kind binder a b pa pb = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {p : Option (Option U32) × scope_backend.Storage}
+    (h : binMask kind a b nm info binder s payload pa pb = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
   unfold binMask at h
   unwind h
   all_goals first | exact binWide_growth h | cases Result.ok_injective h
 
 private theorem binPlan_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {u : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : binPlan s kind binder a b pa pb u = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {u : U32} {p : Option (Option U32) × scope_backend.Storage}
+    (h : binPlan kind a b nm info binder s payload pa pb u = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
   unfold binPlan at h
   unwind h
   all_goals cases Result.ok_injective h
   all_goals first | exact GrowthBL.refl _ | exact binMask_growth ‹_›
 
 private theorem binCommit_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind} {binder : Bool}
-    {a b : U32} {pa pb : scope_backend.PackedNode} {u : U32} {r : Option (Option U32) × scope_backend.Storage}
-    (h : binCommit s kind binder a b (pa, pb, u) = Result.ok r) : GrowthBL s r.2 := by
+    {a b nm payload : U32} {info : U8} {pa pb : scope_backend.PackedNode} {u : U32} {r : Option (Option U32) × scope_backend.Storage}
+    (h : binCommit kind a b nm info binder s payload (pa, pb, u) = Result.ok r) : GrowthBL s r.2 := by
   unfold binCommit at h
-  wind_using h [arena_push_growth, record_free_bound_growth]
-  all_goals growth_close h
+  cases binder <;> simp only [flag_poly_eq, lift, bind_ok, Bool.false_eq_true, ↓reduceIte] at h
+  all_goals unwind h <;> cases Result.ok_injective h
+  all_goals inline_growth_close
 
 private theorem push_binary_inline_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {a b : U32} {r : Option (Option U32) × scope_backend.Storage}
-    (h : scope_backend.Storage.push_binary_inline s kind binder a b = Result.ok r) :
+    {a b nm : U32} {info : U8} {r : Option (Option U32) × scope_backend.Storage}
+    (h : scope_backend.Storage.push_binary_inline s kind a b nm info = Result.ok r) :
     GrowthBL s r.2 := by
   rw [push_binary_inline_split] at h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨pa, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨pb, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
-  rcases plan with ⟨pa', pb', u⟩ | p
-  · exact binCommit_growth h
-  · cases Result.ok_injective h
-    exact binPlan_growth planEq
+  unwind h
+  all_goals first
+    | exact binCommit_growth h
+    | cases Result.ok_injective h
+  all_goals first | exact GrowthBL.refl _ | exact binPlan_growth ‹_›
 
 private theorem tryBound_growth {s : scope_backend.Storage} {i : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryBound s i = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : tryBound s i = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryBound at h
   wind_using h [arena_push_growth, record_free_bound_growth]
   all_goals growth_close h
 
 private theorem tryConst_growth {s : scope_backend.Storage} {leaf : Bool} {n : U32} {us : expr_ast.universe_args.UniverseArgs} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryConst s leaf n us = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : tryConst s leaf n us = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryConst at h
   wind_using h [arena_push_growth, record_free_bound_growth]
   all_goals growth_close h
@@ -568,39 +585,40 @@ private theorem tryLetPlan_growth {s : scope_backend.Storage} {pt pv pb : scope_
   wind_using h [arena_push_growth, record_free_bound_growth]
   all_goals growth_close h
 
-private theorem tryLetCommit_growth {s : scope_backend.Storage} {t v b : U32}
+private theorem tryLetCommit_growth {s : scope_backend.Storage} {t v b nm : U32} {nd : Bool}
     {q : scope_backend.PackedNode × scope_backend.PackedNode × scope_backend.PackedNode × U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryLetCommit s t v b q = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : tryLetCommit s t v b nm nd q = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryLetCommit at h
-  wind_using h [arena_push_growth, record_free_bound_growth]
-  all_goals growth_close h
+  simp only [flag_poly_eq, lift, bind_ok] at h
+  unwind h <;> cases Result.ok_injective h
+  all_goals inline_growth_close
 
 private theorem tryProj_growth {s : scope_backend.Storage} {n i x : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryProj s n i x = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : tryProj s n i x = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryProj at h
   wind_using h [arena_push_growth, record_free_bound_growth]
   all_goals growth_close h
 
 private theorem tryNat_growth {s : scope_backend.Storage} {v : alloc.sync.Arc num_bigint.biguint.BigUint} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryNat s v = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : tryNat s v = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryNat at h
   wind_using h [arena_push_growth, record_free_bound_growth]
   all_goals growth_close h
 
 private theorem tryStr_growth {s : scope_backend.Storage} {v : alloc.sync.Arc String} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryStr s v = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : tryStr s v = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryStr at h
   wind_using h [arena_push_growth, record_free_bound_growth]
   all_goals growth_close h
 
 private theorem tryByteArray_growth {s : scope_backend.Storage} {v : alloc.sync.Arc (alloc.vec.Vec U8)} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryByteArray s v = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+    (h : tryByteArray s v = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryByteArray at h
   wind_using h [arena_push_growth, record_free_bound_growth]
   all_goals growth_close h
 
-private theorem tryLet_growth {s : scope_backend.Storage} {t v b : U32} {p : Option (Option U32) × scope_backend.Storage}
-    (h : tryLet s t v b = Result.ok (Sum.inr p)) : GrowthBL s p.2 := by
+private theorem tryLet_growth {s : scope_backend.Storage} {t v b nm : U32} {nd : Bool} {p : Option (Option U32) × scope_backend.Storage}
+    (h : tryLet s t v b nm nd = Result.ok (Sum.inr (Sum.inl p))) : GrowthBL s p.2 := by
   unfold tryLet at h
   unwind h
   all_goals first
@@ -608,7 +626,7 @@ private theorem tryLet_growth {s : scope_backend.Storage} {t v b : U32} {p : Opt
     | (cases Result.ok_injective h; exact tryLetPlan_growth ‹_›)
 
 private theorem tryCommit_growth {s : scope_backend.Storage} {pn : scope_backend.PackedNode} {r : Option (Option U32) × scope_backend.Storage}
-    (h : tryCommit s pn = Result.ok r) : GrowthBL s r.2 := by
+    (h : tryCommit s pn = Result.ok (Sum.inr r)) : GrowthBL s r.2 := by
   unfold tryCommit at h
   wind_using h [arena_push_growth]
   all_goals growth_close h
@@ -617,28 +635,37 @@ private theorem try_push_inline_growth {s : scope_backend.Storage} {node : expr_
     {r : Option (Option U32) × scope_backend.Storage}
     (h : scope_backend.Storage.try_push_inline s node leaf = Result.ok r) : GrowthBL s r.2 := by
   rw [try_push_inline_split] at h
-  obtain ⟨route, routeEq, h⟩ := bind_eq_ok h
-  rcases route with pn | p
-  · exact tryCommit_growth h
-  · cases Result.ok_injective h
-    cases node
-    all_goals dsimp only at routeEq
-    case Bound => exact tryBound_growth routeEq
-    case Free =>
-      cases Result.ok_injective routeEq
+  obtain ⟨st, hst, h⟩ := bind_eq_ok h
+  rcases st with pn | (p | ⟨nd, a, b, nm, info⟩)
+  · obtain ⟨step, hstep, h⟩ := bind_eq_ok h
+    cases step with
+    | inl t =>
+      unfold tryCommit at hstep
+      unwind hstep <;> cases Result.ok_injective hstep
+    | inr out =>
+      cases Result.ok_injective h
+      exact tryCommit_growth hstep
+  · simp only [bind_ok] at h
+    cases Result.ok_injective h
+    cases node with
+    | Bound _ => exact tryBound_growth hst
+    | Free _ =>
+      cases Result.ok_injective hst
       exact GrowthBL.refl _
-    case «Sort» => exact (trySort_inr routeEq).elim
-    case Const => exact tryConst_growth routeEq
-    case Let => exact tryLet_growth routeEq
-    case Proj => exact tryProj_growth routeEq
-    case Nat => exact tryNat_growth routeEq
-    case Str => exact tryStr_growth routeEq
-    case ByteArray => exact tryByteArray_growth routeEq
-    all_goals
-      obtain ⟨⟨_, _⟩, pushed, routeEq⟩ := bind_eq_ok routeEq
-      simp only [Aeneas.Std.uncurry_apply_pair] at routeEq
-      cases Result.ok_injective routeEq
-      exact push_binary_inline_growth pushed
+    | «Sort» _ => exact (trySort_inr hst).elim
+    | Const _ _ => exact tryConst_growth hst
+    | App x y =>
+      obtain ⟨⟨o0, s1⟩, hb, hst⟩ := bind_eq_ok hst
+      cases Result.ok_injective hst
+      exact push_binary_inline_growth hb
+    | Lam _ _ _ _ | Pi _ _ _ _ => cases Result.ok_injective hst
+    | Let _ _ _ _ _ => exact tryLet_growth hst
+    | Proj _ _ _ => exact tryProj_growth hst
+    | Nat _ => exact tryNat_growth hst
+    | Str _ => exact tryStr_growth hst
+    | ByteArray _ => exact tryByteArray_growth hst
+  · unwind h
+    all_goals exact push_binary_inline_growth h
 
 /-- The inline node writer preserves the backing of all seven scope storage arenas. -/
 theorem try_push_inline_storage_growth {s : scope_backend.Storage} {node : expr_ast.Node}
@@ -656,25 +683,35 @@ local macro "option_push_growth " x:ident h:ident : tactic => `(tactic| (
   | some _ => exact arena_push_growth $h:ident))
 
 private theorem packPush_growth {s : scope_backend.Storage} {mt : scope_backend.Meta} {index : U32}
+    {info : U8} {letName : Option U32}
     {kind : scope_backend.PackedKind} {a b : U32} {pe : Option (Array U32 2#usize)}
     {pl : Option expr_ast.universe_args.UniverseArgs} {pn : Option (alloc.sync.Arc num_bigint.biguint.BigUint)}
     {ps : Option (alloc.sync.Arc String)}
     {pbArr : Option (alloc.sync.Arc (alloc.vec.Vec U8))} {rng : U16} {u : U32} {pw : Option U64} {i1 : U16}
     {r : Option U32 × scope_backend.Storage}
-    (h : packPush s mt index kind a b pe pl pn ps pbArr rng (Sum.inl (u, pw, i1)) = Result.ok r) :
+    (h : packPush s mt (some index) index info letName kind a b pe pl pn ps pbArr rng (Sum.inl (u, pw, i1)) = Result.ok r) :
     GrowthBL s r.2 := by
   unfold packPush at h
   simp only [Aeneas.Std.uncurry_apply_pair] at h
-  obtain ⟨a1, h1, h⟩ := bind_eq_ok h
+  obtain ⟨⟨a1, _⟩, h1, h⟩ := bind_eq_ok h
   obtain ⟨a2, h2, h⟩ := bind_eq_ok h
   obtain ⟨a3, h3, h⟩ := bind_eq_ok h
   obtain ⟨a4, h4, h⟩ := bind_eq_ok h
   obtain ⟨aBytes, hBytes, h⟩ := bind_eq_ok h
   obtain ⟨a5, h5, h⟩ := bind_eq_ok h
   obtain ⟨_, _, h⟩ := bind_eq_ok h
+  simp only [lift, bind_ok] at h
   obtain ⟨a6, h6, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  have g1 : ArenaGrowth s.extra a1 := by option_push_growth pe h1
+  have g1 : ArenaGrowth s.extra a1 := by
+    cases pe with
+    | none => obtain ⟨rfl, -⟩ := Prod.mk.inj (Result.ok_injective h1); exact .refl _
+    | some _ =>
+      obtain ⟨z, first, h1⟩ := bind_eq_ok h1
+      obtain ⟨w, second, h1⟩ := bind_eq_ok h1
+      obtain ⟨rfl, -⟩ := Prod.mk.inj (Result.ok_injective h1)
+      cases letName with
+      | none => cases Result.ok_injective second; exact arena_push_growth first
+      | some _ => exact (arena_push_growth first).trans (arena_push_growth second)
   have g3 : ArenaGrowth s.nats a3 := by option_push_growth pn h3
   have g4 : ArenaGrowth s.strs a4 := by option_push_growth ps h4
   have gBytes : ArenaGrowth s.byte_arrays aBytes := by option_push_growth pbArr hBytes
@@ -712,8 +749,12 @@ theorem pack_and_push_growth {s : scope_backend.Storage} {node : expr_ast.Node}
   rcases o with _ | val
   · cases Result.ok_injective h
     exact GrowthBL.refl _
-  · obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
-    rcases plan with ⟨index, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
+  · obtain ⟨info, _, h⟩ := bind_eq_ok h
+    split at h
+    · cases Result.ok_injective h
+      exact GrowthBL.refl _
+    obtain ⟨plan, planEq, h⟩ := bind_eq_ok h
+    rcases plan with ⟨letName, kind, a, b, pe, pl, pn, ps, pbArr⟩ | p
     · simp only [Aeneas.Std.uncurry_apply_pair] at h
       obtain ⟨_, _, h⟩ := bind_eq_ok h
       obtain ⟨range, rangeEq, h⟩ := bind_eq_ok h
@@ -907,7 +948,7 @@ abbrev foundStore {α β : Type} (s : scope_backend.Storage) :
   | .inl _ => s
   | .inr p => p.2
 
-/-- The store either side of an `intern_binary` chain step carries. -/
+/-- The store either side of an `intern_app` chain step carries. -/
 abbrev stepStore {α β : Type} : (α × scope_backend.Storage) ⊕ (β × scope_backend.Storage) →
     scope_backend.Storage
   | .inl p => p.2
@@ -928,23 +969,23 @@ private theorem bound_candidates_growth' {s : scope_backend.Storage} {i : U32} {
     GrowthBL s (foundStore s out) :=
   bound_candidates_growth s i hash tag ph i1 hi iter out h
 
-private theorem binary_candidates_growth (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
-    (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool)
-    (ph : alloc.sync.Arc hint_index.HintIndex) (nd : expr_ast.Node) (hi : hint_index.HintIndex) :
-    ∀ iter out, scope_backend.Storage.intern_binary_loop0_loop0 iter s kind binder tw a b len hash tag ib
-      ph nd hi = Result.ok out → GrowthBL s (foundStore s out) := by
-  partial_induct scope_backend.Storage.intern_binary_loop0_loop0
+private theorem app_candidates_same (s : scope_backend.Storage)
+    (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool)
+    (ph : alloc.sync.Arc hint_index.HintIndex) (hi : hint_index.HintIndex) :
+    ∀ iter out, scope_backend.Storage.intern_app_loop0_loop0 iter s a b len hash tag ib
+      ph a b hi = Result.ok out → foundStore s out = s := by
+  partial_induct scope_backend.Storage.intern_app_loop0_loop0
   intro loop ih iter out h
   wind_using h []
-  all_goals first | exact ih _ _ h | growth_close h
+  all_goals first | exact ih _ _ h | (cases Result.ok_injective h; rfl)
 
-private theorem binary_candidates_growth' {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
-    {ph : alloc.sync.Arc hint_index.HintIndex} {nd : expr_ast.Node} {hi : hint_index.HintIndex} {iter}
+private theorem app_candidates_same' {s : scope_backend.Storage}
+    {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
+    {ph : alloc.sync.Arc hint_index.HintIndex} {hi : hint_index.HintIndex} {iter}
     {out}
-    (h : scope_backend.Storage.intern_binary_loop0_loop0 iter s kind binder tw a b len hash tag ib
-      ph nd hi = Result.ok out) : GrowthBL s (foundStore s out) :=
-  binary_candidates_growth s kind binder tw a b len hash tag ib ph nd hi iter out h
+    (h : scope_backend.Storage.intern_app_loop0_loop0 iter s a b len hash tag ib
+      ph a b hi = Result.ok out) : foundStore s out = s :=
+  app_candidates_same s a b len hash tag ib ph hi iter out h
 
 -- the extracted body unwinds into many returns, each closed by chaining growth facts
 private theorem intern_bound_loop0_growth (s : scope_backend.Storage) (i : U32) (hash : U64)
@@ -956,71 +997,94 @@ private theorem intern_bound_loop0_growth (s : scope_backend.Storage) (i : U32) 
   wind_using h [arena_push_growth, push_node_slow_growth, bound_candidates_growth']
   all_goals first | exact ih _ _ h | growth_close h
 
-#decompose scope_backend.Storage.intern_binary_loop0 InternBinary.split
-  letAt 0 (branch 0 (afterLets (branch 0 (full)))) => InternBinary.push
-  letAt 0 (branch 0 (full)) => InternBinary.fresh
-  letAt 0 (branch 1 (full)) => InternBinary.chain
+#decompose scope_backend.Storage.intern_app_loop0 InternApp.split
+  letAt 0 (branch 0 (afterLets (branch 0 (full)))) => InternApp.push
+  letAt 0 (branch 0 (full)) => InternApp.fresh
+  letAt 0 (branch 1 (full)) => InternApp.chain
 
-private abbrev InternBinaryStep := Option U32 × scope_backend.Storage ⊕
-  (scope_backend.Storage × scope_backend.PackedKind × Bool × U64 × U32 × U32 × Usize × U64 × U32 × Bool ×
+private abbrev InternAppStep := Option U32 × scope_backend.Storage ⊕
+  (scope_backend.Storage × U32 × U32 × Usize × U64 × U32 × Bool ×
     Option U32) ⊕ U32 × scope_backend.Storage
 
-/-- The store a step of the binary interning loop hands on. -/
-private abbrev internBinaryStore : InternBinaryStep → scope_backend.Storage :=
+/-- The store a step of the application interning loop hands on. -/
+private abbrev internAppStore : InternAppStep → scope_backend.Storage :=
   Sum.elim Prod.snd (Sum.elim Prod.fst Prod.snd)
 
-private theorem InternBinary.push_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {a b : U32} {tag : U32} {r : InternBinaryStep}
-    (h : InternBinary.push s binder a b tag kind = Result.ok r) :
-    GrowthBL s (internBinaryStore r) ∧ ∀ t, r ≠ Sum.inr (Sum.inl t) := by
-  unfold InternBinary.push at h
-  wind_using h [push_binary_inline_growth, push_node_slow_growth]
-  all_goals cases Result.ok_injective h
-  all_goals refine ⟨?_, fun _ e => nomatch e⟩
-  all_goals dsimp only [internBinaryStore, Sum.elim_inl, Sum.elim_inr]
-  all_goals growth_finish
+private theorem InternApp.push_preserves {P : scope_backend.Storage → Prop}
+    {s : scope_backend.Storage} {a b tag : U32} {r : InternAppStep}
+    (fast : ∀ out, scope_backend.Storage.push_binary_inline s .App a b 0#u32 0#u8 = Result.ok out → P out.2)
+    (slow : ∀ t out, P t → t.push_node_slow (.App a b) false = Result.ok out → P out.2)
+    (insert : ∀ t id hints, P t → t.hints.insert tag id = Result.ok hints → P { t with hints })
+    (h : InternApp.push s a b tag = Result.ok r) :
+    P (internAppStore r) ∧ ∀ t, r ≠ Sum.inr (Sum.inl t) := by
+  unfold InternApp.push at h
+  obtain ⟨⟨o, t⟩, written, h⟩ := bind_eq_ok h
+  have ht : P t := fast _ written
+  obtain ⟨route, routed, h⟩ := bind_eq_ok h
+  have kept : P (Sum.elim Prod.fst Prod.snd route) := by
+    rcases o with _ | _ | id
+    · obtain ⟨⟨key, u⟩, appended, routed⟩ := bind_eq_ok routed
+      cases key <;> cases Result.ok_injective routed <;> exact slow _ _ ht appended
+    all_goals cases Result.ok_injective routed; exact ht
+  obtain ⟨result, finished, h⟩ := bind_eq_ok h
+  cases route with
+  | inl pair =>
+    obtain ⟨hints, added, finished⟩ := bind_eq_ok finished
+    cases Result.ok_injective finished
+    cases Result.ok_injective h
+    exact ⟨insert _ _ _ kept added, fun _ e => nomatch e⟩
+  | inr pair =>
+    cases Result.ok_injective finished
+    cases Result.ok_injective h
+    exact ⟨kept, fun _ e => nomatch e⟩
 
-private theorem InternBinary.fresh_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
-    {r : InternBinaryStep}
-    (h : InternBinary.fresh s kind binder tw a b len hash tag ib = Result.ok r) :
-    GrowthBL s (internBinaryStore r) ∧ ∀ t, r ≠ Sum.inr (Sum.inl t) := by
-  unfold InternBinary.fresh at h
+private theorem InternApp.fresh_preserves {P : scope_backend.Storage → Prop}
+    {s : scope_backend.Storage} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
+    {r : InternAppStep} (initial : P s)
+    (push : ∀ step, InternApp.push s a b tag = Result.ok step →
+      P (internAppStore step) ∧ ∀ t, step ≠ Sum.inr (Sum.inl t))
+    (h : InternApp.fresh s a b len hash tag ib = Result.ok r) :
+    P (internAppStore r) ∧ ∀ t, r ≠ Sum.inr (Sum.inl t) := by
+  unfold InternApp.fresh at h
   obtain ⟨route, routeEq, h⟩ := bind_eq_ok h
   rcases route with _ | p
-  · exact InternBinary.push_growth h
+  · exact push _ h
   · cases Result.ok_injective h
     refine ⟨?_, fun _ e => nomatch e⟩
-    unwind routeEq using [binary_candidates_growth']
+    unwind routeEq using [app_candidates_same']
     all_goals
       subst_pairs
       cases Result.ok_injective routeEq
-    all_goals growth_finish
+    dsimp only [internAppStore, Sum.elim_inl, Sum.elim_inr, foundStore] at *
+    exact Eq.mpr (congrArg P (by assumption)) initial
 
-private theorem InternBinary.chain_step {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
-    {next : Option U32} {id : U32} {r : InternBinaryStep}
-    (h : InternBinary.chain s kind binder tw a b len hash tag ib next id = Result.ok r) :
-    internBinaryStore r = s ∧
-      ∀ t, r = Sum.inr (Sum.inl t) → ∃ next', t = (s, kind, binder, tw, a, b, len, hash, tag, ib, next') := by
-  unfold InternBinary.chain at h
+private theorem InternApp.chain_step {s : scope_backend.Storage}
+    {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
+    {next : Option U32} {id : U32} {r : InternAppStep}
+    (h : InternApp.chain s a b len hash tag ib next id = Result.ok r) :
+    internAppStore r = s ∧
+      ∀ t, r = Sum.inr (Sum.inl t) → ∃ next', t = (s, a, b, len, hash, tag, ib, next') := by
+  unfold InternApp.chain at h
   unwind h
   all_goals cases Result.ok_injective h
   all_goals refine ⟨rfl, fun _ e => ?_⟩
   all_goals cases e
   all_goals exact ⟨_, rfl⟩
 
-private theorem intern_binary_loop0_growth (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
-    (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool) :
-    ∀ next out, scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out → GrowthBL s (stepStore out) := by
-  partial_induct scope_backend.Storage.intern_binary_loop0
+private theorem intern_app_loop0_preserves (s : scope_backend.Storage)
+    (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool)
+    {P : scope_backend.Storage → Prop} (initial : P s)
+    (push : ∀ step, InternApp.push s a b tag = Result.ok step →
+      P (internAppStore step) ∧ ∀ t, step ≠ Sum.inr (Sum.inl t)) :
+    ∀ next out, scope_backend.Storage.intern_app_loop0 s a b len hash tag ib next =
+      Result.ok out → P (stepStore out) := by
+  partial_induct scope_backend.Storage.intern_app_loop0
   intro loop ih next out h
   obtain ⟨step, stepEq, h⟩ := bind_eq_ok h
   cases next with
   | none =>
-    obtain ⟨g, settled⟩ := InternBinary.fresh_growth
-      (stepEq : InternBinary.fresh s kind binder tw a b len hash tag ib = Result.ok step)
+    obtain ⟨g, settled⟩ := InternApp.fresh_preserves initial push
+      (stepEq : InternApp.fresh s a b len hash tag ib = Result.ok step)
     rcases step with p | t | p
     · cases Result.ok_injective h
       exact g
@@ -1028,22 +1092,37 @@ private theorem intern_binary_loop0_growth (s : scope_backend.Storage) (kind : s
     · cases Result.ok_injective h
       exact g
   | some id =>
-    obtain ⟨same, recur⟩ := InternBinary.chain_step
-      (stepEq : InternBinary.chain s kind binder tw a b len hash tag ib (some id) id = Result.ok step)
+    obtain ⟨same, recur⟩ := InternApp.chain_step
+      (stepEq : InternApp.chain s a b len hash tag ib (some id) id = Result.ok step)
     rcases step with p | t | p
     · cases Result.ok_injective h
-      exact same ▸ GrowthBL.refl _
+      exact Eq.mpr (congrArg P same) initial
     · obtain ⟨next', rfl⟩ := recur _ rfl
       exact ih _ _ h
     · cases Result.ok_injective h
-      exact same ▸ GrowthBL.refl _
+      exact Eq.mpr (congrArg P same) initial
 
-theorem intern_binary_loop0_growth' {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool} {next}
-    {out}
-    (h : scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out) : GrowthBL s (stepStore out) :=
-  intern_binary_loop0_growth s kind binder tw a b len hash tag ib next out h
+/-- A hint hit keeps the store. A miss runs the application writer and may insert a hint. -/
+theorem intern_app_preserves {s : scope_backend.Storage} {a b : U32}
+    {r : Option U32 × scope_backend.Storage} (P : scope_backend.Storage → Prop)
+    (initial : P s)
+    (fast : ∀ out, scope_backend.Storage.push_binary_inline s .App a b 0#u32 0#u8 = Result.ok out → P out.2)
+    (slow : ∀ t out, P t → t.push_node_slow (.App a b) false = Result.ok out → P out.2)
+    (insert : ∀ t tag id hints, P t → t.hints.insert tag id = Result.ok hints → P { t with hints })
+    (h : scope_backend.Storage.intern_app s a b = Result.ok r) : P r.2 := by
+  unfold scope_backend.Storage.intern_app at h
+  obtain ⟨len, -, h⟩ := bind_eq_ok h
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  split at h
+  · cases Result.ok_injective h; exact initial
+  obtain ⟨_, -, h⟩ := bind_eq_ok h
+  split at h
+  · cases Result.ok_injective h; exact initial
+  iterate 7 obtain ⟨_, _, h⟩ := bind_eq_ok h
+  obtain ⟨out, loop, h⟩ := bind_eq_ok h
+  have kept := intern_app_loop0_preserves s a b len _ _ _ initial
+    (fun _ => InternApp.push_preserves fast slow (fun t => insert t _)) _ _ loop
+  cases out <;> cases Result.ok_injective h <;> exact kept
 
 private theorem intern_bound_growth {s : scope_backend.Storage} {i : U32}
     {r : Option U32 × scope_backend.Storage}
@@ -1052,12 +1131,13 @@ private theorem intern_bound_growth {s : scope_backend.Storage} {i : U32}
   wind_using h []
   exact intern_bound_loop0_growth _ _ _ _ _ _ h
 
-private theorem intern_binary_growth {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {r : Option U32 × scope_backend.Storage}
-    (h : scope_backend.Storage.intern_binary s kind binder tw a b = Result.ok r) : GrowthBL s r.2 := by
-  unfold scope_backend.Storage.intern_binary at h
-  wind_using h [intern_binary_loop0_growth']
-  all_goals growth_close h
+theorem intern_app_growth {s : scope_backend.Storage}
+    {a b : U32} {r : Option U32 × scope_backend.Storage}
+    (h : scope_backend.Storage.intern_app s a b = Result.ok r) : GrowthBL s r.2 :=
+  intern_app_preserves (GrowthBL s) (.refl _) (fun _ => push_binary_inline_growth)
+    (fun _ _ g hs => g.trans (push_node_slow_growth hs))
+    (fun _ _ _ _ g _ => ⟨⟨g.growth.packed, g.growth.extra, g.growth.level_args, g.growth.wide_masks,
+      g.growth.nats, g.growth.strs, g.growth.byte_arrays, g.growth.freeBounds⟩, g.baseLen⟩) h
 
 private theorem storage_intern_growth_bl {s s' : scope_backend.Storage} {sh : scope_store.Shape}
     {o : Option U32}
@@ -1067,7 +1147,7 @@ private theorem storage_intern_growth_bl {s s' : scope_backend.Storage} {sh : sc
   wind_using h []
   all_goals first
     | exact intern_bound_growth h
-    | exact intern_binary_growth h
+    | exact intern_app_growth h
     | exact storage_node_growth h
     | growth_close h
 

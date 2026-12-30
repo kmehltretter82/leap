@@ -148,8 +148,8 @@ def occD : Occurrence := ⟨0, 2, 0⟩
 def witnessNodes : Nat → Option expr_ast.Node
   | 0 => some (.«Sort» 0#u32)
   | 1 => some (.Bound 0#u32)
-  | 2 => some (.Pi 0#u32 0#u32)
-  | 3 => some (.Lam 0#u32 1#u32)
+  | 2 => some (.Pi 0#u32 0#u32 0#u32 0#u8)
+  | 3 => some (.Lam 0#u32 1#u32 0#u32 0#u8)
   | 4 => some (.Const 1#u32 none)
   | 5 => some (.Const 2#u32 none)
   | 6 => some (.App 5#u32 4#u32)

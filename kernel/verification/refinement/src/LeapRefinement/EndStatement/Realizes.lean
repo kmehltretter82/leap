@@ -1,7 +1,7 @@
 module
 
 public import LeapRefinement.EndStatement.Syntax
-public import SessionTheory.DiscoverRun
+public import SessionTheory.Nested.Positions
 
 /-!
 # End Statement: Declarations, Inductive Blocks, `Realizes`, `CatalogueEq`, and `AxiomLedger`
@@ -48,7 +48,8 @@ inductive UnivTreeEq (a₁ a₂ : CapturedArenas) : U32 → U32 → Prop where
       UnivTreeEq a₁ a₂ x₁ x₂ → UnivTreeEq a₁ a₂ y₁ y₂ → UnivTreeEq a₁ a₂ l₁ l₂
 
 /-- Raw structural expression-tree comparison across captured and installed arenas, preserving
-raw universe order, binder annotations, constant names, projection owners, and literal contents. -/
+raw universe order, let flags, constant names, projection owners and literal contents.
+Binder names and binder information do not participate. -/
 inductive ExprTreeEq (a₁ a₂ : CapturedArenas) : U32 → U32 → Prop where
   | bound {e₁ e₂ idx} :
       a₁.nodes e₁.val = some (.Bound idx) → a₂.nodes e₂.val = some (.Bound idx) →
@@ -67,14 +68,14 @@ inductive ExprTreeEq (a₁ a₂ : CapturedArenas) : U32 → U32 → Prop where
   | app {e₁ e₂ f₁ a₁' f₂ a₂'} :
       a₁.nodes e₁.val = some (.App f₁ a₁') → a₂.nodes e₂.val = some (.App f₂ a₂') →
       ExprTreeEq a₁ a₂ f₁ f₂ → ExprTreeEq a₁ a₂ a₁' a₂' → ExprTreeEq a₁ a₂ e₁ e₂
-  | lam {e₁ e₂ t₁ b₁ t₂ b₂} :
-      a₁.nodes e₁.val = some (.Lam t₁ b₁) → a₂.nodes e₂.val = some (.Lam t₂ b₂) →
+  | lam {e₁ e₂ t₁ b₁ t₂ b₂ n₁ i₁ n₂ i₂} :
+      a₁.nodes e₁.val = some (.Lam t₁ b₁ n₁ i₁) → a₂.nodes e₂.val = some (.Lam t₂ b₂ n₂ i₂) →
       ExprTreeEq a₁ a₂ t₁ t₂ → ExprTreeEq a₁ a₂ b₁ b₂ → ExprTreeEq a₁ a₂ e₁ e₂
-  | pi {e₁ e₂ t₁ b₁ t₂ b₂} :
-      a₁.nodes e₁.val = some (.Pi t₁ b₁) → a₂.nodes e₂.val = some (.Pi t₂ b₂) →
+  | pi {e₁ e₂ t₁ b₁ t₂ b₂ n₁ i₁ n₂ i₂} :
+      a₁.nodes e₁.val = some (.Pi t₁ b₁ n₁ i₁) → a₂.nodes e₂.val = some (.Pi t₂ b₂ n₂ i₂) →
       ExprTreeEq a₁ a₂ t₁ t₂ → ExprTreeEq a₁ a₂ b₁ b₂ → ExprTreeEq a₁ a₂ e₁ e₂
-  | letE {e₁ e₂ t₁ v₁ b₁ t₂ v₂ b₂} :
-      a₁.nodes e₁.val = some (.Let t₁ v₁ b₁) → a₂.nodes e₂.val = some (.Let t₂ v₂ b₂) →
+  | letE {e₁ e₂ t₁ v₁ b₁ t₂ v₂ b₂ n₁ n₂ nd} :
+      a₁.nodes e₁.val = some (.Let t₁ v₁ b₁ n₁ nd) → a₂.nodes e₂.val = some (.Let t₂ v₂ b₂ n₂ nd) →
       ExprTreeEq a₁ a₂ t₁ t₂ → ExprTreeEq a₁ a₂ v₁ v₂ → ExprTreeEq a₁ a₂ b₁ b₂ →
       ExprTreeEq a₁ a₂ e₁ e₂
   | proj {e₁ e₂ o₁ o₂ idx s₁ s₂} :
@@ -256,6 +257,155 @@ def InstalledSigMatches (preArenas postArenas : CapturedArenas)
   List.Forall₂ (NameHandleEq preArenas.keys postArenas.keys) sig.params.val d.params.val ∧
   ExprTreeEq preArenas postArenas sig.ty d.ty
 
+/-- Decoding relation from a raw `U32` level handle in `arenas` to `RawUniv`. -/
+inductive RawUnivTreeDenotes (arenas : CapturedArenas) : U32 → RawUniv → Prop where
+  | zero {l} : arenas.levels l.val = some .Zero → RawUnivTreeDenotes arenas l .zero
+  | param {l p nm} :
+      arenas.levels l.val = some (.Param p) →
+      NameKeyDenotes arenas.keys p nm →
+      RawUnivTreeDenotes arenas l (.param nm)
+  | succ {l a ua} :
+      arenas.levels l.val = some (.Succ a) →
+      RawUnivTreeDenotes arenas a ua →
+      RawUnivTreeDenotes arenas l (.succ ua)
+  | max {l a b ua ub} :
+      arenas.levels l.val = some (.Max a b) →
+      RawUnivTreeDenotes arenas a ua →
+      RawUnivTreeDenotes arenas b ub →
+      RawUnivTreeDenotes arenas l (.max ua ub)
+  | imax {l a b ua ub} :
+      arenas.levels l.val = some (.IMax a b) →
+      RawUnivTreeDenotes arenas a ua →
+      RawUnivTreeDenotes arenas b ub →
+      RawUnivTreeDenotes arenas l (.imax ua ub)
+
+/-- The four binder codes of the input language, in Lean order. -/
+def binderInfoAt : Nat → Option SessionTheory.Nested.BinderInfo
+  | 0 => some .default
+  | 1 => some .implicit
+  | 2 => some .strictImplicit
+  | 3 => some .instImplicit
+  | _ => none
+
+/-- Discovery reads the actual names, binder information and let flags at the captured handles.
+The input language has neither metadata nodes nor private family names. -/
+inductive AnnotatedTreeAt (arenas : CapturedArenas) :
+    U32 → SessionTheory.Nested.Tree SessionTheory.SessionHead → Prop where
+  | bound {e i} : arenas.nodes e.val = some (.Bound i) → AnnotatedTreeAt arenas e (.bound i.val)
+  | sort {e l u} :
+      arenas.nodes e.val = some (.«Sort» l) →
+      RawUnivTreeDenotes arenas l u →
+      AnnotatedTreeAt arenas e (.sort u)
+  | const {e c us nm rawUs} :
+      arenas.nodes e.val = some (.Const c us) →
+      NameKeyDenotes arenas.keys c nm →
+      List.Forall₂ (RawUnivTreeDenotes arenas) (UniverseArgs.toList us) rawUs →
+      AnnotatedTreeAt arenas e (.const (.name nm) rawUs)
+  | app {e f a rf ra} :
+      arenas.nodes e.val = some (.App f a) →
+      AnnotatedTreeAt arenas f rf →
+      AnnotatedTreeAt arenas a ra →
+      AnnotatedTreeAt arenas e (.app rf ra)
+  | lam {e t b rt rb binderName info n bi} :
+      arenas.nodes e.val = some (.Lam t b binderName info) →
+      NameKeyDenotes arenas.keys binderName n →
+      binderInfoAt info.val = some bi →
+      AnnotatedTreeAt arenas t rt →
+      AnnotatedTreeAt arenas b rb →
+      AnnotatedTreeAt arenas e (.lam n bi rt rb)
+  | pi {e t b rt rb binderName info n bi} :
+      arenas.nodes e.val = some (.Pi t b binderName info) →
+      NameKeyDenotes arenas.keys binderName n →
+      binderInfoAt info.val = some bi →
+      AnnotatedTreeAt arenas t rt →
+      AnnotatedTreeAt arenas b rb →
+      AnnotatedTreeAt arenas e (.pi n bi rt rb)
+  | letE {e t v b rt rv rb binderName nd n} :
+      arenas.nodes e.val = some (.Let t v b binderName nd) →
+      NameKeyDenotes arenas.keys binderName n →
+      AnnotatedTreeAt arenas t rt →
+      AnnotatedTreeAt arenas v rv →
+      AnnotatedTreeAt arenas b rb →
+      AnnotatedTreeAt arenas e (.letE n nd rt rv rb)
+  | proj {e o i s nm rs} :
+      arenas.nodes e.val = some (.Proj o i s) →
+      NameKeyDenotes arenas.keys o nm →
+      AnnotatedTreeAt arenas s rs →
+      AnnotatedTreeAt arenas e (.proj (.name nm) i.val rs)
+  | natLit {e k} :
+      arenas.nodes e.val = some (.Nat k) →
+      AnnotatedTreeAt arenas e (.natLit k.val)
+  | strLit {e s} :
+      arenas.nodes e.val = some (.Str s) →
+      AnnotatedTreeAt arenas e (.strLit s)
+  | byteArrayLit {e bs} :
+      arenas.nodes e.val = some (.ByteArray bs) →
+      AnnotatedTreeAt arenas e (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
+
+theorem AnnotatedTreeAt.clean {arenas : CapturedArenas} {e d}
+    (h : AnnotatedTreeAt arenas e d) : d.stripMetadata = d := by
+  induction h <;> simp only [SessionTheory.Nested.Tree.stripMetadata, *]
+
+/-- Constructor seeds obtained by dropping parameter domains have no wrappers. -/
+theorem AnnotatedTreeAt.cleanSeed {arenas : CapturedArenas} {e d k body}
+    (h : AnnotatedTreeAt arenas e d) (hp : d.peelPis k = some body) :
+    body.stripMetadata = body := by
+  have clean := h.clean
+  clear h
+  induction k generalizing d with
+  | zero => simp [SessionTheory.Nested.Tree.peelPis] at hp; subst body; exact clean
+  | succ k ih =>
+    cases d <;> simp only [SessionTheory.Nested.Tree.peelPis, reduceCtorEq] at hp
+    simp only [SessionTheory.Nested.Tree.stripMetadata, SessionTheory.Nested.Tree.pi.injEq] at clean
+    exact ih hp clean.2.2.2
+
+/-- A fresh safe constructor keeps the entire submitted type, before parameter peeling.
+Later blocks can distinguish labels even when this block makes no private copies. -/
+def ConstructorTypePreserved (pre post : CapturedArenas) (submitted installed : U32) : Prop :=
+  ∃ tree, AnnotatedTreeAt pre submitted tree ∧ AnnotatedTreeAt post installed tree
+
+theorem RawUnivTreeDenotes.extend {a b : CapturedArenas} {l u}
+    (h : RawUnivTreeDenotes a l u)
+    (names : ∀ i n, NameKeyDenotes a.keys i n → NameKeyDenotes b.keys i n)
+    (levels : ∀ i v, a.levels i = some v → b.levels i = some v) :
+    RawUnivTreeDenotes b l u := by
+  induction h with
+  | zero cell => exact .zero (levels _ _ cell)
+  | param cell hn => exact .param (levels _ _ cell) (names _ _ hn)
+  | succ cell _ ih => exact .succ (levels _ _ cell) ih
+  | max cell _ _ ih ih' => exact .max (levels _ _ cell) ih ih'
+  | imax cell _ _ ih ih' => exact .imax (levels _ _ cell) ih ih'
+
+theorem AnnotatedTreeAt.extend {a b : CapturedArenas} {e t}
+    (h : AnnotatedTreeAt a e t)
+    (names : ∀ i n, NameKeyDenotes a.keys i n → NameKeyDenotes b.keys i n)
+    (levels : ∀ i v, a.levels i = some v → b.levels i = some v)
+    (nodes : ∀ i v, a.nodes i = some v → b.nodes i = some v) :
+    AnnotatedTreeAt b e t := by
+  induction h with
+  | bound cell => exact .bound (nodes _ _ cell)
+  | sort cell hl => exact .sort (nodes _ _ cell) (hl.extend names levels)
+  | const cell hn hs =>
+    exact .const (nodes _ _ cell) (names _ _ hn)
+      (hs.imp fun _ _ h => h.extend names levels)
+  | app cell _ _ ih ih' => exact .app (nodes _ _ cell) ih ih'
+  | lam cell hn hi _ _ ih ih' => exact .lam (nodes _ _ cell) (names _ _ hn) hi ih ih'
+  | pi cell hn hi _ _ ih ih' => exact .pi (nodes _ _ cell) (names _ _ hn) hi ih ih'
+  | letE cell hn _ _ _ it iv ib => exact .letE (nodes _ _ cell) (names _ _ hn) it iv ib
+  | proj cell hn _ ih => exact .proj (nodes _ _ cell) (names _ _ hn) ih
+  | natLit cell => exact .natLit (nodes _ _ cell)
+  | strLit cell => exact .strLit (nodes _ _ cell)
+  | byteArrayLit cell => exact .byteArrayLit (nodes _ _ cell)
+
+/-- Installing a clone of the signature keeps the complete constructor reading. -/
+theorem ConstructorTypePreserved.of_extend {a b : CapturedArenas} {e t}
+    (h : AnnotatedTreeAt a e t)
+    (names : ∀ i n, NameKeyDenotes a.keys i n → NameKeyDenotes b.keys i n)
+    (levels : ∀ i v, a.levels i = some v → b.levels i = some v)
+    (nodes : ∀ i v, a.nodes i = some v → b.nodes i = some v) :
+    ConstructorTypePreserved a b e e :=
+  ⟨t, h, h.extend names levels nodes⟩
+
 /-- Exact structural fresh-row check `ExactFreshRows`: nonempty distinct submitted keys, empty
 `removed`, unique canonical role order with every
 expected public role occupied once (matching exact `Kind`, `Identity`, flags, and common `nested`
@@ -346,6 +496,7 @@ def ExactFreshRows (preArenas : CapturedArenas) (fpRel : U32 → U128 → Prop)
         ∃ r indKey pSz fSz,
           delta.rows[indCtorOrd blk s.val c.val]? = some (ct.signature.«name», r) ∧
           InstalledSigMatches preArenas delta.postArenas ct.signature r ∧
+          (u0 = false → ConstructorTypePreserved preArenas delta.postArenas ct.signature.ty r.ty) ∧
           r.unsafe_ = u0 ∧ r.«partial» = false ∧
           r.kind = .Constructor indKey pSz fSz ∧
           NameHandleEq preArenas.keys delta.postArenas.keys ind.signature.«name» indKey ∧
@@ -438,28 +589,6 @@ def FamilyStageTable {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre₀ : punitEnv.as ⟶
       B₀.support k = some occ)))
 
 
-/-- Decoding relation from a raw `U32` level handle in `arenas` to `RawUniv`. -/
-inductive RawUnivTreeDenotes (arenas : CapturedArenas) : U32 → RawUniv → Prop where
-  | zero {l} : arenas.levels l.val = some .Zero → RawUnivTreeDenotes arenas l .zero
-  | param {l p nm} :
-      arenas.levels l.val = some (.Param p) →
-      NameKeyDenotes arenas.keys p nm →
-      RawUnivTreeDenotes arenas l (.param nm)
-  | succ {l a ua} :
-      arenas.levels l.val = some (.Succ a) →
-      RawUnivTreeDenotes arenas a ua →
-      RawUnivTreeDenotes arenas l (.succ ua)
-  | max {l a b ua ub} :
-      arenas.levels l.val = some (.Max a b) →
-      RawUnivTreeDenotes arenas a ua →
-      RawUnivTreeDenotes arenas b ub →
-      RawUnivTreeDenotes arenas l (.max ua ub)
-  | imax {l a b ua ub} :
-      arenas.levels l.val = some (.IMax a b) →
-      RawUnivTreeDenotes arenas a ua →
-      RawUnivTreeDenotes arenas b ub →
-      RawUnivTreeDenotes arenas l (.imax ua ub)
-
 /-- Decoding relation from a raw `U32` node handle in `arenas` to `RawExpr`. -/
 inductive RawExprTreeDenotes (arenas : CapturedArenas) : U32 → RawExpr → Prop where
   | bound {e i} : arenas.nodes e.val = some (.Bound i) → RawExprTreeDenotes arenas e (.bound i.val)
@@ -477,18 +606,18 @@ inductive RawExprTreeDenotes (arenas : CapturedArenas) : U32 → RawExpr → Pro
       RawExprTreeDenotes arenas f rf →
       RawExprTreeDenotes arenas a ra →
       RawExprTreeDenotes arenas e (.app rf ra)
-  | lam {e t b rt rb} :
-      arenas.nodes e.val = some (.Lam t b) →
+  | lam {e t b rt rb binderName info} :
+      arenas.nodes e.val = some (.Lam t b binderName info) →
       RawExprTreeDenotes arenas t rt →
       RawExprTreeDenotes arenas b rb →
       RawExprTreeDenotes arenas e (.lam rt rb)
-  | pi {e t b rt rb} :
-      arenas.nodes e.val = some (.Pi t b) →
+  | pi {e t b rt rb binderName info} :
+      arenas.nodes e.val = some (.Pi t b binderName info) →
       RawExprTreeDenotes arenas t rt →
       RawExprTreeDenotes arenas b rb →
       RawExprTreeDenotes arenas e (.pi rt rb)
-  | letE {e t v b rt rv rb} :
-      arenas.nodes e.val = some (.Let t v b) →
+  | letE {e t v b rt rv rb binderName nd} :
+      arenas.nodes e.val = some (.Let t v b binderName nd) →
       RawExprTreeDenotes arenas t rt →
       RawExprTreeDenotes arenas v rv →
       RawExprTreeDenotes arenas b rb →
@@ -562,6 +691,57 @@ theorem RawUnivTreeDenotes.functional_list {arenas : CapturedArenas} :
       List.Forall₂ (RawUnivTreeDenotes arenas) ls us₂ → us₁ = us₂
   | _, _, _, .nil, .nil => rfl
   | _, _, _, .cons h₁ t₁, .cons h₂ t₂ => by rw [h₁.functional h₂, functional_list t₁ t₂]
+
+theorem AnnotatedTreeAt.functional {arenas : CapturedArenas} {e : U32} {r₁ r₂ : SessionTheory.Nested.Tree SessionTheory.SessionHead}
+    (h₁ : AnnotatedTreeAt arenas e r₁) (h₂ : AnnotatedTreeAt arenas e r₂) : r₁ = r₂ := by
+  induction h₁ generalizing r₂ with
+  | bound hn => cases h₂ <;> simp_all
+  | sort hn hu =>
+    cases h₂ with
+    | sort hn' hu' => rw [hn] at hn'; cases hn'; rw [hu.functional hu']
+    | _ => simp_all
+  | const hn hc hus =>
+    cases h₂ with
+    | const hn' hc' hus' =>
+      rw [hn] at hn'; cases hn'; rw [nameKeyDenotes_functional hc hc', RawUnivTreeDenotes.functional_list hus hus']
+    | _ => simp_all
+  | app hn _ _ ih1 ih2 =>
+    cases h₂ with
+    | app hn' hf' ha' => rw [hn] at hn'; cases hn'; rw [ih1 hf', ih2 ha']
+    | _ => simp_all
+  | lam hn nm bi _ _ ih1 ih2 =>
+    cases h₂ with
+    | lam hn' nm' bi' ht' hb' =>
+      rw [hn] at hn'; cases hn'
+      rw [nameKeyDenotes_functional nm nm', Option.some.inj (bi.symm.trans bi'), ih1 ht', ih2 hb']
+    | _ => simp_all
+  | pi hn nm bi _ _ ih1 ih2 =>
+    cases h₂ with
+    | pi hn' nm' bi' ht' hb' =>
+      rw [hn] at hn'; cases hn'
+      rw [nameKeyDenotes_functional nm nm', Option.some.inj (bi.symm.trans bi'), ih1 ht', ih2 hb']
+    | _ => simp_all
+  | letE hn nm _ _ _ ih1 ih2 ih3 =>
+    cases h₂ with
+    | letE hn' nm' ht' hv' hb' =>
+      rw [hn] at hn'; cases hn'
+      rw [nameKeyDenotes_functional nm nm', ih1 ht', ih2 hv', ih3 hb']
+    | _ => simp_all
+  | proj hn ho _ ih =>
+    cases h₂ with
+    | proj hn' ho' hs' => rw [hn] at hn'; cases hn'; rw [nameKeyDenotes_functional ho ho', ih hs']
+    | _ => simp_all
+  | natLit hn => cases h₂ <;> simp_all
+  | strLit hn => cases h₂ <;> simp_all
+  | byteArrayLit hn => cases h₂ <;> simp_all
+
+/-- The selected model row equals the submitted tree even if another reading
+was used when constructing its representation witness. -/
+theorem ConstructorTypePreserved.agree {a b : CapturedArenas} {e f x y}
+    (pres : ConstructorTypePreserved a b e f)
+    (hx : AnnotatedTreeAt a e x) (hy : AnnotatedTreeAt b f y) : x = y := by
+  obtain ⟨_, h, h'⟩ := pres
+  exact (hx.functional h).trans (h'.functional hy)
 
 /-- A node handle decodes to at most one raw tree, so the decoding of a list of handles is determined
 by the handles. -/
@@ -695,14 +875,12 @@ inductive SessionReadsIn {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ)
       SessionReadsIn E K B HdAt psNames Ξ (.proj o idx rs)
         (canonicalProjTerm E η (Head.here.map pre.sigs) sSort c hi ls v ps_raw fieldIdx es)
 
-/-- The predecessor container catalogue at the session's heads: a head is a container when its row
-is a former in `B₀`, whose sibling formers are rows of the cut; each sibling's constructors are matched
-in order, the `k`-th constructor key of the former row naming the row of the `k`-th constructor, whose
-type decodes at its own arenas to the catalogue's `k`-th constructor tree. -/
+/-- Match each predecessor container to its inductive coordinate at the cut. For each sibling,
+decode the full annotated constructor types in the former's order from each constructor's own arenas.
+An absent entry rules out an inductive coordinate for that head at the cut. -/
 def PriorContainerCatalogue {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre₀ : punitEnv.as ⟶ E₀.as}
     (h : HistoryCut) (B₀ : BindingTable E₀ pre₀)
-    (containers : SessionTheory.SessionHead → Option (SessionTheory.ContainerAt SessionTheory.SessionHead Occurrence)) :
-    Prop :=
+    (containers : SessionTheory.Nested.Catalogue SessionTheory.SessionHead Occurrence) : Prop :=
   ∀ hd,
     match containers hd with
     | some ci =>
@@ -728,17 +906,16 @@ def PriorContainerCatalogue {ζ₀ : Sigs} {E₀ : Env ζ₀} {pre₀ : punitEnv
                 (ctorKey, ctorOcc, ctorDecl, ctorArenas) ∈ cutNamedRows h ∧
                 NameHandleEq sibArenas.keys ctorArenas.keys (ctorsV.val[k]'hk) ctorKey ∧
                 B₀.coord ctorOcc = some (.ctor η_c j ⟨k, by omega⟩) ∧
-                SessionTreeAt ctorArenas ctorDecl.ty (ctorTrees[k]'(by omega))
+                AnnotatedTreeAt ctorArenas ctorDecl.ty (ctorTrees[k]'(by omega))
     | none =>
       ∀ occ (ι_c : IndSig) (η_c : Head ζ₀ (.«inductive» ι_c)) (s_c : Fin ι_c.nsorts),
         sessionHdAtCut h hd occ → B₀.coord occ ≠ some (.ind η_c s_c)
 
-/-- Nested discovery of a submitted block on the run `w` at the session's heads: the decoded universe
-names; the primary family heads; the container catalogue; each submitted constructor body below the
-parameters; the run of replacement from those seeds to the final registry and expanded bodies, with
-private families by allocation ordinal and the guard's literal observation by supporting names; and
-per auxiliary sort its container coordinate, sort, levels and parameter trees, read at the stage table
-`B_F` with a primary family head at its role placement. -/
+/-- Decode the universe names and primary heads of the submitted block. Peel the parameter
+binders from its annotated constructor types and run discovery on those bodies with the annotated
+predecessor catalogue. The seeds and catalogue are metadata-free. The run projects to the seeds,
+expanded bodies and registry of `w` in order. Each auxiliary has the recorded container coordinate,
+sibling sort, levels and parameters, with the parameters read at `B_F` using the primary placements. -/
 def AuxDiscoverySpec {ζ₀ : Sigs} (h : HistoryCut) (E₀ : Env ζ₀) {pre₀ : punitEnv.as ⟶ E₀.as}
     (B₀ : BindingTable E₀ pre₀) {ι : IndSig} (I : Inductive ζ₀ ι)
     (B_F : BindingTable (E₀.snoc (.«inductive» I)) (Env.Prefix.trans pre₀ (Env.Prefix.step .refl)))
@@ -750,14 +927,15 @@ def AuxDiscoverySpec {ζ₀ : Sigs} (h : HistoryCut) (E₀ : Env ζ₀) {pre₀ 
     (hlen : w.registry.length = ι.nnested),
     List.Forall₂ (fun n hd => ∃ nm, NameKeyDenotes preArenas.keys n nm ∧ hd = .name nm)
       (block.types.val.map fun ty => ty.signature.«name») w.primary ∧
-    PriorContainerCatalogue h B₀ w.containers ∧
-    List.Forall₂ (fun ty item =>
-      List.Forall₂ (fun ct body => ∃ d, SessionTreeAt preArenas ct.signature.ty d ∧
-          d.peelPis block.params.val = some body)
-        ty.constructors.val item)
-      block.types.val w.seeds ∧
-    SessionTheory.ReplaceQueueAt w.containers w.primary SessionTheory.SessionHead.priv
-      SessionTheory.sessionLitSupport block.params.val (psNames.map .param) List.nil w.seeds w.outss w.registry ∧
+    (∃ catalogue seeds outs entries,
+      PriorContainerCatalogue h B₀ catalogue ∧
+      List.Forall₂ (fun ty item =>
+        List.Forall₂ (fun ct body => ∃ d, AnnotatedTreeAt preArenas ct.signature.ty d ∧
+            d.peelPis block.params.val = some body)
+          ty.constructors.val item)
+        block.types.val seeds ∧
+      SessionTheory.Nested.SessionDiscovery w block.params.val (psNames.map .param)
+        catalogue seeds outs entries) ∧
     ∀ (a : Fin ι.nnested),
       let k := (w.registry[a.val]'(by omega)).key
       let aux := I.auxSorts a
@@ -828,7 +1006,7 @@ def peelRawLams (nodes : Nat → Option Kernel.expr_ast.Node) : Nat → U32 → 
   | 0, e => some e
   | k + 1, e =>
     match nodes e.val with
-    | some (.Lam _ b) => peelRawLams nodes k b
+    | some (.Lam _ b _ _) => peelRawLams nodes k b
     | _ => none
 
 /-- Peel exactly `k` consecutive raw `Node.Lam` binders in `nodes`, returning `(domains, body)`. -/
@@ -837,7 +1015,7 @@ def peelRawLamsWithDoms (nodes : Nat → Option Kernel.expr_ast.Node) :
   | 0, e => some ([], e)
   | k + 1, e =>
     match nodes e.val with
-    | some (.Lam d b) =>
+    | some (.Lam d b _ _) =>
       (peelRawLamsWithDoms nodes k b).map fun (ds, body) => (d :: ds, body)
     | _ => none
 

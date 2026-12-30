@@ -34,7 +34,7 @@ theorem nbe.View.view_node_src {self : nbe.View} {e : U32} {own : Option InputId
   obtain ⟨u0, hu0⟩ := body_prefix _ _ hik
   have hqm : AllReplies (LegalReply pureClosures own) mid := allReplies_suffix (hu0 ▸ hq)
   rw [hik', bind_ok]
-  exact scope_backend.PackedNode.decode_view.i3346519130_src hw hqm h
+  exact scope_backend.PackedNode.decode_view.i4014754759_src hw hqm h
 
 end Leap.Host.Transfer
 

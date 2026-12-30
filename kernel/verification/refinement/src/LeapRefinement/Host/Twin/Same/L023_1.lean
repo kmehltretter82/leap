@@ -4,10 +4,12 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L023_1
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_3
 public import LeapRefinement.Host.Twin.Same.L016_1
-public import LeapRefinement.Host.Twin.Same.L019_1
+public import LeapRefinement.Host.Twin.Same.L019_0
 public import LeapRefinement.Host.Twin.Same.L020_0
 public import LeapRefinement.Host.Twin.Same.L020_1
+public import LeapRefinement.Host.Twin.Same.L021_1
 public import LeapRefinement.Host.Twin.Same.L022_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
@@ -21,9 +23,9 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_8.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.generate_inner.closure_9.Insts.CoreOpsFunctionFnOnceTupleErrorDiagnosticErrorDiagnostic.call_once
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.package_error
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.inductive.validate_all_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.native.Verifier.bits_lam
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.check_decl_type
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.check_decl_value
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.eval_term
-derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.Engine.infer_term
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.nbe.diagnostic.exception_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.parse.Input.declaration
+derive_same_for LeapRefinement.Host.Twin.Bodies.L023_1 Kernel.parse.Input.typed_theorem
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L023_1

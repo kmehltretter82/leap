@@ -67,15 +67,18 @@ def Coherent {p : RustPrefix} {J : Selection p} (D : WorldFamily p J) : Prop :=
 
 /-! ### Query syntax peeling, safe scoping, and `QueryPost` (M3) -/
 
-/-- Peel the first `n` written `Lam`/`Let` binders of expression handle `e` in `nodes`. -/
+/-- Peel the first `n` query binders. A lambda or hidden let contributes only its domain.
+A visible let contributes its domain and value. -/
 def peelWrittenBinders (nodes : Nat → Option Kernel.expr_ast.Node) :
     Nat → U32 → Option (List (U32 ⊕ (U32 × U32)) × U32)
   | 0, e => some ([], e)
   | n + 1, e =>
     match nodes e.val with
-    | some (.Lam t b) =>
+    | some (.Lam t b _ _) =>
       (peelWrittenBinders nodes n b).map fun (bs, body) => (.inl t :: bs, body)
-    | some (.Let t v b) =>
+    | some (.Let t _ b _ true) =>
+      (peelWrittenBinders nodes n b).map fun (bs, body) => (.inl t :: bs, body)
+    | some (.Let t v b _ false) =>
       (peelWrittenBinders nodes n b).map fun (bs, body) => (.inr (t, v) :: bs, body)
     | _ => none
 
@@ -85,7 +88,7 @@ def peelWrittenPis (nodes : Nat → Option Kernel.expr_ast.Node) :
   | 0, e => some ([], e)
   | n + 1, e =>
     match nodes e.val with
-    | some (.Pi t b) =>
+    | some (.Pi t b _ _) =>
       (peelWrittenPis nodes n b).map fun (doms, body) => (t :: doms, body)
     | _ => none
 
@@ -95,7 +98,7 @@ def peelWrittenLams (nodes : Nat → Option Kernel.expr_ast.Node) :
   | 0, e => some ([], e)
   | n + 1, e =>
     match nodes e.val with
-    | some (.Lam t b) =>
+    | some (.Lam t b _ _) =>
       (peelWrittenLams nodes n b).map fun (doms, body) => (t :: doms, body)
     | _ => none
 
@@ -127,13 +130,13 @@ inductive SafeScopedExpr {ζ : Sigs} {E : Env ζ} {pre : punitEnv.as ⟶ E.as}
   | app {d e f a} : arenas.nodes e.val = some (.App f a) →
       SafeScopedExpr B arenas ps d f → SafeScopedExpr B arenas ps d a →
       SafeScopedExpr B arenas ps d e
-  | lam {d e t b} : arenas.nodes e.val = some (.Lam t b) →
+  | lam {d e t b binderName info} : arenas.nodes e.val = some (.Lam t b binderName info) →
       SafeScopedExpr B arenas ps d t → SafeScopedExpr B arenas ps (d + 1) b →
       SafeScopedExpr B arenas ps d e
-  | pi {d e t b} : arenas.nodes e.val = some (.Pi t b) →
+  | pi {d e t b binderName info} : arenas.nodes e.val = some (.Pi t b binderName info) →
       SafeScopedExpr B arenas ps d t → SafeScopedExpr B arenas ps (d + 1) b →
       SafeScopedExpr B arenas ps d e
-  | letE {d e t v b} : arenas.nodes e.val = some (.Let t v b) →
+  | letE {d e t v b binderName nd} : arenas.nodes e.val = some (.Let t v b binderName nd) →
       SafeScopedExpr B arenas ps d t → SafeScopedExpr B arenas ps d v →
       SafeScopedExpr B arenas ps (d + 1) b → SafeScopedExpr B arenas ps d e
   | proj {d e o idx s} : arenas.nodes e.val = some (.Proj o idx s) →

@@ -1780,14 +1780,14 @@ private theorem prop_cheap_loop0_packed_src {t : term.Terms} {e : U32}
   have hq1 := cursor_after hq' hvn
   rw [hvn', bind_ok]
   cases nv with
-  | Pi _ body => exact (hcall () (src, body) _ _ _ (MBody.evalWith_call_ok hrun)).2 hw' hwe' hq1
+  | Pi _ body _ _ => exact (hcall () (src, body) _ _ _ (MBody.evalWith_call_ok hrun)).2 hw' hwe' hq1
   | Bound _ => exact (MBody.evalWith_lift_ok hrun).1
   | Free _ => exact (MBody.evalWith_lift_ok hrun).1
   | «Sort» _ => exact (MBody.evalWith_lift_ok hrun).1
   | Const _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | App _ _ => exact (MBody.evalWith_lift_ok hrun).1
-  | Lam _ _ => exact (MBody.evalWith_lift_ok hrun).1
-  | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
+  | Lam _ _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
+  | Let _ _ _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Nat => exact (MBody.evalWith_lift_ok hrun).1
   | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
@@ -1830,9 +1830,9 @@ private theorem prop_cheap_loop1_packed_src {t : term.Terms} {e : U32} {args : U
   | Free _ => exact (MBody.evalWith_lift_ok hrun).1
   | «Sort» _ => exact (MBody.evalWith_lift_ok hrun).1
   | Const _ _ => exact (MBody.evalWith_lift_ok hrun).1
-  | Lam _ _ => exact (MBody.evalWith_lift_ok hrun).1
-  | Pi _ _ => exact (MBody.evalWith_lift_ok hrun).1
-  | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
+  | Lam _ _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
+  | Pi _ _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
+  | Let _ _ _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
   | Nat => exact (MBody.evalWith_lift_ok hrun).1
   | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
@@ -1868,7 +1868,7 @@ private theorem prop_cheap_loop2_packed_src {t : term.Terms} {args : Usize} {p :
     have hq1 := cursor_after hq' hvn
     rw [hvn', bind_ok]
     cases nv with
-    | Pi _ body =>
+    | Pi _ body _ _ =>
       dsimp only at hrun ⊢
       obtain ⟨a2, ha2, hrun⟩ := bind_lift_ok hrun
       rw [ha2, bind_ok]
@@ -1878,8 +1878,8 @@ private theorem prop_cheap_loop2_packed_src {t : term.Terms} {args : Usize} {p :
     | «Sort» _ => exact (MBody.evalWith_lift_ok hrun).1
     | Const _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | App _ _ => exact (MBody.evalWith_lift_ok hrun).1
-    | Lam _ _ => exact (MBody.evalWith_lift_ok hrun).1
-    | Let _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
+    | Lam _ _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
+    | Let _ _ _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Proj _ _ _ => exact (MBody.evalWith_lift_ok hrun).1
     | Nat => exact (MBody.evalWith_lift_ok hrun).1
     | Str | ByteArray => exact (MBody.evalWith_lift_ok hrun).1
@@ -1941,9 +1941,9 @@ private theorem prop_cheap_packed_src {t : term.Terms} {ev : env.Environment} {t
   | Free _ => exact (body_lift_ok h).1
   | «Sort» _ => exact (body_lift_ok h).1
   | App _ _ => exact (body_lift_ok h).1
-  | Lam _ _ => exact (body_lift_ok h).1
-  | Pi _ _ => exact (body_lift_ok h).1
-  | Let _ _ _ => exact (body_lift_ok h).1
+  | Lam _ _ _ _ => exact (body_lift_ok h).1
+  | Pi _ _ _ _ => exact (body_lift_ok h).1
+  | Let _ _ _ _ _ => exact (body_lift_ok h).1
   | Proj _ _ _ => exact (body_lift_ok h).1
   | Nat => exact (body_lift_ok h).1
   | Str => exact (body_lift_ok h).1

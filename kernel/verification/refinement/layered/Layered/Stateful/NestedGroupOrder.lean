@@ -130,9 +130,13 @@ theorem denotes_packed_view_of_cell {sc : scope_backend.Storage} {e : U32} {nd :
           constLevels sc p = some (UniverseArgs.toList us) ∧
           scope_backend.Storage.view_node sc e = .ok (.Const n (decide (p.b = 0#u32)))
       | .App f a => p.kind = .App ∧ p.a = f ∧ p.b = a ∧ scope_backend.Storage.view_node sc e = .ok (.App f a)
-      | .Lam t b => p.kind = .Lam ∧ p.a = t ∧ p.b = b ∧ scope_backend.Storage.view_node sc e = .ok (.Lam t b)
-      | .Pi t b => p.kind = .Pi ∧ p.a = t ∧ p.b = b ∧ scope_backend.Storage.view_node sc e = .ok (.Pi t b)
-      | .Let t v b => p.kind = .Let ∧ scope_backend.Storage.view_node sc e = .ok (.Let t v b)
+      | .Lam t b nm bi => p.kind = .Lam ∧ p.a = b ∧
+          (∃ x, arenaCell sc.extra p.b.val = some x ∧ x.val[0]? = some t ∧ x.val[1]? = some nm) ∧
+          scope_backend.Storage.view_node sc e = .ok (.Lam t b nm bi)
+      | .Pi t b nm bi => p.kind = .Pi ∧ p.a = b ∧
+          (∃ x, arenaCell sc.extra p.b.val = some x ∧ x.val[0]? = some t ∧ x.val[1]? = some nm) ∧
+          scope_backend.Storage.view_node sc e = .ok (.Pi t b nm bi)
+      | .Let t v b nm nd => p.kind = .Let ∧ scope_backend.Storage.view_node sc e = .ok (.Let t v b nm nd)
       | .Proj n i a => p.kind = .Proj ∧ scope_backend.Storage.view_node sc e = .ok (.Proj n i a)
       | .Nat n => p.kind = .Nat ∧ arenaCell sc.nats p.a.val = some n ∧
           scope_backend.Storage.view_node sc e = .ok scope_backend.NodeView.Nat
@@ -158,7 +162,7 @@ theorem denotes_packed_view_of_cell {sc : scope_backend.Storage} {e : U32} {nd :
       refine ⟨rfl, rfl, ?_⟩
       rw [hvbase]; unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
       simp only [hk]
-    case App | Lam | Pi =>
+    case App =>
       cases hc
       refine ⟨rfl, rfl, rfl, ?_⟩
       rw [hvbase]; unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
@@ -181,76 +185,35 @@ theorem denotes_packed_view_of_cell {sc : scope_backend.Storage} {e : U32} {nd :
           · simp only [universeArgsOfList_toList hua]
           · rw [hvbase]; unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
             simp only [hk]
-    case Let =>
-      cases hex : arenaCell sc.extra p.b.val with
-      | none =>
-        simp only [hex, Option.bind_eq_bind] at hc
-        cases hc
-      | some arr =>
-        simp only [hex, Option.bind_eq_bind, Option.bind_some] at hc
-        cases h0 : arr.val[0]? with
-        | none =>
-          simp only [h0] at hc
-          cases hc
-        | some v =>
-          simp only [h0, Option.bind_some] at hc
-          cases h1 : arr.val[1]? with
-          | none =>
-            simp only [h1] at hc
-            cases hc
-          | some b =>
-            simp only [h1, Option.bind_some] at hc
-            cases hc
-            refine ⟨rfl, ?_⟩
-            rw [hvbase]
-            unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
-            have hidxExtra : scope_backend.Storage.extra_uncached sc (UScalar.cast .Usize p.b) = .ok arr :=
-              heWF.extra_uncached_of_arenaCell (by simpa only [cast_usize_val] using hex)
-            have hi0 : Array.index_usize arr 0#usize = .ok v := by
-              unfold Array.index_usize
-              have hq : arr[0#usize]? = some v := by simpa using h0
-              rw [hq]
-            have hi1 : Array.index_usize arr 1#usize = .ok b := by
-              unfold Array.index_usize
-              have hq : arr[1#usize]? = some b := by simpa using h1
-              rw [hq]
-            simp only [hk, scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once,
-              lift, bind_ok, hidxExtra, hi0, hi1]
-    case Proj =>
-      cases hex : arenaCell sc.extra p.b.val with
-      | none =>
-        simp only [hex, Option.bind_eq_bind] at hc
-        cases hc
-      | some arr =>
-        simp only [hex, Option.bind_eq_bind, Option.bind_some] at hc
-        cases h0 : arr.val[0]? with
-        | none =>
-          simp only [h0] at hc
-          cases hc
-        | some n =>
-          simp only [h0, Option.bind_some] at hc
-          cases h1 : arr.val[1]? with
-          | none =>
-            simp only [h1] at hc
-            cases hc
-          | some k =>
-            simp only [h1, Option.bind_some] at hc
-            cases hc
-            refine ⟨rfl, ?_⟩
-            rw [hvbase]
-            unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view
-            have hidxExtra : scope_backend.Storage.extra_uncached sc (UScalar.cast .Usize p.b) = .ok arr :=
-              heWF.extra_uncached_of_arenaCell (by simpa only [cast_usize_val] using hex)
-            have hi0 : Array.index_usize arr 0#usize = .ok n := by
-              unfold Array.index_usize
-              have hq : arr[0#usize]? = some n := by simpa using h0
-              rw [hq]
-            have hi1 : Array.index_usize arr 1#usize = .ok k := by
-              unfold Array.index_usize
-              have hq : arr[1#usize]? = some k := by simpa using h1
-              rw [hq]
-            simp only [hk, scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once,
-              lift, bind_ok, hidxExtra, hi0, hi1]
+    case Lam | Pi | Let | Proj =>
+      have extra {i : U32} {arr} (h : arenaCell sc.extra i.val = some arr) :
+          scope_backend.Storage.extra_uncached sc (UScalar.cast .Usize i) = .ok arr :=
+        heWF.extra_uncached_of_arenaCell (by rw [cast_usize_val]; exact h)
+      have idx {arr : Array U32 2#usize} {i : Usize} {x} (h : arr.val[i.val]? = some x) :
+          Array.index_usize arr i = .ok x := by
+        unfold Array.index_usize
+        have hi : arr[i]? = some x := by simpa using h
+        rw [hi]
+      simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hc
+      obtain ⟨arr, ha, x, hx, y, hy, hc⟩ := hc
+      first
+      | (obtain ⟨labels, hl, nm, hn, hc⟩ := hc
+         cases hc
+         refine ⟨rfl, ?_⟩
+         rw [hvbase]
+         simp only [scope_backend.Storage.view_packed, scope_backend.PackedNode.decode_view, hk,
+           scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call,
+           lift, bind_ok, extra ha, idx (i := 0#usize) hx, idx (i := 1#usize) hy,
+           extra hl, idx (i := 0#usize) hn, scope_backend.PackedNode.binder_info, packedBinderInfo])
+      | (cases hc
+         first | refine ⟨rfl, rfl, ⟨arr, ha, hx, hy⟩, ?_⟩ | refine ⟨rfl, ?_⟩
+         rw [hvbase]
+         have hl : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Lam .Lam = .ok true := rfl
+         have hp : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = .ok false := rfl
+         simp only [scope_backend.Storage.view_packed, scope_backend.PackedNode.decode_view, hk,
+           scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call,
+           lift, bind_ok, extra ha, idx (i := 0#usize) hx, idx (i := 1#usize) hy,
+           hl, hp, Bool.false_eq_true, ↓reduceIte, scope_backend.PackedNode.binder_info, packedBinderInfo])
     case Nat =>
       cases hnat : arenaCell sc.nats p.a.val with
       | none =>
@@ -292,53 +255,24 @@ private theorem view_node_matches_cell {sc : scope_backend.Storage} {e : U32}
     ∀ (nd : expr_ast.Node), termCell sc e.val = some nd →
     (∀ n us, nd = .Const n us → ∃ b, nv = .Const n b) ∧
     (∀ a b, nd = .App a b → nv = .App a b) ∧
-    (∀ a b, nd = .Lam a b → nv = .Lam a b) ∧
-    (∀ a b, nd = .Pi a b → nv = .Pi a b) ∧
-    (∀ a b c, nd = .Let a b c → nv = .Let a b c) ∧
+    (∀ a b nm bi, nd = .Lam a b nm bi → nv = .Lam a b nm bi) ∧
+    (∀ a b nm bi, nd = .Pi a b nm bi → nv = .Pi a b nm bi) ∧
+    (∀ a b c nm flag, nd = .Let a b c nm flag → nv = .Let a b c nm flag) ∧
     (∀ n i a, nd = .Proj n i a → nv = .Proj n i a) := by
   intro nd hc
   have key : ∀ v, scope_backend.Storage.view_node sc e = .ok v → nv = v :=
     fun v hv => Result.ok_injective (h.symm.trans hv)
-  cases nd with
-  | Const n us =>
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rintro n us rfl
     obtain ⟨_, _, _, _, _, hv⟩ := denotes_packed_view_of_cell hpWF heWF hc
-    refine ⟨fun _ _ heq => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
-      (fun _ _ h => nomatch h), (fun _ _ _ h => nomatch h), (fun _ _ _ h => nomatch h)⟩
-    cases heq
     exact ⟨_, key _ hv⟩
-  | App a b =>
-    obtain ⟨_, _, _, _, _, hv⟩ := denotes_packed_view_of_cell hpWF heWF hc
-    refine ⟨(fun _ _ h => nomatch h), fun _ _ heq => ?_, (fun _ _ h => nomatch h),
-      (fun _ _ h => nomatch h), (fun _ _ _ h => nomatch h), (fun _ _ _ h => nomatch h)⟩
-    cases heq
-    exact key _ hv
-  | Lam a b =>
-    obtain ⟨_, _, _, _, _, hv⟩ := denotes_packed_view_of_cell hpWF heWF hc
-    refine ⟨(fun _ _ h => nomatch h), (fun _ _ h => nomatch h), fun _ _ heq => ?_,
-      (fun _ _ h => nomatch h), (fun _ _ _ h => nomatch h), (fun _ _ _ h => nomatch h)⟩
-    cases heq
-    exact key _ hv
-  | Pi a b =>
-    obtain ⟨_, _, _, _, _, hv⟩ := denotes_packed_view_of_cell hpWF heWF hc
-    refine ⟨(fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
-      fun _ _ heq => ?_, (fun _ _ _ h => nomatch h), (fun _ _ _ h => nomatch h)⟩
-    cases heq
-    exact key _ hv
-  | Let t v b =>
-    obtain ⟨_, _, _, hv⟩ := denotes_packed_view_of_cell hpWF heWF hc
-    refine ⟨(fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
-      (fun _ _ h => nomatch h), fun _ _ _ heq => ?_, (fun _ _ _ h => nomatch h)⟩
-    cases heq
-    exact key _ hv
-  | Proj n i a =>
-    obtain ⟨_, _, _, hv⟩ := denotes_packed_view_of_cell hpWF heWF hc
-    refine ⟨(fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
-      (fun _ _ h => nomatch h), (fun _ _ _ h => nomatch h), fun _ _ _ heq => ?_⟩
-    cases heq
-    exact key _ hv
-  | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ =>
-    exact ⟨(fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
-      (fun _ _ h => nomatch h), (fun _ _ _ h => nomatch h), (fun _ _ _ h => nomatch h)⟩
+  all_goals
+    intros
+    subst nd
+    obtain ⟨_, _, spec⟩ := denotes_packed_view_of_cell hpWF heWF hc
+    dsimp only at spec
+    repeat' obtain ⟨_, spec⟩ := spec
+    exact key _ spec
 
 /-- Every group emitted at index `i` of `order` already has all of its recorded dependencies
 (groups `toG` whose `users[toG]` list contains it) placed at strictly earlier indices. -/
@@ -452,7 +386,7 @@ private theorem has_own_prefix_inner_false (params : Slice U32) (t : term.Terms)
       inductive.Nested.has_own_prefix_loop0_loop0 params t param iter param1 head pfx nm b s name1 i = .ok out →
       i.val ≤ pfxSlice.val.length → out ≠ Slice.len pfxSlice →
       ∃ (k : Nat) (h1 : k < pfxSlice.val.length) (h2 : k < params.val.length),
-        term.Terms.same_nested_key t (pfxSlice.val[k]'h1) (params.val[k]'h2) = .ok false := by
+        term.Terms.same_prefix t (pfxSlice.val[k]'h1) (params.val[k]'h2) = .ok false := by
   partial_induct inductive.Nested.has_own_prefix_loop0_loop0
   intro loop ih i out run hi hne
   dsimp only at run
@@ -500,7 +434,7 @@ private theorem has_own_prefix_false_loop (members params : Slice U32) (t : term
             small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref pfx = .ok pfxSlice →
             pfxSlice.val.length < params.val.length →
             ∃ (k : Nat) (h1 : k < pfxSlice.val.length) (h2 : k < params.val.length),
-              term.Terms.same_nested_key t (pfxSlice.val[k]'h1) (params.val[k]'h2) = .ok false := by
+              term.Terms.same_prefix t (pfxSlice.val[k]'h1) (params.val[k]'h2) = .ok false := by
   partial_induct inductive.Nested.has_own_prefix_loop0
   intro loop ih iter run
   obtain ⟨⟨o, iter1⟩, step, run⟩ := bind_eq_ok run
@@ -593,7 +527,7 @@ private theorem has_own_prefix_false {t : term.Terms} {members params : Slice U3
           small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref pfx = .ok pfxSlice →
           pfxSlice.val.length < params.val.length →
           ∃ (k : Nat) (h1 : k < pfxSlice.val.length) (h2 : k < params.val.length),
-            term.Terms.same_nested_key t (pfxSlice.val[k]'h1) (params.val[k]'h2) = .ok false := by
+            term.Terms.same_prefix t (pfxSlice.val[k]'h1) (params.val[k]'h2) = .ok false := by
   unfold inductive.Nested.has_own_prefix at h
   obtain ⟨iter, hiter, h⟩ := bind_eq_ok h
   unfold SharedSlice.Insts.CoreIterTraitsCollectIntoIteratorSharedIter.into_iter at hiter
@@ -1069,9 +1003,9 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
           cases nd with
           | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App a b => cases (hmatch _ hnd).2.1 a b rfl
-          | Lam a b => cases (hmatch _ hnd).2.2.1 a b rfl
-          | Pi a b => cases (hmatch _ hnd).2.2.2.1 a b rfl
-          | Let a b c => cases (hmatch _ hnd).2.2.2.2.1 a b c rfl
+          | Lam a b nm flag => cases (hmatch _ hnd).2.2.1 a b nm flag rfl
+          | Pi a b nm flag => cases (hmatch _ hnd).2.2.2.1 a b nm flag rfl
+          | Let a b c nm flag => cases (hmatch _ hnd).2.2.2.2.1 a b c nm flag rfl
           | Proj a b c => cases (hmatch _ hnd).2.2.2.2.2 a b c rfl
         have hconstName : ∀ nm us, termCell input.t.scope e.val = some (.Const nm us) → nm = n1 := by
           intro nm us hnd
@@ -1173,9 +1107,9 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             rw [vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl <;> simp
           | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
-          | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
-          | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
-          | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
+          | Lam x y nm flag => cases (hmatch _ hnd).2.2.1 x y nm flag rfl
+          | Pi x y nm flag => cases (hmatch _ hnd).2.2.2.1 x y nm flag rfl
+          | Let x y z nm flag => cases (hmatch _ hnd).2.2.2.2.1 x y z nm flag rfl
           | Proj x y z => cases (hmatch _ hnd).2.2.2.2.2 x y z rfl
         exact ih todo2 waiting users seen1 n' input' waiting' users' run counters usersOrd
           (hmemStep hsub hroot) (hclosedExt hsub heCh)
@@ -1183,7 +1117,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             rcases (hinsMem x).mp hx with rfl | hxOld
             · obtain ⟨_, eq⟩ := (hmatch _ hnd).1 nm us rfl; cases eq
             · exact hseenC x nm us toG hxOld hnd)
-      | Lam a b1 =>
+      | Lam a b1 nm flag =>
         peel run as ⟨todo1, hp1⟩
         peel run as ⟨todo2, hp2⟩
         have hsub : ∀ y ∈ ret1.val, y ∈ todo2.val := fun y hy => by
@@ -1191,15 +1125,15 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
         have heCh : ∀ nd, termCell input.t.scope e.val = some nd → ∀ ch ∈ nodeChildren nd, ch ∈ todo2.val := by
           intro nd hnd ch hch
           cases nd with
-          | Lam a' b' =>
-            cases (hmatch _ hnd).2.2.1 a' b' rfl
+          | Lam a' b' nm flag =>
+            cases (hmatch _ hnd).2.2.1 a' b' nm flag rfl
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             rw [vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl <;> simp
           | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
-          | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
-          | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
+          | Pi x y nm flag => cases (hmatch _ hnd).2.2.2.1 x y nm flag rfl
+          | Let x y z nm flag => cases (hmatch _ hnd).2.2.2.2.1 x y z nm flag rfl
           | Proj x y z => cases (hmatch _ hnd).2.2.2.2.2 x y z rfl
         exact ih todo2 waiting users seen1 n' input' waiting' users' run counters usersOrd
           (hmemStep hsub hroot) (hclosedExt hsub heCh)
@@ -1207,7 +1141,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             rcases (hinsMem x).mp hx with rfl | hxOld
             · obtain ⟨_, eq⟩ := (hmatch _ hnd).1 nm us rfl; cases eq
             · exact hseenC x nm us toG hxOld hnd)
-      | Pi a b1 =>
+      | Pi a b1 nm flag =>
         peel run as ⟨todo1, hp1⟩
         peel run as ⟨todo2, hp2⟩
         have hsub : ∀ y ∈ ret1.val, y ∈ todo2.val := fun y hy => by
@@ -1215,15 +1149,15 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
         have heCh : ∀ nd, termCell input.t.scope e.val = some nd → ∀ ch ∈ nodeChildren nd, ch ∈ todo2.val := by
           intro nd hnd ch hch
           cases nd with
-          | Pi a' b' =>
-            cases (hmatch _ hnd).2.2.2.1 a' b' rfl
+          | Pi a' b' nm flag =>
+            cases (hmatch _ hnd).2.2.2.1 a' b' nm flag rfl
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             rw [vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl <;> simp
           | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
-          | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
-          | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
+          | Lam x y nm flag => cases (hmatch _ hnd).2.2.1 x y nm flag rfl
+          | Let x y z nm flag => cases (hmatch _ hnd).2.2.2.2.1 x y z nm flag rfl
           | Proj x y z => cases (hmatch _ hnd).2.2.2.2.2 x y z rfl
         exact ih todo2 waiting users seen1 n' input' waiting' users' run counters usersOrd
           (hmemStep hsub hroot) (hclosedExt hsub heCh)
@@ -1231,7 +1165,7 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             rcases (hinsMem x).mp hx with rfl | hxOld
             · obtain ⟨_, eq⟩ := (hmatch _ hnd).1 nm us rfl; cases eq
             · exact hseenC x nm us toG hxOld hnd)
-      | Let a b1 c1 =>
+      | Let a b1 c1 nm flag =>
         peel run as ⟨todo1, hp1⟩
         peel run as ⟨todo2, hp2⟩
         peel run as ⟨todo3, hp3⟩
@@ -1241,15 +1175,15 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
         have heCh : ∀ nd, termCell input.t.scope e.val = some nd → ∀ ch ∈ nodeChildren nd, ch ∈ todo3.val := by
           intro nd hnd ch hch
           cases nd with
-          | Let a' b' c' =>
-            cases (hmatch _ hnd).2.2.2.2.1 a' b' c' rfl
+          | Let a' b' c' nm flag =>
+            cases (hmatch _ hnd).2.2.2.2.1 a' b' c' nm flag rfl
             simp only [nodeChildren, List.mem_cons, List.not_mem_nil, or_false] at hch
             rw [vec_push hp3, vec_push hp2, vec_push hp1]
             rcases hch with rfl | rfl | rfl <;> simp
           | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
-          | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
-          | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
+          | Lam x y nm flag => cases (hmatch _ hnd).2.2.1 x y nm flag rfl
+          | Pi x y nm flag => cases (hmatch _ hnd).2.2.2.1 x y nm flag rfl
           | Proj x y z => cases (hmatch _ hnd).2.2.2.2.2 x y z rfl
         exact ih todo3 waiting users seen1 n' input' waiting' users' run counters usersOrd
           (hmemStep hsub hroot) (hclosedExt hsub heCh)
@@ -1271,9 +1205,9 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
             rw [vec_push hp1]; simp
           | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
-          | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
-          | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
-          | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
+          | Lam x y nm flag => cases (hmatch _ hnd).2.2.1 x y nm flag rfl
+          | Pi x y nm flag => cases (hmatch _ hnd).2.2.2.1 x y nm flag rfl
+          | Let x y z nm flag => cases (hmatch _ hnd).2.2.2.2.1 x y z nm flag rfl
         exact ih todo1 waiting users seen1 n' input' waiting' users' run counters usersOrd
           (hmemStep hsub hroot) (hclosedExt hsub heCh)
           (fun x nm us toG hx hnd => by
@@ -1287,9 +1221,9 @@ private theorem group_scan_ctor (n : inductive.Nested) (input : parse.Input)
           cases nd with
           | Const _ _ | Bound _ | Free _ | «Sort» _ | Nat _ | Str _ | ByteArray _ => simp [nodeChildren] at hch
           | App x y => cases (hmatch _ hnd).2.1 x y rfl
-          | Lam x y => cases (hmatch _ hnd).2.2.1 x y rfl
-          | Pi x y => cases (hmatch _ hnd).2.2.2.1 x y rfl
-          | Let x y z => cases (hmatch _ hnd).2.2.2.2.1 x y z rfl
+          | Lam x y nm flag => cases (hmatch _ hnd).2.2.1 x y nm flag rfl
+          | Pi x y nm flag => cases (hmatch _ hnd).2.2.2.1 x y nm flag rfl
+          | Let x y z nm flag => cases (hmatch _ hnd).2.2.2.2.1 x y z nm flag rfl
           | Proj x y z => cases (hmatch _ hnd).2.2.2.2.2 x y z rfl
         exact ih ret1 waiting users seen1 n' input' waiting' users' run counters usersOrd
           (hmemStep (fun _ h => h) hroot) (hclosedExt (fun _ h => h) heCh)
@@ -1805,7 +1739,7 @@ theorem nested_group_order_spec {nst : inductive.Nested} {input : parse.Input}
                     small_args.Arguments.Insts.CoreOpsDerefDerefSliceU32.deref pArgs = .ok pArgsSlice →
                     pArgsSlice.val.length < paramSlice.val.length →
                     ∃ (k : Nat) (h1 : k < pArgsSlice.val.length) (h2 : k < paramSlice.val.length),
-                      term.Terms.same_nested_key input.t (pArgsSlice.val[k]'h1) (paramSlice.val[k]'h2) = .ok false)) ∧
+                      term.Terms.same_prefix input.t (pArgsSlice.val[k]'h1) (paramSlice.val[k]'h2) = .ok false)) ∧
       (∀ c ∈ nst.ctors.val, ∀ fromG toG e nm us,
         groupMap c.induct = some fromG →
         ordinary[fromG.val]? = some true →

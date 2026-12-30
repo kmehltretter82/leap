@@ -5,7 +5,9 @@ public import LeapRefinement.Host.Twin.Bodies.L003_6
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_9
+public import LeapRefinement.Host.Twin.Same.L001_7
 public import LeapRefinement.Host.Twin.Same.L002_5
+public import LeapRefinement.Host.Twin.Same.L002_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
@@ -16,11 +18,11 @@ derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Stor
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.matches_hint
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.meta_slow
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.push_binary_inline
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.rewind_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.same_node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.seal_shared
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.try_view_node.closure.Insts.CoreOpsFunctionFnOnceTuplePackedNodeNodeView.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.view_node
-derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.unpack_uncached
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.StorageView.decode_view.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L003_6 Kernel.scope_backend.StorageView.polymorphic_at
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L003_6

@@ -4,30 +4,26 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L007_4
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_10
-public import LeapRefinement.Host.Twin.Same.L000_7
-public import LeapRefinement.Host.Twin.Same.L001_8
-public import LeapRefinement.Host.Twin.Same.L002_0
-public import LeapRefinement.Host.Twin.Same.L003_4
-public import LeapRefinement.Host.Twin.Same.L004_5
+public import LeapRefinement.Host.Twin.Same.L000_5
+public import LeapRefinement.Host.Twin.Same.L005_4
+public import LeapRefinement.Host.Twin.Same.L006_3
 public import LeapRefinement.Host.Twin.Same.L006_4
 public import LeapRefinement.Host.Twin.Same.L006_5
-public import LeapRefinement.Host.Twin.Same.L006_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.Engine.scan_word
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.string_schema.of_list_shape
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.string_schema.string_shape.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.string_schema.string_shape.closure_1.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.nbe.string_schema.string_shape.closure_3.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.Input.mutual_definitions_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.Input.pooled_store
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.artifact.arena.Encoder.record_term
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.artifact.decls.BlockReader.declaration_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.artifact.decls.valid_universes
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.artifact.decls.validate_inductive_links_loop1
 derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.artifact.io.bootstrap.decode_bootstrap_registry_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.reorder_jobs_loop1
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.check_quotient_members_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.declaration_name
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.quotient_member
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.register_installed
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.Input.replay_declaration_name
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.views.TheoremPairs.matches
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.scope_backend.Storage.meta_of
-derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.snapshot.write_bootstrap
+derive_same_for LeapRefinement.Host.Twin.Bodies.L007_4 Kernel.parse.query.check_levels
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L007_4

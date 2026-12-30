@@ -4,13 +4,27 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L043_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
+public import LeapRefinement.Host.Twin.Same.L000_5
+public import LeapRefinement.Host.Twin.Same.L004_1
+public import LeapRefinement.Host.Twin.Same.L005_0
+public import LeapRefinement.Host.Twin.Same.L008_0
+public import LeapRefinement.Host.Twin.Same.L009_1
+public import LeapRefinement.Host.Twin.Same.L012_0
+public import LeapRefinement.Host.Twin.Same.L020_1
+public import LeapRefinement.Host.Twin.Same.L024_0
+public import LeapRefinement.Host.Twin.Same.L028_0
+public import LeapRefinement.Host.Twin.Same.L030_0
+public import LeapRefinement.Host.Twin.Same.L031_0
+public import LeapRefinement.Host.Twin.Same.L034_0
 public import LeapRefinement.Host.Twin.Same.L035_0
+public import LeapRefinement.Host.Twin.Same.L036_0
+public import LeapRefinement.Host.Twin.Same.L038_0
 public import LeapRefinement.Host.Twin.Same.L042_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.inductive.check_block
-derive_same_for LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.parse.Input.check_queued_with_order
+derive_same_for LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.inductive.generate_nested
+derive_same_for LeapRefinement.Host.Twin.Bodies.L043_0 Kernel.parse.Input.settle_batch
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L043_0

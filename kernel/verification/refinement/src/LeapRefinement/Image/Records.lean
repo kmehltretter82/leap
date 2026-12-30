@@ -10,9 +10,8 @@ The record layouts of a flat image's sections, and one decoder per record. Pool 
 word pairs into `WORDS`, or `(lo, hi, length)` triples into `BYTES` at byte offset `lo + hi * 2^32`.
 - A packed node (`PACKED_NODES`) is four `u32` words `[a, b, u, metaWord]`, combining payload and inline metadata:
   `kind = metaWord % 256` (tags 0–11: bound, free, sort, const, app, lam, pi, let, proj, nat literal, string literal, byte array literal),
-  `flags = metaWord / 256 % 256` (polymorphic bit at bit 0 and 7-bit saturated free-variable bound in bits 1–7, with
-  `127` resolved by lookup in `FREE_BOUNDS`), and `rng = metaWord / 65536` (loose-variable bound saturated at
-  `2^16 - 1`). Unary kinds (`0, 1, 2, 9, 10, 11`) require `b = 0`; `let` and `proj` index a `[u32; 2]` pair in `EXTRA`;
+  `flags = metaWord / 256 % 256` (polymorphic bit at bit 0, binder information in bits 1–2 and the saturated free-variable bound in bits 3–7, with `31` resolved by lookup in `FREE_BOUNDS`), and `rng = metaWord / 65536` (loose-variable bound saturated at
+  `2^16 - 1`). Unary kinds (`0, 1, 2, 9, 10, 11`) require `b = 0`. Lambdas and products store the body in `a` and the domain and name in `EXTRA[b]`. A let stores its type in `a`, value and body in `EXTRA[b]`, name and zero padding in `EXTRA[b+1]`, and the nondependent bit in bit 1. A projection uses `EXTRA[b]`.
   `const` encodes empty (`b = 0`), single inline (`b` with bit 31 set), or length-prefixed pooled levels in
   `LEVEL_ARGS` at `b - 1`; `nat`, `str` and `byteArray` index `NATS`, `STRS` and `BYTE_ARRAYS` (`[lo, hi, len]` triples into `BYTES`, UTF-8 for
   `STRS`). The metadata regime `(u, rng)` is `WideBound` (`rng = 2^16 - 1`, `u` indexing `WIDE_MASKS` with bit 31 set
@@ -82,9 +81,9 @@ def idx (xs : List Nat) (i : Nat) : Option Nat := xs[i]?
 def wideBit : Nat := 2 ^ 31
 def uAll : Nat := 2 ^ 32 - 1
 def u16Max : Nat := 2 ^ 16 - 1
-def freeSat : Nat := 127
+def freeSat : Nat := 31
 
-/-- A validated v12 packed node record `[a, b, u, metaWord]` of `PACKED_NODES`. -/
+/-- A validated v14 packed node record `[a, b, u, metaWord]` of `PACKED_NODES`. -/
 structure PackedRecord where
   a : Nat
   b : Nat
@@ -130,6 +129,11 @@ def decodePacked (b : ByteArray) (d : Directory) (i : Nat) : Option PackedRecord
   match kind with
   | 0 | 1 | 2 | 9 | 10 | 11 => if b' ≠ 0 then none
   | _ => pure ()
+  let info := flags / 2 % 4
+  match kind with
+  | 5 | 6 => pure ()
+  | 7 => if info > 1 ∨ b' = 2 ^ 32 - 1 then none
+  | _ => if info ≠ 0 then none
   if rng = u16Max then
     let w ← u64At b d WIDE_MASKS (u % wideBit)
     if w < u16Max then none
@@ -142,7 +146,13 @@ def decodePacked (b : ByteArray) (d : Directory) (i : Nat) : Option PackedRecord
     if mask < 2 ^ 31 ∨ mask = 2 ^ 64 - 1 then none
     if rng > 64 then none
   match kind with
-  | 7 | 8 =>
+  | 5 | 6 =>
+    let pair ← record b d EXTRA 2 b'
+    if (← idx pair 1) ≥ d.countOf NAMES then none
+  | 7 =>
+    let pair ← record b d EXTRA 2 (b' + 1)
+    if (← idx pair 0) ≥ d.countOf NAMES ∨ (← idx pair 1) ≠ 0 then none
+  | 8 =>
     if b' ≥ d.countOf EXTRA then none
   | 3 =>
     if b' = 0 ∨ b' / wideBit % 2 = 1 then
@@ -161,7 +171,7 @@ def decodePacked (b : ByteArray) (d : Directory) (i : Nat) : Option PackedRecord
   | _ => pure ()
   pure ⟨a, b', u, kind, flags, rng⟩
 
-/-- `decode_node`: v12 packed node at `PACKED_NODES[i]` projected to `NodeView Nat`. -/
+/-- `decode_node`: v14 packed node at `PACKED_NODES[i]` projected to `NodeView Nat`. -/
 def decodeNode (b : ByteArray) (d : Directory) (i : Nat) : Option (NodeView Nat) := do
   let p ← decodePacked b d i
   match p.kind with
@@ -177,11 +187,16 @@ def decodeNode (b : ByteArray) (d : Directory) (i : Nat) : Option (NodeView Nat)
         u32Slice b d LEVEL_ARGS (off + 1) len
     pure (.const p.a ls)
   | 4 => pure (.app p.a p.b)
-  | 5 => pure (.lam p.a p.b)
-  | 6 => pure (.pi p.a p.b)
+  | 5 => do
+    let e ← record b d EXTRA 2 p.b
+    pure (.lam (← idx e 0) p.a (← idx e 1) (p.flags / 2 % 4))
+  | 6 => do
+    let e ← record b d EXTRA 2 p.b
+    pure (.pi (← idx e 0) p.a (← idx e 1) (p.flags / 2 % 4))
   | 7 => do
     let e ← record b d EXTRA 2 p.b
-    pure (.letE p.a (← idx e 0) (← idx e 1))
+    let n ← record b d EXTRA 2 (p.b + 1)
+    pure (.letE p.a (← idx e 0) (← idx e 1) (← idx n 0) (decide (p.flags / 2 % 4 ≠ 0)))
   | 8 => do
     let e ← record b d EXTRA 2 p.b
     pure (.proj (← idx e 0) (← idx e 1) p.a)
@@ -199,11 +214,11 @@ structure WireMeta where
   poly : Bool
   deriving DecidableEq, Repr
 
-/-- `decode_meta`: v12 metadata decoded from `PACKED_NODES[i]`, resolving `WIDE_MASKS` and
+/-- `decode_meta`: v14 metadata decoded from `PACKED_NODES[i]`, resolving `WIDE_MASKS` and
 `FREE_BOUNDS` (`scope_backend.rs::meta_from_packed`, `meta_slow`). -/
 def decodeMeta (b : ByteArray) (d : Directory) (i : Nat) : Option WireMeta := do
   let p ← decodePacked b d i
-  let freeInline := p.flags / 2
+  let freeInline := p.flags / 8
   let free ← if freeInline < freeSat then pure freeInline
     else do
       let fb ← freeBoundPairs b d

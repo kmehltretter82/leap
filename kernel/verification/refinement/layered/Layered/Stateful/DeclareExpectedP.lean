@@ -93,7 +93,7 @@ theorem parse.Input.level_src {self : parse.Input} {u : level_ast.Univ} {own : O
     exact (body_lift_ok run).1
 
 /-- The public `node` entry on a legal run is its source equation, for both unpacked and packed
-inputs. `Const` and `Proj` cast the name index, read the name count and replay its assertion before
+inputs. Constants, projections and binders cast the name index, read the name count and replay its assertion before
 interning the node through `term.Terms.node_src`; every other node interns directly. -/
 theorem parse.Input.node_src {self : parse.Input} {node : expr_ast.Node} {own : Option InputId}
     {q rest : Cursor pureSignature} {r : U32 × parse.Input}
@@ -105,7 +105,7 @@ theorem parse.Input.node_src {self : parse.Input} {node : expr_ast.Node} {own : 
     parse.Input.node self node = Result.ok r := by
   rw [Twin.Body.Kernel.parse.Input.node.eq_body] at run
   cases node
-  case Const nm ls =>
+  case Const | Proj | Lam | Pi | Let =>
     simp only at run
     obtain ⟨s, mid, sRun, run⟩ := body_bind_ok run
     obtain ⟨hs, hmid⟩ := body_lift_ok sRun
@@ -118,37 +118,7 @@ theorem parse.Input.node_src {self : parse.Input} {node : expr_ast.Node} {own : 
     obtain ⟨⟨index, t'⟩, mid2, nodeRun, run⟩ := body_bind_ok run
     have source := term.Terms.node_src hts hlv legal nodeRun
     unfold parse.Input.node
-    simp only [bind_ok]
-    change (do
-          let i ← lift (UScalar.cast .Usize nm)
-          let i1 ← self.name_count
-          massert (i < i1)
-          let (i2, t) ← self.t.node (expr_ast.Node.Const nm ls)
-          Result.ok (i2, { self with t }) : Result (U32 × parse.Input)) = _
-    rw [castRun, countRun]
-    simp only [bind_ok]
-    rw [assertRun, bind_ok, source, bind_ok]
-    exact (body_lift_ok run).1
-  case Proj nm ix ex =>
-    simp only at run
-    obtain ⟨s, mid, sRun, run⟩ := body_bind_ok run
-    obtain ⟨hs, hmid⟩ := body_lift_ok sRun
-    cases Result.ok_injective hs
-    cases hmid
-    simp only at run
-    obtain ⟨i0, castRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨cnt, countRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨_, assertRun, run⟩ := body_bind_lift_ok run
-    obtain ⟨⟨index, t'⟩, mid2, nodeRun, run⟩ := body_bind_ok run
-    have source := term.Terms.node_src hts hlv legal nodeRun
-    unfold parse.Input.node
-    simp only [bind_ok]
-    change (do
-          let i ← lift (UScalar.cast .Usize nm)
-          let i1 ← self.name_count
-          massert (i < i1)
-          let (i2, t) ← self.t.node (expr_ast.Node.Proj nm ix ex)
-          Result.ok (i2, { self with t }) : Result (U32 × parse.Input)) = _
+    simp only [bind_ok, Aeneas.Std.uncurry_apply_pair]
     rw [castRun, countRun]
     simp only [bind_ok]
     rw [assertRun, bind_ok, source, bind_ok]

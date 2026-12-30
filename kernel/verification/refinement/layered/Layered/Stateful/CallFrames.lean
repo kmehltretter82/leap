@@ -654,23 +654,18 @@ theorem input_node_frame {s s' : parse.Input} {nd : expr_ast.Node} {e : U32}
   unfold parse.Input.node at h
   obtain ⟨sm, hsm, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
   split at hsm
-  · cases Result.ok_injective hsm
-    simp only at h
-    iterate 3 obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨⟨i2, t⟩, ht, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact ⟨t, ht, rfl, terms_node_backing ht⟩
-  · cases Result.ok_injective hsm
-    simp only at h
-    iterate 3 obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨⟨i2, t⟩, ht, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact ⟨t, ht, rfl, terms_node_backing ht⟩
-  · obtain ⟨⟨i, t⟩, ht, hsm⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hsm
-    cases Result.ok_injective hsm
-    simp only at h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact ⟨t, ht, rfl, terms_node_backing ht⟩
+  all_goals first
+    | (obtain ⟨⟨i, t⟩, ht, hsm⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hsm
+       cases Result.ok_injective hsm
+       simp only at h
+       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+       exact ⟨t, ht, rfl, terms_node_backing ht⟩)
+    | (cases Result.ok_injective hsm
+       simp only at h
+       iterate 3 obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+       obtain ⟨⟨i2, t⟩, ht, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
+       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
+       exact ⟨t, ht, rfl, terms_node_backing ht⟩)
 
 private theorem arena_default_rep {α : Type} {a : verified_arena.Arena α}
     (h : verified_arena.Arena.Insts.CoreDefaultDefault.default α = Result.ok a) :

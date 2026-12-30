@@ -32,7 +32,7 @@ def rawConsts : RawTerm → List U32
   | .app f a => rawConsts f ++ rawConsts a
   | .lam t b => rawConsts t ++ rawConsts b
   | .pi t b => rawConsts t ++ rawConsts b
-  | .letE t v b => rawConsts t ++ rawConsts v ++ rawConsts b
+  | .letE t v b _ => rawConsts t ++ rawConsts v ++ rawConsts b
   | .proj n _ s => n :: rawConsts s
   | _ => []
 
@@ -43,7 +43,7 @@ def rawLit : RawTerm → Bool
   | .app f a => rawLit f || rawLit a
   | .lam t b => rawLit t || rawLit b
   | .pi t b => rawLit t || rawLit b
-  | .letE t v b => rawLit t || rawLit v || rawLit b
+  | .letE t v b _ => rawLit t || rawLit v || rawLit b
   | .proj _ _ s => rawLit s
   | _ => false
 

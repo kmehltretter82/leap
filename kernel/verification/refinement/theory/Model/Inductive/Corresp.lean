@@ -1411,7 +1411,7 @@ private def Term.ProjFree : Term → Prop
   | .proj _ _ _ => False
   | .app f a => f.ProjFree ∧ a.ProjFree
   | .lam d b | .pi d b => d.ProjFree ∧ b.ProjFree
-  | .letE t v b => t.ProjFree ∧ v.ProjFree ∧ b.ProjFree
+  | .letE t v b _ => t.ProjFree ∧ v.ProjFree ∧ b.ProjFree
   | _ => True
 
 /-- On a `.proj`-free tree, `Reads` does not depend on the local telescope `Ξ` at all. -/
@@ -1811,7 +1811,7 @@ private noncomputable def BlockEv.withCanonFormers {P : Pred} {b : BlockDecl} {s
 private theorem exposeStepT_not_simple {rows₀ : List Row} {x y : OpenTerm}
     (hx : x.Simple) (hstep : ExposeStepT rows₀ x y) : False := by
   have hsp : x.spine = (x, []) := by cases x <;> first | rfl | cases hx
-  rcases hstep with ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, _, _, _, h, _⟩ <;>
+  rcases hstep with ⟨_, _, _, _, h, _⟩ | ⟨_, _, _, _, _, h, _⟩ | ⟨_, _, _, _, _, _, _, h, _⟩ <;>
     (rw [hsp] at h; cases x <;> cases hx <;> cases h)
 
 private theorem openTerm_simple_isWhnfShape {Hd : Type} {x : OpenTermH Hd}
@@ -1847,7 +1847,7 @@ private theorem openTerm_simple_toGen_close_projFree (priv : Nat → Name) :
   | .bound _, _ | .free _, _ | .sort _, _ => trivial
   | .pi _ _, ⟨hd, hb⟩ =>
     ⟨openTerm_simple_toGen_close_projFree priv hd, openTerm_simple_toGen_close_projFree priv hb⟩
-  | .const _ _, h | .app _ _, h | .lam _ _, h | .letE _ _ _, h
+  | .const _ _, h | .app _ _, h | .lam _ _, h | .letE _ _ _ _, h
   | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h => False.elim h
 
 private abbrev abstractAt {Hd : Type} (x d : Nat) (e : OpenTermH Hd) : OpenTermH Hd :=
@@ -1864,7 +1864,7 @@ private theorem abstractAt_closedAt {Hd : Type} (x : Nat) (d : Nat) {e : OpenTer
   | app _ _ ihf iha => exact ⟨ihf d hcl.1, iha d hcl.2⟩
   | lam _ _ iht ihb => exact ⟨iht d hcl.1, ihb (d + 1) hcl.2⟩
   | pi _ _ iht ihb => exact ⟨iht d hcl.1, ihb (d + 1) hcl.2⟩
-  | letE _ _ _ iht ihv ihb => exact ⟨iht d hcl.1, ihv d hcl.2.1, ihb (d + 1) hcl.2.2⟩
+  | letE _ _ _ _ iht ihv ihb => exact ⟨iht d hcl.1, ihv d hcl.2.1, ihb (d + 1) hcl.2.2⟩
   | proj _ _ _ ihs => exact ihs d hcl
 
 private theorem abstractAt_eq_bound_eq {Hd : Type} {x d : Nat} {e : OpenTermH Hd}

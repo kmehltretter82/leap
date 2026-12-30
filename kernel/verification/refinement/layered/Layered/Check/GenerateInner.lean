@@ -126,8 +126,8 @@ theorem param_domains_tele_loop_ok (np : Usize) (params : Slice U32) (c0 : induc
     rw [hnil] at this
     simp at this
   cases nv with
-  | Pi a b =>
-    change n = .Pi a b at node
+  | Pi a b nm info =>
+    change n = .Pi a b nm info at node
     subst n
     obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
     obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -330,7 +330,7 @@ private theorem has_recursive_ctor_binders_decoded (t : term.Terms) :
   simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at h
   obtain ⟨nv, hview, h⟩ := bind_eq_ok h
   cases nv with
-  | Pi a b =>
+  | Pi a b nm info =>
     obtain ⟨todo1, hpush, h⟩ := bind_eq_ok h
     have vals := Layered.Nbe.vec_push hpush
     obtain ⟨hkeep, hdoms, hdecoded⟩ := ih todo1 b out h hw

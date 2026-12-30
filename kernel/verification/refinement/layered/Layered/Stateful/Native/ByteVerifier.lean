@@ -97,7 +97,7 @@ theorem verifier_byte_equations {n : U32} {f : Expr L.ζ 0 0} {size : Bool}
       st world slots foot kept head next (by simp) legal run
   | false =>
     obtain ⟨m, h, read, mf, mk, mh, proof⟩ := dep rfl
-    refine ⟨h, ?_, verified_eq (verified_of_closed L.hE proof)⟩
+    refine ⟨h, ?_, verified_eq L.hE (verified_of_closed L.hE proof)⟩
     apply verifier_byte_schemas_soundP (size := false) (modOp := h)
       st world slots foot kept head next _ legal run
     intro _ j atJ

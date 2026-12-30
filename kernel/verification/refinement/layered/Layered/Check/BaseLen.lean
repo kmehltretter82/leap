@@ -99,33 +99,12 @@ private theorem intern_bound_loop0_base_len (s : scope_backend.Storage) (i : U32
   wind_using h [push_node_slow_base_len, bound_candidates_base_len']
   all_goals first | exact ih _ _ h | base_len_close h
 
-private theorem intern_binary_loop0_base_len (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
-    (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool) :
-    ∀ next out, scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out → (stepStore out).base_len = s.base_len := by
-  intro next out h
-  exact (intern_binary_loop0_growth' h).baseLen
-
-private theorem intern_binary_loop0_base_len' {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool} {next}
-    {out}
-    (h : scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out) : (stepStore out).base_len = s.base_len :=
-  intern_binary_loop0_base_len s kind binder tw a b len hash tag ib next out h
-
 private theorem intern_bound_base_len {s : scope_backend.Storage} {i : U32}
     {r : Option U32 × scope_backend.Storage}
     (h : scope_backend.Storage.intern_bound s i = Result.ok r) : r.2.base_len = s.base_len := by
   unfold scope_backend.Storage.intern_bound at h
   wind_using h []
   exact intern_bound_loop0_base_len _ _ _ _ _ _ h
-
-private theorem intern_binary_base_len {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {r : Option U32 × scope_backend.Storage}
-    (h : scope_backend.Storage.intern_binary s kind binder tw a b = Result.ok r) : r.2.base_len = s.base_len := by
-  unfold scope_backend.Storage.intern_binary at h
-  wind_using h [intern_binary_loop0_base_len']
-  all_goals base_len_close h
 
 private theorem storage_intern_base_len {s s' : scope_backend.Storage} {sh : scope_store.Shape}
     {o : Option U32}
@@ -135,7 +114,7 @@ private theorem storage_intern_base_len {s s' : scope_backend.Storage} {sh : sco
   wind_using h []
   all_goals first
     | exact intern_bound_base_len h
-    | exact intern_binary_base_len h
+    | exact (intern_app_growth h).baseLen
     | exact storage_node_base_len h
     | base_len_close h
 

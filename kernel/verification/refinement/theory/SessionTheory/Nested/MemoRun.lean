@@ -17,12 +17,12 @@ variable {Hd Pl : Type} {cat : Catalogue Hd Pl} {primary : List Hd} {privAt : Na
 /-- The extension needs to preserve just the misses on the original path.
 A hit can use its completed selection regardless of the pending queue. -/
 theorem Body.replay {cb e out} {υ : State Hd Pl}
-    (h : Body cat primary privAt np lsB cb e σ out τ)
+    (h : Body Tree.Occurs cat primary privAt np lsB cb e σ out τ)
     (self : ∀ hd ci, cat hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
     (later : τ.1 <+: υ.1)
     (stable : ∀ t r, Tested cat primary privAt np lsB t r cb e σ →
       r <+: τ.1 → Miss cat primary privAt υ.1 t) :
-    Body cat primary privAt np lsB cb e υ out υ := by
+    Body Tree.Occurs cat primary privAt np lsB cb e υ out υ := by
   induction h with
   | hit hh ha sel =>
     have ext := (Body.hit (np := np) (lsB := lsB) hh ha sel).extendsState.initial
@@ -51,11 +51,11 @@ theorem Body.replay {cb e out} {υ : State Hd Pl}
   | leaf hl => exact .leaf hl
 
 theorem Body.replay_of_disjoint {cb e out} {υ : State Hd Pl}
-    (h : Body cat primary privAt np lsB cb e σ out τ)
+    (h : Body Tree.Occurs cat primary privAt np lsB cb e σ out τ)
     (self : ∀ hd ci, cat hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
     (later : τ.1 <+: υ.1)
     (old : ∀ x, e.Occurs (· = x) → ∀ i, σ.1.length ≤ i → i < υ.1.length → privAt i ≠ x) :
-    Body cat primary privAt np lsB cb e υ out υ := by
+    Body Tree.Occurs cat primary privAt np lsB cb e υ out υ := by
   apply h.replay self later
   intro t r ht hi
   obtain ⟨lo, miss, seen⟩ := ht.scope
@@ -65,11 +65,11 @@ theorem Body.replay_of_disjoint {cb e out} {υ : State Hd Pl}
 /-- On a valid later registry, the state-preserving replay is the only result.
 Disjointness of the input from new private heads suffices to keep every miss. -/
 theorem Body.reuse {cb e out} {υ : State Hd Pl}
-    (h : Body cat primary privAt np lsB cb e σ out τ)
+    (h : Body Tree.Occurs cat primary privAt np lsB cb e σ out τ)
     (coh : Coherent cat) (valid : Valid cat υ.1) (later : τ.1 <+: υ.1)
     (old : ∀ x, e.Occurs (· = x) → ∀ i, σ.1.length ≤ i → i < υ.1.length → privAt i ≠ x) :
-    Body cat primary privAt np lsB cb e υ out υ ∧
-    ∀ out' υ', Body cat primary privAt np lsB cb e υ out' υ' → out = out' ∧ υ = υ' := by
+    Body Tree.Occurs cat primary privAt np lsB cb e υ out υ ∧
+    ∀ out' υ', Body Tree.Occurs cat primary privAt np lsB cb e υ out' υ' → out = out' ∧ υ = υ' := by
   have hr := h.replay_of_disjoint (υ := υ) coh.1 later old
   exact ⟨hr, fun _ _ h' => hr.agree h' coh valid (fun _ _ => rfl)⟩
 

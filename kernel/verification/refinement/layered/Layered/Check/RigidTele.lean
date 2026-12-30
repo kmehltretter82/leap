@@ -156,8 +156,8 @@ theorem rigidPi_keep {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g :
     (hkm : GenKnownMatch W₀ g) (hu : Δ₀.unsafe_ = false) (L : LogicalWorld)
     (hL : WorldAgreesC W₀ g (fun c => S c = false) L) (hLps : L.ps = Δ₀.params) (hLu : L.unsafe_ = false)
     (hCtx : ∀ c, CCtxNames W₀.node Δ₀ c → S c = false)
-    {σ : CEnv} {e dom body : U32} {τ : CVal}
-    (hInf : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body))
+    {σ : CEnv} {e dom body nm : U32} {info : U8} {τ : CVal}
+    (hInf : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body nm info))
     (hdomC : CleanTerm W₀ S F dom) (hσC : CleanEnvFor W₀ S F dom σ)
     {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
     (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
@@ -188,7 +188,7 @@ theorem rigidPi_keep {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g :
   obtain ⟨cdt, hDomInf₀⟩ := derives_strengthen_stage1 hSub hKnown hDomInf hLocSub ⟨hσ'C, hdomC⟩
   obtain ⟨_, hDtWh₀⟩ := derives_strengthen_stage1 hSub hKnown hDtWh hLocSub cdt
   obtain ⟨cd, hEvD₀⟩ := derives_strengthen_stage1 hSub hKnown hEvD hLocSub ⟨hσ'C, hdomC⟩
-  have hnd₀ : W₀.node e = some (.Pi dom body) := by rw [hSub.node_eq]; exact hnd
+  have hnd₀ : W₀.node e = some (.Pi dom body nm info) := by rw [hSub.node_eq]; exact hnd
   have hσ'Rep : CEnvRepOn W₀ L Γ ρ (maskEnv W₀ S F σ') L.ps L.hnodup len Level.param sub
       (fun i => ¬ Avoids W₀ e i) :=
     cEnvRepOn_of_agree_restricts (maskEnv_agree hSub.node_eq hag) (maskEnv_restricts hres) hσRep
@@ -255,8 +255,8 @@ theorem maskEnv_push (W₀ : World) (S : U32 → Bool) (F : Nat → Prop) (σ : 
 placeholder let without reading its domain. -/
 theorem rigidPi_skip {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {Δ : Ctx}
     (hSub : WorldSubClosed W₀ W S) (L : LogicalWorld)
-    {σ : CEnv} {e dom body : U32} {τ : CVal}
-    (hInf : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body))
+    {σ : CEnv} {e dom body nm : U32} {info : U8} {τ : CVal}
+    (hInf : Derives W Δ (.infer .full σ e τ)) (hnd : W.node e = some (.Pi dom body nm info))
     (hav0 : Avoids W body 0)
     {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (ρ : VarMap L.ζ L.ps.length n)
     (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len))
@@ -277,7 +277,7 @@ theorem rigidPi_skip {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {Δ 
       (σ'.push (.rigidVar k d)).Below (k + 1) := by
   obtain ⟨σ', _, u₁, d, k, bt, u₂, hag, hres, _, _, _, hσ'B, hdB, hBodyInf, hBtWh, hτ⟩ :=
     derives_inferFull_pi_inv hInf hnd
-  have hnd₀ : W₀.node e = some (.Pi dom body) := by rw [hSub.node_eq]; exact hnd
+  have hnd₀ : W₀.node e = some (.Pi dom body nm info) := by rw [hSub.node_eq]; exact hnd
   have hav0₀ : Avoids W₀ body 0 := (avoids_world_eq hSub.node_eq).mpr hav0
   have hσ'Rep : CEnvRepOn W₀ L Γ ρ (maskEnv W₀ S F σ') L.ps L.hnodup len Level.param sub
       (fun i => ¬ Avoids W₀ e i) :=
@@ -299,11 +299,11 @@ inductive NodeSpine (node : U32 → Option expr_ast.Node) (h : U32) : U32 → Li
       NodeSpine node h e (args ++ [a])
 
 theorem NodeSpine.not_lam {node : U32 → Option expr_ast.Node} {e h : U32} {args : List U32}
-    (hs : NodeSpine node h e args) (hh : ∀ d b, node h ≠ some (.Lam d b)) :
-    ∀ d b, node e ≠ some (.Lam d b) := by
+    (hs : NodeSpine node h e args) (hh : ∀ d b nm info, node h ≠ some (.Lam d b nm info)) :
+    ∀ d b nm info, node e ≠ some (.Lam d b nm info) := by
   cases hs with
   | head _ => exact hh
-  | app hnd _ => intro d b hl; rw [hnd] at hl; cases hl
+  | app hnd _ => intro d b nm info hl; rw [hnd] at hl; cases hl
 
 private theorem forall₂_snoc_rigid' {α β : Type} {R : α → β → Prop} {l₁ : List α} {l₂ : List β} {a : α} {b : β}
     (h : List.Forall₂ R l₁ l₂) (hab : R a b) : List.Forall₂ R (l₁ ++ [a]) (l₂ ++ [b]) := by
@@ -373,7 +373,7 @@ theorem rigidSpine_read {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {
     (sub : Subst L.ζ L.ps.length len n)
     (hΓ : L.E[Γ] ⊢ ok) (hctx : CtxEquiv L.E Ξ.toCtx Γ) (hsubEq : SubstEquiv L.E Γ sub Ξ.letSubst)
     (hρ : RigidDomBelow ρ.rigid kd) (hloc : LocalsOK W₀ L Γ ρ Δ₀.locals) (hfm : FreeMapAgrees ρ.loc φ sub)
-    {h : U32} (hhL : ∀ d b, W.node h ≠ some (.Lam d b)) (Ph : Expr L.ζ L.ps.length n → Prop)
+    {h : U32} (hhL : ∀ d b nm info, W.node h ≠ some (.Lam d b nm info)) (Ph : Expr L.ζ L.ps.length n → Prop)
     (hHead : ∀ σ' τ₀, Derives W Δ (.infer .full σ' h τ₀) → σ'.Below kd → σ'.noSubst = true →
       CleanVal W₀ S F τ₀ ∧ (maskVal W₀ S F τ₀).Below kd ∧ ∃ H, RepC W₀ L Γ ρ (maskVal W₀ S F τ₀) H ∧
         (∃ u, L.E[Γ] ⊢ H : .sort u) ∧ Ph H) :
@@ -806,13 +806,13 @@ theorem rigidPis_walk {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g 
       Leap.EndStatement.LocalContext L.ζ L.ps.length len n → (U32 → Option (Var len)) → Subst L.ζ L.ps.length len n → Prop)
     (hClean : ∀ (j : Nat) (e a b : U32) (τ : CVal) {n len : Nat} (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
       (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
-      nodes e.val = some (.Pi a b) → Q j e τ n len Γ Ξ φ sub → CtxEquiv L.E Ξ.toCtx Γ →
+      ∀ {nm info}, nodes e.val = some (.Pi a b nm info) → Q j e τ n len Γ Ξ φ sub → CtxEquiv L.E Ξ.toCtx Γ →
       SubstEquiv L.E Γ sub Ξ.letSubst → CleanTerm W₀ S F a)
     (hKeep : ∀ (j : Nat) (e a b : U32) (τ bt : CVal) (u₁ u₂ : Lvl) {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n) (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n)
       (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n)
       (d' : Expr L.ζ L.ps.length len) (D' : Expr L.ζ L.ps.length n) (lv : Level L.ps.length),
-      nodes e.val = some (.Pi a b) → Q j e τ n len Γ Ξ φ sub → CtxEquiv L.E Ξ.toCtx Γ →
+      ∀ {nm info}, nodes e.val = some (.Pi a b nm info) → Q j e τ n len Γ Ξ φ sub → CtxEquiv L.E Ξ.toCtx Γ →
       SubstEquiv L.E Γ sub Ξ.letSubst → τ = .sort (u₁.imax u₂) →
       Derives W Δ (.whnf bt (.sort u₂)) → (L.E[Γ] ⊢ ok) →
       ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ a d' → LvlDenotes L.ps u₁ lv →
@@ -850,12 +850,12 @@ theorem rigidPis_walk {W₀ W : World} {S : U32 → Bool} {F : Nat → Prop} {g 
     obtain ⟨ra, rb', rfl, hpeel'⟩ : ∃ ra rb', r = .pi ra rb' ∧ rawPiPeel rb' k = some rb := by
       cases r <;> simp [rawPiPeel] at hpeel
       exact ⟨_, _, rfl, hpeel⟩
-    obtain ⟨a, b, hc, _, hrb⟩ : ∃ a b, nodes e.val = some (.Pi a b) ∧ RawTermDenotes nodes a ra ∧
+    obtain ⟨a, b, nm, info, hc, _, hrb⟩ : ∃ a b nm info, nodes e.val = some (.Pi a b nm info) ∧ RawTermDenotes nodes a ra ∧
         RawTermDenotes nodes b rb' := by
       cases hr with
-      | pi hc ha hb => exact ⟨_, _, hc, ha, hb⟩
-    have hndW : W.node e = some (.Pi a b) := by rw [hnd]; exact hc
-    have hndW₀ : W₀.node e = some (.Pi a b) := by rw [hSub.node_eq]; exact hndW
+      | pi hc ha hb => exact ⟨_, _, _, _, hc, ha, hb⟩
+    have hndW : W.node e = some (.Pi a b nm info) := by rw [hnd]; exact hc
+    have hndW₀ : W₀.node e = some (.Pi a b nm info) := by rw [hSub.node_eq]; exact hndW
     have hac := hClean j e a b τ Γ Ξ φ sub hc hQ hctx hsubEq
     obtain ⟨σ', kk, d, bt, u₁, u₂, d', D', lv, ρ', _, hres, cd, hBodyInf, hBtWh, hτ, hdDen, _, hlv, hdTy, hDEq,
         hdAlt, hΓD', hctx', hsubEq', hloc', hfm', hpush, hBnext⟩ :=

@@ -151,37 +151,37 @@ private theorem scope_backend.Storage.node_app_src {a b : U32}
     s.node (.App a b) leaf true = Result.ok out := by
   nodeArm
 
-private theorem scope_backend.Storage.node_lam_src {a b : U32}
+private theorem scope_backend.Storage.node_lam_src {a b nm : U32} {info : U8}
     {s : scope_backend.Storage} {leaf : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b nm info) leaf true).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Lam a b nm info) leaf true).entry q =
         Result.ok (out, rest)) :
-    s.node (.Lam a b) leaf true = Result.ok out := by
+    s.node (.Lam a b nm info) leaf true = Result.ok out := by
   nodeArm
 
-private theorem scope_backend.Storage.node_pi_src {a b : U32}
+private theorem scope_backend.Storage.node_pi_src {a b nm : U32} {info : U8}
     {s : scope_backend.Storage} {leaf : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b nm info) leaf true).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Pi a b nm info) leaf true).entry q =
         Result.ok (out, rest)) :
-    s.node (.Pi a b) leaf true = Result.ok out := by
+    s.node (.Pi a b nm info) leaf true = Result.ok out := by
   nodeArm
 
-private theorem scope_backend.Storage.node_let_src {a b c : U32}
+private theorem scope_backend.Storage.node_let_src {a b c nm : U32} {nondep : Bool}
     {s : scope_backend.Storage} {leaf : Bool}
     {o : Option InputId} {q rest : Cursor pureSignature} {out : Option U32 × scope_backend.Storage}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c) leaf true).eval
-      (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c) leaf true).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c nm nondep) leaf true).eval
+      (Twin.Body.Kernel.scope_backend.Storage.node s (.Let a b c nm nondep) leaf true).entry q =
         Result.ok (out, rest)) :
-    s.node (.Let a b c) leaf true = Result.ok out := by
+    s.node (.Let a b c nm nondep) leaf true = Result.ok out := by
   nodeArm
 
 private theorem scope_backend.Storage.node_proj_src {a b c : U32}
@@ -482,31 +482,18 @@ private theorem scope_backend.Storage.intern_bound_src {s : scope_backend.Storag
   rw [copied, bind_ok]
   exact intern_bound_loop_src wf legal run
 
-private theorem binary_inline_hint_frame {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {a b : U32} {out : Option (Option U32) × scope_backend.Storage}
-    (call : s.push_binary_inline kind binder a b = Result.ok out) :
-    out.2.hints = s.hints ∧ (out.1 = none → out.2 = s) := by
-  obtain ⟨value, out⟩ := out
-  refine ⟨(Layered.Terms.push_binary_inline_hints call).1, fun none => ?_⟩
-  subst none
-  exact Layered.Terms.push_binary_inline_none call
+private abbrev AppScanArgs :=
+  scope_backend.Storage × U32 × U32 × Usize × U64 × U32 × Bool × Option U32
 
-private abbrev BinaryScanArgs :=
-  scope_backend.Storage × scope_backend.PackedKind × Bool × U64 × U32 × U32 × Usize × U64 × U32 × Bool × Option U32
+private abbrev AppScanOut := Sum (Option U32 × scope_backend.Storage) (U32 × scope_backend.Storage)
 
-private abbrev BinaryScanOut := Sum (Option U32 × scope_backend.Storage) (U32 × scope_backend.Storage)
+private abbrev AppPush := Sum (scope_backend.Storage × U32) (Option U32 × scope_backend.Storage)
 
-private abbrev BinaryPush := Sum (scope_backend.Storage × U32) (Option U32 × scope_backend.Storage)
-
-private noncomputable def binaryPush (kind : scope_backend.PackedKind) (a b : U32)
-    (inlineResult : Option (Option U32)) (store : scope_backend.Storage) : Result BinaryPush := do
+private noncomputable def appPush (a b : U32)
+    (inlineResult : Option (Option U32)) (store : scope_backend.Storage) : Result AppPush := do
   match inlineResult with
   | none =>
-    let node : expr_ast.Node ← match kind with
-      | .App => Result.ok (.App a b)
-      | .Lam => Result.ok (.Lam a b)
-      | _ => Result.ok (.Pi a b)
-    let (found, store') ← store.push_node_slow node false
+    let (found, store') ← store.push_node_slow (.App a b) false
     match found with
     | some index => Result.ok (.inl (store', index))
     | none => Result.ok (.inr (none, store'))
@@ -515,28 +502,28 @@ private noncomputable def binaryPush (kind : scope_backend.PackedKind) (a b : U3
     | some index => Result.ok (.inl (store, index))
     | none => Result.ok (.inr (none, store))
 
-private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {word hash : U64} {a b tag : U32} {len : Usize} {inc : Bool} {next : Option U32}
-    {out : BinaryScanOut} {o : Option InputId} {q rest : Cursor pureSignature}
+private theorem intern_app_loop_src {s : scope_backend.Storage}
+    {hash : U64} {a b tag : U32} {len : Usize} {inc : Bool} {next : Option U32}
+    {out : AppScanOut} {o : Option InputId} {q rest : Cursor pureSignature}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.intern_binary_loop0 s kind binder word a b len hash tag inc next).eval
-      (Twin.Body.Kernel.scope_backend.Storage.intern_binary_loop0 s kind binder word a b len hash tag inc next).entry q =
+    (run : (Twin.Body.Kernel.scope_backend.Storage.intern_app_loop0 s a b len hash tag inc next).eval
+      (Twin.Body.Kernel.scope_backend.Storage.intern_app_loop0 s a b len hash tag inc next).entry q =
         Result.ok (out, rest)) :
-    s.intern_binary_loop0 kind binder word a b len hash tag inc next = Result.ok out := by
-  rw [Twin.Body.Kernel.scope_backend.Storage.intern_binary_loop0.eq_body] at run
-  let spec (_ : Unit) (p : BinaryScanArgs) (q : Cursor pureSignature) (out : BinaryScanOut) (finish : Cursor pureSignature) :=
-    let (s, kind, binder, word, a, b, len, hash, tag, inc, next) := p
+    s.intern_app_loop0 a b len hash tag inc next = Result.ok out := by
+  rw [Twin.Body.Kernel.scope_backend.Storage.intern_app_loop0.eq_body] at run
+  let spec (_ : Unit) (p : AppScanArgs) (q : Cursor pureSignature) (out : AppScanOut) (finish : Cursor pureSignature) :=
+    let (s, a, b, len, hash, tag, inc, next) := p
     (∃ used, q = used ++ finish) ∧
       (TermStoreWF s →
         AllReplies (LegalReply pureSessionProgram.closures o) q →
-        s.intern_binary_loop0 kind binder word a b len hash tag inc next = Result.ok out)
-  apply (Body.mutual_spec (spec := spec) _ ?_ () (s, kind, binder, word, a, b, len, hash, tag, inc, next)
+        s.intern_app_loop0 a b len hash tag inc next = Result.ok out)
+  apply (Body.mutual_spec (spec := spec) _ ?_ () (s, a, b, len, hash, tag, inc, next)
     q out rest run).2 wf legal
-  intro _ ⟨s, kind, binder, word, a, b, len, hash, tag, inc, next⟩ cc ih cursor out tail run
+  intro _ ⟨s, a, b, len, hash, tag, inc, next⟩ cc ih cursor out tail run
   refine ⟨member_prefix (fun i x q w mid call => (ih i x q w mid call).1) _ _ run, ?_⟩
   intro wf legal
-  rw [scope_backend.Storage.intern_binary_loop0.eq_def]
+  rw [scope_backend.Storage.intern_app_loop0.eq_def]
   obtain ⟨route, _, work, finish⟩ := MBody.evalWith_bind_ok run
   cases next with
   | some id =>
@@ -566,7 +553,7 @@ private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope
       obtain ⟨next, _, routeEq⟩ := bind_eq_ok eq
       refine (bind_ok_of eq).trans ?_
       cases Result.ok_injective routeEq
-      exact (ih () (s, kind, binder, word, a, b, len, hash, tag, inc, next) _ _ _
+      exact (ih () (s, a, b, len, hash, tag, inc, next) _ _ _
         (MBody.evalWith_call_ok finish)).2 wf legal
   | none =>
     dsimp only at work ⊢
@@ -581,14 +568,12 @@ private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope
         | none => exact (MBody.evalWith_lift_ok lookup).1
         | some packedHints =>
           dsimp only at lookup ⊢
-          obtain ⟨_, node, lookup⟩ := bind_lift_ok lookup
-          rw [node, bind_ok]
           obtain ⟨_, deref, lookup⟩ := bind_lift_ok lookup
           rw [deref, bind_ok]
           obtain ⟨_, candidates, lookup⟩ := bind_lift_ok lookup
           rw [candidates, bind_ok]
           obtain ⟨hit, _, scan, lookup⟩ := bind_body_ok lookup
-          rw [scope_backend.Storage.intern_binary_loop0_loop0_src wf.packed.base legal scan, bind_ok]
+          rw [scope_backend.Storage.intern_app_loop0_loop0_src wf.packed.base legal scan, bind_ok]
           cases hit <;> exact (MBody.evalWith_lift_ok lookup).1
       · rw [ite_eq_right useBase]
         exact (MBody.evalWith_lift_ok ((evalWith_dite_neg useBase).symm.trans lookup)).1
@@ -601,17 +586,16 @@ private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope
         refine (bind_ok_of eq).trans ?_
         cases Result.ok_injective eq
         exact (MBody.evalWith_lift_ok finish).1
-      | inl chosenKind =>
+      | inl _ =>
         dsimp only at afterCache ⊢
         obtain ⟨⟨inlineResult, sc⟩, _, pushed, work⟩ := bind_body_ok afterCache
         have source := scope_backend.Storage.push_binary_inline_src
           wf.packed wf.wide_masks wf.free_bounds legal pushed
         rw [source, bind_ok]
-        obtain ⟨_, same⟩ := binary_inline_hint_frame source
         obtain ⟨_, pre⟩ := body_prefix _ _ pushed
         replace legal := allReplies_suffix (pre ▸ legal)
         obtain ⟨stage, afterChoice, choose, work⟩ := MBody.evalWith_bind_ok work
-        have advance : binaryPush chosenKind a b inlineResult sc = Result.ok stage ∧
+        have advance : appPush a b inlineResult sc = Result.ok stage ∧
             AllReplies (LegalReply pureSessionProgram.closures o) afterChoice := by
           cases inlineResult with
           | some found =>
@@ -625,10 +609,9 @@ private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope
               obtain rfl := Result.ok_injective source
               exact ⟨source, legal⟩
           | none =>
-            have sameStorage : sc = s := same rfl
+            have sameStorage : sc = s := Layered.Terms.push_binary_inline_none source
             subst sc
             dsimp only at choose
-            obtain ⟨_, nodeRun, choose⟩ := bind_lift_ok choose
             obtain ⟨⟨found, storage⟩, _, slow, choose⟩ := bind_body_ok choose
             have slowSource := scope_backend.Storage.push_node_slow_src wf.packed wf.free_bounds wf.wide_masks legal slow
             obtain ⟨_, pre⟩ := body_prefix _ _ slow
@@ -638,8 +621,7 @@ private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope
               obtain ⟨source, rfl⟩ := MBody.evalWith_lift_ok choose
               obtain rfl := Result.ok_injective source
               refine ⟨?_, legal⟩
-              dsimp only [binaryPush]
-              refine (bind_ok_of nodeRun).trans ?_
+              dsimp only [appPush]
               refine (bind_ok_of slowSource).trans ?_
               exact source
         obtain ⟨sourceChoice, legal⟩ := advance
@@ -671,16 +653,16 @@ private theorem intern_binary_loop_src {s : scope_backend.Storage} {kind : scope
           cases Result.ok_injective phaseEq
           exact (MBody.evalWith_lift_ok finish).1
 
-private theorem scope_backend.Storage.intern_binary_src {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {word : U64} {a b : U32} {out : Option U32 × scope_backend.Storage}
+private theorem scope_backend.Storage.intern_app_src {s : scope_backend.Storage}
+    {a b : U32} {out : Option U32 × scope_backend.Storage}
     {o : Option InputId} {q rest : Cursor pureSignature}
     (wf : TermStoreWF s)
     (legal : AllReplies (LegalReply pureSessionProgram.closures o) q)
-    (run : (Twin.Body.Kernel.scope_backend.Storage.intern_binary s kind binder word a b).eval
-      (Twin.Body.Kernel.scope_backend.Storage.intern_binary s kind binder word a b).entry q = Result.ok (out, rest)) :
-    s.intern_binary kind binder word a b = Result.ok out := by
-  rw [Twin.Body.Kernel.scope_backend.Storage.intern_binary.eq_body] at run
-  rw [scope_backend.Storage.intern_binary.eq_def]
+    (run : (Twin.Body.Kernel.scope_backend.Storage.intern_app s a b).eval
+      (Twin.Body.Kernel.scope_backend.Storage.intern_app s a b).entry q = Result.ok (out, rest)) :
+    s.intern_app a b = Result.ok out := by
+  rw [Twin.Body.Kernel.scope_backend.Storage.intern_app.eq_body] at run
+  rw [scope_backend.Storage.intern_app.eq_def]
   obtain ⟨len, lengthRun, run⟩ := body_bind_lift_ok run
   rw [lengthRun, bind_ok]
   obtain ⟨aIdx, aCast, run⟩ := body_bind_lift_ok run
@@ -728,7 +710,7 @@ private theorem scope_backend.Storage.intern_binary_src {s : scope_backend.Stora
   obtain ⟨_, before⟩ := body_prefix _ _ heads
   replace legal := allReplies_suffix (before ▸ legal)
   obtain ⟨phase, _, loop, run⟩ := body_bind_ok run
-  rw [intern_binary_loop_src wf legal loop, bind_ok]
+  rw [intern_app_loop_src wf legal loop, bind_ok]
   cases phase <;> exact (body_lift_ok run).1
 
 /-- Replay scope-store interning using the mapped arenas and the packed and mutable hint tables. -/
@@ -745,15 +727,7 @@ theorem scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern_src
   rw [scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern.eq_def]
   cases shape <;> dsimp only at run ⊢
   case Bound => exact scope_backend.Storage.intern_bound_src wf legal run
-  case App => exact scope_backend.Storage.intern_binary_src wf legal run
-  case Bind lambda a b =>
-    by_cases isLambda : lambda = true
-    · rw [ite_eq_left isLambda]
-      exact scope_backend.Storage.intern_binary_src wf legal
-        ((body_dite_pos isLambda).symm.trans run)
-    · rw [ite_eq_right isLambda]
-      exact scope_backend.Storage.intern_binary_src wf legal
-        ((body_dite_neg isLambda).symm.trans run)
+  case App => exact scope_backend.Storage.intern_app_src wf legal run
   case Rigid =>
     obtain ⟨_, cast, run⟩ := body_bind_lift_ok run
     rw [cast, bind_ok]
@@ -792,12 +766,12 @@ theorem scope_intern_storeWF {s : scope_backend.Storage} {shape : scope_store.Sh
   | Bound index =>
     exact nodeSpec_storeWF wf (Layered.Terms.intern_bound_spec wf call)
   | App a b =>
-    exact nodeSpec_storeWF wf (Layered.Terms.intern_binary_spec (.inl rfl) wf call)
-  | Bind lambda a b =>
-    cases lambda
-    · exact nodeSpec_storeWF wf (Layered.Terms.intern_binary_spec (.inr (.inr rfl)) wf call)
-    · exact nodeSpec_storeWF wf (Layered.Terms.intern_binary_spec (.inr (.inl rfl)) wf call)
-  | Let a v b =>
+    exact nodeSpec_storeWF wf (Layered.Terms.intern_app_spec wf call)
+  | Bind lambda a b nm info =>
+    unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern at call
+    cases lambda <;> simp only [scope_backend.make_node, Bool.false_eq_true, ↓reduceIte, bind_ok] at call <;>
+      exact nodeSpec_storeWF wf (Layered.Terms.storage_node_spec wf call)
+  | Let a v b nm nondep =>
     unfold scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern at call
     simp only [scope_backend.make_node, bind_ok] at call
     exact nodeSpec_storeWF wf (Layered.Terms.storage_node_spec wf call)
@@ -973,7 +947,7 @@ private theorem close_atom_member {owner : Option InputId} {Inv : scope_backend.
           · dsimp only at run ⊢
             closeCall r store2
             cases r <;> closeLift
-        | Bind _ _ _ =>
+        | Bind _ _ _ _ _ =>
           dsimp only at run ⊢
           obtain ⟨raised, increase, run⟩ := bind_lift_ok run
           rw [increase, bind_ok]
@@ -986,7 +960,7 @@ private theorem close_atom_member {owner : Option InputId} {Inv : scope_backend.
             · dsimp only at run ⊢
               closeCall r store2
               cases r <;> closeLift
-        | Let _ _ _ =>
+        | Let _ _ _ _ _ =>
           dsimp only at run ⊢
           obtain ⟨raised, increase, run⟩ := bind_lift_ok run
           rw [increase, bind_ok]

@@ -69,34 +69,91 @@ def InstalledBlock.transport {P : Pred} {J₁ J₂ : IndSig} {η₁ : Head P.ζ 
   head_eq := by subst hJ; cases hη; exact i.head_eq
   roles := i.roles
 
+section SelectedFields
+
+private theorem installed_catalogue_agree {P : Pred} {b : BlockDecl} {syn : BlockSyn b}
+    {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs) (hprov : P.Provenance)
+    {ι : IndSig} {η : Head P.ζ (.inductive ι)} (inst : InstalledBlock P η) :
+    ∀ hd ci ci', inst.syn.containerFn hd = some ci → syn.containerFn hd = some ci' → ci = ci' := by
+  intro hd ci ci' old new
+  cases hd with
+  | priv _ => cases old
+  | name n =>
+    exact catalogue_entry_eq (fun r hr => inst.rows_sub r (List.mem_append_left _ hr))
+      P.denotes.nodup (fun _ hr _ _ _ _ _ _ _ _ _ _ _ _ _ hk => former_all_nodup hprov hr hk)
+      inst.layout.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+      (find?_fst_mem (n := n) old) (find?_fst_mem new)
+
+/-- The selected ordinal comes from the two labelled walks at the written field,
+including when other ordinals have the same erased key. -/
+private theorem cert_rec_selection {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs) (bev : BlockEv P b syn) (hprov : P.Provenance)
+    (a : Fin syn.registry.length)
+    (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort))
+    (f : Fin ((bev.entry a).J.ctors (bev.entry a).sort c).nrecFields)
+    (inst : InstalledBlock P (bev.entry a).η) :
+    let hd := match ((bev.entry a).J.ctors (bev.entry a).sort c).recursiveTarget f with
+      | .inl t => SessionHead.name (inst.b.types[t.cast (congrArg IndSig.nsorts inst.sig_eq.symm)]).sig.name
+      | .inr i => SessionHead.priv i.val
+    FieldChoice (inst.b.types.map (·.sig.name)) inst.syn.universes inst.syn.fullKeys syn.fullKeys
+      (syn.fullKeys a) hd ((nestedCtorValid hlay bev hprov a c).recTargetIdx f).val := by
+  obtain ⟨k, _, exit, _, choice⟩ := aux_recField_isRec hlay bev hprov a c f inst
+  obtain ⟨_, cert⟩ := cert_rec_exit hlay bev hprov a c f
+  rw [exit] at cert
+  have eq : k = (nestedCtorValid hlay bev hprov a c).recTargetIdx f := by
+    injection cert with h _
+    exact Sum.inr.inj h
+  obtain ⟨hg, fields⟩ := installed_field_alignment hlay bev a inst
+    (installed_catalogue_agree hlay hprov inst) c (wrRec bev a c f)
+  rw [← eq]
+  exact choice _ hg fields
+
+/-- A sibling exit preserves the full parameter prefix of its family. -/
+theorem cert_rec_key_sibling {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs) (bev : BlockEv P b syn) (hprov : P.Provenance)
+    (a : Fin syn.registry.length)
+    (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort))
+    (f : Fin ((bev.entry a).J.ctors (bev.entry a).sort c).nrecFields)
+    (s' : Fin (bev.entry a).J.nsorts)
+    (ht : ((bev.entry a).J.ctors (bev.entry a).sort c).recursiveTarget f = .inl s') :
+    let dst := syn.fullKeys ((nestedCtorValid hlay bev hprov a c).recTargetIdx f)
+    dst.levels = (syn.fullKeys a).levels ∧ dst.params = (syn.fullKeys a).params := by
+  obtain ⟨inst⟩ := hprov (bev.entry a).η (auxEntry_not_seed P b syn bev a)
+  have sel := cert_rec_selection hlay bev hprov a c f inst
+  rw [ht] at sel
+  obtain ⟨_, h⟩ := sel
+  exact h (List.mem_map.mpr ⟨_, List.getElem_mem (s'.cast (congrArg IndSig.nsorts inst.sig_eq.symm)).isLt, rfl⟩)
+
+/-- An auxiliary exit selects the full specialization of the installed template. -/
+theorem cert_rec_key_aux_spec {P : Pred} {b : BlockDecl} {syn : BlockSyn b} {rs : List Row}
+    (hlay : BlockLayoutPos P.rows b syn rs) (bev : BlockEv P b syn) (hprov : P.Provenance)
+    (a : Fin syn.registry.length)
+    (c : Fin ((bev.entry a).J.nctors (bev.entry a).sort))
+    (f : Fin ((bev.entry a).J.ctors (bev.entry a).sort c).nrecFields)
+    (a₁ : Fin (bev.entry a).J.nnested)
+    (ht : ((bev.entry a).J.ctors (bev.entry a).sort c).recursiveTarget f = .inr a₁)
+    (inst : InstalledBlock P (bev.entry a).η) :
+    (inst.syn.fullKeys (a₁.cast (congrArg IndSig.nnested inst.sig_eq.symm))).specialize
+      inst.syn.universes (syn.fullKeys a).levels (syn.fullKeys a).params =
+        some (syn.fullKeys ((nestedCtorValid hlay bev hprov a c).recTargetIdx f)) := by
+  have sel := cert_rec_selection hlay bev hprov a c f inst
+  rw [ht] at sel
+  obtain ⟨_, _, h⟩ := sel
+  exact h
+
+end SelectedFields
+
 /-! ### 2. Entries are determined by their keys -/
 
 variable (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
 
-theorem entry_eq_of_key {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    {e₁ e₂ : Fin syn.registry.length}
-    (hocc : (syn.registry[e₁]).key.containerOcc = (syn.registry[e₂]).key.containerOcc)
-    (hsort : (syn.registry[e₁]).key.containerSort = (syn.registry[e₂]).key.containerSort)
-    (hlev : (syn.registry[e₁]).key.rawLevels = (syn.registry[e₂]).key.rawLevels)
-    (hpar : (syn.registry[e₁]).key.abstractedParams = (syn.registry[e₂]).key.abstractedParams) :
-    e₁ = e₂ := by
-  have hk : (syn.registry[e₁]).key = (syn.registry[e₂]).key := by
-    revert hocc hsort hlev hpar
-    rcases (syn.registry[e₁]).key with ⟨o₁, s₁, l₁, p₁⟩
-    rcases (syn.registry[e₂]).key with ⟨o₂, s₂, l₂, p₂⟩
-    intro h1 h2 h3 h4
-    simp only at h1 h2 h3 h4
-    subst h1 h2 h3 h4
-    rfl
-  exact key_index_unique (registry_keys_nodup hlay) hk rfl
-
 /-- Two entries with one container head and sort and one key level and parameter list are equal. -/
-theorem entry_eq_of_state (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) {e₁ e₂ : Fin syn.registry.length}
+theorem entry_eq_of_state (hprov : P.Provenance)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) {e₁ e₂ : Fin syn.registry.length}
     (hJ : (bev.entry e₁).J = (bev.entry e₂).J) (hη : HEq (bev.entry e₁).η (bev.entry e₂).η)
     (hs : HEq (bev.entry e₁).sort (bev.entry e₂).sort)
-    (hlev : (syn.registry[e₁]).key.rawLevels = (syn.registry[e₂]).key.rawLevels)
-    (hpar : (syn.registry[e₁]).key.abstractedParams = (syn.registry[e₂]).key.abstractedParams) :
+    (hlev : (syn.fullKeys e₁).levels = (syn.fullKeys e₂).levels)
+    (hpar : (syn.fullKeys e₁).params = (syn.fullKeys e₂).params) :
     e₁ = e₂ := by
   have hc₁ := (bev.reads.2.2.2.2.2.1 e₁).1
   have hc₂ := (bev.reads.2.2.2.2.2.1 e₂).1
@@ -105,11 +162,11 @@ theorem entry_eq_of_state (hprov : P.Provenance) {rs : List Row} (hlay : BlockLa
   have hsort : (syn.registry[e₁]).key.containerSort = (syn.registry[e₂]).key.containerSort := by
     rw [← (group_of_entry P b syn bev hprov gp e₁).2.2, ← (group_of_entry P b syn bev hprov gp e₂).2.2]
     exact fin_val_of_heq (congrArg IndSig.nsorts hJ) hs
-  exact entry_eq_of_key P b syn hlay hocc hsort hlev hpar
+  exact gp.same_key hocc hsort hlev hpar
 
 /-! ### 3. Recursive targets of primary family members -/
 
-theorem group_levels_eq (gp : GroupPartition P.rows syn.registry) {e₁ e₂ : Fin syn.registry.length}
+theorem group_levels_eq (gp : GroupPartition P.rows syn.registry syn.fullKeys) {e₁ e₂ : Fin syn.registry.length}
     (hg : gp.groupOf e₁ = gp.groupOf e₂) :
     (syn.registry[e₁]).key.rawLevels = (syn.registry[e₂]).key.rawLevels ∧
     (syn.registry[e₁]).key.abstractedParams = (syn.registry[e₂]).key.abstractedParams := by
@@ -117,42 +174,10 @@ theorem group_levels_eq (gp : GroupPartition P.rows syn.registry) {e₁ e₂ : F
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hl₂, hp₂⟩ := gp.entriesOK e₂
   exact ⟨by rw [hl₁, hl₂, hg], by rw [hp₁, hp₂, hg]⟩
 
-private theorem recTarget_aux_key_eq {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    {e₁ e₂ : Fin syn.registry.length}
-    {usI : List Name}
-    {occ₁ occ₂ : Name} {sort₁ sort₂ : Nat}
-    {keyRaw₁ keyRaw₂ rawL₁ rawL₂ : List RawUniv}
-    {keyAbs₁ keyAbs₂ absP₁ absP₂ : List (DExpr SessionHead)}
-    (hoccK : occ₁ = occ₂) (hsortK : sort₁ = sort₂)
-    (hkeyRaw : keyRaw₁ = keyRaw₂) (hkeyAbs : keyAbs₁ = keyAbs₂)
-    (hl : rawL₁ = rawL₂) (hp : absP₁ = absP₂)
-    (hka : (syn.registry[e₁]).key.containerOcc = occ₁ ∧
-      (syn.registry[e₁]).key.containerSort = sort₁ ∧
-      (∃ ls₁, keyRaw₁.mapM (fun u => (univCopy usI rawL₁ u).map (·.1)) = some ls₁ ∧
-        (syn.registry[e₁]).key.rawLevels = ls₁) ∧
-      (∃ ps₁, keyAbs₁.mapM
-        (fun q => (DExpr.copyLevels usI rawL₁ q).map (DExpr.instTerms absP₁ 0)) = some ps₁ ∧
-        (syn.registry[e₁]).key.abstractedParams = ps₁))
-    (hF : (syn.registry[e₂]).key.containerOcc = occ₂ ∧
-      (syn.registry[e₂]).key.containerSort = sort₂ ∧
-      (∃ ls₂, keyRaw₂.mapM (fun u => (univCopy usI rawL₂ u).map (·.1)) = some ls₂ ∧
-        (syn.registry[e₂]).key.rawLevels = ls₂) ∧
-      (∃ ps₂, keyAbs₂.mapM
-        (fun q => (DExpr.copyLevels usI rawL₂ q).map (DExpr.instTerms absP₂ 0)) = some ps₂ ∧
-        (syn.registry[e₂]).key.abstractedParams = ps₂)) :
-    e₁ = e₂ := by
-  subst hoccK; subst hsortK; subst hkeyRaw; subst hkeyAbs; subst hl; subst hp
-  obtain ⟨hocc₁, hsort₁, ⟨ls₁, hm₁, hl₁⟩, ⟨ps₁, hp₁, hpp₁⟩⟩ := hka
-  obtain ⟨hocc₂, hsort₂, ⟨ls₂, hm₂, hl₂⟩, ⟨ps₂, hp₂, hpp₂⟩⟩ := hF
-  have hls := mapM_det hm₁ hm₂
-  have hps := mapM_det hp₁ hp₂
-  exact entry_eq_of_key P b syn hlay (hocc₁.trans hocc₂.symm)
-    (hsort₁.trans hsort₂.symm) (hl₁.trans (hls.trans hl₂.symm)) (hpp₁.trans (hps.trans hpp₂.symm))
-
 /-- A native recursive field of a member of `k₀`'s family that targets a sibling sort `t` targets
 the entry of `k₀`'s group at `t`. -/
 theorem recTarget_sib (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) {k₀ k : Fin syn.registry.length}
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) {k₀ k : Fin syn.registry.length}
     (s₁ : Fin (bev.entry k₀).J.nsorts)
     (hSk : StateEqNoRec P.E (blockOf P b syn bev) (nestedStates P b syn bev k)
       ((nestedStates P b syn bev k₀).fam (.inl s₁)))
@@ -171,19 +196,20 @@ theorem recTarget_sib (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayout
   unfold NestedRecTargetMatches at hm
   rw [ht'] at hm
   have hsib := sibEntry_state P b syn bev hprov gp k₀ t
-  obtain ⟨_, hlev, hpar⟩ := cert_rec_key_sibling hlay bev hprov k c r_k t' ht'
+  obtain ⟨hlev, hpar⟩ := cert_rec_key_sibling hlay bev hprov k c r_k t' ht'
   obtain ⟨hsg, _⟩ := sibEntry_spec P b syn bev hprov gp k₀ t
-  obtain ⟨hl, hp⟩ := group_levels_eq P b syn gp (hgk.trans hsg.symm)
-  exact entry_eq_of_state P b syn bev hprov hlay gp
+  have hg := hgk.trans hsg.symm
+  apply entry_eq_of_state P b syn bev hprov gp
     (hm.sig_eq.trans (hSk.sig_eq.trans hsib.sig_eq.symm))
     (hm.head_heq.trans (hSk.head_heq.trans hsib.head_heq.symm))
     (hm.sort_heq.trans (htt.trans hsib.sort_heq.symm))
-    (hlev.trans hl) (hpar.trans hp)
+  · rw [hlev, gp.key_at k, gp.key_at (sibEntry P b syn bev hprov gp k₀ t), hg]
+  · rw [hpar, gp.paramsAt, gp.paramsAt, hg]
 
 /-- A native recursive field of a member of `k₀`'s family that targets an auxiliary sort `a₁` of
 the container targets the family image of `a₁`. -/
 theorem recTarget_aux (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat)
     {k₀ k : Fin syn.registry.length} (i : InstalledBlock P (bev.entry k₀).η)
     (F : FamilyMap P b syn bev gp pos k₀ i)
     (s₁ : Fin (bev.entry k₀).J.nsorts)
@@ -204,12 +230,8 @@ theorem recTarget_aux (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayout
     (i.transport hSk.sig_eq.symm hSk.head_heq.symm)
   dsimp only [InstalledBlock.transport] at hka
   have hval : a₁'.val = a₁.val := fin_val_of_heq (congrArg IndSig.nnested hSk.sig_eq) haa
-  have h₁ : a₁'.val < i.syn.registry.length := by rw [hval, ← (installed_dims i).2]; exact a₁.isLt
-  have h₂ : a₁.val < i.syn.registry.length := by rw [← (installed_dims i).2]; exact a₁.isLt
-  have hkey : (i.syn.registry[a₁'.val]'h₁).key = (i.syn.registry[a₁.val]'h₂).key := by
-    simp only [hval]
-  obtain ⟨hl, hp⟩ := group_levels_eq P b syn gp hgk
-  exact recTarget_aux_key_eq P b syn hlay (congrArg (·.containerOcc) hkey) (congrArg (·.containerSort) hkey) (congrArg (·.rawLevels) hkey) (congrArg (·.abstractedParams) hkey) hl hp hka (F.key (a₁.cast (installed_dims i).2))
+  exact gp.installed_position (templates := i.syn.fullKeys) hgk hval hka
+    (F.key (a₁.cast (installed_dims i).2))
 
 /-! ### 4. A child edge of an ordinary group leaves the group -/
 
@@ -258,9 +280,9 @@ inductive HasSub (Q : OpenTerm → Prop) : OpenTerm → Prop
   | lamR {t b} : HasSub Q b → HasSub Q (.lam t b)
   | piL {t b} : HasSub Q t → HasSub Q (.pi t b)
   | piR {t b} : HasSub Q b → HasSub Q (.pi t b)
-  | letT {t v b} : HasSub Q t → HasSub Q (.letE t v b)
-  | letV {t v b} : HasSub Q v → HasSub Q (.letE t v b)
-  | letB {t v b} : HasSub Q b → HasSub Q (.letE t v b)
+  | letT {t v b nd} : HasSub Q t → HasSub Q (.letE t v b nd)
+  | letV {t v b nd} : HasSub Q v → HasSub Q (.letE t v b nd)
+  | letB {t v b nd} : HasSub Q b → HasSub Q (.letE t v b nd)
   | proj {o i s} : HasSub Q s → HasSub Q (.proj o i s)
 
 theorem HasSub.apps_fn {Q : OpenTerm → Prop} :
@@ -302,7 +324,7 @@ theorem canonWalk_mentionsHd_back {rows₀ : List Row} {unary binary : List Name
   | expose hexp _ ih =>
     rename_i x y _ _
     have hy := ih hz
-    rcases hexp with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+    rcases hexp with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, _, rest, hsp, rfl⟩ |
         ⟨n, us, rest, r, v, hdef, hsp, _, _, _, _, _, _, rfl⟩
     · apply OpenTermH.mentionsHd_of_spine
       rw [hsp]
@@ -439,7 +461,7 @@ theorem not_mentionsHd_of_mentions_false {active : List SessionHead} {h : Sessio
     rcases hj with hj | hj
     · exact not_mentionsHd_of_mentions_false hh f hm.1 hj
     · exact not_mentionsHd_of_mentions_false hh a hm.2 hj
-  | .letE t v b, hm, hj => by
+  | .letE t v b _, hm, hj => by
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at hm
     rcases hj with hj | hj | hj
     · exact not_mentionsHd_of_mentions_false hh t hm.1.1 hj
@@ -466,7 +488,7 @@ theorem noPriv_of_privBelow {n : Nat} {active : List SessionHead}
     rcases hj with hj | hj
     · exact noPriv_of_privBelow hact f hp.1 hm.1 j hj
     · exact noPriv_of_privBelow hact a hp.2 hm.2 j hj
-  | .letE t v b, hp, hm, j, hj => by
+  | .letE t v b _, hp, hm, j, hj => by
     simp only [OpenTerm.mentions, Bool.or_eq_false_iff] at hm
     rcases hj with hj | hj | hj
     · exact noPriv_of_privBelow hact t hp.1 hm.1.1 j hj
@@ -765,7 +787,7 @@ end OpenedParams
 /-! ### 7. `no_child_in_group` -/
 
 theorem no_child_in_group (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys)
     (hown : ∀ g : Fin gp.ngroups, gp.groupNested g = 0 → ∀ param ∈ gp.groupParams g,
       match param.spine with
       | (.const (.name sib) _, pfx) => sib ∈ gp.groupSibs g → pfx.length < (gp.groupParams g).length →
@@ -897,7 +919,7 @@ theorem zero_rank_ordinary (hprov : P.Provenance) {rs : List Row} (hlay : BlockL
     | inl s => exact sibEntry_state P b syn bev hprov gp k₀ s
     | inr a₁ => exact Fin.elim0 (a₁.cast (hord k₀))
   refine ⟨famIdx, fun k => pos (gp.groupOf k), hstate,
-    fun k₀ => sibEntry_self P b syn bev hprov hlay gp k₀, fun k₀ => ⟨?_, ?_⟩⟩
+    fun k₀ => sibEntry_self P b syn bev hprov gp k₀, fun k₀ => ⟨?_, ?_⟩⟩
   · intro s₁ c k hSk c_k hc
     have hgk : gp.groupOf k = gp.groupOf k₀ := (sibEntry_spec P b syn bev hprov gp k₀ s₁).1
     refine ⟨fun r_k => ?_, fun fd his k' htgt => ?_⟩
@@ -953,7 +975,7 @@ theorem OpenTermH.spineHead_mapVars {onB onF : Nat → Nat → OpenTermH Hd}
     rw [OpenTermH.spineHead_app, OpenTermH.spineHead_app, OpenTermH.spineHead_mapVars hB hF f d]
   | .bound i, d => by change (onB d i).spineHead = _; rw [OpenTermH.spineHead_var (hB d i)]; rfl
   | .free x, d => by change (onF d x).spineHead = _; rw [OpenTermH.spineHead_var (hF d x)]; rfl
-  | .sort _, _ | .const _ _, _ | .lam _ _, _ | .pi _ _, _ | .letE _ _ _, _ | .proj _ _ _, _
+  | .sort _, _ | .const _ _, _ | .lam _ _, _ | .pi _ _, _ | .letE _ _ _ _, _ | .proj _ _ _, _
   | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
 
 theorem OpenTermH.peeledHead_mapVars {onB onF : Nat → Nat → OpenTermH Hd}
@@ -963,7 +985,7 @@ theorem OpenTermH.peeledHead_mapVars {onB onF : Nat → Nat → OpenTermH Hd}
   | .bound i, d => by change (onB d i).peeledHead = _; rw [OpenTermH.peeledHead_var (hB d i)]; rfl
   | .free x, d => by change (onF d x).peeledHead = _; rw [OpenTermH.peeledHead_var (hF d x)]; rfl
   | .app f a, d => OpenTermH.spineHead_mapVars hB hF (.app f a) d
-  | .sort _, _ | .const _ _, _ | .lam _ _, _ | .letE _ _ _, _ | .proj _ _ _, _
+  | .sort _, _ | .const _ _, _ | .lam _ _, _ | .letE _ _ _ _, _ | .proj _ _ _, _
   | .natLit _, _ | .strLit _, _ | .byteArrayLit _, _ => rfl
 
 theorem OpenTermH.peeledHead_substOne_free (B : OpenTermH Hd) (i d : Nat) :
@@ -1029,7 +1051,7 @@ theorem toClosedDExpr_spineHead :
   | .lam _ _, r, he | .pi _ _, r, he => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at he
     obtain ⟨_, _, _, _, rfl⟩ := he; rfl
-  | .letE _ _ _, r, he => by
+  | .letE _ _ _ _, r, he => by
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at he
     obtain ⟨_, _, _, _, _, _, rfl⟩ := he; rfl
   | .proj _ _ _, r, he => by
@@ -1054,7 +1076,7 @@ theorem toClosedDExpr_peeledHead :
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at he
     obtain ⟨_, _, _, _, rfl⟩ := he
     exact h
-  | .letE _ _ _, r, he => by
+  | .letE _ _ _ _, r, he => by
     have h := toClosedDExpr_spineHead he
     simp only [OpenTerm.toClosedDExpr, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at he
     obtain ⟨_, _, _, _, _, _, rfl⟩ := he
@@ -1082,11 +1104,11 @@ theorem fieldWalk_peeledHead {rows₀ : List Row} {Avoid Indep : OpenTerm → Pr
     have hsh : x.spineHead = some hd := by
       cases x with
       | pi A B =>
-        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, _, hsp, _⟩ <;>
+        rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, _, _, hsp, _⟩ <;>
           simp [OpenTermH.spine] at hsp
       | _ => exact hx
     unfold OpenTermH.spineHead at hsh
-    rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, hsp, _⟩ |
+    rcases hstep with ⟨_, _, _, _, hsp, _⟩ | ⟨_, _, _, _, _, hsp, _⟩ |
         ⟨n, _, _, r, v, h, _, hsp, hr, hnm, hk, _⟩
     · rw [hsp] at hsh; cases hsh
     · rw [hsp] at hsh; cases hsh
@@ -1111,7 +1133,7 @@ theorem OpenTermH.mentionsHd_of_peeledHead {Hd : Type} {hd : Hd} :
     · cases h
   | .const _ _, h => by simp only [OpenTermH.peeledHead, OpenTermH.spineHead, OpenTermH.spine,
       Option.some.injEq] at h; exact h
-  | .bound _, h | .free _, h | .sort _, h | .lam _ _, h | .letE _ _ _, h | .proj _ _ _, h
+  | .bound _, h | .free _, h | .sort _, h | .lam _ _, h | .letE _ _ _ _, h | .proj _ _ _, h
   | .natLit _, h | .strLit _, h | .byteArrayLit _, h => by cases h
 
 /-! ### 10. The matched head at a field -/
@@ -1135,7 +1157,7 @@ theorem outss_ctor_spec {rows₀ : List Row} {b : BlockDecl} {syn : BlockSyn b} 
   by_cases hne : syn.registry = []
   · have h1 := hspec.1 hne
     have hrq := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-    have hout : syn.outss = syn.seeds := replaceQueueAt_noalloc hrq rfl hne
+    have hout : syn.outss = syn.seeds := hrq.noalloc hne
     have hseedsF := hlay.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
     obtain ⟨cd, hcd, hroot⟩ := Option.map_eq_some_iff.mp h1
     obtain ⟨t, ht, hct⟩ := Option.bind_eq_some_iff.mp hcd
@@ -1185,7 +1207,7 @@ theorem matchedHead_of_recExit {rs : List Row} (hlay : BlockLayoutPos P.rows b s
     {g : Fin (syn.fields (Fin.natAdd b.types.length e) c).length}
     {t : Fin syn.registry.length} {idx : List OpenTerm}
     (hex : syn.exits (Fin.natAdd b.types.length e) c g = .recursive (.inr t) idx)
-    (gp : GroupPartition P.rows syn.registry) (grp : Fin gp.ngroups) {n : Nat}
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (grp : Fin gp.ngroups) {n : Nat}
     (famAux : Fin n → Fin syn.registry.length) (tDom : DExpr SessionHead) {bCt bDom : DExpr SessionHead}
     (hbC : (syn.outss[b.types.length + e.val]?.bind (·[c.val]?)) = some bCt)
     (hbD : DExpr.piDomainAt bCt g.val = some bDom) :
@@ -1238,7 +1260,7 @@ section TemplateSec
 /-- At an ordinary field of a member of `k₀`'s group, the installing step's constructor has a
 domain at the same position, and the matched head is `none`. -/
 theorem primary_template (hprov : P.Provenance)
-    (gp : GroupPartition P.rows syn.registry) {k₀ e : Fin syn.registry.length}
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) {k₀ e : Fin syn.registry.length}
     (i : InstalledBlock P (bev.entry k₀).η) (s₁ : Fin (bev.entry k₀).J.nsorts)
     (hSk : StateEqNoRec P.E (blockOf P b syn bev) (nestedStates P b syn bev e)
       ((nestedStates P b syn bev k₀).fam (.inl s₁)))
@@ -1388,7 +1410,7 @@ theorem mentionsOutside_none {t : SessionHead} :
     · exact Or.inr hh
 
 private theorem zero_rank_nested_aux (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat)
     (k₀ : Fin syn.registry.length)
     (inst₀ : InstalledBlock P (bev.entry k₀).η)
     (Fam₀ : FamilyMap P b syn bev gp pos k₀ inst₀)
@@ -1450,7 +1472,7 @@ private theorem zero_rank_nested_aux (hprov : P.Provenance) {rs : List Row} (hla
   have hkτ : k = Fam₀.famAux τ := hfam'₀ a₁
   have hocc : (syn.registry[k]).key.containerOcc = (inst₀.syn.registry[τ]).key.containerOcc :=
     (congrArg (fun x : Fin syn.registry.length => (syn.registry[x]).key.containerOcc) hkτ).trans
-      (Fam₀.key τ).1
+      (Fam₀.projectKey τ).1
   refine ⟨fun fd his k' htgt => ?_, fun r_k => ?_⟩
   · obtain ⟨idx, hex⟩ := cert_child_exit hlay bev hprov k c_k fd his k' htgt
     obtain ⟨bCt, bDom, hbC, hbD, hm⟩ := exit_mentions_priv hlay hex
@@ -1481,7 +1503,7 @@ private theorem zero_rank_nested_aux (hprov : P.Provenance) {rs : List Row} (hla
 
 /-- The rank of a nested registry, given the backed edges of auxiliary members. -/
 theorem zero_rank_nested_of (hprov : P.Provenance) {rs : List Row} (hlay : BlockLayoutPos P.rows b syn rs)
-    (gp : GroupPartition P.rows syn.registry) (pos : Fin gp.ngroups → Nat)
+    (gp : GroupPartition P.rows syn.registry syn.fullKeys) (pos : Fin gp.ngroups → Nat)
     (inst : ∀ k₀ : Fin syn.registry.length, InstalledBlock P (bev.entry k₀).η)
     (Fam : ∀ k₀, FamilyMap P b syn bev gp pos k₀ (inst k₀))
     (famIdx : (k₀ : Fin syn.registry.length) → (nestedStates P b syn bev k₀).sig.SortIdx →

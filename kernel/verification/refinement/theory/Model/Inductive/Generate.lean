@@ -17,7 +17,7 @@ public import SessionTheory.RecursorConvention
 
 namespace Model
 
-open Leap.SessionTheory (SessionHead AuxKeyAt)
+open Leap.SessionTheory (SessionHead)
 
 /-! ### Head exposure, telescope opening, and member helpers -/
 
@@ -25,7 +25,7 @@ open Leap.SessionTheory (SessionHead AuxKeyAt)
 up to semantic level equality `LvlMapEq`). -/
 def ExposeStepT (rows₀ : List Row) (x y : OpenTerm) : Prop :=
   (∃ A b v rest, x.spine = (.lam A b, v :: rest) ∧ y = (b.substOne v 0).apps rest) ∨
-  (∃ A v b rest, x.spine = (.letE A v b, rest) ∧ y = (b.substOne v 0).apps rest) ∨
+  (∃ A v b nd rest, x.spine = (.letE A v b nd, rest) ∧ y = (b.substOne v 0).apps rest) ∨
   (∃ n us rest r v h V', x.spine = (.const (.name n) us, rest) ∧
     r ∈ rows₀ ∧ r.name = n ∧ r.kind = .definition v h ∧
     r.unsafeFlag = false ∧ r.partialFlag = false ∧ us.length = r.params.length ∧
@@ -123,7 +123,7 @@ def ScopedG (xs : List Nat) (d : Nat) : GenTerm → Prop
   | .free x => x ∈ xs
   | .app f a => ScopedG xs d f ∧ ScopedG xs d a
   | .pi a b | .lam a b => ScopedG xs d a ∧ ScopedG xs (d + 1) b
-  | .letE t v b => ScopedG xs d t ∧ ScopedG xs d v ∧ ScopedG xs (d + 1) b
+  | .letE t v b _ => ScopedG xs d t ∧ ScopedG xs d v ∧ ScopedG xs (d + 1) b
   | .proj _ _ b => ScopedG xs d b
   | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
 
@@ -172,7 +172,7 @@ theorem OpenTermH.spine_args_lt {Hd : Type} [SizeOf Hd] :
     · simp only [List.mem_singleton] at h
       subst h; simp only [OpenTermH.app.sizeOf_spec]; omega
   | .bound _, _, hx | .free _, _, hx | .sort _, _, hx | .const _ _, _, hx | .lam _ _, _, hx
-  | .pi _ _, _, hx | .letE _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx | .byteArrayLit _, _, hx => by
+  | .pi _ _, _, hx | .letE _ _ _ _, _, hx | .proj _ _ _, _, hx | .natLit _, _, hx | .strLit _, _, hx | .byteArrayLit _, _, hx => by
     simp [OpenTermH.spine] at hx
 
 /-- Substitute `vs` successively into the leading λ binders of `t`. -/
@@ -195,10 +195,10 @@ def restoreExprT (P : List (OpenBinderH GenHead)) (template : GenHead → Option
     | .pi A b =>
       (restoreExprT P template recName A).bind fun A' =>
         (restoreExprT P template recName b).map (.pi A')
-    | .letE A v b =>
+    | .letE A v b nd =>
       (restoreExprT P template recName A).bind fun A' =>
         (restoreExprT P template recName v).bind fun v' =>
-          (restoreExprT P template recName b).map (.letE A' v')
+          (restoreExprT P template recName b).map fun b' => .letE A' v' b' nd
     | .proj n i x => (restoreExprT P template recName x).map (.proj n i)
     | x => some x
   match hs : e.spine with
@@ -256,10 +256,10 @@ def RestoreViewsT (registryEmpty : Bool) (P : List (OpenBinderH GenHead))
 
 /-- The saved application of the entry with key `key`, headed by `n` (its container, or one of that
 container's constructors), over the parameter locals of `P`. -/
-def auxTemplate (P : List (OpenBinderH GenHead)) (key : AuxKeyAt SessionHead Name) (n : Name) :
+def auxTemplate (P : List (OpenBinderH GenHead)) (key : Leap.SessionTheory.Nested.Key SessionHead Name) (n : Name) :
     GenTerm :=
-  (OpenTerm.toGen ((key.abstractedParams.map OpenTerm.ofDExpr).foldl OpenTermH.app
-      (OpenTermH.const (.name n) (key.rawLevels.map ULevel.ofRaw)))).openAt (P.map Prod.fst)
+  (OpenTerm.toGen ((key.params.map OpenTerm.ofKeyTree).foldl OpenTermH.app
+      (OpenTermH.const (.name n) (key.levels.map ULevel.ofRaw)))).openAt (P.map Prod.fst)
 
 structure RestoreMaps where
   template : GenHead → Option GenTerm
@@ -271,9 +271,9 @@ def restoreMaps (b : BlockDecl) (syn : BlockSyn b)
     (ctorNames : Fin syn.registry.length → List Name) : RestoreMaps where
   template
     | .privFam a => if h : a < syn.registry.length then
-        some (auxTemplate syn.genP syn.registry[a].key syn.registry[a].key.containerOcc) else none
+        some (auxTemplate syn.genP (syn.fullKeys ⟨a, h⟩) syn.registry[a].key.containerOcc) else none
     | .privCtor a c => if h : a < syn.registry.length then
-        ((ctorNames ⟨a, h⟩)[c]?).map (auxTemplate syn.genP syn.registry[a].key) else none
+        ((ctorNames ⟨a, h⟩)[c]?).map (auxTemplate syn.genP (syn.fullKeys ⟨a, h⟩)) else none
     | _ => none
   recName
     | .privRec a => (b.types[0]?).map fun t => .name (.str t.sig.name s!"rec_{a + 1}")
@@ -338,7 +338,7 @@ def Term.LevelsIn (ps : List Name) : Term → Prop
   | .const _ ls => ∀ l ∈ ls, l.ParamsIn ps
   | .app f a => f.LevelsIn ps ∧ a.LevelsIn ps
   | .lam t b | .pi t b => t.LevelsIn ps ∧ b.LevelsIn ps
-  | .letE t v b => t.LevelsIn ps ∧ v.LevelsIn ps ∧ b.LevelsIn ps
+  | .letE t v b _ => t.LevelsIn ps ∧ v.LevelsIn ps ∧ b.LevelsIn ps
   | .proj _ _ s => s.LevelsIn ps
 
 /-- Every universe parameter occurring anywhere in an open term belongs to `ps`, independent of heads. -/
@@ -348,7 +348,7 @@ def OpenTermH.LevelsIn {Hd : Type} (ps : List Name) : OpenTermH Hd → Prop
   | .const _ ls => ∀ l ∈ ls, l.ParamsIn ps
   | .app f a => f.LevelsIn ps ∧ a.LevelsIn ps
   | .lam t b | .pi t b => t.LevelsIn ps ∧ b.LevelsIn ps
-  | .letE t v b => t.LevelsIn ps ∧ v.LevelsIn ps ∧ b.LevelsIn ps
+  | .letE t v b _ => t.LevelsIn ps ∧ v.LevelsIn ps ∧ b.LevelsIn ps
   | .proj _ _ s => s.LevelsIn ps
 
 /-- Mapping heads preserves universe parameter membership in `ps`. -/
@@ -357,7 +357,7 @@ theorem OpenTermH.levelsIn_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) {p
   | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ | .const _ _ => Iff.rfl
   | .app a b | .lam a b | .pi a b =>
     and_congr (OpenTermH.levelsIn_mapHead f (t := a)) (OpenTermH.levelsIn_mapHead f (t := b))
-  | .letE t v b =>
+  | .letE t v b _ =>
     and_congr (OpenTermH.levelsIn_mapHead f (t := t))
       (and_congr (OpenTermH.levelsIn_mapHead f (t := v)) (OpenTermH.levelsIn_mapHead f (t := b)))
   | .proj _ _ s => OpenTermH.levelsIn_mapHead f (t := s)
@@ -379,7 +379,7 @@ theorem OpenTermH.levelsIn_mapVars {Hd : Type} {ps : List Name}
   | .pi t b, d, ⟨h1, h2⟩ =>
     ⟨OpenTermH.levelsIn_mapVars hfb hff (t := t) d h1,
      OpenTermH.levelsIn_mapVars hfb hff (t := b) (d + 1) h2⟩
-  | .letE t v b, d, ⟨h1, h2, h3⟩ =>
+  | .letE t v b _, d, ⟨h1, h2, h3⟩ =>
     ⟨OpenTermH.levelsIn_mapVars hfb hff (t := t) d h1,
      OpenTermH.levelsIn_mapVars hfb hff (t := v) d h2,
      OpenTermH.levelsIn_mapVars hfb hff (t := b) (d + 1) h3⟩
@@ -439,7 +439,7 @@ theorem OpenTermH.levelsIn_spine {Hd : Type} {ps : List Name} :
     simp only [OpenTermH.spine]
     exact ⟨h1, fun x hx => (List.mem_append.mp hx).elim (h2 x) (fun h => by simp at h; exact h ▸ ha)⟩
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h
-  | .pi _ _, h | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
+  | .pi _ _, h | .letE _ _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
     ⟨h, fun _ hx => nomatch hx⟩
 
 /-- Binding raw open binders over a body in `LevelsIn ps` preserves `LevelsIn ps`. -/
@@ -459,7 +459,7 @@ def Term.HasConst (n : Name) (ls : List ULevel) : Term → Prop
   | .const n' ls' => n' = n ∧ ls' = ls
   | .app f a => f.HasConst n ls ∨ a.HasConst n ls
   | .lam t b | .pi t b => t.HasConst n ls ∨ b.HasConst n ls
-  | .letE t v b => t.HasConst n ls ∨ v.HasConst n ls ∨ b.HasConst n ls
+  | .letE t v b _ => t.HasConst n ls ∨ v.HasConst n ls ∨ b.HasConst n ls
   | .proj _ _ s => s.HasConst n ls
   | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ => False
 
@@ -468,7 +468,7 @@ def GenTerm.HasConst (h : GenHead) (ls : List ULevel) : GenTerm → Prop
   | .const h' ls' => h' = h ∧ ls' = ls
   | .app f a => GenTerm.HasConst h ls f ∨ GenTerm.HasConst h ls a
   | .lam t b | .pi t b => GenTerm.HasConst h ls t ∨ GenTerm.HasConst h ls b
-  | .letE t v b => GenTerm.HasConst h ls t ∨ GenTerm.HasConst h ls v ∨ GenTerm.HasConst h ls b
+  | .letE t v b _ => GenTerm.HasConst h ls t ∨ GenTerm.HasConst h ls v ∨ GenTerm.HasConst h ls b
   | .proj _ _ s => GenTerm.HasConst h ls s
   | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ => False
 
@@ -488,7 +488,7 @@ theorem GenTerm.hasConst_of_toTerm? {g : GenTerm} {t : Term} (hconv : g.toTerm? 
     simp [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure] at hconv
     obtain ⟨a, ha, b, hb, rfl⟩ := hconv
     exact Or.imp (ih₁ ha) (ih₂ hb)
-  | letE _ _ _ ih₁ ih₂ ih₃ =>
+  | letE _ _ _ _ ih₁ ih₂ ih₃ =>
     simp [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure] at hconv
     obtain ⟨a, ha, b, hb, c, hc, rfl⟩ := hconv
     exact Or.imp (ih₁ ha) (Or.imp (ih₂ hb) (ih₃ hc))

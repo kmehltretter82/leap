@@ -142,6 +142,11 @@ theorem SchemaStructure.mono_world (hX : WorldExtends W W') {indName : Std.U32} 
   obtain ⟨h1, h2, h3, h4, h5⟩ := h
   exact ⟨h1, hX.decl _ _ h2, h3, h4, h5⟩
 
+theorem PiAt.mono_world (hX : WorldExtends W W') {e d b : Std.U32} (h : W.PiAt e d b) :
+    W'.PiAt e d b := by
+  obtain ⟨nm, info, cell⟩ := h
+  exact ⟨nm, info, hX.node _ _ cell⟩
+
 theorem ByteArrayTypeSchema.mono_world (hX : WorldExtends W W') (h : W.ByteArrayTypeSchema) :
     W'.ByteArrayTypeSchema := by
   obtain ⟨nNat, nZero, nSucc, nList, nNil, nCons, nByte, nU8OfNat, nArray, nArrayMk, nBytes, nBaMk,
@@ -167,17 +172,17 @@ theorem ByteArrayTypeSchema.mono_world (hX : WorldExtends W W') (h : W.ByteArray
     k10, hX.decl _ _ d10, s10, k11, hX.decl _ _ d11, s11, k12, hst.mono_world hX,
     c1.mono_world hX,
     ⟨p2, h2.mono_world hX⟩,
-    ⟨p3, a3, b3, hX.node _ _ h31, h32.mono_world hX, h33.mono_world hX⟩,
+    ⟨p3, a3, b3, h31.mono_world hX, h32.mono_world hX, h33.mono_world hX⟩,
     c4.mono_world hX,
-    ⟨p5, a5, b5, hX.node _ _ h51, h52.mono_world hX, h53.mono_world hX⟩,
+    ⟨p5, a5, b5, h51.mono_world hX, h52.mono_world hX, h53.mono_world hX⟩,
     c6.mono_world hX,
-    ⟨a7, b7, hX.node _ _ h71, h72.mono_world hX, h73.mono_world hX⟩,
-    ⟨u8, p8, a8, b8, hX.node _ _ h81, h82.mono_world hX, h83.mono_world hX⟩,
-    ⟨u9, p9, a91, b91, a92, b92, hX.node _ _ h91, h92.mono_world hX, hX.node _ _ h93, h94.mono_world hX, h95.mono_world hX⟩,
-    ⟨u10, p10, a10, b10, hX.node _ _ h101, h102.mono_world hX, h103.mono_world hX⟩,
-    ⟨u11, p11, a11, b11, hX.node _ _ h111, h112.mono_world hX, h113.mono_world hX⟩,
-    ⟨u12, p12, a121, b121, a122, b122, a123, b123, hX.node _ _ h121, h122.mono_world hX,
-      hX.node _ _ h123, hX.node _ _ h124, hX.node _ _ h125, h126.mono_world hX, h127.mono_world hX⟩⟩
+    ⟨a7, b7, h71.mono_world hX, h72.mono_world hX, h73.mono_world hX⟩,
+    ⟨u8, p8, a8, b8, h81.mono_world hX, h82.mono_world hX, h83.mono_world hX⟩,
+    ⟨u9, p9, a91, b91, a92, b92, h91.mono_world hX, h92.mono_world hX, h93.mono_world hX, h94.mono_world hX, h95.mono_world hX⟩,
+    ⟨u10, p10, a10, b10, h101.mono_world hX, h102.mono_world hX, h103.mono_world hX⟩,
+    ⟨u11, p11, a11, b11, h111.mono_world hX, h112.mono_world hX, h113.mono_world hX⟩,
+    ⟨u12, p12, a121, b121, a122, b122, a123, b123, h121.mono_world hX, h122.mono_world hX,
+      h123.mono_world hX, hX.node _ _ h124, h125.mono_world hX, h126.mono_world hX, h127.mono_world hX⟩⟩
 
 theorem StringTypeSchema.mono_world (hX : WorldExtends W W') {e : Std.U32} (h : W.StringTypeSchema e) :
     W'.StringTypeSchema e := by
@@ -193,9 +198,9 @@ theorem StringTypeSchema.mono_world (hX : WorldExtends W W') {e : Std.U32} (h : 
     k1, hX.decl _ _ d1, s1, hst.mono_world hX, k2, hX.decl _ _ d2, s2,
     k3, hX.decl _ _ d3, s3, k4, hX.decl _ _ d4, s4, k5, k6, k7,
     c1.mono_world hX, c2.mono_world hX,
-    ⟨f, r, sec, res, hX.node _ _ hc1, hX.node _ _ hc2, hc3.mono_world hX, hc4.mono_world hX⟩,
-    ⟨p4, a4, b4, hX.node _ _ h41, h42.mono_world hX, h43.mono_world hX⟩,
-    ⟨p5, a5, b5, hX.node _ _ h51, h52.mono_world hX, h53.mono_world hX⟩⟩
+    ⟨f, r, sec, res, hc1.mono_world hX, hc2.mono_world hX, hc3.mono_world hX, hc4.mono_world hX⟩,
+    ⟨p4, a4, b4, h41.mono_world hX, h42.mono_world hX, h43.mono_world hX⟩,
+    ⟨p5, a5, b5, h51.mono_world hX, h52.mono_world hX, h53.mono_world hX⟩⟩
 
 end World
 
@@ -234,7 +239,7 @@ theorem AbsentArg.mono_world (hX : WorldExtends W W') {n : Std.U32} {i : Nat} (h
     AbsentArg W' n i := by
   obtain ⟨d, value, hints, k, body, t, dom, rest, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
   exact ⟨d, value, hints, k, body, t, dom, rest, hX.decl _ _ h1, h2, h3, h4.mono_world hX, h5,
-    h6.mono_world hX, h7.mono_world hX, hX.node _ _ h8, h9.mono_world hX⟩
+    h6.mono_world hX, h7.mono_world hX, h8.mono_world hX, h9.mono_world hX⟩
 
 theorem Agree.mono_world (hX : WorldExtends W W') {e : Std.U32} {σ σ' : CEnv} (h : Agree W e σ σ') :
     Agree W' e σ σ' :=
@@ -557,6 +562,14 @@ theorem Derives.mono_world {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ f
     intro _ hX; exact .lamFull (by wm hX h1) (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h5) (by wm hX h6) (ih4 hX) (by wm hX h8) (by wm hX h9)
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro _ hX; exact .inferPi (by wm hX h1) (ih1 hX) (ih2 hX) (ih3 hX) (by wm hX h5) (by wm hX h6) (ih4 hX) (ih5 hX)
+  | tailEnd _ ih => intro _ hX; exact .tailEnd (ih hX)
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    intro _ hX; exact .tailHave (by wm hX h) (i1 hX) (i2 hX) (i3 hX) (i4 hX)
+      (fun d => i5 d hX) (fun d => i6 d hX) hs ht (i7 hX)
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    intro _ hX; exact .tailLet (by wm hX h) (i1 hX) (i2 hX) (i3 hX) (i4 hX)
+      (fun d => i5 d hX) (fun d => i6 d hX) (i7 hX) (i8 hX)
+  | haveFull h _ _ i1 i2 => intro _ hX; exact .haveFull (by wm hX h) (i1 hX) (i2 hX)
   | letIO h1 _ _ ih1 ih2 => intro _ hX; exact .letIO (by wm hX h1) (ih1 hX) (ih2 hX)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro _ hX; exact .letFull (by wm hX h1) (ih1 hX) (ih2 hX) (ih3 hX) (ih4 hX) (fun hd => ih5 hd hX) (fun hd => ih6 hd hX) (ih7 hX) (ih8 hX)

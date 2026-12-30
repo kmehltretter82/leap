@@ -188,7 +188,7 @@ theorem reads_rename_closedAt {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
       refine .pi (iht htCl hΓ₁ hsub ht htSort) ?_
       rw [hlift2]
       exact ihb (d := d + 1) (Ξ₁ := Ξ₁.snocVar t') hbCl (hΓ₁.snoc ⟨uD, htSort⟩) hsub' hb hbSort
-  | letE ty v bd iht ihv ihb =>
+  | letE ty v bd _ iht ihv ihb =>
     intro d m₁ m₂ Ξ₁ Ξ₂ τ e T ⟨htCl, hvCl, hbCl⟩ hΓ₁ hsub hrd hty
     cases hrd with
     | letE ht hv hb =>
@@ -446,7 +446,7 @@ theorem genTerm_toTerm?_closedAt_rb :
     simp only [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at ht
     obtain ⟨ta, hta, tb, htb, rfl⟩ := ht
     exact ⟨iha hta ha, ihb htb hb⟩
-  | letE a v b iha ihv ihb =>
+  | letE a v b _ iha ihv ihb =>
     intro t d ht ⟨ha, hv, hb⟩
     simp only [GenTerm.toTerm?, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at ht
     obtain ⟨ta, hta, tv, htv, tb, htb, rfl⟩ := ht
@@ -710,10 +710,10 @@ theorem genTerm_toTerm?_eq_close_of_noPriv (priv : Nat → Name) :
     intro ⟨ht, hb⟩
     change (GenTerm.toTerm? t).bind (fun t' => (GenTerm.toTerm? b).bind fun b' => some (Term.pi t' b')) = _
     rw [iht ht, ihb hb]; rfl
-  | letE t v b iht ihv ihb =>
+  | letE t v b nd iht ihv ihb =>
     intro ⟨ht, hv, hb⟩
     change (GenTerm.toTerm? t).bind (fun t' => (GenTerm.toTerm? v).bind fun v' =>
-      (GenTerm.toTerm? b).bind fun b' => some (Term.letE t' v' b')) = _
+      (GenTerm.toTerm? b).bind fun b' => some (Term.letE t' v' b' nd)) = _
     rw [iht ht, ihv hv, ihb hb]; rfl
   | proj hd i s ihs =>
     cases hd with
@@ -1829,7 +1829,7 @@ resume_proof restore_major_term_parts := by
       exact ⟨_, _, restoreExprT_free_vars .., restoreExprT_free_vars .., rfl⟩
     have hrecN : M.recName (.privFam a.val) = none := rfl
     have htplA : M.template (.privFam a.val) =
-        some (auxTemplate syn.genP (syn.registry[a]).key (syn.registry[a]).key.containerOcc) := by
+        some (auxTemplate syn.genP (syn.fullKeys a) (syn.registry[a]).key.containerOcc) := by
       simp [M, restoreMaps, a.isLt]
     rw [hrecN, htplA]
     simp only [OpenTermH.vars, List.length_append, List.length_map, Nat.le_add_right, ↓reduceIte]
@@ -1843,7 +1843,7 @@ resume_proof restore_major_term_parts := by
     rw [htake, hdrop, hinst]; rfl
   have hcl_res : (g_hd.apps (OpenTermH.vars (syn.genSorts j).indices)).ClosedAt 0 :=
     restoreExprT_closedAt syn.genP M.template M.recName
-      (restoreMaps_template_props P b syn bev ctorNames)
+      (restoreMaps_template_props P b syn bev hlay ctorNames)
       majorG.treeSize (Nat.le_refl _) hrestEq hmajorCl
   have htoT : GenTerm.toTerm? (g_hd.apps (OpenTermH.vars (syn.genSorts j).indices)) =
       some (((syn.genSorts j).indices.map fun p => Term.free p.1).foldl Term.app t_hd) :=
@@ -2431,7 +2431,7 @@ theorem restore_motive_term (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev :
   have hrest_mot : restoreExprT syn.genP M.template M.recName motG =
       some (OpenTermH.bindRaw false ((syn.genSorts j).indices ++ [((syn.genSorts j).majorId, g_maj)]) (.sort syn.elim)) := by
     dsimp only [motG]
-    rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev ctorNames) false]
+    rw [restoreExprT_bindRaw syn.genP M.template M.recName (restoreMaps_template_props P b syn bev hlay ctorNames) false]
     have hidxMap : (syn.genSorts j).indices.mapM (fun p => (restoreExprT syn.genP M.template M.recName p.2).map (p.1, ·)) =
         some (syn.genSorts j).indices := by
       have hInp := (genSort_noPriv P b syn bev hlay).2 j
@@ -2791,7 +2791,7 @@ theorem openTerm_closedAt_mapHead {Hd₁ Hd₂ : Type} (f : Hd₁ → Hd₂) :
   | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => intro _ _; trivial
   | app _ _ iha ihb => intro _ ⟨ha, hb⟩; exact ⟨iha ha, ihb hb⟩
   | lam _ _ iha ihb | pi _ _ iha ihb => intro _ ⟨ha, hb⟩; exact ⟨iha ha, ihb hb⟩
-  | letE _ _ _ iha ihv ihb => intro _ ⟨ha, hv, hb⟩; exact ⟨iha ha, ihv hv, ihb hb⟩
+  | letE _ _ _ _ iha ihv ihb => intro _ ⟨ha, hv, hb⟩; exact ⟨iha ha, ihv hv, ihb hb⟩
   | proj _ _ _ ihs => intro _ hs; exact ihs hs
 
 private theorem extMapCtx_teleTake_rb (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev : BlockEv P b syn)
@@ -3017,7 +3017,7 @@ theorem restore_ctor_fields_small (P : Pred) (b : BlockDecl) (syn : BlockSyn b) 
         intro hm; exact hnd'.2.2 _ hm _ List.mem_cons_self rfl
       have hcl_k : (fields'[k]'(by omega)).2.ClosedAt 0 :=
         restoreExprT_closedAt syn.genP (restoreMaps b syn ctorNames).template
-          (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev ctorNames)
+          (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev hlay ctorNames)
           (OpenTerm.toGen ft).treeSize (Nat.le_refl _) hrestF
           (openTerm_closedAt_mapHead SessionHead.toGen hftCl)
       have htakeSucc : fields'.take (k + 1) = fields'.take k ++ [fields'[k]'(by omega)] :=
@@ -3571,7 +3571,7 @@ resume_proof restore_ih_small_parts := by
         intro hm2; exact hnd'.2.2 _ hm2 _ List.mem_cons_self rfl
       have hcl_m : (args'[m]'(by omega)).2.ClosedAt 0 :=
         restoreExprT_closedAt syn.genP (restoreMaps b syn ctorNames).template
-          (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev ctorNames)
+          (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev hlay ctorNames)
           (OpenTerm.toGen at').treeSize (Nat.le_refl _) hrestA
           (openTerm_closedAt_mapHead SessionHead.toGen hatCl)
       have htakeSucc : args'.take (m + 1) = args'.take m ++ [args'[m]'(by omega)] :=
@@ -3640,7 +3640,7 @@ finish_proof restore_ih_small_parts := by
       hrestI hitPl hitAv hΓargsWF (hExpMapFull.symm ▸ hEq_args) hitRd hIdxTyΓ
   have hcl_i : (indices'[i.val]'(by omega)).ClosedAt 0 :=
     restoreExprT_closedAt syn.genP (restoreMaps b syn ctorNames).template
-      (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev ctorNames)
+      (restoreMaps b syn ctorNames).recName (restoreMaps_template_props P b syn bev hlay ctorNames)
       (OpenTerm.toGen it').treeSize (Nat.le_refl _) hrestI
       (openTerm_closedAt_mapHead SessionHead.toGen hitCl)
   have hrd_i' : Reads E₁ .all ρ₁ syn.recUniverses hnd_rec (LocalContext.ofCtx (Γ_g ++ Δ_args))

@@ -23,8 +23,8 @@ namespace Layered.Check
 body `body`. -/
 inductive ReclosedBinders (nodes : Nat → Option expr_ast.Node) (lam : Bool) : U32 → List U32 → U32 → Prop
   | nil {e : U32} : ReclosedBinders nodes lam e List.nil e
-  | cons {e d b body : U32} {ds : List U32} :
-      nodes e.val = some (if lam then .Lam d b else .Pi d b) → ReclosedBinders nodes lam b ds body →
+  | cons {e d b body nm : U32} {info : U8} {ds : List U32} :
+      nodes e.val = some (if lam then .Lam d b nm info else .Pi d b nm info) → ReclosedBinders nodes lam b ds body →
       ReclosedBinders nodes lam e (d :: ds) body
 
 /-- A term denoting `bindRaw lam xs rb` under the closing stack `clos` has a binder per pair of `xs`:
@@ -44,7 +44,7 @@ theorem bindRaw_reclosed (lam : Bool) {nodes : Nat → Option expr_ast.Node} {rb
     have hB : closeStack ((bindRaw lam xs rb).close x.1 0) clos 1 =
         closeStack (bindRaw lam xs rb) (x.1 :: clos) 0 := rfl
     rw [hB] at h
-    have key : ∀ {d b : U32}, nodes e.val = some (if lam then .Lam d b else .Pi d b) →
+    have key : ∀ {d b nm : U32} {info : U8}, nodes e.val = some (if lam then .Lam d b nm info else .Pi d b nm info) →
         RawTermDenotes nodes d (closeStack x.2 clos 0) →
         RawTermDenotes nodes b (closeStack (bindRaw lam xs rb) (x.1 :: clos) 0) →
         ∃ ds body, ReclosedBinders nodes lam e ds body ∧ ds.length = (x :: xs).length ∧
@@ -52,7 +52,7 @@ theorem bindRaw_reclosed (lam : Bool) {nodes : Nat → Option expr_ast.Node} {rb
             RawTermDenotes nodes ds[i]
               (closeStack (x :: xs)[i].2 ((((x :: xs).take i).map Prod.fst).reverse ++ clos) 0)) ∧
           RawTermDenotes nodes body (closeStack rb (((x :: xs).map Prod.fst).reverse ++ clos) 0) := by
-      intro d b hc hd hb
+      intro d b nm info hc hd hb
       obtain ⟨ds, body, hR, hlen, hds, hbody⟩ := bindRaw_reclosed lam xs (x.1 :: clos) hb
       refine ⟨d :: ds, body, .cons hc hR, by simp [hlen], fun i hi hx => ?_, by simpa using hbody⟩
       cases i with
@@ -63,10 +63,10 @@ theorem bindRaw_reclosed (lam : Bool) {nodes : Nat → Option expr_ast.Node} {rb
     cases lam with
     | true =>
       simp only [binderRaw] at h
-      cases h with | lam hc hd hb => exact key (by simpa using hc) hd hb
+      cases h with | lam hc hd hb => exact key hc hd hb
     | false =>
       simp only [binderRaw] at h
-      cases h with | pi hc hd hb => exact key (by simpa using hc) hd hb
+      cases h with | pi hc hd hb => exact key hc hd hb
 
 
 /-- An opened local's type has a raw denotation. -/
@@ -151,13 +151,13 @@ theorem openSteps_locals {q : Usize} {c c' : check.Checker} {ls ls' : alloc.vec.
     (h : OpenSteps q c ls e k c' ls' body) : ∃ ys, ls'.val = ls.val ++ ys ∧ (q = 0#usize → ys.length = k) := by
   induction h with
   | done => exact ⟨[], by simp, fun _ => rfl⟩
-  | @lamFirst c ls e ty b ty1 t1 x c1 ls1 k c' ls' body _ _ _ _ hpush _ ih =>
+  | @varFirst c ls e ty b ty1 t1 x c1 ls1 k c' ls' body _ _ _ _ hpush _ ih =>
     obtain ⟨ys, hys, hl⟩ := ih
     exact ⟨x :: ys, by rw [hys, vec_push_val hpush]; simp, fun hq => by simp [hl hq]⟩
-  | @letFirst c ls e ty v b ty1 t1 v1 t2 x c1 ls1 k c' ls' body _ _ _ _ _ hpush _ ih =>
+  | @letFirst c ls e ty v b _ ty1 t1 v1 t2 x c1 ls1 k c' ls' body _ _ _ _ _ hpush _ ih =>
     obtain ⟨ys, hys, hl⟩ := ih
     exact ⟨x :: ys, by rw [hys, vec_push_val hpush]; simp, fun hq => by simp [hl hq]⟩
-  | lamLater hq _ _ ih =>
+  | varLater hq _ _ ih =>
     obtain ⟨ys, hys, -⟩ := ih
     exact ⟨ys, hys, fun h0 => absurd h0 hq⟩
   | letLater hq _ _ ih =>

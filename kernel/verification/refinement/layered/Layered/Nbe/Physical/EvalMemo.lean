@@ -1,3 +1,4 @@
+import Layered.Nbe.Physical.EvalCore
 import Layered.Nbe.Physical.RegionBinders
 import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.PureRun
@@ -185,32 +186,51 @@ theorem eval_memo_keyed_closure1_step {W : World} {fs : Proof.Core.Functions}
   core_opaque dsimp only [Proof.Core.eval_memo_keyed.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.body] at h
   exact hc.eval_compound hinv hrep hbel hallow hpat h
 
+private def BinderAt (W : World) (k : scope_backend.PackedKind) (e d b : U32) : Prop :=
+  ∃ nm info, (k = .Lam ∧ W.node e = some (.Lam d b nm info)) ∨
+    (k = .Pi ∧ W.node e = some (.Pi d b nm info))
+
+private theorem binderAt_of_read {W G Δ} {en : nbe.Engine} {vw : nbe.View}
+    {p : scope_backend.PackedNode} {e d b : U32}
+    (hinv : Inv W G Δ en) (hpat : PackedAt en e p) (hlp : p.kind = .Lam ∨ p.kind = .Pi)
+    (view : en.view = ok vw) (read : nbe.View.binder vw p = ok (d, b)) : BinderAt W p.kind e d b := by
+  obtain ⟨vw', hvw, hp⟩ := hpat
+  rw [view] at hvw
+  cases Result.ok_injective hvw
+  obtain ⟨nd, node, -, -, -, -, -, lam, pi, -⟩ := hinv.world.packed vw e p view hp
+  rcases hlp with hk | hk
+  · obtain ⟨dom, nm, heq, row⟩ := lam hk
+    obtain ⟨hd, hb⟩ := binder_children row read
+    subst d b nd
+    exact ⟨_, _, .inl ⟨hk, node⟩⟩
+  · obtain ⟨dom, nm, heq, row⟩ := pi hk
+    obtain ⟨hd, hb⟩ := binder_children row read
+    subst d b nd
+    exact ⟨_, _, .inr ⟨hk, node⟩⟩
+
 private theorem BinderEntry.eval {W G} {Δ : Ctx} {en : nbe.Engine} {key : nbe.EnvId} {e : U32}
-    {p : scope_backend.PackedNode} {σ : CEnv} {eval_key : U64} {pi : Bool} {v : nbe.V}
-    (entry : BinderEntry W G Δ.context (EngineRd en) (pi, p.a, key, p.b) v)
-    (hinv : Inv W G Δ en) (hrep : EnvRep (EngineRd en) key σ)
-    (hnf : ¬ HasFree W e) (hpat : PackedAt en e p)
-    (hkey : table.pack key e = ok eval_key) (hlp : p.kind = .Lam ∨ p.kind = .Pi)
-    (kind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq p.kind .Pi = ok pi) :
+    {k : scope_backend.PackedKind} {d b1 : U32} {σ : CEnv} {eval_key : U64} {pi : Bool} {v : nbe.V}
+    (entry : BinderEntry W G Δ.context (EngineRd en) (pi, d, key, b1) v)
+    (hrep : EnvRep (EngineRd en) key σ)
+    (hnf : ¬ HasFree W e)
+    (hkey : table.pack key e = ok eval_key) (node : BinderAt W k e d b1)
+    (kind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq k .Pi = ok pi) :
     EvalEntry W (EngineRd en) G eval_key v := by
   obtain ⟨slot, _, origin⟩ := entry
-  obtain ⟨vw, hvw, hpAt⟩ := hpat
-  obtain ⟨nd, hndW, _, _, _, _, _, hL, hPi, _, _, _, _⟩ := hinv.world.packed vw e p hvw hpAt
-  have node : W.node e = some (.Lam p.a p.b) ∨ W.node e = some (.Pi p.a p.b) :=
-    hlp.imp (fun h => hL h ▸ hndW) (fun h => hPi h ▸ hndW)
+  obtain ⟨nm, info, branches⟩ := node
+  have node : W.node e = some (.Lam d b1 nm info) ∨ W.node e = some (.Pi d b1 nm info) :=
+    branches.imp And.right And.right
   have he := evalOrigin_binder (Δ := Δ) (H := G.handles) (e := key) node
   rw [evalOrigin_no_free hnf] at he
   have hu : UsableBy (G.handles.env key) (G.handles.val v) := by
     rw [origin, ← he]
     exact LocalOrigin.Refines.refl _
-  rcases hlp with hkd | hkd <;> rw [hkd] at kind <;>
+  rcases branches with ⟨hkd, hndW⟩ | ⟨hkd, hndW⟩ <;> rw [hkd] at kind <;>
     unfold scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq at kind <;>
     cases Result.ok_injective kind
-  · have hndEq := hL hkd; subst hndEq
-    exact ⟨key, e, σ, .lam p.a σ p.b, pack_val hkey, hrep, .lam slot hrep,
+  · exact ⟨key, e, σ, .lam d σ b1, pack_val hkey, hrep, .lam slot hrep,
       fun _ hσ => .lam hσ, hu, fun _ _ _ => .lam hndW ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)⟩
-  · have hndEq := hPi hkd; subst hndEq
-    exact ⟨key, e, σ, .pi p.a σ p.b, pack_val hkey, hrep, .pi slot hrep,
+  · exact ⟨key, e, σ, .pi d σ b1, pack_val hkey, hrep, .pi slot hrep,
       fun _ hσ => .pi hσ, hu, fun _ _ _ => .pi hndW ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)⟩
 
 private theorem evalEntryResult {W G G' Δ} {en out : nbe.Engine} {key : nbe.EnvId} {e : U32}
@@ -228,20 +248,20 @@ private theorem evalEntryResult {W G G' Δ} {en out : nbe.Engine} {key : nbe.Env
   · rw [evalOrigin_no_free hnf]; exact hev0
 
 private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
-    {key : nbe.EnvId} {e : U32} {p : scope_backend.PackedNode} {σ : CEnv}
+    {key : nbe.EnvId} {e : U32} {k : scope_backend.PackedKind} {d b1 : U32} {σ : CEnv}
     {r : core.result.Result nbe.V nbe.Fail} {eval_key : U64}
     (hinv : Inv W G Δ en) (idle : en.region = none) (hrep : EnvRep (EngineRd en) key σ)
-    (hnf : ¬ HasFree W e) (hallow : (G.handles.env key).Allows Δ) (hpat : PackedAt en e p)
-    (hkey : table.pack key e = ok eval_key) (hlp : p.kind = .Lam ∨ p.kind = .Pi)
+    (hnf : ¬ HasFree W e) (hallow : (G.handles.env key).Allows Δ)
+    (hkey : table.pack key e = ok eval_key) (node : BinderAt W k e d b1)
     {t : table.Table nbe.V} {slot : Usize} {old : table.Slot nbe.V} {b2 : Bool}
     (hpP : EnginePost W G Δ en { en with s := { en.s with eval := t } } G)
     (hvac : t.slots.val[slot.val]? = some old) (hempty : old.key = table.EMPTY)
-    (hb2 : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq p.kind .Pi = ok b2)
+    (hb2 : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq k .Pi = ok b2)
     (h : (do
       let b3 ← std.collections.hash.map.HashMap.is_empty en.closures
       let s : Sum _ ((core.result.Result nbe.V nbe.Fail) × _) ←
         if b3
-        then ok (Sum.inl t)
+        then ok (Sum.inl ())
         else
           do
           let o ←
@@ -258,9 +278,9 @@ private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
               nbe.EnvId.Insts.CoreHashHash U32.Insts.CoreHashHash)
               (TupleWVUT.Insts.CoreCmpEq Bool.Insts.CoreCmpEq
               core.cmp.EqU32 nbe.EnvId.Insts.CoreCmpEq core.cmp.EqU32)
-              en.closures (b2, p.a, key, p.b)
+              en.closures (b2, d, key, b1)
           match o with
-          | none => ok (Sum.inl t)
+          | none => ok (Sum.inl ())
           | some found =>
             let t1 ←
               table.Table.insert_at nbe.V.Insts.CoreMarkerCopy
@@ -268,12 +288,12 @@ private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
             ok (Sum.inr (core.result.Result.Ok
               found, { en with s := { en.s with eval := t1 } }))
       match s with
-      | Sum.inl t1 =>
+      | Sum.inl _ =>
         if b2
         then
           let (v, self1) ←
-            nbe.Engine.push { en with s := { en.s with eval := t1 } }
-              (nbe.Val.Pi p.a key p.b)
+            nbe.Engine.push { en with s := { en.s with eval := t } }
+              (nbe.Val.Pi d key b1)
           let t2 ←
             table.Table.insert_at nbe.V.Insts.CoreMarkerCopy
               nbe.V.Insts.CoreDefaultDefault self1.s.eval slot eval_key v
@@ -281,8 +301,8 @@ private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
             { self1 with s := { self1.s with eval := t2 } })
         else
           let (v, self1) ←
-            nbe.Engine.push { en with s := { en.s with eval := t1 } }
-              (nbe.Val.Lam p.a key p.b)
+            nbe.Engine.push { en with s := { en.s with eval := t } }
+              (nbe.Val.Lam d key b1)
           let t2 ←
             table.Table.insert_at nbe.V.Insts.CoreMarkerCopy
               nbe.V.Insts.CoreDefaultDefault self1.s.eval slot eval_key v
@@ -303,33 +323,21 @@ private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
     | some v =>
       obtain ⟨_, insert, branch⟩ := bind_eq_ok branch
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Sum.inr.inj (Result.ok_injective branch))
-      have entry := (hinv.binders.get hit).eval hinv hrep hnf hpat hkey hlp hb2
+      have entry := (hinv.binders.get hit).eval hrep hnf hkey node hb2
       have valid := entry.mono hpP.ext hpP.ghost
       obtain ⟨_, _, _, _, pk, env, val, sc, usable, ev⟩ := valid
       have post := hpP.inv.setEvalAt idle hvac hempty insert pk env val sc usable ev
       exact evalEntryResult (hpP.trans post) hrep hnf hkey (entry.mono (hpP.trans post).ext (hpP.trans post).ghost)
-  | inl t1 =>
-    have same : t = t1 := by
-      split at branch
-      · exact Sum.inl.inj (Result.ok_injective branch)
-      obtain ⟨o, _, branch⟩ := bind_eq_ok branch
-      cases o with
-      | none => exact Sum.inl.inj (Result.ok_injective branch)
-      | some v =>
-        obtain ⟨_, _, branch⟩ := bind_eq_ok branch
-        cases Result.ok_injective branch
-    subst t1
+  | inl _ =>
     dsimp only at h
-    obtain ⟨vw, hvw, hpAt⟩ := hpat
-    obtain ⟨nd, hndW, _, _, _, _, _, hL, hPi, _, _, _, _⟩ := hinv.world.packed vw e p hvw hpAt
-    rcases hlp with hkd | hkd
+    obtain ⟨nm, info, branches⟩ := node
+    rcases branches with ⟨hkd, hndW⟩ | ⟨hkd, hndW⟩
     · have hLam : b2 = false := by
         rw [hkd] at hb2
         unfold scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq at hb2
         exact (Result.ok_injective hb2).symm
       subst hLam
       simp only [Bool.false_eq_true, ↓reduceIte] at h
-      have hndEq := hL hkd; subst hndEq
       obtain ⟨⟨v, self1⟩, hpush, h⟩ := bind_eq_ok h
       obtain ⟨t1, ht1, h⟩ := bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -340,14 +348,14 @@ private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
         hp1.ghost.envOrigin (hrep.mono hpP.ext)
       have hGv' : G1.handles.val v = G1.handles.env key := by
         rw [hGv, evalOrigin_no_free hnf, hkeyOrig]
-      have hscV : ScopedBy σ.Below (.lam p.a σ p.b) := fun _ hσB => .lam hσB
+      have hscV : ScopedBy σ.Below (.lam d σ b1) := fun _ hσB => .lam hσB
       have huV : UsableBy (G1.handles.env key) (G1.handles.val v) := by
         rw [hGv']; exact LocalOrigin.Refines.refl _
-      have hevV : Evidence W G1.locals (G1.handles.env key) (.eval σ e (.lam p.a σ p.b)) :=
+      have hevV : Evidence W G1.locals (G1.handles.env key) (.eval σ e (.lam d σ b1)) :=
         fun _ _ _ => .lam hndW ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)
       have hp2 := hp1.inv.setEvalAt (hp1.effect.idle idle) (hpushEval.symm ▸ hvac) hempty ht1 (pack_val hkey)
         ((hrep.mono hpP.ext).mono hp1.ext) hrV hscV huV hevV
-      refine ⟨G1, (hpP.trans hp1).trans hp2, .lam p.a σ p.b, hrV.mono hp2.ext, hscV, ?_, ?_⟩
+      refine ⟨G1, (hpP.trans hp1).trans hp2, .lam d σ b1, hrV.mono hp2.ext, hscV, ?_, ?_⟩
       · rw [evalOrigin_no_free hnf]; exact huV
       · rw [evalOrigin_no_free hnf]; exact hevV
     · have hPiKind : b2 = true := by
@@ -356,7 +364,6 @@ private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
         exact (Result.ok_injective hb2).symm
       subst hPiKind
       simp only [↓reduceIte] at h
-      have hndEq := hPi hkd; subst hndEq
       obtain ⟨⟨v, self1⟩, hpush, h⟩ := bind_eq_ok h
       obtain ⟨t1, ht1, h⟩ := bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
@@ -367,14 +374,14 @@ private theorem evalBinderVacancy {W G Δ} {en en' : nbe.Engine}
         hp1.ghost.envOrigin (hrep.mono hpP.ext)
       have hGv' : G1.handles.val v = G1.handles.env key := by
         rw [hGv, evalOrigin_no_free hnf, hkeyOrig]
-      have hscV : ScopedBy σ.Below (.pi p.a σ p.b) := fun _ hσB => .pi hσB
+      have hscV : ScopedBy σ.Below (.pi d σ b1) := fun _ hσB => .pi hσB
       have huV : UsableBy (G1.handles.env key) (G1.handles.val v) := by
         rw [hGv']; exact LocalOrigin.Refines.refl _
-      have hevV : Evidence W G1.locals (G1.handles.env key) (.eval σ e (.pi p.a σ p.b)) :=
+      have hevV : Evidence W G1.locals (G1.handles.env key) (.eval σ e (.pi d σ b1)) :=
         fun _ _ _ => .pi hndW ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl σ)
       have hp2 := hp1.inv.setEvalAt (hp1.effect.idle idle) (hpushEval.symm ▸ hvac) hempty ht1 (pack_val hkey)
         ((hrep.mono hpP.ext).mono hp1.ext) hrV hscV huV hevV
-      refine ⟨G1, (hpP.trans hp1).trans hp2, .pi p.a σ p.b, hrV.mono hp2.ext, hscV, ?_, ?_⟩
+      refine ⟨G1, (hpP.trans hp1).trans hp2, .pi d σ b1, hrV.mono hp2.ext, hscV, ?_, ?_⟩
       · rw [evalOrigin_no_free hnf]; exact huV
       · rw [evalOrigin_no_free hnf]; exact hevV
 
@@ -390,7 +397,8 @@ private theorem evalRegionBinder {W G Δ} {en en' : nbe.Engine}
         let (f, self1) ← nbe.Engine.fail_depth_limit en
         ok (core.result.Result.Err f, self1)
       else
-        let (d, b2) ← scope_backend.PackedNode.binary p
+        let vw ← nbe.Engine.view en
+        let (d, b2) ← nbe.View.binder vw p
         let pk1 ← scope_backend.PackedNode.impl.kind p
         let is_pi ←
           scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq pk1
@@ -424,9 +432,9 @@ private theorem evalRegionBinder {W G Δ} {en en' : nbe.Engine}
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
     have hpF := EnginePost.of_fail_depth_limit hinv hfd
     exact ⟨G, hpF, FailureIn.of_plain (fail_depth_limit_plain hfd)⟩
-  · obtain ⟨⟨d, b1⟩, hbin, h⟩ := bind_eq_ok h
-    obtain ⟨hdEq, hb1Eq⟩ := Prod.mk.inj (Result.ok_injective hbin)
-    subst hdEq; subst hb1Eq
+  · obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
+    obtain ⟨⟨d, b1⟩, hbin, h⟩ := bind_eq_ok h
+    have node := binderAt_of_read hinv hpat hlp hvw hbin
     obtain ⟨pk1, hpk1, h⟩ := bind_eq_ok h
     have hpk1Eq : pk1 = p.kind := (Result.ok_injective hpk1).symm
     subst hpk1Eq
@@ -436,33 +444,30 @@ private theorem evalRegionBinder {W G Δ} {en en' : nbe.Engine}
     | some found =>
       obtain ⟨_, write, h⟩ := bind_eq_ok h
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-      have entry := (hinv.lookupClosure lookup).eval hinv hrep hnf hpat hkey hlp hb2
+      have entry := (hinv.lookupClosure lookup).eval hrep hnf hkey node hb2
       have post := hinv.insertEvalRegion write entry
       exact evalEntryResult post hrep hnf hkey (entry.mono post.ext post.ghost)
     | none =>
       dsimp only at h
-      obtain ⟨vw, hvw, hpAt⟩ := hpat
-      obtain ⟨nd, hndW, _, _, _, _, _, hL, hPi, _, _, _, _⟩ := hinv.world.packed vw e p hvw hpAt
-      rcases hlp with hkd | hkd
+      obtain ⟨nm, info, branches⟩ := node
+      rcases branches with ⟨hkd, hndW⟩ | ⟨hkd, hndW⟩
       · have hb : b2 = false := by
           rw [hkd] at hb2
           unfold scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq at hb2
           exact (Result.ok_injective hb2).symm
         subst hb
         simp only [Bool.false_eq_true, ↓reduceIte] at h
-        have hndEq := hL hkd; subst hndEq
         obtain ⟨⟨v, self1⟩, push, h⟩ := bind_eq_ok h
         obtain ⟨_, insert, h⟩ := bind_eq_ok h
         obtain ⟨_, write, h⟩ := bind_eq_ok h
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         obtain ⟨G1, hp, read, origin⟩ := hinv.of_push_lam hrep hallow hndW push
-        have entry : BinderEntry W G1 Δ.context (EngineRd self1) (false, p.a, key, p.b) v :=
+        have entry : BinderEntry W G1 Δ.context (EngineRd self1) (false, d, key, b1) v :=
           ⟨(push_spec push).2.2.1, Option.isSome_iff_exists.mpr ⟨_, hp.ext.envs _ _ hrep.node.choose_spec.1⟩,
             by rw [hp.ghost.envOrigin hrep, origin, evalOrigin_binder (.inl hndW)]⟩
         have valid := hp.inv.insertClosure insert entry (by
           intro idle; rw [(push_spec push).2.2.2.1] at idle; exact False.elim (present idle))
-        have ev := entry.eval hp.inv (hrep.mono hp.ext) hnf
-          (packedAt_of_same_packed (en := en) (p := p) ⟨vw, hvw, hpAt⟩ hp.sameT hp.samePacked) hkey (.inl hkd) hb2
+        have ev := entry.eval (hrep.mono hp.ext) hnf hkey ⟨nm, info, .inl ⟨hkd, hndW⟩⟩ hb2
         have store := valid.inv.insertEvalRegion write (ev.mono valid.ext valid.ghost)
         exact evalEntryResult (hp.trans (valid.trans store)) hrep hnf hkey
           (ev.mono (valid.trans store).ext (valid.trans store).ghost)
@@ -472,19 +477,17 @@ private theorem evalRegionBinder {W G Δ} {en en' : nbe.Engine}
           exact (Result.ok_injective hb2).symm
         subst hb
         simp only [↓reduceIte] at h
-        have hndEq := hPi hkd; subst hndEq
         obtain ⟨⟨v, self1⟩, push, h⟩ := bind_eq_ok h
         obtain ⟨_, insert, h⟩ := bind_eq_ok h
         obtain ⟨_, write, h⟩ := bind_eq_ok h
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         obtain ⟨G1, hp, read, origin⟩ := hinv.of_push_pi hrep hallow hndW push
-        have entry : BinderEntry W G1 Δ.context (EngineRd self1) (true, p.a, key, p.b) v :=
+        have entry : BinderEntry W G1 Δ.context (EngineRd self1) (true, d, key, b1) v :=
           ⟨(push_spec push).2.2.1, Option.isSome_iff_exists.mpr ⟨_, hp.ext.envs _ _ hrep.node.choose_spec.1⟩,
             by rw [hp.ghost.envOrigin hrep, origin, evalOrigin_binder (.inr hndW)]⟩
         have valid := hp.inv.insertClosure insert entry (by
           intro idle; rw [(push_spec push).2.2.2.1] at idle; exact False.elim (present idle))
-        have ev := entry.eval hp.inv (hrep.mono hp.ext) hnf
-          (packedAt_of_same_packed (en := en) (p := p) ⟨vw, hvw, hpAt⟩ hp.sameT hp.samePacked) hkey (.inr hkd) hb2
+        have ev := entry.eval (hrep.mono hp.ext) hnf hkey ⟨nm, info, .inr ⟨hkd, hndW⟩⟩ hb2
         have store := valid.inv.insertEvalRegion write (ev.mono valid.ext valid.ghost)
         exact evalEntryResult (hp.trans (valid.trans store)) hrep hnf hkey
           (ev.mono (valid.trans store).ext (valid.trans store).ghost)
@@ -626,14 +629,14 @@ theorem eval_memo_keyed_step {W : World} {fs : Proof.Core.Functions}
           have hpF := EnginePost.of_fail_depth_limit hpP.inv hfd
           exact ⟨G, hpP.trans hpF, FailureIn.of_plain (fail_depth_limit_plain hfd)⟩
         · rw [ite_eq_right depth] at h
+          obtain ⟨vw, hvw, h⟩ := bind_eq_ok h
           obtain ⟨⟨d, b1⟩, hbin, h⟩ := bind_eq_ok h
-          obtain ⟨hdEq, hb1Eq⟩ := Prod.mk.inj (Result.ok_injective hbin)
-          subst hdEq; subst hb1Eq
+          have node := binderAt_of_read hpP.inv (packedAt_of_same_packed hpat rfl rfl) hlp hvw hbin
           obtain ⟨pk1, hpk1, h⟩ := bind_eq_ok h
           have hpk1Eq : pk1 = p.kind := (Result.ok_injective hpk1).symm
           subst hpk1Eq
           obtain ⟨b2, hb2, h⟩ := bind_eq_ok h
-          exact evalBinderVacancy hinv idle hrep hnf hallow hpat hkey hlp hpP hvac hempty hb2 h
+          exact evalBinderVacancy hinv idle hrep hnf hallow hkey node hpP hvac hempty hb2 h
     · have hbFalse : b = false := by
         cases hkd : p.kind with
         | Lam => exact absurd (.inl hkd) hlp
@@ -2037,7 +2040,13 @@ theorem eval_memo_keyed_stepP {W : World} {cl : PureClosures} {own : Option Inpu
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_memo_keyed.closure.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.index) q (x1, x2)))
     (hKeyedC1 : ∀ q, AllReplies (LegalReply cl own) q →
       EvalClosurePackedSpec W (fun x1 x2 =>
-        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_memo_keyed.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.index) q (x1, x2))) :
+        atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.eval_memo_keyed.closure_1.Insts.CoreOpsFunctionFnOnceTupleMut4EngineResultVFail.call_once.index) q (x1, x2)))
+    (hExtra : ∀ {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {vw : nbe.View} {idx : U32} {out}
+        {q q' : Cursor pureSignature},
+      Inv W G Δ en → en.view = ok vw →
+      (Leap.Host.Twin.Body.Kernel.nbe.View.impl.extra vw idx).eval
+          (Leap.Host.Twin.Body.Kernel.nbe.View.impl.extra vw idx).entry q = ok (out, q') →
+      AllReplies (LegalReply cl own) q → nbe.View.impl.extra vw idx = ok out) :
     ∀ q, AllReplies (LegalReply cl own) q →
       ScopedEvalSpec W (fun en key e p =>
         atCursor (fun x => (evalMemoKeyedMember x).evalWith cc (evalMemoKeyedMember x).entry) q (en, key, e, p)) := by
@@ -2071,8 +2080,16 @@ theorem eval_memo_keyed_stepP {W : World} {cl : PureClosures} {own : Option Inpu
             rcases hlp with hkd | hkd <;> (rw [hkd] at hb; exact (Result.ok_injective hb).symm)
           subst hbTrue
           replace h := (evalWith_dite_pos (p := ((true : Bool) = true)) rfl).symm.trans h
-          obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
-          exact evalRegionBinder hinv (Region.present mode active) hrep hnf hallow hpat hkey hlp h
+          apply evalRegionBinder hinv (Region.present mode active) hrep hnf hallow hpat hkey hlp
+          by_cases depth : en.depth ≥ en.depth_limit
+          · rw [ite_eq_left depth]
+            exact (MBody.evalWith_lift_ok ((evalWith_dite_pos depth).symm.trans h)).1
+          rw [ite_eq_right depth]
+          replace h := (evalWith_dite_neg depth).symm.trans h
+          obtain ⟨vw, hvw, h⟩ := bind_lift_ok h
+          obtain ⟨pair, _, hb, h⟩ := bind_body_ok h
+          rw [hvw, bind_ok, binder_read_src (fun ha => hExtra hinv hvw ha hleg) hb, bind_ok]
+          exact (MBody.evalWith_lift_ok h).1
         · have hbFalse : b = false := by
             cases hkd : p.kind with
             | Lam => exact absurd (.inl hkd) hlp
@@ -2112,12 +2129,12 @@ theorem eval_memo_keyed_stepP {W : World} {cl : PureClosures} {own : Option Inpu
         rcases hlp with hkd | hkd <;> (rw [hkd] at hb; exact (Result.ok_injective hb).symm)
       subst hbTrue
       replace h := (evalWith_dite_pos (p := ((true : Bool) = true)) rfl).symm.trans h
-      obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
-      obtain ⟨⟨p1, t⟩, hprobe, h⟩ := bind_eq_ok h
+      obtain ⟨⟨p1, t⟩, hprobe, h⟩ := bind_lift_ok h
       have hpP := hinv.probeEval idle hprobe
       set enP : nbe.Engine := { en with s := { en.s with eval := t } }
       cases p1 with
       | Found v =>
+        obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
         have hlive := table_key_pair_live (pack_val hkey)
           (.inl (env_slot_lt_max hinv.clearable hrep.node.choose_spec.1))
@@ -2127,20 +2144,23 @@ theorem eval_memo_keyed_stepP {W : World} {cl : PureClosures} {own : Option Inpu
           (EvalEntry.mono (hinv.cache.eval eval_key v hhas) hpP.ext hpP.ghost)
       | Vacant slot =>
         obtain ⟨old, hvac, hempty⟩ := probe_vacant hprobe
-        change (if en.depth ≥ en.depth_limit then _ else _) = ok (r, en') at h
-        split at h
-        · obtain ⟨⟨f, self1⟩, hfd, h⟩ := bind_eq_ok h
+        by_cases depth : en.depth ≥ en.depth_limit
+        · obtain ⟨h, -⟩ := MBody.evalWith_lift_ok ((evalWith_dite_pos depth).symm.trans h)
+          obtain ⟨⟨f, self1⟩, hfd, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
           have hpF := EnginePost.of_fail_depth_limit hpP.inv hfd
           exact ⟨G, hpP.trans hpF, FailureIn.of_plain (fail_depth_limit_plain hfd)⟩
-        · obtain ⟨⟨d, b1⟩, hbin, h⟩ := bind_eq_ok h
-          obtain ⟨hdEq, hb1Eq⟩ := Prod.mk.inj (Result.ok_injective hbin)
-          subst hdEq; subst hb1Eq
+        · replace h := (evalWith_dite_neg depth).symm.trans h
+          obtain ⟨vw, hvw, h⟩ := bind_lift_ok h
+          obtain ⟨⟨d, b1⟩, _, hb, h⟩ := bind_body_ok h
+          have read := binder_read_src (fun ha => hExtra hpP.inv hvw ha hleg) hb
+          have node := binderAt_of_read hpP.inv (packedAt_of_same_packed hpat rfl rfl) hlp hvw read
+          obtain ⟨h, -⟩ := MBody.evalWith_lift_ok h
           obtain ⟨pk1, hpk1, h⟩ := bind_eq_ok h
           have hpk1Eq : pk1 = p.kind := (Result.ok_injective hpk1).symm
           subst hpk1Eq
           obtain ⟨b2, hb2, h⟩ := bind_eq_ok h
-          exact evalBinderVacancy hinv idle hrep hnf hallow hpat hkey hlp hpP hvac hempty hb2 h
+          exact evalBinderVacancy hinv idle hrep hnf hallow hkey node hpP hvac hempty hb2 h
     · have hbFalse : b = false := by
         cases hkd : p.kind with
         | Lam => exact absurd (.inl hkd) hlp

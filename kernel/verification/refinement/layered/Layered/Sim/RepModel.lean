@@ -1,3 +1,4 @@
+import LeapRefinement.EndStatement.Realizes
 import Model.Step
 import Layered.Check.InputPrefix
 import Layered.Check.NameTables
@@ -15,10 +16,91 @@ ghost checkpoint state (`SavedMark`, `RepGhost`), and the three model-coupling c
 - `RepJobsModel` (relating `s.jobs` to the unchecked deferred entries of `k`).
 -/
 
+namespace Model
+open Leap.SessionTheory (SessionHead)
+open Leap.SessionTheory.Nested (BinderInfo)
+
+private def binderCode : BinderInfo → Fin 4
+  | .default => 0
+  | .implicit => 1
+  | .strictImplicit => 2
+  | .instImplicit => 3
+
+private theorem binderCode_info (i : BinderInfo) : Term.annotate.info (binderCode i) = i := by
+  cases i <;> rfl
+
+/-- Labels carried by a constructor row. The let bit belongs to the term itself. -/
+def CtorLabels.ofTree : Leap.SessionTheory.Nested.Tree SessionHead → CtorLabels
+  | .app f a => .app (ofTree f) (ofTree a)
+  | .lam n bi t b | .pi n bi t b => .binder n (binderCode bi) (ofTree t) (ofTree b)
+  | .letE n _ t v b => .letE n (ofTree t) (ofTree v) (ofTree b)
+  | .proj _ _ s => .proj (ofTree s)
+  | .mdata _ s => ofTree s
+  | _ => .leaf
+
+theorem Term.annotate_ofTree {t : Term} {d : Leap.SessionTheory.Nested.Tree SessionHead}
+    (read : t.toOpen = OpenTerm.ofKeyTree d) :
+    t.annotate (CtorLabels.ofTree d) = some d.stripMetadata := by
+  induction d generalizing t with
+  | mdata _ _ ih => exact ih read
+  | _ =>
+    cases t <;> simp [Term.toOpen, OpenTerm.ofKeyTree] at read
+    simp_all [Term.annotate, CtorLabels.ofTree, Leap.SessionTheory.Nested.Tree.stripMetadata, ULevel.toRaw_ofRaw,
+      binderCode_info, List.map_map, Function.comp_def]
+
+theorem Term.annotate_projects {t : Term} {l : CtorLabels} {d : Leap.SessionTheory.Nested.Tree SessionHead}
+    (read : t.annotate l = some d) : OpenTerm.ofKeyTree d = t.toOpen := by
+  induction t generalizing l d with
+  | app _ _ ihf iha | lam _ _ ihf iha | pi _ _ ihf iha =>
+    cases l <;> simp only [annotate, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq, reduceCtorEq] at read
+    obtain ⟨_, hf, _, ha, rfl⟩ := read
+    simp only [OpenTerm.ofKeyTree, toOpen, ihf hf, iha ha]
+  | letE _ _ _ _ iht ihv ihb =>
+    cases l <;> simp only [annotate, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq, reduceCtorEq] at read
+    obtain ⟨_, ht, _, hv, _, hb, rfl⟩ := read
+    simp only [OpenTerm.ofKeyTree, toOpen, iht ht, ihv hv, ihb hb]
+  | proj _ _ _ ih =>
+    cases l <;> simp only [annotate, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq, reduceCtorEq] at read
+    obtain ⟨_, hs, rfl⟩ := read
+    simp only [OpenTerm.ofKeyTree, toOpen, ih hs]
+  | free => cases l <;> simp [annotate] at read
+  | _ =>
+    cases l <;> simp [annotate] at read
+    subst d
+    simp [OpenTerm.ofKeyTree, toOpen, ULevel.ofRaw_toRaw, List.map_map, Function.comp_def]
+
+private theorem binderCode_of_info (i : Fin 4) : binderCode (Term.annotate.info i) = i := by
+  have cases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+  rcases cases with rfl | rfl | rfl | rfl <;> rfl
+
+/-- A successful reconstruction fixes the entire label tree, including unused binder names. -/
+theorem Term.annotate_labels {t : Term} {l : CtorLabels} {d : Leap.SessionTheory.Nested.Tree SessionHead}
+    (read : t.annotate l = some d) : CtorLabels.ofTree d = l := by
+  induction t generalizing l d with
+  | app _ _ ihf iha | lam _ _ ihf iha | pi _ _ ihf iha =>
+    cases l <;> simp only [annotate, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq, reduceCtorEq] at read
+    obtain ⟨_, hf, _, ha, rfl⟩ := read
+    simp [CtorLabels.ofTree, ihf hf, iha ha, binderCode_of_info]
+  | letE _ _ _ _ iht ihv ihb =>
+    cases l <;> simp only [annotate, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq, reduceCtorEq] at read
+    obtain ⟨_, ht, _, hv, _, hb, rfl⟩ := read
+    simp only [CtorLabels.ofTree, iht ht, ihv hv, ihb hb]
+  | proj _ _ _ ih =>
+    cases l <;> simp only [annotate, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq, reduceCtorEq] at read
+    obtain ⟨_, hs, rfl⟩ := read
+    simp only [CtorLabels.ofTree, ih hs]
+  | free => cases l <;> simp [annotate] at read
+  | _ =>
+    cases l <;> simp [annotate] at read
+    subst d
+    rfl
+
+end Model
+
 namespace Layered.Sim
 
 open Aeneas Aeneas.Std Kernel Leap.EndStatement Layered.Check
-open Model (Name ULevel Term Hints Rule QuotKind Kind Row Signature Safety CtorDecl IndDecl
+open Model (Name ULevel Term CtorLabels Hints Rule QuotKind Kind Row Signature Safety CtorDecl IndDecl
   MutualDef Decl Entry K allRows logical)
 
 /-! ### Handle denotation into `Model` trees -/
@@ -64,18 +146,21 @@ inductive DenotesTerm (s : parse.Input) : U32 → Term → Prop where
       termCell s.t.scope e.val = some (.App f a) →
       DenotesTerm s f tf → DenotesTerm s a ta →
       DenotesTerm s e (.app tf ta)
-  | lam {e t b tt tb} :
-      termCell s.t.scope e.val = some (.Lam t b) →
+  | lam {e t b tt tb binderName info nm} :
+      termCell s.t.scope e.val = some (.Lam t b binderName info) →
+      DenotesName s binderName nm → info.val < 4 →
       DenotesTerm s t tt → DenotesTerm s b tb →
       DenotesTerm s e (.lam tt tb)
-  | pi {e t b tt tb} :
-      termCell s.t.scope e.val = some (.Pi t b) →
+  | pi {e t b tt tb binderName info nm} :
+      termCell s.t.scope e.val = some (.Pi t b binderName info) →
+      DenotesName s binderName nm → info.val < 4 →
       DenotesTerm s t tt → DenotesTerm s b tb →
       DenotesTerm s e (.pi tt tb)
-  | letE {e t v b tt tv tb} :
-      termCell s.t.scope e.val = some (.Let t v b) →
+  | letE {e t v b tt tv tb binderName nd nm} :
+      termCell s.t.scope e.val = some (.Let t v b binderName nd) →
+      DenotesName s binderName nm →
       DenotesTerm s t tt → DenotesTerm s v tv → DenotesTerm s b tb →
-      DenotesTerm s e (.letE tt tv tb)
+      DenotesTerm s e (.letE tt tv tb nd)
   | proj {e n i a nm ta} :
       termCell s.t.scope e.val = some (.Proj n i a) →
       DenotesName s n nm → DenotesTerm s a ta →
@@ -87,6 +172,114 @@ inductive DenotesTerm (s : parse.Input) : U32 → Term → Prop where
   | byteArrayLit {e bs} :
       termCell s.t.scope e.val = some (.ByteArray bs) →
       DenotesTerm s e (.byteArrayLit (bs.val.map fun b => UInt8.ofNat b.val))
+
+theorem DenotesLevel.raw {s : parse.Input} {l u} (h : DenotesLevel s l u) :
+    RawUnivTreeDenotes (captureArenas s) l u.toRaw := by
+  induction h with
+  | zero cell => exact .zero cell
+  | param cell n => exact .param cell n
+  | succ cell _ ih => exact .succ cell ih
+  | max cell _ _ ih₁ ih₂ => exact .max cell ih₁ ih₂
+  | imax cell _ _ ih₁ ih₂ => exact .imax cell ih₁ ih₂
+
+private theorem binderInfoAt_exists {i : Nat} (valid : i < 4) : ∃ bi, binderInfoAt i = some bi := by
+  have cases : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by omega
+  rcases cases with rfl | rfl | rfl | rfl <;> exact ⟨_, rfl⟩
+
+/-- A constructor type without free handles has an annotated reading. Reading the same node into a
+public term erases the labels and keeps the let bit. -/
+theorem DenotesTerm.annotated {s : parse.Input} {e t} (h : DenotesTerm s e t)
+    (closed : t.toOpen.toClosedDExpr ≠ none) :
+    ∃ d, AnnotatedTreeAt (captureArenas s) e d ∧ t.toOpen = Model.OpenTerm.ofKeyTree d := by
+  induction h with
+  | bound cell => exact ⟨_, .bound cell, rfl⟩
+  | free => exact False.elim (closed rfl)
+  | sort cell u => exact ⟨_, .sort cell u.raw, by simp [Term.toOpen, Model.OpenTerm.ofKeyTree, ULevel.ofRaw_toRaw]⟩
+  | const cell named den =>
+    refine ⟨_, .const cell named (List.forall₂_map_right_iff.mpr (den.imp (fun _ _ h => h.raw))), ?_⟩
+    simp [Term.toOpen, Model.OpenTerm.ofKeyTree, List.map_map, Function.comp_def, ULevel.ofRaw_toRaw]
+  | app cell _ _ ihf iha =>
+    obtain ⟨_, df, ef⟩ := ihf (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    obtain ⟨_, da, ea⟩ := iha (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    exact ⟨_, .app cell df da, by simp only [Term.toOpen, Model.OpenTerm.ofKeyTree, ef, ea]⟩
+  | lam cell n valid _ _ iht ihb | pi cell n valid _ _ iht ihb =>
+    obtain ⟨bi, hbi⟩ := binderInfoAt_exists valid
+    obtain ⟨_, dt, et⟩ := iht (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    obtain ⟨_, db, eb⟩ := ihb (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    first | refine ⟨_, .lam cell n hbi dt db, ?_⟩ | refine ⟨_, .pi cell n hbi dt db, ?_⟩
+    simp only [Term.toOpen, Model.OpenTerm.ofKeyTree, et, eb]
+  | letE cell n _ _ _ iht ihv ihb =>
+    obtain ⟨_, dt, et⟩ := iht (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    obtain ⟨_, dv, ev⟩ := ihv (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    obtain ⟨_, db, eb⟩ := ihb (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    exact ⟨_, .letE cell n dt dv db, by simp only [Term.toOpen, Model.OpenTerm.ofKeyTree, et, ev, eb]⟩
+  | proj cell n _ ih =>
+    obtain ⟨_, ds, es⟩ := ih (fun eq => closed (by simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq]))
+    exact ⟨_, .proj cell n ds, by simp only [Term.toOpen, Model.OpenTerm.ofKeyTree, es]⟩
+  | natLit cell => exact ⟨_, .natLit cell, rfl⟩
+  | strLit cell => exact ⟨_, .strLit cell, rfl⟩
+  | byteArrayLit cell => exact ⟨_, .byteArrayLit cell, rfl⟩
+
+theorem DenotesTerm.ctorLabels {s : parse.Input} {e t} (h : DenotesTerm s e t)
+    (closed : t.toOpen.toClosedDExpr ≠ none) :
+    ∃ d, AnnotatedTreeAt (captureArenas s) e d ∧ t.annotate (Model.CtorLabels.ofTree d) = some d := by
+  obtain ⟨d, hd, read⟩ := h.annotated closed
+  exact ⟨d, hd, by rw [Term.annotate_ofTree read, hd.clean]⟩
+
+open Leap.Refinement.Terms in
+theorem DenotesTerm.closedTree {s : parse.Input} {e t} (h : DenotesTerm s e t)
+    {raw : RawTerm} (read : RawTermDenotes (termCell s.t.scope) e raw)
+    (bound : raw.freeBound = 0) : ∃ d, t.toOpen.toClosedDExpr = some d := by
+  induction h generalizing raw with
+  | bound | sort | const | natLit | strLit | byteArrayLit => exact ⟨_, rfl⟩
+  | free cell =>
+    cases read with
+    | free => simp [RawTerm.freeBound] at bound
+    | _ => simp_all
+  | app cell _ _ ihf iha =>
+    cases read with
+    | app node hf ha =>
+      cases Option.some.inj (cell.symm.trans node)
+      simp only [RawTerm.freeBound] at bound
+      obtain ⟨_, eq₁⟩ := ihf hf (by omega)
+      obtain ⟨_, eq₂⟩ := iha ha (by omega)
+      simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq₁, eq₂]
+    | _ => simp_all
+  | lam cell _ _ _ _ ihf iha =>
+    cases read with
+    | lam node hf ha =>
+      cases Option.some.inj (cell.symm.trans node)
+      simp only [RawTerm.freeBound] at bound
+      obtain ⟨_, eq₁⟩ := ihf hf (by omega)
+      obtain ⟨_, eq₂⟩ := iha ha (by omega)
+      simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq₁, eq₂]
+    | _ => simp_all
+  | pi cell _ _ _ _ ihf iha =>
+    cases read with
+    | pi node hf ha =>
+      cases Option.some.inj (cell.symm.trans node)
+      simp only [RawTerm.freeBound] at bound
+      obtain ⟨_, eq₁⟩ := ihf hf (by omega)
+      obtain ⟨_, eq₂⟩ := iha ha (by omega)
+      simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, eq₁, eq₂]
+    | _ => simp_all
+  | letE cell _ _ _ _ iht ihv ihb =>
+    cases read with
+    | letE node ht hv hb =>
+      cases Option.some.inj (cell.symm.trans node)
+      simp only [RawTerm.freeBound] at bound
+      obtain ⟨_, et⟩ := iht ht (by omega)
+      obtain ⟨_, ev⟩ := ihv hv (by omega)
+      obtain ⟨_, eb⟩ := ihb hb (by omega)
+      simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, et, ev, eb]
+    | _ => simp_all
+  | proj cell _ _ ih =>
+    cases read with
+    | proj node hs =>
+      cases Option.some.inj (cell.symm.trans node)
+      obtain ⟨_, es⟩ := ih hs bound
+      simp [Term.toOpen, Model.OpenTerm.toClosedDExpr, es]
+    | _ => simp_all
 
 def hintsOfRaw : env.Hints → Hints
   | .Opaque => .opaque
@@ -133,14 +326,125 @@ def DenotesSig (s : parse.Input) (raw : env.Decl) (sig : Signature) : Prop :=
   List.Forall₂ (DenotesName s) raw.params.val sig.params ∧
   DenotesTerm s raw.ty sig.type
 
-/-- Raw `env.Decl` denotes `Model.Row` in `s`. -/
-structure DenotesRow (s : parse.Input) (raw : env.Decl) (r : Row) : Prop where
+/-- Inspection also reads rows left by a failed transaction. Those rows need not have closed types. -/
+structure DenotesRowFields (s : parse.Input) (raw : env.Decl) (r : Row) : Prop where
   «name» : DenotesName s raw.«name» r.name
   params : List.Forall₂ (DenotesName s) raw.params.val r.params
   type : DenotesTerm s raw.ty r.type
   kind : DenotesKind s raw.kind r.kind
   unsafeEq : raw.unsafe_ = r.unsafeFlag
   partialEq : raw.«partial» = r.partialFlag
+
+/-- Only installed constructors carry discovery labels. The entire tree is fixed by the stored type. -/
+def RowLabels (s : parse.Input) (e : U32) (r : Row) : Prop :=
+  match r.kind with
+  | .ctor .. => ∃ tree, AnnotatedTreeAt (captureArenas s) e tree ∧ r.ctorTree = some tree
+  | _ => r.ctorLabels = .leaf
+
+structure DenotesRow (s : parse.Input) (raw : env.Decl) (r : Row) : Prop
+    extends DenotesRowFields s raw r where
+  labels : RowLabels s raw.ty r
+
+theorem DenotesRow.ctorType {s : parse.Input} {raw : env.Decl} {r : Row}
+    {owner np nf} (h : DenotesRow s raw r) (kind : r.kind = .ctor owner np nf) :
+    ∃ tree, AnnotatedTreeAt (captureArenas s) raw.ty tree ∧ r.ctorTree = some tree := by
+  simpa only [RowLabels, kind] using h.labels
+
+theorem DenotesRow.labels_eq {s : parse.Input} {raw : env.Decl} {a b : Row}
+    (l : DenotesRow s raw a) (r : DenotesRow s raw b) (kind : a.kind = b.kind) :
+    a.ctorLabels = b.ctorLabels := by
+  have ha := l.labels
+  have hb := r.labels
+  unfold RowLabels at ha hb
+  rw [kind] at ha
+  cases hk : b.kind <;> rw [hk] at ha hb <;> try exact ha.trans hb.symm
+  obtain ⟨ta, sa, ea⟩ := ha
+  obtain ⟨tb, sb, eb⟩ := hb
+  rw [sa.functional sb] at ea
+  exact (Term.annotate_labels ea).symm.trans (Term.annotate_labels eb)
+
+theorem DenotesRowFields.install {s : parse.Input} {raw : env.Decl} {r : Row}
+    (h : DenotesRowFields s raw r)
+    (closed : ∀ owner np nf, r.kind = .ctor owner np nf → r.type.toOpen.toClosedDExpr ≠ none) :
+    ∃ l, DenotesRow s raw { r with ctorLabels := l } := by
+  have fields : ∀ l, DenotesRowFields s raw { r with ctorLabels := l } :=
+    fun _ => ⟨h.name, h.params, h.type, h.kind, h.unsafeEq, h.partialEq⟩
+  suffices ∃ l, RowLabels s raw.ty { r with ctorLabels := l } by
+    obtain ⟨l, hl⟩ := this
+    exact ⟨l, fields l, hl⟩
+  cases k : r.kind with
+  | ctor owner np nf =>
+    obtain ⟨t, read, eq⟩ := h.type.ctorLabels (closed owner np nf k)
+    refine ⟨CtorLabels.ofTree t, ?_⟩
+    simp only [RowLabels]
+    exact ⟨t, read, eq⟩
+  | _ =>
+    exact ⟨.leaf, rfl⟩
+
+/-- The row retains even the labels of a constructor with no nested hits of its own. -/
+theorem DenotesRow.submitted_ctorTree {s : parse.Input} {raw : env.Decl} {r : Row}
+    {pre : CapturedArenas} {e t owner np nf}
+    (h : DenotesRow s raw r) (kind : r.kind = .ctor owner np nf)
+    (pres : ConstructorTypePreserved pre (captureArenas s) e raw.ty)
+    (read : AnnotatedTreeAt pre e t) : r.ctorTree = some t := by
+  obtain ⟨_, stored, eq⟩ := h.ctorType kind
+  rw [pres.agree read stored]
+  exact eq
+
+section ConstructorSeeds
+open Leap.SessionTheory (SessionHead)
+
+/-- A positive catalogue lookup reads the entire type of every sibling constructor
+from its own installed row, in the order of the former's constructor names. -/
+theorem installedCtors_of_readings {rows : List Row} {rf : Row}
+    {np ni cs recFlag nst all res idx imp isK hasProj hasEta large}
+    {trees : List (Leap.SessionTheory.Nested.Tree SessionHead)}
+    (mem : rf ∈ rows)
+    (former : rf.kind = .former np ni cs recFlag nst all res idx imp isK hasProj hasEta large)
+    (reads : List.Forall₂ (fun cn tree =>
+      ∃ rc ∈ rows, rc.name = cn ∧ (∃ nf, rc.kind = .ctor rf.name np nf) ∧
+        ∃ s raw, DenotesRow s raw rc ∧ AnnotatedTreeAt (captureArenas s) raw.ty tree) cs trees) :
+    Model.InstalledCtors rows np (.name rf.name) trees := by
+  refine ⟨rf, mem, rfl, _, _, _, _, _, _, _, _, _, _, _, _, former, reads.imp ?_⟩
+  rintro cn tree ⟨rc, hr, hname, ⟨nf, kind⟩, s, raw, den, read⟩
+  obtain ⟨_, stored, eq⟩ := den.ctorType kind
+  cases stored.functional read
+  exact ⟨rc, hr, hname, ⟨nf, kind⟩, eq, Term.annotate_projects eq⟩
+
+/-- The same unpeeled trees witness installation and the submitted seeds. In
+particular, peeling never supplies labels for the discarded parameter domains. -/
+theorem installedSeeds_of_submitted {rows : List Row} {rf : Row}
+    {np ni cs recFlag nst all res idx imp isK hasProj hasEta large}
+    {pre : CapturedArenas} {handles : List U32} {seeds : List (Leap.SessionTheory.Nested.Tree SessionHead)}
+    (mem : rf ∈ rows)
+    (former : rf.kind = .former np ni cs recFlag nst all res idx imp isK hasProj hasEta large)
+    (installed : List.Forall₂ (fun cn e =>
+      ∃ rc ∈ rows, rc.name = cn ∧ (∃ nf, rc.kind = .ctor rf.name np nf) ∧
+        ∃ s raw, DenotesRow s raw rc ∧ ConstructorTypePreserved pre (captureArenas s) e raw.ty) cs handles)
+    (submitted : List.Forall₂ (fun e body =>
+      ∃ d, AnnotatedTreeAt pre e d ∧ d.peelPis np = some body) handles seeds) :
+    ∃ trees, Model.InstalledCtors rows np (.name rf.name) trees ∧
+      trees.mapM (Leap.SessionTheory.Nested.Tree.peelPis np) = some seeds := by
+  suffices ∃ trees, List.Forall₂ (fun cn tree =>
+      ∃ rc ∈ rows, rc.name = cn ∧ (∃ nf, rc.kind = .ctor rf.name np nf) ∧
+        ∃ s raw, DenotesRow s raw rc ∧ AnnotatedTreeAt (captureArenas s) raw.ty tree) cs trees ∧
+      trees.mapM (Leap.SessionTheory.Nested.Tree.peelPis np) = some seeds by
+    obtain ⟨trees, read, peel⟩ := this
+    exact ⟨trees, installedCtors_of_readings mem former read, peel⟩
+  clear former mem
+  induction installed generalizing seeds with
+  | nil => cases submitted; exact ⟨List.nil, .nil, rfl⟩
+  | cons h _ ih =>
+    cases submitted with
+    | cons hseed rest =>
+      obtain ⟨rc, hr, hname, kind, s, raw, den, tree, before, after⟩ := h
+      obtain ⟨_, read, peel⟩ := hseed
+      cases before.functional read
+      obtain ⟨trees, tail, eq⟩ := ih rest
+      refine ⟨tree :: trees, .cons ⟨rc, hr, hname, kind, s, raw, den, after⟩ tail, ?_⟩
+      simp [List.mapM_cons, peel, eq]
+
+end ConstructorSeeds
 
 /-- Every occupied cell of the seven term arenas of `t₀` keeps its value in `t`. -/
 def TermCellsExtend (t₀ t : term.Terms) : Prop :=
@@ -196,20 +500,20 @@ inductive MentionsName (t : term.Terms) : U32 → U32 → Prop where
       termCell t.scope e.val = some (.App f a) → MentionsName t f m → MentionsName t e m
   | appR {e f a m} :
       termCell t.scope e.val = some (.App f a) → MentionsName t a m → MentionsName t e m
-  | lamT {e ty b m} :
-      termCell t.scope e.val = some (.Lam ty b) → MentionsName t ty m → MentionsName t e m
-  | lamB {e ty b m} :
-      termCell t.scope e.val = some (.Lam ty b) → MentionsName t b m → MentionsName t e m
-  | piT {e ty b m} :
-      termCell t.scope e.val = some (.Pi ty b) → MentionsName t ty m → MentionsName t e m
-  | piB {e ty b m} :
-      termCell t.scope e.val = some (.Pi ty b) → MentionsName t b m → MentionsName t e m
-  | letT {e ty v b m} :
-      termCell t.scope e.val = some (.Let ty v b) → MentionsName t ty m → MentionsName t e m
-  | letV {e ty v b m} :
-      termCell t.scope e.val = some (.Let ty v b) → MentionsName t v m → MentionsName t e m
-  | letB {e ty v b m} :
-      termCell t.scope e.val = some (.Let ty v b) → MentionsName t b m → MentionsName t e m
+  | lamT {e ty b m binderName info} :
+      termCell t.scope e.val = some (.Lam ty b binderName info) → MentionsName t ty m → MentionsName t e m
+  | lamB {e ty b m binderName info} :
+      termCell t.scope e.val = some (.Lam ty b binderName info) → MentionsName t b m → MentionsName t e m
+  | piT {e ty b m binderName info} :
+      termCell t.scope e.val = some (.Pi ty b binderName info) → MentionsName t ty m → MentionsName t e m
+  | piB {e ty b m binderName info} :
+      termCell t.scope e.val = some (.Pi ty b binderName info) → MentionsName t b m → MentionsName t e m
+  | letT {e ty v b m binderName nd} :
+      termCell t.scope e.val = some (.Let ty v b binderName nd) → MentionsName t ty m → MentionsName t e m
+  | letV {e ty v b m binderName nd} :
+      termCell t.scope e.val = some (.Let ty v b binderName nd) → MentionsName t v m → MentionsName t e m
+  | letB {e ty v b m binderName nd} :
+      termCell t.scope e.val = some (.Let ty v b binderName nd) → MentionsName t b m → MentionsName t e m
   | projOwner {e n i a} :
       termCell t.scope e.val = some (.Proj n i a) → MentionsName t e n
   | projArg {e n i a m} :
@@ -471,21 +775,21 @@ theorem DenotesTerm.functional {s : parse.Input} {e : U32} {t₁ t₂ : Term}
       rw [hc] at hc'; cases hc'
       rw [ihf hf', iha ha']
     | _ => simp_all
-  | lam hc _ _ iht ihb =>
+  | lam hc _ _ _ _ iht ihb =>
     cases h₂ with
-    | lam hc' ht' hb' =>
+    | lam hc' _ _ ht' hb' =>
       rw [hc] at hc'; cases hc'
       rw [iht ht', ihb hb']
     | _ => simp_all
-  | pi hc _ _ iht ihb =>
+  | pi hc _ _ _ _ iht ihb =>
     cases h₂ with
-    | pi hc' ht' hb' =>
+    | pi hc' _ _ ht' hb' =>
       rw [hc] at hc'; cases hc'
       rw [iht ht', ihb hb']
     | _ => simp_all
-  | letE hc _ _ _ iht ihv ihb =>
+  | letE hc _ _ _ _ iht ihv ihb =>
     cases h₂ with
-    | letE hc' ht' hv' hb' =>
+    | letE hc' _ ht' hv' hb' =>
       rw [hc] at hc'; cases hc'
       rw [iht ht', ihv hv', ihb hb']
     | _ => simp_all
@@ -585,9 +889,9 @@ theorem DenotesTerm.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
     exact .const (hc _ _ he) (DenotesName.mono hext hn)
       (hls.imp fun _ _ x => DenotesLevel.mono hext x)
   | app he _ _ ihf iha => exact .app (hc _ _ he) ihf iha
-  | lam he _ _ iht ihb => exact .lam (hc _ _ he) iht ihb
-  | pi he _ _ iht ihb => exact .pi (hc _ _ he) iht ihb
-  | letE he _ _ _ iht ihv ihb => exact .letE (hc _ _ he) iht ihv ihb
+  | lam he hn hi _ _ iht ihb => exact .lam (hc _ _ he) (hn.mono hext) hi iht ihb
+  | pi he hn hi _ _ iht ihb => exact .pi (hc _ _ he) (hn.mono hext) hi iht ihb
+  | letE he hn _ _ _ iht ihv ihb => exact .letE (hc _ _ he) (hn.mono hext) iht ihv ihb
   | proj he hn _ iha => exact .proj (hc _ _ he) (DenotesName.mono hext hn) iha
   | natLit he => exact .natLit (hc _ _ he)
   | strLit he => exact .strLit (hc _ _ he)
@@ -618,11 +922,25 @@ theorem DenotesKind.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
        exact ⟨a, b, c, d, hr.imp fun _ _ x => DenotesRule.mono hext x, e,
          DenotesName.mono hext hn⟩)
 
+/-- The same constructor type handle still reads the original annotated tree
+after extending the name, level and term arenas. -/
+theorem ArenasExtend.ctorType {a b : parse.Input} (grow : ArenasExtend a b)
+    {e t} (read : AnnotatedTreeAt (captureArenas a) e t) :
+    ConstructorTypePreserved (captureArenas a) (captureArenas b) e e :=
+  ConstructorTypePreserved.of_extend read (fun _ _ hn => NameKeyDenotes.mono grow.2.2.2.2.2 hn)
+    grow.2.2.2.1 (fun _ _ hn => grow.2.2.1.node hn)
+
 /-- Proof idea: apply `DenotesName.mono`, `DenotesLevel.mono`, and `DenotesTerm.mono` fieldwise. -/
 theorem DenotesRow.mono {s₀ s : parse.Input} (hext : ArenasExtend s₀ s)
     {raw : env.Decl} {r : Row} (h : DenotesRow s₀ raw r) : DenotesRow s raw r :=
-  ⟨DenotesName.mono hext h.name, h.params.imp fun _ _ x => DenotesName.mono hext x,
-    DenotesTerm.mono hext h.type, DenotesKind.mono hext h.kind, h.unsafeEq, h.partialEq⟩
+  ⟨⟨DenotesName.mono hext h.name, h.params.imp fun _ _ x => DenotesName.mono hext x,
+    DenotesTerm.mono hext h.type, DenotesKind.mono hext h.kind, h.unsafeEq, h.partialEq⟩, by
+      have labels := h.labels
+      unfold RowLabels at labels ⊢
+      cases hk : r.kind <;> rw [hk] at labels <;> try exact labels
+      obtain ⟨tree, ht, eq⟩ := labels
+      exact ⟨tree, ht.extend (fun _ _ hn => NameKeyDenotes.mono hext.2.2.2.2.2 hn)
+        hext.2.2.2.1 (fun _ _ hn => hext.2.2.1.node hn), eq⟩⟩
 
 /-- For any handle `e` that already denotes a `Term` in `s₀`, `MentionsName` is unchanged by
 arena extension `ArenasExtend s₀ s`.
@@ -652,19 +970,19 @@ theorem MentionsName.iff_of_denotes_mono {s₀ s : parse.Input} (hext : ArenasEx
       | appL hc' h' => rw [he'] at hc'; cases hc'; exact .appL he (ihf h')
       | appR hc' h' => rw [he'] at hc'; cases hc'; exact .appR he (iha h')
       | _ => simp [he'] at *
-    | lam he _ _ iht ihb =>
+    | lam he _ _ _ _ iht ihb =>
       have he' := hc _ _ he
       cases hm with
       | lamT hc' h' => rw [he'] at hc'; cases hc'; exact .lamT he (iht h')
       | lamB hc' h' => rw [he'] at hc'; cases hc'; exact .lamB he (ihb h')
       | _ => simp [he'] at *
-    | pi he _ _ iht ihb =>
+    | pi he _ _ _ _ iht ihb =>
       have he' := hc _ _ he
       cases hm with
       | piT hc' h' => rw [he'] at hc'; cases hc'; exact .piT he (iht h')
       | piB hc' h' => rw [he'] at hc'; cases hc'; exact .piB he (ihb h')
       | _ => simp [he'] at *
-    | letE he _ _ _ iht ihv ihb =>
+    | letE he _ _ _ _ iht ihv ihb =>
       have he' := hc _ _ he
       cases hm with
       | letT hc' h' => rw [he'] at hc'; cases hc'; exact .letT he (iht h')

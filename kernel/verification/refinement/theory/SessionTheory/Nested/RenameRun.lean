@@ -16,30 +16,30 @@ open Leap.EndStatement (RawUniv)
 
 variable {Hd Pl : Type} {f : Hd → Hd} {p : Pl → Pl} {D : Hd → Prop} {P : Pl → Prop}
     {cat dest : Catalogue Hd Pl} {primary : List Hd} {privAt : Nat → Hd}
-    {np : Nat} {lsB : List RawUniv}
-    (hf : Reflects D f) (hp : Reflects P p) (prim : ∀ h ∈ primary, D h)
-    (priv : ∀ i, D (privAt i)) (fixed : ∀ i, f (privAt i) = privAt i)
+    {test : OccurrenceTest Hd} {np : Nat} {lsB : List RawUniv}
+    (hf : Reflects D f) (hp : Reflects P p)
+    (guard : GuardAgreement test f primary privAt) (fixed : ∀ i, f (privAt i) = privAt i)
     (self : ∀ hd ci, cat hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
 
-include hf hp prim priv fixed self
+include hf hp guard fixed self
 
-theorem Body.rename {cb e σ out τ} (h : Body cat primary privAt np lsB cb e σ out τ)
+theorem Body.rename {cb e σ out τ} (h : Body test cat primary privAt np lsB cb e σ out τ)
     (read : Readable f p D cat dest e) (keys : Covered D P τ.1) :
-    Body dest (primary.map f) privAt np lsB cb (e.rename f) (renameState f p σ)
+    Body test dest (primary.map f) privAt np lsB cb (e.rename f) (renameState f p σ)
       (out.rename f) (renameState f p τ) := by
   induction h with
   | @hit cb _ _ _ _ args ci ds _ _ _ hh ha sel =>
     rw [rename_privateApp f fixed, List.map_drop]
-    refine .hit (ci := ci.rename f p) (hh.rename hf prim priv fixed read) ?_
+    refine .hit (ci := ci.rename f p) (hh.rename guard read) ?_
       (sel.rename hf hp keys (self _ _ hh.2.1))
     change ((args.map (Tree.rename f)).take ci.nparams).mapM _ = _
-    rw [← List.map_take, Tree.rename_mapM f (fun e => Tree.rename_abstractParam f e np cb 0), ha]
+    rw [← List.map_take, Tree.rename_mapM f (fun e => Tree.rename_keyParam f e np cb), ha]
     rfl
   | app miss _ ha ihf iha =>
     refine .app ?_ (ihf (fun x hx => read x (.inl hx)) (keys.before ha.extendsState))
       (iha (fun x hx => read x (.inr hx)) keys)
     rintro ⟨_, _, _, _, hh⟩
-    obtain ⟨x, xs, c, hc⟩ := hh.reflect hf prim priv fixed read
+    obtain ⟨x, xs, c, hc⟩ := hh.reflect guard read
     exact miss ⟨x, _, xs, c, hc⟩
   | pi _ hb iht ihb =>
     exact .pi (iht (fun x hx => read x (.inl hx)) (keys.before hb.extendsState))
@@ -56,21 +56,21 @@ theorem Body.rename {cb e σ out τ} (h : Body cat primary privAt np lsB cb e σ
   | mdata _ ih => exact .mdata (ih read keys)
   | @leaf _ e _ hl => cases e <;> first | contradiction | exact .leaf trivial
 
-theorem Ctors.rename {cs σ outs τ} (h : Ctors cat primary privAt np lsB cs σ outs τ)
+theorem Ctors.rename {cs σ outs τ} (h : Ctors test cat primary privAt np lsB cs σ outs τ)
     (read : ∀ c ∈ cs, Readable f p D cat dest c) (keys : Covered D P τ.1) :
-    Ctors dest (primary.map f) privAt np lsB (cs.map (Tree.rename f)) (renameState f p σ)
+    Ctors test dest (primary.map f) privAt np lsB (cs.map (Tree.rename f)) (renameState f p σ)
       (outs.map (Tree.rename f)) (renameState f p τ) := by
   induction h with
   | nil => exact .nil
   | cons hb hc ih =>
-    exact .cons (hb.rename hf hp prim priv fixed self (read _ List.mem_cons_self)
+    exact .cons (hb.rename hf hp guard fixed self (read _ List.mem_cons_self)
       (keys.before hc.delta.1)) (ih (fun c hm => read c (List.mem_cons_of_mem _ hm)) keys)
 
-theorem Queue.rename {reg q outs regF} (h : Queue cat primary privAt np lsB reg q outs regF)
+theorem Queue.rename {reg q outs regF} (h : Queue test cat primary privAt np lsB reg q outs regF)
     (read : ∀ cs ∈ q, ∀ c ∈ cs, Readable f p D cat dest c)
     (new : ∀ e ∈ regF.drop reg.length, ∀ c ∈ e.bodies, Readable f p D cat dest c)
     (keys : Covered D P regF) :
-    Queue dest (primary.map f) privAt np lsB (reg.map (Entry.rename f p))
+    Queue test dest (primary.map f) privAt np lsB (reg.map (Entry.rename f p))
       (q.map (List.map (Tree.rename f))) (outs.map (List.map (Tree.rename f)))
       (regF.map (Entry.rename f p)) := by
   induction h with
@@ -82,7 +82,7 @@ theorem Queue.rename {reg q outs regF} (h : Queue cat primary privAt np lsB reg 
     have covered : ∀ e ∈ added ++ more, ∀ c ∈ e.bodies, Readable f p D cat dest c := by
       simpa [hf', he] using new
     rw [hf'] at keys
-    refine .step (hc.rename hf hp prim priv fixed self (read _ List.mem_cons_self)
+    refine .step (hc.rename hf hp guard fixed self (read _ List.mem_cons_self)
       (fun e hm => keys e (List.mem_append_left more hm))) (ih ?_ ?_ (hf'.symm ▸ keys))
     · rw [hrest]
       intro cs hm

@@ -87,9 +87,9 @@ private theorem str_literal_world_pr {W G Δ} {en : nbe.Engine} {vw : nbe.View} 
   | «Sort» => cases hS hk
   | Const => obtain ⟨us, hus, -⟩ := hC hk; cases hus
   | App => cases hA hk
-  | Lam => cases hL hk
-  | Pi => cases hP hk
-  | Let => obtain ⟨v, b, hv, -⟩ := hLet hk; cases hv
+  | Lam => obtain ⟨_, _, heq, -⟩ := hL hk; cases heq
+  | Pi => obtain ⟨_, _, heq, -⟩ := hP hk; cases heq
+  | Let => obtain ⟨_, _, _, heq, -⟩ := hLet hk; cases heq
   | Proj => obtain ⟨tn, idx, hv, -⟩ := hPr hk; cases hv
   | Nat => obtain ⟨bv, hv, -⟩ := hN hk; cases hv
   | ByteArray => obtain ⟨bs, hv, -⟩ := hBa hk; cases hv

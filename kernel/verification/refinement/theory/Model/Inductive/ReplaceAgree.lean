@@ -1,17 +1,14 @@
 module
 
-public import Model.Inductive.CtorValid
-public import Model.Inductive.Exports
+public import Model.Inductive.Layout
 public import SessionTheory.ListLemmas
 
 /-!
-# Replacement runs agree where their container catalogues agree
+# Replay of installed constructor trees
 
-Two runs of nested discovery and replacement (`ReplaceBodyAt`, `ReplaceCtorsAt`, `ReplaceQueueAt`)
-from the same state, whose container lookups agree on every constant head the runs meet, have the
-same outputs and the same final state (`replaceQueueAt_agree`). The heads a run meets are those of
-its queue: `DExprHeadsIn Q` of every queued tree, closed under the sibling constructors of a
-container found at a head in `Q`.
+The projected run bounds the heads visited by discovery. At those heads, row extension
+and name uniqueness preserve the complete annotated constructor inputs. Agreement of
+the annotated walks fixes both the output references and the ordered registry.
 -/
 
 @[expose] public section
@@ -166,36 +163,6 @@ theorem DExprHeadsIn.peelPis :
   | n + 1, .proj _ _ _, _, h, _ | n + 1, .natLit _, _, h, _ | n + 1, .strLit _, _, h, _ | n + 1, .byteArrayLit _, _, h, _ => by
     simp [DExpr.peelPis] at h
 
-theorem forall₂_det {α β : Type _} {R : α → β → Prop}
-    (hR : ∀ a b₁ b₂, R a b₁ → R a b₂ → b₁ = b₂) :
-    ∀ {l : List α} {l₁ l₂ : List β}, List.Forall₂ R l l₁ → List.Forall₂ R l l₂ → l₁ = l₂
-  | _, _, _, .nil, .nil => rfl
-  | _, _, _, .cons h₁ t₁, .cons h₂ t₂ => by rw [hR _ _ _ h₁ h₂, forall₂_det hR t₁ t₂]
-
-theorem siblingsAt_det {ls : List RawUniv} {ci : ContainerAt Hd Pl} {absDs : List (DExpr Hd)}
-    {entries₁ entries₂ : List (AuxEntryAt Hd Pl)}
-    (h₁ : SiblingsAt ls ci absDs entries₁) (h₂ : SiblingsAt ls ci absDs entries₂) :
-    entries₁ = entries₂ := by
-  obtain ⟨hso, hsc, hne₁, hper₁⟩ := h₁
-  obtain ⟨_, _, hne₂, hper₂⟩ := h₂
-  apply List.ext_getElem (by rw [hne₁, hne₂])
-  intro i hi₁ hi₂
-  obtain ⟨hk₁, hb₁⟩ := hper₁ ⟨i, by omega⟩
-  obtain ⟨hk₂, hb₂⟩ := hper₂ ⟨i, by omega⟩
-  dsimp only at hk₁ hk₂ hb₁ hb₂
-  have hbodies := forall₂_det (fun ctor s₁ s₂ h₁ h₂ => by
-    obtain ⟨p₁, c₁, hp₁, hc₁, rfl⟩ := h₁
-    obtain ⟨p₂, c₂, hp₂, hc₂, rfl⟩ := h₂
-    rw [hp₁] at hp₂; cases hp₂
-    rw [hc₁] at hc₂; cases hc₂
-    rfl) hb₁ hb₂
-  cases he₁ : entries₁[i]
-  cases he₂ : entries₂[i]
-  rw [he₁] at hk₁ hbodies
-  rw [he₂] at hk₂ hbodies
-  simp only at hk₁ hk₂ hbodies
-  rw [hk₁, hk₂, hbodies]
-
 /-- The heads of the bodies a run allocates at a hit. -/
 theorem siblingsAt_heads {ls : List RawUniv} {ci : ContainerAt Hd Pl} {absDs : List (DExpr Hd)}
     {entries : List (AuxEntryAt Hd Pl)} (h : SiblingsAt ls ci absDs entries)
@@ -212,19 +179,8 @@ theorem siblingsAt_heads {ls : List RawUniv} {ci : ContainerAt Hd Pl} {absDs : L
     (DExprHeadsIn.copyLevels hc (DExprHeadsIn.peelPis _ hp
       (hcs _ (List.getElem_mem _) ct hct)))
 
-variable {c₁ c₂ : Hd → Option (ContainerAt Hd Pl)} {primary : List Hd} {privAt : Nat → Hd}
+variable {c₁ : Hd → Option (ContainerAt Hd Pl)} {primary : List Hd} {privAt : Nat → Hd}
   {litSupport : Leap.SessionTheory.LiteralKind → Hd → Prop} {np : Nat} {lsB : List RawUniv}
-
-theorem containerHit_agree (hA : ∀ hd, Q hd → c₁ hd = c₂ hd) {reg : List (AuxEntryAt Hd Pl)}
-    {e : DExpr Hd} (he : DExprHeadsIn Q e) {hd : Hd} {ls : List RawUniv} {args : List (DExpr Hd)}
-    {ci : ContainerAt Hd Pl} :
-    ContainerHit c₁ primary privAt litSupport reg e hd ls args ci ↔
-      ContainerHit c₂ primary privAt litSupport reg e hd ls args ci := by
-  constructor
-  · rintro ⟨hs, hc, rest⟩
-    exact ⟨hs, (hA hd (DExprHeadsIn.spine he hs).1) ▸ hc, rest⟩
-  · rintro ⟨hs, hc, rest⟩
-    exact ⟨hs, (hA hd (DExprHeadsIn.spine he hs).1).symm ▸ hc, rest⟩
 
 /-- The arguments of a hit have their heads in `Q`. -/
 theorem containerHit_args_heads {reg : List (AuxEntryAt Hd Pl)} {e : DExpr Hd}
@@ -237,251 +193,147 @@ theorem absDs_heads {np cb : Nat} {args : List (DExpr Hd)} {k : Nat} {absDs : Li
     (hargs : ∀ x ∈ args, DExprHeadsIn Q x)
     (h : (args.take k).mapM (DExpr.abstractParam np cb 0) = some absDs) :
     ∀ x ∈ absDs, DExprHeadsIn Q x := by
-  intro x hx
-  obtain ⟨hlen, hget⟩ := list_mapM_getElem h
-  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hx
-  exact DExprHeadsIn.abstractParam (hget i (by omega) hi)
-    (hargs _ (List.mem_of_mem_take (List.getElem_mem _)))
+  have hp : ∀ x ∈ args.take k, DExprHeadsIn Q x :=
+    fun x hx => hargs x (List.mem_of_mem_take hx)
+  generalize args.take k = xs at hp h
+  induction xs generalizing absDs with
+  | nil => simp at h; subst absDs; simp
+  | cons x xs ih =>
+    simp only [List.mapM_cons, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
+    obtain ⟨y, hy, ys, hys, rfl⟩ := h
+    intro z hz
+    rcases List.mem_cons.mp hz with rfl | hz
+    · exact DExprHeadsIn.abstractParam hy (hp _ List.mem_cons_self)
+    · exact ih (fun _ hm => hp _ (List.mem_cons_of_mem _ hm)) hys _ hz
 
-theorem containerHit_isApp {c : Hd → Option (ContainerAt Hd Pl)} {reg : List (AuxEntryAt Hd Pl)}
-    {e : DExpr Hd} {hd : Hd} {ls : List RawUniv} {args : List (DExpr Hd)} {ci : ContainerAt Hd Pl}
-    (h : ContainerHit c primary privAt litSupport reg e hd ls args ci) : ∃ f a, e = .app f a := by
-  obtain ⟨hs, _, _, _, d, hd', _⟩ := h
-  cases e with
-  | app f a => exact ⟨f, a, rfl⟩
-  | _ =>
-    simp only [DExpr.spine, Prod.mk.injEq] at hs
-    obtain ⟨_, rfl⟩ := hs
-    simp at hd'
+section AnnotatedReplay
 
-/-- Two hits at one tree, read through agreeing catalogues, are the same hit. -/
-theorem containerHit_unique (hA : ∀ hd, Q hd → c₁ hd = c₂ hd) {reg reg' : List (AuxEntryAt Hd Pl)}
-    {e : DExpr Hd} (he : DExprHeadsIn Q e)
-    {hd hd' : Hd} {ls ls' : List RawUniv} {args args' : List (DExpr Hd)} {ci ci' : ContainerAt Hd Pl}
-    (h₁ : ContainerHit c₁ primary privAt litSupport reg e hd ls args ci)
-    (h₂ : ContainerHit c₂ primary privAt litSupport reg' e hd' ls' args' ci') :
-    hd = hd' ∧ ls = ls' ∧ args = args' ∧ ci = ci' := by
-  have hs := h₁.1.symm.trans h₂.1
-  simp only [Prod.mk.injEq, DExpr.const.injEq] at hs
-  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := hs
-  have hq := (DExprHeadsIn.spine he h₁.1).1
-  have h1 := h₁.2.1
-  rw [hA hd hq, h₂.2.1] at h1
-  exact ⟨rfl, rfl, rfl, (Option.some.inj h1).symm⟩
+open Leap.SessionTheory.Nested
 
-theorem mapM_det {α β : Type _} {f : α → Option β} {l : List α} {l₁ l₂ : List β}
-    (h₁ : l.mapM f = some l₁) (h₂ : l.mapM f = some l₂) : l₁ = l₂ := by
-  rw [h₁] at h₂; exact Option.some.inj h₂
+theorem DExprHeadsIn.occurs {e : Tree Hd} {hd : Hd}
+    (heads : DExprHeadsIn Q e.erase) (hit : e.Occurs (· = hd)) : Q hd := by
+  induction e <;> simp only [Tree.erase, Tree.Occurs, DExprHeadsIn] at *
+  all_goals first | subst_vars; assumption | tauto
 
-theorem key_index_unique {reg : List (AuxEntryAt Hd Pl)} (hnd : (reg.map (·.key)).Nodup)
-    {a a' : Fin reg.length} {k : AuxKeyAt Hd Pl} (ha : reg[a].key = k) (ha' : reg[a'].key = k) :
-    a = a' := by
-  have ha2 : reg[a.val].key = k := ha
-  have ha'2 : reg[a'.val].key = k := ha'
-  apply Fin.ext
-  exact (List.Nodup.getElem_inj_iff hnd (i := a.val) (j := a'.val)
-    (hi := by simp) (hj := by simp)).mp (by simp only [List.getElem_map, ha2, ha'2])
+private def HeadsState (Q : Hd → Prop) (R : AuxEntryAt Hd Pl → Prop) (s : RunState Hd Pl) : Prop :=
+  (∀ e ∈ s.1, R e) ∧
+  ∀ cs ∈ s.2, ∀ c ∈ cs, DExprHeadsIn Q c
 
-/-- Two runs of one tree from one state, through catalogues that agree on the tree's heads and the
-sibling constructors of every container found there, give the same output and state. -/
-theorem replaceBodyAt_agree (hA : ∀ hd, Q hd → c₁ hd = c₂ hd)
-    (hself : ∀ hd ci, c₁ hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
-    (huniq : ∀ hd₁ ci₁ hd₂ ci₂, c₁ hd₁ = some ci₁ → c₁ hd₂ = some ci₂ →
-      ∀ (j : Nat), (∃ h2, ci₁.siblingOccs[j]? = some (ci₂.siblingOccs[j]'h2)) →
-      ci₁.siblingOccs = ci₂.siblingOccs)
-    {cb : Nat} {e : DExpr Hd} {σ τ₁ : RunState Hd Pl} {e₁ : DExpr Hd}
-    (h₁ : ReplaceBodyAt c₁ primary privAt litSupport np lsB cb e σ e₁ τ₁)
-    (hinv : RegAllocInv c₁ σ.1) (he : DExprHeadsIn Q e) :
-    ∀ {e₂ : DExpr Hd} {τ₂ : RunState Hd Pl},
-      ReplaceBodyAt c₂ primary privAt litSupport np lsB cb e σ e₂ τ₂ → e₁ = e₂ ∧ τ₁ = τ₂ := by
-  induction h₁ with
-  | existing hhit hmap a hkey =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' hmap' a' hkey' =>
-      obtain ⟨rfl, rfl, rfl, rfl⟩ := containerHit_unique hA he hhit hhit'
-      obtain rfl := mapM_det hmap hmap'
-      obtain rfl := key_index_unique hinv.1 hkey hkey'
-      exact ⟨rfl, rfl⟩
-    | allocate hhit' hmap' hfresh' _ _ =>
-      obtain ⟨rfl, rfl, rfl, rfl⟩ := containerHit_unique hA he hhit hhit'
-      obtain rfl := mapM_det hmap hmap'
-      exact absurd hkey (hfresh' _ (List.getElem_mem _))
-    | app hno _ _ =>
-      exact absurd ⟨_, _, _, _, (containerHit_agree hA he).mp hhit⟩ hno
-    | pi _ _ | lam _ _ | letE _ _ _ | proj _ =>
-      obtain ⟨_, _, h⟩ := containerHit_isApp hhit; cases h
-    | leaf hl =>
-      obtain ⟨_, _, h⟩ := containerHit_isApp hhit; subst h; exact hl.elim
-  | allocate hhit hmap hfresh hsib hlt =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' hmap' a' hkey' =>
-      obtain ⟨rfl, rfl, rfl, rfl⟩ := containerHit_unique hA he hhit hhit'
-      obtain rfl := mapM_det hmap hmap'
-      exact absurd hkey' (hfresh _ (List.getElem_mem _))
-    | allocate hhit' hmap' _ hsib' _ =>
-      obtain ⟨rfl, rfl, rfl, rfl⟩ := containerHit_unique hA he hhit hhit'
-      obtain rfl := mapM_det hmap hmap'
-      obtain rfl := siblingsAt_det hsib hsib'
-      exact ⟨rfl, rfl⟩
-    | app hno _ _ =>
-      exact absurd ⟨_, _, _, _, (containerHit_agree hA he).mp hhit⟩ hno
-    | pi _ _ | lam _ _ | letE _ _ _ | proj _ =>
-      obtain ⟨_, _, h⟩ := containerHit_isApp hhit; cases h
-    | leaf hl =>
-      obtain ⟨_, _, h⟩ := containerHit_isApp hhit; subst h; exact hl.elim
-  | app hno hf ha ihf iha =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' _ _ _ =>
-      exact absurd ⟨_, _, _, _, (containerHit_agree hA he).mpr hhit'⟩ hno
-    | allocate hhit' _ _ _ _ =>
-      exact absurd ⟨_, _, _, _, (containerHit_agree hA he).mpr hhit'⟩ hno
-    | leaf hl => exact hl.elim
-    | app _ hf' ha' =>
-      obtain ⟨rfl, rfl⟩ := ihf hinv he.1 hf'
-      obtain ⟨rfl, rfl⟩ := iha (replaceBodyAt_regAllocInv hself huniq hf hinv) he.2 ha'
-      exact ⟨rfl, rfl⟩
-  | pi hA' hB ihA ihB =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | allocate hhit' _ _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | leaf hl => exact hl.elim
-    | pi hA₂ hB₂ =>
-      obtain ⟨rfl, rfl⟩ := ihA hinv he.1 hA₂
-      obtain ⟨rfl, rfl⟩ := ihB (replaceBodyAt_regAllocInv hself huniq hA' hinv) he.2 hB₂
-      exact ⟨rfl, rfl⟩
-  | lam hA' hB ihA ihB =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | allocate hhit' _ _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | leaf hl => exact hl.elim
-    | lam hA₂ hB₂ =>
-      obtain ⟨rfl, rfl⟩ := ihA hinv he.1 hA₂
-      obtain ⟨rfl, rfl⟩ := ihB (replaceBodyAt_regAllocInv hself huniq hA' hinv) he.2 hB₂
-      exact ⟨rfl, rfl⟩
-  | letE hA' hv hB ihA ihv ihB =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | allocate hhit' _ _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | leaf hl => exact hl.elim
-    | letE hA₂ hv₂ hB₂ =>
-      have hinv₁ := replaceBodyAt_regAllocInv hself huniq hA' hinv
-      obtain ⟨rfl, rfl⟩ := ihA hinv he.1 hA₂
-      obtain ⟨rfl, rfl⟩ := ihv hinv₁ he.2.1 hv₂
-      obtain ⟨rfl, rfl⟩ := ihB (replaceBodyAt_regAllocInv hself huniq hv hinv₁) he.2.2 hB₂
-      exact ⟨rfl, rfl⟩
-  | proj hx ihx =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | allocate hhit' _ _ _ _ => obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; cases h
-    | leaf hl => exact hl.elim
-    | proj hx₂ =>
-      obtain ⟨rfl, rfl⟩ := ihx hinv he hx₂
-      exact ⟨rfl, rfl⟩
-  | leaf hleaf =>
-    intro e₂ τ₂ h₂
-    cases h₂ with
-    | existing hhit' _ _ _ =>
-      obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; subst h; exact hleaf.elim
-    | allocate hhit' _ _ _ _ =>
-      obtain ⟨_, _, h⟩ := containerHit_isApp hhit'; subst h; exact hleaf.elim
-    | app _ _ _ => exact hleaf.elim
-    | pi _ _ => exact hleaf.elim
-    | lam _ _ => exact hleaf.elim
-    | letE _ _ _ => exact hleaf.elim
-    | proj _ => exact hleaf.elim
-    | leaf _ => exact ⟨rfl, rfl⟩
+variable (closed : ∀ hd ci, Q hd → c₁ hd = some ci →
+  ∀ cs ∈ ci.siblingCtors, ∀ ct ∈ cs, DExprHeadsIn Q ct)
 
-/-- The trees a run queues have their heads in `Q`. -/
-theorem replaceBodyAt_queue_heads
-    (hcl : ∀ hd ci, Q hd → c₁ hd = some ci → ∀ cs ∈ ci.siblingCtors, ∀ ct ∈ cs, DExprHeadsIn Q ct)
-    {cb : Nat} {e : DExpr Hd} {σ τ : RunState Hd Pl} {e' : DExpr Hd}
-    (h : ReplaceBodyAt c₁ primary privAt litSupport np lsB cb e σ e' τ) (he : DExprHeadsIn Q e)
-    (hσ : ∀ item ∈ σ.2, ∀ ct ∈ item, DExprHeadsIn Q ct) :
-    ∀ item ∈ τ.2, ∀ ct ∈ item, DExprHeadsIn Q ct := by
+include closed
+
+private theorem positive_heads {cb e out σ τ} {R : AuxEntryAt Hd Pl → Prop}
+    (record : ∀ ent, (∀ b ∈ ent.specializedCtorBodies, DExprHeadsIn Q b) → R ent)
+    (h : Positive c₁ primary privAt litSupport np lsB cb e σ out τ)
+    (he : DExprHeadsIn Q e) (hs : HeadsState Q R σ) : HeadsState Q R τ := by
   induction h with
-  | existing => exact hσ
-  | allocate hhit hmap _ hsib _ =>
-    intro item hitem ct hct
-    rcases List.mem_append.mp hitem with h1 | h1
-    · exact hσ item h1 ct hct
-    · obtain ⟨ent, hent, rfl⟩ := List.mem_map.mp h1
-      obtain ⟨hq, hargs⟩ := containerHit_args_heads he hhit
-      exact siblingsAt_heads hsib (hcl _ _ hq hhit.2.1) (absDs_heads hargs hmap) ent hent ct hct
-  | app _ _ _ ihf iha => exact iha he.2 (ihf he.1 hσ)
-  | pi _ _ ihA ihB | lam _ _ ihA ihB => exact ihB he.2 (ihA he.1 hσ)
-  | letE _ _ _ ihA ihv ihB => exact ihB he.2.2 (ihv he.2.1 (ihA he.1 hσ))
-  | proj _ ihx => exact ihx he hσ
-  | leaf => exact hσ
+  | hit hh ha delta _ =>
+    obtain ⟨hq, hargs⟩ := containerHit_args_heads he hh
+    rcases delta with ⟨rfl, _⟩ | ⟨es, sibs, _, rfl⟩
+    · exact hs
+    have bodies := siblingsAt_heads sibs (closed _ _ hq hh.2.1) (absDs_heads hargs ha)
+    constructor
+    · intro ent hm
+      exact (List.mem_append.mp hm).elim (hs.1 ent) (fun h => record ent (bodies ent h))
+    · intro cs hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hs.2 cs hm
+      obtain ⟨ent, he, rfl⟩ := List.mem_map.mp hm
+      exact bodies ent he
+  | app _ _ ih ih' | lam _ _ ih ih' | pi _ _ ih ih' => exact ih' he.2 (ih he.1 hs)
+  | letE _ _ _ it iv ib => exact ib he.2.2 (iv he.2.1 (it he.1 hs))
+  | proj _ ih => exact ih he hs
+  | leaf => exact hs
 
-theorem replaceCtorsAt_queue_heads
-    (hcl : ∀ hd ci, Q hd → c₁ hd = some ci → ∀ cs ∈ ci.siblingCtors, ∀ ct ∈ cs, DExprHeadsIn Q ct)
-    {cs : List (DExpr Hd)} {σ τ : RunState Hd Pl} {outs : List (DExpr Hd)}
-    (h : ReplaceCtorsAt c₁ primary privAt litSupport np lsB cs σ outs τ)
-    (hcs : ∀ ct ∈ cs, DExprHeadsIn Q ct)
-    (hσ : ∀ item ∈ σ.2, ∀ ct ∈ item, DExprHeadsIn Q ct) :
-    ∀ item ∈ τ.2, ∀ ct ∈ item, DExprHeadsIn Q ct := by
+/-- New work at the cursor only depends on the current input and the
+catalogue. No hypothesis on bodies of previously allocated entries is needed. -/
+theorem positive_queue_heads {cb e out σ τ}
+    (h : Positive c₁ primary privAt litSupport np lsB cb e σ out τ)
+    (he : DExprHeadsIn Q e) (hq : ∀ cs ∈ σ.2, ∀ c ∈ cs, DExprHeadsIn Q c) :
+    ∀ cs ∈ τ.2, ∀ c ∈ cs, DExprHeadsIn Q c :=
+  (positive_heads closed (R := fun _ => True) (fun _ _ => trivial) h he ⟨fun _ _ => trivial, hq⟩).2
+
+private theorem positiveCtors_heads {cs outs σ τ}
+    (h : PositiveCtors c₁ primary privAt litSupport np lsB cs σ outs τ)
+    (hc : ∀ c ∈ cs, DExprHeadsIn Q c)
+    (hs : HeadsState Q (fun e => ∀ b ∈ e.specializedCtorBodies, DExprHeadsIn Q b) σ) :
+    HeadsState Q (fun e => ∀ b ∈ e.specializedCtorBodies, DExprHeadsIn Q b) τ := by
   induction h with
-  | nil => exact hσ
+  | nil => exact hs
   | cons hb _ ih =>
-    exact ih (fun ct hct => hcs ct (List.mem_cons_of_mem _ hct))
-      (replaceBodyAt_queue_heads hcl hb (hcs _ (by simp)) hσ)
+    exact ih (fun _ hm => hc _ (List.mem_cons_of_mem _ hm))
+      (positive_heads closed (fun _ h => h) hb (hc _ List.mem_cons_self) hs)
 
-theorem replaceCtorsAt_agree (hA : ∀ hd, Q hd → c₁ hd = c₂ hd)
-    (hself : ∀ hd ci, c₁ hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
-    (huniq : ∀ hd₁ ci₁ hd₂ ci₂, c₁ hd₁ = some ci₁ → c₁ hd₂ = some ci₂ →
-      ∀ (j : Nat), (∃ h2, ci₁.siblingOccs[j]? = some (ci₂.siblingOccs[j]'h2)) →
-      ci₁.siblingOccs = ci₂.siblingOccs)
-    {cs : List (DExpr Hd)} {σ τ₁ : RunState Hd Pl} {outs₁ : List (DExpr Hd)}
-    (h₁ : ReplaceCtorsAt c₁ primary privAt litSupport np lsB cs σ outs₁ τ₁)
-    (hinv : RegAllocInv c₁ σ.1) (hcs : ∀ ct ∈ cs, DExprHeadsIn Q ct) :
-    ∀ {outs₂ : List (DExpr Hd)} {τ₂ : RunState Hd Pl},
-      ReplaceCtorsAt c₂ primary privAt litSupport np lsB cs σ outs₂ τ₂ → outs₁ = outs₂ ∧ τ₁ = τ₂ := by
-  induction h₁ with
-  | nil => intro outs₂ τ₂ h₂; cases h₂; exact ⟨rfl, rfl⟩
-  | cons hb _ ih =>
-    intro outs₂ τ₂ h₂
-    cases h₂ with
-    | cons hb₂ hr₂ =>
-      obtain ⟨rfl, rfl⟩ := replaceBodyAt_agree hA hself huniq hb hinv (hcs _ (by simp)) hb₂
-      obtain ⟨rfl, rfl⟩ := ih (replaceBodyAt_regAllocInv hself huniq hb hinv)
-        (fun ct hct => hcs ct (List.mem_cons_of_mem _ hct)) hr₂
-      exact ⟨rfl, rfl⟩
-
-/-- Two queue runs from one registry and queue, through catalogues that agree on the queued heads
-and are closed on their containers' sibling constructors, have the same outputs and registry. -/
-theorem replaceQueueAt_agree (hA : ∀ hd, Q hd → c₁ hd = c₂ hd)
-    (hcl : ∀ hd ci, Q hd → c₁ hd = some ci → ∀ cs ∈ ci.siblingCtors, ∀ ct ∈ cs, DExprHeadsIn Q ct)
-    (hself : ∀ hd ci, c₁ hd = some ci → ci.siblingOccs[ci.sortIdx]? = some ci.occ)
-    (huniq : ∀ hd₁ ci₁ hd₂ ci₂, c₁ hd₁ = some ci₁ → c₁ hd₂ = some ci₂ →
-      ∀ (j : Nat), (∃ h2, ci₁.siblingOccs[j]? = some (ci₂.siblingOccs[j]'h2)) →
-      ci₁.siblingOccs = ci₂.siblingOccs)
-    {reg : List (AuxEntryAt Hd Pl)} {q outss₁ : List (List (DExpr Hd))} {regF₁ : List (AuxEntryAt Hd Pl)}
-    (h₁ : ReplaceQueueAt c₁ primary privAt litSupport np lsB reg q outss₁ regF₁)
-    (hinv : RegAllocInv c₁ reg) (hq : ∀ item ∈ q, ∀ ct ∈ item, DExprHeadsIn Q ct) :
-    ∀ {outss₂ : List (List (DExpr Hd))} {regF₂ : List (AuxEntryAt Hd Pl)},
-      ReplaceQueueAt c₂ primary privAt litSupport np lsB reg q outss₂ regF₂ →
-      outss₁ = outss₂ ∧ regF₁ = regF₂ := by
-  induction h₁ with
-  | done => intro outss₂ regF₂ h₂; cases h₂; exact ⟨rfl, rfl⟩
+/-- Only heads reachable from the original seeds and sibling constructors can be
+queried during replay. No uniqueness of the erased keys is used. -/
+theorem positiveQueue_heads {reg q outs reg'}
+    (h : PositiveQueue c₁ primary privAt litSupport np lsB reg q outs reg')
+    (hr : ∀ e ∈ reg, ∀ b ∈ e.specializedCtorBodies, DExprHeadsIn Q b)
+    (hq : ∀ cs ∈ q, ∀ c ∈ cs, DExprHeadsIn Q c) :
+    ∀ e ∈ reg', ∀ b ∈ e.specializedCtorBodies, DExprHeadsIn Q b := by
+  induction h with
+  | done => exact hr
   | step hc _ ih =>
-    intro outss₂ regF₂ h₂
-    cases h₂ with
-    | step hc₂ hr₂ =>
-      have hitem := hq _ List.mem_cons_self
-      have hrest : ∀ item ∈ _, ∀ ct ∈ item, DExprHeadsIn Q ct :=
-        fun item hitem' => hq item (List.mem_cons_of_mem _ hitem')
-      obtain ⟨rfl, hst⟩ := replaceCtorsAt_agree hA hself huniq hc hinv hitem hc₂
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj hst
-      obtain ⟨rfl, rfl⟩ := ih (replaceCtorsAt_regAllocInv hself huniq hc hinv)
-        (replaceCtorsAt_queue_heads hcl hc hitem hrest) hr₂
-      exact ⟨rfl, rfl⟩
+    have step := positiveCtors_heads closed hc (hq _ List.mem_cons_self)
+      ⟨hr, fun _ hm => hq _ (List.mem_cons_of_mem _ hm)⟩
+    exact ih step.1 step.2
+
+end AnnotatedReplay
+
+section InstalledReplay
+
+open Leap.SessionTheory.Nested
+
+/-- Two positive runs over the same installed constructors agree on the ordered
+full keys and on every private reference in the projected outputs. -/
+theorem installed_replay {prior roots after : List Row}
+    (sub : ∀ r ∈ prior, r ∈ after) (installed : ∀ r ∈ roots, r ∈ after)
+    (nd : (after.map Row.name).Nodup) {primary : List SessionHead} {np levels}
+    {cat cat' : SessionHead → Option (ContainerAt SessionHead Name)} {seeds reg reg' outs outs'}
+    {keys : FullKeys reg} {keys' : FullKeys reg'}
+    (h : KeyedDiscovery (InstalledInputs prior roots primary np)
+      ⟨primary, cat, seeds, reg, outs⟩ np levels keys)
+    (h' : KeyedDiscovery (InstalledInputs after after primary np)
+      ⟨primary, cat', seeds, reg', outs'⟩ np levels keys')
+    {Q : SessionHead → Prop}
+    (same : ∀ hd, Q hd → cat hd = cat' hd)
+    (closed : ∀ hd ci, Q hd → cat hd = some ci →
+      ∀ cs ∈ ci.siblingCtors, ∀ ct ∈ cs, DExprHeadsIn Q ct)
+    (start : ∀ item ∈ seeds, ∀ ct ∈ item, DExprHeadsIn Q ct) :
+    outs' = outs ∧ reg' = reg ∧
+      ∀ (i : Fin reg'.length) (j : Fin reg.length), i.val = j.val → keys' i = keys j := by
+  have allocated := positiveQueue_heads closed h.project (by simp) start
+  obtain ⟨cat₁, xs, _, es, inputs, run, hk⟩ := h
+  obtain ⟨cat₂, ys, _, es', inputs', run', hk'⟩ := h'
+  have agree : ∀ c : Tree SessionHead, DExprHeadsIn Q c.erase → ∀ hd, c.Occurs (· = hd) →
+      eraseCatalogue cat₁ hd = eraseCatalogue cat₂ hd := by
+    intro c heads hd occ
+    exact (congrFun run.containers.symm hd).trans
+      ((same hd (heads.occurs occ)).trans (congrFun run'.containers hd))
+  have seedHeads : ∀ cs ∈ xs, ∀ c ∈ cs, DExprHeadsIn Q c.erase := by
+    intro cs hcs c hc
+    have eq : seeds = xs.map (List.map Tree.erase) := run.inputs
+    rw [eq] at start
+    exact start _ (List.mem_map_of_mem hcs) _ (List.mem_map_of_mem hc)
+  have bodyHeads : ∀ e ∈ es, ∀ c ∈ e.bodies, DExprHeadsIn Q c.erase := by
+    intro e he c hc
+    have eq : reg = es.map Leap.SessionTheory.Nested.Entry.erase := run.registry
+    change ∀ ent ∈ reg, ∀ b ∈ ent.specializedCtorBodies, DExprHeadsIn Q b at allocated
+    rw [eq] at allocated
+    exact allocated _ (List.mem_map_of_mem he) _ (List.mem_map_of_mem hc)
+  obtain ⟨rfl, rfl⟩ := inputs.replay sub installed nd inputs' run.coherent run.run run'.run
+    (fun cs hcs c hc => agree c (seedHeads cs hcs c hc))
+    (fun e he c hc => agree c (bodyHeads e he c hc))
+  refine ⟨run'.outputs.trans run.outputs.symm, run'.registry.trans run.registry.symm, ?_⟩
+  intro i j eq
+  obtain ⟨hi, hi'⟩ := hk' i
+  obtain ⟨hj, hj'⟩ := hk j
+  rw [hi', hj']
+  cases i; cases j; simp only at eq; subst_vars; rfl
+
+end InstalledReplay
 
 end ReplaceAgree
 
@@ -550,7 +402,7 @@ theorem find?_fst_mem {containers : List (Name × ContainerAt SessionHead Name)}
 
 theorem row_eq_of_name {rows : List Row} (hnd : (rows.map (·.name)).Nodup) {r₁ r₂ : Row}
     (h₁ : r₁ ∈ rows) (h₂ : r₂ ∈ rows) (hnm : r₁.name = r₂.name) : r₁ = r₂ :=
-  row_eq_of_name_eq_nodup hnd h₁ h₂ hnm
+  List.inj_on_of_nodup_map hnd h₁ h₂ hnm
 
 /-- Two catalogue entries at one name, over nested row lists with distinct names, are equal. -/
 theorem catalogue_entry_eq {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows₁, r ∈ rows₂)
@@ -653,77 +505,5 @@ theorem catalogue_find_agree {rows₁ rows₂ : List Row} (hsub : ∀ r ∈ rows
   · rw [find?_fst_none hk₁, find?_fst_none hk₂]
 
 end CatalogueAgree
-
-/-! ### A run that allocates nothing changes nothing -/
-
-section NoAlloc
-
-variable {Hd Pl : Type} {c : Hd → Option (ContainerAt Hd Pl)} {primary : List Hd} {privAt : Nat → Hd}
-  {litSupport : Leap.SessionTheory.LiteralKind → Hd → Prop} {np : Nat} {lsB : List RawUniv}
-
-theorem replaceBodyAt_reg_nil {cb : Nat} {e out : DExpr Hd} {σ τ : RunState Hd Pl}
-    (h : ReplaceBodyAt c primary privAt litSupport np lsB cb e σ out τ) (hτ : τ.1 = []) :
-    σ.1 = [] :=
-  List.eq_nil_of_length_eq_zero (by have := h.reg_le; rw [hτ, List.length_nil] at this; omega)
-
-theorem replaceCtorsAt_reg_nil {cs outs : List (DExpr Hd)} {σ τ : RunState Hd Pl}
-    (h : ReplaceCtorsAt c primary privAt litSupport np lsB cs σ outs τ) (hτ : τ.1 = []) :
-    σ.1 = [] :=
-  List.eq_nil_of_length_eq_zero (by have := h.reg_le; rw [hτ, List.length_nil] at this; omega)
-
-theorem replaceBodyAt_noalloc {cb : Nat} {e out : DExpr Hd} {σ τ : RunState Hd Pl}
-    (h : ReplaceBodyAt c primary privAt litSupport np lsB cb e σ out τ) (h0 : σ.1 = [])
-    (hτ : τ.1 = []) : out = e ∧ τ = σ := by
-  induction h with
-  | existing _ _ a _ => exact absurd a.isLt (by simp [h0])
-  | allocate _ _ _ _ hlt =>
-    rename_i entries
-    simp only [List.append_eq_nil_iff] at hτ
-    rw [hτ.2] at hlt; exact absurd hlt (Nat.not_lt_zero _)
-  | app _ hf ha ihf iha =>
-    have hf0 := ihf h0 (replaceBodyAt_reg_nil ha hτ)
-    obtain ⟨rfl, rfl⟩ := hf0
-    obtain ⟨rfl, rfl⟩ := iha h0 hτ
-    exact ⟨rfl, rfl⟩
-  | pi hA hB ihA ihB | lam hA hB ihA ihB =>
-    obtain ⟨rfl, rfl⟩ := ihA h0 (replaceBodyAt_reg_nil hB hτ)
-    obtain ⟨rfl, rfl⟩ := ihB h0 hτ
-    exact ⟨rfl, rfl⟩
-  | letE hA hv hB ihA ihv ihB =>
-    have hv0 := replaceBodyAt_reg_nil hB hτ
-    have hA0 := replaceBodyAt_reg_nil hv hv0
-    obtain ⟨rfl, rfl⟩ := ihA h0 hA0
-    obtain ⟨rfl, rfl⟩ := ihv h0 hv0
-    obtain ⟨rfl, rfl⟩ := ihB h0 hτ
-    exact ⟨rfl, rfl⟩
-  | proj _ ihx =>
-    obtain ⟨rfl, rfl⟩ := ihx h0 hτ
-    exact ⟨rfl, rfl⟩
-  | leaf => exact ⟨rfl, rfl⟩
-
-theorem replaceCtorsAt_noalloc {cs outs : List (DExpr Hd)} {σ τ : RunState Hd Pl}
-    (h : ReplaceCtorsAt c primary privAt litSupport np lsB cs σ outs τ) (h0 : σ.1 = [])
-    (hτ : τ.1 = []) : outs = cs ∧ τ = σ := by
-  induction h with
-  | nil => exact ⟨rfl, rfl⟩
-  | cons hb hr ih =>
-    have hm0 := replaceCtorsAt_reg_nil hr hτ
-    obtain ⟨rfl, rfl⟩ := replaceBodyAt_noalloc hb h0 hm0
-    obtain ⟨rfl, rfl⟩ := ih h0 hτ
-    exact ⟨rfl, rfl⟩
-
-theorem replaceQueueAt_noalloc {reg regF : List (AuxEntryAt Hd Pl)} {q outss : List (List (DExpr Hd))}
-    (h : ReplaceQueueAt c primary privAt litSupport np lsB reg q outss regF) (h0 : reg = [])
-    (hF : regF = []) : outss = q := by
-  induction h with
-  | done => rfl
-  | @step item rest outs outss reg₀ reg₁ q₁ regF hc hrest ih =>
-    have hm0 : reg₁ = [] := List.eq_nil_of_length_eq_zero (by
-      have := hrest.reg_le; rw [hF, List.length_nil] at this; omega)
-    obtain ⟨rfl, hst⟩ := replaceCtorsAt_noalloc hc h0 hm0
-    obtain ⟨_, rfl⟩ := Prod.mk.inj hst
-    rw [ih hm0 hF]
-
-end NoAlloc
 
 end Model

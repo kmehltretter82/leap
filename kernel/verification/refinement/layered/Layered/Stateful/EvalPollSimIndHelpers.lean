@@ -589,16 +589,16 @@ private theorem independent_iterToList_flat_src
     {own : Option InputId} {q rest : Cursor pureSignature}
     (ht : TermStoreWF iter.f.scope)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1029101268.LeapRefinement.Host.Twin.Bodies.L006_1
+    (run : (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1029101268.LeapRefinement.Host.Twin.Bodies.L008_1
       iter acc).eval
-      (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1029101268.LeapRefinement.Host.Twin.Bodies.L006_1
+      (Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1029101268.LeapRefinement.Host.Twin.Bodies.L008_1
       iter acc).entry q = Result.ok (out, rest)) :
     alloc.vec.FromIteratorVec.iterToList
       (core.iter.adapters.map.Map.Insts.CoreIterTraitsIteratorIterator
         (core.iter.traits.iterator.IteratorSliceIter U32)
         inductive.independent.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32U32)
       iter acc = Result.ok out := by
-  rw [Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1029101268.LeapRefinement.Host.Twin.Bodies.L006_1.eq_body] at run
+  rw [Twin.Body.Aeneas.Std.alloc.vec.FromIteratorVec.iterToList.i1029101268.LeapRefinement.Host.Twin.Bodies.L008_1.eq_body] at run
   let spec (_ : Unit)
       (p : core.iter.adapters.map.Map (core.slice.iter.Iter U32) inductive.independent.closure × List U32)
       (start : Cursor pureSignature) (res : List U32) (finish : Cursor pureSignature) :=
@@ -751,12 +751,12 @@ private theorem ind_app_any_flat_src
     (ht : TermStoreWF p.1.scope)
     (hnm : NameMapFlatOK p.2.1)
     (legal : AllReplies (LegalReply pureClosures own) q)
-    (run : (Twin.Body.StdModel.any.i1547155234.LeapRefinement.Host.Twin.Bodies.L009_0 it p).eval
-      (Twin.Body.StdModel.any.i1547155234.LeapRefinement.Host.Twin.Bodies.L009_0 it p).entry q =
+    (run : (Twin.Body.StdModel.any.i1547155234.LeapRefinement.Host.Twin.Bodies.L011_0 it p).eval
+      (Twin.Body.StdModel.any.i1547155234.LeapRefinement.Host.Twin.Bodies.L011_0 it p).entry q =
       Result.ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       inductive.ind_app.closure_3.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool it p = Result.ok r := by
-  rw [Twin.Body.StdModel.any.i1547155234.LeapRefinement.Host.Twin.Bodies.L009_0.eq_body] at run
+  rw [Twin.Body.StdModel.any.i1547155234.LeapRefinement.Host.Twin.Bodies.L011_0.eq_body] at run
   unfold core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
   let spec (_ : Unit) (x : core.slice.iter.Iter U32 × inductive.ind_app.closure_3)
       (start : Cursor pureSignature) (res : Bool × core.slice.iter.Iter U32) (finish : Cursor pureSignature) :=
@@ -1062,7 +1062,7 @@ theorem inductive_expose_head_flat_src
         have fin := (body_lift_ok run).1
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
         exact ⟨rfl, hwf, EngineStepFrame.refl _, id⟩
-  | Lam _ body =>
+  | Lam _ body _ _ =>
     dsimp only at run ⊢
     obtain ⟨s1, hs1, run⟩ := body_bind_lift_ok run
     obtain ⟨o0, ho0, run⟩ := body_bind_lift_ok run
@@ -1089,7 +1089,7 @@ theorem inductive_expose_head_flat_src
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
       exact ⟨rfl, EvalTransferWF.withTerms hwf ht1 (hu1.trans hu0),
         ⟨rfl, rfl, hpre0.trans hpre1⟩, id⟩
-  | «Let» _ value body =>
+  | «Let» _ value body _ _ =>
     dsimp only at run ⊢
     obtain ⟨⟨head, t0⟩, _, sRun, run⟩ := body_bind_ok run
     obtain ⟨_, pre2⟩ := body_prefix _ _ sRun

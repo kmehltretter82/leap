@@ -497,6 +497,7 @@ derive_terms_frame Kernel.nbe.Engine.byte_array_type
 derive_terms_frame Kernel.nbe.Engine.byte_array
 derive_terms_frame Kernel.nbe.Engine.native_allowed
 derive_terms_frame Kernel.nbe.Engine.fresh
+derive_terms_frame Kernel.nbe.Engine.head_value
 derive_terms_frame Kernel.nbe.diagnostic.Engine.binder_failure
 derive_terms_frame Kernel.nbe.Engine.closed_loop
 derive_terms_frame Kernel.nbe.Engine.closed

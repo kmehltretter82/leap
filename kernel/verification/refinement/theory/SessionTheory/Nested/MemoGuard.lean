@@ -43,23 +43,23 @@ theorem Tree.occurs_mono {a b : Hd → Prop} (h : e.Occurs a)
   clear h eq transfer
   induction e <;> simp only [Occurs] at * <;> tauto
 
-theorem Hit.transferGuard {hd ls args ci} (h : Hit cat primary privAt reg e hd ls args ci)
+theorem Hit.transferGuard {hd ls args ci} (h : Hit Tree.Occurs cat primary privAt reg e hd ls args ci)
     (transfer : ∀ x, e.Occurs (· = x) →
       Active primary privAt reg.length x → Active primary privAt reg'.length x) :
-    Hit cat primary privAt reg' e hd ls args ci := by
+    Hit Tree.Occurs cat primary privAt reg' e hd ls args ci := by
   obtain ⟨sp, hc, hl, hn, d, hm, ho⟩ := h
   refine ⟨sp, hc, hl, hn, d, hm, Tree.occurs_mono ho fun x hx => transfer x ?_⟩
   apply Tree.spine_occurs _ hx
   rw [sp]
   exact List.mem_of_mem_take hm
 
-theorem Hit.grow {hd ls args ci} (h : Hit cat primary privAt reg e hd ls args ci)
-    (le : reg.length ≤ reg'.length) : Hit cat primary privAt reg' e hd ls args ci :=
+theorem Hit.grow {hd ls args ci} (h : Hit Tree.Occurs cat primary privAt reg e hd ls args ci)
+    (le : reg.length ≤ reg'.length) : Hit Tree.Occurs cat primary privAt reg' e hd ls args ci :=
   h.transferGuard fun _ _ h => h.mono le
 
 def Miss (cat : Catalogue Hd Pl) (primary : List Hd) (privAt : Nat → Hd)
     (reg : List (Entry Hd Pl)) (e : Tree Hd) : Prop :=
-  ¬ ∃ hd ls args ci, Hit cat primary privAt reg e hd ls args ci
+  ¬ ∃ hd ls args ci, Hit Tree.Occurs cat primary privAt reg e hd ls args ci
 
 theorem Miss.stable (h : Miss cat primary privAt reg e) (le : reg.length ≤ reg'.length)
     (old : ∀ x, e.Occurs (· = x) → ∀ i, reg.length ≤ i → i < reg'.length → privAt i ≠ x) :

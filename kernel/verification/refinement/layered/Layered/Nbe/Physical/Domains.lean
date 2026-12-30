@@ -2,6 +2,7 @@ import LeapRefinement.Host.Twin.Bodies.L016_1
 import LeapRefinement.Host.PureRun
 import Layered.Nbe.Physical.Contracts
 import Layered.Nbe.Physical.CoreBodiesB
+import Layered.Nbe.Physical.EvalCore
 
 /-!
 # Batch B Group 1: Domain, Type-Handle, and Instantiation Step Theorems (`Domains`)
@@ -347,11 +348,12 @@ theorem ty_pi_step {W : World} {fs : Proof.Core.Functions}
     | true =>
       simp only [↓reduceIte] at hs
       obtain ⟨nd, hW, -, -, -, -, -, -, hP, -⟩ := hinv.world.packed vw e p hvw hp
-      have hndW : W.node e = some (.Pi p.a p.b) := by rw [hP (packedKind_eq_true_d hbk)] at hW; exact hW
+      obtain ⟨dom, nm, heq, row⟩ := hP (packedKind_eq_true_d hbk)
+      obtain ⟨vw1, hvw1, hs⟩ := bind_eq_ok hs
+      cases Result.ok_injective (hvw1.symm.trans hvw)
       obtain ⟨⟨d, b⟩, hbin, hs⟩ := bind_eq_ok hs
-      unfold scope_backend.PackedNode.binary at hbin
-      obtain ⟨hda, hrb⟩ := Prod.mk.inj (Result.ok_injective hbin)
-      rw [hda, hrb] at hndW
+      obtain ⟨hd, hb⟩ := binder_children row hbin
+      have hndW : W.node e = some (.Pi d b nm (packedBinderInfo p)) := by rw [hd, hb, hW, heq]
       cases Result.ok_injective hs
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
       have hEnvAllow : (G.handles.env env1).Allows Δ := hallow
@@ -1067,7 +1069,10 @@ theorem ty_pi_stepP {W : World} {cl : PureClosures} {own : Option InputId}
         atCursor (cc Leap.Host.Twin.Body.Kernel.nbe.Engine.whnf.index) q (en, v)))
     (hPackedSrc : ∀ {G Δ en vw e q out}, Inv W G Δ en → en.view = ok vw → AllReplies (LegalReply cl own) q →
       bodyAt (Leap.Host.Twin.Body.Kernel.nbe.View.impl.packed vw e) q = ok out →
-      nbe.View.impl.packed vw e = ok out) :
+      nbe.View.impl.packed vw e = ok out)
+    (hExtraSrc : ∀ {G Δ en vw e q out}, Inv W G Δ en → en.view = ok vw → AllReplies (LegalReply cl own) q →
+      bodyAt (Leap.Host.Twin.Body.Kernel.nbe.View.impl.extra vw e) q = ok out →
+      nbe.View.impl.extra vw e = ok out) :
     ∀ q, AllReplies (LegalReply cl own) q →
       TyPiSpec W (fun en t =>
         atCursor (fun arg => (tyPiMember arg).evalWith cc (tyPiMember arg).entry) q (en, t)) := by
@@ -1091,21 +1096,21 @@ theorem ty_pi_stepP {W : World} {cl : PureClosures} {own : Option InputId}
     have hq1 : AllReplies (LegalReply cl own) q1 := by
       obtain ⟨u, rfl⟩ := body_prefix _ _ hpT; exact allReplies_suffix hleg
     have hp := hPackedSrc hinv hvw hleg (bodyAt_of hpT)
-    obtain ⟨hs', hq0Eq⟩ := MBody.evalWith_lift_ok hs
-    subst hq0Eq
-    obtain ⟨pk, hpk, hs'⟩ := bind_eq_ok hs'
+    obtain ⟨pk, hpk, hs⟩ := bind_lift_ok hs
     unfold scope_backend.PackedNode.impl.kind at hpk
     cases Result.ok_injective hpk
-    obtain ⟨bk, hbk, hs'⟩ := bind_eq_ok hs'
+    obtain ⟨bk, hbk, hs⟩ := bind_lift_ok hs
     cases bk with
     | true =>
-      simp only [↓reduceIte] at hs'
       obtain ⟨nd, hW, -, -, -, -, -, -, hP, -⟩ := hinv.world.packed vw e p hvw hp
-      have hndW : W.node e = some (.Pi p.a p.b) := by rw [hP (packedKind_eq_true_d hbk)] at hW; exact hW
-      obtain ⟨⟨d, b⟩, hbin, hs'⟩ := bind_eq_ok hs'
-      unfold scope_backend.PackedNode.binary at hbin
-      obtain ⟨hda, hrb⟩ := Prod.mk.inj (Result.ok_injective hbin)
-      rw [hda, hrb] at hndW
+      obtain ⟨dom, nm, heq, row⟩ := hP (packedKind_eq_true_d hbk)
+      obtain ⟨vw1, hvw1, hs⟩ := bind_lift_ok hs
+      cases Result.ok_injective (hvw1.symm.trans hvw)
+      obtain ⟨⟨d, b⟩, _, hbin, hs⟩ := bind_body_ok hs
+      have read := binder_read_src (fun ha => hExtraSrc hinv hvw hq1 (bodyAt_of ha)) hbin
+      obtain ⟨hd, hb⟩ := binder_children row read
+      have hndW : W.node e = some (.Pi d b nm (packedBinderInfo p)) := by rw [hd, hb, hW, heq]
+      obtain ⟨hs', _⟩ := MBody.evalWith_lift_ok hs
       cases Result.ok_injective hs'
       obtain ⟨h', _⟩ := MBody.evalWith_lift_ok h1
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h')
@@ -1133,7 +1138,8 @@ theorem ty_pi_stepP {W : World} {cl : PureClosures} {own : Option InputId}
         fun hf => ⟨Δ.context, evalOrigin_has_free (HasFree.piD hndW hf)⟩,
         fun hf => ⟨Δ.context, evalOrigin_has_free (HasFree.piB hndW hf)⟩⟩
     | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte] at hs'
+      obtain ⟨hs', hq0Eq⟩ := MBody.evalWith_lift_ok hs
+      subst hq0Eq
       cases Result.ok_injective hs'
       dsimp only at h1
       exact ty_pi_slow_pathP hpre hTyValue hWhnf hq1 hinv (.term henvR) hbel hallow h1

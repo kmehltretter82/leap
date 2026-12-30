@@ -293,9 +293,9 @@ private theorem computationTelescopeLoop {α : Type}
       (handles.mono post.xN) substRun
     exact ⟨G0, post.trans tail, handles.mono (post.xN.trans tail.xN), hresult⟩
   cases nv with
-  | Pi a b =>
+  | Pi a b nm info =>
     obtain ⟨node, cell⟩ := rawTermDenotes_cell hraw
-    have hn : node = .Pi a b := view_node_cell outer.store.terms.store.packed outer.store.terms.store.extra hview cell
+    have hn : node = .Pi a b nm info := view_node_cell outer.store.terms.store.packed outer.store.terms.store.extra hview cell
     subst node
     obtain ⟨_, rawB, rfl, denA, denB⟩ := raw_inv cell hraw
     obtain ⟨⟨dom, t⟩, substRun, run⟩ := bind_eq_ok run
@@ -481,7 +481,7 @@ private theorem computationWhnfFields :
       simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref] at run
       peel run as ⟨node, read⟩
       cases node with
-      | Pi domain codomain =>
+      | Pi domain codomain _ _ =>
         simp only [bind_ok, ↓reduceIte] at run
         obtain ⟨G', tail, outHandles, lastPresent⟩ :=
           ih endCheck whnfBody fields' ev ctx _ run ck' fs last rfl G2 Δ post.inv post.outer present' handles
@@ -832,7 +832,7 @@ private theorem computationRecursorPost {ck ck' : check.Checker} {d : env.Decl}
       | Err _ => cases (Prod.mk.inj (Result.ok_injective run)).1
       | Ok pi =>
         obtain ⟨arrow, majorTy, _⟩ := pi
-        obtain ⟨G4, p4, _, cell, _, _, _, _⟩ := checker_pi_ok p3.inv p3.outer
+        obtain ⟨G4, p4, _, ⟨_, _, cell⟩, _, _, _, _⟩ := checker_pi_ok p3.inv p3.outer
           (rawTermDenotes_lt p3.outer.store.terms.store hrest) piRun
         have post := ((p1.trans p2).trans p3).trans p4
         have hArrow := termCell_some_lt p4.outer.store.terms.store.packed cell

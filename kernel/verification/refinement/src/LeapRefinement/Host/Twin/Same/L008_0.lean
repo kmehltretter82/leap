@@ -5,26 +5,24 @@ public import LeapRefinement.Host.Twin.Bodies.L008_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L001_1
-public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L006_6
 public import LeapRefinement.Host.Twin.Same.L007_0
 public import LeapRefinement.Host.Twin.Same.L007_1
-public import LeapRefinement.Host.Twin.Same.L007_2
+public import LeapRefinement.Host.Twin.Same.L007_6
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.check.Checker.consecutive
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.Signature.into_decl_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.identical.Equal.expr
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.identical.Fingerprints.expr
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.declaration.identical.Input.identical_constructor
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.has_own_prefix_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnOnceTupleShared3Shared0PairU32U32Bool.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.check_ctor_params_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.check_container_levels
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.has_own_prefix_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool.call_mut
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_checked_inductives
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_constructors
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_inductive_formers_as_axioms
 derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.declare_inductives
-derive_same_for LeapRefinement.Host.Twin.Bodies.L008_0 Kernel.inductive.find_nested_key
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L008_0

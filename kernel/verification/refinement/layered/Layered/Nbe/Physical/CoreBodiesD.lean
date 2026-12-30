@@ -10,11 +10,12 @@ Invokes `core_component_body` once for each Batch D component:
   `checked_type.closure.closure_2`
 - `projection_type` (3): `projection_type_loop0`, `projection_type_loop0_loop0`,
   `projection_type`
-- `infer` + `infer_compound` + `check_argument` (15): `infer`, `infer.closure`,
+- `infer` + `infer_compound` and binder checks (20): `infer`, `infer.closure`,
   `infer.closure_1`, `infer.closure_2`, `infer_wide`, `infer_wide.closure`, `infer_compound_loop0`, `infer_compound_loop1`,
   `infer_compound_loop1_loop1`, `infer_compound_loop1_loop2`, `infer_compound`,
   `infer_compound.closure`, `infer_compound.closure_1`, `infer_compound.closure_2`,
-  `check_argument`
+  `check_have_body`, `check_have_body.closure`, `check_let_tail`, `check_let_tail.closure`,
+  `check_let_value`, `check_argument`
 -/
 
 
@@ -43,4 +44,9 @@ core_component_body Proof.Core.infer_compound
 core_component_body Proof.Core.infer_compound.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once
 core_component_body Proof.Core.infer_compound.closure_1.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultVFail.call_once
 core_component_body Proof.Core.infer_compound.closure_2.Insts.CoreOpsFunctionFnOncePairMut5EngineVResultU32Fail.call_once
+core_component_body Proof.Core.check_have_body
+core_component_body Proof.Core.check_have_body.closure.Insts.CoreOpsFunctionFnOncePairMut4EngineVResultTupleFail.call_once
+core_component_body Proof.Core.check_let_tail
+core_component_body Proof.Core.check_let_tail.closure.Insts.CoreOpsFunctionFnOnceTupleMut5EngineResultTupleFail.call_once
+core_component_body Proof.Core.check_let_value
 core_component_body Proof.Core.check_argument

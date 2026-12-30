@@ -77,7 +77,7 @@ theorem NestedRestoreAt.mono {a b : scope_backend.Storage} {nst : inductive.Nest
 theorem rawHasLit_off : ∀ {r : RawTerm}, ¬ RawHasLit ⟨false, false, false⟩ r
   | .bound _ | .free _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => by simp [RawHasLit]
   | .app f a | .lam f a | .pi f a => by simp [RawHasLit, rawHasLit_off (r := f), rawHasLit_off (r := a)]
-  | .letE t v b => by simp [RawHasLit, rawHasLit_off (r := t), rawHasLit_off (r := v), rawHasLit_off (r := b)]
+  | .letE t v b _ => by simp [RawHasLit, rawHasLit_off (r := t), rawHasLit_off (r := v), rawHasLit_off (r := b)]
   | .proj _ _ s => rawHasLit_off (r := s)
 
 /-- Shifting de Bruijn indices does not introduce gated literals. -/
@@ -87,7 +87,7 @@ private theorem rawHasLit_shift {g : LitGate} : ∀ {t : RawTerm} {k a : Nat}, R
   | .app f a, _, _, h | .lam f a, _, _, h | .pi f a, _, _, h => by
     simp only [RawTerm.shift, RawHasLit] at h ⊢
     exact h.imp rawHasLit_shift rawHasLit_shift
-  | .letE t v b, _, _, h => by
+  | .letE t v b _, _, _, h => by
     simp only [RawTerm.shift, RawHasLit] at h ⊢
     exact h.imp rawHasLit_shift (Or.imp rawHasLit_shift rawHasLit_shift)
   | .proj _ _ s, _, _, h => rawHasLit_shift (t := s) h
@@ -108,7 +108,7 @@ theorem rawHasLit_substBlock {g : LitGate} {args : List RawTerm} :
     rcases h with h | h
     · exact (rawHasLit_substBlock h).imp .inl id
     · exact (rawHasLit_substBlock h).imp .inr id
-  | .letE t v b, _, h => by
+  | .letE t v b _, _, h => by
     simp only [RawTerm.substBlock, RawHasLit] at h ⊢
     rcases h with h | h | h
     · exact (rawHasLit_substBlock h).imp .inl id
@@ -123,7 +123,7 @@ private theorem rawHasLit_close {g : LitGate} {fv : U32} :
   | .free u, _, h => by simp only [RawTerm.close] at h; split at h <;> simp [RawHasLit] at h
   | .app f a, _, h | .lam f a, _, h | .pi f a, _, h => by
     simp only [RawTerm.close, RawHasLit] at h ⊢; exact h.imp rawHasLit_close rawHasLit_close
-  | .letE t v b, _, h => by
+  | .letE t v b _, _, h => by
     simp only [RawTerm.close, RawHasLit] at h ⊢; exact h.imp rawHasLit_close (Or.imp rawHasLit_close rawHasLit_close)
   | .proj _ _ s, _, h => rawHasLit_close (r := s) h
 
@@ -160,7 +160,7 @@ theorem rawHasLit_spine_arg {g : LitGate} : ∀ {r x : RawTerm}, x ∈ (RawTerm.
     · exact .inl (rawHasLit_spine_arg hx h)
     · exact .inr h
   | .bound _, _, hx, _ | .free _, _, hx, _ | .sort _, _, hx, _ | .const _ _, _, hx, _
-  | .lam _ _, _, hx, _ | .pi _ _, _, hx, _ | .letE _ _ _, _, hx, _ | .natLit _, _, hx, _
+  | .lam _ _, _, hx, _ | .pi _ _, _, hx, _ | .letE _ _ _ _, _, hx, _ | .natLit _, _, hx, _
   | .strLit _, _, hx, _ | .byteArrayLit _, _, hx, _ | .proj _ _ _, _, hx, _ => by simp [RawTerm.spine] at hx
 
 /-- A term in the arena whose decoded raw term has all free variables in `F` and holds no literals gated by `gL`. -/

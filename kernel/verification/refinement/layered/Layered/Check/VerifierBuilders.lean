@@ -133,7 +133,7 @@ theorem verifier_arrow_term {v w : native.Verifier} {dom body i : U32} {rd rb : 
     (term : RawTermDenotes (termCell v.en.t.scope) body rb)
     (call : native.Verifier.arrow v dom body = Result.ok (i, w)) :
     w = {v with en := {v.en with t := w.en.t}} ∧ BuiltTerm v.en.t w.en.t i (.pi rd rb) := by
-  unfold native.Verifier.arrow at call
+  simp only [native.Verifier.arrow, expr_ast.Node.pi, bind_ok] at call
   obtain ⟨⟨j, t⟩, node, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
   exact ⟨rfl, built_node base node ⟨rd, rb, rfl, domain, term⟩⟩
@@ -143,7 +143,7 @@ theorem verifier_konst_term {v w : native.Verifier} {dom body i : U32} {rd rb : 
     (term : RawTermDenotes (termCell v.en.t.scope) body rb)
     (call : native.Verifier.konst v dom body = Result.ok (i, w)) :
     w = {v with en := {v.en with t := w.en.t}} ∧ BuiltTerm v.en.t w.en.t i (.lam rd rb) := by
-  unfold native.Verifier.konst at call
+  simp only [native.Verifier.konst, expr_ast.Node.lam, bind_ok] at call
   obtain ⟨⟨j, t⟩, node, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
   exact ⟨rfl, built_node base node ⟨rd, rb, rfl, domain, term⟩⟩
@@ -160,7 +160,7 @@ theorem verifier_pi_term {v w : native.Verifier} {p dom body i : U32} {rd rb : R
     (term : RawTermDenotes (termCell v.en.t.scope) body rb)
     (call : native.Verifier.pi v p dom body = Result.ok (i, w)) :
     w = {v with en := {v.en with t := w.en.t}} ∧ BuiltTerm v.en.t w.en.t i (.pi rd (rb.close p 0)) := by
-  unfold native.Verifier.pi at call
+  simp only [native.Verifier.pi, expr_ast.Node.pi, bind_ok] at call
   obtain ⟨⟨j, t⟩, ab, call⟩ := bind_eq_ok call
   obtain ⟨⟨i', t'⟩, node, call⟩ := bind_eq_ok call
   cases Result.ok_injective call
@@ -174,7 +174,7 @@ theorem verifier_lam_term {v w : native.Verifier} {p dom body i : U32} {rd rb : 
     (term : RawTermDenotes (termCell v.en.t.scope) body rb)
     (call : native.Verifier.lam v p dom body = Result.ok (i, w)) :
     w = {v with en := {v.en with t := w.en.t}} ∧ BuiltTerm v.en.t w.en.t i (.lam rd (rb.close p 0)) := by
-  unfold native.Verifier.lam at call
+  simp only [native.Verifier.lam, expr_ast.Node.lam, bind_ok] at call
   obtain ⟨⟨j, t⟩, ab, call⟩ := bind_eq_ok call
   obtain ⟨⟨i', t'⟩, node, call⟩ := bind_eq_ok call
   cases Result.ok_injective call

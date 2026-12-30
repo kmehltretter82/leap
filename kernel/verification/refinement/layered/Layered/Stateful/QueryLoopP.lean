@@ -12,8 +12,8 @@ import LeapRefinement.Host.Twin.Bodies.L006_4
 import LeapRefinement.Host.Twin.Bodies.L018_2
 import LeapRefinement.Host.Twin.Bodies.L022_0
 import LeapRefinement.Host.Twin.Bodies.L023_1
-import LeapRefinement.Host.Twin.Bodies.L023_2
-import LeapRefinement.Host.Twin.Bodies.L025_1
+import LeapRefinement.Host.Twin.Bodies.L025_0
+import LeapRefinement.Host.Twin.Bodies.L027_1
 import LeapRefinement.Transfer.Twin.Error
 import LeapRefinement.Transfer.Twin.VerifiedLevelScope
 
@@ -123,7 +123,7 @@ private theorem parse_query_open_loop0_loop0_sim_gen (tok₀ : limits.CancelToke
       have hleg0 := allReplies_suffix (pre0 ▸ hleg)
       obtain ⟨s1, mid1, hs1, run⟩ := MBody.evalWith_bind_ok run
       cases nv with
-      | Lam ty b =>
+      | Lam ty b _ _ =>
         dsimp only at hs1 ⊢
         obtain ⟨⟨c1, v1⟩, midA, hbr, hs1⟩ := MBody.evalWith_bind_ok hs1
         have hfin := MBody.evalWith_lift_ok hs1
@@ -201,7 +201,7 @@ private theorem parse_query_open_loop0_loop0_sim_gen (tok₀ : limits.CancelToke
         cases res with
         | inl p => exact ⟨hrecPost.1, hfr1.trans hrecPost.2.1, hrecPost.2.2.trans hcan1⟩
         | inr p => exact ⟨hrecPost.1, hfr1.trans hrecPost.2.1, hrecPost.2.2.trans hcan1⟩
-      | Let ty v b =>
+      | Let ty v b _ nd =>
         dsimp only at hs1 ⊢
         obtain ⟨⟨c1, v1⟩, midA, hbr, hs1⟩ := MBody.evalWith_bind_ok hs1
         have hfin := MBody.evalWith_lift_ok hs1
@@ -213,9 +213,12 @@ private theorem parse_query_open_loop0_loop0_sim_gen (tok₀ : limits.CancelToke
               do
               let s2 := alloc.vec.Vec.deref locals
               let (ty1, t) ← term.Terms.subst_many (withTokenChecker tok₀ c).en.t ty s2
-              let s3 := alloc.vec.Vec.deref locals
-              let (v2, t1) ← term.Terms.subst_many t v s3
-              let (i1, ck1) ← check.Checker.local { (withTokenChecker tok₀ c) with en := { (withTokenChecker tok₀ c).en with t := t1 } } ty1 (some v2) none
+              let (t1, val) ←
+                if nd then Result.ok (t, none)
+                else do
+                  let (v2, t1) ← term.Terms.subst_many t v (alloc.vec.Vec.deref locals)
+                  Result.ok (t1, some v2)
+              let (i1, ck1) ← check.Checker.local { (withTokenChecker tok₀ c) with en := { (withTokenChecker tok₀ c).en with t := t1 } } ty1 val none
               let locals1 ← alloc.vec.Vec.push locals i1
               Result.ok (ck1, locals1)
             else Result.ok (withTokenChecker tok₀ c, locals)) = .ok (withTokenChecker tok₀ c1, v1) ∧
@@ -231,10 +234,28 @@ private theorem parse_query_open_loop0_loop0_sim_gen (tok₀ : limits.CancelToke
             dsimp only at ht1 hu1 hpre1
             obtain ⟨pB, preB⟩ := body_prefix _ _ hsub1
             have hlegB := allReplies_suffix (preB ▸ hleg0)
-            obtain ⟨⟨v2, t2⟩, midC, hsub2, hbr⟩ := bind_body_ok hbr
-            obtain ⟨hsub2Src, ht2, hu2, hpre2⟩ := terms_subst_many_flat_src ht1 hlegB hsub2
-            dsimp only at ht2 hu2 hpre2
-            obtain ⟨pC, preC⟩ := body_prefix _ _ hsub2
+            obtain ⟨⟨t2, val⟩, midC, hval, hbr⟩ := MBody.evalWith_bind_ok hbr
+            have valuePost :
+                (if nd then Result.ok (t1, none)
+                 else do
+                   let (v2, t') ← term.Terms.subst_many t1 v (alloc.vec.Vec.deref locals)
+                   Result.ok (t', some v2)) = .ok (t2, val) ∧
+                TermsFlatWF t2 ∧ t2.u = t1.u ∧ TermsPrefix t1 t2 ∧
+                ∃ pre, midB = pre ++ midC := by
+              by_cases nondep : nd = true
+              · replace hval := (evalWith_dite_pos nondep).symm.trans hval
+                obtain ⟨ret, cut⟩ := MBody.evalWith_lift_ok hval
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ret)
+                exact ⟨ite_eq_left nondep, ht1, rfl, TermsPrefix.refl _, [], cut.symm⟩
+              · replace hval := (evalWith_dite_neg nondep).symm.trans hval
+                obtain ⟨⟨v2, t'⟩, mid, sub, hval⟩ := bind_body_ok hval
+                obtain ⟨src, ht', hu', pre'⟩ := terms_subst_many_flat_src ht1 hlegB sub
+                obtain ⟨used, cut⟩ := body_prefix _ _ sub
+                obtain ⟨ret, same⟩ := MBody.evalWith_lift_ok hval
+                obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective ret)
+                rw [ite_eq_right nondep, src, bind_ok]
+                exact ⟨rfl, ht', hu', pre', used, same.symm ▸ cut⟩
+            obtain ⟨hsub2Src, ht2, hu2, hpre2, pC, preC⟩ := valuePost
             have hlegC := allReplies_suffix (preC ▸ hlegB)
             have hwf2 : EvalTransferWF { c.en with t := t2 } := hwf.withTerms ht2 (hu2.trans hu1)
             obtain ⟨⟨i1, ck1⟩, midD, hloc, hbr⟩ := bind_body_ok hbr
@@ -288,7 +309,7 @@ private theorem parse_query_open_loop0_loop0_sim_gen (tok₀ : limits.CancelToke
         cases res with
         | inl p => exact ⟨hrecPost.1, hfr1.trans hrecPost.2.1, hrecPost.2.2.trans hcan1⟩
         | inr p => exact ⟨hrecPost.1, hfr1.trans hrecPost.2.1, hrecPost.2.2.trans hcan1⟩
-      | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ | Nat | Str | ByteArray | Proj _ _ _ =>
+      | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ _ _ | Nat | Str | ByteArray | Proj _ _ _ =>
         dsimp only at hs1 ⊢
         have hret := MBody.evalWith_lift_ok hs1
         obtain ⟨a, ha, hs1'⟩ := bind_eq_ok hret.1
@@ -647,9 +668,9 @@ private theorem parse_query_check_levels_loop0_src
                 | Sum.inl e => Result.ok (Sum.inr (Sum.inr (core.result.Result.Err e)))
                 | Sum.inr t4 => Result.ok (Sum.inr (Sum.inl (t4, seen1, todo1)))
             | scope_backend.NodeView.App a1 b6 => Result.ok (Sum.inl (seen1, todo1, a1, b6))
-            | scope_backend.NodeView.Lam a1 b6 => Result.ok (Sum.inl (seen1, todo1, a1, b6))
-            | scope_backend.NodeView.Pi a1 b6 => Result.ok (Sum.inl (seen1, todo1, a1, b6))
-            | scope_backend.NodeView.Let a1 b6 c =>
+            | scope_backend.NodeView.Lam a1 b6 _ _ => Result.ok (Sum.inl (seen1, todo1, a1, b6))
+            | scope_backend.NodeView.Pi a1 b6 _ _ => Result.ok (Sum.inl (seen1, todo1, a1, b6))
+            | scope_backend.NodeView.Let a1 b6 c _ _ =>
               let todo2 ← alloc.vec.Vec.push todo1 a1
               let todo3 ← alloc.vec.Vec.push todo2 b6
               let todo4 ← alloc.vec.Vec.push todo3 c
@@ -727,9 +748,9 @@ private theorem parse_query_check_levels_loop0_src
                 | Sum.inl e => Result.ok (Sum.inr (Sum.inr (core.result.Result.Err e)))
                 | Sum.inr t4 => Result.ok (Sum.inr (Sum.inl (t4, seen1, todo1)))
             | scope_backend.NodeView.App a1 b6 => Result.ok (Sum.inl (seen1, todo1, a1, b6))
-            | scope_backend.NodeView.Lam a1 b6 => Result.ok (Sum.inl (seen1, todo1, a1, b6))
-            | scope_backend.NodeView.Pi a1 b6 => Result.ok (Sum.inl (seen1, todo1, a1, b6))
-            | scope_backend.NodeView.Let a1 b6 c =>
+            | scope_backend.NodeView.Lam a1 b6 _ _ => Result.ok (Sum.inl (seen1, todo1, a1, b6))
+            | scope_backend.NodeView.Pi a1 b6 _ _ => Result.ok (Sum.inl (seen1, todo1, a1, b6))
+            | scope_backend.NodeView.Let a1 b6 c _ _ =>
               do
               let todo2 ← alloc.vec.Vec.push todo1 a1
               let todo3 ← alloc.vec.Vec.push todo2 b6
@@ -802,12 +823,12 @@ private theorem parse_query_check_levels_loop0_src
                 cases Result.ok_injective hret.1
                 exact ⟨rfl, ⟨pA ++ pB, by simp [List.append_assoc, hret.2, ← preB, ← preA]⟩,
                   fun _ _ _ h => (Prod.mk.inj (Sum.inl.inj (Sum.inr.inj h))).1.symm.trans ht4⟩
-          | App a1 b6 | Lam a1 b6 | Pi a1 b6 =>
+          | App a1 b6 | Lam a1 b6 _ _ | Pi a1 b6 _ _ =>
             dsimp only at hs2 ⊢
             have hret := MBody.evalWith_lift_ok hs2
             cases Result.ok_injective hret.1
             exact ⟨rfl, ⟨[], by simp [hret.2]⟩, fun _ _ _ h => by cases h⟩
-          | Let a1 b6 c =>
+          | Let a1 b6 c _ _ =>
             dsimp only at hs2 ⊢
             have hret := MBody.evalWith_lift_ok hs2
             obtain ⟨td2, h2, hs2'⟩ := bind_eq_ok hret.1
@@ -982,19 +1003,19 @@ private theorem terms_abstract_range_go_strs (bounds : U32 × U32) :
         range_strs_call run ih as left afterLeft leftCache leftKept
         range_strs_call run ih as right afterRight rightCache rightKept
         range_strs_finish run (rightKept.trans leftKept)
-      case Lam ty body =>
+      case Lam ty body _ _ =>
         range_strs_call run ih as domain afterDomain domainCache domainKept
         obtain ⟨succ, nextDepth, run⟩ := bind_eq_ok run
         obtain ⟨depth, expect, run⟩ := bind_eq_ok run
         range_strs_call run ih as codomain afterBody bodyCache bodyKept
         range_strs_finish run (bodyKept.trans domainKept)
-      case Pi ty body =>
+      case Pi ty body _ _ =>
         range_strs_call run ih as domain afterDomain domainCache domainKept
         obtain ⟨succ, nextDepth, run⟩ := bind_eq_ok run
         obtain ⟨depth, expect, run⟩ := bind_eq_ok run
         range_strs_call run ih as codomain afterBody bodyCache bodyKept
         range_strs_finish run (bodyKept.trans domainKept)
-      case Let ty value body =>
+      case Let ty value body _ _ =>
         range_strs_call run ih as domain afterDomain domainCache domainKept
         range_strs_call run ih as val afterValue valueCache valueKept
         obtain ⟨succ, nextDepth, run⟩ := bind_eq_ok run
@@ -1070,7 +1091,7 @@ private theorem scope_close_strs_eq (target : U32) :
           | some f =>
             close_strs_call choose ih as right afterRight rightKept
             cases right <;> close_stage_return choose (rightKept.trans leftKept)
-        case Bind kind ty body =>
+        case Bind kind ty body _ _ =>
           obtain ⟨nextDepth, inc, choose⟩ := bind_eq_ok choose
           cases nextDepth with
           | none => close_stage_return choose rfl
@@ -1081,7 +1102,7 @@ private theorem scope_close_strs_eq (target : U32) :
             | some a =>
               close_strs_call choose ih as codomain afterBody bodyKept
               cases codomain <;> close_stage_return choose (bodyKept.trans domainKept)
-        case Let ty value body =>
+        case Let ty value body _ _ =>
           obtain ⟨nextDepth, inc, choose⟩ := bind_eq_ok choose
           cases nextDepth with
           | none => close_stage_return choose rfl
@@ -1160,7 +1181,7 @@ private theorem checker_bind_loop0_packing_strs {self : check.Checker} {e : env.
     unfold nbe.Engine.impl.locals at read
     cases Result.ok_injective read
     simp only [lift, bind_ok] at h
-    obtain ⟨⟨ty, val⟩, _, h⟩ := bind_eq_ok h
+    obtain ⟨⟨ty, _⟩, _, h⟩ := bind_eq_ok h
     obtain ⟨⟨t1', ty'⟩, openDomain, h⟩ := bind_eq_ok h
     have hDom : PackingKeep t t1' ∧ t1'.scope.strs = t.scope.strs ∧ t1'.u = t.u := by
       split at openDomain
@@ -1173,7 +1194,7 @@ private theorem checker_bind_loop0_packing_strs {self : check.Checker} {e : env.
     obtain ⟨nd, hnd, h⟩ := bind_eq_ok h
     obtain ⟨⟨e2, t2'⟩, hn, h⟩ := bind_eq_ok h
     have hneStr : ∀ str, nd ≠ .Str str := by
-      cases val <;> split at hnd <;> (cases Result.ok_injective hnd; intro _ heq; cases heq)
+      split at hnd <;> (cases Result.ok_injective hnd; intro _ heq; cases heq)
     have hp2 : PackingKeep t1' t2' :=
       packingKeep_of_storageGrowth (term_node_arena_growth hn).scope (terms_node_backing hn).1
     obtain ⟨hp3, hs3, hu3⟩ := ih h
@@ -1215,11 +1236,11 @@ private theorem checker_bind_loop1_packing_strs {self : check.Checker} {e : env.
       obtain ⟨⟨abs, t1'⟩, habs, h⟩ := bind_eq_ok h
       have habs' : term.Terms.abstract_free t body idx 0#u32 = .ok (abs, t1') := habs
       simp only [nbe.Engine.impl.locals, lift, bind_ok] at h
-      obtain ⟨⟨ty, val⟩, _, h⟩ := bind_eq_ok h
+      obtain ⟨⟨ty, _⟩, _, h⟩ := bind_eq_ok h
       obtain ⟨nd, hnd, h⟩ := bind_eq_ok h
       obtain ⟨⟨e2, t2'⟩, hn, h⟩ := bind_eq_ok h
       have hneStr : ∀ str, nd ≠ .Str str := by
-        cases val <;> split at hnd <;> (cases Result.ok_injective hnd; intro _ heq; cases heq)
+        split at hnd <;> (cases Result.ok_injective hnd; intro _ heq; cases heq)
       have hu1 : t1'.u = t.u := by
         unfold term.Terms.abstract_free at habs'
         obtain ⟨_, _, habs'⟩ := bind_eq_ok habs'
@@ -1356,99 +1377,7 @@ private theorem parse_query_open_extra {ck ck' : check.Checker} {args : Slice U3
        congrArg storage.Base.flat b4, congrArg storage.Base.flat b5, congrArg storage.Base.flat b6,
        congrArg storage.Base.flat b7, congrArg storage.Base.flat b8, by rw [hu], fun _ => by rw [hu]⟩,
       hstrs, rfl, rfl, rfl, rfl, rfl⟩
-  have inner (n q : Usize) :
-      ∀ (c : check.Checker) (ls : alloc.vec.Vec U32) (e : U32) (i : Usize) (out),
-        parse.query.open_loop0_loop0 c n ls q e i = .ok out →
-        match out with
-        | .inl (_, c') => P c.en c'.en
-        | .inr (c', _, _) => P c.en c'.en := by
-    partial_induct parse.query.open_loop0_loop0
-    intro loop ih c ls e i out h
-    by_cases inRange : i < n
-    · simp only [inRange, ↓reduceIte] at h
-      obtain ⟨_, _, h⟩ := bind_eq_ok h
-      obtain ⟨nv, _, h⟩ := bind_eq_ok h
-      obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-      have hStep : match s1 with
-          | .inl (c1, _, _) => P c.en c1.en
-          | .inr (_, c1) => P c.en c1.en := by
-        cases nv with
-        | Lam ty b =>
-          by_cases first : q = 0#usize
-          · simp only [first, ↓reduceIte] at hs1
-            peel hs1 as ⟨sub, hsub⟩
-            obtain ⟨_, t1⟩ := sub
-            peel hs1 as ⟨loc, hloc⟩
-            obtain ⟨_, c1'⟩ := loc
-            peel hs1 as ⟨vars, hpush⟩
-            cases Result.ok_injective hs1
-            exact Ptrans (Psubst hsub) (checker_local_extra hloc)
-          · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at hs1
-            cases Result.ok_injective hs1
-            exact Prefl _
-        | Let ty v b =>
-          by_cases first : q = 0#usize
-          · simp only [first, ↓reduceIte] at hs1
-            peel hs1 as ⟨sub1, hsub1⟩
-            obtain ⟨_, t1⟩ := sub1
-            peel hs1 as ⟨sub2, hsub2⟩
-            obtain ⟨_, t2⟩ := sub2
-            peel hs1 as ⟨loc, hloc⟩
-            obtain ⟨_, c1'⟩ := loc
-            peel hs1 as ⟨vars, hpush⟩
-            cases Result.ok_injective hs1
-            exact Ptrans (Ptrans (Psubst hsub1) (Psubst (en := { c.en with t := t1 }) hsub2))
-              (checker_local_extra hloc)
-          · simp only [first, ↓reduceIte, bind_ok, Aeneas.Std.uncurry_apply_pair] at hs1
-            cases Result.ok_injective hs1
-            exact Prefl _
-        | Bound _ | Free _ | «Sort» _ | Const _ _ | App _ _ | Pi _ _ | Nat | Str | ByteArray | Proj _ _ _ =>
-          iterate 6 obtain ⟨_, _, hs1⟩ := bind_eq_ok hs1
-          cases Result.ok_injective hs1
-          exact Prefl _
-      cases s1 with
-      | inl st =>
-        obtain ⟨c1, ls1, b1⟩ := st
-        obtain ⟨i1, _, h⟩ := bind_eq_ok h
-        have hrec := ih c1 ls1 b1 i1 out h
-        cases out with
-        | inl p => exact Ptrans hStep hrec
-        | inr p => exact Ptrans hStep hrec
-      | inr p =>
-        cases Result.ok_injective h
-        exact hStep
-    · simp only [inRange, ↓reduceIte] at h
-      cases Result.ok_injective h
-      exact Prefl _
-  have outer (n : Usize) :
-      ∀ (it : core.iter.adapters.enumerate.Enumerate (core.slice.iter.Iter U32)) (c : check.Checker)
-        (ls bs : alloc.vec.Vec U32) (out),
-        parse.query.open_loop0 it c n ls bs = .ok out → P c.en out.2.en := by
-    partial_induct parse.query.open_loop0
-    intro loop ih it c ls bs out h
-    obtain ⟨⟨next, it'⟩, _, h⟩ := bind_eq_ok h
-    cases next with
-    | none =>
-      cases Result.ok_injective h
-      exact Prefl _
-    | some p =>
-      obtain ⟨q, id⟩ := p
-      simp only [Aeneas.Std.uncurry_apply_pair] at h
-      obtain ⟨step, hstep, h⟩ := bind_eq_ok h
-      have hin := inner n q c ls id 0#usize step hstep
-      cases step with
-      | inl err =>
-        cases Result.ok_injective h
-        exact hin
-      | inr st =>
-        obtain ⟨c1, ls1, b1⟩ := st
-        obtain ⟨⟨_, t1⟩, hsub, h⟩ := bind_eq_ok h
-        obtain ⟨bs1, _, h⟩ := bind_eq_ok h
-        exact Ptrans (Ptrans hin (Psubst hsub)) (ih it' { c1 with en := { c1.en with t := t1 } } ls1 bs1 out h)
-  unfold parse.query.open at h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  obtain ⟨_, _, h⟩ := bind_eq_ok h
-  exact outer n _ ck _ _ _ h
+  exact queryOpenFrame P Prefl Ptrans Psubst checker_local_extra h
 
 private theorem weak_head_whnf_backing {o : Option InputId} {q rest : Cursor pureSignature}
     {key : BackingKey.TermsBackingKey} {en en' : nbe.Engine} {v : nbe.V}
@@ -1477,11 +1406,11 @@ private theorem weak_head_verdict_backing {o : Option InputId} {q rest : Cursor 
     {out : core.result.Result nbe.V (error_ast.Error error.Diagnostic)}
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : let body :=
-        Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1 en value
+        Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0 en value
       body.eval body.entry q = .ok ((out, en'), rest))
     (kept : BackingKey.TermsFit key en.t) : BackingKey.TermsFit key en'.t := by
   dsimp only at run
-  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L023_1.eq_body] at run
+  rw [Twin.Body.Kernel.nbe.diagnostic.verdict.i596844599.LeapRefinement.Host.Twin.Bodies.L025_0.eq_body] at run
   cases value with
   | Ok val =>
     exact (Prod.mk.inj (Result.ok_injective (body_lift_ok run).1)).2 ▸ kept
@@ -1599,55 +1528,27 @@ private theorem workerReduce_stepP {o : Option InputId} {rows : U32 → Option e
           ⟨G3, (rb1.trans rb2).trans rb3⟩, hbd3⟩
 
 private theorem workerInfer_stepP {o : Option InputId} {rows : U32 → Option env.Decl}
-    {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {e : U32}
+    {G : Ghost} {Δ : Ctx} {en out : nbe.Engine} {e : U32}
     {r : core.result.Result U32 (error_ast.Error error.Diagnostic)}
     {q rest : Cursor pureSignature}
-    (hwf : EvalTransferWF ck.en) (hp : EnginePhysOK rows ck.en)
-    (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
-    (hflat : LevelMapBaseOK ck.en.t)
+    (hwf : EvalTransferWF en) (hp : EnginePhysOK rows en)
+    (hinv : Inv (engineWorld en) G Δ en) (ho : OuterOK rows en)
+    (hflat : LevelMapBaseOK en.t) (hd : en.d = 0#u32) (he : e.val < termLen en.t.scope)
     (legal : AllReplies (LegalReply pureClosures o) q)
-    (run : (Twin.Body.Kernel.check.Checker.infer ck e true).eval
-      (Twin.Body.Kernel.check.Checker.infer ck e true).entry q = .ok ((r, ck'), rest)) :
-    EnginePhysOK rows ck'.en ∧ EvalTransferWF ck'.en ∧ TermsPrefix ck.en.t ck'.en.t ∧
-      ck'.en.t.scope.strs = ck.en.t.scope.strs ∧
-      TermsBackingKept ck.en.t ck'.en.t ∧ Layered.Session.MapKeep ck.en.t ck'.en.t ∧
-      PackingKeep ck.en.t ck'.en.t ∧
-      (∃ G', ReadbackPostIn (some .full) rows G Δ ck.en ck'.en G') ∧
-      (∀ w, r = .Ok w → w.val < termLen ck'.en.t.scope) := by
-  have hExc : WorkerExceptionReadback o rows := workerException_frameP workerDiagnosticExpr_frameP
-  rw [Twin.Body.Kernel.check.Checker.infer.eq_body] at run
-  obtain ⟨⟨r0, en1⟩, mid1, hinf, run⟩ := body_bind_ok run
-  obtain ⟨hp1, legal1⟩ := workerInferTerm_physP (rows := rows) hwf hp.terms legal hinf
-  obtain ⟨G1, rb1, val1⟩ := workerInfer_readbackP hExc hinv ho hflat legal hinf
-  have hbk1 := BackingKey.TermsFit.to_kept_map
-    (BackingKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_term.backing_body_frame
-      o (BackingKey.termsBackingKey ck.en.t) ck.en true e q mid1 (r0, en1) legal hinf
-      (BackingKey.TermsFit.self ck.en.t)).2
-  have hPhys1 : EnginePhysOK rows en1 := ⟨hp1.1.1.1.1, hp1.1.1.1.2.2.2.2 hp.names⟩
-  have hWf1 : EvalTransferWF en1 := hp1.1.1.2.2.1
-  have hFlat1 : LevelMapBaseOK en1.t := hflat.of_mapKeep hbk1.2
-  cases r0 with
-  | Err _ =>
-    obtain ⟨fin, _⟩ := body_lift_ok run
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-    exact ⟨hPhys1, hWf1, hp1.1.1.1.2.1, hp1.1.2, hbk1.1, hbk1.2, packingKeep_of_readbackPost rb1,
-      ⟨G1, rb1⟩, fun _ h => by cases h⟩
-  | Ok v0 =>
-    obtain ⟨⟨r1, en2⟩, mid2, hrb, run⟩ := body_bind_ok run
-    obtain ⟨hp2, _⟩ := workerReadBack_physP (rows := rows) hWf1 hPhys1.terms legal1 hrb
-    obtain ⟨G2, rb2, hbd2⟩ := workerReadBack_frameP hExc rb1.inv rb1.outer.toOuter hFlat1
-      (val1 v0 rfl) legal1 hrb
-    have hbk2 := BackingKey.TermsFit.to_kept_map
-      (BackingKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.read_back.backing_body_frame
-        o (BackingKey.termsBackingKey en1.t) en1 v0 mid1 mid2 (r1, en2) legal1 hrb
-        (BackingKey.TermsFit.self en1.t)).2
-    obtain ⟨fin, _⟩ := body_lift_ok run
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective fin)
-    exact ⟨⟨hp2.1.1.1.1, hp2.1.1.1.2.2.2.2 hPhys1.names⟩, hp2.1.1.2.2.1,
-      hp1.1.1.1.2.1.trans hp2.1.1.1.2.1, hp2.1.2.trans hp1.1.2,
-      hbk1.1.trans hbk2.1, hbk1.2.trans hbk2.2,
-      (packingKeep_of_readbackPost rb1).trans (packingKeep_of_readbackPost rb2),
-      ⟨G2, rb1.trans rb2⟩, hbd2⟩
+    (run : (Twin.Body.Kernel.nbe.Engine.infer_query en e).eval
+      (Twin.Body.Kernel.nbe.Engine.infer_query en e).entry q = .ok ((r, out), rest)) :
+    EnginePhysOK rows out ∧ EvalTransferWF out ∧ TermsPrefix en.t out.t ∧
+      out.t.scope.strs = en.t.scope.strs ∧ TermsBackingKept en.t out.t ∧
+      Layered.Session.MapKeep en.t out.t ∧ PackingKeep en.t out.t ∧
+      (∃ G', ReadbackPostIn (some .full) rows G Δ en out G') ∧
+      (∀ w, r = .Ok w → w.val < termLen out.t.scope) := by
+  obtain ⟨phys, _⟩ := workerInferQuery_physP hwf hp legal run
+  obtain ⟨G', post, bound⟩ := infer_query_readbackP hflat hinv ho hd he legal run
+  have kept := BackingKey.TermsFit.to_kept_map
+    (BackingKey.Leap.Host.Twin.Body.Kernel.nbe.Engine.infer_query.backing_body_frame
+      o (BackingKey.termsBackingKey en.t) en e q rest (r, out) legal run (BackingKey.TermsFit.self en.t)).2
+  exact ⟨⟨phys.1.1.1.1, phys.1.1.1.2.2.2.2 hp.names⟩, phys.1.1.2.2.1, phys.1.1.1.2.1,
+    phys.1.2, kept.1, kept.2, packingKeep_of_readbackPost post, ⟨G', post⟩, bound⟩
 
 private theorem workerDefeq_stepP {o : Option InputId} {rows : U32 → Option env.Decl}
     {G : Ghost} {Δ : Ctx} {ck ck' : check.Checker} {a b : U32}
@@ -1731,6 +1632,7 @@ theorem query_answer_frameP {o : Option InputId} {rows : U32 → Option env.Decl
     (hwf : EvalTransferWF ck.en) (hp : EnginePhysOK rows ck.en)
     (hinv : Inv (engineWorld ck.en) G Δ ck.en) (ho : OuterOK rows ck.en)
     (hflat : LevelMapBaseOK ck.en.t) (hloc : ck.en.locals.val = []) (hw : ck.en.wanted = none)
+    (hd0 : ck.en.d = 0#u32)
     (hops : ∀ x ∈ queryOperands qry, x.val < termLen ck.en.t.scope)
     (legal : AllReplies (LegalReply pureClosures o) q)
     (run : (Twin.Body.Kernel.parse.query.answer ck qry n).eval
@@ -1831,7 +1733,10 @@ theorem query_answer_frameP {o : Option InputId} {rows : U32 → Option env.Decl
       have e2 := vec_index_usize_val hi2
       rw [hbs] at e2
       obtain rfl : r1 = i2 := by simpa using e2
-      obtain ⟨⟨r3, ck2⟩, mid1, hstep, run⟩ := body_bind_ok run
+      obtain ⟨⟨r3, returned⟩, mid1, hstep, run⟩ := body_bind_ok run
+      first
+      | let ck2 : check.Checker := returned
+      | let ck2 : check.Checker := { ck1 with en := returned }
       obtain ⟨_, cut1⟩ := body_prefix _ _ hstep
       have legal1 := allReplies_suffix (cut1 ▸ legal0)
       have hstepPost : EnginePhysOK rows ck2.en ∧ EvalTransferWF ck2.en ∧ TermsPrefix ck1.en.t ck2.en.t ∧
@@ -1842,7 +1747,7 @@ theorem query_answer_frameP {o : Option InputId} {rows : U32 → Option env.Decl
           (∀ w, r3 = .Ok w → w.val < termLen ck2.en.t.scope) := by
         first
         | exact workerReduce_stepP hwf1 hp1 hqp1.inv hqp1.outer hflat1 hr1 legal0 hstep
-        | exact workerInfer_stepP hwf1 hp1 hqp1.inv hqp1.outer hflat1 legal0 hstep
+        | exact workerInfer_stepP hwf1 hp1 hqp1.inv hqp1.outer hflat1 (hqp1.d.trans hd0) hr1 legal0 hstep
       obtain ⟨hp2, hwf2, hpre2, hstr2, hbk2, hmap2, hpk2, ⟨G2, rb2⟩, hbd2⟩ := hstepPost
       cases r3 with
       | Err _ =>
@@ -1960,7 +1865,7 @@ private theorem query_term_bound {s : parse.Input} {t : term.Terms} {e : U32} {t
   exact termCell_some_lt store.terms.store.packed (ext.cells _ _ cell)
 
 /-- General Twin-body answer soundness for `parse.query.answer` on `.Ok ans`:
-composes `QueryQuoteSoundP.{reduce_soundP, infer_soundP, checker_defeq_trueP}` with
+composes `QueryQuoteSoundP.{reduce_soundP, infer_query_soundP, checker_defeq_trueP}` with
 `QueryRead`/`QueryReclose` and `Query.query_answer_*_of_sem` for every returning answer. -/
 theorem query_answer_soundP
     {o : Option InputId} {used : Cursor pureSignature}
@@ -2190,9 +2095,10 @@ theorem query_answer_soundP
                 | flag _ => exact False.elim hdenAns
                 | term ansTm =>
                   obtain ⟨_, hwf2, _, _, _, _, _, _, _⟩ :=
-                    workerInfer_stepP hwf hp hinv ho hflat hleg0 hinf
+                    workerInfer_stepP hwf hp hinv ho hflat hd0 (by rw [ht]; exact hboundE) hleg0 hinf
                   have hclSrc := parse_query_check_levels_src hwf2.namesWF hwf2.storeWF hwf2.termLevelsWF hleg1 hcl
-                  obtain ⟨G'', hqp, hlocs, -, -, -, hmot⟩ := infer_soundP hflat hinv ho hus₀ hleg0 hinf
+                  obtain ⟨G'', hqp, hlocs, -, -, hmot⟩ :=
+                    infer_query_soundP hflat hinv ho hus₀ hd0 (by rw [ht]; exact hboundE) hleg0 hinf
                   exact query_answer_infer_zero_of_sem keys store0 rows hinvM hps hnd hkn hstate hext hdenE hn
                     (infer_zero_of_infer hd0 hclSrc ht henv hctx hknEq hloc hpar₀ hqp hlocs hmot) hdenAns
             · have hnpos : 0 < n.val := Nat.pos_of_ne_zero hn
@@ -2226,18 +2132,19 @@ theorem query_answer_soundP
                 | flag _ => exact False.elim hdenAns
                 | term ansTm =>
                   obtain ⟨ta, hta⟩ := ho.decodes (by rw [ht]; exact hboundE)
-                  obtain ⟨r1, hbs1, hqp1, _, _⟩ := retry_open_first hinv ho hloc hta hrun0
+                  obtain ⟨r1, hbs1, hqp1, hr1, _⟩ := retry_open_first hinv ho hloc hta hrun0
                   have hiEq : i = r1 := by
                     have := vec_index_usize_val hi; rw [hbs1] at this; exact (Option.some.inj (by simpa using this)).symm
                   subst hiEq
                   obtain ⟨_, hwf2, _, _, _, _, _, _, _⟩ :=
-                    workerInfer_stepP hwf1 hp1 hqp1.inv hqp1.outer hflat1 hleg0 hinf
+                    workerInfer_stepP hwf1 hp1 hqp1.inv hqp1.outer hflat1 (hqp1.d.trans hd0) hr1 hleg0 hinf
                   have hclSrc := parse_query_check_levels_src hwf2.namesWF hwf2.storeWF hwf2.termLevelsWF hleg1 hcl
                   obtain ⟨usedBind, hcutBind, htruncBind⟩ := Body.eval_truncate _ hbind
                   have hlegBind : AllReplies (LegalReply pureClosures o) usedBind :=
                     fun r hr => hleg2 r (hcutBind ▸ List.mem_append_left _ hr)
                   obtain ⟨hbindSrc', _, _⟩ := checker_bind_transfer hwf2 hlegBind htruncBind
-                  obtain ⟨G'', hqp2, hlocs2, -, hwl, havoids, hmot⟩ := infer_soundP hflat1 hqp1.inv hqp1.outer hus₀ hleg0 hinf
+                  obtain ⟨G'', hqp2, hlocs2, hwl, havoids, hmot⟩ :=
+                    infer_query_soundP hflat1 hqp1.inv hqp1.outer hus₀ (hqp1.d.trans hd0) hr1 hleg0 hinf
                   exact query_answer_infer_pos_of_sem keys store0 rows hinvM hps hnd hkn hstate hext hdenE hnoFree
                     (infer_pos_of_infer hnpos hd0 hrun0 hbs1 hclSrc hbindSrc'
                       hinv ho ht henv hctx hknEq hloc hpar₀ hboundE hqp2 hlocs2 hwl hmot havoids) hdenAns

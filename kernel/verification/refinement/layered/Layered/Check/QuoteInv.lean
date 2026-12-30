@@ -271,9 +271,9 @@ def TermNodeLit (bytes : Bool) (W : World) (F : Nat → Prop) : expr_ast.Node �
   | .Free v => F v.val
   | .Proj _ _ r => LitTerm W (strGate bytes) F r
   | .App f a => LitTerm W (strGate bytes) F f ∧ LitTerm W (strGate bytes) F a
-  | .Lam d b => LitTerm W (strGate bytes) F d ∧ LitTerm W (strGate bytes) F b
-  | .Pi d b => LitTerm W (strGate bytes) F d ∧ LitTerm W (strGate bytes) F b
-  | .Let t v b => LitTerm W (strGate bytes) F t ∧ LitTerm W (strGate bytes) F v ∧ LitTerm W (strGate bytes) F b
+  | .Lam d b _ _ => LitTerm W (strGate bytes) F d ∧ LitTerm W (strGate bytes) F b
+  | .Pi d b _ _ => LitTerm W (strGate bytes) F d ∧ LitTerm W (strGate bytes) F b
+  | .Let t v b _ _ => LitTerm W (strGate bytes) F t ∧ LitTerm W (strGate bytes) F v ∧ LitTerm W (strGate bytes) F b
   | .Str _ => False
   | .ByteArray _ => bytes = false
   | _ => True
@@ -1350,11 +1350,13 @@ noncomputable def quoteBinderRun (fs : Proof.Quote.Functions) (original : nbe.En
           | _ => Result.ok false
         if b
         then
-          let (i2, t) ← term.Terms.node en3.t (expr_ast.Node.Lam val1 body)
+          let n ← expr_ast.Node.lam val1 body
+          let (i2, t) ← term.Terms.node en3.t n
           Result.ok (core.result.Result.Ok i2,
             { en3 with t, d := i1 })
         else
-          let (i2, t) ← term.Terms.node en3.t (expr_ast.Node.Pi val1 body)
+          let n ← expr_ast.Node.pi val1 body
+          let (i2, t) ← term.Terms.node en3.t n
           Result.ok (core.result.Result.Ok i2,
             { en3 with t, d := i1 })
       | core.result.Result.Err _ =>
@@ -1376,6 +1378,7 @@ private theorem quote_binder_step (fs : Proof.Quote.Functions) (hc : QuoteContra
       QuoteLitIn A en' G' Δ (fun bytes W F => LitVal W (strGate bytes) F a) r ∧
       ∀ f, r = .Err f → FailureAt G' Δ en' f := by
   unfold quoteBinderRun at h
+  simp only [expr_ast.Node.lam, expr_ast.Node.pi, bind_ok] at h
   obtain ⟨⟨r0, en1⟩, hld, h⟩ := bind_eq_ok h
   obtain ⟨G1, hp1e, hdom⟩ := engine_lam_domain_sound (worldIn A en) hinv hr hshape hb ha hld
   have hp1 := ReadbackPostIn.of_engine ho hp1e
@@ -1454,7 +1457,7 @@ private theorem quote_binder_step (fs : Proof.Quote.Functions) (hc : QuoteContra
         split at h
         · obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          obtain ⟨hp5, hlt, hfd⟩ := ReadbackPostIn.node hseg.inv hseg.outer (n := .Lam val1 body)
+          obtain ⟨hp5, hlt, hfd⟩ := ReadbackPostIn.node hseg.inv hseg.outer (n := .Lam val1 body 0#u32 0#u8)
             ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           apply quote_node_finish (hp1234.trans hp5) hlt hfd
           · intro W T S F hX hT hW hP
@@ -1467,7 +1470,7 @@ private theorem quote_binder_step (fs : Proof.Quote.Functions) (hc : QuoteContra
             exact ⟨hd1, hd2 body rfl⟩
         · obtain ⟨⟨i2, t⟩, hn, h⟩ := bind_eq_ok h
           obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-          obtain ⟨hp5, hlt, hfd⟩ := ReadbackPostIn.node hseg.inv hseg.outer (n := .Pi val1 body)
+          obtain ⟨hp5, hlt, hfd⟩ := ReadbackPostIn.node hseg.inv hseg.outer (n := .Pi val1 body 0#u32 0#u8)
             ⟨rd, rbd, rfl, hrd, hrbd⟩ (fun _ hv => by cases hv) hn
           apply quote_node_finish (hp1234.trans hp5) hlt hfd
           · intro W T S F hX hT hW hP

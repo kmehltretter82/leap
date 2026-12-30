@@ -53,7 +53,7 @@ def RawTerm.toExpr {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ) :
     let et ← t.toExpr D n
     let eb ← b.toExpr D (n + 1)
     some (.forallE et eb)
-  | n, .letE t v b => do
+  | n, .letE t v b _ => do
     let et ← t.toExpr D n
     let ev ← v.toExpr D n
     let eb ← b.toExpr D (n + 1)
@@ -216,7 +216,7 @@ theorem toExpr_shift {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
         some (eb.rename (renShift n m cutoff amount hm).lift) by
       rw [renShift_lift hm hcut]; exact hb]
     rfl
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro n m cutoff amount hm e hcut h
     simp only [RawTerm.toExpr, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨et, het, ev, hev, eb, heb, rfl⟩ := h
@@ -372,7 +372,7 @@ theorem toExpr_substOne {ζ : Sigs} {ℓ : Nat} (D : LeafDecoder ζ ℓ)
     rw [show RawTerm.toExpr D (n + depth + 1) (RawTerm.substBlock [val] (depth + 1) b) =
         some (eb.subst ((Subst.id.extend ev).liftN depth).lift) from hb]
     rfl
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro n depth val e ev ht hv
     simp only [RawTerm.toExpr, Bind.bind, Option.bind_eq_some_iff, Option.some.injEq] at ht
     obtain ⟨et, het, ev', hev', eb, heb, rfl⟩ := ht

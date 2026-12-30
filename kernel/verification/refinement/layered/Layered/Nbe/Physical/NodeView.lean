@@ -26,12 +26,12 @@ theorem view_node_world {W : World} {en : nbe.Engine} {vw : nbe.View} {e : U32}
     ∃ nd, W.node e = some nd ∧
       (∀ i, nv = .Bound i → nd = .Bound i) ∧
       (∀ a b, nv = .App a b → nd = .App a b) ∧
-      (∀ a b, nv = .Lam a b → nd = .Lam a b) ∧
-      (∀ a b, nv = .Pi a b → nd = .Pi a b) ∧
-      (∀ a v b, nv = .Let a v b → nd = .Let a v b) ∧
+      (∀ a b nm info, nv = .Lam a b nm info → nd = .Lam a b nm info) ∧
+      (∀ a b nm info, nv = .Pi a b nm info → nd = .Pi a b nm info) ∧
+      (∀ a v b nm ndp, nv = .Let a v b nm ndp → nd = .Let a v b nm ndp) ∧
       (∀ t i s, nv = .Proj t i s → nd = .Proj t i s) ∧
-      ((∀ i, nv ≠ .Bound i) → (∀ a b, nv ≠ .App a b) → (∀ a b, nv ≠ .Lam a b) →
-       (∀ a b, nv ≠ .Pi a b) → (∀ a v b, nv ≠ .Let a v b) → (∀ t i s, nv ≠ .Proj t i s) →
+      ((∀ i, nv ≠ .Bound i) → (∀ a b, nv ≠ .App a b) → (∀ a b nm info, nv ≠ .Lam a b nm info) →
+       (∀ a b nm info, nv ≠ .Pi a b nm info) → (∀ a v b nm ndp, nv ≠ .Let a v b nm ndp) → (∀ t i s, nv ≠ .Proj t i s) →
        ∀ k, Avoids W e k) := by
   unfold nbe.View.view_node at hnv
   obtain ⟨p, hp, hnv⟩ := bind_eq_ok hnv
@@ -62,28 +62,46 @@ theorem view_node_world {W : World} {en : nbe.Engine} {vw : nbe.View} {e : U32}
     exact ⟨nd, hnd, by simp, fun _ _ h => by cases h; exact hA hk,
       by simp, by simp, by simp, by simp, fun _ h _ _ _ _ => absurd rfl (h _ _)⟩
   | Lam =>
-    rw [hk] at hnv; cases Result.ok_injective hnv
-    exact ⟨nd, hnd, by simp, by simp, fun _ _ h => by cases h; exact hL hk,
-      by simp, by simp, by simp, fun _ _ h _ _ _ => absurd rfl (h _ _)⟩
+    have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Lam .Lam = ok true := rfl
+    simp only [hk, hkind, bind_ok, ↓reduceIte, scope_backend.PackedNode.binder_info, lift] at hnv
+    obtain ⟨arr, harr, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨d0, hd0, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨nm0, hn0, hnv⟩ := bind_eq_ok hnv
+    cases Result.ok_injective hnv
+    obtain ⟨d, nm, heq, row⟩ := hL hk
+    obtain ⟨hd, hn⟩ := row arr harr
+    cases Option.some.inj (hd.symm.trans (array_index_usize_eq_ke hd0))
+    cases Option.some.inj (hn.symm.trans (array_index_usize_eq_ke hn0))
+    exact ⟨nd, hnd, by simp, by simp, fun _ _ _ _ h => by cases h; exact heq,
+      by simp, by simp, by simp, fun _ _ h _ _ _ => absurd rfl (h _ _ _ _)⟩
   | Pi =>
-    rw [hk] at hnv; cases Result.ok_injective hnv
-    exact ⟨nd, hnd, by simp, by simp, by simp, fun _ _ h => by cases h; exact hP hk,
-      by simp, by simp, fun _ _ _ h _ _ => absurd rfl (h _ _)⟩
+    have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = ok false := rfl
+    simp only [hk, hkind, bind_ok, Bool.false_eq_true, ↓reduceIte, scope_backend.PackedNode.binder_info, lift] at hnv
+    obtain ⟨arr, harr, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨d0, hd0, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨nm0, hn0, hnv⟩ := bind_eq_ok hnv
+    cases Result.ok_injective hnv
+    obtain ⟨d, nm, heq, row⟩ := hP hk
+    obtain ⟨hd, hn⟩ := row arr harr
+    cases Option.some.inj (hd.symm.trans (array_index_usize_eq_ke hd0))
+    cases Option.some.inj (hn.symm.trans (array_index_usize_eq_ke hn0))
+    exact ⟨nd, hnd, by simp, by simp, by simp, fun _ _ _ _ h => by cases h; exact heq,
+      by simp, by simp, fun _ _ _ h _ _ => absurd rfl (h _ _ _ _)⟩
   | Let =>
-    rw [hk] at hnv
+    simp only [hk, lift, bind_ok, scope_backend.PackedNode.binder_info] at hnv
     obtain ⟨arr, harr, hnv⟩ := bind_eq_ok hnv
     obtain ⟨v0, hv0, hnv⟩ := bind_eq_ok hnv
     obtain ⟨b0, hb0, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨labels, hl, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨nm0, hn0, hnv⟩ := bind_eq_ok hnv
     cases Result.ok_injective hnv
-    obtain ⟨v, b, hndEq, hex⟩ := hLet hk
-    have harrEx : nbe.View.impl.extra vw p.b = ok arr := harr
-    obtain ⟨h0, h1⟩ := hex arr harrEx
-    have hv0' : arr.val[0]? = some v0 := array_index_usize_eq_ke hv0
-    have hb0' : arr.val[1]? = some b0 := array_index_usize_eq_ke hb0
-    cases Option.some.inj (h0.symm.trans hv0')
-    cases Option.some.inj (h1.symm.trans hb0')
-    exact ⟨nd, hnd, by simp, by simp, by simp, by simp, fun _ _ _ h => by cases h; exact hndEq,
-      by simp, fun _ _ _ _ h _ => absurd rfl (h _ _ _)⟩
+    obtain ⟨v, b, nm, heq, values, names⟩ := hLet hk
+    obtain ⟨hv, hb⟩ := values arr harr
+    cases Option.some.inj (hv.symm.trans (array_index_usize_eq_ke hv0))
+    cases Option.some.inj (hb.symm.trans (array_index_usize_eq_ke hb0))
+    cases Option.some.inj ((names labels hl).symm.trans (array_index_usize_eq_ke hn0))
+    exact ⟨nd, hnd, by simp, by simp, by simp, by simp, fun _ _ _ _ _ h => by cases h; exact heq,
+      by simp, fun _ _ _ _ h _ => absurd rfl (h _ _ _ _ _)⟩
   | Proj =>
     rw [hk] at hnv
     obtain ⟨arr, harr, hnv⟩ := bind_eq_ok hnv

@@ -135,7 +135,7 @@ private abbrev FastLoopArgs :=
 #decompose FastScan.twinPending FastScan.twinPending_split
   argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 6 (argArg 4 (lam 1 (full))))))))) => FastScan.twinSort
   argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 6 (argArg 5 (lam 2 (full))))))))) => FastScan.twinConst
-  argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 6 (argArg 9 (lam 3 (full))))))))) => FastScan.twinLet
+  argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 6 (argArg 9 (lam 5 (full))))))))) => FastScan.twinLet
   argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 6 (argArg 10 (lam 3 (full))))))))) => FastScan.twinProj
   argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 6 (argArg 4 (lam 1 (full))))))))))))) => FastScan.twinPair
   argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (argArg 7 (lam 1 (full)))))))) => FastScan.twinTail
@@ -329,7 +329,7 @@ private theorem FastScan.twinPending_src {cc} {p : FastLoopArgs} {e : U32} {idx 
     obtain ⟨eq, legal⟩ := FastScan.twinConst_src wf levels legal arm
     rw [eq, bind_ok]
     exact FastScan.twinTail_src wf legal tail
-  case Let x y z =>
+  case Let x y z _ _ =>
     obtain ⟨eq, legal⟩ := FastScan.twinLet_src wf legal arm
     rw [eq, bind_ok]
     exact FastScan.twinTail_src wf legal tail

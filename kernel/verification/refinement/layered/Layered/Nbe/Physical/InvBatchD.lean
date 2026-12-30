@@ -1285,9 +1285,9 @@ theorem view_peel_apps_from_appChain {W G Δ} {en : nbe.Engine} {vw : nbe.View}
     | Free => rw [hF hk] at hApp; cases hApp
     | «Sort» => rw [hS hk] at hApp; cases hApp
     | Const => obtain ⟨_, hEq, -⟩ := hC hk; rw [hEq] at hApp; cases hApp
-    | Lam => rw [hL hk] at hApp; cases hApp
-    | Pi => rw [hP hk] at hApp; cases hApp
-    | Let => obtain ⟨_, _, hEq, -⟩ := hLt hk; rw [hEq] at hApp; cases hApp
+    | Lam => obtain ⟨_, _, hEq, -⟩ := hL hk; rw [hEq] at hApp; cases hApp
+    | Pi => obtain ⟨_, _, hEq, -⟩ := hP hk; rw [hEq] at hApp; cases hApp
+    | Let => obtain ⟨_, _, _, hEq, -⟩ := hLt hk; rw [hEq] at hApp; cases hApp
     | Proj => obtain ⟨_, _, hEq, -⟩ := hPr hk; rw [hEq] at hApp; cases hApp
     | Nat => obtain ⟨_, hEq, -⟩ := hN hk; rw [hEq] at hApp; cases hApp
     | ByteArray => obtain ⟨_, hEq, -⟩ := hBa hk; rw [hEq] at hApp; cases hApp

@@ -4,43 +4,35 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L032_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_3
-public import LeapRefinement.Host.Twin.Same.L001_2
-public import LeapRefinement.Host.Twin.Same.L003_4
-public import LeapRefinement.Host.Twin.Same.L003_7
-public import LeapRefinement.Host.Twin.Same.L004_3
-public import LeapRefinement.Host.Twin.Same.L005_5
-public import LeapRefinement.Host.Twin.Same.L006_0
-public import LeapRefinement.Host.Twin.Same.L006_1
 public import LeapRefinement.Host.Twin.Same.L006_2
-public import LeapRefinement.Host.Twin.Same.L006_3
-public import LeapRefinement.Host.Twin.Same.L006_6
-public import LeapRefinement.Host.Twin.Same.L007_2
-public import LeapRefinement.Host.Twin.Same.L008_0
-public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L007_0
+public import LeapRefinement.Host.Twin.Same.L009_2
+public import LeapRefinement.Host.Twin.Same.L011_1
 public import LeapRefinement.Host.Twin.Same.L012_1
-public import LeapRefinement.Host.Twin.Same.L013_0
 public import LeapRefinement.Host.Twin.Same.L014_1
-public import LeapRefinement.Host.Twin.Same.L023_0
+public import LeapRefinement.Host.Twin.Same.L015_0
+public import LeapRefinement.Host.Twin.Same.L016_0
+public import LeapRefinement.Host.Twin.Same.L021_0
 public import LeapRefinement.Host.Twin.Same.L023_1
-public import LeapRefinement.Host.Twin.Same.L025_1
 public import LeapRefinement.Host.Twin.Same.L026_0
-public import LeapRefinement.Host.Twin.Same.L029_0
+public import LeapRefinement.Host.Twin.Same.L028_0
+public import LeapRefinement.Host.Twin.Same.L028_1
+public import LeapRefinement.Host.Twin.Same.L028_2
+public import LeapRefinement.Host.Twin.Same.L029_1
+public import LeapRefinement.Host.Twin.Same.L030_0
 public import LeapRefinement.Host.Twin.Same.L031_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.Nested.check_original_ctors
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.Nested.check_zero_rank_inner
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.check_recursor_rules
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.generate_inner.closure_5.Insts.CoreOpsFunctionFnOnceTupleMut10InputResultVecVecOptionPairU32UsizeErrorDiagnostic.call_once
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.motive_infos
-derive_same_mutual_member Kernel.native.authorized 0
-derive_same_mutual_member Kernel.native.authorized 1
-derive_same_mutual_member Kernel.native.authorized 2
-derive_same_mutual_finish Kernel.native.authorized
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.native.authorized Kernel.native.verify_loop Kernel.native.verify
-derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.parse.artifact.replay
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.Nested.zero_rank_nested_family
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.check_ctors_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.check_type_formers
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.minor_premises
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.motive_info
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.inductive.recursor_rules_preserve_types_loop
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.native.Verifier.bitwise
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.native.Verifier.gcd
+derive_same_for LeapRefinement.Host.Twin.Bodies.L032_0 Kernel.parse.artifact.decls.read_blocks_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L032_0

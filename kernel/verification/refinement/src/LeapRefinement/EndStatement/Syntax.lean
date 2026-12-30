@@ -199,18 +199,18 @@ inductive ExprDenotes {ζ : Sigs} (E : Env ζ) (K : HeadRuleSet ζ) {pre : punit
       ExprDenotes E K B nodes levels ps hnodup Ξ φ f f' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ a a' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.app f' a')
-  | lam {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t b t' b'} :
-      nodes e.val = some (.Lam t b) →
+  | lam {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t b t' b' binderName info} :
+      nodes e.val = some (.Lam t b binderName info) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ t t' →
       ExprDenotes E K B nodes levels ps hnodup (Ξ.snocVar t') (liftFree φ) b b' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.lam t' b')
-  | pi {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t b t' b'} :
-      nodes e.val = some (.Pi t b) →
+  | pi {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t b t' b' binderName info} :
+      nodes e.val = some (.Pi t b binderName info) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ t t' →
       ExprDenotes E K B nodes levels ps hnodup (Ξ.snocVar t') (liftFree φ) b b' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ e (.forallE t' b')
-  | letE {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t v b t' v' b'} :
-      nodes e.val = some (.Let t v b) →
+  | letE {n m : Nat} {Ξ : LocalContext ζ ps.length n m} {φ e t v b t' v' b' binderName nd} :
+      nodes e.val = some (.Let t v b binderName nd) →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ t t' →
       ExprDenotes E K B nodes levels ps hnodup Ξ φ v v' →
       ExprDenotes E K B nodes levels ps hnodup (Ξ.snocLet t' v') (liftFree φ) b b' →

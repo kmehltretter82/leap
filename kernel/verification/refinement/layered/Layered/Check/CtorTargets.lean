@@ -185,7 +185,7 @@ theorem spine_head_const_of_substBlock {nm : U32} {us : List U32} {args : List R
       · simp [RawTerm.spine] at h
   | .const _ _, _, h => by simpa [RawTerm.substBlock, RawTerm.spine] using h
   | .free _, _, h | .sort _, _, h | .lam _ _, _, h | .pi _ _, _, h
-  | .letE _ _ _, _, h | .proj _ _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
+  | .letE _ _ _ _, _, h | .proj _ _ _, _, h | .natLit _, _, h | .strLit _, _, h | .byteArrayLit _, _, h => by
     simp [RawTerm.substBlock, RawTerm.spine] at h
 
 /-- A field step of a constructor walk appends exactly one shape. -/
@@ -307,7 +307,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
     simp [hlen]
   have hwalk := ctorRigid_walk (Q := Q) hSubW hKn hLocSub hkm₀ huns L hL hLps hLu hCtx hnd
     (hKeepClean := by
-      intro st st' e' a b x xs' n len Γ Ξ φ sub hc hstep hrest hkeep hQ hctx hsubEq
+      intro st st' e' a b x xs' nm info n len Γ Ξ φ sub hc hstep hrest hkeep hQ hctx hsubEq
       obtain ⟨_, hlen, hfs, ⟨r, hr, hpeel⟩, hpre, hpost⟩ := hQ
       obtain ⟨ra, rb, rfl, hra, _⟩ := rawTermDenotes_pi_inv hr (by rw [hLnd]; exact hc)
       have hden : ∃ e', ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ (fun _ => none) a e' := by
@@ -330,7 +330,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
       obtain ⟨e', he'⟩ := hden
       exact cleanTerm_of_exprDenotes hnd₀ he' (fun _ _ h => by simp at h) hRes (fun {kind} _ => hStr.literal kind))
     (hKeep := by
-      intro st st' e' a b x xs' n len Γ Ξ φ sub d' D' lv hc hstep hrest hkeep hQ hctx hsubEq _ hdDen _ hDEq hdAlt
+      intro st st' e' a b x xs' nm info n len Γ Ξ φ sub d' D' lv hc hstep hrest hkeep hQ hctx hsubEq _ hdDen _ hDEq hdAlt
       obtain ⟨hφ, hlen, hfs, ⟨r, hr, hpeel⟩, hpre, hpost⟩ := hQ
       obtain ⟨ra, rb, rfl, hra, hrb⟩ := rawTermDenotes_pi_inv hr (by rw [hLnd]; exact hc)
       have hlen' := ctorStep_locals hstep
@@ -384,7 +384,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
         rw [ctxRecast_snoc hnl hk]
         exact .snoc hEqΓ hD)
     (hSkipAv := by
-      intro st st' e' a b x xs' n len Γ Ξ φ sub hc hstep hrest hnp' hrec hQ
+      intro st st' e' a b x xs' nm info n len Γ Ξ φ sub hc hstep hrest hnp' hrec hQ
       obtain ⟨_, hlen, _, ⟨r, hr, hpeel⟩, _, _⟩ := hQ
       obtain ⟨ra, rb, rfl, _, hrb⟩ := rawTermDenotes_pi_inv hr (by rw [hLnd]; exact hc)
       obtain ⟨o, ho⟩ := ctorStep_field_shape hstep hnp'
@@ -395,7 +395,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
       obtain ⟨_, _, hshAt⟩ := hShapeAt st st' b xs' _ hrest ho hlen hnp'
       exact avoids_of_raw hW hrb 0 (hRecU rc hrcL st.1.length ra rb hpeel hnp' ⟨y, hshAt⟩))
     (hSkip := by
-      intro st st' e' a b x xs' n len Γ Ξ φ sub hc hstep hrest hnp' hrec hQ
+      intro st st' e' a b x xs' nm info n len Γ Ξ φ sub hc hstep hrest hnp' hrec hQ
       obtain ⟨hφ, hlen, hfs, ⟨r, hr, hpeel⟩, _, hpost⟩ := hQ
       obtain ⟨ra, rb, rfl, _, hrb⟩ := rawTermDenotes_pi_inv hr (by rw [hLnd]; exact hc)
       have hlen' := ctorStep_locals hstep
@@ -442,7 +442,7 @@ theorem ctorTarget_idxWF {rows : U32 → Option env.Decl} {W : World} {g : GenCo
     | const hc => exact ⟨_, hc, rfl⟩
   have hhW : W.node h = some (.Const nI us) := hW h _ hhC
   have hWn : W.node = fun u : U32 => L.nodes u.val := funext fun u => by rw [hnd, hLnd]
-  have hhL : ∀ d b, W.node h ≠ some (.Lam d b) := by intro d b hl; rw [hhW] at hl; cases hl
+  have hhL : ∀ d b nm info, W.node h ≠ some (.Lam d b nm info) := by intro d b nm info hl; rw [hhW] at hl; cases hl
   obtain ⟨hr', hk', hEqF⟩ := hpostF (by omega)
   have hnF : ι.nparams + (ι.ctors s c).nfields = nF := by rw [← hNF]; exact hk'
   have hΓI := ctxEquiv_ordinaryTele_full I c hnl hNF hr' hk' hnF hEqF

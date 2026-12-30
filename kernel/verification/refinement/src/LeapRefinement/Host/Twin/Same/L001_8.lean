@@ -8,16 +8,15 @@ public import LeapRefinement.Host.Twin.Same.L000_1
 public import LeapRefinement.Host.Twin.Same.L000_10
 public import LeapRefinement.Host.Twin.Same.L000_11
 public import LeapRefinement.Host.Twin.Same.L000_8
-public import LeapRefinement.Host.Twin.Same.L000_9
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.scope_backend.Storage.view_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.Staged.rename
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.encode.encode_loop0
-derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.encode.new_hint_entries_loop0_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.encode.packed_hint_key
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.encode.write_hints_fresh_loop0
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.thaw.Frozen.renew_pages
 derive_same_for LeapRefinement.Host.Twin.Bodies.L001_8 Kernel.snapshot.thaw.Frozen.shared_page_bytes

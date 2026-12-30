@@ -9,8 +9,8 @@ public import LeapRefinement.Host.Twin.Reads.L003_1
 public import LeapRefinement.Host.Twin.Reads.L003_2
 public import LeapRefinement.Host.Twin.Reads.L003_7
 public import LeapRefinement.Host.Twin.Reads.L007_0
-public import LeapRefinement.Host.Twin.Reads.L008_1
-public import LeapRefinement.Host.Twin.Reads.L011_0
+public import LeapRefinement.Host.Twin.Reads.L010_0
+public import LeapRefinement.Host.Twin.Reads.L011_1
 public import LeapRefinement.Host.Twin.Reads.L012_0
 public import LeapRefinement.Host.Twin.Reads.L012_1
 public import LeapRefinement.Host.Twin.Reads.L013_0

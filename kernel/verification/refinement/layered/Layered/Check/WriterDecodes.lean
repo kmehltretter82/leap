@@ -1,3 +1,5 @@
+import Layered.Terms.LabelFields
+import Layered.Terms.CellNames
 import Layered.Terms.MetaCell
 import LeapRefinement.Image.WriterRows
 import LeapRefinement.Image.DirCounts
@@ -939,6 +941,8 @@ caller), allowing both in-memory (`base.flat = none`) and flat-backed (`base.fla
 Keeps only genuine input invariants (`wide_masks < 2 ^ 31`) and reuses `Layered.Terms.CellMetaOK`
 directly for packed-node metadata. -/
 structure WriterStoreOK (input : parse.Input) : Prop where
+  labels : Layered.Terms.StoreLabels input.t.scope
+  termNames : Layered.Terms.AllCellNames (arenaLen input.env.names) input.t.scope
   packedBound : arenaLen input.t.scope.packed ≤ U32.max
   termStoreWF : Leap.Refinement.Terms.TermStoreWF input.t.scope
   extraBound : arenaLen input.t.scope.extra ≤ U32.max
@@ -975,7 +979,7 @@ structure WriterStoreOK (input : parse.Input) : Prop where
       Layered.Terms.CellMetaOK input.t.u.levels input.t.scope e p raw ∧
       (¬ Layered.Terms.inlineFree p < scope_backend.FREE_SAT →
         ∃ f : U32, scope_backend.Storage.free_bound_lookup input.t.scope e = Result.ok (some f) ∧
-          127 ≤ f.val ∧ f.val = raw.freeBound)
+          31 ≤ f.val ∧ f.val = raw.freeBound)
   freeCanon : ∀ (e : U32) (v : U32), e.val < arenaLen input.t.scope.packed →
     (termCell input.t.scope e.val = some (.Free v) ↔
       scope_backend.Storage.is_canonical_free input.t.scope v e = Result.ok true)

@@ -14,6 +14,7 @@ meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.Input.check_uninterpreted_expr_loop0_loop0
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.Input.declaration_scope_error
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.Input.in_root_view.closure.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.artifact.InstalledRows.from_owned
@@ -25,5 +26,4 @@ derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.artifa
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.check_level_masks_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.ns_lex_order
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.pages.trim
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L002_3 Kernel.parse.query.check_levels_loop0_loop0
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L002_3

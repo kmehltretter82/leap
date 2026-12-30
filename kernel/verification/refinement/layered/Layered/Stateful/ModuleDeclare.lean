@@ -957,7 +957,7 @@ private theorem quotient_declare_view {k : Model.KM} {sig : Model.Signature}
     (ctor : q = .ind → mk ∈ (Model.allRows k.toK.entries).map Model.Row.name ∧ Model.Visible k mk)
     (equality : eq ∈ (Model.allRows k.toK.entries).map Model.Row.name ∧ Model.Visible k eq) :
     Model.DeclareViewOK k (.quotient sig q) (List.nil : List Model.Name)
-      (List.singleton ⟨sig.name, sig.params, sig.type, .quotient q fam eq, false, false⟩) := by
+      (List.singleton ⟨sig.name, sig.params, sig.type, .quotient q fam eq, false, false, .leaf⟩) := by
   refine ⟨rootView, by simp, ?_, ?_, ?_, ?_, ?_⟩
   · intro n read
     change n ∈ sig.type.mentions ++ ((sig.type.mentions ++ fam :: eq :: List.nil) ++ List.nil) at read
@@ -1007,11 +1007,11 @@ private theorem quotient_type_model_step {blake3 : List UInt8 → Model.Digest}
     (canonicalEq : Model.HasCanonicalEqAt eq (Model.logical k.toK.entries))
     (eqVisible : Model.Visible k eq)
     (reserved : Model.ReservedOK (Model.allRows k.toK.entries)
-      ⟨sig.name, sig.params, sig.type, .quotient .type sig.name eq, false, false⟩)
+      ⟨sig.name, sig.params, sig.type, .quotient .type sig.name eq, false, false, .leaf⟩)
     (exactName : (sig.name = `Quot ∨ sig.name = `Quot.mk ∨ sig.name = `Quot.lift ∨ sig.name = `Quot.ind) →
       sig.name = `Quot ∧ eq = `Eq)
     (schema : sig.type = Model.canonicalQuotTypeAt .type sig.name `Quot.mk eq sig.params) :
-    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient .type sig.name eq, false, false⟩
+    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient .type sig.name eq, false, false, .leaf⟩
     let entry : Model.MEntry := ⟨⟨.quotient sig .type, [row], true, []⟩, k.view.map (·.module), false⟩
     Model.KM.Step blake3 k (.session (.declare (.quotient sig .type))) .ok
       { k with entries := k.entries ++ [entry] } := by
@@ -1103,7 +1103,7 @@ private theorem reach_denotes_mention {s : parse.Input} {root : U32} {tm : Model
       subst mem
       obtain ⟨n, den, member⟩ := ih reach
       exact ⟨n, den, by simp [Model.Term.mentions, member]⟩
-  | app cell _ _ ihL ihR | pi cell _ _ ihL ihR | lam cell _ _ ihL ihR =>
+  | app cell _ _ ihL ihR | pi cell _ _ _ _ ihL ihR | lam cell _ _ _ _ ihL ihR =>
     cases reach with
     | here found mem =>
       rw [cell] at found
@@ -1118,7 +1118,7 @@ private theorem reach_denotes_mention {s : parse.Input} {root : U32} {tm : Model
         exact ⟨n, den, by simp [Model.Term.mentions, member]⟩
       · obtain ⟨n, den, member⟩ := ihR reach
         exact ⟨n, den, by simp [Model.Term.mentions, member]⟩
-  | letE cell _ _ _ ihTy ihVal ihBody =>
+  | letE cell _ _ _ _ ihTy ihVal ihBody =>
     cases reach with
     | here found mem =>
       rw [cell] at found
@@ -1263,13 +1263,13 @@ private theorem quotient_type_nonroot_inner_success {blake3 : List UInt8 → Mod
   obtain ⟨vacant, table, namesKept, _, keysKept, _⟩ := env_insert_rows checkedRep.packed.envRows envCall
   have actualFresh := install_fresh_name_repM checkedRep.views checkedRep.packed.keys.keys
     checkedRep.packed.envRows inv checkedSig.1 envCall
-  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient .type sig.name `Eq, false, false⟩
+  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient .type sig.name `Eq, false, false, .leaf⟩
   let d : Model.Decl := .quotient sig .type
   let entry : Model.MEntry := ⟨⟨d, [model], true, []⟩, k.view.map (·.module), false⟩
   let k' : Model.KM := { k with entries := k.entries ++ [entry] }
   let g' : RepGhost := { g with rows := Function.update g.rows row.name (some row) }
   have modelRow : DenotesRow checked row model := by
-    refine ⟨checkedSig.1, checkedSig.2.1, checkedSig.2.2, ?_, safe, total⟩
+    refine ⟨⟨checkedSig.1, checkedSig.2.1, checkedSig.2.2, ?_, safe, total⟩, rfl⟩
     rw [rawKind]
     rfl
   have paramsDistinct : sig.params.Nodup := by
@@ -1558,7 +1558,7 @@ private theorem mutual_definitions_model_rows {s out : parse.Input}
     | «unsafe» => exact .inl rfl
     | «partial» => exact .inr rfl
   let row (v : Model.MutualDef) : Model.Row :=
-    ⟨v.sig.name, v.sig.params, v.sig.type, .definition v.value v.hints, u, p⟩
+    ⟨v.sig.name, v.sig.params, v.sig.type, .definition v.value v.hints, u, p, .leaf⟩
   have relation : List.Forall₂ (fun q r => DenotesRow s q.1 r) built.val (values.map row) := by
     rw [List.forall₂_map_right_iff]
     exact ready.imp fun _ _ h => by
@@ -1613,7 +1613,7 @@ private theorem mutual_declare_view_ok {s : parse.Input} {k : Model.KM} {g : Rep
   subst rs
   have noSafe {r : Model.Row} (mem : r ∈ values.map fun m =>
       ⟨m.sig.name, m.sig.params, m.sig.type, .definition m.value m.hints,
-        safety == .«unsafe», safety == .«partial»⟩) : r.safe = false := by
+        safety == .«unsafe», safety == .«partial», .leaf⟩) : r.safe = false := by
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp mem
     rcases flagged with rfl | rfl <;> rfl
   refine ⟨rootView, by simp, ?_, ?_, ?_, ?_, ?_⟩
@@ -2218,7 +2218,7 @@ private theorem quotient_family_walk {s : parse.Input} {rows : U32 → Option en
           simp only [bind_ok] at call
           exact finish (List.nil : List U32) rest (some family) (by simp) (.inr rfl) (fun _ => rfl)
             ⟨.Const family us, cell, fun _ => rfl, by simp, by simp [nodeChildren]⟩ call
-      case App a b | Lam a b | Pi a b =>
+      case App a b | Lam a b _ _ | Pi a b _ _ =>
         subst node
         obtain ⟨shape, tagged, call⟩ := bind_eq_ok call
         cases Result.ok_injective tagged
@@ -2234,7 +2234,7 @@ private theorem quotient_family_walk {s : parse.Input} {rows : U32 → Option en
         refine ⟨_, cell, by simp [nodeFamily], (fun _ mem => mem), ?_⟩
         intro c mem
         exact .inr (order.symm ▸ List.mem_append_right _ mem)
-      case Let a b c =>
+      case Let a b c _ _ =>
         subst node
         obtain ⟨returned, moved, call⟩ := bind_eq_ok call
         obtain ⟨todoA, pushA, moved⟩ := bind_eq_ok moved
@@ -2724,7 +2724,7 @@ private theorem quotient_member_model_step {blake3 : List UInt8 → Model.Digest
     (ctor : q = .ind → (∃ r ∈ Model.logical k.toK.entries,
       r.name = `Quot.mk ∧ r.kind = .quotient .ctor `Quot `Eq) ∧ Model.Visible k `Quot.mk)
     (excluded : ¬ ∃ old ∈ Model.logical k.toK.entries, ∃ eq, old.kind = .quotient q `Quot eq) :
-    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q `Quot `Eq, false, false⟩
+    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q `Quot `Eq, false, false, .leaf⟩
     let entry : Model.MEntry := ⟨⟨.quotient sig q, [row], true, []⟩, k.view.map (·.module), false⟩
     Model.KM.Step blake3 k (.session (.declare (.quotient sig q))) .ok
       { k with entries := k.entries ++ [entry] } := by
@@ -3016,7 +3016,7 @@ private theorem quotient_nonroot_member_prepared {cfg : limits.Config} {blake3 :
       ∃ disp cs, DenotesName checked disp (Model.quotName q) ∧
         lookupCopiesMap checked.views.copies disp = .ok (some cs) ∧ h ∈ cs.val)
     (call : quotientDeclareAt cfg s d (toStr (quotientTag q)) = .ok (.Ok (), out)) :
-    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q `Quot `Eq, false, false⟩
+    let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q `Quot `Eq, false, false, .leaf⟩
     let decl : Model.Decl := .quotient sig q
     let entry : Model.MEntry := ⟨⟨decl, [row], true, []⟩, k.view.map (·.module), false⟩
     let k' : Model.KM := { k with entries := k.entries ++ [entry] }
@@ -3045,7 +3045,7 @@ private theorem quotient_nonroot_member_prepared {cfg : limits.Config} {blake3 :
     quotient_member_model_step isMember rep.notFailed.2 (fun r => by rw [modelRoot] at r; cases r)
       named arity params fresh canonicalEq eqVisible schema family familyVisible owner ctor guard
   have rowDen : DenotesRow checked d row := by
-    refine ⟨sigAt.1, sigAt.2.1, sigAt.2.2, ?_, safe, total⟩
+    refine ⟨⟨sigAt.1, sigAt.2.1, sigAt.2.2, ?_, safe, total⟩, rfl⟩
     rw [kind]
     cases q <;> rfl
   have nameOK := packed_quotient_row
@@ -3123,7 +3123,7 @@ private theorem quotient_member_nonroot_inner_success {blake3 : List UInt8 → M
   obtain ⟨vacant, table, namesKept, _, keysKept, _⟩ := env_insert_rows checkedRep.packed.envRows envCall
   have actualFresh := install_fresh_name_repM checkedRep.views checkedRep.packed.keys.keys
     checkedRep.packed.envRows inv modelRow.name envCall
-  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q `Quot `Eq, false, false⟩
+  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q `Quot `Eq, false, false, .leaf⟩
   let d : Model.Decl := .quotient sig q
   let entry : Model.MEntry := ⟨⟨d, [model], true, []⟩, k.view.map (·.module), false⟩
   let k' : Model.KM := { k with entries := k.entries ++ [entry] }
@@ -3369,10 +3369,10 @@ private theorem quotient_type_raw_of_model {s : parse.Input}
   have raw := meaning.type
   simp only [schema, params, Model.canonicalQuotTypeAt] at raw
   cases raw with
-  | pi outer alpha first =>
+  | pi outer _ _ alpha first =>
     obtain ⟨A, atA⟩ := denotesTerm_raw alpha
     cases first with
-    | pi inner relation final =>
+    | pi inner _ _ relation final =>
       obtain ⟨B, atB⟩ := denotesTerm_raw relation
       cases final with
       | sort atSort _ =>
@@ -3398,13 +3398,13 @@ private theorem quotient_constructor_raw_of_model {s : parse.Input}
   have raw := meaning.type
   simp only [schema, params, Model.canonicalQuotTypeAt] at raw
   cases raw with
-  | pi outer alpha first =>
+  | pi outer _ _ alpha first =>
     obtain ⟨A, atA⟩ := denotesTerm_raw alpha
     cases first with
-    | pi inner relation second =>
+    | pi inner _ _ relation second =>
       obtain ⟨B, atB⟩ := denotesTerm_raw relation
       cases second with
-      | pi third arg body =>
+      | pi third _ _ arg body =>
         obtain ⟨C, atC⟩ := denotesTerm_raw arg
         cases body with
         | app final lhs relationArg =>
@@ -3650,7 +3650,7 @@ private theorem quotient_root_member_prepared {cfg : limits.Config} {blake3 : Li
         parse.views.Input.visible_constant checked disp = .ok key)
     (call : quotientDeclareAt cfg s d (toStr (quotientTag q)) = .ok (.Ok (), out)) :
     ∃ checked fam eq shown,
-      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q fam eq, false, false⟩
+      let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q fam eq, false, false, .leaf⟩
       let decl : Model.Decl := .quotient sig q
       let entry : Model.MEntry := ⟨⟨decl, [row], true, []⟩, k.view.map (·.module), false⟩
       let k' : Model.KM := { k with entries := k.entries ++ [entry] }
@@ -3671,7 +3671,7 @@ private theorem quotient_root_member_prepared {cfg : limits.Config} {blake3 : Li
   have sameKey := Result.ok_injective ((sameDisplay ▸ savedRoute).symm.trans atEq)
   have equality := (sameKey ▸ savedName).functional eqDenoted
   subst storedEq
-  let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q fam eq, false, false⟩
+  let row : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q fam eq, false, false, .leaf⟩
   let decl : Model.Decl := .quotient sig q
   let entry : Model.MEntry := ⟨⟨decl, [row], true, []⟩, k.view.map (·.module), false⟩
   let k' : Model.KM := { k with entries := k.entries ++ [entry] }
@@ -3722,7 +3722,7 @@ private theorem quotient_root_member_prepared {cfg : limits.Config} {blake3 : Li
     · exact quotient_declare_view rootView schema (fun impossible => (isMember impossible).elim)
         (fun _ => owner) (fun _ => ⟨familyInstalled, familyVisible⟩) ctorFacts ⟨eqInstalledInModel, eqVisible⟩
   have rowDen : DenotesRow checked d row := by
-    refine ⟨sigAt.1, sigAt.2.1, sigAt.2.2, ?_, safe, total⟩
+    refine ⟨⟨sigAt.1, sigAt.2.1, sigAt.2.2, ?_, safe, total⟩, rfl⟩
     rw [kind]
     cases q <;> rfl
   have nameOK := packed_quotient_row
@@ -3959,7 +3959,7 @@ private theorem quotient_member_root_inner_success {blake3 : List UInt8 → Mode
   obtain ⟨vacant, table, namesKept, _, keysKept, _⟩ := env_insert_rows checkedRep.packed.envRows envCall
   have actualFresh := install_fresh_name_repM checkedRep.views checkedRep.packed.keys.keys
     checkedRep.packed.envRows inv modelRow.name envCall
-  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q fam equality, false, false⟩
+  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient q fam equality, false, false, .leaf⟩
   let d : Model.Decl := .quotient sig q
   let entry : Model.MEntry := ⟨⟨d, [model], true, []⟩, k.view.map (·.module), false⟩
   let k' : Model.KM := { k with entries := k.entries ++ [entry] }
@@ -4198,13 +4198,13 @@ private theorem quotient_type_root_inner_success {blake3 : List UInt8 → Model.
   obtain ⟨vacant, table, namesKept, _, keysKept, _⟩ := env_insert_rows checkedRep.packed.envRows envCall
   have actualFresh := install_fresh_name_repM checkedRep.views checkedRep.packed.keys.keys
     checkedRep.packed.envRows inv checkedSig.1 envCall
-  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient .type sig.name eqName, false, false⟩
+  let model : Model.Row := ⟨sig.name, sig.params, sig.type, .quotient .type sig.name eqName, false, false, .leaf⟩
   let d : Model.Decl := .quotient sig .type
   let entry : Model.MEntry := ⟨⟨d, [model], true, []⟩, k.view.map (·.module), false⟩
   let k' : Model.KM := { k with entries := k.entries ++ [entry] }
   let g' : RepGhost := { g with rows := Function.update g.rows row.name (some row) }
   have modelRow : DenotesRow checked row model := by
-    refine ⟨checkedSig.1, checkedSig.2.1, checkedSig.2.2, ?_, safe, total⟩
+    refine ⟨⟨checkedSig.1, checkedSig.2.1, checkedSig.2.2, ?_, safe, total⟩, rfl⟩
     rw [rawKind]
     rfl
   have paramsDistinct : sig.params.Nodup := by
@@ -8574,11 +8574,11 @@ private theorem declare_names_any_src {it : core.slice.iter.Iter U32} {ev : env.
     (hdecls : ∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
       FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries)
     (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L047_0 it ev).eval
-      (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L047_0 it ev).entry q = .ok (r, rest)) :
+    (h : (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L049_0 it ev).eval
+      (Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L049_0 it ev).entry q = .ok (r, rest)) :
     core.slice.iter.Iter.Insts.CoreIterTraitsIteratorIteratorSharedAT.any
       declaration.Input.declare.closure.Insts.CoreOpsFunctionFnMutTupleShared0U32Bool it ev = .ok r := by
-  rw [Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L047_0.eq_body] at h
+  rw [Twin.Body.StdModel.any.i703758602.LeapRefinement.Host.Twin.Bodies.L049_0.eq_body] at h
   have hmain : (∀ fm, (alloc.sync.Arc.deref ev.decls).flat = some fm →
         FlatBaseOK PairU32ArcDecl.Insts.Leap_kernelStoragePageRecord (alloc.sync.Arc.deref fm).entries) →
       AllReplies (LegalReply pureClosures own) q →

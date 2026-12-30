@@ -44,8 +44,8 @@ inductive RawLvlMap (R : U32 → U32 → Prop) : RawTerm → RawTerm → Prop wh
   | lam {t b t' b' : RawTerm} : RawLvlMap R t t' → RawLvlMap R b b' →
       RawLvlMap R (.lam t b) (.lam t' b')
   | pi {t b t' b' : RawTerm} : RawLvlMap R t t' → RawLvlMap R b b' → RawLvlMap R (.pi t b) (.pi t' b')
-  | letE {t v b t' v' b' : RawTerm} : RawLvlMap R t t' → RawLvlMap R v v' → RawLvlMap R b b' →
-      RawLvlMap R (.letE t v b) (.letE t' v' b')
+  | letE {t v b t' v' b' : RawTerm} {nd : Bool} : RawLvlMap R t t' → RawLvlMap R v v' → RawLvlMap R b b' →
+      RawLvlMap R (.letE t v b nd) (.letE t' v' b' nd)
   | proj {n i : U32} {s s' : RawTerm} : RawLvlMap R s s' → RawLvlMap R (.proj n i s) (.proj n i s')
   | natLit {n : Nat} : RawLvlMap R (.natLit n) (.natLit n)
   | strLit {s : String} : RawLvlMap R (.strLit s) (.strLit s)

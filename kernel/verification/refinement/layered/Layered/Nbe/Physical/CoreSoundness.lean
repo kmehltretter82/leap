@@ -158,6 +158,11 @@ theorem core_body_step (W : World)
   infer_compound_c := infer_compound_c_step hc
   infer_compound_c1 := infer_compound_c1_step hc
   infer_compound_c2 := infer_compound_c2_step hc
+  check_have_body := check_have_body_step hc
+  check_have_body_c := check_have_body_c_step hc
+  check_let_tail := check_let_tail_step hc
+  check_let_tail_c := check_let_tail_c_step hc
+  check_let_value := check_let_value_step hc
   check_argument := check_argument_step hc
   under_congruent_step := under01Boolcongruent_stepclosure_step hc
   congruent := congruent_fn_step hc

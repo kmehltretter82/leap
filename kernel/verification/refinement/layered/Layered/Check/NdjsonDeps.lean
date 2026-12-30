@@ -276,7 +276,7 @@ theorem depB_loop_induct {out : core.result.Result Unit (error_ast.Error error.D
       dsimp only at h
       rw [← Result.ok_injective h] at accepted
       cases accepted
-  | App a b | Lam a b | Pi a b =>
+  | App a b | Lam a b _ _ | Pi a b _ _ =>
     subst hv
     cases Result.ok_injective hs1
     simp only at hs2
@@ -309,7 +309,7 @@ theorem depB_loop_induct {out : core.result.Result Unit (error_ast.Error error.D
       rintro c (rfl | rfl)
       · exact ms2.1 _ mk1
       · exact mk2
-  | Let a b c =>
+  | Let a b c _ _ =>
     subst hv
     obtain ⟨i1, hi1, hs1⟩ := bind_eq_ok hs1
     simp only [lift] at hi1
@@ -969,7 +969,7 @@ theorem depS_loop_induct {out : core.result.Result Unit (error_ast.Error error.D
       dsimp only at h
       rw [← Result.ok_injective h] at accepted
       cases accepted
-  | App a b | Lam a b | Pi a b =>
+  | App a b | Lam a b _ _ | Pi a b _ _ =>
     subst hv
     cases Result.ok_injective hs1
     simp only at hs2
@@ -995,7 +995,7 @@ theorem depS_loop_induct {out : core.result.Result Unit (error_ast.Error error.D
       rintro c (rfl | rfl)
       · exact ms2.1 _ mk1
       · exact mk2
-  | Let a b c =>
+  | Let a b c _ _ =>
     subst hv
     obtain ⟨⟨b1, sm⟩, hm1, hs1⟩ := bind_eq_ok hs1
     obtain ⟨todo3, hif1, hs1⟩ := bind_eq_ok hs1

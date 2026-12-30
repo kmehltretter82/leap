@@ -732,8 +732,9 @@ def eraseQuotMetaKind : Model.Kind → Model.Kind
   | .quotient qk _ _ => .quotient qk .anonymous .anonymous
   | k => k
 
+/-- Public inspection forgets the discovery labels as well as quotient ghost names. -/
 def eraseQuotMetaRow (r : Row) : Row :=
-  { r with kind := eraseQuotMetaKind r.kind }
+  { r with kind := eraseQuotMetaKind r.kind, ctorLabels := .leaf }
 
 /-- Per-event agreement between a transcript event `ev` at index `i` (targeting `iid`) and a
 model step `k → k'` with checkpoint token stack `tids → tids'`. -/

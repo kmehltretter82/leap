@@ -60,7 +60,7 @@ private theorem inductive_param_locals_loop_false_poll_sim {own : Option InputId
       fun nv nv' hnv => ?_
     subst hnv
     cases nv with
-    | Pi a b =>
+    | Pi a b _ _ =>
       refine FalsePollSim.bind (R := TokRel tok₀ c Prod.snd) hpre
         (FalsePollSim.ofBody fun q r rest uRun legal _ => inductive_unannotated_rel tok₀ hwfC legal uRun)
         fun r r' hr => ?_
@@ -139,7 +139,7 @@ private theorem inductive_param_locals_loop_success {own : Option InputId}
     refine SuccessPolls.bind (accept₁ := fun _ => True) (ready₁ := fun _ => True) hpre
       (SuccessPolls.quiet (by reads_within) fun _ _ _ _ _ _ => trivial) (fun nv _ => ?_) fun _ h => absurd trivial h
     cases nv with
-    | Pi a b =>
+    | Pi a b _ _ =>
       refine SuccessPolls.bind hpre (SuccessPolls.ofBody (inductive_unannotated_success readyC))
         (fun r ready1 => ?_) fun _ h => absurd trivial h
       rcases r with ⟨a1, c1⟩

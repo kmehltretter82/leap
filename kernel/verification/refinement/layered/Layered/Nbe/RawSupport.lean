@@ -14,7 +14,7 @@ namespace Layered.Nbe
 
 variable {H : Type} {index : H → Nat} {nodes : Nat → Option (NodeView H)}
 
-theorem nodesAvoids_pi_inv {e d b : H} {i : Nat} (he : nodes (index e) = some (.pi d b))
+theorem nodesAvoids_pi_inv {e d b : H} {i : Nat} {nm info} (he : nodes (index e) = some (.pi d b nm info))
     (h : NodesAvoids index nodes e i) : NodesAvoids index nodes d i ∧ NodesAvoids index nodes b (i + 1) := by
   cases h with
   | pi hX hd hb => rw [he] at hX; cases hX; exact ⟨hd, hb⟩

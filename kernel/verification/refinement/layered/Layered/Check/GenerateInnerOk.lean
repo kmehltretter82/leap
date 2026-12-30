@@ -152,7 +152,7 @@ theorem ctorTele_shapes {W : World} {T : LocalTable} {Δ : Ctx}
           ∀ rsh n, some (rsh, n) ∈ rs' → ∀ i, ¬ FreeIn i rsh := by
   induction h with
   | stop => exact fun _ _ _ _ _ _ rs h hc => ⟨rs, h, hc⟩
-  | @pi s s' s'' e a b x ef xs hc hp ht ih =>
+  | @pi s s' s'' e a b x ef _ _ xs hc hp ht ih =>
     intro re hre hcl hTs hpre hrest rs hrs hrsc
     obtain ⟨ck0, q, ra, d, hs', -, -, -, -, hra, -, hP, hFd⟩ := hp
     obtain ⟨ra0, rb0, hre0, hra0, hrb0⟩ := raw_inv hc hre

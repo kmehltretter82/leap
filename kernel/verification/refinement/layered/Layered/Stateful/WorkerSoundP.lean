@@ -274,9 +274,9 @@ private theorem workerTermTree {s : parse.Input} {ev : env.Environment}
   | const hc hn hls =>
     exact .const (cell hc) (workerDecodeName_of hn) (hls.imp fun _ _ h => workerLevelTree h)
   | app hc _ _ ih1 ih2 => exact .app (cell hc) ih1 ih2
-  | lam hc _ _ ih1 ih2 => exact .lam (cell hc) ih1 ih2
-  | pi hc _ _ ih1 ih2 => exact .pi (cell hc) ih1 ih2
-  | letE hc _ _ _ ih1 ih2 ih3 => exact .letE (cell hc) ih1 ih2 ih3
+  | lam hc hn hi _ _ ih1 ih2 => exact .lam (cell hc) (workerDecodeName_of hn) hi ih1 ih2
+  | pi hc hn hi _ _ ih1 ih2 => exact .pi (cell hc) (workerDecodeName_of hn) hi ih1 ih2
+  | letE hc hn _ _ _ ih1 ih2 ih3 => exact .letE (cell hc) (workerDecodeName_of hn) ih1 ih2 ih3
   | proj hc hn _ ih => exact .proj (cell hc) (workerDecodeName_of hn) ih
   | natLit hc => exact .natLit (cell hc)
   | strLit hc => exact .strLit (cell hc)
@@ -403,7 +403,7 @@ private theorem term_levelsIn_of_rename {ν : Model.Renaming} {ps : List Model.N
   | sort _ | const _ _ => intro h; exact h
   | app _ _ ih1 ih2 | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 =>
     rintro ⟨h1, h2⟩; exact ⟨ih1 h1, ih2 h2⟩
-  | letE _ _ _ ih1 ih2 ih3 =>
+  | letE _ _ _ _ ih1 ih2 ih3 =>
     rintro ⟨h1, h2, h3⟩; exact ⟨ih1 h1, ih2 h2, ih3 h3⟩
   | proj _ _ _ ih => intro h; exact ih h
 
@@ -451,19 +451,19 @@ theorem workerTree_hasStr {nodes : Nat → Option expr_ast.Node}
     | appL h' s => cases eqNode h h'; exact .inl (ihf s)
     | appR h' s => cases eqNode h h'; exact .inr (iha s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     intro hs; simp only [Model.TermHasStrTree]
     cases hs with
     | lamDom h' s => cases eqNode h h'; exact .inl (ihd s)
     | lamBody h' s => cases eqNode h h'; exact .inr (ihb s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     intro hs; simp only [Model.TermHasStrTree]
     cases hs with
     | piDom h' s => cases eqNode h h'; exact .inl (ihd s)
     | piBody h' s => cases eqNode h h'; exact .inr (ihb s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     intro hs; simp only [Model.TermHasStrTree]
     cases hs with
     | letTy h' s => cases eqNode h h'; exact .inl (iht s)
@@ -492,19 +492,19 @@ theorem workerTree_hasByteArray {nodes : Nat → Option expr_ast.Node}
     | appL h' s => cases eqNode h h'; exact .inl (ihf s)
     | appR h' s => cases eqNode h h'; exact .inr (iha s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     intro hs; simp only [Model.TermHasByteArrayTree]
     cases hs with
     | lamDom h' s => cases eqNode h h'; exact .inl (ihd s)
     | lamBody h' s => cases eqNode h h'; exact .inr (ihb s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     intro hs; simp only [Model.TermHasByteArrayTree]
     cases hs with
     | piDom h' s => cases eqNode h h'; exact .inl (ihd s)
     | piBody h' s => cases eqNode h h'; exact .inr (ihb s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     intro hs; simp only [Model.TermHasByteArrayTree]
     cases hs with
     | letTy h' s => cases eqNode h h'; exact .inl (iht s)
@@ -533,19 +533,19 @@ private theorem workerTree_hasNat {nodes : Nat → Option expr_ast.Node}
     | appL h' s => cases eqNode h h'; exact .inl (ihf s)
     | appR h' s => cases eqNode h h'; exact .inr (iha s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | lam h _ _ ihd ihb =>
+  | lam h _ _ _ _ ihd ihb =>
     intro hs; simp only [Model.TermHasNatTree]
     cases hs with
     | lamDom h' s => cases eqNode h h'; exact .inl (ihd s)
     | lamBody h' s => cases eqNode h h'; exact .inr (ihb s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | pi h _ _ ihd ihb =>
+  | pi h _ _ _ _ ihd ihb =>
     intro hs; simp only [Model.TermHasNatTree]
     cases hs with
     | piDom h' s => cases eqNode h h'; exact .inl (ihd s)
     | piBody h' s => cases eqNode h h'; exact .inr (ihb s)
     | _ => exact absurd (eqNode h ‹_›) (by simp)
-  | letE h _ _ _ iht ihv ihb =>
+  | letE h _ _ _ _ iht ihv ihb =>
     intro hs; simp only [Model.TermHasNatTree]
     cases hs with
     | letTy h' s => cases eqNode h h'; exact .inl (iht s)
@@ -1815,7 +1815,7 @@ resume_proof worker_declDerivesCert_sound_proof := by
       · -- axiom sig false
         obtain ⟨hvalNone, hthmFalse⟩ := hbody
         obtain ⟨_, _, _, hrowsDef⟩ := hRowOf
-        have hrowEq : row = ⟨sig.name, sig.params, sig.type, .axiom, false, false⟩ :=
+        have hrowEq : row = ⟨sig.name, sig.params, sig.type, .axiom, false, false, .leaf⟩ :=
           List.cons.inj (hrowsEq.symm.trans hrowsDef) |>.1
         have hps' : List.Forall₂ (fun h nm => decodeName h = some nm) job.decl.params.val sig.params := by
           rw [hrowEq] at hps; exact hps
@@ -1840,7 +1840,7 @@ resume_proof worker_declDerivesCert_sound_proof := by
       · -- safe
         obtain ⟨vh, hvalSome, hdenV, hthmFalse⟩ := hbody
         obtain ⟨_, _, _, hrowsDef⟩ := hRowOf
-        have hrowEq : row = ⟨sig.name, sig.params, sig.type, .definition v hints, false, false⟩ :=
+        have hrowEq : row = ⟨sig.name, sig.params, sig.type, .definition v hints, false, false, .leaf⟩ :=
           List.cons.inj (hrowsEq.symm.trans hrowsDef) |>.1
         have hps' : List.Forall₂ (fun h nm => decodeName h = some nm) job.decl.params.val sig.params := by
           rw [hrowEq] at hps; exact hps
@@ -1875,7 +1875,7 @@ resume_proof worker_declDerivesCert_sound_proof := by
       rename_i sig v
       obtain ⟨vh, hvalSome, hdenV, hthmTrue⟩ := hbody
       obtain ⟨_, _, _, hrowsDef⟩ := hRowOf
-      have hrowEq : row = ⟨sig.name, sig.params, sig.type, .opaque, false, false⟩ :=
+      have hrowEq : row = ⟨sig.name, sig.params, sig.type, .opaque, false, false, .leaf⟩ :=
         List.cons.inj (hrowsEq.symm.trans hrowsDef) |>.1
       have hps' : List.Forall₂ (fun h nm => decodeName h = some nm) job.decl.params.val sig.params := by
         rw [hrowEq] at hps; exact hps
@@ -1909,7 +1909,7 @@ resume_proof worker_declDerivesCert_sound_proof := by
       cases u
       · obtain ⟨vh, hvalSome, hdenV, hthmFalse⟩ := hbody
         obtain ⟨_, _, _, hrowsDef⟩ := hRowOf
-        have hrowEq : row = ⟨sig.name, sig.params, sig.type, .opaque, false, false⟩ :=
+        have hrowEq : row = ⟨sig.name, sig.params, sig.type, .opaque, false, false, .leaf⟩ :=
           List.cons.inj (hrowsEq.symm.trans hrowsDef) |>.1
         have hps' : List.Forall₂ (fun h nm => decodeName h = some nm) job.decl.params.val sig.params := by
           rw [hrowEq] at hps; exact hps

@@ -186,9 +186,9 @@ def PartialShape (ev : env.Environment) : Prop :=
 /-- The handles a node points to. -/
 def nodeChildren : expr_ast.Node → List U32
   | .App a b => [a, b]
-  | .Lam a b => [a, b]
-  | .Pi a b => [a, b]
-  | .Let a b c => [a, b, c]
+  | .Lam a b _ _ => [a, b]
+  | .Pi a b _ _ => [a, b]
+  | .Let a b c _ _ => [a, b, c]
   | .Proj _ _ a => [a]
   | _ => []
 

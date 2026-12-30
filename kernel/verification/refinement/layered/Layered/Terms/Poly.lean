@@ -38,7 +38,7 @@ def _root_.Leap.Refinement.Terms.RawTerm.LevelsOK (P : U32 → Prop) : RawTerm �
   | .sort l => P l
   | .const _ ls => ∀ l ∈ ls, P l
   | .app f a | .lam f a | .pi f a => f.LevelsOK P ∧ a.LevelsOK P
-  | .letE t v b => t.LevelsOK P ∧ v.LevelsOK P ∧ b.LevelsOK P
+  | .letE t v b _ => t.LevelsOK P ∧ v.LevelsOK P ∧ b.LevelsOK P
   | .proj _ _ s => s.LevelsOK P
   | _ => True
 
@@ -49,7 +49,7 @@ theorem RawTerm.LevelsOK.mono {P Q : U32 → Prop} (hPQ : ∀ l, P l → Q l) :
   | .app f a, h => ⟨mono hPQ f h.1, mono hPQ a h.2⟩
   | .lam f a, h => ⟨mono hPQ f h.1, mono hPQ a h.2⟩
   | .pi f a, h => ⟨mono hPQ f h.1, mono hPQ a h.2⟩
-  | .letE t v b, h => ⟨mono hPQ t h.1, mono hPQ v h.2.1, mono hPQ b h.2.2⟩
+  | .letE t v b _, h => ⟨mono hPQ t h.1, mono hPQ v h.2.1, mono hPQ b h.2.2⟩
   | .proj _ _ s, h => mono hPQ s h
   | .bound _, h => h
   | .free _, h => h

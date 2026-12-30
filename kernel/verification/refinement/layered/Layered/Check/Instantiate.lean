@@ -194,7 +194,7 @@ theorem RawLvlMap.refl_of {R : U32 → U32 → Prop} {P : U32 → Prop} (hP : �
   | .app f a, h => .app (refl_of hP f h.1) (refl_of hP a h.2)
   | .lam f a, h => .lam (refl_of hP f h.1) (refl_of hP a h.2)
   | .pi f a, h => .pi (refl_of hP f h.1) (refl_of hP a h.2)
-  | .letE t v b, h => .letE (refl_of hP t h.1) (refl_of hP v h.2.1) (refl_of hP b h.2.2)
+  | .letE t v b _, h => .letE (refl_of hP t h.1) (refl_of hP v h.2.1) (refl_of hP b h.2.2)
   | .proj _ _ s, h => .proj (refl_of hP s h)
 
 theorem _root_.Leap.Refinement.Terms.RawTerm.LevelsOK.and {P Q : U32 → Prop} :
@@ -204,7 +204,7 @@ theorem _root_.Leap.Refinement.Terms.RawTerm.LevelsOK.and {P Q : U32 → Prop} :
   | .app f a, h, h' => ⟨and f h.1 h'.1, and a h.2 h'.2⟩
   | .lam f a, h, h' => ⟨and f h.1 h'.1, and a h.2 h'.2⟩
   | .pi f a, h, h' => ⟨and f h.1 h'.1, and a h.2 h'.2⟩
-  | .letE t v b, h, h' => ⟨and t h.1 h'.1, and v h.2.1 h'.2.1, and b h.2.2 h'.2.2⟩
+  | .letE t v b _, h, h' => ⟨and t h.1 h'.1, and v h.2.1 h'.2.1, and b h.2.2 h'.2.2⟩
   | .proj _ _ s, h, h' => and s h h'
   | .bound _, h, _ => h
   | .free _, h, _ => h
@@ -378,6 +378,7 @@ theorem _root_.Layered.Terms.StoreOK.mono_levels {L L' : verified_arena.Arena le
         · omega
         · exact fun l hl => by have := this l hl; omega
       tailBase := h.terms.tailBase
+      labels := h.terms.labels
       freeBounds := h.terms.freeBounds }
   freeNames := h.freeNames
   abstracts := h.abstracts
@@ -620,16 +621,14 @@ theorem view_node_cell {s : scope_backend.Storage} {e : U32} {nv : scope_backend
     | .Const c empty => ∃ p ls us, arenaCell s.packed e.val = some p ∧ constLevels s p = some ls ∧
         universeArgsOfList ls = some us ∧ n = .Const c us ∧ (empty = true → ls = [])
     | .App x y => n = .App x y
-    | .Lam x y => n = .Lam x y
-    | .Pi x y => n = .Pi x y
-    | .Let x y z => n = .Let x y z
+    | .Lam x y binderName info => n = .Lam x y binderName info
+    | .Pi x y binderName info => n = .Pi x y binderName info
+    | .Let x y z binderName nd => n = .Let x y z binderName nd
     | .Proj a i x => n = .Proj a i x
     | .Nat => ∃ k, n = .Nat k
     | .Str => ∃ k, n = .Str k
     | .ByteArray => ∃ k, n = .ByteArray k := by
-  have hs := view_node_spec hpwf hewf h
-  unfold scope_backend.Storage.view_node scope_backend.Storage.view_packed
-    scope_backend.PackedNode.decode_view at h
+  unfold scope_backend.Storage.view_node at h
   simp only [lift, bind_ok] at h
   obtain ⟨p, hp, h⟩ := bind_eq_ok h
   have hcell : arenaCell s.packed e.val = some p := by
@@ -637,31 +636,24 @@ theorem view_node_cell {s : scope_backend.Storage} {e : U32} {nv : scope_backend
     rwa [cast_usize_val] at this
   have hn' := hn
   rw [termCell_eq, hcell, Option.bind_some] at hn'
-  cases hk : p.kind <;> simp only [hk] at h
-  case Bound | Free | «Sort» =>
-    cases Result.ok_injective h
-    simp only [packedTerm, hk, Option.some.injEq] at hn'
-    exact hn'.symm
-  case Const =>
-    cases Result.ok_injective h
-    simp only [packedTerm, hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn'
+  have spec := view_packed_spec hewf h
+  by_cases leaf : LeafKind p.kind
+  case neg =>
+    cases nv <;> first | exact (leaf spec).elim | exact Option.some.inj (hn'.symm.trans spec)
+  unfold scope_backend.Storage.view_packed scope_backend.PackedNode.decode_view at h
+  rcases leaf with hk | hk | hk | hk | hk | hk <;> simp only [hk] at h
+  all_goals cases Result.ok_injective h
+  all_goals simp only [packedTerm, hk] at hn'
+  · exact (Option.some.inj hn').symm
+  · exact (Option.some.inj hn').symm
+  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn'
     obtain ⟨ls, hls, us, hus, rfl⟩ := hn'
     refine ⟨p, ls, us, hcell, hls, hus, rfl, fun hemp => ?_⟩
     have h0 : p.b = 0#u32 := of_decide_eq_true hemp
     simp only [constLevels, h0, ↓reduceIte, Option.some.injEq] at hls
     exact hls.symm
-  case App | Lam | Pi =>
-    cases Result.ok_injective h
-    exact Option.some.inj (hn.symm.trans hs)
-  case Let | Proj =>
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    obtain ⟨_, _, h⟩ := bind_eq_ok h
-    cases Result.ok_injective h
-    exact Option.some.inj (hn.symm.trans hs)
-  case Nat | Str | ByteArray =>
-    cases Result.ok_injective h
-    simp only [packedTerm, hk, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn'
+  all_goals
+    simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hn'
     obtain ⟨k, _, rfl⟩ := hn'
     exact ⟨k, rfl⟩
 
@@ -846,8 +838,8 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             obtain ⟨rb', hrb', hmb⟩ := r2 rb (hb.mono g1.1.cells)
             exact ⟨g1.trans g2, ok2, w2, c2, .app ra' rb', ⟨ra', rb', rfl, hra'.mono g2.1.cells, hrb'⟩,
               .app (hma.mono fun _ _ hs => hs.mono (fun i x hx => g2.2.1 i x hx)) hmb⟩
-          | Lam a b =>
-            have hn : n = .Lam a b := hv
+          | Lam a b binderName info =>
+            have hn : n = .Lam a b binderName info := hv
             subst hn
             obtain ⟨⟨i2, t2, cache2⟩, h1, hstep⟩ := bind_eq_ok hstep
             obtain ⟨g1, ok1, w1, c1, r1⟩ := ih t a cache _ h1 hok hw hvals hc
@@ -860,8 +852,8 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             obtain ⟨rb', hrb', hmb⟩ := r2 rb (hb.mono g1.1.cells)
             exact ⟨g1.trans g2, ok2, w2, c2, .lam ra' rb', ⟨ra', rb', rfl, hra'.mono g2.1.cells, hrb'⟩,
               .lam (hma.mono fun _ _ hs => hs.mono (fun i x hx => g2.2.1 i x hx)) hmb⟩
-          | Pi a b =>
-            have hn : n = .Pi a b := hv
+          | Pi a b binderName info =>
+            have hn : n = .Pi a b binderName info := hv
             subst hn
             obtain ⟨⟨i2, t2, cache2⟩, h1, hstep⟩ := bind_eq_ok hstep
             obtain ⟨g1, ok1, w1, c1, r1⟩ := ih t a cache _ h1 hok hw hvals hc
@@ -874,8 +866,8 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             obtain ⟨rb', hrb', hmb⟩ := r2 rb (hb.mono g1.1.cells)
             exact ⟨g1.trans g2, ok2, w2, c2, .pi ra' rb', ⟨ra', rb', rfl, hra'.mono g2.1.cells, hrb'⟩,
               .pi (hma.mono fun _ _ hs => hs.mono (fun i x hx => g2.2.1 i x hx)) hmb⟩
-          | Let a v b =>
-            have hn : n = .Let a v b := hv
+          | Let a v b binderName nd =>
+            have hn : n = .Let a v b binderName nd := hv
             subst hn
             obtain ⟨⟨i2, t2, cache2⟩, h1, hstep⟩ := bind_eq_ok hstep
             obtain ⟨g1, ok1, w1, c1, r1⟩ := ih t a cache _ h1 hok hw hvals hc
@@ -890,7 +882,7 @@ theorem inst_go_ok (ps us : Slice U32) (vals : List Lvl) :
             obtain ⟨ra', hra', hma⟩ := r1 ra ha
             obtain ⟨rv', hrv', hmv⟩ := r2 rv (hv'.mono g1.1.cells)
             obtain ⟨rb', hrb', hmb⟩ := r3 rb (hb.mono (g1.trans g2).1.cells)
-            exact ⟨(g1.trans g2).trans g3, ok3, w3, c3, .letE ra' rv' rb',
+            exact ⟨(g1.trans g2).trans g3, ok3, w3, c3, .letE ra' rv' rb' nd,
               ⟨ra', rv', rb', rfl, (hra'.mono g2.1.cells).mono g3.1.cells, hrv'.mono g3.1.cells, hrb'⟩,
               .letE (hma.mono fun _ _ hs => hs.mono (fun i x hx => (g2.trans g3).2.1 i x hx))
                 (hmv.mono fun _ _ hs => hs.mono (fun i x hx => g3.2.1 i x hx)) hmb⟩

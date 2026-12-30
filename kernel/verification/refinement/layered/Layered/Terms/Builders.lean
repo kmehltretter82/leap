@@ -37,11 +37,11 @@ theorem found_raw {sc : scope_backend.Storage} {n : expr_ast.Node} {i : U32}
   case App.App =>
     obtain ⟨rx, ry, rfl, hx, hy⟩ := hr; obtain ⟨rfl, rfl⟩ := hs; exact .app hcell hx hy
   case Lam.Lam =>
-    obtain ⟨rx, ry, rfl, hx, hy⟩ := hr; obtain ⟨rfl, rfl⟩ := hs; exact .lam hcell hx hy
+    obtain ⟨rx, ry, rfl, hx, hy⟩ := hr; obtain ⟨rfl, rfl, _, _⟩ := hs; exact .lam hcell hx hy
   case Pi.Pi =>
-    obtain ⟨rx, ry, rfl, hx, hy⟩ := hr; obtain ⟨rfl, rfl⟩ := hs; exact .pi hcell hx hy
+    obtain ⟨rx, ry, rfl, hx, hy⟩ := hr; obtain ⟨rfl, rfl, _, _⟩ := hs; exact .pi hcell hx hy
   case Let.Let =>
-    obtain ⟨rx, ry, rz, rfl, hx, hy, hz⟩ := hr; obtain ⟨rfl, rfl, rfl⟩ := hs
+    obtain ⟨rx, ry, rz, rfl, hx, hy, hz⟩ := hr; obtain ⟨rfl, rfl, rfl, _, rfl⟩ := hs
     exact .letE hcell hx hy hz
   case Proj.Proj =>
     obtain ⟨rx, rfl, hx⟩ := hr; obtain ⟨rfl, rfl, rfl⟩ := hs; exact .proj hcell hx

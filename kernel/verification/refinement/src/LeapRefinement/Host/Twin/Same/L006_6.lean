@@ -5,27 +5,30 @@ public import LeapRefinement.Host.Twin.Bodies.L006_6
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_10
-public import LeapRefinement.Host.Twin.Same.L000_8
+public import LeapRefinement.Host.Twin.Same.L000_7
 public import LeapRefinement.Host.Twin.Same.L000_9
-public import LeapRefinement.Host.Twin.Same.L001_7
-public import LeapRefinement.Host.Twin.Same.L001_8
-public import LeapRefinement.Host.Twin.Same.L002_5
+public import LeapRefinement.Host.Twin.Same.L001_6
 public import LeapRefinement.Host.Twin.Same.L002_6
-public import LeapRefinement.Host.Twin.Same.L002_7
-public import LeapRefinement.Host.Twin.Same.L003_7
-public import LeapRefinement.Host.Twin.Same.L004_7
+public import LeapRefinement.Host.Twin.Same.L003_6
+public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L005_0
+public import LeapRefinement.Host.Twin.Same.L005_3
 public import LeapRefinement.Host.Twin.Same.L005_4
-public import LeapRefinement.Host.Twin.Same.L005_7
-public import LeapRefinement.Host.Twin.Same.L005_8
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.nbe.Engine.scan_word_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.snapshot.write_staged
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.term.Terms.head_arity
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.term.Terms.rewind
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.term.Terms.same_nested_key
-derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.term.Terms.spine
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.parse.views.prop_cheap_loop2
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.quotient.family
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.quotient.prerequisite
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.quotient.single_inductive
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.Storage.find_hinted_loop0
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.Storage.meta_of.closure.Insts.CoreOpsFunctionFnTupleShared1U32Meta.call
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.Storage.rewind
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.Storage.try_meta_at
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.Storage.try_view_node
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.StorageView.decode_view
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure
+derive_same_for LeapRefinement.Host.Twin.Bodies.L006_6 Kernel.scope_backend.StorageView.with_const_universe_args0TupleBoolBoolU128params_within_fastclosure_1
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L006_6

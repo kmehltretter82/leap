@@ -81,7 +81,7 @@ theorem substBlock_substOne_closed {vs : List RawTerm} {v : RawTerm} (hvs : ∀ 
     simp only [RawTerm.substBlock, substBlock_substOne_closed hvs hv t d, substBlock_substOne_closed hvs hv b (d + 1)]
   | .pi t b, d => by
     simp only [RawTerm.substBlock, substBlock_substOne_closed hvs hv t d, substBlock_substOne_closed hvs hv b (d + 1)]
-  | .letE t v' b, d => by
+  | .letE t v' b _, d => by
     simp only [RawTerm.substBlock, substBlock_substOne_closed hvs hv t d, substBlock_substOne_closed hvs hv v' d,
       substBlock_substOne_closed hvs hv b (d + 1)]
   | .proj n i s, d => by
@@ -111,7 +111,7 @@ theorem PiPeel.literal {W : World} {T : LocalTable} {Δ : Ctx} {nodes : Nat → 
   | nil =>
     intro R pre he _
     exact ⟨fun _ hk => absurd hk (by simp), R, by simp [rawPiPeel], by simpa using he⟩
-  | @cons e w a b e1 e' ra rb q qs hw hc hra hun hrb he1 _ ih =>
+  | @cons e w a b e1 e' _ _ ra rb q qs hw hc hra hun hrb he1 _ ih =>
     intro R pre he hlit
     obtain ⟨ra0, rb0, hR⟩ := hlit 0 (by simp)
     simp only [rawPiPeel, Option.some.injEq] at hR
@@ -123,7 +123,7 @@ theorem PiPeel.literal {W : World} {T : LocalTable} {Δ : Ctx} {nodes : Nat → 
       have hwe : w = e := by
         rcases hw with h | ⟨-, ⟨n, hn, hnp⟩, -⟩
         · exact h
-        · rw [hc'] at hn; cases hn; exact absurd rfl (hnp _ _)
+        · rw [hc'] at hn; cases hn; exact absurd rfl (hnp _ _ _ _)
       subst hwe
       rw [hc'] at hc
       cases hc
@@ -186,7 +186,7 @@ theorem piPeel_read {L : LogicalWorld} {W : World} {T : LocalTable} {Δ₀ : Ctx
     intro pre clos Γ c R t hclos _ _ _ hΓ ht _ _ _ _ _ _
     exact ⟨clos, .nil, t, by simp [hclos], .nil, hΓ,
       ctxEquiv_pi_typeEq L.hE hΓ (ctxEquiv_refl hΓ) (IsType.typeEq ht), fun _ h => by cases h⟩
-  | @cons e w a b e1 e' ra rb q qs hw hc hra hun hrb he1 _ ih =>
+  | @cons e w a b e1 e' _ _ ra rb q qs hw hc hra hun hrb he1 _ ih =>
     intro pre clos Γ c R t hclos hpw hfr hloc hΓ ht hcR hmb he hd hpt hlit
     obtain ⟨ra0, rb0, hR⟩ := hlit 0 (by simp)
     simp only [rawPiPeel, Option.some.injEq] at hR
@@ -198,7 +198,7 @@ theorem piPeel_read {L : LogicalWorld} {W : World} {T : LocalTable} {Δ₀ : Ctx
     have hwe : w = e := by
       rcases hw with h | ⟨-, ⟨n, hn, hnp⟩, -⟩
       · exact h
-      · rw [hce] at hn; cases hn; exact absurd rfl (hnp _ _)
+      · rw [hce] at hn; cases hn; exact absurd rfl (hnp _ _ _ _)
     subst hwe
     rw [hce] at hc
     cases hc
@@ -206,7 +206,7 @@ theorem piPeel_read {L : LogicalWorld} {W : World} {T : LocalTable} {Δ₀ : Ctx
     have hrbEq := RawTermDenotes.functional hrb hdb
     subst hraEq hrbEq
     cases hcR with
-    | @pi _ ca cb _ _ hcc hca hcb =>
+    | @pi _ ca cb _ _ _ _ hcc hca hcb =>
     obtain ⟨d', b', rfl, hdd, hdb'⟩ := exprDenotes_pi_inv hcc hd
     obtain ⟨hpd, hpb⟩ := exprProjTeleOK_pi_inv hcc hpt
     obtain ⟨u0, ht0⟩ := ht
@@ -303,7 +303,7 @@ theorem InstPis.literal {W : World} {T : LocalTable} {Δ : Ctx} {nodes : Nat →
   | nil =>
     intro R pre he _
     exact ⟨R, by simp [rawPiPeel], by simpa using he⟩
-  | @cons e w a b e1 e' rb q qs hw hc hrb he1 _ ih =>
+  | @cons e w a b e1 e' _ _ rb q qs hw hc hrb he1 _ ih =>
     intro R pre he hlit
     obtain ⟨ra0, rb0, hR⟩ := hlit 0 (by simp)
     simp only [rawPiPeel, Option.some.injEq] at hR
@@ -315,7 +315,7 @@ theorem InstPis.literal {W : World} {T : LocalTable} {Δ : Ctx} {nodes : Nat →
     have hwe : w = e := by
       rcases hw with h | ⟨-, ⟨n, hn, hnp⟩, -⟩
       · exact h
-      · rw [hce] at hn; cases hn; exact absurd rfl (hnp _ _)
+      · rw [hce] at hn; cases hn; exact absurd rfl (hnp _ _ _ _)
     subst hwe
     rw [hce] at hc
     cases hc
@@ -344,7 +344,7 @@ theorem exprDenotes_peel {L : LogicalWorld} {n : Nat} (Γ : Metalean.Ctx L.ζ L.
     rw [hR'] at hab
     cases hab
     cases hc' with
-    | @pi _ ca cb _ _ hcc hca hcb =>
+    | @pi _ ca cb _ _ _ _ hcc hca hcb =>
     obtain ⟨d', b', rfl, -, hdb⟩ := exprDenotes_pi_inv hcc hd'
     obtain ⟨-, hpb⟩ := exprProjTeleOK_pi_inv hcc hpt'
     rw [liftFree_none] at hdb
@@ -862,7 +862,7 @@ theorem substBlock_substBlock_closed {xa xb : List RawTerm} (hxa : ∀ x ∈ xa,
     have := substBlock_substBlock_closed hxa hxb b (d + 1)
     rw [show d + 1 + xb.length = d + xb.length + 1 by omega] at this
     simp only [RawTerm.substBlock, substBlock_substBlock_closed hxa hxb t d, this]
-  | .letE t v b, d => by
+  | .letE t v b _, d => by
     have := substBlock_substBlock_closed hxa hxb b (d + 1)
     rw [show d + 1 + xb.length = d + xb.length + 1 by omega] at this
     simp only [RawTerm.substBlock, substBlock_substBlock_closed hxa hxb t d, substBlock_substBlock_closed hxa hxb v d,
@@ -901,7 +901,7 @@ theorem spine_substBlock_const (args : List RawTerm) (d : Nat) {n : U32} {us : L
     cases h
     simp [RawTerm.spine, RawTerm.substBlock]
   | .bound _, h | .free _, h | .sort _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h => by simp [RawTerm.spine] at h
+  | .letE _ _ _ _, h | .proj _ _ _, h => by simp [RawTerm.spine] at h
 
 
 theorem PeelRaw.functional {r a b : RawTerm} {n : Nat} (ha : PeelRaw r n a) (hb : PeelRaw r n b) : a = b := by

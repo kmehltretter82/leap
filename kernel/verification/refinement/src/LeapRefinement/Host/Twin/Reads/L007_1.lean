@@ -3,28 +3,25 @@ module
 
 public import LeapRefinement.Host.Twin.Bodies.L007_1
 public import LeapRefinement.Host.ReadsWithin
-public import LeapRefinement.Host.Twin.Reads.L000_2
-public import LeapRefinement.Host.Twin.Reads.L003_6
-public import LeapRefinement.Host.Twin.Reads.L005_1
+public import LeapRefinement.Host.Twin.Reads.L001_1
 public import LeapRefinement.Host.Twin.Reads.L006_0
 public import LeapRefinement.Host.Twin.Reads.L006_1
-public import LeapRefinement.Host.Twin.Reads.L006_3
-public import LeapRefinement.Host.Twin.Reads.L006_6
+public import LeapRefinement.Host.Twin.Reads.L006_4
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.ReadsCores
 
 @[expose] public section
 
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.Nested.replace_uncached.closure_2.Insts.CoreOpsFunctionFnMutTupleShared3Shared0PairU32U32Bool.call_mut
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.Nested.restore_recursor.closure_5.Insts.CoreOpsFunctionFnOnceTupleShared0PairU32U32U32.call_once
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.Nested.source_error_loop0
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.Nested.source_error_loop1
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.check_ctor_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.computed_head
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_checked_inductives_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_constructors_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_inductive_formers_as_axioms_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_inductives_loop
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.declare_loop
-derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.dependencies.check
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.dependencies.DependencyWalk.expressions
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.dependencies.DependencyWalk.expressions_resolving
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.has_occ_walk
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.has_recursive_ctor_loop0
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.independent.closure.Insts.CoreOpsFunctionFnOnceTupleShared0U32U32.call_once
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.params_within
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.pi_arity
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L007_1 Kernel.inductive.reject_nested_names
 derive_reads_within Twin LeapRefinement.Host.Twin.Bodies.L007_1

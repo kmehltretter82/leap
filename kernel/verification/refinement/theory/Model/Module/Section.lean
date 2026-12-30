@@ -34,9 +34,9 @@ inductive STerm where
   | sort (l : ULevel)
   | const (r : DRef) (us : List ULevel)
   | app (f a : STerm)
-  | lam (dom body : STerm)
-  | pi (dom body : STerm)
-  | letE (ty val body : STerm)
+  | lam (dom body : STerm) (binderName : Name) (info : Fin 4)
+  | pi (dom body : STerm) (binderName : Name) (info : Fin 4)
+  | letE (ty val body : STerm) (binderName : Name) (nondep : Bool)
   | proj (owner : DRef) (idx : Nat) (subject : STerm)
   | natLit (k : Nat)
   | strLit (s : String)
@@ -171,9 +171,9 @@ def decodeLevelTable (names : Array Name) (recs : List ModuleWire.LevelRec) :
         let v' ← lookupSelf acc v
         some (acc.push (.imax u' v'))
 
-/-- Decode the section's `terms` table in order (`SELF_SLOT` for levels/subterms; `DRef` for
+/-- Decode the section's `terms` table in order (`SELF_SLOT` for binder names, levels and subterms; `DRef` for
 declaration references). -/
-def decodeTermTable (levels : Array ULevel) (recs : List ModuleWire.TermRec) :
+def decodeTermTable (names : Array Name) (levels : Array ULevel) (recs : List ModuleWire.TermRec) :
     Option (Array STerm) :=
   recs.foldlM (init := #[]) fun acc rec =>
     match rec with
@@ -188,19 +188,22 @@ def decodeTermTable (levels : Array ULevel) (recs : List ModuleWire.TermRec) :
         let f' ← lookupSelf acc f
         let a' ← lookupSelf acc a
         some (acc.push (.app f' a'))
-    | .lam ty body => do
+    | .lam ty body nm info => do
         let ty' ← lookupSelf acc ty
         let body' ← lookupSelf acc body
-        some (acc.push (.lam ty' body'))
-    | .pi ty body => do
+        let binderName ← lookupSelf names nm
+        some (acc.push (.lam ty' body' binderName info))
+    | .pi ty body nm info => do
         let ty' ← lookupSelf acc ty
         let body' ← lookupSelf acc body
-        some (acc.push (.pi ty' body'))
-    | .letE ty val body => do
+        let binderName ← lookupSelf names nm
+        some (acc.push (.pi ty' body' binderName info))
+    | .letE ty val body nm nd => do
         let ty' ← lookupSelf acc ty
         let val' ← lookupSelf acc val
         let body' ← lookupSelf acc body
-        some (acc.push (.letE ty' val' body'))
+        let binderName ← lookupSelf names nm
+        some (acc.push (.letE ty' val' body' binderName nd))
     | .proj owner field subj => do
         let subj' ← lookupSelf acc subj
         some (acc.push (.proj (decodeDRef owner) field subj'))
@@ -269,7 +272,7 @@ def decodeBlocks (names : Array Name) (levels : Array ULevel) (terms : Array STe
 def decodeASection (recs : ModuleWire.SectionRecords) : Option ASection := do
   let names ← decodeNameTable recs.names
   let levels ← decodeLevelTable names recs.levels
-  let terms ← decodeTermTable levels recs.terms
+  let terms ← decodeTermTable names levels recs.terms
   let blocks ← decodeBlocks names levels terms recs.directory recs.payload
   some {
     name := recs.manifest.name
@@ -301,9 +304,9 @@ def STerm.inst (own : Nat → Name) (deps : Nat → Nat → Name) : STerm → Te
   | .sort l => .sort l
   | .const r us => .const (r.inst own deps) us
   | .app f a => .app (f.inst own deps) (a.inst own deps)
-  | .lam d b => .lam (d.inst own deps) (b.inst own deps)
-  | .pi d b => .pi (d.inst own deps) (b.inst own deps)
-  | .letE t v b => .letE (t.inst own deps) (v.inst own deps) (b.inst own deps)
+  | .lam d b _ _ => .lam (d.inst own deps) (b.inst own deps)
+  | .pi d b _ _ => .pi (d.inst own deps) (b.inst own deps)
+  | .letE t v b _ nd => .letE (t.inst own deps) (v.inst own deps) (b.inst own deps) nd
   | .proj owner idx s => .proj (owner.inst own deps) idx (s.inst own deps)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -327,8 +330,32 @@ def SKind.inst (own : Nat → Name) (deps : Nat → Nat → Name) : SKind → Ki
       .recursor np ni nm nmin (rules.map (·.inst own deps)) k (ind.inst own deps)
   | .quotient q => .quotient q `Quot `Eq
 
+/-- Local binder labels are independent of relocation of own and dependency rows. -/
+def STerm.labels : STerm → CtorLabels
+  | .app f a => .app f.labels a.labels
+  | .lam d b n i | .pi d b n i => .binder n i d.labels b.labels
+  | .letE t v b n _ => .letE n t.labels v.labels b.labels
+  | .proj _ _ s => .proj s.labels
+  | _ => .leaf
+
+def SRow.ctorLabels (r : SRow) : CtorLabels :=
+  match r.kind with
+  | .ctor .. => r.type.labels
+  | _ => .leaf
+
 def SRow.inst (own : Nat → Name) (deps : Nat → Nat → Name) (idx : Nat) (r : SRow) : Row :=
-  ⟨own idx, r.params, r.type.inst own deps, r.kind.inst own deps, r.unsafeFlag, r.partialFlag⟩
+  ⟨own idx, r.params, r.type.inst own deps, r.kind.inst own deps, r.unsafeFlag, r.partialFlag,
+    r.ctorLabels⟩
+
+/-- A constructor imported at any relocation uses the labels of the decoded type. -/
+theorem SRow.ctorTree_inst (own : Nat → Name) (deps : Nat → Nat → Name)
+    (idx : Nat) (r : SRow) {owner np nf}
+    (h : (r.inst own deps idx).kind = .ctor owner np nf) :
+    (r.inst own deps idx).ctorTree = (r.type.inst own deps).annotate r.type.labels := by
+  cases r with
+  | mk _ _ _ _ kind _ _ _ =>
+    cases kind <;> simp only [SRow.inst, SKind.inst, reduceCtorEq] at h
+    rfl
 
 /-- Instantiate all rows of `σ` in flat section order. -/
 def ASection.inst (σ : ASection) (own : Nat → Name) (deps : Nat → Nat → Name) : List Row :=
@@ -340,8 +367,8 @@ def STerm.refs : STerm → List DRef
   | .const r _ => [r]
   | .proj o _ s => o :: s.refs
   | .app f a => f.refs ++ a.refs
-  | .lam d b | .pi d b => d.refs ++ b.refs
-  | .letE t v b => t.refs ++ v.refs ++ b.refs
+  | .lam d b _ _ | .pi d b _ _ => d.refs ++ b.refs
+  | .letE t v b _ _ => t.refs ++ v.refs ++ b.refs
   | .bound _ | .sort _ | .natLit _ | .strLit _ | .byteArrayLit _ => []
 
 def SKind.refs : SKind → List DRef
@@ -428,15 +455,15 @@ private theorem STerm.inst_congr_aux {own₁ own₂ : Nat → Name} {deps₁ dep
       simp only [STerm.inst]
       rw [STerm.inst_congr_aux hown hdep f (fun r hr => h r (by simp [STerm.refs, hr])),
         STerm.inst_congr_aux hown hdep a (fun r hr => h r (by simp [STerm.refs, hr]))]
-  | .lam d b, h => by
+  | .lam d b _ _, h => by
       simp only [STerm.inst]
       rw [STerm.inst_congr_aux hown hdep d (fun r hr => h r (by simp [STerm.refs, hr])),
         STerm.inst_congr_aux hown hdep b (fun r hr => h r (by simp [STerm.refs, hr]))]
-  | .pi d b, h => by
+  | .pi d b _ _, h => by
       simp only [STerm.inst]
       rw [STerm.inst_congr_aux hown hdep d (fun r hr => h r (by simp [STerm.refs, hr])),
         STerm.inst_congr_aux hown hdep b (fun r hr => h r (by simp [STerm.refs, hr]))]
-  | .letE t v b, h => by
+  | .letE t v b _ _, h => by
       simp only [STerm.inst]
       rw [STerm.inst_congr_aux hown hdep t (fun r hr => h r (by simp [STerm.refs, hr])),
         STerm.inst_congr_aux hown hdep v (fun r hr => h r (by simp [STerm.refs, hr])),

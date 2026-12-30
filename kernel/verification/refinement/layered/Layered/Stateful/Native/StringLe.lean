@@ -1,6 +1,6 @@
 import Layered.Stateful.Native.DecideFuel
 
-/-! The first relation check reads Nat.le at zero universe arguments. -/
+/-! The first relation check reads Nat.LE at zero universe arguments. -/
 
 set_option autoImplicit false
 

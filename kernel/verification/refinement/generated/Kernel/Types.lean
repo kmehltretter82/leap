@@ -229,7 +229,7 @@ inductive level_ast.Univ where
 | IMax : Std.U32 → Std.U32 → level_ast.Univ
 
 /-- [leap_kernel::term::Universes]
-    Source: 'src/term.rs', lines 417:0-420:1 -/
+    Source: 'src/term.rs', lines 422:0-425:1 -/
 structure term.Universes where
   levels : verified_arena.Arena level_ast.Univ
   map : verified_interner.Interner level_ast.Univ Std.U32
@@ -638,7 +638,7 @@ structure inductive.Ind where
   has_large_elim : Bool
 
 /-- [leap_kernel::inductive::generate_inner::{closure#5}]
-    Source: 'src/inductive.rs', lines 1400:44-1431:5 -/
+    Source: 'src/inductive.rs', lines 1397:44-1428:5 -/
 def inductive.generate_inner.closure_5 :=
   Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32 × nbe.Store ×
   limits.Config × alloc.vec.Vec Std.U32 × Bool × alloc.vec.Vec (Std.U32 ×
@@ -669,7 +669,7 @@ structure hint_index.HintIndex where
   names : Std.U32
 
 /-- [leap_kernel::scope_backend::TermHints]
-    Source: 'src/scope_backend.rs', lines 618:0-628:1 -/
+    Source: 'src/scope_backend.rs', lines 653:0-663:1 -/
 structure scope_backend.TermHints where
   packed : Option (alloc.sync.Arc hint_index.HintIndex)
   heads : verified_interner.Interner Std.U32 Std.U32
@@ -678,7 +678,7 @@ structure scope_backend.TermHints where
   «private» : Bool
 
 /-- [leap_kernel::scope_backend::PackedKind]
-    Source: 'src/scope_backend.rs', lines 154:0-167:1 -/
+    Source: 'src/scope_backend.rs', lines 162:0-175:1 -/
 @[discriminant u8]
 inductive scope_backend.PackedKind where
 | Bound : scope_backend.PackedKind
@@ -695,7 +695,7 @@ inductive scope_backend.PackedKind where
 | ByteArray : scope_backend.PackedKind
 
 /-- [leap_kernel::scope_backend::PackedNode]
-    Source: 'src/scope_backend.rs', lines 277:0-284:1 -/
+    Source: 'src/scope_backend.rs', lines 286:0-293:1 -/
 structure scope_backend.PackedNode where
   a : Std.U32
   b : Std.U32
@@ -705,7 +705,7 @@ structure scope_backend.PackedNode where
   rng : Std.U16
 
 /-- [leap_kernel::scope_backend::Storage]
-    Source: 'src/scope_backend.rs', lines 591:0-613:1 -/
+    Source: 'src/scope_backend.rs', lines 626:0-648:1 -/
 structure scope_backend.Storage where
   packed : verified_arena.Arena scope_backend.PackedNode
   extra : verified_arena.Arena (Array Std.U32 2#usize)
@@ -761,7 +761,7 @@ structure limits.Limits where
   cancel : limits.CancelToken
 
 /-- [leap_kernel::parse::Job]
-    Source: 'src/parse.rs', lines 3465:0-3473:1 -/
+    Source: 'src/parse.rs', lines 3468:0-3476:1 -/
 structure parse.Job where
   decl : alloc.sync.Arc env.Decl
   value : Option Std.U32
@@ -922,7 +922,7 @@ structure parse.views.ModuleViews where
   read_copy_component : Bool
 
 /-- [leap_kernel::parse::Share]
-    Source: 'src/parse.rs', lines 3673:0-3678:1 -/
+    Source: 'src/parse.rs', lines 3676:0-3681:1 -/
 @[discriminant isize]
 inductive parse.Share where
 | Whole : parse.Share
@@ -983,7 +983,7 @@ structure env.Environment where
   written : Option (alloc.vec.Vec Std.U32)
 
 /-- [leap_kernel::parse::Work]
-    Source: 'src/parse.rs', lines 3662:0-3670:1 -/
+    Source: 'src/parse.rs', lines 3665:0-3673:1 -/
 structure parse.Work where
   terms : term.Terms
   env : alloc.sync.Arc env.Environment
@@ -1010,7 +1010,7 @@ def expr_ast.universe_args.UniverseArgs :=
   Option (alloc.sync.Arc (alloc.vec.Vec Std.U32))
 
 /-- [leap_kernel::expr_ast::Node]
-    Source: 'src/expr_ast.rs', lines 9:0-22:1
+    Source: 'src/expr_ast.rs', lines 9:0-24:1
     Visibility: public -/
 @[discriminant isize]
 inductive expr_ast.Node where
@@ -1019,9 +1019,9 @@ inductive expr_ast.Node where
 | «Sort» : Std.U32 → expr_ast.Node
 | Const : Std.U32 → expr_ast.universe_args.UniverseArgs → expr_ast.Node
 | App : Std.U32 → Std.U32 → expr_ast.Node
-| Lam : Std.U32 → Std.U32 → expr_ast.Node
-| Pi : Std.U32 → Std.U32 → expr_ast.Node
-| Let : Std.U32 → Std.U32 → Std.U32 → expr_ast.Node
+| Lam : Std.U32 → Std.U32 → Std.U32 → Std.U8 → expr_ast.Node
+| Pi : Std.U32 → Std.U32 → Std.U32 → Std.U8 → expr_ast.Node
+| Let : Std.U32 → Std.U32 → Std.U32 → Std.U32 → Bool → expr_ast.Node
 | Proj : Std.U32 → Std.U32 → Std.U32 → expr_ast.Node
 | Nat : alloc.sync.Arc num_bigint.biguint.BigUint → expr_ast.Node
 | Str : alloc.sync.Arc String → expr_ast.Node
@@ -1221,7 +1221,7 @@ structure node_memo.NodeMemo (T : Type _) where
   pages : alloc.vec.Vec (Option (alloc.vec.Vec T))
 
 /-- [leap_kernel::declaration::identical::Fingerprints]
-    Source: 'src/declaration/identical.rs', lines 150:0-155:1 -/
+    Source: 'src/declaration/identical.rs', lines 152:0-157:1 -/
 structure declaration.identical.Fingerprints where
   exprs : std.collections.hash.map.HashMap Std.U32 Std.U128
     rustc_hash.FxBuildHasher alloc.alloc.Global
@@ -1284,7 +1284,7 @@ def declaration.Input.declare.closure_1 :=
   Bool × alloc.vec.Vec Std.U32 × parse.Input × declaration.Declaration
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure#1}]
-    Source: 'src/parse.rs', lines 2707:24-2710:9 -/
+    Source: 'src/parse.rs', lines 2710:24-2713:9 -/
 @[reducible]
 def parse.Input.settle_batch.closure_1 := term.Terms
 
@@ -1299,21 +1299,21 @@ def parse.views.Input.enter_module_view.closure_2 :=
   term.Terms × env.Environment × parse.views.ModuleViews
 
 /-- [leap_kernel::inductive::Fields]
-    Source: 'src/inductive.rs', lines 1668:0-1671:1 -/
+    Source: 'src/inductive.rs', lines 1665:0-1668:1 -/
 @[discriminant isize]
 inductive inductive.Fields where
 | Positive : inductive.Fields
 | Restored : inductive.Fields
 
 /-- [leap_kernel::inductive::check_ctor::{closure}]
-    Source: 'src/inductive.rs', lines 1714:44-1759:5 -/
+    Source: 'src/inductive.rs', lines 1711:44-1756:5 -/
 def inductive.check_ctor.closure :=
   Std.Usize × Slice Std.U32 × inductive.Ctor × alloc.vec.Vec Std.U32 × Bool ×
   Std.U32 × inductive.Fields × Slice inductive.Ind × Slice Std.U32 ×
   alloc.vec.Vec Std.U32 × alloc.vec.Vec (Option (Std.U32 × Std.Usize))
 
 /-- [leap_kernel::inductive::Nested]
-    Source: 'src/inductive.rs', lines 2496:0-2523:1 -/
+    Source: 'src/inductive.rs', lines 2493:0-2520:1 -/
 structure inductive.Nested where
   config : limits.Config
   params : alloc.vec.Vec Std.U32
@@ -1336,37 +1336,37 @@ structure inductive.Nested where
   local_names : Option Std.U32
 
 /-- [leap_kernel::inductive::generate_nested::{closure#1}]
-    Source: 'src/inductive.rs', lines 4001:31-4001:125 -/
+    Source: 'src/inductive.rs', lines 4005:31-4005:125 -/
 def inductive.generate_nested.closure_1 :=
   limits.Config × nbe.Store × inductive.Nested × Slice inductive.Ind × Slice
   inductive.Ctor × alloc.vec.Vec Std.U32 × alloc.vec.Vec (Std.U32 × Std.U32)
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::congruent_step::{closure}]
-    Source: 'src/nbe.rs', lines 7067:31-7078:17 -/
+    Source: 'src/nbe.rs', lines 7118:31-7129:17 -/
 def nbe.Engine.congruent_step.closure := Bool × nbe.V × nbe.V × Std.U32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{closure}]
-    Source: 'src/parse.rs', lines 2077:112-2079:33 -/
+    Source: 'src/parse.rs', lines 2080:112-2082:33 -/
 def parse.Input.params_within_fast.closure :=
   verified_arena.Arena level_ast.Univ × std.collections.hash.map.HashMap
   Std.U32 Std.U8 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   node_memo.NodeMemo (Option Std.U128) × Std.U128
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::params_within_fast::{closure#1}]
-    Source: 'src/parse.rs', lines 2196:104-2198:25 -/
+    Source: 'src/parse.rs', lines 2199:104-2201:25 -/
 def parse.Input.params_within_fast.closure_1 :=
   verified_arena.Arena level_ast.Univ × std.collections.hash.map.HashMap
   Std.U32 Std.U8 rustc_hash.FxBuildHasher alloc.alloc.Global ×
   node_memo.NodeMemo (Option Std.U128) × Std.U128
 
 /-- [leap_kernel::snapshot::encode::write_hints_extending::{closure#1}]
-    Source: 'src/snapshot/encode.rs', lines 708:55-718:5 -/
+    Source: 'src/snapshot/encode.rs', lines 719:55-729:5 -/
 def snapshot.encode.write_hints_extending.closure_1 (_ : Type _) :=
   Std.U32 × Std.U32 × Std.U32 × Std.U32 × Slice Std.U32 × Std.Usize ×
   alloc.vec.Vec (Std.U32 × Std.U32)
 
 /-- [leap_kernel::snapshot::encode::write_hints_fresh::{closure#3}]
-    Source: 'src/snapshot/encode.rs', lines 820:55-826:5 -/
+    Source: 'src/snapshot/encode.rs', lines 831:55-837:5 -/
 def snapshot.encode.write_hints_fresh.closure_3 (_ : Type _) :=
   Std.Usize × alloc.vec.Vec (Std.U32 × Std.U64 × Std.U32)
 
@@ -1488,7 +1488,7 @@ structure snapshot.pages.Footprint (Self : Type _) where
   indirect_bytes : Self → Result Std.Usize
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::meta_of::{closure}]
-    Source: 'src/scope_backend.rs', lines 1937:16-1937:42 -/
+    Source: 'src/scope_backend.rs', lines 1997:16-1997:42 -/
 @[reducible]
 def scope_backend.Storage.meta_of.closure := scope_backend.Storage
 
@@ -1500,7 +1500,7 @@ inductive storage.producer.EntryRef (T : Type _) where
 | Owned : T → storage.producer.EntryRef T
 
 /-- [leap_kernel::snapshot::decode::decode_packed_node::{closure#1}]
-    Source: 'src/snapshot/decode.rs', lines 94:30-94:52 -/
+    Source: 'src/snapshot/decode.rs', lines 99:30-99:52 -/
 @[reducible]
 def snapshot.decode.decode_packed_node.closure_1 := Std.Usize
 
@@ -1510,7 +1510,7 @@ def snapshot.decode.decode_packed_node.closure_1 := Std.Usize
 def snapshot.decode.decode_packed_node.closure := Unit
 
 /-- [leap_kernel::scope_backend::MaskTag]
-    Source: 'src/scope_backend.rs', lines 220:0-229:1 -/
+    Source: 'src/scope_backend.rs', lines 228:0-237:1 -/
 @[discriminant isize]
 inductive scope_backend.MaskTag where
 | Inline : Std.U32 → scope_backend.MaskTag
@@ -1519,7 +1519,7 @@ inductive scope_backend.MaskTag where
 | WideBound : Std.Usize → scope_backend.MaskTag
 
 /-- [leap_kernel::scope_backend::ConstLevelsTag]
-    Source: 'src/scope_backend.rs', lines 210:0-216:1 -/
+    Source: 'src/scope_backend.rs', lines 218:0-224:1 -/
 @[discriminant isize]
 inductive scope_backend.ConstLevelsTag where
 | Empty : scope_backend.ConstLevelsTag
@@ -1527,7 +1527,7 @@ inductive scope_backend.ConstLevelsTag where
 | Pooled : Std.Usize → scope_backend.ConstLevelsTag
 
 /-- [leap_kernel::scope_backend::KeySupport]
-    Source: 'src/scope_backend.rs', lines 48:0-53:1 -/
+    Source: 'src/scope_backend.rs', lines 56:0-61:1 -/
 @[discriminant isize]
 inductive scope_backend.KeySupport where
 | Closed : scope_backend.KeySupport
@@ -1535,7 +1535,7 @@ inductive scope_backend.KeySupport where
 | Sparse : scope_backend.KeySupport
 
 /-- [leap_kernel::scope_backend::Meta]
-    Source: 'src/scope_backend.rs', lines 70:0-79:1 -/
+    Source: 'src/scope_backend.rs', lines 78:0-87:1 -/
 structure scope_backend.Meta where
   support_or_bound : Std.U64
   short_bound : Std.U16
@@ -1547,6 +1547,28 @@ structure scope_backend.Meta where
     Source: 'src/scope_backend.rs', lines 43:35-43:61 -/
 @[reducible]
 def scope_backend.next_index.closure := Unit
+
+/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::unpack_uncached::{closure}]
+    Source: 'src/scope_backend.rs', lines 1305:28-1305:81 -/
+@[reducible]
+def scope_backend.Storage.unpack_uncached.closure := scope_backend.Storage
+
+/-- [leap_kernel::scope_backend::NodeView]
+    Source: 'src/scope_backend.rs', lines 505:0-519:1 -/
+@[discriminant isize]
+inductive scope_backend.NodeView where
+| Bound : Std.U32 → scope_backend.NodeView
+| Free : Std.U32 → scope_backend.NodeView
+| «Sort» : Std.U32 → scope_backend.NodeView
+| Const : Std.U32 → Bool → scope_backend.NodeView
+| App : Std.U32 → Std.U32 → scope_backend.NodeView
+| Lam : Std.U32 → Std.U32 → Std.U32 → Std.U8 → scope_backend.NodeView
+| Pi : Std.U32 → Std.U32 → Std.U32 → Std.U8 → scope_backend.NodeView
+| Let : Std.U32 → Std.U32 → Std.U32 → Std.U32 → Bool → scope_backend.NodeView
+| Proj : Std.U32 → Std.U32 → Std.U32 → scope_backend.NodeView
+| Nat : scope_backend.NodeView
+| Str : scope_backend.NodeView
+| ByteArray : scope_backend.NodeView
 
 /-- [leap_kernel::hint_index::{leap_kernel::hint_index::HintIndex}::candidates::{closure#4}]
     Source: 'src/hint_index.rs', lines 81:81-81:89 -/
@@ -1579,7 +1601,7 @@ def hint_index.HintIndex.candidates.closure := hint_index.HintIndex
 def hint_index.key.closure := Std.U32
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::unpack_packed::{closure}]
-    Source: 'src/scope_backend.rs', lines 1244:28-1244:67 -/
+    Source: 'src/scope_backend.rs', lines 1277:28-1277:67 -/
 @[reducible]
 def scope_backend.Storage.unpack_packed.closure := scope_backend.Storage
 
@@ -1590,23 +1612,6 @@ def scope_backend.Storage.unpack_packed.closure := scope_backend.Storage
 @[rust_trait "smallvec::Array"]
 structure smallvec.Array (Self : Type _) (Self_Item : Type _) where
   size : Result Std.Usize
-
-/-- [leap_kernel::scope_backend::NodeView]
-    Source: 'src/scope_backend.rs', lines 470:0-484:1 -/
-@[discriminant isize]
-inductive scope_backend.NodeView where
-| Bound : Std.U32 → scope_backend.NodeView
-| Free : Std.U32 → scope_backend.NodeView
-| «Sort» : Std.U32 → scope_backend.NodeView
-| Const : Std.U32 → Bool → scope_backend.NodeView
-| App : Std.U32 → Std.U32 → scope_backend.NodeView
-| Lam : Std.U32 → Std.U32 → scope_backend.NodeView
-| Pi : Std.U32 → Std.U32 → scope_backend.NodeView
-| Let : Std.U32 → Std.U32 → Std.U32 → scope_backend.NodeView
-| Proj : Std.U32 → Std.U32 → Std.U32 → scope_backend.NodeView
-| Nat : scope_backend.NodeView
-| Str : scope_backend.NodeView
-| ByteArray : scope_backend.NodeView
 
 /-- [leap_kernel::error::Importer]
     Source: 'src/error.rs', lines 470:0-475:1 -/
@@ -1700,7 +1705,7 @@ inductive builtins.Shape where
 | Axiom : builtins.Shape
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::view_packed::{closure}]
-    Source: 'src/scope_backend.rs', lines 1195:22-1195:61 -/
+    Source: 'src/scope_backend.rs', lines 1228:22-1228:61 -/
 @[reducible]
 def scope_backend.Storage.view_packed.closure := scope_backend.Storage
 
@@ -1935,62 +1940,62 @@ inductive table.Probe (T : Type _) where
 def synthetic.OpaqueMask.is_hidden.closure := Std.U32
 
 /-- [leap_kernel::scope_backend::PackedMeta]
-    Source: 'src/scope_backend.rs', lines 234:0-238:1 -/
+    Source: 'src/scope_backend.rs', lines 242:0-246:1 -/
 structure scope_backend.PackedMeta where
   u : Std.U32
   flags : Std.U8
   rng : Std.U16
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::unit_like_fields::{closure}::{closure}]
-    Source: 'src/nbe.rs', lines 7895:37-7898:17 -/
+    Source: 'src/nbe.rs', lines 7946:37-7949:17 -/
 @[reducible]
 def nbe.Engine.unit_like_fields.closure.closure' := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::unit_like_fields::{closure}]
-    Source: 'src/nbe.rs', lines 7888:21-7904:9 -/
+    Source: 'src/nbe.rs', lines 7939:21-7955:9 -/
 @[reducible]
 def nbe.Engine.unit_like_fields.closure := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::is_unit_like_core::{closure}]
-    Source: 'src/nbe.rs', lines 7856:32-7859:17 -/
+    Source: 'src/nbe.rs', lines 7907:32-7910:17 -/
 @[reducible]
 def nbe.Engine.is_unit_like_core.closure := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::is_unit_like::{closure}]
-    Source: 'src/nbe.rs', lines 7847:29-7847:58 -/
+    Source: 'src/nbe.rs', lines 7898:29-7898:58 -/
 @[reducible]
 def nbe.Engine.is_unit_like.closure := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::conv_partial_recursor_step::{closure}::{closure}]
-    Source: 'src/nbe.rs', lines 7819:28-7835:13 -/
+    Source: 'src/nbe.rs', lines 7870:28-7886:13 -/
 def nbe.Engine.conv_partial_recursor_step.closure.closure' :=
   nbe.V × nbe.V × nbe.V × nbe.V × Std.Usize × Std.U32 × nbe.List
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::conv_partial_recursor_step::{closure}]
-    Source: 'src/nbe.rs', lines 7792:21-7836:9 -/
+    Source: 'src/nbe.rs', lines 7843:21-7887:9 -/
 def nbe.Engine.conv_partial_recursor_step.closure :=
   Std.Usize × nbe.V × Std.U32 × nbe.List × nbe.V × nbe.V × nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::conv_structure_eta::{closure}]
-    Source: 'src/nbe.rs', lines 7690:19-7708:9 -/
+    Source: 'src/nbe.rs', lines 7741:19-7759:9 -/
 def nbe.Engine.conv_structure_eta.closure :=
   nbe.V × nbe.V × nbe.V × Std.Usize × Std.Usize × nbe.Engine × Std.U32 ×
   Std.U32 × Std.Usize × Std.Usize
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::conv_eta::{closure}]
-    Source: 'src/nbe.rs', lines 7645:23-7649:9 -/
+    Source: 'src/nbe.rs', lines 7696:23-7700:9 -/
 def nbe.Engine.conv_eta.closure := nbe.V × nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::conv_lambdas::{closure}]
-    Source: 'src/nbe.rs', lines 7600:19-7626:9 -/
+    Source: 'src/nbe.rs', lines 7651:19-7677:9 -/
 def nbe.Engine.conv_lambdas.closure := nbe.V × nbe.V × nbe.Engine × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::conv_pis::{closure}]
-    Source: 'src/nbe.rs', lines 7565:19-7591:9 -/
+    Source: 'src/nbe.rs', lines 7616:19-7642:9 -/
 def nbe.Engine.conv_pis.closure := nbe.V × nbe.V × nbe.Engine × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::telescope_signature::{closure}]
-    Source: 'src/nbe.rs', lines 7553:35-7556:9 -/
+    Source: 'src/nbe.rs', lines 7604:35-7607:9 -/
 def nbe.Engine.telescope_signature.closure := nbe.V × Std.U32
 
 /-- [leap_kernel::nbe::View]
@@ -2005,17 +2010,17 @@ structure nbe.View where
   known : nbe.Known
 
 /-- [leap_kernel::snapshot::decode::decode_decl_entry::{closure#2}]
-    Source: 'src/snapshot/decode.rs', lines 272:30-275:13 -/
+    Source: 'src/snapshot/decode.rs', lines 277:30-280:13 -/
 @[reducible]
 def snapshot.decode.decode_decl_entry.closure_2 := Unit
 
 /-- [leap_kernel::snapshot::decode::decode_decl_entry::{closure#1}]
-    Source: 'src/snapshot/decode.rs', lines 269:59-269:86 -/
+    Source: 'src/snapshot/decode.rs', lines 274:59-274:86 -/
 @[reducible]
 def snapshot.decode.decode_decl_entry.closure_1 := Unit
 
 /-- [leap_kernel::snapshot::decode::decode_decl_entry::{closure}]
-    Source: 'src/snapshot/decode.rs', lines 207:30-210:13 -/
+    Source: 'src/snapshot/decode.rs', lines 212:30-215:13 -/
 @[reducible]
 def snapshot.decode.decode_decl_entry.closure := Unit
 
@@ -2051,23 +2056,32 @@ inductive nbe.LookupErr where
 | OutsidePruned : nbe.LookupErr
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::conv_inner::{closure}]
-    Source: 'src/nbe.rs', lines 6660:44-6660:77 -/
+    Source: 'src/nbe.rs', lines 6711:44-6711:77 -/
 def nbe.Engine.conv_inner.closure := nbe.V × nbe.V × Bool
 
+/-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::check_let_tail::{closure}]
+    Source: 'src/nbe.rs', lines 6580:21-6590:9 -/
+def nbe.Engine.check_let_tail.closure :=
+  scope_backend.PackedNode × nbe.EnvId × Std.U32
+
+/-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::check_have_body::{closure}]
+    Source: 'src/nbe.rs', lines 6562:37-6565:9 -/
+def nbe.Engine.check_have_body.closure := nbe.EnvId × Std.U32
+
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer_compound::{closure#2}]
-    Source: 'src/nbe.rs', lines 6502:46-6506:17 -/
+    Source: 'src/nbe.rs', lines 6507:46-6511:17 -/
 def nbe.Engine.infer_compound.closure_2 := nbe.EnvId × Bool × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer_compound::{closure#1}]
-    Source: 'src/nbe.rs', lines 6487:48-6490:21 -/
+    Source: 'src/nbe.rs', lines 6492:48-6495:21 -/
 def nbe.Engine.infer_compound.closure_1 := nbe.EnvId × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer_compound::{closure}]
-    Source: 'src/nbe.rs', lines 6288:50-6291:21 -/
+    Source: 'src/nbe.rs', lines 6293:50-6296:21 -/
 def nbe.Engine.infer_compound.closure := nbe.EnvId × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::View<'v, 'a>}::view_node::{closure}]
-    Source: 'src/nbe.rs', lines 1792:35-1792:56 -/
+    Source: 'src/nbe.rs', lines 1797:35-1797:56 -/
 @[reducible]
 def nbe.View.view_node.closure := nbe.View
 
@@ -2097,7 +2111,7 @@ def nbe.wide.Pending :=
 def nbe.wide.Words.insert.closure := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::wide_suffix::{closure}]
-    Source: 'src/nbe.rs', lines 6080:42-6080:56 -/
+    Source: 'src/nbe.rs', lines 6085:42-6085:56 -/
 @[reducible]
 def nbe.Engine.wide_suffix.closure := nbe.EnvId
 
@@ -2107,12 +2121,12 @@ def nbe.Engine.wide_suffix.closure := nbe.EnvId
 def nbe.wide.WideReads.frame.closure := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::extend_inner::{closure#1}]
-    Source: 'src/nbe.rs', lines 2723:22-2726:9 -/
+    Source: 'src/nbe.rs', lines 2728:22-2731:9 -/
 @[reducible]
 def nbe.Engine.extend_inner.closure_1 := alloc.vec.Vec nbe.EnvNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::extend_inner::{closure}]
-    Source: 'src/nbe.rs', lines 2719:22-2722:9 -/
+    Source: 'src/nbe.rs', lines 2724:22-2727:9 -/
 def nbe.Engine.extend_inner.closure :=
   alloc.vec.Vec nbe.EnvNode × nbe.EnvId × nbe.V
 
@@ -2124,103 +2138,103 @@ structure nbe.env_index.NonZeroId (Self : Type _) where
   from_raw : Std.U32 → Result Self
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer_wide::{closure}]
-    Source: 'src/nbe.rs', lines 6049:29-6049:68 -/
+    Source: 'src/nbe.rs', lines 6054:29-6054:68 -/
 def nbe.Engine.infer_wide.closure :=
   nbe.EnvId × Std.U32 × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer::{closure#2}]
-    Source: 'src/nbe.rs', lines 6030:37-6030:77 -/
+    Source: 'src/nbe.rs', lines 6035:37-6035:77 -/
 def nbe.Engine.infer.closure_2 :=
   Bool × nbe.EnvId × Std.U32 × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer::{closure#1}]
-    Source: 'src/nbe.rs', lines 6019:40-6019:80 -/
+    Source: 'src/nbe.rs', lines 6024:40-6024:80 -/
 def nbe.Engine.infer.closure_1 :=
   Bool × nbe.EnvId × Std.U32 × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer::{closure}]
-    Source: 'src/nbe.rs', lines 6003:41-6003:81 -/
+    Source: 'src/nbe.rs', lines 6008:41-6008:81 -/
 def nbe.Engine.infer.closure := nbe.EnvId × Std.U32 × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::is_prop_type::{closure}::{closure}]
-    Source: 'src/nbe.rs', lines 5810:30-5813:17 -/
+    Source: 'src/nbe.rs', lines 5815:30-5818:17 -/
 @[reducible]
 def nbe.Engine.is_prop_type.closure.closure' := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::is_prop_type::{closure}]
-    Source: 'src/nbe.rs', lines 5806:29-5821:9 -/
+    Source: 'src/nbe.rs', lines 5811:29-5826:9 -/
 @[reducible]
 def nbe.Engine.is_prop_type.closure := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::type_level::{closure}::{closure}]
-    Source: 'src/nbe.rs', lines 5785:43-5788:21 -/
+    Source: 'src/nbe.rs', lines 5790:43-5793:21 -/
 @[reducible]
 def nbe.Engine.type_level.closure.closure' := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::type_level::{closure}]
-    Source: 'src/nbe.rs', lines 5778:21-5797:9 -/
+    Source: 'src/nbe.rs', lines 5783:21-5802:9 -/
 @[reducible]
 def nbe.Engine.type_level.closure := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::checked_type::{closure}::{closure#2}]
-    Source: 'src/nbe.rs', lines 5719:39-5723:17 -/
+    Source: 'src/nbe.rs', lines 5724:39-5728:17 -/
 @[reducible]
 def nbe.Engine.checked_type.closure.closure_2 := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::checked_type::{closure}::{closure#1}]
-    Source: 'src/nbe.rs', lines 5708:38-5712:17 -/
+    Source: 'src/nbe.rs', lines 5713:38-5717:17 -/
 def nbe.Engine.checked_type.closure.closure_1 := nbe.EnvId × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::checked_type::{closure}::{closure}]
-    Source: 'src/nbe.rs', lines 5698:29-5701:17 -/
+    Source: 'src/nbe.rs', lines 5703:29-5706:17 -/
 def nbe.Engine.checked_type.closure.closure' := nbe.EnvId × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::checked_type::{closure}]
-    Source: 'src/nbe.rs', lines 5677:29-5728:9 -/
+    Source: 'src/nbe.rs', lines 5682:29-5733:9 -/
 @[reducible]
 def nbe.Engine.checked_type.closure := nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::check_constant::{closure#1}]
-    Source: 'src/nbe.rs', lines 5663:22-5663:68 -/
+    Source: 'src/nbe.rs', lines 5668:22-5668:68 -/
 def nbe.Engine.check_constant.closure_1 :=
   term.Universes × alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::check_constant::{closure}]
-    Source: 'src/nbe.rs', lines 5660:17-5660:62 -/
+    Source: 'src/nbe.rs', lines 5665:17-5665:62 -/
 def nbe.Engine.check_constant.closure := term.Universes × alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::value_type::{closure}]
-    Source: 'src/nbe.rs', lines 5569:37-5569:69 -/
+    Source: 'src/nbe.rs', lines 5574:37-5574:69 -/
 def nbe.Engine.value_type.closure := nbe.Head × Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::neutral_apply_slice_inner::{closure#2}]
-    Source: 'src/nbe.rs', lines 2639:39-2639:76 -/
+    Source: 'src/nbe.rs', lines 2644:39-2644:76 -/
 @[reducible]
 def nbe.Engine.neutral_apply_slice_inner.closure_2 := Std.Usize
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::neutral_apply_slice_inner::{closure#1}]
-    Source: 'src/nbe.rs', lines 2636:22-2636:71 -/
+    Source: 'src/nbe.rs', lines 2641:22-2641:71 -/
 def nbe.Engine.neutral_apply_slice_inner.closure_1 :=
   alloc.vec.Vec nbe.Slot × alloc.vec.Vec nbe.Spine × alloc.vec.Vec nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::neutral_apply_slice_inner::{closure}]
-    Source: 'src/nbe.rs', lines 2621:22-2635:9 -/
+    Source: 'src/nbe.rs', lines 2626:22-2640:9 -/
 def nbe.Engine.neutral_apply_slice_inner.closure :=
   alloc.vec.Vec nbe.Slot × nbe.Head × alloc.vec.Vec nbe.Spine × Std.Usize ×
   alloc.vec.Vec nbe.V × Std.Usize × Std.Usize × Slice nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::neutral_apply_head_inner::{closure#2}]
-    Source: 'src/nbe.rs', lines 2561:38-2561:75 -/
+    Source: 'src/nbe.rs', lines 2566:38-2566:75 -/
 @[reducible]
 def nbe.Engine.neutral_apply_head_inner.closure_2 := Std.Usize
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::neutral_apply_head_inner::{closure#1}]
-    Source: 'src/nbe.rs', lines 2558:22-2558:71 -/
+    Source: 'src/nbe.rs', lines 2563:22-2563:71 -/
 def nbe.Engine.neutral_apply_head_inner.closure_1 :=
   alloc.vec.Vec nbe.Slot × alloc.vec.Vec nbe.Spine × alloc.vec.Vec nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::neutral_apply_head_inner::{closure}]
-    Source: 'src/nbe.rs', lines 2545:22-2557:9 -/
+    Source: 'src/nbe.rs', lines 2550:22-2562:9 -/
 def nbe.Engine.neutral_apply_head_inner.closure :=
   alloc.vec.Vec nbe.Slot × nbe.Head × Std.Usize × alloc.vec.Vec nbe.Spine ×
   alloc.vec.Vec nbe.V × Slice nbe.V
@@ -2246,26 +2260,26 @@ def env.Environment.contains_decl.closure_1 := Unit
 def env.Environment.contains_decl.closure := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::iota::{closure}]
-    Source: 'src/nbe.rs', lines 5201:43-5201:58 -/
+    Source: 'src/nbe.rs', lines 5206:43-5206:58 -/
 @[reducible]
 def nbe.Engine.iota.closure := Std.U32
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::native_operands::{closure}]
-    Source: 'src/nbe.rs', lines 4887:34-4887:44 -/
+    Source: 'src/nbe.rs', lines 4892:34-4892:44 -/
 @[reducible]
 def nbe.Engine.native_operands.closure := num_bigint.biguint.BigUint
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::step::{closure#1}]
-    Source: 'src/nbe.rs', lines 4746:40-4746:47 -/
+    Source: 'src/nbe.rs', lines 4751:40-4751:47 -/
 @[reducible]
 def nbe.Engine.step.closure_1 := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::step::{closure}]
-    Source: 'src/nbe.rs', lines 4709:29-4745:9 -/
+    Source: 'src/nbe.rs', lines 4714:29-4750:9 -/
 def nbe.Engine.step.closure := nbe.Head × Std.U32 × nbe.V × Bool
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::can_reclaim::{closure}]
-    Source: 'src/nbe.rs', lines 4577:34-4577:60 -/
+    Source: 'src/nbe.rs', lines 4582:34-4582:60 -/
 @[reducible]
 def nbe.Engine.can_reclaim.closure := Std.Usize
 
@@ -2572,45 +2586,45 @@ inductive nbe.Pi where
 | Value : nbe.V → nbe.Pi
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::eval_memo::{closure#1}]
-    Source: 'src/nbe.rs', lines 3813:33-3813:63 -/
+    Source: 'src/nbe.rs', lines 3818:33-3818:63 -/
 def nbe.Engine.eval_memo.closure_1 := nbe.EnvId × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::eval_memo::{closure}]
-    Source: 'src/nbe.rs', lines 3806:36-3806:65 -/
+    Source: 'src/nbe.rs', lines 3811:36-3811:65 -/
 def nbe.Engine.eval_memo.closure := nbe.EnvId × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::eval_memo_keyed::{closure#1}]
-    Source: 'src/nbe.rs', lines 3792:29-3792:58 -/
+    Source: 'src/nbe.rs', lines 3797:29-3797:58 -/
 def nbe.Engine.eval_memo_keyed.closure_1 :=
   nbe.EnvId × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::eval_memo_keyed::{closure}]
-    Source: 'src/nbe.rs', lines 3758:29-3758:58 -/
+    Source: 'src/nbe.rs', lines 3763:29-3763:58 -/
 def nbe.Engine.eval_memo_keyed.closure := nbe.EnvId × scope_backend.PackedNode
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::intern_frame_inner::{closure#2}]
-    Source: 'src/nbe.rs', lines 3248:42-3248:79 -/
+    Source: 'src/nbe.rs', lines 3253:42-3253:79 -/
 @[reducible]
 def nbe.Engine.intern_frame_inner.closure_2 := Std.Usize
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::intern_frame_inner::{closure#1}]
-    Source: 'src/nbe.rs', lines 3245:22-3245:66 -/
+    Source: 'src/nbe.rs', lines 3250:22-3250:66 -/
 def nbe.Engine.intern_frame_inner.closure_1 :=
   alloc.vec.Vec nbe.EnvNode × alloc.vec.Vec nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::intern_frame_inner::{closure}]
-    Source: 'src/nbe.rs', lines 3238:22-3244:9 -/
+    Source: 'src/nbe.rs', lines 3243:22-3249:9 -/
 def nbe.Engine.intern_frame_inner.closure :=
   alloc.vec.Vec nbe.EnvNode × Std.U32 × Std.U64 × alloc.vec.Vec nbe.V × Slice
   nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::intern_frame_one_inner::{closure#1}]
-    Source: 'src/nbe.rs', lines 3179:22-3179:66 -/
+    Source: 'src/nbe.rs', lines 3184:22-3184:66 -/
 def nbe.Engine.intern_frame_one_inner.closure_1 :=
   alloc.vec.Vec nbe.EnvNode × alloc.vec.Vec nbe.V
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::intern_frame_one_inner::{closure}]
-    Source: 'src/nbe.rs', lines 3175:22-3178:9 -/
+    Source: 'src/nbe.rs', lines 3180:22-3183:9 -/
 def nbe.Engine.intern_frame_one_inner.closure :=
   alloc.vec.Vec nbe.EnvNode × Std.U32 × Std.U64 × nbe.V
 
@@ -2620,17 +2634,17 @@ def nbe.Engine.intern_frame_one_inner.closure :=
 def nbe.region.Engine.active_envs_mark.closure := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::View<'v, 'a>}::delta_rank::{closure}]
-    Source: 'src/nbe.rs', lines 1999:43-1999:54 -/
+    Source: 'src/nbe.rs', lines 2004:43-2004:54 -/
 @[reducible]
 def nbe.View.delta_rank.closure := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::View<'v, 'a>}::nonrec_structure::{closure#1}]
-    Source: 'src/nbe.rs', lines 1982:41-1982:52 -/
+    Source: 'src/nbe.rs', lines 1987:41-1987:52 -/
 @[reducible]
 def nbe.View.nonrec_structure.closure_1 := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::View<'v, 'a>}::nonrec_structure::{closure}]
-    Source: 'src/nbe.rs', lines 1979:62-1979:82 -/
+    Source: 'src/nbe.rs', lines 1984:62-1984:82 -/
 @[reducible]
 def nbe.View.nonrec_structure.closure := Unit
 
@@ -2871,7 +2885,7 @@ structure nbe.reduction.ReductionCheckpoint where
   local_values : alloc.vec.Vec (Option nbe.V)
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::quote::{closure}]
-    Source: 'src/nbe.rs', lines 7924:21-7987:9 -/
+    Source: 'src/nbe.rs', lines 7975:21-8038:9 -/
 @[reducible]
 def nbe.Engine.quote.closure := nbe.V
 
@@ -2888,8 +2902,8 @@ inductive scope_store.Shape where
 | Bound : Std.U32 → scope_store.Shape
 | Rigid : Std.U32 → scope_store.Shape
 | App : Std.U32 → Std.U32 → scope_store.Shape
-| Bind : Bool → Std.U32 → Std.U32 → scope_store.Shape
-| Let : Std.U32 → Std.U32 → Std.U32 → scope_store.Shape
+| Bind : Bool → Std.U32 → Std.U32 → Std.U32 → Std.U8 → scope_store.Shape
+| Let : Std.U32 → Std.U32 → Std.U32 → Std.U32 → Bool → scope_store.Shape
 | Proj : Std.U32 → Std.U32 → Std.U32 → scope_store.Shape
 
 /-- Trait declaration: [leap_kernel::scope_store::Store]
@@ -2926,7 +2940,7 @@ def nbe.diagnostic.Engine.diagnostic_context.closure := nbe.Engine
 def check.Checker.infer_sort.closure := nbe.Engine × Std.U32
 
 /-- [leap_kernel::inductive::Gadgets]
-    Source: 'src/inductive.rs', lines 573:0-576:1 -/
+    Source: 'src/inductive.rs', lines 570:0-573:1 -/
 structure inductive.Gadgets where
   unary : Array (Option Std.U32) 2#usize
   binary : Array (Option Std.U32) 2#usize
@@ -2948,17 +2962,17 @@ structure term.Frozen where
   extra : alloc.sync.Arc (storage.Base (Array Std.U32 2#usize))
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::new::{closure#2}]
-    Source: 'src/nbe.rs', lines 2109:26-2109:52 -/
+    Source: 'src/nbe.rs', lines 2114:26-2114:52 -/
 @[reducible]
 def nbe.Engine.new.closure_2 := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::new::{closure#1}]
-    Source: 'src/nbe.rs', lines 2106:38-2106:64 -/
+    Source: 'src/nbe.rs', lines 2111:38-2111:64 -/
 @[reducible]
 def nbe.Engine.new.closure_1 := Unit
 
 /-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::new::{closure}]
-    Source: 'src/nbe.rs', lines 2105:39-2105:66 -/
+    Source: 'src/nbe.rs', lines 2110:39-2110:66 -/
 @[reducible]
 def nbe.Engine.new.closure := Unit
 
@@ -2997,7 +3011,7 @@ def quotient.family.closure := Unit
 def parse.views.Input.display.closure := storage.Map Std.U32 Std.U32 × Std.U32
 
 /-- [leap_kernel::scope_backend::StorageCheckpoint]
-    Source: 'src/scope_backend.rs', lines 542:0-550:1 -/
+    Source: 'src/scope_backend.rs', lines 577:0-585:1 -/
 structure scope_backend.StorageCheckpoint where
   packed : Std.Usize
   extra : Std.Usize
@@ -3014,17 +3028,17 @@ structure term.TermsCheckpoint where
   levels : Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::string_literal_support::{closure}]
-    Source: 'src/parse.rs', lines 2619:48-2619:74 -/
+    Source: 'src/parse.rs', lines 2622:48-2622:74 -/
 @[reducible]
 def parse.Input.string_literal_support.closure := parse.Input
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::literal_dependencies::{closure}]
-    Source: 'src/parse.rs', lines 2590:67-2590:112 -/
+    Source: 'src/parse.rs', lines 2593:67-2593:112 -/
 @[reducible]
 def parse.Input.literal_dependencies.closure := Str
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::byte_array_literal_support::{closure}]
-    Source: 'src/parse.rs', lines 2602:48-2602:74 -/
+    Source: 'src/parse.rs', lines 2605:48-2605:74 -/
 @[reducible]
 def parse.Input.byte_array_literal_support.closure := parse.Input
 
@@ -3034,40 +3048,40 @@ def parse.Input.byte_array_literal_support.closure := parse.Input
 def parse.StreamMemo.deps_ok.closure := Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_uninterpreted_expr::{closure}]
-    Source: 'src/parse.rs', lines 2301:56-2301:75 -/
+    Source: 'src/parse.rs', lines 2304:56-2304:75 -/
 @[reducible]
 def parse.Input.check_uninterpreted_expr.closure := Std.U32
 
 /-- [leap_kernel::scope_backend::StorageView]
-    Source: 'src/scope_backend.rs', lines 490:0-494:1 -/
+    Source: 'src/scope_backend.rs', lines 525:0-529:1 -/
 structure scope_backend.StorageView where
   storage : scope_backend.Storage
   packed : Slice scope_backend.PackedNode
   extra : Slice (Array Std.U32 2#usize)
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::StorageView<'a>}::decode_view::{closure}]
-    Source: 'src/scope_backend.rs', lines 509:22-509:46 -/
+    Source: 'src/scope_backend.rs', lines 544:22-544:46 -/
 @[reducible]
 def scope_backend.StorageView.decode_view.closure := scope_backend.StorageView
 
 /-- [leap_kernel::inductive::params_within::{closure}::{closure}]
-    Source: 'src/inductive.rs', lines 296:78-296:108 -/
+    Source: 'src/inductive.rs', lines 293:78-293:108 -/
 def inductive.params_within.closure.closure' := term.Terms × Slice Std.U32
 
 /-- [leap_kernel::inductive::params_within::{closure}]
-    Source: 'src/inductive.rs', lines 296:59-296:109 -/
+    Source: 'src/inductive.rs', lines 293:59-293:109 -/
 def inductive.params_within.closure := term.Terms × Slice Std.U32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure#1}]
-    Source: 'src/parse.rs', lines 1885:95-1885:153 -/
+    Source: 'src/parse.rs', lines 1888:95-1888:153 -/
 def parse.Input.install.closure_1 := parse.Input × Std.U32 × Std.U32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::install::{closure}]
-    Source: 'src/parse.rs', lines 1877:88-1877:145 -/
+    Source: 'src/parse.rs', lines 1880:88-1880:145 -/
 def parse.Input.install.closure := parse.Input × Std.U32 × Std.U32
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::try_view_node::{closure}]
-    Source: 'src/scope_backend.rs', lines 1314:49-1314:73 -/
+    Source: 'src/scope_backend.rs', lines 1347:49-1347:73 -/
 @[reducible]
 def scope_backend.Storage.try_view_node.closure := scope_backend.Storage
 
@@ -3108,7 +3122,7 @@ structure small_args.Arguments where
   repr : small_args.Repr
 
 /-- [leap_kernel::native::Verifier]
-    Source: 'src/native.rs', lines 454:0-465:1 -/
+    Source: 'src/native.rs', lines 456:0-467:1 -/
 structure native.Verifier where
   en : nbe.Engine
   next : Std.U32
@@ -3119,7 +3133,7 @@ structure native.Verifier where
   boolean : Option (Std.U32 × Std.U32 × Std.U32)
 
 /-- [leap_kernel::native::Fix]
-    Source: 'src/native.rs', lines 407:0-419:1 -/
+    Source: 'src/native.rs', lines 407:0-421:1 -/
 structure native.Fix where
   make ::
   sigma : Std.U32
@@ -3127,6 +3141,8 @@ structure native.Fix where
   cases : Std.U32
   go : Std.U32
   eager : Std.U32
+  nat_rec : Std.U32
+  initial : Std.U32
   descent : Std.U32
   eq : Std.U32
   dec_eq_nat : Std.U32
@@ -3153,7 +3169,7 @@ structure native.Logic where
   reflects_decide : Std.U32
 
 /-- [leap_kernel::native::Bits]
-    Source: 'src/native.rs', lines 433:0-443:1 -/
+    Source: 'src/native.rs', lines 435:0-445:1 -/
 structure native.Bits where
   l : native.Logic
   f : native.Fuel
@@ -3172,14 +3188,14 @@ structure native.Closure where
     rustc_hash.FxBuildHasher alloc.alloc.Global
 
 /-- [leap_kernel::native::Relation]
-    Source: 'src/native.rs', lines 447:0-450:1 -/
+    Source: 'src/native.rs', lines 449:0-452:1 -/
 @[discriminant isize]
 inductive native.Relation where
 | Le : Std.U32 → native.Relation
 | Eq : native.Fix → native.Relation
 
 /-- [leap_kernel::native::Euclid]
-    Source: 'src/native.rs', lines 423:0-429:1 -/
+    Source: 'src/native.rs', lines 425:0-431:1 -/
 structure native.Euclid where
   l : native.Logic
   f : native.Fuel
@@ -3207,116 +3223,116 @@ structure native.literals.Bytes where
   mk : Std.U32
 
 /-- [leap_kernel::inductive::generate_auxiliary::{closure#1}]
-    Source: 'src/inductive.rs', lines 3824:17-3824:97 -/
+    Source: 'src/inductive.rs', lines 3828:17-3828:97 -/
 def inductive.generate_auxiliary.closure_1 :=
   parse.Input × inductive.Nested × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_auxiliary::{closure}]
-    Source: 'src/inductive.rs', lines 3820:21-3820:75 -/
+    Source: 'src/inductive.rs', lines 3824:21-3824:75 -/
 def inductive.generate_auxiliary.closure :=
   inductive.Nested × parse.Input × Slice inductive.Ind × Slice inductive.Ctor
 
 /-- [leap_kernel::inductive::signature_binder_origins::{closure}]
-    Source: 'src/inductive.rs', lines 2456:34-2456:52 -/
+    Source: 'src/inductive.rs', lines 2453:34-2453:52 -/
 @[reducible]
 def inductive.signature_binder_origins.closure := term.Terms
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::check_container_levels::{closure}]
-    Source: 'src/inductive.rs', lines 3320:53-3320:73 -/
+    Source: 'src/inductive.rs', lines 3321:53-3321:73 -/
 @[reducible]
 def inductive.Nested.check_container_levels.closure := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#4}]
-    Source: 'src/inductive.rs', lines 3433:58-3433:80 -/
+    Source: 'src/inductive.rs', lines 3434:58-3434:80 -/
 @[reducible]
 def inductive.Nested.restore.closure_4 := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#3}]
-    Source: 'src/inductive.rs', lines 3414:26-3414:46 -/
+    Source: 'src/inductive.rs', lines 3415:26-3415:46 -/
 @[reducible]
 def inductive.Nested.restore.closure_3 := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#2}]
-    Source: 'src/inductive.rs', lines 3409:46-3409:67 -/
+    Source: 'src/inductive.rs', lines 3410:46-3410:67 -/
 @[reducible]
 def inductive.Nested.restore.closure_2 := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure#1}]
-    Source: 'src/inductive.rs', lines 3405:79-3405:99 -/
+    Source: 'src/inductive.rs', lines 3406:79-3406:99 -/
 @[reducible]
 def inductive.Nested.restore.closure_1 := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore::{closure}]
-    Source: 'src/inductive.rs', lines 3395:56-3395:76 -/
+    Source: 'src/inductive.rs', lines 3396:56-3396:76 -/
 @[reducible]
 def inductive.Nested.restore.closure := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#5}]
-    Source: 'src/inductive.rs', lines 3516:32-3523:17 -/
+    Source: 'src/inductive.rs', lines 3520:32-3527:17 -/
 @[reducible]
 def inductive.Nested.restore_recursor.closure_5 := term.Terms
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#4}]
-    Source: 'src/inductive.rs', lines 3515:22-3515:47 -/
+    Source: 'src/inductive.rs', lines 3519:22-3519:47 -/
 @[reducible]
 def inductive.Nested.restore_recursor.closure_4 := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#3}]
-    Source: 'src/inductive.rs', lines 3504:35-3504:53 -/
+    Source: 'src/inductive.rs', lines 3508:35-3508:53 -/
 @[reducible]
 def inductive.Nested.restore_recursor.closure_3 := Unit
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#2}]
-    Source: 'src/inductive.rs', lines 3503:22-3503:53 -/
+    Source: 'src/inductive.rs', lines 3507:22-3507:53 -/
 @[reducible]
 def inductive.Nested.restore_recursor.closure_2 := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure#1}]
-    Source: 'src/inductive.rs', lines 3484:28-3484:43 -/
+    Source: 'src/inductive.rs', lines 3488:28-3488:43 -/
 @[reducible]
 def inductive.Nested.restore_recursor.closure_1 := Unit
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::restore_recursor::{closure}]
-    Source: 'src/inductive.rs', lines 3483:18-3483:43 -/
+    Source: 'src/inductive.rs', lines 3487:18-3487:43 -/
 @[reducible]
 def inductive.Nested.restore_recursor.closure := Std.U32
 
 /-- [leap_kernel::inductive::check_ctor::{closure#1}]
-    Source: 'src/inductive.rs', lines 1766:64-1768:9 -/
+    Source: 'src/inductive.rs', lines 1763:64-1765:9 -/
 def inductive.check_ctor.closure_1 := env.Environment × inductive.Ctor
 
 /-- [leap_kernel::inductive::independent::{closure}]
-    Source: 'src/inductive.rs', lines 648:13-651:9 -/
+    Source: 'src/inductive.rs', lines 645:13-648:9 -/
 @[reducible]
 def inductive.independent.closure := term.Terms
 
 /-- [leap_kernel::inductive::ind_app::{closure#3}]
-    Source: 'src/inductive.rs', lines 435:13-435:57 -/
+    Source: 'src/inductive.rs', lines 432:13-432:57 -/
 def inductive.ind_app.closure_3 :=
   term.Terms × env.Environment × alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::inductive::ind_app::{closure#2}]
-    Source: 'src/inductive.rs', lines 432:32-432:44 -/
+    Source: 'src/inductive.rs', lines 429:32-429:44 -/
 @[reducible]
 def inductive.ind_app.closure_2 := Unit
 
 /-- [leap_kernel::inductive::ind_app::{closure#1}]
-    Source: 'src/inductive.rs', lines 424:44-424:61 -/
+    Source: 'src/inductive.rs', lines 421:44-421:61 -/
 @[reducible]
 def inductive.ind_app.closure_1 := Slice Std.U32
 
 /-- [leap_kernel::inductive::ind_app::{closure}]
-    Source: 'src/inductive.rs', lines 420:33-420:50 -/
+    Source: 'src/inductive.rs', lines 417:33-417:50 -/
 @[reducible]
 def inductive.ind_app.closure := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Gadgets}::find::{closure}]
-    Source: 'src/inductive.rs', lines 579:24-608:9 -/
+    Source: 'src/inductive.rs', lines 576:24-605:9 -/
 def inductive.Gadgets.find.closure :=
   env.Environment × synthetic.Context × term.Terms
 
 /-- [leap_kernel::inductive::recursive_argument::{closure}]
-    Source: 'src/inductive.rs', lines 561:63-561:74 -/
+    Source: 'src/inductive.rs', lines 558:63-558:74 -/
 def inductive.recursive_argument.closure := Std.U32 × alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::check::{leap_kernel::check::Checker<'a>}::is_whnf::{closure}]
@@ -3330,47 +3346,47 @@ def check.Checker.is_whnf.closure := Unit
 def check.Checker.is_whnf.closure_1 := Unit
 
 /-- [leap_kernel::inductive::computed_head::{closure}]
-    Source: 'src/inductive.rs', lines 541:84-545:9 -/
+    Source: 'src/inductive.rs', lines 538:84-542:9 -/
 @[reducible]
 def inductive.computed_head.closure := Unit
 
 /-- [leap_kernel::inductive::positive::{closure}]
-    Source: 'src/inductive.rs', lines 459:32-459:44 -/
+    Source: 'src/inductive.rs', lines 456:32-456:44 -/
 @[reducible]
 def inductive.positive.closure := Unit
 
 /-- [leap_kernel::inductive::generate_inner::{closure#5}::{closure#2}]
-    Source: 'src/inductive.rs', lines 1429:21-1429:82 -/
+    Source: 'src/inductive.rs', lines 1426:21-1426:82 -/
 def inductive.generate_inner.closure_5.closure_2 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#5}::{closure#1}]
-    Source: 'src/inductive.rs', lines 1427:37-1427:98 -/
+    Source: 'src/inductive.rs', lines 1424:37-1424:98 -/
 def inductive.generate_inner.closure_5.closure_1 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#5}::{closure}]
-    Source: 'src/inductive.rs', lines 1402:21-1402:82 -/
+    Source: 'src/inductive.rs', lines 1399:21-1399:82 -/
 def inductive.generate_inner.closure_5.closure :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::check_eta_certified_shape::{closure#2}::{closure}]
-    Source: 'src/inductive.rs', lines 1341:42-1341:65 -/
+    Source: 'src/inductive.rs', lines 1338:42-1338:65 -/
 @[reducible]
 def inductive.check_eta_certified_shape.closure_2.closure := Unit
 
 /-- [leap_kernel::inductive::check_eta_certified_shape::{closure#2}]
-    Source: 'src/inductive.rs', lines 1341:25-1341:66 -/
+    Source: 'src/inductive.rs', lines 1338:25-1338:66 -/
 @[reducible]
 def inductive.check_eta_certified_shape.closure_2 := Unit
 
 /-- [leap_kernel::inductive::check_eta_certified_shape::{closure#1}]
-    Source: 'src/inductive.rs', lines 1338:23-1338:40 -/
+    Source: 'src/inductive.rs', lines 1335:23-1335:40 -/
 @[reducible]
 def inductive.check_eta_certified_shape.closure_1 := Unit
 
 /-- [leap_kernel::inductive::check_eta_certified_shape::{closure}]
-    Source: 'src/inductive.rs', lines 1335:24-1335:37 -/
+    Source: 'src/inductive.rs', lines 1332:24-1332:37 -/
 @[reducible]
 def inductive.check_eta_certified_shape.closure := Unit
 
@@ -3381,16 +3397,16 @@ structure env.SavedDecls where
   label : Std.U64
 
 /-- [leap_kernel::inductive::whnf_fields::{closure}]
-    Source: 'src/inductive.rs', lines 2269:43-2272:9 -/
+    Source: 'src/inductive.rs', lines 2266:43-2269:9 -/
 @[reducible]
 def inductive.whnf_fields.closure := Unit
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::RecursorApp<'_0>}::check_rule::{closure}]
-    Source: 'src/inductive.rs', lines 2236:42-2238:9 -/
+    Source: 'src/inductive.rs', lines 2233:42-2235:9 -/
 def inductive.RecursorApp.check_rule.closure := Slice Std.U32 × Std.Usize
 
 /-- [leap_kernel::inductive::RecursorApp]
-    Source: 'src/inductive.rs', lines 2207:0-2214:1 -/
+    Source: 'src/inductive.rs', lines 2204:0-2211:1 -/
 structure inductive.RecursorApp where
   «name» : Std.U32
   levels : Slice Std.U32
@@ -3400,16 +3416,16 @@ structure inductive.RecursorApp where
   induct_args : Slice Std.U32
 
 /-- [leap_kernel::inductive::recursor_rules_preserve_types::{closure}]
-    Source: 'src/inductive.rs', lines 2171:48-2177:5 -/
+    Source: 'src/inductive.rs', lines 2168:48-2174:5 -/
 @[reducible]
 def inductive.recursor_rules_preserve_types.closure := Std.Usize
 
 /-- [leap_kernel::inductive::fresh_universe::{closure}]
-    Source: 'src/inductive.rs', lines 1784:24-1784:66 -/
+    Source: 'src/inductive.rs', lines 1781:24-1781:66 -/
 def inductive.fresh_universe.closure := env.Environment × String
 
 /-- [leap_kernel::inductive::Recursors]
-    Source: 'src/inductive.rs', lines 2003:0-2012:1 -/
+    Source: 'src/inductive.rs', lines 2000:0-2009:1 -/
 structure inductive.Recursors where
   names : Slice Std.U32
   universes : Slice Std.U32
@@ -3421,89 +3437,89 @@ structure inductive.Recursors where
   minors : Slice Std.U32
 
 /-- [leap_kernel::inductive::Info]
-    Source: 'src/inductive.rs', lines 1841:0-1845:1 -/
+    Source: 'src/inductive.rs', lines 1838:0-1842:1 -/
 structure inductive.Info where
   indices : alloc.vec.Vec Std.U32
   major : Std.U32
   motive : Std.U32
 
 /-- [leap_kernel::inductive::minor_premise::{closure}]
-    Source: 'src/inductive.rs', lines 1951:55-1958:13 -/
+    Source: 'src/inductive.rs', lines 1948:55-1955:13 -/
 @[reducible]
 def inductive.minor_premise.closure := alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::inductive::ctor_fields::{closure#1}]
-    Source: 'src/inductive.rs', lines 689:21-692:5 -/
+    Source: 'src/inductive.rs', lines 686:21-689:5 -/
 @[reducible]
 def inductive.ctor_fields.closure_1 := Unit
 
 /-- [leap_kernel::inductive::ctor_fields::{closure}]
-    Source: 'src/inductive.rs', lines 685:40-685:79 -/
+    Source: 'src/inductive.rs', lines 682:40-682:79 -/
 @[reducible]
 def inductive.ctor_fields.closure := Slice Std.U32
 
 /-- [leap_kernel::inductive::recursor_declarations::{closure}]
-    Source: 'src/inductive.rs', lines 1503:35-1503:53 -/
+    Source: 'src/inductive.rs', lines 1500:35-1500:53 -/
 @[reducible]
 def inductive.recursor_declarations.closure := Unit
 
 /-- [leap_kernel::inductive::generate_inner::{closure#11}]
-    Source: 'src/inductive.rs', lines 1479:17-1479:78 -/
+    Source: 'src/inductive.rs', lines 1476:17-1476:78 -/
 def inductive.generate_inner.closure_11 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#10}]
-    Source: 'src/inductive.rs', lines 1477:17-1477:78 -/
+    Source: 'src/inductive.rs', lines 1474:17-1474:78 -/
 def inductive.generate_inner.closure_10 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#9}]
-    Source: 'src/inductive.rs', lines 1475:17-1475:78 -/
+    Source: 'src/inductive.rs', lines 1472:17-1472:78 -/
 def inductive.generate_inner.closure_9 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#8}]
-    Source: 'src/inductive.rs', lines 1472:38-1472:99 -/
+    Source: 'src/inductive.rs', lines 1469:38-1469:99 -/
 def inductive.generate_inner.closure_8 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#7}]
-    Source: 'src/inductive.rs', lines 1437:17-1437:78 -/
+    Source: 'src/inductive.rs', lines 1434:17-1434:78 -/
 def inductive.generate_inner.closure_7 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#6}]
-    Source: 'src/inductive.rs', lines 1435:17-1435:78 -/
+    Source: 'src/inductive.rs', lines 1432:17-1432:78 -/
 def inductive.generate_inner.closure_6 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#4}]
-    Source: 'src/inductive.rs', lines 1396:17-1396:78 -/
+    Source: 'src/inductive.rs', lines 1393:17-1393:78 -/
 def inductive.generate_inner.closure_4 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#3}]
-    Source: 'src/inductive.rs', lines 1394:17-1394:78 -/
+    Source: 'src/inductive.rs', lines 1391:17-1391:78 -/
 def inductive.generate_inner.closure_3 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#2}]
-    Source: 'src/inductive.rs', lines 1392:17-1392:78 -/
+    Source: 'src/inductive.rs', lines 1389:17-1389:78 -/
 def inductive.generate_inner.closure_2 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure#1}]
-    Source: 'src/inductive.rs', lines 1389:23-1389:84 -/
+    Source: 'src/inductive.rs', lines 1386:23-1386:84 -/
 def inductive.generate_inner.closure_1 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × Slice Std.U32
 
 /-- [leap_kernel::inductive::generate_inner::{closure}]
-    Source: 'src/inductive.rs', lines 1366:32-1366:44 -/
+    Source: 'src/inductive.rs', lines 1363:32-1363:44 -/
 @[reducible]
 def inductive.generate_inner.closure := Unit
 
 /-- [leap_kernel::inductive::check_ctor_param_domains::{closure}]
-    Source: 'src/inductive.rs', lines 1524:29-1538:9 -/
+    Source: 'src/inductive.rs', lines 1521:29-1535:9 -/
 def inductive.check_ctor_param_domains.closure :=
   Std.Usize × Slice Std.U32 × inductive.Ctor
 
@@ -3520,89 +3536,89 @@ structure inductive.dependencies.DependencyWalk where
   names : alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::inductive::declare_inductives::{closure}]
-    Source: 'src/inductive.rs', lines 4078:32-4078:44 -/
+    Source: 'src/inductive.rs', lines 4082:32-4082:44 -/
 @[reducible]
 def inductive.declare_inductives.closure := Unit
 
 /-- [leap_kernel::inductive::generate_nested::{closure#9}]
-    Source: 'src/inductive.rs', lines 4023:17-4023:76 -/
+    Source: 'src/inductive.rs', lines 4027:17-4027:76 -/
 def inductive.generate_nested.closure_9 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::package_error::{closure}]
-    Source: 'src/inductive.rs', lines 1224:40-1224:50 -/
+    Source: 'src/inductive.rs', lines 1221:40-1221:50 -/
 @[reducible]
 def inductive.package_error.closure := Unit
 
 /-- [leap_kernel::inductive::generate_nested::{closure#8}]
-    Source: 'src/inductive.rs', lines 4021:17-4021:76 -/
+    Source: 'src/inductive.rs', lines 4025:17-4025:76 -/
 def inductive.generate_nested.closure_8 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::generate_nested::{closure#7}]
-    Source: 'src/inductive.rs', lines 4019:17-4019:76 -/
+    Source: 'src/inductive.rs', lines 4023:17-4023:76 -/
 def inductive.generate_nested.closure_7 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::generate_nested::{closure#6}]
-    Source: 'src/inductive.rs', lines 4017:17-4017:76 -/
+    Source: 'src/inductive.rs', lines 4021:17-4021:76 -/
 def inductive.generate_nested.closure_6 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::generate_nested::{closure#5}]
-    Source: 'src/inductive.rs', lines 4014:17-4014:76 -/
+    Source: 'src/inductive.rs', lines 4018:17-4018:76 -/
 def inductive.generate_nested.closure_5 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::generate_nested::{closure#4}]
-    Source: 'src/inductive.rs', lines 4012:17-4012:76 -/
+    Source: 'src/inductive.rs', lines 4016:17-4016:76 -/
 def inductive.generate_nested.closure_4 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::generate_nested::{closure#3}]
-    Source: 'src/inductive.rs', lines 4010:17-4010:76 -/
+    Source: 'src/inductive.rs', lines 4014:17-4014:76 -/
 def inductive.generate_nested.closure_3 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::generate_nested::{closure#2}]
-    Source: 'src/inductive.rs', lines 4008:17-4008:76 -/
+    Source: 'src/inductive.rs', lines 4012:17-4012:76 -/
 def inductive.generate_nested.closure_2 :=
   parse.Input × Slice inductive.Ind × Slice inductive.Ctor × alloc.vec.Vec
   env.Decl
 
 /-- [leap_kernel::inductive::generate_nested::{closure}]
-    Source: 'src/inductive.rs', lines 3989:27-3989:50 -/
+    Source: 'src/inductive.rs', lines 3993:27-3993:50 -/
 @[reducible]
 def inductive.generate_nested.closure := Std.Usize
 
 /-- [leap_kernel::inductive::may_have_nested::{closure#2}::{closure}]
-    Source: 'src/inductive.rs', lines 3947:67-3947:86 -/
+    Source: 'src/inductive.rs', lines 3951:67-3951:86 -/
 @[reducible]
 def inductive.may_have_nested.closure_2.closure :=
   std.collections.hash.map.HashMap Std.U32 Bool rustc_hash.FxBuildHasher
   alloc.alloc.Global
 
 /-- [leap_kernel::inductive::may_have_nested::{closure#2}]
-    Source: 'src/inductive.rs', lines 3947:32-3947:87 -/
+    Source: 'src/inductive.rs', lines 3951:32-3951:87 -/
 @[reducible]
 def inductive.may_have_nested.closure_2 :=
   std.collections.hash.map.HashMap Std.U32 Bool rustc_hash.FxBuildHasher
   alloc.alloc.Global
 
 /-- [leap_kernel::inductive::may_have_nested::{closure#1}]
-    Source: 'src/inductive.rs', lines 3887:43-3887:55 -/
+    Source: 'src/inductive.rs', lines 3891:43-3891:55 -/
 @[reducible]
 def inductive.may_have_nested.closure_1 := Unit
 
 /-- [leap_kernel::inductive::may_have_nested::{closure}]
-    Source: 'src/inductive.rs', lines 3868:27-3868:44 -/
+    Source: 'src/inductive.rs', lines 3872:27-3872:44 -/
 @[reducible]
 def inductive.may_have_nested.closure := Unit
 
@@ -3613,29 +3629,29 @@ structure inductive.Rec where
   all : alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::inductive::BlockRecords]
-    Source: 'src/inductive.rs', lines 710:0-713:1 -/
+    Source: 'src/inductive.rs', lines 707:0-710:1 -/
 @[discriminant isize]
 inductive inductive.BlockRecords where
 | Generated : inductive.BlockRecords
 | Export : alloc.vec.Vec inductive.Rec → inductive.BlockRecords
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure#1}]
-    Source: 'src/inductive.rs', lines 2981:41-2981:60 -/
+    Source: 'src/inductive.rs', lines 2978:41-2978:60 -/
 @[reducible]
 def inductive.Nested.recursor_names.closure_1 := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::recursor_names::{closure}]
-    Source: 'src/inductive.rs', lines 2980:35-2980:54 -/
+    Source: 'src/inductive.rs', lines 2977:35-2977:54 -/
 @[reducible]
 def inductive.Nested.recursor_names.closure := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::group_order::{closure}]
-    Source: 'src/inductive.rs', lines 2944:48-2944:55 -/
+    Source: 'src/inductive.rs', lines 2941:48-2941:55 -/
 @[reducible]
 def inductive.Nested.group_order.closure := Unit
 
 /-- [leap_kernel::inductive::LevelCopy]
-    Source: 'src/inductive.rs', lines 88:0-93:1 -/
+    Source: 'src/inductive.rs', lines 85:0-90:1 -/
 structure inductive.LevelCopy where
   ps : Slice Std.U32
   ls : Slice Std.U32
@@ -3645,161 +3661,161 @@ structure inductive.LevelCopy where
     rustc_hash.FxBuildHasher alloc.alloc.Global
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::LevelCopy<'a>}::level::{closure}]
-    Source: 'src/inductive.rs', lines 107:60-107:71 -/
+    Source: 'src/inductive.rs', lines 104:60-104:71 -/
 @[reducible]
 def inductive.LevelCopy.level.closure := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::auxiliary_name::{closure}]
-    Source: 'src/inductive.rs', lines 3340:78-3340:97 -/
+    Source: 'src/inductive.rs', lines 3341:78-3341:97 -/
 @[reducible]
 def inductive.Nested.auxiliary_name.closure := Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#3}]
-    Source: 'src/inductive.rs', lines 3206:37-3206:87 -/
+    Source: 'src/inductive.rs', lines 3203:37-3203:87 -/
 @[reducible]
 def inductive.Nested.replace_uncached.closure_3 := Unit
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#2}]
-    Source: 'src/inductive.rs', lines 3187:22-3187:66 -/
+    Source: 'src/inductive.rs', lines 3184:22-3184:66 -/
 def inductive.Nested.replace_uncached.closure_2 := term.Terms × Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure#1}]
-    Source: 'src/inductive.rs', lines 3175:37-3175:71 -/
+    Source: 'src/inductive.rs', lines 3172:37-3172:71 -/
 @[reducible]
 def inductive.Nested.replace_uncached.closure_1 := term.Terms
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::replace_uncached::{closure}]
-    Source: 'src/inductive.rs', lines 3169:12-3169:87 -/
+    Source: 'src/inductive.rs', lines 3166:12-3166:87 -/
 def inductive.Nested.replace_uncached.closure :=
   term.Terms × env.Environment × alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::inductive::{leap_kernel::inductive::Nested}::new_inner::{closure}]
-    Source: 'src/inductive.rs', lines 2583:39-2583:51 -/
+    Source: 'src/inductive.rs', lines 2580:39-2580:51 -/
 @[reducible]
 def inductive.Nested.new_inner.closure := Unit
 
 /-- [leap_kernel::inductive::verify_rec::{closure#1}]
-    Source: 'src/inductive.rs', lines 2359:21-2359:74 -/
+    Source: 'src/inductive.rs', lines 2356:21-2356:74 -/
 def inductive.verify_rec.closure_1 := term.Terms × inductive.Rec
 
 /-- [leap_kernel::inductive::verify_rec::{closure}]
-    Source: 'src/inductive.rs', lines 2341:14-2341:41 -/
+    Source: 'src/inductive.rs', lines 2338:14-2338:41 -/
 @[reducible]
 def inductive.verify_rec.closure := inductive.Rec
 
 /-- [leap_kernel::inductive::declare_supplied::{closure}]
-    Source: 'src/inductive.rs', lines 2320:46-2320:66 -/
+    Source: 'src/inductive.rs', lines 2317:46-2317:66 -/
 @[reducible]
 def inductive.declare_supplied.closure := Std.U32
 
 /-- [leap_kernel::inductive::reject_omitted_reductions::{closure}]
-    Source: 'src/inductive.rs', lines 2308:46-2308:55 -/
+    Source: 'src/inductive.rs', lines 2305:46-2305:55 -/
 @[reducible]
 def inductive.reject_omitted_reductions.closure := Unit
 
 /-- [leap_kernel::inductive::verify_recs::{closure#1}::{closure}]
-    Source: 'src/inductive.rs', lines 2286:37-2286:54 -/
+    Source: 'src/inductive.rs', lines 2283:37-2283:54 -/
 @[reducible]
 def inductive.verify_recs.closure_1.closure := Std.U32
 
 /-- [leap_kernel::inductive::verify_recs::{closure#1}]
-    Source: 'src/inductive.rs', lines 2286:16-2286:55 -/
+    Source: 'src/inductive.rs', lines 2283:16-2283:55 -/
 @[reducible]
 def inductive.verify_recs.closure_1 := Slice inductive.Rec
 
 /-- [leap_kernel::inductive::verify_recs::{closure}]
-    Source: 'src/inductive.rs', lines 2285:13-2285:23 -/
+    Source: 'src/inductive.rs', lines 2282:13-2282:23 -/
 @[reducible]
 def inductive.verify_recs.closure := Unit
 
 /-- [leap_kernel::inductive::validate_all::{closure}]
-    Source: 'src/inductive.rs', lines 1072:24-1072:91 -/
+    Source: 'src/inductive.rs', lines 1069:24-1069:91 -/
 def inductive.validate_all.closure := env.Environment × Std.U32
 
 /-- [leap_kernel::inductive::check_recursor_names::{closure}]
-    Source: 'src/inductive.rs', lines 1061:32-1061:50 -/
+    Source: 'src/inductive.rs', lines 1058:32-1058:50 -/
 @[reducible]
 def inductive.check_recursor_names.closure := Std.U32
 
 /-- [leap_kernel::inductive::reject_block_nested_names::{closure#1}]
-    Source: 'src/inductive.rs', lines 1034:32-1034:40 -/
+    Source: 'src/inductive.rs', lines 1031:32-1031:40 -/
 @[reducible]
 def inductive.reject_block_nested_names.closure_1 := Unit
 
 /-- [leap_kernel::inductive::reject_block_nested_names::{closure}]
-    Source: 'src/inductive.rs', lines 1033:13-1033:21 -/
+    Source: 'src/inductive.rs', lines 1030:13-1030:21 -/
 @[reducible]
 def inductive.reject_block_nested_names.closure := Unit
 
 /-- [leap_kernel::inductive::uniform::{closure}]
-    Source: 'src/inductive.rs', lines 366:42-366:59 -/
+    Source: 'src/inductive.rs', lines 363:42-363:59 -/
 @[reducible]
 def inductive.uniform.closure := Slice Std.U32
 
 /-- [leap_kernel::inductive::reserve_names::{closure#4}]
-    Source: 'src/inductive.rs', lines 988:39-988:56 -/
+    Source: 'src/inductive.rs', lines 985:39-985:56 -/
 @[reducible]
 def inductive.reserve_names.closure_4 := Std.U32
 
 /-- [leap_kernel::inductive::reserve_names::{closure#3}]
-    Source: 'src/inductive.rs', lines 987:55-987:72 -/
+    Source: 'src/inductive.rs', lines 984:55-984:72 -/
 @[reducible]
 def inductive.reserve_names.closure_3 := Std.U32
 
 /-- [leap_kernel::inductive::reserve_names::{closure#2}]
-    Source: 'src/inductive.rs', lines 984:31-984:43 -/
+    Source: 'src/inductive.rs', lines 981:31-981:43 -/
 @[reducible]
 def inductive.reserve_names.closure_2 := Unit
 
 /-- [leap_kernel::inductive::reserve_names::{closure#1}]
-    Source: 'src/inductive.rs', lines 983:32-983:44 -/
+    Source: 'src/inductive.rs', lines 980:32-980:44 -/
 @[reducible]
 def inductive.reserve_names.closure_1 := Unit
 
 /-- [leap_kernel::inductive::reserve_names::{closure}]
-    Source: 'src/inductive.rs', lines 982:13-982:25 -/
+    Source: 'src/inductive.rs', lines 979:13-979:25 -/
 @[reducible]
 def inductive.reserve_names.closure := Unit
 
 /-- [leap_kernel::inductive::check_block_literals::{closure#1}]
-    Source: 'src/inductive.rs', lines 862:62-862:70 -/
+    Source: 'src/inductive.rs', lines 859:62-859:70 -/
 @[reducible]
 def inductive.check_block_literals.closure_1 := Unit
 
 /-- [leap_kernel::inductive::check_block_literals::{closure}]
-    Source: 'src/inductive.rs', lines 862:29-862:37 -/
+    Source: 'src/inductive.rs', lines 859:29-859:37 -/
 @[reducible]
 def inductive.check_block_literals.closure := Unit
 
 /-- [leap_kernel::inductive::check_block_closed::{closure#1}]
-    Source: 'src/inductive.rs', lines 845:62-845:70 -/
+    Source: 'src/inductive.rs', lines 842:62-842:70 -/
 @[reducible]
 def inductive.check_block_closed.closure_1 := Unit
 
 /-- [leap_kernel::inductive::check_block_closed::{closure}]
-    Source: 'src/inductive.rs', lines 845:29-845:37 -/
+    Source: 'src/inductive.rs', lines 842:29-842:37 -/
 @[reducible]
 def inductive.check_block_closed.closure := Unit
 
 /-- [leap_kernel::inductive::check_block_with_store::{closure#2}]
-    Source: 'src/inductive.rs', lines 841:17-841:79 -/
+    Source: 'src/inductive.rs', lines 838:17-838:79 -/
 def inductive.check_block_with_store.closure_2 :=
   parse.Input × alloc.vec.Vec inductive.Ind × alloc.vec.Vec inductive.Ctor ×
   alloc.vec.Vec env.Decl
 
 /-- [leap_kernel::inductive::check_block_with_store::{closure#1}]
-    Source: 'src/inductive.rs', lines 831:25-831:87 -/
+    Source: 'src/inductive.rs', lines 828:25-828:87 -/
 def inductive.check_block_with_store.closure_1 :=
   parse.Input × alloc.vec.Vec inductive.Ind × alloc.vec.Vec inductive.Ctor ×
   alloc.vec.Vec env.Decl
 
 /-- [leap_kernel::inductive::check_block_with_store::{closure}]
-    Source: 'src/inductive.rs', lines 827:31-827:59 -/
+    Source: 'src/inductive.rs', lines 824:31-824:59 -/
 @[reducible]
 def inductive.check_block_with_store.closure := Bool
 
 /-- [leap_kernel::inductive::BlockHeader]
-    Source: 'src/inductive.rs', lines 703:0-708:1 -/
+    Source: 'src/inductive.rs', lines 700:0-705:1 -/
 structure inductive.BlockHeader where
   names : alloc.vec.Vec Std.U32
   np : Std.Usize
@@ -3807,56 +3823,56 @@ structure inductive.BlockHeader where
   levels : alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::inductive::add_typed::{closure#2}]
-    Source: 'src/inductive.rs', lines 768:53-768:80 -/
+    Source: 'src/inductive.rs', lines 765:53-765:80 -/
 @[reducible]
 def inductive.add_typed.closure_2 := Unit
 
 /-- [leap_kernel::inductive::add_typed::{closure#1}]
-    Source: 'src/inductive.rs', lines 751:51-751:71 -/
+    Source: 'src/inductive.rs', lines 748:51-748:71 -/
 @[reducible]
 def inductive.add_typed.closure_1 := Unit
 
 /-- [leap_kernel::inductive::add_typed::{closure}]
-    Source: 'src/inductive.rs', lines 745:13-745:33 -/
+    Source: 'src/inductive.rs', lines 742:13-742:33 -/
 @[reducible]
 def inductive.add_typed.closure := Unit
 
 /-- [leap_kernel::inductive::ctor_position::{closure}]
-    Source: 'src/inductive.rs', lines 961:26-961:44 -/
+    Source: 'src/inductive.rs', lines 958:26-958:44 -/
 @[reducible]
 def inductive.ctor_position.closure := inductive.Ctor
 
 /-- [leap_kernel::inductive::ordered_ctors::{closure}]
-    Source: 'src/inductive.rs', lines 735:22-735:50 -/
+    Source: 'src/inductive.rs', lines 732:22-732:50 -/
 @[reducible]
 def inductive.ordered_ctors.closure := alloc.vec.Vec Std.U32
 
 /-- [leap_kernel::inductive::block_header::{closure}]
-    Source: 'src/inductive.rs', lines 718:32-718:44 -/
+    Source: 'src/inductive.rs', lines 715:32-715:44 -/
 @[reducible]
 def inductive.block_header.closure := Unit
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::try_meta_at::{closure}]
-    Source: 'src/scope_backend.rs', lines 1397:49-1397:80 -/
+    Source: 'src/scope_backend.rs', lines 1430:49-1430:80 -/
 def scope_backend.Storage.try_meta_at.closure :=
   scope_backend.Storage × Std.U32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#3}]
-    Source: 'src/parse.rs', lines 1939:89-1939:148 -/
+    Source: 'src/parse.rs', lines 1942:89-1942:148 -/
 def parse.Input.mutual_definitions.closure_3 :=
   parse.Input × env.Decl × Std.U32
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#2}]
-    Source: 'src/parse.rs', lines 1938:84-1938:141 -/
+    Source: 'src/parse.rs', lines 1941:84-1941:141 -/
 def parse.Input.mutual_definitions.closure_2 := parse.Input × env.Decl
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure#1}]
-    Source: 'src/parse.rs', lines 1928:29-1928:62 -/
+    Source: 'src/parse.rs', lines 1931:29-1931:62 -/
 @[reducible]
 def parse.Input.mutual_definitions.closure_1 := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::mutual_definitions::{closure}]
-    Source: 'src/parse.rs', lines 1923:48-1923:63 -/
+    Source: 'src/parse.rs', lines 1926:48-1926:63 -/
 @[reducible]
 def parse.Input.mutual_definitions.closure := Unit
 
@@ -3874,18 +3890,18 @@ structure declaration.identical.Equal where
     rustc_hash.FxBuildHasher alloc.alloc.Global
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure#1}]
-    Source: 'src/declaration/identical.rs', lines 472:20-472:72 -/
+    Source: 'src/declaration/identical.rs', lines 474:20-474:72 -/
 @[reducible]
 def declaration.identical.Input.identical_mutual_definitions.closure_1 :=
   parse.Input
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_mutual_definitions::{closure}]
-    Source: 'src/declaration/identical.rs', lines 466:47-466:67 -/
+    Source: 'src/declaration/identical.rs', lines 468:47-468:67 -/
 @[reducible]
 def declaration.identical.Input.identical_mutual_definitions.closure := Unit
 
 /-- [leap_kernel::declaration::identical::{leap_kernel::parse::Input}::identical_redeclaration::{closure}]
-    Source: 'src/declaration/identical.rs', lines 429:85-429:106 -/
+    Source: 'src/declaration/identical.rs', lines 431:85-431:106 -/
 @[reducible]
 def declaration.identical.Input.identical_redeclaration.closure := Std.U128
 
@@ -4080,17 +4096,17 @@ structure parse.artifact.wire.Reader where
   remaining : Slice Std.U8
 
 /-- [leap_kernel::parse::artifact::arena::imported_rows::{closure}]
-    Source: 'src/artifact/arena.rs', lines 427:20-427:73 -/
+    Source: 'src/artifact/arena.rs', lines 434:20-434:73 -/
 @[reducible]
 def parse.artifact.arena.imported_rows.closure := Unit
 
 /-- [leap_kernel::parse::artifact::arena::resolve::{closure}]
-    Source: 'src/artifact/arena.rs', lines 420:24-420:69 -/
+    Source: 'src/artifact/arena.rs', lines 427:24-427:69 -/
 @[reducible]
 def parse.artifact.arena.resolve.closure := Unit
 
 /-- [leap_kernel::parse::artifact::arena::read_level::{closure}]
-    Source: 'src/artifact/arena.rs', lines 442:24-442:78 -/
+    Source: 'src/artifact/arena.rs', lines 449:24-449:78 -/
 @[reducible]
 def parse.artifact.arena.read_level.closure := Unit
 
@@ -4100,7 +4116,7 @@ def parse.artifact.arena.read_level.closure := Unit
 def parse.artifact.wire.Reader.text.closure := Unit
 
 /-- [leap_kernel::parse::artifact::arena::Needs]
-    Source: 'src/artifact/arena.rs', lines 508:0-514:1 -/
+    Source: 'src/artifact/arena.rs', lines 515:0-521:1 -/
 structure parse.artifact.arena.Needs where
   block : Std.U32
   nat : Bool
@@ -4323,7 +4339,7 @@ structure env.SnapshotLease where
   name_map : Std.U64
 
 /-- [leap_kernel::parse::Batch]
-    Source: 'src/parse.rs', lines 3047:0-3057:1 -/
+    Source: 'src/parse.rs', lines 3050:0-3060:1 -/
 structure parse.Batch where
   snapshot : env.SnapshotLease
   jobs : alloc.sync.Arc (alloc.vec.Vec parse.Job)
@@ -4339,13 +4355,13 @@ structure verified_interner.InternerLease where
   held : Unit
 
 /-- [leap_kernel::scope_backend::HintsLease]
-    Source: 'src/scope_backend.rs', lines 722:0-725:1 -/
+    Source: 'src/scope_backend.rs', lines 757:0-760:1 -/
 structure scope_backend.HintsLease where
   heads : verified_interner.InternerLease
   previous : verified_interner.InternerLease
 
 /-- [leap_kernel::scope_backend::StorageLease]
-    Source: 'src/scope_backend.rs', lines 729:0-739:1 -/
+    Source: 'src/scope_backend.rs', lines 764:0-774:1 -/
 structure scope_backend.StorageLease where
   packed : verified_arena.ArenaLease
   extra : verified_arena.ArenaLease
@@ -4371,7 +4387,7 @@ def parse.checkers.Handle (T : Type _) :=
   std.sync.poison.mutex.Mutex (std.sync.mpsc.Receiver T)
 
 /-- [leap_kernel::parse::Dispatched]
-    Source: 'src/parse.rs', lines 3042:0-3045:1 -/
+    Source: 'src/parse.rs', lines 3045:0-3048:1 -/
 structure parse.Dispatched where
   handle : parse.checkers.Handle ((core.result.Result Unit (Std.Usize ×
     (error_ast.Error error.Diagnostic))) × nbe.Store × Bool × Bool ×
@@ -4379,12 +4395,12 @@ structure parse.Dispatched where
   lease : term.TermsLease
 
 /-- [leap_kernel::parse::ns_lex_order::{closure#1}]
-    Source: 'src/parse.rs', lines 3229:26-3229:39 -/
+    Source: 'src/parse.rs', lines 3232:26-3232:39 -/
 @[reducible]
 def parse.ns_lex_order.closure_1 := Unit
 
 /-- [leap_kernel::parse::ns_lex_order::{closure}]
-    Source: 'src/parse.rs', lines 3226:13-3226:99 -/
+    Source: 'src/parse.rs', lines 3229:13-3229:99 -/
 @[reducible]
 def parse.ns_lex_order.closure := verified_arena.Arena (alloc.sync.Arc Str)
 
@@ -4411,7 +4427,7 @@ def parse.checkers.Checkers.start.closure :=
   std.sync.mpsc.Receiver parse.checkers.Task × parse.checkers.Thread
 
 /-- [leap_kernel::parse::WorkerState]
-    Source: 'src/parse.rs', lines 3624:0-3632:1 -/
+    Source: 'src/parse.rs', lines 3627:0-3635:1 -/
 structure parse.WorkerState (R : Type _) where
   terms : term.Terms
   store : nbe.Store
@@ -4422,7 +4438,7 @@ structure parse.WorkerState (R : Type _) where
   base : term.TermsCheckpoint
 
 /-- [leap_kernel::parse::CheckingBudget]
-    Source: 'src/parse.rs', lines 3419:0-3425:1 -/
+    Source: 'src/parse.rs', lines 3422:0-3428:1 -/
 structure parse.CheckingBudget where
   base : Std.Usize
   max : Std.Usize
@@ -4431,7 +4447,7 @@ structure parse.CheckingBudget where
   large_release : Bool
 
 /-- [leap_kernel::parse::Progress]
-    Source: 'src/parse.rs', lines 3618:0-3621:1 -/
+    Source: 'src/parse.rs', lines 3621:0-3624:1 -/
 structure parse.Progress where
   «at» : Std.Usize
   budget : parse.CheckingBudget
@@ -4446,7 +4462,7 @@ def check.check_typed.closure := nbe.Engine × env.Decl
 def storage.Map.capacity.closure (_ : Type _) (_ : Type _) := Unit
 
 /-- [leap_kernel::parse::StoreAction]
-    Source: 'src/parse.rs', lines 3413:0-3417:1 -/
+    Source: 'src/parse.rs', lines 3416:0-3420:1 -/
 @[discriminant isize]
 inductive parse.StoreAction where
 | Keep : parse.StoreAction
@@ -4454,24 +4470,24 @@ inductive parse.StoreAction where
 | Release : parse.StoreAction
 
 /-- Trait declaration: [leap_kernel::parse::Ranges]
-    Source: 'src/parse.rs', lines 3494:0-3496:1 -/
+    Source: 'src/parse.rs', lines 3497:0-3499:1 -/
 structure parse.Ranges (Self : Type _) where
   next_range : Self → Result ((Option (Std.Usize × Std.Usize)) × Self)
 
 /-- [leap_kernel::parse::Shared]
-    Source: 'src/parse.rs', lines 3516:0-3519:1 -/
+    Source: 'src/parse.rs', lines 3519:0-3522:1 -/
 structure parse.Shared where
   queues : Slice (std.sync.poison.mutex.Mutex (Std.Usize × Std.Usize))
   worker_id : Std.Usize
 
 /-- [leap_kernel::parse::Cursor]
-    Source: 'src/parse.rs', lines 3499:0-3502:1 -/
+    Source: 'src/parse.rs', lines 3502:0-3505:1 -/
 structure parse.Cursor where
   next : Std.Usize
   «end» : Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#3}]
-    Source: 'src/parse.rs', lines 2916:35-2919:13 -/
+    Source: 'src/parse.rs', lines 2919:35-2922:13 -/
 def parse.Input.dispatch_batch.closure_3 :=
   alloc.sync.Arc env.Environment × alloc.sync.Arc (alloc.vec.Vec parse.Job) ×
   alloc.sync.Arc (alloc.vec.Vec Std.Usize) × alloc.sync.Arc (alloc.vec.Vec
@@ -4479,33 +4495,33 @@ def parse.Input.dispatch_batch.closure_3 :=
   Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#2}]
-    Source: 'src/parse.rs', lines 2909:25-2913:21 -/
+    Source: 'src/parse.rs', lines 2912:25-2916:21 -/
 def parse.Input.dispatch_batch.closure_2 := Std.Usize × Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure#1}]
-    Source: 'src/parse.rs', lines 2898:29-2901:13 -/
+    Source: 'src/parse.rs', lines 2901:29-2904:13 -/
 def parse.Input.dispatch_batch.closure_1 :=
   alloc.sync.Arc env.Environment × alloc.sync.Arc (alloc.vec.Vec parse.Job) ×
   alloc.sync.Arc (alloc.vec.Vec Std.Usize) × Std.Usize × Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::dispatch_batch::{closure}]
-    Source: 'src/parse.rs', lines 2876:34-2876:65 -/
+    Source: 'src/parse.rs', lines 2879:34-2879:65 -/
 @[reducible]
 def parse.Input.dispatch_batch.closure :=
   alloc.sync.Arc (alloc.vec.Vec parse.Job)
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_queued_with_order::{closure}]
-    Source: 'src/parse.rs', lines 2855:21-2858:9 -/
+    Source: 'src/parse.rs', lines 2858:21-2861:9 -/
 def parse.Input.check_queued_with_order.closure :=
   (Std.Usize × Std.Usize) × Bool
 
 /-- [leap_kernel::parse::keep_earliest::{closure}]
-    Source: 'src/parse.rs', lines 3488:32-3488:61 -/
+    Source: 'src/parse.rs', lines 3491:32-3491:61 -/
 @[reducible]
 def parse.keep_earliest.closure := Std.Usize
 
 /-- [leap_kernel::parse::RecheckState]
-    Source: 'src/parse.rs', lines 3803:0-3810:1 -/
+    Source: 'src/parse.rs', lines 3806:0-3813:1 -/
 structure parse.RecheckState where
   terms : term.Terms
   store : nbe.Store
@@ -4515,17 +4531,17 @@ structure parse.RecheckState where
   base : term.TermsCheckpoint
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::recheck::{closure}]
-    Source: 'src/parse.rs', lines 2726:26-2726:40 -/
+    Source: 'src/parse.rs', lines 2729:26-2729:40 -/
 @[reducible]
 def parse.Input.recheck.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::settle_batch::{closure}]
-    Source: 'src/parse.rs', lines 2689:80-2689:86 -/
+    Source: 'src/parse.rs', lines 2692:80-2692:86 -/
 @[reducible]
 def parse.Input.settle_batch.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::flush_with_order::{closure}]
-    Source: 'src/parse.rs', lines 2838:104-2838:131 -/
+    Source: 'src/parse.rs', lines 2841:104-2841:131 -/
 @[reducible]
 def parse.Input.flush_with_order.closure := parse.Input
 
@@ -4745,12 +4761,12 @@ structure json.Elements where
   «end» : Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::base_decl::{closure}]
-    Source: 'src/parse.rs', lines 876:43-876:65 -/
+    Source: 'src/parse.rs', lines 878:43-878:65 -/
 @[reducible]
 def parse.Input.base_decl.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name::{closure}]
-    Source: 'src/parse.rs', lines 842:24-842:54 -/
+    Source: 'src/parse.rs', lines 844:24-844:54 -/
 @[reducible]
 def parse.Input.name.closure := Unit
 
@@ -4765,7 +4781,7 @@ def json.Value.as_natural.closure := Str
 def json.Value.natural_digits.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr::{closure}]
-    Source: 'src/parse.rs', lines 859:24-859:60 -/
+    Source: 'src/parse.rs', lines 861:24-861:60 -/
 @[reducible]
 def parse.Input.expr.closure := Unit
 
@@ -4823,12 +4839,14 @@ inductive ingest.ExprRecord where
   Bool →
   ingest.Index →
   ingest.Index →
+  Std.U8 →
   ingest.ExprRecord
 | Let :
   ingest.Index →
   ingest.Index →
   ingest.Index →
   ingest.Index →
+  Bool →
   ingest.ExprRecord
 | Proj : ingest.Index → Std.U32 → ingest.Index → ingest.ExprRecord
 | Nat : num_bigint.biguint.BigUint → ingest.ExprRecord
@@ -4851,27 +4869,27 @@ inductive ingest.Record where
 def json.number.closure := Slice Std.U8
 
 /-- [leap_kernel::ingest::expression::{closure#4}]
-    Source: 'src/ingest.rs', lines 222:42-222:67 -/
+    Source: 'src/ingest.rs', lines 225:42-225:67 -/
 @[reducible]
 def ingest.expression.closure_4 := Unit
 
 /-- [leap_kernel::ingest::expression::{closure#3}]
-    Source: 'src/ingest.rs', lines 219:42-219:64 -/
+    Source: 'src/ingest.rs', lines 222:42-222:64 -/
 @[reducible]
 def ingest.expression.closure_3 := Unit
 
 /-- [leap_kernel::ingest::expression::{closure#2}]
-    Source: 'src/ingest.rs', lines 215:21-215:59 -/
+    Source: 'src/ingest.rs', lines 218:21-218:59 -/
 @[reducible]
 def ingest.expression.closure_2 := Unit
 
 /-- [leap_kernel::ingest::expression::{closure#1}]
-    Source: 'src/ingest.rs', lines 186:60-186:90 -/
+    Source: 'src/ingest.rs', lines 188:60-188:90 -/
 @[reducible]
 def ingest.expression.closure_1 := Unit
 
 /-- [leap_kernel::ingest::expression::{closure}]
-    Source: 'src/ingest.rs', lines 169:17-184:5 -/
+    Source: 'src/ingest.rs', lines 169:17-186:5 -/
 @[reducible]
 def ingest.expression.closure := Unit
 
@@ -4881,15 +4899,49 @@ def ingest.expression.closure := Unit
 def ingest.decode.closure := json.Value
 
 /-- [leap_kernel::ingest::Exact]
-    Source: 'src/ingest.rs', lines 238:0-240:1 -/
+    Source: 'src/ingest.rs', lines 241:0-243:1 -/
 structure ingest.Exact where
   rest : Slice Std.U8
 
+/-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::binder_info::{closure#3}]
+    Source: 'src/ingest.rs', lines 314:62-314:67 -/
+@[reducible]
+def ingest.Exact.binder_info.closure_3 := Unit
+
+/-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::binder_info::{closure#2}]
+    Source: 'src/ingest.rs', lines 313:58-313:63 -/
+@[reducible]
+def ingest.Exact.binder_info.closure_2 := Unit
+
+/-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::binder_info::{closure#1}]
+    Source: 'src/ingest.rs', lines 311:60-311:65 -/
+@[reducible]
+def ingest.Exact.binder_info.closure_1 := Unit
+
+/-- [leap_kernel::ingest::{leap_kernel::ingest::Exact<'a>}::binder_info::{closure}]
+    Source: 'src/ingest.rs', lines 310:53-310:58 -/
+@[reducible]
+def ingest.Exact.binder_info.closure := Unit
+
 /-- Trait declaration: [leap_kernel::ingest::Source]
-    Source: 'src/ingest.rs', lines 419:0-421:1 -/
+    Source: 'src/ingest.rs', lines 422:0-424:1 -/
 structure ingest.Source (Self : Type _) where
   next : Self → alloc.vec.Vec Std.U8 → Result ((core.result.Result (Option
     (alloc.vec.Vec Std.U8)) String) × Self)
+
+/-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer_written::{closure#1}]
+    Source: 'src/nbe.rs', lines 8238:29-8272:17 -/
+def nbe.Engine.infer_written.closure_1 :=
+  nbe.EnvId × Std.U32 × Std.U32 × Std.U32 × Bool × Std.U32 × Std.U32
+
+/-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer_written::{closure}::{closure}]
+    Source: 'src/nbe.rs', lines 8226:47-8229:21 -/
+def nbe.Engine.infer_written.closure.closure' := nbe.EnvId × Std.U32
+
+/-- [leap_kernel::nbe::{leap_kernel::nbe::Engine<'a>}::infer_written::{closure}]
+    Source: 'src/nbe.rs', lines 8222:29-8234:17 -/
+def nbe.Engine.infer_written.closure :=
+  nbe.EnvId × Std.U32 × Std.U32 × Std.U32 × Std.U8 × Std.U32
 
 /-- [leap_kernel::parse::query::Query]
     Source: 'src/parse/query.rs', lines 13:0-17:1 -/
@@ -4955,62 +5007,62 @@ structure parse.DecimalCounter where
   last_digit : Std.U8
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#2}]
-    Source: 'src/parse.rs', lines 1716:86-1716:112 -/
+    Source: 'src/parse.rs', lines 1719:86-1719:112 -/
 @[reducible]
 def parse.Input.check_kept_handles.closure_2 := Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure#1}]
-    Source: 'src/parse.rs', lines 1716:33-1716:58 -/
+    Source: 'src/parse.rs', lines 1719:33-1719:58 -/
 @[reducible]
 def parse.Input.check_kept_handles.closure_1 := Std.Usize
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::check_kept_handles::{closure}]
-    Source: 'src/parse.rs', lines 1708:78-1708:87 -/
+    Source: 'src/parse.rs', lines 1711:78-1711:87 -/
 @[reducible]
 def parse.Input.check_kept_handles.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::clique_member::{closure}]
-    Source: 'src/parse.rs', lines 1801:59-1805:9 -/
+    Source: 'src/parse.rs', lines 1804:59-1808:9 -/
 def parse.Input.clique_member.closure :=
   alloc.vec.Vec Std.U32 × declaration.Safety
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::constant::{closure}]
-    Source: 'src/parse.rs', lines 1763:37-1763:68 -/
+    Source: 'src/parse.rs', lines 1766:37-1766:68 -/
 @[reducible]
 def parse.Input.constant.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::expr_index::{closure}]
-    Source: 'src/parse.rs', lines 1502:24-1502:60 -/
+    Source: 'src/parse.rs', lines 1504:24-1504:60 -/
 @[reducible]
 def parse.Input.expr_index.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::level_index::{closure}]
-    Source: 'src/parse.rs', lines 1497:24-1497:58 -/
+    Source: 'src/parse.rs', lines 1499:24-1499:58 -/
 @[reducible]
 def parse.Input.level_index.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::name_index::{closure}]
-    Source: 'src/parse.rs', lines 1492:24-1492:54 -/
+    Source: 'src/parse.rs', lines 1494:24-1494:54 -/
 @[reducible]
 def parse.Input.name_index.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::general_line::{closure}]
-    Source: 'src/parse.rs', lines 1080:53-1080:83 -/
+    Source: 'src/parse.rs', lines 1082:53-1082:83 -/
 @[reducible]
 def parse.Input.general_line.closure := Unit
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure#2}]
-    Source: 'src/parse.rs', lines 1031:25-1031:66 -/
+    Source: 'src/parse.rs', lines 1033:25-1033:66 -/
 @[reducible]
 def parse.Input.consume_block.closure_2 := Std.U64
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure#1}]
-    Source: 'src/parse.rs', lines 1021:33-1021:74 -/
+    Source: 'src/parse.rs', lines 1023:33-1023:74 -/
 @[reducible]
 def parse.Input.consume_block.closure_1 := Std.U64
 
 /-- [leap_kernel::parse::{leap_kernel::parse::Input}::consume_block::{closure}]
-    Source: 'src/parse.rs', lines 1001:25-1001:48 -/
+    Source: 'src/parse.rs', lines 1003:25-1003:48 -/
 @[reducible]
 def parse.Input.consume_block.closure := Unit
 
@@ -5039,7 +5091,7 @@ def prefetch.read_blocks.closure (_ : Type _) := Unit
 def prefetch.Producer.run.closure (_ : Type _) := Unit
 
 /-- [leap_kernel::scope_backend::FrozenStorage]
-    Source: 'src/scope_backend.rs', lines 553:0-564:1 -/
+    Source: 'src/scope_backend.rs', lines 588:0-599:1 -/
 structure scope_backend.FrozenStorage where
   packed : storage.Base scope_backend.PackedNode
   extra : storage.Base (Array Std.U32 2#usize)
@@ -5058,19 +5110,14 @@ structure scope_backend.FrozenStorage where
 def storage.page_cache.Cache.new_empty.closure (_ : Type _) := Unit
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::from_image_parts::{closure}]
-    Source: 'src/scope_backend.rs', lines 1029:39-1029:56 -/
+    Source: 'src/scope_backend.rs', lines 1062:39-1062:56 -/
 @[reducible]
 def scope_backend.Storage.from_image_parts.closure := Std.U32
 
 /-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::image_prefix_all::{closure}]
-    Source: 'src/scope_backend.rs', lines 1072:29-1072:60 -/
+    Source: 'src/scope_backend.rs', lines 1105:29-1105:60 -/
 @[reducible]
 def scope_backend.Storage.image_prefix_all.closure := alloc.sync.Arc flat.Image
-
-/-- [leap_kernel::scope_backend::{leap_kernel::scope_backend::Storage}::unpack_uncached::{closure}]
-    Source: 'src/scope_backend.rs', lines 1272:28-1272:81 -/
-@[reducible]
-def scope_backend.Storage.unpack_uncached.closure := scope_backend.Storage
 
 /-- [leap_kernel::snapshot::encode::Pools]
     Source: 'src/snapshot/encode.rs', lines 4:0-9:1 -/
@@ -5089,32 +5136,32 @@ structure verified_interner.LocalEntries (K : Type _) (V : Type _) where
   remaining : std.collections.hash.map.Iter K V
 
 /-- [leap_kernel::snapshot::encode::write_hints_fresh::{closure#2}]
-    Source: 'src/snapshot/encode.rs', lines 805:33-805:99 -/
+    Source: 'src/snapshot/encode.rs', lines 816:33-816:99 -/
 @[reducible]
 def snapshot.encode.write_hints_fresh.closure_2 (_ : Type _) := Unit
 
 /-- [leap_kernel::snapshot::encode::write_hints_fresh::{closure#1}]
-    Source: 'src/snapshot/encode.rs', lines 800:64-804:5 -/
+    Source: 'src/snapshot/encode.rs', lines 811:64-815:5 -/
 def snapshot.encode.write_hints_fresh.closure_1 (_ : Type _) :=
   parse.Input × Std.U32 × Std.U32
 
 /-- [leap_kernel::snapshot::encode::write_hints_fresh::{closure}]
-    Source: 'src/snapshot/encode.rs', lines 791:80-791:111 -/
+    Source: 'src/snapshot/encode.rs', lines 802:80-802:111 -/
 @[reducible]
 def snapshot.encode.write_hints_fresh.closure (_ : Type _) := Unit
 
 /-- [leap_kernel::snapshot::encode::write_hints_extending::{closure}]
-    Source: 'src/snapshot/encode.rs', lines 683:37-683:52 -/
+    Source: 'src/snapshot/encode.rs', lines 694:37-694:52 -/
 @[reducible]
 def snapshot.encode.write_hints_extending.closure (_ : Type _) := Unit
 
 /-- [leap_kernel::snapshot::encode::order_hint_bucket::{closure#1}]
-    Source: 'src/snapshot/encode.rs', lines 653:39-653:93 -/
+    Source: 'src/snapshot/encode.rs', lines 664:39-664:93 -/
 @[reducible]
 def snapshot.encode.order_hint_bucket.closure_1 := Unit
 
 /-- [leap_kernel::snapshot::encode::order_hint_bucket::{closure}]
-    Source: 'src/snapshot/encode.rs', lines 636:33-636:48 -/
+    Source: 'src/snapshot/encode.rs', lines 647:33-647:48 -/
 @[reducible]
 def snapshot.encode.order_hint_bucket.closure := Unit
 

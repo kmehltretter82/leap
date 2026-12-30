@@ -5,7 +5,7 @@ public import SessionTheory.Nested.Registry
 /-!
 # Discovery with annotated keys
 
-The occurrence guard scans constants in the represented argument trees. Hits use
+The same occurrence test governs recognition and descent. Hits use
 the entire level instance and exactly the container's parameter prefix. The queue
 carries the annotated specializations at the same positions as the registry.
 -/
@@ -51,14 +51,20 @@ end Tree
 
 abbrev State (Hd Pl : Type) := List (Entry Hd Pl) × List (List (Tree Hd))
 
-variable (cat : Catalogue Hd Pl) (primary : List Hd) (privAt : Nat → Hd)
+abbrev OccurrenceTest (Hd : Type) := (Hd → Prop) → Tree Hd → Prop
+
+/-- Session and template discovery also count projection owners and literal support names. -/
+def sessionOccurs (p : SessionHead → Prop) (e : Tree SessionHead) : Prop :=
+  e.erase.Mentions p sessionLitSupport
+
+variable (test : OccurrenceTest Hd) (cat : Catalogue Hd Pl) (primary : List Hd) (privAt : Nat → Hd)
     (np : Nat) (lsB : List RawUniv)
 
 def Hit (reg : List (Entry Hd Pl)) (e : Tree Hd) (hd : Hd) (ls : List RawUniv)
     (args : List (Tree Hd)) (ci : Container Hd Pl) : Prop :=
   e.spine = (.const hd ls, args) ∧ cat hd = some ci ∧ ls.length = ci.nlevels ∧
   ci.nparams ≤ args.length ∧ ∃ d ∈ args.take ci.nparams,
-    d.Occurs (fun x => x ∈ primary ∨ ∃ a, a < reg.length ∧ privAt a = x)
+    test (fun x => x ∈ primary ∨ ∃ a, a < reg.length ∧ privAt a = x) d
 
 def privateApp (cb a : Nat) (tail : List (Tree Hd)) : Tree Hd :=
   (List.ofFn (fun j : Fin np => Tree.bound (cb + (np - 1 - j.val))) ++ tail).foldl .app
@@ -76,12 +82,12 @@ inductive Select (ls : List RawUniv) (ci : Container Hd Pl) (ds : List (Tree Hd)
 
 inductive Body : Nat → Tree Hd → State Hd Pl → Tree Hd → State Hd Pl → Prop where
   | hit {cb f a hd ls args ci ds σ i τ} :
-      Hit cat primary privAt σ.1 (.app f a) hd ls args ci →
-      (args.take ci.nparams).mapM (Tree.abstractParam np cb 0) = some ds →
+      Hit test cat primary privAt σ.1 (.app f a) hd ls args ci →
+      (args.take ci.nparams).mapM (Tree.keyParam np cb) = some ds →
       Select ls ci ds σ i τ →
       Body cb (.app f a) σ (privateApp privAt np lsB cb i (args.drop ci.nparams)) τ
   | app {cb f a f' a' σ τ υ} :
-      (¬ ∃ hd ls args ci, Hit cat primary privAt σ.1 (.app f a) hd ls args ci) →
+      (¬ ∃ hd ls args ci, Hit test cat primary privAt σ.1 (.app f a) hd ls args ci) →
       Body cb f σ f' τ → Body cb a τ a' υ → Body cb (.app f a) σ (.app f' a') υ
   | pi {cb n bi t b t' b' σ τ υ} :
       Body cb t σ t' τ → Body (cb + 1) b τ b' υ →
@@ -102,19 +108,24 @@ inductive Body : Nat → Tree Hd → State Hd Pl → Tree Hd → State Hd Pl →
 
 inductive Ctors : List (Tree Hd) → State Hd Pl → List (Tree Hd) → State Hd Pl → Prop where
   | nil {σ} : Ctors List.nil σ List.nil σ
-  | cons {c cs c' cs' σ τ υ} : Body cat primary privAt np lsB 0 c σ c' τ →
+  | cons {c cs c' cs' σ τ υ} : Body test cat primary privAt np lsB 0 c σ c' τ →
       Ctors cs τ cs' υ → Ctors (c :: cs) σ (c' :: cs') υ
 
 inductive Queue : List (Entry Hd Pl) → List (List (Tree Hd)) → List (List (Tree Hd)) →
     List (Entry Hd Pl) → Prop where
   | done {reg} : Queue reg List.nil List.nil reg
   | step {item rest outs outss reg₀ reg₁ q₁ regF} :
-      Ctors cat primary privAt np lsB item (reg₀, rest) outs (reg₁, q₁) →
+      Ctors test cat primary privAt np lsB item (reg₀, rest) outs (reg₁, q₁) →
       Queue reg₁ q₁ outss regF → Queue reg₀ (item :: rest) (outs :: outss) regF
 
-variable {cat primary privAt np lsB}
+variable {test cat primary privAt np lsB}
 
-theorem Body.valid {cb e σ out τ} (h : Body cat primary privAt np lsB cb e σ out τ)
+/-- The annotated discovery run used for a submitted block and its templates. -/
+abbrev SessionQueue (catalogue : Catalogue SessionHead Pl) (heads : List SessionHead)
+    (n : Nat) (levels : List RawUniv) :=
+  Queue sessionOccurs catalogue heads SessionHead.priv n levels
+
+theorem Body.valid {cb e σ out τ} (h : Body test cat primary privAt np lsB cb e σ out τ)
     (coh : Coherent cat) (v : Valid cat σ.1) : Valid cat τ.1 := by
   induction h with
   | hit hh _ sel =>
@@ -126,13 +137,13 @@ theorem Body.valid {cb e σ out τ} (h : Body cat primary privAt np lsB cb e σ 
   | proj _ ih | mdata _ ih => exact ih v
   | leaf => exact v
 
-theorem Ctors.valid {cs σ outs τ} (h : Ctors cat primary privAt np lsB cs σ outs τ)
+theorem Ctors.valid {cs σ outs τ} (h : Ctors test cat primary privAt np lsB cs σ outs τ)
     (coh : Coherent cat) (v : Valid cat σ.1) : Valid cat τ.1 := by
   induction h with
   | nil => exact v
   | cons hb _ ih => exact ih (hb.valid coh v)
 
-theorem Queue.valid {reg q outs reg'} (h : Queue cat primary privAt np lsB reg q outs reg')
+theorem Queue.valid {reg q outs reg'} (h : Queue test cat primary privAt np lsB reg q outs reg')
     (coh : Coherent cat) (v : Valid cat reg) : Valid cat reg' := by
   induction h with
   | done => exact v

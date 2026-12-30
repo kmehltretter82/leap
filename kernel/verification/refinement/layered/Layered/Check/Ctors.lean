@@ -947,9 +947,9 @@ theorem CtorArg.rf_sub {W : World} {T : LocalTable} {Δ : Ctx} {ck ck' : check.C
 not a Π node. -/
 inductive CtorTele {σ : Type} (nodes : Nat → Option expr_ast.Node) (P : σ → U32 → U32 → σ → Prop) :
     σ → U32 → List U32 → σ → U32 → Prop
-  | stop {s : σ} {e : U32} {n : expr_ast.Node} : nodes e.val = some n → (∀ a b, n ≠ .Pi a b) →
+  | stop {s : σ} {e : U32} {n : expr_ast.Node} : nodes e.val = some n → (∀ a b nm info, n ≠ .Pi a b nm info) →
       CtorTele nodes P s e ([] : List _) s e
-  | pi {s s' s'' : σ} {e a b x ef : U32} {xs : List U32} : nodes e.val = some (.Pi a b) → P s a x s' →
+  | pi {s s' s'' : σ} {e a b x ef nm : U32} {info : U8} {xs : List U32} : nodes e.val = some (.Pi a b nm info) → P s a x s' →
       CtorTele nodes P s' b xs s'' ef → CtorTele nodes P s e (x :: xs) s'' ef
 
 /-- `check_ctor`'s telescope step in the walk state (the handles' locals and raw types, the recursive
@@ -1057,7 +1057,7 @@ theorem ctor_tele_loop_ok :
     rw [hnil] at this
     simp at this
   split at h
-  · rename_i a b1
+  · rename_i a b1 _ _
     subst n
     obtain ⟨ra, rb1, rfl, hra, hrb1⟩ := raw_inv hcell hrb
     obtain ⟨⟨d, t⟩, hsm, h⟩ := bind_eq_ok h
@@ -1160,9 +1160,9 @@ theorem ctor_tele_loop_ok :
     obtain ⟨hqS, hrS⟩ := subst_many_post hinv ho hloc hrb hvargs hsm
     exact ⟨G, [], qs, rf, shapes, body, rb, hqS, hgI.of_eq rfl hqS.xN hqS.xL, .inl rfl,
       rfl, by simp,
-      hopen.grow hqS.xN hqS.locals, .stop (hqS.xN.cells _ _ hcell) (fun a b hp => by
+      hopen.grow hqS.xN hqS.locals, .stop (hqS.xN.cells _ _ hcell) (fun a b nm info hp => by
         rw [hp] at hnv
-        cases nv <;> first | exact other _ _ rfl | simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv), hrb.mono hqS.xN.cells,
+        cases nv <;> first | exact other _ _ _ _ rfl | simp only [reduceCtorEq, and_false, false_and, exists_false] at hnv), hrb.mono hqS.xN.cells,
       hrS,
       fun _ _ _ _ _ _ _ _ _ _ _ => hB.1 _ _ _ _ _ _ _ _ _ _ _,
       fun _ _ _ _ _ _ _ _ _ _ _ => hB.2.1 _ _ _ _ _ _ _ _ _ _ _,

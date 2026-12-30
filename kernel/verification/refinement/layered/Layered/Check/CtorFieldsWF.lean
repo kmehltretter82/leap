@@ -505,7 +505,7 @@ theorem ctorFields_walk {rows : U32 → Option env.Decl} {W : World} {g : GenCon
   | stop _ _ =>
     intro _ _ f Γ ρ φ _ hP hΓ hβ hPart hFree hCleanT _ _ _ _ _ _ _ hDom _
     exact ⟨f, Γ, ρ, φ, hP, hΓ, hβ, hPart, hFree, hCleanT, hDom⟩
-  | @pi s s' s'' e a b x ef xs' hc hstep hrest ih =>
+  | @pi s s' s'' e a b x ef nm info xs' hc hstep hrest ih =>
     intro hPw hOpenF f Γ ρ φ re hP hΓ hβ hPart hFree hCleanT hre hPeel hreN hreF hreMB hfk hSplit hDom hVar
     obtain ⟨ra0, rb0, rfl, hra0, hrb0⟩ := raw_inv hc hre
     obtain ⟨_, q, ra, d, hs', _, _, _, _, hra, hd, harg⟩ := hstep
@@ -1313,19 +1313,19 @@ theorem ctorRigid_walk {rows : U32 → Option env.Decl} {W W₀ : World} {g : Ge
     {s sF : CtorWalkState} {e ef : U32} {xs : List U32}
     (Q : CtorWalkState → U32 → (n len : Nat) → Metalean.Ctx L.ζ L.ps.length 0 n → Leap.EndStatement.LocalContext L.ζ L.ps.length len n →
       (U32 → Option (Var len)) → Subst L.ζ L.ps.length len n → Prop)
-    (hKeepClean : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
+    (hKeepClean : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {nm : U32} {info : U8} {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
       (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
-      termCell ckF.en.t.scope e'.val = some (.Pi a b) →
+      termCell ckF.en.t.scope e'.val = some (.Pi a b nm info) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
       CtorTele (termCell ckF.en.t.scope) (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) st' b xs' sF ef →
       (st.1.length < np.val ∨ st'.2.2.val = st.2.2.val ++ [none]) → Q st e' n len Γ Ξ φ sub →
       CtxEquiv L.E Ξ.toCtx Γ → SubstEquiv L.E Γ sub Ξ.letSubst → CleanTerm W₀ S F a)
-    (hKeep : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
+    (hKeep : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {nm : U32} {info : U8} {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
       (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n)
       (d' : Expr L.ζ L.ps.length len) (D' : Expr L.ζ L.ps.length n) (lv : Level L.ps.length),
-      termCell ckF.en.t.scope e'.val = some (.Pi a b) →
+      termCell ckF.en.t.scope e'.val = some (.Pi a b nm info) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
       CtorTele (termCell ckF.en.t.scope) (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) st' b xs' sF ef →
       (st.1.length < np.val ∨ st'.2.2.val = st.2.2.val ++ [none]) →
@@ -1335,17 +1335,17 @@ theorem ctorRigid_walk {rows : U32 → Option env.Decl} {W W₀ : World} {g : Ge
       (∀ d₂ : Expr L.ζ L.ps.length len, ExprDenotes L.E .all L.B L.nodes L.srcLevels L.ps L.hnodup Ξ φ a d₂ →
         L.E[Γ] ⊢ d'.subst sub ≡ d₂.subst sub : .sort lv) →
       Q st' b (n + 1) (len + 1) (Γ.snoc D') (Ξ.snocVar d') (liftFree φ) sub.lift)
-    (hSkipAv : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
+    (hSkipAv : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {nm : U32} {info : U8} {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
       (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
-      termCell ckF.en.t.scope e'.val = some (.Pi a b) →
+      termCell ckF.en.t.scope e'.val = some (.Pi a b nm info) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
       CtorTele (termCell ckF.en.t.scope) (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) st' b xs' sF ef →
       np.val ≤ st.1.length → st'.2.2.val ≠ st.2.2.val ++ [none] → Q st e' n len Γ Ξ φ sub → Avoids W b 0)
-    (hSkip : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {n len : Nat}
+    (hSkip : ∀ (st st' : CtorWalkState) (e' a b x : U32) (xs' : List U32) {nm : U32} {info : U8} {n len : Nat}
       (Γ : Metalean.Ctx L.ζ L.ps.length 0 n)
       (Ξ : Leap.EndStatement.LocalContext L.ζ L.ps.length len n) (φ : U32 → Option (Var len)) (sub : Subst L.ζ L.ps.length len n),
-      termCell ckF.en.t.scope e'.val = some (.Pi a b) →
+      termCell ckF.en.t.scope e'.val = some (.Pi a b nm info) →
       CtorStep rows W T Δc ckF np ps ul .Positive inds lvls st a x st' →
       CtorTele (termCell ckF.en.t.scope) (CtorStep rows W T Δc ckF np ps ul .Positive inds lvls) st' b xs' sF ef →
       np.val ≤ st.1.length → st'.2.2.val ≠ st.2.2.val ++ [none] →
@@ -1372,10 +1372,10 @@ theorem ctorRigid_walk {rows : U32 → Option env.Decl} {W W₀ : World} {g : Ge
   | stop _ _ =>
     intro σ τ n len Γ ρ Ξ φ sub hQ hInf hσB hσC hΓ hctx hsubEq hloc hσid hfm hσRep
     exact ⟨σ, τ, n, len, Γ, ρ, Ξ, φ, sub, hQ, hInf, hσB, hσC, hΓ, hctx, hsubEq, hloc, hσid, hfm, hσRep⟩
-  | @pi s s' s'' e a b x ef xs' hc hstep hrest ih =>
+  | @pi s s' s'' e a b x ef nm info xs' hc hstep hrest ih =>
     intro σ τ n len Γ ρ Ξ φ sub hQ hInf _ hσC hΓ hctx hsubEq hloc hσid hfm hσRep
-    have hndW : W.node e = some (.Pi a b) := by rw [hnd]; exact hc
-    have hndW₀ : W₀.node e = some (.Pi a b) := by rw [hSub.node_eq]; exact hndW
+    have hndW : W.node e = some (.Pi a b nm info) := by rw [hnd]; exact hc
+    have hndW₀ : W₀.node e = some (.Pi a b nm info) := by rw [hSub.node_eq]; exact hndW
     by_cases hkeep : s.1.length < np.val ∨ s'.2.2.val = s.2.2.val ++ [none]
     · have hac := hKeepClean s s' e a b x xs' Γ Ξ φ sub hc hstep hrest hkeep hQ hctx hsubEq
       obtain ⟨σ', k, d, bt, _, _, d', D', lv, ρ', _, hres, cd, hBodyInf, _, _, hdDen, _, _, hdTy, hDEq, hdAlt,

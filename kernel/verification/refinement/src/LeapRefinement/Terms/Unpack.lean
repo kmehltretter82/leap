@@ -202,7 +202,7 @@ theorem termCell_of_unpack (w64 : System.Platform.numBits = 64) {sc : scope_back
   simp only [hcell, Option.bind_eq_bind, Option.bind_some]
   unfold scope_backend.Storage.unpack_packed scope_backend.PackedNode.decode_view at h
   cases hk : p.kind <;> simp only [hk, bind_ok] at h ⊢
-  case Bound | Free | «Sort» | App | Lam | Pi => cases Result.ok_injective h; rfl
+  case Bound | Free | «Sort» | App => cases Result.ok_injective h; rfl
   case Const =>
     obtain ⟨us, hus, h⟩ := bind_eq_ok h
     rw [constLevels_of_ok w64 hla hus]
@@ -222,29 +222,6 @@ theorem termCell_of_unpack (w64 : System.Platform.numBits = 64) {sc : scope_back
       dsimp only [Option.bind]
       congr
       exact Slice.ext _ _ (by rw [Slice.from_val]; rfl)
-  case Let | Proj =>
-    obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
-    obtain ⟨a, ha, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨v, hv, hnv⟩ := bind_eq_ok hnv
-    obtain ⟨b, hb, hnv⟩ := bind_eq_ok hnv
-    cases Result.ok_injective hnv
-    dsimp only at h
-    cases Result.ok_injective h
-    unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once at ha
-    simp only [lift, bind_ok] at ha
-    have hx := hex.arenaCell_of_extra_uncached ha
-    rw [cast_usize_val] at hx
-    have h0 := getElem?_of_index_usize hv
-    have h1 := getElem?_of_index_usize hb
-    have hz0 : (0#usize).val = 0 := rfl
-    have hz1 : (1#usize).val = 1 := rfl
-    rw [hz0] at h0
-    rw [hz1] at h1
-    rw [hx]
-    dsimp only [Option.bind]
-    rw [h0]
-    dsimp only [Option.bind]
-    rw [h1]
   case Nat =>
     simp only [lift, bind_ok] at h
     obtain ⟨a, ha, h⟩ := bind_eq_ok h
@@ -269,6 +246,58 @@ theorem termCell_of_unpack (w64 : System.Platform.numBits = 64) {sc : scope_back
     have hx := arenaCell_of_index (a := sc.byte_arrays) ha
     rw [cast_usize_val] at hx
     simp [hx]
+
+  -- Each of the remaining shapes reads a pair at the side index.
+  all_goals
+    obtain ⟨nv, hnv, h⟩ := bind_eq_ok h
+    obtain ⟨a, ha, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨v, hv, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨b, hb, hnv⟩ := bind_eq_ok hnv
+    unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call at ha
+    simp only [lift, bind_ok] at ha
+    have hx := hex.arenaCell_of_extra_uncached ha
+    rw [cast_usize_val] at hx
+    have h0 := getElem?_of_index_usize hv
+    have h1 := getElem?_of_index_usize hb
+    have hz0 : (0#usize).val = 0 := rfl
+    have hz1 : (1#usize).val = 1 := rfl
+    rw [hz0] at h0
+    rw [hz1] at h1
+    rw [hx]
+    dsimp only [Option.bind]
+    rw [h0]
+    dsimp only [Option.bind]
+    rw [h1]
+  case Lam =>
+    have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Lam .Lam = ok true := rfl
+    simp only [hkind, bind_ok, ite_true, scope_backend.PackedNode.binder_info, lift] at hnv
+    cases Result.ok_injective hnv
+    cases Result.ok_injective h
+    rfl
+  case Pi =>
+    have hkind : scope_backend.PackedKind.Insts.CoreCmpPartialEqPackedKind.eq .Pi .Lam = ok false := rfl
+    simp only [hkind, bind_ok, Bool.false_eq_true, ↓reduceIte, scope_backend.PackedNode.binder_info, lift] at hnv
+    cases Result.ok_injective hnv
+    cases Result.ok_injective h
+    rfl
+  case Let =>
+    simp only [lift, bind_ok] at hnv
+    obtain ⟨names, hnames, hnv⟩ := bind_eq_ok hnv
+    obtain ⟨nm, hname, hnv⟩ := bind_eq_ok hnv
+    simp only [scope_backend.PackedNode.binder_info, lift, bind_ok] at hnv
+    cases Result.ok_injective hnv
+    cases Result.ok_injective h
+    unfold scope_backend.Storage.unpack_packed.closure.Insts.CoreOpsFunctionFnTupleU32ArrayU322.call at hnames
+    simp only [lift, bind_ok] at hnames
+    have hy := hex.arenaCell_of_extra_uncached hnames
+    rw [cast_usize_val] at hy
+    have hn := getElem?_of_index_usize hname
+    rw [hz0] at hn
+    simp only [hy, hn, packedBinderInfo]
+  case Proj =>
+    cases Result.ok_injective hnv
+    cases Result.ok_injective h
+    rfl
 
 end Leap.EndStatement
 

@@ -208,6 +208,14 @@ theorem Derives.with_context {W : World} {Δ : Ctx} {f : Form} (h : Derives W Δ
     intro c; exact .lamFull h1 (ih1 c) (ih2 c) (ih3 c) h5 h6 (ih4 c) h8 h9
   | inferPi h1 _ _ _ h5 h6 _ _ ih1 ih2 ih3 ih4 ih5 =>
     intro c; exact .inferPi h1 (ih1 c) (ih2 c) (ih3 c) h5 h6 (ih4 c) (ih5 c)
+  | tailEnd _ ih => intro c; exact .tailEnd (ih c)
+  | tailHave h _ _ _ _ _ _ hs ht _ i1 i2 i3 i4 i5 i6 i7 =>
+    intro c; exact .tailHave h (i1 c) (i2 c) (i3 c) (i4 c)
+      (fun d => i5 d c) (fun d => i6 d c) hs ht (i7 c)
+  | tailLet h _ _ _ _ _ _ _ _ i1 i2 i3 i4 i5 i6 i7 i8 =>
+    intro c; exact .tailLet h (i1 c) (i2 c) (i3 c) (i4 c)
+      (fun d => i5 d c) (fun d => i6 d c) (i7 c) (i8 c)
+  | haveFull h _ _ i1 i2 => intro c; exact .haveFull h (i1 c) (i2 c)
   | letIO h1 _ _ ih1 ih2 => intro c; exact .letIO h1 (ih1 c) (ih2 c)
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     intro c; exact .letFull h1 (ih1 c) (ih2 c) (ih3 c) (ih4 c) (fun hd => ih5 hd c) (fun hd => ih6 hd c) (ih7 c) (ih8 c)
@@ -562,12 +570,24 @@ theorem packedKind_ne_false_ov {k k' : scope_backend.PackedKind}
     cases k <;> cases k' <;> first | rfl | exact absurd this (by decide)
   | false => simp at h
 
-/-- A packed `Lam` read through the engine's view is a `Lam` node of the world. -/
-private theorem packed_lam_node {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {vw : nbe.View}
-    {e : U32} {p : scope_backend.PackedNode} (hinv : Inv W G Δ en) (hvw : nbe.Engine.view en = ok vw)
-    (hp : nbe.View.impl.packed vw e = ok p) (hk : p.kind = .Lam) : W.node e = some (.Lam p.a p.b) := by
-  obtain ⟨nd, hW, -, -, -, -, -, hL, -⟩ := hinv.world.packed vw e p hvw hp
-  rw [hL hk] at hW; exact hW
+/-- The body and side record read through a binder view describe the same world node. -/
+theorem binder_node {W : World} {G : Ghost} {Δ : Ctx} {en : nbe.Engine} {vw vw' : nbe.View}
+    {e d b : U32} {p : scope_backend.PackedNode} (hinv : Inv W G Δ en) (hvw : en.view = ok vw)
+    (hp : nbe.View.impl.packed vw e = ok p) (hvw' : en.view = ok vw')
+    (read : nbe.View.binder vw' p = ok (d, b)) :
+    (p.kind = .Lam → ∃ nm info, W.node e = some (.Lam d b nm info)) ∧
+    (p.kind = .Pi → W.PiAt e d b) := by
+  cases Result.ok_injective (hvw.symm.trans hvw')
+  obtain ⟨nd, hW, -, -, -, -, -, hL, hP, -⟩ := hinv.world.packed vw e p hvw hp
+  constructor
+  · intro hk
+    obtain ⟨_, nm, eq, row⟩ := hL hk
+    obtain ⟨rfl, rfl⟩ := binder_children row read
+    exact ⟨nm, _, eq ▸ hW⟩
+  · intro hk
+    obtain ⟨_, nm, eq, row⟩ := hP hk
+    obtain ⟨rfl, rfl⟩ := binder_children row read
+    exact ⟨nm, _, eq ▸ hW⟩
 
 /-- The deferred domain checks and the final type check of `check_value`. -/
 private theorem check_value_pending_loop {W : World}
@@ -841,15 +861,12 @@ private theorem check_value_loop {W : World}
     have hbk1F' : bk1 = false := by simpa using hbk1F
     subst hbk1F'
     have hptK : pt.kind = .Pi := packedKind_ne_false_ov (by cases Result.ok_injective hpk1; exact hbk1)
+    obtain ⟨vw3, hvw3, hs⟩ := bind_eq_ok hs
     obtain ⟨⟨a, body⟩, hbin, hs⟩ := bind_eq_ok hs
+    obtain ⟨vw4, hvw4, hs⟩ := bind_eq_ok hs
     obtain ⟨⟨b1, tb⟩, hbin1, hs⟩ := bind_eq_ok hs
-    unfold scope_backend.PackedNode.binary at hbin hbin1
-    obtain ⟨hpa, hpb⟩ := Prod.mk.inj (Result.ok_injective hbin)
-    obtain ⟨hta, htb⟩ := Prod.mk.inj (Result.ok_injective hbin1)
-    have hWn : W.node i = some (.Lam a body) := by
-      rw [← hpa, ← hpb]; exact packed_lam_node hinv hvw hpv hpvK
-    have hWn1 : W.node i1 = some (.Pi b1 tb) := by
-      rw [← hta, ← htb]; exact packed_pi_node hinv hvw2 hpt hptK
+    obtain ⟨_, _, hWn⟩ := (binder_node hinv hvw hpv hvw3 hbin).1 hpvK
+    obtain ⟨_, _, hWn1⟩ := (binder_node hinv hvw2 hpt hvw4 hbin1).2 hptK
     obtain ⟨i3, _, hs⟩ := bind_eq_ok hs
     obtain ⟨i4, _, hs⟩ := bind_eq_ok hs
     split at hs
@@ -1281,7 +1298,7 @@ private theorem tele_leaf {W : World}
     {sorts : smallvec.SmallVec (Array U32 8#usize) U32}
     {out : (core.result.Result U32 nbe.Fail) × nbe.Engine}
     {G : Ghost} {Δ : Ctx} {σ : CEnv} {o : LocalOrigin} {us : List Lvl}
-    (hnotPi : ∀ dom body, W.node e ≠ some (.Pi dom body))
+    (hnotPi : ∀ dom body, ¬ W.PiAt e dom body)
     (hinv : Inv W G Δ self) (hrep : EnvRep (EngineRd self) env1 σ) (hσB : σ.Below self.d.val)
     (hei : (G.handles.env env1).Allows Δ)
     (hoR : (evalOrigin W Δ G.handles env1 e).Refines o)
@@ -1309,7 +1326,7 @@ private theorem tele_leaf {W : World}
       (∀ l, out.1 = .Ok l → ∃ τ U, (EngineRd out.2).LvlReads l (us.foldr Lvl.imax U) ∧
         ScopedEvidence W G' o Δ.scope (.infer .full σ e τ) ∧
         Evidence W G'.locals o (.whnf τ (.sort U)) ∧
-        (∀ dom body, W.node e = some (.Pi dom body) → τ = .sort U)) ∧
+        (∀ dom body, W.PiAt e dom body → τ = .sort U)) ∧
       ∀ f, out.1 = .Err f → FailureIn W G' Δ { out.2 with d := self.d } f := by
   obtain ⟨⟨r, self1⟩, hinf, h⟩ := bind_eq_ok h
   obtain ⟨G1, hp1, hinfOut⟩ := hInfer hinv hrep hσB hei hinf
@@ -1387,7 +1404,7 @@ private theorem tele_inner_loop {W : World}
           (∀ l, out.1 = .Ok l → ∃ τ U, (EngineRd out.2).LvlReads l (us.foldr Lvl.imax U) ∧
             ScopedEvidence W G' o Δ.scope (.infer .full σ e τ) ∧
             Evidence W G'.locals o (.whnf τ (.sort U)) ∧
-            (∀ dom body, W.node e = some (.Pi dom body) → τ = .sort U)) ∧
+            (∀ dom body, W.PiAt e dom body → τ = .sort U)) ∧
           ∀ f, out.1 = .Err f → FailureIn W G' Δ { out.2 with d := self.d } f := by
   partial_induct nbe.Engine.check_telescope_inner_loop0
   intro loop ih self e env1 sorts out h G Δ σ o us hinv hrep hσB hei hoR hfor
@@ -1401,8 +1418,8 @@ private theorem tele_inner_loop {W : World}
   · rename_i hbT
     subst hbT
     have hkne : p.kind ≠ .Pi := packedKind_ne_true_ov hbk
-    have hnot : ∀ dom body, W.node e ≠ some (.Pi dom body) := by
-      intro dom body hc
+    have hnot : ∀ dom body, ¬ W.PiAt e dom body := by
+      rintro dom body ⟨_, _, hc⟩
       obtain ⟨nd, hW, hB, hF, hS, hC, hA, hL, hP, hLet, hPr, hN, hBa, hSt⟩ :=
         hinv.world.packed vw e p hvw hp
       rw [hc] at hW
@@ -1413,9 +1430,9 @@ private theorem tele_inner_loop {W : World}
       | Free => cases hF hk
       | «Sort» => cases hS hk
       | App => cases hA hk
-      | Lam => cases hL hk
+      | Lam => obtain ⟨_, _, hx, _⟩ := hL hk; cases hx
       | Const => obtain ⟨_, hx, _⟩ := hC hk; cases hx
-      | Let => obtain ⟨_, _, hx, _⟩ := hLet hk; cases hx
+      | Let => obtain ⟨_, _, _, hx, _⟩ := hLet hk; cases hx
       | Proj => obtain ⟨_, _, hx, _⟩ := hPr hk; cases hx
       | Nat => obtain ⟨_, hx, _⟩ := hN hk; cases hx
       | Str => obtain ⟨_, hx, _⟩ := hSt hk; cases hx
@@ -1424,11 +1441,9 @@ private theorem tele_inner_loop {W : World}
   · rename_i hbF
     have hbF' : bk = false := by simpa using hbF
     subst hbF'
-    have hWn0 := packed_pi_node hinv hvw hp (packedKind_ne_false_ov hbk)
+    obtain ⟨vw1, hvw1, h⟩ := bind_eq_ok h
     obtain ⟨⟨dom, body⟩, hbin, h⟩ := bind_eq_ok h
-    unfold scope_backend.PackedNode.binary at hbin
-    obtain ⟨hda, hdb⟩ := Prod.mk.inj (Result.ok_injective hbin)
-    have hWn : W.node e = some (.Pi dom body) := by rw [← hda, ← hdb]; exact hWn0
+    obtain ⟨_, _, hWn⟩ := (binder_node hinv hvw hp hvw1 hbin).2 (packedKind_ne_false_ov hbk)
     obtain ⟨i, _, h⟩ := bind_eq_ok h
     obtain ⟨i1, _, h⟩ := bind_eq_ok h
     split at h
@@ -1673,7 +1688,7 @@ theorem check_telescope_sound (W : World)
     rename_i hbF
     have hbF' : bpi = false := by simpa using hbF
     subst hbF'
-    have hWn0 := packed_pi_node hinv hvw hp (packedKind_ne_false_ov hbpi)
+    obtain ⟨dom, nm, hWn0⟩ := packed_pi_node hinv hvw hp (packedKind_ne_false_ov hbpi)
     obtain ⟨b1, hb1, hs⟩ := bind_eq_ok hs
     split at hs
     · cases Result.ok_injective hs
@@ -1775,7 +1790,7 @@ theorem check_telescope_sound (W : World)
         obtain ⟨t', ht', hs⟩ := bind_eq_ok hs
         cases Result.ok_injective hs
         obtain ⟨τ, U, hlR, hinfE, hwhE, hpiT⟩ := hout l rfl
-        have hτ : τ = .sort U := hpiT p.a p.b hWn0
+        have hτ : τ = .sort U := hpiT dom p.a ⟨nm, _, hWn0⟩
         subst hτ
         obtain ⟨G2, hp2, hsR, hGs⟩ := Inv.of_sort hp1.inv hlR hsort
         have hinfE2 : ScopedEvidence W G2 .independent Δ.scope

@@ -145,21 +145,6 @@ theorem nbe.View.mask_src {self : nbe.View} {e : U32} {own : Option InputId}
     dsimp only at h ⊢
     exact (body_lift_ok h).1
 
-/-- A returning pure run of `view_node`'s `Array U32 2` closure on a cursor of legal replies gives the source
-equation: the twin is the plain delegation `View::impl::extra`, so it is that transfer. -/
-theorem
-    nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once_src
-    {c : nbe.View.view_node.closure} {args : U32} {own : Option InputId}
-    {q rest : Cursor pureSignature} {r : Array U32 2#usize}
-    (hw : ArenaWF c.t.scope.extra)
-    (hq : AllReplies (LegalReply pureClosures own) q)
-    (h : (Leap.Host.Twin.Body.Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once c args).eval
-      (Leap.Host.Twin.Body.Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once c args).entry q = ok (r, rest)) :
-    nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once c args = ok r := by
-  rw [Leap.Host.Twin.Body.Kernel.nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once.eq_body] at h
-  unfold nbe.View.view_node.closure.Insts.CoreOpsFunctionFnOnceTupleU32ArrayU322.call_once
-  exact nbe.View.impl.extra_src hw hq h
-
 /-- A returning pure run of `Engine::binds_unused` on a cursor of legal replies gives the source equation: the value's
 shape decides, and the two `Pi`/`LamType` arms read `View::mask` on the terms storage. -/
 theorem nbe.Engine.binds_unused_src {self : nbe.Engine} {p : nbe.V} {own : Option InputId}
@@ -494,9 +479,9 @@ theorem nbe.Engine.absent_arguments_loop0_src {self : nbe.Engine} {t : term.Term
       exact (MBody.evalWith_lift_ok ((evalWith_dite_pos notLam).symm.trans run)).1
     · rw [ite_eq_right notLam]
       replace run := (evalWith_dite_neg notLam).symm.trans run
-      obtain ⟨⟨_, body1⟩, hbinary, run⟩ := bind_lift_ok run
+      obtain ⟨body1, hbody, run⟩ := bind_lift_ok run
       obtain ⟨arity1, harity, run⟩ := bind_lift_ok run
-      rw [hbinary, bind_ok, harity]
+      rw [hbody, bind_ok, harity]
       change Std.bind (Result.ok arity1) (fun i5 =>
           nbe.Engine.absent_arguments_loop0 self t e c s v v1 v2 t1 t2 v3 i b k cf o b1 n wide countdown o1 i1 i2 i3 b2 a b3 i4
             v4 threshold region fps keys closures pool retry o2 b4 o3 body1 i5) = Result.ok out

@@ -854,17 +854,17 @@ theorem rowsOfQuot_rename {sp : List Name} {before before' : List Entry}
     RowsOfQuot before' (sig.rename φ) qk (rs.map (·.rename φ)) := by
   obtain ⟨fam, mkName, eqName, hlen, hnd, hfr, hres, hceq, hqn, htyfam, hnt, hind, hty, rfl⟩ :=
     hrows
-  have hrmem : (⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩ : Row) ∈
-      ([⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩] : List Row) :=
+  have hrmem : (⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩ : Row) ∈
+      ([⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩] : List Row) :=
     List.mem_singleton_self _
   have hseedRef : ∀ n, n = fam ∨ n = eqName →
       n ∈ (Decl.quotient sig qk).mentions ++ sp ++
-        ([⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩] : List Row).flatMap
+        ([⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩] : List Row).flatMap
           Row.refs := by
     rintro n (rfl | rfl) <;> exact List.mem_append_right _ (by simp [Row.refs, Kind.refs])
   have hseedMent : ∀ n ∈ sig.type.mentions,
       n ∈ (Decl.quotient sig qk).mentions ++ sp ++
-        ([⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false⟩] : List Row).flatMap
+        ([⟨sig.name, sig.params, sig.type, .quotient qk fam eqName, false, false, .leaf⟩] : List Row).flatMap
           Row.refs :=
     fun n hn => List.mem_append_left _ (List.mem_append_left _ hn)
   have hinj : ∀ L ∈ fixedNames, φ.f sig.name = L → sig.name = L :=
@@ -964,13 +964,13 @@ theorem rowsOf_rename {sp : List Name} {before before' : List Entry}
     RowsOf before' (d.rename φ) (rs.map (·.rename φ)) := by
   have hsingle : ∀ {sig : Signature} {kd : Kind} {u p : Bool},
       (∀ n ∈ sig.type.mentions, n ∈ d.mentions) →
-      sig.params.Nodup → ReservedOK (allRows before) ⟨sig.name, sig.params, sig.type, kd, u, p⟩ →
-      rs = [⟨sig.name, sig.params, sig.type, kd, u, p⟩] →
+      sig.params.Nodup → ReservedOK (allRows before) ⟨sig.name, sig.params, sig.type, kd, u, p, .leaf⟩ →
+      rs = [⟨sig.name, sig.params, sig.type, kd, u, p, .leaf⟩] →
       sig.params.Nodup ∧ FreshName before' (sig.rename φ).name ∧
         ReservedOK (allRows before') ⟨(sig.rename φ).name, (sig.rename φ).params,
-          (sig.rename φ).type, kd.rename φ, u, p⟩ ∧
+          (sig.rename φ).type, kd.rename φ, u, p, .leaf⟩ ∧
         rs.map (·.rename φ) = [⟨(sig.rename φ).name, (sig.rename φ).params, (sig.rename φ).type,
-          kd.rename φ, u, p⟩] := by
+          kd.rename φ, u, p, .leaf⟩] := by
     intro sig kd u p hm hnd' hres hrs
     subst hrs
     exact ⟨hnd', hfresh _ (List.mem_singleton_self _),
@@ -1013,9 +1013,9 @@ theorem rowsOf_rename {sp : List Name} {before before' : List Entry}
     · intro m' hm'
       obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hm'
       have hmem : (⟨m.sig.name, m.sig.params, m.sig.type, .definition m.value m.hints,
-          sf == .«unsafe», sf == .«partial»⟩ : Row) ∈ defs.map fun m =>
+          sf == .«unsafe», sf == .«partial», .leaf⟩ : Row) ∈ defs.map fun m =>
             (⟨m.sig.name, m.sig.params, m.sig.type, .definition m.value m.hints,
-              sf == .«unsafe», sf == .«partial»⟩ : Row) := List.mem_map_of_mem hm
+              sf == .«unsafe», sf == .«partial», .leaf⟩ : Row) := List.mem_map_of_mem hm
       refine ⟨(hall m hm).1, hfresh _ hmem, ?_⟩
       exact reservedOK_rename (hall m hm).2.2
         (fun n hn => List.mem_flatMap.mpr ⟨m, hm, List.mem_append_left _ hn⟩) hSafeRes hcone

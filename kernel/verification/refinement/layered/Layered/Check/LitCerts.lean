@@ -25,7 +25,7 @@ theorem CtorTele.param_handles {rows : U32 → Option env.Decl} {W : World} {T :
     ∀ k (hk : k < xs.length), s.1.length + k < np.val → ps.val[s.1.length + k]? = some (xs[k]'hk) := by
   induction h with
   | stop _ _ => intro k hk; simp at hk
-  | @pi s0 s1 s2 e0 a b x xs0 ef0 hc hp _ ih =>
+  | @pi s0 s1 s2 e0 a b x ef0 _ _ xs0 hc hp _ ih =>
     intro k hk hlt
     obtain ⟨ck0, q, ra, d, hs1, -, -, -, -, -, -, harg⟩ := hp
     cases k with

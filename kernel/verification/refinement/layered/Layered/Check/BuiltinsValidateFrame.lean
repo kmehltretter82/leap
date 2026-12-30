@@ -1368,7 +1368,7 @@ def FormInBase (N : Nat) : Form → Prop
   | .dom v _ => InBaseVal N v
   | .constType _ _ _ => True
   | .headTy _ h _ => InBaseHead N h
-  | .infer _ σ e _ => InBaseEnv N σ ∧ e.val < N
+  | .checkTail σ e | .infer _ σ e _ => InBaseEnv N σ ∧ e.val < N
   | .vtype _ v _ => InBaseVal N v
   | .inst p a _ => InBaseVal N p ∧ InBaseVal N a
   | .spine _ c T args _ => InBaseVal N c ∧ InBaseVal N T ∧ InBaseList N args
@@ -1417,9 +1417,9 @@ theorem children_lt_of_storeOK {t : term.Terms} (hok : StoreOK t.u.levels t.scop
     {e : U32} {nd : expr_ast.Node} (hc : termCell t.scope e.val = some nd) :
     match nd with
     | .App f a => f.val < termLen t.scope ∧ a.val < termLen t.scope
-    | .Lam d b => d.val < termLen t.scope ∧ b.val < termLen t.scope
-    | .Pi d b => d.val < termLen t.scope ∧ b.val < termLen t.scope
-    | .Let ty v b => ty.val < termLen t.scope ∧ v.val < termLen t.scope ∧ b.val < termLen t.scope
+    | .Lam d b _ _ => d.val < termLen t.scope ∧ b.val < termLen t.scope
+    | .Pi d b _ _ => d.val < termLen t.scope ∧ b.val < termLen t.scope
+    | .Let ty v b _ _ => ty.val < termLen t.scope ∧ v.val < termLen t.scope ∧ b.val < termLen t.scope
     | .Proj _ _ s => s.val < termLen t.scope
     | _ => True := by
   have hlt := termCell_some_lt hok.terms.store.packed hc
@@ -1637,10 +1637,11 @@ theorem absentArg_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment
     exact rawTermDenotes_lt hok0.terms.store hraw
   obtain ⟨hlams0, hbodLt⟩ := lamsTo_down hok0 hxN hlams hDeclValLt
   obtain ⟨hpis0, htLt⟩ := pisTo_down hok0 hxN hpis hDeclTyLt
-  have hpi0 := node_down hok0.terms hxN htLt hpi
+  obtain ⟨nm, info, cell⟩ := hpi
+  have hpi0 := node_down hok0.terms hxN htLt cell
   have hch := children_lt_of_storeOK hok0 hpi0
   exact ⟨d, val, hints, k, body, t, dom, rest, hd0, hdk, hsafe, hlams0, hik,
-    (avoids_iff_of_lt hok0 hxN hbodLt).mpr havB, hpis0, hpi0, (avoids_iff_of_lt hok0 hxN hch.2).mpr havR⟩
+    (avoids_iff_of_lt hok0 hxN hbodLt).mpr havB, hpis0, ⟨nm, info, hpi0⟩, (avoids_iff_of_lt hok0 hxN hch.2).mpr havR⟩
 
 private theorem restrict_named {W₁ : Nbe.World}
     {nd₀ : U32 → Option expr_ast.Node} {sl₀ : U32 → Option level_ast.Univ} {lv₀ : U32 → Option Lvl}
@@ -1729,8 +1730,9 @@ private theorem restrict_convEta_arm {W₀ : Nbe.World} {N : Nat}
 
 private theorem restrict_appFullLamClosed_arm {W₀ : Nbe.World} {N : Nat}
     {Δ : Ctx} {σ : CEnv} {e f dom body a : U32} {dt d bt ta : CVal} {u : Lvl} {k : Nat} {dir : Bool}
+    {lamName : U32} {lamInfo : U8}
     (hLoc : LocalsInBase N Δ) (hσ : InBaseEnv N σ)
-    (h10 : W₀.node e = some (.App f a)) (h20 : W₀.node f = some (.Lam dom body))
+    (h10 : W₀.node e = some (.App f a)) (h20 : W₀.node f = some (.Lam dom body lamName lamInfo))
     (haLt : a.val < N) (hdomLt : dom.val < N) (hbodyLt : body.val < N)
     (ih1 : LocalsInBase N Δ → InBaseEnv N σ ∧ dom.val < N → Derives W₀ Δ (.infer .full σ dom dt) ∧ InBaseVal N dt)
     (ih2 : LocalsInBase N Δ → InBaseVal N dt → Derives W₀ Δ (.whnf dt (.sort u)) ∧ True)
@@ -1753,8 +1755,9 @@ private theorem restrict_appFullLamClosed_arm {W₀ : Nbe.World} {N : Nat}
 
 private theorem restrict_checkValueLamDiff_arm {W₀ : Nbe.World} {N : Nat}
     {Δ : Ctx} {allSame dir : Bool} {σ : CEnv} {v t a body b tb : U32} {dt dv bv : CVal} {u : Lvl} {k : Nat}
+    {lamName piName : U32} {lamInfo piInfo : U8}
     (hLoc : LocalsInBase N Δ) (hσ : InBaseEnv N σ)
-    (h10' : W₀.node v = some (.Lam a body)) (h20' : W₀.node t = some (.Pi b tb))
+    (h10' : W₀.node v = some (.Lam a body lamName lamInfo)) (h20' : W₀.node t = some (.Pi b tb piName piInfo))
     (haLt : a.val < N) (hbodyLt : body.val < N) (hbLt : b.val < N) (htbLt : tb.val < N)
     (h3 : allSame = false ∨ a ≠ b)
     (ih1 : LocalsInBase N Δ → InBaseEnv N σ ∧ a.val < N → Derives W₀ Δ (.infer .full σ a dt) ∧ InBaseVal N dt)
@@ -1910,6 +1913,8 @@ private theorem formIn_constType {N : Nat} {x0 x1 x2} :
     FormInBase N (.constType x0 x1 x2) ↔ (True) := Iff.rfl
 private theorem formIn_headTy {N : Nat} {x0 h x1} :
     FormInBase N (.headTy x0 h x1) ↔ (InBaseHead N h) := Iff.rfl
+private theorem formIn_checkTail {N : Nat} {σ e} :
+    FormInBase N (.checkTail σ e) ↔ (InBaseEnv N σ ∧ e.val < N) := Iff.rfl
 private theorem formIn_infer {N : Nat} {x0 σ e x1} :
     FormInBase N (.infer x0 σ e x1) ↔ (InBaseEnv N σ ∧ e.val < N) := Iff.rfl
 private theorem formIn_vtype {N : Nat} {x0 v x1} :
@@ -2007,6 +2012,8 @@ private theorem formOut_constType {N : Nat} {x0 x1 T} :
     FormOutInBase N (.constType x0 x1 T) ↔ (InBaseVal N T) := Iff.rfl
 private theorem formOut_headTy {N : Nat} {x0 x1 τ} :
     FormOutInBase N (.headTy x0 x1 τ) ↔ (InBaseVal N τ) := Iff.rfl
+private theorem formOut_checkTail {N : Nat} {σ e} :
+    FormOutInBase N (.checkTail σ e) ↔ (True) := Iff.rfl
 private theorem formOut_infer {N : Nat} {x0 x1 x2 τ} :
     FormOutInBase N (.infer x0 x1 x2 τ) ↔ (InBaseVal N τ) := Iff.rfl
 private theorem formOut_vtype {N : Nat} {x0 x1 τ} :
@@ -2071,6 +2078,7 @@ private def formBaseLemmas : Array Name := #[
   ``formIn_dom,
   ``formIn_constType,
   ``formIn_headTy,
+  ``formIn_checkTail,
   ``formIn_infer,
   ``formIn_vtype,
   ``formIn_inst,
@@ -2119,6 +2127,7 @@ private def formBaseLemmas : Array Name := #[
   ``formOut_dom,
   ``formOut_constType,
   ``formOut_headTy,
+  ``formOut_checkTail,
   ``formOut_infer,
   ``formOut_vtype,
   ``formOut_inst,
@@ -2202,8 +2211,9 @@ attribute [local irreducible] FormInBase FormOutInBase
 
 private theorem restrict_checkValueLamSame_arm {W₀ : Nbe.World} {N : Nat} {Δ : Ctx}
     {σ : CEnv} {v t a body tb : U32} {dv : CVal} {k : Nat}
+    {lamName piName : U32} {lamInfo piInfo : U8}
     (hLoc : LocalsInBase N Δ) (hσ : InBaseEnv N σ)
-    (h10 : W₀.node v = some (.Lam a body)) (h20 : W₀.node t = some (.Pi a tb))
+    (h10 : W₀.node v = some (.Lam a body lamName lamInfo)) (h20 : W₀.node t = some (.Pi a tb piName piInfo))
     (haLt : a.val < N) (hbodyLt : body.val < N) (htbLt : tb.val < N)
     (ih1 : LocalsInBase N Δ → InBaseEnv N σ ∧ a.val < N →
       Derives W₀ Δ (.eval σ a dv) ∧ InBaseVal N dv)
@@ -2295,9 +2305,9 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     (hChildren : ∀ {e nd}, nd₀ e = some nd →
       match nd with
       | .App f a => f.val < N ∧ a.val < N
-      | .Lam d b => d.val < N ∧ b.val < N
-      | .Pi d b => d.val < N ∧ b.val < N
-      | .Let ty v b => ty.val < N ∧ v.val < N ∧ b.val < N
+      | .Lam d b _ _ => d.val < N ∧ b.val < N
+      | .Pi d b _ _ => d.val < N ∧ b.val < N
+      | .Let ty v b _ _ => ty.val < N ∧ v.val < N ∧ b.val < N
       | .Proj _ _ s => s.val < N
       | _ => True)
     (hSortLvl : ∀ {e l}, nd₀ e = some (.«Sort» l) → l.val < L)
@@ -2950,6 +2960,38 @@ private theorem derives_restrict_core {W₁ : Nbe.World}
     have p_d1 := ih1 hLoc ⟨hσ, hch.2.1⟩
     have p_d2 := ih2 hLoc ⟨inBaseEnv_push hσ p_d1.2, hch.2.2⟩
     exact ⟨.letIO h10 p_d1.1 p_d2.1, p_d2.2⟩
+  | tailEnd _ ih =>
+    intro hLoc hin
+    exact ⟨.tailEnd (ih hLoc hin).1, trivial⟩
+  | haveFull h _ _ checked io =>
+    intro hLoc hin
+    obtain ⟨d, out⟩ := io hLoc hin
+    exact ⟨.haveFull (hNodeDown hin.2 h) (checked hLoc hin).1 d, out⟩
+  | tailHave h1 _ _ _ _ _ _ hs ht _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 =>
+    rintro hLoc ⟨hσ, he⟩
+    have h10 := hNodeDown he h1
+    have hch := hChildren h10
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨hσ, hch.2.1⟩
+    have p_d4 := ih4 hLoc ⟨hσ, hch.1⟩
+    have p_d7 := ih7 hLoc ⟨inBaseEnv_push hσ (inBaseVal_rigidVar p_d4.2), hch.2.2⟩
+    exact ⟨.tailHave h10 p_d1.1 p_d2.1 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d4.2, p_d3.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d3.2, p_d4.2⟩).1)
+      hs ht p_d7.1, trivial⟩
+  | tailLet h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
+    rintro hLoc ⟨hσ, he⟩
+    have h10 := hNodeDown he h1
+    have hch := hChildren h10
+    have p_d1 := ih1 hLoc ⟨hσ, hch.1⟩
+    have p_d2 := ih2 hLoc p_d1.2
+    have p_d3 := ih3 hLoc ⟨hσ, hch.2.1⟩
+    have p_d4 := ih4 hLoc ⟨hσ, hch.1⟩
+    have p_d7 := ih7 hLoc ⟨hσ, hch.2.1⟩
+    have p_d8 := ih8 hLoc ⟨inBaseEnv_push hσ ⟨⟨p_d7.2, p_d4.2⟩, trivial⟩, hch.2.2⟩
+    exact ⟨.tailLet h10 p_d1.1 p_d2.1 p_d3.1 p_d4.1
+      (fun ht => (ih5 ht hLoc ⟨p_d4.2, p_d3.2⟩).1) (fun hf => (ih6 hf hLoc ⟨p_d3.2, p_d4.2⟩).1)
+      p_d7.1 p_d8.1, trivial⟩
   | letFull h1 _ _ _ _ _ _ _ _ ih1 ih2 ih3 ih4 ih5 ih6 ih7 ih8 =>
     rintro hLoc ⟨hσ, he⟩
     have h10 := hNodeDown he h1
@@ -3171,17 +3213,17 @@ private structure SchemaReadsDown (W₀ W₁ : Layered.Nbe.World) (N : Nat) : Pr
   hSchemaDomain : ∀ {a u : U32}, a.val < N → W₁.SchemaDomain a u → W₀.SchemaDomain a u
   hSchemaList : ∀ {nL a u : U32} {k : Nat}, a.val < N → W₁.SchemaListType nL a u k → W₀.SchemaListType nL a u k
   head : ∀ {a n : U32}, a.val < N → W₁.SchemaHead a n → W₀.SchemaHead a n
-  piDown : ∀ {e a b : U32}, e.val < N → W₁.node e = some (.Pi a b) →
-      W₀.node e = some (.Pi a b) ∧ a.val < N ∧ b.val < N
+  piDown : ∀ {e a b : U32}, e.val < N → W₁.PiAt e a b →
+      W₀.PiAt e a b ∧ a.val < N ∧ b.val < N
   arrow : ∀ {e n m : U32}, e.val < N →
-      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaHead a n ∧ W₁.SchemaHead b m) →
-      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaHead a n ∧ W₀.SchemaHead b m)
+      (∃ a b, W₁.PiAt e a b ∧ W₁.SchemaHead a n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.PiAt e a b ∧ W₀.SchemaHead a n ∧ W₀.SchemaHead b m)
   appliedArrow : ∀ {e f n m : U32}, e.val < N →
-      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaApplied a f n ∧ W₁.SchemaHead b m) →
-      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaApplied a f n ∧ W₀.SchemaHead b m)
+      (∃ a b, W₁.PiAt e a b ∧ W₁.SchemaApplied a f n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.PiAt e a b ∧ W₀.SchemaApplied a f n ∧ W₀.SchemaHead b m)
   family : ∀ {d : DeclInfo}, d.ty.val < N →
-      (∃ u, d.params = [u] ∧ ∃ a b, W₁.node d.ty = some (.Pi a b) ∧ W₁.SchemaDomain a u ∧ W₁.SchemaDomain b u) →
-      (∃ u, d.params = [u] ∧ ∃ a b, W₀.node d.ty = some (.Pi a b) ∧ W₀.SchemaDomain a u ∧ W₀.SchemaDomain b u)
+      (∃ u, d.params = [u] ∧ ∃ a b, W₁.PiAt d.ty a b ∧ W₁.SchemaDomain a u ∧ W₁.SchemaDomain b u) →
+      (∃ u, d.params = [u] ∧ ∃ a b, W₀.PiAt d.ty a b ∧ W₀.SchemaDomain a u ∧ W₀.SchemaDomain b u)
 
 private theorem schemaReads_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.Environment}
     {ctx : synthetic.Context} {kn : nbe.Known}
@@ -3221,26 +3263,26 @@ private theorem schemaReads_restrict_arenas {t₀ t₁ : term.Terms} {ev : env.E
     have bounds := children_lt_of_storeOK hok0 h0
     have hf0 := node_down hok0.terms hxN bounds.1 hf
     exact ⟨f, x, us, h0, hf0, args_down hlw0 hxL (hok0.terms.levelsIn _ _ hf0) hu, head bounds.2 hx⟩
-  have piDown : ∀ {e a b : U32}, e.val < N → W₁.node e = some (.Pi a b) →
-      W₀.node e = some (.Pi a b) ∧ a.val < N ∧ b.val < N := by
-    intro e a b he h
+  have piDown : ∀ {e a b : U32}, e.val < N → W₁.PiAt e a b →
+      W₀.PiAt e a b ∧ a.val < N ∧ b.val < N := by
+    rintro e a b he ⟨nm, info, h⟩
     have h0 := node_down hok0.terms hxN he h
-    exact ⟨h0, children_lt_of_storeOK hok0 h0⟩
+    exact ⟨⟨nm, info, h0⟩, children_lt_of_storeOK hok0 h0⟩
   have arrow : ∀ {e n m : U32}, e.val < N →
-      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaHead a n ∧ W₁.SchemaHead b m) →
-      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaHead a n ∧ W₀.SchemaHead b m) := by
+      (∃ a b, W₁.PiAt e a b ∧ W₁.SchemaHead a n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.PiAt e a b ∧ W₀.SchemaHead a n ∧ W₀.SchemaHead b m) := by
     rintro e n m he ⟨a, b, h, ha, hb⟩
     obtain ⟨h0, ia, ib⟩ := piDown he h
     exact ⟨a, b, h0, head ia ha, head ib hb⟩
   have appliedArrow : ∀ {e f n m : U32}, e.val < N →
-      (∃ a b, W₁.node e = some (.Pi a b) ∧ W₁.SchemaApplied a f n ∧ W₁.SchemaHead b m) →
-      (∃ a b, W₀.node e = some (.Pi a b) ∧ W₀.SchemaApplied a f n ∧ W₀.SchemaHead b m) := by
+      (∃ a b, W₁.PiAt e a b ∧ W₁.SchemaApplied a f n ∧ W₁.SchemaHead b m) →
+      (∃ a b, W₀.PiAt e a b ∧ W₀.SchemaApplied a f n ∧ W₀.SchemaHead b m) := by
     rintro e f n m he ⟨a, b, h, ha, hb⟩
     obtain ⟨h0, ia, ib⟩ := piDown he h
     exact ⟨a, b, h0, applied ia ha, head ib hb⟩
   have family : ∀ {d : DeclInfo}, d.ty.val < N →
-      (∃ u, d.params = [u] ∧ ∃ a b, W₁.node d.ty = some (.Pi a b) ∧ W₁.SchemaDomain a u ∧ W₁.SchemaDomain b u) →
-      (∃ u, d.params = [u] ∧ ∃ a b, W₀.node d.ty = some (.Pi a b) ∧ W₀.SchemaDomain a u ∧ W₀.SchemaDomain b u) := by
+      (∃ u, d.params = [u] ∧ ∃ a b, W₁.PiAt d.ty a b ∧ W₁.SchemaDomain a u ∧ W₁.SchemaDomain b u) →
+      (∃ u, d.params = [u] ∧ ∃ a b, W₀.PiAt d.ty a b ∧ W₀.SchemaDomain a u ∧ W₀.SchemaDomain b u) := by
     rintro d he ⟨u, hp, a, b, h, ha, hb⟩
     obtain ⟨h0, ia, ib⟩ := piDown he h
     exact ⟨u, hp, a, b, h0, hSchemaDomain ia ha, hSchemaDomain ib hb⟩

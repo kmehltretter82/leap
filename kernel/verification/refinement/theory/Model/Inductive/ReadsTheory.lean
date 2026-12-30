@@ -167,9 +167,9 @@ theorem reads_unique_defeq_gen {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
           .sort (uD.imax uB) :=
         Defeq.forallEDF htEq hbEq (Defeq.snocConv htEq hbEq)
       exact Defeq.retype hE hΓ hpiEq hty
-  | @letE _ _ Ξ₁' φ₁' _ _ _ t₁ v₁ b₁ _ _ _ iht ihv ihb =>
+  | @letE _ _ Ξ₁' φ₁' _ _ _ t₁ v₁ b₁ _ _ _ _ iht ihv ihb =>
     cases h2 with
-    | @letE _ _ _ _ _ _ _ t₂ v₂ b₂ ht2 hv2 hb2 =>
+    | @letE _ _ _ _ _ _ _ t₂ v₂ b₂ _ ht2 hv2 hb2 =>
       obtain ⟨r, ⟨uT, htSort⟩, hvTy, hbInst, hTEq⟩ := Defeq.letE_inv hty hΓ
       have htEq := iht hΓ hctx₁ hctx₂ hsub₁ hsub₂ hsub₁₂ hφ ht2 htSort
       have hvEq := ihv hΓ hctx₁ hctx₂ hsub₁ hsub₂ hsub₁₂ hφ hv2 hvTy
@@ -307,10 +307,52 @@ theorem reads_unique_defeq_ctx {ζ : Sigs} {E : Env ζ} (hE : EnvWF E)
 def dexprToTerm (priv : Nat → Name) (d : DExpr SessionHead) : Term :=
   OpenTerm.close priv (OpenTerm.ofDExpr d)
 
+/-- A discovery projection forgets the distinction between the two kinds of written let.
+This erasure is applied to whole terms after query telescopes have been peeled. -/
+def Term.eraseNondep : Term → Term
+  | .app f a => .app f.eraseNondep a.eraseNondep
+  | .pi t b => .pi t.eraseNondep b.eraseNondep
+  | .lam t b => .lam t.eraseNondep b.eraseNondep
+  | .letE t v b _ => .letE t.eraseNondep v.eraseNondep b.eraseNondep false
+  | .proj o i s => .proj o i s.eraseNondep
+  | e => e
+
+theorem Reads.eraseNondep {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
+    {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup} {n m : Nat}
+    {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)} {t : Term} {e : Expr ζ ps.length n}
+    (h : Reads E R ρ ps hnd Ξ φ t e) : Reads E R ρ ps hnd Ξ φ t.eraseNondep e := by
+  induction h with
+  | bound hi => exact .bound hi
+  | free hx => exact .free hx
+  | sort hl => exact .sort hl
+  | const hl hc => exact .const hl hc
+  | app _ _ f a => exact .app f a
+  | lam _ _ t b => exact .lam t b
+  | pi _ _ t b => exact .pi t b
+  | letE _ _ _ t v b => exact .letE t v b
+  | natLit h => exact .natLit h
+  | strLit h => exact .strLit h
+  | byteArrayLit h => exact .byteArrayLit h
+  | proj co dec uniq lt fi _ ty own valid ih => exact .proj co dec uniq lt fi ih ty own valid
+
+theorem Reads.of_eraseNondep {ζ : Sigs} {E : Env ζ} {R : HeadRuleSet ζ} {pre : punitEnv.as ⟶ E.as}
+    {ρ : Roles E pre} {ps : List Name} {hnd : ps.Nodup} {n m : Nat}
+    {Ξ : LocalContext ζ ps.length n m} {φ : Nat → Option (Var n)} {t : Term} {e : Expr ζ ps.length n}
+    (h : Reads E R ρ ps hnd Ξ φ t.eraseNondep e) : Reads E R ρ ps hnd Ξ φ t e := by
+  induction t generalizing n m with
+  | bound _ | free _ | sort _ | const _ _ | natLit _ | strLit _ | byteArrayLit _ => exact h
+  | app _ _ f a => cases h with | app hf ha => exact .app (f hf) (a ha)
+  | lam _ _ t b => cases h with | lam ht hb => exact .lam (t ht) (b hb)
+  | pi _ _ t b => cases h with | pi ht hb => exact .pi (t ht) (b hb)
+  | letE _ _ _ _ t v b => cases h with | letE ht hv hb => exact .letE (t ht) (v hv) (b hb)
+  | proj _ _ _ ih =>
+    cases h with
+    | proj co dec uniq lt fi hs ty own valid => exact .proj co dec uniq lt fi (ih hs) ty own valid
+
 theorem toClosedDExpr_close_eq (priv : Nat → Name) :
     ∀ {t : OpenTerm} {d : DExpr SessionHead},
       OpenTerm.toClosedDExpr t = some d →
-      OpenTerm.close priv t = dexprToTerm priv d := by
+      (OpenTerm.close priv t).eraseNondep = dexprToTerm priv d := by
   intro t
   induction t with
   | bound i => intro d h; cases h; rfl
@@ -318,7 +360,7 @@ theorem toClosedDExpr_close_eq (priv : Nat → Name) :
   | sort l =>
     intro d h
     cases h
-    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close]
+    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, Term.eraseNondep]
     have hinv : ∀ l : ULevel, ULevel.ofRaw l.toRaw = l := by
       intro l; induction l with
       | zero => rfl
@@ -330,7 +372,7 @@ theorem toClosedDExpr_close_eq (priv : Nat → Name) :
   | const hd us =>
     intro d h
     cases h
-    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, List.map_map]
+    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, Term.eraseNondep, List.map_map]
     have hinv : ∀ l : ULevel, ULevel.ofRaw l.toRaw = l := by
       intro l; induction l with
       | zero => rfl
@@ -344,31 +386,31 @@ theorem toClosedDExpr_close_eq (priv : Nat → Name) :
     intro d h
     simp only [OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨df, hdf, da, hda, rfl⟩ := h
-    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close]
+    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, Term.eraseNondep]
     rw [ihf hdf, iha hda]; rfl
   | lam ty b iht ihb =>
     intro d h
     simp only [OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨dt, hdt, db, hdb, rfl⟩ := h
-    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close]
+    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, Term.eraseNondep]
     rw [iht hdt, ihb hdb]; rfl
   | pi ty b iht ihb =>
     intro d h
     simp only [OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨dt, hdt, db, hdb, rfl⟩ := h
-    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close]
+    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, Term.eraseNondep]
     rw [iht hdt, ihb hdb]; rfl
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro d h
     simp only [OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨dt, hdt, dv, hdv, db, hdb, rfl⟩ := h
-    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close]
+    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, Term.eraseNondep]
     rw [iht hdt, ihv hdv, ihb hdb]; rfl
   | proj o i s ihs =>
     intro d h
     simp only [OpenTerm.toClosedDExpr, Bind.bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at h
     obtain ⟨ds, hds, rfl⟩ := h
-    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close]
+    simp only [dexprToTerm, OpenTerm.ofDExpr, OpenTerm.close, Term.eraseNondep]
     rw [ihs hds]; rfl
   | natLit k => intro d h; cases h; rfl
   | strLit s => intro d h; cases h; rfl
@@ -381,7 +423,7 @@ theorem term_toOpen_close (priv : Nat → Name) (t : Term) :
   | app _ _ ih1 ih2 => exact congrArg₂ Term.app ih1 ih2
   | lam _ _ ih1 ih2 => exact congrArg₂ Term.lam ih1 ih2
   | pi _ _ ih1 ih2 => exact congrArg₂ Term.pi ih1 ih2
-  | letE _ _ _ ih1 ih2 ih3 => simp only [Term.toOpen, OpenTerm.close, ih1, ih2, ih3]
+  | letE _ _ _ _ ih1 ih2 ih3 => simp only [Term.toOpen, OpenTerm.close, ih1, ih2, ih3]
   | proj _ _ _ ih => exact congrArg (Term.proj _ _) ih
 
 /-- Prepend one binder to a telescope `Ctx ζ ℓ (a + 1) (a + 1 + k)`. -/
@@ -659,39 +701,70 @@ private theorem level_inst_max_rt {ℓ ℓ' : Nat} (σ : Param ℓ → Level ℓ
     (u.max v){σ} = u{σ}.max v{σ} := by
   rcases u; rcases v; rfl
 
-private theorem univCopy_unchanged (psC : List Name) (ls : List RawUniv) :
-    ∀ (x x' : RawUniv), univCopy psC ls x = some (x', false) → x' = x
+theorem univCopyCore_unchanged (psC : List Name) (ls : List RawUniv) :
+    ∀ (x x' : RawUniv), univCopyCore psC ls x = some (x', false) → x' = x
   | .zero, _, h => by cases h; rfl
   | .param p, _, h => by
-    simp only [univCopy] at h
+    simp only [univCopyCore] at h
     cases hidx : psC.idxOf? p with
     | none => simp [hidx] at h; exact h.symm
     | some i =>
       simp only [hidx] at h
       cases hget : ls[i]? <;> simp [hget] at h
   | .succ x, _, h => by
-    simp only [univCopy, Option.map_eq_some_iff] at h
+    simp only [univCopyCore, Option.map_eq_some_iff] at h
     obtain ⟨⟨x₁, rx⟩, hcx, hrx⟩ := h
     cases rx <;> simp at hrx
     exact hrx.symm
   | .max x y, _, h => by
-    simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    simp only [univCopyCore, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
     obtain ⟨⟨x₁, rx⟩, hcx, ⟨y₁, ry⟩, hcy, hxy⟩ := h
     cases rx <;> cases ry <;> simp at hxy
     exact hxy.symm
   | .imax x y, _, h => by
-    simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    simp only [univCopyCore, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
     obtain ⟨⟨x₁, rx⟩, hcx, ⟨y₁, ry⟩, hcy, hxy⟩ := h
     cases rx <;> cases ry <;> simp at hxy
     exact hxy.symm
 
-theorem univCopy_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.Nodup)
+private theorem univCopyCore_isSome {ps : List Name} {ls : List RawUniv} (hlen : ps.length ≤ ls.length) :
+    ∀ u : RawUniv, ∃ p, univCopyCore ps ls u = some p
+  | .zero => ⟨(.zero, false), rfl⟩
+  | .param p => by
+    unfold univCopyCore
+    cases hi : ps.idxOf? p with
+    | none => exact ⟨(.param p, false), rfl⟩
+    | some i =>
+      have hlt : i < ps.length := (List.idxOf?_eq_some_iff.mp hi).1
+      exact ⟨(ls[i]'(by omega), true), by dsimp only; rw [List.getElem?_eq_getElem (by omega)]; rfl⟩
+  | .succ a => by
+    obtain ⟨⟨a', ra⟩, ha⟩ := univCopyCore_isSome hlen a
+    exact ⟨if ra then (a'.succ, true) else (a.succ, false), by simp only [univCopyCore, ha, Option.map_some]⟩
+  | .max a b => by
+    obtain ⟨⟨a', ra⟩, ha⟩ := univCopyCore_isSome hlen a
+    obtain ⟨⟨b', rb⟩, hb⟩ := univCopyCore_isSome hlen b
+    exact ⟨if ra || rb then (univMkMax a' b', true) else (a.max b, false),
+      by simp only [univCopyCore, ha, hb, Option.bind_some, Option.map_some]⟩
+  | .imax a b => by
+    obtain ⟨⟨a', ra⟩, ha⟩ := univCopyCore_isSome hlen a
+    obtain ⟨⟨b', rb⟩, hb⟩ := univCopyCore_isSome hlen b
+    exact ⟨if ra || rb then (univMkImax a' b', true) else (a.imax b, false),
+      by simp only [univCopyCore, ha, hb, Option.bind_some, Option.map_some]⟩
+
+theorem univCopy_isSome {ps : List Name} {ls : List RawUniv} (hlen : ps.length ≤ ls.length)
+    (u : RawUniv) : ∃ p, univCopy ps ls u = some p := by
+  unfold univCopy
+  split
+  · exact ⟨_, rfl⟩
+  · exact univCopyCore_isSome hlen u
+
+private theorem univCopyCore_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.Nodup)
     {ls : List RawUniv} {us : Fin psC.length → Level psB.length}
     (hlen : ls.length = psC.length)
     (hus : ∀ i : Fin psC.length, ULevel.Denotes psB (ULevel.ofRaw (ls[i.val]'(by omega))) (us i)) :
     ∀ {u u' : RawUniv} {r : Bool} {l : Level psC.length},
       ULevel.Denotes psC (ULevel.ofRaw u) l →
-      univCopy psC ls u = some (u', r) →
+      univCopyCore psC ls u = some (u', r) →
       ULevel.Denotes psB (ULevel.ofRaw u') (l{us}) := by
   intro u
   induction u with
@@ -707,7 +780,7 @@ theorem univCopy_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.No
       have hidx : psC.idxOf? p = some i.val := by
         rw [hp]
         exact list_idxOf?_getElem_rt hndC i.isLt
-      simp only [univCopy, hidx, List.getElem?_eq_getElem (show i.val < ls.length by omega),
+      simp only [univCopyCore, hidx, List.getElem?_eq_getElem (show i.val < ls.length by omega),
         Option.map_some, Option.some.injEq, Prod.mk.injEq] at hc
       obtain ⟨rfl, rfl⟩ := hc
       exact hus i
@@ -716,7 +789,7 @@ theorem univCopy_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.No
     intro u' r l hd hc
     cases hd with
     | @succ _ lu ha =>
-      simp only [univCopy, Option.map_eq_some_iff] at hc
+      simp only [univCopyCore, Option.map_eq_some_iff] at hc
       obtain ⟨⟨a', ra⟩, hca, hres⟩ := hc
       have hda' := ih ha hca
       cases ra with
@@ -727,13 +800,13 @@ theorem univCopy_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.No
       | false =>
         simp only [Bool.false_eq_true, ↓reduceIte, Prod.mk.injEq] at hres
         obtain ⟨rfl, rfl⟩ := hres
-        rw [← univCopy_unchanged psC ls a a' hca]
+        rw [← univCopyCore_unchanged psC ls a a' hca]
         simpa [ULevel.ofRaw, Level.inst_succ] using ULevel.Denotes.succ hda'
   | max a b iha ihb =>
     intro u' r l hd hc
     cases hd with
     | @max _ _ lu lv ha hb =>
-      simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hc
+      simp only [univCopyCore, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hc
       obtain ⟨⟨a', ra⟩, hca, ⟨b', rb⟩, hcb, hres⟩ := hc
       have hda' := iha ha hca
       have hdb' := ihb hb hcb
@@ -747,13 +820,13 @@ theorem univCopy_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.No
         subst hra; subst hrb
         simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, Prod.mk.injEq] at hres
         obtain ⟨rfl, rfl⟩ := hres
-        rw [← univCopy_unchanged psC ls a a' hca, ← univCopy_unchanged psC ls b b' hcb, level_inst_max_rt]
+        rw [← univCopyCore_unchanged psC ls a a' hca, ← univCopyCore_unchanged psC ls b b' hcb, level_inst_max_rt]
         exact ULevel.Denotes.max hda' hdb'
   | imax a b iha ihb =>
     intro u' r l hd hc
     cases hd with
     | @imax _ _ lu lv ha hb =>
-      simp only [univCopy, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hc
+      simp only [univCopyCore, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hc
       obtain ⟨⟨a', ra⟩, hca, ⟨b', rb⟩, hcb, hres⟩ := hc
       have hda' := iha ha hca
       have hdb' := ihb hb hcb
@@ -766,8 +839,31 @@ theorem univCopy_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.No
         subst hra; subst hrb
         simp only [Bool.or_self, Bool.false_eq_true, ↓reduceIte, Prod.mk.injEq] at hres
         obtain ⟨rfl, rfl⟩ := hres
-        rw [← univCopy_unchanged psC ls a a' hca, ← univCopy_unchanged psC ls b b' hcb]
+        rw [← univCopyCore_unchanged psC ls a a' hca, ← univCopyCore_unchanged psC ls b b' hcb]
         simpa [ULevel.ofRaw, Level.inst_imax] using ULevel.Denotes.imax hda' hdb'
+
+theorem univCopy_denotes {psC psB : List Name} (hndC : psC.Nodup) (hndB : psB.Nodup)
+    {ls : List RawUniv} {us : Fin psC.length → Level psB.length}
+    (hlen : ls.length = psC.length)
+    (hus : ∀ i : Fin psC.length, ULevel.Denotes psB (ULevel.ofRaw (ls[i.val]'(by omega))) (us i)) :
+    ∀ {u u' : RawUniv} {r : Bool} {l : Level psC.length},
+      ULevel.Denotes psC (ULevel.ofRaw u) l →
+      univCopy psC ls u = some (u', r) →
+      ULevel.Denotes psB (ULevel.ofRaw u') (l{us}) := by
+  intro u u' r l hd hc
+  unfold univCopy at hc
+  split at hc
+  · rename_i heq
+    cases hc
+    subst ls
+    generalize ULevel.ofRaw u = v at hd ⊢
+    induction hd with
+    | zero => exact .zero
+    | param i => simpa [ULevel.ofRaw, Level.inst_param] using hus i
+    | succ _ ih => rw [Level.inst_succ]; exact .succ ih
+    | max _ _ iha ihb => rw [level_inst_max_rt]; exact .max iha ihb
+    | imax _ _ iha ihb => rw [Level.inst_imax]; exact .imax iha ihb
+  · exact univCopyCore_denotes hndC hndB hlen hus hd hc
 
 /-- Instantiate levels in a `LocalTele`. -/
 def localTeleInstL {ζ : Sigs} {ℓ ℓ' : Nat} (ls : Param ℓ → Level ℓ') :
@@ -2178,7 +2274,7 @@ def Term.AvoidsNames (banned : Name → Prop) : Term → Prop
   | .const n _ => ¬ banned n
   | .app f a => f.AvoidsNames banned ∧ a.AvoidsNames banned
   | .lam d b | .pi d b => d.AvoidsNames banned ∧ b.AvoidsNames banned
-  | .letE t v b => t.AvoidsNames banned ∧ v.AvoidsNames banned ∧ b.AvoidsNames banned
+  | .letE t v b _ => t.AvoidsNames banned ∧ v.AvoidsNames banned ∧ b.AvoidsNames banned
   | .proj o _ s => ¬ banned o ∧ s.AvoidsNames banned
   | .natLit k => ∀ n ∈ natLitUsedNames k, ¬ banned n
   | .strLit s => ∀ n ∈ strLitUsedNames s, ¬ banned n
@@ -2190,7 +2286,7 @@ def Term.ClosedAt : Nat → Term → Prop
   | _, .free _ | _, .sort _ | _, .const _ _ | _, .natLit _ | _, .strLit _ | _, .byteArrayLit _ => True
   | d, .app f a => f.ClosedAt d ∧ a.ClosedAt d
   | d, .lam ty b | d, .pi ty b => ty.ClosedAt d ∧ b.ClosedAt (d + 1)
-  | d, .letE ty v b => ty.ClosedAt d ∧ v.ClosedAt d ∧ b.ClosedAt (d + 1)
+  | d, .letE ty v b _ => ty.ClosedAt d ∧ v.ClosedAt d ∧ b.ClosedAt (d + 1)
   | d, .proj _ _ s => s.ClosedAt d
 
 /-- Every `.free x` occurring in `t` satisfies `P x`. -/
@@ -2199,7 +2295,7 @@ def Term.FreeOK (P : Nat → Prop) : Term → Prop
   | .bound _ | .sort _ | .const _ _ | .natLit _ | .strLit _ | .byteArrayLit _ => True
   | .app f a => f.FreeOK P ∧ a.FreeOK P
   | .lam ty b | .pi ty b => ty.FreeOK P ∧ b.FreeOK P
-  | .letE ty v b => ty.FreeOK P ∧ v.FreeOK P ∧ b.FreeOK P
+  | .letE ty v b _ => ty.FreeOK P ∧ v.FreeOK P ∧ b.FreeOK P
   | .proj _ _ s => s.FreeOK P
 
 /-- `axMap` commutes with `canonicalProjTerm` at any predecessor head `η₀.map (famAxPrefix ...)`. -/
@@ -2788,7 +2884,7 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
           | app _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | lam _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | pi _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
-          | letE _ _ _ ih1 ih2 ih3 => exact fun ⟨h1, h2, h3⟩ => ⟨ih1 h1, ih2 h2, ih3 h3⟩
+          | letE _ _ _ _ ih1 ih2 ih3 => exact fun ⟨h1, h2, h3⟩ => ⟨ih1 h1, ih2 h2, ih3 h3⟩
           | proj _ _ _ ih => exact ih
         refine hmono (fun x hx v₁ hv₁ => ?_) b hfr.2
         simp only [liftFree, Option.map_eq_some_iff] at hv₁ ⊢
@@ -2887,7 +2983,7 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
           | app _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | lam _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | pi _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
-          | letE _ _ _ ih1 ih2 ih3 => exact fun ⟨h1, h2, h3⟩ => ⟨ih1 h1, ih2 h2, ih3 h3⟩
+          | letE _ _ _ _ ih1 ih2 ih3 => exact fun ⟨h1, h2, h3⟩ => ⟨ih1 h1, ih2 h2, ih3 h3⟩
           | proj _ _ _ ih => exact ih
         refine hmono (fun x hx v₁ hv₁ => ?_) b hfr.2
         simp only [liftFree, Option.map_eq_some_iff] at hv₁ ⊢
@@ -2898,7 +2994,7 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
         simp [Expr.wk, Expr.wkFrom, Ren.wkFrom, w₂.isLt]
       exact .pi (iht hΓ₁ hτ hcomm hbd hcl.1 hfr.1 hav.1 ht htSort)
         (ihb (Ξ₁ := Ξ₁.snocVar t') (hΓ₁.snoc ⟨uD, htSort⟩) hτ' hcomm' hbd' hcl.2 hfr' hav.2 hb hbSort)
-  | letE ty v b iht ihv ihb =>
+  | letE ty v b _ iht ihv ihb =>
     intro d n₁ m₁ n₂ m₂ Ξ₁ Ξ₂ σ τ φ₁ φ₂ e T mapE mapC hΓ₁ hτ hcomm hbd hcl hfr hav hrd hty
     cases hrd with
     | letE ht hv hb =>
@@ -2953,7 +3049,7 @@ theorem reads_collapse_gen (P : Pred) {ℓ₀ k : Nat} {fe : FormerEv P.E ℓ₀
           | app _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | lam _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
           | pi _ _ ih1 ih2 => exact fun ⟨h1, h2⟩ => ⟨ih1 h1, ih2 h2⟩
-          | letE _ _ _ ih1 ih2 ih3 => exact fun ⟨h1, h2, h3⟩ => ⟨ih1 h1, ih2 h2, ih3 h3⟩
+          | letE _ _ _ _ ih1 ih2 ih3 => exact fun ⟨h1, h2, h3⟩ => ⟨ih1 h1, ih2 h2, ih3 h3⟩
           | proj _ _ _ ih => exact ih
         refine hmono (fun x hx v₁ hv₁ => ?_) b hfr.2.2
         simp only [liftFree, Option.map_eq_some_iff] at hv₁ ⊢

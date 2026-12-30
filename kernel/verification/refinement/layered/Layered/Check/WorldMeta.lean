@@ -158,17 +158,17 @@ theorem hasFree_of_raw (hW : ∀ (e : U32) x, nodes e.val = some x → W.node e 
     by_cases h0 : 0 < rf.freeBound
     · exact .appL (hW _ _ hc) (ihf h0)
     · exact .appR (hW _ _ hc) (iha (by omega))
-  | @lam _ _ _ rt _ hc _ _ iht ihb =>
+  | @lam _ _ _ rt _ _ _ hc _ _ iht ihb =>
     intro hp; simp only [RawTerm.freeBound] at hp
     by_cases h0 : 0 < rt.freeBound
     · exact .lamD (hW _ _ hc) (iht h0)
     · exact .lamB (hW _ _ hc) (ihb (by omega))
-  | @pi _ _ _ rt _ hc _ _ iht ihb =>
+  | @pi _ _ _ rt _ _ _ hc _ _ iht ihb =>
     intro hp; simp only [RawTerm.freeBound] at hp
     by_cases h0 : 0 < rt.freeBound
     · exact .piD (hW _ _ hc) (iht h0)
     · exact .piB (hW _ _ hc) (ihb (by omega))
-  | @letE _ _ _ _ rt rv _ hc _ _ _ iht ihv ihb =>
+  | @letE _ _ _ _ rt rv _ _ _ hc _ _ _ iht ihv ihb =>
     intro hp; simp only [RawTerm.freeBound] at hp
     by_cases h0 : 0 < rt.freeBound
     · exact .letT (hW _ _ hc) (iht h0)

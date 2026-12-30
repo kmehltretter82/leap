@@ -313,7 +313,7 @@ theorem term_toOpen_closedAt {d : Nat} {t : Term} (h : t.ClosedAt d) : t.toOpen.
   | app _ _ ihf iha => exact ⟨ihf h.1, iha h.2⟩
   | lam _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
   | pi _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
-  | letE _ _ _ iht ihv ihb => exact ⟨iht h.1, ihv h.2.1, ihb h.2.2⟩
+  | letE _ _ _ _ iht ihv ihb => exact ⟨iht h.1, ihv h.2.1, ihb h.2.2⟩
   | proj _ _ _ ihs => exact ihs h
 
 theorem openTerm_close_closedAt (priv : Nat → Name) {d : Nat} {t : OpenTerm}
@@ -324,7 +324,7 @@ theorem openTerm_close_closedAt (priv : Nat → Name) {d : Nat} {t : OpenTerm}
   | app _ _ ihf iha => exact ⟨ihf h.1, iha h.2⟩
   | lam _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
   | pi _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
-  | letE _ _ _ iht ihv ihb => exact ⟨iht h.1, ihv h.2.1, ihb h.2.2⟩
+  | letE _ _ _ _ iht ihv ihb => exact ⟨iht h.1, ihv h.2.1, ihb h.2.2⟩
   | proj _ _ _ ihs => exact ihs h
 
 theorem openTerm_closedAt_mono {Hd : Type} {d₁ d₂ : Nat} {t : OpenTermH Hd}
@@ -335,7 +335,7 @@ theorem openTerm_closedAt_mono {Hd : Type} {d₁ d₂ : Nat} {t : OpenTermH Hd}
   | app _ _ ihf iha => exact ⟨ihf hle h.1, iha hle h.2⟩
   | lam _ _ iht ihb => exact ⟨iht hle h.1, ihb (Nat.succ_le_succ hle) h.2⟩
   | pi _ _ iht ihb => exact ⟨iht hle h.1, ihb (Nat.succ_le_succ hle) h.2⟩
-  | letE _ _ _ iht ihv ihb => exact ⟨iht hle h.1, ihv hle h.2.1, ihb (Nat.succ_le_succ hle) h.2.2⟩
+  | letE _ _ _ _ iht ihv ihb => exact ⟨iht hle h.1, ihv hle h.2.1, ihb (Nat.succ_le_succ hle) h.2.2⟩
   | proj _ _ _ ihs => exact ihs hle h
 
 theorem openTerm_closedAt_mapVars {Hd : Type}
@@ -357,7 +357,7 @@ theorem openTerm_closedAt_mapVars {Hd : Type}
     | pi _ _ iht ihb =>
       intro s ⟨h1, h2⟩
       exact ⟨iht s h1, by simpa only [Nat.add_assoc] using ihb (s + 1) (by simpa only [Nat.add_assoc] using h2)⟩
-    | letE _ _ _ iht ihv ihb =>
+    | letE _ _ _ _ iht ihv ihb =>
       intro s ⟨h1, h2, h3⟩
       exact ⟨iht s h1, ihv s h2,
         by simpa only [Nat.add_assoc] using ihb (s + 1) (by simpa only [Nat.add_assoc] using h3)⟩
@@ -403,7 +403,7 @@ theorem openTerm_closedAt_spine {Hd : Type} {d : Nat} :
     · exact h2 x h
     · simp only [List.mem_singleton] at h; subst h; exact ha
   | .bound _, h | .free _, h | .sort _, h | .const _ _, h | .lam _ _, h | .pi _ _, h
-  | .letE _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
+  | .letE _ _ _ _, h | .proj _ _ _, h | .natLit _, h | .strLit _, h | .byteArrayLit _, h =>
     ⟨h, fun _ hx => by cases hx⟩
 
 theorem openTerm_closedAt_substLevels {Hd : Type} {ps : List Name} {us : List ULevel}
@@ -414,7 +414,7 @@ theorem openTerm_closedAt_substLevels {Hd : Type} {ps : List Name} {us : List UL
   | app _ _ ihf iha => exact ⟨ihf h.1, iha h.2⟩
   | lam _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
   | pi _ _ iht ihb => exact ⟨iht h.1, ihb h.2⟩
-  | letE _ _ _ iht ihv ihb => exact ⟨iht h.1, ihv h.2.1, ihb h.2.2⟩
+  | letE _ _ _ _ iht ihv ihb => exact ⟨iht h.1, ihv h.2.1, ihb h.2.2⟩
   | proj _ _ _ ihs => exact ihs h
 
 theorem openTerm_closedAt_lvlMapEq {Hd : Type} {d : Nat} {t₁ t₂ : OpenTermH Hd}
@@ -452,7 +452,7 @@ theorem openTerm_closedAt_bindRaw {Hd : Type} {lambda : Bool} :
 theorem openTerm_closedAt_exposeStep (P : Pred) {x y : OpenTerm}
     (h : ExposeStepT P.rows x y) (hx : x.ClosedAt 0) : y.ClosedAt 0 := by
   have ⟨hhd, hargs⟩ := openTerm_closedAt_spine hx
-  rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, rest, hsp, rfl⟩ |
+  rcases h with ⟨A, b, v, rest, hsp, rfl⟩ | ⟨A, v, b, _, rest, hsp, rfl⟩ |
     ⟨n, us, rest, r, v, hints, V', hsp, hrmem, _, hrkind, hrU, hrP, _, hlvl, rfl⟩
   · rw [hsp] at hhd hargs
     exact openTerm_closedAt_apps
@@ -519,7 +519,7 @@ theorem openTerm_mentions_bindRaw_false {active : List SessionHead} {lambda : Bo
     | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 =>
       intro x d h; simp only [OpenTermH.mapVars, OpenTerm.mentions, Bool.or_eq_false_iff] at h ⊢
       exact ⟨ih1 x d h.1, ih2 x (d + 1) h.2⟩
-    | letE _ _ _ ih1 ih2 ih3 =>
+    | letE _ _ _ _ ih1 ih2 ih3 =>
       intro x d h; simp only [OpenTermH.mapVars, OpenTerm.mentions, Bool.or_eq_false_iff] at h ⊢
       exact ⟨⟨ih1 x d h.1.1, ih2 x d h.1.2⟩, ih3 x (d + 1) h.2⟩
     | proj _ _ _ ih =>
@@ -558,7 +558,7 @@ theorem openTerm_freeIn_bindRaw_false {y : Nat} {lambda : Bool} :
     | lam _ _ ih1 ih2 | pi _ _ ih1 ih2 =>
       intro x d h; simp only [OpenTermH.mapVars, OpenTermH.freeIn, Bool.or_eq_false_iff] at h ⊢
       exact ⟨ih1 x d h.1, ih2 x (d + 1) h.2⟩
-    | letE _ _ _ ih1 ih2 ih3 =>
+    | letE _ _ _ _ ih1 ih2 ih3 =>
       intro x d h; simp only [OpenTermH.mapVars, OpenTermH.freeIn, Bool.or_eq_false_iff] at h ⊢
       exact ⟨⟨ih1 x d h.1.1, ih2 x d h.1.2⟩, ih3 x (d + 1) h.2⟩
     | proj _ _ _ ih => intro x d h; exact ih x d h
@@ -600,7 +600,7 @@ theorem openTerm_close_freeOK (priv : Nat → Name) {Q : Nat → Prop} {t : Open
   | pi _ _ ihd ihb =>
     exact ⟨ihd fun x hx => h x (by simp [OpenTermH.freeIn, hx]),
            ihb fun x hx => h x (by simp [OpenTermH.freeIn, hx])⟩
-  | letE _ _ _ iht ihv ihb =>
+  | letE _ _ _ _ iht ihv ihb =>
     exact ⟨iht fun x hx => h x (by simp [OpenTermH.freeIn, hx]),
            ihv fun x hx => h x (by simp [OpenTermH.freeIn, hx]),
            ihb fun x hx => h x (by simp [OpenTermH.freeIn, hx])⟩

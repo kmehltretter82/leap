@@ -215,16 +215,16 @@ theorem find_nested_key_spec {mapping : Slice (U32 × U32)} {t : term.Terms}
 /-- Syntactic peeling of `k` leading `Pi` binders from `cur` to `body` in `sc`. -/
 inductive PeelsPis (sc : scope_backend.Storage) : Nat → U32 → U32 → Prop where
   | zero {cur} : PeelsPis sc 0 cur cur
-  | succ {k cur dom body out} :
-      termCell sc cur.val = some (.Pi dom body) →
+  | succ {k cur dom body out binderName info} :
+      termCell sc cur.val = some (.Pi dom body binderName info) →
       PeelsPis sc k body out →
       PeelsPis sc (k + 1) cur out
 
 /-- Syntactic peeling of leading `Pi` domains `doms` starting at `cur` in `sc`. -/
 inductive PeelsPiDomains (sc : scope_backend.Storage) : List U32 → U32 → Prop where
   | nil {cur} : PeelsPiDomains sc ([] : List _) cur
-  | cons {dom doms cur body} :
-      termCell sc cur.val = some (.Pi dom body) →
+  | cons {dom doms cur body binderName info} :
+      termCell sc cur.val = some (.Pi dom body binderName info) →
       PeelsPiDomains sc doms body →
       PeelsPiDomains sc (dom :: doms) cur
 
@@ -251,8 +251,8 @@ private theorem peelDomainsLoop0Terms (arity_msg : Str) (t : term.Terms) :
     obtain ⟨view, read, run⟩ := bind_eq_ok run
     have shape := view_node_spec ht.store.terms.store.packed ht.store.terms.store.extra read
     cases view with
-    | Pi dom body =>
-      have cell : termCell t.scope cur.val = some (.Pi dom body) := by simpa using shape
+    | Pi dom body binderName info =>
+      have cell : termCell t.scope cur.val = some (.Pi dom body binderName info) := by simpa using shape
       obtain ⟨_, bodyIn⟩ := children_lt_of_storeOK ht.store shape
       have hrec := ih iter1 body out run ht bodyIn
       cases out with
@@ -298,8 +298,8 @@ private theorem peelDomainsLoop1Terms (field_msg : Str) (t : term.Terms) :
     obtain ⟨view, read, run⟩ := bind_eq_ok run
     have shape := view_node_spec ht.store.terms.store.packed ht.store.terms.store.extra read
     cases view with
-    | Pi dom body =>
-      have cell : termCell t.scope cur.val = some (.Pi dom body) := by simpa using shape
+    | Pi dom body binderName info =>
+      have cell : termCell t.scope cur.val = some (.Pi dom body binderName info) := by simpa using shape
       obtain ⟨domIn, bodyIn⟩ := children_lt_of_storeOK ht.store shape
       obtain ⟨domains1, push, run⟩ := bind_eq_ok run
       have hdomains1 : ∀ d ∈ domains1.val, d.val < termLen t.scope := by
@@ -367,19 +367,19 @@ inductive ZeroRankNodeReaches (sc : scope_backend.Storage) : U32 → U32 → Pro
       ZeroRankNodeReaches sc a x → ZeroRankNodeReaches sc e x
   | appR {e a b x} : termCell sc e.val = some (.App a b) →
       ZeroRankNodeReaches sc b x → ZeroRankNodeReaches sc e x
-  | piL {e a b x} : termCell sc e.val = some (.Pi a b) →
+  | piL {e a b x binderName info} : termCell sc e.val = some (.Pi a b binderName info) →
       ZeroRankNodeReaches sc a x → ZeroRankNodeReaches sc e x
-  | piR {e a b x} : termCell sc e.val = some (.Pi a b) →
+  | piR {e a b x binderName info} : termCell sc e.val = some (.Pi a b binderName info) →
       ZeroRankNodeReaches sc b x → ZeroRankNodeReaches sc e x
-  | lamL {e a b x} : termCell sc e.val = some (.Lam a b) →
+  | lamL {e a b x binderName info} : termCell sc e.val = some (.Lam a b binderName info) →
       ZeroRankNodeReaches sc a x → ZeroRankNodeReaches sc e x
-  | lamR {e a b x} : termCell sc e.val = some (.Lam a b) →
+  | lamR {e a b x binderName info} : termCell sc e.val = some (.Lam a b binderName info) →
       ZeroRankNodeReaches sc b x → ZeroRankNodeReaches sc e x
-  | letTy {e a b c x} : termCell sc e.val = some (.Let a b c) →
+  | letTy {e a b c x binderName nd} : termCell sc e.val = some (.Let a b c binderName nd) →
       ZeroRankNodeReaches sc a x → ZeroRankNodeReaches sc e x
-  | letVal {e a b c x} : termCell sc e.val = some (.Let a b c) →
+  | letVal {e a b c x binderName nd} : termCell sc e.val = some (.Let a b c binderName nd) →
       ZeroRankNodeReaches sc b x → ZeroRankNodeReaches sc e x
-  | letBody {e a b c x} : termCell sc e.val = some (.Let a b c) →
+  | letBody {e a b c x binderName nd} : termCell sc e.val = some (.Let a b c binderName nd) →
       ZeroRankNodeReaches sc c x → ZeroRankNodeReaches sc e x
   | proj {e nm idx a x} : termCell sc e.val = some (.Proj nm idx a) →
       ZeroRankNodeReaches sc a x → ZeroRankNodeReaches sc e x
@@ -396,8 +396,8 @@ inductive SpineOf (sc : scope_backend.Storage) : U32 → U32 → List U32 → Pr
 
 /-- Syntactic maximal `Pi` peeling of `e` into `(doms, tail)` where `tail` is not a `Pi`. -/
 inductive PeelAllPis (sc : scope_backend.Storage) : U32 → List U32 → U32 → Prop where
-  | done {e} : (∀ d b, termCell sc e.val ≠ some (.Pi d b)) → PeelAllPis sc e ([] : List _) e
-  | step {e d b doms tail} : termCell sc e.val = some (.Pi d b) →
+  | done {e} : (∀ d b nm bi, termCell sc e.val ≠ some (.Pi d b nm bi)) → PeelAllPis sc e ([] : List _) e
+  | step {e d b doms tail nm bi} : termCell sc e.val = some (.Pi d b nm bi) →
       PeelAllPis sc b doms tail → PeelAllPis sc e (d :: doms) tail
 
 /-- The root list `zero_rank_scan_field` scans for unmatched auxiliary mentions on field pair
@@ -439,10 +439,11 @@ private theorem setMem_iff_hashSetMem {K S A : Type}
 private theorem view_node_pi_eq {sc : scope_backend.Storage} {e : U32} {nv : scope_backend.NodeView}
     (hp : ArenaWF sc.packed) (he : ArenaWF sc.extra)
     (hview : scope_backend.Storage.view_node sc e = .ok nv) {d b : U32}
-    (hcell : termCell sc e.val = some (.Pi d b)) : nv = .Pi d b := by
+    {nm : U32} {bi : U8}
+    (hcell : termCell sc e.val = some (.Pi d b nm bi)) : nv = .Pi d b nm bi := by
   have hcg := view_node_cell hp he hview hcell
   cases nv with
-  | Pi x y =>
+  | Pi x y _ _ =>
     dsimp only at hcg
     cases hcg
     rfl
@@ -468,10 +469,10 @@ private theorem peelAllPis_unique {sc : scope_backend.Storage} {e : U32}
   | done hnot =>
     cases h₂ with
     | done _ => exact ⟨rfl, rfl⟩
-    | step hcell _ => exact absurd hcell (hnot _ _)
+    | step hcell _ => exact absurd hcell (hnot _ _ _ _)
   | step hcell hrest ih =>
     cases h₂ with
-    | done hnot => exact absurd hcell (hnot _ _)
+    | done hnot => exact absurd hcell (hnot _ _ _ _)
     | step hcell₂ hrest₂ =>
       rw [hcell] at hcell₂
       cases hcell₂
@@ -554,16 +555,16 @@ private theorem scanFieldLoop0Terms (t : term.Terms) :
   simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at run
   obtain ⟨view, read, run⟩ := bind_eq_ok run
   cases view with
-  | Pi dom body =>
+  | Pi dom body binderName info =>
     have shape := view_node_spec ht.store.terms.store.packed ht.store.terms.store.extra read
-    have hcell : termCell t.scope cur.val = some (.Pi dom body) := by simpa using shape
+    have hcell : termCell t.scope cur.val = some (.Pi dom body binderName info) := by simpa using shape
     obtain ⟨_, bodyIn⟩ := children_lt_of_storeOK ht.store shape
     obtain ⟨bound, doms, peels⟩ := ih body out run ht bodyIn
     exact ⟨bound, dom :: doms, PeelAllPis.step hcell peels⟩
   | _ =>
     cases Result.ok_injective run
     refine ⟨hcur, [], PeelAllPis.done ?_⟩
-    intro d b hcell
+    intro d b nm bi hcell
     have hview := view_node_pi_eq ht.store.terms.store.packed ht.store.terms.store.extra read hcell
     cases hview
 
@@ -580,9 +581,9 @@ private theorem scanFieldLoop1Terms (t : term.Terms) :
   simp only [term.Terms.Insts.CoreOpsDerefDerefStorage.deref, bind_ok] at run
   obtain ⟨view, read, run⟩ := bind_eq_ok run
   cases view with
-  | Pi dom body =>
+  | Pi dom body binderName info =>
     have shape := view_node_spec ht.store.terms.store.packed ht.store.terms.store.extra read
-    have hcell : termCell t.scope cur.val = some (.Pi dom body) := by simpa using shape
+    have hcell : termCell t.scope cur.val = some (.Pi dom body binderName info) := by simpa using shape
     obtain ⟨domIn, bodyIn⟩ := children_lt_of_storeOK ht.store shape
     obtain ⟨acc1, pushCall, run⟩ := bind_eq_ok run
     obtain ⟨extra, hv, peels, bound, bounds⟩ := ih acc1 body out run ht bodyIn
@@ -596,7 +597,7 @@ private theorem scanFieldLoop1Terms (t : term.Terms) :
   | _ =>
     cases Result.ok_injective run
     refine ⟨[], by simp, PeelAllPis.done ?_, hcur, by simp⟩
-    intro d b hcell
+    intro d b nm bi hcell
     have hview := view_node_pi_eq ht.store.terms.store.packed ht.store.terms.store.extra read hcell
     cases hview
 
@@ -846,7 +847,7 @@ private theorem scanFieldLoop2Terms
       obtain ⟨nd, hcell⟩ := rawTermDenotes_cell hraw
       have viewOK := view_node_cell ht.store.terms.store.packed ht.store.terms.store.extra read hcell
       cases view <;> simp only [bind_ok, Aeneas.Std.uncurry_apply_pair] at viewOK run
-      case App a b1 | Lam a b1 | Pi a b1 =>
+      case App a b1 | Lam a b1 _ _ | Pi a b1 _ _ =>
         subst nd
         peel run as ⟨todo2, pushA⟩
         peel run as ⟨todo3, pushB⟩
@@ -876,7 +877,7 @@ private theorem scanFieldLoop2Terms
         exact finish run htodoBoundNext hwalkNext hseenConstNext hseen1Old
           (fun x hx => Or.inr (hnext ▸ List.mem_append_left _ hx)) hseen1E
           (fun q hq => hq) (fun q hq => Or.inl hq)
-      case Let a b1 c0 =>
+      case Let a b1 c0 _ _ =>
         subst nd
         peel run as ⟨todo2, pushA⟩
         peel run as ⟨todo3, pushB⟩
@@ -2996,7 +2997,7 @@ private theorem param_locals_loop_terms_phys :
     obtain ⟨view, read, run⟩ := bind_eq_ok run
     have spec := view_node_spec phys.terms.store.terms.store.packed phys.terms.store.terms.store.extra read
     cases view with
-    | Pi a b =>
+    | Pi a b nm bi =>
       obtain ⟨domainBound, bodyBound⟩ := pi_children_lt phys.terms tyBound spec
       obtain ⟨⟨a', ck1⟩, stripped, run⟩ := bind_eq_ok run
       obtain ⟨phys1, pre1, env1, bound1⟩ := unannotated_terms_phys_frame phys domainBound stripped
@@ -3334,7 +3335,7 @@ private theorem instantiateParamsLoopTerms :
     cases Result.ok_injective deref
     obtain ⟨view, read, call⟩ := bind_eq_ok call
     cases view with
-    | Pi _ body =>
+    | Pi _ body _ _ =>
       obtain ⟨⟨value, next⟩, subst, call⟩ := bind_eq_ok call
       have bodyIn : body.val < termLen s.t.scope :=
         (children_lt_of_storeOK phys.store (view_node_spec phys.store.terms.store.packed phys.store.terms.store.extra read)).2
@@ -3906,10 +3907,10 @@ private theorem copyLevelsGoTerms :
       obtain ⟨physF, preF, metaF, boundF, memoF⟩ := copyLevelsFinishTerms (t' := t2) (e := e)
         (n := .App i i1) (lc := copy2) (memo := cache2) (out := out) phys2 he2 memo2 run
       exact ⟨physF, pre1.trans (pre2.trans preF), meta1.trans (meta2.trans metaF), boundF, memoF⟩
-    | Lam a b =>
+    | Lam a b nm bi =>
       obtain ⟨⟨i, t1, copy1, cache1⟩, callA, select⟩ := bind_eq_ok select
       obtain ⟨⟨i1, t2, copy2, cache2⟩, callB, select⟩ := bind_eq_ok select
-      have hstage : stage = Sum.inl (t2, copy2, cache2, expr_ast.Node.Lam i i1) :=
+      have hstage : stage = Sum.inl (t2, copy2, cache2, expr_ast.Node.Lam i i1 nm bi) :=
         (Result.ok_injective select).symm
       subst stage
       obtain ⟨aIn, bIn⟩ := children_lt_of_storeOK ht.store shape
@@ -3921,12 +3922,12 @@ private theorem copyLevelsGoTerms :
       have he2 : e.val < termLen t2.scope := (he.trans_le termsLe1).trans_le termsLe2
       simp only at run
       obtain ⟨physF, preF, metaF, boundF, memoF⟩ := copyLevelsFinishTerms (t' := t2) (e := e)
-        (n := .Lam i i1) (lc := copy2) (memo := cache2) (out := out) phys2 he2 memo2 run
+        (n := .Lam i i1 nm bi) (lc := copy2) (memo := cache2) (out := out) phys2 he2 memo2 run
       exact ⟨physF, pre1.trans (pre2.trans preF), meta1.trans (meta2.trans metaF), boundF, memoF⟩
-    | Pi a b =>
+    | Pi a b nm bi =>
       obtain ⟨⟨i, t1, copy1, cache1⟩, callA, select⟩ := bind_eq_ok select
       obtain ⟨⟨i1, t2, copy2, cache2⟩, callB, select⟩ := bind_eq_ok select
-      have hstage : stage = Sum.inl (t2, copy2, cache2, expr_ast.Node.Pi i i1) :=
+      have hstage : stage = Sum.inl (t2, copy2, cache2, expr_ast.Node.Pi i i1 nm bi) :=
         (Result.ok_injective select).symm
       subst stage
       obtain ⟨aIn, bIn⟩ := children_lt_of_storeOK ht.store shape
@@ -3938,13 +3939,13 @@ private theorem copyLevelsGoTerms :
       have he2 : e.val < termLen t2.scope := (he.trans_le termsLe1).trans_le termsLe2
       simp only at run
       obtain ⟨physF, preF, metaF, boundF, memoF⟩ := copyLevelsFinishTerms (t' := t2) (e := e)
-        (n := .Pi i i1) (lc := copy2) (memo := cache2) (out := out) phys2 he2 memo2 run
+        (n := .Pi i i1 nm bi) (lc := copy2) (memo := cache2) (out := out) phys2 he2 memo2 run
       exact ⟨physF, pre1.trans (pre2.trans preF), meta1.trans (meta2.trans metaF), boundF, memoF⟩
-    | Let a b c =>
+    | Let a b c nm nd =>
       obtain ⟨⟨i, t1, copy1, cache1⟩, callA, select⟩ := bind_eq_ok select
       obtain ⟨⟨i1, t2, copy2, cache2⟩, callB, select⟩ := bind_eq_ok select
       obtain ⟨⟨i2, t3, copy3, cache3⟩, callC, select⟩ := bind_eq_ok select
-      have hstage : stage = Sum.inl (t3, copy3, cache3, expr_ast.Node.Let i i1 i2) :=
+      have hstage : stage = Sum.inl (t3, copy3, cache3, expr_ast.Node.Let i i1 i2 nm nd) :=
         (Result.ok_injective select).symm
       subst stage
       obtain ⟨aIn, bIn, cIn⟩ := children_lt_of_storeOK ht.store shape
@@ -3959,7 +3960,7 @@ private theorem copyLevelsGoTerms :
       have he3 : e.val < termLen t3.scope := ((he.trans_le termsLe1).trans_le termsLe2).trans_le termsLe3
       simp only at run
       obtain ⟨physF, preF, metaF, boundF, memoF⟩ := copyLevelsFinishTerms (t' := t3) (e := e)
-        (n := .Let i i1 i2) (lc := copy3) (memo := cache3) (out := out) phys3 he3 memo3 run
+        (n := .Let i i1 i2 nm nd) (lc := copy3) (memo := cache3) (out := out) phys3 he3 memo3 run
       exact ⟨physF, pre1.trans (pre2.trans (pre3.trans preF)),
         meta1.trans (meta2.trans (meta3.trans metaF)), boundF, memoF⟩
     | Proj owner index a =>
@@ -4458,8 +4459,7 @@ theorem nested_add_auxiliary_terms_frame {nst nst' : inductive.Nested} {s s' : p
                 have h := tyBound.trans_le termsLeL
                 simpa using h
               obtain ⟨indNamesPush, pushNames, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
-              obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
+              iterate 4 obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
               obtain ⟨psCloned, cloneCall, hcall⟩ := bind_eq_ok hcall
               rw [Layered.Check.vec_clone_ok (fun _ => rfl)] at cloneCall
               cases Result.ok_injective cloneCall
@@ -4676,29 +4676,29 @@ private theorem replaceTermsNoncontainer
           Result.ok (core.result.Result.Ok i, self2, { input2 with t })
         | core.result.Result.Err _ => Result.ok (r1, self2, input2)
       | core.result.Result.Err _ => Result.ok (r, self1, input1)
-    | scope_backend.NodeView.Lam a b =>
+    | scope_backend.NodeView.Lam a b nm bi =>
       let (r, self1, input1) ← replace nst input a
       match r with
       | core.result.Result.Ok val =>
         let (r1, self2, input2) ← replace self1 input1 b
         match r1 with
         | core.result.Result.Ok val1 =>
-          let (i, t) ← term.Terms.node input2.t (expr_ast.Node.Lam val val1)
+          let (i, t) ← term.Terms.node input2.t (expr_ast.Node.Lam val val1 nm bi)
           Result.ok (core.result.Result.Ok i, self2, { input2 with t })
         | core.result.Result.Err _ => Result.ok (r1, self2, input2)
       | core.result.Result.Err _ => Result.ok (r, self1, input1)
-    | scope_backend.NodeView.Pi a b =>
+    | scope_backend.NodeView.Pi a b nm bi =>
       let (r, self1, input1) ← replace nst input a
       match r with
       | core.result.Result.Ok val =>
         let (r1, self2, input2) ← replace self1 input1 b
         match r1 with
         | core.result.Result.Ok val1 =>
-          let (i, t) ← term.Terms.node input2.t (expr_ast.Node.Pi val val1)
+          let (i, t) ← term.Terms.node input2.t (expr_ast.Node.Pi val val1 nm bi)
           Result.ok (core.result.Result.Ok i, self2, { input2 with t })
         | core.result.Result.Err _ => Result.ok (r1, self2, input2)
       | core.result.Result.Err _ => Result.ok (r, self1, input1)
-    | scope_backend.NodeView.Let a b c =>
+    | scope_backend.NodeView.Let a b c nm nd =>
       let (r, self1, input1) ← replace nst input a
       match r with
       | core.result.Result.Ok val =>
@@ -4709,7 +4709,7 @@ private theorem replaceTermsNoncontainer
           match r2 with
           | core.result.Result.Ok val2 =>
             let (i, t) ←
-              term.Terms.node input3.t (expr_ast.Node.Let val val1 val2)
+              term.Terms.node input3.t (expr_ast.Node.Let val val1 val2 nm nd)
             Result.ok (core.result.Result.Ok i, self3, { input3 with t })
           | core.result.Result.Err _ => Result.ok (r2, self3, input3)
         | core.result.Result.Err _ => Result.ok (r1, self2, input2)
@@ -4740,14 +4740,14 @@ private theorem replaceTermsNoncontainer
     dsimp only at run
     obtain ⟨left, right⟩ := children_lt_of_storeOK ht.store shape
     exact replaceTermsBinary neutral .App nst input a b out rows run her heh ht hwf hloc left right
-  | Lam a b =>
+  | Lam a b nm bi =>
     dsimp only at run
     obtain ⟨left, right⟩ := children_lt_of_storeOK ht.store shape
-    exact replaceTermsBinary neutral .Lam nst input a b out rows run her heh ht hwf hloc left right
-  | Pi a b =>
+    exact replaceTermsBinary neutral (fun x y => .Lam x y nm bi) nst input a b out rows run her heh ht hwf hloc left right
+  | Pi a b nm bi =>
     dsimp only at run
     obtain ⟨left, right⟩ := children_lt_of_storeOK ht.store shape
-    exact replaceTermsBinary neutral .Pi nst input a b out rows run her heh ht hwf hloc left right
+    exact replaceTermsBinary neutral (fun x y => .Pi x y nm bi) nst input a b out rows run her heh ht hwf hloc left right
   | Proj owner index arg =>
     have argIn := children_lt_of_storeOK ht.store shape
     obtain ⟨⟨answer, midState, mid⟩, replaced, run⟩ := bind_eq_ok run
@@ -4768,7 +4768,7 @@ private theorem replaceTermsNoncontainer
       have wf2 := nestedTermsWF_grow wf1 phys1 phys2 pre2
       exact ⟨shapeNode, phys2, pre1.trans pre2, meta1.trans meta2, wf2, loc1,
         fun x same => by cases same; exact valueBound⟩
-  | Let a b c =>
+  | Let a b c nm nd =>
     obtain ⟨aIn, bIn, cIn⟩ := children_lt_of_storeOK ht.store shape
     obtain ⟨⟨answer, first, mid⟩, left, run⟩ := bind_eq_ok run
     obtain ⟨shape1, phys1, pre1, meta1, wf1, loc1, val1Bound⟩ :=
@@ -5757,7 +5757,7 @@ private theorem templateMapOK_add_auxiliary
               exact ⟨hs2Env.trans hin3Env, by rwa [hin3Env] at hok2⟩
             | inl t3 =>
               obtain ⟨self2, input4, auxctors⟩ := t3
-              iterate 5 obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
+              iterate 7 obtain ⟨_, _, hcall⟩ := bind_eq_ok hcall
               obtain ⟨_, h2⟩ := Prod.mk.inj (Result.ok_injective hcall)
               obtain ⟨rfl, rfl⟩ := Prod.mk.inj h2
               exact ⟨hs2Env.trans hin3Env, by rwa [hin3Env] at hok2⟩
@@ -5878,9 +5878,9 @@ private theorem templateMapOK_replace_uncached :
       obtain ⟨nv, _, hcall⟩ := bind_eq_ok hcall
       cases nv with
       | App a b => exact templateMapOK_replace_binary ih expr_ast.Node.App hok hcall
-      | Lam a b => exact templateMapOK_replace_binary ih expr_ast.Node.Lam hok hcall
-      | Pi a b => exact templateMapOK_replace_binary ih expr_ast.Node.Pi hok hcall
-      | Let a b c =>
+      | Lam a b nm bi => exact templateMapOK_replace_binary ih (fun x y => .Lam x y nm bi) hok hcall
+      | Pi a b nm bi => exact templateMapOK_replace_binary ih (fun x y => .Pi x y nm bi) hok hcall
+      | Let a b c nm nd =>
         obtain ⟨⟨r1, n1, s1⟩, h1, hcall⟩ := bind_eq_ok hcall
         obtain ⟨he1, hm1⟩ := ih nst s a (r1, n1, s1) skip h1 hok
         cases r1 with
@@ -7661,8 +7661,11 @@ private theorem view_node_const_decode {t : term.Terms} (ht : TermsPhysOK t) {hd
           rw [hpCell, Option.some.injEq] at hp'Cell
           subst p'
           exact const_universe_args_spec ht.store.terms.store.level_args ht.store.terms.store.levelArgsBound hcl hsv
+  case Lam | Pi =>
+    iterate 4 obtain ⟨_, _, hview⟩ := bind_eq_ok hview
+    split at hview <;> obtain ⟨_, _, hview⟩ := bind_eq_ok hview <;> cases Result.ok_injective hview
   case Let =>
-    iterate 3 obtain ⟨_, _, hview⟩ := bind_eq_ok hview
+    iterate 6 obtain ⟨_, _, hview⟩ := bind_eq_ok hview
     cases Result.ok_injective hview
   case Proj =>
     iterate 3 obtain ⟨_, _, hview⟩ := bind_eq_ok hview

@@ -831,6 +831,9 @@ theorem footprintClosed {W : World} {g : GenContextC} (hkm : GenKnownMatch W g) 
     | lamTypeBody hb => exact .ofKey (.inr (.inr (.lamBody hnd hb)))
     | lamTypeEnv he => exact .ofKey (.inr (.inl (CEnvNames.of_restricts hres he)))
   | inferPi _ _ _ _ _ _ _ _ _ _ _ _ _ => intro c hc; cases hc
+  | tailEnd _ _ | tailLet _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+  | tailHave _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => intro _ h; cases h
+  | haveFull _ _ _ _ io => exact io
   | letIO hnd _ _ ihV ihB =>
     intro c hc
     refine (ihB c hc).mono ?_

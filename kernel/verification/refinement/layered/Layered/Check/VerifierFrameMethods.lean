@@ -23,6 +23,12 @@ theorem eq {rows Δ} {self out : native.Verifier} {eq : Std.U32} {alpha : Std.U3
   vstart native.Verifier.eq
   vrun
 
+theorem impl.zero {rows Δ} {self out : native.Verifier} {res : U32}
+    (hv : VS rows Δ self) (call : native.Verifier.impl.zero self = Result.ok (res, out)) :
+    Step self out ∧ VS rows Δ out ∧ Live out res := by
+  vstart native.Verifier.impl.zero
+  vrun
+
 theorem impl.nat {rows Δ} {self out : native.Verifier} {res : U32}
     (hv : VS rows Δ self) (call : native.Verifier.impl.nat self = Result.ok (res, out)) :
     Step self out ∧ VS rows Δ out ∧ Live out res := by
@@ -233,13 +239,6 @@ theorem eager {rows Δ} {self out : native.Verifier} {x : native.Fix} {e : Std.U
   vstart native.Verifier.eager
   vrun
 
-theorem start {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {m : Std.U32} {res : U32}
-    (hv : VS rows Δ self) (call : native.Verifier.start self x f m = Result.ok (res, out))
-    (h_m : Live self m := by vlive) :
-    Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstart native.Verifier.start
-  vrun
-
 theorem fix_go {rows Δ} {self out : native.Verifier} {x : native.Fix} {g_ : Std.U32} {fuel : Std.U32} {s : Std.U32} {h_ : Std.U32} {res : U32}
     (hv : VS rows Δ self) (call : native.Verifier.fix_go self x g_ fuel s h_ = Result.ok (res, out))
     (h_g_ : Live self g_ := by vlive) (h_fuel : Live self fuel := by vlive) (h_s : Live self s := by vlive) (h_h_ : Live self h_ := by vlive) :
@@ -247,17 +246,25 @@ theorem fix_go {rows Δ} {self out : native.Verifier} {x : native.Fix} {g_ : Std
   vstart native.Verifier.fix_go
   vrun
 
-theorem go_lam {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {g_ : Std.U32} {res : U32}
-    (hv : VS rows Δ self) (call : native.Verifier.go_lam self x f g_ = Result.ok (res, out))
-    (h_g_ : Live self g_ := by vlive) :
+theorem fix_base {rows Δ} {self out : native.Verifier} {x : native.Fix} {g_ : Std.U32} {s : Std.U32} {res : U32}
+    (hv : VS rows Δ self) (call : native.Verifier.fix_base self x g_ s = Result.ok (res, out))
+    (h_g_ : Live self g_ := by vlive) (h_s : Live self s := by vlive) :
     Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstart native.Verifier.go_lam
+  vstart native.Verifier.fix_base
   vrun
 
-theorem fuel_ty {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {res : U32}
-    (hv : VS rows Δ self) (call : native.Verifier.fuel_ty self x f = Result.ok (res, out)) :
+theorem fix_call {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {ih : Std.U32} {s : Std.U32} {res : U32}
+    (hv : VS rows Δ self) (call : native.Verifier.fix_call self x f ih s = Result.ok (res, out))
+    (h_ih : Live self ih := by vlive) (h_s : Live self s := by vlive) :
     Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstart native.Verifier.fuel_ty
+  vstart native.Verifier.fix_call
+  vrun
+
+theorem fix_loop {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {g_ : Std.U32} {fuel : Std.U32} {res : U32}
+    (hv : VS rows Δ self) (call : native.Verifier.fix_loop self x f g_ fuel = Result.ok (res, out))
+    (h_g_ : Live self g_ := by vlive) (h_fuel : Live self fuel := by vlive) :
+    Step self out ∧ VS rows Δ out ∧ Live out res := by
+  vstart native.Verifier.fix_loop
   vrun
 
 theorem step_ty {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {res : U32}
@@ -284,9 +291,6 @@ begin_verifier_frame fix_step_schemas for native.Verifier.fix_step_schemas 16 :
     VS rows Δ self → native.Verifier.fix_step_schemas self f x = Result.ok (res, out) →
     HoldsRefusalFrame rows → Step self out ∧ (res = some () → VS rows Δ out)
 
-split_verifier_frame fix_step_schemas 16
-split_verifier_frame fix_step_schemas 8
-split_verifier_frame fix_step_schemas 8
 split_verifier_frame fix_step_schemas 8
 
 theorem fix_step_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel} {x : native.Fix} {res : Option Unit}
@@ -294,6 +298,21 @@ theorem fix_step_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel
     (hF : HoldsRefusalFrame rows := by assumption) :
     Step self out ∧ (res = some () → VS rows Δ out) := by
   finish_verifier_frame fix_step_schemas
+
+begin_verifier_frame fix_loop_schemas for native.Verifier.fix_loop_schemas 16 :
+  ∀ {rows Δ} {self out : native.Verifier} {f : native.Fuel} {x : native.Fix} {res : Option Unit},
+    VS rows Δ self → native.Verifier.fix_loop_schemas self f x = Result.ok (res, out) →
+    HoldsRefusalFrame rows → Step self out ∧ (res = some () → VS rows Δ out)
+
+split_verifier_frame fix_loop_schemas 8
+split_verifier_frame fix_loop_schemas 8
+split_verifier_frame fix_loop_schemas 8
+
+theorem fix_loop_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel} {x : native.Fix} {res : Option Unit}
+    (hv : VS rows Δ self) (call : native.Verifier.fix_loop_schemas self f x = Result.ok (res, out))
+    (hF : HoldsRefusalFrame rows := by assumption) :
+    Step self out ∧ (res = some () → VS rows Δ out) := by
+  finish_verifier_frame fix_loop_schemas
 
 theorem decidable {rows Δ} {self out : native.Verifier} {l : native.Logic} {p : Std.U32} {res : U32}
     (hv : VS rows Δ self) (call : native.Verifier.decidable self l p = Result.ok (res, out))
@@ -440,12 +459,6 @@ theorem decides {rows Δ} {self out : native.Verifier} {l : native.Logic} {rel :
   vstart native.Verifier.decides
   vrun
 
-theorem op_lam {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {op : Std.U32} {res : U32}
-    (hv : VS rows Δ self) (call : native.Verifier.op_lam self x f op = Result.ok (res, out)) :
-    Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstart native.Verifier.op_lam
-  vrun
-
 theorem unfolds_to_fix {rows Δ} {self out : native.Verifier} {x : native.Fix} {f : native.Fuel} {op : Std.U32} {g_ : Std.U32} {body : Std.U32} {res : Option Unit}
     (hv : VS rows Δ self) (call : native.Verifier.unfolds_to_fix self x f op g_ body = Result.ok (res, out))
     (hF : HoldsRefusalFrame rows := by assumption) (h_g_ : Live self g_ := by vlive) (h_body : Live self body := by vlive) :
@@ -529,12 +542,6 @@ theorem mod_branch {rows Δ} {self out : native.Verifier} {f : native.Fuel} {l :
     (h_x : Live self x := by vlive) (h_y : Live self y := by vlive) :
     Step self out ∧ VS rows Δ out ∧ Live out res := by
   vstart native.Verifier.mod_branch
-  vrun
-
-theorem impl.zero {rows Δ} {self out : native.Verifier} {res : U32}
-    (hv : VS rows Δ self) (call : native.Verifier.impl.zero self = Result.ok (res, out)) :
-    Step self out ∧ VS rows Δ out ∧ Live out res := by
-  vstart native.Verifier.impl.zero
   vrun
 
 theorem mod_unfold_schemas {rows Δ} {self out : native.Verifier} {f : native.Fuel} {l : native.Logic} {core1 : Std.U32} {op : Std.U32} {res : Option Unit}

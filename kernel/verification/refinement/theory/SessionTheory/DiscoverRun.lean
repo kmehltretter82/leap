@@ -11,8 +11,8 @@ Nested discovery and replacement run over trees with typed declaration heads and
 supplied by the instance. The occurrence guards test the heads of the submitted primary families and of
 the private families already allocated, a private family being the head the instance gives its
 allocation ordinal, and a literal through the guard's observation of its supporting heads. A
-container's sibling types are specialized by the nested level copy, which rebuilds every level above a
-substituted parameter with stock Lean's level constructors, followed by the substitution of the
+container's sibling types are specialized by the nested level copy, which preserves an identity instance and otherwise
+rebuilds levels above substituted parameters with Lean's level constructors, followed by the substitution of the
 parameter trees. One run gives the registry and the expanded constructor bodies, from which the source
 presentation of the IH trees is computed.
 -/
@@ -68,21 +68,24 @@ def univMkImax (l1 l2 : RawUniv) : RawUniv :=
   else if l1 = l2 then l1
   else .imax l1 l2
 
-/-- The nested level copy of a level: the parameters `ps` replaced by `ls`, with whether a parameter was
-replaced. A replaced parameter is replaced even by itself; a subtree without one is kept; every node
-above one is rebuilt with the successor, `mkMax` and `mkImax`. `none` when a parameter of `ps` has no
-level in `ls`. -/
-def univCopy (ps : List Lean.Name) (ls : List RawUniv) : RawUniv → Option (RawUniv × Bool)
+/-- Rebuild the ancestors of substituted parameters. The flag records a substitution,
+including replacement of an individual parameter by itself. -/
+def univCopyCore (ps : List Lean.Name) (ls : List RawUniv) : RawUniv → Option (RawUniv × Bool)
   | .zero => some (.zero, false)
   | .param p =>
     match ps.idxOf? p with
     | some i => ls[i]?.map fun l => (l, true)
     | none => some (.param p, false)
-  | .succ a => (univCopy ps ls a).map fun (a', r) => if r then (.succ a', true) else (.succ a, false)
-  | .max a b => (univCopy ps ls a).bind fun (a', ra) => (univCopy ps ls b).map fun (b', rb) =>
+  | .succ a => (univCopyCore ps ls a).map fun (a', r) => if r then (.succ a', true) else (.succ a, false)
+  | .max a b => (univCopyCore ps ls a).bind fun (a', ra) => (univCopyCore ps ls b).map fun (b', rb) =>
       if ra || rb then (univMkMax a' b', true) else (.max a b, false)
-  | .imax a b => (univCopy ps ls a).bind fun (a', ra) => (univCopy ps ls b).map fun (b', rb) =>
+  | .imax a b => (univCopyCore ps ls a).bind fun (a', ra) => (univCopyCore ps ls b).map fun (b', rb) =>
       if ra || rb then (univMkImax a' b', true) else (.imax a b, false)
+
+/-- An identity instance preserves the entire raw level, including unsimplified maxima.
+All other instances use the recursive copy with the complete substitution. -/
+def univCopy (ps : List Lean.Name) (ls : List RawUniv) (u : RawUniv) : Option (RawUniv × Bool) :=
+  if ls = ps.map RawUniv.param then some (u, false) else univCopyCore ps ls u
 
 /-! ### Tree operations -/
 

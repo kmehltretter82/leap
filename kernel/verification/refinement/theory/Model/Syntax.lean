@@ -23,7 +23,8 @@ inductive ULevel where
   | param (n : Name)
   deriving DecidableEq, Repr
 
-/-- The kernel's `expr_ast::Node` as a tree. `free` occurs only in a query. -/
+/-- The public tree retains the let bit for structural identity and query contexts.
+Binder names and binder information are erased. `free` occurs only in a query. -/
 inductive Term where
   | bound (i : Nat)
   | free (i : Nat)
@@ -32,7 +33,7 @@ inductive Term where
   | app (f a : Term)
   | lam (dom body : Term)
   | pi (dom body : Term)
-  | letE (ty val body : Term)
+  | letE (ty val body : Term) (nondep : Bool)
   | proj (owner : Name) (idx : Nat) (subject : Term)
   | natLit (k : Nat)
   | strLit (s : String)
@@ -71,7 +72,17 @@ inductive Kind where
   | quotient (q : QuotKind) (family eqName : Name)
   deriving DecidableEq, Repr
 
-/-- One installed row: the kernel's `env::Decl` without its identity field. -/
+/-- The binder labels of an installed constructor type, aligned with its public tree.
+The type itself supplies heads and let flags. Labels contain no declaration references. -/
+inductive CtorLabels where
+  | leaf
+  | app (fn arg : CtorLabels)
+  | binder (name : Name) (info : Fin 4) (dom body : CtorLabels)
+  | letE (name : Name) (ty val body : CtorLabels)
+  | proj (subject : CtorLabels)
+  deriving DecidableEq, Repr
+
+/-- An installed row. Constructor labels are internal to discovery and transport. -/
 structure Row where
   name : Name
   params : List Name
@@ -79,6 +90,7 @@ structure Row where
   kind : Kind
   unsafeFlag : Bool
   partialFlag : Bool
+  ctorLabels : CtorLabels
   deriving DecidableEq, Repr
 
 /-- A declaration as the caller submits it: `declaration::Declaration`. -/

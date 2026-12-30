@@ -22,18 +22,19 @@ def eraseCatalogue (cat : Catalogue Hd Pl) (hd : Hd) : Option (ContainerAt Hd Pl
 def eraseState (s : State Hd Pl) : RunState Hd Pl :=
   (s.1.map Entry.erase, s.2.map (List.map Tree.erase))
 
-variable {cat : Catalogue Hd Pl} {primary : List Hd} {privAt : Nat → Hd}
+variable {test : OccurrenceTest Hd} {cat : Catalogue Hd Pl} {primary : List Hd} {privAt : Nat → Hd}
     {np : Nat} {lsB : List RawUniv}
 
-theorem Hit.erase {reg e hd ls args ci} (h : Hit cat primary privAt reg e hd ls args ci)
-    (lit : LiteralKind → Hd → Prop) :
+theorem Hit.erase {reg e hd ls args ci} (h : Hit test cat primary privAt reg e hd ls args ci)
+    (lit : LiteralKind → Hd → Prop)
+    (sound : ∀ p d, test p d → d.erase.Mentions p lit) :
     ContainerHit (eraseCatalogue cat) primary privAt lit (reg.map Entry.erase)
       e.erase hd ls (args.map Tree.erase) ci.erase := by
   obtain ⟨hs, hc, hl, hn, d, hm, ho⟩ := h
   refine ⟨(Tree.spine_const hs).1, by simp [eraseCatalogue, hc], hl,
     by simpa [Container.erase] using hn, d.erase, ?_, ?_⟩
   · rw [← List.map_take]; exact List.mem_map_of_mem hm
-  · simpa only [List.length_map] using ho.mentions lit
+  · simpa only [List.length_map] using sound _ _ ho
 
 private theorem erase_apps (args : List (Tree Hd)) (e : Tree Hd) :
     (args.foldl .app e).erase = (args.map Tree.erase).foldl .app e.erase := by
@@ -115,8 +116,11 @@ inductive PositiveQueue : List (AuxEntryAt Hd Pl) → List (List (DExpr Hd)) →
 end
 
 variable (lit : LiteralKind → Hd → Prop)
+    (sound : ∀ p d, test p d → d.erase.Mentions p lit)
 
-theorem Body.project {cb e σ out τ} (h : Body cat primary privAt np lsB cb e σ out τ)
+include sound
+
+theorem Body.project {cb e σ out τ} (h : Body test cat primary privAt np lsB cb e σ out τ)
     (coh : Coherent cat) :
     Positive (eraseCatalogue cat) primary privAt lit np lsB cb e.erase (eraseState σ)
       out.erase (eraseState τ) := by
@@ -124,7 +128,7 @@ theorem Body.project {cb e σ out τ} (h : Body cat primary privAt np lsB cb e �
   | hit hh ha hs =>
     obtain ⟨hi, hk⟩ := hs.position (coh.1 _ _ hh.2.1)
     rw [erase_privateApp, List.map_drop]
-    refine .hit (hh.erase lit) (erase_params ha) hs.delta ⟨by simpa [eraseState] using hi, ?_⟩
+    refine .hit (hh.erase lit sound) (erase_params ha) hs.delta ⟨by simpa [eraseState] using hi, ?_⟩
     simp only [eraseState, List.getElem_map, Entry.erase, hk]
     rfl
   | app _ _ _ ih ih' => exact .app ih ih'
@@ -135,20 +139,20 @@ theorem Body.project {cb e σ out τ} (h : Body cat primary privAt np lsB cb e �
   | mdata _ ih => exact ih
   | @leaf _ e _ hl => cases e <;> first | exact .leaf trivial | contradiction
 
-theorem Ctors.project {cs σ outs τ} (h : Ctors cat primary privAt np lsB cs σ outs τ)
+theorem Ctors.project {cs σ outs τ} (h : Ctors test cat primary privAt np lsB cs σ outs τ)
     (coh : Coherent cat) :
     PositiveCtors (eraseCatalogue cat) primary privAt lit np lsB (cs.map Tree.erase)
       (eraseState σ) (outs.map Tree.erase) (eraseState τ) := by
   induction h with
   | nil => exact .nil
-  | cons hb _ ih => exact .cons (hb.project lit coh) ih
+  | cons hb _ ih => exact .cons (hb.project lit sound coh) ih
 
-theorem Queue.project {reg q outs reg'} (h : Queue cat primary privAt np lsB reg q outs reg')
+theorem Queue.project {reg q outs reg'} (h : Queue test cat primary privAt np lsB reg q outs reg')
     (coh : Coherent cat) :
     PositiveQueue (eraseCatalogue cat) primary privAt lit np lsB (reg.map Entry.erase)
       (q.map (List.map Tree.erase)) (outs.map (List.map Tree.erase)) (reg'.map Entry.erase) := by
   induction h with
   | done => exact .done
-  | step hc _ ih => exact .step (hc.project lit coh) ih
+  | step hc _ ih => exact .step (hc.project lit sound coh) ih
 
 end Leap.SessionTheory.Nested

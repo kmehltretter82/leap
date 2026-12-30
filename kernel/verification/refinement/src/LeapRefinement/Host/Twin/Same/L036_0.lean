@@ -4,17 +4,19 @@ module
 public import LeapRefinement.Host.Twin.Bodies.L036_0
 public import LeapRefinement.Host.Generated.Bodies
 public import LeapRefinement.Host.SameHistoriesCongr
-public import LeapRefinement.Host.Twin.Same.L000_4
-public import LeapRefinement.Host.Twin.Same.L003_2
+public import LeapRefinement.Host.Twin.Same.L000_1
+public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L004_3
-public import LeapRefinement.Host.Twin.Same.L006_6
+public import LeapRefinement.Host.Twin.Same.L009_0
+public import LeapRefinement.Host.Twin.Same.L020_0
 public import LeapRefinement.Host.Twin.Same.L035_0
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.inductive.generate
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.check_one
-derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.snapshot.thaw.freeze
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.check.check_declaration
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.inductive.check_computation_rules
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.native.record
+derive_same_for LeapRefinement.Host.Twin.Bodies.L036_0 Kernel.parse.Input.with_restored_decls0VecVecOptionPairU32Usizegenerate_innerclosure_5
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L036_0

@@ -86,13 +86,13 @@ inductive SlotBelow (index : H → Nat) (nodes : Nat → Option (NodeView H)) (t
   | refl : SlotBelow index nodes t t
   | appF {p f a : H} : SlotBelow index nodes t p → nodes (index p) = some (.app f a) → SlotBelow index nodes t f
   | appA {p f a : H} : SlotBelow index nodes t p → nodes (index p) = some (.app f a) → SlotBelow index nodes t a
-  | lamD {p d b : H} : SlotBelow index nodes t p → nodes (index p) = some (.lam d b) → SlotBelow index nodes t d
-  | lamB {p d b : H} : SlotBelow index nodes t p → nodes (index p) = some (.lam d b) → SlotBelow index nodes t b
-  | piD {p d b : H} : SlotBelow index nodes t p → nodes (index p) = some (.pi d b) → SlotBelow index nodes t d
-  | piB {p d b : H} : SlotBelow index nodes t p → nodes (index p) = some (.pi d b) → SlotBelow index nodes t b
-  | letT {p a v b : H} : SlotBelow index nodes t p → nodes (index p) = some (.letE a v b) → SlotBelow index nodes t a
-  | letV {p a v b : H} : SlotBelow index nodes t p → nodes (index p) = some (.letE a v b) → SlotBelow index nodes t v
-  | letB {p a v b : H} : SlotBelow index nodes t p → nodes (index p) = some (.letE a v b) → SlotBelow index nodes t b
+  | lamD {p d b : H} {binderName info} : SlotBelow index nodes t p → nodes (index p) = some (.lam d b binderName info) → SlotBelow index nodes t d
+  | lamB {p d b : H} {binderName info} : SlotBelow index nodes t p → nodes (index p) = some (.lam d b binderName info) → SlotBelow index nodes t b
+  | piD {p d b : H} {binderName info} : SlotBelow index nodes t p → nodes (index p) = some (.pi d b binderName info) → SlotBelow index nodes t d
+  | piB {p d b : H} {binderName info} : SlotBelow index nodes t p → nodes (index p) = some (.pi d b binderName info) → SlotBelow index nodes t b
+  | letT {p a v b : H} {binderName nd} : SlotBelow index nodes t p → nodes (index p) = some (.letE a v b binderName nd) → SlotBelow index nodes t a
+  | letV {p a v b : H} {binderName nd} : SlotBelow index nodes t p → nodes (index p) = some (.letE a v b binderName nd) → SlotBelow index nodes t v
+  | letB {p a v b : H} {binderName nd} : SlotBelow index nodes t p → nodes (index p) = some (.letE a v b binderName nd) → SlotBelow index nodes t b
   | projS {p n : H} {f : Nat} {s : H} : SlotBelow index nodes t p → nodes (index p) = some (.proj n f s) →
       SlotBelow index nodes t s
 

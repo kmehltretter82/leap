@@ -164,27 +164,27 @@ inductive ExprFp (inp : parse.Input) : U32 → U128 → Prop where
         let i4 ← declaration.identical.absorb_wide i2 ha
         declaration.identical.absorb_wide i4 hb) = Result.ok h →
       ExprFp inp e h
-  | lam {e a b ha hb h} :
-      termCell inp.t.scope e.val = (some (.Lam a b)) →
+  | lam {e a b nm info ha hb h} :
+      termCell inp.t.scope e.val = (some (.Lam a b nm info)) →
       ExprFp inp a ha → ExprFp inp b hb →
       (do
         let i2 ← declaration.identical.absorb declaration.identical.SEED 15#u64
         let i4 ← declaration.identical.absorb_wide i2 ha
         declaration.identical.absorb_wide i4 hb) = Result.ok h →
       ExprFp inp e h
-  | pi {e a b ha hb h} :
-      termCell inp.t.scope e.val = (some (.Pi a b)) →
+  | pi {e a b nm info ha hb h} :
+      termCell inp.t.scope e.val = (some (.Pi a b nm info)) →
       ExprFp inp a ha → ExprFp inp b hb →
       (do
         let i2 ← declaration.identical.absorb declaration.identical.SEED 16#u64
         let i4 ← declaration.identical.absorb_wide i2 ha
         declaration.identical.absorb_wide i4 hb) = Result.ok h →
       ExprFp inp e h
-  | letE {e a b c ha hb hc h} :
-      termCell inp.t.scope e.val = (some (.Let a b c)) →
+  | letE {e a b c nm nd ha hb hc h} :
+      termCell inp.t.scope e.val = (some (.Let a b c nm nd)) →
       ExprFp inp a ha → ExprFp inp b hb → ExprFp inp c hc →
       (do
-        let i2 ← declaration.identical.absorb declaration.identical.SEED 17#u64
+        let i2 ← declaration.identical.absorb declaration.identical.SEED (if nd then 22#u64 else 17#u64)
         let i4 ← declaration.identical.absorb_wide i2 ha
         let i6 ← declaration.identical.absorb_wide i4 hb
         declaration.identical.absorb_wide i6 hc) = Result.ok h →
@@ -866,7 +866,7 @@ private theorem fp_nat_view {s : scope_backend.Storage} {e : U32}
     simpa only [cast_usize_val] using arenaCell_of_index (a := s.nats) hn
   cases kind : p.kind <;> simp only [kind] at h
   case Nat => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value, alloc.sync.Arc.deref]; rfl
-  all_goals unwind h; cases Result.ok_injective h
+  all_goals unwind h <;> cases Result.ok_injective h
 
 private theorem fp_byte_array_view {s : scope_backend.Storage} {e : U32}
     (hpwf : ArenaWF s.packed)
@@ -885,7 +885,7 @@ private theorem fp_byte_array_view {s : scope_backend.Storage} {e : U32}
     simpa only [cast_usize_val] using arenaCell_of_index (a := s.byte_arrays) read
   cases kind : p.kind <;> simp only [kind] at h
   case ByteArray => simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value]; rfl
-  all_goals unwind h; cases Result.ok_injective h
+  all_goals unwind h <;> cases Result.ok_injective h
 
 private theorem fp_str_view {s : scope_backend.Storage} {e : U32}
     (hpwf : ArenaWF s.packed)
@@ -907,7 +907,7 @@ private theorem fp_str_view {s : scope_backend.Storage} {e : U32}
   cases kind : p.kind <;> simp only [kind] at h
   case Str =>
     exact ⟨text, by simp only [termCell_eq, packed, Option.bind_some, packedTerm, kind, value]; rfl, read⟩
-  all_goals unwind h; cases Result.ok_injective h
+  all_goals unwind h <;> cases Result.ok_injective h
 
 private theorem fingerprints_constant_expr_sound {inp : parse.Input}
     {f f' : declaration.identical.Fingerprints} {n : U32} {sl : Slice U32}
@@ -1094,7 +1094,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
               (by simp only [hs, hm, hv, bind_ok])
             unwind call
             exact finish inv sound (by assumption) call
-          | Lam a b =>
+          | Lam a b _ _ =>
             simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨fa, ha⟩
@@ -1106,7 +1106,7 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
               (by simp only [hs, hm, hv, bind_ok])
             unwind call
             exact finish inv sound (by assumption) call
-          | Pi a b =>
+          | Pi a b _ _ =>
             simp only [FpC.view] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨fa, ha⟩
@@ -1118,8 +1118,11 @@ theorem fingerprints_expr_loop_sound {inp : parse.Input} (wf : TermStoreWF inp.t
               (by simp only [hs, hm, hv, bind_ok])
             unwind call
             exact finish inv sound (by assumption) call
-          | Let a b c =>
+          | Let a b c _ nd =>
             simp only [FpC.view] at call
+            have tagEq : (if nd then Result.ok 22#u64 else Result.ok 17#u64) =
+                Result.ok (if nd then 22#u64 else 17#u64) := by cases nd <;> rfl
+            simp only [tagEq, bind_ok] at call
             peel call as ⟨seed, hs⟩
             peel call as ⟨fa, ha⟩
             peel call as ⟨mid, hm⟩

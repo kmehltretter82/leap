@@ -441,8 +441,8 @@ theorem checker_whnf_step {rows : U32 → Option env.Decl} {ck ck' : check.Check
       exact ⟨hs1.trans hs2, fun res hr => by cases hr; omega⟩
 
 /-- The children of a `Pi` cell of a sound term store are in range. -/
-theorem pi_children_lt {t : term.Terms} (ht : TermsPhysOK t) {e a b : U32}
-    (he : e.val < termLen t.scope) (hc : termCell t.scope e.val = some (.Pi a b)) :
+theorem pi_children_lt {t : term.Terms} (ht : TermsPhysOK t) {e a b nm : U32} {info : U8}
+    (he : e.val < termLen t.scope) (hc : termCell t.scope e.val = some (.Pi a b nm info)) :
     a.val < termLen t.scope ∧ b.val < termLen t.scope := by
   obtain ⟨raw, hraw⟩ := ht.store.terms.decodes e he
   cases hraw with
@@ -495,7 +495,7 @@ theorem checker_bind_step {rows : U32 → Option env.Decl} {ck ck' : check.Check
   obtain ⟨post, hpre, kept, hres, keepsNames⟩ := checker_bind_frame hp.terms hvars hbody h
   refine ⟨⟨⟨post, ?_⟩, hpre, by rw [kept]⟩, hres⟩
   rw [kept]
-  exact { hp.names with tNames := keepsNames hp.names.tNames }
+  exact { hp.names with tNames := keepsNames hp.names.keys.anonymous_lt hp.names.tNames }
 
 /-- Replacing a checker's terms by a sound name-bounded extension is a checker step. -/
 theorem ckStep_withTerms {rows : U32 → Option env.Decl} {ck : check.Checker} {t : term.Terms}

@@ -83,6 +83,12 @@ macro "vlive_arr" : tactic => `(tactic| first
      repeat' (rcases ha with rfl | ha)
      all_goals first | assumption | (dsimp only; assumption)))
 
+/-- The domains of a literal context can come from several earlier builders. -/
+theorem LiveCtx.read {rows Δ v} {n i : Usize} {a : Array (U32 × U32) n} {x : U32 × U32}
+    (_ : VS rows Δ v) (call : Array.index_usize a i = Result.ok x)
+    (live : LiveCtx v a := by vlive_arr) : Live v x.2 :=
+  live.index call
+
 section
 open Lean Meta Elab Tactic Command
 
@@ -226,7 +232,7 @@ def vcall : TacticM Unit := withMainContext do
     if fn == ``Aeneas.Std.Array.index_usize then
       evalTactic (← `(tactic| first
         | have hix := LiveArr.index (by assumption) call
-        | have hix := LiveCtx.index (by assumption) call
+        | have hix := LiveCtx.read hv call
         | skip))
     withMainContext do
       let some xd := (← getLCtx).findFromUserName? `_x | return
@@ -300,10 +306,11 @@ elab "vsome" : tactic => withMainContext do
     unless ty.isForall do continue
     let found ← withNewMCtxDepth (allowLevelAssignments := true) do
       let (ms, _, body) ← forallMetaTelescope ty
-      unless ms.size == 1 || ms.size == 2 || ms.size == 3 do return none
+      unless ms.size == 1 || ms.size == 2 || ms.size == 3 || ms.size == 5 do return none
       let some (_, a, b) := (← inferType ms.back!).eq? | return none
-      unless b.isAppOf ``Option.some || b.isAppOf ``Kernel.scope_backend.NodeView.App ||
-          b.isAppOf ``Kernel.scope_backend.NodeView.Pi do return none
+      unless ((ms.size == 1 || ms.size == 2) && b.isAppOf ``Option.some) ||
+          (ms.size == 3 && b.isAppOf ``Kernel.scope_backend.NodeView.App) ||
+          (ms.size == 5 && b.isAppOf ``Kernel.scope_backend.NodeView.Pi) do return none
       unless ← isDefEq a b do return none
       ms.back!.mvarId!.assign (← mkEqRefl a)
       let pf ← instantiateMVars (mkAppN d.toExpr ms)
@@ -630,61 +637,40 @@ theorem app {rows Δ} {v w : native.Verifier} {f r : U32} {args : Slice U32} (hv
     exact apps_loop_u _ _ _ _ ha
   exact built_finish hv rfl ext hi hu
 
+private theorem builder_frame {rows Δ} {v w : native.Verifier} {r : U32} {raw : RawTerm}
+    (hv : VS rows Δ v)
+    (result : w = {v with en := {v.en with t := w.en.t}} ∧ BuiltTerm v.en.t w.en.t r raw) :
+    Step v w ∧ VS rows Δ w ∧ Live w r := by
+  have hen := congrArg native.Verifier.en result.1
+  exact built_finish hv hen result.2.growth result.2.bound result.2.u
+
 theorem arrow {rows Δ} {v w : native.Verifier} {dom body r : U32} (hv : VS rows Δ v)
     (call : native.Verifier.arrow v dom body = Result.ok (r, w)) (hd : Live v dom := by vlive)
     (hb : Live v body := by vlive) : Step v w ∧ VS rows Δ w ∧ Live w r := by
-  unfold native.Verifier.arrow at call
-  obtain ⟨⟨i, t⟩, hn, call⟩ := bind_eq_ok call
-  simp only [Aeneas.Std.uncurry_apply_pair] at call
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
-  obtain ⟨rd, hrd⟩ := hv.store.terms.decodes dom hd
-  obtain ⟨rb, hrb⟩ := hv.store.terms.decodes body hb
-  obtain ⟨ext, hi⟩ := terms_node_priv_ext hv.base hn ⟨rd, rb, rfl, hrd, hrb⟩
-  exact built_finish hv rfl ext hi (terms_node_store_ok hv.store hn).2.2.1
+  obtain ⟨_, hrd⟩ := hv.store.terms.decodes dom hd
+  obtain ⟨_, hrb⟩ := hv.store.terms.decodes body hb
+  exact builder_frame hv (verifier_arrow_term hv.base hrd hrb call)
 
 theorem konst {rows Δ} {v w : native.Verifier} {dom body r : U32} (hv : VS rows Δ v)
     (call : native.Verifier.konst v dom body = Result.ok (r, w)) (hd : Live v dom := by vlive)
     (hb : Live v body := by vlive) : Step v w ∧ VS rows Δ w ∧ Live w r := by
-  unfold native.Verifier.konst at call
-  obtain ⟨⟨i, t⟩, hn, call⟩ := bind_eq_ok call
-  simp only [Aeneas.Std.uncurry_apply_pair] at call
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
-  obtain ⟨rd, hrd⟩ := hv.store.terms.decodes dom hd
-  obtain ⟨rb, hrb⟩ := hv.store.terms.decodes body hb
-  obtain ⟨ext, hi⟩ := terms_node_priv_ext hv.base hn ⟨rd, rb, rfl, hrd, hrb⟩
-  exact built_finish hv rfl ext hi (terms_node_store_ok hv.store hn).2.2.1
+  obtain ⟨_, hrd⟩ := hv.store.terms.decodes dom hd
+  obtain ⟨_, hrb⟩ := hv.store.terms.decodes body hb
+  exact builder_frame hv (verifier_konst_term hv.base hrd hrb call)
 
 theorem pi {rows Δ} {v w : native.Verifier} {p dom body r : U32} (hv : VS rows Δ v)
     (call : native.Verifier.pi v p dom body = Result.ok (r, w)) (hd : Live v dom := by vlive)
     (hb : Live v body := by vlive) : Step v w ∧ VS rows Δ w ∧ Live w r := by
-  unfold native.Verifier.pi at call
-  obtain ⟨⟨body1, t⟩, hab, call⟩ := bind_eq_ok call
-  simp only [Aeneas.Std.uncurry_apply_pair] at call
-  obtain ⟨⟨i, t1⟩, hn, call⟩ := bind_eq_ok call
-  simp only [Aeneas.Std.uncurry_apply_pair] at call
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
-  obtain ⟨e1, hb1⟩ := terms_abstract_free_priv_ext hv.base hb hab
-  obtain ⟨-, -, hu1, -⟩ := abstract_free_ok hv.store hab
-  obtain ⟨rd, hrd⟩ := e1.1.terms.decodes dom (nodes_mono hv.store e1 hd)
-  obtain ⟨rb, hrb⟩ := e1.1.terms.decodes body1 hb1
-  obtain ⟨e2, hi⟩ := terms_node_priv_ext e1 hn ⟨rd, rb, rfl, hrd, hrb⟩
-  exact built_finish hv rfl e2 hi ((terms_node_store_ok e1.1 hn).2.2.1.trans hu1)
+  obtain ⟨_, hrd⟩ := hv.store.terms.decodes dom hd
+  obtain ⟨_, hrb⟩ := hv.store.terms.decodes body hb
+  exact builder_frame hv (verifier_pi_term hv.base hrd hrb call)
 
 theorem lam {rows Δ} {v w : native.Verifier} {p dom body r : U32} (hv : VS rows Δ v)
     (call : native.Verifier.lam v p dom body = Result.ok (r, w)) (hd : Live v dom := by vlive)
     (hb : Live v body := by vlive) : Step v w ∧ VS rows Δ w ∧ Live w r := by
-  unfold native.Verifier.lam at call
-  obtain ⟨⟨body1, t⟩, hab, call⟩ := bind_eq_ok call
-  simp only [Aeneas.Std.uncurry_apply_pair] at call
-  obtain ⟨⟨i, t1⟩, hn, call⟩ := bind_eq_ok call
-  simp only [Aeneas.Std.uncurry_apply_pair] at call
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective call)
-  obtain ⟨e1, hb1⟩ := terms_abstract_free_priv_ext hv.base hb hab
-  obtain ⟨-, -, hu1, -⟩ := abstract_free_ok hv.store hab
-  obtain ⟨rd, hrd⟩ := e1.1.terms.decodes dom (nodes_mono hv.store e1 hd)
-  obtain ⟨rb, hrb⟩ := e1.1.terms.decodes body1 hb1
-  obtain ⟨e2, hi⟩ := terms_node_priv_ext e1 hn ⟨rd, rb, rfl, hrd, hrb⟩
-  exact built_finish hv rfl e2 hi ((terms_node_store_ok e1.1 hn).2.2.1.trans hu1)
+  obtain ⟨_, hrd⟩ := hv.store.terms.decodes dom hd
+  obtain ⟨_, hrb⟩ := hv.store.terms.decodes body hb
+  exact builder_frame hv (verifier_lam_term hv.base hrd hrb call)
 
 theorem bool_lit {rows Δ} {v w : native.Verifier} {bit : Bool} {r : Option U32} (hv : VS rows Δ v)
     (call : native.Verifier.bool_lit v bit = Result.ok (r, w)) :
@@ -727,8 +713,9 @@ theorem holds {rows Δ} {v w : native.Verifier} {ctx : Slice (U32 × U32)} {ty l
     exact ⟨⟨st.store, st.levels, ext, fun _ => by rw [hu]⟩, fun _ => ⟨G', st2⟩⟩
 
 /-- A lambda node built over live handles, at the verifier holding the new store. -/
-theorem lam_node {rows Δ} {v : native.Verifier} {d b i : U32} {t : term.Terms} (hv : VS rows Δ v)
-    (call : term.Terms.node v.en.t (expr_ast.Node.Lam d b) = Result.ok (i, t))
+theorem lam_node {rows Δ} {v : native.Verifier} {d b i binderName : U32} {info : U8}
+    {t : term.Terms} (hv : VS rows Δ v)
+    (call : term.Terms.node v.en.t (expr_ast.Node.Lam d b binderName info) = Result.ok (i, t))
     (hd : Live v d := by vlive) (hb : Live v b := by vlive) :
     Step v {v with en := { v.en with t }} ∧ VS rows Δ {v with en := { v.en with t }} ∧
       Live {v with en := { v.en with t }} i := by

@@ -50,7 +50,7 @@ def Term.avoids : Term → Nat → Bool
   | .app f a, i => f.avoids i && a.avoids i
   | .lam d b, i => d.avoids i && b.avoids (i + 1)
   | .pi d b, i => d.avoids i && b.avoids (i + 1)
-  | .letE ty v b, i => ty.avoids i && v.avoids i && b.avoids (i + 1)
+  | .letE ty v b _, i => ty.avoids i && v.avoids i && b.avoids (i + 1)
   | .proj _ _ s, i => s.avoids i
 
 /-- Field `f` of a constructor type `t` with `np` parameters is used by the rest of the type. -/

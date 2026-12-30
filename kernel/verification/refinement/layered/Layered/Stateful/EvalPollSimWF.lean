@@ -973,6 +973,7 @@ derive_teuc_wf Kernel.nbe.Engine.nat_predecessor
 derive_teuc_wf Kernel.nbe.Engine.native_count
 derive_teuc_wf Kernel.nbe.Engine.oversized_nat
 derive_teuc_wf Kernel.nbe.Engine.neutral_proj
+derive_teuc_wf Kernel.nbe.Engine.head_value
 derive_teuc_wf Kernel.nbe.Engine.projection_error
 derive_teuc_wf Kernel.nbe.Engine.collect_values_pushed
 derive_teuc_wf Kernel.nbe.Engine.prune_pushed

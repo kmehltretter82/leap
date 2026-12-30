@@ -377,14 +377,10 @@ theorem eval_lam_args_loop_step {W : World} {fs : Proof.Core.Functions}
   simp only [Bool.false_eq_true, ↓reduceIte] at hs
   have hkLam : p.kind = .Lam := packedKind_ne_false_ea hb
   obtain ⟨nd, hndW, -, -, -, -, -, hL, -⟩ := hinv.world.packed vw body p hvw hp
-  have hndL : W.node body = some (.Lam p.a p.b) := (hL hkLam) ▸ hndW
-  obtain ⟨⟨d0, b1⟩, hbin, hs⟩ := bind_eq_ok hs
-  have hbinEq : d0 = p.a ∧ b1 = p.b := by
-    unfold scope_backend.PackedNode.binary at hbin
-    have := Result.ok_injective hbin
-    simp only [Prod.mk.injEq] at this
-    exact ⟨this.1.symm, this.2.symm⟩
-  obtain ⟨rfl, rfl⟩ := hbinEq
+  obtain ⟨dom, nm, heq, -⟩ := hL hkLam
+  have hndL : W.node body = some (.Lam dom p.a nm (Leap.EndStatement.packedBinderInfo p)) := heq ▸ hndW
+  obtain ⟨b1, hbin, hs⟩ := bind_eq_ok hs
+  cases Result.ok_injective hbin
   obtain ⟨i1, hi1, hs⟩ := bind_eq_ok hs
   obtain ⟨i2, hi2, hs⟩ := bind_eq_ok hs
   have hi1Val : i1.val + 1 = i.val := usize_sub_one_val hi1 hgt
@@ -509,7 +505,7 @@ theorem eval_lam_args_loop_step {W : World} {fs : Proof.Core.Functions}
       exact fun Δ' hcur hΔ' => hevVal3 Δ' hcur (hrefI2 Δ' hΔ')
     · intro Δ' hloc hΔ'
       obtain ⟨v1, hev1, hsp1⟩ := hder Δ' hloc hΔ'
-      exact ⟨.lam p.a (pushArgs σ_base preVals) p.b,
+      exact ⟨.lam dom (pushArgs σ_base preVals) p.a,
         .lam hndL ⟨rfl, fun _ _ => rfl⟩ (CEnv.Restricts.refl _), .applySpineCons (.beta hev1) hsp1⟩
 
 theorem eval_lam_args_step {W : World} {fs : Proof.Core.Functions}
@@ -1764,9 +1760,9 @@ private theorem packed_app_read {W G Δ} {en : nbe.Engine} {vw1 : nbe.View}
   | Free => rw [hF hk] at hApp; cases hApp
   | «Sort» => rw [hS hk] at hApp; cases hApp
   | Const => obtain ⟨_, hEq, -⟩ := hC hk; rw [hEq] at hApp; cases hApp
-  | Lam => rw [hL hk] at hApp; cases hApp
-  | Pi => rw [hP hk] at hApp; cases hApp
-  | Let => obtain ⟨_, _, hEq, -⟩ := hLt hk; rw [hEq] at hApp; cases hApp
+  | Lam => obtain ⟨_, _, hEq, -⟩ := hL hk; rw [hEq] at hApp; cases hApp
+  | Pi => obtain ⟨_, _, hEq, -⟩ := hP hk; rw [hEq] at hApp; cases hApp
+  | Let => obtain ⟨_, _, _, hEq, -⟩ := hLt hk; rw [hEq] at hApp; cases hApp
   | Proj => obtain ⟨_, _, hEq, -⟩ := hPr hk; rw [hEq] at hApp; cases hApp
   | Nat => obtain ⟨_, hEq, -⟩ := hN hk; rw [hEq] at hApp; cases hApp
   | ByteArray => obtain ⟨_, hEq, -⟩ := hBa hk; rw [hEq] at hApp; cases hApp
@@ -2896,14 +2892,10 @@ theorem eval_lam_args_loop_stepP {W : World} {cl : PureClosures} {own : Option I
   rw [evalWith_dite_neg (p := (false = true)) (by decide)] at hs
   have hkLam : p.kind = .Lam := packedKind_ne_false_ea hb
   obtain ⟨nd, hndW, -, -, -, -, -, hL, -⟩ := hinv.world.packed vw body p hvw hp
-  have hndL : W.node body = some (.Lam p.a p.b) := (hL hkLam) ▸ hndW
-  obtain ⟨⟨d0, b1⟩, hbin, hs⟩ := bind_lift_ok hs
-  have hbinEq : d0 = p.a ∧ b1 = p.b := by
-    unfold scope_backend.PackedNode.binary at hbin
-    have := Result.ok_injective hbin
-    simp only [Prod.mk.injEq] at this
-    exact ⟨this.1.symm, this.2.symm⟩
-  obtain ⟨rfl, rfl⟩ := hbinEq
+  obtain ⟨dom, nm, heq, -⟩ := hL hkLam
+  have hndL : W.node body = some (.Lam dom p.a nm (Leap.EndStatement.packedBinderInfo p)) := heq ▸ hndW
+  obtain ⟨b1, hbin, hs⟩ := bind_lift_ok hs
+  cases Result.ok_injective hbin
   obtain ⟨i1, hi1, hs⟩ := bind_lift_ok hs
   obtain ⟨i2, hi2, hs⟩ := bind_lift_ok hs
   have hi1Val : i1.val + 1 = i.val := usize_sub_one_val hi1 hgt
@@ -3035,7 +3027,7 @@ theorem eval_lam_args_loop_stepP {W : World} {cl : PureClosures} {own : Option I
       exact fun Δ' hcur hΔ' => hevVal3 Δ' hcur (hrefI2 Δ' hΔ')
     · intro Δ' hloc hΔ'
       obtain ⟨v0, hev0, hsp0⟩ := hder Δ' hloc hΔ'
-      exact ⟨.lam p.a (pushArgs σ_base preVals) p.b,
+      exact ⟨.lam dom (pushArgs σ_base preVals) p.a,
         .lam hndL ⟨rfl, fun _ _ => rfl⟩ ⟨rfl, fun _ _ h => h⟩,
         .applySpineCons (.beta hev0) hsp0⟩
 

@@ -809,7 +809,7 @@ private theorem avoids_iff_app {W e f a i} (h : W.node e = some (.App f a)) :
     · exact .inl hf
   · rintro (hf | ha) he <;> cases he <;> simp_all
 
-private theorem avoids_iff_lam {W e d b i} (h : W.node e = some (.Lam d b)) :
+private theorem avoids_iff_lam {W e d b i nm flag} (h : W.node e = some (.Lam d b nm flag)) :
     ¬ Avoids W e i ↔ ¬ Avoids W d i ∨ ¬ Avoids W b (i + 1) := by
   constructor
   · intro hna
@@ -820,7 +820,7 @@ private theorem avoids_iff_lam {W e d b i} (h : W.node e = some (.Lam d b)) :
     · exact .inl hd
   · rintro (hd | hb) he <;> cases he <;> simp_all
 
-private theorem avoids_iff_pi {W e d b i} (h : W.node e = some (.Pi d b)) :
+private theorem avoids_iff_pi {W e d b i nm flag} (h : W.node e = some (.Pi d b nm flag)) :
     ¬ Avoids W e i ↔ ¬ Avoids W d i ∨ ¬ Avoids W b (i + 1) := by
   constructor
   · intro hna
@@ -831,7 +831,7 @@ private theorem avoids_iff_pi {W e d b i} (h : W.node e = some (.Pi d b)) :
     · exact .inl hd
   · rintro (hd | hb) he <;> cases he <;> simp_all
 
-private theorem avoids_iff_let {W e ty v b i} (h : W.node e = some (.Let ty v b)) :
+private theorem avoids_iff_let {W e ty v b i nm flag} (h : W.node e = some (.Let ty v b nm flag)) :
     ¬ Avoids W e i ↔ ¬ Avoids W ty i ∨ ¬ Avoids W v i ∨ ¬ Avoids W b (i + 1) := by
   constructor
   · intro hna
@@ -1088,8 +1088,8 @@ private theorem exact_vars_loop0_spec {W G Δ} {self : nbe.Engine} {e1 : U32} {s
                         refine ⟨huP, fun idx => ?_⟩
                         rw [huM idx, vec_deref_val_ke, avoids_iff_app hWnode', hclVal, haM idx]
                         simpa using Iff.or Iff.rfl (hbM idx)
-                      | Lam a1 b6 =>
-                        have hWnode' : W.node e2 = some (.Lam a1 b6) := hnvL a1 b6 rfl ▸ hWnode
+                      | Lam a1 b6 nm flag =>
+                        have hWnode' : W.node e2 = some (.Lam a1 b6 nm flag) := hnvL a1 b6 nm flag rfl ▸ hWnode
                         cases Result.ok_injective hs3
                         obtain ⟨o3, ho3, hs4⟩ := bind_eq_ok hs4
                         obtain ⟨a2, ha2, hs4⟩ := bind_eq_ok hs4
@@ -1105,8 +1105,8 @@ private theorem exact_vars_loop0_spec {W G Δ} {self : nbe.Engine} {e1 : U32} {s
                         refine ⟨huP, fun idx => ?_⟩
                         rw [huM idx, vec_deref_val_ke, avoids_iff_lam hWnode', hclVal, haM idx]
                         simpa using Iff.or Iff.rfl (hbM (idx + 1))
-                      | Pi a1 b6 =>
-                        have hWnode' : W.node e2 = some (.Pi a1 b6) := hnvP a1 b6 rfl ▸ hWnode
+                      | Pi a1 b6 nm flag =>
+                        have hWnode' : W.node e2 = some (.Pi a1 b6 nm flag) := hnvP a1 b6 nm flag rfl ▸ hWnode
                         cases Result.ok_injective hs3
                         obtain ⟨o3, ho3, hs4⟩ := bind_eq_ok hs4
                         obtain ⟨a2, ha2, hs4⟩ := bind_eq_ok hs4
@@ -1122,8 +1122,8 @@ private theorem exact_vars_loop0_spec {W G Δ} {self : nbe.Engine} {e1 : U32} {s
                         refine ⟨huP, fun idx => ?_⟩
                         rw [huM idx, vec_deref_val_ke, avoids_iff_pi hWnode', hclVal, haM idx]
                         simpa using Iff.or Iff.rfl (hbM (idx + 1))
-                      | Let a1 v6 b6 =>
-                        have hWnode' : W.node e2 = some (.Let a1 v6 b6) := hnvLet a1 v6 b6 rfl ▸ hWnode
+                      | Let a1 v6 b6 nm flag =>
+                        have hWnode' : W.node e2 = some (.Let a1 v6 b6 nm flag) := hnvLet a1 v6 b6 nm flag rfl ▸ hWnode
                         obtain ⟨o3, ho3, hs3⟩ := bind_eq_ok hs3
                         obtain ⟨a2, ha2, hs3⟩ := bind_eq_ok hs3
                         obtain ⟨o4, ho4, hs3⟩ := bind_eq_ok hs3

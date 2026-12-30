@@ -36,7 +36,7 @@ def OpenTerm.close (priv : Nat → Name) : OpenTerm → Term
   | .app f a => .app (OpenTerm.close priv f) (OpenTerm.close priv a)
   | .lam t b => .lam (OpenTerm.close priv t) (OpenTerm.close priv b)
   | .pi t b => .pi (OpenTerm.close priv t) (OpenTerm.close priv b)
-  | .letE t v b => .letE (OpenTerm.close priv t) (OpenTerm.close priv v) (OpenTerm.close priv b)
+  | .letE t v b nd => .letE (OpenTerm.close priv t) (OpenTerm.close priv v) (OpenTerm.close priv b) nd
   | .proj h i s => .proj (SessionHead.close priv h) i (OpenTerm.close priv s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -50,7 +50,7 @@ theorem OpenTerm.close_toOpen (priv : Nat → Name) : ∀ t : Term, OpenTerm.clo
   | .app f a => congrArg₂ Term.app (close_toOpen priv f) (close_toOpen priv a)
   | .lam t b => congrArg₂ Term.lam (close_toOpen priv t) (close_toOpen priv b)
   | .pi t b => congrArg₂ Term.pi (close_toOpen priv t) (close_toOpen priv b)
-  | .letE t v b => by
+  | .letE t v b _ => by
       simp only [Term.toOpen, OpenTerm.close, close_toOpen priv t, close_toOpen priv v,
         close_toOpen priv b]
   | .proj _ _ s => congrArg (Term.proj _ _) (close_toOpen priv s)
@@ -72,7 +72,7 @@ def GenTerm.close (priv : Nat → Name) : GenTerm → Term
   | .app f a => .app (GenTerm.close priv f) (GenTerm.close priv a)
   | .lam t b => .lam (GenTerm.close priv t) (GenTerm.close priv b)
   | .pi t b => .pi (GenTerm.close priv t) (GenTerm.close priv b)
-  | .letE t v b => .letE (GenTerm.close priv t) (GenTerm.close priv v) (GenTerm.close priv b)
+  | .letE t v b nd => .letE (GenTerm.close priv t) (GenTerm.close priv v) (GenTerm.close priv b) nd
   | .proj h i s => .proj (GenHead.close priv h) i (GenTerm.close priv s)
   | .natLit k => .natLit k
   | .strLit s => .strLit s
@@ -84,7 +84,7 @@ theorem openTerm_levelsIn_close_iff (priv : Nat → Name) (ps : List Name) :
   | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ | .const _ _ => Iff.rfl
   | .app a b | .lam a b | .pi a b =>
     and_congr (openTerm_levelsIn_close_iff priv ps a) (openTerm_levelsIn_close_iff priv ps b)
-  | .letE t v b =>
+  | .letE t v b _ =>
     and_congr (openTerm_levelsIn_close_iff priv ps t)
       (and_congr (openTerm_levelsIn_close_iff priv ps v) (openTerm_levelsIn_close_iff priv ps b))
   | .proj _ _ s => openTerm_levelsIn_close_iff priv ps s
@@ -95,7 +95,7 @@ theorem genTerm_levelsIn_close_iff (priv : Nat → Name) (ps : List Name) :
   | .bound _ | .free _ | .natLit _ | .strLit _ | .byteArrayLit _ | .sort _ | .const _ _ => Iff.rfl
   | .app a b | .lam a b | .pi a b =>
     and_congr (genTerm_levelsIn_close_iff priv ps a) (genTerm_levelsIn_close_iff priv ps b)
-  | .letE t v b =>
+  | .letE t v b _ =>
     and_congr (genTerm_levelsIn_close_iff priv ps t)
       (and_congr (genTerm_levelsIn_close_iff priv ps v) (genTerm_levelsIn_close_iff priv ps b))
   | .proj _ _ s => genTerm_levelsIn_close_iff priv ps s

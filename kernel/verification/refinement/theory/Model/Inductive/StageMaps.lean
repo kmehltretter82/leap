@@ -409,12 +409,12 @@ private theorem auxIdxEq_pub_container_peel (P : Pred) (b : BlockDecl) (syn : Bl
   have hty₀_conv0 : P.E[.nil] ⊢ ty₀{fun j : Param rc.params.length => Level.param (j.cast hEqLvl.symm)} ≡
       (indHeadSpec P.E e.η e.sort Level.param).type typ :=
     Defeq.uniqTy P.wf .nil ht_ty hHty0
-  have hrDExpr_term : dexprToTerm bev.priv rDExpr = rc.type := by
+  have hrDExpr_term : dexprToTerm bev.priv rDExpr = rc.type.eraseNondep := by
     have h1 := toClosedDExpr_close_eq bev.priv hrDExpr
     rw [OpenTerm.close_toOpen] at h1
     exact h1.symm
   have hrcRd' : Reads P.E .all P.ρ rc.params hndC .nil (fun _ => none) (dexprToTerm bev.priv rDExpr) ty₀ := by
-    rwa [hrDExpr_term]
+    rw [hrDExpr_term]; exact hrcRd.eraseNondep
   obtain ⟨cparams', cbody', hty₀_eq', _⟩ := reads_peelPis (Γ := .nil) bev.priv np_c hpeelC hrcRd'
   subst hnpC
   let cparams : Ctx P.ζ rc.params.length 0 e.J.nparams := cparams'.castEnd (Nat.zero_add _)
@@ -606,11 +606,12 @@ theorem auxIdxEq_pub_ctxEquiv (P : Pred) (b : BlockDecl) (syn : BlockSyn b) (bev
   have hΓpPub : bev.fe.pubEnv[bev.fe.paramsUp p] ⊢ ok := by
     have htele := bev.fe.params_wf.map prePubEnv
     simpa [FormerEv.paramsUp, hprePubSigs] using htele.appendCtxWF .nil
-  have hfDExpr_term : dexprToTerm bev.priv fDExpr = OpenTerm.close bev.priv (syn.former (Fin.natAdd p a)) :=
+  have hfDExpr_term : dexprToTerm bev.priv fDExpr =
+      (OpenTerm.close bev.priv (syn.former (Fin.natAdd p a))).eraseNondep :=
     (toClosedDExpr_close_eq bev.priv hfDExpr).symm
   have hARd0 : Reads P.E .all P.ρ syn.universes bev.universes_nodup .nil (fun _ => none)
       (dexprToTerm bev.priv fDExpr) (bev.fe.A (Fin.natAdd p a)) := by
-    rw [hfDExpr_term]; exact (bev.reads.1.1 (Fin.natAdd p a)).1
+    rw [hfDExpr_term]; exact (bev.reads.1.1 (Fin.natAdd p a)).1.eraseNondep
   have hARdPub : Reads bev.fe.pubEnv .all ρpub syn.universes bev.universes_nodup .nil (fun _ => none)
       (dexprToTerm bev.priv fDExpr) ((bev.fe.A (Fin.natAdd p a)).map prePubEnv.sigs) :=
     Reads.map hextPub hARd0

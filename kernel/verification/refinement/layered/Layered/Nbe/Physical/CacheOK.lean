@@ -157,13 +157,13 @@ private theorem avoids_app_a {W : World} {e f a : U32} {i : Nat}
   | _ => simp_all
 
 private theorem avoids_let_v {W : World} {e t v b : U32} {i : Nat}
-    (hn : W.node e = some (.Let t v b)) (ha : Avoids W e i) : Avoids W v i := by
+    {nm nd} (hn : W.node e = some (.Let t v b nm nd)) (ha : Avoids W e i) : Avoids W v i := by
   cases ha with
   | letE hn' _ hv _ => rw [hn] at hn'; cases hn'; exact hv
   | _ => simp_all
 
 private theorem avoids_let_b {W : World} {e t v b : U32} {i : Nat}
-    (hn : W.node e = some (.Let t v b)) (ha : Avoids W e i) : Avoids W b (i + 1) := by
+    {nm nd} (hn : W.node e = some (.Let t v b nm nd)) (ha : Avoids W e i) : Avoids W b (i + 1) := by
   cases ha with
   | letE hn' _ _ hb => rw [hn] at hn'; cases hn'; exact hb
   | _ => simp_all

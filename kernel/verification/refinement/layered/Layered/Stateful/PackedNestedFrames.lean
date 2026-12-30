@@ -33,7 +33,7 @@ local macro "strs_return " h:ident : tactic => `(tactic| (
   cases Result.ok_injective $h:ident
   simp_all [foundStore, stepStore]))
 
-private theorem storage_node_nonstr {s : scope_backend.Storage} {node : expr_ast.Node}
+theorem storage_node_nonstr {s : scope_backend.Storage} {node : expr_ast.Node}
     {leaf useHints : Bool} {out : Option U32 × scope_backend.Storage}
     (other : ∀ str, node ≠ .Str str)
     (call : s.node node leaf useHints = .ok out) : out.2.strs = s.strs := by
@@ -41,7 +41,7 @@ private theorem storage_node_nonstr {s : scope_backend.Storage} {node : expr_ast
   cases node with
   | Free var =>
     exact freeVariable_strs call
-  | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Nat _ | Str _ | ByteArray _ | Proj _ _ _ =>
+  | Bound _ | «Sort» _ | Const _ _ | App _ _ | Lam _ _ _ _ | Pi _ _ _ _ | Let _ _ _ _ _ | Nat _ | Str _ | ByteArray _ | Proj _ _ _ =>
     obtain ⟨i, -, call⟩ := bind_eq_ok call
     obtain ⟨b, -, call⟩ := bind_eq_ok call
     cases b with
@@ -114,24 +114,6 @@ private theorem boundCandidates_strs' {s : scope_backend.Storage} {i : U32} {has
     (h : scope_backend.Storage.intern_bound_loop0_loop0 iter s i hash tag ph i1 hi = Result.ok out) :
     (foundStore s out).strs = s.strs :=
   boundCandidates_strs s i hash tag ph i1 hi iter out h
-
-private theorem binaryCandidates_strs (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
-    (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool)
-    (ph : alloc.sync.Arc hint_index.HintIndex) (nd : expr_ast.Node) (hi : hint_index.HintIndex) :
-    ∀ iter out, scope_backend.Storage.intern_binary_loop0_loop0 iter s kind binder tw a b len hash tag ib
-      ph nd hi = Result.ok out → (foundStore s out).strs = s.strs := by
-  partial_induct scope_backend.Storage.intern_binary_loop0_loop0
-  intro loop ih iter out h
-  wind_using h []
-  all_goals first | exact ih _ _ h | strs_return h
-
-private theorem binaryCandidates_strs' {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool}
-    {ph : alloc.sync.Arc hint_index.HintIndex} {nd : expr_ast.Node} {hi : hint_index.HintIndex} {iter}
-    {out}
-    (h : scope_backend.Storage.intern_binary_loop0_loop0 iter s kind binder tw a b len hash tag ib
-      ph nd hi = Result.ok out) : (foundStore s out).strs = s.strs :=
-  binaryCandidates_strs s kind binder tw a b len hash tag ib ph nd hi iter out h
 
 private theorem internBoundLoop_strs (s : scope_backend.Storage) (i : U32) (hash : U64)
     (tag : U32) :
@@ -246,134 +228,6 @@ private theorem internBoundLoop_strs (s : scope_backend.Storage) (i : U32) (hash
       obtain ⟨next1, -, h⟩ := bind_eq_ok h
       exact ih next1 r h
 
-private theorem internBinaryLoop_strs (s : scope_backend.Storage) (kind : scope_backend.PackedKind)
-    (binder : Bool) (tw : U64) (a b : U32) (len : Usize) (hash : U64) (tag : U32) (ib : Bool) :
-    ∀ next out, scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out → (stepStore out).strs = s.strs := by
-  partial_induct scope_backend.Storage.intern_binary_loop0
-  intro loop ih next out h
-  obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-  have hs1_strs : match s1 with
-      | .inl p => p.2.strs = s.strs
-      | .inr (.inl t) => ∃ next1, t = (s, kind, binder, tw, a, b, len, hash, tag, ib, next1)
-      | .inr (.inr p) => p.2.strs = s.strs := by
-    cases next with
-    | none =>
-      obtain ⟨s2, hs2, hs1⟩ := bind_eq_ok hs1
-      have hs2_inr : ∀ p, s2 = .inr p → p.2.strs = s.strs := by
-        intro p hp
-        split at hs2
-        · obtain ⟨o, -, hs2⟩ := bind_eq_ok hs2
-          cases o with
-          | none => cases Result.ok_injective hs2; cases hp
-          | some packed_hints =>
-            obtain ⟨node, -, hs2⟩ := bind_eq_ok hs2
-            obtain ⟨hi, -, hs2⟩ := bind_eq_ok hs2
-            obtain ⟨iter, -, hs2⟩ := bind_eq_ok hs2
-            obtain ⟨s3, hs3, hs2⟩ := bind_eq_ok hs2
-            have hc := binaryCandidates_strs' hs3
-            cases s3 with
-            | inl _ => cases Result.ok_injective hs2; cases hp
-            | inr q => cases Result.ok_injective hs2; cases hp; simpa [foundStore] using hc
-        · cases Result.ok_injective hs2; cases hp
-      cases s2 with
-      | inr p =>
-        cases Result.ok_injective hs1
-        exact hs2_inr p rfl
-      | inl kind1 =>
-        obtain ⟨⟨o, self⟩, hinline, hs1⟩ := bind_eq_ok hs1
-        have hself := storage_push_binary_inline_strs hinline
-        obtain ⟨s3, hs3, hs1⟩ := bind_eq_ok hs1
-        have hs3_strs : match s3 with
-            | .inl p => p.1.strs = self.strs
-            | .inr p => p.2.strs = self.strs := by
-          cases o with
-          | none =>
-            obtain ⟨node, hnd, hs3⟩ := bind_eq_ok hs3
-            have hnostr : ∀ str, node ≠ .Str str := by
-              cases kind1 <;> (cases Result.ok_injective hnd; intro _ eq; cases eq)
-            obtain ⟨⟨o1, self1⟩, hslow, hs3⟩ := bind_eq_ok hs3
-            have hst := storage_push_node_slow_strs hnostr hslow
-            cases o1 <;> (cases Result.ok_injective hs3; exact hst)
-          | some res =>
-            cases res <;> (cases Result.ok_injective hs3; rfl)
-        obtain ⟨s4, hs4, hs1⟩ := bind_eq_ok hs1
-        have hs4_strs : match s4 with
-            | .inl p => p.2.strs = s.strs
-            | .inr p => p.2.strs = s.strs := by
-          cases s3 with
-          | inl p =>
-            obtain ⟨th, -, hs4⟩ := bind_eq_ok hs4
-            cases Result.ok_injective hs4
-            exact hs3_strs.trans hself
-          | inr p =>
-            cases Result.ok_injective hs4
-            exact hs3_strs.trans hself
-        cases s4 with
-        | inl p => cases Result.ok_injective hs1; exact hs4_strs
-        | inr p => cases Result.ok_injective hs1; exact hs4_strs
-    | some id =>
-      obtain ⟨i, -, hs1⟩ := bind_eq_ok hs1
-      obtain ⟨o, -, hs1⟩ := bind_eq_ok hs1
-      obtain ⟨s2, hs2, hs1⟩ := bind_eq_ok hs1
-      have hs2_inr : ∀ p, s2 = .inr p → p.2.strs = s.strs := by
-        intro p hp
-        cases o with
-        | none => cases Result.ok_injective hs2; cases hp
-        | some nd =>
-          obtain ⟨b1, -, hs2⟩ := bind_eq_ok hs2
-          obtain ⟨s3, hs3, hs2⟩ := bind_eq_ok hs2
-          have hs3_inr : ∀ q, s3 = .inr q → q.2.strs = s.strs := by
-            intro q hq
-            split at hs3
-            · obtain ⟨s4, hs4, hs3⟩ := bind_eq_ok hs3
-              have hs4_inr : ∀ u, s4 = .inr u → u.2.strs = s.strs := by
-                intro u hu
-                split at hs4
-                · split at hs4
-                  · cases Result.ok_injective hs4; cases hu; rfl
-                  · cases Result.ok_injective hs4; cases hu
-                · cases Result.ok_injective hs4; cases hu
-              cases s4 with
-              | inl _ => cases Result.ok_injective hs3; cases hq
-              | inr u =>
-                have hu := hs4_inr u rfl
-                cases Result.ok_injective hs3; cases hq; exact hu
-            · cases Result.ok_injective hs3; cases hq
-          cases s3 with
-          | inl _ => cases Result.ok_injective hs2; cases hp
-          | inr q =>
-            have hq := hs3_inr q rfl
-            cases Result.ok_injective hs2; cases hp; exact hq
-      cases s2 with
-      | inl _ =>
-        obtain ⟨o1, -, hs1⟩ := bind_eq_ok hs1
-        obtain ⟨next1, -, hs1⟩ := bind_eq_ok hs1
-        cases Result.ok_injective hs1
-        exact ⟨next1, rfl⟩
-      | inr p =>
-        cases Result.ok_injective hs1
-        exact hs2_inr p rfl
-  cases s1 with
-  | inl p =>
-    cases Result.ok_injective h
-    simpa [stepStore] using hs1_strs
-  | inr s2 =>
-    cases s2 with
-    | inl t =>
-      obtain ⟨next1, rfl⟩ := hs1_strs
-      exact ih next1 out h
-    | inr p =>
-      cases Result.ok_injective h
-      simpa [stepStore] using hs1_strs
-
-private theorem internBinaryLoop_strs' {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {len : Usize} {hash : U64} {tag : U32} {ib : Bool} {next}
-    {out}
-    (h : scope_backend.Storage.intern_binary_loop0 s kind binder tw a b len hash tag ib next =
-      Result.ok out) : (stepStore out).strs = s.strs :=
-  internBinaryLoop_strs s kind binder tw a b len hash tag ib next out h
-
 private theorem internBound_strs {s : scope_backend.Storage} {i : U32}
     {r : Option U32 × scope_backend.Storage}
     (h : scope_backend.Storage.intern_bound s i = Result.ok r) : r.2.strs = s.strs := by
@@ -381,25 +235,15 @@ private theorem internBound_strs {s : scope_backend.Storage} {i : U32}
   wind_using h []
   exact internBoundLoop_strs _ _ _ _ _ _ h
 
-private theorem internBinary_strs {s : scope_backend.Storage} {kind : scope_backend.PackedKind}
-    {binder : Bool} {tw : U64} {a b : U32} {r : Option U32 × scope_backend.Storage}
-    (h : scope_backend.Storage.intern_binary s kind binder tw a b = Result.ok r) : r.2.strs = s.strs := by
-  unfold scope_backend.Storage.intern_binary at h
-  obtain ⟨len, -, h⟩ := bind_eq_ok h
-  obtain ⟨i, -, h⟩ := bind_eq_ok h
-  split at h
-  · cases Result.ok_injective h; rfl
-  · obtain ⟨i1, -, h⟩ := bind_eq_ok h
-    split at h
-    · cases Result.ok_injective h; rfl
-    · iterate 7 obtain ⟨_, _, h⟩ := bind_eq_ok h
-      obtain ⟨s1, hs1, h⟩ := bind_eq_ok h
-      have hstrs := internBinaryLoop_strs' hs1
-      cases s1 with
-      | inl p => cases Result.ok_injective h; simpa [stepStore] using hstrs
-      | inr p => cases Result.ok_injective h; simpa [stepStore] using hstrs
+private theorem internApp_strs {s : scope_backend.Storage}
+    {a b : U32} {r : Option U32 × scope_backend.Storage}
+    (h : scope_backend.Storage.intern_app s a b = Result.ok r) : r.2.strs = s.strs := by
+  exact intern_app_preserves (fun t => t.strs = s.strs) rfl
+    (fun _ => storage_push_binary_inline_strs)
+    (fun _ _ kept hs => (storage_push_node_slow_strs (node := .App a b) (fun _ e => nomatch e) hs).trans kept)
+    (fun _ _ _ _ kept _ => kept) h
 
-private theorem scopeIntern_strs {s s' : scope_backend.Storage} {sh : scope_store.Shape}
+theorem scopeIntern_strs {s s' : scope_backend.Storage} {sh : scope_store.Shape}
     {o : Option U32}
     (h : scope_backend.Storage.Insts.Leap_kernelScope_storeStore.intern s sh = Result.ok (o, s')) :
     s'.strs = s.strs := by
@@ -407,7 +251,7 @@ private theorem scopeIntern_strs {s s' : scope_backend.Storage} {sh : scope_stor
   wind_using h []
   all_goals first
     | exact internBound_strs h
-    | exact internBinary_strs h
+    | exact internApp_strs h
     | exact storage_node_nonstr (by intro str eq; cases eq; exact makeNoStr (by assumption)) h
     | strs_return h
 
@@ -496,16 +340,16 @@ private theorem abstractEditApp {t : term.Terms} {a b : U32} {out : U32 × term.
     (run : term.Terms.node t (.App a b) = .ok out) : AbstractEdit t out.2 :=
   abstractEditNode (by intro _ eq; cases eq) run
 
-private theorem abstractEditLam {t : term.Terms} {a b : U32} {out : U32 × term.Terms}
-    (run : term.Terms.node t (.Lam a b) = .ok out) : AbstractEdit t out.2 :=
+private theorem abstractEditLam {t : term.Terms} {a b nm : U32} {info : U8} {out : U32 × term.Terms}
+    (run : term.Terms.node t (.Lam a b nm info) = .ok out) : AbstractEdit t out.2 :=
   abstractEditNode (by intro _ eq; cases eq) run
 
-private theorem abstractEditPi {t : term.Terms} {a b : U32} {out : U32 × term.Terms}
-    (run : term.Terms.node t (.Pi a b) = .ok out) : AbstractEdit t out.2 :=
+private theorem abstractEditPi {t : term.Terms} {a b nm : U32} {info : U8} {out : U32 × term.Terms}
+    (run : term.Terms.node t (.Pi a b nm info) = .ok out) : AbstractEdit t out.2 :=
   abstractEditNode (by intro _ eq; cases eq) run
 
-private theorem abstractEditLet {t : term.Terms} {a b c : U32} {out : U32 × term.Terms}
-    (run : term.Terms.node t (.Let a b c) = .ok out) : AbstractEdit t out.2 :=
+private theorem abstractEditLet {t : term.Terms} {a b c nm : U32} {nd : Bool} {out : U32 × term.Terms}
+    (run : term.Terms.node t (.Let a b c nm nd) = .ok out) : AbstractEdit t out.2 :=
   abstractEditNode (by intro _ eq; cases eq) run
 
 private theorem abstractEditProj {t : term.Terms} {n i a : U32} {out : U32 × term.Terms}
@@ -557,7 +401,7 @@ private theorem abstractRangeEdit (bounds : U32 × U32) :
         cases Result.ok_injective h
         exact abstractEditTrans (ih t a depth cache _ h1)
           (abstractEditTrans (ih t1 b depth cache1 _ h2) (abstractEditApp hnd))
-      | Lam a b =>
+      | Lam a b _ _ =>
         obtain ⟨⟨i1, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
         iterate 2 obtain ⟨_, _, h⟩ := bind_eq_ok h
         obtain ⟨⟨i3, t2, cache2⟩, h2, h⟩ := bind_eq_ok h
@@ -566,7 +410,7 @@ private theorem abstractRangeEdit (bounds : U32 × U32) :
         cases Result.ok_injective h
         exact abstractEditTrans (ih t a depth cache _ h1)
           (abstractEditTrans (ih t1 b _ cache1 _ h2) (abstractEditLam hnd))
-      | Pi a b =>
+      | Pi a b _ _ =>
         obtain ⟨⟨i1, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
         iterate 2 obtain ⟨_, _, h⟩ := bind_eq_ok h
         obtain ⟨⟨i3, t2, cache2⟩, h2, h⟩ := bind_eq_ok h
@@ -575,7 +419,7 @@ private theorem abstractRangeEdit (bounds : U32 × U32) :
         cases Result.ok_injective h
         exact abstractEditTrans (ih t a depth cache _ h1)
           (abstractEditTrans (ih t1 b _ cache1 _ h2) (abstractEditPi hnd))
-      | Let a v b =>
+      | Let a v b _ _ =>
         obtain ⟨⟨i1, t1, cache1⟩, h1, h⟩ := bind_eq_ok h
         obtain ⟨⟨i2, t2, cache2⟩, h2, h⟩ := bind_eq_ok h
         iterate 2 obtain ⟨_, _, h⟩ := bind_eq_ok h
@@ -604,13 +448,13 @@ private theorem termsAbstractRangeBases {t t' : term.Terms} {e lo hi r : U32}
   exact abstractRangeEdit _ _ _ _ _ _ step
 private theorem abstractEdit_binder {t : term.Terms} {node : expr_ast.Node}
     {out : U32 × term.Terms} {lambda : Bool} {domain body : U32}
-    (made : (if lambda = true then Result.ok (expr_ast.Node.Lam domain body) else Result.ok (expr_ast.Node.Pi domain body)) = Result.ok node)
+    (made : (if lambda = true then expr_ast.Node.lam domain body else expr_ast.Node.pi domain body) = Result.ok node)
     (run : term.Terms.node t node = .ok out) :
     AbstractEdit t out.2 := by
   apply abstractEditNode _ run
   intro str eq
   cases eq
-  cases lambda <;> simp at made
+  cases lambda <;> simp [expr_ast.Node.lam, expr_ast.Node.pi] at made
 
 private theorem bind_loop0_abstractEdit {self : check.Checker} {e : env.Environment}
     {c : synthetic.Context} {s : nbe.Store} {v : alloc.vec.Vec U32}
@@ -735,7 +579,8 @@ theorem nested_bind_storage_frame {nst : inductive.Nested} {s s' : parse.Input}
     (run : inductive.Nested.bind nst s e lambda = .ok (value, s')) :
     s' = { s with t := s'.t } ∧ TermsPhysOK s'.t ∧ TermsPrefix s.t s'.t ∧
       TermsBackingKept s.t s'.t ∧ Layered.Session.TermsFlatBasesKept s.t s'.t ∧
-      (StrsUtf8 s.t → StrsUtf8 s'.t) ∧ (TermNamesIn s.t s.env.names → TermNamesIn s'.t s.env.names) ∧
+      (StrsUtf8 s.t → StrsUtf8 s'.t) ∧
+      ((0#u32).val < arenaLen s.env.names → TermNamesIn s.t s.env.names → TermNamesIn s'.t s.env.names) ∧
       value.val < termLen s'.t.scope := by
   unfold inductive.Nested.bind at run
   obtain ⟨context, captured, run⟩ := bind_eq_ok run
@@ -778,7 +623,7 @@ theorem nested_bind_storage_frame {nst : inductive.Nested} {s s' : parse.Input}
   simp only [check.Checker.into_parts, nbe.Engine.into_parts, bind_ok] at run
   cases Result.ok_injective run
   exact ⟨rfl, step.terms, termPrefix, kept, bases, utf8,
-    fun names => keptNames (sameTerms.symm ▸ names), valueBound⟩
+    fun zero names => keptNames zero (sameTerms.symm ▸ names), valueBound⟩
 
 theorem nested_bind_packed_frame {nst : inductive.Nested} {s s' : parse.Input}
     {rows : U32 → Option env.Decl} {e value : U32} {lambda : Bool}
@@ -789,7 +634,7 @@ theorem nested_bind_packed_frame {nst : inductive.Nested} {s s' : parse.Input}
       value.val < termLen s'.t.scope := by
   obtain ⟨shape, terms, pre, kept, bases, utf8, names, bounded⟩ :=
     nested_bind_storage_frame phys.terms bounds body run
-  have core := phys.of_terms_growth terms (names phys.termNames) pre kept bases.2.2.2.2.2.2.2.2.2
+  have core := phys.of_terms_growth terms (names phys.keys.anonymous_lt phys.termNames) pre kept bases.2.2.2.2.2.2.2.2.2
   have growth := arenasExtend_terms_of_prefix (s := s) phys.terms terms pre
   have frame := BlockPackedFrame.of_terms_growth (s := s) phys.terms terms pre kept bases utf8
   rw [← shape] at core growth frame
@@ -875,7 +720,7 @@ private theorem instantiateParamsLoopCore (rows : U32 → Option env.Decl) :
     cases Result.ok_injective deref
     obtain ⟨view, read, call⟩ := bind_eq_ok call
     cases view with
-    | Pi domain body =>
+    | Pi domain body _ _ =>
       obtain ⟨⟨value, next⟩, subst, call⟩ := bind_eq_ok call
       have bodyIn : body.val < termLen s.t.scope :=
         (children_lt_of_storeOK phys.terms.store (view_node_spec phys.terms.store.terms.store.packed phys.terms.store.terms.store.extra read)).2
@@ -1231,7 +1076,7 @@ private theorem copyExprGrowth :
     have beforeNode : match stage with
         | .inr reused => CopyGrowth t reused.2.1
         | .inl built => CopyGrowth t built.1 ∧ ∀ s rows, s.t = t → RepStoreCore s rows →
-            NodeNamesIn (arenaLen s.env.names) built.2.2.2 := by
+            Layered.Terms.CellNamesIn (arenaLen s.env.names) built.2.2.2 := by
       cases view with
       | «Sort» level =>
         obtain ⟨⟨⟨_, _⟩, _, _⟩, levelStep, select⟩ := bind_eq_ok select
@@ -1251,18 +1096,31 @@ private theorem copyExprGrowth :
             exact copyArgsGrowth copied
         cases Result.ok_injective select
         exact ⟨growth, fun s rows eq phys => copyConstNameIn phys (eq.symm ▸ read)⟩
-      | App a b | Lam a b | Pi a b =>
+      | App a b =>
         obtain ⟨⟨_, _, _, _⟩, left, select⟩ := bind_eq_ok select
         obtain ⟨⟨_, _, _, _⟩, right, select⟩ := bind_eq_ok select
         cases Result.ok_injective select
         exact ⟨(ih _ _ _ _ _ left).trans (ih _ _ _ _ _ right), fun _ _ _ _ => trivial⟩
-      | Let a b c =>
+      | Lam a b nm info | Pi a b nm info =>
+        obtain ⟨⟨_, _, _, _⟩, left, select⟩ := bind_eq_ok select
+        obtain ⟨⟨_, _, _, _⟩, right, select⟩ := bind_eq_ok select
+        cases Result.ok_injective select
+        refine ⟨(ih _ _ _ _ _ left).trans (ih _ _ _ _ _ right), ?_⟩
+        intro s rows eq phys
+        rw [← eq] at read
+        have cell := view_node_spec phys.terms.store.terms.store.packed phys.terms.store.terms.store.extra read
+        first
+        | exact phys.termNames.nodes e.val (.Lam a b nm info) cell
+        | exact phys.termNames.nodes e.val (.Pi a b nm info) cell
+      | Let a b c nm nd =>
         obtain ⟨⟨_, _, _, _⟩, type, select⟩ := bind_eq_ok select
         obtain ⟨⟨_, _, _, _⟩, value, select⟩ := bind_eq_ok select
         obtain ⟨⟨_, _, _, _⟩, body, select⟩ := bind_eq_ok select
         cases Result.ok_injective select
-        exact ⟨((ih _ _ _ _ _ type).trans (ih _ _ _ _ _ value)).trans (ih _ _ _ _ _ body),
-          fun _ _ _ _ => trivial⟩
+        refine ⟨((ih _ _ _ _ _ type).trans (ih _ _ _ _ _ value)).trans (ih _ _ _ _ _ body), ?_⟩
+        intro s rows eq phys
+        rw [← eq] at read
+        exact phys.termNames.nodes e.val (.Let a b c nm nd) (view_node_spec phys.terms.store.terms.store.packed phys.terms.store.terms.store.extra read)
       | Proj n i a =>
         obtain ⟨⟨_, _, _, _⟩, arg, select⟩ := bind_eq_ok select
         cases Result.ok_injective select
@@ -1707,7 +1565,7 @@ private theorem instantiateGoStrs (ps us : Slice U32) :
       | inr reused =>
         have same : reused.2.1 = t := by
           cases view with
-          | «Sort» _ | Const _ _ | App _ _ | Lam _ _ | Pi _ _ | Let _ _ _ | Proj _ _ _ =>
+          | «Sort» _ | Const _ _ | App _ _ | Lam _ _ _ _ | Pi _ _ _ _ | Let _ _ _ _ _ | Proj _ _ _ =>
             unwind inspect
             all_goals cases Result.ok_injective inspect
           | _ => cases Result.ok_injective inspect; rfl
@@ -1733,12 +1591,12 @@ private theorem instantiateGoStrs (ps us : Slice U32) :
               obtain ⟨⟨_, _⟩, subst, levels⟩ := bind_eq_ok levels
               cases Result.ok_injective levels
               exact substLevelArgsStrs subst
-          | App a b | Lam a b | Pi a b =>
+          | App a b | Lam a b _ _ | Pi a b _ _ =>
             obtain ⟨⟨_, _, _⟩, left, inspect⟩ := bind_eq_ok inspect
             obtain ⟨⟨_, _, _⟩, right, inspect⟩ := bind_eq_ok inspect
             cases Result.ok_injective inspect
             exact ⟨(ih _ _ _ _ right).trans (ih _ _ _ _ left), by intro str eq; cases eq⟩
-          | Let a b c =>
+          | Let a b c _ _ =>
             obtain ⟨⟨_, _, _⟩, type, inspect⟩ := bind_eq_ok inspect
             obtain ⟨⟨_, _, _⟩, value, inspect⟩ := bind_eq_ok inspect
             obtain ⟨⟨_, _, _⟩, body, inspect⟩ := bind_eq_ok inspect

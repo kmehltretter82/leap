@@ -75,7 +75,7 @@ theorem meta_of_exact {L : verified_arena.Arena level_ast.Univ} {s : scope_backe
     rw [max_free_val hi, hok.free (meta_child ha1) ha,
       hok.free (meta_child hb1) hb]
     rfl
-  case Lam a b =>
+  case Lam a b _ _ =>
     obtain ⟨ra, rb, rfl, ha, hb⟩ := hr
     obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
     obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
@@ -88,7 +88,7 @@ theorem meta_of_exact {L : verified_arena.Arena level_ast.Univ} {s : scope_backe
     rw [max_free_val hi, hok.free (meta_child ha1) ha,
       hok.free (meta_child hb1) hb]
     rfl
-  case Pi a b =>
+  case Pi a b _ _ =>
     obtain ⟨ra, rb, rfl, ha, hb⟩ := hr
     obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
     obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
@@ -101,7 +101,7 @@ theorem meta_of_exact {L : verified_arena.Arena level_ast.Univ} {s : scope_backe
     rw [max_free_val hi, hok.free (meta_child ha1) ha,
       hok.free (meta_child hb1) hb]
     rfl
-  case Let a v b =>
+  case Let a v b _ nd =>
     obtain ⟨ra, rv, rb, rfl, ha, hv, hb⟩ := hr
     obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
     obtain ⟨v1, hv1, h⟩ := bind_eq_ok h
@@ -121,13 +121,13 @@ theorem meta_of_exact {L : verified_arena.Arena level_ast.Univ} {s : scope_backe
     obtain ⟨i9, hi9, h⟩ := bind_eq_ok h
     obtain ⟨i10, hi10, h⟩ := bind_eq_ok h
     obtain ⟨i11, hi11, h⟩ := bind_eq_ok h
-    have hl : i3.val = (RawTerm.letE ra rv rb).looseBound := by
+    have hl : i3.val = (RawTerm.letE ra rv rb nd).looseBound := by
       rw [let_bound_val hi3, ea.loose_ok hi, ev.loose_ok hi1, eb.loose_ok hi2]
       rfl
-    have hmk : MaskP i9 (RawTerm.letE ra rv rb).Occurs :=
+    have hmk : MaskP i9 (RawTerm.letE ra rv rb nd).Occurs :=
       (union_maskP hi9 (union_maskP hi6 (ea.mask_ok hi4) (ev.mask_ok hi5))
         (under_maskP hi8 (eb.mask_ok hi7))).congr (fun _ => by simp [RawTerm.Occurs, or_assoc])
-    have hfree : i11.val = (RawTerm.letE ra rv rb).freeBound := by
+    have hfree : i11.val = (RawTerm.letE ra rv rb nd).freeBound := by
       rw [max_free_val hi11, max_free_val hi10, ea.free, ev.free, eb.free]
       rfl
     split at h
@@ -212,7 +212,7 @@ theorem meta_of_poly {L : verified_arena.Arena level_ast.Univ} {s : scope_backen
     cases Result.ok_injective h
     rw [meta_combine_poly hm', Bool.or_eq_false_iff] at hp
     exact ⟨hok.poly (meta_child ha1) ha hp.1, hok.poly (meta_child hb1) hb hp.2⟩
-  case Lam a b =>
+  case Lam a b _ _ =>
     obtain ⟨ra, rb, rfl, ha, hb⟩ := hr
     obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
     obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
@@ -221,7 +221,7 @@ theorem meta_of_poly {L : verified_arena.Arena level_ast.Univ} {s : scope_backen
     cases Result.ok_injective h
     rw [meta_combine_poly hm', Bool.or_eq_false_iff] at hp
     exact ⟨hok.poly (meta_child ha1) ha hp.1, hok.poly (meta_child hb1) hb hp.2⟩
-  case Pi a b =>
+  case Pi a b _ _ =>
     obtain ⟨ra, rb, rfl, ha, hb⟩ := hr
     obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
     obtain ⟨b1, hb1, h⟩ := bind_eq_ok h
@@ -230,7 +230,7 @@ theorem meta_of_poly {L : verified_arena.Arena level_ast.Univ} {s : scope_backen
     cases Result.ok_injective h
     rw [meta_combine_poly hm', Bool.or_eq_false_iff] at hp
     exact ⟨hok.poly (meta_child ha1) ha hp.1, hok.poly (meta_child hb1) hb hp.2⟩
-  case Let a v b =>
+  case Let a v b _ nd =>
     obtain ⟨ra, rv, rb, rfl, ha, hv, hb⟩ := hr
     obtain ⟨a1, ha1, h⟩ := bind_eq_ok h
     obtain ⟨v1, hv1, h⟩ := bind_eq_ok h

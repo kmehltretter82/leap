@@ -7,33 +7,32 @@ public import LeapRefinement.Host.SameHistoriesCongr
 public import LeapRefinement.Host.Twin.Same.L000_0
 public import LeapRefinement.Host.Twin.Same.L000_5
 public import LeapRefinement.Host.Twin.Same.L000_6
-public import LeapRefinement.Host.Twin.Same.L001_7
-public import LeapRefinement.Host.Twin.Same.L001_9
 public import LeapRefinement.Host.Twin.Same.L002_0
 public import LeapRefinement.Host.Twin.Same.L002_3
 public import LeapRefinement.Host.Twin.Same.L002_5
 public import LeapRefinement.Host.Twin.Same.L003_5
-public import LeapRefinement.Host.Twin.Same.L003_6
-public import LeapRefinement.Host.Twin.Same.L004_6
-public import LeapRefinement.Host.Twin.Same.L004_7
-public import LeapRefinement.Host.Twin.Same.L005_8
+public import LeapRefinement.Host.Twin.Same.L004_4
+public import LeapRefinement.Host.Twin.Same.L005_3
+public import LeapRefinement.Host.Twin.Same.L005_4
+public import LeapRefinement.Host.Twin.Same.L007_3
 public import LeapRefinement.Host.Twin.Same.L011_0
+public import LeapRefinement.Host.Twin.Same.L011_1
 import all Aeneas.Std.Alloc.Vec.IntoIter
 meta import LeapRefinement.Host.SameCores
 
 @[expose] public section
 
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.nbe.string_schema.byte_shape.closure_15.Insts.CoreOpsFunctionFnOnceTupleU32Bool.call_once
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.Input.node
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.artifact.arena.read_terms
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.artifact.decls.write_block_loop
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.views.ModuleViews.select_all
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.views.Input.share_replayed_type
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.parse.views.ModuleViews.select_all_loop
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.scope_backend.Storage.close
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.scope_backend.Storage.single
+derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.snapshot.load_bootstrap_mapped_root
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.abstract_range
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.abstract_range.go
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.app
 derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.constant
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.go
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.subst_levels
-derive_same_for LeapRefinement.Host.Twin.Bodies.L012_1 Kernel.term.Terms.instantiate_levels.subst_levels_loop
 derive_same_histories LeapRefinement.Host.Twin.Bodies.L012_1
