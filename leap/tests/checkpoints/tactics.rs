@@ -925,3 +925,9 @@ fn lrat_checker_matches_stock() {
     }
     assert_eq!(actual.len(), expected.len());
 }
+
+/// A goal keeps its type when Lean code returns a context built from a version that nothing refers to any more.
+#[test]
+fn contexts_built_from_released_versions_keep_their_goals() {
+    check_project(&[("CompPoly", include_str!("../fixtures/contexts_from_released_versions.lean"))]);
+}

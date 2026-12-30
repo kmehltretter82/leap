@@ -1143,6 +1143,8 @@ pub(in crate::elab::lean_meta) fn with_command_context<C: Core, T>(
     f: impl FnOnce(&mut Rt<H<C>>) -> R<T>,
     teardown: impl FnOnce(&mut crate::elab::Elab<C>, &mut crate::elab::Elab<C>),
 ) -> R<T> {
+    // Tasks that the caller's elaboration queued belong to its elaborator, and can outlive the one made here.
+    lean_rt::tasks::start_queued(rt)?;
     let id = super::Env::of(frozen_env)?.scope();
     let enclosing = capture_enclosing_scope(rt);
     let suspended = suspend_live_scope(rt);

@@ -2867,3 +2867,34 @@ unsafe instance instUsesUnsafe : P := u
 fn instantiating_nested_goals_takes_time_linear_in_their_number() {
     check_project(&[("Aeneas", include_str!("../fixtures/instantiate_nested_goals.lean"))]);
 }
+
+/// A syntax made of an imported parser adds that parser's tokens to its module, as in stock, also when the build read the
+/// parser from its built module: here the parser is scoped and leap runs its function in Lean, so that an importer of the
+/// syntax has the parser's symbol from the syntax alone. The modules before the parser get the build to use lanes. A function to
+/// parsers that leap runs in Lean gets its argument with the argument's tokens.
+#[test]
+fn a_syntax_has_the_tokens_of_an_imported_parser() {
+    let fixture = Project::temporary("imported_parser_tokens");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let dir = root.join("project");
+    std::fs::create_dir_all(dir.join("T")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    write("lean-toolchain", concat!(env!("LEAN_TOOLCHAIN"), "\n"));
+    write("lakefile.toml", "name = \"t\"\ndefaultTargets = [\"T\"]\n[[lean_lib]]\nname = \"T\"\nglobs = [\"T.+\"]\n");
+    let mut before = String::new();
+    for i in 1..=16 {
+        write(&format!("T/Before{i}.lean"), &format!("module\npublic import Lean\npublic theorem before{i} : {i} = {i} := rfl\n"));
+        before += &format!("public import T.Before{i}\n");
+    }
+    write("T/Parser.lean", &include_str!("../fixtures/imported_parser_tokens.lean").replace("public import Lean\n", &format!("public import Lean\n{before}")));
+    write("T/Between.lean", "module\npublic import T.Parser\n");
+    write("T/Syntax.lean", include_str!("../fixtures/imported_parser_tokens_syntax.lean"));
+    write("T/Argument.lean", include_str!("../fixtures/imported_parser_tokens_argument.lean"));
+    write("T/Use.lean", "module\nimport T.Syntax\ntheorem use : (sub∘⊠⊠3) = 3 := rfl\n");
+    let mut command = Command::new(&leap);
+    command.args(["build", "--no-olean"]).current_dir(&dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LEAP_BUILD_LANES", "4")
+        .env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+    let out = run_fixture_command(&mut command);
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
