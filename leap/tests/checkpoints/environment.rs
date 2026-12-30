@@ -2662,7 +2662,7 @@ fn lean_misses_its_own_modules_as_an_import_needs_them() {
     fs::create_dir_all(&lib).unwrap();
     assert!(Command::new("cp").arg("-as").arg(own.join("Std")).arg(&lib).status().unwrap().success());
     let basic = lib.join("Std/Data/HashMap/Basic.olean");
-    for (gone, error) in [(&["olean.private"][..], "Basic.olean.private': No such file or directory"), (&["olean.server", "olean"], no_data)] {
+    for (gone, error) in [(&["olean.private"][..], "Basic.olean.private': No such file or directory"), (&["olean.server", "olean"], "of module Std.Data.HashMap.Basic does not exist")] {
         for extension in gone { fs::remove_file(basic.with_extension(extension)).unwrap(); }
         for (header, error) in [("module\nmeta import Lean.Data.FuzzyMatching", ""), ("import Lean.Data.FuzzyMatching", error)] {
             fs::write(other.join("Same.lean"), format!("{header}\n#check Nat\n")).unwrap();
