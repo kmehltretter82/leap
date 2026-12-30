@@ -2546,7 +2546,7 @@ mod tests {
             untraced_olean: false,
             cli_defines: Vec::new(),
             raw_lean: false,
-            by_src_owner: false,
+            by_src_owner: false, given_imports: false, given_module: false,
             plugins: Vec::new(),
             native: None,
         };
@@ -2669,7 +2669,7 @@ mod tests {
                     untraced_olean: false,
                     cli_defines: Vec::new(),
                     raw_lean: false,
-                    by_src_owner: false,
+                    by_src_owner: false, given_imports: false, given_module: false,
                     plugins: Vec::new(),
                     native: Some(spec),
                 }],

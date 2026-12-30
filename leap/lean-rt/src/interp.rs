@@ -2642,7 +2642,8 @@ impl<H: Host> Rt<H> {
             }
         }
         self.native_for_added(id, d.addr());
-        self.learn_decl(id, d.addr());
+        // An `extern` can be all that this process's module sees of a function that later modules see the body of.
+        if d.erase().tag() == 0 { self.learn_decl(id, d.addr()); }
         None
     }
 
@@ -6556,6 +6557,36 @@ mod tests {
     fn extern_decl(name: &str) -> Obj<crate::views::IrDecl> {
         Obj::ctor(1, [Obj::<crate::views::Name>::of_str(name).erase(), Obj::array(std::iter::empty()), Obj::scalar(7), Obj::scalar(0)], 0)
             .downcast().unwrap()
+    }
+
+    /// A process that builds several modules reports a function's body whether or not an earlier module saw the function without it,
+    /// and nothing for one that it never saw the body of: the process that takes the report resolves that one itself.
+    #[test]
+    fn a_function_seen_without_its_body_is_not_reported() {
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrFnBody, IrParam, IrType, Name};
+        let id = Obj::<crate::view::Nat>::small;
+        let body = |name| Obj::<IrDecl>::fdecl(Obj::<Name>::of_str(name), Obj::array_of(std::iter::empty::<Obj<IrParam>>()), Obj::<IrType>::object(),
+            Obj::<IrFnBody>::ret(Obj::<IrArg>::erased()), Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1))).persist();
+        let mut lane = Rt::new(TestHost);
+        lane.learning = Some(Default::default());
+        for name in ["Seen.later", "Seen.never"] {
+            let without = extern_decl(name).persist();
+            lane.add_ir_decl(without);
+            let f = lane.fun_id_of(without.erase().field(0).downcast::<Name>().unwrap());
+            lane.reset_fun_for_rebind(f);
+        }
+        let later = body("Seen.later");
+        lane.add_ir_decl(later);
+        let learned = lane.learned();
+        let address = |name: &str| {
+            let name = crate::native::encode_name(Obj::<Name>::of_str(name).borrow());
+            learned.iter().find(|(n, _, _)| *n == name).map_or(0, |&(_, address, _)| address)
+        };
+        assert_eq!((address("Seen.later"), address("Seen.never")), (later.addr(), 0));
+        let mut parent = Rt::new(TestHost);
+        parent.absorb(&learned);
+        let head = |name| parent.find_str(name).and_then(|f| parent.fns[f as usize].head.as_ref().map(|h| h.is_extern()));
+        assert_eq!((head("Seen.later"), head("Seen.never")), (Some(false), None));
     }
 
     #[test]

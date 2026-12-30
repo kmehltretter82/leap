@@ -1496,6 +1496,45 @@ fn lean_runs_no_job_before_its_imports_are_there() {
     }
 }
 
+/// A module that imports `Caller` with `import all` makes a closure of a function of `Defs`, which it sees without its body. The
+/// modules after it, in a build of 16 or more, import `Caller` with `meta import`, see the body and run it, as in stock.
+#[test]
+fn a_function_seen_without_its_body_has_it_in_later_modules() {
+    use std::fs;
+    let fixture = Project::temporary("exported-functions");
+    let root = &fixture.0;
+    let (leap, leap_home, elan) = leap_install(root);
+    let stock = elan.join("toolchains").join(env!("LEAN_ELAN")).join("bin/lake");
+    let mut files: Vec<(String, String)> = [
+        ("Defs", "public structure Ident (α : Type) where\n  name : String\n  data : α\n  deriving DecidableEq\n\
+            public instance instB {α : Type} [DecidableEq α] : BEq (Ident α) := ⟨fun a b => decide (a = b)⟩\n"),
+        ("Caller", "public import Defs\npublic structure Env where\n  beq : BEq (Ident Nat)\n  size : Nat\n\
+            @[noinline] public def mkEnv (n : Nat) : Env := ⟨instB, n⟩\n@[noinline] def test (e : Env) (a b : Ident Nat) : Bool := e.beq.beq a b\n\
+            public def sizeIsTwo : Bool := (mkEnv 2).size == 2\npublic def same : Bool := test (mkEnv 1) ⟨\"a\", 1⟩ ⟨\"a\", 1⟩\n"),
+        ("Makes", "import all Caller\ntheorem made : sizeIsTwo = true := by native_decide\n"),
+        ("Runs0", "import Makes\nmeta import Caller\n#eval same\n"),
+    ].map(|(name, text)| (name.to_owned(), format!("module\n{text}"))).into();
+    files.extend((1..14).map(|i| (format!("Runs{i}"), format!("module\nimport Runs{}\nmeta import Caller\n#eval same\n", i - 1))));
+    let config = files.iter().fold("name = \"p\"\ndefaultTargets = [\"Runs13\"]\n".to_owned(), |s, (name, _)| s + &format!("[[lean_lib]]\nname = \"{name}\"\n"));
+    let evaluated = |bin: &std::path::Path| {
+        let dir = root.join(bin.file_name().unwrap().to_str().unwrap().to_owned() + "-project");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("lean-toolchain"), concat!(env!("LEAN_TOOLCHAIN"), "\n")).unwrap();
+        fs::write(dir.join("lakefile.toml"), &config).unwrap();
+        for (name, text) in &files { fs::write(dir.join(format!("{name}.lean")), text).unwrap(); }
+        let mut command = Command::new(bin);
+        command.arg("build").current_dir(&dir).env("HOME", &leap_home).env("ELAN_HOME", &elan).env("LAKE_NO_CACHE", "1").env("LAKE_ARTIFACT_CACHE", "false")
+            .env("LEAP_BUILD_LANES", "1").env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").env_remove("LEAP_BUILD_CACHE");
+        let out = run_fixture_command(&mut command);
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{}:\n{text}", bin.display());
+        text.lines().filter(|l| l.starts_with("info: Runs")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let (ours, stocks) = (evaluated(&leap), evaluated(&stock));
+    assert_eq!(stocks.len(), 14, "{stocks:?}");
+    assert_eq!(ours, stocks);
+}
+
 /// `lake env lean [--run] FILE` runs no job of a built project, whoever built it, though a library there needs a target and links C
 /// code: leap runs that code as it was linked last, and where it never linked it, calling it is an error, as with stock's `lean`.
 #[test]

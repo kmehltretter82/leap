@@ -507,6 +507,33 @@ assert s == l, f"stock={s}\nleap={l}"
 '\'' "$sj" "$lj"
 '
 
+cat > "$EXP/spoofed-quot-sound.ndjson" << 'EOF'
+{"meta":{"format":{"version":"3.1.1"}}}
+{"in":1,"str":{"pre":0,"str":"Quot.sound"}}
+{"in":2,"str":{"pre":0,"str":"p"}}
+{"in":3,"str":{"pre":0,"str":"bad"}}
+{"ie":0,"sort":0}
+{"ie":1,"bvar":0}
+{"ie":2,"forallE":{"name":2,"type":0,"body":1,"binderInfo":"default"}}
+{"ie":3,"const":{"name":1,"us":[]}}
+{"axiom":{"name":1,"levelParams":[],"type":2,"isUnsafe":false}}
+{"thm":{"name":3,"levelParams":[],"type":2,"value":3,"all":[3]}}
+EOF
+
+check "from-export-spoofed-axiom-name-rejected" bash -lc '
+  set +e
+  lj=$("'"$LEAP"'" check --inadvisably-no-sandbox --from-export "'"$EXP/spoofed-quot-sound.ndjson"'" --json 2>/dev/null)
+  rc=$?
+  set -e
+  [ "$rc" -eq 1 ] || { echo "expected exit 1, got $rc: $lj"; exit 1; }
+  python3 -c '\''
+import json, sys
+l = json.loads(sys.argv[1])
+assert l["judgement"] == "failure", l
+assert l["report"]["check_axioms"]["judgement"] == "failure", l
+'\'' "$lj"
+'
+
 # 12. Freshly built `unsafe instance : Prop` (#1375) must be accepted by `leap check`, while a
 #     `.oleap` theorem record carrying bit 8 (`unsafe`) planted inside `.lake` during Phase 2
 #     must be rejected in Phase 3 rather than silently skipped.
@@ -614,6 +641,45 @@ d = json.loads(sys.argv[1])
 assert d["judgement"] == "failure", d
 s = json.dumps(d)
 assert "unsafe flag" in s, d
+PY
+'
+
+# Second `leap check` after an edit below a target that the target does not see (ifaceHit) must still keep the target in `.lake/leap/set`.
+IFACE="$TMP/iface_hit_recheck"
+mkdir -p "$IFACE"
+printf '%s\n' "$TOOLCHAIN" > "$IFACE/lean-toolchain"
+cat > "$IFACE/lakefile.toml" << 'EOF'
+name = "iface_hit_recheck"
+defaultTargets = ["B"]
+[[lean_lib]]
+name = "A"
+[[lean_lib]]
+name = "B"
+EOF
+cat > "$IFACE/lake-manifest.json" << 'EOF'
+{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [], "name": "iface_hit_recheck", "lakeDir": ".lake"}
+EOF
+cat > "$IFACE/A.lean" << 'EOF'
+def x : Nat := 1
+theorem helper : 1 + 1 = 2 := rfl
+EOF
+cat > "$IFACE/B.lean" << 'EOF'
+import A
+theorem usesX : x = 1 := rfl
+EOF
+
+check "recheck-after-unseen-import-edit" bash -lc '
+  HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$IFACE"'" --json >"'"$TMP/if1.json"'" 2>"'"$TMP/if1.err"'" &&
+  cat > "'"$IFACE/A.lean"'" << "EOF"
+def x : Nat := 1
+theorem helper : 1 + 1 = 2 := by decide
+EOF
+  HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$IFACE"'" --json >"'"$TMP/if2.json"'" 2>"'"$TMP/if2.err"'" &&
+  python3 - "'"$TMP/if1.json"'" "'"$TMP/if2.json"'" << "PY"
+import json, sys
+for p in sys.argv[1:]:
+    d = json.load(open(p))
+    assert d["judgement"] == "accepted", (p, d)
 PY
 '
 
