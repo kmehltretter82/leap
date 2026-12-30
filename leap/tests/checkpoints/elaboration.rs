@@ -2872,3 +2872,16 @@ fn a_syntax_has_the_tokens_of_an_imported_parser() {
     let out = run_fixture_command(&mut command);
     assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
+
+/// A `variable` whose type is a notation for an earlier section variable is no error, and has no message where a declaration, an inductive
+/// type or an axiom elaborates it again (#1632).
+#[test]
+fn a_variable_can_have_a_notation_for_another_as_its_type() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/section_variable_notation.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    assert!(!messages.contains("Unknown constant"), "{messages}");
+    assert_eq!(messages.matches("declaration uses `sorry`").count(), 2, "{messages}");
+    for said in ["A : List sorry", "'used' depends on axioms: [sorryAx]", "ax : ∀ (x : List sorry), x = x", "i : Inhabited sorry"] {
+        assert!(messages.contains(said), "{said}: {messages}");
+    }
+}

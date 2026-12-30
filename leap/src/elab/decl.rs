@@ -1715,10 +1715,16 @@ impl<C: Core> Elab<C> {
         self.messages = messages;
         if !added.is_empty() {
             // `elabVariable`: the new binders have their own auto-bound scope. Its `withSynthesize`
-            // runs the postponed elaborators after that scope has been left.
-            let (more, more_autos) = self.with_synthesize(|me| {
+            // runs the postponed elaborators after that scope has been left. What a notation or macro calls a section
+            // variable is one of the existing ones here (`sectionFVars`). Where the binders are elaborated again, for a
+            // declaration, it is not known yet, and stock leaves `sorry` in the type, without a message.
+            let section = existing.iter().map(|v| v.uid).zip(xs.iter().copied()).collect();
+            let outer = std::mem::replace(&mut self.section_fvars, section);
+            let new = self.with_synthesize(|me| {
                 me.with_auto_bound(|me| push(me, added, added_types))
-            })?;
+            });
+            self.section_fvars = outer;
+            let (more, more_autos) = new?;
             if let Some(pos) = inlay_hint_pos {
                 self.push_auto_bound_inlay_hint(&more_autos, pos);
             }

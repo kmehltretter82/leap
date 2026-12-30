@@ -261,7 +261,9 @@ impl<C: Core> Elab<C> {
         // The universe names: the scope's, those the section variables auto-bind, then the declaration's own
         // (`expandDeclId` inside `runTermElabM`), the same for every type.
         self.level_names = self.command.scope.univs.clone();
-        // Section variables (Lean's `runTermElabM`), auto-bound implicits first.
+        // Section variables (Lean's `runTermElabM`), auto-bound implicits first. Their messages are the `variable` commands'
+        // (`Core.resetMessageLog`).
+        let messages = self.messages.clone();
         let (var_fvars, var_autos) = self.with_auto_bound(|me| {
             let mut xs = Vec::new();
             for v in vars {
@@ -273,6 +275,7 @@ impl<C: Core> Elab<C> {
             me.synthesize(Postpone::No)?;
             Ok(xs)
         })?;
+        self.messages = messages;
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
         let save_rec_app_syntax = std::mem::replace(&mut self.save_rec_app_syntax, false);
         let result = self.with_save_parent_decl_info_context(views[0].name, |me| {
