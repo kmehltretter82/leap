@@ -1,0 +1,1 @@
+- `Lean.importModules` in launcher executables (such as `repl`) and `lean --run` scripts now resolves modules from `Lean.searchPathRef` / `LEAN_PATH` across Lake workspaces (both stock-built `.olean`s and Leap-built sets) and standalone `.olean` directories (#1559).

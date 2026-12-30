@@ -6506,6 +6506,7 @@ dim_home="$w/home-dynamic-import-modules"
 rm -rf "$dim_dir" "$dim_home"
 mkdir -p "$dim_dir/tool" "$dim_dir/target-stock/Target" "$dim_dir/standalone"
 link_toolchains "$dim_home"
+[ -e "$HOME/.elan" ] && ln -sfn "$HOME/.elan" "$dim_home/.elan"
 dim_detail=$(
   set -euo pipefail
   # 1. Build a launcher executable in its own workspace (no dependency on `Target`).
