@@ -11088,7 +11088,7 @@ fn instances_of_a_variable_declared_again_follow_its_value() {
 
 /// A script of leap's own against stock Lean, on this build of leap, passes.
 fn regression_script_passes(script: &str) {
-    let out = Command::new("bash").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(script)).arg(env!("CARGO_BIN_EXE_leap-elab"))
+    let out = Command::new("bash").arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(script)).arg(env!("CARGO_BIN_EXE_leap-elab"))
         .env("LEAP_TOOLCHAIN", toolchain_set()).env_remove("LEAN_PATH").env_remove("LEAP_LEAN_PATH").output().unwrap();
     assert!(out.status.success(), "{script}:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
 }
