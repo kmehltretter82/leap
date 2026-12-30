@@ -606,6 +606,8 @@ pub struct Elab<C: Core> {
     /// The message logs of the command's snapshot tasks (`Core.logSnapshotTask`), used only when the
     /// Lean meta runtime is unloaded (otherwise native tasks append directly to `messages.snapshot_tasks`).
     task_logs: Vec<TaskLog>,
+    /// The task messages of the command that were rendered when its elaboration ended ([`lean_meta::PendingCommandLint`]).
+    rendered_early: Vec<std::rc::Rc<log::Message>>,
     /// Whether any native snapshot task in the current command logged an unreported error or `sorry`.
     task_had_err_or_sorry: bool,
     /// Nesting depth of active `in_task_log_of` scopes.
@@ -1152,6 +1154,7 @@ impl<C: Core> Elab<C> {
             messages: Default::default(),
             defer_task_logs: false,
             task_logs: Vec::new(),
+            rendered_early: Vec::new(),
             task_had_err_or_sorry: false,
             task_log_depth: 0,
             core_msg_base: 0,

@@ -6430,7 +6430,7 @@ fn lsp_viewport_streaming_match_stock() {
 
 /// Editing below declarations refused by the kernel (including `maxHeartbeats` and `maxRecDepth`
 /// limits while workspace imports are in flight on open) must preserve refusals and limits across
-/// rollback, matching stock Lean 4.37.
+/// rollback, matching stock Lean 4.37. All the refusals of `refused_declarations.lean` are reported, at their places.
 #[test]
 fn lsp_rollback_refusals_match_stock() {
     use std::fs;

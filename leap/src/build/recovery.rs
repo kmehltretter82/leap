@@ -1734,6 +1734,7 @@ pub(super) fn remove_outputs(out: &Path, module: &str) -> std::io::Result<()> {
     for suffix in ["bin", "jsonl", "diff.json", "messages"] {
         remove_if_present(&out.join(format!("{module}.{suffix}")))?;
     }
+    super::early_errors::retire(module);
     Ok(())
 }
 

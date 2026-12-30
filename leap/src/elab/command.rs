@@ -48,25 +48,25 @@ impl ParserEffect {
 }
 
 /// The elaborator can keep a preliminary declaration even when the
-/// kernel must use a replacement. Prepare its diagnostic in the context
-/// of the author and apply it at the declaration's position in the file.
+/// kernel must use a replacement. Apply its diagnostic at the declaration's
+/// position in the file.
 pub(super) enum Refusal<A, V> {
     Checked { axiom: A, preliminary: Option<V> },
-    Malformed { message: String, preliminary: V, fallback: crate::kernel::worker::Fallback, replacement: Option<A> },
+    Malformed { open: super::lean_meta::OpenTerm, preliminary: V, fallback: crate::kernel::worker::Fallback, replacement: Option<A> },
 }
 
 impl<A, V> Refusal<A, V> {
     pub(super) fn map<B, W>(self, axiom: impl FnOnce(A) -> B, value: impl FnOnce(V) -> W) -> Refusal<B, W> {
         match self {
             Self::Checked { axiom: a, preliminary } => Refusal::Checked { axiom: axiom(a), preliminary: preliminary.map(value) },
-            Self::Malformed { message, preliminary, fallback, replacement } => Refusal::Malformed {
-                message, preliminary: value(preliminary), fallback, replacement: replacement.map(axiom),
+            Self::Malformed { open, preliminary, fallback, replacement } => Refusal::Malformed {
+                open, preliminary: value(preliminary), fallback, replacement: replacement.map(axiom),
             },
         }
     }
 }
 
-type LocalRefusal = Refusal<crate::env::Const, super::lean_meta::PreliminaryConstant>;
+pub(super) type LocalRefusal = Refusal<crate::env::Const, super::lean_meta::PreliminaryConstant>;
 
 /// What a command added: constants (auxiliary ones included, in Lean's order), elaboration data records (as
 /// `TermElab.lean meta` writes them) and parser state changes.
@@ -2417,10 +2417,7 @@ impl<C: Core> Elab<C> {
         } else {
             exported
         };
-        self.install_const(c, exported)?;
-        self.register_name_prefixes(n)?;
-        let added = self.m.env_get(n).cloned().expect("a constant add_const added");
-        self.effects.consts.push(added);
+        self.publish_decl(c, exported, None, None)?;
         self.tag_construction(n, tags);
         Ok(())
     }
@@ -2678,6 +2675,11 @@ impl<C: Core> Elab<C> {
                 let name = me.m.st().names.str_scoped(proj, if default.inherited { "_inherited_default" } else { "_default" });
                 use super::lean_meta::traces::Part;
                 me.structure_trace(&[Part::Text("default value after abstraction:"), Part::Indent(value)])?;
+                if me.m.st_ref().has_fvar(value) {
+                    let open = me.msg(crate::md!["Internal error: Default value contains fvars", crate::meta::msg_data::MsgData::indent_expr(value)]);
+                    let reference = me.get_ref().clone();
+                    me.log_at(&reference, super::log::Severity::Error, open)?;
+                }
                 let ty = me.m.infer(value)?;
                 let ty = me.m.instantiate_mvars(ty);
                 let unsafe_ = me.mentions_unsafe(ty) || me.mentions_unsafe(value);
@@ -2955,9 +2957,17 @@ impl<C: Core> Elab<C> {
         &mut self, c: crate::env::Const, exported: crate::modules::Exported,
         replacement: Option<crate::env::Const>, limit: Option<crate::kernel::worker::CheckLimit>,
     ) -> R<()> {
+        let (c, refusal) = self.prepare_publication(c, replacement)?;
+        self.publish_prepared(c, exported, refusal, limit)
+    }
+
+    /// [`Self::publish_decl`] of a declaration that `prepare_publication` prepared.
+    pub(super) fn publish_prepared(
+        &mut self, c: crate::env::Const, exported: crate::modules::Exported,
+        refusal: Option<LocalRefusal>, limit: Option<crate::kernel::worker::CheckLimit>,
+    ) -> R<()> {
         let name = c.name;
         let branch = self.branch_decls.remove(&name);
-        let (c, refusal) = self.prepare_publication(c, replacement)?;
         if self.branch_realized.contains(&name) {
             self.publish_realized_const(c, exported)?;
             self.apply_aux_limit(name, limit);
@@ -2991,9 +3001,10 @@ impl<C: Core> Elab<C> {
             } else { None };
             return Ok((c, Some(Refusal::Checked { axiom, preliminary })));
         }
-        if let Some((message, preliminary)) = self.native_decl_term_refusal(&c)? {
+        if let Some(open) = self.decl_open_term(&c) {
+            let preliminary = self.preliminary_decl_info(&c)?;
             let (c, fallback, replacement) = self.provisional_malformed_const(&c);
-            return Ok((c, Some(Refusal::Malformed { message, preliminary, fallback, replacement })));
+            return Ok((c, Some(Refusal::Malformed { open, preliminary, fallback, replacement })));
         }
         Ok((c, None))
     }
@@ -3013,7 +3024,8 @@ impl<C: Core> Elab<C> {
                 }
                 Ok(Some(axiom))
             }
-            Refusal::Malformed { message, preliminary, fallback, replacement } => {
+            Refusal::Malformed { open, preliminary, fallback, replacement } => {
+                let message = self.open_term_refusal(name, open, &preliminary)?;
                 self.retain_preliminary_decl(name, preliminary, exported)?;
                 if !self.in_example {
                     self.m.kernel_refuse(name, message, fallback, replacement);

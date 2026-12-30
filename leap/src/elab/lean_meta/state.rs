@@ -404,7 +404,9 @@ pub struct Sync<C: Core> {
     runs: Vec<RunContext<C::Point>>,
     /// The next version's `seq`.
     seq: u64,
+    /// Versions to record until the next `collect_versions`, and until the next `collect_empty_versions`.
     until_collection: usize,
+    until_empty_collection: usize,
     /// No declared, unassigned metavariable gained an assignment at this native revision.
     pub(super) scanned_revision: Option<u64>,
     /// The synchronized metavariable context depth (the engine's `restore` keeps the depth).
@@ -766,6 +768,7 @@ impl<C: Core> Sync<C> {
             runs: Vec::new(),
             seq: 0,
             until_collection: 0,
+            until_empty_collection: 0,
             scanned_revision: None,
             depth: 0,
             expr_indices: Default::default(),
@@ -833,6 +836,7 @@ impl<C: Core> Sync<C> {
         s.compressed_prune_at = (s.compressed.len() * 2).max(64);
         s.seq = self.seq;
         s.until_collection = self.until_collection;
+        s.until_empty_collection = self.until_empty_collection;
         s.depth = self.depth;
         s.expr_indices = self.expr_indices.clone();
         s.level_indices = self.level_indices.clone();
@@ -1070,17 +1074,40 @@ impl<C: Core> Sync<C> {
         version.seq = self.seq;
         self.seq += 1;
         self.push_version(version);
+        // Lean can return a context built from a version that nothing holds any more, which `base_of` then takes for an
+        // extension of another version. So these are collected rarely, and only the empty ones often: `base_of` passes over them.
         if self.until_collection == 0 {
             self.collect_versions();
-            self.until_collection = (self.live_versions.len() + self.held.len() + self.compressed.len()).max(64);
+            self.until_collection = self.versions.len().max(4096);
         }
         self.until_collection -= 1;
+        if self.until_empty_collection == 0 {
+            self.collect_empty_versions();
+            self.until_empty_collection = self.live_versions.len().max(64);
+        }
+        self.until_empty_collection -= 1;
     }
 
     /// Keep the base, current context, active call floors, and contexts Lean can still restore.
     fn collect_versions(&mut self) {
         self.compressed.retain(|_, a| held(a.out.borrow().erase()));
         self.compressed_prune_at = (self.compressed.len() * 2).max(64);
+        self.drop_versions(|_| true);
+        let extensions = &mut self.level_extensions;
+        self.held.retain(|_, v| {
+            let kept = held(v.context().erase());
+            if !kept { extensions.remove(&v.seq); }
+            kept
+        });
+    }
+
+    /// `collect_versions` for the versions whose context is empty.
+    fn collect_empty_versions(&mut self) {
+        self.drop_versions(|v| v.is_empty);
+    }
+
+    /// Drop the versions `which` picks that Lean doesn't hold, except the base, the current one and active call floors.
+    fn drop_versions(&mut self, which: impl Fn(&Version<C::Point>) -> bool) {
         let last = self.versions.len().saturating_sub(1);
         let base_floor = self.base_floor;
         let floors = &self.floors;
@@ -1089,7 +1116,7 @@ impl<C: Core> Sync<C> {
             if idx == 0 || idx >= last || idx == base_floor || floors.iter().any(|f| f.index == idx) { continue; }
             let v = &mut self.versions[idx];
             let Some(o) = v.obj.as_ref() else { continue };
-            if held(o.borrow().erase()) { continue; }
+            if !which(v) || held(o.borrow().erase()) { continue; }
             let addr = o.borrow().addr();
             self.level_extensions.remove(&v.seq);
             v.obj = None;
@@ -1106,12 +1133,6 @@ impl<C: Core> Sync<C> {
             }
             self.live_versions.retain(|&idx| self.versions[idx].obj.is_some());
         }
-        let extensions = &mut self.level_extensions;
-        self.held.retain(|_, v| {
-            let kept = held(v.context().erase());
-            if !kept { extensions.remove(&v.seq); }
-            kept
-        });
     }
 
     /// Sweep unreferenced Lean-side local-context caches once they have doubled since the last sweep.
@@ -1162,6 +1183,7 @@ impl<C: Core> Sync<C> {
         self.level_indices = Default::default();
         self.scanned_revision = None;
         self.until_collection = 0;
+        self.until_empty_collection = 0;
         self.clear();
         crate::shared::clear_vec(&mut self.versions);
         crate::shared::clear_map(&mut self.held);
@@ -3264,7 +3286,7 @@ fn restore_compressed_alias<C: Core>(
             let ctx = rt.elab().m.mdecl(j).lctx;
             let x = to_expr_in(rt, ctx, new_val.borrow().erase())?;
             if rt.elab().m.assignment(j) != Some(x) {
-                rt.elab().m.reassign_pub(j, x);
+                rt.elab().m.reassign_given(j, x);
             }
         }
     }
@@ -4215,7 +4237,7 @@ pub(super) fn record_compression<C: Core>(
                     let ctx = rt.elab().m.mdecl(j).lctx;
                     let x = to_expr_in(rt, ctx, new_val.borrow().erase())?;
                     if rt.elab().m.assignment(j) != Some(x) {
-                        rt.elab().m.reassign_pub(j, x);
+                        rt.elab().m.reassign_given(j, x);
                     }
                 }
             }
@@ -4682,7 +4704,7 @@ mod pa_tests {
         for _ in 0..2000 {
             sync.record(mk_ver(mk_mctx()));
         }
-        // `until_collection` scales with live versions (not total append-only `versions.len()`),
+        // `until_empty_collection` scales with live versions (not total append-only `versions.len()`),
         // so transient empty contexts are collected promptly and never accumulate into thousands.
         assert!(sync.live_versions.len() < 128, "live_versions grew unbounded: {}", sync.live_versions.len());
         let last = sync.versions.last().unwrap();

@@ -897,13 +897,15 @@ unsafe def withNativesSysroot (ws : Workspace) (nativesSysroot : System.FilePath
     | none => install
   return { ws with lakeEnv := { ws.lakeEnv with lean := install, lake := .ofLean install, noCache := true } }
 
-/-- Lake owns the object and executable traces. The C sources are checked side
-outputs of Leap's build, so fetching this facet never invokes a Lean frontend. -/
+/-- Lake owns the object and executable traces. When prebuilt `objects` are supplied (direct LLVM),
+the module object facets return them directly without invoking a C compiler; otherwise the C
+sources are checked side outputs of Leap's build, so fetching `cFacet` never invokes a Lean frontend. -/
 private structure ExecutableBuild where
   root : String
   file : String
   dir : System.FilePath
-  sources : Array (String × System.FilePath)
+  sources : Array (String × System.FilePath) := #[]
+  objects : Array (String × System.FilePath) := #[]
   checked : Array String
   jobs : Nat
   checkOnly : Bool
@@ -913,8 +915,28 @@ private structure ExecutableBuild where
 
 private def executableWorkspace (ws : Workspace) (cfg : ExecutableBuild)
     (uncheckedObjs : IO.Ref (Std.HashSet System.FilePath)) : IO Workspace := do
-  let sources := Std.HashMap.ofArray cfg.sources
   let checked := Std.HashSet.ofArray cfg.checked
+  if !cfg.objects.isEmpty then
+    let objects := Std.HashMap.ofArray cfg.objects
+    let prebuilt (facet : Name) [FamilyOut FacetOut facet System.FilePath] (label : String) :
+        ModuleFacetConfig facet :=
+      mkFacetJobConfig fun mod => do
+        let some file := objects[mod.name.toString]?
+          | error s!"no compiled object for {mod.name}"
+        unless checked.contains mod.name.toString do
+          uncheckedObjs.modify (·.insert file)
+        Job.async do
+          newTrace s!"{mod.name}:{label}"
+          addTrace (← computeTrace file)
+          addLeanTrace
+          return file
+    return ((((((ws.addModuleFacetConfig (prebuilt Lake.Module.oFacet "o"))
+      |>.addModuleFacetConfig (prebuilt Lake.Module.coFacet "c.o"))
+      |>.addModuleFacetConfig (prebuilt Lake.Module.oExportFacet "o.export"))
+      |>.addModuleFacetConfig (prebuilt Lake.Module.coExportFacet "c.o.export"))
+      |>.addModuleFacetConfig (prebuilt Lake.Module.oNoExportFacet "o.noexport"))
+      |>.addModuleFacetConfig (prebuilt Lake.Module.coNoExportFacet "c.o.noexport"))
+  let sources := Std.HashMap.ofArray cfg.sources
   let c : ModuleFacetConfig Lake.Module.cFacet :=
     mkFacetJobConfig fun mod => do
       let some file := sources[mod.name.toString]?
@@ -981,7 +1003,8 @@ unsafe def executable (ws : Workspace) (kit input out : System.FilePath) : IO Un
   let refuse := fun (why : String) => IO.FS.writeFile out (Json.mkObj [("reason", toJson why)]).compress
   if exe.supportInterpreter then return ← refuse "the target requests interpreter support"
   if exe.sharedLean then return ← refuse "the target requires shared Lean libraries"
-  for (name, _) in cfg.sources do
+  let checkMods := if !cfg.objects.isEmpty then cfg.objects else cfg.sources
+  for (name, _) in checkMods do
     let some mod := (if name == cfg.root then some exe.root else ws.findModule? name.toName)
       | return ← refuse s!"cannot resolve the native target for {name}"
     if mod.backend == .llvm then return ← refuse s!"{name} uses the LLVM backend"

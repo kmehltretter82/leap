@@ -5485,7 +5485,8 @@ pub(super) fn collect_prior_expr_compressions<C: Core>(
         if let Some(mut v_nat) = rt.elab().m.assignment(mid) {
             if on_stale && rt.elab().m.st_ref().ex.has_any_mvar(v_nat) {
                 let mvar_expr = rt.elab().m.st().mvar(mid);
-                let _ = rt.elab().m.instantiate_mvars(mvar_expr);
+                // Pass 1 writes the shorter assignment back; the result with nested goals resolved isn't needed.
+                let _ = rt.elab().m.instantiate_direct_pass1(mvar_expr);
                 v_nat = rt.elab().m.assignment(mid).unwrap();
             }
             if check_e

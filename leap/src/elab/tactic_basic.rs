@@ -1067,8 +1067,7 @@ impl<C: Core> Elab<C> {
                     kind: a.const_kind(value),
                     unsafe_: a.unsafe_,
                 };
-                let terms: Vec<Expr> = std::iter::once(c.ty).chain(c.eager_value()).collect();
-                match self.open_term_refusal(c.name, &terms) {
+                match self.native_decl_open_refusal(&c) {
                     Ok(Some(ex)) => {
                         self.restore_env(&saved);
                         return self.decide_kernel_failure(g, d, ex, None);

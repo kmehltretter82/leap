@@ -634,6 +634,10 @@ LEAN
   test "$(PATH=/nonexistent "$file")" = 123
   test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/*/request.json
   test ! -e .lake/leap/executables/"$LEAP_TEST_PATCH"/*/stamp.json
+  if [ "$(uname -s)" = Linux ]; then
+    test ! -e .lake/leap/executables/sources
+    test -f .lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Helper.llvm.o
+  fi
 )
 
 # Lake helper path (`moreLinkObjs`) skips unchecked workspace `meta` imports under a `module` root
@@ -713,7 +717,8 @@ C
   launcher
 )
 
-# Direct path surfaces C compiler warnings on success (e.g. from user moreLeancArgs).
+# C compiler warnings / machine-code `moreLeancArgs` flags, arbitrary `@[extern c inline]`,
+# and `LEAN_CC`: on Linux, Lean modules stay on direct LLVM without emitting C.
 mkdir "$work/warn_test"
 cp lean-toolchain "$work/warn_test/"
 (
@@ -724,15 +729,265 @@ defaultTargets = ["warn_exe"]
 [[lean_exe]]
 name = "warn_exe"
 root = "Main"
-moreLeancArgs = ["-Wleap-test-unknown-warning"]
+moreLeancArgs = ["-Wleap-test-unknown-warning", "-fbracket-depth=512", "-O1", "-g", "-DLEAP_SHIM_BIAS=7"]
 TOML
-  echo 'def main : IO Unit := IO.println "warn-ok"' > Main.lean
+  cat >Main.lean <<'LEAN'
+@[extern c inline "((#1 << 2) ^ (#2 + LEAP_SHIM_BIAS))"]
+opaque mixBits (a b : UInt64) : UInt64
+
+@[extern c inline "(lean_is_scalar(#1) ? 1 : 0)"]
+opaque isScalarFlag (x : @& List Nat) : UInt8
+
+def main : IO Unit := do
+  IO.println s!"warn-ok {mixBits 10 3} {isScalarFlag []} {isScalarFlag [1]}"
+LEAN
   build warn_exe >warn.log 2>&1 || { cat warn.log; exit 1; }
   file=.lake/build/bin/warn_exe
   if launcher; then echo 'expected native code for warn_exe' >&2; exit 1; fi
-  test "$("$file")" = warn-ok
-  grep -F 'Wleap-test-unknown-warning' warn.log
+  test "$("$file")" = "warn-ok 34 1 0"
+  if [ "$(uname -s)" = Linux ]; then
+    test ! -e .lake/leap/executables/sources
+    ! grep -F 'ignoring unapplied C compiler flag' warn.log
+    readelf -S "$file" | grep -q '\.debug_info'
+    kit=$(dirname "$(echo "$HOME"/.cache/leap/executable-kits/*/abi.tsv)")
+    cat >"$work/cc_wrapper.sh" <<WRAP
+#!/usr/bin/env bash
+touch "$work/cc_wrapper.used"
+exec "$kit/bin/clang" --sysroot "$kit" -L "$kit/lib" -L "$kit/lib/glibc" -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed -lpthread_nonshared -Wl,--as-needed -Wl,-Bstatic -lgmp -lunwind -luv -lssl -lcrypto -Wl,-Bdynamic -Wl,--no-as-needed -fuse-ld=lld "\$@"
+WRAP
+    chmod +x "$work/cc_wrapper.sh"
+    LEAN_CC="$work/cc_wrapper.sh" build warn_exe
+    test -f "$work/cc_wrapper.used"
+    if launcher; then echo 'expected native code under LEAN_CC' >&2; exit 1; fi
+    test "$("$file")" = "warn-ok 34 1 0"
+    test ! -e .lake/leap/executables/sources
+    # Exercise `-O0`, `-Os`, and arch flags on Linux direct LLVM.
+    if [ "$(uname -m)" = x86_64 ]; then
+      arch_flag='"-march=x86-64"'
+    else
+      arch_flag='"-mcpu=generic"'
+    fi
+    sed -i "s/\"-O1\", \"-g\"/\"-Os\", $arch_flag/" lakefile.toml
+    build warn_exe
+    if launcher; then echo 'expected native code for -Os' >&2; exit 1; fi
+    test "$("$file")" = "warn-ok 34 1 0"
+    test ! -e .lake/leap/executables/sources
+    sed -i 's/"-Os"/"-O0"/' lakefile.toml
+    build warn_exe
+    if launcher; then echo 'expected native code for -O0' >&2; exit 1; fi
+    test "$("$file")" = "warn-ok 34 1 0"
+    test ! -e .lake/leap/executables/sources
+    # Unapplied code-changing flags warn once per target instead of being silently ignored.
+    sed -i 's/"-O0"/"-O0", "-ffast-math"/' lakefile.toml
+    build warn_exe >unapplied.log 2>&1 || { cat unapplied.log; exit 1; }
+    grep -F 'warning: Main: ignoring unapplied C compiler flag(s) for Lean modules: -ffast-math' unapplied.log
+    if launcher; then echo 'expected native code with unapplied-flag warning' >&2; exit 1; fi
+    test "$("$file")" = "warn-ok 34 1 0"
+  else
+    grep -F 'Wleap-test-unknown-warning' warn.log
+  fi
 )
+
+# `extern_lib` (`buildStaticLib`) builds and links cleanly on Linux without emitting Lean C.
+mkdir "$work/extern_lib_test"
+cp lean-toolchain "$work/extern_lib_test/"
+(
+  cd "$work/extern_lib_test"
+  cat >lakefile.lean <<'LEAN'
+import Lake
+open Lake DSL
+
+package extern_lib_test
+
+target ext_o pkg : System.FilePath := do
+  let oFile := pkg.buildDir / "c" / "ext.o"
+  let srcJob ← inputTextFile <| pkg.dir / "ext.c"
+  buildO oFile srcJob #["-O2"]
+
+extern_lib libext pkg := do
+  let name := nameToStaticLib "ext"
+  let oJob ← ext_o.fetch
+  buildStaticLib (pkg.staticLibDir / name) #[oJob]
+
+lean_exe ext_exe where
+  root := `Main
+LEAN
+  echo 'unsigned long long ext_triple(unsigned long long x) { return x * 3 + 1; }' > ext.c
+  cat >Main.lean <<'LEAN'
+@[extern "ext_triple"] opaque extTriple (x : UInt64) : UInt64
+def main : IO Unit := IO.println (extTriple 14)
+LEAN
+  build ext_exe
+  file=.lake/build/bin/ext_exe
+  if launcher; then echo 'expected native code for extern_lib exe' >&2; exit 1; fi
+  test "$("$file")" = 43
+  if [ "$(uname -s)" = Linux ]; then
+    test ! -e .lake/leap/executables/sources
+  fi
+)
+
+# Proof/theorem-only edits must skip delta re-extraction, object recompilation, and relinking,
+# while every non-IR metadata channel that can alter a compiled executable (main return type,
+# @[export] symbol, cross-module @[extern c inline], mixed init order, unused import init,
+# compiler.postponeCompile) must invalidate the cache and rebuild.
+if [ "$(uname -s)" = Linux ]; then
+  echo 'def greeting := "hi"' > Greetings.lean
+  build hello
+  o_file=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Greetings.llvm.o
+  w_file=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Greetings.llvm.o.world
+  test -f "$o_file"
+  test -f "$w_file"
+  before_o=$(stat -c '%i:%Y:%s' "$o_file")
+  before_w=$(stat -c '%i:%Y:%s' "$w_file")
+  before_bin=$(stat -c '%i:%Y:%s' "$file")
+  cat > Greetings.lean <<'LEAN'
+/-- Docstring change only. -/
+def greeting := "hi"
+theorem noIrChange : True := trivial
+LEAN
+  build hello
+  after_o=$(stat -c '%i:%Y:%s' "$o_file")
+  after_w=$(stat -c '%i:%Y:%s' "$w_file")
+  after_bin=$(stat -c '%i:%Y:%s' "$file")
+  test "$before_w" != "$after_w" || { echo "expected .o.world header artifact_hash refresh on theorem edit: $before_w == $after_w" >&2; exit 1; }
+  test "$before_o" = "$after_o" || { echo "expected .llvm.o reuse on theorem edit: $before_o != $after_o" >&2; exit 1; }
+  test "$before_bin" = "$after_bin" || { echo "expected exe reuse on theorem edit: $before_bin != $after_bin" >&2; exit 1; }
+  test "$("$file" ok)" = 'hi ok'
+  # Second edit elsewhere (touching Main's theorem only) must leave Greetings' refreshed .o.world untouched.
+  cp Main.lean Main.lean.orig
+  printf '\ntheorem noIrChangeMain : True := trivial\n' >> Main.lean
+  build hello
+  after_w2=$(stat -c '%i:%Y:%s' "$w_file")
+  after_bin2=$(stat -c '%i:%Y:%s' "$file")
+  test "$after_w" = "$after_w2" || { echo "expected refreshed .o.world to stay untouched on later edit: $after_w != $after_w2" >&2; exit 1; }
+  test "$before_bin" = "$after_bin2" || { echo "expected exe reuse on second theorem edit: $before_bin != $after_bin2" >&2; exit 1; }
+  mv Main.lean.orig Main.lean
+  echo 'def greeting := "hi2"' > Greetings.lean
+  build hello
+  test "$("$file" ok)" = 'hi2 ok'
+
+  mkdir "$work/cache_soundness"
+  cp lean-toolchain "$work/cache_soundness/"
+  (
+    cd "$work/cache_soundness"
+    cat >lakefile.toml <<'TOML'
+name = "cache_soundness"
+[[lean_lib]]
+name = "Helper"
+[[lean_lib]]
+name = "SideEffect"
+[[lean_exe]]
+name = "cs_exe"
+root = "Main"
+TOML
+    file=.lake/build/bin/cs_exe
+    cat >SideEffect.lean <<'LEAN'
+initialize do
+  IO.println "side-init"
+LEAN
+    cat >Helper.lean <<'LEAN'
+@[extern c inline "((#1) + 1)"]
+opaque inlineBump (x : UInt64) : UInt64
+
+@[export cs_sym_a]
+def exportedHelper (x : UInt64) : UInt64 := inlineBump x
+LEAN
+    cat >Main.lean <<'LEAN'
+import Helper
+def main : IO Unit := do
+  IO.println s!"bump={exportedHelper 10}"
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe' >&2; exit 1; fi
+    test "$("$file")" = 'bump=11'
+    helper_o=.lake/leap/executables/"$LEAP_TEST_PATCH"/objects/Helper.llvm.o
+    nm "$helper_o" | grep -q ' T cs_sym_a$'
+
+    # 1. Cross-module @[extern c inline] pattern change + @[export] symbol rename without IR body change.
+    cat >Helper.lean <<'LEAN'
+@[extern c inline "((#1) + 2)"]
+opaque inlineBump (x : UInt64) : UInt64
+
+@[export cs_sym_b]
+def exportedHelper (x : UInt64) : UInt64 := inlineBump x
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe after inline/export edit' >&2; exit 1; fi
+    test "$("$file")" = 'bump=12'
+    nm "$helper_o" | grep -q ' T cs_sym_b$'
+
+    # 2. Unused import with initialize side effect must rebuild Main's initializer.
+    cat >Main.lean <<'LEAN'
+import Helper
+import SideEffect
+def main : IO Unit := do
+  IO.println s!"bump={exportedHelper 10}"
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe after adding SideEffect import' >&2; exit 1; fi
+    test "$("$file")" = "$(printf 'side-init\nbump=12')"
+
+    # 3. Swapping source order of builtin_initialize and initialize must rebuild with new order.
+    cat >Main.lean <<'LEAN'
+builtin_initialize do
+  IO.println "init-builtin"
+initialize do
+  IO.println "init-regular"
+def main : IO Unit := pure ()
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe for init order A' >&2; exit 1; fi
+    test "$("$file")" = "$(printf 'init-builtin\ninit-regular')"
+
+    cat >Main.lean <<'LEAN'
+initialize do
+  IO.println "init-regular"
+builtin_initialize do
+  IO.println "init-builtin"
+def main : IO Unit := pure ()
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe for init order B' >&2; exit 1; fi
+    test "$("$file")" = "$(printf 'init-regular\ninit-builtin')"
+
+    # 4. Flipping main between IO Unit (`pure ()`) and IO UInt32 (`pure 0` / `pure 7`) has
+    #    identical Section::Ir for `pure ()` vs `pure 0`, and must still rebuild.
+    cat >Main.lean <<'LEAN'
+def main : IO Unit := pure ()
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe for IO Unit' >&2; exit 1; fi
+    main_o=$(find .lake/leap/executables/"$LEAP_TEST_PATCH" -name 'Main.llvm.o' | head -n 1)
+    test -f "$main_o"
+    u_o=$(stat -c '%i:%Y:%s' "$main_o")
+    "$file"
+
+    cat >Main.lean <<'LEAN'
+def main : IO UInt32 := pure 0
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe for IO UInt32 0' >&2; exit 1; fi
+    z_o=$(stat -c '%i:%Y:%s' "$main_o")
+    test "$u_o" != "$z_o" || { echo 'expected Main.llvm.o rebuild on IO Unit -> IO UInt32 flip' >&2; exit 1; }
+    "$file"
+
+    cat >Main.lean <<'LEAN'
+def main : IO UInt32 := pure 7
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe for IO UInt32 7' >&2; exit 1; fi
+    set +e; "$file"; rc=$?; set -e
+    test "$rc" = 7 || { echo "expected exit code 7, got $rc" >&2; exit 1; }
+
+    # 5. Flipping main back from IO UInt32 to IO Unit must rebuild and exit 0.
+    cat >Main.lean <<'LEAN'
+def main : IO Unit := pure ()
+LEAN
+    build cs_exe
+    if launcher; then echo 'expected native cs_exe after IO UInt32 -> IO Unit flip' >&2; exit 1; fi
+    "$file"
+  )
+fi
 
 if [[ $os == Darwin ]]; then
   # 1. No-op `leap build` and `leap exe` must not resolve the macOS SDK when nothing links.

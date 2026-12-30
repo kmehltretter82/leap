@@ -11,7 +11,7 @@ use crate::kernel::report::{Binder, Exception, Level as RLevel, Part, Report, Te
 use crate::level::Level;
 use crate::meta::Transparency;
 use crate::name::Name;
-use lean_rt::interp::{R, Rt};
+use lean_rt::interp::{R, Rt, Trap};
 use lean_rt::obj::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -1620,22 +1620,30 @@ pub(super) fn invalid_projection<C: Core>(rt: &mut Rt<H<C>>, lctx: Ref<'_, lean_
     lean_exception(rt, env_root, lctx.to_owned(), 10, Vec::new(), vec![proj], "")
 }
 
-/// The kernel's exception for a declaration `name` whose term `e` has metavariables (`declHasMVars`, `kind` 3) or free
+/// The kernel's exception for a declaration `name` whose term `term` has metavariables (`declHasMVars`, `kind` 3) or free
 /// variables (`declHasFVars`, 4): `Leap.kernelException`, owned.
-pub(super) fn decl_term_exception<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, e: Expr) -> R<Obj> {
+pub(super) fn decl_term_exception<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, term: Obj<lean_rt::views::Expr>) -> R<Obj> {
     // The kernel's view of the environment, as stock's exception carries `Environment.checked`.
     let env_root = env::checked_environment(rt, &[])?;
     let lctx_native = rt.elab().m.lctx();
     let lctx = state::lean_lctx(rt, lctx_native)?;
-    let (term, name) = (handles::term(&mut rt.host, e), syntax::lean_name_owned(&mut rt.host, name));
+    let name = syntax::lean_name_owned(&mut rt.host, name);
     lean_exception(rt, env_root, lctx, kind, vec![name], vec![term], "")
 }
 
-/// The text of the kernel's refusal of `name` for its term `e` (`decl_term_exception`), as `addDecl`'s error prints it
-/// under the options `opts` (borrowed), without its `(kernel) ` lead, which the refusal's report adds.
-pub(super) fn decl_term_text<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, e: Expr, opts: Ref<'_, lean_rt::views::Options>) -> R<String> {
-    let ex = decl_term_exception(rt, kind, name, e)?;
+/// The text of the kernel's refusal of `name` for its term `term` (`decl_term_exception`), as `addDecl`'s error prints it
+/// under the options `opts` (borrowed) and in the command's naming context, without its `(kernel) ` lead, which the
+/// refusal's report adds.
+pub(super) fn decl_term_text<C: Core>(
+    rt: &mut Rt<H<C>>, kind: usize, name: Name, term: Obj<lean_rt::views::Expr>, opts: Ref<'_, lean_rt::views::Options>,
+) -> R<String> {
+    let ex = decl_term_exception(rt, kind, name, term)?;
     let err = lean_error(rt, ex, opts)?;
+    let ns = rt.elab().command.scope.ns;
+    let naming = Obj::ctor(0, [syntax::lean_name_owned(&mut rt.host, ns).erase(), super::open_decls(&mut rt.host).erase()], 0);
+    let message = err.borrow().field(1).to_owned().downcast().map_err(Trap)?;
+    let message = Obj::<lean_rt::views::MessageData>::with_naming_context(naming, message);
+    let err = Obj::ctor(0, [err.borrow().field(0).to_owned(), message.erase()], 0);
     let Ok(text) = lean_rt::calls::exception_to_string(rt, err, lean_rt::typed::Erased)?.into_result() else {
         return lean_rt::interp::trap("formatting a kernel exception failed");
     };
@@ -1655,7 +1663,8 @@ fn record_sync_kernel_refusal<C: Core>(rt: &mut Rt<H<C>>, err: Ref<'_>, reason: 
 /// metavariables (`declHasMVars`, `kind` 3) or its free variables (`declHasFVars`, 4), under the options `opts`
 /// (borrowed): `throwKernelException`'s error, `Leap.kernelError`.
 pub(super) fn decl_term_error<C: Core>(rt: &mut Rt<H<C>>, kind: usize, name: Name, e: Expr, opts: Ref<'_, lean_rt::views::Options>) -> R<Obj<lean_rt::view::IoResult<Any>>> {
-    let ex = decl_term_exception(rt, kind, name, e)?;
+    let term = handles::term(&mut rt.host, e);
+    let ex = decl_term_exception(rt, kind, name, term)?;
     let err = lean_error(rt, ex, opts)?;
     let desc = if kind == 3 { "declaration has metavariables" } else { "declaration has free variables" };
     let reason = format!("(kernel) {}: {desc}", rt.elab().m.st_ref().names.display(name));

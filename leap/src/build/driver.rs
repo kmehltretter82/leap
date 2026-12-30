@@ -4621,6 +4621,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
     // Lean's frontend logs a command's parse and elaboration errors and goes on with the next command; a module whose
     // messages have errors fails, at its first.
     let mut first_error: Option<Status> = None;
+    let mut early_errors = super::early_errors::Errors::of(m);
     let lint_mode = std::env::var("LEAP_TEST_LINT_MODE");
     let reader_available = matches!(lint_mode.as_deref(), Ok("worker"));
     let mut pipeline = CommandPipeline {
@@ -4642,6 +4643,11 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
                 return first_error.unwrap_or(status);
             }
         };
+    }
+    // The module's errors by now, those of the parser and of earlier commands' linters and proofs too, before a command that
+    // can take long.
+    macro_rules! keep_first_errors {
+        () => { if early_errors.has_new(e.module_error_count()) { early_errors.found(e.first_errors(super::early_errors::KEPT)); } };
     }
     for k in 0.. {
         let i0 = crate::instr::raw();
@@ -4694,7 +4700,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
             break;
         }
         let is_eoi = Frontend::is_eoi(&cx.ps, &stx);
-        if is_eoi { flush_pending_lint!(); }
+        if is_eoi { flush_pending_lint!(); keep_first_errors!(); }
         if is_eoi && !e.has_end_of_input_elaborator(&stx) {
             e.enter_top_level_command(&stx, &fe.file.src);
             e.end_of_input = true;
@@ -4755,6 +4761,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
             }
             flush_pending_lint!(barrier);
         }
+        keep_first_errors!();
         let heap_start = lean_rt::obj::small_object_reserved();
         let terminal = Frontend::is_terminal(&cx.ps, &stx);
         // The command's first line, after the whitespace and comments before it.
@@ -4932,7 +4939,7 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
             // under `Elab.async` once the tasks are done, their messages first (interleaved in snapshot preorder
             // with kernel refusals); otherwise in place, before them.
             let mut errors = Vec::new();
-            if !last_handler && let Err(x) = e.report_task_logs(0) {
+            if !last_handler && let Err(x) = e.report_task_logs_so_far() {
                 flush_pending_lint!();
                 return first_error.unwrap_or(Status::Failed { stage: "elaborate", command: Some(k), line: Some(cmd_line), kind, reason: message(e, x) });
             }
@@ -5139,6 +5146,11 @@ fn module(cx: &mut Cx, layout: &Layout, file: &Path, display_name: Option<&str>,
             }
             if terminal { break; }
             continue;
+        }
+        // Its messages come with the module's end, and a later command can take long.
+        keep_first_errors!();
+        if early_errors.wants() && let Some(captured) = &mut captured_lint && let Ok(errors) = e.pending_errors(&mut captured.lint) {
+            early_errors.found(errors);
         }
         if let Some(proof) = scheduled {
             let Some(lint) = captured_lint else {
