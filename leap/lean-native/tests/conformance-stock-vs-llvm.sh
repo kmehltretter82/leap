@@ -433,6 +433,19 @@ def mkInitF32 : IO Float32 := pure (-0.5)
 @[init mkInitUSize] opaque aUSize : USize
 @[init mkInitF64] opaque aF64 : Float
 @[init mkInitF32] opaque aF32 : Float32
+
+-- Eager nullary global whose name sorts before `zLateGlobal` invoking a closure stored in a
+-- `static_ground` object (`midFrontend`) whose body reads `zLateGlobal` (#1537).
+structure InitBox where
+  run : Unit → List String
+
+@[noinline] def invokeBox (b : InitBox) : List String := b.run ()
+
+def zLateGlobal : List String := ["late-" ++ toString (table.size + 10)]
+
+def midFrontend : InitBox := ⟨fun _ => zLateGlobal⟩
+
+def aEarlyConsumer : List String := invokeBox midFrontend
 EOF
 
 cat >"$WORK/src/ModB.lean" <<'EOF'
@@ -442,7 +455,7 @@ def localTable : Array Nat := #[10, 20, 30]
 
 def main : IO Unit := do
   let hb0 ← IO.getNumHeartbeats
-  IO.println s!"hb_abs={hb0} table={table} localTable={localTable}"
+  IO.println s!"hb_abs={hb0} table={table} localTable={localTable} early={aEarlyConsumer}"
   IO.println s!"helper={helper 13} dot={«dot.name» 5} op={10 .+. 20}"
   IO.println s!"wide17={wideSum17 50 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16}"
   IO.println s!"init_g={gU8},{gU16},{gU32},{gU64},{gUSize},{gF64},{gF32}"

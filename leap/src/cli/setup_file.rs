@@ -282,7 +282,7 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
         Some(plan) => plan,
         None => match ws.try_plan_inner(&[String::from(NO_TARGETS_SPEC)], cfg, &mut announced_resolving, false) {
             Ok(plan) => plan,
-            Err(PlanError::Failed(output)) => {
+            Err(PlanError::Failed(output) | PlanError::Update(output)) => {
                 let formatted = format_resolver_output(&output);
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes());
                 eprint!("Failed to load the Lake workspace.\n");
@@ -399,7 +399,7 @@ pub(super) fn run_setup_file(args: &[String], opts: &mut CliOptions, i: &mut usi
                 eprint!("Failed to build module dependencies.\n");
                 return 1;
             }
-            Err(PlanError::Failed(output)) => {
+            Err(PlanError::Failed(output) | PlanError::Update(output)) => {
                 let formatted = format_resolver_output(&output);
                 let _ = std::io::Write::write_all(&mut std::io::stderr(), formatted.as_bytes());
                 eprint!("Failed to build module dependencies.\n");
