@@ -1631,6 +1631,30 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// Reset the declaration name generator to this module's command-level prefix (`_private.M.0`, index 1).
+    pub(crate) fn reset_command_aux_names(&mut self) {
+        self.command_aux_name_idx = 1;
+        self.aux_name_base = self.mk_private_name(Name::ANON);
+        self.aux_name_idx = 1;
+        self.aux_name_parents.clear();
+    }
+
+    /// Whether the declaration name generator is currently at this module's command-level prefix (`_private.M.0`).
+    pub(crate) fn is_at_command_aux_names(&self) -> bool {
+        if !self.aux_name_parents.is_empty() {
+            return false;
+        }
+        let names = &self.m.st_ref().names;
+        if !names.is_private(self.aux_name_base) {
+            return false;
+        }
+        let base_parts = names.parts(self.aux_name_base);
+        let mod_parts = names.parts(self.module);
+        base_parts.len() == mod_parts.len() + 2
+            && base_parts[1..1 + mod_parts.len()] == mod_parts[..]
+            && base_parts.last() == Some(&crate::name::Part::Num(0))
+    }
+
     /// `f` on the command's declaration name generator (prefix `_private.M.0`), where a command names auxiliary
     /// declarations outside any declaration's `withDeclName`; its index carried to the rest of the file.
     pub(crate) fn with_command_aux_names<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {

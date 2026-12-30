@@ -2343,13 +2343,13 @@ theorem simple_newInput_step {draws draws' : Draws} {pre post : SimpleState} {ev
   · cases leave
 
 private def OtherTransferArm : Call → Prop
-  | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .viewOp .. => True
+  | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. | .viewOp .. => True
   | .inspect _ .nameCount | .inspect _ .termCounts | .inspect _ .viewGeneration => False
   | .inspect .. => True
   | _ => False
 
 private def OtherSourceArm : Call → Prop
-  | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .inspect .. | .viewOp .. | .takeRelease _ => True
+  | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. | .inspect .. | .viewOp .. | .takeRelease _ => True
   | _ => False
 
 /-- An unpacked closure table whose length is its number of values is a well-formed flat base. -/
@@ -2443,6 +2443,15 @@ private theorem otherTransferSource {c : Call} {args : SimpleArgs c} {out : Simp
       simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
         simplePack, SimpleOutput] using hrun
     exact Leap.Host.Transfer.parse.Input.node_src hphys.terms.store.terms.store
+      hphys.terms.levels.mem hq hrun'
+  case appendNode iid e =>
+    have hin : hst.inputs iid = some args := hresolve
+    obtain ⟨hphys, _⟩ := hostSim_input hsim hin
+    have hrun' : (Twin.Body.Kernel.parse.Input.append_node args e).eval
+        (Twin.Body.Kernel.parse.Input.append_node args e).entry q = Result.ok (out, []) := by
+      simpa only [pureSessionProgram, pureSessionImpl, Occurrence.BodyImplementation.implementation,
+        simplePack, SimpleOutput] using hrun
+    exact Leap.Host.Transfer.parse.Input.append_node_src hphys.terms.store.terms.store
       hphys.terms.levels.mem hq hrun'
   case inspect iid op =>
     cases op <;> try exact hcall.elim
@@ -2622,6 +2631,9 @@ private theorem otherSourceGraph {c : Call} {ret : CallReturn c} {args : SimpleA
   case node iid expr =>
     exact ⟨updateHostInput hst iid out, ⟨[], [], hst.limits, [], []⟩, Option.some.inj hleave, rfl,
       graphNoDrops hst, args, out, hresolve, hsource, graphUpdateInput⟩
+  case appendNode iid expr =>
+    exact ⟨updateHostInput hst iid out, ⟨[], [], hst.limits, [], []⟩, Option.some.inj hleave, rfl,
+      graphNoDrops hst, args, out, hresolve, hsource, graphUpdateInput⟩
   case inspect iid op =>
     cases out
     have hin : hst.inputs iid = some args := hresolve
@@ -2651,7 +2663,7 @@ theorem simple_other_step {draws draws' : Draws} {pre post : SimpleState} {ev : 
     {tids : InputId → List TokenId} {ownerOf : Nat → U64} {ctr : InputId → Nat}
     (hstep : SimpleStep pureSessionProgram draws pre ev post draws')
     (hcall : match ev.call with
-      | .mkStrName .. | .mkNumName .. | .level .. | .node ..
+      | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode ..
       | .inspect .. | .viewOp .. | .releaseCheckingMemory _ | .takeRelease _ => True
       | _ => False) :
     SimpleStepSim draws pre ev post draws' msPre k g tids ownerOf ctr := by
@@ -2716,7 +2728,7 @@ theorem simple_step_sim {draws draws' : Draws} {pre post : SimpleState} {ev : Ev
   | .whnfUnder .. => exact simple_whnf_step hstep hc
   | .inferUnder .. => exact simple_infer_step hstep hc
   | .defEqUnder .. => exact simple_defEq_step hstep hc
-  | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .inspect .. | .viewOp .. | .releaseCheckingMemory _ | .takeRelease _ =>
+  | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. | .inspect .. | .viewOp .. | .releaseCheckingMemory _ | .takeRelease _ =>
     exact simple_other_step hstep (by rw [hc]; trivial)
 
 /-- Caller drops between two steps keep the simulation relation: a host state projecting onto the state before the

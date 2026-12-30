@@ -642,32 +642,13 @@ theorem terms_node_backing {t t' : term.Terms} {nd : expr_ast.Node} {e : U32}
   exact ⟨rfl, scopeKey_backing hk⟩
 
 
-/-- `Input::node` (`parse.rs:794-799`) changes only the term store's expression storage, keeping
-the representation. -/
-theorem input_node_frame {s s' : parse.Input} {nd : expr_ast.Node} {e : U32}
-    (h : parse.Input.node s nd = Result.ok (e, s')) :
-    ∃ t', term.Terms.node s.t nd = Result.ok (e, t') ∧ s' = { s with t := t' } ∧
-      t'.u = s.t.u ∧ TermsBackingKept s.t t' := by
-  unfold parse.Input.node at h
-  obtain ⟨sm, hsm, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-  split at hsm
-  · cases Result.ok_injective hsm
-    simp only at h
-    iterate 3 obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨⟨i2, t⟩, ht, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact ⟨t, ht, rfl, terms_node_backing ht⟩
-  · cases Result.ok_injective hsm
-    simp only at h
-    iterate 3 obtain ⟨_, _, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨⟨i2, t⟩, ht, h⟩ := Leap.Refinement.Fixpoint.bind_eq_ok h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact ⟨t, ht, rfl, terms_node_backing ht⟩
-  · obtain ⟨⟨i, t⟩, ht, hsm⟩ := Leap.Refinement.Fixpoint.bind_eq_ok hsm
-    cases Result.ok_injective hsm
-    simp only at h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Result.ok_injective h)
-    exact ⟨t, ht, rfl, terms_node_backing ht⟩
+theorem node_write_backing {t t' : term.Terms} {nd : expr_ast.Node} {e : U32} {hints : Bool}
+    (write : NodeWrite t nd e t' hints) :
+    TermsBackingKept t t' ∧ ScopePageBasesKept t.scope t'.scope := by
+  obtain ⟨shape, _, _, _, _, _, made⟩ := write
+  have key := storage_node_key made
+  refine ⟨?_, scope_page_bases_of_key key⟩
+  exact shape.symm ▸ (scopeKey_backing (t := t) key)
 
 private theorem arena_default_rep {α : Type} {a : verified_arena.Arena α}
     (h : verified_arena.Arena.Insts.CoreDefaultDefault.default α = Result.ok a) :

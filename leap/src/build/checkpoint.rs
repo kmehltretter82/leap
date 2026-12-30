@@ -762,7 +762,7 @@ fn install_prefetched_artifact_timed(
             (Section::Module, artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}"))),
             (Section::Kernel, &new_kernel_bytes),
         ];
-        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir] {
+        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean] {
             if let Ok(bytes) = artifact.section(sec_kind) {
                 sections.push((sec_kind, bytes));
             }
@@ -1338,6 +1338,16 @@ impl<'a> CacheInputs<'a> {
     fn inputs(&self, m: &str) -> Option<&'a str> {
         self.native_keys.get(m)?.inputs.as_deref()
     }
+
+    /// Module `k`'s key ([`super::driver::module_cache_key`]), and whether the cache has builds of it. The digest of a source that has not changed
+    /// since it was last read is the file-stamp store's, which spares a build of many cached modules reading all their sources.
+    fn module_key(&self, layout: &Layout, k: usize, canon_ws: &Path) -> (crate::artifact::Hash, bool) {
+        let settings = self.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
+        let native_key = self.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
+        let key = self.cache.module_key_for_file(&layout.files[k], &self.base, &layout.names[k], settings, native_key, canon_ws)
+            .unwrap_or_else(|| super::driver::module_cache_key(layout, &self.base, k, settings, native_key));
+        (key, self.cache.has_module(&key))
+    }
 }
 
 pub(super) struct Zygote<'a> {
@@ -1382,6 +1392,8 @@ pub(super) struct Zygote<'a> {
     /// The modules the user's cache lacks, counted, and the lane's changes and that count at the last install.
     uncached_count: usize,
     install_stamp: (u64, usize),
+    /// Whether the last pass installed what a module that waits may need ([`Zygote::has_ahead`]).
+    installed_ahead: bool,
     /// The user's cache, which a plan's build takes modules from ([`Zygote::publish_cached`]), the modules it looked up
     /// there and the cache lacks, and the published modules' artifacts it read from their checkpoints.
     cache: Option<CacheInputs<'a>>,
@@ -1834,23 +1846,18 @@ impl<'a> Zygote<'a> {
             (pre.module_keys, pre.unrecorded, Some(pre.hits), pre.baseline_overrides, pre.baseline_consistent, pre.canon_ws, pre.source_paths)
         } else {
             let to_key: Vec<usize> = (layout.deps..n).filter(|&k| cache.is_some() && selected[k]).collect();
-            let keys = super::par::map(&to_key, |&k| {
-                let c = cache.as_ref().expect("the user's cache");
-                let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-                let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
-                let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
-                (key, c.cache.has_module(&key))
-            });
-            let (mut module_keys, mut unrecorded) = (vec![None; n], vec![false; n]);
-            for (&k, (key, recorded)) in to_key.iter().zip(keys) {
-                module_keys[k] = Some(key);
-                unrecorded[k] = !recorded;
-            }
             let canon_ws = if cache.is_some() {
                 super::user_cache::canonical_path(&std::env::current_dir().unwrap_or_default())
             } else {
                 std::path::PathBuf::new()
             };
+            let keys = super::par::map(&to_key, |&k| cache.as_ref().expect("the user's cache").module_key(layout, k, &canon_ws));
+            if let Some(c) = &cache { c.cache.flush_and_release_stamps(); }
+            let (mut module_keys, mut unrecorded) = (vec![None; n], vec![false; n]);
+            for (&k, (key, recorded)) in to_key.iter().zip(keys) {
+                module_keys[k] = Some(key);
+                unrecorded[k] = !recorded;
+            }
             (module_keys, unrecorded, None, vec![None; n], vec![false; n], canon_ws, vec![None; n])
         };
         let mut module_digests = vec![None; n];
@@ -1867,7 +1874,7 @@ impl<'a> Zygote<'a> {
             learned: Default::default(), constant_demand: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
             olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
-            ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), progress, reported: vec![false; n], needs_verify,
+            ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), installed_ahead: false, progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
             dep_kernel_cache, dep_kernel_boundary_done: false,
@@ -3234,7 +3241,7 @@ impl<'a> Zygote<'a> {
         let mut sections: Vec<(Section, &[u8])> = [Section::Constants, Section::Records, Section::Module]
             .map(|kind| (kind, old.section(kind).unwrap_or_else(|e| panic!("{m}: {e}")))).to_vec();
         sections.push((Section::Kernel, kernel));
-        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
+        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
         let hash = crate::artifact::store_refs(&artifacts.dir, &artifacts.header(k, old.header.origin), &artifacts.manifest_refs(k), &sections)
             .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", artifacts.dir.display()), e));
         Artifact::open(&artifacts.dir, &hash).unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"))
@@ -3855,6 +3862,20 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    /// Whether every module that is known to be built runs in its lane. This process then has nothing to do but what a module may need that
+    /// waits for them, such as a root that imports the whole project: it is built or found once their interfaces are known.
+    fn only_waits(&self) -> bool {
+        let mut runs = false;
+        self.cache.is_some() && (self.layout.deps..self.layout.names.len()).all(|d| {
+            let to_build = self.lane.selected[d] && self.uncached[d] && !self.lane.is_published(d);
+            runs |= to_build && self.lane.is_claimed(d);
+            !to_build || self.lane.is_claimed(d)
+        }) && runs
+    }
+
+    /// Whether [`Zygote::install`] has yet to install what a module that waits may need.
+    pub(super) fn has_ahead(&self) -> bool { !self.installed_ahead && self.only_waits() }
+
     /// Install the modules published since, in build order, that a module still unpublished imports, directly or not.
     /// Once a lane's module is published, its process is about to end and its lane to fork again: install stops after
     /// the module it restored then, and the next pass goes on from there, so that no lane waits for a pass of restores.
@@ -3863,7 +3884,9 @@ impl<'a> Zygote<'a> {
         // Nothing turned published, unpublished or missing from the user's cache since the last pass: nothing new to install.
         let exact_repack = self.has_pending_exact_repack();
         let stamp = (self.lane.changes, self.uncached_count);
-        if !exact_repack && stamp == self.install_stamp { return false; }
+        let ahead = self.only_waits();
+        if !exact_repack && stamp == self.install_stamp && ahead == self.installed_ahead { return false; }
+        self.installed_ahead = ahead;
         self.install_stamp = stamp;
         let remaining = self.remaining_unpublished();
         if remaining == 0 && !exact_repack {
@@ -3903,7 +3926,15 @@ impl<'a> Zygote<'a> {
             .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k) && self.layout.oleans[k].is_none())
             .count();
         self.find_unneeded(&needed_repack);
-        let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
+        let warm_zygote = !ahead && remaining_source > 1 && !self.is_remaining_chain();
+        // What only a module that waits may need. One that the kernel would have to check again is left until something does.
+        let mut only_ahead = vec![false; n];
+        if ahead {
+            for k in 0..n {
+                only_ahead[k] = may_be_needed[k] && !needed_elab[k] && !needed_repack[k];
+                needed_elab[k] |= may_be_needed[k];
+            }
+        }
         let installed_before = self.installed_count;
         let mut installed_elab = false;
         let mut installed_kernel = false;
@@ -3970,6 +4001,7 @@ impl<'a> Zygote<'a> {
                 && self.baseline_overrides[k].is_none()
                 && !self.baseline_consistent[k]
                 && self.cx.e.m.kernel.is_some();
+            if likely_repack && only_ahead[k] { continue; }
             if likely_repack {
                 if repack_slots == 0 {
                     deferred_repack = true;
@@ -6403,20 +6435,18 @@ pub(super) fn precompute_user_cache(
 ) -> PrecomputedUserCache {
     let n = layout.names.len();
     let to_key: Vec<usize> = (layout.deps..n).filter(|&k| selected[k]).collect();
-    let keys = super::par::map(&to_key, |&k| {
-        let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-        let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
-        let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
-        (key, c.cache.has_module(&key))
-    });
+    let workspace = std::env::current_dir().unwrap_or_default();
+    let canon_ws = super::user_cache::canonical_path(&workspace);
+    if to_key.len() >= 8 && c.cache.has_index_entries() {
+        c.cache.preload_stamps(&canon_ws);
+    }
+    let keys = super::par::map(&to_key, |&k| c.module_key(layout, k, &canon_ws));
     let mut module_keys = vec![None; n];
     let mut unrecorded = vec![false; n];
     for (&k, (key, recorded)) in to_key.iter().zip(keys) {
         module_keys[k] = Some(key);
         unrecorded[k] = !recorded;
     }
-    let workspace = std::env::current_dir().unwrap_or_default();
-    let canon_ws = super::user_cache::canonical_path(&workspace);
     let raw_paths: Vec<&Path> = to_key.iter().map(|&k| layout.files[k].as_path()).collect();
     let resolved_paths = super::user_cache::canonicalize_sources(&raw_paths);
     let mut source_paths: Vec<Option<(std::path::PathBuf, std::path::PathBuf)>> = vec![None; n];
@@ -8162,7 +8192,8 @@ mod tests {
         };
         let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
             entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
-                path_dependent: false, has_external_abs: false, stand_in: None, no_interface: false, self_digests: Some(self_d) },
+                path_dependent: false, has_external_abs: false, stand_in: None,
+                sealed: None, no_interface: false, self_digests: Some(self_d) },
             from_iface, iface_key: None,
             digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
         }));
@@ -8334,6 +8365,7 @@ mod tests {
                     path_dependent: false,
                     has_external_abs: false,
                     stand_in: None,
+                    sealed: None,
                     no_interface: false,
                     self_digests: Some(self_d),
                 },
@@ -8528,6 +8560,7 @@ mod tests {
             path_dependent: false,
             has_external_abs: false,
             stand_in: None,
+            sealed: None,
             no_interface: false,
             self_digests: None,
         };

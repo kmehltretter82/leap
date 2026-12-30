@@ -29,7 +29,8 @@ work=$(mktemp -d)
 cleanup() {
   for d in "$work/dist" "$work/dist-unbundled" "$work/home-iso"; do
     if [ -d "$d" ]; then
-      find "$d" ! -type l -exec chmod u+w {} + 2> /dev/null || true
+      # The files may be links to the toolchain set's.
+      find "$d" -type d -exec chmod u+w {} + 2> /dev/null || true
     fi
   done
   rm -rf "$work"

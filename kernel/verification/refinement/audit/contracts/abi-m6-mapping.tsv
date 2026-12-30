@@ -1,4 +1,5 @@
 abi_entry	kernel_decl	status
+appendNode	parse.Input.append_node	modeled
 beginModuleArtifact	parse.artifact.Input.begin_module_artifact	modeled
 bindCheckers	parse.Input.bind_checkers	modeled
 checkerPool	parse.checkers.pool	modeled

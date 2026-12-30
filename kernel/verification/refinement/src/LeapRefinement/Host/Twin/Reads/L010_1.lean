@@ -13,6 +13,7 @@ meta import LeapRefinement.Host.ReadsCores
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.parse.views.ModuleViews.select
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.construct
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.construct_artifact
+derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.import
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_binary
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.scope_backend.Storage.intern_bound
 derive_reads_for Twin LeapRefinement.Host.Twin.Bodies.L010_1 Kernel.snapshot.load_bootstrap_mapped_root

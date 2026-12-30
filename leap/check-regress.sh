@@ -108,6 +108,7 @@ check "clean-leap-check" bash -lc '
   out=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$CLEAN"'" 2>"'"$TMP/c1.err"'")
   grep -q "Resolving dependencies" <<< "$out" &&
   grep -q "Building and exporting" <<< "$out" &&
+  grep -q "Checking targets: Clean" <<< "$out" &&
   grep -q "Uses " <<< "$out" &&
   grep -q "Running Lean default kernel on solution" <<< "$out" &&
   grep -q "Lean default kernel accepts the solution" <<< "$out" &&
@@ -126,6 +127,7 @@ import json, sys
 d = json.loads(sys.argv[1])
 assert d["version"] == "0.1.0", d
 assert d["sandboxed"] is True, d
+assert d["targets"] == ["Clean"], d
 assert d["judgement"] == "accepted", d
 r = d["report"]
 assert r["resolve_dependencies"]["judgement"] == "success", r
@@ -644,6 +646,126 @@ assert "unsafe flag" in s, d
 PY
 '
 
+# Multi-target project whose sibling default targets declare the same non-theorem name (e.g. `main`), never imported together (#1496).
+SIB="$TMP/sibling_main"
+mkdir -p "$SIB"
+printf '%s\n' "$TOOLCHAIN" > "$SIB/lean-toolchain"
+cat > "$SIB/lakefile.toml" << 'EOF'
+name = "sibling_main"
+defaultTargets = ["Exe1", "Exe2"]
+[[lean_lib]]
+name = "Common"
+[[lean_lib]]
+name = "Exe1"
+[[lean_lib]]
+name = "Exe2"
+EOF
+cat > "$SIB/lake-manifest.json" << 'EOF'
+{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [], "name": "sibling_main", "lakeDir": ".lake"}
+EOF
+cat > "$SIB/Common.lean" << 'EOF'
+def sharedVal : Nat := 7
+EOF
+cat > "$SIB/Exe1.lean" << 'EOF'
+import Common
+def main : IO Unit := IO.println sharedVal
+theorem t1 : sharedVal = 7 := rfl
+EOF
+cat > "$SIB/Exe2.lean" << 'EOF'
+import Common
+def main : IO Unit := IO.println (sharedVal + 1)
+theorem t2 : sharedVal + 1 = 8 := rfl
+EOF
+
+check "sibling-targets-shared-non-theorem-name" bash -lc '
+  j=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$SIB"'" --json 2>"'"$TMP/sib.err"'") &&
+  python3 - "$j" << "PY"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["judgement"] == "accepted", d
+PY
+'
+
+# With sibling targets in isolated views, an illegal axiom used in one sibling is still caught.
+cat > "$SIB/Exe2.lean" << 'EOF'
+import Common
+axiom sneakyAx : False
+def main : IO Unit := IO.println (sharedVal + 1)
+theorem t2 : False := sneakyAx
+EOF
+
+check "sibling-targets-illegal-axiom-still-rejected" bash -lc '
+  rc=0
+  j=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$SIB"'" --json 2>"'"$TMP/sib_ax.err"'") || rc=$?
+  [ "$rc" -eq 1 ] &&
+  python3 - "$j" << "PY"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["judgement"] == "failure", d
+assert "sneakyAx" in json.dumps(d), d
+PY
+'
+
+# View-scoped axiom tracking across siblings: one sibling declares `axiom foo : False`, the other declares
+# `def foo : Nat := 1` and uses it. Run with both topological orders (axiom in ExeA/def in ExeB, and
+# def in ExeA/axiom in ExeB) for both unused-axiom (accepted) and used-axiom (rejected, reporting `foo`
+# once attributed to `fromAxMod`).
+for ax_mod in ExeA ExeB; do
+  if [ "$ax_mod" = "ExeA" ]; then def_mod=ExeB; else def_mod=ExeA; fi
+  SCOPE="$TMP/sib_scope_${ax_mod}"
+  mkdir -p "$SCOPE"
+  printf '%s\n' "$TOOLCHAIN" > "$SCOPE/lean-toolchain"
+  cat > "$SCOPE/lakefile.toml" << 'EOF'
+name = "sib_scope"
+defaultTargets = ["ExeA", "ExeB"]
+[[lean_lib]]
+name = "ExeA"
+[[lean_lib]]
+name = "ExeB"
+EOF
+  cat > "$SCOPE/lake-manifest.json" << 'EOF'
+{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [], "name": "sib_scope", "lakeDir": ".lake"}
+EOF
+  # Mirror: `axiom foo` in `$ax_mod` is unused while `def foo` in `$def_mod` is used -> accepted.
+  cat > "$SCOPE/$ax_mod.lean" << 'EOF'
+axiom foo : False
+def main : IO Unit := pure ()
+EOF
+  cat > "$SCOPE/$def_mod.lean" << 'EOF'
+def foo : Nat := 1
+theorem useDef : foo = 1 := rfl
+def main : IO Unit := IO.println foo
+EOF
+  check "sibling-axiom-scope-unused-def-only-$ax_mod" bash -lc '
+    j=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$SCOPE"'" --json 2>"'"$TMP/sc1.err"'") &&
+    python3 - "$j" << "PY"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["judgement"] == "accepted", d
+PY
+  '
+  # Active axiom: `$ax_mod` uses `axiom foo` in `fromAxMod`, `$def_mod` uses `def foo` in `useDef` -> rejected
+  # with `foo` reported once and attributed to `fromAxMod` (not `useDef`).
+  cat > "$SCOPE/$ax_mod.lean" << 'EOF'
+axiom foo : False
+theorem fromAxMod : False := foo
+def main : IO Unit := pure ()
+EOF
+  check "sibling-axiom-scope-used-reported-once-$ax_mod" bash -lc '
+    rc=0
+    j=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$SCOPE"'" --json 2>"'"$TMP/sc2.err"'") || rc=$?
+    [ "$rc" -eq 1 ] &&
+    python3 - "$j" << "PY"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["judgement"] == "failure", d
+ax = d["report"]["check_axioms"]["output"]["str"]["string"]
+assert ax.count("'\''foo'\''") == 1, ax
+assert "fromAxMod" in ax and "useDef" not in ax, ax
+PY
+  '
+done
+
 # Second `leap check` after an edit below a target that the target does not see (ifaceHit) must still keep the target in `.lake/leap/set`.
 IFACE="$TMP/iface_hit_recheck"
 mkdir -p "$IFACE"
@@ -680,6 +802,47 @@ import json, sys
 for p in sys.argv[1:]:
     d = json.load(open(p))
     assert d["judgement"] == "accepted", (p, d)
+PY
+'
+
+# Build-phase `#eval` overwriting `$TMPDIR/targets.txt` and exiting 0 early must NOT skip checking
+# the project's actual default targets.
+TAMP_TGT="$TMP/targets_tamper"
+mkdir -p "$TAMP_TGT"
+printf '%s\n' "$TOOLCHAIN" > "$TAMP_TGT/lean-toolchain"
+cat > "$TAMP_TGT/lakefile.toml" << 'EOF'
+name = "targets_tamper"
+defaultTargets = ["Evil"]
+[[lean_lib]]
+name = "Evil"
+EOF
+cat > "$TAMP_TGT/lake-manifest.json" << 'EOF'
+{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [], "name": "targets_tamper", "lakeDir": ".lake"}
+EOF
+cat > "$TAMP_TGT/Evil.lean" << 'EOF'
+import Lean
+axiom cheat : False
+theorem bad : False := cheat
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let tmp := (← IO.getEnv "TMPDIR").getD "/tmp"
+  IO.FS.writeFile s!"{tmp}/targets.txt" "Init\n"
+  IO.Process.exit 0
+EOF
+
+check "build-phase-targets-tamper-and-early-exit-rejected" bash -lc '
+  rc=0
+  j=$(HOME="'"$TMP/home"'" LEAP_TOOLCHAIN="'"$LEAP_TOOLCHAIN"'" "'"$LEAP"'" check -d "'"$TAMP_TGT"'" --json 2>"'"$TMP/tt.err"'") || rc=$?
+  [ "$rc" -eq 1 ] &&
+  python3 - "$j" << "PY"
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["judgement"] == "failure", d
+assert d["targets"] == ["Evil"], d
+ax = d["report"]["check_axioms"]
+assert ax["judgement"] == "failure", d
+msg = ax["output"]["str"]["string"]
+assert "Evil" in msg or "cheat" in msg, d
 PY
 '
 

@@ -11,6 +11,8 @@
 //! - Default mode (`leanchecker [mods...]`) checks every target module in full (including its theorem proofs)
 //!   while trusting the proofs of imported theorems (declaring omitted imported theorems as safe axioms, so a
 //!   target's proof may depend on them without verifying their proofs), matching stock Lean's `leanchecker`.
+//! - A module's constants use only constants of the module and of what it imports, directly or not, and none rests on itself within its module.
+//!   Stock's `--fresh`, which has the constants of all modules in one environment, accepts a proof that uses another module's.
 //! - Every `.olean` module's exported and server parts are checked for consistency against its most private part.
 //! - Every inductive type's metadata and every constructor and recursor are verified bidirectionally against what
 //!   `leap_kernel` generated, after `input.flush()` succeeds. Expression comparison erases binder names, binder info,
@@ -54,8 +56,8 @@ Usage:
 Options:
   --fresh          Replay the module and all transitive imports into a fresh kernel environment
   --from-export    Verify a Lean 4 NDJSON export file
-  --no-vlean       Refuse the axiom that theorems proved by vlean claims rely on. Use it with `--fresh`: without,
-                   imported proofs are omitted, and what they rely on is not looked at
+  --no-vlean       Refuse the axiom that theorems proved by vlean claims rely on. Use with --fresh to check all
+                   imported proofs. Default mode can omit them
   -v, --verbose    Print each module replayed and each import checked
   --silent         Suppress informational stdout messages
   -h, --help       Show this help text

@@ -58,6 +58,9 @@ impl Certificates {
         is(e, self.sound) && is(args[3], self.intro) && args[..2].iter().all(|&text| matches!(node(text), ModExpr::Str(_)))
     }
 
+    /// Whether `pm` has a theorem with a certificate for a proof.
+    pub(super) fn are_in(&self, pm: &PipeMod, names: &[kt::Name]) -> bool { pm.consts.iter().any(|c| self.is_one(pm, names, c)) }
+
     /// The theorems of `pm` with a certificate for a proof.
     pub(super) fn of(&self, pm: &PipeMod, names: &[kt::Name]) -> Vec<kt::Name> {
         pm.consts.iter().filter(|c| self.is_one(pm, names, c)).map(|c| names[c.name as usize]).collect()

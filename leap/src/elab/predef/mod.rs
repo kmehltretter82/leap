@@ -113,8 +113,8 @@ pub struct PreDef {
 
 impl<C: Core> Elab<C> {
     /// Lean's `ensureNoUnassignedMVarsAtPreDef`: when the errors of `p`'s unassigned metavariables are logged, its value
-    /// becomes `sorry`, and the command aborts if its type still has some. Metavariables without error info reach
-    /// `addDecl` in file builds.
+    /// becomes `sorry`, and the command aborts if its type still has some. Metavariables without error info
+    /// and free variables reach `addDecl` in file builds.
     fn ensure_no_unassigned_mvars_at_pre_def(&mut self, p: &mut PreDef) -> R<()> {
         let unassigned = |me: &Self, p: &PreDef| me.m.st_ref().ex.has_mvar(p.ty) || me.m.st_ref().ex.has_mvar(p.value);
         if unassigned(self, p) {
@@ -128,29 +128,14 @@ impl<C: Core> Elab<C> {
                 }
             }
         }
-        if !self.in_file && (self.m.st_ref().ex.has_any_mvar(p.ty) || self.m.st_ref().ex.has_mvar(p.value)) {
-            return err(format!("declaration {} has unassigned metavariables", self.m.st_ref().names.display(p.name)));
-        }
-        if self.m.st_ref().has_fvar(p.ty) || self.m.st_ref().has_fvar(p.value) {
-            let mut names = Vec::new();
-            let mut seen = rustc_hash::FxHashSet::default();
-            let mut stack = vec![p.ty, p.value];
-            while let Some(e) = stack.pop() {
-                if !self.m.st_ref().has_fvar(e) || !seen.insert(e) {
-                    continue;
-                }
-                match self.m.st_ref().get(e) {
-                    E::FVar(x) => names.push(self.m.st_ref().names.display(self.m.fdecl(x).name)),
-                    E::App(f, a) => stack.extend([f, a]),
-                    E::Lam(_, _, t, b) | E::Pi(_, _, t, b) => stack.extend([t, b]),
-                    E::Let(_, t, v, b, _) => stack.extend([t, v, b]),
-                    E::Proj(_, _, x) | E::MData(_, x) => stack.push(x),
-                    _ => {}
-                }
+        if !self.in_file {
+            let st = self.m.st_ref();
+            if st.ex.has_any_mvar(p.ty) || st.ex.has_mvar(p.value) {
+                return err(format!("declaration {} has unassigned metavariables", st.names.display(p.name)));
             }
-            names.sort();
-            names.dedup();
-            return err(format!("elaborated term of {} mentions free variables {}", self.m.st_ref().names.display(p.name), names.join(", ")));
+            if st.has_fvar(p.ty) || st.has_fvar(p.value) {
+                return err(format!("declaration {} has free variables", st.names.display(p.name)));
+            }
         }
         Ok(())
     }
@@ -282,15 +267,15 @@ impl<C: Core> Elab<C> {
                 }
                 let reference = clique[0].ref_.clone();
                 self.with_ref(&reference, |me| me.ensure_reserved_name_available(clique[0].name, "mutual_induct"))?;
-                let provisional = self.m.aux_len();
+                let before = self.save_env();
                 let result = match self.elab_recursive_clique(&clique, target, &mut group) {
                     Ok(result) => { group.recursive = true; result },
                     Err(ex) => {
                         group.realizations.clear();
                         group.packed = None;
-                        // The functions' axioms the recursion compilers added are theirs alone (`withRecFunsAsAxioms`,
-                        // `wfRecursion`'s `withoutModifyingEnv`): the recovery's declarations are found, not them.
-                        self.m.truncate_aux(provisional);
+                        // The recovery declares the functions itself: neither the axioms nor the definitions that the
+                        // recursion compilers made of them stay.
+                        self.restore_env(&before);
                         self.log_exception(ex)?;
                         self.recover_recursive_clique(&clique, target)?
                     }

@@ -280,6 +280,18 @@ impl<C: Core> Elab<C> {
         mk: impl FnOnce(&mut Self, &T) -> Made,
         on_err: impl FnOnce(&mut Self) -> Info,
     ) -> R<T> {
+        self.info_context(f, mk, on_err, false)
+    }
+
+    /// [`Self::with_info_context`]; with `keep_declined`, the node of an `f` that does not take the syntax stays, as one
+    /// that failed, with the trees that `f` recorded.
+    fn info_context<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> R<T>,
+        mk: impl FnOnce(&mut Self, &T) -> Made,
+        on_err: impl FnOnce(&mut Self) -> Info,
+        keep_declined: bool,
+    ) -> R<T> {
         if !self.info.enabled {
             return f(self);
         }
@@ -287,8 +299,8 @@ impl<C: Core> Elab<C> {
         let r = f(self);
         let made = match &r {
             Ok(x) => mk(self, x),
-            // An elaborator that does not take the syntax leaves no node: Lean restores the state it began with.
-            Err(ex) if ex.is_unsupported_syntax() => {
+            // A native elaborator that does not take the syntax stands for none of Lean's: it leaves no node.
+            Err(ex) if ex.is_unsupported_syntax() && !keep_declined => {
                 self.pop_info_frame();
                 return r;
             }
@@ -570,6 +582,20 @@ impl<C: Core> Elab<C> {
             f,
             |me, &e| me.mk_term_info(elaborator, stx, e, expected, None, false),
             |me| me.mk_partial_term_info(elaborator, stx, expected, None),
+        )
+    }
+
+    /// [`Self::with_term_info_context`] of an elaborator that Lean code declares: when it declines the syntax, Lean restores
+    /// the state but for the info trees, before it tries the next one (`elabUsingElabFnsAux`).
+    pub(crate) fn with_added_term_info_context(&mut self, elaborator: Elaborator, stx: &Syntax, expected: Option<Expr>, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<Expr> {
+        if self.in_pattern {
+            return self.with_term_info_context(elaborator, stx, expected, f);
+        }
+        self.info_context(
+            f,
+            |me, &e| me.mk_term_info(elaborator, stx, e, expected, None, false),
+            |me| me.mk_partial_term_info(elaborator, stx, expected, None),
+            true,
         )
     }
 

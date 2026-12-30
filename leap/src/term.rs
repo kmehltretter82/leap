@@ -92,7 +92,7 @@ impl Store {
     /// What is cached on persisted terms is cached for an environment: a cache kept across declarations must be
     /// keyed by, or cleared on, every change to the environment it depends on.
     pub fn persist(&mut self, e: Expr) -> Option<Expr> {
-        assert!(!self.ex.has_fvar(e) && !self.ex.has_any_mvar(e), "persisting a term of the declaration");
+        assert!(!self.is_open(e), "persisting a term of the declaration");
         if self.ex.is_lasting(e) {
             return Some(e);
         }
@@ -1312,6 +1312,10 @@ impl Store {
     }
     pub fn has_fvar(&self, e: Expr) -> bool {
         self.ex.flags(e) & F_FVAR != 0
+    }
+    /// Whether `e` has free variables, metavariables or universe metavariables.
+    pub fn is_open(&self, e: Expr) -> bool {
+        self.has_fvar(e) || self.ex.has_any_mvar(e)
     }
     /// Whether some constant satisfying `p` occurs.
     pub fn find_const(&self, e: Expr, p: &mut dyn FnMut(Name) -> bool) -> Option<Name> {

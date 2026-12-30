@@ -228,7 +228,14 @@ pub trait Host: NsScope {
     fn runs_lean(&self) -> bool;
     /// The parser written in Lean `decl` applied to the parsers `args`: a handle to run it by and its registration
     /// information.
+    ///
+    /// An imported parser is run only when something needs it (`Lean.Parser.ParserExtension.mkLazyImportedParser`): its
+    /// information then has the first tokens its module recorded, without tokens and node kinds.
     fn lean_eval(&mut self, parser: LeanParser, args: &[Pid], graph: &mut Graph) -> R<(u32, PInfo)>;
+    /// The whole information of the parser `h` where `lean_eval` gave the first tokens alone.
+    fn lean_info(&mut self, _h: u32) -> R<Option<PInfo>> {
+        Ok(None)
+    }
     /// Run the parser written in Lean `h` on `input` in context `c` from state `s`; `native` runs a parser of ours
     /// the Lean code calls (one of the arguments `lean_eval` was given), possibly on another input, in the host the
     /// Lean code lends it.
@@ -457,6 +464,9 @@ impl<'a> Src<'a> {
     }
     pub fn lean_eval(&mut self, parser: LeanParser, args: &[Pid], graph: &mut Graph) -> R<(u32, PInfo)> {
         self.host.lean_eval(parser, args, graph)
+    }
+    pub fn lean_info(&mut self, h: u32) -> R<Option<PInfo>> {
+        self.host.lean_info(h)
     }
     /// [`Host::lean_run`], with `native` given the lent host as a source with the same boot definitions.
     pub fn lean_run(&mut self, h: u32, input: &str, c: &Ctx, s: &mut St, native: &mut dyn FnMut(&mut Src<'_>, Pid, &str, &Ctx, &mut St)) -> R<()> {
@@ -2149,33 +2159,7 @@ impl Parsers {
     /// written in Lean: its unsupported node becomes the Lean parser's alias. A failure is recorded, so that a parse
     /// reaching it reports it unsupported.
     pub fn bind_lean_pid(&mut self, src: &mut Src, pid: Pid) -> Result<(), (Name, String)> {
-        if let PView::Lean(h, _, _) = self.g.node_view(pid)
-            && h != super::engine::UNBOUND_LEAN_HANDLE
-        {
-            return Ok(());
-        }
-        if self.g.is_lean_bind_failed(pid) {
-            return Ok(());
-        }
-        let Some((parser, args)) = self.g.pending_lean_bind(pid).cloned() else {
-            let decl = match self.g.node_view(pid) {
-                PView::Lean(_, d, _) => d,
-                _ => Name::ANON,
-            };
-            let err = format!("missing binding entry for cached Lean parser {}", src.names().display(decl));
-            self.g.mark_lean_bind_failed(pid, err.clone());
-            return Err((decl, err));
-        };
-        match src.lean_eval(parser, &args, &mut self.g) {
-            Ok((h, _)) => {
-                self.g.set_lean_handle(pid, h);
-                Ok(())
-            }
-            Err(e) => {
-                self.g.mark_lean_bind_failed(pid, e.clone());
-                Err((parser.name(), e))
-            }
-        }
+        bind_lean(&mut self.g, src, pid)
     }
 
     pub fn read_in_lean(&mut self, src: &mut Src, d: Name) -> R<Vec<(Pid, super::engine::First, Vec<super::tokens::TokenStr>)>> {
@@ -2262,6 +2246,53 @@ fn push_dep(deps: &mut Vec<DeclDep>, dep: DeclDep) {
     if !deps.contains(&dep) {
         deps.push(dep);
     }
+}
+
+/// Bind the parser run in Lean `pid` to a handle of this process.
+fn bind_lean(g: &mut Graph, src: &mut Src, pid: Pid) -> Result<(), (Name, String)> {
+    if let PView::Lean(h, _, _) = g.node_view(pid)
+        && h != super::engine::UNBOUND_LEAN_HANDLE
+    {
+        return Ok(());
+    }
+    if g.is_lean_bind_failed(pid) {
+        return Ok(());
+    }
+    let Some((parser, args)) = g.pending_lean_bind(pid).cloned() else {
+        let decl = match g.node_view(pid) {
+            PView::Lean(_, d, _) => d,
+            _ => Name::ANON,
+        };
+        let err = format!("missing binding entry for cached Lean parser {}", src.names().display(decl));
+        g.mark_lean_bind_failed(pid, err.clone());
+        return Err((decl, err));
+    };
+    match src.lean_eval(parser, &args, g) {
+        Ok((h, _)) => {
+            g.set_lean_handle(pid, h);
+            Ok(())
+        }
+        Err(e) => {
+            g.mark_lean_bind_failed(pid, e.clone());
+            Err((parser.name(), e))
+        }
+    }
+}
+
+/// Read the tokens and node kinds of the imported parsers `p` is made of. One whose first tokens its module recorded has
+/// only those until a parser made of it is registered or takes its info ([`Host::lean_info`]).
+pub(super) fn complete_info(g: &mut Graph, src: &mut Src, p: Pid) -> R<()> {
+    let mut infos = Vec::new();
+    for q in g.lean_nodes(p) {
+        bind_lean(g, src, q).map_err(|(d, e)| format!("Lean parser {}: {e}", src.names().display(d)))?;
+        let PView::Lean(h, decl, known) = g.node_view(q) else { unreachable!("a parser run in Lean") };
+        let known = known.to_rc();
+        if let Some(e) = g.lean_bind_error(q) { return Err(format!("Lean parser {}: {e}", src.names().display(decl))); }
+        let info = src.lean_info(h).map_err(|e| format!("Lean parser {}: {e}", src.names().display(decl)))?;
+        if let Some(info) = info && info != *known { infos.push((q, info)); }
+    }
+    g.set_lean_infos(infos);
+    Ok(())
 }
 
 /// `addParser`.

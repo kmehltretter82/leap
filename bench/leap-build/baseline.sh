@@ -105,6 +105,12 @@ expect("another proof in Ground", build("ground"), ["Ground"])
 edited("Above", "module\npublic import Proj.Other2\npublic import Proj.Seer2\npublic theorem above2 (n : Nat) : n + 0 = n := seer2 n\n")
 expect("then an edit above", build("above"), ["Above"], checked=1)
 
+# Seer2 is built with another private theorem of Below again, and now Above sees its change. Whether Above needs Other2, which was
+# checked over an earlier Below, is only known once Seer2 is built: the same build checks it again then.
+edited("Below", below("theorem helper2 (n : Nat) : n + 0 = n := Nat.add_zero n\n"))
+edited("Seer2", "module\nimport all Proj.Below\nimport Proj.Ground\npublic theorem seer2 (n : Nat) : n + 0 = n := helper2 n\npublic theorem seer3 (n : Nat) : n + 0 = n := helper2 n\n")
+expect("a change of Seer2 that Above sees", build("seen above"), ["Above", "Below", "Seer2"], checked=1)
+
 # Top sees Base privately: Base's present artifact is the one it is built over.
 edited("Top", "module\nimport all Proj.Base\npublic import Proj.Hub\ntheorem priv (n : Nat) : n + shown = n + 1 := rfl\n")
 assert build("private")[0] == ["Top"]

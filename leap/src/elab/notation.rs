@@ -75,10 +75,6 @@ impl<C: Core> Elab<C> {
     }
 
     pub fn elab_dispatch(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
-        // Lean's `elabUsingElabFns`: the kind's added elaborators first, the builtin (the native one) after.
-        if let Some(r) = self.lean_meta_term_first(stx, expected) {
-            return r;
-        }
         let k = stx.kind();
         let kk = &self.k;
         if stx.is_ident()
@@ -637,18 +633,17 @@ impl<C: Core> Elab<C> {
     /// `(e)` and `(e : T)`, a `·` function of `e` when it has `·`s for the parenthesis' hygiene info.
     fn elab_paren_or_ascription(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
         let info = self.hygiene_info_of(&stx.arg(0));
-        let cdot = self.expand_cdot(&stx.arg(1), info)?;
-        // `expandParen` and, for a `·` function, `expandTypeAscription` are macros: their expansion is on the macro
-        // stack while it elaborates.
+        let cdot = self.expand_cdot(stx, &stx.arg(1), info)?;
+        // `expandParen` and, for a `·` function, `expandTypeAscription` are macros.
         if stx.kind() == self.k.paren {
             let e = cdot.unwrap_or_else(|| stx.arg(1));
-            return self.with_macro_stack_entry(stx, &e, |me| me.elab_term(&e, expected, true, true));
+            return self.with_macro_expansion_info(stx, &e, |me| me.elab_term(&e, expected, true, true));
         }
         let Some(e) = cdot else { return self.elab_type_ascription(stx, expected) };
-        let mut args = stx.args().to_vec();
-        args[1] = e;
-        let expansion = Syntax::node(stx.kind(), args);
-        self.with_macro_stack_entry(stx, &expansion, |me| me.elab_type_ascription(&expansion, expected))
+        let info = stx.synth_info();
+        let args = stx.args().iter().enumerate().map(|(i, a)| if i == 1 { e.clone() } else { Syntax(a.0.clone(), info) }).collect();
+        let expansion = Syntax::with_info(crate::syntax::Node::Node(stx.kind(), args), info);
+        self.with_macro_expansion_info(stx, &expansion, |me| me.elab_term(&expansion, expected, true, true))
     }
 
     /// The name of the `hygieneInfo` in `stx` (`hygienicLParen`'s or a `·`'s second argument).
@@ -682,8 +677,8 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `expandCDot?`: `fun x₁ … xₙ => e'` for the `·`s of `e` that are `info`'s, each a fresh variable under one
-    /// fresh macro scope (`x` when there is one).
-    pub(super) fn expand_cdot(&mut self, e: &Syntax, info: Option<Name>) -> R<Option<Syntax>> {
+    /// fresh macro scope (`x` when there is one), quoted at `reference`.
+    pub(super) fn expand_cdot(&mut self, reference: &Syntax, e: &Syntax, info: Option<Name>) -> R<Option<Syntax>> {
         if !self.has_cdot(e, info) {
             return Ok(None);
         }
@@ -697,8 +692,11 @@ impl<C: Core> Elab<C> {
             binders[0] = x;
         }
         let null = self.k.null;
-        let bf = Syntax::node(self.k.basic_fun, vec![Syntax::node(null, binders), Syntax::node(null, vec![]), Syntax::atom("=>"), body]);
-        Ok(Some(Syntax::node(self.k.fun_, vec![Syntax::atom("fun"), bf])))
+        let at = reference.synth_info();
+        let node = |k, args| Syntax::node(k, args).quoted_at(at);
+        let atom = |s| Syntax::atom(s).quoted_at(at);
+        let bf = node(self.k.basic_fun, vec![node(null, binders), node(null, vec![]), atom("=>"), body]);
+        Ok(Some(node(self.k.fun_, vec![atom("fun"), bf])))
     }
 
     fn cdot_var(&mut self, s: &str, scope: u64) -> Name {
@@ -1300,10 +1298,11 @@ impl<C: Core> Elab<C> {
             i => i,
         };
         let id = Syntax(id.0, info);
-        let new_stx = Syntax::node(self.k.app, vec![id, Syntax::node(self.k.null, args)]);
+        // The quotation's nodes have the place of the reference.
+        let node = |kind, args| Syntax(Syntax::node(kind, args).0, stx.synth_info());
+        let new_stx = node(self.k.app, vec![id, node(self.k.null, args)]);
         self.with_macro_expansion_info(stx, &new_stx, |me| me.elab_term(&new_stx, expected, true, true))
     }
-
 
     // The `binop%` family.
 

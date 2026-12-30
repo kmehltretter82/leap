@@ -54,7 +54,7 @@ pub(super) fn read(ws: &Workspace, selection: &Selection, picked: &[(usize, usiz
         }
         Ok(Found { names, is_claimed, claims: reached.claims, other_axioms, still_proved, unused })
     });
-    found.map_err(failed)
+    found.map_err(|e| failed(e.into()))
 }
 
 /// Which of the theorems `picked` rest on one of the declarations that vlean shows as `labels`.
@@ -70,7 +70,7 @@ pub(super) fn needing(ws: &Workspace, selection: &Selection, picked: &[(usize, u
         }
         Ok(needing)
     });
-    needing.map_err(|message| Refusal { code: "internal", message, names: Vec::new() })
+    needing.map_err(|e| Refusal { code: "internal", message: e.into(), names: Vec::new() })
 }
 
 /// Each file's constants, by their names without what makes them private.

@@ -254,7 +254,7 @@ noncomputable def advanceAt (s : Journal) (idx : Nat) (ev : CallEvent) : Journal
   | ⟨.mkStrName iid _ _, _, _, post, _⟩
   | ⟨.mkNumName iid _ _, _, _, post, _⟩
   | ⟨.level iid _, _, _, post, _⟩
-  | ⟨.node iid _, _, _, post, _⟩
+  | ⟨.node iid _, _, _, post, _⟩ | ⟨.appendNode iid _, _, _, post, _⟩
   | ⟨.inspect iid _, _, _, post, _⟩
   | ⟨.viewOp iid _, _, _, post, _⟩
   | ⟨.releaseCheckingMemory iid, _, _, post, _⟩
