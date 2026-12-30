@@ -6509,9 +6509,7 @@ link_toolchains "$dim_home"
 dim_detail=$(
   set -euo pipefail
   # 1. Build a launcher executable in its own workspace (no dependency on `Target`).
-  cat > "$dim_dir/tool/lean-toolchain" <<EOF
-$LEAN_TOOLCHAIN
-EOF
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/tool/lean-toolchain"
   cat > "$dim_dir/tool/lakefile.toml" <<'TOML'
 name = "dimtool"
 defaultTargets = ["dimtool"]
@@ -6554,9 +6552,7 @@ LEAN
   tool_exe="$dim_dir/tool/.lake/build/bin/dimtool"
 
   # 2. Target workspace built by stock Lake only (no `.lake/leap/set`).
-  cat > "$dim_dir/target-stock/lean-toolchain" <<EOF
-$LEAN_TOOLCHAIN
-EOF
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/target-stock/lean-toolchain"
   cat > "$dim_dir/target-stock/lakefile.toml" <<'TOML'
 name = "target"
 defaultTargets = ["Target"]
