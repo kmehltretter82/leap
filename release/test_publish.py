@@ -13,7 +13,7 @@ import tempfile
 from typing import Any
 import unittest
 
-from kit_sources import COMPONENTS, RECIPES
+from kit_sources import COMPONENTS, recipes_for
 from test_licenses import GMP, IM, KIT_PINNED, PINNED, kit_files, license_files, pack_kit
 
 HERE = Path(__file__).resolve().parent
@@ -85,7 +85,7 @@ class Publish(unittest.TestCase):
             shutil.copy(HERE / name, self.repo / "release")
         self.write("release/old-branches.txt", "lean-4.36\n")
         self.write("release/tags.txt", "4.36-0.14 4.36.0\n4.37-0.14 4.37.0\n")
-        self.write("release/versions.txt", "4.36.0 4.36-0.14 maintenance\n4.37.0 4.37-0.14 active\n")
+        self.write("release/versions.txt", "4.36.0 4.36-0.14 -\n4.37.0 4.37-0.14 active\n")
         self.write("leap/lean-meta/lean-toolchain", "leanprover/lean4:v4.37.0\n")
         self.write("leap/lean-meta/lean-patches.tsv", "4.37.0\t" + "a" * 40 + "\t0x40100000\n")
         self.write("CHANGELOG.md", "# Changelog\n\n## Unreleased\n\n## 4.37-0.15, 4.36-0.15\n\n- Fast.\n\n## 4.37-0.14\n\n- Old.\n")
@@ -116,14 +116,15 @@ class Publish(unittest.TestCase):
         there = self.t / "there"
         there.mkdir()
         rows: list[str] = []
-        for place in sorted({place for places in COMPONENTS.values() for place in places} | {f"lean-{v}/{f}" for v in ("4.36.0", "4.37.0", "4.37.1") for f in RECIPES}):
+        all_recipes = {f for p in COMPONENTS for f in recipes_for(p)}
+        for place in sorted({place for places in COMPONENTS.values() for place in places} | {f"lean-{v}/{f}" for v in ("4.36.0", "4.37.0", "4.37.1") for f in all_recipes}):
             f = there / str(len(rows))
             f.write_text(f"the original {place}\n")
             rows.append(f"{hashlib.sha256(f.read_bytes()).hexdigest()}\t{place}\t{f.as_uri()}\n")
         (self.repo / "release/kit-sources").mkdir()
         self.write("release/kit-sources/README.md", "Sources.\n")
         self.write("release/kit-sources/sources.tsv", "# columns\n" + "".join(rows))
-        self.write("release/kit-sources/libraries.tsv", "".join(f"{hashlib.sha256(GMP.encode()).hexdigest()}\t{p}\tlib/libgmp.a\n" for p in COMPONENTS))
+        self.write("release/kit-sources/libraries.tsv", "".join(f"{hashlib.sha256(GMP.encode()).hexdigest()}\t{p}\tlib/libgmp.a\t4.37\n" for p in COMPONENTS))
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, text=True, env=self.env).stdout.strip()
@@ -302,7 +303,7 @@ class Publish(unittest.TestCase):
         self.assertEqual(json.loads((self.out / "4.36-0.15/metadata.json").read_text())["tag"], "4.36-0.15")
         inside = subprocess.run(["tar", "--zstd", "-tf", self.out / "4.36-0.15/leap-4.36-0.15-linux-x86_64.tar.zst"], capture_output=True, text=True, check=True).stdout
         self.assertIn("leap-4.36-0.15-linux-x86_64/bin/leap-elab\n", inside)
-        self.assertEqual(self.listed(), "4.36.0 4.36-0.15 maintenance\n4.37.0 4.37-0.15 active\n")
+        self.assertEqual(self.listed(), "4.36.0 4.36-0.15 -\n4.37.0 4.37-0.15 active\n")
         self.assertIn("4.36-0.15 and 4.37-0.15.\n\nThread: the-thread", (self.state / "pr-body").read_text())
         # Both drafts are there before the first is made public.
         calls = (self.state / "calls").read_text().splitlines()
@@ -412,7 +413,7 @@ class Publish(unittest.TestCase):
         """A run after a failure publishes both, and lists them."""
         self.assertEqual(self.publish(self.b36, self.b37), (0, "release/publish.py: waiting for pull request #9 to merge the lists of releases\n"))
         self.assertEqual(self.drafts(), {"4.36-0.15": False, "4.37-0.15": False})
-        self.assertIn("4.36-0.15 maintenance\n4.37.0 4.37-0.15 active", self.listed())
+        self.assertIn("4.36-0.15 -\n4.37.0 4.37-0.15 active", self.listed())
         self.assertEqual(self.left(), ["4.36-0.15", "4.37-0.15"])
 
     def test_when_the_second_cannot_be_public_the_first_is_a_draft_again(self) -> None:
@@ -619,19 +620,23 @@ class Publish(unittest.TestCase):
         self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
         self.assertEqual(
             self.listed(),
-            "4.36.0 4.36-0.15 maintenance\n4.37.0 4.37-0.15 maintenance\n4.37.1 4.37-0.15 active\n",
+            "4.36.0 4.36-0.15 -\n4.37.0 4.37-0.15 -\n4.37.1 4.37-0.15 active\n",
         )
         tags = subprocess.run(["git", "-C", str(self.t / "origin.git"), "show", "main:release/tags.txt"], check=True, capture_output=True, text=True).stdout
         self.assertIn("4.37-0.15 4.37.0\n", tags)
         self.assertIn("4.37-0.15 4.37.1\n", tags)
         self.assertIn("Leap for Lean 4.37.0, 4.37.1.", self.releases()["4.37-0.15"]["notes"])
         arm = self.build(rev, "4.37.0", "linux-aarch64", patches=["4.37.0", "4.37.1"])
-        self.assertEqual(self.again(self.b36, good, arm), (0, ""))
-        for patch, entry in json.loads((arm / "metadata.json").read_text())["executableKits"].items():
-            kit = store / f"leap-kit-4.37-0.15-{patch}-linux-aarch64.tar.zst"
-            self.assertEqual(hashlib.sha256(kit.read_bytes()).hexdigest(), entry["sha256"])
+        mac = self.build(rev, "4.37.0", "darwin-aarch64", patches=["4.37.0", "4.37.1"])
+        # Add darwin-aarch64 first, then linux-aarch64, verifying arbitrary platform addition order.
+        self.assertEqual(self.again(self.b36, good, mac), (0, ""))
+        self.assertEqual(self.again(self.b36, good, arm, mac), (0, ""))
+        for platform, b in (("linux-aarch64", arm), ("darwin-aarch64", mac)):
+            for patch, entry in json.loads((b / "metadata.json").read_text())["executableKits"].items():
+                kit = store / f"leap-kit-4.37-0.15-{patch}-{platform}.tar.zst"
+                self.assertEqual(hashlib.sha256(kit.read_bytes()).hexdigest(), entry["sha256"])
         self.assertEqual(subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=store).returncode, 0)
-        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 12)
+        self.assertEqual(len((store / "SHA256SUMS").read_text().splitlines()), 18)
         for platform, components in COMPONENTS.items():
             packed = subprocess.check_output(["tar", "-tf", store / f"leap-kit-sources-4.37-0.15-{platform}.tar"], text=True).splitlines()
             self.assertEqual({p.split("/")[1] for p in packed}, {"README.md", "libraries.tsv", "sources.tsv", *(c.split("/")[0] for c in components), "lean-4.37.0", "lean-4.37.1"})

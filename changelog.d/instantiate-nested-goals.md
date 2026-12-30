@@ -1,0 +1,1 @@
+- Tactic proofs with many nested goals no longer time out at a `maxHeartbeats` that stock Lean stays within, and are faster: `instantiateMVars` could instantiate the same proof hundreds of times in one call. In a file with 154 generated theorems, the largest took 72.4 million heartbeats and takes 4.6 million, less than in stock Lean (#1593).

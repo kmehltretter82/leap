@@ -280,6 +280,7 @@ dependencies = [
  "leap-sys",
  "num-bigint",
  "rustc-hash",
+ "serde",
 ]
 
 [[package]]

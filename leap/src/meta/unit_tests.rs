@@ -470,6 +470,35 @@ fn instantiate_mvars_direct_units_grow_with_term_depth() {
     }
 }
 
+/// Pass 1 of each of many nested goals' assignments, one after the other, visits the goals below only once in all.
+#[test]
+fn pass1_of_each_nested_goal_is_linear_in_all() {
+    let visits = |depth: u32| {
+        let mut m = meta();
+        let nat = m.st.cnst(m.k.nat, &[]);
+        let zero = m.st.nat_lit(0);
+        let (mut e, mut pendings) = (zero, Vec::new());
+        for _ in 0..depth {
+            let x = m.push_local_raw(Name::ANON, nat, None, BI::Default);
+            let (d, p, a) = (m.new_mvar(nat, MKind::SyntheticOpaque), m.new_mvar(nat, MKind::SyntheticOpaque), m.new_mvar(nat, MKind::Natural));
+            let (E::MVar(id), E::MVar(pending), E::MVar(assigned)) = (m.st.get(d), m.st.get(p), m.st.get(a)) else { unreachable!() };
+            m.assign_delayed(id, vec![m.fvar_id(x)], pending);
+            m.assign(assigned, x);
+            let e1 = m.st.app(e, a);
+            m.assign(pending, e1);
+            pendings.push(p);
+            e = m.st.app(d, zero);
+        }
+        let before = by_path();
+        for &p in pendings.iter().rev() {
+            m.instantiate_direct_pass1(p);
+        }
+        since(before, Path::Traverse)
+    };
+    let (short, long) = (visits(50), visits(200));
+    assert!(long <= 5 * short, "{short} {long}");
+}
+
 /// Canonical shape-key hashing (`ShapeKeys::key`) counts traversal units growing with term depth (G4).
 #[test]
 fn shape_key_units_grow_with_term_depth() {

@@ -762,7 +762,7 @@ fn install_prefetched_artifact_timed(
             (Section::Module, artifact.section(Section::Module).unwrap_or_else(|e| panic!("{module}: {e}"))),
             (Section::Kernel, &new_kernel_bytes),
         ];
-        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir] {
+        for sec_kind in [Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean] {
             if let Ok(bytes) = artifact.section(sec_kind) {
                 sections.push((sec_kind, bytes));
             }
@@ -1205,7 +1205,7 @@ impl Stripe {
     pub(super) fn install_checked(&self, cx: &mut Cx, layout: &Layout, k: usize, row: &Value, held: &mut Held, verify: Verify<'_>, cache_store: Option<&Path>, defer_kernel: bool, warm_zygote: bool, allow_repack: bool) -> (Install, Option<crate::artifact::Hash>) {
         let m = &layout.names[k];
         assert_eq!(row["module"], m.as_str(), "checkpoint at build index {k}");
-        let imports = || layout.imports[k].iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps);
+        let imports = || layout.dependencies(k).filter(|&j| j >= layout.deps);
         if row.get("artifact").is_none() || !imports().all(|j| held.present[j]) { return (Install::Left, None); }
         let Some(repacked) = self.restore_with_repack(cx, k, m, row, verify, cache_store, defer_kernel, warm_zygote, allow_repack) else { return (Install::Stale, None); };
         (Self::finish_install(cx, layout, k, m, row, held), repacked)
@@ -1215,7 +1215,7 @@ impl Stripe {
     pub(super) fn install_prefetched(&self, cx: &mut Cx, layout: &Layout, k: usize, row: &Value, hash: &crate::artifact::Hash, prefetched: PrefetchedArtifact, held: &mut Held, from_user_cache: bool, defer_kernel: bool, warm_zygote: bool, allow_repack: bool) -> (Install, Option<crate::artifact::Hash>) {
         let m = &layout.names[k];
         assert_eq!(row["module"], m.as_str(), "checkpoint at build index {k}");
-        let imports = || layout.imports[k].iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps);
+        let imports = || layout.dependencies(k).filter(|&j| j >= layout.deps);
         if !imports().all(|j| held.present[j]) { return (Install::Left, None); }
         let warmup = RestoreWarmup::for_install(warm_zygote, from_user_cache, row);
         let Some(repacked) = self.restore_prefetched(cx, k, m, hash, prefetched, from_user_cache, defer_kernel, warmup, allow_repack) else { return (Install::Stale, None); };
@@ -1234,7 +1234,7 @@ impl Stripe {
     pub(super) fn upgrade_repack_settled(&self, cx: &mut Cx, layout: &Layout, k: usize, row: &Value, mapped_mod: u32, prefetched: PrefetchedArtifact, held: &mut Held, warm_zygote: bool) -> Install {
         let m = &layout.names[k];
         assert_eq!(row["module"], m.as_str(), "checkpoint at build index {k}");
-        let imports = || layout.imports[k].iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps);
+        let imports = || layout.dependencies(k).filter(|&j| j >= layout.deps);
         if !imports().all(|j| held.present[j]) { return Install::Left; }
         let [ingest, kernel, rest] = finish_elaborator_restore(cx, m, mapped_mod, prefetched, warm_zygote);
         let [n, i, kn, r] = self.restores.get();
@@ -1244,7 +1244,7 @@ impl Stripe {
 
     fn finish_install(cx: &mut Cx, layout: &Layout, k: usize, m: &str, row: &Value, held: &mut Held) -> Install {
         held.present[k] = true;
-        held.on_stand_ins[k] = layout.imports[k].iter().any(|&(j, _)| held.on_stand_ins[j]) || row["onStandIns"] == true || row["standIn"] == true
+        held.on_stand_ins[k] = layout.dependencies(k).any(|j| held.on_stand_ins[j]) || row["onStandIns"] == true || row["standIn"] == true
             || row["olean"] == true;
         held.stand_in[k] = row["standIn"] == true || row["olean"] == true;
         if let Some(reference) = &mut cx.reference { reference.drop_module(m, layout.stock[k]); }
@@ -1338,6 +1338,16 @@ impl<'a> CacheInputs<'a> {
     fn inputs(&self, m: &str) -> Option<&'a str> {
         self.native_keys.get(m)?.inputs.as_deref()
     }
+
+    /// Module `k`'s key ([`super::driver::module_cache_key`]), and whether the cache has builds of it. The digest of a source that has not changed
+    /// since it was last read is the file-stamp store's, which spares a build of many cached modules reading all their sources.
+    fn module_key(&self, layout: &Layout, k: usize, canon_ws: &Path) -> (crate::artifact::Hash, bool) {
+        let settings = self.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
+        let native_key = self.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
+        let key = self.cache.module_key_for_file(&layout.files[k], &self.base, &layout.names[k], settings, native_key, canon_ws)
+            .unwrap_or_else(|| super::driver::module_cache_key(layout, &self.base, k, settings, native_key));
+        (key, self.cache.has_module(&key))
+    }
 }
 
 pub(super) struct Zygote<'a> {
@@ -1382,6 +1392,8 @@ pub(super) struct Zygote<'a> {
     /// The modules the user's cache lacks, counted, and the lane's changes and that count at the last install.
     uncached_count: usize,
     install_stamp: (u64, usize),
+    /// Whether the last pass installed what a module that waits may need ([`Zygote::has_ahead`]).
+    installed_ahead: bool,
     /// The user's cache, which a plan's build takes modules from ([`Zygote::publish_cached`]), the modules it looked up
     /// there and the cache lacks, and the published modules' artifacts it read from their checkpoints.
     cache: Option<CacheInputs<'a>>,
@@ -1771,7 +1783,7 @@ struct PendingFileRestage {
     path: std::path::PathBuf,
     flushed: usize,
     pid: libc::pid_t,
-    pidfd: std::os::fd::OwnedFd,
+    pidfd: leap_sys::process::PidFd,
     start: (u64, u64),
 }
 
@@ -1834,23 +1846,18 @@ impl<'a> Zygote<'a> {
             (pre.module_keys, pre.unrecorded, Some(pre.hits), pre.baseline_overrides, pre.baseline_consistent, pre.canon_ws, pre.source_paths)
         } else {
             let to_key: Vec<usize> = (layout.deps..n).filter(|&k| cache.is_some() && selected[k]).collect();
-            let keys = super::par::map(&to_key, |&k| {
-                let c = cache.as_ref().expect("the user's cache");
-                let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-                let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
-                let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
-                (key, c.cache.has_module(&key))
-            });
-            let (mut module_keys, mut unrecorded) = (vec![None; n], vec![false; n]);
-            for (&k, (key, recorded)) in to_key.iter().zip(keys) {
-                module_keys[k] = Some(key);
-                unrecorded[k] = !recorded;
-            }
             let canon_ws = if cache.is_some() {
                 super::user_cache::canonical_path(&std::env::current_dir().unwrap_or_default())
             } else {
                 std::path::PathBuf::new()
             };
+            let keys = super::par::map(&to_key, |&k| cache.as_ref().expect("the user's cache").module_key(layout, k, &canon_ws));
+            if let Some(c) = &cache { c.cache.flush_and_release_stamps(); }
+            let (mut module_keys, mut unrecorded) = (vec![None; n], vec![false; n]);
+            for (&k, (key, recorded)) in to_key.iter().zip(keys) {
+                module_keys[k] = Some(key);
+                unrecorded[k] = !recorded;
+            }
             (module_keys, unrecorded, None, vec![None; n], vec![false; n], canon_ws, vec![None; n])
         };
         let mut module_digests = vec![None; n];
@@ -1867,7 +1874,7 @@ impl<'a> Zygote<'a> {
             learned: Default::default(), constant_demand: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
             olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
-            ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), progress, reported: vec![false; n], needs_verify,
+            ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), installed_ahead: false, progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
             dep_kernel_cache, dep_kernel_boundary_done: false,
@@ -2644,6 +2651,7 @@ impl<'a> Zygote<'a> {
                     dep_md,
                 )
             }),
+            [],
         );
         let md = super::interface::ModuleDigests { self_d, trans_d };
         self.module_digests[j] = Some(md);
@@ -2728,11 +2736,11 @@ impl<'a> Zygote<'a> {
 
     fn published_module_on_stand_ins(&mut self, j: usize) -> bool {
         let deps = self.layout.deps;
-        let imports = &self.layout.imports;
+        let layout = self.layout;
         let dep_on_stand_ins = &self.held.on_stand_ins;
         let published_rows = &self.published_rows;
         let stripe = &self.stripe;
-        module_on_stand_ins_with(deps, imports, dep_on_stand_ins, &mut self.published_on_stand_ins, j, &mut |idx| {
+        module_on_stand_ins_with(deps, &|k| layout.dependencies(k).collect(), dep_on_stand_ins, &mut self.published_on_stand_ins, j, &mut |idx| {
             published_rows[idx].clone().or_else(|| stripe.load(idx, false))
         })
     }
@@ -2751,10 +2759,8 @@ impl<'a> Zygote<'a> {
         };
         let mut items: Vec<(usize, PrecomputedHit, bool, bool)> = Vec::with_capacity(batch.len());
         for ((k, hit), is_stand_in) in batch.into_iter().zip(stand_ins) {
-            let upstream = (0..self.layout.imports[k].len()).any(|i| {
-                let j = self.layout.imports[k][i].0;
-                self.published_module_on_stand_ins(j)
-            });
+            let layout = self.layout;
+            let upstream = layout.dependencies(k).any(|j| self.published_module_on_stand_ins(j));
             self.published_on_stand_ins[k] = Some(upstream || is_stand_in);
             items.push((k, hit, is_stand_in, upstream));
         }
@@ -2820,7 +2826,8 @@ impl<'a> Zygote<'a> {
             let Some(digests) = self.published_digests(*j) else { return false };
             edges.push((super::interface::ImportEdge { module: &layout.names[*j], public: flags.contains('p'), all: flags.contains('a'), meta: flags.contains('m') }, digests));
         }
-        let (trace, _) = super::interface::compute_import_and_trans(layout.module[k], edges);
+        // A root of a library with plugins does not wait.
+        let (trace, _) = super::interface::compute_import_and_trans(layout.module[k], edges, []);
         let key = super::user_cache::UserCache::interface_key(&module, layout.module[k], &trace);
         let interface = waiting_interface(&key, self.cache.as_ref().and_then(|c| c.inputs(name)));
         if kept.module != *name || kept.interface.as_ref() != Some(&interface) { return false; }
@@ -2923,9 +2930,9 @@ impl<'a> Zygote<'a> {
                 let mut misses: Vec<usize> = Vec::new();
                 while let Some(k) = queue.pop_front() {
                     let mut imp_info: Vec<(usize, Option<crate::artifact::Hash>, Option<super::interface::ModuleDigests>, bool)> =
-                        Vec::with_capacity(self.layout.imports[k].len());
-                    for i in 0..self.layout.imports[k].len() {
-                        let j = self.layout.imports[k][i].0;
+                        Vec::new();
+                    let layout = self.layout;
+                    for j in layout.dependencies(k) {
                         if let Some(&art) = tentative_art.get(&j) {
                             let md = tentative_digests.get(&j).copied();
                             let iface = tentative_iface.get(&j).copied().unwrap_or(false);
@@ -2968,7 +2975,8 @@ impl<'a> Zygote<'a> {
                             },
                             dep_md,
                         ))
-                    }).collect::<Option<Vec<_>>>().map(|edges| super::interface::compute_import_and_trans(layout.module[k], edges));
+                    }).collect::<Option<Vec<_>>>().zip(layout.plugin_digests(k, |j| imp_info.iter().find(|&&(i, _, _, _)| i == j).and_then(|&(_, _, md, _)| md)))
+                        .map(|(edges, plugins)| super::interface::compute_import_and_trans(layout.module[k], edges, plugins));
                     let exact = if dep_iface {
                         None
                     } else {
@@ -3031,7 +3039,7 @@ impl<'a> Zygote<'a> {
                 let mut invalidated: rustc_hash::FxHashSet<usize> = Default::default();
                 let mut valid_hits: Vec<(usize, PrecomputedHit)> = Vec::with_capacity(candidates.len());
                 for ((k, _, from_iface, iface_key, digests), entry_opt) in candidates.into_iter().zip(validated) {
-                    let dep_invalid = self.layout.imports[k].iter().any(|&(j, _)| invalidated.contains(&j));
+                    let dep_invalid = self.layout.dependencies(k).any(|j| invalidated.contains(&j));
                     if dep_invalid || entry_opt.is_none() {
                         invalidated.insert(k);
                     } else {
@@ -3044,7 +3052,7 @@ impl<'a> Zygote<'a> {
                 self.publish_hit_batch(valid_hits);
                 let mut deferred_misses: Vec<usize> = Vec::new();
                 for k in misses {
-                    if self.layout.imports[k].iter().any(|&(j, _)| invalidated.contains(&j)) {
+                    if self.layout.dependencies(k).any(|j| invalidated.contains(&j)) {
                         deferred_misses.push(k);
                     } else {
                         changed = true;
@@ -3069,7 +3077,7 @@ impl<'a> Zygote<'a> {
             // Fallback wave-by-wave lookup when any speculative candidate failed validation.
             self.ensure_source_paths(&ready);
             let imports: Vec<Vec<(usize, Option<crate::artifact::Hash>, Option<super::interface::ModuleDigests>, bool)>> = ready.iter()
-                .map(|&k| self.layout.imports[k].iter().map(|&(j, _)| (j, self.published_artifact(j), self.published_digests(j), self.iface_hit[j])).collect()).collect();
+                .map(|&k| self.layout.dependencies(k).map(|j| (j, self.published_artifact(j), self.published_digests(j), self.iface_hit[j])).collect()).collect();
             let (c, layout) = (self.cache.as_ref().expect("the user's cache"), self.layout);
             if !c.cache.stamps_loaded() && ready.len() >= 8 && c.cache.has_index_entries() {
                 c.cache.preload_stamps(&self.canon_ws);
@@ -3103,7 +3111,8 @@ impl<'a> Zygote<'a> {
                         },
                         dep_md,
                     ))
-                }).collect::<Option<Vec<_>>>().map(|edges| super::interface::compute_import_and_trans(layout.module[k], edges));
+                }).collect::<Option<Vec<_>>>().zip(layout.plugin_digests(k, |j| imports.iter().find(|&&(i, _, _, _)| i == j).and_then(|&(_, _, md, _)| md)))
+                    .map(|(edges, plugins)| super::interface::compute_import_and_trans(layout.module[k], edges, plugins));
                 let exact = if dep_iface {
                     None
                 } else {
@@ -3232,7 +3241,7 @@ impl<'a> Zygote<'a> {
         let mut sections: Vec<(Section, &[u8])> = [Section::Constants, Section::Records, Section::Module]
             .map(|kind| (kind, old.section(kind).unwrap_or_else(|e| panic!("{m}: {e}")))).to_vec();
         sections.push((Section::Kernel, kernel));
-        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
+        sections.extend([Section::Entries, Section::ColdEntries, Section::Ir, Section::Ilean].into_iter().filter_map(|kind| Some((kind, old.section(kind).ok()?))));
         let hash = crate::artifact::store_refs(&artifacts.dir, &artifacts.header(k, old.header.origin), &artifacts.manifest_refs(k), &sections)
             .unwrap_or_else(|e| output::fatal(format_args!("store repacked artifact for {m} in {}", artifacts.dir.display()), e));
         Artifact::open(&artifacts.dir, &hash).unwrap_or_else(|e| panic!("{m}: opening repacked artifact: {e}"))
@@ -3390,12 +3399,11 @@ impl<'a> Zygote<'a> {
             let wave_ref = &wave;
             let prep_ref = &prep_slots;
             let names_ref = &self.layout.names;
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(workers);
+            leap_sys::process::scope(|s| {
                 for _ in 0..workers {
                     let next = &next;
                     let out_mutex = &out_mutex;
-                    handles.push(s.spawn(move || loop {
+                    s.spawn(move || loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if i >= wave_ref.len() {
                             return;
@@ -3409,10 +3417,7 @@ impl<'a> Zygote<'a> {
                             p.stream, p.worker_pid, &p.extra_imports, p.native, packet, p.provenance,
                         );
                         out_mutex.lock().unwrap()[i] = Some(res);
-                    }));
-                }
-                for h in handles {
-                    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+                    });
                 }
             });
             out.into_iter().map(|r| r.expect("repack dispatch slot")).collect()
@@ -3857,6 +3862,20 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    /// Whether every module that is known to be built runs in its lane. This process then has nothing to do but what a module may need that
+    /// waits for them, such as a root that imports the whole project: it is built or found once their interfaces are known.
+    fn only_waits(&self) -> bool {
+        let mut runs = false;
+        self.cache.is_some() && (self.layout.deps..self.layout.names.len()).all(|d| {
+            let to_build = self.lane.selected[d] && self.uncached[d] && !self.lane.is_published(d);
+            runs |= to_build && self.lane.is_claimed(d);
+            !to_build || self.lane.is_claimed(d)
+        }) && runs
+    }
+
+    /// Whether [`Zygote::install`] has yet to install what a module that waits may need.
+    pub(super) fn has_ahead(&self) -> bool { !self.installed_ahead && self.only_waits() }
+
     /// Install the modules published since, in build order, that a module still unpublished imports, directly or not.
     /// Once a lane's module is published, its process is about to end and its lane to fork again: install stops after
     /// the module it restored then, and the next pass goes on from there, so that no lane waits for a pass of restores.
@@ -3865,7 +3884,9 @@ impl<'a> Zygote<'a> {
         // Nothing turned published, unpublished or missing from the user's cache since the last pass: nothing new to install.
         let exact_repack = self.has_pending_exact_repack();
         let stamp = (self.lane.changes, self.uncached_count);
-        if !exact_repack && stamp == self.install_stamp { return false; }
+        let ahead = self.only_waits();
+        if !exact_repack && stamp == self.install_stamp && ahead == self.installed_ahead { return false; }
+        self.installed_ahead = ahead;
         self.install_stamp = stamp;
         let remaining = self.remaining_unpublished();
         if remaining == 0 && !exact_repack {
@@ -3905,7 +3926,15 @@ impl<'a> Zygote<'a> {
             .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k) && self.layout.oleans[k].is_none())
             .count();
         self.find_unneeded(&needed_repack);
-        let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
+        let warm_zygote = !ahead && remaining_source > 1 && !self.is_remaining_chain();
+        // What only a module that waits may need. One that the kernel would have to check again is left until something does.
+        let mut only_ahead = vec![false; n];
+        if ahead {
+            for k in 0..n {
+                only_ahead[k] = may_be_needed[k] && !needed_elab[k] && !needed_repack[k];
+                needed_elab[k] |= may_be_needed[k];
+            }
+        }
         let installed_before = self.installed_count;
         let mut installed_elab = false;
         let mut installed_kernel = false;
@@ -3972,6 +4001,7 @@ impl<'a> Zygote<'a> {
                 && self.baseline_overrides[k].is_none()
                 && !self.baseline_consistent[k]
                 && self.cx.e.m.kernel.is_some();
+            if likely_repack && only_ahead[k] { continue; }
             if likely_repack {
                 if repack_slots == 0 {
                     deferred_repack = true;
@@ -4067,12 +4097,21 @@ impl<'a> Zygote<'a> {
             let batch_ref = &batch;
             let names_ref = &self.layout.names;
 
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(workers);
+            struct CancelOnDrop<'a>(&'a std::sync::Mutex<Shared>, &'a std::sync::Condvar);
+            impl Drop for CancelOnDrop<'_> {
+                fn drop(&mut self) {
+                    let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                    g.cancel = true;
+                    for slot in &mut g.slots { *slot = None; }
+                    self.1.notify_all();
+                }
+            }
+            leap_sys::process::scope(|s| {
+                let _cancel = CancelOnDrop(&shared, &cv);
                 for _ in 0..workers {
                     let shared = &shared;
                     let cv = &cv;
-                    handles.push(s.spawn(move || {
+                    s.spawn(move || {
                         let mut buf = vec![0u8; crate::artifact::VERIFY_BUF];
                         loop {
                             let idx = {
@@ -4112,7 +4151,7 @@ impl<'a> Zygote<'a> {
                             g.slots[idx % window] = Some(prefetched);
                             cv.notify_all();
                         }
-                    }));
+                    });
                 }
 
                 let phase_start = std::time::Instant::now();
@@ -4161,9 +4200,6 @@ impl<'a> Zygote<'a> {
                         }
                         break;
                     }
-                }
-                for h in handles {
-                    h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
                 }
             });
         }
@@ -4758,12 +4794,21 @@ impl<'a> Zygote<'a> {
         let names_ref = &self.layout.names;
         let missing_ref = &missing;
         let mut first_err: Option<String> = None;
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
+        struct CancelOnDrop<'a>(&'a std::sync::Mutex<Shared>, &'a std::sync::Condvar);
+        impl Drop for CancelOnDrop<'_> {
+            fn drop(&mut self) {
+                let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                g.cancel = true;
+                for slot in &mut g.slots { *slot = None; }
+                self.1.notify_all();
+            }
+        }
+        leap_sys::process::scope(|s| {
+            let _cancel = CancelOnDrop(&shared, &cv);
             for _ in 0..workers {
                 let shared = &shared;
                 let cv = &cv;
-                handles.push(s.spawn(move || {
+                s.spawn(move || {
                     let mut buf = Vec::new();
                     loop {
                         let idx = {
@@ -4789,7 +4834,7 @@ impl<'a> Zygote<'a> {
                         g.slots[idx % window] = Some(loaded);
                         cv.notify_all();
                     }
-                }));
+                });
             }
 
             for (idx, &(k, hash, _, from_cache, need_verify)) in missing.iter().enumerate() {
@@ -4818,9 +4863,6 @@ impl<'a> Zygote<'a> {
                     last_phase_report = std::time::Instant::now();
                     self.emit_phase_progress("dep-kernel", idx + 1, total);
                 }
-            }
-            for h in handles {
-                h.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
             }
         });
         if let Some(e) = first_err {
@@ -5732,10 +5774,10 @@ fn withdraw_stale_with(stripe: &Stripe, artifacts: &super::artifacts::Artifacts,
     let mut verify_buf: Option<Vec<u8>> = None;
     for k in layout.deps..n {
         if !selected[k] { continue; }
-        let dep_withdrawn = layout.imports[k].iter().any(|&(j, _)| {
+        let dep_withdrawn = layout.dependencies(k).any(|j| {
             j >= layout.deps && (withdrawn[j] || has_withdrawn_in_closure[j])
         });
-        let dep_absent = layout.imports[k].iter().any(|&(j, _)| {
+        let dep_absent = layout.dependencies(k).any(|j| {
             j >= layout.deps && ((valid[j].is_none() && !published_failed[j] && !withdrawn[j]) || has_absent_in_closure[j])
         });
         has_withdrawn_in_closure[k] = dep_withdrawn;
@@ -5911,7 +5953,7 @@ impl Watch {
 impl Lane {
     fn new(stripe: &Stripe, layout: &Layout, selected: &[bool], held: &[bool]) -> Self {
         let n = layout.names.len();
-        let imports: Vec<Vec<usize>> = layout.imports.iter().map(|is| is.iter().map(|&(j, _)| j).filter(|&j| j >= layout.deps).collect()).collect();
+        let imports: Vec<Vec<usize>> = (0..layout.names.len()).map(|k| layout.dependencies(k).filter(|&j| j >= layout.deps).collect()).collect();
         let mut importers = vec![Vec::new(); n];
         for k in layout.deps..n {
             if selected[k] { for &j in &imports[k] { importers[j].push(k); } }
@@ -6393,20 +6435,18 @@ pub(super) fn precompute_user_cache(
 ) -> PrecomputedUserCache {
     let n = layout.names.len();
     let to_key: Vec<usize> = (layout.deps..n).filter(|&k| selected[k]).collect();
-    let keys = super::par::map(&to_key, |&k| {
-        let settings = c.settings.get(&layout.names[k]).map_or("", |raw| raw.get());
-        let native_key = c.native_keys.get(&layout.names[k]).map(|n| n.key.as_str());
-        let key = super::driver::module_cache_key(layout, &c.base, k, settings, native_key);
-        (key, c.cache.has_module(&key))
-    });
+    let workspace = std::env::current_dir().unwrap_or_default();
+    let canon_ws = super::user_cache::canonical_path(&workspace);
+    if to_key.len() >= 8 && c.cache.has_index_entries() {
+        c.cache.preload_stamps(&canon_ws);
+    }
+    let keys = super::par::map(&to_key, |&k| c.module_key(layout, k, &canon_ws));
     let mut module_keys = vec![None; n];
     let mut unrecorded = vec![false; n];
     for (&k, (key, recorded)) in to_key.iter().zip(keys) {
         module_keys[k] = Some(key);
         unrecorded[k] = !recorded;
     }
-    let workspace = std::env::current_dir().unwrap_or_default();
-    let canon_ws = super::user_cache::canonical_path(&workspace);
     let raw_paths: Vec<&Path> = to_key.iter().map(|&k| layout.files[k].as_path()).collect();
     let resolved_paths = super::user_cache::canonicalize_sources(&raw_paths);
     let mut source_paths: Vec<Option<(std::path::PathBuf, std::path::PathBuf)>> = vec![None; n];
@@ -6420,7 +6460,7 @@ pub(super) fn precompute_user_cache(
     for k in layout.deps..n {
         if !selected[k] { continue; }
         let mut cnt = 0usize;
-        for &(j, _) in &layout.imports[k] {
+        for j in layout.dependencies(k) {
             if j >= layout.deps && selected[j] {
                 importers[j].push(k);
                 cnt += 1;
@@ -6446,7 +6486,7 @@ pub(super) fn precompute_user_cache(
         let module = module_keys[k].as_ref().expect("a selected module's module key");
         let (norm_src, real_src) = source_paths[k].as_ref().expect("source path resolved");
         let artifact = |j| resolved_art[j];
-        let dep_iface = layout.imports[k].iter().any(|&(j, _)| resolved_iface[j]);
+        let dep_iface = layout.dependencies(k).any(|j| resolved_iface[j]);
         let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.is_unverified())
             && layout.oleans[k].is_none();
         let pref = (!reject_stand_in)
@@ -6471,7 +6511,8 @@ pub(super) fn precompute_user_cache(
                 },
                 dep_md,
             ))
-        }).collect::<Option<Vec<_>>>().map(|edges| super::interface::compute_import_and_trans(layout.module[k], edges));
+        }).collect::<Option<Vec<_>>>().zip(layout.plugin_digests(k, |j| resolved_digests[j]))
+            .map(|(edges, plugins)| super::interface::compute_import_and_trans(layout.module[k], edges, plugins));
         // Never accept an exact-key hit when any direct import is an un-repacked interface hit.
         let exact = if dep_iface {
             None
@@ -6532,7 +6573,7 @@ pub(super) fn precompute_user_cache(
     let mut any_invalidated = false;
     let mut invalidated_order = Vec::new();
     for ((k, _, from_iface, iface_key, digests), entry_opt) in candidates.into_iter().zip(validated) {
-        if layout.imports[k].iter().any(|&(j, _)| invalidated[j]) || entry_opt.is_none() {
+        if layout.dependencies(k).any(|j| invalidated[j]) || entry_opt.is_none() {
             invalidated[k] = true;
             any_invalidated = true;
             resolved_art[k] = None;
@@ -6544,7 +6585,7 @@ pub(super) fn precompute_user_cache(
         }
     }
     for k in misses {
-        if layout.imports[k].iter().any(|&(j, _)| invalidated[j]) {
+        if layout.dependencies(k).any(|j| invalidated[j]) {
             invalidated[k] = true;
             invalidated_order.push(k);
         } else {
@@ -6569,7 +6610,7 @@ pub(super) fn precompute_user_cache(
         let mut ready: Vec<usize> = Vec::new();
         for &k in &invalidated_order {
             let mut cnt = 0usize;
-            for &(j, _) in &layout.imports[k] {
+            for j in layout.dependencies(k) {
                 if j >= layout.deps && selected[j] && resolved_art[j].is_none() {
                     cnt += 1;
                 }
@@ -6585,7 +6626,7 @@ pub(super) fn precompute_user_cache(
                 let module = module_keys[k].as_ref().expect("a selected module's module key");
                 let (norm_src, real_src) = source_paths[k].as_ref().expect("source path resolved");
                 let artifact = |j| resolved_art[j];
-                let dep_iface = layout.imports[k].iter().any(|&(j, _)| resolved_iface[j]);
+                let dep_iface = layout.dependencies(k).any(|j| resolved_iface[j]);
                 let reject_stand_in = c.native_keys.get(&layout.names[k]).is_some_and(|nk| nk.is_unverified())
                     && layout.oleans[k].is_none();
                 let pref = (!reject_stand_in)
@@ -6607,7 +6648,8 @@ pub(super) fn precompute_user_cache(
                         },
                         dep_md,
                     ))
-                }).collect::<Option<Vec<_>>>().map(|edges| super::interface::compute_import_and_trans(layout.module[k], edges));
+                }).collect::<Option<Vec<_>>>().zip(layout.plugin_digests(k, |j| resolved_digests[j]))
+            .map(|(edges, plugins)| super::interface::compute_import_and_trans(layout.module[k], edges, plugins));
                 let exact = if dep_iface {
                     None
                 } else {
@@ -6696,7 +6738,7 @@ fn exact_required_mask_from(
         if !mask[d] {
             continue;
         }
-        for &(j, _) in &layout.imports[d] {
+        for j in layout.dependencies(d) {
             if j >= layout.deps && selected[j] {
                 mask[j] = true;
             }
@@ -6785,16 +6827,17 @@ fn may_wait_again(dir: &Path, module: &str, text: &str) -> bool {
 }
 
 /// The roots that wait for the kernel, where the build may defer them ([`DEFER_ROOTS`]): a module that only imports, that
-/// no module of the workspace imports, and whose artifact nothing in the build needs. The build elaborates it, and
+/// no module of the workspace imports or has as a plugin, whose library has no plugins, and whose artifact nothing in the
+/// build needs. The build elaborates it, and
 /// commits it to no kernel. A build that something needs it for does that, as for any module it lacks.
 fn waiting_roots(layout: &Layout, selected: &[bool], exact_all: bool, exact_required: &[bool]) -> Vec<bool> {
     let n = layout.names.len();
     let mut waiting = vec![false; n];
     let Some(dir) = std::env::var_os(DEFER_ROOTS).filter(|_| !exact_all) else { return waiting };
     let mut imported = vec![false; n];
-    for imports in &layout.imports { for &(j, _) in imports { imported[j] = true; } }
+    for k in 0..n { for j in layout.dependencies(k) { imported[j] = true; } }
     for k in layout.dep_end..n {
-        waiting[k] = selected[k] && !imported[k] && !exact_required[k] && layout.oleans[k].is_none()
+        waiting[k] = selected[k] && !imported[k] && !layout.plugins.contains_key(&k) && !exact_required[k] && layout.oleans[k].is_none()
             && fs::read_to_string(&layout.files[k]).is_ok_and(|text| super::plan::only_imports(&text) && may_wait_again(Path::new(&dir), &layout.names[k], &text));
     }
     waiting
@@ -6851,7 +6894,7 @@ fn sees_present_bodies(layout: &Layout, modules: &[usize]) -> Vec<bool> {
     }
     let mut visited = vec![false; layout.names.len()];
     while let Some(d) = below.pop() {
-        for &(j, _) in &layout.imports[d] {
+        for j in layout.dependencies(d) {
             if !std::mem::replace(&mut visited[j], true) {
                 seen[j] = true;
                 below.push(j);
@@ -6881,13 +6924,13 @@ fn resolve_kernel_baseline_with(
         return empty();
     }
     for &u in &unpublished {
-        for &(j, _) in &layout.imports[u] { needed[j] = true; }
+        for j in layout.dependencies(u) { needed[j] = true; }
     }
     for d in (layout.deps..n).rev() {
         if !needed[d] {
             continue;
         }
-        for &(j, _) in &layout.imports[d] { needed[j] = true; }
+        for j in layout.dependencies(d) { needed[j] = true; }
     }
     let iface_needed: Vec<usize> = (layout.dep_end..n)
         .filter(|&k| needed[k] && hits[k].as_ref().and_then(|o| o.as_ref()).is_some_and(|h| h.from_iface))
@@ -6937,7 +6980,7 @@ fn resolve_kernel_baseline_with(
         // Collect candidate baseline hash `V_0` referenced by `iface_needed` direct importers for each exact-hit boundary.
         let mut candidate_v0: Vec<Option<Option<crate::artifact::Hash>>> = vec![None; n];
         for (&d, manifest) in &iface_manifests {
-            for &(j, _) in &layout.imports[d] {
+            for j in layout.dependencies(d) {
                 if j < layout.dep_end || !needed[j] || present[j] {
                     continue;
                 }
@@ -6987,7 +7030,7 @@ fn resolve_kernel_baseline_with(
                 effective_art[k] = Some(chosen);
                 name_to_effective.insert(layout.names[k].as_str(), chosen);
             } else if let Some(manifest) = iface_manifests.get(&k)
-                && layout.imports[k].iter().all(|&(j, _)| effective_art[j].is_some())
+                && layout.dependencies(k).all(|j| effective_art[j].is_some())
                 && manifest.iter().all(|imp| imp.module == layout.names[k] || name_to_effective.get(imp.module.as_str()) == Some(&imp.hash))
             {
                 baseline_consistent[k] = true;
@@ -7002,7 +7045,7 @@ fn resolve_kernel_baseline_with(
         let mut settled = true;
         for d in (layout.dep_end..n).rev() {
             if !needed[d] || !exact(d) || baseline_overrides[d].is_some() && !present[d] { continue; }
-            for &(j, _) in &layout.imports[d] {
+            for j in layout.dependencies(d) {
                 if baseline_overrides[j].is_some() && !std::mem::replace(&mut present[j], true) { settled = false; }
             }
         }
@@ -7360,7 +7403,7 @@ mod tests {
     #[test]
     fn replay_keeps_import_digests_and_only_visible_partial_axioms() {
         use crate::kernel::worker::{Component, SectionAt};
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             deps: 0, dep_end: 0,
             names: ["Public", "Private", "Client", "Other"].map(String::from).to_vec(),
             imports: vec![vec![], vec![], vec![(1, "a"), (0, "")], vec![]],
@@ -7395,7 +7438,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let stripe = Stripe::lane(dir.clone(), 0, 2);
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             deps: 1,
             dep_end: 3,
             names: ["Base", "DepA", "DepB", "WsA", "WsB"].map(String::from).to_vec(),
@@ -7705,7 +7748,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let stripe = Stripe::lane(dir.clone(), 0, 1);
         let n = 3;
-        let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(); n], stock: vec![usize::MAX; n],
+        let layout = Layout { plugins: Default::default(), names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(); n], stock: vec![usize::MAX; n],
             files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
         let mut lane = Lane::new(&stripe, &layout, &[true; 3], &[false; 3]);
         lane.publish(&stripe, 1, &serde_json::json!({"module": "M1"}));
@@ -7729,7 +7772,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let n = 4;
-        let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![vec![], vec![(0, "")], vec![(1, "")], vec![(2, "")]],
+        let layout = Layout { plugins: Default::default(), names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![vec![], vec![(0, "")], vec![(1, "")], vec![(2, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
             unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
         let row = |m: &str| serde_json::json!({"module": m});
@@ -7823,7 +7866,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("leap-withdraw-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let n = 2;
-        let layout = Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(), vec![(0, "")]],
+        let layout = Layout { plugins: Default::default(), names: (0..n).map(|k| format!("M{k}")).collect(), imports: vec![Vec::new(), vec![(0, "")]],
             stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n], module: vec![false; n], deps: 0,
             unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n], dep_end: 0 };
         let builder = Stripe::lane(dir.clone(), 0, 2);
@@ -7859,7 +7902,7 @@ mod tests {
             vec![],
         ];
         let n = names.len();
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             names: names.clone(),
             imports,
             stock: vec![usize::MAX; n],
@@ -8042,7 +8085,7 @@ mod tests {
             vec![(4, "")],
         ];
         let n = names.len();
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             names,
             imports,
             stock: vec![usize::MAX; n],
@@ -8095,7 +8138,7 @@ mod tests {
     fn a_baseline_spares_the_modules_no_unpublished_module_sees_privately() {
         let layout = |module: &[bool], imports: &[&[(usize, &'static str)]]| {
             let n = module.len();
-            Layout { names: (0..n).map(|k| format!("M{k}")).collect(), imports: imports.iter().map(|is| is.to_vec()).collect(), stock: vec![usize::MAX; n],
+            Layout { plugins: Default::default(), names: (0..n).map(|k| format!("M{k}")).collect(), imports: imports.iter().map(|is| is.to_vec()).collect(), stock: vec![usize::MAX; n],
                 files: vec![PathBuf::new(); n], module: module.to_vec(), deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(),
                 sourceless: vec![false; n], oleans: vec![None; n] }
         };
@@ -8149,7 +8192,8 @@ mod tests {
         };
         let hit = |artifact: Hash, from_iface: bool, self_d: SelfDigests| Some(Some(PrecomputedHit {
             entry: super::super::user_cache::Entry { artifact, messages: String::new(), reads: Vec::new(), missing_reads: Vec::new(), stock_files: Vec::new(),
-                path_dependent: false, has_external_abs: false, stand_in: None, no_interface: false, self_digests: Some(self_d) },
+                path_dependent: false, has_external_abs: false, stand_in: None,
+                sealed: None, no_interface: false, self_digests: Some(self_d) },
             from_iface, iface_key: None,
             digests: ModuleDigests { self_d, trans_d: TransDigests { pub_hash: [0; 32], meta_hash: [0; 32], all_hash: [0; 32], legacy_hash: [0; 32] } },
         }));
@@ -8161,7 +8205,7 @@ mod tests {
         let b = write("B", &[("F", false)], &[("F", f_0)], digests(3, 3));
         let resolve = |names: &[&str], imports: Vec<Vec<(usize, &'static str)>>, hits: Vec<Option<Option<PrecomputedHit>>>| {
             let n = names.len();
-            let layout = Layout { names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
+            let layout = Layout { plugins: Default::default(), names: names.iter().map(|m| m.to_string()).collect(), imports, stock: vec![usize::MAX; n], files: vec![PathBuf::new(); n],
                 module: vec![true; n], deps: 0, dep_end: 0, unbuildable: Default::default(), missing: Default::default(), sourceless: vec![false; n], oleans: vec![None; n] };
             resolve_kernel_baseline_with(&layout, &vec![true; n], &ci, &hits, false, vec![false; n])
         };
@@ -8232,7 +8276,7 @@ mod tests {
             vec![(3, "p")],
         ];
         let n = names.len();
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             names: names.clone(),
             imports,
             stock: vec![usize::MAX; n],
@@ -8321,6 +8365,7 @@ mod tests {
                     path_dependent: false,
                     has_external_abs: false,
                     stand_in: None,
+                    sealed: None,
                     no_interface: false,
                     self_digests: Some(self_d),
                 },
@@ -8493,7 +8538,7 @@ mod tests {
         names.push("SiblingTarget".into());
         imports.push(vec![(2 + n_shared - 1, "")]);
         let n = names.len();
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             deps: 2,
             dep_end: 2,
             names,
@@ -8515,6 +8560,7 @@ mod tests {
             path_dependent: false,
             has_external_abs: false,
             stand_in: None,
+            sealed: None,
             no_interface: false,
             self_digests: None,
         };
@@ -8608,7 +8654,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let n = 2;
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             names: (0..n).map(|k| format!("M{k}")).collect(),
             imports: vec![Vec::new(), vec![(0, "")]],
             stock: vec![usize::MAX; n],
@@ -9301,7 +9347,7 @@ mod stand_in_validation_tests {
         let art_b = mk_art(b"art-b");
         let art_c = mk_art(b"art-c");
 
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             deps: 0,
             dep_end: 0,
             names: ["A", "B", "C"].map(String::from).to_vec(),
@@ -9321,7 +9367,7 @@ mod stand_in_validation_tests {
         let mk_c = super::super::driver::module_cache_key(&layout, &base, 2, "", None);
 
         let exact_a = super::super::user_cache::UserCache::key(&mk_a, &[]);
-        let (trace_a, trans_a) = super::super::interface::compute_import_and_trans(true, std::iter::empty::<(super::super::interface::ImportEdge<'_>, super::super::interface::ModuleDigests)>());
+        let (trace_a, trans_a) = super::super::interface::compute_import_and_trans(true, std::iter::empty::<(super::super::interface::ImportEdge<'_>, super::super::interface::ModuleDigests)>(), []);
         let ik_a = super::super::user_cache::UserCache::interface_key(&mk_a, true, &trace_a);
         let sd_a_stale = super::super::interface::SelfDigests { pub_hash: [11; 32], kernel_pub_hash: [11; 32], meta_hash: [12; 32], all_hash: [13; 32] };
         let sd_a_iface = super::super::interface::SelfDigests { pub_hash: [21; 32], kernel_pub_hash: [21; 32], meta_hash: [22; 32], all_hash: [23; 32] };
@@ -9349,6 +9395,7 @@ mod stand_in_validation_tests {
         let (trace_b, trans_b) = super::super::interface::compute_import_and_trans(
             true,
             [(super::super::interface::ImportEdge { module: "A", public: true, all: false, meta: false }, md_a_iface)],
+            [],
         );
         let ik_b = super::super::user_cache::UserCache::interface_key(&mk_b, true, &trace_b);
         let sd_b = super::super::interface::SelfDigests { pub_hash: [31; 32], kernel_pub_hash: [31; 32], meta_hash: [32; 32], all_hash: [33; 32] };
@@ -9362,6 +9409,7 @@ mod stand_in_validation_tests {
         let (trace_c, _) = super::super::interface::compute_import_and_trans(
             true,
             [(super::super::interface::ImportEdge { module: "B", public: true, all: false, meta: false }, md_b)],
+            [],
         );
         let ik_c = super::super::user_cache::UserCache::interface_key(&mk_c, true, &trace_c);
         let sd_c = super::super::interface::SelfDigests { pub_hash: [41; 32], kernel_pub_hash: [41; 32], meta_hash: [42; 32], all_hash: [43; 32] };
@@ -9423,7 +9471,7 @@ mod stand_in_validation_tests {
         let art_b_on_si = mk_art("B", crate::artifact::Origin::Built, b"b-on-si");
         let art_b_on_src = mk_art("B", crate::artifact::Origin::Built, b"b-on-src");
 
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             deps: 0,
             dep_end: 0,
             names: ["A", "B"].map(String::from).to_vec(),
@@ -9514,7 +9562,7 @@ mod stand_in_validation_tests {
         fs::create_dir_all(&store).unwrap();
         let stripe = Stripe::lane(ckpts.clone(), 0, 1);
 
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             deps: 0,
             dep_end: 0,
             names: ["A", "B", "F", "G", "Z", "MixedAbsent", "W", "MixedWithdrawn"].map(String::from).to_vec(),
@@ -9746,7 +9794,7 @@ mod stand_in_validation_tests {
 
         let mut compute = |k: usize, is_stand_in: bool, memo: &mut [Option<bool>], rows: &[Option<Value>]| -> bool {
             let upstream = imports[k].iter().any(|&(j, _)| {
-                module_on_stand_ins_with(deps, &imports, &dep_on_stand_ins, memo, j, &mut |idx| rows[idx].clone())
+                module_on_stand_ins_with(deps, &|k: usize| imports[k].iter().map(|&(j, _)| j).collect(), &dep_on_stand_ins, memo, j, &mut |idx| rows[idx].clone())
             });
             memo[k] = Some(upstream || is_stand_in);
             upstream
@@ -9847,7 +9895,7 @@ mod stand_in_validation_tests {
             vec![(0, ""), (1, "")],
             vec![(0, ""), (1, ""), (2, "")],
         ];
-        let layout = Layout {
+        let layout = Layout { plugins: Default::default(),
             names: names.clone(),
             imports,
             stock: vec![usize::MAX; 4],
@@ -9927,7 +9975,7 @@ fn row_is_or_on_stand_ins(row: &Value) -> bool {
 /// memoizing into `memo` (`0..deps` comes from `dep_on_stand_ins`; `deps..` comes from `load_row`).
 fn module_on_stand_ins_with(
     deps: usize,
-    imports: &[Vec<(usize, &'static str)>],
+    dependencies: &dyn Fn(usize) -> Vec<usize>,
     dep_on_stand_ins: &[bool],
     memo: &mut [Option<bool>],
     j: usize,
@@ -9942,8 +9990,8 @@ fn module_on_stand_ins_with(
     let own = load_row(j).is_some_and(|row| row_is_or_on_stand_ins(&row));
     let mut v = own;
     if !v {
-        for &(imp, _) in &imports[j] {
-            if module_on_stand_ins_with(deps, imports, dep_on_stand_ins, memo, imp, load_row) {
+        for imp in dependencies(j) {
+            if module_on_stand_ins_with(deps, dependencies, dep_on_stand_ins, memo, imp, load_row) {
                 v = true;
                 break;
             }

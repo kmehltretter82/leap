@@ -554,6 +554,8 @@ pub struct Elab<C: Core> {
     /// The message logs of the command's snapshot tasks (`Core.logSnapshotTask`), used only when the
     /// Lean meta runtime is unloaded (otherwise native tasks append directly to `messages.snapshot_tasks`).
     task_logs: Vec<TaskLog>,
+    /// The task messages of the command that were rendered when its elaboration ended ([`lean_meta::PendingCommandLint`]).
+    rendered_early: Vec<std::rc::Rc<log::Message>>,
     /// Whether any native snapshot task in the current command logged an unreported error or `sorry`.
     task_had_err_or_sorry: bool,
     /// Nesting depth of active `in_task_log_of` scopes.
@@ -1060,6 +1062,7 @@ impl<C: Core> Elab<C> {
             messages: Default::default(),
             defer_task_logs: false,
             task_logs: Vec::new(),
+            rendered_early: Vec::new(),
             task_had_err_or_sorry: false,
             task_log_depth: 0,
             core_msg_base: 0,
@@ -2044,11 +2047,7 @@ impl<C: Core> Elab<C> {
 
     /// Default instance priorities, highest first.
     fn default_prios(&self) -> Vec<u32> {
-        let mut prios: Vec<u32> = self.m.info().default_instances.values().flatten().map(|&(_, p, _)| p).collect();
-        prios.sort_unstable();
-        prios.dedup();
-        prios.reverse();
-        prios
+        self.m.info().default_instance_prios()
     }
 
     pub(super) fn synthesize_using_default_pub(&mut self) -> R<bool> {
@@ -2398,7 +2397,15 @@ impl<C: Core> Elab<C> {
             }
             // `elabTermAux`'s `expandMacroImpl?`, before implicit lambdas and elaborators: the expansion elaborated in turn.
             if let Some(x) = me.term_macro_expansion(stx)? {
-                let el = info_tree::Elaborator::Anonymous;
+                let el = if me.info.enabled {
+                    let kind = me.syntax_kind(stx);
+                    match *me.macro_candidates(kind) {
+                        [(_, _, decl)] => info_tree::Elaborator::Decl(decl),
+                        _ => info_tree::Elaborator::Anonymous,
+                    }
+                } else {
+                    info_tree::Elaborator::Anonymous
+                };
                 if me.in_pattern {
                     return me.elab_term(&x, expected, catch_postpone, implicit_lambda);
                 }
@@ -2491,15 +2498,61 @@ impl<C: Core> Elab<C> {
         // `elabUsingElabFnsAux`: a postponed term is the info node's result, its hole.
         // `Syntax.getKind`: an identifier's is `ident`.
         let kind = if stx.is_ident() { self.m.st().names.of("ident") } else { stx.kind() };
-        let r = self.with_term_info_context(info_tree::Elaborator::TermKind(kind), stx, expected, |me| {
-            match (me.elab_dispatch(stx, expected), &s) {
-                (Err(ex), Some(s)) if ex.is_postpone() && me.may_postpone => {
-                    me.restore_elab(s);
-                    me.postpone_elab(stx, expected)
-                }
-                (r, _) => me.recover_elab_fn(r, expected),
+        // `elabFn.value stx expectedType?` under the handlers of `elabUsingElabFnsAux`'s inner `try`.
+        let run = |me: &mut Self, r: R<Expr>| match (r, &s) {
+            (Err(ex), Some(s)) if ex.is_postpone() && me.may_postpone => {
+                me.restore_elab(s);
+                me.postpone_elab(stx, expected)
             }
-        });
+            (r, _) => me.recover_elab_fn(r, expected),
+        };
+        let mut elaborator = info_tree::Elaborator::TermKind(kind);
+        let mut r = Err(Ex::unsupported_syntax());
+        // Lean expands parentheses and an ascription that is a `·` function before it tries an elaborator.
+        let is_macro = kind == self.k.paren || kind == self.k.type_ascription && self.has_cdot(&stx.arg(1), self.hygiene_info_of(&stx.arg(0)));
+        if !is_macro {
+            // The kind's added elaborators first: each has its info node, a partial one when it declines.
+            let elabs = match self.added_term_elabs(stx) {
+                Ok(elabs) => elabs,
+                Err(ex) => {
+                    self.depth -= 1;
+                    return self.recover_elab_fn(Err(ex), expected);
+                }
+            };
+            for (f, decl) in elabs.iter().flat_map(|e| e.added.iter().copied()) {
+                r = self.with_added_term_info_context(info_tree::Elaborator::Decl(decl), stx, expected, |me| {
+                    let result = me.lean_meta_term_with(stx, expected, f);
+                    run(me, result)
+                });
+                if !r.as_ref().is_err_and(Ex::is_unsupported_syntax) {
+                    break;
+                }
+            }
+            if let Some(builtin) = elabs.and_then(|e| e.builtin) {
+                elaborator = info_tree::Elaborator::Decl(builtin);
+            }
+        }
+        // The builtin (the native one) after.
+        if r.as_ref().is_err_and(Ex::is_unsupported_syntax) {
+            if self.info.enabled {
+                if kind == self.k.match_ && !self.is_syntax_match(stx) {
+                    // `match` has two builtin elaborators. The first, for quotations, leaves this one to the second.
+                    if !self.in_pattern {
+                        let first = info_tree::Elaborator::Decl(self.m.n("Lean.Elab.Term.Quotation.elabMatchSyntax"));
+                        let info = self.mk_partial_term_info(first, stx, expected, None);
+                        self.push_info_leaf(info);
+                    }
+                    elaborator = info_tree::Elaborator::Decl(self.m.n("Lean.Elab.Term.elabMatch"));
+                } else if is_macro {
+                    let expand = if kind == self.k.paren { "Lean.Elab.Term.expandParen" } else { "Lean.Elab.Term.expandTypeAscription" };
+                    elaborator = info_tree::Elaborator::Decl(self.m.n(expand));
+                }
+            }
+            r = self.with_term_info_context(elaborator, stx, expected, |me| {
+                let result = me.elab_dispatch(stx, expected);
+                run(me, result)
+            });
+        }
         let r = match r {
             Err(ex) if ex.is_unsupported_syntax() => self.elab_term_without_builtin(stx, expected, s.as_ref(), catch_postpone, implicit_lambda),
             r => r,
@@ -2727,10 +2780,10 @@ impl<C: Core> Elab<C> {
     }
 
     /// Lean's `throwTypeMismatchError header? expectedType eType e` (no header when `header` is empty).
+    /// The types go in as they are: the message has the sort of a metavariable's own type, not of its value's.
     pub(crate) fn throw_type_mismatch<T>(&mut self, header: &str, expected: Expr, et: Expr, e: Expr) -> R<T> {
-        let (ex, et, e) = (self.m.instantiate_mvars(expected), self.m.instantiate_mvars(et), self.m.instantiate_mvars(e));
         let header = if header.is_empty() { Name::ANON } else { self.m.st().names.str(Name::ANON, header) };
-        let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::TypeMismatch(header), args: vec![ex, et, e] };
+        let msg = crate::meta::Msg::Throw { lean: crate::meta::LeanThrow::TypeMismatch(header), args: vec![expected, et, e] };
         Err(Ex::error(self.structured_message("Type mismatch".into(), msg)))
     }
 
@@ -3806,7 +3859,7 @@ mod aux_layer_tests {
 
         // Overlay A registers a matcher in layer 2 and exits preserving it (as `overlay::leave` does).
         let m_a = e.m.n("mA.match_1");
-        let saved_a = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+        let saved_a = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
         let aux_from = e.aux_restore.len();
         push_matcher(&mut e, 2, m_a, dummy_matcher(1));
         let made = e.aux_registrations(aux_from);
@@ -3817,7 +3870,7 @@ mod aux_layer_tests {
         assert!(e.m.info().matchers.contains_key(&m_a));
 
         // Overlay B opens; toggling depth-0 layer 1 replays from depth 0 inside B.
-        let saved_b = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+        let saved_b = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
         e.select_native_layers(&|l| (l == 1).then_some(false));
         assert!(e.m.info().matchers.contains_key(&m_a));
         assert_eq!(synth_class(&mut e), None);
@@ -3850,7 +3903,7 @@ mod aux_layer_tests {
         let ov_red: Rc<[(Name, Red)]> = Rc::from([(shadowed_fn, Red::Semireducible)]);
         let mod_inst = inst_record(&mut e, "instMod", 100);
         let dummy_other: Rc<[Record]> = Rc::from([]);
-        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, &ov_red);
+        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, None, &ov_red);
         // Promote SimpOnly via an unjournaled `MODULE_LAYER` instance take.
         let outer_mod = e.m.enter_record_layer(MODULE_LAYER);
         e.m.add_held_entry(&mod_inst);
@@ -3873,7 +3926,7 @@ mod aux_layer_tests {
         assert_eq!(e.m.info().red.get(&unshadowed_fn).copied(), None);
 
         // Re-enter an overlay overriding `shadowed_fn` and restore layer 1 inside it.
-        let saved2 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, &ov_red);
+        let saved2 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &dummy_other, None, None, None, &ov_red);
         e.select_native_layers(&|l| (l == 1).then_some(true));
         assert!(e.m.info().matchers.contains_key(&m_reg));
         assert_eq!(e.m.info().red.get(&shadowed_fn).copied(), Some(Red::Semireducible));
@@ -3899,7 +3952,7 @@ mod aux_layer_tests {
         push_matcher(&mut e, 1, m_dup, dummy_matcher(1));
 
         // Depth 1: layer 2 adds an instance (creating a depth-1 journal) and overrides `m_dup` with num_params = 2.
-        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, &empty_red);
+        let saved1 = Core::enter_entries(&mut e.m, &empty_r, &empty_d, &empty_e, &empty_r, None, None, None, &empty_red);
         let r0 = inst_record(&mut e, "inst0", 100);
         let o2 = e.m.enter_record_layer(2);
         e.m.add_held_entry(&r0);

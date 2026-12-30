@@ -1097,7 +1097,12 @@ impl Conv {
         Ok(out)
     }
 
-    fn context<C: Core>(&mut self, rt: &mut Rt<H<C>>, c: &Context) -> R<Obj<lean::PartialContextInfo>> {
+    fn context<C: Core>(
+        &mut self,
+        rt: &mut Rt<H<C>>,
+        c: &Context,
+        is_command: bool,
+    ) -> R<Obj<lean::PartialContextInfo>> {
         let out = match c {
             Context::Command => {
                 let opts = super::options::caller(rt)?;
@@ -1106,15 +1111,25 @@ impl Conv {
                 let opens = super::open_decls(&mut rt.host);
                 let file_map = file_map_obj(rt)?;
                 let ngen = Obj::<lean::NameGenerator>::new(self.ngen_prefix.clone(), Obj::small(1));
+                let cmd_env = if is_command {
+                    Obj::<Opt<Any>>::some(self.env.clone())
+                } else {
+                    Obj::none()
+                };
                 Obj::<lean::PartialContextInfo>::command_ctx(Obj::<lean::CommandContextInfo>::new(
-                    self.env.clone(), Obj::none(), file_map, self.trees_mctx(), opts, ns, opens, ngen,
+                    self.env.clone(), cmd_env, file_map, self.trees_mctx(), opts, ns, opens, ngen,
                 ))
             }
             Context::SavedCommand(context) => {
                 let file_map = file_map_obj(rt)?;
                 let ngen = Obj::<lean::NameGenerator>::new(self.ngen_prefix.clone(), Obj::small(1));
+                let cmd_env = if is_command {
+                    Obj::<Opt<Any>>::some(context.env.clone())
+                } else {
+                    Obj::none()
+                };
                 Obj::<lean::PartialContextInfo>::command_ctx(Obj::<lean::CommandContextInfo>::new(
-                    context.env.clone(), Obj::none(), file_map, self.trees_mctx(),
+                    context.env.clone(), cmd_env, file_map, self.trees_mctx(),
                     context.options.clone(), context.namespace.clone(), context.opens.clone(), ngen,
                 ))
             }
@@ -1566,6 +1581,18 @@ impl Conv {
                 m = state::add_user_name(m, un, name.borrow());
             }
         }
+        // The universe metavariables' assignments, instantiated; the ones these mention are declared too.
+        let mut level_assigns = Vec::new();
+        let mut next = 0;
+        while let Some(&l) = self.lmvars.get(next) {
+            next += 1;
+            let var = rt.elab().m.st().lv.mvar(l);
+            let value = rt.elab().m.instantiate_level(var);
+            if value != var {
+                self.collect_recorded_level(&rt.elab().m.st_ref().lv, value);
+                level_assigns.push((l, self.level(rt, value)?));
+            }
+        }
         self.lmvars.sort_unstable();
         let num_levels = self.lmvars.len();
         for (idx, &l) in self.lmvars.iter().enumerate() {
@@ -1573,6 +1600,10 @@ impl Conv {
             m = state::add_level_decl(m, name.borrow(), 0, idx);
         }
         m = state::with_counters(m, num_exprs, num_levels);
+        for (l, v) in level_assigns {
+            let name = Self::var(&self.lmvar_prefix, self.var_bases[2], l);
+            m = state::assign_level(m, name.borrow(), v);
+        }
         for (x, v) in assigns {
             let name = Self::var(&self.mvar_prefix, self.var_bases[1], x);
             m = state::assign_expr(m, name.borrow(), v);
@@ -1882,10 +1913,11 @@ fn tree<C: Core>(rt: &mut Rt<H<C>>, t: &Tree) -> R<Obj<lean::InfoTree>> {
 fn tree_now<C: Core>(rt: &mut Rt<H<C>>, t: &Tree) -> R<Obj<lean::InfoTree>> {
     match t {
         Tree::Context(c, t) => {
+            let is_command = matches!(t.as_ref(), Tree::Node(Info::Command { .. }, _));
             let outer = if matches!(c, Context::Command | Context::SavedCommand(_)) {
                 with_conv(rt, |cv, _| Ok(cv.tactic_roots.take()))?
             } else { None };
-            let c = with_conv(rt, |cv, rt| cv.context(rt, c))?;
+            let c = with_conv(rt, |cv, rt| cv.context(rt, c, is_command))?;
             let t = tree(rt, t)?;
             if outer.is_some() {
                 with_conv(rt, |cv, _| { cv.tactic_roots = outer; Ok(()) })?;
@@ -2265,7 +2297,7 @@ impl CommandInfo {
         self.bodies = None;
     }
 
-    pub(super) fn complete(&self) -> Trees {
+    pub(crate) fn complete(&self) -> Trees {
         let Some(bodies) = &self.bodies else { return self.trees.clone() };
         bodies.complete.get_or_init(|| substitute_lazy(self.trees.borrow(), bodies.lazy.borrow())).clone()
     }

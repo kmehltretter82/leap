@@ -400,6 +400,8 @@ pub trait Core: 'static {
     /// erased instances.
     fn set_instance_scope(&mut self, scope: &crate::info::InstanceScope);
     fn set_unification_hint_scope(&mut self, hints: &crate::info::UnificationHintScopes);
+    /// Install an in-memory `defaultInstanceExtension` state view (`DefaultInstances`).
+    fn set_default_instance_view(&mut self, view: std::sync::Arc<crate::info::DefaultInstanceView>);
     fn set_reducibility_scope(&mut self, scope: &crate::info::RedScope);
     fn note_aux_reducibility(&mut self, name: Name, red_before: u64);
     fn reconcile_aux_reducibility(&mut self, red_before: u64, changed: &[Name]);
@@ -412,6 +414,7 @@ pub trait Core: 'static {
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         simp_erased: &std::rc::Rc<[(Name, Name, bool)]>, other: &std::rc::Rc<[crate::record::Record]>,
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
+        default_instances: Option<&std::sync::Arc<crate::info::DefaultInstanceView>>,
         hints: Option<&std::sync::Arc<crate::info::UnificationHintView>>, reducibility: &std::rc::Rc<[(Name, crate::info::Red)]>,
     ) -> EntriesSaved;
     /// Bring the engine's entries back, with the records the native run added since `enter_entries`.
@@ -596,7 +599,7 @@ pub trait Core: 'static {
     fn assign_delayed(&mut self, m: u32, fvars: Vec<u32>, pending: u32);
     fn clear_delayed(&mut self, m: u32);
     /// Replace a metavariable's direct assignment by an equivalent one (path compression).
-    fn reassign_pub(&mut self, m: u32, v: Expr);
+    fn reassign_given(&mut self, m: u32, v: Expr);
     /// Replace a universe metavariable's assignment by an equivalent one (path compression).
     fn lreassign_pub(&mut self, m: u32, l: Level);
     /// Current length of the metavariable undo trail.
@@ -1069,6 +1072,7 @@ impl Core for Meta {
         &self.info
     }
     fn info_mut(&mut self) -> &mut Info {
+        self.open_journal(self.record_layer);
         self.environment_generation += 1;
         &mut self.info
     }
@@ -1280,6 +1284,8 @@ impl Core for Meta {
     fn register_structural_eqn(&mut self, name: Name, mut info: crate::env::StructuralEqnInfo) {
         info.ty = self.instantiate_mvars(info.ty);
         info.value = self.instantiate_mvars(info.value);
+        // Nothing unfolds a definition with an open term, which the kernel refuses.
+        if self.st.is_open(info.ty) || self.st.is_open(info.value) { return; }
         info.ty = self.st.persist(info.ty).expect("persistent structural type");
         info.value = self.st.persist(info.value).expect("persistent structural value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
@@ -1289,6 +1295,8 @@ impl Core for Meta {
     fn register_wf_eqn(&mut self, name: Name, mut info: crate::env::WfEqnInfo) {
         info.ty = self.instantiate_mvars(info.ty);
         info.value = self.instantiate_mvars(info.value);
+        // Nothing unfolds a definition with an open term, which the kernel refuses.
+        if self.st.is_open(info.ty) || self.st.is_open(info.value) { return; }
         info.ty = self.st.persist(info.ty).expect("persistent well-founded recursion type");
         info.value = self.st.persist(info.value).expect("persistent well-founded recursion value");
         info.module = self.modules.as_ref().and_then(|modules| modules.current).unwrap_or(u32::MAX);
@@ -1627,6 +1635,10 @@ impl Core for Meta {
             }
         }
     }
+    fn set_default_instance_view(&mut self, view: std::sync::Arc<crate::info::DefaultInstanceView>) {
+        let layer = self.record_layer;
+        self.take(layer, crate::meta::layers::Take::DefaultInstanceView(view));
+    }
     fn set_reducibility_scope(&mut self, scope: &crate::info::RedScope) {
         if self.info.red.set_scope(scope) {
             self.promote_simp_only();
@@ -1660,10 +1672,11 @@ impl Core for Meta {
     fn enter_entries(&mut self, simp: &std::rc::Rc<[crate::record::Record]>, defeq_tags: &std::rc::Rc<[(bool, Name)]>,
         simp_erased: &std::rc::Rc<[(Name, Name, bool)]>, other: &std::rc::Rc<[crate::record::Record]>,
         instances: Option<&std::sync::Arc<crate::info::InstanceViewChange>>,
+        default_instances: Option<&std::sync::Arc<crate::info::DefaultInstanceView>>,
         hints: Option<&std::sync::Arc<crate::info::UnificationHintView>>, reducibility: &std::rc::Rc<[(Name, crate::info::Red)]>,
     ) -> EntriesSaved {
         if self.overlay_entries.is_empty() && self.entry_journals.is_empty()
-            && other.is_empty() && instances.is_none()
+            && other.is_empty() && instances.is_none() && default_instances.is_none()
         {
             let has_simp = !simp.is_empty() || !defeq_tags.is_empty() || !simp_erased.is_empty();
             let saved_simp = has_simp.then(|| self.info.save_simp_state());
@@ -1710,6 +1723,7 @@ impl Core for Meta {
             simp_erased: simp_erased.clone(),
             other: other.clone(),
             instances: instances.cloned(),
+            default_instances: default_instances.cloned(),
             hints: hints.cloned(),
             reducibility: reducibility.clone(),
         });
@@ -1717,7 +1731,7 @@ impl Core for Meta {
         self.open_overlays.push(crate::meta::layers::OpenOverlay { saved, payload });
         self.overlay_touched.push(false);
         // The caller's records are its environment's, in force for the native run only.
-        self.apply_overlay_parts(simp, defeq_tags, simp_erased, other, instances, hints.map(std::sync::Arc::as_ref), reducibility);
+        self.apply_overlay_parts(simp, defeq_tags, simp_erased, other, instances, default_instances, hints.map(std::sync::Arc::as_ref), reducibility);
         EntriesSaved::Full
     }
     fn overlay_stamp(&self) -> (u64, u64, u64, usize, usize) {
@@ -2104,8 +2118,8 @@ impl Core for Meta {
     fn clear_delayed(&mut self, m: u32) {
         Meta::clear_delayed(self, m)
     }
-    fn reassign_pub(&mut self, m: u32, v: Expr) {
-        Meta::reassign_pub(self, m, v)
+    fn reassign_given(&mut self, m: u32, v: Expr) {
+        Meta::reassign_given(self, m, v)
     }
     fn lreassign_pub(&mut self, m: u32, l: Level) {
         Meta::lreassign_pub(self, m, l)

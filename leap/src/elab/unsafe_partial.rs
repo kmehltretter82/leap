@@ -29,6 +29,7 @@ impl<C: Core> Elab<C> {
             AuxDecl { name: p.name, lparams: p.lparams.clone(), ty: p.ty, value, kind, exported, unsafe_: true, partial: false, check_limit: None, kernel_replacement: None, all: all.clone() }
         }).collect();
         self.warn_if_clique_uses_sorry(&clique[0].ref_, &decls)?;
+        if clique.len() > 1 { self.refuse_open_clique(&decls)?; }
         self.command.unsafe_cliques.extend(names.iter().copied());
         let mut out = None;
         for (p, d) in clique.iter().zip(decls) {
@@ -42,6 +43,19 @@ impl<C: Core> Elab<C> {
         self.fork_on_add(AuxKind::Def(Hints::Opaque), false);
         self.compile_predefinition(&names);
         Ok(out)
+    }
+
+    /// The kernel's refusal of the mutual declaration `decls` when one of them has an open term. `addDecl` checks a mutual declaration at once
+    /// and as a whole: none of them is added, but for the axiom that `addAsAxiom` makes of the first, and the command ends there.
+    fn refuse_open_clique(&mut self, decls: &[AuxDecl]) -> R<()> {
+        let consts: Vec<_> = decls.iter().map(AuxDecl::constant).collect();
+        let Some((c, open)) = consts.iter().find_map(|c| Some((c, self.decl_open_term(c)?))) else { return Ok(()) };
+        let preliminary = self.preliminary_decl_info(c)?;
+        let text = self.open_term_refusal(c.name, open, &preliminary)?;
+        let names: Vec<Name> = consts.iter().map(|c| c.name).collect();
+        let limits = crate::kernel::worker::Limits::from_options(self.m.opts());
+        self.publish_refused_mutual(&names, &limits)?;
+        Err(crate::meta::Ex::error(format!("(kernel) {text}")))
     }
 
     /// `addAndCompilePartialRec`: when code is generated for every pre-definition (none a theorem or

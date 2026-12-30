@@ -1,7 +1,7 @@
 //! The native registrations a layer's environment contains, in application order. Selecting a saved Lean environment
 //! changes the visible layers, and the engine replays their registrations from the enclosing overlay's base.
 use super::Meta;
-use crate::info::{InstanceScope, InstanceScopeAction, InstanceViewChange, Red, UnificationHintView};
+use crate::info::{DefaultInstanceView, InstanceScope, InstanceScopeAction, InstanceViewChange, Red, UnificationHintView};
 use crate::name::Name;
 use crate::record::{MODULE_LAYER, Record, RecordLayer, RecordLayerMask};
 use smallvec::SmallVec;
@@ -17,6 +17,7 @@ pub(crate) struct OverlayPayload {
     pub(crate) simp_erased: Rc<[(Name, Name, bool)]>,
     pub(crate) other: Rc<[Record]>,
     pub(crate) instances: Option<Arc<InstanceViewChange>>,
+    pub(crate) default_instances: Option<Arc<DefaultInstanceView>>,
     pub(crate) hints: Option<Arc<UnificationHintView>>,
     pub(crate) reducibility: Rc<[(Name, Red)]>,
 }
@@ -66,7 +67,7 @@ impl Clone for EntryJournal {
 }
 
 fn take_affects_synth(t: &Take) -> bool {
-    matches!(t, Take::Entry(r) if affects_synth(r))
+    matches!(t, Take::Entry(r) if affects_synth(r)) || matches!(t, Take::DefaultInstanceView(_))
 }
 
 /// Whether instance answers can depend on record `r`.
@@ -86,6 +87,7 @@ pub(crate) fn affects_synth(r: &Record) -> bool {
 #[derive(Clone)]
 pub enum Take {
     Entry(Record),
+    DefaultInstanceView(Arc<DefaultInstanceView>),
     LocalSimp(Record, usize),
     EraseSimp { set: crate::name::Name, origins: std::rc::Rc<[(crate::name::Name, bool)]>, depth: usize },
     LeaveSimpScope(usize),
@@ -102,6 +104,7 @@ impl Meta {
         simp_erased: &[(Name, Name, bool)],
         other: &[Record],
         instances: Option<&Arc<InstanceViewChange>>,
+        default_instances: Option<&Arc<DefaultInstanceView>>,
         hints: Option<&UnificationHintView>,
         reducibility: &[(Name, Red)],
     ) -> usize {
@@ -109,6 +112,10 @@ impl Meta {
         let inst_count_before_view = self.info.instance_record_count();
         if let Some(instances) = instances {
             self.enter_instance_view_change(instances.clone());
+        }
+        if let Some(default_instances) = default_instances {
+            self.info.set_default_instance_view(default_instances.clone());
+            self.entries_changed();
         }
         if let Some(hints) = hints {
             self.enter_hint_overlay(hints);
@@ -135,6 +142,7 @@ impl Meta {
             &payload.simp_erased,
             &payload.other,
             payload.instances.as_ref(),
+            payload.default_instances.as_ref(),
             payload.hints.as_deref(),
             &payload.reducibility,
         )
@@ -171,6 +179,22 @@ impl Meta {
         self.take_in_view(layer, Take::Entry(r.clone()), visible);
     }
 
+    /// Keep the entries as they are now, before the first change of a Lean layer at the overlay depth, to go back to: whether a change
+    /// of layer `layer` is journaled. A change that isn't a `Take` calls this too, before it is made: going back drops it.
+    pub(crate) fn open_journal(&mut self, layer: RecordLayer) -> bool {
+        if layer == MODULE_LAYER && self.entry_journals.is_empty() { return false; }
+        self.promote_simp_only();
+        let depth = self.overlay_entries.len();
+        if self.entry_journals.last().is_none_or(|j| j.depth != depth) {
+            let base = Rc::new(self.save_entries());
+            self.entry_journals.push(EntryJournal {
+                depth, base, takes: im::Vector::new(), hidden: RecordLayerMask::default(),
+                base_xcache: None, base_xcache_dirty: false,
+            });
+        }
+        true
+    }
+
     /// Make change `t` of layer `layer` to the entries, journaled at the overlay depth once a Lean layer has made one
     /// there (or at any enclosing depth, so replaying an outer journal preserves inner takes): whether it changed them.
     pub(crate) fn take(&mut self, layer: RecordLayer, t: Take) -> bool {
@@ -179,20 +203,11 @@ impl Meta {
 
     fn take_in_view(&mut self, layer: RecordLayer, t: Take, visible: bool) -> bool {
         self.promote_simp_only();
-        let depth = self.overlay_entries.len();
-        let journaled = self.entry_journals.last().is_some_and(|j| j.depth == depth);
-        let need_journal = layer != MODULE_LAYER || !self.entry_journals.is_empty();
+        let journaled = self.open_journal(layer);
         if layer != MODULE_LAYER && layer == self.record_layer {
             self.layer_used = true;
         }
-        if need_journal && !journaled {
-            let base = Rc::new(self.save_entries());
-            self.entry_journals.push(EntryJournal {
-                depth, base, takes: im::Vector::new(), hidden: RecordLayerMask::default(),
-                base_xcache: None, base_xcache_dirty: false,
-            });
-        }
-        if visible && take_affects_synth(&t) && (journaled || need_journal) {
+        if visible && take_affects_synth(&t) && journaled {
             if layer == MODULE_LAYER {
                 let journal = self.entry_journals.last_mut().expect("the overlay depth's journal");
                 journal.base_xcache = None;
@@ -210,7 +225,7 @@ impl Meta {
             }
         }
         let changed = visible && self.apply_take(&t);
-        if journaled || need_journal {
+        if journaled {
             let journal = self.entry_journals.last_mut().expect("the overlay depth's journal");
             if !visible { journal.hidden.set(layer, false); }
             journal.takes.push_back((layer, t));
@@ -222,6 +237,11 @@ impl Meta {
         match t {
             Take::Entry(r) => {
                 self.apply_entry(r);
+                true
+            }
+            Take::DefaultInstanceView(view) => {
+                self.info.set_default_instance_view(view.clone());
+                self.entries_changed();
                 true
             }
             &Take::LocalSimp(ref r, depth) => {

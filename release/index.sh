@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # release/index.sh DIR TAG LEAN...: add the release TAG, for Lean version(s) LEAN..., to the lists of releases in DIR:
 # tags.txt (each published tag and its Lean version, one line per patch, in version order, the newest last) and
-# versions.txt, written from it (each Lean version, its newest tag and its status: `active` for the newest patch this
-# checkout builds, from leap/lean-meta/lean-patches.tsv or lean-toolchain, `maintenance` for the others). The active
-# version's newest tag is the latest release.
+# versions.txt, written from it (each Lean version, its newest tag, and `active` for the newest patch this checkout
+# builds, from leap/lean-meta/lean-patches.tsv or lean-toolchain, `-` for the others). The active version's newest tag
+# is the latest release, which install.sh installs by default.
 set -euo pipefail
 dir=$1 tag=$2
 shift 2
@@ -21,5 +21,5 @@ grep -q " $active\$" "$dir/tags.txt.tmp" ||
   { echo "release/index.sh: Lean $active, the version this checkout builds, has no release: publish one first" >&2; exit 1; }
 put tags.txt
 awk '{newest[$2] = $1} END {for (v in newest) print v, newest[v]}' "$dir/tags.txt" | sort -V |
-  awk -v active="$active" '{print $1, $2, ($1 == active ? "active" : "maintenance")}' > "$dir/versions.txt.tmp"
+  awk -v active="$active" '{print $1, $2, ($1 == active ? "active" : "-")}' > "$dir/versions.txt.tmp"
 put versions.txt

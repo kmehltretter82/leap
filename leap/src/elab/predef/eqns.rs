@@ -550,7 +550,7 @@ impl<C: Core> Elab<C> {
             if !me.should_generate_eqn_thms(c)? || !me.is_recursive_definition(c) {
                 return Ok(None);
             }
-            if let Some(info) = me.m.structural_info(c).cloned() {
+            if me.m.info().structural_rec.contains_key(&c) && let Some(info) = me.m.structural_info(c).cloned() {
                 let v = me.m.st().strip_mdata(info.value);
                 let (ty, _) = me.with_equation_options(c, |me| me.unfold_eq_type(c, &info.lparams, v, false))?;
                 let ty = me.m.let_to_have(ty)?;
