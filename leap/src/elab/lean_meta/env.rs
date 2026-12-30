@@ -20232,6 +20232,12 @@ fn ensure_dynamic_imports_loaded<C: Core>(
 
     // Release transient caches and sweep unreferenced startup/empty-root objects before
     // checking whether the Meta world can be replaced cleanly.
+    rt.host.overlays = Default::default();
+    rt.host.exts.published_declarations = Default::default();
+    rt.host.exts.published_extensions = Default::default();
+    if rt.host.exts.open_record_layers.is_empty() {
+        rt.host.exts.record_layers = Default::default();
+    }
     rt.host.exts.checked_env = None;
     rt.host.exts.resolve_env = None;
     rt.host.exts.diagnostic_env = None;
