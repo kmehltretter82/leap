@@ -7726,7 +7726,7 @@ pub(crate) fn load_dependency_world(set_dir: &Path) -> Result<LoadedDependencyWo
         let direct: Vec<Vec<(usize, ())>> = set
             .import_edges()
             .into_iter()
-            .map(|es| es.into_iter().map(|(j, _)| (j, ())).collect())
+            .map(|es| es.into_iter().map(|(j, _, _, _)| (j as usize, ())).collect())
             .collect();
         let sections = super::artifacts::bootstrap_sections_from(
             &names,
@@ -7793,8 +7793,8 @@ pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
                     crate::artifact::hex(&existing),
                 ));
             }
+            let n = crate::meta::discr::parse_name(&mut meta.st.names, name_str);
             if let Some(mods) = meta.modules.as_ref()
-                && let Some(n) = meta.st.names.find_dotted(name_str)
                 && mods.index(n).is_some()
             {
                 loaded_hashes.entry(name_str.clone()).or_insert(m.hash);
@@ -7807,10 +7807,8 @@ pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
         let mod_name = &m.header.module;
         let already = {
             let meta = e.m.engine();
-            meta.modules
-                .as_ref()
-                .and_then(|mods| meta.st.names.find_dotted(mod_name).and_then(|n| mods.index(n)))
-                .is_some()
+            let n = crate::meta::discr::parse_name(&mut meta.st.names, mod_name);
+            meta.modules.as_ref().and_then(|mods| mods.index(n)).is_some()
         };
         if already {
             continue;
@@ -7842,11 +7840,7 @@ pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
             let mut imports = Vec::with_capacity(m.header.direct.len());
             let mut kernel_imports = Vec::with_capacity(m.header.direct.len());
             for imp in &m.header.direct {
-                let imp_name = meta
-                    .st
-                    .names
-                    .find_dotted(&imp.module)
-                    .ok_or_else(|| format!("{mod_name}: missing imported module `{}`", imp.module))?;
+                let imp_name = crate::meta::discr::parse_name(&mut meta.st.names, &imp.module);
                 let j = mods
                     .index(imp_name)
                     .ok_or_else(|| format!("{mod_name}: missing imported module index `{}`", imp.module))?;
@@ -7929,7 +7923,7 @@ pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
                 meta.root_kernels.sources.partial_axioms.push((k_idx, wn));
             }
             if !unexposed.is_empty() {
-                meta.root_kernels.sources.unexposed_defs.insert(k_idx, unexposed.into_boxed_slice());
+                meta.root_kernels.sources.unexposed_defs.insert(k_idx, crate::kernel::worker::HiddenNames::from(unexposed));
             }
             (k_idx, kernel_imports)
         };

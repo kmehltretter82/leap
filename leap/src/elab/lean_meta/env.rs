@@ -2006,8 +2006,9 @@ impl Exts {
     /// Keep `artifacts.module_names.images` aligned with `self.module_indices` after updating module indices
     /// for dynamically loaded worlds or delta modules.
     pub(super) fn sync_module_name_images(&mut self) {
-        for (i, name) in self.artifacts.module_names.names.iter().enumerate() {
-            self.artifacts.module_names.images[i] = self.module_indices.get(name.as_ref()).copied();
+        let mn = &mut *self.artifacts.module_names;
+        for (i, name) in mn.names.iter().enumerate() {
+            mn.images[i] = self.module_indices.get(name.as_ref()).copied();
         }
     }
 

@@ -886,7 +886,7 @@ impl Cache {
         }
         let new_exports: Vec<(String, u32)> = dir.exports.iter()
             .filter(|(sym, _)| !rt.export_symbols.contains_key(sym))
-            .map(|(sym, &imp)| (sym.clone(), resolve_local(rt, &mapped, imp)))
+            .map(|(sym, imp)| (sym.clone(), resolve_local(rt, &mapped, *imp)))
             .collect();
         if !new_exports.is_empty() {
             let exports = std::sync::Arc::make_mut(&mut rt.export_symbols);
