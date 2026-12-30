@@ -37,6 +37,23 @@ impl Meta {
         old
     }
 
+    /// `f` with a configuration that replaces the caller's whole one, as the search for instances and the hints'
+    /// discrimination tree have it: a match around it doesn't say any more what unfolds, and the custom unfolding
+    /// predicate that the match has set aside stays so.
+    pub(super) fn outside_match<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        if !self.at_matcher {
+            return f(self);
+        }
+        let suspended = self.suspend_can_unfold();
+        self.at_matcher = false;
+        let result = f(self);
+        self.at_matcher = true;
+        if let Some(saved) = suspended {
+            self.exit_can_unfold(saved);
+        }
+        result
+    }
+
     /// Lean's `canUnfold`: whether a constant may be unfolded at the current transparency. Match reduction
     /// (`withCanUnfoldAtMatcherPred`) uses `canUnfoldAtMatcher` in place of any custom predicate.
     pub fn can_unfold_name(&mut self, n: Name) -> bool {

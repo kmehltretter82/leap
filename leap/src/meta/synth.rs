@@ -342,9 +342,9 @@ impl Meta {
         });
         let old_t = std::mem::replace(&mut self.transparency, T::Instances);
         let i0 = if self.trace_tc_stats { crate::instr::count() } else { 0 };
-        let r = self.trace_action(Class::Synth, |me| me.synth_core(ty), |me, result| {
+        let r = self.outside_match(|me| me.trace_action(Class::Synth, |me| me.synth_core(ty), |me, result| {
             (me.instantiate_mvars(ty).into(), matches!(result, Ok(Some(_))))
-        });
+        }));
         if self.trace_tc_stats {
             let ok = matches!(r, Ok(Some(_)));
             eprintln!("TCSTAT {} {} {} {}", self.depth, crate::instr::count() - i0, ok, crate::pp::pp(self, ty, 4).chars().take(200).collect::<String>().replace('\n', " "));

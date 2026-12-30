@@ -232,12 +232,7 @@ impl Meta {
     fn with_hint_discr_config<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let cfg = Cfg { proj_none: true, no_iota: true, ..Cfg::default() };
         let old_cfg = std::mem::replace(&mut self.cfg, cfg);
-        // Within a match no custom unfolding predicate is in force, and the hints' configuration doesn't bring it back.
-        let suspended = if self.at_matcher { self.suspend_can_unfold() } else { None };
-        let at_matcher = std::mem::replace(&mut self.at_matcher, false);
-        let result = self.with_eta_struct(true, |m| m.with_zeta_delta(true, FxHashSet::default(), f));
-        self.at_matcher = at_matcher;
-        if let Some(saved) = suspended { self.exit_can_unfold(saved); }
+        let result = self.outside_match(|m| m.with_eta_struct(true, |m| m.with_zeta_delta(true, FxHashSet::default(), f)));
         self.cfg = old_cfg;
         result
     }
