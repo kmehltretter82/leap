@@ -1959,6 +1959,44 @@ pub fn emit_exe_module_with_refs_in_closure(
         }
     }
 
+    // Record static local callee edges for every declaration in this module (including declarations
+    // promoted to `static_ground`, such as static constructors and 0-capture closures) so module
+    // initialization can initialize pure non-closed nullary globals before any init hook or other
+    // global that reaches them through a static ground closure or constructor.
+    fn collect_block_callees(blk: &Block, callees: &[ExeName], out: &mut Vec<ExeName>) {
+        for ins in &blk.instrs {
+            if let Instr::VDecl(_, _, expr) = ins {
+                match expr {
+                    Expr::Fap(k, _) | Expr::Pap(k, _) => {
+                        if let Some(name) = callees.get(*k as usize) {
+                            out.push(name.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Term::Case(_, _, _, alts) = &*blk.term {
+            for (_, _, sub) in alts {
+                collect_block_callees(sub, callees, out);
+            }
+        }
+    }
+    let mut local_deps: FxHashMap<ExeName, Vec<ExeName>> = FxHashMap::default();
+    let mut local_decl_set: FxHashSet<ExeName> = FxHashSet::default();
+    for (_, _, fname) in &raw_decls {
+        local_decl_set.insert(fname.clone());
+    }
+    for (_, code, fname) in &raw_decls {
+        let mut deps = Vec::new();
+        collect_block_callees(&code.body, &callees.names, &mut deps);
+        for jp in &code.jps {
+            collect_block_callees(&jp.body, &callees.names, &mut deps);
+        }
+        deps.retain(|d| local_decl_set.contains(d));
+        local_deps.insert(fname.clone(), deps);
+    }
+
     for (idx, (head, code, fname)) in raw_decls.into_iter().enumerate() {
         if is_promoted[idx] {
             continue;
@@ -2448,42 +2486,6 @@ pub fn emit_exe_module_with_refs_in_closure(
         }
     }
 
-    // Record static local callee edges for every declaration in this module so module
-    // initialization can initialize pure non-closed nullary globals (such as compiler-generated
-    // `___boxed__const__N` constants) before any init hook or other global that references them.
-    fn collect_block_callees(blk: &Block, callees: &[ExeName], out: &mut Vec<ExeName>) {
-        for ins in &blk.instrs {
-            if let Instr::VDecl(_, _, expr) = ins {
-                match expr {
-                    Expr::Fap(k, _) | Expr::Pap(k, _) => {
-                        if let Some(name) = callees.get(*k as usize) {
-                            out.push(name.clone());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if let Term::Case(_, _, _, alts) = &*blk.term {
-            for (_, _, sub) in alts {
-                collect_block_callees(sub, callees, out);
-            }
-        }
-    }
-    let mut local_deps: FxHashMap<ExeName, Vec<ExeName>> = FxHashMap::default();
-    let mut local_decl_set: FxHashSet<ExeName> = FxHashSet::default();
-    for (_, _, fname) in &fdecls {
-        local_decl_set.insert(fname.clone());
-    }
-    for (_, code, fname) in &fdecls {
-        let mut deps = Vec::new();
-        collect_block_callees(&code.body, &callees.names, &mut deps);
-        for jp in &code.jps {
-            collect_block_callees(&jp.body, &callees.names, &mut deps);
-        }
-        deps.retain(|d| local_decl_set.contains(d));
-        local_deps.insert(fname.clone(), deps);
-    }
     let init_target_set: FxHashSet<ExeName> = info
         .inits
         .iter()

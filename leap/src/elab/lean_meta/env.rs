@@ -16776,6 +16776,16 @@ fn declaration_entry<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>, env: Env<'_>, nam
         }
     }
     let Some(i) = lean_module_idx(rt, name)? else { return Ok(Lookup::Local); };
+    // Of the one module: the state at this level holds every import's entries, whose cold data it would open.
+    if level != 0 && let Some((K_SERVER_EXTS, view)) = exts.external_word() {
+        match single_module_server_entries(rt, view, ext_idx(ext.field(0)), i)? {
+            SingleModule::Entries(entries) => {
+                return Ok(Lookup::Imported(entries.and_then(|es| search_declaration_entries_opt(es.ref_handle(), name, keys))));
+            }
+            SingleModule::OutOfRange => return Ok(Lookup::Lean),
+            SingleModule::Fallback => {}
+        }
+    }
     let s = state_from_array(rt, ext.field(0), exts)?;
     let modules = s.ref_handle().field(0);
     if i >= modules.array_size() { return Ok(Lookup::Lean); }

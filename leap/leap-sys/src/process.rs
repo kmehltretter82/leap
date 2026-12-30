@@ -599,6 +599,35 @@ pub fn harden_kernel_worker(parent: Option<libc::pid_t>) -> bool {
     configure_process_prctl(parent, true)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn desired_open_file_limit(current: Option<u64>, maximum: Option<u64>, target: u64) -> Option<u64> {
+    let cur = current?;
+    let want = maximum.map_or(target, |max| max.min(target));
+    (cur < want).then_some(want)
+}
+
+/// Raise the process's soft `RLIMIT_NOFILE` on macOS up to `min(hard, 10240)` (`OPEN_MAX`).
+///
+/// macOS user shells (Terminal.app, VS Code) default to a soft open-file limit of 256 with an
+/// unlimited hard limit, which multi-lane builds and multi-file LSP sessions can exhaust.
+/// Never lowers a higher existing soft limit and never exceeds the hard limit.
+#[cfg(target_os = "macos")]
+pub fn raise_open_file_limit() {
+    let lim = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+    for target in [10_240u64, 4_096, 1_024] {
+        let Some(want) = desired_open_file_limit(lim.current, lim.maximum, target) else {
+            return;
+        };
+        let next = rustix::process::Rlimit { current: Some(want), maximum: lim.maximum };
+        if rustix::process::setrlimit(rustix::process::Resource::Nofile, next).is_ok() {
+            return;
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn raise_open_file_limit() {}
+
 fn configure_child_cmd(cmd: &mut std::process::Command, new_pgrp: bool) {
     #[cfg(unix)]
     {
@@ -2428,6 +2457,51 @@ mod tests {
             Some(pid) => {
                 let st = wait(pid).unwrap();
                 assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0, "{st:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn desired_open_file_limit_respects_hard_cap_and_higher_soft() {
+        assert_eq!(desired_open_file_limit(Some(256), None, 10_240), Some(10_240));
+        assert_eq!(desired_open_file_limit(Some(256), Some(4_096), 10_240), Some(4_096));
+        assert_eq!(desired_open_file_limit(Some(64), Some(64), 10_240), None);
+        assert_eq!(desired_open_file_limit(Some(20_000), None, 10_240), None);
+        assert_eq!(desired_open_file_limit(None, None, 10_240), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn raise_open_file_limit_raises_from_256_and_respects_hard_cap() {
+        let initial = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+        match fork_process().unwrap() {
+            None => {
+                // Lower soft limit to macOS's default 256, keeping hard limit unchanged.
+                let low = rustix::process::Rlimit { current: Some(256), maximum: initial.maximum };
+                if rustix::process::setrlimit(rustix::process::Resource::Nofile, low).is_err() {
+                    exit_now(10);
+                }
+                raise_open_file_limit();
+                let raised = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+                let expected_min = initial.maximum.map_or(1_024, |m| m.min(1_024));
+                if raised.current.is_none_or(|c| c < expected_min) {
+                    exit_now(11);
+                }
+                // Lower both soft and hard limit to 64: raise_open_file_limit must leave it at 64.
+                let capped = rustix::process::Rlimit { current: Some(64), maximum: Some(64) };
+                if rustix::process::setrlimit(rustix::process::Resource::Nofile, capped).is_err() {
+                    exit_now(12);
+                }
+                raise_open_file_limit();
+                let after = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+                exit_now(if after.current == Some(64) && after.maximum == Some(64) { 0 } else { 13 });
+            }
+            Some(pid) => {
+                let st = wait(pid).unwrap();
+                assert!(
+                    libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0,
+                    "raise_open_file_limit child failed with status {st:#x}"
+                );
             }
         }
     }
