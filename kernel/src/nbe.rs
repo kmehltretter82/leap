@@ -2690,7 +2690,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The value at the head of a spine.
-    #[allow(dead_code)]
+    #[inline(always)]
     fn head_value(&mut self, h: Head) -> V {
         match h {
             Head::Var(level, ty) => self.fresh(level, ty),
@@ -6584,7 +6584,7 @@ impl<'a> Engine<'a> {
                 return en.check_have_body(env, e, tv, body);
             }
             let v = en.eval(env, value)?;
-            let bound = en.neutral_apply_head(Head::Let(v, tv), &[]);
+            let bound = en.head_value(Head::Let(v, tv));
             let inner = en.extend(env, bound);
             en.check_let_tail(inner, body)
         })
@@ -8241,7 +8241,7 @@ impl<'a> Engine<'a> {
                         en.fresh(en.d, tv)
                     } else {
                         let v = en.eval(env, value)?;
-                        en.neutral_apply_head(Head::Let(v, tv), &[])
+                        en.head_value(Head::Let(v, tv))
                     };
                     // Keep the written types and values at their original depths,
                     // including inside a mixture of visible and hidden bindings.
