@@ -700,9 +700,12 @@ impl RootOpener {
                 let mut stream = ctrl.lock().unwrap();
                 leap_sys::process::send_fd(&stream, &[CTRL_OPEN_ROOT], worker_end.as_fd())
                     .map_err(|e| format!("kernel root write: {e}"))?;
-                drop(worker_end);
                 let mut tag = [0u8; 1];
-                stream.read_exact(&mut tag).map_err(|e| format!("kernel root read: {e}"))?;
+                let tag_res = stream.read_exact(&mut tag).map_err(|e| format!("kernel root read: {e}"));
+                // Keep `worker_end` open until the worker's `recv_fd` has completed and replied; on macOS,
+                // closing a passed Unix socket while in flight exposes it to XNU's `unp_gc` `sorflush`.
+                drop(worker_end);
+                tag_res?;
                 if tag[0] == 0 {
                     let mut buf = [0u8; 16];
                     stream.read_exact(&mut buf).map_err(|e| format!("kernel root read: {e}"))?;
@@ -731,8 +734,10 @@ impl RootOpener {
                     ack.result.map_err(err_msg)?;
                     leap_sys::process::send_fd(&s, &[0u8], worker_end.as_fd())
                         .map_err(|e| format!("kernel root send fd: {e}"))?;
+                    let reply_res: Result<Response, String> = receive(&mut s);
+                    // Keep `worker_end` open until the worker's `recv_fd` has completed and replied (macOS `unp_gc`).
                     drop(worker_end);
-                    let reply: Response = receive(&mut s)?;
+                    let reply = reply_res?;
                     EndpointId::from_bytes(&reply.result.map_err(err_msg)?)
                 })();
                 let id = match exchange {
@@ -3513,9 +3518,11 @@ impl Worker {
         let mut stream = ctrl.lock().unwrap();
         leap_sys::process::send_fd(&stream, &req, worker_end.as_fd())
             .map_err(|e| format!("kernel fork write: {e}"))?;
-        drop(worker_end);
         let mut tag = [0u8; 1];
-        stream.read_exact(&mut tag).map_err(|e| format!("kernel fork read: {e}"))?;
+        let tag_res = stream.read_exact(&mut tag).map_err(|e| format!("kernel fork read: {e}"));
+        // Keep `worker_end` open until the worker's `recv_fd` has completed and replied (macOS `unp_gc`).
+        drop(worker_end);
+        tag_res?;
         if tag[0] == 0 {
             let mut buf = [0u8; 24];
             stream.read_exact(&mut buf).map_err(|e| format!("kernel fork read: {e}"))?;
@@ -3546,9 +3553,11 @@ impl Worker {
         let mut stream = ctrl.lock().unwrap();
         leap_sys::process::send_fd(&stream, &[CTRL_EXPORT_TRUST], old_end.as_fd())
             .map_err(|e| format!("kernel trust export write: {e}"))?;
-        drop(old_end);
         let mut tag = [0u8; 1];
-        stream.read_exact(&mut tag).map_err(|e| format!("kernel trust export read: {e}"))?;
+        let tag_res = stream.read_exact(&mut tag).map_err(|e| format!("kernel trust export read: {e}"));
+        // Keep `old_end` open until the worker's `recv_fd` has completed and replied (macOS `unp_gc`).
+        drop(old_end);
+        tag_res?;
         if tag[0] == 0 {
             Ok(new_end)
         } else {
