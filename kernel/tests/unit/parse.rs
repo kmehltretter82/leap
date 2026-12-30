@@ -49,7 +49,7 @@ mod tests {
     use super::*;
 
     fn input_with(threads: usize) -> Input {
-        Input::new(NonZeroUsize::new(threads).unwrap())
+        Input::new_default(NonZeroUsize::new(threads).unwrap())
     }
 
     /// `reorder_jobs` schedules each job once, after the jobs whose constants its declaration uses, from tables of the
@@ -279,7 +279,7 @@ mod tests {
 
     /// `job` with value `value`.
     fn variant(job: &Job, value: Option<Expr>) -> Job {
-        Job { decl: std::sync::Arc::clone(&job.decl), value, theorem: job.theorem, limits: job.limits, context: std::sync::Arc::clone(&job.context) }
+        Job { decl: std::sync::Arc::clone(&job.decl), value, theorem: job.theorem, limits: job.limits, context: std::sync::Arc::clone(&job.context), cert: None }
     }
 
     #[test]
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn a_restored_map_is_resolved_anew() {
         use crate::declaration::Signature;
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let prop = input.t.node(Node::Sort(0));
         let eager = input.env.name(crate::nbe::EAGER_REDUCE_NAME);
         let before = input.context();
@@ -454,7 +454,7 @@ mod tests {
         let (_, store) = engine.into_parts();
         assert!(store.recorded_verdicts().is_empty());
         // The pooled stores and the base.
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         input.stores.push(recorded(&without_string));
         input.base_verdicts = std::sync::Arc::new((old, [(add, true)].into_iter().collect()));
         assert!(input.pooled_verdicts(new).is_empty());
@@ -1196,7 +1196,7 @@ mod tests {
             r#"{"def":{"name":3,"levelParams":[],"type":3,"value":4,"hints":{"regular":1},"safety":"safe","all":[3]}}"#, "\n",
         );
         for starts in [0, 1] {
-            let input = Input::new(std::num::NonZeroUsize::new(2).unwrap());
+            let input = Input::new_default(std::num::NonZeroUsize::new(2).unwrap());
             checkers::tests::plan_starts(starts);
             let (r, _) = input.read_and_check(stream.as_bytes(), None);
             checkers::tests::end_plan();
@@ -1217,7 +1217,7 @@ mod tests {
                 Err(std::io::Error::other("injected read failure"))
             }
         }
-        let input = Input::new(std::num::NonZeroUsize::MIN);
+        let input = Input::new_default(std::num::NonZeroUsize::MIN);
         let (r, _) = input.read_and_check(FailingRead, None);
         let err = r.unwrap_err();
         assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
@@ -1230,7 +1230,7 @@ mod tests {
                 panic!("injected reader panic");
             }
         }
-        let input = Input::new(std::num::NonZeroUsize::MIN);
+        let input = Input::new_default(std::num::NonZeroUsize::MIN);
         let (r, _) = input.read_and_check(PanickingRead, None);
         let err = r.unwrap_err();
         assert!(matches!(err, crate::error::Error::Internal(_)) && err.exit_code() == 3, "{err:?}");
@@ -1545,7 +1545,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the row of A holds a term or level its record's rewind discards")]
     fn a_written_row_naming_a_discarded_term_fails_the_kept_handle_check() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let nodes = input.t.node_len();
         let five = (0..5).fold(0, |l, _| input.t.succ(l));
         let ty = input.t.node(Node::Sort(five));
@@ -2555,7 +2555,7 @@ mod redeclaration_tests {
     use crate::declaration::{Declaration, Signature};
     #[test]
     fn identical_typed_declaration_does_not_queue_or_copy_the_environment() {
-        let mut input = Input::new(NonZeroUsize::MIN);
+        let mut input = Input::new_default(NonZeroUsize::MIN);
         let name = input.env.name("A");
         let ty = input.t.node(Node::Sort(0));
         let declaration = Declaration::Axiom {
@@ -2744,6 +2744,7 @@ mod redeclaration_tests {
             theorem: false,
             context: std::sync::Arc::clone(&ctx),
             limits: crate::limits::Limits::none(),
+            cert: None,
         };
         let tiny_job = Job {
             decl: tiny_decl,
@@ -2751,6 +2752,7 @@ mod redeclaration_tests {
             theorem: false,
             context: ctx,
             limits: crate::limits::Limits::none(),
+            cert: None,
         };
 
         // Scaled budget (base 64 KiB, max 128 KiB): 512 KiB numeral > 3 * 128 KiB triggers `Release`.

@@ -27,7 +27,7 @@ fn main() {
         .name("commit".into())
         .stack_size(parse::STACK_BYTES)
         .spawn(move || {
-            let input = parse::Input::new(threads);
+            let input = parse::Input::new(threads, true);
             // The export's size, when standard input is a file.
             let size = std::fs::metadata("/dev/stdin")
                 .ok()
