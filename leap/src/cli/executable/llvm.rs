@@ -10,17 +10,20 @@ use crate::artifact::{Artifact, DirectImport, Hash, Section, hex};
 use crate::build::const_section::ConstSection;
 use crate::build::deps::SetManifest;
 use crate::expr::E;
-use lean_native::exe::emit_exe_module_with_refs_in_closure;
-use lean_native::exe_build::compile_ll_str_to_obj;
+use lean_native::exe::{
+    EmittedExeModule, emit_exe_module_with_refs_in_closure, render_inline_c_shims,
+};
+use lean_native::exe_build::{ExeCompileFlags, compile_ll_str_with_bc_to_obj};
 use lean_native::exe_meta::{
-    ExeImport, ExeModuleInfo, ExeName, ExeWorld, FlatBaseWorld, InitEntry, ModSet,
-    ModuleWorldDelta, extract_ir_decls_from_entries, extract_world_delta_with_borrow,
+    ExeImport, ExeModuleInfo, ExeName, ExeWorld, ExternEntryKind, FlatBaseWorld, InitEntry, ModSet,
+    ModuleWorldDelta, extract_ir_decls_from_entries, extract_world_delta_from_meta,
     has_postponed_compile_entries, merge_init_entries, read_decl_positions_from_entries,
-    read_export_attr_from_entries, read_init_attr_from_entries, read_init_order_from_entries,
-    read_meta_ext_from_entries,
+    read_export_attr_from_entries, read_extern_attr_from_entries, read_init_attr_from_entries,
+    read_init_order_from_entries, read_meta_ext_from_entries, read_mod_pkg_from_entries,
 };
 use lean_rt::ir::decode_head;
 use lean_rt::obj::Ref;
+use lean_rt::views::IrDeclView;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -43,19 +46,181 @@ fn read_is_module(artifact: &Artifact) -> bool {
     read_is_module_from_slice(bytes)
 }
 
-fn read_is_module_from_file(path: &Path, dir: &crate::artifact::Directory) -> bool {
-    use std::os::unix::fs::FileExt;
-    let Ok((offset, len, _)) = dir.place(Section::Module) else {
-        return false;
-    };
-    let Ok(file) = std::fs::File::open(path) else {
-        return false;
-    };
-    let mut buf = vec![0u8; len];
-    if file.read_exact_at(&mut buf, offset as u64).is_err() {
-        return false;
+/// Exact non-IR metadata extracted from an `.oleap` artifact (`Section::Module`, `Section::Entries`,
+/// `Section::ColdEntries`, `Section::Constants`) that direct LLVM emission and world-delta
+/// extraction depend on.
+///
+/// Both `compute_artifact_content_hash` and `compile_module_from_artifact` consume this struct
+/// exclusively, so any change to an `.oleap` that can alter emitted LLVM IR, world summaries, or
+/// launcher refusal must change `header`, `Section::Ir`, or a field hashed here.
+struct ExeArtifactMeta {
+    is_module: bool,
+    has_postponed_compile: bool,
+    pkg: Option<String>,
+    exports: Vec<(ExeName, String)>,
+    externs: Vec<(ExeName, ExternEntryKind)>,
+    inits: Vec<InitEntry>,
+    meta_decls: FxHashSet<ExeName>,
+    main_returns_uint32: bool,
+}
+
+impl ExeArtifactMeta {
+    fn read(artifact: &Artifact, mapped: &MappedSections) -> Self {
+        let is_module = read_is_module(artifact);
+        let tables = mapped.tables();
+        let has_postponed_compile =
+            !is_module && tables.iter().any(|&tbl| has_postponed_compile_entries(tbl));
+
+        let mut pkg: Option<String> = None;
+        let mut builtin_inits: Vec<InitEntry> = Vec::new();
+        let mut regular_inits: Vec<InitEntry> = Vec::new();
+        let mut seen_inits: FxHashSet<(ExeName, Option<ExeName>, bool)> = FxHashSet::default();
+        let mut init_order: Vec<ExeName> = Vec::new();
+        let mut exports: Vec<(ExeName, String)> = Vec::new();
+        let mut seen_exports: FxHashSet<(ExeName, String)> = FxHashSet::default();
+        let mut extern_map: FxHashMap<ExeName, ExternEntryKind> = FxHashMap::default();
+        let mut meta_decls: FxHashSet<ExeName> = FxHashSet::default();
+
+        for &tbl in &tables {
+            if pkg.is_none() {
+                pkg = read_mod_pkg_from_entries(tbl);
+            }
+            let mut btmp = Vec::new();
+            read_init_attr_from_entries(tbl, "Lean.builtinInitAttr", true, &mut btmp);
+            for item in btmp {
+                if seen_inits.insert((item.decl.clone(), item.init_fn.clone(), item.is_builtin)) {
+                    builtin_inits.push(item);
+                }
+            }
+            let mut rtmp = Vec::new();
+            read_init_attr_from_entries(tbl, "Lean.regularInitAttr", false, &mut rtmp);
+            for item in rtmp {
+                if seen_inits.insert((item.decl.clone(), item.init_fn.clone(), item.is_builtin)) {
+                    regular_inits.push(item);
+                }
+            }
+            read_init_order_from_entries(tbl, &mut init_order);
+            for item in read_export_attr_from_entries(tbl) {
+                if seen_exports.insert(item.clone()) {
+                    exports.push(item);
+                }
+            }
+            read_extern_attr_from_entries(tbl, &mut extern_map);
+            read_meta_ext_from_entries(tbl, &mut meta_decls);
+        }
+
+        // Only read `Lean.declRangeExt` (and `Section::ColdEntries`) when a module mixes both
+        // `builtin_initialize` and `initialize` without an explicit `Leap.initOrderExt`.
+        let mut decl_positions: FxHashMap<ExeName, (usize, usize)> = FxHashMap::default();
+        if init_order.is_empty() && !builtin_inits.is_empty() && !regular_inits.is_empty() {
+            for &tbl in &tables {
+                read_decl_positions_from_entries(tbl, &mut decl_positions);
+            }
+            if artifact.has_section(Section::ColdEntries)
+                && let Ok(meta) = artifact.file.metadata()
+                && let Ok((offset, len, cold_hash)) = artifact.place(Section::ColdEntries)
+                && (offset as u64).saturating_add(len as u64) <= meta.len()
+                && let Ok(cold_reg) = lean_rt::region::map_section(
+                    &artifact.path,
+                    &artifact.file,
+                    offset,
+                    len,
+                    &cold_hash,
+                )
+            {
+                let cold_root = cold_reg.root();
+                for part in 0..3 {
+                    read_decl_positions_from_entries(cold_root.field(part), &mut decl_positions);
+                }
+            }
+        }
+
+        let inits = merge_init_entries(builtin_inits, regular_inits, &init_order, &decl_positions);
+        let mut externs: Vec<(ExeName, ExternEntryKind)> = extern_map.into_iter().collect();
+        externs.sort_by(|a, b| a.0.cmp(&b.0));
+
+        // Only scan `Section::Constants` for `main`'s return type when `Section::Ir` locally
+        // defines a non-extern `main`.
+        let has_main = mapped.ir_reg.as_ref().is_some_and(|r| {
+            extract_ir_decls_from_entries(r.root()).iter().any(|&d| {
+                matches!(d.view(), IrDeclView::Fdecl(x) if ExeName::from_lean(x.f()).is_main())
+            })
+        });
+        let main_returns_uint32 = has_main && main_returns_uint32(artifact);
+
+        Self {
+            is_module,
+            has_postponed_compile,
+            pkg,
+            exports,
+            externs,
+            inits,
+            meta_decls,
+            main_returns_uint32,
+        }
     }
-    read_is_module_from_slice(&buf)
+
+    fn hash_into(&self, h: &mut blake3::Hasher) {
+        h.update(&[
+            u8::from(self.is_module),
+            u8::from(self.has_postponed_compile),
+            u8::from(self.main_returns_uint32),
+        ]);
+        match &self.pkg {
+            Some(p) => {
+                h.update(&[1u8]);
+                h.update(&(p.len() as u64).to_le_bytes()).update(p.as_bytes());
+            }
+            None => {
+                h.update(&[0u8]);
+            }
+        }
+        h.update(&(self.exports.len() as u64).to_le_bytes());
+        for (decl, sym) in &self.exports {
+            decl.hash_into(h);
+            h.update(&(sym.len() as u64).to_le_bytes()).update(sym.as_bytes());
+        }
+        h.update(&(self.externs.len() as u64).to_le_bytes());
+        for (decl, kind) in &self.externs {
+            decl.hash_into(h);
+            match kind {
+                ExternEntryKind::Opaque => {
+                    h.update(&[0u8]);
+                }
+                ExternEntryKind::Adhoc => {
+                    h.update(&[1u8]);
+                }
+                ExternEntryKind::Inline(pat) => {
+                    h.update(&[2u8]);
+                    h.update(&(pat.len() as u64).to_le_bytes()).update(pat.as_bytes());
+                }
+                ExternEntryKind::Standard(sym) => {
+                    h.update(&[3u8]);
+                    h.update(&(sym.len() as u64).to_le_bytes()).update(sym.as_bytes());
+                }
+            }
+        }
+        h.update(&(self.inits.len() as u64).to_le_bytes());
+        for init in &self.inits {
+            init.decl.hash_into(h);
+            match &init.init_fn {
+                Some(f) => {
+                    h.update(&[1u8]);
+                    f.hash_into(h);
+                }
+                None => {
+                    h.update(&[0u8]);
+                }
+            }
+            h.update(&[u8::from(init.is_builtin)]);
+        }
+        let mut metas: Vec<&ExeName> = self.meta_decls.iter().collect();
+        metas.sort();
+        h.update(&(metas.len() as u64).to_le_bytes());
+        for m in metas {
+            m.hash_into(h);
+        }
+    }
 }
 
 /// Detect whether `main` in the root module's `Section::Constants` returns `IO UInt32`.
@@ -66,17 +231,23 @@ fn main_returns_uint32(artifact: &Artifact) -> bool {
     for i in 0..sec.const_count() {
         let (name_id, _) = sec.const_name_and_lparams(i);
         let key = sec.name_key(name_id);
-        if key.len() == 1 && key[0].0 && key[0].2 == b"main" {
+        if key.len() == 1 && !key[0].0 && key[0].2 == b"main" {
             let (mut ty_id, _) = sec.const_type_and_flags(i);
             loop {
                 match sec.expr_view(ty_id) {
                     E::Pi(_, _, _, body) => ty_id = body.0,
-                    E::App(_, arg) => {
-                        if let E::Const(c_id, _) = sec.expr_view(arg.0) {
-                            let ck = sec.name_key(c_id.0);
-                            return ck.len() == 1 && ck[0].0 && ck[0].2 == b"UInt32";
+                    E::MData(_, inner) => ty_id = inner.0,
+                    E::App(_, mut arg) => {
+                        loop {
+                            match sec.expr_view(arg.0) {
+                                E::MData(_, inner) => arg = inner,
+                                E::Const(c_id, _) => {
+                                    let ck = sec.name_key(c_id.0);
+                                    return ck.len() == 1 && !ck[0].0 && ck[0].2 == b"UInt32";
+                                }
+                                _ => return false,
+                            }
                         }
-                        return false;
                     }
                     _ => return false,
                 }
@@ -294,10 +465,10 @@ pub(super) fn load_base_world(
     Ok(ExeWorld::with_base(flat))
 }
 
-const CACHED_DELTA_VERSION: u32 = 5;
+const CACHED_DELTA_VERSION: u32 = 6;
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct CachedModuleDelta {
+pub(super) struct CachedModuleHeader {
     version: u32,
     build_id: String,
     compiler_id: [u8; 32],
@@ -305,24 +476,31 @@ pub(super) struct CachedModuleDelta {
     pub(super) content_hash: Hash,
     pub(super) import_world_hash: Hash,
     pub(super) delta_hash: Hash,
-    pub(super) delta: ModuleWorldDelta,
     pub(super) direct: Vec<DirectImport>,
 }
 
-/// Content hash of the exact `.oleap` inputs read by direct LLVM emission: `header` fields,
-/// `is_module`, and the lengths and blake3 hashes of `Section::{Ir, Entries, ColdEntries,
-/// Constants}` (excluding `Manifest` and unrelated `Module`/`Kernel`/`States` metadata that can
-/// change when an upstream module's private body is edited without changing this module's code).
-fn artifact_content_hash(
-    artifact_path: &Path,
+pub(super) struct ProbedModule {
+    pub(super) cached: Option<CachedModuleHeader>,
+    pub(super) delta_offset: u64,
+    pub(super) content_hash: Option<Hash>,
+    pub(super) direct: Vec<DirectImport>,
+}
+
+/// Content hash of the exact `.oleap` inputs read by direct LLVM emission and world-delta
+/// extraction: `header` fields, `Section::Ir`'s length and blake3 digest, and `ExeArtifactMeta`
+/// (the exact subset of `Section::{Module, Entries, ColdEntries, Constants}` consumed by codegen).
+/// Edits that touch only proofs, theorems, docstrings, or non-codegen extension entries keep this
+/// digest unchanged and skip `ExeWorld` loading, emission, `opt`/`llc`, and relinking.
+fn compute_artifact_content_hash(
     header: &crate::artifact::Header,
     dir: &crate::artifact::Directory,
+    meta: &ExeArtifactMeta,
 ) -> Hash {
     let mut h = blake3::Hasher::new();
-    h.update(b"direct-llvm-content-v2\0");
+    h.update(b"direct-llvm-content-v3\0");
     h.update(&(header.module.len() as u64).to_le_bytes())
         .update(header.module.as_bytes());
-    h.update(&[header.origin as u8, u8::from(read_is_module_from_file(artifact_path, dir))]);
+    h.update(&[header.origin as u8]);
     h.update(&header.base);
     h.update(&(header.direct.len() as u64).to_le_bytes());
     for imp in &header.direct {
@@ -330,21 +508,105 @@ fn artifact_content_hash(
             .update(imp.module.as_bytes());
         h.update(&[u8::from(imp.public), u8::from(imp.all), u8::from(imp.meta)]);
     }
-    for sec in [
-        Section::Ir,
-        Section::Entries,
-        Section::ColdEntries,
-        Section::Constants,
-    ] {
-        if let Ok((_, len, sec_hash)) = dir.place(sec) {
-            h.update(&[1u8, sec as u8]);
-            h.update(&(len as u64).to_le_bytes());
-            h.update(&sec_hash);
-        } else {
-            h.update(&[0u8, sec as u8]);
-        }
+    if let Ok((_, len, sec_hash)) = dir.place(Section::Ir) {
+        h.update(&[1u8]);
+        h.update(&(len as u64).to_le_bytes());
+        h.update(&sec_hash);
+    } else {
+        h.update(&[0u8]);
     }
+    meta.hash_into(&mut h);
     h.finalize().into()
+}
+
+fn read_cached_module_header(
+    cache_path: &Path,
+    compiler_id: &[u8; 32],
+) -> Option<(CachedModuleHeader, u64)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(cache_path).ok()?;
+    let mut len_buf = [0u8; 4];
+    file.read_exact(&mut len_buf).ok()?;
+    let hdr_len = u32::from_le_bytes(len_buf) as usize;
+    if hdr_len == 0 || hdr_len > 16 * 1024 * 1024 {
+        return None;
+    }
+    let mut hdr_buf = vec![0u8; hdr_len];
+    file.read_exact(&mut hdr_buf).ok()?;
+    let hdr: CachedModuleHeader = bincode::deserialize(&hdr_buf).ok()?;
+    if hdr.version != CACHED_DELTA_VERSION
+        || hdr.build_id != env!("LEAP_BUILD_ID")
+        || hdr.compiler_id != *compiler_id
+    {
+        return None;
+    }
+    Some((hdr, 4u64 + hdr_len as u64))
+}
+
+/// Lazily load and verify the `ModuleWorldDelta` stored after `CachedModuleHeader` in
+/// `<o_path>.o.world`. Called only when at least one module in the program actually needs `ExeWorld`.
+pub(super) fn load_cached_module_delta(
+    cache_path: &Path,
+    delta_offset: u64,
+    expected_hash: &Hash,
+) -> Option<ModuleWorldDelta> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(cache_path).ok()?;
+    file.seek(SeekFrom::Start(delta_offset)).ok()?;
+    let mut delta_bytes = Vec::new();
+    file.read_to_end(&mut delta_bytes).ok()?;
+    let actual_hash: Hash = blake3::hash(&delta_bytes).into();
+    if actual_hash != *expected_hash {
+        return None;
+    }
+    bincode::deserialize(&delta_bytes).ok()
+}
+
+fn write_cached_module_world(
+    cache_path: &Path,
+    hdr: &CachedModuleHeader,
+    delta_bytes: &[u8],
+) -> Option<u64> {
+    let hdr_bytes = bincode::serialize(hdr).ok()?;
+    let hdr_len = u32::try_from(hdr_bytes.len()).ok()?;
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut out = Vec::with_capacity(4 + hdr_bytes.len() + delta_bytes.len());
+    out.extend_from_slice(&hdr_len.to_le_bytes());
+    out.extend_from_slice(&hdr_bytes);
+    out.extend_from_slice(delta_bytes);
+    crate::cli::write_atomic(cache_path, &out).ok()?;
+    Some(4u64 + hdr_bytes.len() as u64)
+}
+
+/// Update `artifact_hash` in `<o_path>.o.world` after a `content_hash` hit so subsequent builds
+/// match `artifact_hash` directly without re-mapping the `.oleap` or re-reading `Section::Entries`.
+fn refresh_cached_header_artifact_hash(
+    cache_path: &Path,
+    hdr: &mut CachedModuleHeader,
+    delta_offset: &mut u64,
+    new_artifact_hash: Hash,
+) {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(cache_path) else {
+        return;
+    };
+    if file.seek(SeekFrom::Start(*delta_offset)).is_err() {
+        return;
+    }
+    let mut delta_bytes = Vec::new();
+    if file.read_to_end(&mut delta_bytes).is_err() {
+        return;
+    }
+    let actual_hash: Hash = blake3::hash(&delta_bytes).into();
+    if actual_hash != hdr.delta_hash {
+        return;
+    }
+    hdr.artifact_hash = new_artifact_hash;
+    if let Some(new_offset) = write_cached_module_world(cache_path, hdr, &delta_bytes) {
+        *delta_offset = new_offset;
+    }
 }
 
 fn extract_delta_from_artifact(
@@ -357,14 +619,15 @@ fn extract_delta_from_artifact(
 ) -> Result<(ModuleWorldDelta, Vec<DirectImport>), String> {
     let (header, _) = Artifact::header(path, hash)?;
     let artifact = Artifact::map(path, hash)?;
-    let is_module = read_is_module(&artifact);
     let mapped = MappedSections::open(&artifact)?;
-    let tables = mapped.tables();
+    let meta = ExeArtifactMeta::read(&artifact, &mapped);
     let ir_decls = mapped.ir_decls();
-    let delta = extract_world_delta_with_borrow(
+    let delta = extract_world_delta_from_meta(
         parse_module_name(module_name),
-        is_module,
-        &tables,
+        meta.is_module,
+        meta.pkg,
+        &meta.exports,
+        &meta.externs,
         &ir_decls,
         world,
         allowed_mods,
@@ -373,71 +636,114 @@ fn extract_delta_from_artifact(
     Ok((delta, header.direct))
 }
 
-/// Fast-path probe of a module's cached sidecar (`<o_path>.o.world`), manifest-independent content
-/// hash, and direct imports: returns `(Some(cached), content_hash, direct)` without opening the
-/// `.oleap` when `artifact_hash` matches, or after reading only the tiny `.oleap` header when an
-/// upstream edit re-keyed the artifact manifest without changing this module's sections (caller
-/// still validates `import_world_hash` in topological order).
+pub(super) fn extract_delta_for_world(
+    path: &Path,
+    hash: &Hash,
+    module_name: &str,
+    world: &ExeWorld,
+    allowed_mods: &ModSet,
+) -> Result<ModuleWorldDelta, String> {
+    extract_delta_from_artifact(path, hash, module_name, world, Some(allowed_mods), false)
+        .map(|(d, _)| d)
+}
+
+/// Fast-path probe of a module's cached `<o_path>.o.world` header and direct imports:
+/// - When `artifact_hash` matches, returns immediately without opening the `.oleap` or
+///   deserializing `ModuleWorldDelta`.
+/// - When a cached header exists with a different `artifact_hash` (an edited module), computes
+///   `content_hash` from `Header`, `Section::Ir`, and `ExeArtifactMeta` to reuse the cached delta
+///   and object on proof/theorem-only edits, refreshing `artifact_hash` in the cached header so
+///   later builds hit the fast path without re-reading `.oleap` tables.
+/// - When no valid cached header exists (cold build), reads only the `.oleap` header for direct
+///   imports and defers `content_hash` to Phase 2 so the `.oleap` is mapped only once.
 pub(super) fn probe_module_delta_and_imports(
     artifact_path: &Path,
     hash: &Hash,
     compiler_id: &[u8; 32],
     cache_path: &Path,
-) -> Result<(Option<CachedModuleDelta>, Hash, Vec<DirectImport>), String> {
-    let valid_cached = std::fs::read(cache_path)
-        .ok()
-        .and_then(|bytes| bincode::deserialize::<CachedModuleDelta>(&bytes).ok())
-        .filter(|c| {
-            c.version == CACHED_DELTA_VERSION
-                && c.build_id == env!("LEAP_BUILD_ID")
-                && c.compiler_id == *compiler_id
-        });
-    if let Some(cached) = valid_cached.as_ref()
-        && cached.artifact_hash == *hash
+) -> Result<ProbedModule, String> {
+    let valid_cached = read_cached_module_header(cache_path, compiler_id);
+    if let Some((hdr, delta_offset)) = valid_cached.as_ref()
+        && hdr.artifact_hash == *hash
     {
-        let content_hash = cached.content_hash;
-        let direct = cached.direct.clone();
-        return Ok((valid_cached, content_hash, direct));
+        let content_hash = hdr.content_hash;
+        let direct = hdr.direct.clone();
+        let delta_offset = *delta_offset;
+        return Ok(ProbedModule {
+            cached: valid_cached.map(|(h, _)| h),
+            delta_offset,
+            content_hash: Some(content_hash),
+            direct,
+        });
     }
     let (header, dir) = Artifact::header(artifact_path, hash)?;
-    let content_hash = artifact_content_hash(artifact_path, &header, &dir);
-    if let Some(cached) = valid_cached
-        && cached.content_hash == content_hash
-    {
-        return Ok((Some(cached), content_hash, header.direct));
+    if let Some((mut hdr, mut delta_offset)) = valid_cached {
+        let artifact = Artifact::map(artifact_path, hash)?;
+        let mapped = MappedSections::open(&artifact)?;
+        let meta = ExeArtifactMeta::read(&artifact, &mapped);
+        let content_hash = compute_artifact_content_hash(&header, &dir, &meta);
+        if hdr.content_hash == content_hash {
+            refresh_cached_header_artifact_hash(cache_path, &mut hdr, &mut delta_offset, *hash);
+            return Ok(ProbedModule {
+                cached: Some(hdr),
+                delta_offset,
+                content_hash: Some(content_hash),
+                direct: header.direct,
+            });
+        }
+        return Ok(ProbedModule {
+            cached: None,
+            delta_offset: 0,
+            content_hash: Some(content_hash),
+            direct: header.direct,
+        });
     }
-    Ok((None, content_hash, header.direct))
+    Ok(ProbedModule {
+        cached: None,
+        delta_offset: 0,
+        content_hash: None,
+        direct: header.direct,
+    })
 }
 
 /// Extract a finalized `ModuleWorldDelta` (including `ownership::check`-verified borrow workers)
-/// against `world` restricted to `allowed_mods`, hash it, and write `<o_path>.o.world` atomically.
+/// against `world` restricted to `allowed_mods`, compute `content_hash` if not already probed,
+/// hash `delta` once, and write `[hdr_len][CachedModuleHeader][delta_bytes]` atomically to
+/// `<o_path>.o.world`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_and_cache_module_delta(
     artifact_path: &Path,
     hash: &Hash,
-    content_hash: Hash,
+    precomputed_content_hash: Option<Hash>,
     module_name: &str,
     compiler_id: &[u8; 32],
     import_world_hash: Hash,
     world: &ExeWorld,
     allowed_mods: &ModSet,
     cache_path: &Path,
-) -> Result<(ModuleWorldDelta, Hash), String> {
-    let (delta, direct) = extract_delta_from_artifact(
-        artifact_path,
-        hash,
-        module_name,
+) -> Result<(ModuleWorldDelta, Hash, Hash), String> {
+    let (header, dir) = Artifact::header(artifact_path, hash)?;
+    let artifact = Artifact::map(artifact_path, hash)?;
+    let mapped = MappedSections::open(&artifact)?;
+    let meta = ExeArtifactMeta::read(&artifact, &mapped);
+    let content_hash = precomputed_content_hash
+        .unwrap_or_else(|| compute_artifact_content_hash(&header, &dir, &meta));
+    let ir_decls = mapped.ir_decls();
+    let delta = extract_world_delta_from_meta(
+        parse_module_name(module_name),
+        meta.is_module,
+        meta.pkg,
+        &meta.exports,
+        &meta.externs,
+        &ir_decls,
         world,
         Some(allowed_mods),
         false,
-    )?;
+    );
     let delta_bytes =
         bincode::serialize(&delta).map_err(|e| format!("serializing world delta: {e}"))?;
     let delta_hash: Hash = blake3::hash(&delta_bytes).into();
-    if let Some(parent) = cache_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(bytes) = bincode::serialize(&CachedModuleDelta {
+    let hdr = CachedModuleHeader {
         version: CACHED_DELTA_VERSION,
         build_id: env!("LEAP_BUILD_ID").to_owned(),
         compiler_id: *compiler_id,
@@ -445,22 +751,25 @@ pub(super) fn finalize_and_cache_module_delta(
         content_hash,
         import_world_hash,
         delta_hash,
-        delta: delta.clone(),
-        direct,
-    }) {
-        let _ = crate::cli::write_atomic(cache_path, &bytes);
-    }
-    Ok((delta, delta_hash))
+        direct: header.direct,
+    };
+    let _ = write_cached_module_world(cache_path, &hdr, &delta_bytes);
+    Ok((delta, delta_hash, content_hash))
 }
 
 pub(super) enum CompileArtifact {
-    Compiled(Vec<String>),
+    Compiled { ir_refs: Vec<String>, ll_hash: Hash },
+    Reused(Hash),
     Refused(String),
 }
 
-/// Emit LLVM IR from a checked `.oleap` artifact, compile it to relocatable object `o_tmp`, and
-/// return the external IR symbol names (`world.c_name`) referenced by the module (or a launcher
-/// refusal if a non-`module` file left declarations deferred under `compiler.postponeCompile`).
+/// Emit LLVM IR from a checked `.oleap` artifact, link any `@[extern c inline "..."]` shims via
+/// `compile_shim_bc` + `llvm-link` so `opt` inlines them into their callers, compile to relocatable
+/// object `o_tmp`, and return the external IR symbol names (`world.c_name`) referenced by the module
+/// (or a launcher refusal if a non-`module` file left declarations deferred under
+/// `compiler.postponeCompile`). When `prev_ll_hash` matches the blake3 hash of the emitted LLVM IR,
+/// rendered inline C shims, compiler ID, ABI digest, and compile flags, returns `Reused` without
+/// invoking `opt`, `llc`, or `clang`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compile_module_from_artifact(
     artifact_path: &Path,
@@ -470,13 +779,17 @@ pub(super) fn compile_module_from_artifact(
     uses_lean_pkg: bool,
     allowed_mods: &ModSet,
     world: &ExeWorld,
+    compiler_id: &[u8; 32],
+    abi_sha256: &str,
+    flags: &ExeCompileFlags,
+    prev_ll_hash: Option<Hash>,
     o_tmp: &Path,
+    compile_shim_bc: impl Fn(&str, &Path) -> Result<(), String>,
 ) -> Result<CompileArtifact, String> {
     let artifact = Artifact::map(artifact_path, hash)?;
-    let is_module = read_is_module(&artifact);
     let mapped = MappedSections::open(&artifact)?;
-    let tables = mapped.tables();
-    if !is_module && tables.iter().any(|&tbl| has_postponed_compile_entries(tbl)) {
+    let meta = ExeArtifactMeta::read(&artifact, &mapped);
+    if meta.has_postponed_compile {
         return Ok(CompileArtifact::Refused(format!(
             "{module_name} has declarations deferred by compiler.postponeCompile"
         )));
@@ -512,65 +825,6 @@ pub(super) fn compile_module_from_artifact(
         }
     }
 
-    let mut builtin_inits: Vec<InitEntry> = Vec::new();
-    let mut regular_inits: Vec<InitEntry> = Vec::new();
-    let mut seen_inits: FxHashSet<(ExeName, Option<ExeName>, bool)> = FxHashSet::default();
-    let mut init_order: Vec<ExeName> = Vec::new();
-    let mut decl_positions: FxHashMap<ExeName, (usize, usize)> = FxHashMap::default();
-    let mut exports: Vec<(ExeName, String)> = Vec::new();
-    let mut seen_exports: FxHashSet<(ExeName, String)> = FxHashSet::default();
-    let mut meta_decls: FxHashSet<ExeName> = FxHashSet::default();
-
-    for &tbl in &tables {
-        let mut btmp = Vec::new();
-        read_init_attr_from_entries(tbl, "Lean.builtinInitAttr", true, &mut btmp);
-        for item in btmp {
-            if seen_inits.insert((item.decl.clone(), item.init_fn.clone(), item.is_builtin)) {
-                builtin_inits.push(item);
-            }
-        }
-        let mut rtmp = Vec::new();
-        read_init_attr_from_entries(tbl, "Lean.regularInitAttr", false, &mut rtmp);
-        for item in rtmp {
-            if seen_inits.insert((item.decl.clone(), item.init_fn.clone(), item.is_builtin)) {
-                regular_inits.push(item);
-            }
-        }
-        read_init_order_from_entries(tbl, &mut init_order);
-        read_decl_positions_from_entries(tbl, &mut decl_positions);
-        for item in read_export_attr_from_entries(tbl) {
-            if seen_exports.insert(item.clone()) {
-                exports.push(item);
-            }
-        }
-        read_meta_ext_from_entries(tbl, &mut meta_decls);
-    }
-
-    // Only touch `Section::ColdEntries` (for `Lean.declRangeExt`) when a module mixes both
-    // `builtin_initialize` and `initialize` without their order, and the section is present in the artifact file.
-    if init_order.is_empty()
-        && !builtin_inits.is_empty()
-        && !regular_inits.is_empty()
-        && artifact.has_section(Section::ColdEntries)
-        && let Ok(meta) = artifact.file.metadata()
-        && let Ok((offset, len, cold_hash)) = artifact.place(Section::ColdEntries)
-        && (offset as u64).saturating_add(len as u64) <= meta.len()
-        && let Ok(cold_reg) = lean_rt::region::map_section(
-            &artifact.path,
-            &artifact.file,
-            offset,
-            len,
-            &cold_hash,
-        )
-    {
-        let cold_root = cold_reg.root();
-        for part in 0..3 {
-            read_decl_positions_from_entries(cold_root.field(part), &mut decl_positions);
-        }
-    }
-
-    let inits = merge_init_entries(builtin_inits, regular_inits, &init_order, &decl_positions);
-
     let mut closed_terms: FxHashSet<ExeName> = FxHashSet::default();
     for &d in &decls {
         let head = decode_head(d);
@@ -596,26 +850,57 @@ pub(super) fn compile_module_from_artifact(
                     "{module_name}: invalid main function, incorrect arity ({arity})"
                 ));
             }
-            Ok((arity, main_returns_uint32(&artifact)))
+            Ok((arity, meta.main_returns_uint32))
         })
         .transpose()?;
 
     let info = ExeModuleInfo {
         module_name: mname,
         pkg,
-        is_module,
+        is_module: meta.is_module,
         uses_lean_pkg,
         imports,
         decls,
-        meta_decls,
-        inits,
-        exports,
+        meta_decls: meta.meta_decls,
+        inits: meta.inits,
+        exports: meta.exports,
         closed_terms,
         main_info,
         fingerprint: *hash,
     };
 
-    let (ll, ir_refs) = emit_exe_module_with_refs_in_closure(&info, world, Some(allowed_mods));
-    compile_ll_str_to_obj(&ll, o_tmp)?;
-    Ok(CompileArtifact::Compiled(ir_refs))
+    let EmittedExeModule {
+        ll_ir,
+        ir_refs,
+        inline_c_shims,
+    } = emit_exe_module_with_refs_in_closure(&info, world, Some(allowed_mods), flags.debug);
+    let c_src = (!inline_c_shims.is_empty()).then(|| render_inline_c_shims(&inline_c_shims));
+    let mut lh = blake3::Hasher::new();
+    lh.update(b"direct-llvm-ll-v1\0");
+    lh.update(compiler_id);
+    lh.update(abi_sha256.as_bytes()).update(b"\0");
+    flags.hash_into(&mut lh);
+    lh.update(&(ll_ir.len() as u64).to_le_bytes());
+    lh.update(ll_ir.as_bytes());
+    if let Some(src) = &c_src {
+        lh.update(&(src.len() as u64).to_le_bytes());
+        lh.update(src.as_bytes());
+    }
+    let ll_hash: Hash = lh.finalize().into();
+    if prev_ll_hash == Some(ll_hash) {
+        return Ok(CompileArtifact::Reused(ll_hash));
+    }
+    if let Some(c_src) = c_src {
+        let shim_bc = o_tmp.with_file_name(format!(
+            "{module_name}.llvm.shim.bc.tmp.{}",
+            leap_sys::fs::unique_name()
+        ));
+        let res = compile_shim_bc(&c_src, &shim_bc)
+            .and_then(|()| compile_ll_str_with_bc_to_obj(&ll_ir, Some(&shim_bc), o_tmp, flags));
+        let _ = std::fs::remove_file(&shim_bc);
+        res?;
+    } else {
+        compile_ll_str_with_bc_to_obj(&ll_ir, None, o_tmp, flags)?;
+    }
+    Ok(CompileArtifact::Compiled { ir_refs, ll_hash })
 }

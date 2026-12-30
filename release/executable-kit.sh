@@ -3,7 +3,7 @@
 # used to build the kit against the exact runtime and set going into the release.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-stock=$1
+stock=$(cd "$1" && pwd -P)
 release=$2
 dest=$3
 stage=$(mktemp -d)
@@ -170,7 +170,11 @@ def make_proj(root: Path) -> None:
         'weakLeancArgs = ["-DWEAK_EXE=1"]\n'
         'moreLeancArgs = ["-DMORE_EXE=1"]\n'
     )
-    (root / "Lib.lean").write_text('def val : String := "ok"\n')
+    (root / "Lib.lean").write_text(
+        '@[extern c inline "(#1 + WEAK_PKG + MORE_PKG + WEAK_LIB + MORE_LIB)"]\n'
+        'opaque cAdd (x : UInt64) : UInt64\n'
+        'def val : String := s!"ok {cAdd 42}"\n'
+    )
     (root / "Main.lean").write_text('import Lib\ndef main : IO Unit := IO.println val\n')
 
 stock_ws = stage / "pin-stock"
@@ -239,7 +243,9 @@ def norm_link(argv: list[str], root: Path) -> list[str]:
             i += 2
             continue
         if a.endswith(".c.o.export"):
-            out.append("OBJ:" + Path(a).name)
+            out.append("OBJ:" + Path(a).name[:-len(".c.o.export")])
+        elif a.endswith(".llvm.o"):
+            out.append("OBJ:" + Path(a).name[:-len(".llvm.o")])
         else:
             out.append(a.replace(root_s, "ROOT"))
         i += 1
@@ -293,11 +299,15 @@ for line in clang_log.read_text().splitlines():
         leap_link = norm_link(argv, cache)
 
 assert set(stock_compiles) == {"Lib.c.o.export", "Main.c.o.export"}, stock_compiles
-assert set(leap_compiles) == set(stock_compiles), (leap_compiles.keys(), stock_compiles.keys())
-for mod in sorted(stock_compiles):
-    assert leap_compiles[mod] == stock_compiles[mod], (
-        f"compile flags mismatch for {mod}:\n  leap : {leap_compiles[mod]}\n  stock: {stock_compiles[mod]}"
+assert set(leap_compiles) == {"Lib.llvm.shim.bc"}, (
+    f"expected clang -emit-llvm -c only for Lib's inline-C shim, got {sorted(leap_compiles)}"
+)
+for flag in ("-DWEAK_PKG=1", "-DMORE_PKG=1", "-DWEAK_LIB=1", "-DMORE_LIB=1"):
+    assert flag in leap_compiles["Lib.llvm.shim.bc"], (
+        f"missing {flag} in shim compile flags: {leap_compiles['Lib.llvm.shim.bc']}"
     )
+pin_out = subprocess.run([str(leap_ws / ".lake/build/bin/pin")], check=True, capture_output=True, text=True).stdout.strip()
+assert pin_out == "ok 46", f"unexpected pin output: {pin_out!r}"
 assert stock_link is not None and leap_link is not None, (stock_link, leap_link)
 if sys.platform == "darwin":
     sdk = subprocess.run(["/usr/bin/xcrun", "--show-sdk-path"], capture_output=True, text=True, check=True).stdout.strip()

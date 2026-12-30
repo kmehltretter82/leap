@@ -104,14 +104,23 @@ fn cgroup_limit_in(mut dir: PathBuf, root: &Path, mut limit: u64) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_total_memory() -> Option<u64> {
-    let mut total = 0u64;
-    let mut size = size_of::<u64>();
-    // SAFETY: `sysctlbyname` writes at most `size` (8) bytes into `total`.
+fn macos_sysctl(mib: &mut [libc::c_int], buf: &mut [u8]) -> Option<usize> {
+    let mut size = buf.len();
+    let out = if buf.is_empty() { std::ptr::null_mut() } else { buf.as_mut_ptr().cast() };
+    // SAFETY: the MIB and output slices are live for the call. A null output requests only the size;
+    // otherwise sysctl writes at most `size` bytes to the buffer.
     let rc = unsafe {
-        libc::sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut total).cast(), &mut size, std::ptr::null_mut(), 0)
+        libc::sysctl(mib.as_mut_ptr(), mib.len().try_into().ok()?, out, &mut size, std::ptr::null_mut(), 0)
     };
-    (rc == 0 && total > 0).then_some(total)
+    (rc == 0).then_some(size)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_total_memory() -> Option<u64> {
+    let mut buf = [0; size_of::<u64>()];
+    let n = macos_sysctl(&mut [libc::CTL_HW, libc::HW_MEMSIZE], &mut buf)?;
+    let total = u64::from_ne_bytes(buf);
+    (n == buf.len() && total > 0).then_some(total)
 }
 
 #[cfg(target_os = "macos")]
@@ -270,6 +279,34 @@ pub fn process_name(pid: u32) -> Option<String> {
     let text = slice.split(|&b| b == 0).next().unwrap_or_default();
     let name = String::from_utf8_lossy(text).into_owned();
     (!name.is_empty()).then_some(name)
+}
+
+/// The known worker subcommand of a sampled `leap-elab` process, when available.
+#[cfg(target_os = "macos")]
+pub fn worker_role(pid: u32) -> Option<&'static str> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.try_into().ok()?];
+    let size = macos_sysctl(&mut mib, &mut [])?;
+    // A short buffer can return the tail of the argument block. Leave a byte to detect a truncated read.
+    let mut buf = vec![0; size.checked_add(1)?];
+    let n = macos_sysctl(&mut mib, &mut buf)?;
+    if n >= buf.len() { return None; }
+    worker_role_from_args(&buf[..n])
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn worker_role_from_args(buf: &[u8]) -> Option<&'static str> {
+    // KERN_PROCARGS2 returns argc, the executable path, NUL padding and argv. Only inspect argv[1].
+    let (argc, strings) = buf.split_first_chunk::<4>()?;
+    if i32::from_ne_bytes(*argc) < 2 { return None; }
+    let path = std::ffi::CStr::from_bytes_until_nul(strings).ok()?;
+    let rest = &strings[path.to_bytes_with_nul().len()..];
+    let argv = &rest[rest.iter().position(|&b| b != 0)?..];
+    match argv.split_inclusive(|&b| b == 0).nth(1)? {
+        b"build-worker\0" => Some("build-worker"),
+        b"kernel-worker\0" => Some("kernel-worker"),
+        b"native-env\0" => Some("native-env"),
+        _ => None,
+    }
 }
 
 /// The total memory budget of this machine or cgroup: `MemTotal`, bounded by any enclosing cgroup v2 limit.
@@ -576,6 +613,26 @@ mod tests {
         assert!(plan <= total, "plan memory ({plan}) must not exceed total ({total})");
     }
 
+    #[test]
+    fn worker_role_reads_only_a_complete_second_argument() {
+        let args = |argc: i32, tail: &[u8]| {
+            worker_role_from_args(&[&argc.to_ne_bytes()[..], b"/path with spaces/leap-elab\0\0\0", tail].concat())
+        };
+        assert_eq!(args(2, b"leap-elab\0build-worker\0"), Some("build-worker"));
+        assert_eq!(args(2, b"/path with spaces/\xff\0kernel-worker\0"), Some("kernel-worker"));
+        assert_eq!(args(3, b"leap-elab\0native-env\0\xff\0"), Some("native-env"));
+        assert_eq!(args(3, b"leap-elab\0build\0build-worker\0"), None);
+        assert_eq!(args(2, b"leap-elab\0--kernel-worker\0"), None);
+        assert_eq!(args(2, b"leap-elab\0native-env\xff\0"), None);
+        assert_eq!(args(1, b"leap-elab\0native-env\0"), None);
+        assert_eq!(args(2, b"leap-elab\0\0native-env\0"), None);
+        assert_eq!(args(2, b"leap-elab\0build-worker"), None);
+        assert_eq!(args(2, b"leap-elab\0"), None);
+        assert_eq!(args(2, b""), None);
+        assert_eq!(worker_role_from_args(&[2, 0]), None);
+        assert_eq!(worker_role_from_args(&2i32.to_ne_bytes()), None);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_process_memory_name_and_children_report_live_tree() {
@@ -594,6 +651,7 @@ mod tests {
         let child_mem = process_memory(child_pid);
         let _ = child.kill();
         let _ = child.wait();
+        assert_eq!(worker_role(child_pid), None);
         assert!(kids.contains(&child_pid), "expected {child_pid} in {kids:?}");
         let child_mem = child_mem.expect("process_memory(child)");
         assert!(child_mem.rss > 0, "expected positive child RSS, got {child_mem:?}");

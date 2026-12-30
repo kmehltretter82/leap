@@ -43,17 +43,22 @@ struct DepElim {
 }
 
 impl<C: Core> Elab<C> {
+    /// Whether `elabMatchSyntax` takes the `match`: one with quotations as patterns.
+    pub(super) fn is_syntax_match(&self, stx: &Syntax) -> bool {
+        self.match_alt_views(&stx.arg(5)).iter().any(|a| a.patterns.iter().any(|p| self.is_quot(p) || p.kind() == self.k.named_pattern && self.is_quot(&p.arg(3))))
+    }
+
     /// `match` (Lean's `elabMatch`).
     pub(super) fn elab_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
-        let alts = self.match_alt_views(&stx.arg(5));
-        // `elabMatchSyntax`: a match with quotation patterns is a syntax match (`adaptExpander match_syntax.expand`).
-        if alts.iter().any(|a| a.patterns.iter().any(|p| self.is_quot(p) || p.kind() == self.k.named_pattern && self.is_quot(&p.arg(3)))) {
-            let term = self.expand_syntax_match(stx)?;
+        // `adaptExpander match_syntax.expand`.
+        if self.is_syntax_match(stx) {
+            let term = self.expand_syntax_match(stx)?.with_quotation_info(stx.synth_info(), stx);
             return self.with_macro_expansion_info(stx, &term, |me| me.elab(&term, expected));
         }
         if let Some(expanded) = self.expand_grouped_alts(stx, 5) {
             return self.with_macro_expansion_info(stx, &expanded, |me| me.elab_term(&expanded, expected, true, true));
         }
+        let alts = self.match_alt_views(&stx.arg(5));
         let discrs: Vec<Syntax> = stx.arg(3).args().iter().filter(|d| d.kind() == self.k.match_discr).cloned().collect();
         let motive = stx.arg(2);
         // `match d with | y => rhs` with `y` a pattern variable: `let y := d; rhs`.
@@ -64,7 +69,7 @@ impl<C: Core> Elab<C> {
             }
         }
         if motive.nargs() == 0 && !discrs.iter().all(|d| self.is_atomic_discr(&d.arg(1))) {
-            return self.expand_non_atomic_discrs(stx, &discrs, expected);
+            return self.elab_lifting_discrs(stx, 3, &discrs, |d| d.arg(1), |d, hole| d.set_arg(1, hole), expected);
         }
         if motive.nargs() > 0 && discrs.iter().any(|d| d.arg(0).nargs() > 0) {
             return err("match motive should not be provided when discriminants with equality proofs are used");
@@ -229,7 +234,12 @@ impl<C: Core> Elab<C> {
                 expanded.extend(groups.args().iter().step_by(2).map(|patterns| alt.set_arg(1, Syntax::node(self.k.null, vec![patterns.clone()]))));
             }
         }
-        Some(stx.set_arg(alts, stx.arg(alts).set_arg(0, Syntax::node(self.k.null, expanded))))
+        // The quotation of a new `match`, its parts spliced in.
+        let info = stx.synth_info();
+        let at = |s: &Syntax| Syntax(s.0.clone(), info);
+        let expanded = at(&stx.arg(alts).set_arg(0, at(&Syntax::node(self.k.null, expanded))));
+        let args = stx.args().iter().enumerate().map(|(i, a)| if i == alts { expanded.clone() } else { at(a) }).collect();
+        Some(Syntax::with_info(crate::syntax::Node::Node(stx.kind(), args), info))
     }
 
     /// The alternatives of a `match`, `| p₁ | p₂ => rhs` as one alternative per pattern sequence.
@@ -298,7 +308,7 @@ impl<C: Core> Elab<C> {
     /// Lean's `elabNoMatch`: `nomatch d₁, …, dₙ`, the match of the discriminants without alternatives, the
     /// non-atomic ones bound first by `let_mvar%`.
     pub(super) fn elab_no_match(&mut self, stx: &Syntax, expected: Option<Expr>) -> R<Expr> {
-        let discrs: Vec<Syntax> = stx.arg(1).args().iter().filter(|d| d.atom_val() != Some(",")).cloned().collect();
+        let discrs: Vec<Syntax> = stx.arg(1).args().iter().step_by(2).cloned().collect();
         if discrs.iter().all(|d| self.is_atomic_discr(d)) {
             let expected = self.wait_expected_type(expected)?;
             // Wait for the discriminants' types.
@@ -311,31 +321,7 @@ impl<C: Core> Elab<C> {
             let discrs: Vec<Syntax> = discrs.into_iter().map(|d| Syntax::node(self.k.match_discr, vec![null.clone(), d])).collect();
             return self.elab_match_aux(None, &discrs, Vec::new(), &null, expected);
         }
-        let mut new_discrs = Vec::new();
-        let mut lets = Vec::new();
-        for d in discrs {
-            if self.is_atomic_discr(&d) {
-                new_discrs.push(d);
-                continue;
-            }
-            let x = self.macro_scoped("x");
-            new_discrs.push(Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::ident(x)]));
-            lets.push((x, d));
-        }
-        let mut sep = Vec::new();
-        for (i, d) in new_discrs.into_iter().enumerate() {
-            if i > 0 {
-                sep.push(Syntax::atom(","));
-            }
-            sep.push(d);
-        }
-        let mut args = stx.args().to_vec();
-        args[1] = Syntax::node(self.k.null, sep);
-        let mut body = Syntax::node(stx.kind(), args);
-        for (x, t) in lets.into_iter().rev() {
-            body = Syntax::node(self.k.let_mvar, vec![Syntax::atom("let_mvar%"), Syntax::atom("?"), Syntax::ident(x), Syntax::atom(":="), t, Syntax::atom(";"), body]);
-        }
-        self.elab_term(&body, expected, true, true)
+        self.elab_lifting_discrs(stx, 1, &discrs, |d| d.clone(), |_, hole| hole, expected)
     }
 
     /// Lean's `elabNoFun`: `nofun`, `fun a₁ … aₙ => nomatch a₁, …, aₙ` over the expected type's binders.
@@ -364,36 +350,30 @@ impl<C: Core> Elab<C> {
         d.is_ident() || (d.kind() == self.k.explicit && d.arg(1).is_ident()) || d.kind() == self.k.synthetic_hole
     }
 
-    /// Lean's `expandNonAtomicDiscrs?`: each non-atomic discriminant `t` bound as `let_mvar% ?x := t`.
-    fn expand_non_atomic_discrs(&mut self, stx: &Syntax, discrs: &[Syntax], expected: Option<Expr>) -> R<Expr> {
-        let mut new_discrs = Vec::new();
+    /// The macro expansion of `stx` whose argument `at`, the discriminants `discrs`, has a fresh `?x` in place of each
+    /// non-atomic term `t` (`expandNonAtomicDiscrs?`), under `let_mvar% ?x := t`: `term` is a discriminant's term and
+    /// `replace` the discriminant with another one.
+    fn elab_lifting_discrs(&mut self, stx: &Syntax, at: usize, discrs: &[Syntax], term: impl Fn(&Syntax) -> Syntax, replace: impl Fn(&Syntax, Syntax) -> Syntax, expected: Option<Expr>) -> R<Expr> {
+        let info = stx.synth_info();
+        let atom = |s| Syntax::atom(s).quoted_at(info);
+        let mut lifted = Vec::new();
         let mut lets = Vec::new();
         for d in discrs {
-            if self.is_atomic_discr(&d.arg(1)) {
-                new_discrs.push(d.clone());
+            let t = term(d);
+            if self.is_atomic_discr(&t) {
+                lifted.push(d.clone());
                 continue;
             }
-            let x = self.macro_scoped("x");
-            let hole = Syntax::node(self.k.synthetic_hole, vec![Syntax::atom("?"), Syntax::ident(x)]);
-            new_discrs.push(Syntax::node(d.kind(), vec![d.arg(0), hole]));
-            lets.push((x, d.arg(1)));
+            let x = Syntax::ident(self.macro_scoped("x")).quoted_at(info);
+            lifted.push(replace(d, Syntax::node(self.k.synthetic_hole, vec![atom("?"), x.clone()]).quoted_at(info)));
+            lets.push((x, t));
         }
-        let mut sep = Vec::new();
-        for (i, d) in new_discrs.into_iter().enumerate() {
-            if i > 0 {
-                sep.push(Syntax::atom(","));
-            }
-            sep.push(d);
-        }
-        let mut args = stx.args().to_vec();
-        args[3] = Syntax::node(self.k.null, sep);
-        let mut body = Syntax::node(stx.kind(), args);
+        let mut body = stx.set_arg(at, Syntax::sep(self.k.null, lifted, atom(", ")));
         for (x, t) in lets.into_iter().rev() {
-            body = Syntax::node(self.k.let_mvar, vec![Syntax::atom("let_mvar%"), Syntax::atom("?"), Syntax::ident(x), Syntax::atom(":="), t, Syntax::atom(";"), body]);
+            body = Syntax::node(self.k.let_mvar, vec![atom("let_mvar%"), atom("?"), x, atom(":="), t, atom(";"), body]).quoted_at(info);
         }
-        self.elab_term(&body, expected, true, true)
+        self.with_macro_expansion_info(stx, &body, |me| me.elab_term(&body, expected, true, true))
     }
-
 
     /// Lean's `elabMatchAux`.
     fn elab_match_aux(&mut self, generalizing: Option<bool>, discr_stxs: &[Syntax], mut alts: Vec<AltView>, motive: &Syntax, expected: Expr) -> R<Expr> {

@@ -6,6 +6,16 @@ fn coercion_unfolding_tags_reach_lean_importers() {
     ]);
 }
 
+/// Lean code finds the position of a structural recursion's argument, by which its `whnf` unfolds applications, in the
+/// module of the function and in an importer (#1511).
+#[test]
+fn a_recursions_argument_position_reaches_lean_code() {
+    check_project(&[
+        ("Aeneas.Command", include_str!("../fixtures/rec_arg_pos.lean")),
+        ("Aeneas", include_str!("../fixtures/rec_arg_pos_importer.lean")),
+    ]);
+}
+
 #[test]
 fn instance_reducibility_is_visible_from_header_onward() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_header_reducibility.lean"))]);
@@ -6388,7 +6398,7 @@ fn lsp_viewport_streaming_match_stock() {
 
 /// Editing below declarations refused by the kernel (including `maxHeartbeats` and `maxRecDepth`
 /// limits while workspace imports are in flight on open) must preserve refusals and limits across
-/// rollback, matching stock Lean 4.37.
+/// rollback, matching stock Lean 4.37. All the refusals of `refused_declarations.lean` are reported, at their places.
 #[test]
 fn lsp_rollback_refusals_match_stock() {
     use std::fs;

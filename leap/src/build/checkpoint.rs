@@ -1392,6 +1392,8 @@ pub(super) struct Zygote<'a> {
     /// The modules the user's cache lacks, counted, and the lane's changes and that count at the last install.
     uncached_count: usize,
     install_stamp: (u64, usize),
+    /// Whether the last pass installed what a module that waits may need ([`Zygote::has_ahead`]).
+    installed_ahead: bool,
     /// The user's cache, which a plan's build takes modules from ([`Zygote::publish_cached`]), the modules it looked up
     /// there and the cache lacks, and the published modules' artifacts it read from their checkpoints.
     cache: Option<CacheInputs<'a>>,
@@ -1872,7 +1874,7 @@ impl<'a> Zygote<'a> {
             learned: Default::default(), constant_demand: Default::default(), persisted_learned: Default::default(), learned_since_ir_release: 0, cache,
             uncached: vec![false; n], unrecorded, module_keys, canon_ws, source_paths, published: vec![None; n], parser_reports: Default::default(), lane_modules: vec![Vec::new(); lanes.count],
             olean_sizes: layout.oleans.iter().map(|o| o.as_ref().and_then(|p| fs::metadata(p).ok()).map_or(0, |m| m.len())).collect(),
-            ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), progress, reported: vec![false; n], needs_verify,
+            ended: Vec::new(), absorbed_directory: false, uncached_count: 0, install_stamp: (u64::MAX, 0), installed_ahead: false, progress, reported: vec![false; n], needs_verify,
             cached_from_user: vec![false; n], published_rows: vec![None; n], info_dirty: true,
             pending_kernel_restage: None, pending_dep_write: None, pending_simp_restage: None, pending_inst_restage: None,
             dep_kernel_cache, dep_kernel_boundary_done: false,
@@ -3860,6 +3862,20 @@ impl<'a> Zygote<'a> {
         }
     }
 
+    /// Whether every module that is known to be built runs in its lane. This process then has nothing to do but what a module may need that
+    /// waits for them, such as a root that imports the whole project: it is built or found once their interfaces are known.
+    fn only_waits(&self) -> bool {
+        let mut runs = false;
+        self.cache.is_some() && (self.layout.deps..self.layout.names.len()).all(|d| {
+            let to_build = self.lane.selected[d] && self.uncached[d] && !self.lane.is_published(d);
+            runs |= to_build && self.lane.is_claimed(d);
+            !to_build || self.lane.is_claimed(d)
+        }) && runs
+    }
+
+    /// Whether [`Zygote::install`] has yet to install what a module that waits may need.
+    pub(super) fn has_ahead(&self) -> bool { !self.installed_ahead && self.only_waits() }
+
     /// Install the modules published since, in build order, that a module still unpublished imports, directly or not.
     /// Once a lane's module is published, its process is about to end and its lane to fork again: install stops after
     /// the module it restored then, and the next pass goes on from there, so that no lane waits for a pass of restores.
@@ -3868,7 +3884,9 @@ impl<'a> Zygote<'a> {
         // Nothing turned published, unpublished or missing from the user's cache since the last pass: nothing new to install.
         let exact_repack = self.has_pending_exact_repack();
         let stamp = (self.lane.changes, self.uncached_count);
-        if !exact_repack && stamp == self.install_stamp { return false; }
+        let ahead = self.only_waits();
+        if !exact_repack && stamp == self.install_stamp && ahead == self.installed_ahead { return false; }
+        self.installed_ahead = ahead;
         self.install_stamp = stamp;
         let remaining = self.remaining_unpublished();
         if remaining == 0 && !exact_repack {
@@ -3908,7 +3926,15 @@ impl<'a> Zygote<'a> {
             .filter(|&k| self.lane.selected[k] && !self.lane.is_published(k) && self.layout.oleans[k].is_none())
             .count();
         self.find_unneeded(&needed_repack);
-        let warm_zygote = remaining_source > 1 && !self.is_remaining_chain();
+        let warm_zygote = !ahead && remaining_source > 1 && !self.is_remaining_chain();
+        // What only a module that waits may need. One that the kernel would have to check again is left until something does.
+        let mut only_ahead = vec![false; n];
+        if ahead {
+            for k in 0..n {
+                only_ahead[k] = may_be_needed[k] && !needed_elab[k] && !needed_repack[k];
+                needed_elab[k] |= may_be_needed[k];
+            }
+        }
         let installed_before = self.installed_count;
         let mut installed_elab = false;
         let mut installed_kernel = false;
@@ -3975,6 +4001,7 @@ impl<'a> Zygote<'a> {
                 && self.baseline_overrides[k].is_none()
                 && !self.baseline_consistent[k]
                 && self.cx.e.m.kernel.is_some();
+            if likely_repack && only_ahead[k] { continue; }
             if likely_repack {
                 if repack_slots == 0 {
                     deferred_repack = true;
