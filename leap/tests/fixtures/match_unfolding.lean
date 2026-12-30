@@ -18,7 +18,7 @@ def nested (a : Nat) (h : a = (match same 0 with | 0 => a | _ + 1 => 5)) : Nat :
   | 0 => 10
   | n + 1 => n + 20
 
-/-- A caller's own rule isn't asked about anything within such a match. -/
+-- A caller's own rule isn't asked about anything within such a match.
 run_meta do
   let some value := (← getConstInfo ``nested).value? | throwError "no value"
   lambdaTelescope value fun _ e => do
@@ -29,7 +29,7 @@ run_meta do
 def probe : Nat := Nat.zero
 def pick (n : Nat) : Nat := match n with | 0 => 0 | k + 1 => k
 
-/-- A caller's rule can answer differently each time: this one lets `probe` be unfolded once. -/
+-- A caller's rule can answer differently each time: this one lets `probe` be unfolded once.
 run_meta do
   for t in [mkConst ``probe, mkApp (mkConst ``pick) (mkConst ``probe)] do
     let calls ← IO.mkRef (0 : Nat)
