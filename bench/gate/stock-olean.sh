@@ -6523,7 +6523,7 @@ TOML
 import Lean
 open Lean Elab
 
-unsafe def checkMod (modName expr : String) : IO Unit := do
+unsafe def loadModEnv (modName : String) : IO Environment := do
   let headerSrc := s!"import {modName}\n"
   let inputCtx := Parser.mkInputContext headerSrc "<input>"
   let (header, _, msgs) ← Parser.parseHeader inputCtx
@@ -6534,13 +6534,26 @@ unsafe def checkMod (modName expr : String) : IO Unit := do
   if msgs.hasErrors then
     for m in msgs.toList do IO.eprintln (← m.toString)
     IO.Process.exit 1
+  return env
+
+unsafe def checkInEnv (env : Environment) (modName expr : String) : IO Unit := do
   let cmdSrc := s!"theorem check_it : {expr} = 42 := by rfl\n"
   let cmdCtx := Parser.mkInputContext cmdSrc "<cmd>"
-  let st ← IO.processCommands cmdCtx { pos := 0, recovering := false } (Command.mkState env msgs {})
+  let st ← IO.processCommands cmdCtx { pos := 0, recovering := false } (Command.mkState env {} {})
   if st.commandState.messages.hasErrors then
     for m in st.commandState.messages.toList do IO.eprintln (← m.toString)
     IO.Process.exit 1
   IO.println s!"OK:{modName}:{st.commandState.env.contains `check_it}"
+
+unsafe def checkMod (modName expr : String) : IO Unit := do
+  let env ← loadModEnv modName
+  checkInEnv env modName expr
+
+unsafe def grabLiveExpr : IO Expr := do
+  let env ← importModules #[{ module := `Init }] {}
+  match env.find? `Nat.add with
+  | some c => return c.type
+  | none => throw (IO.userError "Nat.add missing")
 
 unsafe def main (args : List String) : IO Unit := do
   if args.head? == some "--ping" then
@@ -6556,9 +6569,49 @@ unsafe def main (args : List String) : IO Unit := do
   enableInitializersExecution
   match rest with
   | "--two" :: m1 :: e1 :: m2 :: e2 :: _ =>
-    checkMod m1 e1
+    let has1 ← do
+      let env1 ← loadModEnv m1
+      pure (env1.contains e1.toName)
+    IO.println s!"CONTAINS:{m1}:{has1}"
     enableInitializersExecution
     checkMod m2 e2
+  | "--same-and-subset" :: fullMod :: fullExpr :: subMod :: subExpr :: _ =>
+    let env1 ← loadModEnv fullMod
+    checkInEnv env1 fullMod fullExpr
+    -- Same header again without reusing `env1` (while `env1` stays live):
+    enableInitializersExecution
+    let env2 ← loadModEnv fullMod
+    checkInEnv env2 fullMod fullExpr
+    -- Strict subset header while `env1` & `env2` stay live: must NOT see `Target.answer`:
+    enableInitializersExecution
+    let envSub ← loadModEnv subMod
+    let hasSub := envSub.contains `Target.baseVal
+    let hasSup := envSub.contains `Target.answer
+    checkInEnv envSub subMod subExpr
+    -- Touch `env1` after the subset import to prove it stayed live the whole time:
+    IO.println s!"SUBSET:hasSub={hasSub}:hasSup={hasSup}:env1HasSup={env1.contains `Target.answer}"
+  | "--disjoint-live" :: m1 :: e1 :: m2 :: _ =>
+    let env1 ← loadModEnv m1
+    checkInEnv env1 m1 e1
+    enableInitializersExecution
+    let rejected ← try
+      let _ ← importModules #[{ module := m2.toName }] {} (loadExts := true)
+      pure "UNEXPECTED_OK"
+    catch e =>
+      pure (toString e)
+    IO.println s!"REJECTED:{rejected}"
+    -- `env1` must remain completely intact after refusal:
+    checkInEnv env1 m1 e1
+  | "--live-expr" :: modName :: _ =>
+    let expr ← grabLiveExpr
+    enableInitializersExecution
+    let rejected ← try
+      let _ ← importModules #[{ module := modName.toName }] {} (loadExts := true)
+      pure "UNEXPECTED_OK"
+    catch e =>
+      pure (toString e)
+    IO.println s!"REJECTED:{rejected}"
+    IO.println s!"EXPR_INTACT:{expr.isForall}"
   | _ =>
     let modName := rest.headD "Target.Lib"
     let expr := rest.getD 1 "Target.answer"
@@ -6765,12 +6818,61 @@ TOML
     "$tool_exe" --search-path "$dim_dir/standalone" Solo soloVal)
   [ "$o_sp" = "OK:Solo:true" ]
 
-  # 12. Multiple distinct dynamic `importModules` calls in one process (delta load after initial world replace).
+  # 12a. Sequential disjoint `importModules` after dropping an earlier environment without retained handles succeeds via world replace.
   multi_lp="$dim_dir/target-stock/.lake/build/lib/lean:$dim_dir/standalone"
   o_two=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$multi_lp" PATH="$TC:$PATH" \
     "$tool_exe" --two Target.Lib Target.answer2 Solo soloVal)
-  expected_two=$(printf 'OK:Target.Lib:true\nOK:Solo:true')
+  expected_two=$(printf 'CONTAINS:Target.Lib:true\nOK:Solo:true')
   [ "$o_two" = "$expected_two" ]
+
+  # 12b. Repeated same header and strict-subset header while earlier environments remain live.
+  o_sub=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --same-and-subset Target.Lib Target.answer2 Target.Base 'Target.baseVal + Target.baseVal')
+  expected_sub=$(printf 'OK:Target.Lib:true\nOK:Target.Lib:true\nOK:Target.Base:true\nSUBSET:hasSub=true:hasSup=false:env1HasSup=true')
+  [ "$o_sub" = "$expected_sub" ]
+
+  # 12c. Disjoint second foreign import while an earlier environment stays live returns an actionable IO.Error and leaves `env1` intact.
+  o_disj=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$multi_lp" PATH="$TC:$PATH" \
+    "$tool_exe" --disjoint-live Target.Lib Target.answer2 Solo)
+  grep -q '^OK:Target\.Lib:true$' <<< "$o_disj"
+  grep -q '^REJECTED:.*start a new process' <<< "$o_disj"
+  [ "$(grep -c '^OK:Target\.Lib:true$' <<< "$o_disj")" = 2 ]
+
+  # 12d. Holding a live `Expr` handle before the first foreign import returns an actionable IO.Error and leaves the handle intact.
+  o_expr=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" --live-expr Target.Lib)
+  grep -q '^REJECTED:.*start a new process' <<< "$o_expr"
+  grep -q '^EXPR_INTACT:true$' <<< "$o_expr"
+
+  # 12e. Runtime-linked script functions in `Functions.added` before foreign import remain callable after world replace.
+  cat > "$dim_dir/linked_before.lean" <<'LEAN'
+import Lean
+open Lean Elab
+
+def scriptAdd41 (x : Nat) : Nat := x + 41
+
+unsafe def main (args : List String) : IO Unit := do
+  let f : Nat → Nat := fun x => scriptAdd41 x
+  let before := f 1
+  initSearchPath (← findSysroot)
+  enableInitializersExecution
+  let modName := args.headD "Target.Lib"
+  let expr := args.getD 1 "Target.answer2"
+  let inputCtx := Parser.mkInputContext s!"import {modName}\n" "<input>"
+  let (header, _, msgs) ← Parser.parseHeader inputCtx
+  let (env, msgs) ← processHeader header {} msgs inputCtx
+  if msgs.hasErrors then
+    for m in msgs.toList do IO.eprintln (← m.toString)
+    IO.Process.exit 1
+  let cmdCtx := Parser.mkInputContext s!"theorem check_it : {expr} = 42 := by rfl\n" "<cmd>"
+  let st ← IO.processCommands cmdCtx { pos := 0, recovering := false } (Command.mkState env {} {})
+  if st.commandState.messages.hasErrors then
+    for m in st.commandState.messages.toList do IO.eprintln (← m.toString)
+    IO.Process.exit 1
+  IO.println s!"OK:{modName}:{st.commandState.env.contains `check_it}"
+  IO.println s!"LINKED:{before}:{f 1}"
+LEAN
+  o_linked=$(run_lake_env "$dim_dir/target-stock" bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/linked_before.lean" Target.Lib Target.answer2)
+  expected_linked=$(printf 'OK:Target.Lib:true\nLINKED:42:42')
+  [ "$o_linked" = "$expected_linked" ]
   echo "ok"
 ) 2>&1
 dim_rc=$?

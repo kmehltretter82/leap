@@ -97,32 +97,6 @@ pub struct Provided {
 /// Nonempty directory rows are kept in module order. `None` denotes a missing entry.
 pub type ImageEntries = FxHashMap<Arc<str>, Vec<(usize, [Option<Persistent>; 2])>>;
 
-/// Iterator over an extension's per-module entry arrays across one or more [`Images`] segments.
-pub enum ExtensionRows<'a> {
-    Borrowed(std::iter::Copied<std::slice::Iter<'a, (usize, [Option<Persistent>; 2])>>),
-    Owned(std::vec::IntoIter<(usize, [Option<Persistent>; 2])>),
-}
-
-impl Iterator for ExtensionRows<'_> {
-    type Item = (usize, [Option<Persistent>; 2]);
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::Borrowed(it) => it.next(),
-            Self::Owned(it) => it.next(),
-        }
-    }
-    #[inline]
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        match self {
-            Self::Borrowed(it) => it.size_hint(),
-            Self::Owned(it) => it.size_hint(),
-        }
-    }
-}
-
-impl ExactSizeIterator for ExtensionRows<'_> {}
-
 /// Packed record byte length for one lazy extension entry location (`module: u32, private: u8, part: u8, offset: u64`).
 pub const LAZY_LOCATION_LEN: usize = 4 + 1 + 1 + 8;
 
@@ -132,8 +106,13 @@ struct LazyExt {
     resolved: OnceLock<Result<Vec<(usize, [Option<Persistent>; 2])>, String>>,
 }
 
+enum LazySource {
+    Raw(Arc<[u8]>),
+    Segmented(Vec<(usize, Arc<MappedImages>)>),
+}
+
 struct LazyDirectory {
-    raw: Arc<[u8]>,
+    source: LazySource,
     entries: FxHashMap<Arc<str>, LazyExt>,
 }
 
@@ -341,13 +320,39 @@ impl Images {
                 segments.push((base + *off, Arc::clone(seg)));
             }
         }
+        let mut ext_names: FxHashMap<Arc<str>, LazyExt> = FxHashMap::default();
+        let mut all_names_ok = true;
+        for (_, seg) in &segments {
+            match Images::from_mapped(Arc::clone(seg)).extension_names() {
+                Ok(names) => {
+                    for name in names {
+                        ext_names.entry(name).or_insert_with(|| LazyExt {
+                            offset: 0,
+                            count: 0,
+                            resolved: OnceLock::new(),
+                        });
+                    }
+                }
+                Err(_) => {
+                    all_names_ok = false;
+                    break;
+                }
+            }
+        }
+        let lazy_entries = OnceLock::new();
+        if all_names_ok {
+            let _ = lazy_entries.set(LazyDirectory {
+                source: LazySource::Segmented(segments.clone()),
+                entries: ext_names,
+            });
+        }
         self.mapped = Arc::new(MappedImages {
             number: next_number(),
             modules,
             logged: AtomicUsize::new(0),
             mapping: Mutex::default(),
             entries: OnceLock::new(),
-            lazy_entries: OnceLock::new(),
+            lazy_entries,
             indexing: Mutex::new(()),
             ir_entries: OnceLock::new(),
             lazy_ir_entries: OnceLock::new(),
@@ -518,9 +523,20 @@ impl Images {
         let Some(slot) = lazy.entries.get(ext) else {
             return Some(Ok(&[]));
         };
-        let res = slot
-            .resolved
-            .get_or_init(|| self.decode_lazy_entry_rows(&lazy.raw, slot.offset, slot.count));
+        let res = slot.resolved.get_or_init(|| match &lazy.source {
+            LazySource::Raw(raw) => self.decode_lazy_entry_rows(raw, slot.offset, slot.count),
+            LazySource::Segmented(segments) => {
+                let mut out = Vec::new();
+                for (offset, seg) in segments {
+                    let seg_im = Images::from_mapped(Arc::clone(seg));
+                    let iter = seg_im.extension_entries(ext).map_err(|e| e.to_string())?;
+                    for (m, arrays) in iter {
+                        out.push((offset + m, arrays));
+                    }
+                }
+                Ok(out)
+            }
+        });
         Some(match res {
             Ok(rows) => Ok(rows.as_slice()),
             Err(msg) => Err(region::Error::Format(msg.clone())),
@@ -532,9 +548,12 @@ impl Images {
         let Some(slot) = lazy.entries.get(ext) else {
             return Some(Ok(&[]));
         };
+        let LazySource::Raw(raw) = &lazy.source else {
+            return None;
+        };
         let res = slot
             .resolved
-            .get_or_init(|| self.decode_lazy_ir_rows(&lazy.raw, slot.offset, slot.count));
+            .get_or_init(|| self.decode_lazy_ir_rows(raw, slot.offset, slot.count));
         Some(match res {
             Ok(rows) => Ok(rows.as_slice()),
             Err(msg) => Err(region::Error::Format(msg.clone())),
@@ -561,10 +580,13 @@ impl Images {
             out
         } else if let Some(lazy) = images.lazy_entries.get() {
             let mut out = ImageEntries::with_capacity_and_hasher(lazy.entries.len(), Default::default());
+            let LazySource::Raw(raw) = &lazy.source else {
+                unreachable!("segmented directories are handled above");
+            };
             for (name, slot) in &lazy.entries {
                 let res = slot
                     .resolved
-                    .get_or_init(|| self.decode_lazy_entry_rows(&lazy.raw, slot.offset, slot.count));
+                    .get_or_init(|| self.decode_lazy_entry_rows(raw, slot.offset, slot.count));
                 let rows = res.as_ref().map_err(|e| region::Error::Format(e.clone()))?;
                 out.insert(Arc::clone(name), rows.clone());
             }
@@ -645,11 +667,14 @@ impl Images {
             }
             out
         } else if let Some(lazy) = images.lazy_ir_entries.get() {
+            let LazySource::Raw(raw) = &lazy.source else {
+                unreachable!("segmented IR directories are handled above");
+            };
             let mut out = ImageEntries::with_capacity_and_hasher(lazy.entries.len(), Default::default());
             for (name, slot) in &lazy.entries {
                 let res = slot
                     .resolved
-                    .get_or_init(|| self.decode_lazy_ir_rows(&lazy.raw, slot.offset, slot.count));
+                    .get_or_init(|| self.decode_lazy_ir_rows(raw, slot.offset, slot.count));
                 let rows = res.as_ref().map_err(|e| region::Error::Format(e.clone()))?;
                 out.insert(Arc::clone(name), rows.clone());
             }
@@ -763,22 +788,12 @@ impl Images {
     }
 
     /// The entries of extension `ext` of each module whose image has them: its exported and private entries arrays.
-    pub fn extension_entries(&self, ext: &str) -> Result<ExtensionRows<'_>, region::Error> {
-        if !self.mapped.segments.is_empty() {
-            let mut out = Vec::new();
-            for (offset, seg) in &self.mapped.segments {
-                let seg_im = Images::from_mapped(Arc::clone(seg));
-                for (m, arrays) in seg_im.extension_entries(ext)? {
-                    out.push((offset + m, arrays));
-                }
-            }
-            return Ok(ExtensionRows::Owned(out.into_iter()));
-        }
+    pub fn extension_entries(&self, ext: &str) -> Result<impl ExactSizeIterator<Item = (usize, [Option<Persistent>; 2])> + '_, region::Error> {
         let rows: &[(usize, [Option<Persistent>; 2])] = match self.lazy_extension_rows(ext) {
             Some(res) => res?,
             None => self.entry_directory()?.get(ext).map_or(&[][..], Vec::as_slice),
         };
-        Ok(ExtensionRows::Borrowed(rows.iter().copied()))
+        Ok(rows.iter().copied())
     }
 
     /// [`Images::extension_entries`] as arrays of `T`, each checked to hold `T`s ([`Ref::check_shape`]): each
@@ -909,7 +924,7 @@ impl Images {
     ) {
         let images = Arc::get_mut(&mut self.mapped).expect("setting the lazy directory before sharing images");
         let to_lazy = |toc: FxHashMap<Arc<str>, (usize, usize)>, raw: Arc<[u8]>| LazyDirectory {
-            raw,
+            source: LazySource::Raw(raw),
             entries: toc
                 .into_iter()
                 .map(|(name, (offset, count))| (name, LazyExt { offset, count, resolved: OnceLock::new() }))

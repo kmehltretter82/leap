@@ -716,6 +716,29 @@ enum ImportedStorage<H: Host> {
         registered: FxHashMap<u32, (Kind<H>, bool)>,
         chunks: Box<[std::sync::OnceLock<Box<[Fun<H>]>>]>,
     },
+    /// Dynamically appended segments after the startup imported directory (unused in ordinary builds).
+    Segmented {
+        total: usize,
+        segments: Box<[(usize, std::sync::Arc<ImportedFunctions<H>>)]>,
+    },
+}
+
+#[cold]
+#[inline(never)]
+fn find_segment<H: Host>(segments: &[(usize, std::sync::Arc<ImportedFunctions<H>>)], id: usize) -> (&ImportedFunctions<H>, usize) {
+    let idx = segments.partition_point(|&(base, _)| base <= id).saturating_sub(1);
+    let (base, ref seg) = segments[idx];
+    debug_assert!(id >= base && id < base + seg.len(), "function id {id} out of segment range");
+    (seg.as_ref(), id - base)
+}
+
+#[cold]
+#[inline(never)]
+fn find_segment_mut<H: Host>(segments: &mut [(usize, std::sync::Arc<ImportedFunctions<H>>)], id: usize) -> Option<(&mut ImportedFunctions<H>, usize)> {
+    let idx = segments.partition_point(|&(base, _)| base <= id).saturating_sub(1);
+    let (base, ref mut seg) = segments[idx];
+    debug_assert!(id >= base && id < base + seg.len(), "function id {id} out of segment range");
+    Some((std::sync::Arc::get_mut(seg)?, id - base))
 }
 
 fn decode_mapped_chunk<H: Host>(
@@ -744,6 +767,7 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns.len(),
             ImportedStorage::Mapped { src, .. } => src.len(),
+            ImportedStorage::Segmented { total, .. } => *total,
         }
     }
 
@@ -761,19 +785,27 @@ impl<H: Host> ImportedFunctions<H> {
                 let chunk = chunks[chunk_idx].get_or_init(|| decode_mapped_chunk(src, registered, chunk_idx));
                 &chunk[id % FN_CHUNK]
             }
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.get(local)
+            }
         }
     }
 
     #[inline]
-    fn get_mut(&mut self, id: usize) -> &mut Fun<H> {
+    fn try_get_mut(&mut self, id: usize) -> Option<&mut Fun<H>> {
         match &mut self.storage {
-            ImportedStorage::Eager(fns) => &mut fns[id],
+            ImportedStorage::Eager(fns) => Some(&mut fns[id]),
             ImportedStorage::Mapped { src, registered, chunks } => {
                 let chunk_idx = id / FN_CHUNK;
                 if chunks[chunk_idx].get().is_none() {
                     let _ = chunks[chunk_idx].set(decode_mapped_chunk(src, registered, chunk_idx));
                 }
-                &mut chunks[chunk_idx].get_mut().expect("decoded imported chunk")[id % FN_CHUNK]
+                Some(&mut chunks[chunk_idx].get_mut().expect("decoded imported chunk")[id % FN_CHUNK])
+            }
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment_mut(segments, id)?;
+                seg.try_get_mut(local)
             }
         }
     }
@@ -783,6 +815,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].name(),
             ImportedStorage::Mapped { src, .. } => src.name_at(id),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.name_at(local)
+            }
         }
     }
 
@@ -791,6 +827,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::source_addr),
             ImportedStorage::Mapped { src, .. } => src.decl_addr_at(id),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_decl_addr(local)
+            }
         }
     }
 
@@ -799,6 +839,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(_) => None,
             ImportedStorage::Mapped { src, .. } => Some(src.is_pure_ir_at(id)),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_is_pure_ir(local)
+            }
         }
     }
 
@@ -807,6 +851,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => matches!(fns[id].kind, Kind::Expand(t) if t == target),
             ImportedStorage::Mapped { src, .. } => src.is_expand_to_at(id, target),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_is_expand_to(local, target)
+            }
         }
     }
 
@@ -816,6 +864,10 @@ impl<H: Host> ImportedFunctions<H> {
             ImportedStorage::Eager(fns) => fns[id].native,
             ImportedStorage::Mapped { chunks, .. } => {
                 chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].native)
+            }
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_native(local)
             }
         }
     }
@@ -827,6 +879,10 @@ impl<H: Host> ImportedFunctions<H> {
             ImportedStorage::Mapped { chunks, .. } => {
                 chunks[id / FN_CHUNK].get().and_then(|c| c[id % FN_CHUNK].code)
             }
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_code(local)
+            }
         }
     }
 
@@ -835,6 +891,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::return_type),
             ImportedStorage::Mapped { src, .. } => src.quick_ret_code(id).map(crate::ir::ty_of_code),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_return_type(local)
+            }
         }
     }
 
@@ -843,6 +903,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(Head::params_len),
             ImportedStorage::Mapped { src, .. } => src.quick_arity(id),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_arity(local)
+            }
         }
     }
 
@@ -851,6 +915,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().and_then(Head::sorry_dep),
             ImportedStorage::Mapped { src, .. } => src.quick_sorry_dep(id),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_sorry_dep(local)
+            }
         }
     }
 
@@ -859,6 +927,10 @@ impl<H: Host> ImportedFunctions<H> {
         match &self.storage {
             ImportedStorage::Eager(fns) => fns[id].head.as_ref().map(|h| h.check_sig(sig)),
             ImportedStorage::Mapped { src, .. } => src.quick_sig_bytes(id).map(|b| sig.check_packed(b)),
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.check_sig(local, sig)
+            }
         }
     }
 
@@ -870,6 +942,29 @@ impl<H: Host> ImportedFunctions<H> {
                 let (arity, is_extern, is_registered, is_missing) = src.quick_slot_info(id);
                 let is_prim = is_registered && registered.get(&(id as u32)).is_some_and(|(k, _)| k.is_prim());
                 (arity, is_extern, is_prim, is_missing)
+            }
+            ImportedStorage::Segmented { segments, .. } => {
+                let (seg, local) = find_segment(segments, id);
+                seg.quick_slot_meta(local)
+            }
+        }
+    }
+
+    fn collect_mapped_primitives(&self, base: u32, out: &mut Vec<u32>) -> bool {
+        match &self.storage {
+            ImportedStorage::Eager(fns) => {
+                out.extend((0..fns.len()).map(|i| base + i as u32));
+                true
+            }
+            ImportedStorage::Mapped { registered, .. } => {
+                out.extend(registered.keys().map(|&local| base + local));
+                true
+            }
+            ImportedStorage::Segmented { segments, .. } => {
+                for (seg_base, seg) in segments {
+                    seg.collect_mapped_primitives(base + *seg_base as u32, out);
+                }
+                true
             }
         }
     }
@@ -958,197 +1053,82 @@ unsafe impl<H: Host> Send for SharedImports<H> {}
 // The directory never changes after `finish_imports`; lazy signature and primitive caches use OnceLock.
 unsafe impl<H: Host> Send for SharedFunctions<H> {}
 
-/// A frozen tail segment appended after `imported` when dynamically linking additional modules
-/// without invalidating any previously assigned `FnId` (`0..base`).
-enum TailSegment<H: Host> {
-    Eager(Box<[Fun<H>]>),
-    Mapped {
-        src: crate::load::MappedRows,
-        registered: FxHashMap<u32, (Kind<H>, bool)>,
-        chunks: Box<[std::sync::OnceLock<Box<[Fun<H>]>>]>,
-    },
-}
-
-impl<H: Host> TailSegment<H> {
-    #[inline]
-    fn len(&self) -> usize {
-        match self {
-            Self::Eager(fns) => fns.len(),
-            Self::Mapped { src, .. } => src.len(),
-        }
-    }
-
-    #[inline]
-    fn get(&self, local: usize) -> &Fun<H> {
-        match self {
-            Self::Eager(fns) => &fns[local],
-            Self::Mapped { src, registered, chunks } => {
-                let chunk_idx = local / FN_CHUNK;
-                let chunk = chunks[chunk_idx].get_or_init(|| decode_mapped_chunk(src, registered, chunk_idx));
-                &chunk[local % FN_CHUNK]
-            }
-        }
-    }
-
-    #[inline]
-    fn get_mut(&mut self, local: usize) -> &mut Fun<H> {
-        match self {
-            Self::Eager(fns) => &mut fns[local],
-            Self::Mapped { src, registered, chunks } => {
-                let chunk_idx = local / FN_CHUNK;
-                if chunks[chunk_idx].get().is_none() {
-                    let _ = chunks[chunk_idx].set(decode_mapped_chunk(src, registered, chunk_idx));
-                }
-                &mut chunks[chunk_idx].get_mut().expect("decoded dynamic chunk")[local % FN_CHUNK]
-            }
-        }
-    }
-
-    #[inline]
-    fn name_at(&self, local: usize) -> Ref<'static, crate::views::Name> {
-        match self {
-            Self::Eager(fns) => fns[local].name(),
-            Self::Mapped { src, .. } => src.name_at(local),
-        }
-    }
-
-    #[inline]
-    fn quick_decl_addr(&self, local: usize) -> Option<usize> {
-        match self {
-            Self::Eager(fns) => fns[local].head.as_ref().map(Head::source_addr),
-            Self::Mapped { src, .. } => src.decl_addr_at(local),
-        }
-    }
-
-    #[inline]
-    fn quick_is_expand_to(&self, local: usize, target: u32) -> bool {
-        match self {
-            Self::Eager(fns) => matches!(fns[local].kind, Kind::Expand(t) if t == target),
-            Self::Mapped { src, .. } => src.is_expand_to_at(local, target),
-        }
-    }
-
-    #[inline]
-    fn quick_native(&self, local: usize) -> Option<crate::native::NativeFn> {
-        match self {
-            Self::Eager(fns) => fns[local].native,
-            Self::Mapped { chunks, .. } => chunks[local / FN_CHUNK].get().and_then(|c| c[local % FN_CHUNK].native),
-        }
-    }
-
-    #[inline]
-    fn quick_code(&self, local: usize) -> Option<&'static crate::prog::Prog> {
-        match self {
-            Self::Eager(fns) => fns[local].code,
-            Self::Mapped { chunks, .. } => chunks[local / FN_CHUNK].get().and_then(|c| c[local % FN_CHUNK].code),
-        }
-    }
-
-    #[inline]
-    fn quick_return_type(&self, local: usize) -> Option<crate::ir::Ty> {
-        match self {
-            Self::Eager(fns) => fns[local].head.as_ref().map(Head::return_type),
-            Self::Mapped { src, .. } => src.quick_ret_code(local).map(crate::ir::ty_of_code),
-        }
-    }
-
-    #[inline]
-    fn quick_arity(&self, local: usize) -> Option<usize> {
-        match self {
-            Self::Eager(fns) => fns[local].head.as_ref().map(Head::params_len),
-            Self::Mapped { src, .. } => src.quick_arity(local),
-        }
-    }
-
-    #[inline]
-    fn quick_sorry_dep(&self, local: usize) -> Option<String> {
-        match self {
-            Self::Eager(fns) => fns[local].head.as_ref().and_then(Head::sorry_dep),
-            Self::Mapped { src, .. } => src.quick_sorry_dep(local),
-        }
-    }
-
-    #[inline]
-    fn check_sig(&self, local: usize, sig: &crate::typed::Sig) -> Option<Result<(), String>> {
-        match self {
-            Self::Eager(fns) => fns[local].head.as_ref().map(|h| h.check_sig(sig)),
-            Self::Mapped { src, .. } => src.quick_sig_bytes(local).map(|b| sig.check_packed(b)),
-        }
-    }
-
-    #[inline]
-    fn quick_slot_meta(&self, local: usize) -> (u16, bool, bool, bool) {
-        match self {
-            Self::Eager(fns) => fun_slot_meta(&fns[local]),
-            Self::Mapped { src, registered, .. } => {
-                let (arity, is_extern, is_registered, is_missing) = src.quick_slot_info(local);
-                let is_prim = is_registered && registered.get(&(local as u32)).is_some_and(|(k, _)| k.is_prim());
-                (arity, is_extern, is_prim, is_missing)
-            }
-        }
-    }
-}
-
 /// IR function IDs address the imported directory followed by declarations linked during execution.
 /// Adding a declaration leaves the much larger imported table in place.
 pub struct Functions<H: Host> {
     imported: std::sync::Arc<ImportedFunctions<H>>,
     changed_bits: Box<[u64]>,
     changed: FxHashMap<u32, Box<Fun<H>>>,
-    /// Dynamic segments inserted between `imported` and `added` (empty in ordinary builds).
-    tail_segments: Vec<(usize, TailSegment<H>)>,
-    /// Starting `FnId` of `added` (equals `imported.len()` whenever `tail_segments` is empty).
-    added_base: usize,
     added: Vec<Fun<H>>,
 }
 
 impl<H: Host> Functions<H> {
     fn new() -> Self { Self { imported: std::sync::Arc::new(ImportedFunctions::empty()),
-        changed_bits: Box::default(), changed: FxHashMap::default(), tail_segments: Vec::new(), added_base: 0, added: Vec::new() } }
+        changed_bits: Box::default(), changed: FxHashMap::default(), added: Vec::new() } }
 
-    #[cold]
-    #[inline(never)]
-    fn find_tail(&self, id: usize) -> (&TailSegment<H>, usize) {
-        for (base, seg) in &self.tail_segments {
-            if id >= *base && id < *base + seg.len() {
-                return (seg, id - *base);
-            }
-        }
-        panic!("function id {id} out of range (added_base={})", self.added_base);
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn find_tail_mut(&mut self, id: usize) -> (&mut TailSegment<H>, usize) {
-        for (base, seg) in &mut self.tail_segments {
-            if id >= *base && id < *base + seg.len() {
-                return (seg, id - *base);
-            }
-        }
-        panic!("function id {id} out of range (added_base={})", self.added_base);
-    }
-
-    /// Freeze any current `added` tail and append a lazy mapped segment at `self.len()`, returning its base ID.
+    /// Freeze any runtime-linked `added` tail into an eager segment and append a lazy mapped segment
+    /// inside `self.imported`, returning the new segment's base ID. Preserves every existing `FnId`,
+    /// `changed` override, and `changed_bits` entry without changing any hot-path lookup in `Functions`.
     fn append_mapped_segment(&mut self, src: crate::load::MappedRows, registered: FxHashMap<u32, (Kind<H>, bool)>) -> usize {
+        let mut segments: Vec<(usize, std::sync::Arc<ImportedFunctions<H>>)> = match &self.imported.storage {
+            ImportedStorage::Segmented { segments, .. } => segments.to_vec(),
+            _ if !self.imported.is_empty() => vec![(0, std::sync::Arc::clone(&self.imported))],
+            _ => Vec::new(),
+        };
+        let mut shared_heads = self.imported.shared_heads.clone();
+        let mut next_base = self.imported.len();
         if !self.added.is_empty() {
-            let prev_base = self.added_base;
             let prev = std::mem::take(&mut self.added).into_boxed_slice();
             let prev_len = prev.len();
-            self.tail_segments.push((prev_base, TailSegment::Eager(prev)));
-            self.added_base = prev_base + prev_len;
+            let prev_shared: Vec<u32> = prev
+                .iter()
+                .enumerate()
+                .filter(|(_, fun)| fun.head.as_ref().is_some_and(Head::needs_sharing))
+                .map(|(i, _)| i as u32)
+                .collect();
+            shared_heads.extend(prev_shared.iter().map(|&i| next_base as u32 + i));
+            segments.push((
+                next_base,
+                std::sync::Arc::new(ImportedFunctions {
+                    storage: ImportedStorage::Eager(prev),
+                    shared_heads: prev_shared,
+                }),
+            ));
+            next_base += prev_len;
         }
-        let base = self.added_base;
+        let base = next_base;
         let len = src.len();
-        let nchunks = len.div_ceil(FN_CHUNK);
-        let chunks = (0..nchunks).map(|_| std::sync::OnceLock::new()).collect();
-        self.tail_segments.push((base, TailSegment::Mapped { src, registered, chunks }));
-        self.added_base = base + len;
+        if len > 0 {
+            let nchunks = len.div_ceil(FN_CHUNK);
+            let chunks = (0..nchunks).map(|_| std::sync::OnceLock::new()).collect();
+            segments.push((
+                base,
+                std::sync::Arc::new(ImportedFunctions {
+                    storage: ImportedStorage::Mapped { src, registered, chunks },
+                    shared_heads: Vec::new(),
+                }),
+            ));
+            next_base += len;
+        }
+        let new_words = next_base.div_ceil(64);
+        if new_words > self.changed_bits.len() {
+            let mut bits = Vec::with_capacity(new_words);
+            bits.extend_from_slice(&self.changed_bits);
+            bits.resize(new_words, 0);
+            self.changed_bits = bits.into_boxed_slice();
+        }
+        self.imported = std::sync::Arc::new(ImportedFunctions {
+            storage: ImportedStorage::Segmented {
+                total: next_base,
+                segments: segments.into_boxed_slice(),
+            },
+            shared_heads,
+        });
         base
     }
 
     /// End the imports: the functions added so far become the imported directory.
     pub(crate) fn finish_imports(&mut self) {
-        debug_assert!(self.tail_segments.is_empty(), "finish_imports after dynamic segments");
         if !self.imported.is_empty() && self.added.is_empty() {
             return;
         }
@@ -1170,7 +1150,6 @@ impl<H: Host> Functions<H> {
         let shared_heads = fns.iter().enumerate().filter(|(_, fun)| fun.head.as_ref().is_some_and(Head::needs_sharing)).map(|(id, _)| id as u32).collect();
         self.changed = FxHashMap::default();
         self.changed_bits = vec![0u64; fns.len().div_ceil(64)].into_boxed_slice();
-        self.added_base = fns.len();
         self.imported = std::sync::Arc::new(ImportedFunctions { storage: ImportedStorage::Eager(fns), shared_heads });
     }
 
@@ -1178,8 +1157,6 @@ impl<H: Host> Functions<H> {
         let n = src.len();
         let nchunks = n.div_ceil(FN_CHUNK);
         let chunks = (0..nchunks).map(|_| std::sync::OnceLock::new()).collect();
-        self.tail_segments.clear();
-        self.added_base = n;
         self.added = Vec::new();
         self.changed = FxHashMap::default();
         self.changed_bits = vec![0u64; n.div_ceil(64)].into_boxed_slice();
@@ -1193,7 +1170,7 @@ impl<H: Host> Functions<H> {
         });
     }
 
-    pub fn len(&self) -> usize { self.added_base + self.added.len() }
+    pub fn len(&self) -> usize { self.imported.len() + self.added.len() }
     /// The imported functions are the first this many.
     pub fn imported_len(&self) -> usize { self.imported.len() }
     /// The name of function `id` of the imported directory. While the rest of the imports load over a restored prefix
@@ -1203,11 +1180,8 @@ impl<H: Host> Functions<H> {
         let n = self.imported.len();
         if id < n {
             self.imported.name_at(id)
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].name()
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.name_at(local)
+            self.added[id - n].name()
         }
     }
 
@@ -1221,11 +1195,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].head.as_ref().map(Head::source_addr)
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].head.as_ref().map(Head::source_addr)
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_decl_addr(local)
+            self.added[id - n].head.as_ref().map(Head::source_addr)
         }
     }
 
@@ -1238,11 +1209,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].head.is_some()
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].head.is_some()
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_decl_addr(local).is_some()
+            self.added[id - n].head.is_some()
         }
     }
 
@@ -1255,11 +1223,8 @@ impl<H: Host> Functions<H> {
             } else {
                 matches!(self.changed[&(id as u32)].kind, Kind::Expand(t) if t == target)
             }
-        } else if id >= self.added_base {
-            matches!(self.added[id - self.added_base].kind, Kind::Expand(t) if t == target)
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_is_expand_to(local, target)
+            matches!(self.added[id - n].kind, Kind::Expand(t) if t == target)
         }
     }
 
@@ -1295,11 +1260,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].native
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].native
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_native(local)
+            self.added[id - n].native
         }
     }
 
@@ -1312,11 +1274,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].code
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].code
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_code(local)
+            self.added[id - n].code
         }
     }
 
@@ -1329,11 +1288,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].head.as_ref().map(Head::return_type)
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].head.as_ref().map(Head::return_type)
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_return_type(local)
+            self.added[id - n].head.as_ref().map(Head::return_type)
         }
     }
 
@@ -1346,11 +1302,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].head.as_ref().map(Head::params_len)
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].head.as_ref().map(Head::params_len)
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_arity(local)
+            self.added[id - n].head.as_ref().map(Head::params_len)
         }
     }
 
@@ -1363,11 +1316,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].head.as_ref().and_then(Head::sorry_dep)
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].head.as_ref().and_then(Head::sorry_dep)
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_sorry_dep(local)
+            self.added[id - n].head.as_ref().and_then(Head::sorry_dep)
         }
     }
 
@@ -1380,11 +1330,8 @@ impl<H: Host> Functions<H> {
             } else {
                 self.changed[&(id as u32)].head.as_ref().map(|h| h.check_sig(sig))
             }
-        } else if id >= self.added_base {
-            self.added[id - self.added_base].head.as_ref().map(|h| h.check_sig(sig))
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.check_sig(local, sig)
+            self.added[id - n].head.as_ref().map(|h| h.check_sig(sig))
         }
     }
 
@@ -1398,11 +1345,8 @@ impl<H: Host> Functions<H> {
             } else {
                 fun_slot_meta(&self.changed[&(id as u32)])
             }
-        } else if id >= self.added_base {
-            self.added.get(id - self.added_base).map_or((0, true, false, true), fun_slot_meta)
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.quick_slot_meta(local)
+            self.added.get(id - n).map_or((0, true, false, true), fun_slot_meta)
         }
     }
 
@@ -1412,34 +1356,20 @@ impl<H: Host> Functions<H> {
         self.quick_slot_meta(id as usize).1
     }
 
-    /// Candidate primitive IDs when the imported table is `Mapped`, avoiding scanning untouched chunks.
+    /// Candidate primitive IDs when the imported table is `Mapped` or `Segmented`, avoiding scanning untouched chunks.
     fn mapped_primitive_candidates(&self) -> Option<Vec<u32>> {
-        let ImportedStorage::Mapped { registered, .. } = &self.imported.storage else { return None };
-        let mut ids: Vec<u32> = Vec::with_capacity(registered.len() + self.changed.len() + self.added.len());
-        ids.extend(registered.keys().copied());
-        for &id in self.changed.keys() {
-            if !registered.contains_key(&id) {
-                ids.push(id);
-            }
+        if matches!(self.imported.storage, ImportedStorage::Eager(_)) {
+            return None;
         }
-        for (base, seg) in &self.tail_segments {
-            match seg {
-                TailSegment::Eager(fns) => {
-                    for offset in 0..fns.len() {
-                        ids.push((*base + offset) as u32);
-                    }
-                }
-                TailSegment::Mapped { registered, .. } => {
-                    for &local in registered.keys() {
-                        ids.push(*base as u32 + local);
-                    }
-                }
-            }
-        }
+        let mut ids: Vec<u32> = Vec::with_capacity(self.changed.len() + self.added.len());
+        self.imported.collect_mapped_primitives(0, &mut ids);
+        ids.extend(self.changed.keys().copied());
+        let base = self.imported.len();
         for offset in 0..self.added.len() {
-            ids.push((self.added_base + offset) as u32);
+            ids.push((base + offset) as u32);
         }
         ids.sort_unstable();
+        ids.dedup();
         Some(ids)
     }
 
@@ -1451,8 +1381,9 @@ impl<H: Host> Functions<H> {
     fn set_native(&mut self, id: usize, n: crate::native::NativeFn) {
         if id < self.imported_len() && !self.is_changed(id)
             && let Some(imported) = std::sync::Arc::get_mut(&mut self.imported)
+            && let Some(fun) = imported.try_get_mut(id)
         {
-            imported.get_mut(id).native = Some(n);
+            fun.native = Some(n);
             return;
         }
         self[id].native = Some(n);
@@ -1463,15 +1394,16 @@ impl<H: Host> Functions<H> {
     fn set_code(&mut self, id: usize, c: &'static Prog) {
         if id < self.imported_len() && !self.is_changed(id)
             && let Some(imported) = std::sync::Arc::get_mut(&mut self.imported)
+            && let Some(fun) = imported.try_get_mut(id)
         {
-            imported.get_mut(id).code = Some(c);
+            fun.code = Some(c);
             return;
         }
         self[id].code = Some(c);
     }
-    pub fn is_empty(&self) -> bool { self.imported.is_empty() && self.tail_segments.is_empty() && self.added.is_empty() }
+    pub fn is_empty(&self) -> bool { self.imported.is_empty() && self.added.is_empty() }
     pub fn iter(&self) -> impl Iterator<Item = &Fun<H>> {
-        (0..self.len()).map(|id| &self[id])
+        (0..self.imported_len()).map(|id| &self[id]).chain(self.added.iter())
     }
 
     fn share_imported(&self) -> SharedFunctions<H> {
@@ -1490,10 +1422,9 @@ impl<H: Host> Functions<H> {
     }
 
     fn install_shared_empty(&mut self, shared: SharedFunctions<H>) {
-        assert!(self.imported.is_empty() && self.tail_segments.is_empty() && self.added.is_empty(), "shared imports require a fresh runtime");
+        assert!(self.imported.is_empty() && self.added.is_empty(), "shared imports require a fresh runtime");
         self.changed.clear();
         self.changed_bits = vec![0u64; shared.0.len().div_ceil(64)].into_boxed_slice();
-        self.added_base = shared.0.len();
         self.imported = shared.0;
     }
 }
@@ -1509,11 +1440,8 @@ impl<H: Host> std::ops::Index<usize> for Functions<H> {
             } else {
                 self.changed[&(id as u32)].as_ref()
             }
-        } else if id >= self.added_base {
-            &self.added[id - self.added_base]
         } else {
-            let (seg, local) = self.find_tail(id);
-            seg.get(local)
+            &self.added[id - n]
         }
     }
 }
@@ -1529,11 +1457,8 @@ impl<H: Host> std::ops::IndexMut<usize> for Functions<H> {
                 .entry(id as u32)
                 .or_insert_with(|| Box::new(imported.get(id).clone()))
                 .as_mut()
-        } else if id >= self.added_base {
-            &mut self.added[id - self.added_base]
         } else {
-            let (seg, local) = self.find_tail_mut(id);
-            seg.get_mut(local)
+            &mut self.added[id - n]
         }
     }
 }
@@ -2161,6 +2086,9 @@ impl<H: Host> Rt<H> {
                             }
                         }
                     }
+                }
+                ImportedStorage::Segmented { .. } => {
+                    unreachable!("restrict_imported_modules runs before dynamic segments")
                 }
             }
         }
@@ -3311,9 +3239,11 @@ impl<H: Host> Rt<H> {
         if let Some(id) = self.imported_names.find(name, &self.fns) {
             return Some(id);
         }
-        for (base, index) in &self.extra_names {
-            if let Some(id) = index.find_with_offset(name, *base, &self.fns) {
-                return Some(id);
+        if !self.extra_names.is_empty() {
+            for (base, index) in &self.extra_names {
+                if let Some(id) = index.find_with_offset(name, *base, &self.fns) {
+                    return Some(id);
+                }
             }
         }
         None
@@ -3334,9 +3264,11 @@ impl<H: Host> Rt<H> {
         if let Some(id) = self.imported_names.find_hashed(hash, &self.fns, &mut matches) {
             return Some(id);
         }
-        for (base, index) in &self.extra_names {
-            if let Some(id) = index.find_hashed_with_offset(hash, *base, &self.fns, &mut matches) {
-                return Some(id);
+        if !self.extra_names.is_empty() {
+            for (base, index) in &self.extra_names {
+                if let Some(id) = index.find_hashed_with_offset(hash, *base, &self.fns, &mut matches) {
+                    return Some(id);
+                }
             }
         }
         None

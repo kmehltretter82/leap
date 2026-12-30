@@ -30,10 +30,6 @@ pub struct RootKernels {
     roots: rustc_hash::FxHashMap<u32, std::sync::Arc<Root>>,
     /// The kernels not in use, by root (none for the module's own).
     waiting: rustc_hash::FxHashMap<Option<u32>, crate::kernel::worker::BuildKernel>,
-    /// Module indices appended dynamically from `Lean.searchPathRef` during a running program's
-    /// `Lean.importModules`. Their roots open a standalone root-only kernel worker instead of
-    /// borrowing the parent build session.
-    dynamic_modules: rustc_hash::FxHashSet<u32>,
 }
 
 /// What an import root's kernel is opened with.
@@ -55,14 +51,6 @@ pub struct Root {
 }
 
 impl RootKernels {
-    /// Record `idx` as dynamically appended from `Lean.searchPathRef`.
-    pub fn mark_dynamic(&mut self, idx: u32) {
-        self.dynamic_modules.insert(idx);
-    }
-    /// Whether `idx` was dynamically appended from `Lean.searchPathRef`.
-    pub fn is_dynamic(&self, idx: u32) -> bool {
-        self.dynamic_modules.contains(&idx)
-    }
     /// Import root `root`, new: a kernel an earlier root of its index had (one a rollback forgot) is closed.
     pub fn add_root(&mut self, root: u32, r: Root) {
         self.waiting.remove(&Some(root));
@@ -75,15 +63,14 @@ impl RootKernels {
     /// The kernel of `key`'s environment: the waiting one, or for a root seen first a new one.
     fn take(&mut self, key: Option<u32>) -> crate::kernel::worker::BuildKernel {
         let Some(root) = key else { return self.waiting.remove(&None).expect("the module's kernel waits while a root's runs") };
-        let parent = self.dynamic_modules.is_empty()
-            .then(|| self.waiting.get_mut(&None).and_then(|k| k.root_opener()))
-            .flatten();
         if let Some(mut kernel) = self.waiting.remove(&key) {
             if kernel.is_unopened_root() {
+                let parent = self.waiting.get_mut(&None).and_then(|k| k.root_opener());
                 kernel.set_root_parent(parent);
             }
             return kernel;
         }
+        let parent = self.waiting.get_mut(&None).and_then(|k| k.root_opener());
         crate::kernel::worker::BuildKernel::import_root(parent, &self.sources, root, self.roots[&root].clone())
     }
     /// Close open root kernel sessions (e.g. before `fork()`), keeping root descriptors so a later realization can
@@ -598,15 +585,10 @@ impl Meta {
         inner.last_lassign_change = inner.imv_epoch();
         // An import root's environment checks with the root's kernel, the others with the module's.
         let (from, to) = (inner.root_kernels.key(self.modules.as_ref()), inner.root_kernels.key(env.modules.as_ref()));
-        let kernels = (from != to && (inner.kernel.is_some() || (to.is_some() && inner.root_kernels.sources.image.is_some()))).then(|| {
-            if let Some(caller) = inner.kernel.take() {
-                inner.root_kernels.waiting.insert(from, caller);
-            }
-            inner.kernel = if to.is_some() || inner.root_kernels.waiting.contains_key(&to) {
-                Some(inner.root_kernels.take(to))
-            } else {
-                None
-            };
+        let kernels = (from != to && inner.kernel.is_some()).then(|| {
+            let caller = inner.kernel.take().expect("the caller's kernel");
+            inner.root_kernels.waiting.insert(from, caller);
+            inner.kernel = Some(inner.root_kernels.take(to));
             (from, to)
         });
         // The fork shares the parent's variables, so their aliases too.
@@ -645,14 +627,9 @@ impl Meta {
         *self.installed_slot() = installed;
         if independent_locals { Self::swap_variables(self, &mut inner); }
         if let Some((from, to)) = kernels {
-            if let Some(own) = inner.kernel.take() {
-                inner.root_kernels.waiting.insert(to, own);
-            }
-            inner.kernel = if from.is_some() || inner.root_kernels.waiting.contains_key(&from) {
-                Some(inner.root_kernels.take(from))
-            } else {
-                None
-            };
+            let own = inner.kernel.take().expect("the realization's kernel");
+            inner.root_kernels.waiting.insert(to, own);
+            inner.kernel = Some(inner.root_kernels.take(from));
         }
         inner.env.leave(&walk);
         inner.env.tables.wf = wf;

@@ -581,6 +581,41 @@ fn filter_consistent_leap_modules(
     (ordered, rejected)
 }
 
+/// Fast read-only probe: whether any module in `missing` is present on the non-toolchain prefix
+/// of `search_path` (either as a `.olean` file or in a complete `.lake/leap/set`). Performs no
+/// conversions or writes, so a doomed dynamic import fails immediately while genuine unknown modules
+/// still reach the standard `unknown module` error.
+pub(crate) fn any_on_search_path(
+    toolchain: &DependencySet,
+    search_path: &[String],
+    missing: &[String],
+) -> bool {
+    let entries = search_path_prefix(search_path);
+    if entries.is_empty() || missing.is_empty() {
+        return false;
+    }
+    let prefix_paths: Vec<PathBuf> = entries.iter().map(PathBuf::from).collect();
+    if missing.iter().any(|m| locate_olean_on_prefix(&prefix_paths, m).0.is_some()) {
+        return true;
+    }
+    let missing_set: FxHashSet<&str> = missing.iter().map(String::as_str).collect();
+    let mut seen_projects: FxHashSet<PathBuf> = FxHashSet::default();
+    for entry in &prefix_paths {
+        if let Some(proj) = find_project_root(entry)
+            && seen_projects.insert(proj.clone())
+        {
+            let set_dir = proj.join(".lake/leap/set");
+            if DependencySet::is_complete(&set_dir)
+                && let Ok(Some((mods, _))) = read_leap_set_entries(toolchain, &set_dir)
+                && mods.iter().any(|(name, _, _)| missing_set.contains(name.as_str()))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Resolve ONLY `requested` and their transitive imports on `search_path` (from `.lake/leap/set`
 /// workspaces and/or stock `.olean` directories) into a verified, cached [`DependencySet`] in
 /// `~/.cache/leap/sets/<key>`. Unrelated modules on `search_path` are never opened or converted.

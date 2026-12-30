@@ -334,7 +334,7 @@ pub fn link_dynamic<H: Host>(
     scratch_host: impl FnOnce() -> H,
     setup: impl FnOnce(&mut Rt<H>),
 ) -> Result<Vec<(u32, usize, bool)>, region::Error> {
-    if let Some(cache) = directory::Cache::new(rt, im, &[]) {
+    if let Some(cache) = directory::Cache::new_dynamic(rt, im) {
         if let Some(inits) = cache.load_dynamic(rt, im)? {
             return Ok(inits);
         }

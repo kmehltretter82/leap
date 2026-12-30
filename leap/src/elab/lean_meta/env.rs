@@ -1992,85 +1992,229 @@ impl Exts {
         self.compiler_entries.clear_module_cache();
     }
 
-    /// Clear derived image-entry tables after [`Images::extend_from`] appends dynamically loaded modules.
-    pub(super) fn clear_image_caches_after_extend(&mut self) {
-        self.image_entry_tables.clear();
-        self.ext_entry_meta.clear();
-        self.clear_decl_entries_cache();
-        self.compiler_entries_mod = None;
-        self.compiler_entries_cache.clear();
-        self.visible_rank_cache = None;
-        self.imported_paths = None;
-    }
-
-    /// Keep `artifacts.module_names.images` aligned with `self.module_indices` after updating module indices
-    /// for dynamically loaded worlds or delta modules.
-    pub(super) fn sync_module_name_images(&mut self) {
-        let mn = &mut *self.artifacts.module_names;
-        for (i, name) in mn.names.iter().enumerate() {
-            mn.images[i] = self.module_indices.get(name.as_ref()).copied();
-        }
-    }
-
-    /// Clear all `Name(u32)` / `m.env()`-indexed caches when replacing the elaborator's `Meta` world on
-    /// a running program's first dynamic `Lean.importModules`.
-    pub(super) fn reset_for_dynamic_world_replace(&mut self) {
-        self.headers.clear();
-        self.imported_modules = Default::default();
-        self.build_data = Default::default();
-        self.build_ir_cache.clear();
-        self.realizations.forget_imported();
-        self.realizations.collect();
-        self.envs.clear();
-        self.consts.clear();
-        self.realized_view = None;
-        self.find_memo = Default::default();
-        self.imported_consts.clear();
-        self.preliminary_consts.clear();
-        self.public_axioms.clear();
-        self.imported_states.clear();
-        self.imports = Default::default();
-        self.imported_paths = None;
-        self.dependency_layer = 0;
-        self.layers_ready = false;
-        self.main_module = None;
-        self.order = Default::default();
-        self.imported_order = None;
-        self.scoped_dependency_layer = 0;
-        self.scoped_entries_layer = 0;
-        self.scoped_imports.clear();
-        self.dependency_states.clear();
-        self.source_map_states.clear();
-        self.namespaces_cache.clear();
-        self.ordered_entries.clear();
-        self.empty_import_entries = None;
-        self.import_states.clear();
-        self.import_built.clear();
-        self.ir_states.clear();
-        self.ir_sources = None;
-        self.server_states.clear();
-        self.module_idx_memo = None;
-        self.previous_idx_memo = None;
-        self.record_module = None;
-        self.module_constant_map = None;
-        self.imported_constant_map.borrow_mut().take();
-        self.imported_const2modidx = None;
-        self.async_cache = [None, None];
-        self.not_regular_init_key = None;
-        self.not_regular_init.clear();
-        self.clear_decl_entries_cache();
-        self.compiler_entries_mod = None;
-        self.compiler_entries_cache.clear();
-        self.name_cache_anchor = None;
-        self.name_cache_len = 0;
-        self.image_by_name = Default::default();
-        self.module_id_by_name = Default::default();
-        self.library_search = None;
-        self.rewrites = None;
-        self.visible_rank_cache = None;
-        self.checked_env = None;
-        self.resolve_env = None;
-        self.artifacts.owners_revision += 1;
+    /// Rebuild [`Exts`] from `Exts::default()` when replacing the elaborator's `Meta` world on a
+    /// dynamic `Lean.importModules`. Every field is destructured explicitly (no `..`) so adding a
+    /// field later is a compile error until classified as surviving or reset.
+    pub(super) fn rebuild_for_dynamic_world_replace(&mut self) {
+        let old = std::mem::take(self);
+        let Exts {
+            // Process-lifetime fields carried over:
+            is_artifact_module,
+            scoped_fids,
+            import_roots,
+            eval_scopes,
+            resolved_ir,
+            dep_dup_owners,
+            env_exts_ref_fn,
+            realizations,
+            artifacts,
+            // World/module/store-scoped fields dropped and replaced by `Exts::default()`:
+            is_build_image: _,
+            compiler_entries: _,
+            persistent_registry: _,
+            builtin_attributes: _,
+            published_extensions: _,
+            published_declarations: _,
+            base: _,
+            enclosing_scopes: _,
+            closure_bind_cache: _,
+            closure_bind_cache_key: _,
+            enclosing_bind_caches: _,
+            binding_closure_target: _,
+            eval_scoped: _,
+            code_ran: _,
+            code_left: _,
+            handler_code: _,
+            frozen_lsp_versions: _,
+            version_scopes: _,
+            version_changes: _,
+            module_changes: _,
+            scope_witness: _,
+            version_records: _,
+            record_takers: _,
+            dead_versions: _,
+            retired_objects: _,
+            headers: _,
+            imported_modules: _,
+            build_data: _,
+            extra_owners: _,
+            ir_regions: _,
+            build_ir_cache: _,
+            shadowed_imported_fids: _,
+            resolved_externs: _,
+            module_idx_memo: _,
+            previous_idx_memo: _,
+            ir_states: _,
+            ir_sources: _,
+            server_states: _,
+            server_images: _,
+            ordered_entries: _,
+            empty_import_entries: _,
+            versions: _,
+            free_versions: _,
+            empty_version: _,
+            checked_extensions: _,
+            checked_views: _,
+            import_states: _,
+            import_built: _,
+            envs: _,
+            resolve_env: _,
+            diagnostic_env: _,
+            scope_log: _,
+            scope_seen: _,
+            pinned_catch_ups: _,
+            version_undo: _,
+            epochs: _,
+            current_epoch: _,
+            forwarded_prefix: _,
+            forwarded_exts: _,
+            added_at: _,
+            retired_bindings: _,
+            journal_payloads: _,
+            realization_exts: _,
+            realization_ext_replays: _,
+            frames_epoch: _,
+            consts: _,
+            realized_view: _,
+            find_memo: _,
+            imported_consts: _,
+            preliminary_consts: _,
+            public_axioms: _,
+            module_indices: _,
+            imports: _,
+            import_plan: _,
+            imported_paths: _,
+            dependency_layer: _,
+            layers_ready: _,
+            main_module: _,
+            order: _,
+            imported_order: _,
+            visible_rank_cache: _,
+            scoped_dependency_layer: _,
+            scoped_entries_layer: _,
+            scoped_imports: _,
+            scoped_descrs: _,
+            dependency_states: _,
+            source_map_states: _,
+            lane_source_map_states: _,
+            namespaces_cache: _,
+            lane_namespaces_cache: _,
+            lane_mode: _,
+            single_module_mode: _,
+            lane_ignore_zygote_deps: _,
+            lane_invalidated_deps: _,
+            lane_dependency_states: _,
+            lane_scoped_finalized: _,
+            lane_published_layer: _,
+            lane_entry_keys: _,
+            lane_entry_key_ids: _,
+            lane_entry_sources: _,
+            lane_project_entry_keys: _,
+            imported_states: _,
+            module_constant_map: _,
+            imported_constant_map: _,
+            imported_const2modidx: _,
+            imported_consts_cache: _,
+            async_views: _,
+            async_cache: _,
+            entry_keys: _,
+            entry_key_ids: _,
+            entry_sources: _,
+            project_entry_keys: _,
+            class_extension: _,
+            symm_ext: _,
+            symm_trie_cache: _,
+            fun_ind_info_ext: _,
+            congr_kinds_ext: _,
+            namespaces_ext: _,
+            default_instance_ext: _,
+            local_exts_scanned: _,
+            local_exts: _,
+            persistent_ext_names: _,
+            image_entry_tables: _,
+            ext_entry_meta: _,
+            module_data_views: _,
+            module_data_objects: _,
+            lazy_values: _,
+            lazy_type_handles: _,
+            lazy_tries: _,
+            library_search: _,
+            rewrites: _,
+            initial: _,
+            replay_local: _,
+            excluded: _,
+            record_module: _,
+            visible: _,
+            module_error: _,
+            project: _,
+            carried: _,
+            forwarded: _,
+            registered_ext_names_cache: _,
+            project_ext_index: _,
+            empty_import_states: _,
+            parser_ext_idx: _,
+            parser_lazy_fns: _,
+            summary_merge_fns: _,
+            summary_cache: _,
+            regular_init_ext_idx: _,
+            not_regular_init_key: _,
+            not_regular_init: _,
+            ext_record_buckets: _,
+            decl_entries_mod: _,
+            decl_entries_cache: _,
+            decl_entries_memo_key: _,
+            decl_entries_memo: _,
+            compiler_entries_mod: _,
+            compiler_entries_cache: _,
+            simple_scoped_decode: _,
+            keyed_decls_decode_fn: _,
+            keyed_decls_add_fn: _,
+            cached_keyed_decodes: _,
+            warmed_keyed_images: _,
+            unwarmable_keyed_images: _,
+            unmodified_export_empty: _,
+            warmed_unmodified_pexts: _,
+            name_cache_anchor: _,
+            name_cache_len: _,
+            image_by_name: _,
+            module_id_by_name: _,
+            mapped_build_regions: _,
+            entries_layer: _,
+            decoded: _,
+            record_entries: _,
+            registries: _,
+            applied: _,
+            found: _,
+            found_imported: _,
+            found_imported_public: _,
+            checked_env: _,
+            record_layers: _,
+            plugins: _,
+            open_record_layers: _,
+            last_record_layer: _,
+            live_reads: _,
+            settled_record_layer: _,
+            layered_bases: _,
+            retired: _,
+            retired_revision: _,
+            retired_views: _,
+            discarded: _,
+            discarded_seen: _,
+            discards: _,
+            live_epochs: _,
+            reader_live_epochs: _,
+            lean_ir_self: _,
+            branch_module_uses: _,
+        } = old;
+        self.is_artifact_module = is_artifact_module;
+        self.scoped_fids = scoped_fids;
+        self.import_roots = import_roots;
+        self.eval_scopes = eval_scopes;
+        self.resolved_ir = resolved_ir;
+        self.dep_dup_owners = dep_dup_owners;
+        self.env_exts_ref_fn = env_exts_ref_fn;
+        self.realizations.set_next_invocation(realizations.next_invocation());
+        self.artifacts.owners_revision = artifacts.owners_revision.wrapping_add(1);
     }
 
     #[inline(always)]
@@ -17498,13 +17642,6 @@ pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_p
         let prep = prepare_inits_and_main(rt, env.ref_handle(), main.borrow());
         rt.host.eval_envs.pop();
         drop(env);
-        // Release caches populated while resolving `main`'s entry point (such as `imported_consts`
-        // from `mainReturnsUInt32`) so `main` starts with zero retained `K_EXPR`/`K_LEVEL` handles.
-        rt.host.exts.imported_consts.clear();
-        rt.host.exts.public_axioms.clear();
-        rt.host.exts.forget_terms();
-        rt.host.hs.end_declaration();
-        rt.host.hs.collect_lasting();
         match prep? {
             MainPrepared::Exit(code) => Ok(code),
             MainPrepared::Ready { action, arity, returns_uint32 } => {
@@ -17598,15 +17735,15 @@ fn prepare_inits_and_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_
         eprintln!("uncaught exception: {}", message.borrow().as_str());
         return Ok(MainPrepared::Exit(1));
     }
-    let (action, arity, returns_uint32) = prepare_main(rt, env, main, true)?;
+    let (action, arity, returns_uint32) = prepare_main(rt, env, main)?;
     Ok(MainPrepared::Ready { action, arity, returns_uint32 })
 }
 
-/// Whether `main` returns `IO UInt32` (matching `Leap.mainReturnsUInt32` in `LeapMeta.lean`),
-/// checked directly against `rt.elab().m` so preparing `main` allocates no `K_EXPR` handles.
-fn main_returns_uint32_native<C: Core>(rt: &mut Rt<H<C>>) -> bool {
-    let m = &mut rt.elab().m;
-    let main_name = crate::meta::discr::parse_name(&mut m.st().names, "main");
+/// Whether `main` in the active environment returns `IO UInt32` (matching `Leap.mainReturnsUInt32`),
+/// checked natively in `rt.elab().m` so preparing `main` allocates no `K_EXPR` or `LazyValue` handles.
+fn main_returns_uint32_native<C: Core>(rt: &mut Rt<H<C>>, main: Ref<'_, lean::Name>) -> bool {
+    let main_name = super::syntax::native_name_ref(&mut rt.host, main.erase());
+    let m = &rt.elab().m;
     let Some(ty) = m.find(main_name).map(|c| c.ty) else { return false };
     let ty = match m.st_ref().get(ty) {
         crate::expr::E::Pi(_, _, _, body) => body,
@@ -17617,7 +17754,7 @@ fn main_returns_uint32_native<C: Core>(rt: &mut Rt<H<C>>) -> bool {
     m.st_ref().names.module_text(name) == "UInt32"
 }
 
-fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, native_check: bool) -> R<(Obj, usize, bool)> {
+fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>) -> R<(Obj, usize, bool)> {
     let value = eval_const_in(rt, env, main)?;
     if value.borrow().tag() == 0 {
         return trap(value.borrow().field(0).str().to_owned());
@@ -17625,11 +17762,7 @@ fn prepare_main<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Na
     let f = rt.fun_id_of(main);
     let arity = rt.arity(f).expect("main's loaded IR");
     let action = value.borrow().field(0).to_owned();
-    let returns_uint32 = if native_check {
-        main_returns_uint32_native(rt)
-    } else {
-        lean_rt::calls::main_returns_uint32(rt, env.to_owned())?
-    };
+    let returns_uint32 = realize::with_environment(rt, Env::of(env)?, |rt| Ok(main_returns_uint32_native(rt, main)))?;
     Ok((action, arity, returns_uint32))
 }
 
@@ -17657,7 +17790,7 @@ fn execute_main<C: Core>(rt: &mut Rt<H<C>>, action: Obj, arity: usize, returns_u
 }
 
 fn run_main_in<C: Core>(rt: &mut Rt<H<C>>, env: Ref<'_>, main: Ref<'_, lean::Name>, args: Ref<'_>) -> R<u32> {
-    let (action, arity, returns_uint32) = prepare_main(rt, env, main, false)?;
+    let (action, arity, returns_uint32) = prepare_main(rt, env, main)?;
     execute_main(rt, action, arity, returns_uint32, args)
 }
 
@@ -20249,16 +20382,21 @@ fn ensure_dynamic_imports_loaded<C: Core>(
         let m = &rt.elab().m;
         list.iter().map(|&(n, ..)| m.st_ref().names.module_text(n)).collect()
     };
-    let tc_set = crate::build::deps::DependencySet::load(&tc_dir);
-    let ws_set_dir = match crate::build::dynamic_imports::resolve_imports_from_search_path(&tc_set, &search_path, &requested) {
-        Ok(Some(dir)) => dir,
-        Ok(None) => return Ok(Ok(())),
-        Err(e) => return Ok(Err(user_error_raw(&e))),
+    let missing: Vec<String> = {
+        let m = &rt.elab().m;
+        list.iter()
+            .filter(|&&(n, ..)| m.module_imports(n).is_none())
+            .map(|&(n, ..)| m.st_ref().names.module_text(n))
+            .collect()
     };
+    let tc_set = crate::build::deps::DependencySet::load(&tc_dir);
+    if !crate::build::dynamic_imports::any_on_search_path(&tc_set, &search_path, &missing) {
+        return Ok(Ok(()));
+    }
 
     // Release transient caches and sweep unreferenced startup/empty-root objects before
-    // checking whether the Meta world can be replaced cleanly.
-    rt.host.overlays = Default::default();
+    // checking whether the Meta world can be replaced cleanly. Never retires live handles.
+    rt.host.clear_dynamic_world_check_caches();
     rt.host.exts.published_declarations = Default::default();
     rt.host.exts.published_extensions = Default::default();
     if rt.host.exts.open_record_layers.is_empty() {
@@ -20269,93 +20407,97 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.envs.clear();
     rt.host.exts.imported_consts.clear();
+    rt.host.exts.imported_consts_cache.clear();
+    rt.host.exts.module_constant_map = None;
+    rt.host.exts.imported_constant_map.get_mut().take();
+    rt.host.exts.imported_const2modidx = None;
+    rt.host.exts.async_cache = Default::default();
+    rt.host.exts.preliminary_consts.clear();
     rt.host.exts.public_axioms.clear();
+    rt.host.exts.lazy_type_handles.clear();
+    rt.host.exts.symm_trie_cache = None;
+    rt.host.exts.library_search = None;
+    rt.host.exts.rewrites = None;
+    rt.host.exts.clear_decl_entries_cache();
+    rt.host.exts.compiler_entries_mod = None;
+    rt.host.exts.compiler_entries_cache.clear();
+    rt.host.exts.forget_terms();
+    rt.host.exts.realizations.clear_query_caches();
     rt.host.exts.realizations.forget_imported();
-    rt.host.exts.realizations.evict_unused_empty_import_roots();
+    rt.host.exts.realizations.evict_unused_import_roots();
     rt.host.exts.collect_taken_back();
-    rt.host.exts.realizations.evict_unused_empty_import_roots();
+    rt.host.exts.realizations.evict_unused_import_roots();
     rt.host.exts.collect_realizations();
-    rt.host.hs.collect_lasting();
+    rt.host.hs.collect_unreferenced();
     let can_replace_world = !rt.host.hs.has_live_handles()
+        && rt.host.exts.lazy_values.made == [0; 4]
         && !rt.host.exts.realizations.has_import_roots()
         && rt.host.exts.realizations.retained_contexts() == 0
         && rt.host.exts.realizations.active() == 0;
-    if can_replace_world {
-        module_indices(rt);
-        let world = match crate::build::driver::load_dependency_world(&ws_set_dir) {
-            Ok(w) => w,
-            Err(e) => return Ok(Err(user_error_raw(&e))),
-        };
-        let (img_base, mod_names) = match super::attach_dynamic_images(rt, &world.set, &world.is_module) {
-            Ok(v) => v,
-            Err(e) => return Ok(Err(user_error_raw(&e))),
-        };
-        let new_hashes: FxHashMap<String, crate::artifact::Hash> = world
-            .set
-            .modules
-            .iter()
-            .map(|m| (m.header.module.clone(), m.hash))
-            .collect();
-        rt.elab().replace_meta_world(world.meta, world.base_recursion);
-        rt.host.reset_for_dynamic_world_replace();
-        let old_indices = std::mem::take(&mut rt.host.exts.module_indices);
-        for (local_i, name) in mod_names.into_iter().enumerate() {
-            let new_idx = img_base + local_i;
-            if let Some(&old_idx) = old_indices.get(&name) {
-                if let Some(inits) = rt.host.pending_inits.remove(&old_idx) {
-                    rt.host.pending_inits.entry(new_idx).or_default().extend(inits);
-                }
-                if let Some(inits) = rt.host.builtin_inits.remove(&old_idx) {
-                    rt.host.builtin_inits.entry(new_idx).or_default().extend(inits);
-                }
-            }
-            rt.host.exts.module_indices.insert(name, new_idx);
-        }
-        rt.host.exts.sync_module_name_images();
-        rt.host.dynamic_module_hashes = new_hashes;
-        rt.host.dynamic_leases.extend(world.leases);
-        // Re-intern the requested module names in the newly installed `Store`.
-        list.clear();
-        for i in 0..raw_imports.array_size() {
-            let import = raw_imports.array_get(i);
-            let module = import.field(0);
-            let flag = |k: usize| import.scalar_field::<u8>(1, k) != 0;
-            let (all, exported, meta) = (flag(0), flag(1), flag(2));
-            list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
-        }
-        return Ok(Ok(()));
+    if !can_replace_world {
+        let names = missing.join(", ");
+        return Ok(Err(user_error_raw(&format!(
+            "importModules: cannot dynamically import {names} while an earlier environment or term handle is still live; import the union of needed modules first, or start a new process"
+        ))));
     }
 
-    // Incremental delta path: live handles or prior `importModules` roots already exist in this process.
-    let reader_lease = crate::build::deps::acquire_reader_lease(&ws_set_dir);
-    let ws_set = crate::build::deps::DependencySet::load(&ws_set_dir);
-    let mut loaded_hashes = std::mem::take(&mut rt.host.dynamic_module_hashes);
-    let delta_res = crate::build::driver::load_dynamic_delta_modules(rt.elab(), &ws_set, &mut loaded_hashes);
-    rt.host.dynamic_module_hashes = loaded_hashes;
-    let added = match delta_res {
-        Ok(a) => a,
+    let ws_set_dir = match crate::build::dynamic_imports::resolve_imports_from_search_path(&tc_set, &search_path, &requested) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return Ok(Ok(())),
         Err(e) => return Ok(Err(user_error_raw(&e))),
     };
-    if !added.is_empty() {
-        let added_map: FxHashMap<&str, bool> = added.iter().map(|(n, is_mod)| (n.as_str(), *is_mod)).collect();
-        let is_module: Vec<bool> = ws_set
-            .modules
-            .iter()
-            .map(|m| added_map.get(m.header.module.as_str()).copied().unwrap_or(false))
-            .collect();
-        let (img_base, mod_names) = match super::attach_dynamic_images(rt, &ws_set, &is_module) {
-            Ok(v) => v,
-            Err(e) => return Ok(Err(user_error_raw(&e))),
-        };
-        module_indices(rt);
-        for (local_i, name) in mod_names.into_iter().enumerate() {
-            if added_map.contains_key(name.as_str()) {
-                rt.host.exts.module_indices.insert(name, img_base + local_i);
+
+    let world = match crate::build::driver::load_dependency_world(&ws_set_dir) {
+        Ok(w) => w,
+        Err(e) => return Ok(Err(user_error_raw(&e))),
+    };
+    let (img_base, mod_names) = match super::attach_dynamic_images(rt, &world.set, &world.is_module) {
+        Ok(v) => v,
+        Err(e) => return Ok(Err(user_error_raw(&e))),
+    };
+    rt.elab().replace_meta_world(world.meta, world.base_recursion);
+    rt.host.rebuild_for_dynamic_world_replace();
+    let new_idx_by_name: FxHashMap<String, usize> = mod_names
+        .iter()
+        .enumerate()
+        .map(|(local_i, name)| (name.clone(), img_base + local_i))
+        .collect();
+    // Move any unrun pending/builtin initializers for modules present in the new world from
+    // their earlier image indices to the new image indices, keeping any unrun initializers of
+    // other images under their original indices so a later world replace still finds them.
+    let old_pending = std::mem::take(&mut rt.host.pending_inits);
+    for (idx, fns) in old_pending {
+        let name = crate::name::lean_module_text(rt.host.im.module_name(idx));
+        let target = new_idx_by_name.get(&name).copied().unwrap_or(idx);
+        let slot = rt.host.pending_inits.entry(target).or_default();
+        for f in fns {
+            if !slot.contains(&f) {
+                slot.push(f);
             }
         }
-        rt.host.exts.sync_module_name_images();
     }
-    rt.host.dynamic_leases.push(Box::new(reader_lease));
+    let old_builtin = std::mem::take(&mut rt.host.builtin_inits);
+    for (idx, fns) in old_builtin {
+        let name = crate::name::lean_module_text(rt.host.im.module_name(idx));
+        let target = new_idx_by_name.get(&name).copied().unwrap_or(idx);
+        let slot = rt.host.builtin_inits.entry(target).or_default();
+        for entry in fns {
+            if !slot.contains(&entry) {
+                slot.push(entry);
+            }
+        }
+    }
+    rt.host.exts.module_indices = new_idx_by_name;
+    rt.host.dynamic_leases.extend(world.leases);
+    // Re-intern the requested module names in the newly installed `Store`.
+    list.clear();
+    for i in 0..raw_imports.array_size() {
+        let import = raw_imports.array_get(i);
+        let module = import.field(0);
+        let flag = |k: usize| import.scalar_field::<u8>(1, k) != 0;
+        let (all, exported, meta) = (flag(0), flag(1), flag(2));
+        list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
+    }
     Ok(Ok(()))
 }
 

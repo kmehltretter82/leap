@@ -984,7 +984,7 @@ impl Core for Meta {
         let mut uses_workspace = false;
         let mut touches_baseline = false;
         let mut check_loaded = |j: u32| -> bool {
-            if !self.root_kernels.is_dynamic(j) && workspace_start.is_some_and(|ws| j >= ws) {
+            if workspace_start.is_some_and(|ws| j >= ws) {
                 if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
                     return false;
                 }

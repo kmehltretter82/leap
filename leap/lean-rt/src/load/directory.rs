@@ -715,6 +715,15 @@ pub(super) struct Cache {
 impl Cache {
     pub(super) fn new<H: Host>(rt: &Rt<H>, images: &Images, first: &[bool]) -> Option<Self> {
         if !rt.fns.is_empty() { return None; }
+        Self::new_unchecked(rt, images, first)
+    }
+
+    /// Cache handle for dynamically appending `images` onto an already-running `rt` (`rt.fns` non-empty).
+    pub(super) fn new_dynamic<H: Host>(rt: &Rt<H>, images: &Images) -> Option<Self> {
+        Self::new_unchecked(rt, images, &[])
+    }
+
+    fn new_unchecked<H: Host>(rt: &Rt<H>, images: &Images, first: &[bool]) -> Option<Self> {
         let (path, identity) = images.registration_cache.as_ref()?;
         let marked: Vec<u8> = (0..images.modules().len()).map(|i| first.get(i).copied().unwrap_or(false) as u8).collect();
         let no_first_order = marked.iter().all(|&b| b == 0);
@@ -2123,6 +2132,76 @@ mod tests {
         assert!(dir.join("load/ir-functions.bin").exists());
         let (hit, _) = super::super::load(NoHost, im.clone(), &[], fixture_setup).unwrap();
         assert_eq!(startup_state(&miss), startup_state(&hit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Appending a dynamic segment freezes runtime-linked `Functions.added` into an eager segment,
+    /// resizes `changed_bits`, preserves every existing `FnId`, and keeps runtime-added functions callable.
+    #[test]
+    fn link_dynamic_freezes_added_functions_and_preserves_ids() {
+        use crate::views::{IrArg, IrDecl, IrDeclInfo, IrFnBody, IrParam, IrType, Name};
+        let dir = std::env::temp_dir().join(format!("leap-rt-dyn-added-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let regions = fixture_regions(&dir, 0x6000_0000, false);
+        let im_base = fixture_images(&regions, &dir.join("base"), &[]);
+        let (mut rt, _) = super::super::load(NoHost, im_base, &[], fixture_setup).unwrap();
+        let initial_imported = rt.fns.imported_len();
+
+        // Add a runtime function into `Functions.added` before dynamic linking.
+        let id = Obj::<crate::view::Nat>::small;
+        let params = Obj::array_of([Obj::<IrParam>::new(id(0), false, Obj::<IrType>::object())].into_iter());
+        let body = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(0)));
+        let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+        let dyn_decl = Obj::<IrDecl>::fdecl(
+            Obj::<Name>::of_str("Test.RuntimeAddedId"),
+            params,
+            Obj::<IrType>::object(),
+            body,
+            info,
+        );
+        rt.add_ir_decl(dyn_decl.borrow());
+        let added_id = rt.find_str("Test.RuntimeAddedId").expect("runtime-added function");
+        assert!(added_id as usize >= initial_imported);
+        assert!(!rt.fns.added_slice().is_empty());
+        assert_eq!(rt.call(added_id, &[crate::obj::bx(41) as u64]).unwrap(), crate::obj::bx(41) as u64);
+
+        // Append a dynamic segment containing a brand-new module.
+        let extra_decl = {
+            let params = Obj::array_of([Obj::<IrParam>::new(id(0), false, Obj::<IrType>::object())].into_iter());
+            let body = Obj::<IrFnBody>::ret(Obj::<IrArg>::var(id(0)));
+            let info = Obj::<IrDeclInfo>::new(Obj::none(), id(0), id(1));
+            Obj::<IrDecl>::fdecl(
+                Obj::<Name>::of_str("Test.DynamicOnly"),
+                params,
+                Obj::<IrType>::object(),
+                body,
+                info,
+            )
+        };
+        let extra_ir = module_image(
+            &dir.join("dyn.ir"),
+            0x6400_0000,
+            Fixture { decls: vec![extra_decl], exports: &[], builtin_inits: &[], regular_inits: &[] },
+        );
+        let mut im_dyn = Images::from_test_ir_regions(&[("DynMod", extra_ir, *blake3::hash(b"dyn-mod").as_bytes())]);
+        std::fs::create_dir_all(dir.join("dyn")).unwrap();
+        im_dyn.registration_cache = Some((dir.join("dyn/ir-functions.bin"), blake3::hash(b"dyn-seg")));
+        let _ = super::super::link_dynamic(&mut rt, &im_dyn, || NoHost, fixture_setup).unwrap();
+
+        assert!(rt.fns.added_slice().is_empty(), "added tail must be frozen into an eager segment");
+        assert!(rt.fns.imported_len() > added_id as usize + 1, "imported_len must include frozen added + dynamic segment");
+        assert_eq!(rt.find_str("Test.RuntimeAddedId"), Some(added_id));
+        assert_eq!(rt.call(added_id, &[crate::obj::bx(42) as u64]).unwrap(), crate::obj::bx(42) as u64);
+        let dyn_id = rt.find_str("Test.DynamicOnly").expect("dynamically appended function");
+        assert!(dyn_id > added_id);
+        assert_eq!(rt.call(dyn_id, &[crate::obj::bx(99) as u64]).unwrap(), crate::obj::bx(99) as u64);
+        // Mutating both the frozen `added_id` and the new `dyn_id` exercises the resized `changed_bits`.
+        rt.reset_fun_for_rebind(added_id);
+        rt.reset_fun_for_rebind(dyn_id);
+        assert!(rt.fns[added_id as usize].head.is_none());
+        assert!(rt.fns[dyn_id as usize].head.is_none());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

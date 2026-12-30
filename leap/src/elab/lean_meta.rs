@@ -470,8 +470,6 @@ pub struct MetaHost<C: Core> {
     expanded_macro_decls: Vec<crate::name::Name>,
     /// Leases and temporary snapshot mirrors kept alive for dynamically loaded `Lean.importModules` worlds.
     dynamic_leases: Vec<Box<dyn std::any::Any>>,
-    /// Artifact hashes of modules loaded in the active dynamic world (checked on subsequent delta loads).
-    dynamic_module_hashes: FxHashMap<String, crate::artifact::Hash>,
 }
 
 thread_local! {
@@ -3184,7 +3182,6 @@ fn empty_meta_host<C: Core>() -> MetaHost<C> {
         parsing: parser::Parsing::default(),
         lean_parsers: Vec::new(),
         dynamic_leases: Vec::new(),
-        dynamic_module_hashes: FxHashMap::default(),
     }
 }
 
@@ -7877,51 +7874,231 @@ pub(super) fn attach_dynamic_images<C: Core>(
             rt.host.builtin_inits.entry(image).or_default().push((f, init));
         }
     }
-    rt.host.macros = KeyedTable::Unloaded;
-    rt.host.tactics = KeyedTable::Unloaded;
-    rt.host.commands = KeyedTable::Unloaded;
-    rt.host.terms = KeyedTable::Unloaded;
-    rt.host.core_macro_kinds.clear();
-    rt.host.core_tactic_kinds.clear();
-    TERM_ELAB_KINDS_READY.set(false);
-    TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
-    rt.host.exts.clear_image_caches_after_extend();
     Ok((img_base, mod_names))
 }
 
 impl<C: Core> MetaHost<C> {
-    /// Clear every cache on [`MetaHost`] and [`env::Exts`] keyed by `Name(u32)` or `m.env()` indices
-    /// when replacing the elaborator's `Meta` world on the first dynamic `Lean.importModules`.
-    pub(super) fn reset_for_dynamic_world_replace(&mut self) {
-        self.names = Default::default();
-        self.native_names = Default::default();
-        self.persistent_name_memo.fill((0, crate::name::Name::ANON));
-        self.name_memo.fill((0, crate::name::Name::ANON));
-        self.ident_raws.fill((0, None));
+    /// Release pure derived caches on [`MetaHost`] before checking whether any live handles or
+    /// realization contexts block a dynamic world replace. Only derived memo tables are cleared,
+    /// so refusing the replace leaves the process observable state unchanged.
+    pub(super) fn clear_dynamic_world_check_caches(&mut self) {
+        self.overlays = Default::default();
         self.info_elaborators_key = None;
         self.info_elaborators.clear();
-        self.can_unfold_elabs.borrow_mut().clear();
-        self.deprecated_args.clear();
-        self.core_macro_kinds.clear();
-        self.core_tactic_kinds.clear();
+        self.live_inst_cache = None;
+        self.direct_inst_cache = Default::default();
+        self.find_neg_cache.clear();
+        self.macro_state = None;
+        self.tactic_state = None;
         self.reducible_target_cache = None;
         self.unfold_reducible_caches.clear();
-        self.simp_method_const_cache.clear();
+        self.smart_unfolding_cache = None;
+        self.option_diff_cache = None;
+        self.simp_reducible_cfg_cache = None;
+        self.simp_bases_cache = None;
+        self.simp_closest_cache.clear();
+        self.simproc_bases_cache = None;
+        self.simprocs_cache.clear();
         self.simp_congr_cache = None;
         self.simp_state_caches = None;
         self.grind_symbol_prios = None;
         self.grind_attr_simprocs = None;
-        self.grind_ext_names.clear();
         self.grind_parents.clear();
-        self.overlays = Default::default();
-        self.format_names = Default::default();
-        self.section_vars = None;
-        self.open_decls_cache = None;
-        self.outer_scopes.clear();
-        self.opened = Default::default();
-        self.last_cmd_stx = None;
+        self.thrown_environment = None;
+    }
+
+    /// Rebuild [`MetaHost`] and [`env::Exts`] from fresh defaults when replacing the elaborator's
+    /// `Meta` world on a dynamic `Lean.importModules`. Every field is destructured explicitly (no
+    /// `..`) so adding a field later is a compile error until classified as surviving or reset.
+    pub(super) fn rebuild_for_dynamic_world_replace(&mut self) {
+        let old = std::mem::replace(self, empty_meta_host::<C>());
+        let MetaHost {
+            // Process-lifetime and startup-initialized fields carried over:
+            elab,
+            console_to_process,
+            diagnostic_file,
+            term_fns,
+            macro_extension,
+            tactic_extension,
+            do_builtins,
+            keyed_attrs,
+            core_modules,
+            mut hs,
+            sync,
+            fns,
+            mut exts,
+            im,
+            record_exts,
+            file_setup,
+            frontend_option_decls,
+            native_lib,
+            native_stale,
+            parser_collectors,
+            pending_inits,
+            builtin_inits,
+            program_inits,
+            initialized_images,
+            initializer_failures,
+            imported_regular_inits,
+            imported_regular_inits_ready,
+            imported_fns_len,
+            pending_at_start,
+            macro_methods,
+            dynamic_leases,
+            // World/module/store-scoped fields dropped and replaced by `empty_meta_host()`:
+            names: _,
+            native_names: _,
+            persistent_name_memo: _,
+            name_memo: _,
+            ident_raws: _,
+            source: _,
+            source_text: _,
+            file_name_obj: _,
+            dynamic_imports: _,
+            waiting_root: _,
+            proofs: _,
+            info_epoch: _,
+            info_empty_mctx: _,
+            info_body_name: _,
+            info_elab_ext_indices: _,
+            info_elaborators_key: _,
+            info_elaborators: _,
+            boxed_fn_cache: _,
+            info_conv: _,
+            can_unfold_elabs: _,
+            frozen_mctxs: _,
+            live_inst_cache: _,
+            direct_inst_cache: _,
+            find_neg_cache: _,
+            info_projection: _,
+            info_history: _,
+            completion: _,
+            deprecated_args: _,
+            linter_instructions: _,
+            linter_time: _,
+            macros: _,
+            macro_state: _,
+            tactic_state: _,
+            handler_state_version: _,
+            core_macro_kinds: _,
+            core_tactic_kinds: _,
+            tactics: _,
+            commands: _,
+            terms: _,
+            core_tactics: _,
+            core_depth: _,
+            reducibility: _,
+            reducible_target_cache: _,
+            unfold_reducible_caches: _,
+            ematch_unassigned: _,
+            alpha_share_dummy: _,
+            alpha_share_scratch: _,
+            smart_unfolding_cache: _,
+            option_diff_cache: _,
+            simp_reducible_cfg_cache: _,
+            simp_method_const_cache: _,
+            simp_bases_cache: _,
+            simp_closest_cache: _,
+            simproc_bases_cache: _,
+            runs: _,
+            diagnostic_runs: _,
+            in_diagnostic_run: _,
+            realize_scope: _,
+            realize_overflow_runs: _,
+            proof_run_epoch: _,
+            proof_run_counts: _,
+            proof_overflow_runs: _,
+            run_lmvar_counts: _,
+            diagnostic_run_lmvar_counts: _,
+            proof_run_lmvar_counts: _,
+            simp_counts: _,
+            simp_runs: _,
+            simprocs_cache: _,
+            builtin_grind_simprocs: _,
+            simp_congr_cache: _,
+            simp_state_caches: _,
+            grind_simprocs: _,
+            grind_symbol_prios: _,
+            grind_attr_simprocs: _,
+            grind_ext_names: _,
+            grind_parents: _,
+            sync_instr: _,
+            parsing: _,
+            lean_parsers: _,
+            core_state: _,
+            overlays: _,
+            realizing: _,
+            command: _,
+            lean_frames: _,
+            command_aux: _,
+            adds_native: _,
+            tasks: _,
+            eval_envs: _,
+            eval_envs_held: _,
+            macro_stacks: _,
+            term_states: _,
+            unfold_failure: _,
+            fresh_marks: _,
+            message_scope: _,
+            formatting_message: _,
+            format_names: _,
+            reserved_preds: _,
+            sync_kernel_refusals: _,
+            log_at_kernel_refusal: _,
+            has_tag_depth: _,
+            thrown_environment: _,
+            forward_depth: _,
+            applied_parser_effects: _,
+            lean_commands: _,
+            forwarding_parser_entries: _,
+            options_memo: _,
+            active_image_scope: _,
+            frame_options: _,
+            keyed_configs: _,
+            empty_lctx: _,
+            section_vars: _,
+            open_decls_cache: _,
+            outer_scopes: _,
+            opened: _,
+            last_cmd_stx: _,
+            scope_frame: _,
+            expanded_macro_decls: _,
+        } = old;
+        exts.rebuild_for_dynamic_world_replace();
+        hs.rebuild_for_dynamic_world_replace();
+        self.elab = elab;
+        self.console_to_process = console_to_process;
+        self.diagnostic_file = diagnostic_file;
+        self.term_fns = term_fns;
+        self.macro_extension = macro_extension;
+        self.tactic_extension = tactic_extension;
+        self.do_builtins = do_builtins;
+        self.keyed_attrs = keyed_attrs;
+        self.core_modules = core_modules;
+        self.hs = hs;
+        self.sync = state::Sync::new(sync.f);
+        self.fns = fns;
+        self.exts = exts;
+        self.im = im;
+        self.record_exts = record_exts;
+        self.file_setup = file_setup;
+        self.frontend_option_decls = frontend_option_decls;
+        self.native_lib = native_lib;
+        self.native_stale = native_stale;
+        self.parser_collectors = parser_collectors;
+        self.pending_inits = pending_inits;
+        self.builtin_inits = builtin_inits;
+        self.program_inits = program_inits;
+        self.initialized_images = initialized_images;
+        self.initializer_failures = initializer_failures;
+        self.imported_regular_inits = imported_regular_inits;
+        self.imported_regular_inits_ready = imported_regular_inits_ready;
+        self.imported_fns_len = imported_fns_len;
+        self.pending_at_start = pending_at_start;
+        self.macro_methods = macro_methods;
+        self.dynamic_leases = dynamic_leases;
+        TERM_ELAB_KINDS_READY.set(false);
         TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
-        self.exts.reset_for_dynamic_world_replace();
     }
 }
 

@@ -358,6 +358,77 @@ impl Handles {
         self.images.contains(address)
     }
 
+    /// Rebuild [`Handles`] from `Handles::default()` on dynamic world replace while keeping only
+    /// process-lifetime startup fields (`owner`, `expr_ctor`, `level_ctor`, `level_data_fn`).
+    /// Every field is destructured explicitly (no `..`) so new fields fail to compile until classified.
+    pub(super) fn rebuild_for_dynamic_world_replace(&mut self) {
+        let old = std::mem::take(self);
+        let Handles {
+            owner,
+            expr_ctor,
+            level_ctor,
+            level_data_fn,
+            retained_lmvars: _,
+            durable: _,
+            local_durable: _,
+            images: _,
+            applications: _,
+            equal_apps: _,
+            lasting: _,
+            local: _,
+            term_front: _,
+            lasting_lv: _,
+            local_lv: _,
+            lists: _,
+            lits: _,
+            expr_data_cache: _,
+            level_data_cache: _,
+            name_hash_cache: _,
+            conv: _,
+            conv_rev: _,
+            conversions: _,
+            conv_deps: _,
+            conv_collected: _,
+            conv_reclaimed: _,
+            alpha_shared: _,
+            slots: _,
+            entries: _,
+            free_lasting_slots: _,
+            zygote_entries_len: _,
+            lasting_live: _,
+            lasting_since_sweep: _,
+            retired: _,
+            retired_live: _,
+            local_slots: _,
+            local_entries: _,
+            free_slots: _,
+            until_collection: _,
+            generated_names: _,
+            generated_prefixes: _,
+            fvar_name: _,
+            fvar_of: _,
+            known_only: _,
+            fvar_alts: _,
+            fvar_alts_log: _,
+            alts_generation: _,
+            alts_reset_gen: _,
+            fvar_map_gen: _,
+            context_swap_gen: _,
+            mvar_name: _,
+            generated_mvar_gen: _,
+            metavariable_names: _,
+            rebound_names: _,
+            term_mvars: _,
+            scoped_aliases: _,
+            lean_assigned_values: _,
+            lmvar_name: _,
+        } = old;
+        self.owner = owner;
+        self.expr_ctor = expr_ctor;
+        self.level_ctor = level_ctor;
+        self.level_data_fn = level_data_fn;
+    }
+
     /// Whether any live `K_EXPR` / `K_LEVEL` handle has been handed out against the current `Store`.
     pub(super) fn has_live_handles(&self) -> bool {
         !self.lasting.is_empty()
@@ -785,6 +856,34 @@ impl Handles {
             _ => None,
         }
     }
+    /// Sweep unreferenced local and lasting handles to a fixpoint without retiring any handle
+    /// still held by Lean.
+    pub(super) fn collect_unreferenced(&mut self) {
+        self.equal_apps = None;
+        self.alpha_shared.clear();
+        self.release_conversions();
+        self.conv.clear();
+        self.conv_rev.clear();
+        for bucket in &mut self.conversions {
+            bucket.clear();
+        }
+        loop {
+            let before = (self.local.len(), self.local_lv.len(), self.lasting.len(), self.lasting_lv.len());
+            self.collect_unused();
+            let live_lasting = |entries: &[Option<ExternalEntry>], d: usize| {
+                d & LOCAL != 0 || entries.get(d).and_then(Option::as_ref).is_some_and(|e| !e.is_unused())
+            };
+            let entries = &self.entries;
+            self.local.retain(|_, &mut d| live_lasting(entries, d));
+            self.local_lv.retain(|_, &mut d| live_lasting(entries, d));
+            self.collect_lasting();
+            let after = (self.local.len(), self.local_lv.len(), self.lasting.len(), self.lasting_lv.len());
+            if after == before {
+                break;
+            }
+        }
+    }
+
     fn collect_unused(&mut self) {
         self.applications.clear();
         self.term_front.clear();
