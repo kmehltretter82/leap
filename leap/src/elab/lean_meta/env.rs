@@ -20208,7 +20208,16 @@ fn ensure_dynamic_imports_loaded<C: Core>(
         Err(e) => return Ok(Err(user_error_raw(&e))),
     };
 
+    // Release transient caches (`checked_env`, `resolve_env`, `diagnostic_env`, `envs`, retired objects/handles)
+    // that can retain an otherwise dropped temporary empty environment (e.g. from `Lean.Parser.parseHeader`).
+    rt.host.exts.checked_env = None;
+    rt.host.exts.resolve_env = None;
+    rt.host.exts.diagnostic_env = None;
+    rt.host.exts.envs.clear();
+    rt.host.exts.collect_realizations();
     rt.host.exts.realizations.evict_unused_empty_import_roots();
+    rt.host.exts.collect_realizations();
+    rt.host.hs.collect_lasting();
     let can_replace_world = !rt.host.hs.has_live_handles()
         && !rt.host.exts.realizations.has_import_roots()
         && rt.host.exts.realizations.retained_contexts() == 0

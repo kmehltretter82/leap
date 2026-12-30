@@ -7795,8 +7795,36 @@ pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
             }
             let n = crate::meta::discr::parse_name(&mut meta.st.names, name_str);
             if let Some(mods) = meta.modules.as_ref()
-                && mods.index(n).is_some()
+                && let Some(j) = mods.index(n)
             {
+                if let Ok((_, _, incoming_khash)) = m.directory.place(Section::Kernel) {
+                    let existing_khash = meta
+                        .root_kernels
+                        .sources
+                        .image
+                        .as_ref()
+                        .and_then(|(_, secs)| {
+                            let mapped = meta.root_kernels.sources.image_index(j);
+                            secs.iter().find(|&&(idx, _)| idx == mapped).map(|&(_, h)| h)
+                        })
+                        .or_else(|| {
+                            meta.root_kernels
+                                .sources
+                                .imported
+                                .iter()
+                                .find(|(nm, _, _)| nm.index == j)
+                                .map(|(_, at, _)| at.hash)
+                        });
+                    if let Some(existing_khash) = existing_khash
+                        && existing_khash != incoming_khash
+                    {
+                        return Err(format!(
+                            "module `{name_str}` (kernel {}) conflicts with already-loaded `{name_str}` (kernel {})",
+                            crate::artifact::hex(&incoming_khash),
+                            crate::artifact::hex(&existing_khash),
+                        ));
+                    }
+                }
                 loaded_hashes.entry(name_str.clone()).or_insert(m.hash);
             }
         }
