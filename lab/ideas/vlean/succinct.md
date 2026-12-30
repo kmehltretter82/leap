@@ -87,7 +87,7 @@ Mathlib's proof is the starting point for every project, with or without Mathlib
 
 With `--gpu HOST`, `vlean prove` runs on the machine that `ssh HOST` reaches, on its GPU. Every other step stays here: the build, the plan, putting the proofs together, the claim and its check. Without the option nothing leaves the computer. leap never chooses a machine by itself, and never falls back to the CPU.
 
-**When it is worth it.** For large jobs, which take hours on a CPU. The machine has to be there and set up, and files go back and forth. For a few small theorems the CPU is simpler.
+**When it is worth it.** For large jobs, which take hours on a CPU. The machine has to be there and set up, and files go back and forth. For a few small theorems the CPU is simpler and faster: the machine alone reads Mathlib's proof twice, for half a minute in all.
 
 **Setting up.** vlean has a script for it, `scripts/gpu/setup.sh`, which runs on the machine: Ubuntu 24.04 or newer with an NVIDIA GPU, and root or sudo without a password. leap's errors have the whole command, for a new machine and for one with another version. `ssh HOST` has to work without a question. Before leap builds anything, it asks the machine whether it is ready and has the same proof of Mathlib. `--dry-run` reports the answer.
 
