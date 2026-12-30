@@ -30,6 +30,10 @@ pub struct RootKernels {
     roots: rustc_hash::FxHashMap<u32, std::sync::Arc<Root>>,
     /// The kernels not in use, by root (none for the module's own).
     waiting: rustc_hash::FxHashMap<Option<u32>, crate::kernel::worker::BuildKernel>,
+    /// Module indices appended dynamically from `Lean.searchPathRef` during a running program's
+    /// `Lean.importModules`. Their roots open a standalone root-only kernel worker instead of
+    /// borrowing the parent build session.
+    dynamic_modules: rustc_hash::FxHashSet<u32>,
 }
 
 /// What an import root's kernel is opened with.
@@ -51,6 +55,14 @@ pub struct Root {
 }
 
 impl RootKernels {
+    /// Record `idx` as dynamically appended from `Lean.searchPathRef`.
+    pub fn mark_dynamic(&mut self, idx: u32) {
+        self.dynamic_modules.insert(idx);
+    }
+    /// Whether `idx` was dynamically appended from `Lean.searchPathRef`.
+    pub fn is_dynamic(&self, idx: u32) -> bool {
+        self.dynamic_modules.contains(&idx)
+    }
     /// Import root `root`, new: a kernel an earlier root of its index had (one a rollback forgot) is closed.
     pub fn add_root(&mut self, root: u32, r: Root) {
         self.waiting.remove(&Some(root));
@@ -63,14 +75,15 @@ impl RootKernels {
     /// The kernel of `key`'s environment: the waiting one, or for a root seen first a new one.
     fn take(&mut self, key: Option<u32>) -> crate::kernel::worker::BuildKernel {
         let Some(root) = key else { return self.waiting.remove(&None).expect("the module's kernel waits while a root's runs") };
+        let parent = self.dynamic_modules.is_empty()
+            .then(|| self.waiting.get_mut(&None).and_then(|k| k.root_opener()))
+            .flatten();
         if let Some(mut kernel) = self.waiting.remove(&key) {
             if kernel.is_unopened_root() {
-                let parent = self.waiting.get_mut(&None).and_then(|k| k.root_opener());
                 kernel.set_root_parent(parent);
             }
             return kernel;
         }
-        let parent = self.waiting.get_mut(&None).and_then(|k| k.root_opener());
         crate::kernel::worker::BuildKernel::import_root(parent, &self.sources, root, self.roots[&root].clone())
     }
     /// Close open root kernel sessions (e.g. before `fork()`), keeping root descriptors so a later realization can

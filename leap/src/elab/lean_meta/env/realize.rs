@@ -495,6 +495,14 @@ impl Scopes {
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
     pub(super) fn has_import_roots(&self) -> bool { !self.import_roots.is_empty() }
+    /// Drop cached empty import roots (such as the temporary environment created by
+    /// `Lean.Parser.parseHeader` via `Lean.mkEmptyEnvironment`) once no live Lean object references
+    /// them, and reclaim any retired contexts.
+    pub(super) fn evict_unused_empty_import_roots(&mut self) {
+        self.collect();
+        self.import_roots.retain(|key, (ctx, _)| !key.0.is_empty() || Rc::strong_count(ctx) > 1);
+        self.collect();
+    }
     pub(super) fn is_import_root(&self, module: Name) -> bool {
         self.import_roots.values().any(|(c, _)| c.module == module)
     }

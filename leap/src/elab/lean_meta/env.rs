@@ -2016,8 +2016,12 @@ impl Exts {
     /// a running program's first dynamic `Lean.importModules`.
     pub(super) fn reset_for_dynamic_world_replace(&mut self) {
         self.headers.clear();
+        self.imported_modules = Default::default();
+        self.build_data = Default::default();
+        self.build_ir_cache.clear();
         self.realizations.forget_imported();
         self.realizations.collect();
+        self.envs.clear();
         self.consts.clear();
         self.realized_view = None;
         self.find_memo = Default::default();
@@ -2025,6 +2029,29 @@ impl Exts {
         self.preliminary_consts.clear();
         self.public_axioms.clear();
         self.imported_states.clear();
+        self.imports = Default::default();
+        self.imported_paths = None;
+        self.dependency_layer = 0;
+        self.layers_ready = false;
+        self.main_module = None;
+        self.order = Default::default();
+        self.imported_order = None;
+        self.scoped_dependency_layer = 0;
+        self.scoped_entries_layer = 0;
+        self.scoped_imports.clear();
+        self.dependency_states.clear();
+        self.source_map_states.clear();
+        self.namespaces_cache.clear();
+        self.ordered_entries.clear();
+        self.empty_import_entries = None;
+        self.import_states.clear();
+        self.import_built.clear();
+        self.ir_states.clear();
+        self.ir_sources = None;
+        self.server_states.clear();
+        self.module_idx_memo = None;
+        self.previous_idx_memo = None;
+        self.record_module = None;
         self.module_constant_map = None;
         self.imported_constant_map.borrow_mut().take();
         self.imported_const2modidx = None;
@@ -2043,6 +2070,7 @@ impl Exts {
         self.visible_rank_cache = None;
         self.checked_env = None;
         self.resolve_env = None;
+        self.artifacts.owners_revision += 1;
     }
 
     #[inline(always)]
@@ -20180,10 +20208,13 @@ fn ensure_dynamic_imports_loaded<C: Core>(
         Err(e) => return Ok(Err(user_error_raw(&e))),
     };
 
+    rt.host.exts.realizations.evict_unused_empty_import_roots();
     let can_replace_world = !rt.host.hs.has_live_handles()
         && !rt.host.exts.realizations.has_import_roots()
+        && rt.host.exts.realizations.retained_contexts() == 0
         && rt.host.exts.realizations.active() == 0;
     if can_replace_world {
+        module_indices(rt);
         let world = match crate::build::driver::load_dependency_world(&ws_set_dir) {
             Ok(w) => w,
             Err(e) => return Ok(Err(user_error_raw(&e))),
@@ -20200,9 +20231,18 @@ fn ensure_dynamic_imports_loaded<C: Core>(
             .collect();
         rt.elab().replace_meta_world(world.meta, world.base_recursion);
         rt.host.reset_for_dynamic_world_replace();
-        rt.host.exts.module_indices.clear();
+        let old_indices = std::mem::take(&mut rt.host.exts.module_indices);
         for (local_i, name) in mod_names.into_iter().enumerate() {
-            rt.host.exts.module_indices.insert(name, img_base + local_i);
+            let new_idx = img_base + local_i;
+            if let Some(&old_idx) = old_indices.get(&name) {
+                if let Some(inits) = rt.host.pending_inits.remove(&old_idx) {
+                    rt.host.pending_inits.entry(new_idx).or_default().extend(inits);
+                }
+                if let Some(inits) = rt.host.builtin_inits.remove(&old_idx) {
+                    rt.host.builtin_inits.entry(new_idx).or_default().extend(inits);
+                }
+            }
+            rt.host.exts.module_indices.insert(name, new_idx);
         }
         rt.host.exts.sync_module_name_images();
         rt.host.dynamic_module_hashes = new_hashes;

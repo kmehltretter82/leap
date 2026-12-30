@@ -7958,9 +7958,7 @@ pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
                 hash: kernel_hash,
             };
             meta.root_kernels.sources.imported.push((native, at, false));
-            if meta.root_kernels.sources.workspace_start.is_some_and(|ws| k_idx >= ws) {
-                meta.root_kernels.sources.workspace_start = Some(k_idx + 1);
-            }
+            meta.root_kernels.mark_dynamic(k_idx);
             if let Some(mods) = meta.modules.as_mut() {
                 mods.current = None;
             }
