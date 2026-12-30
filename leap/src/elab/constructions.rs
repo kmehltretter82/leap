@@ -108,7 +108,10 @@ impl<C: Core> Elab<C> {
         let lctx = self.m.lctx();
         let mut r = self.m.st().abstract_fvars(e, &ids);
         for i in (0..ids.len()).rev() {
-            let ty = self.m.fdecl(ids[i]).ty;
+            let mut ty = self.m.fdecl(ids[i]).ty;
+            while self.m.st_ref().is_head_beta_target(ty) {
+                ty = self.m.st().head_beta(ty);
+            }
             let (name, bi) = (self.m.local_name(lctx, ids[i]), self.m.local_bi(lctx, ids[i]));
             let t = self.m.st().abstract_fvars(ty, &ids[..i]);
             r = if lambda { self.m.st().lam(name, bi, t, r) } else { self.m.st().pi(name, bi, t, r) };

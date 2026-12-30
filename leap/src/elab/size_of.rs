@@ -227,6 +227,7 @@ impl<C: Core> Elab<C> {
         let Kind::Rec { nparams, nindices, nmotives, nminors, .. } = r.kind else { return err("not a recursor") };
         let (np, ni, nmo, nmi) = (nparams as usize, nindices as usize, nmotives as usize, nminors as usize);
         let saved = self.m.lctx();
+        let view = self.m.enter_view(exporting);
         let res = (|| {
             let (xs, _) = self.m.forall_telescope_reducing(r.ty)?;
             let params = xs[..np].to_vec();
@@ -284,10 +285,7 @@ impl<C: Core> Elab<C> {
                         ihs.insert(self.m.st_ref().app_fn(arg), x2);
                     } else {
                         let xt = self.m.infer(x)?;
-                        let view = self.m.enter_view(exporting);
-                        let ignored = self.ignore_field_type(xt);
-                        self.m.leave_view(view);
-                        if !ignored? {
+                        if !self.ignore_field_type(xt)? {
                             fields.push((x, x2));
                         }
                     }
@@ -329,6 +327,7 @@ impl<C: Core> Elab<C> {
             let value = self.inst_as_implicit(value, np);
             Ok(Const { name, lparams, ty, kind: Kind::Def { value, hints: Hints::Abbrev, all: Block::Alone, partial: false }, unsafe_: false })
         })();
+        self.m.leave_view(view);
         self.m.set_lctx(saved);
         self.add_derived(res?, exported, &[])?;
         // `mkSizeOfFn`'s `enableRealizationsForConst`.
@@ -343,6 +342,7 @@ impl<C: Core> Elab<C> {
         let np = nparams as usize;
         let name = self.m.st().names.str_scoped(t, "_sizeOf_inst");
         let saved = self.m.lctx();
+        let view = self.m.enter_view(exporting);
         let res = (|| {
             let (xs, _) = self.m.forall_telescope_reducing(k.ty)?;
             let params = xs[..np].to_vec();
