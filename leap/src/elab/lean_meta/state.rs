@@ -4658,6 +4658,7 @@ mod pa_tests {
             Obj::<super::lean::MetavarContext>::new(
                 Obj::small(0), Obj::small(0), Obj::small(0), Obj::small(0),
                 empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(), empty_map(),
+                Obj::none(),
             )
         };
         let mk_ver = |obj: Obj<super::lean::MetavarContext>| -> Version<std::rc::Rc<crate::meta::Point>> {
