@@ -410,7 +410,7 @@ struct Fix {
     cases: Name,
     go: Name,
     eager: Name,
-    rec: Name,
+    nat_rec: Name,
     initial: Name,
     /// `WellFounded.Nat.fix.go._proof_2`, the proof `fix.go` gives a recursive call.
     descent: Name,
@@ -1302,7 +1302,7 @@ impl Verifier<'_> {
             cases: c.get("PSigma.casesOn")?,
             go: c.get("WellFounded.Nat.fix.go")?,
             eager: c.get("WellFounded.Nat.eager")?,
-            rec: c.get("Nat.rec")?,
+            nat_rec: c.get("Nat.rec")?,
             initial: c.get("WellFounded.Nat.fix._proof_1")?,
             descent: c.get("WellFounded.Nat.fix.go._proof_2")?,
             eq: c.get("Eq")?,
@@ -1474,7 +1474,7 @@ impl Verifier<'_> {
         let body = self.lam(ps, sig, body);
         let step = self.lam(pi, ty, body);
         let step = self.konst(nat, step);
-        let rec = self.c1(x.rec, 1);
+        let rec = self.c1(x.nat_rec, 1);
         self.app(rec, &[motive, zero, step, fuel])
     }
 
