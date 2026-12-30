@@ -77,14 +77,14 @@ v4.37.0	v4.36.0	view	Lean.Meta.DiscrTree.Trie	4528c7771ffd	17c6ef18ccf9	cc0df619
 v4.37.0	v4.36.0	view	Lean.Meta.Grind.GoalState	a51c7d1c3720	118579fed35d	1bd9834cdb93	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	view	Lean.Meta.Instances	88655c5122bb	91dcdddca787	27d950aadfca	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	view	Lean.Meta.SimpTheorems	16f128613dc1	b7e74d1a395e	55368d76ff66	lean-4.36's own code, which this merge leaves as it was
-v4.37.0	v4.36.0	view	Lean.MetavarContext	a741f1b6d8d2	f3f3d8cd0c20	3d79bba16e23	lean-4.36's own code, which this merge leaves as it was
+v4.37.0	v4.36.0	view	Lean.MetavarContext	a741f1b6d8d2	f3f3d8cd0c20	9ad2c8997805	lean-4.36's view has synthNormMemo besides 4.37's fields: a memo of Lean's own, valid for equal assignments, that leap keeps no state for; so main's comparison of two contexts by their declarations, assignments and depth holds here too
 v4.37.0	v4.36.0	view	Lean.ModuleData	df8b07da1a36	b1af296b6d49	4be09ae46a3c	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	view	Lean.Parser.ParserExtension.OLeanEntry	f03de2607489	66c56d7fe8e0	c1ee9ad9b79f	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	view	Lean.Parser.ParserExtension.State	7b0964202eac	b4621a8841fa	fedc398b7189	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Init/Data/String/Slice.lean	-	0bf90cf2c3d5	51ad10aa5548	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Init/Meta/Defs.lean	c58311518e3a	065574b0b9e7	c380b687e486	lean-4.36's own code, which this merge leaves as it was
 v4.37.0	v4.36.0	port	Init/Prelude.lean	7ce2fe6965b8	1da3c2322a2d	726319a3e8c9	the cited functions on syntax positions are the same in both
-v4.37.0	v4.36.0	port	Init/System/IO.lean	39cb5bce48d9	955ab59db3b6	23de02a4e379	processes stay on lean-4.36's own implementation (runtime/process.cpp): the merge leaves out #738, the part of #986 on children, the native wait for bv_decide's solver, which uses 4.37's process objects, and 4.37's renameIfNew; what it brings records reads for leap's own use and keeps leap's descriptors from the processes that Lean code starts
+v4.37.0	v4.36.0	port	Init/System/IO.lean	39cb5bce48d9	955ab59db3b6	9ccb6931a6e3	processes stay on lean-4.36's own implementation (runtime/process.cpp): the merge leaves out #738, the part of #986 on children, the native wait for bv_decide's solver, which uses 4.37's process objects, and 4.37's renameIfNew; what it brings records reads for leap's own use and keeps leap's descriptors from the processes that Lean code starts
 v4.37.0	v4.36.0	port	Lean/AddDecl.lean	342692841403	593a87cae4f4	f20fab2e54f1	4.37 changes only how maxRecDepth is passed to the kernel; the registration of namespaces is the same
 v4.37.0	v4.36.0	port	Lean/Attributes.lean	898669687e76	aba843d6d947	18c75089feb3	4.37 adds automationAttrsRef for its further reports of deprecated names; lookups in module entries give the same result
 v4.37.0	v4.36.0	port	Lean/Compiler/IR/Checker.lean	327007d2a3b6	b8596d1ee67a	aac0fb35313d	lean-4.36's own code, which this merge leaves as it was
