@@ -401,7 +401,7 @@ impl<C: Core> Elab<C> {
         // one its `SizeOf` functions were built in.
         let private_ctor = self.m.st_ref().names.display(self.m.st_ref().names.root(c)) == "_private";
         let saved = self.m.lctx();
-        let view = if private_ctor { None } else { self.m.enter_view(true) };
+        let view = self.m.enter_view(!private_ctor);
         let res = self.size_of_spec_const(t, c, &ci, np, inp as usize, name, fns);
         self.m.leave_view(view);
         self.m.set_lctx(saved);
