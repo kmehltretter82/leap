@@ -4279,15 +4279,65 @@ fn make_small_nats() -> Vec<Arc<BigUint>> {
     (0u64..256).map(|n| Arc::new(BigUint::from(n))).collect()
 }
 
-/// Cache of translated nonempty `UniverseArgs` scoped to a live `Input`.
-/// Stored inside `KNode::Const(0, uargs)` because `UniverseArgs` is crate-private in `leap_kernel`.
+/// Common nodes shared by multiple module frames. Keys
+/// contain kernel handles, never frame-local wire indices. Only flat fresh
+/// replay retains them across modules. Duplicate-proof checkpoints start
+/// after translation and never populate this table.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum NodeKey {
+    Bound(u32),
+    Sort(kt::Level),
+    Constant(kt::Name),
+    Instance(kt::Name, kt::Level),
+    App(kt::Expr, kt::Expr),
+    Lam(kt::Expr, kt::Expr),
+    Pi(kt::Expr, kt::Expr),
+}
+
 #[derive(Default)]
-struct UArgsCache {
+enum NodeBuilder {
+    #[default]
+    Intern,
+    Append(Box<[Option<(NodeKey, kt::Expr)>]>),
+}
+
+impl NodeBuilder {
+    fn build(&mut self, input: &mut Input, node: KNode) -> kt::Expr {
+        use std::hash::BuildHasher;
+        let Self::Append(slots) = self else { return input.node(node) };
+        let key = match &node {
+            KNode::Bound(i) => NodeKey::Bound(*i),
+            KNode::Sort(l) => NodeKey::Sort(*l),
+            KNode::Const(n, us) if us.is_empty() => NodeKey::Constant(*n),
+            KNode::Const(n, us) if us.len() == 1 => NodeKey::Instance(*n, us[0]),
+            KNode::App(f, a) => NodeKey::App(*f, *a),
+            KNode::Lam(t, b) => NodeKey::Lam(*t, *b),
+            KNode::Pi(t, b) => NodeKey::Pi(*t, *b),
+            _ => return input.append_node(node),
+        };
+        let index = rustc_hash::FxBuildHasher.hash_one(key) as usize % slots.len();
+        let slot = &mut slots[index];
+        if let Some((old, expr)) = *slot
+            && old == key
+        {
+            return expr;
+        }
+        let expr = input.append_node(node);
+        *slot = Some((key, expr));
+        expr
+    }
+}
+
+/// Translation caches scoped to one live `Input`. Nonempty universe arguments are
+/// stored inside `KNode::Const(0, args)` because `UniverseArgs` is crate-private in `leap_kernel`.
+#[derive(Default)]
+struct TranslationCache {
+    nodes: NodeBuilder,
     single: FxHashMap<kt::Level, KNode>,
     multi: FxHashMap<SmallVec<[kt::Level; 4]>, KNode>,
 }
 
-impl UArgsCache {
+impl TranslationCache {
     #[inline]
     fn get_one(&mut self, kn: kt::Name, kl: kt::Level) -> KNode {
         let entry = self.single.entry(kl).or_insert_with(|| KNode::Const(0, kt::universe_args(&[kl])));
@@ -4314,7 +4364,7 @@ struct PipeTranslator<'a> {
     k_names: &'a [kt::Name],
     k_levels: &'a [kt::Level],
     small_nats: &'a [Arc<BigUint>],
-    uargs: &'a mut UArgsCache,
+    cache: &'a mut TranslationCache,
     in_view: bool,
     k_exprs: Vec<kt::Expr>,
     stack: Vec<(u32, bool)>,
@@ -4327,7 +4377,7 @@ impl<'a> PipeTranslator<'a> {
         k_names: &'a [kt::Name],
         k_levels: &'a [kt::Level],
         small_nats: &'a [Arc<BigUint>],
-        uargs: &'a mut UArgsCache,
+        cache: &'a mut TranslationCache,
         in_view: bool,
     ) -> Self {
         Self {
@@ -4335,7 +4385,7 @@ impl<'a> PipeTranslator<'a> {
             k_names,
             k_levels,
             small_nats,
-            uargs,
+            cache,
             in_view,
             k_exprs: vec![u32::MAX; pm.exprs.len()],
             stack: Vec::with_capacity(256),
@@ -4404,13 +4454,13 @@ impl<'a> PipeTranslator<'a> {
                         KNode::Const(kn, kt::universe_args(&[]))
                     } else if *len == 1 {
                         let kl = self.k_levels[self.pm.u32_pool[*start as usize] as usize];
-                        self.uargs.get_one(kn, kl)
+                        self.cache.get_one(kn, kl)
                     } else {
                         self.lv_buf.clear();
                         for idx in *start..(*start + *len) {
                             self.lv_buf.push(self.k_levels[self.pm.u32_pool[idx as usize] as usize]);
                         }
-                        self.uargs.get_slice(kn, &self.lv_buf)
+                        self.cache.get_slice(kn, &self.lv_buf)
                     }
                 }
                 ModExpr::App(f, a) => KNode::App(self.k_exprs[*f as usize], self.k_exprs[*a as usize]),
@@ -4434,7 +4484,7 @@ impl<'a> PipeTranslator<'a> {
                     KNode::Proj(kn, *i, self.k_exprs[*inner as usize])
                 }
             };
-            self.k_exprs[id as usize] = input.node(node);
+            self.k_exprs[id as usize] = self.cache.nodes.build(input, node);
         }
         self.k_exprs[root as usize]
     }
@@ -5030,7 +5080,7 @@ fn feed_module_flat(
     k_names: &[kt::Name],
     k_levels: &[kt::Level],
     small_nats: &[Arc<BigUint>],
-    uargs: &mut UArgsCache,
+    cache: &mut TranslationCache,
     input: &mut Input,
     post: &mut PostChecks,
     owners: &mut FlatOwners,
@@ -5044,7 +5094,7 @@ fn feed_module_flat(
     emit_timing: bool,
     timings: &mut ParentTimings,
 ) -> Result<(), String> {
-    let mut tr = PipeTranslator::new(pm, k_names, k_levels, small_nats, uargs, in_view);
+    let mut tr = PipeTranslator::new(pm, k_names, k_levels, small_nats, cache, in_view);
 
     let mut by_kname: FxHashMap<kt::Name, u32> =
         FxHashMap::with_capacity_and_hasher(pm.consts.len(), Default::default());
@@ -5810,7 +5860,7 @@ fn replay_views_stream<R: Read>(
     }
 
     let small_nats = make_small_nats();
-    let mut uargs = UArgsCache::default();
+    let mut cache = TranslationCache::default();
     let toolchain = crate::artifact::toolchain();
     let mut section_hashes: Vec<Option<[u8; 32]>> = vec![None; n_mods];
     // For skipped empty non-cone modules, the minimal frontier of committed active modules in their
@@ -5939,7 +5989,7 @@ fn replay_views_stream<R: Read>(
             &k_names,
             &k_levels,
             &small_nats,
-            &mut uargs,
+            &mut cache,
             &mut input,
             &mut post,
             &mut owners,
@@ -6652,7 +6702,7 @@ fn replay_flat_stream<R: Read>(
     let mut deferred_kernel_err: Option<String> = None;
 
     let small_nats = make_small_nats();
-    let mut uargs = UArgsCache::default();
+    let mut cache = TranslationCache::default();
     let mut post = PostChecks::default();
     let mut owners = FlatOwners::default();
     let mut quot_declared = false;
@@ -6716,7 +6766,7 @@ fn replay_flat_stream<R: Read>(
             &k_names,
             &k_levels,
             &small_nats,
-            &mut uargs,
+            &mut cache,
             &mut input,
             &mut post,
             &mut owners,
@@ -6769,6 +6819,11 @@ fn replay_flat_stream<R: Read>(
                     return Err(e);
                 }
                 timings.post += t_post.elapsed();
+                // Keep full sharing while the interner is small. Only allocate the
+                // bounded cache for streams that span multiple batches.
+                if matches!(cache.nodes, NodeBuilder::Intern) && idx + 1 < n_mods {
+                    cache.nodes = NodeBuilder::Append(vec![None; 1 << 16].into_boxed_slice());
+                }
                 post = PostChecks::default();
                 leap_sys::allocator::collect(true);
             }
@@ -6824,7 +6879,7 @@ fn replay_flat_stream<R: Read>(
     drop(mod_trans_imports);
     drop(k_names);
     drop(k_levels);
-    drop(uargs);
+    drop(cache);
     drop(small_nats);
     leap_sys::allocator::collect(true);
     let pre_flush_hwm_mib = if emit_timing { current_vm_hwm_kib() as f64 / 1024.0 } else { 0.0 };
@@ -6895,6 +6950,27 @@ fn replay_flat_stream<R: Read>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn fresh_node_cache_compares_complete_keys_on_collision() {
+        let mut input = Input::new(std::num::NonZeroUsize::MIN);
+        let mut builder = NodeBuilder::Append(vec![None].into_boxed_slice());
+        let prop = builder.build(&mut input, KNode::Sort(0));
+        assert_eq!(builder.build(&mut input, KNode::Sort(0)), prop);
+        let name = input.str_name(0, "C");
+        for node in [
+            KNode::Bound(0),
+            KNode::Const(name, kt::universe_args(&[])),
+            KNode::Const(name, kt::universe_args(&[0])),
+            KNode::App(prop, prop),
+            KNode::Lam(prop, prop),
+            KNode::Pi(prop, prop),
+            KNode::Let(prop, prop, prop),
+        ] {
+            let handle = builder.build(&mut input, node.clone());
+            assert_eq!(input.get_node(handle), node);
+        }
+    }
+
     fn encode_header(mods: &[(&str, bool, bool)]) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.push(TAG_HEADER);
@@ -6908,6 +6984,67 @@ mod tests {
             buf.extend_from_slice(&0u32.to_le_bytes()); // n_imps
         }
         buf
+    }
+
+    #[test]
+    fn fresh_replay_reuses_terms_after_duplicate_proof_rollback() {
+        fn replay(padding: usize, bad_duplicate: bool) -> Result<(), String> {
+            let mods = [("A", false, true), ("B", false, true), ("C", false, true)];
+            let mut bytes = encode_header(&mods);
+            let mut writer = WireWriter::new(&mut bytes);
+            for (idx, (module, _, _)) in mods.iter().enumerate() {
+                let mut arena = ModArena::new();
+                let prop = arena.push_expr(ModExpr::Sort(0));
+                let p = arena.push_expr(ModExpr::BVar(0));
+                let outer = arena.push_expr(ModExpr::BVar(1));
+                let imp = arena.push_expr(ModExpr::Pi(p, outer));
+                let ty = arena.push_expr(ModExpr::Pi(prop, imp));
+                let id = arena.push_expr(ModExpr::Lam(p, p));
+                let value = arena.push_expr(ModExpr::Lam(prop, id));
+                let mut consts = Vec::new();
+                // Flush A to enable sharing, then B to check the second proof and
+                // roll back its temporary declaration before C uses the same terms.
+                if idx < 2 {
+                    for i in 0..padding {
+                        let name = arena.intern_name(ModName::Str(0, format!("{module}{i}").into()));
+                        consts.push(ModConst {
+                            name, lparams: vec![], ty: prop, kind: ModKind::Axiom, unsafe_: false, used_consts: vec![],
+                        });
+                    }
+                }
+                let name = arena.intern_name(ModName::Str(0, if idx == 2 { "U" } else { "T" }.into()));
+                let proof = if idx == 1 && bad_duplicate { prop } else { value };
+                consts.push(ModConst {
+                    name, lparams: vec![], ty, kind: ModKind::Thm { value: proof, all: vec![name] },
+                    unsafe_: false, used_consts: vec![],
+                });
+                writer.write_module(idx as u32, &DecodedMod { consts, arena, unexposed_defs: vec![] }).unwrap();
+            }
+            writer.write_eof(3, 0, 0, 0).unwrap();
+            let req = DecodeRequest {
+                fresh: true,
+                skip_import_thm_proofs: false,
+                targets: mods.iter().map(|m| m.0.to_string()).collect(),
+                oleap_set_dir: None,
+                lean_path: vec![],
+                release_core_dir: None,
+                report_target_err: false,
+                decode_threads: Some(1),
+                sandbox_ro_paths: None,
+            };
+            let mut reader = WireReader::new(&bytes[..]);
+            let header = reader.read_header(&req.targets)?;
+            let threads = std::num::NonZeroUsize::MIN;
+            match replay_flat_stream(&mut reader, header, &req, false, true, Instant::now(), false, threads, None, |_| Ok(()))? {
+                FlatStreamOutcome::Done(result) => result.kernel_error.map_or(Ok(()), Err),
+                FlatStreamOutcome::NeedViewsFallback => panic!("unexpected views fallback"),
+            }
+        }
+
+        replay(7_999, false).unwrap();
+        let err = replay(0, true).unwrap_err();
+        assert!(err.contains("duplicate theorem"), "{err}");
+        assert_eq!(replay(7_999, true).unwrap_err(), err);
     }
 
     #[test]

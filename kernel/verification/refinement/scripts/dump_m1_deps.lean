@@ -11,6 +11,7 @@ def m1EntryPoints : List Name :=
   , `Kernel.parse.Input.num_name
   , `Kernel.parse.Input.level
   , `Kernel.parse.Input.node
+  , `Kernel.parse.Input.append_node
   , `Kernel.declaration.Input.declare
   , `Kernel.parse.Input.flush
   , `Kernel.storage.Map.get

@@ -573,7 +573,7 @@ def SimpleArgs : Call → Type
   | .whnfUnder _ ps _ _ | .inferUnder _ ps _ _ | .defEqUnder _ ps _ _ _ =>
       Subtype (fun _ : parse.Input => ps.length ≤ Usize.max)
   | .commitCheckpoint .. | .rollbackCheckpoint .. => parse.Input × parse.transaction.Checkpoint
-  | .mkNumName .. | .level .. | .node .. | .declare .. | .flush .. | .checkpoint ..
+  | .mkNumName .. | .level .. | .node .. | .appendNode .. | .declare .. | .flush .. | .checkpoint ..
     | .inspect .. | .viewOp .. | .releaseCheckingMemory .. | .takeRelease .. => parse.Input
 
 /-- Writeback produced by a session `Call` alongside its public return value. -/
@@ -581,7 +581,7 @@ def SimpleWriteback (c : Call) (_args : SimpleArgs c) (_ret : CallReturn c) : Ty
   match c with
   | .inspect .. => Unit
   | .checkpoint .. => parse.Input × core.result.Result parse.transaction.Checkpoint KernelError
-  | .newInput .. | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .declare ..
+  | .newInput .. | .mkStrName .. | .mkNumName .. | .level .. | .node .. | .appendNode .. | .declare ..
     | .flush .. | .commitCheckpoint .. | .rollbackCheckpoint .. | .whnfUnder .. | .inferUnder ..
     | .defEqUnder .. | .viewOp .. | .releaseCheckingMemory .. | .takeRelease .. => parse.Input
 
@@ -598,7 +598,7 @@ def simplePack : (c : Call) → (args : SimpleArgs c) → (ret : CallReturn c) �
   | .inspect .., _, ret, _ => ret
   | .checkpoint _, _, _, (inp', raw) => (raw, inp')
   | .mkStrName .., _, ret, inp' | .mkNumName .., _, ret, inp' | .level .., _, ret, inp'
-  | .node .., _, ret, inp' | .declare .., _, ret, inp' | .flush .., _, ret, inp'
+  | .node .., _, ret, inp' | .appendNode .., _, ret, inp' | .declare .., _, ret, inp' | .flush .., _, ret, inp'
   | .commitCheckpoint .., _, ret, inp' | .rollbackCheckpoint .., _, ret, inp'
   | .whnfUnder .., _, ret, inp' | .inferUnder .., _, ret, inp' | .defEqUnder .., _, ret, inp'
   | .viewOp .., _, ret, inp' | .releaseCheckingMemory .., _, ret, inp' | .takeRelease .., _, ret, inp' =>
@@ -611,6 +611,7 @@ def sessionSourceCall : (c : Call) → SimpleArgs c → Result (SimpleOutput c)
   | .mkNumName _ pfx k, inp => parse.Input.num_name inp pfx k
   | .level _ u, inp => parse.Input.level inp u
   | .node _ e, inp => parse.Input.node inp e
+  | .appendNode _ e, inp => parse.Input.append_node inp e
   | .declare _ d, inp => declaration.Input.declare inp d
   | .flush _, inp => parse.Input.flush inp
   | .checkpoint _, inp => parse.transaction.Input.checkpoint inp
@@ -648,7 +649,7 @@ def simpleArgsAt (st : SimpleState) : (c : Call) → Option (SimpleArgs c)
       let inp ← st.inputs i
       let cp ← st.tokens t
       some (inp, cp)
-  | .mkNumName i .. | .level i .. | .node i .. | .declare i .. | .flush i
+  | .mkNumName i .. | .level i .. | .node i .. | .appendNode i .. | .declare i .. | .flush i
   | .checkpoint i | .inspect i .. | .viewOp i .. | .releaseCheckingMemory i | .takeRelease i =>
       st.inputs i
 
@@ -671,7 +672,7 @@ def simpleLeaveState (st : SimpleState) : (c : Call) → (args : SimpleArgs c) �
   | .rollbackCheckpoint iid tid, _, _, inp' =>
       some ((st.updateInput iid inp').dropToken tid)
   | .mkStrName iid .., _, _, inp' | .mkNumName iid .., _, _, inp' | .level iid .., _, _, inp'
-  | .node iid .., _, _, inp' | .declare iid .., _, _, inp' | .flush iid, _, _, inp'
+  | .node iid .., _, _, inp' | .appendNode iid .., _, _, inp' | .declare iid .., _, _, inp' | .flush iid, _, _, inp'
   | .commitCheckpoint iid _, _, _, inp' | .whnfUnder iid .., _, _, inp' | .inferUnder iid .., _, _, inp'
   | .defEqUnder iid .., _, _, inp' | .viewOp iid .., _, _, inp' | .releaseCheckingMemory iid, _, _, inp'
   | .takeRelease iid, _, _, inp' =>
