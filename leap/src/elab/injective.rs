@@ -38,7 +38,7 @@ impl<C: Core> Elab<C> {
         }
         let Some(k) = self.m.find(t).cloned() else { return err("unknown inductive type") };
         let Kind::Induct { ctors, .. } = &k.kind else { return Ok(()) };
-        if k.unsafe_ || self.is_inductive_predicate_name(t)? {
+        if k.unsafe_ || self.is_inductive_predicate_name(t)? || !self.is_large_eliminating(t) {
             return Ok(());
         }
         for c in ctors.clone() {

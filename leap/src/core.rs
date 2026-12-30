@@ -808,6 +808,7 @@ pub trait Core: 'static {
     /// Lean's `synthPending` on metavariable `m` at `synthPendingDepth` `depth`: synthesize an instance
     /// metavariable now; whether it assigned it.
     fn synth_pending(&mut self, m: u32, depth: u32) -> R<bool>;
+    fn get_stuck_mvar(&mut self, e: Expr) -> R<Option<u32>>;
     /// Lean's `SynthInstance.getInstances`: the instances that may solve the class goal `ty`, in the order the
     /// search tries them last to first, each a constant at fresh universe metavariables (or a local) with the
     /// positions of the arguments the search synthesizes (`synthOrder`).
@@ -2576,6 +2577,9 @@ impl Core for Meta {
         let r = Meta::synth_pending(self, m);
         self.synth.pending_depth = outer;
         r
+    }
+    fn get_stuck_mvar(&mut self, e: Expr) -> R<Option<u32>> {
+        Meta::get_stuck_mvar(self, e)
     }
     fn instance_candidates(&mut self, ty: Expr) -> R<Vec<(Expr, smallvec::SmallVec<[u32; 6]>)>> {
         let cands = self.get_instances(ty)?;

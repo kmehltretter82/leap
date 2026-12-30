@@ -3251,12 +3251,9 @@ impl<C: Core> Elab<C> {
             let rq = self.simp(ctx, b)?;
             return self.mk_imp_congr(ctx, x, bi, rp, rq);
         }
-        if !self.m.is_prop(e)? {
-            return Ok(SRes::same(self.dsimp(ctx, e)?));
-        }
         // A proposition's domain that simplifies: `forall_prop_domain_congr`, the body taking the new binder through
         // `h₁.substr`.
-        if self.m.is_prop(d)? {
+        if self.m.is_prop(e)? && self.m.is_prop(d)? {
             let rd = self.simp(ctx, d)?;
             // Lean 4.37 `simpForall`: drop a proof of `p₁ = p₁` so `Eq.substr h₁ a` does not loop in `visitPostContinue`.
             if rd.expr != d && let Some(h1) = rd.proof {
@@ -5322,6 +5319,11 @@ impl<C: Core> Elab<C> {
         let (ac, bc) = r?;
         let (Some((ac, _)), Some((bc, _))) = (ac, bc) else { return Ok(None) };
         if ac == bc {
+            return Ok(None);
+        }
+        if let Some(crate::env::Kind::Ctor { induct, .. }) = self.m.const_kind(ac).cloned()
+            && !self.is_large_eliminating(induct)
+        {
             return Ok(None);
         }
         let fls = self.mk_const_app("False", &[], &[]);

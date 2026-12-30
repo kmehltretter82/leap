@@ -2089,7 +2089,7 @@ fn deep_copy_rec<H: Host>(rt: &Rt<H>, src: Ref<'_>, copies: &mut rustc_hash::FxH
                 return Err("only finished Tasks can be copied");
             };
             let cv = deep_copy_rec(rt, v.borrow(), copies)?;
-            Obj::completed_task(cv, rt.tasks.id)
+            crate::tasks::pure_task(rt, cv)
         }
         ObjKind::Promise => {
             let src_t = src.promise_task_ref();
@@ -2100,7 +2100,7 @@ fn deep_copy_rec<H: Host>(rt: &Rt<H>, src: Ref<'_>, copies: &mut rustc_hash::FxH
                     return Err("only resolved Promises can be copied");
                 };
                 let cv = deep_copy_rec(rt, v.borrow(), copies)?;
-                let t = Obj::completed_task(cv, rt.tasks.id);
+                let t = crate::tasks::pure_task(rt, cv);
                 copies.insert(src_t.addr(), t.clone());
                 t
             };

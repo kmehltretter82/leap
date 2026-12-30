@@ -1770,6 +1770,14 @@ impl<C: Core> Elab<C> {
                     match self.m.unfold_definition(et2)? {
                         Some(u) => et = u,
                         None => {
+                            let head = self.m.st_ref().app_fn(et2);
+                            let stuck_target = if matches!(self.m.st_ref().get(head), E::Proj(..)) { head } else { et2 };
+                            if let Some(m) = self.m.get_stuck_mvar(stuck_target)?
+                                && self.m.synth_pending(m, 0)?
+                            {
+                                et = self.m.infer(e)?;
+                                continue;
+                            }
                             let text = self.error_text(&msg).to_owned();
                             return self.throw_resolve_lval_error(text, e, et2, lval);
                         }

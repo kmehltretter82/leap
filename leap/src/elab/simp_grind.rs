@@ -750,6 +750,11 @@ impl<C: Core> Elab<C> {
         if c1 == c2 {
             return Ok(Step::Continue(None));
         }
+        if let Some(crate::env::Kind::Ctor { induct, .. }) = self.m.const_kind(c1).cloned()
+            && !self.is_large_eliminating(induct)
+        {
+            return Ok(Step::Continue(None));
+        }
         let fls = self.mk_const_app("False", &[], &[]);
         let saved = self.m.lctx();
         let hn = self.m.n("h");

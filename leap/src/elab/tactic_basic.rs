@@ -735,7 +735,7 @@ impl<C: Core> Elab<C> {
         };
         if !ok {
             let (before, between) = match error {
-                ChangeError::Change => ("'change' tactic failed, pattern", "\nis not definitionally equal to target"),
+                ChangeError::Change => ("`change` tactic failed, pattern", "\nis not definitionally equal to target"),
                 ChangeError::Show => ("`show` tactic failed, pattern", "\nis not definitionally equal to target"),
                 ChangeError::ShowMany => (
                     "`show` tactic failed, no goals unify with the given pattern.\n\nIn the first goal, the pattern",
@@ -1578,7 +1578,15 @@ impl<C: Core> Elab<C> {
     /// Whether `a` and `b` are applications of different constructors.
     fn different_ctors(&mut self, a: Expr, b: Expr) -> R<bool> {
         let (Some(ca), Some(cb)) = (self.ctor_app_pub(a)?, self.ctor_app_pub(b)?) else { return Ok(false) };
-        Ok(ca != cb)
+        if ca == cb {
+            return Ok(false);
+        }
+        if let Some(crate::env::Kind::Ctor { induct, .. }) = self.m.const_kind(ca).cloned()
+            && !self.is_large_eliminating(induct)
+        {
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// Lean's `isElimEmptyInductiveCandidate`: an inductive type without constructors, or with

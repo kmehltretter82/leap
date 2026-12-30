@@ -630,7 +630,7 @@ pub(super) fn pending_task<H: Host>(rt: &mut Rt<H>, action: Obj) -> Obj {
     Obj::pending_task(action, rt.tasks.id)
 }
 
-pub(crate) fn pure_task<H: Host>(rt: &mut Rt<H>, result: Obj) -> Obj {
+pub(crate) fn pure_task<H: Host>(rt: &Rt<H>, result: Obj) -> Obj {
     let lasting = lasting_without_conversion(rt, result.borrow());
     let task = Obj::completed_task(result, rt.tasks.id);
     if lasting { task.borrow().task_mark_result_converted(); }

@@ -317,9 +317,9 @@ impl<C: Core> Elab<C> {
         let ind = self.induct(t)?;
         let inst = self.derived_inst_name(class, &ind)?;
         let aux = if all.len() == 1 {
-            vec![self.m.st().names.str(inst, prefix)]
+            vec![self.m.st().names.str_scoped(inst, prefix)]
         } else {
-            (1..=all.len()).map(|i| self.m.st().names.str(inst, &format!("{prefix}_{i}"))).collect()
+            (1..=all.len()).map(|i| self.m.st().names.str_scoped(inst, &format!("{prefix}_{i}"))).collect()
         };
         Ok(DerivCtx { types, aux, inst, partial: nnested > 0 || all.len() > 1 || (is_rec && !supports_rec) })
     }
@@ -423,8 +423,8 @@ impl<C: Core> Elab<C> {
         let aux = {
             let mutual = matches!(self.m.find(ind.name).map(|c| &c.kind), Some(crate::env::Kind::Induct { all, .. }) if all.len() > 1);
             let d = self.m.n(if mutual { "default_1" } else { "default" });
-            let full = self.m.st().names.append(inst, d);
-            self.m.st().names.append(self.command.scope.ns, full)
+            let full = self.m.st().names.append_scoped(inst, d);
+            self.m.st().names.append_scoped(self.command.scope.ns, full)
         };
         let lctx = self.m.lctx();
         let s = self.save_elab();

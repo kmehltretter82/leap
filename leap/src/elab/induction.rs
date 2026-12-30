@@ -1120,10 +1120,21 @@ impl<C: Core> Elab<C> {
         let (Some((ac, _)), Some((bc, _))) = (self.ctor_args(a)?, self.ctor_args(b)?) else {
             return err("injection: equality of constructor applications expected");
         };
-        let (nparams, nfields) = match self.m.const_kind(ac) {
-            Some(crate::env::Kind::Ctor { nparams, nfields, .. }) => (*nparams as usize, *nfields as usize),
+        let (induct, nparams, nfields) = match self.m.const_kind(ac) {
+            Some(crate::env::Kind::Ctor { induct, nparams, nfields, .. }) => (*induct, *nparams as usize, *nfields as usize),
             _ => return err("injection: constructor expected"),
         };
+        if !self.is_large_eliminating(induct) {
+            return self.throw_tactic_ex(
+                "injection",
+                g,
+                crate::md![
+                    "inductive type `",
+                    crate::meta::msg_data::MsgData::ConstName(induct),
+                    "` only eliminates into `Prop`, so its constructors are not known to be injective or disjoint"
+                ],
+            );
+        }
         let val = self.mk_no_confusion(target, he)?;
         if ac != bc {
             self.m.assign(g, val);
@@ -1676,10 +1687,10 @@ impl<C: Core> Elab<C> {
             _ => {
                 use crate::meta::msg_data::MsgData;
                 let tactic = if induction { "induction" } else { "cases" };
-                let mut hint = format!("\n\nExplanation: the `{tactic}` tactic is for constructor-based reasoning as well as for applying custom {tactic} principles with a 'using' clause or a registered '@[{tactic}_eliminator]' theorem. The above type neither is an inductive type nor has a registered theorem.");
+                let mut hint = format!("\n\nExplanation: the `{tactic}` tactic is for constructor-based reasoning as well as for applying custom {tactic} principles with a `using` clause or a registered `@[{tactic}_eliminator]` theorem. The above type neither is an inductive type nor has a registered theorem.");
                 if let E::Sort(l) = self.m.st_ref().get(t) {
                     if self.m.st_ref().lv.is_zero(l) {
-                        hint.push_str("\n\nConsider using the 'by_cases' tactic, which does true/false reasoning for propositions.");
+                        hint.push_str("\n\nConsider using the `by_cases` tactic, which does true/false reasoning for propositions.");
                     } else if matches!(self.m.st_ref().lv.get(l), crate::level::LNode::Succ(_)) {
                         hint.push_str("\n\nType universes are not inductive types, and type-constructor-based reasoning is not possible. This is a strong limitation. According to Lean's underlying theory, the only provable distinguishing feature of types is their cardinalities.");
                     }

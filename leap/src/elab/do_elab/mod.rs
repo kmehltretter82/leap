@@ -1048,11 +1048,15 @@ impl<C: Core> Elab<C> {
     }
 
     fn elab_do_elems_from(&mut self, ctx: &DoCtx<C>, elems: Rc<Vec<Syntax>>, mut i: usize, dec: DoCont<C>, unit: (Name, Expr), catch_postpone: bool) -> R<Expr> {
+        let seq_rec_depth = self.m.recursion_depth();
         let make_next_dec = |elems: &Rc<Vec<Syntax>>, next_i: usize, dec: &DoCont<C>| {
             let elems = elems.clone();
             let dec = dec.clone();
             let k: DoK<C> = Rc::new(move |me: &mut Self, ctx: &DoCtx<C>| {
-                me.elab_do_elems_from(ctx, elems.clone(), next_i, dec.clone(), unit, catch_postpone)
+                let saved = me.m.replace_recursion_depth(seq_rec_depth);
+                let r = me.elab_do_elems_from(ctx, elems.clone(), next_i, dec.clone(), unit, catch_postpone);
+                me.m.replace_recursion_depth(saved);
+                r
             });
             DoCont { name: unit.0, ty: unit.1, k, dup: false }
         };
@@ -1066,7 +1070,6 @@ impl<C: Core> Elab<C> {
         };
         let outer_lctx = self.m.lctx();
         let mut outer_ref: Option<Syntax> = None;
-        let mut batched_depth: usize = 0;
         let mut res = (|| -> R<Expr> {
             let body = loop {
                 let el = elems[i].clone();
@@ -1084,15 +1087,9 @@ impl<C: Core> Elab<C> {
                     )?
                 };
                 match step {
-                    DoElemStep::Batched { next_ctx, extra_depth } => {
-                        // Keep each batched element's `withRef` and `withIncRecDepth` active across its
-                        // continuation, matching stock `elabDoElem`.
+                    DoElemStep::Batched { next_ctx, extra_depth: _ } => {
                         if let Some(prev) = self.enter_ref(&el)? {
                             outer_ref.get_or_insert(prev);
-                        }
-                        for _ in 0..extra_depth {
-                            self.m.inc_rec_depth()?;
-                            batched_depth += 1;
                         }
                         cur_ctx = next_ctx;
                         i += 1;
@@ -1108,9 +1105,6 @@ impl<C: Core> Elab<C> {
                 Ok(body)
             }
         })();
-        for _ in 0..batched_depth {
-            self.m.dec_rec_depth();
-        }
         if outer_ref.is_some() {
             res = self.leave_ref(outer_ref, res);
         }
