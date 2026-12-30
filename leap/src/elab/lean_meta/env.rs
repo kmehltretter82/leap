@@ -1826,7 +1826,7 @@ pub struct Exts {
     unmodified_export_empty: rustc_hash::FxHashSet<usize>,
     warmed_unmodified_pexts: usize,
     /// Precomputed `super::artifact_module(&name)` flag per dependency image index.
-    is_artifact_module: Vec<bool>,
+    pub(super) is_artifact_module: Vec<bool>,
     /// Native `Name` -> image index / `ModuleId` caches for zero-allocation `enter_module_names`,
     /// validated against the active `Names` table via `(anchor_name, anchor_text)` and monotonic length.
     name_cache_anchor: Option<(Name, String)>,
@@ -1990,6 +1990,58 @@ impl Exts {
         self.decl_entries_memo_key = None;
         self.decl_entries_memo.clear();
         self.compiler_entries.clear_module_cache();
+    }
+
+    /// Clear derived image-entry tables after [`Images::extend_from`] appends dynamically loaded modules.
+    pub(super) fn clear_image_caches_after_extend(&mut self) {
+        self.image_entry_tables.clear();
+        self.ext_entry_meta.clear();
+        self.clear_decl_entries_cache();
+        self.compiler_entries_mod = None;
+        self.compiler_entries_cache.clear();
+        self.visible_rank_cache = None;
+        self.imported_paths = None;
+    }
+
+    /// Keep `artifacts.module_names.images` aligned with `self.module_indices` after updating module indices
+    /// for dynamically loaded worlds or delta modules.
+    pub(super) fn sync_module_name_images(&mut self) {
+        for (i, name) in self.artifacts.module_names.names.iter().enumerate() {
+            self.artifacts.module_names.images[i] = self.module_indices.get(name.as_ref()).copied();
+        }
+    }
+
+    /// Clear all `Name(u32)` / `m.env()`-indexed caches when replacing the elaborator's `Meta` world on
+    /// a running program's first dynamic `Lean.importModules`.
+    pub(super) fn reset_for_dynamic_world_replace(&mut self) {
+        self.headers.clear();
+        self.realizations.forget_imported();
+        self.realizations.collect();
+        self.consts.clear();
+        self.realized_view = None;
+        self.find_memo = Default::default();
+        self.imported_consts.clear();
+        self.preliminary_consts.clear();
+        self.public_axioms.clear();
+        self.imported_states.clear();
+        self.module_constant_map = None;
+        self.imported_constant_map.borrow_mut().take();
+        self.imported_const2modidx = None;
+        self.async_cache = [None, None];
+        self.not_regular_init_key = None;
+        self.not_regular_init.clear();
+        self.clear_decl_entries_cache();
+        self.compiler_entries_mod = None;
+        self.compiler_entries_cache.clear();
+        self.name_cache_anchor = None;
+        self.name_cache_len = 0;
+        self.image_by_name = Default::default();
+        self.module_id_by_name = Default::default();
+        self.library_search = None;
+        self.rewrites = None;
+        self.visible_rank_cache = None;
+        self.checked_env = None;
+        self.resolve_env = None;
     }
 
     #[inline(always)]
@@ -7464,7 +7516,7 @@ pub fn build_image_caches<C: Core>(rt: &mut Rt<H<C>>) -> R<()> {
     Ok(())
 }
 
-fn ensure_is_artifact_module<C: Core>(rt: &mut Rt<H<C>>) {
+pub(super) fn ensure_is_artifact_module<C: Core>(rt: &mut Rt<H<C>>) {
     let n = rt.host.im.modules().len();
     if rt.host.exts.is_artifact_module.len() == n {
         return;
@@ -20045,9 +20097,13 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
         r.borrow().swap(rt, Obj::scalar(v as usize)).map(drop)
     };
     set(rt, &importing, true)?;
-    let result = match missing_of_lean(rt, &list, level)? {
-        Some(message) => Ok(Err(user_error_raw(&message))),
-        None => import_root_of(rt, (list, level, trust_level, load_exts), opts),
+    let dyn_res = ensure_dynamic_imports_loaded(rt, &mut list, imports)?;
+    let result = match dyn_res {
+        Err(e) => Ok(Err(e)),
+        Ok(()) => match missing_of_lean(rt, &list, level)? {
+            Some(message) => Ok(Err(user_error_raw(&message))),
+            None => import_root_of(rt, (list, level, trust_level, load_exts), opts),
+        },
     };
     set(rt, &importing, false)?;
     set(rt, &run_initializers, false)?;
@@ -20060,20 +20116,133 @@ fn import_modules_in<C: Core>(rt: &mut Rt<H<C>>, imports: Ref<'_>, opts: Ref<'_>
     }
 }
 
-/// Lean's error for the imports `imports` of an `importModules` when it doesn't find one of its own modules that they need: a
-/// directory before the toolchain's on the program's search path (`Lean.searchPathRef`) has something of its root. None as well
-/// for a program that has set no search path.
-fn missing_of_lean<C: Core>(rt: &mut Rt<H<C>>, imports: &[(Name, bool, bool, bool)], level: OLeanLevel) -> R<Option<String>> {
-    use crate::modules::Presence;
-    let Some(reference) = rt.find_str("Lean.searchPathRef") else { return Ok(None) };
+/// Read the current `List FilePath` stored in `Lean.searchPathRef` (empty when unset).
+fn read_search_path<C: Core>(rt: &mut Rt<H<C>>) -> R<Vec<String>> {
+    let Some(reference) = rt.find_str("Lean.searchPathRef") else { return Ok(Vec::new()) };
     let reference = rt.call_objs(reference, Vec::new())?;
-    // `List FilePath`, whose elements are strings at run time.
     let list = reference.borrow().as_any_ref().ok_or_else(|| Trap("the search path's reference".into()))?.get_owned().erase();
     let (mut search_path, mut rest) = (Vec::new(), list.borrow());
     while !rest.is_scalar() {
         search_path.push(rest.field(0).downcast::<lean_rt::view::Str>().map_err(Trap)?.as_str().to_owned());
         rest = rest.field(1);
     }
+    Ok(search_path)
+}
+
+/// When a running program calls `Lean.importModules` for any module not yet present in `rt.elab().m`,
+/// lazily resolve ONLY the requested modules and their transitive closure from `Lean.searchPathRef`,
+/// load them through Leap's standard snapshot / `Images` / `kernel.image` caches, and update `list`.
+fn ensure_dynamic_imports_loaded<C: Core>(
+    rt: &mut Rt<H<C>>,
+    list: &mut Vec<(Name, bool, bool, bool)>,
+    raw_imports: Ref<'_>,
+) -> R<Result<(), O>> {
+    if !super::running_program() || list.is_empty() {
+        return Ok(Ok(()));
+    }
+    let all_known = {
+        let m = &rt.elab().m;
+        list.iter().all(|&(n, ..)| m.module_imports(n).is_some())
+    };
+    if all_known {
+        return Ok(Ok(()));
+    }
+    let search_path = read_search_path(rt)?;
+    if search_path.is_empty() {
+        return Ok(Ok(()));
+    }
+    let Ok(tc_dir) = crate::cli::try_toolchain_set() else {
+        return Ok(Ok(()));
+    };
+    let requested: Vec<String> = {
+        let m = &rt.elab().m;
+        list.iter().map(|&(n, ..)| m.st_ref().names.module_text(n)).collect()
+    };
+    let tc_set = crate::build::deps::DependencySet::load(&tc_dir);
+    let ws_set_dir = match crate::build::dynamic_imports::resolve_imports_from_search_path(&tc_set, &search_path, &requested) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return Ok(Ok(())),
+        Err(e) => return Ok(Err(user_error_raw(&e))),
+    };
+
+    let can_replace_world = !rt.host.hs.has_live_handles()
+        && !rt.host.exts.realizations.has_import_roots()
+        && rt.host.exts.realizations.active() == 0;
+    if can_replace_world {
+        let world = match crate::build::driver::load_dependency_world(&ws_set_dir) {
+            Ok(w) => w,
+            Err(e) => return Ok(Err(user_error_raw(&e))),
+        };
+        let (img_base, mod_names) = match super::attach_dynamic_images(rt, &world.set, &world.is_module) {
+            Ok(v) => v,
+            Err(e) => return Ok(Err(user_error_raw(&e))),
+        };
+        let new_hashes: FxHashMap<String, crate::artifact::Hash> = world
+            .set
+            .modules
+            .iter()
+            .map(|m| (m.header.module.clone(), m.hash))
+            .collect();
+        rt.elab().replace_meta_world(world.meta, world.base_recursion);
+        rt.host.reset_for_dynamic_world_replace();
+        rt.host.exts.module_indices.clear();
+        for (local_i, name) in mod_names.into_iter().enumerate() {
+            rt.host.exts.module_indices.insert(name, img_base + local_i);
+        }
+        rt.host.exts.sync_module_name_images();
+        rt.host.dynamic_module_hashes = new_hashes;
+        rt.host.dynamic_leases.extend(world.leases);
+        // Re-intern the requested module names in the newly installed `Store`.
+        list.clear();
+        for i in 0..raw_imports.array_size() {
+            let import = raw_imports.array_get(i);
+            let module = import.field(0);
+            let flag = |k: usize| import.scalar_field::<u8>(1, k) != 0;
+            let (all, exported, meta) = (flag(0), flag(1), flag(2));
+            list.push((super::syntax::native_name_ref(&mut rt.host, module), exported, all, meta));
+        }
+        return Ok(Ok(()));
+    }
+
+    // Incremental delta path: live handles or prior `importModules` roots already exist in this process.
+    let reader_lease = crate::build::deps::acquire_reader_lease(&ws_set_dir);
+    let ws_set = crate::build::deps::DependencySet::load(&ws_set_dir);
+    let mut loaded_hashes = std::mem::take(&mut rt.host.dynamic_module_hashes);
+    let delta_res = crate::build::driver::load_dynamic_delta_modules(rt.elab(), &ws_set, &mut loaded_hashes);
+    rt.host.dynamic_module_hashes = loaded_hashes;
+    let added = match delta_res {
+        Ok(a) => a,
+        Err(e) => return Ok(Err(user_error_raw(&e))),
+    };
+    if !added.is_empty() {
+        let added_map: FxHashMap<&str, bool> = added.iter().map(|(n, is_mod)| (n.as_str(), *is_mod)).collect();
+        let is_module: Vec<bool> = ws_set
+            .modules
+            .iter()
+            .map(|m| added_map.get(m.header.module.as_str()).copied().unwrap_or(false))
+            .collect();
+        let (img_base, mod_names) = match super::attach_dynamic_images(rt, &ws_set, &is_module) {
+            Ok(v) => v,
+            Err(e) => return Ok(Err(user_error_raw(&e))),
+        };
+        module_indices(rt);
+        for (local_i, name) in mod_names.into_iter().enumerate() {
+            if added_map.contains_key(name.as_str()) {
+                rt.host.exts.module_indices.insert(name, img_base + local_i);
+            }
+        }
+        rt.host.exts.sync_module_name_images();
+    }
+    rt.host.dynamic_leases.push(Box::new(reader_lease));
+    Ok(Ok(()))
+}
+
+/// Lean's error for the imports `imports` of an `importModules` when it doesn't find one of its own modules that they need: a
+/// directory before the toolchain's on the program's search path (`Lean.searchPathRef`) has something of its root. None as well
+/// for a program that has set no search path.
+fn missing_of_lean<C: Core>(rt: &mut Rt<H<C>>, imports: &[(Name, bool, bool, bool)], level: OLeanLevel) -> R<Option<String>> {
+    use crate::modules::Presence;
+    let search_path = read_search_path(rt)?;
     if search_path.is_empty() || imports.is_empty() { return Ok(None); }
     rt.host.dynamic_imports.get_or_insert_default().searched = true;
     let Ok(set) = crate::cli::try_toolchain_set() else { return Ok(None) };

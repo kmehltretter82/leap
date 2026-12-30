@@ -6523,14 +6523,7 @@ TOML
 import Lean
 open Lean Elab
 
-unsafe def main (args : List String) : IO Unit := do
-  if args.head? == some "--ping" then
-    IO.println "PING"
-    return
-  let modName := args.headD "Target.Lib"
-  let expr := args.getD 1 "Target.answer"
-  initSearchPath (← findSysroot)
-  enableInitializersExecution
+unsafe def checkMod (modName expr : String) : IO Unit := do
   let headerSrc := s!"import {modName}\n"
   let inputCtx := Parser.mkInputContext headerSrc "<input>"
   let (header, _, msgs) ← Parser.parseHeader inputCtx
@@ -6548,6 +6541,28 @@ unsafe def main (args : List String) : IO Unit := do
     for m in st.commandState.messages.toList do IO.eprintln (← m.toString)
     IO.Process.exit 1
   IO.println s!"OK:{modName}:{st.commandState.env.contains `check_it}"
+
+unsafe def main (args : List String) : IO Unit := do
+  if args.head? == some "--ping" then
+    IO.println "PING"
+    return
+  let (extraPath, rest) := match args with
+    | "--search-path" :: p :: tl => (some p, tl)
+    | _ => (none, args)
+  initSearchPath (← findSysroot)
+  if let some p := extraPath then
+    let cur ← searchPathRef.get
+    searchPathRef.set (System.FilePath.mk p :: cur)
+  enableInitializersExecution
+  match rest with
+  | "--two" :: m1 :: e1 :: m2 :: e2 :: _ =>
+    checkMod m1 e1
+    enableInitializersExecution
+    checkMod m2 e2
+  | _ =>
+    let modName := rest.headD "Target.Lib"
+    let expr := rest.getD 1 "Target.answer"
+    checkMod modName expr
 LEAN
   (cd "$dim_dir/tool" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a leap "$0" "$@"' "$BIN" build dimtool) >"$dim_dir/tool-build.log" 2>&1 || {
@@ -6651,19 +6666,30 @@ PY
     echo "tampered foreign artifact unexpectedly succeeded in fresh home"; cat "$dim_dir/tamper-fresh.log"; exit 1
   fi
   [ ! -e "$tamper_home/.cache/leap/artifacts/${tamper_hash}.oleap" ]
-  # A program that does not import from the tampered workspace still runs on its own set without polluting the store:
+  # A non-importing invocation (`--ping` or a `lean --run` script importing `Lean`) never touches foreign files:
   ping_tamper=$(cd "$dim_dir/target-tampered" && HOME="$tamper_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a lake "$0" "$@"' "$BIN" env "$tool_exe" --ping 2>"$dim_dir/tamper-ping.err")
   [ "$ping_tamper" = "PING" ]
+  [ ! -s "$dim_dir/tamper-ping.err" ]
   [ ! -e "$tamper_home/.cache/leap/artifacts/${tamper_hash}.oleap" ]
+  [ ! -d "$tamper_home/.cache/leap/lean-path-sets" ]
+  cat > "$dim_dir/non_importer.lean" <<'LEAN'
+import Lean
+def main : IO Unit := IO.println "NON_IMPORTER_OK"
+LEAN
+  ni_out=$(cd "$dim_dir/target-tampered" && HOME="$tamper_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a lake "$0" "$@"' "$BIN" env bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/non_importer.lean" 2>"$dim_dir/ni.err")
+  [ "$ni_out" = "NON_IMPORTER_OK" ]
+  [ ! -s "$dim_dir/ni.err" ]
+  [ ! -d "$tamper_home/.cache/leap/lean-path-sets" ]
   # Shared home that already has the honest copy of `$tamper_hash` in `~/.cache/leap/artifacts/` must still reject:
   if run_lake_env "$dim_dir/target-tampered" "$tool_exe" Target.Lib Target.answer >"$dim_dir/tamper-shared.log" 2>&1; then
     echo "tampered foreign artifact unexpectedly succeeded in shared home"; cat "$dim_dir/tamper-shared.log"; exit 1
   fi
   rm -rf "$tamper_home"
 
-  # 8. Same-name module with differing artifact hash warns and falls back to the program's own set:
-  # non-importing invocations still run, while importing from the refused workspace fails.
+  # 8. Same-name module (`Main`) in target workspace does not block non-importers or importing `Other`
+  # (even when `Other` imports the target workspace's `Main`).
   mkdir -p "$dim_dir/clash-ws"
   cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/clash-ws/lean-toolchain"
   cat > "$dim_dir/clash-ws/lakefile.toml" <<'TOML'
@@ -6674,19 +6700,17 @@ name = "Main"
 [[lean_lib]]
 name = "Other"
 TOML
-  printf 'def otherMainVal : Nat := 99\n' > "$dim_dir/clash-ws/Main.lean"
-  printf 'def otherVal : Nat := 42\n' > "$dim_dir/clash-ws/Other.lean"
+  printf 'def otherMainVal : Nat := 21\n' > "$dim_dir/clash-ws/Main.lean"
+  printf 'import Main\ndef otherVal : Nat := otherMainVal + 21\n' > "$dim_dir/clash-ws/Other.lean"
   (cd "$dim_dir/clash-ws" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
     bash -c 'exec -a leap "$0" "$@"' "$BIN" build) >"$dim_dir/clash-build.log" 2>&1 || {
     echo "clash-ws build failed:"; cat "$dim_dir/clash-build.log"; exit 1;
   }
   ping_clash=$(run_lake_env "$dim_dir/clash-ws" "$tool_exe" --ping 2>"$dim_dir/clash-ping.err")
   [ "$ping_clash" = "PING" ]
-  grep -q 'differs from the version in this program' "$dim_dir/clash-ping.err"
-  if run_lake_env "$dim_dir/clash-ws" "$tool_exe" Other otherVal >"$dim_dir/clash.log" 2>&1; then
-    echo "importing from clashing workspace unexpectedly succeeded"; cat "$dim_dir/clash.log"; exit 1
-  fi
-  grep -q 'differs from the version in this program' "$dim_dir/clash.log"
+  [ ! -s "$dim_dir/clash-ping.err" ]
+  o_clash=$(run_lake_env "$dim_dir/clash-ws" "$tool_exe" Other otherVal)
+  [ "$o_clash" = "OK:Other:true" ]
 
   # 9. Two Leap-built sets on `LEAN_PATH` that share a module built differently do not mix incompatible builds.
   mkdir -p "$dim_dir/set-a" "$dim_dir/set-b"
@@ -6729,6 +6753,24 @@ TOML
     echo "OnlyB built over a different Shared unexpectedly succeeded"; cat "$dim_dir/onlyb.log"; exit 1
   fi
   grep -q 'OnlyB' "$dim_dir/onlyb.log"
+
+  # 10. Closure-only resolution ignores corrupt sibling `.olean` files outside the requested import closure.
+  printf 'corrupt-olean-bytes' > "$dim_dir/standalone/Broken.olean"
+  o_closure=$(cd "$dim_dir/standalone" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$dim_dir/standalone" PATH="$TC:$PATH" \
+    "$tool_exe" Solo soloVal)
+  [ "$o_closure" = "OK:Solo:true" ]
+
+  # 11. Runtime `Lean.searchPathRef` mutation without `LEAN_PATH` resolves requested modules on demand.
+  o_sp=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="" PATH="$TC:$PATH" \
+    "$tool_exe" --search-path "$dim_dir/standalone" Solo soloVal)
+  [ "$o_sp" = "OK:Solo:true" ]
+
+  # 12. Multiple distinct dynamic `importModules` calls in one process (delta load after initial world replace).
+  multi_lp="$dim_dir/target-stock/.lake/build/lib/lean:$dim_dir/standalone"
+  o_two=$(cd "$dim_dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$multi_lp" PATH="$TC:$PATH" \
+    "$tool_exe" --two Target.Lib Target.answer2 Solo soloVal)
+  expected_two=$(printf 'OK:Target.Lib:true\nOK:Solo:true')
+  [ "$o_two" = "$expected_two" ]
   echo "ok"
 ) 2>&1
 dim_rc=$?

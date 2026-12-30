@@ -1,11 +1,13 @@
-//! Resolve `LEAN_PATH` workspaces and standalone `.olean` directories into verified [`DependencySet`]s
-//! for running Lean programs (launcher executables and `lean --run`) so `Lean.importModules` reuses
-//! Leap's standard snapshot, `Images`, and kernel-image pipeline without custom mid-process loading.
+//! Closure-scoped resolution of modules on `Lean.searchPathRef` / `LEAN_PATH` into verified
+//! [`DependencySet`]s for running Lean programs (launcher executables and `lean --run`).
 //!
-//! Resolution reads `LEAN_PATH` at process launch (programs that mutate `Lean.searchPathRef` after
-//! startup without setting `LEAN_PATH` run on their own set). Stock `.olean` files are converted with
-//! `untraced_olean: true` (matching stock `Lean.importModules`, which does not require Lake `.trace`
-//! files; when a `.trace` is present, `StockFiles::of_or_untraced` still validates it via `StockFiles::of`).
+//! Only the requested root modules and their transitive imports are visited; unrelated `.olean`
+//! files on the search path are never read or converted. Foreign artifacts from `.lake/leap/set`
+//! are copied into a private staging directory and cryptographically verified via [`Artifact::verify`]
+//! before entering any dependency set and never enter `~/.cache/leap/artifacts/`. Stock `.olean`
+//! files are converted with `untraced_olean: true` (matching stock `Lean.importModules`, which does
+//! not require Lake `.trace` files; when a `.trace` is present, `StockFiles::of_or_untraced` still
+//! validates it via `StockFiles::of`).
 #![forbid(unsafe_code)]
 
 use crate::artifact::{Artifact, Hash, hex, of_hex};
@@ -15,7 +17,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const LEAN_PATH_SET_CACHE_VERSION: &[u8] = b"leap-lean-path-set-v1";
+const LEAN_PATH_SET_CACHE_VERSION: &[u8] = b"leap-lean-path-set-v2";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StampCacheEntry {
@@ -25,10 +27,10 @@ struct StampCacheEntry {
     set_dir: PathBuf,
 }
 
-/// Split `LEAN_PATH` entries and take the prefix before any directory belonging to `toolchain_libs`.
-pub(crate) fn lean_path_prefix_with_libs(lean_path: &str, toolchain_libs: &[PathBuf]) -> Vec<String> {
+/// Take the non-toolchain prefix of `search_path`, stopping at the first directory in `toolchain_libs`.
+pub(crate) fn search_path_prefix_with_libs(search_path: &[String], toolchain_libs: &[PathBuf]) -> Vec<String> {
     let mut prefix = Vec::new();
-    for entry in lean_path.split(':') {
+    for entry in search_path {
         if entry.is_empty() {
             continue;
         }
@@ -41,74 +43,34 @@ pub(crate) fn lean_path_prefix_with_libs(lean_path: &str, toolchain_libs: &[Path
     prefix
 }
 
-/// Extract the non-toolchain prefix of `LEAN_PATH`.
-pub(crate) fn lean_path_prefix(lean_path: &str) -> Vec<String> {
-    lean_path_prefix_with_libs(lean_path, &crate::cli::toolchain_libs())
+/// Extract the non-toolchain prefix of `search_path`.
+pub(crate) fn search_path_prefix(search_path: &[String]) -> Vec<String> {
+    search_path_prefix_with_libs(search_path, &crate::cli::toolchain_libs())
 }
 
-/// Check whether `roots` (plus any local module header graph `extra_imports`) transitively import
-/// `Lean.Environment` (where `Lean.importModules` is defined). Programs that do not import it cannot
-/// call `Lean.importModules` and skip `LEAN_PATH` workspace resolution.
-pub(crate) fn imports_lean_environment(
-    toolchain: &DependencySet,
-    roots: &[String],
-    extra_imports: &FxHashMap<String, Vec<String>>,
-) -> bool {
-    let tc_imports: FxHashMap<&str, Vec<&str>> = toolchain
-        .modules
-        .iter()
-        .map(|m| (m.header.module.as_str(), m.header.direct.iter().map(|i| i.module.as_str()).collect()))
-        .collect();
-    let mut seen: FxHashSet<&str> = FxHashSet::default();
-    let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
-    while let Some(m) = stack.pop() {
-        if m == "Lean.Environment" {
-            return true;
+/// Locate `<entry>/<M/Path>.olean` along `prefix` in order, returning the first match together with
+/// every directory checked up to (and including) the match so a newly added shadowing `.olean` in an
+/// earlier directory invalidates the stamp cache.
+fn locate_olean_on_prefix(prefix: &[PathBuf], module: &str) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut rel = PathBuf::new();
+    for part in module.split('.') {
+        rel.push(part);
+    }
+    rel.set_extension("olean");
+    let mut watched_dirs = Vec::with_capacity(prefix.len());
+    for root in prefix {
+        let cand = root.join(&rel);
+        if let Some(parent) = cand.parent() {
+            watched_dirs.push(parent.to_path_buf());
         }
-        if !seen.insert(m) {
-            continue;
-        }
-        if let Some(imps) = extra_imports.get(m) {
-            stack.extend(imps.iter().map(String::as_str));
-        } else if let Some(imps) = tc_imports.get(m) {
-            stack.extend(imps.iter().copied());
+        if cand.is_file() {
+            return (Some(cand), watched_dirs);
         }
     }
-    false
+    (None, watched_dirs)
 }
 
-/// Recursively scan `root` for `.olean` files, returning `(module_name, olean_path)` and every
-/// scanned directory (so callers can watch directory mtimes against newly added shadowing `.olean`s).
-pub(crate) fn scan_olean_dir(root: &Path) -> (Vec<(String, PathBuf)>, Vec<PathBuf>) {
-    let mut found = Vec::new();
-    let mut dirs = Vec::new();
-    fn walk(base: &Path, cur: &Path, prefix: &str, found: &mut Vec<(String, PathBuf)>, dirs: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(cur) else { return };
-        dirs.push(cur.to_path_buf());
-        let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else { continue };
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
-            if ft.is_dir() {
-                let next = if prefix.is_empty() { name } else { format!("{prefix}.{name}") };
-                walk(base, &path, &next, found, dirs);
-            } else if ft.is_file()
-                && let Some(stem) = name.strip_suffix(".olean")
-            {
-                let mod_name = if prefix.is_empty() { stem.to_owned() } else { format!("{prefix}.{stem}") };
-                found.push((mod_name, path));
-            }
-        }
-    }
-    if root.is_dir() {
-        walk(root, root, "", &mut found, &mut dirs);
-    }
-    (found, dirs)
-}
-
-fn stamp_cache_path(toolchain_key: &Hash, entries: &[String]) -> PathBuf {
+fn stamp_cache_path(toolchain_key: &Hash, entries: &[String], sorted_roots: &[String]) -> PathBuf {
     let mut h = blake3::Hasher::new();
     h.update(LEAN_PATH_SET_CACHE_VERSION);
     h.update(toolchain_key);
@@ -117,14 +79,18 @@ fn stamp_cache_path(toolchain_key: &Hash, entries: &[String]) -> PathBuf {
         h.update(&(entry.len() as u64).to_le_bytes());
         h.update(entry.as_bytes());
     }
+    h.update(&(sorted_roots.len() as u64).to_le_bytes());
+    for root in sorted_roots {
+        h.update(&(root.len() as u64).to_le_bytes());
+        h.update(root.as_bytes());
+    }
     crate::elab::lean_meta::cache_dir()
         .join("lean-path-sets")
         .join(format!("{}.bin", hex(h.finalize().as_bytes())))
 }
 
-/// Collect stamps for workspace `.lake/leap/set` metadata, scanned `LEAN_PATH` directories (so a new
-/// `.olean` added to an earlier directory that shadows a module invalidates the cache), and every
-/// `.olean`/`.ir` part of `olean_paths`.
+/// Collect stamps for touched `.lake/leap/set` metadata, checked parent directories, visited `.olean`/`.ir`
+/// files, and verified foreign artifacts.
 pub(crate) fn collect_watched_stamps(
     project_dirs: &[PathBuf],
     watched_dirs: &[PathBuf],
@@ -164,8 +130,8 @@ pub(crate) fn collect_watched_stamps(
     paths.into_iter().zip(stamps).collect()
 }
 
-pub(crate) fn try_load_cached_set(toolchain: &DependencySet, entries: &[String]) -> Option<PathBuf> {
-    let path = stamp_cache_path(&toolchain.key(), entries);
+fn try_load_cached_set(toolchain: &DependencySet, entries: &[String], sorted_roots: &[String]) -> Option<PathBuf> {
+    let path = stamp_cache_path(&toolchain.key(), entries, sorted_roots);
     let bytes = std::fs::read(&path).ok()?;
     let entry: StampCacheEntry = bincode::deserialize(&bytes).ok()?;
     if !DependencySet::is_complete(&entry.set_dir) {
@@ -181,16 +147,17 @@ pub(crate) fn try_load_cached_set(toolchain: &DependencySet, entries: &[String])
     }
 }
 
-pub(crate) fn save_cached_set(
+fn save_cached_set(
     toolchain: &DependencySet,
     entries: &[String],
+    sorted_roots: &[String],
     watched: Vec<(PathBuf, Option<(u64, i64, u64, u64)>)>,
     set_dir: &Path,
 ) {
     if output::skip_cache_writes() {
         return;
     }
-    let path = stamp_cache_path(&toolchain.key(), entries);
+    let path = stamp_cache_path(&toolchain.key(), entries, sorted_roots);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -240,9 +207,9 @@ fn verify_and_stage_one(
 }
 
 /// Persist a verified, content-addressed [`DependencySet`] in `~/.cache/leap/sets/<key>` from
-/// `modules` (non-toolchain modules over `toolchain`), cryptographically verifying every artifact that
-/// is not already the same file as an entry in the user's artifact store (without writing foreign
-/// artifacts into `~/.cache/leap/artifacts/`).
+/// `ws_modules` (non-toolchain modules over `toolchain`), cryptographically verifying every artifact
+/// that is not already the same file as an entry in the user's artifact store (without writing
+/// foreign artifacts into `~/.cache/leap/artifacts/`).
 pub(crate) fn persist_verified_set(
     toolchain: &DependencySet,
     ws_modules: &[(String, Hash, PathBuf)],
@@ -291,80 +258,6 @@ pub(crate) fn persist_verified_set(
             &stores,
             &pairs,
             &toolchain.dir.join("head.jsonl"),
-            Some(layers),
-        )?;
-    }
-    let roots = cache.join("roots");
-    let root = roots.join(hex(&key));
-    let _ = std::fs::create_dir_all(&roots);
-    if root.symlink_metadata().is_err() {
-        let _ = std::os::unix::fs::symlink(&set_dir, &root);
-    }
-    Ok(set_dir)
-}
-
-/// Combine a verified `LEAN_PATH` workspace set (`ws_set`, over `toolchain`) with a program's own
-/// modules (`program_modules`), failing on any same-name module whose artifact hash differs.
-/// The combined set sets `layers.base = ws_set.modules.len()` so `driver.rs` splits off only the
-/// program's suffix as `program_extra` and reuses `ws_set`'s snapshot, `Images`, and `kernel.image`.
-pub(crate) fn combine_program_with_workspace_set(
-    toolchain: &DependencySet,
-    ws_set: &DependencySet,
-    program_modules: &[(String, Hash)],
-    program_store: &Path,
-) -> Result<PathBuf, String> {
-    let tc_len = toolchain.modules.len();
-    if ws_set.modules.len() < tc_len {
-        return Err("LEAN_PATH workspace set is not over the active toolchain".into());
-    }
-    let ws_by_name: FxHashMap<&str, Hash> = ws_set.modules[tc_len..]
-        .iter()
-        .map(|m| (m.header.module.as_str(), m.hash))
-        .collect();
-    let mut program_only: Vec<(String, Hash)> = Vec::new();
-    for (name, hash) in program_modules {
-        if let Some(&ws_hash) = ws_by_name.get(name.as_str()) {
-            if ws_hash != *hash {
-                return Err(format!(
-                    "module `{name}` on LEAN_PATH (artifact {}) differs from the version in this program (artifact {})",
-                    hex(&ws_hash),
-                    hex(hash),
-                ));
-            }
-        } else {
-            program_only.push((name.clone(), *hash));
-        }
-    }
-    if program_only.is_empty() {
-        return Ok(ws_set.dir.clone());
-    }
-    let layers = Layers {
-        toolchain: tc_len,
-        base: ws_set.modules.len(),
-    };
-    let mut key_h = blake3::Hasher::new();
-    key_h.update(&DependencySet::key_of(
-        ws_set.modules.iter().map(|m| &m.hash).chain(program_only.iter().map(|(_, h)| h)),
-    ));
-    key_h.update(layers.text().as_bytes());
-    let key = *key_h.finalize().as_bytes();
-    let cache = crate::elab::lean_meta::cache_dir();
-    let set_dir = cache.join("sets").join(hex(&key));
-    if !DependencySet::is_complete(&set_dir) {
-        if let Some(parent) = set_dir.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
-        let readonly_store = crate::elab::lean_meta::cache_base_dir().map(|d| d.join("artifacts"));
-        let mut stores: Vec<&Path> = vec![program_store];
-        if let Some(ro) = readonly_store.as_deref() {
-            stores.push(ro);
-        }
-        DependencySet::write_from_stores(
-            &set_dir,
-            ws_set,
-            &stores,
-            &program_only,
-            &ws_set.dir.join("head.jsonl"),
             Some(layers),
         )?;
     }
@@ -437,29 +330,15 @@ fn read_leap_set_entries(
     Ok(Some((entries, mtime)))
 }
 
-/// Convert stock `.olean` files `oleans` over `base_dir` via Leap's standard `build --plan`
-/// (`olean_only: true`, `untraced_olean: true`), returning converted `(module, hash, artifact_path)`
-/// entries in topological order.
+/// Convert stock `.olean` files `oleans` (with pre-parsed headers) over `base_dir` via Leap's
+/// standard `build --plan` (`olean_only: true`, `untraced_olean: true`), returning converted
+/// `(module, hash, artifact_path)` entries in topological order.
 fn convert_stock_oleans(
     base_dir: &Path,
     base_names: &FxHashSet<String>,
-    oleans: &[(String, PathBuf)],
+    by_name: &FxHashMap<String, (PathBuf, bool, Vec<crate::build::plan::Import>)>,
+    roots_order: &[String],
 ) -> Result<Vec<(String, Hash, PathBuf)>, String> {
-    let headers: Vec<Result<(String, PathBuf, bool, Vec<crate::build::plan::Import>), String>> =
-        par::map(oleans, |(name, path)| {
-            crate::elab::lean_meta::stock_header_or_untraced(path)
-                .map(|(is_mod, imps)| (name.clone(), path.clone(), is_mod, imps))
-                .map_err(|e| format!("{name} ({}): {e}", path.display()))
-        });
-    let mut by_name: FxHashMap<String, (PathBuf, bool, Vec<crate::build::plan::Import>)> = FxHashMap::default();
-    let mut order_hint: Vec<String> = Vec::with_capacity(oleans.len());
-    for res in headers {
-        if let Ok((name, path, is_mod, imps)) = res {
-            order_hint.push(name.clone());
-            by_name.insert(name, (path, is_mod, imps));
-        }
-    }
-    // Keep only modules whose transitive imports are all in `base_names ∪ valid_oleans` (topological order).
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mark {
         Visiting,
@@ -499,8 +378,8 @@ fn convert_stock_oleans(
         ordered.push(m);
         true
     }
-    for name in &order_hint {
-        dfs(name, base_names, &by_name, &mut marks, &mut ordered);
+    for name in roots_order {
+        dfs(name, base_names, by_name, &mut marks, &mut ordered);
     }
     if ordered.is_empty() {
         return Ok(Vec::new());
@@ -579,7 +458,7 @@ fn convert_stock_oleans(
                 {
                     let done = count_done().min(total);
                     eprintln!(
-                        "leap: converting stock .olean modules on LEAN_PATH ({done}/{total}, {} s)...",
+                        "leap: converting stock .olean modules ({done}/{total}, {} s)...",
                         now.duration_since(started).as_secs()
                     );
                     announced = true;
@@ -592,18 +471,18 @@ fn convert_stock_oleans(
     if announced {
         let done = count_done().min(total);
         eprintln!(
-            "leap: converted {done}/{total} stock .olean modules on LEAN_PATH in {} s.",
+            "leap: converted {done}/{total} stock .olean modules in {} s.",
             started.elapsed().as_secs()
         );
     }
     if !status_path.is_file() {
         let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-        return Err(format!("converting stock .olean files on LEAN_PATH failed: {}", stderr.trim()));
+        return Err(format!("converting stock .olean files failed: {}", stderr.trim()));
     }
     let (built_raw, _) = crate::cli::built_modules(&out_dir);
     if built_raw.is_empty() {
         let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
-        return Err(format!("converting stock .olean files on LEAN_PATH produced no modules: {}", stderr.trim()));
+        return Err(format!("converting stock .olean files produced no modules: {}", stderr.trim()));
     }
     let built_map: FxHashMap<String, Hash> = built_raw.into_iter().collect();
     let user_store = crate::elab::lean_meta::cache_dir().join("artifacts");
@@ -693,18 +572,33 @@ fn filter_consistent_leap_modules(
     (ordered, rejected)
 }
 
-/// Resolve all non-toolchain modules reachable on `lean_path` (from `.lake/leap/set` workspaces and/or
-/// stock `.olean` directories) into a verified, cached [`DependencySet`] in `~/.cache/leap/sets/<key>`.
-/// Returns `Ok(None)` when `lean_path` has no non-toolchain entries or no resolvable modules.
-pub(crate) fn resolve_lean_path_set(
+/// Resolve ONLY `requested` and their transitive imports on `search_path` (from `.lake/leap/set`
+/// workspaces and/or stock `.olean` directories) into a verified, cached [`DependencySet`] in
+/// `~/.cache/leap/sets/<key>`. Unrelated modules on `search_path` are never opened or converted.
+///
+/// Returns `Ok(None)` when `search_path` has no non-toolchain entries or none of `requested` are
+/// resolvable on it (so the caller reports the standard `unknown module` error).
+pub(crate) fn resolve_imports_from_search_path(
     toolchain: &DependencySet,
-    lean_path: &str,
+    search_path: &[String],
+    requested: &[String],
 ) -> Result<Option<PathBuf>, String> {
-    let entries = lean_path_prefix(lean_path);
+    let entries = search_path_prefix(search_path);
     if entries.is_empty() {
         return Ok(None);
     }
-    if let Some(dir) = try_load_cached_set(toolchain, &entries) {
+    let tc_names: FxHashSet<&str> = toolchain.names().collect();
+    let mut sorted_roots: Vec<String> = requested
+        .iter()
+        .filter(|m| !tc_names.contains(m.as_str()))
+        .cloned()
+        .collect();
+    sorted_roots.sort();
+    sorted_roots.dedup();
+    if sorted_roots.is_empty() {
+        return Ok(None);
+    }
+    if let Some(dir) = try_load_cached_set(toolchain, &entries, &sorted_roots) {
         return Ok(Some(dir));
     }
     if crate::elab::lean_meta::cache_base_dir().is_none()
@@ -713,26 +607,21 @@ pub(crate) fn resolve_lean_path_set(
         return Ok(None);
     }
 
-    let tc_names: FxHashSet<&str> = toolchain.names().collect();
     let tc_hashes: FxHashMap<String, Hash> = toolchain
         .modules
         .iter()
         .map(|m| (m.header.module.clone(), m.hash))
         .collect();
+    let prefix_paths: Vec<PathBuf> = entries.iter().map(PathBuf::from).collect();
+
+    // Index any complete `.lake/leap/set` workspaces referenced by `entries` (just their `modules.txt`).
     let mut project_dirs: Vec<PathBuf> = Vec::new();
     let mut seen_projects: FxHashSet<PathBuf> = FxHashSet::default();
     let mut leases = Vec::new();
     let mut leap_set_hashes: Vec<FxHashMap<String, Hash>> = Vec::new();
-    let mut leap_order: Vec<(String, Hash, PathBuf, Option<std::time::SystemTime>, usize)> = Vec::new();
-    let mut leap_seen: FxHashSet<String> = FxHashSet::default();
-    let mut watched_dirs: Vec<PathBuf> = Vec::new();
-    let mut olean_order: Vec<(String, PathBuf)> = Vec::new();
-    let mut olean_seen: FxHashMap<String, PathBuf> = FxHashMap::default();
-    let mut all_olean_paths: Vec<PathBuf> = Vec::new();
-
-    for entry in &entries {
-        let entry_path = Path::new(entry);
-        if let Some(proj) = find_project_root(entry_path)
+    let mut leap_index: FxHashMap<String, (Hash, PathBuf, Option<std::time::SystemTime>, usize)> = FxHashMap::default();
+    for entry in &prefix_paths {
+        if let Some(proj) = find_project_root(entry)
             && seen_projects.insert(proj.clone())
         {
             project_dirs.push(proj.clone());
@@ -747,26 +636,153 @@ pub(crate) fn resolve_lean_path_set(
                     }
                     leap_set_hashes.push(this_set);
                     for (name, hash, path) in mods {
-                        if !tc_names.contains(name.as_str()) && leap_seen.insert(name.clone()) {
-                            leap_order.push((name, hash, path, mtime, set_idx));
+                        if !tc_names.contains(name.as_str()) {
+                            leap_index.entry(name).or_insert((hash, path, mtime, set_idx));
                         }
                     }
                 }
             }
         }
-        let (found, dirs) = scan_olean_dir(entry_path);
-        watched_dirs.extend(dirs);
-        for (mod_name, path) in found {
-            if !tc_names.contains(mod_name.as_str()) && !olean_seen.contains_key(&mod_name) {
-                all_olean_paths.push(path.clone());
-                olean_seen.insert(mod_name.clone(), path.clone());
-                olean_order.push((mod_name, path));
-            }
+    }
+
+    // Parallel wave BFS over ONLY the transitive import closure of `sorted_roots`.
+    enum Discovered {
+        Leap {
+            name: String,
+            hash: Hash,
+            path: PathBuf,
+            direct: Vec<String>,
+            set_idx: usize,
+            fallback_olean: Option<PathBuf>,
+            watched_dirs: Vec<PathBuf>,
+        },
+        Olean {
+            name: String,
+            path: PathBuf,
+            is_mod: bool,
+            imports: Vec<crate::build::plan::Import>,
+            watched_dirs: Vec<PathBuf>,
+        },
+        Missing,
+    }
+
+    let mut visited: FxHashSet<String> = FxHashSet::default();
+    let mut frontier: Vec<String> = Vec::new();
+    for r in &sorted_roots {
+        if visited.insert(r.clone()) {
+            frontier.push(r.clone());
         }
     }
 
-    if leap_order.is_empty() && olean_order.is_empty() {
+    let mut leap_candidates: Vec<(String, Hash, PathBuf, Vec<String>, usize)> = Vec::new();
+    let mut fallback_oleans: FxHashMap<String, PathBuf> = FxHashMap::default();
+    let mut olean_headers: FxHashMap<String, (PathBuf, bool, Vec<crate::build::plan::Import>)> = FxHashMap::default();
+    let mut olean_order: Vec<String> = Vec::new();
+    let mut watched_dirs: Vec<PathBuf> = Vec::new();
+    let mut watched_oleans: Vec<PathBuf> = Vec::new();
+    let mut missing_any = false;
+
+    while !frontier.is_empty() {
+        let wave: Vec<Result<Discovered, String>> = par::map(&frontier, |mod_name| {
+            let (olean_path, dirs) = locate_olean_on_prefix(&prefix_paths, mod_name);
+            if let Some((hash, art_path, set_mtime, set_idx)) = leap_index.get(mod_name) {
+                let olean_is_newer = olean_path.as_ref().is_some_and(|op| {
+                    let om = std::fs::metadata(op).ok().and_then(|m| m.modified().ok());
+                    match (om, set_mtime) {
+                        (Some(o), Some(s)) => o > *s,
+                        _ => false,
+                    }
+                });
+                if !olean_is_newer {
+                    let art = Artifact::map(art_path, hash).map_err(|e| format!("{mod_name}: {e}"))?;
+                    let direct = art.header.direct.iter().map(|i| i.module.clone()).collect();
+                    return Ok(Discovered::Leap {
+                        name: mod_name.clone(),
+                        hash: *hash,
+                        path: art_path.clone(),
+                        direct,
+                        set_idx: *set_idx,
+                        fallback_olean: olean_path,
+                        watched_dirs: dirs,
+                    });
+                }
+            }
+            let Some(op) = olean_path else {
+                return Ok(Discovered::Missing);
+            };
+            let (is_mod, imports) = crate::elab::lean_meta::stock_header_or_untraced(&op)
+                .map_err(|e| format!("{mod_name} ({}): {e}", op.display()))?;
+            Ok(Discovered::Olean {
+                name: mod_name.clone(),
+                path: op,
+                is_mod,
+                imports,
+                watched_dirs: dirs,
+            })
+        });
+
+        let mut next_frontier = Vec::new();
+        for res in wave {
+            match res? {
+                Discovered::Leap { name, hash, path, direct, set_idx, fallback_olean, watched_dirs: dirs } => {
+                    watched_dirs.extend(dirs);
+                    if let Some(op) = fallback_olean {
+                        watched_oleans.push(op.clone());
+                        fallback_oleans.insert(name.clone(), op);
+                    }
+                    for dep in &direct {
+                        if !tc_names.contains(dep.as_str()) && visited.insert(dep.clone()) {
+                            next_frontier.push(dep.clone());
+                        }
+                    }
+                    leap_candidates.push((name, hash, path, direct, set_idx));
+                }
+                Discovered::Olean { name, path, is_mod, imports, watched_dirs: dirs } => {
+                    watched_dirs.extend(dirs);
+                    watched_oleans.push(path.clone());
+                    for imp in &imports {
+                        if !tc_names.contains(imp.module.as_str()) && visited.insert(imp.module.clone()) {
+                            next_frontier.push(imp.module.clone());
+                        }
+                    }
+                    olean_order.push(name.clone());
+                    olean_headers.insert(name, (path, is_mod, imports));
+                }
+                Discovered::Missing => {
+                    missing_any = true;
+                }
+            }
+        }
+        frontier = next_frontier;
+    }
+
+    if missing_any || (leap_candidates.is_empty() && olean_order.is_empty()) {
         return Ok(None);
+    }
+
+    let (leap_base, rejected) = if leap_candidates.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        filter_consistent_leap_modules(&tc_hashes, &leap_set_hashes, &leap_candidates)
+    };
+
+    // Any Leap-set module rejected for cross-set import-hash mismatch falls back to its `.olean` if available.
+    if !rejected.is_empty() {
+        let parsed: Vec<Result<Option<(String, PathBuf, bool, Vec<crate::build::plan::Import>)>, String>> =
+            par::map(&rejected, |name| {
+                let Some(op) = fallback_oleans.get(name) else { return Ok(None) };
+                let (is_mod, imports) = crate::elab::lean_meta::stock_header_or_untraced(op)
+                    .map_err(|e| format!("{name} ({}): {e}", op.display()))?;
+                Ok(Some((name.clone(), op.clone(), is_mod, imports)))
+            });
+        for res in parsed {
+            if let Some((name, op, is_mod, imports)) = res? {
+                if !olean_headers.contains_key(&name) {
+                    olean_order.push(name.clone());
+                    olean_headers.insert(name, (op, is_mod, imports));
+                }
+            }
+        }
     }
 
     let user_store = crate::elab::lean_meta::cache_dir().join("artifacts");
@@ -776,76 +792,6 @@ pub(crate) fn resolve_lean_path_set(
             && !readonly_store
                 .as_deref()
                 .is_some_and(|ro| same_file(path, &crate::artifact::path(ro, hash)))
-    };
-
-    // Fast path: single `.lake/leap/set` with no `.olean` files on `LEAN_PATH` — already in topological order.
-    if olean_order.is_empty() && leap_set_hashes.len() == 1 {
-        let triples: Vec<(String, Hash, PathBuf)> =
-            leap_order.into_iter().map(|(n, h, p, _, _)| (n, h, p)).collect();
-        let foreign_files: Vec<PathBuf> = triples
-            .iter()
-            .filter(|(_, h, p)| is_foreign(p, h))
-            .map(|(_, _, p)| p.clone())
-            .collect();
-        let set_dir = persist_verified_set(toolchain, &triples, None)?;
-        let watched = collect_watched_stamps(&project_dirs, &watched_dirs, &all_olean_paths, &foreign_files);
-        save_cached_set(toolchain, &entries, watched, &set_dir);
-        return Ok(Some(set_dir));
-    }
-
-    // Decide per module whether `.lake/leap/set` or a newer stock `.olean` wins.
-    let mut leap_candidates: Vec<(String, Hash, PathBuf, usize)> = Vec::new();
-    let mut leap_candidate_names: FxHashSet<String> = FxHashSet::default();
-    let mut oleans_to_convert: Vec<(String, PathBuf)> = Vec::new();
-    let mut olean_queued: FxHashSet<String> = FxHashSet::default();
-    for (name, hash, path, set_mtime, set_idx) in leap_order {
-        let olean_is_newer = olean_seen.get(&name).is_some_and(|op| {
-            let om = std::fs::metadata(op).ok().and_then(|m| m.modified().ok());
-            match (om, set_mtime) {
-                (Some(o), Some(s)) => o > s,
-                _ => false,
-            }
-        });
-        if olean_is_newer {
-            let op = olean_seen[&name].clone();
-            if olean_queued.insert(name.clone()) {
-                oleans_to_convert.push((name, op));
-            }
-        } else {
-            leap_candidate_names.insert(name.clone());
-            leap_candidates.push((name, hash, path, set_idx));
-        }
-    }
-    for (name, path) in olean_order {
-        if !leap_candidate_names.contains(&name) && olean_queued.insert(name.clone()) {
-            oleans_to_convert.push((name, path));
-        }
-    }
-
-    // Topologically order `leap_candidates` whose transitive imports all lie in `toolchain ∪ leap_base`
-    // with the exact artifact hashes each module was built over in its own `.lake/leap/set`.
-    let leap_base: Vec<(String, Hash, PathBuf)> = if leap_candidates.is_empty() {
-        Vec::new()
-    } else {
-        let mapped: Vec<Result<(String, Hash, PathBuf, Vec<String>, usize), String>> =
-            par::map(&leap_candidates, |(name, hash, path, set_idx)| {
-                let art = Artifact::map(path, hash).map_err(|e| format!("{name}: {e}"))?;
-                let direct = art.header.direct.iter().map(|i| i.module.clone()).collect();
-                Ok((name.clone(), *hash, path.clone(), direct, *set_idx))
-            });
-        let mut parsed = Vec::with_capacity(mapped.len());
-        for res in mapped {
-            parsed.push(res?);
-        }
-        let (ordered, rejected) = filter_consistent_leap_modules(&tc_hashes, &leap_set_hashes, &parsed);
-        for name in rejected {
-            if let Some(op) = olean_seen.get(&name)
-                && olean_queued.insert(name.clone())
-            {
-                oleans_to_convert.push((name, op.clone()));
-            }
-        }
-        ordered
     };
 
     let foreign_files: Vec<PathBuf> = leap_base
@@ -858,71 +804,32 @@ pub(crate) fn resolve_lean_path_set(
     } else {
         persist_verified_set(toolchain, &leap_base, None)?
     };
-    if oleans_to_convert.is_empty() {
-        if leap_base.is_empty() {
-            return Ok(None);
-        }
-        let watched = collect_watched_stamps(&project_dirs, &watched_dirs, &all_olean_paths, &foreign_files);
-        save_cached_set(toolchain, &entries, watched, &leap_base_dir);
-        return Ok(Some(leap_base_dir));
-    }
 
-    let mut base_names: FxHashSet<String> = tc_names.iter().map(|s| (*s).to_owned()).collect();
-    base_names.extend(leap_base.iter().map(|(n, _, _)| n.clone()));
-    let converted = convert_stock_oleans(&leap_base_dir, &base_names, &oleans_to_convert)?;
-    let mut all_ws = leap_base;
-    all_ws.extend(converted);
-    if all_ws.is_empty() {
+    let all_ws = if olean_order.is_empty() {
+        leap_base
+    } else {
+        let mut base_names: FxHashSet<String> = tc_names.iter().map(|s| (*s).to_owned()).collect();
+        base_names.extend(leap_base.iter().map(|(n, _, _)| n.clone()));
+        let converted = convert_stock_oleans(&leap_base_dir, &base_names, &olean_headers, &olean_order)?;
+        let mut combined = leap_base;
+        combined.extend(converted);
+        combined
+    };
+
+    let resolved_names: FxHashSet<&str> = tc_names
+        .iter()
+        .copied()
+        .chain(all_ws.iter().map(|(n, _, _)| n.as_str()))
+        .collect();
+    if !sorted_roots.iter().all(|r| resolved_names.contains(r.as_str())) {
         return Ok(None);
     }
+
     let set_dir = persist_verified_set(toolchain, &all_ws, None)?;
     drop(leases);
-    let watched = collect_watched_stamps(&project_dirs, &watched_dirs, &all_olean_paths, &foreign_files);
-    save_cached_set(toolchain, &entries, watched, &set_dir);
+    let watched = collect_watched_stamps(&project_dirs, &watched_dirs, &watched_oleans, &foreign_files);
+    save_cached_set(toolchain, &entries, &sorted_roots, watched, &set_dir);
     Ok(Some(set_dir))
-}
-
-/// If a launcher program (at `program_set_dir`) transitively imports `Lean.Environment` and
-/// `lean_path` has non-toolchain entries, resolve those entries into a verified workspace set and
-/// combine them under the program's modules so `driver.rs` splits off only the program suffix.
-pub(crate) fn extend_program_set_for_lean_path(
-    toolchain: &DependencySet,
-    program_set_dir: &Path,
-    lean_path: &str,
-) -> Result<Option<PathBuf>, String> {
-    if lean_path_prefix(lean_path).is_empty() {
-        return Ok(None);
-    }
-    let prog_set = DependencySet::load(program_set_dir);
-    let tc_len = toolchain.modules.len();
-    if prog_set.modules.len() < tc_len {
-        return Ok(None);
-    }
-    let mut own_roots = Vec::with_capacity(prog_set.modules.len() - tc_len);
-    let mut extra_imports: FxHashMap<String, Vec<String>> = FxHashMap::default();
-    let mut own_pairs = Vec::with_capacity(prog_set.modules.len() - tc_len);
-    for m in &prog_set.modules[tc_len..] {
-        own_roots.push(m.header.module.clone());
-        extra_imports.insert(
-            m.header.module.clone(),
-            m.header.direct.iter().map(|i| i.module.clone()).collect(),
-        );
-        own_pairs.push((m.header.module.clone(), m.hash));
-    }
-    if !imports_lean_environment(toolchain, &own_roots, &extra_imports) {
-        return Ok(None);
-    }
-    let Some(ws_dir) = resolve_lean_path_set(toolchain, lean_path)? else {
-        return Ok(None);
-    };
-    let ws_set = DependencySet::load(&ws_dir);
-    let combined = combine_program_with_workspace_set(
-        toolchain,
-        &ws_set,
-        &own_pairs,
-        &prog_set.dir.join("artifacts"),
-    )?;
-    Ok(Some(combined))
 }
 
 #[cfg(test)]
@@ -930,7 +837,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lean_path_prefix_stops_at_toolchain_lib() {
+    fn search_path_prefix_stops_at_toolchain_lib() {
         let dir = crate::cli::TempDir::new("leap-dyn-prefix");
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let a = root.join("proj_a");
@@ -940,13 +847,18 @@ mod tests {
         for d in [&a, &b, &tc, &after] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let lp = format!("{}:{}:{}:{}", a.display(), b.display(), tc.display(), after.display());
-        let got = lean_path_prefix_with_libs(&lp, std::slice::from_ref(&tc));
+        let sp = vec![
+            a.display().to_string(),
+            b.display().to_string(),
+            tc.display().to_string(),
+            after.display().to_string(),
+        ];
+        let got = search_path_prefix_with_libs(&sp, std::slice::from_ref(&tc));
         assert_eq!(got, vec![a.display().to_string(), b.display().to_string()]);
     }
 
     #[test]
-    fn watched_stamps_detect_modifications_and_new_shadowing_files() {
+    fn locate_olean_watches_earlier_dirs_and_ignores_unrelated_siblings() {
         let dir = crate::cli::TempDir::new("leap-dyn-stamps");
         let root = dir.path();
         let early = root.join("early");
@@ -955,18 +867,17 @@ mod tests {
         std::fs::create_dir_all(&late).unwrap();
         let olean = late.join("Foo.olean");
         std::fs::write(&olean, b"v1").unwrap();
-        let (found_early, dirs_early) = scan_olean_dir(&early);
-        let (found_late, dirs_late) = scan_olean_dir(&late);
-        assert!(found_early.is_empty());
-        assert_eq!(found_late.len(), 1);
-        let mut dirs = dirs_early;
-        dirs.extend(dirs_late);
+        // An unrelated corrupt sibling in `early` must never affect locating `Foo`.
+        std::fs::write(early.join("Broken.olean"), b"corrupt").unwrap();
+        let (found, dirs) = locate_olean_on_prefix(&[early.clone(), late.clone()], "Foo");
+        assert_eq!(found, Some(olean.clone()));
+        assert_eq!(dirs, vec![early.clone(), late.clone()]);
         let watched = collect_watched_stamps(&[], &dirs, &[olean.clone()], &[]);
         assert!(watched.iter().all(|(p, expected)| plan_cache::stamp(p).map(|s| s.parts()) == *expected));
-        // Mutating `.olean` invalidates the stamp.
+        // Mutating `Foo.olean` invalidates the stamp.
         std::fs::write(&olean, b"v2-longer").unwrap();
         assert!(!watched.iter().all(|(p, expected)| plan_cache::stamp(p).map(|s| s.parts()) == *expected));
-        // Re-snapshot, then add a shadowing `.olean` in the earlier directory.
+        // Re-snapshot, then add a shadowing `Foo.olean` in `early`.
         let watched2 = collect_watched_stamps(&[], &dirs, &[olean], &[]);
         assert!(watched2.iter().all(|(p, expected)| plan_cache::stamp(p).map(|s| s.parts()) == *expected));
         std::thread::sleep(std::time::Duration::from_millis(20));

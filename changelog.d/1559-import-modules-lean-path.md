@@ -1,1 +1,1 @@
-- Allow `Lean.importModules` in launcher executables (such as `repl`) and `lean --run` scripts to load modules from workspaces and standalone `.olean` directories on `LEAN_PATH` at process launch.
+- `Lean.importModules` in running programs (`lean --run` and launcher executables) now lazily resolves and loads only the requested modules and their transitive imports from `Lean.searchPathRef` / `LEAN_PATH` (both Leap-built workspaces and stock `.olean` trees), with zero overhead for programs that do not import foreign modules.

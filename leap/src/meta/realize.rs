@@ -585,10 +585,15 @@ impl Meta {
         inner.last_lassign_change = inner.imv_epoch();
         // An import root's environment checks with the root's kernel, the others with the module's.
         let (from, to) = (inner.root_kernels.key(self.modules.as_ref()), inner.root_kernels.key(env.modules.as_ref()));
-        let kernels = (from != to && inner.kernel.is_some()).then(|| {
-            let caller = inner.kernel.take().expect("the caller's kernel");
-            inner.root_kernels.waiting.insert(from, caller);
-            inner.kernel = Some(inner.root_kernels.take(to));
+        let kernels = (from != to && (inner.kernel.is_some() || (to.is_some() && inner.root_kernels.sources.image.is_some()))).then(|| {
+            if let Some(caller) = inner.kernel.take() {
+                inner.root_kernels.waiting.insert(from, caller);
+            }
+            inner.kernel = if to.is_some() || inner.root_kernels.waiting.contains_key(&to) {
+                Some(inner.root_kernels.take(to))
+            } else {
+                None
+            };
             (from, to)
         });
         // The fork shares the parent's variables, so their aliases too.
@@ -627,9 +632,14 @@ impl Meta {
         *self.installed_slot() = installed;
         if independent_locals { Self::swap_variables(self, &mut inner); }
         if let Some((from, to)) = kernels {
-            let own = inner.kernel.take().expect("the realization's kernel");
-            inner.root_kernels.waiting.insert(to, own);
-            inner.kernel = Some(inner.root_kernels.take(from));
+            if let Some(own) = inner.kernel.take() {
+                inner.root_kernels.waiting.insert(to, own);
+            }
+            inner.kernel = if from.is_some() || inner.root_kernels.waiting.contains_key(&from) {
+                Some(inner.root_kernels.take(from))
+            } else {
+                None
+            };
         }
         inner.env.leave(&walk);
         inner.env.tables.wf = wf;

@@ -358,6 +358,14 @@ impl Handles {
         self.images.contains(address)
     }
 
+    /// Whether any live `K_EXPR` / `K_LEVEL` handle has been handed out against the current `Store`.
+    pub(super) fn has_live_handles(&self) -> bool {
+        !self.lasting.is_empty()
+            || !self.local.is_empty()
+            || !self.lasting_lv.is_empty()
+            || !self.local_lv.is_empty()
+    }
+
     pub(super) fn memory_counts(&self) -> serde_json::Value {
         serde_json::json!({"lastingTerms": self.lasting.len(), "localTerms": self.local.len(),
             "lastingLevels": self.lasting_lv.len(), "localLevels": self.local_lv.len(),

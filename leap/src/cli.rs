@@ -14779,34 +14779,15 @@ fn run_lean_script(
     // A script can load the workspace's modules as it runs, also when it imports none.
     let is_built = |dir: &Path| crate::build::deps::DependencySet::is_complete(&dir.join(".lake/leap/set"));
     let base = match (imports.iter().find(|i| !base_names.contains(i.module.as_str())), workspace) {
-        (None, workspace) if !workspace.is_some_and(is_built) => {
-            if crate::elab::lean_meta::cache_base_dir().is_none()
-                && let Some(lp) = lean_path_for_script()
-            {
-                let tc_set = load_set(&toolchain);
-                let import_names: Vec<String> = imports.iter().map(|i| i.module.clone()).collect();
-                if crate::build::dynamic_imports::imports_lean_environment(&tc_set, &import_names, &Default::default()) {
-                    match crate::build::dynamic_imports::resolve_lean_path_set(&tc_set, &lp) {
-                        Ok(Some(ws_dir)) => ws_dir,
-                        Ok(None) => toolchain,
-                        Err(e) => {
-                            eprintln!("warning: ignoring LEAN_PATH workspace: {e}");
-                            toolchain
-                        }
-                    }
-                } else {
-                    toolchain
-                }
-            } else {
-                toolchain
-            }
-        }
+        (None, workspace) if !workspace.is_some_and(is_built) => toolchain,
         (Some(import), None) => {
             let resolved = if crate::elab::lean_meta::cache_base_dir().is_none()
                 && let Some(lp) = lean_path_for_script()
             {
                 let tc_set = load_set(&toolchain);
-                match crate::build::dynamic_imports::resolve_lean_path_set(&tc_set, &lp) {
+                let search_path: Vec<String> = lp.split(':').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                let requested: Vec<String> = imports.iter().map(|i| i.module.clone()).collect();
+                match crate::build::dynamic_imports::resolve_imports_from_search_path(&tc_set, &search_path, &requested) {
                     Ok(Some(ws_dir)) => {
                         let ws_names = load_manifest(&ws_dir);
                         let ws_set: rustc_hash::FxHashSet<&str> = ws_names.names().collect();
@@ -14814,8 +14795,7 @@ fn run_lean_script(
                     }
                     Ok(None) => None,
                     Err(e) => {
-                        eprintln!("warning: ignoring LEAN_PATH workspace: {e}");
-                        None
+                        return error_at(crate::parse::module::raw_header_start_pos(&source), &e);
                     }
                 }
             } else {

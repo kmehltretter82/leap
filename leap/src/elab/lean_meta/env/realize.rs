@@ -494,6 +494,7 @@ impl Scopes {
     pub(super) fn memo_cells_len(&self) -> usize { self.memo_cells.len() }
     pub(super) fn end_declaration(&mut self) { self.objects.end_declaration(); }
     pub(super) fn active(&self) -> usize { self.active }
+    pub(super) fn has_import_roots(&self) -> bool { !self.import_roots.is_empty() }
     pub(super) fn is_import_root(&self, module: Name) -> bool {
         self.import_roots.values().any(|(c, _)| c.module == module)
     }

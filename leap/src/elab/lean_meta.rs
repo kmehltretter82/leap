@@ -468,6 +468,10 @@ pub struct MetaHost<C: Core> {
     /// `Macro.State.expandedMacroDecls` of the running expansion: the macros the macro code expanded through
     /// `expandMacro?` (non-builtin ones), which `liftMacroM` records once the expansion succeeds.
     expanded_macro_decls: Vec<crate::name::Name>,
+    /// Leases and temporary snapshot mirrors kept alive for dynamically loaded `Lean.importModules` worlds.
+    dynamic_leases: Vec<Box<dyn std::any::Any>>,
+    /// Artifact hashes of modules loaded in the active dynamic world (checked on subsequent delta loads).
+    dynamic_module_hashes: FxHashMap<String, crate::artifact::Hash>,
 }
 
 thread_local! {
@@ -3029,9 +3033,9 @@ fn release_dependency_images() {
     }
 }
 
-/// Load the runtime's code and register its host functions before running Lean's initializers.
-fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImports<MetaHost<C>>>) -> (Rt<MetaHost<C>>, Images) {
-    let host = MetaHost {
+/// Construct a blank [`MetaHost`] before loading or linking IR images.
+fn empty_meta_host<C: Core>() -> MetaHost<C> {
+    MetaHost {
         elab: lend::ElabSlot::empty(),
         console_to_process: false,
         names: Default::default(),
@@ -3179,36 +3183,46 @@ fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImport
         expanded_macro_decls: Vec::new(),
         parsing: parser::Parsing::default(),
         lean_parsers: Vec::new(),
-    };
-    let setup = |rt: &mut Rt<MetaHost<C>>| {
-        rt.over_typed("leap.macro.expandMacro?", m_expand_macro::<C>());
-        rt.over_typed("leap.macro.getCurrNamespace", m_curr_namespace::<C>());
-        rt.over_typed("leap.macro.hasDecl", m_has_decl::<C>());
-        rt.over_typed("leap.macro.resolveNamespace", m_resolve_namespace::<C>());
-        rt.over_typed("leap.macro.resolveGlobalName", m_resolve_global_name::<C>());
-        boundary::register(rt);
-        discr_tree::register(rt);
-        library_search::register(rt);
-        externs::register(rt);
-        simp::register(rt);
-        env::register(rt);
-        lean_rt::prims::json::register(rt);
-        fun_ind::register(rt);
-        reserved::register(rt);
-        lcnf::register(rt);
-        config::register(rt);
-        info::register(rt);
-        options::register(rt);
-        syntax::register(rt);
-        instances::register(rt);
-        lsp_server::register(rt);
-        grind::register(rt);
-        guard_msgs::register(rt);
-        lrat::register(rt);
-        parser::register(rt);
-        parser_ext::register(rt);
-        trie::register(rt);
-    };
+        dynamic_leases: Vec::new(),
+        dynamic_module_hashes: FxHashMap::default(),
+    }
+}
+
+/// Register all host overrides on `rt` (shared between startup loading and dynamic cold linking).
+fn register_host_overrides<C: Core>(rt: &mut Rt<MetaHost<C>>) {
+    rt.over_typed("leap.macro.expandMacro?", m_expand_macro::<C>());
+    rt.over_typed("leap.macro.getCurrNamespace", m_curr_namespace::<C>());
+    rt.over_typed("leap.macro.hasDecl", m_has_decl::<C>());
+    rt.over_typed("leap.macro.resolveNamespace", m_resolve_namespace::<C>());
+    rt.over_typed("leap.macro.resolveGlobalName", m_resolve_global_name::<C>());
+    boundary::register(rt);
+    discr_tree::register(rt);
+    library_search::register(rt);
+    externs::register(rt);
+    simp::register(rt);
+    env::register(rt);
+    lean_rt::prims::json::register(rt);
+    fun_ind::register(rt);
+    reserved::register(rt);
+    lcnf::register(rt);
+    config::register(rt);
+    info::register(rt);
+    options::register(rt);
+    syntax::register(rt);
+    instances::register(rt);
+    lsp_server::register(rt);
+    grind::register(rt);
+    guard_msgs::register(rt);
+    lrat::register(rt);
+    parser::register(rt);
+    parser_ext::register(rt);
+    trie::register(rt);
+}
+
+/// Load the runtime's code and register its host functions before running Lean's initializers.
+fn load_rt<C: Core>(images: Images, shared: Option<lean_rt::interp::SharedImports<MetaHost<C>>>) -> (Rt<MetaHost<C>>, Images) {
+    let host = empty_meta_host::<C>();
+    let setup = register_host_overrides::<C>;
     match shared {
         Some(shared) => lean_rt::load::load_shared(host, images, shared, setup),
         None => {
@@ -7644,100 +7658,271 @@ fn artifact_image_with(
     module: &str,
     cache: &mut ArtifactImageCache,
 ) -> Option<lean_rt::images::Provided> {
+    DEPENDENCY_IMAGES.with(|deps| {
+        let deps = deps.borrow();
+        artifact_image_in(module, &deps, cache)
+    })
+}
+
+fn artifact_image_in(
+    module: &str,
+    deps: &FxHashMap<String, DependencyImage>,
+    cache: &mut ArtifactImageCache,
+) -> Option<lean_rt::images::Provided> {
     let ArtifactImageCache { toolchain, complete, names, by_addr, imports: import_cache } = cache;
     let built = toolchain.as_ref().and_then(|t| t.get(module));
     let complete = *complete;
     let is_leap_meta = module == "LeapMeta" || module.starts_with("LeapMeta.");
-    DEPENDENCY_IMAGES.with(|deps| {
-        let deps = deps.borrow();
-        let dep = deps.get(module);
-        let d = match (dep, built) {
-            (_, Some(t)) if is_leap_meta => t,
-            (Some(d), Some(t)) if d.hash != t.hash => panic!("{module}: the dependency set's build ({}) is not the toolchain's ({})",
-                crate::artifact::hex(&d.hash), crate::artifact::hex(&t.hash)),
-            (Some(d), _) | (None, Some(d)) => d,
-            (None, None) if complete => panic!("{module}: no artifact in the toolchain or the dependency set"),
-            (None, None) => return None,
-        };
-        let has_artifact_ir = complete || built.is_some() || (!toolchain_module(module) && dep.is_some());
-        let mut file_slot: Option<std::fs::File> = None;
-        fn open_file<'a>(slot: &'a mut Option<std::fs::File>, module: &str, d: &DependencyImage) -> &'a std::fs::File {
-            let path = &d.path;
-            slot.get_or_insert_with(|| std::fs::File::open(path).unwrap_or_else(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound
-                    && let Some(root) = std::env::var_os("LEAP_TOOLCHAIN")
-                    && path.starts_with(&root)
-                {
-                    eprintln!("error: {module}: {}: {e}\nthe active toolchain is incomplete or was removed during the build; retry with an installed toolchain", path.display());
-                    std::process::exit(1);
-                }
-                let e = leap_sys::mmap::unless_limit(e);
-                crate::build::partial::refused(&d.hash, Some(module), &format!("{}: {e}", path.display()))
-            }))
-        }
-        let (_, _, entries_hash) = d.directory.place(crate::artifact::Section::Entries).unwrap_or_else(|e| panic!("{module}: {e}"));
-        let (region, mut parts_rel, entries_packed) = if let Some((reg, prels)) = lookup_startup_pack(&entries_hash) {
-            (reg, prels, true)
-        } else {
-            let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Entries, &d.path, open_file(&mut file_slot, module, d), &d.directory);
-            let cached_entries = cached_region_header(&entries_hash);
-            (reg, cached_entries.map_or([0; 4], |c| c.parts_rel), false)
-        };
-        let imports = Persistent::array(d.header.direct.iter().map(|i| {
-            import_obj_cached(names, by_addr, import_cache, &i.module, i.all, i.public, i.meta)
-        }));
-        let empty = Persistent::empty_array();
-        let wrap_entries = |reg: lean_rt::region::Region, entries: Ref<'static>| wrap_module_data(reg, entries, imports, empty, d.is_module);
-        let part = |reg: lean_rt::region::Region, rels: &mut [usize; 4], k: usize| module_data_part(reg, rels, k, imports, empty, d.is_module);
-        let olean = [part(region, &mut parts_rel, 0), part(region, &mut parts_rel, 1), part(region, &mut parts_rel, 2)];
-        let cold_olean = d.directory.has_section(crate::artifact::Section::ColdEntries).then(|| {
-            let (_, _, cold_hash) = d.directory.place(crate::artifact::Section::ColdEntries).unwrap_or_else(|e| panic!("{module}: {e}"));
-            let is_module = d.is_module;
-            let (name, path, hash, directory) = (module.to_string(), d.path.clone(), d.hash, d.directory.clone());
-            let exts = d.cold_exts.clone();
-            // They are mapped on first use, a partial artifact, which lacks them, completed first (`build::partial`).
-            static COLD_FP_HASHER: std::sync::LazyLock<blake3::Hasher> =
-                std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap deferred cold entries"));
-            lean_rt::images::DeferredCold {
-                fingerprint: *COLD_FP_HASHER.clone().update(&cold_hash).finalize().as_bytes(),
-                holds: env::is_cold_entry_ext,
-                exts,
-                map: Box::new(move || {
-                    let file = crate::build::partial::open_with(&path, &hash, &directory, crate::artifact::Section::ColdEntries)
-                        .unwrap_or_else(|e| crate::build::partial::fatal(&crate::build::partial::CacheError { module: Some(name.clone()), ..e }));
-                    let (reg, _) = map_region(&name, &hash, crate::artifact::Section::ColdEntries, &path, &file, &directory);
-                    let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
-                    cold_parts(reg, rels, cold_hash, imports, empty, is_module)
-                }),
+    let dep = deps.get(module);
+    let d = match (dep, built) {
+        (_, Some(t)) if is_leap_meta => t,
+        (Some(d), Some(t)) if d.hash != t.hash => panic!("{module}: the dependency set's build ({}) is not the toolchain's ({})",
+            crate::artifact::hex(&d.hash), crate::artifact::hex(&t.hash)),
+        (Some(d), _) | (None, Some(d)) => d,
+        (None, None) if complete => panic!("{module}: no artifact in the toolchain or the dependency set"),
+        (None, None) => return None,
+    };
+    let has_artifact_ir = complete || built.is_some() || (!toolchain_module(module) && dep.is_some());
+    let mut file_slot: Option<std::fs::File> = None;
+    fn open_file<'a>(slot: &'a mut Option<std::fs::File>, module: &str, d: &DependencyImage) -> &'a std::fs::File {
+        let path = &d.path;
+        slot.get_or_insert_with(|| std::fs::File::open(path).unwrap_or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound
+                && let Some(root) = std::env::var_os("LEAP_TOOLCHAIN")
+                && path.starts_with(&root)
+            {
+                eprintln!("error: {module}: {}: {e}\nthe active toolchain is incomplete or was removed during the build; retry with an installed toolchain", path.display());
+                std::process::exit(1);
             }
-        });
-        let ir = has_artifact_ir.then(|| {
-            if d.directory.has_section(crate::artifact::Section::Ir) {
-                let (_, _, ir_hash) = d.directory.place(crate::artifact::Section::Ir).unwrap_or_else(|e| panic!("{module}: {e}"));
-                let (ir_region, ir_packed) = if let Some((reg, _)) = lookup_startup_pack(&ir_hash) {
-                    (reg, true)
-                } else {
-                    let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Ir, &d.path, open_file(&mut file_slot, module, d), &d.directory);
-                    (reg, false)
-                };
-                if !ir_packed && ir_region.begin == ir_region.base
-                    && cached_region_header(&ir_hash).is_none()
-                    && let Some(root_rel) = ir_region.encode_ref(ir_region.root())
-                {
-                    record_region_header(ir_hash, CachedSectionMeta { base: ir_region.base, root_rel, parts_rel: [0; 4] });
-                }
-                wrap_entries(ir_region, ir_region.root())
+            let e = leap_sys::mmap::unless_limit(e);
+            crate::build::partial::refused(&d.hash, Some(module), &format!("{}: {e}", path.display()))
+        }))
+    }
+    let (_, _, entries_hash) = d.directory.place(crate::artifact::Section::Entries).unwrap_or_else(|e| panic!("{module}: {e}"));
+    let (region, mut parts_rel, entries_packed) = if let Some((reg, prels)) = lookup_startup_pack(&entries_hash) {
+        (reg, prels, true)
+    } else {
+        let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Entries, &d.path, open_file(&mut file_slot, module, d), &d.directory);
+        let cached_entries = cached_region_header(&entries_hash);
+        (reg, cached_entries.map_or([0; 4], |c| c.parts_rel), false)
+    };
+    let imports = Persistent::array(d.header.direct.iter().map(|i| {
+        import_obj_cached(names, by_addr, import_cache, &i.module, i.all, i.public, i.meta)
+    }));
+    let empty = Persistent::empty_array();
+    let wrap_entries = |reg: lean_rt::region::Region, entries: Ref<'static>| wrap_module_data(reg, entries, imports, empty, d.is_module);
+    let part = |reg: lean_rt::region::Region, rels: &mut [usize; 4], k: usize| module_data_part(reg, rels, k, imports, empty, d.is_module);
+    let olean = [part(region, &mut parts_rel, 0), part(region, &mut parts_rel, 1), part(region, &mut parts_rel, 2)];
+    let cold_olean = d.directory.has_section(crate::artifact::Section::ColdEntries).then(|| {
+        let (_, _, cold_hash) = d.directory.place(crate::artifact::Section::ColdEntries).unwrap_or_else(|e| panic!("{module}: {e}"));
+        let is_module = d.is_module;
+        let (name, path, hash, directory) = (module.to_string(), d.path.clone(), d.hash, d.directory.clone());
+        let exts = d.cold_exts.clone();
+        static COLD_FP_HASHER: std::sync::LazyLock<blake3::Hasher> =
+            std::sync::LazyLock::new(|| blake3::Hasher::new_derive_key("leap deferred cold entries"));
+        lean_rt::images::DeferredCold {
+            fingerprint: *COLD_FP_HASHER.clone().update(&cold_hash).finalize().as_bytes(),
+            holds: env::is_cold_entry_ext,
+            exts,
+            map: Box::new(move || {
+                let file = crate::build::partial::open_with(&path, &hash, &directory, crate::artifact::Section::ColdEntries)
+                    .unwrap_or_else(|e| crate::build::partial::fatal(&crate::build::partial::CacheError { module: Some(name.clone()), ..e }));
+                let (reg, _) = map_region(&name, &hash, crate::artifact::Section::ColdEntries, &path, &file, &directory);
+                let rels = cached_region_header(&cold_hash).map_or([0; 4], |c| c.parts_rel);
+                cold_parts(reg, rels, cold_hash, imports, empty, is_module)
+            }),
+        }
+    });
+    let ir = has_artifact_ir.then(|| {
+        if d.directory.has_section(crate::artifact::Section::Ir) {
+            let (_, _, ir_hash) = d.directory.place(crate::artifact::Section::Ir).unwrap_or_else(|e| panic!("{module}: {e}"));
+            let (ir_region, ir_packed) = if let Some((reg, _)) = lookup_startup_pack(&ir_hash) {
+                (reg, true)
             } else {
-                part(region, &mut parts_rel, 3)
+                let (reg, _) = map_region(module, &d.hash, crate::artifact::Section::Ir, &d.path, open_file(&mut file_slot, module, d), &d.directory);
+                (reg, false)
+            };
+            if !ir_packed && ir_region.begin == ir_region.base
+                && cached_region_header(&ir_hash).is_none()
+                && let Some(root_rel) = ir_region.encode_ref(ir_region.root())
+            {
+                record_region_header(ir_hash, CachedSectionMeta { base: ir_region.base, root_rel, parts_rel: [0; 4] });
             }
-        });
-        if !entries_packed && region.begin == region.base
-            && let Some(root_rel) = region.encode_ref(region.root())
-        {
-            record_region_header(entries_hash, CachedSectionMeta { base: region.base, root_rel, parts_rel });
+            wrap_entries(ir_region, ir_region.root())
+        } else {
+            part(region, &mut parts_rel, 3)
         }
-        Some(lean_rt::images::Provided { ir, olean, cold_olean, path: d.path.clone() })
-    })
+    });
+    if !entries_packed && region.begin == region.base
+        && let Some(root_rel) = region.encode_ref(region.root())
+    {
+        record_region_header(entries_hash, CachedSectionMeta { base: region.base, root_rel, parts_rel });
+    }
+    Some(lean_rt::images::Provided { ir, olean, cold_olean, path: d.path.clone() })
+}
+
+/// Load `Images` for a dynamically resolved [`DependencySet`] using the standard startup caches
+/// (`olean-entries.bin`, `ir-functions.bin`, and `STARTUP_PACK` for toolchain sections) without
+/// mutating global `DEPENDENCY_IMAGES`.
+pub(super) fn load_dynamic_world_images(
+    set: &crate::build::deps::DependencySet,
+    is_module: &[bool],
+) -> (Images, Vec<String>, Vec<lean_rt::prepared::PreparedImage>) {
+    let deps: FxHashMap<String, DependencyImage> = set
+        .modules
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            (
+                m.header.module.clone(),
+                DependencyImage {
+                    path: m.path.clone(),
+                    hash: m.hash,
+                    header: m.header.clone(),
+                    directory: m.directory.clone(),
+                    cold_exts: m.cold_exts.clone(),
+                    is_module: is_module.get(i).copied().unwrap_or(false),
+                },
+            )
+        })
+        .collect();
+    let mut ordered: Vec<String> = STOCK_STARTUP_ROOTS.iter().map(|s| (*s).to_string()).collect();
+    let mut seen: rustc_hash::FxHashSet<String> = ordered.iter().cloned().collect();
+    if seen.insert("LeapMeta".to_string()) {
+        ordered.push("LeapMeta".to_string());
+    }
+    for m in &set.modules {
+        if seen.insert(m.header.module.clone()) {
+            ordered.push(m.header.module.clone());
+        }
+    }
+    let path = runtime_search_path().unwrap_or_default();
+    let search: Vec<std::path::PathBuf> = if path.is_empty() {
+        Vec::new()
+    } else {
+        path.split(':').map(Into::into).collect()
+    };
+    let mut img_cache = ArtifactImageCache::new();
+    let roots: Vec<_> = ordered
+        .iter()
+        .map(|n| intern_name(&mut img_cache.names, &mut img_cache.by_addr, n))
+        .collect();
+    let images = image_index::imported_by_name(search, &roots, &mut |n| {
+        if let Some(name) = img_cache.by_addr.get(&n.addr()).cloned() {
+            artifact_image_in(&name, &deps, &mut img_cache)
+        } else {
+            artifact_image_in(&crate::name::lean_module_text(n), &deps, &mut img_cache)
+        }
+    });
+    let mod_names: Vec<String> = images
+        .modules()
+        .iter()
+        .map(|m| {
+            img_cache
+                .by_addr
+                .get(&m.name.addr())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| crate::name::lean_module_text(m.name))
+        })
+        .collect();
+    let prepared: Vec<lean_rt::prepared::PreparedImage> = images
+        .modules()
+        .iter()
+        .zip(&mod_names)
+        .map(|(m, name)| {
+            let hash = deps
+                .get(name)
+                .or_else(|| img_cache.toolchain.as_ref().and_then(|t| t.get(name)))
+                .map(|d| d.hash)
+                .unwrap_or(m.ir.fingerprint);
+            lean_rt::prepared::PreparedImage { name: name.clone(), begin: m.ir.begin, size: m.ir.size, hash }
+        })
+        .collect();
+    save_region_headers();
+    (images, mod_names, prepared)
+}
+
+/// Link `im_ws` into a running `rt`, append its modules to `rt.host.im`, register its new
+/// `[builtin_init]` / `[init]` initializers, extend `rt.prepared` and `core_modules`, and clear
+/// derived image-entry caches. Returns `(img_base, mod_names)`.
+pub(super) fn attach_dynamic_images<C: Core>(
+    rt: &mut Rt<MetaHost<C>>,
+    set: &crate::build::deps::DependencySet,
+    is_module: &[bool],
+) -> Result<(usize, Vec<String>), String> {
+    let (im_ws, mod_names, prepared) = load_dynamic_world_images(set, is_module);
+    let new_inits = lean_rt::load::link_dynamic(rt, &im_ws, empty_meta_host::<C>, register_host_overrides::<C>)
+        .map_err(|e| format!("linking dynamic module IR: {e}"))?;
+    env::ensure_is_artifact_module(rt);
+    let img_base = rt.host.im.extend_from(im_ws);
+    rt.extend_prepared(prepared);
+    for (local_i, name) in mod_names.iter().enumerate() {
+        let global_i = img_base + local_i;
+        if core_module(name) {
+            rt.host.core_modules.insert(global_i);
+        }
+    }
+    // Every module loaded from a verified dynamic DependencySet is an artifact module.
+    rt.host.exts.is_artifact_module.resize(rt.host.im.modules().len(), true);
+    for (f, local_img, regular) in new_inits {
+        let image = img_base + local_img;
+        if regular {
+            rt.host.imported_regular_inits.insert(f);
+            if let Some(init) = rt.inits.remove(&f) {
+                rt.uninitialized.insert(f, init);
+            }
+            rt.host.pending_inits.entry(image).or_default().push(f);
+        } else {
+            let init = rt.inits.remove(&f);
+            rt.host.builtin_inits.entry(image).or_default().push((f, init));
+        }
+    }
+    rt.host.macros = KeyedTable::Unloaded;
+    rt.host.tactics = KeyedTable::Unloaded;
+    rt.host.commands = KeyedTable::Unloaded;
+    rt.host.terms = KeyedTable::Unloaded;
+    rt.host.core_macro_kinds.clear();
+    rt.host.core_tactic_kinds.clear();
+    TERM_ELAB_KINDS_READY.set(false);
+    TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
+    rt.host.exts.clear_image_caches_after_extend();
+    Ok((img_base, mod_names))
+}
+
+impl<C: Core> MetaHost<C> {
+    /// Clear every cache on [`MetaHost`] and [`env::Exts`] keyed by `Name(u32)` or `m.env()` indices
+    /// when replacing the elaborator's `Meta` world on the first dynamic `Lean.importModules`.
+    pub(super) fn reset_for_dynamic_world_replace(&mut self) {
+        self.names = Default::default();
+        self.native_names = Default::default();
+        self.persistent_name_memo.fill((0, crate::name::Name::ANON));
+        self.name_memo.fill((0, crate::name::Name::ANON));
+        self.ident_raws.fill((0, None));
+        self.info_elaborators_key = None;
+        self.info_elaborators.clear();
+        self.can_unfold_elabs.borrow_mut().clear();
+        self.deprecated_args.clear();
+        self.core_macro_kinds.clear();
+        self.core_tactic_kinds.clear();
+        self.reducible_target_cache = None;
+        self.unfold_reducible_caches.clear();
+        self.simp_method_const_cache.clear();
+        self.simp_congr_cache = None;
+        self.simp_state_caches = None;
+        self.grind_symbol_prios = None;
+        self.grind_attr_simprocs = None;
+        self.grind_ext_names.clear();
+        self.grind_parents.clear();
+        self.overlays = Default::default();
+        self.format_names = Default::default();
+        self.section_vars = None;
+        self.open_decls_cache = None;
+        self.outer_scopes.clear();
+        self.opened = Default::default();
+        self.last_cmd_stx = None;
+        TERM_ELAB_KIND_CACHE.with(|c| c.borrow_mut().clear());
+        self.exts.reset_for_dynamic_world_replace();
+    }
 }
 
 /// The toolchain our stack built, by module: `LEAP_TOOLCHAIN` names a dependency set of Lean core's modules, whose

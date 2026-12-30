@@ -1127,6 +1127,21 @@ impl<C: Core> Elab<C> {
         Self::with_kinds(m, k)
     }
 
+    /// Replace this elaborator's underlying `Meta` with a dynamically loaded dependency world.
+    /// Used only by running programs on their first dynamic `Lean.importModules` before any
+    /// term handles or import-root contexts exist in the process.
+    pub(crate) fn replace_meta_world(
+        &mut self,
+        world: crate::meta::Meta,
+        base_recursion: Option<std::sync::Arc<crate::elab::predef::fun_ind::BaseRecEqnIndex>>,
+    ) {
+        *self.m.engine() = world;
+        self.k = Kinds::new(&mut self.m.st().names);
+        self.set_base_recursion(base_recursion);
+        self.module = Name::ANON;
+        self.module_file = false;
+    }
+
     /// An elaborator on `m` with the syntax kinds `k`, interned in `m`'s name table.
     pub fn with_kinds(m: C, k: Kinds) -> Self {
         let module_marks = ModuleMarks::default();

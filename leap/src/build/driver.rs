@@ -7657,6 +7657,316 @@ fn seed_dep_stand_ins_from(
     }
 }
 
+/// Snapshot-backed dependency world loaded lazily for a running program's `Lean.importModules`.
+/// Holds the temporary snapshot mirror and cache leases alive for as long as the process uses it.
+pub(crate) struct LoadedDependencyWorld {
+    pub(crate) meta: crate::meta::Meta,
+    pub(crate) base_recursion: Option<std::sync::Arc<crate::elab::predef::fun_ind::BaseRecEqnIndex>>,
+    pub(crate) set: super::deps::DependencySet,
+    pub(crate) is_module: Vec<bool>,
+    pub(crate) leases: Vec<Box<dyn std::any::Any>>,
+}
+
+/// Load a verified [`DependencySet`] at `set_dir` through Leap's standard `deps_snapshot` and
+/// dependency `kernel.image` caches, returning a ready `Meta` whose `root_kernels.sources` points
+/// to the cached `kernel.image` (opened lazily on first `addDecl`).
+pub(crate) fn load_dependency_world(set_dir: &Path) -> Result<LoadedDependencyWorld, String> {
+    let reader_lease = super::deps::acquire_reader_lease(set_dir);
+    let set = super::deps::DependencySet::load(set_dir);
+    let cache_source = crate::elab::lean_meta::cache_dir();
+    let snap_tmp = crate::cli::TempDir::try_new("leap-dyn-world")
+        .map_err(|e| format!("create snapshot mirror: {e}"))?;
+    let snap = snap_tmp.path().join("snap");
+    let snapshot_lease = deps_snapshot(&set, &snap, &cache_source)
+        .map_err(|e| format!("prepare dependency snapshot: {e}"))?;
+
+    let partial_axioms: Vec<(u32, crate::kernel::worker::WireName)> = bincode::deserialize(
+        &std::fs::read(snapshot_lease.path.join(SET_PARTIAL_AXIOMS))
+            .map_err(|e| format!("read dependency partial axioms: {e}"))?,
+    )
+    .map_err(|e| format!("decode dependency partial axioms: {e}"))?;
+    let unexposed_defs: crate::kernel::worker::HiddenByModule = bincode::deserialize(
+        &std::fs::read(snapshot_lease.path.join(SET_UNEXPOSED_DEFS))
+            .map_err(|e| format!("read dependency unexposed defs: {e}"))?,
+    )
+    .map_err(|e| format!("decode dependency unexposed defs: {e}"))?;
+    let set_data = super::deps::SetDataBin::read(&snapshot_lease.path.join(SET_DATA))
+        .map_err(|e| format!("read dependency module data: {e}"))?;
+    let is_module = set_data.is_module_flags().to_vec();
+    let base_recursion = set_data.into_base_recursion();
+
+    let mut m = crate::load_with_artifacts(
+        snap.to_str().ok_or_else(|| "non-UTF-8 snapshot path".to_string())?,
+        &set.dir.join("artifacts"),
+    );
+    let modules = crate::modules::Modules::load_cached(&snap, &mut m.st.names, &m.env);
+
+    // Prepare or acquire the set's cached dependency kernel image (reused lazily on `addDecl`).
+    let placed = place_kernel_sections(&set);
+    let key = KernelImageKeys::dependencies().key(&set.key());
+    let dep_img = if let Some(lease) = super::cache::Lease::try_acquire_bundled(&key)
+        .or_else(|| super::cache::Lease::try_acquire_existing(&cache_source, &key))
+    {
+        let sections = placed.iter().enumerate().map(|(k, at)| (k as u32, at.hash)).collect();
+        DependencyImage { lease, sections }
+    } else {
+        let names: Vec<String> = set.modules.iter().map(|m| m.header.module.clone()).collect();
+        let direct: Vec<Vec<(usize, ())>> = set
+            .import_edges()
+            .into_iter()
+            .map(|es| es.into_iter().map(|(j, _)| (j, ())).collect())
+            .collect();
+        let sections = super::artifacts::bootstrap_sections_from(
+            &names,
+            &direct,
+            &partial_axioms,
+            &unexposed_defs,
+            &placed,
+            &modules,
+            0,
+        );
+        let write_image = dependency_image_writer(&set, &cache_source, &placed, sections);
+        prepare_dependency_image(&cache_source, &key, &placed, |staging| {
+            write_image(staging).map_err(build_image_error)
+        })
+        .map_err(|e| format!("prepare dependency kernel image: {e}"))?
+    };
+
+    m.root_kernels.sources.image = Some((dep_img.lease.path.join("kernel.image"), dep_img.sections));
+    m.root_kernels.sources.partial_axioms = partial_axioms;
+    m.root_kernels.sources.unexposed_defs = unexposed_defs;
+    m.root_kernels.sources.workspace_start = None;
+    m.modules = Some(modules);
+    m.info.cache_views(&snap);
+
+    let leases: Vec<Box<dyn std::any::Any>> = vec![
+        Box::new(reader_lease),
+        Box::new(snap_tmp),
+        Box::new(snapshot_lease),
+        Box::new(dep_img.lease),
+    ];
+    Ok(LoadedDependencyWorld { meta: m, base_recursion, set, is_module, leases })
+}
+
+/// Incrementally ingest any modules in `set` not yet present in `e.m` (for a running program that
+/// already holds live term handles or prior `importModules` contexts and dynamically imports another
+/// module on `searchPathRef`). Fails on any same-name module whose artifact hash conflicts with the
+/// already-loaded version. Returns the newly ingested `(module_name, is_module)` pairs.
+pub(crate) fn load_dynamic_delta_modules<C: crate::core::Core>(
+    e: &mut crate::elab::Elab<C>,
+    set: &super::deps::DependencySet,
+    loaded_hashes: &mut FxHashMap<String, crate::artifact::Hash>,
+) -> Result<Vec<(String, bool)>, String> {
+    use crate::artifact::Section;
+    #[derive(serde::Deserialize)]
+    struct DynamicModSection {
+        visibility: serde_json::Value,
+        #[serde(default)]
+        partial_axioms: Vec<serde_json::Value>,
+        #[serde(default)]
+        recursion: serde_json::Value,
+    }
+
+    // Check hash consistency for every module already present in `e.m`.
+    {
+        let meta = e.m.engine();
+        for m in &set.modules {
+            let name_str = &m.header.module;
+            if let Some(&existing) = loaded_hashes.get(name_str)
+                && existing != m.hash
+            {
+                return Err(format!(
+                    "module `{name_str}` (artifact {}) conflicts with already-loaded `{name_str}` (artifact {})",
+                    crate::artifact::hex(&m.hash),
+                    crate::artifact::hex(&existing),
+                ));
+            }
+            if let Some(mods) = meta.modules.as_ref()
+                && let Some(n) = meta.st.names.find_dotted(name_str)
+                && mods.index(n).is_some()
+            {
+                loaded_hashes.entry(name_str.clone()).or_insert(m.hash);
+            }
+        }
+    }
+
+    let mut added = Vec::new();
+    for m in &set.modules {
+        let mod_name = &m.header.module;
+        let already = {
+            let meta = e.m.engine();
+            meta.modules
+                .as_ref()
+                .and_then(|mods| meta.st.names.find_dotted(mod_name).and_then(|n| mods.index(n)))
+                .is_some()
+        };
+        if already {
+            continue;
+        }
+        let artifact = m.open();
+        let mod_bytes = artifact
+            .section(Section::Module)
+            .map_err(|err| format!("{mod_name}: {err}"))?;
+        let output: DynamicModSection = crate::json::from_slice_deep(mod_bytes)
+            .map_err(|err| format!("{mod_name}: decode module metadata: {err}"))?;
+        let is_module = output.visibility.get("module").and_then(|v| v.as_bool()).unwrap_or(false);
+        let (const_off, const_len, _) = artifact
+            .place(Section::Constants)
+            .map_err(|err| format!("{mod_name}: {err}"))?;
+        let (kernel_off, kernel_len, kernel_hash) = artifact
+            .place(Section::Kernel)
+            .map_err(|err| format!("{mod_name}: {err}"))?;
+        let records = artifact
+            .section(Section::Records)
+            .map_err(|err| format!("{mod_name}: {err}"))?
+            .to_vec();
+        let sec = super::const_section::ConstSection::of_artifact(&artifact)
+            .map_err(|err| format!("{mod_name}: parse constants: {err}"))?;
+
+        let (k_idx, direct_imports) = {
+            let meta = e.m.engine();
+            let name = crate::meta::discr::parse_name(&mut meta.st.names, mod_name);
+            let mods = meta.modules.as_mut().expect("loaded modules");
+            let mut imports = Vec::with_capacity(m.header.direct.len());
+            let mut kernel_imports = Vec::with_capacity(m.header.direct.len());
+            for imp in &m.header.direct {
+                let imp_name = meta
+                    .st
+                    .names
+                    .find_dotted(&imp.module)
+                    .ok_or_else(|| format!("{mod_name}: missing imported module `{}`", imp.module))?;
+                let j = mods
+                    .index(imp_name)
+                    .ok_or_else(|| format!("{mod_name}: missing imported module index `{}`", imp.module))?;
+                imports.push((j, imp.public, imp.all, imp.meta));
+                // Resolve the imported module's kernel section hash from `set` or `sources`.
+                let imp_khash = set
+                    .modules
+                    .iter()
+                    .find(|dm| dm.header.module == imp.module)
+                    .and_then(|dm| dm.directory.place(Section::Kernel).ok().map(|(_, _, h)| h))
+                    .or_else(|| {
+                        meta.root_kernels.sources.image.as_ref().and_then(|(_, secs)| {
+                            let mapped = meta.root_kernels.sources.image_index(j);
+                            secs.iter().find(|&&(idx, _)| idx == mapped).map(|&(_, h)| h)
+                        })
+                    })
+                    .or_else(|| {
+                        meta.root_kernels
+                            .sources
+                            .imported
+                            .iter()
+                            .find(|(nm, _, _)| nm.index == j)
+                            .map(|(_, at, _)| at.hash)
+                    })
+                    .ok_or_else(|| format!("{mod_name}: missing kernel hash for import `{}`", imp.module))?;
+                kernel_imports.push((j, imp_khash));
+            }
+            let k_idx = mods.add_module(name, &imports, is_module);
+            meta.enter_module(name);
+
+            let mut name_memo = super::const_section::DecodeMemo::default();
+            let mut const_entries = Vec::with_capacity(sec.const_count());
+            let mut wf_names = Vec::with_capacity(sec.wf_count());
+            let mut structural_names = Vec::with_capacity(sec.structural_count());
+            {
+                let empty = FxHashMap::default();
+                let mut sink = super::const_section::MutStoreSink { st: &mut meta.st, persist: true, renamed: &empty };
+                for i in 0..sec.const_count() {
+                    let (name_id, lparams) = sec.const_name_and_lparams(i);
+                    let cname = sec.decode_name(name_id, &mut sink, &mut name_memo);
+                    const_entries.push((i as u32, cname, lparams));
+                }
+                for i in 0..sec.wf_count() {
+                    let wname = sec.decode_name(sec.wf_name_id(i), &mut sink, &mut name_memo);
+                    wf_names.push((i as u32, wname));
+                }
+                for i in 0..sec.structural_count() {
+                    let sname = sec.decode_name(sec.structural_name_id(i), &mut sink, &mut name_memo);
+                    structural_names.push((i as u32, sname));
+                }
+            }
+            let mapped = crate::env::MappedModule::deferred(artifact.path.clone(), const_off, const_len, artifact.hash);
+            let mapped_mod = meta.env.add_mapped_module(mapped);
+            for &(wf_idx, wname) in &wf_names {
+                meta.env.push_lazy_wf(wname, mapped_mod, wf_idx, k_idx);
+            }
+            for &(struct_idx, sname) in &structural_names {
+                meta.env.push_lazy_structural(sname, mapped_mod, struct_idx, k_idx);
+            }
+            let mut forms = FxHashMap::default();
+            for (key, form) in [("absent", crate::modules::Exported::Absent), ("axioms", crate::modules::Exported::Axiom)] {
+                for n in output.visibility[key].as_array().into_iter().flatten() {
+                    forms.insert(crate::info::name(&mut meta.st.names, n), form);
+                }
+            }
+            let mut unexposed = Vec::new();
+            for &(const_idx, cname, lparams) in &const_entries {
+                let form = forms.get(&cname).copied().unwrap_or(crate::modules::Exported::AsIs);
+                if form == crate::modules::Exported::Axiom && sec.is_non_partial_def(const_idx as usize) {
+                    unexposed.push(crate::kernel::worker::wire_name(&meta.st.names, cname));
+                }
+                if meta.env.index_of(cname).is_some() {
+                    meta.ensure_restore_visibility();
+                }
+                meta.add_lazy_const(cname, (mapped_mod, const_idx), lparams, form);
+            }
+            for pa in &output.partial_axioms {
+                let pa_name = crate::info::name(&mut meta.st.names, pa);
+                let wn = crate::kernel::worker::wire_name(&meta.st.names, pa_name);
+                meta.root_kernels.sources.partial_axioms.push((k_idx, wn));
+            }
+            if !unexposed.is_empty() {
+                meta.root_kernels.sources.unexposed_defs.insert(k_idx, unexposed.into_boxed_slice());
+            }
+            (k_idx, kernel_imports)
+        };
+
+        e.restore_recursion(&output.recursion);
+        crate::record_bin::decode_each(e, |e| &mut e.m.st().names, &records, |e, record| {
+            if let crate::record::Record::FunIndInfo { name, fun_name, ref level_mask, ref params } = record {
+                e.record_fun_ind_info(name, fun_name, level_mask.clone(), params);
+            }
+            e.m.engine().install_entry(&record);
+        })
+        .map_err(|err| format!("{mod_name}: decode records: {err}"))?;
+
+        {
+            let meta = e.m.engine();
+            meta.entries_changed();
+            meta.kernel_pending.clear();
+            let (expose_all, expose_private_of) = meta.modules.as_ref().expect("modules").body_visibility(k_idx);
+            let native = crate::kernel::worker::NativeModule {
+                index: k_idx,
+                name: mod_name.clone(),
+                imports: direct_imports,
+                partial_axioms: Vec::new(),
+                expose_all,
+                expose_private_of,
+                unexposed_defs: Default::default(),
+            };
+            let at = crate::kernel::worker::SectionAt {
+                path: artifact.path.clone(),
+                offset: kernel_off as u64,
+                len: kernel_len as u64,
+                hash: kernel_hash,
+            };
+            meta.root_kernels.sources.imported.push((native, at, false));
+            if meta.root_kernels.sources.workspace_start.is_some_and(|ws| k_idx >= ws) {
+                meta.root_kernels.sources.workspace_start = Some(k_idx + 1);
+            }
+            if let Some(mods) = meta.modules.as_mut() {
+                mods.current = None;
+            }
+        }
+        e.reset();
+        e.module = crate::name::Name::ANON;
+        loaded_hashes.insert(mod_name.clone(), m.hash);
+        added.push((mod_name.clone(), is_module));
+    }
+    Ok(added)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Head, compiled_form, first_difference, reads_no_argument, same_mask, same_sig, stock_differs};
