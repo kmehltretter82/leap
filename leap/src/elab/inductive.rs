@@ -255,14 +255,16 @@ impl<C: Core> Elab<C> {
         self.with_ref(cur, |_| err(msg))
     }
 
-    pub(super) fn elab_inductives(&mut self, views: &[IndView], vars: &[Var], unsafe_: bool) -> R<InductiveBlock> {
+    pub(super) fn elab_inductives(&mut self, views: &[IndView], vars: &[Var], unsafe_: bool, command_view: bool) -> R<InductiveBlock> {
         std::rc::Rc::make_mut(&mut self.aux_rec_decls).clear();
         self.section_fvars.clear();
         // The universe names: the scope's, those the section variables auto-bind, then the declaration's own
         // (`expandDeclId` inside `runTermElabM`), the same for every type.
         self.level_names = self.command.scope.univs.clone();
-        // Section variables (Lean's `runTermElabM`), auto-bound implicits first.
-        let (var_fvars, var_autos) = self.with_command_aux_names(|me| me.elab_section_vars(vars, vars.len(), None))?;
+        // Section variables (Lean's `runTermElabM`), auto-bound implicits first, in the command's visibility.
+        let (var_fvars, var_autos) = self.with_exporting(command_view, |me| {
+            me.with_command_aux_names(|me| me.elab_section_vars(vars, vars.len(), None))
+        })?;
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
         let save_rec_app_syntax = std::mem::replace(&mut self.save_rec_app_syntax, false);
         let result = self.with_save_parent_decl_info_context(views[0].name, |me| {

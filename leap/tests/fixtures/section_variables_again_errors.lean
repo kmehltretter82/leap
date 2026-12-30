@@ -3,7 +3,7 @@ import Lean
 /-! What a declaration keeps of elaborating the section variables again, beside the messages (#1632): the errors of a snapshot task, and
 an instance binder whose type is no class then, which refuses the declaration. -/
 
-open Lean Elab Term
+open Lean Meta Elab Term
 
 elab "Reported" : term => do
   if (← getEnv).contains `marker then
@@ -15,7 +15,7 @@ elab "Reported" : term => do
 elab "Depending" : term => do
   if (← getEnv).contains `depends && (← getDeclName?).isNone then
     return mkConst ``Nat
-  return mkApp (mkConst ``Inhabited [Level.zero]) (mkConst ``Nat)
+  mkAppM ``Inhabited #[mkConst ``Nat]
 
 section
 variable (n : Reported)

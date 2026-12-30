@@ -2910,3 +2910,15 @@ fn errors_of_section_variables_elaborated_again_refuse_a_declaration() {
 fn section_variables_are_elaborated_outside_the_declaration() {
     check_project(&[("CompPoly", include_str!("../fixtures/section_variables_outside_declaration.lean"))]);
 }
+
+/// A declaration elaborates the section variables in its command's visibility and with the scope's universe names.
+#[test]
+fn section_variables_are_elaborated_in_the_visibility_of_the_command() {
+    let project = check_project(&[("CompPoly", include_str!("../fixtures/section_variables_visibility.lean"))]);
+    let messages = std::fs::read_to_string(project.0.join("out/CompPoly.messages")).unwrap();
+    let said: Vec<&str> = messages.lines().filter_map(|line| line.strip_suffix(" [w]")?.split_whitespace().last()).collect();
+    // Two of each inductive type and structure, in the order of the fixture's commands.
+    let public_section = ["true", "true", "false", "false", "true"];
+    let expected = ["true", "true", "false", "false", "true", "true", "false", "false", "false", "false", "true", "false", "false", "false", "false"];
+    assert_eq!(said, [&expected[..], &public_section[..]].concat(), "{messages}");
+}

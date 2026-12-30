@@ -1687,9 +1687,9 @@ impl<C: Core> Elab<C> {
         r
     }
 
-    /// The section variables of a `runTermElabM` that runs before the one a declaration is elaborated in, under `elabDeclaration`'s
-    /// `withExporting (isExporting := scope.isPublic)`: the auxiliary declarations and snapshot tasks are kept.
-    pub(super) fn elab_section_vars_ahead(&mut self) -> R<()> {
+    /// The section variables of a `runTermElabM` that runs before the one a declaration is elaborated in, in the public scope if
+    /// `exporting`: the auxiliary declarations and snapshot tasks are kept.
+    pub(super) fn elab_section_vars_ahead(&mut self, exporting: bool) -> R<()> {
         self.reset();
         let vars = self.command.scope.vars.clone();
         let lctx = self.m.lctx();
@@ -1697,7 +1697,7 @@ impl<C: Core> Elab<C> {
         let level_names = std::mem::replace(&mut self.level_names, self.command.scope.univs.clone());
         let before = self.aux_decls.len();
         let elaborated = self.with_command_aux_names(|me| {
-            me.with_exporting(me.command.scope.public, |me| me.elab_section_vars(&vars, vars.len(), None))
+            me.with_exporting(exporting, |me| me.elab_section_vars(&vars, vars.len(), None))
         });
         self.level_names = level_names;
         self.m.set_lctx(lctx);
