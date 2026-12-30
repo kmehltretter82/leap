@@ -17498,6 +17498,13 @@ pub(super) fn run_module_main<C: Core>(rt: &mut Rt<H<C>>, args: &[String], app_p
         let prep = prepare_inits_and_main(rt, env.ref_handle(), main.borrow());
         rt.host.eval_envs.pop();
         drop(env);
+        // Release caches populated while resolving `main`'s entry point (such as `imported_consts`
+        // from `mainReturnsUInt32`) so `main` starts with zero retained `K_EXPR`/`K_LEVEL` handles.
+        rt.host.exts.imported_consts.clear();
+        rt.host.exts.public_axioms.clear();
+        rt.host.exts.forget_terms();
+        rt.host.hs.end_declaration();
+        rt.host.hs.collect_lasting();
         match prep? {
             MainPrepared::Exit(code) => Ok(code),
             MainPrepared::Ready { action, arity, returns_uint32 } => {
@@ -20242,6 +20249,8 @@ fn ensure_dynamic_imports_loaded<C: Core>(
     rt.host.exts.resolve_env = None;
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.envs.clear();
+    rt.host.exts.imported_consts.clear();
+    rt.host.exts.public_axioms.clear();
     rt.host.exts.realizations.forget_imported();
     rt.host.exts.realizations.evict_unused_empty_import_roots();
     rt.host.exts.collect_taken_back();
