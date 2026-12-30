@@ -3514,6 +3514,42 @@ impl<'a> SimpRunner<'a> {
                         }
                     }
                 }
+                // Lean 4.39 `simpNatSuccLe?`: in mono phase, rewrite `Nat.ble (Nat.add x 1) y` or
+                // `Nat.decLe (Nat.add x 1) y` to `Nat.decLt x y` when `Nat.decLt` is in the environment.
+                if self.phase != 0 && c.args().len() == 2 {
+                    let is_nat_le = match c.decl_name().view() {
+                        NameView::Str(s) => {
+                            matches!(s.str().bytes(), b"ble" | b"decLe")
+                                && matches!(s.pre().view(), NameView::Str(p) if p.str().bytes() == b"Nat" && matches!(p.pre().view(), NameView::Anonymous))
+                        }
+                        _ => false,
+                    };
+                    if is_nat_le
+                        && let Some(arg0) = c.args().get(0)
+                        && let LcnfArgView::Fvar(lhs_fv) = arg0.view()
+                        && let Some(lhs_decl) = self.overlay.find_let(lhs_fv.fvar_id())
+                        && let LcnfLetValueView::Const(add_c) = lhs_decl.value().view()
+                        && add_c.args().len() == 2
+                        && matches!(add_c.decl_name().view(), NameView::Str(s) if s.str().bytes() == b"add" && matches!(s.pre().view(), NameView::Str(p) if p.str().bytes() == b"Nat" && matches!(p.pre().view(), NameView::Anonymous)))
+                        && let Some(add_arg1) = add_c.args().get(1)
+                        && let LcnfArgView::Fvar(k_fv) = add_arg1.view()
+                        && let Some(k_decl) = self.overlay.find_let(k_fv.fvar_id())
+                        && let LcnfLetValueView::Lit(k_lit) = k_decl.value().view()
+                        && let LcnfLitValueView::Nat(k_nat) = k_lit.value().view()
+                        && k_nat.val().small() == Some(1)
+                    {
+                        let dec_lt = Obj::<Name>::of_str("Nat.decLt");
+                        if env::find_constant_info(rt, self.env.borrow(), dec_lt.borrow())?.is_some() {
+                            let x = add_c.args().get(0).unwrap().to_owned();
+                            let rhs = c.args().get(1).unwrap().to_owned();
+                            return Ok(Some(Obj::<LcnfLetValue>::const_(
+                                dec_lt,
+                                Obj::list_of(std::iter::empty()),
+                                Obj::array_of([x, rhs].into_iter()),
+                            )));
+                        }
+                    }
+                }
                 if self.implemented_by {
                     let imp_opt = if let Some(cached) = env::impl_by_cache_get(rt, c.decl_name()) {
                         cached

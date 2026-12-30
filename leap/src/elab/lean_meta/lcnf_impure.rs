@@ -1345,6 +1345,147 @@ lean_rt::prim! {
 // Pass 2 (impure): Lean.Compiler.LCNF.Decl.coalesceRC
 // ---------------------------------------------------------------------------
 
+fn is_array_fn(n: Ref<'_, Name>, s: &[u8]) -> bool {
+    matches!(
+        n.view(),
+        NameView::Str(last)
+            if last.str().bytes() == s
+                && matches!(last.pre().view(), NameView::Str(pre)
+                    if pre.str().bytes() == b"Array" && matches!(pre.pre().view(), NameView::Anonymous))
+    )
+}
+
+/// Lean 4.39 `coalesceArrayExchange?`: transfer an array slot's reference from an owned read
+/// (`Array.getInternal` / `Array.uget`) to an immediately following write (`Array.set` / `Array.uset`)
+/// on the same array and index (optionally separated by a nullary scalar constructor placeholder).
+fn coalesce_array_exchange(
+    overlay: &mut ImpureOverlay,
+    read: Ref<'_, LcnfLetDecl>,
+    k: Ref<'_, LcnfCode>,
+) -> Option<Obj<LcnfCode>> {
+    let LcnfLetValueView::Fap(rfap) = read.value().view() else { return None };
+    let rargs = rfap.args();
+    if rargs.len() != 4 {
+        return None;
+    }
+    if !matches!(rargs.get(0)?.view(), LcnfArgView::Erased)
+        || !matches!(rargs.get(3)?.view(), LcnfArgView::Erased)
+    {
+        return None;
+    }
+    let LcnfArgView::Fvar(xs_arg) = rargs.get(1)?.view() else { return None };
+    let LcnfArgView::Fvar(i_arg) = rargs.get(2)?.view() else { return None };
+    let xs = xs_arg.fvar_id();
+    let i = i_arg.fvar_id();
+    let nat_index = if is_array_fn(rfap.fn_(), b"getInternal") {
+        true
+    } else if is_array_fn(rfap.fn_(), b"uget") {
+        false
+    } else {
+        return None;
+    };
+
+    let (placeholder, k_write) = match k.view() {
+        LcnfCodeView::Let(d) => match d.decl().value().view() {
+            LcnfLetValueView::Ctor(ci) if ci.args().len() == 0 => {
+                let info = ci.i();
+                let is_scalar = info.size().to_machine::<u64>() == Some(0)
+                    && info.usize().to_machine::<u64>() == Some(0)
+                    && info.ssize().to_machine::<u64>() == Some(0);
+                if is_scalar {
+                    (Some(d.decl()), d.k())
+                } else {
+                    (None, k)
+                }
+            }
+            _ => (None, k),
+        },
+        _ => (None, k),
+    };
+
+    let LcnfCodeView::Let(w_code) = k_write.view() else { return None };
+    let write = w_code.decl();
+    let rest = w_code.k();
+    let LcnfLetValueView::Fap(wfap) = write.value().view() else { return None };
+    let wargs = wfap.args();
+    if wargs.len() != 5 {
+        return None;
+    }
+    if !matches!(wargs.get(0)?.view(), LcnfArgView::Erased)
+        || !matches!(wargs.get(4)?.view(), LcnfArgView::Erased)
+    {
+        return None;
+    }
+    let LcnfArgView::Fvar(ys_arg) = wargs.get(1)?.view() else { return None };
+    let LcnfArgView::Fvar(j_arg) = wargs.get(2)?.view() else { return None };
+    let LcnfArgView::Fvar(v_arg) = wargs.get(3)?.view() else { return None };
+    let ys = ys_arg.fvar_id();
+    let j = j_arg.fvar_id();
+    let v = v_arg.fvar_id();
+    if !lean_rt::name::eq(xs, ys)
+        || !lean_rt::name::eq(i, j)
+        || lean_rt::name::eq(v, read.fvar_id())
+    {
+        return None;
+    }
+    let want_put: &[u8] = if nat_index { b"set" } else { b"uset" };
+    if !is_array_fn(wfap.fn_(), want_put) {
+        return None;
+    }
+
+    let arr_bn = overlay.mk_fresh_binder_name(Obj::<Name>::of_str("xs"));
+    let arr_val = Obj::<LcnfLetValue>::fap(
+        Obj::<Name>::of_str("Array.ensureExclusive"),
+        Obj::array_of([Obj::<LcnfArg>::erased(), Obj::<LcnfArg>::fvar(xs.to_owned())].into_iter()),
+    );
+    let arr = overlay.mk_let_decl(arr_bn, write.type_().to_owned(), arr_val);
+    let arr_fv = arr.borrow().fvar_id().to_owned();
+
+    let get_name = if nat_index { "Array.getInternalBorrowed" } else { "Array.ugetBorrowed" };
+    let put_name = if nat_index { "Array.setExclusiveNoDec" } else { "Array.usetExclusiveNoDec" };
+    let new_read_val = Obj::<LcnfLetValue>::fap(
+        Obj::<Name>::of_str(get_name),
+        Obj::array_of([
+            Obj::<LcnfArg>::erased(),
+            Obj::<LcnfArg>::fvar(arr_fv.clone()),
+            Obj::<LcnfArg>::fvar(i.to_owned()),
+            Obj::<LcnfArg>::erased(),
+        ].into_iter()),
+    );
+    let new_read = Obj::<LcnfLetDecl>::new(
+        read.fvar_id().to_owned(),
+        read.binder_name().to_owned(),
+        read.type_().to_owned(),
+        new_read_val,
+    );
+    overlay.add_let_update(new_read.clone());
+
+    let new_write_val = Obj::<LcnfLetValue>::fap(
+        Obj::<Name>::of_str(put_name),
+        Obj::array_of([
+            Obj::<LcnfArg>::erased(),
+            Obj::<LcnfArg>::fvar(arr_fv),
+            Obj::<LcnfArg>::fvar(i.to_owned()),
+            Obj::<LcnfArg>::fvar(v.to_owned()),
+            Obj::<LcnfArg>::erased(),
+        ].into_iter()),
+    );
+    let new_write = Obj::<LcnfLetDecl>::new(
+        write.fvar_id().to_owned(),
+        write.binder_name().to_owned(),
+        write.type_().to_owned(),
+        new_write_val,
+    );
+    overlay.add_let_update(new_write.clone());
+
+    let mut out = Obj::<LcnfCode>::let_(new_write, rest.to_owned());
+    if let Some(d) = placeholder {
+        out = Obj::<LcnfCode>::let_(d.to_owned(), out);
+    }
+    out = Obj::<LcnfCode>::let_(new_read, out);
+    Some(Obj::<LcnfCode>::let_(arr, out))
+}
+
 struct CoalesceRcBlock {
     inc_total: FVarMap<u64>,
     dec_total: FVarMap<u64>,
@@ -1427,6 +1568,9 @@ impl CoalesceRcBlock {
             }
             LcnfCodeView::Let(c) => {
                 let nk = self.go(overlay, c.k())?;
+                if let Some(exchanged) = coalesce_array_exchange(overlay, c.decl(), nk.borrow()) {
+                    return Ok(exchanged);
+                }
                 if nk.borrow().same(c.k()) {
                     Ok(code.to_owned())
                 } else {

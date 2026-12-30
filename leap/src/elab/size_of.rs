@@ -165,19 +165,23 @@ impl<C: Core> Elab<C> {
     }
 
     fn nat_lit_one(&mut self) -> Expr {
-        let nat = self.mk_const_app("Nat", &[], &[]);
-        let one = self.m.st().mk(E::Nat(1));
-        let inst = self.mk_const_app("instOfNatNat", &[], &[one]);
-        self.mk_const_app("OfNat.ofNat", &[crate::level::LevelStore::ZERO], &[nat, one, inst])
+        self.m.st().mk(E::Nat(1))
     }
 
-    /// `mkAdd a b` on `Nat`.
+    /// `mkNatAdd a b`: `Nat.add a b`.
     fn nat_add(&mut self, a: Expr, b: Expr) -> Expr {
-        let z = crate::level::LevelStore::ZERO;
-        let nat = self.mk_const_app("Nat", &[], &[]);
-        let add = self.mk_const_app("instAddNat", &[], &[]);
-        let inst = self.mk_const_app("instHAdd", &[z], &[nat, add]);
-        self.mk_const_app("HAdd.hAdd", &[z, z, z], &[nat, nat, nat, inst, a, b])
+        self.mk_const_app("Nat.add", &[], &[a, b])
+    }
+
+    /// `mkSizeOfApp x`: `SizeOf.sizeOf.{u} ty inst x`.
+    fn mk_size_of_app(&mut self, x: Expr) -> R<Expr> {
+        let ty = self.m.infer(x)?;
+        let u = self.m.get_level(ty)?;
+        let cls = self.mk_const_app("SizeOf", &[u], &[ty]);
+        let Some(inst) = self.m.synth_instance(cls)? else {
+            return err("failed to synthesize SizeOf instance");
+        };
+        Ok(self.mk_const_app("SizeOf.sizeOf", &[u], &[ty, inst, x]))
     }
 
     /// `ignoreFieldType`: a function field (other than `Unit → …` chains) has no size.
@@ -266,33 +270,26 @@ impl<C: Core> Elab<C> {
                     fs2.push(v);
                     t2 = self.m.st().instantiate1(b, v);
                 }
-                let mut minor = self.nat_lit_one();
-                for (j, (&x, &x2)) in fs.iter().zip(&fs2).enumerate() {
-                    let _ = j;
-                    if self.ih_target(&motive_fvars, x)?.is_some() {
-                        continue;
-                    }
-                    let xt = self.m.infer(x)?;
-                    let view = self.m.enter_view(exporting);
-                    let ignored = self.ignore_field_type(xt);
-                    self.m.leave_view(view);
-                    if ignored? {
-                        continue;
-                    }
-                    // `isRecField?`: the induction hypothesis about this field.
-                    let mut rec_idx = None;
-                    for (k, &y) in fs.iter().enumerate() {
-                        if let Some(a) = self.ih_target(&motive_fvars, y)?
-                            && self.m.st_ref().app_fn(a) == x
-                        {
-                            rec_idx = Some(k);
-                            break;
+                let mut fields: Vec<(Expr, Expr)> = Vec::new();
+                let mut ihs: FxHashMap<Expr, Expr> = FxHashMap::default();
+                for (&x, &x2) in fs.iter().zip(&fs2) {
+                    if let Some(arg) = self.ih_target(&motive_fvars, x)? {
+                        ihs.insert(self.m.st_ref().app_fn(arg), x2);
+                    } else {
+                        let xt = self.m.infer(x)?;
+                        let view = self.m.enter_view(exporting);
+                        let ignored = self.ignore_field_type(xt);
+                        self.m.leave_view(view);
+                        if !ignored? {
+                            fields.push((x, x2));
                         }
                     }
-                    let term = match rec_idx {
-                        Some(k) => {
+                }
+                let mut minor = self.nat_lit_one();
+                for (x, x2) in fields {
+                    let term = match ihs.get(&x).copied() {
+                        Some(mut ih) => {
                             // `mkSizeOfRecFieldFormIH`.
-                            let mut ih = fs2[k];
                             loop {
                                 let ty = self.m.infer(ih)?;
                                 let ty = self.m.whnf(ty)?;
@@ -304,7 +301,7 @@ impl<C: Core> Elab<C> {
                             }
                             ih
                         }
-                        None => self.mk_app_m("SizeOf.sizeOf", &[x2])?,
+                        None => self.mk_size_of_app(x2)?,
                     };
                     minor = self.nat_add(minor, term);
                 }
@@ -347,7 +344,8 @@ impl<C: Core> Elab<C> {
             let us: Vec<Level> = k.lparams.iter().map(|&p| self.m.st().lv.param(p)).collect();
             let ind = self.m.st().cnst(t, &us);
             let ind_ty = self.m.st().apps(ind, &xs);
-            let cls = self.mk_app_m("SizeOf", &[ind_ty])?;
+            let u = self.m.get_level(ind_ty)?;
+            let cls = self.mk_const_app("SizeOf", &[u], &[ind_ty]);
             let mn = self.m.n("m");
             let m = self.m.push_local(mn, ind_ty, None, BI::Default, false);
             let fc = self.m.st().cnst(f, &us);
@@ -356,7 +354,7 @@ impl<C: Core> Elab<C> {
             app = self.m.st().apps(app, &indices);
             app = self.m.st().app(app, m);
             let v = self.m.mk_lambda(&[m], app)?;
-            let mk = self.mk_app_m("SizeOf.mk", &[v])?;
+            let mk = self.mk_const_app("SizeOf.mk", &[u], &[ind_ty, v]);
             let mut bs = xs.clone();
             bs.extend(&insts);
             let ty = self.m.mk_forall(&bs, cls)?;
@@ -414,6 +412,48 @@ impl<C: Core> Elab<C> {
         Ok(())
     }
 
+    /// `getSizeOfSpecRhs?`: for a nonrecursive single-constructor inductive, the recursor's minor premise
+    /// already holds the desired RHS (including the instances selected for the fields).
+    fn get_size_of_spec_rhs(
+        &mut self,
+        t: Name,
+        fns: &SizeOfFns,
+        params: &[Expr],
+        insts: &[Expr],
+        indices: &[Expr],
+        ctor_app: Expr,
+    ) -> R<Option<Expr>> {
+        let Some(k) = self.m.find(t).cloned() else { return Ok(None) };
+        let Kind::Induct { is_rec, ctors, .. } = &k.kind else { return Ok(None) };
+        if *is_rec || ctors.len() != 1 || fns.fns.len() != 1 {
+            return Ok(None);
+        }
+        let view = self.m.enter_view(false);
+        let fn_val = self.m.find(fns.fns[0]).and_then(|c| match &c.kind {
+            Kind::Def { value, .. } => Some(*value),
+            _ => None,
+        });
+        self.m.leave_view(view);
+        let Some(fn_val) = fn_val else { return Ok(None) };
+        let mut args = Vec::with_capacity(params.len() + insts.len() + indices.len() + 1);
+        args.extend_from_slice(params);
+        args.extend_from_slice(insts);
+        args.extend_from_slice(indices);
+        args.push(ctor_app);
+        let rec_app = self.m.st().beta(fn_val, &args);
+        let Some(red) = self.m.reduce_rec_matcher(rec_app)? else {
+            return Ok(None);
+        };
+        let f = self.m.st_ref().app_fn(red);
+        let out = if matches!(self.m.st_ref().get(f), E::Lam(..)) {
+            let (f, a) = self.m.st_ref().app_args(red);
+            self.m.st().beta(f, &a)
+        } else {
+            red
+        };
+        Ok(Some(out))
+    }
+
     /// `mkSizeOfSpecTheorem`'s theorem `name` for constructor `c` (`ci`, with `np` parameters) of type `t` (with
     /// `inp` parameters).
     fn size_of_spec_const(&mut self, t: Name, c: Name, ci: &Const, np: usize, inp: usize, name: Name, fns: &SizeOfFns) -> R<Const> {
@@ -434,15 +474,22 @@ impl<C: Core> Elab<C> {
         inst = self.m.st().apps(inst, &insts);
         let u = self.m.get_level(app_ty)?;
         let lhs = self.mk_const_app("SizeOf.sizeOf", &[u], &[app_ty, inst, ctor_app]);
-        let mut rhs = self.nat_lit_one();
-        for &f in &fields {
-            let ft = self.m.infer(f)?;
-            if self.ignore_field_type(ft)? {
-                continue;
+        let rhs_opt = self.get_size_of_spec_rhs(t, fns, &params, &insts, &indices, ctor_app)?;
+        let rhs = match rhs_opt {
+            Some(rhs) => rhs,
+            None => {
+                let mut rhs = self.nat_lit_one();
+                for &f in &fields {
+                    let ft = self.m.infer(f)?;
+                    if self.ignore_field_type(ft)? {
+                        continue;
+                    }
+                    let s = self.mk_size_of_app(f)?;
+                    rhs = self.nat_add(rhs, s);
+                }
+                rhs
             }
-            let s = self.mk_app_m("SizeOf.sizeOf", &[f])?;
-            rhs = self.nat_add(rhs, s);
-        }
+        };
         let target = self.mk_eq(lhs, rhs)?;
         let mut bs = params.clone();
         bs.extend(&insts);
@@ -459,9 +506,11 @@ impl<C: Core> Elab<C> {
                 self.mk_const_app("Eq.refl", &[one], &[nat, rhs])
             };
             let value = self.m.mk_lambda(&bs, proof)?;
-            let vt = self.m.infer(value)?;
-            if !self.m.is_def_eq(vt, ty)? {
-                return err("type mismatch");
+            if rhs_opt.is_none() {
+                let vt = self.m.infer(value)?;
+                if !self.m.is_def_eq(vt, ty)? {
+                    return err("type mismatch");
+                }
             }
             Ok(value)
         })();
