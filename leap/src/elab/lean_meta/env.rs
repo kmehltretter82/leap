@@ -20208,13 +20208,15 @@ fn ensure_dynamic_imports_loaded<C: Core>(
         Err(e) => return Ok(Err(user_error_raw(&e))),
     };
 
-    // Release transient caches (`checked_env`, `resolve_env`, `diagnostic_env`, `envs`, retired objects/handles)
-    // that can retain an otherwise dropped temporary empty environment (e.g. from `Lean.Parser.parseHeader`).
+    // Release transient caches and sweep unreferenced startup/empty-root objects before
+    // checking whether the Meta world can be replaced cleanly.
     rt.host.exts.checked_env = None;
     rt.host.exts.resolve_env = None;
     rt.host.exts.diagnostic_env = None;
     rt.host.exts.envs.clear();
-    rt.host.exts.collect_realizations();
+    rt.host.exts.realizations.forget_imported();
+    rt.host.exts.realizations.evict_unused_empty_import_roots();
+    rt.host.exts.collect_taken_back();
     rt.host.exts.realizations.evict_unused_empty_import_roots();
     rt.host.exts.collect_realizations();
     rt.host.hs.collect_lasting();
