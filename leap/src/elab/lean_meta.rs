@@ -3190,6 +3190,10 @@ enum RuntimeInitialization<C: Core> {
     Replay(lean_rt::interp::SharedImports<MetaHost<C>>, ReplayImports, Option<std::sync::Arc<[bool]>>),
 }
 
+/// The seed of `IO.rand`'s generator where Lean code is elaborated, so that a file's commands that draw random examples do so again in
+/// its next build. A program starts with a new one ([`env::seed_program`]).
+const BUILD_RAND_SEED: u64 = 0x329B_046D_D63F_A811;
+
 impl<C: Core> Meta<C> {
     fn load() -> Option<Box<Meta<C>>> {
         let path = runtime_search_path()?;
@@ -3548,6 +3552,7 @@ impl<C: Core> Meta<C> {
                 let out = lean_rt::calls::init_runtime(&mut rt, initialized_modules.borrow(), lean_rt::typed::Erased)
                     .unwrap_or_else(|t| panic!("meta layer: Leap.initRuntime: {}", t.0));
                 io_value(&mut rt, out, "the import runtime").unwrap_or_else(|t| panic!("meta layer: {}", t.0));
+                env::set_rand_seed(&mut rt, BUILD_RAND_SEED).unwrap_or_else(|t| panic!("meta layer: IO.setRandSeed: {}", t.0));
             }
         }
         log_meta("resolve_and_inits");
@@ -8761,6 +8766,7 @@ impl<C: Core> Elab<C> {
     /// what they declare and the records of what they add are the module's.
     pub(crate) fn lean_meta_derive(&mut self, class: crate::name::Name, types: &[crate::name::Name]) -> R<()> {
         let deriving_ref = self.deriving_ref.clone();
+        let before = self.aux_decls.len();
         let Some(mut meta) = Meta::enter(self) else { return err("deriving handlers without the meta layer") };
         let cls = syntax::lean_name_owned(&mut meta.rt.host, class);
         let ts: Vec<_> = types.iter().map(|&t| syntax::lean_name_owned(&mut meta.rt.host, t)).collect();
@@ -8782,6 +8788,7 @@ impl<C: Core> Elab<C> {
         match r {
             Ok(Some(recs)) => {
                 self.take_records(recs)?;
+                self.commit_aux_since(before)?;
                 if threw {
                     self.publish_command_entries();
                     self.retain_meta_traces()?;
@@ -8797,6 +8804,7 @@ impl<C: Core> Elab<C> {
     /// Lean's delta deriving of the classes `classes` (`derivingClass` syntax) for the definition `decl`, run on
     /// the meta layer: it is Lean's elaborator's.
     pub(crate) fn lean_meta_def_deriving(&mut self, decl: crate::name::Name, classes: &[crate::syntax::Syntax]) -> R<()> {
+        let before = self.aux_decls.len();
         let Some(mut meta) = Meta::enter(self) else { return err("delta deriving without the meta layer") };
         let n = syntax::lean_name_owned(&mut meta.rt.host, decl);
         let source = meta.rt.host.source.clone();
@@ -8816,6 +8824,7 @@ impl<C: Core> Elab<C> {
         match r {
             Ok(Some(recs)) => {
                 self.take_records(recs)?;
+                self.commit_aux_since(before)?;
                 if threw {
                     self.publish_command_entries();
                     self.retain_meta_traces()?;
@@ -9099,6 +9108,7 @@ impl<C: Core> Elab<C> {
                     elab.linter_realized = linter_realized;
                     elab.branch_realized = branch_realized;
                     elab.command_aux_name_idx = command_aux_name_idx;
+                    elab.aux_name_idx = command_aux_name_idx;
                     elab.parser_view = parser_view;
                     elab.replace_ref(setup_ref);
                 },
