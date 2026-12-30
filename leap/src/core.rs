@@ -984,9 +984,6 @@ impl Core for Meta {
         let mut uses_workspace = false;
         let mut touches_baseline = false;
         let mut check_loaded = |j: u32| -> bool {
-            if self.root_kernels.sources.dynamic_modules.contains(&j) {
-                return true;
-            }
             if workspace_start.is_some_and(|ws| j >= ws) {
                 if !current_loaded.as_ref().is_some_and(|cl| cl.contains(j)) {
                     return false;
@@ -1024,53 +1021,19 @@ impl Core for Meta {
         let sources = &self.root_kernels.sources;
         let partial_axioms = crate::build::artifacts::seen_as_axioms(&sources.partial_axioms, modules, &visible);
         let imports: Vec<u32> = imports.iter().map(|&(i, ..)| i).collect();
-        let has_dynamic = loaded.iter().any(|j| sources.dynamic_modules.contains(&j));
-        let covering_image = if has_dynamic {
-            self.root_kernels.dynamic_images.iter().find(|img| {
-                loaded.iter().filter(|&j| j != r).all(|j| {
-                    img.module_slots.contains_key(&self.st.names.module_text(modules.name(j)))
-                })
-            })
-        } else {
-            None
-        };
-        let (sections, sources_override) = if let Some(img) = covering_image {
-            let mut next_slot = img.sections.iter().map(|&(k, _)| k + 1).max().unwrap_or(0);
-            let mut slots = Vec::with_capacity(r as usize + 1);
-            for k in 0..=r as usize {
-                if k != r as usize
-                    && let Some(&slot) = img.module_slots.get(&self.st.names.module_text(modules.name(k as u32)))
-                {
-                    slots.push(slot);
-                } else {
-                    slots.push(next_slot);
-                    next_slot += 1;
-                }
-            }
-            let override_sources = crate::kernel::worker::KernelSources {
-                image_slots: Some((slots, next_slot)),
-                image: Some((img.image_path.clone(), img.sections.clone())),
-                unexposed_defs: sources.unexposed_defs.clone(),
-                trust_log: sources.trust_log.clone(),
-                ..Default::default()
+        let closure = sources.closure(&imports);
+        let batch_axioms = (!sources.partial_axioms.is_empty() && closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
+            .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
+        let sections = closure.into_iter().map(|(module, at, from_user_cache)| {
+            let partial_axioms = match &batch_axioms {
+                Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
+                None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
             };
-            (Vec::new(), Some(Box::new(override_sources)))
-        } else {
-            let closure = sources.closure(&imports);
-            let batch_axioms = (!sources.partial_axioms.is_empty() && closure.len() >= crate::build::artifacts::PARTIAL_AXIOM_BATCH_THRESHOLD)
-                .then(|| crate::build::artifacts::PartialAxiomIndex::new(&sources.partial_axioms, modules));
-            let sections = closure.into_iter().map(|(module, at, from_user_cache)| {
-                let partial_axioms = match &batch_axioms {
-                    Some(index) => index.seen_axioms(&sources.partial_axioms, modules, module.index),
-                    None => crate::build::artifacts::module_partial_axioms(&sources.partial_axioms, modules, module.index),
-                };
-                (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone(), *from_user_cache)
-            }).collect();
-            (sections, None)
-        };
+            (crate::kernel::worker::NativeModule { partial_axioms, ..module.clone() }, at.clone(), *from_user_cache)
+        }).collect();
         let (expose_all, expose_private_of) = modules.body_visibility(r);
         self.root_kernels.add_root(r, crate::meta::realize::Root {
-            name: self.st.names.module_text(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(), sources_override,
+            name: self.st.names.module_text(root), imports, partial_axioms, expose_all, expose_private_of, sections, own_from: self.env.len(),
         });
         Ok(ImportRoot { environment: self.import_root_environment(root), view, order, uses_workspace })
     }

@@ -53,6 +53,19 @@ pub fn run_program_with_env(exe: &Path, args: &[String], env: &[(String, Option<
     }
     let set = program_set(exe, &toolchain, &payload.modules, payload.base);
     crate::cli::use_toolchain(&toolchain_dir);
+    let lean_path = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "LEAN_PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_else(|| std::env::var("LEAN_PATH").ok());
+    let set = if let Some(lp) = lean_path.filter(|s| !s.is_empty()) {
+        crate::build::dynamic_imports::extend_program_set_for_lean_path(&toolchain, &set, &lp)
+            .unwrap_or_else(|e| fail(&e))
+            .unwrap_or(set)
+    } else {
+        set
+    };
     let exe = std::path::absolute(exe).expect("an absolute path");
     crate::cli::run_main_attached(&set, &payload.root, args, &exe, &std::env::current_dir().expect("the current directory"), env)
 }

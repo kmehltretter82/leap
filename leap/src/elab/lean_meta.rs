@@ -5968,7 +5968,7 @@ fn compact_entries<C: Core>(rt: &mut Rt<MetaHost<C>>, module: &str, root: Ref<'_
 
 /// Map `section` of the artifact `artifact` of `module` at `path`, open as `file`, with the directory `directory`: the
 /// region and its content hash. An artifact whose section cannot be mapped is given up (`build::partial::refused`).
-pub(super) fn map_region(module: &str, artifact: &crate::artifact::Hash, section: crate::artifact::Section, path: &std::path::Path, file: &std::fs::File, directory: &crate::artifact::Directory) -> (lean_rt::region::Region, [u8; 32]) {
+fn map_region(module: &str, artifact: &crate::artifact::Hash, section: crate::artifact::Section, path: &std::path::Path, file: &std::fs::File, directory: &crate::artifact::Directory) -> (lean_rt::region::Region, [u8; 32]) {
     let refused = |cause: String| -> ! { crate::build::partial::refused(artifact, Some(module), &cause) };
     let (offset, len, hash) = directory.place(section).unwrap_or_else(|e| refused(e));
     let cached = cached_region_header(&hash).map(|c| lean_rt::region::CachedHeader { base: c.base, root_rel: c.root_rel });
@@ -5977,7 +5977,7 @@ pub(super) fn map_region(module: &str, artifact: &crate::artifact::Hash, section
     (region, hash)
 }
 
-pub(super) fn pending_ir_of(
+fn pending_ir_of(
     artifact: &crate::artifact::Artifact,
     ir_immutable: Option<bool>,
     ir_exts: Option<Vec<String>>,
@@ -5987,7 +5987,7 @@ pub(super) fn pending_ir_of(
     Some(env::PendingModuleIr { path: artifact.path.clone(), offset, len, hash, immutable: ir_immutable, exts: ir_exts, decls: ir_decls })
 }
 
-pub(super) fn pending_cold_of(
+fn pending_cold_of(
     artifact: &crate::artifact::Artifact,
     cold_entries_immutable: Option<bool>,
     cold_entries_exts: Option<Vec<String>>,

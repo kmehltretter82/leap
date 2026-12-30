@@ -6623,6 +6623,55 @@ LEAN
     echo "Target.DoesNotExist unexpectedly succeeded"; cat "$dim_dir/missing.log"; exit 1
   fi
   grep -q 'Target/DoesNotExist\.olean' "$dim_dir/missing.log"
+
+  # 7. Tampered foreign artifact in `.lake/leap/set` on `LEAN_PATH` is rejected without entering `~/.cache/leap/artifacts/`.
+  cp -r "$dim_dir/target-leap" "$dim_dir/target-tampered"
+  tamper_hash=$(awk '$1 == "Target.Lib" { print $2 }' "$dim_dir/target-tampered/.lake/leap/set/modules.txt")
+  [ -n "$tamper_hash" ]
+  tamper_file="$dim_dir/target-tampered/.lake/leap/set/artifacts/${tamper_hash:0:2}/${tamper_hash}"
+  python3 - "$tamper_file" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = bytearray(p.read_bytes())
+data[-1] ^= 0xFF
+p.write_bytes(data)
+PY
+  # Fresh home containing only toolchains and `dimtool`'s own artifacts (not `Target.Lib`):
+  tamper_home="$w/home-dynamic-tamper"
+  rm -rf "$tamper_home"
+  link_toolchains "$tamper_home"
+  [ -e "$HOME/.elan" ] && ln -sfn "$HOME/.elan" "$tamper_home/.elan"
+  (cd "$dim_dir/tool" && HOME="$tamper_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"' "$BIN" build dimtool) >"$dim_dir/tamper-tool-build.log" 2>&1
+  if (cd "$dim_dir/target-tampered" && HOME="$tamper_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+      bash -c 'exec -a lake "$0" "$@"' "$BIN" env "$tool_exe" Target.Lib Target.answer) >"$dim_dir/tamper-fresh.log" 2>&1; then
+    echo "tampered foreign artifact unexpectedly succeeded in fresh home"; cat "$dim_dir/tamper-fresh.log"; exit 1
+  fi
+  [ ! -e "$tamper_home/.cache/leap/artifacts/${tamper_hash:0:2}/${tamper_hash}" ]
+  # Shared home that already has the honest copy of `$tamper_hash` in `~/.cache/leap/artifacts/` must still reject:
+  if run_lake_env "$dim_dir/target-tampered" "$tool_exe" Target.Lib Target.answer >"$dim_dir/tamper-shared.log" 2>&1; then
+    echo "tampered foreign artifact unexpectedly succeeded in shared home"; cat "$dim_dir/tamper-shared.log"; exit 1
+  fi
+  rm -rf "$tamper_home"
+
+  # 8. Same-name module with differing artifact hash between program and `LEAN_PATH` workspace fails with a clear error.
+  mkdir -p "$dim_dir/clash-ws"
+  cp "$repo/leap/lean-meta/lean-toolchain" "$dim_dir/clash-ws/lean-toolchain"
+  cat > "$dim_dir/clash-ws/lakefile.toml" <<'TOML'
+name = "clash"
+defaultTargets = ["Main"]
+[[lean_lib]]
+name = "Main"
+TOML
+  printf 'def otherMainVal : Nat := 99\n' > "$dim_dir/clash-ws/Main.lean"
+  (cd "$dim_dir/clash-ws" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"' "$BIN" build) >"$dim_dir/clash-build.log" 2>&1 || {
+    echo "clash-ws build failed:"; cat "$dim_dir/clash-build.log"; exit 1;
+  }
+  if run_lake_env "$dim_dir/clash-ws" "$tool_exe" Main otherMainVal >"$dim_dir/clash.log" 2>&1; then
+    echo "same-name differing module unexpectedly succeeded"; cat "$dim_dir/clash.log"; exit 1
+  fi
+  grep -q 'differs from the version in this program' "$dim_dir/clash.log"
   echo "ok"
 ) 2>&1
 dim_rc=$?

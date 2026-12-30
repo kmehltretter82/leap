@@ -1537,30 +1537,30 @@ pub(super) const WS_MANIFEST_FILE: &str = "ws-manifest.bin";
 pub(super) const WS_MANIFEST_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct WsKernelManifestEntry {
-    pub(crate) index: u32,
-    pub(crate) name: String,
-    pub(crate) artifact: crate::artifact::Hash,
-    pub(crate) kernel_hash: crate::artifact::Hash,
+pub(super) struct WsKernelManifestEntry {
+    pub(super) index: u32,
+    pub(super) name: String,
+    pub(super) artifact: crate::artifact::Hash,
+    pub(super) kernel_hash: crate::artifact::Hash,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct WsKernelManifest {
-    pub(crate) version: u32,
-    pub(crate) dep_count: usize,
-    pub(crate) dep_sections_hash: crate::artifact::Hash,
+pub(super) struct WsKernelManifest {
+    pub(super) version: u32,
+    pub(super) dep_count: usize,
+    pub(super) dep_sections_hash: crate::artifact::Hash,
     /// The base's identity: its modules' artifact hashes in order ([`super::deps::DependencySet::key_of`]), which bind
     /// what its kernel sections alone do not (module data, import flags, partial axioms).
-    pub(crate) base_artifacts: crate::artifact::Hash,
-    pub(crate) modules: Vec<WsKernelManifestEntry>,
+    pub(super) base_artifacts: crate::artifact::Hash,
+    pub(super) modules: Vec<WsKernelManifestEntry>,
 }
 
-pub(crate) struct PreselectedWsKernel {
-    pub(crate) cache_key: String,
-    pub(crate) dir: PathBuf,
-    pub(crate) lease_file: fs::File,
-    pub(crate) sections: Vec<(u32, crate::artifact::Hash)>,
-    pub(crate) manifest: WsKernelManifest,
+pub(super) struct PreselectedWsKernel {
+    pub(super) cache_key: String,
+    pub(super) dir: PathBuf,
+    pub(super) lease_file: fs::File,
+    pub(super) sections: Vec<(u32, crate::artifact::Hash)>,
+    pub(super) manifest: WsKernelManifest,
 }
 
 impl PreselectedWsKernel {
@@ -7206,7 +7206,7 @@ pub(super) type DownloadedSets<'a> = &'a dyn Fn() -> Result<Vec<super::dependenc
 /// such check: its key binds its whole base set, which holds a module of each package whose derived files it was made
 /// over. `extra_by_name` names program modules restored over the base: a matching hash in the image stays eligible
 /// without counting toward `min_matches` or `authorizes`, while a different hash disqualifies the image.
-pub(crate) fn find_dep_kernel(
+pub(super) fn find_dep_kernel(
     cache_source: &Path,
     dep_sections: &[(u32, crate::artifact::Hash)],
     base_artifacts: &crate::artifact::Hash,

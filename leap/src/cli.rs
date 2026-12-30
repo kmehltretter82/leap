@@ -1145,8 +1145,7 @@ fn parse_toolchain_patch(tc: &str) -> Result<Option<&'static lean_rt::patches::L
     ))
 }
 
-/// Look up the Lean patch from the nearest `lean-toolchain` at or above `dir`, returning `Ok(None)` when
-/// no `lean-toolchain` exists in any ancestor (pure, no global state mutation).
+/// Find the Lean patch for `dir` from the nearest `lean-toolchain` at or above `dir` (`Ok(None)` when none is found).
 fn find_lean_patch_for_dir(dir: &Path) -> Result<Option<&'static lean_rt::patches::LeanPatch>, String> {
     let mut cur = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     if cur.is_file()
@@ -1178,19 +1177,18 @@ fn resolve_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::L
     Ok(find_lean_patch_for_dir(dir)?.unwrap_or_else(lean_rt::patches::newest))
 }
 
-/// Resolve and install the active Lean patch from `primary`, falling back to `fallback` (typically CWD)
-/// when `primary` has no ancestor `lean-toolchain`.
+/// Resolve and install the active Lean patch for this process from the nearest `lean-toolchain` at or above `dir`.
+pub(crate) fn init_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
+    let patch = resolve_lean_patch_for_dir(dir)?;
+    lean_rt::patches::set_active_version(patch.version)
+}
+
+/// Like [`init_lean_patch_for_dir`], falling back to `fallback` (e.g. cwd) when `primary` has no ancestor `lean-toolchain`.
 fn init_lean_patch_with_fallback(primary: &Path, fallback: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
     let patch = match find_lean_patch_for_dir(primary)? {
         Some(p) => p,
         None => resolve_lean_patch_for_dir(fallback)?,
     };
-    lean_rt::patches::set_active_version(patch.version)
-}
-
-/// Resolve and install the active Lean patch for this process from the nearest `lean-toolchain` at or above `dir`.
-pub(crate) fn init_lean_patch_for_dir(dir: &Path) -> Result<&'static lean_rt::patches::LeanPatch, String> {
-    let patch = resolve_lean_patch_for_dir(dir)?;
     lean_rt::patches::set_active_version(patch.version)
 }
 
@@ -1412,400 +1410,6 @@ pub(crate) fn run_check_build(project_dir: &Path) -> i32 {
         return 1;
     }
     0
-}
-
-/// Internal helper invoked by `Lean.importModules` in running programs (`leap-elab --resolve-import-set REQ RESP`)
-/// to resolve modules on `Lean.searchPathRef` / `LEAN_PATH` into `.oleap` artifacts and an optional cached
-/// dependency kernel image.
-pub(crate) fn run_resolve_import_set(req_path: &Path, resp_path: &Path) -> i32 {
-    use crate::build::dynamic_imports::{ResolveRequest, ResolveResponse};
-    let req: ResolveRequest = match std::fs::read(req_path).map_err(|e| format!("{}: {e}", req_path.display()))
-        .and_then(|bytes| bincode::deserialize(&bytes).map_err(|e| format!("parse request: {e}")))
-    {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return 1;
-        }
-    };
-    let resp = match resolve_import_set_inner(&req) {
-        Ok(r) => r,
-        Err(e) => ResolveResponse { ok: false, error: Some(e), modules: Vec::new(), kernel_image: None },
-    };
-    let bytes = match bincode::serialize(&resp) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("error: serialize response: {e}");
-            return 1;
-        }
-    };
-    if let Err(e) = write_atomic(resp_path, &bytes) {
-        eprintln!("error: {}: {e}", resp_path.display());
-        return 1;
-    }
-    0
-}
-
-fn resolve_import_set_inner(
-    req: &crate::build::dynamic_imports::ResolveRequest,
-) -> Result<crate::build::dynamic_imports::ResolveResponse, String> {
-    use crate::build::{dynamic_imports, lean_path};
-    lean_rt::patches::set_active_version(&req.lean_version)?;
-    use_toolchain(&req.toolchain_dir);
-    let toolchain = load_set(&req.toolchain_dir);
-    if let Some(cached) = dynamic_imports::try_load_cached(&toolchain, req) {
-        return Ok(cached);
-    }
-    let toolchain_names: rustc_hash::FxHashSet<String> = toolchain.names().map(String::from).collect();
-    let non_tc: Vec<String> = req.modules.iter().filter(|m| !toolchain_names.contains(m.as_str())).cloned().collect();
-    if non_tc.is_empty() {
-        return Ok(dynamic_imports::ResolveResponse { ok: true, error: None, modules: Vec::new(), kernel_image: None });
-    }
-    let level = match req.level {
-        0 => crate::modules::OLeanLevel::Exported,
-        1 => crate::modules::OLeanLevel::Server,
-        _ => crate::modules::OLeanLevel::Private,
-    };
-
-    // Try Lake workspace resolution first via `lean_path::Search` (handles both Leap-built `.lake/leap/set`
-    // and stock `.olean` workspaces such as Mathlib).
-    let dirs = lean_path::directories(&req.search_path);
-    let libs = toolchain_libs();
-    let tc_dir = req.toolchain_dir.clone();
-    let mut layout = |dir: &Path| {
-        let ws = lsp_open_workspace(dir, &tc_dir)?;
-        try_workspace_plan_with_progress(&ws, &[NO_TARGETS_SPEC.to_owned()], &mut |_| {})
-            .map(|plan| plan.workspace)
-            .map_err(|(e, _)| e)
-    };
-    let toolchain_imports = || toolchain.modules.iter()
-        .map(|m| (m.header.module.clone(), m.header.direct.iter().map(|i| i.module.clone()).collect()))
-        .collect();
-    let mut search = lean_path::Search::new(&toolchain_names, &toolchain_imports, &req.search_path, dirs, libs, None, &mut layout);
-    let cfg = BuildCfg {
-        output: OutputMode::RawLean,
-        use_ansi: false,
-        ..BuildCfg::new(LogStream::Other, &CliOptions::default())
-    };
-    match search.project_of(&non_tc, false) {
-        Ok(None) => {
-            return Ok(dynamic_imports::ResolveResponse { ok: true, error: None, modules: Vec::new(), kernel_image: None });
-        }
-        Ok(Some(idx)) => {
-            let project_dir = search.projects[idx].dir.clone();
-            let ws = Workspace::new(project_dir.clone());
-            ws.allow(ProjectWork::None);
-            ws.headers.set(crate::build::plan::Headers::Builds);
-            if !has_manifest(&project_dir) {
-                ws.make_manifest(cfg);
-            }
-            let imports: Vec<crate::build::plan::Import> = non_tc
-                .iter()
-                .map(|m| crate::build::plan::Import {
-                    module: m.clone(),
-                    import_all: false,
-                    is_exported: true,
-                    is_meta: false,
-                })
-                .collect();
-            let set_dir = match ws.over_builds(&imports, level, false, cfg) {
-                Ok(dir) => dir,
-                Err(error) => return Err(ws.no_builds_message(&error, cfg)),
-            };
-            let resolved_set = crate::build::deps::DependencySet::load(&set_dir);
-            let set_key = resolved_set.key();
-            let mut modules = dynamic_imports::modules_from_set(toolchain.modules.len(), &resolved_set);
-            dynamic_imports::ensure_in_user_cache(&mut modules);
-            let mut kernel_image = dynamic_imports::lookup_dep_kernel_image(&toolchain, &modules, Some(set_key));
-            if kernel_image.is_none() && modules.len() >= dynamic_imports::MIN_KERNEL_IMAGE_MODULES {
-                if let Some((cache_root, cache_key, image_path, sections)) =
-                    crate::build::driver::ensure_dep_kernel_image_for_set(&resolved_set)
-                {
-                    let tc_len = toolchain.modules.len();
-                    let mut module_slots = Vec::with_capacity(tc_len + modules.len());
-                    for (k, m) in toolchain.modules.iter().enumerate() {
-                        module_slots.push((m.header.module.clone(), k as u32));
-                    }
-                    for (i, m) in modules.iter().enumerate() {
-                        module_slots.push((m.name.clone(), (tc_len + i) as u32));
-                    }
-                    kernel_image = Some(dynamic_imports::ResolvedKernelImage {
-                        cache_root,
-                        cache_key,
-                        image_path,
-                        sections,
-                        module_slots,
-                    });
-                }
-            }
-            let watched = dynamic_imports::collect_watched_files(&req.search_path, std::slice::from_ref(&project_dir), &modules);
-            dynamic_imports::save_cached(&toolchain, req, watched, &modules, Some(set_key));
-            return Ok(dynamic_imports::ResolveResponse { ok: true, error: None, modules, kernel_image });
-        }
-        Err(_) => {
-            // Fall through to direct `search_path` resolution for standalone `.olean` directories
-            // or multi-project `LEAN_PATH` combinations.
-        }
-    }
-
-    resolve_standalone_search_path(req, &toolchain, &toolchain_names, &non_tc)
-}
-
-/// Resolve modules directly across `req.search_path` when they live in non-Lake directories
-/// (standalone `.olean`s) or span multiple Lake projects (stock `.olean`s or `.lake/leap/set`).
-fn resolve_standalone_search_path(
-    req: &crate::build::dynamic_imports::ResolveRequest,
-    toolchain: &crate::build::deps::DependencySet,
-    toolchain_names: &rustc_hash::FxHashSet<String>,
-    roots: &[String],
-) -> Result<crate::build::dynamic_imports::ResolveResponse, String> {
-    use crate::build::{dynamic_imports, lean_path, lsp_env};
-
-    // Index any Lake projects discovered via ancestors of `search_path` entries that have a Leap set.
-    let mut project_dirs: Vec<PathBuf> = Vec::new();
-    let mut leap_sets: Vec<crate::build::deps::DependencySet> = Vec::new();
-    let mut leap_by_name: rustc_hash::FxHashMap<String, (usize, usize)> = Default::default();
-    for entry in &req.search_path {
-        let dir = lean_path::real_path(Path::new(if entry.is_empty() { "." } else { entry }));
-        if let Some(proj) = dir.ancestors().find(|d| has_lakefile(d)) {
-            let proj = proj.to_path_buf();
-            if !project_dirs.contains(&proj) {
-                let set_dir = proj.join(".lake/leap/set");
-                if crate::build::deps::DependencySet::is_complete(&set_dir) {
-                    let ds = crate::build::deps::DependencySet::load(&set_dir);
-                    let set_idx = leap_sets.len();
-                    for (m_idx, m) in ds.modules.iter().enumerate() {
-                        if !toolchain_names.contains(&m.header.module) {
-                            leap_by_name.entry(m.header.module.clone()).or_insert((set_idx, m_idx));
-                        }
-                    }
-                    leap_sets.push(ds);
-                }
-                project_dirs.push(proj);
-            }
-        }
-    }
-
-    enum FoundMod {
-        Stock { name: String, olean: PathBuf, is_module: bool, imports: Vec<crate::build::plan::Import> },
-        Leap { set_idx: usize, mod_idx: usize },
-    }
-
-    fn visit(
-        name: &str,
-        toolchain_names: &rustc_hash::FxHashSet<String>,
-        search_path: &[String],
-        leap_sets: &[crate::build::deps::DependencySet],
-        leap_by_name: &rustc_hash::FxHashMap<String, (usize, usize)>,
-        visiting: &mut rustc_hash::FxHashSet<String>,
-        visited: &mut rustc_hash::FxHashSet<String>,
-        out: &mut Vec<FoundMod>,
-    ) -> Result<(), String> {
-        if toolchain_names.contains(name) || visited.contains(name) {
-            return Ok(());
-        }
-        if !visiting.insert(name.to_owned()) {
-            return Err(format!("cyclic import involving `{name}`"));
-        }
-        if let Some(olean) = lsp_env::find_olean(name, search_path, &[]).filter(|p| p.is_file() && is_stock_build(p)) {
-            let (is_module, imports) = crate::elab::lean_meta::stock_header_or_untraced(&olean)
-                .map_err(|e| format!("failed to read `{name}` ({}): {e}", olean.display()))?;
-            for imp in &imports {
-                visit(&imp.module, toolchain_names, search_path, leap_sets, leap_by_name, visiting, visited, out)?;
-            }
-            visiting.remove(name);
-            visited.insert(name.to_owned());
-            out.push(FoundMod::Stock { name: name.to_owned(), olean, is_module, imports });
-            return Ok(());
-        }
-        if let Some(&(set_idx, mod_idx)) = leap_by_name.get(name) {
-            let m = &leap_sets[set_idx].modules[mod_idx];
-            for imp in &m.header.direct {
-                visit(&imp.module, toolchain_names, search_path, leap_sets, leap_by_name, visiting, visited, out)?;
-            }
-            visiting.remove(name);
-            visited.insert(name.to_owned());
-            out.push(FoundMod::Leap { set_idx, mod_idx });
-            return Ok(());
-        }
-        Err(lsp_env::format_import_not_found(name, search_path, &[]))
-    }
-
-    let mut visiting = rustc_hash::FxHashSet::default();
-    let mut visited = rustc_hash::FxHashSet::default();
-    let mut found = Vec::new();
-    for root in roots {
-        visit(root, toolchain_names, &req.search_path, &leap_sets, &leap_by_name, &mut visiting, &mut visited, &mut found)?;
-    }
-
-    let has_stock = found.iter().any(|f| matches!(f, FoundMod::Stock { .. }));
-    let mut modules: Vec<dynamic_imports::ResolvedModule> = Vec::with_capacity(found.len());
-    if !has_stock {
-        for item in &found {
-            let FoundMod::Leap { set_idx, mod_idx } = *item else { unreachable!() };
-            let m = &leap_sets[set_idx].modules[mod_idx];
-            let a = m.open();
-            let is_module = a
-                .section(crate::artifact::Section::Module)
-                .ok()
-                .and_then(|b| crate::json::from_slice_deep::<crate::build::deps::SetModuleData>(b).ok())
-                .is_some_and(|d| d.is_module());
-            modules.push(dynamic_imports::ResolvedModule {
-                name: m.header.module.clone(),
-                artifact_path: m.path.clone(),
-                hash: m.hash,
-                from_user_cache: false,
-                is_module,
-                direct_imports: m.header.direct.iter().map(|i| (i.module.clone(), i.public, i.all, i.meta)).collect(),
-            });
-        }
-    } else {
-        // Convert stock `.olean`s over a base set (toolchain plus any prebuilt Leap modules) using `leap-elab build`.
-        let temp = TempDir::try_new("leap-resolve-stock")
-            .map_err(|e| format!("create temp dir for stock import conversion: {e}"))?;
-        let mut leap_prefix: Vec<(String, crate::artifact::Hash)> = Vec::new();
-        let leap_store = temp.path().join("leap-artifacts");
-        let mut stock_plan_mods: Vec<crate::build::plan::Module> = Vec::new();
-        let mut stock_targets: Vec<String> = Vec::new();
-        let mut stock_order: Vec<(String, bool, Vec<(String, bool, bool, bool)>)> = Vec::new();
-        for item in &found {
-            match item {
-                FoundMod::Leap { set_idx, mod_idx } => {
-                    let m = &leap_sets[*set_idx].modules[*mod_idx];
-                    let dst = crate::artifact::path(&leap_store, &m.hash);
-                    if !dst.is_file() {
-                        if let Some(p) = dst.parent() {
-                            std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
-                        }
-                        if std::fs::hard_link(&m.path, &dst).is_err() {
-                            std::fs::copy(&m.path, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-                        }
-                    }
-                    leap_prefix.push((m.header.module.clone(), m.hash));
-                }
-                FoundMod::Stock { name, olean, is_module, imports } => {
-                    let mut m = file_module(name, olean, *is_module, imports.clone());
-                    m.olean = Some(olean.clone());
-                    m.olean_as_is = Some(olean.clone());
-                    m.untraced_olean = !olean.with_extension("trace").exists();
-                    stock_order.push((
-                        name.clone(),
-                        *is_module,
-                        imports.iter().map(|i| (i.module.clone(), i.is_exported, i.import_all, i.is_meta)).collect(),
-                    ));
-                    stock_targets.push(name.clone());
-                    stock_plan_mods.push(m);
-                }
-            }
-        }
-        let base_dir = if leap_prefix.is_empty() {
-            req.toolchain_dir.clone()
-        } else {
-            let dir = temp.path().join("base-set");
-            let layers = crate::build::deps::Layers {
-                toolchain: toolchain.modules.len(),
-                base: toolchain.modules.len() + leap_prefix.len(),
-            };
-            crate::build::deps::DependencySet::write(
-                &dir,
-                toolchain,
-                &leap_store,
-                &leap_prefix,
-                &req.toolchain_dir.join("head.jsonl"),
-                Some(layers),
-            )?;
-            dir
-        };
-        let mut plan = file_plan(stock_plan_mods[0].clone(), false, false);
-        plan.modules = stock_plan_mods;
-        let plan_path = temp.path().join("plan.json");
-        std::fs::write(&plan_path, serde_json::to_string(&plan).expect("serialize plan"))
-            .map_err(|e| format!("{}: {e}", plan_path.display()))?;
-        let out_dir = temp.path().join("build");
-        let exe = leap_sys::process::current_exe().map_err(|e| format!("this executable: {e}"))?;
-        let mut build = Command::new(&exe);
-        own_build(&mut build);
-        build
-            .arg("build")
-            .arg("--plan")
-            .arg(&plan_path)
-            .arg(&base_dir)
-            .arg(&out_dir)
-            .args(&stock_targets)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = build.output().map_err(|e| format!("convert stock .olean modules: {e}"))?;
-        let status_path = out_dir.join("status.jsonl");
-        if !output.status.success() || !status_path.is_file() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("converting stock .olean modules failed ({}): {}", output.status, stderr.trim()));
-        }
-        let mut built_hashes: rustc_hash::FxHashMap<String, crate::artifact::Hash> = Default::default();
-        let status_text = std::fs::read_to_string(&status_path).map_err(|e| format!("{}: {e}", status_path.display()))?;
-        for line in status_text.lines().filter(|l| !l.trim().is_empty()) {
-            let row: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("parse status: {e}"))?;
-            let Some(m) = row["module"].as_str() else { continue };
-            if row["status"].as_str() != Some("built") {
-                return Err(format!("{m}: {}", row["reason"].as_str().unwrap_or("failed to convert .olean")));
-            }
-            let hex = row["artifact"].as_str().ok_or_else(|| format!("{m}: missing artifact hash"))?;
-            let hash = crate::artifact::of_hex(hex).map_err(|e| format!("{m}: {e}"))?;
-            built_hashes.insert(m.to_owned(), hash);
-        }
-        let cache_store = crate::elab::lean_meta::cache_dir().join("artifacts");
-        let out_store = out_dir.join("artifacts");
-        let mut stock_iter = stock_order.into_iter();
-        for item in &found {
-            match item {
-                FoundMod::Leap { set_idx, mod_idx } => {
-                    let m = &leap_sets[*set_idx].modules[*mod_idx];
-                    let a = m.open();
-                    let is_module = a
-                        .section(crate::artifact::Section::Module)
-                        .ok()
-                        .and_then(|b| crate::json::from_slice_deep::<crate::build::deps::SetModuleData>(b).ok())
-                        .is_some_and(|d| d.is_module());
-                    modules.push(dynamic_imports::ResolvedModule {
-                        name: m.header.module.clone(),
-                        artifact_path: m.path.clone(),
-                        hash: m.hash,
-                        from_user_cache: false,
-                        is_module,
-                        direct_imports: m.header.direct.iter().map(|i| (i.module.clone(), i.public, i.all, i.meta)).collect(),
-                    });
-                }
-                FoundMod::Stock { .. } => {
-                    let (name, is_module, direct_imports) = stock_iter.next().expect("stock order");
-                    let hash = built_hashes.get(&name).copied().ok_or_else(|| format!("{name}: missing converted artifact"))?;
-                    let in_cache = crate::artifact::path(&cache_store, &hash);
-                    let artifact_path = if in_cache.is_file() {
-                        in_cache
-                    } else {
-                        crate::artifact::path(&out_store, &hash)
-                    };
-                    modules.push(dynamic_imports::ResolvedModule {
-                        name,
-                        artifact_path,
-                        hash,
-                        from_user_cache: false,
-                        is_module,
-                        direct_imports,
-                    });
-                }
-            }
-        }
-        // Ensure every converted artifact is safely copied/linked into the user cache before `temp` drops.
-        dynamic_imports::ensure_in_user_cache(&mut modules);
-    }
-    dynamic_imports::ensure_in_user_cache(&mut modules);
-    let set_key = crate::build::deps::DependencySet::key_of(
-        toolchain.modules.iter().map(|m| &m.hash).chain(modules.iter().map(|m| &m.hash)),
-    );
-    let kernel_image = dynamic_imports::lookup_dep_kernel_image(toolchain, &modules, Some(set_key));
-    let watched = dynamic_imports::collect_watched_files(&req.search_path, &project_dirs, &modules);
-    dynamic_imports::save_cached(toolchain, req, watched, &modules, Some(set_key));
-    Ok(dynamic_imports::ResolveResponse { ok: true, error: None, modules, kernel_image })
 }
 
 fn print_version(as_lake: bool, patch: &lean_rt::patches::LeanPatch) {
@@ -10091,7 +9695,7 @@ impl Workspace {
                 (Some(m), None) if planned.cached.contains(&name) => m.clone(),
                 (None, Some(olean)) => {
                     is_undeclared = true;
-                    let (is_module, imports) = crate::elab::lean_meta::stock_header_or_untraced(olean).unwrap_or_else(|e| fail(&format!("{}: {e}", olean.display())));
+                    let (is_module, imports) = crate::elab::lean_meta::stock_header(olean).unwrap_or_else(|e| fail(&format!("{}: {e}", olean.display())));
                     Module { package: packages.root.clone(), ..file_module(&name, olean, is_module, imports) }
                 }
                 (_, None) => return Err(NoBuilds::Missing(Box::new(MissingImport {
@@ -10145,22 +9749,6 @@ impl Workspace {
                 1
             }
             NoBuilds::Failed => 1,
-        }
-    }
-
-    /// Format [`NoBuilds`] as a user-facing error message for `Lean.importModules`.
-    fn no_builds_message(&self, error: &NoBuilds, cfg: BuildCfg) -> String {
-        match error {
-            NoBuilds::Missing(missing) => {
-                let search_path = plan_olean_search_path(Some(&missing.plan), None);
-                crate::build::lsp_env::format_import_not_found(&missing.import, &search_path, &self.dirs_with_root_of(missing, cfg))
-            }
-            NoBuilds::Own(message) => message.clone(),
-            NoBuilds::Lost(module) => format!("Lake's build of {module} is older than leap's, which leap no longer has"),
-            NoBuilds::Apart(module) => format!("leap's build of {module} is over a build that Lake has replaced since"),
-            NoBuilds::Waits(module) => format!("{module} has changed since leap's last build, which left it to be finished when something needs it"),
-            NoBuilds::Replaced(module) => format!("leap's build of {module} is over a build that leap has replaced since"),
-            NoBuilds::Failed => "failed to load or convert imported modules".to_owned(),
         }
     }
 
@@ -14427,7 +14015,7 @@ fn check_cache_failure(code: Option<i32>, log: &Path) -> Result<(), ProgramError
 
 /// The modules the build in `out` built, in build order, with their artifacts: those with an artifact, whose imports
 /// have one too. Then those whose artifact is over an earlier build of an import, to which the later one is the same.
-fn built_modules(out: &Path) -> (Vec<(String, crate::artifact::Hash)>, rustc_hash::FxHashMap<String, crate::artifact::Hash>) {
+pub(crate) fn built_modules(out: &Path) -> (Vec<(String, crate::artifact::Hash)>, rustc_hash::FxHashMap<String, crate::artifact::Hash>) {
     let (mut built, mut earlier) = (Vec::new(), rustc_hash::FxHashMap::default());
     for line in std::fs::read_to_string(out.join("status.jsonl")).expect("the build's status").lines() {
         let row: serde_json::Value = serde_json::from_str(line).expect("a status row");
@@ -14458,7 +14046,7 @@ fn lend_env(build: &mut Command, env: &[(String, Option<String>)]) {
 /// process a lane of a build (`recovery::LANE_VARIABLES`), which this process may have, as a lane or as a build over a
 /// dependency run's checkpoint store, and which would make the started build join that build, and without the leave to let
 /// roots wait ([`crate::build::DEFER_ROOTS`]) or the names of modules that it must not elaborate ([`crate::build::ONLY_CACHED`]).
-fn own_build(cmd: &mut Command) {
+pub(crate) fn own_build(cmd: &mut Command) {
     for v in crate::build::recovery::LANE_VARIABLES { cmd.env_remove(v); }
     cmd.env_remove(crate::build::DEFER_ROOTS).env_remove(crate::build::ONLY_CACHED);
 }
@@ -15174,13 +14762,60 @@ fn run_lean_script(
     let workspace = workspace.filter(|_| crate::elab::lean_meta::cache_base_dir().is_none());
     let base_names = load_manifest(&toolchain);
     let base_names: rustc_hash::FxHashSet<&str> = base_names.names().collect();
+    let lean_path_for_script = || -> Option<String> {
+        lake_env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "LEAN_PATH")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| std::env::var("LEAN_PATH").ok())
+            .filter(|s| !s.is_empty())
+    };
     // A script can load the workspace's modules as it runs, also when it imports none.
     let is_built = |dir: &Path| crate::build::deps::DependencySet::is_complete(&dir.join(".lake/leap/set"));
     let base = match (imports.iter().find(|i| !base_names.contains(i.module.as_str())), workspace) {
-        (None, workspace) if !workspace.is_some_and(is_built) => toolchain,
+        (None, workspace) if !workspace.is_some_and(is_built) => {
+            if crate::elab::lean_meta::cache_base_dir().is_none()
+                && let Some(lp) = lean_path_for_script()
+            {
+                let tc_set = load_set(&toolchain);
+                let import_names: Vec<String> = imports.iter().map(|i| i.module.clone()).collect();
+                if crate::build::dynamic_imports::imports_lean_environment(&tc_set, &import_names, &Default::default()) {
+                    match crate::build::dynamic_imports::resolve_lean_path_set(&tc_set, &lp) {
+                        Ok(Some(ws_dir)) => ws_dir,
+                        Ok(None) => toolchain,
+                        Err(e) => fail(&e),
+                    }
+                } else {
+                    toolchain
+                }
+            } else {
+                toolchain
+            }
+        }
         (Some(import), None) => {
-            let message = crate::build::lsp_env::format_unknown_import(&import.module, &plan_olean_search_path(None, None), None);
-            return error_at(crate::parse::module::raw_header_start_pos(&source), &message);
+            let resolved = if crate::elab::lean_meta::cache_base_dir().is_none()
+                && let Some(lp) = lean_path_for_script()
+            {
+                let tc_set = load_set(&toolchain);
+                match crate::build::dynamic_imports::resolve_lean_path_set(&tc_set, &lp) {
+                    Ok(Some(ws_dir)) => {
+                        let ws_names = load_manifest(&ws_dir);
+                        let ws_set: rustc_hash::FxHashSet<&str> = ws_names.names().collect();
+                        imports.iter().all(|i| ws_set.contains(i.module.as_str())).then_some(ws_dir)
+                    }
+                    Ok(None) => None,
+                    Err(e) => fail(&e),
+                }
+            } else {
+                None
+            };
+            if let Some(ws_dir) = resolved {
+                ws_dir
+            } else {
+                let message = crate::build::lsp_env::format_unknown_import(&import.module, &plan_olean_search_path(None, None), None);
+                return error_at(crate::parse::module::raw_header_start_pos(&source), &message);
+            }
         }
         (_, workspace) => {
             let ws = opened.get_or_insert_with(|| open(workspace.expect("the workspace")));
