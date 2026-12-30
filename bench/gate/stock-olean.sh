@@ -6622,13 +6622,13 @@ LEAN
   if run_lake_env "$dim_dir/target-stock" "$tool_exe" Target.DoesNotExist Target.answer >"$dim_dir/missing.log" 2>&1; then
     echo "Target.DoesNotExist unexpectedly succeeded"; cat "$dim_dir/missing.log"; exit 1
   fi
-  grep -q 'Target/DoesNotExist\.olean' "$dim_dir/missing.log"
+  grep -q 'Target\.DoesNotExist' "$dim_dir/missing.log"
 
   # 7. Tampered foreign artifact in `.lake/leap/set` on `LEAN_PATH` is rejected without entering `~/.cache/leap/artifacts/`.
   cp -r "$dim_dir/target-leap" "$dim_dir/target-tampered"
   tamper_hash=$(awk '$1 == "Target.Lib" { print $2 }' "$dim_dir/target-tampered/.lake/leap/set/modules.txt")
   [ -n "$tamper_hash" ]
-  tamper_file="$dim_dir/target-tampered/.lake/leap/set/artifacts/${tamper_hash:0:2}/${tamper_hash}"
+  tamper_file="$dim_dir/target-tampered/.lake/leap/set/artifacts/${tamper_hash}.oleap"
   python3 - "$tamper_file" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -6647,7 +6647,7 @@ PY
       bash -c 'exec -a lake "$0" "$@"' "$BIN" env "$tool_exe" Target.Lib Target.answer) >"$dim_dir/tamper-fresh.log" 2>&1; then
     echo "tampered foreign artifact unexpectedly succeeded in fresh home"; cat "$dim_dir/tamper-fresh.log"; exit 1
   fi
-  [ ! -e "$tamper_home/.cache/leap/artifacts/${tamper_hash:0:2}/${tamper_hash}" ]
+  [ ! -e "$tamper_home/.cache/leap/artifacts/${tamper_hash}.oleap" ]
   # Shared home that already has the honest copy of `$tamper_hash` in `~/.cache/leap/artifacts/` must still reject:
   if run_lake_env "$dim_dir/target-tampered" "$tool_exe" Target.Lib Target.answer >"$dim_dir/tamper-shared.log" 2>&1; then
     echo "tampered foreign artifact unexpectedly succeeded in shared home"; cat "$dim_dir/tamper-shared.log"; exit 1
