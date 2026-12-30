@@ -448,16 +448,12 @@ impl<C: Core> Elab<C> {
         args.extend_from_slice(indices);
         args.push(ctor_app);
         let rec_app = self.m.st().beta(fn_val, &args);
-        let Some(red) = self.m.reduce_rec_matcher(rec_app)? else {
+        let Some(mut out) = self.m.reduce_rec_matcher(rec_app)? else {
             return Ok(None);
         };
-        let f = self.m.st_ref().app_fn(red);
-        let out = if matches!(self.m.st_ref().get(f), E::Lam(..)) {
-            let (f, a) = self.m.st_ref().app_args(red);
-            self.m.st().beta(f, &a)
-        } else {
-            red
-        };
+        while self.m.st_ref().is_head_beta_target(out) {
+            out = self.m.st().head_beta(out);
+        }
         Ok(Some(out))
     }
 
