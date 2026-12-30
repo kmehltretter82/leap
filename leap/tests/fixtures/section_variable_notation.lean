@@ -38,3 +38,15 @@ variable (i : Inhabited Elem)
 variable [i]
 #check i
 end
+
+section
+variable {α : Type} [Inhabited α] (a : α) (h : a = a := by exact rfl) (n : Nat := 3)
+axiom defaults : h = h ∧ n = n
+inductive Defaults | mk (e : h = h) (m : n = n) : Defaults
+structure DefaultFields where
+  e : h = h
+  m : Fin n
+#check @defaults
+#check @Defaults.mk
+#check @DefaultFields.mk
+end

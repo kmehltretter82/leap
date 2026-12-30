@@ -2885,3 +2885,21 @@ fn a_variable_can_have_a_notation_for_another_as_its_type() {
         assert!(messages.contains(said), "{said}: {messages}");
     }
 }
+
+/// Of elaborating the section variables again for a declaration, only the messages are dropped: a snapshot task's error is reported, and an
+/// instance binder whose type is no class then refuses every kind of declaration.
+#[test]
+fn errors_of_section_variables_elaborated_again_refuse_a_declaration() {
+    let project = fixture_failing(&[("CompPoly", include_str!("../fixtures/section_variables_again_errors.lean"))]);
+    let out = project.0.join("out");
+    let stderr = run_build(&project, &out, "CompPoly", &[]);
+    let row = rows(&out).into_iter().find(|r| r["module"] == "CompPoly").unwrap_or_else(|| panic!("{stderr}"));
+    assert_eq!(row["status"], "failed", "{row}\n{stderr}");
+    let messages = std::fs::read_to_string(out.join("CompPoly.messages")).unwrap();
+    for said in ["from a snapshot", "Unknown constant `F✝`"] {
+        assert_eq!(messages.matches(said).count(), 4, "{said}: {messages}");
+    }
+    for refused in ["four", "five", "Six", "Seven"] {
+        assert!(messages.contains(&format!("Unknown identifier `{refused}`")), "{refused}: {messages}");
+    }
+}

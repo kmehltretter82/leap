@@ -1712,7 +1712,7 @@ impl<C: Core> Elab<C> {
             me.synthesize(Postpone::No)?;
             Ok(xs)
         })?;
-        self.messages = messages;
+        self.messages.reset_messages(messages);
         if !added.is_empty() {
             // `elabVariable`: the new binders have their own auto-bound scope. Its `withSynthesize`
             // runs the postponed elaborators after that scope has been left. What a notation or macro calls a section

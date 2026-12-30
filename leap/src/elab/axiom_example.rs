@@ -72,19 +72,7 @@ impl<C: Core> Elab<C> {
     /// The axiom's type, its own name `short` not bound implicitly in it (`withAutoBoundImplicitForbiddenPred`).
     fn axiom_type(&mut self, decl_id: &Syntax, sig: &Syntax, short: Name, user_univs: &[Name], attrs: &[Syntax]) -> R<(Vec<Name>, Expr)> {
         let vars = self.command.scope.vars.clone();
-        // The messages of the variables are the `variable` commands' (`Core.resetMessageLog`).
-        let messages = self.messages.clone();
-        let (var_fvars, var_autos) = self.with_auto_bound(|me| {
-            let mut xs = Vec::new();
-            for v in &vars {
-                let t = me.elab_type(&v.ty)?;
-                me.synthesize(Postpone::Yes)?;
-                xs.push(me.m.push_local(v.name, t, None, v.bi, false));
-            }
-            me.synthesize(Postpone::No)?;
-            Ok(xs)
-        })?;
-        self.messages = messages;
+        let (var_fvars, var_autos) = self.elab_section_vars(&vars, vars.len(), None)?;
         // After all of them (`sectionFVars`): the type of one that a notation makes of another has `sorry` for it, as in stock.
         self.section_fvars.extend(vars.iter().map(|v| v.uid).zip(var_fvars.iter().copied()));
         let var_fvars = self.add_auto_bound_inferring_names(var_autos, var_fvars, &mut [])?;
