@@ -312,6 +312,8 @@ pub struct KernelSources {
     /// Modules currently restored in this process from a kernel-equivalent baseline substitute (`V_0` for `V_1`):
     /// a dynamic `Lean.importModules` reaching any of them cannot observe `V_0` and restarts without baselines.
     pub(crate) baseline_overridden: rustc_hash::FxHashSet<u32>,
+    /// Modules loaded dynamically on demand from `Lean.searchPathRef` / `LEAN_PATH` inside a running program.
+    pub(crate) dynamic_modules: rustc_hash::FxHashSet<u32>,
 }
 
 impl KernelSources {
@@ -8951,6 +8953,7 @@ mod tests {
         let root = std::sync::Arc::new(crate::meta::realize::Root {
             name: "_leap_import_root_1".into(), imports: vec![], partial_axioms: vec![],
             expose_all: true, expose_private_of: vec![], sections: vec![], own_from: 0,
+            sources_override: None,
         });
         let sources = KernelSources::default();
         let mut unused = BuildKernel::import_root(None, &sources, 1, root.clone());
@@ -12106,6 +12109,7 @@ mod tests {
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
             baseline_overridden: Default::default(),
+            dynamic_modules: Default::default(),
         };
         let mut root_k = BuildKernel::open_root_with(
             || BuildKernel::start_bin_with_trust(&bin, None, trust_log.clone(), false, None),
@@ -12653,6 +12657,7 @@ mod tests {
             unexposed_defs: Default::default(),
             trust_log: trust_log.clone(),
             baseline_overridden: Default::default(),
+            dynamic_modules: Default::default(),
         };
 
         // 1. Restarting from sources with `from_user_cache = true` on M2 must succeed via ImportCachedSection.

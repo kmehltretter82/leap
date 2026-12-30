@@ -6494,3 +6494,136 @@ PY
 sf_rc=$?
 row setup-file $(( sf_rc == 0 )) "$sf_detail"
 rm -rf "$sf_dir" "$sf_home"
+
+# `Lean.importModules` in launcher executables and `lean --run` resolves modules from `Lean.searchPathRef` /
+# `LEAN_PATH` across stock-built workspaces, Leap-built workspaces, and standalone `.olean` directories (#1559).
+dim_dir="$w/dynamic-import-modules"
+dim_home="$w/home-dynamic-import-modules"
+rm -rf "$dim_dir" "$dim_home"
+mkdir -p "$dim_dir/tool" "$dim_dir/target-stock/Target" "$dim_dir/standalone"
+link_toolchains "$dim_home"
+dim_detail=$(
+  set -euo pipefail
+  # 1. Build a launcher executable in its own workspace (no dependency on `Target`).
+  cat > "$dim_dir/tool/lean-toolchain" <<EOF
+$LEAN_TOOLCHAIN
+EOF
+  cat > "$dim_dir/tool/lakefile.toml" <<'TOML'
+name = "dimtool"
+defaultTargets = ["dimtool"]
+[[lean_exe]]
+name = "dimtool"
+root = "Main"
+supportInterpreter = true
+TOML
+  cat > "$dim_dir/tool/Main.lean" <<'LEAN'
+import Lean
+open Lean Elab
+
+unsafe def main (args : List String) : IO Unit := do
+  let modName := args.headD "Target.Lib"
+  let expr := args.getD 1 "Target.answer"
+  initSearchPath (← findSysroot)
+  enableInitializersExecution
+  let headerSrc := s!"import {modName}\n"
+  let inputCtx := Parser.mkInputContext headerSrc "<input>"
+  let (header, _, msgs) ← Parser.parseHeader inputCtx
+  if msgs.hasErrors then
+    for m in msgs.toList do IO.eprintln (← m.toString)
+    IO.Process.exit 1
+  let (env, msgs) ← processHeader header {} msgs inputCtx
+  if msgs.hasErrors then
+    for m in msgs.toList do IO.eprintln (← m.toString)
+    IO.Process.exit 1
+  let cmdSrc := s!"theorem check_it : {expr} = 42 := by rfl\n"
+  let cmdCtx := Parser.mkInputContext cmdSrc "<cmd>"
+  let st ← IO.processCommands cmdCtx { pos := 0, recovering := false } (Command.mkState env msgs {})
+  if st.commandState.messages.hasErrors then
+    for m in st.commandState.messages.toList do IO.eprintln (← m.toString)
+    IO.Process.exit 1
+  IO.println s!"OK:{modName}:{st.commandState.env.contains `check_it}"
+LEAN
+  (cd "$dim_dir/tool" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"' "$BIN" build dimtool) >"$dim_dir/tool-build.log" 2>&1 || {
+    echo "dimtool build failed:"; cat "$dim_dir/tool-build.log"; exit 1;
+  }
+  tool_exe="$dim_dir/tool/.lake/build/bin/dimtool"
+
+  # 2. Target workspace built by stock Lake only (no `.lake/leap/set`).
+  cat > "$dim_dir/target-stock/lean-toolchain" <<EOF
+$LEAN_TOOLCHAIN
+EOF
+  cat > "$dim_dir/target-stock/lakefile.toml" <<'TOML'
+name = "target"
+defaultTargets = ["Target"]
+[[lean_lib]]
+name = "Target"
+TOML
+  printf 'import Target.Lib\n' > "$dim_dir/target-stock/Target.lean"
+  cat > "$dim_dir/target-stock/Target/Base.lean" <<'LEAN'
+namespace Target
+def baseVal : Nat := 21
+end Target
+LEAN
+  cat > "$dim_dir/target-stock/Target/Lib.lean" <<'LEAN'
+import Target.Base
+namespace Target
+def answer : Nat := baseVal + baseVal
+end Target
+LEAN
+  (cd "$dim_dir/target-stock" && PATH="$TC:$PATH" "$TC/lake" build) >"$dim_dir/stock-build.log" 2>&1 || {
+    echo "stock target build failed:"; cat "$dim_dir/stock-build.log"; exit 1;
+  }
+  run_lake_env() {
+    local dir=$1; shift
+    (cd "$dir" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+      bash -c 'exec -a lake "$0" "$@"' "$BIN" env "$@")
+  }
+  # Launcher cold + warm, and `lean --run` over stock-built workspace.
+  o1=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" Target.Lib Target.answer)
+  o2=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" Target.Lib Target.answer)
+  o3=$(run_lake_env "$dim_dir/target-stock" bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/tool/Main.lean" Target.Lib Target.answer)
+  [ "$o1" = "OK:Target.Lib:true" ] && [ "$o2" = "OK:Target.Lib:true" ] && [ "$o3" = "OK:Target.Lib:true" ]
+
+  # 3. Stamp-cache invalidation when stock rebuilds a module.
+  cat > "$dim_dir/target-stock/Target/Lib.lean" <<'LEAN'
+import Target.Base
+namespace Target
+def answer : Nat := baseVal + baseVal
+def answer2 : Nat := 42
+end Target
+LEAN
+  (cd "$dim_dir/target-stock" && PATH="$TC:$PATH" "$TC/lake" build) >"$dim_dir/stock-rebuild.log" 2>&1
+  o4=$(run_lake_env "$dim_dir/target-stock" "$tool_exe" Target.Lib Target.answer2)
+  [ "$o4" = "OK:Target.Lib:true" ]
+
+  # 4. Leap-built workspace (no `.olean` files).
+  cp -r "$dim_dir/target-stock" "$dim_dir/target-leap"
+  rm -rf "$dim_dir/target-leap/.lake"
+  (cd "$dim_dir/target-leap" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 PATH="$TC:$PATH" \
+    bash -c 'exec -a leap "$0" "$@"' "$BIN" build) >"$dim_dir/leap-build.log" 2>&1 || {
+    echo "leap target build failed:"; cat "$dim_dir/leap-build.log"; exit 1;
+  }
+  o5=$(run_lake_env "$dim_dir/target-leap" "$tool_exe" Target.Lib Target.answer2)
+  o6=$(run_lake_env "$dim_dir/target-leap" bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/tool/Main.lean" Target.Lib Target.answer2)
+  [ "$o5" = "OK:Target.Lib:true" ] && [ "$o6" = "OK:Target.Lib:true" ]
+
+  # 5. Standalone `.olean` outside any Lake project.
+  printf 'def soloVal : Nat := 42\n' > "$dim_dir/standalone/Solo.lean"
+  (cd "$dim_dir/standalone" && "$TC/lean" -o "$dim_dir/standalone/Solo.olean" "$dim_dir/standalone/Solo.lean")
+  o7=$(cd "$dim_dir/standalone" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$dim_dir/standalone" PATH="$TC:$PATH" \
+    "$tool_exe" Solo soloVal)
+  o8=$(cd "$dim_dir/standalone" && HOME="$dim_home" LEAP_CACHE_URL=http://127.0.0.1:9 LEAN_PATH="$dim_dir/standalone" PATH="$TC:$PATH" \
+    bash -c 'exec -a lean "$0" "$@"' "$BIN" --run "$dim_dir/tool/Main.lean" Solo soloVal)
+  [ "$o7" = "OK:Solo:true" ] && [ "$o8" = "OK:Solo:true" ]
+
+  # 6. Missing module reports a clean IO error.
+  if run_lake_env "$dim_dir/target-stock" "$tool_exe" Target.DoesNotExist Target.answer >"$dim_dir/missing.log" 2>&1; then
+    echo "Target.DoesNotExist unexpectedly succeeded"; cat "$dim_dir/missing.log"; exit 1
+  fi
+  grep -q 'Target/DoesNotExist\.olean' "$dim_dir/missing.log"
+  echo "ok"
+) 2>&1
+dim_rc=$?
+row dynamic-import-modules-lean-path $(( dim_rc == 0 )) "$dim_detail"
+rm -rf "$dim_dir" "$dim_home"

@@ -3182,7 +3182,7 @@ impl KernelImagePrep {
     }
 }
 
-pub(super) fn try_read_dep_kernel_sections(
+pub(crate) fn try_read_dep_kernel_sections(
     set_key: &crate::artifact::Hash,
     module_count: usize,
     source: &Path,
@@ -4004,6 +4004,73 @@ pub(super) fn prepare_dependencies(cx: &mut Cx, set: &super::deps::DependencySet
 pub(super) struct DependencyImage {
     pub(super) lease: super::cache::Lease,
     pub(super) sections: Vec<(u32, crate::artifact::Hash)>,
+}
+
+/// Ensure a dependency kernel image is built and published in the user cache for `set`,
+/// returning `(cache_root, cache_key, image_path, sections)` on success.
+pub(crate) fn ensure_dep_kernel_image_for_set(
+    set: &super::deps::DependencySet,
+) -> Option<(std::path::PathBuf, String, std::path::PathBuf, Vec<(u32, crate::artifact::Hash)>)> {
+    if output::skip_cache_writes() || set.modules.is_empty() {
+        return None;
+    }
+    let source = crate::elab::lean_meta::cache_dir();
+    let placed = place_kernel_sections(set);
+    let key = KernelImageKeys::dependencies().key(&set.key());
+    let root = super::cache::cache_root(&source);
+    if let Some((dir, _lease)) = super::cache::try_lease_existing(&root, &key)
+        && let Some(secs) = read_kernel_sections(&dir, &placed, placed.len())
+        && dir.join("kernel.image").is_file()
+    {
+        return Some((root, key, dir.join("kernel.image"), secs));
+    }
+    let (raw_set_data, _vis, raw_partial_axioms, raw_unexposed_defs) = set.snapshot_module_data();
+    let set_data = super::deps::SetDataBin::from_slice(&raw_set_data);
+    let is_mod_flags = set_data.is_module_flags();
+    let mut names = crate::name::Names::new();
+    let mut partial_axioms = Vec::new();
+    for (k, axioms) in raw_partial_axioms.iter().enumerate() {
+        for j in axioms {
+            let n = crate::info::name(&mut names, j);
+            partial_axioms.push((k as u32, crate::kernel::worker::wire_name(&names, n)));
+        }
+    }
+    let unexposed_defs: crate::kernel::worker::HiddenByModule = raw_unexposed_defs
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, defs)| (!defs.is_empty()).then(|| (k as u32, crate::kernel::worker::HiddenNames::from(defs))))
+        .collect();
+    let mod_names: Vec<String> = set.modules.iter().map(|m| m.header.module.clone()).collect();
+    let mod_imports = set.imports();
+    let mut modules = crate::modules::Modules::without_constants();
+    for (k, m) in set.modules.iter().enumerate() {
+        let name = crate::meta::discr::parse_name(&mut names, &m.header.module);
+        let imps: Vec<(u32, bool, bool, bool)> = mod_imports[k]
+            .iter()
+            .map(|(j, f)| (*j as u32, f.contains('p'), f.contains('a'), f.contains('m')))
+            .collect();
+        modules.add_module(name, &imps, is_mod_flags.get(k).copied().unwrap_or(false));
+    }
+    let sections = super::artifacts::bootstrap_sections_from(
+        &mod_names,
+        &mod_imports,
+        &partial_axioms,
+        &unexposed_defs,
+        &placed,
+        &modules,
+        0,
+    );
+    let write_image = dependency_image_writer(set, &source, &placed, sections);
+    let img = prepare_dependency_image(&source, &key, &placed, |staging| {
+        use crate::kernel::worker::BootstrapImageError;
+        write_image(staging).map_err(|e| match e {
+            BootstrapImageError::Kernel(e) => std::io::Error::other(format!("kernel worker: {e}")),
+            BootstrapImageError::Internal(e) | BootstrapImageError::Write(e) => std::io::Error::other(e),
+        })
+    })
+    .ok()?;
+    let image_path = img.lease.path.join("kernel.image");
+    Some((root, key, image_path, img.sections))
 }
 
 /// Keep the private recovery file for import roots and worker restarts even

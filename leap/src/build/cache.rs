@@ -1192,7 +1192,7 @@ pub(crate) fn has_kernel_image(cache: &Path, set: &crate::artifact::Hash) -> boo
 /// Kernel images, keyed by the dependency set they replay with a version: the binary that replays them (whose kernel
 /// worker writes them), the kernel layout and the artifact toolchain. The empty dependency set has the same key across
 /// toolchains, but its bootstrap header is toolchain-specific.
-pub(super) struct KernelImageKeys {
+pub(crate) struct KernelImageKeys {
     prefix: &'static str,
     suffix: String,
 }
@@ -1211,7 +1211,7 @@ impl KernelImageKeys {
         Self::version(env!("LEAP_BUILD_ID"), &leap_kernel::snapshot::path(Path::new("")), &crate::artifact::toolchain())
     }
 
-    pub(super) fn dependencies() -> Self {
+    pub(crate) fn dependencies() -> Self {
         Self { prefix: "", suffix: format!("-image-{}", Self::current_version()) }
     }
 
@@ -1219,7 +1219,7 @@ impl KernelImageKeys {
         Self { prefix: "ws-", suffix: format!("-k-{}", Self::current_version()) }
     }
 
-    pub(super) fn key(&self, hash: &crate::artifact::Hash) -> String {
+    pub(crate) fn key(&self, hash: &crate::artifact::Hash) -> String {
         format!("{}{}{}", self.prefix, crate::artifact::hex(hash), self.suffix)
     }
 

@@ -19,6 +19,14 @@ pub(super) struct Parent {
     structural_multi: crate::shared::Shared<rustc_hash::FxHashMap<Name, Vec<crate::env::StructuralEqnInfo>>>,
 }
 
+/// A leased dependency kernel image covering a set of dynamically loaded modules (`Lean.importModules`).
+pub struct DynamicKernelImage {
+    pub _lease: Option<std::fs::File>,
+    pub image_path: std::path::PathBuf,
+    pub sections: Vec<(u32, crate::artifact::Hash)>,
+    pub module_slots: rustc_hash::FxHashMap<String, u32>,
+}
+
 /// The kernels of the import roots of the module's running programs (`Core::import_root`), each a kernel of its own
 /// ([`crate::kernel::worker::BuildKernel::open_root`]) opened at the first use of its kernel, and what they are made
 /// from. A realization over another environment than its caller's takes that environment's kernel as `Meta::kernel`
@@ -26,6 +34,8 @@ pub(super) struct Parent {
 #[derive(Default)]
 pub struct RootKernels {
     pub sources: crate::kernel::worker::KernelSources,
+    /// Leased dependency kernel images available for dynamically loaded import roots.
+    pub dynamic_images: Vec<DynamicKernelImage>,
     /// Each root, by its module index.
     roots: rustc_hash::FxHashMap<u32, std::sync::Arc<Root>>,
     /// The kernels not in use, by root (none for the module's own).
@@ -48,6 +58,9 @@ pub struct Root {
     pub sections: Vec<(crate::kernel::worker::NativeModule, crate::kernel::worker::SectionAt, bool)>,
     /// The environment's length when the root was made: the root's own constants are at and after it.
     pub own_from: usize,
+    /// Optional per-root kernel sources override (used when a cached dependency kernel image covers
+    /// dynamically loaded modules so `open_root_with` loads the image instead of replaying sections).
+    pub sources_override: Option<Box<crate::kernel::worker::KernelSources>>,
 }
 
 impl RootKernels {
@@ -71,7 +84,9 @@ impl RootKernels {
             return kernel;
         }
         let parent = self.waiting.get_mut(&None).and_then(|k| k.root_opener());
-        crate::kernel::worker::BuildKernel::import_root(parent, &self.sources, root, self.roots[&root].clone())
+        let root_data = self.roots[&root].clone();
+        let sources = self.roots[&root].sources_override.as_deref().unwrap_or(&self.sources);
+        crate::kernel::worker::BuildKernel::import_root(parent, sources, root, root_data)
     }
     /// Close open root kernel sessions (e.g. before `fork()`), keeping root descriptors so a later realization can
     /// reopen them.
@@ -491,8 +506,13 @@ impl Meta {
         // The constants Lean code adds to the environment are the root's, which its view sees.
         let mut root_modules = modules.clone();
         root_modules.current = Some(r);
-        let mut info = self.info.clone_module_view(&self.st.names, &root_modules, &visible, self.local.base);
-        info.instances.truncate(self.local.base);
+        let instance_limit = if self.root_kernels.sources.dynamic_modules.is_empty() {
+            self.local.base
+        } else {
+            self.info.instances.len()
+        };
+        let mut info = self.info.clone_module_view(&self.st.names, &root_modules, &visible, instance_limit);
+        info.instances.truncate(instance_limit);
         let mut local = super::localinst::LocalInsts::imported(&info);
         local.base = info.instances.len();
         let trie = info.inst_trie.clone();
@@ -700,10 +720,10 @@ mod tests {
     fn a_root_index_taken_again_does_not_inherit_the_forgotten_roots_kernel() {
         use crate::kernel::worker::BuildKernel;
         let mut roots = RootKernels::default();
-        roots.add_root(5, Root { name: "_leap_import_root_1".into(), imports: vec![1], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), sections: Vec::new(), own_from: 0 });
+        roots.add_root(5, Root { name: "_leap_import_root_1".into(), imports: vec![1], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), sections: Vec::new(), own_from: 0, sources_override: None });
         roots.waiting.insert(Some(5), BuildKernel::Local(crate::kernel::Kernel::empty(std::num::NonZeroUsize::MIN)));
         roots.waiting.insert(None, BuildKernel::Local(crate::kernel::Kernel::empty(std::num::NonZeroUsize::MIN)));
-        roots.add_root(5, Root { name: "_leap_import_root_2".into(), imports: vec![2], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), sections: Vec::new(), own_from: 0 });
+        roots.add_root(5, Root { name: "_leap_import_root_2".into(), imports: vec![2], partial_axioms: Vec::new(), expose_all: true, expose_private_of: Vec::new(), sections: Vec::new(), own_from: 0, sources_override: None });
         assert!(!roots.waiting.contains_key(&Some(5)));
         assert!(roots.waiting.contains_key(&None));
         assert_eq!(roots.roots[&5].imports, [2]);
@@ -719,6 +739,7 @@ mod tests {
         roots.add_root(1, Root {
             name: "_leap_import_root_1".into(), imports: vec![], partial_axioms: vec![],
             expose_all: true, expose_private_of: vec![], sections: vec![], own_from: 0,
+            sources_override: None,
         });
         roots.waiting.insert(None, BuildKernel::start().unwrap());
         let root = roots.take(Some(1));
