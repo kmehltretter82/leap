@@ -1051,6 +1051,21 @@ fn parse_pkg_toml(
         }
     }
 
+    // Which Lean code of the workspace a target needs is Lake's to say.
+    let configs = std::iter::once(&table).chain(["lean_lib", "lean_exe"].iter().filter_map(|kw| table.get(kw)).flat_map(|v| match v {
+        Value::Array(items) => &items[..],
+        _ => &[],
+    }).filter_map(|item| match item { Value::Table(t) => Some(t), _ => None }));
+    for config in configs {
+        for target in ["needs", "extraDepTargets"].iter().filter_map(|key| config.get(key)) {
+            let lean = |target: &String| target.contains(['/', '@', '+', ':']) || {
+                let name = LeanName::legal_or_simple(target);
+                libs.iter().any(|lib| lib.name == name) || exes.iter().any(|exe| exe.name == name)
+            };
+            if decode_string_array(target)?.iter().any(lean) { return None; }
+        }
+    }
+
     // Check `input_file` and `input_dir` for duplicate target names.
     for kw in ["input_file", "input_dir"] {
         if let Some(val) = table.get(kw) {
@@ -1385,6 +1400,10 @@ pub struct CachedPkgConfig {
     pub precompile_imports: bool,
     pub more_global_server_args: Vec<String>,
     pub has_extra_dep_targets: bool,
+    /// Whether a target may need Lean code of the workspace first (`needsJ?`), which is Lake's to say. Absent from the package
+    /// configurations of toolchain sets published before it.
+    #[serde(default)]
+    pub may_need_lean: bool,
     pub has_extern_libs: bool,
     /// Absent from package configurations of toolchain sets published before native executable metadata was added.
     #[serde(default)]
@@ -1472,6 +1491,7 @@ fn cached_pkg_to_parsed(
     ws_idx: u64,
     assigned_name: Option<LeanName>,
 ) -> Option<ParsedPkgCfg> {
+    if c.may_need_lean { return None; }
     let orig_name = LeanName::parse(&c.orig_name)?;
     let base_name = assigned_name.unwrap_or_else(|| orig_name.clone());
     let key_name = base_name.push_num(ws_idx);
@@ -2983,6 +3003,8 @@ pub fn resolve_workspace(
         libs: libs_meta,
         exes: exes_meta,
         packages: packages_meta,
+        // A workspace that has some is Lake's to resolve (`may_need_lean`).
+        needs: Vec::new(),
         git_checkouts,
         env,
         root_lean_options: Some(root_lean_options),
@@ -3108,6 +3130,7 @@ mod tests {
                 precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
+                may_need_lean: false,
                 has_extern_libs: false,
                 has_native_exe_meta: true,
                 enable_artifact_cache: None,
@@ -3423,6 +3446,7 @@ scope = "org"
                 precompile_imports: false,
                 more_global_server_args: Vec::new(),
                 has_extra_dep_targets: false,
+                may_need_lean: false,
                 has_extern_libs: false,
                 has_native_exe_meta: true,
                 enable_artifact_cache: None,
