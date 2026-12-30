@@ -1,7 +1,7 @@
 """off.py LEAP CLAIM OUT: `--no-vlean`, and `leap check` without it too, refuses exactly the commands whose modules or file reach the module VLean by their imports,
 and names the module that imports it, whatever is built or cached. In the new directory OUT, each case with a cache of its own, over
 the project `claims`, two of whose modules reach a claim, and `free`, which has none; both have the package `dep`."""
-import os, re, shutil, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -151,6 +151,14 @@ def audit(c):
     c.run('ok', 'audit', 'build', 'Q')
     for mode in ['--no-vlean'], []: c.run(C, 'audit', *mode, 'check')
     shutil.copy(claim, p / 'P/double_even.vclaim')
+    # The claim holds now, and is refused all the same, before any of the bundled checkers of `--paranoid` runs. They are Lean's.
+    c.env['PATH'] = f"{real}/toolchains/leanprover--lean4---v4.37.0/bin:{c.env['PATH']}"
+    for args in [], ['--paranoid']: c.run(C, 'audit', 'check', *args)
+    done = subprocess.run([leap, '-d', p, 'check', '--paranoid', '--json'], env=c.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    report = json.loads(done.stdout)['report']
+    ran = [name for name, of in report['kernel_reports'].items() if of['judgement'] != 'skipped']
+    if done.returncode != 1 or ran or len(report['kernel_reports']) < 2 or f'{C} imports `VLean`' not in json.dumps(report['build_report']):
+        c.wrong.append(f'check --paranoid --json: {done.returncode}, ran {ran}\n{done.stdout[-1500:]}')
     (p / 'lakefile.toml').write_text(toml('Q'))
     c.run('ok', 'audit', 'build', 'P', 'Q')
     for mode in ['--no-vlean'], []: c.run('ok', 'audit', *mode, 'check')

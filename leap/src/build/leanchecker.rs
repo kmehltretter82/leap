@@ -1301,7 +1301,7 @@ fn check_olean(opts: &CliOpts) -> Result<i32, String> {
     };
     let used_core = super::leanchecker_stream::run_isolated_check(&req, opts.verbose, opts.silent)?;
     if used_core {
-        eprintln!("leanchecker: loaded leap's own core modules (no Lean core .olean found on LEAN_PATH; imported theorem proofs trusted in default mode)");
+        eprintln!("leanchecker: loaded leap's own core modules (no Lean core .olean found on LEAN_PATH)");
     }
     Ok(0)
 }

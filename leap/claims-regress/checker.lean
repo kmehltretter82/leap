@@ -69,6 +69,7 @@ def main (args : List String) : IO Unit := do
   write `Cert #[`Def, `VLean.Core] #[certified]
   write `Valid #[`Def] #[even proof]
   write `UseBoth #[`Cert, `Valid] #[theoremOf `used truth.type (mkConst `double_even)]
+  write `UseCert #[`Cert] #[theoremOf `used truth.type (mkConst `double_even)]
   write `Again #[`Def] #[even <| mkApp2 (mkConst ``id [.zero]) truth.type proof]
   write `Itself #[`Def] #[even <| mkConst `double_even]
   write `Lemma #[`Def] #[theoremOf `lemma truth.type proof]
@@ -88,6 +89,7 @@ def main (args : List String) : IO Unit := do
   write `Proves #[] #[theoremOf `U true (mkConst ``True.intro)]
   let stated := mkApp3 (mkConst ``Eq [.zero]) true u u
   write `Stated #[`Forbidden, `VLean.Core] #[theoremOf `stated stated (← certificate stated)]
+  write `UseStated #[`Stated] #[theoremOf `used_stated stated (mkConst `stated)]
   write `StatedOverBoth #[`Forbidden, `Proves, `VLean.Core] #[theoremOf `stated stated (← certificate stated)]
   -- A statement over an inductive type that two modules have between them.
   let block := mkConst `Block
@@ -145,5 +147,7 @@ def main (args : List String) : IO Unit := do
   -- A second declaration of a recursor.
   write `SecondRec #[] #[axiomOf ``Nat.rec true (isUnsafe := Bool.false)]
   write `BesideRec #[`Def, `VLean.Core, `SecondRec] #[certified]
+  for k in [0:16] do
+    write (.mkSimple s!"Pad{k}") #[`Def] #[theoremOf (.mkSimple s!"pad{k}") truth.type proof]
   for imports in roots, k in [0:roots.length] do
     write (.mkSimple s!"Root{k}") ((imports.splitOn " ").toArray.map String.toName) #[]

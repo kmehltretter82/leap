@@ -5801,6 +5801,7 @@ fn replay_views_stream<R: Read>(
 
     let certificates = Certificates::new(&mut input);
     let mut rows = (req.fresh && crate::claims::enabled()).then(Rows::new);
+    let mut is_told = false;
     // A copy of a name in a view is the kernel's own doing.
     let said = |module: &str, e: String| if req.fresh { format!("{module}: {}", with_original_names(&e)) } else { e };
 
@@ -5918,7 +5919,10 @@ fn replay_views_stream<R: Read>(
         if certificates.are_in(&pm, &k_names) {
             checkable(&m.name, std::env::consts::OS)?;
             if !req.fresh {
-                return Ok(Checked::Certificate(m.name.clone()));
+                return Ok(Checked::Certificate);
+            }
+            if !std::mem::replace(&mut is_told, true) {
+                eprintln!("leanchecker: Found a vlean certificate in {}. Checking every proof, each module against its own imports.", m.name);
             }
         }
         compute_pipe_used_consts(&mut pm, &k_names, &owners, &trans_imports[idx]);
@@ -6119,8 +6123,8 @@ pub(super) struct AxiomCheckResult {
 /// What a pass over the modules came to.
 enum Checked {
     Done(AxiomCheckResult),
-    /// The module named has a vlean certificate, and the request was not fresh. The pass checked nothing more.
-    Certificate(String),
+    /// A module has a vlean certificate, and the request was not fresh. The pass checked nothing more.
+    Certificate,
 }
 
 impl Checked {
@@ -6412,7 +6416,7 @@ pub(super) fn run_isolated_check(
     }
     let res = match run_isolated_check_inner(req, verbose, silent, None, total_threads)? {
         Checked::Done(res) => res,
-        Checked::Certificate(module) => return check_afresh(req, &module, verbose, silent),
+        Checked::Certificate => return check_afresh(req, verbose, silent),
     };
     if let Some(err) = res.kernel_error {
         return Err(err);
@@ -6420,14 +6424,9 @@ pub(super) fn run_isolated_check(
     Ok(res.used_release_core)
 }
 
-fn tell_of_certificate(module: &str) {
-    eprintln!("leanchecker: Found a vlean certificate in {module}. Checking every proof, each module against its own imports.");
-}
-
-/// Check the request `req` of the default mode, whose module `module` has a vlean certificate, as a fresh one. No proof is trusted then:
-/// the kernel would have the theorem of an import as an axiom, which no claim permits in its statement.
-fn check_afresh(req: &DecodeRequest, module: &str, verbose: bool, silent: bool) -> Result<bool, String> {
-    tell_of_certificate(module);
+/// Check the request `req` of the default mode, which has come to a vlean certificate, as a fresh one. No proof is trusted then: the kernel
+/// would have the theorem of an import as an axiom, which no claim permits in its statement.
+fn check_afresh(req: &DecodeRequest, verbose: bool, silent: bool) -> Result<bool, String> {
     leap_sys::allocator::collect(true);
     let req = DecodeRequest { fresh: true, skip_import_thm_proofs: false, decode_threads: None, ..req.clone() };
     complete_oleap_set_for_request(&req)?;
@@ -6524,7 +6523,7 @@ fn run_isolated_check_sharded(
     let first_err: Mutex<Option<String>> = Mutex::new(None);
     let used_core = AtomicBool::new(false);
     // The rest is checked at once with it.
-    let certificate: Mutex<Option<String>> = Mutex::new(None);
+    let certificate = AtomicBool::new(false);
 
     std::thread::scope(|s| {
         for _ in 0..n_workers {
@@ -6549,9 +6548,9 @@ fn run_isolated_check_sharded(
                         ..req.clone()
                     };
                     match run_isolated_check_inner(&shard_req, verbose, silent, None, k_per_worker) {
-                        Ok(Checked::Certificate(module)) => {
+                        Ok(Checked::Certificate) => {
                             failed.store(true, Ordering::Release);
-                            certificate.lock().unwrap().get_or_insert(module);
+                            certificate.store(true, Ordering::Release);
                             return;
                         }
                         Ok(Checked::Done(res)) => {
@@ -6587,8 +6586,8 @@ fn run_isolated_check_sharded(
     if let Some(e) = first_err.into_inner().unwrap() {
         return Err(e);
     }
-    if let Some(module) = certificate.into_inner().unwrap() {
-        return check_afresh(req, &module, verbose, silent);
+    if certificate.into_inner() {
+        return check_afresh(req, verbose, silent);
     }
     if emit_timing {
         let parent_rss_mib = current_vm_hwm_kib() as f64 / 1024.0;
@@ -6625,7 +6624,7 @@ enum FlatStreamOutcome {
     Done(AxiomCheckResult),
     NeedViewsFallback,
     /// As [`Checked::Certificate`].
-    Certificate(String),
+    Certificate,
 }
 
 fn run_isolated_check_inner(
@@ -6682,11 +6681,11 @@ fn run_isolated_check_inner(
         |r| finish_child(child.take().unwrap(), r),
     ) {
         Ok(FlatStreamOutcome::Done(res)) => Ok(Checked::Done(res)),
-        Ok(FlatStreamOutcome::Certificate(module)) => {
+        Ok(FlatStreamOutcome::Certificate) => {
             if let Some(c) = child.take() {
                 kill_child(c);
             }
-            Ok(Checked::Certificate(module))
+            Ok(Checked::Certificate)
         }
         Ok(FlatStreamOutcome::NeedViewsFallback) => {
             if let Some(c) = child.take() {
@@ -6793,11 +6792,7 @@ fn replay_flat_stream<R: Read>(
         // What a claim proves is its module's statement, over the declarations that its module sees.
         if certificates.are_in(&pm, &k_names) {
             checkable(&m.name, std::env::consts::OS)?;
-            if !req.fresh {
-                return Ok(FlatStreamOutcome::Certificate(m.name.clone()));
-            }
-            tell_of_certificate(&m.name);
-            return Ok(FlatStreamOutcome::NeedViewsFallback);
+            return Ok(if req.fresh { FlatStreamOutcome::NeedViewsFallback } else { FlatStreamOutcome::Certificate });
         }
         compute_pipe_used_consts(&mut pm, &k_names, &owners, &mod_trans_imports[idx]);
         if let Some(t) = t_r {
@@ -7093,7 +7088,7 @@ mod tests {
             match replay_flat_stream(&mut reader, header, &req, false, true, Instant::now(), false, threads, None, |_| Ok(()))? {
                 FlatStreamOutcome::Done(result) => result.kernel_error.map_or(Ok(()), Err),
                 FlatStreamOutcome::NeedViewsFallback => panic!("unexpected views fallback"),
-                FlatStreamOutcome::Certificate(_) => panic!("unexpected certificate"),
+                FlatStreamOutcome::Certificate => panic!("unexpected certificate"),
             }
         }
 
@@ -7520,11 +7515,19 @@ mod tests {
             };
             let read = || { let mut r = WireReader::new(&bytes[..]); let h = r.read_header(&req.targets).unwrap(); (r, h) };
             let (mut r, h) = read();
-            let flat = replay_flat_stream(&mut r, h, &req, false, true, Instant::now(), false, one, None, |_| Ok(())).unwrap();
-            assert!(match flat { FlatStreamOutcome::NeedViewsFallback => fresh, FlatStreamOutcome::Certificate(m) => !fresh && m == "M", FlatStreamOutcome::Done(_) => false });
+            let flat = replay_flat_stream(&mut r, h, &req, false, true, Instant::now(), false, one, None, |_| Ok(()));
+            // Where leap checks no claims, both passes say so.
+            if let Err(refusal) = checkable("M", std::env::consts::OS) {
+                assert!(matches!(flat, Err(e) if e == refusal));
+                let (mut r, h) = read();
+                let views = replay_views_stream(&mut r, h, &req, false, true, Instant::now(), false, one, None, |_| Ok(()));
+                assert!(matches!(views, Err(e) if e == refusal));
+                continue;
+            }
+            assert!(match flat.unwrap() { FlatStreamOutcome::NeedViewsFallback => fresh, FlatStreamOutcome::Certificate => !fresh, FlatStreamOutcome::Done(_) => false });
             let (mut r, h) = read();
             match replay_views_stream(&mut r, h, &req, false, true, Instant::now(), false, one, None, |_| Ok(())) {
-                Ok(Checked::Certificate(m)) => assert!(!fresh && m == "M"),
+                Ok(Checked::Certificate) => assert!(!fresh),
                 Ok(Checked::Done(_)) => panic!("accepted without the axiom"),
                 Err(e) => assert!(fresh && e.starts_with("M: "), "{e}"),
             }
@@ -7646,7 +7649,7 @@ mod tests {
                     let res = replay_views_stream(&mut r2, h2, &req, false, true, Instant::now(), false, one, Some(allowed), |_| Ok(())).unwrap().done();
                     (true, res)
                 }
-                FlatStreamOutcome::Certificate(_) => panic!("unexpected certificate"),
+                FlatStreamOutcome::Certificate => panic!("unexpected certificate"),
             }
         };
 

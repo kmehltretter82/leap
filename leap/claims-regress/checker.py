@@ -92,6 +92,32 @@ PLAIN = {
     'one that an import has as an axiom, for itself': ([['Third']], over('T', 'First', 'Third')),
     'an ordinary theorem that an import has as an axiom, without a claim': ([['Lone']], over('T', 'Other', 'Lone')),
 }
+# The default mode splits a run over 16 modules or more among several checkers, by the files' sizes in the order of the names. A module
+# with a claim is larger than all of the others here together, and has a checker of its own.
+PADS = [f'Pad{k}' for k in range(16)]
+SPLIT = {
+    'a claim, and its use by another checker': (['Cert', 'UseCert'], None),
+    'the use alone': (['UseCert'], TRUSTED),
+    'a claim that is refused, and its use by another checker': (['Stated', 'UseStated'], AXIOM),
+    'a claim of another statement': (['Nested'], OTHER_CLAIM),
+    'a claim, and a proof over it by another checker': (['Cert', 'ValidOver'], twice('double_even', 'ValidOver', 'double_even', 'Cert', 'ValidOver')),
+    'two claims, of which one is refused': (['Cert', 'Stated'], AXIOM),
+    'no claim': (['Valid', 'Again'], TRUSTED),
+}
+
+
+def check_split(case):
+    what, (modules, wrong) = case
+    done = subprocess.run([out / 'leanchecker', *modules, *PADS], env={**env, 'LEAN_NUM_THREADS': '4', 'LEAP_CHECKER_TIMING': '1'}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    size = lambda m: (out / f'{m}.olean').stat().st_size
+    claims = [m for m in modules if m in ('Cert', 'Stated', 'Nested')]
+    rest = sum(size(m) for m in [*modules, *PADS] if m not in claims)
+    accepted, found = done.returncode == 0, done.stdout.count('Found a vlean certificate')
+    # What a split run tells at its end, if it doesn't start again because of a claim.
+    ok = found == 1 and all(size(m) > rest for m in claims) if claims else found == 0 and 'mode=sharded' in done.stdout
+    ok = ok and (accepted if wrong is None or wrong is TRUSTED else not accepted and wrong in done.stdout)
+    said = '' if ok else f': exit {done.returncode}, expected {wrong}\n{done.stdout}'
+    return f"split, {what}: {'accepted' if accepted else 'refused'}{said}", ok
 
 
 def check(case):
@@ -109,6 +135,6 @@ def check(case):
 cases = [(what, imports, wrong, claims, fresh) for of, claims in ((CASES, True), (PLAIN, False)) for what, (orders, wrong) in of.items() for imports in orders for fresh in ([True, False] if claims else [True])]
 # The modules, and a root for each case.
 lean('--run', here / 'checker.lean', claim, out, *(' '.join(imports) for _, imports, *_ in cases))
-with ThreadPoolExecutor(4) as pool: results = list(pool.map(check, [(what, k, *rest) for k, (what, *rest) in enumerate(cases)]))
+with ThreadPoolExecutor(4) as pool: results = [*pool.map(check, [(what, k, *rest) for k, (what, *rest) in enumerate(cases)]), *pool.map(check_split, SPLIT.items())]
 for said, _ in results: print(said)
 sys.exit(not all(ok for _, ok in results))
