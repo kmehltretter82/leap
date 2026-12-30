@@ -167,8 +167,8 @@ impl<C: Core> Host for ElabHost<'_, C> {
         self.e.term_reader.expansions.pop_back();
         r
     }
-    fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
-        Ok(self.e.expand_cdot(&e.to_syntax(), info)?.map(|s| s.to_stx()))
+    fn expand_cdot(&mut self, reference: &Stx, e: &Stx, info: Option<Name>) -> R<Option<Stx>> {
+        Ok(self.e.expand_cdot(&reference.to_syntax(), &e.to_syntax(), info)?.map(|s| s.to_stx()))
     }
     fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let opts = *self.e.m.opts();

@@ -156,7 +156,7 @@ pub trait Host {
     /// Run `f`, in which a ` ``(…) ` can name section variables (`quotPrecheck.allowSectionVars`).
     fn with_section_variables_in_quotations<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T;
     /// `Term.expandCDot? e info`: `e`'s `·`s of the hygiene info `info` as a function, `None` when it has none.
-    fn expand_cdot(&mut self, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
+    fn expand_cdot(&mut self, reference: &Stx, e: &Stx, info: Option<Name>) -> R<Option<Stx>>;
     /// `checkDeprecatedCore c` at `stx`: the warning when the constant `c` is deprecated.
     fn check_deprecated_const(&mut self, stx: &Stx, c: Name) -> R<()>;
     /// Run `f` with deprecation checks suppressed when `deprecated` is true (`withoutCheckDeprecated`).

@@ -8269,6 +8269,14 @@ pub(super) enum CommandStep {
     Ran,
 }
 
+/// The term elaborators of a syntax kind that others than Lean declare (`Elab::added_term_elabs`).
+pub(super) struct AddedTermElabs {
+    /// Their functions and declarations, the latest first.
+    pub added: Vec<(u32, crate::name::Name)>,
+    /// The declaration of Lean's own first elaborator of the kind.
+    pub builtin: Option<crate::name::Name>,
+}
+
 impl<C: Core> Meta<C> {
     fn lean_meta_term_go(&mut self, kind: &str, stx: &Stx, expected: Option<crate::expr::Expr>, fs: &[u32]) -> R<crate::expr::Expr> {
         // Lean's `elabUsingElabFns`: elaborators that all decline.
@@ -11858,10 +11866,10 @@ impl<C: Core> Elab<C> {
         out
     }
 
-    /// Lean's `elabUsingElabFns` before the builtin elaborator (the native one standing in for it): the term
-    /// elaborators of `stx`'s kind that a dependency outside Lean's core or a module of the build declares, the latest
-    /// first; `None` when there are none or they all reject the syntax.
-    pub(super) fn lean_meta_term_first(&mut self, stx: &Stx, expected: Option<crate::expr::Expr>) -> Option<R<crate::expr::Expr>> {
+    /// The term elaborators of `stx`'s kind that Lean's `elabUsingElabFns` tries before the builtin one (the native one
+    /// standing in for it), those of a dependency outside Lean's core or of a module of the build, the latest first.
+    /// `None` when there are none.
+    pub(super) fn added_term_elabs(&mut self, stx: &Stx) -> R<Option<AddedTermElabs>> {
         if !TERM_ELAB_KINDS_READY.get() && Meta::<C>::loaded() {
             if let Some(mut meta) = Meta::enter(self) {
                 ensure_term_elab_kinds(&mut meta.rt);
@@ -11879,21 +11887,32 @@ impl<C: Core> Elab<C> {
             }
         };
         if !has {
-            return None;
+            return Ok(None);
         }
-        let kind = self.m.st_ref().names.display(k);
-        let mut meta = Meta::enter(self)?;
+        let Some(mut meta) = Meta::enter(self) else { return Ok(None) };
         let key = NameRef(syntax::lean_name_ref(&mut meta.rt.host, k));
         let fs = meta.imported(Table::Terms, key);
-        let out = if fs.is_empty() {
-            None
-        } else if let Some(e) = &meta.rt.host.exts.module_error {
-            Some(err(e.clone()))
-        } else {
-            meta.lean_meta_term_run(&kind, stx, expected, &fs)
-        };
+        if fs.is_empty() {
+            return Ok(None);
+        }
+        if let Some(e) = &meta.rt.host.exts.module_error {
+            return err(e.clone());
+        }
+        let table = take_keyed_table(&mut meta.rt, Table::Terms);
+        let builtin = meta.applicable(Table::Terms, &table, key).into_iter().find(|f| meta.is_core(&table, key, *f));
+        put_keyed_table(&mut meta.rt, Table::Terms, table);
+        let added = fs.into_iter().map(|f| (f, meta.decl_name(f))).collect();
+        Ok(Some(AddedTermElabs { added, builtin: builtin.map(|f| meta.decl_name(f)) }))
+    }
+
+    /// The term elaborator `f` (`added_term_elabs`) on `stx`; an unsupported syntax exception when it declines.
+    pub(super) fn lean_meta_term_with(&mut self, stx: &Stx, expected: Option<crate::expr::Expr>, f: u32) -> R<crate::expr::Expr> {
+        let k = self.syntax_kind(stx);
+        let kind = self.m.st_ref().names.display(k);
+        let mut meta = Meta::enter(self).expect("the loaded meta layer");
+        let r = meta.lean_meta_term_run(&kind, stx, expected, &[f]);
         drop(meta);
-        out
+        r.unwrap_or_else(|| Err(crate::meta::Ex::unsupported_syntax()))
     }
 
     pub(super) fn lean_meta_tactic(&mut self, stx: &Stx, goals: &mut Goals) -> Option<R<()>> {

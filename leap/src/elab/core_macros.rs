@@ -260,14 +260,14 @@ impl<C: Core> Elab<C> {
             acc = self.core_macro_app(mk.clone(), vec![e, acc]);
         }
         let info = self.hygiene_info_of(&stx.arg(0));
-        Ok(self.expand_cdot(&acc, info)?.unwrap_or(acc))
+        Ok(self.expand_cdot(stx, &acc, info)?.unwrap_or(acc))
     }
 
     /// Lean's `expandParen` and `expandTypeAscription`: a term with its own `·`s becomes a function.
     fn paren_macro(&mut self, stx: &Syntax) -> R<Option<Syntax>> {
         let k = stx.kind();
         let info = self.hygiene_info_of(&stx.arg(0));
-        let e = self.expand_cdot(&stx.arg(1), info)?;
+        let e = self.expand_cdot(stx, &stx.arg(1), info)?;
         if k == self.k.paren {
             return Ok(Some(e.unwrap_or_else(|| stx.arg(1))));
         }

@@ -1890,6 +1890,10 @@ pub struct Exts {
     /// The constants of discarded native branches (an `example`'s) by name, each with the branch's constants epoch and
     /// its private and public forms: the environments that saw the branch keep them (`retire_discarded`).
     discarded: FxHashMap<u32, Vec<(usize, [Option<State>; 2])>>,
+    /// The latest answer of `sees_discarded`: the epoch asked for, how many branches were discarded, and the answer.
+    discarded_seen: std::cell::Cell<(usize, usize, bool)>,
+    /// How many times `discarded` got a branch's constants.
+    discards: usize,
     /// How many live constants objects are at each epoch: the environments that can still read retired records and
     /// discarded constants.
     live_epochs: LiveEpochs,
@@ -3734,9 +3738,10 @@ pub(super) fn completed_environment<C: Core>(rt: &mut Rt<H<C>>, env0: Ref<'_>, e
 
 
 /// Whether Lean code's elaboration in `env` (borrowed) runs on the native elaborator: in an environment of the build's
-/// own, not of an import root a running program's `importModules` made, which its own Lean frontend elaborates in.
+/// own, not of an import root a running program's `importModules` made, which its own Lean frontend elaborates in, and
+/// not one that keeps constants of a discarded branch (an `example`'s matcher), which the engine does not have.
 pub(super) fn elaborates_natively<C: Core>(rt: &Rt<H<C>>, env: Env<'_>) -> bool {
-    env.engine() && !realize::in_import_root(rt, env.scope())
+    env.engine() && !realize::in_import_root(rt, env.scope()) && !rt.host.exts.sees_discarded(env)
 }
 
 
@@ -3821,6 +3826,21 @@ impl Exts {
         if self.added_at.hidden.len() == KEPT { self.added_at.hidden.remove(0); }
         self.added_at.hidden.push((seen, len, hidden.clone()));
         hidden
+    }
+
+    /// Whether `env` keeps constants of a discarded branch.
+    fn sees_discarded(&self, env: Env<'_>) -> bool {
+        if self.discarded.is_empty() {
+            return false;
+        }
+        let seen = env.epoch();
+        let (epoch, discards, answer) = self.discarded_seen.get();
+        if epoch == seen && discards == self.discards {
+            return answer;
+        }
+        let answer = self.discarded.values().flatten().any(|&(e, _)| self.sees_epoch(seen, e));
+        self.discarded_seen.set((seen, self.discards, answer));
+        answer
     }
 
     /// Whether an environment at constants epoch `seen` sees what was added at epoch `added`.
@@ -4992,19 +5012,19 @@ pub(super) fn retire_rolled_back(exts: &mut Exts, removed: Vec<std::sync::Arc<su
 impl Exts {
     /// Release the retired records and discarded constants no live constants object sees.
     fn purge_retired(&mut self) {
-        if self.retired.is_empty() && self.discarded.is_empty() { return; }
+        let kept = self.retired.iter().map(|r| r.epoch).chain(self.discarded.values().flatten().map(|&(e, _)| e));
+        let Some(oldest) = kept.min() else { return };
         let mut live: Vec<usize> = self.live_epochs.borrow().keys().copied().collect();
         if let Some(local) = &self.reader_live_epochs {
             live.extend(local.borrow().keys().copied());
         }
-        let epochs = &self.epochs;
-        let seen = |e: usize| live.iter().any(|&l| epochs.sees(l, e));
+        let seen = self.epochs.seen_by(live, oldest);
         self.discarded.retain(|_, forms| {
-            forms.retain(|&(e, _)| seen(e));
+            forms.retain(|&(e, _)| seen.contains(e));
             !forms.is_empty()
         });
         let before = self.retired.len();
-        self.retired.retain(|r| seen(r.epoch));
+        self.retired.retain(|r| seen.contains(r.epoch));
         if self.retired.len() != before {
             self.retired_revision += 1;
             self.retired_views.clear();
@@ -5154,6 +5174,7 @@ pub(super) fn retire_discarded<C: Core>(rt: &mut Rt<H<C>>, names: &[Name], epoch
             rt.host.exts.discarded.entry(n.0).or_default().push((epoch, [private, public]));
         }
     }
+    rt.host.exts.discards += 1;
     rt.host.exts.purge_retired();
     Ok(())
 }
@@ -12316,7 +12337,8 @@ fn build_state<C: Core>(rt: &mut Rt<H<C>>, ext: Ref<'_>) -> R<ImportState> {
         | "Lean.auxRecExt" | "Lean.noConfusionExt" | "_private.Lean.AuxRecursor.0.Lean.sparseCasesOnExt"
         | "_private.Lean.Meta.Constructions.SparseCasesOn.0.Lean.Meta.sparseCasesOnInfoExt"
         | "_private.Lean.Compiler.MetaAttr.0.Lean.metaExt" | "Lean.noncomputableExt" | "Lean.Meta.matcherLikeExt"
-        | "Lean.Meta.completionBlackListExt" | "Lean.classExtension" | "Lean.Elab.Structural.eqnInfoExt" | "Lean.Elab.WF.eqnInfoExt"
+        | "Lean.Meta.completionBlackListExt" | "Lean.classExtension" | "Lean.Elab.Structural.eqnInfoExt"
+        | "Lean.Meta.structuralRecArgPosExt" | "Lean.Elab.WF.eqnInfoExt"
         | "Lean.Elab.PartialFixpoint.eqnInfoExt" | "_private.Lean.Meta.MethodSpecs.0.Lean.methodSpecsAttr");
     // In file builds, build modules have their own `ModuleIdx` in `EnvironmentHeader` and `importedEntries`, so
     // `MapDeclarationExtension`/`TagDeclarationExtension` extensions (`addImportedFn := fun _ => pure {}`) look up

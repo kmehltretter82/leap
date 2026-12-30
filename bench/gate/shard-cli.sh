@@ -35,7 +35,7 @@ begun=$(date +%s%N)
 sync
 echo "shard-cli: $behind MB waited to be written to the disk, for $((($(date +%s%N) - begun) / 1000000)) ms"
 # Each has directories and a HOME of its own. A failed one leaves the contributor the measurements and the others' results.
-scripts=(smoke regressions early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version long-check waiting-root artifact-changes foreign-proc lost-builds edited-files)
+scripts=(smoke regressions early-cutoff baseline exact-manifests readonly-dist plan-cache process unusable-artifacts old-version long-check waiting-root artifact-changes foreign-proc lost-builds edited-files install-ahead)
 pids=()
 for script in "${scripts[@]}"; do
   bash "bench/leap-build/$script.sh" > "$tmp/$script.log" 2>&1 & pids+=($!)

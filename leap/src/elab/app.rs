@@ -1526,9 +1526,9 @@ impl<C: Core> Elab<C> {
         let n = lvals.len();
         for (i, lval) in lvals.into_iter().enumerate() {
             let last = i + 1 == n;
-            if let LVal::Field(_, _, _, reference, _) = &lval {
-                let lctx = self.m.lctx();
-                self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx: reference.clone(), lctx, expr: f, expected });
+            if let LVal::Field(_, _, _, reference, component) = &lval && self.info.enabled {
+                let (stx, lctx) = (self.ident_component_syntax(reference, *component), self.m.lctx());
+                self.push_info_leaf(super::info_tree::Info::DotTermCompletion { stx, lctx, expr: f, expected });
             }
             let has_args = !named.is_empty() || !args.is_empty();
             let (f2, res) = self.resolve_lval(f, &lval, has_args)?;

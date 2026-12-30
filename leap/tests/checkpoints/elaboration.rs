@@ -1613,6 +1613,13 @@ fn terms_of_patterns_have_stocks_info() {
     check_output_is_stocks("pattern_terms", include_str!("../fixtures/pattern_terms.lean"), "2: Bar.b false");
 }
 
+/// A `match` and what its elaboration expands to have stock's info: types, elaborators and positions, and the types a
+/// linter infers once the declaration is over, an `example`'s too (#1439).
+#[test]
+fn matches_have_stocks_info() {
+    check_output_is_stocks("match_info", include_str!("../fixtures/match_info.lean"), "Lean.Elab.Term.elabMatch : Option Nat");
+}
+
 /// A function in an inaccessible pattern doesn't hide a number's offset: the equations, values and binder names of definitions with
 /// `succ _` in a pattern are stock's.
 #[test]
@@ -1624,6 +1631,12 @@ fn terms_of_functions_in_patterns_are_stocks() {
 #[test]
 fn parts_of_identifiers_have_stocks_syntax() {
     check_output_is_stocks("ident_info", include_str!("../fixtures/ident_info.lean"), "raw=alias width=5");
+}
+
+/// A type mismatch names the sort that the elaborator has for a type: for an instance's output not the sort of its value (#1553).
+#[test]
+fn sorts_in_type_mismatches_are_stocks() {
+    check_output_is_stocks("mismatch_sorts", include_str!("../fixtures/mismatch_sorts.lean"), "fun P Q => P + Q");
 }
 
 /// Restoring after a postponed synthetic metavariable re-postpones (`resumePostponed`,

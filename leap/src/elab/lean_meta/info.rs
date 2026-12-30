@@ -1587,6 +1587,18 @@ impl Conv {
                 m = state::add_user_name(m, un, name.borrow());
             }
         }
+        // The universe metavariables' assignments, instantiated; the ones these mention are declared too.
+        let mut level_assigns = Vec::new();
+        let mut next = 0;
+        while let Some(&l) = self.lmvars.get(next) {
+            next += 1;
+            let var = rt.elab().m.st().lv.mvar(l);
+            let value = rt.elab().m.instantiate_level(var);
+            if value != var {
+                self.collect_recorded_level(&rt.elab().m.st_ref().lv, value);
+                level_assigns.push((l, self.level(rt, value)?));
+            }
+        }
         self.lmvars.sort_unstable();
         let num_levels = self.lmvars.len();
         for (idx, &l) in self.lmvars.iter().enumerate() {
@@ -1594,6 +1606,10 @@ impl Conv {
             m = state::add_level_decl(m, name.borrow(), 0, idx);
         }
         m = state::with_counters(m, num_exprs, num_levels);
+        for (l, v) in level_assigns {
+            let name = Self::var(&self.lmvar_prefix, self.var_bases[2], l);
+            m = state::assign_level(m, name.borrow(), v);
+        }
         for (x, v) in assigns {
             let name = Self::var(&self.mvar_prefix, self.var_bases[1], x);
             m = state::assign_expr(m, name.borrow(), v);

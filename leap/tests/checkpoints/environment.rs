@@ -6,6 +6,16 @@ fn coercion_unfolding_tags_reach_lean_importers() {
     ]);
 }
 
+/// Lean code finds the position of a structural recursion's argument, by which its `whnf` unfolds applications, in the
+/// module of the function and in an importer (#1511).
+#[test]
+fn a_recursions_argument_position_reaches_lean_code() {
+    check_project(&[
+        ("Aeneas.Command", include_str!("../fixtures/rec_arg_pos.lean")),
+        ("Aeneas", include_str!("../fixtures/rec_arg_pos_importer.lean")),
+    ]);
+}
+
 #[test]
 fn instance_reducibility_is_visible_from_header_onward() {
     check_project(&[("CompPoly", include_str!("../fixtures/instance_header_reducibility.lean"))]);
