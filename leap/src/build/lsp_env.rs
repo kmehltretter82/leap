@@ -327,7 +327,6 @@ fn partition_dependency_set(
         Some(layers) => layer_split(layers, all_index.get(target_module).copied()),
         None => all_index.get(target_module).copied().unwrap_or(set.modules.len()),
     };
-    let prefix_hashes: FxHashMap<&str, Hash> = set.modules[..prefix_len].iter().map(|m| (m.header.module.as_str(), m.hash)).collect();
     let suffix = &set.modules[prefix_len..];
 
     // Collect the strict transitive import closure of `direct_imports` and `plugins` that lives in `suffix`.
@@ -353,10 +352,10 @@ fn partition_dependency_set(
         }
     }
 
-    // If every needed module in `suffix` was built over the prefix (`deps::Module::built_over`), the session restores
+    // If every needed module in `suffix` was built over the set (`DependencySet::built_over_itself`), the session restores
     // them over the prefix, which every file of the workspace shares. Otherwise (e.g. multi-batch `.lake/leap/set`),
     // the base is all of the set but `target_module` and the modules that transitively import it.
-    let compatible = suffix.iter().enumerate().all(|(i, m)| !needed[i] || m.built_over(&prefix_hashes));
+    let compatible = set.built_over_itself(&(prefix_len..set.modules.len()).filter(|i| needed[i - prefix_len]).collect::<Vec<_>>());
     let of = if compatible {
         BaseOf::Layer(prefix_len)
     } else {
